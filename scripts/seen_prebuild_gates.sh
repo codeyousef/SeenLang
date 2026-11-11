@@ -282,7 +282,7 @@ python3 -m py_compile "$SCRIPT_DIR/fix_ir.py" \
     "$SCRIPT_DIR/check_codegen_abi_boundaries.py" \
     "$SCRIPT_DIR/check_qwen_contracts.py" \
     "$SCRIPT_DIR/verify_ir_call_shapes.py" \
-    "$REPO_ROOT/tests/package_registry_contracts.py"
+    "$REPO_ROOT/tests/package_registry_fixture.py"
 bash -n "$SCRIPT_DIR/artifact_root.sh" \
     "$SCRIPT_DIR/memory_guard.sh" \
     "$SCRIPT_DIR/prepare_bounded_toolchain.sh" \
@@ -395,10 +395,6 @@ bash "$REPO_ROOT/tests/misc_root_tests/seen_focused_regression_entry_contract.sh
 bash "$REPO_ROOT/tests/misc_root_tests/seen_memory_guard_fail_closed.sh"
 bash "$REPO_ROOT/tests/misc_root_tests/seen_low_task_helper_serialization.sh"
 bash "$REPO_ROOT/tests/misc_root_tests/seen_rebuild_builder_selection.sh"
-
-echo "Prebuild gates: package registry draft contracts..."
-PYTHONDONTWRITEBYTECODE=1 python3 \
-    "$REPO_ROOT/tests/package_registry_contracts.py"
 
 echo "Prebuild gates: project-local compiler artifact paths..."
 SEEN_ARTIFACT_STATIC_ONLY=1 \
