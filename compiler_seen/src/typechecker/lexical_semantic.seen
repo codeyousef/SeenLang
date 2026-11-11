@@ -495,6 +495,33 @@ fun registerSemanticFunction(result: LexicalSemanticResult,
             parameterIndex, ownership)
         parameterIndex = parameterIndex + 1
     }
+    // Signature spellings for local type resolution (work item T1).
+    var returnSpelling = function.returnType.typeName
+    if function.returnType.isNullable and returnSpelling != "" and
+        returnSpelling != "Unknown" and not returnSpelling.endsWith("?") {
+
+        returnSpelling = returnSpelling + "?"
+    }
+    var parameterSpellings = ""
+    var signatureIndex = 0
+    while signatureIndex < function.params.length() {
+        let signatureParameter = function.params[signatureIndex]
+        var parameterSpelling = signatureParameter.paramType.typeName
+        let defaultMarker = parameterSpelling.indexOf("~default~", 0)
+        if defaultMarker >= 0 {
+            parameterSpelling = parameterSpelling.substring(0, defaultMarker)
+        }
+        if signatureParameter.paramType.isNullable and
+            not parameterSpelling.endsWith("?") {
+
+            parameterSpelling = parameterSpelling + "?"
+        }
+        if signatureIndex > 0 { parameterSpellings = parameterSpellings + ";" }
+        parameterSpellings = parameterSpellings + parameterSpelling
+        signatureIndex = signatureIndex + 1
+    }
+    result.registry.setCallableSignature(canonical, returnSpelling,
+        parameterSpellings)
 }
 
 fun semanticGlobalEncodedType(encoded: String) r: String {
