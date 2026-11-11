@@ -30,6 +30,8 @@ import typechecker.semantic_registry.{semanticNormalizeModuleIdentity}
 import typechecker.gpu_annotations.{gpuFunctionStage}
 import typechecker.gpu_module_frontend.{gpuCheckModule}
 import typechecker.safety_mode.{moduleSafetyLevel, safetyLevelStrict}
+import typechecker.ownership_rules.{effectiveParameterConvention,
+    conventionTransfersOwnership}
 import typechecker.local_types.{LocalTypeTable, resolveLocalTypes}
 import typechecker.ownership_checker.{checkOwnershipModule}
 import typechecker.borrow_checker.{checkBorrowsModule}
@@ -473,6 +475,10 @@ fun registerSemanticFunction(result: LexicalSemanticResult,
         function.decorators)
     registerSemanticDecoratorGenerics(result.registry, canonical,
         function.decorators)
+    // The registry records the convention the callee really has: the default
+    // is `borrow`, except in a module on the temporary unmigrated list, which
+    // keeps the older rule (typechecker/ownership_rules.seen).
+    let calleeLevel = moduleSafetyLevel(moduleName)
     var parameterIndex = 0
     while parameterIndex < function.params.length() {
         let rawType = function.params[parameterIndex].paramType.typeName
@@ -482,7 +488,8 @@ fun registerSemanticFunction(result: LexicalSemanticResult,
         else if rawType.startsWith("move:") { ownership = "move" }
         else if rawType.startsWith("own:") { ownership = "own" }
         result.registry.registerParameterOwnership(canonical,
-            parameterIndex, ownership)
+            parameterIndex, effectiveParameterConvention(ownership,
+                calleeLevel))
         parameterIndex = parameterIndex + 1
     }
     // Signature spellings for local type resolution (work item T1).
@@ -818,7 +825,7 @@ fun semanticCallArgumentTransfersOwnership(result: LexicalSemanticResult,
     }
     let ownership = result.registry.callParameterOwnership(moduleName, callee, argumentIndex)
     if owned { releaseJsonText(callee) }
-    return ownership != "borrow" and ownership != "ref"
+    return conventionTransfersOwnership(ownership)
 }
 
 fun semanticSimdShuffleIndexValid(expression: ParserExpressionNode, lanes: Int) r: Bool {

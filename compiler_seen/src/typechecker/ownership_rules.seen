@@ -6,14 +6,17 @@
 //
 // Place paths are strings: a root name followed by projections, ".field" for
 // a field and "[]" for any element, for example "a", "a.b", "a.b[]".
-// The empty string means "not a place".
+// The empty string means "not a place". A path is syntactic: the caller must
+// confirm that its root names a binding, because `Type.member` has the same
+// shape as `local.field`.
 //
 // Binding kinds (design table 3.9):
 //   0 unknown, 1 owner, 2 borrow, 3 error: var from a place (O5),
 //   4 error: arms disagree (E_BORROW_MIXED_INIT).
 // Initialiser shapes:
-//   0 other, 1 fresh value (literal, constructor, call), 2 plain name,
-//   3 projection (field, element, safe navigation), 4 if/when expression.
+//   0 other, 1 fresh value (literal, constructor, call, operator result),
+//   2 plain name, 3 projection (field, element, safe navigation),
+//   4 if/when expression.
 // Parameter conventions are the registry words: "borrow", "ref", "own",
 // "move", or "" for an unannotated parameter.
 
@@ -40,54 +43,176 @@ fun bindingKindMixed() r: Int {
     return 4
 }
 
-// Place path of an expression, or "" when it is not a place. Stub: "".
+fun ownershipExpressionName(expression: ParserExpressionNode) r: String {
+    if expression.kind == "Variable" or expression.kind == "VarExpr" {
+        if expression.variableName != "" { return expression.variableName }
+        return expression.literalValue
+    }
+    return ""
+}
+
+// Place path of an expression, or "" when it is not a place.
 fun placePathOf(expression: ParserExpressionNode) r: String {
+    let name = ownershipExpressionName(expression)
+    if name != "" { return name }
+    if expression.kind == "MemberAccess" or
+        expression.kind == "SafeNavigation" {
+
+        if expression.variableName == "" { return "" }
+        var base = ""
+        if expression.operands.length() > 0 {
+            base = placePathOf(expression.operands[0])
+        } else {
+            base = expression.literalValue
+        }
+        if base == "" { return "" }
+        return base + "." + expression.variableName
+    }
+    if expression.kind == "IndexAccess" {
+        if expression.operands.length() == 0 { return "" }
+        let base = placePathOf(expression.operands[0])
+        if base == "" { return "" }
+        return base + "[]"
+    }
     return ""
 }
 
-// Root name of a place path ("a" for "a.b[]"). Stub: "".
+// Length of the root name of a place path.
+fun placeRootLength(path: String) r: Int {
+    var i = 0
+    while i < path.length() {
+        let code = path.byteAt(i)
+        if code == 46 or code == 91 { return i }
+        i = i + 1
+    }
+    return path.length()
+}
+
+// Root name of a place path ("a" for "a.b[]").
 fun placeRoot(path: String) r: String {
-    return ""
+    let length = placeRootLength(path)
+    if length == path.length() { return path }
+    return path.substring(0, length)
 }
 
-// True when the path is a bare local or parameter name. Stub: false.
+// True when the path is a bare local or parameter name.
 fun placeIsRoot(path: String) r: Bool {
-    return false
+    return path != "" and placeRootLength(path) == path.length()
 }
 
-// True when one path is a prefix of the other (design 3.4). Stub: false.
+// True when `prefix` is `path` or a path that `path` projects from.
+fun placeIsPrefix(prefix: String, path: String) r: Bool {
+    if prefix == "" or path == "" { return false }
+    if prefix.length() > path.length() { return false }
+    if not path.startsWith(prefix) { return false }
+    if prefix.length() == path.length() { return true }
+    let next = path.byteAt(prefix.length())
+    return next == 46 or next == 91
+}
+
+// True when one path is a prefix of the other (design 3.4).
 fun placesOverlap(left: String, right: String) r: Bool {
-    return false
+    return placeIsPrefix(left, right) or placeIsPrefix(right, left)
 }
 
-// Syntactic shape of a let/var initialiser. Stub: 0.
+// Syntactic shape of a let/var initialiser.
 fun initializerShape(expression: ParserExpressionNode) r: Int {
+    let kind = expression.kind
+    if kind == "Variable" or kind == "VarExpr" { return 2 }
+    if kind == "MemberAccess" or kind == "SafeNavigation" or
+        kind == "IndexAccess" { return 3 }
+    if kind == "IfExpression" or kind == "WhenExpression" { return 4 }
+    if kind == "Literal" or kind == "StructLiteral" or
+        kind == "ArrayLiteral" or kind == "StringInterpolation" or
+        kind == "Call" or kind == "MethodCall" or kind == "Closure" or
+        kind == "Binary" or kind == "Unary" or kind == "Range" or
+        kind == "IsExpression" or kind == "Await" { return 1 }
+    if kind == "TryPropagate" and expression.operands.length() > 0 {
+        if initializerShape(expression.operands[0]) == 1 { return 1 }
+    }
     return 0
+}
+
+// Number of value arms of a shape-4 initialiser.
+fun initializerArmCount(expression: ParserExpressionNode) r: Int {
+    if expression.kind == "IfExpression" {
+        if expression.operands.length() >= 3 { return 2 }
+        return 0
+    }
+    if expression.kind == "WhenExpression" {
+        return expression.arguments.length()
+    }
+    return 0
+}
+
+// Value expression of one arm of a shape-4 initialiser. The caller keeps
+// index below initializerArmCount.
+fun initializerArmAt(expression: ParserExpressionNode, index: Int)
+    r: ParserExpressionNode {
+
+    if expression.kind == "IfExpression" {
+        return expression.operands[index + 1]
+    }
+    let arm = expression.arguments[index]
+    if arm.operands.length() > 1 { return arm.operands[1] }
+    return arm
+}
+
+// True when an arm returns from the function instead of yielding a value;
+// such an arm does not take part in bindingKindMerge.
+fun initializerArmDiverges(arm: ParserExpressionNode) r: Bool {
+    return arm.kind == "ReturnExpr"
 }
 
 // Binding kind of `let`/`var` from table 3.9. sourceKind is the binding kind
 // of the named source for shape 2 (ignored otherwise); callReturnsBorrow is
-// true for shape 1 when the callee declares `r: borrow T` or `r: ref T`.
-// Shape 4 callers combine the arms with bindingKindMerge. Stub: unknown.
+// true for shape 1 when the callee declares a borrowed result.
+// Shape 4 callers combine the arms with bindingKindMerge.
 fun bindingKindForInitializer(shape: Int, declaredWithVar: Bool,
     sourceKind: Int, callReturnsBorrow: Bool) r: Int {
 
+    if shape == 1 {
+        if callReturnsBorrow { return 2 }
+        return 1
+    }
+    if shape == 2 {
+        if sourceKind == 1 or sourceKind == 2 { return sourceKind }
+        return 0
+    }
+    if shape == 3 {
+        if declaredWithVar { return 3 }
+        return 2
+    }
     return 0
 }
 
-// Combine the kinds of two if/when arms; disagreement is kind 4.
-// Stub: unknown.
+// Combine the kinds of two if/when arms. Equal kinds stay; an error kind
+// wins; an unknown arm keeps the result unknown; owner against borrow is
+// kind 4 (E_BORROW_MIXED_INIT).
 fun bindingKindMerge(left: Int, right: Int) r: Int {
+    if left == right { return left }
+    if left == 4 or right == 4 { return 4 }
+    if left == 3 or right == 3 { return 3 }
+    if left == 0 or right == 0 { return 0 }
+    return 4
+}
+
+// Binding kind of a parameter from its effective convention.
+fun bindingKindForParameter(convention: String) r: Int {
+    if convention == "own" or convention == "move" { return 1 }
+    if convention == "borrow" or convention == "ref" { return 2 }
     return 0
 }
 
 // Convention the callee really has for a parameter declared with `declared`,
 // given the callee module's level (safety_mode.seen). The default convention
 // is "borrow"; a callee on the temporary unmigrated list (level 0) keeps the
-// declared word, which is today's rule. Stub: the declared word.
+// declared word, which is today's rule.
 fun effectiveParameterConvention(declared: String, calleeLevel: Int)
     r: String {
 
+    if calleeLevel == 0 { return declared }
+    if declared == "" { return "borrow" }
     return declared
 }
 
@@ -100,9 +225,13 @@ fun conventionTransfersOwnership(convention: String) r: Bool {
 // Copy/owned query for a resolved type identity: 1 Copy, 0 owned,
 // -1 unresolved (never guess Copy). ownerCanonical is the canonical name of
 // the function or class whose generic parameters are in scope, or "".
-// Stub: -1.
 fun ownershipTypeIsCopy(registry: SemanticDeclarationRegistry,
     ownerCanonical: String, typeIdentity: String) r: Int {
 
+    if typeIdentity == "" or typeIdentity == "Unknown" { return -1 }
+    let state = registry.lifecycleIdentityPropertyState(ownerCanonical,
+        typeIdentity, "Copy")
+    if state == 1 { return 1 }
+    if state == 0 { return 0 }
     return -1
 }
