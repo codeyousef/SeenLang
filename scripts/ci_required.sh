@@ -92,8 +92,6 @@ bash -n \
     scripts/run_attested_seen.sh \
     scripts/installed_payload_fixture_worker.sh \
     tests/misc_root_tests/seen_core_004e_deterministic_context.sh \
-    tests/misc_root_tests/seen_program_artifacts_contract.sh \
-    tests/misc_root_tests/seen_program_reproducibility_contract.sh \
     tests/misc_root_tests/seen_v019_float_codegen_contract.sh \
     tests/misc_root_tests/seen_native_lto_features_contract.sh \
     tests/misc_root_tests/seen_no_fork_serial_memory_contract.sh \
@@ -197,9 +195,6 @@ bash -n \
     tests/misc_root_tests/seen_windows_abi_transform.sh \
     tests/misc_root_tests/seen_macos_package_client_packaging.sh \
     tests/misc_root_tests/test_release_packaging.sh
-tests/misc_root_tests/seen_program_artifacts_contract.sh
-SEEN_CORE_004G_FUZZ_SECONDS=0.01 \
-    tests/misc_root_tests/seen_program_reproducibility_contract.sh
 
 python3 -m py_compile \
     scripts/accelerator_gate_evidence.py \

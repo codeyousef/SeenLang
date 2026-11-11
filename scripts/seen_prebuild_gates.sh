@@ -317,8 +317,6 @@ bash -n "$SCRIPT_DIR/artifact_root.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_parallel_for_codegen_regression.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_parallel_for_runtime_v2.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_core_004e_deterministic_context.sh" \
-    "$REPO_ROOT/tests/misc_root_tests/seen_program_artifacts_contract.sh" \
-    "$REPO_ROOT/tests/misc_root_tests/seen_program_reproducibility_contract.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_atomic_text_io.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_capped_regression_rejections.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_focused_regression_entry_contract.sh" \
@@ -380,11 +378,6 @@ if rg -n 'binary="/tmp/|rm -rf /tmp/|rm -f /tmp/' \
     echo "ERROR: multilingual E2E still writes or removes host temporary paths" >&2
     exit 1
 fi
-
-echo "Prebuild gates: deterministic artifact and certification contracts..."
-bash "$REPO_ROOT/tests/misc_root_tests/seen_program_artifacts_contract.sh"
-SEEN_CORE_004G_FUZZ_SECONDS=0.01 \
-    bash "$REPO_ROOT/tests/misc_root_tests/seen_program_reproducibility_contract.sh"
 
 echo "Prebuild gates: human JSON and JUnit reporter contract..."
 bash "$REPO_ROOT/tests/misc_root_tests/seen_test_reporters_contract.sh"

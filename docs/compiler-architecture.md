@@ -155,9 +155,10 @@ physical checkout roots, while temporary outputs are published atomically.
 CORE-004G defines `seen-program-reproducibility-v1` for independent-builder
 certification of that corpus. The canonical record binds source/toolchain
 inputs, builder identities, exact artifact bytes, cleanup, cancellation, and
-bounded diagnostics. Required CI validates these contracts before bootstrap;
-release-toolchain preparation revalidates them without starting a second full
-compiler/package build.
+bounded diagnostics. `tests/misc_root_tests/seen_program_reproducibility_runtime.sh`
+builds the `tests/fixtures/core-004f/corpus` programs with two independent
+builders and two checkout roots and certifies the raw artifact bytes with
+`scripts/certify_two_builder_programs.py`.
 
 The measured native matrix requires a Linux x86-64 host and pins the CPU
 baseline to `x86-64`. It does not request cross-target compilation, which has
