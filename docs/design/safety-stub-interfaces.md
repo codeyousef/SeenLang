@@ -35,10 +35,82 @@ section 8), deleted before release:
 
 State at the `safety-stubs` tag: `moduleSafetyLevel` returns `0` for every
 module and `dropModeEnabled()` returns `false`, so no checker runs and the
-compiler behaves exactly as before. The real table and switch land on
-`safety/foundation` after the tag (work item E); merge that branch to get
-them. To exercise your checker before then, flip the stub locally in your own
-worktree and do not commit the flip.
+compiler behaves exactly as before.
+
+State on `safety/foundation` after the tag (work items E and S, merge the
+branch to get them): the table and the switch are real. A module that is not
+on the list is level `2`, so your checker runs on it as soon as it returns
+diagnostics. The compiler and the standard library are entirely on the list,
+so the self-build is unaffected.
+
+### Working with the migration list
+
+- The list is the block between `// BEGIN UNMIGRATED MODULE LIST` and
+  `// END UNMIGRATED MODULE LIST` in `typechecker/safety_mode.seen`, one
+  `unmigrated.push("<identity>")` line per module. Identities are
+  `seen_compiler.src.<dotted path>` and `seen_std.src.<dotted path>`.
+- Migrating a module means making it pass all rules and deleting its line.
+- A new compiler or standard-library module written in the old style needs a
+  line, or every rule applies to it at once.
+- Old-style tests: the runners export `SEEN_INTERNAL_UNMIGRATED_TESTS=1`
+  (default, overridable) in `scripts/seen_stage1_acceptance.sh`,
+  `scripts/run_capped_regression.sh`, `scripts/ci_required.sh`,
+  `scripts/run_ci_acceptance_group.sh` and
+  `tests/e2e_multilang/run_all_e2e.sh`; `scripts/run_attested_seen.sh` passes
+  it through its clean environment. No test source was edited.
+- New memory-safety tests must run with all rules: set
+  `SEEN_INTERNAL_UNMIGRATED_TESTS=0` on each compiler invocation, as
+  `tests/misc_root_tests/seen_safety_mode_contract.sh` does. Under the capped
+  runner the variable is otherwise `1`.
+- Invoking a compiler by hand without the variable gives all rules.
+- The switch and the drop mode are part of the object cache signature.
+
+### What changed for existing code when E and S landed
+
+One rule is already live for callers that are not on the list: an
+unannotated parameter is `borrow`, for every callee, migrated or not
+(coordinator decision). `own` and `move` consume everywhere.
+`effectiveParameterConvention(declared, calleeLevel)` returns that answer and
+ignores the level. The pre-existing `@move` tracking and the matching
+source-slot handling in codegen use
+`callerViewParameterConvention(declared, callerLevel)` instead, which keeps
+the older consume-by-default reading only when the *caller* is on the list or
+the switch is set, so unmigrated modules and old-style tests behave exactly as
+before. New checkers must use `effectiveParameterConvention`.
+
+### Known interim soundness gap
+
+A callee in a module on the unmigrated list is not checked. A checked caller
+therefore only *trusts* that such a callee treats its unannotated parameters
+as borrows and does not keep or free the argument. Without this trust every
+checked program that passes an owned value to the standard library and uses
+it again would be rejected until the whole library is migrated. This is the
+one known interim soundness gap. It closes when the list is empty, which the
+0.23.0 release gate requires.
+
+### Syntax the frozen seed accepts
+
+Compiler sources are compiled by the frozen seed (`bootstrap/stage1_frozen`,
+reports 0.10.1) in the full tier, so they may only use syntax it accepts.
+Checked with `check` on both the seed and the current 0.23.0 compiler:
+
+| Syntax | Seed | Current |
+|---|---|---|
+| `fun f(borrow x: T)`, `ref x: T`, `own x: T`, `move x: T` | accepted | accepted |
+| `fun m(ref this: T)` (typed receiver) | accepted | accepted |
+| `fun m(ref this)` (receiver without a type) | rejected, `E_TYPE_UNKNOWN` | rejected |
+| `fun f(inout x: T)` | rejected | rejected |
+| `fun f(x: borrow T)` (convention after the colon) | rejected, unknown type `borrow` | rejected |
+| `r: borrow T`, `r: ref T` result | rejected | rejected |
+| `ref x = place` | rejected, `E_BINDING_UNKNOWN` | rejected |
+| `//` comments, `unsafe { }` | accepted | accepted |
+
+The convention is a prefix of the parameter name. The design text writes some
+examples as `x: borrow T`; that spelling does not exist. Receiver conventions
+without a type, borrowed results and `ref x =` are new syntax (work item P)
+and cannot appear in compiler sources before the seed refresh. "Accepted"
+here means parsed and checked; the seed attaches no meaning to a typed `this`
+parameter beyond an ordinary parameter.
 
 ## Call sites
 
@@ -53,7 +125,8 @@ the existing checks and only when
 4. `checkUnsafeModule(program, moduleName, file, registry)`
 
 Each returned `Array<SemanticDiagnostic>` is merged by
-`semanticAppendSafetyDiagnostics`, which fails the module. Build diagnostics
+`semanticAppendSafetyDiagnostics`, which fails the module. There are no
+warnings and no warn-only mode. Build diagnostics
 with `SemanticDiagnostic.new(code, message, file, line, column)`.
 
 Arguments: `program` is the module's `ProgramNode`; `moduleName` is its
@@ -72,29 +145,40 @@ The codegen modules have no call sites yet; their owners add them.
 
 All paths are under `compiler_seen/src/`.
 
-### `typechecker/safety_mode.seen` (work item E, foundation)
+### `typechecker/safety_mode.seen` (work item E, foundation; implemented)
 
 | Function | Meaning |
 |---|---|
 | `safetyLevelLegacy() r: Int` | `0`, module is on the unmigrated list |
 | `safetyLevelStrict() r: Int` | `2`, all rules apply |
-| `safetyLevelName(level: Int) r: String` | `"legacy"` or `"strict"`, for internal messages and cache keys |
+| `safetyLevelName(level: Int) r: String` | `"legacy"` or `"strict"`, internal messages only |
 | `moduleSafetyLevel(moduleName: String) r: Int` | level of one module |
 | `moduleSafetyIsStrict(moduleName: String) r: Bool` | `moduleSafetyLevel(...) == 2` |
 | `dropModeEnabled() r: Bool` | program frees owned values automatically |
+| `safetyUnmigratedTestSwitchOn() r: Bool` | the internal switch is set |
+| `safetyUnmigratedModuleCount() r: Int` | lines left on the list |
+| `classifyModuleSafety(moduleName: String, path: String) r: Int` | driver only |
 | `setModuleSafetyLevel(moduleName: String, level: Int) r: Void` | driver only |
 | `setDropModeEnabled(enabled: Bool) r: Void` | driver only |
+| `safetyCacheSignature() r: String` | drop mode and switch, for cache keys |
 
 Other work items call only `moduleSafetyLevel`, `moduleSafetyIsStrict` and
-`dropModeEnabled`.
+`dropModeEnabled`. The driver classifies every module in
+`registerLexicalSemanticAggregateDomains` (`main_compiler.seen`), before the
+first semantic check and in the parent process, and mirrors the level into
+`SemanticDeclarationRegistry` (`registerModuleSafety`,
+`recordedModuleSafety`). A module the driver never saw is looked up in the
+list by identity.
 
-### `typechecker/ownership_rules.seen` (work item S, foundation)
+### `typechecker/ownership_rules.seen` (work item S, foundation; implemented)
 
 Pure functions shared by checkers and codegen. Place paths are strings: a
 root name then `.field` or `[]` projections (`a`, `a.b`, `a.b[]`); `""` is
-"not a place". Binding kinds: 0 unknown, 1 owner, 2 borrow, 3 error "var from
-a place" (O5), 4 error "arms disagree" (`E_BORROW_MIXED_INIT`). Initialiser
-shapes: 0 other, 1 fresh value, 2 plain name, 3 projection, 4 `if`/`when`.
+"not a place". A path is syntactic: confirm that its root names a binding,
+because `Type.member` has the same shape as `local.field`. Binding kinds:
+0 unknown, 1 owner, 2 borrow, 3 error "var from a place" (O5), 4 error "arms
+disagree" (`E_BORROW_MIXED_INIT`). Initialiser shapes: 0 other, 1 fresh
+value, 2 plain name, 3 projection, 4 `if`/`when`.
 
 | Function | Meaning |
 |---|---|
@@ -102,15 +186,24 @@ shapes: 0 other, 1 fresh value, 2 plain name, 3 projection, 4 `if`/`when`.
 | `placePathOf(expression: ParserExpressionNode) r: String` | place path or `""` |
 | `placeRoot(path: String) r: String` | root name |
 | `placeIsRoot(path: String) r: Bool` | bare local or parameter |
+| `placeIsPrefix(prefix: String, path: String) r: Bool` | `path` is `prefix` or projects from it |
 | `placesOverlap(left: String, right: String) r: Bool` | one is a prefix of the other |
 | `initializerShape(expression: ParserExpressionNode) r: Int` | shape of a `let`/`var` initialiser |
+| `initializerArmCount(expression: ParserExpressionNode) r: Int` | value arms of a shape-4 initialiser |
+| `initializerArmAt(expression: ParserExpressionNode, index: Int) r: ParserExpressionNode` | one arm's value |
+| `initializerArmDiverges(arm: ParserExpressionNode) r: Bool` | arm returns; skip it when merging |
 | `bindingKindForInitializer(shape: Int, declaredWithVar: Bool, sourceKind: Int, callReturnsBorrow: Bool) r: Int` | design table 3.9 |
 | `bindingKindMerge(left: Int, right: Int) r: Int` | combine `if`/`when` arms |
-| `effectiveParameterConvention(declared: String, calleeLevel: Int) r: String` | default convention is `borrow`; unmigrated callees keep today's rule |
+| `bindingKindForParameter(convention: String) r: Int` | owner for `own`/`move`, borrow for `borrow`/`ref` |
+| `effectiveParameterConvention(declared: String, calleeLevel: Int) r: String` | `""` is `borrow` for every callee; the level no longer changes the answer |
+| `callerViewParameterConvention(declared: String, callerLevel: Int) r: String` | only for the older `@move` path and codegen: the declared word for an unmigrated caller, else the effective convention |
 | `conventionTransfersOwnership(convention: String) r: Bool` | argument is moved into the callee |
 | `ownershipTypeIsCopy(registry: SemanticDeclarationRegistry, ownerCanonical: String, typeIdentity: String) r: Int` | 1 Copy, 0 owned, -1 unresolved; `ownerCanonical` is the function or class whose generic parameters are in scope, or `""` |
 
-All are stubs at the tag except `conventionTransfersOwnership`.
+Limits to know: every element is one path `[]` (rule A4's index
+disjointness is the borrow checker's refinement); `Cast`, `?:` and `??`
+initialisers are shape 0 and therefore kind unknown; a projection of a call
+result (`f().x`) is shape 3 with path `""`.
 
 ### `typechecker/local_types.seen` (work item T1)
 

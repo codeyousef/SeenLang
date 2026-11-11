@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# 0.23.0 release gate for the memory-safety migration (FEL-3125, design
+# section 8.4). Seen ships one rule set for all code. This gate FAILS while
+# any part of the temporary internal migration mechanism remains:
+#   1. the unmigrated-module list in typechecker/safety_mode.seen is non-empty;
+#   2. any script or test still references the internal test switch;
+#   3. any removed user-facing knob exists in the compiler.
+# While the list is non-empty there is one known interim soundness gap: a
+# checked caller trusts an unmigrated, unchecked callee to treat its
+# unannotated parameters as borrows (typechecker/ownership_rules.seen). An
+# empty list, which this gate requires, closes it.
+# It is expected to fail during development and is deliberately not part of
+# scripts/seen_stage1_acceptance.sh or scripts/ci_required.sh. It needs no
+# compiler and only reads tracked source files.
+set -euo pipefail
+
+ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+SAFETY_MODE="$ROOT_DIR/compiler_seen/src/typechecker/safety_mode.seen"
+SELF="tests/misc_root_tests/seen_safety_migration_release_gate.sh"
+SWITCH=SEEN_INTERNAL_UNMIGRATED_TESTS
+failures=0
+
+report() {
+    failures=$((failures + 1))
+    echo "RELEASE GATE: $*" >&2
+}
+
+cd "$ROOT_DIR"
+
+# 1. Unmigrated-module list.
+if [ -f "$SAFETY_MODE" ]; then
+    unmigrated=$(awk '
+        /^\/\/ BEGIN UNMIGRATED MODULE LIST/ { inside = 1; next }
+        /^\/\/ END UNMIGRATED MODULE LIST/ { inside = 0 }
+        inside && /\.push\("/ { count++ }
+        END { print count + 0 }' "$SAFETY_MODE")
+    if [ "$unmigrated" -gt 0 ]; then
+        report "$unmigrated module(s) are still on the unmigrated list in compiler_seen/src/typechecker/safety_mode.seen"
+    fi
+    grep -q '^// BEGIN UNMIGRATED MODULE LIST' "$SAFETY_MODE" &&
+        report "the unmigrated-module list section still exists in safety_mode.seen"
+fi
+
+# 2. Internal test switch.
+switch_files=$(git grep -l -F "$SWITCH" -- . ":!$SELF" ':!docs' || true)
+if [ -n "$switch_files" ]; then
+    report "the internal switch $SWITCH is still referenced by:"
+    printf '%s\n' "$switch_files" | sed 's/^/    /' >&2
+fi
+
+# 3. Removed user-facing knobs.
+knob_files=$(git grep -l -E -e '--safety[= ]' -e '//! *safety:' \
+    -e 'E_SAFETY_PRAGMA' -e 'E_SAFETY_MIXED_DROP_MODE' \
+    -e 'W_SAFETY_LEGACY_IMPORT' -- compiler_seen/src seen_std/src || true)
+if [ -n "$knob_files" ]; then
+    report "a removed user-facing safety knob exists in:"
+    printf '%s\n' "$knob_files" | sed 's/^/    /' >&2
+fi
+manifest_key_files=$(git grep -l -E '^[[:space:]]*safety[[:space:]]*=' \
+    -- '*Seen.toml' || true)
+if [ -n "$manifest_key_files" ]; then
+    report "a manifest declares a safety key:"
+    printf '%s\n' "$manifest_key_files" | sed 's/^/    /' >&2
+fi
+
+if [ "$failures" -gt 0 ]; then
+    echo "FAIL: memory-safety migration is not complete ($failures finding(s)); 0.23.0 must not ship" >&2
+    exit 1
+fi
+echo "PASS: memory-safety migration complete; no temporary mechanism remains"
