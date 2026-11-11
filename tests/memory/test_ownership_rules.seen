@@ -1,0 +1,225 @@
+// Unit tests for the shared ownership kernel (work item S, FEL-3125):
+// place paths, initialiser shapes, the binding-kind table of design
+// section 3.9, effective parameter conventions and the Copy/owned query.
+import bootstrap.owned_frontend.{runOwnedFrontendCompat}
+import parser.real_parser.{ProgramNode, StatementNode, ParserExpressionNode}
+import typechecker.semantic_registry.{SemanticDeclarationRegistry,
+    semanticCanonicalDeclaration}
+import typechecker.lexical_semantic.{runLexicalSemanticPass}
+import typechecker.ownership_rules.{placePathOf, placeRoot, placeIsRoot,
+    placeIsPrefix, placesOverlap, initializerShape, initializerArmCount,
+    initializerArmAt, initializerArmDiverges, bindingKindForInitializer,
+    bindingKindMerge, bindingKindForParameter, effectiveParameterConvention,
+    conventionTransfersOwnership, ownershipTypeIsCopy, bindingKindUnknown,
+    bindingKindOwner, bindingKindBorrow, bindingKindMoveFromPlace,
+    bindingKindMixed}
+
+var g_failures: Int = 0
+
+fun expectInt(label: String, actual: Int, expected: Int) r: Void {
+    if actual != expected {
+        g_failures = g_failures + 1
+        println("FAIL: " + label + ": got " + actual.toString() +
+            ", expected " + expected.toString())
+    }
+}
+
+fun expectText(label: String, actual: String, expected: String) r: Void {
+    if actual != expected {
+        g_failures = g_failures + 1
+        println("FAIL: " + label + ": got '" + actual + "', expected '" +
+            expected + "'")
+    }
+}
+
+fun expectTrue(label: String, actual: Bool) r: Void {
+    if not actual {
+        g_failures = g_failures + 1
+        println("FAIL: " + label)
+    }
+}
+
+fun checkPlaceStrings() r: Void {
+    expectText("root of a", placeRoot("a"), "a")
+    expectText("root of a.b[]", placeRoot("a.b[]"), "a")
+    expectText("root of a[].b", placeRoot("a[].b"), "a")
+    expectText("root of empty", placeRoot(""), "")
+    expectTrue("a is a root", placeIsRoot("a"))
+    expectTrue("a.b is not a root", not placeIsRoot("a.b"))
+    expectTrue("a[] is not a root", not placeIsRoot("a[]"))
+    expectTrue("empty is not a root", not placeIsRoot(""))
+    expectTrue("a prefixes a.b", placeIsPrefix("a", "a.b"))
+    expectTrue("a.b prefixes a.b[]", placeIsPrefix("a.b", "a.b[]"))
+    expectTrue("a.b does not prefix a", not placeIsPrefix("a.b", "a"))
+    expectTrue("a does not prefix ab", not placeIsPrefix("a", "ab"))
+    expectTrue("a.b does not prefix a.bc", not placeIsPrefix("a.b", "a.bc"))
+    expectTrue("a overlaps a", placesOverlap("a", "a"))
+    expectTrue("a overlaps a.b", placesOverlap("a", "a.b"))
+    expectTrue("a.b[] overlaps a", placesOverlap("a.b[]", "a"))
+    expectTrue("a.b and a.c are disjoint", not placesOverlap("a.b", "a.c"))
+    expectTrue("a and b are disjoint", not placesOverlap("a", "b"))
+    expectTrue("empty overlaps nothing", not placesOverlap("", "a"))
+}
+
+fun checkBindingTable() r: Void {
+    let unknown = bindingKindUnknown()
+    let owner = bindingKindOwner()
+    let borrowed = bindingKindBorrow()
+    let fromPlace = bindingKindMoveFromPlace()
+    let mixed = bindingKindMixed()
+    // Row 1: literal, constructor, call returning T.
+    expectInt("fresh let", bindingKindForInitializer(1, false, 0, false), owner)
+    expectInt("fresh var", bindingKindForInitializer(1, true, 0, false), owner)
+    // Row 5: call returning a borrow.
+    expectInt("borrowed call", bindingKindForInitializer(1, false, 0, true), borrowed)
+    // Row 2: name of an owner.
+    expectInt("name of owner", bindingKindForInitializer(2, false, owner, false), owner)
+    expectInt("var name of owner", bindingKindForInitializer(2, true, owner, false), owner)
+    // Row 3: name of a borrow.
+    expectInt("name of borrow", bindingKindForInitializer(2, false, borrowed, false), borrowed)
+    expectInt("name of unknown", bindingKindForInitializer(2, false, unknown, false), unknown)
+    // Row 4: field, element or safe-navigation path.
+    expectInt("let projection", bindingKindForInitializer(3, false, 0, false), borrowed)
+    expectInt("var projection", bindingKindForInitializer(3, true, 0, false), fromPlace)
+    // Row 6 is decided arm by arm.
+    expectInt("conditional", bindingKindForInitializer(4, false, 0, false), unknown)
+    expectInt("other", bindingKindForInitializer(0, false, 0, false), unknown)
+    expectInt("merge owner owner", bindingKindMerge(owner, owner), owner)
+    expectInt("merge borrow borrow", bindingKindMerge(borrowed, borrowed), borrowed)
+    expectInt("merge owner borrow", bindingKindMerge(owner, borrowed), mixed)
+    expectInt("merge borrow owner", bindingKindMerge(borrowed, owner), mixed)
+    expectInt("merge owner unknown", bindingKindMerge(owner, unknown), unknown)
+    expectInt("merge place error", bindingKindMerge(owner, fromPlace), fromPlace)
+    expectInt("merge mixed wins", bindingKindMerge(mixed, fromPlace), mixed)
+}
+
+fun checkConventions() r: Void {
+    // Default convention: borrow.
+    expectText("default", effectiveParameterConvention("", 2), "borrow")
+    expectText("own", effectiveParameterConvention("own", 2), "own")
+    expectText("move", effectiveParameterConvention("move", 2), "move")
+    expectText("ref", effectiveParameterConvention("ref", 2), "ref")
+    expectText("borrow", effectiveParameterConvention("borrow", 2), "borrow")
+    // A callee on the unmigrated list keeps the declared word.
+    expectText("unmigrated default", effectiveParameterConvention("", 0), "")
+    expectText("unmigrated ref", effectiveParameterConvention("ref", 0), "ref")
+    expectTrue("own transfers", conventionTransfersOwnership("own"))
+    expectTrue("move transfers", conventionTransfersOwnership("move"))
+    expectTrue("unannotated unmigrated transfers", conventionTransfersOwnership(""))
+    expectTrue("borrow keeps", not conventionTransfersOwnership("borrow"))
+    expectTrue("ref keeps", not conventionTransfersOwnership("ref"))
+    expectTrue("default keeps", not conventionTransfersOwnership(
+        effectiveParameterConvention("", 2)))
+    expectInt("own parameter owns", bindingKindForParameter("own"), 1)
+    expectInt("move parameter owns", bindingKindForParameter("move"), 1)
+    expectInt("borrow parameter borrows", bindingKindForParameter("borrow"), 2)
+    expectInt("ref parameter borrows", bindingKindForParameter("ref"), 2)
+    expectInt("unannotated unmigrated parameter", bindingKindForParameter(""), 0)
+}
+
+fun probeSource() r: String {
+    return "class Crate {\n" +
+        "    var value: Int\n" +
+        "    var items: Array<Int>\n" +
+        "    var inner: Crate?\n" +
+        "}\n" +
+        "fun makeCrate() r: Crate {\n" +
+        "    return Crate{ value: 1, items: Array<Int>(), inner: null }\n" +
+        "}\n" +
+        "fun probe(flag: Bool) r: Int {\n" +
+        "    let a = 1\n" +
+        "    let b = Crate{ value: 1, items: Array<Int>(), inner: null }\n" +
+        "    let c = makeCrate()\n" +
+        "    let d = b\n" +
+        "    let e = b.value\n" +
+        "    let f = b.items[0]\n" +
+        "    let g = if flag { b } else { c }\n" +
+        "    let h = b.value + 1\n" +
+        "    let k = b.inner?.value\n" +
+        "    let m = b.items.length()\n" +
+        "    let n = makeCrate().value\n" +
+        "    return a\n" +
+        "}\n"
+}
+
+fun checkStatement(statement: StatementNode, name: String, shape: Int,
+    path: String) r: Void {
+
+    expectText("statement binds " + name, statement.variableName, name)
+    expectInt("shape of " + name + " (" + statement.initializer.kind + ")",
+        initializerShape(statement.initializer), shape)
+    expectText("path of " + name + " (" + statement.initializer.kind + ")",
+        placePathOf(statement.initializer), path)
+}
+
+fun checkParsedShapes() r: Void {
+    let owner = runOwnedFrontendCompat(probeSource(), "probe.seen", "en")
+    let frontend = owner.result
+    expectTrue("probe source parses", frontend.success)
+    if not frontend.success { return }
+    let program = frontend.program
+    expectInt("probe item count", program.items.length(), 3)
+    if program.items.length() != 3 { return }
+    let body = program.items[2].function.body
+    expectInt("probe statement count", body.statements.length(), 12)
+    if body.statements.length() != 12 { return }
+    checkStatement(body.statements[0], "a", 1, "")
+    checkStatement(body.statements[1], "b", 1, "")
+    checkStatement(body.statements[2], "c", 1, "")
+    checkStatement(body.statements[3], "d", 2, "b")
+    checkStatement(body.statements[4], "e", 3, "b.value")
+    checkStatement(body.statements[5], "f", 3, "b.items[]")
+    checkStatement(body.statements[6], "g", 4, "")
+    checkStatement(body.statements[7], "h", 1, "")
+    checkStatement(body.statements[8], "k", 3, "b.inner.value")
+    checkStatement(body.statements[9], "m", 1, "")
+    checkStatement(body.statements[10], "n", 3, "")
+    let conditional = body.statements[6].initializer
+    expectInt("if arm count", initializerArmCount(conditional), 2)
+    if initializerArmCount(conditional) == 2 {
+        let first = initializerArmAt(conditional, 0)
+        let second = initializerArmAt(conditional, 1)
+        expectText("first arm", placePathOf(first), "b")
+        expectText("second arm", placePathOf(second), "c")
+        expectTrue("arms yield values", not initializerArmDiverges(first) and
+            not initializerArmDiverges(second))
+        // b and c are both owners, so the binding is an owner.
+        let firstKind = bindingKindForInitializer(initializerShape(first),
+            false, bindingKindOwner(), false)
+        let secondKind = bindingKindForInitializer(initializerShape(second),
+            false, bindingKindOwner(), false)
+        expectInt("if of two owners", bindingKindMerge(firstKind, secondKind),
+            bindingKindOwner())
+    }
+
+    let registry = SemanticDeclarationRegistry.new()
+    let checked = runLexicalSemanticPass(program, "probe", "probe.seen",
+        registry)
+    expectTrue("probe source passes the semantic foundation", checked.success)
+    expectInt("Int is Copy", ownershipTypeIsCopy(registry, "", "Int"), 1)
+    expectInt("Bool is Copy", ownershipTypeIsCopy(registry, "", "Bool"), 1)
+    expectInt("String is owned", ownershipTypeIsCopy(registry, "", "String"), 0)
+    expectInt("Crate is owned", ownershipTypeIsCopy(registry, "",
+        semanticCanonicalDeclaration("probe", "Crate")), 0)
+    expectInt("empty identity is unresolved",
+        ownershipTypeIsCopy(registry, "", ""), -1)
+    expectInt("Unknown identity is unresolved",
+        ownershipTypeIsCopy(registry, "", "Unknown"), -1)
+    expectInt("missing type is unresolved",
+        ownershipTypeIsCopy(registry, "", "probe::Missing"), -1)
+    owner.release()
+}
+
+fun main() r: Int {
+    checkPlaceStrings()
+    checkBindingTable()
+    checkConventions()
+    checkParsedShapes()
+    if g_failures == 0 {
+        println("PASS: ownership rules kernel")
+        return 0
+    }
+    println("FAIL: ownership rules kernel: " + g_failures.toString() +
+        " mismatch(es)")
+    return 1
+}
