@@ -204,16 +204,33 @@ fun bindingKindForParameter(convention: String) r: Int {
     return 0
 }
 
-// Convention the callee really has for a parameter declared with `declared`,
-// given the callee module's level (safety_mode.seen). The default convention
-// is "borrow"; a callee on the temporary unmigrated list (level 0) keeps the
-// declared word, which is today's rule.
+// Convention a parameter declared with `declared` has: an unannotated
+// parameter is "borrow" for every callee, migrated or not; `own` and `move`
+// consume everywhere. calleeLevel (safety_mode.seen) is accepted so callers
+// keep stating whose rule they ask about, but it no longer changes the answer.
+//
+// Interim soundness gap: a callee in a module on the temporary unmigrated
+// list is not checked, so it is only trusted to treat its unannotated
+// parameters as borrows. The gap closes when the list is empty, which the
+// 0.23.0 release gate requires.
 fun effectiveParameterConvention(declared: String, calleeLevel: Int)
     r: String {
 
-    if calleeLevel == 0 { return declared }
     if declared == "" { return "borrow" }
     return declared
+}
+
+// Convention as seen by the older @move tracking of an unmigrated caller
+// (level 0): the declared word, so an unannotated parameter still consumes
+// and unmigrated modules and old-style tests behave exactly as before. Any
+// other caller sees effectiveParameterConvention. Only the pre-existing
+// @move path in lexical_semantic.seen and the matching source-slot handling
+// in codegen use this; new checkers use effectiveParameterConvention.
+fun callerViewParameterConvention(declared: String, callerLevel: Int)
+    r: String {
+
+    if callerLevel == 0 { return declared }
+    return effectiveParameterConvention(declared, callerLevel)
 }
 
 // True when passing an argument under this effective convention transfers

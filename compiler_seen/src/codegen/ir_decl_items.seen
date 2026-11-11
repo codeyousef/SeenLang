@@ -17,9 +17,6 @@ import codegen.ir_module_emit.{isRuntimeBackedStringCompatFunctionImpl}
 import codegen.ir_module_function_identity.{registerModuleFreeFunctionDeclarationImpl,
     registerModuleFreeFunctionNativeSymbolImpl, g_moduleFunctionOwner}
 import codegen.ir_generic_aggregate.{genericAggregateTrustedDefaultDeclarationImpl}
-import typechecker.safety_mode.{moduleSafetyLevel}
-import typechecker.ownership_rules.{effectiveParameterConvention,
-    conventionTransfersOwnership}
 
 class DeclarationItemContext {
     var structNames: Array<String>
@@ -199,26 +196,21 @@ fun registerFunctionParamDefaultMetadataIntoStateImpl(fn: FunctionNode,
 fun registerFunctionBorrowMetadataIntoStateImpl(fn: FunctionNode,
     implFuncName: String, state: DeclarationPassState) r: Void {
 
-    // Codegen and the checker share one rule (typechecker/ownership_rules):
-    // the default convention is borrow, except for a callee in a module on
-    // the temporary unmigrated list, which keeps the older rule. A scan with
-    // no module owner keeps the older rule too.
-    var calleeLevel = 0
-    if g_moduleFunctionOwner != "" {
-        calleeLevel = moduleSafetyLevel(g_moduleFunctionOwner)
-    }
+    // "|name:index|" marks a parameter declared borrow or ref. "|!name:index|"
+    // marks one declared own or move, so a call site can tell a consuming
+    // parameter from an unannotated one (ir_call_args_driver.seen).
     var paramIdx = 0
     while paramIdx < fn.params.length() {
         let rawTypeName = fn.params[paramIdx].paramType.typeName
-        var declaredConvention = ""
-        if rawTypeName.startsWith("borrow:") { declaredConvention = "borrow" }
-        else if rawTypeName.startsWith("ref:") { declaredConvention = "ref" }
-        else if rawTypeName.startsWith("move:") { declaredConvention = "move" }
-        else if rawTypeName.startsWith("own:") { declaredConvention = "own" }
-        if not conventionTransfersOwnership(effectiveParameterConvention(
-            declaredConvention, calleeLevel)) {
+        if rawTypeName.startsWith("borrow:") or
+            rawTypeName.startsWith("ref:") {
 
             state.funcBorrowParams = state.funcBorrowParams + "|" +
+                implFuncName + ":" + paramIdx.toString() + "|"
+        } else if rawTypeName.startsWith("own:") or
+            rawTypeName.startsWith("move:") {
+
+            state.funcBorrowParams = state.funcBorrowParams + "|!" +
                 implFuncName + ":" + paramIdx.toString() + "|"
         }
         paramIdx = paramIdx + 1
