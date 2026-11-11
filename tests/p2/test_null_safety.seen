@@ -1,5 +1,82 @@
+// Null handling that the current compiler implements: a reference can hold
+// null, null compares equal only to null, and null-terminated structures can
+// be walked safely when every dereference is guarded by a null check.
+class Entry {
+    var key: Int
+    var value: Int
+    var next: Entry
+}
+
+fun find(head: Entry, key: Int) r: Entry {
+    var cur = head
+    while cur != null {
+        if cur.key == key {
+            return cur
+        }
+        cur = cur.next
+    }
+    return null
+}
+
+fun valueOr(head: Entry, key: Int, fallback: Int) r: Int {
+    let hit = find(head, key)
+    if hit == null {
+        return fallback
+    }
+    return hit.value
+}
+
 fun main() r: Int {
-    var x = 42
+    var failed = 0
+    var head: Entry = null
+    if head != null {
+        println("FAIL: a null reference compared unequal to null")
+        failed = failed + 1
+    }
+    if valueOr(head, 1, 0 - 1) != 0 - 1 {
+        println("FAIL: lookup in an empty list did not return the fallback")
+        failed = failed + 1
+    }
+
+    var i = 1
+    while i <= 5 {
+        head = Entry{key: i, value: i * 10, next: head}
+        i = i + 1
+    }
+    if head == null {
+        println("FAIL: a live reference compared equal to null")
+        failed = failed + 1
+    }
+    if valueOr(head, 3, 0 - 1) != 30 {
+        println("FAIL: present key not found")
+        failed = failed + 1
+    }
+    if valueOr(head, 9, 0 - 1) != 0 - 1 {
+        println("FAIL: missing key did not return the fallback")
+        failed = failed + 1
+    }
+    if find(head, 9) != null {
+        println("FAIL: missing key returned a non-null reference")
+        failed = failed + 1
+    }
+
+    // Walk to the null terminator and count the nodes.
+    var count = 0
+    var cur = head
+    while cur != null {
+        count = count + 1
+        let next = cur.next
+        cur.free()
+        cur = next
+    }
+    if count != 5 or cur != null {
+        println("FAIL: list walk did not stop at the null terminator")
+        failed = failed + 1
+    }
+
+    if failed > 0 {
+        return 1
+    }
     println("PASS: null_safety")
     return 0
 }
