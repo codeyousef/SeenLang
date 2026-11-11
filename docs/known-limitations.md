@@ -100,8 +100,9 @@ the nondeterministic usage where allowed.
   [Concurrency](concurrency.md).
 - Null safety is a run-time guarantee for class handles: a null field access,
   method call or array index stops the program with a source location. The
-  static side is partial. The compiler rejects a member of `T` used on a `T?`
-  local or parameter, but it does not yet reject `null` assigned to, returned
+  static side is partial. The compiler rejects a field of `T` read through a
+  `T?` local or parameter (a method of `T` called that way fails at link time
+  instead), but it does not yet reject `null` assigned to, returned
   as, or passed for a non-nullable class type, does not narrow a `T?` after a
   null comparison, and does not check member chains whose receiver is not a
   simple binding.

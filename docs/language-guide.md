@@ -532,8 +532,8 @@ if account != null {
 
 The check applies to all code and has no compiler switch.
 
-A `T?` value is an `Option<T>` box, not a `T`. Using a member of `T` on it
-without a check is a compile error (`E_NULLABLE_UNCHECKED`); use `if let`,
+A `T?` value is an `Option<T>` box, not a `T`. Reading a field of `T` through
+it without a check is a compile error (`E_NULLABLE_UNCHECKED`); use `if let`,
 `?.`, `??`, or the `Option` methods (`isSome()`, `isNone()`, `unwrap()`,
 `unwrapOr(...)`, `expect(...)`) first. The compiler does not yet reject
 assigning `null` to a non-nullable class type, so the runtime check above is

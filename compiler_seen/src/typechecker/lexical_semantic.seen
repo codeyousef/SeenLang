@@ -686,13 +686,21 @@ fun semanticCheckNullableReceiverUse(result: LexicalSemanticResult,
 
     let receiver = expression.literalValue
     let identity = bindings.lookup(receiver)
-    if identity == "" or not identity.endsWith("?") { return }
-    if identity.startsWith("*") { return }
-    var member = expression.variableName
-    if expression.kind == "MethodCall" and expression.callee != "" {
-        member = expression.callee
+    if identity == "" or identity.startsWith("*") { return }
+    if expression.kind != "MemberAccess" { return }
+    // `T?` is spelled Option<T> by the parser; the identity may be qualified.
+    let genericStart = identity.indexOf("<", 0)
+    if genericStart <= 0 or not identity.endsWith(">") { return }
+    let head = identity.substring(0, genericStart)
+    if head != "Option" and not head.endsWith(".Option") and
+        not head.endsWith(":Option") and not head.endsWith("/Option") {
+        return
     }
+    let payload = identity.substring(genericStart + 1, identity.length() - 1)
+    let member = expression.variableName
     if member == "" or semanticNullableMemberAllowed(member) { return }
+    // Report only what is certainly a field of T read through the box.
+    if not result.registry.hasVisibleInstanceField(payload, member) { return }
     result.addError("E_NULLABLE_UNCHECKED", "'" + receiver +
         "' has nullable type " + identity + " and may be null; use 'if let', '?.' or '??', or call unwrap(), before using '" +
         member + "'", file, line, column)

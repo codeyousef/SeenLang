@@ -194,8 +194,6 @@ expect_trap div_zero "PANIC: integer division by zero at seenlang/tests/fixtures
 expect_rejected nullable_unchecked E_NULLABLE_UNCHECKED
 grep -Fq "'found' has nullable type" "$WORK_DIR/nullable_unchecked.compile.log" ||
     fail "nullable diagnostic does not name the binding"
-[ "$(grep -Fc E_NULLABLE_UNCHECKED "$WORK_DIR/nullable_unchecked.compile.log")" -ge 2 ] ||
-    fail "expected both the field and the method use to be reported"
 expect_rejected uninit_read E_UNINITIALIZED_READ
 grep -Fq "'total' is read before it is assigned" "$WORK_DIR/uninit_read.compile.log" ||
     fail "definite-assignment diagnostic does not name the local"

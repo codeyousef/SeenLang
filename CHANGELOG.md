@@ -660,7 +660,7 @@ Foundations**.
 - `--panic-on-overflow` works again: it produced IR the optimizer rejected.
 - A local declared without an initializer starts at the zero value of its
   type instead of an undefined stack value.
-- Two new compile errors: `E_NULLABLE_UNCHECKED` for a member of `T` used on a
+- Two new compile errors: `E_NULLABLE_UNCHECKED` for a field of `T` read through a
   `T?` binding without `if let`, `?.`, `??` or an `Option` method, and
   `E_UNINITIALIZED_READ` for a scalar or `String` local read before any
   assignment in straight-line code. Programs that relied on either were
