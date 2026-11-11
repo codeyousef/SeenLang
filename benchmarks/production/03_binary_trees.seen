@@ -3,35 +3,43 @@ Binary Trees Benchmark
 Allocation stress test: builds and frees real binary trees (each node owns
 two heap-allocated children), as in the Computer Language Benchmarks Game.
 Checksum = total number of nodes counted by walking every tree.
+Child links are plain `TreeNode` references plus a leaf flag. The more obvious
+`Option<TreeNode>` fields are not used: in 0.23.0-dev each `Some(...)` is a
+separate heap box that is never released, which made this program peak at
+3.4 GB and run about 8x slower (see benchmarks/results/language_comparison_notes.md).
 Protocol (benchmarks/run_language_comparison.sh): the workload runs exactly once,
 prints one `Checksum:` line; the runner measures process wall time and peak RSS.
 ///
 
 class TreeNode {
-    var left: Option<TreeNode>
-    var right: Option<TreeNode>
+    var left: TreeNode
+    var right: TreeNode
+    var leaf: Int
 }
 
 fun bottom_up_tree(depth: Int) -> TreeNode {
-    let node = TreeNode { left: None<TreeNode>(), right: None<TreeNode>() }
+    let node = TreeNode()
     if depth > 0 {
-        node.left = Some<TreeNode>(bottom_up_tree(depth - 1))
-        node.right = Some<TreeNode>(bottom_up_tree(depth - 1))
+        node.left = bottom_up_tree(depth - 1)
+        node.right = bottom_up_tree(depth - 1)
+        node.leaf = 0
+    } else {
+        node.leaf = 1
     }
     return node
 }
 
 fun item_check(node: TreeNode) -> Int {
-    if node.left.isNone() {
+    if node.leaf != 0 {
         return 1
     }
-    return 1 + item_check(node.left.unwrap()) + item_check(node.right.unwrap())
+    return 1 + item_check(node.left) + item_check(node.right)
 }
 
 fun free_tree(node: TreeNode) -> Void {
-    if node.left.isSome() {
-        free_tree(node.left.unwrap())
-        free_tree(node.right.unwrap())
+    if node.leaf == 0 {
+        free_tree(node.left)
+        free_tree(node.right)
     }
     node.free()
 }
