@@ -16,16 +16,10 @@ fun isBoxedOptionSeenTypeImpl(seenType: String) r: Bool {
 fun emitBoxedOptionNullComparisonImpl(output: StringBuilder,
     regBox: Array<Int>, optionReg: String, equalsNull: Bool) r: String {
 
-    let optionPtrReg = getNextRegFn(regBox)
-    output.append("  " + optionPtrReg + " = inttoptr i64 " + optionReg +
-        " to ptr\n")
-    let tagPtrReg = getNextRegFn(regBox)
-    output.append("  " + tagPtrReg +
-        " = getelementptr inbounds { i1, i64 }, ptr " + optionPtrReg +
-        ", i32 0, i32 0\n")
+    // FEL-3121: a zero handle (an unset `T?`) is null too, never a load.
     let hasValueReg = getNextRegFn(regBox)
-    output.append("  " + hasValueReg + " = load i1, ptr " + tagPtrReg +
-        "\n")
+    output.append("  " + hasValueReg + " = call i1 @__seen_opt_has(i64 " +
+        optionReg + ")\n")
     if not equalsNull {
         return hasValueReg
     }
