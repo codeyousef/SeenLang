@@ -27,7 +27,7 @@ import codegen.ir_variable_driver.{generateVariableState}
 import codegen.ir_when_expression_driver.{generateWhenExpressionState}
 import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_expr_type_driver.{normalizeLinkReceiverState, isLinkBuiltinCallState}
-import codegen.ir_link_gen.{linkLoweringActive, isLinkTypeName, isLinkableClassName, isLinkDerefNode, makeLinkVariableNode, linkIsSimpleReceiverName, linkBaseTypeName, linkBuiltinMethodMutates, linkMarkReceiverSpine, linkPinDepth, emitLinkPinReleasesDownTo, emitLinkCheckedAccess, emitLinkMakeInline, emitLinkMakeChecked, emitLinkIsAlive, emitLinkableFree}
+import codegen.ir_link_gen.{linkFieldTypeIsCopy, linkLoweringActive, isLinkTypeName, isLinkableClassName, isLinkDerefNode, makeLinkVariableNode, linkIsSimpleReceiverName, linkBaseTypeName, linkBuiltinMethodMutates, linkMarkReceiverSpine, linkPinDepth, emitLinkPinReleasesDownTo, emitLinkCheckedAccess, emitLinkMakeInline, emitLinkMakeChecked, emitLinkIsAlive, emitLinkableFree}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.type_registry_core.{findStructReg}
 
@@ -365,6 +365,27 @@ fun linkTypeIsUserClassState(seenType: String) r: Bool {
     return findStructReg(base, getGlobalStructNamesImpl()) >= 0
 }
 
+// An owned field of a linked object passed as an argument is borrowed for the
+// whole call (L3): pin the object it was reached through. The caller releases
+// with emitLinkPinReleasesDownTo after the call.
+fun pinLinkFieldArgumentsState(ctx: CodegenLoweringContext,
+    arguments: Array<ParserExpressionNode>) r: Void {
+
+    var i = 0
+    while i < arguments.length() {
+        let argument = arguments[i]
+        if argument.kind == "MemberAccess" {
+            let fieldType = inferLoweredExpressionType(ctx, argument)
+            if argument.operands.length() > 0 and
+                isLinkDerefNode(argument.operands[0]) and
+                not linkFieldTypeIsCopy(fieldType) {
+                linkMarkReceiverSpine(argument, "pin")
+            }
+        }
+        i = i + 1
+    }
+}
+
 fun generateLinkAwareMethodCallState(ctx: CodegenLoweringContext,
     output: StringBuilder, expr: ParserExpressionNode,
     varNames: Array<String>, varRegs: Array<String>,
@@ -406,6 +427,7 @@ fun generateLinkAwareMethodCallState(ctx: CodegenLoweringContext,
     // receiver was reached through for the duration of a user method, and
     // require an unborrowed target before a collection is mutated in place.
     let pinDepth = linkPinDepth()
+    pinLinkFieldArgumentsState(ctx, expr.arguments)
     if expr.operands.length() > 0 {
         if linkTypeIsUserClassState(receiverType) {
             linkMarkReceiverSpine(receiverExpr, "pin")
@@ -448,6 +470,14 @@ fun generateExpressionState(ctx: CodegenLoweringContext,
     if expr.kind == "Call" {
         if linkLoweringActive() and isLinkBuiltinCallState(expr) {
             return generateLinkBuiltinCallState(ctx, output, expr)
+        }
+        if linkLoweringActive() {
+            let argumentPinDepth = linkPinDepth()
+            pinLinkFieldArgumentsState(ctx, expr.arguments)
+            let pinnedCallReg = lowerCallExpression(ctx, expr)
+            emitLinkPinReleasesDownTo(output, argumentPinDepth, false)
+            state.boundsCheckLabelCount = getFeatureBoundsCheckLabelCountImpl()
+            return pinnedCallReg
         }
         let callReg = lowerCallExpression(ctx, expr)
         state.boundsCheckLabelCount = getFeatureBoundsCheckLabelCountImpl()

@@ -94,6 +94,123 @@ fun semanticTypeArgumentIsLinkable(result: LexicalSemanticResult,
     return result.registry.isLinkableDeclaration(identity)
 }
 
+// Base type name of an identity or source spelling: no Option<...> or Link<...>
+// wrapper handling, no generic arguments, no trailing '?'.
+fun semanticLinkSpellingBase(spelling: String) r: String {
+    var text = spelling
+    if text.endsWith("?") { text = text.substring(0, text.length() - 1) }
+    let open = text.indexOf("<", 0)
+    if open > 0 { text = text.substring(0, open) }
+    return text
+}
+
+// Target of a link-typed identity (`Link<T>`, `Link<T>?`, `Option<Link<T>>`),
+// or "" when the identity is not a link.
+fun semanticLinkTargetOf(identity: String) r: String {
+    var text = identity
+    if text.endsWith("?") { text = text.substring(0, text.length() - 1) }
+    if text.startsWith("Option<Link<") and text.endsWith(">>") {
+        text = text.substring(7, text.length() - 1)
+    }
+    if not text.startsWith("Link<") or not text.endsWith(">") { return "" }
+    return text.substring(5, text.length() - 1)
+}
+
+// Declared type spelling of `fieldName` in class `ownerCanonical`, or "".
+fun semanticLinkFieldSpelling(result: LexicalSemanticResult,
+    ownerCanonical: String, fieldName: String) r: String {
+
+    var i = 0
+    while i < result.registry.lifecycleFieldOwners.length() {
+        if result.registry.lifecycleFieldOwners[i] == ownerCanonical and
+            result.registry.lifecycleFieldNames[i] == fieldName {
+            return result.registry.lifecycleFieldTypeNames[i]
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+// Canonical declaration for a type spelling seen from `moduleName`.
+fun semanticLinkCanonicalOf(result: LexicalSemanticResult, moduleName: String,
+    spelling: String) r: String {
+
+    let base = semanticLinkSpellingBase(spelling)
+    if base == "" { return "" }
+    if result.registry.findCanonical(base) >= 0 { return base }
+    return result.registry.resolveTypeBase(moduleName, base)
+}
+
+// Type of a place expression (a binding or a field path), following links.
+// Field types come back as their declared spelling with the base resolved
+// where possible; "" when the place cannot be typed here.
+fun semanticLinkPlaceType(result: LexicalSemanticResult,
+    expression: ParserExpressionNode, bindings: ScopedBindings,
+    moduleName: String) r: String {
+
+    let variableName = semanticSimpleVariableName(expression)
+    if variableName != "" { return bindings.lookup(variableName) }
+    if expression.kind != "MemberAccess" { return "" }
+    var receiverType = ""
+    if expression.operands.length() > 0 {
+        receiverType = semanticLinkPlaceType(result, expression.operands[0],
+            bindings, moduleName)
+    } else if expression.literalValue != "" and
+        not expression.literalValue.contains(".") {
+        receiverType = bindings.lookup(expression.literalValue)
+    }
+    if receiverType == "" { return "" }
+    var owner = semanticLinkTargetOf(receiverType)
+    if owner == "" { owner = receiverType }
+    let ownerCanonical = semanticLinkCanonicalOf(result, moduleName, owner)
+    if ownerCanonical == "" { return "" }
+    let fieldSpelling = semanticLinkFieldSpelling(result, ownerCanonical,
+        expression.variableName)
+    if fieldSpelling == "" { return "" }
+    let linkedTarget = semanticLinkTargetOf(fieldSpelling)
+    if linkedTarget != "" {
+        return "Link<" + semanticLinkCanonicalOf(result, moduleName,
+            linkedTarget) + ">"
+    }
+    return fieldSpelling
+}
+
+// L3: an owned field of an object reached through a link may be used in
+// place (a call through it pins the object) but not bound to a name, stored
+// in a local or returned: the object can be freed while the name still
+// refers into it. Copy fields and links are copied out and stay allowed.
+fun semanticCheckLinkFieldBinding(result: LexicalSemanticResult,
+    value: ParserExpressionNode, bindings: ScopedBindings,
+    moduleName: String, what: String, file: String, line: Int,
+    column: Int) r: Void {
+
+    if value.kind != "MemberAccess" { return }
+    var receiverType = ""
+    var receiverText = value.literalValue
+    if value.operands.length() > 0 {
+        receiverType = semanticLinkPlaceType(result, value.operands[0],
+            bindings, moduleName)
+        receiverText = "the linked object"
+    } else if value.literalValue != "" and
+        not value.literalValue.contains(".") {
+        receiverType = bindings.lookup(value.literalValue)
+    }
+    let target = semanticLinkTargetOf(receiverType)
+    if target == "" { return }
+    let ownerCanonical = semanticLinkCanonicalOf(result, moduleName, target)
+    if ownerCanonical == "" { return }
+    let fieldSpelling = semanticLinkFieldSpelling(result, ownerCanonical,
+        value.variableName)
+    if fieldSpelling == "" { return }
+    if result.registry.lifecycleIdentityPropertyState(ownerCanonical,
+        fieldSpelling, "Copy") != 0 { return }
+    result.addError("E_LINK_FIELD_BINDING", "field '" + value.variableName +
+        "' of type '" + fieldSpelling + "' is owned by the object behind " +
+        "link '" + receiverText + "' and cannot be " + what +
+        ": the object may be freed while it is still in use; use it " +
+        "through the link at each use", file, line, column)
+}
+
 fun semanticThreadBoundCode(result: LexicalSemanticResult,
     typeIdentity: String) r: String {
 
@@ -783,6 +900,16 @@ fun semanticExpressionBindingIdentity(result: LexicalSemanticResult,
             return left
         }
     }
+    if expression.kind == "Call" and expression.callee == "link" and
+        expression.arguments.length() == 1 and
+        result.registry.lookupIndex(moduleName, "link") < 0 {
+        // link(x) has type Link<type of x> (design 3.6, L1).
+        let linkedIdentity = semanticExpressionBindingIdentity(result,
+            expression.arguments[0], bindings, moduleName)
+        if linkedIdentity == "" or linkedIdentity == "Unknown" { return "" }
+        if linkedIdentity.startsWith("Link<") { return linkedIdentity }
+        return "Link<" + linkedIdentity + ">"
+    }
     if expression.kind == "Call" and expression.callee != "" {
         return result.registry.resolveTypeBase(moduleName, expression.callee)
     }
@@ -1091,6 +1218,13 @@ fun semanticCheckExpression(result: LexicalSemanticResult,
             expression.literalValue, file, line, column)
     }
     if expression.kind == "Assignment" and expression.variableName != "" and
+        bindings.lookup(expression.variableName) != "" and
+        expression.operands.length() > 0 {
+        semanticCheckLinkFieldBinding(result, expression.operands[0],
+            bindings, moduleName, "stored in '" + expression.variableName +
+            "'", file, line, column)
+    }
+    if expression.kind == "Assignment" and expression.variableName != "" and
         bindings.lookup(expression.variableName) == "" and
         not result.registry.hasVisibleInstanceField(ownerType,
             expression.variableName) {
@@ -1344,6 +1478,9 @@ fun semanticCheckBlock(result: LexicalSemanticResult, block: BlockNode,
             statement.kind == "UiState" or statement.kind == "UiComputed" {
             semanticCheckExpression(result, statement.initializer, bindings,
                 moduleName, file, statement.line, statement.column, ownerType, genericOwner, genericNames)
+            semanticCheckLinkFieldBinding(result, statement.initializer,
+                bindings, moduleName, "bound to '" + statement.variableName +
+                "'", file, statement.line, statement.column)
             var typeName = statement.variableType.typeName
             let hasExplicitType = typeName != "" and typeName != "Unknown"
             if not hasExplicitType { typeName = statement.initializer.literalType }
@@ -1383,6 +1520,9 @@ fun semanticCheckBlock(result: LexicalSemanticResult, block: BlockNode,
         } else if statement.kind == "Return" {
             semanticCheckExpression(result, statement.returnValue, bindings,
                 moduleName, file, statement.line, statement.column, ownerType, genericOwner, genericNames)
+            semanticCheckLinkFieldBinding(result, statement.returnValue,
+                bindings, moduleName, "returned", file, statement.line,
+                statement.column)
         } else if statement.kind == "If" {
             semanticCheckExpression(result, statement.condition, bindings,
                 moduleName, file, statement.line, statement.column, ownerType, genericOwner, genericNames)

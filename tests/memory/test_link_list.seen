@@ -119,6 +119,22 @@ fun main() r: Int {
         staleSeen = staleSeen + 10
     }
 
+    // Pool.remove hands ownership out as T?: a live node once, then null.
+    let spare = list.nodes.add(Node{ value: 77, prev: null, next: null })
+    let taken = list.nodes.remove(spare)
+    let takenAgain = list.nodes.remove(spare)
+    var removeChecks = 0
+    if taken.isSome() and takenAgain == null {
+        let owned = taken.unwrap()
+        if owned.value == 77 and spare.isAlive() {
+            removeChecks = 1
+        }
+        owned.free()
+        if not spare.isAlive() {
+            removeChecks = removeChecks + 1
+        }
+    }
+
     let forward = list.forward()
     let backward = list.backward()
     let length = list.nodes.length()
@@ -133,7 +149,8 @@ fun main() r: Int {
 
     let checksum = forward * 7 + backward * 3 + removed * 1000 + length * 100 + staleSeen
     println("checksum={checksum}")
-    if checksum == 9000894 and again == 0 - 1 and live == 6 and leaked == 0 {
+    if checksum == 9000894 and again == 0 - 1 and live == 6 and leaked == 0 and
+        removeChecks == 2 {
         println("PASS")
         return 0
     }
