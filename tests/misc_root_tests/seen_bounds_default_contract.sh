@@ -178,6 +178,12 @@ grep -F 'PASS: fixed-width total=30018605982' "$TMP_DIR/fixed_width_in_range-fas
 ! grep -rFq 'call void @Array_set(' "$TMP_DIR/fixed_width_in_range-fast-ir" ||
     fail 'fixed-width writes still go through Array_set'
 
+build swap_element_kinds
+run swap_element_kinds
+[ "$RUN_STATUS" -eq 0 ] || fail "swap fixture failed (status $RUN_STATUS)"
+grep -F 'PASS: swap element kinds' "$TMP_DIR/swap_element_kinds-fast.log" ||
+    fail 'swap fixture printed no result'
+
 # A counted loop over the array's own length is proved in range.
 build elide_loops
 run elide_loops

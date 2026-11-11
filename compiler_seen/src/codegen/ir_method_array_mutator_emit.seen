@@ -327,12 +327,26 @@ fun emitArrayPopMutationImpl(output: StringBuilder, regBox: Array<Int>,
     return popResultReg
 }
 
+// Element storage type for swap: elements are swapped at their own stride.
+fun arraySwapElementLlvmTypeImpl(receiverType: String) r: String {
+    if not receiverType.startsWith("Array<") or not receiverType.endsWith(">") { return "i64" }
+    let element = receiverType.substring(6, receiverType.length() - 1)
+    if element == "String" { return "%SeenString" }
+    if element == "Float" { return "double" }
+    if isFixedWidthScalarTypeImpl(element) { return getFixedWidthScalarLlvmTypeImpl(element) }
+    return "i64"
+}
+
 fun emitArraySwapMutationImpl(output: StringBuilder, regBox: Array<Int>,
-    arrayPtrReg: String, idxAReg: String, idxBReg: String) r: String {
+    arrayPtrReg: String, idxAReg: String, idxBReg: String,
+    receiverType: String) r: String {
 
     if arrayPtrReg == "" {
         return ""
     }
+    let elementLlvm = arraySwapElementLlvmTypeImpl(receiverType)
+    var tbaa: String = ""
+    if elementLlvm == "i64" { tbaa = ", !tbaa !105" }
     if boundsSiteChecksEnabled() {
         emitBoundsSiteArrayGuard(output, regBox, arrayPtrReg, idxAReg)
         emitBoundsSiteArrayGuard(output, regBox, arrayPtrReg, idxBReg)
@@ -345,21 +359,21 @@ fun emitArraySwapMutationImpl(output: StringBuilder, regBox: Array<Int>,
     output.append("  " + dataPReg + " = load ptr, ptr " + dataPPReg +
         ", !tbaa !104\n")
     let elemAPtrReg = getNextRegFn(regBox)
-    output.append("  " + elemAPtrReg + " = getelementptr inbounds i64, ptr "
+    output.append("  " + elemAPtrReg + " = getelementptr inbounds " + elementLlvm + ", ptr "
         + dataPReg + ", i64 " + idxAReg + "\n")
     let elemBPtrReg = getNextRegFn(regBox)
-    output.append("  " + elemBPtrReg + " = getelementptr inbounds i64, ptr "
+    output.append("  " + elemBPtrReg + " = getelementptr inbounds " + elementLlvm + ", ptr "
         + dataPReg + ", i64 " + idxBReg + "\n")
     let valAReg = getNextRegFn(regBox)
-    output.append("  " + valAReg + " = load i64, ptr " + elemAPtrReg +
-        ", align 8, !tbaa !105\n")
+    output.append("  " + valAReg + " = load " + elementLlvm + ", ptr " + elemAPtrReg +
+        tbaa + "\n")
     let valBReg = getNextRegFn(regBox)
-    output.append("  " + valBReg + " = load i64, ptr " + elemBPtrReg +
-        ", align 8, !tbaa !105\n")
-    output.append("  store i64 " + valBReg + ", ptr " + elemAPtrReg +
-        ", align 8, !tbaa !105\n")
-    output.append("  store i64 " + valAReg + ", ptr " + elemBPtrReg +
-        ", align 8, !tbaa !105\n")
+    output.append("  " + valBReg + " = load " + elementLlvm + ", ptr " + elemBPtrReg +
+        tbaa + "\n")
+    output.append("  store " + elementLlvm + " " + valBReg + ", ptr " + elemAPtrReg +
+        tbaa + "\n")
+    output.append("  store " + elementLlvm + " " + valAReg + ", ptr " + elemBPtrReg +
+        tbaa + "\n")
     return "0"
 }
 
@@ -433,10 +447,10 @@ fun emitPreparedArrayPopMutatorImpl(output: StringBuilder,
 
 fun emitPreparedArraySwapMutatorImpl(output: StringBuilder,
     regBox: Array<Int>, arrayPtrReg: String, idxAReg: String,
-    idxBReg: String) r: String {
+    idxBReg: String, receiverType: String) r: String {
 
     return emitArraySwapMutationImpl(output, regBox, arrayPtrReg, idxAReg,
-        idxBReg)
+        idxBReg, receiverType)
 }
 
 fun emitPreparedClassFreeMutatorImpl(output: StringBuilder,
@@ -592,7 +606,7 @@ fun emitPreparedArrayPopMutatorMethodStateImpl(output: StringBuilder,
 
 fun emitPreparedArraySwapMutatorMethodStateImpl(output: StringBuilder,
     regBox: Array<Int>, arrayPtrReg: String, receiverReg: String,
-    idxAReg: String, idxBReg: String) r: String {
+    idxAReg: String, idxBReg: String, receiverType: String) r: String {
 
     var resolvedArrayPtrReg = arrayPtrReg
     let swapPointerPlan = planArrayMutatorFallbackPointerImpl(
@@ -602,7 +616,7 @@ fun emitPreparedArraySwapMutatorMethodStateImpl(output: StringBuilder,
     }
     if swapPointerPlan.shouldEmitWithPointer {
         return emitPreparedArraySwapMutatorImpl(output, regBox,
-            resolvedArrayPtrReg, idxAReg, idxBReg)
+            resolvedArrayPtrReg, idxAReg, idxBReg, receiverType)
     }
     return ""
 }
