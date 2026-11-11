@@ -1668,9 +1668,17 @@ fun bcBuiltinCallee(bc: BorrowCheck, receiverType: String, method: String,
     let callee = BorrowCallee.new(display)
     callee.known = 2
     callee.receiver = "borrow"
-    if bcBuiltinMethodMutates(method) { callee.receiver = "ref" }
+    let base = bcTypeBase(receiverType)
+    // Strings and scalars are immutable values: their methods only read.
+    let immutableValue = semanticIsBuiltinType(base) and
+        base != "StringBuilder" and base != "Any"
+    if bcBuiltinMethodMutates(method) and not immutableValue {
+        callee.receiver = "ref"
+    }
     if method == "free" { callee.receiver = "own" }
-    if bcBuiltinMethodStores(method) { callee.fallbackParameter = "own" }
+    if bcBuiltinMethodStores(method) and not immutableValue {
+        callee.fallbackParameter = "own"
+    }
     callee.returnType = bcBuiltinMethodReturnType(receiverType, method)
     return callee
 }
@@ -1701,11 +1709,13 @@ fun bcResolveMethod(bc: BorrowCheck, receiverType: String, method: String,
     // mutate.
     let callee = BorrowCallee.new(display)
     callee.receiver = "ref"
+    callee.fallbackParameter = "unresolved"
     if method == "free" { callee.receiver = "own" }
     if bcMethodNameReadsOnly(method) and
         not bcLocalMethodNameMayMutate(bc, method) {
 
         callee.receiver = "borrow"
+        callee.fallbackParameter = "borrow"
     }
     if bcBuiltinMethodStores(method) { callee.fallbackParameter = "own" }
     return callee
@@ -2138,6 +2148,74 @@ fun bcEvalPlaceParts(bc: BorrowCheck, expression: ParserExpressionNode,
     bcEval(bc, expression, 0)
 }
 
+// "borrow" or "ref" when the expression is a field or element of a
+// temporary that is the borrow result of a call, "" for an owned temporary.
+fun bcTemporaryBorrowResult(bc: BorrowCheck,
+    expression: ParserExpressionNode) r: String {
+
+    if expression.kind == "Call" or expression.kind == "MethodCall" {
+        return bcResolveCall(bc, expression).result
+    }
+    if bcExpressionIsPlaceKind(expression) and
+        expression.operands.length() > 0 and
+        (expression.kind != "MemberAccess" or expression.literalValue == "") {
+
+        return bcTemporaryBorrowResult(bc, expression.operands[0])
+    }
+    return ""
+}
+
+// True when the expression is a field or element of an owned temporary:
+// a value that is dropped at the end of the statement.
+fun bcIsProjectionOfOwnedTemporary(bc: BorrowCheck,
+    expression: ParserExpressionNode) r: Bool {
+
+    if not bcExpressionIsPlaceKind(expression) { return false }
+    if expression.kind == "VarExpr" or expression.kind == "Variable" {
+        return false
+    }
+    if expression.kind == "MemberAccess" and expression.literalValue != "" {
+        return false
+    }
+    if expression.operands.length() == 0 { return false }
+    let base = expression.operands[0]
+    if base.kind == "Call" or base.kind == "MethodCall" {
+        let result = bcResolveCall(bc, base).result
+        return result != "borrow" and result != "ref"
+    }
+    if base.kind == "StructLiteral" or base.kind == "ArrayLiteral" {
+        return true
+    }
+    return bcIsProjectionOfOwnedTemporary(bc, base)
+}
+
+// Rule A3 for a write that goes through a temporary: the result of a call
+// that returns `borrow T` is a shared borrow.
+fun bcCheckTemporaryWritable(bc: BorrowCheck,
+    expression: ParserExpressionNode, action: String, useText: String)
+    r: Void {
+
+    if bcTemporaryBorrowResult(bc, expression) != "borrow" { return }
+    var verb = action
+    if verb == "" { verb = "modify" }
+    var headline = "cannot " + verb + " " +
+        bcQuote(bcText(bc, expression, 0)) + " through a shared borrow"
+    if action.startsWith("borrow as") {
+        headline = "cannot borrow " + bcQuote(bcText(bc, expression, 0)) +
+            " as exclusive (`ref`) through a shared borrow"
+    }
+    let message = headline +
+        bcNote(bcQuote(bcText(bc, expression, 0)) + " is reached through " +
+            "the result of a call that returns `borrow` (shared, " +
+            "read-only)") +
+        bcNote("write, " + bcPosition(bc.currentLine, bc.currentColumn) +
+            ": " + bcQuote(useText)) +
+        bcHelp("have the callee return `r: ref T` from a `ref` receiver " +
+            "or parameter if callers must modify the result")
+    bcReport(bc, "E_BORROW_IMMUTABLE", message, bc.currentLine,
+        bc.currentColumn)
+}
+
 // Evaluate a place expression with one access mode.
 fun bcEvalPlace(bc: BorrowCheck, expression: ParserExpressionNode, mode: Int,
     action: String, useText: String, deferred: Bool, skipCall: Int) r: Void {
@@ -2145,6 +2223,9 @@ fun bcEvalPlace(bc: BorrowCheck, expression: ParserExpressionNode, mode: Int,
     let place = bcPlace(bc, expression)
     if place == "" {
         // Not a place after all: a field or element of a temporary.
+        if mode == 2 {
+            bcCheckTemporaryWritable(bc, expression, action, useText)
+        }
         if bcExpressionIsPlaceKind(expression) and
             expression.kind != "VarExpr" and expression.kind != "Variable" {
 
@@ -2250,7 +2331,7 @@ fun bcEvalInlineClosure(bc: BorrowCheck, closure: ParserExpressionNode,
             var h = 0
             while h < bc.hPaths.length() {
                 if bc.hPaths[h] == bc.bTokens[binding] and
-                    bc.hTexts[h].startsWith("closure") {
+                    bc.hTexts[h].startsWith("closure capture") {
 
                     if written { bc.hExclusive[h] = 1 }
                     seen = true
@@ -2285,13 +2366,21 @@ fun bcEvalArgument(bc: BorrowCheck, argument: ParserExpressionNode,
         }
         return
     }
-    if convention == "own" or convention == "legacy" {
+    if convention == "own" or convention == "legacy" or
+        convention == "unresolved" {
+
         var home = "passed to an `own` parameter of " +
             bcQuote(calleeDisplay)
         if convention == "legacy" {
             home = "passed to " + bcQuote(calleeDisplay) + ", whose " +
                 "module is not migrated yet: its unannotated parameter " +
                 "may keep the value"
+        }
+        if convention == "unresolved" {
+            home = "passed to " + bcQuote(calleeDisplay) + ": the type " +
+                "of the receiver is not resolved here, so the method " +
+                "may keep the value (add a type annotation to the " +
+                "receiver's binding)"
         }
         bcCheckEscape(bc, argument, home, bcEscapeHelp(bc, argument))
         bcEvalValue(bc, argument, "move")
@@ -2325,6 +2414,10 @@ fun bcEvalArgument(bc: BorrowCheck, argument: ParserExpressionNode,
             bcPushLoan(bc, place, exclusive, -1, 2, serial, description)
         }
         return
+    }
+    if exclusive {
+        bcCheckTemporaryWritable(bc, argument,
+            "borrow as exclusive (`ref`)", text)
     }
     bcEval(bc, argument, 0)
     // A temporary that is itself a borrow keeps its sources borrowed.
@@ -2403,34 +2496,57 @@ fun bcRequestDisjointness(bc: BorrowCheck, first: String, second: String)
     }
 }
 
+// How a held place is named in an overlap message.
+fun bcHoldLabel(text: String) r: String {
+    if text.startsWith("receiver ") {
+        return "the receiver " + bcQuote(text.substring(9, text.length()))
+    }
+    if text.startsWith("closure capture") { return "the " + text }
+    return "argument " + bcQuote(text)
+}
+
+fun bcHoldSource(text: String) r: String {
+    if text.startsWith("receiver ") {
+        return text.substring(9, text.length())
+    }
+    return text
+}
+
 fun bcReportOverlap(bc: BorrowCheck, first: Int, second: Int,
     calleeDisplay: String, overlap: Int) r: Void {
 
-    var firstKind = "`borrow`"
-    if bc.hExclusive[first] == 1 { firstKind = "`ref`" }
-    var secondKind = "`borrow`"
-    if bc.hExclusive[second] == 1 { secondKind = "`ref`" }
-    var headline = "arguments " + bcQuote(bc.hTexts[first]) + " and " +
-        bcQuote(bc.hTexts[second]) + " of " + bcQuote(calleeDisplay) +
-        " overlap, and at least one is exclusive"
+    var firstKind = "needs shared access to "
+    if bc.hExclusive[first] == 1 { firstKind = "needs exclusive access to " }
+    var secondKind = "needs shared access to "
+    if bc.hExclusive[second] == 1 {
+        secondKind = "needs exclusive access to "
+    }
+    var cloneSource = bcHoldSource(bc.hTexts[second])
+    if bc.hExclusive[second] == 1 and bc.hExclusive[first] == 0 {
+        cloneSource = bcHoldSource(bc.hTexts[first])
+    }
+    let firstLabel = bcHoldLabel(bc.hTexts[first])
+    let secondLabel = bcHoldLabel(bc.hTexts[second])
+    var headline = firstLabel + " and " + secondLabel +
+        " overlap in the call " + bcQuote(calleeDisplay) +
+        ", and at least one is exclusive"
     var help = "pass two different places, or copy one of them into a " +
-        "local first (`let tmp = " + bc.hTexts[second] + ".clone()`)"
+        "local first (`let tmp = " + cloneSource + ".clone()`)"
     if overlap == 2 {
-        headline = "arguments " + bcQuote(bc.hTexts[first]) + " and " +
-            bcQuote(bc.hTexts[second]) + " of " + bcQuote(calleeDisplay) +
-            " may be the same element: the indices cannot be proved " +
-            "different"
+        headline = firstLabel + " and " + secondLabel + " in the call " +
+            bcQuote(calleeDisplay) + " may be the same element: the " +
+            "indices cannot be proved different"
         help = "use indices that differ by a constant (`i` and `i + 1`) " +
             "or two literals, or do the work through one `ref` to the " +
             "whole array; a runtime `i != j` check for this case is " +
             "planned but not generated yet"
     }
     let message = headline +
-        bcNote("first argument: " + bcQuote(bc.hTexts[first]) +
-            " is passed as " + firstKind + " and borrows " +
+        bcNote("first, " + bcPosition(bc.currentLine, bc.currentColumn) +
+            ": " + firstLabel + " " + firstKind +
             bcQuote(bcDisplay(bc.hPaths[first]))) +
-        bcNote("second argument: " + bcQuote(bc.hTexts[second]) +
-            " is passed as " + secondKind + " and borrows " +
+        bcNote("second, " + bcPosition(bc.currentLine, bc.currentColumn) +
+            ": " + secondLabel + " " + secondKind +
             bcQuote(bcDisplay(bc.hPaths[second]))) +
         bcHelp(help)
     bcReport(bc, "E_BORROW_EXCLUSIVE_OVERLAP", message, bc.currentLine,
@@ -2475,6 +2591,16 @@ fun bcEvalCall(bc: BorrowCheck, expression: ParserExpressionNode) r: Void {
         if callee.receiver == "ref" or callee.receiver == "legacy" {
             mode = 2
             action = "call a method that modifies"
+            if callee.known == 0 {
+                action = "call " + bcQuote(expression.callee) +
+                    ", which may modify its receiver (the receiver's " +
+                    "type is not resolved here), on"
+            }
+            if callee.receiver == "legacy" {
+                action = "call " + bcQuote(expression.callee) +
+                    ", which may modify its receiver (its module is not " +
+                    "migrated yet), on"
+            }
             receiverExclusive = true
         } else if callee.receiver == "own" {
             mode = 3
@@ -2497,11 +2623,15 @@ fun bcEvalCall(bc: BorrowCheck, expression: ParserExpressionNode) r: Void {
                     serial)
                 if not bcPlaceExempt(bc, receiverPlace) {
                     bcPushHold(bc, receiverPlace, receiverExclusive,
-                        bcText(bc, receiverExpression, 0))
+                        "receiver " + bcText(bc, receiverExpression, 0))
                 }
             }
         } else if expression.operands.length() > 0 {
             // The receiver is a temporary that may itself be a borrow.
+            if mode == 2 {
+                bcCheckTemporaryWritable(bc, expression.operands[0], action,
+                    text)
+            }
             let paths = Array<String>()
             let flags = Array<Int>()
             bcCollectHolds(bc, expression.operands[0], receiverExclusive,
@@ -2554,6 +2684,10 @@ fun bcEvalAssignment(bc: BorrowCheck, expression: ParserExpressionNode)
             // Writing through an exclusive borrow stores into its target.
             bcCheckEscape(bc, value, "stored through " + bcQuote(name),
                 bcEscapeHelp(bc, value))
+        } else if bc.bKinds[binding] == 1 or bc.bKinds[binding] == 4 {
+            // An owner variable owns what it holds and drops it.
+            bcCheckEscape(bc, value, "assigned to " + bcQuote(name) +
+                ", a variable that owns its value", bcEscapeHelp(bc, value))
         }
         bcEvalValue(bc, value, "move")
     }
@@ -3045,6 +3179,21 @@ fun bcBind(bc: BorrowCheck, statement: StatementNode,
         }
         return
     }
+    if bcIsProjectionOfOwnedTemporary(bc, initializer) and
+        bcTypeCopy(bc, typeName) != 1 {
+
+        let message = "borrow " + bcQuote(name) + " would outlive the " +
+            "temporary it borrows from" +
+            bcNote(bcQuote(initText) + " is a field or element of a " +
+                "temporary value, which is dropped at the end of this " +
+                "statement") +
+            bcNote("binding, " + bcPosition(statement.line,
+                statement.column) + ": " + what) +
+            bcHelp("bind the temporary to a local first and borrow from " +
+                "that local, or take an owned copy with `.clone()`")
+        bcReport(bc, "E_BORROW_ESCAPES", message, statement.line,
+            statement.column)
+    }
     var shapeKind = bcInitializerKind(bc, initializer)
     if shapeKind == 4 {
         bcReportMixedInit(bc, statement)
@@ -3061,6 +3210,9 @@ fun bcBind(bc: BorrowCheck, statement: StatementNode,
                 "ref " + name + " = " + initText, false, 0)
             bc.creatingExclusive = false
         } else {
+            bcCheckTemporaryWritable(bc, initializer,
+                "borrow as exclusive (`ref`)",
+                "ref " + name + " = " + initText)
             bcEval(bc, initializer, 0)
         }
         bcCollectHolds(bc, initializer, true, paths, exclusives)
@@ -3152,6 +3304,10 @@ fun bcEnterForLoop(bc: BorrowCheck, statement: StatementNode) r: Void {
         }
         paths.push(bcPlace(bc, iterable))
     } else {
+        if isRef {
+            bcCheckTemporaryWritable(bc, iterable,
+                "iterate with `for ref` over", header)
+        }
         bcEval(bc, iterable, 0)
         bcCollectHolds(bc, iterable, isRef, paths, exclusives)
     }

@@ -227,6 +227,12 @@ fun semanticFoundationThreadProperty(name: String, propertyName: String)
 /// owning and dynamically typed values: a marker on an enclosing declaration
 /// cannot turn String, Any, or raw storage into a bitwise-copyable value.
 ///
+// True when a type reference is a borrow (`borrow T` or `ref T`), which no
+// field, element or global may hold (design rule B2).
+fun semanticTypeRefIsBorrow(typeRef: TypeRef) r: Bool {
+    return typeRef.ownership == "borrow" or typeRef.ownership == "ref"
+}
+
 fun semanticBuiltinLifecycleProperty(name: String, propertyName: String)
     r: Int {
 
@@ -1104,10 +1110,13 @@ class SemanticDeclarationRegistry {
             return -3
         }
 
-        // Borrow and mutable-reference field lifetimes need the later borrow
-        // checker. Do not infer ownership or thread-safety from their pointee.
-        if typeRef.ownership == "borrow" or typeRef.ownership == "ref" {
-            return -3
+        // A field cannot have a borrow type: borrows are second-class and
+        // never stored (design rule B2). The borrow checker rejects the
+        // declaration with E_BORROW_ESCAPES (bcCheckFields); here such a
+        // field proves the absence of every lifecycle property, so nothing
+        // is ever derived from its pointee.
+        if semanticTypeRefIsBorrow(typeRef) {
+            return 0
         }
         if typeRef.kind == "pointer" or typeRef.kind == "const_pointer" {
             return semanticBuiltinLifecycleProperty("ptr", propertyName)
