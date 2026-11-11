@@ -44,6 +44,7 @@ import typechecker.ownership_rules.{conventionForParameter}
 import typechecker.ownership_rules.{conventionForReceiver}
 import typechecker.ownership_rules.{conventionForResult}
 import typechecker.ownership_rules.{conventionTableWord}
+import typechecker.ownership_rules.{footprintOfMethod, footprintFields}
 import typechecker.ownership_rules.{ownershipTypeIsCopy, bindingKindMerge}
 import typechecker.ownership_rules.{initializerShape, initializerArmCount}
 import typechecker.ownership_rules.{initializerArmAt, initializerArmDiverges}
@@ -52,6 +53,7 @@ import typechecker.ownership_rules.{functionTypeIsFunction}
 import typechecker.ownership_rules.{functionTypeParameterConvention}
 import typechecker.ownership_rules.{functionValueConventionFits}
 import typechecker.ownership_rules.{functionTypeDisplay}
+import typechecker.ownership_rules.{placePathOf, placeRoot}
 import typechecker.local_types.{localParameterSpelling}
 import typechecker.safety_mode.{moduleSafetyLevel}
 
@@ -103,6 +105,9 @@ class BorrowCallee {
     var declaredReceiver: String
     var declaredParameters: Array<String>
     var declaredResult: String
+    // Declared slot of argument 0: 1 when the callee spells its receiver
+    // as a typed first parameter `this: T`, else 0.
+    var slotOffset: Int
 
     static fun new(display: String) r: BorrowCallee {
         return BorrowCallee{
@@ -117,7 +122,8 @@ class BorrowCallee {
             canonical: "",
             declaredReceiver: "",
             declaredParameters: Array<String>(),
-            declaredResult: ""
+            declaredResult: "",
+            slotOffset: 0
         }
     }
 
@@ -212,6 +218,10 @@ class BorrowCheck {
     var hPaths: Array<String>
     var hExclusive: Array<Int>
     var hTexts: Array<String>
+    // The block being walked and the index of the current statement in it,
+    // for the E2 scan of what follows a binding.
+    var curBlock: BlockNode
+    var curIndex: Int
 
     static fun new(registry: SemanticDeclarationRegistry,
         localTypes: LocalTypeTable, moduleName: String, file: String)
@@ -274,7 +284,9 @@ class BorrowCheck {
             lWhat: Array<String>(),
             hPaths: Array<String>(),
             hExclusive: Array<Int>(),
-            hTexts: Array<String>()
+            hTexts: Array<String>(),
+            curBlock: BlockNode.new(),
+            curIndex: 0
         }
     }
 }
@@ -1665,6 +1677,7 @@ fun bcCalleeFromFunction(bc: BorrowCheck, function: FunctionNode,
         let parameter = function.params[i]
         if i == 0 and parameter.name == "this" {
             // Older typed receiver form: fun m(ref this: Foo).
+            callee.slotOffset = 1
             callee.declaredReceiver = parameterConvention(parameter)
             callee.receiver = bcEffective(bc, canonical, -1,
                 callee.declaredReceiver)
@@ -1736,6 +1749,11 @@ fun bcCalleeFromRegistry(bc: BorrowCheck, qualified: String,
             copy.result = hit.result
             copy.returnType = hit.returnType
             copy.parameterTypes = hit.parameterTypes
+            copy.canonical = hit.canonical
+            copy.declaredReceiver = hit.declaredReceiver
+            copy.declaredParameters = hit.declaredParameters
+            copy.declaredResult = hit.declaredResult
+            copy.slotOffset = hit.slotOffset
             return copy
         }
         cached = cached + 1
@@ -2580,6 +2598,16 @@ fun bcCollectNames(expression: ParserExpressionNode, names: Array<String>)
 // Expression evaluation
 // ---------------------------------------------------------------------------
 
+// `base.field` as an expression, for checking a place the source does not
+// spell out (the fields of a footprint).
+fun bcFieldExpression(base: String, field: String) r: ParserExpressionNode {
+    let expression = ParserExpressionNode.new()
+    expression.kind = "MemberAccess"
+    expression.literalValue = base
+    expression.variableName = field
+    return expression
+}
+
 fun bcNameExpression(name: String) r: ParserExpressionNode {
     let expression = ParserExpressionNode.new()
     expression.kind = "VarExpr"
@@ -3191,7 +3219,46 @@ fun bcEvalCall(bc: BorrowCheck, expression: ParserExpressionNode) r: Void {
             if expression.callee == "free" { action = "free" }
             receiverExclusive = true
         }
-        if receiverPlace != "" {
+        // E9: a call on `this` whose footprint is known borrows only the
+        // fields it touches, so a sibling method may run while another
+        // field is borrowed or iterated.
+        var footprint = ""
+        if receiverPlace != "" and mode != 3 and callee.canonical != "" {
+            let thisBinding = bcLookup(bc, "this")
+            if thisBinding >= 0 and
+                receiverPlace == bc.bTokens[thisBinding] {
+                footprint = footprintOfMethod(callee.canonical)
+                if footprint == "*" { footprint = "" }
+            }
+        }
+        if footprint != "" {
+            let written = footprintFields(footprint, true)
+            let readFields = footprintFields(footprint, false)
+            var f = 0
+            while f < written.length() {
+                bcEvalPlace(bc, bcFieldExpression("this", written[f]), mode,
+                    action, text, true, serial)
+                bcPushHold(bc, receiverPlace + "." + written[f], mode == 2,
+                    "receiver this." + written[f])
+                f = f + 1
+            }
+            f = 0
+            while f < readFields.length() {
+                var alsoWritten = false
+                var g = 0
+                while g < written.length() {
+                    if written[g] == readFields[f] { alsoWritten = true }
+                    g = g + 1
+                }
+                if not alsoWritten {
+                    bcEvalPlace(bc, bcFieldExpression("this", readFields[f]),
+                        1, "call a method that reads", text, true, serial)
+                    bcPushHold(bc, receiverPlace + "." + readFields[f], false,
+                        "receiver this." + readFields[f])
+                }
+                f = f + 1
+            }
+        } else if receiverPlace != "" {
             var receiverExpression = bcNameExpression("this")
             if expression.kind == "MethodCall" {
                 receiverExpression = bcNameExpression(
@@ -3942,7 +4009,7 @@ fun bcBindInner(bc: BorrowCheck, statement: StatementNode,
     r: Void {
 
     let name = statement.variableName
-    let isRef = statement.bindingKind == "ref"
+    var isRef = statement.bindingKind == "ref"
     let isVar = statement.kind == "Var"
     let typeName = bcBindingType(bc, statement, initializer)
     let initText = bcText(bc, initializer, 0)
@@ -3981,6 +4048,20 @@ fun bcBindInner(bc: BorrowCheck, statement: StatementNode,
         bcReportMixedInit(bc, statement)
         // Continue as a borrow so later uses are still checked.
         shapeKind = 2
+    }
+    if not isRef and shapeKind == 2 and name != "" and name != "_" and
+        bcExpressionIsPlaceKind(initializer) and
+        bcPlace(bc, initializer) != "" and bcTypeCopy(bc, typeName) != 1 {
+        // E2: written through in its scope, so an exclusive borrow.
+        var scopeWrites = false
+        if statement.kind == "IfLet" {
+            scopeWrites = bcBlockWritesThrough(bc, name, typeName,
+                statement.thenBranch, 0)
+        } else {
+            scopeWrites = bcBlockWritesThrough(bc, name, typeName,
+                bc.curBlock, bc.curIndex + 1)
+        }
+        if scopeWrites { isRef = true }
     }
     if isRef {
         // Exclusive borrow of a place (or of a `ref` result).
@@ -4072,19 +4153,140 @@ fun bcEnterStatement(bc: BorrowCheck, statement: StatementNode,
 }
 
 fun bcBlock(bc: BorrowCheck, block: BlockNode) r: Void {
+    let savedBlock = bc.curBlock
+    let savedIndex = bc.curIndex
     bcBeginScope(bc)
     var i = 0
     while i < block.statements.length() {
+        bc.curBlock = block
+        bc.curIndex = i
         bcStatement(bc, block.statements[i])
         i = i + 1
     }
     bcEndScope(bc)
+    bc.curBlock = savedBlock
+    bc.curIndex = savedIndex
+}
+
+// ---------------------------------------------------------------------------
+// E2: local bindings and loop variables become exclusive when the code in
+// their scope writes through them (ergonomics 1.6). A syntactic pre-scan of
+// the scope, so the binding's loan is exclusive from its creation.
+// ---------------------------------------------------------------------------
+
+fun bcPathRootedAt(expression: ParserExpressionNode, name: String) r: Bool {
+    let path = placePathOf(expression)
+    return path != "" and placeRoot(path) == name
+}
+
+fun bcExprWritesThrough(bc: BorrowCheck, name: String, typeName: String,
+    expression: ParserExpressionNode) r: Bool {
+
+    let kind = expression.kind
+    if kind == "None" or kind == "Literal" { return false }
+    if (kind == "MemberAssignment" or kind == "IndexAssignment") and
+        expression.operands.length() > 0 {
+        let target = expression.operands[0]
+        if bcPathRootedAt(target, name) and placePathOf(target) != name {
+            return true
+        }
+    }
+    if kind == "MethodCall" {
+        if expression.literalValue == name {
+            let callee = bcResolveMethod(bc, typeName, expression.callee,
+                expression.arguments.length(), name)
+            if callee.receiver == "ref" { return true }
+        } else if expression.literalValue == "" and
+            expression.operands.length() > 0 and
+            bcPathRootedAt(expression.operands[0], name) and
+            bcBuiltinMethodMutates(expression.callee) {
+            return true
+        }
+    }
+    if kind == "Call" or kind == "MethodCall" {
+        var hasArgument = false
+        var a = 0
+        while a < expression.arguments.length() {
+            if bcPathRootedAt(expression.arguments[a], name) {
+                hasArgument = true
+            }
+            a = a + 1
+        }
+        if hasArgument {
+            let callee = bcResolveCall(bc, expression)
+            a = 0
+            while a < expression.arguments.length() {
+                if bcPathRootedAt(expression.arguments[a], name) and
+                    callee.conventionAt(a) == "ref" {
+                    return true
+                }
+                a = a + 1
+            }
+        }
+    }
+    var i = 0
+    while i < expression.operands.length() {
+        if bcExprWritesThrough(bc, name, typeName, expression.operands[i]) {
+            return true
+        }
+        i = i + 1
+    }
+    i = 0
+    while i < expression.arguments.length() {
+        if bcExprWritesThrough(bc, name, typeName, expression.arguments[i]) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fun bcBlockWritesThrough(bc: BorrowCheck, name: String, typeName: String,
+    block: BlockNode, from: Int) r: Bool {
+
+    var i = from
+    while i < block.statements.length() {
+        let statement = block.statements[i]
+        if bcExprWritesThrough(bc, name, typeName, statement.initializer) or
+            bcExprWritesThrough(bc, name, typeName, statement.returnValue) or
+            bcExprWritesThrough(bc, name, typeName, statement.expression) or
+            bcExprWritesThrough(bc, name, typeName, statement.condition) or
+            bcExprWritesThrough(bc, name, typeName, statement.loopCondition) {
+            return true
+        }
+        // A new binding of the same name hides this one.
+        let rebinds = statement.variableName == name and
+            (statement.kind == "Let" or statement.kind == "Var")
+        if not rebinds and not (statement.kind == "ForIn" and
+            statement.variableName == name) {
+            if bcBlockWritesThrough(bc, name, typeName, statement.thenBranch,
+                0) or bcBlockWritesThrough(bc, name, typeName,
+                    statement.elseBranch, 0) or
+                bcBlockWritesThrough(bc, name, typeName, statement.loopBody,
+                    0) {
+                return true
+            }
+        }
+        if rebinds { return false }
+        i = i + 1
+    }
+    return false
 }
 
 // Rule 3.5: the loop holds a loan on the collection it iterates.
 fun bcEnterForLoop(bc: BorrowCheck, statement: StatementNode) r: Void {
     let iterable = statement.expression
-    let isRef = statement.bindingKind == "ref"
+    var isRef = statement.bindingKind == "ref"
+    if not isRef and iterable.kind != "Range" {
+        // E2: a loop whose body writes through the variable holds the
+        // exclusive element loan of `for ref`.
+        let scannedElement = bcElementType(bcTypeOf(bc, iterable))
+        if scannedElement != "" and bcTypeCopy(bc, scannedElement) != 1 and
+            bcBlockWritesThrough(bc, statement.variableName, scannedElement,
+                statement.loopBody, 0) {
+            isRef = true
+        }
+    }
     let iterableText = bcText(bc, iterable, 0)
     var header = "for " + statement.variableName + " in " + iterableText
     if isRef {

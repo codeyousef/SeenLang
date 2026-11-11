@@ -1,38 +1,1716 @@
 // convention_inference.seen - inferred parameter, receiver and result
-// conventions (docs/design/safety-ergonomics.md E1-E5, FEL-3127).
+// conventions (docs/design/safety-ergonomics.md E1-E5, E7; FEL-3127).
 //
 // A parameter or receiver without a written word gets the least convention
-// its body demands (borrow < ref < own); a written word always wins. Work is
-// split in two steps per compilation:
-//   1. conventionSummaryOfModule: one walk per function of one module
-//      emits a short text summary (local demands and edges to callees).
-//   2. solveConventions: in the parent, before any worker forks, the least
-//      fixed point over every summary is written into the table kept by
-//      typechecker/ownership_rules.seen, which every checker and code
-//      generation read through conventionForParameter/Receiver/Result.
+// its body demands (borrow < ref < own); a written word always wins and is
+// never inferred. Work is split in two steps per compilation:
+//   1. conventionSummaryOfModule (I1): one walk per function of one module
+//      emits a text summary: a local demand for every unwritten slot and an
+//      edge for every place where the slot reaches a callee slot that has no
+//      written word.
+//   2. solveConventions (I2): in the parent, before any worker forks, the
+//      least fixed point over every summary is written into the table kept
+//      by typechecker/ownership_rules.seen. Every checker and code
+//      generation read it through conventionForParameter/Receiver/Result.
 //
-// Stub (work item I0): no summaries yet; the table stays empty, so every
-// accessor answers the written word or "borrow", exactly as before.
+// Summary records, one per line, fields separated by a tab:
+//   S <function> <slot> <demand> <reason>
+//       an unwritten slot (-1 receiver, 0.. parameter) and its local demand
+//   E <function> <slot> <callee> <callee slot> <w|p> <fallback> <reason>
+//       slot >= convention of the callee slot; "p" when only a projection
+//       of the slot reaches the callee (an `own` there is not a demand on
+//       the slot: moving out of a place is the checker's error); fallback
+//       is the callee convention used when the callee has no summary
+//   R <function> <root slots, comma separated> <reason>
+//       every return path returns a projection rooted in these slots: the
+//       result is inferred `borrow` when they all stay borrow or ref (E5)
+//   L <class canonical>
+//       the class is used as a link target (E7)
+//   F <method> <opaque 0|1> <fields read> <fields written> <methods called>
+//       the method's own footprint on `this` (E9): first-level fields of
+//       the receiver it reads and writes, and the methods it calls on
+//       `this`; opaque when it hands `this` itself on, calls something
+//       unresolved or a function value, or has no body
+//   G <method> <override>
+//       the method's footprint includes an override's or implementation's
+// Demands are 0 borrow, 1 ref, 2 own.
+//
+// Rules (design 1.1): borrow by default; ref when the body writes through
+// the slot or a binding derived from it, calls a ref method on it or passes
+// it to a ref parameter; own when it moves it (returns it with an owned
+// result, stores it in a field, element, literal or collection, passes it to
+// an own parameter, captures it in an escaping closure, frees it, or moves a
+// local bound to it). Copy-typed parameters are never inferred. Assigning to
+// the parameter name itself is not a demand.
 
-import parser.real_parser.{ProgramNode}
+import parser.real_parser.{ProgramNode, FunctionNode, ClassNode, BlockNode}
+import parser.real_parser.{StatementNode, ParserExpressionNode, ParamNode}
+import parser.real_parser.{AnnotationNode}
+import parser.real_parser.{parameterConvention, functionReceiverConvention}
+import parser.real_parser.{functionReturnConvention}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
+import typechecker.semantic_registry.{semanticCanonicalDeclaration}
 import typechecker.local_types.{LocalTypeTable}
 import typechecker.ownership_rules.{conventionTableClear, conventionTableWord}
-import typechecker.ownership_rules.{conventionTableReason}
+import typechecker.ownership_rules.{conventionTableReason, conventionTableSet}
 import typechecker.ownership_rules.{conventionTableIsLinkable}
+import typechecker.ownership_rules.{conventionTableSetLinkable}
+import typechecker.ownership_rules.{conventionTableSize, conventionTableKeyAt}
+import typechecker.ownership_rules.{conventionTableWordAt}
+import typechecker.ownership_rules.{conventionTableReasonAt}
+import typechecker.ownership_rules.{conventionTableLinkableCount}
+import typechecker.ownership_rules.{conventionTableLinkableAt}
+import typechecker.ownership_rules.{initializerShape}
+import typechecker.borrow_checker.{BorrowCheck, BorrowCallee}
+import typechecker.borrow_checker.{bcDeclare, bcBeginScope, bcEndScope}
+import typechecker.borrow_checker.{bcLookup, bcPlace, bcPlaceBinding}
+import typechecker.borrow_checker.{bcRootOf, bcResolveCall, bcText}
+import typechecker.borrow_checker.{bcCallHasReceiver, bcReceiverPlace}
+import typechecker.borrow_checker.{bcTypeOf, bcTypeCopy, bcTypeCore}
+import typechecker.borrow_checker.{bcTypeBase, bcElementType}
+import typechecker.borrow_checker.{bcBindingType, bcCollectNames}
+import typechecker.borrow_checker.{bcExpressionIsPlaceKind, bcNamePlace}
+import typechecker.borrow_checker.{bcFlagParameter, bcFlagInitialised}
+import typechecker.borrow_checker.{bcFlagReceiver, bcFlagLoopVariable}
+import typechecker.borrow_checker.{bcDisplay}
 
-// Summary of one module's functions. Pure.
+// ---------------------------------------------------------------------------
+// Demands
+// ---------------------------------------------------------------------------
+
+fun conventionDemandWord(demand: Int) r: String {
+    if demand >= 2 { return "own" }
+    if demand == 1 { return "ref" }
+    return "borrow"
+}
+
+fun conventionDemandOf(word: String) r: Int {
+    if word == "own" or word == "move" { return 2 }
+    if word == "ref" { return 1 }
+    return 0
+}
+
+// Position of the '#' that separates function and slot in a key.
+fun conventionKeySplit(key: String) r: Int {
+    var i = key.length() - 1
+    while i > 0 {
+        if key.byteAt(i) == 35 { return i }
+        i = i - 1
+    }
+    return key.length()
+}
+
+// Short callee name of a key: "m::Queue.save#0" -> "Queue.save".
+fun conventionCalleeName(key: String) r: String {
+    var name = key.substring(0, conventionKeySplit(key))
+    var i = name.length() - 1
+    while i > 0 {
+        if name.byteAt(i) == 58 and name.byteAt(i - 1) == 58 {
+            return name.substring(i + 1, name.length())
+        }
+        i = i - 1
+    }
+    return name
+}
+
+// ---------------------------------------------------------------------------
+// Summary extraction (I1)
+// ---------------------------------------------------------------------------
+
+// State of one module walk. The borrow checker's context is reused for
+// name, place, type and callee resolution, so inference and the checkers
+// resolve every call alike.
+class ConventionWalk {
+    var bc: BorrowCheck
+    var out: Array<String>
+    var functionCanonical: String
+    // Tracked slots of the current function.
+    var slotIndices: Array<Int>
+    var slotDemands: Array<Int>
+    var slotReasons: Array<String>
+    // Binding tokens derived from a tracked slot: the slot's position in
+    // the arrays above, and 1 when the binding is the whole slot value
+    // (the parameter itself or `let x = p`), 0 for a projection.
+    var dTokens: Array<String>
+    var dSlots: Array<Int>
+    var dWhole: Array<Int>
+    // Tokens of local bindings that own their value.
+    var ownerTokens: Array<String>
+    var scopeMarks: Array<Int>
+    var ownerMarks: Array<Int>
+    // Result inference: returns seen, and whether every one returned a
+    // projection of a tracked or borrow root (rootsText lists slots).
+    var returnCount: Int
+    var returnsProjection: Int
+    var returnRoots: String
+    var returnReason: String
+    var resultCandidate: Bool
+    var line: Int
+    // Footprint of the current method on its receiver (E9).
+    var receiverToken: String
+    var rTokens: Array<String>
+    var rFields: Array<String>
+    var rMarks: Array<Int>
+    var fpReads: Array<String>
+    var fpWrites: Array<String>
+    var fpCalls: Array<String>
+    var fpOpaque: Int
+
+    static fun new(bc: BorrowCheck) r: ConventionWalk {
+        return ConventionWalk{
+            bc: bc,
+            out: Array<String>(),
+            functionCanonical: "",
+            slotIndices: Array<Int>(),
+            slotDemands: Array<Int>(),
+            slotReasons: Array<String>(),
+            dTokens: Array<String>(),
+            dSlots: Array<Int>(),
+            dWhole: Array<Int>(),
+            ownerTokens: Array<String>(),
+            scopeMarks: Array<Int>(),
+            ownerMarks: Array<Int>(),
+            returnCount: 0,
+            returnsProjection: 1,
+            returnRoots: "",
+            returnReason: "",
+            resultCandidate: false,
+            line: 0,
+            receiverToken: "",
+            rTokens: Array<String>(),
+            rFields: Array<String>(),
+            rMarks: Array<Int>(),
+            fpReads: Array<String>(),
+            fpWrites: Array<String>(),
+            fpCalls: Array<String>(),
+            fpOpaque: 0
+        }
+    }
+}
+
+fun cwBeginScope(w: ConventionWalk) r: Void {
+    bcBeginScope(w.bc)
+    w.scopeMarks.push(w.dTokens.length())
+    w.ownerMarks.push(w.ownerTokens.length())
+    w.rMarks.push(w.rTokens.length())
+}
+
+fun cwEndScope(w: ConventionWalk) r: Void {
+    bcEndScope(w.bc)
+    if w.scopeMarks.length() == 0 { return }
+    let mark = w.scopeMarks[w.scopeMarks.length() - 1]
+    w.scopeMarks.pop()
+    while w.dTokens.length() > mark {
+        w.dTokens.pop()
+        w.dSlots.pop()
+        w.dWhole.pop()
+    }
+    let ownerMark = w.ownerMarks[w.ownerMarks.length() - 1]
+    w.ownerMarks.pop()
+    while w.ownerTokens.length() > ownerMark { w.ownerTokens.pop() }
+    let receiverMark = w.rMarks[w.rMarks.length() - 1]
+    w.rMarks.pop()
+    while w.rTokens.length() > receiverMark {
+        w.rTokens.pop()
+        w.rFields.pop()
+    }
+}
+
+// ---- Footprints (E9) ----
+
+// First field segment of a place below its root ("items" for
+// "this.items[?].qty"), or "" when the place is the root itself.
+fun cwFirstField(place: String, root: String) r: String {
+    if place.length() <= root.length() + 1 { return "" }
+    if place.byteAt(root.length()) != 46 { return "" }
+    var end = root.length() + 1
+    while end < place.length() and place.byteAt(end) != 46 and
+        place.byteAt(end) != 91 {
+        end = end + 1
+    }
+    return place.substring(root.length() + 1, end)
+}
+
+// Field of the receiver a place reaches: a field name, "*" for the whole
+// receiver, "" when the place is not rooted in the receiver.
+fun cwReceiverField(w: ConventionWalk, place: String) r: String {
+    if w.receiverToken == "" or place == "" or place.startsWith("@") {
+        return ""
+    }
+    let root = bcRootOf(place)
+    if root == w.receiverToken {
+        let field = cwFirstField(place, root)
+        if field == "" { return "*" }
+        return field
+    }
+    var i = w.rTokens.length() - 1
+    while i >= 0 {
+        if w.rTokens[i] == root {
+            if w.rFields[i] != "*" { return w.rFields[i] }
+            let field = cwFirstField(place, root)
+            if field == "" { return "*" }
+            return field
+        }
+        i = i - 1
+    }
+    return ""
+}
+
+fun cwAddName(names: Array<String>, name: String) r: Void {
+    var i = 0
+    while i < names.length() {
+        if names[i] == name { return }
+        i = i + 1
+    }
+    names.push(name)
+}
+
+// Record an access to a place: 0 read, 1 write. The whole receiver handed
+// on makes the footprint opaque.
+fun cwTouch(w: ConventionWalk, place: String, write: Bool) r: Void {
+    let field = cwReceiverField(w, place)
+    if field == "" { return }
+    if field == "*" {
+        w.fpOpaque = 1
+        return
+    }
+    if write { cwAddName(w.fpWrites, field) } else { cwAddName(w.fpReads, field) }
+}
+
+fun cwTouchExpression(w: ConventionWalk, expression: ParserExpressionNode,
+    write: Bool) r: Void {
+
+    if not bcExpressionIsPlaceKind(expression) { return }
+    cwTouch(w, bcPlace(w.bc, expression), write)
+}
+
+// A local bound to a place of the receiver keeps reaching that field.
+fun cwNoteReceiverBinding(w: ConventionWalk, token: String, place: String)
+    r: Void {
+
+    let field = cwReceiverField(w, place)
+    if field == "" { return }
+    w.rTokens.push(token)
+    w.rFields.push(field)
+}
+
+fun cwJoinNames(names: Array<String>) r: String {
+    var text = ""
+    var i = 0
+    while i < names.length() {
+        if i > 0 { text = text + "," }
+        text = text + names[i]
+        i = i + 1
+    }
+    return text
+}
+
+// Position of the derived entry for a binding token, or -1.
+fun cwDerivedEntry(w: ConventionWalk, token: String) r: Int {
+    var i = w.dTokens.length() - 1
+    while i >= 0 {
+        if w.dTokens[i] == token { return i }
+        i = i - 1
+    }
+    return -1
+}
+
+fun cwIsOwnerToken(w: ConventionWalk, token: String) r: Bool {
+    var i = w.ownerTokens.length() - 1
+    while i >= 0 {
+        if w.ownerTokens[i] == token { return true }
+        i = i - 1
+    }
+    return false
+}
+
+// Raise one tracked slot.
+fun cwRaise(w: ConventionWalk, slot: Int, demand: Int, reason: String)
+    r: Void {
+
+    if slot < 0 or slot >= w.slotDemands.length() { return }
+    if demand > w.slotDemands[slot] {
+        w.slotDemands[slot] = demand
+        w.slotReasons[slot] = reason
+    }
+}
+
+// Source text made safe for a tab-separated record.
+fun cwOneLine(text: String) r: String {
+    var out = ""
+    var start = 0
+    var i = 0
+    while i < text.length() {
+        let ch = text.byteAt(i)
+        if ch == 9 or ch == 10 or ch == 13 {
+            out = out + text.substring(start, i) + " "
+            start = i + 1
+        }
+        i = i + 1
+    }
+    if start == 0 { return text }
+    return out + text.substring(start, text.length())
+}
+
+fun cwAt(w: ConventionWalk, text: String) r: String {
+    return cwOneLine(text) + ", line " + w.line.toString()
+}
+
+// Tracked slot a place is rooted in (-1 for none); wholeBox[0] is 1 when
+// the place is the whole slot value.
+fun cwPlaceSlot(w: ConventionWalk, place: String, wholeBox: Array<Int>)
+    r: Int {
+
+    wholeBox[0] = 0
+    if place == "" or place.startsWith("@") { return -1 }
+    let root = bcRootOf(place)
+    let entry = cwDerivedEntry(w, root)
+    if entry < 0 { return -1 }
+    if place == root and w.dWhole[entry] == 1 { wholeBox[0] = 1 }
+    return w.dSlots[entry]
+}
+
+fun cwExpressionSlot(w: ConventionWalk, expression: ParserExpressionNode,
+    wholeBox: Array<Int>) r: Int {
+
+    wholeBox[0] = 0
+    if not bcExpressionIsPlaceKind(expression) { return -1 }
+    return cwPlaceSlot(w, bcPlace(w.bc, expression), wholeBox)
+}
+
+// A place is written (assigned through, passed to `ref`, receives a `ref`
+// method call): the slot it is rooted in needs exclusive access.
+fun cwWritePlace(w: ConventionWalk, place: String, reason: String) r: Void {
+    cwTouch(w, place, true)
+    let whole = Array<Int>()
+    whole.push(0)
+    let slot = cwPlaceSlot(w, place, whole)
+    if slot >= 0 { cwRaise(w, slot, 1, reason) }
+}
+
+// The value of an expression is moved (returned owned, stored, passed to
+// `own`): a whole slot value needs ownership.
+fun cwMoveValue(w: ConventionWalk, value: ParserExpressionNode,
+    reason: String) r: Void {
+
+    let kind = value.kind
+    if kind == "IfExpression" and value.operands.length() > 2 {
+        cwEval(w, value.operands[0])
+        cwMoveValue(w, value.operands[1], reason)
+        cwMoveValue(w, value.operands[2], reason)
+        return
+    }
+    if kind == "WhenExpression" {
+        if value.operands.length() > 0 { cwEval(w, value.operands[0]) }
+        var arm = 0
+        while arm < value.arguments.length() {
+            let armNode = value.arguments[arm]
+            if armNode.operands.length() > 2 { cwEval(w, armNode.operands[2]) }
+            if armNode.operands.length() > 1 {
+                cwMoveValue(w, armNode.operands[1], reason)
+            }
+            arm = arm + 1
+        }
+        return
+    }
+    if kind == "Closure" {
+        cwEscapingClosure(w, value, reason)
+        return
+    }
+    cwTouchExpression(w, value, true)
+    let whole = Array<Int>()
+    whole.push(0)
+    let slot = cwExpressionSlot(w, value, whole)
+    if slot >= 0 {
+        if whole[0] == 1 { cwRaise(w, slot, 2, reason) }
+        cwEvalPlaceParts(w, value)
+        return
+    }
+    cwEval(w, value)
+}
+
+// Index expressions inside a place are read.
+fun cwEvalPlaceParts(w: ConventionWalk, expression: ParserExpressionNode)
+    r: Void {
+
+    if expression.kind == "IndexAccess" {
+        if expression.operands.length() > 0 {
+            cwEvalPlaceParts(w, expression.operands[0])
+        }
+        if expression.operands.length() > 1 {
+            cwEval(w, expression.operands[1])
+        }
+        return
+    }
+    if (expression.kind == "MemberAccess" or
+        expression.kind == "SafeNavigation") and
+        expression.operands.length() > 0 {
+
+        cwEvalPlaceParts(w, expression.operands[0])
+    }
+}
+
+// An escaping closure captures by move: every slot value it names is
+// owned by the closure.
+fun cwEscapingClosure(w: ConventionWalk, closure: ParserExpressionNode,
+    reason: String) r: Void {
+
+    let names = Array<String>()
+    var body = 0
+    while body < closure.operands.length() {
+        bcCollectNames(closure.operands[body], names)
+        body = body + 1
+    }
+    var i = 0
+    while i < names.length() {
+        var isParameter = false
+        var p = 0
+        while p < closure.arguments.length() {
+            if closure.arguments[p].literalValue == names[i] {
+                isParameter = true
+            }
+            p = p + 1
+        }
+        if not isParameter {
+            let place = bcNamePlace(w.bc, names[i])
+            if cwReceiverField(w, place) != "" { w.fpOpaque = 1 }
+            let whole = Array<Int>()
+            whole.push(0)
+            let slot = cwPlaceSlot(w, place, whole)
+            if slot >= 0 {
+                if whole[0] == 1 {
+                    cwRaise(w, slot, 2, cwAt(w, "captured by a closure " +
+                        "that outlives the call"))
+                } else {
+                    // An implicit field: the closure would keep `this`.
+                    cwRaise(w, slot, 2, cwAt(w, "captured by a closure " +
+                        "that outlives the call"))
+                }
+            }
+        }
+        i = i + 1
+    }
+}
+
+// A closure passed to a borrowing parameter runs during the call: its body
+// is walked like the enclosing function, its parameters shadow outer names.
+fun cwInlineClosure(w: ConventionWalk, closure: ParserExpressionNode)
+    r: Void {
+
+    cwBeginScope(w)
+    var parameter = 0
+    while parameter < closure.arguments.length() {
+        let parameterName = closure.arguments[parameter].literalValue
+        if parameterName != "" {
+            bcDeclare(w.bc, parameterName, 2, false, "", -1,
+                bcFlagParameter() + bcFlagInitialised(), "closure parameter")
+        }
+        parameter = parameter + 1
+    }
+    var body = 0
+    while body < closure.operands.length() {
+        cwEval(w, closure.operands[body])
+        body = body + 1
+    }
+    cwEndScope(w)
+}
+
+// Emit an edge from a tracked slot to a callee slot.
+fun cwEdge(w: ConventionWalk, slot: Int, callee: String, calleeSlot: Int,
+    whole: Bool, fallback: String, reason: String) r: Void {
+
+    var mode = "p"
+    if whole { mode = "w" }
+    w.out.push("E\t" + w.functionCanonical + "\t" +
+        w.slotIndices[slot].toString() + "\t" + callee + "\t" +
+        calleeSlot.toString() + "\t" + mode + "\t" + fallback + "\t" +
+        reason)
+}
+
+// One value reaching a callee slot whose convention is `convention`
+// (constant) or, when `edgeCallee` is not "", the callee's inferred word.
+fun cwPassValue(w: ConventionWalk, value: ParserExpressionNode,
+    convention: String, edgeCallee: String, edgeSlot: Int, reason: String)
+    r: Void {
+
+    if value.kind == "Closure" {
+        if convention == "borrow" and edgeCallee == "" {
+            cwInlineClosure(w, value)
+        } else if edgeCallee != "" and convention == "borrow" {
+            // A closure passed to an unwritten parameter: it is inferred
+            // from the callee's body, which only calls it during the call
+            // unless it keeps it, in which case the callee's slot is own.
+            cwInlineClosure(w, value)
+        } else {
+            cwEscapingClosure(w, value, reason)
+        }
+        return
+    }
+    if value.kind == "IfExpression" and value.operands.length() > 2 {
+        cwEval(w, value.operands[0])
+        cwPassValue(w, value.operands[1], convention, edgeCallee, edgeSlot,
+            reason)
+        cwPassValue(w, value.operands[2], convention, edgeCallee, edgeSlot,
+            reason)
+        return
+    }
+    if bcExpressionIsPlaceKind(value) {
+        // An unwritten callee slot may still become ref or own.
+        cwTouch(w, bcPlace(w.bc, value), edgeCallee != "" or
+            convention == "ref" or convention == "own")
+    }
+    let whole = Array<Int>()
+    whole.push(0)
+    let slot = cwExpressionSlot(w, value, whole)
+    if slot < 0 {
+        if not bcExpressionIsPlaceKind(value) { cwEval(w, value) }
+        else { cwEvalPlaceParts(w, value) }
+        return
+    }
+    cwEvalPlaceParts(w, value)
+    if edgeCallee != "" {
+        cwEdge(w, slot, edgeCallee, edgeSlot, whole[0] == 1, convention,
+            reason)
+        return
+    }
+    if convention == "ref" {
+        cwRaise(w, slot, 1, reason)
+    } else if convention == "own" and whole[0] == 1 {
+        cwRaise(w, slot, 2, reason)
+    }
+}
+
+fun cwCall(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
+    let bc = w.bc
+    let callee = bcResolveCall(bc, expression)
+    let text = cwAt(w, bcText(bc, expression, 0))
+    let hasReceiver = bcCallHasReceiver(bc, expression)
+    if callee.known == 0 {
+        // Unresolved: it might reach the receiver in any way.
+        w.fpOpaque = 1
+    } else if expression.kind == "Call" and callee.canonical == "" and
+        bcLookup(bc, expression.callee) >= 0 {
+        // A call through a function value.
+        w.fpOpaque = 1
+    }
+    if hasReceiver {
+        let receiverPlace = bcReceiverPlace(bc, expression)
+        let receiverField = cwReceiverField(w, receiverPlace)
+        if receiverField == "*" {
+            if callee.canonical != "" and callee.known == 1 {
+                cwAddName(w.fpCalls, callee.canonical)
+            } else {
+                w.fpOpaque = 1
+            }
+        } else if receiverField != "" {
+            if callee.receiver == "borrow" and (callee.canonical == "" or
+                callee.declaredReceiver != "") {
+                cwAddName(w.fpReads, receiverField)
+            } else {
+                cwAddName(w.fpWrites, receiverField)
+            }
+        }
+        if receiverPlace == "" {
+            if expression.kind == "MethodCall" and
+                expression.operands.length() > 0 {
+                cwEval(w, expression.operands[0])
+            }
+        } else {
+            if expression.kind == "MethodCall" and
+                expression.literalValue == "" and
+                expression.operands.length() > 0 {
+                cwEvalPlaceParts(w, expression.operands[0])
+            }
+            let whole = Array<Int>()
+            whole.push(0)
+            let slot = cwPlaceSlot(w, receiverPlace, whole)
+            if slot >= 0 {
+                if callee.canonical != "" and callee.declaredReceiver == "" {
+                    cwEdge(w, slot, callee.canonical, -1, whole[0] == 1,
+                        callee.receiver, text)
+                } else if callee.receiver == "ref" or
+                    callee.receiver == "legacy" {
+                    cwRaise(w, slot, 1, text)
+                } else if callee.receiver == "own" and whole[0] == 1 {
+                    cwRaise(w, slot, 2, text)
+                }
+            }
+        }
+    } else if expression.kind == "MethodCall" and
+        expression.operands.length() > 0 and expression.literalValue == "" {
+
+        cwEval(w, expression.operands[0])
+    }
+    var i = 0
+    while i < expression.arguments.length() {
+        let argument = expression.arguments[i]
+        var convention = callee.conventionAt(i)
+        if convention == "unresolved" { convention = "borrow" }
+        var edgeCallee = ""
+        if callee.canonical != "" and callee.declaredAt(i) == "" and
+            i < callee.parameters.length() {
+            edgeCallee = callee.canonical
+        }
+        cwPassValue(w, argument, convention, edgeCallee,
+            i + callee.slotOffset, text)
+        i = i + 1
+    }
+}
+
+fun cwAssignment(w: ConventionWalk, expression: ParserExpressionNode)
+    r: Void {
+
+    let bc = w.bc
+    let name = expression.variableName
+    let binding = bcLookup(bc, name)
+    let text = bcText(bc, expression, 0)
+    var value = ParserExpressionNode.new()
+    if expression.operands.length() > 0 { value = expression.operands[0] }
+    if binding < 0 {
+        // An implicit field of the receiver, or a global.
+        let place = bcNamePlace(bc, name)
+        if place != "" and not place.startsWith("@") {
+            cwWritePlace(w, place, cwAt(w, "writes " + bcDisplay(place)))
+        }
+        if place != "" {
+            cwMoveValue(w, value, cwAt(w, "stored in " + name))
+        } else {
+            cwEval(w, value)
+        }
+        return
+    }
+    let token = bc.bTokens[binding]
+    if cwIsOwnerToken(w, token) {
+        // An owner variable owns what it is given.
+        cwMoveValue(w, value, cwAt(w, "assigned to " + name +
+            ", a variable that owns its value"))
+        return
+    }
+    // A parameter or a borrow binding is pointed elsewhere: no demand.
+    cwEval(w, value)
+}
+
+fun cwStore(w: ConventionWalk, target: ParserExpressionNode,
+    value: ParserExpressionNode, home: String) r: Void {
+
+    let place = bcPlace(w.bc, target)
+    cwEvalPlaceParts(w, target)
+    if cwReceiverField(w, place) == "*" { w.fpOpaque = 1 }
+    if place != "" {
+        cwWritePlace(w, place, cwAt(w, "writes " + bcDisplay(place)))
+    } else {
+        cwEval(w, target)
+    }
+    cwMoveValue(w, value, cwAt(w, "stored in " + home))
+}
+
+fun cwEval(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
+    let kind = expression.kind
+    if kind == "None" or kind == "Literal" or kind == "Sentinel" or
+        kind == "Pattern" or kind == "PatternField" {
+
+        return
+    }
+    if bcExpressionIsPlaceKind(expression) {
+        cwEvalPlaceParts(w, expression)
+        let place = bcPlace(w.bc, expression)
+        if cwReceiverField(w, place) != "*" { cwTouch(w, place, false) }
+        return
+    }
+    if kind == "Call" or kind == "MethodCall" {
+        cwCall(w, expression)
+        return
+    }
+    if kind == "Assignment" {
+        cwAssignment(w, expression)
+        return
+    }
+    if kind == "MemberAssignment" and expression.operands.length() > 1 {
+        cwStore(w, expression.operands[0], expression.operands[1],
+            bcText(w.bc, expression.operands[0], 0))
+        return
+    }
+    if kind == "IndexAssignment" and expression.operands.length() > 1 {
+        cwStore(w, expression.operands[0], expression.operands[1],
+            bcText(w.bc, expression.operands[0], 0))
+        return
+    }
+    if kind == "StructLiteral" {
+        var i = 0
+        while i < expression.arguments.length() {
+            let field = expression.arguments[i]
+            if field.operands.length() > 0 {
+                cwMoveValue(w, field.operands[0], cwAt(w, "stored in " +
+                    "field " + field.variableName + " of a new " +
+                    expression.literalType))
+            }
+            i = i + 1
+        }
+        return
+    }
+    if kind == "ArrayLiteral" {
+        var i = 0
+        while i < expression.arguments.length() {
+            cwMoveValue(w, expression.arguments[i],
+                cwAt(w, "stored in an array literal"))
+            i = i + 1
+        }
+        return
+    }
+    if kind == "Closure" {
+        cwEscapingClosure(w, expression, cwAt(w, "captured by a closure"))
+        return
+    }
+    if kind == "ReturnExpr" {
+        if expression.operands.length() > 0 {
+            cwReturn(w, expression.operands[0])
+        }
+        return
+    }
+    var i = 0
+    while i < expression.operands.length() {
+        cwEval(w, expression.operands[i])
+        i = i + 1
+    }
+    i = 0
+    while i < expression.arguments.length() {
+        cwEval(w, expression.arguments[i])
+        i = i + 1
+    }
+}
+
+// Record one return path for result inference.
+fun cwNoteReturn(w: ConventionWalk, value: ParserExpressionNode) r: Void {
+    w.returnCount = w.returnCount + 1
+    if not bcExpressionIsPlaceKind(value) {
+        w.returnsProjection = 0
+        return
+    }
+    let place = bcPlace(w.bc, value)
+    let root = bcRootOf(place)
+    if place == "" or place == root or place.startsWith("@") {
+        w.returnsProjection = 0
+        return
+    }
+    let entry = cwDerivedEntry(w, root)
+    let binding = bcPlaceBinding(w.bc, place)
+    if entry < 0 or binding < 0 {
+        w.returnsProjection = 0
+        return
+    }
+    // Rule B4 roots: the receiver, or with no receiver a parameter.
+    let isReceiver = (w.bc.bFlags[binding] / 8) % 2 == 1
+    if w.bc.hasReceiver and not isReceiver {
+        w.returnsProjection = 0
+        return
+    }
+    let slotText = w.slotIndices[w.dSlots[entry]].toString()
+    if not ("," + w.returnRoots + ",").contains("," + slotText + ",") {
+        if w.returnRoots != "" { w.returnRoots = w.returnRoots + "," }
+        w.returnRoots = w.returnRoots + slotText
+    }
+    if w.returnReason == "" {
+        w.returnReason = cwAt(w, "returns " + bcDisplay(place))
+    }
+}
+
+fun functionResultDeclared(w: ConventionWalk) r: String {
+    return w.bc.returnConvention
+}
+
+fun cwReturn(w: ConventionWalk, value: ParserExpressionNode) r: Void {
+    if value.kind == "None" { return }
+    if value.kind == "IfExpression" and value.operands.length() > 2 {
+        cwEval(w, value.operands[0])
+        cwReturn(w, value.operands[1])
+        cwReturn(w, value.operands[2])
+        return
+    }
+    cwNoteReturn(w, value)
+    let declared = functionResultDeclared(w)
+    if declared != "" {
+        // A written borrowed result: returning a place moves nothing.
+        cwEval(w, value)
+        return
+    }
+    cwMoveValue(w, value, cwAt(w, "returns it"))
+}
+
+
+// Declare a local binding with its derivation from the initialiser.
+fun cwBind(w: ConventionWalk, statement: StatementNode,
+    initializer: ParserExpressionNode) r: Void {
+
+    let bc = w.bc
+    let name = statement.variableName
+    let typeName = bcBindingType(bc, statement, initializer)
+    if initializer.kind == "Closure" {
+        cwEscapingClosure(w, initializer, cwAt(w, "captured by a closure " +
+            "bound to " + name))
+        if name != "" and name != "_" {
+            bcDeclare(bc, name, 4, statement.kind == "Var", typeName, -1,
+                bcFlagInitialised(), "closure")
+        }
+        return
+    }
+    let shape = initializerShape(initializer)
+    var slot = -1
+    var whole = 0
+    if shape == 2 or shape == 3 {
+        let wholeBox = Array<Int>()
+        wholeBox.push(0)
+        slot = cwExpressionSlot(w, initializer, wholeBox)
+        whole = wholeBox[0]
+        cwEvalPlaceParts(w, initializer)
+        let initPlace = bcPlace(bc, initializer)
+        if cwReceiverField(w, initPlace) != "*" {
+            cwTouch(w, initPlace, statement.bindingKind == "ref")
+        }
+        if slot >= 0 and statement.bindingKind == "ref" {
+            cwRaise(w, slot, 1, cwAt(w, "ref " + name + " = " +
+                bcText(bc, initializer, 0)))
+        }
+    } else {
+        cwEval(w, initializer)
+    }
+    if name == "" or name == "_" { return }
+    let binding = bcDeclare(bc, name, 2, statement.kind == "Var", typeName,
+        -1, bcFlagInitialised(), "local")
+    let token = bc.bTokens[binding]
+    if (shape == 2 or shape == 3) and bcTypeCopy(bc, typeName) != 1 {
+        cwNoteReceiverBinding(w, token, bcPlace(bc, initializer))
+    }
+    if slot >= 0 and bcTypeCopy(bc, typeName) != 1 {
+        w.dTokens.push(token)
+        w.dSlots.push(slot)
+        w.dWhole.push(whole)
+    } else if shape == 1 or shape == 2 {
+        // A fresh value or a moved owner: the local owns it. A name of a
+        // borrow binding that is not tracked is approximated as an owner;
+        // only assignments into it read this.
+        if shape == 1 { w.ownerTokens.push(token) }
+    }
+}
+
+fun cwForLoop(w: ConventionWalk, statement: StatementNode) r: Void {
+    let bc = w.bc
+    let iterable = statement.expression
+    let wholeBox = Array<Int>()
+    wholeBox.push(0)
+    var slot = -1
+    if bcExpressionIsPlaceKind(iterable) {
+        slot = cwExpressionSlot(w, iterable, wholeBox)
+        cwEvalPlaceParts(w, iterable)
+        cwTouch(w, bcPlace(bc, iterable), statement.bindingKind == "ref")
+        if slot >= 0 and statement.bindingKind == "ref" {
+            cwRaise(w, slot, 1, cwAt(w, "for ref " + statement.variableName +
+                " in " + bcText(bc, iterable, 0)))
+        }
+    } else {
+        cwEval(w, iterable)
+    }
+    var elementType = bcElementType(bcTypeOf(bc, iterable))
+    if iterable.kind == "Range" { elementType = "Int" }
+    let binding = bcDeclare(bc, statement.variableName, 2, false,
+        elementType, -1, bcFlagLoopVariable() + bcFlagInitialised(),
+        "loop variable")
+    if slot >= 0 and iterable.kind != "Range" and
+        bcTypeCopy(bc, elementType) != 1 {
+        w.dTokens.push(bc.bTokens[binding])
+        w.dSlots.push(slot)
+        w.dWhole.push(0)
+    }
+    if bcExpressionIsPlaceKind(iterable) and iterable.kind != "Range" and
+        bcTypeCopy(bc, elementType) != 1 {
+        cwNoteReceiverBinding(w, bc.bTokens[binding], bcPlace(bc, iterable))
+    }
+}
+
+fun cwBlock(w: ConventionWalk, block: BlockNode) r: Void {
+    cwBeginScope(w)
+    var i = 0
+    while i < block.statements.length() {
+        cwStatement(w, block.statements[i])
+        i = i + 1
+    }
+    cwEndScope(w)
+}
+
+fun cwStatement(w: ConventionWalk, statement: StatementNode) r: Void {
+    let kind = statement.kind
+    w.line = statement.line
+    w.bc.currentLine = statement.line
+    w.bc.currentColumn = statement.column
+    if kind == "Let" or kind == "Var" or kind == "UiState" or
+        kind == "UiComputed" {
+        cwBind(w, statement, statement.initializer)
+        cwBeginScope(w)
+    } else if kind == "Return" {
+        cwReturn(w, statement.returnValue)
+        cwBeginScope(w)
+    } else if kind == "While" {
+        cwEval(w, statement.loopCondition)
+        cwEval(w, statement.condition)
+        cwBeginScope(w)
+    } else if kind == "ForIn" or kind == "ParallelFor" {
+        cwBeginScope(w)
+        cwForLoop(w, statement)
+    } else if kind == "IfLet" {
+        cwBeginScope(w)
+        cwBind(w, statement, statement.condition)
+    } else if kind == "TryCatch" {
+        cwBeginScope(w)
+        if statement.variableName != "" {
+            bcDeclare(w.bc, statement.variableName, 4, false, "", -1,
+                bcFlagInitialised(), "catch")
+        }
+    } else {
+        cwEval(w, statement.initializer)
+        cwEval(w, statement.returnValue)
+        cwEval(w, statement.expression)
+        cwEval(w, statement.condition)
+        cwEval(w, statement.loopCondition)
+        cwBeginScope(w)
+    }
+    cwBlock(w, statement.thenBranch)
+    cwBlock(w, statement.elseBranch)
+    cwBlock(w, statement.loopBody)
+    cwEndScope(w)
+}
+
+fun cwDecoratorArgument(decorators: Array<AnnotationNode>, name: String)
+    r: String {
+
+    var i = 0
+    while i < decorators.length() {
+        if decorators[i].name == name and decorators[i].arguments.length() > 0 {
+            return decorators[i].arguments[0]
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+fun cwHasDecorator(decorators: Array<AnnotationNode>, name: String) r: Bool {
+    var i = 0
+    while i < decorators.length() {
+        if decorators[i].name == name { return true }
+        i = i + 1
+    }
+    return false
+}
+
+// Canonical name of the declaration an implementation or override takes its
+// conventions from (design 1.5), or "".
+fun cwInheritedFrom(w: ConventionWalk, function: FunctionNode,
+    classNode: ClassNode, hasClass: Bool) r: String {
+
+    let registry = w.bc.registry
+    let traitName = cwDecoratorArgument(function.decorators, "impl_trait")
+    if traitName != "" {
+        var traitCanonical = registry.resolveTypeBase(w.bc.moduleName,
+            traitName)
+        if traitCanonical == "" {
+            traitCanonical = semanticCanonicalDeclaration(w.bc.moduleName,
+                traitName)
+        }
+        return traitCanonical + "." + function.name
+    }
+    if hasClass and function.isOverride and classNode.parentName != "" {
+        let parentBase = bcTypeBase(classNode.parentName)
+        var parentCanonical = registry.resolveTypeBase(w.bc.moduleName,
+            parentBase)
+        if parentCanonical == "" {
+            parentCanonical = semanticCanonicalDeclaration(w.bc.moduleName,
+                parentBase)
+        }
+        return parentCanonical + "." + function.name
+    }
+    return ""
+}
+
+// Walk one function and append its records.
+fun cwFunction(w: ConventionWalk, function: FunctionNode,
+    classNode: ClassNode, hasClass: Bool) r: Void {
+
+    let bc = w.bc
+    if function.isExtern { return }
+    var className = ""
+    if hasClass { className = classNode.name }
+    var functionName = function.name
+    let dot = functionName.indexOf(".", 0)
+    if className == "" and dot > 0 {
+        className = functionName.substring(0, dot)
+    }
+    var implTarget = ""
+    if className == "" {
+        implTarget = cwDecoratorArgument(function.decorators, "impl_target")
+    }
+    bc.functionName = functionName
+    bc.ownerClass = className
+    bc.ownerCanonical = ""
+    bc.functionCanonical = semanticCanonicalDeclaration(bc.moduleName,
+        functionName)
+    if className != "" {
+        bc.ownerCanonical = bc.registry.resolveTypeBase(bc.moduleName,
+            className)
+        if bc.ownerCanonical == "" {
+            bc.ownerCanonical = semanticCanonicalDeclaration(bc.moduleName,
+                className)
+        }
+        if hasClass {
+            bc.functionCanonical = bc.ownerCanonical + "." + functionName
+        }
+    }
+    bc.hasReceiver = className != "" and not function.isStatic
+    bc.returnConvention = functionReturnConvention(function)
+    bc.returnType = bcTypeCore(function.returnType.typeName)
+    w.functionCanonical = bc.functionCanonical
+    while bc.scopeStarts.length() > 0 { bcEndScope(bc) }
+    while w.scopeMarks.length() > 0 { cwEndScope(w) }
+    while w.slotIndices.length() > 0 {
+        w.slotIndices.pop()
+        w.slotDemands.pop()
+        w.slotReasons.pop()
+    }
+    while w.dTokens.length() > 0 {
+        w.dTokens.pop()
+        w.dSlots.pop()
+        w.dWhole.pop()
+    }
+    while w.ownerTokens.length() > 0 { w.ownerTokens.pop() }
+    w.receiverToken = ""
+    while w.rTokens.length() > 0 {
+        w.rTokens.pop()
+        w.rFields.pop()
+    }
+    while w.fpReads.length() > 0 { w.fpReads.pop() }
+    while w.fpWrites.length() > 0 { w.fpWrites.pop() }
+    while w.fpCalls.length() > 0 { w.fpCalls.pop() }
+    w.fpOpaque = 0
+    w.returnCount = 0
+    w.returnsProjection = 1
+    w.returnRoots = ""
+    w.returnReason = ""
+    w.line = function.line
+    bc.currentLine = function.line
+    bc.currentColumn = function.column
+
+    let inherited = cwInheritedFrom(w, function, classNode, hasClass)
+    cwBeginScope(w)
+    var typedReceiver = false
+    if function.params.length() > 0 and function.params[0].name == "this" {
+        typedReceiver = true
+    }
+    if bc.hasReceiver or typedReceiver {
+        var receiverType = className
+        if typedReceiver {
+            receiverType = bcTypeCore(function.params[0].paramType.typeName)
+        }
+        let receiver = bcDeclare(bc, "this", 2, false, receiverType, -1,
+            bcFlagParameter() + bcFlagReceiver() + bcFlagInitialised(),
+            "the receiver")
+        w.receiverToken = bc.bTokens[receiver]
+        if typedReceiver { bc.hasReceiver = true }
+        if functionReceiverConvention(function) == "" and
+            bcTypeCopy(bc, receiverType) != 1 {
+            w.slotIndices.push(-1)
+            w.slotDemands.push(0)
+            w.slotReasons.push("")
+            w.dTokens.push(bc.bTokens[receiver])
+            w.dSlots.push(w.slotIndices.length() - 1)
+            w.dWhole.push(1)
+        }
+    }
+    var i = 0
+    while i < function.params.length() {
+        let parameter = function.params[i]
+        if parameter.name != "this" {
+            let typeName = bcTypeCore(parameter.paramType.typeName)
+            bc.currentLine = parameter.line
+            bc.currentColumn = parameter.column
+            let binding = bcDeclare(bc, parameter.name, 2,
+                parameter.isMutable, typeName, -1,
+                bcFlagParameter() + bcFlagInitialised(),
+                "parameter " + parameter.name)
+            // Copy-typed parameters are never inferred (design 1.1).
+            if parameterConvention(parameter) == "" and
+                bcTypeCopy(bc, typeName) != 1 {
+                w.slotIndices.push(i)
+                w.slotDemands.push(0)
+                w.slotReasons.push("")
+                w.dTokens.push(bc.bTokens[binding])
+                w.dSlots.push(w.slotIndices.length() - 1)
+                w.dWhole.push(1)
+            }
+        }
+        i = i + 1
+    }
+    let hasBody = function.body.statements.length() > 0
+    if hasBody { cwBlock(w, function.body) }
+    cwEndScope(w)
+    if w.receiverToken != "" {
+        var opaque = w.fpOpaque
+        if not hasBody { opaque = 1 }
+        w.out.push("F\t" + w.functionCanonical + "\t" + opaque.toString() +
+            "\t" + cwJoinNames(w.fpReads) + "\t" + cwJoinNames(w.fpWrites) +
+            "\t" + cwJoinNames(w.fpCalls))
+        if inherited != "" {
+            w.out.push("G\t" + inherited + "\t" + w.functionCanonical)
+        }
+    }
+    // A bodiless function (an abstract trait method) contributes its slots
+    // at borrow, so implementations can join into them.
+    if not hasBody and not (hasClass and
+        cwHasDecorator(classNode.decorators, "trait")) {
+        return
+    }
+    var s = 0
+    while s < w.slotIndices.length() {
+        w.out.push("S\t" + w.functionCanonical + "\t" +
+            w.slotIndices[s].toString() + "\t" +
+            w.slotDemands[s].toString() + "\t" + w.slotReasons[s])
+        if inherited != "" {
+            // Implementations and overrides share one convention with the
+            // declaration they implement: the join over all of them.
+            w.out.push("E\t" + w.functionCanonical + "\t" +
+                w.slotIndices[s].toString() + "\t" + inherited + "\t" +
+                w.slotIndices[s].toString() + "\tw\tborrow\timplements " +
+                conventionCalleeName(inherited + "#0"))
+            w.out.push("E\t" + inherited + "\t" +
+                w.slotIndices[s].toString() + "\t" + w.functionCanonical +
+                "\t" + w.slotIndices[s].toString() + "\tw\tborrow\t" +
+                "implemented by " +
+                conventionCalleeName(w.functionCanonical + "#0"))
+        }
+        s = s + 1
+    }
+    // Result inference (design 1.6): every return path returns a place
+    // rooted in the receiver (or, without one, a parameter) of an owned type.
+    if bc.returnConvention == "" and w.returnCount > 0 and
+        w.returnsProjection == 1 and w.returnRoots != "" and
+        bcTypeCopy(bc, bc.returnType) == 0 {
+        w.out.push("R\t" + w.functionCanonical + "\t" + w.returnRoots +
+            "\t" + w.returnReason)
+    }
+}
+
+// Every class used as a link target in a type spelling (E7).
+fun cwNoteLinkTargets(w: ConventionWalk, spelling: String) r: Void {
+    var start = spelling.indexOf("Link<", 0)
+    while start >= 0 {
+        // The argument runs to the matching '>'.
+        var depth = 0
+        var end = start + 5
+        while end < spelling.length() and
+            not (depth == 0 and spelling.byteAt(end) == 62) {
+            if spelling.byteAt(end) == 60 { depth = depth + 1 }
+            if spelling.byteAt(end) == 62 { depth = depth - 1 }
+            end = end + 1
+        }
+        let inner = spelling.substring(start + 5, end)
+        let base = bcTypeBase(inner)
+        if base != "" {
+            let canonical = w.bc.registry.resolveTypeBase(w.bc.moduleName,
+                base)
+            if canonical != "" {
+                w.out.push("L\t" + canonical)
+            }
+        }
+        start = spelling.indexOf("Link<", start + 5)
+    }
+}
+
+fun cwNoteLinkTargetsInBlock(w: ConventionWalk, block: BlockNode) r: Void {
+    var i = 0
+    while i < block.statements.length() {
+        let statement = block.statements[i]
+        cwNoteLinkTargets(w, statement.variableType.typeName)
+        cwNoteLinkTargetsInBlock(w, statement.thenBranch)
+        cwNoteLinkTargetsInBlock(w, statement.elseBranch)
+        cwNoteLinkTargetsInBlock(w, statement.loopBody)
+        i = i + 1
+    }
+}
+
+fun cwNoteFunctionLinkTargets(w: ConventionWalk, function: FunctionNode)
+    r: Void {
+
+    var p = 0
+    while p < function.params.length() {
+        cwNoteLinkTargets(w, function.params[p].paramType.typeName)
+        p = p + 1
+    }
+    cwNoteLinkTargets(w, function.returnType.typeName)
+    cwNoteLinkTargetsInBlock(w, function.body)
+}
+
+// Summary of one module's functions (I1). Pure: it reads the AST, the
+// declaration registry and the local type table only.
 fun conventionSummaryOfModule(program: ProgramNode, moduleName: String,
     registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable)
     r: String {
 
-    return ""
+    let bc = BorrowCheck.new(registry, localTypes, moduleName, "")
+    var i = 0
+    while i < program.items.length() {
+        let item = program.items[i]
+        if item.itemType == "Function" {
+            bc.functionNames.push(item.function.name)
+            bc.functionNodes.push(item.function)
+        } else if item.itemType == "Class" {
+            bc.classNames.push(item.classNode.name)
+            bc.classNodes.push(item.classNode)
+        }
+        i = i + 1
+    }
+    let w = ConventionWalk.new(bc)
+    let noClass = ClassNode.new()
+    i = 0
+    while i < program.items.length() {
+        let item = program.items[i]
+        if item.itemType == "Function" {
+            cwFunction(w, item.function, noClass, false)
+            cwNoteFunctionLinkTargets(w, item.function)
+        } else if item.itemType == "Class" {
+            var f = 0
+            while f < item.classNode.fields.length() {
+                cwNoteLinkTargets(w,
+                    item.classNode.fields[f].paramType.typeName)
+                f = f + 1
+            }
+            var m = 0
+            while m < item.classNode.methods.length() {
+                cwFunction(w, item.classNode.methods[m], item.classNode,
+                    true)
+                cwNoteFunctionLinkTargets(w, item.classNode.methods[m])
+                m = m + 1
+            }
+        }
+        i = i + 1
+    }
+    var text = ""
+    var r = 0
+    while r < w.out.length() {
+        text = text + w.out[r] + "\n"
+        r = r + 1
+    }
+    return text
 }
 
-// Solve every summary and fill the table. Called once, in the parent.
+// ---------------------------------------------------------------------------
+// Solver (I2)
+// ---------------------------------------------------------------------------
+
+// Fields of one tab-separated record.
+fun conventionRecordFields(record: String) r: Array<String> {
+    let fields = Array<String>()
+    var start = 0
+    var i = 0
+    while i < record.length() {
+        if record.byteAt(i) == 9 {
+            fields.push(record.substring(start, i))
+            start = i + 1
+        }
+        i = i + 1
+    }
+    fields.push(record.substring(start, record.length()))
+    return fields
+}
+
+fun conventionParseInt(text: String) r: Int {
+    var negative = false
+    var i = 0
+    if text.length() > 0 and text.byteAt(0) == 45 {
+        negative = true
+        i = 1
+    }
+    var value = 0
+    while i < text.length() {
+        let digit = text.byteAt(i) - 48
+        if digit < 0 or digit > 9 { return 0 }
+        value = value * 10 + digit
+        i = i + 1
+    }
+    if negative { return 0 - value }
+    return value
+}
+
+// Slots of the solve, with a hash index from "<function>#<slot>".
+class ConventionSolve {
+    var keys: Array<String>
+    var demands: Array<Int>
+    var reasons: Array<String>
+    var buckets: Array<Int>
+    var next: Array<Int>
+    // Edges: from slot, target key's slot (-1 when the target has no
+    // summary), whole (1) or projection (0), fallback demand, reason.
+    var eFrom: Array<Int>
+    var eTo: Array<Int>
+    var eWhole: Array<Int>
+    var eFallback: Array<Int>
+    var eReason: Array<String>
+    var eToKey: Array<String>
+    // Reverse adjacency: first edge whose target is a slot, next edge.
+    var firstIn: Array<Int>
+    var nextIn: Array<Int>
+
+    static fun new() r: ConventionSolve {
+        return ConventionSolve{
+            keys: Array<String>(),
+            demands: Array<Int>(),
+            reasons: Array<String>(),
+            buckets: Array<Int>(),
+            next: Array<Int>(),
+            eFrom: Array<Int>(),
+            eTo: Array<Int>(),
+            eWhole: Array<Int>(),
+            eFallback: Array<Int>(),
+            eReason: Array<String>(),
+            eToKey: Array<String>(),
+            firstIn: Array<Int>(),
+            nextIn: Array<Int>()
+        }
+    }
+
+    fun hashOf(key: String) r: Int {
+        var hash = 5381
+        var i = 0
+        while i < key.length() {
+            hash = (hash * 33 + key.byteAt(i)) % 1000000007
+            i = i + 1
+        }
+        return hash
+    }
+
+    fun find(key: String) r: Int {
+        if this.buckets.length() == 0 { return -1 }
+        var entry = this.buckets[this.hashOf(key) % this.buckets.length()]
+        while entry >= 0 {
+            if this.keys[entry] == key { return entry }
+            entry = this.next[entry]
+        }
+        return -1
+    }
+
+    fun rehash(capacity: Int) r: Void {
+        while this.buckets.length() > 0 { this.buckets.pop() }
+        while this.buckets.length() < capacity { this.buckets.push(-1) }
+        var entry = 0
+        while entry < this.keys.length() {
+            let bucket = this.hashOf(this.keys[entry]) % capacity
+            this.next[entry] = this.buckets[bucket]
+            this.buckets[bucket] = entry
+            entry = entry + 1
+        }
+    }
+
+    // Slot index for a key, created at borrow when absent.
+    fun slot(key: String) r: Int {
+        let found = this.find(key)
+        if found >= 0 { return found }
+        this.keys.push(key)
+        this.demands.push(0)
+        this.reasons.push("")
+        this.next.push(-1)
+        this.firstIn.push(-1)
+        if this.keys.length() * 2 > this.buckets.length() {
+            var capacity = 64
+            while capacity < this.keys.length() * 4 {
+                capacity = capacity * 2
+            }
+            this.rehash(capacity)
+        } else {
+            let entry = this.keys.length() - 1
+            let bucket = this.hashOf(key) % this.buckets.length()
+            this.next[entry] = this.buckets[bucket]
+            this.buckets[bucket] = entry
+        }
+        return this.keys.length() - 1
+    }
+}
+
+fun conventionRecordRoots(text: String) r: Array<String> {
+    let roots = Array<String>()
+    var start = 0
+    var i = 0
+    while i <= text.length() {
+        if i == text.length() or text.byteAt(i) == 44 {
+            if i > start { roots.push(text.substring(start, i)) }
+            start = i + 1
+        }
+        i = i + 1
+    }
+    return roots
+}
+
+
+
+fun conventionDemandVerb(demand: Int, receiver: Bool) r: String {
+    if receiver {
+        if demand >= 2 { return "consumes its receiver" }
+        return "modifies its receiver"
+    }
+    if demand >= 2 { return "keeps its argument" }
+    return "modifies its argument"
+}
+
+// Union of two comma-separated name lists.
+fun conventionCsvUnion(left: String, right: String) r: String {
+    if right == "" { return left }
+    if left == "" { return right }
+    var out = left
+    let names = conventionRecordRoots(right)
+    var i = 0
+    while i < names.length() {
+        if not ("," + out + ",").contains("," + names[i] + ",") {
+            out = out + "," + names[i]
+        }
+        i = i + 1
+    }
+    return out
+}
+
+// Footprints (E9): each method's fields of `this`, closed over the methods
+// it calls on `this` and over overrides, to a fixed point. A call to a
+// method without a footprint record (no body here, another compilation)
+// makes the caller opaque. The table holds "*" for opaque, else
+// "r=<fields>;w=<fields>", in slot -3.
+fun solveFootprints(records: Array<String>, overrides: Array<String>)
+    r: Void {
+
+    let index = ConventionSolve.new()
+    let opaque = Array<Int>()
+    let reads = Array<String>()
+    let writes = Array<String>()
+    let calls = Array<String>()
+    var r = 0
+    while r < records.length() {
+        let fields = conventionRecordFields(records[r])
+        if fields.length() >= 6 {
+            let at = index.slot(fields[1])
+            while opaque.length() <= at {
+                opaque.push(0)
+                reads.push("")
+                writes.push("")
+                calls.push("")
+            }
+            if fields[2] == "1" { opaque[at] = 1 }
+            reads[at] = conventionCsvUnion(reads[at], fields[3])
+            writes[at] = conventionCsvUnion(writes[at], fields[4])
+            calls[at] = conventionCsvUnion(calls[at], fields[5])
+        }
+        r = r + 1
+    }
+    let count = opaque.length()
+    r = 0
+    while r < overrides.length() {
+        let fields = conventionRecordFields(overrides[r])
+        if fields.length() >= 3 {
+            let at = index.find(fields[1])
+            if at >= 0 and at < count {
+                calls[at] = conventionCsvUnion(calls[at], fields[2])
+            } else {
+                // The overridden method was not summarised: its callers
+                // cannot know every implementation.
+                let other = index.find(fields[2])
+                if other >= 0 and other < count { opaque[other] = 1 }
+            }
+        }
+        r = r + 1
+    }
+    var changed = true
+    while changed {
+        changed = false
+        var m = 0
+        while m < count {
+            if opaque[m] == 0 {
+                let callees = conventionRecordRoots(calls[m])
+                var c = 0
+                while c < callees.length() {
+                    let at = index.find(callees[c])
+                    if at < 0 or at >= count or opaque[at] == 1 {
+                        opaque[m] = 1
+                        changed = true
+                    } else if at != m {
+                        let newReads = conventionCsvUnion(reads[m], reads[at])
+                        let newWrites = conventionCsvUnion(writes[m],
+                            writes[at])
+                        if newReads != reads[m] or newWrites != writes[m] {
+                            reads[m] = newReads
+                            writes[m] = newWrites
+                            changed = true
+                        }
+                    }
+                    c = c + 1
+                }
+            }
+            m = m + 1
+        }
+    }
+    var k = 0
+    while k < count {
+        if opaque[k] == 1 {
+            conventionTableSet(index.keys[k], -3, "*", "")
+        } else {
+            conventionTableSet(index.keys[k], -3, "r=" + reads[k] + ";w=" +
+                writes[k], "")
+        }
+        k = k + 1
+    }
+}
+
+// Value an edge demands of its source slot.
+fun conventionEdgeDemand(solve: ConventionSolve, edge: Int) r: Int {
+    var target = solve.eFallback[edge]
+    if solve.eTo[edge] >= 0 { target = solve.demands[solve.eTo[edge]] }
+    if target == 2 and solve.eWhole[edge] == 0 { return 0 }
+    return target
+}
+
+// Solve every summary and fill the table (I2). The least fixed point of
+// slot = join(local demand, edges) on the chain borrow < ref < own; each
+// slot rises at most twice, so the worklist runs in O(slots + edges) and
+// the result does not depend on the order of the summaries.
 fun solveConventions(summaries: Array<String>) r: Void {
     conventionTableClear()
+    let solve = ConventionSolve.new()
+    let resultFunctions = Array<String>()
+    let resultRoots = Array<String>()
+    let resultReasons = Array<String>()
+    let edgeRecords = Array<String>()
+    let footprintRecords = Array<String>()
+    let overrideRecords = Array<String>()
+    // Pass 1: slots and local demands, linkable classes, result rows.
+    var s = 0
+    while s < summaries.length() {
+        let text = summaries[s]
+        var start = 0
+        var i = 0
+        while i <= text.length() {
+            if i == text.length() or text.byteAt(i) == 10 {
+                if i > start {
+                    let record = text.substring(start, i)
+                    let fields = conventionRecordFields(record)
+                    let tag = fields[0]
+                    if tag == "S" and fields.length() >= 5 {
+                        let index = solve.slot(fields[1] + "#" + fields[2])
+                        let demand = conventionParseInt(fields[3])
+                        if demand > solve.demands[index] {
+                            solve.demands[index] = demand
+                            solve.reasons[index] = fields[4]
+                        }
+                    } else if tag == "E" {
+                        edgeRecords.push(record)
+                    } else if tag == "R" and fields.length() >= 4 {
+                        resultFunctions.push(fields[1])
+                        resultRoots.push(fields[2])
+                        resultReasons.push(fields[3])
+                    } else if tag == "L" and fields.length() >= 2 {
+                        conventionTableSetLinkable(fields[1])
+                    } else if tag == "F" {
+                        footprintRecords.push(record)
+                    } else if tag == "G" {
+                        overrideRecords.push(record)
+                    }
+                }
+                start = i + 1
+            }
+            i = i + 1
+        }
+        s = s + 1
+    }
+    let summarisedCount = solve.keys.length()
+    // Pass 2: edges between summarised slots. An edge whose source has no
+    // summary (an implementation joining into a trait method of another
+    // module that was not summarised) is ignored.
+    var e = 0
+    while e < edgeRecords.length() {
+        let fields = conventionRecordFields(edgeRecords[e])
+        if fields.length() >= 8 {
+            let from = solve.find(fields[1] + "#" + fields[2])
+            if from >= 0 and from < summarisedCount {
+                var to = solve.find(fields[3] + "#" + fields[4])
+                if to >= summarisedCount { to = -1 }
+                solve.eFrom.push(from)
+                solve.eTo.push(to)
+                if fields[5] == "w" { solve.eWhole.push(1) }
+                else { solve.eWhole.push(0) }
+                solve.eFallback.push(conventionDemandOf(fields[6]))
+                solve.eReason.push(fields[7])
+                solve.eToKey.push(fields[3] + "#" + fields[4])
+                solve.nextIn.push(-1)
+                let edge = solve.eFrom.length() - 1
+                if to >= 0 {
+                    solve.nextIn[edge] = solve.firstIn[to]
+                    solve.firstIn[to] = edge
+                }
+            }
+        }
+        e = e + 1
+    }
+    // Worklist: every edge once, then the edges into each slot that rose.
+    let work = Array<Int>()
+    e = solve.eFrom.length() - 1
+    while e >= 0 {
+        work.push(e)
+        e = e - 1
+    }
+    while work.length() > 0 {
+        let edge = work[work.length() - 1]
+        work.pop()
+        let from = solve.eFrom[edge]
+        let demand = conventionEdgeDemand(solve, edge)
+        if demand > solve.demands[from] {
+            solve.demands[from] = demand
+            var reason = solve.eReason[edge]
+            if solve.eTo[edge] >= 0 and solve.reasons[solve.eTo[edge]] != "" {
+                reason = reason + "; " + conventionCalleeName(
+                    solve.eToKey[edge]) + " " +
+                    conventionDemandVerb(demand,
+                        solve.eToKey[edge].endsWith("#-1")) + ": " +
+                    solve.reasons[solve.eTo[edge]]
+            }
+            solve.reasons[from] = reason
+            var incoming = solve.firstIn[from]
+            while incoming >= 0 {
+                work.push(incoming)
+                incoming = solve.nextIn[incoming]
+            }
+        }
+    }
+    var k = 0
+    while k < summarisedCount {
+        let key = solve.keys[k]
+        let hash = conventionKeySplit(key)
+        conventionTableSet(key.substring(0, hash),
+            conventionParseInt(key.substring(hash + 1, key.length())),
+            conventionDemandWord(solve.demands[k]), solve.reasons[k])
+        k = k + 1
+    }
+    solveFootprints(footprintRecords, overrideRecords)
+    // Results that borrow from slots which all stayed borrow or ref.
+    var r = 0
+    while r < resultFunctions.length() {
+        let roots = conventionRecordRoots(resultRoots[r])
+        var allBorrow = true
+        var q = 0
+        while q < roots.length() {
+            let index = solve.find(resultFunctions[r] + "#" + roots[q])
+            if index >= 0 and solve.demands[index] >= 2 { allBorrow = false }
+            q = q + 1
+        }
+        if allBorrow {
+            conventionTableSet(resultFunctions[r], -2, "borrow",
+                resultReasons[r])
+        }
+        r = r + 1
+    }
 }
+
+
+
+
 
 // Inferred word of a slot (-1 receiver, -2 result), "" when none.
 fun inferredConvention(canonical: String, slot: Int) r: String {
@@ -50,7 +1728,167 @@ fun classIsInferredLinkable(canonical: String) r: Bool {
 }
 
 // The module's inferred conventions and linkable classes as stable text,
-// for the declaration fingerprint and package interfaces.
+// for the declaration fingerprint and package interfaces. Entries appear in
+// solve order, which follows module and declaration order, so the text is
+// deterministic.
 fun inferredInterfaceText(moduleName: String) r: String {
-    return ""
+    let prefix = moduleName + "::"
+    var text = ""
+    var i = 0
+    while i < conventionTableSize() {
+        let key = conventionTableKeyAt(i)
+        if key.startsWith(prefix) and conventionTableWordAt(i) != "borrow" {
+            text = text + key + "=" + conventionTableWordAt(i) + ";"
+        }
+        i = i + 1
+    }
+    i = 0
+    while i < conventionTableLinkableCount() {
+        let canonical = conventionTableLinkableAt(i)
+        if canonical.startsWith(prefix) {
+            text = text + "linkable:" + canonical + ";"
+        }
+        i = i + 1
+    }
+    return text
+}
+
+// Infer the conventions of a compilation that is one module (the checker
+// drivers and single-file tools): clear the table, summarise, solve.
+fun inferConventionsForModule(program: ProgramNode, moduleName: String,
+    registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable)
+    r: String {
+
+    conventionTableClear()
+    let summary = conventionSummaryOfModule(program, moduleName, registry,
+        localTypes)
+    let summaries = Array<String>()
+    summaries.push(summary)
+    solveConventions(summaries)
+    return summary
+}
+
+// ---------------------------------------------------------------------------
+// --explain-conventions (I4)
+// ---------------------------------------------------------------------------
+
+fun conventionPad(text: String, width: Int) r: String {
+    var out = text
+    while out.length() < width { out = out + " " }
+    return out
+}
+
+fun conventionBaseName(path: String) r: String {
+    var i = path.length() - 1
+    while i >= 0 {
+        if path.byteAt(i) == 47 { return path.substring(i + 1, path.length()) }
+        i = i - 1
+    }
+    return path
+}
+
+fun conventionTypeDisplay(spelling: String) r: String {
+    var core = spelling
+    let marker = core.indexOf("~default~", 0)
+    if marker >= 0 { core = core.substring(0, marker) }
+    return core
+}
+
+// One function's lines: every slot inference decided, with the line that
+// made it so.
+fun conventionExplainFunction(lines: Array<String>, file: String,
+    function: FunctionNode, display: String, canonical: String) r: Void {
+
+    var signature = "fun " + display + "("
+    var p = 0
+    while p < function.params.length() {
+        if p > 0 { signature = signature + ", " }
+        signature = signature + function.params[p].name + ": " +
+            conventionTypeDisplay(function.params[p].paramType.typeName)
+        p = p + 1
+    }
+    signature = signature + ")"
+    let names = Array<String>()
+    let words = Array<String>()
+    let reasons = Array<String>()
+    let receiver = conventionTableWord(canonical, -1)
+    if receiver != "" {
+        names.push("receiver")
+        words.push(receiver)
+        reasons.push(conventionTableReason(canonical, -1))
+    }
+    p = 0
+    while p < function.params.length() {
+        let word = conventionTableWord(canonical, p)
+        if word != "" and function.params[p].name != "this" {
+            names.push(function.params[p].name)
+            words.push(word)
+            reasons.push(conventionTableReason(canonical, p))
+        }
+        p = p + 1
+    }
+    let result = conventionTableWord(canonical, -2)
+    if result != "" {
+        names.push("result")
+        words.push(result)
+        reasons.push(conventionTableReason(canonical, -2))
+    }
+    if names.length() == 0 { return }
+    let head = conventionPad(conventionBaseName(file) + ":" +
+        function.line.toString(), 13) + " " + conventionPad(signature, 32) +
+        " "
+    var blank = ""
+    while blank.length() < head.length() { blank = blank + " " }
+    var n = 0
+    while n < names.length() {
+        var line = blank
+        if n == 0 { line = head }
+        line = line + conventionPad(names[n], 9)
+        if reasons[n] != "" {
+            line = line + conventionPad(words[n], 7) + "(" + reasons[n] + ")"
+        } else {
+            line = line + words[n]
+        }
+        lines.push(line)
+        n = n + 1
+    }
+}
+
+// Every inferred convention of one module, one line per slot.
+fun explainConventionsOfModule(program: ProgramNode, moduleName: String,
+    file: String, registry: SemanticDeclarationRegistry) r: String {
+
+    let lines = Array<String>()
+    var i = 0
+    while i < program.items.length() {
+        let item = program.items[i]
+        if item.itemType == "Function" and not item.function.isExtern {
+            conventionExplainFunction(lines, file, item.function,
+                item.function.name, semanticCanonicalDeclaration(moduleName,
+                    item.function.name))
+        } else if item.itemType == "Class" {
+            var owner = registry.resolveTypeBase(moduleName,
+                item.classNode.name)
+            if owner == "" {
+                owner = semanticCanonicalDeclaration(moduleName,
+                    item.classNode.name)
+            }
+            var m = 0
+            while m < item.classNode.methods.length() {
+                let method = item.classNode.methods[m]
+                conventionExplainFunction(lines, file, method,
+                    item.classNode.name + "." + method.name,
+                    owner + "." + method.name)
+                m = m + 1
+            }
+        }
+        i = i + 1
+    }
+    var text = ""
+    var l = 0
+    while l < lines.length() {
+        text = text + lines[l] + "\n"
+        l = l + 1
+    }
+    return text
 }

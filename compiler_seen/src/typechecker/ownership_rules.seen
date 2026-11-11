@@ -549,3 +549,112 @@ fun conventionForResult(canonical: String, declared: String) r: String {
     if declared != "" { return declared }
     return conventionTableWord(canonical, -2)
 }
+
+// The whole table as text, one "key<TAB>word<TAB>reason" line per slot and
+// one "L<TAB>class" line per linkable class: how the isolated semantic
+// coordinator hands the solved table back to the compile process.
+fun conventionTableText() r: String {
+    var text = ""
+    var i = 0
+    while i < g_conventionKeys.length() {
+        text = text + g_conventionKeys[i] + "\t" + g_conventionWords[i] +
+            "\t" + g_conventionReasons[i] + "\n"
+        i = i + 1
+    }
+    i = 0
+    while i < g_conventionLinkable.length() {
+        text = text + "L\t" + g_conventionLinkable[i] + "\n"
+        i = i + 1
+    }
+    return text
+}
+
+// Replace the table by one written with conventionTableText.
+fun conventionTableLoad(text: String) r: Void {
+    conventionTableClear()
+    var start = 0
+    var i = 0
+    while i <= text.length() {
+        if i == text.length() or text.byteAt(i) == 10 {
+            if i > start {
+                let line = text.substring(start, i)
+                let firstTab = line.indexOf("\t", 0)
+                if firstTab > 0 {
+                    let key = line.substring(0, firstTab)
+                    let rest = line.substring(firstTab + 1, line.length())
+                    if key == "L" {
+                        conventionTableSetLinkable(rest)
+                    } else {
+                        let secondTab = rest.indexOf("\t", 0)
+                        var word = rest
+                        var reason = ""
+                        if secondTab >= 0 {
+                            word = rest.substring(0, secondTab)
+                            reason = rest.substring(secondTab + 1,
+                                rest.length())
+                        }
+                        var hash = key.length() - 1
+                        while hash > 0 and key.byteAt(hash) != 35 {
+                            hash = hash - 1
+                        }
+                        if hash > 0 {
+                            let slotText = key.substring(hash + 1,
+                                key.length())
+                            var slot = 0
+                            var negative = false
+                            var d = 0
+                            if slotText.length() > 0 and
+                                slotText.byteAt(0) == 45 {
+                                negative = true
+                                d = 1
+                            }
+                            while d < slotText.length() {
+                                slot = slot * 10 + slotText.byteAt(d) - 48
+                                d = d + 1
+                            }
+                            if negative { slot = 0 - slot }
+                            conventionTableSet(key.substring(0, hash), slot,
+                                word, reason)
+                        }
+                    }
+                }
+            }
+            start = i + 1
+        }
+        i = i + 1
+    }
+}
+
+// ---- Method footprints (ergonomics E9, FEL-3127) ----
+// The first-level fields of `this` a method reads and writes, closed over
+// the methods it calls on `this` (convention_inference.seen). "" when not
+// known (no summary), "*" when it may reach any field, else
+// "r=<fields>;w=<fields>". A call on `this` borrows only these fields.
+fun footprintOfMethod(canonical: String) r: String {
+    if canonical == "" { return "" }
+    return conventionTableWord(canonical, -3)
+}
+
+// The fields of one half of a footprint: write true for "w=", else "r=".
+fun footprintFields(footprint: String, write: Bool) r: Array<String> {
+    let fields = Array<String>()
+    var marker = "r="
+    if write { marker = "w=" }
+    var start = footprint.indexOf(marker, 0)
+    if start < 0 { return fields }
+    start = start + 2
+    var end = start
+    while end < footprint.length() and footprint.byteAt(end) != 59 {
+        end = end + 1
+    }
+    var from = start
+    var i = start
+    while i <= end {
+        if i == end or footprint.byteAt(i) == 44 {
+            if i > from { fields.push(footprint.substring(from, i)) }
+            from = i + 1
+        }
+        i = i + 1
+    }
+    return fields
+}
