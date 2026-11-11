@@ -809,43 +809,27 @@ fun semanticSimdShuffleIndexValid(expression: ParserExpressionNode, lanes: Int) 
 
 // FEL-3116: `unsafe` enforcement. Raw memory and foreign operations are
 // compile errors (E_UNSAFE_REQUIRED) unless they are lexically inside an
-// `unsafe` block, an `unsafe fun`, or a module marked `@unsafe_module`.
-// Policy per module, installed by the driver before each Pass 1b check:
-//   0 = enforce (default for every user module)
-//   1 = trusted root (standard library and compiler sources): not checked
-//   2 = deprecated migration escape: count violations, do not fail
-//   3 = audit: print every violation as a warning, do not fail
+// `unsafe` block or the body of an `unsafe fun`. One rule set applies to all
+// code. Policy 1 is the driver's TEMPORARY INTERNAL not-yet-migrated list
+// (modules the frozen bootstrap seed must still compile); it must be empty
+// and deleted before release and is never a user-facing option.
 var g_semanticUnsafePolicy: Int = 0
 var g_semanticUnsafeDepth: Int = 0
-var g_semanticUnsafeAllowedCount: Int = 0
 
 fun setSemanticUnsafePolicyImpl(policy: Int) r: Void {
     g_semanticUnsafePolicy = policy
     g_semanticUnsafeDepth = 0
-    g_semanticUnsafeAllowedCount = 0
-}
-
-fun semanticUnsafeAllowedCountImpl() r: Int {
-    return g_semanticUnsafeAllowedCount
 }
 
 fun semanticReportUnsafeOperation(result: LexicalSemanticResult,
     operation: String, file: String, line: Int, column: Int) r: Void {
 
     if g_semanticUnsafePolicy == 1 or g_semanticUnsafeDepth > 0 { return }
-    let message = operation + " is only allowed in an unsafe context; " +
+    result.addError("E_UNSAFE_REQUIRED", operation +
+        " is only allowed in an unsafe context; " +
         "wrap it in an `unsafe` block, or declare the enclosing function " +
-        "`unsafe fun` (see docs/migration/unsafe-enforcement.md)"
-    if g_semanticUnsafePolicy == 0 {
-        result.addError("E_UNSAFE_REQUIRED", message, file, line, column)
-        return
-    }
-    g_semanticUnsafeAllowedCount = g_semanticUnsafeAllowedCount + 1
-    if g_semanticUnsafePolicy == 3 {
-        println("warning[E_UNSAFE_REQUIRED]: " + message)
-        println("  --> " + file + ":" + line.toString() + ":" +
-            column.toString())
-    }
+        "`unsafe fun` (see docs/migration/unsafe-enforcement.md)", file, line,
+        column)
 }
 
 fun semanticUnsafeWidthSuffix(suffix: String, allowFloat: Bool) r: Bool {
@@ -1970,17 +1954,7 @@ fun checkSemanticDeclarations(result: LexicalSemanticResult,
         gpuDiagnosticIndex = gpuDiagnosticIndex + 1
     }
     gpuDiagnostics.free()
-    // `@unsafe_module` declares the whole file an unsafe FFI boundary: every
-    // body in it is an unsafe context. Its declarations stay safe to call.
-    var moduleUnsafeDepth = 0
-    var attributeIndex = 0
-    while attributeIndex < program.items.length() {
-        let attributeItem = program.items[attributeIndex]
-        if attributeItem.itemType == "ModuleAttribute" and
-            attributeItem.name == "unsafe_module" { moduleUnsafeDepth = 1 }
-        attributeIndex = attributeIndex + 1
-    }
-    g_semanticUnsafeDepth = moduleUnsafeDepth
+    g_semanticUnsafeDepth = 0
     var i = 0
     while i < program.items.length() {
         let item = program.items[i]

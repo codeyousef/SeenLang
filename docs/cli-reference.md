@@ -64,8 +64,6 @@ Common options:
 | `--bounds-check` | Enable bounds checks in supported lowering paths |
 | `--null-safety` | Enable null-safety checks in supported lowering paths |
 | `--no-fork` | Disable parallel IR/optimization steps |
-| `--unsafe-audit` | List raw operations outside `unsafe` as `warning[E_UNSAFE_REQUIRED]` without failing (also `seen check`, `seen run`; `SEEN_UNSAFE_AUDIT=1` for other commands) |
-| `--allow-unsafe-outside-blocks` | Deprecated migration escape: permit raw operations outside `unsafe` for this build (also `seen check`, `seen run`; `SEEN_ALLOW_UNSAFE_OUTSIDE_BLOCKS=1`). See `docs/migration/unsafe-enforcement.md` |
 | `--jobs <n>` | Bound parallel IR-generation workers |
 | `--opt-jobs <n>` | Bound parallel optimizer workers |
 | `--projectprefix <n>` | Large-project validation prefix hint |

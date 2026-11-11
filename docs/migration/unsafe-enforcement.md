@@ -79,79 +79,37 @@ A function that wraps its unsafe operations in a block is safe to call. That
 is the intended shape for bindings: the block is where you state that the
 arguments are valid for the foreign call.
 
-### `@unsafe_module` for FFI binding files
+## One rule for all code
 
-A file that is nothing but foreign bindings can declare itself an unsafe
-boundary once instead of wrapping every body:
-
-```seen
-@unsafe_module
-
-extern "C" fun vkCreateInstance(info: Int, allocator: Int, out: Int) r: Int32
-
-pub fun createInstance(info: Int, out: Int) r: Int32 {
-    return vkCreateInstance(info, 0, out)
-}
-```
-
-Every body in the file is an unsafe context. Its functions stay safe to call
-from other modules, so the file's public API is the audit surface. The marker
-may appear anywhere at the top level of the file. Use it for binding layers,
-not for application logic; `grep -rn '@unsafe_module'` lists every file that
-opted out of per-operation review.
-
-## What is exempt
-
-Two source roots are trusted and are not checked:
-
-- the standard library that ships with the compiler (`seen_std/src`, or
-  `lib/seen/std` in an installed toolchain);
-- the compiler's own sources (`compiler_seen/src`), which an older bootstrap
-  compiler must still be able to build.
-
-The standard library is the trusted computing base in the same way Rust's
-`std` is: user code reaches foreign code only through its safe API. Importing
-one of its raw `extern` declarations directly and calling it is still an
-unsafe operation in your module. Packages you depend on are user code and are
-checked.
+There is no opt-out: no flag, manifest key, pragma or module marker switches
+the rule off, and it applies to applications, packages and the standard
+library alike. Code that breaks the rule says so with `unsafe`.
 
 ## Migrating existing code
 
-1. List every site without failing the build:
+`seen check <entry.seen>` reports each site as `error[E_UNSAFE_REQUIRED]`
+with file, line and column. For each one:
 
-   ```bash
-   seen check src/main.seen --unsafe-audit
-   ```
+1. If the function is a thin wrapper around foreign or raw-memory code whose
+   arguments it cannot validate, declare it `unsafe fun` and move the
+   obligation to its callers.
+2. Otherwise wrap the operation in an `unsafe` block inside a safe function,
+   and make sure the function really establishes what the operation needs
+   (valid pointer, live allocation, correct length).
+3. A `let` that needs an unsafe initialiser becomes a `var` assigned inside
+   the block, or the block grows to cover the statements that use it.
 
-   Each site is printed as `warning[E_UNSAFE_REQUIRED]` with file, line and
-   column. `SEEN_UNSAFE_AUDIT=1` does the same for commands that do not take
-   the flag (`seen test`, package builds).
-2. Mark pure binding files with `@unsafe_module`.
-3. In remaining code, wrap each raw operation in an `unsafe` block, or mark
-   low-level helper functions `unsafe fun` and wrap their call sites.
-4. Re-run `seen check` without the flag.
-
-### Temporary escape (deprecated)
-
-`--allow-unsafe-outside-blocks` on `seen compile`, `seen check` and
-`seen run`, or `SEEN_ALLOW_UNSAFE_OUTSIDE_BLOCKS=1` in the environment for
-any command, restores the old permissive behaviour for one build. The
-compiler prints `warning[W_UNSAFE_ESCAPE_DEPRECATED]` once and
-`warning[W_UNSAFE_OUTSIDE_BLOCK]` with a count for each affected module.
-
-The escape exists so an existing project can upgrade the compiler first and
-migrate afterwards. It is deprecated from the release that introduces it and
-will be removed in a later release. Do not use it for new code.
+Keep blocks small: an `unsafe` block is a statement that you checked this
+code by hand.
 
 ## Not enforced yet
 
 - Raw addresses carried as `Int` into standard-library functions that
-  dereference them. The library is exempt and its unsafe-by-contract entry
-  points are not yet marked `unsafe fun`.
+  dereference them: those entry points wrap their raw operations in `unsafe`
+  blocks and are not yet declared `unsafe fun`.
 - Raw pointers reached through a field, a call result or an untyped `let`
   (`this.data[i]`, `let p = buffer.data(); p[i]`). Indexing and arithmetic are
   recognised on bindings and parameters with a declared `*T` type.
 - Indirect calls through a function-pointer value.
 - Global initialisers and default parameter values.
 - There is no `unsafe` expression form, `unsafe trait` or `unsafe impl`.
-- The compiler-source exemption is path based (`compiler_seen/src`).

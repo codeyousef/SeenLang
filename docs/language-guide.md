@@ -806,12 +806,10 @@ unsafe fun readSlot(address: Int) r: Int {
 }
 ```
 
-Methods use the decorator spelling `@unsafe`. A file of foreign bindings can
-start with `@unsafe_module` to make every body in it an unsafe context while
-its functions stay safe to call. The standard library is trusted and exempt.
-See [Migrating to enforced `unsafe`](migration/unsafe-enforcement.md) for the
-exact rule, `seen check --unsafe-audit` and the deprecated
-`--allow-unsafe-outside-blocks` escape.
+Methods use the decorator spelling `@unsafe`. The rule has no opt-out and
+applies to all code. See
+[Migrating to enforced `unsafe`](migration/unsafe-enforcement.md) for the
+exact rule.
 
 ## Defer
 
