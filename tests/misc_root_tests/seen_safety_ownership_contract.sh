@@ -222,6 +222,9 @@ for source in "$UNRESOLVED"/*.seen; do
     grep -Fq "error[E009]" "$log" ||
         { show "$log"; fail "$name: expected E009, not a later failure"; }
 done
+log="$WORK_DIR/check-crossmodule.log"
+run_strict check "$ROOT_DIR/tests/fixtures/safety-own/crossmodule/main.seen" \
+    >"$log" 2>&1 || { show "$log"; fail "cross-module factories rejected"; }
 for source in "$HAPPY"/*.seen; do
     name="$(basename "$source" .seen)"
     log="$WORK_DIR/check-happy-$name.log"

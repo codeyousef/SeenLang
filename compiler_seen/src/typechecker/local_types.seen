@@ -32,6 +32,7 @@ import typechecker.semantic_registry.{semanticCanonicalDeclaration}
 import typechecker.semantic_registry.{semanticIsBuiltinType}
 import typechecker.semantic_registry.{semanticBuiltinGenericArity}
 import typechecker.gpu_annotations.{gpuFunctionStage}
+import simd.ir_types.{simdBuiltinLanes, simdMaskLanes}
 import typechecker.safety_mode.{moduleSafetyLevel}
 import typechecker.ownership_rules.{conventionTransfersOwnership}
 import typechecker.ownership_rules.{effectiveParameterConvention}
@@ -1346,6 +1347,11 @@ fun localTypeOfCall(env: LocalTypeEnv, expression: ParserExpressionNode)
                 return localTypeOfExpression(env, expression.arguments[0])
             }
         }
+        // SIMD vector and mask constructors are named after their type
+        // (`f32x4(...)`, `mask4(...)`).
+        if simdBuiltinLanes(name) > 0 or simdMaskLanes(name) > 0 {
+            return name
+        }
         if name == "Some" and expression.arguments.length() == 1 {
             let payload = localTypeOfExpression(env, expression.arguments[0])
             if payload == "" or payload == "Null" { return "" }
@@ -1395,6 +1401,13 @@ fun localTypeOfCall(env: LocalTypeEnv, expression: ParserExpressionNode)
 
             if staticBase == "String" and methodName == "fromCharCode" {
                 return "String"
+            }
+            // Factories of builtin non-generic types (`StringBuilder.new()`)
+            // return the type itself.
+            if semanticIsBuiltinType(staticBase) and
+                (methodName == "new" or methodName == "withCapacity" or
+                    methodName == "create") {
+                return receiverIdentity
             }
             if semanticBuiltinGenericArity(staticBase) >= 0 and
                 (methodName == "new" or methodName == "withCapacity") {
