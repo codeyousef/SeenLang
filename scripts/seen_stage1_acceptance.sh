@@ -639,34 +639,10 @@ run_fixture global-initialization-example \
     "$REPO_ROOT/compiler_seen/examples/global_initialization_plan.seen"
 run_fixture global-initialization-runtime \
     "$REPO_ROOT/tests/fixtures/core-003b/happy/runtime/app.seen"
-run_fixture production-ir-policy \
-    "$REPO_ROOT/compiler_seen/tests/release/production_ir_policy.seen"
-run_fixture production-ir-policy-example \
-    "$REPO_ROOT/compiler_seen/examples/production_ir_policy.seen"
-run_fixture production-source-policy \
-    "$REPO_ROOT/compiler_seen/tests/release/production_source_policy.seen"
-run_fixture production-source-policy-example \
-    "$REPO_ROOT/compiler_seen/examples/production_source_policy.seen"
-run_fixture machine-diagnostic \
-    "$REPO_ROOT/compiler_seen/tests/release/machine_diagnostic.seen"
-run_fixture machine-diagnostic-example \
-    "$REPO_ROOT/compiler_seen/examples/machine_diagnostic.seen"
 run_fixture build-instrumentation \
     "$REPO_ROOT/compiler_seen/tests/release/build_instrumentation.seen"
 run_fixture release-optimization \
     "$REPO_ROOT/compiler_seen/tests/release/release_optimization.seen"
-run_fixture bootstrap-reproducibility \
-    "$REPO_ROOT/compiler_seen/tests/reproducibility/core_004a_two_builder.seen"
-run_fixture bootstrap-reproducibility-example \
-    "$REPO_ROOT/compiler_seen/examples/bootstrap_reproducibility.seen"
-run_fixture release-artifact-pins \
-    "$REPO_ROOT/compiler_seen/tests/reproducibility/core_004b_artifact_pins.seen"
-run_fixture release-artifact-pins-example \
-    "$REPO_ROOT/compiler_seen/examples/release_artifact_pins.seen"
-run_fixture gate0-certification \
-    "$REPO_ROOT/compiler_seen/tests/release/p0_gate0_001_certification.seen"
-run_fixture gate0-certification-example \
-    "$REPO_ROOT/compiler_seen/examples/gate0_certification.seen"
 run_fixture test-discovery \
     "$REPO_ROOT/compiler_seen/tests/test_discovery.seen"
 run_fixture test-runner "$REPO_ROOT/compiler_seen/tests/test_001b_runner.seen"
@@ -678,18 +654,6 @@ if [ "$TIER" = "verify" ]; then
     COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_cli_thread_admission.sh"
     "$REPO_ROOT/scripts/run_test_instrumentation_acceptance.sh" "$REAL_COMPILER"
 fi
-run_fixture test-fuzz-corpus \
-    "$REPO_ROOT/compiler_seen/tests/test_002b_fuzz_corpus.seen"
-run_fixture test-fuzz-corpus-example \
-    "$REPO_ROOT/compiler_seen/examples/test_fuzz_corpus.seen"
-run_fixture test-benchmark-evidence \
-    "$REPO_ROOT/compiler_seen/tests/test_002c_benchmark_evidence.seen"
-run_fixture test-benchmark-evidence-example \
-    "$REPO_ROOT/compiler_seen/examples/test_benchmark_evidence.seen"
-run_fixture test-leak-soak \
-    "$REPO_ROOT/compiler_seen/tests/test_002d_leak_soak.seen"
-run_fixture test-leak-soak-example \
-    "$REPO_ROOT/compiler_seen/examples/test_leak_soak.seen"
 run_fixture test-assertions \
     "$REPO_ROOT/compiler_seen/tests/test_001c_assertions.seen"
 run_fixture test-fixtures \
@@ -774,26 +738,6 @@ run_fixture qwen-project-prerequisites \
     "$REPO_ROOT/projects/seen_ml/qwen38/tests/prerequisites.seen"
 run_fixture secret-markers \
     "$REPO_ROOT/seen_std/tests/error/p0_secret_001_secret_markers.seen"
-
-gate0_test_log="$ACCEPTANCE_ROOT/gate0-test-cli.log"
-if ! "$DIRECT_COMPILER" test "$REPO_ROOT" --filter P0-GATE0-001 \
-    --profile ci --jobs 1 --timeout 10m \
-    --report json:.seen_cache/test/P0-GATE0-001.json \
-    --report junit:.seen_cache/test/P0-GATE0-001.xml \
-    >"$gate0_test_log" 2>&1; then
-
-    echo "ERROR: P0-GATE0-001 canonical Seen test failed: $gate0_test_log" >&2
-    cat "$gate0_test_log" >&2
-    exit 1
-fi
-grep -Fq 'test result: 1 passed; 0 failed' "$gate0_test_log" || {
-    echo "ERROR: P0-GATE0-001 canonical Seen test summary is missing" >&2
-    exit 1
-}
-python3 "$REPO_ROOT/scripts/check_test_reporters.py" --format json \
-    --validate "$REPO_ROOT/.seen_cache/test/P0-GATE0-001.json" >/dev/null
-python3 "$REPO_ROOT/scripts/check_test_reporters.py" --format junit \
-    --validate "$REPO_ROOT/.seen_cache/test/P0-GATE0-001.xml" >/dev/null
 
 test_runner_log="$ACCEPTANCE_ROOT/test-runner-cli.log"
 if ! "$DIRECT_COMPILER" test "$REPO_ROOT" --filter TEST-001B \

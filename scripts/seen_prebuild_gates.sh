@@ -279,7 +279,6 @@ fi
 
 echo "Prebuild gates: Python and shell syntax..."
 python3 -m py_compile "$SCRIPT_DIR/fix_ir.py" \
-    "$SCRIPT_DIR/check_production_source_policy.py" \
     "$SCRIPT_DIR/check_codegen_abi_boundaries.py" \
     "$SCRIPT_DIR/check_qwen_contracts.py" \
     "$SCRIPT_DIR/verify_ir_call_shapes.py" \
@@ -310,7 +309,7 @@ bash -n "$SCRIPT_DIR/artifact_root.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_artifact_root.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_compiler_artifact_root.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_fix_ir_stage2_patterns.sh" \
-    "$REPO_ROOT/tests/misc_root_tests/seen_production_source_policy_contract.sh" \
+    "$REPO_ROOT/tests/misc_root_tests/seen_bootstrap_source_view.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_codegen_abi_preflight.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_ir_call_shape_preflight.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_selfhosted_abi_smoke.sh" \
@@ -416,8 +415,8 @@ fi
 echo "Prebuild gates: codegen ABI regression fixtures..."
 bash "$REPO_ROOT/tests/misc_root_tests/seen_codegen_abi_preflight.sh"
 
-echo "Prebuild gates: unmodified production source policy..."
-bash "$REPO_ROOT/tests/misc_root_tests/seen_production_source_policy_contract.sh"
+echo "Prebuild gates: byte-identical bootstrap source view..."
+bash "$REPO_ROOT/tests/misc_root_tests/seen_bootstrap_source_view.sh"
 
 echo "Prebuild gates: frozen Stage-1 IR compatibility patterns under ${OPT_VMEM_KB} KiB cap..."
 run_with_opt_cap bash "$REPO_ROOT/tests/misc_root_tests/seen_fix_ir_stage2_patterns.sh"

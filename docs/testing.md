@@ -424,65 +424,6 @@ the DNS wire parser and process argument validators. A structured CNAME/IPv6 cor
 datagrams using the existing socket ABI; query/answer policy stays in Seen.
 Process tests own, terminate and reap every child, including unclaimed spawn jobs.
 
-## Leak and soak resource providers
-
-TEST-002D defines `seen-test-leak-soak-v1`. A canonical snapshot registers
-bounded providers for allocations, file descriptors, threads, child processes,
-mapped windows, asynchronous I/O requests and completions, persistent workers
-and tasks, GPU objects, staging bytes, and committed and resident VRAM. Each
-provider reports baseline, peak, final, acquired, and released values after at
-least 10,000 iterations.
-
-Available providers must balance their lifecycle totals and return to the
-baseline. Retained resources fail with `test.002d.leak`; inconsistent peaks,
-ordering, unsupported-provider measurements, and VRAM residency above committed
-memory fail closed. A provider for a capability not yet implemented is retained
-in canonical order with `available=false` and zero metrics—never silently
-substituted. The JSON fixtures are synthetic contract data, not I/O or GPU
-hardware certification.
-
-The native policy is `testing.leak`. The compiling example is
-`compiler_seen/examples/test_leak_soak.seen`.
-
-## Benchmark baseline and regression evidence
-
-TEST-002C defines `seen-benchmark-evidence-v1`, a strict, canonical evidence
-tuple for Colibri performance claims. Each record binds the hardware,
-toolchain, source and baseline commits, exact command, read-back cgroup limits,
-five warmups, thirty sorted nanosecond samples, their median, bandwidth, peak
-RSS and VRAM, transfer volume, correctness, fallback count, backend maturity,
-and whether real hardware executed. Unknown or duplicate fields fail closed.
-
-Designated kernels have a hard five-percent median regression ceiling. They
-must execute on hardware, may not use fallback, and cannot use `unsupported` or
-`compile-only` evidence. CPU records cannot claim VRAM, transfers, or GPU
-execution.
-
-The native policy lives in `testing.benchmark`. The compiling example is
-`compiler_seen/examples/test_benchmark_evidence.seen`.
-Legacy `scripts/perf_gate.sh` suite baselines remain useful general regression
-signals, but cannot substitute for this Colibri evidence tuple.
-
-## Fuzz corpus minimization and replay
-
-TEST-002B defines `seen-test-fuzz-corpus-v1`. A corpus manifest pins its seed,
-target, maximum input size, required replay count, and canonical byte-ordered
-entries. Each entry records its original and minimized sizes, lowercase SHA-256
-content address, stable `test.*` failure code, and the failure code observed by
-every replay. Unknown fields, duplicate identities or payloads, unstable
-replays, non-canonical order, and oversized input fail closed.
-
-Minimized payloads live in `cases/<sha256>.bin` beside the manifest. Validation
-requires contained, non-symlink regular files whose length and digest match the
-manifest. The minimizer uses deterministic chunk deletion and accepts a change
-only while the caller's failure predicate continues to reproduce. Canonical
-output is written with an fsync-and-rename transaction; cancellation and write
-failures remove temporary output. Corpus parsing, ordering, bounds, and replay
-policy are native Seen.
-
-The compiling example is
-`compiler_seen/examples/test_fuzz_corpus.seen`.
-
 ## Sanitizer and coverage profiles
 
 TEST-002A defines `seen-test-instrumentation-v1`. The current unreleased 0.23.0

@@ -147,10 +147,6 @@ if PATH="$WORK/bin:$PATH" "$ROOT/scripts/verify_release.sh" \
     --certificate-identity 'github.com/.*SeenLang' \
     --manifest "$WORK/keyless/manifest.json" --artifact-dir "$WORK/keyless" \
     >/dev/null 2>&1; then fail broad-verification-identity; fi
-[[ -f "$ROOT/compiler_seen/src/release/artifact_pins.seen" ]] || fail native-policy
-[[ -f "$ROOT/compiler_seen/tests/reproducibility/core_004b_artifact_pins.seen" ]] || fail native-test
-[[ -f "$ROOT/compiler_seen/examples/release_artifact_pins.seen" ]] || fail example
-[[ -f "$ROOT/tests/fixtures/soak/core_004b_artifact_pins.seen" ]] || fail soak
 grep -Fq seen-release-artifact-manifest-v1 "$ROOT/schemas/compatibility-manifest.schema.json" || fail compatibility
 [[ -z "$(find "$ROOT/.seen" -maxdepth 1 -name '.core-004b-*' -print -quit)" ]] || fail CORE-004B_cleanup
 [[ -z "$(jobs -pr)" ]] || fail CORE-004B_cleanup

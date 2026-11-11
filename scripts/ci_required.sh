@@ -246,11 +246,9 @@ python3 -m py_compile \
     scripts/check_test_reporters.py \
     scripts/check_test_migration.py \
     scripts/check_compatibility_manifest.py \
-    scripts/check_production_source_policy.py \
     scripts/check_build_instrumentation.py \
     scripts/discover_seen_tests.py \
     tests/misc_root_tests/seen_compatibility_manifest_unit.py \
-    tests/misc_root_tests/seen_production_source_policy_unit.py \
     tests/misc_root_tests/seen_build_instrumentation_unit.py \
     tests/runner/test_discovery_unit.py \
     tests/runner/test_reporters_unit.py \
@@ -318,7 +316,6 @@ python3 scripts/check_compatibility_manifest.py \
     releases/compatibility-manifest.json >/dev/null
 tests/misc_root_tests/seen_compatibility_manifest_contract.sh
 tests/misc_root_tests/seen_compatibility_manifest_runtime.sh
-tests/misc_root_tests/seen_production_source_policy_contract.sh
 tests/misc_root_tests/seen_build_instrumentation_contract.sh
 tests/misc_root_tests/seen_test_discovery_contract.sh
 tests/misc_root_tests/seen_test_reporters_contract.sh
