@@ -1,16 +1,19 @@
 #!/bin/bash
-# Run all Rust production benchmarks
-# Equivalent to run_production_benchmarks.sh for Seen
+# Build and run all 17 Rust production benchmarks, one at a time.
+# Same flags as the language comparison; build output goes under
+# .seen/agent-tools/bench/rust at the repository root, never inside benchmarks/.
 
 set -e
 cd "$(dirname "$0")"
+BUILD_DIR="${BUILD_DIR:-$(git rev-parse --show-toplevel)/.seen/agent-tools/bench/rust}"
+mkdir -p "$BUILD_DIR"
 
 echo "=== Rust Production Benchmarks ==="
-echo "Building..."
-cargo build --release 2>&1 | tail -1
-
-for bench in 01_matrix_mult 02_sieve 03_binary_trees 04_fasta 05_nbody 06_revcomp 07_mandelbrot 08_lru_cache 11_spectral_norm 12_fannkuch; do
+for src in src/bin/[0-9][0-9]_*.rs; do
+    bench="$(basename "$src" .rs)"
+    rustc -C opt-level=3 -C lto=fat -C target-cpu=native \
+        -o "$BUILD_DIR/$bench" "$src"
     echo ""
     echo "=== $bench ==="
-    ./target/release/$bench
+    timeout 300 "$BUILD_DIR/$bench"
 done

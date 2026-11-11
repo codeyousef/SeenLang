@@ -1,55 +1,48 @@
-// HTTP Echo Request/Response String Building Benchmark
-// N=5,000,000 requests, checksum = sum of response string lengths
-// Same algorithm as C: builds response string with snprintf equivalent each iteration
+// HTTP Echo Benchmark -- Zig port of the Seen reference
+// benchmarks/production/10_http_echo.seen.
+//
+// Parameters: n = 20,000,000 simulated responses. Each response is built by
+// appending header prefix + echoed body + suffix into a reused growable byte
+// buffer (std.ArrayList(u8), cleared per request, capacity kept).
+// checksum += length + byte at (i % length), per response.
+//
+// Protocol: the workload runs exactly once and prints one `Checksum:` line;
+// the external runner measures process wall time and peak RSS.
+//
+// Differences from Seen: Seen materializes a fresh contiguous string per
+// response (StringBuilder.toString) and releases it; in Zig the reused
+// contiguous buffer already is the string (buf.items), so no extra
+// copy/allocation is made. Memory comes from std.heap.c_allocator
+// (libc malloc); output goes through libc printf.
 const std = @import("std");
 
-fn runHttpEcho(n: i64) i64 {
-    const body = "{\"user\":\"test\",\"action\":\"ping\",\"timestamp\":1234567890}";
-    var response: [512]u8 = undefined;
-    var total_length: i64 = 0;
+const allocator = std.heap.c_allocator;
 
+fn benchmarkHttp(n: i64) !i64 {
+    const test_data = "{\"user\":\"test\",\"action\":\"ping\",\"timestamp\":1234567890}";
+    const prefix = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nServer: Seen/1.0\r\n\r\n{\"echo\":\"";
+    const middle = "\",\"seq\":";
+    const suffix = "}";
+    var buf: std.ArrayList(u8) = .empty;
+    defer buf.deinit(allocator);
+    var checksum: i64 = 0;
     var i: i64 = 0;
     while (i < n) : (i += 1) {
-        // Build response string in buffer (matching C's snprintf approach)
-        const result = std.fmt.bufPrint(&response, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nServer: Seen/1.0\r\n\r\n{{\"echo\":\"{s}\"}}", .{body}) catch unreachable;
-        total_length += @as(i64, @intCast(result.len));
+        buf.clearRetainingCapacity();
+        try buf.appendSlice(allocator, prefix);
+        try buf.appendSlice(allocator, test_data);
+        try buf.appendSlice(allocator, middle);
+        try buf.print(allocator, "{d}", .{i});
+        try buf.appendSlice(allocator, suffix);
+        const text = buf.items;
+        const len: i64 = @intCast(text.len);
+        checksum += len + text[@intCast(@rem(i, len))];
     }
-
-    return total_length;
+    return checksum;
 }
 
 pub fn main() !void {
-    const stdout = std.fs.File.stdout().deprecatedWriter();
-
-    const n: i64 = 5000000;
-
-    try stdout.print("HTTP Echo Request/Response Benchmark\n", .{});
-    try stdout.print("N: {d} requests\n", .{n});
-
-    // Warmup
-    const warmup_n = @divTrunc(n, 10);
-    try stdout.print("Warming up (3 runs at n={d})...\n", .{warmup_n});
-    for (0..3) |_| {
-        _ = runHttpEcho(warmup_n);
-    }
-
-    // Measured iterations
-    try stdout.print("Running measured iterations...\n", .{});
-    const iterations = 5;
-    var min_time: f64 = 1e18;
-    var result_checksum: i64 = 0;
-
-    for (0..iterations) |_| {
-        var timer = try std.time.Timer.start();
-        const checksum = runHttpEcho(n);
-        const elapsed_ns = timer.read();
-        const elapsed_ms = @as(f64, @floatFromInt(elapsed_ns)) / 1_000_000.0;
-        if (elapsed_ms < min_time) {
-            min_time = elapsed_ms;
-            result_checksum = checksum;
-        }
-    }
-
-    try stdout.print("Checksum: {d}\n", .{result_checksum});
-    try stdout.print("Min time: {d:.6} ms\n", .{min_time});
+    const n: i64 = 20_000_000;
+    const checksum = try benchmarkHttp(n);
+    _ = std.c.printf("Checksum: %lld\n", @as(c_longlong, checksum));
 }

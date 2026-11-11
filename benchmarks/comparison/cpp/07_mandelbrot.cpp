@@ -1,6 +1,7 @@
 // Mandelbrot Set Benchmark
 // Port of the Seen reference benchmarks/production/07_mandelbrot.seen.
-// Parameters: 4000 x 4000 pixels, max_iter = 100, bailout |z|^2 > 4.0,
+// Parameters: 4096 x 4096 pixels (a power of two, so the pixel coordinates are exact and the
+// checksum cannot depend on whether a compiler fuses multiply-add), max_iter = 100, bailout |z|^2 > 4.0,
 // domain [-2.5, 1.0] x [-1.0, 1.0]. Iteration counts are accumulated
 // directly into the checksum (no pixel array), counters are 64-bit.
 // Single-shot protocol: one `Checksum:` line, no timing, no warmup.
@@ -56,8 +57,8 @@ static int64_t compute_mandelbrot(int64_t width, int64_t height, int64_t max_ite
 }
 
 int main() {
-    const int64_t width = 4000;
-    const int64_t height = 4000;
+    const int64_t width = 4096;
+    const int64_t height = 4096;
     const int64_t max_iter = 100;
     std::printf("Checksum: %lld\n",
                 static_cast<long long>(compute_mandelbrot(width, height, max_iter)));
