@@ -784,14 +784,34 @@ The operator symbol is part of the method name (`operator+`, `operator-`,
 
 ## Unsafe Blocks
 
-For low-level operations that bypass safety checks:
+Raw pointer and foreign operations are compile errors (`E_UNSAFE_REQUIRED`)
+outside an unsafe context: dereference (`*p`), address-of (`&x`), indexing and
+arithmetic on `*T` bindings, the `ptr_*` intrinsics, `transmute`, raw memory
+intrinsics, calls to `extern` functions and calls to an `unsafe fun`.
 
 ```seen
-unsafe {
-    let ptr = transmute(address)
-    // raw pointer operations
+extern "C" fun getpid() r: Int32
+
+fun currentProcess() r: Int {
+    var pid = 0
+    unsafe {
+        pid = getpid() as Int
+    }
+    return pid
+}
+
+// The whole body is an unsafe context; every call needs one too.
+unsafe fun readSlot(address: Int) r: Int {
+    return ptr_deref_i32(address)
 }
 ```
+
+Methods use the decorator spelling `@unsafe`. A file of foreign bindings can
+start with `@unsafe_module` to make every body in it an unsafe context while
+its functions stay safe to call. The standard library is trusted and exempt.
+See [Migrating to enforced `unsafe`](migration/unsafe-enforcement.md) for the
+exact rule, `seen check --unsafe-audit` and the deprecated
+`--allow-unsafe-outside-blocks` escape.
 
 ## Defer
 

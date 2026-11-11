@@ -631,6 +631,25 @@ Foundations**.
 
 ### Changed
 
+- **Breaking:** `unsafe` is now enforced (FEL-3116). Outside an `unsafe` block,
+  an `unsafe fun` or a file marked `@unsafe_module`, these are compile errors
+  with the stable code `E_UNSAFE_REQUIRED`: raw pointer dereference (`*p`),
+  address-of (`&x`), indexing and arithmetic on `*T` bindings, the `ptr_deref*`,
+  `ptr_store*`, `ptr_add` and `ptr_alloc_*` intrinsics, `transmute`, the raw
+  memory intrinsics (`stackAlloc`, `constructAt`, `cstr_to_str`,
+  `seen_pool_free`, `simd_unsafe_*`), calls to `extern` functions and calls to
+  an `unsafe fun`. Earlier compilers only wrote a comment into the generated IR
+  and kept compiling. The diagnostic names the operation, the file, line and
+  column, and how to fix it. `unsafe fun` (and `@unsafe` on methods) is new
+  syntax; its body is an unsafe context and calling it requires one.
+  The standard library and the compiler's own sources are trusted and exempt;
+  your packages and their dependencies are checked.
+  To migrate, run `seen check <entry.seen> --unsafe-audit` to list every site
+  without failing, then follow `docs/migration/unsafe-enforcement.md`.
+  `--allow-unsafe-outside-blocks` (or `SEEN_ALLOW_UNSAFE_OUTSIDE_BLOCKS=1`)
+  restores the old behaviour for one build while you migrate. It is deprecated
+  from this release, prints a warning on every use and will be removed.
+
 - Queue version-branch CI behind its active run so publishing acceptance fixes
   preserves the verification already underway. Explicit `[replace-ci]` repair
   commits can replace a run with a proven obsolete configuration.

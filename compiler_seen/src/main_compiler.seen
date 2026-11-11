@@ -57,7 +57,7 @@ import typechecker.type_ref.{parseTypeRef as _seedParseTypeRef}
 import lsp.server.{runLspServer}
 import typechecker.determinism.{DeterminismEffectGraph, printDeterminismErrors}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticNormalizeModuleIdentity}
-import typechecker.lexical_semantic.{LexicalSemanticResult, collectLexicalSemanticModule, checkLexicalSemanticModule}
+import typechecker.lexical_semantic.{LexicalSemanticResult, collectLexicalSemanticModule, checkLexicalSemanticModule, setSemanticUnsafePolicyImpl, semanticUnsafeAllowedCountImpl}
 import codegen.ir_module_function_identity.{resetModuleFunctionIdentitiesImpl,
     prepareModuleFunctionIdentityImpl, installModuleFreeFunctionBindingsImpl}
 import typechecker.gpu_frontend.{gpuCheckFunction as _seedGpuCheckFunction}
@@ -8240,12 +8240,73 @@ fun moduleIdentitiesHaveHostedNativeFunctions(identities: Array<String>) r: Bool
     return false
 }
 
+// FEL-3116 `unsafe` enforcement rollout. The rule is a hard error for every
+// user module. Two roots are trusted and not checked: the standard library
+// that ships with this compiler and the compiler's own sources, which an
+// older bootstrap compiler must still be able to build. The escape
+// (--allow-unsafe-outside-blocks, SEEN_ALLOW_UNSAFE_OUTSIDE_BLOCKS=1) is a
+// deprecated migration aid; audit (--unsafe-audit, SEEN_UNSAFE_AUDIT=1|all)
+// lists every site without failing.
+var g_allowUnsafeOutsideBlocksCli = 0
+var g_unsafeAuditCli = 0
+var g_unsafePolicyResolved = 0
+var g_unsafePolicyBase = 0
+var g_unsafeAuditTrusted = 0
+var g_unsafeTrustedStdlibRoot: String = ""
+
+fun resolveUnsafePolicyOnce() r: Void {
+    if g_unsafePolicyResolved == 1 { return }
+    g_unsafePolicyResolved = 1
+    var stdlibRoot = resolveRealInputPath(compilerStdlibBasePath())
+    while stdlibRoot.length() > 1 and stdlibRoot.endsWith("/") {
+        stdlibRoot = stdlibRoot.substring(0, stdlibRoot.length() - 1)
+    }
+    g_unsafeTrustedStdlibRoot = stdlibRoot
+    let auditEnv = getOrDefault("SEEN_UNSAFE_AUDIT", "")
+    if g_unsafeAuditCli == 1 or auditEnv == "1" or auditEnv == "all" {
+        g_unsafePolicyBase = 3
+        if auditEnv == "all" { g_unsafeAuditTrusted = 1 }
+    } else if g_allowUnsafeOutsideBlocksCli == 1 or
+        getOrDefault("SEEN_ALLOW_UNSAFE_OUTSIDE_BLOCKS", "") == "1" {
+        g_unsafePolicyBase = 2
+        println("warning[W_UNSAFE_ESCAPE_DEPRECATED]: raw operations outside " +
+            "`unsafe` are being permitted by --allow-unsafe-outside-blocks; " +
+            "this migration escape is deprecated and will be removed " +
+            "(see docs/migration/unsafe-enforcement.md)")
+    }
+}
+
+fun unsafePolicyForModulePath(modulePath: String) r: Int {
+    resolveUnsafePolicyOnce()
+    if g_unsafeAuditTrusted == 1 { return 3 }
+    if modulePath.startsWith("compiler_seen/src/") or
+        modulePath.contains("/compiler_seen/src/") {
+        return 1
+    }
+    if g_unsafeTrustedStdlibRoot != "" {
+        let realModulePath = resolveRealInputPath(modulePath)
+        if realModulePath.startsWith(g_unsafeTrustedStdlibRoot + "/") {
+            return 1
+        }
+    }
+    return g_unsafePolicyBase
+}
+
 fun checkResolvedLexicalSemanticModule(frontend: FrontendResult,
     modulePath: String, registry: SemanticDeclarationRegistry)
     r: LexicalSemanticResult {
 
-    return checkLexicalSemanticModule(frontend.program,
+    let unsafePolicy = unsafePolicyForModulePath(modulePath)
+    setSemanticUnsafePolicyImpl(unsafePolicy)
+    let semanticChecked = checkLexicalSemanticModule(frontend.program,
         lexicalSemanticModuleIdentity(modulePath), modulePath, registry)
+    let unsafeAllowed = semanticUnsafeAllowedCountImpl()
+    if unsafePolicy == 2 and unsafeAllowed > 0 {
+        println("warning[W_UNSAFE_OUTSIDE_BLOCK]: " + modulePath + ": " +
+            unsafeAllowed.toString() +
+            " raw operation(s) outside `unsafe` permitted by the deprecated migration escape")
+    }
+    return semanticChecked
 }
 
 ///
@@ -8276,6 +8337,8 @@ fun validateLexicalSemanticModulePaths(modulePaths: Array<String>,
     // Isolate one read-only semantic check at a time: fork preserves the
     // complete declaration registry through copy-on-write, waitPid keeps the
     // worker count bounded, and process exit releases the module AST.
+    // Resolve before forking so every semantic worker inherits one policy.
+    resolveUnsafePolicyOnce()
     var isolateLargeGraphChecks = modulePaths.length() > 48 and
         (g_noFork == 0 or noForkSerialIsolationEnabled(modulePaths))
     var moduleIndex = 0
@@ -17508,11 +17571,13 @@ fun printCompileUsage() r: Void {
     println("         --target <platform>, --no-cache, --verbose, --locked, --offline,")
     println("         --frozen, -g, --debug, --coverage, --sanitize <policy>,")
     println("         --instrumentation-report <path>, -h, --help")
+    println("Safety:  --unsafe-audit (list raw operations outside `unsafe`, do not fail),")
+    println("         --allow-unsafe-outside-blocks (deprecated migration escape)")
     return
 }
 
 fun printCheckUsage() r: Void {
-    println("Usage: seen check <input.seen> [--profile deterministic|--deterministic] [--language <lang>] [--locked|--offline|--frozen]")
+    println("Usage: seen check <input.seen> [--profile deterministic|--deterministic] [--language <lang>] [--locked|--offline|--frozen] [--unsafe-audit]")
     return
 }
 
@@ -17895,6 +17960,8 @@ fun parseCompileCli(argv: Array<String>) r: CliArguments {
     addCliOptionAlias(flags, flagNames, "--pic", "--pic")
     addCliOptionAlias(flags, flagNames, "--stop-after-ir", "--stop-after-ir")
     addCliOptionAlias(flags, flagNames, "--no-fork", "--no-fork")
+    addCliOptionAlias(flags, flagNames, "--allow-unsafe-outside-blocks", "--allow-unsafe-outside-blocks")
+    addCliOptionAlias(flags, flagNames, "--unsafe-audit", "--unsafe-audit")
 
     let values = Array<String>()
     let valueNames = Array<String>()
@@ -17940,6 +18007,8 @@ fun parseCheckCli(argv: Array<String>) r: CliArguments {
     addCliOptionAlias(flags, flagNames, "--offline", "--offline")
     addCliOptionAlias(flags, flagNames, "--frozen", "--frozen")
     addCliOptionAlias(flags, flagNames, "--deterministic", "--deterministic")
+    addCliOptionAlias(flags, flagNames, "--allow-unsafe-outside-blocks", "--allow-unsafe-outside-blocks")
+    addCliOptionAlias(flags, flagNames, "--unsafe-audit", "--unsafe-audit")
     let values = Array<String>()
     let valueNames = Array<String>()
     addCliOptionAlias(values, valueNames, "--profile", "--profile")
@@ -17959,6 +18028,8 @@ fun parseRunCli(argv: Array<String>) r: CliArguments {
     addCliOptionAlias(flags, flagNames, "--offline", "--offline")
     addCliOptionAlias(flags, flagNames, "--frozen", "--frozen")
     addCliOptionAlias(flags, flagNames, "--deterministic", "--deterministic")
+    addCliOptionAlias(flags, flagNames, "--allow-unsafe-outside-blocks", "--allow-unsafe-outside-blocks")
+    addCliOptionAlias(flags, flagNames, "--unsafe-audit", "--unsafe-audit")
     let values = Array<String>()
     let valueNames = Array<String>()
     addCliOptionAlias(values, valueNames, "--language", "--language")
@@ -18079,6 +18150,10 @@ fun applyPackageModeCli(parsed: CliArguments) r: Void {
         g_packageLockedCli = 1
         g_packageOfflineCli = 1
     }
+    if parsed.hasOption("--allow-unsafe-outside-blocks") {
+        g_allowUnsafeOutsideBlocksCli = 1
+    }
+    if parsed.hasOption("--unsafe-audit") { g_unsafeAuditCli = 1 }
     return
 }
 

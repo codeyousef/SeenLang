@@ -1,0 +1,35 @@
+// FEL-3116: an `unsafe fun` body is an unsafe context; callers need `unsafe`.
+unsafe fun readSlot(address: Int) r: Int {
+    var value = 0
+    value = value + ptr_deref_i32(address)
+    return value
+}
+
+class Cell {
+    var address: Int
+
+    @unsafe
+    fun load() r: Int {
+        var value = 0
+        value = value + ptr_deref_i32(this.address)
+        return value
+    }
+}
+
+fun main() r: Int {
+    var first = 0
+    var second = 0
+    unsafe {
+        let slot = ptr_alloc_i32()
+        ptr_store_i32(slot, 21)
+        first = readSlot(slot)
+        let cell = Cell{ address: slot }
+        second = cell.load()
+    }
+    if first + second == 42 {
+        println("unsafe fun: OK")
+        return 0
+    }
+    println("unsafe fun: FAIL")
+    return 1
+}

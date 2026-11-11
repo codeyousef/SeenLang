@@ -1120,6 +1120,15 @@ class RealParser {
                 }
             }
 
+            // FEL-3116: 'unsafe fun' — push @unsafe decorator, fall through to fun
+            if checkToken(SeenTokenType.KeywordUnsafe) {
+                let unsafeFunPeek = peekAt(1)
+                if unsafeFunPeek.getType() == getKeywordFunType() {
+                    advance()
+                    this.pendingDecorators.push(AnnotationNode.new("unsafe"))
+                }
+            }
+
             // 'async fun' — push @async decorator and fall through to fun handler
             if checkToken(SeenTokenType.KeywordAsync) {
                 let asyncFunPeek = peekAt(1)
@@ -1409,6 +1418,14 @@ class RealParser {
                 if peekedVal == "extern" {
                     advance()
                     this.pendingDecorators.push(AnnotationNode.new("extern"))
+                }
+            }
+
+            if checkToken(SeenTokenType.KeywordUnsafe) {
+                let unsafeDeclPeek = peekAt(1)
+                if unsafeDeclPeek.getType() == getKeywordFunType() {
+                    advance()
+                    this.pendingDecorators.push(AnnotationNode.new("unsafe"))
                 }
             }
 
@@ -2361,9 +2378,22 @@ class RealParser {
         if checkToken(SeenTokenType.KeywordInline) {
             advance()
             decoratorName = "inline"
+        } else if checkToken(SeenTokenType.KeywordUnsafe) {
+            // FEL-3116: `@unsafe fun` is the decorator spelling of `unsafe fun`.
+            advance()
+            decoratorName = "unsafe"
         } else {
             let nameToken = consume(SeenTokenType.Identifier, "Expected decorator name after '@'")
             decoratorName = nameToken.getValue()
+        }
+        if decoratorName == "unsafe_module" {
+            // FEL-3116: a module attribute, not a declaration decorator. It is
+            // recorded as its own item so no later declaration inherits it.
+            let moduleAttribute = ItemNode.new()
+            moduleAttribute.itemType = "ModuleAttribute"
+            moduleAttribute.name = "unsafe_module"
+            this.currentProgram.items.push(moduleAttribute)
+            return
         }
         let annotation = AnnotationNode.new(decoratorName)
 
