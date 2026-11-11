@@ -230,6 +230,11 @@ expect_out smart_cast "elvis kept: 9"
 expect_out smart_cast "unwrap or self: 10 9"
 expect_out smart_cast "describe: node 9 9 / none"
 expect_out smart_cast "holder: 20"
+expect_out smart_cast "reset: null"
+expect_out smart_cast "reset: none"
+expect_out smart_cast "passed null: -1"
+expect_out smart_cast "returned null: none"
+expect_out smart_cast "field null: none"
 expect_out smart_cast "PASS: smart casts"
 
 compile strict/uninit_ok uninit_ok
