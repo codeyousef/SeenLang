@@ -156,7 +156,7 @@ fun byteBpeEncodeOrdinary(spec: TokenizerSpec, text: String,
         let piece = text.substring(startByte, endByte)
         let encoded = byteBpeEncodePiece(spec, piece,
             maxOutputTokens - output.length())
-        seen_string_release_owned(piece)
+        unsafe { seen_string_release_owned(piece) }
         if encoded.isErr() {
             let error = encoded.unwrapErr(); encoded.releaseContainer()
             output.free()
@@ -205,7 +205,7 @@ fun byteBpeEncode(spec: TokenizerSpec, text: String, specialPolicy: Int,
             let tailText = text.substring(cursor, text.length())
             let tail = byteBpeEncodeOrdinary(spec, tailText,
                 maxOutputTokens - output.length())
-            seen_string_release_owned(tailText)
+            unsafe { seen_string_release_owned(tailText) }
             if tail.isErr() {
                 let error = tail.unwrapErr(); tail.releaseContainer()
                 output.free(); matchIndex.free(); matchSpecial.free()
@@ -226,7 +226,7 @@ fun byteBpeEncode(spec: TokenizerSpec, text: String, specialPolicy: Int,
                 let prefix = text.substring(cursor, specialPosition)
                 let ordinary = byteBpeEncodeOrdinary(spec, prefix,
                     maxOutputTokens - output.length())
-                seen_string_release_owned(prefix)
+                unsafe { seen_string_release_owned(prefix) }
                 if ordinary.isErr() {
                     let error = ordinary.unwrapErr(); ordinary.releaseContainer()
                     output.free(); matchIndex.free(); matchSpecial.free()
@@ -250,7 +250,7 @@ fun byteBpeEncode(spec: TokenizerSpec, text: String, specialPolicy: Int,
     return Ok<Array<Int>, TokenizerError>(output)
 }
 
-fun decodeUtf8TokenBytes(bytes: Array<Int>) r: Result<String, TokenizerError> {
+fun decodeUtf8TokenBytes(bytes: Array<Int>) r: Result<String, TokenizerError> { unsafe {
     var output = seen_string_clone_owned("")
     var index = 0
     while index < bytes.length() {
@@ -312,10 +312,10 @@ fun decodeUtf8TokenBytes(bytes: Array<Int>) r: Result<String, TokenizerError> {
         index = index + width
     }
     return Ok<String, TokenizerError>(output)
-}
+} }
 
 fun byteBpeDecode(spec: TokenizerSpec, ids: Array<Int>, maxOutputBytes: Int)
-    r: Result<String, TokenizerError> {
+    r: Result<String, TokenizerError> { unsafe {
     var bytes = Array<Int>()
     var output = seen_string_clone_owned("")
     var index = 0
@@ -377,4 +377,4 @@ fun byteBpeDecode(spec: TokenizerSpec, ids: Array<Int>, maxOutputBytes: Int)
             "decoded text exceeds the caller bound"))
     }
     return Ok<String, TokenizerError>(output)
-}
+} }

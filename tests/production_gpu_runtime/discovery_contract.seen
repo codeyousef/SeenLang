@@ -8,17 +8,17 @@ import core.result.{Result}
 import json.builder.{seen_string_clone_owned, seen_string_release_owned}
 extern "C" fun seen_memory_used_bytes() r: Int64
 
-fun device(ordinal: Int, uuid: String) r: GpuDeviceInfo {
+fun device(ordinal: Int, uuid: String) r: GpuDeviceInfo { unsafe {
     let value = report(); value.identity.ordinal = ordinal
     seen_string_release_owned(value.identity.uuid); value.identity.uuid = seen_string_clone_owned(uuid)
     return value
-}
+} }
 fun admitted(result: Result<Bool, GpuError>) r: Void {
     if result.isErr() { abort("valid discovery report rejected") }
     if not result.unwrap() { abort("discovery admission returned false") }
     result.releaseContainer()
 }
-fun main() r: Int {
+fun main() r: Int { unsafe {
     let memory = seen_memory_used_bytes()
     let limits = GpuLimits.bounded(2, 4, 16, 4096 as UInt64)
     let invalid = GpuDeviceCatalog.create(GpuBackend.CpuOnly, 1 as UInt64, limits)
@@ -62,4 +62,4 @@ fun main() r: Int {
     if seen_memory_used_bytes() != memory { abort("discovery success or rejection leaked metadata") }
     println("PASS: GPU-006A bounded discovery identity, admission, snapshots and cleanup")
     return 0
-}
+} }

@@ -68,7 +68,7 @@ fun hGraph(borrow stream: GpuVulkanStream, borrow pipeline: GpuVulkanPipeline, b
     nodes.push(hTake<GpuVulkanGraphNode>(GpuVulkanGraphNode.create(pipeline, bindings, Array<Int>(), 5 as UInt64, 1 as UInt64, 1 as UInt64, op)))
     return hTake<GpuVulkanCommandGraph>(GpuVulkanCommandGraph.prepare(stream, regions, nodes, Some<GpuVulkanTimestampPool>(clock), op))
 }
-fun hCycle(borrow graph: GpuVulkanCommandGraph, op: OperationContext) r: Int64 {
+fun hCycle(borrow graph: GpuVulkanCommandGraph, op: OperationContext) r: Int64 { unsafe {
     let before = seen_memory_used_bytes(); let started = seen_time_monotonic_nanos()
     let sequence = hTake<UInt64>(graph.submit(op)); var fuel = 0; var ready = false
     while fuel < 1000000 and not ready { ready = hTake<Bool>(graph.poll()); fuel = fuel + 1 }
@@ -77,8 +77,8 @@ fun hCycle(borrow graph: GpuVulkanCommandGraph, op: OperationContext) r: Int64 {
     if graph.sample.elapsedNanoseconds != graph.sample.elapsedNanoseconds or graph.sample.elapsedNanoseconds < 0.0 or graph.sample.elapsedNanoseconds > 1.0e30 or finished < started { abort("native H timestamp/monotonic sample is not finite and ordered") }
     if seen_memory_used_bytes() != before { abort("persistent H cycle retained Seen allocations") }
     return finished - started
-}
-fun hProbe(mode: String, device: UInt64) r: Void {
+} }
+fun hProbe(mode: String, device: UInt64) r: Void { unsafe {
     hPhase("hot"); var output = 0 as UInt64
     if mode == "probe-fence" {
         let info = HTraceFenceCreateInfo{sType: 8 as UInt32, padding: 0 as UInt32, pNext: null as *Void, flags: 0 as UInt32, tail: 0 as UInt32}
@@ -93,9 +93,9 @@ fun hProbe(mode: String, device: UInt64) r: Void {
     // Guard interception must terminate at its ABI boundary. Neither a real SDK
     // success nor an SDK error is proof of interception; bypass is distinct.
     _Exit(91 as Int32)
-}
+} }
 
-fun main() r: Int {
+fun main() r: Int { unsafe {
     let baseline = seen_memory_used_bytes(); let atomics = seen_sync_live_atomics()
     // Fixed sample storage is completely admitted before any hot submission.
     let gpuSamples = Array<Float>(); let cpuSamples = Array<Int64>(); var i = 0
@@ -185,4 +185,4 @@ fun main() r: Int {
     if seen_memory_used_bytes() != baseline or seen_sync_live_atomics() != atomics { abort("H evidence retained Seen allocation/atomic owners") }
     println("PASS: native H persistent graph cache timestamps readback and exact owner drain")
     return 0
-}
+} }

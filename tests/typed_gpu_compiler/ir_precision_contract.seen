@@ -24,7 +24,7 @@ fun precisionFormatContract() r: Void {
     irRequire(gpuMatrixType(0, 2, 2) == 0 and not gpuMatrixTypeValid(9999))
     println("PASS: GPU-001C closed packed precision and matrix descriptors")
 }
-fun precisionIntegerContract() r: Void {
+fun precisionIntegerContract() r: Void { unsafe {
     let module = irLowerSource("@compute(1) fun packed(input: ReadBuffer<UInt32>, signed: WriteBuffer<Int32>, words: WriteBuffer<UInt32>) { let word = input[0]; signed[0] = unpackInt8(word, 0 as UInt32); signed[1] = unpackInt4(word, 7 as UInt32); signed[2] = unpackInt2(word, 15 as UInt32); words[0] = unpackUInt8(word, 3 as UInt32); words[1] = insertInt4(word, 0 as UInt32, 1); words[2] = insertInt2(word, 15 as UInt32, 1); words[3] = insertInt8(word, 1 as UInt32, -2); words[4] = unpackUInt2(word, 16 as UInt32); words[5] = insertUInt2(word, 16 as UInt32, 0 as UInt32) }")
     irRequire(irCountOpcode(module, GPU_IR_UNPACK) == 5 and irCountOpcode(module, GPU_IR_PACK) == 4)
     let baseline = seen_memory_used_bytes(); var iteration = 0
@@ -39,7 +39,7 @@ fun precisionIntegerContract() r: Void {
     }
     module.release()
     println("PASS: GPU-001C packed integer golden words neighboring bits faults and cleanup")
-}
+} }
 fun precisionFloatingContract() r: Void {
     let module = irLowerSource("@compute(64) fun words(input: ReadBuffer<UInt32>, output: WriteBuffer<Float32>, packed: WriteBuffer<UInt32>) { let word = input[0]; output[0] = unpackFp32(word, 0 as UInt32); output[1] = unpackFp16(word, 1 as UInt32); output[2] = unpackBf16(word, 0 as UInt32); output[3] = unpackFp8E4M3FN(word, 3 as UInt32); output[4] = unpackMxfp4(word, 7 as UInt32, 127 as UInt32); packed[0] = insertFp16(word, 0 as UInt32, 1.0); packed[1] = insertBf16(word, 1 as UInt32, 2.0); packed[2] = insertFp8E4M3FN(word, 2 as UInt32, 3.0); packed[3] = insertMxfp4(word, 3 as UInt32, 4.0, 127 as UInt32) }")
     irRequire(irCountOpcode(module, GPU_IR_UNPACK) == 5 and irCountOpcode(module, GPU_IR_PACK) == 4)
@@ -48,7 +48,7 @@ fun precisionFloatingContract() r: Void {
     irLowerReject("@compute(1) fun invalid() { let x = unpackMxfp4(0 as UInt32, 0 as UInt32) }", "E_GPU_PRECISION")
     println("PASS: GPU-001C explicit floating word conversions and MXFP4 scales")
 }
-fun precisionSpecializationContract() r: Void {
+fun precisionSpecializationContract() r: Void { unsafe {
     let module = irLowerSource("@compute(1) fun specialized(output: WriteBuffer<UInt32>) { output[0] = specializeUInt32(7, 32 as UInt32, 1 as UInt32, 1024 as UInt32) }")
     irRequire(irCountOpcode(module, GPU_IR_SPECIALIZE) == 1)
     let collected = collectGpuSpecializations(module); irRequire(collected.isOkay())
@@ -68,7 +68,7 @@ fun precisionSpecializationContract() r: Void {
     irLowerReject("@compute(1) fun invalid() { let x = specializeInt32(7, 0, 1, 8) }", "E_GPU_IR_TYPE")
     irLowerReject("@compute(1) fun invalid() { let x = specializeInt32(7, 1, 0, 8); let y = specializeInt32(7, 2, 0, 8) }", "E_GPU_SPECIALIZATION")
     println("PASS: GPU-001C bounded specialization domains explicit overrides and cleanup")
-}
+} }
 fun precisionCooperativeContract() r: Void {
     let module = irLowerSource(precisionCooperativeSource()); irExpect(module, "")
     irRequire(irCountOpcode(module, GPU_IR_COOP_LOAD) == 2 and irCountOpcode(module, GPU_IR_COOP_MMA) == 1 and irCountOpcode(module, GPU_IR_COOP_STORE) == 1)

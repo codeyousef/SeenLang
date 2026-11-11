@@ -9,7 +9,7 @@ import json.builder.{releaseJsonText}
 extern "C" fun seen_memory_used_bytes() r: Int64
 
 fun printNumericValue(value: Int) r: Void { let text = value.toString(); println(text); releaseJsonText(text) }
-fun wordGolden(record: PackedWordGolden) r: Void {
+fun wordGolden(record: PackedWordGolden) r: Void { unsafe {
     let baseline = seen_memory_used_bytes(); let validation = GpuIrValidation.create()
     let function = createGpuPtxFunction(validation, 1, 1, 1)
     let plan = scalarPackedPlan(record.format, record.insert, function.word(record.word), function.word(record.lane), function.word(record.value), function.word(record.scale))
@@ -18,8 +18,8 @@ fun wordGolden(record: PackedWordGolden) r: Void {
     ptxWitnessRequire(witnessPtxScalar(function, output.laneValid) == record.laneValid)
     ptxWitnessRequire(witnessPtxScalar(function, output.scaleValid) == record.scaleValid)
     output.free(); function.release(); validation.release(); ptxWitnessRequire(seen_memory_used_bytes() == baseline)
-}
-fun main() r: Int {
+} }
+fun main() r: Int { unsafe {
     let initial = seen_memory_used_bytes(); let records = packedNumericGoldens(); var index = 0
     while index < records.length() {
         let baseline = seen_memory_used_bytes(); let record = records[index]
@@ -40,4 +40,4 @@ fun main() r: Int {
     words.free(); ptxWitnessRequire(seen_memory_used_bytes() == initial)
     println("PASS: emitted scalar PTX matches fixed IEEE packed goldens and allocation baseline")
     return 0
-}
+} }

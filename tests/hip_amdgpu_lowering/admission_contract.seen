@@ -7,7 +7,7 @@ import codegen.gpu.amdgpu_builtins.{amdImplicitWord}
 import tools.gpu_command.{gpuPrintValidation}
 extern "C" fun seen_memory_used_bytes() r: Int64
 fun require(value: Bool) r: Void { if not value { abort("AMDGPU admission or ownership contract failed") } }
-fun checkSource(source: String, expected: String, selection: String) r: Void {
+fun checkSource(source: String, expected: String, selection: String) r: Void { unsafe {
     let lowered = lowerGpuSource(source, "amdgpu-admission.seen")
     if lowered.isErr() { gpuPrintValidation(lowered.unwrapErr()) }
     require(lowered.isOkay()); let module = lowered.unwrap(); lowered.releaseContainer()
@@ -27,7 +27,7 @@ fun checkSource(source: String, expected: String, selection: String) r: Void {
         }
         require(seen_memory_used_bytes() == baseline); round = round + 1
     }; options.release(); module.release()
-}
+} }
 fun checkLimits(mode: Int) r: Void {
     let validation = GpuIrValidation.create(); let function = createGpuAmdFunction(validation, "gfx90a", 0, 1, 1, 1, true)
     if mode == 0 { require(function.allocate(65536) == 0) }
@@ -40,7 +40,7 @@ fun checkLimits(mode: Int) r: Void {
     else { require(validation.diagnostics[0].code == "E_GPU_AMDGPU_LAYOUT") }
     function.release(); validation.release()
 }
-fun main() r: Int {
+fun main() r: Int { unsafe {
     let initial = seen_memory_used_bytes()
     checkSource("@compute(64) fun unsupported(input: ReadBuffer<UInt32>) { let matrix = coopLoadA(input, 0 as UInt32, 16 as UInt32, FP32, Tile16x16x16, RowMajor) }", "E_GPU_AMDGPU_CAPABILITY", "")
     checkSource("@compute(64) fun unsupported(input: ReadBuffer<UInt32>) { let matrix = coopLoadA(input, 0 as UInt32, 1 as UInt32, INT2, Tile8x8x8, RowMajor) }", "E_GPU_AMDGPU_CAPABILITY", "")
@@ -48,4 +48,4 @@ fun main() r: Int {
     checkSource("@compute(64) fun unavailable(input: ReadBuffer<UInt32>) { let matrix = coopLoadA(input, 0 as UInt32, 1 as UInt32, INT2, Tile8x8x8, RowMajor) } @compute(1) fun plain(output: WriteBuffer<UInt32>) { output[0] = 7 as UInt32 }", "", "plain")
     var mode = 0; while mode < 5 { checkLimits(mode); require(seen_memory_used_bytes() == initial); mode = mode + 1 }
     println("PASS: AMDGPU selected-entry capabilities padded shared limits implicit geometry and bounded identities restore ownership"); return 0
-}
+} }

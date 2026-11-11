@@ -49,9 +49,9 @@ fun pipelineFaultRejected<T>(result: Result<T, GpuError>, mode: String, expected
     }
     error.release()
 }
-private fun restored(memory: Int64) r: Void {
+private fun restored(memory: Int64) r: Void { unsafe {
     if seen_memory_used_bytes() != memory { abort("native operation did not restore its exact Seen allocation baseline") }
-}
+} }
 private fun regions(borrow input: GpuBuffer<UInt32>, borrow output: GpuBuffer<UInt32>, borrow scale: GpuBuffer<UInt32>, borrow fault: GpuBuffer<UInt32>, op: OperationContext) r: Array<GpuBufferRegion> {
     let values = Array<GpuBufferRegion>()
     values.push(pipelineFaultTake<GpuBufferRegion>(input.region(0 as UInt64, 148 as UInt64, false, op)))
@@ -64,7 +64,7 @@ private fun bufferUnborrowed(borrow buffer: GpuBuffer<UInt32>) r: Void {
     let slot = buffer.core.slots[buffer.slot]
     if slot.readers != 0 or slot.writers != 0 { abort("failed prepared constructor did not consume every region") }
 }
-fun main() r: Int {
+fun main() r: Int { unsafe {
     let baseline = seen_memory_used_bytes(); let atomics = seen_sync_live_atomics(); let arguments = args()
     if arguments.length() != 5 { abort("requires actual foundation SPIR-V reflection mode and explicit software-reference") }
     if arguments[4] != "software-reference" { abort("fault fixture requires explicitly selected software-reference Vulkan") }
@@ -139,4 +139,4 @@ fun main() r: Int {
     if seen_memory_used_bytes() != baseline or seen_sync_live_atomics() != atomics { abort("pipeline fault fixture retained Seen or atomic ownership") }
     println("PASS: real Vulkan pipeline constructor faults preserve typed errors and exact native and Seen ownership")
     return 0
-}
+} }
