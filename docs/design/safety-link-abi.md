@@ -249,6 +249,36 @@ Legacy `region { }` (`__seen_region_create`/`push`/`pop`/`destroy`) is
 unchanged and routes nothing; strict modules call
 `seen_region_scope_enter`/`exit` instead.
 
+A thread keeps up to 16 MiB of released overflow chunks for its next region
+(not charged to the memory budget, freed at thread exit), so a region that
+outgrows its first chunk does not pay page faults again each time.
+
+### Measured cost
+
+`tests/compiler_regressions/seen_link_bench.c`, clang -O3, x86-64, best of 7
+rounds (run by `tests/misc_root_tests/seen_link_runtime_abi.sh`, not gated):
+
+| Operation | ns/op |
+|---|---|
+| field read through a raw pointer | 1.37 |
+| field read through a link, inline check | 1.34 |
+| field read through a link, `seen_link_check()` call | 1.46 |
+| `seen_link_is_alive()` | 1.58 |
+| pin shared + release | 2.43 |
+| pin exclusive + release | 2.19 |
+| `seen_link_alloc(48)` + `seen_link_free` | 5.80 |
+| `seen_pool_alloc(48)` + `seen_pool_free`, before this work | 6.52 |
+| `seen_pool_alloc(48)` + `seen_pool_free`, now | 6.78 |
+| `seen_checked_malloc(256)` + free, before / now | 15.9 / 15.8 |
+| `seen_pool_alloc(48)` inside a routed region (65536 objects, incl. exit) | 3.7 |
+| region enter + exit, empty | 22 |
+| heap pool alloc + free while a region is live | 8.7 |
+
+The inline check is within noise of the unchecked read in this loop (the
+header shares a cache line with the object). The routing test adds about
+0.25 ns (4%) to a pool allocate/free pair outside any region; `malloc`-backed
+allocation is unchanged.
+
 ## 4. Changes to the existing region handle API (`seen_region.h`)
 
 - `__seen_region_deref_handle` / `seen_region_deref_handle` now **panic**
