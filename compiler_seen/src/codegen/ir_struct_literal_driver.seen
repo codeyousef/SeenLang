@@ -20,6 +20,8 @@ import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl, eraseFloatingWor
 import codegen.ir_assignment_gen.{coerceMethodCallHandleAssignmentImpl}
 import codegen.type_registry_core.{findStructReg}
 import codegen.ir_assignment_coerce.{optionStoreInnerTypeCoreImpl, coerceOptionStoreValueCoreImpl}
+import codegen.ir_declarations.{emitNoneConstructorImpl}
+import codegen.ir_option_constructor_state.{emitTypedSomeConstructorState}
 
 fun inferStructLiteralFieldTypeFromValueExprState(
     valueExpr: ParserExpressionNode, varNames: Array<String>,
@@ -197,6 +199,69 @@ fun resolveStructLiteralFieldValueState(ctx: CodegenLoweringContext,
     return valueReg
 }
 
+// A T? field holds an Option box like every other T? slot. Struct literals
+// used to store the raw value (or 0 for null), which every reader then
+// misread as a box: a segfault or a wrong value for any program. Box the
+// value here: null is None, a class, generic instance, array or Int value is
+// Some(value), an expression already of an Option type is stored as is.
+// For a field whose payload is a generic parameter (item: T?) the payload
+// type is the value's type. Other payload types are left unchanged.
+fun boxOptionLiteralFieldState(ctx: CodegenLoweringContext,
+    output: StringBuilder, structName: String, fieldName: String,
+    value: ParserExpressionNode, fieldReg: String) r: String {
+
+    let optionFieldType = getSeenFieldTypeState(structName, fieldName)
+    var inner = optionStoreInnerTypeCoreImpl(optionFieldType)
+    if inner == "" and optionFieldType.endsWith("?") {
+        inner = optionFieldType.substring(0, optionFieldType.length() - 1)
+    }
+    if inner == "" { return fieldReg }
+    let valueName = value.variableName
+    let isNull = (value.kind == "Variable" or value.kind == "VarExpr") and
+        (valueName == "null" or
+        (valueName == "" and value.literalValue == "null"))
+    if isNull {
+        return emitNoneConstructorImpl(output, getFeatureRegBoxImpl())
+    }
+    let valueType = inferLoweredExpressionType(ctx, value)
+    if valueType.startsWith("Option") or valueType.endsWith("?") or
+        valueType == "" or valueType == "Unknown" {
+        return fieldReg
+    }
+    var payloadType = inner
+    var innerBase = inner
+    let innerOpen = inner.indexOf("<")
+    if innerOpen > 0 { innerBase = inner.substring(0, innerOpen) }
+    let innerIsClass = findStructReg(innerBase,
+        getGlobalStructNamesImpl()) >= 0
+    let innerIsBuiltin = inner == "Int" or inner == "String" or
+        inner == "Bool" or inner == "Float" or inner == "Char" or
+        inner.startsWith("Array<")
+    if not innerIsClass and not innerIsBuiltin and not inner.contains("<") {
+        // Generic parameter: the value's own type is the payload.
+        payloadType = valueType
+    }
+    var payloadBase = payloadType
+    let payloadOpen = payloadType.indexOf("<")
+    if payloadOpen > 0 { payloadBase = payloadType.substring(0, payloadOpen) }
+    if payloadType == "Int" {
+        return emitTypedSomeConstructorState(output, getFeatureRegBoxImpl(),
+            fieldReg, "Int", 0)
+    }
+    if payloadType.startsWith("Array<") {
+        return coerceOptionStoreValueCoreImpl(output, getFeatureRegBoxImpl(),
+            "Option<" + payloadType + ">", valueType, fieldReg, value.kind,
+            getGlobalStructNamesImpl())
+    }
+    if findStructReg(payloadBase, getGlobalStructNamesImpl()) >= 0 and
+        not isDataTypeState(payloadType) {
+        return coerceOptionStoreValueCoreImpl(output, getFeatureRegBoxImpl(),
+            "Option<" + payloadType + ">", valueType, fieldReg, value.kind,
+            getGlobalStructNamesImpl())
+    }
+    return fieldReg
+}
+
 fun generateStructLiteralState(ctx: CodegenLoweringContext,
     output: StringBuilder, expr: ParserExpressionNode,
     varNames: Array<String>, varTypes: Array<String>,
@@ -258,60 +323,10 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
                     getGlobalStructNamesImpl())
             }
         }
-        if dropGlueActive() and fieldExpr.operands.length() > 0 and
-            fieldType == "i64" and structIdx >= 0 {
-            // A T? field holds an Option box like every other T? slot.
-            // Literals used to store the raw handle (or 0 for null), which
-            // every reader then misread as a box; drop glue must see boxes.
-            let optionFieldType = getSeenFieldTypeState(structName, fieldName)
-            let optionInner = optionStoreInnerTypeCoreImpl(optionFieldType)
-            var optionInnerBase = optionInner
-            let optionGenericOpen = optionInner.indexOf("<")
-            if optionGenericOpen > 0 {
-                optionInnerBase = optionInner.substring(0, optionGenericOpen)
-            }
-            if optionInner != "" and
-                findStructReg(optionInnerBase, getGlobalStructNamesImpl()) >= 0 {
-                fieldReg = coerceOptionStoreValueCoreImpl(output,
-                    getFeatureRegBoxImpl(), optionFieldType,
-                    inferLoweredExpressionType(ctx, fieldExpr.operands[0]),
-                    fieldReg, fieldExpr.operands[0].kind,
-                    getGlobalStructNamesImpl())
-            } else if optionInner != "" and not optionInner.contains("<") {
-                // T? where T is a generic parameter of the class: the field
-                // still holds an Option box. The payload's real type is the
-                // value's type: a class, generic instance or array handle.
-                let optionValue = fieldExpr.operands[0]
-                let optionValueName = optionValue.variableName
-                let optionIsNull = (optionValue.kind == "Variable" or
-                    optionValue.kind == "VarExpr") and
-                    (optionValueName == "null" or
-                    (optionValueName == "" and optionValue.literalValue == "null"))
-                let optionValueType = inferLoweredExpressionType(ctx,
-                    optionValue)
-                var optionValueBase = optionValueType
-                let optionValueOpen = optionValueType.indexOf("<")
-                if optionValueOpen > 0 {
-                    optionValueBase = optionValueType.substring(0,
-                        optionValueOpen)
-                }
-                if optionIsNull {
-                    fieldReg = coerceOptionStoreValueCoreImpl(output,
-                        getFeatureRegBoxImpl(), optionFieldType,
-                        optionValueType, "null", optionValue.kind,
-                        getGlobalStructNamesImpl())
-                } else if not optionValueType.startsWith("Option") and
-                    not optionValueType.endsWith("?") and
-                    (optionValueType.startsWith("Array<") or
-                    findStructReg(optionValueBase,
-                        getGlobalStructNamesImpl()) >= 0) {
-                    fieldReg = coerceOptionStoreValueCoreImpl(output,
-                        getFeatureRegBoxImpl(),
-                        "Option<" + optionValueType + ">", optionValueType,
-                        fieldReg, optionValue.kind,
-                        getGlobalStructNamesImpl())
-                }
-            }
+        if fieldExpr.operands.length() > 0 and fieldType == "i64" and
+            structIdx >= 0 {
+            fieldReg = boxOptionLiteralFieldState(ctx, output, structName,
+                fieldName, fieldExpr.operands[0], fieldReg)
         }
         slFieldRegs.push(fieldReg)
         slFieldTypes.push(fieldType)
