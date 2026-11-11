@@ -53,8 +53,43 @@ def check(directory):
     print('PASS: packed lane helpers have no allocating callees and bulk unpacking avoids boxed Options')
 
 
+def self_test(directory):
+    """Prove the safety-helper allowance is exact and ordinary calls fail."""
+    def module(packed_set_call):
+        bodies = {
+            'unsafePackedGet': '',
+            'packedSet': packed_set_call,
+            'packedIndexGeometryValid': '  %q = call i64 @__seen_udiv(i64 %a, i64 %b, i64 9)\n',
+            'transformPackedSimdBytes': '  call void @unsafePackedGet()\n',
+        }
+        return ''.join('define void @' + name + '() {\nentry:\n' + body +
+                       '  ret void\n}\n' for name, body in bodies.items())
+    cases = [
+        ('allowed', '  call void @packedIndexGeometryValid()\n  call void @__seen_nullchk_ptr(ptr %p, i64 1, i64 3)\n', True),
+        ('allocator', '  call ptr @malloc(i64 8)\n', False),
+        ('lookalike', '  call i64 @__seen_udiv_slow(i64 1, i64 2, i64 3)\n', False),
+        ('prefix', '  call void @__seen_nullchk_extra(i64 0)\n', False),
+    ]
+    directory.mkdir(parents=True, exist_ok=False)
+    for label, call, should_pass in cases:
+        target = directory / label
+        target.mkdir()
+        (target / 'm.ll').write_text(module(call))
+        try:
+            check(target)
+            passed = True
+        except ValueError:
+            passed = False
+        if passed != should_pass:
+            raise ValueError('self-test case ' + label + ' gave the wrong verdict')
+    print('PASS: packed-kernel check self-test (exact helper allowance, ordinary calls rejected)')
+
+
 if __name__ == '__main__':
     try:
+        if len(sys.argv) == 3 and sys.argv[1] == '--self-test':
+            self_test(Path(sys.argv[2]))
+            raise SystemExit(0)
         check(Path(sys.argv[1]))
     except (OSError, UnicodeError, ValueError, IndexError) as error:
         raise SystemExit('simd-packed-allocations: ' + str(error)) from error
