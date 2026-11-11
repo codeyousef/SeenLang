@@ -97,7 +97,7 @@ fun finish(own this) r: Void
   `AnnotationNode` with `name == "receiver_convention"` and `arguments[0]` in
   `borrow`, `ref`, `own`, `move`.
 - Read it with `functionReceiverConvention(fn)`. It returns `""` when the
-  method declares none (strict modules then apply the default, design O4). It
+  method declares none (the default convention of design O4 then applies). It
   also answers for the older typed form `fun m(ref this: Foo)`, where the
   receiver stays in `fn.params[0]` with a prefixed type exactly as before.
 - `self` is accepted as a synonym of `this`, as elsewhere.
@@ -200,10 +200,44 @@ the return label `r`. `link` and `Link` are left to work item L.
 | `outside` | `خارج` | `fuera` | `外側` | `снаружи` | `外面` |
 | `promote` | `ترقية` | `promover` | `昇格` | `повысить` | `提升` |
 
-## 9. Diagnostics
+## 9. Initialiser shapes for the section 3.9 table
+
+The parser does not classify initialisers; work item S does. The expression
+kinds that correspond to the rows of the table are:
+
+| Table row | `initializer.kind` |
+|---|---|
+| literal, constructor, call | `Literal`, `StructLiteral`, `ArrayLiteral`, `Call`, `MethodCall` |
+| name | `VarExpr` |
+| field, element, safe navigation | `MemberAccess`, `IndexAccess`, `SafeNavigation` |
+| `if`/`when` expression | `IfExpression`, `WhenExpression` |
+
+## 10. Diagnostics
 
 Syntax errors for the new constructs are reported through the normal frontend
 diagnostics with these codes: `E_SYNTAX_REF_BINDING`, `E_SYNTAX_FOR_REF`,
 `E_SYNTAX_RECEIVER`, `E_SYNTAX_CONVENTION`, `E_SYNTAX_RETURN_CONVENTION`.
-The parser collects them; `bootstrap/frontend.seen` turns them into errors
-right after parsing.
+The parser stores each one in the tree as a marker item (`ItemNode` with
+`itemType == "SyntaxError"`, code in `name`, message in `importPath[0]`, plus
+`line`/`column`); `frontendAddUnsupportedPayloadEnumDiagnostics` in
+`bootstrap/frontend.seen` turns them into errors right after parsing, before
+any other pass runs. Passes that walk `program.items` never see them on a
+successful parse.
+
+## 11. Seeing the AST
+
+`SEEN_TRACE_PARSER=1 seen check file.seen` prints one line per function and
+method. The safety facts are appended to it: `receiver=ref`, `returns=borrow`
+and `safety=[ ref:x for_ref:y region outside promote ]` (constructs in source
+order). `tests/misc_root_tests/seen_safety_syntax_contract.sh` asserts on
+these lines.
+
+## 12. Known side effects and gaps
+
+- A function that carries `receiver_convention` or `return_convention` has a
+  decorator, and the dead-code pass skips unused-parameter warnings (W003) for
+  any decorated function.
+- Code generation does not strip the `ref:` and `own:` parameter prefixes
+  (only `move:` and `borrow:`), so a free function with a `ref` or `own`
+  parameter of class type passes `seen check` but fails in the optimizer. This
+  predates the parser work and belongs to the shared-kernel and drop items.
