@@ -8254,6 +8254,7 @@ var g_unsafePolicyResolved = 0
 var g_unsafeIgnoreMigrationList = 0
 var g_semanticKeepGoing = 0
 var g_unsafeStdlibRoot: String = ""
+var g_unsafeCompilerSourcePrefix: String = ""
 
 fun unsafeNotYetMigratedStdlibModules() r: String {
     // Compiled by the frozen seed as part of the compiler self-build.
@@ -8275,7 +8276,16 @@ fun resolveUnsafePolicyOnce() r: Void {
     while stdlibRoot.length() > 1 and stdlibRoot.endsWith("/") {
         stdlibRoot = stdlibRoot.substring(0, stdlibRoot.length() - 1)
     }
-    g_unsafeStdlibRoot = stdlibRoot
+    if stdlibRoot.length() > 1 { g_unsafeStdlibRoot = stdlibRoot }
+    let compilerRoot = getCompilerRoot()
+    if compilerRoot != "" and
+        directoryExists(compilerRoot + "/compiler_seen/src") {
+        let compilerSources = resolveRealInputPath(
+            compilerRoot + "/compiler_seen/src")
+        if compilerSources.length() > 1 {
+            g_unsafeCompilerSourcePrefix = compilerSources + "/"
+        }
+    }
     if getOrDefault("SEEN_INTERNAL_UNSAFE_IGNORE_MIGRATION_LIST", "") == "1" {
         g_unsafeIgnoreMigrationList = 1
     }
@@ -8287,12 +8297,13 @@ fun resolveUnsafePolicyOnce() r: Void {
 fun unsafePolicyForModulePath(modulePath: String) r: Int {
     resolveUnsafePolicyOnce()
     if g_unsafeIgnoreMigrationList == 1 { return 0 }
-    if modulePath.startsWith("compiler_seen/src/") or
-        modulePath.contains("/compiler_seen/src/") {
+    let realModulePath = resolveRealInputPath(modulePath)
+    // Only this compiler's own source root qualifies, never a look-alike path.
+    if g_unsafeCompilerSourcePrefix != "" and
+        realModulePath.startsWith(g_unsafeCompilerSourcePrefix) {
         return 1
     }
     if g_unsafeStdlibRoot != "" {
-        let realModulePath = resolveRealInputPath(modulePath)
         let stdlibPrefix = g_unsafeStdlibRoot + "/"
         if realModulePath.startsWith(stdlibPrefix) {
             let relativeModule = realModulePath.substring(
