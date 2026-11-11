@@ -3,7 +3,7 @@
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
 import codegen.ir_drop_glue.{dropGlueActive, dropTempMark}
-import codegen.ir_autofree_state.{dropMoveStructLiteralFieldsState, dropMoveExprListState, dropTryManualFreeState, dropAfterUserFreeState, dropAfterMethodCallState}
+import codegen.ir_autofree_state.{dropStringNoteProducedState, dropStringInterpolationState, dropMoveStructLiteralFieldsState, dropMoveExprListState, dropTryManualFreeState, dropAfterUserFreeState, dropAfterMethodCallState}
 import codegen.ir_array_literal_driver.{generateArrayLiteralState}
 import codegen.ir_await_driver.{generateAwaitExpressionState}
 import codegen.ir_binary_driver.{generateBinaryState}
@@ -119,6 +119,8 @@ fun generateExpressionWithGlobalState(ctx: CodegenLoweringContext,
     let result = generateExpressionState(ctx, output, expr, varNames,
         varRegs, varTypes, stringConstants, state)
     storeExpressionDriverStateToGlobals(state)
+    // A fresh String result is released when its statement ends (E6).
+    dropStringNoteProducedState(ctx, output, expr, result, varNames)
     return result
 }
 
@@ -155,10 +157,17 @@ fun generateStringInterpolationState(ctx: CodegenLoweringContext,
         if i < numExprs {
             let interpExpr = expr.operands[i]
             exprTypes.push(inferLoweredExpressionType(ctx, interpExpr))
-            exprRegs.push(generateExpressionState(ctx, output, interpExpr,
-                varNames, varRegs, varTypes, stringConstants, state))
+            let interpReg = generateExpressionState(ctx, output, interpExpr,
+                varNames, varRegs, varTypes, stringConstants, state)
+            dropStringNoteProducedState(ctx, output, interpExpr, interpReg,
+                varNames)
+            exprRegs.push(interpReg)
         }
         i = i + 1
+    }
+    if dropGlueActive() {
+        return dropStringInterpolationState(output, partRegs, exprRegs,
+            exprTypes)
     }
     return generateStringInterpolationFromPartsImpl(output,
         getFeatureRegBoxImpl(), partRegs, exprRegs, exprTypes)

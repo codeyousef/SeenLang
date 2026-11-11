@@ -9,6 +9,7 @@ import codegen.ir_optimization.{parseIntManual}
 import codegen.ir_type_info.{charToCodeStr}
 import codegen.ir_string_collect.{hexToDecimalImpl, cacheStringConstUnchecked}
 import codegen.ir_string_emit.{findStringConstantIndexImpl}
+import typechecker.safety_mode.{dropModeEnabled}
 
 ///
 ==========================================================================
@@ -77,7 +78,9 @@ fun generateLiteralFree(s: CodegenState, expr: ParserExpressionNode) r: String {
         s.output.append("  " + ptrReg + " = getelementptr [" + strLen.toString() + " x i8], ptr @.str." + s.stringConstantPrefix + idx.toString() + ", i64 0, i64 0\n")
 
         // Small string optimization (9.11b): strings <= 15 bytes inline insertvalue (skip strlen call)
-        if expr.literalValue.length() <= 15 {
+        // With automatic drop every literal is built inline: its bytes carry
+        // a static header (ergonomics E6) and strlen is not needed.
+        if expr.literalValue.length() <= 15 or dropModeEnabled() {
             let ssoLen = expr.literalValue.length()
             let ssoR1 = csGetNextReg(s)
             s.output.append("  " + ssoR1 + " = insertvalue %SeenString undef, i64 " + ssoLen.toString() + ", 0 ; SSO inline: len=" + ssoLen.toString() + "\n")

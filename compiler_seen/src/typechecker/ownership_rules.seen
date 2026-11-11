@@ -242,13 +242,55 @@ fun conventionTransfersOwnership(convention: String) r: Bool {
 // Copy/owned query for a resolved type identity: 1 Copy, 0 owned,
 // -1 unresolved (never guess Copy). ownerCanonical is the canonical name of
 // the function or class whose generic parameters are in scope, or "".
+//
+// Value types (docs/design/safety-ergonomics.md E6) answer 1 too: for the
+// checkers a value type behaves like Copy (no moves, no loans); codegen
+// makes the copy a retain.
 fun ownershipTypeIsCopy(registry: SemanticDeclarationRegistry,
     ownerCanonical: String, typeIdentity: String) r: Int {
 
     if typeIdentity == "" or typeIdentity == "Unknown" { return -1 }
+    if ownershipTypeIsValue(registry, typeIdentity, 0) { return 1 }
     let state = registry.lifecycleIdentityPropertyState(ownerCanonical,
         typeIdentity, "Copy")
     if state == 1 { return 1 }
     if state == 0 { return 0 }
     return -1
+}
+
+// Value types (E6, items I6/I7): String, and a data struct whose fields
+// are all Copy or value types and which has no drop, @c_resource or @move.
+// Copying one is implicit and never E_OWNERSHIP_USE_AFTER_MOVE.
+fun ownershipTypeIsValue(registry: SemanticDeclarationRegistry,
+    typeIdentity: String, depth: Int) r: Bool {
+
+    if typeIdentity == "String" { return true }
+    if depth > 8 { return false }
+    if typeIdentity == "" or typeIdentity.contains("<") or
+        typeIdentity.contains("?") or typeIdentity.contains("generic:") {
+        return false
+    }
+    let index = registry.findCanonical(typeIdentity)
+    if index < 0 { return false }
+    if registry.kinds[index] != "Struct" { return false }
+    let canonical = registry.canonicalNames[index]
+    if registry.hasDecorator(canonical, "c_resource") or
+        registry.hasDecorator(canonical, "move") {
+        return false
+    }
+    var fieldCount = 0
+    var i = 0
+    while i < registry.lifecycleFieldOwners.length() {
+        if registry.lifecycleFieldOwners[i] == canonical {
+            let fieldType = registry.lifecycleFieldTypeNames[i]
+            fieldCount = fieldCount + 1
+            if not ownershipTypeIsValue(registry, fieldType, depth + 1) {
+                let state = registry.lifecycleIdentityPropertyState(
+                    canonical, fieldType, "Copy")
+                if state != 1 { return false }
+            }
+        }
+        i = i + 1
+    }
+    return fieldCount > 0
 }

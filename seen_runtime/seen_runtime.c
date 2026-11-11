@@ -1275,6 +1275,23 @@ static char* seen_string_alloc_chars(int64_t len, const char* context) {
     return seen_runtime_alloc_chars(len, context);
 }
 
+// A producer allocated `allocated` bytes and wrote `len`: in rc mode a heap
+// string must be exactly len + 9 bytes, so a shorter result is moved into
+// an exact block.
+static SeenString seen_string_owned_result(char* data, int64_t allocated,
+    int64_t len, const char* context) {
+    SeenString result = { len, data };
+    if (!seen_string_rc_active() || len == allocated || allocated <= 0) {
+        return result;
+    }
+    char* exact = seen_string_rc_alloc(len, context);
+    if (len > 0) memcpy(exact, data, (size_t)len);
+    exact[len] = 0;
+    seen_str_free_buffer(data, allocated);
+    result.data = exact;
+    return result;
+}
+
 static SeenString seen_runtime_copy_string_slice(const char* src, int64_t len,
     const char* context) {
     char* data = seen_string_alloc_chars(len, context);
@@ -1328,12 +1345,12 @@ SeenString __ReadFile(int64_t fd) {
 
     // For full file read, read from current position
     long remaining = size - cur;
-    char* data = seen_runtime_alloc_chars((int64_t)remaining, "__ReadFile");
+    char* data = seen_string_alloc_chars((int64_t)remaining, "__ReadFile");
     size_t read = fread(data, 1, remaining, f);
     data[read] = 0;
 
-    SeenString result = { read, data };
-    return result;
+    return seen_string_owned_result(data, (int64_t)remaining, (int64_t)read,
+        "__ReadFile");
 }
 
 static SeenArray* seen_arr_new_i64_capacity(int64_t capacity) {
@@ -3177,6 +3194,14 @@ SeenArray* __GetCommandLineArgs(void) {
     for (int i = 0; i < count; i++) {
         const char *value = g_seen_deterministic_inputs.enabled
             ? g_seen_deterministic_inputs.args[i] : g_argv[i];
+        if (seen_string_rc_active()) {
+            // A headered copy; the array takes over its only count.
+            SeenString owned = seen_runtime_copy_string_slice(value,
+                (int64_t)strlen(value), "command line argument");
+            seen_arr_push_str(arr, owned);
+            seen_str_release(owned);
+            continue;
+        }
         SeenString arg = seen_str_copy(value);
         seen_arr_push_str(arr, arg);
     }
@@ -3313,6 +3338,7 @@ SeenArray split(SeenString text, SeenString delimiter) {
             SeenString s = seen_runtime_copy_string_slice(
                 text.data + byte_idx, ch_len, "split character");
             seen_arr_push_str(&result, s);
+            if (seen_string_rc_active()) seen_str_release(s);
             byte_idx = next_byte_idx;
         }
         return result;
@@ -3326,6 +3352,7 @@ SeenArray split(SeenString text, SeenString delimiter) {
             SeenString s = seen_runtime_copy_string_slice(text.data + start,
                 len, "split segment");
             seen_arr_push_str(&result, s);
+            if (seen_string_rc_active()) seen_str_release(s);
             start = i + delimiter.len;
             i = start - 1; // Will be incremented by loop
         }
@@ -3336,6 +3363,7 @@ SeenArray split(SeenString text, SeenString delimiter) {
     SeenString s = seen_runtime_copy_string_slice(text.data + start, len,
         "split segment");
     seen_arr_push_str(&result, s);
+    if (seen_string_rc_active()) seen_str_release(s);
 
     return result;
 }
@@ -3527,6 +3555,8 @@ void seen_arr_push_str(SeenArray* arr, SeenString s) {
             "seen_arr_push_str");
         arr->cap = new_cap;
     }
+    // In rc mode the array keeps its own copy of the string.
+    if (seen_string_rc_active()) seen_str_retain(s);
     ((SeenString*)arr->data)[arr->len++] = s;
 }
 
@@ -4335,6 +4365,11 @@ void seen_arr_set_str(SeenArray* arr, int64_t index, SeenString s) {
     if (arr->element_size != (int64_t)sizeof(SeenString)) {
         arr->element_size = sizeof(SeenString);
     }
+    if (seen_string_rc_active()) {
+        // Copy the new string before the old one is dropped (a[i] = a[i]).
+        seen_str_retain(s);
+        seen_str_release(((SeenString*)arr->data)[index]);
+    }
     ((SeenString*)arr->data)[index] = s;
 }
 
@@ -4453,6 +4488,10 @@ void* seen_arr_get_element_ptr(SeenArray* a, int64_t idx) {
 
 SeenString seen_cstr_to_str(const char* s) {
     SeenString result = { strlen(s), (char*)s };
+    // A view of C memory has no header: in rc mode it becomes a copy.
+    if (seen_string_rc_active()) {
+        return seen_runtime_copy_string_slice(s, result.len, "seen_cstr_to_str");
+    }
     return result;
 }
 
@@ -5302,6 +5341,12 @@ SeenString seen_string_view_bytes(const uint8_t* data, int64_t length) {
     }
     result.len = length;
     result.data = (char*)(uintptr_t)data;
+    // Views are copies in rc mode: the copy owns its own count, so it can
+    // never outlive the buffer it was read from.
+    if (seen_string_rc_active()) {
+        return seen_runtime_copy_string_slice((const char*)data, length,
+            "seen_string_view_bytes");
+    }
     return result;
 }
 
@@ -6058,7 +6103,7 @@ SeenString __ReadStdinBytes(int64_t count) {
         return empty;
     }
 
-    char* buffer = seen_runtime_alloc_chars(count, "__ReadStdinBytes");
+    char* buffer = seen_string_alloc_chars(count, "__ReadStdinBytes");
 
     size_t total_read = 0;
     while (total_read < (size_t)count) {
@@ -6071,8 +6116,8 @@ SeenString __ReadStdinBytes(int64_t count) {
     }
 
     buffer[total_read] = '\0';
-    SeenString result = { total_read, buffer };
-    return result;
+    return seen_string_owned_result(buffer, count, (int64_t)total_read,
+        "__ReadStdinBytes");
 }
 
 // Flush stdout buffer
@@ -10377,6 +10422,8 @@ void* HashMap_new_str_with_capacity(int64_t capacity) {
 
 bool HashMap_insert_str(void* mapPtr, SeenString key, int64_t value) {
     SeenHashMapStr* map = (SeenHashMapStr*)mapPtr;
+    // In rc mode the map keeps its own copy of a new key.
+    int rc_copy = seen_string_rc_active();
     if ((map->length + map->tombstones) * 10 >= map->capacity * 7) {
         hashmap_grow_str(map);
     }
@@ -10387,6 +10434,7 @@ bool HashMap_insert_str(void* mapPtr, SeenString key, int64_t value) {
     while (1) {
         if (map->states[idx] == 0) {
             int64_t ins = (first_tombstone >= 0) ? first_tombstone : idx;
+            if (rc_copy) seen_str_retain(key);
             map->keys[ins] = key;
             map->values[ins] = value;
             map->states[ins] = 1;
@@ -10614,6 +10662,10 @@ void* HashMap_new_str_str_with_capacity(int64_t capacity) {
 
 bool HashMap_insert_str_str(void* mapPtr, SeenString key, SeenString value) {
     SeenHashMapStrStr* map = (SeenHashMapStrStr*)mapPtr;
+    // In rc mode the map keeps its own copies; an overwritten value is
+    // dropped after the new one was copied.
+    int rc_copy = seen_string_rc_active();
+    if (rc_copy) seen_str_retain(value);
     if ((map->length + map->tombstones) * 10 >= map->capacity * 7) {
         hashmap_grow_str_str(map);
     }
@@ -10624,6 +10676,7 @@ bool HashMap_insert_str_str(void* mapPtr, SeenString key, SeenString value) {
     while (1) {
         if (map->states[idx] == 0) {
             int64_t ins = (first_tombstone >= 0) ? first_tombstone : idx;
+            if (rc_copy) seen_str_retain(key);
             map->keys[ins] = key;
             map->values[ins] = value;
             map->states[ins] = 1;
@@ -10635,6 +10688,7 @@ bool HashMap_insert_str_str(void* mapPtr, SeenString key, SeenString value) {
             first_tombstone = idx;
         }
         if (map->states[idx] == 1 && hashmap_str_eq(map->keys[idx], key)) {
+            if (rc_copy) seen_str_release(map->values[idx]);
             map->values[idx] = value;
             return false;
         }
@@ -13344,7 +13398,7 @@ SeenString seen_binary_read_str(int64_t buf_handle, int64_t offset) {
     int32_t slen = 0;
     memcpy(&slen, buf->data + offset, 4);
     if (slen < 0 || offset + 4 + slen > buf->length) return result;
-    char* data = seen_runtime_alloc_chars(slen, "binary read string");
+    char* data = seen_string_alloc_chars(slen, "binary read string");
     memcpy(data, buf->data + offset + 4, slen);
     data[slen] = '\0';
     result.data = data;
@@ -13506,6 +13560,10 @@ static SeenString seen_json_trim_slice(const char* start, const char* end) {
         end--;
     }
     SeenString result = {(int64_t)(end - start), (char*)start};
+    if (seen_string_rc_active()) {
+        return seen_runtime_copy_string_slice(start, result.len,
+            "seen_json_trim_slice");
+    }
     return result;
 }
 
@@ -13699,7 +13757,7 @@ SeenString seen_json_decode_string(SeenString raw) {
         return empty;
     }
 
-    char* out = seen_runtime_alloc_chars(trimmed.len - 2,
+    char* out = seen_string_alloc_chars(trimmed.len - 2,
         "seen_json_decode_string");
 
     int64_t out_len = 0;
@@ -13733,8 +13791,8 @@ SeenString seen_json_decode_string(SeenString raw) {
     }
 
     out[out_len] = '\0';
-    SeenString result = {out_len, out};
-    return result;
+    return seen_string_owned_result(out, trimmed.len - 2, out_len,
+        "seen_json_decode_string");
 }
 
 int64_t seen_json_decode_bool(SeenString raw) {
@@ -14004,13 +14062,13 @@ SEEN_WEAK void seen_vk_cmd_write_timestamp(int64_t a, int64_t b, int64_t c) { (v
 // Hearton engine string helpers (SeenString already typedef'd above)
 SeenString hearton_int_to_str(int64_t val) {
     char buf[32]; int n = snprintf(buf, sizeof(buf), "%ld", (long)val);
-    char* s = seen_runtime_alloc_chars(n, "hearton_int_to_str");
+    char* s = seen_string_alloc_chars(n, "hearton_int_to_str");
     memcpy(s, buf, (size_t)n + 1);
     return (SeenString){n, s};
 }
 SeenString hearton_float_to_str(double val) {
     char buf[64]; int n = snprintf(buf, sizeof(buf), "%.6f", val);
-    char* s = seen_runtime_alloc_chars(n, "hearton_float_to_str");
+    char* s = seen_string_alloc_chars(n, "hearton_float_to_str");
     memcpy(s, buf, (size_t)n + 1);
     return (SeenString){n, s};
 }
@@ -14040,7 +14098,7 @@ SeenString seen_string_token(int64_t s_len, char* s_data, int64_t d_len, char* d
         if (s_data[i] == d_data[0]) { end = i; break; }
     }
     int64_t len = end - start;
-    char* r = seen_runtime_alloc_chars(len, "seen_string_token");
+    char* r = seen_string_alloc_chars(len, "seen_string_token");
     memcpy(r, s_data + start, (size_t)len);
     r[len] = 0;
     return (SeenString){len, r};

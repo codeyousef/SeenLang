@@ -4,7 +4,7 @@ import codegen.source_coverage_state.{coverSourceStatement}
 import parser.real_parser.{BlockNode, ParserExpressionNode, StatementNode}
 import str.string.{StringBuilder}
 import codegen.ir_drop_glue.{dropGlueActive, dropNoteStatementPosition}
-import codegen.ir_autofree_state.{dropLoopEdgeState, dropExprIsPurePlace, dropBeginPlaceOverwriteState, dropFinishPlaceOverwriteState, dropBeginElementOverwriteState, dropFinishElementOverwriteState, dropMoveOutOfExprState, dropDiscardedStatementValueState}
+import codegen.ir_autofree_state.{dropStringStatementMarkState, dropStringStatementEndState, dropStringEnterFunctionState, dropLoopEdgeState, dropExprIsPurePlace, dropBeginPlaceOverwriteState, dropFinishPlaceOverwriteState, dropBeginElementOverwriteState, dropFinishElementOverwriteState, dropMoveOutOfExprState, dropDiscardedStatementValueState}
 import codegen.ir_assignment_driver.{generateAssignmentExprState, generateAssignmentStatementState, generateMemberAssignmentState, generateIndexAssignmentState}
 import codegen.ir_block_driver.{generateBlockState}
 import codegen.ir_codegen_state.{getSharedCodegenState}
@@ -260,6 +260,7 @@ fun generateParallelForStatementState(ctx: CodegenLoweringContext,
     let inductionSlot = "%pfor.index.addr"
     nestedOutput.append("  " + inductionSlot + " = alloca i64\n")
     nestedOutput.append("  store i64 %0, ptr " + inductionSlot + "\n")
+    dropStringEnterFunctionState(nestedOutput)
     let nestedState = getSharedCodegenState()
     setActiveVarCountWithGlobalStateImpl(storeActiveVariableBindingImpl(
         nestedState.varNames, nestedState.varRegs, nestedState.varTypes,
@@ -471,6 +472,27 @@ fun generateStatementState(ctx: CodegenLoweringContext,
 
     coverSourceStatement(output, stmt.line, stmt.column)
     dropNoteStatementPosition(stmt.line, stmt.column)
+    let stringTempMark = dropStringStatementMarkState()
+    generateStatementDispatchState(ctx, output, stmt, varNames, varRegs,
+        varTypes, stringConstants, deferCount, deferExprs, errdeferCount,
+        errdeferExprs, deadStoreSkipVars, distinctTypeNames,
+        boundsCheckEnabled, warnUnusedResult, mlUnrollThreshold,
+        mlVectorizeThreshold, state)
+    // String temporaries of this statement (ergonomics E6).
+    dropStringStatementEndState(output, stringTempMark,
+        isLoweringBlockTerminated(ctx))
+}
+
+fun generateStatementDispatchState(ctx: CodegenLoweringContext,
+    output: StringBuilder, stmt: StatementNode, varNames: Array<String>,
+    varRegs: Array<String>, varTypes: Array<String>,
+    stringConstants: Array<String>, deferCount: Int,
+    deferExprs: Array<ParserExpressionNode>, errdeferCount: Int,
+    errdeferExprs: Array<ParserExpressionNode>, deadStoreSkipVars: String,
+    distinctTypeNames: String, boundsCheckEnabled: Int,
+    warnUnusedResult: Int, mlUnrollThreshold: Int,
+    mlVectorizeThreshold: Int, state: StatementDriverState) r: Void {
+
     let dispatchAction = planStatementDispatchImpl(stmt.kind)
     if dispatchAction == 1 {
         generateLetStatementState(ctx, output, stmt, varNames, varRegs,
