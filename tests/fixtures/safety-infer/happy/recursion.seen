@@ -1,0 +1,66 @@
+// EXPECT-OUTPUT: 20
+// Recursion and mutual recursion: the least fixed point (design 1.2). A slot
+// that only recurses stays borrow; a write anywhere in a cycle makes every
+// function of the cycle take it as ref.
+class Counter {
+    var hits: Int
+}
+
+class Item {
+    var price: Int
+}
+
+// Only recursion: stays borrow.
+fun countDown(c: Counter, n: Int) r: Int {
+    if n <= 0 { return c.hits }
+    return countDown(c, n - 1)
+}
+
+// Mutual recursion with a write in one of the two: both ref.
+fun ping(c: Counter, n: Int) r: Void {
+    if n > 0 { pong(c, n - 1) }
+}
+
+fun pong(c: Counter, n: Int) r: Void {
+    c.hits = c.hits + 1
+    if n > 0 { ping(c, n - 1) }
+}
+
+// Mutual recursion that only reads: both borrow.
+fun isEven(c: Counter, n: Int) r: Bool {
+    if n == 0 { return true }
+    return isOdd(c, n - 1)
+}
+
+fun isOdd(c: Counter, n: Int) r: Bool {
+    if n == 0 { return false }
+    return isEven(c, n - 1)
+}
+
+// Recursion that writes through an element of the parameter: ref.
+fun fillFrom(items: Array<Item>, index: Int) r: Void {
+    if index >= items.length() { return }
+    items[index].price = index
+    fillFrom(items, index + 1)
+}
+
+fun sumFrom(items: Array<Item>, index: Int) r: Int {
+    if index >= items.length() { return 0 }
+    return items[index].price + sumFrom(items, index + 1)
+}
+
+fun main() r: Int {
+    let counter = Counter{hits: 0}
+    ping(counter, 9)
+    let items = Array<Item>()
+    var i = 0
+    while i < 5 {
+        items.push(Item{price: 0})
+        i = i + 1
+    }
+    fillFrom(items, 0)
+    var even = 0
+    if isEven(counter, 4) { even = 5 }
+    println((countDown(counter, 3) + sumFrom(items, 0) + even).toString())
+    return 0
+}
