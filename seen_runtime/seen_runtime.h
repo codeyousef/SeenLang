@@ -155,6 +155,9 @@ SeenMemorySnapshot seen_memory_snapshot(void);
 void seen_result_release_boxed_aggregate(void* result, int64_t ok_size,
     int64_t err_size);
 void* seen_try_malloc(int64_t size);
+// seen_try_malloc for a value the program will own: served from the innermost
+// routed region inside `region { }` (seen_link.h), else from the heap.
+void* seen_value_try_malloc(int64_t size);
 void* seen_try_calloc(int64_t count, int64_t size);
 void* seen_try_realloc(void* old, int64_t old_size, int64_t new_size);
 void* seen_checked_malloc(int64_t size);
@@ -725,7 +728,7 @@ static inline void StringBuilder_clear(StringBuilder* sb) {
 }
 
 static inline SeenString StringBuilder_toString_value(StringBuilder* sb) {
-    char* data = (char*)seen_try_malloc(sb->totalLength + 1);
+    char* data = (char*)seen_value_try_malloc(sb->totalLength + 1);
     if (!data) {
         SeenString empty = { 0, "" };
         return empty;
