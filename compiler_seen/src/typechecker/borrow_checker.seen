@@ -3586,6 +3586,22 @@ fun bcBind(bc: BorrowCheck, statement: StatementNode,
         bcEval(bc, initializer, 1)
         bcCollectHolds(bc, initializer, false, paths, exclusives)
         bindingKind = 2
+        if paths.length() == 0 {
+            // A borrow with nothing to borrow from: the result of a call
+            // that returns a borrow of a temporary receiver or argument.
+            let message = "borrow " + bcQuote(name) + " would outlive " +
+                "the temporary it borrows from" +
+                bcNote(bcQuote(initText) + " returns a borrow of a " +
+                    "temporary value, which is dropped at the end of " +
+                    "this statement") +
+                bcNote("binding, " + bcPosition(statement.line,
+                    statement.column) + ": " + what) +
+                bcHelp("bind the temporary to a local first and borrow " +
+                    "from that local, or take an owned copy with " +
+                    "`.clone()`")
+            bcReport(bc, "E_BORROW_ESCAPES", message, statement.line,
+                statement.column)
+        }
     } else {
         bcEvalValue(bc, initializer, "move")
         if bcTypeCopy(bc, typeName) == 1 { bindingKind = 4 }
