@@ -89,7 +89,7 @@ fun semanticBuiltinGenericArity(name: String) r: Int {
         name == "Optional" or name == "Vec" or name == "Set" or
         name == "HashSet" or name == "Box" or name == "Pointer" or
         name == "LinkedList" or name == "Buffer" or name == "Uniform" or
-        name == "Image" { return 1 }
+        name == "Image" or name == "Link" { return 1 }
     if name == "Result" or name == "Map" or name == "HashMap" or
         name == "BTreeMap" or name == "SmallVec" { return 2 }
     return -1
@@ -212,6 +212,9 @@ fun semanticFoundationThreadProperty(name: String, propertyName: String)
         if propertyName == "Send" { return 1 }
         return 0
     }
+    // Links are thread-confined: the link allocator and the header updates
+    // take no lock (design 3.6, L5).
+    if base == "Link" { return 0 }
     if base == "Array" or base == "StringBuilder" or
         base == "ptr" or base == "Any" or
         semanticFoundationCanonicalType(base,
@@ -1057,6 +1060,14 @@ class SemanticDeclarationRegistry {
         if name == "Pointer" {
             return semanticBuiltinLifecycleProperty("ptr", propertyName)
         }
+        if name == "Link" {
+            // A link is a 64-bit value: copyable, comparable, nothing to
+            // drop, and never Send or Share (design 3.6, L1 and L5).
+            if propertyName == "Copy" or propertyName == "Equatable" {
+                return 1
+            }
+            return 0
+        }
         if name == "Option" or name == "Optional" or name == "Result" {
             if propertyName == "Drop" {
                 return this.lifecycleAnyTypeArgumentState(ownerIndex, typeRef,
@@ -1273,6 +1284,14 @@ class SemanticDeclarationRegistry {
         }
 
         if not this.lifecyclePropertyIsDeclared(ownerCanonical, propertyName) {
+            this.setLifecycleStoredPropertyState(declarationIndex, propertyName,
+                0)
+            return 0
+        }
+        if (propertyName == "Send" or propertyName == "Share") and
+            this.hasDecorator(ownerCanonical, "linkable") {
+            // @linkable objects are thread-confined whatever the class
+            // declares (design 3.6, L5); the checker reports E_LINK_SEND.
             this.setLifecycleStoredPropertyState(declarationIndex, propertyName,
                 0)
             return 0

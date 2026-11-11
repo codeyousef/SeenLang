@@ -68,6 +68,33 @@ fun semanticGenericNameIndex(names: Array<String>, name: String) r: Int {
     return -1
 }
 
+// L5: a Link<T> and a @linkable object are confined to one thread.
+fun semanticIdentityIsLinkOrLinkable(result: LexicalSemanticResult,
+    typeIdentity: String) r: Bool {
+
+    if typeIdentity.startsWith("Link<") { return true }
+    return result.registry.hasDecorator(
+        semanticFoundationTypeBase(typeIdentity), "linkable")
+}
+
+fun semanticThreadBoundCode(result: LexicalSemanticResult,
+    typeIdentity: String) r: String {
+
+    if semanticIdentityIsLinkOrLinkable(result, typeIdentity) {
+        return "E_LINK_SEND"
+    }
+    return "E_TYPE_BOUND"
+}
+
+fun semanticCaptureShareCode(result: LexicalSemanticResult,
+    typeIdentity: String) r: String {
+
+    if semanticIdentityIsLinkOrLinkable(result, typeIdentity) {
+        return "E_LINK_SEND"
+    }
+    return "E_CAPTURE_SHARE"
+}
+
 fun resolveSemanticTypeRef(result: LexicalSemanticResult, typeRef: TypeRef,
     moduleName: String, genericOwner: String, genericNames: Array<String>,
     requireConcrete: Bool) r: Bool {
@@ -219,6 +246,20 @@ fun resolveSemanticTypeRef(result: LexicalSemanticResult, typeRef: TypeRef,
             genericOwner, genericNames, requireConcrete) { valid = false }
         i = i + 1
     }
+    if valid and typeRef.base == "Link" and typeRef.arguments.length() == 1 {
+        // L1: only a @linkable class has the generation header a link reads.
+        // A generic parameter is checked where it is instantiated.
+        let linkTarget = typeRef.arguments[0]
+        if not linkTarget.identityBase.startsWith("generic:") and
+            not result.registry.hasDecorator(linkTarget.identityBase,
+                "linkable") {
+
+            result.addError("E_LINK_TARGET", "Link target '" +
+                linkTarget.base + "' is not a @linkable class; declare it " +
+                "with @linkable", typeRef.file, typeRef.line, typeRef.column)
+            valid = false
+        }
+    }
     if valid and resolvedUserDeclarationIndex >= 0 {
         i = 0
         while i < typeRef.arguments.length() {
@@ -228,7 +269,8 @@ fun resolveSemanticTypeRef(result: LexicalSemanticResult, typeRef: TypeRef,
                 result.registry.lifecycleIdentityPropertyState(genericOwner,
                     argumentIdentity, "Send") != 1 {
 
-                result.addError("E_TYPE_BOUND", "type argument '" +
+                result.addError(semanticThreadBoundCode(result,
+                    argumentIdentity), "type argument '" +
                     argumentIdentity + "' does not satisfy Send for '" +
                     typeRef.base + "'", typeRef.arguments[i].file,
                     typeRef.arguments[i].line, typeRef.arguments[i].column)
@@ -239,7 +281,8 @@ fun resolveSemanticTypeRef(result: LexicalSemanticResult, typeRef: TypeRef,
                 result.registry.lifecycleIdentityPropertyState(genericOwner,
                     argumentIdentity, "Share") != 1 {
 
-                result.addError("E_TYPE_BOUND", "type argument '" +
+                result.addError(semanticThreadBoundCode(result,
+                    argumentIdentity), "type argument '" +
                     argumentIdentity + "' does not satisfy Share for '" +
                     typeRef.base + "'", typeRef.arguments[i].file,
                     typeRef.arguments[i].line, typeRef.arguments[i].column)
@@ -819,6 +862,22 @@ fun semanticCheckExpression(result: LexicalSemanticResult,
         let _ = resolveSemanticTypeRef(result, factoryType, moduleName,
             genericOwner, genericNames, false)
     }
+    if expression.kind == "MethodCall" and expression.callee == "free" and
+        expression.operands.length() == 0 and expression.literalValue != "" and
+        bindings.lookup(expression.literalValue).startsWith("Link<") {
+
+        result.addError("E_LINK_NOT_OWNER", "'" + expression.literalValue +
+            "' is a link and does not own its target; free the object " +
+            "through its owner", file, line, column)
+    }
+    if expression.kind == "Call" and
+        expression.callee.startsWith("__seen_link_") and
+        not moduleName.contains("seen_std.") {
+
+        result.addError("E_LINK_INTERNAL", "'" + expression.callee +
+            "' is internal to the standard library; use link(), Link " +
+            "methods or Pool", file, line, column)
+    }
     if expression.kind == "Call" {
         let operationArity = simdOperationArity(expression.callee)
         if operationArity == 0 and (simdOperationPrefix(expression.callee) != "" or
@@ -1179,7 +1238,8 @@ fun semanticValidateParallelForCaptures(result: LexicalSemanticResult,
             } else if result.registry.lifecycleIdentityPropertyState(
                 genericOwner, typeIdentity, "Share") != 1 {
 
-                result.addError("E_CAPTURE_SHARE", "parallel_for capture '" +
+                result.addError(semanticCaptureShareCode(result,
+                    typeIdentity), "parallel_for capture '" +
                     name + "' of type '" + typeIdentity +
                     "' does not satisfy Share", file, statement.line,
                     statement.column)
@@ -1209,7 +1269,8 @@ fun semanticValidateParallelForCaptures(result: LexicalSemanticResult,
                     if result.registry.lifecycleIdentityPropertyState(
                         genericOwner, typeIdentity, "Share") != 1 {
 
-                        result.addError("E_CAPTURE_SHARE", "parallel_for " +
+                        result.addError(semanticCaptureShareCode(result,
+                            typeIdentity), "parallel_for " +
                             "global capture '" + name + "' of type '" +
                             typeIdentity + "' does not satisfy Share", file,
                             statement.line, statement.column)
@@ -1649,6 +1710,15 @@ fun semanticValidateDeclaredLifecycleProperty(result: LexicalSemanticResult,
 
     if not result.registry.lifecyclePropertyIsDeclared(ownerCanonical,
         propertyName) { return }
+    if (propertyName == "Send" or propertyName == "Share") and
+        result.registry.hasDecorator(ownerCanonical, "linkable") {
+
+        result.addError("E_LINK_SEND", "@linkable declaration '" +
+            ownerCanonical + "' cannot be " + propertyName +
+            ": linkable objects and links are confined to one thread",
+            file, line, column)
+        return
+    }
     let state = result.registry.lifecyclePropertyState(ownerCanonical,
         propertyName)
     if state == 1 { return }
@@ -1683,7 +1753,15 @@ fun semanticValidateDeclaredLifecycleProperty(result: LexicalSemanticResult,
             diagnosticFile, diagnosticLine, diagnosticColumn)
         return
     }
-    result.addError("E_PROPERTY_FIELD", "declaration '" + ownerCanonical +
+    var fieldFailureCode = "E_PROPERTY_FIELD"
+    if fieldIndex >= 0 and
+        (propertyName == "Send" or propertyName == "Share") and
+        result.registry.lifecycleFieldTypeNames[fieldIndex].startsWith(
+            "Link<") {
+
+        fieldFailureCode = "E_LINK_SEND"
+    }
+    result.addError(fieldFailureCode, "declaration '" + ownerCanonical +
         "' requests lifecycle property '" + propertyName + "' but it fails" +
         fieldDescription, diagnosticFile, diagnosticLine, diagnosticColumn)
 }

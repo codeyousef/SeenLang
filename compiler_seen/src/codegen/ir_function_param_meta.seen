@@ -1,3 +1,4 @@
+import codegen.ir_link_gen.{isLinkTypeName, isLinkableClassName}
 import codegen.ir_dyn_parameter_metadata.{recordPreRegisteredDynParameterImpl}
 ///
 ir_function_param_meta.seen — parameter metadata helpers extracted from
@@ -170,24 +171,15 @@ fun buildFunctionParameterDeclsImpl(fn: FunctionNode, noAliasEnabled: Bool,
             typeAliasNames, typeAliasTargets, typeAliasCount, enumTypeNames,
             reprCClassNames)
         let quotedParamArgName = quoteIdentIfNeededImpl(param.name + ".arg")
+        // A @linkable object or a link may be reached through any number
+        // of links: never promise the optimizer it is unaliased (L4).
         paramDecls.push(buildFunctionParameterDeclImpl(paramType,
-            quotedParamArgName, noAliasEnabled))
+            quotedParamArgName, noAliasEnabled and
+            not isLinkTypeName(sigTypeName) and
+            not isLinkableClassName(sigTypeName)))
         paramIdx = paramIdx + 1
     }
     return paramDecls
-}
-
-fun emitBorrowParameterHandleImpl(output: StringBuilder, regBox: Array<Int>,
-    paramName: String, quotedParamArgName: String) r: Void {
-
-    let currentRegion = getNextRegFn(regBox)
-    output.append("  " + currentRegion + " = call ptr @__seen_region_current()\n")
-    let handleReg = getNextRegFn(regBox)
-    output.append("  " + handleReg +
-        " = call i64 @__seen_region_alloc_handle(ptr " + currentRegion +
-        ", ptr %" + quotedParamArgName + ")\n")
-    output.append("  ; borrow handle for " + paramName + " = " +
-        handleReg + "\n")
 }
 
 fun recordPreRegisteredComptimeParameterImpl(fnName: String,
@@ -323,10 +315,6 @@ fun emitFunctionParameterAllocasImpl(output: StringBuilder, regBox: Array<Int>,
         storeFunctionBindingImpl(varNames, varRegs, varTypes,
             activeVarCountBox, param.name, paramStorageReg,
             semanticSeenTypeName)
-        if paramOwnership == "borrow" {
-            emitBorrowParameterHandleImpl(output, regBox, param.name,
-                quotedParamArgName)
-        }
         paramIdx = paramIdx + 1
     }
 }

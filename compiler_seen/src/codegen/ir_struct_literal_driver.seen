@@ -18,6 +18,7 @@ import codegen.ir_type_layout.{getLlvmTypeSizeImpl, computeStructSizeFromLayoutI
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl, eraseFloatingWordImpl}
 import codegen.ir_assignment_gen.{coerceMethodCallHandleAssignmentImpl}
 import codegen.type_registry_core.{findStructReg}
+import codegen.ir_link_gen.{isLinkableClassName, emitLinkableAllocation}
 
 fun inferStructLiteralFieldTypeFromValueExprState(
     valueExpr: ParserExpressionNode, varNames: Array<String>,
@@ -201,7 +202,14 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
         structName, structIdx, varNames, varTypes, stringConstants))
     let structSize = layoutInfo[0].toInt()
     let structLayout = layoutInfo[1]
-    let mallocReg = allocateStructLiteralStorageState(output, structSize)
+    var mallocReg: String = ""
+    if isLinkableClassName(structName) {
+        // @linkable objects live in the link allocator (design 3.6, L2).
+        mallocReg = emitLinkableAllocation(output, getFeatureRegBoxImpl(),
+            structSize)
+    } else {
+        mallocReg = allocateStructLiteralStorageState(output, structSize)
+    }
 
     var slFieldRegs = Array<String>()
     var slFieldTypes = Array<String>()

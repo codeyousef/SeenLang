@@ -1,3 +1,4 @@
+import codegen.ir_link_gen.{linkLoweringActive, linkMarkReceiverSpine, linkPinDepth, emitLinkPinReleasesDownTo}
 import codegen.ir_index_access_driver.{emitIndexBoundsCheckState}
 import codegen.ir_bounds_proof.{BoundsProofPlan, proveRangeArrayBounds}
 import codegen.ir_bounds_proof_state.{enterBoundsProof, leaveBoundsProof, boundsProofAccessCount}
@@ -50,6 +51,7 @@ fun generateForInStatementState(ctx: CodegenLoweringContext,
     let savedForInVarCount =
         getBoundedActiveVarCountWithGlobalStateImpl(varNames)
 
+    let forInLinkPinDepth = linkPinDepth()
     let loopVarName = stmt.variableName
     let loopVarExpr = ParserExpressionNode.new()
     loopVarExpr.kind = "Variable"
@@ -112,6 +114,12 @@ fun generateForInStatementState(ctx: CodegenLoweringContext,
                 loopContext.savedCondLabel, loopContext.savedEndLabel,
                 loopContext.endLabel, varNames)
             return
+        }
+        if linkLoweringActive() {
+            // Iterating a collection reached through a link borrows the
+            // linked object for the whole loop (L3): shared pin, released
+            // at the loop exit and before any return inside the body.
+            linkMarkReceiverSpine(forInIterable, "pin")
         }
         let arrReg = lowerExpression(ctx, forInIterable)
         let iterType = iterableType
@@ -179,4 +187,7 @@ fun generateForInStatementState(ctx: CodegenLoweringContext,
     restoreForInLoopContextState(output, savedForInVarCount,
         loopContext.savedCondLabel, loopContext.savedEndLabel,
         loopContext.endLabel, varNames)
+    if linkLoweringActive() {
+        emitLinkPinReleasesDownTo(output, forInLinkPinDepth, false)
+    }
 }

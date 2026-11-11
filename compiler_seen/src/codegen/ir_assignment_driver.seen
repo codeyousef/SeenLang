@@ -18,6 +18,7 @@ import codegen.ir_path_expr.{buildChainedPathExprImpl}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl}
 import codegen.ir_variable_gen.{findActiveVariableIndexImpl, emitStoreValueToPtrImpl, emitImplicitThisFieldStoreImpl, emitDistinctTypeMismatchWarningImpl}
 import codegen.type_registry_core.{findStructReg}
+import codegen.ir_link_gen.{linkLoweringActive, isLinkDerefNode, linkFieldTypeIsCopy}
 
 class AssignmentDriverResult {
     var boundsCheckLabelCount: Int
@@ -218,6 +219,20 @@ fun generateMemberAssignmentState(ctx: CodegenLoweringContext,
 
     let memberAccess = expr.operands[0]
     let value = expr.operands[1]
+    if linkLoweringActive() {
+        // Inference rewrites a link receiver into its checked dereference.
+        // Writing an owned field through a link needs an unborrowed target
+        // (L3); Copy fields need the generation check only.
+        let linkTargetFieldType = inferLoweredExpressionType(ctx, memberAccess)
+        if memberAccess.operands.length() > 0 and
+            isLinkDerefNode(memberAccess.operands[0]) and
+            not linkFieldTypeIsCopy(linkTargetFieldType) {
+            let linkWriteReceiver = memberAccess.operands[0]
+            if linkWriteReceiver.operator == "" {
+                linkWriteReceiver.operator = "excl"
+            }
+        }
+    }
     let receiverName = memberAccess.literalValue
     let fieldName = memberAccess.variableName
 

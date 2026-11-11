@@ -1,5 +1,6 @@
 // ir_decl_registration_driver.seen - public declaration scan orchestration.
 
+import codegen.ir_link_gen.{registerLinkableClass}
 import parser.real_parser.{ProgramNode, ItemNode, ClassNode}
 import codegen.ir_decl_items.{PreparedDeclarationItem, prepareDeclarationItemForRegistrationImpl}
 import codegen.ir_decl_pass_driver.{finishDeclarationRegistrationPassImpl}
@@ -74,6 +75,11 @@ fun preRegisterProgramAbiDecoratorsState(program: ProgramNode) r: Void {
             var decoratorIdx = 0
             while decoratorIdx < item.classNode.decorators.length() {
                 let decorator = item.classNode.decorators[decoratorIdx]
+                if decorator.name == "linkable" {
+                    // Link lowering must know every @linkable class before
+                    // any body that allocates or dereferences one is lowered.
+                    registerLinkableClass(item.classNode.name)
+                }
                 if decorator.name == "type_alias" and decorator.arguments.length() == 1 {
                     registerTopLevelTypeAliasWithFeatureStateImpl(
                         item.classNode.name, decorator.arguments[0])

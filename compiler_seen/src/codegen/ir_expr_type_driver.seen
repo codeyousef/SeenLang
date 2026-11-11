@@ -23,8 +23,116 @@ import codegen.ir_special_expr_infer.{inferIndexAccessExprTypeImpl, inferKnownAr
 import codegen.ir_type_tables.{inferFieldTypeFallback, inferIndexElementType, resolveTryPropagateTypeImpl}
 import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl}
 import codegen.ir_field_lookup_state.{getMethodReturnTypeState}
+import codegen.ir_link_gen.{linkLoweringActive, isLinkTypeName, linkTargetTypeName, isLinkDerefNode, makeLinkDerefNode, makeLinkVariableNode, linkIsSimpleReceiverName}
 
 var g_genericCallInferenceDepth = 0
+
+// Type of the receiver of a MemberAccess or MethodCall node, or "" when the
+// node has no value receiver this pass understands.
+fun linkReceiverTypeState(expr: ParserExpressionNode,
+    varNames: Array<String>, varTypes: Array<String>,
+    stringConstants: Array<String>) r: String {
+    if expr.operands.length() > 0 {
+        return inferExpressionTypeState(expr.operands[0], varNames, varTypes,
+            stringConstants)
+    }
+    if not linkIsSimpleReceiverName(expr.literalValue) {
+        return ""
+    }
+    return inferVariableExprTypeLocalState(
+        makeLinkVariableNode(expr.literalValue), varNames, varTypes)
+}
+
+// Links auto-dereference (design 3.6, L3). Rewrite `l.member` once, in place,
+// so that its receiver is the checked dereference of `l`; every later
+// inference and lowering of the node then sees an ordinary class receiver.
+// A link's own methods keep the link as their receiver.
+fun normalizeLinkReceiverState(expr: ParserExpressionNode,
+    varNames: Array<String>, varTypes: Array<String>,
+    stringConstants: Array<String>) r: Void {
+    if expr.kind != "MemberAccess" and expr.kind != "MethodCall" {
+        return
+    }
+    if expr.kind == "MethodCall" and expr.callee == "isAlive" {
+        return
+    }
+    if expr.operands.length() > 0 {
+        let receiver = expr.operands[0]
+        if isLinkDerefNode(receiver) {
+            return
+        }
+        let receiverType = inferExpressionTypeState(receiver, varNames,
+            varTypes, stringConstants)
+        if isLinkTypeName(receiverType) {
+            expr.operands[0] = makeLinkDerefNode(receiver,
+                linkTargetTypeName(receiverType))
+        }
+        return
+    }
+    if not linkIsSimpleReceiverName(expr.literalValue) {
+        return
+    }
+    let receiverNode = makeLinkVariableNode(expr.literalValue)
+    let namedType = inferVariableExprTypeLocalState(receiverNode, varNames,
+        varTypes)
+    if isLinkTypeName(namedType) {
+        expr.literalValue = ""
+        expr.operands.push(makeLinkDerefNode(receiverNode,
+            linkTargetTypeName(namedType)))
+    }
+}
+
+// link(x) is the builtin unless the program defines its own `link`.
+fun isLinkMakeCallState(expr: ParserExpressionNode) r: Bool {
+    if expr.kind != "Call" or expr.callee != "link" or
+        expr.arguments.length() != 1 {
+        return false
+    }
+    return getFunctionReturnTypeWithGlobalStateImpl(
+        resolveModuleFreeFunctionSymbolImpl("link")) == ""
+}
+
+// Calls lowered by the link driver instead of the ordinary call path.
+fun isLinkBuiltinCallState(expr: ParserExpressionNode) r: Bool {
+    if expr.kind != "Call" {
+        return false
+    }
+    if expr.callee.startsWith("__seen_link_") {
+        return true
+    }
+    return isLinkMakeCallState(expr)
+}
+
+// Result types of the link builtins: link(x), the checked dereference and
+// the runtime queries the standard library uses.
+fun inferLinkBuiltinCallTypeState(expr: ParserExpressionNode,
+    varNames: Array<String>, varTypes: Array<String>,
+    stringConstants: Array<String>) r: String {
+    if expr.callee == "__seen_link_deref" {
+        if expr.literalType != "" {
+            return expr.literalType
+        }
+        if expr.arguments.length() > 0 {
+            return linkTargetTypeName(inferExpressionTypeState(
+                expr.arguments[0], varNames, varTypes, stringConstants))
+        }
+        return ""
+    }
+    if expr.callee.startsWith("__seen_link_") {
+        return "Int"
+    }
+    if isLinkMakeCallState(expr) {
+        let targetType = inferExpressionTypeState(expr.arguments[0],
+            varNames, varTypes, stringConstants)
+        if isLinkTypeName(targetType) {
+            return targetType
+        }
+        if targetType != "" {
+            return "Link<" + targetType + ">"
+        }
+    }
+    return ""
+}
 
 fun resolveChainedPathTypeState(path: String, varNames: Array<String>,
     varTypes: Array<String>, stringConstants: Array<String>) r: String {
@@ -486,6 +594,24 @@ fun inferSpecialExprTypeLocalState(expr: ParserExpressionNode,
 fun inferExpressionTypeState(expr: ParserExpressionNode,
     varNames: Array<String>, varTypes: Array<String>,
     stringConstants: Array<String>) r: String {
+    if linkLoweringActive() {
+        if expr.kind == "Call" {
+            let linkCallType = inferLinkBuiltinCallTypeState(expr, varNames,
+                varTypes, stringConstants)
+            if linkCallType != "" {
+                return linkCallType
+            }
+        }
+        if expr.kind == "MemberAccess" or expr.kind == "MethodCall" {
+            normalizeLinkReceiverState(expr, varNames, varTypes,
+                stringConstants)
+            if expr.kind == "MethodCall" and expr.callee == "isAlive" and
+                isLinkTypeName(linkReceiverTypeState(expr, varNames,
+                    varTypes, stringConstants)) {
+                return "Bool"
+            }
+        }
+    }
     if (expr.kind == "Call" or (expr.kind == "MethodCall" and expr.literalValue == "" and expr.operands.length() == 0)) and
         findActiveVariableIndexWithGlobalStateImpl(varNames, expr.callee) >= 0 {
         // Lexical function pointers use the low-level i64 indirect-call ABI,

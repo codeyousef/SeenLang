@@ -1,26 +1,133 @@
-// Object Pool implementation
-import core.option.{Option, Some, None}
-import collections.vec.{Vec}
+// seen_std.collections.pool
+//
+// Pool<T> is the standard owner of many @linkable objects. The pool owns the
+// objects; everything else refers to them through `Link<T>` values, which can
+// be copied, stored in fields and collections, and form cycles.
+//
+//     @linkable
+//     class Entity { var hp: Int; var target: Link<Entity>? }
+//
+//     let world = Pool<Entity>.new()
+//     let a = world.add(Entity{ hp: 10, target: null })
+//     let b = world.add(Entity{ hp: 12, target: a })
+//     a.target = b                 // a cycle, as written
+//     world.destroy(a)             // b.target is now stale, not dangling:
+//     b.target.isAlive()           // false; b.target.hp would stop with link.stale
+//
+// add, remove, destroy and contains are O(1): the object header records its
+// slot in the pool.
 
 class Pool<T> {
-    items: Vec<T>
-    factory: () -> T
-    
-    fun new(factory: () -> T) -> Pool<T> {
-        Pool {
-            items: Vec.new(),
-            factory: factory
-        }
+    var items: Array<T>
+
+    static fun new() r: Pool<T> {
+        return Pool<T>{ items: Array<T>() }
     }
-    
-    fun get() -> T {
-        if this.items.len() > 0 {
-            return this.items.pop().unwrap()
-        }
-        return (this.factory)()
+
+    // Number of objects the pool owns.
+    fun length() r: Int {
+        return this.items.length()
     }
-    
-    fun release(item: T) {
+
+    fun isEmpty() r: Bool {
+        return this.items.length() == 0
+    }
+
+    // Take ownership of `item` and return a link to it.
+    fun add(item: T) r: Link<T> {
+        // link() stops the program if `item` is not a @linkable object, so the
+        // header write below can never touch an ordinary object.
+        let made = link(item)
+        __seen_link_set_owner_index(item, this.items.length())
         this.items.push(item)
+        return made
+    }
+
+    // True when `l` names a live object owned by this pool.
+    fun contains(l: Link<T>) r: Bool {
+        if not l.isAlive() {
+            return false
+        }
+        let item = __seen_link_deref(l)
+        let index = __seen_link_owner_index(item)
+        if index < 0 or index >= this.items.length() {
+            return false
+        }
+        return this.items[index] == item
+    }
+
+    // Link to the object in slot `index` (0 <= index < length()). Slots are
+    // dense but their order changes when an object is removed.
+    fun linkAt(index: Int) r: Link<T> {
+        return link(this.items[index])
+    }
+
+    // A snapshot of links to every object. Iterating the snapshot stays valid
+    // while objects are added or destroyed; test `isAlive()` on each link.
+    fun links() r: Array<Link<T>> {
+        let result = Array<Link<T>>()
+        var i = 0
+        while i < this.items.length() {
+            result.push(link(this.items[i]))
+            i = i + 1
+        }
+        return result
+    }
+
+    // Unlink `item` from its slot. The last object moves into the gap.
+    fun detach(item: T) r: Void {
+        let index = __seen_link_owner_index(item)
+        let last = this.items.length() - 1
+        if index != last {
+            let moved = this.items[last]
+            this.items[index] = moved
+            __seen_link_set_owner_index(moved, index)
+        }
+        this.items.pop()
+        __seen_link_set_owner_index(item, 0 - 1)
+    }
+
+    // Remove the object and free it. Every link to it becomes stale. Returns
+    // false when `l` is already stale or names an object of another owner.
+    // Stops the program with link.borrowed when the object is borrowed.
+    fun destroy(l: Link<T>) r: Bool {
+        if not this.contains(l) {
+            return false
+        }
+        let item = __seen_link_deref(l)
+        this.detach(item)
+        __seen_link_free(item)
+        return true
+    }
+
+    // Remove the object and hand its ownership to the caller; links to it stay
+    // valid until the caller frees it. Returns null when `l` is stale or names
+    // an object of another owner.
+    fun remove(l: Link<T>) r: T {
+        if not this.contains(l) {
+            return null
+        }
+        let item = __seen_link_deref(l)
+        this.detach(item)
+        return item
+    }
+
+    // Free every object the pool owns.
+    fun clear() r: Void {
+        var i = this.items.length() - 1
+        while i >= 0 {
+            let item = this.items[i]
+            __seen_link_set_owner_index(item, 0 - 1)
+            __seen_link_free(item)
+            this.items.pop()
+            i = i - 1
+        }
+    }
+
+    // Free every object and the pool's own storage. The pool object itself is
+    // released by its owner.
+    fun dispose() r: Void {
+        this.clear()
+        this.items.free()
     }
 }
