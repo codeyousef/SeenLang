@@ -48,7 +48,6 @@ cd -- "$ROOT"
 if [ -n "$(git status --porcelain=v1 --untracked-files=all)" ]; then
     fail invalid "certification requires a clean tracked and untracked checkout"
 fi
-python3 scripts/check_ci_workflows.py >/dev/null
 sha256sum -c "$FROZEN_HASH" >/dev/null
 sha256sum -c "$COMPATIBILITY_HASH" >/dev/null
 

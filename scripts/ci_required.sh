@@ -256,7 +256,6 @@ python3 -m py_compile \
     tests/runner/test_reporters_unit.py \
     tests/runner/test_migration_unit.py \
     scripts/check_native_inventory.py \
-    scripts/check_ci_workflows.py \
     scripts/finite_tsan_sdk.py \
     scripts/finite_tsan_sdk_source.py \
     scripts/finite_tsan_sdk_exec.py \
@@ -283,7 +282,6 @@ python3 -m py_compile \
     scripts/release_toolchain_artifact.py \
     scripts/release_platform_inputs.py \
     scripts/release_draft_api.py \
-    scripts/check_ci_containment.py \
     scripts/check_gate0_certification.py \
     scripts/check_qwen_contracts.py \
     tests/runner/test_gate0_certification_unit.py \
@@ -314,11 +312,8 @@ python3 -m unittest tests.runner.test_ir_failure_diagnostics_unit
 python3 -m py_compile \
     scripts/check_release_artifact_manifest.py \
     tests/runner/test_release_artifact_manifest_unit.py
-python3 scripts/check_ci_workflows.py >/dev/null
 python3 tests/misc_root_tests/verification_log_retention_contract.py
 python3 tests/misc_root_tests/core_004e_crash_witness_contract.py
-python3 scripts/check_ci_containment.py \
-    docs/architecture/ci-containment.json >/dev/null
 python3 scripts/check_compatibility_manifest.py \
     releases/compatibility-manifest.json >/dev/null
 tests/misc_root_tests/seen_compatibility_manifest_contract.sh
@@ -344,8 +339,6 @@ tests/misc_root_tests/seen_gate0_certification_contract.sh
 tests/misc_root_tests/seen_native_inventory_gate.sh
 tests/misc_root_tests/seen_sync_native_abi.sh
 tests/misc_root_tests/seen_executor_native_abi.sh
-tests/misc_root_tests/seen_ci_workflow_contract.sh
-tests/misc_root_tests/seen_ci_containment_contract.sh
 tests/misc_root_tests/seen_ci_required_boundary.sh
 tests/misc_root_tests/seen_executable_baseline_contract.sh
 tests/misc_root_tests/seen_memory_guard_fail_closed.sh

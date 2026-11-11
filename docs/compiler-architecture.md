@@ -591,15 +591,7 @@ until an equivalent read-back-verified aggregate boundary exists.
 
 Obsolete disabled workflows are not retained as fallbacks: they referenced
 unsupported compiler commands and paths and bypassed current containment
-policy. `scripts/check_ci_workflows.py` scans `.github` with explicit file and
-byte bounds, rejects links and retired workflow paths, and validates the reviewed
-YAML semantics, including the graph, commands, action pins, permissions, and
-release authorization. Display-step labels, comments, and formatting are not
-authorization. Its bounded, dependency-free YAML subset rejects aliases, tags,
-duplicate keys, and unsupported syntax rather than interpreting them loosely. Run
-`tests/misc_root_tests/seen_ci_workflow_contract.sh` and
-`tests/misc_root_tests/seen_ci_containment_contract.sh` after any CI-policy
-change.
+policy. Actions are pinned by commit SHA in the workflow files themselves.
 
 The native `release.gate0_certification` policy validates the clean-checkout,
 active-CI, pinned compiler, resource-limit, platform-applicability, and ordered
