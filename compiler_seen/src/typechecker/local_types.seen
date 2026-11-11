@@ -1209,6 +1209,46 @@ fun localBuiltinMethodTypeUncached(env: LocalTypeEnv,
 
 // ---- Calls ----
 
+// Return type of a runtime builtin free function. Only names the compiler
+// itself implements are listed; a declared function of the same name is
+// resolved through the registry before this table is consulted.
+fun localBuiltinFunctionType(name: String) r: String {
+    if name == "println" or name == "print" or name == "eprintln" or
+        name == "eprint" or name == "abort" or name == "panic" {
+        return "Void"
+    }
+    if name == "readText" or name == "trim" or name == "trimStart" or
+        name == "trimEnd" or name == "padStart" or name == "padEnd" or
+        name == "repeat" or name == "replace" or name == "replaceAll" or
+        name == "replaceFirst" or name == "removePrefix" or
+        name == "removeSuffix" or name == "ensurePrefix" or
+        name == "ensureSuffix" or name == "join" or name == "toString" {
+        return "String"
+    }
+    if name == "split" or name == "lines" or name == "words" or
+        name == "args" { return "Array<String>" }
+    if name == "isBlank" or name == "isWhitespace" or
+        name == "startsWith" or name == "endsWith" or name == "contains" or
+        name == "exists" or name == "writeText" { return "Bool" }
+    if name == "indexOf" or name == "lastIndexOf" or name == "absInt" or
+        name == "minInt" or name == "maxInt" { return "Int" }
+    if name == "absFloat" or name == "sqrt" { return "Float" }
+    if name.startsWith("__") {
+        if name == "__GetTime" or name == "__Sqrt" or name == "__Sin" or
+            name == "__Cos" or name == "__Exp" or name == "__Log" or
+            name == "__Pow" or name == "__Fabs" or
+            name == "__IntToFloat" { return "Float" }
+        if name == "__FloatToInt" { return "Int" }
+        if name == "__IntToString" or name == "__FloatToString" {
+            return "String"
+        }
+        if name == "__Print" or name == "__PrintInt" or
+            name == "__PrintFloat" or name == "__PrintRaw" or
+            name == "__FlushStdout" { return "Void" }
+    }
+    return ""
+}
+
 // Type identity of a method receiver or member-access base. Sets
 // env.receiverKind: 0 value, 1 type name, 2 module alias or unknown name.
 fun localReceiverType(env: LocalTypeEnv, expression: ParserExpressionNode)
@@ -1324,9 +1364,7 @@ fun localTypeOfCall(env: LocalTypeEnv, expression: ParserExpressionNode)
         if localStartsUppercase(name) {
             return localResolveLocalSpelling(env, name, false)
         }
-        if name == "println" or name == "print" or name == "eprintln" or
-            name == "eprint" { return "Void" }
-        return ""
+        return localBuiltinFunctionType(name)
     }
 
     let methodName = expression.callee
