@@ -35,6 +35,7 @@ import typechecker.gpu_annotations.{gpuFunctionStage}
 import typechecker.safety_mode.{moduleSafetyLevel}
 import typechecker.ownership_rules.{conventionTransfersOwnership}
 import typechecker.ownership_rules.{effectiveParameterConvention}
+import typechecker.ownership_rules.{ownershipIntrinsicCandidate}
 
 
 class LocalTypeTable {
@@ -1335,14 +1336,13 @@ fun localTypeOfCall(env: LocalTypeEnv, expression: ParserExpressionNode)
             }
             return ""
         }
-        let argumentCount = expression.arguments.length()
-        if (name == "take" and argumentCount == 1) or
-            (name == "replace" and argumentCount == 2) or
-            (name == "swap" and argumentCount == 2) {
+        let intrinsic = ownershipIntrinsicCandidate(name,
+            expression.arguments.length())
+        if intrinsic > 0 {
             // Compiler-known ownership operations (design O6) unless a
             // declared function of that name is visible.
             if localCalleeIndex(env, expression) < 0 {
-                if name == "swap" { return "Void" }
+                if intrinsic == 3 { return "Void" }
                 return localTypeOfExpression(env, expression.arguments[0])
             }
         }

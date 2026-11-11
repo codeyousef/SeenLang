@@ -35,6 +35,7 @@ import typechecker.ownership_rules.{conventionTransfersOwnership}
 import typechecker.safety_mode.{moduleSafetyLevel}
 import typechecker.ownership_rules.{effectiveParameterConvention}
 import typechecker.ownership_rules.{initializerShape, ownershipTypeIsCopy}
+import typechecker.ownership_rules.{ownershipIntrinsicCandidate}
 import typechecker.local_types.{LocalTypeTable, LocalTypeEnv}
 import typechecker.local_types.{localTypeOfExpression, localReceiverType}
 import typechecker.local_types.{localCalleeIndex, localBeginFunction}
@@ -1078,16 +1079,13 @@ fun ownCall(c: OwnChecker, call: ParserExpressionNode) r: Void {
     ownArguments(c, call, -1, storeAll, name)
 }
 
-// Compiler-known ownership operations (design O6), when no declared
-// function of the same name is visible: 1 take(place), 2 replace(place,
-// value), 3 swap(place, place).
+// Compiler-known ownership operations (design O6): 1 take(place),
+// 2 replace(place, value), 3 swap(place, place). ownCall reaches this only
+// when no user function, method or function value of the name is visible
+// (registry resolution); a candidate whose places do not have a place shape
+// is reported here, as the driver's call check reports it.
 fun ownIntrinsicKind(call: ParserExpressionNode) r: Int {
-    if call.callee == "take" and call.arguments.length() == 1 { return 1 }
-    if call.callee == "replace" and call.arguments.length() == 2 {
-        return 2
-    }
-    if call.callee == "swap" and call.arguments.length() == 2 { return 3 }
-    return 0
+    return ownershipIntrinsicCandidate(call.callee, call.arguments.length())
 }
 
 // A place the operations may read and write twice: a binding, field or

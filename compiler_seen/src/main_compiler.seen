@@ -216,6 +216,7 @@ import typechecker.safety_mode.{moduleSafetyLevel as _seedModuleSafetyLevel,
     classifyModuleSafety, setModuleSafetyLevel, setDropModeEnabled,
     dropModeEnabled, safetyUnmigratedTestSwitchOn}
 import typechecker.ownership_rules.{effectiveParameterConvention as _seedEffectiveParameterConvention}
+import typechecker.ownership_rules.{ownershipIntrinsicCandidate, ownershipIntrinsicCallKind}
 import typechecker.local_types.{resolveLocalTypes as _seedResolveLocalTypes}
 import typechecker.ownership_checker.{checkOwnershipModule as _seedCheckOwnershipModule}
 import typechecker.liveness.{computeFunctionLiveness as _seedComputeFunctionLiveness}
@@ -11484,12 +11485,6 @@ fun isKnownCompilerBuiltinCallName(callName: String) r: Bool {
         callName == "async_yield" {
         return true
     }
-    // Compiler-known ownership operations take(place), replace(place,
-    // value) and swap(a, b) (design O6); a declared function of the same
-    // name still wins at the call site.
-    if callName == "take" or callName == "replace" or callName == "swap" {
-        return true
-    }
     if callName.startsWith("simd_") or callName.startsWith("Simd") or
         isSimdValueTypeImpl(callName) == 1 {
         return true
@@ -11588,6 +11583,21 @@ fun isResolvableFreeFunctionCall(modulePath: String,
         }
     }
     return false
+}
+
+fun addOwnershipIntrinsicPlaceDiagnostic(result: FrontendResult,
+    modulePath: String, line: Int, callName: String) r: Void {
+
+    let message = encodeDiagMessage(
+        "'" + callName + "' needs a variable, field or element as its place " +
+        "argument, with names or literals as indexes",
+        "E_OWNERSHIP_TAKE_PLACE",
+        "Bind the container to a local first.",
+        "",
+        0
+    )
+    result.addDiagnostic(mainCompilerDiagnostic(modulePath, line, 0, "error",
+        message))
 }
 
 fun addUnresolvedFreeCallDiagnostic(result: FrontendResult,
@@ -12138,8 +12148,20 @@ fun checkUnresolvedFreeCallExpression(result: FrontendResult,
         checkImportedFreeFunctionArgumentTypes(result, modulePath,
             moduleProgram, expr, boundNames, boundTypes, ownerClassName,
             funcLine)
-        if not isResolvableFreeFunctionCall(modulePath, moduleProgram,
-            expr.callee, boundNames, boundTypes, ownerClassName) {
+        let callResolvable = isResolvableFreeFunctionCall(modulePath,
+            moduleProgram, expr.callee, boundNames, boundTypes,
+            ownerClassName)
+        // Compiler-known take/replace/swap (design O6): the same kernel
+        // predicate as the checker and codegen, with this check's own
+        // resolution as the visible user callee.
+        let intrinsicCandidate = ownershipIntrinsicCandidate(expr.callee,
+            expr.arguments.length())
+        let intrinsicKind = ownershipIntrinsicCallKind(expr, callResolvable)
+        if not callResolvable and intrinsicCandidate > 0 and
+            intrinsicKind == 0 {
+            addOwnershipIntrinsicPlaceDiagnostic(result, modulePath,
+                funcLine, expr.callee)
+        } else if not callResolvable and intrinsicKind == 0 {
             if not sourceTextImportMentionsResolvableSymbol(modulePath,
                 stripCallGenericArguments(expr.callee)) {
                 addUnresolvedFreeCallDiagnostic(result, modulePath, funcLine,
