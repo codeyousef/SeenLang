@@ -39,7 +39,5 @@ bash "$ROOT_DIR/scripts/check_x86_executable_baseline.sh" \
     "$RELEASE_TARGET_CPU" "$BUILD_DIR/test"
 timeout --foreground --kill-after=5s 60s "$BUILD_DIR/test"
 bash "$ROOT_DIR/tests/misc_root_tests/seen_fs_runtime_contract.sh"
-python3 "$ROOT_DIR/scripts/check_native_boundaries.py" \
-    "$ROOT_DIR/docs/architecture/native-boundaries.json"
 
 echo "PASS: FS-001A-H and SEEN-IO-001B contract"

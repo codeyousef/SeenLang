@@ -441,13 +441,8 @@ in canonical order with `available=false` and zero metrics—never silently
 substituted. The JSON fixtures are synthetic contract data, not I/O or GPU
 hardware certification.
 
-The native policy is `testing.leak`; serialized acceptance uses
-`scripts/check_leak_soak_evidence.py`. Run
-`tests/misc_root_tests/seen_leak_soak_contract.sh`, setting
-`SEEN_TEST_002D_FUZZ_SECONDS=60` for the required seed-1101 fuzz duration. The
-compiling example is `compiler_seen/examples/test_leak_soak.seen`, and the
-native 10,000-validation soak is
-`tests/fixtures/soak/test_002d_leak_soak.seen`.
+The native policy is `testing.leak`. The compiling example is
+`compiler_seen/examples/test_leak_soak.seen`.
 
 ## Benchmark baseline and regression evidence
 
@@ -461,14 +456,10 @@ and whether real hardware executed. Unknown or duplicate fields fail closed.
 Designated kernels have a hard five-percent median regression ceiling. They
 must execute on hardware, may not use fallback, and cannot use `unsupported` or
 `compile-only` evidence. CPU records cannot claim VRAM, transfers, or GPU
-execution. The RTX 4090 JSON under `tests/fixtures/test-002c` is synthetic
-contract data only; it is not hardware certification.
+execution.
 
-The native policy lives in `testing.benchmark`; the Python checker only
-validates serialized acceptance evidence. Run
-`tests/misc_root_tests/seen_benchmark_evidence_contract.sh`, setting
-`SEEN_TEST_002C_FUZZ_SECONDS=60` for required seed-1101 fuzz evidence. The
-compiling example is `compiler_seen/examples/test_benchmark_evidence.seen`.
+The native policy lives in `testing.benchmark`. The compiling example is
+`compiler_seen/examples/test_benchmark_evidence.seen`.
 Legacy `scripts/perf_gate.sh` suite baselines remain useful general regression
 signals, but cannot substitute for this Colibri evidence tuple.
 
@@ -487,22 +478,18 @@ manifest. The minimizer uses deterministic chunk deletion and accepts a change
 only while the caller's failure predicate continues to reproduce. Canonical
 output is written with an fsync-and-rename transaction; cancellation and write
 failures remove temporary output. Corpus parsing, ordering, bounds, and replay
-policy are native Seen; the Python checker is acceptance tooling for serialized
-fixtures and never supplies production policy.
+policy are native Seen.
 
 The compiling example is
-`compiler_seen/examples/test_fuzz_corpus.seen`. The acceptance command is
-`tests/misc_root_tests/seen_fuzz_corpus_contract.sh`; set
-`SEEN_TEST_002B_FUZZ_SECONDS=60` for the required seed-1101 fuzz duration.
+`compiler_seen/examples/test_fuzz_corpus.seen`.
 
 ## Sanitizer and coverage profiles
 
 TEST-002A defines `seen-test-instrumentation-v1`. The current unreleased 0.23.0
 compiler exposes `default`, `ci`, `coverage`, `sanitizer-undefined`, and
 `sanitizer-thread` through `seen test <path> --profile <profile>`; published
-0.22.11 does not include that command. Maintained acceptance harnesses include
-`tests/misc_root_tests/seen_test_instrumentation_contract.sh` and
-`tests/misc_root_tests/seen_test_runner_contract.sh`. Compiler-capable invocations
+0.22.11 does not include that command. The maintained acceptance harness is
+`tests/misc_root_tests/seen_test_instrumentation_contract.sh`. Compiler-capable invocations
 must use the verified containment described in [bootstrap.md](bootstrap.md).
 Seen test
 sources are compiled with the matching compiler instrumentation, execute under

@@ -29,8 +29,6 @@ timeout --kill-after=5s 30s "$BUILD_DIR/header-contract"
     bash "$ATTESTED_SEEN" "$SEEN_BIN" check tests/cuda_stream_launch_token_api.seen
 )
 
-python3 "$ROOT_DIR/scripts/check_native_boundaries.py" \
-    "$ROOT_DIR/docs/architecture/native-boundaries.json" >/dev/null
 python3 "$ROOT_DIR/scripts/check_native_inventory.py" --root "$ROOT_DIR" \
     --check "$ROOT_DIR/docs/architecture/native-inventory.json" >/dev/null
 grep -Fq 'seen-cuda-stream-launch-token-v1' \

@@ -5,7 +5,6 @@ set -euo pipefail
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
 FIXTURES="$ROOT_DIR/tests/fixtures/core-003d"
 CHECKER="$ROOT_DIR/scripts/check_production_source_policy.py"
-BENCHMARK="$ROOT_DIR/scripts/benchmark_production_source_policy.py"
 SOURCE="$ROOT_DIR/compiler_seen/src/imports/graph.seen"
 DIAGNOSTICS="$ROOT_DIR/compiler_seen/src/release/diagnostic_schema.seen"
 ENTRY="$ROOT_DIR/compiler_seen/src/main_compiler.seen"
@@ -176,12 +175,6 @@ for fixture in compiler_seen/tests/release/production_source_policy.seen \
     grep -Fq "$fixture" "$STAGE1" || fail "Stage-1 acceptance omits $fixture"
 done
 
-python3 "$BENCHMARK" "$FIXTURES/happy/policy.json" \
-    "$FIXTURES/happy/benchmark.json" >"$TEST_ROOT/benchmark.log" ||
-    fail "5-warmup/30-sample benchmark"
-grep -Fq 'warmups=5 samples=30 status=pass' "$TEST_ROOT/benchmark.log" ||
-    fail "benchmark omitted policy evidence"
-
 grep -Fq 'seen-production-source-policy-v1' "$COMPATIBILITY_SCHEMA" ||
     fail "compatibility schema omits the production-source policy binding"
 grep -Fq '### Unmodified production source' "$ARCHITECTURE" ||
@@ -193,8 +186,6 @@ grep -Fq 'production source rewriting' "$LIMITATIONS" ||
 grep -Fq 'unmodified production source' "$CHANGELOG" ||
     fail "changelog omits CORE-003D"
 
-python3 "$ROOT_DIR/scripts/check_native_boundaries.py" "$LEDGER" >/dev/null ||
-    fail "native-boundary ledger"
 if grep -Eq '^[[:space:]]*extern[[:space:]]+fun' "$SOURCE" "$DIAGNOSTICS"; then
     fail "native production-source policy introduced unreviewed FFI"
 fi

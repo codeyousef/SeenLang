@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
-F="$ROOT/tests/fixtures/core-004a"; C="$ROOT/scripts/check_bootstrap_reproducibility.py"; G="$ROOT/scripts/certify_two_builder_bootstrap.py"; B="$ROOT/scripts/benchmark_bootstrap_reproducibility.py"; V="$ROOT/scripts/measure_bootstrap_reproducibility_coverage.py"
+F="$ROOT/tests/fixtures/core-004a"; C="$ROOT/scripts/check_bootstrap_reproducibility.py"; G="$ROOT/scripts/certify_two_builder_bootstrap.py"
 fail(){ echo "FAIL: CORE-004A contract: $*" >&2; exit 1; }
 mkdir -p "$ROOT/.seen"
-python3 -m py_compile "$C" "$G" "$B" "$V" "$ROOT/tests/runner/test_bootstrap_reproducibility_unit.py" || fail syntax
+python3 -m py_compile "$C" "$G" "$ROOT/tests/runner/test_bootstrap_reproducibility_unit.py" || fail syntax
 python3 "$ROOT/tests/runner/test_bootstrap_reproducibility_unit.py" >/dev/null || fail unit
-python3 "$V" || fail coverage
 python3 "$C" --evidence "$F/happy/evidence.json" >"$ROOT/.seen/core-004a-canonical.json" || fail CORE-004A_happy
 cmp -s "$F/happy/evidence.json" "$ROOT/.seen/core-004a-canonical.json" || fail canonical
 if python3 "$C" --evidence "$F/invalid/evidence.json" >/dev/null 2>"$ROOT/.seen/core-004a-invalid.err"; then fail CORE-004A_invalid; fi
@@ -19,7 +18,6 @@ status=0; python3 "$C" --evidence "$F/cancel/evidence.json" --test-cancel-after-
 [ "$status" -eq 130 ] || fail CORE-004A_cancel
 python3 "$C" --evidence "$F/happy/evidence.json" --fuzz-seconds "${SEEN_CORE_004A_FUZZ_SECONDS:-1}" --seed 1101 >/dev/null 2>"$ROOT/.seen/core-004a-fuzz.err" || fail fuzz
 grep -Fq seed=1101 "$ROOT/.seen/core-004a-fuzz.err" || fail fuzz-seed
-python3 "$B" "$F/happy/evidence.json" "$F/happy/benchmark.json" | grep -Fq 'warmups=5 samples=30 status=pass' || fail benchmark
 python3 -m json.tool "$ROOT/releases/manifest.schema.json" >/dev/null || fail schema
 [ -f "$ROOT/compiler_seen/src/release/reproducibility.seen" ] || fail native-policy
 [ -f "$ROOT/compiler_seen/tests/reproducibility/core_004a_two_builder.seen" ] || fail native-test

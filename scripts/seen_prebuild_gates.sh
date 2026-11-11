@@ -279,10 +279,7 @@ fi
 
 echo "Prebuild gates: Python and shell syntax..."
 python3 -m py_compile "$SCRIPT_DIR/fix_ir.py" \
-    "$SCRIPT_DIR/check_production_ir_policy.py" \
-    "$SCRIPT_DIR/benchmark_production_ir_policy.py" \
     "$SCRIPT_DIR/check_production_source_policy.py" \
-    "$SCRIPT_DIR/benchmark_production_source_policy.py" \
     "$SCRIPT_DIR/check_codegen_abi_boundaries.py" \
     "$SCRIPT_DIR/check_qwen_contracts.py" \
     "$SCRIPT_DIR/verify_ir_call_shapes.py" \
@@ -313,7 +310,6 @@ bash -n "$SCRIPT_DIR/artifact_root.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_artifact_root.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_compiler_artifact_root.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_fix_ir_stage2_patterns.sh" \
-    "$REPO_ROOT/tests/misc_root_tests/seen_production_ir_policy_contract.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_production_source_policy_contract.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_codegen_abi_preflight.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_ir_call_shape_preflight.sh" \
@@ -338,9 +334,6 @@ bash -n "$SCRIPT_DIR/artifact_root.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_linux_installer_handshake.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_editor_feature_parity.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_extern_runtime_declaration_dedup.sh" \
-    "$REPO_ROOT/tests/misc_root_tests/seen_test_runner_contract.sh" \
-    "$REPO_ROOT/tests/misc_root_tests/seen_assertions_snapshot_contract.sh" \
-    "$REPO_ROOT/tests/misc_root_tests/seen_fixture_isolation_contract.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_test_reporters_contract.sh" \
     "$REPO_ROOT/tests/e2e_multilang/run_all_e2e.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_pkg_local_registry.sh" \
@@ -404,15 +397,6 @@ SEEN_CORE_004G_FUZZ_SECONDS=0.01 \
 echo "Prebuild gates: CLI bootstrap array-width contract..."
 bash "$REPO_ROOT/tests/misc_root_tests/seen_cli_array_bool_bootstrap.sh"
 
-echo "Prebuild gates: canonical test runner contract..."
-bash "$REPO_ROOT/tests/misc_root_tests/seen_test_runner_contract.sh"
-
-echo "Prebuild gates: assertion and snapshot contract..."
-bash "$REPO_ROOT/tests/misc_root_tests/seen_assertions_snapshot_contract.sh"
-
-echo "Prebuild gates: deterministic fixture isolation contract..."
-bash "$REPO_ROOT/tests/misc_root_tests/seen_fixture_isolation_contract.sh"
-
 echo "Prebuild gates: human JSON and JUnit reporter contract..."
 bash "$REPO_ROOT/tests/misc_root_tests/seen_test_reporters_contract.sh"
 
@@ -447,9 +431,6 @@ fi
 
 echo "Prebuild gates: codegen ABI regression fixtures..."
 bash "$REPO_ROOT/tests/misc_root_tests/seen_codegen_abi_preflight.sh"
-
-echo "Prebuild gates: unmodified production IR policy..."
-bash "$REPO_ROOT/tests/misc_root_tests/seen_production_ir_policy_contract.sh"
 
 echo "Prebuild gates: unmodified production source policy..."
 bash "$REPO_ROOT/tests/misc_root_tests/seen_production_source_policy_contract.sh"

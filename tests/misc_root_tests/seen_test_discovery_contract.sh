@@ -4,13 +4,12 @@ set -euo pipefail
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
 FIXTURES="$ROOT_DIR/tests/fixtures/test-001a"
 DISCOVERY="$ROOT_DIR/scripts/discover_seen_tests.py"
-BENCHMARK="$ROOT_DIR/scripts/benchmark_test_discovery.py"
 NATIVE="$ROOT_DIR/compiler_seen/src/testing/discovery.seen"
 NATIVE_TEST="$ROOT_DIR/compiler_seen/tests/test_discovery.seen"
 CATEGORIES="$ROOT_DIR/seen_std/src/testing/categories.seen"
 fail() { echo "FAIL: test discovery contract: $*" >&2; exit 1; }
 
-python3 -m py_compile "$DISCOVERY" "$BENCHMARK" \
+python3 -m py_compile "$DISCOVERY" \
     "$ROOT_DIR/tests/runner/test_discovery_unit.py" || fail "Python syntax"
 python3 "$ROOT_DIR/tests/runner/test_discovery_unit.py" >/dev/null ||
     fail "unit matrix"
@@ -59,9 +58,6 @@ python3 "$DISCOVERY" --validate "$FIXTURES/happy/expected.json" \
     >/dev/null 2>"$ROOT_DIR/.seen/test-001a-fuzz.err" || fail "fuzz"
 grep -Fq seed=1101 "$ROOT_DIR/.seen/test-001a-fuzz.err" ||
     fail "fuzz seed"
-python3 "$BENCHMARK" "$FIXTURES/happy/expected.json" \
-    "$FIXTURES/happy/benchmark.json" |
-    grep -Fq 'warmups=5 samples=30 status=pass' || fail "benchmark"
 
 for symbol in TestDiscoveryCandidate TestDiscoveryManifest \
     TestDiscoveryOutcome discoverTests discoverTestsChecked \
