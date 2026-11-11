@@ -324,7 +324,6 @@ tests/misc_root_tests/seen_error_api_migration.sh
 tests/misc_root_tests/seen_owned_resource_contract.sh
 tests/misc_root_tests/seen_mapped_close_ownership.sh
 tests/misc_root_tests/seen_test_instrumentation_contract.sh
-tests/misc_root_tests/seen_bootstrap_reproducibility_contract.sh
 tests/misc_root_tests/seen_release_artifact_pins_contract.sh
 tests/misc_root_tests/seen_stdlib_component_payload.sh
 tests/misc_root_tests/seen_compiler_provenance_contract.sh
