@@ -875,6 +875,36 @@ fun regionUnboundNameLevel(ctx: RegionCheckContext, name: String) r: Int {
     return ctx.patternLevel
 }
 
+// Result level of a call to a function of this module, by its signature
+// (design B4): an owned result is new memory from the current allocator plus
+// whatever was handed to it through own/move parameters; a borrowed result
+// (`r: borrow T`, `r: ref T`) also reaches every borrowed argument. That an
+// owned result never aliases a borrowed parameter is enforced on the callee's
+// body by the ownership checker (moving out of a borrow is rejected), which is
+// why this precision is limited to functions of the module being checked.
+fun regionLocalCallLevel(ctx: RegionCheckContext,
+    expression: ParserExpressionNode, function: FunctionNode) r: Int {
+
+    let returnsBorrow = regionFunctionReturnsBorrow(function)
+    var level = ctx.allocLevel
+    var i = 0
+    while i < expression.arguments.length() {
+        var convention = ""
+        if i < function.params.length() {
+            convention = regionParameterConvention(
+                function.params[i].paramType.typeName)
+        } else {
+            convention = "own"
+        }
+        if returnsBorrow or convention == "own" or convention == "move" {
+            let nested = regionLevelOf(ctx, expression.arguments[i])
+            if nested > level { level = nested }
+        }
+        i = i + 1
+    }
+    return level
+}
+
 // Region level of the memory the value of an expression may reach (R2):
 // 0 for Copy values and for values of the heap, k for a value bound to the
 // region nested k deep.
@@ -937,6 +967,12 @@ fun regionLevelOf(ctx: RegionCheckContext, expression: ParserExpressionNode)
 
             if ctx.allocLevel > 0 { return ctx.allocLevel - 1 }
             return 0
+        }
+        let functionItem = regionFindFunctionItem(ctx,
+            regionTypeBase(expression.callee))
+        if functionItem >= 0 {
+            return regionLocalCallLevel(ctx, expression,
+                ctx.program.items[functionItem].function)
         }
         var level = regionMaxLevelOfList(ctx, expression.arguments)
         if ctx.allocLevel > level { level = ctx.allocLevel }
