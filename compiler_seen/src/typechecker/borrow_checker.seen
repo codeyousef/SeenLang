@@ -31,6 +31,7 @@ import parser.real_parser.{StatementNode, ParserExpressionNode, ParamNode}
 import parser.real_parser.{parameterConvention, functionReceiverConvention}
 import parser.real_parser.{functionReturnConvention}
 import parser.real_parser.{getUiSlotCount, getUiSlotBlock}
+import parser.real_parser.{getUiCallArgName}
 import typechecker.semantic_registry.{SemanticDiagnostic}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 import typechecker.semantic_registry.{semanticIsBuiltinType}
@@ -1457,6 +1458,11 @@ fun bcAccess(bc: BorrowCheck, place: String, mode: Int, action: String,
     if bc.writeLogDepth > 0 and mode >= 2 {
         bc.writeLog.push(bcRootOf(place))
     }
+    if mode >= 2 {
+        // Whatever is written, or handed out exclusively, may change: an
+        // element key that mentions it no longer names a known element.
+        bcPoisonKey(bc, bcRootOf(place))
+    }
     if bcPlaceExempt(bc, place) { return }
     let binding = bcPlaceBinding(bc, place)
     if mode == 2 and binding >= 0 and bc.bKinds[binding] == 2 {
@@ -2722,10 +2728,10 @@ fun bcEvalArgument(bc: BorrowCheck, argument: ParserExpressionNode,
                 "behind it may keep or modify the value"
         }
         if convention == "unresolved" {
-            home = "passed to " + bcQuote(calleeDisplay) + ": the type " +
-                "of the receiver is not resolved here, so the method " +
-                "may keep the value (add a type annotation to the " +
-                "receiver's binding)"
+            home = "passed to " + bcQuote(calleeDisplay) + ": the " +
+                "parameter that receives it is not resolved here (the " +
+                "receiver's type is unknown, or the argument is passed " +
+                "by name), so the callee may keep the value"
         }
         bcCheckEscape(bc, argument, home, bcEscapeHelp(bc, argument))
         bcEvalValue(bc, argument, "move")
@@ -2909,6 +2915,23 @@ fun bcReportOverlap(bc: BorrowCheck, first: Int, second: Int,
 // (rule B5), so `v.push(v.length())` is accepted.
 fun bcEvalCall(bc: BorrowCheck, expression: ParserExpressionNode) r: Void {
     let callee = bcResolveCall(bc, expression)
+    if expression.operator.startsWith("__ui_args:") {
+        // Arguments passed by name that were not put in declaration order:
+        // the position no longer says which parameter receives a value, so
+        // every parameter is treated as one that may keep or modify it.
+        var named = false
+        var argumentIndex = 0
+        while argumentIndex < expression.arguments.length() {
+            if getUiCallArgName(expression, argumentIndex) != "" {
+                named = true
+            }
+            argumentIndex = argumentIndex + 1
+        }
+        if named {
+            callee.parameters = Array<String>()
+            callee.fallbackParameter = "unresolved"
+        }
+    }
     bc.callSerial = bc.callSerial + 1
     let serial = bc.callSerial
     let pendingMark = bc.pendingUses.length()
