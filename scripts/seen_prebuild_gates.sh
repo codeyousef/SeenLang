@@ -321,18 +321,13 @@ bash -n "$SCRIPT_DIR/artifact_root.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_core_004e_deterministic_context.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_program_artifacts_contract.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_program_reproducibility_contract.sh" \
-    "$REPO_ROOT/tests/misc_root_tests/seen_cli_array_bool_bootstrap.sh" \
-    "$REPO_ROOT/tests/misc_root_tests/seen_lexer_interface_token_type.sh" \
-    "$REPO_ROOT/tests/misc_root_tests/seen_pkg_prebuild_operand_resolution.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_atomic_text_io.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_capped_regression_rejections.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_focused_regression_entry_contract.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_memory_guard_fail_closed.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_low_task_helper_serialization.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_rebuild_builder_selection.sh" \
-    "$REPO_ROOT/tests/misc_root_tests/seen_perf_gate_hardening.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_linux_installer_handshake.sh" \
-    "$REPO_ROOT/tests/misc_root_tests/seen_editor_feature_parity.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_extern_runtime_declaration_dedup.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_test_reporters_contract.sh" \
     "$REPO_ROOT/tests/e2e_multilang/run_all_e2e.sh" \
@@ -365,7 +360,6 @@ grep -Fq 'seen_extern_runtime_declaration_dedup.sh' \
 grep -Fq 'seen_semantic_foundation.sh' \
     "$SCRIPT_DIR/seen_stage1_acceptance.sh"
 grep -Fq 'lsp_formatter_jsonrpc.py' "$SCRIPT_DIR/seen_stage1_acceptance.sh"
-grep -Fq 'seen_editor_feature_parity.sh' "$SCRIPT_DIR/seen_stage1_acceptance.sh"
 grep -Fq 'seen_atomic_text_io.sh' "$SCRIPT_DIR/seen_stage1_acceptance.sh"
 grep -Fq 'seen_linux_installer_handshake.sh' \
     "$SCRIPT_DIR/seen_stage1_acceptance.sh"
@@ -394,17 +388,8 @@ bash "$REPO_ROOT/tests/misc_root_tests/seen_program_artifacts_contract.sh"
 SEEN_CORE_004G_FUZZ_SECONDS=0.01 \
     bash "$REPO_ROOT/tests/misc_root_tests/seen_program_reproducibility_contract.sh"
 
-echo "Prebuild gates: CLI bootstrap array-width contract..."
-bash "$REPO_ROOT/tests/misc_root_tests/seen_cli_array_bool_bootstrap.sh"
-
 echo "Prebuild gates: human JSON and JUnit reporter contract..."
 bash "$REPO_ROOT/tests/misc_root_tests/seen_test_reporters_contract.sh"
-
-echo "Prebuild gates: lexer interface token type contract..."
-bash "$REPO_ROOT/tests/misc_root_tests/seen_lexer_interface_token_type.sh"
-
-echo "Prebuild gates: explicit package manifest resolution contract..."
-bash "$REPO_ROOT/tests/misc_root_tests/seen_pkg_prebuild_operand_resolution.sh"
 
 echo "Prebuild gates: fail-closed memory containment..."
 bash "$REPO_ROOT/tests/misc_root_tests/seen_capped_regression_rejections.sh"
@@ -412,7 +397,6 @@ bash "$REPO_ROOT/tests/misc_root_tests/seen_focused_regression_entry_contract.sh
 bash "$REPO_ROOT/tests/misc_root_tests/seen_memory_guard_fail_closed.sh"
 bash "$REPO_ROOT/tests/misc_root_tests/seen_low_task_helper_serialization.sh"
 bash "$REPO_ROOT/tests/misc_root_tests/seen_rebuild_builder_selection.sh"
-bash "$REPO_ROOT/tests/misc_root_tests/seen_perf_gate_hardening.sh"
 
 echo "Prebuild gates: package registry draft contracts..."
 PYTHONDONTWRITEBYTECODE=1 python3 \

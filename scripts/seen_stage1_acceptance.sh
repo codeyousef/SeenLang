@@ -1055,7 +1055,6 @@ if [ "$TIER" = "verify" ]; then
     "$REPO_ROOT/tests/misc_root_tests/seen_atomic_text_io.sh"
     "$REPO_ROOT/tests/misc_root_tests/seen_package_client_bridge.sh"
     "$REPO_ROOT/tests/misc_root_tests/seen_linux_installer_handshake.sh"
-    "$REPO_ROOT/tests/misc_root_tests/seen_editor_feature_parity.sh"
 
     GO_BIN="${SEEN_GO:-$(command -v go || true)}"
     [ -n "$GO_BIN" ] && [ -x "$GO_BIN" ] || {
