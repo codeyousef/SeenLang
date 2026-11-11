@@ -75,8 +75,8 @@ fun semanticIdentityIsLinkOrLinkable(result: LexicalSemanticResult,
     typeIdentity: String) r: Bool {
 
     if typeIdentity.startsWith("Link<") { return true }
-    return result.registry.hasDecorator(
-        semanticFoundationTypeBase(typeIdentity), "linkable")
+    return result.registry.isLinkableDeclaration(
+        semanticFoundationTypeBase(typeIdentity))
 }
 
 // L1: a link target is a @linkable class, or a generic parameter declared
@@ -91,7 +91,7 @@ fun semanticTypeArgumentIsLinkable(result: LexicalSemanticResult,
             identity.contains("+Linkable:") or
             identity.contains("+Linkable+")
     }
-    return result.registry.hasDecorator(identity, "linkable")
+    return result.registry.isLinkableDeclaration(identity)
 }
 
 fun semanticThreadBoundCode(result: LexicalSemanticResult,
@@ -275,9 +275,9 @@ fun resolveSemanticTypeRef(result: LexicalSemanticResult, typeRef: TypeRef,
                     typeRef.line, typeRef.column)
             } else {
                 result.addError("E_LINK_TARGET", "Link target '" +
-                    linkTarget.base + "' is not a @linkable class; declare " +
-                    "it with @linkable", typeRef.file, typeRef.line,
-                    typeRef.column)
+                    linkTarget.base + "' is not linkable: a link refers " +
+                    "to an object of a linkable class", typeRef.file,
+                    typeRef.line, typeRef.column)
             }
             valid = false
         }
@@ -292,7 +292,7 @@ fun resolveSemanticTypeRef(result: LexicalSemanticResult, typeRef: TypeRef,
                     typeRef.arguments[i]) {
 
                 result.addError("E_LINK_TARGET", "type argument '" +
-                    argumentIdentity + "' is not a @linkable class, which '" +
+                    argumentIdentity + "' cannot be linked to, which '" +
                     typeRef.base + "' requires", typeRef.arguments[i].file,
                     typeRef.arguments[i].line, typeRef.arguments[i].column)
                 valid = false
@@ -1749,11 +1749,12 @@ fun semanticValidateDeclaredLifecycleProperty(result: LexicalSemanticResult,
     if not result.registry.lifecyclePropertyIsDeclared(ownerCanonical,
         propertyName) { return }
     if (propertyName == "Send" or propertyName == "Share") and
-        result.registry.hasDecorator(ownerCanonical, "linkable") {
+        result.registry.isLinkableDeclaration(ownerCanonical) {
 
-        result.addError("E_LINK_SEND", "@linkable declaration '" +
-            ownerCanonical + "' cannot be " + propertyName +
-            ": linkable objects and links are confined to one thread",
+        result.addError("E_LINK_SEND", "declaration '" +
+            ownerCanonical + "' is a link target and cannot be " +
+            propertyName + ": linked objects and links are confined to " +
+            "one thread",
             file, line, column)
         return
     }
