@@ -125,6 +125,7 @@ class RegionCheckContext {
     var column: Int
     var regionsSeen: Int
     var returnsCopy: Int
+    var patternLevel: Int
 
     static fun new(program: ProgramNode, moduleName: String, file: String,
         registry: SemanticDeclarationRegistry) r: RegionCheckContext {
@@ -150,7 +151,8 @@ class RegionCheckContext {
             line: 0,
             column: 0,
             regionsSeen: 0,
-            returnsCopy: 0
+            returnsCopy: 0,
+            patternLevel: 0
         }
     }
 
@@ -605,6 +607,15 @@ fun regionMethodReturnType(ctx: RegionCheckContext, receiverType: String,
         }
         return ""
     }
+    // The names below are trusted only on built-in receivers: a class of
+    // another module may give them any meaning, and Copy is never guessed.
+    if base == "" { return "" }
+    if not semanticIsBuiltinType(base) and
+        semanticBuiltinGenericArity(base) < 0 and
+        not regionTypeIsUnroutedNative(base) {
+
+        return ""
+    }
     if methodName == "length" or methodName == "size" or
         methodName == "count" or methodName == "capacity" or
         methodName == "indexOf" or methodName == "lastIndexOf" or
@@ -841,7 +852,27 @@ fun regionReceiverLevelOf(ctx: RegionCheckContext,
     if name == "" or name == "this" { return 0 }
     let index = ctx.lookup(name)
     if index >= 0 { return ctx.valueLevels[index] }
-    return 0
+    return regionUnboundNameLevel(ctx, name)
+}
+
+// Level of a name that is not a local of this walk. Inside the arms of a
+// `when` over a region-bound subject such a name may be a pattern binding
+// (the parser does not expose them), so it carries the subject's level
+// unless it is a field of the receiver or a global.
+fun regionUnboundNameLevel(ctx: RegionCheckContext, name: String) r: Int {
+    if ctx.patternLevel == 0 { return 0 }
+    if name == "" or name == "this" or name == "null" or name == "true" or
+        name == "false" or name == "None" {
+
+        return 0
+    }
+    if ctx.ownerClassName != "" and
+        regionFieldType(ctx, ctx.ownerClassName, name) != "" {
+
+        return 0
+    }
+    if regionIsGlobalVariable(ctx, name) { return 0 }
+    return ctx.patternLevel
 }
 
 // Region level of the memory the value of an expression may reach (R2):
@@ -855,7 +886,7 @@ fun regionLevelOf(ctx: RegionCheckContext, expression: ParserExpressionNode)
     if kind == "Variable" or kind == "VarExpr" {
         let name = regionExpressionName(expression)
         let index = ctx.lookup(name)
-        if index < 0 { return 0 }
+        if index < 0 { return regionUnboundNameLevel(ctx, name) }
         if regionTypeIsCopy(ctx, ctx.types[index]) == 1 { return 0 }
         return ctx.valueLevels[index]
     }
@@ -1378,6 +1409,24 @@ fun regionCheckExpression(ctx: RegionCheckContext,
         }
         return
     }
+    if kind == "WhenExpression" {
+        let savedPattern = ctx.patternLevel
+        if expression.operands.length() > 0 {
+            regionCheckExpression(ctx, expression.operands[0], depth + 1)
+            let subjectLevel = regionLevelOf(ctx, expression.operands[0])
+            if subjectLevel > ctx.patternLevel {
+                ctx.patternLevel = subjectLevel
+            }
+        }
+        var armIndex = 0
+        while armIndex < expression.arguments.length() {
+            regionCheckExpression(ctx, expression.arguments[armIndex],
+                depth + 1)
+            armIndex = armIndex + 1
+        }
+        ctx.patternLevel = savedPattern
+        return
+    }
     if kind == "Await" and ctx.allocLevel > 0 {
         ctx.report("E_REGION_ESCAPE",
             "await inside a region: other tasks would run with this region as their allocator and their values would be freed with it; await in an outside { } block or before the region")
@@ -1736,6 +1785,7 @@ fun regionCheckFunction(ctx: RegionCheckContext, function: FunctionNode,
     ctx.functionOwner = semanticCanonicalDeclaration(ctx.moduleName, localName)
     ctx.line = function.line
     ctx.column = function.column
+    ctx.patternLevel = 0
     ctx.returnsCopy = 0
     if regionTypeIsCopy(ctx, function.returnType.typeName) == 1 {
         ctx.returnsCopy = 1
