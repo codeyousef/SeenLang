@@ -146,7 +146,37 @@ Only the borrow checker uses liveness; B may reshape that module freely.
 
 ### `typechecker/region_checker.seen` (work item G)
 
-Existing file, not a stub. G rewrites it and adds its own call.
+Rewritten for rules R2-R5. It was outside the compiler's module graph before,
+so it now has a bridge import and a curated-list entry in `main_compiler.seen`
+like the stub modules.
+
+| Item | Meaning |
+|---|---|
+| `checkRegionsModule(program: ProgramNode, moduleName: String, file: String, registry: SemanticDeclarationRegistry) r: Array<SemanticDiagnostic>` | fifth call in `checkLexicalSemanticModule`; reports `E_REGION_ESCAPE`, `E_REGION_OUTER_MUTATION`, `E_REGION_DROP_TYPE` |
+| `resolveRegionBindings(program, moduleName, file, registry) r: RegionBindingTable` | which bindings of the module hold region-allocated values |
+| `RegionBindingTable.isRegionBound(ownerCanonical: String, name: String, line: Int, column: Int) r: Bool` | "is this binding region-allocated?" |
+| `RegionBindingTable.regionLevel(ownerCanonical, name, line, column) r: Int` | nesting level of the region that owns the value; `0` for the heap |
+
+The key is the one `LocalTypeTable` uses: the canonical name of the function
+(`module::name`, or `module::Class.method`), the binding name, and the line
+and column of the declaring statement (`let`, `var`, `if let`, `for`). A
+parameter is never region-bound. The ownership and borrow checkers call
+`resolveRegionBindings` once per module and skip move, drop and loan rules
+for a binding it reports: region-bound values are not dropped one by one and
+may alias freely (R2). The checker does not use `LocalTypeTable`; it resolves
+the types it needs (declared types, literals, constructors, fields, and
+return types of functions of the same module) itself and treats a value of
+unknown type as owned.
+
+Codegen (`codegen/ir_stmt_gen.seen`): a `region { }` block of a module that is
+not on the unmigrated list lowers to `seen_region_scope_enter`/`_exit`, with
+the exit on every edge out of the block; `outside { }` and `promote(v)` lower
+to `seen_region_outside_begin`/`_end`. A module on the list keeps the
+unrouted `__seen_region_create`/`push`/`pop`/`destroy` region.
+`regionRoutingActiveForCurrentModuleImpl()` answers which of the two applies
+and `regionFrameActiveCountImpl()` whether a region is open at the point
+being lowered; drop elaboration can use both to skip drops of region-bound
+bindings.
 
 ### `codegen/ir_drop_glue.seen` (work item D)
 
