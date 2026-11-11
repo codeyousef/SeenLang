@@ -5753,6 +5753,39 @@ class RealParser {
     parseBitwise/parseShift.  We must peek ahead for a following `=`
     to disambiguate, and backtrack if it is absent.
     ///
+    ///
+    `target op= value` becomes `target = target op value` for a variable,
+    a field (`p.y += 1`) or an element (`a[i] += 1`). Fields and elements
+    used to drop the update silently. The target's receiver and index are
+    evaluated twice, once to read and once to write.
+    ///
+    fun makeCompoundAssignment(target: ParserExpressionNode, op: String,
+        value: ParserExpressionNode) r: ParserExpressionNode {
+
+        let binaryExpr = ParserExpressionNode.new()
+        binaryExpr.kind = "Binary"
+        binaryExpr.operator = op
+        binaryExpr.operands.push(target)
+        binaryExpr.operands.push(value)
+        let assign = ParserExpressionNode.new()
+        if target.kind == "MemberAccess" {
+            assign.kind = "MemberAssignment"
+            assign.operands.push(target)
+            assign.operands.push(binaryExpr)
+            return assign
+        }
+        if target.kind == "IndexAccess" {
+            assign.kind = "IndexAssignment"
+            assign.operands.push(target)
+            assign.operands.push(binaryExpr)
+            return assign
+        }
+        assign.kind = "Assignment"
+        assign.variableName = getVariableExprName(target)
+        assign.operands.push(binaryExpr)
+        return assign
+    }
+
     fun parseAssignment() r: ParserExpressionNode {
         let expr = parseOr()
 
@@ -5808,21 +5841,7 @@ class RealParser {
 
         if compoundOp != "" {
             let value = parseAssignment()
-
-            if expr.kind == "VarExpr" {
-                // Transform: x += y  =>  x = x + y
-                let binaryExpr = ParserExpressionNode.new()
-                binaryExpr.kind = "Binary"
-                binaryExpr.operator = compoundOp
-                binaryExpr.operands.push(expr)  // [0] = left (x)
-                binaryExpr.operands.push(value) // [1] = right (y)
-
-                let assign = ParserExpressionNode.new()
-                assign.kind = "Assignment"
-                assign.variableName = getVariableExprName(expr)
-                assign.operands.push(binaryExpr) // [0] = rhs value (x + y)
-                return assign
-            }
+            return makeCompoundAssignment(expr, compoundOp, value)
         }
 
         ///
@@ -5917,16 +5936,7 @@ class RealParser {
         }
         if bwSet == 1 {
             let bwRhs = parseAssignment()
-            let bwBin = ParserExpressionNode.new()
-            bwBin.kind = "Binary"
-            bwBin.operator = bwOp
-            bwBin.operands.push(expr)
-            bwBin.operands.push(bwRhs)
-            let bwAsgn = ParserExpressionNode.new()
-            bwAsgn.kind = "Assignment"
-            bwAsgn.variableName = getVariableExprName(expr)
-            bwAsgn.operands.push(bwBin)
-            return bwAsgn
+            return makeCompoundAssignment(expr, bwOp, bwRhs)
         }
 
         return expr
@@ -7246,7 +7256,17 @@ class RealParser {
             This prevents `if myVar { ... }` from being parsed as struct literal
             ///
             let firstChar = name.charAt(0)
-            let isUppercase = firstChar >= "A" and firstChar <= "Z"
+            var isUppercase = firstChar >= "A" and firstChar <= "Z"
+            // Type names in scripts without letter case (Arabic, Chinese,
+            // Japanese, ...) start with a non-ASCII byte. They need the
+            // `{ name :` lookahead (an empty `{}` stays a block).
+            var caselessName = false
+            if not isUppercase and name.length() > 0 {
+                if name.byteAt(0) >= 128 {
+                    isUppercase = true
+                    caselessName = true
+                }
+            }
             var isStructLiteral = false
             if isUppercase and checkToken(SeenTokenType.LeftBrace) {
                 ///
@@ -7256,7 +7276,7 @@ class RealParser {
                 let savedCurrent = this.current
                 advance() // skip {
                 var looksLikeStruct = false
-                if checkToken(SeenTokenType.RightBrace) {
+                if checkToken(SeenTokenType.RightBrace) and not caselessName {
                     looksLikeStruct = true
                 }
                 if checkToken(SeenTokenType.Identifier) {
