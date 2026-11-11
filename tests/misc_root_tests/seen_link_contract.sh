@@ -73,6 +73,18 @@ run() {
     echo "$status" >"$WORK_DIR/$tag.status"
 }
 
+# run_asan <output-tag>: as run, inside the sanitizer runner that grants the
+# shadow address space ASan needs under the hard memory scope.
+run_asan() {
+    local tag=$1 status=0
+    timeout --foreground --kill-after=5s 120s \
+        bash "$ROOT_DIR/scripts/run_asan_in_hard_memory_scope.sh" \
+        --target-root "$WORK_DIR" --compile-log "$WORK_DIR/$tag.compile.log" \
+        -- "$WORK_DIR/$tag" >"$WORK_DIR/$tag.out" 2>"$WORK_DIR/$tag.err" ||
+        status=$?
+    echo "$status" >"$WORK_DIR/$tag.status"
+}
+
 # expect_pass <output-tag> <line>: exit 0 and the exact output line.
 expect_pass() {
     local tag=$1 line=$2 status
@@ -151,7 +163,7 @@ panic_fixture() {
     expect_panic "panic-$name" "$code"
     if [ "$RUN_SCOPE" != quick ]; then
         compile "$FIXTURES/panic/$name.seen" "asan-$name" --sanitize address
-        run "asan-$name"
+        run_asan "asan-$name"
         expect_panic "asan-$name" "$code"
     fi
 }
