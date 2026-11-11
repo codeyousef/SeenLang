@@ -1,0 +1,102 @@
+// Runs local type resolution (work item T1) and the ownership checker (work
+// item O) on source files, independent of the temporary unmigrated-module
+// list, and prints what they report. Driven by
+// tests/misc_root_tests/seen_safety_ownership_contract.sh.
+//
+// Usage: safety_ownership_driver [--types] [--repeat] <file.seen>...
+// --repeat runs the two passes 20 more times, to measure their cost.
+// Output, one line each:
+//   FILE <path>
+//   PARSE-ERROR <path>
+//   TYPE <function> <name> <line>:<column> <type identity>   (with --types)
+//   DIAG <code> <line>:<column> <message>
+//   DONE <number of diagnostics>
+import bootstrap.frontend.{run_frontend}
+import typechecker.lexical_semantic.{runLexicalSemanticPass}
+import typechecker.semantic_registry.{SemanticDeclarationRegistry}
+import typechecker.semantic_registry.{SemanticDiagnostic}
+import typechecker.local_types.{LocalTypeTable, resolveLocalTypes}
+import typechecker.ownership_checker.{checkOwnershipModule}
+
+fun driverPrintDiagnostics(diagnostics: Array<SemanticDiagnostic>) r: Int {
+    var i = 0
+    while i < diagnostics.length() {
+        let diagnostic = diagnostics[i]
+        println("DIAG " + diagnostic.code + " " +
+            diagnostic.location.line.toString() + ":" +
+            diagnostic.location.column.toString() + " " + diagnostic.message)
+        i = i + 1
+    }
+    return diagnostics.length()
+}
+
+fun driverCheckFile(path: String, showTypes: Bool, repeats: Int) r: Int {
+    println("FILE " + path)
+    if not exists(path) {
+        println("PARSE-ERROR " + path)
+        return 1
+    }
+    let frontend = run_frontend(readText(path), path, "en")
+    if frontend.hasErrors() {
+        println("PARSE-ERROR " + path)
+        return 1
+    }
+    let moduleName = "project.fixture"
+    let registry = SemanticDeclarationRegistry.new()
+    // Declarations and the older checks, without the safety gate: the two
+    // passes below are then called directly, whatever the module's level.
+    let checked = runLexicalSemanticPass(frontend.program, moduleName, path,
+        registry)
+    var count = driverPrintDiagnostics(checked.diagnostics)
+    let table = resolveLocalTypes(frontend.program, moduleName, path,
+        registry)
+    if showTypes {
+        var i = 0
+        while i < table.names.length() {
+            println("TYPE " + table.owners[i] + " " + table.names[i] + " " +
+                table.lines[i].toString() + ":" +
+                table.columns[i].toString() + " " + table.typeIdentities[i])
+            i = i + 1
+        }
+    }
+    count = count + driverPrintDiagnostics(table.diagnostics)
+    count = count + driverPrintDiagnostics(checkOwnershipModule(
+        frontend.program, moduleName, path, registry, table))
+    var repeat = 0
+    while repeat < repeats {
+        let again = resolveLocalTypes(frontend.program, moduleName, path,
+            registry)
+        let _ = checkOwnershipModule(frontend.program, moduleName, path,
+            registry, again)
+        repeat = repeat + 1
+    }
+    println("DONE " + count.toString())
+    return 0
+}
+
+fun main() r: Int {
+    let argv = args()
+    var showTypes = false
+    var repeats = 0
+    var failures = 0
+    var files = 0
+    var i = 1
+    while i < argv.length() {
+        if argv[i] == "--types" {
+            showTypes = true
+        } else if argv[i] == "--repeat" {
+            repeats = 20
+        } else {
+            failures = failures + driverCheckFile(argv[i], showTypes,
+                repeats)
+            files = files + 1
+        }
+        i = i + 1
+    }
+    if files == 0 {
+        println("usage: safety_ownership_driver [--types] [--repeat] <file.seen>...")
+        return 2
+    }
+    if failures > 0 { return 1 }
+    return 0
+}

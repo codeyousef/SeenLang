@@ -1,0 +1,67 @@
+// OUTPUT: total=26 last=5
+// Ownership transfer, re-initialisation, early return and moves on every
+// path are all accepted.
+class Token {
+    var id: Int
+}
+
+fun consume(move t: Token) r: Int {
+    let id = t.id
+    t.free()
+    return id
+}
+
+fun peek(t: Token) r: Int {
+    return t.id
+}
+
+fun takeOrReturn(move t: Token, early: Bool) r: Int {
+    if early {
+        return consume(t)
+    }
+    let seen = peek(t)
+    return seen + consume(t)
+}
+
+fun main() r: Int {
+    var total = 0
+
+    // A borrowed argument stays usable; the owner is moved once at the end.
+    let a = Token{id: 1}
+    total = total + peek(a) + peek(a)
+    total = total + consume(a)
+
+    // A `var` owner may be given a new value after a move.
+    var b = Token{id: 2}
+    total = total + consume(b)
+    b = Token{id: 3}
+    total = total + peek(b)
+
+    // A move inside a loop is fine when the owner is re-initialised before
+    // the next iteration.
+    var i = 0
+    while i < 3 {
+        total = total + consume(b)
+        b = Token{id: 4 + i}
+        i = i + 1
+    }
+
+    // Both branches move: the owner is simply moved afterwards.
+    let c = Token{id: 5}
+    var last = 0
+    if total > 100 {
+        last = consume(c)
+    } else {
+        last = takeOrReturn(c, false) - 5
+    }
+
+    // Every `when` arm moves.
+    let d = Token{id: 6}
+    let picked = when last {
+        5 -> consume(d)
+        else -> consume(d) + 100
+    }
+    total = total + picked + takeOrReturn(b, true) - 6
+    println("total={total} last={last}")
+    return 0
+}
