@@ -41,92 +41,98 @@ class TaskDiagnostic {
     static fun create(kind: TaskDiagnosticKind, status: Int32, backend: TaskBackend,
         message: String, causes: Array<String>, progress: UInt64,
         retry: RetryClass, redaction: RedactionClass) r: Result<TaskDiagnostic, AsyncError> {
-        if causes.length() > 8 or message.length() > 4096 or progress > (9223372036854775807 as UInt64) {
-            return Err<TaskDiagnostic, AsyncError>(taskDiagnosticRejected(true))
-        }
-        if kind == TaskDiagnosticKind.Fallback {
-            if status != (0 as Int32) or retry != RetryClass.Never {
-                return Err<TaskDiagnostic, AsyncError>(taskDiagnosticRejected(false))
-            }
-        } else {
-            if status != (1 as Int32) and status != (2 as Int32) and status != (3 as Int32) and
-                status != (4 as Int32) and status != (7 as Int32) and status != (9 as Int32) {
-                return Err<TaskDiagnostic, AsyncError>(taskDiagnosticRejected(false))
-            }
-            if retry == RetryClass.Transient and (status != (3 as Int32) or kind == TaskDiagnosticKind.Panic) {
-                return Err<TaskDiagnostic, AsyncError>(taskDiagnosticRejected(false))
-            }
-            if kind == TaskDiagnosticKind.Panic and status != (3 as Int32) {
-                return Err<TaskDiagnostic, AsyncError>(taskDiagnosticRejected(false))
-            }
-        }
-        var bytes = message.length(); var i = 0
-        while i < causes.length() {
-            if causes[i].length() > 4096 - bytes {
+        unsafe {
+            if causes.length() > 8 or message.length() > 4096 or progress > (9223372036854775807 as UInt64) {
                 return Err<TaskDiagnostic, AsyncError>(taskDiagnosticRejected(true))
             }
-            bytes = bytes + causes[i].length(); i = i + 1
-        }
-        if redaction == RedactionClass.Public {
-            if not taskDiagnosticTextValid(message) {
-                return Err<TaskDiagnostic, AsyncError>(taskDiagnosticRejected(false))
-            }
-            i = 0
-            while i < causes.length() {
-                if not taskDiagnosticTextValid(causes[i]) {
+            if kind == TaskDiagnosticKind.Fallback {
+                if status != (0 as Int32) or retry != RetryClass.Never {
                     return Err<TaskDiagnostic, AsyncError>(taskDiagnosticRejected(false))
                 }
-                i = i + 1
+            } else {
+                if status != (1 as Int32) and status != (2 as Int32) and status != (3 as Int32) and
+                    status != (4 as Int32) and status != (7 as Int32) and status != (9 as Int32) {
+                    return Err<TaskDiagnostic, AsyncError>(taskDiagnosticRejected(false))
+                }
+                if retry == RetryClass.Transient and (status != (3 as Int32) or kind == TaskDiagnosticKind.Panic) {
+                    return Err<TaskDiagnostic, AsyncError>(taskDiagnosticRejected(false))
+                }
+                if kind == TaskDiagnosticKind.Panic and status != (3 as Int32) {
+                    return Err<TaskDiagnostic, AsyncError>(taskDiagnosticRejected(false))
+                }
             }
+            var bytes = message.length(); var i = 0
+            while i < causes.length() {
+                if causes[i].length() > 4096 - bytes {
+                    return Err<TaskDiagnostic, AsyncError>(taskDiagnosticRejected(true))
+                }
+                bytes = bytes + causes[i].length(); i = i + 1
+            }
+            if redaction == RedactionClass.Public {
+                if not taskDiagnosticTextValid(message) {
+                    return Err<TaskDiagnostic, AsyncError>(taskDiagnosticRejected(false))
+                }
+                i = 0
+                while i < causes.length() {
+                    if not taskDiagnosticTextValid(causes[i]) {
+                        return Err<TaskDiagnostic, AsyncError>(taskDiagnosticRejected(false))
+                    }
+                    i = i + 1
+                }
+            }
+            var visible = "task details redacted"
+            if redaction == RedactionClass.Public { visible = message }
+            let visibleCauses = Array<String>(); i = 0
+            while i < causes.length() {
+                var cause = "redacted"
+                if redaction == RedactionClass.Public { cause = causes[i] }
+                visibleCauses.push(cause); i = i + 1
+            }
+            let packed = OwnedCStringVector.pack(visibleCauses); visibleCauses.free()
+            if packed.isErr() {
+                let error = packed.unwrapErr(); packed.releaseContainer(); return Err<TaskDiagnostic, AsyncError>(error)
+            }
+            let copied = packed.unwrap(); packed.releaseContainer()
+            return Ok<TaskDiagnostic, AsyncError>(TaskDiagnostic{kind: kind, status: status, backend: backend,
+                message: seen_string_clone_owned(visible), causes: copied, progress: progress,
+                retryable: retry == RetryClass.Transient})
         }
-        var visible = "task details redacted"
-        if redaction == RedactionClass.Public { visible = message }
-        let visibleCauses = Array<String>(); i = 0
-        while i < causes.length() {
-            var cause = "redacted"
-            if redaction == RedactionClass.Public { cause = causes[i] }
-            visibleCauses.push(cause); i = i + 1
-        }
-        let packed = OwnedCStringVector.pack(visibleCauses); visibleCauses.free()
-        if packed.isErr() {
-            let error = packed.unwrapErr(); packed.releaseContainer(); return Err<TaskDiagnostic, AsyncError>(error)
-        }
-        let copied = packed.unwrap(); packed.releaseContainer()
-        return Ok<TaskDiagnostic, AsyncError>(TaskDiagnostic{kind: kind, status: status, backend: backend,
-            message: seen_string_clone_owned(visible), causes: copied, progress: progress,
-            retryable: retry == RetryClass.Transient})
     }
     fun snapshot() r: Result<TaskDiagnostic, AsyncError> {
-        if this.causes.length() < 0 { return Err<TaskDiagnostic, AsyncError>(taskDiagnosticRejected(false)) }
-        if this.causes.length() > 8 or this.message.length() > 4096 or
-            this.causes.strings.byteLength > (4105 as UInt64) {
-            return Err<TaskDiagnostic, AsyncError>(taskDiagnosticRejected(true))
-        }
-        var retry = RetryClass.Never
-        if this.retryable { retry = RetryClass.Transient }
-        let values = Array<String>(); var i = 0
-        while i < this.causes.length() {
-            let value = this.causes.get(i)
-            if value.isErr() {
-                let error = value.unwrapErr(); value.releaseContainer()
-                var j = 0
-                while j < values.length() { seen_string_release_owned(values[j]); j = j + 1 }
-                values.free(); return Err<TaskDiagnostic, AsyncError>(error)
+        unsafe {
+            if this.causes.length() < 0 { return Err<TaskDiagnostic, AsyncError>(taskDiagnosticRejected(false)) }
+            if this.causes.length() > 8 or this.message.length() > 4096 or
+                this.causes.strings.byteLength > (4105 as UInt64) {
+                return Err<TaskDiagnostic, AsyncError>(taskDiagnosticRejected(true))
             }
-            values.push(value.unwrap()); value.releaseContainer(); i = i + 1
+            var retry = RetryClass.Never
+            if this.retryable { retry = RetryClass.Transient }
+            let values = Array<String>(); var i = 0
+            while i < this.causes.length() {
+                let value = this.causes.get(i)
+                if value.isErr() {
+                    let error = value.unwrapErr(); value.releaseContainer()
+                    var j = 0
+                    while j < values.length() { seen_string_release_owned(values[j]); j = j + 1 }
+                    values.free(); return Err<TaskDiagnostic, AsyncError>(error)
+                }
+                values.push(value.unwrap()); value.releaseContainer(); i = i + 1
+            }
+            let copied = TaskDiagnostic.create(this.kind, this.status, this.backend, this.message,
+                values, this.progress, retry, RedactionClass.Public)
+            i = 0
+            while i < values.length() { seen_string_release_owned(values[i]); i = i + 1 }
+            values.free(); return copied
         }
-        let copied = TaskDiagnostic.create(this.kind, this.status, this.backend, this.message,
-            values, this.progress, retry, RedactionClass.Public)
-        i = 0
-        while i < values.length() { seen_string_release_owned(values[i]); i = i + 1 }
-        values.free(); return copied
     }
     fun code() r: String {
         if this.kind == TaskDiagnosticKind.Fallback { return "async.fallback" }
         return asyncStatusCode(this.status)
     }
     fun release() r: Void {
-        this.causes.release(); seen_string_release_owned(this.message); this.free()
+        unsafe {
+            this.causes.release(); seen_string_release_owned(this.message); this.free()
+        }
     }
 }
 
@@ -140,5 +146,5 @@ class TaskCapture {
     var deadline: Int64
     var fallbackPolicy: Int
     var depth: Int
-    fun release() r: Void { seen_string_release_owned(this.resourceId); seen_string_release_owned(this.traceId); this.free() }
+    fun release() r: Void { unsafe { seen_string_release_owned(this.resourceId); seen_string_release_owned(this.traceId); this.free() } }
 }

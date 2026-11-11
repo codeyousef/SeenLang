@@ -47,7 +47,7 @@ class TensorBytes {
     var shape: Array<UInt64>
 
     fun close() r: Void {
-        seen_string_release_owned(this.dtype)
+        unsafe { seen_string_release_owned(this.dtype) }
         this.shape.free()
     }
 }
@@ -76,8 +76,8 @@ class SafeTensorMetadata {
         this.closed = true
         var index = 0
         while index < this.names.length() {
-            seen_string_release_owned(this.names[index])
-            seen_string_release_owned(this.tensors[index].dtype)
+            unsafe { seen_string_release_owned(this.names[index]) }
+            unsafe { seen_string_release_owned(this.tensors[index].dtype) }
             this.tensors[index].shape.free()
             this.tensors[index].free()
             index = index + 1
@@ -94,90 +94,92 @@ class SafeTensorFile {
 
     static fun open(path: String, policy: SafeTensorPolicy)
         r: Result<SafeTensorFile, SafeTensorError> {
-        let opened = MappedFile.openReadonly(path)
-        if opened.isErr() {
-            opened.unwrapErr().free()
+        unsafe {
+            let opened = MappedFile.openReadonly(path)
+            if opened.isErr() {
+                opened.unwrapErr().free()
+                opened.releaseContainer()
+                return Err<SafeTensorFile, SafeTensorError>(safeTensorError(
+                    "safetensors.open", "", "failed to open tensor file"))
+            }
+            let file = opened.unwrap()
             opened.releaseContainer()
-            return Err<SafeTensorFile, SafeTensorError>(safeTensorError(
-                "safetensors.open", "", "failed to open tensor file"))
-        }
-        let file = opened.unwrap()
-        opened.releaseContainer()
-        if file.length < (8 as UInt64) {
-            let closeTruncated = file.close()
-            if closeTruncated.isErr() { closeTruncated.unwrapErr().free() }
-            closeTruncated.releaseContainer()
-            file.free()
-            return Err<SafeTensorFile, SafeTensorError>(safeTensorError(
-                "safetensors.truncated", "", "file has no metadata length"))
-        }
-        let prefixResult = file.window(0 as UInt64, 8 as UInt64)
-        if prefixResult.isErr() {
-            prefixResult.unwrapErr().free()
+            if file.length < (8 as UInt64) {
+                let closeTruncated = file.close()
+                if closeTruncated.isErr() { closeTruncated.unwrapErr().free() }
+                closeTruncated.releaseContainer()
+                file.free()
+                return Err<SafeTensorFile, SafeTensorError>(safeTensorError(
+                    "safetensors.truncated", "", "file has no metadata length"))
+            }
+            let prefixResult = file.window(0 as UInt64, 8 as UInt64)
+            if prefixResult.isErr() {
+                prefixResult.unwrapErr().free()
+                prefixResult.releaseContainer()
+                let closePrefixFailure = file.close()
+                if closePrefixFailure.isErr() { closePrefixFailure.unwrapErr().free() }
+                closePrefixFailure.releaseContainer()
+                file.free()
+                return Err<SafeTensorFile, SafeTensorError>(safeTensorError(
+                    "safetensors.map", "", "failed to map metadata length"))
+            }
+            let prefix = prefixResult.unwrap()
             prefixResult.releaseContainer()
-            let closePrefixFailure = file.close()
-            if closePrefixFailure.isErr() { closePrefixFailure.unwrapErr().free() }
-            closePrefixFailure.releaseContainer()
-            file.free()
-            return Err<SafeTensorFile, SafeTensorError>(safeTensorError(
-                "safetensors.map", "", "failed to map metadata length"))
-        }
-        let prefix = prefixResult.unwrap()
-        prefixResult.releaseContainer()
-        let prefixBytes = seen_string_view_bytes(prefix.data, 8 as Int64)
-        var headerLength: UInt64 = 0 as UInt64
-        var byteIndex = 0
-        while byteIndex < 8 {
-            headerLength = headerLength | ((prefixBytes.byteAt(byteIndex) as UInt64) <<
-                ((byteIndex * 8) as UInt64))
-            byteIndex = byteIndex + 1
-        }
-        let closePrefix = prefix.close()
-        if closePrefix.isErr() { closePrefix.unwrapErr().free() }
-        closePrefix.releaseContainer()
-        prefix.free()
-        if headerLength == (0 as UInt64) or headerLength > policy.maxHeaderBytes or
-            headerLength > file.length - (8 as UInt64) {
-            let closeHeaderLimit = file.close()
-            if closeHeaderLimit.isErr() { closeHeaderLimit.unwrapErr().free() }
-            closeHeaderLimit.releaseContainer()
-            file.free()
-            return Err<SafeTensorFile, SafeTensorError>(safeTensorError(
-                "safetensors.header_limit", "", "metadata length is invalid"))
-        }
-        let headerResult = file.window(8 as UInt64, headerLength)
-        if headerResult.isErr() {
-            headerResult.unwrapErr().free()
+            let prefixBytes = seen_string_view_bytes(prefix.data, 8 as Int64)
+            var headerLength: UInt64 = 0 as UInt64
+            var byteIndex = 0
+            while byteIndex < 8 {
+                headerLength = headerLength | ((prefixBytes.byteAt(byteIndex) as UInt64) <<
+                    ((byteIndex * 8) as UInt64))
+                byteIndex = byteIndex + 1
+            }
+            let closePrefix = prefix.close()
+            if closePrefix.isErr() { closePrefix.unwrapErr().free() }
+            closePrefix.releaseContainer()
+            prefix.free()
+            if headerLength == (0 as UInt64) or headerLength > policy.maxHeaderBytes or
+                headerLength > file.length - (8 as UInt64) {
+                let closeHeaderLimit = file.close()
+                if closeHeaderLimit.isErr() { closeHeaderLimit.unwrapErr().free() }
+                closeHeaderLimit.releaseContainer()
+                file.free()
+                return Err<SafeTensorFile, SafeTensorError>(safeTensorError(
+                    "safetensors.header_limit", "", "metadata length is invalid"))
+            }
+            let headerResult = file.window(8 as UInt64, headerLength)
+            if headerResult.isErr() {
+                headerResult.unwrapErr().free()
+                headerResult.releaseContainer()
+                let closeHeaderMapFailure = file.close()
+                if closeHeaderMapFailure.isErr() { closeHeaderMapFailure.unwrapErr().free() }
+                closeHeaderMapFailure.releaseContainer()
+                file.free()
+                return Err<SafeTensorFile, SafeTensorError>(safeTensorError(
+                    "safetensors.map", "", "failed to map metadata"))
+            }
+            let headerWindow = headerResult.unwrap()
             headerResult.releaseContainer()
-            let closeHeaderMapFailure = file.close()
-            if closeHeaderMapFailure.isErr() { closeHeaderMapFailure.unwrapErr().free() }
-            closeHeaderMapFailure.releaseContainer()
-            file.free()
-            return Err<SafeTensorFile, SafeTensorError>(safeTensorError(
-                "safetensors.map", "", "failed to map metadata"))
-        }
-        let headerWindow = headerResult.unwrap()
-        headerResult.releaseContainer()
-        let header = seen_string_view_bytes(headerWindow.data, headerLength as Int64)
-        let parsed = parseSafeTensorHeader(header, file.length, policy)
-        let closeHeader = headerWindow.close()
-        if closeHeader.isErr() { closeHeader.unwrapErr().free() }
-        closeHeader.releaseContainer()
-        headerWindow.free()
-        if parsed.isErr() {
-            let error = parsed.unwrapErr()
+            let header = seen_string_view_bytes(headerWindow.data, headerLength as Int64)
+            let parsed = parseSafeTensorHeader(header, file.length, policy)
+            let closeHeader = headerWindow.close()
+            if closeHeader.isErr() { closeHeader.unwrapErr().free() }
+            closeHeader.releaseContainer()
+            headerWindow.free()
+            if parsed.isErr() {
+                let error = parsed.unwrapErr()
+                parsed.releaseContainer()
+                let closeParseFailure = file.close()
+                if closeParseFailure.isErr() { closeParseFailure.unwrapErr().free() }
+                closeParseFailure.releaseContainer()
+                file.free()
+                return Err<SafeTensorFile, SafeTensorError>(error)
+            }
+            let metadata = parsed.unwrap()
             parsed.releaseContainer()
-            let closeParseFailure = file.close()
-            if closeParseFailure.isErr() { closeParseFailure.unwrapErr().free() }
-            closeParseFailure.releaseContainer()
-            file.free()
-            return Err<SafeTensorFile, SafeTensorError>(error)
+            return Ok<SafeTensorFile, SafeTensorError>(SafeTensorFile{
+                file: file, metadata: metadata
+            })
         }
-        let metadata = parsed.unwrap()
-        parsed.releaseContainer()
-        return Ok<SafeTensorFile, SafeTensorError>(SafeTensorFile{
-            file: file, metadata: metadata
-        })
     }
 
     fun tensorWindow(name: String) r: Result<MappedWindow, SafeTensorError> {
@@ -229,8 +231,8 @@ class SafeTensorShardIndex {
     fun close() r: Void {
         var index = 0
         while index < this.tensorNames.length() {
-            seen_string_release_owned(this.tensorNames[index])
-            seen_string_release_owned(this.shardNames[index])
+            unsafe { seen_string_release_owned(this.tensorNames[index]) }
+            unsafe { seen_string_release_owned(this.shardNames[index]) }
             index = index + 1
         }
         this.tensorNames.free(); this.shardNames.free()
@@ -256,8 +258,8 @@ fun destroySafeTensorShardParts(names: Array<String>, shards: Array<String>)
     r: Void {
     var index = 0
     while index < names.length() {
-        seen_string_release_owned(names[index])
-        seen_string_release_owned(shards[index])
+        unsafe { seen_string_release_owned(names[index]) }
+        unsafe { seen_string_release_owned(shards[index]) }
         index = index + 1
     }
     names.free(); shards.free()
@@ -332,8 +334,8 @@ fun parseSafeTensorShardIndex(indexText: String, maxBytes: UInt64 =
                 "safetensors.index_shard", "weight_map",
                 "shard must be a bounded local safetensors filename"))
         }
-        names.push(seen_string_clone_owned(name))
-        shards.push(seen_string_clone_owned(shardValue.getString()))
+        unsafe { names.push(seen_string_clone_owned(name)) }
+        unsafe { shards.push(seen_string_clone_owned(shardValue.getString())) }
         nameOption.free()
         shardOption.free()
         keyIndex = keyIndex + 1
@@ -379,16 +381,18 @@ fun openIndexedSafeTensor(index: SafeTensorShardIndex, root: String,
 }
 
 fun cloneTensorBytes(source: TensorBytes) r: TensorBytes {
-    let shape = Array<UInt64>()
-    var index = 0
-    while index < source.shape.length() {
-        shape.push(source.shape[index])
-        index = index + 1
+    unsafe {
+        let shape = Array<UInt64>()
+        var index = 0
+        while index < source.shape.length() {
+            shape.push(source.shape[index])
+            index = index + 1
+        }
+        return TensorBytes{ dataOffset: source.dataOffset,
+            dataLength: source.dataLength, elementCount: source.elementCount,
+            elementBytes: source.elementBytes,
+            dtype: seen_string_clone_owned(source.dtype), shape: shape }
     }
-    return TensorBytes{ dataOffset: source.dataOffset,
-        dataLength: source.dataLength, elementCount: source.elementCount,
-        elementBytes: source.elementBytes,
-        dtype: seen_string_clone_owned(source.dtype), shape: shape }
 }
 
 fun cloneSafeTensorPolicy(source: SafeTensorPolicy) r: SafeTensorPolicy {
@@ -396,12 +400,12 @@ fun cloneSafeTensorPolicy(source: SafeTensorPolicy) r: SafeTensorPolicy {
     let denied = Array<String>()
     var index = 0
     while index < source.allowPrefixes.length() {
-        allowed.push(seen_string_clone_owned(source.allowPrefixes[index]))
+        unsafe { allowed.push(seen_string_clone_owned(source.allowPrefixes[index])) }
         index = index + 1
     }
     index = 0
     while index < source.denyPrefixes.length() {
-        denied.push(seen_string_clone_owned(source.denyPrefixes[index]))
+        unsafe { denied.push(seen_string_clone_owned(source.denyPrefixes[index])) }
         index = index + 1
     }
     return SafeTensorPolicy{ maxHeaderBytes: source.maxHeaderBytes,
@@ -412,12 +416,12 @@ fun cloneSafeTensorPolicy(source: SafeTensorPolicy) r: SafeTensorPolicy {
 fun closeSafeTensorPolicy(policy: SafeTensorPolicy) r: Void {
     var index = 0
     while index < policy.allowPrefixes.length() {
-        seen_string_release_owned(policy.allowPrefixes[index])
+        unsafe { seen_string_release_owned(policy.allowPrefixes[index]) }
         index = index + 1
     }
     index = 0
     while index < policy.denyPrefixes.length() {
-        seen_string_release_owned(policy.denyPrefixes[index])
+        unsafe { seen_string_release_owned(policy.denyPrefixes[index]) }
         index = index + 1
     }
     policy.allowPrefixes.free()
@@ -436,34 +440,36 @@ class SafeTensorSet {
 
     static fun open(indexOrShard: String, policy: SafeTensorPolicy)
         r: Result<SafeTensorSet, SafeTensorError> {
-        if indexOrShard.length() == 0 {
-            return Err<SafeTensorSet, SafeTensorError>(safeTensorError(
-                "safetensors.path", "", "index or shard path is required"))
-        }
-        let isIndex = indexOrShard.endsWith(".json")
-        if isIndex {
-            let text = readTextChecked(indexOrShard)
-            if not text.success {
+        unsafe {
+            if indexOrShard.length() == 0 {
                 return Err<SafeTensorSet, SafeTensorError>(safeTensorError(
-                    "safetensors.index_open", "", "failed to read shard index"))
+                    "safetensors.path", "", "index or shard path is required"))
             }
-            let parsed = parseSafeTensorShardIndex(text.content,
-                policy.maxHeaderBytes, policy.maxTensors)
-            if parsed.isErr() {
-                return Err<SafeTensorSet, SafeTensorError>(parsed.unwrapErr())
+            let isIndex = indexOrShard.endsWith(".json")
+            if isIndex {
+                let text = readTextChecked(indexOrShard)
+                if not text.success {
+                    return Err<SafeTensorSet, SafeTensorError>(safeTensorError(
+                        "safetensors.index_open", "", "failed to read shard index"))
+                }
+                let parsed = parseSafeTensorShardIndex(text.content,
+                    policy.maxHeaderBytes, policy.maxTensors)
+                if parsed.isErr() {
+                    return Err<SafeTensorSet, SafeTensorError>(parsed.unwrapErr())
+                }
+                parsed.unwrap().close()
+            } else {
+                let opened = SafeTensorFile.open(indexOrShard, policy)
+                if opened.isErr() {
+                    return Err<SafeTensorSet, SafeTensorError>(opened.unwrapErr())
+                }
+                let closeValidatedShard = opened.unwrap().close()
             }
-            parsed.unwrap().close()
-        } else {
-            let opened = SafeTensorFile.open(indexOrShard, policy)
-            if opened.isErr() {
-                return Err<SafeTensorSet, SafeTensorError>(opened.unwrapErr())
-            }
-            let closeValidatedShard = opened.unwrap().close()
+            return Ok<SafeTensorSet, SafeTensorError>(SafeTensorSet{
+                sourcePath: seen_string_clone_owned(indexOrShard),
+                policy: cloneSafeTensorPolicy(policy), indexed: isIndex,
+                active: true })
         }
-        return Ok<SafeTensorSet, SafeTensorError>(SafeTensorSet{
-            sourcePath: seen_string_clone_owned(indexOrShard),
-            policy: cloneSafeTensorPolicy(policy), indexed: isIndex,
-            active: true })
     }
 
     fun tensor(name: String) r: Result<TensorBytes, SafeTensorError> {
@@ -526,7 +532,7 @@ class SafeTensorSet {
             let index = parsed.unwrap()
             var position = 0
             while position < index.tensorNames.length() {
-                names.push(seen_string_clone_owned(index.tensorNames[position]))
+                unsafe { names.push(seen_string_clone_owned(index.tensorNames[position])) }
                 position = position + 1
             }
             index.close()
@@ -537,7 +543,7 @@ class SafeTensorSet {
         let file = opened.unwrap()
         var position = 0
         while position < file.metadata.names.length() {
-            names.push(seen_string_clone_owned(file.metadata.names[position]))
+            unsafe { names.push(seen_string_clone_owned(file.metadata.names[position])) }
             position = position + 1
         }
         let closeNamesFile = file.close()
@@ -547,7 +553,7 @@ class SafeTensorSet {
     fun close() r: Bool {
         if not this.active { return false }
         this.active = false
-        seen_string_release_owned(this.sourcePath)
+        unsafe { seen_string_release_owned(this.sourcePath) }
         closeSafeTensorPolicy(this.policy)
         return true
     }
@@ -557,8 +563,8 @@ fun destroySafeTensorParts(names: Array<String>, tensors: Array<TensorBytes>)
     r: Void {
     var index = 0
     while index < names.length() {
-        seen_string_release_owned(names[index])
-        seen_string_release_owned(tensors[index].dtype)
+        unsafe { seen_string_release_owned(names[index]) }
+        unsafe { seen_string_release_owned(tensors[index].dtype) }
         tensors[index].shape.free()
         tensors[index].free()
         index = index + 1
@@ -610,223 +616,225 @@ fun safeTensorExactUInt(value: JsonValue, tensor: String, field: String)
 
 fun parseSafeTensorHeader(header: String, fileLength: UInt64,
     policy: SafeTensorPolicy) r: Result<SafeTensorMetadata, SafeTensorError> {
-    if (header.length() as UInt64) > policy.maxHeaderBytes {
-        return Err<SafeTensorMetadata, SafeTensorError>(safeTensorError(
-            "safetensors.header_limit", "", "metadata header exceeds policy"))
-    }
-    let limits = StrictJsonLimits{ maxInputBytes: policy.maxHeaderBytes as Int,
-        maxDepth: 32, maxValues: (policy.maxTensors * (16 as UInt64)) as Int,
-        maxStringBytes: 16777216 }
-    let strict = parseStrictJson(header, limits)
-    limits.free()
-    if strict.isErr() {
-        let strictError = strict.unwrapErr()
-        let error = safeTensorError(
-            "safetensors.json", "", strictError.message)
-        strictError.free()
+    unsafe {
+        if (header.length() as UInt64) > policy.maxHeaderBytes {
+            return Err<SafeTensorMetadata, SafeTensorError>(safeTensorError(
+                "safetensors.header_limit", "", "metadata header exceeds policy"))
+        }
+        let limits = StrictJsonLimits{ maxInputBytes: policy.maxHeaderBytes as Int,
+            maxDepth: 32, maxValues: (policy.maxTensors * (16 as UInt64)) as Int,
+            maxStringBytes: 16777216 }
+        let strict = parseStrictJson(header, limits)
+        limits.free()
+        if strict.isErr() {
+            let strictError = strict.unwrapErr()
+            let error = safeTensorError(
+                "safetensors.json", "", strictError.message)
+            strictError.free()
+            strict.releaseContainer()
+            return Err<SafeTensorMetadata, SafeTensorError>(error)
+        }
+        let result = strict.unwrap()
         strict.releaseContainer()
-        return Err<SafeTensorMetadata, SafeTensorError>(error)
-    }
-    let result = strict.unwrap()
-    strict.releaseContainer()
-    let names = Array<String>()
-    let tensors = Array<TensorBytes>()
-    let root = result.value.unwrap()
-    if not root.isObject() {
-        destroySafeTensorParts(names, tensors)
-        destroyJsonParseResult(result, true)
-        return Err<SafeTensorMetadata, SafeTensorError>(safeTensorError(
-            "safetensors.root", "", "metadata root must be an object"))
-    }
-    let dataStart = (8 as UInt64) + (header.length() as UInt64)
-    if dataStart > fileLength {
-        destroySafeTensorParts(names, tensors)
-        destroyJsonParseResult(result, true)
-        return Err<SafeTensorMetadata, SafeTensorError>(safeTensorError(
-            "safetensors.truncated", "", "header exceeds file length"))
-    }
-    let rootEntryCount = root.length()
-    var keyIndex = 0
-    while keyIndex < rootEntryCount {
-        let nameOption = root.keyAt(keyIndex)
-        let entryOption = root.valueAt(keyIndex)
-        if nameOption.isNone() or entryOption.isNone() {
-            nameOption.free()
-            entryOption.free()
+        let names = Array<String>()
+        let tensors = Array<TensorBytes>()
+        let root = result.value.unwrap()
+        if not root.isObject() {
             destroySafeTensorParts(names, tensors)
             destroyJsonParseResult(result, true)
             return Err<SafeTensorMetadata, SafeTensorError>(safeTensorError(
-                "safetensors.json", "",
-                "metadata indexed traversal is inconsistent"))
+                "safetensors.root", "", "metadata root must be an object"))
         }
-        let name = nameOption.unwrap()
-        let entry = entryOption.unwrap()
-        nameOption.free()
-        entryOption.free()
-        if name != "__metadata__" {
-            if (names.length() as UInt64) >= policy.maxTensors or
-                not safeTensorNameAllowed(name, policy) {
+        let dataStart = (8 as UInt64) + (header.length() as UInt64)
+        if dataStart > fileLength {
+            destroySafeTensorParts(names, tensors)
+            destroyJsonParseResult(result, true)
+            return Err<SafeTensorMetadata, SafeTensorError>(safeTensorError(
+                "safetensors.truncated", "", "header exceeds file length"))
+        }
+        let rootEntryCount = root.length()
+        var keyIndex = 0
+        while keyIndex < rootEntryCount {
+            let nameOption = root.keyAt(keyIndex)
+            let entryOption = root.valueAt(keyIndex)
+            if nameOption.isNone() or entryOption.isNone() {
+                nameOption.free()
+                entryOption.free()
                 destroySafeTensorParts(names, tensors)
                 destroyJsonParseResult(result, true)
                 return Err<SafeTensorMetadata, SafeTensorError>(safeTensorError(
-                    "safetensors.policy", name,
-                    "tensor count or name policy rejected metadata"))
+                    "safetensors.json", "",
+                    "metadata indexed traversal is inconsistent"))
             }
-            if not entry.isObject() {
-                destroySafeTensorParts(names, tensors)
-                destroyJsonParseResult(result, true)
-                return Err<SafeTensorMetadata, SafeTensorError>(safeTensorError(
-                    "safetensors.entry", name, "tensor entry must be an object"))
-            }
-            let entryFields = Array<String>()
-            entryFields.push("dtype"); entryFields.push("shape")
-            entryFields.push("data_offsets")
-            let entryShape = enforceStrictJsonUnknownFields(entry, entryFields,
-                JSON_UNKNOWN_FIELDS_REJECT)
-            entryFields.free()
-            if entryShape.isErr() {
-                entryShape.unwrapErr().free()
+            let name = nameOption.unwrap()
+            let entry = entryOption.unwrap()
+            nameOption.free()
+            entryOption.free()
+            if name != "__metadata__" {
+                if (names.length() as UInt64) >= policy.maxTensors or
+                    not safeTensorNameAllowed(name, policy) {
+                    destroySafeTensorParts(names, tensors)
+                    destroyJsonParseResult(result, true)
+                    return Err<SafeTensorMetadata, SafeTensorError>(safeTensorError(
+                        "safetensors.policy", name,
+                        "tensor count or name policy rejected metadata"))
+                }
+                if not entry.isObject() {
+                    destroySafeTensorParts(names, tensors)
+                    destroyJsonParseResult(result, true)
+                    return Err<SafeTensorMetadata, SafeTensorError>(safeTensorError(
+                        "safetensors.entry", name, "tensor entry must be an object"))
+                }
+                let entryFields = Array<String>()
+                entryFields.push("dtype"); entryFields.push("shape")
+                entryFields.push("data_offsets")
+                let entryShape = enforceStrictJsonUnknownFields(entry, entryFields,
+                    JSON_UNKNOWN_FIELDS_REJECT)
+                entryFields.free()
+                if entryShape.isErr() {
+                    entryShape.unwrapErr().free()
+                    entryShape.releaseContainer()
+                    destroySafeTensorParts(names, tensors)
+                    destroyJsonParseResult(result, true)
+                    return Err<SafeTensorMetadata, SafeTensorError>(safeTensorError(
+                        "safetensors.unknown_field", name,
+                        "tensor entry contains an unknown field"))
+                }
                 entryShape.releaseContainer()
-                destroySafeTensorParts(names, tensors)
-                destroyJsonParseResult(result, true)
-                return Err<SafeTensorMetadata, SafeTensorError>(safeTensorError(
-                    "safetensors.unknown_field", name,
-                    "tensor entry contains an unknown field"))
-            }
-            entryShape.releaseContainer()
-            let dtypeValue = entry.get("dtype")
-            let shapeValue = entry.get("shape")
-            let offsetsValue = entry.get("data_offsets")
-            if dtypeValue.isNone() or shapeValue.isNone() or offsetsValue.isNone() or
-                not dtypeValue.unwrap().isString() or
-                not shapeValue.unwrap().isArray() or
-                not offsetsValue.unwrap().isArray() or
-                offsetsValue.unwrap().length() != 2 {
+                let dtypeValue = entry.get("dtype")
+                let shapeValue = entry.get("shape")
+                let offsetsValue = entry.get("data_offsets")
+                if dtypeValue.isNone() or shapeValue.isNone() or offsetsValue.isNone() or
+                    not dtypeValue.unwrap().isString() or
+                    not shapeValue.unwrap().isArray() or
+                    not offsetsValue.unwrap().isArray() or
+                    offsetsValue.unwrap().length() != 2 {
+                    dtypeValue.free()
+                    shapeValue.free()
+                    offsetsValue.free()
+                    destroySafeTensorParts(names, tensors)
+                    destroyJsonParseResult(result, true)
+                    return Err<SafeTensorMetadata, SafeTensorError>(safeTensorError(
+                        "safetensors.fields", name,
+                        "dtype, shape, and two data offsets are required"))
+                }
+                let dtypeJson = dtypeValue.unwrap()
+                let shapeJson = shapeValue.unwrap()
+                let offsetsJson = offsetsValue.unwrap()
                 dtypeValue.free()
                 shapeValue.free()
                 offsetsValue.free()
-                destroySafeTensorParts(names, tensors)
-                destroyJsonParseResult(result, true)
-                return Err<SafeTensorMetadata, SafeTensorError>(safeTensorError(
-                    "safetensors.fields", name,
-                    "dtype, shape, and two data offsets are required"))
-            }
-            let dtypeJson = dtypeValue.unwrap()
-            let shapeJson = shapeValue.unwrap()
-            let offsetsJson = offsetsValue.unwrap()
-            dtypeValue.free()
-            shapeValue.free()
-            offsetsValue.free()
-            let dtype = dtypeJson.getString()
-            let elementBytes = safeTensorDtypeBytes(dtype)
-            if elementBytes.isNone() {
+                let dtype = dtypeJson.getString()
+                let elementBytes = safeTensorDtypeBytes(dtype)
+                if elementBytes.isNone() {
+                    elementBytes.free()
+                    destroySafeTensorParts(names, tensors)
+                    destroyJsonParseResult(result, true)
+                    return Err<SafeTensorMetadata, SafeTensorError>(safeTensorError(
+                        "safetensors.dtype", name, "unsupported tensor dtype"))
+                }
+                let elementByteCount = elementBytes.unwrap()
                 elementBytes.free()
-                destroySafeTensorParts(names, tensors)
-                destroyJsonParseResult(result, true)
-                return Err<SafeTensorMetadata, SafeTensorError>(safeTensorError(
-                    "safetensors.dtype", name, "unsupported tensor dtype"))
-            }
-            let elementByteCount = elementBytes.unwrap()
-            elementBytes.free()
-            let shape = Array<UInt64>()
-            var elementCount: UInt64 = 1 as UInt64
-            let shapeValues = shapeJson.getArray()
-            var dimensionIndex = 0
-            while dimensionIndex < shapeValues.length() {
-                let dimensionResult = safeTensorExactUInt(shapeValues[dimensionIndex],
-                    name, "shape")
-                if dimensionResult.isErr() {
-                    let dimensionError = dimensionResult.unwrapErr()
+                let shape = Array<UInt64>()
+                var elementCount: UInt64 = 1 as UInt64
+                let shapeValues = shapeJson.getArray()
+                var dimensionIndex = 0
+                while dimensionIndex < shapeValues.length() {
+                    let dimensionResult = safeTensorExactUInt(shapeValues[dimensionIndex],
+                        name, "shape")
+                    if dimensionResult.isErr() {
+                        let dimensionError = dimensionResult.unwrapErr()
+                        dimensionResult.releaseContainer()
+                        shape.free()
+                        destroySafeTensorParts(names, tensors)
+                        destroyJsonParseResult(result, true)
+                        return Err<SafeTensorMetadata, SafeTensorError>(dimensionError)
+                    }
+                    let dimension = dimensionResult.unwrap()
                     dimensionResult.releaseContainer()
-                    shape.free()
-                    destroySafeTensorParts(names, tensors)
-                    destroyJsonParseResult(result, true)
-                    return Err<SafeTensorMetadata, SafeTensorError>(dimensionError)
+                    if dimension != (0 as UInt64) and
+                        elementCount > (0x7FFFFFFFFFFFFFFF as UInt64) / dimension {
+                        shape.free()
+                        destroySafeTensorParts(names, tensors)
+                        destroyJsonParseResult(result, true)
+                        return Err<SafeTensorMetadata, SafeTensorError>(safeTensorError(
+                            "safetensors.geometry", name, "tensor shape overflows"))
+                    }
+                    elementCount = elementCount * dimension
+                    shape.push(dimension)
+                    dimensionIndex = dimensionIndex + 1
                 }
-                let dimension = dimensionResult.unwrap()
-                dimensionResult.releaseContainer()
-                if dimension != (0 as UInt64) and
-                    elementCount > (0x7FFFFFFFFFFFFFFF as UInt64) / dimension {
-                    shape.free()
-                    destroySafeTensorParts(names, tensors)
-                    destroyJsonParseResult(result, true)
-                    return Err<SafeTensorMetadata, SafeTensorError>(safeTensorError(
-                        "safetensors.geometry", name, "tensor shape overflows"))
-                }
-                elementCount = elementCount * dimension
-                shape.push(dimension)
-                dimensionIndex = dimensionIndex + 1
-            }
-            let offsets = offsetsJson.getArray()
-            let startResult = safeTensorExactUInt(offsets[0], name, "data_offsets[0]")
-            let endResult = safeTensorExactUInt(offsets[1], name, "data_offsets[1]")
-            if startResult.isErr() or endResult.isErr() {
-                if startResult.isErr() { startResult.unwrapErr().free() }
-                if endResult.isErr() { endResult.unwrapErr().free() }
-                startResult.releaseContainer()
-                endResult.releaseContainer()
-                shape.free()
-                destroySafeTensorParts(names, tensors)
-                destroyJsonParseResult(result, true)
-                return Err<SafeTensorMetadata, SafeTensorError>(safeTensorError(
-                    "safetensors.offset", name, "invalid tensor data offsets"))
-            }
-            let start = startResult.unwrap(); let end = endResult.unwrap()
-            startResult.releaseContainer(); endResult.releaseContainer()
-            let byteCount = elementCount * elementByteCount
-            if end < start or end - start != byteCount or
-                start > fileLength - dataStart or
-                end > fileLength - dataStart {
-                shape.free()
-                destroySafeTensorParts(names, tensors)
-                destroyJsonParseResult(result, true)
-                return Err<SafeTensorMetadata, SafeTensorError>(safeTensorError(
-                    "safetensors.range", name,
-                    "tensor byte range does not match shape or file"))
-            }
-            var previous = 0
-            while previous < tensors.length() {
-                let prior = tensors[previous]
-                let priorStart = prior.dataOffset - dataStart
-                let priorEnd = priorStart + prior.dataLength
-                if start < priorEnd and priorStart < end {
+                let offsets = offsetsJson.getArray()
+                let startResult = safeTensorExactUInt(offsets[0], name, "data_offsets[0]")
+                let endResult = safeTensorExactUInt(offsets[1], name, "data_offsets[1]")
+                if startResult.isErr() or endResult.isErr() {
+                    if startResult.isErr() { startResult.unwrapErr().free() }
+                    if endResult.isErr() { endResult.unwrapErr().free() }
+                    startResult.releaseContainer()
+                    endResult.releaseContainer()
                     shape.free()
                     destroySafeTensorParts(names, tensors)
                     destroyJsonParseResult(result, true)
                     return Err<SafeTensorMetadata, SafeTensorError>(safeTensorError(
-                        "safetensors.overlap", name, "tensor byte ranges overlap"))
+                        "safetensors.offset", name, "invalid tensor data offsets"))
                 }
-                previous = previous + 1
+                let start = startResult.unwrap(); let end = endResult.unwrap()
+                startResult.releaseContainer(); endResult.releaseContainer()
+                let byteCount = elementCount * elementByteCount
+                if end < start or end - start != byteCount or
+                    start > fileLength - dataStart or
+                    end > fileLength - dataStart {
+                    shape.free()
+                    destroySafeTensorParts(names, tensors)
+                    destroyJsonParseResult(result, true)
+                    return Err<SafeTensorMetadata, SafeTensorError>(safeTensorError(
+                        "safetensors.range", name,
+                        "tensor byte range does not match shape or file"))
+                }
+                var previous = 0
+                while previous < tensors.length() {
+                    let prior = tensors[previous]
+                    let priorStart = prior.dataOffset - dataStart
+                    let priorEnd = priorStart + prior.dataLength
+                    if start < priorEnd and priorStart < end {
+                        shape.free()
+                        destroySafeTensorParts(names, tensors)
+                        destroyJsonParseResult(result, true)
+                        return Err<SafeTensorMetadata, SafeTensorError>(safeTensorError(
+                            "safetensors.overlap", name, "tensor byte ranges overlap"))
+                    }
+                    previous = previous + 1
+                }
+                let ownedName = seen_string_clone_owned(name)
+                let ownedDtype = seen_string_clone_owned(dtype)
+                names.push(ownedName)
+                tensors.push(TensorBytes{ dataOffset: dataStart + start,
+                    dataLength: byteCount, elementCount: elementCount,
+                    elementBytes: elementByteCount, dtype: ownedDtype,
+                    shape: shape })
             }
-            let ownedName = seen_string_clone_owned(name)
-            let ownedDtype = seen_string_clone_owned(dtype)
-            names.push(ownedName)
-            tensors.push(TensorBytes{ dataOffset: dataStart + start,
-                dataLength: byteCount, elementCount: elementCount,
-                elementBytes: elementByteCount, dtype: ownedDtype,
-                shape: shape })
+            keyIndex = keyIndex + 1
         }
-        keyIndex = keyIndex + 1
-    }
-    // Deterministic insertion sort keeps names and tensor records paired.
-    var index = 1
-    while index < names.length() {
-        var position = index
-        while position > 0 and names[position] < names[position - 1] {
-            let nameSwap = names[position - 1]
-            names[position - 1] = names[position]
-            names[position] = nameSwap
-            let tensorSwap = tensors[position - 1]
-            tensors[position - 1] = tensors[position]
-            tensors[position] = tensorSwap
-            position = position - 1
+        // Deterministic insertion sort keeps names and tensor records paired.
+        var index = 1
+        while index < names.length() {
+            var position = index
+            while position > 0 and names[position] < names[position - 1] {
+                let nameSwap = names[position - 1]
+                names[position - 1] = names[position]
+                names[position] = nameSwap
+                let tensorSwap = tensors[position - 1]
+                tensors[position - 1] = tensors[position]
+                tensors[position] = tensorSwap
+                position = position - 1
+            }
+            index = index + 1
         }
-        index = index + 1
+        // The returned records own copied scalar geometry; the parse tree may go.
+        destroyJsonParseResult(result, true)
+        return Ok<SafeTensorMetadata, SafeTensorError>(SafeTensorMetadata{
+            names: names, tensors: tensors, dataStart: dataStart,
+            fileLength: fileLength, closed: false
+        })
     }
-    // The returned records own copied scalar geometry; the parse tree may go.
-    destroyJsonParseResult(result, true)
-    return Ok<SafeTensorMetadata, SafeTensorError>(SafeTensorMetadata{
-        names: names, tensors: tensors, dataStart: dataStart,
-        fileLength: fileLength, closed: false
-    })
 }

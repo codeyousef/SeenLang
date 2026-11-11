@@ -43,27 +43,29 @@ fun syncFailure(code: String, operation: String, message: String,
 
 fun syncValidateContext(context: OperationContext, operation: String,
     progress: UInt64) r: Result<Bool, SyncError> {
+    unsafe {
 
-    if context.cancellation {
-        return Err<Bool, SyncError>(syncFailure("sync.cancelled", operation,
-            "synchronization operation is cancelled", false, progress))
-    }
-    if context.monotonicDeadline < (0 as Int64) {
-        return Err<Bool, SyncError>(syncFailure("sync.timeout", operation,
-            "synchronization deadline has expired", false, progress))
-    }
-    if context.monotonicDeadline != (9223372036854775807 as Int64) {
-        let now = seen_time_monotonic_nanos()
-        if now < (0 as Int64) {
-            return Err<Bool, SyncError>(syncFailure("sync.unavailable",
-                operation, "monotonic clock is unavailable", true, progress))
+        if context.cancellation {
+            return Err<Bool, SyncError>(syncFailure("sync.cancelled", operation,
+                "synchronization operation is cancelled", false, progress))
         }
-        if now >= context.monotonicDeadline {
+        if context.monotonicDeadline < (0 as Int64) {
             return Err<Bool, SyncError>(syncFailure("sync.timeout", operation,
                 "synchronization deadline has expired", false, progress))
         }
+        if context.monotonicDeadline != (9223372036854775807 as Int64) {
+            let now = seen_time_monotonic_nanos()
+            if now < (0 as Int64) {
+                return Err<Bool, SyncError>(syncFailure("sync.unavailable",
+                    operation, "monotonic clock is unavailable", true, progress))
+            }
+            if now >= context.monotonicDeadline {
+                return Err<Bool, SyncError>(syncFailure("sync.timeout", operation,
+                    "synchronization deadline has expired", false, progress))
+            }
+        }
+        return Ok<Bool, SyncError>(true)
     }
-    return Ok<Bool, SyncError>(true)
 }
 
 fun syncValidateCapacity(capacity: Int, operation: String)

@@ -85,25 +85,27 @@ fun gpuVkDeviceInfo(queue: *const VulkanDeviceQueueCreateInfo, features: *const 
 }
 
 fun gpuVkAbiValid() r: Bool {
-    // repr(C) factory results are native values. Borrow their local storage;
-    // inspect SDK-defined offsets instead of treating a value as a heap handle.
-    let app = gpuVkApplicationInfo()
-    let instance = gpuVkInstanceInfo((&app) as *const VulkanApplicationInfo)
-    var priority = 1.0 as Float32
-    let queue = gpuVkQueueInfo(7 as UInt32, (&priority) as *const Float32)
-    let device = gpuVkDeviceInfo((&queue) as *const VulkanDeviceQueueCreateInfo, (&app) as *const UInt8)
-    let appWords = (&app) as *UInt32
-    let instanceWords = (&instance) as *UInt64
-    let queueWords = (&queue) as *UInt32
-    let queuePointers = (&queue) as *UInt64
-    let deviceWords = (&device) as *UInt32
-    let devicePointers = (&device) as *UInt64
-    return appWords[0] == (0 as UInt32) and appWords[11] == GPU_VK_API_VERSION and
-        instanceWords[3] == ((&app) as UInt64) and
-        queueWords[5] == (7 as UInt32) and queueWords[6] == (1 as UInt32) and
-        queuePointers[4] == ((&priority) as UInt64) and
-        deviceWords[5] == (1 as UInt32) and devicePointers[3] == ((&queue) as UInt64) and
-        devicePointers[8] == ((&app) as UInt64)
+    unsafe {
+        // repr(C) factory results are native values. Borrow their local storage;
+        // inspect SDK-defined offsets instead of treating a value as a heap handle.
+        let app = gpuVkApplicationInfo()
+        let instance = gpuVkInstanceInfo((&app) as *const VulkanApplicationInfo)
+        var priority = 1.0 as Float32
+        let queue = gpuVkQueueInfo(7 as UInt32, (&priority) as *const Float32)
+        let device = gpuVkDeviceInfo((&queue) as *const VulkanDeviceQueueCreateInfo, (&app) as *const UInt8)
+        let appWords = (&app) as *UInt32
+        let instanceWords = (&instance) as *UInt64
+        let queueWords = (&queue) as *UInt32
+        let queuePointers = (&queue) as *UInt64
+        let deviceWords = (&device) as *UInt32
+        let devicePointers = (&device) as *UInt64
+        return appWords[0] == (0 as UInt32) and appWords[11] == GPU_VK_API_VERSION and
+            instanceWords[3] == ((&app) as UInt64) and
+            queueWords[5] == (7 as UInt32) and queueWords[6] == (1 as UInt32) and
+            queuePointers[4] == ((&priority) as UInt64) and
+            deviceWords[5] == (1 as UInt32) and devicePointers[3] == ((&queue) as UInt64) and
+            devicePointers[8] == ((&app) as UInt64)
+    }
 }
 
 fun gpuVkAllocate(bytes: UInt64) r: Result<OwnedBuffer<UInt8>, GpuError> {

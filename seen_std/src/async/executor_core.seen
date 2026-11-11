@@ -143,23 +143,25 @@ class ExecutorObservation {
 /// Each admission owns its metadata snapshot; callers may reuse or change
 /// their original contexts after submission without racing a worker.
 fun executorCopyContext(source: AsyncOperationContext) r: AsyncOperationContext {
-    let limits = source.operation.limits
-    let asyncLimits = source.limits
-    return AsyncOperationContext{operation: OperationContext{
-        cancellation: source.operation.cancellation,
-        monotonicDeadline: source.operation.monotonicDeadline,
-        limits: OperationLimits{maxTargets: limits.maxTargets,
-            maxIdentityBytes: limits.maxIdentityBytes,
-            maxVersionBytes: limits.maxVersionBytes,
-            maxManifestBytes: limits.maxManifestBytes,
-            maxPathBytes: limits.maxPathBytes,
-            maxGraphModules: limits.maxGraphModules,
-            maxGraphEdges: limits.maxGraphEdges,
-            maxGraphDepth: limits.maxGraphDepth},
-        traceId: AsciiString{value: seen_string_clone_owned(source.operation.traceId.value)}},
-        resourceId: seen_string_clone_owned(source.resourceId), fallbackPolicy: source.fallbackPolicy,
-        limits: AsyncLimits.bounded(asyncLimits.maxTasks, asyncLimits.maxReady,
-            asyncLimits.maxTreeDepth, asyncLimits.maxFanOut, asyncLimits.maxPolls)}
+    unsafe {
+        let limits = source.operation.limits
+        let asyncLimits = source.limits
+        return AsyncOperationContext{operation: OperationContext{
+            cancellation: source.operation.cancellation,
+            monotonicDeadline: source.operation.monotonicDeadline,
+            limits: OperationLimits{maxTargets: limits.maxTargets,
+                maxIdentityBytes: limits.maxIdentityBytes,
+                maxVersionBytes: limits.maxVersionBytes,
+                maxManifestBytes: limits.maxManifestBytes,
+                maxPathBytes: limits.maxPathBytes,
+                maxGraphModules: limits.maxGraphModules,
+                maxGraphEdges: limits.maxGraphEdges,
+                maxGraphDepth: limits.maxGraphDepth},
+            traceId: AsciiString{value: seen_string_clone_owned(source.operation.traceId.value)}},
+            resourceId: seen_string_clone_owned(source.resourceId), fallbackPolicy: source.fallbackPolicy,
+            limits: AsyncLimits.bounded(asyncLimits.maxTasks, asyncLimits.maxReady,
+                asyncLimits.maxTreeDepth, asyncLimits.maxFanOut, asyncLimits.maxPolls)}
+    }
 }
 
 fun executorReleaseContext(context: AsyncOperationContext) r: Void {
@@ -173,8 +175,8 @@ fun executorReleaseContext(context: AsyncOperationContext) r: Void {
 // Only snapshots created by executorCopyContext own their string storage.
 // Caller-created contexts may borrow literals and use executorReleaseContext.
 fun executorReleaseSnapshot(context: AsyncOperationContext) r: Void {
-    seen_string_release_owned(context.operation.traceId.value)
-    seen_string_release_owned(context.resourceId)
+    unsafe { seen_string_release_owned(context.operation.traceId.value) }
+    unsafe { seen_string_release_owned(context.resourceId) }
     executorReleaseContext(context)
 }
 
@@ -192,7 +194,7 @@ fun executorReleaseTicket(ticket: ExecutorTicket, releaseJob: Bool) r: Void {
     if releaseJob and not ticket.job.release() {
         abort("executor job destructor violated its ownership contract")
     }
-    seen_pool_free(ticket.job as *Void, 16 as Int64)
+    unsafe { seen_pool_free(ticket.job as *Void, 16 as Int64) }
     executorReleaseSnapshot(ticket.operation)
     if ticket.diagnostic.isSome() { ticket.diagnostic.unwrap().release() }
     if ticket.fallback.isSome() { ticket.fallback.unwrap().release() }
@@ -225,23 +227,27 @@ class ExecutorCore {
     var syncWaiters: Int
 
     fun lock(deadline: Int64) r: Int32 {
-        return seen_sync_mutex_lock_until(this.mutex, deadline)
+        unsafe { return seen_sync_mutex_lock_until(this.mutex, deadline) }
     }
 
     fun unlock() r: Void {
-        if seen_sync_mutex_unlock(this.mutex) != (0 as Int32) {
-            abort("executor mutex ownership was violated")
+        unsafe {
+            if seen_sync_mutex_unlock(this.mutex) != (0 as Int32) {
+                abort("executor mutex ownership was violated")
+            }
         }
     }
 
     fun notify() r: Void {
-        if seen_sync_condition_notify_all(this.changed) != (0 as Int32) {
-            abort("executor condition ownership was violated")
+        unsafe {
+            if seen_sync_condition_notify_all(this.changed) != (0 as Int32) {
+                abort("executor condition ownership was violated")
+            }
         }
     }
 
     fun ownsWorker() r: Bool {
-        return seen_executor_current_owner() == (this as UInt64)
+        unsafe { return seen_executor_current_owner() == (this as UInt64) }
     }
 
     fun progress() r: UInt64 {
@@ -386,75 +392,79 @@ class ExecutorCore {
     /// No pool mutex is held across virtual user code. The ticket stays
     /// owned by the core until a terminal state is published under the lock.
     fun execute(slot: Int, depth: Int) r: Void {
-        let ticket = this.tickets[slot].unwrap()
-        let context = ExecutorTaskContext{core: this, slot: slot,
-            id: ticket.id, depth: depth, operation: ticket.operation}
-        let previousTask = seen_executor_swap_task((slot + 1) * 128 + depth)
-        var succeeded = false
-        var failure = 3 as Int32
-        if not context.isCancelled() {
-            let checked = validateAsyncContext(ticket.operation,
-                "executor.run", 0 as UInt64)
-            if checked.isOkay() { succeeded = ticket.job.run(context) }
-            else {
-                let error = checked.unwrapErr()
-                failure = executorErrorStatus(error)
-                error.free()
+        unsafe {
+            let ticket = this.tickets[slot].unwrap()
+            let context = ExecutorTaskContext{core: this, slot: slot,
+                id: ticket.id, depth: depth, operation: ticket.operation}
+            let previousTask = seen_executor_swap_task((slot + 1) * 128 + depth)
+            var succeeded = false
+            var failure = 3 as Int32
+            if not context.isCancelled() {
+                let checked = validateAsyncContext(ticket.operation,
+                    "executor.run", 0 as UInt64)
+                if checked.isOkay() { succeeded = ticket.job.run(context) }
+                else {
+                    let error = checked.unwrapErr()
+                    failure = executorErrorStatus(error)
+                    error.free()
+                }
+                checked.releaseContainer()
             }
-            checked.releaseContainer()
-        }
-        // A late return retains executor ownership and is reaped as timeout,
-        // even when user code returned success after its deadline.
-        let deadlineStatus = asyncDeadlineStatus(ticket.operation)
-        if deadlineStatus != (0 as Int32) {
-            succeeded = false
-            failure = deadlineStatus
-        }
-        seen_executor_swap_task(previousTask)
-        context.free()
-        if this.lock(EXECUTOR_FOREVER) != (0 as Int32) {
-            abort("executor could not publish task completion")
-        }
-        if ticket.failure != (0 as Int32) {
-            succeeded = false
-            if deadlineStatus == (0 as Int32) { failure = ticket.failure }
-        }
-        if ticket.cancelled {
-            ticket.state = EXECUTOR_CANCELLED
-            ticket.failure = 9 as Int32
-        } else {
-            if succeeded { ticket.state = EXECUTOR_READY }
-            else {
-                ticket.state = EXECUTOR_FAILED
-                ticket.failure = failure
+            // A late return retains executor ownership and is reaped as timeout,
+            // even when user code returned success after its deadline.
+            let deadlineStatus = asyncDeadlineStatus(ticket.operation)
+            if deadlineStatus != (0 as Int32) {
+                succeeded = false
+                failure = deadlineStatus
             }
+            seen_executor_swap_task(previousTask)
+            context.free()
+            if this.lock(EXECUTOR_FOREVER) != (0 as Int32) {
+                abort("executor could not publish task completion")
+            }
+            if ticket.failure != (0 as Int32) {
+                succeeded = false
+                if deadlineStatus == (0 as Int32) { failure = ticket.failure }
+            }
+            if ticket.cancelled {
+                ticket.state = EXECUTOR_CANCELLED
+                ticket.failure = 9 as Int32
+            } else {
+                if succeeded { ticket.state = EXECUTOR_READY }
+                else {
+                    ticket.state = EXECUTOR_FAILED
+                    ticket.failure = failure
+                }
+            }
+            this.running = this.running - 1
+            this.completed = this.completed + (1 as UInt64)
+            this.notify()
+            this.unlock()
         }
-        this.running = this.running - 1
-        this.completed = this.completed + (1 as UInt64)
-        this.notify()
-        this.unlock()
     }
 
     fun workerLoop() r: Int {
-        while true {
-            if this.lock(EXECUTOR_FOREVER) != (0 as Int32) { return 1 }
-            while this.queued == 0 and not this.stopping {
-                let status = seen_sync_condition_wait_until(this.changed,
-                    this.mutex, EXECUTOR_FOREVER)
-                if status != (0 as Int32) {
-                    this.unlock()
-                    abort("executor worker wait failed")
+        unsafe {
+            while true {
+                if this.lock(EXECUTOR_FOREVER) != (0 as Int32) { return 1 }
+                while this.queued == 0 and not this.stopping {
+                    let status = seen_sync_condition_wait_until(this.changed,
+                        this.mutex, EXECUTOR_FOREVER)
+                    if status != (0 as Int32) {
+                        this.unlock()
+                        abort("executor worker wait failed")
+                    }
                 }
-            }
-            if this.queued == 0 and this.stopping {
+                if this.queued == 0 and this.stopping {
+                    this.unlock()
+                    return 0
+                }
+                let slot = this.takeLocked()
                 this.unlock()
-                return 0
+                this.execute(slot, 0)
             }
-            let slot = this.takeLocked()
-            this.unlock()
-            this.execute(slot, 0)
+            return 0
         }
-        return 0
     }
 
     /// Ownership of the compiler-created dyn box transfers on entry, even
@@ -462,13 +472,13 @@ class ExecutorCore {
     fun admit(job: dyn ExecutorJob, operation: AsyncOperationContext)
         r: Result<Int, AsyncError> {
         if this.closed {
-            seen_pool_free(job as *Void, 16 as Int64)
+            unsafe { seen_pool_free(job as *Void, 16 as Int64) }
             return Err<Int, AsyncError>(executorFailure(1 as Int32,
                 "executor.spawn", 0 as UInt64))
         }
         let status = this.lock(operation.operation.monotonicDeadline)
         if status != (0 as Int32) {
-            seen_pool_free(job as *Void, 16 as Int64)
+            unsafe { seen_pool_free(job as *Void, 16 as Int64) }
             return Err<Int, AsyncError>(executorFailure(status,
                 "executor.spawn", 0 as UInt64))
         }
@@ -481,7 +491,7 @@ class ExecutorCore {
             if this.stopping { failed = 1 as Int32 }
             let progress = this.completed
             this.unlock()
-            seen_pool_free(job as *Void, 16 as Int64)
+            unsafe { seen_pool_free(job as *Void, 16 as Int64) }
             return Err<Int, AsyncError>(executorContextFailure(failed,
                 "executor.spawn", progress, operation))
         }
@@ -594,74 +604,78 @@ class ExecutorCore {
     /// Worker callbacks may still submit until stopping is published. A
     /// failed native join preserves the handle and all storage for retry.
     fun shutdown(cancelPending: Bool) r: Int32 {
-        if this.closed or this.stopped { return 0 as Int32 }
-        if this.ownsWorker() { return 1 as Int32 }
-        // Construction acquires synchronization before starting any worker.
-        // The same shutdown path can therefore roll back every prefix.
-        if this.mutex == (0 as UInt64) {
+        unsafe {
+            if this.closed or this.stopped { return 0 as Int32 }
+            if this.ownsWorker() { return 1 as Int32 }
+            // Construction acquires synchronization before starting any worker.
+            // The same shutdown path can therefore roll back every prefix.
+            if this.mutex == (0 as UInt64) {
+                this.stopping = true
+                this.stopped = true
+                return 0 as Int32
+            }
+            let locked = this.lock(EXECUTOR_FOREVER)
+            if locked != (0 as Int32) { return locked }
             this.stopping = true
+            if cancelPending {
+                var i = 0
+                while i < this.tickets.length() {
+                    if this.tickets[i].isSome() {
+                        this.tickets[i].unwrap().cancelled = true
+                    }
+                    i = i + 1
+                }
+            }
+            if this.changed != (0 as UInt64) { this.notify() }
+            this.unlock()
+            var i = 0
+            while i < this.threads.length() {
+                var handle = this.threads[i]
+                let status = seen_executor_thread_join(&handle)
+                this.threads[i] = handle
+                if status != (0 as Int32) { return status }
+                i = i + 1
+            }
             this.stopped = true
             return 0 as Int32
         }
-        let locked = this.lock(EXECUTOR_FOREVER)
-        if locked != (0 as Int32) { return locked }
-        this.stopping = true
-        if cancelPending {
-            var i = 0
-            while i < this.tickets.length() {
-                if this.tickets[i].isSome() {
-                    this.tickets[i].unwrap().cancelled = true
-                }
-                i = i + 1
-            }
-        }
-        if this.changed != (0 as UInt64) { this.notify() }
-        this.unlock()
-        var i = 0
-        while i < this.threads.length() {
-            var handle = this.threads[i]
-            let status = seen_executor_thread_join(&handle)
-            this.threads[i] = handle
-            if status != (0 as Int32) { return status }
-            i = i + 1
-        }
-        this.stopped = true
-        return 0 as Int32
     }
 
     fun close() r: Int32 {
-        if this.closed { return 0 as Int32 }
-        if this.mutex != (0 as UInt64) {
-            let locked = this.lock(EXECUTOR_FOREVER)
-            if locked != (0 as Int32) { return locked }
-            let borrowed = this.syncOwners > 0
-            this.unlock()
-            if borrowed { return 6 as Int32 }
-        }
-        let stopped = this.shutdown(true)
-        if stopped != (0 as Int32) { return stopped }
-        // Destroy native resources before discarding arrays so a failed
-        // destroy preserves a fully retryable, stopped core.
-        let conditionStatus = seen_sync_condition_destroy(&this.changed)
-        if conditionStatus != (0 as Int32) { return conditionStatus }
-        let mutexStatus = seen_sync_mutex_destroy(&this.mutex)
-        if mutexStatus != (0 as Int32) { return mutexStatus }
-        var i = 0
-        while i < this.tickets.length() {
-            if this.tickets[i].isSome() {
-                let ticket = this.tickets[i].unwrap()
-                executorReleaseTicket(ticket, true)
+        unsafe {
+            if this.closed { return 0 as Int32 }
+            if this.mutex != (0 as UInt64) {
+                let locked = this.lock(EXECUTOR_FOREVER)
+                if locked != (0 as Int32) { return locked }
+                let borrowed = this.syncOwners > 0
+                this.unlock()
+                if borrowed { return 6 as Int32 }
             }
-            this.tickets[i].free()
-            i = i + 1
+            let stopped = this.shutdown(true)
+            if stopped != (0 as Int32) { return stopped }
+            // Destroy native resources before discarding arrays so a failed
+            // destroy preserves a fully retryable, stopped core.
+            let conditionStatus = seen_sync_condition_destroy(&this.changed)
+            if conditionStatus != (0 as Int32) { return conditionStatus }
+            let mutexStatus = seen_sync_mutex_destroy(&this.mutex)
+            if mutexStatus != (0 as Int32) { return mutexStatus }
+            var i = 0
+            while i < this.tickets.length() {
+                if this.tickets[i].isSome() {
+                    let ticket = this.tickets[i].unwrap()
+                    executorReleaseTicket(ticket, true)
+                }
+                this.tickets[i].free()
+                i = i + 1
+            }
+            this.threads.free()
+            this.queue.free()
+            this.tickets.free()
+            this.freeSlots.free()
+            this.closed = true
+            this.outstanding = 0
+            return 0 as Int32
         }
-        this.threads.free()
-        this.queue.free()
-        this.tickets.free()
-        this.freeSlots.free()
-        this.closed = true
-        this.outstanding = 0
-        return 0 as Int32
     }
 }
 
@@ -684,19 +698,21 @@ class ExecutorTaskContext {
     fun panicPolicy() r: TaskPanicPolicy { return TaskPanicPolicy.CooperativeFailure }
 
     fun capture() r: Result<TaskCapture, AsyncError> {
-        if not this.isCurrent() {
-            return Err<TaskCapture, AsyncError>(executorFailure(1 as Int32, "task.capture", 0 as UInt64))
+        unsafe {
+            if not this.isCurrent() {
+                return Err<TaskCapture, AsyncError>(executorFailure(1 as Int32, "task.capture", 0 as UInt64))
+            }
+            let checked = this.checkpoint()
+            if checked.isErr() {
+                let error = checked.unwrapErr(); checked.releaseContainer(); return Err<TaskCapture, AsyncError>(error)
+            }
+            checked.releaseContainer()
+            return Ok<TaskCapture, AsyncError>(TaskCapture{
+                resourceId: seen_string_clone_owned(this.operation.resourceId),
+                traceId: seen_string_clone_owned(this.operation.operation.traceId.value),
+                deadline: this.operation.operation.monotonicDeadline,
+                fallbackPolicy: this.operation.fallbackPolicy, depth: this.depth})
         }
-        let checked = this.checkpoint()
-        if checked.isErr() {
-            let error = checked.unwrapErr(); checked.releaseContainer(); return Err<TaskCapture, AsyncError>(error)
-        }
-        checked.releaseContainer()
-        return Ok<TaskCapture, AsyncError>(TaskCapture{
-            resourceId: seen_string_clone_owned(this.operation.resourceId),
-            traceId: seen_string_clone_owned(this.operation.operation.traceId.value),
-            deadline: this.operation.operation.monotonicDeadline,
-            fallbackPolicy: this.operation.fallbackPolicy, depth: this.depth})
     }
     fun checkpoint() r: Result<Bool, AsyncError> {
         let progress = this.core.taskProgress(this.slot, this.id)
@@ -798,8 +814,8 @@ class ExecutorTaskContext {
 
 // Task slot and bounded helping depth share the existing opaque OS TLS
 // integer. Encoding belongs to Seen; no scheduler metadata policy enters C.
-fun executorCurrentSlot() r: Int { return seen_executor_current_task() / 128 - 1 }
-fun executorCurrentDepth() r: Int { return seen_executor_current_task() % 128 }
+fun executorCurrentSlot() r: Int { unsafe { return seen_executor_current_task() / 128 - 1 } }
+fun executorCurrentDepth() r: Int { unsafe { return seen_executor_current_task() % 128 } }
 
 fun executorStopStatusLocked(core: ExecutorCore, context: AsyncOperationContext)
     r: Int32 {
@@ -832,28 +848,30 @@ fun executorJoinParkOrHelpLocked(core: ExecutorCore, context: AsyncOperationCont
 
 fun executorParkOrHelpPolicyLocked(core: ExecutorCore, context: AsyncOperationContext,
     allowNestedPark: Bool) r: Int32 {
-    let stop = executorStopStatusLocked(core, context)
-    if stop != (0 as Int32) { return stop }
-    if core.ownsWorker() and core.queued > 0 {
-        let depth = executorCurrentDepth()
-        if depth >= core.limits.helpDepth or depth >= context.limits.maxTreeDepth {
-            return 2 as Int32
+    unsafe {
+        let stop = executorStopStatusLocked(core, context)
+        if stop != (0 as Int32) { return stop }
+        if core.ownsWorker() and core.queued > 0 {
+            let depth = executorCurrentDepth()
+            if depth >= core.limits.helpDepth or depth >= context.limits.maxTreeDepth {
+                return 2 as Int32
+            }
+            let next = core.takeLocked()
+            core.unlock()
+            core.execute(next, depth + 1)
+            if core.lock(EXECUTOR_FOREVER) != (0 as Int32) {
+                abort("async synchronization helping could not reacquire executor")
+            }
+            return 0 as Int32
         }
-        let next = core.takeLocked()
-        core.unlock()
-        core.execute(next, depth + 1)
-        if core.lock(EXECUTOR_FOREVER) != (0 as Int32) {
-            abort("async synchronization helping could not reacquire executor")
-        }
-        return 0 as Int32
+        // A nested helping frame cannot suspend its outer producer/participant.
+        // With no ready work, reject instead of deadlocking that dependency.
+        if not allowNestedPark and core.ownsWorker() and executorCurrentDepth() > 0 { return 2 as Int32 }
+        if core.syncWaiters >= core.limits.tasks { return 2 as Int32 }
+        core.syncWaiters = core.syncWaiters + 1
+        let status = seen_sync_condition_wait_until(core.changed, core.mutex,
+            context.operation.monotonicDeadline)
+        core.syncWaiters = core.syncWaiters - 1
+        return status
     }
-    // A nested helping frame cannot suspend its outer producer/participant.
-    // With no ready work, reject instead of deadlocking that dependency.
-    if not allowNestedPark and core.ownsWorker() and executorCurrentDepth() > 0 { return 2 as Int32 }
-    if core.syncWaiters >= core.limits.tasks { return 2 as Int32 }
-    core.syncWaiters = core.syncWaiters + 1
-    let status = seen_sync_condition_wait_until(core.changed, core.mutex,
-        context.operation.monotonicDeadline)
-    core.syncWaiters = core.syncWaiters - 1
-    return status
 }

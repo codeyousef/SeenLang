@@ -39,14 +39,16 @@ class GpuVulkanPipelineDevice {
         return Ok<GpuVulkanPipelineDevice, GpuError>(GpuVulkanPipelineDevice{metadata: metadata, providerId: provider.domain, ordinal: record.ordinal, apiVersion: apiVersion, nativePhysical: record.physical, queueFamily: record.family})
     }
     fun matches(borrow info: GpuDeviceInfo) r: Bool {
-        if this.providerId != info.identity.providerId or this.ordinal != info.identity.ordinal or info.identity.uuid.length() != 32 { return false }
-        if this.apiVersion != gpuVkU32(this.metadata.buffers[0], 16 as UInt64) { return false }
-        let hex = "0123456789abcdef"; var i = 0
-        while i < 16 { let byte = this.metadata.buffers[1].data[16 + i] as Int
-            if info.identity.uuid.byteAt(i * 2) != hex.byteAt(byte / 16) or info.identity.uuid.byteAt(i * 2 + 1) != hex.byteAt(byte % 16) { return false }; i = i + 1
+        unsafe {
+            if this.providerId != info.identity.providerId or this.ordinal != info.identity.ordinal or info.identity.uuid.length() != 32 { return false }
+            if this.apiVersion != gpuVkU32(this.metadata.buffers[0], 16 as UInt64) { return false }
+            let hex = "0123456789abcdef"; var i = 0
+            while i < 16 { let byte = this.metadata.buffers[1].data[16 + i] as Int
+                if info.identity.uuid.byteAt(i * 2) != hex.byteAt(byte / 16) or info.identity.uuid.byteAt(i * 2 + 1) != hex.byteAt(byte % 16) { return false }; i = i + 1
+            }
+            let driver = (gpuVkU32(this.metadata.buffers[0], 20 as UInt64) as Int).toString()
+            let valid = driver == info.driverVersion; seen_string_release_owned(driver); return valid
         }
-        let driver = (gpuVkU32(this.metadata.buffers[0], 20 as UInt64) as Int).toString()
-        let valid = driver == info.driverVersion; seen_string_release_owned(driver); return valid
     }
     fun release() r: Void { this.metadata.release(); this.free() }
 }

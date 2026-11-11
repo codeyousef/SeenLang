@@ -47,71 +47,91 @@ class MappedWindow {
     var length: UInt64
 
     fun validate() r: Result<Bool, MmapError> {
-        let status = seen_mapped_window_validate(this.handle)
-        if status != MMAP_OK {
-            return Err<Bool, MmapError>(mmapFailure(status, "validate"))
+        unsafe {
+            let status = seen_mapped_window_validate(this.handle)
+            if status != MMAP_OK {
+                return Err<Bool, MmapError>(mmapFailure(status, "validate"))
+            }
+            return Ok<Bool, MmapError>(true)
         }
-        return Ok<Bool, MmapError>(true)
     }
 
     fun prefetch() r: Result<Bool, MmapError> {
-        let status = seen_mapped_window_advise(this.handle, 3 as Int32)
-        if status != MMAP_OK {
-            return Err<Bool, MmapError>(mmapFailure(status, "prefetch"))
+        unsafe {
+            let status = seen_mapped_window_advise(this.handle, 3 as Int32)
+            if status != MMAP_OK {
+                return Err<Bool, MmapError>(mmapFailure(status, "prefetch"))
+            }
+            return Ok<Bool, MmapError>(true)
         }
-        return Ok<Bool, MmapError>(true)
     }
 
     fun sequential() r: Result<Bool, MmapError> {
-        let status = seen_mapped_window_advise(this.handle, 1 as Int32)
-        if status != MMAP_OK { return Err<Bool, MmapError>(mmapFailure(status, "sequential")) }
-        return Ok<Bool, MmapError>(true)
+        unsafe {
+            let status = seen_mapped_window_advise(this.handle, 1 as Int32)
+            if status != MMAP_OK { return Err<Bool, MmapError>(mmapFailure(status, "sequential")) }
+            return Ok<Bool, MmapError>(true)
+        }
     }
 
     fun randomAccess() r: Result<Bool, MmapError> {
-        let status = seen_mapped_window_advise(this.handle, 2 as Int32)
-        if status != MMAP_OK { return Err<Bool, MmapError>(mmapFailure(status, "random")) }
-        return Ok<Bool, MmapError>(true)
+        unsafe {
+            let status = seen_mapped_window_advise(this.handle, 2 as Int32)
+            if status != MMAP_OK { return Err<Bool, MmapError>(mmapFailure(status, "random")) }
+            return Ok<Bool, MmapError>(true)
+        }
     }
 
     fun preferHugePages() r: Result<Bool, MmapError> {
-        let status = seen_mapped_window_advise(this.handle, 4 as Int32)
-        if status != MMAP_OK { return Err<Bool, MmapError>(mmapFailure(status, "huge-pages")) }
-        return Ok<Bool, MmapError>(true)
+        unsafe {
+            let status = seen_mapped_window_advise(this.handle, 4 as Int32)
+            if status != MMAP_OK { return Err<Bool, MmapError>(mmapFailure(status, "huge-pages")) }
+            return Ok<Bool, MmapError>(true)
+        }
     }
 
     fun discardPages() r: Result<Bool, MmapError> {
-        let status = seen_mapped_window_advise(this.handle, 5 as Int32)
-        if status != MMAP_OK { return Err<Bool, MmapError>(mmapFailure(status, "discard")) }
-        return Ok<Bool, MmapError>(true)
+        unsafe {
+            let status = seen_mapped_window_advise(this.handle, 5 as Int32)
+            if status != MMAP_OK { return Err<Bool, MmapError>(mmapFailure(status, "discard")) }
+            return Ok<Bool, MmapError>(true)
+        }
     }
 
     fun lockPages() r: Result<Bool, MmapError> {
-        let status = seen_mapped_window_lock(this.handle)
-        if status != MMAP_OK { return Err<Bool, MmapError>(mmapFailure(status, "lock")) }
-        return Ok<Bool, MmapError>(true)
+        unsafe {
+            let status = seen_mapped_window_lock(this.handle)
+            if status != MMAP_OK { return Err<Bool, MmapError>(mmapFailure(status, "lock")) }
+            return Ok<Bool, MmapError>(true)
+        }
     }
 
     fun unlockPages() r: Result<Bool, MmapError> {
-        let status = seen_mapped_window_unlock(this.handle)
-        if status != MMAP_OK { return Err<Bool, MmapError>(mmapFailure(status, "unlock")) }
-        return Ok<Bool, MmapError>(true)
+        unsafe {
+            let status = seen_mapped_window_unlock(this.handle)
+            if status != MMAP_OK { return Err<Bool, MmapError>(mmapFailure(status, "unlock")) }
+            return Ok<Bool, MmapError>(true)
+        }
     }
 
     fun bindNuma(node: Int32) r: Result<Bool, MmapError> {
-        let status = seen_mapped_window_bind_numa(this.handle, node)
-        if status != MMAP_OK { return Err<Bool, MmapError>(mmapFailure(status, "numa")) }
-        return Ok<Bool, MmapError>(true)
+        unsafe {
+            let status = seen_mapped_window_bind_numa(this.handle, node)
+            if status != MMAP_OK { return Err<Bool, MmapError>(mmapFailure(status, "numa")) }
+            return Ok<Bool, MmapError>(true)
+        }
     }
 
     fun close() r: Result<Bool, MmapError> {
-        let status = seen_mapped_window_close(&this.handle)
-        if status != MMAP_OK {
-            return Err<Bool, MmapError>(mmapFailure(status, "close-window"))
+        unsafe {
+            let status = seen_mapped_window_close(&this.handle)
+            if status != MMAP_OK {
+                return Err<Bool, MmapError>(mmapFailure(status, "close-window"))
+            }
+            this.data = null as *const UInt8
+            this.length = 0 as UInt64
+            return Ok<Bool, MmapError>(true)
         }
-        this.data = null as *const UInt8
-        this.length = 0 as UInt64
-        return Ok<Bool, MmapError>(true)
     }
 }
 
@@ -121,48 +141,56 @@ class MappedFile {
     var length: UInt64
 
     static fun openReadonly(path: String) r: Result<MappedFile, MmapError> {
-        var handle: UInt64 = 0 as UInt64
-        var length: UInt64 = 0 as UInt64
-        let status = seen_mapped_file_open_readonly_string(path,
-            &handle, &length)
-        if status != MMAP_OK {
-            return Err<MappedFile, MmapError>(mmapFailure(status, "open"))
+        unsafe {
+            var handle: UInt64 = 0 as UInt64
+            var length: UInt64 = 0 as UInt64
+            let status = seen_mapped_file_open_readonly_string(path,
+                &handle, &length)
+            if status != MMAP_OK {
+                return Err<MappedFile, MmapError>(mmapFailure(status, "open"))
+            }
+            return Ok<MappedFile, MmapError>(MappedFile{
+                handle: handle, length: length
+            })
         }
-        return Ok<MappedFile, MmapError>(MappedFile{
-            handle: handle, length: length
-        })
     }
 
     fun lenBytes() r: Result<UInt64, MmapError> {
-        var current: UInt64 = 0 as UInt64
-        let status = seen_mapped_file_length(this.handle, &current)
-        if status != MMAP_OK {
-            return Err<UInt64, MmapError>(mmapFailure(status, "length"))
+        unsafe {
+            var current: UInt64 = 0 as UInt64
+            let status = seen_mapped_file_length(this.handle, &current)
+            if status != MMAP_OK {
+                return Err<UInt64, MmapError>(mmapFailure(status, "length"))
+            }
+            return Ok<UInt64, MmapError>(current)
         }
-        return Ok<UInt64, MmapError>(current)
     }
 
     fun window(offset: UInt64, length: UInt64)
         r: Result<MappedWindow, MmapError> {
-        var handle: UInt64 = 0 as UInt64
-        var data: *const UInt8 = null as *const UInt8
-        let status = seen_mapped_file_window(this.handle, offset, length,
-            &handle, &data)
-        if status != MMAP_OK {
-            return Err<MappedWindow, MmapError>(mmapFailure(status, "window"))
+        unsafe {
+            var handle: UInt64 = 0 as UInt64
+            var data: *const UInt8 = null as *const UInt8
+            let status = seen_mapped_file_window(this.handle, offset, length,
+                &handle, &data)
+            if status != MMAP_OK {
+                return Err<MappedWindow, MmapError>(mmapFailure(status, "window"))
+            }
+            return Ok<MappedWindow, MmapError>(MappedWindow{
+                handle: handle, data: data, offset: offset, length: length
+            })
         }
-        return Ok<MappedWindow, MmapError>(MappedWindow{
-            handle: handle, data: data, offset: offset, length: length
-        })
     }
 
     fun close() r: Result<Bool, MmapError> {
-        let status = seen_mapped_file_close(&this.handle)
-        if status != MMAP_OK {
-            return Err<Bool, MmapError>(mmapFailure(status, "close-file"))
+        unsafe {
+            let status = seen_mapped_file_close(&this.handle)
+            if status != MMAP_OK {
+                return Err<Bool, MmapError>(mmapFailure(status, "close-file"))
+            }
+            this.length = 0 as UInt64
+            return Ok<Bool, MmapError>(true)
         }
-        this.length = 0 as UInt64
-        return Ok<Bool, MmapError>(true)
     }
 }
 
@@ -172,32 +200,36 @@ class MappedFile {
 /// application cleanup policy.
 fun closeMappedWindow(window: MappedWindow)
     r: Result<Bool, MappedWindowCloseFailure> {
+    unsafe {
 
-    let status = seen_mapped_window_close(&window.handle)
-    if status != MMAP_OK {
-        return Err<Bool, MappedWindowCloseFailure>(
-            MappedWindowCloseFailure{
-                owner: window,
-                error: mmapFailure(status, "close-window")
-            })
+        let status = seen_mapped_window_close(&window.handle)
+        if status != MMAP_OK {
+            return Err<Bool, MappedWindowCloseFailure>(
+                MappedWindowCloseFailure{
+                    owner: window,
+                    error: mmapFailure(status, "close-window")
+                })
+        }
+        window.data = null as *const UInt8
+        window.length = 0 as UInt64
+        return Ok<Bool, MappedWindowCloseFailure>(true)
     }
-    window.data = null as *const UInt8
-    window.length = 0 as UInt64
-    return Ok<Bool, MappedWindowCloseFailure>(true)
 }
 
 /// Consume a file on success and preserve the sole owner inside the typed
 /// failure on busy/native-close errors. Retrying consumes that returned owner.
 fun closeMappedFile(file: MappedFile)
     r: Result<Bool, MappedFileCloseFailure> {
+    unsafe {
 
-    let status = seen_mapped_file_close(&file.handle)
-    if status != MMAP_OK {
-        return Err<Bool, MappedFileCloseFailure>(MappedFileCloseFailure{
-            owner: file,
-            error: mmapFailure(status, "close-file")
-        })
+        let status = seen_mapped_file_close(&file.handle)
+        if status != MMAP_OK {
+            return Err<Bool, MappedFileCloseFailure>(MappedFileCloseFailure{
+                owner: file,
+                error: mmapFailure(status, "close-file")
+            })
+        }
+        file.length = 0 as UInt64
+        return Ok<Bool, MappedFileCloseFailure>(true)
     }
-    file.length = 0 as UInt64
-    return Ok<Bool, MappedFileCloseFailure>(true)
 }

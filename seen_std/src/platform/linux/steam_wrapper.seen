@@ -208,65 +208,67 @@ class Steam {
     or if the app needs to be restarted through Steam.
     ///
     static fun init(appId: UInt32) r: Result<Steam, SeenError> {
-        // Check if Steam is running
-        if not steam_is_running() {
-            return steamWrapperFailure<Steam>("initialize", "Steam is not running")
+        unsafe {
+            // Check if Steam is running
+            if not steam_is_running() {
+                return steamWrapperFailure<Steam>("initialize", "Steam is not running")
+            }
+
+            // Check if we need to restart via Steam
+            if steam_restart_app_if_necessary(appId as Int) {
+                return steamWrapperFailure<Steam>("initialize",
+                    "application must be launched through Steam")
+            }
+
+            // Initialize Steam API
+            let result = SteamAPI_Init()
+            if result == 0 {
+                return steamWrapperFailure<Steam>("initialize",
+                    "failed to initialize Steam API")
+            }
+
+            // Get interface pointers
+            let userPtr = SteamAPI_SteamUser_v023()
+            let friendsPtr = SteamAPI_SteamFriends_v017()
+            let utilsPtr = SteamAPI_SteamUtils_v010()
+            let statsPtr = SteamAPI_SteamUserStats_v012()
+            let appsPtr = SteamAPI_SteamApps_v008()
+            let inputPtr = SteamAPI_SteamInput_v006()
+            let storagePtr = SteamAPI_SteamRemoteStorage_v016()
+
+            var steam = Steam {
+                initialized: true,
+                appId: appId,
+                steamUser: userPtr,
+                steamFriends: friendsPtr,
+                steamUtils: utilsPtr,
+                steamUserStats: statsPtr,
+                steamApps: appsPtr,
+                steamInput: inputPtr,
+                steamRemoteStorage: storagePtr,
+                statsReceived: false
+            }
+
+            // Request stats (async - need to run callbacks to receive)
+            if statsPtr != null {
+                let _ = SteamAPI_ISteamUserStats_RequestCurrentStats(statsPtr)
+            }
+
+            return Ok(steam)
         }
-
-        // Check if we need to restart via Steam
-        if steam_restart_app_if_necessary(appId as Int) {
-            return steamWrapperFailure<Steam>("initialize",
-                "application must be launched through Steam")
-        }
-
-        // Initialize Steam API
-        let result = SteamAPI_Init()
-        if result == 0 {
-            return steamWrapperFailure<Steam>("initialize",
-                "failed to initialize Steam API")
-        }
-
-        // Get interface pointers
-        let userPtr = SteamAPI_SteamUser_v023()
-        let friendsPtr = SteamAPI_SteamFriends_v017()
-        let utilsPtr = SteamAPI_SteamUtils_v010()
-        let statsPtr = SteamAPI_SteamUserStats_v012()
-        let appsPtr = SteamAPI_SteamApps_v008()
-        let inputPtr = SteamAPI_SteamInput_v006()
-        let storagePtr = SteamAPI_SteamRemoteStorage_v016()
-
-        var steam = Steam {
-            initialized: true,
-            appId: appId,
-            steamUser: userPtr,
-            steamFriends: friendsPtr,
-            steamUtils: utilsPtr,
-            steamUserStats: statsPtr,
-            steamApps: appsPtr,
-            steamInput: inputPtr,
-            steamRemoteStorage: storagePtr,
-            statsReceived: false
-        }
-
-        // Request stats (async - need to run callbacks to receive)
-        if statsPtr != null {
-            let _ = SteamAPI_ISteamUserStats_RequestCurrentStats(statsPtr)
-        }
-
-        return Ok(steam)
     }
 
     // Run Steam callbacks - call this regularly
     fun runCallbacks() r: Void {
         if this.initialized {
-            SteamAPI_RunCallbacks()
+            unsafe { SteamAPI_RunCallbacks() }
         }
     }
 
     // Shutdown Steam API
     fun shutdown() r: Void {
         if this.initialized {
-            SteamAPI_Shutdown()
+            unsafe { SteamAPI_Shutdown() }
             this.initialized = false
         }
     }
@@ -276,34 +278,40 @@ class Steam {
         if not this.initialized or this.steamUser == null {
             return false
         }
-        return SteamAPI_ISteamUser_BLoggedOn(this.steamUser) != 0
+        unsafe { return SteamAPI_ISteamUser_BLoggedOn(this.steamUser) != 0 }
     }
 
     // Get current user's Steam ID
     fun getSteamId() r: SteamID {
-        if not this.initialized or this.steamUser == null {
-            return SteamID.new(0)
+        unsafe {
+            if not this.initialized or this.steamUser == null {
+                return SteamID.new(0)
+            }
+            let id = SteamAPI_ISteamUser_GetSteamID(this.steamUser)
+            return SteamID.new(id)
         }
-        let id = SteamAPI_ISteamUser_GetSteamID(this.steamUser)
-        return SteamID.new(id)
     }
 
     // Get current user's display name
     fun getPersonaName() r: String {
-        if not this.initialized or this.steamFriends == null {
-            return ""
+        unsafe {
+            if not this.initialized or this.steamFriends == null {
+                return ""
+            }
+            let cstr = SteamAPI_ISteamFriends_GetPersonaName(this.steamFriends)
+            return cstr_to_string(cstr)
         }
-        let cstr = SteamAPI_ISteamFriends_GetPersonaName(this.steamFriends)
-        return cstr_to_string(cstr)
     }
 
     // Get current user's online state
     fun getPersonaState() r: PersonaState {
-        if not this.initialized or this.steamFriends == null {
-            return PersonaState.Offline
+        unsafe {
+            if not this.initialized or this.steamFriends == null {
+                return PersonaState.Offline
+            }
+            let state = SteamAPI_ISteamFriends_GetPersonaState(this.steamFriends)
+            return parsePersonaState(state as Int)
         }
-        let state = SteamAPI_ISteamFriends_GetPersonaState(this.steamFriends)
-        return parsePersonaState(state as Int)
     }
 
     // Get Steam level
@@ -311,7 +319,7 @@ class Steam {
         if not this.initialized or this.steamUser == null {
             return 0
         }
-        return SteamAPI_ISteamUser_GetPlayerSteamLevel(this.steamUser) as Int
+        unsafe { return SteamAPI_ISteamUser_GetPlayerSteamLevel(this.steamUser) as Int }
     }
 
     // Get number of friends
@@ -319,7 +327,7 @@ class Steam {
         if not this.initialized or this.steamFriends == null {
             return 0
         }
-        return SteamAPI_ISteamFriends_GetFriendCount(this.steamFriends, k_EFriendFlagImmediate as Int32) as Int
+        unsafe { return SteamAPI_ISteamFriends_GetFriendCount(this.steamFriends, k_EFriendFlagImmediate as Int32) as Int }
     }
 
     // Set rich presence (shows in friends list)
@@ -327,27 +335,27 @@ class Steam {
         if not this.initialized or this.steamFriends == null {
             return false
         }
-        return SteamAPI_ISteamFriends_SetRichPresence(this.steamFriends, key.toCString(), value.toCString()) != 0
+        unsafe { return SteamAPI_ISteamFriends_SetRichPresence(this.steamFriends, key.toCString(), value.toCString()) != 0 }
     }
 
     // Clear rich presence
     fun clearRichPresence() r: Void {
         if this.initialized and this.steamFriends != null {
-            SteamAPI_ISteamFriends_ClearRichPresence(this.steamFriends)
+            unsafe { SteamAPI_ISteamFriends_ClearRichPresence(this.steamFriends) }
         }
     }
 
     // Open Steam overlay
     fun activateOverlay(dialog: String) r: Void {
         if this.initialized and this.steamFriends != null {
-            SteamAPI_ISteamFriends_ActivateGameOverlay(this.steamFriends, dialog.toCString())
+            unsafe { SteamAPI_ISteamFriends_ActivateGameOverlay(this.steamFriends, dialog.toCString()) }
         }
     }
 
     // Open Steam overlay to URL
     fun activateOverlayToUrl(url: String) r: Void {
         if this.initialized and this.steamFriends != null {
-            SteamAPI_ISteamFriends_ActivateGameOverlayToWebPage(this.steamFriends, url.toCString(), 0 as Int32)
+            unsafe { SteamAPI_ISteamFriends_ActivateGameOverlayToWebPage(this.steamFriends, url.toCString(), 0 as Int32) }
         }
     }
 
@@ -356,13 +364,13 @@ class Steam {
         if not this.initialized or this.steamUtils == null {
             return false
         }
-        return SteamAPI_ISteamUtils_IsOverlayEnabled(this.steamUtils) != 0
+        unsafe { return SteamAPI_ISteamUtils_IsOverlayEnabled(this.steamUtils) != 0 }
     }
 
     // Set overlay notification position
     fun setOverlayPosition(pos: OverlayPosition) r: Void {
         if this.initialized and this.steamUtils != null {
-            SteamAPI_ISteamUtils_SetOverlayNotificationPosition(this.steamUtils, overlayPositionToInt(pos) as Int32)
+            unsafe { SteamAPI_ISteamUtils_SetOverlayNotificationPosition(this.steamUtils, overlayPositionToInt(pos) as Int32) }
         }
     }
 
@@ -371,16 +379,18 @@ class Steam {
         if not this.initialized or this.steamUtils == null {
             return this.appId
         }
-        return SteamAPI_ISteamUtils_GetAppID(this.steamUtils)
+        unsafe { return SteamAPI_ISteamUtils_GetAppID(this.steamUtils) }
     }
 
     // Get user's country code
     fun getCountry() r: String {
-        if not this.initialized or this.steamUtils == null {
-            return ""
+        unsafe {
+            if not this.initialized or this.steamUtils == null {
+                return ""
+            }
+            let cstr = SteamAPI_ISteamUtils_GetIPCountry(this.steamUtils)
+            return cstr_to_string(cstr)
         }
-        let cstr = SteamAPI_ISteamUtils_GetIPCountry(this.steamUtils)
-        return cstr_to_string(cstr)
     }
 
     // Get server time
@@ -388,7 +398,7 @@ class Steam {
         if not this.initialized or this.steamUtils == null {
             return 0
         }
-        return SteamAPI_ISteamUtils_GetServerRealTime(this.steamUtils)
+        unsafe { return SteamAPI_ISteamUtils_GetServerRealTime(this.steamUtils) }
     }
 
     // Check if running on Steam Deck
@@ -396,7 +406,7 @@ class Steam {
         if not this.initialized or this.steamUtils == null {
             return false
         }
-        return SteamAPI_ISteamUtils_IsSteamRunningOnSteamDeck(this.steamUtils) != 0
+        unsafe { return SteamAPI_ISteamUtils_IsSteamRunningOnSteamDeck(this.steamUtils) != 0 }
     }
 
     // Check if in Big Picture mode
@@ -404,16 +414,18 @@ class Steam {
         if not this.initialized or this.steamUtils == null {
             return false
         }
-        return SteamAPI_ISteamUtils_IsSteamInBigPictureMode(this.steamUtils) != 0
+        unsafe { return SteamAPI_ISteamUtils_IsSteamInBigPictureMode(this.steamUtils) != 0 }
     }
 
     // Get game language
     fun getGameLanguage() r: String {
-        if not this.initialized or this.steamApps == null {
-            return "english"
+        unsafe {
+            if not this.initialized or this.steamApps == null {
+                return "english"
+            }
+            let cstr = SteamAPI_ISteamApps_GetCurrentGameLanguage(this.steamApps)
+            return cstr_to_string(cstr)
         }
-        let cstr = SteamAPI_ISteamApps_GetCurrentGameLanguage(this.steamApps)
-        return cstr_to_string(cstr)
     }
 
     // Check if user owns the app
@@ -421,7 +433,7 @@ class Steam {
         if not this.initialized or this.steamApps == null {
             return false
         }
-        return SteamAPI_ISteamApps_BIsSubscribed(this.steamApps) != 0
+        unsafe { return SteamAPI_ISteamApps_BIsSubscribed(this.steamApps) != 0 }
     }
 
     // Check if DLC is installed
@@ -429,7 +441,7 @@ class Steam {
         if not this.initialized or this.steamApps == null {
             return false
         }
-        return SteamAPI_ISteamApps_BIsDlcInstalled(this.steamApps, dlcAppId) != 0
+        unsafe { return SteamAPI_ISteamApps_BIsDlcInstalled(this.steamApps, dlcAppId) != 0 }
     }
 
     // Get DLC count
@@ -437,139 +449,157 @@ class Steam {
         if not this.initialized or this.steamApps == null {
             return 0
         }
-        return SteamAPI_ISteamApps_GetDLCCount(this.steamApps) as Int
+        unsafe { return SteamAPI_ISteamApps_GetDLCCount(this.steamApps) as Int }
     }
 
     // Achievement functions
     fun unlockAchievement(name: String) r: Bool {
-        if not this.initialized or this.steamUserStats == null {
+        unsafe {
+            if not this.initialized or this.steamUserStats == null {
+                return false
+            }
+            let result = SteamAPI_ISteamUserStats_SetAchievement(this.steamUserStats, name.toCString())
+            if result != 0 {
+                // Store stats to sync
+                let _ = SteamAPI_ISteamUserStats_StoreStats(this.steamUserStats)
+                return true
+            }
             return false
         }
-        let result = SteamAPI_ISteamUserStats_SetAchievement(this.steamUserStats, name.toCString())
-        if result != 0 {
-            // Store stats to sync
-            let _ = SteamAPI_ISteamUserStats_StoreStats(this.steamUserStats)
-            return true
-        }
-        return false
     }
 
     fun isAchievementUnlocked(name: String) r: Bool {
-        if not this.initialized or this.steamUserStats == null {
-            return false
+        unsafe {
+            if not this.initialized or this.steamUserStats == null {
+                return false
+            }
+            var achieved: Int32 = 0
+            let result = SteamAPI_ISteamUserStats_GetAchievement(this.steamUserStats, name.toCString(), &achieved)
+            return result != 0 and achieved != 0
         }
-        var achieved: Int32 = 0
-        let result = SteamAPI_ISteamUserStats_GetAchievement(this.steamUserStats, name.toCString(), &achieved)
-        return result != 0 and achieved != 0
     }
 
     fun clearAchievement(name: String) r: Bool {
-        if not this.initialized or this.steamUserStats == null {
+        unsafe {
+            if not this.initialized or this.steamUserStats == null {
+                return false
+            }
+            let result = SteamAPI_ISteamUserStats_ClearAchievement(this.steamUserStats, name.toCString())
+            if result != 0 {
+                let _ = SteamAPI_ISteamUserStats_StoreStats(this.steamUserStats)
+                return true
+            }
             return false
         }
-        let result = SteamAPI_ISteamUserStats_ClearAchievement(this.steamUserStats, name.toCString())
-        if result != 0 {
-            let _ = SteamAPI_ISteamUserStats_StoreStats(this.steamUserStats)
-            return true
-        }
-        return false
     }
 
     fun indicateAchievementProgress(name: String, current: UInt32, max: UInt32) r: Bool {
         if not this.initialized or this.steamUserStats == null {
             return false
         }
-        return SteamAPI_ISteamUserStats_IndicateAchievementProgress(this.steamUserStats, name.toCString(), current, max) != 0
+        unsafe { return SteamAPI_ISteamUserStats_IndicateAchievementProgress(this.steamUserStats, name.toCString(), current, max) != 0 }
     }
 
     fun getAchievementCount() r: Int {
         if not this.initialized or this.steamUserStats == null {
             return 0
         }
-        return SteamAPI_ISteamUserStats_GetNumAchievements(this.steamUserStats) as Int
+        unsafe { return SteamAPI_ISteamUserStats_GetNumAchievements(this.steamUserStats) as Int }
     }
 
     // Stats functions
     fun setStatInt(name: String, value: Int32) r: Bool {
-        if not this.initialized or this.steamUserStats == null {
-            return false
+        unsafe {
+            if not this.initialized or this.steamUserStats == null {
+                return false
+            }
+            let result = SteamAPI_ISteamUserStats_SetStatInt32(this.steamUserStats, name.toCString(), value)
+            return result != 0
         }
-        let result = SteamAPI_ISteamUserStats_SetStatInt32(this.steamUserStats, name.toCString(), value)
-        return result != 0
     }
 
     fun setStatFloat(name: String, value: Float) r: Bool {
-        if not this.initialized or this.steamUserStats == null {
-            return false
+        unsafe {
+            if not this.initialized or this.steamUserStats == null {
+                return false
+            }
+            let result = SteamAPI_ISteamUserStats_SetStatFloat(this.steamUserStats, name.toCString(), value)
+            return result != 0
         }
-        let result = SteamAPI_ISteamUserStats_SetStatFloat(this.steamUserStats, name.toCString(), value)
-        return result != 0
     }
 
     fun getStatInt(name: String) r: Int32 {
-        if not this.initialized or this.steamUserStats == null {
-            return 0
+        unsafe {
+            if not this.initialized or this.steamUserStats == null {
+                return 0
+            }
+            var value: Int32 = 0
+            let _ = SteamAPI_ISteamUserStats_GetStatInt32(this.steamUserStats, name.toCString(), &value)
+            return value
         }
-        var value: Int32 = 0
-        let _ = SteamAPI_ISteamUserStats_GetStatInt32(this.steamUserStats, name.toCString(), &value)
-        return value
     }
 
     fun getStatFloat(name: String) r: Float {
-        if not this.initialized or this.steamUserStats == null {
-            return 0.0
+        unsafe {
+            if not this.initialized or this.steamUserStats == null {
+                return 0.0
+            }
+            var value: Float = 0.0
+            let _ = SteamAPI_ISteamUserStats_GetStatFloat(this.steamUserStats, name.toCString(), &value)
+            return value
         }
-        var value: Float = 0.0
-        let _ = SteamAPI_ISteamUserStats_GetStatFloat(this.steamUserStats, name.toCString(), &value)
-        return value
     }
 
     fun storeStats() r: Bool {
         if not this.initialized or this.steamUserStats == null {
             return false
         }
-        return SteamAPI_ISteamUserStats_StoreStats(this.steamUserStats) != 0
+        unsafe { return SteamAPI_ISteamUserStats_StoreStats(this.steamUserStats) != 0 }
     }
 
     // Cloud storage functions
     fun isCloudEnabled() r: Bool {
-        if not this.initialized or this.steamRemoteStorage == null {
-            return false
+        unsafe {
+            if not this.initialized or this.steamRemoteStorage == null {
+                return false
+            }
+            let accountEnabled = SteamAPI_ISteamRemoteStorage_IsCloudEnabledForAccount(this.steamRemoteStorage) != 0
+            let appEnabled = SteamAPI_ISteamRemoteStorage_IsCloudEnabledForApp(this.steamRemoteStorage) != 0
+            return accountEnabled and appEnabled
         }
-        let accountEnabled = SteamAPI_ISteamRemoteStorage_IsCloudEnabledForAccount(this.steamRemoteStorage) != 0
-        let appEnabled = SteamAPI_ISteamRemoteStorage_IsCloudEnabledForApp(this.steamRemoteStorage) != 0
-        return accountEnabled and appEnabled
     }
 
     fun cloudFileExists(filename: String) r: Bool {
         if not this.initialized or this.steamRemoteStorage == null {
             return false
         }
-        return SteamAPI_ISteamRemoteStorage_FileExists(this.steamRemoteStorage, filename.toCString()) != 0
+        unsafe { return SteamAPI_ISteamRemoteStorage_FileExists(this.steamRemoteStorage, filename.toCString()) != 0 }
     }
 
     fun cloudFileSize(filename: String) r: Int32 {
         if not this.initialized or this.steamRemoteStorage == null {
             return 0
         }
-        return SteamAPI_ISteamRemoteStorage_GetFileSize(this.steamRemoteStorage, filename.toCString())
+        unsafe { return SteamAPI_ISteamRemoteStorage_GetFileSize(this.steamRemoteStorage, filename.toCString()) }
     }
 
     fun cloudDeleteFile(filename: String) r: Bool {
         if not this.initialized or this.steamRemoteStorage == null {
             return false
         }
-        return SteamAPI_ISteamRemoteStorage_FileDelete(this.steamRemoteStorage, filename.toCString()) != 0
+        unsafe { return SteamAPI_ISteamRemoteStorage_FileDelete(this.steamRemoteStorage, filename.toCString()) != 0 }
     }
 
     fun getCloudQuota() r: CloudQuota {
-        if not this.initialized or this.steamRemoteStorage == null {
-            return CloudQuota.new(0, 0)
+        unsafe {
+            if not this.initialized or this.steamRemoteStorage == null {
+                return CloudQuota.new(0, 0)
+            }
+            var total: UInt64 = 0
+            var available: UInt64 = 0
+            let _ = SteamAPI_ISteamRemoteStorage_GetQuota(this.steamRemoteStorage, &total, &available)
+            return CloudQuota.new(total, available)
         }
-        var total: UInt64 = 0
-        var available: UInt64 = 0
-        let _ = SteamAPI_ISteamRemoteStorage_GetQuota(this.steamRemoteStorage, &total, &available)
-        return CloudQuota.new(total, available)
     }
 
     // Steam Input (controller) functions
@@ -577,18 +607,20 @@ class Steam {
         if not this.initialized or this.steamInput == null {
             return false
         }
-        return SteamAPI_ISteamInput_Init(this.steamInput, 0 as Int32) != 0
+        unsafe { return SteamAPI_ISteamInput_Init(this.steamInput, 0 as Int32) != 0 }
     }
 
     fun shutdownInput() r: Void {
-        if this.initialized and this.steamInput != null {
-            let _ = SteamAPI_ISteamInput_Shutdown(this.steamInput)
+        unsafe {
+            if this.initialized and this.steamInput != null {
+                let _ = SteamAPI_ISteamInput_Shutdown(this.steamInput)
+            }
         }
     }
 
     fun runInputFrame() r: Void {
         if this.initialized and this.steamInput != null {
-            SteamAPI_ISteamInput_RunFrame(this.steamInput, 0 as Int32)
+            unsafe { SteamAPI_ISteamInput_RunFrame(this.steamInput, 0 as Int32) }
         }
     }
 
@@ -598,12 +630,12 @@ class Steam {
         }
         // Allocate array for controller handles (max 16)
         var handles: Array<UInt64> = Array<UInt64>.withCapacity(16)
-        return SteamAPI_ISteamInput_GetConnectedControllers(this.steamInput, handles.data() as *UInt64) as Int
+        unsafe { return SteamAPI_ISteamInput_GetConnectedControllers(this.steamInput, handles.data() as *UInt64) as Int }
     }
 
     fun vibrateController(nativeHandle: UInt64, leftMotor: UInt16, rightMotor: UInt16) r: Void {
         if this.initialized and this.steamInput != null {
-            SteamAPI_ISteamInput_TriggerVibration(this.steamInput, nativeHandle, leftMotor, rightMotor)
+            unsafe { SteamAPI_ISteamInput_TriggerVibration(this.steamInput, nativeHandle, leftMotor, rightMotor) }
         }
     }
 }

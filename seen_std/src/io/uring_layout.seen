@@ -109,19 +109,23 @@ class UringLayout {
 }
 // Caller provides one validated, exclusively reserved 64-byte SQ entry.
 fun uringEncodeRequest(entry: *UInt8, borrow view: IoSubmissionView) r: Void {
-    var index = 0; while index < 64 { entry[index] = 0 as UInt8; index = index + 1 }
-    entry[0] = 22 as UInt8
-    if view.operation == IoOperation.Write { entry[0] = 23 as UInt8 }
-    completionWrite32(entry, 4, view.descriptor as UInt64)
-    completionWrite64(entry, 8, view.fileOffset as UInt64)
-    completionWrite64(entry, 16, view.buffer as UInt64)
-    completionWrite32(entry, 24, view.bytes); completionWrite64(entry, 32, view.token)
+    unsafe {
+        var index = 0; while index < 64 { entry[index] = 0 as UInt8; index = index + 1 }
+        entry[0] = 22 as UInt8
+        if view.operation == IoOperation.Write { entry[0] = 23 as UInt8 }
+        completionWrite32(entry, 4, view.descriptor as UInt64)
+        completionWrite64(entry, 8, view.fileOffset as UInt64)
+        completionWrite64(entry, 16, view.buffer as UInt64)
+        completionWrite32(entry, 24, view.bytes); completionWrite64(entry, 32, view.token)
+    }
 }
 fun uringEncodeCancellation(entry: *UInt8, token: UInt64) r: Void {
-    var index = 0; while index < 64 { entry[index] = 0 as UInt8; index = index + 1 }
-    entry[0] = 14 as UInt8
-    completionWrite32(entry, 4, 4294967295 as UInt64)
-    completionWrite64(entry, 16, token)
-    // User token zero is reserved for cancellation acknowledgements, which
-    // never acknowledge the original request's buffer/descriptor borrow.
+    unsafe {
+        var index = 0; while index < 64 { entry[index] = 0 as UInt8; index = index + 1 }
+        entry[0] = 14 as UInt8
+        completionWrite32(entry, 4, 4294967295 as UInt64)
+        completionWrite64(entry, 16, token)
+        // User token zero is reserved for cancellation acknowledgements, which
+        // never acknowledge the original request's buffer/descriptor borrow.
+    }
 }

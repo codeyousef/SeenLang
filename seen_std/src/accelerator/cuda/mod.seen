@@ -126,38 +126,40 @@ class CudaDevice {
     var freeMemoryBytes: UInt64
 
     static fun open(ordinal: Int32) r: Result<CudaDevice, CudaError> {
-        var count: Int32 = 0 as Int32
-        var runtimeVersion: Int32 = 0 as Int32
-        var driverVersion: Int32 = 0 as Int32
-        var computeMajor: Int32 = 0 as Int32
-        var computeMinor: Int32 = 0 as Int32
-        var totalMemoryBytes: UInt64 = 0 as UInt64
-        var freeMemoryBytes: UInt64 = 0 as UInt64
-        let counted = seen_cuda_device_count(&count)
-        if not cudaSucceeded(counted) { return Err<CudaDevice, CudaError>(cudaError(counted)) }
-        if ordinal < (0 as Int32) or ordinal >= count {
-            return Err<CudaDevice, CudaError>(CudaError{ code: 1 as Int32,
-                nativeCode: 0 as Int32, deviceOrdinal: ordinal,
-                maturity: 2 as Int32, operation: "device.open",
-                message: "CUDA device ordinal is out of range",
-                sourceFile: "<cuda-call>", sourceLine: 0, sourceColumn: 0 })
+        unsafe {
+            var count: Int32 = 0 as Int32
+            var runtimeVersion: Int32 = 0 as Int32
+            var driverVersion: Int32 = 0 as Int32
+            var computeMajor: Int32 = 0 as Int32
+            var computeMinor: Int32 = 0 as Int32
+            var totalMemoryBytes: UInt64 = 0 as UInt64
+            var freeMemoryBytes: UInt64 = 0 as UInt64
+            let counted = seen_cuda_device_count(&count)
+            if not cudaSucceeded(counted) { return Err<CudaDevice, CudaError>(cudaError(counted)) }
+            if ordinal < (0 as Int32) or ordinal >= count {
+                return Err<CudaDevice, CudaError>(CudaError{ code: 1 as Int32,
+                    nativeCode: 0 as Int32, deviceOrdinal: ordinal,
+                    maturity: 2 as Int32, operation: "device.open",
+                    message: "CUDA device ordinal is out of range",
+                    sourceFile: "<cuda-call>", sourceLine: 0, sourceColumn: 0 })
+            }
+            let runtimeStatus = seen_cuda_runtime_version(&runtimeVersion)
+            if not cudaSucceeded(runtimeStatus) { return Err<CudaDevice, CudaError>(cudaError(runtimeStatus)) }
+            let driverStatus = seen_cuda_driver_version(&driverVersion)
+            if not cudaSucceeded(driverStatus) { return Err<CudaDevice, CudaError>(cudaError(driverStatus)) }
+            let capabilityStatus = seen_cuda_device_capability(ordinal,
+                &computeMajor, &computeMinor, &totalMemoryBytes, &freeMemoryBytes)
+            if not cudaSucceeded(capabilityStatus) {
+                return Err<CudaDevice, CudaError>(cudaError(capabilityStatus))
+            }
+            let selected = seen_cuda_set_device(ordinal)
+            if not cudaSucceeded(selected) { return Err<CudaDevice, CudaError>(cudaError(selected)) }
+            return Ok<CudaDevice, CudaError>(CudaDevice{ ordinal: ordinal,
+                runtimeVersion: runtimeVersion, driverVersion: driverVersion,
+                computeMajor: computeMajor, computeMinor: computeMinor,
+                totalMemoryBytes: totalMemoryBytes,
+                freeMemoryBytes: freeMemoryBytes })
         }
-        let runtimeStatus = seen_cuda_runtime_version(&runtimeVersion)
-        if not cudaSucceeded(runtimeStatus) { return Err<CudaDevice, CudaError>(cudaError(runtimeStatus)) }
-        let driverStatus = seen_cuda_driver_version(&driverVersion)
-        if not cudaSucceeded(driverStatus) { return Err<CudaDevice, CudaError>(cudaError(driverStatus)) }
-        let capabilityStatus = seen_cuda_device_capability(ordinal,
-            &computeMajor, &computeMinor, &totalMemoryBytes, &freeMemoryBytes)
-        if not cudaSucceeded(capabilityStatus) {
-            return Err<CudaDevice, CudaError>(cudaError(capabilityStatus))
-        }
-        let selected = seen_cuda_set_device(ordinal)
-        if not cudaSucceeded(selected) { return Err<CudaDevice, CudaError>(cudaError(selected)) }
-        return Ok<CudaDevice, CudaError>(CudaDevice{ ordinal: ordinal,
-            runtimeVersion: runtimeVersion, driverVersion: driverVersion,
-            computeMajor: computeMajor, computeMinor: computeMinor,
-            totalMemoryBytes: totalMemoryBytes,
-            freeMemoryBytes: freeMemoryBytes })
     }
 }
 
@@ -170,30 +172,34 @@ class CudaAllocation {
 
     static fun allocate(device: Int32, bytes: UInt64)
         r: Result<CudaAllocation, CudaError> {
-        var handle: UInt64 = 0 as UInt64
-        let status = seen_cuda_malloc(device, bytes, &handle)
-        if not cudaSucceeded(status) {
-            return Err<CudaAllocation, CudaError>(cudaError(status))
+        unsafe {
+            var handle: UInt64 = 0 as UInt64
+            let status = seen_cuda_malloc(device, bytes, &handle)
+            if not cudaSucceeded(status) {
+                return Err<CudaAllocation, CudaError>(cudaError(status))
+            }
+            var data: *Void = null as *Void
+            var actualBytes: UInt64 = 0 as UInt64
+            var actualDevice: Int32 = -1 as Int32
+            let queried = seen_cuda_allocation_address(handle, &data, &actualBytes,
+                &actualDevice)
+            if not cudaSucceeded(queried) {
+                let _ = seen_cuda_free(&handle)
+                return Err<CudaAllocation, CudaError>(cudaError(queried))
+            }
+            return Ok<CudaAllocation, CudaError>(CudaAllocation{ handle: handle,
+                data: data, byteLength: actualBytes, device: actualDevice })
         }
-        var data: *Void = null as *Void
-        var actualBytes: UInt64 = 0 as UInt64
-        var actualDevice: Int32 = -1 as Int32
-        let queried = seen_cuda_allocation_address(handle, &data, &actualBytes,
-            &actualDevice)
-        if not cudaSucceeded(queried) {
-            let _ = seen_cuda_free(&handle)
-            return Err<CudaAllocation, CudaError>(cudaError(queried))
-        }
-        return Ok<CudaAllocation, CudaError>(CudaAllocation{ handle: handle,
-            data: data, byteLength: actualBytes, device: actualDevice })
     }
 
     fun close() r: Result<Bool, CudaError> {
-        if this.handle == (0 as UInt64) { return Ok<Bool, CudaError>(false) }
-        let status = seen_cuda_free(&this.handle)
-        if not cudaSucceeded(status) { return Err<Bool, CudaError>(cudaError(status)) }
-        this.data = null as *Void; this.byteLength = 0 as UInt64
-        return Ok<Bool, CudaError>(true)
+        unsafe {
+            if this.handle == (0 as UInt64) { return Ok<Bool, CudaError>(false) }
+            let status = seen_cuda_free(&this.handle)
+            if not cudaSucceeded(status) { return Err<Bool, CudaError>(cudaError(status)) }
+            this.data = null as *Void; this.byteLength = 0 as UInt64
+            return Ok<Bool, CudaError>(true)
+        }
     }
 }
 
@@ -205,28 +211,32 @@ class PinnedHostAllocation {
 
     static fun allocate(bytes: UInt64)
         r: Result<PinnedHostAllocation, CudaError> {
-        var handle: UInt64 = 0 as UInt64
-        let status = seen_cuda_host_alloc(bytes, &handle)
-        if not cudaSucceeded(status) {
-            return Err<PinnedHostAllocation, CudaError>(cudaError(status))
+        unsafe {
+            var handle: UInt64 = 0 as UInt64
+            let status = seen_cuda_host_alloc(bytes, &handle)
+            if not cudaSucceeded(status) {
+                return Err<PinnedHostAllocation, CudaError>(cudaError(status))
+            }
+            var data: *Void = null as *Void
+            var actualBytes: UInt64 = 0 as UInt64
+            let queried = seen_cuda_host_allocation_address(handle, &data, &actualBytes)
+            if not cudaSucceeded(queried) {
+                let _ = seen_cuda_host_free(&handle)
+                return Err<PinnedHostAllocation, CudaError>(cudaError(queried))
+            }
+            return Ok<PinnedHostAllocation, CudaError>(PinnedHostAllocation{
+                handle: handle, data: data, byteLength: actualBytes })
         }
-        var data: *Void = null as *Void
-        var actualBytes: UInt64 = 0 as UInt64
-        let queried = seen_cuda_host_allocation_address(handle, &data, &actualBytes)
-        if not cudaSucceeded(queried) {
-            let _ = seen_cuda_host_free(&handle)
-            return Err<PinnedHostAllocation, CudaError>(cudaError(queried))
-        }
-        return Ok<PinnedHostAllocation, CudaError>(PinnedHostAllocation{
-            handle: handle, data: data, byteLength: actualBytes })
     }
 
     fun close() r: Result<Bool, CudaError> {
-        if this.handle == (0 as UInt64) { return Ok<Bool, CudaError>(false) }
-        let status = seen_cuda_host_free(&this.handle)
-        if not cudaSucceeded(status) { return Err<Bool, CudaError>(cudaError(status)) }
-        this.data = null as *Void; this.byteLength = 0 as UInt64
-        return Ok<Bool, CudaError>(true)
+        unsafe {
+            if this.handle == (0 as UInt64) { return Ok<Bool, CudaError>(false) }
+            let status = seen_cuda_host_free(&this.handle)
+            if not cudaSucceeded(status) { return Err<Bool, CudaError>(cudaError(status)) }
+            this.data = null as *Void; this.byteLength = 0 as UInt64
+            return Ok<Bool, CudaError>(true)
+        }
     }
 }
 
@@ -236,56 +246,68 @@ class CudaStream {
     var device: Int32
 
     static fun create(device: Int32) r: Result<CudaStream, CudaError> {
-        var handle: UInt64 = 0 as UInt64
-        let status = seen_cuda_stream_create(device, &handle)
-        if not cudaSucceeded(status) { return Err<CudaStream, CudaError>(cudaError(status)) }
-        return Ok<CudaStream, CudaError>(CudaStream{ handle: handle, device: device })
+        unsafe {
+            var handle: UInt64 = 0 as UInt64
+            let status = seen_cuda_stream_create(device, &handle)
+            if not cudaSucceeded(status) { return Err<CudaStream, CudaError>(cudaError(status)) }
+            return Ok<CudaStream, CudaError>(CudaStream{ handle: handle, device: device })
+        }
     }
 
     fun synchronize() r: Result<Bool, CudaError> {
-        let status = seen_cuda_stream_synchronize(this.handle)
-        if not cudaSucceeded(status) { return Err<Bool, CudaError>(cudaError(status)) }
-        return Ok<Bool, CudaError>(true)
+        unsafe {
+            let status = seen_cuda_stream_synchronize(this.handle)
+            if not cudaSucceeded(status) { return Err<Bool, CudaError>(cudaError(status)) }
+            return Ok<Bool, CudaError>(true)
+        }
     }
 
     /// Borrows the exact native stream for one immediately nested native
     /// adapter call. The adapter may enqueue capture-compatible work but may
     /// not retain, synchronize, destroy, or change the device of the token.
     fun borrowLaunchToken() r: Result<CudaStreamLaunchToken, CudaError> {
-        var token = CudaStreamLaunchToken{
-            abiVersion: 0 as UInt32,
-            flags: 0 as UInt32,
-            deviceOrdinal: -1 as Int32,
-            reserved: 0 as UInt32,
-            nativeStream: 0 as UInt64,
-            generation: 0 as UInt64
+        unsafe {
+            var token = CudaStreamLaunchToken{
+                abiVersion: 0 as UInt32,
+                flags: 0 as UInt32,
+                deviceOrdinal: -1 as Int32,
+                reserved: 0 as UInt32,
+                nativeStream: 0 as UInt64,
+                generation: 0 as UInt64
+            }
+            let status = seen_cuda_stream_borrow_launch_token(
+                this.handle, this.device, &token)
+            if not cudaSucceeded(status) {
+                return Err<CudaStreamLaunchToken, CudaError>(cudaError(status))
+            }
+            return Ok<CudaStreamLaunchToken, CudaError>(token)
         }
-        let status = seen_cuda_stream_borrow_launch_token(
-            this.handle, this.device, &token)
-        if not cudaSucceeded(status) {
-            return Err<CudaStreamLaunchToken, CudaError>(cudaError(status))
-        }
-        return Ok<CudaStreamLaunchToken, CudaError>(token)
     }
 
     fun beginCapture() r: Result<Bool, CudaError> {
-        let status = seen_cuda_graph_begin_capture(this.handle)
-        if not cudaSucceeded(status) { return Err<Bool, CudaError>(cudaError(status)) }
-        return Ok<Bool, CudaError>(true)
+        unsafe {
+            let status = seen_cuda_graph_begin_capture(this.handle)
+            if not cudaSucceeded(status) { return Err<Bool, CudaError>(cudaError(status)) }
+            return Ok<Bool, CudaError>(true)
+        }
     }
 
     fun endCapture() r: Result<CudaGraph, CudaError> {
-        var graph: UInt64 = 0 as UInt64
-        let status = seen_cuda_graph_end_capture(this.handle, &graph)
-        if not cudaSucceeded(status) { return Err<CudaGraph, CudaError>(cudaError(status)) }
-        return Ok<CudaGraph, CudaError>(CudaGraph{ handle: graph, device: this.device })
+        unsafe {
+            var graph: UInt64 = 0 as UInt64
+            let status = seen_cuda_graph_end_capture(this.handle, &graph)
+            if not cudaSucceeded(status) { return Err<CudaGraph, CudaError>(cudaError(status)) }
+            return Ok<CudaGraph, CudaError>(CudaGraph{ handle: graph, device: this.device })
+        }
     }
 
     fun close() r: Result<Bool, CudaError> {
-        if this.handle == (0 as UInt64) { return Ok<Bool, CudaError>(false) }
-        let status = seen_cuda_stream_destroy(&this.handle)
-        if not cudaSucceeded(status) { return Err<Bool, CudaError>(cudaError(status)) }
-        return Ok<Bool, CudaError>(true)
+        unsafe {
+            if this.handle == (0 as UInt64) { return Ok<Bool, CudaError>(false) }
+            let status = seen_cuda_stream_destroy(&this.handle)
+            if not cudaSucceeded(status) { return Err<Bool, CudaError>(cudaError(status)) }
+            return Ok<Bool, CudaError>(true)
+        }
     }
 }
 
@@ -295,46 +317,58 @@ class CudaEvent {
     var device: Int32
 
     static fun create(device: Int32) r: Result<CudaEvent, CudaError> {
-        var handle: UInt64 = 0 as UInt64
-        let status = seen_cuda_event_create(device, &handle)
-        if not cudaSucceeded(status) { return Err<CudaEvent, CudaError>(cudaError(status)) }
-        return Ok<CudaEvent, CudaError>(CudaEvent{ handle: handle, device: device })
+        unsafe {
+            var handle: UInt64 = 0 as UInt64
+            let status = seen_cuda_event_create(device, &handle)
+            if not cudaSucceeded(status) { return Err<CudaEvent, CudaError>(cudaError(status)) }
+            return Ok<CudaEvent, CudaError>(CudaEvent{ handle: handle, device: device })
+        }
     }
 
     fun record(stream: CudaStream) r: Result<Bool, CudaError> {
-        let status = seen_cuda_event_record(this.handle, stream.handle)
-        if not cudaSucceeded(status) { return Err<Bool, CudaError>(cudaError(status)) }
-        return Ok<Bool, CudaError>(true)
+        unsafe {
+            let status = seen_cuda_event_record(this.handle, stream.handle)
+            if not cudaSucceeded(status) { return Err<Bool, CudaError>(cudaError(status)) }
+            return Ok<Bool, CudaError>(true)
+        }
     }
 
     fun synchronize() r: Result<Bool, CudaError> {
-        let status = seen_cuda_event_synchronize(this.handle)
-        if not cudaSucceeded(status) { return Err<Bool, CudaError>(cudaError(status)) }
-        return Ok<Bool, CudaError>(true)
+        unsafe {
+            let status = seen_cuda_event_synchronize(this.handle)
+            if not cudaSucceeded(status) { return Err<Bool, CudaError>(cudaError(status)) }
+            return Ok<Bool, CudaError>(true)
+        }
     }
 
     /// Nonblocking completion observation. A pending event returns false;
     /// errors retain caller ownership and never imply valid output.
     fun poll() r: Result<Bool, CudaError> {
-        var ready: Int32 = 0 as Int32
-        let status = seen_cuda_event_query(this.handle, &ready)
-        if not cudaSucceeded(status) { return Err<Bool, CudaError>(cudaError(status)) }
-        return Ok<Bool, CudaError>(ready == (1 as Int32))
+        unsafe {
+            var ready: Int32 = 0 as Int32
+            let status = seen_cuda_event_query(this.handle, &ready)
+            if not cudaSucceeded(status) { return Err<Bool, CudaError>(cudaError(status)) }
+            return Ok<Bool, CudaError>(ready == (1 as Int32))
+        }
     }
 
     fun elapsedMilliseconds(finish: CudaEvent) r: Result<Float32, CudaError> {
-        var milliseconds: Float32 = 0.0 as Float32
-        let status = seen_cuda_event_elapsed_ms(this.handle, finish.handle,
-            &milliseconds)
-        if not cudaSucceeded(status) { return Err<Float32, CudaError>(cudaError(status)) }
-        return Ok<Float32, CudaError>(milliseconds)
+        unsafe {
+            var milliseconds: Float32 = 0.0 as Float32
+            let status = seen_cuda_event_elapsed_ms(this.handle, finish.handle,
+                &milliseconds)
+            if not cudaSucceeded(status) { return Err<Float32, CudaError>(cudaError(status)) }
+            return Ok<Float32, CudaError>(milliseconds)
+        }
     }
 
     fun close() r: Result<Bool, CudaError> {
-        if this.handle == (0 as UInt64) { return Ok<Bool, CudaError>(false) }
-        let status = seen_cuda_event_destroy(&this.handle)
-        if not cudaSucceeded(status) { return Err<Bool, CudaError>(cudaError(status)) }
-        return Ok<Bool, CudaError>(true)
+        unsafe {
+            if this.handle == (0 as UInt64) { return Ok<Bool, CudaError>(false) }
+            let status = seen_cuda_event_destroy(&this.handle)
+            if not cudaSucceeded(status) { return Err<Bool, CudaError>(cudaError(status)) }
+            return Ok<Bool, CudaError>(true)
+        }
     }
 }
 
@@ -344,19 +378,23 @@ class CudaGraph {
     var device: Int32
 
     fun instantiate() r: Result<CudaGraphExec, CudaError> {
-        var graphExec: UInt64 = 0 as UInt64
-        let status = seen_cuda_graph_instantiate(this.handle, &graphExec)
-        if not cudaSucceeded(status) { return Err<CudaGraphExec, CudaError>(cudaError(status)) }
-        return Ok<CudaGraphExec, CudaError>(CudaGraphExec{
-            handle: graphExec, device: this.device
-        })
+        unsafe {
+            var graphExec: UInt64 = 0 as UInt64
+            let status = seen_cuda_graph_instantiate(this.handle, &graphExec)
+            if not cudaSucceeded(status) { return Err<CudaGraphExec, CudaError>(cudaError(status)) }
+            return Ok<CudaGraphExec, CudaError>(CudaGraphExec{
+                handle: graphExec, device: this.device
+            })
+        }
     }
 
     fun close() r: Result<Bool, CudaError> {
-        if this.handle == (0 as UInt64) { return Ok<Bool, CudaError>(false) }
-        let status = seen_cuda_graph_destroy(&this.handle)
-        if not cudaSucceeded(status) { return Err<Bool, CudaError>(cudaError(status)) }
-        return Ok<Bool, CudaError>(true)
+        unsafe {
+            if this.handle == (0 as UInt64) { return Ok<Bool, CudaError>(false) }
+            let status = seen_cuda_graph_destroy(&this.handle)
+            if not cudaSucceeded(status) { return Err<Bool, CudaError>(cudaError(status)) }
+            return Ok<Bool, CudaError>(true)
+        }
     }
 }
 
@@ -366,23 +404,29 @@ class CudaGraphExec {
     var device: Int32
 
     fun launch(stream: CudaStream) r: Result<Bool, CudaError> {
-        let status = seen_cuda_graph_launch(this.handle, stream.handle)
-        if not cudaSucceeded(status) { return Err<Bool, CudaError>(cudaError(status)) }
-        return Ok<Bool, CudaError>(true)
+        unsafe {
+            let status = seen_cuda_graph_launch(this.handle, stream.handle)
+            if not cudaSucceeded(status) { return Err<Bool, CudaError>(cudaError(status)) }
+            return Ok<Bool, CudaError>(true)
+        }
     }
 
     fun update(graph: CudaGraph) r: Result<Bool, CudaError> {
-        var updated: Int32 = 0 as Int32
-        let status = seen_cuda_graph_exec_update(this.handle, graph.handle, &updated)
-        if not cudaSucceeded(status) { return Err<Bool, CudaError>(cudaError(status)) }
-        return Ok<Bool, CudaError>(updated == (1 as Int32))
+        unsafe {
+            var updated: Int32 = 0 as Int32
+            let status = seen_cuda_graph_exec_update(this.handle, graph.handle, &updated)
+            if not cudaSucceeded(status) { return Err<Bool, CudaError>(cudaError(status)) }
+            return Ok<Bool, CudaError>(updated == (1 as Int32))
+        }
     }
 
     fun close() r: Result<Bool, CudaError> {
-        if this.handle == (0 as UInt64) { return Ok<Bool, CudaError>(false) }
-        let status = seen_cuda_graph_exec_destroy(&this.handle)
-        if not cudaSucceeded(status) { return Err<Bool, CudaError>(cudaError(status)) }
-        return Ok<Bool, CudaError>(true)
+        unsafe {
+            if this.handle == (0 as UInt64) { return Ok<Bool, CudaError>(false) }
+            let status = seen_cuda_graph_exec_destroy(&this.handle)
+            if not cudaSucceeded(status) { return Err<Bool, CudaError>(cudaError(status)) }
+            return Ok<Bool, CudaError>(true)
+        }
     }
 }
 
@@ -392,38 +436,46 @@ class CublasLtHandle {
     var device: Int32
 
     static fun create(device: Int32) r: Result<CublasLtHandle, CudaError> {
-        var handle: UInt64 = 0 as UInt64
-        let status = seen_cublaslt_create(device, &handle)
-        if not cudaSucceeded(status) { return Err<CublasLtHandle, CudaError>(cudaError(status)) }
-        return Ok<CublasLtHandle, CudaError>(CublasLtHandle{ handle: handle, device: device })
+        unsafe {
+            var handle: UInt64 = 0 as UInt64
+            let status = seen_cublaslt_create(device, &handle)
+            if not cudaSucceeded(status) { return Err<CublasLtHandle, CudaError>(cudaError(status)) }
+            return Ok<CublasLtHandle, CudaError>(CublasLtHandle{ handle: handle, device: device })
+        }
     }
 
     fun selectAlgorithm(descriptor: CudaMatmulDescriptor)
         r: Result<CudaAlgorithm, CudaError> {
-        var algorithm = CudaAlgorithm{ algorithmId: 0 as Int32,
-            tileId: 0 as Int32, splitK: 0 as Int32,
-            reductionScheme: 0 as Int32, workspaceBytes: 0 as UInt64,
-            cacheIdentity: 0 as UInt64 }
-        let status = seen_cublaslt_select_algorithm(this.handle, &descriptor,
-            &algorithm)
-        if not cudaSucceeded(status) { return Err<CudaAlgorithm, CudaError>(cudaError(status)) }
-        return Ok<CudaAlgorithm, CudaError>(algorithm)
+        unsafe {
+            var algorithm = CudaAlgorithm{ algorithmId: 0 as Int32,
+                tileId: 0 as Int32, splitK: 0 as Int32,
+                reductionScheme: 0 as Int32, workspaceBytes: 0 as UInt64,
+                cacheIdentity: 0 as UInt64 }
+            let status = seen_cublaslt_select_algorithm(this.handle, &descriptor,
+                &algorithm)
+            if not cudaSucceeded(status) { return Err<CudaAlgorithm, CudaError>(cudaError(status)) }
+            return Ok<CudaAlgorithm, CudaError>(algorithm)
+        }
     }
 
     fun matmul(descriptor: CudaMatmulDescriptor, algorithm: CudaAlgorithm,
         a: *const Void, b: *const Void, c: *Void, workspace: *Void,
         stream: CudaStream) r: Result<Bool, CudaError> {
-        let status = seen_cublaslt_matmul(this.handle, &descriptor, &algorithm,
-            a, b, c, workspace, stream.handle)
-        if not cudaSucceeded(status) { return Err<Bool, CudaError>(cudaError(status)) }
-        return Ok<Bool, CudaError>(true)
+        unsafe {
+            let status = seen_cublaslt_matmul(this.handle, &descriptor, &algorithm,
+                a, b, c, workspace, stream.handle)
+            if not cudaSucceeded(status) { return Err<Bool, CudaError>(cudaError(status)) }
+            return Ok<Bool, CudaError>(true)
+        }
     }
 
     fun close() r: Result<Bool, CudaError> {
-        if this.handle == (0 as UInt64) { return Ok<Bool, CudaError>(false) }
-        let status = seen_cublaslt_destroy(&this.handle)
-        if not cudaSucceeded(status) { return Err<Bool, CudaError>(cudaError(status)) }
-        return Ok<Bool, CudaError>(true)
+        unsafe {
+            if this.handle == (0 as UInt64) { return Ok<Bool, CudaError>(false) }
+            let status = seen_cublaslt_destroy(&this.handle)
+            if not cudaSucceeded(status) { return Err<Bool, CudaError>(cudaError(status)) }
+            return Ok<Bool, CudaError>(true)
+        }
     }
 }
 

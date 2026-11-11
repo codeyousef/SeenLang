@@ -169,22 +169,24 @@ class CocoaWindow {
     Create a new Cocoa window centered on screen.
     ///
     static fun create(title: String, w: Int, h: Int) r: CocoaWindow {
-        let app = seen_cocoa_app_init()
-        let style = NS_WINDOW_STYLE_MASK_DEFAULT
-        let win = seen_cocoa_window_create(title, 100, 100, w, h, style)
-        let view = seen_cocoa_window_content_view(win)
-        seen_cocoa_window_make_key(win)
+        unsafe {
+            let app = seen_cocoa_app_init()
+            let style = NS_WINDOW_STYLE_MASK_DEFAULT
+            let win = seen_cocoa_window_create(title, 100, 100, w, h, style)
+            let view = seen_cocoa_window_content_view(win)
+            seen_cocoa_window_make_key(win)
 
-        return CocoaWindow {
-            appHandle: app,
-            windowHandle: win,
-            viewHandle: view,
-            metalLayerHandle: 0,
-            width: w,
-            height: h,
-            open: 1,
-            lastEvent: 0,
-            lastKey: 0
+            return CocoaWindow {
+                appHandle: app,
+                windowHandle: win,
+                viewHandle: view,
+                metalLayerHandle: 0,
+                width: w,
+                height: h,
+                open: 1,
+                lastEvent: 0,
+                lastKey: 0
+            }
         }
     }
 
@@ -193,24 +195,28 @@ class CocoaWindow {
     Returns the Metal layer handle, or 0 on failure.
     ///
     fun attachMetalLayer() r: Int {
-        let layer = seen_cocoa_metal_layer_create(this.viewHandle)
-        this.metalLayerHandle = layer
-        return layer
+        unsafe {
+            let layer = seen_cocoa_metal_layer_create(this.viewHandle)
+            this.metalLayerHandle = layer
+            return layer
+        }
     }
 
     ///
     Poll for the next event. Returns the event type, or 0 if none.
     ///
     fun pollEvent() r: Int {
-        let evt = seen_cocoa_app_poll_event(this.appHandle)
-        this.lastEvent = evt
-        if evt == NS_EVENT_TYPE_KEY_DOWN {
-            this.lastKey = seen_cocoa_get_key_code(evt)
+        unsafe {
+            let evt = seen_cocoa_app_poll_event(this.appHandle)
+            this.lastEvent = evt
+            if evt == NS_EVENT_TYPE_KEY_DOWN {
+                this.lastKey = seen_cocoa_get_key_code(evt)
+            }
+            if evt == NS_EVENT_TYPE_KEY_UP {
+                this.lastKey = seen_cocoa_get_key_code(evt)
+            }
+            return evt
         }
-        if evt == NS_EVENT_TYPE_KEY_UP {
-            this.lastKey = seen_cocoa_get_key_code(evt)
-        }
-        return evt
     }
 
     ///
@@ -224,11 +230,11 @@ class CocoaWindow {
     Get current mouse position relative to the window.
     ///
     fun mouseX() r: Int {
-        return seen_cocoa_get_mouse_x()
+        unsafe { return seen_cocoa_get_mouse_x() }
     }
 
     fun mouseY() r: Int {
-        return seen_cocoa_get_mouse_y()
+        unsafe { return seen_cocoa_get_mouse_y() }
     }
 
     ///
@@ -242,14 +248,14 @@ class CocoaWindow {
     Set the window title.
     ///
     fun setTitle(title: String) r: Void {
-        seen_cocoa_window_set_title(this.windowHandle, title)
+        unsafe { seen_cocoa_window_set_title(this.windowHandle, title) }
     }
 
     ///
     Close the window and mark it as no longer open.
     ///
     fun close() r: Void {
-        seen_cocoa_window_close(this.windowHandle)
+        unsafe { seen_cocoa_window_close(this.windowHandle) }
         this.open = 0
     }
 
@@ -258,9 +264,9 @@ class CocoaWindow {
     ///
     fun destroy() r: Void {
         if this.open == 1 {
-            seen_cocoa_window_close(this.windowHandle)
+            unsafe { seen_cocoa_window_close(this.windowHandle) }
             this.open = 0
         }
-        seen_cocoa_app_stop(this.appHandle)
+        unsafe { seen_cocoa_app_stop(this.appHandle) }
     }
 }

@@ -73,43 +73,45 @@ fun core004eFailure<T>(code: String, operation: String, message: String,
 
 fun validateDeterministicOperation(context: OperationContext,
     operation: String) r: Result<Bool, SeenError> {
+    unsafe {
 
-    if context.cancellation {
-        return core004eFailure<Bool>("core.004e.cancelled", operation,
-            "deterministic operation was cancelled", false)
-    }
-    if context.monotonicDeadline < (0 as Int64) {
-        return core004eFailure<Bool>("core.004e.timeout", operation,
-            "deterministic operation deadline has elapsed", false)
-    }
-    if context.monotonicDeadline != (9223372036854775807 as Int64) {
-        let now = seen_time_monotonic_nanos()
-        if now < (0 as Int64) {
-            return core004eFailure<Bool>("core.004e.unavailable", operation,
-                "monotonic clock is unavailable", false)
+        if context.cancellation {
+            return core004eFailure<Bool>("core.004e.cancelled", operation,
+                "deterministic operation was cancelled", false)
         }
-        if now >= context.monotonicDeadline {
+        if context.monotonicDeadline < (0 as Int64) {
             return core004eFailure<Bool>("core.004e.timeout", operation,
                 "deterministic operation deadline has elapsed", false)
         }
-    }
-    if not errorIdentityValid(context.traceId.value) {
-        return core004eFailure<Bool>("core.004e.invalid", operation,
-            "operation trace identity is invalid", false)
-    }
-    if context.limits.maxTargets <= 0 or
-        context.limits.maxIdentityBytes <= 0 or
-        context.limits.maxIdentityBytes > 4096 or
-        context.limits.maxPathBytes <= 0 or
-        context.limits.maxPathBytes > 4096 or
-        context.limits.maxGraphModules <= 0 or
-        context.limits.maxGraphEdges <= 0 or
-        context.limits.maxGraphDepth <= 0 {
+        if context.monotonicDeadline != (9223372036854775807 as Int64) {
+            let now = seen_time_monotonic_nanos()
+            if now < (0 as Int64) {
+                return core004eFailure<Bool>("core.004e.unavailable", operation,
+                    "monotonic clock is unavailable", false)
+            }
+            if now >= context.monotonicDeadline {
+                return core004eFailure<Bool>("core.004e.timeout", operation,
+                    "deterministic operation deadline has elapsed", false)
+            }
+        }
+        if not errorIdentityValid(context.traceId.value) {
+            return core004eFailure<Bool>("core.004e.invalid", operation,
+                "operation trace identity is invalid", false)
+        }
+        if context.limits.maxTargets <= 0 or
+            context.limits.maxIdentityBytes <= 0 or
+            context.limits.maxIdentityBytes > 4096 or
+            context.limits.maxPathBytes <= 0 or
+            context.limits.maxPathBytes > 4096 or
+            context.limits.maxGraphModules <= 0 or
+            context.limits.maxGraphEdges <= 0 or
+            context.limits.maxGraphDepth <= 0 {
 
-        return core004eFailure<Bool>("core.004e.limit", operation,
-            "operation context limit is invalid", false)
+            return core004eFailure<Bool>("core.004e.limit", operation,
+                "operation context limit is invalid", false)
+        }
+        return Ok<Bool, SeenError>(true)
     }
-    return Ok<Bool, SeenError>(true)
 }
 
 fun deterministicPrintableAscii(value: String, maximum: Int,

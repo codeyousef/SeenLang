@@ -474,34 +474,36 @@ fun vk_read_image_rgba8_into(
     width: Int, height: Int, format: Int,
     outRgba: UInt64, outSize: UInt64, flipY: Bool
 ) r: Result<Int, SeenError> {
-    if width <= 0 or height <= 0 {
-        return vulkanFailure<Int>("image-readback", "positive dimensions required", None<Int64>())
+    unsafe {
+        if width <= 0 or height <= 0 {
+            return vulkanFailure<Int>("image-readback", "positive dimensions required", None<Int64>())
+        }
+        if width > 536870911 / height {
+            return vulkanFailure<Int>("image-readback", "2 GiB RGBA8 limit exceeded", None<Int64>())
+        }
+        let byteCount = width * height * 4
+        if byteCount <= 0 {
+            return vulkanFailure<Int>("image-readback", "dimensions overflowed", None<Int64>())
+        }
+        if outRgba == (0 as UInt64) {
+            return vulkanFailure<Int>("image-readback", "output buffer required", None<Int64>())
+        }
+        if outSize < (byteCount as UInt64) {
+            return vulkanFailure<Int>("image-readback", "output buffer is too small", None<Int64>())
+        }
+        var flip = 0
+        if flipY { flip = 1 }
+        let result = seen_vk_read_image_rgba8(
+            physicalDevice, device, queue, commandPool, image,
+            currentLayout as Int32, width as Int32, height as Int32, format as Int32,
+            outRgba, outSize, flip as Int32
+        )
+        if vk_failed(result as Int) {
+            return vulkanFailure<Int>("image-readback", "Vulkan image readback failed",
+                Some<Int64>(result))
+        }
+        return Ok(byteCount)
     }
-    if width > 536870911 / height {
-        return vulkanFailure<Int>("image-readback", "2 GiB RGBA8 limit exceeded", None<Int64>())
-    }
-    let byteCount = width * height * 4
-    if byteCount <= 0 {
-        return vulkanFailure<Int>("image-readback", "dimensions overflowed", None<Int64>())
-    }
-    if outRgba == (0 as UInt64) {
-        return vulkanFailure<Int>("image-readback", "output buffer required", None<Int64>())
-    }
-    if outSize < (byteCount as UInt64) {
-        return vulkanFailure<Int>("image-readback", "output buffer is too small", None<Int64>())
-    }
-    var flip = 0
-    if flipY { flip = 1 }
-    let result = seen_vk_read_image_rgba8(
-        physicalDevice, device, queue, commandPool, image,
-        currentLayout as Int32, width as Int32, height as Int32, format as Int32,
-        outRgba, outSize, flip as Int32
-    )
-    if vk_failed(result as Int) {
-        return vulkanFailure<Int>("image-readback", "Vulkan image readback failed",
-            Some<Int64>(result))
-    }
-    return Ok(byteCount)
 }
 
 // Make Vulkan API version

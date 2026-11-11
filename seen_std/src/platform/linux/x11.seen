@@ -179,44 +179,46 @@ class X11Window {
     Returns a window with handle=0 and running=0 on failure.
     ///
     static fun create(title: String, w: Int, h: Int) r: X11Window {
-        let connection = seen_xcb_connect("")
-        if connection == 0 {
-            return X11Window {
-                handle: 0, conn: 0, window: 0,
-                closeAtom: 0, width: 0, height: 0, running: 0
+        unsafe {
+            let connection = seen_xcb_connect("")
+            if connection == 0 {
+                return X11Window {
+                    handle: 0, conn: 0, window: 0,
+                    closeAtom: 0, width: 0, height: 0, running: 0
+                }
             }
-        }
 
-        if seen_xcb_connection_has_error(connection) != 0 {
-            seen_xcb_disconnect(connection)
-            return X11Window {
-                handle: 0, conn: 0, window: 0,
-                closeAtom: 0, width: 0, height: 0, running: 0
+            if seen_xcb_connection_has_error(connection) != 0 {
+                seen_xcb_disconnect(connection)
+                return X11Window {
+                    handle: 0, conn: 0, window: 0,
+                    closeAtom: 0, width: 0, height: 0, running: 0
+                }
             }
-        }
 
-        let win = seen_xcb_create_window(connection, 0, 0, w, h)
-        if win == 0 {
-            seen_xcb_disconnect(connection)
-            return X11Window {
-                handle: 0, conn: 0, window: 0,
-                closeAtom: 0, width: 0, height: 0, running: 0
+            let win = seen_xcb_create_window(connection, 0, 0, w, h)
+            if win == 0 {
+                seen_xcb_disconnect(connection)
+                return X11Window {
+                    handle: 0, conn: 0, window: 0,
+                    closeAtom: 0, width: 0, height: 0, running: 0
+                }
             }
-        }
 
-        seen_xcb_set_title(connection, win, title)
-        let atom = seen_xcb_setup_close_protocol(connection, win)
-        seen_xcb_map_window(connection, win)
-        seen_xcb_flush(connection)
+            seen_xcb_set_title(connection, win, title)
+            let atom = seen_xcb_setup_close_protocol(connection, win)
+            seen_xcb_map_window(connection, win)
+            seen_xcb_flush(connection)
 
-        return X11Window {
-            handle: win,
-            conn: connection,
-            window: win,
-            closeAtom: atom,
-            width: w,
-            height: h,
-            running: 1
+            return X11Window {
+                handle: win,
+                conn: connection,
+                window: win,
+                closeAtom: atom,
+                width: w,
+                height: h,
+                running: 1
+            }
         }
     }
 
@@ -237,39 +239,41 @@ class X11Window {
     Returns the XCB event type, or 0 if no event is pending.
     ///
     fun pollEvents() r: Int {
-        let event = seen_xcb_poll_event(this.conn)
-        if event == 0 {
-            return 0
-        }
+        unsafe {
+            let event = seen_xcb_poll_event(this.conn)
+            if event == 0 {
+                return 0
+            }
 
-        let evType = seen_xcb_get_event_type(event)
+            let evType = seen_xcb_get_event_type(event)
 
-        // Handle close button (WM_DELETE_WINDOW via CLIENT_MESSAGE)
-        if evType == XCB_CLIENT_MESSAGE {
-            if seen_xcb_is_close_event(event, this.closeAtom) != 0 {
+            // Handle close button (WM_DELETE_WINDOW via CLIENT_MESSAGE)
+            if evType == XCB_CLIENT_MESSAGE {
+                if seen_xcb_is_close_event(event, this.closeAtom) != 0 {
+                    this.running = 0
+                }
+            }
+
+            // Handle window resize
+            if evType == XCB_CONFIGURE_NOTIFY {
+                let newW = seen_xcb_get_event_width(event)
+                let newH = seen_xcb_get_event_height(event)
+                if newW > 0 {
+                    this.width = newW
+                }
+                if newH > 0 {
+                    this.height = newH
+                }
+            }
+
+            // Handle destroy notification
+            if evType == XCB_DESTROY_NOTIFY {
                 this.running = 0
             }
-        }
 
-        // Handle window resize
-        if evType == XCB_CONFIGURE_NOTIFY {
-            let newW = seen_xcb_get_event_width(event)
-            let newH = seen_xcb_get_event_height(event)
-            if newW > 0 {
-                this.width = newW
-            }
-            if newH > 0 {
-                this.height = newH
-            }
+            seen_xcb_free_event(event)
+            return evType
         }
-
-        // Handle destroy notification
-        if evType == XCB_DESTROY_NOTIFY {
-            this.running = 0
-        }
-
-        seen_xcb_free_event(event)
-        return evType
     }
 
     ///
@@ -284,8 +288,8 @@ class X11Window {
     Set the window title.
     ///
     fun setTitle(title: String) r: Void {
-        seen_xcb_set_title(this.conn, this.window, title)
-        seen_xcb_flush(this.conn)
+        unsafe { seen_xcb_set_title(this.conn, this.window, title) }
+        unsafe { seen_xcb_flush(this.conn) }
     }
 
     ///
@@ -294,8 +298,8 @@ class X11Window {
     fun resize(w: Int, h: Int) r: Void {
         this.width = w
         this.height = h
-        seen_xcb_resize(this.conn, this.window, w, h)
-        seen_xcb_flush(this.conn)
+        unsafe { seen_xcb_resize(this.conn, this.window, w, h) }
+        unsafe { seen_xcb_flush(this.conn) }
     }
 
     ///
@@ -303,7 +307,7 @@ class X11Window {
     Returns the Vulkan surface handle, or 0 on failure.
     ///
     fun createVulkanSurface(vkInstance: Int) r: Int {
-        return seen_xcb_vk_surface_create(this.conn, this.window, vkInstance)
+        unsafe { return seen_xcb_vk_surface_create(this.conn, this.window, vkInstance) }
     }
 
     ///
@@ -312,12 +316,12 @@ class X11Window {
     fun close() r: Void {
         this.running = 0
         if this.window != 0 {
-            seen_xcb_destroy_window(this.conn, this.window)
+            unsafe { seen_xcb_destroy_window(this.conn, this.window) }
             this.window = 0
         }
         if this.conn != 0 {
-            seen_xcb_flush(this.conn)
-            seen_xcb_disconnect(this.conn)
+            unsafe { seen_xcb_flush(this.conn) }
+            unsafe { seen_xcb_disconnect(this.conn) }
             this.conn = 0
         }
     }
@@ -327,6 +331,6 @@ class X11Window {
     Useful for integrating with external event loops (epoll/poll).
     ///
     fun getFd() r: Int {
-        return seen_xcb_get_fd(this.conn)
+        unsafe { return seen_xcb_get_fd(this.conn) }
     }
 }

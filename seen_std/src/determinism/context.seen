@@ -359,99 +359,101 @@ fun releaseDeterministicEnvironmentRecords(
 fun deterministicContextFromProcess(request: DeterministicContextRequest,
     operationContext: OperationContext)
     r: Result<DeterministicExecutionContext, SeenError> {
+    unsafe {
 
-    let operation = "process-snapshot"
-    let checkedOperation = validateDeterministicOperation(operationContext,
-        operation)
-    if checkedOperation.isErr() {
-        let error = checkedOperation.unwrapErr()
+        let operation = "process-snapshot"
+        let checkedOperation = validateDeterministicOperation(operationContext,
+            operation)
+        if checkedOperation.isErr() {
+            let error = checkedOperation.unwrapErr()
+            checkedOperation.releaseContainer()
+            return Err<DeterministicExecutionContext, SeenError>(error)
+        }
         checkedOperation.releaseContainer()
-        return Err<DeterministicExecutionContext, SeenError>(error)
-    }
-    checkedOperation.releaseContainer()
-    let checkedPolicy = validateDeterministicCapabilityPolicy(request.policy,
-        operationContext, operation)
-    if checkedPolicy.isErr() {
-        let error = checkedPolicy.unwrapErr()
+        let checkedPolicy = validateDeterministicCapabilityPolicy(request.policy,
+            operationContext, operation)
+        if checkedPolicy.isErr() {
+            let error = checkedPolicy.unwrapErr()
+            checkedPolicy.releaseContainer()
+            return Err<DeterministicExecutionContext, SeenError>(error)
+        }
+        let policyCopy = checkedPolicy.unwrap()
         checkedPolicy.releaseContainer()
-        return Err<DeterministicExecutionContext, SeenError>(error)
-    }
-    let policyCopy = checkedPolicy.unwrap()
-    checkedPolicy.releaseContainer()
-    policyCopy.argumentIndexes.free()
-    policyCopy.environmentNames.free()
-    policyCopy.filesystemRoots.free()
-    policyCopy.processStates.free()
-    policyCopy.networkStates.free()
-    policyCopy.hostCapabilities.free()
-    policyCopy.free()
-    if seen_deterministic_runtime_status() != (1 as Int32) {
-        return core004eFailure<DeterministicExecutionContext>(
-            "core.004e.invalid", operation,
-            "deterministic launch snapshot is unavailable", false)
-    }
-    var status: Int32 = 0 as Int32
-    let epoch = seen_deterministic_environment_view("SOURCE_DATE_EPOCH", &status)
-    if status < (0 as Int32) {
-        return core004eFailure<DeterministicExecutionContext>(
-            "core.004e.invalid", operation,
-            "deterministic launch snapshot is invalid", false)
-    }
-    let seed = seen_deterministic_environment_view("SEEN_DETERMINISTIC_SEED", &status)
-    if status < (0 as Int32) {
-        return core004eFailure<DeterministicExecutionContext>(
-            "core.004e.invalid", operation,
-            "deterministic launch snapshot is invalid", false)
-    }
-
-    let capturedArguments = Array<DeterministicArgumentValue>()
-    var index = 0
-    while index < request.policy.argumentIndexes.length() {
-        let requested = request.policy.argumentIndexes[index]
-        if requested < 0 or requested >= CORE_004E_MAX_ARGUMENTS {
-            releaseDeterministicArgumentRecords(capturedArguments)
+        policyCopy.argumentIndexes.free()
+        policyCopy.environmentNames.free()
+        policyCopy.filesystemRoots.free()
+        policyCopy.processStates.free()
+        policyCopy.networkStates.free()
+        policyCopy.hostCapabilities.free()
+        policyCopy.free()
+        if seen_deterministic_runtime_status() != (1 as Int32) {
             return core004eFailure<DeterministicExecutionContext>(
                 "core.004e.invalid", operation,
-                "granted application argument is missing", true)
+                "deterministic launch snapshot is unavailable", false)
         }
-        let value = seen_deterministic_argument_view((requested + 1) as Int64,
-            &status)
-        if status != (0 as Int32) {
-            releaseDeterministicArgumentRecords(capturedArguments)
-            return core004eFailure<DeterministicExecutionContext>(
-                "core.004e.invalid", operation,
-                "granted application argument is missing", true)
-        }
-        capturedArguments.push(DeterministicArgumentValue{
-            index: requested, value: value})
-        index = index + 1
-    }
-
-    let capturedEnvironment = Array<DeterministicEnvironmentValue>()
-    index = 0
-    while index < request.policy.environmentNames.length() {
-        let name = request.policy.environmentNames[index]
-        let value = seen_deterministic_environment_view(name, &status)
+        var status: Int32 = 0 as Int32
+        let epoch = seen_deterministic_environment_view("SOURCE_DATE_EPOCH", &status)
         if status < (0 as Int32) {
-            releaseDeterministicArgumentRecords(capturedArguments)
-            releaseDeterministicEnvironmentRecords(capturedEnvironment)
             return core004eFailure<DeterministicExecutionContext>(
                 "core.004e.invalid", operation,
-                "captured environment name is invalid", true)
+                "deterministic launch snapshot is invalid", false)
         }
-        capturedEnvironment.push(DeterministicEnvironmentValue{name: name,
-            present: status == (0 as Int32), value: value})
-        index = index + 1
+        let seed = seen_deterministic_environment_view("SEEN_DETERMINISTIC_SEED", &status)
+        if status < (0 as Int32) {
+            return core004eFailure<DeterministicExecutionContext>(
+                "core.004e.invalid", operation,
+                "deterministic launch snapshot is invalid", false)
+        }
+
+        let capturedArguments = Array<DeterministicArgumentValue>()
+        var index = 0
+        while index < request.policy.argumentIndexes.length() {
+            let requested = request.policy.argumentIndexes[index]
+            if requested < 0 or requested >= CORE_004E_MAX_ARGUMENTS {
+                releaseDeterministicArgumentRecords(capturedArguments)
+                return core004eFailure<DeterministicExecutionContext>(
+                    "core.004e.invalid", operation,
+                    "granted application argument is missing", true)
+            }
+            let value = seen_deterministic_argument_view((requested + 1) as Int64,
+                &status)
+            if status != (0 as Int32) {
+                releaseDeterministicArgumentRecords(capturedArguments)
+                return core004eFailure<DeterministicExecutionContext>(
+                    "core.004e.invalid", operation,
+                    "granted application argument is missing", true)
+            }
+            capturedArguments.push(DeterministicArgumentValue{
+                index: requested, value: value})
+            index = index + 1
+        }
+
+        let capturedEnvironment = Array<DeterministicEnvironmentValue>()
+        index = 0
+        while index < request.policy.environmentNames.length() {
+            let name = request.policy.environmentNames[index]
+            let value = seen_deterministic_environment_view(name, &status)
+            if status < (0 as Int32) {
+                releaseDeterministicArgumentRecords(capturedArguments)
+                releaseDeterministicEnvironmentRecords(capturedEnvironment)
+                return core004eFailure<DeterministicExecutionContext>(
+                    "core.004e.invalid", operation,
+                    "captured environment name is invalid", true)
+            }
+            capturedEnvironment.push(DeterministicEnvironmentValue{name: name,
+                present: status == (0 as Int32), value: value})
+            index = index + 1
+        }
+        let inputs = DeterministicContextInputs{deterministic: true,
+            sourceDateEpoch: epoch, seed: seed, locale: request.locale,
+            platform: request.platform, policy: request.policy,
+            arguments: capturedArguments, environment: capturedEnvironment}
+        let result = createDeterministicExecutionContext(inputs, operationContext)
+        inputs.free()
+        releaseDeterministicArgumentRecords(capturedArguments)
+        releaseDeterministicEnvironmentRecords(capturedEnvironment)
+        return result
     }
-    let inputs = DeterministicContextInputs{deterministic: true,
-        sourceDateEpoch: epoch, seed: seed, locale: request.locale,
-        platform: request.platform, policy: request.policy,
-        arguments: capturedArguments, environment: capturedEnvironment}
-    let result = createDeterministicExecutionContext(inputs, operationContext)
-    inputs.free()
-    releaseDeterministicArgumentRecords(capturedArguments)
-    releaseDeterministicEnvironmentRecords(capturedEnvironment)
-    return result
 }
 
 fun deterministicEpochSeconds(context: DeterministicExecutionContext,
@@ -532,7 +534,7 @@ fun deterministicEnvironment(context: DeterministicExecutionContext,
 }
 
 fun deterministicPathWithinRoot(path: String, root: String) r: Bool {
-    return seen_deterministic_path_beneath(root, path) == (1 as Int32)
+    unsafe { return seen_deterministic_path_beneath(root, path) == (1 as Int32) }
 }
 
 fun authorizeDeterministicFilesystemObservation(

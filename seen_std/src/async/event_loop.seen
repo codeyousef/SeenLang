@@ -115,52 +115,54 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
 
     static fun create(executor: MultithreadExecutor<ReadyIoJob<T>>, capacity: Int)
         r: Result<AsyncEventLoop<T>, AsyncError> {
-        if capacity <= 0 or capacity > 1048576 {
-            return Err<AsyncEventLoop<T>, AsyncError>(executorFailure(2 as Int32, "io.create", 0 as UInt64))
+        unsafe {
+            if capacity <= 0 or capacity > 1048576 {
+                return Err<AsyncEventLoop<T>, AsyncError>(executorFailure(2 as Int32, "io.create", 0 as UInt64))
+            }
+            let attached = asyncSyncAttach(executor.core)
+            if attached != (0 as Int32) {
+                return Err<AsyncEventLoop<T>, AsyncError>(executorFailure(attached, "io.create", 0 as UInt64))
+            }
+            let heapResult = AsyncDeadlineHeap.create(capacity)
+            if heapResult.isErr() { abort("validated I/O heap capacity rejected") }
+            let deadlines = heapResult.unwrap(); heapResult.releaseContainer()
+            let storageResult = OwnedBuffer<UInt8>.allocate(capacity as UInt64, 16 as UInt64, 16 as UInt64)
+            if storageResult.isErr() {
+                storageResult.unwrapErr().free(); storageResult.releaseContainer()
+                deadlines.release(); asyncSyncDetach(executor.core)
+                return Err<AsyncEventLoop<T>, AsyncError>(executorFailure(2 as Int32, "io.create", 0 as UInt64))
+            }
+            let storage = storageResult.unwrap(); storageResult.releaseContainer()
+            let leaseResult = AsyncIoLeaseCounter.create(capacity)
+            if leaseResult.isErr() {
+                let error = leaseResult.unwrapErr(); leaseResult.releaseContainer()
+                storage.close(); storage.free(); deadlines.release(); asyncSyncDetach(executor.core)
+                return Err<AsyncEventLoop<T>, AsyncError>(error)
+            }
+            let wakeLeases = leaseResult.unwrap(); leaseResult.releaseContainer()
+            let entries = Array<Option<AsyncIoEntry<T>>>()
+            let generations = Array<UInt64>(); let freeSlots = Array<Int>()
+            var i = 0
+            while i < capacity {
+                entries.push(None<AsyncIoEntry<T>>()); generations.push(0 as UInt64)
+                freeSlots.push(capacity - i - 1); i = i + 1
+            }
+            let reactor = AsyncEventLoop<T>{executor: executor, native: -1 as Int64, wake: -1 as Int64,
+                eventStorage: storage, wakeLeases: wakeLeases, capacity: capacity,
+                entries: entries, generations: generations, freeSlots: freeSlots,
+                freeCount: capacity, deadlines: deadlines, readyHead: -1, readyTail: -1,
+                active: 0, closed: false}
+            var native = -1 as Int64; var wake = -1 as Int64
+            let status = seen_async_readiness_create(&native, &wake)
+            reactor.native = native; reactor.wake = wake
+            if status != (0 as Int32) {
+                let released = reactor.release()
+                if released.isErr() { abort("I/O construction rollback failed") }
+                released.releaseContainer()
+                return Err<AsyncEventLoop<T>, AsyncError>(executorFailure(status, "io.create", 0 as UInt64))
+            }
+            return Ok<AsyncEventLoop<T>, AsyncError>(reactor)
         }
-        let attached = asyncSyncAttach(executor.core)
-        if attached != (0 as Int32) {
-            return Err<AsyncEventLoop<T>, AsyncError>(executorFailure(attached, "io.create", 0 as UInt64))
-        }
-        let heapResult = AsyncDeadlineHeap.create(capacity)
-        if heapResult.isErr() { abort("validated I/O heap capacity rejected") }
-        let deadlines = heapResult.unwrap(); heapResult.releaseContainer()
-        let storageResult = OwnedBuffer<UInt8>.allocate(capacity as UInt64, 16 as UInt64, 16 as UInt64)
-        if storageResult.isErr() {
-            storageResult.unwrapErr().free(); storageResult.releaseContainer()
-            deadlines.release(); asyncSyncDetach(executor.core)
-            return Err<AsyncEventLoop<T>, AsyncError>(executorFailure(2 as Int32, "io.create", 0 as UInt64))
-        }
-        let storage = storageResult.unwrap(); storageResult.releaseContainer()
-        let leaseResult = AsyncIoLeaseCounter.create(capacity)
-        if leaseResult.isErr() {
-            let error = leaseResult.unwrapErr(); leaseResult.releaseContainer()
-            storage.close(); storage.free(); deadlines.release(); asyncSyncDetach(executor.core)
-            return Err<AsyncEventLoop<T>, AsyncError>(error)
-        }
-        let wakeLeases = leaseResult.unwrap(); leaseResult.releaseContainer()
-        let entries = Array<Option<AsyncIoEntry<T>>>()
-        let generations = Array<UInt64>(); let freeSlots = Array<Int>()
-        var i = 0
-        while i < capacity {
-            entries.push(None<AsyncIoEntry<T>>()); generations.push(0 as UInt64)
-            freeSlots.push(capacity - i - 1); i = i + 1
-        }
-        let reactor = AsyncEventLoop<T>{executor: executor, native: -1 as Int64, wake: -1 as Int64,
-            eventStorage: storage, wakeLeases: wakeLeases, capacity: capacity,
-            entries: entries, generations: generations, freeSlots: freeSlots,
-            freeCount: capacity, deadlines: deadlines, readyHead: -1, readyTail: -1,
-            active: 0, closed: false}
-        var native = -1 as Int64; var wake = -1 as Int64
-        let status = seen_async_readiness_create(&native, &wake)
-        reactor.native = native; reactor.wake = wake
-        if status != (0 as Int32) {
-            let released = reactor.release()
-            if released.isErr() { abort("I/O construction rollback failed") }
-            released.releaseContainer()
-            return Err<AsyncEventLoop<T>, AsyncError>(executorFailure(status, "io.create", 0 as UInt64))
-        }
-        return Ok<AsyncEventLoop<T>, AsyncError>(reactor)
     }
 
     fun matches(registration: AsyncIoRegistration) r: Bool {
@@ -184,43 +186,45 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
     fun registerOwned(task: OwnedAsyncIoJob<T>, descriptor: OwnedHandle, interest: Interest,
         timerDeadline: Int64, context: AsyncOperationContext)
         r: Result<AsyncIoRegistration, AsyncError> {
-        let valid = validateAsyncContext(context, "io.register", 0 as UInt64)
-        if valid.isErr() {
-            let error = valid.unwrapErr(); valid.releaseContainer()
-            return Err<AsyncIoRegistration, AsyncError>(error)
-        }
-        valid.releaseContainer()
-        let timer = timerDeadline >= (0 as Int64)
-        if this.closed or timerDeadline < (-1 as Int64) or (not timer and not descriptor.valid) or
-            (timer and descriptor.valid) or interest == Interest.Completion {
-            return Err<AsyncIoRegistration, AsyncError>(executorFailure(1 as Int32, "io.register", 0 as UInt64))
-        }
-        if this.freeCount == 0 {
-            return Err<AsyncIoRegistration, AsyncError>(executorFailure(2 as Int32, "io.register", 0 as UInt64))
-        }
-        let slot = this.freeSlots[this.freeCount - 1]
-        let generation = this.generations[slot] + (1 as UInt64)
-        if not timer {
-            let status = seen_async_readiness_register(this.native, descriptor.native, interestFlags(interest),
-                generation * (4294967296 as UInt64) + ((slot + 1) as UInt64))
-            if status != (0 as Int32) {
-                return Err<AsyncIoRegistration, AsyncError>(executorFailure(status, "io.register", 0 as UInt64))
+        unsafe {
+            let valid = validateAsyncContext(context, "io.register", 0 as UInt64)
+            if valid.isErr() {
+                let error = valid.unwrapErr(); valid.releaseContainer()
+                return Err<AsyncIoRegistration, AsyncError>(error)
             }
+            valid.releaseContainer()
+            let timer = timerDeadline >= (0 as Int64)
+            if this.closed or timerDeadline < (-1 as Int64) or (not timer and not descriptor.valid) or
+                (timer and descriptor.valid) or interest == Interest.Completion {
+                return Err<AsyncIoRegistration, AsyncError>(executorFailure(1 as Int32, "io.register", 0 as UInt64))
+            }
+            if this.freeCount == 0 {
+                return Err<AsyncIoRegistration, AsyncError>(executorFailure(2 as Int32, "io.register", 0 as UInt64))
+            }
+            let slot = this.freeSlots[this.freeCount - 1]
+            let generation = this.generations[slot] + (1 as UInt64)
+            if not timer {
+                let status = seen_async_readiness_register(this.native, descriptor.native, interestFlags(interest),
+                    generation * (4294967296 as UInt64) + ((slot + 1) as UInt64))
+                if status != (0 as Int32) {
+                    return Err<AsyncIoRegistration, AsyncError>(executorFailure(status, "io.register", 0 as UInt64))
+                }
+            }
+            let snapshot = executorCopyContext(context)
+            var deadline = snapshot.operation.monotonicDeadline
+            if timer and timerDeadline < deadline { deadline = timerDeadline }
+            let entry = AsyncIoEntry<T>{job: ReadyIoJob<T>{task: task, descriptor: descriptor,
+                event: AsyncIoEvent{flags: 0 as Int32, nativeStatus: 0 as Int64,
+                    progress: 0 as UInt64, timer: timer}}, context: snapshot,
+                generation: generation, watching: not timer, ready: false, previous: -1, next: -1}
+            this.entries[slot].free(); this.entries[slot] = Some<AsyncIoEntry<T>>(entry)
+            this.generations[slot] = generation; this.freeCount = this.freeCount - 1
+            this.active = this.active + 1
+            if deadline != EXECUTOR_FOREVER {
+                if not this.deadlines.insert(slot, deadline) { abort("I/O deadline capacity invariant") }
+            }
+            return Ok<AsyncIoRegistration, AsyncError>(AsyncIoRegistration{slot: slot, generation: generation})
         }
-        let snapshot = executorCopyContext(context)
-        var deadline = snapshot.operation.monotonicDeadline
-        if timer and timerDeadline < deadline { deadline = timerDeadline }
-        let entry = AsyncIoEntry<T>{job: ReadyIoJob<T>{task: task, descriptor: descriptor,
-            event: AsyncIoEvent{flags: 0 as Int32, nativeStatus: 0 as Int64,
-                progress: 0 as UInt64, timer: timer}}, context: snapshot,
-            generation: generation, watching: not timer, ready: false, previous: -1, next: -1}
-        this.entries[slot].free(); this.entries[slot] = Some<AsyncIoEntry<T>>(entry)
-        this.generations[slot] = generation; this.freeCount = this.freeCount - 1
-        this.active = this.active + 1
-        if deadline != EXECUTOR_FOREVER {
-            if not this.deadlines.insert(slot, deadline) { abort("I/O deadline capacity invariant") }
-        }
-        return Ok<AsyncIoRegistration, AsyncError>(AsyncIoRegistration{slot: slot, generation: generation})
     }
 
     fun unlinkReady(slot: Int) r: Void {
@@ -234,13 +238,15 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
     }
 
     fun stopWatching(slot: Int) r: Int32 {
-        let entry = this.entries[slot].unwrap()
-        if not entry.watching { return 0 as Int32 }
-        let status = seen_async_readiness_deregister(this.native, entry.job.descriptor.native)
-        if status == (0 as Int32) or status == (6 as Int32) {
-            entry.watching = false; return 0 as Int32
+        unsafe {
+            let entry = this.entries[slot].unwrap()
+            if not entry.watching { return 0 as Int32 }
+            let status = seen_async_readiness_deregister(this.native, entry.job.descriptor.native)
+            if status == (0 as Int32) or status == (6 as Int32) {
+                entry.watching = false; return 0 as Int32
+            }
+            return status
         }
-        return status
     }
 
     fun markReady(slot: Int) r: Int32 {
@@ -301,14 +307,16 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
     }
 
     fun wakeup() r: Result<Bool, AsyncError> {
-        if this.closed {
-            return Err<Bool, AsyncError>(executorFailure(1 as Int32, "io.wakeup", 0 as UInt64))
+        unsafe {
+            if this.closed {
+                return Err<Bool, AsyncError>(executorFailure(1 as Int32, "io.wakeup", 0 as UInt64))
+            }
+            let status = seen_async_readiness_wakeup(this.wake)
+            if status != (0 as Int32) {
+                return Err<Bool, AsyncError>(executorFailure(status, "io.wakeup", 0 as UInt64))
+            }
+            return Ok<Bool, AsyncError>(true)
         }
-        let status = seen_async_readiness_wakeup(this.wake)
-        if status != (0 as Int32) {
-            return Err<Bool, AsyncError>(executorFailure(status, "io.wakeup", 0 as UInt64))
-        }
-        return Ok<Bool, AsyncError>(true)
     }
 
     fun expire(now: Int64) r: Int32 {
@@ -329,76 +337,78 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
     }
 
     fun pollOnce(maxEvents: Int, context: AsyncOperationContext) r: Result<Int, AsyncError> {
-        let valid = validateAsyncContext(context, "io.poll", 0 as UInt64)
-        if valid.isErr() {
-            let error = valid.unwrapErr(); valid.releaseContainer(); return Err<Int, AsyncError>(error)
-        }
-        valid.releaseContainer()
-        if this.closed or maxEvents <= 0 or maxEvents > this.capacity {
-            return Err<Int, AsyncError>(executorFailure(2 as Int32, "io.poll", 0 as UInt64))
-        }
-        let now = seen_time_monotonic_nanos()
-        if now < (0 as Int64) {
-            return Err<Int, AsyncError>(executorFailure(3 as Int32, "io.clock", 0 as UInt64))
-        }
-        var status = this.expire(now)
-        if status != (0 as Int32) {
-            return Err<Int, AsyncError>(executorFailure(status, "io.poll", 0 as UInt64))
-        }
-        var deadline = context.operation.monotonicDeadline
-        let first = this.deadlines.first()
-        if first >= 0 and this.deadlines.deadlines[first] < deadline {
-            deadline = this.deadlines.deadlines[first]
-        }
-        var timeout = 0 as Int64
-        if this.readyHead < 0 and deadline > now { timeout = deadline - now }
-        var count = 0 as UInt64
-        status = seen_async_readiness_poll(this.native, this.eventStorage.data as *Void,
-            this.eventStorage.byteLength, maxEvents as UInt64, timeout, &count)
-        if status != (0 as Int32) {
-            return Err<Int, AsyncError>(executorFailure(status, "io.poll", 0 as UInt64))
-        }
-        var i = 0 as UInt64
-        while i < count {
-            var identity = 0 as UInt64; var flags = 0 as Int32
-            status = seen_async_readiness_event(this.eventStorage.data as *Void,
-                this.eventStorage.byteLength, i, &identity, &flags)
-            let token = identity % (4294967296 as UInt64)
-            let generation = identity / (4294967296 as UInt64)
+        unsafe {
+            let valid = validateAsyncContext(context, "io.poll", 0 as UInt64)
+            if valid.isErr() {
+                let error = valid.unwrapErr(); valid.releaseContainer(); return Err<Int, AsyncError>(error)
+            }
+            valid.releaseContainer()
+            if this.closed or maxEvents <= 0 or maxEvents > this.capacity {
+                return Err<Int, AsyncError>(executorFailure(2 as Int32, "io.poll", 0 as UInt64))
+            }
+            let now = seen_time_monotonic_nanos()
+            if now < (0 as Int64) {
+                return Err<Int, AsyncError>(executorFailure(3 as Int32, "io.clock", 0 as UInt64))
+            }
+            var status = this.expire(now)
             if status != (0 as Int32) {
-                return Err<Int, AsyncError>(executorFailure(status, "io.event", i))
+                return Err<Int, AsyncError>(executorFailure(status, "io.poll", 0 as UInt64))
             }
-            if identity == (0 as UInt64) {
-                let consumed = seen_async_readiness_consume_wake(this.wake)
-                if consumed != (0 as Int32) {
-                    return Err<Int, AsyncError>(executorFailure(consumed, "io.consumeWake", i))
+            var deadline = context.operation.monotonicDeadline
+            let first = this.deadlines.first()
+            if first >= 0 and this.deadlines.deadlines[first] < deadline {
+                deadline = this.deadlines.deadlines[first]
+            }
+            var timeout = 0 as Int64
+            if this.readyHead < 0 and deadline > now { timeout = deadline - now }
+            var count = 0 as UInt64
+            status = seen_async_readiness_poll(this.native, this.eventStorage.data as *Void,
+                this.eventStorage.byteLength, maxEvents as UInt64, timeout, &count)
+            if status != (0 as Int32) {
+                return Err<Int, AsyncError>(executorFailure(status, "io.poll", 0 as UInt64))
+            }
+            var i = 0 as UInt64
+            while i < count {
+                var identity = 0 as UInt64; var flags = 0 as Int32
+                status = seen_async_readiness_event(this.eventStorage.data as *Void,
+                    this.eventStorage.byteLength, i, &identity, &flags)
+                let token = identity % (4294967296 as UInt64)
+                let generation = identity / (4294967296 as UInt64)
+                if status != (0 as Int32) {
+                    return Err<Int, AsyncError>(executorFailure(status, "io.event", i))
                 }
-            }
-            if token > (0 as UInt64) and token <= (this.capacity as UInt64) {
-                let slot = (token as Int) - 1
-                if this.entries[slot].isSome() and this.generations[slot] == generation {
-                    let entry = this.entries[slot].unwrap()
-                    if entry.watching {
-                        entry.job.event.flags = flags
-                        status = this.markReady(slot)
-                        if status != (0 as Int32) {
-                            return Err<Int, AsyncError>(executorFailure(status, "io.ready", i))
+                if identity == (0 as UInt64) {
+                    let consumed = seen_async_readiness_consume_wake(this.wake)
+                    if consumed != (0 as Int32) {
+                        return Err<Int, AsyncError>(executorFailure(consumed, "io.consumeWake", i))
+                    }
+                }
+                if token > (0 as UInt64) and token <= (this.capacity as UInt64) {
+                    let slot = (token as Int) - 1
+                    if this.entries[slot].isSome() and this.generations[slot] == generation {
+                        let entry = this.entries[slot].unwrap()
+                        if entry.watching {
+                            entry.job.event.flags = flags
+                            status = this.markReady(slot)
+                            if status != (0 as Int32) {
+                                return Err<Int, AsyncError>(executorFailure(status, "io.ready", i))
+                            }
                         }
                     }
                 }
+                i = i + (1 as UInt64)
             }
-            i = i + (1 as UInt64)
+            status = this.expire(seen_time_monotonic_nanos())
+            if status != (0 as Int32) {
+                return Err<Int, AsyncError>(executorFailure(status, "io.poll", count))
+            }
+            let after = validateAsyncContext(context, "io.poll", count)
+            if after.isErr() {
+                let error = after.unwrapErr(); after.releaseContainer(); return Err<Int, AsyncError>(error)
+            }
+            after.releaseContainer()
+            return Ok<Int, AsyncError>(count as Int)
         }
-        status = this.expire(seen_time_monotonic_nanos())
-        if status != (0 as Int32) {
-            return Err<Int, AsyncError>(executorFailure(status, "io.poll", count))
-        }
-        let after = validateAsyncContext(context, "io.poll", count)
-        if after.isErr() {
-            let error = after.unwrapErr(); after.releaseContainer(); return Err<Int, AsyncError>(error)
-        }
-        after.releaseContainer()
-        return Ok<Int, AsyncError>(count as Int)
     }
 
     // Admission failure retains the ready job and its descriptor for retry.
@@ -437,7 +447,7 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
         var status = 0 as Int32
         if this.native >= (0 as Int64) or this.wake >= (0 as Int64) {
             var native = this.native; var wake = this.wake
-            status = seen_async_readiness_close(&native, &wake)
+            unsafe { status = seen_async_readiness_close(&native, &wake) }
             this.native = native; this.wake = wake
         }
         if status != (0 as Int32) {

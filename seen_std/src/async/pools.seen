@@ -16,13 +16,15 @@ class PlacedJob<T: Send + ExecutorJob> {
     var numaNode: Int
 
     fun run(context: ExecutorTaskContext) r: Bool {
-        if this.cpu != -1 or this.numaNode != -1 {
-            let status = seen_executor_apply_placement(this.cpu as Int32,
-                this.numaNode as Int32)
-            if status != (0 as Int32) { context.fail(status); return false }
+        unsafe {
+            if this.cpu != -1 or this.numaNode != -1 {
+                let status = seen_executor_apply_placement(this.cpu as Int32,
+                    this.numaNode as Int32)
+                if status != (0 as Int32) { context.fail(status); return false }
+            }
+            if context.isCancelled() { return false }
+            return this.task.run(context)
         }
-        if context.isCancelled() { return false }
-        return this.task.run(context)
     }
     fun release() r: Bool {
         let released = this.task.release()
