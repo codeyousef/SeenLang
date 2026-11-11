@@ -2538,7 +2538,7 @@ class RealParser {
         if matchTokenStr(SeenTokenType.LeftBrace) {
             // trace
             parseBlockIntoField()
-            func.body = this.lastParsedBlock
+            adoptFunctionBody(func, this.lastParsedBlock)
             // trace.toString())
             funcBodyParsed = true
         }
@@ -2645,7 +2645,7 @@ class RealParser {
         if not fatArrowBody {
             if matchTokenStr(SeenTokenType.LeftBrace) {
                 parseBlockIntoField()
-                this.lastFunction.body = this.lastParsedBlock
+                adoptFunctionBody(this.lastFunction, this.lastParsedBlock)
                 bodyParsed = true
             }
             if not bodyParsed {
@@ -2756,6 +2756,21 @@ class RealParser {
         item.line = this.lastFunction.line
         item.column = this.lastFunction.column
         this.currentProgram.items.push(item)
+    }
+
+    // FEL-3116: a body that is exactly one `unsafe` block is recorded as an
+    // unsafe body and adopted as that block's contents. The unsafe gate reads
+    // the marker; every other pass sees the same statements as before, so
+    // marking a whole body cannot change inlining, loop or scope analysis.
+    fun adoptFunctionBody(function: FunctionNode, block: BlockNode) r: Void {
+        function.body = block
+        if block.statements.length() == 1 {
+            let onlyStatement = block.statements[0]
+            if onlyStatement.kind == "Unsafe" {
+                function.body = onlyStatement.thenBranch
+                function.decorators.push(AnnotationNode.new("unsafe_body"))
+            }
+        }
     }
 
     // Apply pending decorators to this.lastFunction and clear them
@@ -3041,7 +3056,7 @@ class RealParser {
                             }
                             if matchTokenStr(SeenTokenType.LeftBrace) {
                                 parseBlockIntoField()
-                                this.lastFunction.body = this.lastParsedBlock
+                                adoptFunctionBody(this.lastFunction, this.lastParsedBlock)
                             } else {
                                 this.lastFunction.body = BlockNode.new()
                             }
@@ -3114,7 +3129,7 @@ class RealParser {
                         }
                         if matchTokenStr(SeenTokenType.LeftBrace) {
                             parseBlockIntoField()
-                            this.lastFunction.body = this.lastParsedBlock
+                            adoptFunctionBody(this.lastFunction, this.lastParsedBlock)
                         } else {
                             this.lastFunction.body = BlockNode.new()
                         }
@@ -3314,7 +3329,7 @@ class RealParser {
                             }
                             if matchTokenStr(SeenTokenType.LeftBrace) {
                                 parseBlockIntoField()
-                                this.lastFunction.body = this.lastParsedBlock
+                                adoptFunctionBody(this.lastFunction, this.lastParsedBlock)
                             } else {
                                 this.lastFunction.body = BlockNode.new()
                             }
@@ -3399,7 +3414,7 @@ class RealParser {
                         }
                         if matchTokenStr(SeenTokenType.LeftBrace) {
                             parseBlockIntoField()
-                            this.lastFunction.body = this.lastParsedBlock
+                            adoptFunctionBody(this.lastFunction, this.lastParsedBlock)
                         } else {
                             this.lastFunction.body = BlockNode.new()
                         }

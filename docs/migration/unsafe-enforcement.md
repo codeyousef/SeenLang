@@ -102,6 +102,10 @@ with file, line and column. For each one:
 Keep blocks small: an `unsafe` block is a statement that you checked this
 code by hand.
 
+When a whole function is low-level code behind a safe signature, make its
+body one `unsafe` block. The compiler treats that body exactly like the
+unwrapped statements for optimisation, so marking costs nothing at run time.
+
 ## Not enforced yet
 
 - Raw addresses carried as `Int` into standard-library functions that

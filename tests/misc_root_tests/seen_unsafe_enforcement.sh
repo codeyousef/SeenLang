@@ -16,7 +16,7 @@ COMPILER="${SEEN_CAPPED_REGRESSION_COMPILER:-$COMPILER}"
 bash "$CAPPED_ENTRY" --verify-active "$SCOPE" --compiler "$COMPILER"
 ATTESTED_SEEN="${SEEN_ATTESTED_COMPILER_RUNNER:?}"
 ARTIFACT_ROOT="$SEEN_ARTIFACT_ROOT"
-FIXTURES="$ROOT_DIR/tests/fixtures/fel-3116"
+FIXTURES="$ROOT_DIR/tests/fixtures/safety-unsafe"
 
 if [ -z "$ARTIFACT_ROOT" ] || [ ! -d "$ARTIFACT_ROOT" ] ||
     [ -L "$ARTIFACT_ROOT" ]; then
