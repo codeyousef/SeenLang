@@ -42,6 +42,9 @@ import typechecker.local_types.{LocalTypeTable}
 import typechecker.liveness.{FunctionLiveness, computeFunctionLiveness}
 import typechecker.ownership_rules.{effectiveParameterConvention}
 import typechecker.ownership_rules.{ownershipTypeIsCopy, bindingKindMerge}
+import typechecker.ownership_rules.{initializerShape, initializerArmCount}
+import typechecker.ownership_rules.{initializerArmAt, initializerArmDiverges}
+import typechecker.ownership_rules.{bindingKindForInitializer}
 import typechecker.safety_mode.{moduleSafetyLevel}
 
 // A request for the runtime `i != j` check of rule A4: two exclusive element
@@ -780,13 +783,32 @@ fun bcConsumeAllUses(bc: BorrowCheck, expression: ParserExpressionNode)
 }
 
 // ---------------------------------------------------------------------------
-// Types. TEMP until local types (T1) and ownership_rules (S) land: the
-// checker resolves what it can from annotations, fields, literals and
-// module-local signatures, and treats everything else as unresolved, which
-// is never assumed Copy.
+// Types. A binding's type comes from its annotation, then from the local
+// type table (local_types.seen), then from what this module can see of the
+// initialiser. Copy is decided by the shared kernel; anything unresolved is
+// never assumed Copy.
 // ---------------------------------------------------------------------------
 
-fun bcFindClass(bc: BorrowCheck, name: String) r: Int {
+// Module-local name of a type: "Account" for "Account" or, when the
+// canonical identity belongs to this module, for "m::Account". A class of
+// another module gives "" and is resolved through the registry instead.
+fun bcLocalTypeName(bc: BorrowCheck, name: String) r: String {
+    var separator = -1
+    var i = 0
+    while i + 1 < name.length() {
+        if name.byteAt(i) == 58 and name.byteAt(i + 1) == 58 {
+            separator = i
+        }
+        i = i + 1
+    }
+    if separator < 0 { return name }
+    if name.substring(0, separator) != bc.moduleName { return "" }
+    return name.substring(separator + 2, name.length())
+}
+
+fun bcFindClass(bc: BorrowCheck, typeName: String) r: Int {
+    let name = bcLocalTypeName(bc, typeName)
+    if name == "" { return -1 }
     var i = 0
     while i < bc.classNames.length() {
         if bc.classNames[i] == name { return i }
@@ -809,7 +831,7 @@ fun bcFindFunction(bc: BorrowCheck, name: String) r: Int {
 fun bcFindMethod(bc: BorrowCheck, className: String, methodName: String)
     r: Int {
 
-    var current = className
+    var current = bcLocalTypeName(bc, className)
     var depth = 0
     while current != "" and depth < 32 {
         let classIndex = bcFindClass(bc, current)
@@ -834,10 +856,13 @@ fun bcTypeCopy(bc: BorrowCheck, typeName: String) r: Int {
     if core == "" { return -1 }
     let shared = ownershipTypeIsCopy(bc.registry, bc.functionCanonical, core)
     if shared == 0 or shared == 1 { return shared }
-    // TEMP until ownership_rules lands.
-    if bcTypeIsFunction(core) { return 1 }
+    // What the kernel cannot answer yet. `Link<T>` is Copy by design (L1);
+    // TEMP until work item L registers it as a builtin.
     let base = bcTypeBase(core)
     if base == "Link" { return 1 }
+    if bcTypeIsFunction(core) { return 1 }
+    // An unbounded generic parameter may be instantiated with an owned type.
+    if core.startsWith("generic:") { return 0 }
     if semanticBuiltinGenericArity(base) >= 0 { return 0 }
     if semanticIsBuiltinType(base) {
         if semanticBuiltinLifecycleProperty(base, "Copy") == 1 { return 1 }
@@ -871,7 +896,12 @@ fun bcFieldType(bc: BorrowCheck, ownerType: String, fieldName: String)
     }
     var depth = 0
     while base != "" and depth < 32 {
-        let canonical = bc.registry.resolveTypeBase(bc.moduleName, base)
+        var canonical = ""
+        if bc.registry.findCanonical(base) >= 0 {
+            canonical = base
+        } else {
+            canonical = bc.registry.resolveTypeBase(bc.moduleName, base)
+        }
         if canonical == "" { return "" }
         var parent = ""
         var i = 0
@@ -1545,12 +1575,9 @@ fun bcAccess(bc: BorrowCheck, place: String, mode: Int, action: String,
 // Callee resolution
 // ---------------------------------------------------------------------------
 
-// Convention a callee really has for a declared word. The module being
-// checked is migrated by definition; any other callee is asked through the
-// shared kernel. TEMP until ownership_rules lands: the stub returns the
-// declared word, so the default (`borrow` for a migrated callee, "legacy"
-// for a callee on the unmigrated list, whose unannotated parameter may keep
-// or modify its argument) is applied here.
+// Convention a callee really has for a declared word, from the shared
+// kernel: an unannotated parameter borrows for every callee; only `own` and
+// `move` consume.
 fun bcEffective(bc: BorrowCheck, declared: String, calleeModule: String)
     r: String {
 
@@ -1560,11 +1587,15 @@ fun bcEffective(bc: BorrowCheck, declared: String, calleeModule: String)
     }
     var convention = effectiveParameterConvention(declared, level)
     if convention == "move" { convention = "own" }
-    if convention == "" {
-        if level == 2 { return "borrow" }
-        return "legacy"
-    }
+    if convention == "" { convention = "borrow" }
     return convention
+}
+
+// True when a callee's module is on the temporary unmigrated list: its
+// body is not checked, so its unannotated conventions are only a promise.
+fun bcCalleeUnmigrated(bc: BorrowCheck, calleeModule: String) r: Bool {
+    if calleeModule == bc.moduleName { return false }
+    return moduleSafetyLevel(calleeModule) == 0
 }
 
 fun bcCalleeFromFunction(bc: BorrowCheck, function: FunctionNode,
@@ -1610,6 +1641,17 @@ fun bcRegistryConvention(bc: BorrowCheck, canonical: String, name: String)
         return "own"
     }
     return ""
+}
+
+fun bcLastSegment(qualified: String) r: String {
+    var dot = -1
+    var i = 0
+    while i < qualified.length() {
+        if qualified.byteAt(i) == 46 { dot = i }
+        i = i + 1
+    }
+    if dot < 0 { return qualified }
+    return qualified.substring(dot + 1, qualified.length())
 }
 
 // Callee declared in another module, known only through the registry.
@@ -1671,8 +1713,29 @@ fun bcCalleeFromRegistryUncached(bc: BorrowCheck, qualified: String,
     }
     callee.fallbackParameter = bcEffective(bc, "", calleeModule)
     if isMethod {
-        callee.receiver = bcEffective(bc, bcRegistryConvention(bc, canonical,
-            "receiver_convention"), calleeModule)
+        let declaredReceiver = bcRegistryConvention(bc, canonical,
+            "receiver_convention")
+        callee.receiver = bcEffective(bc, declaredReceiver, calleeModule)
+        let method = bcLastSegment(qualified)
+        if declaredReceiver == "" and bcCalleeUnmigrated(bc, calleeModule) {
+            // Stricter than the kernel's trust in unmigrated callees: a
+            // method with a mutating or storing name on an unmigrated type
+            // is treated as one that modifies its receiver and keeps its
+            // arguments, so collections in the standard library cannot be
+            // grown while borrowed or iterated, or made to store borrows,
+            // before they are migrated.
+            if bcBuiltinMethodMutates(method) { callee.receiver = "ref" }
+            if bcBuiltinMethodStores(method) {
+                var p = 0
+                while p < callee.parameters.length() {
+                    if callee.parameters[p] == "borrow" {
+                        callee.parameters[p] = "own"
+                    }
+                    p = p + 1
+                }
+                callee.fallbackParameter = "own"
+            }
+        }
     }
     let result = bcRegistryConvention(bc, canonical, "return_convention")
     if result == "borrow" or result == "ref" { callee.result = result }
@@ -1711,7 +1774,7 @@ fun bcBuiltinMethodStores(method: String) r: Bool {
 }
 
 // Built-in accessors hand out the element itself, not a copy: for an owned
-// element type their result is a borrow of the receiver. TEMP until the
+// element type their result is a borrow of the receiver. Until the
 // standard library declares `r: borrow T` on them (work item M).
 fun bcBuiltinMethodReturnsBorrow(method: String) r: Bool {
     return method == "get" or method == "first" or method == "last" or
@@ -3514,28 +3577,25 @@ fun bcCheckReturn(bc: BorrowCheck, value: ParserExpressionNode) r: Void {
 // Bindings: design table 3.9
 // ---------------------------------------------------------------------------
 
-// Kind of one initialiser arm: 1 owner (fresh value, moved owner, Copy),
-// 2 borrow, 4 arms disagree. TEMP until ownership_rules lands: the kernel's
-// initializerShape/bindingKindForInitializer are stubs, so the table is
-// evaluated here; bindingKindMerge is consulted first and wins when it
-// answers.
+// Kind of one initialiser for the borrow checker: 1 owner (fresh value,
+// moved owner, Copy value), 2 borrow, 4 arms disagree. The shape and the
+// table are the shared kernel's (design 3.9), so this checker and code
+// generation decide alike. Two refinements for loans: a Copy value is
+// copied and holds no loan, and the kernel's "var from a place" (kind 3,
+// reported by the ownership checker as O5) is still a borrow here.
 fun bcInitializerKind(bc: BorrowCheck, expression: ParserExpressionNode)
     r: Int {
 
     let kind = expression.kind
-    if kind == "IfExpression" and expression.operands.length() > 2 {
-        return bcMergeKinds(bcInitializerKind(bc, expression.operands[1]),
-            bcInitializerKind(bc, expression.operands[2]))
-    }
-    if kind == "WhenExpression" {
+    let shape = initializerShape(expression)
+    if shape == 4 {
         var merged = 0
         var arm = 0
-        while arm < expression.arguments.length() {
-            let armNode = expression.arguments[arm]
-            if armNode.operands.length() > 1 and
-                armNode.operands[1].kind != "ReturnExpr" {
-
-                let armKind = bcInitializerKind(bc, armNode.operands[1])
+        let armCount = initializerArmCount(expression)
+        while arm < armCount {
+            let armValue = initializerArmAt(expression, arm)
+            if not initializerArmDiverges(armValue) {
+                let armKind = bcInitializerKind(bc, armValue)
                 if merged == 0 {
                     merged = armKind
                 } else {
@@ -3547,26 +3607,29 @@ fun bcInitializerKind(bc: BorrowCheck, expression: ParserExpressionNode)
         if merged == 0 { return 1 }
         return merged
     }
-    if bcExpressionIsPlaceKind(expression) {
+    if shape == 2 or shape == 3 {
         let place = bcPlace(bc, expression)
         if place == "" { return 1 }
         if bcPlaceExempt(bc, place) { return 1 }
         if bcTypeCopy(bc, bcTypeOf(bc, expression)) == 1 { return 1 }
+        var sourceKind = 1
         let binding = bcPlaceBinding(bc, place)
-        if binding >= 0 and place == bc.bTokens[binding] {
-            // A bare name: an owner moves, a borrow is re-borrowed.
-            if bc.bKinds[binding] == 2 or bc.bKinds[binding] == 3 {
-                return 2
-            }
-            return 1
-        }
-        return 2
-    }
-    if kind == "Call" or kind == "MethodCall" {
-        let callee = bcResolveCall(bc, expression)
-        if (callee.result == "borrow" or callee.result == "ref") and
-            not bcCallResultIsCopy(bc, expression, callee) {
+        if binding >= 0 and
+            (bc.bKinds[binding] == 2 or bc.bKinds[binding] == 3) {
 
+            sourceKind = 2
+        }
+        let tableKind = bindingKindForInitializer(shape, false, sourceKind,
+            false)
+        if tableKind == 2 or tableKind == 3 { return 2 }
+        return 1
+    }
+    if shape == 1 and (kind == "Call" or kind == "MethodCall") {
+        let callee = bcResolveCall(bc, expression)
+        let returnsBorrow = (callee.result == "borrow" or
+            callee.result == "ref") and
+            not bcCallResultIsCopy(bc, expression, callee)
+        if bindingKindForInitializer(1, false, 0, returnsBorrow) == 2 {
             return 2
         }
         return 1
@@ -3586,12 +3649,10 @@ fun bcInitializerKind(bc: BorrowCheck, expression: ParserExpressionNode)
 }
 
 fun bcMergeKinds(left: Int, right: Int) r: Int {
-    let shared = bindingKindMerge(left, right)
-    if shared != 0 { return shared }
-    // TEMP until ownership_rules lands.
-    if left == 4 or right == 4 { return 4 }
-    if left == right { return left }
-    return 4
+    let merged = bindingKindMerge(left, right)
+    // An unknown or "var from a place" result is still a borrow for loans.
+    if merged == 0 or merged == 3 { return 2 }
+    return merged
 }
 
 fun bcReportMixedInit(bc: BorrowCheck, statement: StatementNode) r: Void {
