@@ -1,0 +1,94 @@
+// Automatic drop (FEL-3118, design 3.2 D2, D4): a class's own drop() runs
+// first, then its owned fields in declaration order; locals are dropped in
+// reverse declaration order; "?" propagation drops the owners in scope.
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+var g_trace: Int = 0
+var g_dropCount: Int = 0
+
+class Tracked {
+    var id: Int
+
+    fun drop() r: Void {
+        g_trace = g_trace * 10 + this.id
+        g_dropCount = g_dropCount + 1
+    }
+}
+
+class Holder {
+    var id: Int
+    var first: Tracked
+    var second: Tracked
+
+    fun drop() r: Void {
+        g_trace = g_trace * 10 + this.id
+        g_dropCount = g_dropCount + 1
+    }
+}
+
+fun localOrder() r: Int {
+    let one = Tracked{id: 1}
+    let two = Tracked{id: 2}
+    let three = Tracked{id: 3}
+    return one.id + two.id + three.id
+}
+
+fun fieldOrder() r: Int {
+    let holder = Holder{id: 7, first: Tracked{id: 8}, second: Tracked{id: 9}}
+    return holder.id
+}
+
+fun mayFail(fail: Bool) r: Result<Int, Int> {
+    if fail {
+        return Err(1)
+    }
+    return Ok(2)
+}
+
+fun propagate(fail: Bool) r: Result<Int, Int> {
+    let guard = Tracked{id: 5}
+    let value = mayFail(fail)?
+    return Ok(value + guard.id)
+}
+
+fun main() r: Int {
+    g_trace = 0
+    localOrder()
+    if g_trace != 321 {
+        println("FAIL: locals were not dropped in reverse declaration order")
+        return 1
+    }
+    g_trace = 0
+    fieldOrder()
+    if g_trace != 789 {
+        println("FAIL: drop() then fields in declaration order was not kept")
+        return 2
+    }
+    g_dropCount = 0
+    propagate(true)
+    if g_dropCount != 1 {
+        println("FAIL: error propagation did not drop the owner in scope")
+        return 3
+    }
+    g_dropCount = 0
+    propagate(false)
+    if g_dropCount != 1 {
+        println("FAIL: the success path did not drop the owner in scope")
+        return 4
+    }
+    let warm = localOrder() + fieldOrder()
+    let baseline = seen_memory_used_bytes()
+    var iteration = 0
+    while iteration < 1000 {
+        localOrder()
+        fieldOrder()
+        if seen_memory_used_bytes() != baseline {
+            println("FAIL: classes with drop() did not release their storage")
+            return 5
+        }
+        iteration = iteration + 1
+    }
+    if warm == 0 { return 6 }
+    println("PASS: automatic drop order: drop(), fields, then locals in reverse")
+    return 0
+}

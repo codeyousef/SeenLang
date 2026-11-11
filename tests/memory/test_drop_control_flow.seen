@@ -1,0 +1,146 @@
+// Automatic drop (FEL-3118, design 3.2 D1): every exit edge of a scope runs
+// its drops: early return, break, continue and a conditionally moved owner.
+// No manual free; every iteration must leave the allocator at its baseline.
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+class Item {
+    var value: Int
+}
+
+class Couple {
+    var first: Item
+    var second: Item
+}
+
+fun makeCouple(seed: Int) r: Couple {
+    return Couple{first: Item{value: seed}, second: Item{value: seed + 1}}
+}
+
+fun consume(own pair: Couple) r: Int {
+    return pair.first.value + pair.second.value
+}
+
+fun earlyReturnRound(seed: Int) r: Int {
+    let outer = makeCouple(seed)
+    let list = Array<Item>()
+    list.push(Item{value: seed})
+    if seed % 3 == 0 {
+        return outer.first.value
+    }
+    let later = Item{value: seed + 5}
+    if seed % 3 == 1 {
+        let nested = makeCouple(seed)
+        if nested.second.value > 0 {
+            return nested.second.value + later.value
+        }
+    }
+    return list.length() + later.value
+}
+
+fun returnsOwner(seed: Int) r: Couple {
+    let kept = makeCouple(seed)
+    let dropped = makeCouple(seed + 100)
+    if dropped.first.value < 0 {
+        return dropped
+    }
+    return kept
+}
+
+fun breakContinueRound(seed: Int) r: Int {
+    var total = 0
+    var i = 0
+    while i < 10 {
+        let item = Item{value: i}
+        let pair = makeCouple(i)
+        i = i + 1
+        if i % 2 == 0 {
+            continue
+        }
+        if i > 7 {
+            let inner = Item{value: seed}
+            total = total + inner.value
+            break
+        }
+        total = total + item.value + pair.first.value
+    }
+    let numbers = Array<Int>()
+    numbers.push(1)
+    numbers.push(2)
+    numbers.push(3)
+    for n in numbers {
+        let perElement = Item{value: n}
+        if n == 2 {
+            continue
+        }
+        total = total + perElement.value
+    }
+    var outerIndex = 0
+    while outerIndex < 3 {
+        let outerItem = Item{value: outerIndex}
+        var innerIndex = 0
+        while innerIndex < 3 {
+            let innerItem = Item{value: innerIndex}
+            innerIndex = innerIndex + 1
+            if innerItem.value == 1 {
+                break
+            }
+            total = total + innerItem.value
+        }
+        outerIndex = outerIndex + 1
+        total = total + outerItem.value
+    }
+    return total
+}
+
+fun conditionalMoveRound(seed: Int) r: Int {
+    let pair = makeCouple(seed)
+    var total = 0
+    if seed % 2 == 0 {
+        // Moved on this path only: the callee drops it, the scope exit of
+        // this function must not.
+        total = total + consume(pair)
+    }
+    let other = makeCouple(seed + 1)
+    var holder = Array<Couple>()
+    if seed % 3 == 0 {
+        holder.push(other)
+    }
+    return total + holder.length()
+}
+
+fun main() r: Int {
+    var checksum = earlyReturnRound(0) + earlyReturnRound(1) +
+        earlyReturnRound(2) + breakContinueRound(1) +
+        conditionalMoveRound(0) + conditionalMoveRound(1)
+    let warm = returnsOwner(1)
+    checksum = checksum + warm.first.value
+    let baseline = seen_memory_used_bytes()
+    var iteration = 0
+    while iteration < 999 {
+        checksum = checksum + earlyReturnRound(iteration)
+        if seen_memory_used_bytes() != baseline {
+            println("FAIL: early return did not drop the owners in scope")
+            return 1
+        }
+        let returned = returnsOwner(iteration)
+        checksum = checksum + consume(returned)
+        if seen_memory_used_bytes() != baseline {
+            println("FAIL: returning an owner dropped or leaked a binding")
+            return 2
+        }
+        checksum = checksum + breakContinueRound(iteration)
+        if seen_memory_used_bytes() != baseline {
+            println("FAIL: break or continue skipped a drop")
+            return 3
+        }
+        checksum = checksum + conditionalMoveRound(iteration)
+        if seen_memory_used_bytes() != baseline {
+            println("FAIL: a conditionally moved owner was leaked")
+            return 4
+        }
+        iteration = iteration + 1
+    }
+    if checksum == 0 { return 5 }
+    println("PASS: automatic drop runs on early return, break, continue and conditional moves")
+    return 0
+}

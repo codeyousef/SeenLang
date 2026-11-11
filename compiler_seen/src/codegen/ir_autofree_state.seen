@@ -20,7 +20,7 @@ import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inf
 import codegen.ir_path_expr.{buildChainedPathExprImpl}
 import codegen.ir_enum_lookup.{isEnumVariantImpl}
 import codegen.ir_variable_gen.{getExprVariableNameImpl}
-import codegen.ir_drop_glue.{dropGlueActive, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText}
+import codegen.ir_drop_glue.{dropGlueActive, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType}
 
 var g_dropExcludedCache: String = ""
 var g_dropExcludedCacheStamp: Int = -1
@@ -433,6 +433,68 @@ fun dropFinishPlaceOverwriteState(ctx: CodegenLoweringContext,
     emitDropValue(output, getFeatureRegBoxImpl(), placeType, oldValueReg)
 }
 
+fun dropEnsureElementHelperState() r: Void {
+    dropBindCurrentModuleState()
+    dropGlueSyncModule(getStringConstantPrefixWithGlobalStateImpl(),
+        getFeatureGeneratedDefinitionsImpl().length())
+    let definition = dropElementHelperDefinition()
+    if definition == "" { return }
+    appendFeatureGeneratedDefinitionImpl(definition)
+    dropGlueNoteDefinitionsLength(
+        getFeatureGeneratedDefinitionsImpl().length())
+}
+
+// Element type of the array an index place writes to when glue can drop
+// it, or "".
+fun dropElementPlaceTypeState(ctx: CodegenLoweringContext,
+    placeExpr: ParserExpressionNode) r: String {
+
+    if placeExpr.operands.length() < 2 { return "" }
+    let arrayType = inferLoweredExpressionType(ctx, placeExpr.operands[0])
+    let elementType = dropArrayElementType(arrayType)
+    if elementType == "" { return "" }
+    if dropKindOfTypeState(elementType) == 0 { return "" }
+    if inferLoweredExpressionType(ctx, placeExpr.operands[1]) != "Int" {
+        return ""
+    }
+    return elementType
+}
+
+// D1(b) for "array[index] = value": read the element that is about to be
+// overwritten. Returns its handle register, or "".
+fun dropBeginElementOverwriteState(ctx: CodegenLoweringContext,
+    output: StringBuilder, placeExpr: ParserExpressionNode,
+    valueExpr: ParserExpressionNode, varNames: Array<String>,
+    varTypes: Array<String>) r: String {
+
+    if not dropGlueActive() { return "" }
+    if not dropValueReplacesOwnerState(ctx, valueExpr, varNames, varTypes) {
+        return ""
+    }
+    let elementType = dropElementPlaceTypeState(ctx, placeExpr)
+    if elementType == "" { return "" }
+    dropEnsureGlueState(elementType)
+    dropEnsureElementHelperState()
+    let arrayReg = lowerExpression(ctx, placeExpr.operands[0])
+    let indexReg = lowerExpression(ctx, placeExpr.operands[1])
+    if not arrayReg.startsWith("%") { return "" }
+    let oldReg = getNextRegFn(getFeatureRegBoxImpl())
+    output.append("  " + oldReg +
+        " = call i64 @__seen_drop_element_at(ptr " + arrayReg + ", i64 " +
+        indexReg + ")\n")
+    return oldReg
+}
+
+fun dropFinishElementOverwriteState(ctx: CodegenLoweringContext,
+    output: StringBuilder, placeExpr: ParserExpressionNode,
+    oldHandleReg: String) r: Void {
+
+    if oldHandleReg == "" { return }
+    let elementType = dropElementPlaceTypeState(ctx, placeExpr)
+    if elementType == "" { return }
+    emitDropHandle(output, elementType, oldHandleReg)
+}
+
 // Parameter conventions are looked up in the borrow table, where own and
 // move parameters are recorded as "|own!function:index|".
 fun dropCalleeOwnsArgumentState(funcName: String, argIdx: Int) r: Bool {
@@ -546,21 +608,32 @@ fun dropAfterMethodCallState(ctx: CodegenLoweringContext,
             methodName == "append" or methodName == "pushFront" {
             dropMoveExprListState(output, expr.arguments, varNames)
         }
-    } else {
-        var owner = receiverType
-        let genericStart = owner.indexOf("<")
-        if genericStart > 0 { owner = owner.substring(0, genericStart) }
-        if owner != "" {
-            var argIdx = 0
-            while argIdx < expr.arguments.length() {
-                if dropCalleeOwnsArgumentState(owner + "_" + methodName,
-                    argIdx) {
-                    dropMoveOutOfExprState(output, expr.arguments[argIdx],
-                        varNames)
-                }
-                argIdx = argIdx + 1
+        // A built-in container may keep what it was given.
+        dropTempDiscardSince(tempMark)
+        return
+    }
+    var owner = receiverType
+    let genericStart = owner.indexOf("<")
+    if genericStart > 0 { owner = owner.substring(0, genericStart) }
+    if owner != "" {
+        var argIdx = 0
+        while argIdx < expr.arguments.length() {
+            if dropCalleeOwnsArgumentState(owner + "_" + methodName,
+                argIdx) {
+                dropMoveOutOfExprState(output, expr.arguments[argIdx],
+                    varNames)
             }
+            argIdx = argIdx + 1
         }
+    }
+    // Only methods of plain Seen classes have conventions this pass can
+    // read: their borrowed temporaries are dropped now. Temporaries lent to
+    // built-in or generic receivers are left alone (they may be kept).
+    if owner == "" or receiverType.contains("<") or
+        findStructReg(owner, getGlobalStructNamesImpl()) < 0 or
+        owner == "String" or owner == "Array" or owner == "Map" {
+        dropTempDiscardSince(tempMark)
+        return
     }
     dropFlushCallTempsState(output, tempMark, terminated)
 }

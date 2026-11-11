@@ -4,7 +4,7 @@ import codegen.source_coverage_state.{coverSourceStatement}
 import parser.real_parser.{BlockNode, ParserExpressionNode, StatementNode}
 import str.string.{StringBuilder}
 import codegen.ir_drop_glue.{dropGlueActive, dropNoteStatementPosition}
-import codegen.ir_autofree_state.{dropLoopEdgeState, dropExprIsPurePlace, dropBeginPlaceOverwriteState, dropFinishPlaceOverwriteState, dropMoveOutOfExprState, dropDiscardedStatementValueState}
+import codegen.ir_autofree_state.{dropLoopEdgeState, dropExprIsPurePlace, dropBeginPlaceOverwriteState, dropFinishPlaceOverwriteState, dropBeginElementOverwriteState, dropFinishElementOverwriteState, dropMoveOutOfExprState, dropDiscardedStatementValueState}
 import codegen.ir_assignment_driver.{generateAssignmentExprState, generateAssignmentStatementState, generateMemberAssignmentState, generateIndexAssignmentState}
 import codegen.ir_block_driver.{generateBlockState}
 import codegen.ir_codegen_state.{getSharedCodegenState}
@@ -104,11 +104,16 @@ fun generateExpressionStatementState(ctx: CodegenLoweringContext,
         // D1(b): a field or element is an owning place. Its old value is
         // dropped after the new one is stored, and a named source moves in.
         var dropOldReg: String = ""
+        var dropPlaceIsPure = false
         if dropGlueActive() and stmt.expression.operands.length() > 1 {
             let dropPlace = stmt.expression.operands[0]
-            var dropPlaceIsPure = dropExprIsPurePlace(dropPlace)
-            if exprStmtAction == 3 {
-                dropPlaceIsPure = false
+            if exprStmtAction == 2 {
+                dropPlaceIsPure = dropExprIsPurePlace(dropPlace)
+                if dropPlaceIsPure {
+                    dropOldReg = dropBeginPlaceOverwriteState(ctx, dropPlace,
+                        stmt.expression.operands[1], varNames, varTypes)
+                }
+            } else {
                 if dropPlace.operands.length() > 1 {
                     let dropIndex = dropPlace.operands[1]
                     if dropExprIsPurePlace(dropPlace.operands[0]) and
@@ -118,10 +123,11 @@ fun generateExpressionStatementState(ctx: CodegenLoweringContext,
                         dropPlaceIsPure = true
                     }
                 }
-            }
-            if dropPlaceIsPure {
-                dropOldReg = dropBeginPlaceOverwriteState(ctx, dropPlace,
-                    stmt.expression.operands[1], varNames, varTypes)
+                if dropPlaceIsPure {
+                    dropOldReg = dropBeginElementOverwriteState(ctx, output,
+                        dropPlace, stmt.expression.operands[1], varNames,
+                        varTypes)
+                }
             }
         }
         if exprStmtAction == 2 {
@@ -134,8 +140,13 @@ fun generateExpressionStatementState(ctx: CodegenLoweringContext,
             state.boundsCheckLabelCount = assignResult.boundsCheckLabelCount
         }
         if dropGlueActive() and stmt.expression.operands.length() > 1 {
-            dropFinishPlaceOverwriteState(ctx, output,
-                stmt.expression.operands[0], dropOldReg)
+            if exprStmtAction == 2 {
+                dropFinishPlaceOverwriteState(ctx, output,
+                    stmt.expression.operands[0], dropOldReg)
+            } else {
+                dropFinishElementOverwriteState(ctx, output,
+                    stmt.expression.operands[0], dropOldReg)
+            }
             dropMoveOutOfExprState(output, stmt.expression.operands[1],
                 varNames)
         }

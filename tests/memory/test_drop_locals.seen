@@ -1,0 +1,144 @@
+// Automatic drop (FEL-3118, design 3.2): owning locals, nested owned fields
+// and arrays of objects give their memory back at scope exit. There is no
+// manual free anywhere in this file; every round must leave the allocator
+// exactly at its baseline.
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+class Leaf {
+    var value: Int
+}
+
+class Branch {
+    var id: Int
+    var left: Leaf
+    var right: Leaf
+    var leaves: Array<Leaf>
+}
+
+class Tree {
+    var root: Branch
+    var spare: Branch
+    var weights: Array<Int>
+}
+
+// 96 bytes: larger than a pool slot, served by the checked allocator.
+class Wide {
+    var f00: Int
+    var f01: Int
+    var f02: Int
+    var f03: Int
+    var f04: Int
+    var f05: Int
+    var f06: Int
+    var f07: Int
+    var f08: Int
+    var f09: Int
+    var f10: Int
+    var f11: Int
+}
+
+fun makeBranch(seed: Int) r: Branch {
+    let leaves = Array<Leaf>()
+    leaves.push(Leaf{value: seed + 3})
+    leaves.push(Leaf{value: seed + 4})
+    return Branch{id: seed, left: Leaf{value: seed + 1},
+        right: Leaf{value: seed + 2}, leaves: leaves}
+}
+
+fun localsRound(seed: Int) r: Int {
+    let leaf = Leaf{value: seed}
+    let wide = Wide{f00: seed, f01: 1, f02: 2, f03: 3, f04: 4, f05: 5,
+        f06: 6, f07: 7, f08: 8, f09: 9, f10: 10, f11: 11}
+    let numbers = Array<Int>()
+    numbers.push(seed)
+    numbers.push(seed + 1)
+    return leaf.value + wide.f11 + numbers[1]
+}
+
+fun nestedRound(seed: Int) r: Int {
+    let tree = Tree{root: makeBranch(seed), spare: makeBranch(seed + 10),
+        weights: Array<Int>()}
+    tree.weights.push(7)
+    return tree.root.left.value + tree.spare.right.value +
+        tree.root.leaves.length() + tree.weights[0]
+}
+
+fun arrayRound(seed: Int) r: Int {
+    let items = Array<Leaf>()
+    var i = 0
+    while i < 8 {
+        items.push(Leaf{value: seed + i})
+        i = i + 1
+    }
+    let rows = Array<Array<Leaf>>()
+    i = 0
+    while i < 3 {
+        let row = Array<Leaf>()
+        row.push(Leaf{value: i})
+        row.push(Leaf{value: i + 1})
+        rows.push(row)
+        i = i + 1
+    }
+    let branches = Array<Branch>()
+    branches.push(makeBranch(seed))
+    branches.push(makeBranch(seed + 1))
+    var total = rows.length() + branches.length()
+    i = 0
+    while i < items.length() {
+        total = total + items[i].value
+        i = i + 1
+    }
+    return total
+}
+
+fun scopeRound(seed: Int) r: Int {
+    var total = 0
+    if seed >= 0 {
+        let inner = Leaf{value: seed}
+        total = total + inner.value
+        if seed >= 0 {
+            let deeper = makeBranch(seed)
+            total = total + deeper.id
+        }
+    }
+    var i = 0
+    while i < 4 {
+        let perIteration = Leaf{value: i}
+        total = total + perIteration.value
+        i = i + 1
+    }
+    return total
+}
+
+fun main() r: Int {
+    var checksum = localsRound(1) + nestedRound(1) + arrayRound(1) +
+        scopeRound(1)
+    let baseline = seen_memory_used_bytes()
+    var iteration = 0
+    while iteration < 1000 {
+        checksum = checksum + localsRound(iteration)
+        if seen_memory_used_bytes() != baseline {
+            println("FAIL: owning locals were not dropped at scope exit")
+            return 1
+        }
+        checksum = checksum + nestedRound(iteration)
+        if seen_memory_used_bytes() != baseline {
+            println("FAIL: nested owned fields were not dropped")
+            return 2
+        }
+        checksum = checksum + arrayRound(iteration)
+        if seen_memory_used_bytes() != baseline {
+            println("FAIL: arrays of objects were not dropped")
+            return 3
+        }
+        checksum = checksum + scopeRound(iteration)
+        if seen_memory_used_bytes() != baseline {
+            println("FAIL: block and loop scopes did not drop their locals")
+            return 4
+        }
+        iteration = iteration + 1
+    }
+    if checksum == 0 { return 5 }
+    println("PASS: automatic drop of locals, nested fields and arrays restores the baseline")
+    return 0
+}

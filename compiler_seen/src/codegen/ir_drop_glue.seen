@@ -441,6 +441,47 @@ fun emitDropValue(output: StringBuilder, regBox: Array<Int>,
         valueReg + ")\n")
 }
 
+// Drop a value that is already an i64 handle (class handle, or an array
+// header address read as a word).
+fun emitDropHandle(output: StringBuilder, typeName: String,
+    handleReg: String) r: Void {
+
+    if dropTypeKind(typeName) == 0 { return }
+    if not handleReg.startsWith("%") { return }
+    output.append("  call void @\"" + typeName + ".__drop\"(i64 " +
+        handleReg + ")\n")
+}
+
+// Helper every module defines at most once: the handle stored in an array
+// element, or 0 when the index is out of range or the elements are not
+// 8-byte handles. Used to read the old value of an element that is about to
+// be overwritten.
+fun dropElementHelperDefinition() r: String {
+    if dropGlueWasEmitted("#element") { return "" }
+    dropGlueMarkEmitted("#element")
+    return "define linkonce_odr i64 @__seen_drop_element_at(ptr %arr, i64 %idx) nounwind inlinehint {\n" +
+        "entry:\n" +
+        "  %isnull = icmp eq ptr %arr, null\n" +
+        "  br i1 %isnull, label %none, label %check\n" +
+        "check:\n" +
+        "  %len = load i64, ptr %arr\n" +
+        "  %esa = getelementptr inbounds i8, ptr %arr, i64 16\n" +
+        "  %es = load i64, ptr %esa\n" +
+        "  %inb = icmp ult i64 %idx, %len\n" +
+        "  %wide = icmp eq i64 %es, 8\n" +
+        "  %ok = and i1 %inb, %wide\n" +
+        "  br i1 %ok, label %read, label %none\n" +
+        "read:\n" +
+        "  %da = getelementptr inbounds i8, ptr %arr, i64 24\n" +
+        "  %data = load ptr, ptr %da\n" +
+        "  %ea = getelementptr inbounds i64, ptr %data, i64 %idx\n" +
+        "  %e = load i64, ptr %ea\n" +
+        "  ret i64 %e\n" +
+        "none:\n" +
+        "  ret i64 0\n" +
+        "}\n\n"
+}
+
 // Load the current value of an owner slot.
 fun emitDropLoadSlot(output: StringBuilder, regBox: Array<Int>, kind: Int,
     slotReg: String) r: String {

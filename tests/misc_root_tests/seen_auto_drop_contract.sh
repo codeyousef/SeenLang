@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+# Automatic drop contract (FEL-3118, docs/design/memory-safety-model.md 3.2).
+#
+# Positive fixtures contain no manual free and must leave the allocator at
+# its baseline after every round, in the fast and release profiles and under
+# AddressSanitizer (a double free aborts there). Negative fixtures must be
+# rejected with E_DROP_NOT_OWNER.
+#
+# While the temporary internal migration list exists, a compiler may still
+# build these programs without automatic drop. The probe fixture reports
+# which behaviour this compiler has; with drop off only compilation is
+# checked, because the programs then leak exactly as they did before.
+set -euo pipefail
+
+ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
+ASAN_RUNNER="$ROOT_DIR/scripts/run_asan_in_hard_memory_scope.sh"
+SCOPE=seen-auto-drop
+COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
+
+if [ "${SEEN_CAPPED_REGRESSION_ACTIVE:-0}" != 1 ]; then
+    exec bash "$CAPPED_ENTRY" "$SCOPE" --compiler "$COMPILER" -- bash "$0"
+fi
+bash "$CAPPED_ENTRY" --verify-active "$SCOPE" --compiler "$COMPILER"
+COMPILER="${SEEN_CAPPED_REGRESSION_COMPILER:-$COMPILER}"
+ATTESTED_SEEN="${SEEN_ATTESTED_COMPILER_RUNNER:?}"
+FIXTURES="$ROOT_DIR/tests/fixtures/class-destruction-accounting"
+WORK_DIR="$(mktemp -d "$SEEN_ARTIFACT_ROOT/auto-drop.XXXXXX")"
+
+cleanup() {
+    local status=$?
+    case "$WORK_DIR" in
+        "$SEEN_ARTIFACT_ROOT"/auto-drop.*)
+            if [ "$status" -eq 0 ] && [ -z "${SEEN_KEEP_TMP:-}" ]; then
+                [ -d "$WORK_DIR" ] && [ ! -L "$WORK_DIR" ] &&
+                    rm -rf -- "$WORK_DIR"
+            else
+                echo "Preserved auto-drop artifacts: $WORK_DIR" >&2
+            fi
+            ;;
+        *) status=1 ;;
+    esac
+    exit "$status"
+}
+trap cleanup EXIT
+
+fail() {
+    echo "FAIL: automatic drop contract: $*" >&2
+    exit 1
+}
+
+run_compiler() {
+    bash "$ATTESTED_SEEN" "$COMPILER" "$@"
+}
+
+COMMON_FLAGS=(--no-cache --frozen --target-cpu=x86-64 --jobs 1 --opt-jobs 1)
+
+# name|source|expected PASS line
+POSITIVE=(
+    "locals|$ROOT_DIR/tests/memory/test_drop_locals.seen|PASS: automatic drop of locals, nested fields and arrays restores the baseline"
+    "control-flow|$ROOT_DIR/tests/memory/test_drop_control_flow.seen|PASS: automatic drop runs on early return, break, continue and conditional moves"
+    "moves|$ROOT_DIR/tests/memory/test_drop_moves.seen|PASS: automatic drop frees moved, reassigned, temporary and own values exactly once"
+    "order|$ROOT_DIR/tests/memory/test_drop_order.seen|PASS: automatic drop order: drop(), fields, then locals in reverse"
+    "accounting|$FIXTURES/auto_drop.seen|PASS: automatic drop restores class destruction accounting"
+)
+
+PROBE_LOG="$WORK_DIR/probe.log"
+run_compiler compile "$FIXTURES/drop_probe.seen" "$WORK_DIR/drop-probe" \
+    --fast "${COMMON_FLAGS[@]}" >"$PROBE_LOG" 2>&1 ||
+    fail "the drop probe does not compile (see $PROBE_LOG)"
+timeout --foreground --kill-after=5s 60s "$WORK_DIR/drop-probe" \
+    >>"$PROBE_LOG" 2>&1 || fail "the drop probe did not run"
+DROP_MODE=off
+if grep -Fxq 'DROP_MODE=on' "$PROBE_LOG"; then
+    DROP_MODE=on
+elif ! grep -Fxq 'DROP_MODE=off' "$PROBE_LOG"; then
+    fail "the drop probe printed no mode"
+fi
+
+compile_fixture() {
+    local name=$1 source=$2 profile=$3
+    local output="$WORK_DIR/$name-$profile"
+    local log="$WORK_DIR/$name-$profile.log"
+    local flags=("${COMMON_FLAGS[@]}"
+        --emit-module-ir-dir "$WORK_DIR/ir-$name-$profile")
+    if [ "$profile" = release ]; then
+        flags+=(--release --lto=thin)
+    else
+        flags+=(--fast)
+    fi
+    run_compiler compile "$source" "$output" "${flags[@]}" >"$log" 2>&1 ||
+        fail "$name does not compile in the $profile profile (see $log)"
+}
+
+run_fixture() {
+    local name=$1 profile=$2 expected=$3
+    local log="$WORK_DIR/$name-$profile.log"
+    timeout --foreground --kill-after=5s 120s "$WORK_DIR/$name-$profile" \
+        >>"$log" 2>&1 || fail "$name failed in the $profile profile (see $log)"
+    grep -Fq "$expected" "$log" ||
+        fail "$name printed no PASS line in the $profile profile"
+}
+
+if [ "$DROP_MODE" = off ]; then
+    for entry in "${POSITIVE[@]}"; do
+        IFS='|' read -r name source expected <<<"$entry"
+        compile_fixture "$name" "$source" fast
+    done
+    echo "PASS: automatic drop contract (this compiler builds these programs with drop off: compile-only)"
+    exit 0
+fi
+
+for entry in "${POSITIVE[@]}"; do
+    IFS='|' read -r name source expected <<<"$entry"
+    for profile in fast release; do
+        compile_fixture "$name" "$source" "$profile"
+        run_fixture "$name" "$profile" "$expected"
+    done
+
+    asan_log="$WORK_DIR/$name-asan.log"
+    run_compiler compile "$source" "$WORK_DIR/$name-asan" --fast \
+        --sanitize=address "${COMMON_FLAGS[@]}" >"$asan_log" 2>&1 ||
+        fail "$name does not compile under AddressSanitizer (see $asan_log)"
+    timeout --foreground --kill-after=5s 180s \
+        bash "$ASAN_RUNNER" --target-root "$WORK_DIR" \
+            --compile-log "$asan_log" -- "$WORK_DIR/$name-asan" \
+            >>"$asan_log" 2>&1 ||
+        fail "$name failed under AddressSanitizer (see $asan_log)"
+    grep -Fq "$expected" "$asan_log" ||
+        fail "$name printed no PASS line under AddressSanitizer"
+done
+
+# The generated code frees through glue and the accounted runtime entry
+# points, never through libc free.
+RELEASE_IR="$WORK_DIR/release.ll"
+find "$WORK_DIR" -maxdepth 2 -type f -path '*/ir-*-release/*.ll' -print0 |
+    sort -z | xargs -0 cat >"$RELEASE_IR"
+grep -Fq '.__drop"(i64 %h)' "$RELEASE_IR" ||
+    fail "no drop glue was emitted"
+grep -Eq 'call void @seen_pool_free\(ptr %p, i64 88\)' "$RELEASE_IR" ||
+    fail "glue does not release a large class with its accounted size"
+if grep -Eq 'call void @free\(ptr %[^)]+\)' "$RELEASE_IR"; then
+    fail "generated code still calls libc free"
+fi
+
+for fixture in free_borrow_parameter free_field free_borrow_binding; do
+    log="$WORK_DIR/invalid-$fixture.log"
+    if run_compiler compile "$FIXTURES/invalid/$fixture.seen" \
+        "$WORK_DIR/invalid-$fixture" --fast "${COMMON_FLAGS[@]}" \
+        >"$log" 2>&1; then
+        fail "$fixture was accepted"
+    fi
+    grep -Fq 'E_DROP_NOT_OWNER' "$log" ||
+        fail "$fixture was rejected without E_DROP_NOT_OWNER (see $log)"
+done
+
+echo "PASS: automatic drop contract (locals, fields, arrays, exits, moves, temporaries, own parameters, order, E_DROP_NOT_OWNER)"
