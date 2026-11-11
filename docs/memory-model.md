@@ -130,28 +130,59 @@ fun swap(inout a: Int, inout b: Int) {
 
 ## Regions
 
-Regions define memory lifetimes for groups of allocations:
+A region frees a group of allocations together. Everything allocated inside
+the block, including the results of calls made there, comes from the region
+and is released when the block ends, on every path out of it: falling
+through, `return`, `break`, `continue` and `?`.
 
 ```seen
+var total = 0
 region gameFrame {
     let particles = Array<Particle>()
-    // all allocations freed when region exits
-}
+    particles.push(Particle{x: 1, y: 2})
+    total = total + particles.length()   // Copy values leave freely
+}                                        // all of it is freed here
 ```
 
-## Arena Allocators
+The block may be named (`region gameFrame { }`), take a strategy
+(`region bump { }`) or neither (`region { }`).
 
-Arenas provide bulk allocation with a single free:
+Inside a region values may alias freely: cyclic and shared mutable graphs
+need no frees and no runtime checks, because nothing is released before the
+region ends. In exchange a region value may not leave its region:
+
+| Code | Rejected |
+|---|---|
+| `E_REGION_ESCAPE` | returning or throwing a region value, assigning it to a variable, field or element that outlives the block, pushing it into an outer collection, storing it in a global, passing it to an `own` parameter, capturing it in a closure that leaves the block, handing it to another thread |
+| `E_REGION_OUTER_MUTATION` | changing an owned value that lives outside the region (outer `Copy` variables stay writable) |
+| `E_REGION_DROP_TYPE` | creating a value whose type declares `drop`, is `@c_resource`, or is a runtime-native container the region does not serve (`Vec`, `Map`/`HashMap`, `BTreeMap`, `LinkedList`, `SmallVec`, `ByteArray`) |
+
+Two forms move data across the boundary:
 
 ```seen
-arena {
-    let nodes = Array<TreeNode>()
-    for i in 0..1000 {
-        nodes.push(TreeNode.new(i))
+fun label(i: Int) r: String {
+    region {
+        let text = "item " + i.toString()
+        return promote(text)          // a copy allocated outside the region
     }
-    // all nodes freed at once when arena exits
+    return ""
+}
+
+region {
+    let line = readLine()
+    outside {
+        history.push(promote(line))   // outer values are writable here
+    }
 }
 ```
+
+`promote(v)` copies a `String`, an array of `Copy` elements, or an object
+whose class has a `clone()` method. `outside { }` suspends the region:
+allocation inside it goes to the enclosing allocator and outer values may be
+changed.
+
+There is no separate `arena { }` block: `region { }` is the arena. The
+runtime arena functions below remain available for manual use.
 
 ### Runtime Arena API
 

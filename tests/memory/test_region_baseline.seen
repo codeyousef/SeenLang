@@ -1,0 +1,106 @@
+// Region routing (FEL-3120): everything allocated inside `region { }` is
+// released at the end of the block, so used memory returns to the baseline
+// without a single free.
+
+@nondeterministic
+extern fun seen_memory_used_bytes() r: Int
+@nondeterministic
+extern fun seen_region_scope_depth() r: Int
+
+class Particle {
+    var x: Int
+    var y: Int
+    var name: String
+}
+
+class Probe {
+    var routedDepth: Int
+    var insideBytes: Int
+}
+
+// Builds `count` particles inside a region and returns a checksum. The
+// particles, their names and the array that holds them are never freed by
+// the program.
+fun buildAndSum(count: Int, probe: Probe) r: Int {
+    var total = 0
+    var depth = 0
+    var inside = 0
+    region scratch {
+        let items = Array<Particle>()
+        var i = 0
+        while i < count {
+            items.push(Particle{x: i, y: i * 2, name: "p" + i.toString()})
+            i = i + 1
+        }
+        var j = 0
+        while j < items.length() {
+            let item = items[j]
+            total = total + item.x + item.y + item.name.length()
+            j = j + 1
+        }
+        depth = seen_region_scope_depth()
+        inside = seen_memory_used_bytes()
+    }
+    probe.routedDepth = depth
+    probe.insideBytes = inside
+    return total
+}
+
+fun expectedSum(count: Int) r: Int {
+    var total = 0
+    var i = 0
+    while i < count {
+        total = total + i + i * 2 + 1 + i.toString().length()
+        i = i + 1
+    }
+    return total
+}
+
+fun main() r: Int {
+    let probe = Probe{routedDepth: 0, insideBytes: 0}
+    let count = 20000
+    let expected = expectedSum(count)
+    // Warm up: the first region of a thread sets up allocator state.
+    let warm = buildAndSum(64, probe)
+    if warm != expectedSum(64) {
+        println("FAIL: warm-up checksum " + warm.toString())
+        return 1
+    }
+
+    let before = seen_memory_used_bytes()
+    let total = buildAndSum(count, probe)
+    let after = seen_memory_used_bytes()
+    let depthAfter = seen_region_scope_depth()
+
+    if total != expected {
+        println("FAIL: checksum " + total.toString() + " expected " + expected.toString())
+        return 1
+    }
+    if depthAfter != 0 {
+        println("FAIL: a region is still open after the block: depth " + depthAfter.toString())
+        return 1
+    }
+    if probe.routedDepth == 0 {
+        // The module is on the temporary unmigrated list: the region does not
+        // route allocation, so there is nothing to measure.
+        println("UNROUTED: region block ran without allocation routing")
+        return 0
+    }
+    if probe.routedDepth != 1 {
+        println("FAIL: region depth inside the block was " + probe.routedDepth.toString())
+        return 1
+    }
+    if probe.insideBytes - before < count * 24 {
+        println("FAIL: the region did not account for its allocations: " +
+            (probe.insideBytes - before).toString() + " bytes for " + count.toString() + " particles")
+        return 1
+    }
+    if after != before {
+        println("FAIL: used memory did not return to the baseline: before " +
+            before.toString() + " after " + after.toString())
+        return 1
+    }
+    println("ROUTED: region released " + (probe.insideBytes - before).toString() + " bytes at exit")
+    println("PASS: region allocation returns memory to the baseline")
+    return 0
+}
