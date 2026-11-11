@@ -1,120 +1,84 @@
-// Binary Trees Benchmark
-// Same flattened algorithm as C/Seen: stores child check values, not pointers
-// min_depth=4, max_depth=20
+// Binary Trees Benchmark -- Zig port of the Seen reference
+// benchmarks/production/03_binary_trees.seen.
+//
+// Real binary trees: every node owns two individually heap-allocated children
+// (nullable owning pointers) and holds nothing but the two child links.
+// Parameters: min_depth = 4, max_depth = 18 (stretch tree of depth 19).
+// Checksum = total number of nodes counted by walking every tree.
+// Every tree is freed by walking it, one free per node, like Seen's free_tree.
+//
+// Protocol: the workload runs exactly once and prints one `Checksum:` line;
+// the external runner measures process wall time and peak RSS.
+//
+// Differences from Seen: nodes are allocated with std.heap.c_allocator
+// (libc malloc/free) via create/destroy; output goes through libc printf.
 const std = @import("std");
 
+const allocator = std.heap.c_allocator;
+
 const TreeNode = struct {
-    item: i64,
-    left_val: i64,
-    right_val: i64,
-    has_left: bool,
-    has_right: bool,
+    left: ?*TreeNode,
+    right: ?*TreeNode,
 };
 
-fn treeNewLeaf(allocator: std.mem.Allocator, item: i64) !*TreeNode {
-    const n = try allocator.create(TreeNode);
-    n.* = .{
-        .item = item,
-        .left_val = 0,
-        .right_val = 0,
-        .has_left = false,
-        .has_right = false,
-    };
-    return n;
+fn bottomUpTree(depth: i64) !*TreeNode {
+    const node = try allocator.create(TreeNode);
+    node.* = .{ .left = null, .right = null };
+    if (depth > 0) {
+        node.left = try bottomUpTree(depth - 1);
+        node.right = try bottomUpTree(depth - 1);
+    }
+    return node;
 }
 
-fn treeWithChildren(allocator: std.mem.Allocator, item: i64, left_check: i64, right_check: i64) !*TreeNode {
-    const n = try allocator.create(TreeNode);
-    n.* = .{
-        .item = item,
-        .left_val = left_check,
-        .right_val = right_check,
-        .has_left = true,
-        .has_right = true,
-    };
-    return n;
+fn itemCheck(node: *const TreeNode) i64 {
+    const left = node.left orelse return 1;
+    return 1 + itemCheck(left) + itemCheck(node.right.?);
 }
 
-fn treeCheck(n: *const TreeNode) i64 {
-    var result = n.item;
-    if (n.has_left) result += n.left_val;
-    if (n.has_right) result -= n.right_val;
+fn freeTree(node: *TreeNode) void {
+    if (node.left) |left| {
+        freeTree(left);
+        freeTree(node.right.?);
+    }
+    allocator.destroy(node);
+}
+
+fn powerOfTwo(n: i64) i64 {
+    var result: i64 = 1;
+    var i: i64 = 0;
+    while (i < n) : (i += 1) result *= 2;
     return result;
 }
 
-fn makeTree(allocator: std.mem.Allocator, depth: i64) !*TreeNode {
-    if (depth == 0) {
-        return try treeNewLeaf(allocator, 0);
-    }
-    const left = try makeTree(allocator, depth - 1);
-    const right = try makeTree(allocator, depth - 1);
-    const left_check = treeCheck(left);
-    const right_check = treeCheck(right);
-    allocator.destroy(left);
-    allocator.destroy(right);
-    return try treeWithChildren(allocator, 0, left_check, right_check);
-}
+fn runBinaryTrees(min_depth: i64, max_depth: i64) !i64 {
+    const stretch_tree = try bottomUpTree(max_depth + 1);
+    var total_check: i64 = itemCheck(stretch_tree);
+    freeTree(stretch_tree);
 
-fn runBinaryTrees(allocator: std.mem.Allocator, min_depth: i64, max_depth: i64) !i64 {
-    const stretch_depth = max_depth + 1;
-    const stretch_tree = try makeTree(allocator, stretch_depth);
-    const stretch_check = treeCheck(stretch_tree);
-    allocator.destroy(stretch_tree);
-
-    const long_lived_tree = try makeTree(allocator, max_depth);
-    var total_check: i64 = stretch_check;
+    const long_lived_tree = try bottomUpTree(max_depth);
 
     var depth: i64 = min_depth;
     while (depth <= max_depth) : (depth += 2) {
-        const shift_amount: u6 = @intCast(max_depth - depth + min_depth);
-        const iterations: i64 = @as(i64, 1) << shift_amount;
+        const iterations = powerOfTwo(max_depth - depth + min_depth);
         var check: i64 = 0;
         var i: i64 = 0;
         while (i < iterations) : (i += 1) {
-            const temp = try makeTree(allocator, depth);
-            check += treeCheck(temp);
-            allocator.destroy(temp);
+            const temp_tree = try bottomUpTree(depth);
+            check += itemCheck(temp_tree);
+            freeTree(temp_tree);
         }
         total_check += check;
     }
 
-    total_check += treeCheck(long_lived_tree);
-    allocator.destroy(long_lived_tree);
+    total_check += itemCheck(long_lived_tree);
+    freeTree(long_lived_tree);
     return total_check;
 }
 
 pub fn main() !void {
-    const stdout = std.fs.File.stdout().deprecatedWriter();
-
-    const allocator = std.heap.c_allocator;
-
     const min_depth: i64 = 4;
-    const max_depth: i64 = 20;
-
-    try stdout.print("Binary Trees Benchmark\n", .{});
-    try stdout.print("Max depth: {d}\n", .{max_depth});
-
-    // Warmup
-    try stdout.print("Warming up (1 run at depth 16)...\n", .{});
-    _ = try runBinaryTrees(allocator, min_depth, 16);
-
-    // Measured iterations
-    try stdout.print("Running measured iterations...\n", .{});
-    const iterations = 3;
-    var min_time: f64 = 1e18;
-    var result_check: i64 = 0;
-
-    for (0..iterations) |_| {
-        var timer = try std.time.Timer.start();
-        const check = try runBinaryTrees(allocator, min_depth, max_depth);
-        const elapsed_ns = timer.read();
-        const elapsed_ms = @as(f64, @floatFromInt(elapsed_ns)) / 1_000_000.0;
-        if (elapsed_ms < min_time) {
-            min_time = elapsed_ms;
-            result_check = check;
-        }
-    }
-
-    try stdout.print("Checksum: {d}\n", .{result_check});
-    try stdout.print("Min time: {d:.6} ms\n", .{min_time});
+    const max_depth: i64 = 18;
+    const checksum = try runBinaryTrees(min_depth, max_depth);
+    _ = std.c.printf("Checksum: %lld\n", @as(c_longlong, checksum));
 }

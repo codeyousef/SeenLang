@@ -1,39 +1,42 @@
 // Great-Circle Distance (Haversine) Benchmark
-// Same algorithm as Seen: golden spiral points, haversine formula
-// N=2,000,000, R=6371.0
-#include <cstdio>
-#include <cstdint>
+// Port of the Seen reference benchmarks/production/13_great_circle.seen.
+// Parameters: n = 20,000,000 coordinate pairs from a golden-ratio spiral,
+// earth radius 6371.0. Uses sin, cos, asin, sqrt from <cmath>.
+// Checksum = sum of all distances.
+// Single-shot protocol: one `Checksum:` line, no timing, no warmup.
+// Differences from Seen: none.
 #include <cmath>
-#include <chrono>
+#include <cstdint>
+#include <cstdio>
 
 static double haversine(double lat1, double lon1, double lat2, double lon2) {
-    double earth_radius = 6371.0;
-    double half_dlat = (lat2 - lat1) / 2.0;
-    double half_dlon = (lon2 - lon1) / 2.0;
-    double a = std::sin(half_dlat) * std::sin(half_dlat)
-             + std::cos(lat1) * std::cos(lat2)
-             * std::sin(half_dlon) * std::sin(half_dlon);
+    const double earth_radius = 6371.0;
+    const double half_dlat = (lat2 - lat1) / 2.0;
+    const double half_dlon = (lon2 - lon1) / 2.0;
+    const double a = std::sin(half_dlat) * std::sin(half_dlat) +
+                     std::cos(lat1) * std::cos(lat2) * std::sin(half_dlon) * std::sin(half_dlon);
     return earth_radius * 2.0 * std::asin(std::sqrt(a));
 }
 
 static double run_great_circle(int64_t n) {
-    double pi = 3.141592653589793;
-    double golden_ratio = 1.618033988749895;
+    const double pi = 3.141592653589793;
+    const double golden_ratio = 1.618033988749895;
     double total_distance = 0.0;
 
+    // Generate pairs using golden ratio spiral on sphere
     for (int64_t i = 0; i < n; i++) {
         // Point 1 from golden spiral
-        double t1 = (double)i / (double)n;
-        double lat1 = std::asin(2.0 * t1 - 1.0);
-        double lon1 = 2.0 * pi * golden_ratio * (double)i;
+        const double t1 = static_cast<double>(i) / static_cast<double>(n);
+        const double lat1 = std::asin(2.0 * t1 - 1.0);
+        const double lon1 = 2.0 * pi * golden_ratio * static_cast<double>(i);
 
         // Point 2 from offset golden spiral
-        int64_t j = i + 1;
-        double t2 = (double)j / (double)n;
-        double lat2 = std::asin(2.0 * t2 - 1.0);
-        double lon2 = 2.0 * pi * golden_ratio * (double)j;
+        const int64_t j = i + 1;
+        const double t2 = static_cast<double>(j) / static_cast<double>(n);
+        const double lat2 = std::asin(2.0 * t2 - 1.0);
+        const double lon2 = 2.0 * pi * golden_ratio * static_cast<double>(j);
 
-        double dist = haversine(lat1, lon1, lat2, lon2);
+        const double dist = haversine(lat1, lon1, lat2, lon2);
         total_distance += dist;
     }
 
@@ -41,34 +44,7 @@ static double run_great_circle(int64_t n) {
 }
 
 int main() {
-    int64_t n = 2000000;
-
-    printf("Great-Circle Distance (Haversine) Benchmark\n");
-    printf("Pairs: %ld\n", (long)n);
-
-    int warmup_runs = 3;
-    printf("Warming up (%d runs at n=40000)...\n", warmup_runs);
-    for (int w = 0; w < warmup_runs; w++) {
-        (void)run_great_circle(40000);
-    }
-
-    printf("Running measured iterations...\n");
-    int iterations = 5;
-    double min_time = 1e18;
-    double result = 0.0;
-
-    for (int iter = 0; iter < iterations; iter++) {
-        auto start = std::chrono::high_resolution_clock::now();
-        double checksum = run_great_circle(n);
-        auto end = std::chrono::high_resolution_clock::now();
-        double elapsed = std::chrono::duration<double, std::milli>(end - start).count();
-        if (elapsed < min_time) {
-            min_time = elapsed;
-            result = checksum;
-        }
-    }
-
-    printf("Checksum: %.6f\n", result);
-    printf("Min time: %.6f ms\n", min_time);
+    const int64_t n = 20000000;
+    std::printf("Checksum: %.9f\n", run_great_circle(n));
     return 0;
 }

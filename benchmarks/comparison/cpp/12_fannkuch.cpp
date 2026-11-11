@@ -1,97 +1,104 @@
 // Fannkuch-Redux Benchmark
-// Same algorithm as Seen: Heap's algorithm variant for permutation generation
-// Uses int64_t for perm arrays (matching Seen's Int type)
-// N=12
-#include <cstdio>
+// Port of the Seen reference benchmarks/production/12_fannkuch.seen.
+// Parameters: N = 11. The perm / perm1 / count arrays hold 64-bit integers
+// (std::vector<int64_t>, matching Seen's Array<Int>); all counters are
+// 64-bit. Prints `Max flips: N`, then
+// `Checksum: <alternating flip sum * 1000 + max_flips>`.
+// Single-shot protocol: no timing, no warmup.
+// Differences from Seen: Seen returns the two results through a two-element
+// out array; C++ returns a small struct.
 #include <cstdint>
+#include <cstdio>
+#include <utility>
 #include <vector>
-#include <chrono>
 
-static void run_fannkuch(int n, int64_t& out_checksum, int64_t& out_max_flips) {
-    std::vector<int64_t> perm((size_t)n);
-    std::vector<int64_t> perm1((size_t)n);
-    std::vector<int64_t> count((size_t)n);
+struct FannkuchResult {
+    int64_t checksum;
+    int64_t max_flips;
+};
 
-    for (int i = 0; i < n; i++) perm1[(size_t)i] = (int64_t)i;
+static FannkuchResult run_fannkuch(int64_t n) {
+    std::vector<int64_t> perm(n, 0);
+    std::vector<int64_t> perm1(n, 0);
+    std::vector<int64_t> count(n, 0);
+
+    for (int64_t idx = 0; idx < n; idx++) {
+        perm1[idx] = idx;
+    }
 
     int64_t max_flips = 0;
     int64_t checksum = 0;
     int64_t perm_count = 0;
-    int r = n;
+    int64_t r = n;
 
     for (;;) {
+        // Decrement r, setting count[r-1] = r
         while (r != 1) {
-            count[(size_t)(r - 1)] = (int64_t)r;
+            count[r - 1] = r;
             r--;
         }
 
-        for (int i = 0; i < n; i++) perm[(size_t)i] = perm1[(size_t)i];
+        // Copy perm1 to perm
+        for (int64_t ci = 0; ci < n; ci++) {
+            perm[ci] = perm1[ci];
+        }
 
+        // Count flips
         int64_t flips = 0;
-        int k = perm[0];
+        int64_t k = perm[0];
         while (k != 0) {
-            int lo = 0, hi = k;
+            // Reverse perm[0..k]
+            int64_t lo = 0;
+            int64_t hi = k;
             while (lo < hi) {
-                std::swap(perm[(size_t)lo], perm[(size_t)hi]);
-                lo++; hi--;
+                std::swap(perm[lo], perm[hi]);
+                lo++;
+                hi--;
             }
             flips++;
             k = perm[0];
         }
 
-        if (flips > max_flips) max_flips = flips;
-        if (perm_count % 2 == 0) checksum += flips;
-        else checksum -= flips;
+        if (flips > max_flips) {
+            max_flips = flips;
+        }
+
+        if (perm_count % 2 == 0) {
+            checksum += flips;
+        } else {
+            checksum -= flips;
+        }
+
         perm_count++;
 
+        // Generate next permutation
         r = 1;
         for (;;) {
             if (r >= n) {
-                out_checksum = checksum;
-                out_max_flips = max_flips;
-                return;
+                // All permutations done
+                return FannkuchResult{checksum, max_flips};
             }
-            int64_t perm0 = perm1[0];
-            for (int i = 0; i < r; i++) perm1[(size_t)i] = perm1[(size_t)(i + 1)];
-            perm1[(size_t)r] = perm0;
-            count[(size_t)r]--;
-            if (count[(size_t)r] > 0) break;
+
+            const int64_t perm0 = perm1[0];
+            for (int64_t pi = 0; pi < r; pi++) {
+                perm1[pi] = perm1[pi + 1];
+            }
+            perm1[r] = perm0;
+
+            count[r] = count[r] - 1;
+            if (count[r] > 0) {
+                break;
+            }
             r++;
         }
     }
 }
 
 int main() {
-    int n = 12;
-
-    printf("Fannkuch-Redux Benchmark\n");
-    printf("N: %d\n", n);
-
-    printf("Warming up (1 run at n=10)...\n");
-    int64_t wc, wf;
-    run_fannkuch(10, wc, wf);
-
-    printf("Running measured iterations...\n");
-    int iterations = 3;
-    double min_time = 1e18;
-    int64_t result_checksum = 0;
-    int64_t result_max_flips = 0;
-
-    for (int iter = 0; iter < iterations; iter++) {
-        int64_t cs, mf;
-        auto start = std::chrono::high_resolution_clock::now();
-        run_fannkuch(n, cs, mf);
-        auto end = std::chrono::high_resolution_clock::now();
-        double elapsed = std::chrono::duration<double, std::milli>(end - start).count();
-        if (elapsed < min_time) {
-            min_time = elapsed;
-            result_checksum = cs;
-            result_max_flips = mf;
-        }
-    }
-
-    printf("Checksum: %ld\n", (long)result_checksum);
-    printf("Max flips: %ld\n", (long)result_max_flips);
-    printf("Min time: %.6f ms\n", min_time);
+    const int64_t n = 11;
+    const FannkuchResult result = run_fannkuch(n);
+    std::printf("Max flips: %lld\n", static_cast<long long>(result.max_flips));
+    std::printf("Checksum: %lld\n",
+                static_cast<long long>(result.checksum * 1000 + result.max_flips));
     return 0;
 }

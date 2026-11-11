@@ -1,39 +1,58 @@
-// Hyperbolic PDE Solver Benchmark
-// 1D catenary/cable equation with hyperbolic function evaluation
-// grid=10000, steps=500, dx=4.0/grid, dt=0.0001
+// Hyperbolic PDE Solver Benchmark -- Zig port of the Seen reference
+// benchmarks/production/14_hyperbolic_pde.seen.
+//
+// Parameters: grid_size = 10000, timesteps = 4000, dx = 4.0 / grid_size,
+// dt = 0.0001. Per interior point and step: cosh, sinh, tanh, exp. The new
+// grid is copied back element by element each step. Checksum = sum over the
+// final grid of u + ln(|u| + 1).
+//
+// Protocol: the workload runs exactly once and prints one `Checksum:` line;
+// the external runner measures process wall time and peak RSS.
+//
+// Differences from Seen: exp/log/fabs are Zig builtins (@exp, @log, @abs;
+// with -lc exp/log resolve to the libc math library, as Seen's LLVM
+// intrinsics do) and cosh/sinh/tanh are std.math functions (Zig's own
+// implementations; Zig has no builtins for them). Memory comes from
+// std.heap.c_allocator (libc malloc); output goes through libc printf.
+// Zig is built without fast-math flags.
 const std = @import("std");
 const math = std.math;
 
-fn runHyperbolicPde(allocator: std.mem.Allocator, grid_size: usize, timesteps: usize) !f64 {
-    const grid_f: f64 = @floatFromInt(grid_size);
-    const dx: f64 = 4.0 / grid_f;
+const allocator = std.heap.c_allocator;
+
+fn zeroed(n: usize) ![]f64 {
+    const data = try allocator.alloc(f64, n);
+    @memset(data, 0.0);
+    return data;
+}
+
+fn runHyperbolicPde(grid_size: usize, timesteps: usize) !f64 {
+    // Initialize grid: catenary initial shape y = cosh(x) - 1
+    const dx: f64 = 4.0 / @as(f64, @floatFromInt(grid_size));
     const dt: f64 = 0.0001;
 
-    const u = try allocator.alloc(f64, grid_size);
+    const u = try zeroed(grid_size);
     defer allocator.free(u);
-    const v = try allocator.alloc(f64, grid_size);
+    const v = try zeroed(grid_size);
     defer allocator.free(v);
-    const u_new = try allocator.alloc(f64, grid_size);
+    const u_new = try zeroed(grid_size);
     defer allocator.free(u_new);
 
     // Set initial condition: catenary centered in domain
     for (0..grid_size) |i| {
-        const i_f: f64 = @floatFromInt(i);
-        const x = -2.0 + i_f * dx;
+        const x = -2.0 + @as(f64, @floatFromInt(i)) * dx;
         u[i] = math.cosh(x) - 1.0;
         v[i] = 0.0;
     }
 
     // Time-stepping loop
     for (0..timesteps) |t| {
-        const t_f: f64 = @floatFromInt(t);
-        const time = t_f * dt;
+        const time = @as(f64, @floatFromInt(t)) * dt;
 
         // Interior points update
         var j: usize = 1;
         while (j < grid_size - 1) : (j += 1) {
-            const j_f: f64 = @floatFromInt(j);
-            const x = -2.0 + j_f * dx;
+            const x = -2.0 + @as(f64, @floatFromInt(j)) * dx;
 
             // Catenary restoring force: cosh(x)
             const catenary_force = math.cosh(x) - u[j];
@@ -45,10 +64,10 @@ fn runHyperbolicPde(allocator: std.mem.Allocator, grid_size: usize, timesteps: u
             }
 
             // Damping using tanh (saturates at +-1)
-            const damping = -0.1 * math.tanh(v[j]);
+            const damping = 0.0 - 0.1 * math.tanh(v[j]);
 
             // Thermal decay using exp
-            const thermal = @exp(-0.01 * time);
+            const thermal = @exp(0.0 - 0.01 * time);
 
             // Laplacian (second derivative)
             const laplacian = (u[j + 1] - 2.0 * u[j] + u[j - 1]) / (dx * dx);
@@ -64,7 +83,9 @@ fn runHyperbolicPde(allocator: std.mem.Allocator, grid_size: usize, timesteps: u
         u_new[grid_size - 1] = math.cosh(@as(f64, 2.0)) - 1.0;
 
         // Copy u_new -> u
-        @memcpy(u, u_new);
+        for (0..grid_size) |k| {
+            u[k] = u_new[k];
+        }
     }
 
     // Compute checksum: sum of final grid values plus some ln evaluations
@@ -75,49 +96,11 @@ fn runHyperbolicPde(allocator: std.mem.Allocator, grid_size: usize, timesteps: u
         const abs_val = @abs(u[m]) + 1.0;
         checksum += @log(abs_val);
     }
-
     return checksum;
 }
 
 pub fn main() !void {
-    const stdout = std.fs.File.stdout().deprecatedWriter();
-    const allocator = std.heap.page_allocator;
-
     const grid_size: usize = 10000;
-    const timesteps: usize = 500;
-
-    try stdout.print("Hyperbolic PDE Solver Benchmark\n", .{});
-    try stdout.print("Grid size: {d}, Timesteps: {d}\n", .{ grid_size, timesteps });
-
-    // Warmup
-    const warmup_runs = 3;
-    try stdout.print("Warming up ({d} runs at 100 timesteps)...\n", .{warmup_runs});
-    for (0..warmup_runs) |_| {
-        _ = try runHyperbolicPde(allocator, grid_size, 100);
-    }
-
-    // Measured iterations
-    try stdout.print("Running measured iterations...\n", .{});
-    const iterations = 5;
-    var min_time: f64 = 1e18;
-    var result: f64 = 0.0;
-
-    for (0..iterations) |_| {
-        var timer = try std.time.Timer.start();
-        const checksum = try runHyperbolicPde(allocator, grid_size, timesteps);
-        const elapsed_ns = timer.read();
-        const elapsed_ms = @as(f64, @floatFromInt(elapsed_ns)) / 1_000_000.0;
-        if (elapsed_ms < min_time) {
-            min_time = elapsed_ms;
-            result = checksum;
-        }
-    }
-
-    const grid_f: f64 = @floatFromInt(grid_size);
-    const steps_f: f64 = @floatFromInt(timesteps);
-    const grid_points_per_step = grid_f * steps_f;
-
-    try stdout.print("Checksum: {d:.6}\n", .{result});
-    try stdout.print("Min time: {d:.6} ms\n", .{min_time});
-    try stdout.print("Grid-steps per second: {d:.6} million\n", .{grid_points_per_step / (min_time / 1000.0) / 1000000.0});
+    const timesteps: usize = 4000;
+    _ = std.c.printf("Checksum: %.9f\n", try runHyperbolicPde(grid_size, timesteps));
 }

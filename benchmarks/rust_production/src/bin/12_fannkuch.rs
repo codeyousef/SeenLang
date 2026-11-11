@@ -1,46 +1,53 @@
 // Fannkuch-Redux Benchmark
-// Classic CLBG benchmark: generates all permutations and counts pancake flips
-// Tests integer arrays, permutations, branching
-
-use std::time::Instant;
+// Port of the Seen reference benchmarks/production/12_fannkuch.seen.
+// Parameters: N = 11. The permutation arrays (perm, perm1, count) hold 64-bit
+// integers (Vec<i64>, Seen's native Int). Prints `Max flips: N` and then
+// `Checksum: checksum * 1000 + max_flips`.
+// Protocol: the workload runs exactly once; the external runner measures
+// process wall time and peak RSS.
+// Differences from Seen: results are returned as a tuple instead of through a
+// 2-element out array.
 
 fn run_fannkuch(n: usize) -> (i64, i64) {
-    let mut perm = vec![0i64; n];
-    let mut perm1 = vec![0i64; n];
-    let mut count = vec![0i64; n];
+    let mut perm: Vec<i64> = vec![0; n];
+    let mut perm1: Vec<i64> = vec![0; n];
+    let mut count: Vec<i64> = vec![0; n];
 
-    for i in 0..n {
-        perm1[i] = i as i64;
+    for idx in 0..n {
+        perm1[idx] = idx as i64;
     }
 
-    let mut max_flips = 0i64;
-    let mut checksum = 0i64;
-    let mut perm_count = 0i64;
+    let mut max_flips: i64 = 0;
+    let mut checksum: i64 = 0;
+    let mut perm_count: i64 = 0;
     let mut r = n;
 
     loop {
+        // Decrement r, setting count[r-1] = r
         while r != 1 {
             count[r - 1] = r as i64;
             r -= 1;
         }
 
-        for i in 0..n {
-            perm[i] = perm1[i];
+        // Copy perm1 to perm
+        for ci in 0..n {
+            perm[ci] = perm1[ci];
         }
 
         // Count flips
-        let mut flips = 0i64;
-        let mut k = perm[0] as usize;
+        let mut flips: i64 = 0;
+        let mut k = perm[0];
         while k != 0 {
-            let mut i = 0;
-            let mut j = k;
-            while i < j {
-                perm.swap(i, j);
-                i += 1;
-                j -= 1;
+            // Reverse perm[0..=k]
+            let mut lo = 0;
+            let mut hi = k as usize;
+            while lo < hi {
+                perm.swap(lo, hi);
+                lo += 1;
+                hi -= 1;
             }
             flips += 1;
-            k = perm[0] as usize;
+            k = perm[0];
         }
 
         if flips > max_flips {
@@ -55,18 +62,17 @@ fn run_fannkuch(n: usize) -> (i64, i64) {
 
         perm_count += 1;
 
-        // Generate next permutation (Heap's algorithm variant)
+        // Generate next permutation
         r = 1;
         loop {
             if r >= n {
+                // All permutations done
                 return (checksum, max_flips);
             }
 
             let perm0 = perm1[0];
-            let mut i = 0;
-            while i < r {
-                perm1[i] = perm1[i + 1];
-                i += 1;
+            for pi in 0..r {
+                perm1[pi] = perm1[pi + 1];
             }
             perm1[r] = perm0;
 
@@ -80,34 +86,8 @@ fn run_fannkuch(n: usize) -> (i64, i64) {
 }
 
 fn main() {
-    let n = 12;
-
-    println!("Fannkuch-Redux Benchmark");
-    println!("N: {}", n);
-
-    // Warmup
-    println!("Warming up (1 run at n=10)...");
-    let _ = run_fannkuch(10);
-
-    println!("Running measured iterations...");
-    let iterations = 3;
-    let mut min_time = f64::MAX;
-    let mut result_checksum = 0i64;
-    let mut result_max_flips = 0i64;
-
-    for _ in 0..iterations {
-        let start = Instant::now();
-        let (checksum, max_flips) = run_fannkuch(n);
-        let elapsed = start.elapsed().as_secs_f64() * 1000.0;
-
-        if elapsed < min_time {
-            min_time = elapsed;
-            result_checksum = checksum;
-            result_max_flips = max_flips;
-        }
-    }
-
-    println!("Checksum: {}", result_checksum);
-    println!("Max flips: {}", result_max_flips);
-    println!("Min time: {:.9} ms", min_time);
+    let n = 11;
+    let (checksum, max_flips) = run_fannkuch(n);
+    println!("Max flips: {}", max_flips);
+    println!("Checksum: {}", checksum * 1000 + max_flips);
 }

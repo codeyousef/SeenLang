@@ -1,24 +1,42 @@
 // JSON Serialization Benchmark
-// Same algorithm as Seen: string append pattern with reuse, 1M objects
-// Uses %.6f for floats to match Seen's fast_f64_to_buf (6 decimal places)
-#include <cstdio>
+// Port of the Seen reference benchmarks/production/09_json_serialize.seen.
+// Parameters: n = 5,000,000 objects, serialized one at a time into a reused
+// std::string that is cleared per object. Object i has id = i,
+// name = "Object<i>", value = i * 0.125 (exact in binary) written with
+// exactly 6 fractional digits, active = (i is even), and five fixed tags.
+// Integers and the float are formatted with std::to_chars (C++17 <charconv>).
+// checksum += len + byte at (i % len) for every object.
+// Single-shot protocol: one `Checksum:` line, no timing, no warmup.
+// Differences from Seen: Seen's StringBuilder.toString() materializes a fresh
+// contiguous string per object and releases it afterwards. In C++ the reused
+// std::string buffer already is the contiguous string, so no extra
+// per-object copy/allocation is made here.
+#include <charconv>
 #include <cstdint>
-#include <cstring>
+#include <cstdio>
 #include <string>
-#include <chrono>
 
-static void serialize_into(std::string& sb, int64_t id, double value, int active,
-                           const char* tags_json) {
+static void append_int(std::string& sb, int64_t value) {
+    char buf[24];
+    const auto res = std::to_chars(buf, buf + sizeof(buf), value);
+    sb.append(buf, res.ptr);
+}
+
+static void append_float(std::string& sb, double value) {
     char buf[64];
+    const auto res = std::to_chars(buf, buf + sizeof(buf), value, std::chars_format::fixed, 6);
+    sb.append(buf, res.ptr);
+}
+
+static void serialize_into(std::string& sb, int64_t id, double value, int64_t active,
+                           const std::string& tags_json) {
     sb.append("{\"id\":");
-    int len = snprintf(buf, sizeof(buf), "%ld", (long)id);
-    sb.append(buf, (size_t)len);
+    append_int(sb, id);
     sb.append(",\"name\":\"Object");
-    sb.append(buf, (size_t)len); // same id
+    append_int(sb, id);
     sb.append("\",\"value\":");
-    len = snprintf(buf, sizeof(buf), "%.6f", value);
-    sb.append(buf, (size_t)len);
-    if (active) {
+    append_float(sb, value);
+    if (active != 0) {
         sb.append(",\"active\":true,\"tags\":[");
     } else {
         sb.append(",\"active\":false,\"tags\":[");
@@ -28,54 +46,22 @@ static void serialize_into(std::string& sb, int64_t id, double value, int active
 }
 
 static int64_t benchmark_json(int64_t n) {
-    // Seen's string escaping drops \" at boundaries, producing this 32-char string
-    const char* tags_json = "tag1\",\"tag2\",\"tag3\",\"tag4\",\"tag5";
+    const std::string tags_json = "\"tag1\",\"tag2\",\"tag3\",\"tag4\",\"tag5\"";
     std::string sb;
-    sb.reserve(4096);
-    int64_t total_length = 0;
-
+    int64_t checksum = 0;
     for (int64_t i = 0; i < n; i++) {
         sb.clear();
-        int active_val = 1 - (int)(i - (i / 2) * 2);
-        double value = (double)i * 3.14159;
+        const int64_t active_val = 1 - (i - (i / 2) * 2);
+        const double value = static_cast<double>(i) * 0.125;
         serialize_into(sb, i, value, active_val, tags_json);
-        total_length += (int64_t)sb.size();
+        const int64_t len = static_cast<int64_t>(sb.size());
+        checksum += len + static_cast<unsigned char>(sb[i % len]);
     }
-
-    return total_length;
+    return checksum;
 }
 
 int main() {
-    int64_t n = 1000000;
-
-    printf("JSON Serialization Benchmark\n");
-    printf("Objects to serialize: %ld\n", (long)n);
-
-    int warmup_runs = 3;
-    printf("Warming up (%d runs)...\n", warmup_runs);
-    for (int w = 0; w < warmup_runs; w++) {
-        (void)benchmark_json(n / 10);
-    }
-
-    printf("Running measured iterations...\n");
-    int iterations = 5;
-    double min_time = 1e18;
-    int64_t result_length = 0;
-
-    for (int i = 0; i < iterations; i++) {
-        auto start = std::chrono::high_resolution_clock::now();
-        int64_t total_length = benchmark_json(n);
-        auto end = std::chrono::high_resolution_clock::now();
-        double elapsed = std::chrono::duration<double, std::milli>(end - start).count();
-        if (elapsed < min_time) {
-            min_time = elapsed;
-            result_length = total_length;
-        }
-    }
-
-    printf("Total JSON length: %ld\n", (long)result_length);
-    printf("Min time: %.6f ms\n", min_time);
-    printf("Objects per second: %.6f thousand\n", (double)n / (min_time / 1000.0) / 1000.0);
-    printf("Throughput: %.6f MB/s\n", (double)result_length / (min_time / 1000.0) / 1e6);
+    const int64_t n = 5000000;
+    std::printf("Checksum: %lld\n", static_cast<long long>(benchmark_json(n)));
     return 0;
 }

@@ -1,0 +1,195 @@
+///
+footprint (Seen) - resident memory of three common data structures.
+
+Workload (identical in the Seen, Rust, C++ and Zig versions); each phase
+builds the structure, reports RSS, folds a checksum over it, frees it and
+reports RSS again before the next phase starts:
+  1. 10,000,000 records { Int, Int, Float } in an array;
+  2. a 1,000,000-entry hash map Int -> Int;
+  3. 1,000,000 short strings "item-<i>" (6-11 bytes) in an array.
+"*_delta_kb" is RSS after building minus RSS just before that phase.
+An optional argument (structs | hashmap | strings) runs a single phase in a
+fresh process, so that memory retained from an earlier phase cannot be reused
+by (and hide the cost of) a later one. Default: all three, in order.
+
+Seen facilities used, and what they imply (see README.md):
+  1. `Array<Rec>` of `class Rec`. Seen has no contiguous array-of-struct:
+     Array<Class> (and Array<data struct>) is an array of 8-byte pointers to
+     individually heap-allocated objects (24-byte slots from the runtime pool
+     allocator), so this phase costs 32 bytes/record instead of 24. Objects
+     are released one by one with `rec.free()`, then `recs.free()`.
+     Array has no reserve/withCapacity for class elements, so it grows by push.
+  2. the built-in `HashMap<Int, Int>(capacityHint)` (runtime open-addressing
+     table). `map.free()` compiles but only releases the 48-byte header: the
+     runtime has no destructor for the key/value/state arrays, so this memory
+     is NOT returned (visible in rss_after_hashmap_free_kb).
+  3. `Array<String>` built with `"item-" + i.toString()`. The language has
+     no String destructor (`s.free()` is silently ignored), so this program
+     calls the runtime's `seen_string_release_owned` (the same C entry point
+     the standard library's json.builder uses) for the temporary and for
+     every element. Without those calls every string would leak.
+RSS is read from /proc/self/statm through libc open/read/close FFI.
+///
+
+import env.env.{args}
+
+extern fun open(path: Int, flags: Int) r: Int
+extern fun read(fd: Int, buf: Int, n: Int) r: Int
+extern fun close(fd: Int) r: Int
+extern fun calloc(n: Int, sz: Int) r: Int
+extern fun seen_string_release_owned(value: String) r: Void
+
+class Rec {
+    var a: Int
+    var b: Int
+    var c: Float
+}
+
+class Prime {
+    var v: Int
+}
+
+// Resident set size in kB: second field of /proc/self/statm times 4 (4 kB pages).
+fun rssKb(path: Int, buf: Int) r: Int {
+    let fd = open(path, 0)
+    if fd < 0 {
+        return 0 - 1
+    }
+    let n = read(fd, buf, 255)
+    close(fd)
+    var pages = 0
+    unsafe {
+        var i = 0
+        while i < n and (ptr_deref_i8(buf + i) as Int) != 32 {
+            i = i + 1
+        }
+        i = i + 1
+        while i < n {
+            let ch = ptr_deref_i8(buf + i) as Int
+            if ch < 48 or ch > 57 {
+                i = n
+            } else {
+                pages = pages * 10 + (ch - 48)
+                i = i + 1
+            }
+        }
+    }
+    return pages * 4
+}
+fun structsPhase(statmPath: Int, statmBuf: Int, n: Int, modulus: Int) r: Int {
+    let base = rssKb(statmPath, statmBuf)
+    let recs = Array<Rec>()
+    var i = 0
+    while i < n {
+        recs.push(Rec { a: i, b: i * 3, c: (i % 1000).toFloat() * 0.25 })
+        i = i + 1
+    }
+    let built = rssKb(statmPath, statmBuf)
+    println("Metric rss_structs_kb: " + built.toString())
+    println("Metric rss_structs_delta_kb: " + (built - base).toString())
+    var sum = 0
+    i = 0
+    while i < n {
+        let rec = recs[i]
+        sum = (sum + rec.a + rec.b + (rec.c * 4.0).toInt()) % modulus
+        i = i + 1
+    }
+    i = 0
+    while i < n {
+        let rec = recs[i]
+        rec.free()
+        i = i + 1
+    }
+    recs.free()
+    println("Metric rss_after_structs_free_kb: " + rssKb(statmPath, statmBuf).toString())
+    return sum
+}
+
+fun hashmapPhase(statmPath: Int, statmBuf: Int, n: Int, modulus: Int) r: Int {
+    let base = rssKb(statmPath, statmBuf)
+    var map = HashMap<Int, Int>(n)
+    var i = 0
+    while i < n {
+        map.insert((i * 2654435761) % 1099511627776, i)
+        i = i + 1
+    }
+    let built = rssKb(statmPath, statmBuf)
+    println("Metric rss_hashmap_kb: " + built.toString())
+    println("Metric rss_hashmap_delta_kb: " + (built - base).toString())
+    var sum = 0
+    i = 0
+    while i < n {
+        sum = (sum * 31 + map.getOrDefault((i * 2654435761) % 1099511627776, 0 - 1)) % modulus
+        i = i + 1
+    }
+    map.free()
+    println("Metric rss_after_hashmap_free_kb: " + rssKb(statmPath, statmBuf).toString())
+    return sum
+}
+
+fun stringsPhase(statmPath: Int, statmBuf: Int, n: Int, modulus: Int) r: Int {
+    let base = rssKb(statmPath, statmBuf)
+    let strs = Array<String>()
+    var i = 0
+    while i < n {
+        let digits = i.toString()
+        strs.push("item-" + digits)
+        seen_string_release_owned(digits)
+        i = i + 1
+    }
+    let built = rssKb(statmPath, statmBuf)
+    println("Metric rss_strings_kb: " + built.toString())
+    println("Metric rss_strings_delta_kb: " + (built - base).toString())
+    var sum = 0
+    i = 0
+    while i < n {
+        let s = strs[i]
+        sum = (sum * 31 + s.length() + s.byteAt(s.length() - 1)) % modulus
+        i = i + 1
+    }
+    i = 0
+    while i < n {
+        seen_string_release_owned(strs[i])
+        i = i + 1
+    }
+    strs.free()
+    println("Metric rss_after_strings_free_kb: " + rssKb(statmPath, statmBuf).toString())
+    return sum
+}
+
+fun main() {
+    let statmPath = str_to_cstr("/proc/self/statm")
+    let statmBuf = calloc(1, 256)
+    let modulus = 1000000007
+
+    // Optional argument: structs | hashmap | strings (default: all three).
+    let argv = args()
+    var phase = "all"
+    if argv.length() > 1 {
+        phase = argv[1]
+    }
+
+    // Prime the allocator: allocate and free one small heap object before
+    // anything is measured. glibc 2.44 malloc does not trim the heap after a
+    // mass free when the process had never called free() before the structure
+    // was built; every real program has, so all four versions do this
+    // (README.md, "Allocator priming").
+    let prime = Prime { v: 0 }
+    prime.free()
+
+    println("Metric rss_baseline_kb: " + rssKb(statmPath, statmBuf).toString())
+    var c1 = 0
+    var c2 = 0
+    var c3 = 0
+    if phase == "all" or phase == "structs" {
+        c1 = structsPhase(statmPath, statmBuf, 10000000, modulus)
+    }
+    if phase == "all" or phase == "hashmap" {
+        c2 = hashmapPhase(statmPath, statmBuf, 1000000, modulus)
+    }
+    if phase == "all" or phase == "strings" {
+        c3 = stringsPhase(statmPath, statmBuf, 1000000, modulus)
+    }
+    let checksum = ((c1 * 31 + c2) % modulus * 31 + c3) % modulus
+    println("Checksum: " + checksum.toString())
+}
