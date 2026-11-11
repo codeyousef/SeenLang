@@ -107,14 +107,19 @@ a single-byte `memchr` path for delimiter-heavy workloads.
 
 ## StringBuilder
 
-Efficient string building with amortized allocation. `repeat`, `join`, `split`,
-and compiler-facing builder paths use this instead of repeated string
-concatenation for large outputs. `toString()` flattens the accumulated parts
-through a one-pass runtime helper.
+One contiguous, growable byte buffer with amortized doubling. Numbers are
+formatted straight into the buffer, `clear()` keeps the capacity (a builder
+reused in a loop stops allocating once it has reached its working size), and
+`view()`, `byteAt()` and `setByteAt()` read and write the bytes without copying.
+`toString()` returns an independent copy.
 
 ```seen
-import str.string
+import str.string.{StringBuilder}
 ```
+
+Import the class to use the full method list below; without the import only
+`new`, `append`, `appendInt`, `appendFloat`, `appendChar`, `clear`, `length`,
+`toString` and `writeToFile` are available.
 
 ### Constructor
 
@@ -131,12 +136,25 @@ let sb = StringBuilder.new()
 | `appendChar(ch: Char)` | `Void` | Append character |
 | `appendLine(text: String)` | `Void` | Append string + newline |
 | `appendAll(values: Array<String>)` | `Void` | Append all strings |
-| `clear()` | `Void` | Clear contents |
+| `appendInt(n: Int)` | `Void` | Append a decimal integer, formatted in place |
+| `appendFloat(x: Float)` | `Void` | Append a float with six fractional digits, formatted in place |
+| `appendSlice(text: String, start: Int, end: Int)` | `Void` | Append `text[start, end)` without creating the substring |
+| `appendByte(value: Int)` | `Void` | Append one byte |
+| `clear()` | `Void` | Drop the contents, keep the capacity |
+| `truncate(newLength: Int)` | `Void` | Shorten the contents, keep the capacity |
+| `capacity()` | `Int` | Bytes the builder holds before it grows |
+| `reserve(additional: Int)` | `Void` | Make room for `additional` more bytes |
+| `shrinkToFit()` | `Void` | Return unused capacity |
+| `view()` | `String` | The contents without a copy; valid until the builder is next changed or freed |
+| `byteAt(index: Int)` | `Int` | Read one byte (index below `length()`) |
+| `setByteAt(index: Int, value: Int)` | `Void` | Overwrite one byte in place |
+| `containsText(needle: String)` | `Bool` | Substring search over the contents |
+| `indexOfText(needle: String, start: Int)` | `Int` | Position of `needle` at or after `start`, or -1 |
 | `isEmpty()` | `Bool` | Check if empty |
 | `length()` | `Int` | Get total length |
-| `toString()` | `String` | Build final string with a linear flatten pass |
+| `toString()` | `String` | An independent copy of the contents |
 | `tryToString()` | `Result<String, AllocError>` | Build after checking the current memory budget |
-| `writeToFile(path: String)` | `Bool` | Stream builder parts to a file |
+| `writeToFile(path: String)` | `Bool` | Write the contents to a file |
 | `buildAndClear()` | `String` | Build string and clear builder |
 
 ### Example
