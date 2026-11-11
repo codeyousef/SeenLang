@@ -915,6 +915,39 @@ fun semNullOptionMember(name: String) r: Bool {
     return false
 }
 
+// On a `T?`, a member name means the Option box's member only when T has no
+// field or method of that name.
+fun semNullBoxMember(result: LexicalSemanticResult, moduleName: String,
+    receiverSpelled: String, name: String) r: Bool {
+
+    if not semNullOptionMember(name) { return false }
+    let payload = semNullPayload(receiverSpelled)
+    if semNullFieldSpelled(result, moduleName, payload, name) != "" {
+        return false
+    }
+    if semNullMethodSignature(result, moduleName, payload, name) >= 0 {
+        return false
+    }
+    return true
+}
+
+// `Node?` instead of the internal Option spelling.
+fun semNullShow(spelled: String) r: String {
+    if semNullIsNullable(spelled) {
+        var payload = semNullPayload(spelled)
+        let dot = payload.lastIndexOf(".")
+        if dot >= 0 and payload.indexOf("<", 0) < 0 {
+            payload = payload.substring(dot + 1, payload.length())
+        }
+        return payload + "?"
+    }
+    let dot = spelled.lastIndexOf(".")
+    if dot >= 0 and spelled.indexOf("<", 0) < 0 {
+        return spelled.substring(dot + 1, spelled.length())
+    }
+    return spelled
+}
+
 fun semNullUnwrapMember(name: String) r: Bool {
     return name == "unwrap" or name == "expect" or name == "unwrapOr" or
         name == "Unwrap" or name == "Expect" or name == "UnwrapOr"
@@ -1015,7 +1048,8 @@ fun semNullTypeOf(result: LexicalSemanticResult,
         let receiver = semNullReceiverSpelled(result, expression, bindings,
             moduleName)
         if receiver != "" {
-            if semNullIsNullable(receiver) and semNullUnwrapMember(method) {
+            if semNullIsNullable(receiver) and semNullUnwrapMember(method) and
+                semNullBoxMember(result, moduleName, receiver, method) {
                 return semNullPayload(receiver)
             }
             let signature = semNullMethodSignature(result, moduleName,
@@ -1085,8 +1119,8 @@ fun semNullCheckValueInto(result: LexicalSemanticResult, target: String,
     if not semNullIsHandle(result, moduleName, target) { return }
     if semNullIsNullLiteral(value) {
         result.addError("E_NULL_NOT_ALLOWED", "null is not a value of type " +
-            target + "; declare the type as " + target + "? if it may be absent",
-            file, line, column)
+            semNullShow(target) + "; declare the type as " + semNullShow(target) +
+            "? if it may be absent", file, line, column)
         return
     }
     var valueType = semNullTypeOf(result, value, bindings, moduleName)
@@ -1096,12 +1130,15 @@ fun semNullCheckValueInto(result: LexicalSemanticResult, target: String,
     }
     if semNullIsNullable(valueType) {
         var hint = "check it with 'if x != null' first, or use '?:' to supply a default"
+        if name != "" {
+            hint = "check it with 'if " + name + " != null' first, or use '?:' to supply a default"
+        }
         if name != "" and semNullHas(g_semNarrowed, name) {
             hint = "it is checked here, but only member access, arguments, 'let x: T =' and 'return' use the check; write " + name + ".unwrap()"
         }
         result.addError("E_NULLABLE_UNCHECKED", semNullDescribe(value) +
-            " has type " + valueType + " and may be null where " + target +
-            " is required; " + hint, file, line, column)
+            " has type " + semNullShow(valueType) + " and may be null where " +
+            semNullShow(target) + " is required; " + hint, file, line, column)
     }
 }
 
@@ -1155,7 +1192,8 @@ fun semNullCheckReceiver(result: LexicalSemanticResult,
         var dot = member.indexOf(".", segmentStart)
         if dot < 0 { dot = member.length() }
         let segment = member.substring(segmentStart, dot)
-        if semNullIsNullable(current) and not semNullOptionMember(segment) {
+        if semNullIsNullable(current) and
+            not semNullBoxMember(result, moduleName, current, segment) {
             semNullReportReceiver(result, described, current, file, line,
                 column)
             return
@@ -1179,8 +1217,8 @@ fun semNullReportReceiver(result: LexicalSemanticResult, described: String,
     if not shown.startsWith("'") and not shown.startsWith("the ") {
         shown = "'" + described + "'"
     }
-    result.addError("E_NULLABLE_UNCHECKED", shown + " has type " + spelled +
-        " and may be null; " + hint, file, line, column)
+    result.addError("E_NULLABLE_UNCHECKED", shown + " has type " +
+        semNullShow(spelled) + " and may be null; " + hint, file, line, column)
 }
 
 // Node-local checks; the caller's walker visits the children.

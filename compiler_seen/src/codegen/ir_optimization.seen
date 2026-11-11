@@ -12,6 +12,13 @@ var g_safetyDefinedArithmetic: Int = 0
 var g_safetyZeroInit: Int = 0
 var g_safetyLine: Int = 0
 var g_safetyPanicOnOverflow: Int = 0
+// The module being lowered follows the 0.23 rules (smart casts apply).
+var g_safetyMigratedModule: Int = 0
+
+fun setSafetyMigratedModuleImpl(enabled: Int) r: Void {
+    g_safetyMigratedModule = enabled
+}
+fun safetyMigratedModuleImpl() r: Bool { return g_safetyMigratedModule == 1 }
 
 fun setSafetyPanicOnOverflowImpl(enabled: Int) r: Void {
     g_safetyPanicOnOverflow = enabled
@@ -235,7 +242,7 @@ fun narrowBlockAssignsImpl(block: BlockNode, name: String) r: Bool {
 // Rename receivers `x.member` (member of T, not of the Option box) to the
 // narrowed binding. Closure bodies are separate functions and are skipped.
 fun narrowRewriteExprImpl(expr: ParserExpressionNode, name: String,
-    newName: String) r: Void {
+    newName: String, payloadMembers: Array<String>) r: Void {
 
     if expr.kind == "Closure" or expr.kind == "UiCallback" { return }
     if (expr.kind == "MemberAccess" or expr.kind == "MethodCall") and
@@ -244,20 +251,33 @@ fun narrowRewriteExprImpl(expr: ParserExpressionNode, name: String,
         if expr.kind == "MethodCall" and expr.callee != "" {
             member = expr.callee
         }
-        if member != "" and not narrowOptionMemberImpl(member) {
+        var firstSegment = member
+        let dot = member.indexOf(".", 0)
+        if dot > 0 { firstSegment = member.substring(0, dot) }
+        if member != "" and (not narrowOptionMemberImpl(firstSegment) or
+            narrowListHasImpl(payloadMembers, firstSegment)) {
             expr.literalValue = newName
         }
     }
     var i = 0
     while i < expr.operands.length() {
-        narrowRewriteExprImpl(expr.operands[i], name, newName)
+        narrowRewriteExprImpl(expr.operands[i], name, newName, payloadMembers)
         i = i + 1
     }
     i = 0
     while i < expr.arguments.length() {
-        narrowRewriteExprImpl(expr.arguments[i], name, newName)
+        narrowRewriteExprImpl(expr.arguments[i], name, newName, payloadMembers)
         i = i + 1
     }
+}
+
+fun narrowListHasImpl(values: Array<String>, name: String) r: Bool {
+    var i = 0
+    while i < values.length() {
+        if values[i] == name { return true }
+        i = i + 1
+    }
+    return false
 }
 
 fun narrowStatementIsLoopImpl(stmt: StatementNode) r: Bool {
@@ -270,42 +290,42 @@ fun narrowStatementIsLoopImpl(stmt: StatementNode) r: Bool {
 // left untouched, because its next iteration would see a stale handle; a
 // local that shadows `name` ends the region for the rest of the block.
 fun narrowRewriteStatementsImpl(block: BlockNode, start: Int, name: String,
-    newName: String) r: Bool {
+    newName: String, payloadMembers: Array<String>) r: Bool {
 
     var i = start
     while i < block.statements.length() {
         let stmt = block.statements[i]
         if (stmt.kind == "Let" or stmt.kind == "Var") and
             stmt.variableName == name {
-            narrowRewriteExprImpl(stmt.initializer, name, newName)
+            narrowRewriteExprImpl(stmt.initializer, name, newName, payloadMembers)
             return false
         }
         if narrowStatementIsLoopImpl(stmt) {
             if narrowStatementAssignsImpl(stmt, name) { return true }
             if stmt.kind == "ForIn" and stmt.variableName == name {
-                narrowRewriteExprImpl(stmt.expression, name, newName)
+                narrowRewriteExprImpl(stmt.expression, name, newName, payloadMembers)
                 i = i + 1
                 continue
             }
-            narrowRewriteExprImpl(stmt.loopCondition, name, newName)
-            narrowRewriteExprImpl(stmt.expression, name, newName)
-            let _ = narrowRewriteStatementsImpl(stmt.loopBody, 0, name, newName)
+            narrowRewriteExprImpl(stmt.loopCondition, name, newName, payloadMembers)
+            narrowRewriteExprImpl(stmt.expression, name, newName, payloadMembers)
+            let _ = narrowRewriteStatementsImpl(stmt.loopBody, 0, name, newName, payloadMembers)
         } else if stmt.kind == "If" {
-            narrowRewriteExprImpl(stmt.condition, name, newName)
+            narrowRewriteExprImpl(stmt.condition, name, newName, payloadMembers)
             let thenKilled = narrowRewriteStatementsImpl(stmt.thenBranch, 0,
-                name, newName)
+                name, newName, payloadMembers)
             let elseKilled = narrowRewriteStatementsImpl(stmt.elseBranch, 0,
-                name, newName)
+                name, newName, payloadMembers)
             if thenKilled or elseKilled { return true }
         } else {
-            narrowRewriteExprImpl(stmt.initializer, name, newName)
-            narrowRewriteExprImpl(stmt.expression, name, newName)
-            narrowRewriteExprImpl(stmt.returnValue, name, newName)
-            narrowRewriteExprImpl(stmt.condition, name, newName)
+            narrowRewriteExprImpl(stmt.initializer, name, newName, payloadMembers)
+            narrowRewriteExprImpl(stmt.expression, name, newName, payloadMembers)
+            narrowRewriteExprImpl(stmt.returnValue, name, newName, payloadMembers)
+            narrowRewriteExprImpl(stmt.condition, name, newName, payloadMembers)
             let thenKilled = narrowRewriteStatementsImpl(stmt.thenBranch, 0,
-                name, newName)
+                name, newName, payloadMembers)
             let elseKilled = narrowRewriteStatementsImpl(stmt.elseBranch, 0,
-                name, newName)
+                name, newName, payloadMembers)
             if thenKilled or elseKilled { return true }
             if narrowStatementAssignsImpl(stmt, name) { return true }
         }

@@ -58,7 +58,7 @@ import lsp.server.{runLspServer}
 import typechecker.determinism.{DeterminismEffectGraph, printDeterminismErrors}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticNormalizeModuleIdentity}
 import typechecker.lexical_semantic.{LexicalSemanticResult, collectLexicalSemanticModule, checkLexicalSemanticModule, setSemanticSafetyChecksEnabled}
-import codegen.ir_optimization.{setSafetyZeroInitImpl}
+import codegen.ir_optimization.{setSafetyZeroInitImpl, setSafetyMigratedModuleImpl}
 import codegen.ir_module_function_identity.{resetModuleFunctionIdentitiesImpl,
     prepareModuleFunctionIdentityImpl, installModuleFreeFunctionBindingsImpl,
     setModuleSafetyLabelImpl}
@@ -8136,10 +8136,16 @@ fun prepareCompilerModuleFunctionIdentity(inputFile: String,
     setModuleSafetyLabelImpl(safetyModuleLabel(nativeIdentity, modulePath))
     // Definite assignment is proven in migrated modules, so their locals need
     // no zero-initialization fallback.
-    if g_safetyZeroInitPolicy == 1 and not safetyModuleMigrated(modulePath) {
+    let moduleMigrated = safetyModuleMigrated(modulePath)
+    if g_safetyZeroInitPolicy == 1 and not moduleMigrated {
         setSafetyZeroInitImpl(1)
     } else {
         setSafetyZeroInitImpl(0)
+    }
+    if g_safetyChecksPolicy == 1 and moduleMigrated {
+        setSafetyMigratedModuleImpl(1)
+    } else {
+        setSafetyMigratedModuleImpl(0)
     }
 }
 

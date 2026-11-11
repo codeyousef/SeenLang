@@ -4,10 +4,10 @@ import parser.real_parser.{BlockNode, StatementNode, ParserExpressionNode}
 import trace.{traceGen}
 import codegen.ir_codegen_global_state.{findStructWithGlobalStateImpl, appendCollectedDeclarationWithGlobalStateImpl, getPreAllocatedVarsWithGlobalStateImpl, getPreAllocatedTypesWithGlobalStateImpl, narrowPayloadTypeImpl}
 import codegen.ir_codegen_type_state.{isClassTypeState}
-import codegen.ir_optimization.{narrowNamesWhenTrueImpl, narrowNamesWhenFalseImpl, narrowNamesAfterIfImpl, narrowSlotNameImpl, narrowReceiverNameImpl, narrowRewriteStatementsImpl}
+import codegen.ir_optimization.{narrowNamesWhenTrueImpl, narrowNamesWhenFalseImpl, narrowNamesAfterIfImpl, narrowSlotNameImpl, narrowReceiverNameImpl, narrowRewriteStatementsImpl, safetyMigratedModuleImpl}
 import codegen.ir_type_mapping.{normalizeDeclaredTypeNodeImpl}
 import codegen.ir_expr_type_driver.{inferExpressionTypeState, resolveLiteralMethodReceiverTypeState}
-import codegen.ir_field_lookup_state.{getMethodReturnTypeState}
+import codegen.ir_field_lookup_state.{getMethodReturnTypeState, getSeenFieldTypeState}
 import codegen.ir_infer_type.{inferStaticFactoryMethodTypeImpl}
 import codegen.ir_local_type_leaf_driver.{findVarTypeState}
 import codegen.ir_stmt_decl.{shouldInferDeclarationInitializerTypeImpl, resolveDeclarationBaseTypeImpl, resolveLetStatementTypeImpl, classifyCollectedStatementKindImpl, shouldTraceCollectedDeclarationTypeImpl, resolveCollectedForInElementTypeImpl, buildForInIndexNameImpl}
@@ -119,6 +119,9 @@ fun reserveNarrowedSitesState(names: Array<String>, line: Int, column: Int,
     tag: String, region: BlockNode, start: Int, varNames: Array<String>,
     varTypes: Array<String>) r: Void {
 
+    // Smart casts are a 0.23 language rule: modules that are not migrated
+    // keep their previous lowering.
+    if not safetyMigratedModuleImpl() { return }
     var i = 0
     while i < names.length() {
         let name = names[i]
@@ -130,10 +133,38 @@ fun reserveNarrowedSitesState(names: Array<String>, line: Int, column: Int,
             appendCollectedDeclarationWithGlobalStateImpl(
                 narrowReceiverNameImpl(name), payload)
             let _ = narrowRewriteStatementsImpl(region, start, name,
-                narrowReceiverNameImpl(name))
+                narrowReceiverNameImpl(name), narrowPayloadMembersState(payload))
         }
         i = i + 1
     }
+}
+
+// Option member names that the payload class also declares; on a smart-cast
+// receiver they mean the class member.
+fun narrowPayloadMembersState(payload: String) r: Array<String> {
+    let members = Array<String>()
+    let candidates = Array<String>()
+    candidates.push("value")
+    candidates.push("hasValue")
+    candidates.push("isSome")
+    candidates.push("isNone")
+    candidates.push("unwrap")
+    candidates.push("expect")
+    candidates.push("unwrapOr")
+    candidates.push("free")
+    candidates.push("map")
+    candidates.push("toString")
+    candidates.push("clone")
+    var i = 0
+    while i < candidates.length() {
+        let candidate = candidates[i]
+        if getSeenFieldTypeState(payload, candidate) != "" or
+            getMethodReturnTypeState(payload, candidate) != "" {
+            members.push(candidate)
+        }
+        i = i + 1
+    }
+    return members
 }
 
 fun collectStmtVarsState(stmt: StatementNode, varNames: Array<String>,
