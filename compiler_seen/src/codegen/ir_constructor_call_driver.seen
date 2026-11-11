@@ -17,6 +17,8 @@ import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inf
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl}
 import codegen.type_registry_core.{findStructReg, getTypeSizeReg}
+import codegen.ir_field_lookup_state.{classFieldDefaultMethodState}
+import codegen.ir_struct_literal_driver.{makeFieldDefaultCallState}
 
 fun resolveArrayConstructorElementSizeState(funcName: String,
     elementType: String) r: Int {
@@ -154,6 +156,53 @@ fun tryGenerateReprCClassConstructorCallState(
         funcName, reprCArgRegs, reprCFieldTypes)
 }
 
+// Positional construction `Class(a, b)` that omits trailing fields: each
+// omitted field with a declared default gets `Class.__seen_default_f()`;
+// an omitted field without one before a defaulted field gets a skip marker
+// (kind "__seen_skip_field") so it keeps the zero/empty initial value.
+fun appendPositionalFieldDefaultsState(expr: ParserExpressionNode,
+    className: String, structIdx: Int) r: Void {
+
+    if structIdx < 0 {
+        return
+    }
+    let fieldNamesText = getGlobalStructFieldNamesImpl()[structIdx]
+    let defaultNames = Array<String>()
+    let total = fieldNamesText.length()
+    var start = 0
+    var fieldPos = 0
+    var lastDefaultPos = 0 - 1
+    while start < total {
+        var stop = fieldNamesText.indexOf(",", start)
+        if stop < 0 {
+            stop = total
+        }
+        var methodName = ""
+        if fieldPos >= expr.arguments.length() {
+            methodName = classFieldDefaultMethodState(className,
+                fieldNamesText.substring(start, stop))
+            if methodName != "" {
+                lastDefaultPos = fieldPos
+            }
+        }
+        defaultNames.push(methodName)
+        fieldPos = fieldPos + 1
+        start = stop + 1
+    }
+    var pos = expr.arguments.length()
+    while pos <= lastDefaultPos {
+        if defaultNames[pos] != "" {
+            expr.arguments.push(makeFieldDefaultCallState(className,
+                defaultNames[pos]))
+        } else {
+            let skipField = ParserExpressionNode.new()
+            skipField.kind = "__seen_skip_field"
+            expr.arguments.push(skipField)
+        }
+        pos = pos + 1
+    }
+}
+
 fun emitClassConstructorArgumentStoresState(
     ctx: CodegenLoweringContext, output: StringBuilder,
     expr: ParserExpressionNode, ptrReg: String, structIdx: Int)
@@ -173,6 +222,15 @@ fun emitClassConstructorArgumentStoresState(
         let ctorTypePlan = planNextConstructorFieldTypeImpl(
             ctorFieldTypesStr, ctorTypePos)
         let ctorArgExpr = expr.arguments[ctorArgIdx]
+        if ctorArgExpr.kind == "__seen_skip_field" {
+            let skipFieldByteSize = getTypeSizeReg(
+                ctorTypePlan.fieldSeenType, getGlobalStructNamesImpl(),
+                getGlobalStructSizesImpl())
+            ctorByteOffset = ctorByteOffset + skipFieldByteSize
+            ctorArgIdx = ctorArgIdx + 1
+            ctorTypePos = ctorTypePlan.nextTypePos
+            continue
+        }
         let ctorArgReg = lowerExpression(ctx, ctorArgExpr)
         let ctorFieldPtrReg = getNextRegFn(getFeatureRegBoxImpl())
         let ctorFieldOffset = resolveClassConstructorFieldOffsetImpl(
@@ -226,6 +284,7 @@ fun tryGenerateHeapClassConstructorCallState(
         return ""
     }
 
+    appendPositionalFieldDefaultsState(expr, funcName, structIdx)
     let ptrReg = emitClassHeapAllocationImpl(output, getFeatureRegBoxImpl(),
         structIdx, getGlobalStructNamesImpl(), getGlobalStructSizesImpl(),
         getGlobalStructLayoutsImpl())

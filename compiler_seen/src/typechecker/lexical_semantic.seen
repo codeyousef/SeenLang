@@ -811,6 +811,22 @@ fun semanticCheckExpression(result: LexicalSemanticResult,
     moduleName: String, file: String, line: Int, column: Int,
     ownerType: String, genericOwner: String, genericNames: Array<String>) r: Void {
 
+    // The statement parser lowers `Array<T>(n) { i -> value }` in let/var
+    // initializers, returns and assignments; anywhere else it stays a node.
+    if expression.kind == "ArrayBuilder" {
+        result.addError("E_ARRAY_BUILDER_POSITION",
+            "an array builder can only initialise a let/var, be returned or be assigned; bind it first: let items = Array<T>(n) { i -> ... }",
+            file, line, column)
+        return
+    }
+    // Parser-detected errors are carried as `__seen_parse_error(code, text)`.
+    if expression.kind == "Call" and expression.callee == "__seen_parse_error" {
+        if expression.arguments.length() > 1 {
+            result.addError(expression.arguments[0].literalValue,
+                expression.arguments[1].literalValue, file, line, column)
+        }
+        return
+    }
     // A static factory receiver is a type application even when its result
     // binding has no explicit annotation. Reuse declaration-bound validation.
     if expression.kind == "MethodCall" and expression.operands.length() == 0 and
@@ -1764,6 +1780,18 @@ fun checkSemanticDeclarations(result: LexicalSemanticResult,
                 if aliasIndex >= 0 and aliasIdentity != "" {
                     result.registry.typeIdentities[aliasIndex] = aliasIdentity
                 }
+            }
+            var di = 0
+            while di < item.classNode.decorators.length() {
+                let parseError = item.classNode.decorators[di]
+                if parseError.name == "seen_parse_error" and
+                    parseError.arguments.length() > 3 {
+                    result.addError(parseError.arguments[0],
+                        parseError.arguments[1], file,
+                        parseError.arguments[2].toInt(),
+                        parseError.arguments[3].toInt())
+                }
+                di = di + 1
             }
             var fi = 0
             while fi < item.classNode.fields.length() {
