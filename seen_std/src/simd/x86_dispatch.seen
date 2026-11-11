@@ -3,6 +3,7 @@
 /// discover the executing host before entering a target-specific function.
 import core.result.{Result, Ok, Err}
 import simd.ir_types.{SimdIrError, simdIrFailure, simdX86TargetFeatures}
+@safe
 extern "C" fun seen_cpu_has_feature(name: String) r: Int64
 
 class X86SimdCapabilities {
@@ -13,17 +14,15 @@ class X86SimdCapabilities {
     var bf16: Bool
 
     static fun host() r: X86SimdCapabilities {
-        unsafe {
-            let avx2 = seen_cpu_has_feature("avx2") != (0 as Int64)
-            let fma = seen_cpu_has_feature("fma") != (0 as Int64)
-            let avx512 = avx2 and seen_cpu_has_feature("avx512f") != (0 as Int64) and
-                seen_cpu_has_feature("avx512bw") != (0 as Int64) and
-                seen_cpu_has_feature("avx512dq") != (0 as Int64) and
-                seen_cpu_has_feature("avx512vl") != (0 as Int64)
-            return X86SimdCapabilities{avx2: avx2, fma: fma, avx512: avx512,
-                vnni: avx512 and seen_cpu_has_feature("avx512vnni") != (0 as Int64),
-                bf16: avx512 and seen_cpu_has_feature("avx512bf16") != (0 as Int64)}
-        }
+        let avx2 = seen_cpu_has_feature("avx2") != (0 as Int64)
+        let fma = seen_cpu_has_feature("fma") != (0 as Int64)
+        let avx512 = avx2 and seen_cpu_has_feature("avx512f") != (0 as Int64) and
+            seen_cpu_has_feature("avx512bw") != (0 as Int64) and
+            seen_cpu_has_feature("avx512dq") != (0 as Int64) and
+            seen_cpu_has_feature("avx512vl") != (0 as Int64)
+        return X86SimdCapabilities{avx2: avx2, fma: fma, avx512: avx512,
+            vnni: avx512 and seen_cpu_has_feature("avx512vnni") != (0 as Int64),
+            bf16: avx512 and seen_cpu_has_feature("avx512bf16") != (0 as Int64)}
     }
     fun valid() r: Bool {
         return (not this.avx512 or this.avx2) and

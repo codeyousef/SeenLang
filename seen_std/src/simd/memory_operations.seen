@@ -5,6 +5,7 @@ import core.operation_context.{OperationContext}
 import memory.aligned_buffer.{OwnedBuffer, ownedBufferByteRangeValid}
 import inference.span.{PackedView, MutablePackedView, unsafePackedGet, packedSet}
 import simd.ir_types.{SimdIrError, simdIrFailure, simdBuiltinLanes, simdBuiltinLane, simdLaneBits}
+@safe
 extern "C" fun seen_time_monotonic_nanos() r: Int64
 
 class SimdMemoryProgress {
@@ -30,16 +31,14 @@ fun simdRangesDisjoint(borrow left: OwnedBuffer<UInt8>, leftOffset: UInt64, left
         a + leftBytes <= b or b + rightBytes <= a
 }
 fun simdMemoryStatus(context: OperationContext, borrow progress: SimdMemoryProgress) r: Int {
-    unsafe {
-        if context.cancellation { return 1 }
-        if context.monotonicDeadline < (0 as Int64) { return 2 }
-        if context.monotonicDeadline == (9223372036854775807 as Int64) { return 0 }
-        let now = seen_time_monotonic_nanos()
-        if now < (0 as Int64) or now < progress.previousTime { return 3 }
-        progress.previousTime = now
-        if now >= context.monotonicDeadline { return 2 }
-        return 0
-    }
+    if context.cancellation { return 1 }
+    if context.monotonicDeadline < (0 as Int64) { return 2 }
+    if context.monotonicDeadline == (9223372036854775807 as Int64) { return 0 }
+    let now = seen_time_monotonic_nanos()
+    if now < (0 as Int64) or now < progress.previousTime { return 3 }
+    progress.previousTime = now
+    if now >= context.monotonicDeadline { return 2 }
+    return 0
 }
 fun simdMemoryStatusFailure(status: Int) r: SimdIrError {
     if status == 1 { return simdMemoryFailure("simd.cancelled", "cancellation") }
@@ -123,63 +122,59 @@ fun transformPackedSimdBytes(borrow source: OwnedBuffer<UInt8>, sourceOffset: UI
 fun copyMaskedSimd(borrow source: OwnedBuffer<UInt8>, sourceOffset: UInt64,
     borrow destination: OwnedBuffer<UInt8>, destinationOffset: UInt64, vector: String,
     active: Int, context: OperationContext, borrow progress: SimdMemoryProgress) r: Result<Bool, SimdIrError> {
-    unsafe {
-        let lanes = simdBuiltinLanes(vector)
-        let scalarBytes = simdLaneBits(simdBuiltinLane(vector)) / 8
-        if lanes == 0 or active < 0 or active > lanes {
-            return Err<Bool, SimdIrError>(simdMemoryFailure("simd.invalid_mask", "active-lanes"))
-        }
-        let bytes = (active as UInt64) * (scalarBytes as UInt64)
-        if not simdByteRangeValid(source, sourceOffset, bytes) or
-            not simdByteRangeValid(destination, destinationOffset, bytes) {
-            return Err<Bool, SimdIrError>(simdMemoryFailure("simd.invalid_shape", "range"))
-        }
-        if not simdRangesDisjoint(source, sourceOffset, bytes, destination, destinationOffset, bytes) {
-            return Err<Bool, SimdIrError>(simdMemoryFailure("simd.invalid_alias", "overlap"))
-        }
-        let status = beginSimdMemoryOperation(context, progress)
-        if status != 0 { return Err<Bool, SimdIrError>(simdMemoryStatusFailure(status)) }
-        let input = ((source.data as UInt64) + sourceOffset) as Int
-        let output = ((destination.data as UInt64) + destinationOffset) as Int
-        let words = (bytes / (4 as UInt64)) as Int
-        let widthWords = lanes * scalarBytes / 4
-        if widthWords == 4 {
-            let mask = mask4(words > 0, words > 1, words > 2, words > 3)
-            let value: i32x4 = simd_unsafe_masked_load_i32x4(input, mask, i32x4(0, 0, 0, 0))
-            simd_unsafe_masked_store_i32x4(value, output, mask)
-        }
-        if widthWords == 8 {
-            let mask = mask8(words > 0, words > 1, words > 2, words > 3, words > 4, words > 5, words > 6, words > 7)
-            let value: i32x8 = simd_unsafe_masked_load_i32x8(input, mask, i32x8(0, 0, 0, 0, 0, 0, 0, 0))
-            simd_unsafe_masked_store_i32x8(value, output, mask)
-        }
-        if widthWords == 16 {
-            let mask = mask16(words > 0, words > 1, words > 2, words > 3, words > 4, words > 5, words > 6, words > 7, words > 8, words > 9, words > 10, words > 11, words > 12, words > 13, words > 14, words > 15)
-            let value: i32x16 = simd_unsafe_masked_load_i32x16(input, mask, i32x16(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
-            simd_unsafe_masked_store_i32x16(value, output, mask)
-        }
-        return completeSimdMemoryOperation(context, progress, active as UInt64)
+    let lanes = simdBuiltinLanes(vector)
+    let scalarBytes = simdLaneBits(simdBuiltinLane(vector)) / 8
+    if lanes == 0 or active < 0 or active > lanes {
+        return Err<Bool, SimdIrError>(simdMemoryFailure("simd.invalid_mask", "active-lanes"))
     }
+    let bytes = (active as UInt64) * (scalarBytes as UInt64)
+    if not simdByteRangeValid(source, sourceOffset, bytes) or
+        not simdByteRangeValid(destination, destinationOffset, bytes) {
+        return Err<Bool, SimdIrError>(simdMemoryFailure("simd.invalid_shape", "range"))
+    }
+    if not simdRangesDisjoint(source, sourceOffset, bytes, destination, destinationOffset, bytes) {
+        return Err<Bool, SimdIrError>(simdMemoryFailure("simd.invalid_alias", "overlap"))
+    }
+    let status = beginSimdMemoryOperation(context, progress)
+    if status != 0 { return Err<Bool, SimdIrError>(simdMemoryStatusFailure(status)) }
+    let input = ((source.data as UInt64) + sourceOffset) as Int
+    let output = ((destination.data as UInt64) + destinationOffset) as Int
+    let words = (bytes / (4 as UInt64)) as Int
+    let widthWords = lanes * scalarBytes / 4
+    if widthWords == 4 {
+        let mask = mask4(words > 0, words > 1, words > 2, words > 3)
+        let value: i32x4 = simd_unsafe_masked_load_i32x4(input, mask, i32x4(0, 0, 0, 0))
+        simd_unsafe_masked_store_i32x4(value, output, mask)
+    }
+    if widthWords == 8 {
+        let mask = mask8(words > 0, words > 1, words > 2, words > 3, words > 4, words > 5, words > 6, words > 7)
+        let value: i32x8 = simd_unsafe_masked_load_i32x8(input, mask, i32x8(0, 0, 0, 0, 0, 0, 0, 0))
+        simd_unsafe_masked_store_i32x8(value, output, mask)
+    }
+    if widthWords == 16 {
+        let mask = mask16(words > 0, words > 1, words > 2, words > 3, words > 4, words > 5, words > 6, words > 7, words > 8, words > 9, words > 10, words > 11, words > 12, words > 13, words > 14, words > 15)
+        let value: i32x16 = simd_unsafe_masked_load_i32x16(input, mask, i32x16(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+        simd_unsafe_masked_store_i32x16(value, output, mask)
+    }
+    return completeSimdMemoryOperation(context, progress, active as UInt64)
 }
 
 // A hint covers one admitted byte in an owned allocation; it never promises
 // residency, completion, or timing. Locality is a closed caller policy.
 fun prefetchSimdBlock(borrow buffer: OwnedBuffer<UInt8>, offset: UInt64, locality: Int,
     context: OperationContext, borrow progress: SimdMemoryProgress) r: Result<Bool, SimdIrError> {
-    unsafe {
-        if locality < 0 or locality > 3 {
-            return Err<Bool, SimdIrError>(simdMemoryFailure("simd.invalid_policy", "prefetch-locality"))
-        }
-        if not simdByteRangeValid(buffer, offset, 1 as UInt64) {
-            return Err<Bool, SimdIrError>(simdMemoryFailure("simd.invalid_shape", "prefetch-range"))
-        }
-        let status = beginSimdMemoryOperation(context, progress)
-        if status != 0 { return Err<Bool, SimdIrError>(simdMemoryStatusFailure(status)) }
-        let address = ((buffer.data as UInt64) + offset) as Int
-        if locality == 0 { simd_unsafe_prefetch_read_0(address) }
-        if locality == 1 { simd_unsafe_prefetch_read_1(address) }
-        if locality == 2 { simd_unsafe_prefetch_read_2(address) }
-        if locality == 3 { simd_unsafe_prefetch_read_3(address) }
-        return completeSimdMemoryOperation(context, progress, 1 as UInt64)
+    if locality < 0 or locality > 3 {
+        return Err<Bool, SimdIrError>(simdMemoryFailure("simd.invalid_policy", "prefetch-locality"))
     }
+    if not simdByteRangeValid(buffer, offset, 1 as UInt64) {
+        return Err<Bool, SimdIrError>(simdMemoryFailure("simd.invalid_shape", "prefetch-range"))
+    }
+    let status = beginSimdMemoryOperation(context, progress)
+    if status != 0 { return Err<Bool, SimdIrError>(simdMemoryStatusFailure(status)) }
+    let address = ((buffer.data as UInt64) + offset) as Int
+    if locality == 0 { simd_unsafe_prefetch_read_0(address) }
+    if locality == 1 { simd_unsafe_prefetch_read_1(address) }
+    if locality == 2 { simd_unsafe_prefetch_read_2(address) }
+    if locality == 3 { simd_unsafe_prefetch_read_3(address) }
+    return completeSimdMemoryOperation(context, progress, 1 as UInt64)
 }

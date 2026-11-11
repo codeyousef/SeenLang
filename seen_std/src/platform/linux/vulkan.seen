@@ -327,7 +327,9 @@ extern "C" fun seen_vk_destroy_instance(instance: UInt64) r: Void
 // Physical device enumeration
 extern "C" fun seen_vk_enumerate_physical_devices(instance: UInt64, count: *UInt32, devices: *UInt64) r: Int32
 extern "C" fun seen_vk_get_physical_device_properties(device: UInt64, deviceType: *UInt32, deviceName: *Char, apiVersion: *UInt32) r: Void
+@safe
 extern "C" fun seen_vk_get_physical_device_queue_family_count(device: UInt64) r: Int32
+@safe
 extern "C" fun seen_vk_get_physical_device_queue_family_flags(device: UInt64, index: UInt32) r: UInt32
 extern "C" fun seen_vk_get_physical_device_surface_support(device: UInt64, queueFamily: UInt32, surface: UInt64, supported: *Int32) r: Int32
 
@@ -341,6 +343,7 @@ extern "C" fun seen_vk_create_device(
 
 extern "C" fun seen_vk_destroy_device(device: UInt64) r: Void
 extern "C" fun seen_vk_get_device_queue(device: UInt64, family: UInt32, index: UInt32, queue: *UInt64) r: Void
+@safe
 extern "C" fun seen_vk_device_wait_idle(device: UInt64) r: Int32
 
 // Surface
@@ -401,11 +404,17 @@ extern "C" fun seen_vk_begin_command_buffer(buffer: UInt64, flags: UInt32) r: In
 extern "C" fun seen_vk_end_command_buffer(buffer: UInt64) r: Int32
 
 // Command recording
+@safe
 extern "C" fun seen_vk_cmd_begin_render_pass(cmd: UInt64, renderPass: UInt64, framebuffer: UInt64, x: Int32, y: Int32, width: UInt32, height: UInt32, clearR: Float, clearG: Float, clearB: Float, clearA: Float) r: Void
+@safe
 extern "C" fun seen_vk_cmd_end_render_pass(cmd: UInt64) r: Void
+@safe
 extern "C" fun seen_vk_cmd_bind_pipeline(cmd: UInt64, bindPoint: UInt32, pipeline: UInt64) r: Void
+@safe
 extern "C" fun seen_vk_cmd_set_viewport(cmd: UInt64, x: Float, y: Float, w: Float, h: Float, minD: Float, maxD: Float) r: Void
+@safe
 extern "C" fun seen_vk_cmd_set_scissor(cmd: UInt64, x: Int32, y: Int32, w: UInt32, h: UInt32) r: Void
+@safe
 extern "C" fun seen_vk_cmd_draw(cmd: UInt64, vertexCount: UInt32, instanceCount: UInt32, firstVertex: UInt32, firstInstance: UInt32) r: Void
 
 // Synchronization
@@ -417,7 +426,9 @@ extern "C" fun seen_vk_wait_for_fences(device: UInt64, count: UInt32, fences: *U
 extern "C" fun seen_vk_reset_fences(device: UInt64, count: UInt32, fences: *UInt64) r: Int32
 
 // Queue operations
+@safe
 extern "C" fun seen_vk_queue_submit(queue: UInt64, waitSemaphore: UInt64, waitStage: UInt32, commandBuffer: UInt64, signalSemaphore: UInt64, fence: UInt64) r: Int32
+@safe
 extern "C" fun seen_vk_queue_present(queue: UInt64, waitSemaphore: UInt64, swapchain: UInt64, imageIndex: UInt32) r: Int32
 
 ///
@@ -474,36 +485,34 @@ fun vk_read_image_rgba8_into(
     width: Int, height: Int, format: Int,
     outRgba: UInt64, outSize: UInt64, flipY: Bool
 ) r: Result<Int, SeenError> {
-    unsafe {
-        if width <= 0 or height <= 0 {
-            return vulkanFailure<Int>("image-readback", "positive dimensions required", None<Int64>())
-        }
-        if width > 536870911 / height {
-            return vulkanFailure<Int>("image-readback", "2 GiB RGBA8 limit exceeded", None<Int64>())
-        }
-        let byteCount = width * height * 4
-        if byteCount <= 0 {
-            return vulkanFailure<Int>("image-readback", "dimensions overflowed", None<Int64>())
-        }
-        if outRgba == (0 as UInt64) {
-            return vulkanFailure<Int>("image-readback", "output buffer required", None<Int64>())
-        }
-        if outSize < (byteCount as UInt64) {
-            return vulkanFailure<Int>("image-readback", "output buffer is too small", None<Int64>())
-        }
-        var flip = 0
-        if flipY { flip = 1 }
-        let result = seen_vk_read_image_rgba8(
-            physicalDevice, device, queue, commandPool, image,
-            currentLayout as Int32, width as Int32, height as Int32, format as Int32,
-            outRgba, outSize, flip as Int32
-        )
-        if vk_failed(result as Int) {
-            return vulkanFailure<Int>("image-readback", "Vulkan image readback failed",
-                Some<Int64>(result))
-        }
-        return Ok(byteCount)
+    if width <= 0 or height <= 0 {
+        return vulkanFailure<Int>("image-readback", "positive dimensions required", None<Int64>())
     }
+    if width > 536870911 / height {
+        return vulkanFailure<Int>("image-readback", "2 GiB RGBA8 limit exceeded", None<Int64>())
+    }
+    let byteCount = width * height * 4
+    if byteCount <= 0 {
+        return vulkanFailure<Int>("image-readback", "dimensions overflowed", None<Int64>())
+    }
+    if outRgba == (0 as UInt64) {
+        return vulkanFailure<Int>("image-readback", "output buffer required", None<Int64>())
+    }
+    if outSize < (byteCount as UInt64) {
+        return vulkanFailure<Int>("image-readback", "output buffer is too small", None<Int64>())
+    }
+    var flip = 0
+    if flipY { flip = 1 }
+    let result = seen_vk_read_image_rgba8(
+        physicalDevice, device, queue, commandPool, image,
+        currentLayout as Int32, width as Int32, height as Int32, format as Int32,
+        outRgba, outSize, flip as Int32
+    )
+    if vk_failed(result as Int) {
+        return vulkanFailure<Int>("image-readback", "Vulkan image readback failed",
+            Some<Int64>(result))
+    }
+    return Ok(byteCount)
 }
 
 // Make Vulkan API version

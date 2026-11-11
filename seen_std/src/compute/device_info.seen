@@ -38,7 +38,7 @@ class GpuDeviceIdentity {
             this.ordinal >= 0 and this.ordinal < GPU_MAX_DEVICES and this.providerId != (0 as UInt64) and
             this.uuid.length() <= maximum and errorIdentityValid(this.uuid)
     }
-    fun release() r: Void { unsafe { seen_string_release_owned(this.uuid); this.free() } }
+    fun release() r: Void { seen_string_release_owned(this.uuid); this.free() }
 }
 
 @move
@@ -66,26 +66,22 @@ class GpuDeviceInfo {
         return Ok<Bool, GpuError>(true)
     }
     fun snapshot(borrow limits: GpuLimits) r: Result<GpuDeviceInfo, GpuError> {
-        unsafe {
-            let valid = this.validate(limits)
-            if valid.isErr() { let error = valid.unwrapErr(); valid.releaseContainer(); return Err<GpuDeviceInfo, GpuError>(error) }
-            valid.releaseContainer()
-            let copied = this.capabilities.snapshot()
-            if copied.isErr() { let error = copied.unwrapErr(); copied.releaseContainer(); return Err<GpuDeviceInfo, GpuError>(error) }
-            let capabilities = copied.unwrap(); copied.releaseContainer()
-            var freeBytes = None<UInt64>()
-            if this.freeBytes.isSome() { freeBytes.free(); freeBytes = Some<UInt64>(this.freeBytes.unwrap()) }
-            return Ok<GpuDeviceInfo, GpuError>(GpuDeviceInfo{
-                identity: GpuDeviceIdentity{backend: this.identity.backend, ordinal: this.identity.ordinal,
-                    providerId: this.identity.providerId, uuid: seen_string_clone_owned(this.identity.uuid)},
-                kind: this.kind, name: seen_string_clone_owned(this.name), driverVersion: seen_string_clone_owned(this.driverVersion),
-                capabilities: capabilities, freeBytes: freeBytes})
-        }
+        let valid = this.validate(limits)
+        if valid.isErr() { let error = valid.unwrapErr(); valid.releaseContainer(); return Err<GpuDeviceInfo, GpuError>(error) }
+        valid.releaseContainer()
+        let copied = this.capabilities.snapshot()
+        if copied.isErr() { let error = copied.unwrapErr(); copied.releaseContainer(); return Err<GpuDeviceInfo, GpuError>(error) }
+        let capabilities = copied.unwrap(); copied.releaseContainer()
+        var freeBytes = None<UInt64>()
+        if this.freeBytes.isSome() { freeBytes.free(); freeBytes = Some<UInt64>(this.freeBytes.unwrap()) }
+        return Ok<GpuDeviceInfo, GpuError>(GpuDeviceInfo{
+            identity: GpuDeviceIdentity{backend: this.identity.backend, ordinal: this.identity.ordinal,
+                providerId: this.identity.providerId, uuid: seen_string_clone_owned(this.identity.uuid)},
+            kind: this.kind, name: seen_string_clone_owned(this.name), driverVersion: seen_string_clone_owned(this.driverVersion),
+            capabilities: capabilities, freeBytes: freeBytes})
     }
     fun release() r: Void {
-        unsafe {
-            this.identity.release(); this.capabilities.release(); this.freeBytes.free()
-            seen_string_release_owned(this.name); seen_string_release_owned(this.driverVersion); this.free()
-        }
+        this.identity.release(); this.capabilities.release(); this.freeBytes.free()
+        seen_string_release_owned(this.name); seen_string_release_owned(this.driverVersion); this.free()
     }
 }

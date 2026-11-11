@@ -103,13 +103,11 @@ Safe Wrapper Functions
 
 // Get error string
 fun alsa_strerror(err: Int) r: String {
-    unsafe {
-        let cstr = seen_alsa_strerror(err as Int32)
-        if cstr == null {
-            return "Unknown error"
-        }
-        return String.fromCString(cstr)
+    let cstr = seen_alsa_strerror(err as Int32)
+    if cstr == null {
+        return "Unknown error"
     }
+    return String.fromCString(cstr)
 }
 
 // PCM state enum
@@ -204,56 +202,52 @@ class AlsaPcm {
     var isPlayback: Bool
 
     static fun openPlayback(device: String, format: AlsaAudioFormat) r: Result<AlsaPcm, SeenError> {
-        unsafe {
-            var handlePtr: *Void = null
-            let result = seen_alsa_open(&handlePtr, device.toCString(), SND_PCM_STREAM_PLAYBACK as Int32, 0)
+        var handlePtr: *Void = null
+        let result = seen_alsa_open(&handlePtr, device.toCString(), SND_PCM_STREAM_PLAYBACK as Int32, 0)
 
-            if result < 0 {
-                return alsaFailure<AlsaPcm>("open-playback", "failed to open ALSA device", result)
-            }
-
-            var pcm = AlsaPcm {
-                pcmHandle: handlePtr,
-                deviceName: device,
-                format: format,
-                isPlayback: true
-            }
-
-            // Configure parameters
-            let configResult = pcm.configure()
-            if configResult.isErr() {
-                let _ = seen_alsa_close(handlePtr)
-                return Err(configResult.unwrapErr())
-            }
-
-            return Ok(pcm)
+        if result < 0 {
+            return alsaFailure<AlsaPcm>("open-playback", "failed to open ALSA device", result)
         }
+
+        var pcm = AlsaPcm {
+            pcmHandle: handlePtr,
+            deviceName: device,
+            format: format,
+            isPlayback: true
+        }
+
+        // Configure parameters
+        let configResult = pcm.configure()
+        if configResult.isErr() {
+            let _ = seen_alsa_close(handlePtr)
+            return Err(configResult.unwrapErr())
+        }
+
+        return Ok(pcm)
     }
 
     static fun openCapture(device: String, format: AlsaAudioFormat) r: Result<AlsaPcm, SeenError> {
-        unsafe {
-            var handlePtr: *Void = null
-            let result = seen_alsa_open(&handlePtr, device.toCString(), SND_PCM_STREAM_CAPTURE as Int32, 0)
+        var handlePtr: *Void = null
+        let result = seen_alsa_open(&handlePtr, device.toCString(), SND_PCM_STREAM_CAPTURE as Int32, 0)
 
-            if result < 0 {
-                return alsaFailure<AlsaPcm>("open-capture", "failed to open ALSA device", result)
-            }
-
-            var pcm = AlsaPcm {
-                pcmHandle: handlePtr,
-                deviceName: device,
-                format: format,
-                isPlayback: false
-            }
-
-            let configResult = pcm.configure()
-            if configResult.isErr() {
-                let _ = seen_alsa_close(handlePtr)
-                return Err(configResult.unwrapErr())
-            }
-
-            return Ok(pcm)
+        if result < 0 {
+            return alsaFailure<AlsaPcm>("open-capture", "failed to open ALSA device", result)
         }
+
+        var pcm = AlsaPcm {
+            pcmHandle: handlePtr,
+            deviceName: device,
+            format: format,
+            isPlayback: false
+        }
+
+        let configResult = pcm.configure()
+        if configResult.isErr() {
+            let _ = seen_alsa_close(handlePtr)
+            return Err(configResult.unwrapErr())
+        }
+
+        return Ok(pcm)
     }
 
     // Simple playback open with defaults
@@ -263,71 +257,61 @@ class AlsaPcm {
 
     // Configure PCM with format parameters
     fun configure() r: Result<Unit, SeenError> {
-        unsafe {
-            let result = seen_alsa_set_params(
-                this.pcmHandle,
-                this.format.format as Int32,
-                this.format.access as Int32,
-                this.format.channels as Int32,
-                this.format.sampleRate as Int32,
-                1,  // Enable soft resampling
-                this.format.latencyUs as Int32
-            )
+        let result = seen_alsa_set_params(
+            this.pcmHandle,
+            this.format.format as Int32,
+            this.format.access as Int32,
+            this.format.channels as Int32,
+            this.format.sampleRate as Int32,
+            1,  // Enable soft resampling
+            this.format.latencyUs as Int32
+        )
 
-            if result < 0 {
-                return alsaFailure<Unit>("configure", "failed to set ALSA parameters", result)
-            }
-
-            return Ok(Unit{})
+        if result < 0 {
+            return alsaFailure<Unit>("configure", "failed to set ALSA parameters", result)
         }
+
+        return Ok(Unit{})
     }
 
     // Prepare for playback/capture
     fun prepare() r: Result<Unit, SeenError> {
-        unsafe {
-            let result = seen_alsa_prepare(this.pcmHandle)
-            if result < 0 {
-                return alsaFailure<Unit>("prepare", "failed to prepare PCM", result)
-            }
-            return Ok(Unit{})
+        let result = seen_alsa_prepare(this.pcmHandle)
+        if result < 0 {
+            return alsaFailure<Unit>("prepare", "failed to prepare PCM", result)
         }
+        return Ok(Unit{})
     }
 
     // Stop after playing all buffered data
     fun drain() r: Result<Unit, SeenError> {
-        unsafe {
-            let result = seen_alsa_drain(this.pcmHandle)
-            if result < 0 {
-                return alsaFailure<Unit>("drain", "failed to drain PCM", result)
-            }
-            return Ok(Unit{})
+        let result = seen_alsa_drain(this.pcmHandle)
+        if result < 0 {
+            return alsaFailure<Unit>("drain", "failed to drain PCM", result)
         }
+        return Ok(Unit{})
     }
 
     // Recover from errors (xrun, etc.)
     fun recover(err: Int, silent: Bool) r: Result<Unit, SeenError> {
-        unsafe {
-            let silentFlag = if silent { 1 } else { 0 }
-            let result = seen_alsa_recover(this.pcmHandle, err as Int32, silentFlag as Int32)
-            if result < 0 {
-                return alsaFailure<Unit>("recover", "failed to recover PCM", result)
-            }
-            return Ok(Unit{})
+        let silentFlag = if silent { 1 } else { 0 }
+        let result = seen_alsa_recover(this.pcmHandle, err as Int32, silentFlag as Int32)
+        if result < 0 {
+            return alsaFailure<Unit>("recover", "failed to recover PCM", result)
         }
+        return Ok(Unit{})
     }
 
     // Close the PCM device
     fun close() r: Result<Unit, SeenError> {
-        unsafe {
-            if this.pcmHandle != null {
-                let result = seen_alsa_close(this.pcmHandle)
-                this.pcmHandle = null
-                if result < 0 {
-                    return alsaFailure<Unit>("close", "failed to close PCM", result)
-                }
+        if this.pcmHandle != null {
+            let result = seen_alsa_close(this.pcmHandle)
+            this.pcmHandle = null
+            if result < 0 {
+                return alsaFailure<Unit>("close", "failed to close PCM", result)
             }
-            return Ok(Unit{})
         }
+        return Ok(Unit{})
     }
 }
 
@@ -335,19 +319,17 @@ class AlsaPcm {
 Check if ALSA is available on the system.
 ///
 fun alsa_is_available() r: Bool {
-    unsafe {
-        var pcmHandle: *Void = null
-        let result = seen_alsa_open(&pcmHandle, "null".toCString(), SND_PCM_STREAM_PLAYBACK as Int32, SND_PCM_NONBLOCK as Int32)
-        if result >= 0 {
-            let _ = seen_alsa_close(pcmHandle)
-            return true
-        }
-        // Try default device
-        let result2 = seen_alsa_open(&pcmHandle, "default".toCString(), SND_PCM_STREAM_PLAYBACK as Int32, SND_PCM_NONBLOCK as Int32)
-        if result2 >= 0 {
-            let _ = seen_alsa_close(pcmHandle)
-            return true
-        }
-        return false
+    var pcmHandle: *Void = null
+    let result = seen_alsa_open(&pcmHandle, "null".toCString(), SND_PCM_STREAM_PLAYBACK as Int32, SND_PCM_NONBLOCK as Int32)
+    if result >= 0 {
+        let _ = seen_alsa_close(pcmHandle)
+        return true
     }
+    // Try default device
+    let result2 = seen_alsa_open(&pcmHandle, "default".toCString(), SND_PCM_STREAM_PLAYBACK as Int32, SND_PCM_NONBLOCK as Int32)
+    if result2 >= 0 {
+        let _ = seen_alsa_close(pcmHandle)
+        return true
+    }
+    return false
 }

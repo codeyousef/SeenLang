@@ -21,11 +21,14 @@ extern "C" fun seen_sync_atomic_compare_exchange(handle: UInt64,
     expected: *Int64, desired: Int64, successOrder: Int32,
     failureOrder: Int32, exchanged: *Int32) r: Int32
 extern "C" fun seen_sync_atomic_destroy(handle: *UInt64) r: Int32
+@safe
 extern "C" fun seen_sync_live_atomics() r: UInt64
 
 extern "C" fun seen_sync_mutex_create(handle: *UInt64) r: Int32
+@safe
 extern "C" fun seen_sync_mutex_lock_until(handle: UInt64,
     deadlineNanoseconds: Int64) r: Int32
+@safe
 extern "C" fun seen_sync_mutex_unlock(handle: UInt64) r: Int32
 extern "C" fun seen_sync_mutex_destroy(handle: *UInt64) r: Int32
 
@@ -93,159 +96,143 @@ class AtomicInt {
     var active: Bool
 
     static fun create(initial: Int64) r: Result<AtomicInt, SyncError> {
-        unsafe {
-            var handle: UInt64 = 0 as UInt64
-            let status = seen_sync_atomic_create(initial, &handle)
-            if status != SYNC_NATIVE_OK {
-                return Err<AtomicInt, SyncError>(syncNativeFailure(status,
-                    "atomic.create", 0 as UInt64))
-            }
-            return Ok<AtomicInt, SyncError>(AtomicInt{handle: handle, active: true})
+        var handle: UInt64 = 0 as UInt64
+        let status = seen_sync_atomic_create(initial, &handle)
+        if status != SYNC_NATIVE_OK {
+            return Err<AtomicInt, SyncError>(syncNativeFailure(status,
+                "atomic.create", 0 as UInt64))
         }
+        return Ok<AtomicInt, SyncError>(AtomicInt{handle: handle, active: true})
     }
 
     fun load(order: MemoryOrder) r: Result<Int64, SyncError> {
-        unsafe {
-            if not this.active {
-                return Err<Int64, SyncError>(syncFailure("sync.invalid",
-                    "atomic.load", "atomic value is closed", false, 0 as UInt64))
-            }
-            let valid = atomicValidateLoadOrder(order)
-            if valid.isErr() {
-                let error = valid.unwrapErr(); valid.releaseContainer()
-                return Err<Int64, SyncError>(error)
-            }
-            valid.releaseContainer()
-            var value: Int64 = 0 as Int64
-            let status = seen_sync_atomic_load(this.handle,
-                atomicOrderNumber(order), &value)
-            if status != SYNC_NATIVE_OK {
-                return Err<Int64, SyncError>(syncNativeFailure(status,
-                    "atomic.load", 0 as UInt64))
-            }
-            return Ok<Int64, SyncError>(value)
+        if not this.active {
+            return Err<Int64, SyncError>(syncFailure("sync.invalid",
+                "atomic.load", "atomic value is closed", false, 0 as UInt64))
         }
+        let valid = atomicValidateLoadOrder(order)
+        if valid.isErr() {
+            let error = valid.unwrapErr(); valid.releaseContainer()
+            return Err<Int64, SyncError>(error)
+        }
+        valid.releaseContainer()
+        var value: Int64 = 0 as Int64
+        let status = seen_sync_atomic_load(this.handle,
+            atomicOrderNumber(order), &value)
+        if status != SYNC_NATIVE_OK {
+            return Err<Int64, SyncError>(syncNativeFailure(status,
+                "atomic.load", 0 as UInt64))
+        }
+        return Ok<Int64, SyncError>(value)
     }
 
     fun store(value: Int64, order: MemoryOrder) r: Result<Bool, SyncError> {
-        unsafe {
-            if not this.active {
-                return Err<Bool, SyncError>(syncFailure("sync.invalid",
-                    "atomic.store", "atomic value is closed", false, 0 as UInt64))
-            }
-            let valid = atomicValidateStoreOrder(order)
-            if valid.isErr() { return valid }
-            valid.releaseContainer()
-            let status = seen_sync_atomic_store(this.handle, value,
-                atomicOrderNumber(order))
-            if status != SYNC_NATIVE_OK {
-                return Err<Bool, SyncError>(syncNativeFailure(status,
-                    "atomic.store", 0 as UInt64))
-            }
-            return Ok<Bool, SyncError>(true)
+        if not this.active {
+            return Err<Bool, SyncError>(syncFailure("sync.invalid",
+                "atomic.store", "atomic value is closed", false, 0 as UInt64))
         }
+        let valid = atomicValidateStoreOrder(order)
+        if valid.isErr() { return valid }
+        valid.releaseContainer()
+        let status = seen_sync_atomic_store(this.handle, value,
+            atomicOrderNumber(order))
+        if status != SYNC_NATIVE_OK {
+            return Err<Bool, SyncError>(syncNativeFailure(status,
+                "atomic.store", 0 as UInt64))
+        }
+        return Ok<Bool, SyncError>(true)
     }
 
     fun exchange(value: Int64, order: MemoryOrder)
         r: Result<Int64, SyncError> {
-        unsafe {
-            if not this.active {
-                return Err<Int64, SyncError>(syncFailure("sync.invalid",
-                    "atomic.exchange", "atomic value is closed", false,
-                    0 as UInt64))
-            }
-            var previous: Int64 = 0 as Int64
-            let status = seen_sync_atomic_exchange(this.handle, value,
-                atomicOrderNumber(order), &previous)
-            if status != SYNC_NATIVE_OK {
-                return Err<Int64, SyncError>(syncNativeFailure(status,
-                    "atomic.exchange", 0 as UInt64))
-            }
-            return Ok<Int64, SyncError>(previous)
+        if not this.active {
+            return Err<Int64, SyncError>(syncFailure("sync.invalid",
+                "atomic.exchange", "atomic value is closed", false,
+                0 as UInt64))
         }
+        var previous: Int64 = 0 as Int64
+        let status = seen_sync_atomic_exchange(this.handle, value,
+            atomicOrderNumber(order), &previous)
+        if status != SYNC_NATIVE_OK {
+            return Err<Int64, SyncError>(syncNativeFailure(status,
+                "atomic.exchange", 0 as UInt64))
+        }
+        return Ok<Int64, SyncError>(previous)
     }
 
     fun fetchAdd(value: Int64, order: MemoryOrder)
         r: Result<Int64, SyncError> {
-        unsafe {
-            var previous: Int64 = 0 as Int64
-            if not this.active {
-                return Err<Int64, SyncError>(syncFailure("sync.invalid",
-                    "atomic.fetch_add", "atomic value is closed", false,
-                    0 as UInt64))
-            }
-            let status = seen_sync_atomic_fetch_add(this.handle, value,
-                atomicOrderNumber(order), &previous)
-            if status != SYNC_NATIVE_OK {
-                return Err<Int64, SyncError>(syncNativeFailure(status,
-                    "atomic.fetch_add", 0 as UInt64))
-            }
-            return Ok<Int64, SyncError>(previous)
+        var previous: Int64 = 0 as Int64
+        if not this.active {
+            return Err<Int64, SyncError>(syncFailure("sync.invalid",
+                "atomic.fetch_add", "atomic value is closed", false,
+                0 as UInt64))
         }
+        let status = seen_sync_atomic_fetch_add(this.handle, value,
+            atomicOrderNumber(order), &previous)
+        if status != SYNC_NATIVE_OK {
+            return Err<Int64, SyncError>(syncNativeFailure(status,
+                "atomic.fetch_add", 0 as UInt64))
+        }
+        return Ok<Int64, SyncError>(previous)
     }
 
     fun fetchSub(value: Int64, order: MemoryOrder)
         r: Result<Int64, SyncError> {
-        unsafe {
-            var previous: Int64 = 0 as Int64
-            if not this.active {
-                return Err<Int64, SyncError>(syncFailure("sync.invalid",
-                    "atomic.fetch_sub", "atomic value is closed", false,
-                    0 as UInt64))
-            }
-            let status = seen_sync_atomic_fetch_sub(this.handle, value,
-                atomicOrderNumber(order), &previous)
-            if status != SYNC_NATIVE_OK {
-                return Err<Int64, SyncError>(syncNativeFailure(status,
-                    "atomic.fetch_sub", 0 as UInt64))
-            }
-            return Ok<Int64, SyncError>(previous)
+        var previous: Int64 = 0 as Int64
+        if not this.active {
+            return Err<Int64, SyncError>(syncFailure("sync.invalid",
+                "atomic.fetch_sub", "atomic value is closed", false,
+                0 as UInt64))
         }
+        let status = seen_sync_atomic_fetch_sub(this.handle, value,
+            atomicOrderNumber(order), &previous)
+        if status != SYNC_NATIVE_OK {
+            return Err<Int64, SyncError>(syncNativeFailure(status,
+                "atomic.fetch_sub", 0 as UInt64))
+        }
+        return Ok<Int64, SyncError>(previous)
     }
 
     fun compareExchange(expected: Int64, desired: Int64,
         successOrder: MemoryOrder, failureOrder: MemoryOrder)
         r: Result<AtomicCompareExchange, SyncError> {
-        unsafe {
 
-            if not this.active {
-                return Err<AtomicCompareExchange, SyncError>(syncFailure(
-                    "sync.invalid", "atomic.compare_exchange",
-                    "atomic value is closed", false, 0 as UInt64))
-            }
-            let failureValid = atomicValidateCompareExchangeOrders(successOrder,
-                failureOrder)
-            if failureValid.isErr() {
-                let error = failureValid.unwrapErr(); failureValid.releaseContainer()
-                return Err<AtomicCompareExchange, SyncError>(
-                    error)
-            }
-            failureValid.releaseContainer()
-            var observed = expected
-            var exchanged: Int32 = 0 as Int32
-            let status = seen_sync_atomic_compare_exchange(this.handle,
-                &observed, desired, atomicOrderNumber(successOrder),
-                atomicOrderNumber(failureOrder), &exchanged)
-            if status != SYNC_NATIVE_OK {
-                return Err<AtomicCompareExchange, SyncError>(syncNativeFailure(
-                    status, "atomic.compare_exchange", 0 as UInt64))
-            }
-            return Ok<AtomicCompareExchange, SyncError>(AtomicCompareExchange{
-                exchanged: exchanged == (1 as Int32), previous: observed})
+        if not this.active {
+            return Err<AtomicCompareExchange, SyncError>(syncFailure(
+                "sync.invalid", "atomic.compare_exchange",
+                "atomic value is closed", false, 0 as UInt64))
         }
+        let failureValid = atomicValidateCompareExchangeOrders(successOrder,
+            failureOrder)
+        if failureValid.isErr() {
+            let error = failureValid.unwrapErr(); failureValid.releaseContainer()
+            return Err<AtomicCompareExchange, SyncError>(
+                error)
+        }
+        failureValid.releaseContainer()
+        var observed = expected
+        var exchanged: Int32 = 0 as Int32
+        let status = seen_sync_atomic_compare_exchange(this.handle,
+            &observed, desired, atomicOrderNumber(successOrder),
+            atomicOrderNumber(failureOrder), &exchanged)
+        if status != SYNC_NATIVE_OK {
+            return Err<AtomicCompareExchange, SyncError>(syncNativeFailure(
+                status, "atomic.compare_exchange", 0 as UInt64))
+        }
+        return Ok<AtomicCompareExchange, SyncError>(AtomicCompareExchange{
+            exchanged: exchanged == (1 as Int32), previous: observed})
     }
 
     fun close() r: Result<Bool, SyncError> {
-        unsafe {
-            if not this.active { return Ok<Bool, SyncError>(false) }
-            let status = seen_sync_atomic_destroy(&this.handle)
-            if status != SYNC_NATIVE_OK {
-                return Err<Bool, SyncError>(syncNativeFailure(status,
-                    "atomic.close", 0 as UInt64))
-            }
-            this.active = false
-            return Ok<Bool, SyncError>(true)
+        if not this.active { return Ok<Bool, SyncError>(false) }
+        let status = seen_sync_atomic_destroy(&this.handle)
+        if status != SYNC_NATIVE_OK {
+            return Err<Bool, SyncError>(syncNativeFailure(status,
+                "atomic.close", 0 as UInt64))
         }
+        this.active = false
+        return Ok<Bool, SyncError>(true)
     }
 }
 
@@ -258,84 +245,76 @@ class Atomic<T: Share> {
     var active: Bool
 
     static fun create(value: T) r: Result<Atomic<T>, SyncError> {
-        unsafe {
-            var handle: UInt64 = 0 as UInt64
-            let status = seen_sync_mutex_create(&handle)
-            if status != SYNC_NATIVE_OK {
-                return Err<Atomic<T>, SyncError>(syncNativeFailure(status,
-                    "atomic.create", 0 as UInt64))
-            }
-            return Ok<Atomic<T>, SyncError>(Atomic<T>{handle: handle,
-                value: value, active: true})
+        var handle: UInt64 = 0 as UInt64
+        let status = seen_sync_mutex_create(&handle)
+        if status != SYNC_NATIVE_OK {
+            return Err<Atomic<T>, SyncError>(syncNativeFailure(status,
+                "atomic.create", 0 as UInt64))
         }
+        return Ok<Atomic<T>, SyncError>(Atomic<T>{handle: handle,
+            value: value, active: true})
     }
 
     fun load(context: OperationContext, order: MemoryOrder)
         r: Result<T, SyncError> {
-        unsafe {
-            let checked = syncValidateContext(context, "atomic.load", 0 as UInt64)
-            if checked.isErr() { return Err<T, SyncError>(checked.unwrapErr()) }
-            let valid = atomicValidateLoadOrder(order)
-            if valid.isErr() { return Err<T, SyncError>(valid.unwrapErr()) }
-            if not this.active {
-                return Err<T, SyncError>(syncFailure("sync.invalid", "atomic.load",
-                    "atomic value is closed", false, 0 as UInt64))
-            }
-            let locked = seen_sync_mutex_lock_until(this.handle,
-                context.monotonicDeadline)
-            if locked != SYNC_NATIVE_OK {
-                return Err<T, SyncError>(syncNativeFailure(locked, "atomic.load",
-                    0 as UInt64))
-            }
-            let result = this.value
-            let unlocked = seen_sync_mutex_unlock(this.handle)
-            if unlocked != SYNC_NATIVE_OK {
-                return Err<T, SyncError>(syncNativeFailure(unlocked,
-                    "atomic.load", 0 as UInt64))
-            }
-            return Ok<T, SyncError>(result)
+        let checked = syncValidateContext(context, "atomic.load", 0 as UInt64)
+        if checked.isErr() { return Err<T, SyncError>(checked.unwrapErr()) }
+        let valid = atomicValidateLoadOrder(order)
+        if valid.isErr() { return Err<T, SyncError>(valid.unwrapErr()) }
+        if not this.active {
+            return Err<T, SyncError>(syncFailure("sync.invalid", "atomic.load",
+                "atomic value is closed", false, 0 as UInt64))
         }
+        let locked = seen_sync_mutex_lock_until(this.handle,
+            context.monotonicDeadline)
+        if locked != SYNC_NATIVE_OK {
+            return Err<T, SyncError>(syncNativeFailure(locked, "atomic.load",
+                0 as UInt64))
+        }
+        let result = this.value
+        let unlocked = seen_sync_mutex_unlock(this.handle)
+        if unlocked != SYNC_NATIVE_OK {
+            return Err<T, SyncError>(syncNativeFailure(unlocked,
+                "atomic.load", 0 as UInt64))
+        }
+        return Ok<T, SyncError>(result)
     }
 
     fun store(context: OperationContext, value: T, order: MemoryOrder)
         r: Result<Bool, SyncError> {
-        unsafe {
-            let checked = syncValidateContext(context, "atomic.store", 0 as UInt64)
-            if checked.isErr() { return Err<Bool, SyncError>(checked.unwrapErr()) }
-            let valid = atomicValidateStoreOrder(order)
-            if valid.isErr() { return Err<Bool, SyncError>(valid.unwrapErr()) }
-            if not this.active {
-                return Err<Bool, SyncError>(syncFailure("sync.invalid",
-                    "atomic.store", "atomic value is closed", false,
-                    0 as UInt64))
-            }
-            let locked = seen_sync_mutex_lock_until(this.handle,
-                context.monotonicDeadline)
-            if locked != SYNC_NATIVE_OK {
-                return Err<Bool, SyncError>(syncNativeFailure(locked,
-                    "atomic.store", 0 as UInt64))
-            }
-            this.value = value
-            let unlocked = seen_sync_mutex_unlock(this.handle)
-            if unlocked != SYNC_NATIVE_OK {
-                return Err<Bool, SyncError>(syncNativeFailure(unlocked,
-                    "atomic.store", 0 as UInt64))
-            }
-            return Ok<Bool, SyncError>(true)
+        let checked = syncValidateContext(context, "atomic.store", 0 as UInt64)
+        if checked.isErr() { return Err<Bool, SyncError>(checked.unwrapErr()) }
+        let valid = atomicValidateStoreOrder(order)
+        if valid.isErr() { return Err<Bool, SyncError>(valid.unwrapErr()) }
+        if not this.active {
+            return Err<Bool, SyncError>(syncFailure("sync.invalid",
+                "atomic.store", "atomic value is closed", false,
+                0 as UInt64))
         }
+        let locked = seen_sync_mutex_lock_until(this.handle,
+            context.monotonicDeadline)
+        if locked != SYNC_NATIVE_OK {
+            return Err<Bool, SyncError>(syncNativeFailure(locked,
+                "atomic.store", 0 as UInt64))
+        }
+        this.value = value
+        let unlocked = seen_sync_mutex_unlock(this.handle)
+        if unlocked != SYNC_NATIVE_OK {
+            return Err<Bool, SyncError>(syncNativeFailure(unlocked,
+                "atomic.store", 0 as UInt64))
+        }
+        return Ok<Bool, SyncError>(true)
     }
 
     fun close() r: Result<Bool, SyncError> {
-        unsafe {
-            if not this.active { return Ok<Bool, SyncError>(false) }
-            let status = seen_sync_mutex_destroy(&this.handle)
-            if status != SYNC_NATIVE_OK {
-                return Err<Bool, SyncError>(syncNativeFailure(status,
-                    "atomic.close", 0 as UInt64))
-            }
-            this.active = false
-            return Ok<Bool, SyncError>(true)
+        if not this.active { return Ok<Bool, SyncError>(false) }
+        let status = seen_sync_mutex_destroy(&this.handle)
+        if status != SYNC_NATIVE_OK {
+            return Err<Bool, SyncError>(syncNativeFailure(status,
+                "atomic.close", 0 as UInt64))
         }
+        this.active = false
+        return Ok<Bool, SyncError>(true)
     }
 }
 

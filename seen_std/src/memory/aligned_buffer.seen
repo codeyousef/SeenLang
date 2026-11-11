@@ -27,40 +27,36 @@ class OwnedBuffer<T> {
 
     static fun allocate(elementCount: UInt64, elementSize: UInt64,
         alignment: UInt64) r: Result<OwnedBuffer<T>, AlignedBufferError> {
-        unsafe {
-            if not isSupportedAlignment(alignment) or elementSize == (0 as UInt64) or
-                elementCount > (0x7FFFFFFFFFFFFFFF as UInt64) / elementSize {
-                return Err<OwnedBuffer<T>, AlignedBufferError>(AlignedBufferError{
-                    code: "aligned.invalid", requestedBytes: 0 as UInt64,
-                    alignment: alignment
-                })
-            }
-            let bytes = elementCount * elementSize
-            let raw = seen_try_aligned_realloc(null as *Void, 0 as Int64,
-                bytes as Int64, alignment as Int64)
-            if raw == (null as *Void) {
-                return Err<OwnedBuffer<T>, AlignedBufferError>(AlignedBufferError{
-                    code: "aligned.out_of_memory", requestedBytes: bytes,
-                    alignment: alignment
-                })
-            }
-            return Ok<OwnedBuffer<T>, AlignedBufferError>(OwnedBuffer<T>{
-                data: raw as *T, byteLength: bytes, elementCount: elementCount,
+        if not isSupportedAlignment(alignment) or elementSize == (0 as UInt64) or
+            elementCount > (0x7FFFFFFFFFFFFFFF as UInt64) / elementSize {
+            return Err<OwnedBuffer<T>, AlignedBufferError>(AlignedBufferError{
+                code: "aligned.invalid", requestedBytes: 0 as UInt64,
                 alignment: alignment
             })
         }
+        let bytes = elementCount * elementSize
+        let raw = seen_try_aligned_realloc(null as *Void, 0 as Int64,
+            bytes as Int64, alignment as Int64)
+        if raw == (null as *Void) {
+            return Err<OwnedBuffer<T>, AlignedBufferError>(AlignedBufferError{
+                code: "aligned.out_of_memory", requestedBytes: bytes,
+                alignment: alignment
+            })
+        }
+        return Ok<OwnedBuffer<T>, AlignedBufferError>(OwnedBuffer<T>{
+            data: raw as *T, byteLength: bytes, elementCount: elementCount,
+            alignment: alignment
+        })
     }
 
     fun close() r: Bool {
-        unsafe {
-            if this.data == (null as *T) { return false }
-            seen_aligned_buffer_free(this.data as *Void, this.byteLength as Int64,
-                this.alignment as Int64)
-            this.data = null as *T
-            this.byteLength = 0 as UInt64
-            this.elementCount = 0 as UInt64
-            return true
-        }
+        if this.data == (null as *T) { return false }
+        seen_aligned_buffer_free(this.data as *Void, this.byteLength as Int64,
+            this.alignment as Int64)
+        this.data = null as *T
+        this.byteLength = 0 as UInt64
+        this.elementCount = 0 as UInt64
+        return true
     }
 }
 

@@ -168,32 +168,47 @@ Win32 shim FFI declarations
 ///
 
 // Window class registration and creation
+@safe
 extern fun seen_win32_register_class(className: String) r: Int
+@safe
 extern fun seen_win32_create_window(className: String, title: String, x: Int, y: Int, w: Int, h: Int, style: Int) r: Int
+@safe
 extern fun seen_win32_show_window(hwnd: Int, cmd: Int) r: Int
 extern fun seen_win32_destroy_window(hwnd: Int) r: Int
 
 // Message loop
 extern fun seen_win32_peek_message(hwnd: Int) r: Int
+@safe
 extern fun seen_win32_translate_message(msg: Int) r: Int
+@safe
 extern fun seen_win32_dispatch_message(msg: Int) r: Int
+@safe
 extern fun seen_win32_get_message_id(msg: Int) r: Int
+@safe
 extern fun seen_win32_post_quit(exitCode: Int) r: Void
 
 // Timing
+@safe
 extern fun seen_win32_get_tick_count() r: Int
+@safe
 extern fun seen_win32_query_perf_counter() r: Int
+@safe
 extern fun seen_win32_query_perf_frequency() r: Int
 
 // Window geometry
+@safe
 extern fun seen_win32_get_client_rect(hwnd: Int) r: Int
+@safe
 extern fun seen_win32_set_cursor_pos(x: Int, y: Int) r: Int
+@safe
 extern fun seen_win32_get_cursor_pos() r: Int
 
 // Input
+@safe
 extern fun seen_win32_get_async_key_state(vk: Int) r: Int
 
 // Utility
+@safe
 extern fun seen_win32_sleep(ms: Int) r: Void
 
 ///
@@ -235,13 +250,11 @@ Check if a key is currently pressed using GetAsyncKeyState.
 Returns 1 if the key is down, 0 otherwise.
 ///
 fun win32_is_key_down(vk: Int) r: Int {
-    unsafe {
-        let state = seen_win32_get_async_key_state(vk)
-        if (state & 0x8000) != 0 {
-            return 1
-        }
-        return 0
+    let state = seen_win32_get_async_key_state(vk)
+    if (state & 0x8000) != 0 {
+        return 1
     }
+    return 0
 }
 
 ///
@@ -280,23 +293,21 @@ class Win32Window {
     Returns a Win32Window with handle set to 0 on failure.
     ///
     fun create(title: String, w: Int, h: Int) r: Win32Window {
-        unsafe {
-            let cls = "SeenWindowClass"
-            let regResult = seen_win32_register_class(cls)
-            let style = WS_OVERLAPPEDWINDOW | WS_VISIBLE
-            let hwnd = seen_win32_create_window(cls, title, CW_USEDEFAULT, CW_USEDEFAULT, w, h, style)
-            var r = 0
-            if hwnd != 0 {
-                r = 1
-            }
-            return Win32Window {
-                handle: hwnd,
-                className: cls,
-                title: title,
-                width: w,
-                height: h,
-                running: r
-            }
+        let cls = "SeenWindowClass"
+        let regResult = seen_win32_register_class(cls)
+        let style = WS_OVERLAPPEDWINDOW | WS_VISIBLE
+        let hwnd = seen_win32_create_window(cls, title, CW_USEDEFAULT, CW_USEDEFAULT, w, h, style)
+        var r = 0
+        if hwnd != 0 {
+            r = 1
+        }
+        return Win32Window {
+            handle: hwnd,
+            className: cls,
+            title: title,
+            width: w,
+            height: h,
+            running: r
         }
     }
 
@@ -304,7 +315,7 @@ class Win32Window {
     Show the window using SW_SHOW.
     ///
     fun show(this) r: Void {
-        unsafe { seen_win32_show_window(this.handle, SW_SHOW) }
+        seen_win32_show_window(this.handle, SW_SHOW)
     }
 
     ///
@@ -313,19 +324,17 @@ class Win32Window {
     Automatically sets running to 0 when WM_QUIT is received.
     ///
     fun pollEvents(this) r: Int {
-        unsafe {
-            let msg = seen_win32_peek_message(this.handle)
-            if msg == 0 {
-                return 0
-            }
-            seen_win32_translate_message(msg)
-            seen_win32_dispatch_message(msg)
-            let msgId = seen_win32_get_message_id(msg)
-            if msgId == WM_QUIT {
-                this.running = 0
-            }
-            return msgId
+        let msg = seen_win32_peek_message(this.handle)
+        if msg == 0 {
+            return 0
         }
+        seen_win32_translate_message(msg)
+        seen_win32_dispatch_message(msg)
+        let msgId = seen_win32_get_message_id(msg)
+        if msgId == WM_QUIT {
+            this.running = 0
+        }
+        return msgId
     }
 
     ///
@@ -334,7 +343,7 @@ class Win32Window {
     fun close(this) r: Void {
         this.running = 0
         if this.handle != 0 {
-            unsafe { seen_win32_destroy_window(this.handle) }
+            seen_win32_destroy_window(this.handle)
             this.handle = 0
         }
     }
@@ -352,12 +361,10 @@ class Win32Window {
     Updates width and height fields from the native window.
     ///
     fun updateSize(this) r: Void {
-        unsafe {
-            if this.handle != 0 {
-                let packed = seen_win32_get_client_rect(this.handle)
-                this.width = win32_unpack_width(packed)
-                this.height = win32_unpack_height(packed)
-            }
+        if this.handle != 0 {
+            let packed = seen_win32_get_client_rect(this.handle)
+            this.width = win32_unpack_width(packed)
+            this.height = win32_unpack_height(packed)
         }
     }
 

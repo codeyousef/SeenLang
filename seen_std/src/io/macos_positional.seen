@@ -23,18 +23,16 @@ class MacPositionalJob {
     var write: UInt32
     var outcome: WorkerIoOutcome
     fun run(context: ExecutorTaskContext) r: Bool {
-        unsafe {
-            if context.isCancelled() { this.outcome.status = 9 as Int32; this.outcome.finished = true; return true }
-            let result = seen_macos_io_transfer(this.descriptor, this.bufferAddress as *UInt8, this.bytes, this.offset, this.write)
-            this.outcome.nativeCode = result; this.outcome.status = macosIoStatus(result)
-            if result >= (0 as Int64) { this.outcome.progress = result as UInt64 }
-            this.outcome.finished = true
-            // Record actual syscall progress even if cancellation arrived during
-            // the blocking call; the core never frees the borrow before join.
-            let advanced = context.advanceProgress(this.outcome.progress)
-            if advanced.isErr() { advanced.unwrapErr().free() }; advanced.releaseContainer()
-            return true
-        }
+        if context.isCancelled() { this.outcome.status = 9 as Int32; this.outcome.finished = true; return true }
+        let result = seen_macos_io_transfer(this.descriptor, this.bufferAddress as *UInt8, this.bytes, this.offset, this.write)
+        this.outcome.nativeCode = result; this.outcome.status = macosIoStatus(result)
+        if result >= (0 as Int64) { this.outcome.progress = result as UInt64 }
+        this.outcome.finished = true
+        // Record actual syscall progress even if cancellation arrived during
+        // the blocking call; the core never frees the borrow before join.
+        let advanced = context.advanceProgress(this.outcome.progress)
+        if advanced.isErr() { advanced.unwrapErr().free() }; advanced.releaseContainer()
+        return true
     }
     fun release() r: Bool { this.free(); return true }
 }
@@ -44,15 +42,13 @@ class MacPositionalQueue {
     var lastNativeResult: Int64
     static fun create(borrow limits: IoQueueLimits, workers: Int, stackBytes: UInt64,
         context: AsyncOperationContext) r: Result<MacPositionalQueue, AsyncError> {
-        unsafe {
-            if seen_macos_io_abi() != (1 as UInt32) {
-                return Err<MacPositionalQueue, AsyncError>(ioQueueFailure(4 as Int32, "io.macos.backend", 0 as UInt64))
-            }
-            let created = WorkerCompletionQueue<MacPositionalJob>.create(limits, workers, stackBytes, context)
-            if created.isErr() { let error = created.unwrapErr(); created.releaseContainer(); return Err<MacPositionalQueue, AsyncError>(error) }
-            let worker: WorkerCompletionQueue<MacPositionalJob> = created.unwrap(); created.releaseContainer()
-            return Ok<MacPositionalQueue, AsyncError>(MacPositionalQueue{worker: worker, lastNativeResult: 0 as Int64})
+        if seen_macos_io_abi() != (1 as UInt32) {
+            return Err<MacPositionalQueue, AsyncError>(ioQueueFailure(4 as Int32, "io.macos.backend", 0 as UInt64))
         }
+        let created = WorkerCompletionQueue<MacPositionalJob>.create(limits, workers, stackBytes, context)
+        if created.isErr() { let error = created.unwrapErr(); created.releaseContainer(); return Err<MacPositionalQueue, AsyncError>(error) }
+        let worker: WorkerCompletionQueue<MacPositionalJob> = created.unwrap(); created.releaseContainer()
+        return Ok<MacPositionalQueue, AsyncError>(MacPositionalQueue{worker: worker, lastNativeResult: 0 as Int64})
     }
     fun reserveFile(path: String, borrow options: OpenOptions, buffer: OwnedBuffer<UInt8>,
         operation: IoOperation, offset: Int64, bytes: UInt64, context: AsyncOperationContext,

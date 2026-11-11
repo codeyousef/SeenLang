@@ -53,9 +53,9 @@ class VulkanMetadata {
     fun capture(physical: UInt64) r: Result<Bool, GpuError> {
         if physical == (0 as UInt64) { return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.properties", "physical device identity is empty")) }
         this.reset()
-        unsafe { vkGetPhysicalDeviceProperties2(physical, this.buffers[0].data) }
-        unsafe { vkGetPhysicalDeviceMemoryProperties(physical, this.buffers[3].data) }
-        unsafe { vkGetPhysicalDeviceFeatures(physical, this.buffers[4].data) }
+        vkGetPhysicalDeviceProperties2(physical, this.buffers[0].data)
+        vkGetPhysicalDeviceMemoryProperties(physical, this.buffers[3].data)
+        vkGetPhysicalDeviceFeatures(physical, this.buffers[4].data)
         return Ok<Bool, GpuError>(true)
     }
 
@@ -124,43 +124,41 @@ class VulkanMetadata {
 
     fun report(ordinal: Int, providerId: UInt64, kind: GpuDeviceKind,
         capabilities: GpuCapabilities, borrow limits: GpuLimits) r: Result<GpuDeviceInfo, GpuError> {
-        unsafe {
-            let properties = this.buffers[0]; let identity = this.buffers[1]; var index = 0
-            var nameLength = 0
-            while nameLength < 256 and properties.data[36 + nameLength] != (0 as UInt8) { nameLength = nameLength + 1 }
-            if nameLength == 256 or nameLength > limits.maxNameBytes or limits.maxIdentityBytes < 32 {
-                capabilities.release(); return Err<GpuDeviceInfo, GpuError>(gpuFailure("gpu.limit", "gpu.vulkan.properties", "Vulkan identity metadata exceeds its bound"))
-            }
-            let namePointer = ((properties.data as UInt64) + (36 as UInt64)) as *const UInt8
-            let name = seen_string_view_bytes(namePointer, nameLength as Int64)
-            if not gpuDeviceTextValid(name, limits.maxNameBytes) {
-                capabilities.release(); return Err<GpuDeviceInfo, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.properties", "Vulkan device name is not bounded printable text"))
-            }
-            var present = false; index = 0
-            while index < 16 { if identity.data[16 + index] != (0 as UInt8) { present = true }; index = index + 1 }
-            if not present {
-                capabilities.release(); return Err<GpuDeviceInfo, GpuError>(gpuFailure("gpu.unavailable", "gpu.vulkan.properties", "Vulkan device has no stable UUID"))
-            }
-            let allocated = gpuVkAllocate(32 as UInt64)
-            if allocated.isErr() { let error = allocated.unwrapErr(); allocated.releaseContainer(); capabilities.release(); return Err<GpuDeviceInfo, GpuError>(error) }
-            let encoded = allocated.unwrap(); allocated.releaseContainer(); let hex = "0123456789abcdef"; index = 0
-            while index < 16 {
-                let byte = identity.data[16 + index] as Int
-                encoded.data[2 * index] = hex.byteAt(byte / 16) as UInt8
-                encoded.data[2 * index + 1] = hex.byteAt(byte % 16) as UInt8
-                index = index + 1
-            }
-            let uuid = seen_string_clone_owned(seen_string_view_bytes(encoded.data as *const UInt8, 32 as Int64)); gpuVkDrop(encoded)
-            let version = (gpuVkU32(properties, 20 as UInt64) as Int).toString()
-            let ownedVersion = seen_string_clone_owned(version); seen_string_release_owned(version)
-            let report = GpuDeviceInfo{identity: GpuDeviceIdentity{backend: GpuBackend.Vulkan,
-                ordinal: ordinal, providerId: providerId, uuid: uuid}, kind: kind,
-                name: seen_string_clone_owned(name), driverVersion: ownedVersion,
-                capabilities: capabilities, freeBytes: None<UInt64>()}
-            let valid = report.validate(limits)
-            if valid.isErr() { let error = valid.unwrapErr(); valid.releaseContainer(); report.release(); return Err<GpuDeviceInfo, GpuError>(error) }
-            valid.releaseContainer(); return Ok<GpuDeviceInfo, GpuError>(report)
+        let properties = this.buffers[0]; let identity = this.buffers[1]; var index = 0
+        var nameLength = 0
+        while nameLength < 256 and properties.data[36 + nameLength] != (0 as UInt8) { nameLength = nameLength + 1 }
+        if nameLength == 256 or nameLength > limits.maxNameBytes or limits.maxIdentityBytes < 32 {
+            capabilities.release(); return Err<GpuDeviceInfo, GpuError>(gpuFailure("gpu.limit", "gpu.vulkan.properties", "Vulkan identity metadata exceeds its bound"))
         }
+        let namePointer = ((properties.data as UInt64) + (36 as UInt64)) as *const UInt8
+        let name = seen_string_view_bytes(namePointer, nameLength as Int64)
+        if not gpuDeviceTextValid(name, limits.maxNameBytes) {
+            capabilities.release(); return Err<GpuDeviceInfo, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.properties", "Vulkan device name is not bounded printable text"))
+        }
+        var present = false; index = 0
+        while index < 16 { if identity.data[16 + index] != (0 as UInt8) { present = true }; index = index + 1 }
+        if not present {
+            capabilities.release(); return Err<GpuDeviceInfo, GpuError>(gpuFailure("gpu.unavailable", "gpu.vulkan.properties", "Vulkan device has no stable UUID"))
+        }
+        let allocated = gpuVkAllocate(32 as UInt64)
+        if allocated.isErr() { let error = allocated.unwrapErr(); allocated.releaseContainer(); capabilities.release(); return Err<GpuDeviceInfo, GpuError>(error) }
+        let encoded = allocated.unwrap(); allocated.releaseContainer(); let hex = "0123456789abcdef"; index = 0
+        while index < 16 {
+            let byte = identity.data[16 + index] as Int
+            encoded.data[2 * index] = hex.byteAt(byte / 16) as UInt8
+            encoded.data[2 * index + 1] = hex.byteAt(byte % 16) as UInt8
+            index = index + 1
+        }
+        let uuid = seen_string_clone_owned(seen_string_view_bytes(encoded.data as *const UInt8, 32 as Int64)); gpuVkDrop(encoded)
+        let version = (gpuVkU32(properties, 20 as UInt64) as Int).toString()
+        let ownedVersion = seen_string_clone_owned(version); seen_string_release_owned(version)
+        let report = GpuDeviceInfo{identity: GpuDeviceIdentity{backend: GpuBackend.Vulkan,
+            ordinal: ordinal, providerId: providerId, uuid: uuid}, kind: kind,
+            name: seen_string_clone_owned(name), driverVersion: ownedVersion,
+            capabilities: capabilities, freeBytes: None<UInt64>()}
+        let valid = report.validate(limits)
+        if valid.isErr() { let error = valid.unwrapErr(); valid.releaseContainer(); report.release(); return Err<GpuDeviceInfo, GpuError>(error) }
+        valid.releaseContainer(); return Ok<GpuDeviceInfo, GpuError>(report)
     }
     fun release() r: Void {
         var index = 0

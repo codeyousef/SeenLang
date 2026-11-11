@@ -67,28 +67,26 @@ class GpuVulkanMappedRegion {
         return Ok<Bool, GpuError>(true)
     }
     fun close() r: Result<Bool, GpuError> {
-        unsafe {
-            if not this.active { return Ok<Bool, GpuError>(false) }
-            if not this.valid() {
-                return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.map.close", "mapped region lifetime is invalid"))
-            }
-            let arena = this.region.core.blocks[this.block]
-            let device = this.region.core.provider.value.contextIdentity()
-            if this.region.write and not arena.native.hostCoherent and this.region.lease.ready() {
-                let range = gpuVkWholeMappedRange(arena.native.memory)
-                let flushed = vkFlushMappedMemoryRanges(device, 1 as UInt32, (&range) as *const VulkanMappedMemoryRange)
-                if flushed != (0 as Int32) {
-                    // A failed flush preserves both mapping and lease for retry.
-                    return Err<Bool, GpuError>(gpuVkContextFailure(this.region.lease, flushed, "gpu.vulkan.map.flush"))
-                }
-            }
-            if arena.mappedBorrowers == 1 {
-                vkUnmapMemory(device, arena.native.memory); arena.mappedAddress = 0 as UInt64
-            }
-            arena.mappedBorrowers = arena.mappedBorrowers - 1
-            gpuVkDropMappingRegion(this.region); this.active = false; this.address = 0 as UInt64
-            return Ok<Bool, GpuError>(true)
+        if not this.active { return Ok<Bool, GpuError>(false) }
+        if not this.valid() {
+            return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.map.close", "mapped region lifetime is invalid"))
         }
+        let arena = this.region.core.blocks[this.block]
+        let device = this.region.core.provider.value.contextIdentity()
+        if this.region.write and not arena.native.hostCoherent and this.region.lease.ready() {
+            let range = gpuVkWholeMappedRange(arena.native.memory)
+            let flushed = vkFlushMappedMemoryRanges(device, 1 as UInt32, (&range) as *const VulkanMappedMemoryRange)
+            if flushed != (0 as Int32) {
+                // A failed flush preserves both mapping and lease for retry.
+                return Err<Bool, GpuError>(gpuVkContextFailure(this.region.lease, flushed, "gpu.vulkan.map.flush"))
+            }
+        }
+        if arena.mappedBorrowers == 1 {
+            vkUnmapMemory(device, arena.native.memory); arena.mappedAddress = 0 as UInt64
+        }
+        arena.mappedBorrowers = arena.mappedBorrowers - 1
+        gpuVkDropMappingRegion(this.region); this.active = false; this.address = 0 as UInt64
+        return Ok<Bool, GpuError>(true)
     }
     fun release() r: Result<Bool, GpuError> {
         let closed = this.close()
@@ -137,70 +135,68 @@ fun gpuVkMapRegion(region: GpuBufferRegion, operation: OperationContext)
 
 private fun gpuVkMapOwnedRegion(region: GpuBufferRegion, operation: OperationContext)
     r: Result<GpuVulkanMappedRegion, GpuError> {
-    unsafe {
-        let ready = region.lease.admission("gpu.vulkan.map")
-        if ready.isErr() {
-            let error = ready.unwrapErr(); ready.releaseContainer(); gpuVkDropMappingRegion(region)
-            return Err<GpuVulkanMappedRegion, GpuError>(error)
-        }; ready.releaseContainer()
-        let block = region.core.slots[region.slot].block; let arena = region.core.blocks[block]
-        if not arena.native.hostVisible {
-            gpuVkDropMappingRegion(region)
-            return Err<GpuVulkanMappedRegion, GpuError>(gpuFailure("gpu.unsupported_capability", "gpu.vulkan.map", "selected native memory is not host-visible"))
-        }
-        // Whole-allocation flush/invalidate is atom-aligned. Noncoherent mappings
-        // are block-exclusive so invalidation cannot discard another view's writes.
-        if not arena.native.hostCoherent and (arena.mappedBorrowers != 0 or arena.regionBorrowers != 1) {
-            gpuVkDropMappingRegion(region)
-            return Err<GpuVulkanMappedRegion, GpuError>(gpuFailure("gpu.busy", "gpu.vulkan.map", "noncoherent native block already has a host mapping"))
-        }
-        let device = region.core.provider.value.contextIdentity()
-        if arena.mappedBorrowers == 0 {
-            var pointer = null as *Void
-            let status = vkMapMemory(device, arena.native.memory, 0 as UInt64,
-                18446744073709551615 as UInt64, 0 as UInt32, &pointer)
-            if status != (0 as Int32) {
-                let error = gpuVkContextFailure(region.lease, status, "gpu.vulkan.map")
-                gpuVkDropMappingRegion(region)
-                return Err<GpuVulkanMappedRegion, GpuError>(error)
-            }
-            if pointer == (null as *Void) {
-                vkUnmapMemory(device, arena.native.memory); gpuVkDropMappingRegion(region)
-                return Err<GpuVulkanMappedRegion, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.map", "Vulkan returned an empty mapping"))
-            }
-            arena.mappedAddress = pointer as UInt64
-        }
-        if arena.mappedAddress > (18446744073709551615 as UInt64) - region.offset or
-            arena.mappedAddress + region.offset > (18446744073709551615 as UInt64) - (region.bytes - (1 as UInt64)) {
-            if arena.mappedBorrowers == 0 {
-                vkUnmapMemory(device, arena.native.memory); arena.mappedAddress = 0 as UInt64
-            }
-            gpuVkDropMappingRegion(region)
-            return Err<GpuVulkanMappedRegion, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.map", "native mapped address overflows its byte span"))
-        }
-        if not region.write and not arena.native.hostCoherent {
-            let range = gpuVkWholeMappedRange(arena.native.memory)
-            let invalidated = vkInvalidateMappedMemoryRanges(device, 1 as UInt32, (&range) as *const VulkanMappedMemoryRange)
-            if invalidated != (0 as Int32) {
-                let error = gpuVkContextFailure(region.lease, invalidated, "gpu.vulkan.map.invalidate")
-                vkUnmapMemory(device, arena.native.memory); arena.mappedAddress = 0 as UInt64
-                gpuVkDropMappingRegion(region)
-                return Err<GpuVulkanMappedRegion, GpuError>(error)
-            }
-        }
-        let observed = gpuCheckOperation(operation, "gpu.vulkan.map")
-        if observed.isErr() {
-            let error = observed.unwrapErr(); observed.releaseContainer()
-            if arena.mappedBorrowers == 0 {
-                vkUnmapMemory(device, arena.native.memory); arena.mappedAddress = 0 as UInt64
-            }
-            gpuVkDropMappingRegion(region)
-            return Err<GpuVulkanMappedRegion, GpuError>(error)
-        }
-        observed.releaseContainer()
-        arena.mappedBorrowers = arena.mappedBorrowers + 1
-        let mapped = GpuVulkanMappedRegion{region: region, block: block,
-            address: arena.mappedAddress + region.offset, active: true}
-        return Ok<GpuVulkanMappedRegion, GpuError>(mapped)
+    let ready = region.lease.admission("gpu.vulkan.map")
+    if ready.isErr() {
+        let error = ready.unwrapErr(); ready.releaseContainer(); gpuVkDropMappingRegion(region)
+        return Err<GpuVulkanMappedRegion, GpuError>(error)
+    }; ready.releaseContainer()
+    let block = region.core.slots[region.slot].block; let arena = region.core.blocks[block]
+    if not arena.native.hostVisible {
+        gpuVkDropMappingRegion(region)
+        return Err<GpuVulkanMappedRegion, GpuError>(gpuFailure("gpu.unsupported_capability", "gpu.vulkan.map", "selected native memory is not host-visible"))
     }
+    // Whole-allocation flush/invalidate is atom-aligned. Noncoherent mappings
+    // are block-exclusive so invalidation cannot discard another view's writes.
+    if not arena.native.hostCoherent and (arena.mappedBorrowers != 0 or arena.regionBorrowers != 1) {
+        gpuVkDropMappingRegion(region)
+        return Err<GpuVulkanMappedRegion, GpuError>(gpuFailure("gpu.busy", "gpu.vulkan.map", "noncoherent native block already has a host mapping"))
+    }
+    let device = region.core.provider.value.contextIdentity()
+    if arena.mappedBorrowers == 0 {
+        var pointer = null as *Void
+        let status = vkMapMemory(device, arena.native.memory, 0 as UInt64,
+            18446744073709551615 as UInt64, 0 as UInt32, &pointer)
+        if status != (0 as Int32) {
+            let error = gpuVkContextFailure(region.lease, status, "gpu.vulkan.map")
+            gpuVkDropMappingRegion(region)
+            return Err<GpuVulkanMappedRegion, GpuError>(error)
+        }
+        if pointer == (null as *Void) {
+            vkUnmapMemory(device, arena.native.memory); gpuVkDropMappingRegion(region)
+            return Err<GpuVulkanMappedRegion, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.map", "Vulkan returned an empty mapping"))
+        }
+        arena.mappedAddress = pointer as UInt64
+    }
+    if arena.mappedAddress > (18446744073709551615 as UInt64) - region.offset or
+        arena.mappedAddress + region.offset > (18446744073709551615 as UInt64) - (region.bytes - (1 as UInt64)) {
+        if arena.mappedBorrowers == 0 {
+            vkUnmapMemory(device, arena.native.memory); arena.mappedAddress = 0 as UInt64
+        }
+        gpuVkDropMappingRegion(region)
+        return Err<GpuVulkanMappedRegion, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.map", "native mapped address overflows its byte span"))
+    }
+    if not region.write and not arena.native.hostCoherent {
+        let range = gpuVkWholeMappedRange(arena.native.memory)
+        let invalidated = vkInvalidateMappedMemoryRanges(device, 1 as UInt32, (&range) as *const VulkanMappedMemoryRange)
+        if invalidated != (0 as Int32) {
+            let error = gpuVkContextFailure(region.lease, invalidated, "gpu.vulkan.map.invalidate")
+            vkUnmapMemory(device, arena.native.memory); arena.mappedAddress = 0 as UInt64
+            gpuVkDropMappingRegion(region)
+            return Err<GpuVulkanMappedRegion, GpuError>(error)
+        }
+    }
+    let observed = gpuCheckOperation(operation, "gpu.vulkan.map")
+    if observed.isErr() {
+        let error = observed.unwrapErr(); observed.releaseContainer()
+        if arena.mappedBorrowers == 0 {
+            vkUnmapMemory(device, arena.native.memory); arena.mappedAddress = 0 as UInt64
+        }
+        gpuVkDropMappingRegion(region)
+        return Err<GpuVulkanMappedRegion, GpuError>(error)
+    }
+    observed.releaseContainer()
+    arena.mappedBorrowers = arena.mappedBorrowers + 1
+    let mapped = GpuVulkanMappedRegion{region: region, block: block,
+        address: arena.mappedAddress + region.offset, active: true}
+    return Ok<GpuVulkanMappedRegion, GpuError>(mapped)
 }

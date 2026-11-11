@@ -56,53 +56,51 @@ class GpuCudaDeviceTransfer {
         return gpuCudaStagingFailure(status, "gpu.cuda.transfer", this.sequence)
     }
     fun start(operation: OperationContext) r: Result<Bool, GpuError> {
-        unsafe {
-            if this.closed or this.started or not this.source.retired() or not this.destination.reserved() or this.source.core.poisoned or this.destination.core.poisoned {
-                return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.cuda.transfer.start", "transfer requires fresh retained source and destination"))
-            }
-            if this.link.isSome() {
-                let peer = this.link.unwrap()
-                if peer.closed or not peer.enabled or peer.sourceDevice != this.source.core.stream.device or peer.destinationDevice != this.destination.core.stream.device {
-                    return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.cuda.transfer.start", "peer route is not confirmed active for the retained devices"))
-                }
-            }
-            let checked = gpuCheckOperation(operation, "gpu.cuda.transfer.start"); if checked.isErr() { return checked }; checked.releaseContainer()
-            let destination = this.destination; let from = this.source.core.slots[this.source.buffer]; let to = destination.core.slots[destination.buffer]
-            let selected = seen_cuda_set_device(destination.core.stream.device)
-            if not cudaSucceeded(selected) { return Err<Bool, GpuError>(gpuCudaStagingFailure(selected, "gpu.cuda.transfer.start", 0 as UInt64)) }
-            var token = CudaStreamLaunchToken{abiVersion: 0 as UInt32, flags: 0 as UInt32, deviceOrdinal: -1 as Int32, reserved: 0 as UInt32, nativeStream: 0 as UInt64, generation: 0 as UInt64}
-            if this.link.isSome() {
-                let borrowed = seen_cuda_stream_borrow_launch_token(destination.core.stream.handle, destination.core.stream.device, &token)
-                if not cudaSucceeded(borrowed) { return Err<Bool, GpuError>(gpuCudaStagingFailure(borrowed, "gpu.cuda.transfer.start", 0 as UInt64)) }
-                if token.abiVersion != (1 as UInt32) or token.flags != (1 as UInt32) or token.deviceOrdinal != destination.core.stream.device or token.nativeStream == (0 as UInt64) or token.generation == (0 as UInt64) {
-                    return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.cuda.transfer.start", "peer transfer requires a live non-capturing borrowed native stream"))
-                }
-            }
-            let input = ((from.device.data as UInt64) + this.sourceOffset) as *const Void
-            if not gpuCudaStagingSpan(input as *const UInt8, destination.bytes) or not gpuCudaStagingSpan(to.device.data as *const UInt8, destination.bytes) {
-                return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.cuda.transfer.start", "transfer native address extent overflows"))
-            }
-            let admitted = gpuCheckOperation(operation, "gpu.cuda.transfer.start"); if admitted.isErr() { return admitted }; admitted.releaseContainer()
-            let signal = destination.slice.nextSignal()
-            if signal.isErr() { let error = signal.unwrapErr(); signal.releaseContainer(); return Err<Bool, GpuError>(error) }
-            let sequence = signal.unwrap(); signal.releaseContainer()
-            let recorded = destination.slice.submitted(sequence); if recorded.isErr() { return recorded }; recorded.releaseContainer()
-            this.started = true; this.pending = true; this.sequence = sequence
-            to.sequence = sequence; to.direction = 3; to.pending = true; to.source = -1
-            if this.link.isSome() {
-                let copied = cudaMemcpyPeerAsync(to.device.data, to.device.device, input, from.device.device, destination.bytes, token.nativeStream as *Void)
-                if copied != (0 as Int32) { this.failed = true; this.failedNative = copied }
-            } else {
-                let copied = seen_cuda_memcpy_async(to.device.data, input, destination.bytes, 3 as Int32, destination.core.stream.handle)
-                if not cudaSucceeded(copied) { this.failed = true; this.failedStatus = copied.code; this.failedNative = copied.nativeCode }
-            }
-            let event = seen_cuda_event_record(to.event.handle, destination.core.stream.handle); to.recorded = cudaSucceeded(event)
-            if not to.recorded and not this.failed { this.failed = true; this.failedStatus = event.code; this.failedNative = event.nativeCode }
-            if this.failed { destination.core.poisoned = true; return Err<Bool, GpuError>(this.failure()) }
-            let observed = gpuCheckOperation(operation, "gpu.cuda.transfer.start")
-            if observed.isErr() { let error = observed.unwrapErr(); observed.releaseContainer(); error.progress = sequence; return Err<Bool, GpuError>(error) }; observed.releaseContainer()
-            return Ok<Bool, GpuError>(true)
+        if this.closed or this.started or not this.source.retired() or not this.destination.reserved() or this.source.core.poisoned or this.destination.core.poisoned {
+            return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.cuda.transfer.start", "transfer requires fresh retained source and destination"))
         }
+        if this.link.isSome() {
+            let peer = this.link.unwrap()
+            if peer.closed or not peer.enabled or peer.sourceDevice != this.source.core.stream.device or peer.destinationDevice != this.destination.core.stream.device {
+                return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.cuda.transfer.start", "peer route is not confirmed active for the retained devices"))
+            }
+        }
+        let checked = gpuCheckOperation(operation, "gpu.cuda.transfer.start"); if checked.isErr() { return checked }; checked.releaseContainer()
+        let destination = this.destination; let from = this.source.core.slots[this.source.buffer]; let to = destination.core.slots[destination.buffer]
+        let selected = seen_cuda_set_device(destination.core.stream.device)
+        if not cudaSucceeded(selected) { return Err<Bool, GpuError>(gpuCudaStagingFailure(selected, "gpu.cuda.transfer.start", 0 as UInt64)) }
+        var token = CudaStreamLaunchToken{abiVersion: 0 as UInt32, flags: 0 as UInt32, deviceOrdinal: -1 as Int32, reserved: 0 as UInt32, nativeStream: 0 as UInt64, generation: 0 as UInt64}
+        if this.link.isSome() {
+            let borrowed = seen_cuda_stream_borrow_launch_token(destination.core.stream.handle, destination.core.stream.device, &token)
+            if not cudaSucceeded(borrowed) { return Err<Bool, GpuError>(gpuCudaStagingFailure(borrowed, "gpu.cuda.transfer.start", 0 as UInt64)) }
+            if token.abiVersion != (1 as UInt32) or token.flags != (1 as UInt32) or token.deviceOrdinal != destination.core.stream.device or token.nativeStream == (0 as UInt64) or token.generation == (0 as UInt64) {
+                return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.cuda.transfer.start", "peer transfer requires a live non-capturing borrowed native stream"))
+            }
+        }
+        let input = ((from.device.data as UInt64) + this.sourceOffset) as *const Void
+        if not gpuCudaStagingSpan(input as *const UInt8, destination.bytes) or not gpuCudaStagingSpan(to.device.data as *const UInt8, destination.bytes) {
+            return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.cuda.transfer.start", "transfer native address extent overflows"))
+        }
+        let admitted = gpuCheckOperation(operation, "gpu.cuda.transfer.start"); if admitted.isErr() { return admitted }; admitted.releaseContainer()
+        let signal = destination.slice.nextSignal()
+        if signal.isErr() { let error = signal.unwrapErr(); signal.releaseContainer(); return Err<Bool, GpuError>(error) }
+        let sequence = signal.unwrap(); signal.releaseContainer()
+        let recorded = destination.slice.submitted(sequence); if recorded.isErr() { return recorded }; recorded.releaseContainer()
+        this.started = true; this.pending = true; this.sequence = sequence
+        to.sequence = sequence; to.direction = 3; to.pending = true; to.source = -1
+        if this.link.isSome() {
+            let copied = cudaMemcpyPeerAsync(to.device.data, to.device.device, input, from.device.device, destination.bytes, token.nativeStream as *Void)
+            if copied != (0 as Int32) { this.failed = true; this.failedNative = copied }
+        } else {
+            let copied = seen_cuda_memcpy_async(to.device.data, input, destination.bytes, 3 as Int32, destination.core.stream.handle)
+            if not cudaSucceeded(copied) { this.failed = true; this.failedStatus = copied.code; this.failedNative = copied.nativeCode }
+        }
+        let event = seen_cuda_event_record(to.event.handle, destination.core.stream.handle); to.recorded = cudaSucceeded(event)
+        if not to.recorded and not this.failed { this.failed = true; this.failedStatus = event.code; this.failedNative = event.nativeCode }
+        if this.failed { destination.core.poisoned = true; return Err<Bool, GpuError>(this.failure()) }
+        let observed = gpuCheckOperation(operation, "gpu.cuda.transfer.start")
+        if observed.isErr() { let error = observed.unwrapErr(); observed.releaseContainer(); error.progress = sequence; return Err<Bool, GpuError>(error) }; observed.releaseContainer()
+        return Ok<Bool, GpuError>(true)
     }
     /// Nonblocking post-admission observation ignores cancellation. Failed native
     /// work retains both tickets/link until actual event/private-stream retirement.

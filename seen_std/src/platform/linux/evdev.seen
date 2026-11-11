@@ -299,80 +299,78 @@ class EvdevDevice {
     var deviceType: Int
 
     static fun open(path: String) r: Result<EvdevDevice, SeenError> {
-        unsafe {
-            // Open the device file
-            let fdVal = seen_evdev_open_device(path.toCString())
-            if fdVal < 0 {
-                return evdevFailure<EvdevDevice>("open", "failed to open input device", fdVal as Int)
-            }
-
-            // Create libevdev devHandle
-            let devPtr = seen_evdev_new()
-            if devPtr == null {
-                seen_evdev_close_device(fdVal as Int32)
-                // libevdev_new returns only a nullable pointer, not a status code.
-                return seenFailure<EvdevDevice>(SeenErrorKind.Resource, "create",
-                    "failed to create input device", None<Int64>(),
-                    RetryClass.Transient, RedactionClass.Sensitive)
-            }
-
-            // Set the file descriptor
-            let result = seen_evdev_set_fd(devPtr, fdVal as Int32)
-            if result < 0 {
-                seen_evdev_free(devPtr)
-                seen_evdev_close_device(fdVal as Int32)
-                return evdevFailure<EvdevDevice>("initialize", "failed to initialize input device", result as Int)
-            }
-
-            // Get device info
-            let nameCstr = seen_evdev_get_name(devPtr)
-            let nameStr = if nameCstr != null { String.fromCString(nameCstr) } else { "Unknown" }
-            let vendorVal = seen_evdev_get_id_vendor(devPtr)
-            let productVal = seen_evdev_get_id_product(devPtr)
-
-            // Detect device type
-            var devType = 0
-            if seen_evdev_has_event_type(devPtr, EV_KEY as Int32) != 0 {
-                if seen_evdev_has_event_code(devPtr, EV_KEY as Int32, KEY_A as Int32) != 0 {
-                    devType = devType | DEVICE_TYPE_KEYBOARD
-                }
-                if seen_evdev_has_event_code(devPtr, EV_KEY as Int32, BTN_LEFT as Int32) != 0 {
-                    devType = devType | DEVICE_TYPE_MOUSE
-                }
-                if seen_evdev_has_event_code(devPtr, EV_KEY as Int32, BTN_GAMEPAD as Int32) != 0 {
-                    devType = devType | DEVICE_TYPE_GAMEPAD
-                }
-            }
-            if seen_evdev_has_event_type(devPtr, EV_ABS as Int32) != 0 {
-                if seen_evdev_has_event_code(devPtr, EV_ABS as Int32, ABS_MT_POSITION_X as Int32) != 0 {
-                    devType = devType | DEVICE_TYPE_TOUCHSCREEN
-                }
-                if seen_evdev_has_event_code(devPtr, EV_ABS as Int32, ABS_X as Int32) != 0 and
-                   seen_evdev_has_event_code(devPtr, EV_KEY as Int32, BTN_GAMEPAD as Int32) != 0 {
-                    devType = devType | DEVICE_TYPE_GAMEPAD
-                }
-            }
-
-            return Ok(EvdevDevice {
-                devHandle: devPtr,
-                fd: fdVal as Int,
-                name: nameStr,
-                path: path,
-                vendorId: vendorVal as Int,
-                productId: productVal as Int,
-                deviceType: devType
-            })
+        // Open the device file
+        let fdVal = seen_evdev_open_device(path.toCString())
+        if fdVal < 0 {
+            return evdevFailure<EvdevDevice>("open", "failed to open input device", fdVal as Int)
         }
+
+        // Create libevdev devHandle
+        let devPtr = seen_evdev_new()
+        if devPtr == null {
+            seen_evdev_close_device(fdVal as Int32)
+            // libevdev_new returns only a nullable pointer, not a status code.
+            return seenFailure<EvdevDevice>(SeenErrorKind.Resource, "create",
+                "failed to create input device", None<Int64>(),
+                RetryClass.Transient, RedactionClass.Sensitive)
+        }
+
+        // Set the file descriptor
+        let result = seen_evdev_set_fd(devPtr, fdVal as Int32)
+        if result < 0 {
+            seen_evdev_free(devPtr)
+            seen_evdev_close_device(fdVal as Int32)
+            return evdevFailure<EvdevDevice>("initialize", "failed to initialize input device", result as Int)
+        }
+
+        // Get device info
+        let nameCstr = seen_evdev_get_name(devPtr)
+        let nameStr = if nameCstr != null { String.fromCString(nameCstr) } else { "Unknown" }
+        let vendorVal = seen_evdev_get_id_vendor(devPtr)
+        let productVal = seen_evdev_get_id_product(devPtr)
+
+        // Detect device type
+        var devType = 0
+        if seen_evdev_has_event_type(devPtr, EV_KEY as Int32) != 0 {
+            if seen_evdev_has_event_code(devPtr, EV_KEY as Int32, KEY_A as Int32) != 0 {
+                devType = devType | DEVICE_TYPE_KEYBOARD
+            }
+            if seen_evdev_has_event_code(devPtr, EV_KEY as Int32, BTN_LEFT as Int32) != 0 {
+                devType = devType | DEVICE_TYPE_MOUSE
+            }
+            if seen_evdev_has_event_code(devPtr, EV_KEY as Int32, BTN_GAMEPAD as Int32) != 0 {
+                devType = devType | DEVICE_TYPE_GAMEPAD
+            }
+        }
+        if seen_evdev_has_event_type(devPtr, EV_ABS as Int32) != 0 {
+            if seen_evdev_has_event_code(devPtr, EV_ABS as Int32, ABS_MT_POSITION_X as Int32) != 0 {
+                devType = devType | DEVICE_TYPE_TOUCHSCREEN
+            }
+            if seen_evdev_has_event_code(devPtr, EV_ABS as Int32, ABS_X as Int32) != 0 and
+               seen_evdev_has_event_code(devPtr, EV_KEY as Int32, BTN_GAMEPAD as Int32) != 0 {
+                devType = devType | DEVICE_TYPE_GAMEPAD
+            }
+        }
+
+        return Ok(EvdevDevice {
+            devHandle: devPtr,
+            fd: fdVal as Int,
+            name: nameStr,
+            path: path,
+            vendorId: vendorVal as Int,
+            productId: productVal as Int,
+            deviceType: devType
+        })
     }
 
     // Check if device has event type
     fun hasEventType(eventType: Int) r: Bool {
-        unsafe { return seen_evdev_has_event_type(this.devHandle, eventType as Int32) != 0 }
+        return seen_evdev_has_event_type(this.devHandle, eventType as Int32) != 0
     }
 
     // Check if device has event code
     fun hasEventCode(eventType: Int, code: Int) r: Bool {
-        unsafe { return seen_evdev_has_event_code(this.devHandle, eventType as Int32, code as Int32) != 0 }
+        return seen_evdev_has_event_code(this.devHandle, eventType as Int32, code as Int32) != 0
     }
 
     // Check device type flags
@@ -394,29 +392,27 @@ class EvdevDevice {
 
     // Read next event (non-blocking)
     fun pollEvent() r: Result<InputEvent, SeenError> {
-        unsafe {
-            var eventType: Int32 = 0
-            var code: Int32 = 0
-            var value: Int32 = 0
+        var eventType: Int32 = 0
+        var code: Int32 = 0
+        var value: Int32 = 0
 
-            let result = seen_evdev_next_event(this.devHandle, LIBEVDEV_READ_FLAG_NORMAL as Int32, &eventType, &code, &value)
+        let result = seen_evdev_next_event(this.devHandle, LIBEVDEV_READ_FLAG_NORMAL as Int32, &eventType, &code, &value)
 
-            if result < 0 {
-                return evdevFailure<InputEvent>("poll", "no input event available", result as Int)
-            }
-
-            return Ok(InputEvent.new(eventType as Int, code as Int, value as Int, 0, 0))
+        if result < 0 {
+            return evdevFailure<InputEvent>("poll", "no input event available", result as Int)
         }
+
+        return Ok(InputEvent.new(eventType as Int, code as Int, value as Int, 0, 0))
     }
 
     // Close the device
     fun close() r: Void {
         if this.devHandle != null {
-            unsafe { seen_evdev_free(this.devHandle) }
+            seen_evdev_free(this.devHandle)
             this.devHandle = null
         }
         if this.fd >= 0 {
-            unsafe { seen_evdev_close_device(this.fd as Int32) }
+            seen_evdev_close_device(this.fd as Int32)
             this.fd = -1
         }
     }

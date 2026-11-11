@@ -124,11 +124,14 @@ FFI declarations (imported from JS host via WASM imports)
 ///
 
 // Adapter and device creation
+@safe
 extern fun seen_wgpu_request_adapter(powerPref: Int) r: Int
+@safe
 extern fun seen_wgpu_adapter_request_device(adapter: Int) r: Int
 extern fun seen_wgpu_device_destroy(device: Int) r: Void
 
 // Buffer management
+@safe
 extern fun seen_wgpu_device_create_buffer(device: Int, size: Int, usage: Int) r: Int
 extern fun seen_wgpu_buffer_write(buffer: Int, data: Int, size: Int) r: Void
 extern fun seen_wgpu_buffer_read(buffer: Int, dest: Int, size: Int) r: Void
@@ -138,56 +141,80 @@ extern fun seen_wgpu_buffer_get_mapped_range(buffer: Int, offset: Int, size: Int
 extern fun seen_wgpu_buffer_unmap(buffer: Int) r: Void
 
 // Texture management
+@safe
 extern fun seen_wgpu_device_create_texture(device: Int, w: Int, h: Int, format: Int, usage: Int) r: Int
+@safe
 extern fun seen_wgpu_texture_create_view(texture: Int) r: Int
 extern fun seen_wgpu_texture_destroy(texture: Int) r: Void
 
 // Sampler
+@safe
 extern fun seen_wgpu_device_create_sampler(device: Int) r: Int
 
 // Shader modules
+@safe
 extern fun seen_wgpu_device_create_shader(device: Int, code: String) r: Int
 
 // Bind group layout and bind group
+@safe
 extern fun seen_wgpu_device_create_bind_group_layout(device: Int, entryCount: Int) r: Int
+@safe
 extern fun seen_wgpu_device_create_bind_group(device: Int, layout: Int, entryCount: Int) r: Int
 
 // Pipeline layout
+@safe
 extern fun seen_wgpu_device_create_pipeline_layout(device: Int, bglCount: Int) r: Int
 
 // Render pipeline
+@safe
 extern fun seen_wgpu_device_create_render_pipeline(device: Int, shader: Int, layout: Int) r: Int
 
 // Compute pipeline
+@safe
 extern fun seen_wgpu_device_create_compute_pipeline(device: Int, shader: Int, layout: Int) r: Int
 
 // Command encoding
+@safe
 extern fun seen_wgpu_device_create_command_encoder(device: Int) r: Int
+@safe
 extern fun seen_wgpu_encoder_begin_render_pass(encoder: Int, view: Int) r: Int
+@safe
 extern fun seen_wgpu_encoder_begin_compute_pass(encoder: Int) r: Int
 extern fun seen_wgpu_encoder_copy_buffer_to_buffer(encoder: Int, src: Int, srcOff: Int, dst: Int, dstOff: Int, size: Int) r: Void
+@safe
 extern fun seen_wgpu_encoder_finish(encoder: Int) r: Int
 
 // Render pass commands
+@safe
 extern fun seen_wgpu_render_pass_set_pipeline(pass: Int, pipeline: Int) r: Void
 extern fun seen_wgpu_render_pass_set_vertex_buffer(pass: Int, slot: Int, buffer: Int) r: Void
 extern fun seen_wgpu_render_pass_set_index_buffer(pass: Int, buffer: Int, format: Int) r: Void
+@safe
 extern fun seen_wgpu_render_pass_set_bind_group(pass: Int, index: Int, group: Int) r: Void
+@safe
 extern fun seen_wgpu_render_pass_draw(pass: Int, vertexCount: Int, instanceCount: Int) r: Void
+@safe
 extern fun seen_wgpu_render_pass_draw_indexed(pass: Int, indexCount: Int, instanceCount: Int) r: Void
+@safe
 extern fun seen_wgpu_pass_end(pass: Int) r: Void
 
 // Compute pass commands
+@safe
 extern fun seen_wgpu_compute_pass_set_pipeline(pass: Int, pipeline: Int) r: Void
+@safe
 extern fun seen_wgpu_compute_pass_set_bind_group(pass: Int, index: Int, group: Int) r: Void
+@safe
 extern fun seen_wgpu_compute_pass_dispatch(pass: Int, x: Int, y: Int, z: Int) r: Void
 
 // Queue submission
+@safe
 extern fun seen_wgpu_queue_submit(device: Int, cmdBuffer: Int) r: Void
 extern fun seen_wgpu_queue_write_buffer(device: Int, buffer: Int, offset: Int, data: Int, size: Int) r: Void
 
 // Canvas / surface
+@safe
 extern fun seen_wgpu_canvas_get_context(canvasId: String) r: Int
+@safe
 extern fun seen_wgpu_context_get_current_texture(ctx: Int) r: Int
 
 ///
@@ -212,21 +239,21 @@ class GPUBuffer {
     Write data into the buffer from a host pointer.
     ///
     fun write(data: Int, dataSize: Int) r: Void {
-        unsafe { seen_wgpu_buffer_write(this.handle, data, dataSize) }
+        seen_wgpu_buffer_write(this.handle, data, dataSize)
     }
 
     ///
     Read data from the buffer into a host pointer.
     ///
     fun read(dest: Int, dataSize: Int) r: Void {
-        unsafe { seen_wgpu_buffer_read(this.handle, dest, dataSize) }
+        seen_wgpu_buffer_read(this.handle, dest, dataSize)
     }
 
     ///
     Destroy the buffer and release GPU memory.
     ///
     fun destroy() r: Void {
-        unsafe { seen_wgpu_buffer_destroy(this.handle) }
+        seen_wgpu_buffer_destroy(this.handle)
         this.handle = 0
     }
 }
@@ -269,25 +296,23 @@ class GPUDevice {
     Returns a GPUDevice with valid=1 on success, valid=0 on failure.
     ///
     static fun init(powerPref: Int) r: GPUDevice {
-        unsafe {
-            let adapter = seen_wgpu_request_adapter(powerPref)
-            if adapter == 0 {
-                return GPUDevice {
-                    adapterHandle: 0,
-                    deviceHandle: 0,
-                    valid: 0
-                }
-            }
-            let device = seen_wgpu_adapter_request_device(adapter)
-            var v = 0
-            if device != 0 {
-                v = 1
-            }
+        let adapter = seen_wgpu_request_adapter(powerPref)
+        if adapter == 0 {
             return GPUDevice {
-                adapterHandle: adapter,
-                deviceHandle: device,
-                valid: v
+                adapterHandle: 0,
+                deviceHandle: 0,
+                valid: 0
             }
+        }
+        let device = seen_wgpu_adapter_request_device(adapter)
+        var v = 0
+        if device != 0 {
+            v = 1
+        }
+        return GPUDevice {
+            adapterHandle: adapter,
+            deviceHandle: device,
+            valid: v
         }
     }
 
@@ -295,14 +320,12 @@ class GPUDevice {
     Create a GPU buffer with the specified size and usage flags.
     ///
     fun createBuffer(size: Int, usage: Int) r: GPUBuffer {
-        unsafe {
-            let handle = seen_wgpu_device_create_buffer(this.deviceHandle, size, usage)
-            return GPUBuffer {
-                handle: handle,
-                deviceHandle: this.deviceHandle,
-                size: size,
-                usage: usage
-            }
+        let handle = seen_wgpu_device_create_buffer(this.deviceHandle, size, usage)
+        return GPUBuffer {
+            handle: handle,
+            deviceHandle: this.deviceHandle,
+            size: size,
+            usage: usage
         }
     }
 
@@ -311,42 +334,42 @@ class GPUDevice {
     Returns the shader module handle, or 0 on failure.
     ///
     fun createShader(code: String) r: Int {
-        unsafe { return seen_wgpu_device_create_shader(this.deviceHandle, code) }
+        return seen_wgpu_device_create_shader(this.deviceHandle, code)
     }
 
     ///
     Create a pipeline layout with the given number of bind group layouts.
     ///
     fun createPipelineLayout(bglCount: Int) r: Int {
-        unsafe { return seen_wgpu_device_create_pipeline_layout(this.deviceHandle, bglCount) }
+        return seen_wgpu_device_create_pipeline_layout(this.deviceHandle, bglCount)
     }
 
     ///
     Create a render pipeline from a shader module and pipeline layout.
     ///
     fun createRenderPipeline(shader: Int, layout: Int) r: Int {
-        unsafe { return seen_wgpu_device_create_render_pipeline(this.deviceHandle, shader, layout) }
+        return seen_wgpu_device_create_render_pipeline(this.deviceHandle, shader, layout)
     }
 
     ///
     Create a compute pipeline from a shader module and pipeline layout.
     ///
     fun createComputePipeline(shader: Int, layout: Int) r: Int {
-        unsafe { return seen_wgpu_device_create_compute_pipeline(this.deviceHandle, shader, layout) }
+        return seen_wgpu_device_create_compute_pipeline(this.deviceHandle, shader, layout)
     }
 
     ///
     Create a command encoder for recording GPU commands.
     ///
     fun createCommandEncoder() r: Int {
-        unsafe { return seen_wgpu_device_create_command_encoder(this.deviceHandle) }
+        return seen_wgpu_device_create_command_encoder(this.deviceHandle)
     }
 
     ///
     Submit a finished command buffer to the device queue.
     ///
     fun submit(cmdBuffer: Int) r: Void {
-        unsafe { seen_wgpu_queue_submit(this.deviceHandle, cmdBuffer) }
+        seen_wgpu_queue_submit(this.deviceHandle, cmdBuffer)
     }
 
     ///
@@ -354,7 +377,7 @@ class GPUDevice {
     ///
     fun destroy() r: Void {
         if this.valid == 1 {
-            unsafe { seen_wgpu_device_destroy(this.deviceHandle) }
+            seen_wgpu_device_destroy(this.deviceHandle)
             this.valid = 0
         }
     }

@@ -35,69 +35,65 @@ class GpuVulkanResources {
     fun contextIdentity() r: UInt64 { return this.native }
     fun bindingAlignment() r: UInt64 { return this.alignment }
     fun createBlock(capacity: UInt64, commitLimit: UInt64, kind: GpuMemoryKind) r: Result<GpuNativeBlock, GpuError> {
-        unsafe {
-            if capacity == (0 as UInt64) or capacity > commitLimit or not gpuMemoryKindKnown(kind) {
-                return Err<GpuNativeBlock, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.memory", "native buffer capacity or memory kind is invalid"))
-            }
-            let prepared = gpuVkAllocate(24 as UInt64)
-            if prepared.isErr() { let error = prepared.unwrapErr(); prepared.releaseContainer(); return Err<GpuNativeBlock, GpuError>(error) }
-            let requirements = prepared.unwrap(); prepared.releaseContainer(); let info = gpuVkBufferInfo(capacity)
-            var buffer = 0 as UInt64
-            let created = vkCreateBuffer(this.native, (&info) as *const VulkanBufferCreateInfo, null as *Void, &buffer)
-            if created != (0 as Int32) { gpuVkDrop(requirements); return Err<GpuNativeBlock, GpuError>(gpuVkFailure(created, "gpu.vulkan.buffer")) }
-            if buffer == (0 as UInt64) { gpuVkDrop(requirements); return Err<GpuNativeBlock, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.buffer", "Vulkan returned an empty buffer identity")) }
-            vkGetBufferMemoryRequirements(this.native, buffer, requirements.data)
-            let bytes = gpuVkU64(requirements, 0 as UInt64); let alignment = gpuVkU64(requirements, 8 as UInt64)
-            let typeBits = gpuVkU32(requirements, 16 as UInt64); gpuVkDrop(requirements)
-            if alignment == (0 as UInt64) or (alignment & (alignment - (1 as UInt64))) != (0 as UInt64) or
-                bytes < capacity or bytes > commitLimit or bytes % alignment != (0 as UInt64) {
-                vkDestroyBuffer(this.native, buffer, null as *Void)
-                return Err<GpuNativeBlock, GpuError>(gpuFailure("gpu.limit", "gpu.vulkan.memory", "Vulkan memory requirements exceed allocation bounds or alignment"))
-            }
-            let required = gpuVkMemoryRequiredFlags(kind); var index = 0; var selected = -1; var supported = false
-            while index < this.memory.types.length() {
-                let candidate = this.memory.types[index]
-                if (typeBits & ((1 as UInt32) << (index as UInt32))) != (0 as UInt32) and (candidate.flags & required) == required {
-                    supported = true
-                    if selected < 0 and bytes <= candidate.heapBytes { selected = index }
-                }
-                index = index + 1
-            }
-            if selected < 0 {
-                vkDestroyBuffer(this.native, buffer, null as *Void)
-                if supported { return Err<GpuNativeBlock, GpuError>(gpuFailure("gpu.out_of_memory", "gpu.vulkan.memory", "Vulkan memory heaps cannot satisfy this allocation")) }
-                return Err<GpuNativeBlock, GpuError>(gpuFailure("gpu.unsupported_capability", "gpu.vulkan.memory", "requested Vulkan memory kind is unavailable"))
-            }
-            let allocation = gpuVkMemoryInfo(bytes, selected as UInt32); var memory = 0 as UInt64
-            let allocated = vkAllocateMemory(this.native, (&allocation) as *const VulkanMemoryAllocateInfo, null as *Void, &memory)
-            if allocated != (0 as Int32) {
-                vkDestroyBuffer(this.native, buffer, null as *Void)
-                return Err<GpuNativeBlock, GpuError>(gpuVkFailure(allocated, "gpu.vulkan.memory"))
-            }
-            if memory == (0 as UInt64) {
-                vkDestroyBuffer(this.native, buffer, null as *Void)
-                return Err<GpuNativeBlock, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.memory", "Vulkan returned an empty memory identity"))
-            }
-            let bound = vkBindBufferMemory(this.native, buffer, memory, 0 as UInt64)
-            if bound != (0 as Int32) {
-                vkDestroyBuffer(this.native, buffer, null as *Void); vkFreeMemory(this.native, memory, null as *Void)
-                return Err<GpuNativeBlock, GpuError>(gpuVkFailure(bound, "gpu.vulkan.memory.bind"))
-            }
-            return Ok<GpuNativeBlock, GpuError>(GpuNativeBlock{buffer: buffer, memory: memory,
-                capacity: capacity, committedBytes: bytes, bindingAlignment: this.alignment, kind: kind,
-                hostVisible: (this.memory.types[selected].flags & (2 as UInt32)) != (0 as UInt32),
-                hostCoherent: (this.memory.types[selected].flags & (4 as UInt32)) != (0 as UInt32)})
+        if capacity == (0 as UInt64) or capacity > commitLimit or not gpuMemoryKindKnown(kind) {
+            return Err<GpuNativeBlock, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.memory", "native buffer capacity or memory kind is invalid"))
         }
+        let prepared = gpuVkAllocate(24 as UInt64)
+        if prepared.isErr() { let error = prepared.unwrapErr(); prepared.releaseContainer(); return Err<GpuNativeBlock, GpuError>(error) }
+        let requirements = prepared.unwrap(); prepared.releaseContainer(); let info = gpuVkBufferInfo(capacity)
+        var buffer = 0 as UInt64
+        let created = vkCreateBuffer(this.native, (&info) as *const VulkanBufferCreateInfo, null as *Void, &buffer)
+        if created != (0 as Int32) { gpuVkDrop(requirements); return Err<GpuNativeBlock, GpuError>(gpuVkFailure(created, "gpu.vulkan.buffer")) }
+        if buffer == (0 as UInt64) { gpuVkDrop(requirements); return Err<GpuNativeBlock, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.buffer", "Vulkan returned an empty buffer identity")) }
+        vkGetBufferMemoryRequirements(this.native, buffer, requirements.data)
+        let bytes = gpuVkU64(requirements, 0 as UInt64); let alignment = gpuVkU64(requirements, 8 as UInt64)
+        let typeBits = gpuVkU32(requirements, 16 as UInt64); gpuVkDrop(requirements)
+        if alignment == (0 as UInt64) or (alignment & (alignment - (1 as UInt64))) != (0 as UInt64) or
+            bytes < capacity or bytes > commitLimit or bytes % alignment != (0 as UInt64) {
+            vkDestroyBuffer(this.native, buffer, null as *Void)
+            return Err<GpuNativeBlock, GpuError>(gpuFailure("gpu.limit", "gpu.vulkan.memory", "Vulkan memory requirements exceed allocation bounds or alignment"))
+        }
+        let required = gpuVkMemoryRequiredFlags(kind); var index = 0; var selected = -1; var supported = false
+        while index < this.memory.types.length() {
+            let candidate = this.memory.types[index]
+            if (typeBits & ((1 as UInt32) << (index as UInt32))) != (0 as UInt32) and (candidate.flags & required) == required {
+                supported = true
+                if selected < 0 and bytes <= candidate.heapBytes { selected = index }
+            }
+            index = index + 1
+        }
+        if selected < 0 {
+            vkDestroyBuffer(this.native, buffer, null as *Void)
+            if supported { return Err<GpuNativeBlock, GpuError>(gpuFailure("gpu.out_of_memory", "gpu.vulkan.memory", "Vulkan memory heaps cannot satisfy this allocation")) }
+            return Err<GpuNativeBlock, GpuError>(gpuFailure("gpu.unsupported_capability", "gpu.vulkan.memory", "requested Vulkan memory kind is unavailable"))
+        }
+        let allocation = gpuVkMemoryInfo(bytes, selected as UInt32); var memory = 0 as UInt64
+        let allocated = vkAllocateMemory(this.native, (&allocation) as *const VulkanMemoryAllocateInfo, null as *Void, &memory)
+        if allocated != (0 as Int32) {
+            vkDestroyBuffer(this.native, buffer, null as *Void)
+            return Err<GpuNativeBlock, GpuError>(gpuVkFailure(allocated, "gpu.vulkan.memory"))
+        }
+        if memory == (0 as UInt64) {
+            vkDestroyBuffer(this.native, buffer, null as *Void)
+            return Err<GpuNativeBlock, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.memory", "Vulkan returned an empty memory identity"))
+        }
+        let bound = vkBindBufferMemory(this.native, buffer, memory, 0 as UInt64)
+        if bound != (0 as Int32) {
+            vkDestroyBuffer(this.native, buffer, null as *Void); vkFreeMemory(this.native, memory, null as *Void)
+            return Err<GpuNativeBlock, GpuError>(gpuVkFailure(bound, "gpu.vulkan.memory.bind"))
+        }
+        return Ok<GpuNativeBlock, GpuError>(GpuNativeBlock{buffer: buffer, memory: memory,
+            capacity: capacity, committedBytes: bytes, bindingAlignment: this.alignment, kind: kind,
+            hostVisible: (this.memory.types[selected].flags & (2 as UInt32)) != (0 as UInt32),
+            hostCoherent: (this.memory.types[selected].flags & (4 as UInt32)) != (0 as UInt32)})
     }
     fun destroyBlock(borrow block: GpuNativeBlock) r: Result<Bool, GpuError> {
-        unsafe {
-            if block.buffer == (0 as UInt64) and block.memory == (0 as UInt64) {
-                return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.memory.close", "native GPU block has no owned handles"))
-            }
-            if block.buffer != (0 as UInt64) { vkDestroyBuffer(this.native, block.buffer, null as *Void) }
-            if block.memory != (0 as UInt64) { vkFreeMemory(this.native, block.memory, null as *Void) }
-            return Ok<Bool, GpuError>(true)
+        if block.buffer == (0 as UInt64) and block.memory == (0 as UInt64) {
+            return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.memory.close", "native GPU block has no owned handles"))
         }
+        if block.buffer != (0 as UInt64) { vkDestroyBuffer(this.native, block.buffer, null as *Void) }
+        if block.memory != (0 as UInt64) { vkFreeMemory(this.native, block.memory, null as *Void) }
+        return Ok<Bool, GpuError>(true)
     }
     fun release() r: Void { this.memory.release(); this.free() }
 }
@@ -112,7 +108,7 @@ fun gpuVkCreateResourceProvider(native: UInt64, domain: UInt64, borrow metadata:
     if decoded.isErr() { let error = decoded.unwrapErr(); decoded.releaseContainer(); return Err<GpuResourceProviderHandle, GpuError>(error) }
     let memory = decoded.unwrap(); decoded.releaseContainer()
     var queue = 0 as UInt64
-    unsafe { vkGetDeviceQueue(native, family, 0 as UInt32, &queue) }
+    vkGetDeviceQueue(native, family, 0 as UInt32, &queue)
     if queue == (0 as UInt64) {
         memory.release()
         return Err<GpuResourceProviderHandle, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.memory", "Vulkan returned an empty selected queue identity"))
