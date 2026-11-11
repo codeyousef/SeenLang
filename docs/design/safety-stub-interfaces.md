@@ -103,7 +103,10 @@ Checked with `check` on both the seed and the current 0.23.0 compiler:
 | `fun f(x: borrow T)` (convention after the colon) | rejected, unknown type `borrow` | rejected |
 | `r: borrow T`, `r: ref T` result | rejected | rejected |
 | `ref x = place` | rejected, `E_BINDING_UNKNOWN` | rejected |
-| `//` comments, `unsafe { }` | accepted | accepted |
+| `//` comments | accepted | accepted |
+| `unsafe { }` | parsed, then **silently dropped**: no code is emitted for the block (seed IR for `fun f(x: Int) r: Int { var v = x; unsafe { v = v + 40 }; return v }` returns `x`; a body that is one block returns `0`) | accepted |
+| `unsafe fun f()` | rejected | accepted |
+| `@unsafe fun f()`, `@safe extern fun f()` (decorators) | accepted, decorator ignored | accepted |
 
 The convention is a prefix of the parameter name. The design text writes some
 examples as `x: borrow T`; that spelling does not exist. Receiver conventions
@@ -111,6 +114,12 @@ without a type, borrowed results and `ref x =` are new syntax (work item P)
 and cannot appear in compiler sources before the seed refresh. "Accepted"
 here means parsed and checked; the seed attaches no meaning to a typed `this`
 parameter beyond an ordinary parameter.
+
+Consequence for `unsafe`: until the seed is refreshed, a module the seed
+compiles (every compiler source and the standard-library modules the compiler
+imports) must not contain an `unsafe { }` block or `unsafe fun`. It may use
+`@safe` on pointer-free foreign declarations and `@unsafe` on functions,
+which the seed ignores.
 
 ## Call sites
 
@@ -235,7 +244,20 @@ Only the borrow checker uses liveness; B may reshape that module freely.
 
 ### `typechecker/unsafe_checker.seen` (work item U)
 
-`checkUnsafeModule(program: ProgramNode, moduleName: String, file: String, registry: SemanticDeclarationRegistry) r: Array<SemanticDiagnostic>`
+`checkUnsafeModule(program: ProgramNode, moduleName: String, file: String, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable) r: Array<SemanticDiagnostic>`
+
+Implemented (FEL-3116). This module gates indexing and arithmetic on any
+expression whose local type is a raw pointer. Dereference, address-of, the
+low-level intrinsics, extern and `unsafe fun` calls, function values of
+those, global initializers and the mutable-global rule are checked in
+`lexical_semantic.seen` (`semanticCheckUnsafeOperation`), which owns the
+scoped bindings and declaration details they need. Both run only for modules
+off the unmigrated list.
+
+Planned relaxation, not to be forgotten: `&x` needs `unsafe` today because it
+produces an untracked raw address. Once the reference checker (work item B)
+gives `&x` a checked reference type, `&x` producing that reference must
+become safe, as in Rust; only a cast of it to a raw pointer stays unsafe.
 
 ### `typechecker/region_checker.seen` (work item G)
 

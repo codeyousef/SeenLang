@@ -641,9 +641,14 @@ Foundations**.
   Earlier compilers only wrote a comment into the generated IR and kept
   compiling. The diagnostic names the operation, the file, line and column,
   and how to fix it. `unsafe fun` (and `@unsafe` on methods) is new syntax; its
-  body is an unsafe context and calling it requires one. There is no opt-out:
-  the rule applies to all code, and the standard library marks its own raw
-  operations with `unsafe`. See `docs/migration/unsafe-enforcement.md`.
+  body is an unsafe context and calling it requires one. Taking a function
+  value of an extern or unsafe function, reading a mutable global of an
+  unsynchronised type and assigning a mutable global also need `unsafe`, and
+  global initializers are checked. There is no opt-out: the rule applies to
+  all code. Write `unsafe` once, at the binding: a pointer-free foreign
+  declaration marked `@safe` is called like any Seen function, and a
+  pointer-taking one gets a safe wrapper (`@safe` on a pointer signature is
+  `E_UNSAFE_SAFE_DECLARATION`). See `docs/migration/unsafe-enforcement.md`.
 - Queue version-branch CI behind its active run so publishing acceptance fixes
   preserves the verification already underway. Explicit `[replace-ci]` repair
   commits can replace a run with a proven obsolete configuration.
