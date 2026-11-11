@@ -3681,6 +3681,35 @@ void seen_arr_release_str(SeenArray* arr) {
     seen_arr_release(arr);
 }
 
+// Array<T>.clone() for element types that copy (scalars and, with
+// strings != 0, String: each element copy is a retain in rc mode). The new
+// array uses the same header and buffer allocators as Array<T>() and push,
+// so automatic drop releases it like any other array.
+void* seen_arr_clone_value(SeenArray* src, int32_t strings) {
+    int64_t element_size = src && src->element_size > 0 ? src->element_size : 8;
+    if (strings) element_size = (int64_t)sizeof(SeenString);
+    SeenArray* dst = seen_arr_new_with_size_ptr(element_size);
+    if (!src || src->len <= 0 || !src->data) return dst;
+    if (src->len > INT64_MAX / element_size) {
+        seen_oom_abort("Array clone size overflow", INT64_MAX);
+    }
+    int64_t bytes = src->len * element_size;
+    if (src->len > dst->cap) {
+        void* grown = seen_array_buffer_try_realloc(dst,
+            dst->cap * element_size, bytes);
+        if (!grown) seen_oom_abort("Array clone", bytes);
+        dst->data = grown;
+        dst->cap = src->len;
+    }
+    memcpy(dst->data, src->data, (size_t)bytes);
+    dst->len = src->len;
+    if (strings && seen_string_rc_active()) {
+        SeenString* items = (SeenString*)dst->data;
+        for (int64_t i = 0; i < dst->len; i++) seen_str_retain(items[i]);
+    }
+    return dst;
+}
+
 void seen_arr_free(SeenArray* arr) {
     if (!arr) return;
     seen_arr_release(arr);

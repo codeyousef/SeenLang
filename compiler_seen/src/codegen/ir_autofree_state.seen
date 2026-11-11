@@ -1136,3 +1136,79 @@ fun dropStringStatementEndState(output: StringBuilder, mark: Int,
     emitDropStringFlushTemps(output, getFeatureRegBoxImpl(), mark,
         terminated)
 }
+
+// ---- clone() on value and owned types (E6) --------------------------------
+// String is a value type: s.clone() is the same copy as "let t = s" (the
+// consumer retains). Array<T>.clone() of Copy or String elements is a real
+// copy. Every other clone() a class does not define is rejected at compile
+// time in plain words instead of failing to link or yielding a wrong value.
+// Returns "" when the call is not handled here.
+
+fun cloneValueElementType(elementType: String) r: Int {
+    if elementType == "String" { return 2 }
+    if elementType == "Int" or elementType == "Int64" or
+        elementType == "Int32" or elementType == "UInt" or
+        elementType == "UInt64" or elementType == "Float" or
+        elementType == "Float64" or elementType == "Bool" or
+        elementType == "Char" or elementType == "Byte" {
+        return 1
+    }
+    return 0
+}
+
+fun cloneReject(receiverText: String, reason: String, fix: String) r: Void {
+    println("error[E_CLONE_UNSUPPORTED]: " + dropStatementPositionText() +
+        ": '" + receiverText + ".clone()' is not available: " + reason +
+        ". " + fix)
+    processExit(1)
+}
+
+fun tryLowerCloneState(ctx: CodegenLoweringContext, output: StringBuilder,
+    expr: ParserExpressionNode, varNames: Array<String>) r: String {
+
+    if expr.callee != "clone" or expr.arguments.length() != 0 { return "" }
+    let receiverExpr = dropMethodReceiverExpr(expr)
+    if receiverExpr.kind == "None" { return "" }
+    let receiverName = dropExprVariableName(receiverExpr)
+    var receiverText = receiverName
+    if receiverText == "" { receiverText = "value" }
+    let receiverType = inferLoweredExpressionType(ctx, receiverExpr)
+    if receiverType == "String" {
+        return lowerExpression(ctx, receiverExpr)
+    }
+    if receiverType.startsWith("Array<") and receiverType.endsWith(">") {
+        let elementType = receiverType.substring(6,
+            receiverType.length() - 1)
+        let elementKind = cloneValueElementType(elementType)
+        if elementKind == 0 {
+            cloneReject(receiverText, "its elements (" + elementType +
+                ") are owned objects and a deep copy of owned elements is " +
+                "not available yet",
+                "Build the new array yourself: push a new " + elementType +
+                " for each element.")
+            return ""
+        }
+        let arrayReg = lowerExpression(ctx, receiverExpr)
+        let resultReg = getNextRegFn(getFeatureRegBoxImpl())
+        var stringFlag = "0"
+        if elementKind == 2 { stringFlag = "1" }
+        output.append("  " + resultReg +
+            " = call ptr @seen_arr_clone_value(ptr " + arrayReg + ", i32 " +
+            stringFlag + ")\n")
+        return resultReg
+    }
+    let classIdx = findStructReg(receiverType, getGlobalStructNamesImpl())
+    if classIdx >= 0 and not receiverType.contains("<") {
+        let methodNames = getGlobalStructMethodNamesImpl()
+        if classIdx < methodNames.length() {
+            let names = "," + methodNames[classIdx] + ","
+            if names.contains(",clone,") { return "" }
+        }
+        cloneReject(receiverText, "class " + receiverType +
+            " has no clone() method, and a class instance is owned: it " +
+            "never copies by itself",
+            "Write fun clone() r: " + receiverType + " in " + receiverType +
+            " to say how to copy it, or add @derive(Clone).")
+    }
+    return ""
+}

@@ -3,7 +3,7 @@
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
 import codegen.ir_drop_glue.{dropGlueActive, dropTempMark}
-import codegen.ir_autofree_state.{dropStringNoteProducedState, dropStringInterpolationState, dropMoveStructLiteralFieldsState, dropMoveExprListState, dropTryManualFreeState, dropAfterUserFreeState, dropAfterMethodCallState}
+import codegen.ir_autofree_state.{tryLowerCloneState, dropStringNoteProducedState, dropStringInterpolationState, dropMoveStructLiteralFieldsState, dropMoveExprListState, dropTryManualFreeState, dropAfterUserFreeState, dropAfterMethodCallState}
 import codegen.ir_array_literal_driver.{generateArrayLiteralState}
 import codegen.ir_await_driver.{generateAwaitExpressionState}
 import codegen.ir_binary_driver.{generateBinaryState}
@@ -291,6 +291,10 @@ fun generateExpressionState(ctx: CodegenLoweringContext,
         return callReg
     }
     if expr.kind == "MethodCall" {
+        let cloneReg = tryLowerCloneState(ctx, output, expr, varNames)
+        if cloneReg != "" {
+            return cloneReg
+        }
         if not dropGlueActive() {
             return generateMethodCallState(ctx, output, expr, varNames,
                 varRegs, varTypes, stringConstants)

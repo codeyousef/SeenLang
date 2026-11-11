@@ -148,6 +148,25 @@ timeout --foreground --kill-after=5s 300s bash "$ASAN_RUNNER" \
 grep -Fq "$MEMORY_PASS" "$asan_log" ||
     fail "no PASS line under AddressSanitizer"
 
+# clone(): values copy, owned objects are rejected in plain words.
+CLONE_TEST="$ROOT_DIR/tests/fixtures/string-value/clone_values.seen"
+compile_program clone "$CLONE_TEST" fast
+run_program clone fast "PASS: clone copies strings and arrays of values (leaked 0)"
+for source in "$ROOT_DIR"/tests/fixtures/string-value/invalid/*.seen; do
+    name="$(basename "$source" .seen)"
+    log="$WORK_DIR/invalid-$name.log"
+    if run_compiler compile "$source" "$WORK_DIR/invalid-$name" --fast \
+        "${COMMON_FLAGS[@]}" >"$log" 2>&1; then
+        fail "$name was accepted"
+    fi
+    while IFS= read -r code; do
+        grep -Fq "error[$code]" "$log" || fail "$name: expected $code (see $log)"
+    done < <(sed -n 's|^// EXPECT: ||p' "$source")
+    while IFS= read -r text; do
+        grep -Fq -- "$text" "$log" || fail "$name: expected text '$text'"
+    done < <(sed -n 's|^// EXPECT-TEXT: ||p' "$source")
+done
+
 # Generated code: headered literals, inline retain/release, the rc switch.
 IR="$WORK_DIR/release.ll"
 find "$WORK_DIR/ir-memory-release" -type f -name '*.ll' -print0 |
