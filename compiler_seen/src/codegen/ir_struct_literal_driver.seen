@@ -19,6 +19,7 @@ import codegen.ir_type_layout.{getLlvmTypeSizeImpl, computeStructSizeFromLayoutI
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl, eraseFloatingWordImpl}
 import codegen.ir_assignment_gen.{coerceMethodCallHandleAssignmentImpl}
 import codegen.type_registry_core.{findStructReg}
+import codegen.ir_assignment_coerce.{optionStoreInnerTypeCoreImpl, coerceOptionStoreValueCoreImpl}
 
 fun inferStructLiteralFieldTypeFromValueExprState(
     valueExpr: ParserExpressionNode, varNames: Array<String>,
@@ -254,6 +255,27 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
                 fieldReg = coerceMethodCallHandleAssignmentImpl(output,
                     getFeatureRegBoxImpl(), fieldType, fieldValueSeenType,
                     rawFieldReg, fieldValueExpr.kind, fieldReg,
+                    getGlobalStructNamesImpl())
+            }
+        }
+        if dropGlueActive() and fieldExpr.operands.length() > 0 and
+            fieldType == "i64" and structIdx >= 0 {
+            // A T? field holds an Option box like every other T? slot.
+            // Literals used to store the raw handle (or 0 for null), which
+            // every reader then misread as a box; drop glue must see boxes.
+            let optionFieldType = getSeenFieldTypeState(structName, fieldName)
+            let optionInner = optionStoreInnerTypeCoreImpl(optionFieldType)
+            var optionInnerBase = optionInner
+            let optionGenericOpen = optionInner.indexOf("<")
+            if optionGenericOpen > 0 {
+                optionInnerBase = optionInner.substring(0, optionGenericOpen)
+            }
+            if optionInner != "" and
+                findStructReg(optionInnerBase, getGlobalStructNamesImpl()) >= 0 {
+                fieldReg = coerceOptionStoreValueCoreImpl(output,
+                    getFeatureRegBoxImpl(), optionFieldType,
+                    inferLoweredExpressionType(ctx, fieldExpr.operands[0]),
+                    fieldReg, fieldExpr.operands[0].kind,
                     getGlobalStructNamesImpl())
             }
         }

@@ -14,16 +14,20 @@ import codegen.ir_decl_state_driver.{captureLateUserDeclareState, applyLateUserD
 import codegen.ir_method_array_mutator_emit.{emitPoolFreeFromValueSlotImpl}
 import codegen.ir_optimization.{getNextRegFn, getNextBlockFn}
 import codegen.type_registry_core.{getPoolEligibleClassSizeReg, findStructReg}
-import codegen.ir_codegen_global_state.{getPreAllocatedVarCountWithGlobalStateImpl, getPreAllocatedVarNameWithGlobalStateImpl, getPreAllocatedVarTypeWithGlobalStateImpl, findActiveVariableIndexWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructSizesImpl, getGlobalStructLayoutsImpl, getGlobalStructFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, getStringConstantPrefixWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl}
+import codegen.ir_codegen_global_state.{getPreAllocatedVarCountWithGlobalStateImpl, getPreAllocatedVarNameWithGlobalStateImpl, getPreAllocatedVarTypeWithGlobalStateImpl, findActiveVariableIndexWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructSizesImpl, getGlobalStructLayoutsImpl, getGlobalStructFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, getGlobalStructFieldNamesImpl, getStringConstantPrefixWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl}
 import codegen.ir_codegen_feature_state.{getFeatureReprCClassNamesImpl, getFeatureCResourceClassesImpl, getFeatureCResourceDestructorsImpl, getFeatureRegBoxImpl, getFeatureBlockBoxImpl, getFeatureEnumTypeNamesImpl, getFeatureUnionTypesImpl, getFeatureInheritanceChildNamesImpl, getFeatureInheritanceParentNamesImpl, appendFeatureGeneratedDefinitionImpl, getFeatureGeneratedDefinitionsImpl, getFeatureInsideUnsafeImpl, getFeatureEnumVariantNamesImpl, getFeatureEnumVariantCountImpl, getFeatureFuncBorrowParamsImpl}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType}
 import codegen.ir_path_expr.{buildChainedPathExprImpl}
 import codegen.ir_enum_lookup.{isEnumVariantImpl}
 import codegen.ir_variable_gen.{getExprVariableNameImpl}
-import codegen.ir_drop_glue.{dropGlueActive, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType}
+import codegen.ir_generic_aggregate.{genericAggregateClassCountImpl, genericAggregateClassParameterTableImpl}
+import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl}
+import codegen.ir_string_collect.{extractStructFieldTypesImpl}
+import codegen.ir_drop_glue.{dropGlueActive, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase}
 
 var g_dropExcludedCache: String = ""
 var g_dropExcludedCacheStamp: Int = -1
+var g_dropGenericTableCount: Int = -1
 
 // Point the glue builder at the current module's type registry. The list of
 // classes glue must not touch is rebuilt only when one of its sources grew.
@@ -38,9 +42,20 @@ fun dropBindCurrentModuleState() r: Void {
         enums.length() * 13 + unions.length() * 17 +
         children.length() * 19 + parents.length() * 23
     if stamp != g_dropExcludedCacheStamp {
-        g_dropExcludedCache = reprC + "|" + cResources + "|" + enums + "|" +
+        // @c_resource classes are owners under the general rules; their
+        // glue calls the declared destructor (dropBindCResources).
+        g_dropExcludedCache = reprC + "|" + enums + "|" +
             unions + "|" + children + "|" + parents
         g_dropExcludedCacheStamp = stamp
+    }
+    dropBindCResources(cResources, getFeatureCResourceDestructorsImpl())
+    let classCount = genericAggregateClassCountImpl()
+    if classCount != g_dropGenericTableCount {
+        let genericNames = Array<String>()
+        let genericParams = Array<String>()
+        genericAggregateClassParameterTableImpl(genericNames, genericParams)
+        dropBindGenericParameters(genericNames, genericParams)
+        g_dropGenericTableCount = classCount
     }
     dropBindRegistry(getGlobalStructNamesImpl(), getGlobalStructLayoutsImpl(),
         getGlobalStructFieldTypesImpl(), getGlobalStructSizesImpl(),
@@ -67,13 +82,22 @@ fun dropEnsureGlueState(typeName: String) r: Void {
     dropGlueNoteDefinitionsLength(
         getFeatureGeneratedDefinitionsImpl().length())
     let userDropClasses = dropTakeUserDropClasses()
-    if userDropClasses.length() == 0 { return }
+    let destructors = dropTakeDestructors()
+    if userDropClasses.length() == 0 and destructors.length() == 0 { return }
     let lateState = captureLateUserDeclareState()
     let noArguments = Array<String>()
     var i = 0
     while i < userDropClasses.length() {
         recordLateUserDeclareIntoStateImpl(userDropClasses[i] + "_drop",
             "void", noArguments, 1, lateState)
+        i = i + 1
+    }
+    let handleArgument = Array<String>()
+    handleArgument.push("i64")
+    i = 0
+    while i < destructors.length() {
+        recordLateUserDeclareIntoStateImpl(destructors[i], "void",
+            handleArgument, 0, lateState)
         i = i + 1
     }
     applyLateUserDeclareState(lateState)
@@ -115,6 +139,127 @@ fun dropMoveOutOfExprState(output: StringBuilder, expr: ParserExpressionNode,
         dropOwnerReg(entry))
 }
 
+// Root binding of a field path ("a" for a.b.c), or "".
+fun dropFieldPathRoot(expr: ParserExpressionNode) r: String {
+    if expr.kind == "Variable" or expr.kind == "VarExpr" {
+        return dropExprVariableName(expr)
+    }
+    if expr.kind != "MemberAccess" { return "" }
+    if expr.operands.length() > 0 { return dropFieldPathRoot(expr.operands[0]) }
+    if expr.literalValue == "" { return "" }
+    let dot = expr.literalValue.indexOf(".")
+    if dot < 0 { return expr.literalValue }
+    return expr.literalValue.substring(0, dot)
+}
+
+// True for a field path a.b... whose root is an owner local: using it where
+// ownership is required moves the field out of its object (O7).
+fun dropExprIsOwnerFieldPathState(expr: ParserExpressionNode,
+    varNames: Array<String>) r: Bool {
+
+    if expr.kind != "MemberAccess" { return false }
+    let root = dropFieldPathRoot(expr)
+    if root == "" or root == "this" { return false }
+    let idx = findActiveVariableIndexWithGlobalStateImpl(varNames, root)
+    return dropFindOwner(root, idx) >= 0
+}
+
+// Byte offset and LLVM type ("offset|type") of a field of a class or
+// generic class, or "" when unknown.
+fun dropFieldSlotInfoState(receiverType: String, fieldName: String)
+    r: String {
+
+    let base = dropGenericBase(receiverType)
+    let classIdx = findStructReg(base, getGlobalStructNamesImpl())
+    if classIdx < 0 { return "" }
+    let names = getGlobalStructFieldNamesImpl()
+    let layouts = getGlobalStructLayoutsImpl()
+    if classIdx >= names.length() or classIdx >= layouts.length() {
+        return ""
+    }
+    let layout = layouts[classIdx]
+    let layoutFields = extractStructFieldTypesImpl(layout)
+    var fieldIdx = 0
+    var start = 0
+    let list = names[classIdx]
+    var found = -1
+    while start <= list.length() and found < 0 {
+        var stop = list.indexOf(",", start)
+        if stop < 0 { stop = list.length() }
+        if list.substring(start, stop) == fieldName { found = fieldIdx }
+        fieldIdx = fieldIdx + 1
+        start = stop + 1
+    }
+    if found < 0 or found >= layoutFields.length() { return "" }
+    let offset = computeStructFieldOffsetFromLayoutImpl(layout, found,
+        getGlobalStructNamesImpl(), layouts, getGlobalStructSizesImpl())
+    if offset < 0 { return "" }
+    return offset.toString() + "|" + layoutFields[found]
+}
+
+// O7 partial move: the field named by an owner-rooted path leaves its
+// object, so empty the field slot; the object keeps its other fields and
+// is dropped with them at its scope exit.
+fun dropDetachOwnerFieldState(ctx: CodegenLoweringContext,
+    output: StringBuilder, expr: ParserExpressionNode,
+    varNames: Array<String>) r: Void {
+
+    if not dropGlueActive() { return }
+    if not dropExprIsOwnerFieldPathState(expr, varNames) { return }
+    let fieldType = inferLoweredExpressionType(ctx, expr)
+    if dropKindOfTypeState(fieldType) == 0 { return }
+    var receiverExpr = ParserExpressionNode.new()
+    if expr.operands.length() > 0 {
+        receiverExpr = expr.operands[0]
+    } else {
+        receiverExpr = buildChainedPathExprImpl(expr.literalValue)
+    }
+    if receiverExpr.kind == "None" { return }
+    let receiverType = inferLoweredExpressionType(ctx, receiverExpr)
+    let info = dropFieldSlotInfoState(receiverType, expr.variableName)
+    if info == "" { return }
+    let bar = info.indexOf("|")
+    let offset = info.substring(0, bar)
+    let slotType = info.substring(bar + 1, info.length())
+    if slotType != "i64" and slotType != "ptr" { return }
+    let receiverReg = lowerExpression(ctx, receiverExpr)
+    if not receiverReg.startsWith("%") { return }
+    let objectReg = getNextRegFn(getFeatureRegBoxImpl())
+    output.append("  " + objectReg + " = inttoptr i64 " + receiverReg +
+        " to ptr\n")
+    let fieldReg = getNextRegFn(getFeatureRegBoxImpl())
+    output.append("  " + fieldReg + " = getelementptr inbounds i8, ptr " +
+        objectReg + ", i64 " + offset + "\n")
+    if slotType == "ptr" {
+        output.append("  store ptr null, ptr " + fieldReg + " ; moved field\n")
+    } else {
+        output.append("  store i64 0, ptr " + fieldReg + " ; moved field\n")
+    }
+}
+
+// A use that requires ownership: a named owner moves (slot zeroed), an
+// owner-rooted field moves out of its object (field zeroed).
+fun dropMoveOutOfExprCtxState(ctx: CodegenLoweringContext,
+    output: StringBuilder, expr: ParserExpressionNode,
+    varNames: Array<String>) r: Void {
+
+    if not dropGlueActive() { return }
+    dropMoveOutOfExprState(output, expr, varNames)
+    dropDetachOwnerFieldState(ctx, output, expr, varNames)
+}
+
+fun dropMoveExprListCtxState(ctx: CodegenLoweringContext,
+    output: StringBuilder, exprs: Array<ParserExpressionNode>,
+    varNames: Array<String>) r: Void {
+
+    if not dropGlueActive() { return }
+    var i = 0
+    while i < exprs.length() {
+        dropMoveOutOfExprCtxState(ctx, output, exprs[i], varNames)
+        i = i + 1
+    }
+}
+
 fun dropMoveExprListState(output: StringBuilder,
     exprs: Array<ParserExpressionNode>, varNames: Array<String>) r: Void {
 
@@ -127,15 +272,17 @@ fun dropMoveExprListState(output: StringBuilder,
 }
 
 // Field values of a struct literal move into the new object.
-fun dropMoveStructLiteralFieldsState(output: StringBuilder,
-    expr: ParserExpressionNode, varNames: Array<String>) r: Void {
+fun dropMoveStructLiteralFieldsState(ctx: CodegenLoweringContext,
+    output: StringBuilder, expr: ParserExpressionNode,
+    varNames: Array<String>) r: Void {
 
     if not dropGlueActive() { return }
     var i = 0
     while i < expr.arguments.length() {
         let fieldExpr = expr.arguments[i]
         if fieldExpr.operands.length() > 0 {
-            dropMoveOutOfExprState(output, fieldExpr.operands[0], varNames)
+            dropMoveOutOfExprCtxState(ctx, output, fieldExpr.operands[0],
+                varNames)
         }
         i = i + 1
     }
@@ -204,11 +351,15 @@ fun dropMethodCallReturnsOwnerState(ctx: CodegenLoweringContext,
             methodName == "swapRemove" or methodName == "clone"
     }
     if receiverType == "String" { return methodName == "split" }
-    if receiverType == "" or receiverType.contains("<") or
-        receiverType.contains("?") {
+    if receiverType == "" or receiverType.contains("?") { return false }
+    let receiverBase = dropGenericBase(receiverType)
+    if receiverBase == "HashMap" or receiverBase == "BTreeMap" or
+        receiverBase == "Vec" or receiverBase == "Map" or
+        receiverBase == "Option" or receiverBase == "Result" or
+        receiverBase == "StringHashMap" or receiverBase == "LinkedList" {
         return false
     }
-    return findStructReg(receiverType, getGlobalStructNamesImpl()) >= 0
+    return findStructReg(receiverBase, getGlobalStructNamesImpl()) >= 0
 }
 
 // Design table 3.9, decided from the initialiser alone:
@@ -372,6 +523,7 @@ fun dropValueReplacesOwnerState(ctx: CodegenLoweringContext,
     varTypes: Array<String>) r: Bool {
 
     if valueExpr.kind == "Literal" { return true }
+    if dropExprIsOwnerFieldPathState(valueExpr, varNames) { return true }
     return dropInitializerShapeState(ctx, valueExpr, varNames, varTypes) != 0
 }
 
@@ -547,7 +699,8 @@ fun dropNoteCallArgumentState(ctx: CodegenLoweringContext,
 
     if not dropGlueActive() { return }
     if dropCalleeOwnsArgumentState(funcName, argIdx) {
-        dropMoveOutOfExprState(output, argExpr, varNames)
+        // The argument value is already in a register: empty its source.
+        dropMoveOutOfExprCtxState(ctx, output, argExpr, varNames)
         return
     }
     if dropCalleeIsConstructorState(funcName) { return }
@@ -560,19 +713,21 @@ fun dropNoteCallArgumentState(ctx: CodegenLoweringContext,
 
 // A plain call returned: apply the moves its callee's conventions require
 // and drop the temporaries that were only borrowed by it.
-fun dropAfterCallState(output: StringBuilder, expr: ParserExpressionNode,
-    varNames: Array<String>, tempMark: Int, terminated: Bool) r: Void {
+fun dropAfterCallState(ctx: CodegenLoweringContext, output: StringBuilder,
+    expr: ParserExpressionNode, varNames: Array<String>, tempMark: Int,
+    terminated: Bool) r: Void {
 
     if not dropGlueActive() { return }
     if dropCalleeIsConstructorState(expr.callee) {
-        dropMoveExprListState(output, expr.arguments, varNames)
+        dropMoveExprListCtxState(ctx, output, expr.arguments, varNames)
         dropTempDiscardSince(tempMark)
         return
     }
     var argIdx = 0
     while argIdx < expr.arguments.length() {
         if dropCalleeOwnsArgumentState(expr.callee, argIdx) {
-            dropMoveOutOfExprState(output, expr.arguments[argIdx], varNames)
+            dropMoveOutOfExprCtxState(ctx, output, expr.arguments[argIdx],
+                varNames)
         }
         argIdx = argIdx + 1
     }
@@ -615,11 +770,21 @@ fun dropAfterMethodCallState(ctx: CodegenLoweringContext,
             receiverType = inferLoweredExpressionType(ctx, receiverExpr)
         }
     }
+    if receiverType.startsWith("HashMap<") {
+        // The map keeps the value it is given.
+        if methodName == "insert" or methodName == "put" or
+            methodName == "set" or methodName == "tryPut" or
+            methodName == "tryInsert" {
+            dropMoveExprListCtxState(ctx, output, expr.arguments, varNames)
+        }
+        dropTempDiscardSince(tempMark)
+        return
+    }
     if receiverType.startsWith("Array<") {
         if methodName == "push" or methodName == "insert" or
             methodName == "set" or methodName == "add" or
             methodName == "append" or methodName == "pushFront" {
-            dropMoveExprListState(output, expr.arguments, varNames)
+            dropMoveExprListCtxState(ctx, output, expr.arguments, varNames)
         }
         // A built-in container may keep what it was given.
         dropTempDiscardSince(tempMark)
@@ -633,7 +798,7 @@ fun dropAfterMethodCallState(ctx: CodegenLoweringContext,
         while argIdx < expr.arguments.length() {
             if dropCalleeOwnsArgumentState(owner + "_" + methodName,
                 argIdx) {
-                dropMoveOutOfExprState(output, expr.arguments[argIdx],
+                dropMoveOutOfExprCtxState(ctx, output, expr.arguments[argIdx],
                     varNames)
             }
             argIdx = argIdx + 1
@@ -744,6 +909,10 @@ fun emitOwnedCResourceCleanupState(output: StringBuilder,
     // automatic drops first (nothing unless drop mode is on), then the
     // @c_resource destructors.
     dropReturnEdgeState(output, skipVar)
+    // Under automatic drop @c_resource values are ordinary owners whose glue
+    // calls the destructor; the legacy per-function cleanup would run it a
+    // second time.
+    if dropGlueActive() { return }
     let cResourceClasses = getFeatureCResourceClassesImpl()
     if cResourceClasses == "" { return }
     var i = 0
@@ -817,4 +986,13 @@ fun emitAutoFreeLocalsState(output: StringBuilder, varNames: Array<String>,
     }
 
     emitOwnedCResourceCleanupState(output, varNames, varRegs, skipVar)
+}
+
+// return of an owner-rooted field (return obj.part): the value leaves its
+// object before the object is dropped on the return edge (O7).
+fun dropDetachReturnedFieldState(ctx: CodegenLoweringContext,
+    output: StringBuilder, returnValue: ParserExpressionNode,
+    varNames: Array<String>) r: Void {
+
+    dropDetachOwnerFieldState(ctx, output, returnValue, varNames)
 }

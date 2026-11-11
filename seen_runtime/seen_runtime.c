@@ -6993,16 +6993,16 @@ static int BTreeMap_compare_string(SeenString a, SeenString b) {
 // Helper: create Option<V> as Some(value) or None
 static int64_t BTreeMap_make_some(int64_t value) {
     // Option layout: { i1 hasValue, i64 value }
-    uint8_t* opt = (uint8_t*)seen_try_malloc(16);
-    if (!opt) seen_oom_abort("BTreeMap Option<Int> Some", 16);
+    /* The compiler Option heap ABI: a 24-byte pool box, released by
+     * compiler-emitted code with seen_pool_free(box, 24). */
+    uint8_t* opt = (uint8_t*)seen_pool_alloc(24);
     *opt = 1;  // hasValue = true
     *(int64_t*)(opt + 8) = value;
     return (int64_t)opt;
 }
 
 static int64_t BTreeMap_make_none(void) {
-    uint8_t* opt = (uint8_t*)seen_try_malloc(16);
-    if (!opt) seen_oom_abort("BTreeMap Option<Int> None", 16);
+    uint8_t* opt = (uint8_t*)seen_pool_alloc(24);
     *opt = 0;  // hasValue = false
     return (int64_t)opt;
 }
@@ -10227,6 +10227,31 @@ static void hashmap_grow_str(SeenHashMapStr* map) {
     map->states = new_states;
     map->capacity = new_cap;
     map->tombstones = 0;
+}
+
+/* Automatic drop of a compiler-owned HashMap<K, V> (FEL-3118). Every map
+ * variant shares the SeenHashMap header layout { keys, values, states,
+ * capacity, length, tombstones }. key_size/value_size are 8 or 16 (String).
+ * drop_value, when given, is the value type's drop glue and is called for
+ * every occupied slot of an 8-byte value column. */
+void seen_hashmap_release(void* mapPtr, int64_t key_size,
+    int64_t value_size, void (*drop_value)(int64_t)) {
+    SeenHashMap* map = (SeenHashMap*)mapPtr;
+    if (!map) return;
+    if ((key_size != 8 && key_size != 16) ||
+        (value_size != 8 && value_size != 16)) {
+        fputs("seen_hashmap_release: invalid map geometry\n", stderr);
+        abort();
+    }
+    if (drop_value && value_size == 8) {
+        int64_t* values = (int64_t*)map->values;
+        for (int64_t i = 0; i < map->capacity; i++) {
+            if (map->states[i] == 1) drop_value(values[i]);
+        }
+    }
+    hashmap_release_storage(map->keys, map->values, map->states,
+        map->capacity, (size_t)key_size, (size_t)value_size);
+    seen_runtime_free_budgeted(map, (int64_t)sizeof(SeenHashMap));
 }
 
 void* HashMap_new_str(void) {

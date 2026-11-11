@@ -62,6 +62,12 @@ POSITIVE=(
     "moves|$ROOT_DIR/tests/memory/test_drop_moves.seen|PASS: automatic drop frees moved, reassigned, temporary and own values exactly once"
     "order|$ROOT_DIR/tests/memory/test_drop_order.seen|PASS: automatic drop order: drop(), fields, then locals in reverse"
     "accounting|$FIXTURES/auto_drop.seen|PASS: automatic drop restores class destruction accounting"
+    "generics-options|$ROOT_DIR/tests/memory/test_drop_generics_options.seen|PASS: automatic drop of generic instances and Option values restores the baseline"
+    "maps|$ROOT_DIR/tests/memory/test_drop_maps.seen|PASS: automatic drop of HashMap storage and values restores the baseline"
+    "chain|$ROOT_DIR/tests/memory/test_drop_chain.seen|PASS: a 10-million-node list and a generic chain drop iteratively"
+    "partial-moves|$ROOT_DIR/tests/memory/test_drop_partial_moves.seen|PASS: partial moves drop the remaining fields exactly once"
+    "c-resource|$ROOT_DIR/tests/memory/test_drop_c_resource.seen|PASS: @c_resource destructors run exactly once under automatic drop"
+    "conventions|$ROOT_DIR/tests/codegen/test_param_convention_field_access.seen|PASS: fields are read and written correctly through own, move, borrow and ref parameters"
 )
 
 PROBE_LOG="$WORK_DIR/probe.log"
@@ -152,6 +158,11 @@ for fixture in free_borrow_parameter free_field free_borrow_binding; do
     fi
     grep -Fq 'E_DROP_NOT_OWNER' "$log" ||
         fail "$fixture was rejected without E_DROP_NOT_OWNER (see $log)"
+    # The ownership checker reports it; codegen is only a backstop and must
+    # never add a second report for the same statement.
+    count=$(grep -c 'E_DROP_NOT_OWNER' "$log" || true)
+    [ "$count" -eq 1 ] ||
+        fail "$fixture reported E_DROP_NOT_OWNER $count times (see $log)"
 done
 
 echo "PASS: automatic drop contract (locals, fields, arrays, exits, moves, temporaries, own parameters, order, E_DROP_NOT_OWNER)"
