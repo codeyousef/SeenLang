@@ -200,7 +200,23 @@ the return label `r`. `link` and `Link` are left to work item L.
 | `outside` | `خارج` | `fuera` | `外側` | `снаружи` | `外面` |
 | `promote` | `ترقية` | `promover` | `昇格` | `повысить` | `提升` |
 
-## 9. Initialiser shapes for the section 3.9 table
+## 9. Non-Latin scripts: struct literals and null
+
+Both matter to the 3.9 table, because "literal or constructor" must be
+recognised the same way in every keyword language.
+
+- `Name{ field: value }` is a `StructLiteral` (`literalType` is the type
+  name) in every script. Names starting with an ASCII capital are recognised
+  as before; names starting with any non-ASCII character (Arabic, CJK,
+  Cyrillic) are recognised by the `{ NAME :` lookahead, and the empty form
+  `Name{}` only for a class declared earlier in the same file. Before this
+  fix such literals were parsed as UI trailing blocks.
+- Every spelling of null (`null`, `عدم`, `空`, `ноль`, `nulo`) reaches the
+  parser with the token value `null` (the lexer normalises it), so null is
+  always `kind == "VarExpr"` with `variableName == "null"`, as it has been
+  for English.
+
+## 10. Initialiser shapes for the section 3.9 table
 
 The parser does not classify initialisers; work item S does. The expression
 kinds that correspond to the rows of the table are:
@@ -212,7 +228,7 @@ kinds that correspond to the rows of the table are:
 | field, element, safe navigation | `MemberAccess`, `IndexAccess`, `SafeNavigation` |
 | `if`/`when` expression | `IfExpression`, `WhenExpression` |
 
-## 10. Diagnostics
+## 11. Diagnostics
 
 Syntax errors for the new constructs are reported through the normal frontend
 diagnostics with these codes: `E_SYNTAX_REF_BINDING`, `E_SYNTAX_FOR_REF`,
@@ -224,7 +240,7 @@ The parser stores each one in the tree as a marker item (`ItemNode` with
 any other pass runs. Passes that walk `program.items` never see them on a
 successful parse.
 
-## 11. Seeing the AST
+## 12. Seeing the AST
 
 `SEEN_TRACE_PARSER=1 seen check file.seen` prints one line per function and
 method. The safety facts are appended to it: `receiver=ref`, `returns=borrow`
@@ -232,7 +248,7 @@ and `safety=[ ref:x for_ref:y region outside promote ]` (constructs in source
 order). `tests/misc_root_tests/seen_safety_syntax_contract.sh` asserts on
 these lines.
 
-## 12. Known side effects and gaps
+## 13. Known side effects and gaps
 
 - A function that carries `receiver_convention` or `return_convention` has a
   decorator, and the dead-code pass skips unused-parameter warnings (W003) for
@@ -241,3 +257,6 @@ these lines.
   (only `move:` and `borrow:`), so a free function with a `ref` or `own`
   parameter of class type passes `seen check` but fails in the optimizer. This
   predates the parser work and belongs to the shared-kernel and drop items.
+- Diagnostic columns for statements that start with a non-ASCII keyword can
+  be wrong (a Japanese `参照 x = 5` on column 5 reports column 1). The line
+  is right; the column comes from the lexer's token position.
