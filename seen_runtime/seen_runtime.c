@@ -5441,6 +5441,13 @@ int64_t StringBuilder_length(void* s) {
 // Clear StringBuilder
 void StringBuilder_clear_impl(void* s) {
     StringBuilder* sb = (StringBuilder*)s;
+    // rc mode: every part holds one count (a copy or an owned piece).
+    if (seen_string_rc_active() && sb && sb->parts) {
+        SeenString* parts = (SeenString*)sb->parts->data;
+        for (int64_t i = 0; i < sb->parts->len; i++) {
+            seen_str_release(parts[i]);
+        }
+    }
     StringBuilder_clear(sb);  // Call inline version
 }
 
@@ -5498,7 +5505,7 @@ int64_t StringBuilder_appendFloat(void* s, double f) {
     StringBuilder* sb = (StringBuilder*)s;
     char buf[64];
     int len = fast_f64_to_buf(buf, f);
-    char* data = (char*)seen_pool_alloc(len + 1);
+    char* data = seen_runtime_alloc_pool_chars(len, "StringBuilder_appendFloat");
     memcpy(data, buf, len + 1);
     SeenString str = { len, data };
     sb->totalLength += len;
