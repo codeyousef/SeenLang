@@ -88,6 +88,17 @@ it again would be rejected until the whole library is migrated. This is the
 one known interim soundness gap. It closes when the list is empty, which the
 0.23.0 release gate requires.
 
+The borrow checker narrows the gap for collections (accepted interim
+choice, kept until the standard-library collections are migrated): a method
+of a type from an unmigrated module whose receiver is unannotated and whose
+name says it mutates (`push`, `pop`, `insert`, `remove`, `clear`, `set`,
+`sort`, ...; `bcBuiltinMethodMutates`) is treated as `ref this`, and one
+whose name says it stores (`push`, `insert`, `set`, `put`, `add`, ...;
+`bcBuiltinMethodStores`) takes its borrowing parameters as `own`. So a
+library collection cannot be grown while borrowed or iterated, or made to
+hold a borrow, before it is migrated. This is stricter than the kernel and
+never weaker. Delete it with the list.
+
 ### Syntax the frozen seed accepts
 
 Compiler sources are compiled by the frozen seed (`bootstrap/stage1_frozen`,
@@ -232,6 +243,14 @@ types belong to T1 and go in the existing `semantic_registry.seen`.
 `lastUseLines`, `lastUseColumns`) and
 `computeFunctionLiveness(function: FunctionNode) r: FunctionLiveness`.
 Only the borrow checker uses liveness; B may reshape that module freely.
+
+Also: `collectBorrowDisjointnessRequests(...) r: Array<BorrowDisjointnessRequest>`
+lists the runtime `i != j` checks of rule A4 (array path and the two index
+expressions) for code generation; it recomputes them, so no channel from the
+checker is needed. Until codegen emits the check,
+`borrowDisjointnessLoweringAvailable()` is false and each request is also
+reported as `E_BORROW_EXCLUSIVE_OVERLAP`. Function-type conventions are read
+with `functionTypeParameterConvention` (ownership_rules.seen).
 
 ### `typechecker/unsafe_checker.seen` (work item U)
 
