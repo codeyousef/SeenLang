@@ -111,7 +111,9 @@ for removed in '--safety=legacy' '--safety=strict' '--safety=warn'; do
 done
 help_log="$WORK_DIR/help.log"
 run_compiler 0 --help >"$help_log" 2>&1 || true
-if grep -Eiq 'safety|UNMIGRATED' "$help_log"; then
+# The capped runner's own containment read-back names this scope
+# (seen-safety-mode); only the compiler's help text is under test.
+if grep -v '^memory_guard\[' "$help_log" | grep -Eiq 'safety|UNMIGRATED'; then
     fail "--help mentions a safety knob or the internal switch"
 fi
 
