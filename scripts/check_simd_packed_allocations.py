@@ -5,6 +5,10 @@ import sys
 from pathlib import Path
 
 
+SAFETY_HELPERS = {'__seen_nullchk', '__seen_nullchk_ptr', '__seen_sdiv',
+                  '__seen_srem', '__seen_udiv', '__seen_urem'}
+
+
 def check(directory):
     files = sorted(directory.glob('*.ll'))
     if directory.is_symlink() or not 1 <= len(files) <= 128:
@@ -30,6 +34,11 @@ def check(directory):
             target = re.search(r'@([^\s(]+)\(', instruction)
             if target is None:
                 raise ValueError('indirect call in packed-kernel evidence')
+            # The compiler's per-module safety helpers (null-handle and
+            # division-by-zero traps) are internal, alwaysinline and never
+            # allocate; they fold into a compare and a cold branch.
+            if target[1] in SAFETY_HELPERS:
+                continue
             result.add(target[1])
         return result
     allowed = {'unsafePackedGet': set(), 'packedSet': {'packedIndexGeometryValid'},
