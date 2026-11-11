@@ -3,6 +3,7 @@
 // bootstrap compilers do not need to lower self-hosted field stores for them.
 
 import parser.real_parser.{ProgramNode, ClassNode, FunctionNode, StatementNode}
+import parser.real_parser.{ParserExpressionNode}
 import codegen.ir_generic_call_type.{resetGenericCallTypesImpl}
 import codegen.ir_codegen_target_state.{resetForeignScalarAbiImpl}
 import str.string.{StringBuilder}
@@ -423,6 +424,41 @@ fun getGlobalFuncNamesImpl() r: Array<String> {
 
 fun getGlobalFuncRetTypesImpl() r: Array<String> {
     return funcRetTypes
+}
+
+// A place the ownership operations may read and write: a variable, field
+// or element. The checker has already required index expressions to be
+// names or literals, so evaluating the place twice is safe.
+fun ownershipIntrinsicPlaceImpl(expr: ParserExpressionNode) r: Bool {
+    if expr.kind == "VarExpr" or expr.kind == "Variable" {
+        var name = expr.variableName
+        if name == "" { name = expr.literalValue }
+        return name != "" and name != "null"
+    }
+    if expr.kind == "MemberAccess" {
+        return expr.literalValue != "" or expr.operands.length() > 0
+    }
+    if expr.kind == "IndexAccess" { return expr.operands.length() >= 2 }
+    return false
+}
+
+// Compiler-known ownership operations (design O6): 1 take(place),
+// 2 replace(place, value), 3 swap(place, place); 0 for any other call,
+// including a call of a declared function with the same name.
+fun ownershipIntrinsicCallKind(expr: ParserExpressionNode) r: Int {
+    if expr.kind != "Call" { return 0 }
+    var kind = 0
+    if expr.callee == "take" and expr.arguments.length() == 1 { kind = 1 }
+    if expr.callee == "replace" and expr.arguments.length() == 2 { kind = 2 }
+    if expr.callee == "swap" and expr.arguments.length() == 2 { kind = 3 }
+    if kind == 0 { return 0 }
+    if getFunctionReturnTypeStateImpl(expr.callee, funcNames,
+        funcRetTypes) != "" { return 0 }
+    if not ownershipIntrinsicPlaceImpl(expr.arguments[0]) { return 0 }
+    if kind == 3 and not ownershipIntrinsicPlaceImpl(expr.arguments[1]) {
+        return 0
+    }
+    return kind
 }
 
 fun getFunctionReturnTypeWithGlobalStateImpl(name: String) r: String {
