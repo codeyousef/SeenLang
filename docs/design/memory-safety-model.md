@@ -704,6 +704,10 @@ follow and are what deliver objective 2.
 
 ## 10. Open questions for the owner
 
+Questions 1, 2 and 4, rule O3 for `String` and the last sentence of O4 are
+superseded by `docs/design/safety-ergonomics.md` (inferred conventions,
+value-type strings, inferred linkability).
+
 1. **Is `String` owned or implicitly copyable?** Recommendation: owned, with
    explicit `.clone()`, from the first release so its meaning never changes.
    Its drop glue stays a no-op until the runtime can tell literals from heap
