@@ -127,6 +127,10 @@ cleanup() {
 }
 trap cleanup EXIT
 export SEEN_DATA_PATH="$ROOT_DIR/languages"
+# Temporary (FEL-3125, design section 8): this repository's old-style suites
+# compile under the internal unmigrated switch. New memory-safety tests set it
+# to 0 themselves. The 0.23.0 release gate fails while this line exists.
+export SEEN_INTERNAL_UNMIGRATED_TESTS="${SEEN_INTERNAL_UNMIGRATED_TESTS:-1}"
 
 if [ ! -x "$COMPILER" ]; then
     echo "ERROR: Compiler not found at $COMPILER"

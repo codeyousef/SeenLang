@@ -30,6 +30,8 @@ import typechecker.semantic_registry.{semanticNormalizeModuleIdentity}
 import typechecker.gpu_annotations.{gpuFunctionStage}
 import typechecker.gpu_module_frontend.{gpuCheckModule}
 import typechecker.safety_mode.{moduleSafetyLevel, safetyLevelStrict}
+import typechecker.ownership_rules.{callerViewParameterConvention,
+    conventionTransfersOwnership}
 import typechecker.local_types.{LocalTypeTable, resolveLocalTypes}
 import typechecker.ownership_checker.{checkOwnershipModule}
 import typechecker.borrow_checker.{checkBorrowsModule}
@@ -473,6 +475,8 @@ fun registerSemanticFunction(result: LexicalSemanticResult,
         function.decorators)
     registerSemanticDecoratorGenerics(result.registry, canonical,
         function.decorators)
+    // The registry records the declared convention word; callers interpret
+    // it through typechecker/ownership_rules.seen.
     var parameterIndex = 0
     while parameterIndex < function.params.length() {
         let rawType = function.params[parameterIndex].paramType.typeName
@@ -791,7 +795,10 @@ fun semanticCallArgumentTransfersOwnership(result: LexicalSemanticResult,
     }
     let ownership = result.registry.callParameterOwnership(moduleName, callee, argumentIndex)
     if owned { releaseJsonText(callee) }
-    return ownership != "borrow" and ownership != "ref"
+    // An unannotated parameter borrows, for every callee. A caller on the
+    // temporary unmigrated list keeps the older consume-by-default rule.
+    return conventionTransfersOwnership(callerViewParameterConvention(
+        ownership, moduleSafetyLevel(moduleName)))
 }
 
 fun semanticSimdShuffleIndexValid(expression: ParserExpressionNode, lanes: Int) r: Bool {
