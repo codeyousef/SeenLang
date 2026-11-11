@@ -1,4 +1,4 @@
-import codegen.source_coverage_state.{beginSourceCoverageModule}
+import codegen.source_coverage_state.{beginSourceCoverageModule, setBoundsSiteDebugAssertEnabled}
 import codegen.source_coverage_model.{SourceCoverageRegion, SourceCoverageFunction}
 import codegen.source_coverage_encoding.{coverageFilenames}
 import codegen.source_coverage_emit.{emitSourceCoverageRecords}
@@ -8854,6 +8854,21 @@ fun discoverImportsFromSourceText(paths: Array<String>, processedPaths: Array<St
     return
 }
 
+// Array, string and buffer indexing is checked by default. --no-bounds-check
+// opts a build out and --bounds-check stays accepted. Compiler self-builds keep
+// the unchecked lowering for now, explicitly: the frozen seed cannot emit the
+// checks, so Stage 2 and Stage 3 would otherwise stop matching, and the
+// compiler's own hot loops would pay for guards this change does not measure.
+fun boundsChecksEnabledForGraph(modulePaths: Array<String>) r: Bool {
+    if g_noBoundsCheckCli == 1 {
+        return false
+    }
+    if g_boundsCheckCli == 1 {
+        return true
+    }
+    return not moduleGraphContainsCompilerSources(modulePaths)
+}
+
 fun moduleGraphContainsCompilerSources(modulePaths: Array<String>) r: Bool {
     var idx = 0
     while idx < modulePaths.length() {
@@ -13757,6 +13772,7 @@ var g_O2Mode = 0
 // CLI flags for safety checks (Int, not Bool -- Stage1 limitation)
 var g_panicOnOverflowCli = 0
 var g_boundsCheckCli = 0
+var g_noBoundsCheckCli = 0
 var g_simdReportFullCli = false
 var g_warnUnusedResultCli = 0
 // Emit GLSL flag for debugging shader generation
@@ -13913,9 +13929,10 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
     if g_panicOnOverflowCli == 1 {
         generator.setPanicOnOverflow(true)
     }
-    if g_boundsCheckCli == 1 {
-        generator.setBoundsCheckEnabled(1)
-    }
+    // Index checks are decided per module graph once discovery has run; see
+    // boundsChecksEnabledForGraph. The explicit flag still arms debug_assert.
+    generator.setBoundsCheckEnabled(0)
+    setBoundsSiteDebugAssertEnabled(g_boundsCheckCli)
     if g_warnUnusedResultCli == 1 {
         generator.setWarnUnusedResult(1)
     }
@@ -14301,6 +14318,11 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
     println("  [Pass 0] Discovering module graph...")
     let pass0Start = getTraceTimeSeconds()
     var modulePaths = collectModulePaths(resolvedInput, false)
+    if boundsChecksEnabledForGraph(modulePaths) {
+        generator.setBoundsCheckEnabled(1)
+        // Checked and unchecked objects of one module must never share a key.
+        cacheSignature = cacheSignature + "|indexChecks=1"
+    }
     let importGraph = buildCompilerImportScanGraph(modulePaths, language)
     let importGraphIdentities = compilerImportGraphIdentities(modulePaths)
     let graphOrder = Array<Int>()
@@ -17174,6 +17196,11 @@ fun jitRunCommand(inputFile: String, verbose: Bool, language: String,
         println("  [Pass 1] Scanning declarations...")
     }
     var modulePaths = collectModulePaths(jitInput, not verbose)
+    if boundsChecksEnabledForGraph(modulePaths) {
+        generator.setBoundsCheckEnabled(1)
+    } else {
+        generator.setBoundsCheckEnabled(0)
+    }
     if verbose {
         println("    Found " + modulePaths.length().toString() + " modules")
     }
@@ -17885,6 +17912,7 @@ fun parseCompileCli(argv: Array<String>) r: CliArguments {
     addCliOptionAlias(flags, flagNames, "--fast", "--fast")
     addCliOptionAlias(flags, flagNames, "--O2", "--O2")
     addCliOptionAlias(flags, flagNames, "--bounds-check", "--bounds-check")
+    addCliOptionAlias(flags, flagNames, "--no-bounds-check", "--no-bounds-check")
     addCliOptionAlias(flags, flagNames, "--panic-on-overflow", "--panic-on-overflow")
     addCliOptionAlias(flags, flagNames, "--warn-unused-result", "--warn-unused-result")
     addCliOptionAlias(flags, flagNames, "--emit-glsl", "--emit-glsl")
@@ -18443,6 +18471,7 @@ fun main() r: Int {
         if parsed.hasOption("--fast") { g_fastMode = 1 }
         if parsed.hasOption("--O2") { g_O2Mode = 1 }
         if parsed.hasOption("--bounds-check") { g_boundsCheckCli = 1 }
+        if parsed.hasOption("--no-bounds-check") { g_noBoundsCheckCli = 1 }
         if parsed.hasOption("--panic-on-overflow") { g_panicOnOverflowCli = 1 }
         if parsed.hasOption("--warn-unused-result") { g_warnUnusedResultCli = 1 }
         if parsed.hasOption("--emit-glsl") {

@@ -61,7 +61,8 @@ Common options:
 | `--emit-llvm` | Preserve per-module LLVM IR beside the requested output |
 | `--emit-module-ir-dir <dir>` | Emit raw per-module LLVM IR into `<dir>` for packaging/cross-build tools |
 | `--stop-after-ir` | Stop after `--emit-module-ir-dir`; requires an IR output directory |
-| `--bounds-check` | Enable bounds checks in supported lowering paths |
+| `--no-bounds-check` | Turn off the default bounds checks on array, string and buffer indexing. An out-of-range index is then undefined behaviour; use only for measured hot code |
+| `--bounds-check` | Accepted for compatibility: bounds checks are on by default. Still enables `debug_assert` |
 | `--null-safety` | Enable null-safety checks in supported lowering paths |
 | `--no-fork` | Disable parallel IR/optimization steps |
 | `--jobs <n>` | Bound parallel IR-generation workers |

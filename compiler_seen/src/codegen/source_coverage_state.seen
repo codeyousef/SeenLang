@@ -2,6 +2,7 @@
 import str.string.{StringBuilder}
 import codegen.source_coverage_model.{SourceCoverageRegion, SourceCoverageFunction}
 import codegen.source_coverage_emit.{emitSourceCoverageRecords}
+import codegen.ir_optimization.{getNextRegFn}
 
 var sourceCoverageEnabled: Bool = false
 var sourceCoveragePath: String = ""
@@ -15,7 +16,100 @@ var sourceCoverageLine: Int = 0
 var sourceCoverageColumn: Int = 1
 var sourceCoverageCounterCount: Int = 0
 
+// Bounds-check site state (FEL-3115). It lives beside the coverage position
+// tracker because both follow the module path and the statement being lowered.
+var boundsSiteEnabled: Int = 0
+var boundsSiteDebugAssert: Int = 0
+var boundsSitePath: String = ""
+var boundsSiteLine: Int = 0
+var boundsSiteCount: Int = 0
+
+fun setBoundsSiteChecksEnabled(enabled: Int) r: Void { boundsSiteEnabled = enabled }
+fun boundsSiteChecksEnabled() r: Bool { return boundsSiteEnabled == 1 }
+fun setBoundsSiteDebugAssertEnabled(enabled: Int) r: Void { boundsSiteDebugAssert = enabled }
+fun boundsSiteDebugAssertEnabled() r: Int { return boundsSiteDebugAssert }
+
+// Trailing call arguments naming the source position of the current site.
+fun boundsSiteLocationArgs() r: String {
+    boundsSiteCount = boundsSiteCount + 1
+    return ", ptr @__seen_bounds_src, i64 " + boundsSiteLine.toString()
+}
+
+// Branch to a cold trap when indexReg is not below lenReg (unsigned, so a
+// negative index also fails). Earlier values still dominate the ok block.
+fun emitBoundsSiteFailBranch(output: StringBuilder, regBox: Array<Int>,
+    indexReg: String, lenReg: String) r: Void {
+    let oobReg = getNextRegFn(regBox)
+    let suffix = oobReg.substring(1, oobReg.length())
+    let failLabel = "bounds_fail_" + suffix
+    let okLabel = "bounds_ok_" + suffix
+    output.append("  " + oobReg + " = icmp uge i64 " + indexReg + ", " + lenReg + "\n")
+    output.append("  br i1 " + oobReg + ", label %" + failLabel + ", label %" + okLabel + ", !prof !197\n")
+    output.append(failLabel + ":\n")
+    output.append("  call void @seen_bounds_fail(i64 " + indexReg + ", i64 " + lenReg +
+        boundsSiteLocationArgs() + ")\n")
+    output.append("  unreachable\n")
+    output.append(okLabel + ":\n")
+}
+
+// Inline guard for a SeenArray header pointer.
+fun emitBoundsSiteArrayGuard(output: StringBuilder, regBox: Array<Int>,
+    arrayReg: String, indexReg: String) r: Void {
+    if arrayReg == "" or arrayReg == "0" or arrayReg == "null" or indexReg == "" { return }
+    let lenPtrReg = getNextRegFn(regBox)
+    output.append("  " + lenPtrReg + " = getelementptr inbounds %SeenArray, ptr " + arrayReg + ", i32 0, i32 0\n")
+    let lenReg = getNextRegFn(regBox)
+    output.append("  " + lenReg + " = load i64, ptr " + lenPtrReg + ", !tbaa !108, !range !187\n")
+    emitBoundsSiteFailBranch(output, regBox, indexReg, lenReg)
+}
+
+// Null-tolerant guard for helper-backed array methods; the runtime reads the length.
+fun emitBoundsSiteArrayGuardCall(output: StringBuilder, arrayReg: String,
+    indexReg: String) r: Void {
+    if boundsSiteEnabled != 1 { return }
+    if arrayReg == "" or arrayReg == "0" or arrayReg == "null" or indexReg == "" { return }
+    output.append("  call void @seen_arr_bounds_guard(ptr " + arrayReg + ", i64 " + indexReg +
+        boundsSiteLocationArgs() + ")\n")
+}
+
+// Inline guard for a byte index into a %SeenString value.
+fun emitBoundsSiteStringGuard(output: StringBuilder, regBox: Array<Int>,
+    stringReg: String, indexReg: String) r: Void {
+    if boundsSiteEnabled != 1 or stringReg == "" or indexReg == "" { return }
+    var lenReg: String = "0"
+    if stringReg != "zeroinitializer" {
+        lenReg = getNextRegFn(regBox)
+        output.append("  " + lenReg + " = extractvalue %SeenString " + stringReg + ", 0\n")
+    }
+    emitBoundsSiteFailBranch(output, regBox, indexReg, lenReg)
+}
+
+fun boundsSiteHexDigit(value: Int) r: String {
+    let digits = "0123456789ABCDEF"
+    return digits.substring(value, value + 1)
+}
+
+// Define the module's source-path constant once every site has been lowered.
+fun finishBoundsSiteModule(output: StringBuilder) r: Void {
+    if boundsSiteCount <= 0 { return }
+    boundsSiteCount = 0
+    // Every byte is hex-escaped, so the path needs no quoting rules.
+    var escaped: String = ""
+    var byteCount: Int = 0
+    while byteCount < boundsSitePath.length() and byteCount < 1024 {
+        let value = boundsSitePath.byteAt(byteCount)
+        escaped = escaped + "\\" + boundsSiteHexDigit((value / 16) % 16) + boundsSiteHexDigit(value % 16)
+        byteCount = byteCount + 1
+    }
+    let total = byteCount + 1
+    output.append("\n@__seen_bounds_src = private unnamed_addr constant [" + total.toString() +
+        " x i8] c\"" + escaped + "\\00\", align 1\n")
+}
+
 fun beginSourceCoverageModule(path: String, enabled: Bool) r: Void {
+    boundsSitePath = path
+    boundsSiteLine = 0
+    boundsSiteCount = 0
     sourceCoverageEnabled = enabled
     sourceCoverageError = false
     sourceCoveragePath = path
@@ -68,6 +162,7 @@ fun coverageIncrement(output: StringBuilder, counter: Int, amount: String) r: Vo
 }
 
 fun coverSourceStatement(output: StringBuilder, line: Int, column: Int) r: Void {
+    if line > 0 { boundsSiteLine = line }
     if line <= 0 or not sourceCoverageActive() or sourceCoverageCurrent < 0 { return }
     sourceCoverageLine = line
     sourceCoverageColumn = column
@@ -127,6 +222,7 @@ fun coverSourceBranch(output: StringBuilder, condition: String) r: Void {
 }
 
 fun finishSourceCoverageModule(output: StringBuilder) r: Void {
+    finishBoundsSiteModule(output)
     if sourceCoverageActive() and sourceCoverageFunctions.length() > 0 {
         emitSourceCoverageRecords(output, sourceCoveragePath, sourceCoverageFunctions)
     }

@@ -3145,11 +3145,66 @@ SEEN_WEAK SeenString trim(SeenString text) {
 // Array Functions (implementations for LLVM backend linking)
 // ============================================================================
 
+// ============================================================================
+// Bounds-check failures (FEL-3115)
+// ============================================================================
+
+// Set by programs compiled with index checks: accessors that otherwise return
+// a default value for an out-of-range index stop the program instead.
+static int g_seen_bounds_strict = 0;
+
+void seen_bounds_strict_enable(void) {
+    g_seen_bounds_strict = 1;
+}
+
+void seen_bounds_fail(int64_t idx, int64_t len, const char* file, int64_t line) {
+    fflush(stdout);
+    if (file && file[0] != '\0' && line > 0) {
+        fprintf(stderr, "PANIC: index out of bounds: index=%lld, length=%lld at %s:%lld\n",
+                (long long)idx, (long long)len, file, (long long)line);
+    } else if (file && file[0] != '\0') {
+        fprintf(stderr, "PANIC: index out of bounds: index=%lld, length=%lld in %s\n",
+                (long long)idx, (long long)len, file);
+    } else {
+        fprintf(stderr, "PANIC: index out of bounds: index=%lld, length=%lld\n",
+                (long long)idx, (long long)len);
+    }
+    abort();
+}
+
+static void seen_bounds_strict_fail(const char* what, int64_t idx, int64_t len) {
+    fflush(stdout);
+    fprintf(stderr, "PANIC: index out of bounds: index=%lld, length=%lld (%s)\n",
+            (long long)idx, (long long)len, what);
+    abort();
+}
+
+#define SEEN_BOUNDS_STRICT_CHECK(what, idx, len) \
+    do { \
+        if (g_seen_bounds_strict && ((idx) < 0 || (idx) >= (len))) \
+            seen_bounds_strict_fail((what), (int64_t)(idx), (int64_t)(len)); \
+    } while (0)
+
+// Insertion accepts idx == len (append).
+#define SEEN_BOUNDS_STRICT_CHECK_INSERT(what, idx, len) \
+    do { \
+        if (g_seen_bounds_strict && ((idx) < 0 || (idx) > (len))) \
+            seen_bounds_strict_fail((what), (int64_t)(idx), (int64_t)(len)); \
+    } while (0)
+
+// Guard emitted before helper-backed array methods. A null array keeps the
+// helper's own behaviour.
+void seen_arr_bounds_guard(SeenArray* arr, int64_t idx, const char* file, int64_t line) {
+    if (!arr) return;
+    if (idx < 0 || idx >= arr->len) seen_bounds_fail(idx, arr->len, file, line);
+}
+
 static long g_arr_get_str_count = 0;
 SeenString seen_arr_get_str(SeenArray a, int64_t idx) {
     g_arr_get_str_count++;
     // Note: codegen may set element_size=8 for String arrays; this is harmless
     // since this function uses sizeof(SeenString) for indexing regardless
+    SEEN_BOUNDS_STRICT_CHECK("Array", idx, a.len);
     if (idx < 0 || idx >= a.len) {
         SeenString empty = { 0, "" };
         return empty;
@@ -3529,7 +3584,7 @@ void seen_byte_array_append(void* handle, void* other_handle) {
 int64_t seen_byte_array_get(void* handle, int64_t index) {
     SeenByteArray* bytes = (SeenByteArray*)handle;
     if (!bytes || index < 0 || index >= bytes->len) {
-        fprintf(stderr, "ByteArray index out of bounds\n");
+        fprintf(stderr, "PANIC: ByteArray index out of bounds: index=%lld, length=%lld\n", (long long)index, (long long)(bytes ? bytes->len : 0));
         abort();
     }
     return (int64_t)bytes->data[index];
@@ -3538,7 +3593,7 @@ int64_t seen_byte_array_get(void* handle, int64_t index) {
 void seen_byte_array_set(void* handle, int64_t index, int64_t value) {
     SeenByteArray* bytes = (SeenByteArray*)handle;
     if (!bytes || index < 0 || index >= bytes->len) {
-        fprintf(stderr, "ByteArray index out of bounds\n");
+        fprintf(stderr, "PANIC: ByteArray index out of bounds: index=%lld, length=%lld\n", (long long)index, (long long)(bytes ? bytes->len : 0));
         abort();
     }
     bytes->data[index] = (uint8_t)(value & 255);
@@ -3683,7 +3738,7 @@ static void seen_primitive_check_index(SeenPrimitiveBuffer* buffer,
                                        int64_t index,
                                        const char* label) {
     if (!buffer || index < 0 || index >= buffer->len) {
-        fprintf(stderr, "%s index out of bounds\n", label);
+        fprintf(stderr, "PANIC: %s index out of bounds: index=%lld, length=%lld\n", label, (long long)index, (long long)(buffer ? buffer->len : 0));
         abort();
     }
 }
@@ -4052,6 +4107,7 @@ void Array_set(SeenArray* arr, int64_t index, void* element) {
 
 // Direct i64 set - avoids alloca in caller (prevents stack overflow in tight loops)
 void seen_arr_set_i64(SeenArray* arr, int64_t index, int64_t val) {
+    if (arr) SEEN_BOUNDS_STRICT_CHECK("Array", index, arr->len);
     if (!arr || index < 0 || index >= arr->len) return;
     if (arr->element_size == (int64_t)sizeof(int64_t)) {
         ((int64_t*)arr->data)[index] = val;
@@ -4103,11 +4159,13 @@ SeenArray* seen_arr_new_filled_double(int64_t count, double value) {
 
 // Direct double set - avoids alloca in caller
 void seen_arr_set_double(SeenArray* arr, int64_t index, double val) {
+    if (arr) SEEN_BOUNDS_STRICT_CHECK("Array", index, arr->len);
     if (!arr || index < 0 || index >= arr->len) return;
     ((double*)arr->data)[index] = val;
 }
 
 void seen_arr_set_str(SeenArray* arr, int64_t index, SeenString s) {
+    if (arr) SEEN_BOUNDS_STRICT_CHECK("Array", index, arr->len);
     if (!arr || index < 0 || index >= arr->len) return;
     if (arr->element_size != (int64_t)sizeof(SeenString)) {
         arr->element_size = sizeof(SeenString);
@@ -4116,6 +4174,7 @@ void seen_arr_set_str(SeenArray* arr, int64_t index, SeenString s) {
 }
 
 FrontendDiagnostic* seen_arr_get_diag(SeenArray a, int64_t idx) {
+    SEEN_BOUNDS_STRICT_CHECK("Array", idx, a.len);
     if (idx < 0 || idx >= a.len) {
         static FrontendDiagnostic empty = { { 0, "" }, 0, 0, { 0, "" }, { 0, "" } };
         return &empty;
@@ -4129,6 +4188,7 @@ void* seen_arr_get_ptr(SeenArray a, int64_t idx) {
         fprintf(stderr, "seen_arr_get_ptr: element_size mismatch (%ld)\n", (long)a.element_size);
         abort();
     }
+    SEEN_BOUNDS_STRICT_CHECK("Array", idx, a.len);
     if (idx < 0 || idx >= a.len) {
         return NULL;
     }
@@ -4142,6 +4202,7 @@ void* seen_arr_get_element(SeenArray a, int64_t idx) {
         fprintf(stderr, "seen_arr_get_element: invalid element_size (%ld)\n", (long)a.element_size);
         abort();
     }
+    SEEN_BOUNDS_STRICT_CHECK("Array", idx, a.len);
     if (idx < 0 || idx >= a.len) {
         return NULL;
     }
@@ -4153,6 +4214,7 @@ void* seen_arr_get_element(SeenArray a, int64_t idx) {
 // Used to deserialize integer/pointer fields from a byte array
 int64_t seen_arr_get_i64(SeenArray* arr, int64_t idx) {
     if (!arr) return 0;
+    SEEN_BOUNDS_STRICT_CHECK("Array", idx, arr->len);
     if (idx < 0 || idx >= arr->len) return 0;
     // Assume elements are stored as i64 (8 bytes each)
     if (arr->element_size == sizeof(int64_t)) {
@@ -4181,6 +4243,7 @@ SeenString seen_arr_get_str_ptr(SeenArray* a, int64_t idx) {
     static SeenString empty = { 0, "" };
     if (!a) return empty;
     // Note: codegen may set element_size=8 for String arrays; harmless
+    SEEN_BOUNDS_STRICT_CHECK("Array", idx, a->len);
     if (idx < 0 || idx >= a->len) {
         return empty;
     }
@@ -4190,6 +4253,7 @@ SeenString seen_arr_get_str_ptr(SeenArray* a, int64_t idx) {
 FrontendDiagnostic* seen_arr_get_diag_ptr(SeenArray* a, int64_t idx) {
     static FrontendDiagnostic empty = { { 0, "" }, 0, 0, { 0, "" }, { 0, "" } };
     if (!a) return &empty;
+    SEEN_BOUNDS_STRICT_CHECK("Array", idx, a->len);
     if (idx < 0 || idx >= a->len) {
         return &empty;
     }
@@ -4206,6 +4270,7 @@ void* seen_arr_get_ptr_ptr(SeenArray* a, int64_t idx) {
         fprintf(stderr, "  being accessed as if it were an Array of pointers.\n");
         abort();
     }
+    SEEN_BOUNDS_STRICT_CHECK("Array", idx, a->len);
     if (idx < 0 || idx >= a->len) {
         return NULL;
     }
@@ -4218,6 +4283,7 @@ void* seen_arr_get_element_ptr(SeenArray* a, int64_t idx) {
         fprintf(stderr, "seen_arr_get_element_ptr: invalid element_size (%ld)\n", (long)a->element_size);
         abort();
     }
+    SEEN_BOUNDS_STRICT_CHECK("Array", idx, a->len);
     if (idx < 0 || idx >= a->len) {
         return NULL;
     }
@@ -4484,6 +4550,29 @@ int64_t seen_byte_at(SeenString s, int64_t byte_idx) {
         return 0;
     }
     return (int64_t)(unsigned char)s.data[byte_idx];
+}
+
+// Checked String.charAt(): index counts code points. Fails when the index is
+// negative or not below the string's code point count.
+int64_t seen_char_at_checked(SeenString s, int64_t index, const char* file, int64_t line) {
+    const unsigned char* data = (const unsigned char*)s.data;
+    int64_t codepoint_idx = 0;
+    int64_t byte_idx = 0;
+    if (index >= 0) {
+        while (byte_idx < s.len && codepoint_idx < index) {
+            unsigned char c = data[byte_idx];
+            if ((c & 0x80) == 0) byte_idx += 1;
+            else if ((c & 0xE0) == 0xC0) byte_idx += 2;
+            else if ((c & 0xF0) == 0xE0) byte_idx += 3;
+            else if ((c & 0xF8) == 0xF0) byte_idx += 4;
+            else byte_idx += 1;
+            codepoint_idx++;
+        }
+    }
+    if (index < 0 || byte_idx >= s.len) {
+        seen_bounds_fail(index, seen_utf8_codepoint_count(s), file, line);
+    }
+    return seen_char_at(s, index);
 }
 
 // String.byteAt() method - byte-level access (generated by old stage1_frozen as @String_byteAt)
@@ -6570,12 +6659,14 @@ void Vec_push(void* vecPtr, int64_t value) {
 
 int64_t Vec_get(void* vecPtr, int64_t index) {
     SeenVec* vec = (SeenVec*)vecPtr;
+    SEEN_BOUNDS_STRICT_CHECK("Vec", index, vec->length);
     if (index < 0 || index >= vec->length) return 0;
     return vec->data[index];
 }
 
 void Vec_set(void* vecPtr, int64_t index, int64_t value) {
     SeenVec* vec = (SeenVec*)vecPtr;
+    SEEN_BOUNDS_STRICT_CHECK("Vec", index, vec->length);
     if (index < 0 || index >= vec->length) return;
     vec->data[index] = value;
 }
@@ -6664,6 +6755,7 @@ void Vec_reverse(void* vecPtr) {
 
 int64_t Vec_remove(void* vecPtr, int64_t index) {
     SeenVec* vec = (SeenVec*)vecPtr;
+    SEEN_BOUNDS_STRICT_CHECK("Vec", index, vec->length);
     if (index < 0 || index >= vec->length) return 0;
     int64_t removed = vec->data[index];
     for (int64_t i = index; i < vec->length - 1; i++) {
@@ -6675,6 +6767,7 @@ int64_t Vec_remove(void* vecPtr, int64_t index) {
 
 void Vec_insert(void* vecPtr, int64_t index, int64_t value) {
     SeenVec* vec = (SeenVec*)vecPtr;
+    SEEN_BOUNDS_STRICT_CHECK_INSERT("Vec", index, vec->length);
     if (index < 0 || index > vec->length) return;
     if (vec->length >= vec->capacity) {
         int64_t oldCap = vec->capacity;
@@ -7068,6 +7161,7 @@ int64_t Vec_tryPush_str(void* vecPtr, SeenString value) {
 
 SeenString Vec_get_str(void* vecPtr, int64_t index) {
     SeenVecStr* vec = (SeenVecStr*)vecPtr;
+    SEEN_BOUNDS_STRICT_CHECK("Vec", index, vec->length);
     if (index < 0 || index >= vec->length) {
         SeenString empty = {0, NULL};
         return empty;
@@ -7099,6 +7193,7 @@ void Vec_ensureCapacity_str(void* vecPtr, int64_t capacity) {
 
 void Vec_set_str(void* vecPtr, int64_t index, SeenString value) {
     SeenVecStr* vec = (SeenVecStr*)vecPtr;
+    SEEN_BOUNDS_STRICT_CHECK("Vec", index, vec->length);
     if (index < 0 || index >= vec->length) return;
     vec->data[index] = value;
 }
@@ -7150,6 +7245,7 @@ void Vec_reverse_str(void* vecPtr) {
 
 SeenString Vec_remove_str(void* vecPtr, int64_t index) {
     SeenVecStr* vec = (SeenVecStr*)vecPtr;
+    SEEN_BOUNDS_STRICT_CHECK("Vec", index, vec->length);
     if (index < 0 || index >= vec->length) {
         SeenString empty = {0, NULL};
         return empty;
@@ -7164,6 +7260,7 @@ SeenString Vec_remove_str(void* vecPtr, int64_t index) {
 
 void Vec_insert_str(void* vecPtr, int64_t index, SeenString value) {
     SeenVecStr* vec = (SeenVecStr*)vecPtr;
+    SEEN_BOUNDS_STRICT_CHECK_INSERT("Vec", index, vec->length);
     if (index < 0 || index > vec->length) return;
     if (vec->length >= vec->capacity) {
         int64_t oldCap = vec->capacity;
@@ -7284,12 +7381,14 @@ int64_t Vec_tryPush_float(void* vecPtr, double value) {
 
 double Vec_get_float(void* vecPtr, int64_t index) {
     SeenVecFloat* vec = (SeenVecFloat*)vecPtr;
+    SEEN_BOUNDS_STRICT_CHECK("Vec", index, vec->length);
     if (index < 0 || index >= vec->length) return 0.0;
     return vec->data[index];
 }
 
 void Vec_set_float(void* vecPtr, int64_t index, double value) {
     SeenVecFloat* vec = (SeenVecFloat*)vecPtr;
+    SEEN_BOUNDS_STRICT_CHECK("Vec", index, vec->length);
     if (index < 0 || index >= vec->length) return;
     vec->data[index] = value;
 }
@@ -7358,6 +7457,7 @@ void Vec_reverse_float(void* vecPtr) {
 
 double Vec_remove_float(void* vecPtr, int64_t index) {
     SeenVecFloat* vec = (SeenVecFloat*)vecPtr;
+    SEEN_BOUNDS_STRICT_CHECK("Vec", index, vec->length);
     if (index < 0 || index >= vec->length) return 0.0;
     double removed = vec->data[index];
     for (int64_t i = index; i < vec->length - 1; i++) {
@@ -7369,6 +7469,7 @@ double Vec_remove_float(void* vecPtr, int64_t index) {
 
 void Vec_insert_float(void* vecPtr, int64_t index, double value) {
     SeenVecFloat* vec = (SeenVecFloat*)vecPtr;
+    SEEN_BOUNDS_STRICT_CHECK_INSERT("Vec", index, vec->length);
     if (index < 0 || index > vec->length) return;
     if (vec->length >= vec->capacity) {
         int64_t oldCap = vec->capacity;
@@ -13700,6 +13801,7 @@ void seen_small_vec_push_str(int64_t handle, int64_t value) {
 
 int64_t seen_small_vec_get_i64(int64_t handle, int64_t index) {
     SeenSmallVec *sv = (SeenSmallVec *)handle;
+    if (sv) SEEN_BOUNDS_STRICT_CHECK("SmallVec", index, sv->length);
     if (!sv || index < 0 || index >= sv->length) return 0;
     int64_t *buf = sv_get_ptr(sv);
     return buf[index];

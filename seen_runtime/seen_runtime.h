@@ -258,6 +258,10 @@ SeenString seen_char_to_owned_string(int64_t c);
 
 // Get character at index (returns code point)
 int64_t seen_char_at(SeenString s, int64_t index);
+int64_t seen_char_at_checked(SeenString s, int64_t index, const char* file, int64_t line);
+void seen_bounds_fail(int64_t idx, int64_t len, const char* file, int64_t line);
+void seen_arr_bounds_guard(SeenArray* arr, int64_t idx, const char* file, int64_t line);
+void seen_bounds_strict_enable(void);
 
 // Char to Int conversion (identity since Char is stored as i64)
 int64_t Char_toInt(int64_t c);
