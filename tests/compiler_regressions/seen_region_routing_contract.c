@@ -301,11 +301,48 @@ static void test_region_handles(void) {
     CHECK(seen_region_try_deref_handle(live) == 0);
 }
 
+// --- link segments and the memory budget -----------------------------------
+
+// Link segments are charged to the Seen memory budget when mapped and a
+// reclaimed unit is credited back exactly.
+static void test_link_budget(void) {
+    const int64_t size = 1016;                      // stride 1024, fresh class
+    seen_link_free(seen_link_alloc(8));             // create this thread's heap
+    int64_t used_before = seen_memory_used_bytes();
+    void* objects[12];
+    for (int i = 0; i < 12; i++) objects[i] = seen_link_alloc(size);
+    CHECK(seen_memory_used_bytes() == used_before + (256 << 10));
+    // Inside a routed region link objects still come from the link allocator.
+    void* region = seen_region_scope_enter(0, 0);
+    void* inside = seen_link_alloc(size);
+    CHECK(seen_region_owns(inside) == 0);
+    seen_link_free(inside);
+    seen_region_scope_exit(region);
+
+    int64_t reclaimed_before = seen_link_reclaimed_bytes();
+    for (int j = 3; j <= 7; j++) {
+        int64_t retired_before = seen_link_retired_count();
+        void* slot = objects[j];
+        for (;;) {
+            seen_link_free(slot);
+            if (seen_link_retired_count() != retired_before) break;
+            slot = seen_link_alloc(size);
+            CHECK(slot == objects[j]);
+        }
+    }
+    CHECK(seen_link_reclaimed_bytes() == reclaimed_before + 4096);
+    CHECK(seen_memory_used_bytes() == used_before + (256 << 10) - 4096);
+    for (int i = 0; i < 12; i++) {
+        if (i < 3 || i > 7) seen_link_free(objects[i]);
+    }
+}
+
 int main(int argc, char** argv) {
     seen_runtime_init(argc, argv);
     test_pool_and_malloc_routing();
     test_array_routing();
     test_bulk_release_and_unwind();
+    test_link_budget();
     CHECK(child_panics(exit_wrong_order, "is not the innermost live routed region"));
     test_region_handles();
     printf("PASS: seen region routing contract (%d checks)\n", checks_run);
