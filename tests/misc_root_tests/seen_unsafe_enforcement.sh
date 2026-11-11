@@ -105,7 +105,7 @@ for entry in "${REJECTED[@]}"; do
 done
 
 value_log="$WORK_DIR/safe-value.log"
-run_compiler check "$FIXTURES/valid/safe_extern_value.seen" >"$value_log" 2>&1 ||
+run_compiler check "$FIXTURES/valid/foreign_function_value.seen" >"$value_log" 2>&1 ||
     fail "a @safe foreign function value was rejected" "$value_log"
 
 # `@safe` is a promise only a pointer-free foreign signature can make.
