@@ -3,7 +3,8 @@
 // list, and prints what they report. Driven by
 // tests/misc_root_tests/seen_safety_ownership_contract.sh.
 //
-// Usage: safety_ownership_driver [--types] <file.seen>...
+// Usage: safety_ownership_driver [--types] [--repeat] <file.seen>...
+// --repeat runs the two passes 20 more times, to measure their cost.
 // Output, one line each:
 //   FILE <path>
 //   PARSE-ERROR <path>
@@ -30,7 +31,7 @@ fun driverPrintDiagnostics(diagnostics: Array<SemanticDiagnostic>) r: Int {
     return diagnostics.length()
 }
 
-fun driverCheckFile(path: String, showTypes: Bool) r: Int {
+fun driverCheckFile(path: String, showTypes: Bool, repeats: Int) r: Int {
     println("FILE " + path)
     if not exists(path) {
         println("PARSE-ERROR " + path)
@@ -63,6 +64,14 @@ fun driverCheckFile(path: String, showTypes: Bool) r: Int {
     count = count + driverPrintDiagnostics(table.diagnostics)
     count = count + driverPrintDiagnostics(checkOwnershipModule(
         frontend.program, moduleName, path, registry, table))
+    var repeat = 0
+    while repeat < repeats {
+        let again = resolveLocalTypes(frontend.program, moduleName, path,
+            registry)
+        let _ = checkOwnershipModule(frontend.program, moduleName, path,
+            registry, again)
+        repeat = repeat + 1
+    }
     println("DONE " + count.toString())
     return 0
 }
@@ -70,20 +79,24 @@ fun driverCheckFile(path: String, showTypes: Bool) r: Int {
 fun main() r: Int {
     let argv = args()
     var showTypes = false
+    var repeats = 0
     var failures = 0
     var files = 0
     var i = 1
     while i < argv.length() {
         if argv[i] == "--types" {
             showTypes = true
+        } else if argv[i] == "--repeat" {
+            repeats = 20
         } else {
-            failures = failures + driverCheckFile(argv[i], showTypes)
+            failures = failures + driverCheckFile(argv[i], showTypes,
+                repeats)
             files = files + 1
         }
         i = i + 1
     }
     if files == 0 {
-        println("usage: safety_ownership_driver [--types] <file.seen>...")
+        println("usage: safety_ownership_driver [--types] [--repeat] <file.seen>...")
         return 2
     }
     if failures > 0 { return 1 }

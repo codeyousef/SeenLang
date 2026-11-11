@@ -27,12 +27,14 @@ import typechecker.semantic_registry.{semanticCanonicalDeclaration}
 import typechecker.semantic_registry.{semanticIsBuiltinType}
 import typechecker.semantic_registry.{semanticBuiltinGenericArity}
 import typechecker.gpu_annotations.{gpuFunctionStage}
-import typechecker.safety_mode.{moduleSafetyLevel}
 import typechecker.ownership_rules.{conventionTransfersOwnership}
 import typechecker.local_types.{LocalTypeTable, LocalTypeEnv}
 import typechecker.local_types.{localTypeOfExpression, localReceiverType}
 import typechecker.local_types.{localCalleeIndex, localBeginFunction}
 import typechecker.local_types.{localCallableReturnsBorrow}
+import typechecker.local_types.{localCallableConsumesReceiver}
+import typechecker.local_types.{localArgumentTransfers}
+import typechecker.local_types.{ownTempEffectiveParameterConvention}
 import typechecker.local_types.{localTypeIsNullable, localTypeBaseName}
 import typechecker.local_types.{localStripNullable, localStartsUppercase}
 import typechecker.local_types.{localPatternBindingCount}
@@ -40,10 +42,11 @@ import typechecker.local_types.{localPatternBindingName}
 
 // ---- TEMP until ownership_rules lands ----
 // The shared kernel (typechecker/ownership_rules.seen, work item S) is still
-// a stub at the safety-stubs tag. These three functions are private stand-ins
+// a stub at the safety-stubs tag. These functions are private stand-ins
 // with the kernel's documented meaning; replace each call with the kernel
 // function of the same name (without the ownTemp prefix) once
-// safety/foundation is merged, and delete this block.
+// safety/foundation is merged, and delete this block. A third stand-in,
+// ownTempEffectiveParameterConvention, lives in local_types.seen.
 
 // TEMP until ownership_rules lands: initializerShape.
 // 0 other, 1 fresh value, 2 plain name, 3 projection, 4 if/when.
@@ -62,17 +65,6 @@ fun ownTempInitializerShape(expression: ParserExpressionNode) r: Int {
         if ownTempInitializerShape(expression.operands[0]) == 1 { return 1 }
     }
     return 0
-}
-
-// TEMP until ownership_rules lands: effectiveParameterConvention.
-// The default convention is "borrow"; a callee on the temporary unmigrated
-// list (level 0) keeps the declared word.
-fun ownTempEffectiveParameterConvention(declared: String, calleeLevel: Int)
-    r: String {
-
-    if calleeLevel == 0 { return declared }
-    if declared == "" { return "borrow" }
-    return declared
 }
 
 // TEMP until ownership_rules lands: ownershipTypeIsCopy.
@@ -521,11 +513,8 @@ fun ownPlaceText(expression: ParserExpressionNode) r: String {
 fun ownRootClass(c: OwnChecker, name: String) r: Int {
     if name == "" { return 0 }
     if c.env.lookupIndex(name) >= 0 { return 1 }
-    if c.env.thisType != "" and c.env.classOwner != "" and
-        c.env.registry.hasVisibleInstanceField(c.env.classOwner, name) {
-        return 2
-    }
-    let index = c.env.registry.lookupIndex(c.env.moduleName, name)
+    if c.env.hasInstanceField(name) { return 2 }
+    let index = c.env.lookupName(name)
     if index >= 0 and c.env.registry.kinds[index] == "Global" { return 3 }
     return 0
 }
@@ -637,43 +626,6 @@ fun ownConsumePlace(c: OwnChecker, expression: ParserExpressionNode,
 
 // ---- Calls ----
 
-fun ownDeclaredConvention(c: OwnChecker, canonical: String,
-    parameterIndex: Int) r: String {
-
-    let registry = c.env.registry
-    var i = 0
-    while i < registry.parameterOwners.length() {
-        if registry.parameterIndices[i] == parameterIndex and
-            registry.parameterOwners[i] == canonical {
-
-            return registry.parameterOwnerships[i]
-        }
-        i = i + 1
-    }
-    return ""
-}
-
-// True when argument `parameterIndex` of a resolved callee moves into it.
-fun ownArgumentTransfers(c: OwnChecker, declarationIndex: Int,
-    parameterIndex: Int) r: Bool {
-
-    let registry = c.env.registry
-    let kind = registry.kinds[declarationIndex]
-    if kind != "Function" and kind != "Method" {
-        // A constructor call stores its arguments.
-        return true
-    }
-    let calleeModule = registry.modules[declarationIndex]
-    var level = 2
-    if calleeModule != c.env.moduleName {
-        level = moduleSafetyLevel(calleeModule)
-    }
-    let convention = ownTempEffectiveParameterConvention(
-        ownDeclaredConvention(c, registry.canonicalNames[declarationIndex],
-            parameterIndex), level)
-    return conventionTransfersOwnership(convention)
-}
-
 // Builtin container methods that store their arguments.
 fun ownBuiltinMethodStoresArguments(methodName: String) r: Bool {
     return methodName == "push" or methodName == "insert" or
@@ -701,7 +653,8 @@ fun ownArguments(c: OwnChecker, call: ParserExpressionNode,
         } else {
             var transfers = storeAll
             if declarationIndex >= 0 {
-                transfers = ownArgumentTransfers(c, declarationIndex, i)
+                transfers = localArgumentTransfers(c.env, declarationIndex,
+                    i)
             }
             if transfers {
                 ownConsume(c, argument, "passed to '" + calleeText +
@@ -813,13 +766,8 @@ fun ownMethodCall(c: OwnChecker, call: ParserExpressionNode) r: Void {
     var consumesReceiver = false
     if receiverKind == 0 {
         if declarationIndex >= 0 {
-            let canonical = env.registry.canonicalNames[declarationIndex]
-            if env.registry.decoratorHasArgument(canonical,
-                "receiver_convention", "own") or
-                env.registry.decoratorHasArgument(canonical,
-                    "receiver_convention", "move") {
-                consumesReceiver = true
-            }
+            consumesReceiver = localCallableConsumesReceiver(env,
+                declarationIndex)
         } else if (localTypeIsNullable(receiverIdentity) or
             receiverIdentity.startsWith("Result<")) and
             ownBuiltinMethodConsumesReceiver(methodName) {

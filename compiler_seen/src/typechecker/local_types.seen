@@ -32,6 +32,24 @@ import typechecker.semantic_registry.{semanticCanonicalDeclaration}
 import typechecker.semantic_registry.{semanticIsBuiltinType}
 import typechecker.semantic_registry.{semanticBuiltinGenericArity}
 import typechecker.gpu_annotations.{gpuFunctionStage}
+import typechecker.safety_mode.{moduleSafetyLevel}
+import typechecker.ownership_rules.{conventionTransfersOwnership}
+
+// ---- TEMP until ownership_rules lands ----
+// The shared kernel (typechecker/ownership_rules.seen, work item S) is still
+// a stub at the safety-stubs tag. This is a private stand-in for the kernel
+// function effectiveParameterConvention: replace its calls with the kernel
+// function once safety/foundation is merged, and delete it.
+// The default convention is "borrow"; a callee on the temporary unmigrated
+// list (level 0) keeps the declared word.
+fun ownTempEffectiveParameterConvention(declared: String, calleeLevel: Int)
+    r: String {
+
+    if calleeLevel == 0 { return declared }
+    if declared == "" { return "borrow" }
+    return declared
+}
+// ---- end of TEMP block ----
 
 class LocalTypeTable {
     var owners: Array<String>
@@ -101,6 +119,87 @@ class LocalTypeTable {
     }
 }
 
+// String-keyed lookup cache (open addressing). The registry answers by
+// linear search over every declaration of the program; a module walk asks
+// the same few questions thousands of times.
+class LocalCache {
+    var keys: Array<String>
+    var numbers: Array<Int>
+    var texts: Array<String>
+    // One entry per bucket: 0 empty, otherwise 1 + index into keys.
+    var slots: Array<Int>
+    var capacity: Int
+
+    static fun new() r: LocalCache {
+        let cache = LocalCache{
+            keys: Array<String>(),
+            numbers: Array<Int>(),
+            texts: Array<String>(),
+            slots: Array<Int>(),
+            capacity: 0
+        }
+        cache.resize(256)
+        return cache
+    }
+
+    fun bucketOf(key: String) r: Int {
+        var hash = 5381
+        var i = 0
+        while i < key.length() {
+            hash = (hash * 33 + key.byteAt(i)) % 2147483647
+            i = i + 1
+        }
+        return hash % this.capacity
+    }
+
+    fun place(entry: Int) r: Void {
+        var bucket = this.bucketOf(this.keys[entry])
+        while this.slots[bucket] != 0 {
+            bucket = bucket + 1
+            if bucket >= this.capacity { bucket = 0 }
+        }
+        this.slots[bucket] = entry + 1
+    }
+
+    fun resize(newCapacity: Int) r: Void {
+        while this.slots.length() > 0 { this.slots.pop() }
+        var i = 0
+        while i < newCapacity {
+            this.slots.push(0)
+            i = i + 1
+        }
+        this.capacity = newCapacity
+        i = 0
+        while i < this.keys.length() {
+            this.place(i)
+            i = i + 1
+        }
+    }
+
+    // Entry index of a key, or -1.
+    fun find(key: String) r: Int {
+        var bucket = this.bucketOf(key)
+        while this.slots[bucket] != 0 {
+            let entry = this.slots[bucket] - 1
+            if this.keys[entry] == key { return entry }
+            bucket = bucket + 1
+            if bucket >= this.capacity { bucket = 0 }
+        }
+        return -1
+    }
+
+    // Add a key that find did not return.
+    fun add(key: String, number: Int, text: String) r: Void {
+        if (this.keys.length() + 1) * 2 > this.capacity {
+            this.resize(this.capacity * 2)
+        }
+        this.keys.push(key)
+        this.numbers.push(number)
+        this.texts.push(text)
+        this.place(this.keys.length() - 1)
+    }
+}
+
 // Scoped local bindings plus the lookup caches of one module walk.
 class LocalTypeEnv {
     var registry: SemanticDeclarationRegistry
@@ -115,8 +214,17 @@ class LocalTypeEnv {
     // Result of the last localReceiverType call: 0 value, 1 type name
     // (static member or enum variant), 2 module alias or unknown name.
     var receiverKind: Int
-    var lookupKeys: Array<String>
-    var lookupValues: Array<Int>
+    var canonicalCache: LocalCache
+    var nameCache: LocalCache
+    var calleeCache: LocalCache
+    var fieldCache: LocalCache
+    var genericCache: LocalCache
+    var signatureCache: LocalCache
+    // Derived type identities: field of a receiver identity, element of a
+    // collection identity, result of a non-generic callable or builtin
+    // method. Keys carry a one-letter prefix per question.
+    var typeCache: LocalCache
+    var emptyNames: Array<String>
     var fieldOwners: Array<String>
     var fieldStarts: Array<Int>
 
@@ -134,8 +242,14 @@ class LocalTypeEnv {
             types: Array<String>(),
             scopeStarts: Array<Int>(),
             receiverKind: 0,
-            lookupKeys: Array<String>(),
-            lookupValues: Array<Int>(),
+            canonicalCache: LocalCache.new(),
+            nameCache: LocalCache.new(),
+            calleeCache: LocalCache.new(),
+            fieldCache: LocalCache.new(),
+            genericCache: LocalCache.new(),
+            signatureCache: LocalCache.new(),
+            typeCache: LocalCache.new(),
+            emptyNames: Array<String>(),
             fieldOwners: Array<String>(),
             fieldStarts: Array<Int>()
         }
@@ -184,17 +298,142 @@ class LocalTypeEnv {
 
     // Registry declaration index of a canonical name, cached per module.
     fun findCanonical(canonicalName: String) r: Int {
-        var i = this.lookupKeys.length() - 1
-        while i >= 0 {
-            if this.lookupKeys[i] == canonicalName {
-                return this.lookupValues[i]
-            }
-            i = i - 1
-        }
+        let entry = this.canonicalCache.find(canonicalName)
+        if entry >= 0 { return this.canonicalCache.numbers[entry] }
         let index = this.registry.findCanonical(canonicalName)
-        this.lookupKeys.push(canonicalName)
-        this.lookupValues.push(index)
+        this.canonicalCache.add(canonicalName, index, "")
         return index
+    }
+
+    // registry.lookupIndex for a name written in this module, cached.
+    fun lookupName(name: String) r: Int {
+        let entry = this.nameCache.find(name)
+        if entry >= 0 { return this.nameCache.numbers[entry] }
+        let index = this.registry.lookupIndex(this.moduleName, name)
+        this.nameCache.add(name, index, "")
+        return index
+    }
+
+    // registry.lookupIndex for a name written in any module.
+    fun lookupNameIn(declModule: String, name: String) r: Int {
+        if declModule == this.moduleName { return this.lookupName(name) }
+        return this.registry.lookupIndex(declModule, name)
+    }
+
+    // registry.lookupCallableIndex for a callee written in this module.
+    fun lookupCallable(callee: String) r: Int {
+        let entry = this.calleeCache.find(callee)
+        if entry >= 0 { return this.calleeCache.numbers[entry] }
+        let index = this.registry.lookupCallableIndex(this.moduleName, callee)
+        this.calleeCache.add(callee, index, "")
+        return index
+    }
+
+    // True when `name` is a field visible through the enclosing class.
+    fun hasInstanceField(name: String) r: Bool {
+        if this.thisType == "" or this.classOwner == "" { return false }
+        let key = this.classOwner + "|" + name
+        let entry = this.fieldCache.find(key)
+        if entry >= 0 { return this.fieldCache.numbers[entry] == 1 }
+        var found = 0
+        if this.registry.hasVisibleInstanceField(this.classOwner, name) {
+            found = 1
+        }
+        this.fieldCache.add(key, found, "")
+        return found == 1
+    }
+
+    // Generic parameter names of a declaration joined with ';', cached.
+    fun genericNamesText(ownerCanonical: String) r: String {
+        let entry = this.genericCache.find(ownerCanonical)
+        if entry >= 0 { return this.genericCache.texts[entry] }
+        var text = ""
+        var i = 0
+        while i < this.registry.genericOwners.length() {
+            if this.registry.genericOwners[i] == ownerCanonical {
+                if text != "" { text = text + ";" }
+                text = text + this.registry.genericNames[i]
+            }
+            i = i + 1
+        }
+        this.genericCache.add(ownerCanonical, 0, text)
+        return text
+    }
+
+    // Cached facts about one callable declaration. The number holds flags:
+    // 1 the receiver is consumed (`own this`), 2 the result is a borrow,
+    // 4 an unlisted parameter moves its argument (unmigrated callee). The
+    // text has one letter per declared parameter: 'o' the argument moves
+    // into the callee, 'b' it is borrowed.
+    fun signatureEntry(declarationIndex: Int) r: Int {
+        let registry = this.registry
+        let canonical = registry.canonicalNames[declarationIndex]
+        let cached = this.signatureCache.find(canonical)
+        if cached >= 0 { return cached }
+        let calleeModule = registry.modules[declarationIndex]
+        var level = 2
+        if calleeModule != this.moduleName {
+            level = moduleSafetyLevel(calleeModule)
+        }
+        var flags = 0
+        if registry.decoratorHasArgument(canonical, "receiver_convention",
+            "own") or registry.decoratorHasArgument(canonical,
+                "receiver_convention", "move") { flags = flags + 1 }
+        let returnSpelling = registry.callableReturnTypeName(declarationIndex)
+        if returnSpelling.startsWith("borrow:") or
+            returnSpelling.startsWith("ref:") or
+            registry.decoratorHasArgument(canonical, "return_convention",
+                "borrow") or
+            registry.decoratorHasArgument(canonical, "return_convention",
+                "ref") { flags = flags + 2 }
+        if conventionTransfersOwnership(
+            ownTempEffectiveParameterConvention("", level)) {
+            flags = flags + 4
+        }
+        // Declared conventions, by parameter index.
+        let declaredIndices = Array<Int>()
+        let declaredWords = Array<String>()
+        var row = 0
+        while row < registry.parameterOwners.length() {
+            if registry.parameterOwners[row] == canonical {
+                declaredIndices.push(registry.parameterIndices[row])
+                declaredWords.push(registry.parameterOwnerships[row])
+            }
+            row = row + 1
+        }
+        let list = registry.callableParameterTypeList(declarationIndex)
+        var parameterCount = 0
+        if list != "" {
+            parameterCount = 1
+            var scan = 0
+            while scan < list.length() {
+                if list.byteAt(scan) == 59 {
+                    parameterCount = parameterCount + 1
+                }
+                scan = scan + 1
+            }
+        }
+        var letters = ""
+        var parameterIndex = 0
+        while parameterIndex < parameterCount {
+            var declared = ""
+            var find = 0
+            while find < declaredIndices.length() {
+                if declaredIndices[find] == parameterIndex {
+                    declared = declaredWords[find]
+                }
+                find = find + 1
+            }
+            if conventionTransfersOwnership(
+                ownTempEffectiveParameterConvention(declared, level)) {
+                letters = letters + "o"
+            } else {
+                letters = letters + "b"
+            }
+            parameterIndex = parameterIndex + 1
+        }
+        this.signatureCache.add(canonical, flags, letters)
+        return this.signatureCache.find(canonical)
     }
 
     // First registry field row of one aggregate, cached per module. The
@@ -258,6 +497,26 @@ fun localTypeBaseName(identity: String) r: String {
     return text
 }
 
+// Last segment of a canonical declaration name: "m::Vec" gives "Vec".
+fun localLeafName(base: String) r: String {
+    var i = base.length() - 1
+    while i > 0 {
+        if base.byteAt(i) == 58 and base.byteAt(i - 1) == 58 {
+            return base.substring(i + 1, base.length())
+        }
+        i = i - 1
+    }
+    return base
+}
+
+// Generic names the compiler itself implements. Every other builtin
+// generic name (Vec, HashMap, Box, ...) yields to a visible declaration of
+// that name, whose fields and method signatures are then authoritative.
+fun localIsIntrinsicGeneric(name: String) r: Bool {
+    return name == "Array" or name == "Option" or name == "Optional" or
+        name == "Result"
+}
+
 fun localStartsUppercase(name: String) r: Bool {
     if name == "" { return false }
     let first = name.byteAt(0)
@@ -307,12 +566,18 @@ fun localParameterSpelling(list: String, index: Int) r: String {
 fun localGenericNames(env: LocalTypeEnv, ownerCanonical: String)
     r: Array<String> {
 
+    if ownerCanonical == "" { return env.emptyNames }
+    let text = env.genericNamesText(ownerCanonical)
+    if text == "" { return env.emptyNames }
     let names = Array<String>()
-    if ownerCanonical == "" { return names }
+    var start = 0
     var i = 0
-    while i < env.registry.genericOwners.length() {
-        if env.registry.genericOwners[i] == ownerCanonical {
-            names.push(env.registry.genericNames[i])
+    while i <= text.length() {
+        var atEnd = i == text.length()
+        if not atEnd { atEnd = text.byteAt(i) == 59 }
+        if atEnd {
+            names.push(text.substring(start, i))
+            start = i + 1
         }
         i = i + 1
     }
@@ -378,25 +643,32 @@ fun localResolveTypeRef(env: LocalTypeEnv, typeRef: TypeRef,
             return true
         }
     }
-    if semanticIsBuiltinType(typeRef.base) or
+    var declared = -1
+    if not semanticIsBuiltinType(typeRef.base) and
+        not localIsIntrinsicGeneric(typeRef.base) {
+
+        if typeRef.base.contains("::") {
+            declared = env.findCanonical(typeRef.base)
+        }
+        if declared < 0 {
+            declared = env.lookupNameIn(declModule, typeRef.base)
+        }
+        if declared >= 0 {
+            let kind = env.registry.kinds[declared]
+            if kind != "Class" and kind != "Struct" and kind != "Enum" and
+                kind != "Trait" and kind != "TypeAlias" and kind != "Union" {
+                declared = -1
+            }
+        }
+    }
+    if declared >= 0 {
+        typeRef.identityBase = env.registry.canonicalNames[declared]
+    } else if semanticIsBuiltinType(typeRef.base) or
         semanticBuiltinGenericArity(typeRef.base) >= 0 {
 
         typeRef.identityBase = typeRef.base
     } else {
-        var index = -1
-        if typeRef.base.contains("::") {
-            index = env.findCanonical(typeRef.base)
-        }
-        if index < 0 {
-            index = env.registry.lookupIndex(declModule, typeRef.base)
-        }
-        if index < 0 { return false }
-        let kind = env.registry.kinds[index]
-        if kind != "Class" and kind != "Struct" and kind != "Enum" and
-            kind != "Trait" and kind != "TypeAlias" and kind != "Union" {
-            return false
-        }
-        typeRef.identityBase = env.registry.canonicalNames[index]
+        return false
     }
     while i < typeRef.arguments.length() {
         if not localResolveTypeRef(env, typeRef.arguments[i], declModule,
@@ -476,6 +748,17 @@ fun localFieldType(env: LocalTypeEnv, receiverIdentity: String,
     fieldName: String) r: String {
 
     if receiverIdentity == "" or fieldName == "" { return "" }
+    let key = "f|" + receiverIdentity + "|" + fieldName
+    let entry = env.typeCache.find(key)
+    if entry >= 0 { return env.typeCache.texts[entry] }
+    let identity = localFieldTypeUncached(env, receiverIdentity, fieldName)
+    env.typeCache.add(key, 0, identity)
+    return identity
+}
+
+fun localFieldTypeUncached(env: LocalTypeEnv, receiverIdentity: String,
+    fieldName: String) r: String {
+
     let receiver = localStripNullable(receiverIdentity)
     let receiverRef = parseTypeRef(receiver, 0, 0, "")
     if not receiverRef.valid or receiverRef.kind != "named" { return "" }
@@ -518,6 +801,19 @@ fun localElementType(env: LocalTypeEnv, collectionIdentity: String,
     forIteration: Bool) r: String {
 
     if collectionIdentity == "" { return "" }
+    var key = "x|" + collectionIdentity
+    if forIteration { key = "i|" + collectionIdentity }
+    let entry = env.typeCache.find(key)
+    if entry >= 0 { return env.typeCache.texts[entry] }
+    let identity = localElementTypeUncached(env, collectionIdentity,
+        forIteration)
+    env.typeCache.add(key, 0, identity)
+    return identity
+}
+
+fun localElementTypeUncached(env: LocalTypeEnv, collectionIdentity: String,
+    forIteration: Bool) r: String {
+
     if collectionIdentity == "Range" {
         if forIteration { return "Int" }
         return ""
@@ -539,10 +835,11 @@ fun localElementType(env: LocalTypeEnv, collectionIdentity: String,
     }
     if target.kind != "named" { return "" }
     if target.base == "String" { return "Char" }
-    if localIsSequenceBase(target.base) and target.arguments.length() >= 1 {
+    let leaf = localLeafName(target.base)
+    if localIsSequenceBase(leaf) and target.arguments.length() >= 1 {
         return target.arguments[0].canonical()
     }
-    if not forIteration and localIsMapBase(target.base) and
+    if not forIteration and localIsMapBase(leaf) and
         target.arguments.length() == 2 {
         return target.arguments[1].canonical()
     }
@@ -610,15 +907,37 @@ fun localCallableReturnsBorrow(env: LocalTypeEnv, declarationIndex: Int)
     r: Bool {
 
     if declarationIndex < 0 { return false }
-    let registry = env.registry
-    let canonical = registry.canonicalNames[declarationIndex]
-    if registry.decoratorHasArgument(canonical, "return_convention",
-        "borrow") { return true }
-    if registry.decoratorHasArgument(canonical, "return_convention", "ref") {
-        return true
+    let kind = env.registry.kinds[declarationIndex]
+    if kind != "Function" and kind != "Method" { return false }
+    let entry = env.signatureEntry(declarationIndex)
+    let flags = env.signatureCache.numbers[entry]
+    return (flags / 2) % 2 == 1
+}
+
+// True when the callee declares `own this`.
+fun localCallableConsumesReceiver(env: LocalTypeEnv, declarationIndex: Int)
+    r: Bool {
+
+    if declarationIndex < 0 { return false }
+    let kind = env.registry.kinds[declarationIndex]
+    if kind != "Function" and kind != "Method" { return false }
+    let entry = env.signatureEntry(declarationIndex)
+    return env.signatureCache.numbers[entry] % 2 == 1
+}
+
+// True when argument `parameterIndex` of a resolved callee moves into it.
+// A constructor call stores its arguments.
+fun localArgumentTransfers(env: LocalTypeEnv, declarationIndex: Int,
+    parameterIndex: Int) r: Bool {
+
+    let kind = env.registry.kinds[declarationIndex]
+    if kind != "Function" and kind != "Method" { return true }
+    let entry = env.signatureEntry(declarationIndex)
+    let letters = env.signatureCache.texts[entry]
+    if parameterIndex >= 0 and parameterIndex < letters.length() {
+        return letters.byteAt(parameterIndex) == 111
     }
-    let spelling = registry.callableReturnTypeName(declarationIndex)
-    return spelling.startsWith("borrow:") or spelling.startsWith("ref:")
+    return (env.signatureCache.numbers[entry] / 4) % 2 == 1
 }
 
 // Return type of a resolved function or method call. receiverIdentity is
@@ -631,6 +950,9 @@ fun localCallableReturnType(env: LocalTypeEnv, declarationIndex: Int,
     let spelling = registry.callableReturnTypeName(declarationIndex)
     if spelling == "" or spelling == "Unknown" { return "" }
     let canonical = registry.canonicalNames[declarationIndex]
+    // A result that mentions no type parameter is the same at every call.
+    let cached = env.typeCache.find(canonical)
+    if cached >= 0 { return env.typeCache.texts[cached] }
     var classOwner = ""
     if registry.kinds[declarationIndex] == "Method" {
         classOwner = localMethodOwner(canonical)
@@ -638,6 +960,11 @@ fun localCallableReturnType(env: LocalTypeEnv, declarationIndex: Int,
     var result = parseTypeRef(spelling, 0, 0, "")
     if not localResolveTypeRef(env, result, registry.modules[declarationIndex],
         canonical, classOwner) { return "" }
+    let declared = result.canonicalIdentity()
+    if not declared.contains("generic:") {
+        env.typeCache.add(canonical, 0, declared)
+        return declared
+    }
 
     if classOwner != "" and receiverIdentity != "" {
         let receiverRef = parseTypeRef(localStripNullable(receiverIdentity),
@@ -752,10 +1079,22 @@ fun localBuiltinMethodType(env: LocalTypeEnv, receiverIdentity: String,
     if methodName == "clone" { return receiverIdentity }
     if methodName == "equals" { return "Bool" }
     if methodName == "free" { return "Void" }
+    let key = "m|" + receiverIdentity + "|" + methodName
+    let entry = env.typeCache.find(key)
+    if entry >= 0 { return env.typeCache.texts[entry] }
+    let identity = localBuiltinMethodTypeUncached(env, receiverIdentity,
+        methodName)
+    env.typeCache.add(key, 0, identity)
+    return identity
+}
+
+fun localBuiltinMethodTypeUncached(env: LocalTypeEnv,
+    receiverIdentity: String, methodName: String) r: String {
+
 
     let typeRef = parseTypeRef(receiverIdentity, 0, 0, "")
     if not typeRef.valid or typeRef.kind != "named" { return "" }
-    let base = typeRef.base
+    let base = localLeafName(typeRef.base)
     let optional = (base == "Option" or base == "Optional") and
         typeRef.arguments.length() == 1
     if typeRef.nullable or optional {
@@ -836,6 +1175,9 @@ fun localBuiltinMethodType(env: LocalTypeEnv, receiverIdentity: String,
         }
         if methodName == "set" or methodName == "put" or
             methodName == "clear" { return "Void" }
+        if methodName == "getOrDefault" {
+            return typeRef.arguments[1].canonical()
+        }
         if methodName == "keys" {
             return "Array<" + typeRef.arguments[0].canonical() + ">"
         }
@@ -875,12 +1217,10 @@ fun localReceiverType(env: LocalTypeEnv, expression: ParserExpressionNode)
     let localIndex = env.lookupIndex(name)
     if localIndex >= 0 { return env.types[localIndex] }
     if name == "this" { return env.thisType }
-    if env.thisType != "" and env.classOwner != "" and
-        env.registry.hasVisibleInstanceField(env.classOwner, name) {
-
+    if env.hasInstanceField(name) {
         return localFieldType(env, env.thisType, name)
     }
-    let declarationIndex = env.registry.lookupIndex(env.moduleName, name)
+    let declarationIndex = env.lookupName(name)
     if declarationIndex >= 0 and
         env.registry.kinds[declarationIndex] == "Global" {
 
@@ -905,8 +1245,7 @@ fun localCalleeIndex(env: LocalTypeEnv, expression: ParserExpressionNode)
     if expression.kind == "Call" {
         if expression.callee == "" { return -1 }
         if env.lookupIndex(expression.callee) >= 0 { return -1 }
-        var index = registry.lookupCallableIndex(env.moduleName,
-            expression.callee)
+        var index = env.lookupCallable(expression.callee)
         if index < 0 and env.classOwner != "" and
             not expression.callee.contains("<") {
 
@@ -921,8 +1260,8 @@ fun localCalleeIndex(env: LocalTypeEnv, expression: ParserExpressionNode)
     let receiverKind = env.receiverKind
     if receiverKind == 2 {
         if expression.literalValue == "" { return -1 }
-        let aliased = registry.lookupIndex(env.moduleName,
-            expression.literalValue + "." + expression.callee)
+        let aliased = env.lookupName(expression.literalValue + "." +
+            expression.callee)
         if aliased < 0 { return -1 }
         return aliased
     }
@@ -984,8 +1323,8 @@ fun localTypeOfCall(env: LocalTypeEnv, expression: ParserExpressionNode)
     let receiverKind = env.receiverKind
     if receiverKind == 2 {
         if expression.literalValue == "" { return "" }
-        let aliased = registry.lookupIndex(env.moduleName,
-            expression.literalValue + "." + methodName)
+        let aliased = env.lookupName(expression.literalValue + "." +
+            methodName)
         if aliased >= 0 and (registry.kinds[aliased] == "Function" or
             registry.kinds[aliased] == "Method") {
 
@@ -1044,10 +1383,9 @@ fun localTypeOfCall(env: LocalTypeEnv, expression: ParserExpressionNode)
             return localCallableReturnType(env, methodIndex, receiver,
                 expression)
         }
-        if methodName == "toString" { return "String" }
-        if methodName == "clone" { return receiver }
-        if methodName == "free" { return "Void" }
-        return ""
+        // A library collection that does not declare the method itself
+        // (or is not loaded) falls back to the builtin table by name.
+        return localBuiltinMethodType(env, receiver, methodName)
     }
     return localBuiltinMethodType(env, receiver, methodName)
 }
@@ -1125,12 +1463,10 @@ fun localTypeOfExpression(env: LocalTypeEnv, expression: ParserExpressionNode)
         if name == "null" { return "Null" }
         if name == "this" { return env.thisType }
         if name == "true" or name == "false" { return "Bool" }
-        if env.thisType != "" and env.classOwner != "" and
-            env.registry.hasVisibleInstanceField(env.classOwner, name) {
-
+        if env.hasInstanceField(name) {
             return localFieldType(env, env.thisType, name)
         }
-        var declarationIndex = env.registry.lookupIndex(env.moduleName, name)
+        var declarationIndex = env.lookupName(name)
         if declarationIndex < 0 and env.classOwner != "" {
             declarationIndex = localFindMethodIndex(env, env.classOwner, name)
         }
@@ -1214,8 +1550,8 @@ fun localTypeOfExpression(env: LocalTypeEnv, expression: ParserExpressionNode)
         }
         if receiverKind == 2 {
             if expression.literalValue == "" { return "" }
-            let aliased = env.registry.lookupIndex(env.moduleName,
-                expression.literalValue + "." + member)
+            let aliased = env.lookupName(expression.literalValue + "." +
+                member)
             if aliased >= 0 and env.registry.kinds[aliased] == "Global" {
                 return localGlobalType(env, aliased)
             }
