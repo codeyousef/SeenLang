@@ -124,6 +124,21 @@ each needs either `Vec.swap` or F1's `take`, and `Vec`'s accessors need F1 or
 F6. Not done: the behaviour change in unmigrated callers could not be
 excluded.
 
+### F15. A secret cannot be revealed without copying it
+
+`SecretBytes.reveal` and `SecretString.reveal` (`core/secret.seen:55-73`,
+`:95-113`) return `Ok(this.material)`: the caller receives the secret's own
+storage, which `clear()` later wipes in place. The ownership checker rejects
+this (`this.material` is a field of a borrowed receiver). The owner requires
+that a secret is never duplicated into memory `clear()` cannot wipe, so a
+copy is not acceptable. The right shapes are a borrowed result (a read-only
+view valid until the next mutation of the secret) or a callback
+`reveal { bytes -> ... }`. Neither is expressible today: a borrow cannot be
+returned inside `Result` (B2), `r: borrow T` cannot be spelled in a
+seed-compiled module (F11), and closures that capture do not lower. Both
+`core.secret` and the `secret` surface stay on the list until a borrowed
+`Result`/nullable return (or capturing closures) exist.
+
 ## Checker and compiler issues found on the way
 
 ### F8. Built-in `Array.get(i)` result is treated as an owner (soundness hole)

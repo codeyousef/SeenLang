@@ -157,18 +157,24 @@ passed, usually one or two levels), or it passes a fresh value.
 
 ### 4.2 Returned borrowed parameter or field
 
+A string field of a borrowed value that must end up in a new value is copied
+with the one helper (and the call is listed for removal once strings copy
+implicitly):
+
 ```seen
-// before (receiver borrowed, payload aliased out)
-fun reveal(...) r: Result<String, SeenError> { return Ok(this.material) }
-// after: a copy (String is immutable; only identity changes). Not .clone():
-// it is miscompiled (F3) and strings will copy implicitly
-fun reveal(...) r: Result<String, SeenError> { return Ok(errorStringCopy(this.material)) }
+// before: the field of borrowed `spec` is moved into the new error
+message: spec.message,
+// after
+message: errorStringCopy(spec.message),
 ```
 
-For a generic or class payload there is no copy and no take primitive yet
-(findings F1, F6): leave the module listed and record it. A borrow cannot
-travel inside an `Option`/`Result` (B2), so `Ok(this.field)` always needs a
-copy or a consuming API.
+Never copy to get past the checker where the copy changes meaning. A secret,
+a buffer the callee wipes, or any value whose identity matters must not be
+duplicated: `SecretBytes.reveal` returns the secret's own storage so that
+`clear()` wipes what the caller saw. Such a module stays on the list
+(findings F15). For a generic or class payload there is no copy and no take
+primitive yet (findings F1, F6): leave the module listed and record it. A
+borrow cannot travel inside an `Option`/`Result` (B2).
 
 ### 4.3 `if`/`when` initialiser mixing a fresh value and a place
 
@@ -204,8 +210,8 @@ message: errorStringCopy(spec.message),
 
 ### 4.6 Returning or storing a `let` global of owned type
 
-`return SEEN_SECRET_REDACTED` moves out of a global. Return a copy
-(`errorStringCopy(SEEN_SECRET_REDACTED)`) and list it; implicit string copies
+Returning a `let` global of an owned type moves out of the global. For a
+string, return a copy through the helper and list it; implicit string copies
 remove it.
 
 ### 4.7 Freeing a field (`E_DROP_NOT_OWNER`)
