@@ -1402,43 +1402,51 @@ fun bcBindingDescription(bc: BorrowCheck, binding: Int) r: String {
     let flags = bc.bFlags[binding]
     if bcFlagSet(flags, bcFlagReceiver()) {
         if bc.receiverConvention == "borrow" {
-            return name + " is a `borrow` receiver (shared, read-only)"
+            return "the method is declared to only read its receiver " +
+                "(`borrow this`)"
         }
         return name + " is the receiver"
     }
     if bcFlagSet(flags, bcFlagParameter()) {
         if bc.bKinds[binding] == 2 {
-            return name + " is a `borrow` parameter (shared, read-only)"
+            return name + " is declared `borrow`, so this function may " +
+                "only read it"
         }
         if bc.bKinds[binding] == 3 { return name + " is a `ref` parameter" }
         return name + " is a parameter"
     }
     if bcFlagSet(flags, bcFlagLoopVariable()) {
-        return name + " is the variable of a `for` loop and borrows each " +
-            "element as shared"
+        return name + " is the loop variable; the loop only reads each " +
+            "element"
     }
-    return name + " is a shared borrow created by " + bc.bWhat[binding] +
-        " at " + bcPosition(bc.bLines[binding], bc.bColumns[binding])
+    return name + " only reads what " + bc.bWhat[binding] + " at " +
+        bcPosition(bc.bLines[binding], bc.bColumns[binding]) +
+        " points to"
 }
 
 fun bcImmutableHelp(bc: BorrowCheck, binding: Int) r: String {
     let name = bc.bNames[binding]
     let flags = bc.bFlags[binding]
+    // Seen infers `ref` for a receiver or parameter that is changed, so this
+    // error means a written `borrow` (or a callback type) forbids it: the
+    // fix is to remove the word, never to add one inference would supply.
     if bcFlagSet(flags, bcFlagReceiver()) {
-        return "declare the method with `ref this` so it may modify its " +
-            "receiver"
+        return "remove `borrow` from `this` so Seen infers that the " +
+            "method changes its receiver, or change a copy instead"
     }
     if bcFlagSet(flags, bcFlagParameter()) {
-        return "declare the parameter `ref " + name +
-            "` to modify the caller's value, or `own " + name +
-            "` to take it over"
+        if bc.bKinds[binding] == 2 {
+            return "remove `borrow` from `" + name + "` so Seen infers " +
+                "that the function changes it, or change a copy instead"
+        }
+        return "write `ref " + name + "` to change the caller's value"
     }
     if bcFlagSet(flags, bcFlagLoopVariable()) {
-        return "iterate with `for ref " + name +
-            " in ..` to modify the elements in place"
+        return "loop over a collection this function may change, or " +
+            "collect the changes and apply them after the loop"
     }
-    return "bind it with `ref " + name +
-        " = ..` to get an exclusive borrow"
+    return "bind `" + name + "` to a place this function may change, or " +
+        "change a copy instead"
 }
 
 // mode: 0 read, 1 shared borrow, 2 write or exclusive borrow, 3 move or drop.
@@ -2328,12 +2336,12 @@ fun bcEscapeHelp(bc: BorrowCheck, value: ParserExpressionNode) r: String {
         place == bc.bTokens[binding] and
         not bcFlagSet(bc.bFlags[binding], bcFlagReceiver()) {
 
-        return "declare the parameter `own " + bc.bNames[binding] +
-            "` so the function takes ownership, or store a copy with `" +
+        return "remove `borrow` from `" + bc.bNames[binding] +
+            "` so Seen infers that the function keeps it, or store a copy with `" +
             bc.bNames[binding] + ".clone()`"
     }
-    return "store an owned copy with `.clone()`, or store a `Link<T>` to " +
-        "a `@linkable` object"
+    return "store an owned copy with `.clone()`, or store a `Link<T>` " +
+        "instead"
 }
 
 // Rule B2 for closures that outlive the call: they may capture only owned
@@ -2600,10 +2608,12 @@ fun bcCollectNames(expression: ParserExpressionNode, names: Array<String>)
 
 // `base.field` as an expression, for checking a place the source does not
 // spell out (the fields of a footprint).
-fun bcFieldExpression(base: String, field: String) r: ParserExpressionNode {
+fun bcFieldExpression(base: ParserExpressionNode, field: String)
+    r: ParserExpressionNode {
+
     let expression = ParserExpressionNode.new()
     expression.kind = "MemberAccess"
-    expression.literalValue = base
+    expression.operands.push(base)
     expression.variableName = field
     return expression
 }
@@ -3219,27 +3229,35 @@ fun bcEvalCall(bc: BorrowCheck, expression: ParserExpressionNode) r: Void {
             if expression.callee == "free" { action = "free" }
             receiverExclusive = true
         }
-        // E9: a call on `this` whose footprint is known borrows only the
-        // fields it touches, so a sibling method may run while another
-        // field is borrowed or iterated.
+        // E9: a method call whose footprint is known borrows only the
+        // fields of its receiver it touches, so a sibling method may run
+        // while another field is borrowed or iterated.
         var footprint = ""
-        if receiverPlace != "" and mode != 3 and callee.canonical != "" {
-            let thisBinding = bcLookup(bc, "this")
-            if thisBinding >= 0 and
-                receiverPlace == bc.bTokens[thisBinding] {
-                footprint = footprintOfMethod(callee.canonical)
-                if footprint == "*" { footprint = "" }
+        if receiverPlace != "" and mode != 3 and callee.canonical != "" and
+            not bcPlaceExempt(bc, receiverPlace) {
+            footprint = footprintOfMethod(callee.canonical)
+            if footprint == "*" { footprint = "" }
+        }
+        var footprintBase = bcNameExpression("this")
+        if expression.kind == "MethodCall" {
+            footprintBase = bcNameExpression(expression.literalValue)
+            if expression.literalValue == "" and
+                expression.operands.length() > 0 {
+                footprintBase = expression.operands[0]
             }
         }
+        let footprintText = bcText(bc, footprintBase, 0)
         if footprint != "" {
             let written = footprintFields(footprint, true)
             let readFields = footprintFields(footprint, false)
             var f = 0
             while f < written.length() {
-                bcEvalPlace(bc, bcFieldExpression("this", written[f]), mode,
-                    action, text, true, serial)
+                bcEvalPlace(bc, bcFieldExpression(footprintBase, written[f]),
+                    mode, "call " + bcQuote(expression.callee) +
+                    ", which changes",
+                    text, true, serial)
                 bcPushHold(bc, receiverPlace + "." + written[f], mode == 2,
-                    "receiver this." + written[f])
+                    "receiver " + footprintText + "." + written[f])
                 f = f + 1
             }
             f = 0
@@ -3251,10 +3269,12 @@ fun bcEvalCall(bc: BorrowCheck, expression: ParserExpressionNode) r: Void {
                     g = g + 1
                 }
                 if not alsoWritten {
-                    bcEvalPlace(bc, bcFieldExpression("this", readFields[f]),
-                        1, "call a method that reads", text, true, serial)
+                    bcEvalPlace(bc, bcFieldExpression(footprintBase,
+                        readFields[f]), 1, "call " +
+                        bcQuote(expression.callee) + ", which reads", text,
+                        true, serial)
                     bcPushHold(bc, receiverPlace + "." + readFields[f], false,
-                        "receiver this." + readFields[f])
+                        "receiver " + footprintText + "." + readFields[f])
                 }
                 f = f + 1
             }
@@ -4010,6 +4030,7 @@ fun bcBindInner(bc: BorrowCheck, statement: StatementNode,
 
     let name = statement.variableName
     var isRef = statement.bindingKind == "ref"
+    var inferredExclusive = false
     let isVar = statement.kind == "Var"
     let typeName = bcBindingType(bc, statement, initializer)
     let initText = bcText(bc, initializer, 0)
@@ -4061,7 +4082,10 @@ fun bcBindInner(bc: BorrowCheck, statement: StatementNode,
             scopeWrites = bcBlockWritesThrough(bc, name, typeName,
                 bc.curBlock, bc.curIndex + 1)
         }
-        if scopeWrites { isRef = true }
+        if scopeWrites {
+            isRef = true
+            inferredExclusive = true
+        }
     }
     if isRef {
         // Exclusive borrow of a place (or of a `ref` result).
@@ -4069,8 +4093,14 @@ fun bcBindInner(bc: BorrowCheck, statement: StatementNode,
             bcPlace(bc, initializer) != "" {
 
             bc.creatingExclusive = true
-            bcEvalPlace(bc, initializer, 2, "borrow as exclusive (`ref`)",
-                "ref " + name + " = " + initText, false, 0)
+            var refAction = "borrow as exclusive (`ref`)"
+            var refText = "ref " + name + " = " + initText
+            if inferredExclusive {
+                // E2: say why the binding needs exclusive access.
+                refAction = "let " + bcQuote(name) + " change"
+                refText = keyword + " " + name + " = " + initText
+            }
+            bcEvalPlace(bc, initializer, 2, refAction, refText, false, 0)
             bc.creatingExclusive = false
         } else {
             bcCheckTemporaryWritable(bc, initializer,
@@ -4568,7 +4598,7 @@ fun bcCheckFields(bc: BorrowCheck, classNode: ClassNode) r: Void {
                     "that created it ends, but an object of " +
                     bcQuote(classNode.name) + " can outlive both") +
                 bcHelp("store the value itself (`" + field.name +
-                    ": T`), or a `Link<T>` to a `@linkable` object, or " +
+                    ": T`), or a `Link<T>`, or " +
                     "pass the borrow to each method as a parameter")
             bcReport(bc, "E_BORROW_ESCAPES", message, field.line,
                 field.column)

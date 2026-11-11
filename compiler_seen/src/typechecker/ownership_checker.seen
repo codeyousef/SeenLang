@@ -30,6 +30,8 @@ import typechecker.semantic_registry.{semanticBuiltinGenericArity}
 import typechecker.gpu_annotations.{gpuFunctionStage}
 import typechecker.ownership_rules.{conventionTransfersOwnership}
 import typechecker.ownership_rules.{conventionForParameter}
+import typechecker.ownership_rules.{conventionTableReason}
+import typechecker.ownership_rules.{conventionTableWord}
 import typechecker.ownership_rules.{conventionForReceiver}
 import typechecker.ownership_rules.{conventionForResult}
 import typechecker.ownership_rules.{initializerShape, ownershipTypeIsCopy}
@@ -111,6 +113,11 @@ class OwnChecker {
     // Function type a named function used as a value must fit, or "" when
     // the context gives none (then every parameter borrows).
     var expectedFunctionType: String
+    // Why the current move happens when inference decided it ("`save`
+    // keeps its argument: ..."), and the reasons recorded per move site.
+    var currentWhy: String
+    var whyKeys: Array<String>
+    var whyTexts: Array<String>
 
     static fun new(env: LocalTypeEnv, table: LocalTypeTable) r: OwnChecker {
         return OwnChecker{
@@ -144,7 +151,10 @@ class OwnChecker {
             reportedKeys: Array<String>(),
             copyKeys: Array<String>(),
             copyValues: Array<Int>(),
-            expectedFunctionType: ""
+            expectedFunctionType: "",
+            currentWhy: "",
+            whyKeys: Array<String>(),
+            whyTexts: Array<String>()
         }
     }
 }
@@ -186,8 +196,8 @@ fun ownOriginText(origin: Int) r: String {
 
 fun ownMoveHint(origin: Int) r: String {
     if origin == 1 {
-        return "declare the parameter 'own' to take ownership, or pass " +
-            "a .clone()"
+        return "remove 'borrow' from the parameter so Seen infers 'own' " +
+            "and the function takes ownership, or pass a .clone()"
     }
     if origin == 3 {
         return "use .clone(), or a take operation that leaves the " +
@@ -378,7 +388,22 @@ fun ownMoveBinding(c: OwnChecker, index: Int, reason: Int) r: Void {
     c.moveLines[index] = c.line
     c.moveColumns[index] = c.column
     c.moveReasons[index] = reason
+    if c.currentWhy != "" {
+        c.whyKeys.push(c.line.toString() + ":" + c.column.toString())
+        c.whyTexts.push(c.currentWhy)
+    }
     if c.tryDepth > 0 { c.tryMoved.push(index) }
+}
+
+// The recorded reason for the move at a position, or "".
+fun ownWhyAt(c: OwnChecker, line: Int, column: Int) r: String {
+    let key = line.toString() + ":" + column.toString()
+    var i = c.whyKeys.length() - 1
+    while i >= 0 {
+        if c.whyKeys[i] == key { return c.whyTexts[i] }
+        i = i - 1
+    }
+    return ""
 }
 
 // Check that an owner is usable at the current point.
@@ -418,9 +443,17 @@ fun ownUse(c: OwnChecker, index: Int, name: String, freeing: Bool) r: Void {
             "; used at " + used)
         return
     }
+    var detail = ""
+    let why = ownWhyAt(c, c.moveLines[index], c.moveColumns[index])
+    if why != "" {
+        detail = "\n  note: " + moved + ": " + why +
+            "\n  note: " + used + ": reads '" + name + "' after it moved" +
+            "\n  help: read what you need from '" + name + "' before " +
+            moved + ", or keep a link to it instead of the value"
+    }
     ownReport(c, "E_OWNERSHIP_USE_AFTER_MOVE", group, name,
         "'" + name + "' is used after it was moved at " + moved +
-        "; used at " + used)
+        "; used at " + used + detail)
 }
 
 // ---- Places ----
@@ -728,8 +761,20 @@ fun ownArgumentsTyped(c: OwnChecker, call: ParserExpressionNode,
                     i) == "own"
             }
             if transfers {
+                // An inferred `own`: say which line of the callee keeps it.
+                if declarationIndex >= 0 {
+                    let calleeCanonical =
+                        c.env.registry.canonicalNames[declarationIndex]
+                    let reason = conventionTableReason(calleeCanonical, i)
+                    if reason != "" and
+                        conventionTableWord(calleeCanonical, i) == "own" {
+                        c.currentWhy = "'" + calleeText + "' keeps its " +
+                            "argument (" + reason + ")"
+                    }
+                }
                 ownConsume(c, argument, "passed to '" + calleeText +
                     "', which takes ownership")
+                c.currentWhy = ""
             } else {
                 ownRead(c, argument)
             }
