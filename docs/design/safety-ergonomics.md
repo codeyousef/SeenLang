@@ -768,3 +768,291 @@ test to the explicit word that still produces the same error.
   tasks; the count-1 fast path recovers most of the cost.
 - **Every class linkable**: 8 bytes and type-stable storage for every object;
   inference gives the same convenience at the opt-in's cost.
+
+## 10. Addendum: stdlib migration findings F6, F7, F10, F11
+
+Source: `safety/stdlib:docs/design/safety-migration-findings.md` (read
+2026-11-12). Same decision rule: beat Rust on a fair comparison, stay
+Kotlin-concise, no legacy mode. Line references are to `safety/stdlib` unless
+another branch is named.
+
+### 10.1 F6: lookups that return a stored value
+
+**Decision: a lookup returns a borrowed nullable, `V?`, not `Option<V>`.**
+Kotlin's `map[key]` is `V?`; the same shape works under second-class borrows
+because a borrowed `V?` is a borrow *or* null, never a container holding a
+borrow. Nothing is materialised, so B2 is untouched.
+
+```seen
+fun get(key: K) r: V? {                       // inferred r: borrow V?
+    let i = this.findIndex(key)
+    if i < 0 { return null }
+    return this.entries[i].value
+}
+
+if let user = users.get(id) { println(user.name) }     // shared borrow of users in the block
+let age = ages.get(name) ?? 0                           // Int: a copy, no loan
+users.get(id)?.visits += 1                              // exclusive mode (E5), no get_mut
+```
+
+```kotlin
+users[id]?.let { println(it.name) };  val age = ages[name] ?: 0;  users[id]?.visits += 1
+```
+
+```rust
+if let Some(user) = users.get(&id) { println!("{}", user.name); }
+let age = *ages.get(&name).unwrap_or(&0);
+if let Some(u) = users.get_mut(&id) { u.visits += 1; }
+```
+
+Rules (checker):
+
+1. **Result inference covers null.** E1's result rule (1.6) treats `return
+   null` as compatible with places: every non-null return is a place rooted in
+   the receiver or a borrow/ref parameter, so the result is `r: borrow V?`.
+   Written spelling `r: borrow V?` stays legal.
+2. **Binding kinds.** In the 3.9 table, a call returning `borrow T?` is a borrow
+   (shape 1 with `callReturnsBorrow`, as for `borrow T`). `if let v = call()`,
+   `when` patterns and `?.` chains bind or use that borrow; its liveness is the
+   block or the expression. `x ?? y` merges its arms with `bindingKindMerge`:
+   for `Copy` and value types both arms are copies (no loan, so `?? 0` and
+   `?? ""` just work); for owned types a borrowed left arm with a fresh right
+   arm is `E_BORROW_MIXED_INIT`, with help "use `getOrInsert(key) { ... }` to
+   store the default, or copy the found value".
+3. **Results tied to several roots (the `getOrDefault` half of F6).** B4 is
+   widened: a function with a receiver may return a place rooted in its
+   receiver **or** in any of its `borrow`/`ref` parameters; the call then loans
+   every such root, exactly as B4 already does for receiver-less functions.
+   `fun getOrDefault(key: K, default: V) r: V { ... return default }` is
+   accepted with no annotation. Rust needs one named lifetime on both inputs;
+   Seen needs none. Sound for the same reason as B4: the caller holds loans on
+   all possible roots for the result's live range.
+4. **Copy and value types** (`V` = `Int`, `String`, `data struct`, value
+   classes): a borrowed result is read as a copy at the call site, so `let n =
+   counts.get("a") ?? 0` creates no loan. This is decided per instantiation,
+   since `V` is generic.
+5. **F8 is fixed on the way:** built-in `Array.get(i)` classifies like `a[i]`
+   (a borrow of the element), never as a fresh owner
+   (`local_types.seen`/`ownership_checker.seen` builtin result table).
+
+Library shape: `HashMap`, `Map`, `StringHashMap`, `BTreeMap`, `HashSet`
+lookups and `list_utils.getOrDefault` return `V?`; `remove` returns an owned
+`V?` (moved out, nullable). To keep call sites unchanged, the stdlib adds
+extension shims on nullable values in `core/prelude.seen`
+(`isSome`, `isNone`, `unwrap`, `expect`, `unwrapOr`); on a borrowed `V?` they
+return borrows. `Option<T>` stays for owned optional values but must stop
+filling the empty case with `__default<T>()` (`core/option.seen` `New`),
+which manufactures a fake owner that drop would free: its `value` becomes
+`T?`.
+
+Not chosen: a callback form `map.with(key) { v -> ... }` (needs capturing
+closures, more nesting, and adds nothing that `if let` lacks); a borrowed
+`Option<V>`/`Result<V, E>` (a library enum holding a borrow is a `@view` type,
+open question 10; F15's `SecretBytes.reveal` needs exactly that, or a
+non-escaping `reveal { bytes -> }` once capturing closures lower, and until
+then returns a borrowed `Bytes?` with the error reported by a separate
+`revealError()`).
+
+### 10.2 F7: containers built on "logical length plus aliasing"
+
+The pattern: `Vec` keeps dead elements past `length` and reuses them,
+copies elements to grow (`vec.seen` `tryReserve`, `pop`, `clear`); `BTreeMap`
+shifts with `set(i, get(i - 1))` (`btree_map.seen` `insertEntryAt`,
+`removeEntryAt`) and edits by `get`/modify/`set`; `HashMap` copies its
+vectors into `var` locals and writes them back (`hash_map.seen` `tryInsert`);
+`Option`/`Vec` fill slots with `__default<T>()`. Every one duplicates an owned
+element, which is a double free under auto-drop.
+
+**Decision: containers keep the invariant "every live slot holds exactly one
+owned element and nothing else does", and move elements only through
+primitives that relocate without duplicating.** The C runtime array is the
+trusted base (as Rust's `RawVec` and `ptr::copy` are inside its standard
+library); every Seen-level container is safe code on top.
+
+Primitives (built-in methods of `Array<T>`, lowered to the runtime; the
+three intrinsics are F1's):
+
+| Primitive | Meaning |
+|---|---|
+| `a.push(v)`, `a.pop()`, `a.remove(i)` | exist |
+| `a.insert(i, v)` | shift right by `memmove`, store `v` (relocation, not copy) |
+| `a.swap(i, j)` | exchange two slots |
+| `a.truncate(n)`, `a.clear()` | drop the elements past `n` / all of them |
+| `a.reserve(n)`, `a.tryReserve(n) r: Result<Unit, AllocError>` | grow capacity; the runtime relocates the buffer bitwise, nothing is dropped twice |
+| `for x in a.drain()` | consuming iteration: each element is moved out, the array ends empty |
+| `take(ref slot)`, `replace(ref slot, new)`, `swap(ref a, ref b)` | F1 intrinsics, safe code |
+
+Safe structures:
+
+- **`Vec<T>`** is a thin wrapper over `Array<T>` with `data.length() ==
+  length` always (or `Vec<T>` becomes an alias of `Array<T>`, which removes
+  the duplicate type entirely; recommended). `push` = `data.push`, `pop` =
+  `data.pop()`, `clear` = `data.clear()`, `get(i)` = `return this.data[i]`
+  (inferred `r: borrow T`, mode-polymorphic, so no `getMut`), `set(i, v)` =
+  `this.data[i] = v` (drops the old element), growth = `data.tryReserve(n)`,
+  `toArray()` exists only where `T` is `Copy` or a value type; owned elements
+  use the consuming `intoArray()` (`own this`, inferred).
+- **`BTreeMap`**: `insertEntryAt` = `this.entries.insert(index, entry)`,
+  `removeEntryAt` = `return this.entries.remove(index)`, updating an existing
+  key = `this.entries[i].value = value`. Same O(n) shifting as today, one
+  `memmove` instead of n get/set pairs.
+- **`HashMap`**: write through the field place
+  (`this.fallbackValues[i] = value`); E2 makes `let values =
+  this.fallbackValues` an exclusive borrow when it is written, so the
+  copy-out/write-back pairs disappear without new words. Resize moves the
+  old table out and reinserts by consuming iteration:
+  `let old = replace(this.buckets, Array<Bucket<K, V>?>(capacity * 2))` then
+  `for bucket in old.drain() { if let b = bucket { this.place(b) } }`. Empty
+  buckets are `null`, not `__default<T>()`.
+- **`__default<T>()`** is legal only for `Copy` `T` in safe code; for any
+  other `T` it needs `unsafe` (it creates a value nobody constructed).
+
+Compared with Rust: identical algorithms and costs, no `unsafe` in the
+container code (Rust's `Vec`, `VecDeque` and `HashMap` internals are mostly
+`unsafe`), and no `get`/`get_mut` duplication.
+
+### 10.3 F10: generic extension functions
+
+Existing generics put type parameters after the declared name (`fun
+max<T>(a: T, b: T)`, `class Stack<T>`). For extension functions:
+
+**Decision: the receiver's type parameters are declared implicitly.** In
+`fun Option<T>.expect(message: String) r: T`, a type argument of the receiver
+type that is a bare name and does not resolve to a type in scope declares a
+type parameter of the function, exactly as the methods inside `class
+Option<T>` see `T`. A name that resolves to a type is that type (`fun
+Array<Int>.sum()` is concrete). Further type parameters of the function go
+after its name, as everywhere else: `fun Option<T>.map<U>(f: (T) -> U) r:
+Option<U>`. Bounds go on the receiver argument: `fun Array<T: Ord>.max() r:
+T`. This is more concise than both Kotlin (`fun <T> Option<T>.expect`) and
+Rust (`impl<T> Option<T> { fn expect }`).
+
+Typo guard: the implicit parameter must be used consistently, and a
+receiver argument name that is neither a type in scope nor used elsewhere in
+the signature or body gets `W_EXTENSION_TYPE_PARAMETER` ("`Usr` is not a type
+here, so it is a type parameter; did you mean `User`?").
+
+`fun <T> List<T>.isEmpty()` (Kotlin order, used by
+`collections/list_utils.seen` and `core/prelude.seen`) stays accepted as a
+synonym once the frozen seed parses it (10.4) and is rewritten to the
+implicit form by the formatter; until then those two files are the only
+users, and neither is imported by the compiler.
+
+The implicit form needs no seed refresh: the seed already parses `fun
+Option<T>.expect` (it is how `core/prelude.seen` was written before). Only the
+checker changes: the function's generic names are collected at
+`lexical_semantic.seen` `semanticDecoratorGenericNames` (called where
+`functionGenericNames` is built, around line 1621) and must also include the
+implicit receiver parameters; `local_types.seen` extension-receiver
+resolution (safety/ownership 6be1c28c) must bind them the same way.
+
+### 10.4 F11: refreshing the frozen seed
+
+**Inference makes the refresh non-urgent.** With E1-E2 and the result rule,
+the compiler's own sources need no `ref this`, `r: borrow T` or `for ref` at
+all; the only spellings ordinary migrated compiler code could still need are
+words on `extern` parameters of non-Copy types (parameter conventions, which
+the seed already parses, `real_parser.seen:2827-2840`, to be confirmed by
+probe), conventions inside written function types, and `ref this` on
+open-world trait methods (the compiler has no such traits). So the order is:
+land inference (I0-I3) first and migrate compiler modules without words;
+refresh the seed once, at a stable point, to make the full syntax available
+and to retire the frozen-IR adapters.
+
+**Interim rule until the refresh.** In modules the seed compiles, an
+unavoidable word is written as the internal decorator the parser already
+produces (`@receiver_convention(ref)`, `@return_convention(borrow)`;
+F11 probe `p4.seen` shows the seed and the current compiler accept them and
+the checkers read them). The release gate
+(`tests/misc_root_tests/seen_safety_migration_release_gate.sh`) gains a check
+that no `compiler_seen/` or `seen_std/` source contains either decorator, so
+they cannot survive the refresh.
+
+**What must be in the seed's source commit** (all on main, built by the
+current seed through the normal tiers):
+
+1. The complete parser surface (`safety/parser`, contract
+   `docs/design/safety-syntax-ast.md`): receiver conventions without a type,
+   `r: borrow T`/`r: ref T`, `ref x =`, `for ref x in`, conventions in
+   function types, `Link<T>`/`Link<T>?`, `outside { }`, `promote(x)`, and the
+   `fun <T> R.name` synonym of 10.3, in all six keyword languages.
+2. Every new compiler module as at least its stub (the two-phase rule in
+   CLAUDE.md): `liveness`, `local_types`, `ownership_checker`,
+   `borrow_checker`, `safety_mode`, `ownership_rules`, `unsafe_checker`,
+   `convention_inference` (I0), `ir_drop_glue`, `ir_link_gen`, and any other
+   module the safety branches add. After the refresh, new modules need only
+   one phase again until the next refresh.
+3. The F12 codegen fix for `own:`/`ref:` parameters (safety/drop 3c37d28d),
+   so the seed itself does not miscompile conventions it now parses.
+4. The checkers may be present (stubbed or real); they are gated by the
+   migration list, which the seed does not need to agree with: the seed only
+   builds Stage 2, and Stage 2 applies the current rules.
+
+**Procedure** (extends `bootstrap/README.md` "Updating the Frozen Compiler"
+and `docs/bootstrap.md`; one engineer, one build at a time through
+`serial_quick_build.sh`, all with the documented memory caps):
+
+1. Freeze the grammar: no syntax change merges between choosing the source
+   commit `S` and committing the seed.
+2. `safe_rebuild.sh --tier full` on `S` with the current seed: Stage 1 (old
+   seed) -> Stage 2 -> Stage 3, fixed point. Candidate seed `C` = the verified
+   output.
+3. **Cold-compile check** (the known risk: compilers built from refactored
+   sources have hung on 12 modules without an IR cache, CLAUDE.md "Bootstrap
+   System"): in a scratch worktree at `S`, install `C` as
+   `bootstrap/stage1_frozen` and run the full tier with `--clean-cache`
+   inside the hard scope. `C` must finish every module cold within the
+   timeout and reach the Stage 2 = Stage 3 fixed point. If it hangs, the
+   refresh stops there; the hang is a compiler bug to fix first.
+4. **Two-builder agreement**: the Stage 3 produced from the old seed and the
+   Stage 3 produced from `C` must be identical
+   (`scripts/certify_two_builder_bootstrap.py`,
+   `scripts/check_bootstrap_reproducibility.py`).
+5. **Syntax probe**: `C` compiles and runs `tests/syntax/safety/*.seen` (all
+   six languages) and the `safety-syntax` contract, and builds a scratch
+   copy of one compiler module rewritten with `ref this` and `r: borrow T`.
+6. **Adapters**: run the prebuild gates with `C`; record which
+   `scripts/fix_ir.py` / opt-wrapper byteAt patches still fire. Remove only
+   the ones that no longer fire, in a separate commit after the seed lands.
+7. **Acceptance**: Stage 2 from `C` passes `scripts/seen_stage1_acceptance.sh`,
+   the E2E suite in six languages and the safety contracts.
+8. **macOS arm64**: repeat 2-5 on the Mac with the recorded weaker caps
+   (ulimit plus hard timeout) to produce `stage1_frozen_macos_arm64` from the
+   same `S`; refresh `stage1_frozen_v3` from the same `S` on Linux.
+9. Commit in one change: `stage1_frozen`, `stage1_frozen_v3`,
+   `stage1_frozen_macos_arm64`, their `.sha256` files, `source_commit.txt` =
+   `S`, the `seen-pkg` source snapshot and its hash (the client is
+   version-coupled), and the compatibility manifest and hash. The owner
+   approves; nothing is pushed by an agent.
+10. After the commit: delete the interim decorators from sources, enable the
+    release-gate check, and allow the new syntax in compiler modules.
+
+### 10.5 Work items
+
+| Id | Area | Item | Files | Tests | Depends on |
+|---|---|---|---|---|---|
+| **F6a** | reference check | borrowed nullable results: binding kind, `if let`/`?.`/`??` handling, multi-root B4 results, copy-at-call for Copy/value instantiations | `borrow_checker.seen` (`bcCheckReturn`, `bcReturnRootAllowed`, `bcEvalCall`, `bcInitializerKind`); `ownership_rules.seen` (`bindingKindForInitializer`, `bindingKindMerge` for `??`) | `tests/fixtures/safety-borrow/happy/{nullable_lookup,get_or_default_two_roots,lookup_copy_value}.seen`; invalid `nullable_lookup_mixed_default.seen`, `nullable_lookup_store.seen` (`E_BORROW_ESCAPES`) | none |
+| **F6b** | inference | result inference treats `return null` with places as `borrow T?`; exclusive mode on nullable results | `convention_inference.seen` (I1/I2); `borrow_checker.seen` E5 path | `tests/fixtures/safety-infer/happy/map_get_inferred.seen` | I1, F6a |
+| **F6c** | ownership checker | F8: `Array.get(i)` is a borrow; borrowed `T?` results are never owners | `ownership_checker.seen` builtin result classification; `local_types.seen` builtin result table | `tests/fixtures/safety-own/invalid/array_get_then_move.seen` | none |
+| **F6d** | stdlib | maps and `list_utils` return `V?`; nullable shims in `core/prelude.seen`; `Option.value` becomes `T?` | `seen_std/src/collections/{hash_map,btree_map,map,string_hash_map,hash_set,list_utils}.seen`, `core/option.seen`, `core/prelude.seen` | existing collection tests plus one per map for `?.` and `??` | F6a (F6b to drop the written `r: borrow V?`) |
+| **F7a** | ownership checker | F1 intrinsics `take`/`replace`/`swap`; `drain()` consuming iteration; `__default<T>()` requires `Copy` outside `unsafe` | `ownership_checker.seen`, `borrow_checker.seen` (loans of intrinsic arguments), `local_types.seen` result types; codegen `ir_method_call_plan.seen` | `tests/fixtures/safety-own/happy/take_replace_swap.seen`, `drain_moves.seen`; invalid `default_owned.seen` | none |
+| **F7b** | codegen/runtime | `Array.insert`, `swap`, `truncate`, `reserve`, `tryReserve`, `drain` lowering; `truncate`/`clear` run element drop glue | `seen_runtime/seen_runtime.c` (byte-exact), `codegen/ir_method_call_plan.seen`, `safety/drop:ir_drop_glue.seen` | `tests/memory/test_array_relocation.seen` with `memoryStats()` (no leak, no double drop) | drop glue for `truncate`/`clear` |
+| **F7c** | stdlib | `Vec` as `Array` alias or thin wrapper, `BTreeMap` insert/remove via `insert`/`remove`, `HashMap` field-place writes and `drain` resize | `seen_std/src/collections/{vec,vecdeque,btree_map,hash_map}.seen` | existing suites; drop-mode leak test per container | F7a, F7b, F6d |
+| **F10a** | parser / types | implicit receiver type parameters; `W_EXTENSION_TYPE_PARAMETER` | `lexical_semantic.seen` (`semanticDecoratorGenericNames` call site, `resolveSemanticTypeRef`), `local_types.seen` extension receivers | `tests/fixtures/safety-types/extension_generic_implicit.seen`, `extension_concrete_receiver.seen`, warning fixture | none |
+| **F10b** | parser | `fun <T> R.name` accepted as a synonym (lands before the refresh, usable after it) | `parser/real_parser.seen` `parseFunctionDeclarationItemInto` | `tests/syntax/` in six languages | none |
+| **F11a** | parser / bootstrap | release-gate check against interim decorators; seed-parse probe of parameter conventions | `tests/misc_root_tests/seen_safety_migration_release_gate.sh` | the gate itself | none |
+| **F11b** | bootstrap | seed refresh procedure 10.4 steps 1-10 | `bootstrap/*` | steps 3-8 are the verification | safety/parser merged, all stubs (incl. I0), F12 fix, F10b |
+
+Suggested assignment: reference-check owner F6a then F6b's checker half;
+ownership-checker owner F6c then F7a; inference owner F6b with I1/I2; parser
+owner F10a, F10b, F11a; stdlib owner F6d and F7c; drop/runtime owner F7b;
+the seed refresh F11b goes to one engineer once its dependencies are merged.
+
+### 10.6 Effect on the earlier sections
+
+- 1.6 (results) now includes `borrow T?` and multi-root results (10.1).
+- Section 8 gains: the `safety/stdlib` migration should stop adding `move` on
+  `String` parameters (E6 makes them unnecessary) and should not use the
+  interim decorators except where 10.4 allows; `Option.New` and the maps'
+  `__default<T>()` fill must change (10.2) before drop mode is enabled for any
+  program that uses them.
