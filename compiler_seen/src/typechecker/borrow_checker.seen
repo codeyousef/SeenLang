@@ -854,12 +854,12 @@ fun bcFindMethod(bc: BorrowCheck, className: String, methodName: String)
 fun bcTypeCopy(bc: BorrowCheck, typeName: String) r: Int {
     let core = bcTypeCore(typeName)
     if core == "" { return -1 }
+    // `Link<T>` is Copy by design (L1). TEMP until work item L registers
+    // it as a builtin; the kernel does not know it yet.
+    if bcTypeBase(core) == "Link" { return 1 }
     let shared = ownershipTypeIsCopy(bc.registry, bc.functionCanonical, core)
     if shared == 0 or shared == 1 { return shared }
-    // What the kernel cannot answer yet. `Link<T>` is Copy by design (L1);
-    // TEMP until work item L registers it as a builtin.
     let base = bcTypeBase(core)
-    if base == "Link" { return 1 }
     if bcTypeIsFunction(core) { return 1 }
     // An unbounded generic parameter may be instantiated with an owned type.
     if core.startsWith("generic:") { return 0 }
@@ -1894,9 +1894,10 @@ fun bcResolveFunction(bc: BorrowCheck, name: String, argumentCount: Int)
     if bcLookup(bc, name) >= 0 {
         // A function value. Its type does not carry parameter conventions,
         // so the function behind it may keep or modify what it is given.
-        let functionValue = BorrowCallee.new(name)
-        functionValue.fallbackParameter = "function-value"
-        return functionValue
+        // A function type records no conventions. A call through it borrows
+        // its arguments; functions that take `own` (ownership checker) or
+        // `ref` (bcCheckFunctionValue) parameters cannot become values.
+        return BorrowCallee.new(name)
     }
     let classIndex = bcFindClass(bc, bcTypeBase(name))
     if classIndex >= 0 or name.contains("<") {
@@ -3290,6 +3291,44 @@ fun bcEvalAssignment(bc: BorrowCheck, expression: ParserExpressionNode)
     bcPoisonKey(bc, bc.bTokens[binding])
 }
 
+// A named function used as a value: one with a `ref` parameter cannot be,
+// because a call through a function value only borrows its arguments.
+fun bcCheckFunctionValue(bc: BorrowCheck, name: String) r: Void {
+    if name == "" or bcLookup(bc, name) >= 0 { return }
+    if bc.hasReceiver and bc.registry.hasVisibleInstanceField(
+        bc.ownerCanonical, name) {
+
+        return
+    }
+    let local = bcFindFunction(bc, name)
+    if local < 0 { return }
+    let function = bc.functionNodes[local]
+    var i = 0
+    while i < function.params.length() {
+        let parameter = function.params[i]
+        if parameterConvention(parameter) == "ref" and
+            bcTypeCopy(bc, bcTypeCore(parameter.paramType.typeName)) != 1 {
+
+            let position = i + 1
+            let message = "function " + bcQuote(name) + " cannot be used " +
+                "as a value: its parameter " + bcQuote(parameter.name) +
+                " is `ref`, and a call through a function value only " +
+                "borrows its arguments" +
+                bcNote(bcQuote(name) + " declares `ref " + parameter.name +
+                    "` (parameter " + position.toString() + ") at " +
+                    bcPosition(parameter.line, parameter.column)) +
+                bcNote("used as a value, " + bcPosition(bc.currentLine,
+                    bc.currentColumn)) +
+                bcHelp("call it directly, or let the callback reach the " +
+                    "mutable state through a `Link<T>` (design 4.5)")
+            bcReport(bc, "E_BORROW_IMMUTABLE", message, bc.currentLine,
+                bc.currentColumn)
+            return
+        }
+        i = i + 1
+    }
+}
+
 fun bcEval(bc: BorrowCheck, expression: ParserExpressionNode, mode: Int)
     r: Void {
 
@@ -3307,6 +3346,9 @@ fun bcEval(bc: BorrowCheck, expression: ParserExpressionNode, mode: Int)
             bcNameIsType(bc, expression.literalValue) {
 
             return
+        }
+        if kind == "VarExpr" or kind == "Variable" {
+            bcCheckFunctionValue(bc, expression.variableName)
         }
         bcEvalPlace(bc, expression, mode, "", bcText(bc, expression, 0),
             false, 0)
@@ -3474,6 +3516,12 @@ fun bcReturnRootProblem(bc: BorrowCheck, place: String) r: String {
 
 fun bcCheckReturn(bc: BorrowCheck, value: ParserExpressionNode) r: Void {
     if value.kind == "None" { return }
+    if (value.kind == "Literal" and value.literalValue == "null") or
+        ((value.kind == "VarExpr" or value.kind == "Variable") and
+            value.variableName == "null") {
+        // `null` borrows nothing and is a valid `borrow T?` result.
+        return
+    }
     let text = bcText(bc, value, 0)
     if bc.returnConvention == "borrow" or bc.returnConvention == "ref" {
         bcEval(bc, value, 0)
@@ -3941,8 +3989,22 @@ fun bcEnterForLoop(bc: BorrowCheck, statement: StatementNode) r: Void {
         // the variable is still only a borrow of each element.
         variableKind = 2
     }
-    bcDeclare(bc, statement.variableName, variableKind, false, variableType,
-        -1, bcFlagLoopVariable() + bcFlagInitialised(), bcQuote(header))
+    let variable = bcDeclare(bc, statement.variableName, variableKind, false,
+        variableType, -1, bcFlagLoopVariable() + bcFlagInitialised(),
+        bcQuote(header))
+    if variableKind == 2 or variableKind == 3 {
+        // The variable borrows an element: it is rooted where the
+        // collection is (rule B4 may return it).
+        var p = 0
+        while p < paths.length() {
+            if not bcPlaceExempt(bc, paths[p]) {
+                bcAddBindingLoan(bc, variable, paths[p] + "[?]", isRef,
+                    bcQuote(header) + " borrows an element of " +
+                        bcQuote(bcDisplay(paths[p])))
+            }
+            p = p + 1
+        }
+    }
 }
 
 fun bcStatement(bc: BorrowCheck, statement: StatementNode) r: Void {
