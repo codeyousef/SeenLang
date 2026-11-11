@@ -58,6 +58,7 @@ for fixture in "$FIXTURES"/languages/*.seen; do
     language_count=$((language_count + 1))
 done
 [ "$language_count" -ge 1 ] || fail "no non-English fixture"
+[ -f "$FIXTURES/modules/a4_main.seen" ] || fail "no cross-module rule A4 fixture"
 grep -Fq 'seen_borrow_panic_overlap' "$ROOT_DIR/seen_runtime/seen_runtime.c" ||
     fail "runtime has no borrow.overlap panic"
 grep -Fq 'disjointnessCheckNeeded' \
@@ -250,6 +251,24 @@ for fixture in "$FIXTURES"/ir/*.seen; do
     [ "$found" = "$expected" ] ||
         fail "$name: $found disjointness checks in the IR, expected $expected"
 done
+
+# Rule A4 across modules: run, and exactly one check in the caller's IR.
+modules_main="$FIXTURES/modules/a4_main.seen"
+expected="$(sed -n '1s|^// EXPECT-OUTPUT: ||p' "$modules_main")"
+expected_checks="$(sed -n '2s|^// EXPECT-IR-CHECKS: ||p' "$modules_main")"
+if ! run_compiler compile "$modules_main" "$WORK_DIR/a4_main.bin" --fast \
+    --no-cache --emit-module-ir-dir "$WORK_DIR/a4_main-ir" \
+    >"$WORK_DIR/a4_main.log" 2>&1; then
+    tail -n 30 "$WORK_DIR/a4_main.log" >&2
+    fail "a4_main: does not compile"
+fi
+actual="$(timeout --foreground --kill-after=5s 30s "$WORK_DIR/a4_main.bin" 2>&1 |
+    tail -n 1)"
+[ "$actual" = "$expected" ] ||
+    fail "a4_main: printed '$actual', expected '$expected'"
+found="$(cat "$WORK_DIR/a4_main-ir"/*.ll | grep -c 'call void @seen_borrow_panic_overlap' || true)"
+[ "$found" = "$expected_checks" ] ||
+    fail "a4_main: $found disjointness checks in the IR, expected $expected_checks"
 
 # When the compiler under test applies the rules to user modules, the same
 # verdicts must come out of `seen check`.
