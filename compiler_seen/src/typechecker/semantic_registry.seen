@@ -276,6 +276,8 @@ class SemanticDeclarationRegistry {
     var kinds: Array<String>
     var typeIdentities: Array<String>
     var declarationDetails: Array<String>
+    var returnTypeNames: Array<String>
+    var parameterTypeLists: Array<String>
     var files: Array<String>
     var lines: Array<Int>
     var columns: Array<Int>
@@ -319,6 +321,8 @@ class SemanticDeclarationRegistry {
             kinds: Array<String>(),
             typeIdentities: Array<String>(),
             declarationDetails: Array<String>(),
+            returnTypeNames: Array<String>(),
+            parameterTypeLists: Array<String>(),
             files: Array<String>(),
             lines: Array<Int>(),
             columns: Array<Int>(),
@@ -485,6 +489,38 @@ class SemanticDeclarationRegistry {
         }
     }
 
+    // Signature of one function or method for local type resolution
+    // (typechecker/local_types.seen, work item T1): the declared return type
+    // spelling and the parameter type spellings joined with ';'. Spellings
+    // keep their convention prefix and are resolved lazily in the declaring
+    // module, so forward and cross-module references work.
+    fun setCallableSignature(canonicalName: String, returnTypeName: String,
+        parameterTypeList: String) r: Void {
+
+        var index = this.canonicalNames.length() - 1
+        if index < 0 or this.canonicalNames[index] != canonicalName {
+            index = this.findCanonical(canonicalName)
+        }
+        if index < 0 or index >= this.returnTypeNames.length() or
+            index >= this.parameterTypeLists.length() { return }
+        this.returnTypeNames[index] = returnTypeName
+        this.parameterTypeLists[index] = parameterTypeList
+    }
+
+    // Declared return type spelling of a callable declaration, or "".
+    fun callableReturnTypeName(declarationIndex: Int) r: String {
+        if declarationIndex < 0 or
+            declarationIndex >= this.returnTypeNames.length() { return "" }
+        return this.returnTypeNames[declarationIndex]
+    }
+
+    // ';'-joined parameter type spellings of a callable declaration, or "".
+    fun callableParameterTypeList(declarationIndex: Int) r: String {
+        if declarationIndex < 0 or
+            declarationIndex >= this.parameterTypeLists.length() { return "" }
+        return this.parameterTypeLists[declarationIndex]
+    }
+
     fun registerDeclaration(moduleName: String, name: String, kind: String,
         typeIdentity: String, file: String, line: Int, column: Int) r: Bool {
 
@@ -497,6 +533,8 @@ class SemanticDeclarationRegistry {
         this.kinds.push(kind)
         this.typeIdentities.push(typeIdentity)
         this.declarationDetails.push(typeIdentity)
+        this.returnTypeNames.push("")
+        this.parameterTypeLists.push("")
         this.files.push(file)
         this.lines.push(line)
         this.columns.push(column)
