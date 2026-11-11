@@ -5,7 +5,7 @@ Handles receiver-pointer prep, field-type resolution, union/bitfield stores,
 and final field stores.
 ///
 
-import codegen.ir_optimization.{getNextRegFn}
+import codegen.ir_optimization.{getNextRegFn, emitNullHandleCheckImpl, emitNullPointerCheckImpl}
 import codegen.ir_string_collect.{getBaseTypeNameImpl}
 import codegen.ir_type_info.{findStructIdx}
 import codegen.ir_seen_field_type_lookup.{getSeenFieldTypeImpl}
@@ -342,6 +342,7 @@ fun emitImplicitThisMemberAssignmentImpl(output: StringBuilder,
         let firstFieldValReg = emitResolvedFieldAccessLoadImpl(output, regBox,
             thisPtrReg, thisType, receiverName, firstFieldTypes[0],
             structNames, structLayouts, structFieldNames, 0, "", "", false)
+        emitNullHandleCheckImpl(output, firstFieldValReg, 1)
         let ptrConvReg = getNextRegFn(regBox)
         output.append("  " + ptrConvReg + " = inttoptr i64 " +
             firstFieldValReg + " to ptr\n")
@@ -446,6 +447,7 @@ fun emitPreparedIndexAssignmentStoreImpl(output: StringBuilder,
     valueIsStructLiteral: Int, valueSeenType: String,
     structNames: Array<String>) r: Void {
 
+    emitNullPointerCheckImpl(output, arrayReg, 3)
     if emitPrimitiveIndexAssignmentStoreImpl(output, regBox, arrayReg,
         indexReg, valueReg, elementType, valueSeenType, structNames) == 1 {
         return

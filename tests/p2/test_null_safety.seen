@@ -1,5 +1,156 @@
+// Null safety (FEL-3121). A null object handle stops the program when it is
+// dereferenced; this test exercises every form that must keep working with
+// the default checks on: guarded handles, null-terminated chains, null
+// comparison in both directions, nullable values through the Option API, and
+// handles that are provably non-null directly after construction.
+// The trapping side is covered by
+// tests/misc_root_tests/seen_safety_defaults_contract.sh.
+
+class Leaf {
+    var weight: Int
+    var label: String
+
+    fun doubled() r: Int {
+        return this.weight * 2
+    }
+}
+
+class Link {
+    var value: Int
+    var next: Link
+}
+
+class Holder {
+    var primary: Leaf
+    var spare: Leaf
+
+    fun spareWeight() r: Int {
+        if this.spare == null {
+            return -1
+        }
+        return this.spare.weight
+    }
+}
+
+fun maybeLeaf(weight: Int) r: Leaf {
+    var leaf: Leaf = null
+    if weight > 0 {
+        leaf = Leaf{ weight: weight, label: "leaf" }
+    }
+    return leaf
+}
+
+fun findLeaf(weight: Int) r: Leaf? {
+    if weight > 0 {
+        return Leaf{ weight: weight, label: "found" }
+    }
+    return null
+}
+
+fun chainLength(head: Link) r: Int {
+    var count = 0
+    var cursor = head
+    while cursor != null {
+        count = count + 1
+        cursor = cursor.next
+    }
+    return count
+}
+
+fun chainSum(head: Link) r: Int {
+    var total = 0
+    var cursor = head
+    while cursor != null {
+        total = total + cursor.value
+        cursor = cursor.next
+    }
+    return total
+}
+
 fun main() r: Int {
-    var x = 42
+    var failures = 0
+    let weights = Array<Int>()
+    weights.push(21)
+    weights.push(0)
+
+    // Non-null straight after construction: field and method access.
+    let fresh = Leaf{ weight: 4, label: "fresh" }
+    if fresh.weight != 4 or fresh.doubled() != 8 or fresh.label != "fresh" {
+        println("FAIL: fresh handle")
+        failures = failures + 1
+    }
+
+    // A handle that may be null is used only behind a null comparison.
+    let present = maybeLeaf(weights[0])
+    if present == null {
+        println("FAIL: present handle compared equal to null")
+        failures = failures + 1
+    } else if present.doubled() != 42 {
+        println("FAIL: present handle method")
+        failures = failures + 1
+    }
+    let absent = maybeLeaf(weights[1])
+    if absent != null {
+        println("FAIL: absent handle compared unequal to null")
+        failures = failures + 1
+    }
+
+    // Null-terminated chains terminate on the null link.
+    let third = Link{ value: 30, next: null }
+    let second = Link{ value: 20, next: third }
+    let first = Link{ value: 10, next: second }
+    if chainLength(first) != 3 or chainSum(first) != 60 {
+        println("FAIL: chain traversal")
+        failures = failures + 1
+    }
+    if chainLength(absentLink()) != 0 {
+        println("FAIL: empty chain")
+        failures = failures + 1
+    }
+    if first.next.next.value != 30 {
+        println("FAIL: field chain")
+        failures = failures + 1
+    }
+
+    // A null field is observable without being dereferenced.
+    let partial = Holder{ primary: fresh, spare: null }
+    let full = Holder{ primary: fresh, spare: present }
+    if partial.spareWeight() != -1 or full.spareWeight() != 21 {
+        println("FAIL: guarded field")
+        failures = failures + 1
+    }
+    if partial.primary.weight != 4 {
+        println("FAIL: nested field")
+        failures = failures + 1
+    }
+
+    // Nullable values go through the Option API.
+    let found = findLeaf(weights[0])
+    if found.isNone() {
+        println("FAIL: nullable result reported none")
+        failures = failures + 1
+    } else {
+        let leaf = found.unwrap()
+        if leaf.weight != 21 {
+            println("FAIL: nullable result payload")
+            failures = failures + 1
+        }
+    }
+    let missing = findLeaf(weights[1])
+    if missing.isSome() {
+        println("FAIL: nullable null reported some")
+        failures = failures + 1
+    }
+
+    if failures != 0 {
+        println("FAIL: null_safety")
+        return 1
+    }
     println("PASS: null_safety")
     return 0
+}
+
+fun absentLink() r: Link {
+    var none: Link = null
+    return none
 }

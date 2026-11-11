@@ -631,6 +631,30 @@ Foundations**.
 
 ### Changed
 
+- **Null dereferences stop the program by default (FEL-3121).** Reading or
+  writing a field, calling a method, or indexing through a `null` object handle
+  now prints `PANIC: null dereference: <kind> on a null object at
+  <file>:<line>` and aborts, instead of reading invalid memory. Before this
+  release the check needed `--null-safety`, and that flag emitted nothing. The
+  check is a compare and a branch to a cold block and is removed where the
+  handle is proven non-null. `--no-null-check` opts out.
+- **Integer arithmetic is defined for every input (FEL-3121).** `+`, `-`, `*`,
+  unary `-` and `abs()` wrap in two's complement in every profile; the compiler
+  no longer marks user loop counters, negation, `abs()` or folded constant
+  multiplications as non-overflowing, which let the optimizer assume overflow
+  never happened. Division and remainder by zero print `PANIC: integer division
+  by zero at <file>:<line>` and abort, and the minimum integer divided by `-1`
+  wraps. `--panic-on-overflow` remains the trapping mode and now also covers
+  loop counters. `--assume-no-overflow` restores the previous lowering.
+- A local declared without an initializer starts at the zero value of its
+  type instead of an undefined stack value.
+- Two new compile errors: `E_NULLABLE_UNCHECKED` for a member of `T` used on a
+  `T?` binding without `if let`, `?.`, `??` or an `Option` method, and
+  `E_UNINITIALIZED_READ` for a scalar or `String` local read before any
+  assignment in straight-line code. Programs that relied on either were
+  reading an `Option` box as the object or an undefined value.
+- Compiler self-builds keep the previous lowering and diagnostics for now, so
+  bootstrap output and build time are unchanged.
 - Queue version-branch CI behind its active run so publishing acceptance fixes
   preserves the verification already underway. Explicit `[replace-ci]` repair
   commits can replace a run with a proven obsolete configuration.

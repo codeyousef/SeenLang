@@ -4,7 +4,7 @@ Extracted from ir_type_tables.seen
 ///
 
 import str.string.{StringBuilder}
-import codegen.ir_optimization.{getNextRegFn}
+import codegen.ir_optimization.{getNextRegFn, safetyDefinedArithmeticImpl, safetyLineImpl}
 import codegen.ir_type_ops_comparison.{emitComparisonBinaryOpImpl}
 import codegen.ir_literal_gen.{normalizeDoubleLiteralForLlvmImpl}
 import codegen.ir_binary_plan.{rightShiftOpcodeForSeenTypeImpl,
@@ -17,6 +17,24 @@ Extracted from LLVMIRGenerator.generateBinary
 Returns resultReg. cseClearSignal[0] set to 1 when cseClear needed.
 ============================================================
 ///
+
+// FEL-3121: a divisor is checked unless it is a decimal literal other than 0
+// and -1, which can neither divide by zero nor overflow.
+fun integerDivisorNeedsCheckImpl(rightExprKind: String, rightReg: String)
+    r: Bool {
+
+    if not safetyDefinedArithmeticImpl() { return false }
+    if rightReg.length() == 0 or rightReg.length() > 18 { return true }
+    var allZero = true
+    var i = 0
+    while i < rightReg.length() {
+        let ch = rightReg.byteAt(i)
+        if ch < 48 or ch > 57 { return true }
+        if ch != 48 { allZero = false }
+        i = i + 1
+    }
+    return allZero
+}
 
 fun emitBinaryOpImpl(output: StringBuilder, regBox: Array<Int>, boundsLabelBox: Array<Int>,
     cseClearSignal: Array<Int>,
@@ -131,7 +149,9 @@ fun emitBinaryOpImpl(output: StringBuilder, regBox: Array<Int>, boundsLabelBox: 
                     }
                 }
             }
-            if isInductionIncr {
+            // FEL-3121: an induction variable written by the user is not
+            // proven bounded, so it wraps unless overflow is assumed absent.
+            if isInductionIncr and not safetyDefinedArithmeticImpl() {
                 output.append("  " + resultReg + " = add nsw i64 " + leftReg + ", " + rightReg + " ; induction var\n")
             } else {
                 if panicOnOverflow == 1 {
@@ -224,7 +244,7 @@ fun emitBinaryOpImpl(output: StringBuilder, regBox: Array<Int>, boundsLabelBox: 
                     }
                 }
             }
-            if isInductionDecr {
+            if isInductionDecr and not safetyDefinedArithmeticImpl() {
                 output.append("  " + resultReg + " = sub nsw i64 " + leftReg + ", " + rightReg + " ; induction var\n")
             } else {
                 if panicOnOverflow == 1 {
@@ -348,7 +368,11 @@ fun emitBinaryOpImpl(output: StringBuilder, regBox: Array<Int>, boundsLabelBox: 
             if leftType == "UInt64" or rightType == "UInt64" {
                 divOp = "udiv"
             }
-            output.append("  " + resultReg + " = " + divOp + " i64 " + leftReg + ", " + rightReg + "\n")
+            if integerDivisorNeedsCheckImpl(rightExprKind, rightReg) {
+                output.append("  " + resultReg + " = call i64 @__seen_" + divOp + "(i64 " + leftReg + ", i64 " + rightReg + ", i64 " + safetyLineImpl().toString() + ")\n")
+            } else {
+                output.append("  " + resultReg + " = " + divOp + " i64 " + leftReg + ", " + rightReg + "\n")
+            }
         }
         opHandled = true
     }
@@ -408,7 +432,11 @@ fun emitBinaryOpImpl(output: StringBuilder, regBox: Array<Int>, boundsLabelBox: 
                 modHandled = true
             }
             if not modHandled {
-                output.append("  " + resultReg + " = " + remOp + " i64 " + leftReg + ", " + rightReg + "\n")
+                if integerDivisorNeedsCheckImpl(rightExprKind, rightReg) {
+                    output.append("  " + resultReg + " = call i64 @__seen_" + remOp + "(i64 " + leftReg + ", i64 " + rightReg + ", i64 " + safetyLineImpl().toString() + ")\n")
+                } else {
+                    output.append("  " + resultReg + " = " + remOp + " i64 " + leftReg + ", " + rightReg + "\n")
+                }
             }
         }
         opHandled = true

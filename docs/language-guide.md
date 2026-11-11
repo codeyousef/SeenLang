@@ -34,6 +34,21 @@ var count = 0
 count = count + 1
 ```
 
+### Declared without an initializer
+
+```seen
+var total: Int
+total = 4
+println(total.toString())
+```
+
+A local declared without an initializer starts at the zero value of its type
+(`0`, `0.0`, `false`, the empty string, or a null handle), never at an
+undefined stack value. Reading a scalar or `String` local before any statement
+of the same block assigns it is a compile error (`E_UNINITIALIZED_READ`). The
+check is straight-line: assignments made only on some control-flow paths are
+not analysed, and those reads observe the zero value.
+
 ### Value binding (`val`)
 
 ```seen
@@ -493,6 +508,38 @@ if let n = name {
 }
 ```
 
+### Null dereference
+
+A class value is a handle, and a handle can be `null`. Dereferencing a null
+handle — reading or writing a field, calling a method, or indexing a null
+array — stops the program with a message and the source location instead of
+reading invalid memory:
+
+```text
+PANIC: null dereference: field access on a null object at account.seen:24
+```
+
+The process then aborts (exit status 134 on Linux). The check is a compare and
+a branch to a cold block; the optimizer removes it where the handle is proven
+non-null, for example directly after construction or after an earlier checked
+use. Compare a handle with `null` before using it when it may be absent:
+
+```seen
+if account != null {
+    println(account.owner)
+}
+```
+
+`--no-null-check` removes the checks; a null dereference is then undefined
+behaviour, as it was before 0.23.0.
+
+A `T?` value is an `Option<T>` box, not a `T`. Using a member of `T` on it
+without a check is a compile error (`E_NULLABLE_UNCHECKED`); use `if let`,
+`?.`, `??`, or the `Option` methods (`isSome()`, `isNone()`, `unwrap()`,
+`unwrapOr(...)`, `expect(...)`) first. The compiler does not yet reject
+assigning `null` to a non-nullable class type, so the runtime check above is
+the guarantee for plain handles.
+
 ## Result Types
 
 ### Result<T, E>
@@ -644,6 +691,19 @@ Inclusive `..=` syntax is not currently accepted by the parser.
 ### Arithmetic
 
 `+`, `-`, `*`, `/`, `%`
+
+Integer arithmetic is defined for every input. `+`, `-`, `*`, unary `-` and
+`abs()` wrap in two's complement on overflow, in every build profile:
+`9223372036854775807 + 1` is `-9223372036854775808`. Division and remainder by
+zero stop the program (`PANIC: integer division by zero at file.seen:LINE`),
+and the one overflowing quotient, the minimum integer divided by `-1`, wraps to
+the minimum integer with remainder `0`.
+
+Compile with `--panic-on-overflow` to stop the program on `+`, `-` and `*`
+overflow instead of wrapping. `--assume-no-overflow` restores the pre-0.23.0
+lowering, in which overflow of a loop counter, negation or `abs()` and
+division by zero are undefined behaviour; use it only for code that is known
+not to overflow.
 
 ### Comparison
 

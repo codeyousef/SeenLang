@@ -5,6 +5,93 @@ import codegen.ir_simd_type_helpers.{simdScalarTypeImpl, simdLlvmSuffixImpl, sim
 
 import str.string.{StringBuilder}
 import codegen.ir_declarations.{isFuncDefinedInModule}
+import codegen.ir_optimization.{safetyNullCheckEnabledImpl, safetyDefinedArithmeticImpl}
+import codegen.ir_module_function_identity.{moduleSafetyLabelImpl}
+
+// FEL-3121: per-module safety helpers. They are internal alwaysinline
+// definitions so a call site stays one instruction in the lowering and becomes
+// a compare plus a branch to a cold, noreturn block after optimization.
+fun emitSafetyHelperDefinitions(output: StringBuilder,
+    definedFuncs: Array<String>) r: Void {
+
+    let nullCheck = safetyNullCheckEnabledImpl()
+    let definedArithmetic = safetyDefinedArithmeticImpl()
+    if not nullCheck and not definedArithmetic { return }
+    let lb = "{"
+    let rb = "}"
+    let label = moduleSafetyLabelImpl()
+    let labelBytes = label.length() + 1
+    output.append("; Safety helpers (null dereference and integer division)\n")
+    output.append("@.seen.safety.module = private unnamed_addr constant [" +
+        labelBytes.toString() + " x i8] c\"" + label + "\\00\"\n")
+    if nullCheck {
+        if not isFuncDefinedInModule("seen_null_deref_panic", definedFuncs) {
+            output.append("declare void @seen_null_deref_panic(ptr, i64, i64) cold noreturn nounwind\n")
+        }
+        output.append("define internal void @__seen_nullchk(i64 %h, i64 %line, i64 %kind) alwaysinline nounwind " + lb + "\n")
+        output.append("entry:\n")
+        output.append("  %z = icmp eq i64 %h, 0\n")
+        output.append("  br i1 %z, label %fail, label %ok\n")
+        output.append("fail:\n")
+        output.append("  call void @seen_null_deref_panic(ptr @.seen.safety.module, i64 %line, i64 %kind)\n")
+        output.append("  unreachable\n")
+        output.append("ok:\n")
+        output.append("  ret void\n")
+        output.append(rb + "\n")
+        output.append("define internal void @__seen_nullchk_ptr(ptr %p, i64 %line, i64 %kind) alwaysinline nounwind " + lb + "\n")
+        output.append("entry:\n")
+        output.append("  %z = icmp eq ptr %p, null\n")
+        output.append("  br i1 %z, label %fail, label %ok\n")
+        output.append("fail:\n")
+        output.append("  call void @seen_null_deref_panic(ptr @.seen.safety.module, i64 %line, i64 %kind)\n")
+        output.append("  unreachable\n")
+        output.append("ok:\n")
+        output.append("  ret void\n")
+        output.append(rb + "\n")
+    }
+    if definedArithmetic {
+        if not isFuncDefinedInModule("seen_div_zero_panic", definedFuncs) {
+            output.append("declare void @seen_div_zero_panic(ptr, i64) cold noreturn nounwind\n")
+        }
+        emitSafetyDivisionHelper(output, "sdiv", true)
+        emitSafetyDivisionHelper(output, "srem", true)
+        emitSafetyDivisionHelper(output, "udiv", false)
+        emitSafetyDivisionHelper(output, "urem", false)
+    }
+}
+
+// Division by zero stops the program; the one signed overflow case
+// (minimum / -1) wraps like every other integer operation.
+fun emitSafetyDivisionHelper(output: StringBuilder, opcode: String,
+    isSigned: Bool) r: Void {
+
+    let lb = "{"
+    let rb = "}"
+    output.append("define internal i64 @__seen_" + opcode +
+        "(i64 %a, i64 %b, i64 %line) alwaysinline nounwind " + lb + "\n")
+    output.append("entry:\n")
+    output.append("  %z = icmp eq i64 %b, 0\n")
+    output.append("  br i1 %z, label %fail, label %ok\n")
+    output.append("fail:\n")
+    output.append("  call void @seen_div_zero_panic(ptr @.seen.safety.module, i64 %line)\n")
+    output.append("  unreachable\n")
+    output.append("ok:\n")
+    if isSigned {
+        output.append("  %m = icmp eq i64 %b, -1\n")
+        output.append("  %d = select i1 %m, i64 1, i64 %b\n")
+        output.append("  %q = " + opcode + " i64 %a, %d\n")
+        if opcode == "sdiv" {
+            output.append("  %n = sub i64 0, %a\n")
+            output.append("  %r = select i1 %m, i64 %n, i64 %q\n")
+        } else {
+            output.append("  %r = select i1 %m, i64 0, i64 %q\n")
+        }
+    } else {
+        output.append("  %r = " + opcode + " i64 %a, %b\n")
+    }
+    output.append("  ret i64 %r\n")
+    output.append(rb + "\n")
+}
 
 // Emit P0-P3 feature declarations (concurrency, safety, SIMD, GPU, derive, etc.)
 fun emitFeatureDecls(output: StringBuilder, definedFuncs: Array<String>) r: Void {
@@ -292,6 +379,7 @@ fun emitFeatureDecls(output: StringBuilder, definedFuncs: Array<String>) r: Void
     }
 
     // Safety runtime.
+    emitSafetyHelperDefinitions(output, definedFuncs)
     if not isFuncDefinedInModule("seen_null_assign_warning", definedFuncs) {
         output.append("declare void @seen_null_assign_warning(%SeenString, i64) nounwind\n")
     }

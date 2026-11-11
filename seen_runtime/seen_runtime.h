@@ -596,6 +596,8 @@ void seen_runtime_init(int argc, char** argv);
 
 // Called when integer overflow is detected (with --panic-on-overflow flag)
 void seen_panic_overflow(const char* op, int64_t left, int64_t right);
+void seen_null_deref_panic(const char* module, int64_t line, int64_t kind);
+void seen_div_zero_panic(const char* module, int64_t line);
 
 // ============================================================================
 // StringBuilder

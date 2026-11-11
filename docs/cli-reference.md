@@ -62,7 +62,10 @@ Common options:
 | `--emit-module-ir-dir <dir>` | Emit raw per-module LLVM IR into `<dir>` for packaging/cross-build tools |
 | `--stop-after-ir` | Stop after `--emit-module-ir-dir`; requires an IR output directory |
 | `--bounds-check` | Enable bounds checks in supported lowering paths |
-| `--null-safety` | Enable null-safety checks in supported lowering paths |
+| `--no-null-check` | Remove the default null-dereference checks; a null field access, method call or index is then undefined behaviour |
+| `--null-safety` | Force the null-dereference checks on (already the default for user programs; needed only for a compiler self-build) |
+| `--panic-on-overflow` | Stop the program on `+`, `-` and `*` integer overflow instead of wrapping |
+| `--assume-no-overflow` | Restore the pre-0.23.0 arithmetic lowering: overflow of loop counters, negation and `abs()`, and division by zero, are undefined behaviour |
 | `--no-fork` | Disable parallel IR/optimization steps |
 | `--jobs <n>` | Bound parallel IR-generation workers |
 | `--opt-jobs <n>` | Bound parallel optimizer workers |

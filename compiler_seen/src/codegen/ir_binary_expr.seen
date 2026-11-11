@@ -4,7 +4,7 @@ Extracted from llvm_ir_gen.seen to reduce expression-lowering sprawl.
 ///
 
 import str.string.{StringBuilder}
-import codegen.ir_optimization.{getNextRegFn}
+import codegen.ir_optimization.{getNextRegFn, safetyDefinedArithmeticImpl}
 import codegen.ir_decl_registry.{getFunctionReturnTypeStateImpl}
 import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_literal_gen.{normalizeDoubleLiteralForLlvmImpl}
@@ -288,7 +288,9 @@ fun emitAssociativeIntFoldResultImpl(output: StringBuilder,
         return resultReg
     }
     if operator == "*" {
-        output.append("  " + resultReg + " = mul nsw i64 " + baseReg +
+        var foldMulOp = " = mul nsw i64 "
+        if safetyDefinedArithmeticImpl() { foldMulOp = " = mul i64 " }
+        output.append("  " + resultReg + foldMulOp + baseReg +
             ", " + combinedValue +
             " ; e-graph: (a*C1)*C2 -> a*(C1*C2)\n")
         return resultReg

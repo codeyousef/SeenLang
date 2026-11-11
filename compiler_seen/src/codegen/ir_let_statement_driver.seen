@@ -8,6 +8,7 @@ import codegen.ir_codegen_type_state.{mapTypeState, isClassTypeState, isDataType
 import codegen.ir_type_mapping.{normalizeDeclaredTypeNodeImpl}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_stmt_dead_code.{shouldSkipDeadLiteralInitializerImpl}
+import codegen.ir_optimization.{safetyZeroInitImpl}
 import codegen.ir_stmt_decl.{shouldInferDeclarationInitializerTypeImpl, shouldSeedDeclarationPendingArrayLiteralTypeImpl, resolveLetStatementAllocaImpl, emitDeadLiteralInitializerSkipNoteImpl, emitDeclarationInitializerStoreImpl}
 import codegen.ir_stmt_var_collect_driver.{inferDeclarationInitializerTypeState}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl}
@@ -33,6 +34,12 @@ fun emitLetStatementInitializerState(ctx: CodegenLoweringContext,
     varType: String, llvmType: String, deadStoreSkipVars: String) r: Void {
 
     if stmt.initializer.kind == "None" {
+        // FEL-3121: a local declared without an initializer starts as the
+        // zero value of its type instead of an undefined stack slot.
+        if safetyZeroInitImpl() and llvmType != "" and llvmType != "void" {
+            output.append("  store " + llvmType + " zeroinitializer, ptr " +
+                reg + "\n")
+        }
         return
     }
     if shouldSkipDeadLiteralInitializerImpl(deadStoreSkipVars, stmt) {

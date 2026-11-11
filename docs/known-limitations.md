@@ -98,6 +98,19 @@ the nondeterministic usage where allowed.
   mutable outer-local captures and owned closure environments are unsupported;
   use checked synchronization or explicit `Send` task state. See
   [Concurrency](concurrency.md).
+- Null safety is a run-time guarantee for class handles: a null field access,
+  method call or array index stops the program with a source location. The
+  static side is partial. The compiler rejects a member of `T` used on a `T?`
+  local or parameter, but it does not yet reject `null` assigned to, returned
+  as, or passed for a non-nullable class type, does not narrow a `T?` after a
+  null comparison, and does not check member chains whose receiver is not a
+  simple binding. Compiler self-builds keep the checks off.
+- Definite assignment is checked only in straight-line code for scalar and
+  `String` locals. A local assigned on some branches and read afterwards is
+  accepted and reads the zero value of its type on the unassigned paths.
+- `--panic-on-overflow` checks `+`, `-` and `*` on `Int`. Unary minus, `abs()`,
+  shifts and fixed-width integer types wrap silently in that mode too.
+- `--warn-uninit` and `--stack-check` are accepted but have no effect.
 - `@async` and `await` lower coroutine syntax, but they do not implicitly start
   operating-system threads. Production coordination uses the bounded
   `async.mod` scope/executor surface; no poll-all or best-effort cancellation

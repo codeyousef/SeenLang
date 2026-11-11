@@ -57,9 +57,10 @@ import typechecker.type_ref.{parseTypeRef as _seedParseTypeRef}
 import lsp.server.{runLspServer}
 import typechecker.determinism.{DeterminismEffectGraph, printDeterminismErrors}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticNormalizeModuleIdentity}
-import typechecker.lexical_semantic.{LexicalSemanticResult, collectLexicalSemanticModule, checkLexicalSemanticModule}
+import typechecker.lexical_semantic.{LexicalSemanticResult, collectLexicalSemanticModule, checkLexicalSemanticModule, setSemanticSafetyChecksEnabled}
 import codegen.ir_module_function_identity.{resetModuleFunctionIdentitiesImpl,
-    prepareModuleFunctionIdentityImpl, installModuleFreeFunctionBindingsImpl}
+    prepareModuleFunctionIdentityImpl, installModuleFreeFunctionBindingsImpl,
+    setModuleSafetyLabelImpl}
 import typechecker.gpu_frontend.{gpuCheckFunction as _seedGpuCheckFunction}
 import typechecker.gpu_types.{gpuParseType as _seedGpuParseType}
 import typechecker.gpu_scope.{GpuCheckContext as _seedGpuCheckContext}
@@ -8131,6 +8132,55 @@ fun prepareCompilerModuleFunctionIdentity(inputFile: String,
     }
     prepareModuleFunctionIdentityImpl(
         semanticNormalizeModuleIdentity(nativeIdentity), nativeIdentity)
+    setModuleSafetyLabelImpl(safetyModuleLabel(nativeIdentity, modulePath))
+}
+
+// FEL-3121: the source label a runtime safety trap prints. It is the stable
+// module identity when that is project-relative and otherwise the file name,
+// so the same program produces the same binary from any checkout directory.
+fun safetyModuleLabel(nativeIdentity: String, modulePath: String) r: String {
+    if nativeIdentity != "" and not isAbsolutePath(nativeIdentity) {
+        return nativeIdentity
+    }
+    var start = 0
+    var i = 0
+    while i < modulePath.length() {
+        if modulePath.byteAt(i) == 47 or modulePath.byteAt(i) == 92 {
+            start = i + 1
+        }
+        i = i + 1
+    }
+    return modulePath.substring(start, modulePath.length())
+}
+
+///
+FEL-3121 default safety policy. User programs trap on a null dereference,
+give integer arithmetic defined wrapping results and start declared-only
+locals at zero. A compiler self-build keeps the previous lowering for now, so
+its generated code and build time are unchanged; `--null-safety` still opts
+it in. Returns the object-cache signature fragment for the chosen policy.
+///
+fun applyDefaultSafetyPolicy(generator: LLVMIRGenerator,
+    modulePaths: Array<String>) r: String {
+
+    var nullCheck = 1
+    var definedArithmetic = 1
+    var zeroInit = 1
+    setSemanticSafetyChecksEnabled(1)
+    if moduleGraphContainsCompilerSources(modulePaths) {
+        nullCheck = 0
+        definedArithmetic = 0
+        zeroInit = 0
+        setSemanticSafetyChecksEnabled(0)
+    }
+    if g_noNullCheckCli == 1 { nullCheck = 0 }
+    if g_nullSafetyCli == 1 { nullCheck = 1 }
+    if g_assumeNoOverflowCli == 1 { definedArithmetic = 0 }
+    generator.setNullSafetyEnabled(nullCheck)
+    generator.setDefinedArithmetic(definedArithmetic)
+    generator.setUninitCheckEnabled(zeroInit)
+    return "|nullchk=" + nullCheck.toString() + "|definedint=" +
+        definedArithmetic.toString() + "|zeroinit=" + zeroInit.toString()
 }
 
 fun prepareGenericAggregateClasses(inputFile: String,
@@ -13763,6 +13813,8 @@ var g_warnUnusedResultCli = 0
 var g_emitGlsl = 0
 // Safety control CLI flags (Int, not Bool -- Stage1 limitation)
 var g_nullSafetyCli = 0
+var g_noNullCheckCli = 0
+var g_assumeNoOverflowCli = 0
 var g_uninitCheckCli = 0
 var g_stackCheckCli = 0
 var g_sanitizerModeCli = 0
@@ -13919,13 +13971,9 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
     if g_warnUnusedResultCli == 1 {
         generator.setWarnUnusedResult(1)
     }
-    // Safety control flags
-    if g_nullSafetyCli == 1 {
-        generator.setNullSafetyEnabled(1)
-    }
-    if g_uninitCheckCli == 1 {
-        generator.setUninitCheckEnabled(1)
-    }
+    // Safety control flags. Null checks, defined integer arithmetic and
+    // zero-initialized locals are decided by applyDefaultSafetyPolicy once the
+    // module graph is known.
     if g_stackCheckCli == 1 {
         generator.setStackCheckEnabled(1)
     }
@@ -14301,6 +14349,8 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
     println("  [Pass 0] Discovering module graph...")
     let pass0Start = getTraceTimeSeconds()
     var modulePaths = collectModulePaths(resolvedInput, false)
+    cacheSignature = cacheSignature +
+        applyDefaultSafetyPolicy(generator, modulePaths)
     let importGraph = buildCompilerImportScanGraph(modulePaths, language)
     let importGraphIdentities = compilerImportGraphIdentities(modulePaths)
     let graphOrder = Array<Int>()
@@ -16882,6 +16932,11 @@ fun checkCommandWithProfile(inputFile: String, profile: String, language: String
     let sourceCode = sourceResult.content
 
     var checkModulePaths = collectModulePaths(resolvedInput, true)
+    // FEL-3121: `check` reports the same safety diagnostics as `compile`.
+    setSemanticSafetyChecksEnabled(1)
+    if moduleGraphContainsCompilerSources(checkModulePaths) {
+        setSemanticSafetyChecksEnabled(0)
+    }
     let checkGraph = buildCompilerImportScanGraph(checkModulePaths, language)
     let checkGraphIdentities = compilerImportGraphIdentities(checkModulePaths)
     let checkOrder = Array<Int>()
@@ -17174,6 +17229,8 @@ fun jitRunCommand(inputFile: String, verbose: Bool, language: String,
         println("  [Pass 1] Scanning declarations...")
     }
     var modulePaths = collectModulePaths(jitInput, not verbose)
+    let jitSafetyPolicy = applyDefaultSafetyPolicy(generator, modulePaths)
+    if verbose { println("  Safety policy: " + jitSafetyPolicy) }
     if verbose {
         println("    Found " + modulePaths.length().toString() + " modules")
     }
@@ -17889,6 +17946,8 @@ fun parseCompileCli(argv: Array<String>) r: CliArguments {
     addCliOptionAlias(flags, flagNames, "--warn-unused-result", "--warn-unused-result")
     addCliOptionAlias(flags, flagNames, "--emit-glsl", "--emit-glsl")
     addCliOptionAlias(flags, flagNames, "--null-safety", "--null-safety")
+    addCliOptionAlias(flags, flagNames, "--no-null-check", "--no-null-check")
+    addCliOptionAlias(flags, flagNames, "--assume-no-overflow", "--assume-no-overflow")
     addCliOptionAlias(flags, flagNames, "--warn-uninit", "--warn-uninit")
     addCliOptionAlias(flags, flagNames, "--stack-check", "--stack-check")
     addCliOptionAlias(flags, flagNames, "--emit-compile-db", "--emit-compile-db")
@@ -18450,6 +18509,8 @@ fun main() r: Int {
             g_emitGlsl = 1
         }
         if parsed.hasOption("--null-safety") { g_nullSafetyCli = 1 }
+        if parsed.hasOption("--no-null-check") { g_noNullCheckCli = 1 }
+        if parsed.hasOption("--assume-no-overflow") { g_assumeNoOverflowCli = 1 }
         if parsed.hasOption("--warn-uninit") { g_uninitCheckCli = 1 }
         if parsed.hasOption("--stack-check") { g_stackCheckCli = 1 }
         if parsed.hasOption("--emit-compile-db") { g_emitCompileDb = 1 }

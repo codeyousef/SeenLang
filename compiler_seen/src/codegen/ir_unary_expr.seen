@@ -1,7 +1,7 @@
 // ir_unary_expr.seen - unary expression classification and emission helpers.
 
 import str.string.{StringBuilder}
-import codegen.ir_optimization.{getNextRegFn}
+import codegen.ir_optimization.{getNextRegFn, safetyDefinedArithmeticImpl}
 import codegen.ir_decl_registry.{getFunctionReturnTypeStateImpl}
 import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_literal_gen.{normalizeDoubleLiteralForLlvmImpl}
@@ -102,7 +102,11 @@ fun emitUnaryNegationImpl(output: StringBuilder, regBox: Array<Int>,
         let fixedLlvmType = getFixedWidthScalarLlvmTypeImpl(operandType)
         var operandLlvmType = "i64"
         if fixedLlvmType != "" { operandLlvmType = fixedLlvmType }
-        output.append("  " + resultReg + " = sub nsw " + operandLlvmType +
+        // FEL-3121: negating the minimum integer wraps instead of being
+        // undefined, unless overflow is assumed absent.
+        var negateOp = " = sub nsw "
+        if safetyDefinedArithmeticImpl() { negateOp = " = sub " }
+        output.append("  " + resultReg + negateOp + operandLlvmType +
             " 0, " + operandReg + "\n")
     }
     return resultReg

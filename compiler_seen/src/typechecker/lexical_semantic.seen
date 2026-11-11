@@ -658,6 +658,144 @@ fun collectSemanticDeclarations(result: LexicalSemanticResult,
     }
 }
 
+// FEL-3121: the nullable-use and definite-assignment diagnostics are enabled
+// by the driver for user programs. Compiler self-builds keep them off for now.
+var g_semanticSafetyChecks: Int = 0
+
+fun setSemanticSafetyChecksEnabled(enabled: Int) r: Void {
+    g_semanticSafetyChecks = enabled
+}
+
+// Members that are meaningful on the Option box behind a `T?` value.
+fun semanticNullableMemberAllowed(name: String) r: Bool {
+    if name == "hasValue" or name == "value" { return true }
+    if name == "isSome" or name == "isNone" or name == "unwrap" { return true }
+    if name == "expect" or name == "unwrapOr" or name == "free" { return true }
+    if name == "IsSome" or name == "IsNone" or name == "Unwrap" { return true }
+    if name == "Expect" or name == "UnwrapOr" or name == "Store" { return true }
+    if name == "Replace" or name == "Clear" or name == "map" { return true }
+    if name == "toString" or name == "clone" { return true }
+    return false
+}
+
+// A `T?` binding is an Option box. Reaching through it for a member of T
+// reads the box, not the object, so it must be checked or unwrapped first.
+fun semanticCheckNullableReceiverUse(result: LexicalSemanticResult,
+    expression: ParserExpressionNode, bindings: ScopedBindings, file: String,
+    line: Int, column: Int) r: Void {
+
+    let receiver = expression.literalValue
+    let identity = bindings.lookup(receiver)
+    if identity == "" or not identity.endsWith("?") { return }
+    if identity.startsWith("*") { return }
+    var member = expression.variableName
+    if expression.kind == "MethodCall" and expression.callee != "" {
+        member = expression.callee
+    }
+    if member == "" or semanticNullableMemberAllowed(member) { return }
+    result.addError("E_NULLABLE_UNCHECKED", "'" + receiver +
+        "' has nullable type " + identity + " and may be null; use 'if let', '?.' or '??', or call unwrap(), before using '" +
+        member + "'", file, line, column)
+}
+
+fun semanticUninitTypeIsChecked(typeName: String) r: Bool {
+    if typeName == "Int" or typeName == "Float" or typeName == "Bool" { return true }
+    if typeName == "Char" or typeName == "String" { return true }
+    if typeName == "Int8" or typeName == "Int16" or typeName == "Int32" { return true }
+    if typeName == "Int64" or typeName == "UInt8" or typeName == "UInt16" { return true }
+    if typeName == "UInt32" or typeName == "UInt64" { return true }
+    if typeName == "Float32" or typeName == "Float64" { return true }
+    return false
+}
+
+///
+Scan one expression for the first event on `name`.
+0 = not mentioned, 1 = read, 2 = assigned, 3 = cannot tell (stop quietly).
+Only expression kinds whose children are all in operands/arguments are
+followed; anything that can hold statements is treated as "cannot tell".
+///
+fun semanticUninitScanExpression(expression: ParserExpressionNode,
+    name: String) r: Int {
+
+    let kind = expression.kind
+    if kind == "None" or kind == "" or kind == "Literal" { return 0 }
+    if kind == "Variable" or kind == "VarExpr" {
+        if expression.variableName == name { return 1 }
+        return 0
+    }
+    var transparent = false
+    if kind == "Binary" or kind == "Unary" or kind == "Call" { transparent = true }
+    if kind == "MethodCall" or kind == "MemberAccess" { transparent = true }
+    if kind == "IndexAccess" or kind == "Cast" { transparent = true }
+    if kind == "Assignment" or kind == "Range" { transparent = true }
+    if kind == "ArrayLiteral" { transparent = true }
+    if not transparent { return 3 }
+    if kind == "MethodCall" or kind == "MemberAccess" or kind == "IndexAccess" {
+        if expression.literalValue == name { return 1 }
+    }
+    var i = 0
+    while i < expression.operands.length() {
+        let event = semanticUninitScanExpression(expression.operands[i], name)
+        if event != 0 { return event }
+        i = i + 1
+    }
+    i = 0
+    while i < expression.arguments.length() {
+        let event = semanticUninitScanExpression(expression.arguments[i], name)
+        if event != 0 { return event }
+        i = i + 1
+    }
+    if kind == "Assignment" {
+        if expression.variableName == name { return 2 }
+        if expression.variableName.startsWith(name + ".") { return 3 }
+        if expression.variableName.startsWith(name + "[") { return 3 }
+    }
+    return 0
+}
+
+///
+Definite assignment, straight-line form: after `var x: T` with no
+initializer, report a read of `x` that happens in the same block before any
+statement that assigns it. Control flow, closures and member writes end the
+scan without a diagnostic, so there are no false positives.
+///
+fun semanticCheckUninitializedRead(result: LexicalSemanticResult,
+    block: BlockNode, declarationIndex: Int, file: String) r: Void {
+
+    let declaration = block.statements[declarationIndex]
+    let name = declaration.variableName
+    if name == "" or name == "_" { return }
+    if not semanticUninitTypeIsChecked(declaration.variableType.typeName) { return }
+    if declaration.variableType.isNullable { return }
+    var i = declarationIndex + 1
+    while i < block.statements.length() {
+        let statement = block.statements[i]
+        var event = 3
+        if statement.kind == "Let" or statement.kind == "Var" {
+            if statement.variableName == name { return }
+            event = semanticUninitScanExpression(statement.initializer, name)
+        } else if statement.kind == "Return" {
+            event = semanticUninitScanExpression(statement.returnValue, name)
+        } else if statement.kind == "Expression" {
+            event = semanticUninitScanExpression(statement.expression, name)
+        } else if statement.kind == "If" {
+            event = semanticUninitScanExpression(statement.condition, name)
+            if event == 0 { event = 3 }
+        } else if statement.kind == "While" {
+            event = semanticUninitScanExpression(statement.loopCondition, name)
+            if event == 0 { event = 3 }
+        }
+        if event == 1 {
+            result.addError("E_UNINITIALIZED_READ", "'" + name +
+                "' is read before it is assigned; give it an initial value",
+                file, statement.line, statement.column)
+            return
+        }
+        if event != 0 { return }
+        i = i + 1
+    }
+}
+
 fun semanticIsReservedValueLiteral(name: String) r: Bool {
     // `null` is a lexer keyword and denotes the nullable sentinel. Older
     // bootstrap ASTs represent it as VarExpr rather than Literal.
@@ -987,6 +1125,10 @@ fun semanticCheckExpression(result: LexicalSemanticResult,
 
         semanticCheckMovedBindingRead(result, bindings,
             expression.literalValue, file, line, column)
+        if g_semanticSafetyChecks == 1 and expression.kind != "IndexAccess" {
+            semanticCheckNullableReceiverUse(result, expression, bindings,
+                file, line, column)
+        }
     }
     if expression.kind == "Assignment" and expression.variableName != "" and
         bindings.lookup(expression.variableName) == "" and
@@ -1275,6 +1417,11 @@ fun semanticCheckBlock(result: LexicalSemanticResult, block: BlockNode,
             if statement.variableName != "_" {
                 semanticConsumeSimpleMove(result, statement.initializer,
                     bindings)
+            }
+            if g_semanticSafetyChecks == 1 and
+                statement.initializer.kind == "None" and
+                (statement.kind == "Let" or statement.kind == "Var") {
+                semanticCheckUninitializedRead(result, block, i, file)
             }
         } else if statement.kind == "Return" {
             semanticCheckExpression(result, statement.returnValue, bindings,

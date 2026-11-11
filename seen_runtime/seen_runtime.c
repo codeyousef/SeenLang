@@ -13604,6 +13604,31 @@ void seen_null_assign_warning(SeenString name, int64_t line) {
     }
 }
 
+// FEL-3121: a null object handle was about to be dereferenced. The compiler
+// emits the compare; this cold function only reports and stops the program.
+// kind: 1 = field access, 2 = method call, 3 = indexing.
+__attribute__((noreturn, cold))
+void seen_null_deref_panic(const char* module, int64_t line, int64_t kind) {
+    const char* what = "use";
+    if (kind == 1) what = "field access";
+    else if (kind == 2) what = "method call";
+    else if (kind == 3) what = "indexing";
+    fprintf(stderr, "PANIC: null dereference: %s on a null object at %s:%lld\n",
+            what, module ? module : "unknown", (long long)line);
+    fflush(stderr);
+    abort();
+}
+
+// FEL-3121: integer division or remainder by zero stops the program instead
+// of being undefined.
+__attribute__((noreturn, cold))
+void seen_div_zero_panic(const char* module, int64_t line) {
+    fprintf(stderr, "PANIC: integer division by zero at %s:%lld\n",
+            module ? module : "unknown", (long long)line);
+    fflush(stderr);
+    abort();
+}
+
 void seen_use_after_move(SeenString name) {
     if (name.data && name.len > 0) {
         fprintf(stderr, "PANIC: use after move of '%.*s'\n", (int)name.len, name.data);

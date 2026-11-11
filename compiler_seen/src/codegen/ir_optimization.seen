@@ -1,7 +1,49 @@
 // Pure optimization utility functions extracted from llvm_ir_gen.seen.
-// These functions have no module-level state dependencies.
+// The only module-level state is the FEL-3121 safety policy below, kept in
+// this leaf so every lowering module can reach it without a new import edge.
 
 import parser.real_parser.{ParserExpressionNode}
+import str.string.{StringBuilder}
+
+// FEL-3121 safety policy. All default to the pre-0.23 lowering; the driver
+// turns them on for user programs and leaves compiler self-builds unchanged.
+var g_safetyNullCheck: Int = 0
+var g_safetyDefinedArithmetic: Int = 0
+var g_safetyZeroInit: Int = 0
+var g_safetyLine: Int = 0
+
+fun setSafetyNullCheckImpl(enabled: Int) r: Void { g_safetyNullCheck = enabled }
+fun setSafetyDefinedArithmeticImpl(enabled: Int) r: Void { g_safetyDefinedArithmetic = enabled }
+fun setSafetyZeroInitImpl(enabled: Int) r: Void { g_safetyZeroInit = enabled }
+fun setSafetyLineImpl(line: Int) r: Void { g_safetyLine = line }
+fun safetyNullCheckEnabledImpl() r: Bool { return g_safetyNullCheck == 1 }
+fun safetyDefinedArithmeticImpl() r: Bool { return g_safetyDefinedArithmetic == 1 }
+fun safetyZeroInitImpl() r: Bool { return g_safetyZeroInit == 1 }
+fun safetyLineImpl() r: Int { return g_safetyLine }
+
+// Emit the null-handle trap for a class handle about to be dereferenced.
+// kind: 1 = field access, 2 = method call, 3 = indexing. The callee is a
+// per-module alwaysinline helper, so the call site adds no basic block and no
+// SSA register; after inlining it is one compare and a branch to a cold block.
+fun emitNullHandleCheckImpl(output: StringBuilder, handleReg: String,
+    kind: Int) r: Void {
+
+    if g_safetyNullCheck != 1 { return }
+    if handleReg == "" { return }
+    output.append("  call void @__seen_nullchk(i64 " + handleReg + ", i64 " +
+        g_safetyLine.toString() + ", i64 " + kind.toString() + ")\n")
+}
+
+// Same contract for a receiver that is already an LLVM pointer.
+fun emitNullPointerCheckImpl(output: StringBuilder, pointerReg: String,
+    kind: Int) r: Void {
+
+    if g_safetyNullCheck != 1 { return }
+    if pointerReg == "" { return }
+    output.append("  call void @__seen_nullchk_ptr(ptr " + pointerReg +
+        ", i64 " + g_safetyLine.toString() + ", i64 " + kind.toString() +
+        ")\n")
+}
 
 // Helper to check mutability prefix from "[L|V]Type:Value" encoding (86 = 'V')
 fun parseGlobalVarMutable(encoded: String) r: Bool {
