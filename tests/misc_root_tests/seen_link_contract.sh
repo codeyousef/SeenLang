@@ -135,6 +135,7 @@ positive test_link_graph "checksum=7024949 staleRoads=4"
 positive test_link_entities "checksum=3112421"
 positive test_link_observer "checksum=1998291"
 positive test_link_std_list "checksum=1273525"
+positive test_link_simd "checksum=1280"
 # Arabic keywords and translated Link/link/isAlive names.
 SEEN_DATA_PATH="$ROOT_DIR/languages" positive test_link_list_ar "checksum=60606061" \
     --language ar
