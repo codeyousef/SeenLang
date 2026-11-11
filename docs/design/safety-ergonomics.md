@@ -693,6 +693,30 @@ rust +34%, seen-legacy +45%. Seen-inferred is 14% below Rust.
   auto-drop (29 `.free()` lines and their loops) and idiomatic ranges; the
   legacy files predate both choices, so that comparison flatters the new rules.
 
+### 6.4 After the concise syntax (branch `safety/concise`)
+
+The two non-safety causes of 6.3 are implemented (language guide, "Class
+headers" and "Sized array builder"): primary-constructor class headers with
+field defaults, positional construction (which already existed), the sized
+builder `Array<T>(n) { i -> ... }`, and `= expr` bodies. The
+`seen_inferred/` programs were rewritten with them, keeping every safety
+word and the Kotlin programs' structure (a builder only where Kotlin uses
+`List(n) { }`, header lines up to 120 columns, otherwise body fields with
+defaults as in Kotlin):
+
+| version | loc | vs Kotlin |
+|---|---|---|
+| seen-inferred (before) | 413 | +15% |
+| seen-inferred (concise) | 354 | -1% |
+| kotlin | 359 | 0 |
+| rust | 481 | +34% |
+
+Per program, Seen is shorter than Kotlin on 4 programs, equal on 5, and two
+lines longer on `doubly_linked_list` (the `Pool` field and `destroy` call of
+6.3). The remaining safety cost is the same ~8 lines; it is now paid for by
+Seen's one-line `if let ... else` and headers whose defaults replace Kotlin's
+body initializers.
+
 ## 7. Implementation plan
 
 Parallel work items, each small enough to start now. "Stub" means the
