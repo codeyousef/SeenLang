@@ -50,6 +50,7 @@ import typechecker.ownership_rules.{functionTypeParameterConvention}
 import typechecker.ownership_rules.{functionValueConventionFits}
 import typechecker.ownership_rules.{functionTypeDisplay}
 import typechecker.ownership_rules.{disjointnessCheckNeeded}
+import typechecker.ownership_rules.{DisjointBindingCheck, disjointBindingChecks}
 import typechecker.local_types.{localParameterSpelling}
 import typechecker.safety_mode.{moduleSafetyLevel}
 
@@ -163,6 +164,9 @@ class BorrowCheck {
     // Function type a named function used as a value must fit, or "" for
     // a context that gives none (then every parameter must borrow).
     var expectedFunctionType: String
+    // Rule A4 checks code generation emits for two live `ref` bindings in
+    // the current function (ownership_rules.disjointBindingChecks).
+    var bindingChecks: Array<DisjointBindingCheck>
     // Root tokens written while a closure body is evaluated inline.
     var writeLog: Array<String>
     var writeLogDepth: Int
@@ -230,6 +234,7 @@ class BorrowCheck {
             regionDepth: 0,
             creatingExclusive: false,
             expectedFunctionType: "",
+            bindingChecks: Array<DisjointBindingCheck>(),
             writeLog: Array<String>(),
             writeLogDepth: 0,
             shadowSerial: 0,
@@ -1535,6 +1540,28 @@ fun bcReportConflict(bc: BorrowCheck, place: String, mode: Int,
         bc.currentColumn)
 }
 
+// True when code generation checks this binding pair at run time: the
+// conflicting loan is the direct loan of an earlier `ref x = xs[i]` that
+// disjointBindingChecks lists for the current statement.
+fun bcBindingPairChecked(bc: BorrowCheck, loan: Int) r: Bool {
+    let holder = bc.lHolder[loan]
+    if holder < 0 or holder >= bc.bLines.length() { return false }
+    var k = 0
+    while k < bc.bindingChecks.length() {
+        let check = bc.bindingChecks[k]
+        if check.line == bc.currentLine and check.column == bc.currentColumn and
+            check.firstLine == bc.bLines[holder] and
+            check.firstColumn == bc.bColumns[holder] and
+            bc.lLines[loan] == bc.bLines[holder] and
+            bc.lColumns[loan] == bc.bColumns[holder] {
+
+            return true
+        }
+        k = k + 1
+    }
+    return false
+}
+
 // Test one access against rule A3 (immutability) and rule A1 (live loans).
 // skipCall is the serial of the call whose own argument loans must not be
 // tested (rule A2 reports those as an overlap instead).
@@ -1584,12 +1611,13 @@ fun bcAccess(bc: BorrowCheck, place: String, mode: Int, action: String,
         }
         if applies and not bcLoanLive(bc, loan) { applies = false }
         if applies and overlap == 2 and bc.creatingExclusive and
-            bc.lExclusive[loan] == 1 and bc.lKind[loan] == 0 {
+            bc.lExclusive[loan] == 1 and bc.lKind[loan] == 0 and
+            bcBindingPairChecked(bc, loan) {
 
-            // Rule A4 for two live `ref` bindings: no runtime check is
-            // generated for this form yet (only for call arguments), so the
-            // second borrow is still rejected.
-            applies = true
+            // Rule A4 for two live `ref` bindings: the program checks
+            // `i != j` here; keep looking for any other conflict.
+            bcRequestDisjointness(bc, bc.lPaths[loan], place)
+            applies = false
         }
         if applies {
             bcReportConflict(bc, place, mode, action, useText, loan)
@@ -1807,6 +1835,14 @@ fun bcCalleeFromRegistryUncached(bc: BorrowCheck, qualified: String,
             bc.registry.callParameterOwnership(bc.moduleName, qualified, i),
             calleeModule))
         callee.parameterTypes.push(localParameterSpelling(typeList, i))
+        // The written word, which code generation reads from the same
+        // declaration in its module.
+        if bc.registry.callParameterOwnership(bc.moduleName, qualified, i) ==
+            "ref" {
+            callee.declaredRef.push(1)
+        } else {
+            callee.declaredRef.push(0)
+        }
         i = i + 1
     }
     callee.fallbackParameter = bcEffective(bc, "", calleeModule)
@@ -3011,28 +3047,131 @@ fun bcEvalArgumentWithExpectation(bc: BorrowCheck,
 // Rule A2: a `ref` argument must not overlap any other argument of the same
 // call. Two exclusive element borrows of one array with indices that cannot
 // be told apart ask for the runtime check of rule A4.
+// True when every method named `method` in the program is declared in
+// this module with an untyped receiver, `ref` at each listed position
+// ("this" for the receiver). Code generation guards a method call by method
+// name, so this is the condition under which its check is certainly
+// emitted (ir_decl_items.registerMethodNameRefMarkersImpl).
+fun bcMethodNameRefEverywhere(bc: BorrowCheck, method: String,
+    positions: Array<String>) r: Bool {
+
+    let suffix = "." + method
+    var found = false
+    var d = 0
+    while d < bc.registry.names.length() {
+        if bc.registry.kinds[d] == "Method" and
+            bc.registry.names[d].endsWith(suffix) and
+            bc.registry.modules[d] != bc.moduleName {
+            return false
+        }
+        d = d + 1
+    }
+    var c = 0
+    while c < bc.classNodes.length() {
+        let classNode = bc.classNodes[c]
+        var m = 0
+        while m < classNode.methods.length() {
+            let function = classNode.methods[m]
+            if function.name == method {
+                found = true
+                if function.params.length() > 0 and
+                    (function.params[0].name == "this" or
+                        function.params[0].name == "self") {
+                    return false
+                }
+                var k = 0
+                while k < positions.length() {
+                    let position = positions[k]
+                    if position == "this" {
+                        if function.isStatic or
+                            functionReceiverConvention(function) != "ref" {
+                            return false
+                        }
+                    } else {
+                        let index = bcParseInt(position)
+                        if index >= function.params.length() or
+                            parameterConvention(function.params[index]) !=
+                                "ref" {
+                            return false
+                        }
+                    }
+                    k = k + 1
+                }
+            }
+            m = m + 1
+        }
+        c = c + 1
+    }
+    return found
+}
+
+fun bcPositions(first: String, second: String) r: Array<String> {
+    let positions = Array<String>()
+    positions.push(first)
+    positions.push(second)
+    return positions
+}
+
 // Argument pairs code generation will guard with the rule A4 check, as
-// "first text\nsecond text".
+// "first text\nsecond text" (a receiver is "receiver <text>").
 fun bcGuardedElementPairs(bc: BorrowCheck, expression: ParserExpressionNode,
     callee: BorrowCallee) r: Array<String> {
 
     let pairs = Array<String>()
-    if expression.kind != "Call" or bcCallHasImplicitReceiver(bc, expression) {
+    let arguments = expression.arguments
+    if expression.kind == "Call" {
+        if bcCallHasImplicitReceiver(bc, expression) { return pairs }
+        // A function of this module, or of another module (its written
+        // conventions come from the registry, as code generation's do).
+        if bcFindFunction(bc, expression.callee) < 0 and callee.known != 1 {
+            return pairs
+        }
+        var i = 0
+        while i < arguments.length() {
+            var j = i + 1
+            while j < arguments.length() {
+                if i < callee.declaredRef.length() and
+                    j < callee.declaredRef.length() and
+                    callee.declaredRef[i] == 1 and
+                    callee.declaredRef[j] == 1 and
+                    disjointnessCheckNeeded(arguments[i], arguments[j]) == 2 {
+
+                    pairs.push(bcText(bc, arguments[i], 0) + "\n" +
+                        bcText(bc, arguments[j], 0))
+                }
+                j = j + 1
+            }
+            i = i + 1
+        }
         return pairs
     }
-    if bcFindFunction(bc, expression.callee) < 0 { return pairs }
-    var i = 0
-    while i < expression.arguments.length() {
-        var j = i + 1
-        while j < expression.arguments.length() {
-            if i < callee.declaredRef.length() and
-                j < callee.declaredRef.length() and
-                callee.declaredRef[i] == 1 and callee.declaredRef[j] == 1 and
-                disjointnessCheckNeeded(expression.arguments[i],
-                    expression.arguments[j]) == 2 {
+    if expression.kind != "MethodCall" { return pairs }
+    let method = expression.callee
+    if expression.literalValue == "" and expression.operands.length() > 0 and
+        expression.operands[0].kind == "IndexAccess" {
 
-                pairs.push(bcText(bc, expression.arguments[i], 0) + "\n" +
-                    bcText(bc, expression.arguments[j], 0))
+        var k = 0
+        while k < arguments.length() {
+            if disjointnessCheckNeeded(expression.operands[0],
+                arguments[k]) == 2 and bcMethodNameRefEverywhere(bc, method,
+                    bcPositions("this", k.toString())) {
+
+                pairs.push("receiver " + bcText(bc, expression.operands[0],
+                    0) + "\n" + bcText(bc, arguments[k], 0))
+            }
+            k = k + 1
+        }
+    }
+    var i = 0
+    while i < arguments.length() {
+        var j = i + 1
+        while j < arguments.length() {
+            if disjointnessCheckNeeded(arguments[i], arguments[j]) == 2 and
+                bcMethodNameRefEverywhere(bc, method,
+                    bcPositions(i.toString(), j.toString())) {
+
+                pairs.push(bcText(bc, arguments[i], 0) + "\n" +
+                    bcText(bc, arguments[j], 0))
             }
             j = j + 1
         }
@@ -4359,6 +4498,7 @@ fun bcCheckFunction(bc: BorrowCheck, function: FunctionNode,
         bc.receiverConvention = "own"
     }
     bc.liveness = computeFunctionLiveness(function)
+    bc.bindingChecks = disjointBindingChecks(function)
     bc.ordinal = 0
     bc.currentOrdinal = 0
     bc.currentLine = function.line

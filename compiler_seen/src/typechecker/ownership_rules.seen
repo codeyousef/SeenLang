@@ -20,7 +20,9 @@
 // Parameter conventions are the registry words: "borrow", "ref", "own",
 // "move", or "" for an unannotated parameter.
 
-import parser.real_parser.{ParserExpressionNode}
+import parser.real_parser.{ParserExpressionNode, FunctionNode, BlockNode}
+import parser.real_parser.{StatementNode}
+import typechecker.liveness.{FunctionLiveness, computeFunctionLiveness}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 
 fun bindingKindUnknown() r: Int {
@@ -468,4 +470,218 @@ fun disjointnessCheckNeeded(left: ParserExpressionNode,
         return 1
     }
     return 2
+}
+
+// ---- Rule A4 for two live `ref` bindings (FEL-3119) ----
+// `ref a = xs[i]` ... `ref b = xs[j]` while `a` is still used: the program
+// checks `i != j` where `b` is created. Checker and code generation both
+// take the list from disjointBindingChecks, so a pair is accepted exactly
+// when its check is emitted. A pair is listed only when the array and both
+// indexes are simple and cannot change between the two bindings (each name
+// is declared once in the function, never assigned and never passed to a
+// call) and neither binding is inside a region.
+
+class DisjointBindingCheck {
+    // Position of the second binding, where the check runs.
+    var line: Int
+    var column: Int
+    // Position of the first binding.
+    var firstLine: Int
+    var firstColumn: Int
+    var firstIndex: ParserExpressionNode
+    var secondIndex: ParserExpressionNode
+
+    static fun new(line: Int, column: Int, firstLine: Int, firstColumn: Int,
+        firstIndex: ParserExpressionNode, secondIndex: ParserExpressionNode)
+        r: DisjointBindingCheck {
+
+        return DisjointBindingCheck{
+            line: line,
+            column: column,
+            firstLine: firstLine,
+            firstColumn: firstColumn,
+            firstIndex: firstIndex,
+            secondIndex: secondIndex
+        }
+    }
+}
+
+class DisjointScan {
+    var declared: Array<String>
+    var unstable: Array<String>
+    var ordinals: Array<Int>
+    var statements: Array<StatementNode>
+    var regionFlags: Array<Int>
+    var regionDepth: Int
+
+    static fun new() r: DisjointScan {
+        return DisjointScan{
+            declared: Array<String>(),
+            unstable: Array<String>(),
+            ordinals: Array<Int>(),
+            statements: Array<StatementNode>(),
+            regionFlags: Array<Int>(),
+            regionDepth: 0
+        }
+    }
+}
+
+fun disjointNoteName(names: Array<String>, name: String) r: Void {
+    if name != "" { names.push(name) }
+}
+
+fun disjointCount(names: Array<String>, name: String) r: Int {
+    var count = 0
+    var i = 0
+    while i < names.length() {
+        if names[i] == name { count = count + 1 }
+        i = i + 1
+    }
+    return count
+}
+
+// Names an expression may change: assignment targets and bare call
+// arguments (a callee may take them `ref`).
+fun disjointScanExpression(scan: DisjointScan, expression: ParserExpressionNode)
+    r: Void {
+
+    let kind = expression.kind
+    if kind == "None" or kind == "Literal" { return }
+    if kind == "Assignment" { disjointNoteName(scan.unstable, expression.variableName) }
+    if kind == "Call" or kind == "MethodCall" {
+        var a = 0
+        while a < expression.arguments.length() {
+            let argument = expression.arguments[a]
+            if argument.kind == "VarExpr" or argument.kind == "Variable" {
+                disjointNoteName(scan.unstable, argument.variableName)
+            }
+            a = a + 1
+        }
+    }
+    var i = 0
+    while i < expression.operands.length() {
+        disjointScanExpression(scan, expression.operands[i])
+        i = i + 1
+    }
+    i = 0
+    while i < expression.arguments.length() {
+        disjointScanExpression(scan, expression.arguments[i])
+        i = i + 1
+    }
+}
+
+// Preorder walk with the same numbering as liveness.seen.
+fun disjointScanBlock(scan: DisjointScan, block: BlockNode, ordinal: Array<Int>)
+    r: Void {
+
+    var i = 0
+    while i < block.statements.length() {
+        let statement = block.statements[i]
+        ordinal[0] = ordinal[0] + 1
+        let kind = statement.kind
+        if kind == "Let" or kind == "Var" or kind == "IfLet" or
+            kind == "ForIn" or kind == "ParallelFor" or kind == "TryCatch" or
+            kind == "UiState" or kind == "UiComputed" {
+
+            disjointNoteName(scan.declared, statement.variableName)
+        }
+        if kind == "Var" { disjointNoteName(scan.unstable, statement.variableName) }
+        disjointScanExpression(scan, statement.initializer)
+        disjointScanExpression(scan, statement.returnValue)
+        disjointScanExpression(scan, statement.expression)
+        disjointScanExpression(scan, statement.condition)
+        disjointScanExpression(scan, statement.loopCondition)
+        scan.ordinals.push(ordinal[0])
+        scan.statements.push(statement)
+        if scan.regionDepth > 0 { scan.regionFlags.push(1) } else { scan.regionFlags.push(0) }
+        if kind == "Region" { scan.regionDepth = scan.regionDepth + 1 }
+        disjointScanBlock(scan, statement.thenBranch, ordinal)
+        disjointScanBlock(scan, statement.elseBranch, ordinal)
+        disjointScanBlock(scan, statement.loopBody, ordinal)
+        if kind == "Region" { scan.regionDepth = scan.regionDepth - 1 }
+        i = i + 1
+    }
+}
+
+fun disjointNameStable(scan: DisjointScan, name: String) r: Bool {
+    if name == "" { return true }
+    return disjointCount(scan.declared, name) <= 1 and
+        disjointCount(scan.unstable, name) == 0
+}
+
+// Root name of a simple base ("bank" for "bank.accounts").
+fun disjointBaseRoot(text: String) r: String {
+    var i = 0
+    while i < text.length() {
+        if text.byteAt(i) == 46 { return text.substring(0, i) }
+        i = i + 1
+    }
+    return text
+}
+
+// True when a statement is `ref x = base[index]` with a simple, stable base
+// and index outside a region.
+fun disjointBindingCandidate(scan: DisjointScan, at: Int) r: Bool {
+    let statement = scan.statements[at]
+    if statement.kind != "Let" or statement.bindingKind != "ref" { return false }
+    if scan.regionFlags[at] != 0 { return false }
+    let initializer = statement.initializer
+    if initializer.kind != "IndexAccess" or initializer.operands.length() < 2 {
+        return false
+    }
+    let base = disjointSimpleBaseText(initializer.operands[0])
+    if base == "" or not disjointNameStable(scan, disjointBaseRoot(base)) {
+        return false
+    }
+    let indexName = disjointIndexName(initializer.operands[1])
+    if indexName == "?" or not disjointNameStable(scan, indexName) {
+        return false
+    }
+    return true
+}
+
+fun disjointBindingChecks(function: FunctionNode)
+    r: Array<DisjointBindingCheck> {
+
+    let checks = Array<DisjointBindingCheck>()
+    let scan = DisjointScan.new()
+    var p = 0
+    while p < function.params.length() {
+        disjointNoteName(scan.declared, function.params[p].name)
+        if function.params[p].paramType.typeName.startsWith("ref:") {
+            disjointNoteName(scan.unstable, function.params[p].name)
+        }
+        p = p + 1
+    }
+    let ordinal = Array<Int>()
+    ordinal.push(0)
+    disjointScanBlock(scan, function.body, ordinal)
+    let live = computeFunctionLiveness(function)
+    var second = 0
+    while second < scan.statements.length() {
+        if disjointBindingCandidate(scan, second) {
+            let statement = scan.statements[second]
+            let secondOrdinal = scan.ordinals[second]
+            if live.lineAt(secondOrdinal) != statement.line { return checks }
+            var first = 0
+            while first < second {
+                if disjointBindingCandidate(scan, first) {
+                    let earlier = scan.statements[first]
+                    let id = live.declaredAt(scan.ordinals[first])
+                    if id >= 0 and live.isLiveAfterHead(secondOrdinal, id) and
+                        disjointnessCheckNeeded(earlier.initializer,
+                            statement.initializer) == 2 {
+
+                        checks.push(DisjointBindingCheck.new(statement.line,
+                            statement.column, earlier.line, earlier.column,
+                            earlier.initializer.operands[1],
+                            statement.initializer.operands[1]))
+                    }
+                }
+                first = first + 1
+            }
+        }
+        second = second + 1
+    }
+    return checks
 }

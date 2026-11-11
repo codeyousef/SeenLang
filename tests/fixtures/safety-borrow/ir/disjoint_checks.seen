@@ -1,9 +1,24 @@
-// EXPECT-IR-CHECKS: 1
-// Rule A4 in the generated code: exactly one `i != j` check, for the call
-// whose indexes cannot be told apart; none for literals or i and i + 1.
+// EXPECT-IR-CHECKS: 4
+// Rule A4 in the generated code: one `i != j` check for each pair whose
+// indexes cannot be told apart (a call, a method call, two ref bindings),
+// and none for literals or i and i + 1.
 class Account {
     var id: Int
     var balance: Int
+
+    fun sendTo(ref this, ref other: Account, amount: Int) r: Void {
+        this.balance = this.balance - amount
+        other.balance = other.balance + amount
+    }
+}
+
+class Ledger {
+    var count: Int
+
+    fun move(ref from: Account, ref to: Account, amount: Int) r: Void {
+        from.balance = from.balance - amount
+        to.balance = to.balance + amount
+    }
 }
 
 class Bank {
@@ -27,10 +42,18 @@ fun transfer(ref from: Account, ref to: Account, amount: Int) r: Void {
 
 fun main() r: Int {
     let bank = makeBank()
+    let ledger = Ledger{count: 0}
     let i = 1
     let j = bank.accounts.length() - 1
     transfer(bank.accounts[0], bank.accounts[1], 5)
     transfer(bank.accounts[i], bank.accounts[i + 1], 5)
     transfer(bank.accounts[i], bank.accounts[j], 5)
+    ledger.move(bank.accounts[i], bank.accounts[j], 5)
+    bank.accounts[0].sendTo(bank.accounts[1], 5)
+    bank.accounts[j].sendTo(bank.accounts[i], 5)
+    ref a = bank.accounts[i]
+    ref b = bank.accounts[j]
+    ref c = bank.accounts[i + 1]
+    a.balance = b.balance + c.balance
     return 0
 }

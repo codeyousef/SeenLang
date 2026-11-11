@@ -15,6 +15,159 @@ import typechecker.safety_mode.{moduleSafetyLevel}
 import codegen.ir_variable_gen.{findActiveVariableIndexImpl, shouldNullifyMovedArgumentSourceImpl, resolveMovedArgumentSourceNameImpl, shouldRecordMovedArgumentSourceImpl}
 import codegen.ir_optimization.{getNextRegFn}
 import typechecker.ownership_rules.{disjointnessCheckNeeded}
+import typechecker.ownership_rules.{DisjointBindingCheck, disjointBindingChecks}
+import parser.real_parser.{ProgramNode, StatementNode, BlockNode, FunctionNode}
+
+// Rule A4 checks for two live `ref` bindings in the programs being lowered,
+// with the name of the second binding (ownership_rules.disjointBindingChecks;
+// the borrow checker accepts exactly these pairs).
+var g_bindingDisjointChecks: Array<DisjointBindingCheck> = Array<DisjointBindingCheck>()
+var g_bindingDisjointNames: Array<String> = Array<String>()
+
+fun resetBindingDisjointnessChecks() r: Void {
+    g_bindingDisjointChecks = Array<DisjointBindingCheck>()
+    g_bindingDisjointNames = Array<String>()
+}
+
+fun bindingDisjointnessNameAt(block: BlockNode, line: Int, column: Int)
+    r: String {
+
+    var i = 0
+    while i < block.statements.length() {
+        let statement = block.statements[i]
+        if statement.line == line and statement.column == column and
+            statement.bindingKind == "ref" {
+            return statement.variableName
+        }
+        var found = bindingDisjointnessNameAt(statement.thenBranch, line, column)
+        if found == "" {
+            found = bindingDisjointnessNameAt(statement.elseBranch, line, column)
+        }
+        if found == "" {
+            found = bindingDisjointnessNameAt(statement.loopBody, line, column)
+        }
+        if found != "" { return found }
+        i = i + 1
+    }
+    return ""
+}
+
+fun addFunctionBindingDisjointnessChecks(function: FunctionNode) r: Void {
+    let checks = disjointBindingChecks(function)
+    var k = 0
+    while k < checks.length() {
+        g_bindingDisjointChecks.push(checks[k])
+        g_bindingDisjointNames.push(bindingDisjointnessNameAt(function.body,
+            checks[k].line, checks[k].column))
+        k = k + 1
+    }
+}
+
+fun addProgramBindingDisjointnessChecks(program: ProgramNode) r: Void {
+    var i = 0
+    while i < program.items.length() {
+        let item = program.items[i]
+        if item.itemType == "Function" {
+            addFunctionBindingDisjointnessChecks(item.function)
+        } else if item.itemType == "Class" {
+            var m = 0
+            while m < item.classNode.methods.length() {
+                addFunctionBindingDisjointnessChecks(
+                    item.classNode.methods[m])
+                m = m + 1
+            }
+        }
+        i = i + 1
+    }
+}
+
+// Emit `if i == j { panic borrow.overlap }`.
+fun emitDisjointIndexCompareState(output: StringBuilder, firstIndex: String,
+    secondIndex: String) r: Void {
+
+    let sameReg = getNextRegFn(getFeatureRegBoxImpl())
+    let suffix = sameReg.substring(1, sameReg.length())
+    let failLabel = "borrow_overlap_" + suffix
+    let okLabel = "borrow_disjoint_" + suffix
+    output.append("  " + sameReg + " = icmp eq i64 " + firstIndex + ", " +
+        secondIndex + "\n")
+    output.append("  br i1 " + sameReg + ", label %" + failLabel +
+        ", label %" + okLabel + "\n")
+    output.append(failLabel + ":\n")
+    output.append("  call void @seen_borrow_panic_overlap(i64 " +
+        firstIndex + ", i64 " + secondIndex + ")\n")
+    output.append("  unreachable\n")
+    output.append(okLabel + ":\n")
+}
+
+fun methodPositionIsRef(markers: String, method: String, position: String)
+    r: Bool {
+
+    let key = "." + method + ":" + position + "|"
+    return markers.contains("|&" + key) and not markers.contains("|~" + key)
+}
+
+// Before a method call whose two `ref` positions (the receiver counts as
+// one) receive elements of one array at indexes that cannot be proved
+// different. The positions must be `ref` in every method of that name.
+fun emitMethodDisjointnessChecksState(ctx: CodegenLoweringContext,
+    output: StringBuilder, expr: ParserExpressionNode) r: Void {
+
+    let markers = getFeatureFuncBorrowParamsImpl()
+    let method = expr.callee
+    if not markers.contains("|&." + method + ":") { return }
+    let arguments = expr.arguments
+    let hasElementReceiver = expr.literalValue == "" and
+        expr.operands.length() > 0 and expr.operands[0].kind == "IndexAccess"
+    if hasElementReceiver and methodPositionIsRef(markers, method, "this") {
+        var k = 0
+        while k < arguments.length() {
+            if methodPositionIsRef(markers, method, k.toString()) and
+                disjointnessCheckNeeded(expr.operands[0], arguments[k]) == 2 {
+
+                emitDisjointIndexCompareState(output,
+                    lowerExpression(ctx, expr.operands[0].operands[1]),
+                    lowerExpression(ctx, arguments[k].operands[1]))
+            }
+            k = k + 1
+        }
+    }
+    var i = 0
+    while i < arguments.length() {
+        var j = i + 1
+        while j < arguments.length() {
+            if methodPositionIsRef(markers, method, i.toString()) and
+                methodPositionIsRef(markers, method, j.toString()) and
+                disjointnessCheckNeeded(arguments[i], arguments[j]) == 2 {
+
+                emitDisjointIndexCompareState(output,
+                    lowerExpression(ctx, arguments[i].operands[1]),
+                    lowerExpression(ctx, arguments[j].operands[1]))
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+}
+
+// Before `ref b = xs[j]`: one check per earlier live `ref a = xs[i]`.
+fun emitRefBindingDisjointnessChecksState(ctx: CodegenLoweringContext,
+    output: StringBuilder, statement: StatementNode) r: Void {
+
+    if statement.bindingKind != "ref" { return }
+    var k = 0
+    while k < g_bindingDisjointChecks.length() {
+        let check = g_bindingDisjointChecks[k]
+        if check.line == statement.line and check.column == statement.column and
+            g_bindingDisjointNames[k] == statement.variableName {
+
+            let firstIndex = lowerExpression(ctx, check.firstIndex)
+            let secondIndex = lowerExpression(ctx, check.secondIndex)
+            emitDisjointIndexCompareState(output, firstIndex, secondIndex)
+        }
+        k = k + 1
+    }
+}
 
 // Rule A4 at run time (design 3.4): before a call whose two `ref`
 // parameters receive elements of one array at indexes the compiler cannot
@@ -41,19 +194,8 @@ fun emitBorrowDisjointnessChecksState(ctx: CodegenLoweringContext,
                     arguments[i].operands[1])
                 let secondIndex = lowerExpression(ctx,
                     arguments[j].operands[1])
-                let sameReg = getNextRegFn(getFeatureRegBoxImpl())
-                let suffix = sameReg.substring(1, sameReg.length())
-                let failLabel = "borrow_overlap_" + suffix
-                let okLabel = "borrow_disjoint_" + suffix
-                output.append("  " + sameReg + " = icmp eq i64 " +
-                    firstIndex + ", " + secondIndex + "\n")
-                output.append("  br i1 " + sameReg + ", label %" + failLabel +
-                    ", label %" + okLabel + "\n")
-                output.append(failLabel + ":\n")
-                output.append("  call void @seen_borrow_panic_overlap(i64 " +
-                    firstIndex + ", i64 " + secondIndex + ")\n")
-                output.append("  unreachable\n")
-                output.append(okLabel + ":\n")
+                emitDisjointIndexCompareState(output, firstIndex,
+                    secondIndex)
             }
             j = j + 1
         }

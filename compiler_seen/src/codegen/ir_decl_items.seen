@@ -3,6 +3,7 @@ import codegen.ir_dyn_parameter_metadata.{registerDeclaredDynParametersImpl}
 // Keeps Pass 1 declaration-item plumbing out of llvm_ir_gen.seen.
 
 import parser.real_parser.{ProgramNode, FunctionNode, ItemNode, ParamNode}
+import parser.real_parser.{conventionDecoratorValue}
 import codegen.ir_generic_call_type.{registerGenericCallTypeImpl}
 import codegen.ir_codegen_target_state.{registerForeignScalarAbiImpl, foreignScalarReturnPrefixImpl, foreignScalarParameterSuffixImpl}
 import codegen.ir_string_collect.{getBaseTypeNameImpl}
@@ -193,6 +194,44 @@ fun registerFunctionParamDefaultMetadataIntoStateImpl(fn: FunctionNode,
     }
 }
 
+// Rule A4 for method calls: "|&.name:k|" when parameter k of a method
+// named `name` is written `ref`, "|~.name:k|" when it is not ("this" for the
+// receiver). A method call gets the `i != j` check only when no method of
+// that name says "~" at either position (ir_call_args_driver.seen). The
+// older typed receiver form shifts parameter positions, so it marks every
+// position "~".
+fun registerMethodNameRefMarkersImpl(method: FunctionNode,
+    state: DeclarationPassState) r: Void {
+
+    let prefix = "." + method.name + ":"
+    var typedReceiver = method.params.length() > 0 and
+        (method.params[0].name == "this" or method.params[0].name == "self")
+    var position = 0
+    var p = 0
+    while p < method.params.length() {
+        let parameter = method.params[p]
+        if not (p == 0 and typedReceiver) {
+            var mark = "|~"
+            if parameter.paramType.typeName.startsWith("ref:") and
+                not typedReceiver {
+                mark = "|&"
+            }
+            state.funcBorrowParams = state.funcBorrowParams + mark + prefix +
+                position.toString() + "|"
+            position = position + 1
+        }
+        p = p + 1
+    }
+    var receiverMark = "|~"
+    if not method.isStatic and not typedReceiver and
+        conventionDecoratorValue(method.decorators,
+            "receiver_convention") == "ref" {
+        receiverMark = "|&"
+    }
+    state.funcBorrowParams = state.funcBorrowParams + receiverMark + prefix +
+        "this|"
+}
+
 fun registerFunctionBorrowMetadataIntoStateImpl(fn: FunctionNode,
     implFuncName: String, state: DeclarationPassState) r: Void {
 
@@ -304,6 +343,7 @@ fun registerClassMethodDeclarationsIntoStateImpl(className: String,
             ctx)
         registerFunctionBorrowMetadataIntoStateImpl(method, mangledName,
             ctx.state)
+        registerMethodNameRefMarkersImpl(method, ctx.state)
 
         var methodRetLlvm = mapDeclaredTypeImpl(methodRetTypeName,
             ctx.structNames, ctx.typeAliasNames, ctx.typeAliasTargets,
