@@ -996,6 +996,22 @@ class RealParser {
         return true
     }
 
+    // True when a class, struct or data type of this name was declared in
+    // this file before the current position.
+    fun declaredClassNameBeforeHere(name: String) r: Bool {
+        var i = 0
+        while i < this.currentProgram.items.length() {
+            let item = this.currentProgram.items[i]
+            if item.itemType == "Class" or item.itemType == "Data" {
+                if item.name == name {
+                    return true
+                }
+            }
+            i = i + 1
+        }
+        return false
+    }
+
     // `outside` and its opening brace on one line, lexically inside a region.
     fun checkOutsideBlockStart() r: Bool {
         if g_parserRegionDepth <= 0 {
@@ -7274,8 +7290,19 @@ class RealParser {
             ///
             let firstChar = name.charAt(0)
             let isUppercase = firstChar >= "A" and firstChar <= "Z"
+            ///
+            Names in Arabic, CJK and other scripts have no ASCII capital, so
+            the case convention cannot mark a type. For them the lookahead
+            below decides alone: no statement starts with `NAME :`, so
+            `Name{ field: ...` is always a struct literal, and the empty form
+            `Name{}` is one only for a class declared earlier in this file.
+            ///
+            var isOtherScriptName = false
+            if name.length() > 0 and name.byteAt(0) >= 128 {
+                isOtherScriptName = true
+            }
             var isStructLiteral = false
-            if isUppercase and checkToken(SeenTokenType.LeftBrace) {
+            if (isUppercase or isOtherScriptName) and checkToken(SeenTokenType.LeftBrace) {
                 ///
                 Lookahead: struct literal requires { IDENTIFIER : pattern
                 This prevents `if X >= MAX_ITEMS { ... }` from treating MAX_ITEMS as struct type
@@ -7284,7 +7311,9 @@ class RealParser {
                 advance() // skip {
                 var looksLikeStruct = false
                 if checkToken(SeenTokenType.RightBrace) {
-                    looksLikeStruct = true
+                    if isUppercase or declaredClassNameBeforeHere(name) {
+                        looksLikeStruct = true
+                    }
                 }
                 if checkToken(SeenTokenType.Identifier) {
                     let savedCurrent2 = this.current
