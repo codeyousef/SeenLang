@@ -4,7 +4,7 @@ import codegen.source_coverage_state.{coverSourceStatement}
 import parser.real_parser.{BlockNode, ParserExpressionNode, StatementNode}
 import str.string.{StringBuilder}
 import codegen.ir_drop_glue.{dropGlueActive, dropNoteStatementPosition}
-import codegen.ir_autofree_state.{dropLoopEdgeState, dropExprIsPurePlace, dropBeginPlaceOverwriteState, dropFinishPlaceOverwriteState, dropBeginElementOverwriteState, dropFinishElementOverwriteState, dropMoveOutOfExprCtxState, dropDiscardedStatementValueState}
+import codegen.ir_autofree_state.{dropLoopEdgeState, dropExprIsPurePlace, dropBeginPlaceOverwriteState, dropFinishPlaceOverwriteState, dropBeginElementOverwriteState, dropFinishElementOverwriteState, dropMoveOutOfExprCtxState, dropDiscardedStatementValueState, dropRewriteDiscardedRemoveState}
 import codegen.ir_assignment_driver.{generateAssignmentExprState, generateAssignmentStatementState, generateMemberAssignmentState, generateIndexAssignmentState}
 import codegen.ir_block_driver.{generateBlockState}
 import codegen.ir_codegen_state.{getSharedCodegenState}
@@ -155,8 +155,9 @@ fun generateExpressionStatementState(ctx: CodegenLoweringContext,
     emitUnusedResultCallWarningImpl(output, stmt.expression, warnUnusedResult,
         state.tryCatchLabel, getGlobalFuncNamesImpl(),
         getGlobalFuncRetTypesImpl())
-    let discardedValueReg = lowerExpression(ctx, stmt.expression)
-    dropDiscardedStatementValueState(ctx, output, stmt.expression,
+    let discardedExpr = dropRewriteDiscardedRemoveState(ctx, stmt.expression)
+    let discardedValueReg = lowerExpression(ctx, discardedExpr)
+    dropDiscardedStatementValueState(ctx, output, discardedExpr,
         discardedValueReg, varNames, varTypes,
         isLoweringBlockTerminated(ctx))
 }

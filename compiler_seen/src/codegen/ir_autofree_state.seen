@@ -356,9 +356,13 @@ fun dropMethodCallReturnsOwnerState(ctx: CodegenLoweringContext,
         // inferred type can never drive glue of the wrong type.
         if not builtinMethodYieldsOwner(methodName) { return false }
         let resultType = inferLoweredExpressionType(ctx, expr)
+        let typeArgs = dropGenericArgumentsState(receiverType)
         if collectionBase == "Array" or collectionBase == "Vec" {
-            let elements = dropGenericArgumentsState(receiverType)
-            return elements.length() == 1 and resultType == elements[0]
+            return typeArgs.length() == 1 and resultType == typeArgs[0]
+        }
+        if methodName == "removeOrDefault" or methodName == "removeUnchecked" {
+            // The value itself, not an Option box.
+            return typeArgs.length() == 2 and resultType == typeArgs[1]
         }
         return resultType.startsWith("Option<")
     }
@@ -1003,4 +1007,46 @@ fun dropDetachReturnedFieldState(ctx: CodegenLoweringContext,
 
 fun dropGenericArgumentsState(typeName: String) r: Array<String> {
     return dropGenericArguments(typeName)
+}
+
+// A discarded HashMap.remove(key) needs no Option box: lower it as
+// removeOrDefault(key, 0), which returns the removed value (or 0) directly;
+// the value is then dropped as a discarded owner. Returns the expression to
+// lower (the original when the rewrite does not apply).
+fun dropRewriteDiscardedRemoveState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode) r: ParserExpressionNode {
+
+    if not dropGlueActive() { return expr }
+    if expr.kind != "MethodCall" or expr.callee != "remove" or
+        expr.arguments.length() != 1 {
+        return expr
+    }
+    let receiverExpr = dropMethodReceiverExpr(expr)
+    if receiverExpr.kind == "None" { return expr }
+    let receiverType = inferLoweredExpressionType(ctx, receiverExpr)
+    let base = dropGenericBase(receiverType)
+    if base != "HashMap" and base != "Map" { return expr }
+    let typeArgs = dropGenericArgumentsState(receiverType)
+    if typeArgs.length() != 2 or typeArgs[1] == "String" or
+        typeArgs[1] == "Float" or receiverType.contains(", String>") or
+        receiverType.contains(",String>") {
+        return expr
+    }
+    let rewritten = ParserExpressionNode.new()
+    rewritten.kind = expr.kind
+    rewritten.operands = expr.operands
+    rewritten.operator = expr.operator
+    rewritten.literalValue = expr.literalValue
+    rewritten.literalType = expr.literalType
+    rewritten.variableName = expr.variableName
+    rewritten.callee = "removeOrDefault"
+    let zero = ParserExpressionNode.new()
+    zero.kind = "Literal"
+    zero.literalType = "Int"
+    zero.literalValue = "0"
+    let arguments = Array<ParserExpressionNode>()
+    arguments.push(expr.arguments[0])
+    arguments.push(zero)
+    rewritten.arguments = arguments
+    return rewritten
 }
