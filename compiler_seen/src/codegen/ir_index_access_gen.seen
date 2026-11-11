@@ -2,7 +2,7 @@
 
 import str.string.{StringBuilder}
 import codegen.ir_optimization.{getNextRegFn}
-import codegen.source_coverage_state.{emitBoundsSiteArrayGuard}
+import codegen.source_coverage_state.{emitBoundsSiteArrayGuard, boundsSiteChecksEnabled}
 import codegen.ir_method_receiver_predicates.{isArrayReceiverTypeImpl}
 import codegen.ir_type_mapping.{isFixedWidthScalarTypeImpl,
     getFixedWidthScalarLlvmTypeImpl}
@@ -133,21 +133,59 @@ fun emitTypedArrayIndexAccessImpl(output: StringBuilder,
     return ""
 }
 
-// Element read through a data pointer already in a register (loop snapshot).
+// LLVM element type for arrays whose elements load and store inline: Int and
+// Float always; Char, Bool and fixed-width scalars when index checks are on
+// (their unchecked builds keep the runtime helpers and their old behaviour).
+fun arrayInlineElementLlvmTypeImpl(arrayType: String) r: String {
+    if not arrayType.startsWith("Array<") or not arrayType.endsWith(">") { return "" }
+    let element = arrayType.substring(6, arrayType.length() - 1)
+    if element == "Int" { return "i64" }
+    if element == "Float" { return "double" }
+    if not boundsSiteChecksEnabled() { return "" }
+    if element == "Char" or element == "Bool" { return "i64" }
+    if isFixedWidthScalarTypeImpl(element) { return getFixedWidthScalarLlvmTypeImpl(element) }
+    return ""
+}
+
+fun arrayInlineElementAlignImpl(elementLlvm: String) r: String {
+    if elementLlvm == "i8" { return "1" }
+    if elementLlvm == "i16" { return "2" }
+    if elementLlvm == "i32" or elementLlvm == "float" { return "4" }
+    return "8"
+}
+
+// Element read through a data pointer already in a register.
 fun emitArrayElementLoadAtDataImpl(output: StringBuilder, regBox: Array<Int>,
     arrayType: String, dataPtrReg: String, indexReg: String) r: String {
-    var elementLlvm = ""
-    var tbaa = ""
-    if arrayType == "Array<Int>" { elementLlvm = "i64"; tbaa = "!105" }
-    if arrayType == "Array<Float>" { elementLlvm = "double"; tbaa = "!106" }
+    let elementLlvm = arrayInlineElementLlvmTypeImpl(arrayType)
     if elementLlvm == "" { return "" }
+    var tbaa: String = ""
+    if arrayType == "Array<Int>" { tbaa = ", !tbaa !105" }
+    if arrayType == "Array<Float>" { tbaa = ", !tbaa !106" }
     let elemPtrReg = getNextRegFn(regBox)
     output.append("  " + elemPtrReg + " = getelementptr inbounds nuw " + elementLlvm + ", ptr " +
         dataPtrReg + ", i64 " + indexReg + "\n")
     let resultReg = getNextRegFn(regBox)
     output.append("  " + resultReg + " = load " + elementLlvm + ", ptr " + elemPtrReg +
-        ", align 8, !tbaa " + tbaa + "\n")
+        ", align " + arrayInlineElementAlignImpl(elementLlvm) + tbaa + "\n")
+    if arrayType == "Array<Bool>" {
+        let boolReg = getNextRegFn(regBox)
+        output.append("  " + boolReg + " = icmp ne i64 " + resultReg + ", 0\n")
+        return boolReg
+    }
     return resultReg
+}
+
+// Element read that loads the data pointer from the array header first.
+fun emitArrayElementLoadInlineImpl(output: StringBuilder, regBox: Array<Int>,
+    arrayType: String, arrayReg: String, indexReg: String) r: String {
+    if arrayInlineElementLlvmTypeImpl(arrayType) == "" { return "" }
+    let dataPtrPtrReg = getNextRegFn(regBox)
+    output.append("  " + dataPtrPtrReg + " = getelementptr inbounds %SeenArray, ptr " + arrayReg +
+        ", i32 0, i32 3\n")
+    let dataPtrReg = getNextRegFn(regBox)
+    output.append("  " + dataPtrReg + " = load ptr, ptr " + dataPtrPtrReg + ", !tbaa !104\n")
+    return emitArrayElementLoadAtDataImpl(output, regBox, arrayType, dataPtrReg, indexReg)
 }
 
 fun emitFallbackIndexElementAccessImpl(output: StringBuilder,

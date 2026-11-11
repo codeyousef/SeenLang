@@ -10,7 +10,7 @@ import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
 import codegen.ir_codegen_global_state.{getFunctionReturnTypeWithGlobalStateImpl, getGlobalStructNamesImpl}
 import codegen.ir_codegen_metrics_state.{cseClear}
 import codegen.ir_codegen_type_state.{isClassTypeState, isDataTypeState, mapTypeState, getDataTypeSizeState}
-import codegen.ir_index_access_gen.{emitArrayElementLoadAtDataImpl, emitPointerIndexAddressImpl, emitPreparedPointerIndexAccessImpl, emitPreparedOperatorIndexAccessCallImpl, emitPreparedIndexBoundsCheckImpl, emitPreparedIndexElementAccessImpl}
+import codegen.ir_index_access_gen.{emitArrayElementLoadInlineImpl, emitArrayElementLoadAtDataImpl, emitPointerIndexAddressImpl, emitPreparedPointerIndexAccessImpl, emitPreparedOperatorIndexAccessCallImpl, emitPreparedIndexBoundsCheckImpl, emitPreparedIndexElementAccessImpl}
 import codegen.ir_index_access_plan.{pointerIndexElementTypeImpl, shouldUsePointerIndexAccessImpl, shouldTryOperatorIndexAccessImpl, planTypedIndexAccessImpl}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_member_access_driver.{generateFieldAccessState}
@@ -73,6 +73,13 @@ fun emitIndexBoundsCheckState(output: StringBuilder, arrayReg: String,
 fun emitTypedIndexAccessState(output: StringBuilder, arrayType: String,
     arrayReg: String, indexReg: String) r: String {
 
+    if arrayReg != "0" and arrayReg != "null" {
+        let inlineRead = emitArrayElementLoadInlineImpl(output, getFeatureRegBoxImpl(),
+            arrayType, arrayReg, indexReg)
+        if inlineRead != "" {
+            return inlineRead
+        }
+    }
     let typedIndexPlan = planTypedIndexAccessImpl(arrayType)
     var isDataElement = 0
     if isDataTypeState(typedIndexPlan.elementType) {

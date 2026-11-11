@@ -95,6 +95,9 @@ expect_trap trap_array_set_method 5 2 yes
 expect_trap trap_string_byte_at 5 4 yes
 expect_trap trap_string_char_at 5 4 yes
 expect_trap trap_for_in_shrink 1 0 yes
+expect_trap trap_array_int32_read 5 2 yes
+expect_trap trap_array_uint8_write 5 2 yes
+expect_trap trap_array_bool_write 5 2 yes
 expect_trap trap_while_snapshot 3 3 yes
 grep -rFq '; bounds-snapshot: values' "$TMP_DIR/trap_while_snapshot-fast-ir" ||
     fail 'trap_while_snapshot: loop did not snapshot its array'
@@ -163,6 +166,17 @@ if guard not in functions['checkedSum']:
     raise SystemExit('checkedSum: array indexing lost its bounds check')
 print('raw pointer indexing in unsafe is unchecked; array indexing beside it is checked')
 PY
+
+# Fixed-width, Bool and Char elements load and store inline, with checks.
+build fixed_width_in_range
+run fixed_width_in_range
+[ "$RUN_STATUS" -eq 0 ] || fail "fixed-width program failed (status $RUN_STATUS)"
+grep -F 'PASS: fixed-width total=30018605982' "$TMP_DIR/fixed_width_in_range-fast.log" ||
+    fail 'fixed-width program printed an unexpected result'
+! grep -rFq 'seen_arr_get_element_ptr(' "$TMP_DIR/fixed_width_in_range-fast-ir" ||
+    fail 'fixed-width reads still go through seen_arr_get_element_ptr'
+! grep -rFq 'call void @Array_set(' "$TMP_DIR/fixed_width_in_range-fast-ir" ||
+    fail 'fixed-width writes still go through Array_set'
 
 # A counted loop over the array's own length is proved in range.
 build elide_loops

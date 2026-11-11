@@ -9,7 +9,8 @@ import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_string_collect.{getBaseTypeNameImpl}
 import codegen.ir_type_info.{findStructIdx}
 import codegen.ir_seen_field_type_lookup.{getSeenFieldTypeImpl}
-import codegen.ir_type_mapping.{isClassHandleLikeTypeImpl, isClassTypeImpl, isDataTypeImpl, mapTypeImpl}
+import codegen.ir_type_mapping.{isClassHandleLikeTypeImpl, isClassTypeImpl, isDataTypeImpl, mapTypeImpl, isFixedWidthScalarTypeImpl, getFixedWidthScalarLlvmTypeImpl}
+import codegen.source_coverage_state.{boundsSiteChecksEnabled}
 import codegen.ir_codegen_feature_state.{findFeatureBitfieldWidthImpl}
 import codegen.ir_field_layout.{emitResolvedFieldAccessPtrImpl, emitResolvedFieldAccessLoadImpl}
 import codegen.ir_member_access.{prepareExpressionMemberReceiverImpl, prepareVariableMemberReceiverImpl}
@@ -378,6 +379,15 @@ fun emitPrimitiveIndexAssignmentStoreImpl(output: StringBuilder,
         output.append("  store i64 " + storedValueReg + ", ptr " + elemPtrReg + ", align 8, !tbaa !105\n")
         return 1
     }
+    if boundsSiteChecksEnabled() and (elementType == "Bool" or isFixedWidthScalarTypeImpl(elementType)) {
+        // Checked builds guard every store first, so the element is written inline.
+        let dataPtrPtrReg = getNextRegFn(regBox)
+        output.append("  " + dataPtrPtrReg + " = getelementptr inbounds %SeenArray, ptr " + arrayReg + ", i32 0, i32 3\n")
+        let dataPtrReg = getNextRegFn(regBox)
+        output.append("  " + dataPtrReg + " = load ptr, ptr " + dataPtrPtrReg + ", !tbaa !104\n")
+        return emitPrimitiveIndexStoreAtDataImpl(output, regBox, dataPtrReg, indexReg,
+            valueReg, elementType, valueSeenType, structNames)
+    }
     if elementType == "Bool" {
         let storedValueReg = coerceAssignmentStoreValueCoreImpl(output,
             regBox, "i64", valueSeenType, valueReg, structNames)
@@ -428,7 +438,23 @@ fun emitPrimitiveIndexStoreAtDataImpl(output: StringBuilder, regBox: Array<Int>,
         output.append("  store double " + storedDoubleValue + ", ptr " + elemPtrReg + ", align 8, !tbaa !106\n")
         return 1
     }
-    return 0
+    if not boundsSiteChecksEnabled() { return 0 }
+    var elementLlvm: String = ""
+    if elementType == "Bool" { elementLlvm = "i64" }
+    if isFixedWidthScalarTypeImpl(elementType) { elementLlvm = getFixedWidthScalarLlvmTypeImpl(elementType) }
+    if elementLlvm == "" { return 0 }
+    var align: String = "8"
+    if elementLlvm == "i8" { align = "1" }
+    if elementLlvm == "i16" { align = "2" }
+    if elementLlvm == "i32" or elementLlvm == "float" { align = "4" }
+    let storedValueReg = coerceAssignmentStoreValueCoreImpl(output, regBox,
+        elementLlvm, valueSeenType, valueReg, structNames)
+    let elemPtrReg = getNextRegFn(regBox)
+    output.append("  " + elemPtrReg + " = getelementptr inbounds nuw " + elementLlvm + ", ptr " + dataPtrReg + ", i64 " + indexReg + "\n")
+    var storedText: String = storedValueReg
+    if elementLlvm == "float" or elementLlvm == "double" { storedText = normalizeDoubleLiteralForLlvmImpl(storedValueReg) }
+    output.append("  store " + elementLlvm + " " + storedText + ", ptr " + elemPtrReg + ", align " + align + "\n")
+    return 1
 }
 
 fun emitGenericIndexAssignmentStoreImpl(output: StringBuilder, regBox: Array<Int>,
