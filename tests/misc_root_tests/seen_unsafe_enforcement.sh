@@ -28,8 +28,9 @@ if [ ! -x "$COMPILER" ]; then
     exit 1
 fi
 
+# The fixtures are new-style code: compile them with every rule on.
 run_compiler() {
-    bash "$ATTESTED_SEEN" "$COMPILER" "$@"
+    SEEN_INTERNAL_UNMIGRATED_TESTS=0 bash "$ATTESTED_SEEN" "$COMPILER" "$@"
 }
 
 WORK_DIR="$(mktemp -d "$ARTIFACT_ROOT/unsafe-enforcement.XXXXXX")"

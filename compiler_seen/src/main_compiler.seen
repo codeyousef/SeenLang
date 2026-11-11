@@ -57,7 +57,7 @@ import typechecker.type_ref.{parseTypeRef as _seedParseTypeRef}
 import lsp.server.{runLspServer}
 import typechecker.determinism.{DeterminismEffectGraph, printDeterminismErrors}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticNormalizeModuleIdentity}
-import typechecker.lexical_semantic.{LexicalSemanticResult, collectLexicalSemanticModule, checkLexicalSemanticModule, setSemanticUnsafePolicyImpl}
+import typechecker.lexical_semantic.{LexicalSemanticResult, collectLexicalSemanticModule, checkLexicalSemanticModule}
 import codegen.ir_module_function_identity.{resetModuleFunctionIdentitiesImpl,
     prepareModuleFunctionIdentityImpl, installModuleFreeFunctionBindingsImpl}
 import typechecker.gpu_frontend.{gpuCheckFunction as _seedGpuCheckFunction}
@@ -210,6 +210,19 @@ import codegen.gpu_source.{lowerGpuSource as _seedLowerGpuSource}
 import bootstrap.allocation_owner.{FrontendAllocationOwner as _seedFrontendAllocationOwner, compilerMemoryTraceDetail}
 import bootstrap.owned_frontend.{OwnedFrontend as _seedOwnedFrontend}
 import typechecker.gpu_module_frontend.{gpuCheckModule as _seedGpuCheckModule}
+// Memory-safety modules (FEL-3125): bridge imports for builders whose curated
+// module list predates them.
+import typechecker.safety_mode.{moduleSafetyLevel as _seedModuleSafetyLevel,
+    classifyModuleSafety, setModuleSafetyLevel, setDropModeEnabled,
+    dropModeEnabled, safetyUnmigratedTestSwitchOn}
+import typechecker.ownership_rules.{effectiveParameterConvention as _seedEffectiveParameterConvention}
+import typechecker.local_types.{resolveLocalTypes as _seedResolveLocalTypes}
+import typechecker.ownership_checker.{checkOwnershipModule as _seedCheckOwnershipModule}
+import typechecker.liveness.{computeFunctionLiveness as _seedComputeFunctionLiveness}
+import typechecker.borrow_checker.{checkBorrowsModule as _seedCheckBorrowsModule}
+import typechecker.unsafe_checker.{checkUnsafeModule as _seedCheckUnsafeModule}
+import codegen.ir_drop_glue.{dropGlueActive as _seedDropGlueActive}
+import codegen.ir_link_gen.{isLinkTypeName as _seedIsLinkTypeName}
 import release.compatibility.{CompatibilityManifest as _seedCompatibilityManifest,
     CompatibilityCompiler, CompatibilityComponents, CompatibilityTarget, CompatibilityPlatforms,
     CompatibilityReleaseInputs, readCompatibilityRuntimeSelection}
@@ -1051,6 +1064,9 @@ fun buildCacheSignature(profile: String, language: String, targetCpu: String, si
     sanitizePolicy: String, pgoMode: String, pgoPath: String,
     effectiveTarget: String, panicOnOverflow: Bool) r: String {
     var signature = "cache-v5"
+    if safetyUnmigratedTestSwitchOn() {
+        signature = signature + "|unmigratedTests=1"
+    }
     signature = signature + "|layoutAbi=" + compilerLayoutAbiIdentity()
     signature = signature + "|objectCacheAbi=" +
         compilerObjectCacheAbiIdentity()
@@ -8082,6 +8098,7 @@ fun registerLexicalSemanticAggregateDomains(inputFile: String,
     let entryRoot = getSourceDir(entryManifest)
     let entryModules = extractTomlProjectModules(entryContent)
     let entryBuild = extractTomlBuildEntry(entryContent)
+    var unmigratedModuleCount = 0
     var moduleIndex = 0
     while moduleIndex < modulePaths.length() {
         let modulePath = modulePaths[moduleIndex]
@@ -8091,13 +8108,25 @@ fun registerLexicalSemanticAggregateDomains(inputFile: String,
 
             ownerManifest = entryManifest
         }
+        let moduleIdentity = lexicalSemanticModuleIdentity(modulePath)
         if ownerManifest != "" {
-            registry.registerAggregateModule(
-                lexicalSemanticModuleIdentity(modulePath),
+            registry.registerAggregateModule(moduleIdentity,
                 resolveRealInputPath(ownerManifest))
+        }
+        // Temporary migration state (typechecker/safety_mode.seen). It is
+        // fixed here, in the parent, so forked semantic and codegen workers
+        // inherit it.
+        let moduleSafety = classifyModuleSafety(moduleIdentity,
+            resolveRealInputPath(modulePath))
+        setModuleSafetyLevel(moduleIdentity, moduleSafety)
+        registry.registerModuleSafety(moduleIdentity, moduleSafety)
+        if moduleSafety == 0 {
+            unmigratedModuleCount = unmigratedModuleCount + 1
         }
         moduleIndex = moduleIndex + 1
     }
+    setDropModeEnabled(modulePaths.length() > 0 and
+        unmigratedModuleCount == 0)
 }
 
 ///
@@ -8240,88 +8269,10 @@ fun moduleIdentitiesHaveHostedNativeFunctions(identities: Array<String>) r: Bool
     return false
 }
 
-// FEL-3116 `unsafe` enforcement applies one rule set to all code. The list
-// below is a TEMPORARY INTERNAL not-yet-migrated device, not a feature: the
-// frozen bootstrap seed drops a function-level `unsafe` block, so modules it
-// must still compile cannot be marked until the seed is refreshed. It covers
-// the compiler's own sources and the standard-library modules they import
-// that contain raw operations, plus three modules that could not be audited.
-// It must be empty and deleted before release. Never document it for users.
-// SEEN_INTERNAL_UNSAFE_IGNORE_MIGRATION_LIST=1 checks listed modules too, and
-// SEEN_INTERNAL_SEMANTIC_KEEP_GOING=1 reports every module before failing;
-// both only make the gate stricter or more verbose.
-var g_unsafePolicyResolved = 0
-var g_unsafeIgnoreMigrationList = 0
-var g_semanticKeepGoing = 0
-var g_unsafeStdlibRoot: String = ""
-var g_unsafeCompilerSourcePrefix: String = ""
-
-fun unsafeNotYetMigratedStdlibModules() r: String {
-    // Compiled by the frozen seed as part of the compiler self-build.
-    let seedCompiled = "|crypto/sha256.seen|env/env.seen|io/file.seen|" +
-        "json/builder.seen|json/float_format.seen|json/parser.seen|" +
-        "json/value.seen|math/math.seen|memory/allocation.seen|" +
-        "simd/ir_types.seen|str/string.seen|time/time.seen|"
-    // Do not pass `seen check` on their own today, so their raw operations
-    // could not be located and marked mechanically.
-    let unverified = "audio/audio.seen|graphics/renderer.seen|" +
-        "input/gamepad.seen|"
-    return seedCompiled + unverified
-}
-
-fun resolveUnsafePolicyOnce() r: Void {
-    if g_unsafePolicyResolved == 1 { return }
-    g_unsafePolicyResolved = 1
-    var stdlibRoot = resolveRealInputPath(compilerStdlibBasePath())
-    while stdlibRoot.length() > 1 and stdlibRoot.endsWith("/") {
-        stdlibRoot = stdlibRoot.substring(0, stdlibRoot.length() - 1)
-    }
-    if stdlibRoot.length() > 1 { g_unsafeStdlibRoot = stdlibRoot }
-    let compilerRoot = getCompilerRoot()
-    if compilerRoot != "" and
-        directoryExists(compilerRoot + "/compiler_seen/src") {
-        let compilerSources = resolveRealInputPath(
-            compilerRoot + "/compiler_seen/src")
-        if compilerSources.length() > 1 {
-            g_unsafeCompilerSourcePrefix = compilerSources + "/"
-        }
-    }
-    if getOrDefault("SEEN_INTERNAL_UNSAFE_IGNORE_MIGRATION_LIST", "") == "1" {
-        g_unsafeIgnoreMigrationList = 1
-    }
-    if getOrDefault("SEEN_INTERNAL_SEMANTIC_KEEP_GOING", "") == "1" {
-        g_semanticKeepGoing = 1
-    }
-}
-
-fun unsafePolicyForModulePath(modulePath: String) r: Int {
-    resolveUnsafePolicyOnce()
-    if g_unsafeIgnoreMigrationList == 1 { return 0 }
-    let realModulePath = resolveRealInputPath(modulePath)
-    // Only this compiler's own source root qualifies, never a look-alike path.
-    if g_unsafeCompilerSourcePrefix != "" and
-        realModulePath.startsWith(g_unsafeCompilerSourcePrefix) {
-        return 1
-    }
-    if g_unsafeStdlibRoot != "" {
-        let stdlibPrefix = g_unsafeStdlibRoot + "/"
-        if realModulePath.startsWith(stdlibPrefix) {
-            let relativeModule = realModulePath.substring(
-                stdlibPrefix.length(), realModulePath.length())
-            let listed = "|" + relativeModule + "|"
-            if unsafeNotYetMigratedStdlibModules().contains(listed) {
-                return 1
-            }
-        }
-    }
-    return 0
-}
-
 fun checkResolvedLexicalSemanticModule(frontend: FrontendResult,
     modulePath: String, registry: SemanticDeclarationRegistry)
     r: LexicalSemanticResult {
 
-    setSemanticUnsafePolicyImpl(unsafePolicyForModulePath(modulePath))
     return checkLexicalSemanticModule(frontend.program,
         lexicalSemanticModuleIdentity(modulePath), modulePath, registry)
 }
@@ -8354,9 +8305,6 @@ fun validateLexicalSemanticModulePaths(modulePaths: Array<String>,
     // Isolate one read-only semantic check at a time: fork preserves the
     // complete declaration registry through copy-on-write, waitPid keeps the
     // worker count bounded, and process exit releases the module AST.
-    // Resolve before forking so every semantic worker inherits one policy.
-    resolveUnsafePolicyOnce()
-    var keepGoingFailures = 0
     var isolateLargeGraphChecks = modulePaths.length() > 48 and
         (g_noFork == 0 or noForkSerialIsolationEnabled(modulePaths))
     var moduleIndex = 0
@@ -8403,8 +8351,7 @@ fun validateLexicalSemanticModulePaths(modulePaths: Array<String>,
             if semanticWorkerStatus != 0 {
                 println("    Error: semantic worker failed for: " +
                     modulePath)
-                if g_semanticKeepGoing == 0 { return 1 }
-                keepGoingFailures = keepGoingFailures + 1
+                return 1
             }
         } else {
             let frontend = parseModule(modulePath, language)
@@ -8418,13 +8365,11 @@ fun validateLexicalSemanticModulePaths(modulePaths: Array<String>,
             if not semanticChecked.success {
                 println("  Semantic validation failed for: " + modulePath)
                 printLexicalSemanticDiagnostics(semanticChecked)
-                if g_semanticKeepGoing == 0 { return 1 }
-                keepGoingFailures = keepGoingFailures + 1
+                return 1
             }
         }
         moduleIndex = moduleIndex + 1
     }
-    if keepGoingFailures > 0 { return 1 }
     return 0
 }
 
@@ -9604,6 +9549,15 @@ fun collectModulePaths(inputFile: String, quiet: Bool) r: Array<String> {
         modules.push("typechecker.gpu_annotations")
         modules.push("typechecker.gpu_frontend")
         modules.push("typechecker.gpu_module_frontend")
+        modules.push("typechecker.safety_mode")
+        modules.push("typechecker.ownership_rules")
+        modules.push("typechecker.local_types")
+        modules.push("typechecker.ownership_checker")
+        modules.push("typechecker.liveness")
+        modules.push("typechecker.borrow_checker")
+        modules.push("typechecker.unsafe_checker")
+        modules.push("codegen.ir_drop_glue")
+        modules.push("codegen.ir_link_gen")
         modules.push("codegen.gpu_call_plan_model")
         modules.push("codegen.gpu_options")
         modules.push("codegen.gpu_bytes")
@@ -14499,6 +14453,9 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
     resetGenericAggregateSpecializationImpl()
     registerLexicalSemanticAggregateDomains(resolvedInput, modulePaths,
         genericAggregateRegistryImpl())
+    if dropModeEnabled() {
+        cacheSignature = cacheSignature + "|drop=1"
+    }
     let isolateCompileSemanticGate = modulePaths.length() > 48 and
         g_noFork == 0 and not isDeterministicProfile and
         not moduleIdentitiesHaveHostedNativeFunctions(importGraphIdentities)

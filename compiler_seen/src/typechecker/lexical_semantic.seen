@@ -29,6 +29,13 @@ import typechecker.semantic_registry.{semanticFoundationTypeBase}
 import typechecker.semantic_registry.{semanticNormalizeModuleIdentity}
 import typechecker.gpu_annotations.{gpuFunctionStage}
 import typechecker.gpu_module_frontend.{gpuCheckModule}
+import typechecker.safety_mode.{moduleSafetyLevel, safetyLevelStrict}
+import typechecker.ownership_rules.{callerViewParameterConvention,
+    conventionTransfersOwnership}
+import typechecker.local_types.{LocalTypeTable, resolveLocalTypes}
+import typechecker.ownership_checker.{checkOwnershipModule}
+import typechecker.borrow_checker.{checkBorrowsModule}
+import typechecker.unsafe_checker.{checkUnsafeModule}
 
 class LexicalSemanticResult {
     var success: Bool
@@ -474,6 +481,8 @@ fun registerSemanticFunction(result: LexicalSemanticResult,
     } else if function.hasDecorator("unsafe") {
         result.registry.setDeclarationDetail(canonical, "#unsafe")
     }
+    // The registry records the declared convention word; callers interpret
+    // it through typechecker/ownership_rules.seen.
     var parameterIndex = 0
     while parameterIndex < function.params.length() {
         let rawType = function.params[parameterIndex].paramType.typeName
@@ -792,7 +801,10 @@ fun semanticCallArgumentTransfersOwnership(result: LexicalSemanticResult,
     }
     let ownership = result.registry.callParameterOwnership(moduleName, callee, argumentIndex)
     if owned { releaseJsonText(callee) }
-    return ownership != "borrow" and ownership != "ref"
+    // An unannotated parameter borrows, for every callee. A caller on the
+    // temporary unmigrated list keeps the older consume-by-default rule.
+    return conventionTransfersOwnership(callerViewParameterConvention(
+        ownership, moduleSafetyLevel(moduleName)))
 }
 
 fun semanticSimdShuffleIndexValid(expression: ParserExpressionNode, lanes: Int) r: Bool {
@@ -807,19 +819,14 @@ fun semanticSimdShuffleIndexValid(expression: ParserExpressionNode, lanes: Int) 
     return value < lanes * 2
 }
 
-// FEL-3116: `unsafe` enforcement. Raw memory and foreign operations are
-// compile errors (E_UNSAFE_REQUIRED) unless they are lexically inside an
-// `unsafe` block or the body of an `unsafe fun`. One rule set applies to all
-// code. Policy 1 is the driver's TEMPORARY INTERNAL not-yet-migrated list
-// (modules the frozen bootstrap seed must still compile); it must be empty
-// and deleted before release and is never a user-facing option.
+// FEL-3116: `unsafe` enforcement (design section 3.10). Raw memory and
+// foreign operations are compile errors (E_UNSAFE_REQUIRED) unless they are
+// lexically inside an `unsafe` block or the body of an `unsafe fun`. One rule
+// set applies to all code. Policy 1 means the module is on the temporary
+// unmigrated list (typechecker/safety_mode.seen); the check runs here rather
+// than in unsafe_checker.seen because it needs this pass's scoped bindings.
 var g_semanticUnsafePolicy: Int = 0
 var g_semanticUnsafeDepth: Int = 0
-
-fun setSemanticUnsafePolicyImpl(policy: Int) r: Void {
-    g_semanticUnsafePolicy = policy
-    g_semanticUnsafeDepth = 0
-}
 
 fun semanticReportUnsafeOperation(result: LexicalSemanticResult,
     operation: String, file: String, line: Int, column: Int) r: Void {
@@ -2055,6 +2062,20 @@ fun collectLexicalSemanticModule(program: ProgramNode, moduleName: String,
     return result
 }
 
+// Merge the diagnostics of one memory-safety pass. These passes run for every
+// module that is not on the temporary unmigrated list (safety_mode.seen).
+fun semanticAppendSafetyDiagnostics(result: LexicalSemanticResult,
+    diagnostics: Array<SemanticDiagnostic>) r: Void {
+
+    var i = 0
+    while i < diagnostics.length() {
+        let diagnostic = diagnostics[i]
+        result.diagnostics.push(diagnostic)
+        result.success = false
+        i = i + 1
+    }
+}
+
 ///
 Pass 1b API: validate the semantics this foundation can prove using the complete
 cross-module registry. Later passes remain responsible for exhaustive call
@@ -2066,8 +2087,24 @@ fun checkLexicalSemanticModule(program: ProgramNode, moduleName: String,
     r: LexicalSemanticResult {
 
     let result = LexicalSemanticResult.new(registry)
+    g_semanticUnsafePolicy = 1
+    if moduleSafetyLevel(moduleName) == safetyLevelStrict() {
+        g_semanticUnsafePolicy = 0
+    }
     checkSemanticDeclarations(result, program, moduleName, file,
         Array<String>())
+    g_semanticUnsafePolicy = 0
+    if moduleSafetyLevel(moduleName) == safetyLevelStrict() {
+        let localTypes = resolveLocalTypes(program, moduleName, file,
+            registry)
+        semanticAppendSafetyDiagnostics(result, localTypes.diagnostics)
+        semanticAppendSafetyDiagnostics(result, checkOwnershipModule(program,
+            moduleName, file, registry, localTypes))
+        semanticAppendSafetyDiagnostics(result, checkBorrowsModule(program,
+            moduleName, file, registry, localTypes))
+        semanticAppendSafetyDiagnostics(result, checkUnsafeModule(program,
+            moduleName, file, registry))
+    }
     return result
 }
 

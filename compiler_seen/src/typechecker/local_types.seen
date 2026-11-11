@@ -1,0 +1,70 @@
+// local_types.seen - local type resolution for migrated modules.
+// Work item T1 (FEL-3125), design section 9 row T1 and rule O9.
+//
+// Contract: resolveLocalTypes walks one module and records the resolved type
+// identity of every local binding (unannotated let/var, for variables,
+// closure parameters). It reports E_OWNERSHIP_TYPE_UNRESOLVED for bindings it
+// cannot resolve. It is called only for migrated modules. The ownership and
+// borrow checkers read the table through lookup and never guess a type.
+// A binding is keyed by its owning function's canonical name, its name and
+// the line and column of its declaration.
+
+import parser.real_parser.{ProgramNode}
+import typechecker.semantic_registry.{SemanticDiagnostic}
+import typechecker.semantic_registry.{SemanticDeclarationRegistry}
+
+class LocalTypeTable {
+    var owners: Array<String>
+    var names: Array<String>
+    var lines: Array<Int>
+    var columns: Array<Int>
+    var typeIdentities: Array<String>
+    var diagnostics: Array<SemanticDiagnostic>
+
+    static fun new() r: LocalTypeTable {
+        return LocalTypeTable{
+            owners: Array<String>(),
+            names: Array<String>(),
+            lines: Array<Int>(),
+            columns: Array<Int>(),
+            typeIdentities: Array<String>(),
+            diagnostics: Array<SemanticDiagnostic>()
+        }
+    }
+
+    // Record the resolved type identity of one binding.
+    fun record(ownerCanonical: String, name: String, line: Int, column: Int,
+        typeIdentity: String) r: Void {
+
+        this.owners.push(ownerCanonical)
+        this.names.push(name)
+        this.lines.push(line)
+        this.columns.push(column)
+        this.typeIdentities.push(typeIdentity)
+    }
+
+    // Resolved type identity of a binding, or "" when it is not recorded.
+    fun lookup(ownerCanonical: String, name: String, line: Int, column: Int)
+        r: String {
+
+        var i = 0
+        while i < this.names.length() {
+            if this.names[i] == name and this.lines[i] == line and
+                this.columns[i] == column and
+                this.owners[i] == ownerCanonical {
+
+                return this.typeIdentities[i]
+            }
+            i = i + 1
+        }
+        return ""
+    }
+}
+
+// Resolve the local types of one module.
+// Stub: an empty table with no diagnostics.
+fun resolveLocalTypes(program: ProgramNode, moduleName: String, file: String,
+    registry: SemanticDeclarationRegistry) r: LocalTypeTable {
+
+    return LocalTypeTable.new()
+}
