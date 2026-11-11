@@ -60,6 +60,7 @@ for rc in 1 0; do
     for sanitizer in address undefined; do
         label="runtime-rc$rc-$sanitizer"
         (
+            set -x
             clang -std=gnu11 -O1 -g -Wall -Wextra -Werror -pthread \
                 -fsanitize="$sanitizer" -fno-sanitize-recover=all \
                 -DSEEN_STRING_TEST_RC="$rc" -I "$RUNTIME_DIR" -c \
