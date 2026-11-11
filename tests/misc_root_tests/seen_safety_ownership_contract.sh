@@ -24,6 +24,7 @@ COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
 INVALID="$ROOT_DIR/tests/fixtures/safety-own/invalid"
 HAPPY="$ROOT_DIR/tests/fixtures/safety-own/happy"
 TYPES="$ROOT_DIR/tests/fixtures/safety-types"
+UNRESOLVED="$ROOT_DIR/tests/fixtures/safety-own/unresolved"
 DRIVER_SOURCE="$ROOT_DIR/compiler_seen/tests/safety_ownership_driver.seen"
 MODULE=project.fixture
 fail() { echo "FAIL: safety ownership contract: $*" >&2; exit 1; }
@@ -44,6 +45,11 @@ done
 for source in "$HAPPY"/*.seen; do
     grep -Eq '^// OUTPUT: ' "$source" ||
         fail "$(basename "$source") names no expected output"
+done
+# Calls that only look like take/replace/swap stay unresolved (E009).
+for source in "$UNRESOLVED"/*.seen; do
+    grep -Fxq '// EXPECT: E009' "$source" ||
+        fail "$(basename "$source") must expect E009"
 done
 grep -lFxq '// EXPECT: E_OWNERSHIP_TYPE_UNRESOLVED' "$TYPES"/*.seen ||
     fail "no type fixture expects E_OWNERSHIP_TYPE_UNRESOLVED"
@@ -206,6 +212,15 @@ for source in "$INVALID"/*.seen "$TYPES"/unresolved_*.seen; do
     done < <(sed -n 's|^// EXPECT: ||p' "$source")
     grep -Fq "$(basename "$source"):" "$log" ||
         fail "$name: diagnostic has no source position"
+done
+for source in "$UNRESOLVED"/*.seen; do
+    name="$(basename "$source" .seen)"
+    log="$WORK_DIR/check-unresolved-$name.log"
+    if run_strict check "$source" >"$log" 2>&1; then
+        fail "$name was accepted by seen check"
+    fi
+    grep -Fq "error[E009]" "$log" ||
+        { show "$log"; fail "$name: expected E009, not a later failure"; }
 done
 for source in "$HAPPY"/*.seen; do
     name="$(basename "$source" .seen)"
