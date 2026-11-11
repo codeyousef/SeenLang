@@ -3,6 +3,8 @@ import codegen.ir_dyn_parameter_metadata.{registerDeclaredDynParametersImpl}
 // Keeps Pass 1 declaration-item plumbing out of llvm_ir_gen.seen.
 
 import codegen.ir_drop_glue.{dropGlueActive}
+import typechecker.ownership_rules.{callerViewParameterConvention, conventionTransfersOwnership}
+import typechecker.safety_mode.{safetyLevelStrict}
 import parser.real_parser.{ProgramNode, FunctionNode, ItemNode, ParamNode}
 import codegen.ir_generic_call_type.{registerGenericCallTypeImpl}
 import codegen.ir_codegen_target_state.{registerForeignScalarAbiImpl, foreignScalarReturnPrefixImpl, foreignScalarParameterSuffixImpl}
@@ -194,6 +196,16 @@ fun registerFunctionParamDefaultMetadataIntoStateImpl(fn: FunctionNode,
     }
 }
 
+// Convention word a parameter was declared with ("own", "move", "borrow",
+// "ref"), or "" when it is unannotated.
+fun declaredParameterConventionImpl(rawTypeName: String) r: String {
+    if rawTypeName.startsWith("own:") { return "own" }
+    if rawTypeName.startsWith("move:") { return "move" }
+    if rawTypeName.startsWith("borrow:") { return "borrow" }
+    if rawTypeName.startsWith("ref:") { return "ref" }
+    return ""
+}
+
 fun registerFunctionBorrowMetadataIntoStateImpl(fn: FunctionNode,
     implFuncName: String, state: DeclarationPassState) r: Void {
 
@@ -216,9 +228,14 @@ fun registerFunctionBorrowMetadataIntoStateImpl(fn: FunctionNode,
         }
         // Drop mode: record the parameters that take ownership, keyed by
         // argument position, so every call site moves its argument and the
-        // callee drops it. The "own!" prefix cannot match a borrow key.
-        if dropGlueActive() and (rawTypeName.startsWith("own:") or
-            rawTypeName.startsWith("move:")) {
+        // callee drops it. The decision is the shared kernel's
+        // (ownership_rules.seen): drop mode is on only when every module is
+        // migrated, so the caller view is that of a migrated caller, where an
+        // unannotated parameter borrows. "own!" cannot match a borrow key.
+        if dropGlueActive() and conventionTransfersOwnership(
+            callerViewParameterConvention(
+                declaredParameterConventionImpl(rawTypeName),
+                safetyLevelStrict())) {
 
             var argumentIdx = paramIdx
             if fn.params[0].name == "this" or fn.params[0].name == "self" {
