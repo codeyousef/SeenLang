@@ -10234,13 +10234,15 @@ void __simd_prefix_sum(SeenArray* arr, int64_t len) {
 // ============================================================================
 // HashMap<K,V> Runtime - Open addressing with linear probing (SOA layout)
 // Layout: { keys*, values*, states*, capacity, length, tombstones }
+// Removal uses backward-shift deletion; `tombstones` stays 0 and is kept only
+// for layout compatibility.
 // SOA = Struct-of-Arrays: states[] is contiguous for cache-friendly probing
 // ============================================================================
 
 typedef struct {
     int64_t* keys;
     int64_t* values;
-    uint8_t* states;     // 0=empty, 1=occupied, 2=tombstone
+    uint8_t* states;     // 0=empty, 1=occupied
     int64_t capacity;
     int64_t length;
     int64_t tombstones;
@@ -10255,6 +10257,33 @@ static uint64_t hashmap_hash_int(int64_t key) {
     h ^= h >> 33;
     return h;
 }
+
+/* Removal shifts the rest of the probe run back into the hole, so the table
+ * never holds tombstones: lookups stop at the first empty slot of a run that
+ * is as short as the live entries allow, and insert/remove churn at a steady
+ * size never forces a rehash or growth. */
+#define SEEN_HASHMAP_DEFINE_ERASE(NAME, MAP_TYPE, HASH)                       \
+static void NAME(MAP_TYPE* map, int64_t hole) {                               \
+    int64_t mask = map->capacity - 1;                                         \
+    int64_t next = hole;                                                      \
+    for (;;) {                                                                \
+        next = (next + 1) & mask;                                             \
+        if (map->states[next] != 1) break;                                    \
+        int64_t home = (int64_t)(HASH(map->keys[next]) & (uint64_t)mask);     \
+        /* The entry stays when its home slot lies in (hole, next]. */        \
+        bool stays = hole <= next ? (home > hole && home <= next)             \
+                                  : (home > hole || home <= next);            \
+        if (!stays) {                                                         \
+            map->keys[hole] = map->keys[next];                                \
+            map->values[hole] = map->values[next];                            \
+            hole = next;                                                      \
+        }                                                                     \
+    }                                                                         \
+    map->states[hole] = 0;                                                    \
+    map->length--;                                                            \
+}
+
+SEEN_HASHMAP_DEFINE_ERASE(hashmap_erase_int_int, SeenHashMap, hashmap_hash_int)
 
 static void* hashmap_alloc_array(int64_t count, size_t element_size,
                                  bool zeroed, const char* context) {
@@ -10445,9 +10474,7 @@ int64_t HashMap_remove(void* mapPtr, int64_t key) {
         }
         if (map->states[idx] == 1 && map->keys[idx] == key) {
             int64_t val = map->values[idx];
-            map->states[idx] = 2;
-            map->length--;
-            map->tombstones++;
+            hashmap_erase_int_int(map, idx);
             return BTreeMap_make_some(val);
         }
         idx = (idx + 1) & mask;
@@ -10465,9 +10492,7 @@ int64_t HashMap_removeOrDefault(void* mapPtr, int64_t key, int64_t defaultValue)
         }
         if (map->states[idx] == 1 && map->keys[idx] == key) {
             int64_t val = map->values[idx];
-            map->states[idx] = 2;
-            map->length--;
-            map->tombstones++;
+            hashmap_erase_int_int(map, idx);
             return val;
         }
         idx = (idx + 1) & mask;
@@ -10539,6 +10564,8 @@ static uint64_t hashmap_hash_str(SeenString s) {
 static bool hashmap_str_eq(SeenString a, SeenString b) {
     return a.len == b.len && (a.len == 0 || memcmp(a.data, b.data, a.len) == 0);
 }
+
+SEEN_HASHMAP_DEFINE_ERASE(hashmap_erase_str_int, SeenHashMapStr, hashmap_hash_str)
 
 static void hashmap_grow_str(SeenHashMapStr* map) {
     int64_t old_cap = map->capacity;
@@ -10699,9 +10726,7 @@ int64_t HashMap_remove_str(void* mapPtr, SeenString key) {
         if (map->states[idx] == 0) return BTreeMap_make_none();
         if (map->states[idx] == 1 && hashmap_str_eq(map->keys[idx], key)) {
             int64_t val = map->values[idx];
-            map->states[idx] = 2;
-            map->length--;
-            map->tombstones++;
+            hashmap_erase_str_int(map, idx);
             return BTreeMap_make_some(val);
         }
         idx = (idx + 1) & mask;
@@ -10717,9 +10742,7 @@ int64_t HashMap_removeOrDefault_str(void* mapPtr, SeenString key, int64_t defaul
         if (map->states[idx] == 0) return defaultValue;
         if (map->states[idx] == 1 && hashmap_str_eq(map->keys[idx], key)) {
             int64_t val = map->values[idx];
-            map->states[idx] = 2;
-            map->length--;
-            map->tombstones++;
+            hashmap_erase_str_int(map, idx);
             return val;
         }
         idx = (idx + 1) & mask;
@@ -10776,6 +10799,8 @@ typedef struct {
     int64_t length;
     int64_t tombstones;
 } SeenHashMapStrStr;
+
+SEEN_HASHMAP_DEFINE_ERASE(hashmap_erase_str_str, SeenHashMapStrStr, hashmap_hash_str)
 
 static void hashmap_grow_str_str(SeenHashMapStrStr* map) {
     int64_t old_cap = map->capacity;
@@ -10937,9 +10962,7 @@ int64_t HashMap_remove_str_str(void* mapPtr, SeenString key) {
         if (map->states[idx] == 0) return BTreeMap_make_none_str();
         if (map->states[idx] == 1 && hashmap_str_eq(map->keys[idx], key)) {
             SeenString val = map->values[idx];
-            map->states[idx] = 2;
-            map->length--;
-            map->tombstones++;
+            hashmap_erase_str_str(map, idx);
             return BTreeMap_make_some_str(val);
         }
         idx = (idx + 1) & mask;
@@ -10955,9 +10978,7 @@ SeenString HashMap_removeOrDefault_str_str(void* mapPtr, SeenString key, SeenStr
         if (map->states[idx] == 0) return defaultValue;
         if (map->states[idx] == 1 && hashmap_str_eq(map->keys[idx], key)) {
             SeenString val = map->values[idx];
-            map->states[idx] = 2;
-            map->length--;
-            map->tombstones++;
+            hashmap_erase_str_str(map, idx);
             return val;
         }
         idx = (idx + 1) & mask;
@@ -11015,6 +11036,8 @@ typedef struct {
     int64_t length;
     int64_t tombstones;
 } SeenHashMapIntStr;
+
+SEEN_HASHMAP_DEFINE_ERASE(hashmap_erase_int_str, SeenHashMapIntStr, hashmap_hash_int)
 
 static void hashmap_grow_int_str(SeenHashMapIntStr* map) {
     int64_t old_cap = map->capacity;
@@ -11176,9 +11199,7 @@ int64_t HashMap_remove_int_str(void* mapPtr, int64_t key) {
         if (map->states[idx] == 0) return BTreeMap_make_none_str();
         if (map->states[idx] == 1 && map->keys[idx] == key) {
             SeenString val = map->values[idx];
-            map->states[idx] = 2;
-            map->length--;
-            map->tombstones++;
+            hashmap_erase_int_str(map, idx);
             return BTreeMap_make_some_str(val);
         }
         idx = (idx + 1) & mask;
@@ -11194,9 +11215,7 @@ SeenString HashMap_removeOrDefault_int_str(void* mapPtr, int64_t key, SeenString
         if (map->states[idx] == 0) return defaultValue;
         if (map->states[idx] == 1 && map->keys[idx] == key) {
             SeenString val = map->values[idx];
-            map->states[idx] = 2;
-            map->length--;
-            map->tombstones++;
+            hashmap_erase_int_str(map, idx);
             return val;
         }
         idx = (idx + 1) & mask;
