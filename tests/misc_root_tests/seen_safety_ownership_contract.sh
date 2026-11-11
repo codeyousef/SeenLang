@@ -1,0 +1,229 @@
+#!/usr/bin/env bash
+# FEL-3117 / FEL-3127: ownership checker (work item O) and local type
+# resolution (work item T1) of docs/design/memory-safety-model.md.
+#
+# The checkers are exercised twice:
+#   1. Directly, through compiler_seen/tests/safety_ownership_driver.seen,
+#      which calls resolveLocalTypes and checkOwnershipModule on each fixture.
+#      This half does not depend on the temporary unmigrated-module list.
+#   2. End to end, through `seen check`, when the compiler under test runs
+#      the checkers for user programs. A compiler whose safety-mode table
+#      still treats every module as unmigrated accepts the probe; the script
+#      then says so and skips this half (SEEN_SAFETY_OWNERSHIP_REQUIRE_GATE=1
+#      turns that into a failure).
+#
+# Fixture headers:
+#   // EXPECT: <code>            the diagnostic code that must be reported
+#   // EXPECT-TEXT: <fragment>   text the diagnostic must contain
+#   // OUTPUT: <stdout line>     happy fixtures: exact program output
+#   // TYPE: <function> <name> <type identity>   resolved local type
+set -euo pipefail
+
+ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
+SCOPE=seen-safety-ownership
+COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
+INVALID="$ROOT_DIR/tests/fixtures/safety-own/invalid"
+HAPPY="$ROOT_DIR/tests/fixtures/safety-own/happy"
+TYPES="$ROOT_DIR/tests/fixtures/safety-types"
+DRIVER_SOURCE="$ROOT_DIR/compiler_seen/tests/safety_ownership_driver.seen"
+MODULE=project.fixture
+fail() { echo "FAIL: safety ownership contract: $*" >&2; exit 1; }
+
+# Static half: needs no compiler, so it also runs in the required CI lane.
+invalid_count=0
+for source in "$INVALID"/*.seen; do
+    grep -Eq '^// EXPECT: E_[A-Z_]+$' "$source" ||
+        fail "$(basename "$source") names no expected code"
+    invalid_count=$((invalid_count + 1))
+done
+[ "$invalid_count" -ge 30 ] || fail "expected at least 30 invalid fixtures"
+for code in E_OWNERSHIP_USE_AFTER_MOVE E_OWNERSHIP_POSSIBLY_MOVED \
+    E_OWNERSHIP_MOVE_FROM_PLACE E_DROP_NOT_OWNER; do
+    grep -lFxq "// EXPECT: $code" "$INVALID"/*.seen ||
+        fail "no invalid fixture expects $code"
+done
+for source in "$HAPPY"/*.seen; do
+    grep -Eq '^// OUTPUT: ' "$source" ||
+        fail "$(basename "$source") names no expected output"
+done
+grep -lFxq '// EXPECT: E_OWNERSHIP_TYPE_UNRESOLVED' "$TYPES"/*.seen ||
+    fail "no type fixture expects E_OWNERSHIP_TYPE_UNRESOLVED"
+grep -Fq 'seen_safety_ownership_contract.sh' \
+    "$ROOT_DIR/scripts/seen_stage1_acceptance.sh" || fail "Stage-1 wiring"
+
+if [ "${SEEN_SAFETY_OWNERSHIP_STATIC_ONLY:-0}" = 1 ]; then
+    echo "PASS: safety ownership contract (static half)"
+    exit 0
+fi
+
+if [ "${SEEN_CAPPED_REGRESSION_ACTIVE:-0}" != 1 ]; then
+    exec bash "$CAPPED_ENTRY" "$SCOPE" --compiler "$COMPILER" -- bash "$0"
+fi
+bash "$CAPPED_ENTRY" --verify-active "$SCOPE" --compiler "$COMPILER"
+COMPILER="${SEEN_CAPPED_REGRESSION_COMPILER:-$COMPILER}"
+ATTESTED_SEEN="${SEEN_ATTESTED_COMPILER_RUNNER:?}"
+export SEEN_COMPILER_SOURCE_ROOT="$ROOT_DIR"
+export SEEN_DATA_PATH="$ROOT_DIR/languages"
+WORK_DIR="$(mktemp -d "$SEEN_ARTIFACT_ROOT/safety-ownership.XXXXXX")"
+
+cleanup() {
+    local status=$?
+    case "$WORK_DIR" in
+        "$SEEN_ARTIFACT_ROOT"/safety-ownership.*)
+            if [ "$status" -eq 0 ] && [ -z "${SEEN_KEEP_TMP:-}" ]; then
+                [ -d "$WORK_DIR" ] && [ ! -L "$WORK_DIR" ] &&
+                    rm -rf -- "$WORK_DIR"
+            else
+                echo "Preserved safety ownership artifacts: $WORK_DIR" >&2
+            fi
+            ;;
+        *) status=1 ;;
+    esac
+    exit "$status"
+}
+trap cleanup EXIT
+
+run_compiler() {
+    timeout --foreground --kill-after=10s 900s \
+        bash "$ATTESTED_SEEN" "$COMPILER" "$@"
+}
+
+show() { sed -n '1,40p' "$1" >&2; }
+
+# ---- Half 1: the checkers, called directly ----
+
+DRIVER="$WORK_DIR/safety_ownership_driver"
+run_compiler compile "$DRIVER_SOURCE" "$DRIVER" --fast --no-cache \
+    --jobs 1 --opt-jobs 1 >"$WORK_DIR/driver.compile.log" 2>&1 ||
+    { show "$WORK_DIR/driver.compile.log"; fail "driver did not compile"; }
+
+# drive <log> <args...>: run the driver; it must parse every file.
+drive() {
+    local log=$1
+    shift
+    timeout --foreground --kill-after=5s 120s "$DRIVER" "$@" >"$log" 2>&1 ||
+        { show "$log"; fail "driver failed on $*"; }
+    if grep -q '^PARSE-ERROR' "$log"; then
+        show "$log"
+        fail "fixture did not parse: $*"
+    fi
+}
+
+# expect_diagnostics <source> <log>: every EXPECT code and EXPECT-TEXT
+# fragment of the fixture is reported, with a source position.
+expect_diagnostics() {
+    local source=$1 log=$2 name code text
+    name="$(basename "$source")"
+    while IFS= read -r code; do
+        grep -Eq "^DIAG $code [1-9][0-9]*:[1-9][0-9]* " "$log" ||
+            { show "$log"; fail "$name: expected $code with a position"; }
+    done < <(sed -n 's|^// EXPECT: ||p' "$source")
+    while IFS= read -r text; do
+        grep -Fq -- "$text" "$log" ||
+            { show "$log"; fail "$name: expected text '$text'"; }
+    done < <(sed -n 's|^// EXPECT-TEXT: ||p' "$source")
+}
+
+# Only the expected codes may appear for an invalid fixture: a second,
+# unrelated diagnostic would mean the checker misreads the program.
+expect_only_expected_codes() {
+    local source=$1 log=$2 code
+    while IFS= read -r code; do
+        grep -Fxq "// EXPECT: $code" "$source" ||
+            { show "$log"; fail "$(basename "$source"): unexpected $code"; }
+    done < <(sed -n 's|^DIAG \([A-Z_0-9]*\) .*|\1|p' "$log" | sort -u)
+}
+
+for source in "$INVALID"/*.seen; do
+    name="$(basename "$source" .seen)"
+    log="$WORK_DIR/invalid-$name.log"
+    drive "$log" "$source"
+    expect_diagnostics "$source" "$log"
+    expect_only_expected_codes "$source" "$log"
+done
+
+for source in "$HAPPY"/*.seen; do
+    name="$(basename "$source" .seen)"
+    log="$WORK_DIR/happy-$name.log"
+    drive "$log" "$source"
+    grep -Fxq 'DONE 0' "$log" ||
+        { show "$log"; fail "$name: a correct program was rejected"; }
+    run_compiler compile "$source" "$WORK_DIR/happy-$name" --fast \
+        --no-cache --jobs 1 --opt-jobs 1 >"$WORK_DIR/happy-$name.compile.log" \
+        2>&1 || { show "$WORK_DIR/happy-$name.compile.log";
+            fail "$name did not compile"; }
+    timeout --foreground --kill-after=5s 60s "$WORK_DIR/happy-$name" \
+        >"$WORK_DIR/happy-$name.out" 2>&1 ||
+        { show "$WORK_DIR/happy-$name.out"; fail "$name failed at run time"; }
+    expected="$(sed -n '1s|^// OUTPUT: ||p' "$source")"
+    grep -Fxq -- "$expected" "$WORK_DIR/happy-$name.out" ||
+        { show "$WORK_DIR/happy-$name.out";
+            fail "$name: expected output '$expected'"; }
+done
+
+types_checked=0
+for source in "$TYPES"/*.seen; do
+    name="$(basename "$source" .seen)"
+    log="$WORK_DIR/types-$name.log"
+    drive "$log" --types "$source"
+    if grep -q '^// EXPECT: ' "$source"; then
+        expect_diagnostics "$source" "$log"
+        expect_only_expected_codes "$source" "$log"
+    else
+        grep -Fxq 'DONE 0' "$log" ||
+            { show "$log"; fail "$name: resolvable program was rejected"; }
+    fi
+    while read -r function binding identity; do
+        awk -v f="$MODULE::$function" -v n="$binding" -v t="$identity" '
+            $1 == "TYPE" && $2 == f && $3 == n {
+                rest = $5
+                for (i = 6; i <= NF; i++) rest = rest " " $i
+                if (rest == t) found = 1
+            }
+            END { exit found ? 0 : 1 }' "$log" ||
+            { grep -F " $binding " "$log" >&2 || true;
+                fail "$name: $function.$binding is not $identity"; }
+        types_checked=$((types_checked + 1))
+    done < <(sed -n 's|^// TYPE: ||p' "$source")
+done
+[ "$types_checked" -ge 30 ] || fail "expected at least 30 resolved types"
+
+# ---- Half 2: end to end through `seen check` ----
+
+probe="$INVALID/use_after_free.seen"
+if run_compiler check "$probe" >"$WORK_DIR/probe.log" 2>&1; then
+    if [ "${SEEN_SAFETY_OWNERSHIP_REQUIRE_GATE:-0}" = 1 ]; then
+        show "$WORK_DIR/probe.log"
+        fail "the compiler does not run the ownership checker for programs"
+    fi
+    echo "NOTE: this compiler treats every module as unmigrated, so" \
+        "'seen check' does not run the ownership checker yet; end-to-end" \
+        "half skipped."
+    echo "PASS: ownership checker and local type resolution (direct half)"
+    exit 0
+fi
+grep -Fq 'error[E_OWNERSHIP_USE_AFTER_MOVE]' "$WORK_DIR/probe.log" ||
+    { show "$WORK_DIR/probe.log"; fail "probe: expected a use-after-move"; }
+
+for source in "$INVALID"/*.seen "$TYPES"/unresolved_*.seen; do
+    name="$(basename "$source" .seen)"
+    log="$WORK_DIR/check-$name.log"
+    if run_compiler check "$source" >"$log" 2>&1; then
+        fail "$name was accepted by seen check"
+    fi
+    while IFS= read -r code; do
+        grep -Fq "error[$code]" "$log" ||
+            { show "$log"; fail "$name: seen check did not report $code"; }
+    done < <(sed -n 's|^// EXPECT: ||p' "$source")
+    grep -Fq "$(basename "$source"):" "$log" ||
+        fail "$name: diagnostic has no source position"
+done
+for source in "$HAPPY"/*.seen; do
+    name="$(basename "$source" .seen)"
+    log="$WORK_DIR/check-happy-$name.log"
+    run_compiler check "$source" >"$log" 2>&1 ||
+        { show "$log"; fail "$name was rejected by seen check"; }
+done
+
+echo "PASS: ownership checker and local type resolution (direct and end to end)"
