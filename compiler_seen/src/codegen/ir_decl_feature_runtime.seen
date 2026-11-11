@@ -60,6 +60,37 @@ fun emitSafetyHelperDefinitions(output: StringBuilder,
     }
 }
 
+// FEL-3121: reading an Option box behind a `T?` value. A zero handle and a
+// box without a value are both "no value". Always emitted: narrowed `T?`
+// receivers, `?.` and `?:` use them in every module.
+fun emitOptionAccessHelpers(output: StringBuilder, definedFuncs: Array<String>)
+    r: Void {
+
+    let lb = "{"
+    let rb = "}"
+    if not isFuncDefinedInModule("seen_panic_overflow_kind", definedFuncs) {
+        output.append("declare void @seen_panic_overflow_kind(i64, i64, i64) cold noreturn nounwind\n")
+    }
+    output.append("define internal i1 @__seen_opt_has(i64 %b) alwaysinline nounwind " + lb + "\n")
+    output.append("entry:\n")
+    output.append("  %z = icmp eq i64 %b, 0\n")
+    output.append("  br i1 %z, label %none, label %box\n")
+    output.append("box:\n")
+    output.append("  %p = inttoptr i64 %b to ptr\n")
+    output.append("  %h = load i1, ptr %p\n")
+    output.append("  ret i1 %h\n")
+    output.append("none:\n")
+    output.append("  ret i1 false\n")
+    output.append(rb + "\n")
+    output.append("define internal i64 @__seen_opt_val(i64 %b) alwaysinline nounwind " + lb + "\n")
+    output.append("entry:\n")
+    output.append("  %p = inttoptr i64 %b to ptr\n")
+    output.append("  %vp = getelementptr inbounds " + lb + " i1, i64 " + rb + ", ptr %p, i32 0, i32 1\n")
+    output.append("  %v = load i64, ptr %vp\n")
+    output.append("  ret i64 %v\n")
+    output.append(rb + "\n")
+}
+
 // Division by zero stops the program; the one signed overflow case
 // (minimum / -1) wraps like every other integer operation.
 fun emitSafetyDivisionHelper(output: StringBuilder, opcode: String,
@@ -191,6 +222,9 @@ fun emitFeatureDecls(output: StringBuilder, definedFuncs: Array<String>) r: Void
     output.append("declare " + ovfLB + "i64, i1" + ovfRB + " @llvm.sadd.with.overflow.i64(i64, i64) nounwind readnone\n")
     output.append("declare " + ovfLB + "i64, i1" + ovfRB + " @llvm.ssub.with.overflow.i64(i64, i64) nounwind readnone\n")
     output.append("declare " + ovfLB + "i64, i1" + ovfRB + " @llvm.smul.with.overflow.i64(i64, i64) nounwind readnone\n")
+    output.append("declare " + ovfLB + "i64, i1" + ovfRB + " @llvm.uadd.with.overflow.i64(i64, i64) nounwind readnone\n")
+    output.append("declare " + ovfLB + "i64, i1" + ovfRB + " @llvm.usub.with.overflow.i64(i64, i64) nounwind readnone\n")
+    output.append("declare " + ovfLB + "i64, i1" + ovfRB + " @llvm.umul.with.overflow.i64(i64, i64) nounwind readnone\n")
 
     // SIMD reduction intrinsics
     output.append("; SIMD vector reduction intrinsics\n")
@@ -380,6 +414,7 @@ fun emitFeatureDecls(output: StringBuilder, definedFuncs: Array<String>) r: Void
 
     // Safety runtime.
     emitSafetyHelperDefinitions(output, definedFuncs)
+    emitOptionAccessHelpers(output, definedFuncs)
     if not isFuncDefinedInModule("seen_null_assign_warning", definedFuncs) {
         output.append("declare void @seen_null_assign_warning(%SeenString, i64) nounwind\n")
     }

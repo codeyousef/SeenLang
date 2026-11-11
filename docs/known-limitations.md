@@ -98,19 +98,20 @@ the nondeterministic usage where allowed.
   mutable outer-local captures and owned closure environments are unsupported;
   use checked synchronization or explicit `Send` task state. See
   [Concurrency](concurrency.md).
-- Null safety is a run-time guarantee for class handles: a null field access,
-  method call or array index stops the program with a source location. The
-  static side is partial. The compiler rejects a field of `T` read through a
-  `T?` local or parameter (a method of `T` called that way fails at link time
-  instead), but it does not yet reject `null` assigned to, returned
-  as, or passed for a non-nullable class type, does not narrow a `T?` after a
-  null comparison, and does not check member chains whose receiver is not a
-  simple binding.
-- Definite assignment is checked only in straight-line code for scalar and
-  `String` locals. A local assigned on some branches and read afterwards is
-  accepted and reads the zero value of its type on the unassigned paths.
-- `--panic-on-overflow` checks `+`, `-` and `*` on `Int`. Unary minus, `abs()`,
-  shifts and fixed-width integer types wrap silently in that mode too.
+- `T?` is represented as an Option box (one allocation per non-null value);
+  Rust's `Option<&T>` costs nothing extra. A pointer-sized nullable handle is
+  not implemented yet.
+- Smart casts cover `T?` locals and parameters whose `T` is a class, inside
+  `if`/`while` regions and after an early exit. Checks inside a condition do
+  not narrow the rest of the same condition (`x != null and x.value > 0`
+  must be split), `T?` values of value types (`Int?`, `String?`) are not
+  smart-cast (use `?:` or `unwrap()`), and `x?.field` yields the field's zero
+  value rather than a nullable result. `if let` is not supported.
+- A smart-cast `T?` is accepted as a `T` in member access, arguments of user
+  functions, `let y: T = x` and `return x`; assigning it to an existing `T`
+  variable or field still needs `x.unwrap()`.
+- `--panic-on-overflow` does not cover `Int32`-and-narrower division, and
+  `UInt64` traps report their operands as signed numbers.
 - `--warn-uninit` and `--stack-check` are accepted but have no effect.
 - `@async` and `await` lower coroutine syntax, but they do not implicitly start
   operating-system threads. Production coordination uses the bounded

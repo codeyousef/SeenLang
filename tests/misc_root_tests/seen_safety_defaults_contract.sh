@@ -4,10 +4,12 @@
 # User programs must stop with a message and a source location when a null
 # object handle is dereferenced (field access, method call, indexing), wrap on
 # integer overflow at the default -O3 pipeline, stop on division by zero, and
-# start declared-only locals at zero. There is no opt-out: `--null-safety` is
-# an accepted no-op and `--panic-on-overflow` turns overflow into a trap. Using
-# a `T?` value unchecked, or reading a local before assigning it, is a compile
-# error.
+# There is no opt-out: `--null-safety` is an accepted no-op and
+# `--panic-on-overflow` turns overflow into a trap. At compile time, null is
+# only a value of `T?`, a `T?` must be checked before use (smart casts, `?.`,
+# `?:`), and a local must be assigned on every path before it is read. The
+# run-time null trap is the defence for code the checker does not cover yet;
+# its fixtures live in the repository's unmigrated test tree on purpose.
 set -euo pipefail
 
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
@@ -191,25 +193,83 @@ refuse_out div_zero "after division by zero"
 expect_trap div_zero "PANIC: integer division by zero at seenlang/tests/fixtures/fel-3121/div_zero.seen:3"
 
 # --- Compile-time rejections ---------------------------------------------
-expect_rejected nullable_unchecked E_NULLABLE_UNCHECKED
-grep -Fq "'found' has nullable type" "$WORK_DIR/nullable_unchecked.compile.log" ||
+# expect_rejections <name> <code> <count>: every line marked BAD is reported.
+expect_rejections() {
+    local name=$1 code=$2 expected=$3 found
+    expect_rejected "strict/$name" "$code"
+    found=$(grep -c -- "$code" "$WORK_DIR/strict/$name.compile.log" || true)
+    [ "$found" -ge "$expected" ] ||
+        { cat "$WORK_DIR/strict/$name.compile.log" >&2
+          fail "$name: expected $expected $code diagnostics, found $found"; }
+}
+mkdir -p "$WORK_DIR/strict"
+expect_rejections nullable_unchecked E_NULLABLE_UNCHECKED 1
+grep -Fq "'found' has type" "$WORK_DIR/strict/nullable_unchecked.compile.log" ||
     fail "nullable diagnostic does not name the binding"
-expect_rejected uninit_read E_UNINITIALIZED_READ
-grep -Fq "'total' is read before it is assigned" "$WORK_DIR/uninit_read.compile.log" ||
+expect_rejections null_not_allowed E_NULL_NOT_ALLOWED 6
+expect_rejections nullable_misuse E_NULLABLE_UNCHECKED 7
+grep -Fq "copy it to a local" "$WORK_DIR/strict/nullable_misuse.compile.log" ||
+    fail "nullable field-chain diagnostic lacks its hint"
+expect_rejections uninit_read E_UNINITIALIZED_READ 1
+grep -Fq "'total' may be read before it is assigned" "$WORK_DIR/strict/uninit_read.compile.log" ||
     fail "definite-assignment diagnostic does not name the local"
+expect_rejections uninit_paths E_UNINITIALIZED_READ 4
 
-# --- Checked forms and zero-initialized locals ----------------------------
-compile safe_ok safe_ok
-run safe_ok
-[ "$(cat "$WORK_DIR/safe_ok.status")" -eq 0 ] ||
-    { cat "$WORK_DIR/safe_ok.out" "$WORK_DIR/safe_ok.err" >&2; fail "safe_ok did not exit 0"; }
-expect_out safe_ok "some sum: 15"
-expect_out safe_ok "none is none: yes"
-expect_out safe_ok "list sum: 42"
-expect_out safe_ok "assigned: 10"
-expect_out safe_ok "declared only: 0"
-expect_out safe_ok "declared then set: 41"
-expect_out safe_ok "PASS: FEL-3121 safe forms"
+# --- Accepted forms ---------------------------------------------------------
+compile strict/smart_cast smart_cast
+run smart_cast
+[ "$(cat "$WORK_DIR/smart_cast.status")" -eq 0 ] ||
+    { cat "$WORK_DIR/smart_cast.out" "$WORK_DIR/smart_cast.err" >&2; fail "smart_cast did not exit 0"; }
+expect_out smart_cast "sum: 60"
+expect_out smart_cast "sum empty: 0"
+expect_out smart_cast "first: 30 -1"
+expect_out smart_cast "safe some: 9"
+expect_out smart_cast "safe none: 0"
+expect_out smart_cast "elvis: 30"
+expect_out smart_cast "elvis kept: 9"
+expect_out smart_cast "unwrap or self: 10 9"
+expect_out smart_cast "describe: node 9 9 / none"
+expect_out smart_cast "holder: 20"
+expect_out smart_cast "PASS: smart casts"
+
+compile strict/uninit_ok uninit_ok
+run uninit_ok
+expect_out uninit_ok "both: 1 2"
+expect_out uninit_ok "early: 8 -1"
+expect_out uninit_ok "forever: 8"
+expect_out uninit_ok "nested: both a none"
+expect_out uninit_ok "PASS: definite assignment"
+
+# --- --panic-on-overflow coverage ------------------------------------------
+compile strict/overflow_cover overflow_cover --panic-on-overflow
+for case_name in neg abs shl i32 u8; do
+    status=0
+    timeout --foreground --kill-after=5s 60s "$WORK_DIR/overflow_cover" "$case_name" \
+        >"$WORK_DIR/overflow_$case_name.out" 2>"$WORK_DIR/overflow_$case_name.err" || status=$?
+    [ "$status" -eq 134 ] ||
+        { cat "$WORK_DIR/overflow_$case_name.out" "$WORK_DIR/overflow_$case_name.err" >&2
+          fail "--panic-on-overflow did not trap for $case_name (exit $status)"; }
+    if grep -Fq "done: $case_name" "$WORK_DIR/overflow_$case_name.out"; then
+        fail "--panic-on-overflow continued after $case_name"
+    fi
+done
+grep -Fq "PANIC: integer overflow in neg" "$WORK_DIR/overflow_neg.err" || fail "neg trap message"
+grep -Fq "PANIC: integer overflow in abs" "$WORK_DIR/overflow_abs.err" || fail "abs trap message"
+grep -Fq "PANIC: shift amount out of range" "$WORK_DIR/overflow_shl.err" || fail "shift trap message"
+grep -Fq "PANIC: integer overflow in add" "$WORK_DIR/overflow_i32.err" || fail "Int32 trap message"
+grep -Fq "PANIC: integer overflow in sub" "$WORK_DIR/overflow_u8.err" || fail "UInt8 trap message"
+# Without the flag the same operations wrap (shift counts are masked).
+compile strict/overflow_cover overflow_wraps
+for case_name in neg abs shl i32 u8; do
+    timeout --foreground --kill-after=5s 60s "$WORK_DIR/overflow_wraps" "$case_name" \
+        >"$WORK_DIR/wraps_$case_name.out" 2>&1 ||
+        { cat "$WORK_DIR/wraps_$case_name.out" >&2; fail "$case_name trapped without the flag"; }
+done
+expect_out wraps_neg "neg: -9223372036854775808"
+expect_out wraps_abs "abs: -9223372036854775808"
+expect_out wraps_shl "shl: 64"
+expect_out wraps_i32 "i32: -2147483296"
+expect_out wraps_u8 "u8: 254"
 
 compile ../../p2/test_null_safety p2_null_safety
 run p2_null_safety

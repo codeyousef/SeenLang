@@ -2,7 +2,7 @@
 // The only module-level state is the FEL-3121 safety policy below, kept in
 // this leaf so every lowering module can reach it without a new import edge.
 
-import parser.real_parser.{ParserExpressionNode}
+import parser.real_parser.{ParserExpressionNode, BlockNode, StatementNode}
 import str.string.{StringBuilder}
 
 // FEL-3121 safety policy. All default to the pre-0.23 lowering; the driver
@@ -11,6 +11,31 @@ var g_safetyNullCheck: Int = 0
 var g_safetyDefinedArithmetic: Int = 0
 var g_safetyZeroInit: Int = 0
 var g_safetyLine: Int = 0
+var g_safetyPanicOnOverflow: Int = 0
+
+fun setSafetyPanicOnOverflowImpl(enabled: Int) r: Void {
+    g_safetyPanicOnOverflow = enabled
+}
+fun safetyPanicOnOverflowImpl() r: Bool { return g_safetyPanicOnOverflow == 1 }
+
+// Branch to a cold overflow trap when `badReg` (i1) is true. Labels derive
+// from a fresh SSA register, so they are unique within the function.
+fun emitOverflowTrapImpl(output: StringBuilder, regBox: Array<Int>,
+    badReg: String, kind: Int, leftReg: String, rightReg: String) r: Void {
+
+    let marker = getNextRegFn(regBox)
+    let suffix = marker.substring(1, marker.length())
+    let failLabel = "ovfk_fail_" + suffix
+    let okLabel = "ovfk_ok_" + suffix
+    output.append("  " + marker + " = add i64 0, 0 ; overflow trap\n")
+    output.append("  br i1 " + badReg + ", label %" + failLabel +
+        ", label %" + okLabel + "\n")
+    output.append(failLabel + ":\n")
+    output.append("  call void @seen_panic_overflow_kind(i64 " +
+        kind.toString() + ", i64 " + leftReg + ", i64 " + rightReg + ")\n")
+    output.append("  unreachable\n")
+    output.append(okLabel + ":\n")
+}
 
 fun setSafetyNullCheckImpl(enabled: Int) r: Void { g_safetyNullCheck = enabled }
 fun setSafetyDefinedArithmeticImpl(enabled: Int) r: Void { g_safetyDefinedArithmetic = enabled }
@@ -43,6 +68,275 @@ fun emitNullPointerCheckImpl(output: StringBuilder, pointerReg: String,
     output.append("  call void @__seen_nullchk_ptr(ptr " + pointerReg +
         ", i64 " + g_safetyLine.toString() + ", i64 " + kind.toString() +
         ")\n")
+}
+
+// ---------------------------------------------------------------------------
+// FEL-3121 null narrowing (smart casts). These syntactic rules are shared by
+// the declaration pre-scan, the if/while lowering and the semantic checker,
+// so every site that narrows a `T?` local is recognised identically.
+// ---------------------------------------------------------------------------
+
+// Declared parameter types of user functions, keyed "function:index", so a
+// call can box a T into a `T?` parameter and pass a narrowed `T?` local to a
+// T parameter.
+var g_paramTypeKeys: Array<String> = Array<String>()
+var g_paramTypeValues: Array<String> = Array<String>()
+
+fun registerParamSeenTypeImpl(funcName: String, index: Int, seenType: String)
+    r: Void {
+    g_paramTypeKeys.push(funcName + ":" + index.toString())
+    g_paramTypeValues.push(seenType)
+}
+
+fun paramSeenTypeImpl(funcName: String, index: Int) r: String {
+    let key = funcName + ":" + index.toString()
+    var i = g_paramTypeKeys.length() - 1
+    while i >= 0 {
+        if g_paramTypeKeys[i] == key { return g_paramTypeValues[i] }
+        i = i - 1
+    }
+    return ""
+}
+
+fun narrowIsNullLiteralImpl(expr: ParserExpressionNode) r: Bool {
+    if expr.kind == "Literal" and expr.literalValue == "null" { return true }
+    if expr.kind == "VarExpr" or expr.kind == "Variable" {
+        if expr.variableName == "null" { return true }
+        if expr.variableName == "" and expr.literalValue == "null" { return true }
+    }
+    return false
+}
+
+fun narrowSimpleNameImpl(expr: ParserExpressionNode) r: String {
+    if expr.kind != "VarExpr" and expr.kind != "Variable" { return "" }
+    var name = expr.variableName
+    if name == "" { name = expr.literalValue }
+    if name == "null" or name == "this" { return "" }
+    return name
+}
+
+// Collect `x OP null` (or `null OP x`) tests joined by `joiner`. With
+// operator "!=" and joiner "and" the result holds in the true branch; with
+// "==" and "or" it holds in the false branch. Other conjuncts are ignored
+// only for the `and` form, where they cannot weaken the guarantee.
+fun narrowCollectImpl(expr: ParserExpressionNode, op: String, joiner: String,
+    names: Array<String>) r: Bool {
+
+    if expr.kind == "Binary" and expr.operator == joiner and
+        expr.operands.length() == 2 {
+        let leftOk = narrowCollectImpl(expr.operands[0], op, joiner, names)
+        let rightOk = narrowCollectImpl(expr.operands[1], op, joiner, names)
+        if joiner == "and" { return true }
+        return leftOk and rightOk
+    }
+    if expr.kind == "Binary" and expr.operator == op and
+        expr.operands.length() == 2 {
+        var name = ""
+        if narrowIsNullLiteralImpl(expr.operands[1]) {
+            name = narrowSimpleNameImpl(expr.operands[0])
+        } else if narrowIsNullLiteralImpl(expr.operands[0]) {
+            name = narrowSimpleNameImpl(expr.operands[1])
+        }
+        if name != "" {
+            var seen = false
+            var i = 0
+            while i < names.length() {
+                if names[i] == name { seen = true }
+                i = i + 1
+            }
+            if not seen { names.push(name) }
+            return true
+        }
+    }
+    return joiner == "and"
+}
+
+// Names known non-null when `cond` is true.
+fun narrowNamesWhenTrueImpl(cond: ParserExpressionNode) r: Array<String> {
+    let names = Array<String>()
+    let _ = narrowCollectImpl(cond, "!=", "and", names)
+    return names
+}
+
+// Names known non-null when `cond` is false.
+fun narrowNamesWhenFalseImpl(cond: ParserExpressionNode) r: Array<String> {
+    let names = Array<String>()
+    if not narrowCollectImpl(cond, "==", "or", names) {
+        return Array<String>()
+    }
+    return names
+}
+
+fun narrowBlockExitsImpl(block: BlockNode) r: Bool {
+    if block.statements.length() == 0 { return false }
+    let last = block.statements[block.statements.length() - 1]
+    if last.kind == "Return" or last.kind == "Throw" { return true }
+    if last.kind == "Break" or last.kind == "Continue" { return true }
+    if last.kind == "If" and last.elseBranch.statements.length() > 0 {
+        return narrowBlockExitsImpl(last.thenBranch) and
+            narrowBlockExitsImpl(last.elseBranch)
+    }
+    return false
+}
+
+// Names that stay narrowed after an if statement: the guarded branch is the
+// only way to continue (`if x == null { return }`).
+fun narrowNamesAfterIfImpl(stmt: StatementNode, whenTrue: Array<String>,
+    whenFalse: Array<String>) r: Array<String> {
+
+    let hasElse = stmt.elseBranch.statements.length() > 0
+    let thenExits = narrowBlockExitsImpl(stmt.thenBranch)
+    if whenFalse.length() > 0 and thenExits and not hasElse {
+        return whenFalse
+    }
+    if whenTrue.length() > 0 and hasElse and not thenExits and
+        narrowBlockExitsImpl(stmt.elseBranch) {
+        return whenTrue
+    }
+    return Array<String>()
+}
+
+fun narrowExprAssignsImpl(expr: ParserExpressionNode, name: String) r: Bool {
+    if expr.kind == "Assignment" and expr.variableName == name { return true }
+    var i = 0
+    while i < expr.operands.length() {
+        if narrowExprAssignsImpl(expr.operands[i], name) { return true }
+        i = i + 1
+    }
+    i = 0
+    while i < expr.arguments.length() {
+        if narrowExprAssignsImpl(expr.arguments[i], name) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fun narrowStatementAssignsImpl(stmt: StatementNode, name: String) r: Bool {
+    if narrowExprAssignsImpl(stmt.initializer, name) { return true }
+    if narrowExprAssignsImpl(stmt.expression, name) { return true }
+    if narrowExprAssignsImpl(stmt.returnValue, name) { return true }
+    if narrowExprAssignsImpl(stmt.condition, name) { return true }
+    if narrowExprAssignsImpl(stmt.loopCondition, name) { return true }
+    if narrowBlockAssignsImpl(stmt.thenBranch, name) { return true }
+    if narrowBlockAssignsImpl(stmt.elseBranch, name) { return true }
+    if narrowBlockAssignsImpl(stmt.loopBody, name) { return true }
+    return false
+}
+
+fun narrowBlockAssignsImpl(block: BlockNode, name: String) r: Bool {
+    var i = 0
+    while i < block.statements.length() {
+        if narrowStatementAssignsImpl(block.statements[i], name) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+// Rename receivers `x.member` (member of T, not of the Option box) to the
+// narrowed binding. Closure bodies are separate functions and are skipped.
+fun narrowRewriteExprImpl(expr: ParserExpressionNode, name: String,
+    newName: String) r: Void {
+
+    if expr.kind == "Closure" or expr.kind == "UiCallback" { return }
+    if (expr.kind == "MemberAccess" or expr.kind == "MethodCall") and
+        expr.literalValue == name {
+        var member = expr.variableName
+        if expr.kind == "MethodCall" and expr.callee != "" {
+            member = expr.callee
+        }
+        if member != "" and not narrowOptionMemberImpl(member) {
+            expr.literalValue = newName
+        }
+    }
+    var i = 0
+    while i < expr.operands.length() {
+        narrowRewriteExprImpl(expr.operands[i], name, newName)
+        i = i + 1
+    }
+    i = 0
+    while i < expr.arguments.length() {
+        narrowRewriteExprImpl(expr.arguments[i], name, newName)
+        i = i + 1
+    }
+}
+
+fun narrowStatementIsLoopImpl(stmt: StatementNode) r: Bool {
+    return stmt.kind == "While" or stmt.kind == "For" or stmt.kind == "ForIn" or
+        stmt.kind == "ParallelFor"
+}
+
+// Rewrite statements[start..] of a block. Returns true when `name` was
+// assigned (the narrowing ends there). A loop that assigns `name` anywhere is
+// left untouched, because its next iteration would see a stale handle; a
+// local that shadows `name` ends the region for the rest of the block.
+fun narrowRewriteStatementsImpl(block: BlockNode, start: Int, name: String,
+    newName: String) r: Bool {
+
+    var i = start
+    while i < block.statements.length() {
+        let stmt = block.statements[i]
+        if (stmt.kind == "Let" or stmt.kind == "Var") and
+            stmt.variableName == name {
+            narrowRewriteExprImpl(stmt.initializer, name, newName)
+            return false
+        }
+        if narrowStatementIsLoopImpl(stmt) {
+            if narrowStatementAssignsImpl(stmt, name) { return true }
+            if stmt.kind == "ForIn" and stmt.variableName == name {
+                narrowRewriteExprImpl(stmt.expression, name, newName)
+                i = i + 1
+                continue
+            }
+            narrowRewriteExprImpl(stmt.loopCondition, name, newName)
+            narrowRewriteExprImpl(stmt.expression, name, newName)
+            let _ = narrowRewriteStatementsImpl(stmt.loopBody, 0, name, newName)
+        } else if stmt.kind == "If" {
+            narrowRewriteExprImpl(stmt.condition, name, newName)
+            let thenKilled = narrowRewriteStatementsImpl(stmt.thenBranch, 0,
+                name, newName)
+            let elseKilled = narrowRewriteStatementsImpl(stmt.elseBranch, 0,
+                name, newName)
+            if thenKilled or elseKilled { return true }
+        } else {
+            narrowRewriteExprImpl(stmt.initializer, name, newName)
+            narrowRewriteExprImpl(stmt.expression, name, newName)
+            narrowRewriteExprImpl(stmt.returnValue, name, newName)
+            narrowRewriteExprImpl(stmt.condition, name, newName)
+            let thenKilled = narrowRewriteStatementsImpl(stmt.thenBranch, 0,
+                name, newName)
+            let elseKilled = narrowRewriteStatementsImpl(stmt.elseBranch, 0,
+                name, newName)
+            if thenKilled or elseKilled { return true }
+            if narrowStatementAssignsImpl(stmt, name) { return true }
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// Synthetic local holding the unwrapped handle of a narrowed `x`. The name is
+// unique per site, so a site that a lowering shortcut skips cannot shift the
+// slots of later sites.
+fun narrowSlotNameImpl(name: String, line: Int, column: Int, tag: String)
+    r: String {
+    return "__seen_narrow_" + name + "_" + line.toString() + "_" +
+        column.toString() + "_" + tag
+}
+
+fun narrowReceiverNameImpl(name: String) r: String {
+    return "__seen_narrowed_" + name
+}
+
+// Members that belong to the Option box itself and therefore keep using it.
+fun narrowOptionMemberImpl(name: String) r: Bool {
+    if name == "hasValue" or name == "value" { return true }
+    if name == "isSome" or name == "isNone" or name == "unwrap" { return true }
+    if name == "expect" or name == "unwrapOr" or name == "free" { return true }
+    if name == "IsSome" or name == "IsNone" or name == "Unwrap" { return true }
+    if name == "Expect" or name == "UnwrapOr" or name == "Store" { return true }
+    if name == "Replace" or name == "Clear" or name == "map" { return true }
+    if name == "toString" or name == "clone" { return true }
+    return false
 }
 
 // Helper to check mutability prefix from "[L|V]Type:Value" encoding (86 = 'V')

@@ -4,7 +4,7 @@ Extracted from ir_type_tables.seen
 ///
 
 import str.string.{StringBuilder}
-import codegen.ir_optimization.{getNextRegFn, safetyDefinedArithmeticImpl, safetyLineImpl, fpFlagsImpl}
+import codegen.ir_optimization.{getNextRegFn, safetyDefinedArithmeticImpl, safetyLineImpl, fpFlagsImpl, safetyPanicOnOverflowImpl, emitOverflowTrapImpl}
 import codegen.ir_type_ops_comparison.{emitComparisonBinaryOpImpl}
 import codegen.ir_literal_gen.{normalizeDoubleLiteralForLlvmImpl}
 import codegen.ir_binary_plan.{rightShiftOpcodeForSeenTypeImpl,
@@ -17,6 +17,12 @@ Extracted from LLVMIRGenerator.generateBinary
 Returns resultReg. cseClearSignal[0] set to 1 when cseClear needed.
 ============================================================
 ///
+
+// Unsigned 64-bit operands use the unsigned overflow intrinsics.
+fun overflowSignPrefixImpl(leftType: String, rightType: String) r: String {
+    if leftType == "UInt64" or rightType == "UInt64" { return "u" }
+    return "s"
+}
 
 // FEL-3121: a divisor is checked unless it is a decimal literal other than 0
 // and -1, which can neither divide by zero nor overflow.
@@ -160,7 +166,7 @@ fun emitBinaryOpImpl(output: StringBuilder, regBox: Array<Int>, boundsLabelBox: 
                     // The pre-allocated register names the first instruction so
                     // SSA numbers stay ascending; the checked value gets a new one.
                     let ovfResult = resultReg
-                    output.append("  " + ovfResult + " = call " + ovfTy + " @llvm.sadd.with.overflow.i64(i64 " + leftReg + ", i64 " + rightReg + ")\n")
+                    output.append("  " + ovfResult + " = call " + ovfTy + " @llvm." + overflowSignPrefixImpl(leftType, rightType) + "add.with.overflow.i64(i64 " + leftReg + ", i64 " + rightReg + ")\n")
                     let ovfVal = getNextRegFn(regBox)
                     output.append("  " + ovfVal + " = extractvalue " + ovfTy + " " + ovfResult + ", 0\n")
                     let ovfFlag = getNextRegFn(regBox)
@@ -257,7 +263,7 @@ fun emitBinaryOpImpl(output: StringBuilder, regBox: Array<Int>, boundsLabelBox: 
                     // The pre-allocated register names the first instruction so
                     // SSA numbers stay ascending; the checked value gets a new one.
                     let ovfSubResult = resultReg
-                    output.append("  " + ovfSubResult + " = call " + sovfTy + " @llvm.ssub.with.overflow.i64(i64 " + leftReg + ", i64 " + rightReg + ")\n")
+                    output.append("  " + ovfSubResult + " = call " + sovfTy + " @llvm." + overflowSignPrefixImpl(leftType, rightType) + "sub.with.overflow.i64(i64 " + leftReg + ", i64 " + rightReg + ")\n")
                     let ovfSubVal = getNextRegFn(regBox)
                     output.append("  " + ovfSubVal + " = extractvalue " + sovfTy + " " + ovfSubResult + ", 0\n")
                     let ovfSubFlag = getNextRegFn(regBox)
@@ -319,7 +325,7 @@ fun emitBinaryOpImpl(output: StringBuilder, regBox: Array<Int>, boundsLabelBox: 
                 // The pre-allocated register names the first instruction so
                 // SSA numbers stay ascending; the checked value gets a new one.
                 let ovfMulResult = resultReg
-                output.append("  " + ovfMulResult + " = call " + movfTy + " @llvm.smul.with.overflow.i64(i64 " + leftReg + ", i64 " + rightReg + ")\n")
+                output.append("  " + ovfMulResult + " = call " + movfTy + " @llvm." + overflowSignPrefixImpl(leftType, rightType) + "mul.with.overflow.i64(i64 " + leftReg + ", i64 " + rightReg + ")\n")
                 let ovfMulVal = getNextRegFn(regBox)
                 output.append("  " + ovfMulVal + " = extractvalue " + movfTy + " " + ovfMulResult + ", 0\n")
                 let ovfMulFlag = getNextRegFn(regBox)
@@ -463,8 +469,25 @@ fun emitBinaryOpImpl(output: StringBuilder, regBox: Array<Int>, boundsLabelBox: 
         }
     }
     if not opHandled and operator == "<<" {
-        output.append("  " + resultReg + " = shl i64 " + leftReg + ", " + rightReg + "\n")
-        opHandled = true
+        // FEL-3121: an out-of-range count is poison in LLVM. Mask it to the
+        // operand width (defined wrapping), or trap under --panic-on-overflow.
+        let shlMask = rightShiftCountMaskForSeenTypeImpl(leftType)
+        if safetyPanicOnOverflowImpl() {
+            output.append("  " + resultReg + " = icmp ugt i64 " + rightReg +
+                ", " + shlMask.toString() + "\n")
+            emitOverflowTrapImpl(output, regBox, resultReg, 6, leftReg,
+                rightReg)
+            let checkedShlReg = getNextRegFn(regBox)
+            output.append("  " + checkedShlReg + " = shl i64 " + leftReg +
+                ", " + rightReg + "\n")
+            return checkedShlReg
+        }
+        output.append("  " + resultReg + " = and i64 " + rightReg + ", " +
+            shlMask.toString() + "\n")
+        let maskedShlReg = getNextRegFn(regBox)
+        output.append("  " + maskedShlReg + " = shl i64 " + leftReg + ", " +
+            resultReg + "\n")
+        return maskedShlReg
     }
     if not opHandled and operator == ">>" {
         // Integer operands are widened to i64 before this shared emitter.
@@ -472,12 +495,20 @@ fun emitBinaryOpImpl(output: StringBuilder, regBox: Array<Int>, boundsLabelBox: 
         // to that type's width so LLVM never receives a poison-producing
         // out-of-range shift count.
         let shiftMask = rightShiftCountMaskForSeenTypeImpl(leftType)
-        output.append("  " + resultReg + " = and i64 " + rightReg +
+        var countReg = resultReg
+        if safetyPanicOnOverflowImpl() {
+            output.append("  " + resultReg + " = icmp ugt i64 " + rightReg +
+                ", " + shiftMask.toString() + "\n")
+            emitOverflowTrapImpl(output, regBox, resultReg, 6, leftReg,
+                rightReg)
+            countReg = getNextRegFn(regBox)
+        }
+        output.append("  " + countReg + " = and i64 " + rightReg +
             ", " + shiftMask.toString() + "\n")
         let shiftResultReg = getNextRegFn(regBox)
         let shiftOpcode = rightShiftOpcodeForSeenTypeImpl(leftType)
         output.append("  " + shiftResultReg + " = " + shiftOpcode +
-            " i64 " + leftReg + ", " + resultReg + "\n")
+            " i64 " + leftReg + ", " + countReg + "\n")
         return shiftResultReg
     }
     if not opHandled and operator == "&" {

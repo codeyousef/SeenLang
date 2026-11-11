@@ -13619,6 +13619,23 @@ void seen_null_deref_panic(const char* module, int64_t line, int64_t kind) {
     abort();
 }
 
+// FEL-3121: --panic-on-overflow for operations without a dedicated checked
+// helper. kind: 1 add, 2 sub, 3 mul, 4 neg, 5 abs, 6 shift amount.
+__attribute__((noreturn, cold))
+void seen_panic_overflow_kind(int64_t kind, int64_t left, int64_t right) {
+    switch (kind) {
+    case 1: fprintf(stderr, "PANIC: integer overflow in add: %lld + %lld\n", (long long)left, (long long)right); break;
+    case 2: fprintf(stderr, "PANIC: integer overflow in sub: %lld - %lld\n", (long long)left, (long long)right); break;
+    case 3: fprintf(stderr, "PANIC: integer overflow in mul: %lld * %lld\n", (long long)left, (long long)right); break;
+    case 4: fprintf(stderr, "PANIC: integer overflow in neg: -(%lld)\n", (long long)left); break;
+    case 5: fprintf(stderr, "PANIC: integer overflow in abs: abs(%lld)\n", (long long)left); break;
+    case 6: fprintf(stderr, "PANIC: shift amount out of range: %lld shifted by %lld\n", (long long)left, (long long)right); break;
+    default: fprintf(stderr, "PANIC: integer overflow\n"); break;
+    }
+    fflush(stderr);
+    abort();
+}
+
 // FEL-3121: integer division or remainder by zero stops the program instead
 // of being undefined.
 __attribute__((noreturn, cold))

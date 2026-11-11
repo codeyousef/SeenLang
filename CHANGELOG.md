@@ -658,13 +658,24 @@ Foundations**.
   to a function, or pass `--fast-math` for a whole program, to get the old
   behaviour.
 - `--panic-on-overflow` works again: it produced IR the optimizer rejected.
-- A local declared without an initializer starts at the zero value of its
-  type instead of an undefined stack value.
-- Two new compile errors: `E_NULLABLE_UNCHECKED` for a field of `T` read through a
-  `T?` binding without `if let`, `?.`, `??` or an `Option` method, and
-  `E_UNINITIALIZED_READ` for a scalar or `String` local read before any
-  assignment in straight-line code. Programs that relied on either were
-  reading an `Option` box as the object or an undefined value.
+- **Null is checked at compile time.** A class type `T` no longer accepts
+  `null`; only `T?` does (`E_NULL_NOT_ALLOWED` for `null` assigned, returned,
+  passed or stored as a `T`). A `T?` must be checked before it is used as a
+  `T` (`E_NULLABLE_UNCHECKED`, for locals, parameters, fields and call
+  results). `if x != null`, `if x == null { return }` and `while x != null`
+  smart-cast a `T?` local or parameter, and `x?.field` and `x ?: fallback`
+  now work on `T?` values (they used to read the Option box as the object).
+  Passing a `T` to a `T?` parameter, assigning it to a `T?` local or storing
+  it in a `T?` field now boxes it; before, the raw handle was stored and read
+  back as a box.
+- **Definite assignment.** Reading a local of any type on a path where it may
+  not have been assigned is a compile error (`E_UNINITIALIZED_READ`). The
+  analysis covers branches, loops, early exits, `try`/`catch` and
+  short-circuit operators.
+- `--panic-on-overflow` now also traps on unary minus, `abs()`, out-of-range
+  shift counts and overflow of fixed-width integers (`Int8` ... `UInt64`).
+  Without the flag, shift counts are reduced to the operand width instead of
+  producing an undefined result.
 - Queue version-branch CI behind its active run so publishing acceptance fixes
   preserves the verification already underway. Explicit `[replace-ci]` repair
   commits can replace a run with a proven obsolete configuration.

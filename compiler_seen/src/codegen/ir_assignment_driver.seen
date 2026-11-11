@@ -5,10 +5,11 @@ import parser.real_parser.{ParserExpressionNode, StatementNode}
 import str.string.{StringBuilder}
 import codegen.ir_assignment_move_driver.{applyMoveAssignmentSemanticsState, emitTriviallyCopyableAssignmentNoteState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
-import codegen.ir_codegen_global_state.{getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructLayoutsImpl}
+import codegen.ir_codegen_global_state.{getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructLayoutsImpl, narrowPayloadTypeImpl, getGlobalStructNamesImpl}
 import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_field_lookup_state.{getFieldInfoState, getFieldTypeState, getSeenFieldTypeState}
 import codegen.ir_index_access_driver.{emitPreparedIndexAssignmentState}
+import codegen.ir_assignment_coerce.{coerceOptionStoreValueCoreImpl}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_member_assignment_driver.{emitValueReceiverMemberAssignmentState, emitNamedReceiverMemberAssignmentState, emitImplicitThisMemberAssignmentState}
 import codegen.ir_assignment_receiver_driver.{tryAssignInlineReceiverFieldState}
@@ -160,9 +161,18 @@ fun emitLocalVariableAssignmentState(ctx: CodegenLoweringContext,
     let valueReg = generateAssignmentValueForSeenTypeState(ctx, valueExpr,
         varType)
     let llvmType = mapTypeState(varType)
-    let valueSeenType = inferLoweredExpressionType(ctx, valueExpr)
+    var valueSeenType = inferLoweredExpressionType(ctx, valueExpr)
+    // FEL-3121: assigning a T (or null) to a `T?` local stores an Option box.
+    var assignedReg = valueReg
+    if narrowPayloadTypeImpl(varType) != "" and
+        narrowPayloadTypeImpl(valueSeenType) == "" {
+        assignedReg = coerceOptionStoreValueCoreImpl(output,
+            getFeatureRegBoxImpl(), varType, valueSeenType, valueReg,
+            valueExpr.kind, getGlobalStructNamesImpl())
+        if assignedReg != valueReg { valueSeenType = varType }
+    }
     let storedValueReg = coerceAssignmentValueForLlvmTargetState(output,
-        llvmType, valueSeenType, valueReg)
+        llvmType, valueSeenType, assignedReg)
     emitStoreValueToPtrImpl(output, llvmType, storedValueReg, varRegs[idx])
     return varType
 }

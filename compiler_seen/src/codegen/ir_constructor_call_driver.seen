@@ -4,7 +4,7 @@ import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
 import codegen.ir_call_constructors.{emitArrayBulkInitImpl, emitArrayPreallocImpl, emitArrayInlineImpl, emitSmallVecConstructorImpl, isArrayConstructorNameImpl, resolveArrayConstructorElementTypeImpl, resolveArrayConstructorElementSizeImpl, isSmallVecConstructorNameImpl, isCollectionConstructorNameImpl, emitCollectionConstructorImpl}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl, isReprCConstructorTypeWithFeatureStateImpl}
-import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalStructSizesImpl, getGlobalStructLayoutsImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl}
+import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalStructSizesImpl, getGlobalStructLayoutsImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, narrowPayloadTypeImpl}
 import codegen.ir_codegen_state.{getSharedCodegenState}
 import codegen.ir_codegen_type_state.{mapTypeState, isClassTypeState, isDataTypeState, getDataTypeSizeState}
 import codegen.ir_constructor_call_plan.{planArrayConstructorCallImpl, shouldEmitSmallVecConstructorImpl, shouldEmitCollectionConstructorImpl, shouldReadFirstConstructorArgImpl}
@@ -13,6 +13,7 @@ import codegen.ir_constructor_field_plan.{planNextConstructorFieldTypeImpl, plan
 import codegen.ir_constructor_field_emit.{emitPreparedReprCConstructorImpl, emitPreparedClassConstructorFieldStoreImpl}
 import codegen.ir_class_constructor_gen.{emitClassHeapAllocationImpl, emitClassArrayFieldInitializersImpl, resolveClassConstructorFieldOffsetImpl}
 import codegen.ir_function_state.{currentFunctionAlignToImpl}
+import codegen.ir_assignment_coerce.{coerceOptionStoreValueCoreImpl}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl}
@@ -173,7 +174,24 @@ fun emitClassConstructorArgumentStoresState(
         let ctorTypePlan = planNextConstructorFieldTypeImpl(
             ctorFieldTypesStr, ctorTypePos)
         let ctorArgExpr = expr.arguments[ctorArgIdx]
-        let ctorArgReg = lowerExpression(ctx, ctorArgExpr)
+        var ctorArgReg = lowerExpression(ctx, ctorArgExpr)
+        // FEL-3121: a T stored into a `T?` field is boxed. Box before the
+        // field pointer register is reserved so SSA numbers stay ascending.
+        var ctorBoxedSeenType = ""
+        if narrowPayloadTypeImpl(ctorTypePlan.fieldSeenType) != "" {
+            let ctorValueSeenType = inferLoweredExpressionType(ctx, ctorArgExpr)
+            if narrowPayloadTypeImpl(ctorValueSeenType) == "" and
+                not ctorValueSeenType.startsWith("Option") {
+                let ctorBoxedReg = coerceOptionStoreValueCoreImpl(output,
+                    getFeatureRegBoxImpl(), ctorTypePlan.fieldSeenType,
+                    ctorValueSeenType, ctorArgReg, ctorArgExpr.kind,
+                    getGlobalStructNamesImpl())
+                if ctorBoxedReg != ctorArgReg {
+                    ctorArgReg = ctorBoxedReg
+                    ctorBoxedSeenType = ctorTypePlan.fieldSeenType
+                }
+            }
+        }
         let ctorFieldPtrReg = getNextRegFn(getFeatureRegBoxImpl())
         let ctorFieldOffset = resolveClassConstructorFieldOffsetImpl(
             structIdx, ctorArgIdx, ctorByteOffset,
@@ -202,8 +220,9 @@ fun emitClassConstructorArgumentStoresState(
         }
         var ctorStoreReg = ctorArgReg
         if not (ctorIsDataField and ctorArgExpr.kind == "StructLiteral") {
-            let ctorArgSeenType =
+            var ctorArgSeenType =
                 inferLoweredExpressionType(ctx, ctorArgExpr)
+            if ctorBoxedSeenType != "" { ctorArgSeenType = ctorBoxedSeenType }
             ctorStoreReg = coerceConstructorArgForLlvmTargetState(output,
                 ctorStoreLlvmType, ctorArgSeenType, ctorArgReg)
         }

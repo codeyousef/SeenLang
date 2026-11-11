@@ -10,7 +10,7 @@ import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl}
 import codegen.ir_ml_logging.{mlLogDecision}
 import codegen.ir_type_mapping.{getFixedWidthScalarLlvmTypeImpl}
-import codegen.ir_optimization.{getNextRegFn}
+import codegen.ir_optimization.{getNextRegFn, emitOverflowTrapImpl}
 
 class CoreBinaryEmitStateResult {
     var resultReg: String
@@ -167,6 +167,25 @@ fun emitPreparedCoreBinaryOpImpl(output: StringBuilder, regBox: Array<Int>,
         } else {
             output.append("  " + narrowedResult + " = trunc i64 " +
                 rawResult + " to " + fixedResultLlvmType + "\n")
+            // FEL-3121: --panic-on-overflow covers fixed-width results. The
+            // operation ran exactly in 64 bits; it overflowed iff the
+            // narrowed value does not widen back to the exact result.
+            if panicFlag == 1 and
+                (operator == "+" or operator == "-" or operator == "*") {
+                var widenOp = "sext"
+                if fixedResultSeenType.startsWith("UInt") { widenOp = "zext" }
+                let widenedReg = getNextRegFn(regBox)
+                output.append("  " + widenedReg + " = " + widenOp + " " +
+                    fixedResultLlvmType + " " + narrowedResult + " to i64\n")
+                let badReg = getNextRegFn(regBox)
+                output.append("  " + badReg + " = icmp ne i64 " + widenedReg +
+                    ", " + rawResult + "\n")
+                var kind = 1
+                if operator == "-" { kind = 2 }
+                if operator == "*" { kind = 3 }
+                emitOverflowTrapImpl(output, regBox, badReg, kind, emitLeftReg,
+                    emitRightReg)
+            }
         }
         return narrowedResult
     }

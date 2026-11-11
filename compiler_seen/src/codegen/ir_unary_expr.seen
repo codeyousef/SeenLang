@@ -1,7 +1,7 @@
 // ir_unary_expr.seen - unary expression classification and emission helpers.
 
 import str.string.{StringBuilder}
-import codegen.ir_optimization.{getNextRegFn, safetyDefinedArithmeticImpl, fpFlagsImpl}
+import codegen.ir_optimization.{getNextRegFn, safetyDefinedArithmeticImpl, fpFlagsImpl, safetyPanicOnOverflowImpl, emitOverflowTrapImpl}
 import codegen.ir_decl_registry.{getFunctionReturnTypeStateImpl}
 import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_literal_gen.{normalizeDoubleLiteralForLlvmImpl}
@@ -87,6 +87,13 @@ fun emitOverloadedUnaryCallImpl(output: StringBuilder, regBox: Array<Int>,
     return resultReg
 }
 
+fun signedMinimumLiteralImpl(llvmType: String) r: String {
+    if llvmType == "i8" { return "-128" }
+    if llvmType == "i16" { return "-32768" }
+    if llvmType == "i32" { return "-2147483648" }
+    return "-9223372036854775808"
+}
+
 fun emitUnaryNegationImpl(output: StringBuilder, regBox: Array<Int>,
     operandReg: String, operandType: String) r: String {
 
@@ -106,6 +113,24 @@ fun emitUnaryNegationImpl(output: StringBuilder, regBox: Array<Int>,
         // undefined, unless overflow is assumed absent.
         var negateOp = " = sub nsw "
         if safetyDefinedArithmeticImpl() { negateOp = " = sub " }
+        if safetyPanicOnOverflowImpl() {
+            // Signed: only the minimum overflows. Unsigned: any non-zero.
+            if operandType.startsWith("UInt") {
+                output.append("  " + resultReg + " = icmp ne " +
+                    operandLlvmType + " " + operandReg + ", 0\n")
+            } else {
+                output.append("  " + resultReg + " = icmp eq " +
+                    operandLlvmType + " " + operandReg + ", " +
+                    signedMinimumLiteralImpl(operandLlvmType) + "\n")
+            }
+            var reportReg = "0"
+            if operandLlvmType == "i64" { reportReg = operandReg }
+            emitOverflowTrapImpl(output, regBox, resultReg, 4, reportReg, "0")
+            let negatedReg = getNextRegFn(regBox)
+            output.append("  " + negatedReg + " = sub " + operandLlvmType +
+                " 0, " + operandReg + "\n")
+            return negatedReg
+        }
         output.append("  " + resultReg + negateOp + operandLlvmType +
             " 0, " + operandReg + "\n")
     }

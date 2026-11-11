@@ -4,7 +4,7 @@ Extracted from llvm_ir_gen.seen generateMethodCall() to follow SRP
 Each impl function returns a result register string, or "" for fallthrough
 ///
 
-import codegen.ir_optimization.{getNextRegFn, safetyDefinedArithmeticImpl, fpFlagsImpl}
+import codegen.ir_optimization.{getNextRegFn, safetyDefinedArithmeticImpl, fpFlagsImpl, safetyPanicOnOverflowImpl, emitOverflowTrapImpl}
 import str.string.{StringBuilder}
 import codegen.ir_literal_gen.{normalizeDoubleLiteralForLlvmImpl}
 
@@ -171,6 +171,12 @@ arg0Reg/arg1Reg: pre-generated argument registers (for min/max/clamp)
 fun emitNumericMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName: String, receiverReg: String, receiverType: String, arg0Reg: String, arg1Reg: String) r: String {
     // Int.abs() - branchless absolute value
     if methodName == "abs" and (receiverType == "Int" or receiverType == "") {
+        if safetyPanicOnOverflowImpl() {
+            let absBadReg = getNextRegFn(regBox)
+            output.append("  " + absBadReg + " = icmp eq i64 " + receiverReg +
+                ", -9223372036854775808\n")
+            emitOverflowTrapImpl(output, regBox, absBadReg, 5, receiverReg, "0")
+        }
         let shiftReg = getNextRegFn(regBox)
         output.append("  " + shiftReg + " = ashr i64 " + receiverReg + ", 63\n")
         let xorReg = getNextRegFn(regBox)

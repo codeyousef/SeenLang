@@ -42,12 +42,12 @@ total = 4
 println(total.toString())
 ```
 
-A local declared without an initializer starts at the zero value of its type
-(`0`, `0.0`, `false`, the empty string, or a null handle), never at an
-undefined stack value. Reading a scalar or `String` local before any statement
-of the same block assigns it is a compile error (`E_UNINITIALIZED_READ`). The
-check is straight-line: assignments made only on some control-flow paths are
-not analysed, and those reads observe the zero value.
+A local declared without an initializer must be assigned on every path before
+it is read; reading it where some path leaves it unassigned is a compile error
+(`E_UNINITIALIZED_READ`). The analysis follows `if`/`else`, loops (a `while`
+body may run zero times; `while true` continues only through `break`), early
+`return`/`throw`/`break`/`continue`, `try`/`catch`, and the short-circuit
+operators (an assignment on the right of `and`/`or` may not happen).
 
 ### Value binding (`val`)
 
@@ -508,36 +508,76 @@ if let n = name {
 }
 ```
 
-### Null dereference
+### Null is checked at compile time
 
-A class value is a handle, and a handle can be `null`. Dereferencing a null
-handle — reading or writing a field, calling a method, or indexing a null
-array — stops the program with a message and the source location instead of
-reading invalid memory:
+A class type `T` never holds `null`; only `T?` does. Assigning, returning,
+passing or storing `null` where a `T` is expected is a compile error
+(`E_NULL_NOT_ALLOWED`):
+
+```seen
+var current: Node = null      // error: declare it as Node?
+var current: Node? = null     // ok
+```
+
+A `T?` must be checked before it is used as a `T`. Reading a field, calling
+a method or indexing through a `T?`, or passing, returning or binding it
+where a `T` is required, is a compile error (`E_NULLABLE_UNCHECKED`) unless
+the value has been checked:
+
+```seen
+fun total(head: Node?) r: Int {
+    var sum = 0
+    var cursor = head
+    while cursor != null {
+        sum = sum + cursor.value     // smart cast: cursor is a Node here
+        cursor = cursor.next
+    }
+    return sum
+}
+
+fun first(head: Node?) r: Int {
+    if head == null {
+        return -1
+    }
+    return head.value                // smart cast after the early return
+}
+```
+
+`if x != null`, `if x == null { return }` (also `break`, `continue`,
+`throw`) and `while x != null` smart-cast a `T?` local or parameter whose `T`
+is a class. Inside the checked region `x.field`, `x.method()`, `f(x)` for a
+`T` parameter, `let y: T = x` and `return x` use the checked value. The cast
+ends where `x` is assigned, and a loop that assigns `x` is not narrowed by an
+outer check. A `T?` field cannot be smart-cast (another reference may change
+it): copy it to a local first, or use `?.` and `?:`:
+
+```seen
+let spare = holder.spare
+if spare != null {
+    use(spare)
+}
+let weight = holder.spare?.weight ?: 0
+let node = maybeNode ?: fallbackNode
+```
+
+A `T` is accepted wherever a `T?` is expected. The `Option` methods
+(`isSome()`, `isNone()`, `unwrap()`, `unwrapOr(...)`, `expect(...)`) remain
+available on a `T?`.
+
+### Null dereference at run time
+
+Code that is not checked at compile time can still hold a null handle. Every
+field access, method call and array index checks the handle, and a null one
+stops the program with the source location instead of reading invalid
+memory:
 
 ```text
 PANIC: null dereference: field access on a null object at account.seen:24
 ```
 
-The process then aborts (exit status 134 on Linux). The check is a compare and
-a branch to a cold block; the optimizer removes it where the handle is proven
-non-null, for example directly after construction or after an earlier checked
-use. Compare a handle with `null` before using it when it may be absent:
-
-```seen
-if account != null {
-    println(account.owner)
-}
-```
-
-The check applies to all code and has no compiler switch.
-
-A `T?` value is an `Option<T>` box, not a `T`. Reading a field of `T` through
-it without a check is a compile error (`E_NULLABLE_UNCHECKED`); use `if let`,
-`?.`, `??`, or the `Option` methods (`isSome()`, `isNone()`, `unwrap()`,
-`unwrapOr(...)`, `expect(...)`) first. The compiler does not yet reject
-assigning `null` to a non-nullable class type, so the runtime check above is
-the guarantee for plain handles.
+The check is a compare and a branch to a cold block; the optimizer removes it
+where the handle is known to be non-null and hoists it out of loops where the
+handle does not change.
 
 ## Result Types
 
@@ -698,8 +738,13 @@ zero stop the program (`PANIC: integer division by zero at file.seen:LINE`),
 and the one overflowing quotient, the minimum integer divided by `-1`, wraps to
 the minimum integer with remainder `0`.
 
-Compile with `--panic-on-overflow` to stop the program on `+`, `-` and `*`
-overflow instead of wrapping.
+Shift counts are reduced to the operand width (`x << 70` on an `Int` shifts
+by 6), so a shift never has an undefined result.
+
+Compile with `--panic-on-overflow` to stop the program on overflow instead of
+wrapping: `+`, `-`, `*`, unary minus and `abs()` on every integer type
+including the fixed-width ones (`Int8` ... `UInt64`), and shift counts outside
+`0` up to the operand width minus one.
 
 Floating-point arithmetic is strict IEEE 754 in every build profile, the same
 as Rust: operations are evaluated in source order, NaN, infinities and signed

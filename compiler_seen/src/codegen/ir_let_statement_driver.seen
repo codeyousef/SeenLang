@@ -3,7 +3,7 @@
 import parser.real_parser.{StatementNode}
 import str.string.{StringBuilder}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
-import codegen.ir_codegen_global_state.{getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl, prepareLetStatementPlanWithGlobalStateImpl, resolveLetPreAllocatedRegWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, getGlobalStructNamesImpl}
+import codegen.ir_codegen_global_state.{getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl, prepareLetStatementPlanWithGlobalStateImpl, resolveLetPreAllocatedRegWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, getGlobalStructNamesImpl, narrowedValueRegWithGlobalStateImpl, narrowedValueTypeWithGlobalStateImpl, narrowPayloadTypeImpl}
 import codegen.ir_codegen_type_state.{mapTypeState, isClassTypeState, isDataTypeState, getDataTypeSizeState}
 import codegen.ir_type_mapping.{normalizeDeclaredTypeNodeImpl}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
@@ -31,7 +31,9 @@ fun coerceLetInitializerValueForLlvmTargetState(output: StringBuilder,
 
 fun emitLetStatementInitializerState(ctx: CodegenLoweringContext,
     output: StringBuilder, stmt: StatementNode, reg: String,
-    varType: String, llvmType: String, deadStoreSkipVars: String) r: Void {
+    varType: String, llvmType: String, deadStoreSkipVars: String,
+    varNames: Array<String>, varRegs: Array<String>, varTypes: Array<String>)
+    r: Void {
 
     if stmt.initializer.kind == "None" {
         // FEL-3121: a local declared without an initializer starts as the
@@ -51,10 +53,23 @@ fun emitLetStatementInitializerState(ctx: CodegenLoweringContext,
         stmt.initializer.kind, varType) != 0 {
         setPendingArrayLiteralTypeWithGlobalStateImpl(varType)
     }
-    var valueReg = lowerExpression(ctx, stmt.initializer)
+    // FEL-3121: `let n: T = x` with x a narrowed `T?` reads the handle.
+    var valueReg = ""
+    var initializerType = ""
+    if narrowPayloadTypeImpl(varType) == "" {
+        valueReg = narrowedValueRegWithGlobalStateImpl(output,
+            getFeatureRegBoxImpl(), varNames, varRegs,
+            stmt.initializer)
+    }
+    if valueReg != "" {
+        initializerType = narrowedValueTypeWithGlobalStateImpl(
+            varNames, varTypes, stmt.initializer)
+    } else {
+        valueReg = lowerExpression(ctx, stmt.initializer)
+        initializerType = inferLoweredExpressionType(ctx, stmt.initializer)
+    }
     let literalStorageReg = valueReg
     setPendingArrayLiteralTypeWithGlobalStateImpl(savedPendingType)
-    let initializerType = inferLoweredExpressionType(ctx, stmt.initializer)
     if stmt.initializer.kind == "StructLiteral" and
         llvmType.startsWith("%") {
 
@@ -126,7 +141,7 @@ fun generateLetStatementState(ctx: CodegenLoweringContext,
         getBoundedActiveVarCountWithGlobalStateImpl(varNames),
         stmt.variableName, reg, varType))
     emitLetStatementInitializerState(ctx, output, stmt, reg, varType,
-        llvmType, deadStoreSkipVars)
+        llvmType, deadStoreSkipVars, varNames, varRegs, varTypes)
     applyMoveAssignmentSemanticsState(output, varNames, varRegs, varTypes,
         stmt.initializer)
 }
