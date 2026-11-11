@@ -5233,6 +5233,10 @@ void* StringBuilder_new_with_capacity(int64_t cap) {
 // Append text to StringBuilder, returns 0 for LLVM compatibility
 int64_t StringBuilder_append(void* s, SeenString str) {
     StringBuilder* sb = (StringBuilder*)s;
+    // Compatibility with value strings (E6): this builder keeps the parts it
+    // was given, so in rc mode it keeps a copy. The contiguous-buffer
+    // builder (branch safety/perf) copies bytes instead and needs no count.
+    if (seen_string_rc_active()) seen_str_retain(str);
     StringBuilder_append_value(sb, str);  // Call inline version
     return 0;
 }
@@ -5240,6 +5244,10 @@ int64_t StringBuilder_append(void* s, SeenString str) {
 // Convert StringBuilder to string
 SeenString StringBuilder_toString(void* s) {
     StringBuilder* sb = (StringBuilder*)s;
+    // In rc mode the result is an ordinary headered string.
+    if (seen_string_rc_active() && sb && sb->parts) {
+        return seen_string_builder_flatten_owned(sb->parts, sb->totalLength);
+    }
     return StringBuilder_toString_value(sb);  // Call inline version
 }
 
