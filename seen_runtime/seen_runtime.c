@@ -4442,6 +4442,38 @@ void seen_arr_set_i64(SeenArray* arr, int64_t index, int64_t val) {
 }
 
 // Bulk array initialization - creates array pre-filled with a value
+/* Zero a large block without writing to it. Dropping the whole pages of a
+ * private anonymous mapping makes the kernel supply zero pages on first use,
+ * which is what calloc relies on for fresh memory: a zero-filled array is then
+ * touched once, by its first real writes, instead of twice. Only pages that
+ * lie entirely inside the block are dropped; the partial pages at either end
+ * are cleared by hand. Any failure falls back to memset. */
+#define SEEN_ZERO_FILL_LAZY_BYTES ((size_t)4 << 20)
+
+static void seen_zero_fill(void* data, size_t bytes) {
+#if defined(__linux__) && defined(__GLIBC__) && defined(MADV_DONTNEED)
+    static size_t page_size;
+    /* Only heap blocks: region memory is left to the plain memset. */
+    if (bytes >= SEEN_ZERO_FILL_LAZY_BYTES && !seen_route_owner(data)) {
+        if (!page_size) {
+            long reported = sysconf(_SC_PAGESIZE);
+            page_size = reported > 0 ? (size_t)reported : 4096;
+        }
+        uintptr_t start = (uintptr_t)data;
+        uintptr_t end = start + bytes;
+        uintptr_t first = (start + page_size - 1) & ~((uintptr_t)page_size - 1);
+        uintptr_t last = end & ~((uintptr_t)page_size - 1);
+        if (last > first &&
+            madvise((void*)first, (size_t)(last - first), MADV_DONTNEED) == 0) {
+            if (first > start) memset(data, 0, (size_t)(first - start));
+            if (end > last) memset((void*)last, 0, (size_t)(end - last));
+            return;
+        }
+    }
+#endif
+    memset(data, 0, bytes);
+}
+
 SeenArray* seen_arr_new_filled_i64(int64_t count, int64_t value) {
     if (count < 0 || count > INT64_MAX / (int64_t)sizeof(int64_t)) {
         seen_oom_abort("seen_arr_new_filled_i64", count);
@@ -4455,6 +4487,10 @@ SeenArray* seen_arr_new_filled_i64(int64_t count, int64_t value) {
     arr->data = seen_owner_try_alloc(arr, (int64_t)(sz ? sz : 32), 32);
     if (!arr->data) seen_oom_abort("seen_arr_new_filled_i64 data", (int64_t)sz);
     int64_t* data = (int64_t*)arr->data;
+    if (value == 0) {
+        seen_zero_fill(data, sz);
+        return arr;
+    }
     for (int64_t i = 0; i < count; i++) data[i] = value;
     return arr;
 }
@@ -4472,6 +4508,12 @@ SeenArray* seen_arr_new_filled_double(int64_t count, double value) {
     arr->data = seen_owner_try_alloc(arr, (int64_t)(sz ? sz : 32), 32);
     if (!arr->data) seen_oom_abort("seen_arr_new_filled_double data", (int64_t)sz);
     double* data = (double*)arr->data;
+    uint64_t value_bits;
+    memcpy(&value_bits, &value, sizeof(value_bits));
+    if (value_bits == 0) {
+        seen_zero_fill(data, sz);
+        return arr;
+    }
     for (int64_t i = 0; i < count; i++) data[i] = value;
     return arr;
 }
