@@ -5,8 +5,9 @@
 // cross-module registry and returns its diagnostics
 // (E_OWNERSHIP_USE_AFTER_MOVE, E_OWNERSHIP_POSSIBLY_MOVED,
 // E_OWNERSHIP_MOVE_FROM_PLACE, E_OWNERSHIP_TYPE_UNRESOLVED for a place whose
-// type cannot be resolved, and E_DROP_NOT_OWNER for `.free()` on a value the
-// caller does not own). It must not mutate the registry or the AST: the
+// type cannot be resolved, E_DROP_NOT_OWNER for `.free()` on a value the
+// caller does not own, and E_OWNERSHIP_FUNCTION_VALUE for a function that
+// takes ownership of a parameter and is used as a value). It must not mutate the registry or the AST: the
 // check can run in a forked worker. The caller owns the returned array.
 // The older @move path in lexical_semantic.seen is separate and untouched.
 //
@@ -34,6 +35,7 @@ import typechecker.local_types.{localCalleeIndex, localBeginFunction}
 import typechecker.local_types.{localCallableReturnsBorrow}
 import typechecker.local_types.{localCallableConsumesReceiver}
 import typechecker.local_types.{localArgumentTransfers}
+import typechecker.local_types.{localParameterSpelling, localResolveSpelling}
 import typechecker.local_types.{ownTempEffectiveParameterConvention}
 import typechecker.local_types.{localTypeIsNullable, localTypeBaseName}
 import typechecker.local_types.{localStripNullable, localStartsUppercase}
@@ -546,6 +548,46 @@ fun ownReportMoveFromPlace(c: OwnChecker, placeText: String, what: String,
         what + "; " + hint)
 }
 
+// A function type does not record parameter conventions, and a call through
+// a function value borrows its arguments. A named function that takes
+// ownership of an owned parameter therefore cannot be used as a value: the
+// caller would keep using what the callee consumed.
+fun ownFunctionValue(c: OwnChecker, name: String) r: Void {
+    if name == "" or name == "null" or name == "this" { return }
+    if c.env.hasInstanceField(name) { return }
+    let index = c.env.lookupName(name)
+    if index < 0 { return }
+    let registry = c.env.registry
+    let kind = registry.kinds[index]
+    if kind != "Function" and kind != "Method" { return }
+    let list = registry.callableParameterTypeList(index)
+    var parameterIndex = 0
+    var more = list != ""
+    while more {
+        let spelling = localParameterSpelling(list, parameterIndex)
+        if spelling == "" {
+            more = false
+        } else {
+            if localArgumentTransfers(c.env, index, parameterIndex) {
+                let identity = localResolveSpelling(c.env, spelling, false,
+                    registry.modules[index], registry.canonicalNames[index],
+                    "")
+                if ownCopyState(c, identity) != 1 {
+                    let position = parameterIndex + 1
+                    ownReport(c, "E_OWNERSHIP_FUNCTION_VALUE", "value", name,
+                        "function '" + name + "' cannot be used as a " +
+                        "value: it takes ownership of parameter " +
+                        position.toString() + ", and a function value " +
+                        "does not carry that convention; call it directly " +
+                        "or wrap it in a function that borrows")
+                    return
+                }
+            }
+            parameterIndex = parameterIndex + 1
+        }
+    }
+}
+
 // Ownership of a plain name is required. `identity` is the name's type when
 // the caller already knows it, or "".
 fun ownConsumeName(c: OwnChecker, name: String, identity: String,
@@ -565,7 +607,10 @@ fun ownConsumeName(c: OwnChecker, name: String, identity: String,
         return
     }
     let rootClass = ownRootClass(c, name)
-    if rootClass != 2 and rootClass != 3 { return }
+    if rootClass != 2 and rootClass != 3 {
+        ownFunctionValue(c, name)
+        return
+    }
     let copyState = ownCopyState(c, identity)
     if copyState == 1 { return }
     if copyState < 0 {
@@ -978,7 +1023,11 @@ fun ownRead(c: OwnChecker, expression: ParserExpressionNode) r: Void {
     if kind == "VarExpr" or kind == "Variable" {
         let name = ownExpressionName(expression)
         let index = c.env.lookupIndex(name)
-        if index >= 0 { ownUse(c, index, name, false) }
+        if index >= 0 {
+            ownUse(c, index, name, false)
+        } else {
+            ownFunctionValue(c, name)
+        }
         return
     }
     if kind == "MemberAccess" {
