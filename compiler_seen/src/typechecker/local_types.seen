@@ -858,6 +858,17 @@ fun localFindMethodIndex(env: LocalTypeEnv, ownerCanonical: String,
         owner = localParentOwner(env, owner)
         depth = depth + 1
     }
+    return localExtensionIndex(env, ownerCanonical, methodName)
+}
+
+// Declaration index of an extension function `fun Type.method(...)`, which
+// the parser declares as the free function `Type_method`, or -1.
+fun localExtensionIndex(env: LocalTypeEnv, typeBase: String,
+    methodName: String) r: Int {
+
+    if typeBase == "" { return -1 }
+    let index = env.lookupName(localLeafName(typeBase) + "_" + methodName)
+    if index >= 0 and env.registry.kinds[index] == "Function" { return index }
     return -1
 }
 
@@ -1269,7 +1280,7 @@ fun localCalleeIndex(env: LocalTypeEnv, expression: ParserExpressionNode)
     let base = localTypeBaseName(localStripNullable(receiverIdentity))
     if base == "" { return -1 }
     if semanticIsBuiltinType(base) or semanticBuiltinGenericArity(base) >= 0 {
-        return -1
+        return localExtensionIndex(env, base, expression.callee)
     }
     return localFindMethodIndex(env, base, expression.callee)
 }
@@ -1386,6 +1397,10 @@ fun localTypeOfCall(env: LocalTypeEnv, expression: ParserExpressionNode)
         // A library collection that does not declare the method itself
         // (or is not loaded) falls back to the builtin table by name.
         return localBuiltinMethodType(env, receiver, methodName)
+    }
+    let extensionIndex = localExtensionIndex(env, base, methodName)
+    if extensionIndex >= 0 {
+        return localCallableReturnType(env, extensionIndex, "", expression)
     }
     return localBuiltinMethodType(env, receiver, methodName)
 }
@@ -1991,10 +2006,30 @@ fun localBeginFunction(env: LocalTypeEnv, function: FunctionNode,
         functionOwner = classCanonical + "." + function.name
     }
     var thisType = ""
+    var classOwner = classCanonical
     if classCanonical != "" and not function.isStatic {
         thisType = localThisType(env, classCanonical)
     }
-    env.beginFunction(functionOwner, classCanonical, thisType)
+    if classCanonical == "" and not function.isStatic {
+        // The parser spells `fun Type.method(...)` as `Type_method` and
+        // keeps no receiver field; recover the receiver when the prefix
+        // names a type, as the lexical check does.
+        let separator = function.name.indexOf("_", 0)
+        if separator > 0 {
+            let receiver = env.registry.resolveTypeBase(env.moduleName,
+                function.name.substring(0, separator))
+            if receiver != "" {
+                if semanticIsBuiltinType(receiver) or
+                    semanticBuiltinGenericArity(receiver) >= 0 {
+                    thisType = receiver
+                } else {
+                    thisType = localThisType(env, receiver)
+                    classOwner = receiver
+                }
+            }
+        }
+    }
+    env.beginFunction(functionOwner, classOwner, thisType)
     return functionOwner
 }
 
