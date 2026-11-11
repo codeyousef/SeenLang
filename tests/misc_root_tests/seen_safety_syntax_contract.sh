@@ -27,6 +27,10 @@ for lang in en ar es ja ru zh; do
     [ -f "$POSITIVE/safety_syntax_$lang.seen" ] ||
         fail "missing $lang syntax fixture"
 done
+for lang in ar ja zh; do
+    [ -f "$ROOT_DIR/tests/syntax/nonlatin/struct_null_$lang.seen" ] ||
+        fail "missing $lang struct/null fixture"
+done
 # No token type may be added for the contextual words: a new enum variant
 # would also need the frozen bootstrap compiler's token table.
 if grep -Eq 'Keyword(Outside|Promote|Inout)' \
@@ -134,7 +138,7 @@ expect_shape safety_syntax_en finish 'receiver=own'
 expect_shape safety_syntax_en first 'receiver=borrow' 'returns=borrow' \
     'return=Cell'
 expect_shape safety_syntax_en slot 'receiver=ref' 'returns=ref' 'return=Cell'
-expect_shape safety_syntax_en find 'returns=borrow' 'return=Cell?'
+expect_shape safety_syntax_en find 'returns=borrow' 'return=Option<Cell>?'
 expect_shape safety_syntax_en put 'receiver=ref' 'own:Cell'
 reject_shape safety_syntax_en put 'this'
 expect_shape safety_syntax_en refBindings 'ref:Shelf' \
@@ -178,6 +182,23 @@ expect_shape safety_contextual_names add 'params=[borrow:Int, own:Int]'
 expect_shape safety_contextual_names scale 'params=[ref:Int, move:Int]'
 grep -Fxq 'PASS: safety syntax lowers with existing semantics' \
     "$WORK_DIR/safety_syntax_run.run.log" || fail "run fixture"
+
+# Scripts without ASCII capitals: struct literals are recognised by shape,
+# and every spelling of null is the null literal.
+NONLATIN="$ROOT_DIR/tests/syntax/nonlatin"
+for lang in ar ja zh; do
+    fixture="struct_null_$lang"
+    log="$WORK_DIR/$fixture.run.log"
+    run_compiler check "$NONLATIN/$fixture.seen" --language "$lang" \
+        >"$log" 2>&1 || { sed -n '1,40p' "$log" >&2; fail "$fixture check"; }
+    run_compiler compile "$NONLATIN/$fixture.seen" "$WORK_DIR/$fixture" \
+        --language "$lang" --fast --no-cache --jobs 1 --opt-jobs 1 \
+        >>"$log" 2>&1 || { sed -n '1,60p' "$log" >&2; fail "$fixture compile"; }
+    timeout --foreground --kill-after=5s 60s "$WORK_DIR/$fixture" \
+        >>"$log" 2>&1 || { sed -n '1,60p' "$log" >&2; fail "$fixture run"; }
+    grep -Fxq "PASS: non-Latin struct literal and null ($lang)" "$log" ||
+        fail "$fixture result"
+done
 
 # Negative fixtures: each names its diagnostic code on the first line and,
 # when not English, its language on the second.
