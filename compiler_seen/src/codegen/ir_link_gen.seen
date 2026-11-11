@@ -22,6 +22,8 @@ var g_linkPinRegs: Array<String> = Array<String>()
 var g_linkPinKinds: Array<Int> = Array<Int>()
 var g_linkPinCount: Int = 0
 var g_linkPinBase: Int = 0
+var g_linkPinBaseStack: Array<Int> = Array<Int>()
+var g_linkPinBaseDepth: Int = 0
 
 // True once any @linkable class was registered. Every hook tests this first.
 fun linkLoweringActive() r: Bool {
@@ -290,17 +292,29 @@ fun emitLinkPinReleasesForReturn(output: StringBuilder) r: Void {
     }
 }
 
-// Nested function bodies (closures) must not release the pins of the function
-// that contains them. Returns the base to hand back to linkPinLeaveFunction.
-fun linkPinEnterFunction() r: Int {
-    let saved = g_linkPinBase
+// A function body lowered while another one is in progress (closure,
+// parallel_for body, trait default method) must not release the pins of the
+// function that contains it. Called by the nested-scratch begin and restore.
+fun linkPinNestedBegin() r: Void {
+    if g_linkLoweringActive == 0 {
+        return
+    }
+    if g_linkPinBaseDepth < g_linkPinBaseStack.length() {
+        g_linkPinBaseStack[g_linkPinBaseDepth] = g_linkPinBase
+    } else {
+        g_linkPinBaseStack.push(g_linkPinBase)
+    }
+    g_linkPinBaseDepth = g_linkPinBaseDepth + 1
     g_linkPinBase = g_linkPinCount
-    return saved
 }
 
-fun linkPinLeaveFunction(savedBase: Int) r: Void {
+fun linkPinNestedEnd() r: Void {
+    if g_linkLoweringActive == 0 or g_linkPinBaseDepth == 0 {
+        return
+    }
     g_linkPinCount = g_linkPinBase
-    g_linkPinBase = savedBase
+    g_linkPinBaseDepth = g_linkPinBaseDepth - 1
+    g_linkPinBase = g_linkPinBaseStack[g_linkPinBaseDepth]
 }
 
 // ---------------------------------------------------------------------------
@@ -312,7 +326,9 @@ fun emitLinkRuntimeDecls(output: StringBuilder) r: Void {
     if g_linkLoweringActive == 0 {
         return
     }
-    output.append("declare noalias nonnull ptr @seen_link_alloc(i64) nounwind\n")
+    // No noalias on the allocator: stale links still read the header of a
+    // reused slot through pointers that are not based on the new result.
+    output.append("declare nonnull ptr @seen_link_alloc(i64) nounwind\n")
     output.append("declare void @seen_link_free(ptr) nounwind\n")
     output.append("declare i64 @seen_link_make(ptr) nounwind\n")
     output.append("declare ptr @seen_link_check(i64) nounwind\n")

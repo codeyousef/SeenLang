@@ -77,6 +77,21 @@ fun semanticIdentityIsLinkOrLinkable(result: LexicalSemanticResult,
         semanticFoundationTypeBase(typeIdentity), "linkable")
 }
 
+// L1: a link target is a @linkable class, or a generic parameter declared
+// `T: Linkable`, which is checked again where the generic is instantiated.
+fun semanticTypeArgumentIsLinkable(result: LexicalSemanticResult,
+    argument: TypeRef) r: Bool {
+
+    let identity = argument.identityBase
+    if identity.startsWith("generic:") {
+        return identity.contains("bound:Linkable:") or
+            identity.contains("bound:Linkable+") or
+            identity.contains("+Linkable:") or
+            identity.contains("+Linkable+")
+    }
+    return result.registry.hasDecorator(identity, "linkable")
+}
+
 fun semanticThreadBoundCode(result: LexicalSemanticResult,
     typeIdentity: String) r: String {
 
@@ -250,13 +265,18 @@ fun resolveSemanticTypeRef(result: LexicalSemanticResult, typeRef: TypeRef,
         // L1: only a @linkable class has the generation header a link reads.
         // A generic parameter is checked where it is instantiated.
         let linkTarget = typeRef.arguments[0]
-        if not linkTarget.identityBase.startsWith("generic:") and
-            not result.registry.hasDecorator(linkTarget.identityBase,
-                "linkable") {
-
-            result.addError("E_LINK_TARGET", "Link target '" +
-                linkTarget.base + "' is not a @linkable class; declare it " +
-                "with @linkable", typeRef.file, typeRef.line, typeRef.column)
+        if not semanticTypeArgumentIsLinkable(result, linkTarget) {
+            if linkTarget.identityBase.startsWith("generic:") {
+                result.addError("E_LINK_TARGET", "generic Link target '" +
+                    linkTarget.base + "' needs the bound '" +
+                    linkTarget.base + ": Linkable'", typeRef.file,
+                    typeRef.line, typeRef.column)
+            } else {
+                result.addError("E_LINK_TARGET", "Link target '" +
+                    linkTarget.base + "' is not a @linkable class; declare " +
+                    "it with @linkable", typeRef.file, typeRef.line,
+                    typeRef.column)
+            }
             valid = false
         }
     }
@@ -264,6 +284,17 @@ fun resolveSemanticTypeRef(result: LexicalSemanticResult, typeRef: TypeRef,
         i = 0
         while i < typeRef.arguments.length() {
             let argumentIdentity = typeRef.arguments[i].canonicalIdentity()
+            if result.registry.genericParameterHasLifecycleBoundAtForOwner(
+                resolvedBase, i, "Linkable") and
+                not semanticTypeArgumentIsLinkable(result,
+                    typeRef.arguments[i]) {
+
+                result.addError("E_LINK_TARGET", "type argument '" +
+                    argumentIdentity + "' is not a @linkable class, which '" +
+                    typeRef.base + "' requires", typeRef.arguments[i].file,
+                    typeRef.arguments[i].line, typeRef.arguments[i].column)
+                valid = false
+            }
             if result.registry.genericParameterHasLifecycleBoundAtForOwner(
                 resolvedBase, i, "Send") and
                 result.registry.lifecycleIdentityPropertyState(genericOwner,
