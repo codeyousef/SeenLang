@@ -618,18 +618,43 @@ fun bcTruncateLoans(bc: BorrowCheck, count: Int) r: Void {
     }
 }
 
+// Remove the loans of one kind (0 binding, 1 loop, 2 call) at or above
+// `first`: for kind 0 those whose holder index is at least `owner`, for
+// kind 2 those of call `owner`. The other loans keep their order. A binding
+// loan can sit above a loop or call loan (a `var` borrow that is re-pointed
+// inside a loop gains loans there), so removal is a filter, not a cut.
+fun bcRemoveLoans(bc: BorrowCheck, first: Int, kind: Int, owner: Int)
+    r: Void {
+
+    var write = first
+    var read = first
+    let count = bc.lPaths.length()
+    while read < count {
+        var drop = bc.lKind[read] == kind
+        if drop and kind == 0 and bc.lHolder[read] < owner { drop = false }
+        if drop and kind == 2 and bc.lCall[read] != owner { drop = false }
+        if not drop {
+            if write != read {
+                bc.lPaths[write] = bc.lPaths[read]
+                bc.lExclusive[write] = bc.lExclusive[read]
+                bc.lHolder[write] = bc.lHolder[read]
+                bc.lKind[write] = bc.lKind[read]
+                bc.lCall[write] = bc.lCall[read]
+                bc.lLines[write] = bc.lLines[read]
+                bc.lColumns[write] = bc.lColumns[read]
+                bc.lWhat[write] = bc.lWhat[read]
+            }
+            write = write + 1
+        }
+        read = read + 1
+    }
+    bcTruncateLoans(bc, write)
+}
+
 fun bcEndScope(bc: BorrowCheck) r: Void {
     if bc.scopeStarts.length() == 0 { return }
     let start = bc.scopeStarts[bc.scopeStarts.length() - 1]
-    // Loans are pushed in creation order, so the loans of the bindings that
-    // leave scope are at the end.
-    var keep = bc.lPaths.length()
-    while keep > 0 and bc.lKind[keep - 1] == 0 and
-        bc.lHolder[keep - 1] >= start {
-
-        keep = keep - 1
-    }
-    bcTruncateLoans(bc, keep)
+    bcRemoveLoans(bc, 0, 0, start)
     while bc.bNames.length() > start {
         bc.bNames.pop()
         bc.bTokens.pop()
@@ -3063,7 +3088,7 @@ fun bcEvalCall(bc: BorrowCheck, expression: ParserExpressionNode) r: Void {
         }
     }
     bcTruncateHolds(bc, holdMark)
-    bcTruncateLoans(bc, loanMark)
+    bcRemoveLoans(bc, loanMark, 2, serial)
     bcFlushPending(bc, pendingMark)
 }
 
@@ -3077,12 +3102,66 @@ fun bcEvalStore(bc: BorrowCheck, target: ParserExpressionNode,
     bcEvalPlace(bc, target, 2, "assign to", bcText(bc, whole, 0), false, 0)
 }
 
+// `cur = place` for a borrow declared with `var`: the binding is pointed at
+// another place. It keeps every loan it already holds and gains the loans
+// of the new place, so everything it has ever pointed at stays protected
+// while it is live. A place reached through the binding itself
+// (`cur = cur.next`) lies inside what it already borrows.
+fun bcRepointBorrow(bc: BorrowCheck, binding: Int,
+    expression: ParserExpressionNode) r: Void {
+
+    let name = bc.bNames[binding]
+    let text = bcText(bc, expression, 0)
+    if expression.operands.length() == 0 { return }
+    let value = expression.operands[0]
+    if value.kind == "Literal" {
+        bcUseName(bc, name, false)
+        return
+    }
+    if bcInitializerKind(bc, value) != 2 {
+        let message = "borrow " + bcQuote(name) + " cannot be given an " +
+            "owned value: it would be both a borrow and an owner" +
+            bcNote(bcBindingDescription(bc, binding)) +
+            bcNote("assignment, " + bcPosition(bc.currentLine,
+                bc.currentColumn) + ": " + bcQuote(text) + " assigns a " +
+                "fresh or moved value, which nothing would ever drop") +
+            bcHelp("declare a separate owner with `let` for the new " +
+                "value, or assign a place to borrow from")
+        bcReport(bc, "E_BORROW_MIXED_INIT", message, bc.currentLine,
+            bc.currentColumn)
+        bcEval(bc, value, 0)
+        bcUseName(bc, name, false)
+        return
+    }
+    bcEval(bc, value, 1)
+    let paths = Array<String>()
+    let exclusives = Array<Int>()
+    bcCollectHolds(bc, value, false, paths, exclusives)
+    var i = 0
+    while i < paths.length() {
+        if bcRootOf(paths[i]) != bc.bTokens[binding] {
+            bcAddBindingLoan(bc, binding, paths[i], false,
+                bcQuote(text) + " borrows " + bcQuote(bcDisplay(paths[i])))
+        }
+        i = i + 1
+    }
+    bcUseName(bc, name, false)
+}
+
 fun bcEvalAssignment(bc: BorrowCheck, expression: ParserExpressionNode)
     r: Void {
 
     let name = expression.variableName
     let binding = bcLookup(bc, name)
     let text = bcText(bc, expression, 0)
+    if binding >= 0 and bc.bKinds[binding] == 2 and
+        bc.bMutable[binding] == 1 and
+        not bcFlagSet(bc.bFlags[binding], bcFlagParameter()) and
+        not bcFlagSet(bc.bFlags[binding], bcFlagLoopVariable()) {
+
+        bcRepointBorrow(bc, binding, expression)
+        return
+    }
     if expression.operands.length() > 0 {
         let value = expression.operands[0]
         if binding < 0 {
@@ -3132,16 +3211,14 @@ fun bcEvalAssignment(bc: BorrowCheck, expression: ParserExpressionNode)
     if kind == 2 and not bcFlagSet(bc.bFlags[binding], bcFlagParameter()) and
         not bcFlagSet(bc.bFlags[binding], bcFlagLoopVariable()) {
 
-        // A borrow binding borrows one place for its whole life; the loans
-        // it holds cannot follow a new target.
-        let message = "cannot re-point borrow " + bcQuote(name) +
-            " at another place" +
+        // Only a borrow declared with `var` may be pointed elsewhere.
+        let message = "cannot assign twice to immutable borrow " +
+            bcQuote(name) +
             bcNote(bcBindingDescription(bc, binding)) +
-            bcNote("assignment, " + bcPosition(bc.currentLine,
+            bcNote("second assignment, " + bcPosition(bc.currentLine,
                 bc.currentColumn) + ": " + bcQuote(text)) +
-            bcHelp("bind a new borrow with `let` for each place, walk the " +
-                "structure by index, or use a `Link<T>` cursor, which is " +
-                "a Copy value that may be reassigned")
+            bcHelp("declare it with `var " + name + "` to point it at " +
+                "another place later")
         bcReport(bc, "E_BORROW_IMMUTABLE", message, bc.currentLine,
             bc.currentColumn)
         return
@@ -3864,7 +3941,7 @@ fun bcStatement(bc: BorrowCheck, statement: StatementNode) r: Void {
     bcBlock(bc, statement.loopBody)
     bcEndScope(bc)
     if enteredRegion { bc.regionDepth = bc.regionDepth - 1 }
-    if loopLoans { bcTruncateLoans(bc, loanMark) }
+    if loopLoans { bcRemoveLoans(bc, loanMark, 1, 0) }
 }
 
 // ---------------------------------------------------------------------------
