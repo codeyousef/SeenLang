@@ -72,9 +72,53 @@ fun safetyUnmigratedModuleCount() r: Int {
     return g_safetyUnmigratedNames.length()
 }
 
+// BEGIN INTERNAL MIGRATION CHECK OVERRIDE
+// Development only (FEL-3128). SEEN_INTERNAL_MIGRATION_CHECK holds a
+// comma-separated list of module identity prefixes. A listed module whose
+// identity starts with one of them is checked with all rules although its
+// line is still on the unmigrated list, so a migration can be iterated on
+// without rebuilding the compiler for every list edit. It can only add
+// checks, never remove one. Not a user feature: the release gate
+// (tests/misc_root_tests/seen_safety_migration_release_gate.sh) fails while
+// this block or its variable exists.
+var g_safetyCheckPrefixes: Array<String> = Array<String>()
+var g_safetyCheckPrefixesLoaded: Int = 0
+
+fun safetyMigrationCheckForced(moduleName: String) r: Bool {
+    if g_safetyCheckPrefixesLoaded == 0 {
+        g_safetyCheckPrefixesLoaded = 1
+        let spec = getOrDefault("SEEN_INTERNAL_MIGRATION_CHECK", "")
+        var segmentStart = 0
+        var i = 0
+        while i <= spec.length() {
+            var atBreak = false
+            if i == spec.length() {
+                atBreak = true
+            } else {
+                if spec.byteAt(i) == 44 { atBreak = true }
+            }
+            if atBreak {
+                if i > segmentStart {
+                    g_safetyCheckPrefixes.push(spec.substring(segmentStart, i))
+                }
+                segmentStart = i + 1
+            }
+            i = i + 1
+        }
+    }
+    var p = 0
+    while p < g_safetyCheckPrefixes.length() {
+        if moduleName.startsWith(g_safetyCheckPrefixes[p]) { return true }
+        p = p + 1
+    }
+    return false
+}
+// END INTERNAL MIGRATION CHECK OVERRIDE
+
 // True when the identity names a module on the unmigrated list.
 fun safetyUnmigratedListContains(moduleName: String) r: Bool {
     if moduleName == "" { return false }
+    if safetyMigrationCheckForced(moduleName) { return false }
     safetyEnsureUnmigratedList()
     var i = 0
     while i < g_safetyUnmigratedNames.length() {

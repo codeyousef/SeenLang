@@ -37,6 +37,19 @@ if [ -f "$SAFETY_MODE" ]; then
         report "the unmigrated-module list section still exists in safety_mode.seen"
 fi
 
+# 1b. Development-only migration check override (FEL-3128).
+if [ -f "$SAFETY_MODE" ] &&
+    grep -q -e 'INTERNAL MIGRATION CHECK OVERRIDE' \
+        -e 'SEEN_INTERNAL_MIGRATION_CHECK' "$SAFETY_MODE"; then
+    report "the development-only SEEN_INTERNAL_MIGRATION_CHECK override still exists in safety_mode.seen"
+fi
+override_files=$(git grep -l -F SEEN_INTERNAL_MIGRATION_CHECK -- . ":!$SELF" \
+    ':!docs' ':!compiler_seen/src/typechecker/safety_mode.seen' || true)
+if [ -n "$override_files" ]; then
+    report "the development-only SEEN_INTERNAL_MIGRATION_CHECK override is still referenced by:"
+    printf '%s\n' "$override_files" | sed 's/^/    /' >&2
+fi
+
 # 2. Internal test switch.
 switch_files=$(git grep -l -F "$SWITCH" -- . ":!$SELF" ':!docs' || true)
 if [ -n "$switch_files" ]; then
