@@ -280,16 +280,25 @@ fun dropNoteLetBindingState(ctx: CodegenLoweringContext,
 }
 
 // own parameters are owners of the callee: dropped at its exits unless
-// moved on (D6).
-fun dropRegisterOwnParamsState(fn: FunctionNode, varNames: Array<String>,
-    varRegs: Array<String>, varTypes: Array<String>) r: Void {
+// moved on (D6). Whether a parameter owns is read from the same table the
+// call sites use (dropCalleeOwnsArgumentState), so the caller that empties
+// its slot and the callee that drops can never disagree.
+fun dropRegisterOwnParamsState(fn: FunctionNode, implFuncName: String,
+    varNames: Array<String>, varRegs: Array<String>,
+    varTypes: Array<String>) r: Void {
 
     if not dropGlueActive() { return }
+    if fn.params.length() == 0 { return }
+    var receiverOffset = 0
+    if fn.params[0].name == "this" or fn.params[0].name == "self" {
+        receiverOffset = 1
+    }
     var paramIdx = 0
     while paramIdx < fn.params.length() {
         let param = fn.params[paramIdx]
-        let rawType = param.paramType.typeName
-        if rawType.startsWith("own:") or rawType.startsWith("move:") {
+        if dropCalleeOwnsArgumentState(implFuncName,
+            paramIdx - receiverOffset) {
+
             let idx = findActiveVariableIndexWithGlobalStateImpl(varNames,
                 param.name)
             if idx >= 0 and idx < varRegs.length() and
