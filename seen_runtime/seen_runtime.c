@@ -4856,6 +4856,15 @@ int64_t seen_char_at(SeenString s, int64_t index) {
     int64_t codepoint_idx = 0;
     int64_t byte_idx = 0;
 
+    // ASCII bytes are one code point each: skip whole words of them at once.
+    while (codepoint_idx + 8 <= index && byte_idx + 8 <= s.len) {
+        uint64_t word;
+        memcpy(&word, data + byte_idx, sizeof(word));
+        if (word & 0x8080808080808080ull) break;
+        byte_idx += 8;
+        codepoint_idx += 8;
+    }
+
     // Iterate through UTF-8 codepoints until we reach the desired index
     while (byte_idx < s.len && codepoint_idx < index) {
         unsigned char c = data[byte_idx];
