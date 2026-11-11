@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# FEL-3119: borrow checker contract (design sections 3.3, 3.4, 3.5, 3.9).
+# FEL-3119: reference check contract (design sections 3.3, 3.4, 3.5, 3.9).
 # Every fixture under tests/fixtures/safety-borrow/invalid must be rejected
 # with the code named on its first line, by a diagnostic that names both
 # conflicting uses and suggests a fix; every fixture under happy/ must be
