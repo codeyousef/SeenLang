@@ -3,7 +3,30 @@
 Status: ABI published at tag `safety-link-abi`. Header: `seen_runtime/seen_link.h`.
 Implementation: `seen_runtime/seen_link.c` (compiled as part of `seen_runtime.c`).
 Specification: `docs/design/memory-safety-model.md` sections 3.6, 3.7, 7.
-`SEEN_LINK_ABI_VERSION` is 1.
+`SEEN_LINK_ABI_VERSION` is 2.
+
+### Changes from version 1 (tag `safety-link-abi`)
+
+For the compiler side (branch safety/links). Nothing else changed: the link
+encoding, the header offsets, the inline check, `link(x)` and A4 sequences,
+every other signature and the panic texts are as in version 1.
+
+1. `seen_link_alloc` returns **8-byte** aligned objects (was 16), the same
+   guarantee `seen_pool_alloc` gives class instances today.
+   `SEEN_LINK_OBJECT_ALIGNMENT` is 8; `SEEN_LINK_OBJECT_ALIGNMENT_MAX` is 16.
+   The header stays 8-byte aligned, so `load i16 ..., align 8` is still valid.
+2. New: `declare ptr @seen_link_alloc_aligned(i64, i64) nounwind` for a
+   `@linkable` class that needs 16-byte alignment (SIMD or 128-bit fields).
+   Alignment <= 8 behaves like `seen_link_alloc`; 16 gives 16; anything else
+   aborts.
+3. New: `declare i64 @seen_link_reclaimed_bytes() nounwind` (introspection).
+4. The 8 bytes before the header no longer belong to the allocator: the slot
+   is exactly header + object. Compiled code never read them.
+5. A header in a reclaimed page reads generation 0 (never live), see 1.1.
+
+Reason: with a 16-byte prefix a 16-byte node took a 32-byte slot, and a
+shuffled walk over 1M nodes was 1.5x slower than the same walk over a
+contiguous array (measurements in section 3). The slot is now 24 bytes.
 
 All integers are `i64`, all pointers are `ptr`, every function is `nounwind`.
 The `declare` lines below match the C signatures exactly; emit them verbatim
@@ -29,9 +52,14 @@ Object header, 8 bytes immediately before the object:
 | -6 | `i16` | pins | bit 15 exclusive, bits 0..14 shared count, `0xFFFF` free slot |
 | -4 | `i32` | owner_index | `Pool<T>` slot, `0xFFFFFFFF` none |
 
-Objects are 16-byte aligned. Storage is type-stable: a slot never moves, never
-changes size class and its memory is never returned to the OS, so loading the
-generation through any link that was ever valid is a defined read.
+The header is the whole per-object overhead: the slot is header + object,
+the payload is rounded up to a multiple of 8, and objects are 8-byte aligned
+(`seen_link_alloc_aligned(size, 16)` gives 16). Storage is type-stable: a slot
+never moves or changes size class, and its address range is never unmapped,
+so loading the generation through any link that was ever valid is a defined
+read. Segments are 256 KiB, aligned to their size (the allocator finds a
+slot's segment by masking the address), and come from 2 MiB-aligned arenas so
+that the kernel can back them with transparent huge pages.
 
 ### The 16-bit generation: wraparound risk and mitigation
 
@@ -46,19 +74,45 @@ most 65534 objects and no generation is ever reused, so a stale link can never
 match. Detection is deterministic, not probabilistic. Generation 0 is never
 live either, so a zero-filled page reads as "no object".
 
-Cost of the mitigation: retired slots are permanent. The loss is one slot per
-65534 drops of that slot, i.e. `slot_bytes / 65534` bytes per link allocation
-in the worst case (every allocation reuses a slot). For a 64-byte object
-(80-byte slot) that is 0.0012 bytes per allocation: 10 million link
-allocate/drop pairs per second leak about 12 KiB/s, about 1 GiB per day. A
-workload at 100 thousand pairs per second loses about 10 MiB per day. This is
-real and unbounded for a process that churns links forever at a high rate. Not
-implemented, possible later without an ABI change: when every slot of a slab
-is retired, return its pages with `madvise(MADV_DONTNEED)`; the header then
-reads 0, which is never a live generation, so checks stay correct and the cost
-becomes address space only (128 TiB of user space lasts centuries at the rate
-above). `seen_link_retired_count()` exposes the count so a long-running
-program can watch it.
+A link can never carry generation 0 or 0xFFFF, because `seen_link_make` copies
+a live header generation. The check therefore needs only its one compare,
+including against reclaimed pages, which read 0.
+
+### 1.1 Reclaiming retired slots
+
+Retirement alone leaks one slot per 65534 drops of that slot: about 1 GiB a
+day at 10 million link allocate/drop pairs per second. Retired memory is now
+returned to the OS, without widening the generation and without scanning for
+links.
+
+Scheme. Each segment counts, per reclaim unit (4 KiB, or the OS page size if
+larger), the slots overlapping that unit that are not retired. A slot is
+counted out of every unit it overlaps when it retires. When a unit's count
+reaches 0, every slot touching it is retired, so no live object, free-list
+link or future allocation can be there. The unit is then reset to fresh zero
+pages: `madvise(MADV_DONTNEED)` on Linux, a fixed anonymous remap on macOS,
+decommit plus recommit on Windows. Its bytes go back to the Seen memory
+budget. Unit 0 of a segment holds the segment header and is never reset. A
+dedicated (single-object) segment returns everything but its first unit when
+its slot retires.
+
+Why it is sound. The allocator never writes to a reset unit again and never
+hands out an address in it again. Stale links into it read generation 0,
+which no link carries, so they stay dead forever. Reads stay defined because
+the range stays mapped. No epoch or sweep is needed: the proof that no link
+can match is that the address is never reissued.
+
+Bounds.
+- Memory that is retired but not yet returned lies only in units that still
+  overlap a non-retired slot (live, free, or not yet carved). That is at most
+  two units per such slot, so it is bounded by the peak object population,
+  not by how long the program runs or how much it churns.
+- Address space is consumed only by fully retired units: `stride / 65534`
+  bytes per allocation. For a 24-byte slot at 10 million allocations per
+  second that is about 3.7 KB/s, so 128 TiB of user address space lasts more
+  than 1000 years.
+
+`seen_link_retired_count()` and `seen_link_reclaimed_bytes()` expose both.
 
 ### Address width and the fat fallback
 
@@ -97,6 +151,8 @@ declare i64  @seen_link_abi_encoding() nounwind
 declare i64  @seen_link_live_count() nounwind
 declare i64  @seen_link_retired_count() nounwind
 declare i64  @seen_link_reserved_bytes() nounwind
+declare i64  @seen_link_reclaimed_bytes() nounwind
+declare ptr  @seen_link_alloc_aligned(i64, i64) nounwind
 ```
 
 Do not add `readonly`, `noalias` or `nonnull` beyond what is written here
@@ -107,7 +163,8 @@ may panic.
 
 | Function | Use | Behaviour | Cost |
 |---|---|---|---|
-| `seen_link_alloc(size)` | constructor of a `@linkable` class, instead of `seen_pool_alloc`/`seen_checked_malloc` | Returns a 16-aligned object with header set (live generation, no pins, no owner). **Not zero-filled**; zero it as after `seen_pool_alloc`. Never NULL. Never region-routed. | thread-local free-list pop; no lock |
+| `seen_link_alloc(size)` | constructor of a `@linkable` class, instead of `seen_pool_alloc`/`seen_checked_malloc` | Returns an 8-aligned object with header set (live generation, no pins, no owner). **Not zero-filled**; zero it as after `seen_pool_alloc`. Never NULL. Never region-routed. | thread-local free-list pop; no lock |
+| `seen_link_alloc_aligned(size, align)` | constructor of a `@linkable` class whose fields need 16-byte alignment | As `seen_link_alloc`, 16-aligned when `align` is 16 (stride is a multiple of 16). | same |
 | `seen_link_free(obj)` | drop glue of a `@linkable` class, after field drops | Panics `link.borrowed` if pinned. Generation += 1; retires the slot at 0xFFFF. Aborts on double free or a non-link pointer. NULL is a no-op. | two header stores, one push |
 | `seen_link_make(obj)` | `link(x)` | `(generation << 48) \| obj`. Inline it. NULL gives 0. | one 16-bit load |
 | `seen_link_check(link)` | out-of-line instant check | Object, or panic `link.stale` (also for 0). | see inline form |
@@ -255,29 +312,57 @@ outgrows its first chunk does not pay page faults again each time.
 
 ### Measured cost
 
-`tests/compiler_regressions/seen_link_bench.c`, clang -O3, x86-64, best of 7
-rounds (run by `tests/misc_root_tests/seen_link_runtime_abi.sh`, not gated):
+AMD Ryzen 9 7950X3D, clang -O3, best of 7 rounds, pinned to one core
+(`taskset -c 2`, the 96 MB V-cache die, unless noted). "Before" is version 1
+(commit e5614b11). Both benchmarks run in
+`tests/misc_root_tests/seen_link_runtime_abi.sh` and are not gated.
+
+Pointer chase (`tests/compiler_regressions/seen_link_chase_bench.c`): a
+linked list of 16-byte nodes `{value, next}`, ns per hop. "Array + index" is
+the Rust equivalent (`Vec<Node>` plus `usize` with a bounds check); "pool
+pointer" is an unchecked pointer to a `seen_pool_alloc(16)` object; "link" is
+a checked link with the inline check.
+
+| Walk | Array + index | Pool pointer | Link before (32 B slot) | Link now (24 B slot) |
+|---|---|---|---|---|
+| 1M nodes, allocation order | 1.45 | 1.08 | 1.42 | 1.49 |
+| 1M nodes, shuffled | 12.9 | 15.9 | 19.2 | 13.2 |
+| 1M nodes, shuffled, 32 MB L3 die (cpu 14) | 12.0 | 15.5 | 46-55 | 12.4-13.6 |
+| 8M nodes, shuffled (DRAM) | 43 | 51 | 92 | 69 |
+| 8M nodes, shuffled (DRAM), cpu 14 | 100 | 110 | 117 | 103 |
+
+Links now match the array within noise while the list fits in cache, and beat
+the pool pointer. The pool pointer is slower than the array because its
+malloc'd slabs never get huge pages, so a random walk misses the TLB; link
+arenas do get them. At 8M nodes on the V-cache die links stay 1.6x the array.
+The cause is footprint: 192 MB of slots against 128 MB of array, and the
+96 MB cache holds more of the array. Rust's `Rc<RefCell<Node>>` (at least 40
+bytes per node) has a larger footprint than either.
+
+Operations (`tests/compiler_regressions/seen_link_bench.c`, ns/op, unpinned
+run inside the capped regression script):
 
 | Operation | ns/op |
 |---|---|
-| field read through a raw pointer | 1.37 |
-| field read through a link, inline check | 1.34 |
-| field read through a link, `seen_link_check()` call | 1.46 |
-| `seen_link_is_alive()` | 1.58 |
-| pin shared + release | 2.43 |
-| pin exclusive + release | 2.19 |
-| `seen_link_alloc(48)` + `seen_link_free` | 5.80 |
-| `seen_pool_alloc(48)` + `seen_pool_free`, before this work | 6.52 |
-| `seen_pool_alloc(48)` + `seen_pool_free`, now | 6.78 |
-| `seen_checked_malloc(256)` + free, before / now | 15.9 / 15.8 |
-| `seen_pool_alloc(48)` inside a routed region (65536 objects, incl. exit) | 3.7 |
+| field read through a raw pointer | 1.30 |
+| field read through a link, inline check | 1.44 |
+| field read through a link, `seen_link_check()` call | 1.29 |
+| `seen_link_is_alive()` | 1.47 |
+| pin shared + release | 2.18 |
+| pin exclusive + release | 2.18 |
+| `seen_link_alloc(48)` + `seen_link_free` | 5.32 |
+| `seen_pool_alloc(48)` + `seen_pool_free` | 6.77 |
+| `seen_checked_malloc(256)` + free | 16.0 |
+| `seen_pool_alloc(48)` inside a routed region (65536 objects, incl. exit) | 3.6 |
 | region enter + exit, empty | 22 |
-| heap pool alloc + free while a region is live | 8.7 |
 
-The inline check is within noise of the unchecked read in this loop (the
-header shares a cache line with the object). The routing test adds about
-0.25 ns (4%) to a pool allocate/free pair outside any region; `malloc`-backed
-allocation is unchanged.
+Allocating 65536 link objects and then freeing them all, pinned: allocation
+costs the same as version 1, about 1.6-2.0 ns. Free costs about 0.6 ns more
+for 48-byte objects and about 1 ns more for 16-byte objects. The extra time
+is the exact slot validation: the segment-header read plus a
+multiply-and-compare that rejects any pointer inside a link segment that is
+not a carved slot. Version 1 had only a per-slot magic word, which rejected
+such pointers only probabilistically.
 
 ## 4. Changes to the existing region handle API (`seen_region.h`)
 
