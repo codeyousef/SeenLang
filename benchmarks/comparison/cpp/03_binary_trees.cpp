@@ -1,96 +1,79 @@
 // Binary Trees Benchmark
-// Same flattened algorithm as Seen: stores child check values, not pointers
-// min_depth=4, max_depth=20
-#include <cstdio>
+// Port of the Seen reference benchmarks/production/03_binary_trees.seen.
+// Real binary trees: every node is one individual heap allocation (global
+// operator new) and owns two nullable child pointers; nodes hold nothing but
+// the two child links. Every tree is freed by walking it (free_tree), one
+// delete per node. Parameters: min_depth = 4, max_depth = 18.
+// Checksum = total number of nodes counted by walking every tree.
+// Single-shot protocol: one `Checksum:` line, no timing, no warmup.
+// Differences from Seen: Seen's Option<TreeNode> is a nullable owning
+// reference; here it is a plain pointer that is nullptr for "None".
 #include <cstdint>
-#include <chrono>
+#include <cstdio>
 
 struct TreeNode {
-    int64_t item;
-    int64_t left_val;
-    int64_t right_val;
-    bool has_left;
-    bool has_right;
+    TreeNode* left;
+    TreeNode* right;
 };
 
-static TreeNode* tree_new_leaf(int64_t item) {
-    return new TreeNode{item, 0, 0, false, false};
+static TreeNode* bottom_up_tree(int64_t depth) {
+    TreeNode* node = new TreeNode{nullptr, nullptr};
+    if (depth > 0) {
+        node->left = bottom_up_tree(depth - 1);
+        node->right = bottom_up_tree(depth - 1);
+    }
+    return node;
 }
 
-static TreeNode* tree_with_children(int64_t item, int64_t left_check, int64_t right_check) {
-    return new TreeNode{item, left_check, right_check, true, true};
+static int64_t item_check(const TreeNode* node) {
+    if (node->left == nullptr) {
+        return 1;
+    }
+    return 1 + item_check(node->left) + item_check(node->right);
 }
 
-static int64_t tree_check(const TreeNode* n) {
-    int64_t result = n->item;
-    if (n->has_left) result += n->left_val;
-    if (n->has_right) result -= n->right_val;
+static void free_tree(TreeNode* node) {
+    if (node->left != nullptr) {
+        free_tree(node->left);
+        free_tree(node->right);
+    }
+    delete node;
+}
+
+static int64_t power_of_two(int64_t n) {
+    int64_t result = 1;
+    for (int64_t i = 0; i < n; i++) {
+        result *= 2;
+    }
     return result;
 }
 
-static TreeNode* make_tree(int64_t depth) {
-    if (depth == 0) return tree_new_leaf(0);
-    TreeNode* left = make_tree(depth - 1);
-    TreeNode* right = make_tree(depth - 1);
-    int64_t lc = tree_check(left);
-    int64_t rc = tree_check(right);
-    delete left;
-    delete right;
-    return tree_with_children(0, lc, rc);
-}
-
 static int64_t run_binary_trees(int64_t min_depth, int64_t max_depth) {
-    int64_t stretch_depth = max_depth + 1;
-    TreeNode* stretch_tree = make_tree(stretch_depth);
-    int64_t stretch_check = tree_check(stretch_tree);
-    delete stretch_tree;
+    TreeNode* stretch_tree = bottom_up_tree(max_depth + 1);
+    int64_t total_check = item_check(stretch_tree);
+    free_tree(stretch_tree);
 
-    TreeNode* long_lived_tree = make_tree(max_depth);
-    int64_t total_check = stretch_check;
+    TreeNode* long_lived_tree = bottom_up_tree(max_depth);
 
     for (int64_t depth = min_depth; depth <= max_depth; depth += 2) {
-        int64_t iterations = 1LL << (max_depth - depth + min_depth);
+        const int64_t iterations = power_of_two(max_depth - depth + min_depth);
         int64_t check = 0;
         for (int64_t i = 0; i < iterations; i++) {
-            TreeNode* temp = make_tree(depth);
-            check += tree_check(temp);
-            delete temp;
+            TreeNode* temp_tree = bottom_up_tree(depth);
+            check += item_check(temp_tree);
+            free_tree(temp_tree);
         }
         total_check += check;
     }
 
-    total_check += tree_check(long_lived_tree);
-    delete long_lived_tree;
+    total_check += item_check(long_lived_tree);
+    free_tree(long_lived_tree);
     return total_check;
 }
 
 int main() {
-    int64_t min_depth = 4;
-    int64_t max_depth = 20;
-
-    printf("Binary Trees Benchmark\n");
-    printf("Max depth: %ld\n", (long)max_depth);
-
-    printf("Warming up (1 run at depth 16)...\n");
-    (void)run_binary_trees(min_depth, 16);
-
-    printf("Running measured iterations...\n");
-    int iterations = 3;
-    double min_time = 1e18;
-    int64_t result_check = 0;
-
-    for (int i = 0; i < iterations; i++) {
-        auto start = std::chrono::high_resolution_clock::now();
-        int64_t check = run_binary_trees(min_depth, max_depth);
-        auto end = std::chrono::high_resolution_clock::now();
-        double elapsed = std::chrono::duration<double, std::milli>(end - start).count();
-        if (elapsed < min_time) {
-            min_time = elapsed;
-            result_check = check;
-        }
-    }
-
-    printf("Checksum: %ld\n", (long)result_check);
-    printf("Min time: %.6f ms\n", min_time);
+    const int64_t min_depth = 4;
+    const int64_t max_depth = 18;
+    std::printf("Checksum: %lld\n", static_cast<long long>(run_binary_trees(min_depth, max_depth)));
     return 0;
 }
