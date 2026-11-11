@@ -219,6 +219,7 @@ import typechecker.ownership_checker.{checkOwnershipModule as _seedCheckOwnershi
 import typechecker.liveness.{computeFunctionLiveness as _seedComputeFunctionLiveness}
 import typechecker.borrow_checker.{checkBorrowsModule as _seedCheckBorrowsModule}
 import typechecker.unsafe_checker.{checkUnsafeModule as _seedCheckUnsafeModule}
+import typechecker.region_checker.{checkRegionsModule as _seedCheckRegionsModule}
 import codegen.ir_drop_glue.{dropGlueActive as _seedDropGlueActive}
 import codegen.ir_link_gen.{isLinkTypeName as _seedIsLinkTypeName}
 import release.compatibility.{CompatibilityManifest as _seedCompatibilityManifest,
@@ -9538,6 +9539,7 @@ fun collectModulePaths(inputFile: String, quiet: Bool) r: Array<String> {
         modules.push("typechecker.liveness")
         modules.push("typechecker.borrow_checker")
         modules.push("typechecker.unsafe_checker")
+        modules.push("typechecker.region_checker")
         modules.push("codegen.ir_drop_glue")
         modules.push("codegen.ir_link_gen")
         modules.push("codegen.gpu_call_plan_model")
@@ -11353,7 +11355,7 @@ fun checkEnumExhaustivenessStatement(result: FrontendResult, modulePath: String,
     }
 
     if stmt.kind == "Unsafe" or stmt.kind == "Region" or
-        stmt.kind == "ComptimeBlock" {
+        stmt.kind == "Outside" or stmt.kind == "ComptimeBlock" {
         checkEnumExhaustivenessBlock(result, modulePath, moduleProgram,
             modulePaths, frontends, stmt.thenBranch, boundNames, boundTypes,
             ownerClassName, funcLine)
@@ -11457,6 +11459,10 @@ fun isKnownCompilerBuiltinCallName(callName: String) r: Bool {
     if callName == "debug_assert" or callName == "abort" or
         callName == "__default" or
         callName.startsWith("__default<") {
+        return true
+    }
+    // promote(v): copy a value out of a region (FEL-3120).
+    if callName == "promote" {
         return true
     }
     if callName == "str_to_cstr" or callName == "cstr_to_str" or
@@ -12324,7 +12330,7 @@ fun checkUnresolvedFreeCallStatement(result: FrontendResult,
     }
 
     if stmt.kind == "Unsafe" or stmt.kind == "Region" or
-        stmt.kind == "ComptimeBlock" {
+        stmt.kind == "Outside" or stmt.kind == "ComptimeBlock" {
         checkUnresolvedFreeCallBlock(result, modulePath, moduleProgram,
             stmt.thenBranch, boundNames, boundTypes, ownerClassName, funcLine)
         return
