@@ -47,6 +47,7 @@ typedef struct SeenRegion {
     int active;                     // Whether region is active
     const char* name;               // Debug name for the region
     struct SeenPinningAttrs* pinning_attrs;  // VSD pinning attributes (optional)
+    int64_t handle_count;           // Live generational handles into this region
 } SeenRegion;
 
 // ============================================================================
@@ -123,13 +124,28 @@ void __seen_region_gpu_unmap(SeenRegion* region);
 // ============================================================================
 // Generational Handle Functions (for safe region references)
 // ============================================================================
+//
+// The handle table is process-wide and lock-protected. A table slot is
+// retired once its generation is used up, so generations never wrap and the
+// packed int64 form (seen_region_alloc_handle) loses no bits. When the table
+// has no usable slot, allocation returns the invalid handle
+// {region_id 0, generation 0, slot_index -1}.
+//
+// The region stack (push/pop/current) is per thread. These regions do not
+// route ordinary allocations; see seen_link.h (seen_region_scope_enter) for
+// regions that do.
 
 // Allocate memory and return a generational handle
 SeenRegionHandle __seen_region_alloc_handle(SeenRegion* region, int64_t size);
 
-// Dereference a handle to get the memory pointer
-// Returns NULL if handle is invalid (stale generation)
+// Dereference a handle to get the memory pointer.
+// A stale handle (its region was destroyed or reset), a handle of another
+// region or a malformed handle is a use-after-free: this panics
+// `region.stale` (one line on stderr, then abort). It never returns NULL.
 void* __seen_region_deref_handle(SeenRegionHandle handle);
+
+// Non-panicking form: returns NULL if the handle is not valid.
+void* __seen_region_try_deref_handle(SeenRegionHandle handle);
 
 // Check if a handle is still valid
 int __seen_region_handle_valid(SeenRegionHandle handle);

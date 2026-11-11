@@ -4,6 +4,7 @@ import codegen.simd_report.{appendBoundsLoopRecord}
 
 import parser.real_parser.{StatementNode, ParserExpressionNode}
 import str.string.{StringBuilder}
+import codegen.ir_drop_glue.{dropLoopEnter, dropLoopExit}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl, getFeatureBoundsCheckEnabledImpl}
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getBlockTerminatedWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl, getCurrentLoopCondLabelWithGlobalStateImpl, setCurrentLoopCondLabelWithGlobalStateImpl, getCurrentLoopEndLabelWithGlobalStateImpl, setCurrentLoopEndLabelWithGlobalStateImpl, getGlobalFuncNamesImpl, getGlobalFuncRetTypesImpl}
 import codegen.ir_codegen_metrics_state.{cseClear, g_inductionVarName}
@@ -450,7 +451,9 @@ fun generateWhileStatementState(ctx: CodegenLoweringContext,
     output.append(loopContext.bodyLabel + ":\n")
     cseClear()
     setBlockTerminatedWithGlobalStateImpl(false)
+    dropLoopEnter(getBoundedActiveVarCountWithGlobalStateImpl(varNames))
     lowerBlock(ctx, stmt.loopBody)
+    dropLoopExit()
     appendBoundsLoopRecord(output, loopContext.loopMetaId, stmt.line, stmt.column,
         "unsupported-loop-form", 0, getFeatureBoundsCheckEnabledImpl())
     let bodyTerminated =

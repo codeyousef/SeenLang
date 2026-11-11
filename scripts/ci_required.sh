@@ -2,6 +2,11 @@
 
 set -euo pipefail
 
+# Temporary (FEL-3125, design section 8): this repository's old-style suites
+# compile under the internal unmigrated switch. New memory-safety tests set it
+# to 0 themselves. The 0.23.0 release gate fails while this line exists.
+export SEEN_INTERNAL_UNMIGRATED_TESTS="${SEEN_INTERNAL_UNMIGRATED_TESTS:-1}"
+
 # Match the conventional GitHub-hosted Linux runner stack. Inheriting a
 # larger developer-shell limit can hide release-mode stack regressions.
 if ! ulimit -S -s 8192 2>/dev/null; then
@@ -175,7 +180,9 @@ bash -n \
     tests/misc_root_tests/seen_transitive_repr_c_aggregate_layout_contract.sh \
     tests/misc_root_tests/seen_repr_c_aggregate_array_push_contract.sh \
     tests/misc_root_tests/seen_class_destruction_accounting_contract.sh \
+    tests/misc_root_tests/seen_auto_drop_contract.sh \
     tests/misc_root_tests/seen_option_free_layout_contract.sh \
+    tests/misc_root_tests/seen_safety_mode_contract.sh \
     tests/misc_root_tests/seen_option_payload_width_contract.sh \
     tests/misc_root_tests/seen_result_string_unwrap_contract.sh \
     tests/misc_root_tests/seen_result_payload_pool_live_contract.sh \
@@ -410,6 +417,7 @@ tests/misc_root_tests/seen_native_boundaries_ledger.sh
 tests/misc_root_tests/seen_native_inventory_gate.sh
 tests/misc_root_tests/seen_sync_contract.sh
 tests/misc_root_tests/seen_sync_native_abi.sh
+tests/misc_root_tests/seen_link_runtime_abi.sh
 tests/misc_root_tests/seen_executor_native_abi.sh
 tests/misc_root_tests/seen_ci_workflow_contract.sh
 tests/misc_root_tests/seen_ci_containment_contract.sh

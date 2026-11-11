@@ -619,6 +619,10 @@ yet. It is not a user feature: it is not documented for users, not in
   rule. Every other module gets all rules.
 - Checks never change generated code, so migrating a module cannot break the
   bootstrap at run time.
+- Interim soundness gap: an unannotated parameter is `borrow` for every
+  callee, so a checked caller trusts an unmigrated, unchecked callee not to
+  keep or free such an argument. The release gate (8.4) closes the gap by
+  requiring an empty list.
 
 Engineers reach this state only through `moduleSafetyLevel(module)`
 (0 unmigrated, 2 all rules) and `dropModeEnabled()`

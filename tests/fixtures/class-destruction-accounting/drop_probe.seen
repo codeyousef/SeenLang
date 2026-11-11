@@ -1,0 +1,34 @@
+// Reports whether this compiler drops owned values automatically for a
+// program like this one. The contract script uses the answer to decide which
+// assertions apply while the temporary internal migration switch exists.
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+class ProbeValue {
+    var number: Int
+}
+
+fun allocateOnce(seed: Int) r: Int {
+    // The array calls into the runtime, so the optimizer cannot remove the
+    // allocations: without automatic drop this leaks on every call.
+    let values = Array<ProbeValue>()
+    values.push(ProbeValue{number: seed})
+    values.push(ProbeValue{number: seed + 1})
+    return values.length()
+}
+
+fun main() r: Int {
+    var total = allocateOnce(1)
+    let baseline = seen_memory_used_bytes()
+    var iteration = 0
+    while iteration < 64 {
+        total = total + allocateOnce(iteration)
+        iteration = iteration + 1
+    }
+    if total == 0 { return 1 }
+    if seen_memory_used_bytes() == baseline {
+        println("DROP_MODE=on")
+    } else {
+        println("DROP_MODE=off")
+    }
+    return 0
+}

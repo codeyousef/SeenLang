@@ -3,6 +3,7 @@ import codegen.ir_bounds_proof_state.{consumeBoundsProof}
 
 import parser.real_parser.{ParserExpressionNode, StatementNode}
 import str.string.{StringBuilder}
+import codegen.ir_autofree_state.{dropBeginOwnerOverwriteState, dropFinishOwnerOverwriteState, dropMoveOutOfExprState}
 import codegen.ir_assignment_move_driver.{applyMoveAssignmentSemanticsState, emitTriviallyCopyableAssignmentNoteState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
 import codegen.ir_codegen_global_state.{getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructLayoutsImpl}
@@ -131,10 +132,16 @@ fun tryGenerateFallbackAssignmentTargetState(
 
     if tryGenerateModuleConstantAssignmentState(ctx, output, varName,
         valueExpr) == 1 {
+        // A global or field now owns the value: a named owner source moves.
+        dropMoveOutOfExprState(output, valueExpr, varNames)
         return 1
     }
-    return tryGenerateImplicitThisFieldAssignmentState(ctx, output, varName,
-        valueExpr, varNames, varRegs, varTypes)
+    let implicitFieldAssigned = tryGenerateImplicitThisFieldAssignmentState(
+        ctx, output, varName, valueExpr, varNames, varRegs, varTypes)
+    if implicitFieldAssigned == 1 {
+        dropMoveOutOfExprState(output, valueExpr, varNames)
+    }
+    return implicitFieldAssigned
 }
 
 fun emitDistinctAssignmentTypeWarningState(
@@ -154,7 +161,8 @@ fun emitDistinctAssignmentTypeWarningState(
 
 fun emitLocalVariableAssignmentState(ctx: CodegenLoweringContext,
     output: StringBuilder, idx: Int, valueExpr: ParserExpressionNode,
-    varRegs: Array<String>, varTypes: Array<String>) r: String {
+    varNames: Array<String>, varRegs: Array<String>,
+    varTypes: Array<String>) r: String {
 
     let varType = varTypes[idx]
     let valueReg = generateAssignmentValueForSeenTypeState(ctx, valueExpr,
@@ -163,7 +171,13 @@ fun emitLocalVariableAssignmentState(ctx: CodegenLoweringContext,
     let valueSeenType = inferLoweredExpressionType(ctx, valueExpr)
     let storedValueReg = coerceAssignmentValueForLlvmTargetState(output,
         llvmType, valueSeenType, valueReg)
+    // D1(b): the old value of an owning local is dropped after the
+    // right-hand side was evaluated and stored; a named owner source moves.
+    let dropOldReg = dropBeginOwnerOverwriteState(ctx, output, varRegs[idx],
+        valueExpr, varNames, varTypes)
     emitStoreValueToPtrImpl(output, llvmType, storedValueReg, varRegs[idx])
+    dropFinishOwnerOverwriteState(output, varRegs[idx], dropOldReg)
+    dropMoveOutOfExprState(output, valueExpr, varNames)
     return varType
 }
 
@@ -183,7 +197,7 @@ fun generateAssignmentExprState(ctx: CodegenLoweringContext,
     }
 
     emitLocalVariableAssignmentState(ctx, output, idx, expr.operands[0],
-        varRegs, varTypes)
+        varNames, varRegs, varTypes)
 }
 
 fun generateAssignmentStatementState(ctx: CodegenLoweringContext,
@@ -205,7 +219,7 @@ fun generateAssignmentStatementState(ctx: CodegenLoweringContext,
     emitDistinctAssignmentTypeWarningState(ctx, output, varType,
         stmt.initializer, distinctTypeNames)
     emitLocalVariableAssignmentState(ctx, output, idx, stmt.initializer,
-        varRegs, varTypes)
+        varNames, varRegs, varTypes)
     applyMoveAssignmentSemanticsState(output, varNames, varRegs, varTypes,
         stmt.initializer)
     emitTriviallyCopyableAssignmentNoteState(output, varType)

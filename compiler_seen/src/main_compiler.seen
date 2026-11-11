@@ -212,7 +212,9 @@ import bootstrap.owned_frontend.{OwnedFrontend as _seedOwnedFrontend}
 import typechecker.gpu_module_frontend.{gpuCheckModule as _seedGpuCheckModule}
 // Memory-safety modules (FEL-3125): bridge imports for builders whose curated
 // module list predates them.
-import typechecker.safety_mode.{moduleSafetyLevel as _seedModuleSafetyLevel}
+import typechecker.safety_mode.{moduleSafetyLevel as _seedModuleSafetyLevel,
+    classifyModuleSafety, setModuleSafetyLevel, setDropModeEnabled,
+    dropModeEnabled, safetyUnmigratedTestSwitchOn}
 import typechecker.ownership_rules.{effectiveParameterConvention as _seedEffectiveParameterConvention}
 import typechecker.local_types.{resolveLocalTypes as _seedResolveLocalTypes}
 import typechecker.ownership_checker.{checkOwnershipModule as _seedCheckOwnershipModule}
@@ -758,6 +760,8 @@ fun runtimeSourceSignatureForCache() r: String {
     input = hashString(input + "\n" + runtimeSourceContentForCache("seen_runtime/src/arm_vector_abi.h"))
     input = hashString(input + "\n" + runtimeSourceContentForCache("seen_runtime/seen_region.c"))
     input = hashString(input + "\n" + runtimeSourceContentForCache("seen_runtime/seen_region.h"))
+    input = hashString(input + "\n" + runtimeSourceContentForCache("seen_runtime/seen_link.c"))
+    input = hashString(input + "\n" + runtimeSourceContentForCache("seen_runtime/seen_link.h"))
     input = hashString(input + "\n" + runtimeSourceContentForCache("seen_runtime/seen_gpu.c"))
     input = hashString(input + "\n" + runtimeSourceContentForCache("seen_runtime/seen_gpu.h"))
     input = hashString(input + "\n" + runtimeSourceContentForCache("seen_runtime/seen_hotreload.c"))
@@ -1062,6 +1066,9 @@ fun buildCacheSignature(profile: String, language: String, targetCpu: String, si
     sanitizePolicy: String, pgoMode: String, pgoPath: String,
     effectiveTarget: String, panicOnOverflow: Bool) r: String {
     var signature = "cache-v5"
+    if safetyUnmigratedTestSwitchOn() {
+        signature = signature + "|unmigratedTests=1"
+    }
     signature = signature + "|layoutAbi=" + compilerLayoutAbiIdentity()
     signature = signature + "|objectCacheAbi=" +
         compilerObjectCacheAbiIdentity()
@@ -8093,6 +8100,7 @@ fun registerLexicalSemanticAggregateDomains(inputFile: String,
     let entryRoot = getSourceDir(entryManifest)
     let entryModules = extractTomlProjectModules(entryContent)
     let entryBuild = extractTomlBuildEntry(entryContent)
+    var unmigratedModuleCount = 0
     var moduleIndex = 0
     while moduleIndex < modulePaths.length() {
         let modulePath = modulePaths[moduleIndex]
@@ -8102,13 +8110,25 @@ fun registerLexicalSemanticAggregateDomains(inputFile: String,
 
             ownerManifest = entryManifest
         }
+        let moduleIdentity = lexicalSemanticModuleIdentity(modulePath)
         if ownerManifest != "" {
-            registry.registerAggregateModule(
-                lexicalSemanticModuleIdentity(modulePath),
+            registry.registerAggregateModule(moduleIdentity,
                 resolveRealInputPath(ownerManifest))
+        }
+        // Temporary migration state (typechecker/safety_mode.seen). It is
+        // fixed here, in the parent, so forked semantic and codegen workers
+        // inherit it.
+        let moduleSafety = classifyModuleSafety(moduleIdentity,
+            resolveRealInputPath(modulePath))
+        setModuleSafetyLevel(moduleIdentity, moduleSafety)
+        registry.registerModuleSafety(moduleIdentity, moduleSafety)
+        if moduleSafety == 0 {
+            unmigratedModuleCount = unmigratedModuleCount + 1
         }
         moduleIndex = moduleIndex + 1
     }
+    setDropModeEnabled(modulePaths.length() > 0 and
+        unmigratedModuleCount == 0)
 }
 
 ///
@@ -9163,6 +9183,8 @@ fun programRuntimeInputIdentity() r: String {
     names.push("src/arm_vector_abi.h")
     names.push("seen_region.c")
     names.push("seen_region.h")
+    names.push("seen_link.c")
+    names.push("seen_link.h")
     names.push("seen_gpu.c")
     names.push("seen_gpu.h")
     names.push("seen_hotreload.c")
@@ -11772,6 +11794,14 @@ fun normalizeCheckedCallTypeName(typeName: String) r: String {
     }
     if normalized.startsWith("borrow:") {
         normalized = normalized.substring(7, normalized.length())
+    }
+    if normalized.startsWith("own:") {
+        normalized = normalized.substring(4,
+            normalized.length())
+    }
+    if normalized.startsWith("ref:") {
+        normalized = normalized.substring(4,
+            normalized.length())
     }
     if normalized.startsWith("comptime:") {
         normalized = normalized.substring(9, normalized.length())
@@ -14435,6 +14465,9 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
     resetGenericAggregateSpecializationImpl()
     registerLexicalSemanticAggregateDomains(resolvedInput, modulePaths,
         genericAggregateRegistryImpl())
+    if dropModeEnabled() {
+        cacheSignature = cacheSignature + "|drop=1"
+    }
     let isolateCompileSemanticGate = modulePaths.length() > 48 and
         g_noFork == 0 and not isDeterministicProfile and
         not moduleIdentitiesHaveHostedNativeFunctions(importGraphIdentities)

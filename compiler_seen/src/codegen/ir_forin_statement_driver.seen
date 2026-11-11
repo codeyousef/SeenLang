@@ -6,6 +6,7 @@ import codegen.simd_report.{appendBoundsLoopRecord}
 
 import parser.real_parser.{StatementNode, ParserExpressionNode}
 import str.string.{StringBuilder}
+import codegen.ir_drop_glue.{dropLoopEnter, dropLoopExit}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl, getFeatureBoundsCheckEnabledImpl, getFeatureBoundsCheckLabelCountImpl, setFeatureBoundsCheckLabelCountImpl}
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, getBlockTerminatedWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl, getCurrentLoopCondLabelWithGlobalStateImpl, setCurrentLoopCondLabelWithGlobalStateImpl, getCurrentLoopEndLabelWithGlobalStateImpl, setCurrentLoopEndLabelWithGlobalStateImpl, resolveFunctionBodyForInLoopVariableStorageWithGlobalStateImpl, resolveFunctionBodyForInIndexAllocaWithGlobalStateImpl}
 import codegen.ir_codegen_metrics_state.{cseClear}
@@ -91,7 +92,9 @@ fun generateForInStatementState(ctx: CodegenLoweringContext,
         let proofScope = enterBoundsProof(proof)
         let incrementLabel = getNextBlockFn(getFeatureBlockBoxImpl())
         setCurrentLoopCondLabelWithGlobalStateImpl(incrementLabel)
+        dropLoopEnter(getBoundedActiveVarCountWithGlobalStateImpl(varNames))
         lowerBlock(ctx, stmt.loopBody)
+        dropLoopExit()
         appendBoundsLoopRecord(output, loopContext.loopMetaId, stmt.line, stmt.column,
             proofScope.plan.reason, boundsProofAccessCount(), boundsEnabled)
         leaveBoundsProof(proofScope)
@@ -165,7 +168,9 @@ fun generateForInStatementState(ctx: CodegenLoweringContext,
         }
         let incrementLabel = getNextBlockFn(getFeatureBlockBoxImpl())
         setCurrentLoopCondLabelWithGlobalStateImpl(incrementLabel)
+        dropLoopEnter(getBoundedActiveVarCountWithGlobalStateImpl(varNames))
         lowerBlock(ctx, stmt.loopBody)
+        dropLoopExit()
         appendBoundsLoopRecord(output, loopContext.loopMetaId, stmt.line, stmt.column,
             "mutable-iteration-state", 0, getFeatureBoundsCheckEnabledImpl())
         if not getBlockTerminatedWithGlobalStateImpl() {

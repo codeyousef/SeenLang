@@ -238,6 +238,10 @@ if ! is_positive_integer "$active_main_vmem" ||
     exit 126
 fi
 export SEEN_LOW_MEMORY=1
+# Temporary (FEL-3125, design section 8): this repository's old-style suites
+# compile under the internal unmigrated switch. New memory-safety tests set it
+# to 0 themselves. The 0.23.0 release gate fails while this line exists.
+export SEEN_INTERNAL_UNMIGRATED_TESTS="${SEEN_INTERNAL_UNMIGRATED_TESTS:-1}"
 export SEEN_DATA_PATH="$REPO_ROOT/languages"
 export SEEN_BIN="$COMPILER"
 export COMPILER
@@ -483,6 +487,7 @@ COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_sha256_fil
 COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_json_canonical_indexed_free_ownership.sh"
 COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_result_payload_pool_live_contract.sh"
 COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_option_free_layout_contract.sh"
+COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_safety_mode_contract.sh"
 COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_option_payload_width_contract.sh"
 COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_result_string_unwrap_contract.sh"
 COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_runtime_cstring_accounting.sh"
@@ -580,6 +585,8 @@ COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_repr_c_aggregate_array_push_contract.sh"
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_class_destruction_accounting_contract.sh"
+COMPILER="$REAL_COMPILER" \
+    "$REPO_ROOT/tests/misc_root_tests/seen_auto_drop_contract.sh"
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_unsigned_right_shift_contract.sh"
 COMPILER="$REAL_COMPILER" \

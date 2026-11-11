@@ -2,18 +2,27 @@
 
 import str.string.{StringBuilder}
 import codegen.ir_codegen_target_state.{llvmCoroutineEndReturnsVoid}
+import codegen.ir_drop_glue.{dropGlueActive}
 
 fun emitMemoryRuntimeDecls(output: StringBuilder) r: Void {
     // Memory allocation — allockind attributes enable heap-to-stack promotion and DSE
     output.append("declare noalias ptr @malloc(i64) nounwind allockind(\"alloc,uninitialized\") allocsize(0)\n")
     output.append("declare void @free(ptr nocapture) nounwind allockind(\"free\")\n")
+    // Region-aware, budget-accounted release for compiler-emitted frees
+    // (safety-link-abi section 3). Never emit libc free directly.
+    output.append("declare void @seen_checked_free(ptr, i64) nounwind\n")
     output.append("declare noalias ptr @realloc(ptr nocapture, i64) nounwind allockind(\"realloc\") allocsize(1)\n")
     output.append("declare noalias ptr @aligned_alloc(i64, i64) nounwind allockind(\"alloc,uninitialized,aligned\") allocsize(1)\n")
-    output.append("declare noalias ptr @seen_checked_malloc(i64) nounwind allockind(\"alloc,uninitialized\") allocsize(0)\n")
+    // Both allocators abort instead of returning NULL. Saying so lets LLVM
+    // fold the null test of a drop that directly follows an allocation. Only
+    // in drop mode, so other programs keep today's declarations.
+    var allocatorResult: String = "noalias ptr"
+    if dropGlueActive() { allocatorResult = "noalias nonnull ptr" }
+    output.append("declare " + allocatorResult + " @seen_checked_malloc(i64) nounwind allockind(\"alloc,uninitialized\") allocsize(0)\n")
     output.append("declare ptr @seen_checked_realloc(ptr, i64, i64) nounwind\n")
     output.append("declare noalias ptr @seen_checked_aligned_alloc(i64, i64) nounwind allockind(\"alloc,uninitialized,aligned\") allocsize(1)\n")
     // Pool allocator for class instances — allockind enables LLVM to treat as allocator/deallocator pair
-    output.append("declare noalias ptr @seen_pool_alloc(i64) nounwind allockind(\"alloc,uninitialized\") allocsize(0)\n")
+    output.append("declare " + allocatorResult + " @seen_pool_alloc(i64) nounwind allockind(\"alloc,uninitialized\") allocsize(0)\n")
     output.append("declare void @seen_pool_free(ptr nocapture, i64) nounwind allockind(\"free\")\n")
     // Region allocator
     output.append("declare ptr @__seen_region_create(i64, i32) nounwind\n")

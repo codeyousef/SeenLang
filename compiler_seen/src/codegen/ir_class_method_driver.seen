@@ -3,6 +3,7 @@ import codegen.source_coverage_state.{beginSourceCoverageFunction, endSourceCove
 
 import parser.real_parser.{FunctionNode}
 import str.string.{StringBuilder}
+import codegen.ir_autofree_state.{dropRegisterOwnParamsState, dropFunctionFallthroughState}
 import codegen.ir_class_method_gen.{tryEmitOptionClassMethodShimImpl, collectClassMethodParameterInfoImpl, emitClassMethodSignatureStateImpl, emitClassMethodReceiverBindingStateImpl, emitClassMethodParameterBindingsStateImpl, emitClassMethodConstructorSetupStateImpl, tryEmitClassMethodConstructorReturnStateImpl, emitClassMethodDefaultReturnStateImpl}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, setFeatureCurrentClassParentNameImpl}
 import codegen.ir_codegen_global_state.{setCurrentFunctionReturnTypeWithGlobalStateImpl, setGlobalCurrentClassNameImpl, getCurrentFunctionReturnTypeWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, getPreAllocatedTypesWithGlobalStateImpl, setPreAllocatedRegsWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructSizesImpl, getGlobalStructLayoutsImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, getGlobalFuncNamesImpl, getGlobalFuncRetTypesImpl, getBlockTerminatedWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl}
@@ -135,9 +136,13 @@ fun generateClassMethodFromListState(ctx: CodegenLoweringContext,
         getGlobalStructLayoutsImpl(), getGlobalStructFieldNamesImpl(),
         getGlobalStructFieldTypesImpl()))
 
+    dropRegisterOwnParamsState(method, className + "_" + methodName,
+        methodVarNames, methodVarRegs, methodVarTypes)
     beginSourceCoverageFunction(output, className + "_" + methodName, method.line, method.column)
     lowerBlock(ctx, method.body)
     endSourceCoverageFunction()
+    dropFunctionFallthroughState(output,
+        getBlockTerminatedWithGlobalStateImpl())
     setBlockTerminatedWithGlobalStateImpl(
         tryEmitClassMethodConstructorReturnStateImpl(output,
         getFeatureRegBoxImpl(), methodVarNames, methodVarRegs,

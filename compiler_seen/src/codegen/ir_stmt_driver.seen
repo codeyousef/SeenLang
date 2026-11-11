@@ -3,6 +3,8 @@ import codegen.source_coverage_state.{coverSourceStatement}
 
 import parser.real_parser.{BlockNode, ParserExpressionNode, StatementNode}
 import str.string.{StringBuilder}
+import codegen.ir_drop_glue.{dropGlueActive, dropNoteStatementPosition}
+import codegen.ir_autofree_state.{dropLoopEdgeState, dropExprIsPurePlace, dropBeginPlaceOverwriteState, dropFinishPlaceOverwriteState, dropBeginElementOverwriteState, dropFinishElementOverwriteState, dropMoveOutOfExprState, dropDiscardedStatementValueState}
 import codegen.ir_assignment_driver.{generateAssignmentExprState, generateAssignmentStatementState, generateMemberAssignmentState, generateIndexAssignmentState}
 import codegen.ir_block_driver.{generateBlockState}
 import codegen.ir_codegen_state.{getSharedCodegenState}
@@ -98,22 +100,65 @@ fun generateExpressionStatementState(ctx: CodegenLoweringContext,
             varRegs, varTypes)
         return
     }
-    if exprStmtAction == 2 {
-        generateMemberAssignmentState(ctx, output, stmt.expression, varNames,
-            varRegs, varTypes)
-        return
-    }
-    if exprStmtAction == 3 {
-        let assignResult = generateIndexAssignmentState(ctx, output,
-            stmt.expression, boundsCheckEnabled,
-            state.boundsCheckLabelCount)
-        state.boundsCheckLabelCount = assignResult.boundsCheckLabelCount
+    if exprStmtAction == 2 or exprStmtAction == 3 {
+        // D1(b): a field or element is an owning place. Its old value is
+        // dropped after the new one is stored, and a named source moves in.
+        var dropOldReg: String = ""
+        var dropPlaceIsPure = false
+        if dropGlueActive() and stmt.expression.operands.length() > 1 {
+            let dropPlace = stmt.expression.operands[0]
+            if exprStmtAction == 2 {
+                dropPlaceIsPure = dropExprIsPurePlace(dropPlace)
+                if dropPlaceIsPure {
+                    dropOldReg = dropBeginPlaceOverwriteState(ctx, dropPlace,
+                        stmt.expression.operands[1], varNames, varTypes)
+                }
+            } else {
+                if dropPlace.operands.length() > 1 {
+                    let dropIndex = dropPlace.operands[1]
+                    if dropExprIsPurePlace(dropPlace.operands[0]) and
+                        (dropIndex.kind == "Literal" or
+                        dropIndex.kind == "Variable" or
+                        dropIndex.kind == "VarExpr") {
+                        dropPlaceIsPure = true
+                    }
+                }
+                if dropPlaceIsPure {
+                    dropOldReg = dropBeginElementOverwriteState(ctx, output,
+                        dropPlace, stmt.expression.operands[1], varNames,
+                        varTypes)
+                }
+            }
+        }
+        if exprStmtAction == 2 {
+            generateMemberAssignmentState(ctx, output, stmt.expression,
+                varNames, varRegs, varTypes)
+        } else {
+            let assignResult = generateIndexAssignmentState(ctx, output,
+                stmt.expression, boundsCheckEnabled,
+                state.boundsCheckLabelCount)
+            state.boundsCheckLabelCount = assignResult.boundsCheckLabelCount
+        }
+        if dropGlueActive() and stmt.expression.operands.length() > 1 {
+            if exprStmtAction == 2 {
+                dropFinishPlaceOverwriteState(ctx, output,
+                    stmt.expression.operands[0], dropOldReg)
+            } else {
+                dropFinishElementOverwriteState(ctx, output,
+                    stmt.expression.operands[0], dropOldReg)
+            }
+            dropMoveOutOfExprState(output, stmt.expression.operands[1],
+                varNames)
+        }
         return
     }
     emitUnusedResultCallWarningImpl(output, stmt.expression, warnUnusedResult,
         state.tryCatchLabel, getGlobalFuncNamesImpl(),
         getGlobalFuncRetTypesImpl())
-    lowerExpression(ctx, stmt.expression)
+    let discardedValueReg = lowerExpression(ctx, stmt.expression)
+    dropDiscardedStatementValueState(ctx, output, stmt.expression,
+        discardedValueReg, varNames, varTypes,
+        isLoweringBlockTerminated(ctx))
 }
 
 fun generateTryCatchStatementState(ctx: CodegenLoweringContext,
@@ -425,6 +470,7 @@ fun generateStatementState(ctx: CodegenLoweringContext,
     mlVectorizeThreshold: Int, state: StatementDriverState) r: Void {
 
     coverSourceStatement(output, stmt.line, stmt.column)
+    dropNoteStatementPosition(stmt.line, stmt.column)
     let dispatchAction = planStatementDispatchImpl(stmt.kind)
     if dispatchAction == 1 {
         generateLetStatementState(ctx, output, stmt, varNames, varRegs,
@@ -470,12 +516,14 @@ fun generateStatementState(ctx: CodegenLoweringContext,
         generateRegionStatementState(ctx, output, stmt)
     }
     if dispatchAction == 10 {
+        dropLoopEdgeState(output)
         if emitContinueStatementImpl(output,
             getCurrentLoopCondLabelWithGlobalStateImpl()) == 1 {
             setBlockTerminatedWithGlobalStateImpl(true)
         }
     }
     if dispatchAction == 11 {
+        dropLoopEdgeState(output)
         if emitBreakStatementImpl(output,
             getCurrentLoopEndLabelWithGlobalStateImpl()) == 1 {
             setBlockTerminatedWithGlobalStateImpl(true)

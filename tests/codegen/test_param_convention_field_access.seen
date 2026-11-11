@@ -1,0 +1,89 @@
+// Field reads and writes through own, move, borrow and ref parameters must
+// use the parameter's real type. The convention word is not part of the type:
+// codegen once kept "own:"/"ref:" in the type spelling and fell back to a
+// one-field layout, so any field but the first was read from the wrong place.
+class Record {
+    var first: Int
+    var second: Int
+    var label: String
+    var values: Array<Int>
+    var last: Int
+}
+
+fun makeRecord(seed: Int) r: Record {
+    let values = Array<Int>()
+    values.push(seed + 3)
+    return Record{first: seed, second: seed + 1, label: "record",
+        values: values, last: seed + 4}
+}
+
+fun readOwn(own record: Record) r: Int {
+    record.second = record.second + 100
+    return record.first + record.second + record.values[0] + record.last +
+        record.label.length()
+}
+
+fun readMove(move record: Record) r: Int {
+    record.last = record.last + 100
+    return record.first + record.second + record.values[0] + record.last +
+        record.label.length()
+}
+
+fun readBorrow(borrow record: Record) r: Int {
+    return record.first + record.second + record.values[0] + record.last +
+        record.label.length()
+}
+
+fun writeRef(ref record: Record, amount: Int) r: Int {
+    record.second = record.second + amount
+    record.last = record.last + amount
+    record.values.push(amount)
+    return record.values.length()
+}
+
+class Ledger {
+    var total: Int
+
+    fun addOwn(own record: Record) r: Void {
+        this.total = this.total + record.second + record.last
+    }
+
+    fun addRef(ref record: Record) r: Void {
+        record.second = record.second + 1
+        this.total = this.total + record.second
+    }
+}
+
+fun main() r: Int {
+    // seed 10: first 10, second 11, values[0] 13, last 14, label length 6
+    if readBorrow(makeRecord(10)) != 54 {
+        println("FAIL: borrow parameter field access")
+        return 1
+    }
+    if readOwn(makeRecord(10)) != 154 {
+        println("FAIL: own parameter field access")
+        return 2
+    }
+    if readMove(makeRecord(10)) != 154 {
+        println("FAIL: move parameter field access")
+        return 3
+    }
+    let shared = makeRecord(20)
+    if writeRef(shared, 5) != 2 {
+        println("FAIL: ref parameter array field access")
+        return 4
+    }
+    if shared.second != 26 or shared.last != 29 or shared.values[1] != 5 {
+        println("FAIL: writes through a ref parameter were lost")
+        return 5
+    }
+    let ledger = Ledger{total: 0}
+    ledger.addRef(shared)
+    ledger.addOwn(makeRecord(30))
+    if ledger.total != 27 + 31 + 34 or shared.second != 27 {
+        println("FAIL: method own/ref parameter field access")
+        return 6
+    }
+    println("PASS: fields are read and written correctly through own, move, borrow and ref parameters")
+    return 0
+}
