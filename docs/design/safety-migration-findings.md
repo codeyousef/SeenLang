@@ -209,6 +209,41 @@ here.
 changes single signature lines in `memory/mapped_file.seen` and
 `sync/contracts.seen`; expect small conflicts there when the two merge.
 
+## What blocks the remaining standard-library directories
+
+Surveyed module by module with all rules (helper `survey.sh`). Dominant
+causes, in order:
+
+- F5 (`x.unwrap(); x.releaseContainer()` and other `.free()` on fields and
+  elements): almost every remaining module of `io` (completion_queue,
+  linux_uring, windows_iocp, worker_queue, macos_*), `async` (23 modules),
+  `compute` (42 modules), `crypto/sha256`, `crypto/md5`, `json` (builder,
+  parser, value, canonical, float_format), `formats/safetensors`,
+  `determinism/context`, `fs/file`, `fs/operations`. These are the
+  `E_OWNERSHIP_USE_AFTER_MOVE` and `E_DROP_NOT_OWNER` counts in the report.
+  They become migratable when automatic drop lands (delete the shallow
+  release) or when `Result` gets a consuming accessor that frees its own
+  storage.
+- F4 (strings): `str/string`, `env/env` (`getOrDefault` returns its default),
+  `process/process` (`result.output`), `time/time` and `ffi/cinterop`
+  (string error builders), most `framework` modules, `platform/linux/*`
+  window/audio wrappers that store names.
+- F1/F6 (stored generic values returned): `uww/mod` (returns `this.rng`),
+  `collections` maps, `inference/span`, `simd/ir_types`,
+  `simd/dispatch_plan`.
+- Unrelated pre-existing errors: `net/poll` and `net/tcp` (`E009`
+  unresolved `__Poll*` intrinsics), `scripting/lua`, `input/*`,
+  `platform/windows/*` (`E_TYPE_UNKNOWN`), `graphics/renderer`
+  (`E_TYPE_ARITY`). They fail `seen check` on their own once local type
+  resolution runs.
+
+### F16. Local type resolution does not know SIMD constructor builtins
+
+`var sums = f32x4(...)` and `let mask = mask4(...)` are
+`E_OWNERSHIP_TYPE_UNRESOLVED` (`simd/arm_blocks.seen:6`,
+`x86_blocks.seen:10,23,37,55`, `memory_operations.seen:144,149,154`). The
+migration adds the type; inference should remove it. Same family as F9.
+
 ## Structures for the links engineer
 
 Shared-reference designs that need `Link<T>` or a pool, not ownership fixes:
