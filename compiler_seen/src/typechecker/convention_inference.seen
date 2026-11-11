@@ -1892,3 +1892,247 @@ fun explainConventionsOfModule(program: ProgramNode, moduleName: String,
     }
     return text
 }
+
+// ---------------------------------------------------------------------------
+// --write-conventions and public API drift (I4)
+// ---------------------------------------------------------------------------
+
+// Every solved slot of a module including borrow ones (not footprints), for
+// the drift snapshot: "key=word;" entries in solve order.
+fun inferredSnapshotText(moduleName: String) r: String {
+    let prefix = moduleName + "::"
+    var text = ""
+    var i = 0
+    while i < conventionTableSize() {
+        let key = conventionTableKeyAt(i)
+        if key.startsWith(prefix) and not key.endsWith("#-3") {
+            text = text + key + "=" + conventionTableWordAt(i) + ";"
+        }
+        i = i + 1
+    }
+    return text
+}
+
+// Word recorded for a key in a "key=word;" snapshot, "" when absent.
+fun conventionSnapshotWord(snapshot: String, key: String) r: String {
+    let marker = key + "="
+    var start = 0
+    while start < snapshot.length() {
+        var end = start
+        while end < snapshot.length() and snapshot.byteAt(end) != 59 {
+            end = end + 1
+        }
+        let entry = snapshot.substring(start, end)
+        if entry.startsWith(marker) {
+            return entry.substring(marker.length(), entry.length())
+        }
+        start = end + 1
+    }
+    return ""
+}
+
+// W_CONVENTION_CHANGED for every slot that the previous snapshot had and
+// that now needs a stronger convention. Weakening is compatible and silent;
+// slots that did not exist before are new API, not drift.
+fun conventionDriftText(previous: String, current: String) r: String {
+    var text = ""
+    var start = 0
+    while start < current.length() {
+        var end = start
+        while end < current.length() and current.byteAt(end) != 59 {
+            end = end + 1
+        }
+        let entry = current.substring(start, end)
+        let equals = entry.indexOf("=", 0)
+        if equals > 0 {
+            let key = entry.substring(0, equals)
+            let word = entry.substring(equals + 1, entry.length())
+            let before = conventionSnapshotWord(previous, key)
+            let hash = conventionKeySplit(key)
+            let slot = conventionParseInt(key.substring(hash + 1,
+                key.length()))
+            if before != "" and slot > -3 and
+                conventionDemandOf(word) > conventionDemandOf(before) {
+                var what = "parameter " + (slot + 1).toString()
+                if slot == -1 { what = "its receiver" }
+                if slot == -2 { what = "its result" }
+                let canonical = key.substring(0, hash)
+                text = text + "warning[W_CONVENTION_CHANGED]: `" +
+                    conventionCalleeName(key) + "` now takes " + what +
+                    " as `" + word + "` (it was `" + before + "`)"
+                let reason = conventionTableReason(canonical, slot)
+                if reason != "" { text = text + ": " + reason }
+                text = text + "\n  help: callers compiled against the old " +
+                    "interface must be rebuilt; write `" + before +
+                    "` in the signature to keep it, or publish a new major " +
+                    "version\n"
+            }
+        }
+        start = end + 1
+    }
+    return text
+}
+
+// Byte offset of `name` followed by optional spaces and ':' on a line, or -1.
+fun conventionFindParameter(line: String, name: String, from: Int) r: Int {
+    var at = line.indexOf(name, from)
+    while at >= 0 {
+        var before = 32
+        if at > 0 { before = line.byteAt(at - 1) }
+        var after = at + name.length()
+        while after < line.length() and line.byteAt(after) == 32 {
+            after = after + 1
+        }
+        let boundary = before == 32 or before == 40 or before == 44 or
+            before == 9
+        if boundary and after < line.length() and line.byteAt(after) == 58 {
+            return at
+        }
+        at = line.indexOf(name, at + 1)
+    }
+    return -1
+}
+
+class ConventionEdits {
+    var lines: Array<Int>
+    var offsets: Array<Int>
+    var texts: Array<String>
+
+    static fun new() r: ConventionEdits {
+        return ConventionEdits{
+            lines: Array<Int>(),
+            offsets: Array<Int>(),
+            texts: Array<String>()
+        }
+    }
+
+    fun add(line: Int, offset: Int, text: String) r: Void {
+        this.lines.push(line)
+        this.offsets.push(offset)
+        this.texts.push(text)
+    }
+}
+
+fun conventionCollectEdits(edits: ConventionEdits, sourceLines: Array<String>,
+    function: FunctionNode, canonical: String, hasReceiver: Bool) r: Void {
+
+    if function.isExtern { return }
+    var p = 0
+    while p < function.params.length() {
+        let parameter = function.params[p]
+        let word = conventionTableWord(canonical, p)
+        if parameter.name != "this" and parameterConvention(parameter) == "" and
+            (word == "ref" or word == "own") and parameter.line >= 1 and
+            parameter.line <= sourceLines.length() {
+            let text = sourceLines[parameter.line - 1]
+            var from = 0
+            if parameter.column > 1 { from = parameter.column - 1 }
+            var at = conventionFindParameter(text, parameter.name, from)
+            if at < 0 { at = conventionFindParameter(text, parameter.name, 0) }
+            if at >= 0 { edits.add(parameter.line, at, word + " ") }
+        }
+        p = p + 1
+    }
+    let receiver = conventionTableWord(canonical, -1)
+    let typedReceiver = function.params.length() > 0 and
+        function.params[0].name == "this"
+    if hasReceiver and not typedReceiver and
+        functionReceiverConvention(function) == "" and
+        (receiver == "ref" or receiver == "own") {
+        // The header line: near the recorded line, or the first parameter's.
+        var line = function.line - 1
+        if function.params.length() > 0 { line = function.params[0].line - 1 }
+        var last = line + 2
+        if line < 1 { line = 1 }
+        var done = false
+        while not done and line <= last and line <= sourceLines.length() {
+            let text = sourceLines[line - 1]
+            let open = text.indexOf(" " + function.name + "(", 0)
+            if open >= 0 {
+                var insert = receiver + " this"
+                if function.params.length() > 0 { insert = insert + ", " }
+                edits.add(line, open + function.name.length() + 2, insert)
+                done = true
+            }
+            line = line + 1
+        }
+    }
+}
+
+// The source with every inferred `ref`/`own` written into it (a fix-it
+// that freezes an API). Borrow is the default and is not written. Only
+// English keywords are written; other sources are returned unchanged.
+fun writeConventionsIntoSource(program: ProgramNode, moduleName: String,
+    registry: SemanticDeclarationRegistry, source: String, language: String)
+    r: String {
+
+    if language != "en" { return source }
+    let sourceLines = Array<String>()
+    var start = 0
+    var i = 0
+    while i <= source.length() {
+        if i == source.length() or source.byteAt(i) == 10 {
+            sourceLines.push(source.substring(start, i))
+            start = i + 1
+        }
+        i = i + 1
+    }
+    let edits = ConventionEdits.new()
+    i = 0
+    while i < program.items.length() {
+        let item = program.items[i]
+        if item.itemType == "Function" {
+            conventionCollectEdits(edits, sourceLines, item.function,
+                semanticCanonicalDeclaration(moduleName, item.function.name),
+                false)
+        } else if item.itemType == "Class" {
+            var owner = registry.resolveTypeBase(moduleName,
+                item.classNode.name)
+            if owner == "" {
+                owner = semanticCanonicalDeclaration(moduleName,
+                    item.classNode.name)
+            }
+            var m = 0
+            while m < item.classNode.methods.length() {
+                let method = item.classNode.methods[m]
+                conventionCollectEdits(edits, sourceLines, method,
+                    owner + "." + method.name, not method.isStatic)
+                m = m + 1
+            }
+        }
+        i = i + 1
+    }
+    if edits.lines.length() == 0 { return source }
+    var out = ""
+    var l = 0
+    while l < sourceLines.length() {
+        var text = sourceLines[l]
+        // Apply this line's edits from right to left; at one offset the
+        // later edit (the receiver) ends up first.
+        var applied = true
+        while applied {
+            applied = false
+            var best = -1
+            var e = 0
+            while e < edits.lines.length() {
+                if edits.lines[e] == l + 1 {
+                    if best < 0 or edits.offsets[e] > edits.offsets[best] {
+                        best = e
+                    }
+                }
+                e = e + 1
+            }
+            if best >= 0 {
+                let at = edits.offsets[best]
+                text = text.substring(0, at) + edits.texts[best] +
+                    text.substring(at, text.length())
+                edits.lines[best] = 0
+                applied = true
+            }
+        }
+        out = out + text
+        if l + 1 < sourceLines.length() { out = out + "\n" }
+        l = l + 1
+    }
+    return out
+}
