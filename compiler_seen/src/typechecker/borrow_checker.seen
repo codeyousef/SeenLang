@@ -49,6 +49,7 @@ import typechecker.ownership_rules.{functionTypeIsFunction}
 import typechecker.ownership_rules.{functionTypeParameterConvention}
 import typechecker.ownership_rules.{functionValueConventionFits}
 import typechecker.ownership_rules.{functionTypeDisplay}
+import typechecker.ownership_rules.{disjointnessCheckNeeded}
 import typechecker.local_types.{localParameterSpelling}
 import typechecker.safety_mode.{moduleSafetyLevel}
 
@@ -93,6 +94,9 @@ class BorrowCallee {
     var returnType: String
     // Declared parameter type spellings, where known.
     var parameterTypes: Array<String>
+    // 1 where the parameter is written `ref` in a module-local declaration:
+    // what code generation reads to emit the rule A4 check.
+    var declaredRef: Array<Int>
 
     static fun new(display: String) r: BorrowCallee {
         return BorrowCallee{
@@ -103,7 +107,8 @@ class BorrowCallee {
             fallbackParameter: "borrow",
             result: "",
             returnType: "",
-            parameterTypes: Array<String>()
+            parameterTypes: Array<String>(),
+            declaredRef: Array<Int>()
         }
     }
 
@@ -264,12 +269,15 @@ fun bcFlagLoopVariable() r: Int { return 4 }
 fun bcFlagReceiver() r: Int { return 8 }
 fun bcFlagInitialised() r: Int { return 16 }
 
-// The runtime `i != j` check of rule A4 is not lowered yet. Until code
-// generation consumes the requests, two exclusive element borrows whose
-// indices cannot be proved distinct are rejected instead of accepted.
-// Flip this when the check is emitted (panic `borrow.overlap`).
+// Rule A4 at run time. Code generation emits `if i == j { panic
+// borrow.overlap }` before a direct call to a module-local function whose
+// two parameters are declared `ref` and whose arguments are elements of one
+// array (ownership_rules.disjointnessCheckNeeded == 2). Exactly those pairs
+// are accepted; every other pair of element borrows whose indexes cannot be
+// proved different is still rejected (two live `ref` bindings, method
+// calls, calls into other modules).
 fun borrowDisjointnessLoweringAvailable() r: Bool {
-    return false
+    return true
 }
 
 // ---------------------------------------------------------------------------
@@ -1467,9 +1475,10 @@ fun bcConflictHelp(bc: BorrowCheck, loan: Int, mode: Int) r: String {
     }
     if bc.creatingExclusive and bc.lExclusive[loan] == 1 {
         return "the two exclusive borrows may be the same element: use " +
-            "indices that differ by a constant (`i` and `i + 1`) or two " +
-            "literals; a runtime `i != j` check for this case is planned " +
-            "but not generated yet"
+            "indexes that differ by a constant (`i` and `i + 1`) or two " +
+            "literals, or pass both elements to one function with two " +
+            "`ref` parameters, where the program checks `i != j` when " +
+            "it runs"
     }
     let holder = bc.lHolder[loan]
     var holderName = "the borrow"
@@ -1577,10 +1586,10 @@ fun bcAccess(bc: BorrowCheck, place: String, mode: Int, action: String,
         if applies and overlap == 2 and bc.creatingExclusive and
             bc.lExclusive[loan] == 1 and bc.lKind[loan] == 0 {
 
-            // Rule A4: two exclusive element borrows whose indices cannot
-            // be told apart are settled by one runtime `i != j` check.
-            bcRequestDisjointness(bc, bc.lPaths[loan], place)
-            if borrowDisjointnessLoweringAvailable() { applies = false }
+            // Rule A4 for two live `ref` bindings: no runtime check is
+            // generated for this form yet (only for call arguments), so the
+            // second borrow is still rejected.
+            applies = true
         }
         if applies {
             bcReportConflict(bc, place, mode, action, useText, loan)
@@ -1693,6 +1702,12 @@ fun bcCalleeFromFunction(bc: BorrowCheck, function: FunctionNode,
             callee.parameters.push(bcEffective(bc,
                 bcParameterConventionOf(bc, function, i), bc.moduleName))
             callee.parameterTypes.push(parameter.paramType.typeName)
+            // The written word, as code generation sees it.
+            if parameterConvention(parameter) == "ref" {
+                callee.declaredRef.push(1)
+            } else {
+                callee.declaredRef.push(0)
+            }
         }
         i = i + 1
     }
@@ -2996,8 +3011,50 @@ fun bcEvalArgumentWithExpectation(bc: BorrowCheck,
 // Rule A2: a `ref` argument must not overlap any other argument of the same
 // call. Two exclusive element borrows of one array with indices that cannot
 // be told apart ask for the runtime check of rule A4.
+// Argument pairs code generation will guard with the rule A4 check, as
+// "first text\nsecond text".
+fun bcGuardedElementPairs(bc: BorrowCheck, expression: ParserExpressionNode,
+    callee: BorrowCallee) r: Array<String> {
+
+    let pairs = Array<String>()
+    if expression.kind != "Call" or bcCallHasImplicitReceiver(bc, expression) {
+        return pairs
+    }
+    if bcFindFunction(bc, expression.callee) < 0 { return pairs }
+    var i = 0
+    while i < expression.arguments.length() {
+        var j = i + 1
+        while j < expression.arguments.length() {
+            if i < callee.declaredRef.length() and
+                j < callee.declaredRef.length() and
+                callee.declaredRef[i] == 1 and callee.declaredRef[j] == 1 and
+                disjointnessCheckNeeded(expression.arguments[i],
+                    expression.arguments[j]) == 2 {
+
+                pairs.push(bcText(bc, expression.arguments[i], 0) + "\n" +
+                    bcText(bc, expression.arguments[j], 0))
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    return pairs
+}
+
+fun bcPairGuarded(guarded: Array<String>, first: String, second: String)
+    r: Bool {
+
+    var k = 0
+    while k < guarded.length() {
+        if guarded[k] == first + "\n" + second or
+            guarded[k] == second + "\n" + first { return true }
+        k = k + 1
+    }
+    return false
+}
+
 fun bcCheckArgumentOverlaps(bc: BorrowCheck, firstHold: Int,
-    calleeDisplay: String) r: Void {
+    calleeDisplay: String, guarded: Array<String>) r: Void {
 
     var i = firstHold
     while i < bc.hPaths.length() {
@@ -3006,15 +3063,20 @@ fun bcCheckArgumentOverlaps(bc: BorrowCheck, firstHold: Int,
             if bc.hExclusive[i] == 1 or bc.hExclusive[j] == 1 {
                 let overlap = bcOverlap(bc.hPaths[i], bc.hPaths[j])
                 var bothElements = false
+                var checkedAtRunTime = false
                 if overlap == 2 and bc.hExclusive[i] == 1 and
                     bc.hExclusive[j] == 1 {
 
                     bothElements = true
-                    bcRequestDisjointness(bc, bc.hPaths[i], bc.hPaths[j])
+                    if borrowDisjointnessLoweringAvailable() and
+                        bcPairGuarded(guarded, bc.hTexts[i], bc.hTexts[j]) {
+
+                        bcRequestDisjointness(bc, bc.hPaths[i],
+                            bc.hPaths[j])
+                        checkedAtRunTime = true
+                    }
                 }
-                if overlap == 1 or (overlap == 2 and
-                    (not bothElements or
-                        not borrowDisjointnessLoweringAvailable())) {
+                if overlap == 1 or (overlap == 2 and not checkedAtRunTime) {
 
                     bcReportOverlap(bc, i, j, calleeDisplay, overlap)
                 }
@@ -3093,10 +3155,11 @@ fun bcReportOverlap(bc: BorrowCheck, first: Int, second: Int,
         headline = firstLabel + " and " + secondLabel + " in the call " +
             bcQuote(calleeDisplay) + " may be the same element: the " +
             "indices cannot be proved different"
-        help = "use indices that differ by a constant (`i` and `i + 1`) " +
-            "or two literals, or do the work through one `ref` to the " +
-            "whole array; a runtime `i != j` check for this case is " +
-            "planned but not generated yet"
+        help = "use indexes that differ by a constant (`i` and `i + 1`) " +
+            "or two literals, or index the array with plain names " +
+            "(`a[i]`, `a[j]`) in a call to a function of this module " +
+            "whose parameters are declared `ref`, where the program " +
+            "checks `i != j` when it runs"
     }
     let message = headline +
         bcNote("first, " + bcPosition(bc.currentLine, bc.currentColumn) +
@@ -3237,7 +3300,8 @@ fun bcEvalCall(bc: BorrowCheck, expression: ParserExpressionNode) r: Void {
             }
         }
     }
-    bcCheckArgumentOverlaps(bc, holdMark, callee.display)
+    bcCheckArgumentOverlaps(bc, holdMark, callee.display,
+        bcGuardedElementPairs(bc, expression, callee))
     if inlineClosures > 0 {
         // The receiver is borrowed for the whole call; closure bodies run
         // inside it.

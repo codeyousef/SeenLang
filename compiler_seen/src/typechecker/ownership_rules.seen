@@ -361,3 +361,111 @@ fun functionTypeDisplay(spelling: String) r: String {
     }
     return out
 }
+
+// ---- Rule A4: disjoint array elements (FEL-3119) ----
+// The borrow checker and code generation decide with this one function
+// whether two exclusive element arguments of one call need the runtime
+// check `i != j` (panic `borrow.overlap`).
+//   0  not applicable: not both `base[index]` of one simple base, or an
+//      index is not a simple expression
+//   1  provably different elements (distinct literals, `i` and `i + 1`):
+//      no check is emitted
+//   2  may be the same element: the check is emitted before the call
+//   3  provably the same element: a compile-time error, no check
+// A simple base is a name or a field chain without indexing; a simple
+// index is an integer literal, a name, or `name + n` / `name - n`. Both are
+// free of side effects, so evaluating them again for the check is exact.
+
+fun disjointSimpleBaseText(expression: ParserExpressionNode) r: String {
+    if expression.kind == "VarExpr" or expression.kind == "Variable" {
+        if expression.variableName != "" { return expression.variableName }
+        return expression.literalValue
+    }
+    if expression.kind == "MemberAccess" {
+        if expression.literalValue != "" {
+            return expression.literalValue + "." + expression.variableName
+        }
+        if expression.operands.length() > 0 {
+            let inner = disjointSimpleBaseText(expression.operands[0])
+            if inner == "" { return "" }
+            return inner + "." + expression.variableName
+        }
+    }
+    return ""
+}
+
+fun disjointIsDigits(text: String) r: Bool {
+    if text.length() == 0 { return false }
+    var i = 0
+    while i < text.length() {
+        let ch = text.byteAt(i)
+        if ch < 48 or ch > 57 { return false }
+        i = i + 1
+    }
+    return true
+}
+
+fun disjointDigitsValue(text: String) r: Int {
+    var value = 0
+    var i = 0
+    while i < text.length() {
+        value = value * 10 + (text.byteAt(i) - 48)
+        i = i + 1
+    }
+    return value
+}
+
+// Variable part of a simple index ("" for a literal), or "?" when the index
+// is not simple.
+fun disjointIndexName(index: ParserExpressionNode) r: String {
+    if index.kind == "Literal" and disjointIsDigits(index.literalValue) {
+        return ""
+    }
+    if index.kind == "VarExpr" or index.kind == "Variable" {
+        if index.variableName != "" { return index.variableName }
+        return "?"
+    }
+    if index.kind == "Binary" and index.operands.length() > 1 and
+        (index.operator == "+" or index.operator == "-") {
+
+        let left = index.operands[0]
+        let right = index.operands[1]
+        if (left.kind == "VarExpr" or left.kind == "Variable") and
+            left.variableName != "" and right.kind == "Literal" and
+            disjointIsDigits(right.literalValue) {
+
+            return left.variableName
+        }
+    }
+    return "?"
+}
+
+// Constant part of a simple index.
+fun disjointIndexOffset(index: ParserExpressionNode) r: Int {
+    if index.kind == "Literal" { return disjointDigitsValue(index.literalValue) }
+    if index.kind == "Binary" and index.operands.length() > 1 {
+        let amount = disjointDigitsValue(index.operands[1].literalValue)
+        if index.operator == "-" { return 0 - amount }
+        return amount
+    }
+    return 0
+}
+
+fun disjointnessCheckNeeded(left: ParserExpressionNode,
+    right: ParserExpressionNode) r: Int {
+
+    if left.kind != "IndexAccess" or right.kind != "IndexAccess" { return 0 }
+    if left.operands.length() < 2 or right.operands.length() < 2 { return 0 }
+    let leftBase = disjointSimpleBaseText(left.operands[0])
+    if leftBase == "" or
+        leftBase != disjointSimpleBaseText(right.operands[0]) { return 0 }
+    let leftName = disjointIndexName(left.operands[1])
+    let rightName = disjointIndexName(right.operands[1])
+    if leftName == "?" or rightName == "?" { return 0 }
+    if leftName == rightName {
+        if disjointIndexOffset(left.operands[1]) ==
+            disjointIndexOffset(right.operands[1]) { return 3 }
+        return 1
+    }
+    return 2
+}

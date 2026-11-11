@@ -244,13 +244,19 @@ types belong to T1 and go in the existing `semantic_registry.seen`.
 `computeFunctionLiveness(function: FunctionNode) r: FunctionLiveness`.
 Only the borrow checker uses liveness; B may reshape that module freely.
 
-Also: `collectBorrowDisjointnessRequests(...) r: Array<BorrowDisjointnessRequest>`
-lists the runtime `i != j` checks of rule A4 (array path and the two index
-expressions) for code generation; it recomputes them, so no channel from the
-checker is needed. Until codegen emits the check,
-`borrowDisjointnessLoweringAvailable()` is false and each request is also
-reported as `E_BORROW_EXCLUSIVE_OVERLAP`. Function-type conventions are read
-with `functionTypeParameterConvention` (ownership_rules.seen).
+Rule A4 at run time: checker and code generation decide with one pure
+kernel function, `disjointnessCheckNeeded(left, right)`
+(ownership_rules.seen). For a direct call to a module-local function whose
+two parameters are written `ref`, two element arguments of one array with
+simple indexes that cannot be proved different are accepted, and
+`emitBorrowDisjointnessChecksState` (codegen/ir_call_args_driver.seen)
+emits `icmp eq` + `call @seen_borrow_panic_overlap(i, j)` before the call.
+Provably different indexes emit nothing. The runtime symbol is a weak
+definition in seen_runtime.c with the same message as
+`seen_link.c` on safety/runtime, which overrides it. Two live `ref`
+bindings, method calls and calls into other modules are still rejected.
+`collectBorrowDisjointnessRequests(...)` lists the accepted pairs.
+Function-type conventions are read with `functionTypeParameterConvention`.
 
 ### `typechecker/unsafe_checker.seen` (work item U)
 

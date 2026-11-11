@@ -40,6 +40,19 @@ for fixture in "$FIXTURES"/happy/*.seen; do
         fail "$(basename "$fixture") has no EXPECT-OUTPUT or CHECK-ONLY line"
     happy_count=$((happy_count + 1))
 done
+for fixture in "$FIXTURES"/traps/*.seen; do
+    sed -n '1p' "$fixture" | grep -q '^// EXPECT-TRAP: PANIC: ' ||
+        fail "$(basename "$fixture") has no EXPECT-TRAP line"
+done
+for fixture in "$FIXTURES"/ir/*.seen; do
+    sed -n '1p' "$fixture" | grep -Eq '^// EXPECT-IR-CHECKS: [0-9]+$' ||
+        fail "$(basename "$fixture") has no EXPECT-IR-CHECKS line"
+done
+grep -Fq 'seen_borrow_panic_overlap' "$ROOT_DIR/seen_runtime/seen_runtime.c" ||
+    fail "runtime has no borrow.overlap panic"
+grep -Fq 'disjointnessCheckNeeded' \
+    "$ROOT_DIR/compiler_seen/src/codegen/ir_call_args_driver.seen" ||
+    fail "code generation does not use the shared rule A4 predicate"
 [ "$invalid_count" -ge 40 ] || fail "only $invalid_count invalid fixtures"
 [ "$happy_count" -ge 15 ] || fail "only $happy_count happy fixtures"
 for code in $CODES; do
@@ -170,6 +183,47 @@ for fixture in "$FIXTURES"/happy/*.seen; do
         tail -n 1)"
     [ "$actual" = "$expected" ] ||
         fail "$name: printed '$actual', expected '$expected'"
+done
+
+# Rule A4 at run time: equal indexes stop the program with a clean message.
+for fixture in "$FIXTURES"/traps/*.seen; do
+    name="$(basename "$fixture" .seen)"
+    expected="$(sed -n '1s|^// EXPECT-TRAP: ||p' "$fixture")"
+    log="$WORK_DIR/$name.log"
+    run_driver "$fixture" >"$log" 2>&1 || fail "$name: rejected at compile time"
+    binary="$WORK_DIR/$name.bin"
+    if ! run_compiler compile "$fixture" "$binary" --fast --no-cache \
+        >"$WORK_DIR/$name.compile.log" 2>&1; then
+        tail -n 30 "$WORK_DIR/$name.compile.log" >&2
+        fail "$name: does not compile"
+    fi
+    status=0
+    timeout --foreground --kill-after=5s 30s "$binary" \
+        >"$WORK_DIR/$name.out" 2>"$WORK_DIR/$name.err" || status=$?
+    [ "$status" -ne 0 ] || fail "$name: exited 0 instead of trapping"
+    grep -Fxq "$expected" "$WORK_DIR/$name.err" || {
+        cat "$WORK_DIR/$name.err" >&2
+        fail "$name: no '$expected' on stderr"
+    }
+    if [ -s "$WORK_DIR/$name.out" ]; then
+        fail "$name: the program kept running after the trap"
+    fi
+done
+
+# Rule A4 in the generated code: a check only where it can fire.
+for fixture in "$FIXTURES"/ir/*.seen; do
+    name="$(basename "$fixture" .seen)"
+    expected="$(sed -n '1s|^// EXPECT-IR-CHECKS: ||p' "$fixture")"
+    ir_dir="$WORK_DIR/$name-ir"
+    if ! run_compiler compile "$fixture" "$WORK_DIR/$name.bin" --fast \
+        --no-cache --emit-module-ir-dir "$ir_dir" --stop-after-ir \
+        >"$WORK_DIR/$name.ir.log" 2>&1; then
+        tail -n 30 "$WORK_DIR/$name.ir.log" >&2
+        fail "$name: IR was not produced"
+    fi
+    found="$(cat "$ir_dir"/*.ll | grep -c 'call void @seen_borrow_panic_overlap' || true)"
+    [ "$found" = "$expected" ] ||
+        fail "$name: $found disjointness checks in the IR, expected $expected"
 done
 
 # When the compiler under test applies the rules to user modules, the same

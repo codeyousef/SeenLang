@@ -13,6 +13,53 @@ import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inf
 import codegen.ir_module_function_identity.{g_moduleFunctionOwner}
 import typechecker.safety_mode.{moduleSafetyLevel}
 import codegen.ir_variable_gen.{findActiveVariableIndexImpl, shouldNullifyMovedArgumentSourceImpl, resolveMovedArgumentSourceNameImpl, shouldRecordMovedArgumentSourceImpl}
+import codegen.ir_optimization.{getNextRegFn}
+import typechecker.ownership_rules.{disjointnessCheckNeeded}
+
+// Rule A4 at run time (design 3.4): before a call whose two `ref`
+// parameters receive elements of one array at indexes the compiler cannot
+// prove different, check `i != j` and panic `borrow.overlap` otherwise. The
+// borrow checker accepts exactly these pairs, decided by the same kernel
+// function (disjointnessCheckNeeded == 2); provably different indexes get
+// no check. The index expressions are simple and free of side effects, so
+// lowering them again reads the same values.
+fun emitBorrowDisjointnessChecksState(ctx: CodegenLoweringContext,
+    output: StringBuilder, funcName: String,
+    arguments: Array<ParserExpressionNode>) r: Void {
+
+    let markers = getFeatureFuncBorrowParamsImpl()
+    if not markers.contains("|&" + funcName + ":") { return }
+    var i = 0
+    while i < arguments.length() {
+        var j = i + 1
+        while j < arguments.length() {
+            if markers.contains("|&" + funcName + ":" + i.toString() + "|") and
+                markers.contains("|&" + funcName + ":" + j.toString() + "|") and
+                disjointnessCheckNeeded(arguments[i], arguments[j]) == 2 {
+
+                let firstIndex = lowerExpression(ctx,
+                    arguments[i].operands[1])
+                let secondIndex = lowerExpression(ctx,
+                    arguments[j].operands[1])
+                let sameReg = getNextRegFn(getFeatureRegBoxImpl())
+                let suffix = sameReg.substring(1, sameReg.length())
+                let failLabel = "borrow_overlap_" + suffix
+                let okLabel = "borrow_disjoint_" + suffix
+                output.append("  " + sameReg + " = icmp eq i64 " +
+                    firstIndex + ", " + secondIndex + "\n")
+                output.append("  br i1 " + sameReg + ", label %" + failLabel +
+                    ", label %" + okLabel + "\n")
+                output.append(failLabel + ":\n")
+                output.append("  call void @seen_borrow_panic_overlap(i64 " +
+                    firstIndex + ", i64 " + secondIndex + ")\n")
+                output.append("  unreachable\n")
+                output.append(okLabel + ":\n")
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+}
 
 fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
     output: StringBuilder, funcName: String,
@@ -26,6 +73,7 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
     let floatParamFuncNames = getFeatureFloatParamFuncNamesImpl()
     let floatParamParamIdxs = getFeatureFloatParamParamIdxsImpl()
     let moveOnlyClasses = getFeatureMoveOnlyClassesImpl()
+    emitBorrowDisjointnessChecksState(ctx, output, funcName, arguments)
     // Same rule as the checker (typechecker/ownership_rules.seen): an
     // unannotated parameter borrows. A caller on the temporary unmigrated
     // list keeps the older rule, where only borrow/ref parameters borrow.
