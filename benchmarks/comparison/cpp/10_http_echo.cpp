@@ -4,10 +4,8 @@
 // header prefix + echoed body + suffix appended into a reused std::string
 // that is cleared per request. checksum += len + byte at (i % len).
 // Single-shot protocol: one `Checksum:` line, no timing, no warmup.
-// Differences from Seen: Seen's StringBuilder.toString() materializes a fresh
-// contiguous string per request and releases it afterwards. In C++ the reused
-// std::string buffer already is the contiguous string, so no extra
-// per-request copy/allocation is made here.
+// Like Seen (StringBuilder.view() over its contiguous buffer), the reused
+// std::string is read in place: no per-request copy or allocation.
 #include <charconv>
 #include <cstdint>
 #include <cstdio>

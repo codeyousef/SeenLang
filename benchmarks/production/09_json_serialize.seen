@@ -1,15 +1,14 @@
 ///
 JSON Serialization Benchmark
 Serializes n objects to JSON text, one at a time, through a reused
-StringBuilder. Each object is materialized as a contiguous string and one byte
-of it is folded into the checksum, so the bytes must really be produced.
+StringBuilder (one contiguous buffer, cleared per object, capacity kept). One
+byte of each object, read from the buffer through the zero-copy view(), is
+folded into the checksum, so the bytes must really be produced.
 Floats are written with exactly 6 fractional digits (value = id * 0.125 is
 exact in binary, so every language prints the same digits).
 Protocol (benchmarks/run_language_comparison.sh): the workload runs exactly once,
 prints one `Checksum:` line; the runner measures process wall time and peak RSS.
 ///
-
-extern fun seen_string_release_owned(value: String) r: Void
 
 fun serialize_into(sb: StringBuilder, id: Int, value: Float, active: Int, tags_json: String) -> Void {
     sb.append("{\"id\":")
@@ -37,10 +36,9 @@ fun benchmark_json(n: Int) -> Int {
         let active_val = 1 - (i - (i / 2) * 2)
         let value = i.toFloat() * 0.125
         serialize_into(sb, i, value, active_val, tags_json)
-        let text = sb.toString()
+        let text = sb.view()
         let len = text.length()
-        checksum = checksum + len + text.charCodeAt(i % len)
-        seen_string_release_owned(text)
+        checksum = checksum + len + text.byteAt(i % len)
         i = i + 1
     }
     return checksum

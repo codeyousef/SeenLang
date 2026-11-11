@@ -2,13 +2,12 @@
 HTTP Echo Benchmark
 Simulated HTTP response construction: header prefix + echoed body + the
 request sequence number (so no two responses are identical) + suffix,
-appended into a reused StringBuilder, materialized as one contiguous string
-per request; one byte per response is folded into the checksum.
+appended into a reused StringBuilder (one contiguous buffer, cleared per
+request, capacity kept); one byte per response, read from the buffer through
+the zero-copy view(), is folded into the checksum.
 Protocol (benchmarks/run_language_comparison.sh): the workload runs exactly once,
 prints one `Checksum:` line; the runner measures process wall time and peak RSS.
 ///
-
-extern fun seen_string_release_owned(value: String) r: Void
 
 fun benchmark_http(n: Int) -> Int {
     let test_data = "{\"user\":\"test\",\"action\":\"ping\",\"timestamp\":1234567890}"
@@ -25,10 +24,9 @@ fun benchmark_http(n: Int) -> Int {
         sb.append(middle)
         sb.appendInt(i)
         sb.append(suffix)
-        let text = sb.toString()
+        let text = sb.view()
         let len = text.length()
-        checksum = checksum + len + text.charCodeAt(i % len)
-        seen_string_release_owned(text)
+        checksum = checksum + len + text.byteAt(i % len)
         i = i + 1
     }
     return checksum

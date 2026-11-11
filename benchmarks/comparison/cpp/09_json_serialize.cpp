@@ -7,10 +7,8 @@
 // Integers and the float are formatted with std::to_chars (C++17 <charconv>).
 // checksum += len + byte at (i % len) for every object.
 // Single-shot protocol: one `Checksum:` line, no timing, no warmup.
-// Differences from Seen: Seen's StringBuilder.toString() materializes a fresh
-// contiguous string per object and releases it afterwards. In C++ the reused
-// std::string buffer already is the contiguous string, so no extra
-// per-object copy/allocation is made here.
+// Like Seen (StringBuilder.view() over its contiguous buffer), the reused
+// std::string is read in place: no per-object copy or allocation.
 #include <charconv>
 #include <cstdint>
 #include <cstdio>

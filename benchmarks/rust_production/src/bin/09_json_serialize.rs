@@ -7,10 +7,8 @@
 // produced.
 // Protocol: the workload runs exactly once and prints one `Checksum:` line;
 // the external runner measures process wall time and peak RSS.
-// Differences from Seen: Seen materializes a fresh contiguous string per
-// object (StringBuilder.toString) and releases it; in Rust the reused String
-// buffer already is the contiguous string, so no extra copy/allocation is
-// made per object.
+// Like Seen (StringBuilder.view() over its contiguous buffer), the reused
+// String buffer is read in place: no per-object copy or allocation.
 
 use std::fmt::Write;
 

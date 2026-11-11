@@ -9,10 +9,8 @@
 // Protocol: the workload runs exactly once and prints one `Checksum:` line;
 // the external runner measures process wall time and peak RSS.
 //
-// Differences from Seen: Seen materializes a fresh contiguous string per
-// response (StringBuilder.toString) and releases it; in Zig the reused
-// contiguous buffer already is the string (buf.items), so no extra
-// copy/allocation is made. Memory comes from std.heap.c_allocator
+// Like Seen (StringBuilder.view() over its contiguous buffer), the reused
+// buffer is read in place (buf.items): no per-response copy or allocation. Memory comes from std.heap.c_allocator
 // (libc malloc); output goes through libc printf.
 const std = @import("std");
 

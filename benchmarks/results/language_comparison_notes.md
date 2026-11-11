@@ -35,14 +35,14 @@ and the sieve is the one place where a difference shows up.
 
 ### Where Seen loses, and the likely reason
 
-- **HTTP echo and JSON serialize (about 10-20x and 2-4x slower; 150-230 MB
-  against 2-4 MB).** `StringBuilder` is a list of string parts. `appendInt`
-  and `appendFloat` allocate a small string per call, `toString()` allocates
-  and copies the result, and `clear()` does not release the number parts, so
-  memory grows with the number of objects. The other languages format into
-  one reused contiguous buffer. Part of the gap is the benchmark's definition
-  (Seen must call `toString()` to obtain contiguous bytes), most of it is the
-  library design.
+- **HTTP echo and JSON serialize.** Before FEL-3123 `StringBuilder` was a
+  list of string parts (10-20x and 2-4x slower, 150-230 MB against 2-4 MB).
+  It is now one contiguous buffer with in-place number formatting, and both
+  benchmarks read it through the zero-copy `view()` and `byteAt()`, as the
+  other ports read their reused buffers. Earlier versions of these programs
+  copied each result with `toString()` and read one character with the
+  code-point-indexed `charCodeAt()`; that work has no counterpart in the
+  other ports and was removed.
 - **LRU cache (similar speed to Rust and Zig, slower than C++; about 5x the
   memory).** The built-in `HashMap` counts tombstones towards its load factor
   and doubles even when almost every slot is a tombstone, so the table keeps
@@ -121,9 +121,6 @@ and the sieve is the one place where a difference shows up.
 
 ### Not made fair
 
-- JSON serialize and HTTP echo compare a reused contiguous buffer with Seen's
-  part-list builder plus `toString()`. No formulation was found that is both
-  idiomatic in Seen and identical in work.
 - Floating-point benchmarks compare Seen's fast-math default with strict
   builds. A strict Seen build would be the fair comparison; the compiler has
   no documented switch for it.

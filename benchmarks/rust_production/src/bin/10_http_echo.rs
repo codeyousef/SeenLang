@@ -5,10 +5,8 @@
 // per request. checksum += len + byte at (i % len) per response.
 // Protocol: the workload runs exactly once and prints one `Checksum:` line;
 // the external runner measures process wall time and peak RSS.
-// Differences from Seen: Seen materializes a fresh contiguous string per
-// request (StringBuilder.toString) and releases it; in Rust the reused String
-// buffer already is the contiguous string, so no extra copy/allocation is
-// made per request.
+// Like Seen (StringBuilder.view() over its contiguous buffer), the reused
+// String buffer is read in place: no per-request copy or allocation.
 
 use std::fmt::Write;
 

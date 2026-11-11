@@ -99,9 +99,10 @@ These are stated in the report as well.
 1. Seen emits LLVM `fast` floating-point flags by default; Rust, C++ and Zig
    use strict IEEE semantics. The `C++ -ffast-math` column shows what the same
    licence is worth to another compiler.
-2. JSON and HTTP echo: Seen's `StringBuilder` is a list of parts, so Seen
-   materializes each result with `toString()` and releases it. In the other
-   languages the reused buffer already is the contiguous string.
+2. JSON and HTTP echo use each language's idiomatic zero-copy access: Seen
+   reads its `StringBuilder` buffer through `view()` and `byteAt()`, as Rust,
+   C++ and Zig read their reused buffers. (Before FEL-3123 Seen's builder was
+   a list of parts and had to copy each result with `toString()`.)
 3. Seen class instances and short strings come from the runtime's size-class
    pool; the other languages use glibc malloc directly.
 4. Seen's backend is LLVM (as are Rust's and Zig's); C++ is built with GCC.
