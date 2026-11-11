@@ -2471,6 +2471,35 @@ fun bcIsProjectionOfOwnedTemporary(bc: BorrowCheck,
     return bcIsProjectionOfOwnedTemporary(bc, base)
 }
 
+// True when a call that returns a borrow takes that borrow from a temporary:
+// a receiver or a `borrow`/`ref` argument that is not a place. (A callee
+// with no borrow source at all is rejected where it is declared.)
+fun bcBorrowCallHasTemporarySource(bc: BorrowCheck,
+    expression: ParserExpressionNode) r: Bool {
+
+    if expression.kind != "Call" and expression.kind != "MethodCall" {
+        return false
+    }
+    let callee = bcResolveCall(bc, expression)
+    if callee.result != "borrow" and callee.result != "ref" { return false }
+    if bcCallHasReceiver(bc, expression) {
+        return bcReceiverPlace(bc, expression) == ""
+    }
+    var i = 0
+    while i < expression.arguments.length() {
+        let convention = callee.conventionAt(i)
+        let argument = expression.arguments[i]
+        if (convention == "borrow" or convention == "ref") and
+            argument.kind != "Literal" and bcPlace(bc, argument) == "" and
+            bcTypeCopy(bc, bcTypeOf(bc, argument)) != 1 {
+
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
 // Rule A3 for a write that goes through a temporary: the result of a call
 // that returns `borrow T` is a shared borrow.
 fun bcCheckTemporaryWritable(bc: BorrowCheck,
@@ -3586,7 +3615,8 @@ fun bcBind(bc: BorrowCheck, statement: StatementNode,
         bcEval(bc, initializer, 1)
         bcCollectHolds(bc, initializer, false, paths, exclusives)
         bindingKind = 2
-        if paths.length() == 0 {
+        if paths.length() == 0 and
+            bcBorrowCallHasTemporarySource(bc, initializer) {
             // A borrow with nothing to borrow from: the result of a call
             // that returns a borrow of a temporary receiver or argument.
             let message = "borrow " + bcQuote(name) + " would outlive " +
