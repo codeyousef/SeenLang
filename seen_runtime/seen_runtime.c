@@ -453,12 +453,23 @@ static inline void *seen_pool_take(unsigned cls, uint32_t slot) {
 }
 
 __attribute__((hot, malloc, always_inline))
-static inline void *seen_pool_alloc_inner(int64_t size) {
-    SEEN_ALLOCATOR_SCOPE();
+static inline void *seen_pool_alloc_body(int64_t size) {
     if (__builtin_expect((uint64_t)(size - 1) >= POOL_MAX_SIZE, 0))
         return seen_try_malloc(size > 0 ? size : 1);
     unsigned cls = pool_size_class((uint64_t)size);
     return seen_pool_take(cls, pool_class_slots[cls]);
+}
+
+/* While the process has never had a second thread, nothing else can touch the
+ * pool, so the common paths skip the allocator transaction altogether. Any
+ * nested call made from inside them (slab acquisition, budget accounting)
+ * still takes the transaction itself. */
+__attribute__((hot, malloc, always_inline))
+static inline void *seen_pool_alloc_inner(int64_t size) {
+    if (__builtin_expect(SEEN_PROCESS_SINGLE_THREADED() != 0, 1))
+        return seen_pool_alloc_body(size);
+    SEEN_ALLOCATOR_SCOPE();
+    return seen_pool_alloc_body(size);
 }
 
 /* A 48-byte header for a runtime object of owner kind `kind`. Releasing it
@@ -508,14 +519,11 @@ void *seen_pool_alloc(int64_t size) {
  * The slab table answers provenance exactly; a pointer outside every slab is
  * released with free(). The allocator guard keeps slab metadata stable
  * throughout the lookup and the release. */
-__attribute__((hot))
-void seen_pool_free(void *ptr, int64_t size) {
-    /* A region-owned slot is released with its region, never individually. */
-    if (__builtin_expect(seen_route_live_tls != NULL, 0) && ptr &&
-        seen_route_owner_slow(ptr)) return;
-    SEEN_ALLOCATOR_SCOPE();
+__attribute__((hot, always_inline))
+static inline void seen_pool_free_body(void *ptr, int64_t size) {
     if (__builtin_expect(!ptr, 0)) return;
-    if (seen_allocation_observe(4, (uint64_t)(uintptr_t)ptr, NULL, size, 1)) return;
+    if (__builtin_expect(seen_allocation_observer != NULL, 0) &&
+        seen_allocation_observe(4, (uint64_t)(uintptr_t)ptr, NULL, size, 1)) return;
     PoolSlab *slab = pool_slab_of(ptr);
     if (__builtin_expect(slab == NULL, 0)) {
         seen_memory_release_bytes(size > 0 ? size : 1);
@@ -547,20 +555,26 @@ void seen_pool_free(void *ptr, int64_t size) {
     slab->free = ptr;
     slab->live = --live;
     if (live == 0) {
-        if (slab->listed && slab->next == NULL && slab->prev == NULL) {
-            /* The class's only slab with room stays where it is, so an
-               allocate/release pair never leaves the fast path. Restart
-               bump allocation once a long free list has built up. */
-            if (slab->used > POOL_SLAB_HEADER + 64 * slot) {
-                slab->free = NULL;
-                slab->used = POOL_SLAB_HEADER;
-            }
-            return;
-        }
+        /* The class's only slab with room stays where it is, so an
+           allocate/release pair never leaves the fast path. */
+        if (pool_available[cls] == slab && slab->next == NULL) return;
         pool_slab_retire(slab);
         return;
     }
     if (__builtin_expect(!slab->listed, 0)) pool_list_push(slab);
+}
+
+__attribute__((hot))
+void seen_pool_free(void *ptr, int64_t size) {
+    /* A region-owned slot is released with its region, never individually. */
+    if (__builtin_expect(seen_route_live_tls != NULL, 0) && ptr &&
+        seen_route_owner_slow(ptr)) return;
+    if (__builtin_expect(SEEN_PROCESS_SINGLE_THREADED() != 0, 1)) {
+        seen_pool_free_body(ptr, size);
+        return;
+    }
+    SEEN_ALLOCATOR_SCOPE();
+    seen_pool_free_body(ptr, size);
 }
 
 // ============================================================================

@@ -12,6 +12,7 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <pthread.h>
 
 void* seen_pool_alloc(int64_t size);
 void seen_pool_free(void* ptr, int64_t size);
@@ -588,6 +589,46 @@ static void test_pool_churn(void) {
     CHECK(seen_memory_used_bytes() == used_before);
 }
 
+// Once the process has a second thread the pool takes its transaction again:
+// concurrent allocate/release from several threads keeps every slot private.
+static void* pool_thread_body(void* argument) {
+    uintptr_t tag = (uintptr_t)argument;
+    enum { LIVE = 2000 };
+    unsigned char* live[LIVE] = { 0 };
+    uint64_t state = 0x9E3779B97F4A7C15ull ^ (tag * 0x100000001B3ull);
+    for (int step = 0; step < 400000; step++) {
+        state ^= state << 13; state ^= state >> 7; state ^= state << 17;
+        int slot = (int)(state % LIVE);
+        if (live[slot]) {
+            if (live[slot][0] != (unsigned char)tag || live[slot][31] != (unsigned char)tag)
+                return (void*)1;
+            seen_pool_free(live[slot], 32);
+            live[slot] = NULL;
+        } else {
+            live[slot] = (unsigned char*)seen_pool_alloc(32);
+            memset(live[slot], (int)tag, 32);
+        }
+    }
+    for (int slot = 0; slot < LIVE; slot++) {
+        if (live[slot]) seen_pool_free(live[slot], 32);
+    }
+    return NULL;
+}
+
+static void test_pool_threads(void) {
+    int64_t used_before = seen_memory_used_bytes();
+    pthread_t threads[4];
+    for (uintptr_t t = 0; t < 4; t++) {
+        CHECK(pthread_create(&threads[t], NULL, pool_thread_body, (void*)(t + 1)) == 0);
+    }
+    for (int t = 0; t < 4; t++) {
+        void* result = (void*)1;
+        CHECK(pthread_join(threads[t], &result) == 0);
+        CHECK(result == NULL);
+    }
+    CHECK(seen_memory_used_bytes() == used_before);
+}
+
 static void pool_wrong_size(void) {
     void* object = seen_pool_alloc(48);
     seen_pool_free(object, 16);
@@ -627,6 +668,8 @@ int main(int argc, char** argv) {
     test_pool_churn();
     CHECK(child_panics(pool_wrong_size, "Seen pool release size class mismatch"));
     CHECK(child_panics(pool_interior_pointer, "not an allocated slot boundary"));
+    // Last: after this the process is multi-threaded for good.
+    test_pool_threads();
 
     printf("PASS: runtime containers contract (%d checks)\n", checks_run);
     return 0;
