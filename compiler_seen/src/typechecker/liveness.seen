@@ -17,11 +17,14 @@
 //                                  expressions have been evaluated
 // Only bindings that can hold a loan are tracked: `let`/`var`/`ref`/`if let`
 // bindings whose initialiser is not a plain fresh value. A binding used in a
-// `defer` body is pinned: it stays live to the end of the function.
+// `defer` body, or in a trailing block of a call (`name { .. }`, whose
+// statements the parser keeps outside the statement tree and which may run
+// later), is pinned: it stays live to the end of the function.
 // Pure: it does not touch the AST. The borrow checker is the only consumer.
 
 import parser.real_parser.{FunctionNode, BlockNode, StatementNode}
 import parser.real_parser.{ParserExpressionNode}
+import parser.real_parser.{getUiSlotCount, getUiSlotBlock}
 
 class FunctionLiveness {
     var names: Array<String>
@@ -188,6 +191,27 @@ fun livenessRecordUse(live: FunctionLiveness, name: String, ordinal: Int)
     if live.deferDepth > 0 { live.pinned[id] = 1 }
 }
 
+// Uses inside the trailing blocks of a call. They are not numbered as
+// statements; every name they mention is a pinned use of the enclosing
+// statement.
+fun livenessCollectTrailingBlock(live: FunctionLiveness, block: BlockNode,
+    ordinal: Int) r: Void {
+
+    var i = 0
+    while i < block.statements.length() {
+        let statement = block.statements[i]
+        livenessCollectExpression(live, statement.initializer, ordinal)
+        livenessCollectExpression(live, statement.returnValue, ordinal)
+        livenessCollectExpression(live, statement.expression, ordinal)
+        livenessCollectExpression(live, statement.condition, ordinal)
+        livenessCollectExpression(live, statement.loopCondition, ordinal)
+        livenessCollectTrailingBlock(live, statement.thenBranch, ordinal)
+        livenessCollectTrailingBlock(live, statement.elseBranch, ordinal)
+        livenessCollectTrailingBlock(live, statement.loopBody, ordinal)
+        i = i + 1
+    }
+}
+
 // Record every name an expression mentions, in any position.
 fun livenessCollectExpression(live: FunctionLiveness,
     expression: ParserExpressionNode, ordinal: Int) r: Void {
@@ -197,6 +221,17 @@ fun livenessCollectExpression(live: FunctionLiveness,
         kind == "Pattern" or kind == "PatternField" {
 
         return
+    }
+    if expression.literalType.startsWith("__ui_slots:") {
+        live.deferDepth = live.deferDepth + 1
+        var slot = 0
+        let slotCount = getUiSlotCount(expression)
+        while slot < slotCount {
+            livenessCollectTrailingBlock(live,
+                getUiSlotBlock(expression, slot), ordinal)
+            slot = slot + 1
+        }
+        live.deferDepth = live.deferDepth - 1
     }
     if kind == "VarExpr" or kind == "Variable" {
         var name = expression.variableName

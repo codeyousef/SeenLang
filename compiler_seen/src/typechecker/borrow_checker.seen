@@ -30,6 +30,7 @@ import parser.real_parser.{ProgramNode, FunctionNode, ClassNode, BlockNode}
 import parser.real_parser.{StatementNode, ParserExpressionNode, ParamNode}
 import parser.real_parser.{parameterConvention, functionReceiverConvention}
 import parser.real_parser.{functionReturnConvention}
+import parser.real_parser.{getUiSlotCount, getUiSlotBlock}
 import typechecker.semantic_registry.{SemanticDiagnostic}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 import typechecker.semantic_registry.{semanticIsBuiltinType}
@@ -1350,7 +1351,8 @@ fun bcLoanDescription(bc: BorrowCheck, loan: Int) r: String {
             let lastLine = bc.liveness.lastUseLines[id]
             if bc.liveness.pinned[id] != 0 {
                 return text + ", " + bcQuote(bc.bNames[holder]) +
-                    " is used in a `defer` block that runs at scope exit)"
+                    " is used in a `defer` block or a trailing block, " +
+                    "which runs later)"
             }
             if lastLine > bc.currentLine {
                 return text + ", " + bcQuote(bc.bNames[holder]) +
@@ -1405,6 +1407,14 @@ fun bcReportConflict(bc: BorrowCheck, place: String, mode: Int,
     var headline = "cannot " + bcAccessVerb(mode, action) + " " + shown
     if action.startsWith("borrow as") {
         headline = "cannot borrow " + shown + " as exclusive (`ref`)"
+    }
+    if action == "use in a trailing block" {
+        headline = "cannot use " + shown + " in the trailing block of " +
+            bcQuote(useText)
+        if mode == 2 {
+            headline = "cannot modify " + shown +
+                " in the trailing block of " + bcQuote(useText)
+        }
     }
     if bc.lKind[loan] == 1 and mode >= 2 {
         headline = headline + ": collection modified while iterated"
@@ -2134,11 +2144,188 @@ fun bcCheckEscapingClosure(bc: BorrowCheck, closure: ParserExpressionNode,
     }
 }
 
+fun bcCollectBlockNames(block: BlockNode, names: Array<String>) r: Void {
+    var i = 0
+    while i < block.statements.length() {
+        let statement = block.statements[i]
+        bcCollectNames(statement.initializer, names)
+        bcCollectNames(statement.returnValue, names)
+        bcCollectNames(statement.expression, names)
+        bcCollectNames(statement.condition, names)
+        bcCollectNames(statement.loopCondition, names)
+        bcCollectBlockNames(statement.thenBranch, names)
+        bcCollectBlockNames(statement.elseBranch, names)
+        bcCollectBlockNames(statement.loopBody, names)
+        i = i + 1
+    }
+}
+
+// Root name of a place-shaped expression, or "".
+fun bcRootName(expression: ParserExpressionNode) r: String {
+    let kind = expression.kind
+    if kind == "VarExpr" or kind == "Variable" {
+        if expression.variableName != "" { return expression.variableName }
+        return expression.literalValue
+    }
+    if kind == "MemberAccess" or kind == "MethodCall" {
+        if expression.literalValue != "" { return expression.literalValue }
+    }
+    if (kind == "MemberAccess" or kind == "MethodCall" or
+        kind == "IndexAccess" or kind == "SafeNavigation") and
+        expression.operands.length() > 0 {
+
+        return bcRootName(expression.operands[0])
+    }
+    return ""
+}
+
+// Names a block may write through: assignment targets and the receivers of
+// method calls (any method may modify its receiver).
+fun bcCollectWrittenInExpression(expression: ParserExpressionNode,
+    names: Array<String>) r: Void {
+
+    let kind = expression.kind
+    if kind == "None" or kind == "Literal" { return }
+    if kind == "Assignment" and expression.variableName != "" {
+        names.push(expression.variableName)
+    }
+    if (kind == "MemberAssignment" or kind == "IndexAssignment") and
+        expression.operands.length() > 0 {
+
+        let root = bcRootName(expression.operands[0])
+        if root != "" { names.push(root) }
+    }
+    if kind == "MethodCall" {
+        let root = bcRootName(expression)
+        if root != "" { names.push(root) }
+    }
+    if expression.literalType.startsWith("__ui_slots:") {
+        var slot = 0
+        let slotCount = getUiSlotCount(expression)
+        while slot < slotCount {
+            bcCollectWrittenInBlock(getUiSlotBlock(expression, slot), names)
+            slot = slot + 1
+        }
+    }
+    var i = 0
+    while i < expression.operands.length() {
+        bcCollectWrittenInExpression(expression.operands[i], names)
+        i = i + 1
+    }
+    i = 0
+    while i < expression.arguments.length() {
+        bcCollectWrittenInExpression(expression.arguments[i], names)
+        i = i + 1
+    }
+}
+
+fun bcCollectWrittenInBlock(block: BlockNode, names: Array<String>) r: Void {
+    var i = 0
+    while i < block.statements.length() {
+        let statement = block.statements[i]
+        bcCollectWrittenInExpression(statement.initializer, names)
+        bcCollectWrittenInExpression(statement.returnValue, names)
+        bcCollectWrittenInExpression(statement.expression, names)
+        bcCollectWrittenInExpression(statement.condition, names)
+        bcCollectWrittenInExpression(statement.loopCondition, names)
+        bcCollectWrittenInBlock(statement.thenBranch, names)
+        bcCollectWrittenInBlock(statement.elseBranch, names)
+        bcCollectWrittenInBlock(statement.loopBody, names)
+        i = i + 1
+    }
+}
+
+fun bcNameListContains(names: Array<String>, name: String, limit: Int)
+    r: Bool {
+
+    var i = 0
+    while i < names.length() and i < limit {
+        if names[i] == name { return true }
+        i = i + 1
+    }
+    return false
+}
+
+// Trailing blocks of a call (`name { .. }` and `label: { .. }` arguments).
+// The parser keeps their statements outside the statement tree and nothing
+// says when they run. They are checked as code that may run both during the
+// call and after it: a borrow may not be captured (rule B2), and every outer
+// place they mention is accessed at the call, exclusively when the block
+// may write through it.
+fun bcCheckTrailingBlocks(bc: BorrowCheck, expression: ParserExpressionNode)
+    r: Void {
+
+    let names = Array<String>()
+    let written = Array<String>()
+    var slot = 0
+    let slotCount = getUiSlotCount(expression)
+    while slot < slotCount {
+        let block = getUiSlotBlock(expression, slot)
+        bcCollectBlockNames(block, names)
+        bcCollectWrittenInBlock(block, written)
+        slot = slot + 1
+    }
+    let text = bcText(bc, expression, 0)
+    var i = 0
+    while i < names.length() {
+        let name = names[i]
+        if not bcNameListContains(names, name, i) {
+            var binding = bcLookup(bc, name)
+            var viaField = false
+            if binding < 0 and bc.hasReceiver and
+                bc.registry.hasVisibleInstanceField(bc.ownerCanonical,
+                    name) {
+
+                binding = bcLookup(bc, "this")
+                viaField = true
+            }
+            if binding >= 0 {
+                bcConsumeUse(bc, binding)
+                let isBorrow = bc.bKinds[binding] == 2 or
+                    bc.bKinds[binding] == 3
+                if isBorrow and
+                    not bcFlagSet(bc.bFlags[binding], bcFlagRegion()) {
+
+                    let message = "the trailing block of " + bcQuote(text) +
+                        " captures borrow " + bcQuote(bc.bNames[binding]) +
+                        ": a borrow must not outlive the block that " +
+                        "created it" +
+                        bcNote(bcBindingDescription(bc, binding)) +
+                        bcNote("capture, " + bcPosition(bc.currentLine,
+                            bc.currentColumn) + ": the block may run " +
+                            "after " + bcQuote(text) + " has returned") +
+                        bcHelp("capture an owned value or a `Link<T>`: " +
+                            "bind what the block needs to a local owner " +
+                            "(for example with `.clone()`) before the call")
+                    bcReport(bc, "E_BORROW_ESCAPES", message,
+                        bc.currentLine, bc.currentColumn)
+                } else if not viaField {
+                    var mode = 0
+                    if bcNameListContains(written, name, written.length()) {
+                        mode = 2
+                    }
+                    bcAccess(bc, bc.bTokens[binding], mode,
+                        "use in a trailing block", text, 0)
+                }
+            }
+        }
+        i = i + 1
+    }
+}
+
 fun bcCollectNames(expression: ParserExpressionNode, names: Array<String>)
     r: Void {
 
     let kind = expression.kind
     if kind == "None" or kind == "Literal" or kind == "Pattern" { return }
+    if expression.literalType.startsWith("__ui_slots:") {
+        var slot = 0
+        let slotCount = getUiSlotCount(expression)
+        while slot < slotCount {
+            bcCollectBlockNames(getUiSlotBlock(expression, slot), names)
+            slot = slot + 1
+        }
+    }
     if kind == "VarExpr" or kind == "Variable" {
         if expression.variableName != "" {
             names.push(expression.variableName)
@@ -2881,6 +3068,9 @@ fun bcEval(bc: BorrowCheck, expression: ParserExpressionNode, mode: Int)
         kind == "Pattern" or kind == "PatternField" {
 
         return
+    }
+    if expression.literalType.startsWith("__ui_slots:") {
+        bcCheckTrailingBlocks(bc, expression)
     }
     if bcExpressionIsPlaceKind(expression) {
         if kind == "MemberAccess" and expression.literalValue != "" and
