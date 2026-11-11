@@ -656,11 +656,6 @@ Native Seen exposes `TestPrimaryCategory` and `TestPlatformCategory`; ignored,
 slow, and privileged remain independent flags so categories compose without
 stringly typed combinations.
 
-`scripts/discover_seen_tests.py --discover <absolute-repository-root>` is the
-strict host oracle for the current compiler's canonical `seen test` execution
-command. It emits canonical JSON to standard output. Validation is available
-with `--validate <manifest>` and never repairs input.
-
 ## Canonical test runner
 
 The current unreleased 0.23.0 compiler's canonical `seen test <path>` command
@@ -679,18 +674,14 @@ transactionally with repeatable `--report json:<path>` and
 `--report junit:<path>` options; paths must remain below `.seen_cache/test/` or
 `.seen/` and may not traverse symlinks or parent segments.
 
-The legacy `scripts/run_all_tests.sh` continues to record and validate the same
-discovery inventory while migration to the canonical source runner proceeds.
-
 ## Package-owned test migration
 
 TEST-001F defines `seen-test-migration-v1`, the fail-closed ownership map for
 compiler, standard-library, and external-package tests. Each source has an
 explicit package root, manifest, tests root, category, platform, and bounded
-test count. The host oracle rejects missing or symlinked topology, unsafe paths,
+test count. Native Seen rejects missing or symlinked topology, unsafe paths,
 unknown or duplicate fields, reordered sources, inconsistent totals, and input
-above the configured limits; native Seen exposes the equivalent typed plan and
-stable `test.001f.*` errors.
+above the configured limits with stable `test.001f.*` errors.
 
 The package-owned migration contract includes the external-package fixture
 alongside compiler and standard-library tests. Every migrated `.seen` test runs

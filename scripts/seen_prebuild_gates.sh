@@ -293,7 +293,6 @@ bash -n "$SCRIPT_DIR/artifact_root.sh" \
     "$SCRIPT_DIR/serial_auxiliary_env.sh" \
     "$SCRIPT_DIR/run_with_project_artifacts.sh" \
     "$SCRIPT_DIR/build_package_client.sh" \
-    "$SCRIPT_DIR/run_all_tests.sh" \
     "$SCRIPT_DIR/run_attested_seen.sh" \
     "$SCRIPT_DIR/run_capped_regression.sh" \
     "$SCRIPT_DIR/safe_rebuild.sh" \

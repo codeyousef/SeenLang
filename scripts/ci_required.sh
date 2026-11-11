@@ -244,15 +244,11 @@ python3 -m py_compile \
     tests/gpu_artifacts/amdgpu_metadata_contract.py \
     scripts/cpu_benchmark_statistics.py \
     scripts/check_test_reporters.py \
-    scripts/check_test_migration.py \
     scripts/check_compatibility_manifest.py \
     scripts/check_build_instrumentation.py \
-    scripts/discover_seen_tests.py \
     tests/misc_root_tests/seen_compatibility_manifest_unit.py \
     tests/misc_root_tests/seen_build_instrumentation_unit.py \
-    tests/runner/test_discovery_unit.py \
     tests/runner/test_reporters_unit.py \
-    tests/runner/test_migration_unit.py \
     scripts/check_native_inventory.py \
     scripts/finite_tsan_sdk.py \
     scripts/finite_tsan_sdk_source.py \
@@ -317,9 +313,7 @@ python3 scripts/check_compatibility_manifest.py \
 tests/misc_root_tests/seen_compatibility_manifest_contract.sh
 tests/misc_root_tests/seen_compatibility_manifest_runtime.sh
 tests/misc_root_tests/seen_build_instrumentation_contract.sh
-tests/misc_root_tests/seen_test_discovery_contract.sh
 tests/misc_root_tests/seen_test_reporters_contract.sh
-tests/misc_root_tests/seen_test_migration_contract.sh
 tests/misc_root_tests/seen_error_api_migration.sh
 tests/misc_root_tests/seen_owned_resource_contract.sh
 tests/misc_root_tests/seen_mapped_close_ownership.sh
