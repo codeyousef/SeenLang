@@ -1617,6 +1617,66 @@ fun bcCalleeUnmigrated(bc: BorrowCheck, calleeModule: String) r: Bool {
     return moduleSafetyLevel(calleeModule) == 0
 }
 
+// ---- Conventions: one source --------------------------------------------
+// Every convention the checker uses is read here, from the registry (which
+// the semantic pass fills from the declarations and an inference pass may
+// fill for omitted words), falling back to the declaration itself only when
+// the registry has no entry. The rules never read convention words anywhere
+// else, so inferring conventions needs no change to them.
+
+// Canonical name of a module-local function or method.
+fun bcFunctionCanonical(bc: BorrowCheck, function: FunctionNode) r: String {
+    var c = 0
+    while c < bc.classNodes.length() {
+        let classNode = bc.classNodes[c]
+        var m = 0
+        while m < classNode.methods.length() {
+            let method = classNode.methods[m]
+            if method.name == function.name and
+                method.line == function.line and
+                method.column == function.column {
+
+                return semanticCanonicalDeclaration(bc.moduleName,
+                    classNode.name + "." + function.name)
+            }
+            m = m + 1
+        }
+        c = c + 1
+    }
+    return semanticCanonicalDeclaration(bc.moduleName, function.name)
+}
+
+// Declared or recorded convention of parameter `index` ("" when none).
+fun bcParameterConventionOf(bc: BorrowCheck, function: FunctionNode,
+    index: Int) r: String {
+
+    let recorded = bc.registry.parameterOwnershipFor(
+        bcFunctionCanonical(bc, function), index)
+    if recorded != "" { return recorded }
+    if index < 0 or index >= function.params.length() { return "" }
+    return parameterConvention(function.params[index])
+}
+
+// Declared or recorded receiver convention ("" when none).
+fun bcReceiverConventionOf(bc: BorrowCheck, function: FunctionNode)
+    r: String {
+
+    let recorded = bcRegistryConvention(bc, bcFunctionCanonical(bc,
+        function), "receiver_convention")
+    if recorded != "" { return recorded }
+    return functionReceiverConvention(function)
+}
+
+// Declared or recorded result convention: "borrow", "ref" or "".
+fun bcReturnConventionOf(bc: BorrowCheck, function: FunctionNode)
+    r: String {
+
+    let recorded = bcRegistryConvention(bc, bcFunctionCanonical(bc,
+        function), "return_convention")
+    if recorded == "borrow" or recorded == "ref" { return recorded }
+    return functionReturnConvention(function)
+}
+
 fun bcCalleeFromFunction(bc: BorrowCheck, function: FunctionNode,
     isMethod: Bool, display: String) r: BorrowCallee {
 
@@ -1627,21 +1687,21 @@ fun bcCalleeFromFunction(bc: BorrowCheck, function: FunctionNode,
         let parameter = function.params[i]
         if i == 0 and parameter.name == "this" {
             // Older typed receiver form: fun m(ref this: Foo).
-            callee.receiver = bcEffective(bc, parameterConvention(parameter),
-                bc.moduleName)
+            callee.receiver = bcEffective(bc,
+                bcParameterConventionOf(bc, function, i), bc.moduleName)
         } else {
             callee.parameters.push(bcEffective(bc,
-                parameterConvention(parameter), bc.moduleName))
+                bcParameterConventionOf(bc, function, i), bc.moduleName))
             callee.parameterTypes.push(parameter.paramType.typeName)
         }
         i = i + 1
     }
     if isMethod and not function.isStatic and callee.receiver == "" {
         callee.receiver = bcEffective(bc,
-            functionReceiverConvention(function), bc.moduleName)
+            bcReceiverConventionOf(bc, function), bc.moduleName)
     }
     callee.fallbackParameter = "borrow"
-    callee.result = functionReturnConvention(function)
+    callee.result = bcReturnConventionOf(bc, function)
     callee.returnType = bcTypeCore(function.returnType.typeName)
     return callee
 }
@@ -1832,7 +1892,7 @@ fun bcLocalMethodNameMayMutate(bc: BorrowCheck, method: String) r: Bool {
         while m < classNode.methods.length() {
             let function = classNode.methods[m]
             if function.name == method {
-                let convention = functionReceiverConvention(function)
+                let convention = bcReceiverConventionOf(bc, function)
                 if convention != "" and convention != "borrow" {
                     return true
                 }
@@ -2653,8 +2713,8 @@ fun bcCheckTemporaryWritable(bc: BorrowCheck,
             "read-only)") +
         bcNote("write, " + bcPosition(bc.currentLine, bc.currentColumn) +
             ": " + bcQuote(useText)) +
-        bcHelp("have the callee return `r: ref T` from a `ref` receiver " +
-            "or parameter if callers must modify the result")
+        bcHelp("to let callers change the result, make the called " +
+            "function return `ref T` from a `ref` receiver or parameter")
     bcReport(bc, "E_BORROW_IMMUTABLE", message, bc.currentLine,
         bc.currentColumn)
 }
@@ -3238,8 +3298,8 @@ fun bcRepointBorrow(bc: BorrowCheck, binding: Int,
             bcNote("assignment, " + bcPosition(bc.currentLine,
                 bc.currentColumn) + ": " + bcQuote(text) + " assigns a " +
                 "fresh or moved value, which nothing would ever drop") +
-            bcHelp("declare a separate owner with `let` for the new " +
-                "value, or assign a place to borrow from")
+            bcHelp("put the new value in its own `let` variable, or assign " +
+                "an existing variable, field or element instead")
         bcReport(bc, "E_BORROW_MIXED_INIT", message, bc.currentLine,
             bc.currentColumn)
         bcEval(bc, value, 0)
@@ -3390,7 +3450,7 @@ fun bcCheckFunctionValue(bc: BorrowCheck, name: String) r: Void {
         var i = 0
         while i < function.params.length() {
             let parameter = function.params[i]
-            let declared = parameterConvention(parameter)
+            let declared = bcParameterConventionOf(bc, function, i)
             let isCopy = bcTypeCopy(bc,
                 bcTypeCore(parameter.paramType.typeName)) == 1
             let expected = functionTypeParameterConvention(
@@ -3837,15 +3897,17 @@ fun bcReportMixedInit(bc: BorrowCheck, statement: StatementNode) r: Void {
         }
     }
     let name = statement.variableName
-    let message = "the arms that initialise " + bcQuote(name) +
-        " disagree: one yields an owned value, another a borrow" +
-        bcNote("owned arm: " + bcQuote(ownedArm) + " makes " +
+    let message = "the branches that initialise " + bcQuote(name) +
+        " disagree: one produces a new value, another refers to an " +
+        "existing one" +
+        bcNote("new value: " + bcQuote(ownedArm) + " makes " +
             bcQuote(name) + " an owner that is dropped at the end of its " +
             "scope") +
-        bcNote("borrowed arm: " + bcQuote(borrowedArm) + " makes " +
+        bcNote("existing value: " + bcQuote(borrowedArm) + " makes " +
             bcQuote(name) + " a borrow that must not be dropped") +
-        bcHelp("make both arms owned (`" + borrowedArm + ".clone()`) or " +
-            "bind both arms from places")
+        bcHelp("make both branches produce a new value (for example `" +
+            borrowedArm + ".clone()`), or make both name an existing " +
+            "variable, field or element")
     bcReport(bc, "E_BORROW_MIXED_INIT", message, statement.line,
         statement.column)
 }
@@ -4222,10 +4284,10 @@ fun bcCheckFunction(bc: BorrowCheck, function: FunctionNode,
         }
     }
     bc.hasReceiver = className != "" and not function.isStatic
-    bc.returnConvention = functionReturnConvention(function)
+    bc.returnConvention = bcReturnConventionOf(bc, function)
     bc.returnType = bcTypeCore(function.returnType.typeName)
     bc.receiverConvention = "borrow"
-    let declaredReceiver = functionReceiverConvention(function)
+    let declaredReceiver = bcReceiverConventionOf(bc, function)
     if declaredReceiver == "ref" { bc.receiverConvention = "ref" }
     if declaredReceiver == "own" or declaredReceiver == "move" {
         bc.receiverConvention = "own"
@@ -4263,7 +4325,7 @@ fun bcCheckFunction(bc: BorrowCheck, function: FunctionNode,
     while i < function.params.length() {
         let parameter = function.params[i]
         if parameter.name != "this" {
-            var convention = parameterConvention(parameter)
+            var convention = bcParameterConventionOf(bc, function, i)
             if convention == "" { convention = "borrow" }
             if convention == "move" { convention = "own" }
             let typeName = bcTypeCore(parameter.paramType.typeName)
@@ -4302,8 +4364,8 @@ fun bcCheckFields(bc: BorrowCheck, classNode: ClassNode) r: Void {
                     "that created it ends, but an object of " +
                     bcQuote(classNode.name) + " can outlive both") +
                 bcHelp("store the value itself (`" + field.name +
-                    ": T`), or a `Link<T>` to a `@linkable` object, or " +
-                    "pass the borrow to each method as a parameter")
+                    ": T`), store a `Link<T>` to it, or pass it to each " +
+                    "method that needs it as a parameter instead")
             bcReport(bc, "E_BORROW_ESCAPES", message, field.line,
                 field.column)
         }
