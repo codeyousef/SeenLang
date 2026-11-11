@@ -3854,10 +3854,7 @@ if count > 0:
         fi
         rm -f /tmp/seen_verify_err.txt
 
-        # NOTE: seen_ir_lint disabled — it naively counts commas to determine
-        # argument count, causing false positives on LLVM inline struct literals
-        # like %SeenString { i64 7, ptr @.str }. verify_ir_call_shapes.py handles
-        # direct call signatures without those comma-splitting false positives.
+        # Direct call signatures are checked by verify_ir_call_shapes.py.
     fi
 done
 if [ "\${SEEN_LOW_MEMORY:-0}" = "1" ]; then
