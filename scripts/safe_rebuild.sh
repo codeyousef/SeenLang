@@ -3265,7 +3265,8 @@ link_recovered_compiler() {
 
     local rt_dir
     rt_dir="$(cd "$SCRIPT_DIR/.." && pwd)/seen_runtime"
-    if [ ! -f "$rt_dir/seen_runtime.o" ] || [ "$rt_dir/seen_runtime.c" -nt "$rt_dir/seen_runtime.o" ]; then
+    if [ ! -f "$rt_dir/seen_runtime.o" ] || [ "$rt_dir/seen_runtime.c" -nt "$rt_dir/seen_runtime.o" ] ||
+        [ "$rt_dir/seen_link.c" -nt "$rt_dir/seen_runtime.o" ]; then
         echo "  Pre-compiling runtime..."
         run_guarded_command "${label} runtime seen_runtime.c" 300 "$OPT_VMEM_KB" \
             clang -O3 -flto=thin "$RELEASE_CLANG_MARCH_FLAG" -ffunction-sections -fdata-sections -pthread \
@@ -4287,7 +4288,8 @@ else
 
             # Pre-compile runtime
             RT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)/seen_runtime"
-            if [ ! -f "$RT_DIR/seen_runtime.o" ] || [ "$RT_DIR/seen_runtime.c" -nt "$RT_DIR/seen_runtime.o" ]; then
+            if [ ! -f "$RT_DIR/seen_runtime.o" ] || [ "$RT_DIR/seen_runtime.c" -nt "$RT_DIR/seen_runtime.o" ] ||
+        [ "$RT_DIR/seen_link.c" -nt "$RT_DIR/seen_runtime.o" ]; then
                 echo "  Pre-compiling runtime..."
                 run_guarded_command "runtime seen_runtime.c" 300 "$OPT_VMEM_KB" \
                     clang -O3 -flto=thin "$RELEASE_CLANG_MARCH_FLAG" -ffunction-sections -fdata-sections -pthread \

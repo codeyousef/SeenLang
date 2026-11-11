@@ -146,6 +146,10 @@ static void seen_allocator_register_fork_handlers(void) {
 }
 #endif
 #include "src/arm_vector_abi.c"
+/* Link allocator and region routing. Included before the allocation observer
+ * because the observed free consults the routing state. */
+#define SEEN_LINK_IN_RUNTIME 1
+#include "seen_link.c"
 #include "src/allocation_observer_abi.c"
 
 static inline size_t seen_align_up(size_t n, size_t align);
@@ -234,6 +238,13 @@ static void *seen_pool_alloc_inner(int64_t size) {
 }
 
 void *seen_pool_alloc(int64_t size) {
+    if (__builtin_expect(seen_route_target_tls != NULL, 0)) {
+        /* Inside a routed region: bump-allocate from it (design rule R1). */
+        void *routed = seen_route_alloc(seen_route_target_tls, size, 16,
+            size > 0 ? size : 1);
+        if (!routed) seen_oom_abort("pool allocation in region", size > 0 ? size : 1);
+        return routed;
+    }
     if (!seen_allocation_observer || seen_allocation_observer_busy) {
         void *pointer = seen_pool_alloc_inner(size);
         if (!pointer) seen_oom_abort("pool allocation", size > 0 ? size : 1);
@@ -276,6 +287,9 @@ static int seen_pool_pointer_class(const void *pointer, int preferred) {
 
 __attribute__((hot))
 void seen_pool_free(void *ptr, int64_t size) {
+    /* A region-owned slot is released with its region, never individually. */
+    if (__builtin_expect(seen_route_live_tls != NULL, 0) && ptr &&
+        seen_route_owner_slow(ptr)) return;
     SEEN_ALLOCATOR_SCOPE();
     if (__builtin_expect(!ptr, 0)) return;
     if (seen_allocation_observe(4, (uint64_t)(uintptr_t)ptr, NULL, size, 1)) return;
@@ -816,6 +830,14 @@ void* seen_try_realloc(void* old, int64_t old_size, int64_t new_size) {
     SEEN_ALLOCATOR_SCOPE();
     if (new_size <= 0) new_size = 1;
     if (old_size < 0) old_size = 0;
+    if (__builtin_expect(seen_route_live_tls != NULL, 0) && old) {
+        /* Allocation follows the owner: a region-owned block is resized
+         * inside its own region whatever the current routing target is. */
+        SeenRouteRegion* region = seen_route_owner_slow(old);
+        if (region) {
+            return seen_route_realloc(region, old, old_size, new_size, 16, new_size);
+        }
+    }
     if (!seen_memory_can_reserve(old ? old_size : 0, new_size)) return NULL;
     uint64_t old_address = (uint64_t)(uintptr_t)old;
     void* ptr = realloc(old, (size_t)new_size);
@@ -865,14 +887,23 @@ static int64_t seen_aligned_accounted_size(int64_t size, int64_t alignment) {
     return (int64_t)aligned;
 }
 
+void* seen_value_try_malloc(int64_t size) {
+    SeenRouteRegion* target = seen_route_target_tls;
+    if (__builtin_expect(target != NULL, 0)) {
+        return seen_route_alloc(target, size, 16, size > 0 ? size : 1);
+    }
+    return seen_try_malloc(size);
+}
+
 void* seen_checked_malloc(int64_t size) {
-    void* ptr = seen_try_malloc(size);
+    void* ptr = seen_value_try_malloc(size);
     if (!ptr) seen_oom_abort("compiler-emitted allocation", size);
     return ptr;
 }
 
 void* seen_checked_realloc(void* old, int64_t old_size, int64_t new_size) {
-    void* ptr = seen_try_realloc(old, old_size, new_size);
+    void* ptr = old ? seen_try_realloc(old, old_size, new_size)
+                    : seen_value_try_malloc(new_size);
     if (!ptr) seen_oom_abort("compiler-emitted reallocation", new_size);
     return ptr;
 }
@@ -886,6 +917,13 @@ void* seen_try_aligned_realloc(void* old, int64_t old_size, int64_t new_size,
     int64_t old_accounted = old ? seen_aligned_accounted_size(old_size, alignment) : 0;
     int64_t new_accounted = seen_aligned_accounted_size(new_size, alignment);
     size_t aligned_size = (size_t)new_accounted;
+    if (__builtin_expect(seen_route_live_tls != NULL, 0) && old) {
+        SeenRouteRegion* region = seen_route_owner_slow(old);
+        if (region) {
+            return seen_route_realloc(region, old, old_size, new_size, alignment,
+                new_accounted);
+        }
+    }
     if (!seen_memory_can_reserve(old_accounted, new_accounted)) {
         return NULL;
     }
@@ -922,9 +960,89 @@ void* seen_try_aligned_realloc(void* old, int64_t old_size, int64_t new_size,
 }
 
 void* seen_checked_aligned_alloc(int64_t alignment, int64_t size) {
-    void* ptr = seen_try_aligned_realloc(NULL, 0, size, alignment);
+    SeenRouteRegion* target = seen_route_target_tls;
+    void* ptr;
+    if (__builtin_expect(target != NULL, 0)) {
+        if (alignment <= 0) alignment = 32;
+        if (size <= 0) size = alignment;
+        ptr = seen_route_alloc(target, size, alignment,
+            seen_aligned_accounted_size(size, alignment));
+    } else {
+        ptr = seen_try_aligned_realloc(NULL, 0, size, alignment);
+    }
     if (!ptr) seen_oom_abort("compiler-emitted aligned allocation", size);
     return ptr;
+}
+
+// ============================================================================
+// Region routing glue (seen_link.c, docs/design/safety-link-abi.md)
+// ============================================================================
+
+static void* seen_link_raw_alloc(size_t bytes) {
+    return seen_try_malloc((int64_t)bytes);
+}
+
+static void seen_link_raw_free(void* pointer, size_t bytes) {
+    seen_memory_release_reservation((int64_t)bytes);
+    free(pointer);
+}
+
+static void seen_link_raw_oom(const char* context, int64_t bytes) {
+    seen_oom_abort(context, bytes);
+    abort();
+}
+
+static void seen_link_raw_uncharge(size_t bytes) {
+    seen_memory_release_reservation((int64_t)bytes);
+}
+
+static int seen_link_raw_recharge(size_t bytes) {
+    return seen_memory_try_reserve_bytes((int64_t)bytes) != 0;
+}
+
+/* Called by every runtime free while this thread has a live routed region.
+ * Returns 1 when the pointer is region-owned: the caller must then not free
+ * it. Region memory is charged to the budget per chunk, but release paths
+ * give back the per-block charge a heap allocation would have carried
+ * (before or after the free). Hand that charge back so the budget stays
+ * exact. */
+static int seen_route_release_owned(void *pointer) {
+    if (!pointer) return 0;
+    SeenRouteRegion* region = seen_route_owner_slow(pointer);
+    if (!region) return 0;
+    int64_t accounted = seen_route_block_accounted(region, pointer);
+    if (accounted > 0) seen_memory_commit_reservation(0, accounted);
+    return 1;
+}
+
+/* Allocate a buffer that belongs to `owner` (an array header): in the
+ * owner's region when the owner is region-owned, else on the heap.
+ * alignment 0 selects the plain malloc path. */
+static void* seen_owner_try_alloc(const void* owner, int64_t size, int64_t alignment) {
+    SeenRouteRegion* region = seen_route_owner(owner);
+    if (__builtin_expect(region != NULL, 0)) {
+        if (alignment <= 0) return seen_route_alloc(region, size, 16, size > 0 ? size : 1);
+        if (size <= 0) size = alignment;
+        return seen_route_alloc(region, size, alignment,
+            seen_aligned_accounted_size(size, alignment));
+    }
+    if (alignment <= 0) return seen_try_malloc(size);
+    return seen_try_aligned_realloc(NULL, 0, size, alignment);
+}
+
+/* Grow or create an array buffer. An existing buffer is resized where it
+ * lives; the first buffer of an empty array goes where the header lives. */
+static void* seen_array_buffer_try_realloc(SeenArray* arr, int64_t old_bytes,
+    int64_t new_bytes) {
+    if (arr && !arr->data) return seen_owner_try_alloc(arr, new_bytes, 32);
+    return seen_try_aligned_realloc(arr ? arr->data : NULL, old_bytes, new_bytes, 32);
+}
+
+void seen_checked_free(void* pointer, int64_t size) {
+    if (!pointer) return;
+    if (seen_route_owner(pointer)) return;
+    seen_memory_release_reservation(size > 0 ? size : 1);
+    free(pointer);
 }
 
 void seen_aligned_buffer_free(void* ptr, int64_t size, int64_t alignment) {
@@ -999,7 +1117,7 @@ static char* seen_runtime_alloc_chars(int64_t len, const char* context) {
     if (len < 0 || len >= INT64_MAX) {
         seen_oom_abort(context, len);
     }
-    char* data = (char*)seen_try_malloc(len + 1);
+    char* data = (char*)seen_value_try_malloc(len + 1);
     if (!data) {
         seen_oom_abort(context, len + 1);
     }
@@ -1031,7 +1149,10 @@ static void seen_runtime_free_aligned_budgeted(void* ptr, int64_t size,
 }
 
 static char* seen_runtime_cstring(SeenString s, const char* context) {
-    char* data = seen_runtime_alloc_chars(s.len, context);
+    /* Short-lived native adapter: always on the heap, never region-routed. */
+    if (s.len < 0 || s.len >= INT64_MAX) seen_oom_abort(context, s.len);
+    char* data = (char*)seen_try_malloc(s.len + 1);
+    if (!data) seen_oom_abort(context, s.len + 1);
     if (s.len > 0) {
         memcpy(data, s.data, (size_t)s.len);
     }
@@ -1117,7 +1238,7 @@ static SeenArray* seen_arr_new_i64_capacity(int64_t capacity) {
     if (capacity < 0 || capacity > INT64_MAX / (int64_t)sizeof(int64_t)) {
         seen_oom_abort("Array<Int> byte read capacity", capacity);
     }
-    SeenArray* arr = (SeenArray*)seen_try_malloc(sizeof(SeenArray));
+    SeenArray* arr = (SeenArray*)seen_value_try_malloc(sizeof(SeenArray));
     if (!arr) seen_oom_abort("Array<Int> byte read header", sizeof(SeenArray));
     arr->len = 0;
     arr->cap = capacity;
@@ -1127,7 +1248,7 @@ static SeenArray* seen_arr_new_i64_capacity(int64_t capacity) {
         return arr;
     }
     size_t bytes = (size_t)capacity * sizeof(int64_t);
-    arr->data = seen_try_aligned_realloc(NULL, 0, (int64_t)bytes, 32);
+    arr->data = seen_owner_try_alloc(arr, (int64_t)bytes, 32);
     if (!arr->data) seen_oom_abort("Array<Int> byte read data", (int64_t)bytes);
     return arr;
 }
@@ -3195,8 +3316,8 @@ static void* seen_aligned_realloc(void* old, size_t old_size, size_t new_size) {
 
 static void* seen_aligned_realloc_array(SeenArray* arr, size_t old_size,
     size_t new_size, int64_t new_cap, const char* context) {
-    void* p = seen_try_aligned_realloc(arr ? arr->data : NULL,
-        (int64_t)old_size, (int64_t)new_size, 32);
+    void* p = seen_array_buffer_try_realloc(arr, (int64_t)old_size,
+        (int64_t)new_size);
     if (!p) {
         fprintf(stderr,
             "Seen allocation failure: %s aligned resize from %zu to %zu bytes failed (len=%lld cap=%lld new_cap=%lld elem=%lld limit=%lld used=%lld peak=%lld)\n",
@@ -3233,10 +3354,10 @@ SeenArray seen_arr_new_ptr(void) {
 
 // Heap-allocated versions that return ptr for LLVM ABI compatibility
 SeenArray* seen_arr_new_str_ptr(void) {
-    SeenArray* arr = (SeenArray*)seen_try_malloc(sizeof(SeenArray));
+    SeenArray* arr = (SeenArray*)seen_value_try_malloc(sizeof(SeenArray));
     if (!arr) seen_oom_abort("seen_arr_new_str_ptr header", sizeof(SeenArray));
     size_t sz = 8 * sizeof(SeenString);
-    arr->data = seen_try_aligned_realloc(NULL, 0, (int64_t)sz, 32);
+    arr->data = seen_owner_try_alloc(arr, (int64_t)sz, 32);
     if (!arr->data) seen_oom_abort("seen_arr_new_str_ptr data", (int64_t)sz);
     arr->len = 0;
     arr->cap = 8;
@@ -3245,10 +3366,10 @@ SeenArray* seen_arr_new_str_ptr(void) {
 }
 
 SeenArray* seen_arr_new_ptr_ptr(void) {
-    SeenArray* arr = (SeenArray*)seen_try_malloc(sizeof(SeenArray));
+    SeenArray* arr = (SeenArray*)seen_value_try_malloc(sizeof(SeenArray));
     if (!arr) seen_oom_abort("seen_arr_new_ptr_ptr header", sizeof(SeenArray));
     size_t sz = 8 * sizeof(void*);
-    arr->data = seen_try_aligned_realloc(NULL, 0, (int64_t)sz, 32);
+    arr->data = seen_owner_try_alloc(arr, (int64_t)sz, 32);
     if (!arr->data) seen_oom_abort("seen_arr_new_ptr_ptr data", (int64_t)sz);
     arr->len = 0;
     arr->cap = 8;
@@ -3258,14 +3379,14 @@ SeenArray* seen_arr_new_ptr_ptr(void) {
 
 // Create array with custom element_size (for data types like ItemNode)
 SeenArray* seen_arr_new_with_size_ptr(int64_t element_size) {
-    SeenArray* arr = (SeenArray*)seen_try_malloc(sizeof(SeenArray));
+    SeenArray* arr = (SeenArray*)seen_value_try_malloc(sizeof(SeenArray));
     if (!arr) seen_oom_abort("seen_arr_new_with_size_ptr header", sizeof(SeenArray));
     if (element_size <= 0 || element_size > 4096) {
         fprintf(stderr, "seen_arr_new_with_size_ptr: invalid element_size=%ld\n", (long)element_size);
         abort();
     }
     size_t sz = 8 * (size_t)element_size;
-    arr->data = seen_try_aligned_realloc(NULL, 0, (int64_t)sz, 32);
+    arr->data = seen_owner_try_alloc(arr, (int64_t)sz, 32);
     if (!arr->data) seen_oom_abort("seen_arr_new_with_size_ptr data", (int64_t)sz);
     arr->len = 0;
     arr->cap = 8;
@@ -3800,7 +3921,7 @@ static bool seen_i64_array_ensure_capacity(SeenArray* arr, int64_t required) {
     }
     int64_t old_bytes = arr->cap * arr->element_size;
     int64_t new_bytes = new_cap * arr->element_size;
-    void* new_data = seen_try_aligned_realloc(arr->data, old_bytes, new_bytes, 32);
+    void* new_data = seen_array_buffer_try_realloc(arr, old_bytes, new_bytes);
     if (!new_data) return false;
     arr->data = new_data;
     arr->cap = new_cap;
@@ -4071,13 +4192,13 @@ SeenArray* seen_arr_new_filled_i64(int64_t count, int64_t value) {
     if (count < 0 || count > INT64_MAX / (int64_t)sizeof(int64_t)) {
         seen_oom_abort("seen_arr_new_filled_i64", count);
     }
-    SeenArray* arr = (SeenArray*)seen_try_malloc(sizeof(SeenArray));
+    SeenArray* arr = (SeenArray*)seen_value_try_malloc(sizeof(SeenArray));
     if (!arr) seen_oom_abort("seen_arr_new_filled_i64 header", sizeof(SeenArray));
     arr->len = count;
     arr->cap = count;
     arr->element_size = sizeof(int64_t);
     size_t sz = (size_t)count * sizeof(int64_t);
-    arr->data = seen_try_aligned_realloc(NULL, 0, (int64_t)(sz ? sz : 32), 32);
+    arr->data = seen_owner_try_alloc(arr, (int64_t)(sz ? sz : 32), 32);
     if (!arr->data) seen_oom_abort("seen_arr_new_filled_i64 data", (int64_t)sz);
     int64_t* data = (int64_t*)arr->data;
     for (int64_t i = 0; i < count; i++) data[i] = value;
@@ -4088,13 +4209,13 @@ SeenArray* seen_arr_new_filled_double(int64_t count, double value) {
     if (count < 0 || count > INT64_MAX / (int64_t)sizeof(double)) {
         seen_oom_abort("seen_arr_new_filled_double", count);
     }
-    SeenArray* arr = (SeenArray*)seen_try_malloc(sizeof(SeenArray));
+    SeenArray* arr = (SeenArray*)seen_value_try_malloc(sizeof(SeenArray));
     if (!arr) seen_oom_abort("seen_arr_new_filled_double header", sizeof(SeenArray));
     arr->len = count;
     arr->cap = count;
     arr->element_size = sizeof(double);
     size_t sz = (size_t)count * sizeof(double);
-    arr->data = seen_try_aligned_realloc(NULL, 0, (int64_t)(sz ? sz : 32), 32);
+    arr->data = seen_owner_try_alloc(arr, (int64_t)(sz ? sz : 32), 32);
     if (!arr->data) seen_oom_abort("seen_arr_new_filled_double data", (int64_t)sz);
     double* data = (double*)arr->data;
     for (int64_t i = 0; i < count; i++) data[i] = value;
@@ -4947,11 +5068,11 @@ void* StringBuilder_new_with_capacity(int64_t cap) {
     if (cap < 0) cap = 0;
     StringBuilder* sb = (StringBuilder*)seen_pool_alloc(sizeof(StringBuilder));
     if (!sb) seen_oom_abort("StringBuilder_new_with_capacity header", sizeof(StringBuilder));
-    SeenArray* parts = (SeenArray*)seen_try_malloc(sizeof(SeenArray));
+    SeenArray* parts = (SeenArray*)seen_value_try_malloc(sizeof(SeenArray));
     if (!parts) seen_oom_abort("StringBuilder_new_with_capacity parts", sizeof(SeenArray));
     int64_t actual_cap = cap > 0 ? cap : 8;
     int64_t data_size = actual_cap * (int64_t)sizeof(SeenString);
-    parts->data = seen_try_aligned_realloc(NULL, 0, data_size, 32);
+    parts->data = seen_owner_try_alloc(parts, data_size, 32);
     if (!parts->data) seen_oom_abort("StringBuilder_new_with_capacity data", data_size);
     parts->len = 0;
     parts->cap = actual_cap;
@@ -4991,7 +5112,7 @@ SeenString seen_string_builder_flatten(SeenArray* parts, int64_t totalLength) {
         }
     }
 
-    char* data = (char*)seen_try_malloc(actual_total + 1);
+    char* data = (char*)seen_value_try_malloc(actual_total + 1);
     if (!data) {
         SeenString empty = { 0, "" };
         return empty;
@@ -6776,12 +6897,12 @@ int64_t Vec_tryToArray(void* vecPtr) {
         &data_bytes)) {
         return seen_result_err_alloc(data_bytes);
     }
-    SeenArray* arr = (SeenArray*)seen_try_malloc((int64_t)sizeof(SeenArray));
+    SeenArray* arr = (SeenArray*)seen_value_try_malloc((int64_t)sizeof(SeenArray));
     if (!arr) return seen_result_err_alloc((int64_t)sizeof(SeenArray));
     arr->len = 0;
     arr->cap = vec->length > 0 ? vec->length : 1;
     arr->element_size = (int64_t)sizeof(int64_t);
-    arr->data = seen_try_malloc(data_bytes);
+    arr->data = seen_owner_try_alloc(arr, data_bytes, 0);
     if (!arr->data) return seen_result_err_alloc(data_bytes);
     for (int64_t i = 0; i < vec->length; i++) {
         seen_arr_push_i64(arr, vec->data[i]);
@@ -7213,12 +7334,12 @@ int64_t Vec_tryToArray_str(void* vecPtr) {
         &data_bytes)) {
         return seen_result_err_alloc(data_bytes);
     }
-    SeenArray* arr = (SeenArray*)seen_try_malloc((int64_t)sizeof(SeenArray));
+    SeenArray* arr = (SeenArray*)seen_value_try_malloc((int64_t)sizeof(SeenArray));
     if (!arr) return seen_result_err_alloc((int64_t)sizeof(SeenArray));
     arr->len = 0;
     arr->cap = vec->length > 0 ? vec->length : 1;
     arr->element_size = (int64_t)sizeof(SeenString);
-    arr->data = seen_try_malloc(data_bytes);
+    arr->data = seen_owner_try_alloc(arr, data_bytes, 0);
     if (!arr->data) return seen_result_err_alloc(data_bytes);
     for (int64_t i = 0; i < vec->length; i++) {
         seen_arr_push_str(arr, vec->data[i]);
@@ -7465,7 +7586,7 @@ void* Vec_toArray_float(void* vecPtr) {
 // String.split() heap-allocated wrapper
 void* String_split(SeenString text, SeenString delimiter) {
     SeenArray result = split(text, delimiter);
-    SeenArray* heap = (SeenArray*)seen_try_malloc(sizeof(SeenArray));
+    SeenArray* heap = (SeenArray*)seen_value_try_malloc(sizeof(SeenArray));
     if (!heap) seen_oom_abort("String_split result", sizeof(SeenArray));
     *heap = result;
     return heap;
@@ -7479,12 +7600,12 @@ int64_t Vec_tryToArray_float(void* vecPtr) {
         &data_bytes)) {
         return seen_result_err_alloc(data_bytes);
     }
-    SeenArray* arr = (SeenArray*)seen_try_malloc((int64_t)sizeof(SeenArray));
+    SeenArray* arr = (SeenArray*)seen_value_try_malloc((int64_t)sizeof(SeenArray));
     if (!arr) return seen_result_err_alloc((int64_t)sizeof(SeenArray));
     arr->len = 0;
     arr->cap = vec->length > 0 ? vec->length : 1;
     arr->element_size = (int64_t)sizeof(double);
-    arr->data = seen_try_malloc(data_bytes);
+    arr->data = seen_owner_try_alloc(arr, data_bytes, 0);
     if (!arr->data) return seen_result_err_alloc(data_bytes);
     for (int64_t i = 0; i < vec->length; i++) {
         seen_arr_push_f64(arr, vec->data[i]);
@@ -12928,7 +13049,7 @@ int64_t seen_arr_clone(int64_t src) {
     int64_t len = srcArr->len;
     int64_t cap = srcArr->cap;
     if (cap < len) cap = len;
-    SeenArray* dst = (SeenArray*)seen_try_malloc(sizeof(SeenArray));
+    SeenArray* dst = (SeenArray*)seen_value_try_malloc(sizeof(SeenArray));
     if (!dst) seen_oom_abort("seen_arr_clone header", sizeof(SeenArray));
     dst->len = len;
     dst->cap = cap;
