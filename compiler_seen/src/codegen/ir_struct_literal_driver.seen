@@ -277,6 +277,40 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
                     inferLoweredExpressionType(ctx, fieldExpr.operands[0]),
                     fieldReg, fieldExpr.operands[0].kind,
                     getGlobalStructNamesImpl())
+            } else if optionInner != "" and not optionInner.contains("<") {
+                // T? where T is a generic parameter of the class: the field
+                // still holds an Option box. The payload's real type is the
+                // value's type: a class, generic instance or array handle.
+                let optionValue = fieldExpr.operands[0]
+                let optionValueName = optionValue.variableName
+                let optionIsNull = (optionValue.kind == "Variable" or
+                    optionValue.kind == "VarExpr") and
+                    (optionValueName == "null" or
+                    (optionValueName == "" and optionValue.literalValue == "null"))
+                let optionValueType = inferLoweredExpressionType(ctx,
+                    optionValue)
+                var optionValueBase = optionValueType
+                let optionValueOpen = optionValueType.indexOf("<")
+                if optionValueOpen > 0 {
+                    optionValueBase = optionValueType.substring(0,
+                        optionValueOpen)
+                }
+                if optionIsNull {
+                    fieldReg = coerceOptionStoreValueCoreImpl(output,
+                        getFeatureRegBoxImpl(), optionFieldType,
+                        optionValueType, "null", optionValue.kind,
+                        getGlobalStructNamesImpl())
+                } else if not optionValueType.startsWith("Option") and
+                    not optionValueType.endsWith("?") and
+                    (optionValueType.startsWith("Array<") or
+                    findStructReg(optionValueBase,
+                        getGlobalStructNamesImpl()) >= 0) {
+                    fieldReg = coerceOptionStoreValueCoreImpl(output,
+                        getFeatureRegBoxImpl(),
+                        "Option<" + optionValueType + ">", optionValueType,
+                        fieldReg, optionValue.kind,
+                        getGlobalStructNamesImpl())
+                }
             }
         }
         slFieldRegs.push(fieldReg)

@@ -7847,16 +7847,14 @@ bool BTreeMap_insert_str_str(void* mapPtr, SeenString key, SeenString value) {
 // Helper: create Option<String> as Some(value)
 static int64_t BTreeMap_make_some_str(SeenString value) {
     // Option<String> layout: { i1 hasValue (8 bytes with padding), SeenString value (16 bytes) } = 24 bytes
-    uint8_t* opt = (uint8_t*)seen_try_malloc(24);
-    if (!opt) seen_oom_abort("BTreeMap Option<String> Some", 24);
+    uint8_t* opt = (uint8_t*)seen_pool_alloc(24);  /* compiler Option heap ABI */
     *opt = 1;  // hasValue = true
     *(SeenString*)(opt + 8) = value;  // Store SeenString at offset 8
     return (int64_t)opt;
 }
 
 static int64_t BTreeMap_make_none_str(void) {
-    uint8_t* opt = (uint8_t*)seen_try_malloc(24);
-    if (!opt) seen_oom_abort("BTreeMap Option<String> None", 24);
+    uint8_t* opt = (uint8_t*)seen_pool_alloc(24);  /* compiler Option heap ABI */
     *opt = 0;  // hasValue = false
     // Leave value uninitialized (will be checked via hasValue before access)
     return (int64_t)opt;
@@ -14525,6 +14523,75 @@ int main(int argc, char** argv) {
     return seen_main();
 }
 #endif
+
+/* Automatic drop (FEL-3118) of the runtime-native collections. The value
+ * column is walked only for 8-byte values and only when drop_value (the
+ * value type's compiler drop glue) is given; storage and header are then
+ * released with the exact sizes they were reserved with. */
+void seen_vec_release(void* vecPtr, int64_t elem_size,
+    void (*drop_value)(int64_t)) {
+    SeenVec* vec = (SeenVec*)vecPtr;
+    if (!vec) return;
+    if (elem_size != 8 && elem_size != 16) {
+        fputs("seen_vec_release: invalid element size\n", stderr);
+        abort();
+    }
+    if (vec->data) {
+        if (drop_value && elem_size == 8) {
+            for (int64_t i = 0; i < vec->length; i++) drop_value(vec->data[i]);
+        }
+        seen_runtime_free_budgeted(vec->data,
+            Vec_checked_bytes(vec->capacity, elem_size, "seen_vec_release"));
+    }
+    seen_runtime_free_budgeted(vec, (int64_t)sizeof(SeenVec));
+}
+
+void seen_btreemap_release(void* mapPtr, int64_t entry_size,
+    int64_t value_offset, void (*drop_value)(int64_t)) {
+    SeenBTreeMap* map = (SeenBTreeMap*)mapPtr;
+    if (!map) return;
+    if (entry_size != 16 && entry_size != 24 && entry_size != 32) {
+        fputs("seen_btreemap_release: invalid entry size\n", stderr);
+        abort();
+    }
+    char* entries = (char*)map->entries;
+    if (entries) {
+        if (drop_value && value_offset >= 0 &&
+            value_offset + 8 <= entry_size) {
+            for (int64_t i = 0; i < map->length; i++) {
+                drop_value(*(int64_t*)(entries + i * entry_size + value_offset));
+            }
+        }
+        seen_runtime_free_budgeted(entries, BTreeMap_checked_bytes(
+            map->capacity, entry_size, "seen_btreemap_release"));
+    }
+    seen_runtime_free_budgeted(map, (int64_t)sizeof(SeenBTreeMap));
+}
+
+void seen_linkedlist_release(void* llPtr, int64_t value_size,
+    void (*drop_value)(int64_t)) {
+    if (!llPtr) return;
+    if (value_size == 16) {
+        SeenLinkedListStr* ll = (SeenLinkedListStr*)llPtr;
+        LLNodeStr* cur = ll->head;
+        while (cur) {
+            LLNodeStr* next = cur->next;
+            seen_runtime_free_budgeted(cur, (int64_t)sizeof(LLNodeStr));
+            cur = next;
+        }
+        seen_runtime_free_budgeted(ll, (int64_t)sizeof(SeenLinkedListStr));
+        return;
+    }
+    SeenLinkedList* ll = (SeenLinkedList*)llPtr;
+    LLNode* cur = ll->head;
+    while (cur) {
+        LLNode* next = cur->next;
+        if (drop_value) drop_value(cur->value);
+        seen_runtime_free_budgeted(cur, (int64_t)sizeof(LLNode));
+        cur = next;
+    }
+    seen_runtime_free_budgeted(ll, (int64_t)sizeof(SeenLinkedList));
+}
 
 // Keep allocation notification macros private to this translation unit.
 #undef free

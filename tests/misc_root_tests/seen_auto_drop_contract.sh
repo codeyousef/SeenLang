@@ -67,6 +67,8 @@ POSITIVE=(
     "chain|$ROOT_DIR/tests/memory/test_drop_chain.seen|PASS: a 10-million-node list and a generic chain drop iteratively"
     "partial-moves|$ROOT_DIR/tests/memory/test_drop_partial_moves.seen|PASS: partial moves drop the remaining fields exactly once"
     "c-resource|$ROOT_DIR/tests/memory/test_drop_c_resource.seen|PASS: @c_resource destructors run exactly once under automatic drop"
+    "collections|$ROOT_DIR/tests/memory/test_drop_collections.seen|PASS: automatic drop of Vec, BTreeMap, LinkedList, Map and consumed elements restores the baseline"
+    "evaluated-once|$ROOT_DIR/tests/codegen/test_argument_evaluated_once.seen|PASS: every call argument is evaluated exactly once"
     "conventions|$ROOT_DIR/tests/codegen/test_param_convention_field_access.seen|PASS: fields are read and written correctly through own, move, borrow and ref parameters"
 )
 
@@ -106,6 +108,20 @@ run_fixture() {
     grep -Fq "$expected" "$log" ||
         fail "$name printed no PASS line in the $profile profile"
 }
+
+# Argument evaluation does not depend on drop mode: it must hold for every
+# program, so it always runs.
+once_source="$ROOT_DIR/tests/codegen/test_argument_evaluated_once.seen"
+SEEN_INTERNAL_UNMIGRATED_TESTS=1 run_compiler compile "$once_source" \
+    "$WORK_DIR/evaluated-once-dropoff" --fast "${COMMON_FLAGS[@]}" \
+    >"$WORK_DIR/evaluated-once-dropoff.log" 2>&1 ||
+    fail "the evaluated-once test does not compile with drop off"
+timeout --foreground --kill-after=5s 60s "$WORK_DIR/evaluated-once-dropoff" \
+    >>"$WORK_DIR/evaluated-once-dropoff.log" 2>&1 ||
+    fail "arguments are evaluated more than once with drop off"
+grep -Fq 'PASS: every call argument is evaluated exactly once' \
+    "$WORK_DIR/evaluated-once-dropoff.log" ||
+    fail "the evaluated-once test printed no PASS line with drop off"
 
 if [ "$DROP_MODE" = off ]; then
     for entry in "${POSITIVE[@]}"; do

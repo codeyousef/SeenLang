@@ -21,9 +21,10 @@ import codegen.ir_path_expr.{buildChainedPathExprImpl}
 import codegen.ir_enum_lookup.{isEnumVariantImpl}
 import codegen.ir_variable_gen.{getExprVariableNameImpl}
 import codegen.ir_generic_aggregate.{genericAggregateClassCountImpl, genericAggregateClassParameterTableImpl}
+import typechecker.ownership_rules.{builtinMethodYieldsOwner, builtinMethodStoresArguments}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl}
 import codegen.ir_string_collect.{extractStructFieldTypesImpl}
-import codegen.ir_drop_glue.{dropGlueActive, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase}
+import codegen.ir_drop_glue.{dropGlueActive, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments}
 
 var g_dropExcludedCache: String = ""
 var g_dropExcludedCacheStamp: Int = -1
@@ -345,10 +346,21 @@ fun dropMethodCallReturnsOwnerState(ctx: CodegenLoweringContext,
             }
         }
     }
-    if receiverType.startsWith("Array<") {
-        return methodName == "pop" or methodName == "remove" or
-            methodName == "removeAt" or methodName == "removeLast" or
-            methodName == "swapRemove" or methodName == "clone"
+    let collectionBase = dropGenericBase(receiverType)
+    if collectionBase == "Array" or collectionBase == "Vec" or
+        collectionBase == "HashMap" or collectionBase == "Map" or
+        collectionBase == "BTreeMap" or collectionBase == "LinkedList" {
+        if collectionBase == "Array" and methodName == "clone" { return true }
+        // One list for checker and codegen (ownership_rules.seen); the
+        // result must also have the shape the runtime returns, so a wrong
+        // inferred type can never drive glue of the wrong type.
+        if not builtinMethodYieldsOwner(methodName) { return false }
+        let resultType = inferLoweredExpressionType(ctx, expr)
+        if collectionBase == "Array" or collectionBase == "Vec" {
+            let elements = dropGenericArgumentsState(receiverType)
+            return elements.length() == 1 and resultType == elements[0]
+        }
+        return resultType.startsWith("Option<")
     }
     if receiverType == "String" { return methodName == "split" }
     if receiverType == "" or receiverType.contains("?") { return false }
@@ -770,20 +782,12 @@ fun dropAfterMethodCallState(ctx: CodegenLoweringContext,
             receiverType = inferLoweredExpressionType(ctx, receiverExpr)
         }
     }
-    if receiverType.startsWith("HashMap<") {
-        // The map keeps the value it is given.
-        if methodName == "insert" or methodName == "put" or
-            methodName == "set" or methodName == "tryPut" or
-            methodName == "tryInsert" {
-            dropMoveExprListCtxState(ctx, output, expr.arguments, varNames)
-        }
-        dropTempDiscardSince(tempMark)
-        return
-    }
-    if receiverType.startsWith("Array<") {
-        if methodName == "push" or methodName == "insert" or
-            methodName == "set" or methodName == "add" or
-            methodName == "append" or methodName == "pushFront" {
+    let storeBase = dropGenericBase(receiverType)
+    if storeBase == "HashMap" or storeBase == "Map" or storeBase == "Vec" or
+        storeBase == "BTreeMap" or storeBase == "LinkedList" or
+        storeBase == "Array" {
+        // A builtin container keeps what it is given.
+        if builtinMethodStoresArguments(methodName) {
             dropMoveExprListCtxState(ctx, output, expr.arguments, varNames)
         }
         // A built-in container may keep what it was given.
@@ -995,4 +999,8 @@ fun dropDetachReturnedFieldState(ctx: CodegenLoweringContext,
     varNames: Array<String>) r: Void {
 
     dropDetachOwnerFieldState(ctx, output, returnValue, varNames)
+}
+
+fun dropGenericArgumentsState(typeName: String) r: Array<String> {
+    return dropGenericArguments(typeName)
 }

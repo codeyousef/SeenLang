@@ -54,8 +54,63 @@ extern fun LLVMIRGenerator_lowerBlockCallback(
 extern fun LLVMIRGenerator_lowerStatementCallback(
     ctx: CodegenLoweringContext, stmt: StatementNode) r: Void
 
+// Each argument of a method call is evaluated exactly once. Several method
+// lowering paths (early fast-path preparation, numeric/string/StringBuilder
+// helpers, the generic dispatch) each lowered expr.arguments themselves, so
+// an argument with a side effect ran twice whenever an earlier path gave up
+// (map insert/get/containsKey on a local map, among others). While a method
+// call is being lowered its argument nodes are registered here; the first
+// lowering records the result register and every later request for the same
+// node reuses it. Scopes nest for method calls inside arguments.
+var g_argOnceNodes: Array<Int> = Array<Int>()
+var g_argOnceRegs: Array<String> = Array<String>()
+var g_argOnceCount: Int = 0
+var g_argOnceScopeStarts: Array<Int> = Array<Int>()
+var g_argOnceDepth: Int = 0
+
+fun beginMethodArgumentScope(arguments: Array<ParserExpressionNode>) r: Void {
+    if g_argOnceDepth < g_argOnceScopeStarts.length() {
+        g_argOnceScopeStarts[g_argOnceDepth] = g_argOnceCount
+    } else {
+        g_argOnceScopeStarts.push(g_argOnceCount)
+    }
+    g_argOnceDepth = g_argOnceDepth + 1
+    var i = 0
+    while i < arguments.length() {
+        let node = arguments[i] as Int
+        if g_argOnceCount < g_argOnceNodes.length() {
+            g_argOnceNodes[g_argOnceCount] = node
+            g_argOnceRegs[g_argOnceCount] = ""
+        } else {
+            g_argOnceNodes.push(node)
+            g_argOnceRegs.push("")
+        }
+        g_argOnceCount = g_argOnceCount + 1
+        i = i + 1
+    }
+}
+
+fun endMethodArgumentScope() r: Void {
+    if g_argOnceDepth <= 0 { return }
+    g_argOnceDepth = g_argOnceDepth - 1
+    g_argOnceCount = g_argOnceScopeStarts[g_argOnceDepth]
+}
+
 fun lowerExpression(ctxHandle: CodegenLoweringContext,
     expr: ParserExpressionNode) r: String {
+    if g_argOnceDepth > 0 {
+        let node = expr as Int
+        var i = g_argOnceScopeStarts[g_argOnceDepth - 1]
+        while i < g_argOnceCount {
+            if g_argOnceNodes[i] == node {
+                if g_argOnceRegs[i] != "" { return g_argOnceRegs[i] }
+                let reg = LLVMIRGenerator_generateExpression(ctxHandle, expr)
+                g_argOnceRegs[i] = reg
+                return reg
+            }
+            i = i + 1
+        }
+    }
     return LLVMIRGenerator_generateExpression(ctxHandle, expr)
 }
 

@@ -27,8 +27,15 @@
 //           class layout is erased, field types are substituted here)
 //   kind 4: Option<T> / T? (i64 handle to the 24-byte pool box
 //           { i1 present, payload at offset 8 }; 0 means no box)
-//   kind 5: HashMap<K, V> (i64 handle to the runtime map; released by
-//           seen_hashmap_release, which drops every value)
+//   kind 5: HashMap<K, V> / Map<K, V> (i64 handle to the runtime map;
+//           released by seen_hashmap_release, which drops every value)
+//   kind 6: Vec<T>, kind 7: BTreeMap<K, V>, kind 8: LinkedList<T> (i64
+//           handles to runtime-native collections, released by
+//           seen_vec_release / seen_btreemap_release /
+//           seen_linkedlist_release)
+// The runtime variant of a collection (int, String or Float elements) is
+// chosen by the constructor from the type spelling; glue uses the same test
+// (dropSpellingHasStringKey/Value) so sizes always agree.
 // Type spellings are canonicalised first: "T?" is "Option<T>".
 
 import str.string.{StringBuilder}
@@ -365,9 +372,34 @@ fun dropGenericInstanceIndex(typeName: String) r: Int {
     return idx
 }
 
+// Same tests as emitCollectionConstructorImpl.
+fun dropSpellingHasStringKey(typeName: String) r: Bool {
+    return typeName.contains("<String")
+}
+
+fun dropSpellingHasStringValue(typeName: String) r: Bool {
+    return typeName.contains(", String>") or typeName.contains(",String>")
+}
+
+// Base name of a runtime-native collection spelling, or "".
+fun dropRuntimeCollectionBase(typeName: String) r: String {
+    let canonical = dropCanonicalType(typeName)
+    if not dropSpellingIsSafe(canonical) { return "" }
+    let base = dropGenericBase(canonical)
+    let args = dropGenericArguments(canonical)
+    if (base == "Vec" or base == "LinkedList") and args.length() == 1 {
+        return base
+    }
+    if base == "BTreeMap" and args.length() == 2 {
+        if args[0] == "String" or args[0] == "Int" { return base }
+    }
+    return ""
+}
+
 fun dropHashMapArguments(typeName: String) r: Array<String> {
     let canonical = dropCanonicalType(typeName)
-    if not canonical.startsWith("HashMap<") or
+    if (not canonical.startsWith("HashMap<") and
+        not canonical.startsWith("Map<")) or
         not dropSpellingIsSafe(canonical) {
         return Array<String>()
     }
@@ -383,6 +415,10 @@ fun dropTypeKind(typeName: String) r: Int {
     if dropArrayElementType(typeName) != "" { return 2 }
     if dropOptionPayloadType(typeName) != "" { return 4 }
     if dropHashMapArguments(typeName).length() == 2 { return 5 }
+    let collection = dropRuntimeCollectionBase(typeName)
+    if collection == "Vec" { return 6 }
+    if collection == "BTreeMap" { return 7 }
+    if collection == "LinkedList" { return 8 }
     if dropClassIndex(typeName) >= 0 { return 1 }
     if dropGenericInstanceIndex(typeName) >= 0 { return 3 }
     return 0
@@ -748,9 +784,9 @@ fun dropAppendHashMapGlue(output: StringBuilder, typeName: String,
 
     let args = dropHashMapArguments(typeName)
     var keySize = 8
-    if args[0] == "String" { keySize = 16 }
+    if dropSpellingHasStringKey(typeName) { keySize = 16 }
     var valueSize = 8
-    if args[1] == "String" { valueSize = 16 }
+    if dropSpellingHasStringValue(typeName) { valueSize = 16 }
     var valueGlue = "null"
     if valueSize == 8 and dropTypeKind(args[1]) != 0 {
         let value = dropCanonicalType(args[1])
@@ -798,6 +834,70 @@ fun dropAppendArrayGlue(output: StringBuilder, typeName: String,
     output.append("  br label %done\ndone:\n  ret void\n}\n\n")
 }
 
+// Glue symbol of an 8-byte element/value type for a runtime release call,
+// or "null" when the values need no drop.
+fun dropValueGlueArgument(valueType: String, pending: Array<String>)
+    r: String {
+
+    if dropTypeKind(valueType) == 0 { return "null" }
+    let value = dropCanonicalType(valueType)
+    pending.push(value)
+    return "@\"" + value + ".__drop\""
+}
+
+// Vec<T>, BTreeMap<K, V>, LinkedList<T>: one runtime call releases the
+// storage after calling the value glue for every element.
+fun dropAppendRuntimeCollectionGlue(output: StringBuilder, typeName: String,
+    base: String, pending: Array<String>) r: Void {
+
+    let args = dropGenericArguments(dropCanonicalType(typeName))
+    output.append(dropGlueHeader(typeName))
+    if base == "Vec" {
+        var elemSize = 8
+        var glue = "null"
+        if dropSpellingHasStringKey(typeName) {
+            elemSize = 16
+        } else {
+            if not typeName.contains("<Float") {
+                glue = dropValueGlueArgument(args[0], pending)
+            }
+        }
+        output.append("  call void @seen_vec_release(ptr %p, i64 " +
+            elemSize.toString() + ", ptr " + glue + ")\n")
+    }
+    if base == "BTreeMap" {
+        let stringKey = dropSpellingHasStringKey(typeName)
+        let stringValue = dropSpellingHasStringValue(typeName)
+        var entrySize = 16
+        var valueOffset = 8
+        if stringKey {
+            entrySize = 24
+            valueOffset = 16
+        }
+        if stringValue {
+            entrySize = entrySize + 8
+            valueOffset = -1
+        }
+        var glue = "null"
+        if valueOffset >= 0 { glue = dropValueGlueArgument(args[1], pending) }
+        output.append("  call void @seen_btreemap_release(ptr %p, i64 " +
+            entrySize.toString() + ", i64 " + valueOffset.toString() +
+            ", ptr " + glue + ")\n")
+    }
+    if base == "LinkedList" {
+        var valueSize = 8
+        var glue = "null"
+        if dropSpellingHasStringKey(typeName) {
+            valueSize = 16
+        } else {
+            glue = dropValueGlueArgument(args[0], pending)
+        }
+        output.append("  call void @seen_linkedlist_release(ptr %p, i64 " +
+            valueSize.toString() + ", ptr " + glue + ")\n")
+    }
+    output.append("  br label %done\ndone:\n  ret void\n}\n\n")
+}
+
 // Emit the glue definition for one owned type and for every type its glue
 // calls, skipping the ones this module already has (D4). Glue is
 // linkonce_odr so each module that drops a type carries its own copy.
@@ -834,6 +934,11 @@ fun emitDropGlueDefinition(output: StringBuilder, typeName: String) r: Void {
             if kind == 5 {
                 dropGlueMarkEmitted(current)
                 dropAppendHashMapGlue(output, current, pending)
+            }
+            if kind == 6 or kind == 7 or kind == 8 {
+                dropGlueMarkEmitted(current)
+                dropAppendRuntimeCollectionGlue(output, current,
+                    dropRuntimeCollectionBase(current), pending)
             }
         }
     }
