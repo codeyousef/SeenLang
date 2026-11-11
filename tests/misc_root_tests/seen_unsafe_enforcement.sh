@@ -62,9 +62,17 @@ REJECTED=(
     "ptr_store:3:low-level intrinsic 'ptr_store_i32'"
     "ptr_deref:3:low-level intrinsic 'ptr_deref_i32'"
     "ptr_add:3:low-level intrinsic 'ptr_add'"
-    "pointer_arithmetic:3:arithmetic on raw pointer 'p'"
-    "pointer_index:3:indexing through raw pointer 'p'"
-    "pointer_index_store:3:indexing through raw pointer 'p'"
+    "pointer_arithmetic:3:arithmetic on a raw pointer of type '*Int'"
+    "pointer_index:3:indexing through a raw pointer of type '*Int'"
+    "pointer_index_store:3:indexing through a raw pointer of type '*Int'"
+    "pointer_field:7:indexing through a raw pointer of type '*Int'"
+    "pointer_call_result:7:indexing through a raw pointer of type '*Int'"
+    "pointer_untyped_let:8:arithmetic on a raw pointer of type '*Int'"
+    "extern_function_value:5:a function value of extern function 'getpid'"
+    "unsafe_function_value:7:a function value of unsafe function 'readSlot'"
+    "global_initializer:4:call to extern function 'getpid'"
+    "mutable_global_read:5:reading mutable global 'counter'"
+    "mutable_global_write:5:assigning mutable global 'counter'"
     "transmute:4:low-level intrinsic 'transmute<Float>'"
     "stack_alloc:3:low-level intrinsic 'stackAlloc'"
     "extern_c_call:5:call to extern function 'getpid'"
@@ -96,6 +104,25 @@ for entry in "${REJECTED[@]}"; do
     fi
 done
 
+value_log="$WORK_DIR/safe-value.log"
+run_compiler check "$FIXTURES/valid/safe_extern_value.seen" >"$value_log" 2>&1 ||
+    fail "a @safe foreign function value was rejected" "$value_log"
+
+# `@safe` is a promise only a pointer-free foreign signature can make.
+for entry in "safe_pointer_extern:3:raw pointer type '*Void'" \
+    "safe_seen_function:3:only a foreign"; do
+    name=${entry%%:*}; rest=${entry#*:}; line=${rest%%:*}; text=${rest#*:}
+    log="$WORK_DIR/safe-$name.log"
+    if run_compiler check "$FIXTURES/invalid/$name.seen" >"$log" 2>&1; then
+        fail "check accepted invalid/$name.seen" "$log"
+    fi
+    grep -Fq "error[E_UNSAFE_SAFE_DECLARATION]" "$log" ||
+        fail "invalid/$name.seen did not report E_UNSAFE_SAFE_DECLARATION" "$log"
+    grep -Fq "$text" "$log" || fail "invalid/$name.seen did not say: $text" "$log"
+    grep -Fq -- "--> $FIXTURES/invalid/$name.seen:$line:" "$log" ||
+        fail "invalid/$name.seen did not report line $line" "$log"
+done
+
 # The gate is semantic: compile must stop before any code is generated.
 compile_reject_log="$WORK_DIR/compile-reject.log"
 if run_compiler compile "$FIXTURES/invalid/extern_c_call.seen" \
@@ -115,6 +142,7 @@ ACCEPTED=(
     "inside_unsafe:unsafe block: OK"
     "unsafe_fun:unsafe fun: OK"
     "safe_operations:safe operations: OK"
+    "safe_extern:safe extern: OK"
 )
 
 for entry in "${ACCEPTED[@]}"; do

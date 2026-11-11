@@ -476,7 +476,10 @@ fun registerSemanticFunction(result: LexicalSemanticResult,
     registerSemanticDecoratorGenerics(result.registry, canonical,
         function.decorators)
     // FEL-3116: O(1) call-site classification for the unsafe gate.
-    if function.isExtern or function.hasDecorator("extern") {
+    if (function.isExtern or function.hasDecorator("extern")) and
+        function.hasDecorator("safe") {
+        result.registry.setDeclarationDetail(canonical, "#safe_extern")
+    } else if function.isExtern or function.hasDecorator("extern") {
         result.registry.setDeclarationDetail(canonical, "#extern")
     } else if function.hasDecorator("unsafe") {
         result.registry.setDeclarationDetail(canonical, "#unsafe")
@@ -854,6 +857,10 @@ fun semanticSimdShuffleIndexValid(expression: ParserExpressionNode, lanes: Int) 
 // than in unsafe_checker.seen because it needs this pass's scoped bindings.
 var g_semanticUnsafePolicy: Int = 0
 var g_semanticUnsafeDepth: Int = 0
+// Set while checking a global's initializer. Initializers run once, before
+// `main` and before any thread exists, so reading another mutable global
+// there cannot race; every other unsafe operation is still checked.
+var g_semanticGlobalInitializer: Int = 0
 
 fun semanticReportUnsafeOperation(result: LexicalSemanticResult,
     operation: String, file: String, line: Int, column: Int) r: Void {
@@ -900,13 +907,80 @@ fun semanticIsUnsafeIntrinsic(callee: String) r: Bool {
     return callee.startsWith("simd_unsafe_")
 }
 
-fun semanticBindingIsRawPointer(expression: ParserExpressionNode,
-    bindings: ScopedBindings) r: String {
+// A synchronised type makes concurrent access through a shared global safe:
+// its Share proof comes from internal synchronisation (atomics, locks,
+// channels), not from immutability. Scalars, String and plain classes are
+// not synchronised: a mutable global of those types races.
+fun semanticIsSynchronisedType(identity: String) r: Bool {
+    if identity == "" or identity == "Unknown" { return false }
+    let base = semanticFoundationTypeBase(identity)
+    if semanticIsBuiltinType(base) { return false }
+    return semanticFoundationThreadProperty(identity, "Share") == 1
+}
 
-    let name = semanticSimpleVariableName(expression)
-    if name == "" { return "" }
-    if bindings.lookup(name).startsWith("*") { return name }
-    return ""
+// Index of the mutable global a simple name refers to, or -1. Locals,
+// parameters and instance fields shadow globals.
+fun semanticMutableGlobalIndex(result: LexicalSemanticResult, name: String,
+    bindings: ScopedBindings, moduleName: String, ownerType: String) r: Int {
+
+    if name == "" or bindings.lookup(name) != "" { return -1 }
+    if result.registry.hasVisibleInstanceField(ownerType, name) { return -1 }
+    let index = result.registry.lookupIndex(moduleName, name)
+    if index < 0 or index >= result.registry.kinds.length() { return -1 }
+    if result.registry.kinds[index] != "Global" { return -1 }
+    if not result.registry.declarationDetails[index].startsWith("V") {
+        return -1
+    }
+    return index
+}
+
+// A function name used as a value, or a read of a mutable global.
+fun semanticCheckUnsafeValueUse(result: LexicalSemanticResult, name: String,
+    bindings: ScopedBindings, moduleName: String, ownerType: String,
+    file: String, line: Int, column: Int) r: Void {
+
+    if name == "" or bindings.lookup(name) != "" { return }
+    if result.registry.hasVisibleInstanceField(ownerType, name) { return }
+    let index = result.registry.lookupIndex(moduleName, name)
+    if index < 0 or index >= result.registry.declarationDetails.length() {
+        return
+    }
+    let kind = result.registry.kinds[index]
+    let detail = result.registry.declarationDetails[index]
+    if kind == "Function" or kind == "Method" {
+        // Seen function types carry no unsafe bit, so a value of an extern
+        // or unsafe function would be callable from safe code. Taking it
+        // is the unsafe step; a `@safe` foreign function is an ordinary
+        // safe function value.
+        if detail == "#extern" and not name.startsWith("__") {
+            semanticReportUnsafeOperation(result,
+                "a function value of extern function '" + name + "'", file,
+                line, column)
+        } else if detail == "#unsafe" {
+            semanticReportUnsafeOperation(result,
+                "a function value of unsafe function '" + name + "'", file,
+                line, column)
+        }
+        return
+    }
+    if kind == "Global" and detail.startsWith("V") and
+        g_semanticGlobalInitializer == 0 and
+        not semanticIsSynchronisedType(result.registry.typeIdentities[index]) {
+        semanticReportUnsafeOperation(result, "reading mutable global '" +
+            name + "', which is not a synchronised type,", file, line,
+            column)
+    }
+}
+
+fun semanticCheckMutableGlobalWrite(result: LexicalSemanticResult,
+    name: String, bindings: ScopedBindings, moduleName: String,
+    ownerType: String, file: String, line: Int, column: Int) r: Void {
+
+    if semanticMutableGlobalIndex(result, name, bindings, moduleName,
+        ownerType) >= 0 {
+        semanticReportUnsafeOperation(result, "assigning mutable global '" +
+            name + "'", file, line, column)
+    }
 }
 
 fun semanticCheckUnsafeCall(result: LexicalSemanticResult,
@@ -966,7 +1040,8 @@ fun semanticCheckUnsafeCall(result: LexicalSemanticResult,
 
 fun semanticCheckUnsafeOperation(result: LexicalSemanticResult,
     expression: ParserExpressionNode, bindings: ScopedBindings,
-    moduleName: String, file: String, line: Int, column: Int) r: Void {
+    moduleName: String, ownerType: String, file: String, line: Int,
+    column: Int) r: Void {
 
     if expression.kind == "Unary" {
         if expression.operator == "&" {
@@ -982,32 +1057,29 @@ fun semanticCheckUnsafeOperation(result: LexicalSemanticResult,
     if expression.kind == "Call" or expression.kind == "MethodCall" {
         semanticCheckUnsafeCall(result, expression, bindings, moduleName,
             file, line, column)
-        return
-    }
-    if expression.kind == "IndexAccess" and expression.operands.length() > 0 {
-        let indexedPointer = semanticBindingIsRawPointer(
-            expression.operands[0], bindings)
-        if indexedPointer != "" {
-            semanticReportUnsafeOperation(result,
-                "indexing through raw pointer '" + indexedPointer + "'",
-                file, line, column)
+        if expression.kind == "MethodCall" and
+            expression.literalValue != "" and
+            expression.operands.length() == 0 {
+            semanticCheckUnsafeValueUse(result, expression.literalValue,
+                bindings, moduleName, ownerType, file, line, column)
         }
         return
     }
-    if expression.kind == "Binary" and expression.operands.length() > 1 and
-        (expression.operator == "+" or expression.operator == "-") {
-
-        var arithmeticPointer = semanticBindingIsRawPointer(
-            expression.operands[0], bindings)
-        if arithmeticPointer == "" {
-            arithmeticPointer = semanticBindingIsRawPointer(
-                expression.operands[1], bindings)
-        }
-        if arithmeticPointer != "" {
-            semanticReportUnsafeOperation(result,
-                "arithmetic on raw pointer '" + arithmeticPointer + "'",
-                file, line, column)
-        }
+    if (expression.kind == "Variable" or expression.kind == "VarExpr") {
+        semanticCheckUnsafeValueUse(result, semanticSimpleVariableName(
+            expression), bindings, moduleName, ownerType, file, line, column)
+        return
+    }
+    if (expression.kind == "MemberAccess" or
+        expression.kind == "MethodCall") and expression.literalValue != "" and
+        expression.operands.length() == 0 {
+        semanticCheckUnsafeValueUse(result, expression.literalValue, bindings,
+            moduleName, ownerType, file, line, column)
+        return
+    }
+    if expression.kind == "Assignment" and expression.variableName != "" {
+        semanticCheckMutableGlobalWrite(result, expression.variableName,
+            bindings, moduleName, ownerType, file, line, column)
     }
 }
 
@@ -1015,20 +1087,21 @@ fun semanticCheckUnsafeOperation(result: LexicalSemanticResult,
 // arms) still must not hide raw operations from the unsafe gate.
 fun semanticScanUnsafeSubtree(result: LexicalSemanticResult,
     expression: ParserExpressionNode, bindings: ScopedBindings,
-    moduleName: String, file: String, line: Int, column: Int) r: Void {
+    moduleName: String, ownerType: String, file: String, line: Int,
+    column: Int) r: Void {
 
     semanticCheckUnsafeOperation(result, expression, bindings, moduleName,
-        file, line, column)
+        ownerType, file, line, column)
     var operandIndex = 0
     while operandIndex < expression.operands.length() {
         semanticScanUnsafeSubtree(result, expression.operands[operandIndex],
-            bindings, moduleName, file, line, column)
+            bindings, moduleName, ownerType, file, line, column)
         operandIndex = operandIndex + 1
     }
     var argumentIndex = 0
     while argumentIndex < expression.arguments.length() {
         semanticScanUnsafeSubtree(result, expression.arguments[argumentIndex],
-            bindings, moduleName, file, line, column)
+            bindings, moduleName, ownerType, file, line, column)
         argumentIndex = argumentIndex + 1
     }
 }
@@ -1040,7 +1113,7 @@ fun semanticCheckExpression(result: LexicalSemanticResult,
 
     if g_semanticUnsafePolicy != 1 and g_semanticUnsafeDepth == 0 {
         semanticCheckUnsafeOperation(result, expression, bindings, moduleName,
-            file, line, column)
+            ownerType, file, line, column)
     }
     // A static factory receiver is a type application even when its result
     // binding has no explicit annotation. Reuse declaration-bound validation.
@@ -1198,14 +1271,14 @@ fun semanticCheckExpression(result: LexicalSemanticResult,
             var armIndex = 1
             while armIndex < expression.operands.length() {
                 semanticScanUnsafeSubtree(result, expression.operands[armIndex],
-                    bindings, moduleName, file, line, column)
+                    bindings, moduleName, ownerType, file, line, column)
                 armIndex = armIndex + 1
             }
             armIndex = 0
             while armIndex < expression.arguments.length() {
                 semanticScanUnsafeSubtree(result,
                     expression.arguments[armIndex], bindings, moduleName,
-                    file, line, column)
+                    ownerType, file, line, column)
                 armIndex = armIndex + 1
             }
         }
@@ -1527,6 +1600,17 @@ fun semanticCheckBlock(result: LexicalSemanticResult, block: BlockNode,
                 semanticConsumeSimpleMove(result, statement.initializer,
                     bindings)
             }
+        } else if statement.kind == "Assignment" {
+            // A global initializer, parsed into the module init function.
+            // Only the unsafe gate applies here; other initializer rules
+            // belong to the declaration checks.
+            if g_semanticUnsafePolicy != 1 {
+                g_semanticGlobalInitializer = 1
+                semanticScanUnsafeSubtree(result, statement.initializer,
+                    bindings, moduleName, ownerType, file, statement.line,
+                    statement.column)
+                g_semanticGlobalInitializer = 0
+            }
         } else if statement.kind == "Return" {
             semanticCheckExpression(result, statement.returnValue, bindings,
                 moduleName, file, statement.line, statement.column, ownerType, genericOwner, genericNames)
@@ -1811,11 +1895,57 @@ fun semanticValidateDefaultParameter(result: LexicalSemanticResult,
         file, parameter.line, parameter.column)
 }
 
+fun semanticTypeSpellingHasRawPointer(spelling: String) r: Bool {
+    if spelling.contains("*") { return true }
+    if spelling == "ptr" or spelling.startsWith("ptr?") { return true }
+    return spelling.contains("<ptr") or spelling.contains(",ptr") or
+        spelling.contains(", ptr") or spelling.endsWith(":ptr")
+}
+
+// FEL-3116: `@safe` on a foreign declaration is the one audited statement
+// that calling it is always sound, so calls need no `unsafe`. Only a
+// signature without raw pointers can make that promise: a pointer-taking
+// foreign function stays unsafe and gets a safe Seen wrapper instead.
+fun semanticValidateSafeForeignDeclaration(result: LexicalSemanticResult,
+    function: FunctionNode, file: String) r: Void {
+
+    if not function.isExtern and not function.hasDecorator("extern") {
+        result.addError("E_UNSAFE_SAFE_DECLARATION", "only a foreign " +
+            "(`extern`) function declaration can be declared `@safe`; a " +
+            "Seen function is safe unless it is declared `unsafe fun`",
+            file, function.line, function.column)
+        return
+    }
+    var pointerSpelling = ""
+    if semanticTypeSpellingHasRawPointer(function.returnType.typeName) {
+        pointerSpelling = function.returnType.typeName
+    }
+    var parameterIndex = 0
+    while parameterIndex < function.params.length() {
+        let spelling = function.params[parameterIndex].paramType.typeName
+        if pointerSpelling == "" and
+            semanticTypeSpellingHasRawPointer(spelling) {
+            pointerSpelling = spelling
+        }
+        parameterIndex = parameterIndex + 1
+    }
+    if pointerSpelling != "" {
+        result.addError("E_UNSAFE_SAFE_DECLARATION", "foreign function '" +
+            function.name + "' cannot be declared `@safe` because its " +
+            "signature uses the raw pointer type '" + pointerSpelling +
+            "'; keep it unsafe and call it from a safe Seen wrapper",
+            file, function.line, function.column)
+    }
+}
+
 fun semanticCheckFunction(result: LexicalSemanticResult,
     function: FunctionNode, moduleName: String, file: String,
     ownerType: String, genericNames: Array<String>) r: Void {
 
     if gpuFunctionStage(function) != 0 { return }
+    if function.hasDecorator("safe") {
+        semanticValidateSafeForeignDeclaration(result, function, file)
+    }
 
     var targetCount = 0; var targetIndex = 0
     while targetIndex < function.decorators.length() {
@@ -2130,7 +2260,7 @@ fun checkLexicalSemanticModule(program: ProgramNode, moduleName: String,
         semanticAppendSafetyDiagnostics(result, checkBorrowsModule(program,
             moduleName, file, registry, localTypes))
         semanticAppendSafetyDiagnostics(result, checkUnsafeModule(program,
-            moduleName, file, registry))
+            moduleName, file, registry, localTypes))
     }
     return result
 }
