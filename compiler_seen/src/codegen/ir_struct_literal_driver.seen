@@ -204,6 +204,31 @@ fun structLiteralNamesFieldState(expr: ParserExpressionNode,
     return false
 }
 
+fun structLiteralOmitsFieldsState(expr: ParserExpressionNode,
+    structIdx: Int) r: Bool {
+
+    if structIdx < 0 {
+        return false
+    }
+    let fieldNamesText = getGlobalStructFieldNamesImpl()[structIdx]
+    let total = fieldNamesText.length()
+    var start = 0
+    while start < total {
+        var stop = fieldNamesText.indexOf(",", start)
+        if stop < 0 {
+            stop = total
+        }
+        let fieldName = fieldNamesText.substring(start, stop)
+        if fieldName != "" {
+            if not structLiteralNamesFieldState(expr, fieldName) {
+                return true
+            }
+        }
+        start = stop + 1
+    }
+    return false
+}
+
 // Static call `Class.__seen_default_<field>()` that yields a field default.
 fun makeFieldDefaultCallState(className: String, methodName: String)
     r: ParserExpressionNode {
@@ -264,6 +289,12 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
     let structSize = layoutInfo[0].toInt()
     let structLayout = layoutInfo[1]
     let mallocReg = allocateStructLiteralStorageState(output, structSize)
+    // Pool memory is recycled; a literal that leaves fields out must not
+    // expose stale bytes in them.
+    if structLiteralOmitsFieldsState(expr, structIdx) {
+        output.append("  call void @llvm.memset.p0.i64(ptr " + mallocReg +
+            ", i8 0, i64 " + structSize.toString() + ", i1 false)\n")
+    }
 
     var slFieldRegs = Array<String>()
     var slFieldTypes = Array<String>()

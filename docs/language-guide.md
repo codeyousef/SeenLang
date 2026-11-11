@@ -91,12 +91,20 @@ fun logMessage(msg: String) {
 }
 ```
 
-### Fat arrow syntax
+### Single-expression functions
 
-For single-expression bodies:
+A body that is one expression can follow `=` (as in Kotlin) or `=>`. It
+means `{ return <expression> }`, works for top-level functions, methods and
+static methods, and the result type may be omitted for top-level functions:
 
 ```seen
-fun double(x: Int) r: Int => x * 2
+fun double(x: Int) r: Int = x * 2
+fun triple(x: Int) = x * 3
+fun label(x: Int) r: String => "v{x}"
+
+class Rect(let w: Int, let h: Int) {
+    fun area() r: Int = this.w * this.h
+}
 ```
 
 ### Multiple parameters
@@ -265,9 +273,54 @@ class Point {
 }
 ```
 
-### Constructors
+### Class headers (primary constructors)
 
-Use `static fun new(...)` by convention:
+Fields can be declared in the class header, one line instead of one line per
+field. `let` fields are immutable, `var` fields mutable; a bare `name: Type`
+behaves like a bare body field. The body is optional:
+
+```seen
+class Point(let x: Float, var y: Float)
+
+class Config(let name: String, let retries: Int = 3, var tags: Array<String> = Array<String>()) {
+    var hits: Int = 0              // body fields can have defaults too
+
+    fun describe() r: String = "{this.name} x{this.retries}"
+}
+```
+
+Header fields come first in field order, then body fields. Declaring the same
+field in the header and the body is `E_DUPLICATE_FIELD`. `struct` and
+`data struct` accept the same header (`data struct Color(r: Int, g: Int, b: Int = 255)`).
+
+### Construction
+
+A class is built with named fields or with positional arguments in field
+order. Both forms work for every class, with or without a header:
+
+```seen
+let a = Point{x: 1.0, y: 2.0}      // named, any order
+let b = Point(1.0, 2.0)            // positional, field order
+let c = Config("svc")              // trailing fields take their defaults
+let d = Config{name: "db", hits: 5}
+```
+
+A default value is any expression. It is evaluated in the module that
+declares the class, each time an object is built without that field, and
+never when the field is given. A default cannot refer to other fields.
+Positional arguments fill fields from the left; to skip a field in the
+middle, use the named form. Named arguments inside the positional form
+(`Point(y: 2.0)`) are not supported; use `Point{y: 2.0}`.
+
+A field without a default that is left out starts zeroed (`0`, `false`,
+`null`, empty string). Give array and class fields a default
+(`var items: Array<Int> = Array<Int>()`) so every construction form starts
+them the same way.
+
+### Factory functions
+
+`static fun new(...)` remains a convention for constructors that do more than
+store fields:
 
 ```seen
 let p = Point.new(3.0, 4.0)
@@ -321,7 +374,8 @@ sealed class Expr {
 data struct Color(r: Int, g: Int, b: Int)
 ```
 
-This is a compact value type declaration.
+This is a compact value type declaration. The header accepts `let`/`var`,
+defaults and an optional body like a class header.
 
 ### Regular struct (alias for class)
 
@@ -596,7 +650,37 @@ let len = arr.length()
 
 ```seen
 let zeros = Array<Int>.withLength(100)
+let buffer = Array<Int>(100)          // empty, capacity 100
+let filled = Array<Int>(100, 0)       // 100 zeros
 ```
+
+### Sized array builder
+
+`Array<T>(n) { i -> element }` builds an array of `n` elements, computing
+element `i` from the block (Kotlin's `List(n) { ... }`). The array is
+allocated once with capacity `n` and filled by a loop, so it never grows.
+`n` is evaluated once. The block may contain statements; its last line is
+the element:
+
+```seen
+let squares = Array<Int>(10) { i -> i * i }
+let entities = Array<Entity>(n) { i -> Entity(i, 40 + i * 9) }
+let table = Array<Array<Int>>(3) { r -> Array<Int>(4) { c -> r * 10 + c } }
+let typed: Array<Int> = Array(3) { k -> k + 10 }   // T taken from the binding
+let rows = Array<String>(count) { i ->
+    let n = i + 1
+    "row {n}"
+}
+```
+
+The builder can be the initializer of `let`/`var`, the value of `return` or
+of a single-expression function, the right side of an assignment, a field
+default, or the element of another builder. Anywhere else (for example
+directly as a call argument) it is `E_ARRAY_BUILDER_POSITION`: bind it to a
+`let` first. The index needs a name (`{ i -> ... }`), the element type must
+be written (`Array<T>`, or the binding's type), and the block must end with
+an expression; wrap an `if` used as the element in parentheses:
+`Array<Int>(n) { i -> (if i % 2 == 0 { i } else { 0 - i }) }`.
 
 ### HashMap
 
