@@ -98,6 +98,9 @@ expect_trap trap_for_in_shrink 1 0 yes
 expect_trap trap_while_snapshot 3 3 yes
 grep -rFq '; bounds-snapshot: values' "$TMP_DIR/trap_while_snapshot-fast-ir" ||
     fail 'trap_while_snapshot: loop did not snapshot its array'
+expect_trap trap_range_predicate 6 6 yes
+grep -rFq '; bounds-range: a' "$TMP_DIR/trap_range_predicate-fast-ir" ||
+    fail 'trap_range_predicate: loop did not get a range test'
 # Runtime-checked buffers: index and length.
 expect_trap trap_byte_array_get 3 1 no
 expect_trap trap_byte_array_set 3 1 no
@@ -176,10 +179,10 @@ functions = {}
 for path in sorted(Path(sys.argv[1]).glob('*.ll')):
     for match in re.finditer(r'^define [^\n]+\n.*?^}', path.read_text(), re.MULTILINE | re.DOTALL):
         header = match[0].splitlines()[0]
-        for name in ('provedSum', 'provedScale', 'shiftedSum', 'snapshotSum', 'growing'):
+        for name in ('provedSum', 'provedScale', 'shiftedSum', 'snapshotSum', 'growing', 'rangeDot'):
             if name in header:
                 functions[name] = match[0]
-missing = {'provedSum', 'provedScale', 'shiftedSum', 'snapshotSum', 'growing'} - set(functions)
+missing = {'provedSum', 'provedScale', 'shiftedSum', 'snapshotSum', 'growing', 'rangeDot'} - set(functions)
 if missing:
     raise SystemExit(f'missing fixture functions: {sorted(missing)}')
 guard = 'call void @seen_bounds_fail('
@@ -201,7 +204,10 @@ if re.search(r'getelementptr inbounds %SeenArray, ptr %[0-9]+, i32 0, i32 [03]\n
 if 'bounds-snapshot' in functions['growing'] or guard not in functions['growing']:
     raise SystemExit('growing: a resizing loop must not snapshot and must keep its check')
 print('proved loops carry no bounds check; the shifted subscript keeps one')
+if functions['rangeDot'].count('; bounds-range:') != 2 or functions['rangeDot'].count('i1 false, i1') != 2:
+    raise SystemExit('rangeDot: expected a range test and an unswitchable check for both accesses')
 print('a non-resizing while loop checks against one snapshot length; a resizing loop reloads')
+print('a counted loop tests its index range once; its checks become unswitchable')
 PY
 
 echo 'PASS: FEL-3115 out-of-range reads and writes trap, in-range code is unaffected, no build-wide opt-out exists and proved loops are unchecked'

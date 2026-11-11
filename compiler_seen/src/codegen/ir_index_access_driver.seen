@@ -1,5 +1,5 @@
-import codegen.source_coverage_state.{emitBoundsSiteFailBranch}
-import codegen.ir_bounds_proof_state.{consumeBoundsProof, boundsSnapshotFor, boundsSnapshotLen, boundsSnapshotData}
+import codegen.source_coverage_state.{emitBoundsSiteFailBranchUnless}
+import codegen.ir_bounds_proof_state.{consumeBoundsProof, boundsSnapshotFor, boundsSnapshotLen, boundsSnapshotData, boundsPredicateFor}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl, loadOwnedLiteralValueImpl}
 // ir_index_access_driver.seen - prepared index access lowering leaves.
 
@@ -100,7 +100,8 @@ fun pointerIndexElementLlvmTypeState(pointerType: String) r: String {
 fun emitPreparedIndexAssignmentState(output: StringBuilder, arrayReg: String,
     indexReg: String, valueReg: String, arrayType: String,
     valueKind: String, valueSeenType: String, boundsCheckEnabled: Int,
-    boundsCheckCount: Int, snapshotLen: String, snapshotData: String) r: Int {
+    boundsCheckCount: Int, snapshotLen: String, snapshotData: String,
+    snapshotInRange: String) r: Int {
 
     if shouldUsePointerIndexAccessImpl(arrayType) {
         if arrayType.startsWith("*const ") { abort("Error: [E_POINTER_CONST] cannot write through a const pointer") }
@@ -122,7 +123,8 @@ fun emitPreparedIndexAssignmentState(output: StringBuilder, arrayReg: String,
     var checked = boundsCheckEnabled
     if checked == 1 and snapshotLen != "" {
         // The loop cannot resize this array: compare against its snapshot length.
-        emitBoundsSiteFailBranch(output, getFeatureRegBoxImpl(), indexReg, snapshotLen)
+        emitBoundsSiteFailBranchUnless(output, getFeatureRegBoxImpl(), indexReg, snapshotLen,
+            snapshotInRange)
         checked = 0
     }
     let nextBoundsCount = emitIndexBoundsCheckState(output, arrayReg,
@@ -189,7 +191,8 @@ fun generateIndexAccessState(ctx: CodegenLoweringContext,
     let snapshot = boundsSnapshotFor(expr.operands[0])
     if checked == 1 and snapshot >= 0 {
         // The loop cannot resize this array: compare against its snapshot length.
-        emitBoundsSiteFailBranch(output, getFeatureRegBoxImpl(), indexReg, boundsSnapshotLen(snapshot))
+        emitBoundsSiteFailBranchUnless(output, getFeatureRegBoxImpl(), indexReg,
+            boundsSnapshotLen(snapshot), boundsPredicateFor(expr.operands[0], expr.operands[1]))
         checked = 0
     }
     let nextBoundsCount = emitIndexBoundsCheckState(output, arrayReg,

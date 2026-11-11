@@ -1,5 +1,5 @@
-import codegen.ir_bounds_proof.{planLoopArraySnapshot}
-import codegen.ir_bounds_proof_state.{boundsSnapshotMark, boundsSnapshotNamed, pushBoundsSnapshot, popBoundsSnapshots}
+import codegen.ir_bounds_proof.{planLoopArraySnapshot, LoopSnapshotPlan}
+import codegen.ir_bounds_proof_state.{boundsSnapshotMark, boundsSnapshotNamed, boundsSnapshotLen, pushBoundsSnapshot, popBoundsSnapshots, boundsPredicateMark, pushBoundsPredicate, popBoundsPredicates}
 import codegen.source_coverage_state.{coverSourceBranch, sourceCoverageActive}
 import codegen.simd_report.{appendBoundsLoopRecord}
 // ir_loop_statement_driver.seen - while and for-in statement lowering.
@@ -377,13 +377,15 @@ fun tryEmitMemcpyOptimizedWhileLoopState(
 // Load one length and data pointer per array the loop cannot resize (see
 // planLoopArraySnapshot). A null array snapshots as length 0, so every
 // access to it fails its check instead of dereferencing null.
-fun emitLoopArraySnapshotsState(output: StringBuilder, stmt: StatementNode,
+fun emitLoopArraySnapshotsState(ctx: CodegenLoweringContext,
+    output: StringBuilder, stmt: StatementNode,
     varNames: Array<String>, varRegs: Array<String>, varTypes: Array<String>)
     r: Void {
 
     if getFeatureBoundsCheckEnabledImpl() == 0 { return }
     let active = getBoundedActiveVarCountWithGlobalStateImpl(varNames)
-    let arrays = planLoopArraySnapshot(stmt, varNames, varTypes, active)
+    let plan = planLoopArraySnapshot(stmt, varNames, varTypes, active)
+    let arrays = plan.arrays
     var arrayIndex = 0
     while arrayIndex < arrays.length() {
         let name = arrays[arrayIndex]
@@ -420,6 +422,76 @@ fun emitLoopArraySnapshotsState(output: StringBuilder, stmt: StatementNode,
             pushBoundsSnapshot(name, lenPhiReg, dataPhiReg)
         }
         arrayIndex = arrayIndex + 1
+    }
+    emitLoopRangePredicatesState(ctx, output, plan, varNames, varRegs)
+}
+
+// One i1 per predicated access: every index the loop can form is in range.
+fun emitLoopRangePredicatesState(ctx: CodegenLoweringContext,
+    output: StringBuilder, plan: LoopSnapshotPlan, varNames: Array<String>,
+    varRegs: Array<String>) r: Void {
+
+    if plan.induction == "" or plan.predArrays.length() == 0 { return }
+    let active = getBoundedActiveVarCountWithGlobalStateImpl(varNames)
+    let inductionIdx = findActiveVariableIndexImpl(varNames, active, plan.induction)
+    if inductionIdx < 0 { return }
+    let startReg = emitLocalVariableLoadImpl(output, getFeatureRegBoxImpl(),
+        "i64", varRegs[inductionIdx])
+    let endReg = lowerExpression(ctx, plan.rangeEnd)
+    var predIndex = 0
+    while predIndex < plan.predArrays.length() {
+        let snapshot = boundsSnapshotNamed(plan.predArrays[predIndex])
+        if snapshot >= 0 {
+            let lenReg = boundsSnapshotLen(snapshot)
+            var offsetReg: String = "0"
+            if plan.predHasOffset[predIndex] == 1 {
+                offsetReg = lowerExpression(ctx, plan.predOffsets[predIndex])
+            }
+            var strideReg: String = "1"
+            if plan.predHasStride[predIndex] == 1 {
+                strideReg = lowerExpression(ctx, plan.predStrides[predIndex])
+            }
+            let regBox = getFeatureRegBoxImpl()
+            let emptyReg = getNextRegFn(regBox)
+            output.append("  " + emptyReg + " = icmp sge i64 " + startReg + ", " + endReg + "\n")
+            let offsetLowReg = getNextRegFn(regBox)
+            output.append("  " + offsetLowReg + " = icmp sge i64 " + offsetReg + ", 0\n")
+            let offsetHighReg = getNextRegFn(regBox)
+            output.append("  " + offsetHighReg + " = icmp slt i64 " + offsetReg + ", " + lenReg + "\n")
+            let startLowReg = getNextRegFn(regBox)
+            output.append("  " + startLowReg + " = icmp sge i64 " + startReg + ", 0\n")
+            let strideLowReg = getNextRegFn(regBox)
+            output.append("  " + strideLowReg + " = icmp sge i64 " + strideReg + ", 0\n")
+            let stridePosReg = getNextRegFn(regBox)
+            output.append("  " + stridePosReg + " = icmp sgt i64 " + strideReg + ", 0\n")
+            let divisorReg = getNextRegFn(regBox)
+            output.append("  " + divisorReg + " = select i1 " + stridePosReg + ", i64 " + strideReg + ", i64 1\n")
+            let lastSlotReg = getNextRegFn(regBox)
+            output.append("  " + lastSlotReg + " = sub i64 " + lenReg + ", 1\n")
+            let roomReg = getNextRegFn(regBox)
+            output.append("  " + roomReg + " = sub i64 " + lastSlotReg + ", " + offsetReg + "\n")
+            let maxStepReg = getNextRegFn(regBox)
+            output.append("  " + maxStepReg + " = sdiv i64 " + roomReg + ", " + divisorReg + "\n")
+            let lastStepReg = getNextRegFn(regBox)
+            output.append("  " + lastStepReg + " = sub i64 " + endReg + ", 1\n")
+            let fitsReg = getNextRegFn(regBox)
+            output.append("  " + fitsReg + " = icmp sle i64 " + lastStepReg + ", " + maxStepReg + "\n")
+            let strideFitsReg = getNextRegFn(regBox)
+            output.append("  " + strideFitsReg + " = select i1 " + stridePosReg + ", i1 " + fitsReg + ", i1 true\n")
+            let both1Reg = getNextRegFn(regBox)
+            output.append("  " + both1Reg + " = and i1 " + offsetLowReg + ", " + offsetHighReg + "\n")
+            let both2Reg = getNextRegFn(regBox)
+            output.append("  " + both2Reg + " = and i1 " + both1Reg + ", " + startLowReg + "\n")
+            let both3Reg = getNextRegFn(regBox)
+            output.append("  " + both3Reg + " = and i1 " + both2Reg + ", " + strideLowReg + "\n")
+            let both4Reg = getNextRegFn(regBox)
+            output.append("  " + both4Reg + " = and i1 " + both3Reg + ", " + strideFitsReg + "\n")
+            let inRangeReg = getNextRegFn(regBox)
+            output.append("  " + inRangeReg + " = or i1 " + emptyReg + ", " + both4Reg + "\n")
+            output.append("  ; bounds-range: " + plan.predArrays[predIndex] + "\n")
+            pushBoundsPredicate(plan.predArrays[predIndex], plan.predKeys[predIndex], inRangeReg)
+        }
+        predIndex = predIndex + 1
     }
 }
 
@@ -486,7 +558,8 @@ fun generateWhileStatementState(ctx: CodegenLoweringContext,
     }
 
     let snapshotMark = boundsSnapshotMark()
-    emitLoopArraySnapshotsState(output, stmt, varNames, varRegs, varTypes)
+    let predicateMark = boundsPredicateMark()
+    emitLoopArraySnapshotsState(ctx, output, stmt, varNames, varRegs, varTypes)
     output.append("  br label %" + loopContext.condLabel + "\n")
     output.append(loopContext.condLabel + ":\n")
     cseClear()
@@ -514,6 +587,7 @@ fun generateWhileStatementState(ctx: CodegenLoweringContext,
     }
     emitFunctionBodyLoopEndLabelImpl(output, loopContext.endLabel)
     popBoundsSnapshots(snapshotMark)
+    popBoundsPredicates(predicateMark)
     cseClear()
     setBlockTerminatedWithGlobalStateImpl(false)
 

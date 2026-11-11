@@ -52,6 +52,29 @@ fun emitBoundsSiteFailBranch(output: StringBuilder, regBox: Array<Int>,
     output.append(okLabel + ":\n")
 }
 
+// Guard that LLVM can unswitch: fails only when inRangeReg (loop-invariant)
+// is false and the index is out of range.
+fun emitBoundsSiteFailBranchUnless(output: StringBuilder, regBox: Array<Int>,
+    indexReg: String, lenReg: String, inRangeReg: String) r: Void {
+    if inRangeReg == "" {
+        emitBoundsSiteFailBranch(output, regBox, indexReg, lenReg)
+        return
+    }
+    let oobReg = getNextRegFn(regBox)
+    let badReg = getNextRegFn(regBox)
+    let suffix = badReg.substring(1, badReg.length())
+    let failLabel = "bounds_fail_" + suffix
+    let okLabel = "bounds_ok_" + suffix
+    output.append("  " + oobReg + " = icmp uge i64 " + indexReg + ", " + lenReg + "\n")
+    output.append("  " + badReg + " = select i1 " + inRangeReg + ", i1 false, i1 " + oobReg + "\n")
+    output.append("  br i1 " + badReg + ", label %" + failLabel + ", label %" + okLabel + ", !prof !197\n")
+    output.append(failLabel + ":\n")
+    output.append("  call void @seen_bounds_fail(i64 " + indexReg + ", i64 " + lenReg +
+        boundsSiteLocationArgs() + ")\n")
+    output.append("  unreachable\n")
+    output.append(okLabel + ":\n")
+}
+
 // Inline guard for a SeenArray header pointer.
 fun emitBoundsSiteArrayGuard(output: StringBuilder, regBox: Array<Int>,
     arrayReg: String, indexReg: String) r: Void {

@@ -135,6 +135,7 @@ fun proveRangeArrayBounds(borrow statement: StatementNode, names: Array<String>,
 class LoopSnapshotScan {
     var known: Array<String>
     var shadowed: Array<String>
+    var assigned: Array<String>
     var arrays: Array<String>
     var visited: Int
 }
@@ -218,6 +219,7 @@ fun snapshotAssignment(name: String, borrow value: ParserExpressionNode, scan: L
     names: Array<String>, types: Array<String>, active: Int, depth: Int) r: Bool {
     // Only scalar targets: rebinding an array variable rejects the loop.
     if not snapshotScalarVariable(name, scan, names, types, active) { return false }
+    scan.assigned.push(name)
     return snapshotExpression(value, scan, names, types, active, depth + 1)
 }
 fun snapshotStatements(borrow statements: Array<StatementNode>, scan: LoopSnapshotScan,
@@ -277,19 +279,239 @@ fun snapshotStatement(borrow statement: StatementNode, scan: LoopSnapshotScan,
     }
     return false
 }
+// Range predicates (FEL-3115). In a snapshot loop of the form
+// `while k < end { ...; k = k + 1 }` where k is assigned only by that final
+// statement, k takes only values in [start, end). An access a[k * s + e] whose
+// s and e are loop-invariant is therefore in range on every iteration when
+// e >= 0, s >= 0, start >= 0 and e + (end - 1) * s < len(a), which the loop
+// tests once before it starts. Its per-iteration check is kept but becomes
+// `not inRange and index >= len`, so LLVM can unswitch it out of the loop.
+class LoopSnapshotPlan {
+    var arrays: Array<String>
+    var induction: String
+    var rangeEnd: ParserExpressionNode
+    var predArrays: Array<String>
+    var predKeys: Array<String>
+    var predOffsets: Array<ParserExpressionNode>
+    var predHasOffset: Array<Int>
+    var predStrides: Array<ParserExpressionNode>
+    var predHasStride: Array<Int>
+}
+class AffineIndex {
+    var ok: Int
+    var offset: ParserExpressionNode
+    var hasOffset: Int
+    var stride: ParserExpressionNode
+    var hasStride: Int
+}
+fun boundsExprKey(borrow expression: ParserExpressionNode, depth: Int) r: String {
+    if depth > 32 { return "?" }
+    var key: String = expression.kind + "(" + expression.operator + "|" + expression.literalValue +
+        "|" + expression.variableName + "|" + expression.callee + ";"
+    var i = 0
+    while i < expression.operands.length() {
+        key = key + boundsExprKey(expression.operands[i], depth + 1) + ","
+        i = i + 1
+    }
+    key = key + ";"
+    i = 0
+    while i < expression.arguments.length() {
+        key = key + boundsExprKey(expression.arguments[i], depth + 1) + ","
+        i = i + 1
+    }
+    return key + ")"
+}
+fun snapshotCount(list: Array<String>, name: String) r: Int {
+    var count = 0
+    var i = 0
+    while i < list.length() {
+        if list[i] == name { count = count + 1 }
+        i = i + 1
+    }
+    return count
+}
+// Integer expression whose value cannot change while the loop runs.
+fun rangeInvariant(borrow expression: ParserExpressionNode, scan: LoopSnapshotScan, induction: String,
+    names: Array<String>, types: Array<String>, active: Int, depth: Int) r: Bool {
+    if depth > 16 { return false }
+    let kind = expression.kind
+    if kind == "Literal" { return expression.literalType == "Int" }
+    let variable = boundsProofVariableName(expression)
+    if variable != "" {
+        if variable == induction or snapshotListHas(scan.shadowed, variable) or
+            snapshotListHas(scan.assigned, variable) { return false }
+        return findActiveVariableTypeImpl(names, types, active, variable) == "Int"
+    }
+    if kind == "Unary" and expression.operands.length() == 1 and expression.operator == "-" {
+        return rangeInvariant(expression.operands[0], scan, induction, names, types, active, depth + 1)
+    }
+    if kind == "Binary" and expression.operands.length() == 2 {
+        let op = expression.operator
+        if op != "+" and op != "-" and op != "*" and op != "/" and op != "%" { return false }
+        return rangeInvariant(expression.operands[0], scan, induction, names, types, active, depth + 1) and
+            rangeInvariant(expression.operands[1], scan, induction, names, types, active, depth + 1)
+    }
+    if kind == "MethodCall" and expression.operands.length() == 0 and expression.arguments.length() == 0 and
+        (expression.callee == "length" or expression.callee == "len") {
+        // No snapshot loop resizes an array.
+        return snapshotArrayVariable(expression.literalValue, scan, names, types, active)
+    }
+    return false
+}
+fun rangeIsInduction(borrow expression: ParserExpressionNode, induction: String) r: Bool {
+    return boundsProofVariableName(expression) == induction
+}
+// k, k * s or s * k: fills the stride; returns false for anything else.
+fun rangeInductionTerm(borrow expression: ParserExpressionNode, result: AffineIndex, scan: LoopSnapshotScan,
+    induction: String, names: Array<String>, types: Array<String>, active: Int) r: Bool {
+    if rangeIsInduction(expression, induction) { return true }
+    if expression.kind == "Binary" and expression.operator == "*" and expression.operands.length() == 2 {
+        if rangeIsInduction(expression.operands[0], induction) and
+            rangeInvariant(expression.operands[1], scan, induction, names, types, active, 0) {
+            result.stride = expression.operands[1]
+            result.hasStride = 1
+            return true
+        }
+        if rangeIsInduction(expression.operands[1], induction) and
+            rangeInvariant(expression.operands[0], scan, induction, names, types, active, 0) {
+            result.stride = expression.operands[0]
+            result.hasStride = 1
+            return true
+        }
+    }
+    return false
+}
+fun rangeAffineIndex(borrow expression: ParserExpressionNode, scan: LoopSnapshotScan, induction: String,
+    names: Array<String>, types: Array<String>, active: Int) r: AffineIndex {
+    let result = AffineIndex{ok: 0, offset: ParserExpressionNode.new(), hasOffset: 0,
+        stride: ParserExpressionNode.new(), hasStride: 0}
+    if rangeInductionTerm(expression, result, scan, induction, names, types, active) {
+        result.ok = 1
+        return result
+    }
+    if expression.kind == "Binary" and expression.operator == "+" and expression.operands.length() == 2 {
+        if rangeInductionTerm(expression.operands[0], result, scan, induction, names, types, active) and
+            rangeInvariant(expression.operands[1], scan, induction, names, types, active, 0) {
+            result.offset = expression.operands[1]
+            result.hasOffset = 1
+            result.ok = 1
+            return result
+        }
+        result.hasStride = 0
+        if rangeInductionTerm(expression.operands[1], result, scan, induction, names, types, active) and
+            rangeInvariant(expression.operands[0], scan, induction, names, types, active, 0) {
+            result.offset = expression.operands[0]
+            result.hasOffset = 1
+            result.ok = 1
+            return result
+        }
+    }
+    result.hasStride = 0
+    return result
+}
+fun rangeRecordAccess(borrow access: ParserExpressionNode, plan: LoopSnapshotPlan, scan: LoopSnapshotScan,
+    names: Array<String>, types: Array<String>, active: Int) r: Void {
+    if access.operands.length() != 2 { return }
+    let receiver = boundsProofVariableName(access.operands[0])
+    if receiver == "" or not snapshotListHas(plan.arrays, receiver) { return }
+    let key = boundsExprKey(access.operands[1], 0)
+    var i = 0
+    while i < plan.predArrays.length() {
+        if plan.predArrays[i] == receiver and plan.predKeys[i] == key { return }
+        i = i + 1
+    }
+    let affine = rangeAffineIndex(access.operands[1], scan, plan.induction, names, types, active)
+    if affine.ok != 1 { return }
+    plan.predArrays.push(receiver)
+    plan.predKeys.push(key)
+    plan.predOffsets.push(affine.offset)
+    plan.predHasOffset.push(affine.hasOffset)
+    plan.predStrides.push(affine.stride)
+    plan.predHasStride.push(affine.hasStride)
+}
+fun rangeCollectExpression(borrow expression: ParserExpressionNode, plan: LoopSnapshotPlan,
+    scan: LoopSnapshotScan, names: Array<String>, types: Array<String>, active: Int, depth: Int) r: Void {
+    if depth > 48 { return }
+    if expression.kind == "IndexAccess" { rangeRecordAccess(expression, plan, scan, names, types, active) }
+    var i = 0
+    while i < expression.operands.length() {
+        rangeCollectExpression(expression.operands[i], plan, scan, names, types, active, depth + 1)
+        i = i + 1
+    }
+    i = 0
+    while i < expression.arguments.length() {
+        rangeCollectExpression(expression.arguments[i], plan, scan, names, types, active, depth + 1)
+        i = i + 1
+    }
+}
+fun rangeCollectStatements(borrow statements: Array<StatementNode>, plan: LoopSnapshotPlan,
+    scan: LoopSnapshotScan, names: Array<String>, types: Array<String>, active: Int, depth: Int) r: Void {
+    if depth > 48 { return }
+    var i = 0
+    while i < statements.length() {
+        let statement = statements[i]
+        rangeCollectExpression(statement.initializer, plan, scan, names, types, active, depth + 1)
+        rangeCollectExpression(statement.expression, plan, scan, names, types, active, depth + 1)
+        rangeCollectExpression(statement.condition, plan, scan, names, types, active, depth + 1)
+        rangeCollectExpression(statement.loopCondition, plan, scan, names, types, active, depth + 1)
+        rangeCollectExpression(statement.returnValue, plan, scan, names, types, active, depth + 1)
+        rangeCollectStatements(statement.thenBranch.statements, plan, scan, names, types, active, depth + 1)
+        rangeCollectStatements(statement.elseBranch.statements, plan, scan, names, types, active, depth + 1)
+        rangeCollectStatements(statement.loopBody.statements, plan, scan, names, types, active, depth + 1)
+        i = i + 1
+    }
+}
+// `k = k + 1` as a statement.
+fun rangeIsIncrement(borrow statement: StatementNode, induction: String) r: Bool {
+    var target: String = ""
+    var value = ParserExpressionNode.new()
+    if statement.kind == "Assignment" {
+        target = statement.variableName
+        value = statement.initializer
+    } else if statement.kind == "Expression" and statement.expression.kind == "Assignment" and
+        statement.expression.operands.length() == 1 {
+        target = statement.expression.variableName
+        value = statement.expression.operands[0]
+    }
+    if target != induction or value.kind != "Binary" or value.operator != "+" or
+        value.operands.length() != 2 { return false }
+    return rangeIsInduction(value.operands[0], induction) and value.operands[1].kind == "Literal" and
+        value.operands[1].literalType == "Int" and value.operands[1].literalValue == "1"
+}
+fun planLoopRangePredicates(borrow statement: StatementNode, plan: LoopSnapshotPlan, scan: LoopSnapshotScan,
+    names: Array<String>, types: Array<String>, active: Int) r: Void {
+    let condition = statement.loopCondition
+    if condition.kind != "Binary" or condition.operator != "<" or condition.operands.length() != 2 { return }
+    let induction = boundsProofVariableName(condition.operands[0])
+    if induction == "" or snapshotListHas(scan.shadowed, induction) { return }
+    if findActiveVariableTypeImpl(names, types, active, induction) != "Int" { return }
+    let body = statement.loopBody.statements
+    if body.length() == 0 or not rangeIsIncrement(body[body.length() - 1], induction) { return }
+    if snapshotCount(scan.assigned, induction) != 1 { return }
+    if not rangeInvariant(condition.operands[1], scan, induction, names, types, active, 0) { return }
+    plan.induction = induction
+    plan.rangeEnd = condition.operands[1]
+    rangeCollectStatements(body, plan, scan, names, types, active, 0)
+}
 fun planLoopArraySnapshot(borrow statement: StatementNode, names: Array<String>,
-    types: Array<String>, active: Int) r: Array<String> {
-    let result = Array<String>()
-    if statement.kind != "While" { return result }
+    types: Array<String>, active: Int) r: LoopSnapshotPlan {
+    let plan = LoopSnapshotPlan{arrays: Array<String>(), induction: "", rangeEnd: ParserExpressionNode.new(),
+        predArrays: Array<String>(), predKeys: Array<String>(),
+        predOffsets: Array<ParserExpressionNode>(), predHasOffset: Array<Int>(),
+        predStrides: Array<ParserExpressionNode>(), predHasStride: Array<Int>()}
+    if statement.kind != "While" { return plan }
     let scan = LoopSnapshotScan{known: Array<String>(), shadowed: Array<String>(),
-        arrays: Array<String>(), visited: 0}
-    if not snapshotExpression(statement.loopCondition, scan, names, types, active, 0) { return result }
-    if not snapshotStatements(statement.loopBody.statements, scan, names, types, active, 0) { return result }
+        assigned: Array<String>(), arrays: Array<String>(), visited: 0}
+    if not snapshotExpression(statement.loopCondition, scan, names, types, active, 0) { return plan }
+    if not snapshotStatements(statement.loopBody.statements, scan, names, types, active, 0) { return plan }
     var i = 0
     while i < scan.arrays.length() {
         let name = scan.arrays[i]
-        if not snapshotListHas(scan.shadowed, name) { result.push(name) }
+        if not snapshotListHas(scan.shadowed, name) { plan.arrays.push(name) }
         i = i + 1
     }
-    return result
+    if plan.arrays.length() > 0 {
+        planLoopRangePredicates(statement, plan, scan, names, types, active)
+    }
+    return plan
 }
