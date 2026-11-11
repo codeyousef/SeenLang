@@ -5053,121 +5053,257 @@ void print(SeenString s) {
 
 // ============================================================================
 // StringBuilder Implementation (LLVM pointer-based calling convention)
+//
+// A builder is one growable contiguous byte buffer. The handle keeps its
+// historical 16-byte shape { SeenArray* parts; int64_t totalLength } because
+// compiled Seen code allocates and reads it directly. `parts` is a byte array
+// (element_size == 1): its len is the authoritative length, its cap the
+// reserved byte count, and totalLength mirrors len after every runtime call.
+// Appends copy into the buffer with amortised doubling, numbers are formatted
+// in place, clear() keeps the capacity, and seen_sb_view() exposes the bytes
+// without copying.
 // ============================================================================
 
-// Allocate a StringBuilder on the heap and return pointer
-void* StringBuilder_new(void) {
+#define SEEN_SB_MIN_CAPACITY 64
+
+static void seen_sb_release_data(void* data, int64_t bytes) {
+    if (!data) return;
+    /* A region-owned buffer is released with its region. */
+    if (seen_route_owner(data)) return;
+    seen_runtime_free_aligned_budgeted(data, bytes > 0 ? bytes : 32, 32);
+}
+
+static int64_t seen_sb_grown_capacity(int64_t cap, int64_t required) {
+    int64_t next = SEEN_SB_MIN_CAPACITY;
+    if (cap >= SEEN_SB_MIN_CAPACITY) {
+        next = cap > INT64_MAX / 2 ? INT64_MAX : cap * 2;
+    }
+    return next < required ? required : next;
+}
+
+/* Reserve room for `extra` more bytes plus a terminator, so that a view never
+ * has to reallocate. `alias`, when given, points into text that may live in
+ * this very buffer (a builder appended to itself) and is rebased. */
+__attribute__((cold, noinline))
+static void seen_sb_grow(SeenArray* buf, int64_t extra, const char** alias) {
+    if (extra < 0 || buf->len < 0 || buf->cap < 0 || buf->len > buf->cap ||
+        INT64_MAX - buf->len - 1 < extra) {
+        seen_oom_abort("StringBuilder length overflow", INT64_MAX);
+    }
+    int64_t required = buf->len + extra + 1;
+    if (required <= buf->cap) return;
+    int64_t new_cap = seen_sb_grown_capacity(buf->cap, required);
+    int64_t alias_offset = -1;
+    if (alias && *alias && buf->data) {
+        uintptr_t base = (uintptr_t)buf->data;
+        uintptr_t address = (uintptr_t)*alias;
+        if (address >= base && address - base < (uintptr_t)buf->cap) {
+            alias_offset = (int64_t)(address - base);
+        }
+    }
+    void* data = seen_array_buffer_try_realloc(buf, buf->cap, new_cap);
+    if (!data) seen_oom_abort("StringBuilder grow", new_cap);
+    buf->data = data;
+    buf->cap = new_cap;
+    if (alias_offset >= 0) *alias = (const char*)data + alias_offset;
+}
+
+/* Turn an array of string parts into a byte buffer in place. A builder made
+ * from a class literal, or by code written for the old representation,
+ * carries such an array (16-byte elements); it is flattened once and
+ * continues as bytes. */
+__attribute__((cold, noinline))
+static SeenArray* seen_sb_adopt_parts(SeenArray* buf) {
+    SeenString* parts = (SeenString*)buf->data;
+    int64_t count = parts && buf->len > 0 ? buf->len : 0;
+    int64_t total = 0;
+    for (int64_t i = 0; i < count; i++) {
+        if (parts[i].len <= 0) continue;
+        if (!parts[i].data || INT64_MAX - 1 - total < parts[i].len) {
+            fprintf(stderr, "StringBuilder: invalid string part\n");
+            abort();
+        }
+        total += parts[i].len;
+    }
+    int64_t old_bytes = 0;
+    if (buf->cap > 0 && buf->element_size > 0 &&
+        buf->cap <= INT64_MAX / buf->element_size) {
+        old_bytes = buf->cap * buf->element_size;
+    }
+    char* data = NULL;
+    int64_t cap = 0;
+    if (total > 0) {
+        cap = seen_sb_grown_capacity(0, total + 1);
+        data = (char*)seen_owner_try_alloc(buf, cap, 32);
+        if (!data) seen_oom_abort("StringBuilder flatten", cap);
+        char* write = data;
+        for (int64_t i = 0; i < count; i++) {
+            if (parts[i].len <= 0) continue;
+            memcpy(write, parts[i].data, (size_t)parts[i].len);
+            write += parts[i].len;
+        }
+    }
+    seen_sb_release_data(buf->data, old_bytes);
+    buf->data = data;
+    buf->len = total;
+    buf->cap = cap;
+    buf->element_size = 1;
+    return buf;
+}
+
+__attribute__((cold, noinline))
+static SeenArray* seen_sb_adopt_buffer(StringBuilder* sb) {
+    SeenArray* buf = sb->parts;
+    if (!buf) {
+        buf = (SeenArray*)seen_value_try_malloc(sizeof(SeenArray));
+        if (!buf) seen_oom_abort("StringBuilder buffer header", sizeof(SeenArray));
+        buf->len = 0;
+        buf->cap = 0;
+        buf->element_size = 1;
+        buf->data = NULL;
+        sb->parts = buf;
+    } else {
+        seen_sb_adopt_parts(buf);
+    }
+    sb->totalLength = buf->len;
+    return buf;
+}
+
+static inline SeenArray* seen_sb_buffer(StringBuilder* sb) {
+    SeenArray* buf = sb->parts;
+    if (__builtin_expect(buf != NULL && buf->element_size == 1, 1)) return buf;
+    return seen_sb_adopt_buffer(sb);
+}
+
+/* The byte buffer behind a `parts` handle passed in from Seen code. */
+static inline SeenArray* seen_sb_bytes(SeenArray* buf) {
+    if (__builtin_expect(buf == NULL, 0)) {
+        fprintf(stderr, "StringBuilder: missing buffer\n");
+        abort();
+    }
+    if (__builtin_expect(buf->element_size == 1, 1)) return buf;
+    return seen_sb_adopt_parts(buf);
+}
+
+/* Pointer to `extra` writable bytes at the end of the buffer. */
+static inline char* seen_sb_tail(SeenArray* buf, int64_t extra) {
+    if (__builtin_expect(extra >= buf->cap - buf->len, 0)) {
+        seen_sb_grow(buf, extra, NULL);
+    }
+    return (char*)buf->data + buf->len;
+}
+
+static inline int64_t seen_sb_append_bytes(SeenArray* buf, const char* data,
+                                           int64_t len) {
+    if (__builtin_expect(len >= buf->cap - buf->len, 0)) {
+        seen_sb_grow(buf, len, &data);
+    }
+    memcpy((char*)buf->data + buf->len, data, (size_t)len);
+    buf->len += len;
+    return buf->len;
+}
+
+static void* seen_sb_new(int64_t capacity) {
     StringBuilder* sb = (StringBuilder*)seen_pool_alloc(sizeof(StringBuilder));
     if (!sb) seen_oom_abort("StringBuilder_new", sizeof(StringBuilder));
-    *sb = StringBuilder_new_value();  // Call inline version
+    sb->parts = NULL;
+    sb->totalLength = 0;
+    SeenArray* buf = seen_sb_adopt_buffer(sb);
+    if (capacity < SEEN_SB_MIN_CAPACITY - 1) capacity = SEEN_SB_MIN_CAPACITY - 1;
+    seen_sb_grow(buf, capacity, NULL);
     return sb;
 }
 
-// Allocate a StringBuilder with pre-allocated capacity for parts array
+// Allocate a StringBuilder on the heap and return pointer
+void* StringBuilder_new(void) {
+    return seen_sb_new(0);
+}
+
+// Allocate a StringBuilder with room for `cap` bytes
 void* StringBuilder_new_with_capacity(int64_t cap) {
-    if (cap < 0) cap = 0;
-    StringBuilder* sb = (StringBuilder*)seen_pool_alloc(sizeof(StringBuilder));
-    if (!sb) seen_oom_abort("StringBuilder_new_with_capacity header", sizeof(StringBuilder));
-    SeenArray* parts = (SeenArray*)seen_value_try_malloc(sizeof(SeenArray));
-    if (!parts) seen_oom_abort("StringBuilder_new_with_capacity parts", sizeof(SeenArray));
-    int64_t actual_cap = cap > 0 ? cap : 8;
-    int64_t data_size = actual_cap * (int64_t)sizeof(SeenString);
-    parts->data = seen_owner_try_alloc(parts, data_size, 32);
-    if (!parts->data) seen_oom_abort("StringBuilder_new_with_capacity data", data_size);
-    parts->len = 0;
-    parts->cap = actual_cap;
-    parts->element_size = sizeof(SeenString);
-    sb->parts = parts;
-    sb->totalLength = 0;
-    return sb;
+    return seen_sb_new(cap > 0 ? cap : 0);
 }
 
 // Append text to StringBuilder, returns 0 for LLVM compatibility
 int64_t StringBuilder_append(void* s, SeenString str) {
     StringBuilder* sb = (StringBuilder*)s;
-    StringBuilder_append_value(sb, str);  // Call inline version
+    if (__builtin_expect(!sb || str.len <= 0 || !str.data, 0)) return 0;
+    sb->totalLength = seen_sb_append_bytes(seen_sb_buffer(sb), str.data, str.len);
     return 0;
 }
 
-// Convert StringBuilder to string
+// Convert StringBuilder to an independent pool-owned string
 SeenString StringBuilder_toString(void* s) {
     StringBuilder* sb = (StringBuilder*)s;
-    return StringBuilder_toString_value(sb);  // Call inline version
+    SeenArray* buf = seen_sb_buffer(sb);
+    int64_t len = buf->len > 0 ? buf->len : 0;
+    char* data = seen_runtime_alloc_pool_chars(len, "StringBuilder_toString");
+    if (len > 0) memcpy(data, buf->data, (size_t)len);
+    data[len] = 0;
+    SeenString result = { len, data };
+    return result;
+}
+
+/* Legacy part arrays (16-byte string elements) are still accepted by the
+ * flatten entry points; a builder's own buffer is a byte array. */
+static int64_t seen_sb_parts_total(SeenArray* parts, const char* context) {
+    int64_t total = 0;
+    if (!parts || !parts->data) return 0;
+    if (parts->element_size == 1) return parts->len > 0 ? parts->len : 0;
+    for (int64_t i = 0; i < parts->len; i++) {
+        SeenString part = ((SeenString*)parts->data)[i];
+        if (part.len <= 0) continue;
+        if (!part.data) {
+            fprintf(stderr, "%s: invalid part\n", context);
+            abort();
+        }
+        if (INT64_MAX - 1 - total < part.len) seen_oom_abort(context, INT64_MAX);
+        total += part.len;
+    }
+    return total;
+}
+
+static void seen_sb_parts_copy(SeenArray* parts, char* write) {
+    if (!parts || !parts->data) return;
+    if (parts->element_size == 1) {
+        if (parts->len > 0) memcpy(write, parts->data, (size_t)parts->len);
+        return;
+    }
+    for (int64_t i = 0; i < parts->len; i++) {
+        SeenString part = ((SeenString*)parts->data)[i];
+        if (part.len <= 0) continue;
+        memcpy(write, part.data, (size_t)part.len);
+        write += part.len;
+    }
 }
 
 SeenString seen_string_builder_flatten(SeenArray* parts, int64_t totalLength) {
     (void)totalLength;
-    if (!parts || parts->len <= 0) {
-        return seen_cstr_to_str("");
-    }
-
-    int64_t actual_total = 0;
-    for (int64_t i = 0; i < parts->len; i++) {
-        SeenString part = ((SeenString*)parts->data)[i];
-        if (part.len > 0) {
-            if (INT64_MAX - actual_total < part.len) {
-                seen_oom_abort("StringBuilder flatten length overflow", INT64_MAX);
-            }
-            actual_total += part.len;
-        }
-    }
-
-    char* data = (char*)seen_value_try_malloc(actual_total + 1);
+    int64_t total = seen_sb_parts_total(parts, "StringBuilder flatten");
+    if (total <= 0) return seen_cstr_to_str("");
+    char* data = (char*)seen_value_try_malloc(total + 1);
     if (!data) {
         SeenString empty = { 0, "" };
         return empty;
     }
-
-    char* write = data;
-    for (int64_t i = 0; i < parts->len; i++) {
-        SeenString part = ((SeenString*)parts->data)[i];
-        if (part.len > 0) {
-            memcpy(write, part.data, (size_t)part.len);
-            write += part.len;
-        }
-    }
-    *write = 0;
-    SeenString result = { actual_total, data };
+    seen_sb_parts_copy(parts, data);
+    data[total] = 0;
+    SeenString result = { total, data };
     return result;
 }
 
-// Build JSON-owned string storage. Unlike StringBuilder.toString(), this
-// always returns a distinct allocation, including for zero or one part, so a
-// caller can release it deterministically without knowing part provenance.
+// Build JSON-owned string storage. This always returns a distinct pool-owned
+// allocation, including for an empty builder, so a caller can release it
+// deterministically with seen_string_release_owned.
 SeenString seen_string_builder_flatten_owned(SeenArray* parts, int64_t totalLength) {
     (void)totalLength;
-    int64_t actual_total = 0;
-    if (parts) {
-        for (int64_t i = 0; i < parts->len; i++) {
-            SeenString part = ((SeenString*)parts->data)[i];
-            if (part.len < 0 || (part.len > 0 && !part.data)) {
-                fprintf(stderr, "seen_string_builder_flatten_owned: invalid part\n");
-                abort();
-            }
-            if (part.len > 0) {
-                if (INT64_MAX - actual_total < part.len) {
-                    seen_oom_abort("owned StringBuilder flatten length overflow",
-                        INT64_MAX);
-                }
-                actual_total += part.len;
-            }
-        }
-    }
-
-    char* data = seen_runtime_alloc_pool_chars(actual_total,
+    int64_t total = seen_sb_parts_total(parts,
+        "seen_string_builder_flatten_owned");
+    char* data = seen_runtime_alloc_pool_chars(total,
         "owned StringBuilder flatten");
-    char* write = data;
-    if (parts) {
-        for (int64_t i = 0; i < parts->len; i++) {
-            SeenString part = ((SeenString*)parts->data)[i];
-            if (part.len > 0) {
-                memcpy(write, part.data, (size_t)part.len);
-                write += part.len;
-            }
-        }
-    }
-    *write = 0;
-    SeenString result = { actual_total, data };
+    seen_sb_parts_copy(parts, data);
+    data[total] = 0;
+    SeenString result = { total, data };
     return result;
 }
 
@@ -5206,7 +5342,8 @@ void seen_string_release_owned(SeenString value) {
 
 bool StringBuilder_writeToFile_impl(void* s, SeenString path) {
     StringBuilder* sb = (StringBuilder*)s;
-    if (!sb || !sb->parts || path.len < 0 || !path.data) return false;
+    if (!sb || path.len < 0 || !path.data) return false;
+    SeenArray* buf = seen_sb_buffer(sb);
 
     char* cpath = (char*)seen_try_malloc(path.len + 1);
     if (!cpath) return false;
@@ -5217,13 +5354,10 @@ bool StringBuilder_writeToFile_impl(void* s, SeenString path) {
     seen_runtime_free_budgeted(cpath, path.len + 1);
     if (!f) return false;
 
-    for (int64_t i = 0; i < sb->parts->len; i++) {
-        SeenString part = ((SeenString*)sb->parts->data)[i];
-        if (part.len <= 0) continue;
-        if (!part.data || fwrite(part.data, 1, (size_t)part.len, f) != (size_t)part.len) {
-            fclose(f);
-            return false;
-        }
+    if (buf->len > 0 &&
+        fwrite(buf->data, 1, (size_t)buf->len, f) != (size_t)buf->len) {
+        fclose(f);
+        return false;
     }
     return fclose(f) == 0;
 }
@@ -5232,32 +5366,76 @@ SEEN_WEAK bool StringBuilder_writeToFile(void* s, SeenString path) {
     return StringBuilder_writeToFile_impl(s, path);
 }
 
-// Get length of StringBuilder
+// Get length of StringBuilder. Reads only the handle (see the declared
+// memory(argmem: read) attribute in ir_decl_runtime.seen).
 int64_t StringBuilder_length(void* s) {
     StringBuilder* sb = (StringBuilder*)s;
     return sb->totalLength;
 }
 
-// Clear StringBuilder
+// Clear StringBuilder: drop the contents, keep the capacity
 void StringBuilder_clear_impl(void* s) {
     StringBuilder* sb = (StringBuilder*)s;
-    StringBuilder_clear(sb);  // Call inline version
+    if (!sb) return;
+    SeenArray* buf = sb->parts;
+    if (__builtin_expect(!buf || buf->element_size != 1, 0)) {
+        /* Old-style part array: nothing worth flattening, just retag it. */
+        if (buf) {
+            buf->len = 0;
+        }
+        buf = seen_sb_adopt_buffer(sb);
+    }
+    buf->len = 0;
+    sb->totalLength = 0;
 }
 
-// Fast integer-to-string (avoids sprintf overhead)
-static inline int fast_i64_to_buf(char* buf, int64_t n) {
-    if (n == 0) { buf[0] = '0'; buf[1] = '\0'; return 1; }
-    char tmp[24];
-    int i = 0;
-    int neg = 0;
-    uint64_t u;
-    if (n < 0) { neg = 1; u = (uint64_t)(-(n + 1)) + 1; } else { u = (uint64_t)n; }
-    while (u > 0) { tmp[i++] = '0' + (char)(u % 10); u /= 10; }
-    int len = 0;
-    if (neg) buf[len++] = '-';
-    while (i > 0) buf[len++] = tmp[--i];
-    buf[len] = '\0';
-    return len;
+static const char seen_sb_digit_pairs[201] =
+    "00010203040506070809101112131415161718192021222324"
+    "25262728293031323334353637383940414243444546474849"
+    "50515253545556575859606162636465666768697071727374"
+    "75767778798081828384858687888990919293949596979899";
+
+static inline int seen_sb_u64_digits(uint64_t value) {
+    int digits = 1;
+    for (;;) {
+        if (value < 10) return digits;
+        if (value < 100) return digits + 1;
+        if (value < 1000) return digits + 2;
+        if (value < 10000) return digits + 3;
+        value /= 10000u;
+        digits += 4;
+    }
+}
+
+/* Decimal digits of `value` written at `out` (at most 20 bytes, no
+ * terminator); returns the number of bytes written. */
+static inline int seen_sb_format_u64(char* out, uint64_t value) {
+    int digits = seen_sb_u64_digits(value);
+    char* write = out + digits;
+    while (value >= 100) {
+        unsigned pair = (unsigned)(value % 100);
+        value /= 100;
+        write -= 2;
+        memcpy(write, seen_sb_digit_pairs + 2 * pair, 2);
+    }
+    if (value >= 10) {
+        write -= 2;
+        memcpy(write, seen_sb_digit_pairs + 2 * (unsigned)value, 2);
+    } else {
+        *--write = (char)('0' + (char)value);
+    }
+    return digits;
+}
+
+static inline int seen_sb_format_i64(char* out, int64_t value) {
+    uint64_t magnitude = (uint64_t)value;
+    int sign = 0;
+    if (value < 0) {
+        *out++ = '-';
+        magnitude = 0 - magnitude;
+        sign = 1;
+    }
+    return sign + seen_sb_format_u64(out, magnitude);
 }
 
 // Fast float-to-string with 6 decimal places (avoids snprintf overhead)
@@ -5268,15 +5446,7 @@ static inline int fast_f64_to_buf(char* buf, double f) {
     uint64_t int_part = (uint64_t)f;
     double frac = f - (double)int_part;
     // Write integer part
-    if (int_part == 0) {
-        buf[pos++] = '0';
-    } else {
-        char tmp[24];
-        int i = 0;
-        uint64_t u = int_part;
-        while (u > 0) { tmp[i++] = '0' + (char)(u % 10); u /= 10; }
-        while (i > 0) buf[pos++] = tmp[--i];
-    }
+    pos += seen_sb_format_u64(buf + pos, int_part);
     // Write decimal point and 6 fractional digits
     buf[pos++] = '.';
     // Multiply by 1e6 and round
@@ -5289,35 +5459,217 @@ static inline int fast_f64_to_buf(char* buf, double f) {
     buf[pos + 1] = '0' + (char)(frac_digits % 10); frac_digits /= 10;
     buf[pos + 0] = '0' + (char)(frac_digits % 10);
     pos += 6;
-    buf[pos] = '\0';
     return pos;
 }
 
-// Fused append float — fast dtoa + pool alloc + direct push
+// Append a float with 6 decimal places, formatted in place
 int64_t StringBuilder_appendFloat(void* s, double f) {
     StringBuilder* sb = (StringBuilder*)s;
-    char buf[64];
-    int len = fast_f64_to_buf(buf, f);
-    char* data = (char*)seen_pool_alloc(len + 1);
-    memcpy(data, buf, len + 1);
-    SeenString str = { len, data };
-    sb->totalLength += len;
-    seen_arr_push_str_fast(sb->parts, str);
+    SeenArray* buf = seen_sb_buffer(sb);
+    /* sign + 20 integer digits + point + 6 fraction digits */
+    char* out = seen_sb_tail(buf, 28);
+    buf->len += fast_f64_to_buf(out, f);
+    sb->totalLength = buf->len;
     return 0;
 }
 
-// Fused append int — fast itoa + pool alloc + direct push
+// Append a decimal integer, formatted in place
 int64_t StringBuilder_appendInt(void* s, int64_t n) {
     StringBuilder* sb = (StringBuilder*)s;
-    char local[32];
-    int len = fast_i64_to_buf(local, n);
-    char* buf = seen_runtime_alloc_pool_chars(len,
-        "StringBuilder_appendInt");
-    memcpy(buf, local, (size_t)len + 1);
-    SeenString str = { len, buf };
-    sb->totalLength += len;
-    seen_arr_push_str_fast(sb->parts, str);
+    SeenArray* buf = seen_sb_buffer(sb);
+    /* sign + 20 digits */
+    char* out = seen_sb_tail(buf, 21);
+    buf->len += seen_sb_format_i64(out, n);
+    sb->totalLength = buf->len;
     return 0;
+}
+
+// Append one Unicode code point as UTF-8 (same encoding as seen_char_to_str)
+int64_t StringBuilder_appendChar(void* s, int64_t c) {
+    StringBuilder* sb = (StringBuilder*)s;
+    SeenArray* buf = seen_sb_buffer(sb);
+    char* out = seen_sb_tail(buf, 4);
+    int len;
+    if (c < 0x80) {
+        out[0] = (char)c;
+        len = 1;
+    } else if (c < 0x800) {
+        out[0] = (char)(0xC0 | (c >> 6));
+        out[1] = (char)(0x80 | (c & 0x3F));
+        len = 2;
+    } else if (c < 0x10000) {
+        out[0] = (char)(0xE0 | (c >> 12));
+        out[1] = (char)(0x80 | ((c >> 6) & 0x3F));
+        out[2] = (char)(0x80 | (c & 0x3F));
+        len = 3;
+    } else {
+        out[0] = (char)(0xF0 | (c >> 18));
+        out[1] = (char)(0x80 | ((c >> 12) & 0x3F));
+        out[2] = (char)(0x80 | ((c >> 6) & 0x3F));
+        out[3] = (char)(0x80 | (c & 0x3F));
+        len = 4;
+    }
+    buf->len += len;
+    sb->totalLength = buf->len;
+    return 0;
+}
+
+// ----------------------------------------------------------------------------
+// Direct byte access (seen_std str.string StringBuilder methods). Each entry
+// point takes the builder's `parts` buffer; the ones that change the length
+// return the new length for the caller to store in totalLength.
+// ----------------------------------------------------------------------------
+
+/* Borrowed view of the bytes: no copy, NUL-terminated, valid until the
+ * builder is next appended to, cleared, truncated or freed. */
+SeenString seen_sb_view(SeenArray* bytes) {
+    SeenArray* buf = seen_sb_bytes(bytes);
+    SeenString result = { 0, "" };
+    if (buf->len <= 0) return result;
+    char* tail = seen_sb_tail(buf, 0);
+    *tail = 0;
+    result.len = buf->len;
+    result.data = (char*)buf->data;
+    return result;
+}
+
+int64_t seen_sb_capacity(SeenArray* bytes) {
+    SeenArray* buf = seen_sb_bytes(bytes);
+    return buf->cap > 0 ? buf->cap - 1 : 0;
+}
+
+void seen_sb_reserve(SeenArray* bytes, int64_t additional) {
+    SeenArray* buf = seen_sb_bytes(bytes);
+    if (additional > 0) (void)seen_sb_tail(buf, additional);
+}
+
+static void seen_sb_index_abort(const char* what, int64_t index, int64_t len) {
+    fprintf(stderr, "StringBuilder %s: index %lld out of bounds for length %lld\n",
+        what, (long long)index, (long long)len);
+    abort();
+}
+
+int64_t seen_sb_byte_at(SeenArray* bytes, int64_t index) {
+    SeenArray* buf = seen_sb_bytes(bytes);
+    if (__builtin_expect(index < 0 || index >= buf->len, 0)) {
+        seen_sb_index_abort("byteAt", index, buf->len);
+    }
+    return (int64_t)((const uint8_t*)buf->data)[index];
+}
+
+void seen_sb_set_byte(SeenArray* bytes, int64_t index, int64_t value) {
+    SeenArray* buf = seen_sb_bytes(bytes);
+    if (__builtin_expect(index < 0 || index >= buf->len, 0)) {
+        seen_sb_index_abort("setByteAt", index, buf->len);
+    }
+    ((uint8_t*)buf->data)[index] = (uint8_t)(value & 255);
+}
+
+int64_t seen_sb_append_byte(SeenArray* bytes, int64_t value) {
+    SeenArray* buf = seen_sb_bytes(bytes);
+    char* out = seen_sb_tail(buf, 1);
+    *out = (char)(value & 255);
+    buf->len += 1;
+    return buf->len;
+}
+
+/* Append text[start, end) without materialising the substring. */
+int64_t seen_sb_append_slice(SeenArray* bytes, SeenString text, int64_t start,
+                             int64_t end) {
+    SeenArray* buf = seen_sb_bytes(bytes);
+    if (!text.data) return buf->len;
+    if (start < 0) start = 0;
+    if (end > text.len) end = text.len;
+    if (end <= start) return buf->len;
+    return seen_sb_append_bytes(buf, text.data + start, end - start);
+}
+
+/* Shorten the contents to `length` bytes; the capacity is kept. */
+int64_t seen_sb_truncate(SeenArray* bytes, int64_t length) {
+    SeenArray* buf = seen_sb_bytes(bytes);
+    if (length < 0) length = 0;
+    if (length < buf->len) buf->len = length;
+    return buf->len;
+}
+
+/* Give unused capacity back to the allocator. */
+void seen_sb_shrink(SeenArray* bytes) {
+    SeenArray* buf = seen_sb_bytes(bytes);
+    int64_t wanted = buf->len + 1;
+    if (wanted < SEEN_SB_MIN_CAPACITY) wanted = SEEN_SB_MIN_CAPACITY;
+    if (!buf->data || buf->cap <= wanted) return;
+    void* data = seen_array_buffer_try_realloc(buf, buf->cap, wanted);
+    if (!data) return;
+    buf->data = data;
+    buf->cap = wanted;
+}
+
+/* Substring search over a buffer that can be megabytes long (the compiler
+ * scans its output for declarations): use the C library's memmem where there
+ * is one. Same results as seen_string_index_of_bytes. */
+static int64_t seen_sb_find(SeenString text, SeenString needle, int64_t start) {
+#if !defined(_WIN32)
+    if (start < 0) start = 0;
+    if (needle.len > 1 && text.data && needle.data && text.len >= needle.len &&
+        start <= text.len - needle.len) {
+        const char* found = (const char*)memmem(text.data + start,
+            (size_t)(text.len - start), needle.data, (size_t)needle.len);
+        return found ? (int64_t)(found - text.data) : -1;
+    }
+#endif
+    return seen_string_index_of_bytes(text, needle, start);
+}
+
+bool seen_sb_contains(SeenArray* bytes, SeenString needle) {
+    SeenArray* buf = seen_sb_bytes(bytes);
+    SeenString text = { buf->len, (char*)buf->data };
+    return seen_sb_find(text, needle, 0) >= 0;
+}
+
+int64_t seen_sb_index_of(SeenArray* bytes, SeenString needle, int64_t start) {
+    SeenArray* buf = seen_sb_bytes(bytes);
+    SeenString text = { buf->len, (char*)buf->data };
+    return seen_sb_find(text, needle, start);
+}
+
+/* True when some line of the contents holds `needle` together with one of
+ * the newline-separated `alternatives`. (One string for the alternatives keeps
+ * the call within the argument registers, where a by-value string cannot be
+ * split between a register and the stack.) */
+bool seen_sb_line_contains(SeenArray* bytes, SeenString needle,
+                           SeenString alternatives) {
+    SeenArray* buf = seen_sb_bytes(bytes);
+    if (needle.len <= 0 || alternatives.len <= 0 || !alternatives.data) {
+        return false;
+    }
+    const char* data = (const char*)buf->data;
+    int64_t len = buf->len;
+    SeenString text = { len, (char*)buf->data };
+    int64_t from = 0;
+    while (from < len) {
+        int64_t hit = seen_sb_find(text, needle, from);
+        if (hit < 0) return false;
+        int64_t line_start = hit;
+        while (line_start > 0 && data[line_start - 1] != '\n') line_start--;
+        const char* newline = (const char*)memchr(data + hit, '\n',
+            (size_t)(len - hit));
+        int64_t line_end = newline ? (int64_t)(newline - data) : len;
+        SeenString line = { line_end - line_start, (char*)data + line_start };
+        int64_t option_start = 0;
+        while (option_start <= alternatives.len) {
+            const char* option_end = (const char*)memchr(
+                alternatives.data + option_start, '\n',
+                (size_t)(alternatives.len - option_start));
+            int64_t option_len = option_end
+                ? (int64_t)(option_end - alternatives.data) - option_start
+                : alternatives.len - option_start;
+            SeenString option = { option_len, alternatives.data + option_start };
+            if (option_len > 0 && seen_sb_find(line, option, 0) >= 0) return true;
+            option_start += option_len + 1;
+        }
+        from = line_end + 1;
+    }
+    return false;
 }
 
 // ============================================================================
@@ -5875,13 +6227,6 @@ int64_t lastIndexOf(SeenString text, SeenString needle, int64_t start) {
         start--;
     }
     return -1;
-}
-
-int64_t StringBuilder_appendChar(void* sb, int64_t ch) {
-    StringBuilder* s = (StringBuilder*)sb;
-    SeenString charStr = seen_char_to_str(ch);
-    StringBuilder_append_value(s, charStr);
-    return 0;
 }
 
 // ============================================================================

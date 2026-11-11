@@ -7,11 +7,14 @@ import json.value.{JsonValue}
 import json.float_format.{formatJsonFloat}
 import str.string.{StringBuilder}
 
-extern "C" fun seen_string_builder_flatten_owned(parts: Array<String>,
+extern "C" fun seen_string_builder_flatten_owned(parts: Array<UInt8>,
     totalLength: Int) r: String
 extern "C" fun seen_string_clone_owned(value: String) r: String
 extern "C" fun seen_string_release_owned(value: String) r: Void
 
+// The builder copies appended text into its own contiguous buffer, so an owned
+// fragment is released as soon as it has been appended and nothing is tracked
+// per fragment. The partOwnership parameters remain for source compatibility.
 fun jsonAppendBorrowedPart(builder: StringBuilder,
     partOwnership: Array<Bool>, text: String) r: Void {
 
@@ -19,41 +22,26 @@ fun jsonAppendBorrowedPart(builder: StringBuilder,
         return
     }
     builder.append(text)
-    partOwnership.push(false)
 }
 
 fun jsonAppendOwnedPart(builder: StringBuilder,
     partOwnership: Array<Bool>, text: String) r: Void {
 
-    if text.length() == 0 {
-        seen_string_release_owned(text)
-        return
+    if text.length() > 0 {
+        builder.append(text)
     }
-    builder.append(text)
-    partOwnership.push(true)
+    seen_string_release_owned(text)
 }
 
 fun jsonReleaseOwnedParts(builder: StringBuilder,
     partOwnership: Array<Bool>) r: Void {
 
-    if builder.parts.length() != partOwnership.length() {
-        abort("JSON builder ownership metadata mismatch")
-    }
-    var index = 0
-    while index < builder.parts.length() {
-        if partOwnership[index] {
-            seen_string_release_owned(builder.parts[index])
-        }
-        index = index + 1
-    }
+    return
 }
 
 fun jsonFlattenOwned(builder: StringBuilder,
     partOwnership: Array<Bool>) r: String {
 
-    if builder.parts.length() != partOwnership.length() {
-        abort("JSON builder ownership metadata mismatch")
-    }
     return seen_string_builder_flatten_owned(builder.parts,
         builder.totalLength)
 }
