@@ -631,24 +631,23 @@ Foundations**.
 
 ### Changed
 
-- **Bounds checks are on by default.** Indexing an array, string or buffer out
-  of range now stops the program instead of reading or writing other memory or
-  quietly returning a default value. The message gives the index, the length
+- **Indexing is always bounds-checked.** Indexing an array, string or buffer
+  out of range now stops the program instead of reading or writing other memory
+  or quietly returning a default value. The message gives the index, the length
   and, for checks the compiler emits, the source file and line:
   `PANIC: index out of bounds: index=5, length=2 at src/main.seen:7`. The exit
   status is non-zero. This covers `values[i]` reads and writes for every
   element type, `for` iteration over an array that the body shrinks,
   `Array.get`/`set`/`swap`, `String.byteAt`/`charAt`/`charCodeAt`, and the
   runtime-backed `Vec`, `SmallVec`, `ByteArray` and primitive buffers. A negative
-  index is out of range. Programs that relied on an out-of-range `get` or
-  `byteAt` returning 0, or on `values[values.length()] = x` appending, must
-  test the length or call `push`.
-  A `for i in 0..values.length()` loop over a numeric array still pays nothing
-  for `values[i]`, as before. Raw pointer indexing (`ptr[i]`) and the pointer
-  SIMD intrinsics have no length and stay unchecked.
-  `--no-bounds-check` turns the checks off for a build; `--bounds-check` is
-  still accepted and still enables `debug_assert`. The compiler's own build
-  keeps unchecked indexing for now (FEL-3115).
+  index is out of range. Code that relied on an out-of-range `get` or `byteAt`
+  returning 0, or on `values[values.length()] = x` appending, must test the
+  length or call `push`.
+  There is no flag to turn the checks off; `--bounds-check` is still accepted
+  and changes nothing about them. A `for i in 0..values.length()` loop over a
+  numeric array pays nothing for `values[i]`. Any other measured hot loop can
+  index the raw element pointer inside `unsafe`, which has no length and is not
+  checked: `unsafe { let data: *Int = values.data(); data[i] }` (FEL-3115).
 - Queue version-branch CI behind its active run so publishing acceptance fixes
   preserves the verification already underway. Explicit `[replace-ci]` repair
   commits can replace a run with a proven obsolete configuration.

@@ -8854,16 +8854,19 @@ fun discoverImportsFromSourceText(paths: Array<String>, processedPaths: Array<St
     return
 }
 
-// Array, string and buffer indexing is checked by default. --no-bounds-check
-// opts a build out and --bounds-check stays accepted. Compiler self-builds keep
-// the unchecked lowering for now, explicitly: the frozen seed cannot emit the
-// checks, so Stage 2 and Stage 3 would otherwise stop matching, and the
-// compiler's own hot loops would pay for guards this change does not measure.
+// Array, string and buffer indexing is always checked; there is no user
+// opt-out, and --bounds-check is accepted as a no-op for the checks.
+// TEMPORARY, INTERNAL, to be deleted before release: compiler self-builds are
+// not migrated yet and keep the unchecked lowering, because the compiler still
+// relies on out-of-range reads returning a default value. The environment
+// variable below exists only to measure the cost of the checks ("off") and
+// to try the checks on the compiler itself ("all"). Never document it.
 fun boundsChecksEnabledForGraph(modulePaths: Array<String>) r: Bool {
-    if g_noBoundsCheckCli == 1 {
+    let internalMode = getOrDefault("SEEN_INTERNAL_BOUNDS_CHECKS", "")
+    if internalMode == "off" {
         return false
     }
-    if g_boundsCheckCli == 1 {
+    if internalMode == "all" {
         return true
     }
     return not moduleGraphContainsCompilerSources(modulePaths)
@@ -13772,7 +13775,6 @@ var g_O2Mode = 0
 // CLI flags for safety checks (Int, not Bool -- Stage1 limitation)
 var g_panicOnOverflowCli = 0
 var g_boundsCheckCli = 0
-var g_noBoundsCheckCli = 0
 var g_simdReportFullCli = false
 var g_warnUnusedResultCli = 0
 // Emit GLSL flag for debugging shader generation
@@ -17912,7 +17914,6 @@ fun parseCompileCli(argv: Array<String>) r: CliArguments {
     addCliOptionAlias(flags, flagNames, "--fast", "--fast")
     addCliOptionAlias(flags, flagNames, "--O2", "--O2")
     addCliOptionAlias(flags, flagNames, "--bounds-check", "--bounds-check")
-    addCliOptionAlias(flags, flagNames, "--no-bounds-check", "--no-bounds-check")
     addCliOptionAlias(flags, flagNames, "--panic-on-overflow", "--panic-on-overflow")
     addCliOptionAlias(flags, flagNames, "--warn-unused-result", "--warn-unused-result")
     addCliOptionAlias(flags, flagNames, "--emit-glsl", "--emit-glsl")
@@ -18471,7 +18472,6 @@ fun main() r: Int {
         if parsed.hasOption("--fast") { g_fastMode = 1 }
         if parsed.hasOption("--O2") { g_O2Mode = 1 }
         if parsed.hasOption("--bounds-check") { g_boundsCheckCli = 1 }
-        if parsed.hasOption("--no-bounds-check") { g_noBoundsCheckCli = 1 }
         if parsed.hasOption("--panic-on-overflow") { g_panicOnOverflowCli = 1 }
         if parsed.hasOption("--warn-unused-result") { g_warnUnusedResultCli = 1 }
         if parsed.hasOption("--emit-glsl") {

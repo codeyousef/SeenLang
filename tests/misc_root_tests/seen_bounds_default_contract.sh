@@ -5,9 +5,9 @@
 #   - every indexing path stops the program on an out-of-range read or write,
 #     reporting the index, the length and (for compiler-emitted checks) the
 #     source file and line, with a non-zero exit;
-#   - in-range code prints the same result with checks, with --no-bounds-check
-#     and with the still-accepted --bounds-check;
-#   - --no-bounds-check removes the compiler-emitted checks;
+#   - in-range code is unaffected, and the still-accepted --bounds-check
+#     changes nothing; there is no build-wide opt-out;
+#   - raw element-pointer indexing inside unsafe is the explicit unchecked form;
 #   - a counted loop over an array's own length has its check elided, while a
 #     shifted subscript in the same shape keeps its guard.
 set -euo pipefail
@@ -88,33 +88,60 @@ expect_trap trap_byte_array_get 3 1 no
 expect_trap trap_byte_array_set 3 1 no
 expect_trap trap_int32_buffer_get 3 1 no
 
-# The default build carries the guard; the opt-out build does not.
+# The build carries the compiler-emitted guard and strict runtime accessors.
 default_ir="$TMP_DIR/trap_array_int_read-fast-ir"
 grep -rFq 'call void @seen_bounds_fail(' "$default_ir" ||
-    fail 'default build has no compiler-emitted bounds check'
-build trap_array_int_read@unchecked --no-bounds-check
-unchecked_ir="$TMP_DIR/trap_array_int_read@unchecked-fast-ir"
-ls "$unchecked_ir"/*.ll >/dev/null 2>&1 || fail 'opt-out build emitted no module IR'
-! grep -rFq 'call void @seen_bounds_fail(' "$unchecked_ir" ||
-    fail '--no-bounds-check kept a compiler-emitted bounds check'
-! grep -rFq 'call void @seen_bounds_strict_enable(' "$unchecked_ir" ||
-    fail '--no-bounds-check kept strict runtime accessors'
+    fail 'build has no compiler-emitted bounds check'
+grep -rFq 'call void @seen_bounds_strict_enable(' "$default_ir" ||
+    fail 'build does not enable strict runtime accessors'
 
-# In-range code is unaffected by the default, the opt-out and the old flag.
+# In-range code is unaffected, with and without the still-accepted old flag.
 build in_range
 run in_range
 [ "$RUN_STATUS" -eq 0 ] || fail "in-range program failed with checks (status $RUN_STATUS)"
 expected=$(grep -F 'PASS: in-range' "$TMP_DIR/in_range-fast.log") ||
     fail 'in-range program printed no result'
-for variant in --no-bounds-check --bounds-check; do
-    build "in_range@$variant" "$variant"
-    run "in_range@$variant"
-    [ "$RUN_STATUS" -eq 0 ] || fail "in-range program failed with $variant"
-    actual=$(grep -F 'PASS: in-range' "$TMP_DIR/in_range@$variant-fast.log") ||
-        fail "in-range program printed no result with $variant"
-    [ "$actual" = "$expected" ] || fail "in-range result changed with $variant: $actual"
-done
+build in_range@flag --bounds-check
+run in_range@flag
+[ "$RUN_STATUS" -eq 0 ] || fail 'in-range program failed with --bounds-check'
+actual=$(grep -F 'PASS: in-range' "$TMP_DIR/in_range@flag-fast.log") ||
+    fail 'in-range program printed no result with --bounds-check'
+[ "$actual" = "$expected" ] || fail "in-range result changed with --bounds-check: $actual"
 echo "$expected"
+
+# There is no build-wide opt-out.
+status=0
+run_compiler compile "$FIXTURES/in_range.seen" "$TMP_DIR/in_range-optout" --no-cache --frozen --fast \
+    --no-bounds-check >"$TMP_DIR/optout.log" 2>&1 || status=$?
+[ "$status" -ne 0 ] || fail '--no-bounds-check was accepted'
+
+# The explicit unchecked form: raw element-pointer indexing inside unsafe.
+build unsafe_raw_pointer
+run unsafe_raw_pointer
+[ "$RUN_STATUS" -eq 0 ] || fail "raw pointer fixture failed (status $RUN_STATUS)"
+grep -Fq 'PASS: raw pointer sum=2016 checked=2016' "$TMP_DIR/unsafe_raw_pointer-fast.log" ||
+    fail 'raw pointer fixture printed an unexpected result'
+python3 - "$TMP_DIR/unsafe_raw_pointer-fast-ir" <<'PY' || fail 'raw pointer IR evidence'
+import re
+import sys
+from pathlib import Path
+
+functions = {}
+for path in sorted(Path(sys.argv[1]).glob('*.ll')):
+    for match in re.finditer(r'^define [^\n]+\n.*?^}', path.read_text(), re.MULTILINE | re.DOTALL):
+        header = match[0].splitlines()[0]
+        for name in ('rawSum', 'checkedSum'):
+            if name in header:
+                functions[name] = match[0]
+if set(functions) != {'rawSum', 'checkedSum'}:
+    raise SystemExit('missing fixture functions')
+guard = 'call void @seen_bounds_fail('
+if guard in functions['rawSum']:
+    raise SystemExit('rawSum: raw pointer indexing carries a bounds check')
+if guard not in functions['checkedSum']:
+    raise SystemExit('checkedSum: array indexing lost its bounds check')
+print('raw pointer indexing in unsafe is unchecked; array indexing beside it is checked')
+PY
 
 # A counted loop over the array's own length is proved in range.
 build elide_loops
@@ -148,4 +175,4 @@ if guard not in functions['shiftedSum']:
 print('proved loops carry no bounds check; the shifted subscript keeps one')
 PY
 
-echo 'PASS: FEL-3115 out-of-range reads and writes trap by default, in-range code is unaffected, the opt-out works and proved loops are unchecked'
+echo 'PASS: FEL-3115 out-of-range reads and writes trap, in-range code is unaffected, no build-wide opt-out exists and proved loops are unchecked'
