@@ -2,9 +2,9 @@
 N-Body Simulation Benchmark
 Solar system simulation with gravitational forces
 Uses pre-allocated Float arrays with loop-based pair interactions
+Protocol (benchmarks/run_language_comparison.sh): the workload runs exactly once,
+prints one `Checksum:` line; the runner measures process wall time and peak RSS.
 ///
-
-extern fun __GetTime() -> Float
 
 fun advance(bx: Array<Float>, by: Array<Float>, bz: Array<Float>, bvx: Array<Float>, bvy: Array<Float>, bvz: Array<Float>, bmass: Array<Float>, dt: Float, n: Int) -> Void {
     var i = 0
@@ -138,12 +138,7 @@ fun main() -> Int {
     let days_per_year = 365.24
     let dt = 0.01
     let n = 5
-    let num_steps = 50000000
-
-    __Print("N-Body Simulation Benchmark\n")
-    __Print("Simulating ")
-    __PrintInt(num_steps)
-    __Print(" steps\n")
+    let num_steps = 20000000
 
     let bx = Array<Float>(n, 0.0)
     let by = Array<Float>(n, 0.0)
@@ -153,56 +148,15 @@ fun main() -> Int {
     let bvz = Array<Float>(n, 0.0)
     let bmass = Array<Float>(n, 0.0)
 
-    let warmup_runs = 3
-    __Print("Warming up (")
-    __PrintInt(warmup_runs)
-    __Print(" runs at n/100)...\n")
-    var w = 0
-    while w < warmup_runs {
-        init_bodies(bx, by, bz, bvx, bvy, bvz, bmass, solar_mass, days_per_year)
-        offset_momentum(bvx, bvy, bvz, bmass, n, solar_mass)
-        var j = 0
-        while j < num_steps / 100 {
-            advance(bx, by, bz, bvx, bvy, bvz, bmass, dt, n)
-            j = j + 1
-        }
-        w = w + 1
+    init_bodies(bx, by, bz, bvx, bvy, bvz, bmass, solar_mass, days_per_year)
+    offset_momentum(bvx, bvy, bvz, bmass, n, solar_mass)
+    var i = 0
+    while i < num_steps {
+        advance(bx, by, bz, bvx, bvy, bvz, bmass, dt, n)
+        i = i + 1
     }
-
-    __Print("Running measured iterations...\n")
-    let iterations = 3
-    var min_time = 1000000.0
-    var checksum = 0.0
-
-    var iter = 0
-    while iter < iterations {
-        init_bodies(bx, by, bz, bvx, bvy, bvz, bmass, solar_mass, days_per_year)
-        offset_momentum(bvx, bvy, bvz, bmass, n, solar_mass)
-
-        let start = __GetTime()
-        var i = 0
-        while i < num_steps {
-            advance(bx, by, bz, bvx, bvy, bvz, bmass, dt, n)
-            i = i + 1
-        }
-        let end = __GetTime()
-
-        let elapsed = (end - start) * 1000.0
-        if elapsed < min_time {
-            min_time = elapsed
-        }
-        checksum = energy(bx, by, bz, bvx, bvy, bvz, bmass, n)
-        iter = iter + 1
-    }
-
     __Print("Checksum: ")
-    __PrintFloat(checksum)
-    __Print("\nMin time: ")
-    __PrintFloat(min_time)
-    __Print(" ms\n")
-    __Print("Steps per second: ")
-    __PrintFloat(num_steps.toFloat() / (min_time / 1000.0) / 1000000.0)
-    __Print(" million\n")
-
+    __PrintFloat(energy(bx, by, bz, bvx, bvy, bvz, bmass, n))
+    __Print("\n")
     return 0
 }

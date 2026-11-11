@@ -3,9 +3,9 @@ FASTA Generation Benchmark
 DNA sequence generation with optimized random number generation
 Uses parallel arrays instead of Array<Freq> for stage1 compat
 Optimized: pre-allocated arrays, early-break in frequency search, cached lengths
+Protocol (benchmarks/run_language_comparison.sh): the workload runs exactly once,
+prints one `Checksum:` line; the runner measures process wall time and peak RSS.
 ///
-
-extern fun __GetTime() -> Float
 
 class Random {
     var seed: Int
@@ -78,10 +78,6 @@ fun compute_checksum(data: Array<Int>) -> Int {
 fun main() -> Int {
     let n = 5000000
 
-    __Print("FASTA Generation Benchmark\n")
-    __Print("Generating ")
-    __PrintInt(n)
-    __Print(" nucleotides\n")
 
     let alu: Array<Int> = Array<Int>()
     let alu_str = "GGCCGGGCGCGGTGGCTCACGCCTGTAATCCCAGCACTTTGGGAGGCCGAGGCGGGCGGATCACCTGAGGTCAGGAGTTCGAGACCAGCCTGGCCAACATGGTGAAACCCCGTCTCTACTAAAAATACAAAAATTAGCCGGGCGTGGTGGCGCGCGCCTGTAATCCCAGCTACTCGGGAGGCTGAGGCAGGAGAATCGCTTGAACCCGGGAGGCGGAGGTTGCAGTGAGCCGAGATCGCGCCACTGCACTCCAGCCTGGGCGACAGAGCGAGACTCCGTCTCAAAAA"
@@ -139,69 +135,13 @@ fun main() -> Int {
     iub_probs[14] = 0.02
     make_cumulative(iub_probs, 15)
 
-    let warmup_runs = 3
-    __Print("Warming up (")
-    __PrintInt(warmup_runs)
-    __Print(" runs)...\n")
-    var w = 0
-    while w < warmup_runs {
-        let rng_warmup = Random.new(42)
-        let seq1_warmup = repeat_fasta(alu, n * 2)
-        let seq2_warmup = random_fasta(iub_chars, iub_probs, 15, n * 3, rng_warmup)
-        let seq3_warmup = random_fasta(hs_chars, hs_probs, 4, n * 5, rng_warmup)
-        seq1_warmup.free()
-        seq2_warmup.free()
-        seq3_warmup.free()
-        w = w + 1
-    }
-
-    __Print("Running measured iterations...\n")
-    let iterations = 5
-    var min_time = 1000000.0
-    var result_seq1 = Array<Int>()
-    var result_seq2 = Array<Int>()
-    var result_seq3 = Array<Int>()
-
-    var iter = 0
-    while iter < iterations {
-        let rng = Random.new(42)
-
-        let start = __GetTime()
-        let seq1 = repeat_fasta(alu, n * 2)
-        let seq2 = random_fasta(iub_chars, iub_probs, 15, n * 3, rng)
-        let seq3 = random_fasta(hs_chars, hs_probs, 4, n * 5, rng)
-        let end = __GetTime()
-
-        let elapsed = (end - start) * 1000.0
-        if elapsed < min_time {
-            min_time = elapsed
-            result_seq1.free()
-            result_seq2.free()
-            result_seq3.free()
-            result_seq1 = seq1
-            result_seq2 = seq2
-            result_seq3 = seq3
-        } else {
-            seq1.free()
-            seq2.free()
-            seq3.free()
-        }
-        iter = iter + 1
-    }
-
-    let checksum = compute_checksum(result_seq1) + compute_checksum(result_seq2) + compute_checksum(result_seq3)
-    let total_bp = result_seq1.length() + result_seq2.length() + result_seq3.length()
-
-    __Print("Total base pairs: ")
-    __PrintInt(total_bp)
-    __Print("\nChecksum: ")
+    let rng = Random.new(42)
+    let seq1 = repeat_fasta(alu, n * 2)
+    let seq2 = random_fasta(iub_chars, iub_probs, 15, n * 3, rng)
+    let seq3 = random_fasta(hs_chars, hs_probs, 4, n * 5, rng)
+    let checksum = compute_checksum(seq1) + compute_checksum(seq2) + compute_checksum(seq3)
+    __Print("Checksum: ")
     __PrintInt(checksum)
-    __Print("\nMin time: ")
-    __PrintFloat(min_time)
-    __Print(" ms\n")
-    __Print("Throughput: ")
-    __PrintFloat(total_bp.toFloat() / (min_time / 1000.0) / 1000000.0)
-    __Print(" Mbp/s\n")
-
+    __Print("\n")
     return 0
 }

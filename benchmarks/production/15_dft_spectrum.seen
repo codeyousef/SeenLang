@@ -3,9 +3,9 @@ Discrete Fourier Transform (Power Spectrum) Benchmark
 Computes DFT of synthetic signal, then power spectrum in dB
 Math functions: sin, cos, sqrt, atan2, log10
 O(N^2) naive DFT — extremely trig-heavy
+Protocol (benchmarks/run_language_comparison.sh): the workload runs exactly once,
+prints one `Checksum:` line; the runner measures process wall time and peak RSS.
 ///
-
-extern fun __GetTime() -> Float
 
 // log10 via LLVM intrinsic
 fun seen_log10(x: Float) -> Float {
@@ -50,72 +50,26 @@ fun run_dft(n: Int) -> Float {
         k = k + 1
     }
 
-    // Compute power spectrum in dB and phase
+    // Power spectrum. The checksum is numerically well conditioned: log10 and
+    // sqrt of every bin, and the phase only for bins that carry real signal
+    // (phase of a rounding-noise bin is arbitrary and would differ by platform).
     var checksum = 0.0
     var m = 0
     while m < half_n {
         let power = dft_re[m] * dft_re[m] + dft_im[m] * dft_im[m]
-        var power_db = 0.0
-        if power > 0.000000001 {
-            power_db = 10.0 * seen_log10(power)
+        checksum = checksum + seen_log10(power + 1.0) + __Sqrt(power)
+        if power > 1.0 {
+            checksum = checksum + __Atan2(dft_im[m], dft_re[m])
         }
-        let phase = __Atan2(dft_im[m], dft_re[m])
-        checksum = checksum + power_db + phase
         m = m + 1
     }
-
     return checksum
 }
 
 fun main() -> Int {
     let n = 8192
-
-    __Print("DFT Power Spectrum Benchmark\n")
-    __Print("Signal length: ")
-    __PrintInt(n)
-    __Print("\n")
-
-    // Warmup
-    let warmup_runs = 3
-    __Print("Warming up (")
-    __PrintInt(warmup_runs)
-    __Print(" runs at n=512)...\n")
-    var w = 0
-    while w < warmup_runs {
-        let warmup_result = run_dft(512)
-        w = w + 1
-    }
-
-    __Print("Running measured iterations...\n")
-    let iterations = 5
-    var min_time = 1000000.0
-    var result = 0.0
-
-    var iter = 0
-    while iter < iterations {
-        let start = __GetTime()
-        let checksum = run_dft(n)
-        let end = __GetTime()
-
-        let elapsed = (end - start) * 1000.0
-        if elapsed < min_time {
-            min_time = elapsed
-            result = checksum
-        }
-        iter = iter + 1
-    }
-
-    // DFT: N/2 output bins * N multiplies * 2 trig calls = N^2 trig calls
-    let trig_calls = n.toFloat() * n.toFloat()
-
     __Print("Checksum: ")
-    __PrintFloat(result)
-    __Print("\nMin time: ")
-    __PrintFloat(min_time)
-    __Print(" ms\n")
-    __Print("Trig calls per second: ")
-    __PrintFloat(trig_calls / (min_time / 1000.0) / 1000000.0)
-    __Print(" million\n")
-
+    __PrintFloat(run_dft(n))
+    __Print("\n")
     return 0
 }

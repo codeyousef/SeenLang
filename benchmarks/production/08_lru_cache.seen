@@ -1,11 +1,13 @@
 ///
 LRU Cache Benchmark
-Real HashMap + array-based doubly-linked list for O(1) get/put
-Same algorithm as Rust: HashMap<Int,Int> for key->node index mapping
+Standard-library hash map (Seen built-in HashMap<Int, Int>) for key -> node
+index, plus an array-based doubly-linked list for O(1) get/put.
+Every language uses its own standard hash map (Rust std HashMap, C++
+std::unordered_map, Zig std.AutoHashMap).
 Parallel arrays for keys/values/prev/next with free list
+Protocol (benchmarks/run_language_comparison.sh): the workload runs exactly once,
+prints one `Checksum:` line; the runner measures process wall time and peak RSS.
 ///
-
-extern fun __GetTime() -> Float
 
 fun moveToFront(nodeIdx: Int, keys: Array<Int>, values: Array<Int>, prev: Array<Int>, next: Array<Int>, headPtr: Array<Int>, tailPtr: Array<Int>) r: Void {
     if nodeIdx == headPtr[0] {
@@ -57,16 +59,15 @@ fun benchmark_lru(n: Int, capacity: Int) -> Int {
     var size = 0
     var checksum = 0
 
-    // LCG random number generator (same as Rust)
+    // LCG (31-bit state, never overflows 64 bits); keys fall in [0, key_space)
+    // with key_space ~ 2x capacity so that gets hit and puts evict.
+    let key_space = 200003
     var rng = 42
 
     var i = 0
     while i < n {
-        rng = rng * 1103515245 + 12345
-        var key = rng
-        if key < 0 {
-            key = 0 - key
-        }
+        rng = (rng * 1103515245 + 12345) % 2147483648
+        let key = rng % key_space
 
         // 70% get, 30% put based on i % 10
         var rem2 = i - (i / 10) * 10
@@ -139,51 +140,8 @@ fun benchmark_lru(n: Int, capacity: Int) -> Int {
 fun main() -> Int {
     let n = 10000000
     let capacity = 100000
-
-    __Print("LRU Cache Benchmark\n")
-    __Print("Operations: ")
-    __PrintInt(n)
-    __Print("\nCapacity: ")
-    __PrintInt(capacity)
-    __Print("\n")
-
-    let warmup_runs = 3
-    __Print("Warming up (")
-    __PrintInt(warmup_runs)
-    __Print(" runs)...\n")
-    var w = 0
-    while w < warmup_runs {
-        let checksum_warmup = benchmark_lru(n / 10, capacity)
-        w = w + 1
-    }
-
-    __Print("Running measured iterations...\n")
-    let iterations = 5
-    var min_time = 1000000.0
-    var result_checksum = 0
-
-    var i = 0
-    while i < iterations {
-        let start = __GetTime()
-        let checksum = benchmark_lru(n, capacity)
-        let end = __GetTime()
-
-        let elapsed = (end - start) * 1000.0
-        if elapsed < min_time {
-            min_time = elapsed
-            result_checksum = checksum
-        }
-        i = i + 1
-    }
-
     __Print("Checksum: ")
-    __PrintInt(result_checksum)
-    __Print("\nMin time: ")
-    __PrintFloat(min_time)
-    __Print(" ms\n")
-    __Print("Operations per second: ")
-    __PrintFloat(n.toFloat() / (min_time / 1000.0) / 1000000.0)
-    __Print(" million\n")
-
+    __PrintInt(benchmark_lru(n, capacity))
+    __Print("\n")
     return 0
 }
