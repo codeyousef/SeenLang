@@ -1,0 +1,49 @@
+// SAFE: callbacks that mutate shared state, passed as named functions.
+// Conventions and @linkable inferred (safety-ergonomics.md).
+class Stats {
+    var total: Int
+    var count: Int
+    var resets: Int
+}
+
+fun onItem(stats: Stats, x: Int) r: Int {
+    stats.total += x
+    stats.count += 1
+    return stats.count
+}
+
+fun onReset(stats: Stats, x: Int) r: Int {
+    stats.total = 0
+    stats.resets += 1
+    return stats.resets
+}
+
+fun drive(values: Array<Int>, stats: Stats, item: (ref Stats, Int) -> Int, reset: (ref Stats, Int) -> Int) r: Int {
+    var calls = 0
+    for v in values {
+        if v < 0 {
+            reset(stats, v)
+        } else {
+            item(stats, v)
+        }
+        calls += 1
+    }
+    return calls
+}
+
+fun main() {
+    let values = Array<Int>()
+    for i in 0..30 {
+        if i % 7 == 3 {
+            values.push(0 - 1)
+        } else {
+            values.push(i * 3 + 1)
+        }
+    }
+    let stats = Stats{total: 0, count: 0, resets: 0}
+    let calls = drive(values, stats, onItem, onReset)
+    let mid = stats.total
+    onItem(stats, 1000)
+    let checksum = (stats.total + mid) * 10000 + stats.count * 100 + stats.resets * 10 + calls % 10
+    println("checksum={checksum}")
+}
