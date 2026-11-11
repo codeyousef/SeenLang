@@ -4397,6 +4397,20 @@ int64_t Array_push(SeenArray* arr, void* element) {
 
 // Set element at index (copies element_size bytes)
 void Array_set(SeenArray* arr, int64_t index, void* element) {
+    /* Fast path: an in-bounds store of a scalar-sized element. Growth, wide
+     * elements and every error keep the checked path below. */
+    if (__builtin_expect(arr != NULL && element != NULL && index >= 0 &&
+                         index < arr->len, 1)) {
+        char* slot = (char*)arr->data + index * arr->element_size;
+        switch (arr->element_size) {
+            case 8: memcpy(slot, element, 8); return;
+            case 4: memcpy(slot, element, 4); return;
+            case 1: memcpy(slot, element, 1); return;
+            case 2: memcpy(slot, element, 2); return;
+            case 16: memcpy(slot, element, 16); return;
+            default: break;
+        }
+    }
     if (!arr || !element) {
         fprintf(stderr, "Array_set: invalid args (arr=%p element=%p)\n", (void*)arr, element);
         abort();
