@@ -104,7 +104,7 @@ the nondeterministic usage where allowed.
   local or parameter, but it does not yet reject `null` assigned to, returned
   as, or passed for a non-nullable class type, does not narrow a `T?` after a
   null comparison, and does not check member chains whose receiver is not a
-  simple binding. Compiler self-builds keep the checks off.
+  simple binding.
 - Definite assignment is checked only in straight-line code for scalar and
   `String` locals. A local assigned on some branches and read afterwards is
   accepted and reads the zero value of its type on the unassigned paths.

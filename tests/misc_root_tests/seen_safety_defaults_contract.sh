@@ -4,9 +4,10 @@
 # User programs must stop with a message and a source location when a null
 # object handle is dereferenced (field access, method call, indexing), wrap on
 # integer overflow at the default -O3 pipeline, stop on division by zero, and
-# start declared-only locals at zero. `--no-null-check` opts out of the null
-# trap and `--panic-on-overflow` turns overflow into a trap. Using a `T?` value
-# unchecked, or reading a local before assigning it, is a compile error.
+# start declared-only locals at zero. There is no opt-out: `--null-safety` is
+# an accepted no-op and `--panic-on-overflow` turns overflow into a trap. Using
+# a `T?` value unchecked, or reading a local before assigning it, is a compile
+# error.
 set -euo pipefail
 
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
@@ -135,16 +136,13 @@ refuse_out null_chain "after null chain"
 expect_trap null_chain \
     "PANIC: null dereference: field access on a null object at null_chain.seen:12"
 
-# --- The opt-out removes the trap ----------------------------------------
-compile null_field null_field_unchecked --no-null-check
-run null_field_unchecked
-expect_out null_field_unchecked "present balance: 40"
-if grep -Fq "PANIC: null dereference" "$WORK_DIR/null_field_unchecked.err"; then
-    fail "--no-null-check still emitted the null trap"
-fi
-if strings "$WORK_DIR/null_field_unchecked" | grep -Fq "null_field.seen"; then
-    fail "--no-null-check binary still carries the trap source label"
-fi
+# --- The old flag is an accepted no-op; the release pipeline traps too -----
+compile null_field null_field_flag --null-safety --release
+run null_field_flag
+expect_out null_field_flag "present balance: 40"
+refuse_out null_field_flag "after null field access"
+expect_trap null_field_flag \
+    "PANIC: null dereference: field access on a null object at null_field.seen:24"
 
 # --- Integer overflow wraps deterministically at -O3 ----------------------
 compile overflow_wrap overflow_wrap

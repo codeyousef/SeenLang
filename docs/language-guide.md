@@ -530,8 +530,7 @@ if account != null {
 }
 ```
 
-`--no-null-check` removes the checks; a null dereference is then undefined
-behaviour, as it was before 0.23.0.
+The check applies to all code and has no compiler switch.
 
 A `T?` value is an `Option<T>` box, not a `T`. Using a member of `T` on it
 without a check is a compile error (`E_NULLABLE_UNCHECKED`); use `if let`,
@@ -700,10 +699,7 @@ and the one overflowing quotient, the minimum integer divided by `-1`, wraps to
 the minimum integer with remainder `0`.
 
 Compile with `--panic-on-overflow` to stop the program on `+`, `-` and `*`
-overflow instead of wrapping. `--assume-no-overflow` restores the pre-0.23.0
-lowering, in which overflow of a loop counter, negation or `abs()` and
-division by zero are undefined behaviour; use it only for code that is known
-not to overflow.
+overflow instead of wrapping.
 
 ### Comparison
 
