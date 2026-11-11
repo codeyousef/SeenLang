@@ -67,12 +67,26 @@ so the self-build is unaffected.
 
 ### What changed for existing code when E and S landed
 
-One rule is already live for modules that are not on the list: the default
-parameter convention is `borrow`. `registerSemanticFunction` records
-`effectiveParameterConvention(declared, moduleSafetyLevel(module))`, so an
-unannotated parameter of such a callee no longer consumes a move-only
-argument; `own` and `move` still do. Callees in listed modules, and every
-callee under the switch, keep the older consume-by-default rule.
+One rule is already live for callers that are not on the list: an
+unannotated parameter is `borrow`, for every callee, migrated or not
+(coordinator decision). `own` and `move` consume everywhere.
+`effectiveParameterConvention(declared, calleeLevel)` returns that answer and
+ignores the level. The pre-existing `@move` tracking and the matching
+source-slot handling in codegen use
+`callerViewParameterConvention(declared, callerLevel)` instead, which keeps
+the older consume-by-default reading only when the *caller* is on the list or
+the switch is set, so unmigrated modules and old-style tests behave exactly as
+before. New checkers must use `effectiveParameterConvention`.
+
+### Known interim soundness gap
+
+A callee in a module on the unmigrated list is not checked. A checked caller
+therefore only *trusts* that such a callee treats its unannotated parameters
+as borrows and does not keep or free the argument. Without this trust every
+checked program that passes an owned value to the standard library and uses
+it again would be rejected until the whole library is migrated. This is the
+one known interim soundness gap. It closes when the list is empty, which the
+0.23.0 release gate requires.
 
 ### Syntax the frozen seed accepts
 
@@ -181,7 +195,8 @@ value, 2 plain name, 3 projection, 4 `if`/`when`.
 | `bindingKindForInitializer(shape: Int, declaredWithVar: Bool, sourceKind: Int, callReturnsBorrow: Bool) r: Int` | design table 3.9 |
 | `bindingKindMerge(left: Int, right: Int) r: Int` | combine `if`/`when` arms |
 | `bindingKindForParameter(convention: String) r: Int` | owner for `own`/`move`, borrow for `borrow`/`ref` |
-| `effectiveParameterConvention(declared: String, calleeLevel: Int) r: String` | default convention is `borrow`; unmigrated callees keep today's rule |
+| `effectiveParameterConvention(declared: String, calleeLevel: Int) r: String` | `""` is `borrow` for every callee; the level no longer changes the answer |
+| `callerViewParameterConvention(declared: String, callerLevel: Int) r: String` | only for the older `@move` path and codegen: the declared word for an unmigrated caller, else the effective convention |
 | `conventionTransfersOwnership(convention: String) r: Bool` | argument is moved into the callee |
 | `ownershipTypeIsCopy(registry: SemanticDeclarationRegistry, ownerCanonical: String, typeIdentity: String) r: Int` | 1 Copy, 0 owned, -1 unresolved; `ownerCanonical` is the function or class whose generic parameters are in scope, or `""` |
 

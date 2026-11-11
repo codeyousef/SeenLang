@@ -5,6 +5,10 @@
 #   1. the unmigrated-module list in typechecker/safety_mode.seen is non-empty;
 #   2. any script or test still references the internal test switch;
 #   3. any removed user-facing knob exists in the compiler.
+# While the list is non-empty there is one known interim soundness gap: a
+# checked caller trusts an unmigrated, unchecked callee to treat its
+# unannotated parameters as borrows (typechecker/ownership_rules.seen). An
+# empty list, which this gate requires, closes it.
 # It is expected to fail during development and is deliberately not part of
 # scripts/seen_stage1_acceptance.sh or scripts/ci_required.sh. It needs no
 # compiler and only reads tracked source files.
