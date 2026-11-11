@@ -1750,8 +1750,11 @@ fun bcResolveFunction(bc: BorrowCheck, name: String, argumentCount: Int)
         return bcCalleeFromFunction(bc, bc.functionNodes[local], false, name)
     }
     if bcLookup(bc, name) >= 0 {
-        // A closure-typed local: its parameters borrow.
-        return BorrowCallee.new(name)
+        // A function value. Its type does not carry parameter conventions,
+        // so the function behind it may keep or modify what it is given.
+        let functionValue = BorrowCallee.new(name)
+        functionValue.fallbackParameter = "function-value"
+        return functionValue
     }
     let classIndex = bcFindClass(bc, bcTypeBase(name))
     if classIndex >= 0 or name.contains("<") {
@@ -1779,12 +1782,31 @@ fun bcResolveFunction(bc: BorrowCheck, name: String, argumentCount: Int)
     return builtin
 }
 
+// True for `helper(x)` inside a method when `helper` is a method of the
+// same class: the call has the implicit receiver `this`.
+fun bcCallHasImplicitReceiver(bc: BorrowCheck,
+    expression: ParserExpressionNode) r: Bool {
+
+    if expression.kind != "Call" or not bc.hasReceiver { return false }
+    let name = expression.callee
+    if name == "" or bcLookup(bc, name) >= 0 { return false }
+    if bcFindFunction(bc, name) >= 0 { return false }
+    let method = bcFindMethod(bc, bc.ownerClass, name)
+    if method < 0 { return false }
+    let classNode = bc.classNodes[method / 100000]
+    return not classNode.methods[method % 100000].isStatic
+}
+
 // Callee of a Call or MethodCall expression.
 fun bcResolveCall(bc: BorrowCheck, expression: ParserExpressionNode)
     r: BorrowCallee {
 
     let argumentCount = expression.arguments.length()
     if expression.kind == "Call" {
+        if bcCallHasImplicitReceiver(bc, expression) {
+            return bcResolveMethod(bc, bc.ownerClass, expression.callee,
+                argumentCount, "this." + expression.callee)
+        }
         return bcResolveFunction(bc, expression.callee, argumentCount)
     }
     let display = bcText(bc, expression, 3)
@@ -1827,6 +1849,7 @@ fun bcResolveCall(bc: BorrowCheck, expression: ParserExpressionNode)
 fun bcCallHasReceiver(bc: BorrowCheck, expression: ParserExpressionNode)
     r: Bool {
 
+    if bcCallHasImplicitReceiver(bc, expression) { return true }
     if expression.kind != "MethodCall" { return false }
     if expression.literalValue != "" {
         return not bcNameIsType(bc, expression.literalValue)
@@ -1838,6 +1861,9 @@ fun bcCallHasReceiver(bc: BorrowCheck, expression: ParserExpressionNode)
 fun bcReceiverPlace(bc: BorrowCheck, expression: ParserExpressionNode)
     r: String {
 
+    if bcCallHasImplicitReceiver(bc, expression) {
+        return bcNamePlace(bc, "this")
+    }
     if expression.literalValue != "" {
         return bcNamePlace(bc, expression.literalValue)
     }
@@ -2430,7 +2456,7 @@ fun bcEvalArgument(bc: BorrowCheck, argument: ParserExpressionNode,
         return
     }
     if convention == "own" or convention == "legacy" or
-        convention == "unresolved" {
+        convention == "unresolved" or convention == "function-value" {
 
         var home = "passed to an `own` parameter of " +
             bcQuote(calleeDisplay)
@@ -2438,6 +2464,12 @@ fun bcEvalArgument(bc: BorrowCheck, argument: ParserExpressionNode,
             home = "passed to " + bcQuote(calleeDisplay) + ", whose " +
                 "module is not migrated yet: its unannotated parameter " +
                 "may keep the value"
+        }
+        if convention == "function-value" {
+            home = "passed to the function value " +
+                bcQuote(calleeDisplay) + ": a function type does not " +
+                "say how its parameters are passed, so the function " +
+                "behind it may keep or modify the value"
         }
         if convention == "unresolved" {
             home = "passed to " + bcQuote(calleeDisplay) + ": the type " +
@@ -2641,7 +2673,8 @@ fun bcEvalCall(bc: BorrowCheck, expression: ParserExpressionNode) r: Void {
     }
     if hasReceiver {
         receiverPlace = bcReceiverPlace(bc, expression)
-        if receiverPlace == "" and expression.operands.length() > 0 {
+        if receiverPlace == "" and expression.kind == "MethodCall" and
+            expression.operands.length() > 0 {
             // Receiver is a temporary: evaluate it first.
             bcEval(bc, expression.operands[0], 0)
         }
@@ -2686,9 +2719,13 @@ fun bcEvalCall(bc: BorrowCheck, expression: ParserExpressionNode) r: Void {
             receiverExclusive = true
         }
         if receiverPlace != "" {
-            var receiverExpression = bcNameExpression(expression.literalValue)
-            if expression.literalValue == "" {
-                receiverExpression = expression.operands[0]
+            var receiverExpression = bcNameExpression("this")
+            if expression.kind == "MethodCall" {
+                receiverExpression = bcNameExpression(
+                    expression.literalValue)
+                if expression.literalValue == "" {
+                    receiverExpression = expression.operands[0]
+                }
             }
             if mode == 1 and bcTypeCopy(bc,
                 bcTypeOf(bc, receiverExpression)) == 1 {
@@ -2703,7 +2740,8 @@ fun bcEvalCall(bc: BorrowCheck, expression: ParserExpressionNode) r: Void {
                         "receiver " + bcText(bc, receiverExpression, 0))
                 }
             }
-        } else if expression.operands.length() > 0 {
+        } else if expression.kind == "MethodCall" and
+            expression.operands.length() > 0 {
             // The receiver is a temporary that may itself be a borrow.
             if mode == 2 {
                 bcCheckTemporaryWritable(bc, expression.operands[0], action,

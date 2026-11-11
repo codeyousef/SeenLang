@@ -1,0 +1,39 @@
+// EXPECT: E_BORROW_ESCAPES
+// A function type carries no parameter conventions, so a borrow cannot be handed to a function value: the function behind it may keep or modify it.
+class Account {
+    var id: Int
+    var balance: Int
+}
+
+class Bank {
+    var name: String
+    var accounts: Array<Account>
+    var audit: Array<Int>
+}
+
+fun makeBank() r: Bank {
+    let accounts = Array<Account>()
+    accounts.push(Account{id: 1, balance: 100})
+    accounts.push(Account{id: 2, balance: 200})
+    accounts.push(Account{id: 3, balance: 300})
+    return Bank{name: "main", accounts: accounts, audit: Array<Int>()}
+}
+
+fun wipe(ref bank: Bank) r: Int {
+    bank.accounts.clear()
+    return 0
+}
+
+fun visit(bank: Bank, action: (Bank) -> Int) r: Int {
+    var total = 0
+    for account in bank.accounts {
+        total = total + account.id + action(bank)
+    }
+    return total
+}
+
+fun main() r: Int {
+    let bank = makeBank()
+    println("total={visit(bank, wipe)}")
+    return 0
+}
