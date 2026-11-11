@@ -54,6 +54,7 @@
 #include <pthread.h>
 #include <spawn.h>
 #include <dlfcn.h>
+#include <sys/mman.h>
 
 // Apple platform headers
 #if defined(__APPLE__)
@@ -107,13 +108,27 @@ static inline void* seen_aligned_alloc(size_t alignment, size_t size) {
  * Nested allocator helpers reuse the owning thread's guard. In particular,
  * a slab allocation may reserve physical memory without deadlocking itself.
  * The cleanup guard releases on every early return. */
-static atomic_flag seen_allocator_guard = ATOMIC_FLAG_INIT;
+static atomic_bool seen_allocator_guard;
 static _Thread_local unsigned int seen_allocator_depth;
 
-static void seen_allocator_enter(void) {
-    if (seen_allocator_depth++ != 0) return;
-    while (atomic_flag_test_and_set_explicit(&seen_allocator_guard,
-                                            memory_order_acquire)) {
+/* glibc publishes whether the process has ever had a second thread. While it
+ * has not, nothing can hold or contend the guard, so taking it needs no
+ * locked instruction; it is still marked held, so a thread created inside a
+ * transaction waits like any other. */
+#if defined(__GLIBC__) && defined(__GLIBC_PREREQ)
+#if __GLIBC_PREREQ(2, 32)
+#include <sys/single_threaded.h>
+#define SEEN_PROCESS_SINGLE_THREADED() (__libc_single_threaded)
+#endif
+#endif
+#ifndef SEEN_PROCESS_SINGLE_THREADED
+#define SEEN_PROCESS_SINGLE_THREADED() 0
+#endif
+
+__attribute__((cold, noinline))
+static void seen_allocator_enter_contended(void) {
+    while (atomic_exchange_explicit(&seen_allocator_guard, true,
+                                    memory_order_acquire)) {
 #if defined(_WIN32)
         SwitchToThread();
 #else
@@ -122,10 +137,25 @@ static void seen_allocator_enter(void) {
     }
 }
 
-static void seen_allocator_leave(void) {
-    if (--seen_allocator_depth == 0)
-        atomic_flag_clear_explicit(&seen_allocator_guard, memory_order_release);
+static inline void seen_allocator_enter(void) {
+    if (seen_allocator_depth++ != 0) return;
+    if (__builtin_expect(SEEN_PROCESS_SINGLE_THREADED() != 0, 1)) {
+        atomic_store_explicit(&seen_allocator_guard, true, memory_order_relaxed);
+        return;
+    }
+    if (__builtin_expect(atomic_exchange_explicit(&seen_allocator_guard, true,
+                                                  memory_order_acquire), 0)) {
+        seen_allocator_enter_contended();
+    }
 }
+
+static inline void seen_allocator_leave(void) {
+    if (--seen_allocator_depth == 0)
+        atomic_store_explicit(&seen_allocator_guard, false, memory_order_release);
+}
+
+static void seen_allocator_fork_enter(void) { seen_allocator_enter(); }
+static void seen_allocator_fork_leave(void) { seen_allocator_leave(); }
 
 static void seen_allocator_scope_leave(int *active) {
     if (*active) seen_allocator_leave();
@@ -138,8 +168,8 @@ static void seen_allocator_scope_leave(int *active) {
 #if !defined(_WIN32)
 static pthread_once_t seen_allocator_fork_once = PTHREAD_ONCE_INIT;
 static void seen_allocator_register_fork_handlers(void) {
-    if (pthread_atfork(seen_allocator_enter, seen_allocator_leave,
-                       seen_allocator_leave) != 0) {
+    if (pthread_atfork(seen_allocator_fork_enter, seen_allocator_fork_leave,
+                       seen_allocator_fork_leave) != 0) {
         fputs("Seen runtime cannot install allocator fork guards\n", stderr);
         abort();
     }
@@ -156,30 +186,143 @@ static inline size_t seen_align_up(size_t n, size_t align);
 static void seen_oom_abort(const char* context, int64_t size);
 
 // ============================================================================
-// Pool Allocator - size-class slab allocator with free-list recycling
+// Pool Allocator - size-class slab allocator
+//
+// Objects of up to 256 bytes come from 1 MiB slabs, one size class per slab,
+// with no per-object header. Slabs are aligned to their size and registered in
+// a two-level table, so the slab of any pointer is found with two loads
+// instead of a walk over every slab. Each slab keeps its own free list and
+// live count. When the last object of a slab is released, the slab stays if it
+// is its class's only slab with room, else it goes to a small cache of whole
+// slabs, and beyond that back to the operating system.
 // ============================================================================
 
-#define POOL_NUM_CLASSES 10      // size classes: 8,16,24,...,80
-#define POOL_SLAB_SIZE (1 << 20) // 1MB slabs
-#define POOL_MAX_SIZE (POOL_NUM_CLASSES * 8) // 80 bytes max
+// Size classes: every 8 bytes up to 80, every 16 up to 128, every 32 up to 256.
+#define POOL_NUM_CLASSES 17
+// Classes past the size classes hold runtime objects that own further storage
+// (the four HashMap header kinds). Compiled code releases such a header with
+// seen_pool_free like any class instance; its slab tells the pool what else
+// has to be released with it.
+#define POOL_OWNER_CLASSES 4
+#define POOL_TOTAL_CLASSES (POOL_NUM_CLASSES + POOL_OWNER_CLASSES)
+#define POOL_OWNER_SLOT 48
+#define POOL_SLAB_SHIFT 20
+#define POOL_SLAB_SIZE (1 << POOL_SLAB_SHIFT) // 1MB slabs
+#define POOL_MAX_SIZE 256
+// A slab is sized against the remaining budget as one of this many shares.
+#define POOL_BUDGET_SHARES 20
+#define POOL_SLAB_HEADER 64      // keeps 16-byte slot alignment
+#define POOL_EMPTY_CACHE_MAX 2   // fully free slabs kept to avoid map/unmap thrash
+#define POOL_ADDRESS_BITS 48
+#define POOL_LEAF_BITS 14
+#define POOL_ROOT_BITS (POOL_ADDRESS_BITS - POOL_SLAB_SHIFT - POOL_LEAF_BITS)
 
 typedef struct PoolSlab {
-    char *base;
-    size_t used;
-    size_t capacity;
+    void *free;            // released slots of this slab
+    uint32_t used;         // bump offset from the slab start
+    uint32_t capacity;     // usable bytes from the slab start
+    uint32_t live;         // checked-out slots
+    uint16_t cls;
+    uint16_t listed;       // 1 while on its class's list of slabs with room
+    uint32_t slot;         // slot size in bytes
+    uint32_t reciprocal;   // ceil(2^32 / slot)
+    uint32_t span;         // request sizes slot - span + 1 .. slot use this class
     struct PoolSlab *next;
+    struct PoolSlab *prev;
 } PoolSlab;
 
-static void *pool_freelists[POOL_NUM_CLASSES]; // per-class free lists
-static PoolSlab *pool_slabs[POOL_NUM_CLASSES]; // per-class slab chains
+_Static_assert(sizeof(PoolSlab) <= POOL_SLAB_HEADER, "pool slab header size");
+
+// Slabs with at least one available slot, per class. A full slab is unlinked
+// and comes back to the head of its list on the first release into it.
+static PoolSlab *pool_available[POOL_TOTAL_CLASSES];
+static PoolSlab *pool_empty_cache[POOL_EMPTY_CACHE_MAX];
+static int pool_empty_cached = 0;
+// Address -> slab. The root covers 48 address bits; a leaf (128 KiB of
+// pointers, touched only where slabs live) covers 16 GiB.
+static PoolSlab **pool_slab_root[1 << POOL_ROOT_BITS];
 // Physical slab capacity remains charged against the allocation budget, but
 // only checked-out slots are live user allocations. Both counters and the
-// freelist are protected by the same reentrant allocator transaction.
+// slab lists are protected by the same reentrant allocator transaction.
 static int64_t pool_committed_bytes = 0;
 static int64_t pool_live_bytes = 0;
 
-static inline int pool_class(size_t size) {
-    return (int)((size + 7) / 8) - 1; // 8->0, 16->1, ..., 80->9
+static const uint16_t pool_class_slots[POOL_NUM_CLASSES] = {
+    8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 96, 112, 128, 160, 192, 224, 256
+};
+
+/* Class of a request of 1..POOL_MAX_SIZE bytes. */
+static inline unsigned pool_size_class(uint64_t size) {
+    if (__builtin_expect(size <= 80, 1)) return (unsigned)(size - 1) >> 3;
+    if (size <= 128) return 10 + ((unsigned)(size - 81) >> 4);
+    return 13 + ((unsigned)(size - 129) >> 5);
+}
+
+static inline uint32_t pool_class_slot(unsigned cls) {
+    return cls < POOL_NUM_CLASSES ? pool_class_slots[cls] : POOL_OWNER_SLOT;
+}
+
+static void seen_pool_release_owner(void *object, unsigned kind);
+
+static inline PoolSlab *pool_slab_of(const void *pointer) {
+    uint64_t address = (uint64_t)(uintptr_t)pointer;
+    if (__builtin_expect((address >> POOL_ADDRESS_BITS) != 0, 0)) return NULL;
+    PoolSlab **leaf =
+        pool_slab_root[address >> (POOL_SLAB_SHIFT + POOL_LEAF_BITS)];
+    if (__builtin_expect(leaf == NULL, 0)) return NULL;
+    return leaf[(address >> POOL_SLAB_SHIFT) & ((1u << POOL_LEAF_BITS) - 1)];
+}
+
+static int pool_slab_register(void *base, PoolSlab *slab) {
+    uint64_t address = (uint64_t)(uintptr_t)base;
+    if ((address >> POOL_ADDRESS_BITS) != 0) return 0;
+    size_t root = (size_t)(address >> (POOL_SLAB_SHIFT + POOL_LEAF_BITS));
+    PoolSlab **leaf = pool_slab_root[root];
+    if (!leaf) {
+        if (!slab) return 1;
+        /* Allocator metadata: not charged to the program's budget. */
+        leaf = (PoolSlab **)calloc((size_t)1 << POOL_LEAF_BITS,
+                                   sizeof(PoolSlab *));
+        if (!leaf) return 0;
+        pool_slab_root[root] = leaf;
+    }
+    leaf[(address >> POOL_SLAB_SHIFT) & ((1u << POOL_LEAF_BITS) - 1)] = slab;
+    return 1;
+}
+
+/* One slab-aligned, slab-sized block straight from the operating system, so
+ * that releasing it really lowers the resident set. */
+static void *pool_os_map(void) {
+#if defined(_WIN32)
+    return _aligned_malloc(POOL_SLAB_SIZE, POOL_SLAB_SIZE);
+#else
+    const uintptr_t mask = (uintptr_t)POOL_SLAB_SIZE - 1;
+    /* Consecutive anonymous mappings are usually adjacent, so after the
+       first slab an exact-size request tends to come back aligned. */
+    void *exact = mmap(NULL, POOL_SLAB_SIZE, PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (exact == MAP_FAILED) return NULL;
+    if (((uintptr_t)exact & mask) == 0) return exact;
+    munmap(exact, POOL_SLAB_SIZE);
+    size_t span = (size_t)POOL_SLAB_SIZE * 2;
+    char *raw = (char *)mmap(NULL, span, PROT_READ | PROT_WRITE,
+                             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (raw == MAP_FAILED) return NULL;
+    uintptr_t aligned = ((uintptr_t)raw + mask) & ~mask;
+    size_t head = (size_t)(aligned - (uintptr_t)raw);
+    size_t tail = span - head - POOL_SLAB_SIZE;
+    if (head) munmap(raw, head);
+    if (tail) munmap((char *)aligned + POOL_SLAB_SIZE, tail);
+    return (void *)aligned;
+#endif
+}
+
+static void pool_os_unmap(void *base) {
+#if defined(_WIN32)
+    _aligned_free(base);
+#else
+    munmap(base, POOL_SLAB_SIZE);
+#endif
 }
 
 static size_t seen_pool_slab_capacity(size_t slot) {
@@ -187,54 +330,158 @@ static size_t seen_pool_slab_capacity(size_t slot) {
     size_t capacity = POOL_SLAB_SIZE;
     /* Preserve headroom for other size classes and diagnostics. A small
        request must not require a full megabyte of unneeded slab reserve. */
-    if (remaining < (int64_t)POOL_SLAB_SIZE * (POOL_NUM_CLASSES * 2)) {
-        capacity = remaining > 0 ? (size_t)remaining / (POOL_NUM_CLASSES * 2) : 0;
-        if (capacity < slot) capacity = slot;
-        capacity -= capacity % slot;
+    if (remaining < (int64_t)POOL_SLAB_SIZE * POOL_BUDGET_SHARES) {
+        capacity = remaining > 0 ? (size_t)remaining / POOL_BUDGET_SHARES : 0;
+        if (capacity > POOL_SLAB_SIZE) capacity = POOL_SLAB_SIZE;
+        size_t slots = capacity > POOL_SLAB_HEADER ?
+            (capacity - POOL_SLAB_HEADER) / slot : 0;
+        if (slots == 0) slots = 1;
+        capacity = POOL_SLAB_HEADER + slots * slot;
     }
     return capacity;
 }
 
-__attribute__((hot, malloc))
-static void *seen_pool_alloc_inner(int64_t size) {
-    SEEN_ALLOCATOR_SCOPE();
-    if (__builtin_expect(size <= 0 || size > POOL_MAX_SIZE, 0))
-        return seen_try_malloc(size > 0 ? size : 1);
-    int cls = pool_class((size_t)size);
-    size_t slot = (size_t)(cls + 1) * 8;
+static inline void pool_list_push(PoolSlab *slab) {
+    PoolSlab *head = pool_available[slab->cls];
+    slab->prev = NULL;
+    slab->next = head;
+    if (head) head->prev = slab;
+    pool_available[slab->cls] = slab;
+    slab->listed = 1;
+}
 
-    // Fast path: pop free list
-    void *p = pool_freelists[cls];
-    if (__builtin_expect(p != NULL, 1)) {
-        void *next = *(void **)p;
-        pool_freelists[cls] = next;
-        // Prefetch next free-list entry for the NEXT allocation of this size class
-        __builtin_prefetch(next, 1, 3);
-        pool_live_bytes += (int64_t)slot;
-        return p;
-    }
+static inline void pool_list_remove(PoolSlab *slab) {
+    if (slab->prev) slab->prev->next = slab->next;
+    else pool_available[slab->cls] = slab->next;
+    if (slab->next) slab->next->prev = slab->prev;
+    slab->next = NULL;
+    slab->prev = NULL;
+    slab->listed = 0;
+}
 
-    // Slow path: bump-allocate from slab
-    PoolSlab *slab = pool_slabs[cls];
-    if (__builtin_expect(!slab || slab->used + slot > slab->capacity, 0)) {
-        slab = (PoolSlab *)seen_try_malloc(sizeof(PoolSlab));
-        if (!slab) return NULL;
-        slab->capacity = seen_pool_slab_capacity(slot);
-        slab->base = (char *)seen_try_malloc(slab->capacity);
-        if (!slab->base) {
-            seen_memory_release_bytes((int64_t)sizeof(PoolSlab));
-            free(slab);
+static void pool_slab_release(PoolSlab *slab) {
+    size_t capacity = slab->capacity;
+    (void)pool_slab_register(slab, NULL);
+    pool_os_unmap(slab);
+    pool_committed_bytes -= (int64_t)capacity;
+    seen_memory_release_bytes((int64_t)capacity);
+}
+
+/* A slab with room for class `cls`, linked at the head of its list. */
+__attribute__((cold, noinline))
+static PoolSlab *pool_slab_acquire(unsigned cls) {
+    size_t slot = pool_class_slot(cls);
+    PoolSlab *slab = NULL;
+    if (pool_empty_cached > 0) {
+        slab = pool_empty_cache[--pool_empty_cached];
+    } else {
+        size_t capacity = seen_pool_slab_capacity(slot);
+        if (!seen_memory_try_reserve_bytes((int64_t)capacity)) return NULL;
+        slab = (PoolSlab *)pool_os_map();
+        if (slab && !pool_slab_register(slab, slab)) {
+            pool_os_unmap(slab);
+            slab = NULL;
+        }
+        if (!slab) {
+            seen_memory_release_bytes((int64_t)capacity);
             return NULL;
         }
-        slab->used = 0;
-        slab->next = pool_slabs[cls];
-        pool_slabs[cls] = slab;
-        pool_committed_bytes += (int64_t)(slab->capacity + sizeof(PoolSlab));
+        pool_committed_bytes += (int64_t)capacity;
+        slab->capacity = (uint32_t)capacity;
     }
-    p = slab->base + slab->used;
-    slab->used += slot;
+    slab->free = NULL;
+    slab->used = POOL_SLAB_HEADER;
+    slab->live = 0;
+    slab->cls = (uint16_t)cls;
+    slab->slot = (uint32_t)slot;
+    /* ceil(2^32 / slot): exact quotients for offsets below the slab size. */
+    slab->reciprocal = (uint32_t)((((uint64_t)1 << 32) + slot - 1) / slot);
+    slab->span = cls >= POOL_NUM_CLASSES ? 1
+        : (uint32_t)(slot - (cls > 0 ? pool_class_slots[cls - 1] : 0));
+    pool_list_push(slab);
+    return slab;
+}
+
+/* The last object of `slab` was released and its class has other slabs with
+ * room: keep a few whole slabs for reuse by any class and hand the rest back
+ * to the operating system. */
+__attribute__((cold, noinline))
+static void pool_slab_retire(PoolSlab *slab) {
+    if (!slab->listed && pool_available[slab->cls] == NULL) {
+        /* A one-slot slab that was full: it is the class's only slab. */
+        slab->free = NULL;
+        slab->used = POOL_SLAB_HEADER;
+        pool_list_push(slab);
+        return;
+    }
+    if (slab->listed) pool_list_remove(slab);
+    if (slab->capacity == POOL_SLAB_SIZE &&
+        pool_empty_cached < POOL_EMPTY_CACHE_MAX) {
+        slab->free = NULL;
+        slab->used = POOL_SLAB_HEADER;
+        pool_empty_cache[pool_empty_cached++] = slab;
+        return;
+    }
+    pool_slab_release(slab);
+}
+
+/* One slot of class `cls`; the caller holds the allocator transaction. */
+__attribute__((always_inline))
+static inline void *seen_pool_take(unsigned cls, uint32_t slot) {
+    PoolSlab *slab = pool_available[cls];
+    if (__builtin_expect(slab == NULL, 0)) {
+        slab = pool_slab_acquire(cls);
+        if (!slab) return NULL;
+    }
     pool_live_bytes += (int64_t)slot;
+    slab->live++;
+    // Fast path: pop the slab's free list; otherwise bump-allocate.
+    void *p = slab->free;
+    if (__builtin_expect(p != NULL, 1)) {
+        void *next = *(void **)p;
+        slab->free = next;
+        if (__builtin_expect(next != NULL, 1)) return p;
+    } else {
+        p = (char *)slab + slab->used;
+        slab->used += slot;
+    }
+    // The free list is empty: a slab without bump room either is full.
+    if (__builtin_expect(slab->used + slot > slab->capacity, 0)) {
+        pool_list_remove(slab);
+    }
     return p;
+}
+
+__attribute__((hot, malloc, always_inline))
+static inline void *seen_pool_alloc_inner(int64_t size) {
+    SEEN_ALLOCATOR_SCOPE();
+    if (__builtin_expect((uint64_t)(size - 1) >= POOL_MAX_SIZE, 0))
+        return seen_try_malloc(size > 0 ? size : 1);
+    unsigned cls = pool_size_class((uint64_t)size);
+    return seen_pool_take(cls, pool_class_slots[cls]);
+}
+
+/* A 48-byte header for a runtime object of owner kind `kind`. Releasing it
+ * with seen_pool_free(header, 48) also releases what it owns. */
+static void *seen_pool_alloc_owner(unsigned kind, const char *context) {
+    void *pointer;
+    {
+        SEEN_ALLOCATOR_SCOPE();
+        pointer = seen_pool_take(POOL_NUM_CLASSES + kind, POOL_OWNER_SLOT);
+    }
+    if (!pointer) seen_oom_abort(context, POOL_OWNER_SLOT);
+    seen_allocation_observe(1, 0, pointer, POOL_OWNER_SLOT, 1);
+    return pointer;
+}
+
+__attribute__((cold, noinline))
+static void *seen_pool_alloc_observed(int64_t size) {
+    seen_allocation_observer_nested++;
+    void *pointer = seen_pool_alloc_inner(size);
+    seen_allocation_observer_nested--;
+    if (!pointer) seen_oom_abort("pool allocation", size > 0 ? size : 1);
+    seen_allocation_observe(1, 0, pointer, size > 0 ? size : 1, 1);
+    return pointer;
 }
 
 void *seen_pool_alloc(int64_t size) {
@@ -245,46 +492,22 @@ void *seen_pool_alloc(int64_t size) {
         if (!routed) seen_oom_abort("pool allocation in region", size > 0 ? size : 1);
         return routed;
     }
-    if (!seen_allocation_observer || seen_allocation_observer_busy) {
-        void *pointer = seen_pool_alloc_inner(size);
-        if (!pointer) seen_oom_abort("pool allocation", size > 0 ? size : 1);
-        return pointer;
+    if (__builtin_expect(seen_allocation_observer != NULL, 0) &&
+        !seen_allocation_observer_busy) {
+        return seen_pool_alloc_observed(size);
     }
-    seen_allocation_observer_nested++;
     void *pointer = seen_pool_alloc_inner(size);
-    seen_allocation_observer_nested--;
-    if (!pointer) seen_oom_abort("pool allocation", size > 0 ? size : 1);
-    seen_allocation_observe(1, 0, pointer, size > 0 ? size : 1, 1);
+    if (__builtin_expect(!pointer, 0))
+        seen_oom_abort("pool allocation", size > 0 ? size : 1);
     return pointer;
 }
 
 /* Generic class cleanup also receives malloc-backed native headers. A size
- * alone cannot prove slab provenance: putting a raw header on a freelist
+ * alone cannot prove slab provenance: putting a raw header on a free list
  * makes pool_live_bytes negative and retains one raw allocation per cycle.
- * Search the expected class first; the other classes detect wrong-size frees
- * without moving a slot into an incompatible freelist. The allocator guard
- * keeps slab metadata stable throughout this lookup and the release. */
-static int seen_pool_pointer_class(const void *pointer, int preferred) {
-    uintptr_t address = (uintptr_t)pointer;
-    for (int pass = -1; pass < POOL_NUM_CLASSES; ++pass) {
-        int cls = pass < 0 ? preferred : pass;
-        if (cls < 0 || cls >= POOL_NUM_CLASSES ||
-            (pass >= 0 && cls == preferred)) continue;
-        for (PoolSlab *slab = pool_slabs[cls]; slab; slab = slab->next) {
-            uintptr_t base = (uintptr_t)slab->base;
-            if (address < base || address - base >= slab->capacity) continue;
-            size_t offset = (size_t)(address - base);
-            size_t slot = (size_t)(cls + 1) * 8;
-            if (offset >= slab->used || offset % slot != 0) {
-                fputs("Seen pool release is not an allocated slot boundary\n", stderr);
-                abort();
-            }
-            return cls;
-        }
-    }
-    return -1;
-}
-
+ * The slab table answers provenance exactly; a pointer outside every slab is
+ * released with free(). The allocator guard keeps slab metadata stable
+ * throughout the lookup and the release. */
 __attribute__((hot))
 void seen_pool_free(void *ptr, int64_t size) {
     /* A region-owned slot is released with its region, never individually. */
@@ -293,20 +516,51 @@ void seen_pool_free(void *ptr, int64_t size) {
     SEEN_ALLOCATOR_SCOPE();
     if (__builtin_expect(!ptr, 0)) return;
     if (seen_allocation_observe(4, (uint64_t)(uintptr_t)ptr, NULL, size, 1)) return;
-    int expected = size > 0 && size <= POOL_MAX_SIZE ?
-        pool_class((size_t)size) : -1;
-    int cls = seen_pool_pointer_class(ptr, expected);
-    if (cls < 0) {
+    PoolSlab *slab = pool_slab_of(ptr);
+    if (__builtin_expect(slab == NULL, 0)) {
         seen_memory_release_bytes(size > 0 ? size : 1);
         free(ptr); return;
     }
-    if (cls != expected || pool_live_bytes < (int64_t)(cls + 1) * 8) {
+    uint32_t slot = slab->slot;
+    uint32_t offset = (uint32_t)((uintptr_t)ptr - (uintptr_t)slab);
+    uint32_t relative = offset - POOL_SLAB_HEADER;
+    uint32_t index = (uint32_t)(((uint64_t)relative * slab->reciprocal) >> 32);
+    /* offset < header wraps `relative` far past `used`. */
+    if (__builtin_expect(relative >= slab->used - POOL_SLAB_HEADER ||
+                         index * slot != relative, 0)) {
+        fputs("Seen pool release is not an allocated slot boundary\n", stderr);
+        abort();
+    }
+    /* The size must name this slab's class: slot - span < size <= slot. */
+    uint32_t live = slab->live;
+    unsigned cls = slab->cls;
+    if (__builtin_expect((uint64_t)((int64_t)slot - size) >= slab->span ||
+                         live == 0, 0)) {
         fputs("Seen pool release size class mismatch\n", stderr);
         abort();
     }
-    pool_live_bytes -= (int64_t)(cls + 1) * 8;
-    *(void **)ptr = pool_freelists[cls];
-    pool_freelists[cls] = ptr;
+    if (__builtin_expect(cls >= POOL_NUM_CLASSES, 0)) {
+        seen_pool_release_owner(ptr, cls - POOL_NUM_CLASSES);
+    }
+    pool_live_bytes -= (int64_t)slot;
+    *(void **)ptr = slab->free;
+    slab->free = ptr;
+    slab->live = --live;
+    if (live == 0) {
+        if (slab->listed && slab->next == NULL && slab->prev == NULL) {
+            /* The class's only slab with room stays where it is, so an
+               allocate/release pair never leaves the fast path. Restart
+               bump allocation once a long free list has built up. */
+            if (slab->used > POOL_SLAB_HEADER + 64 * slot) {
+                slab->free = NULL;
+                slab->used = POOL_SLAB_HEADER;
+            }
+            return;
+        }
+        pool_slab_retire(slab);
+        return;
+    }
+    if (__builtin_expect(!slab->listed, 0)) pool_list_push(slab);
 }
 
 // ============================================================================
@@ -10347,8 +10601,8 @@ static void hashmap_grow(SeenHashMap* map) {
 }
 
 void* HashMap_new(void) {
-    SeenHashMap* map = (SeenHashMap*)hashmap_alloc_array(1,
-        sizeof(SeenHashMap), false, "HashMap_new header");
+    SeenHashMap* map = (SeenHashMap*)seen_pool_alloc_owner(0,
+        "HashMap_new header");
     map->capacity = 16;
     map->keys = (int64_t*)hashmap_alloc_array(map->capacity,
         sizeof(int64_t), false, "HashMap_new keys");
@@ -10364,8 +10618,8 @@ void* HashMap_new(void) {
 void* HashMap_new_with_capacity(int64_t capacity) {
     int64_t cap = 16;
     while (cap < capacity) cap *= 2;
-    SeenHashMap* map = (SeenHashMap*)hashmap_alloc_array(1,
-        sizeof(SeenHashMap), false, "HashMap_new_with_capacity header");
+    SeenHashMap* map = (SeenHashMap*)seen_pool_alloc_owner(0,
+        "HashMap_new_with_capacity header");
     map->capacity = cap;
     map->keys = (int64_t*)hashmap_alloc_array(cap, sizeof(int64_t),
         false, "HashMap_new_with_capacity keys");
@@ -10602,8 +10856,8 @@ static void hashmap_grow_str(SeenHashMapStr* map) {
 }
 
 void* HashMap_new_str(void) {
-    SeenHashMapStr* map = (SeenHashMapStr*)hashmap_alloc_array(1,
-        sizeof(SeenHashMapStr), false, "HashMap_new_str header");
+    SeenHashMapStr* map = (SeenHashMapStr*)seen_pool_alloc_owner(1,
+        "HashMap_new_str header");
     map->capacity = 16;
     map->keys = (SeenString*)hashmap_alloc_array(map->capacity,
         sizeof(SeenString), false, "HashMap_new_str keys");
@@ -10619,8 +10873,7 @@ void* HashMap_new_str(void) {
 void* HashMap_new_str_with_capacity(int64_t capacity) {
     int64_t cap = 16;
     while (cap < capacity) cap *= 2;
-    SeenHashMapStr* map = (SeenHashMapStr*)hashmap_alloc_array(1,
-        sizeof(SeenHashMapStr), false,
+    SeenHashMapStr* map = (SeenHashMapStr*)seen_pool_alloc_owner(1,
         "HashMap_new_str_with_capacity header");
     map->capacity = cap;
     map->keys = (SeenString*)hashmap_alloc_array(cap, sizeof(SeenString),
@@ -10837,8 +11090,8 @@ static void hashmap_grow_str_str(SeenHashMapStrStr* map) {
 }
 
 void* HashMap_new_str_str(void) {
-    SeenHashMapStrStr* map = (SeenHashMapStrStr*)hashmap_alloc_array(1,
-        sizeof(SeenHashMapStrStr), false, "HashMap_new_str_str header");
+    SeenHashMapStrStr* map = (SeenHashMapStrStr*)seen_pool_alloc_owner(2,
+        "HashMap_new_str_str header");
     map->capacity = 16;
     map->keys = (SeenString*)hashmap_alloc_array(map->capacity,
         sizeof(SeenString), false, "HashMap_new_str_str keys");
@@ -10854,8 +11107,7 @@ void* HashMap_new_str_str(void) {
 void* HashMap_new_str_str_with_capacity(int64_t capacity) {
     int64_t cap = 16;
     while (cap < capacity) cap *= 2;
-    SeenHashMapStrStr* map = (SeenHashMapStrStr*)hashmap_alloc_array(1,
-        sizeof(SeenHashMapStrStr), false,
+    SeenHashMapStrStr* map = (SeenHashMapStrStr*)seen_pool_alloc_owner(2,
         "HashMap_new_str_str_with_capacity header");
     map->capacity = cap;
     map->keys = (SeenString*)hashmap_alloc_array(cap, sizeof(SeenString),
@@ -11039,6 +11291,34 @@ typedef struct {
 
 SEEN_HASHMAP_DEFINE_ERASE(hashmap_erase_int_str, SeenHashMapIntStr, hashmap_hash_int)
 
+/* The pool releases a map header (seen_pool_free(map, 48), which is what
+ * compiled code emits for map.free()): release the table with it. Keys and
+ * values that are strings are not owned by the map. */
+_Static_assert(sizeof(SeenHashMap) == POOL_OWNER_SLOT &&
+               sizeof(SeenHashMapStr) == POOL_OWNER_SLOT &&
+               sizeof(SeenHashMapStrStr) == POOL_OWNER_SLOT &&
+               sizeof(SeenHashMapIntStr) == POOL_OWNER_SLOT,
+               "HashMap headers fill one owner slot");
+
+static void seen_pool_release_owner(void *object, unsigned kind) {
+    static const size_t key_sizes[POOL_OWNER_CLASSES] = {
+        sizeof(int64_t), sizeof(SeenString), sizeof(SeenString), sizeof(int64_t)
+    };
+    static const size_t value_sizes[POOL_OWNER_CLASSES] = {
+        sizeof(int64_t), sizeof(int64_t), sizeof(SeenString), sizeof(SeenString)
+    };
+    /* The four header types share their first three fields and capacity. */
+    SeenHashMap *map = (SeenHashMap *)object;
+    if (kind >= POOL_OWNER_CLASSES || !map->states) return;
+    hashmap_release_storage(map->keys, map->values, map->states,
+        map->capacity, key_sizes[kind], value_sizes[kind]);
+    map->keys = NULL;
+    map->values = NULL;
+    map->states = NULL;
+    map->capacity = 0;
+    map->length = 0;
+}
+
 static void hashmap_grow_int_str(SeenHashMapIntStr* map) {
     int64_t old_cap = map->capacity;
     int64_t* old_keys = map->keys;
@@ -11074,8 +11354,8 @@ static void hashmap_grow_int_str(SeenHashMapIntStr* map) {
 }
 
 void* HashMap_new_int_str(void) {
-    SeenHashMapIntStr* map = (SeenHashMapIntStr*)hashmap_alloc_array(1,
-        sizeof(SeenHashMapIntStr), false, "HashMap_new_int_str header");
+    SeenHashMapIntStr* map = (SeenHashMapIntStr*)seen_pool_alloc_owner(3,
+        "HashMap_new_int_str header");
     map->capacity = 16;
     map->keys = (int64_t*)hashmap_alloc_array(map->capacity,
         sizeof(int64_t), false, "HashMap_new_int_str keys");
@@ -11091,8 +11371,7 @@ void* HashMap_new_int_str(void) {
 void* HashMap_new_int_str_with_capacity(int64_t capacity) {
     int64_t cap = 16;
     while (cap < capacity) cap *= 2;
-    SeenHashMapIntStr* map = (SeenHashMapIntStr*)hashmap_alloc_array(1,
-        sizeof(SeenHashMapIntStr), false,
+    SeenHashMapIntStr* map = (SeenHashMapIntStr*)seen_pool_alloc_owner(3,
         "HashMap_new_int_str_with_capacity header");
     map->capacity = cap;
     map->keys = (int64_t*)hashmap_alloc_array(cap, sizeof(int64_t),
