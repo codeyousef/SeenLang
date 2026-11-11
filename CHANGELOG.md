@@ -647,6 +647,17 @@ Foundations**.
   by zero at <file>:<line>` and abort, and the minimum integer divided by `-1`
   wraps. `--panic-on-overflow` remains the trapping mode and now also covers
   loop counters.
+- **Floating point is strict IEEE 754 by default.** The compiler used to mark
+  every floating-point operation `fast`, fuse `a * b + c`, and pass
+  `-fp-contract=fast` to code generation, so results could differ from Rust,
+  C++ and Zig and NaN, infinity and signed zero were not reliable. Operations
+  now carry no fast-math flags and are not fused, in every profile. `x + 0.0`,
+  `x * 0.0` and `0.0 - x` are no longer simplified. Numeric results of
+  existing programs can change in the last bits, and loops that relied on
+  reassociation to vectorize a floating-point sum run slower. Add `@fast_math`
+  to a function, or pass `--fast-math` for a whole program, to get the old
+  behaviour.
+- `--panic-on-overflow` works again: it produced IR the optimizer rejected.
 - A local declared without an initializer starts at the zero value of its
   type instead of an undefined stack value.
 - Two new compile errors: `E_NULLABLE_UNCHECKED` for a member of `T` used on a

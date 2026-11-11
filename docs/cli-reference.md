@@ -64,6 +64,7 @@ Common options:
 | `--bounds-check` | Enable bounds checks in supported lowering paths |
 | `--null-safety` | Accepted and ignored: null-dereference checks are always on |
 | `--panic-on-overflow` | Stop the program on `+`, `-` and `*` integer overflow instead of wrapping |
+| `--fast-math` | Relax floating point for the whole program (reassociation, fused multiply-add, no NaN/infinity/signed-zero guarantees). Off by default; prefer `@fast_math` on individual functions |
 | `--no-fork` | Disable parallel IR/optimization steps |
 | `--jobs <n>` | Bound parallel IR-generation workers |
 | `--opt-jobs <n>` | Bound parallel optimizer workers |

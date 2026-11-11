@@ -701,6 +701,29 @@ the minimum integer with remainder `0`.
 Compile with `--panic-on-overflow` to stop the program on `+`, `-` and `*`
 overflow instead of wrapping.
 
+Floating-point arithmetic is strict IEEE 754 in every build profile, the same
+as Rust: operations are evaluated in source order, NaN, infinities and signed
+zero behave as the standard says, and `a * b + c` is rounded twice (it is not
+fused into one multiply-add). Put `@fast_math` on a function to let the
+optimizer reassociate, fuse and assume finite values inside that function
+only:
+
+```seen
+@fast_math
+fun dot(a: Array<Float>, b: Array<Float>) r: Float {
+    var total = 0.0
+    var i = 0
+    while i < a.length() {
+        total = total + a[i] * b[i]
+        i = i + 1
+    }
+    return total
+}
+```
+
+`--fast-math` applies the same relaxation to a whole program. Neither changes
+memory safety; both change numeric results.
+
 ### Comparison
 
 `==`, `!=`, `<`, `<=`, `>`, `>=`
