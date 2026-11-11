@@ -90,6 +90,7 @@ expect_trap trap_array_float_write 5 2 yes
 expect_trap trap_array_string_read 5 2 yes
 expect_trap trap_array_string_write 5 2 yes
 expect_trap trap_array_class_read 5 2 yes
+expect_trap trap_array_class_write 5 2 yes
 expect_trap trap_array_get_method 5 2 yes
 expect_trap trap_array_set_method 5 2 yes
 expect_trap trap_string_byte_at 5 4 yes
@@ -132,6 +133,8 @@ actual=$(grep -F 'PASS: in-range' "$TMP_DIR/in_range@flag-fast.log") ||
     fail 'in-range program printed no result with --bounds-check'
 [ "$actual" = "$expected" ] || fail "in-range result changed with --bounds-check: $actual"
 echo "$expected"
+! grep -rFq 'call void @Array_set(' "$TMP_DIR/in_range-fast-ir" ||
+    fail 'class element stores still go through Array_set'
 
 # There is no build-wide opt-out.
 status=0
