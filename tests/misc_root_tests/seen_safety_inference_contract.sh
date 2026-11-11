@@ -93,6 +93,13 @@ run_compiler() {
         bash "$ATTESTED_SEEN" "$COMPILER" "$@"
 }
 
+# The checker drivers import compiler modules written in the old style, so
+# they are built like the compiler's other tools.
+run_tool_compiler() {
+    timeout --foreground --kill-after=10s 900s \
+        bash "$ATTESTED_SEEN" "$COMPILER" "$@"
+}
+
 cd "$ROOT_DIR"
 BORROW_DRIVER="$WORK_DIR/borrow_checker_driver"
 OWN_DRIVER="$WORK_DIR/safety_ownership_driver"
@@ -100,7 +107,7 @@ for pair in "$BORROW_DRIVER_SOURCE:$BORROW_DRIVER" \
     "$OWN_DRIVER_SOURCE:$OWN_DRIVER"; do
     source="${pair%%:*}"
     binary="${pair#*:}"
-    if ! run_compiler compile "$source" "$binary" --fast --no-cache \
+    if ! run_tool_compiler compile "$source" "$binary" --fast --no-cache \
         >"$binary.log" 2>&1; then
         tail -n 40 "$binary.log" >&2
         fail "driver $(basename "$source") does not compile"
