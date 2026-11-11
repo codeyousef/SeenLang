@@ -2,6 +2,7 @@ import codegen.ir_dyn_parameter_metadata.{registerDeclaredDynParametersImpl}
 // Declaration-item registration helpers.
 // Keeps Pass 1 declaration-item plumbing out of llvm_ir_gen.seen.
 
+import codegen.ir_drop_glue.{dropGlueActive}
 import parser.real_parser.{ProgramNode, FunctionNode, ItemNode, ParamNode}
 import codegen.ir_generic_call_type.{registerGenericCallTypeImpl}
 import codegen.ir_codegen_target_state.{registerForeignScalarAbiImpl, foreignScalarReturnPrefixImpl, foreignScalarParameterSuffixImpl}
@@ -204,6 +205,19 @@ fun registerFunctionBorrowMetadataIntoStateImpl(fn: FunctionNode,
 
             state.funcBorrowParams = state.funcBorrowParams + "|" +
                 implFuncName + ":" + paramIdx.toString() + "|"
+        }
+        // Drop mode: record the parameters that take ownership, keyed by
+        // argument position, so every call site moves its argument and the
+        // callee drops it. The "own!" prefix cannot match a borrow key.
+        if dropGlueActive() and (rawTypeName.startsWith("own:") or
+            rawTypeName.startsWith("move:")) {
+
+            var argumentIdx = paramIdx
+            if fn.params[0].name == "this" or fn.params[0].name == "self" {
+                argumentIdx = paramIdx - 1
+            }
+            state.funcBorrowParams = state.funcBorrowParams + "|own!" +
+                implFuncName + ":" + argumentIdx.toString() + "|"
         }
         paramIdx = paramIdx + 1
     }

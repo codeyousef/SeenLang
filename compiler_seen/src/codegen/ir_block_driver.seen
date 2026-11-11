@@ -2,6 +2,7 @@
 
 import parser.real_parser.{BlockNode, ParserExpressionNode}
 import str.string.{StringBuilder}
+import codegen.ir_autofree_state.{dropScopeExitState}
 import codegen.ir_codegen_feature_state.{getFeatureDeferCountImpl, getFeatureDeferExprsImpl, setFeatureDeferCountImpl}
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl}
 import codegen.ir_codegen_metrics_state.{g_deadStatementsEliminated, g_deadStoresEliminated, g_deadStoreSkipVars}
@@ -87,6 +88,9 @@ fun generateBlockState(ctx: CodegenLoweringContext,
         deferCleanupIdx = deferCleanupIdx - 1
     }
 
+    // D1: defer blocks run before the drops of the same scope.
+    dropScopeExitState(output, blockScope.savedActiveVarCount,
+        isLoweringBlockTerminated(ctx))
     setActiveVarCountWithGlobalStateImpl(blockScope.savedActiveVarCount)
     return BlockDriverResult.new(blockScope.savedDeferCount,
         blockScope.savedDeadStoreSkipVars, newDeadStoresEliminated,

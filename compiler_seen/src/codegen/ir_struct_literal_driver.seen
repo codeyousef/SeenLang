@@ -2,6 +2,7 @@
 
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
+import codegen.ir_drop_glue.{dropGlueActive}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
 import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalStructLayoutsImpl, getGlobalStructSizesImpl, getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl}
 import codegen.ir_codegen_type_state.{isClassHandleLikeTypeState, isClassTypeState, isDataTypeState, mapTypeState}
@@ -124,6 +125,11 @@ fun allocateStructLiteralStorageState(output: StringBuilder,
     }
     output.append("  ; escape-analysis: heap-to-stack candidate (" +
         structSize.toString() + " bytes)\n")
+    if dropGlueActive() {
+        // Fields a literal leaves out must read as "no value" to drop glue.
+        output.append("  call void @llvm.memset.p0.i64(ptr " + mallocReg +
+            ", i8 0, i64 " + structSize.toString() + ", i1 false)\n")
+    }
     return mallocReg
 }
 

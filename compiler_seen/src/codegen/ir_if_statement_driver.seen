@@ -7,6 +7,7 @@ import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBo
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, getBlockTerminatedWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl}
 import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_function_body.{planFunctionBodyConstantIfImpl, emitFunctionBodyConstantIfNoteImpl, emitFunctionBodyPairedSelectStoreImpl, emitFunctionBodySingleArmSelectStoreImpl, emitFunctionBodyIfBranchingImpl}
+import codegen.ir_drop_glue.{dropSlotIsOwner, dropGlueActive, dropOwnerCount, dropOwnerBase}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_ml_logging.{mlLogDecision}
 import codegen.ir_optimization.{getNextRegFn}
@@ -70,6 +71,11 @@ fun tryEmitPairedAssignmentSelectIfStatementState(
         return IfStatementDriverResult.new(branchesEliminated)
     }
 
+    // An owning slot is assigned through the assignment driver so the old
+    // value is dropped and a named source is moved; never through a select.
+    if dropSlotIsOwner(varRegs[varIdx]) {
+        return IfStatementDriverResult.new(branchesEliminated)
+    }
     let varType = varTypes[varIdx]
     let llvmType = mapTypeState(varType)
     if llvmType != "i64" and llvmType != "double" {
@@ -109,6 +115,9 @@ fun tryEmitSingleArmSelectIfStatementState(ctx: CodegenLoweringContext,
         return IfStatementDriverResult.new(branchesEliminated)
     }
 
+    if dropSlotIsOwner(varRegs[singleIdx]) {
+        return IfStatementDriverResult.new(branchesEliminated)
+    }
     let singleType = varTypes[singleIdx]
     let singleLlvmType = mapTypeState(singleType)
     if singleLlvmType != "i64" and singleLlvmType != "double" {
@@ -134,6 +143,11 @@ fun tryEmitSelectOptimizedIfStatementState(ctx: CodegenLoweringContext,
     branchesEliminated: Int) r: IfStatementDriverResult {
 
     if sourceCoverageActive() { return IfStatementDriverResult.new(branchesEliminated) }
+    // With owners in scope an assignment may move its source or drop the
+    // old value; both need the ordinary assignment path in each branch.
+    if dropGlueActive() and dropOwnerCount() > dropOwnerBase() {
+        return IfStatementDriverResult.new(branchesEliminated)
+    }
     let pairedResult = tryEmitPairedAssignmentSelectIfStatementState(ctx,
         output, stmt, varNames, varRegs, varTypes, branchesEliminated)
     if pairedResult.branchesEliminated != branchesEliminated {
