@@ -34,22 +34,8 @@ import typechecker.semantic_registry.{semanticBuiltinGenericArity}
 import typechecker.gpu_annotations.{gpuFunctionStage}
 import typechecker.safety_mode.{moduleSafetyLevel}
 import typechecker.ownership_rules.{conventionTransfersOwnership}
+import typechecker.ownership_rules.{effectiveParameterConvention}
 
-// ---- TEMP until ownership_rules lands ----
-// The shared kernel (typechecker/ownership_rules.seen, work item S) is still
-// a stub at the safety-stubs tag. This is a private stand-in for the kernel
-// function effectiveParameterConvention: replace its calls with the kernel
-// function once safety/foundation is merged, and delete it.
-// The default convention is "borrow"; a callee on the temporary unmigrated
-// list (level 0) keeps the declared word.
-fun ownTempEffectiveParameterConvention(declared: String, calleeLevel: Int)
-    r: String {
-
-    if calleeLevel == 0 { return declared }
-    if declared == "" { return "borrow" }
-    return declared
-}
-// ---- end of TEMP block ----
 
 class LocalTypeTable {
     var owners: Array<String>
@@ -387,7 +373,7 @@ class LocalTypeEnv {
             registry.decoratorHasArgument(canonical, "return_convention",
                 "ref") { flags = flags + 2 }
         if conventionTransfersOwnership(
-            ownTempEffectiveParameterConvention("", level)) {
+            effectiveParameterConvention("", level)) {
             flags = flags + 4
         }
         // Declared conventions, by parameter index.
@@ -425,7 +411,7 @@ class LocalTypeEnv {
                 find = find + 1
             }
             if conventionTransfersOwnership(
-                ownTempEffectiveParameterConvention(declared, level)) {
+                effectiveParameterConvention(declared, level)) {
                 letters = letters + "o"
             } else {
                 letters = letters + "b"

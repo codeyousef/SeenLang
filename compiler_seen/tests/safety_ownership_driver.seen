@@ -12,8 +12,7 @@
 //   DIAG <code> <line>:<column> <message>
 //   DONE <number of diagnostics>
 import bootstrap.frontend.{run_frontend}
-import typechecker.lexical_semantic.{collectLexicalSemanticModule}
-import typechecker.lexical_semantic.{checkLexicalSemanticModule}
+import typechecker.lexical_semantic.{runLexicalSemanticPass}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 import typechecker.semantic_registry.{SemanticDiagnostic}
 import typechecker.local_types.{LocalTypeTable, resolveLocalTypes}
@@ -44,12 +43,11 @@ fun driverCheckFile(path: String, showTypes: Bool, repeats: Int) r: Int {
     }
     let moduleName = "project.fixture"
     let registry = SemanticDeclarationRegistry.new()
-    let collected = collectLexicalSemanticModule(frontend.program, moduleName,
-        path, registry)
-    var count = driverPrintDiagnostics(collected.diagnostics)
-    let checked = checkLexicalSemanticModule(frontend.program, moduleName,
-        path, registry)
-    count = count + driverPrintDiagnostics(checked.diagnostics)
+    // Declarations and the older checks, without the safety gate: the two
+    // passes below are then called directly, whatever the module's level.
+    let checked = runLexicalSemanticPass(frontend.program, moduleName, path,
+        registry)
+    var count = driverPrintDiagnostics(checked.diagnostics)
     let table = resolveLocalTypes(frontend.program, moduleName, path,
         registry)
     if showTypes {

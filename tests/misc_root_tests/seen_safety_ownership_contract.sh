@@ -6,11 +6,9 @@
 #   1. Directly, through compiler_seen/tests/safety_ownership_driver.seen,
 #      which calls resolveLocalTypes and checkOwnershipModule on each fixture.
 #      This half does not depend on the temporary unmigrated-module list.
-#   2. End to end, through `seen check`, when the compiler under test runs
-#      the checkers for user programs. A compiler whose safety-mode table
-#      still treats every module as unmigrated accepts the probe; the script
-#      then says so and skips this half (SEEN_SAFETY_OWNERSHIP_REQUIRE_GATE=1
-#      turns that into a failure).
+#   2. End to end, through `seen check` and `seen compile` with all rules
+#      (SEEN_INTERNAL_UNMIGRATED_TESTS=0; the capped runner defaults to 1
+#      for this repository's old-style tests).
 #
 # Fixture headers:
 #   // EXPECT: <code>            the diagnostic code that must be reported
@@ -89,6 +87,11 @@ run_compiler() {
         bash "$ATTESTED_SEEN" "$COMPILER" "$@"
 }
 
+# The same, with every memory-safety rule applied to the program.
+run_strict() {
+    SEEN_INTERNAL_UNMIGRATED_TESTS=0 run_compiler "$@"
+}
+
 show() { sed -n '1,40p' "$1" >&2; }
 
 # ---- Half 1: the checkers, called directly ----
@@ -149,7 +152,7 @@ for source in "$HAPPY"/*.seen; do
     drive "$log" "$source"
     grep -Fxq 'DONE 0' "$log" ||
         { show "$log"; fail "$name: a correct program was rejected"; }
-    run_compiler compile "$source" "$WORK_DIR/happy-$name" --fast \
+    run_strict compile "$source" "$WORK_DIR/happy-$name" --fast \
         --no-cache --jobs 1 --opt-jobs 1 >"$WORK_DIR/happy-$name.compile.log" \
         2>&1 || { show "$WORK_DIR/happy-$name.compile.log";
             fail "$name did not compile"; }
@@ -191,25 +194,10 @@ done
 
 # ---- Half 2: end to end through `seen check` ----
 
-probe="$INVALID/use_after_free.seen"
-if run_compiler check "$probe" >"$WORK_DIR/probe.log" 2>&1; then
-    if [ "${SEEN_SAFETY_OWNERSHIP_REQUIRE_GATE:-0}" = 1 ]; then
-        show "$WORK_DIR/probe.log"
-        fail "the compiler does not run the ownership checker for programs"
-    fi
-    echo "NOTE: this compiler treats every module as unmigrated, so" \
-        "'seen check' does not run the ownership checker yet; end-to-end" \
-        "half skipped."
-    echo "PASS: ownership checker and local type resolution (direct half)"
-    exit 0
-fi
-grep -Fq 'error[E_OWNERSHIP_USE_AFTER_MOVE]' "$WORK_DIR/probe.log" ||
-    { show "$WORK_DIR/probe.log"; fail "probe: expected a use-after-move"; }
-
 for source in "$INVALID"/*.seen "$TYPES"/unresolved_*.seen; do
     name="$(basename "$source" .seen)"
     log="$WORK_DIR/check-$name.log"
-    if run_compiler check "$source" >"$log" 2>&1; then
+    if run_strict check "$source" >"$log" 2>&1; then
         fail "$name was accepted by seen check"
     fi
     while IFS= read -r code; do
@@ -222,7 +210,7 @@ done
 for source in "$HAPPY"/*.seen; do
     name="$(basename "$source" .seen)"
     log="$WORK_DIR/check-happy-$name.log"
-    run_compiler check "$source" >"$log" 2>&1 ||
+    run_strict check "$source" >"$log" 2>&1 ||
         { show "$log"; fail "$name was rejected by seen check"; }
 done
 
