@@ -428,7 +428,9 @@ fun emitLoopArraySnapshotsState(ctx: CodegenLoweringContext,
     emitLoopRangePredicatesState(ctx, output, plan, varNames, varRegs)
 }
 
-// One i1 per predicated access: every index the loop can form is in range.
+// One loop-invariant i1: every predicated index the loop can form is in
+// range. All predicated checks of the loop share it, so LLVM unswitches the
+// loop once into a check-free copy and a checked copy.
 fun emitLoopRangePredicatesState(ctx: CodegenLoweringContext,
     output: StringBuilder, plan: LoopSnapshotPlan, varNames: Array<String>,
     varRegs: Array<String>) r: Void {
@@ -437,60 +439,75 @@ fun emitLoopRangePredicatesState(ctx: CodegenLoweringContext,
     let active = getBoundedActiveVarCountWithGlobalStateImpl(varNames)
     let inductionIdx = findActiveVariableIndexImpl(varNames, active, plan.induction)
     if inductionIdx < 0 { return }
-    let startReg = emitLocalVariableLoadImpl(output, getFeatureRegBoxImpl(),
-        "i64", varRegs[inductionIdx])
+    let regBox = getFeatureRegBoxImpl()
+    let startReg = emitLocalVariableLoadImpl(output, regBox, "i64", varRegs[inductionIdx])
     let endReg = lowerExpression(ctx, plan.rangeEnd)
+    let startLowReg = getNextRegFn(regBox)
+    output.append("  " + startLowReg + " = icmp sge i64 " + startReg + ", 0\n")
+    var allReg: String = startLowReg
     var predIndex = 0
     while predIndex < plan.predArrays.length() {
         let snapshot = boundsSnapshotNamed(plan.predArrays[predIndex])
         if snapshot >= 0 {
             let lenReg = boundsSnapshotLen(snapshot)
-            var offsetReg: String = "0"
-            if plan.predHasOffset[predIndex] == 1 {
-                offsetReg = lowerExpression(ctx, plan.predOffsets[predIndex])
+            var fitsReg: String = ""
+            if plan.predHasOffset[predIndex] == 0 and plan.predHasStride[predIndex] == 0 {
+                // a[k]: every k < end and k >= start >= 0, so end <= len suffices.
+                fitsReg = getNextRegFn(regBox)
+                output.append("  " + fitsReg + " = icmp sle i64 " + endReg + ", " + lenReg + "\n")
+            } else {
+                var offsetReg: String = "0"
+                if plan.predHasOffset[predIndex] == 1 {
+                    offsetReg = lowerExpression(ctx, plan.predOffsets[predIndex])
+                }
+                var strideReg: String = "1"
+                if plan.predHasStride[predIndex] == 1 {
+                    strideReg = lowerExpression(ctx, plan.predStrides[predIndex])
+                }
+                let offsetLowReg = getNextRegFn(regBox)
+                output.append("  " + offsetLowReg + " = icmp sge i64 " + offsetReg + ", 0\n")
+                let offsetHighReg = getNextRegFn(regBox)
+                output.append("  " + offsetHighReg + " = icmp slt i64 " + offsetReg + ", " + lenReg + "\n")
+                let strideLowReg = getNextRegFn(regBox)
+                output.append("  " + strideLowReg + " = icmp sge i64 " + strideReg + ", 0\n")
+                let stridePosReg = getNextRegFn(regBox)
+                output.append("  " + stridePosReg + " = icmp sgt i64 " + strideReg + ", 0\n")
+                let divisorReg = getNextRegFn(regBox)
+                output.append("  " + divisorReg + " = select i1 " + stridePosReg + ", i64 " + strideReg + ", i64 1\n")
+                let lastSlotReg = getNextRegFn(regBox)
+                output.append("  " + lastSlotReg + " = sub i64 " + lenReg + ", 1\n")
+                let roomReg = getNextRegFn(regBox)
+                output.append("  " + roomReg + " = sub i64 " + lastSlotReg + ", " + offsetReg + "\n")
+                let maxStepReg = getNextRegFn(regBox)
+                output.append("  " + maxStepReg + " = sdiv i64 " + roomReg + ", " + divisorReg + "\n")
+                let lastStepReg = getNextRegFn(regBox)
+                output.append("  " + lastStepReg + " = sub i64 " + endReg + ", 1\n")
+                let stepFitsReg = getNextRegFn(regBox)
+                output.append("  " + stepFitsReg + " = icmp sle i64 " + lastStepReg + ", " + maxStepReg + "\n")
+                let strideFitsReg = getNextRegFn(regBox)
+                output.append("  " + strideFitsReg + " = select i1 " + stridePosReg + ", i1 " + stepFitsReg + ", i1 true\n")
+                let both1Reg = getNextRegFn(regBox)
+                output.append("  " + both1Reg + " = and i1 " + offsetLowReg + ", " + offsetHighReg + "\n")
+                let both2Reg = getNextRegFn(regBox)
+                output.append("  " + both2Reg + " = and i1 " + both1Reg + ", " + strideLowReg + "\n")
+                fitsReg = getNextRegFn(regBox)
+                output.append("  " + fitsReg + " = and i1 " + both2Reg + ", " + strideFitsReg + "\n")
             }
-            var strideReg: String = "1"
-            if plan.predHasStride[predIndex] == 1 {
-                strideReg = lowerExpression(ctx, plan.predStrides[predIndex])
-            }
-            let regBox = getFeatureRegBoxImpl()
-            let emptyReg = getNextRegFn(regBox)
-            output.append("  " + emptyReg + " = icmp sge i64 " + startReg + ", " + endReg + "\n")
-            let offsetLowReg = getNextRegFn(regBox)
-            output.append("  " + offsetLowReg + " = icmp sge i64 " + offsetReg + ", 0\n")
-            let offsetHighReg = getNextRegFn(regBox)
-            output.append("  " + offsetHighReg + " = icmp slt i64 " + offsetReg + ", " + lenReg + "\n")
-            let startLowReg = getNextRegFn(regBox)
-            output.append("  " + startLowReg + " = icmp sge i64 " + startReg + ", 0\n")
-            let strideLowReg = getNextRegFn(regBox)
-            output.append("  " + strideLowReg + " = icmp sge i64 " + strideReg + ", 0\n")
-            let stridePosReg = getNextRegFn(regBox)
-            output.append("  " + stridePosReg + " = icmp sgt i64 " + strideReg + ", 0\n")
-            let divisorReg = getNextRegFn(regBox)
-            output.append("  " + divisorReg + " = select i1 " + stridePosReg + ", i64 " + strideReg + ", i64 1\n")
-            let lastSlotReg = getNextRegFn(regBox)
-            output.append("  " + lastSlotReg + " = sub i64 " + lenReg + ", 1\n")
-            let roomReg = getNextRegFn(regBox)
-            output.append("  " + roomReg + " = sub i64 " + lastSlotReg + ", " + offsetReg + "\n")
-            let maxStepReg = getNextRegFn(regBox)
-            output.append("  " + maxStepReg + " = sdiv i64 " + roomReg + ", " + divisorReg + "\n")
-            let lastStepReg = getNextRegFn(regBox)
-            output.append("  " + lastStepReg + " = sub i64 " + endReg + ", 1\n")
-            let fitsReg = getNextRegFn(regBox)
-            output.append("  " + fitsReg + " = icmp sle i64 " + lastStepReg + ", " + maxStepReg + "\n")
-            let strideFitsReg = getNextRegFn(regBox)
-            output.append("  " + strideFitsReg + " = select i1 " + stridePosReg + ", i1 " + fitsReg + ", i1 true\n")
-            let both1Reg = getNextRegFn(regBox)
-            output.append("  " + both1Reg + " = and i1 " + offsetLowReg + ", " + offsetHighReg + "\n")
-            let both2Reg = getNextRegFn(regBox)
-            output.append("  " + both2Reg + " = and i1 " + both1Reg + ", " + startLowReg + "\n")
-            let both3Reg = getNextRegFn(regBox)
-            output.append("  " + both3Reg + " = and i1 " + both2Reg + ", " + strideLowReg + "\n")
-            let both4Reg = getNextRegFn(regBox)
-            output.append("  " + both4Reg + " = and i1 " + both3Reg + ", " + strideFitsReg + "\n")
-            let inRangeReg = getNextRegFn(regBox)
-            output.append("  " + inRangeReg + " = or i1 " + emptyReg + ", " + both4Reg + "\n")
-            output.append("  ; bounds-range: " + plan.predArrays[predIndex] + "\n")
+            let nextAllReg = getNextRegFn(regBox)
+            output.append("  " + nextAllReg + " = and i1 " + allReg + ", " + fitsReg + "\n")
+            allReg = nextAllReg
+        }
+        predIndex = predIndex + 1
+    }
+    // A loop that never runs indexes nothing.
+    let emptyReg = getNextRegFn(regBox)
+    output.append("  " + emptyReg + " = icmp sge i64 " + startReg + ", " + endReg + "\n")
+    let inRangeReg = getNextRegFn(regBox)
+    output.append("  " + inRangeReg + " = or i1 " + emptyReg + ", " + allReg + "\n")
+    output.append("  ; bounds-range: " + plan.induction + "\n")
+    predIndex = 0
+    while predIndex < plan.predArrays.length() {
+        if boundsSnapshotNamed(plan.predArrays[predIndex]) >= 0 {
             pushBoundsPredicate(plan.predArrays[predIndex], plan.predKeys[predIndex], inRangeReg)
         }
         predIndex = predIndex + 1

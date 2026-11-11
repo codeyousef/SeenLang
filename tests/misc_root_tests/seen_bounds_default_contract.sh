@@ -103,7 +103,7 @@ expect_trap trap_while_snapshot 3 3 yes
 grep -rFq '; bounds-snapshot: values' "$TMP_DIR/trap_while_snapshot-fast-ir" ||
     fail 'trap_while_snapshot: loop did not snapshot its array'
 expect_trap trap_range_predicate 6 6 yes
-grep -rFq '; bounds-range: a' "$TMP_DIR/trap_range_predicate-fast-ir" ||
+grep -rFq '; bounds-range: k' "$TMP_DIR/trap_range_predicate-fast-ir" ||
     fail 'trap_range_predicate: loop did not get a range test'
 # Runtime-checked buffers: index and length.
 expect_trap trap_byte_array_get 3 1 no
@@ -227,7 +227,7 @@ if re.search(r'getelementptr inbounds %SeenArray, ptr %[0-9]+, i32 0, i32 [03]\n
 if 'bounds-snapshot' in functions['growing'] or guard not in functions['growing']:
     raise SystemExit('growing: a resizing loop must not snapshot and must keep its check')
 print('proved loops carry no bounds check; the shifted subscript keeps one')
-if functions['rangeDot'].count('; bounds-range:') != 2 or functions['rangeDot'].count('i1 false, i1') != 2:
+if functions['rangeDot'].count('; bounds-range: k') != 1 or functions['rangeDot'].count('i1 false, i1') != 2:
     raise SystemExit('rangeDot: expected a range test and an unswitchable check for both accesses')
 print('a non-resizing while loop checks against one snapshot length; a resizing loop reloads')
 print('a counted loop tests its index range once; its checks become unswitchable')
