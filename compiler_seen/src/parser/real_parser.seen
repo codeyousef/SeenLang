@@ -232,6 +232,9 @@ class StatementNode {
     var loopBody: BlockNode
     var line: Int
     var column: Int
+    // Borrow binding marker: "" for let/var/for, "ref" for `ref x = place`
+    // and `for ref x in c`. See docs/design/safety-syntax-ast.md.
+    var bindingKind: String
 
     static fun new() r: StatementNode {
         return StatementNode{
@@ -247,7 +250,8 @@ class StatementNode {
             loopCondition: ParserExpressionNode.new(),
             loopBody: BlockNode.new(),
             line: 0,
-            column: 0
+            column: 0,
+            bindingKind: ""
         }
     }
 }
@@ -341,6 +345,99 @@ fun getParserRecoveryErrorCount() r: Int {
 
 fun recordParserRecoveryError() r: Void {
     g_parserRecoveryErrorCount = g_parserRecoveryErrorCount + 1
+}
+
+// ---- Safety syntax (FEL-3127): docs/design/safety-syntax-ast.md ----
+// Lexical nesting depth of `region` blocks; `outside` is only a statement
+// keyword while this is positive.
+var g_parserRegionDepth: Int = 0
+
+// `ref x = place`: an exclusive borrow binding (kind stays "Let").
+fun statementIsRefBinding(stmt: StatementNode) r: Bool {
+    return stmt.kind == "Let" and stmt.bindingKind == "ref"
+}
+
+// `for ref x in c`: the loop variable borrows each element exclusively.
+fun statementIsRefLoop(stmt: StatementNode) r: Bool {
+    return stmt.kind == "ForIn" and stmt.bindingKind == "ref"
+}
+
+fun conventionDecoratorValue(decorators: Array<AnnotationNode>,
+    name: String) r: String {
+    var i = 0
+    while i < decorators.length() {
+        let decorator = decorators[i]
+        if decorator.name == name and decorator.arguments.length() > 0 {
+            return decorator.arguments[0]
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+fun conventionPrefixOfTypeName(typeName: String) r: String {
+    if typeName.startsWith("borrow:") { return "borrow" }
+    if typeName.startsWith("ref:") { return "ref" }
+    if typeName.startsWith("own:") { return "own" }
+    if typeName.startsWith("move:") { return "move" }
+    return ""
+}
+
+// "", "borrow", "ref", "own" or "move" as written on the parameter.
+fun parameterConvention(param: ParamNode) r: String {
+    return conventionPrefixOfTypeName(param.paramType.typeName)
+}
+
+// Convention written on the receiver: `fun m(ref this)` (recorded as the
+// internal decorator receiver_convention) or the older typed form
+// `fun m(ref this: Foo)` (kept as the first parameter). "" when none.
+fun functionReceiverConvention(function: FunctionNode) r: String {
+    let recorded = conventionDecoratorValue(function.decorators,
+        "receiver_convention")
+    if recorded != "" {
+        return recorded
+    }
+    if function.params.length() > 0 {
+        let first = function.params[0]
+        if first.name == "this" {
+            return conventionPrefixOfTypeName(first.paramType.typeName)
+        }
+    }
+    return ""
+}
+
+// Parser-trace summary of the safety constructs in a block, in source order:
+// " ref:x", " for_ref:x", " region", " outside", " promote".
+fun appendSafetyShapeOfBlock(block: BlockNode, out: StringBuilder) r: Void {
+    var i = 0
+    while i < block.statements.length() {
+        let stmt = block.statements[i]
+        if statementIsRefBinding(stmt) {
+            out.append(" ref:" + stmt.variableName)
+        }
+        if statementIsRefLoop(stmt) {
+            out.append(" for_ref:" + stmt.variableName)
+        }
+        if stmt.kind == "Region" {
+            out.append(" region")
+        }
+        if stmt.kind == "Outside" {
+            out.append(" outside")
+        }
+        if stmt.initializer.kind == "Call" and stmt.initializer.callee == "promote" {
+            out.append(" promote")
+        }
+        appendSafetyShapeOfBlock(stmt.thenBranch, out)
+        appendSafetyShapeOfBlock(stmt.elseBranch, out)
+        appendSafetyShapeOfBlock(stmt.loopBody, out)
+        i = i + 1
+    }
+}
+
+// "borrow" or "ref" for `r: borrow T` / `r: ref T`, else "". The return
+// TypeNode itself never carries the prefix.
+fun functionReturnConvention(function: FunctionNode) r: String {
+    return conventionDecoratorValue(function.decorators, "return_convention")
 }
 
 fun ensureUiArgListId(expr: ParserExpressionNode) r: String {
@@ -684,6 +781,254 @@ class RealParser {
         return false
     }
 
+    // ---- Safety syntax helpers (docs/design/safety-syntax-ast.md) ----
+
+    fun peekTokenTypeStrAt(offset: Int) r: String {
+        let idx = this.current + offset
+        if idx >= this.tokens.length() {
+            return this.tokens[this.tokens.length() - 1].getType().toString()
+        }
+        return this.tokens[idx].getType().toString()
+    }
+
+    fun peekTokenLineAt(offset: Int) r: Int {
+        let idx = this.current + offset
+        if idx >= this.tokens.length() {
+            return this.tokens[this.tokens.length() - 1].getLine()
+        }
+        return this.tokens[idx].getLine()
+    }
+
+    // Syntax errors for the safety constructs travel inside the AST as
+    // marker items (itemType "SyntaxError": name is the code, importPath[0]
+    // the message), so they share the lifetime of the tree. The frontend
+    // turns them into diagnostics before any other pass sees the tree.
+    fun reportSafetySyntax(line: Int, column: Int, code: String,
+        message: String) r: Void {
+        recordParserRecoveryError()
+        let errorItem = ItemNode.new()
+        errorItem.itemType = "SyntaxError"
+        errorItem.name = code
+        errorItem.importPath.push(message)
+        errorItem.line = line
+        errorItem.column = column
+        this.currentProgram.items.push(errorItem)
+    }
+
+    fun reportSafetySyntaxAtCurrent(code: String, message: String) r: Void {
+        let at = peek()
+        reportSafetySyntax(at.getLine(), at.getColumn(), code, message)
+    }
+
+    ///
+    Canonical English convention word spelled by the token at `offset`, or "".
+    The words stay contextual: both the keyword token (any language) and the
+    plain English spelling are accepted, and callers decide from what follows
+    whether the word is a convention or an ordinary name.
+    ///
+    fun conventionWordAt(offset: Int) r: String {
+        let idx = this.current + offset
+        if idx >= this.tokens.length() - 1 {
+            return ""
+        }
+        let value = this.tokens[idx].getValue()
+        if value == "" {
+            return ""
+        }
+        if value == "borrow" { return "borrow" }
+        if value == "ref" { return "ref" }
+        if value == "own" { return "own" }
+        if value == "move" { return "move" }
+        let typeStr = this.tokens[idx].getType().toString()
+        if typeStr == SeenTokenType.KeywordBorrow.toString() { return "borrow" }
+        if typeStr == SeenTokenType.KeywordRef.toString() { return "ref" }
+        if typeStr == SeenTokenType.KeywordOwn.toString() { return "own" }
+        if typeStr == SeenTokenType.KeywordMove.toString() { return "move" }
+        return ""
+    }
+
+    // Consume a parameter convention. A convention must be followed by the
+    // parameter name; otherwise the word is itself the parameter name.
+    fun matchParamConvention() r: String {
+        let word = conventionWordAt(0)
+        if word == "" {
+            return ""
+        }
+        if not checkNameLikeTokenAt(1) {
+            return ""
+        }
+        advance()
+        if conventionWordAt(0) != "" and checkNameLikeTokenAt(1) {
+            reportSafetySyntaxAtCurrent("E_SYNTAX_CONVENTION",
+                "a parameter takes one convention (borrow, ref or own); remove the second one")
+            advance()
+        }
+        return word
+    }
+
+    // `this`/`self` with no type annotation: `fun m(ref this)`.
+    fun checkUntypedReceiverName() r: Bool {
+        if isAtEnd() {
+            return false
+        }
+        let value = peekTokenValue()
+        if value != "this" and value != "self" {
+            return false
+        }
+        let nextValue = peekAt(1).getValue()
+        return nextValue == "," or nextValue == ")"
+    }
+
+    // Record `fun m(<convention> this)` on this.lastFunction. The receiver
+    // stays implicit, so it is not added to the parameter list.
+    fun recordReceiverConventionField(convention: String) r: Void {
+        if this.lastFunction.params.length() > 0 {
+            reportSafetySyntaxAtCurrent("E_SYNTAX_RECEIVER",
+                "the receiver must be the first parameter: write (" + convention + " this, ...)")
+            advance()
+            return
+        }
+        if functionReceiverConvention(this.lastFunction) != "" {
+            reportSafetySyntaxAtCurrent("E_SYNTAX_RECEIVER",
+                "a method has one receiver; remove the second one")
+            advance()
+            return
+        }
+        advance()
+        let receiverNote = AnnotationNode.new("receiver_convention")
+        receiverNote.addArgument(convention)
+        this.lastFunction.decorators.push(receiverNote)
+    }
+
+    ///
+    `r: borrow T` / `r: ref T`. Called with the cursor on the first token of
+    a return type. The word is a convention only when a type starts after it
+    on the same line, so a type that is itself named `ref` still parses.
+    The convention is recorded on this.lastFunction; the type stays plain.
+    ///
+    fun parseReturnConventionField() r: Void {
+        let word = conventionWordAt(0)
+        if word == "" {
+            return
+        }
+        if peekTokenLineAt(1) != peekTokenLineAt(0) {
+            return
+        }
+        let nextValue = peekAt(1).getValue()
+        if nextValue == "where" {
+            return
+        }
+        if nextValue != "(" and nextValue != "[" and not isIdentifierLikeTokenValue(nextValue) {
+            return
+        }
+        if word == "own" or word == "move" {
+            reportSafetySyntaxAtCurrent("E_SYNTAX_RETURN_CONVENTION",
+                "a return type takes borrow or ref only; a plain return type already hands the value to the caller")
+            advance()
+            return
+        }
+        advance()
+        let returnNote = AnnotationNode.new("return_convention")
+        returnNote.addArgument(word)
+        this.lastFunction.decorators.push(returnNote)
+    }
+
+    ///
+    Statement start `ref NAME = place` or `ref NAME: T = place`. Also true
+    for a bare `ref NAME` at the end of a line so the missing initialiser is
+    reported. `ref = 1`, `ref.f` and `ref(x)` stay ordinary expressions.
+    ///
+    fun checkRefBindingStart() r: Bool {
+        if conventionWordAt(0) != "ref" {
+            return false
+        }
+        if peekTokenLineAt(1) != peekTokenLineAt(0) {
+            return false
+        }
+        if not checkNameLikeTokenAt(1) {
+            return false
+        }
+        let afterValue = peekAt(2).getValue()
+        if afterValue == "=" or afterValue == ":" {
+            return true
+        }
+        if afterValue == "}" or afterValue == ";" {
+            return true
+        }
+        return peekTokenLineAt(2) != peekTokenLineAt(1)
+    }
+
+    // Shape checks the parser can decide alone; the borrow checker owns the
+    // rest (design 3.9).
+    fun validateRefBindingInitializer(initKind: String, line: Int,
+        column: Int, name: String) r: Void {
+        if initKind == "None" {
+            reportSafetySyntax(line, column, "E_SYNTAX_REF_BINDING",
+                "ref binding '" + name + "' needs a place to borrow: write ref " + name + " = place")
+            return
+        }
+        if initKind == "Literal" {
+            reportSafetySyntax(line, column, "E_SYNTAX_REF_BINDING",
+                "ref binding '" + name + "' cannot borrow a literal; a literal is a temporary, use let")
+        }
+    }
+
+    // `for ref NAME in ...`. `for ref in xs` keeps `ref` as the loop variable.
+    fun matchForRefPrefix() r: Bool {
+        if conventionWordAt(0) != "ref" {
+            return false
+        }
+        if not checkNameLikeTokenAt(1) {
+            return false
+        }
+        if peekTokenTypeStrAt(1) == SeenTokenType.KeywordIn.toString() {
+            return false
+        }
+        if peekAt(1).getValue() == "in" {
+            return false
+        }
+        advance()
+        if peekTokenTypeStrAt(1) != SeenTokenType.KeywordIn.toString() {
+            reportSafetySyntax(peekTokenLineAt(0), peek().getColumn(),
+                "E_SYNTAX_FOR_REF",
+                "expected 'in' after the loop variable: write for ref NAME in collection")
+        }
+        return true
+    }
+
+    // `outside` and its opening brace on one line, lexically inside a region.
+    fun checkOutsideBlockStart() r: Bool {
+        if g_parserRegionDepth <= 0 {
+            return false
+        }
+        if isAtEnd() {
+            return false
+        }
+        if peekTokenValue() != "outside" {
+            return false
+        }
+        if peekTokenLineAt(1) != peekTokenLineAt(0) {
+            return false
+        }
+        return peekAt(1).getValue() == "{"
+    }
+
+    // Parse an outside block; the cursor is on `outside`.
+    fun parseOutsideStatement() r: StatementNode {
+        let startTok = advance()
+        let stmt = StatementNode.new()
+        stmt.kind = "Outside"
+        stmt.line = startTok.getLine()
+        stmt.column = startTok.getColumn()
+        consume(SeenTokenType.LeftBrace, "Expected '{' after outside")
+        let savedRegionDepth = g_parserRegionDepth
+        g_parserRegionDepth = 0
+        parseBlockIntoField()
+        g_parserRegionDepth = savedRegionDepth
+        stmt.thenBranch = this.lastParsedBlock
+        return stmt
+    }
+
     fun looksLikeIntegerLiteral(tokenValue: String) r: Bool {
         if tokenValue == "" {
             return false
@@ -892,6 +1237,7 @@ class RealParser {
     `pendingDecorators` and attached to the next declaration that follows.
     ///
     fun parse() r: ProgramNode {
+        g_parserRegionDepth = 0
         this.currentProgram = ProgramNode.new()
         this.pendingDecorators = Array<AnnotationNode>()
         this.pendingSealedModifier = 0
@@ -1309,6 +1655,7 @@ class RealParser {
     full statement/expression trees just to register signatures.
     ///
     fun parseDeclarationsOnly() r: ProgramNode {
+        g_parserRegionDepth = 0
         this.currentProgram = ProgramNode.new()
         this.pendingDecorators = Array<AnnotationNode>()
         this.pendingSealedModifier = 0
@@ -2826,18 +3173,14 @@ class RealParser {
                 break
             }
             // Check for move/borrow/ref/own ownership qualifier
-            var paramOwnership = ""
-            if matchNameValue("move") {
-                paramOwnership = "move"
-            }
-            if paramOwnership == "" and matchNameValue("borrow") {
-                paramOwnership = "borrow"
-            }
-            if paramOwnership == "" and matchNameValue("ref") {
-                paramOwnership = "ref"
-            }
-            if paramOwnership == "" and matchNameValue("own") {
-                paramOwnership = "own"
+            var paramOwnership = matchParamConvention()
+            // Receiver convention without a type: fun m(ref this)
+            if paramOwnership != "" and checkUntypedReceiverName() {
+                recordReceiverConventionField(paramOwnership)
+                if checkToken(SeenTokenType.Comma) {
+                    advance()
+                }
+                continue
             }
             // Parameter names are name-like even when they spell `r`.
             // Return types are parsed only after the closing parenthesis,
@@ -3031,6 +3374,7 @@ class RealParser {
                                 this.lastFunction.returnType = parsedScratchTypeNode()
                             }
                             this.lastFunction.isStatic = true
+                            traceParsedFunctionShape("method", this.lastFunction)
                             classNode.methods.push(this.lastFunction)
                         }
                         classTokenHandled = true
@@ -3104,6 +3448,7 @@ class RealParser {
                             this.lastFunction.returnType = parsedScratchTypeNode()
                         }
                         this.lastFunction.isStatic = false
+                        traceParsedFunctionShape("method", this.lastFunction)
                         classNode.methods.push(this.lastFunction)
                         // trace
                         classTokenHandled = true
@@ -3304,6 +3649,7 @@ class RealParser {
                                 this.lastFunction.returnType = parsedScratchTypeNode()
                             }
                             this.lastFunction.isStatic = true
+                            traceParsedFunctionShape("method", this.lastFunction)
                             classNode.methods.push(this.lastFunction)
                         }
                         classIntoTokenHandled = true
@@ -3395,6 +3741,7 @@ class RealParser {
                         if sawAsyncInto == 1 {
                             this.lastFunction.isAsync = true
                         }
+                        traceParsedFunctionShape("method", this.lastFunction)
                         classNode.methods.push(this.lastFunction)
                         classIntoTokenHandled = true
                     }
@@ -3546,6 +3893,7 @@ class RealParser {
         if sawAsyncFlag == 1 {
             this.lastFunction.isAsync = true
         }
+        traceParsedFunctionShape("method", this.lastFunction)
         classNode.methods.push(this.lastFunction)
     }
 
@@ -3974,14 +4322,8 @@ class RealParser {
     }
 
     fun parseParam() r: ParamNode {
-        // Check for move/borrow ownership qualifier before parameter name
-        var ownership = ""
-        if matchNameValue("move") {
-            ownership = "move"
-        }
-        if ownership == "" and matchNameValue("borrow") {
-            ownership = "borrow"
-        }
+        // Check for move/borrow/ref/own ownership qualifier before parameter name
+        var ownership = matchParamConvention()
         if not checkNameLikeToken() {
             recordParserRecoveryError()
             return ParamNode.new()
@@ -4034,6 +4376,7 @@ class RealParser {
             if tok.getValue() == "r" or tok.getValue() == "seen_std.builtins.r" {
                 advance() // consume "r"
                 if matchTokenStr(SeenTokenType.Colon) {
+                    parseReturnConventionField()
                     parseTypeNodeIntoScratch()
                     return
                 }
@@ -4041,11 +4384,13 @@ class RealParser {
         }
         // Also support arrow syntax for compatibility
         if matchTokenStr(SeenTokenType.Arrow) {
+            parseReturnConventionField()
             parseTypeNodeIntoScratch()
             return
         }
         // Support colon return type syntax: fun foo(): Int { ... }
         if matchTokenStr(SeenTokenType.Colon) {
+            parseReturnConventionField()
             parseTypeNodeIntoScratch()
             return
         }
@@ -4105,6 +4450,22 @@ class RealParser {
             if firstStmt.expression.kind != "" and firstStmt.expression.kind != "None" {
                 msg = msg + " expr=" + firstStmt.expression.kind
             }
+        }
+
+        // Safety syntax as recorded on the AST (docs/design/safety-syntax-ast.md)
+        let receiverConvention = functionReceiverConvention(fn)
+        if receiverConvention != "" {
+            msg = msg + " receiver=" + receiverConvention
+        }
+        let returnConvention = functionReturnConvention(fn)
+        if returnConvention != "" {
+            msg = msg + " returns=" + returnConvention
+        }
+        let safetyShape = StringBuilder.new()
+        appendSafetyShapeOfBlock(fn.body, safetyShape)
+        let safetyText = safetyShape.toString()
+        if safetyText != "" {
+            msg = msg + " safety=[" + safetyText + " ]"
         }
 
         traceParse(msg)
@@ -4562,6 +4923,13 @@ class RealParser {
             this.currentBlock.statements.push(this.lastStatement)
             return
         }
+        // Borrow binding: ref x = place
+        if checkRefBindingStart() {
+            advance()
+            let refBindingStmt = parseRefBindingStatement()
+            this.currentBlock.statements.push(refBindingStmt)
+            return
+        }
         if matchTokenStr(SeenTokenType.KeywordReturn) {
             parseReturnStatementField()
             this.currentBlock.statements.push(this.lastStatement)
@@ -4653,6 +5021,12 @@ class RealParser {
             this.currentBlock.statements.push(regionStmt)
             return
         }
+        // outside block inside a region block
+        if checkOutsideBlockStart() {
+            let outsideStmt = parseOutsideStatement()
+            this.currentBlock.statements.push(outsideStmt)
+            return
+        }
         // unsafe block: consume keyword, parse body, set kind to "Unsafe"
         if matchTokenStr(SeenTokenType.KeywordUnsafe) {
             this.lastStatement.kind = "Unsafe"
@@ -4735,6 +5109,11 @@ class RealParser {
             }
         }
         if matchTokenStr(SeenTokenType.KeywordVar) { return parseVarStatement() }
+        // Borrow binding: ref x = place
+        if checkRefBindingStart() {
+            advance()
+            return parseRefBindingStatement()
+        }
         if matchTokenStr(SeenTokenType.KeywordReturn) {
             // trace
             return parseReturnStatement()
@@ -4834,6 +5213,9 @@ class RealParser {
         if checkToken(SeenTokenType.KeywordRegion) {
             advance()
             return parseRegionStatement()
+        }
+        if checkOutsideBlockStart() {
+            return parseOutsideStatement()
         }
         // unsafe block in parseStatement
         if matchTokenStr(SeenTokenType.KeywordUnsafe) {
@@ -4941,6 +5323,17 @@ class RealParser {
         return stmt
     }
 
+    // Parse `ref x = place` / `ref x: T = place`; `ref` is already consumed.
+    // The node is a "Let" with bindingKind "ref" so existing passes keep
+    // treating it as an immutable alias binding.
+    fun parseRefBindingStatement() r: StatementNode {
+        let stmt = parseLetStatement()
+        stmt.bindingKind = "ref"
+        validateRefBindingInitializer(stmt.initializer.kind, stmt.line,
+            stmt.column, stmt.variableName)
+        return stmt
+    }
+
     // Parse region block: region [strategy] [name] { body }
     fun parseRegionStatement() r: StatementNode {
         let stmt = StatementNode.new()
@@ -4978,7 +5371,9 @@ class RealParser {
         }
         // Parse body block
         consume(SeenTokenType.LeftBrace, "Expected '{' after region")
+        g_parserRegionDepth = g_parserRegionDepth + 1
         parseBlockIntoField()
+        g_parserRegionDepth = g_parserRegionDepth - 1
         stmt.thenBranch = this.lastParsedBlock
         return stmt
     }
@@ -5049,6 +5444,10 @@ class RealParser {
 
     fun parseForInStatementField() r: Void {
         this.lastStatement.kind = "ForIn"
+        // for ref x in c: the loop variable borrows each element exclusively
+        if matchForRefPrefix() {
+            this.lastStatement.bindingKind = "ref"
+        }
         // Parse loop variable name -- store in variableName (reuse existing field)
         let varToken = consume(SeenTokenType.Identifier, "Expected loop variable name after 'for'")
         this.lastStatement.variableName = varToken.getValue()
@@ -5411,6 +5810,9 @@ class RealParser {
 
     fun parseForInStatementInto(stmt: StatementNode) r: Void {
         stmt.kind = "ForIn"
+        if matchForRefPrefix() {
+            stmt.bindingKind = "ref"
+        }
         let varToken = consume(SeenTokenType.Identifier, "Expected loop variable name after 'for'")
         stmt.variableName = varToken.getValue()
         consume(SeenTokenType.KeywordIn, "Expected 'in' after loop variable")
@@ -5590,6 +5992,9 @@ class RealParser {
         let startTok = previous()
         stmt.line = startTok.getLine()
         stmt.column = startTok.getColumn()
+        if matchForRefPrefix() {
+            stmt.bindingKind = "ref"
+        }
         let varToken = consume(SeenTokenType.Identifier, "Expected loop variable name after 'for'")
         stmt.variableName = varToken.getValue()
         consume(SeenTokenType.KeywordIn, "Expected 'in' after loop variable")

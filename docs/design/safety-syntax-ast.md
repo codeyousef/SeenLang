@@ -187,19 +187,18 @@ tables still carry an inert `inout` entry; it maps to no token.
 ## 8. Keywords and other languages
 
 No token type was added. `ref`, `borrow`, `own` and `move` already had tokens
-and translations in `languages/*/*-keywords-memory.toml`. `outside`, `promote`
-and `link` are contextual identifiers; their translations are aliases in
+and translations in `languages/*/*-keywords-memory.toml`. `outside` and
+`promote` are contextual identifiers; their translations are aliases in
 `languages/*/*-builtins.toml`, the same mechanism that translates `this` and
-the return label `r`.
+the return label `r`. `link` and `Link` are left to work item L.
 
 | English | ar | es | ja | ru | zh |
 |---|---|---|---|---|---|
 | `ref` | `مرجع` | `referencia` | `参照` | `ссылка` | `引用` |
 | `borrow` | `استعر` | `prestar` | `借用` | `заимствовать` | `借用` |
 | `own` | `ملك` | `propio` | `所有` | `владение` | `拥有` |
-| `outside` | `خارج` | `fuera` | `外側` | `снаружи` | `外部` |
-| `promote` | `رقّ` | `promover` | `昇格` | `повысить` | `提升` |
-| `link` | `اربط` | `enlazar` | `連結` | `связать` | `链接` |
+| `outside` | `خارج` | `fuera` | `外側` | `снаружи` | `外面` |
+| `promote` | `ترقية` | `promover` | `昇格` | `повысить` | `提升` |
 
 ## 9. Diagnostics
 
