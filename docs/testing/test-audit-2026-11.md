@@ -29,16 +29,20 @@ Base commit: `9f64d18a`.
 | Prebuild-gate checks removed (run on every rebuild) | 8 |
 | Stage-1 acceptance work removed | 14 compile+run fixtures, 2 `seen test` invocations, 1 grep script (verify tier), 3 dead opt-in branches |
 
-**Estimated CI time saved:** about 15–25 minutes on the core acceptance leg,
-which carries all the removed run_fixture compiles and `seen test` runs. Each
-`--fast --no-cache` compile+run takes roughly 45–90 s under serial workers.
-About 3–6 minutes more come off the bootstrap leg: 25 oracle contracts that
-each ran a seeded fuzz loop plus a 35-run benchmark, and 8 prebuild checks. The
-10 dead upload steps cost seconds each.
+**Estimated CI time saved:** about 6–10 minutes per run, which is modest
+next to roughly 1.5 hours of wall clock.
 
-These are estimates. The only measured duration is the local quick-tier run
-recorded at the end of this file, and the quick tier skips the verify-only
-blocks.
+- **Core acceptance leg: about 4–6 minutes.** This covers 14 fixture
+  compile+runs and 2 `seen test` invocations. Fixture compiles measured a
+  median of 7 s (mean 10 s) on a heavily loaded machine. Each `seen test` run
+  compiles and runs a test program.
+- **Bootstrap leg: about 2–4 minutes.** This covers 23 oracle contracts, each
+  running a seeded fuzz loop, a 35-run benchmark and coverage measurement, plus
+  8 prebuild-gate checks that also run on every local rebuild.
+- **Upload steps:** the 10 dead steps cost seconds each.
+
+The larger win is maintenance. About 28K fewer lines, and CI edits no longer
+have to be mirrored into a frozen Python copy of the workflow.
 
 ## Commits
 
@@ -257,12 +261,31 @@ Each of these is important behaviour with no test that runs in CI.
   `seen_stage1_acceptance.sh`, `seen_prebuild_gates.sh` and
   `certify_gate0_clean_checkout.sh` exists. No tracked file outside
   `CHANGELOG.md` refers to a removed file.
-- **Static `ci_required.sh` portion** (`bash -n`/`py_compile` lists, unittests,
-  27 of 28 executed contracts): passes locally without a compiler. The one
-  failure, `seen_mapped_close_ownership.sh`, refuses to run outside the CI
-  containment scope, which is expected locally.
-- **Directly run:** the kept contracts touched by this audit (bootstrap
-  reproducibility, gate0, artifact pins, test instrumentation, build
-  instrumentation, error-API migration, test discovery, test migration,
-  reporters, compatibility manifest and runtime, production source policy)
-  pass.
+- **Static `ci_required.sh` portion:** the `bash -n`/`py_compile` lists, the
+  unittests and 27 of 28 executed contracts pass locally without a compiler.
+  The remaining one, `seen_mapped_close_ownership.sh`, refuses to run outside
+  the CI containment scope, which is expected locally. The kept contracts that
+  were edited also pass when run directly.
+- **Quick build and quick acceptance**
+  (`serial_quick_build.sh quick`, builder `seen-fel3112-dev`):
+  - The compiler built in 568 s and passed the hello-world smoke test.
+  - Quick acceptance (group `all`) then hit its hard-coded 1,800 s limit while
+    in the io-simd group, with machine load average about 20. Every script it
+    reached passed.
+  - Older quick runs in the main checkout finished in 1,216–1,494 s, but they
+    were on less loaded machines and had smaller suites, so they are not a
+    like-for-like baseline.
+- **Core group with a longer limit** (focused regression run of
+  `seen_stage1_acceptance.sh --tier quick --group core`, same compiler):
+  - All core scripts and 71 fixtures passed, as did the TEST-001B/TEST-001F
+    runner checks, the invalid-`--jobs` check and the CORE-REL-002
+    instrumented compile. This took 2,359 s under load.
+  - It then stopped when the CORE-REL-002 binary (built with `--coverage
+    --sanitize undefined`) crashed: UBSan SEGV in
+    `initializeValueProfRuntimeRecord` (seen_tee_common.c).
+  - The crash is unrelated to this audit. The block, its fixture, the compiler
+    source, the runtime and the stdlib are byte-identical to the base commit.
+    It is a pre-existing defect and is worth its own issue.
+  - Steps after it (CORE-REL-003 PGO/LTO, external package, about 12 compiler
+    unit fixtures, three scripts) were not reached in this run. None of them
+    was changed by the audit.
