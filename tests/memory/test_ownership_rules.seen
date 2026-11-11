@@ -10,6 +10,7 @@ import typechecker.ownership_rules.{placePathOf, placeRoot, placeIsRoot,
     placeIsPrefix, placesOverlap, initializerShape, initializerArmCount,
     initializerArmAt, initializerArmDiverges, bindingKindForInitializer,
     bindingKindMerge, bindingKindForParameter, effectiveParameterConvention,
+    callerViewParameterConvention,
     conventionTransfersOwnership, ownershipTypeIsCopy, bindingKindUnknown,
     bindingKindOwner, bindingKindBorrow, bindingKindMoveFromPlace,
     bindingKindMixed}
@@ -100,12 +101,26 @@ fun checkConventions() r: Void {
     expectText("move", effectiveParameterConvention("move", 2), "move")
     expectText("ref", effectiveParameterConvention("ref", 2), "ref")
     expectText("borrow", effectiveParameterConvention("borrow", 2), "borrow")
-    // A callee on the unmigrated list keeps the declared word.
-    expectText("unmigrated default", effectiveParameterConvention("", 0), "")
+    // The same holds for a callee on the unmigrated list: it is trusted to
+    // borrow until it is migrated and checked.
+    expectText("unmigrated default", effectiveParameterConvention("", 0), "borrow")
     expectText("unmigrated ref", effectiveParameterConvention("ref", 0), "ref")
+    expectText("unmigrated own", effectiveParameterConvention("own", 0), "own")
+    expectText("unmigrated move", effectiveParameterConvention("move", 0), "move")
+    // Only the older @move tracking of an unmigrated caller keeps the
+    // consume-by-default reading.
+    expectText("old caller default", callerViewParameterConvention("", 0), "")
+    expectText("old caller borrow", callerViewParameterConvention("borrow", 0), "borrow")
+    expectText("old caller own", callerViewParameterConvention("own", 0), "own")
+    expectText("checked caller default", callerViewParameterConvention("", 2), "borrow")
+    expectText("checked caller own", callerViewParameterConvention("own", 2), "own")
+    expectTrue("old caller unannotated transfers", conventionTransfersOwnership(
+        callerViewParameterConvention("", 0)))
+    expectTrue("unmigrated callee default keeps", not conventionTransfersOwnership(
+        effectiveParameterConvention("", 0)))
     expectTrue("own transfers", conventionTransfersOwnership("own"))
     expectTrue("move transfers", conventionTransfersOwnership("move"))
-    expectTrue("unannotated unmigrated transfers", conventionTransfersOwnership(""))
+    expectTrue("raw unannotated word transfers", conventionTransfersOwnership(""))
     expectTrue("borrow keeps", not conventionTransfersOwnership("borrow"))
     expectTrue("ref keeps", not conventionTransfersOwnership("ref"))
     expectTrue("default keeps", not conventionTransfersOwnership(
@@ -114,7 +129,9 @@ fun checkConventions() r: Void {
     expectInt("move parameter owns", bindingKindForParameter("move"), 1)
     expectInt("borrow parameter borrows", bindingKindForParameter("borrow"), 2)
     expectInt("ref parameter borrows", bindingKindForParameter("ref"), 2)
-    expectInt("unannotated unmigrated parameter", bindingKindForParameter(""), 0)
+    expectInt("raw unannotated word has no kind", bindingKindForParameter(""), 0)
+    expectInt("unannotated parameter borrows", bindingKindForParameter(
+        effectiveParameterConvention("", 2)), 2)
 }
 
 fun probeSource() r: String {
