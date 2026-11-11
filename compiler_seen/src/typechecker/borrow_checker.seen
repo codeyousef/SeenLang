@@ -115,6 +115,9 @@ class BorrowCheck {
     var functionNodes: Array<FunctionNode>
     var classNames: Array<String>
     var classNodes: Array<ClassNode>
+    // Callees resolved through the registry, by lookup key.
+    var calleeKeys: Array<String>
+    var calleeCache: Array<BorrowCallee>
     // Current function.
     var functionName: String
     var functionCanonical: String
@@ -181,6 +184,8 @@ class BorrowCheck {
             functionNodes: Array<FunctionNode>(),
             classNames: Array<String>(),
             classNodes: Array<ClassNode>(),
+            calleeKeys: Array<String>(),
+            calleeCache: Array<BorrowCallee>(),
             functionName: "",
             functionCanonical: "",
             ownerClass: "",
@@ -1573,7 +1578,36 @@ fun bcRegistryConvention(bc: BorrowCheck, canonical: String, name: String)
 }
 
 // Callee declared in another module, known only through the registry.
+// Registry lookups scan every declaration of the program, so the answer is
+// remembered per module.
 fun bcCalleeFromRegistry(bc: BorrowCheck, qualified: String,
+    argumentCount: Int, isMethod: Bool, display: String) r: BorrowCallee {
+
+    var key = qualified + "/" + argumentCount.toString()
+    if isMethod { key = key + "/m" }
+    var cached = 0
+    while cached < bc.calleeKeys.length() {
+        if bc.calleeKeys[cached] == key {
+            let hit = bc.calleeCache[cached]
+            let copy = BorrowCallee.new(display)
+            copy.known = hit.known
+            copy.receiver = hit.receiver
+            copy.parameters = hit.parameters
+            copy.fallbackParameter = hit.fallbackParameter
+            copy.result = hit.result
+            copy.returnType = hit.returnType
+            return copy
+        }
+        cached = cached + 1
+    }
+    let resolved = bcCalleeFromRegistryUncached(bc, qualified,
+        argumentCount, isMethod, display)
+    bc.calleeKeys.push(key)
+    bc.calleeCache.push(resolved)
+    return resolved
+}
+
+fun bcCalleeFromRegistryUncached(bc: BorrowCheck, qualified: String,
     argumentCount: Int, isMethod: Bool, display: String) r: BorrowCallee {
 
     let callee = BorrowCallee.new(display)
