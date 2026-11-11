@@ -34,3 +34,40 @@ fun leaveBoundsProof(scope: BoundsProofScope) r: Void {
     let plan: BoundsProofPlan = scope.plan
     plan.free(); scope.free()
 }
+
+// Loop array snapshots: one length and data pointer register per array name,
+// valid only inside the loop that planLoopArraySnapshot accepted.
+var g_snapshotNames: Array<String> = Array<String>()
+var g_snapshotLens: Array<String> = Array<String>()
+var g_snapshotDatas: Array<String> = Array<String>()
+fun boundsSnapshotMark() r: Int { return g_snapshotNames.length() }
+fun pushBoundsSnapshot(name: String, lenReg: String, dataReg: String) r: Void {
+    g_snapshotNames.push(name)
+    g_snapshotLens.push(lenReg)
+    g_snapshotDatas.push(dataReg)
+}
+fun popBoundsSnapshots(mark: Int) r: Void {
+    while g_snapshotNames.length() > mark {
+        g_snapshotNames.pop()
+        g_snapshotLens.pop()
+        g_snapshotDatas.pop()
+    }
+}
+fun boundsSnapshotNamed(name: String) r: Int {
+    var i = g_snapshotNames.length() - 1
+    while i >= 0 {
+        if g_snapshotNames[i] == name { return i }
+        i = i - 1
+    }
+    return -1
+}
+fun boundsSnapshotFor(borrow array: ParserExpressionNode) r: Int {
+    if g_snapshotNames.length() == 0 { return -1 }
+    if array.kind != "Variable" and array.kind != "VarExpr" { return -1 }
+    var name: String = array.variableName
+    if name == "" { name = array.literalValue }
+    if name == "" { return -1 }
+    return boundsSnapshotNamed(name)
+}
+fun boundsSnapshotLen(index: Int) r: String { return g_snapshotLens[index] }
+fun boundsSnapshotData(index: Int) r: String { return g_snapshotDatas[index] }

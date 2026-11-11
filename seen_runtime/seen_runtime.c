@@ -3185,6 +3185,17 @@ static void seen_bounds_strict_fail(const char* what, int64_t idx, int64_t len) 
             seen_bounds_strict_fail((what), (int64_t)(idx), (int64_t)(len)); \
     } while (0)
 
+// Range [start, end) taken by substring and slice operations.
+static void seen_bounds_range_check(const char* what, int64_t start, int64_t end, int64_t len) {
+    if (!g_seen_bounds_strict) return;
+    if (start < 0 || end > len || start > end) {
+        fflush(stdout);
+        fprintf(stderr, "PANIC: range out of bounds: start=%lld, end=%lld, length=%lld (%s)\n",
+                (long long)start, (long long)end, (long long)len, what);
+        abort();
+    }
+}
+
 // Insertion accepts idx == len (append).
 #define SEEN_BOUNDS_STRICT_CHECK_INSERT(what, idx, len) \
     do { \
@@ -3608,6 +3619,7 @@ void seen_byte_array_fill(void* handle, int64_t value) {
 void* seen_byte_array_slice(void* handle, int64_t start, int64_t end) {
     SeenByteArray* bytes = (SeenByteArray*)handle;
     if (!bytes) return seen_byte_array_new(0);
+    seen_bounds_range_check("ByteArray.slice", start, end, bytes->len);
     if (start < 0) start = 0;
     if (end > bytes->len) end = bytes->len;
     if (end < start) end = start;
@@ -4342,6 +4354,7 @@ SeenString seen_substring(SeenString s, int64_t start, int64_t end) {
         fprintf(stderr, "[RUNTIME ERROR] seen_substring: NULL data with len=%ld\n", (long)s.len);
         abort();
     }
+    seen_bounds_range_check("String.substring", start, end, s.len);
     if (start < 0) start = 0;
     if (end > s.len) end = s.len;
     if (start >= end) {

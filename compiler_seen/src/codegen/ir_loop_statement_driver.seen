@@ -1,3 +1,5 @@
+import codegen.ir_bounds_proof.{planLoopArraySnapshot}
+import codegen.ir_bounds_proof_state.{boundsSnapshotMark, boundsSnapshotNamed, pushBoundsSnapshot, popBoundsSnapshots}
 import codegen.source_coverage_state.{coverSourceBranch, sourceCoverageActive}
 import codegen.simd_report.{appendBoundsLoopRecord}
 // ir_loop_statement_driver.seen - while and for-in statement lowering.
@@ -372,6 +374,55 @@ fun tryEmitMemcpyOptimizedWhileLoopState(
     return MemcpyWhileDriverResult.new(true, newLoopsOptimized)
 }
 
+// Load one length and data pointer per array the loop cannot resize (see
+// planLoopArraySnapshot). A null array snapshots as length 0, so every
+// access to it fails its check instead of dereferencing null.
+fun emitLoopArraySnapshotsState(output: StringBuilder, stmt: StatementNode,
+    varNames: Array<String>, varRegs: Array<String>, varTypes: Array<String>)
+    r: Void {
+
+    if getFeatureBoundsCheckEnabledImpl() == 0 { return }
+    let active = getBoundedActiveVarCountWithGlobalStateImpl(varNames)
+    let arrays = planLoopArraySnapshot(stmt, varNames, varTypes, active)
+    var arrayIndex = 0
+    while arrayIndex < arrays.length() {
+        let name = arrays[arrayIndex]
+        let varIdx = findActiveVariableIndexImpl(varNames, active, name)
+        if varIdx >= 0 and boundsSnapshotNamed(name) < 0 and
+            mapTypeState(varTypes[varIdx]) == "ptr" {
+            let arrayReg = emitLocalVariableLoadImpl(output,
+                getFeatureRegBoxImpl(), "ptr", varRegs[varIdx])
+            let nullReg = getNextRegFn(getFeatureRegBoxImpl())
+            let suffix = nullReg.substring(1, nullReg.length())
+            let loadLabel = "snap_load_" + suffix
+            let nullLabel = "snap_null_" + suffix
+            let doneLabel = "snap_done_" + suffix
+            output.append("  " + nullReg + " = icmp eq ptr " + arrayReg + ", null\n")
+            output.append("  br i1 " + nullReg + ", label %" + nullLabel + ", label %" + loadLabel + "\n")
+            output.append(loadLabel + ":\n")
+            let lenPtrReg = getNextRegFn(getFeatureRegBoxImpl())
+            output.append("  " + lenPtrReg + " = getelementptr inbounds %SeenArray, ptr " + arrayReg + ", i32 0, i32 0\n")
+            let lenReg = getNextRegFn(getFeatureRegBoxImpl())
+            output.append("  " + lenReg + " = load i64, ptr " + lenPtrReg + ", !tbaa !108, !range !187\n")
+            let dataPtrPtrReg = getNextRegFn(getFeatureRegBoxImpl())
+            output.append("  " + dataPtrPtrReg + " = getelementptr inbounds %SeenArray, ptr " + arrayReg + ", i32 0, i32 3\n")
+            let dataReg = getNextRegFn(getFeatureRegBoxImpl())
+            output.append("  " + dataReg + " = load ptr, ptr " + dataPtrPtrReg + ", !tbaa !104\n")
+            output.append("  br label %" + doneLabel + "\n")
+            output.append(nullLabel + ":\n")
+            output.append("  br label %" + doneLabel + "\n")
+            output.append(doneLabel + ":\n")
+            let lenPhiReg = getNextRegFn(getFeatureRegBoxImpl())
+            output.append("  " + lenPhiReg + " = phi i64 [ " + lenReg + ", %" + loadLabel + " ], [ 0, %" + nullLabel + " ]\n")
+            let dataPhiReg = getNextRegFn(getFeatureRegBoxImpl())
+            output.append("  " + dataPhiReg + " = phi ptr [ " + dataReg + ", %" + loadLabel + " ], [ null, %" + nullLabel + " ]\n")
+            output.append("  ; bounds-snapshot: " + name + "\n")
+            pushBoundsSnapshot(name, lenPhiReg, dataPhiReg)
+        }
+        arrayIndex = arrayIndex + 1
+    }
+}
+
 fun generateWhileStatementState(ctx: CodegenLoweringContext,
     output: StringBuilder, stmt: StatementNode, varNames: Array<String>,
     varRegs: Array<String>, varTypes: Array<String>,
@@ -434,6 +485,8 @@ fun generateWhileStatementState(ctx: CodegenLoweringContext,
         mlLogDecision("break-flag", "early-exit", breakFlagVar)
     }
 
+    let snapshotMark = boundsSnapshotMark()
+    emitLoopArraySnapshotsState(output, stmt, varNames, varRegs, varTypes)
     output.append("  br label %" + loopContext.condLabel + "\n")
     output.append(loopContext.condLabel + ":\n")
     cseClear()
@@ -460,6 +513,7 @@ fun generateWhileStatementState(ctx: CodegenLoweringContext,
             ", !llvm.loop !" + loopContext.loopMetaIdStr + "\n")
     }
     emitFunctionBodyLoopEndLabelImpl(output, loopContext.endLabel)
+    popBoundsSnapshots(snapshotMark)
     cseClear()
     setBlockTerminatedWithGlobalStateImpl(false)
 

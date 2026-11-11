@@ -133,6 +133,23 @@ fun emitTypedArrayIndexAccessImpl(output: StringBuilder,
     return ""
 }
 
+// Element read through a data pointer already in a register (loop snapshot).
+fun emitArrayElementLoadAtDataImpl(output: StringBuilder, regBox: Array<Int>,
+    arrayType: String, dataPtrReg: String, indexReg: String) r: String {
+    var elementLlvm = ""
+    var tbaa = ""
+    if arrayType == "Array<Int>" { elementLlvm = "i64"; tbaa = "!105" }
+    if arrayType == "Array<Float>" { elementLlvm = "double"; tbaa = "!106" }
+    if elementLlvm == "" { return "" }
+    let elemPtrReg = getNextRegFn(regBox)
+    output.append("  " + elemPtrReg + " = getelementptr inbounds nuw " + elementLlvm + ", ptr " +
+        dataPtrReg + ", i64 " + indexReg + "\n")
+    let resultReg = getNextRegFn(regBox)
+    output.append("  " + resultReg + " = load " + elementLlvm + ", ptr " + elemPtrReg +
+        ", align 8, !tbaa " + tbaa + "\n")
+    return resultReg
+}
+
 fun emitFallbackIndexElementAccessImpl(output: StringBuilder,
     regBox: Array<Int>, arrayReg: String, indexReg: String,
     elementType: String, isDataElement: Int, isClassElement: Int)

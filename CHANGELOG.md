@@ -640,12 +640,16 @@ Foundations**.
   element type, `for` iteration over an array that the body shrinks,
   `Array.get`/`set`/`swap`, `String.byteAt`/`charAt`/`charCodeAt`, and the
   runtime-backed `Vec`, `SmallVec`, `ByteArray` and primitive buffers. A negative
-  index is out of range. Code that relied on an out-of-range `get` or `byteAt`
+  index is out of range. `String.substring` and `ByteArray.slice` stop the
+  program when the range starts below 0, ends past the end, or starts after it
+  ends, instead of clamping. Code that relied on an out-of-range `get` or `byteAt`
   returning 0, or on `values[values.length()] = x` appending, must test the
   length or call `push`.
   There is no flag to turn the checks off; `--bounds-check` is still accepted
   and changes nothing about them. A `for i in 0..values.length()` loop over a
-  numeric array pays nothing for `values[i]`. Any other measured hot loop can
+  numeric array pays nothing for `values[i]`. A `while` loop that calls nothing
+  but math intrinsics cannot resize its arrays, so it loads each numeric array's
+  length and data pointer once and checks every access against that length. Any other measured hot loop can
   index the raw element pointer inside `unsafe`, which has no length and is not
   checked: `unsafe { let data: *Int = values.data(); data[i] }` (FEL-3115).
 - Queue version-branch CI behind its active run so publishing acceptance fixes

@@ -365,8 +365,11 @@ The analysis caps nesting at 32, visited expressions at 1024, and body
 statements at 128. Unsupported cases retain checks. Other subscripts, such as
 `values[i - 1]`, retain their own guards even inside an otherwise proved loop.
 Checked builds also retain guards for legacy bulk-loop transforms and refresh
-bounds before each mutable array iteration fetch. No build flag removes the
-checks. A measured hot loop that cannot use the proved form indexes the raw
+bounds before each mutable array iteration fetch. A `while` loop whose
+condition and body contain only scalar numeric code, element reads and writes,
+`swap` and math intrinsics (no other calls, no array rebinding) loads each
+numeric array's length and data pointer once before the loop and checks every
+access against that length. No build flag removes the checks. A measured hot loop that cannot use the proved form indexes the raw
 element pointer inside `unsafe`:
 `unsafe { let data: *Int = values.data(); total = total + data[i] }`.
 

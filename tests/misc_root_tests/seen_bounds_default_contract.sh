@@ -69,6 +69,18 @@ expect_trap() {
     grep -F 'index out of bounds' "$log" | head -n 1
 }
 
+# expect_range_trap <fixture> <start> <end> <length>
+expect_range_trap() {
+    local name=$1 log="$TMP_DIR/$1-fast.log"
+    build "$name"
+    run "$name"
+    [ "$RUN_STATUS" -ne 0 ] || fail "$name: out-of-range range exited 0"
+    ! grep -Fq 'unreachable' "$log" || fail "$name: execution continued past the range"
+    grep -Fq "range out of bounds: start=$2, end=$3, length=$4" "$log" ||
+        fail "$name: missing start=$2, end=$3, length=$4 in the message"
+    grep -F 'range out of bounds' "$log" | head -n 1
+}
+
 # Compiler-emitted checks: index, length and source location.
 expect_trap trap_array_int_read 5 2 yes
 expect_trap trap_array_int_write 5 2 yes
@@ -83,10 +95,16 @@ expect_trap trap_array_set_method 5 2 yes
 expect_trap trap_string_byte_at 5 4 yes
 expect_trap trap_string_char_at 5 4 yes
 expect_trap trap_for_in_shrink 1 0 yes
+expect_trap trap_while_snapshot 3 3 yes
+grep -rFq '; bounds-snapshot: values' "$TMP_DIR/trap_while_snapshot-fast-ir" ||
+    fail 'trap_while_snapshot: loop did not snapshot its array'
 # Runtime-checked buffers: index and length.
 expect_trap trap_byte_array_get 3 1 no
 expect_trap trap_byte_array_set 3 1 no
 expect_trap trap_int32_buffer_get 3 1 no
+# Ranges taken by substring and slice.
+expect_range_trap trap_substring 2 9 4
+expect_range_trap trap_byte_array_slice 1 5 2
 
 # The build carries the compiler-emitted guard and strict runtime accessors.
 default_ir="$TMP_DIR/trap_array_int_read-fast-ir"
@@ -158,10 +176,10 @@ functions = {}
 for path in sorted(Path(sys.argv[1]).glob('*.ll')):
     for match in re.finditer(r'^define [^\n]+\n.*?^}', path.read_text(), re.MULTILINE | re.DOTALL):
         header = match[0].splitlines()[0]
-        for name in ('provedSum', 'provedScale', 'shiftedSum'):
+        for name in ('provedSum', 'provedScale', 'shiftedSum', 'snapshotSum', 'growing'):
             if name in header:
                 functions[name] = match[0]
-missing = {'provedSum', 'provedScale', 'shiftedSum'} - set(functions)
+missing = {'provedSum', 'provedScale', 'shiftedSum', 'snapshotSum', 'growing'} - set(functions)
 if missing:
     raise SystemExit(f'missing fixture functions: {sorted(missing)}')
 guard = 'call void @seen_bounds_fail('
@@ -172,7 +190,18 @@ for name, marker in (('provedSum', 'read'), ('provedScale', 'write')):
         raise SystemExit(f'{name}: proved loop still carries a bounds check')
 if guard not in functions['shiftedSum']:
     raise SystemExit('shiftedSum: shifted subscript lost its bounds check')
+for marker in ('; bounds-snapshot: a', '; bounds-snapshot: b'):
+    if marker not in functions['snapshotSum']:
+        raise SystemExit(f'snapshotSum: missing {marker}')
+if functions['snapshotSum'].count(guard) != 3:
+    raise SystemExit('snapshotSum: expected one check per access (3)')
+loop_body = functions['snapshotSum'].split('bounds-snapshot: b', 1)[1]
+if re.search(r'getelementptr inbounds %SeenArray, ptr %[0-9]+, i32 0, i32 [03]\n', loop_body):
+    raise SystemExit('snapshotSum: loop body still reloads an array header')
+if 'bounds-snapshot' in functions['growing'] or guard not in functions['growing']:
+    raise SystemExit('growing: a resizing loop must not snapshot and must keep its check')
 print('proved loops carry no bounds check; the shifted subscript keeps one')
+print('a non-resizing while loop checks against one snapshot length; a resizing loop reloads')
 PY
 
 echo 'PASS: FEL-3115 out-of-range reads and writes trap, in-range code is unaffected, no build-wide opt-out exists and proved loops are unchecked'
