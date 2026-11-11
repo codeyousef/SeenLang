@@ -228,6 +228,7 @@ typedef struct SeenLinkSegment {
     uint32_t slot_count;
     uint32_t carved;
     uint32_t reserved0;
+    uint64_t stride_reciprocal;                  // floor(2^40 / stride) + 1
     size_t bytes;                                // charged to the budget
     uint16_t unretired[SEEN_LINK_MAX_UNITS];     // per reclaim unit
 } SeenLinkSegment;
@@ -435,14 +436,11 @@ static inline size_t seen_link_class_stride(unsigned class_index) {
     return (size_t)1 << (SEEN_LINK_DEDICATED_SHIFT + (class_index - SEEN_LINK_DEDICATED_FIRST));
 }
 
-// Class for `size` payload bytes. `align16` requests a stride that is a
-// multiple of 16 (all mid and dedicated strides are).
-static inline unsigned seen_link_class_for(int64_t size, int align16) {
-    if (size < 8) size = 8;
-    if (SEEN_LINK_LIKELY(size <= SEEN_LINK_SMALL_MAX)) {
-        int64_t payload = align16 ? ((size + 8 + 15) & ~(int64_t)15) - 8 : (size + 7) & ~(int64_t)7;
-        if (payload <= SEEN_LINK_SMALL_MAX) return (unsigned)(payload / 8) - 1;
-    }
+// Classes above the small range (rare; kept out of line).
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+static unsigned seen_link_class_for_large(int64_t size) {
     uint64_t need = (uint64_t)size + 8;
     for (unsigned i = 0; i < SEEN_LINK_MID_CLASSES; i++) {
         if (need <= seen_link_mid_strides[i]) return SEEN_LINK_SMALL_CLASSES + i;
@@ -454,6 +452,20 @@ static inline unsigned seen_link_class_for(int64_t size, int align16) {
     }
     seen_link_raw_oom("link allocator (object too large)", size);
     return 0;
+}
+
+// Class for `size` payload bytes. `align16` requests a stride that is a
+// multiple of 16 (all mid and dedicated strides are).
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((always_inline))
+#endif
+static inline unsigned seen_link_class_for(int64_t size, int align16) {
+    if (size < 8) size = 8;
+    if (SEEN_LINK_LIKELY(size <= SEEN_LINK_SMALL_MAX)) {
+        int64_t payload = align16 ? ((size + 8 + 15) & ~(int64_t)15) - 8 : (size + 7) & ~(int64_t)7;
+        if (SEEN_LINK_LIKELY(payload <= SEEN_LINK_SMALL_MAX)) return (unsigned)(payload / 8) - 1;
+    }
+    return seen_link_class_for_large(size);
 }
 
 static unsigned seen_link_unit_shift(void) {
@@ -496,6 +508,7 @@ static SeenLinkSegment* seen_link_segment_create(SeenLinkHeap* heap, unsigned cl
     segment->stride = (uint32_t)(dedicated ? 0 : stride);
     segment->slot_count = dedicated ? 1 : (uint32_t)((bytes - SEEN_LINK_FIRST_SLOT) / stride);
     segment->carved = 0;
+    segment->stride_reciprocal = dedicated ? 0 : (((uint64_t)1 << 40) / stride) + 1;
     segment->bytes = bytes;
     if (!dedicated) {
         unsigned shift = segment->unit_shift;
@@ -567,27 +580,26 @@ static void seen_link_not_an_object(void* object, const char* operation) {
 }
 
 // The segment of a carved slot, or abort. Every pointer the allocator ever
-// returned passes; anything else is rejected, though a pointer far outside
-// any link segment may fault on the segment-header read instead.
+// returned passes; any other address inside a link segment is rejected. A
+// pointer outside every link segment may fault on the segment-header read
+// instead of reaching the message (compiler-emitted frees only pass owners).
+//
+// One test covers both kinds of segment: a dedicated segment stores stride 0
+// and reciprocal 0, so index is 0 and `index * stride == offset` holds only
+// for its single object. Strides are multiples of 8 and the first object is
+// 16-byte aligned, so the same test also rejects misaligned pointers.
+// offset < 2^18 and stride >= 16, so (offset * reciprocal) >> 40 is exactly
+// offset / stride (the error stays below 1 while offset < 2^40 / stride).
 static inline SeenLinkSegment* seen_link_segment_of(void* object, const char* operation) {
     uintptr_t address = (uintptr_t)object;
-    if (SEEN_LINK_UNLIKELY((address & 7) != 0)) seen_link_not_an_object(object, operation);
     SeenLinkSegment* segment =
         (SeenLinkSegment*)(address & ~(uintptr_t)(SEEN_LINK_SEGMENT_BYTES - 1));
-    if (SEEN_LINK_UNLIKELY(segment->magic != SEEN_LINK_SEGMENT_MAGIC)) {
-        seen_link_not_an_object(object, operation);
-    }
     uintptr_t first = (uintptr_t)segment + SEEN_LINK_SEGMENT_HEADER;
-    if (SEEN_LINK_UNLIKELY(address < first)) seen_link_not_an_object(object, operation);
-    if (segment->dedicated) {
-        if (SEEN_LINK_UNLIKELY(address != first || segment->carved == 0)) {
-            seen_link_not_an_object(object, operation);
-        }
-        return segment;
-    }
-    uint32_t offset = (uint32_t)(address - first);     // < segment size
-    if (SEEN_LINK_UNLIKELY(offset % segment->stride != 0 ||
-        offset / segment->stride >= segment->carved)) {
+    uint64_t offset = (uint64_t)(address - first);
+    uint64_t index = (offset * segment->stride_reciprocal) >> 40;
+    if (SEEN_LINK_UNLIKELY((segment->magic != SEEN_LINK_SEGMENT_MAGIC) |
+        (address < first) | (index * segment->stride != offset) |
+        (index >= segment->carved))) {
         seen_link_not_an_object(object, operation);
     }
     return segment;

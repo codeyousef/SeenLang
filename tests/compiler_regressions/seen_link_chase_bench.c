@@ -18,7 +18,10 @@
 
 void* seen_pool_alloc(int64_t size);
 
-enum { N = 1 << 20, ROUNDS = 7 };
+#ifndef CHASE_SHIFT
+#define CHASE_SHIFT 20
+#endif
+enum { N = 1 << CHASE_SHIFT, ROUNDS = 7 };
 
 typedef struct IndexNode { int64_t value; int64_t next; } IndexNode;
 typedef struct PtrNode { int64_t value; struct PtrNode* next; } PtrNode;
