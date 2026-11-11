@@ -992,6 +992,14 @@ static void seen_link_raw_oom(const char* context, int64_t bytes) {
     abort();
 }
 
+static void seen_link_raw_uncharge(size_t bytes) {
+    seen_memory_release_reservation((int64_t)bytes);
+}
+
+static int seen_link_raw_recharge(size_t bytes) {
+    return seen_memory_try_reserve_bytes((int64_t)bytes) != 0;
+}
+
 /* Called by every runtime free while this thread has a live routed region.
  * Returns 1 when the pointer is region-owned: the caller must then not free
  * it. Region memory is charged to the budget per chunk, but release paths

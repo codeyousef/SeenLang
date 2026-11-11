@@ -244,10 +244,10 @@ static void test_pins(void) {
 
     // Saturation: the 32768th shared pin panics instead of touching the
     // exclusive bit.
-    for (int i = 0; i < SEEN_LINK_PIN_SHARED_MAX; i++) seen_link_object_pin_shared(node);
+    for (unsigned i = 0; i < SEEN_LINK_PIN_SHARED_MAX; i++) seen_link_object_pin_shared(node);
     CHECK(PANICS_WITH("link.borrowed", seen_link_object_pin_shared(node)));
     CHECK(strstr(panic_message, "saturated") != NULL);
-    for (int i = 0; i < SEEN_LINK_PIN_SHARED_MAX; i++) seen_link_release_shared(node);
+    for (unsigned i = 0; i < SEEN_LINK_PIN_SHARED_MAX; i++) seen_link_release_shared(node);
 
     seen_link_free(node);
     CHECK(seen_link_is_alive(link) == 0);

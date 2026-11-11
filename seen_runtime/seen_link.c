@@ -42,7 +42,13 @@
 static void* seen_link_raw_alloc(size_t bytes);            // NULL on failure
 static void seen_link_raw_free(void* pointer, size_t bytes);
 static void seen_link_raw_oom(const char* context, int64_t bytes);
+// Take `bytes` out of the memory budget without freeing (memory parked in a
+// cache), and put them back (0 when the budget refuses).
+__attribute__((unused)) static void seen_link_raw_uncharge(size_t bytes);
+__attribute__((unused)) static int seen_link_raw_recharge(size_t bytes);
 #else
+__attribute__((unused)) static void seen_link_raw_uncharge(size_t bytes) { (void)bytes; }
+__attribute__((unused)) static int seen_link_raw_recharge(size_t bytes) { (void)bytes; return 1; }
 static void* seen_link_raw_alloc(size_t bytes) { return malloc(bytes ? bytes : 1); }
 static void seen_link_raw_free(void* pointer, size_t bytes) {
     (void)bytes;
@@ -564,13 +570,95 @@ static inline int seen_route_valid_alignment(int64_t alignment) {
     return alignment >= 1 && alignment <= 65536 && (alignment & (alignment - 1)) == 0;
 }
 
+// Per-thread cache of released overflow chunks. Large chunks come from mmap,
+// so without it every region that outgrows its first chunk pays a page fault
+// per 4 KiB again. Parked chunks are not charged to the memory budget. The
+// cache is bounded and is freed when the thread exits (POSIX; there is no
+// cache on Windows, where the thread-exit hook is unavailable).
+#define SEEN_ROUTE_CACHE_MAX_BYTES  ((size_t)16 << 20)
+#define SEEN_ROUTE_CACHE_MAX_CHUNKS 16
+
+#if !defined(_WIN32)
+static _Thread_local SeenRouteChunk* seen_route_cache_tls;
+static _Thread_local size_t seen_route_cache_bytes_tls;
+static _Thread_local int seen_route_cache_count_tls;
+static pthread_key_t seen_route_cache_key;
+static pthread_once_t seen_route_cache_key_once = PTHREAD_ONCE_INIT;
+
+static void seen_route_cache_drop(void* unused) {
+    (void)unused;
+    SeenRouteChunk* chunk = seen_route_cache_tls;
+    seen_route_cache_tls = NULL;
+    seen_route_cache_bytes_tls = 0;
+    seen_route_cache_count_tls = 0;
+    while (chunk) {
+        SeenRouteChunk* next = chunk->older;
+        // Parked chunks carry no budget charge: put it back so the ordinary
+        // free path can take it off again.
+        size_t bytes = chunk->bytes;
+        if (seen_link_raw_recharge(bytes)) {
+            seen_link_raw_free(chunk, bytes);
+        } else {
+            seen_link_raw_free(chunk, 0);
+        }
+        chunk = next;
+    }
+}
+
+static void seen_route_cache_key_create(void) {
+    if (pthread_key_create(&seen_route_cache_key, seen_route_cache_drop) != 0) {
+        seen_link_fatal("region routing: cannot create the thread-exit key");
+    }
+}
+
+// Park a released chunk. Returns 0 when the cache is full.
+static int seen_route_cache_put(SeenRouteChunk* chunk) {
+    if (seen_route_cache_count_tls >= SEEN_ROUTE_CACHE_MAX_CHUNKS ||
+        seen_route_cache_bytes_tls + chunk->bytes > SEEN_ROUTE_CACHE_MAX_BYTES) return 0;
+    if (!seen_route_cache_tls) {
+        pthread_once(&seen_route_cache_key_once, seen_route_cache_key_create);
+        pthread_setspecific(seen_route_cache_key, &seen_route_cache_tls);
+    }
+    seen_link_raw_uncharge(chunk->bytes);
+    chunk->older = seen_route_cache_tls;
+    seen_route_cache_tls = chunk;
+    seen_route_cache_bytes_tls += chunk->bytes;
+    seen_route_cache_count_tls++;
+    return 1;
+}
+
+// Take a parked chunk of at least `need` and at most 4 * `want` bytes.
+static SeenRouteChunk* seen_route_cache_take(size_t need, size_t want) {
+    SeenRouteChunk** link = &seen_route_cache_tls;
+    for (SeenRouteChunk* chunk = *link; chunk; link = &chunk->older, chunk = *link) {
+        if (chunk->bytes < need || chunk->bytes / 4 > want) continue;
+        if (!seen_link_raw_recharge(chunk->bytes)) return NULL;
+        *link = chunk->older;
+        seen_route_cache_bytes_tls -= chunk->bytes;
+        seen_route_cache_count_tls--;
+        return chunk;
+    }
+    return NULL;
+}
+#else
+static int seen_route_cache_put(SeenRouteChunk* chunk) { (void)chunk; return 0; }
+static SeenRouteChunk* seen_route_cache_take(size_t need, size_t want) {
+    (void)need; (void)want; return NULL;
+}
+#endif
+
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline))
 #endif
 static int seen_route_add_chunk(SeenRouteRegion* region, size_t need) {
     size_t bytes = region->next_chunk_bytes;
     if (bytes < need) bytes = need;
-    SeenRouteChunk* chunk = (SeenRouteChunk*)seen_link_raw_alloc(bytes);
+    SeenRouteChunk* chunk = seen_route_cache_take(need, bytes);
+    if (chunk) {
+        bytes = chunk->bytes;
+    } else {
+        chunk = (SeenRouteChunk*)seen_link_raw_alloc(bytes);
+    }
     if (!chunk) return 0;
     chunk->older = region->chunk;
     chunk->bytes = bytes;
@@ -747,7 +835,7 @@ void seen_region_scope_exit(void* handle) {
     SeenRouteChunk* chunk = region->chunk;
     while (chunk && chunk != &region->first) {
         SeenRouteChunk* older = chunk->older;
-        seen_link_raw_free(chunk, chunk->bytes);
+        if (!seen_route_cache_put(chunk)) seen_link_raw_free(chunk, chunk->bytes);
         chunk = older;
     }
     seen_link_raw_free(region, region->first.bytes);
