@@ -1,0 +1,66 @@
+// Self-referential struct. The cursor owns its words and also holds links to
+// two of them (the current word and the longest word so far).
+@linkable
+class Word {
+    var text: String
+    var hits: Int
+}
+
+class Cursor {
+    var words: Array<Word>
+    var index: Int
+    var current: Link<Word>
+    var longest: Link<Word>
+
+    fun advance() r: Bool {
+        if this.index + 1 >= this.words.length() {
+            return false
+        }
+        this.index = this.index + 1
+        this.current = link(this.words[this.index])
+        this.current.hits = this.current.hits + 1
+        if this.current.text.length() > this.longest.text.length() {
+            this.longest = this.current
+        }
+        return true
+    }
+}
+
+fun makeCursor() r: Cursor {
+    let words = Array<Word>()
+    words.push(Word{text: "a", hits: 0})
+    words.push(Word{text: "graph", hits: 0})
+    words.push(Word{text: "of", hits: 0})
+    words.push(Word{text: "references", hits: 0})
+    words.push(Word{text: "works", hits: 0})
+    let first = link(words[0])
+    first.hits = 1
+    return Cursor{words: words, index: 0, current: first, longest: first}
+}
+
+fun main() r: Int {
+    let cursor = makeCursor()
+    var steps = 0
+    while cursor.advance() {
+        steps = steps + 1
+        // The owner keeps growing while links into it are held.
+        cursor.words.push(Word{text: "x", hits: 0})
+        if steps >= 6 {
+            break
+        }
+    }
+    cursor.longest.hits = cursor.longest.hits + 100
+    var total = 0
+    var i = 0
+    while i < cursor.words.length() {
+        total = total + cursor.words[i].hits * (i + 1)
+        i = i + 1
+    }
+    println("checksum={total * 1000 + cursor.longest.text.length() * 10 + cursor.current.text.length()}")
+    for w in cursor.words {
+        w.free()
+    }
+    cursor.words.free()
+    cursor.free()
+    return 0
+}
