@@ -48,6 +48,16 @@ for fixture in "$FIXTURES"/ir/*.seen; do
     sed -n '1p' "$fixture" | grep -Eq '^// EXPECT-IR-CHECKS: [0-9]+$' ||
         fail "$(basename "$fixture") has no EXPECT-IR-CHECKS line"
 done
+language_count=0
+for fixture in "$FIXTURES"/languages/*.seen; do
+    lang="$(sed -n '1s|^// LANGUAGE: ||p' "$fixture")"
+    [ -n "$lang" ] && [ "$lang" != en ] ||
+        fail "$(basename "$fixture") names no non-English language"
+    sed -n '2p' "$fixture" | grep -Eq '^// EXPECT: (ok|E_BORROW_[A-Z_]+)$' ||
+        fail "$(basename "$fixture") has no EXPECT line"
+    language_count=$((language_count + 1))
+done
+[ "$language_count" -ge 1 ] || fail "no non-English fixture"
 grep -Fq 'seen_borrow_panic_overlap' "$ROOT_DIR/seen_runtime/seen_runtime.c" ||
     fail "runtime has no borrow.overlap panic"
 grep -Fq 'disjointnessCheckNeeded' \
@@ -155,6 +165,21 @@ for fixture in "$FIXTURES"/invalid/*.seen; do
         fail "$name: diagnostic suggests no fix"
     printf '%s\n' "$block" | grep -Eq 'line [0-9]+, column [0-9]+' ||
         fail "$name: diagnostic gives no source position"
+done
+
+# Keyword languages: conventions are matched by token kind.
+for fixture in "$FIXTURES"/languages/*.seen; do
+    name="$(basename "$fixture" .seen)"
+    lang="$(sed -n '1s|^// LANGUAGE: ||p' "$fixture")"
+    expected="$(sed -n '2s|^// EXPECT: ||p' "$fixture")"
+    log="$WORK_DIR/$name.log"
+    run_driver --language "$lang" "$fixture" >"$log" 2>&1 || true
+    if [ "$expected" = ok ]; then
+        grep -q '^ok: ' "$log" || { sed -n '1,20p' "$log" >&2; fail "$name: rejected"; }
+    else
+        grep -Fq "error[$expected]" "$log" ||
+            { sed -n '1,20p' "$log" >&2; fail "$name: expected $expected"; }
+    fi
 done
 
 # Acceptance.
