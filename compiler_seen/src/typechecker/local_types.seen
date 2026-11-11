@@ -32,9 +32,10 @@ import typechecker.semantic_registry.{semanticCanonicalDeclaration}
 import typechecker.semantic_registry.{semanticIsBuiltinType}
 import typechecker.semantic_registry.{semanticBuiltinGenericArity}
 import typechecker.gpu_annotations.{gpuFunctionStage}
-import typechecker.safety_mode.{moduleSafetyLevel}
 import typechecker.ownership_rules.{conventionTransfersOwnership}
-import typechecker.ownership_rules.{effectiveParameterConvention}
+import typechecker.ownership_rules.{conventionForParameter}
+import typechecker.ownership_rules.{conventionForReceiver}
+import typechecker.ownership_rules.{conventionForResult}
 
 
 class LocalTypeTable {
@@ -356,25 +357,33 @@ class LocalTypeEnv {
         let canonical = registry.canonicalNames[declarationIndex]
         let cached = this.signatureCache.find(canonical)
         if cached >= 0 { return cached }
-        let calleeModule = registry.modules[declarationIndex]
-        var level = 2
-        if calleeModule != this.moduleName {
-            level = moduleSafetyLevel(calleeModule)
-        }
         var flags = 0
+        // Conventions: the written word, else the inferred one
+        // (convention_inference.seen), else borrow.
+        var declaredReceiver = ""
         if registry.decoratorHasArgument(canonical, "receiver_convention",
             "own") or registry.decoratorHasArgument(canonical,
-                "receiver_convention", "move") { flags = flags + 1 }
+                "receiver_convention", "move") { declaredReceiver = "own" }
+        else if registry.decoratorHasArgument(canonical,
+            "receiver_convention", "ref") { declaredReceiver = "ref" }
+        else if registry.decoratorHasArgument(canonical,
+            "receiver_convention", "borrow") { declaredReceiver = "borrow" }
+        let receiverConvention = conventionForReceiver(canonical,
+            declaredReceiver)
+        if receiverConvention == "own" or receiverConvention == "move" {
+            flags = flags + 1
+        }
+        var declaredResult = ""
+        if registry.decoratorHasArgument(canonical, "return_convention",
+            "borrow") { declaredResult = "borrow" }
+        else if registry.decoratorHasArgument(canonical, "return_convention",
+            "ref") { declaredResult = "ref" }
+        let resultConvention = conventionForResult(canonical, declaredResult)
         let returnSpelling = registry.callableReturnTypeName(declarationIndex)
         if returnSpelling.startsWith("borrow:") or
             returnSpelling.startsWith("ref:") or
-            registry.decoratorHasArgument(canonical, "return_convention",
-                "borrow") or
-            registry.decoratorHasArgument(canonical, "return_convention",
-                "ref") { flags = flags + 2 }
-        if conventionTransfersOwnership(
-            effectiveParameterConvention("", level)) {
-            flags = flags + 4
+            resultConvention == "borrow" or resultConvention == "ref" {
+            flags = flags + 2
         }
         // Declared conventions, by parameter index.
         let declaredIndices = Array<Int>()
@@ -411,7 +420,7 @@ class LocalTypeEnv {
                 find = find + 1
             }
             if conventionTransfersOwnership(
-                effectiveParameterConvention(declared, level)) {
+                conventionForParameter(canonical, parameterIndex, declared)) {
                 letters = letters + "o"
             } else {
                 letters = letters + "b"

@@ -17,6 +17,8 @@ import codegen.ir_module_emit.{isRuntimeBackedStringCompatFunctionImpl}
 import codegen.ir_module_function_identity.{registerModuleFreeFunctionDeclarationImpl,
     registerModuleFreeFunctionNativeSymbolImpl, g_moduleFunctionOwner}
 import codegen.ir_generic_aggregate.{genericAggregateTrustedDefaultDeclarationImpl}
+import typechecker.ownership_rules.{conventionTableSize, conventionTableWord}
+import typechecker.semantic_registry.{semanticCanonicalDeclaration}
 
 class DeclarationItemContext {
     var structNames: Array<String>
@@ -194,11 +196,21 @@ fun registerFunctionParamDefaultMetadataIntoStateImpl(fn: FunctionNode,
 }
 
 fun registerFunctionBorrowMetadataIntoStateImpl(fn: FunctionNode,
-    implFuncName: String, state: DeclarationPassState) r: Void {
+    implFuncName: String, state: DeclarationPassState,
+    semanticLocalName: String) r: Void {
 
     // "|name:index|" marks a parameter declared borrow or ref. "|!name:index|"
-    // marks one declared own or move, so a call site can tell a consuming
-    // parameter from an unannotated one (ir_call_args_driver.seen).
+    // marks one declared own or move, or one without a word that convention
+    // inference made own (typechecker/ownership_rules.seen
+    // conventionForParameter), so a call site can tell a consuming parameter
+    // from a borrowing one (ir_call_args_driver.seen). Only checked callers
+    // read the "|!" marks; inferred words never add a "|" mark, which
+    // unmigrated callers read.
+    var canonical = ""
+    if conventionTableSize() > 0 and g_moduleFunctionOwner != "" {
+        canonical = semanticCanonicalDeclaration(g_moduleFunctionOwner,
+            semanticLocalName)
+    }
     var paramIdx = 0
     while paramIdx < fn.params.length() {
         let rawTypeName = fn.params[paramIdx].paramType.typeName
@@ -209,6 +221,11 @@ fun registerFunctionBorrowMetadataIntoStateImpl(fn: FunctionNode,
                 implFuncName + ":" + paramIdx.toString() + "|"
         } else if rawTypeName.startsWith("own:") or
             rawTypeName.startsWith("move:") {
+
+            state.funcBorrowParams = state.funcBorrowParams + "|!" +
+                implFuncName + ":" + paramIdx.toString() + "|"
+        } else if canonical != "" and
+            conventionTableWord(canonical, paramIdx) == "own" {
 
             state.funcBorrowParams = state.funcBorrowParams + "|!" +
                 implFuncName + ":" + paramIdx.toString() + "|"
@@ -297,7 +314,7 @@ fun registerClassMethodDeclarationsIntoStateImpl(className: String,
         registerFunctionParamDefaultMetadataIntoStateImpl(method, mangledName,
             ctx)
         registerFunctionBorrowMetadataIntoStateImpl(method, mangledName,
-            ctx.state)
+            ctx.state, className + "." + method.name)
 
         var methodRetLlvm = mapDeclaredTypeImpl(methodRetTypeName,
             ctx.structNames, ctx.typeAliasNames, ctx.typeAliasTargets,
@@ -362,7 +379,7 @@ fun registerTopLevelFunctionDeclarationIntoStateImpl(funcObj: FunctionNode,
     registerFunctionParamDefaultMetadataIntoStateImpl(funcObj, declaredName,
         ctx)
     registerFunctionBorrowMetadataIntoStateImpl(funcObj, declaredName,
-        ctx.state)
+        ctx.state, funcObj.name)
 
     let bodyStmtCount = funcObj.body.statements.length()
     var declRetLlvm = mapDeclaredTypeImpl(funcRetTypeName, ctx.structNames,

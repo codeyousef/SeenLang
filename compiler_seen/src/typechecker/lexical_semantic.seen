@@ -30,7 +30,7 @@ import typechecker.semantic_registry.{semanticNormalizeModuleIdentity}
 import typechecker.gpu_annotations.{gpuFunctionStage}
 import typechecker.gpu_module_frontend.{gpuCheckModule}
 import typechecker.safety_mode.{moduleSafetyLevel, safetyLevelStrict}
-import typechecker.ownership_rules.{callerViewParameterConvention,
+import typechecker.ownership_rules.{callerViewConventionFor,
     conventionTransfersOwnership}
 import typechecker.local_types.{LocalTypeTable, resolveLocalTypes}
 import typechecker.ownership_checker.{checkOwnershipModule}
@@ -821,11 +821,23 @@ fun semanticCallArgumentTransfersOwnership(result: LexicalSemanticResult,
         }
     }
     let ownership = result.registry.callParameterOwnership(moduleName, callee, argumentIndex)
+    let callerLevel = moduleSafetyLevel(moduleName)
+    var calleeCanonical = ""
+    if callerLevel != 0 and ownership == "" {
+        // Only a checked caller reads inferred conventions.
+        let calleeIndex = result.registry.lookupCallableIndex(moduleName,
+            callee)
+        if calleeIndex >= 0 and
+            calleeIndex < result.registry.canonicalNames.length() {
+            calleeCanonical = result.registry.canonicalNames[calleeIndex]
+        }
+    }
     if owned { releaseJsonText(callee) }
-    // An unannotated parameter borrows, for every callee. A caller on the
-    // temporary unmigrated list keeps the older consume-by-default rule.
-    return conventionTransfersOwnership(callerViewParameterConvention(
-        ownership, moduleSafetyLevel(moduleName)))
+    // Written word, else inferred, else borrow, for every callee. A caller
+    // on the temporary unmigrated list keeps the older consume-by-default
+    // rule.
+    return conventionTransfersOwnership(callerViewConventionFor(
+        calleeCanonical, argumentIndex, ownership, callerLevel))
 }
 
 fun semanticSimdShuffleIndexValid(expression: ParserExpressionNode, lanes: Int) r: Bool {

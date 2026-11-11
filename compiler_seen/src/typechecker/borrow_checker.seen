@@ -40,7 +40,10 @@ import typechecker.semantic_registry.{semanticBuiltinLifecycleProperty}
 import typechecker.semantic_registry.{semanticCanonicalDeclaration}
 import typechecker.local_types.{LocalTypeTable}
 import typechecker.liveness.{FunctionLiveness, computeFunctionLiveness}
-import typechecker.ownership_rules.{effectiveParameterConvention}
+import typechecker.ownership_rules.{conventionForParameter}
+import typechecker.ownership_rules.{conventionForReceiver}
+import typechecker.ownership_rules.{conventionForResult}
+import typechecker.ownership_rules.{conventionTableWord}
 import typechecker.ownership_rules.{ownershipTypeIsCopy, bindingKindMerge}
 import typechecker.ownership_rules.{initializerShape, initializerArmCount}
 import typechecker.ownership_rules.{initializerArmAt, initializerArmDiverges}
@@ -93,6 +96,13 @@ class BorrowCallee {
     var returnType: String
     // Declared parameter type spellings, where known.
     var parameterTypes: Array<String>
+    // Canonical name of a declared callee ("" otherwise) and the words
+    // written in its signature ("" where none was written). Convention
+    // inference turns an unwritten slot into an edge to the callee.
+    var canonical: String
+    var declaredReceiver: String
+    var declaredParameters: Array<String>
+    var declaredResult: String
 
     static fun new(display: String) r: BorrowCallee {
         return BorrowCallee{
@@ -103,8 +113,20 @@ class BorrowCallee {
             fallbackParameter: "borrow",
             result: "",
             returnType: "",
-            parameterTypes: Array<String>()
+            parameterTypes: Array<String>(),
+            canonical: "",
+            declaredReceiver: "",
+            declaredParameters: Array<String>(),
+            declaredResult: ""
         }
+    }
+
+    // Word written for parameter `index`, "" when none (or unknown).
+    fun declaredAt(index: Int) r: String {
+        if index >= 0 and index < this.declaredParameters.length() {
+            return this.declaredParameters[index]
+        }
+        return ""
     }
 
     fun parameterTypeAt(index: Int) r: String {
@@ -1594,17 +1616,18 @@ fun bcAccess(bc: BorrowCheck, place: String, mode: Int, action: String,
 // Callee resolution
 // ---------------------------------------------------------------------------
 
-// Convention a callee really has for a declared word, from the shared
-// kernel: an unannotated parameter borrows for every callee; only `own` and
-// `move` consume.
-fun bcEffective(bc: BorrowCheck, declared: String, calleeModule: String)
-    r: String {
+// Convention a callee really has: the written word, else the inferred one
+// (convention_inference.seen), else borrow; `move` is `own`. Slot -1 is the
+// receiver.
+fun bcEffective(bc: BorrowCheck, canonical: String, slot: Int,
+    declared: String) r: String {
 
-    var level = 2
-    if calleeModule != bc.moduleName {
-        level = moduleSafetyLevel(calleeModule)
+    var convention = ""
+    if slot == -1 {
+        convention = conventionForReceiver(canonical, declared)
+    } else {
+        convention = conventionForParameter(canonical, slot, declared)
     }
-    var convention = effectiveParameterConvention(declared, level)
     if convention == "move" { convention = "own" }
     if convention == "" { convention = "borrow" }
     return convention
@@ -1617,31 +1640,50 @@ fun bcCalleeUnmigrated(bc: BorrowCheck, calleeModule: String) r: Bool {
     return moduleSafetyLevel(calleeModule) == 0
 }
 
+// Canonical name of a function or method declared in this module.
+fun bcLocalCanonical(bc: BorrowCheck, className: String,
+    functionName: String) r: String {
+
+    if className == "" {
+        return semanticCanonicalDeclaration(bc.moduleName, functionName)
+    }
+    var owner = bc.registry.resolveTypeBase(bc.moduleName, className)
+    if owner == "" {
+        owner = semanticCanonicalDeclaration(bc.moduleName, className)
+    }
+    return owner + "." + functionName
+}
+
 fun bcCalleeFromFunction(bc: BorrowCheck, function: FunctionNode,
-    isMethod: Bool, display: String) r: BorrowCallee {
+    isMethod: Bool, display: String, canonical: String) r: BorrowCallee {
 
     let callee = BorrowCallee.new(display)
     callee.known = 1
+    callee.canonical = canonical
     var i = 0
     while i < function.params.length() {
         let parameter = function.params[i]
         if i == 0 and parameter.name == "this" {
             // Older typed receiver form: fun m(ref this: Foo).
-            callee.receiver = bcEffective(bc, parameterConvention(parameter),
-                bc.moduleName)
+            callee.declaredReceiver = parameterConvention(parameter)
+            callee.receiver = bcEffective(bc, canonical, -1,
+                callee.declaredReceiver)
         } else {
-            callee.parameters.push(bcEffective(bc,
-                parameterConvention(parameter), bc.moduleName))
+            callee.declaredParameters.push(parameterConvention(parameter))
+            callee.parameters.push(bcEffective(bc, canonical, i,
+                parameterConvention(parameter)))
             callee.parameterTypes.push(parameter.paramType.typeName)
         }
         i = i + 1
     }
     if isMethod and not function.isStatic and callee.receiver == "" {
-        callee.receiver = bcEffective(bc,
-            functionReceiverConvention(function), bc.moduleName)
+        callee.declaredReceiver = functionReceiverConvention(function)
+        callee.receiver = bcEffective(bc, canonical, -1,
+            callee.declaredReceiver)
     }
     callee.fallbackParameter = "borrow"
-    callee.result = functionReturnConvention(function)
+    callee.declaredResult = functionReturnConvention(function)
+    callee.result = conventionForResult(canonical, callee.declaredResult)
     callee.returnType = bcTypeCore(function.returnType.typeName)
     return callee
 }
@@ -1725,22 +1767,30 @@ fun bcCalleeFromRegistryUncached(bc: BorrowCheck, qualified: String,
     }
     if kind != "Function" and kind != "Method" { return callee }
     callee.known = 1
+    callee.canonical = canonical
     let typeList = bc.registry.callableParameterTypeList(index)
     var i = 0
     while i < argumentCount {
-        callee.parameters.push(bcEffective(bc,
-            bc.registry.callParameterOwnership(bc.moduleName, qualified, i),
-            calleeModule))
+        let declared = bc.registry.callParameterOwnership(bc.moduleName,
+            qualified, i)
+        callee.declaredParameters.push(declared)
+        callee.parameters.push(bcEffective(bc, canonical, i, declared))
         callee.parameterTypes.push(localParameterSpelling(typeList, i))
         i = i + 1
     }
-    callee.fallbackParameter = bcEffective(bc, "", calleeModule)
+    callee.fallbackParameter = "borrow"
     if isMethod {
         let declaredReceiver = bcRegistryConvention(bc, canonical,
             "receiver_convention")
-        callee.receiver = bcEffective(bc, declaredReceiver, calleeModule)
+        callee.declaredReceiver = declaredReceiver
+        callee.receiver = bcEffective(bc, canonical, -1, declaredReceiver)
         let method = bcLastSegment(qualified)
-        if declaredReceiver == "" and bcCalleeUnmigrated(bc, calleeModule) {
+        // A callee whose body was summarised has inferred conventions
+        // (convention_inference.seen); the name-based guesses below are
+        // only for callees without one.
+        let summarised = conventionTableWord(canonical, -1) != ""
+        if declaredReceiver == "" and not summarised and
+            bcCalleeUnmigrated(bc, calleeModule) {
             // Stricter than the kernel's trust in unmigrated callees: a
             // method with a mutating or storing name on an unmigrated type
             // is treated as one that modifies its receiver and keeps its
@@ -1760,7 +1810,9 @@ fun bcCalleeFromRegistryUncached(bc: BorrowCheck, qualified: String,
             }
         }
     }
-    let result = bcRegistryConvention(bc, canonical, "return_convention")
+    callee.declaredResult = bcRegistryConvention(bc, canonical,
+        "return_convention")
+    let result = conventionForResult(canonical, callee.declaredResult)
     if result == "borrow" or result == "ref" { callee.result = result }
     return callee
 }
@@ -1832,7 +1884,9 @@ fun bcLocalMethodNameMayMutate(bc: BorrowCheck, method: String) r: Bool {
         while m < classNode.methods.length() {
             let function = classNode.methods[m]
             if function.name == method {
-                let convention = functionReceiverConvention(function)
+                let convention = conventionForReceiver(bcLocalCanonical(bc,
+                    classNode.name, function.name),
+                    functionReceiverConvention(function))
                 if convention != "" and convention != "borrow" {
                     return true
                 }
@@ -1880,7 +1934,8 @@ fun bcResolveMethod(bc: BorrowCheck, receiverType: String, method: String,
         if local >= 0 {
             let classNode = bc.classNodes[local / 100000]
             return bcCalleeFromFunction(bc, classNode.methods[local % 100000],
-                true, display)
+                true, display, bcLocalCanonical(bc, classNode.name,
+                    classNode.methods[local % 100000].name))
         }
         let fromRegistry = bcCalleeFromRegistry(bc, base + "." + method,
             argumentCount, true, display)
@@ -1912,7 +1967,8 @@ fun bcResolveFunction(bc: BorrowCheck, name: String, argumentCount: Int)
 
     let local = bcFindFunction(bc, name)
     if local >= 0 {
-        return bcCalleeFromFunction(bc, bc.functionNodes[local], false, name)
+        return bcCalleeFromFunction(bc, bc.functionNodes[local], false, name,
+            bcLocalCanonical(bc, "", bc.functionNodes[local].name))
     }
     if bcLookup(bc, name) >= 0 {
         // A function value. Its type does not carry parameter conventions,
@@ -1995,7 +2051,9 @@ fun bcResolveCall(bc: BorrowCheck, expression: ParserExpressionNode)
         if local >= 0 {
             let classNode = bc.classNodes[local / 100000]
             let callee = bcCalleeFromFunction(bc,
-                classNode.methods[local % 100000], true, display)
+                classNode.methods[local % 100000], true, display,
+                bcLocalCanonical(bc, classNode.name,
+                    classNode.methods[local % 100000].name))
             callee.receiver = ""
             return callee
         }
@@ -3387,10 +3445,12 @@ fun bcCheckFunctionValue(bc: BorrowCheck, name: String) r: Void {
     let local = bcFindFunction(bc, name)
     if local >= 0 {
         let function = bc.functionNodes[local]
+        let functionCanonical = bcLocalCanonical(bc, "", function.name)
         var i = 0
         while i < function.params.length() {
             let parameter = function.params[i]
-            let declared = parameterConvention(parameter)
+            let declared = conventionForParameter(functionCanonical, i,
+                parameterConvention(parameter))
             let isCopy = bcTypeCopy(bc,
                 bcTypeCore(parameter.paramType.typeName)) == 1
             let expected = functionTypeParameterConvention(
@@ -3414,8 +3474,9 @@ fun bcCheckFunctionValue(bc: BorrowCheck, name: String) r: Void {
     while p < 64 {
         let spelling = localParameterSpelling(typeList, p)
         if spelling == "" { return }
-        let declared = bc.registry.callParameterOwnership(bc.moduleName,
-            name, p)
+        let declared = conventionForParameter(
+            bc.registry.canonicalNames[index], p,
+            bc.registry.callParameterOwnership(bc.moduleName, name, p))
         let expected = functionTypeParameterConvention(
             bc.expectedFunctionType, p)
         if declared == "ref" and not functionValueConventionFits(declared,
@@ -4222,10 +4283,12 @@ fun bcCheckFunction(bc: BorrowCheck, function: FunctionNode,
         }
     }
     bc.hasReceiver = className != "" and not function.isStatic
-    bc.returnConvention = functionReturnConvention(function)
+    bc.returnConvention = conventionForResult(bc.functionCanonical,
+        functionReturnConvention(function))
     bc.returnType = bcTypeCore(function.returnType.typeName)
     bc.receiverConvention = "borrow"
-    let declaredReceiver = functionReceiverConvention(function)
+    let declaredReceiver = conventionForReceiver(bc.functionCanonical,
+        functionReceiverConvention(function))
     if declaredReceiver == "ref" { bc.receiverConvention = "ref" }
     if declaredReceiver == "own" or declaredReceiver == "move" {
         bc.receiverConvention = "own"
@@ -4263,7 +4326,8 @@ fun bcCheckFunction(bc: BorrowCheck, function: FunctionNode,
     while i < function.params.length() {
         let parameter = function.params[i]
         if parameter.name != "this" {
-            var convention = parameterConvention(parameter)
+            var convention = conventionForParameter(bc.functionCanonical, i,
+                parameterConvention(parameter))
             if convention == "" { convention = "borrow" }
             if convention == "move" { convention = "own" }
             let typeName = bcTypeCore(parameter.paramType.typeName)
