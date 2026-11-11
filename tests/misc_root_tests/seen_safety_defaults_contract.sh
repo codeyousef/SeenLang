@@ -110,7 +110,7 @@ expect_out null_field "present balance: 40"
 expect_out null_field "before null field access"
 refuse_out null_field "after null field access"
 expect_trap null_field \
-    "PANIC: null dereference: field access on a null object at null_field.seen:24"
+    "PANIC: null dereference: field access on a null object at seenlang/tests/fixtures/fel-3121/null_field.seen:24"
 
 compile null_method null_method
 run null_method
@@ -118,7 +118,7 @@ expect_out null_method "live bump: 11"
 expect_out null_method "before null method call"
 refuse_out null_method "after null method call"
 expect_trap null_method \
-    "PANIC: null dereference: method call on a null object at null_method.seen:32"
+    "PANIC: null dereference: method call on a null object at seenlang/tests/fixtures/fel-3121/null_method.seen:32"
 
 compile null_index null_index
 run null_index
@@ -127,14 +127,14 @@ expect_out null_index "real element: 11"
 expect_out null_index "before null indexing"
 refuse_out null_index "after null indexing"
 expect_trap null_index \
-    "PANIC: null dereference: indexing on a null object at null_index.seen:31"
+    "PANIC: null dereference: indexing on a null object at seenlang/tests/fixtures/fel-3121/null_index.seen:31"
 
 compile null_chain null_chain
 run null_chain
 expect_out null_chain "second: 2"
 refuse_out null_chain "after null chain"
 expect_trap null_chain \
-    "PANIC: null dereference: field access on a null object at null_chain.seen:12"
+    "PANIC: null dereference: field access on a null object at seenlang/tests/fixtures/fel-3121/null_chain.seen:12"
 
 # --- The old flag is an accepted no-op; the release pipeline traps too -----
 compile null_field null_field_flag --null-safety --release
@@ -142,7 +142,7 @@ run null_field_flag
 expect_out null_field_flag "present balance: 40"
 refuse_out null_field_flag "after null field access"
 expect_trap null_field_flag \
-    "PANIC: null dereference: field access on a null object at null_field.seen:24"
+    "PANIC: null dereference: field access on a null object at seenlang/tests/fixtures/fel-3121/null_field.seen:24"
 
 # --- Integer overflow wraps deterministically at -O3 ----------------------
 compile overflow_wrap overflow_wrap
@@ -188,7 +188,7 @@ expect_out div_zero "ratio: 25"
 expect_out div_zero "remainder: 2"
 expect_out div_zero "before division by zero"
 refuse_out div_zero "after division by zero"
-expect_trap div_zero "PANIC: integer division by zero at div_zero.seen:3"
+expect_trap div_zero "PANIC: integer division by zero at seenlang/tests/fixtures/fel-3121/div_zero.seen:3"
 
 # --- Compile-time rejections ---------------------------------------------
 expect_rejected nullable_unchecked E_NULLABLE_UNCHECKED

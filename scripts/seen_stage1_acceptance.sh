@@ -495,6 +495,8 @@ COMPILER="$REAL_COMPILER" bash \
     "$REPO_ROOT/tests/misc_root_tests/seen_no_fork_serial_memory_contract.sh"
 COMPILER="$REAL_COMPILER" bash \
     "$REPO_ROOT/tests/misc_root_tests/seen_safety_defaults_contract.sh"
+COMPILER="$REAL_COMPILER" bash \
+    "$REPO_ROOT/tests/misc_root_tests/seen_float_strict_contract.sh"
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_v019_float_codegen_contract.sh"
 COMPILER="$REAL_COMPILER" \

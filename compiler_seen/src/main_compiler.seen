@@ -8164,6 +8164,18 @@ remain and must be deleted before release:
      4 = apply the full policy to a compiler self-build as well.
 Returns the object-cache signature fragment for the chosen policy.
 ///
+// Multiply-add fusion changes rounded results, so code generation fuses only
+// under --fast-math; `@fast_math` functions carry per-instruction flags.
+fun fpContractLlcOption() r: String {
+    if g_fastMathCli == 1 { return " -fp-contract=fast" }
+    return ""
+}
+
+fun fpContractClangOption() r: String {
+    if g_fastMathCli == 1 { return " -ffp-contract=fast" }
+    return " -ffp-contract=off"
+}
+
 fun applyDefaultSafetyPolicy(generator: LLVMIRGenerator,
     modulePaths: Array<String>) r: String {
 
@@ -8186,7 +8198,8 @@ fun applyDefaultSafetyPolicy(generator: LLVMIRGenerator,
     generator.setNullSafetyEnabled(nullCheck)
     generator.setDefinedArithmetic(definedArithmetic)
     generator.setUninitCheckEnabled(zeroInit)
-    return "|nullchk=" + nullCheck.toString() + "|definedint=" +
+    generator.setFastMath(g_fastMathCli)
+    return "|fastmath=" + g_fastMathCli.toString() + "|nullchk=" + nullCheck.toString() + "|definedint=" +
         definedArithmetic.toString() + "|zeroinit=" + zeroInit.toString()
 }
 
@@ -13820,6 +13833,8 @@ var g_warnUnusedResultCli = 0
 var g_emitGlsl = 0
 // Safety control CLI flags (Int, not Bool -- Stage1 limitation)
 var g_nullSafetyCli = 0
+// Floating point is strict IEEE 754 unless --fast-math asks otherwise.
+var g_fastMathCli = 0
 var g_uninitCheckCli = 0
 var g_stackCheckCli = 0
 var g_sanitizerModeCli = 0
@@ -15752,7 +15767,7 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
                             // Compile merged optimized IR to single object file
                             let mergedObj = compileTempDir + "/seen_merged_release.o"
                             let mergedLlcCmd = llvmLlcTool +
-                                " -filetype=obj -O3 -relocation-model=pic -enable-misched -enable-post-misched -enable-shrink-wrap -fp-contract=fast -mcpu=" +
+                                " -filetype=obj -O3 -relocation-model=pic -enable-misched -enable-post-misched -enable-shrink-wrap" + fpContractLlcOption() + " -mcpu=" +
                                 llvmLlcCpu + " " +
                                 mainCompilerShellQuote(mergedOpt) + " -o " +
                                 mainCompilerShellQuote(mergedObj)
@@ -16325,7 +16340,7 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
             } else {
                 linkCmd = "clang -O3 -flto=thin " + darwinThinltoFlag +
                     " " + clangMarch +
-                    " -Wl,-dead_strip -ffp-contract=fast -Wno-unused-command-line-argument "
+                    " -Wl,-dead_strip" + fpContractClangOption() + " -Wno-unused-command-line-argument "
             }
         }
     } else {
@@ -16340,7 +16355,7 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
             } else {
                 linkCmd = "clang -O3 -flto=thin -fuse-ld=lld " +
                     lldThinltoFlag + " " + clangMarch +
-                    " -Wl,--gc-sections -ffp-contract=fast -Wno-unused-command-line-argument -mllvm -inline-threshold=1500 "
+                    " -Wl,--gc-sections" + fpContractClangOption() + " -Wno-unused-command-line-argument -mllvm -inline-threshold=1500 "
             }
             if clangMarch == "-march=native" {
                 let nativeFeatures = nativeLtoFeatureList()
@@ -17953,6 +17968,7 @@ fun parseCompileCli(argv: Array<String>) r: CliArguments {
     addCliOptionAlias(flags, flagNames, "--warn-unused-result", "--warn-unused-result")
     addCliOptionAlias(flags, flagNames, "--emit-glsl", "--emit-glsl")
     addCliOptionAlias(flags, flagNames, "--null-safety", "--null-safety")
+    addCliOptionAlias(flags, flagNames, "--fast-math", "--fast-math")
     addCliOptionAlias(flags, flagNames, "--warn-uninit", "--warn-uninit")
     addCliOptionAlias(flags, flagNames, "--stack-check", "--stack-check")
     addCliOptionAlias(flags, flagNames, "--emit-compile-db", "--emit-compile-db")
@@ -18514,6 +18530,7 @@ fun main() r: Int {
             g_emitGlsl = 1
         }
         if parsed.hasOption("--null-safety") { g_nullSafetyCli = 1 }
+        if parsed.hasOption("--fast-math") { g_fastMathCli = 1 }
         if parsed.hasOption("--warn-uninit") { g_uninitCheckCli = 1 }
         if parsed.hasOption("--stack-check") { g_stackCheckCli = 1 }
         if parsed.hasOption("--emit-compile-db") { g_emitCompileDb = 1 }
