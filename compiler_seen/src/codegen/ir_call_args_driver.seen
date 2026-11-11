@@ -13,6 +13,8 @@ import codegen.ir_function_state.{getCurrentFunctionEmissionStateImpl, recordMov
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_module_function_identity.{g_moduleFunctionOwner}
 import typechecker.safety_mode.{moduleSafetyLevel}
+import typechecker.ownership_rules.{callerViewParameterConvention,
+    conventionTransfersOwnership}
 import codegen.ir_variable_gen.{findActiveVariableIndexImpl, shouldNullifyMovedArgumentSourceImpl, resolveMovedArgumentSourceNameImpl, shouldRecordMovedArgumentSourceImpl}
 
 fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
@@ -27,9 +29,8 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
     let floatParamFuncNames = getFeatureFloatParamFuncNamesImpl()
     let floatParamParamIdxs = getFeatureFloatParamParamIdxsImpl()
     let moveOnlyClasses = getFeatureMoveOnlyClassesImpl()
-    // Same rule as the checker (typechecker/ownership_rules.seen): an
-    // unannotated parameter borrows. A caller on the temporary unmigrated
-    // list keeps the older rule, where only borrow/ref parameters borrow.
+    // The default convention is decided only in
+    // typechecker/ownership_rules.seen; codegen passes it the declared word.
     var callerLevel = 0
     if g_moduleFunctionOwner != "" {
         callerLevel = moduleSafetyLevel(g_moduleFunctionOwner)
@@ -60,13 +61,15 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
         dropNoteCallArgumentState(ctx, output, funcName, argIdx, argExpr,
             argReg, argType, varNames, varTypes)
         let borrowKey = "|" + funcName + ":" + argIdx.toString() + "|"
-        var argumentBorrows = getFeatureFuncBorrowParamsImpl().contains(
-            borrowKey)
-        if not argumentBorrows and callerLevel != 0 {
-            let consumeKey = "|!" + funcName + ":" + argIdx.toString() + "|"
-            argumentBorrows = not getFeatureFuncBorrowParamsImpl().contains(
-                consumeKey)
+        let consumeKey = "|!" + funcName + ":" + argIdx.toString() + "|"
+        var declaredConvention = ""
+        if getFeatureFuncBorrowParamsImpl().contains(borrowKey) {
+            declaredConvention = "borrow"
+        } else if getFeatureFuncBorrowParamsImpl().contains(consumeKey) {
+            declaredConvention = "own"
         }
+        let argumentBorrows = not conventionTransfersOwnership(
+            callerViewParameterConvention(declaredConvention, callerLevel))
         if not argumentBorrows and shouldNullifyMovedArgumentSourceImpl(
             nullifyMovedSources, moveOnlyClasses, argType) {
 
