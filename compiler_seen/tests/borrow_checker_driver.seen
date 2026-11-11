@@ -1,0 +1,78 @@
+// Development and contract driver for the borrow checker (FEL-3119).
+// Parses each file named on the command line, builds a one-module registry
+// and prints the borrow diagnostics. Exit code 1 when any file has one.
+import bootstrap.frontend.{run_frontend}
+import parser.real_parser.{ProgramNode}
+import typechecker.lexical_semantic.{collectLexicalSemanticModule}
+import typechecker.semantic_registry.{SemanticDeclarationRegistry}
+import typechecker.semantic_registry.{SemanticDiagnostic}
+import typechecker.local_types.{LocalTypeTable, resolveLocalTypes}
+import typechecker.borrow_checker.{checkBorrowsModule}
+import io.file.{readText}
+
+fun main() r: Int {
+    let argv = args()
+    var status = 0
+    var index = 1
+    var dumpFields = false
+    while index < argv.length() {
+        let path = argv[index]
+        if path == "--dump" {
+            dumpFields = true
+            index = index + 1
+            continue
+        }
+        let source = readText(path)
+        let frontend = run_frontend(source, path, "en")
+        if not frontend.success {
+            println("error[E_FRONTEND]: " + path + " does not parse")
+            status = 2
+        } else {
+            var item = 0
+            while dumpFields and item < frontend.program.items.length() {
+                let node = frontend.program.items[item]
+                if node.itemType == "Class" {
+                    var field = 0
+                    while field < node.classNode.fields.length() {
+                        println("field " + node.classNode.name + "." +
+                            node.classNode.fields[field].name + ": " +
+                            node.classNode.fields[field].paramType.typeName)
+                        field = field + 1
+                    }
+                }
+                if node.itemType == "Function" {
+                    var statement = 0
+                    while statement < node.function.body.statements.length() {
+                        println("statement " + node.function.name + ": " +
+                            node.function.body.statements[statement].kind +
+                            " cond=" + node.function.body.statements[
+                                statement].condition.kind)
+                        statement = statement + 1
+                    }
+                }
+                item = item + 1
+            }
+            let registry = SemanticDeclarationRegistry.new()
+            let collected = collectLexicalSemanticModule(frontend.program,
+                "m", path, registry)
+            let localTypes = resolveLocalTypes(frontend.program, "m", path,
+                registry)
+            let diagnostics = checkBorrowsModule(frontend.program, "m", path,
+                registry, localTypes)
+            var d = 0
+            while d < diagnostics.length() {
+                let diagnostic = diagnostics[d]
+                println("error[" + diagnostic.code + "]: " +
+                    diagnostic.message)
+                println("  --> " + diagnostic.location.file + ":" +
+                    diagnostic.location.line.toString() + ":" +
+                    diagnostic.location.column.toString())
+                d = d + 1
+            }
+            if diagnostics.length() > 0 and status == 0 { status = 1 }
+            if diagnostics.length() == 0 { println("ok: " + path) }
+        }
+        index = index + 1
+    }
+    return status
+}
