@@ -182,6 +182,7 @@ bash -n \
     tests/misc_root_tests/seen_repr_c_aggregate_array_push_contract.sh \
     tests/misc_root_tests/seen_class_destruction_accounting_contract.sh \
     tests/misc_root_tests/seen_auto_drop_contract.sh \
+    tests/misc_root_tests/seen_string_value_contract.sh \
     tests/misc_root_tests/seen_option_free_layout_contract.sh \
     tests/misc_root_tests/seen_safety_mode_contract.sh \
     tests/misc_root_tests/seen_option_payload_width_contract.sh \
