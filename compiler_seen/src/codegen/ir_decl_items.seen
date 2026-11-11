@@ -197,6 +197,9 @@ fun registerFunctionParamDefaultMetadataIntoStateImpl(fn: FunctionNode,
 fun registerFunctionBorrowMetadataIntoStateImpl(fn: FunctionNode,
     implFuncName: String, state: DeclarationPassState) r: Void {
 
+    // "|name:index|" marks a parameter declared borrow or ref. "|!name:index|"
+    // marks one declared own or move, so a call site can tell a consuming
+    // parameter from an unannotated one (ir_call_args_driver.seen).
     var paramIdx = 0
     while paramIdx < fn.params.length() {
         let rawTypeName = fn.params[paramIdx].paramType.typeName
@@ -204,6 +207,11 @@ fun registerFunctionBorrowMetadataIntoStateImpl(fn: FunctionNode,
             rawTypeName.startsWith("ref:") {
 
             state.funcBorrowParams = state.funcBorrowParams + "|" +
+                implFuncName + ":" + paramIdx.toString() + "|"
+        } else if rawTypeName.startsWith("own:") or
+            rawTypeName.startsWith("move:") {
+
+            state.funcBorrowParams = state.funcBorrowParams + "|!" +
                 implFuncName + ":" + paramIdx.toString() + "|"
         }
         // Drop mode: record the parameters that take ownership, keyed by
