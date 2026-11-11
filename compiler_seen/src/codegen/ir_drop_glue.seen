@@ -284,6 +284,22 @@ fun dropTakeUserDropClasses() r: Array<String> {
     return result
 }
 
+// ---- String drop: the single swap point -----------------------------------
+// Design open question 1 / ergonomics E6. A String is a 16-byte {len, data}
+// value that may point at a literal, a view or a pool allocation, and today
+// it is copied freely, so no drop is sound yet: strings leak exactly as
+// before (measured in the FEL-3118 report). When the runtime gives strings a
+// refcount header, this is the only function to change: emit the one
+// release call for the String stored at fieldAddrReg (a ptr to the
+// %SeenString), e.g. "call void @seen_string_release(ptr <addr>)".
+// Every String field of a class reaches drop glue through here; local
+// String slots and String array elements will use the same entry.
+fun emitDropStringAt(output: StringBuilder, tag: String, fieldAddrReg: String)
+    r: Void {
+
+    return
+}
+
 fun dropAppendClassGlue(output: StringBuilder, typeName: String,
     classIdx: Int, pending: Array<String>) r: Void {
 
@@ -304,6 +320,24 @@ fun dropAppendClassGlue(output: StringBuilder, typeName: String,
         var fieldIdx = 0
         while fieldIdx < fieldTypes.length() {
             let fieldType = fieldTypes[fieldIdx]
+            if fieldType == "String" and layoutFields[fieldIdx] == "%SeenString" {
+                let stringOffset = computeStructFieldOffsetFromLayoutImpl(
+                    layout, fieldIdx, g_dropStructNames, g_dropStructLayouts,
+                    g_dropStructSizes)
+                if stringOffset >= 0 {
+                    let stringTag = "s" + fieldIdx.toString()
+                    let stringAddr = "%fa" + stringTag
+                    let stringText = StringBuilder.new()
+                    emitDropStringAt(stringText, stringTag, stringAddr)
+                    let stringCode = stringText.toString()
+                    if stringCode != "" {
+                        output.append("  " + stringAddr +
+                            " = getelementptr inbounds i8, ptr %p, i64 " +
+                            stringOffset.toString() + "\n")
+                        output.append(stringCode)
+                    }
+                }
+            }
             let fieldKind = dropTypeKind(fieldType)
             if fieldKind != 0 and
                 layoutFields[fieldIdx] == dropSlotLlvmType(fieldKind) {
