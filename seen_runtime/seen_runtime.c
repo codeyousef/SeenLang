@@ -1124,7 +1124,104 @@ static char* seen_runtime_alloc_chars(int64_t len, const char* context) {
     return data;
 }
 
+// ============================================================================
+// Value-semantics strings (docs/design/safety-ergonomics.md E6, item I6)
+// ============================================================================
+// A program built with automatic drop defines seen_string_rc_mode = 1 as a
+// strong symbol; every other program links this weak zero and keeps the old
+// string layout, so nothing below changes its behaviour. In rc mode the
+// word in front of a string's data is its header:
+//   INT64_MIN      static (literal or runtime constant): never freed
+//   INT64_MIN + 1  region-owned: released with its region
+//   >= 1           heap reference count
+// A heap string is one pool block of exactly len + 9 bytes (header, bytes,
+// NUL), so a release gives it back from the length alone. Empty strings are
+// never heap allocated: len == 0 means "nothing to count" everywhere.
+// The count is atomic because String is Share (semantic_registry.seen): a
+// copy may be made or dropped on another thread. A release that reads 1
+// owns the only copy and frees without an atomic read-modify-write.
+SEEN_WEAK int32_t seen_string_rc_mode = 0;
+#define SEEN_STRING_STATIC_HEADER INT64_MIN
+#define SEEN_STRING_REGION_HEADER (INT64_MIN + 1)
+
+typedef struct {
+    int64_t header;
+    char data[8];
+} SeenStaticStringStorage;
+
+static SeenStaticStringStorage seen_string_empty_storage = {
+    SEEN_STRING_STATIC_HEADER, { 0 } };
+
+#define SEEN_STATIC_STRING(name, text) \
+    static const struct { int64_t header; char data[sizeof(text)]; } name = \
+        { SEEN_STRING_STATIC_HEADER, text }
+
+static inline int seen_string_rc_active(void) {
+    return seen_string_rc_mode != 0;
+}
+
+static char* seen_string_rc_alloc(int64_t len, const char* context) {
+    if (len < 0 || len > INT64_MAX - 9) {
+        seen_oom_abort(context, len);
+    }
+    if (len == 0) return seen_string_empty_storage.data;
+    int routed = seen_route_target_tls != NULL;
+    char* block = (char*)seen_pool_alloc(len + 9);
+    if (!block) {
+        seen_oom_abort(context, len + 9);
+    }
+    *(int64_t*)block = routed ? SEEN_STRING_REGION_HEADER : 1;
+    return block + 8;
+}
+
+// Give back the buffer of a string whose last copy was dropped.
+void seen_str_free_buffer(char* data, int64_t len) {
+    if (!data || len <= 0) return;
+    int64_t* header = (int64_t*)(void*)(data - 8);
+    if (*header < 0) return;
+    seen_pool_free(header, len + 9);
+}
+
+// Copy: one relaxed increment; static and region strings are free.
+void seen_str_retain(SeenString s) {
+    if (s.len <= 0 || !s.data) return;
+    int64_t* header = (int64_t*)(void*)(s.data - 8);
+    if (__atomic_load_n(header, __ATOMIC_RELAXED) > 0) {
+        __atomic_fetch_add(header, 1, __ATOMIC_RELAXED);
+    }
+}
+
+// Drop: a count of 1 is the only copy, so no other thread can touch the
+// header and the free needs no atomic update.
+void seen_str_release(SeenString s) {
+    if (s.len <= 0 || !s.data) return;
+    int64_t* header = (int64_t*)(void*)(s.data - 8);
+    int64_t count = __atomic_load_n(header, __ATOMIC_ACQUIRE);
+    if (count == 1 ||
+        (count > 1 && __atomic_fetch_sub(header, 1, __ATOMIC_ACQ_REL) == 1)) {
+        seen_pool_free(header, s.len + 9);
+    }
+}
+
+// Header word of a string, for tests: 0 for an empty string.
+int64_t seen_str_header(SeenString s) {
+    if (s.len <= 0 || !s.data) return 0;
+    return *(int64_t*)(void*)(s.data - 8);
+}
+
+int32_t seen_str_rc_mode_active(void) {
+    return seen_string_rc_mode != 0;
+}
+
+// A runtime function returns one of its inputs unchanged: in rc mode the
+// caller receives a new copy.
+static inline SeenString seen_string_return_input(SeenString s) {
+    if (seen_string_rc_active()) seen_str_retain(s);
+    return s;
+}
+
 static char* seen_runtime_alloc_pool_chars(int64_t len, const char* context) {
+    if (seen_string_rc_active()) return seen_string_rc_alloc(len, context);
     if (len < 0 || len >= INT64_MAX) {
         seen_oom_abort(context, len);
     }
@@ -1173,9 +1270,14 @@ static void seen_runtime_cstring_free(char* value, SeenString source) {
     seen_runtime_free_budgeted(value, source.len + 1);
 }
 
+static char* seen_string_alloc_chars(int64_t len, const char* context) {
+    if (seen_string_rc_active()) return seen_string_rc_alloc(len, context);
+    return seen_runtime_alloc_chars(len, context);
+}
+
 static SeenString seen_runtime_copy_string_slice(const char* src, int64_t len,
     const char* context) {
-    char* data = seen_runtime_alloc_chars(len, context);
+    char* data = seen_string_alloc_chars(len, context);
     if (len > 0) {
         memcpy(data, src, (size_t)len);
     }
@@ -3255,7 +3357,7 @@ SEEN_WEAK SeenString trim(SeenString text) {
     }
 
     if (start == 0 && end == text.len) {
-        return text;
+        return seen_string_return_input(text);
     }
 
     int64_t len = end - start;
@@ -4418,10 +4520,10 @@ SeenString seen_str_concat_ss(SeenString a, SeenString b) {
         return result;
     }
     if (a.data == NULL && a.len == 0) {
-        return b;
+        return seen_string_return_input(b);
     }
     if (b.data == NULL && b.len == 0) {
-        return a;
+        return seen_string_return_input(a);
     }
     // Non-zero length with NULL data is a real error
     if (a.data == NULL || b.data == NULL) {
@@ -4473,6 +4575,13 @@ SeenString seen_float_to_string(double f) {
 }
 
 SeenString seen_bool_to_string(bool b) {
+    if (seen_string_rc_active()) {
+        SEEN_STATIC_STRING(seen_true_text, "true");
+        SEEN_STATIC_STRING(seen_false_text, "false");
+        SeenString text = { b ? 4 : 5,
+            (char*)(b ? seen_true_text.data : seen_false_text.data) };
+        return text;
+    }
     if (b) {
         SeenString result = { 4, "true" };
         return result;
@@ -4510,7 +4619,7 @@ static SeenString seen_char_to_str_with_allocator(int64_t c, bool pool_owned) {
     buf[len] = '\0';
     char* owned = pool_owned
         ? seen_runtime_alloc_pool_chars(len, "seen_char_to_owned_string")
-        : seen_runtime_alloc_chars(len, "seen_char_to_str");
+        : seen_string_alloc_chars(len, "seen_char_to_str");
     memcpy(owned, local, (size_t)len + 1);
     SeenString result = { len, owned };
     return result;
@@ -4674,7 +4783,7 @@ int64_t Char_toLowerCase(int64_t c) {
 
 SeenString String_toUpperCase(SeenString s) {
     if (s.len == 0) return s;
-    char* buf = seen_runtime_alloc_chars(s.len, "String_toUpperCase");
+    char* buf = seen_string_alloc_chars(s.len, "String_toUpperCase");
     for (int64_t i = 0; i < s.len; i++) {
         unsigned char c = (unsigned char)s.data[i];
         buf[i] = (c >= 'a' && c <= 'z') ? (char)(c - 32) : (char)c;
@@ -4686,7 +4795,7 @@ SeenString String_toUpperCase(SeenString s) {
 
 SeenString String_toLowerCase(SeenString s) {
     if (s.len == 0) return s;
-    char* buf = seen_runtime_alloc_chars(s.len, "String_toLowerCase");
+    char* buf = seen_string_alloc_chars(s.len, "String_toLowerCase");
     for (int64_t i = 0; i < s.len; i++) {
         unsigned char c = (unsigned char)s.data[i];
         buf[i] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : (char)c;
@@ -4722,8 +4831,8 @@ double String_toFloat(SeenString s) {
 }
 
 SeenString String_reverse(SeenString s) {
-    if (s.len <= 1) return s;
-    char* buf = seen_runtime_alloc_chars(s.len, "String_reverse");
+    if (s.len <= 1) return seen_string_return_input(s);
+    char* buf = seen_string_alloc_chars(s.len, "String_reverse");
     for (int64_t i = 0; i < s.len; i++) {
         buf[i] = s.data[s.len - 1 - i];
     }
@@ -4750,7 +4859,7 @@ int64_t String_count(SeenString s, SeenString needle) {
 
 SeenString String_replace(SeenString s, SeenString old, SeenString replacement) {
     if (old.len == 0 || s.len == 0) {
-        char* copy = seen_runtime_alloc_chars(s.len, "String_replace copy");
+        char* copy = seen_string_alloc_chars(s.len, "String_replace copy");
         if (s.len > 0) memcpy(copy, s.data, s.len);
         copy[s.len] = '\0';
         SeenString result = { s.len, copy };
@@ -4770,7 +4879,7 @@ SeenString String_replace(SeenString s, SeenString old, SeenString replacement) 
     }
     int64_t newLen = s.len + count * delta;
     if (newLen < 0) seen_oom_abort("String_replace size overflow", newLen);
-    char* buf = seen_runtime_alloc_chars(newLen, "String_replace");
+    char* buf = seen_string_alloc_chars(newLen, "String_replace");
     int64_t pos = 0;
     for (int64_t i = 0; i < s.len; ) {
         if (i <= s.len - old.len && memcmp(s.data + i, old.data, old.len) == 0) {
@@ -5200,6 +5309,10 @@ void seen_string_release_owned(SeenString value) {
     if (value.len < 0 || value.len == INT64_MAX || !value.data) {
         fprintf(stderr, "seen_string_release_owned: invalid owned string\n");
         abort();
+    }
+    if (seen_string_rc_active()) {
+        seen_str_release(value);
+        return;
     }
     seen_pool_free(value.data, value.len + 1);
 }
