@@ -331,7 +331,8 @@ fun dropStringSlotsReady() r: Bool {
 fun dropStringHelperDefinition() r: String {
     if dropGlueWasEmitted("#string") { return "" }
     dropGlueMarkEmitted("#string")
-    return "declare void @seen_str_free_buffer(ptr, i64) nounwind\n\n" +
+    return "declare void @seen_str_free_buffer(ptr, i64) nounwind\n" +
+        "declare void @seen_string_rc_enable() nounwind\n\n" +
         "define linkonce_odr void @__seen_str_retain(%SeenString %s) nounwind alwaysinline {\n" +
         "entry:\n" +
         "  %len = extractvalue %SeenString %s, 0\n" +
@@ -375,10 +376,12 @@ fun dropStringHelperDefinition() r: String {
         "}\n\n"
 }
 
-// The strong definition that switches the runtime to headered strings.
-// Emitted once per program, in the module that defines main.
-fun dropStringRcModeDefinition() r: String {
-    return "@seen_string_rc_mode = global i32 1, align 4\n\n"
+// main switches the runtime to headered strings before anything else runs
+// (a call, so the opt internalize step cannot hide it). Emitted once per
+// program, in the module that defines main.
+fun dropStringRcEnableCall() r: String {
+    if not dropGlueActive() { return "" }
+    return "  call void @seen_string_rc_enable()\n"
 }
 
 fun emitDropStringRetain(output: StringBuilder, valueReg: String) r: Void {

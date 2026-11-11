@@ -148,6 +148,7 @@ void seen_str_release(SeenString s);
 void seen_str_free_buffer(char* data, int64_t len);
 int64_t seen_str_header(SeenString s);
 int32_t seen_str_rc_mode_active(void);
+void seen_string_rc_enable(void);
 
 // Fallible allocation and memory-budget ABI
 void seen_memory_set_limit_bytes(int64_t bytes);

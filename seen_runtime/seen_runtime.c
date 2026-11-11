@@ -1209,6 +1209,11 @@ int64_t seen_str_header(SeenString s) {
     return *(int64_t*)(void*)(s.data - 8);
 }
 
+// Called first in main by a program built with automatic drop.
+void seen_string_rc_enable(void) {
+    seen_string_rc_mode = 1;
+}
+
 int32_t seen_str_rc_mode_active(void) {
     return seen_string_rc_mode != 0;
 }

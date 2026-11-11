@@ -154,7 +154,7 @@ find "$WORK_DIR/ir-memory-release" -type f -name '*.ll' -print0 |
     sort -z | xargs -0 cat >"$IR"
 grep -Fq '@__seen_str_release(%SeenString %s)' "$IR" ||
     fail "no inline release helper was emitted"
-grep -Fq '@seen_string_rc_mode = global i32 1' "$IR" ||
+grep -Fq 'call void @seen_string_rc_enable()' "$IR" ||
     fail "the program does not switch the runtime to headered strings"
 grep -Eq '^@\.strh\.[^ ]+ = private unnamed_addr constant <\{ i64 -9223372036854775808' "$IR" ||
     fail "string literals carry no static header"
