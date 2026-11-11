@@ -4,6 +4,7 @@
 import bootstrap.frontend.{run_frontend}
 import parser.real_parser.{ProgramNode}
 import typechecker.lexical_semantic.{collectLexicalSemanticModule}
+import typechecker.lexical_semantic.{checkLexicalSemanticModule}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 import typechecker.semantic_registry.{SemanticDiagnostic}
 import typechecker.local_types.{LocalTypeTable, resolveLocalTypes}
@@ -15,8 +16,22 @@ fun main() r: Int {
     var status = 0
     var index = 1
     var dumpFields = false
+    var fullPass = false
+    var dumpTypes = false
     while index < argv.length() {
         let path = argv[index]
+        if path == "--full" {
+            // The whole lexical semantic pass, every memory-safety checker
+            // included (the module is not on the unmigrated list).
+            fullPass = true
+            index = index + 1
+            continue
+        }
+        if path == "--types" {
+            dumpTypes = true
+            index = index + 1
+            continue
+        }
         if path == "--dump" {
             dumpFields = true
             index = index + 1
@@ -57,8 +72,19 @@ fun main() r: Int {
                 "m", path, registry)
             let localTypes = resolveLocalTypes(frontend.program, "m", path,
                 registry)
-            let diagnostics = checkBorrowsModule(frontend.program, "m", path,
+            var row = 0
+            while dumpTypes and row < localTypes.names.length() {
+                println("type " + localTypes.owners[row] + " " +
+                    localTypes.names[row] + " " +
+                    localTypes.typeIdentities[row])
+                row = row + 1
+            }
+            var diagnostics = checkBorrowsModule(frontend.program, "m", path,
                 registry, localTypes)
+            if fullPass {
+                diagnostics = checkLexicalSemanticModule(frontend.program,
+                    "m", path, registry).diagnostics
+            }
             var d = 0
             while d < diagnostics.length() {
                 let diagnostic = diagnostics[d]

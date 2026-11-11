@@ -45,6 +45,11 @@ import typechecker.ownership_rules.{ownershipTypeIsCopy, bindingKindMerge}
 import typechecker.ownership_rules.{initializerShape, initializerArmCount}
 import typechecker.ownership_rules.{initializerArmAt, initializerArmDiverges}
 import typechecker.ownership_rules.{bindingKindForInitializer}
+import typechecker.ownership_rules.{functionTypeIsFunction}
+import typechecker.ownership_rules.{functionTypeParameterConvention}
+import typechecker.ownership_rules.{functionValueConventionFits}
+import typechecker.ownership_rules.{functionTypeDisplay}
+import typechecker.local_types.{localParameterSpelling}
 import typechecker.safety_mode.{moduleSafetyLevel}
 
 // A request for the runtime `i != j` check of rule A4: two exclusive element
@@ -86,6 +91,8 @@ class BorrowCallee {
     // "" for an owned or Copy result, else "borrow" or "ref".
     var result: String
     var returnType: String
+    // Declared parameter type spellings, where known.
+    var parameterTypes: Array<String>
 
     static fun new(display: String) r: BorrowCallee {
         return BorrowCallee{
@@ -95,8 +102,16 @@ class BorrowCallee {
             parameters: Array<String>(),
             fallbackParameter: "borrow",
             result: "",
-            returnType: ""
+            returnType: "",
+            parameterTypes: Array<String>()
         }
+    }
+
+    fun parameterTypeAt(index: Int) r: String {
+        if index >= 0 and index < this.parameterTypes.length() {
+            return this.parameterTypes[index]
+        }
+        return ""
     }
 
     fun conventionAt(index: Int) r: String {
@@ -140,6 +155,9 @@ class BorrowCheck {
     var regionDepth: Int
     // True while a `ref` binding borrows its place (rule A4 applies).
     var creatingExclusive: Bool
+    // Function type a named function used as a value must fit, or "" for
+    // a context that gives none (then every parameter must borrow).
+    var expectedFunctionType: String
     // Root tokens written while a closure body is evaluated inline.
     var writeLog: Array<String>
     var writeLogDepth: Int
@@ -206,6 +224,7 @@ class BorrowCheck {
             desync: false,
             regionDepth: 0,
             creatingExclusive: false,
+            expectedFunctionType: "",
             writeLog: Array<String>(),
             writeLogDepth: 0,
             shadowSerial: 0,
@@ -1613,6 +1632,7 @@ fun bcCalleeFromFunction(bc: BorrowCheck, function: FunctionNode,
         } else {
             callee.parameters.push(bcEffective(bc,
                 parameterConvention(parameter), bc.moduleName))
+            callee.parameterTypes.push(parameter.paramType.typeName)
         }
         i = i + 1
     }
@@ -1673,6 +1693,7 @@ fun bcCalleeFromRegistry(bc: BorrowCheck, qualified: String,
             copy.fallbackParameter = hit.fallbackParameter
             copy.result = hit.result
             copy.returnType = hit.returnType
+            copy.parameterTypes = hit.parameterTypes
             return copy
         }
         cached = cached + 1
@@ -1704,11 +1725,13 @@ fun bcCalleeFromRegistryUncached(bc: BorrowCheck, qualified: String,
     }
     if kind != "Function" and kind != "Method" { return callee }
     callee.known = 1
+    let typeList = bc.registry.callableParameterTypeList(index)
     var i = 0
     while i < argumentCount {
         callee.parameters.push(bcEffective(bc,
             bc.registry.callParameterOwnership(bc.moduleName, qualified, i),
             calleeModule))
+        callee.parameterTypes.push(localParameterSpelling(typeList, i))
         i = i + 1
     }
     callee.fallbackParameter = bcEffective(bc, "", calleeModule)
@@ -1894,10 +1917,20 @@ fun bcResolveFunction(bc: BorrowCheck, name: String, argumentCount: Int)
     if bcLookup(bc, name) >= 0 {
         // A function value. Its type does not carry parameter conventions,
         // so the function behind it may keep or modify what it is given.
-        // A function type records no conventions. A call through it borrows
-        // its arguments; functions that take `own` (ownership checker) or
-        // `ref` (bcCheckFunctionValue) parameters cannot become values.
-        return BorrowCallee.new(name)
+        // A function value: its type says how each argument is passed
+        // (`(ref Stats, Int) -> Int`); a parameter without a convention
+        // borrows. Named functions only become values of a type they fit
+        // (bcCheckFunctionValue, and the ownership checker for `own`).
+        let functionValue = BorrowCallee.new(name)
+        let functionType = bc.bTypes[bcLookup(bc, name)]
+        functionValue.known = 1
+        var p = 0
+        while p < argumentCount {
+            functionValue.parameters.push(
+                functionTypeParameterConvention(functionType, p))
+            p = p + 1
+        }
+        return functionValue
     }
     let classIndex = bcFindClass(bc, bcTypeBase(name))
     if classIndex >= 0 or name.contains("<") {
@@ -2791,9 +2824,24 @@ fun bcEvalInlineClosure(bc: BorrowCheck, closure: ParserExpressionNode,
 // Evaluate one call argument under the callee's convention and record what
 // the call holds while it runs.
 fun bcEvalArgument(bc: BorrowCheck, argument: ParserExpressionNode,
-    convention: String, serial: Int, calleeDisplay: String) r: Void {
+    convention: String, serial: Int, calleeDisplay: String,
+    parameterType: String) r: Void {
 
     let text = bcText(bc, argument, 0)
+    let savedExpected = bc.expectedFunctionType
+    bc.expectedFunctionType = ""
+    if functionTypeIsFunction(parameterType) {
+        bc.expectedFunctionType = parameterType
+    }
+    bcEvalArgumentWithExpectation(bc, argument, convention, serial,
+        calleeDisplay, text)
+    bc.expectedFunctionType = savedExpected
+}
+
+fun bcEvalArgumentWithExpectation(bc: BorrowCheck,
+    argument: ParserExpressionNode, convention: String, serial: Int,
+    calleeDisplay: String, text: String) r: Void {
+
     if argument.kind == "Closure" {
         if convention == "borrow" {
             bcEvalInlineClosure(bc, argument, serial, calleeDisplay)
@@ -3056,7 +3104,8 @@ fun bcEvalCall(bc: BorrowCheck, expression: ParserExpressionNode) r: Void {
             inlineClosures = inlineClosures + 1
         } else {
             bcEvalArgument(bc, expression.arguments[i],
-                callee.conventionAt(i), serial, callee.display)
+                callee.conventionAt(i), serial, callee.display,
+                callee.parameterTypeAt(i))
         }
         i = i + 1
     }
@@ -3291,8 +3340,43 @@ fun bcEvalAssignment(bc: BorrowCheck, expression: ParserExpressionNode)
     bcPoisonKey(bc, bc.bTokens[binding])
 }
 
-// A named function used as a value: one with a `ref` parameter cannot be,
-// because a call through a function value only borrows its arguments.
+// Report a function used as a value whose `ref` parameter the expected
+// function type does not grant: a call through the value would hand it a
+// shared borrow and let it write.
+fun bcReportFunctionValue(bc: BorrowCheck, name: String,
+    parameterName: String, position: Int, line: Int, column: Int) r: Void {
+
+    var expected = "a function type that does not grant exclusive access " +
+        "to that parameter"
+    if bc.expectedFunctionType != "" {
+        expected = bcQuote(functionTypeDisplay(bc.expectedFunctionType)) +
+            ", which passes " +
+            "parameter " + position.toString() + " as " +
+            functionTypeParameterConvention(bc.expectedFunctionType,
+                position - 1)
+    }
+    var where = "used as a value, " + bcPosition(bc.currentLine,
+        bc.currentColumn)
+    if bc.expectedFunctionType == "" {
+        where = where + ", where no function type is expected, so a " +
+            "call through it borrows every argument"
+    }
+    let message = "function " + bcQuote(name) + " cannot be used as a " +
+        "value of " + expected +
+        bcNote(bcQuote(name) + " declares `ref " + parameterName +
+            "` (parameter " + position.toString() + ") at " +
+            bcPosition(line, column)) +
+        bcNote(where) +
+        bcHelp("give the function type a `ref` parameter (for example `(ref " +
+            "T, Int) -> R`) so calls through it pass exclusive access, or " +
+            "call the function directly")
+    bcReport(bc, "E_BORROW_IMMUTABLE", message, bc.currentLine,
+        bc.currentColumn)
+}
+
+// A named function used as a value must fit the expected function type
+// (bc.expectedFunctionType): each `ref` parameter must be `ref` in the type.
+// Ownership (`own`) is the ownership checker's half of the same rule.
 fun bcCheckFunctionValue(bc: BorrowCheck, name: String) r: Void {
     if name == "" or bcLookup(bc, name) >= 0 { return }
     if bc.hasReceiver and bc.registry.hasVisibleInstanceField(
@@ -3301,31 +3385,47 @@ fun bcCheckFunctionValue(bc: BorrowCheck, name: String) r: Void {
         return
     }
     let local = bcFindFunction(bc, name)
-    if local < 0 { return }
-    let function = bc.functionNodes[local]
-    var i = 0
-    while i < function.params.length() {
-        let parameter = function.params[i]
-        if parameterConvention(parameter) == "ref" and
-            bcTypeCopy(bc, bcTypeCore(parameter.paramType.typeName)) != 1 {
+    if local >= 0 {
+        let function = bc.functionNodes[local]
+        var i = 0
+        while i < function.params.length() {
+            let parameter = function.params[i]
+            let declared = parameterConvention(parameter)
+            let isCopy = bcTypeCopy(bc,
+                bcTypeCore(parameter.paramType.typeName)) == 1
+            let expected = functionTypeParameterConvention(
+                bc.expectedFunctionType, i)
+            if declared == "ref" and
+                not functionValueConventionFits(declared, expected, isCopy) {
 
-            let position = i + 1
-            let message = "function " + bcQuote(name) + " cannot be used " +
-                "as a value: its parameter " + bcQuote(parameter.name) +
-                " is `ref`, and a call through a function value only " +
-                "borrows its arguments" +
-                bcNote(bcQuote(name) + " declares `ref " + parameter.name +
-                    "` (parameter " + position.toString() + ") at " +
-                    bcPosition(parameter.line, parameter.column)) +
-                bcNote("used as a value, " + bcPosition(bc.currentLine,
-                    bc.currentColumn)) +
-                bcHelp("call it directly, or let the callback reach the " +
-                    "mutable state through a `Link<T>` (design 4.5)")
-            bcReport(bc, "E_BORROW_IMMUTABLE", message, bc.currentLine,
-                bc.currentColumn)
+                bcReportFunctionValue(bc, name, parameter.name, i + 1,
+                    parameter.line, parameter.column)
+                return
+            }
+            i = i + 1
+        }
+        return
+    }
+    let index = bc.registry.lookupIndex(bc.moduleName, name)
+    if index < 0 or index >= bc.registry.kinds.length() { return }
+    if bc.registry.kinds[index] != "Function" { return }
+    let typeList = bc.registry.callableParameterTypeList(index)
+    var p = 0
+    while p < 64 {
+        let spelling = localParameterSpelling(typeList, p)
+        if spelling == "" { return }
+        let declared = bc.registry.callParameterOwnership(bc.moduleName,
+            name, p)
+        let expected = functionTypeParameterConvention(
+            bc.expectedFunctionType, p)
+        if declared == "ref" and not functionValueConventionFits(declared,
+            expected, bcTypeCopy(bc, bcTypeCore(spelling)) == 1) {
+
+            bcReportFunctionValue(bc, name, "parameter", p + 1,
+                bc.currentLine, bc.currentColumn)
             return
         }
-        i = i + 1
+        p = p + 1
     }
 }
 
@@ -3761,8 +3861,22 @@ fun bcBindingType(bc: BorrowCheck, statement: StatementNode,
     return bcTypeOf(bc, initializer)
 }
 
-// `let`, `var`, `ref` and `if let` bindings.
+// `let`, `var`, `ref` and `if let` bindings. A named function bound as a
+// value must fit the binding's annotated function type.
 fun bcBind(bc: BorrowCheck, statement: StatementNode,
+    initializer: ParserExpressionNode, ordinal: Int, keyword: String)
+    r: Void {
+
+    let savedExpected = bc.expectedFunctionType
+    bc.expectedFunctionType = ""
+    if functionTypeIsFunction(statement.variableType.typeName) {
+        bc.expectedFunctionType = statement.variableType.typeName
+    }
+    bcBindInner(bc, statement, initializer, ordinal, keyword)
+    bc.expectedFunctionType = savedExpected
+}
+
+fun bcBindInner(bc: BorrowCheck, statement: StatementNode,
     initializer: ParserExpressionNode, ordinal: Int, keyword: String)
     r: Void {
 
@@ -4124,6 +4238,7 @@ fun bcCheckFunction(bc: BorrowCheck, function: FunctionNode,
     bc.desync = false
     bc.regionDepth = 0
     bc.creatingExclusive = false
+    bc.expectedFunctionType = ""
     bc.remaining = Array<Int>()
     var id = 0
     while id < bc.liveness.width {

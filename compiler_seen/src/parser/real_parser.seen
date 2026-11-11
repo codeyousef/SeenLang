@@ -4596,6 +4596,20 @@ class RealParser {
         var signature = "("
         var parameterCount = 0
         while not isAtEnd() and not checkToken(SeenTokenType.RightParen) {
+            // A parameter type may carry a convention: `(ref Stats, Int) -> R`.
+            // It is spelled with the same prefix parameters use (`ref:T`),
+            // so a function type records how a call through it passes each
+            // argument. The word is a convention only when a type follows.
+            var parameterConvention = ""
+            let conventionWord = conventionWordAt(0)
+            if conventionWord != "" {
+                let afterWord = peekAt(1)
+                if checkNameLikeTokenAt(1) or
+                    afterWord.getType() == SeenTokenType.LeftParen {
+                    parameterConvention = conventionWord
+                    advance()
+                }
+            }
             let parameterStart = this.current
             parseTypeNodeIntoScratch()
             if this.lastParsedTypeName == "Unknown" or this.current == parameterStart {
@@ -4604,6 +4618,9 @@ class RealParser {
                 break
             }
             if parameterCount > 0 { signature = signature + "," }
+            if parameterConvention != "" {
+                signature = signature + parameterConvention + ":"
+            }
             signature = signature + this.lastParsedTypeName
             parameterCount = parameterCount + 1
             if not matchTokenStr(SeenTokenType.Comma) { break }

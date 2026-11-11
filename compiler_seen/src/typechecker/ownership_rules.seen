@@ -252,3 +252,112 @@ fun ownershipTypeIsCopy(registry: SemanticDeclarationRegistry,
     if state == 0 { return 0 }
     return -1
 }
+
+// ---- Conventions in function types (FEL-3119) ----
+// A function type may say how a call through it passes each argument:
+// `(ref Stats, Int) -> Int` is spelled "(ref:Stats,Int) -> Int". A
+// parameter without a convention borrows, as for declared parameters.
+
+// The spelling with one outer convention prefix removed, or "" when it is
+// not a function type.
+fun functionTypeCore(spelling: String) r: String {
+    var core = spelling
+    if core.startsWith("borrow:") { core = core.substring(7, core.length()) }
+    else if core.startsWith("ref:") { core = core.substring(4, core.length()) }
+    else if core.startsWith("own:") { core = core.substring(4, core.length()) }
+    else if core.startsWith("move:") { core = core.substring(5, core.length()) }
+    if core.startsWith("fn(") { core = core.substring(2, core.length()) }
+    if not core.startsWith("(") { return "" }
+    return core
+}
+
+// True when the spelling is a function type.
+fun functionTypeIsFunction(spelling: String) r: Bool {
+    return functionTypeCore(spelling) != ""
+}
+
+// Parameter spelling `index` of a function type, or "" when absent.
+fun functionTypeParameterAt(spelling: String, index: Int) r: String {
+    let core = functionTypeCore(spelling)
+    if core == "" { return "" }
+    var depth = 0
+    var current = 0
+    var start = 1
+    var i = 1
+    while i < core.length() {
+        let ch = core.byteAt(i)
+        if ch == 40 or ch == 60 or ch == 91 { depth = depth + 1 }
+        if ch == 41 or ch == 62 or ch == 93 {
+            if depth == 0 {
+                if current == index and i > start {
+                    return core.substring(start, i)
+                }
+                return ""
+            }
+            depth = depth - 1
+        }
+        if ch == 44 and depth == 0 {
+            if current == index { return core.substring(start, i) }
+            current = current + 1
+            start = i + 1
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+// Effective convention of parameter `index` of a function type: "borrow",
+// "ref" or "own" ("move" is "own"). A parameter written without one, or a
+// spelling that is not a function type, borrows.
+fun functionTypeParameterConvention(spelling: String, index: Int) r: String {
+    let parameter = functionTypeParameterAt(spelling, index)
+    if parameter.startsWith("ref:") { return "ref" }
+    if parameter.startsWith("own:") or parameter.startsWith("move:") {
+        return "own"
+    }
+    return "borrow"
+}
+
+// True when a function whose parameter has convention `declared` may be
+// used as a value of a function type whose parameter has `expected`. The
+// two must agree, except that a borrowing function may stand where the
+// type grants exclusive access (it simply uses less). For a Copy parameter
+// only `ref` matters, since `own` and `borrow` both pass a copy.
+fun functionValueConventionFits(declared: String, expected: String,
+    parameterIsCopy: Bool) r: Bool {
+
+    var have = declared
+    var want = expected
+    if have == "" { have = "borrow" }
+    if want == "" { want = "borrow" }
+    if have == "move" { have = "own" }
+    if want == "move" { want = "own" }
+    if parameterIsCopy {
+        if have == "own" { have = "borrow" }
+        if want == "own" { want = "borrow" }
+    }
+    if have == want { return true }
+    return have == "borrow" and want == "ref"
+}
+
+// A function type as the programmer writes it: "(own:T,Int) -> R" is
+// shown as "(own T, Int) -> R".
+fun functionTypeDisplay(spelling: String) r: String {
+    var out = ""
+    var i = 0
+    while i < spelling.length() {
+        let ch = spelling.byteAt(i)
+        if ch == 44 {
+            out = out + ", "
+        } else if ch == 58 and i > 0 and (spelling.substring(0, i).endsWith("own") or
+            spelling.substring(0, i).endsWith("ref") or
+            spelling.substring(0, i).endsWith("move") or
+            spelling.substring(0, i).endsWith("borrow")) {
+            out = out + " "
+        } else {
+            out = out + spelling.substring(i, i + 1)
+        }
+        i = i + 1
+    }
+    return out
+}
