@@ -425,6 +425,21 @@ static void pool_slab_retire(PoolSlab *slab) {
     pool_slab_release(slab);
 }
 
+/* The head slab of class `cls` has no slot left: unlink full slabs until one
+ * with room is found, or take a new slab. A full slab is unlinked only here,
+ * when allocation reaches it, not when its last slot is handed out; otherwise
+ * a release into it followed by an allocation would unlink and relink it on
+ * every round of an allocate/release churn. */
+__attribute__((cold, noinline))
+static PoolSlab *pool_slab_refill(unsigned cls, uint32_t slot) {
+    PoolSlab *slab = pool_available[cls];
+    while (slab && !slab->free && slab->used + slot > slab->capacity) {
+        pool_list_remove(slab);
+        slab = pool_available[cls];
+    }
+    return slab ? slab : pool_slab_acquire(cls);
+}
+
 /* One slot of class `cls`; the caller holds the allocator transaction. */
 __attribute__((always_inline))
 static inline void *seen_pool_take(unsigned cls, uint32_t slot) {
@@ -433,22 +448,26 @@ static inline void *seen_pool_take(unsigned cls, uint32_t slot) {
         slab = pool_slab_acquire(cls);
         if (!slab) return NULL;
     }
-    pool_live_bytes += (int64_t)slot;
-    slab->live++;
     // Fast path: pop the slab's free list; otherwise bump-allocate.
     void *p = slab->free;
     if (__builtin_expect(p != NULL, 1)) {
-        void *next = *(void **)p;
-        slab->free = next;
-        if (__builtin_expect(next != NULL, 1)) return p;
-    } else {
+        slab->free = *(void **)p;
+    } else if (__builtin_expect(slab->used + slot <= slab->capacity, 1)) {
         p = (char *)slab + slab->used;
         slab->used += slot;
+    } else {
+        slab = pool_slab_refill(cls, slot);
+        if (!slab) return NULL;
+        p = slab->free;
+        if (p) {
+            slab->free = *(void **)p;
+        } else {
+            p = (char *)slab + slab->used;
+            slab->used += slot;
+        }
     }
-    // The free list is empty: a slab without bump room either is full.
-    if (__builtin_expect(slab->used + slot > slab->capacity, 0)) {
-        pool_list_remove(slab);
-    }
+    pool_live_bytes += (int64_t)slot;
+    slab->live++;
     return p;
 }
 
@@ -519,8 +538,11 @@ void *seen_pool_alloc(int64_t size) {
  * The slab table answers provenance exactly; a pointer outside every slab is
  * released with free(). The allocator guard keeps slab metadata stable
  * throughout the lookup and the release. */
-__attribute__((hot, always_inline))
-static inline void seen_pool_free_body(void *ptr, int64_t size) {
+/* Every release that is not a plain return of a valid slot to a slab that
+ * keeps other live slots and is already listed: null, observed, foreign,
+ * invalid, owner-class and emptying releases. */
+__attribute__((cold, noinline))
+static void seen_pool_free_general(void *ptr, int64_t size) {
     if (__builtin_expect(!ptr, 0)) return;
     if (__builtin_expect(seen_allocation_observer != NULL, 0) &&
         seen_allocation_observe(4, (uint64_t)(uintptr_t)ptr, NULL, size, 1)) return;
@@ -561,6 +583,40 @@ static inline void seen_pool_free_body(void *ptr, int64_t size) {
         pool_slab_retire(slab);
         return;
     }
+    if (__builtin_expect(!slab->listed, 0)) pool_list_push(slab);
+}
+
+/* The common release, with no call on its way: a valid slot of the stated
+ * size goes back to a slab that keeps other live slots, or that is its class's
+ * only slab with room. Anything else takes the general path, which
+ * repeats every check. */
+__attribute__((hot, always_inline))
+static inline void seen_pool_free_body(void *ptr, int64_t size) {
+    PoolSlab *slab = pool_slab_of(ptr);
+    if (__builtin_expect(slab == NULL || seen_allocation_observer != NULL, 0)) {
+        seen_pool_free_general(ptr, size);
+        return;
+    }
+    uint32_t slot = slab->slot;
+    uint32_t relative = (uint32_t)((uintptr_t)ptr - (uintptr_t)slab) -
+        POOL_SLAB_HEADER;
+    uint32_t index = (uint32_t)(((uint64_t)relative * slab->reciprocal) >> 32);
+    uint32_t live = slab->live;
+    if (__builtin_expect(relative >= slab->used - POOL_SLAB_HEADER ||
+                         index * slot != relative ||
+                         (uint64_t)((int64_t)slot - size) >= slab->span ||
+                         live == 0 || slab->cls >= POOL_NUM_CLASSES, 0) ||
+        /* Emptying a slab is a plain release only for the class's one slab
+           with room, which stays where it is. */
+        (live == 1 && (pool_available[slab->cls] != slab || slab->next != NULL))) {
+        seen_pool_free_general(ptr, size);
+        return;
+    }
+    pool_live_bytes -= (int64_t)slot;
+    *(void **)ptr = slab->free;
+    slab->free = ptr;
+    slab->live = live - 1;
+    /* A slab that allocation found full has room again. */
     if (__builtin_expect(!slab->listed, 0)) pool_list_push(slab);
 }
 
