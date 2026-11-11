@@ -73,6 +73,7 @@ import typechecker.borrow_checker.{bcExpressionIsPlaceKind, bcNamePlace}
 import typechecker.borrow_checker.{bcFlagParameter, bcFlagInitialised}
 import typechecker.borrow_checker.{bcFlagReceiver, bcFlagLoopVariable}
 import typechecker.borrow_checker.{bcDisplay}
+import str.string.{StringBuilder}
 
 // ---------------------------------------------------------------------------
 // Demands
@@ -128,6 +129,8 @@ class ConventionWalk {
     var slotIndices: Array<Int>
     var slotDemands: Array<Int>
     var slotReasons: Array<String>
+    // 1 for a slot of a value type (E6), which is never inferred own.
+    var slotValues: Array<Int>
     // Binding tokens derived from a tracked slot: the slot's position in
     // the arrays above, and 1 when the binding is the whole slot value
     // (the parameter itself or `let x = p`), 0 for a projection.
@@ -164,6 +167,7 @@ class ConventionWalk {
             slotIndices: Array<Int>(),
             slotDemands: Array<Int>(),
             slotReasons: Array<String>(),
+            slotValues: Array<Int>(),
             dTokens: Array<String>(),
             dSlots: Array<Int>(),
             dWhole: Array<Int>(),
@@ -186,6 +190,16 @@ class ConventionWalk {
             fpOpaque: 0
         }
     }
+}
+
+// Value types (design E6) are copied where ownership would be needed, so
+// they are never inferred own. `String` is decided to be one; its copy
+// semantics are work item I6. Until then a callee that stores a String
+// argument keeps today's rules: callers keep the string, and a checked
+// callee that stores it is reported as before.
+fun cwTypeIsValue(typeName: String) r: Int {
+    if bcTypeBase(typeName) == "String" { return 1 }
+    return 0
 }
 
 fun cwBeginScope(w: ConventionWalk) r: Void {
@@ -329,6 +343,7 @@ fun cwRaise(w: ConventionWalk, slot: Int, demand: Int, reason: String)
     r: Void {
 
     if slot < 0 or slot >= w.slotDemands.length() { return }
+    if demand >= 2 and w.slotValues[slot] == 1 { return }
     if demand > w.slotDemands[slot] {
         w.slotDemands[slot] = demand
         w.slotReasons[slot] = reason
@@ -580,11 +595,40 @@ fun cwPassValue(w: ConventionWalk, value: ParserExpressionNode,
     }
 }
 
+// True when the receiver or an argument of a call is rooted in a tracked
+// slot (or is a closure or conditional that may be).
+fun cwCallReachesSlot(w: ConventionWalk, expression: ParserExpressionNode,
+    hasReceiver: Bool) r: Bool {
+
+    if w.slotIndices.length() == 0 { return false }
+    let whole = Array<Int>()
+    whole.push(0)
+    if hasReceiver and
+        cwPlaceSlot(w, bcReceiverPlace(w.bc, expression), whole) >= 0 {
+        return true
+    }
+    var i = 0
+    while i < expression.arguments.length() {
+        let argument = expression.arguments[i]
+        if argument.kind == "Closure" or argument.kind == "IfExpression" {
+            return true
+        }
+        if cwExpressionSlot(w, argument, whole) >= 0 { return true }
+        i = i + 1
+    }
+    return false
+}
+
 fun cwCall(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
     let bc = w.bc
     let callee = bcResolveCall(bc, expression)
-    let text = cwAt(w, bcText(bc, expression, 0))
     let hasReceiver = bcCallHasReceiver(bc, expression)
+    // The call's text only matters when it can become a reason: render it
+    // only then (rendering every call is quadratic in nesting depth).
+    var text = ""
+    if cwCallReachesSlot(w, expression, hasReceiver) {
+        text = cwAt(w, bcText(bc, expression, 0))
+    }
     if callee.known == 0 {
         // Unresolved: it might reach the receiver in any way.
         w.fpOpaque = 1
@@ -1072,6 +1116,7 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
         w.slotIndices.pop()
         w.slotDemands.pop()
         w.slotReasons.pop()
+        w.slotValues.pop()
     }
     while w.dTokens.length() > 0 {
         w.dTokens.pop()
@@ -1117,6 +1162,7 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
             w.slotIndices.push(-1)
             w.slotDemands.push(0)
             w.slotReasons.push("")
+            w.slotValues.push(cwTypeIsValue(receiverType))
             w.dTokens.push(bc.bTokens[receiver])
             w.dSlots.push(w.slotIndices.length() - 1)
             w.dWhole.push(1)
@@ -1139,6 +1185,7 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
                 w.slotIndices.push(i)
                 w.slotDemands.push(0)
                 w.slotReasons.push("")
+                w.slotValues.push(cwTypeIsValue(typeName))
                 w.dTokens.push(bc.bTokens[binding])
                 w.dSlots.push(w.slotIndices.length() - 1)
                 w.dWhole.push(1)
@@ -1169,7 +1216,8 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
     while s < w.slotIndices.length() {
         w.out.push("S\t" + w.functionCanonical + "\t" +
             w.slotIndices[s].toString() + "\t" +
-            w.slotDemands[s].toString() + "\t" + w.slotReasons[s])
+            w.slotDemands[s].toString() + "\t" + w.slotReasons[s] + "\t" +
+            w.slotValues[s].toString())
         if inherited != "" {
             // Implementations and overrides share one convention with the
             // declaration they implement: the join over all of them.
@@ -1289,13 +1337,14 @@ fun conventionSummaryOfModule(program: ProgramNode, moduleName: String,
         }
         i = i + 1
     }
-    var text = ""
+    let text = StringBuilder.new()
     var r = 0
     while r < w.out.length() {
-        text = text + w.out[r] + "\n"
+        text.append(w.out[r])
+        text.append("\n")
         r = r + 1
     }
-    return text
+    return text.toString()
 }
 
 // ---------------------------------------------------------------------------
@@ -1354,6 +1403,7 @@ class ConventionSolve {
     // Reverse adjacency: first edge whose target is a slot, next edge.
     var firstIn: Array<Int>
     var nextIn: Array<Int>
+    var values: Array<Int>
 
     static fun new() r: ConventionSolve {
         return ConventionSolve{
@@ -1369,7 +1419,8 @@ class ConventionSolve {
             eReason: Array<String>(),
             eToKey: Array<String>(),
             firstIn: Array<Int>(),
-            nextIn: Array<Int>()
+            nextIn: Array<Int>(),
+            values: Array<Int>()
         }
     }
 
@@ -1414,6 +1465,7 @@ class ConventionSolve {
         this.reasons.push("")
         this.next.push(-1)
         this.firstIn.push(-1)
+        this.values.push(0)
         if this.keys.length() * 2 > this.buckets.length() {
             var capacity = 64
             while capacity < this.keys.length() * 4 {
@@ -1596,6 +1648,9 @@ fun solveConventions(summaries: Array<String>) r: Void {
                     if tag == "S" and fields.length() >= 5 {
                         let index = solve.slot(fields[1] + "#" + fields[2])
                         let demand = conventionParseInt(fields[3])
+                        if fields.length() >= 6 and fields[5] == "1" {
+                            solve.values[index] = 1
+                        }
                         if demand > solve.demands[index] {
                             solve.demands[index] = demand
                             solve.reasons[index] = fields[4]
@@ -1660,7 +1715,9 @@ fun solveConventions(summaries: Array<String>) r: Void {
         let edge = work[work.length() - 1]
         work.pop()
         let from = solve.eFrom[edge]
-        let demand = conventionEdgeDemand(solve, edge)
+        var demand = conventionEdgeDemand(solve, edge)
+        // A value type is copied where the callee keeps it (E6).
+        if demand >= 2 and solve.values[from] == 1 { demand = 0 }
         if demand > solve.demands[from] {
             solve.demands[from] = demand
             var reason = solve.eReason[edge]

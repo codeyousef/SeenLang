@@ -25,6 +25,10 @@ fun main() r: Int {
     var language = "en"
     var summary = false
     var writeWords = false
+    // --bench <what> <n>: time one phase n times without checking (what is
+    // infer, check, frontend or none), for the inference cost gate.
+    var benchWhat = ""
+    var benchCount = 0
     while index < argv.length() {
         let path = argv[index]
         if path == "--full" {
@@ -49,6 +53,12 @@ fun main() r: Int {
         if path == "--lang" and index + 1 < argv.length() {
             language = argv[index + 1]
             index = index + 2
+            continue
+        }
+        if path == "--bench" and index + 2 < argv.length() {
+            benchWhat = argv[index + 1]
+            benchCount = argv[index + 2].toInt()
+            index = index + 3
             continue
         }
         if path == "--write" {
@@ -101,6 +111,27 @@ fun main() r: Int {
                 "m", path, registry)
             let localTypes = resolveLocalTypes(frontend.program, "m", path,
                 registry)
+            if benchWhat != "" {
+                var round = 0
+                while round < benchCount {
+                    if benchWhat == "infer" {
+                        let _ = inferConventionsForModule(frontend.program,
+                            "m", registry, localTypes)
+                    } else if benchWhat == "check" {
+                        let again = resolveLocalTypes(frontend.program, "m",
+                            path, registry)
+                        let _ = checkBorrowsModule(frontend.program, "m",
+                            path, registry, again)
+                    } else if benchWhat == "frontend" {
+                        let _ = run_frontend(source, path, language)
+                    }
+                    round = round + 1
+                }
+                println("bench " + benchWhat + " " + benchCount.toString() +
+                    ": " + path)
+                index = index + 1
+                continue
+            }
             // Conventions are inferred before any checker runs (I2).
             let summaryText = inferConventionsForModule(frontend.program,
                 "m", registry, localTypes)

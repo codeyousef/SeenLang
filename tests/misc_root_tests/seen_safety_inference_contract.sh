@@ -235,6 +235,9 @@ language = "en"
 modules = ["src/lib.seen"]
 TOML
 cat >"$LIB/src/lib.seen" <<'SEEN'
+fun main() r: Int {
+    return 0
+}
 class Note {
     var text: Int
 }
