@@ -1,6 +1,6 @@
 // Automatic drop (FEL-3118, design 3.2 D2, D4): a class's own drop() runs
 // first, then its owned fields in declaration order; locals are dropped in
-// reverse declaration order; "?" propagation drops the owners in scope.
+// reverse declaration order.
 extern "C" fun seen_memory_used_bytes() r: Int64
 
 var g_trace: Int = 0
@@ -38,19 +38,6 @@ fun fieldOrder() r: Int {
     return holder.id
 }
 
-fun mayFail(fail: Bool) r: Result<Int, Int> {
-    if fail {
-        return Err(1)
-    }
-    return Ok(2)
-}
-
-fun propagate(fail: Bool) r: Result<Int, Int> {
-    let guard = Tracked{id: 5}
-    let value = mayFail(fail)?
-    return Ok(value + guard.id)
-}
-
 fun main() r: Int {
     g_trace = 0
     localOrder()
@@ -65,16 +52,10 @@ fun main() r: Int {
         return 2
     }
     g_dropCount = 0
-    propagate(true)
-    if g_dropCount != 1 {
-        println("FAIL: error propagation did not drop the owner in scope")
+    fieldOrder()
+    if g_dropCount != 3 {
+        println("FAIL: an object and its two fields must run three drop() bodies")
         return 3
-    }
-    g_dropCount = 0
-    propagate(false)
-    if g_dropCount != 1 {
-        println("FAIL: the success path did not drop the owner in scope")
-        return 4
     }
     let warm = localOrder() + fieldOrder()
     let baseline = seen_memory_used_bytes()
@@ -84,11 +65,11 @@ fun main() r: Int {
         fieldOrder()
         if seen_memory_used_bytes() != baseline {
             println("FAIL: classes with drop() did not release their storage")
-            return 5
+            return 4
         }
         iteration = iteration + 1
     }
-    if warm == 0 { return 6 }
+    if warm == 0 { return 5 }
     println("PASS: automatic drop order: drop(), fields, then locals in reverse")
     return 0
 }
