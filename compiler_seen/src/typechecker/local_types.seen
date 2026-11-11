@@ -1175,6 +1175,10 @@ fun localBuiltinMethodTypeUncached(env: LocalTypeEnv,
         if methodName == "getOrDefault" {
             return typeRef.arguments[1].canonical()
         }
+        if methodName == "get" or methodName == "remove" {
+            return "Option<" + typeRef.arguments[1].canonical() + ">"
+        }
+        if methodName == "insert" { return "Void" }
         if methodName == "keys" {
             return "Array<" + typeRef.arguments[0].canonical() + ">"
         }
@@ -1330,6 +1334,17 @@ fun localTypeOfCall(env: LocalTypeEnv, expression: ParserExpressionNode)
                 return returned
             }
             return ""
+        }
+        let argumentCount = expression.arguments.length()
+        if (name == "take" and argumentCount == 1) or
+            (name == "replace" and argumentCount == 2) or
+            (name == "swap" and argumentCount == 2) {
+            // Compiler-known ownership operations (design O6) unless a
+            // declared function of that name is visible.
+            if localCalleeIndex(env, expression) < 0 {
+                if name == "swap" { return "Void" }
+                return localTypeOfExpression(env, expression.arguments[0])
+            }
         }
         if name == "Some" and expression.arguments.length() == 1 {
             let payload = localTypeOfExpression(env, expression.arguments[0])

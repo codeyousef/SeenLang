@@ -23,6 +23,7 @@ import codegen.ir_special_expr_infer.{inferIndexAccessExprTypeImpl, inferKnownAr
 import codegen.ir_type_tables.{inferFieldTypeFallback, inferIndexElementType, resolveTryPropagateTypeImpl}
 import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl}
 import codegen.ir_field_lookup_state.{getMethodReturnTypeState}
+import codegen.ir_codegen_global_state.{ownershipIntrinsicCallKind}
 
 var g_genericCallInferenceDepth = 0
 
@@ -486,6 +487,13 @@ fun inferSpecialExprTypeLocalState(expr: ParserExpressionNode,
 fun inferExpressionTypeState(expr: ParserExpressionNode,
     varNames: Array<String>, varTypes: Array<String>,
     stringConstants: Array<String>) r: String {
+    if expr.kind == "PrecomputedValue" { return expr.literalType }
+    let intrinsicKind = ownershipIntrinsicCallKind(expr)
+    if intrinsicKind == 3 { return "Void" }
+    if intrinsicKind > 0 {
+        return inferExpressionTypeState(expr.arguments[0], varNames,
+            varTypes, stringConstants)
+    }
     if (expr.kind == "Call" or (expr.kind == "MethodCall" and expr.literalValue == "" and expr.operands.length() == 0)) and
         findActiveVariableIndexWithGlobalStateImpl(varNames, expr.callee) >= 0 {
         // Lexical function pointers use the low-level i64 indirect-call ABI,

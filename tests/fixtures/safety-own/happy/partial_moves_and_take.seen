@@ -1,0 +1,66 @@
+// OUTPUT: total=13 swapped=2,1 taken=5 left=0
+// Two fields moved out of one owner, then the compiler-known take,
+// replace and swap operations, which move values out of places that stay
+// valid.
+class Spec {
+    var a: String
+    var b: String
+}
+
+class Pair {
+    var x: String
+    var y: String
+}
+
+class Node {
+    var value: Int
+    var next: Node?
+}
+
+class Slot {
+    var item: Node
+}
+
+// Nullable values come from a function: a class literal written straight
+// into a nullable field has a separate, pre-existing layout problem.
+fun maybeNode(value: Int) r: Node? {
+    if value > 0 {
+        return Node{value: value, next: null}
+    }
+    return null
+}
+
+fun convert(move spec: Spec) r: Pair {
+    return Pair{x: spec.a, y: spec.b}
+}
+
+fun main() r: Int {
+    let pair = convert(Spec{a: "abc", b: "de"})
+    var total = pair.x.length() + pair.y.length()
+
+    // take: moves the value out and leaves null.
+    let head = Node{value: 1, next: null}
+    head.next = maybeNode(5)
+    let taken = take(head.next)
+    var takenValue = 0
+    if taken != null {
+        takenValue = taken.unwrap().value
+    }
+    var left = 0
+    if head.next != null {
+        left = 1
+    }
+
+    // replace: moves the old value out and stores the new one.
+    let slot = Slot{item: Node{value: 3, next: null}}
+    let old = replace(slot.item, Node{value: 4, next: null})
+    total = total + old.value + slot.item.value
+
+    // swap: exchanges two places.
+    let one = Slot{item: Node{value: 1, next: null}}
+    let two = Slot{item: Node{value: 2, next: null}}
+    swap(one.item, two.item)
+    total = total + 1
+    println("total={total} swapped={one.item.value},{two.item.value} taken={takenValue} left={left}")
+    return 0
+}
