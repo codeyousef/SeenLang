@@ -7408,7 +7408,31 @@ class RealParser {
                 }
             }
             if closureValid {
+                // Block body, as Kotlin's { x -> stmt; stmt; value }:
+                // |x| { stmt; stmt; value }
+                if checkToken(SeenTokenType.LeftBrace) {
+                    advance()
+                    parseBlockIntoField()
+                    return makeBlockClosure(this.lastParsedBlock, closureParams)
+                }
                 let closureBody = parseExpression()
+                // A compound assignment as the whole body is a statement:
+                // lower it like one so its target is evaluated once.
+                if closureBody.operator == "compound" {
+                    let wrapBlock = BlockNode.new()
+                    let wrapStmt = StatementNode.new()
+                    wrapStmt.kind = "Expression"
+                    wrapStmt.expression = closureBody
+                    let outerClosureBlock = this.currentBlock
+                    let outerClosureStmt = this.lastStatement
+                    this.currentBlock = wrapBlock
+                    this.lastStatement = wrapStmt
+                    hoistCompoundAssignmentTemps()
+                    wrapBlock.statements.push(wrapStmt)
+                    this.currentBlock = outerClosureBlock
+                    this.lastStatement = outerClosureStmt
+                    return makeBlockClosure(wrapBlock, closureParams)
+                }
                 let closureExpr = ParserExpressionNode.new()
                 closureExpr.kind = "Closure"
                 closureExpr.operands.push(closureBody)
@@ -7601,6 +7625,37 @@ class RealParser {
             advance()
         }
         return ParserExpressionNode.new()
+    }
+
+    // Closure with a block body. The block is kept in the slot registry;
+    // operands[0] is the value: the last statement's expression (operator
+    // "block_value", the same node) or 0 when the block ends in a statement.
+    fun makeBlockClosure(body: BlockNode,
+        params: Array<ParserExpressionNode>) r: ParserExpressionNode {
+
+        let closureExpr = ParserExpressionNode.new()
+        closureExpr.kind = "Closure"
+        closureExpr.arguments = params
+        registerUiSlotBlock(closureExpr, "closure_body", body)
+        let count = body.statements.length()
+        var hasValue = false
+        if count > 0 {
+            let last = body.statements[count - 1]
+            if last.kind == "Expression" {
+                let lastKind = last.expression.kind
+                if lastKind != "Assignment" and lastKind != "MemberAssignment" and
+                    lastKind != "IndexAssignment" {
+                    hasValue = true
+                }
+            }
+        }
+        if hasValue {
+            closureExpr.operator = "block_value"
+            closureExpr.operands.push(body.statements[count - 1].expression)
+        } else {
+            closureExpr.operands.push(makeLiteral("0", "Int"))
+        }
+        return closureExpr
     }
 
     fun makeLiteral(value: String, typeName: String) r: ParserExpressionNode {

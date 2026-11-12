@@ -96,6 +96,8 @@ expect_output arabic_defer ar "arabic-defer ببا 2"
 
 expect_output inherited_fields en "inherit c 4 2 d 4 7 4 3"
 
+expect_output block_lambda en "lambda 17 15 15 10 calls=2"
+
 expect_output arabic_concise ar "arabic 11 5 42 16 33 6"
 
 check_rejected() {
@@ -129,5 +131,13 @@ check_rejected duplicate_named_argument E_DUPLICATE_ARGUMENT
 check_rejected default_reads_later_field E_DEFAULT_FIELD_ORDER
 check_rejected inherited_missing_field E_MISSING_FIELD
 check_rejected compound_in_lambda E_COMPOUND_TARGET
+
+# A default that names a later field is reported once.
+order_output="$(run_compiler check "$FIXTURES/invalid/default_reads_later_field.seen" 2>&1 || true)"
+order_count="$(grep -c E_DEFAULT_FIELD_ORDER <<<"$order_output" || true)"
+if [ "$order_count" != 1 ]; then
+    echo "FAIL: E_DEFAULT_FIELD_ORDER reported $order_count times" >&2
+    exit 1
+fi
 
 echo "PASS: concise class headers, field defaults, expression bodies and array builders"

@@ -1,7 +1,7 @@
 import codegen.source_coverage_state.{beginSourceCoverageClosure, endSourceCoverageFunction}
 // ir_closure_driver.seen - closure expression lowering.
 
-import parser.real_parser.{ParserExpressionNode, getUiCallbackBlock}
+import parser.real_parser.{ParserExpressionNode, getUiCallbackBlock, getUiSlotCount, getUiSlotBlock}
 import str.string.{StringBuilder}
 import codegen.ir_codegen_state.{getSharedCodegenState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, reserveFeatureClosureIdImpl, appendFeatureGeneratedDefinitionImpl}
@@ -55,7 +55,26 @@ fun generateClosureState(ctx: CodegenLoweringContext,
     }
 
     beginSourceCoverageClosure(nestedOutput, closureName)
-    let clBodyReg = lowerExpression(ctx, expr.operands[0])
+    if getUiSlotCount(expr) > 0 {
+        // Block body: its statements, then the value (the last statement's
+        // expression when operator is "block_value").
+        let clBlock = getUiSlotBlock(expr, 0)
+        var clStatementCount = clBlock.statements.length()
+        if expr.operator == "block_value" {
+            clStatementCount = clStatementCount - 1
+        }
+        var clStatementIdx = 0
+        while clStatementIdx < clStatementCount {
+            if not isLoweringBlockTerminated(ctx) {
+                lowerStatement(ctx, clBlock.statements[clStatementIdx])
+            }
+            clStatementIdx = clStatementIdx + 1
+        }
+    }
+    var clBodyReg = "0"
+    if not isLoweringBlockTerminated(ctx) {
+        clBodyReg = lowerExpression(ctx, expr.operands[0])
+    }
     endSourceCoverageFunction()
     if not isLoweringBlockTerminated(ctx) {
         nestedOutput.append("  ret i64 " + clBodyReg + "\n")
