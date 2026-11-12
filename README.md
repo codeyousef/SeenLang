@@ -297,7 +297,8 @@ SEEN_LOW_MEMORY=1 scripts/perf_gate.sh --compare --suite build --tier quick
 SEEN_LOW_MEMORY=1 scripts/perf_gate.sh --compare --suite release-lto
 ```
 
-Baselines are stored under `target/seen-build/perf-baselines/`, and detailed
+Baselines are stored under `.seen/agent-tools/perf-gate/perf-baselines/` by
+default, and detailed
 benchmark notes live in [benchmarks/README.md](benchmarks/README.md).
 
 ## Project Map

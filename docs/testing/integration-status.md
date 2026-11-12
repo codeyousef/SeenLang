@@ -176,6 +176,21 @@ seen_safety_mode_contract, ownership-rules double free
 seen_pool_release_owner): observer-based allocation owners free a HashMap's
 storage, and perf's owner-slot release frees it again (perf).
 
+Fourth attempt (a039691b, builder seen-integ-oomfix): stopped by the memory
+guard's machine-wide available-reserve check (state=reserve_limit, own
+cgroup peak 10.4 GB, no OOM events) while 5 builds ran; not a compiler
+limit. Attempt 4b (2a0e190a, 3-slot queue): prebuild gates ok, verify
+compile ok (1336 s, cgroup peak 11.3 GB), Stage-1 acceptance failed after
+790 s: ownership-rules now passes (perf 5ca6cf8d); safety-interfaces
+(compiler_seen/tests/safety_stub_interfaces.seen) assigns the mutable
+global g_failures outside unsafe (foundation/unsafe).
+
+Attempt 4c (f3c2d5f6 + stub test fix): verify compile ok (1565 s);
+acceptance passed safety-interfaces, stopped on the safety-mode fixtures
+(Parcel() without its required field, concise E_MISSING_FIELD), fixed in
+c741608b. Attempt 5 queued on c741608b with a keep-going acceptance run in
+parallel.
+
 ### Self-host memory (compiler built by an integrated compiler)
 
 The milestone C compiler compiling compiler_seen/src/main_compiler.seen
@@ -191,6 +206,28 @@ module discovery 0.40 GB, declaration scan 1.30 GB, convention inference
 1.95 GB (8112 slots), lexical semantic check 1.31 GB, generic aggregate
 preparation 7.61 GB (highest recorded); reached Pass 2b 150/527 before
 the probe's own 1500 s timeout, no memory kill.
+
+Parent mem_used per phase self-building a039691b (outside the guard,
+SEEN_TRACE_BUILD; all three builds succeed):
+
+| Phase | old builder | seen-integ-oomfix (before) | built from f3c2d5f6 (after) |
+|---|---|---|---|
+| declaration scan | 1.41 GB | 1.30 GB | 1.30 GB |
+| convention inference | - | 1.95 GB | 1.96 GB |
+| lexical semantic check | 1.41 GB | 1.31 GB | 1.31 GB |
+| generic aggregate preparation | 4.99 GB | 7.61 GB | 2.86 GB |
+| cache hashing | 5.55 GB | 8.19 GB | 3.45 GB |
+| IR generation (527 modules) | 6.04 GB | 8.68 GB | 3.94 GB |
+| link (end of build) | 6.24 GB | 8.86 GB | 4.13 GB |
+| peak tree RSS (parent + forked worker) | - | 17.79 GB | 8.81 GB |
+
+Generic aggregate preparation runs the codegen declaration pass for every
+module in the parent; that pass grew funcBorrowParams and funcParamCountArr
+quadratically. 2a0e190a (convention marks in a hash set) and f3c2d5f6
+(parameter counts, default arguments, generated definitions) replace them;
+Pass 2 stays flat (+0.5 GB over 527 modules). Published builder:
+builders/seen-integ-memfix (sha256 eb2abcb6e8e775c2...), built from
+f3c2d5f6.
 
 ### Release-gate failures at the integration tip (round 2)
 

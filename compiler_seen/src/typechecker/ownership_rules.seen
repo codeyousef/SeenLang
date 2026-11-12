@@ -209,40 +209,38 @@ fun bindingKindForParameter(convention: String) r: Int {
 
 // Convention a parameter declared with `declared` has: an unannotated
 // parameter is "borrow" for every callee, migrated or not; `own` and `move`
-// consume everywhere. calleeLevel (safety_mode.seen) is accepted so callers
-// keep stating whose rule they ask about, but it no longer changes the answer.
+// consume everywhere.
 //
 // Interim soundness gap: a callee in a module on the temporary unmigrated
 // list is not checked, so it is only trusted to treat its unannotated
 // parameters as borrows. The gap closes when the list is empty, which the
 // 0.23.0 release gate requires.
-fun effectiveParameterConvention(declared: String, calleeLevel: Int)
-    r: String {
-
+fun effectiveParameterConvention(declared: String) r: String {
     if declared == "" { return "borrow" }
     return declared
 }
 
-// Convention as seen by the older @move tracking of an unmigrated caller
-// (level 0): the declared word, so an unannotated parameter still consumes
-// and unmigrated modules and old-style tests behave exactly as before. Any
-// other caller sees effectiveParameterConvention. Only the pre-existing
-// @move path in lexical_semantic.seen and the matching source-slot handling
-// in codegen use this; new checkers use effectiveParameterConvention.
-fun callerViewParameterConvention(declared: String, callerLevel: Int)
+// Convention as seen by the older @move tracking of a caller on the
+// temporary unmigrated list: the declared word, so an unannotated parameter
+// still consumes and unmigrated modules and old-style tests behave exactly
+// as before. Any other caller sees effectiveParameterConvention. Only the
+// pre-existing @move path in lexical_semantic.seen and the matching
+// source-slot handling in codegen use this; new checkers use
+// effectiveParameterConvention.
+fun callerViewParameterConvention(declared: String, callerUnmigrated: Bool)
     r: String {
 
-    if callerLevel == 0 { return declared }
-    return effectiveParameterConvention(declared, callerLevel)
+    if callerUnmigrated { return declared }
+    return effectiveParameterConvention(declared)
 }
 
 // Same as callerViewParameterConvention for a checked caller, but through
 // the convention accessor: the written word, else the inferred word, else
 // borrow. An unmigrated caller still sees only the written word.
 fun callerViewConventionFor(canonical: String, index: Int, declared: String,
-    callerLevel: Int) r: String {
+    callerUnmigrated: Bool) r: String {
 
-    if callerLevel == 0 { return declared }
+    if callerUnmigrated { return declared }
     return conventionForParameter(canonical, index, declared)
 }
 

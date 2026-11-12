@@ -5,12 +5,53 @@ All notable changes to the Seen compiler will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.23.0] - 2026-11-11
+## [0.23.0] - Unreleased
 
 This release contains milestone **00 — Gate 0 Toolchain and Accelerator
-Foundations**.
+Foundations** and the memory-safety model (FEL-3114). It is held until the
+memory-safety work is complete.
 
 ### Added
+
+- **Memory safety without a garbage collector or lifetimes** (FEL-3117 to
+  FEL-3120, FEL-3126, FEL-3127). One rule set applies to all code; there are
+  no safety levels, modes or flags. See `docs/memory-model.md`.
+  - Ownership: every class instance, array and container has one owner and
+    moves on assignment, return, storage or an `own` argument. Using a moved
+    value is `E_OWNERSHIP_USE_AFTER_MOVE` or `E_OWNERSHIP_POSSIBLY_MOVED`;
+    moving out of a field or element is `E_OWNERSHIP_MOVE_FROM_PLACE` (use
+    `take`, `replace`, `swap`, `pop` or `remove`). An unresolvable binding
+    type is `E_OWNERSHIP_TYPE_UNRESOLVED`.
+  - Automatic drop: owners are freed at scope exit, on overwrite and with
+    their container, on every exit path; classes may declare `fun drop()`.
+    `.free()` is an early drop and `E_DROP_NOT_OWNER` on a non-owner. Until
+    the standard-library migration is finished, automatic drop is on only
+    for programs whose modules are all migrated.
+  - Inferred parameter, receiver and result conventions (`borrow`, `ref`,
+    `own`): written words are optional and always win.
+    `seen check --explain-conventions` shows each inferred word and the line
+    that forced it; `--write-conventions` inserts them. A stronger inferred
+    convention on a public function prints `W_CONVENTION_CHANGED`. New
+    syntax: `ref x = place`, `for ref x in c`, receiver conventions
+    (`fun f(ref this)`) and result conventions (`r: borrow T`).
+  - The reference check: borrows cannot be stored or outlive their owner
+    (`E_BORROW_ESCAPES`, `E_BORROW_RETURN_ROOT`), and a value cannot be
+    changed while something reads it (`E_BORROW_CONFLICT`,
+    `E_BORROW_EXCLUSIVE_OVERLAP`, `E_BORROW_IMMUTABLE`), including
+    collections modified while iterated. Two exclusive borrows of elements
+    with unknown indices cost one runtime check (`borrow.overlap`). Methods
+    that touch disjoint fields may be called while another field is iterated.
+  - `Link<T>`: checked, copyable, storable references to `@linkable`
+    objects, with a generation check on each use (`link.stale`,
+    `link.borrowed`, `isAlive()`), and `collections.pool.Pool<T>` as their
+    O(1) owner. `E_LINK_TARGET`, `E_LINK_SEND`.
+  - Regions: allocations inside `region { }` come from the region and are
+    freed with it; region values may alias freely but may not escape
+    (`E_REGION_ESCAPE`, `E_REGION_OUTER_MUTATION`, `E_REGION_DROP_TYPE`).
+    `promote(v)` copies a value out and `outside { }` suspends the region.
+  - `String` is a value type: reusing a string after passing or storing it
+    copies it implicitly, sharing one immutable buffer. `StringBuilder.view()`
+    returns the builder's text as a `String`.
 
 - Class headers (primary constructors), as in Kotlin:
   `class Point(let x: Float, var y: Float)` declares the fields in one line,
@@ -657,6 +698,13 @@ Foundations**.
 - Add execution, cancellation, allocation and resource-lifetime regressions,
   sanitizer profiles, stress fixtures and machine-readable software evidence.
 
+### Removed
+
+- The standard-library modules `net/poll`, `net/tcp`, `input/gamepad`,
+  `audio/audio` and `graphics/renderer` did not compile and are deleted.
+  `input/gamepad_unified`, `audio/openal`, `graphics/gpu` and
+  `graphics/shader` remain.
+
 ### Changed
 
 - **Breaking:** `unsafe` is now enforced (FEL-3116). Outside an `unsafe` block
@@ -1040,6 +1088,50 @@ Foundations**.
   preserving return values and skipping work after early returns.
 - Retain the active failing fixture log and emitted LLVM in bounded CI
   diagnostics so nested gate failures remain visible.
+
+## [0.22.13] - 2026-11-10
+
+### Fixed
+
+- Never evaluate the value of a conditional assignment when its condition is
+  false (FEL-3107). An `if` whose only statement assigns a local, such as
+  `if index < 0 { index = engine.spawn() }`, was lowered to a branchless
+  select that evaluated the assigned value unconditionally and then kept the
+  old value. Method calls, `%`, and array reads therefore ran even when the
+  condition was false, so their side effects happened, a division by zero
+  could trap, and an out-of-range read could panic. Selects are now formed
+  only when every assigned value is a literal, a local, a negation, or
+  `+ - *` of integer or float operands.
+- Let the shipped macOS compiler build programs natively (FEL-3108). The
+  bundled C runtime defined `_POSIX_C_SOURCE`, which on Darwin hides `flock`,
+  `arc4random_buf`, `st_mtimespec`, `fstore_t`, and
+  `pthread_cond_timedwait_relative_np`, so every native Mac compile failed with
+  "runtime object cache compilation failed". Release cross-builds passed only
+  because the cross wrapper adds `-D_DARWIN_C_SOURCE`. The runtime now defines
+  it on Apple targets, and the macOS release build checks the runtime without
+  the wrapper flag.
+
+## [0.22.12] - 2026-11-08
+
+### Fixed
+
+- Keep both quotes in a string literal whose payload starts and ends with an
+  escaped quote, such as `"\"quoted\""` (FEL-3077). The parser stripped a
+  second pair of quotes from the lexer's already-unquoted payload, so the
+  string silently lost them, and `"\"\""` became empty. This also corrects
+  compiler-generated GLSL reflection JSON keys and WASM import names, which
+  used such literals.
+- Zero-initialize class and struct literal storage, so fields omitted from a
+  literal read as `0`, `0.0`, or `false` instead of stale heap bytes
+  (FEL-3078). Optimized builds could previously return arbitrary values or
+  trap when reading an omitted field.
+- Apply class field initializers such as `var budget: Int = LIMIT` or
+  `var items: Array<Int> = Array<Int>()` when a class literal omits the field
+  (FEL-3092). Initializers were previously parsed and silently discarded. An
+  initializer is evaluated in the declaring module, runs only when its field is
+  omitted, works for literals written in other modules, and is inherited by
+  subclasses. Initializers are type-checked against the field type, and they
+  cannot refer to `this` or to other fields.
 
 ## [0.22.11] - 2026-11-04
 

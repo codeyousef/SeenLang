@@ -138,10 +138,32 @@ fun reserveFeatureParallelBodyIdImpl() r: Int {
 }
 
 /// Nested expressions/statements must never publish stale definition snapshots.
+// Generated definitions (closures, drop glue) of the module being lowered,
+// kept as parts: `g_closureDefs = g_closureDefs + definition` copied the
+// whole text per definition and this runtime keeps every copy.
+var g_closureDefParts: Array<String> = Array<String>()
+var g_closureDefsLength: Int = 0
 fun appendFeatureGeneratedDefinitionImpl(definition: String) r: Void {
-    g_closureDefs = g_closureDefs + definition
+    g_closureDefParts.push(definition)
+    g_closureDefsLength = g_closureDefsLength + definition.length()
 }
-fun getFeatureGeneratedDefinitionsImpl() r: String { return g_closureDefs }
+fun getFeatureGeneratedDefinitionsImpl() r: String {
+    let text = StringBuilder.new()
+    var i = 0
+    while i < g_closureDefParts.length() {
+        text.append(g_closureDefParts[i])
+        i = i + 1
+    }
+    return text.toString()
+}
+fun getFeatureGeneratedDefinitionsLengthImpl() r: Int {
+    return g_closureDefsLength
+}
+// A new module starts with no generated definitions.
+fun clearFeatureGeneratedDefinitionsImpl() r: Void {
+    while g_closureDefParts.length() > 0 { g_closureDefParts.pop() }
+    g_closureDefsLength = 0
+}
 fun getFeatureInheritanceChildNamesImpl() r: String { return g_inheritanceChildNames }
 fun getFeatureInheritanceParentNamesImpl() r: String { return g_inheritanceParentNames }
 fun getFeatureComptimeParamCountImpl() r: Int { return g_comptimeParamCount }
@@ -265,7 +287,6 @@ var g_uninitCheckEnabled: Int = 0
 var g_uninitVarNames: String = ""
 var g_uninitVarStatus: String = ""
 var g_uninitVarCount: Int = 0
-var g_stackCheckEnabled: Int = 0
 var g_sanitizerMode: String = ""
 
 var g_enabledFeatures: String = ""
@@ -729,10 +750,6 @@ fun setDefinedArithmeticStateImpl(enabled: Int) r: Void {
     setSafetyDefinedArithmeticImpl(enabled)
 }
 
-fun setStackCheckEnabledStateImpl(enabled: Int) r: Void {
-    g_stackCheckEnabled = enabled
-}
-
 fun setSanitizerModeStateImpl(mode: String) r: Void {
     g_sanitizerMode = mode
 }
@@ -778,7 +795,7 @@ fun emitTraitVtableConstantsWithFeatureStateImpl(output: StringBuilder) r: Void 
 }
 
 fun emitGeneratedClosuresWithFeatureStateImpl(output: StringBuilder) r: Void {
-    emitGeneratedClosuresImpl(output, g_closureDefs)
+    emitGeneratedClosuresImpl(output, getFeatureGeneratedDefinitionsImpl())
 }
 
 fun emitGlobalConstructorsWithFeatureStateImpl(output: StringBuilder,

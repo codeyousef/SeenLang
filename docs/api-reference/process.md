@@ -3,7 +3,7 @@
 ## Command Execution
 
 ```seen
-import process
+import process.process
 ```
 
 ### Running Commands
@@ -69,7 +69,7 @@ if pid == 0 {
 ## Environment Variables
 
 ```seen
-import env
+import env.env
 ```
 
 | Function | Signature | Description |

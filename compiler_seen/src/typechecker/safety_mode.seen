@@ -9,8 +9,9 @@
 // release (tests/misc_root_tests/seen_safety_migration_release_gate.sh).
 //
 // Contract:
-//   moduleSafetyLevel returns 0 for a module on the unmigrated list (today's
-//   behaviour, no new checks) and 2 for every other module (all rules).
+//   moduleOnUnmigratedList is true for a module on the unmigrated list
+//   (today's behaviour, no new checks) and false for every other module (all
+//   rules). There are no safety levels: one rule set applies to all code.
 //   Module names are the lexical semantic identities passed to
 //   checkLexicalSemanticModule (semanticNormalizeModuleIdentity form).
 //   The driver classifies every module and fixes the drop mode before the
@@ -19,35 +20,19 @@
 //   is looked up in the list by its identity.
 //   The internal switch SEEN_INTERNAL_UNMIGRATED_TESTS=1 (set only by this
 //   repository's old-style test runners) makes every module unmigrated.
-//   Every other work item reads this state only through moduleSafetyLevel,
-//   moduleSafetyIsStrict and dropModeEnabled.
+//   Every other work item reads this state only through
+//   moduleOnUnmigratedList and dropModeEnabled.
 
 import env.env.{getOrDefault}
 
 var g_safetyUnmigratedNames: Array<String> = Array<String>()
 var g_safetyUnmigratedLoaded: Int = 0
 var g_safetyModuleNames: Array<String> = Array<String>()
-var g_safetyModuleLevels: Array<Int> = Array<Int>()
+var g_safetyModuleUnmigrated: Array<Int> = Array<Int>()
 var g_safetyDropMode: Int = 0
 var g_safetySwitchState: Int = -1
 var g_safetyLastName: String = ""
-var g_safetyLastLevel: Int = -1
-
-// Level of a module on the unmigrated list.
-fun safetyLevelLegacy() r: Int {
-    return 0
-}
-
-// Level of every other module: all rules apply.
-fun safetyLevelStrict() r: Int {
-    return 2
-}
-
-// Name of a level for internal diagnostics and cache keys.
-fun safetyLevelName(level: Int) r: String {
-    if level == 2 { return "strict" }
-    return "legacy"
-}
+var g_safetyLastUnmigrated: Int = -1
 
 // True when the internal test switch treats every module as unmigrated.
 fun safetyUnmigratedTestSwitchOn() r: Bool {
@@ -172,66 +157,62 @@ fun safetyListIdentityForPath(path: String) r: String {
     return ""
 }
 
-// Level of one module given its identity and source path: 0 unmigrated,
-// 2 all rules. The identity decides for package views of the standard
+// True when a module, given its identity and source path, is on the
+// unmigrated list. The identity decides for package views of the standard
 // library; the path decides for checkouts whose manifest name differs.
-fun classifyModuleSafety(moduleName: String, path: String) r: Int {
-    if safetyUnmigratedTestSwitchOn() { return 0 }
-    if safetyUnmigratedListContains(moduleName) { return 0 }
+fun classifyModuleUnmigrated(moduleName: String, path: String) r: Bool {
+    if safetyUnmigratedTestSwitchOn() { return true }
+    if safetyUnmigratedListContains(moduleName) { return true }
     let pathIdentity = safetyListIdentityForPath(path)
     if pathIdentity != "" and pathIdentity != moduleName and
         safetyUnmigratedListContains(pathIdentity) {
 
-        return 0
+        return true
     }
-    return 2
+    return false
 }
 
-// Level of one module: 0 unmigrated, 2 all rules.
-fun moduleSafetyLevel(moduleName: String) r: Int {
-    if safetyUnmigratedTestSwitchOn() { return 0 }
-    if g_safetyLastLevel >= 0 and g_safetyLastName == moduleName {
-        return g_safetyLastLevel
+// True when a module is on the unmigrated list: none of the new checks run
+// for it. Every other module gets all rules.
+fun moduleOnUnmigratedList(moduleName: String) r: Bool {
+    if safetyUnmigratedTestSwitchOn() { return true }
+    if g_safetyLastUnmigrated >= 0 and g_safetyLastName == moduleName {
+        return g_safetyLastUnmigrated == 1
     }
-    var level = -1
+    var unmigrated = -1
     var i = 0
     while i < g_safetyModuleNames.length() {
         if g_safetyModuleNames[i] == moduleName {
-            level = g_safetyModuleLevels[i]
+            unmigrated = g_safetyModuleUnmigrated[i]
             i = g_safetyModuleNames.length()
         }
         i = i + 1
     }
-    if level < 0 {
-        level = 2
-        if safetyUnmigratedListContains(moduleName) { level = 0 }
+    if unmigrated < 0 {
+        unmigrated = 0
+        if safetyUnmigratedListContains(moduleName) { unmigrated = 1 }
     }
     g_safetyLastName = moduleName
-    g_safetyLastLevel = level
-    return level
+    g_safetyLastUnmigrated = unmigrated
+    return unmigrated == 1
 }
 
-// True when the memory-safety checkers must run for this module.
-fun moduleSafetyIsStrict(moduleName: String) r: Bool {
-    return moduleSafetyLevel(moduleName) == 2
-}
-
-// Record a module's level. Called only by the compiler driver.
-fun setModuleSafetyLevel(moduleName: String, level: Int) r: Void {
+// Record whether a module is on the list. Called only by the compiler driver.
+fun setModuleUnmigrated(moduleName: String, unmigrated: Bool) r: Void {
     if moduleName == "" { return }
-    var stored = 2
-    if level == 0 { stored = 0 }
-    g_safetyLastLevel = -1
+    var stored = 0
+    if unmigrated { stored = 1 }
+    g_safetyLastUnmigrated = -1
     var i = 0
     while i < g_safetyModuleNames.length() {
         if g_safetyModuleNames[i] == moduleName {
-            g_safetyModuleLevels[i] = stored
+            g_safetyModuleUnmigrated[i] = stored
             return
         }
         i = i + 1
     }
     g_safetyModuleNames.push(moduleName)
-    g_safetyModuleLevels.push(stored)
+    g_safetyModuleUnmigrated.push(stored)
 }
 
 // True when the program frees owned values automatically: none of its
@@ -870,17 +851,13 @@ fun safetyAppendUnmigratedStd0(unmigrated: Array<String>) r: Void {
     unmigrated.push("seen_std.src.accelerator.cuda.error")
     unmigrated.push("seen_std.src.async.barrier")
     unmigrated.push("seen_std.src.async.completion_io")
-    unmigrated.push("seen_std.src.async.deadline_heap")
     unmigrated.push("seen_std.src.async.dns")
     unmigrated.push("seen_std.src.async.dns_wire")
     unmigrated.push("seen_std.src.async.event_loop")
     unmigrated.push("seen_std.src.async.executor_core")
-    unmigrated.push("seen_std.src.async.io_lease")
-    unmigrated.push("seen_std.src.async.io_wakeup")
     unmigrated.push("seen_std.src.async.join_report")
     unmigrated.push("seen_std.src.async.multithread")
     unmigrated.push("seen_std.src.async.owned_strings")
-    unmigrated.push("seen_std.src.async.pool_placement")
     unmigrated.push("seen_std.src.async.pools")
     unmigrated.push("seen_std.src.async.processes")
     unmigrated.push("seen_std.src.async.queue")
@@ -891,7 +868,6 @@ fun safetyAppendUnmigratedStd0(unmigrated: Array<String>) r: Void {
     unmigrated.push("seen_std.src.async.task_diagnostics")
     unmigrated.push("seen_std.src.async.task_group")
     unmigrated.push("seen_std.src.async.wait_group")
-    unmigrated.push("seen_std.src.audio.audio")
     unmigrated.push("seen_std.src.collections.btree_map")
     unmigrated.push("seen_std.src.collections.byte_buffer")
     unmigrated.push("seen_std.src.collections.hash_map")
@@ -905,7 +881,6 @@ fun safetyAppendUnmigratedStd0(unmigrated: Array<String>) r: Void {
     unmigrated.push("seen_std.src.compute.allocator")
     unmigrated.push("seen_std.src.compute.buffer")
     unmigrated.push("seen_std.src.compute.buffer_region")
-    unmigrated.push("seen_std.src.compute.capabilities")
     unmigrated.push("seen_std.src.compute.context_lease")
     unmigrated.push("seen_std.src.compute.cuda_device_transfer")
     unmigrated.push("seen_std.src.compute.cuda_peer")
@@ -918,10 +893,8 @@ fun safetyAppendUnmigratedStd0(unmigrated: Array<String>) r: Void {
     unmigrated.push("seen_std.src.compute.limits")
     unmigrated.push("seen_std.src.compute.operation")
     unmigrated.push("seen_std.src.compute.resource_arena_core")
-    unmigrated.push("seen_std.src.compute.resource_geometry")
     unmigrated.push("seen_std.src.compute.resource_provider")
     unmigrated.push("seen_std.src.compute.resource_ranges")
-    unmigrated.push("seen_std.src.compute.resource_stats")
     unmigrated.push("seen_std.src.compute.staging_ring")
     unmigrated.push("seen_std.src.compute.vulkan_abi")
     unmigrated.push("seen_std.src.compute.vulkan_graph")
@@ -947,7 +920,6 @@ fun safetyAppendUnmigratedStd0(unmigrated: Array<String>) r: Void {
     unmigrated.push("seen_std.src.core.option")
     unmigrated.push("seen_std.src.core.result")
     unmigrated.push("seen_std.src.core.secret")
-    unmigrated.push("seen_std.src.crypto.md5")
     unmigrated.push("seen_std.src.crypto.sha256")
     unmigrated.push("seen_std.src.determinism.context")
     unmigrated.push("seen_std.src.determinism.policy")
@@ -967,10 +939,8 @@ fun safetyAppendUnmigratedStd0(unmigrated: Array<String>) r: Void {
     unmigrated.push("seen_std.src.fs.path")
     unmigrated.push("seen_std.src.fs.types")
     unmigrated.push("seen_std.src.graphics.gpu")
-    unmigrated.push("seen_std.src.graphics.renderer")
     unmigrated.push("seen_std.src.graphics.shader")
     unmigrated.push("seen_std.src.inference.span")
-    unmigrated.push("seen_std.src.input.gamepad")
     unmigrated.push("seen_std.src.input.gamepad_unified")
 }
 
@@ -985,9 +955,7 @@ fun safetyAppendUnmigratedStd1(unmigrated: Array<String>) r: Void {
     unmigrated.push("seen_std.src.io.macos_file")
     unmigrated.push("seen_std.src.io.macos_positional")
     unmigrated.push("seen_std.src.io.stdio")
-    unmigrated.push("seen_std.src.io.uring_layout")
     unmigrated.push("seen_std.src.io.windows_iocp")
-    unmigrated.push("seen_std.src.io.worker_completion")
     unmigrated.push("seen_std.src.io.worker_queue")
     unmigrated.push("seen_std.src.json.builder")
     unmigrated.push("seen_std.src.json.canonical")
@@ -995,8 +963,6 @@ fun safetyAppendUnmigratedStd1(unmigrated: Array<String>) r: Void {
     unmigrated.push("seen_std.src.json.parser")
     unmigrated.push("seen_std.src.json.strict")
     unmigrated.push("seen_std.src.json.value")
-    unmigrated.push("seen_std.src.net.poll")
-    unmigrated.push("seen_std.src.net.tcp")
     unmigrated.push("seen_std.src.platform.darwin.window")
     unmigrated.push("seen_std.src.platform.linux.alsa")
     unmigrated.push("seen_std.src.platform.linux.evdev")

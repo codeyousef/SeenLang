@@ -247,6 +247,21 @@ for fixture in "$CROSS"/use_after_move.seen "$CROSS"/footprint_conflict.seen; do
         fail "cross_module/$name: expected $code"; }
 done
 
+# The flag's position does not matter: before or after the file.
+for order in after before; do
+    if [ "$order" = after ]; then
+        run_compiler check "$FIXTURES/happy/explicit_wins.seen" \
+            --explain-conventions >"$WORK_DIR/order.$order" 2>&1 ||
+            fail "--explain-conventions after the file was rejected"
+    else
+        run_compiler check --explain-conventions \
+            "$FIXTURES/happy/explicit_wins.seen" >"$WORK_DIR/order.$order" 2>&1 ||
+            fail "--explain-conventions before the file was rejected"
+    fi
+    grep -Fq 'fun touch(counter: Counter)' "$WORK_DIR/order.$order" ||
+        fail "--explain-conventions $order the file printed no explanation"
+done
+
 # --write-conventions writes the inferred words, and the result still checks.
 cp "$FIXTURES/happy/rules.seen" "$WORK_DIR/written.seen"
 run_compiler check "$WORK_DIR/written.seen" --write-conventions \

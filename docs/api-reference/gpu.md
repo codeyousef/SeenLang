@@ -341,7 +341,7 @@ let result = coopMma(a, b, c)
 coopStore(result, output, offset, stride, RowMajor)
 ```
 
-Load storage is `ReadBuffer<UInt32>`, `ReadWriteBuffer<UInt32>` or shared UInt32
+Load storage is `ReadBuffer<UInt32>`, read-write `Buffer<UInt32>` or shared UInt32
 storage. Offset and stride are UInt32 element counts in the respective storage
 resource. `coopLoadMxfp4A/B(input, offset, stride, scales, scaleOffset, shape,
 layout)` additionally requires a readable UInt32 scale resource. Stores require
@@ -883,16 +883,17 @@ See [SIMD and GPU](../simd-and-gpu.md) for related compiler controls.
 
 ## SPIR-V artifact integrity and official certification
 
-`buildGpuSpirvArtifact` borrows a verified IR module and options and returns one
-owned `GpuSpirvArtifact`, or owned validation diagnostics. The artifact owns its
+`buildGpuArtifact` borrows a verified IR module and options and returns one
+owned `GpuArtifact`, or owned validation diagnostics. The same artifact type
+carries SPIR-V, PTX, AMDGPU and Metal output; `backend` names which. The artifact owns its
 binary, reflection, and two SHA-256 strings. Its creator calls `release()` once;
 borrowers must not mutate or release these fields. Construction releases every
 completed phase if a later phase fails. The shared Seen serializer bounds output
 to 32 MiB and writes little-endian words through the existing byte-storage ABI.
 
-`gpuSpirvArtifactManifest` borrows the artifact, checks its target/header and
+`gpuArtifactManifest` borrows the artifact, checks its target/header and
 instruction framing, recomputes both digests, and returns owned JSON. A changed
-snapshot returns `E_GPU_SPIRV_ARTIFACT`. This integrity check does not validate
+SPIR-V snapshot returns `E_GPU_SPIRV_ARTIFACT` (`E_GPU_PTX_ARTIFACT` for CUDA). This integrity check does not validate
 SPIR-V semantics. `seen gpu emit ... --artifact-info` prints the manifest defined
 by `docs/schemas/seen-gpu-artifact-manifest-v1.schema.json` after successful output
 publication. Manifest construction completes before any file write; an output

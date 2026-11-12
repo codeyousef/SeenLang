@@ -15,7 +15,7 @@ Specification: `memory-safety-model.md` sections 3 and 8. Interfaces:
 
 A module off the list is checked by everything `checkLexicalSemanticModule`
 runs for level 2: local type resolution (`E_OWNERSHIP_TYPE_UNRESOLVED`) and
-the ownership checker (O1-O9, D5). The borrow checker (safety/borrow), the
+the ownership checker (O1-O9, D5). The reference check (safety/borrow), the
 unsafe checker (safety/unsafe), links, regions and automatic drop arrive on
 other branches. Write code that will also satisfy those:
 
@@ -103,7 +103,7 @@ inferred from function bodies, and strings will copy implicitly. So:
   only the parameters it names, and keep a list of every word you add: the
   report has a section "annotations inference should remove".
 - Do not annotate receivers (`ref this`, `own this`) and do not add borrowed
-  return types for a borrow checker that has not run on your module yet.
+  return types for a reference check that has not run on your module yet.
   If a later checker demands one before inference lands, the only
   seed-compatible spelling is the internal decorator
   `@receiver_convention(ref)` / `@return_convention(borrow)` (findings F11);

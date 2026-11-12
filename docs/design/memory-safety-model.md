@@ -65,7 +65,7 @@ Measured against the owner's five objectives:
   unannotated parameter currently *consumes* a move-only argument
   (`lexical_semantic.seen:787-789`). `inout`, documented in
   `docs/memory-model.md`, is not in that parser list.
-- **No borrow checker.** The lifecycle prover explicitly defers borrow and
+- **No reference check.** The lifecycle prover explicitly defers borrow and
   `ref` fields to "the later borrow checker"
   (`semantic_registry.seen:1107-1111`).
 - **Lifecycle properties exist.** `Copy`, `Equatable`, `Drop`, `Send`, `Share`
@@ -624,8 +624,8 @@ yet. It is not a user feature: it is not documented for users, not in
   keep or free such an argument. The release gate (8.4) closes the gap by
   requiring an empty list.
 
-Engineers reach this state only through `moduleSafetyLevel(module)`
-(0 unmigrated, 2 all rules) and `dropModeEnabled()`
+Engineers reach this state only through `moduleOnUnmigratedList(module)`
+(true while the module is on the list) and `dropModeEnabled()`
 (`docs/design/safety-stub-interfaces.md`).
 
 ### 8.2 Auto-drop while the list is non-empty
@@ -672,7 +672,7 @@ driven by a script that greps the expected code
 
 | Id | Work item | Files and functions | Tests | Codes |
 |---|---|---|---|---|
-| **E** | Temporary migration plumbing (section 8): the internal unmigrated-module table, the internal test switch, per-module level in the registry, program drop mode, cache key includes level and mode, the release gate. Confirm what the frozen seed parses. | new `typechecker/safety_mode.seen`; `SemanticDeclarationRegistry` gains `moduleSafety` arrays next to `aggregateModules` (`semantic_registry.seen:288-289`, `:372-399`); hook in `registerLexicalSemanticAggregateDomains` (`main_compiler.seen:8073`); gate in `checkLexicalSemanticModule` (`lexical_semantic.seen:1838`) | `tests/fixtures/safety-mode/`; `tests/misc_root_tests/seen_safety_migration_release_gate.sh` | none |
+| **E** | Temporary migration plumbing (section 8): the internal unmigrated-module table, the internal test switch, per-module list membership, program drop mode, cache key includes the drop mode and the test switch, the release gate. Confirm what the frozen seed parses. | new `typechecker/safety_mode.seen`; hook in `registerLexicalSemanticAggregateDomains` (`main_compiler.seen:8073`); gate in `checkLexicalSemanticModule` (`lexical_semantic.seen:1838`) | `tests/fixtures/safety-mode/`; `tests/misc_root_tests/seen_safety_migration_release_gate.sh` | none |
 | **S** | Shared kernel: place paths, binding-kind table (3.9), effective parameter convention (default `borrow` for strict callees, today's rule for legacy, replacing the inline test at `lexical_semantic.seen:787-789`), `Copy`/owned query over the lifecycle properties. Pure functions, no state. | new `typechecker/ownership_rules.seen`; `registerSemanticFunction` records the callee's level-adjusted convention (`lexical_semantic.seen:470-481`) | unit-style Seen tests under `tests/memory/` | none |
 | **T1** | Local type resolution for strict modules: record function and method return types (today the identity is `canonical#fn`, `lexical_semantic.seen:460-461`), field types (already stored, `semantic_registry.seen:298-301`), element types; resolve `let` without annotation, `for` variables and closure parameters (`:1259-1264`, `:1327`, `:939`). | new `typechecker/local_types.seen`; small registry additions for return types | `tests/fixtures/safety-types/` | `E_OWNERSHIP_TYPE_UNRESOLVED` |
 | **O** | Ownership checker (FEL-3117): O1-O9 for all owned types, loop fixed point, `when` arms, `break`/`continue`/`?`, field/element moves, whole-local consumption. Runs only for strict modules; the legacy `@move` path in `lexical_semantic.seen:719-789` is untouched. | new `typechecker/ownership_checker.seen`, reusing `ScopedBindings` move states (`semantic_registry.seen:1488-1548`); one call from `checkLexicalSemanticModule` | `tests/fixtures/safety-own/{invalid,happy}` including the loop gap of section 1 | `E_OWNERSHIP_USE_AFTER_MOVE`, `E_OWNERSHIP_POSSIBLY_MOVED` (existing), `E_OWNERSHIP_MOVE_FROM_PLACE` |
@@ -690,7 +690,7 @@ driven by a script that greps the expected code
 
 Dependency edges (everything else is independent):
 
-- **E -> all checkers and D**, but only through `moduleSafetyLevel(module)` and
+- **E -> all checkers and D**, but only through `moduleOnUnmigratedList(module)` and
   `dropModeEnabled()`. Stub both on day one so nobody waits.
 - **S -> O, B, D, L, G.** S is a few hundred lines of pure functions; do it
   first, in the first days.

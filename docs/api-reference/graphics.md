@@ -1,9 +1,8 @@
 # Graphics
 
-Modules: `graphics/gpu`, `graphics/renderer`, `graphics/shader`
+Modules: `graphics/gpu`, `graphics/shader`
 
-Graphics modules define GPU resource wrappers, renderer configuration, shader
-compilation metadata, and Vulkan-oriented rendering helpers.
+Graphics modules define GPU resource wrappers and shader compilation metadata.
 
 | Type | Module | Purpose |
 |------|--------|---------|
@@ -12,10 +11,6 @@ compilation metadata, and Vulkan-oriented rendering helpers.
 | `GpuImage` | `graphics/gpu` | Image/texture handle |
 | `GpuPipeline` | `graphics/gpu` | Pipeline handle |
 | `GpuFence` | `graphics/gpu` | Synchronization fence |
-| `ClearColor` | `graphics/renderer` | Frame clear color |
-| `RendererConfig` | `graphics/renderer` | Renderer setup |
-| `FrameData` | `graphics/renderer` | Per-frame data |
-| `VulkanRenderer` | `graphics/renderer` | Vulkan renderer wrapper |
 | `ShaderCompiler` | `graphics/shader` | Shader compiler helper |
 | `ShaderReflectionData` | `graphics/shader` | Reflected shader metadata |
 | `ShaderPermutation` | `graphics/shader` | Shader feature variant |

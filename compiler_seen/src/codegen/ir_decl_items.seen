@@ -4,7 +4,6 @@ import codegen.ir_dyn_parameter_metadata.{registerDeclaredDynParametersImpl}
 
 import codegen.ir_drop_glue.{dropGlueActive}
 import typechecker.ownership_rules.{conventionForResult, conventionForParameter, callerViewParameterConvention, conventionTransfersOwnership}
-import typechecker.safety_mode.{safetyLevelStrict}
 import parser.real_parser.{ProgramNode, FunctionNode, ItemNode, ParamNode}
 import parser.real_parser.{conventionDecoratorValue}
 import codegen.ir_generic_call_type.{registerGenericCallTypeImpl}
@@ -15,7 +14,7 @@ import codegen.ir_type_mapping.{mapTypeImpl, isClassTypeImpl,
 import codegen.ir_call_args.{hasFloatParamFuncImpl}
 import codegen.ir_optimization.{registerParamSeenTypeImpl}
 import codegen.ir_decl_scan.{buildDeclareParamsImpl, buildDeclareStringImpl, shouldRegisterCrossModuleFunctionImpl, shouldSkipStringBuilderMethodDeclImpl, shouldSkipVecMethodDeclImpl, shouldSkipStringHashMapMetadataDeclImpl}
-import codegen.ir_decl_registry.{addConventionMarkImpl, DeclarationPassState, registerFunctionStateImpl, registerEnumDeclarationStateImpl, registerOwnershipOperationSymbolImpl}
+import codegen.ir_decl_registry.{addConventionMarkImpl, registerFunctionParamDefaultImpl, registerFunctionParamCountImpl, DeclarationPassState, registerFunctionStateImpl, registerEnumDeclarationStateImpl, registerOwnershipOperationSymbolImpl}
 import codegen.ir_async_registry.{registerAsyncFunctionImpl}
 import codegen.ir_method_receiver.{quoteIdentIfNeededImpl, getDeclaredFunctionNameImpl}
 import codegen.ir_module_emit.{isRuntimeBackedStringCompatFunctionImpl}
@@ -180,8 +179,8 @@ fun registerDefaultParamMetadataIntoStateImpl(implFuncName: String,
     if defTypeName != "String" and defTypeName != "Char" {
         defValue = resolveRegisteredDefaultConstantImpl(rawDefaultValue, ctx)
     }
-    ctx.state.funcDefaultsArr = ctx.state.funcDefaultsArr + implFuncName + ":" +
-        paramIdx.toString() + ":" + defValue + ":" + defTypeName + "|"
+    registerFunctionParamDefaultImpl(implFuncName, paramIdx, defValue,
+        defTypeName)
 }
 
 fun registerFunctionParamDefaultMetadataIntoStateImpl(fn: FunctionNode,
@@ -195,8 +194,7 @@ fun registerFunctionParamDefaultMetadataIntoStateImpl(fn: FunctionNode,
     }
 
     if fn.params.length() > 0 {
-        ctx.state.funcParamCountArr = ctx.state.funcParamCountArr + implFuncName +
-            ":" + fn.params.length().toString() + "|"
+        registerFunctionParamCountImpl(implFuncName, fn.params.length())
     }
 }
 
@@ -283,7 +281,7 @@ fun registerFunctionBorrowMetadataIntoStateImpl(fn: FunctionNode,
             semanticLocalName)
     }
     // Drop mode: a function whose result is a borrow (written `r: borrow T`
-    // or `@return_convention`, or inferred) hands out a value its argument or
+    // or the return_convention decorator, or inferred) hands out a value its argument or
     // receiver still owns, so a caller must never drop it. Same accessor as
     // the checkers (conventionForResult).
     if dropGlueActive() {
@@ -368,8 +366,7 @@ fun registerFunctionBorrowMetadataIntoStateImpl(fn: FunctionNode,
                 dropConvention)
         }
         if dropGlueActive() and conventionTransfersOwnership(
-            callerViewParameterConvention(dropConvention,
-                safetyLevelStrict())) {
+            callerViewParameterConvention(dropConvention, false)) {
 
             var argumentIdx = paramIdx
             if fn.params[0].name == "this" or fn.params[0].name == "self" {

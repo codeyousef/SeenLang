@@ -334,7 +334,8 @@ as quarantined and unavailable; immutable-source verification and a successful
 first isolated scan begin the exact 72-hour public delay. Activation requires a
 fresh source proof, a second successful scan, and exact-digest promotion. Hosted
 account operations and private-package access remain inactive; authenticated
-report, appeal, yank, and emergency-security service endpoints are available.
+report, appeal, yank, and emergency-security endpoints are available on the
+service, but the matching CLI commands are still inactive.
 
 ## Current Limits
 

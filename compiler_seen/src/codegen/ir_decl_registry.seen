@@ -479,3 +479,99 @@ fun addConventionMarkImpl(token: String) r: Void {
 fun hasConventionMarkImpl(token: String) r: Bool {
     return conventionMarkFind(token) >= 0
 }
+
+// ---------------------------------------------------------------------------
+// Parameter counts and default arguments by function. They used to be
+// "name:count|" and "name:index:value:type|" Strings grown with `s = s + ...`
+// once per function (quadratic in this runtime) and searched with indexOf.
+var g_paramCountKeys: Array<String> = Array<String>()
+var g_paramCountValues: Array<Int> = Array<Int>()
+var g_paramCountNext: Array<Int> = Array<Int>()
+var g_paramCountBuckets: Array<Int> = Array<Int>()
+var g_paramDefaultKeys: Array<String> = Array<String>()
+var g_paramDefaultValues: Array<String> = Array<String>()
+var g_paramDefaultNext: Array<Int> = Array<Int>()
+var g_paramDefaultBuckets: Array<Int> = Array<Int>()
+
+fun declTableFind(keys: Array<String>, next: Array<Int>,
+    buckets: Array<Int>, key: String) r: Int {
+
+    if buckets.length() == 0 { return -1 }
+    var entry = buckets[conventionMarkHash(key) % buckets.length()]
+    while entry >= 0 {
+        if keys[entry] == key { return entry }
+        entry = next[entry]
+    }
+    return -1
+}
+
+// Links the last pushed key into the buckets, growing them when full.
+fun declTableLinkLast(keys: Array<String>, next: Array<Int>,
+    buckets: Array<Int>) r: Void {
+
+    if keys.length() * 2 > buckets.length() {
+        var capacity = 64
+        while capacity < keys.length() * 4 { capacity = capacity * 2 }
+        while buckets.length() > 0 { buckets.pop() }
+        while buckets.length() < capacity { buckets.push(-1) }
+        var entry = 0
+        while entry < keys.length() {
+            let bucket = conventionMarkHash(keys[entry]) % capacity
+            next[entry] = buckets[bucket]
+            buckets[bucket] = entry
+            entry = entry + 1
+        }
+        return
+    }
+    let last = keys.length() - 1
+    let bucket = conventionMarkHash(keys[last]) % buckets.length()
+    next[last] = buckets[bucket]
+    buckets[bucket] = last
+}
+
+fun registerFunctionParamCountImpl(funcName: String, count: Int) r: Void {
+    let found = declTableFind(g_paramCountKeys, g_paramCountNext,
+        g_paramCountBuckets, funcName)
+    if found >= 0 { return }
+    g_paramCountKeys.push(funcName)
+    g_paramCountValues.push(count)
+    g_paramCountNext.push(-1)
+    declTableLinkLast(g_paramCountKeys, g_paramCountNext, g_paramCountBuckets)
+}
+
+// Registered parameter count of a function, or -1.
+fun functionParamCountImpl(funcName: String) r: Int {
+    let found = declTableFind(g_paramCountKeys, g_paramCountNext,
+        g_paramCountBuckets, funcName)
+    if found < 0 { return -1 }
+    return g_paramCountValues[found]
+}
+
+fun registerFunctionParamDefaultImpl(funcName: String, paramIdx: Int,
+    value: String, typeName: String) r: Void {
+
+    let key = funcName + ":" + paramIdx.toString()
+    let entryText = value + ":" + typeName
+    let found = declTableFind(g_paramDefaultKeys, g_paramDefaultNext,
+        g_paramDefaultBuckets, key)
+    // The first registration wins, as the first match of the old indexOf
+    // lookup did (declaration pass before the per-function pre-pass).
+    if found >= 0 { return }
+    g_paramDefaultKeys.push(key)
+    g_paramDefaultValues.push(entryText)
+    g_paramDefaultNext.push(-1)
+    declTableLinkLast(g_paramDefaultKeys, g_paramDefaultNext,
+        g_paramDefaultBuckets)
+}
+
+// "value:type" of a registered default argument, or "".
+fun functionParamDefaultImpl(funcName: String, paramIdx: Int) r: String {
+    let found = declTableFind(g_paramDefaultKeys, g_paramDefaultNext,
+        g_paramDefaultBuckets, funcName + ":" + paramIdx.toString())
+    if found < 0 { return "" }
+    return g_paramDefaultValues[found]
+}
+
+fun anyFunctionParamDefaultsImpl() r: Bool {
+    return g_paramDefaultKeys.length() > 0
+}

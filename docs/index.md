@@ -40,7 +40,7 @@ fun main() {
 - [SIMD and GPU](simd-and-gpu.md) -- vector types and GPU compute shaders
 - [Multi-Language Support](multilingual.md) -- keyword translations and adding languages
 - [FFI](ffi.md) -- C interop, extern functions, linking
-- [Tooling](tooling.md) -- VS Code extension, LSP, formatting, debugging
+- [Tooling](tooling.md) -- VS Code extension, LSP, formatting, inferred conventions, debugging
 - [Compilation Targets](targets.md) -- native and cross-target names, triples, RISC-V/QEMU verification
 
 ### Project & Build
@@ -49,6 +49,7 @@ fun main() {
 - [Packaging](packaging.md) -- dependencies, lock modes, signed registries, package security, and hosted-service status
 - [Compiler Architecture](compiler-architecture.md) -- frontend, codegen, backend, and bootstrap internals
 - [Bootstrap System](bootstrap.md) -- self-hosting verification and safe rebuilds
+- [Testing](testing.md) -- `seen test`, test discovery, and acceptance harnesses
 - [Known Limitations](known-limitations.md) -- current bugs and workarounds
 
 ### API Reference
