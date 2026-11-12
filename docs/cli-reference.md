@@ -77,8 +77,6 @@ Common options:
 | `--O2` | Moderate optimization, used by bootstrap stages |
 | `--gpu-backend <none\|spirv\|cuda\|hip\|metal>`, `--gpu-target <target>`, `--gpu-entry <name>` (repeatable), `--gpu-fallback <error\|cpu>`, `--gpu-manifest <Seen.toml>` | GPU kernel options; see [GPU](api-reference/gpu.md) |
 | `--emit-glsl` | Deprecated (`W_GPU_LEGACY_GLSL`); use `seen gpu reflect` |
-| `--warn-uninit` | Accepted and ignored: reading a possibly unassigned local is always an error (`E_UNINITIALIZED_READ`) |
-| `--stack-check` | Accepted; currently has no effect |
 
 Memory-safety checks have no flags. Ownership, the reference check, bounds,
 null and `unsafe` rules apply to every build; see [Memory Model](memory-model.md).

@@ -119,7 +119,6 @@ the nondeterministic usage where allowed.
   variable or field still needs `x.unwrap()`.
 - `--panic-on-overflow` does not cover `Int32`-and-narrower division, and
   `UInt64` traps report their operands as signed numbers.
-- `--warn-uninit` and `--stack-check` are accepted but have no effect.
 - `@async` and `await` lower coroutine syntax, but they do not implicitly start
   operating-system threads. Production coordination uses the bounded
   `async.mod` scope/executor surface; no poll-all or best-effort cancellation
