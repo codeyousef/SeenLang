@@ -10748,8 +10748,15 @@ static void* hashmap_alloc_array(int64_t count, size_t element_size,
         seen_oom_abort(context, (size_t)-1);
     }
     size_t bytes = (size_t)count * element_size;
+    /* Map tables belong to their map header, which the pool releases
+     * together with them (seen_pool_release_owner). They are not reported to
+     * an allocation observer: an owner that recorded both the header and the
+     * table would release the table twice. Releases of untracked addresses
+     * are ignored by observers, so growing a table needs nothing further. */
+    seen_allocation_observer_nested++;
     void* ptr = zeroed ? seen_try_calloc((size_t)count, element_size)
                        : seen_try_malloc(bytes);
+    seen_allocation_observer_nested--;
     if (!ptr) seen_oom_abort(context, bytes);
     return ptr;
 }

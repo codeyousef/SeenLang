@@ -18,6 +18,12 @@ void* seen_pool_alloc(int64_t size);
 void seen_pool_free(void* ptr, int64_t size);
 void seen_arr_free(SeenArray* arr);
 void seen_checked_free(void* pointer, int64_t size);
+int64_t seen_allocation_observer_install(void* context, uint64_t entry);
+int64_t seen_allocation_observer_remove(void* context);
+void seen_aligned_buffer_free(void* ptr, int64_t size, int64_t alignment);
+void seen_memory_release_bytes(int64_t size);
+SeenArray* seen_arr_new_filled_i64(int64_t count, int64_t value);
+void seen_arr_push_i64(SeenArray* arr, int64_t value);
 int64_t seen_memory_reserved_bytes(void);
 
 void* HashMap_new(void);
@@ -712,6 +718,137 @@ static void test_pool_threads(void) {
     CHECK(seen_memory_used_bytes() == used_before);
 }
 
+// An allocation owner in the style of compiler_seen/src/bootstrap/
+// allocation_owner.seen: it records every allocation the observer reports and
+// releases each recorded address itself. A HashMap header is an owner slot
+// whose release also frees the map's table, so the table must not be reported
+// separately: otherwise releasing the owner frees it twice.
+typedef struct {
+    uint64_t* addresses;
+    int64_t* sizes;
+    int64_t* kinds;
+    int64_t count;
+    int64_t capacity;
+    int recording;
+} TestOwner;
+
+static int64_t test_owner_find(TestOwner* owner, uint64_t address) {
+    for (int64_t i = 0; i < owner->count; i++) {
+        if (owner->addresses[i] == address) return i;
+    }
+    return -1;
+}
+
+static void test_owner_erase(TestOwner* owner, int64_t index) {
+    owner->count--;
+    owner->addresses[index] = owner->addresses[owner->count];
+    owner->sizes[index] = owner->sizes[owner->count];
+    owner->kinds[index] = owner->kinds[owner->count];
+}
+
+static void test_owner_record(TestOwner* owner, uint64_t address, int64_t bytes,
+                              int64_t kind) {
+    if (test_owner_find(owner, address) >= 0) {
+        fprintf(stderr, "FAIL: allocation reported twice\n");
+        exit(1);
+    }
+    if (owner->count == owner->capacity) {
+        owner->capacity = owner->capacity ? owner->capacity * 2 : 256;
+        owner->addresses = realloc(owner->addresses, (size_t)owner->capacity * 8);
+        owner->sizes = realloc(owner->sizes, (size_t)owner->capacity * 8);
+        owner->kinds = realloc(owner->kinds, (size_t)owner->capacity * 8);
+    }
+    owner->addresses[owner->count] = address;
+    owner->sizes[owner->count] = bytes;
+    owner->kinds[owner->count] = kind;
+    owner->count++;
+}
+
+static void test_owner_free(uint64_t address, int64_t bytes, int64_t kind) {
+    void* pointer = (void*)(uintptr_t)address;
+    if (kind < 0) seen_aligned_buffer_free(pointer, bytes, -kind);
+    else if (kind == 1) seen_pool_free(pointer, bytes);
+    else {
+        free(pointer);
+        if (kind == 0) seen_memory_release_bytes(bytes);
+    }
+}
+
+static int64_t test_owner_event(void* context, int64_t event, uint64_t previous,
+                                uint64_t current, int64_t bytes, int64_t kind) {
+    TestOwner* owner = (TestOwner*)context;
+    if (event == 1) {
+        if (owner->recording) test_owner_record(owner, current, bytes, kind);
+        return 0;
+    }
+    int64_t prior = test_owner_find(owner, previous);
+    if (event == 2) {
+        int tracked = prior >= 0;
+        if (tracked) test_owner_erase(owner, prior);
+        if (tracked || owner->recording) test_owner_record(owner, current, bytes, kind);
+    } else if (prior >= 0) {
+        int64_t original_bytes = owner->sizes[prior];
+        int64_t original_kind = owner->kinds[prior];
+        test_owner_erase(owner, prior);
+        if (event == 4) {
+            test_owner_free(previous, original_bytes, original_kind);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void test_owner_releases_maps_once(void) {
+    int64_t used_before = seen_memory_used_bytes();
+    for (int round = 0; round < 3; round++) {
+        TestOwner owner = { 0 };
+        owner.recording = 1;
+        CHECK(seen_allocation_observer_install(&owner,
+            (uint64_t)(uintptr_t)test_owner_event) == 1);
+        // Maps of every kind, grown well past their first table so storage
+        // is replaced several times while the observer is attached.
+        void* int_map = HashMap_new();
+        void* str_map = HashMap_new_str();
+        void* str_str = HashMap_new_str_str();
+        void* int_str = HashMap_new_int_str();
+        void* sized = HashMap_new_with_capacity(10);
+        static char names[3000][12];
+        for (int i = 0; i < 3000; i++) {
+            snprintf(names[i], sizeof(names[i]), "k%d", i);
+            HashMap_insert(int_map, i, i * 2);
+            HashMap_insert(sized, i * 7, i);
+            HashMap_insert_str(str_map, str(names[i]), i);
+            HashMap_insert_str_str(str_str, str(names[i]), str("v"));
+            HashMap_insert_int_str(int_str, i, str(names[i]));
+            if (i % 3 == 0) HashMap_removeOrDefault(int_map, i / 2, -1);
+        }
+        // One map is freed by the program while the owner is attached:
+        // the owner releases it through its own path (event 4).
+        if (round == 1) seen_pool_free(sized, 48);
+        // Arrays and builders are owned alongside the maps.
+        SeenArray* numbers = seen_arr_new_filled_i64(4, 0);
+        for (int i = 0; i < 5000; i++) seen_arr_push_i64(numbers, i);
+        StringBuilder* sb = (StringBuilder*)StringBuilder_new();
+        for (int i = 0; i < 2000; i++) StringBuilder_appendInt(sb, i);
+        CHECK(HashMap_size(int_map) > 0 && numbers->len == 5004);
+
+        CHECK(seen_allocation_observer_remove(&owner) == 1);
+        // Release everything the owner recorded, headers first in some
+        // rounds and last in others, as allocation_owner.seen may.
+        if (round == 2) {
+            for (int64_t i = owner.count - 1; i >= 0; i--)
+                test_owner_free(owner.addresses[i], owner.sizes[i], owner.kinds[i]);
+        } else {
+            for (int64_t i = 0; i < owner.count; i++)
+                test_owner_free(owner.addresses[i], owner.sizes[i], owner.kinds[i]);
+        }
+        free(owner.addresses);
+        free(owner.sizes);
+        free(owner.kinds);
+        CHECK(seen_memory_used_bytes() == used_before);
+    }
+}
+
 static void pool_wrong_size(void) {
     void* object = seen_pool_alloc(48);
     seen_pool_free(object, 16);
@@ -747,6 +884,7 @@ int main(int argc, char** argv) {
     test_map_steady_state();
     test_map_model();
     test_map_string_keys();
+    test_owner_releases_maps_once();
 
     test_pool_returns_memory();
     test_pool_alignment();
