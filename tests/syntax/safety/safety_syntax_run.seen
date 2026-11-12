@@ -1,0 +1,71 @@
+// Safety syntax that already lowers with today's code generator (FEL-3127):
+// receiver conventions, borrowed return types, ref bindings and ref loops.
+// Compiled, run and checked by seen_safety_syntax_contract.sh.
+
+class Cell {
+    var value: Int
+}
+
+class Shelf {
+    var cells: Array<Cell>
+    var count: Int
+
+    fun put(ref this, own cell: Cell) r: Void {
+        this.cells.push(cell)
+        this.count = this.count + 1
+    }
+
+    fun size(borrow this) r: Int {
+        return this.count
+    }
+
+    fun first(borrow this) r: borrow Cell {
+        return this.cells[0]
+    }
+
+    fun slot(ref this, index: Int) r: ref Cell {
+        return this.cells[index]
+    }
+
+    fun finish(own this) r: Int {
+        return this.count * 10
+    }
+}
+
+fun doubleAll(ref shelf: Shelf) r: Int {
+    var total = 0
+    for ref cell in shelf.cells {
+        cell.value = cell.value * 2
+        total = total + cell.value
+    }
+    return total
+}
+
+fun main() r: Int {
+    let shelf = Shelf{ cells: Array<Cell>(), count: 0 }
+    shelf.put(Cell{ value: 1 })
+    shelf.put(Cell{ value: 2 })
+    shelf.put(Cell{ value: 3 })
+
+    ref head = shelf.cells[0]
+    head.value = head.value + 10
+    ref last: Cell = shelf.slot(2)
+    last.value = 30
+
+    var result = 0
+    region {
+        let doubled = doubleAll(shelf)
+        result = doubled
+    }
+    // Borrowed after doubleAll: a shared borrow may not stay live across a
+    // call that takes the shelf exclusively (design rule A1).
+    let peek = shelf.first()
+    result = result + peek.value + shelf.size() + shelf.finish()
+    println(result.toString())
+    if result == 141 {
+        println("PASS: safety syntax lowers with existing semantics")
+        return 0
+    }
+    println("FAIL: safety syntax changed a result")
+    return 1
+}

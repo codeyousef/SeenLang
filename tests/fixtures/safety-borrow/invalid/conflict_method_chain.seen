@@ -1,0 +1,44 @@
+// EXPECT: E_BORROW_CONFLICT
+// A borrow obtained through a chain of calls that return borrows keeps the receiver borrowed.
+class Account {
+    var id: Int
+    var balance: Int
+}
+
+class Bank {
+    var name: String
+    var accounts: Array<Account>
+    var audit: Array<Int>
+}
+
+fun makeBank() r: Bank {
+    let accounts = Array<Account>()
+    accounts.push(Account{id: 1, balance: 100})
+    accounts.push(Account{id: 2, balance: 200})
+    accounts.push(Account{id: 3, balance: 300})
+    return Bank{name: "main", accounts: accounts, audit: Array<Int>()}
+}
+
+class Branch {
+    var bank: Bank
+
+    fun vault(borrow this) r: borrow Bank {
+        return this.bank
+    }
+
+    fun reset(ref this) r: Void {
+        this.bank.accounts.clear()
+    }
+}
+
+fun firstOf(borrow bank: Bank) r: borrow Account {
+    return bank.accounts[0]
+}
+
+fun main() r: Int {
+    let branch = Branch{bank: makeBank()}
+    let first = firstOf(branch.vault())
+    branch.reset()
+    println("first={first.id}")
+    return 0
+}

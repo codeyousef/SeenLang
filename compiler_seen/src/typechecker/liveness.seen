@@ -1,13 +1,30 @@
-// liveness.seen - last-use analysis for borrow bindings.
+// liveness.seen - liveness of borrow-candidate locals.
 // Work item B (FEL-3119), design rule B3.
 //
-// Contract: computeFunctionLiveness does one backward walk over a function
-// body and records, for each local binding, the source position of its last
-// use (extended to the end of the enclosing loop when the binding is created
-// outside a loop and used inside it). Pure: it does not touch the AST.
-// The borrow checker is the only consumer; its owner may reshape this module.
+// Contract: computeFunctionLiveness numbers every statement of a function in
+// preorder (ordinal 1 is the first statement of the body; the nested blocks
+// of a statement follow it in the fixed order thenBranch, elseBranch,
+// loopBody) and runs a backward data-flow pass over the structured control
+// flow: branches join, loops are iterated to a fixed point so a use in the
+// next iteration keeps a binding live across the back edge, and `break`,
+// `continue`, `return` and `throw` carry liveness to their targets.
+//
+// It answers three questions for the borrow checker:
+//   declaredAt(ordinal)            the tracked binding a statement declares
+//   headUseCount(ordinal, id)      uses of it in the statement's own
+//                                  expressions (not in nested blocks)
+//   isLiveAfterHead(ordinal, id)   whether it is still needed once those
+//                                  expressions have been evaluated
+// Only bindings that can hold a loan are tracked: `let`/`var`/`ref`/`if let`
+// bindings whose initialiser is not a plain fresh value. A binding used in a
+// `defer` body, or in a trailing block of a call (`name { .. }`, whose
+// statements the parser keeps outside the statement tree and which may run
+// later), is pinned: it stays live to the end of the function.
+// Pure: it does not touch the AST. The borrow checker is the only consumer.
 
-import parser.real_parser.{FunctionNode}
+import parser.real_parser.{FunctionNode, BlockNode, StatementNode}
+import parser.real_parser.{ParserExpressionNode}
+import parser.real_parser.{getUiSlotCount, getUiSlotBlock}
 
 class FunctionLiveness {
     var names: Array<String>
@@ -15,6 +32,32 @@ class FunctionLiveness {
     var declarationColumns: Array<Int>
     var lastUseLines: Array<Int>
     var lastUseColumns: Array<Int>
+    var declarationOrdinals: Array<Int>
+    var lastUseOrdinals: Array<Int>
+    var pinned: Array<Int>
+    // Indexed by statement ordinal; slot 0 is unused.
+    var statementLines: Array<Int>
+    var statementColumns: Array<Int>
+    var declaredBinding: Array<Int>
+    var thenEnds: Array<Int>
+    var elseEnds: Array<Int>
+    var subtreeEnds: Array<Int>
+    var headUseStarts: Array<Int>
+    var headUseCounts: Array<Int>
+    var headUses: Array<Int>
+    // Row-major matrix: liveMatrix[ordinal * width + id] is 1 when live.
+    var liveMatrix: Array<Int>
+    var width: Int
+    // Scratch state of the forward numbering walk.
+    var scopeNames: Array<String>
+    var scopeIds: Array<Int>
+    var scopeStarts: Array<Int>
+    var deferDepth: Int
+    // Scratch state of the backward walk.
+    var ambient: Array<Int>
+    // Stacks of sets, flattened: each entry is `width` cells.
+    var breakTargets: Array<Int>
+    var continueTargets: Array<Int>
 
     static fun new() r: FunctionLiveness {
         return FunctionLiveness{
@@ -22,12 +65,586 @@ class FunctionLiveness {
             declarationLines: Array<Int>(),
             declarationColumns: Array<Int>(),
             lastUseLines: Array<Int>(),
-            lastUseColumns: Array<Int>()
+            lastUseColumns: Array<Int>(),
+            declarationOrdinals: Array<Int>(),
+            lastUseOrdinals: Array<Int>(),
+            pinned: Array<Int>(),
+            statementLines: Array<Int>(),
+            statementColumns: Array<Int>(),
+            declaredBinding: Array<Int>(),
+            thenEnds: Array<Int>(),
+            elseEnds: Array<Int>(),
+            subtreeEnds: Array<Int>(),
+            headUseStarts: Array<Int>(),
+            headUseCounts: Array<Int>(),
+            headUses: Array<Int>(),
+            liveMatrix: Array<Int>(),
+            width: 0,
+            scopeNames: Array<String>(),
+            scopeIds: Array<Int>(),
+            scopeStarts: Array<Int>(),
+            deferDepth: 0,
+            ambient: Array<Int>(),
+            breakTargets: Array<Int>(),
+            continueTargets: Array<Int>()
         }
+    }
+
+    // Number of statements that were numbered.
+    fun statementCount() r: Int {
+        return this.statementLines.length() - 1
+    }
+
+    // Tracked binding declared by the statement, or -1.
+    fun declaredAt(ordinal: Int) r: Int {
+        if ordinal <= 0 or ordinal >= this.declaredBinding.length() {
+            return -1
+        }
+        return this.declaredBinding[ordinal]
+    }
+
+    // Source line recorded for a statement ordinal, or -1.
+    fun lineAt(ordinal: Int) r: Int {
+        if ordinal <= 0 or ordinal >= this.statementLines.length() {
+            return -1
+        }
+        return this.statementLines[ordinal]
+    }
+
+    // Uses of a tracked binding in the statement's own expressions.
+    fun headUseCount(ordinal: Int, id: Int) r: Int {
+        if ordinal <= 0 or ordinal >= this.headUseStarts.length() or id < 0 {
+            return 0
+        }
+        var count = 0
+        var i = this.headUseStarts[ordinal]
+        let end = i + this.headUseCounts[ordinal]
+        while i < end {
+            if this.headUses[i] == id { count = count + 1 }
+            i = i + 1
+        }
+        return count
+    }
+
+    // True when the binding is needed after the statement's own expressions
+    // have been evaluated. Fails closed: an unknown position is live.
+    fun isLiveAfterHead(ordinal: Int, id: Int) r: Bool {
+        if id < 0 or id >= this.width { return true }
+        if ordinal <= 0 or ordinal >= this.statementLines.length() {
+            return true
+        }
+        let slot = ordinal * this.width + id
+        if slot >= this.liveMatrix.length() { return true }
+        return this.liveMatrix[slot] != 0
     }
 }
 
-// Stub: an empty table.
+// True when a `let`/`var` initialiser can make the binding hold a loan.
+fun livenessInitializerCanBorrow(expression: ParserExpressionNode) r: Bool {
+    let kind = expression.kind
+    if kind == "None" or kind == "Literal" or kind == "StructLiteral" or
+        kind == "ArrayLiteral" or kind == "StringInterpolation" or
+        kind == "Binary" or kind == "Unary" or kind == "Range" or
+        kind == "IsExpression" or kind == "Closure" {
+
+        return false
+    }
+    return true
+}
+
+fun livenessLookup(live: FunctionLiveness, name: String) r: Int {
+    var i = live.scopeNames.length() - 1
+    while i >= 0 {
+        if live.scopeNames[i] == name { return live.scopeIds[i] }
+        i = i - 1
+    }
+    return -1
+}
+
+fun livenessBeginScope(live: FunctionLiveness) r: Void {
+    live.scopeStarts.push(live.scopeNames.length())
+}
+
+fun livenessEndScope(live: FunctionLiveness) r: Void {
+    if live.scopeStarts.length() == 0 { return }
+    let start = live.scopeStarts[live.scopeStarts.length() - 1]
+    while live.scopeNames.length() > start {
+        live.scopeNames.pop()
+        live.scopeIds.pop()
+    }
+    live.scopeStarts.pop()
+}
+
+fun livenessRecordUse(live: FunctionLiveness, name: String, ordinal: Int)
+    r: Void {
+
+    if name == "" { return }
+    let id = livenessLookup(live, name)
+    if id < 0 { return }
+    live.headUses.push(id)
+    live.headUseCounts[ordinal] = live.headUseCounts[ordinal] + 1
+    if ordinal >= live.lastUseOrdinals[id] {
+        live.lastUseOrdinals[id] = ordinal
+        live.lastUseLines[id] = live.statementLines[ordinal]
+        live.lastUseColumns[id] = live.statementColumns[ordinal]
+    }
+    if live.deferDepth > 0 { live.pinned[id] = 1 }
+}
+
+// Uses inside the trailing blocks of a call. They are not numbered as
+// statements; every name they mention is a pinned use of the enclosing
+// statement.
+fun livenessCollectTrailingBlock(live: FunctionLiveness, block: BlockNode,
+    ordinal: Int) r: Void {
+
+    var i = 0
+    while i < block.statements.length() {
+        let statement = block.statements[i]
+        livenessCollectExpression(live, statement.initializer, ordinal)
+        livenessCollectExpression(live, statement.returnValue, ordinal)
+        livenessCollectExpression(live, statement.expression, ordinal)
+        livenessCollectExpression(live, statement.condition, ordinal)
+        livenessCollectExpression(live, statement.loopCondition, ordinal)
+        livenessCollectTrailingBlock(live, statement.thenBranch, ordinal)
+        livenessCollectTrailingBlock(live, statement.elseBranch, ordinal)
+        livenessCollectTrailingBlock(live, statement.loopBody, ordinal)
+        i = i + 1
+    }
+}
+
+// Record every name an expression mentions, in any position.
+fun livenessCollectExpression(live: FunctionLiveness,
+    expression: ParserExpressionNode, ordinal: Int) r: Void {
+
+    let kind = expression.kind
+    if kind == "None" or kind == "Literal" or kind == "Sentinel" or
+        kind == "Pattern" or kind == "PatternField" {
+
+        return
+    }
+    if expression.literalType.startsWith("__ui_slots:") {
+        live.deferDepth = live.deferDepth + 1
+        var slot = 0
+        let slotCount = getUiSlotCount(expression)
+        while slot < slotCount {
+            livenessCollectTrailingBlock(live,
+                getUiSlotBlock(expression, slot), ordinal)
+            slot = slot + 1
+        }
+        live.deferDepth = live.deferDepth - 1
+    }
+    if kind == "VarExpr" or kind == "Variable" {
+        var name = expression.variableName
+        if name == "" { name = expression.literalValue }
+        livenessRecordUse(live, name, ordinal)
+        return
+    }
+    if kind == "MemberAccess" or kind == "MethodCall" or
+        kind == "IndexAccess" {
+
+        livenessRecordUse(live, expression.literalValue, ordinal)
+    }
+    if kind == "Assignment" {
+        livenessRecordUse(live, expression.variableName, ordinal)
+    }
+    if kind == "Call" {
+        // A call through a closure-typed local uses that local.
+        livenessRecordUse(live, expression.callee, ordinal)
+    }
+    if kind == "Closure" {
+        livenessBeginScope(live)
+        var parameter = 0
+        while parameter < expression.arguments.length() {
+            let parameterName = expression.arguments[parameter].literalValue
+            if parameterName != "" {
+                live.scopeNames.push(parameterName)
+                live.scopeIds.push(-1)
+            }
+            parameter = parameter + 1
+        }
+        var body = 0
+        while body < expression.operands.length() {
+            livenessCollectExpression(live, expression.operands[body],
+                ordinal)
+            body = body + 1
+        }
+        livenessEndScope(live)
+        return
+    }
+    var i = 0
+    while i < expression.operands.length() {
+        livenessCollectExpression(live, expression.operands[i], ordinal)
+        i = i + 1
+    }
+    i = 0
+    while i < expression.arguments.length() {
+        livenessCollectExpression(live, expression.arguments[i], ordinal)
+        i = i + 1
+    }
+}
+
+fun livenessDeclare(live: FunctionLiveness, name: String, tracked: Bool,
+    ordinal: Int) r: Void {
+
+    if name == "" or name == "_" { return }
+    if not tracked {
+        live.scopeNames.push(name)
+        live.scopeIds.push(-1)
+        return
+    }
+    let id = live.names.length()
+    live.names.push(name)
+    live.declarationLines.push(live.statementLines[ordinal])
+    live.declarationColumns.push(live.statementColumns[ordinal])
+    live.lastUseLines.push(live.statementLines[ordinal])
+    live.lastUseColumns.push(live.statementColumns[ordinal])
+    live.declarationOrdinals.push(ordinal)
+    live.lastUseOrdinals.push(ordinal)
+    live.pinned.push(0)
+    live.declaredBinding[ordinal] = id
+    live.scopeNames.push(name)
+    live.scopeIds.push(id)
+}
+
+fun livenessCollectBlock(live: FunctionLiveness, block: BlockNode) r: Void {
+    livenessBeginScope(live)
+    var i = 0
+    while i < block.statements.length() {
+        livenessCollectStatement(live, block.statements[i])
+        i = i + 1
+    }
+    livenessEndScope(live)
+}
+
+fun livenessCollectStatement(live: FunctionLiveness,
+    statement: StatementNode) r: Void {
+
+    let ordinal = live.statementLines.length()
+    live.statementLines.push(statement.line)
+    live.statementColumns.push(statement.column)
+    live.declaredBinding.push(-1)
+    live.thenEnds.push(ordinal)
+    live.elseEnds.push(ordinal)
+    live.subtreeEnds.push(ordinal)
+    live.headUseStarts.push(live.headUses.length())
+    live.headUseCounts.push(0)
+
+    let kind = statement.kind
+    let isDefer = kind == "Defer" or kind == "Errdefer"
+    if isDefer { live.deferDepth = live.deferDepth + 1 }
+    livenessCollectExpression(live, statement.initializer, ordinal)
+    livenessCollectExpression(live, statement.returnValue, ordinal)
+    livenessCollectExpression(live, statement.expression, ordinal)
+    livenessCollectExpression(live, statement.condition, ordinal)
+    livenessCollectExpression(live, statement.loopCondition, ordinal)
+
+    if kind == "Let" or kind == "Var" or kind == "UiState" or
+        kind == "UiComputed" {
+
+        livenessDeclare(live, statement.variableName,
+            livenessInitializerCanBorrow(statement.initializer), ordinal)
+    }
+    // The bindings of `if let`, `for` and `catch` belong to the nested
+    // block; they are declared in a scope that wraps all nested blocks,
+    // which is harmless for the blocks that cannot see them.
+    livenessBeginScope(live)
+    if kind == "IfLet" {
+        livenessDeclare(live, statement.variableName, true, ordinal)
+    } else if kind == "ForIn" or kind == "ParallelFor" or
+        kind == "TryCatch" {
+
+        livenessDeclare(live, statement.variableName, false, ordinal)
+    }
+    livenessCollectBlock(live, statement.thenBranch)
+    live.thenEnds[ordinal] = live.statementLines.length() - 1
+    livenessCollectBlock(live, statement.elseBranch)
+    live.elseEnds[ordinal] = live.statementLines.length() - 1
+    livenessCollectBlock(live, statement.loopBody)
+    live.subtreeEnds[ordinal] = live.statementLines.length() - 1
+    livenessEndScope(live)
+    if isDefer { live.deferDepth = live.deferDepth - 1 }
+}
+
+fun livenessEmptySet(live: FunctionLiveness) r: Array<Int> {
+    let result = Array<Int>()
+    var i = 0
+    while i < live.width {
+        result.push(0)
+        i = i + 1
+    }
+    return result
+}
+
+fun livenessCopySet(source: Array<Int>) r: Array<Int> {
+    let result = Array<Int>()
+    var i = 0
+    while i < source.length() {
+        result.push(source[i])
+        i = i + 1
+    }
+    return result
+}
+
+fun livenessPushSet(stack: Array<Int>, source: Array<Int>) r: Void {
+    var i = 0
+    while i < source.length() {
+        stack.push(source[i])
+        i = i + 1
+    }
+}
+
+fun livenessPopSet(live: FunctionLiveness, stack: Array<Int>) r: Void {
+    var i = 0
+    while i < live.width and stack.length() > 0 {
+        stack.pop()
+        i = i + 1
+    }
+}
+
+fun livenessTopSet(live: FunctionLiveness, stack: Array<Int>) r: Array<Int> {
+    let result = Array<Int>()
+    var i = stack.length() - live.width
+    if i < 0 { i = 0 }
+    while i < stack.length() {
+        result.push(stack[i])
+        i = i + 1
+    }
+    return result
+}
+
+// target := target | source. Returns true when target changed.
+fun livenessUnionInto(target: Array<Int>, source: Array<Int>) r: Bool {
+    var changed = false
+    var i = 0
+    while i < target.length() and i < source.length() {
+        if source[i] != 0 and target[i] == 0 {
+            target[i] = 1
+            changed = true
+        }
+        i = i + 1
+    }
+    return changed
+}
+
+fun livenessAddHeadUses(live: FunctionLiveness, target: Array<Int>,
+    ordinal: Int) r: Void {
+
+    var i = live.headUseStarts[ordinal]
+    let end = i + live.headUseCounts[ordinal]
+    while i < end {
+        target[live.headUses[i]] = 1
+        i = i + 1
+    }
+}
+
+fun livenessStoreAfterHead(live: FunctionLiveness, ordinal: Int,
+    afterHead: Array<Int>) r: Void {
+
+    let base = ordinal * live.width
+    var i = 0
+    while i < live.width {
+        if afterHead[i] != 0 or live.ambient[i] != 0 {
+            live.liveMatrix[base + i] = 1
+        }
+        i = i + 1
+    }
+}
+
+// Live-in set of a block whose first statement has ordinal `first` and whose
+// last ordinal is `last`, given the set live after the block.
+fun livenessBlock(live: FunctionLiveness, block: BlockNode, first: Int,
+    last: Int, liveOut: Array<Int>) r: Array<Int> {
+
+    var current = livenessCopySet(liveOut)
+    if block.statements.length() == 0 or first > last { return current }
+    let ordinals = Array<Int>()
+    var ordinal = first
+    var index = 0
+    while index < block.statements.length() and ordinal <= last {
+        ordinals.push(ordinal)
+        ordinal = live.subtreeEnds[ordinal] + 1
+        index = index + 1
+    }
+    index = ordinals.length() - 1
+    while index >= 0 {
+        current = livenessStatement(live, block.statements[index],
+            ordinals[index], current)
+        index = index - 1
+    }
+    return current
+}
+
+// Live-in set of one statement given the set live after it. Records the set
+// live after the statement's own expressions.
+fun livenessStatement(live: FunctionLiveness, statement: StatementNode,
+    ordinal: Int, liveOut: Array<Int>) r: Array<Int> {
+
+    let kind = statement.kind
+    let thenFirst = ordinal + 1
+    let thenLast = live.thenEnds[ordinal]
+    let elseFirst = thenLast + 1
+    let elseLast = live.elseEnds[ordinal]
+    let loopFirst = elseLast + 1
+    let loopLast = live.subtreeEnds[ordinal]
+    let declared = live.declaredBinding[ordinal]
+
+    if kind == "Return" or kind == "Throw" {
+        // Nothing but pinned bindings and enclosing handlers is live after.
+        let afterExit = livenessCopySet(live.ambient)
+        livenessStoreAfterHead(live, ordinal, afterExit)
+        livenessAddHeadUses(live, afterExit, ordinal)
+        return afterExit
+    }
+    if kind == "Break" or kind == "Continue" {
+        var target = livenessCopySet(liveOut)
+        if kind == "Break" and live.breakTargets.length() > 0 {
+            target = livenessTopSet(live, live.breakTargets)
+        }
+        if kind == "Continue" and live.continueTargets.length() > 0 {
+            target = livenessTopSet(live, live.continueTargets)
+        }
+        livenessStoreAfterHead(live, ordinal, target)
+        return target
+    }
+    if kind == "While" {
+        // head: evaluate the condition, then enter the body or leave.
+        var headIn = livenessCopySet(liveOut)
+        livenessAddHeadUses(live, headIn, ordinal)
+        var afterHead = livenessCopySet(liveOut)
+        var rounds = 0
+        var changed = true
+        while changed and rounds < 8 {
+            livenessPushSet(live.breakTargets, liveOut)
+            livenessPushSet(live.continueTargets, headIn)
+            let bodyIn = livenessBlock(live, statement.loopBody, loopFirst,
+                loopLast, headIn)
+            livenessPopSet(live, live.breakTargets)
+            livenessPopSet(live, live.continueTargets)
+            afterHead = livenessCopySet(liveOut)
+            livenessUnionInto(afterHead, bodyIn)
+            changed = livenessUnionInto(headIn, afterHead)
+            rounds = rounds + 1
+        }
+        livenessStoreAfterHead(live, ordinal, afterHead)
+        return headIn
+    }
+    if kind == "ForIn" or kind == "ParallelFor" {
+        // The iterable is evaluated once; each iteration enters the body or
+        // leaves the loop.
+        var iterationIn = livenessCopySet(liveOut)
+        var rounds = 0
+        var changed = true
+        while changed and rounds < 8 {
+            livenessPushSet(live.breakTargets, liveOut)
+            livenessPushSet(live.continueTargets, iterationIn)
+            let bodyIn = livenessBlock(live, statement.loopBody, loopFirst,
+                loopLast, iterationIn)
+            livenessPopSet(live, live.breakTargets)
+            livenessPopSet(live, live.continueTargets)
+            changed = livenessUnionInto(iterationIn, bodyIn)
+            rounds = rounds + 1
+        }
+        livenessStoreAfterHead(live, ordinal, iterationIn)
+        let loopIn = livenessCopySet(iterationIn)
+        livenessAddHeadUses(live, loopIn, ordinal)
+        return loopIn
+    }
+    if kind == "TryCatch" {
+        // Any statement of the try block may transfer to the handler, so
+        // what the handler needs is live throughout the try block.
+        let handlerIn = livenessBlock(live, statement.elseBranch, elseFirst,
+            elseLast, liveOut)
+        let savedAmbient = livenessCopySet(live.ambient)
+        livenessUnionInto(live.ambient, handlerIn)
+        let tryOut = livenessCopySet(liveOut)
+        livenessUnionInto(tryOut, handlerIn)
+        let tryIn = livenessBlock(live, statement.thenBranch, thenFirst,
+            thenLast, tryOut)
+        live.ambient = savedAmbient
+        livenessUnionInto(tryIn, handlerIn)
+        livenessStoreAfterHead(live, ordinal, tryIn)
+        livenessAddHeadUses(live, tryIn, ordinal)
+        return tryIn
+    }
+    if kind == "If" or kind == "IfLet" {
+        let thenIn = livenessBlock(live, statement.thenBranch, thenFirst,
+            thenLast, liveOut)
+        let elseIn = livenessBlock(live, statement.elseBranch, elseFirst,
+            elseLast, liveOut)
+        if declared >= 0 { thenIn[declared] = 0 }
+        let branchIn = livenessCopySet(thenIn)
+        livenessUnionInto(branchIn, elseIn)
+        livenessStoreAfterHead(live, ordinal, branchIn)
+        livenessAddHeadUses(live, branchIn, ordinal)
+        return branchIn
+    }
+    if kind == "Region" or kind == "Unsafe" or kind == "Outside" {
+        let bodyIn = livenessBlock(live, statement.thenBranch, thenFirst,
+            thenLast, liveOut)
+        livenessStoreAfterHead(live, ordinal, bodyIn)
+        livenessAddHeadUses(live, bodyIn, ordinal)
+        return bodyIn
+    }
+    if thenLast > ordinal or elseLast > thenLast or loopLast > elseLast {
+        // Any other statement with nested blocks (defer, UI and comptime
+        // forms): the blocks may or may not run, in any order.
+        let nestedIn = livenessCopySet(liveOut)
+        var rounds = 0
+        var changed = true
+        while changed and rounds < 4 {
+            let afterThen = livenessBlock(live, statement.thenBranch,
+                thenFirst, thenLast, nestedIn)
+            let afterElse = livenessBlock(live, statement.elseBranch,
+                elseFirst, elseLast, nestedIn)
+            let afterLoop = livenessBlock(live, statement.loopBody,
+                loopFirst, loopLast, nestedIn)
+            changed = livenessUnionInto(nestedIn, afterThen)
+            if livenessUnionInto(nestedIn, afterElse) { changed = true }
+            if livenessUnionInto(nestedIn, afterLoop) { changed = true }
+            rounds = rounds + 1
+        }
+        livenessStoreAfterHead(live, ordinal, nestedIn)
+        livenessAddHeadUses(live, nestedIn, ordinal)
+        return nestedIn
+    }
+    // Simple statement: let, var, expression, assignment.
+    livenessStoreAfterHead(live, ordinal, liveOut)
+    let simpleIn = livenessCopySet(liveOut)
+    if declared >= 0 { simpleIn[declared] = 0 }
+    livenessAddHeadUses(live, simpleIn, ordinal)
+    return simpleIn
+}
+
+// Compute liveness for one function body.
 fun computeFunctionLiveness(function: FunctionNode) r: FunctionLiveness {
-    return FunctionLiveness.new()
+    let live = FunctionLiveness.new()
+    // Ordinal 0 is a placeholder so ordinals start at 1.
+    live.statementLines.push(0)
+    live.statementColumns.push(0)
+    live.declaredBinding.push(-1)
+    live.thenEnds.push(0)
+    live.elseEnds.push(0)
+    live.subtreeEnds.push(0)
+    live.headUseStarts.push(0)
+    live.headUseCounts.push(0)
+    livenessCollectBlock(live, function.body)
+
+    live.width = live.names.length()
+    if live.width == 0 { return live }
+    let cells = live.statementLines.length() * live.width
+    var cell = 0
+    while cell < cells {
+        live.liveMatrix.push(0)
+        cell = cell + 1
+    }
+    live.ambient = livenessEmptySet(live)
+    var id = 0
+    while id < live.width {
+        if live.pinned[id] != 0 { live.ambient[id] = 1 }
+        id = id + 1
+    }
+    let exitSet = livenessCopySet(live.ambient)
+    let _ = livenessBlock(live, function.body, 1,
+        live.statementLines.length() - 1, exitSet)
+    return live
 }

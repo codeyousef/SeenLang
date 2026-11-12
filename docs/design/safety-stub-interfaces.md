@@ -88,6 +88,17 @@ it again would be rejected until the whole library is migrated. This is the
 one known interim soundness gap. It closes when the list is empty, which the
 0.23.0 release gate requires.
 
+The borrow checker narrows the gap for collections (accepted interim
+choice, kept until the standard-library collections are migrated): a method
+of a type from an unmigrated module whose receiver is unannotated and whose
+name says it mutates (`push`, `pop`, `insert`, `remove`, `clear`, `set`,
+`sort`, ...; `bcBuiltinMethodMutates`) is treated as `ref this`, and one
+whose name says it stores (`push`, `insert`, `set`, `put`, `add`, ...;
+`bcBuiltinMethodStores`) takes its borrowing parameters as `own`. So a
+library collection cannot be grown while borrowed or iterated, or made to
+hold a borrow, before it is migrated. This is stricter than the kernel and
+never weaker. Delete it with the list.
+
 ### Syntax the frozen seed accepts
 
 Compiler sources are compiled by the frozen seed (`bootstrap/stage1_frozen`,
@@ -232,6 +243,20 @@ types belong to T1 and go in the existing `semantic_registry.seen`.
 `lastUseLines`, `lastUseColumns`) and
 `computeFunctionLiveness(function: FunctionNode) r: FunctionLiveness`.
 Only the borrow checker uses liveness; B may reshape that module freely.
+
+Rule A4 at run time: checker and code generation decide with one pure
+kernel function, `disjointnessCheckNeeded(left, right)`
+(ownership_rules.seen). For a direct call to a module-local function whose
+two parameters are written `ref`, two element arguments of one array with
+simple indexes that cannot be proved different are accepted, and
+`emitBorrowDisjointnessChecksState` (codegen/ir_call_args_driver.seen)
+emits `icmp eq` + `call @seen_borrow_panic_overlap(i, j)` before the call.
+Provably different indexes emit nothing. The runtime symbol is a weak
+definition in seen_runtime.c with the same message as
+`seen_link.c` on safety/runtime, which overrides it. Two live `ref`
+bindings, method calls and calls into other modules are still rejected.
+`collectBorrowDisjointnessRequests(...)` lists the accepted pairs.
+Function-type conventions are read with `functionTypeParameterConvention`.
 
 ### `typechecker/unsafe_checker.seen` (work item U)
 

@@ -36,6 +36,10 @@ import typechecker.safety_mode.{moduleSafetyLevel}
 import typechecker.ownership_rules.{effectiveParameterConvention}
 import typechecker.ownership_rules.{initializerShape, ownershipTypeIsCopy}
 import typechecker.ownership_rules.{ownershipIntrinsicCandidate}
+import typechecker.ownership_rules.{functionTypeIsFunction}
+import typechecker.ownership_rules.{functionTypeParameterConvention}
+import typechecker.ownership_rules.{functionTypeParameterAt}
+import typechecker.ownership_rules.{functionTypeDisplay}
 import typechecker.local_types.{LocalTypeTable, LocalTypeEnv}
 import typechecker.local_types.{localTypeOfExpression, localReceiverType}
 import typechecker.local_types.{localCalleeIndex, localBeginFunction}
@@ -112,6 +116,9 @@ class OwnChecker {
     var reportedKeys: Array<String>
     var copyKeys: Array<String>
     var copyValues: Array<Int>
+    // Function type a named function used as a value must fit, or "" when
+    // the context gives none (then every parameter borrows).
+    var expectedFunctionType: String
 
     static fun new(env: LocalTypeEnv, table: LocalTypeTable) r: OwnChecker {
         return OwnChecker{
@@ -145,7 +152,8 @@ class OwnChecker {
             placeFieldOnly: 0,
             reportedKeys: Array<String>(),
             copyKeys: Array<String>(),
-            copyValues: Array<Int>()
+            copyValues: Array<Int>(),
+            expectedFunctionType: ""
         }
     }
 }
@@ -865,10 +873,13 @@ fun ownReportMoveFromPlace(c: OwnChecker, placeText: String, what: String,
         what + "; " + hint)
 }
 
-// A function type does not record parameter conventions, and a call through
-// a function value borrows its arguments. A named function that takes
-// ownership of an owned parameter therefore cannot be used as a value: the
-// caller would keep using what the callee consumed.
+// A function type says how a call through it passes each argument
+// (`(own T) -> R`); a parameter without a convention borrows. A named
+// function used as a value must agree with the expected type
+// (c.expectedFunctionType, "" when the context gives none) on ownership:
+// a parameter it consumes must be `own` in the type, or the caller would
+// keep using what the callee consumed; a parameter the type passes `own`
+// must be consumed, or nothing would drop it.
 fun ownFunctionValue(c: OwnChecker, name: String) r: Void {
     if name == "" or name == "null" or name == "this" { return }
     if c.env.hasInstanceField(name) { return }
@@ -885,18 +896,42 @@ fun ownFunctionValue(c: OwnChecker, name: String) r: Void {
         if spelling == "" {
             more = false
         } else {
-            if localArgumentTransfers(c.env, index, parameterIndex) {
+            let consumes = localArgumentTransfers(c.env, index,
+                parameterIndex)
+            let typeOwns = functionTypeParameterConvention(
+                c.expectedFunctionType, parameterIndex) == "own"
+            if consumes != typeOwns {
                 let identity = localResolveSpelling(c.env, spelling, false,
                     registry.modules[index], registry.canonicalNames[index],
                     "")
                 if ownCopyState(c, identity) != 1 {
                     let position = parameterIndex + 1
-                    ownReport(c, "E_OWNERSHIP_FUNCTION_VALUE", "value", name,
-                        "function '" + name + "' cannot be used as a " +
-                        "value: it takes ownership of parameter " +
-                        position.toString() + ", and a function value " +
-                        "does not carry that convention; call it directly " +
-                        "or wrap it in a function that borrows")
+                    if consumes {
+                        var expected = "no function type is expected " +
+                            "here, so a call through it borrows its " +
+                            "arguments"
+                        if c.expectedFunctionType != "" {
+                            expected = "the expected type '" +
+                                functionTypeDisplay(c.expectedFunctionType) + "' does not " +
+                                "pass that parameter as `own`"
+                        }
+                        ownReport(c, "E_OWNERSHIP_FUNCTION_VALUE", "value",
+                            name, "function '" + name + "' cannot be " +
+                            "used as a value: it takes ownership of " +
+                            "parameter " + position.toString() + ", and " +
+                            expected + "; give the function type an `own` " +
+                            "parameter (`(own T) -> R`) or call it directly")
+                    } else {
+                        ownReport(c, "E_OWNERSHIP_FUNCTION_VALUE", "value",
+                            name, "function '" + name + "' cannot be " +
+                            "used as a value of '" +
+                            functionTypeDisplay(c.expectedFunctionType) +
+                            "': that type passes parameter " +
+                            position.toString() + " as `own`, but '" + name +
+                            "' only borrows it, so nothing would drop the " +
+                            "value; declare the parameter `own` or use a " +
+                            "borrowing function type")
+                    }
                     return
                 }
             }
@@ -1018,9 +1053,34 @@ fun ownBuiltinMethodConsumesReceiver(methodName: String) r: Bool {
 fun ownArguments(c: OwnChecker, call: ParserExpressionNode,
     declarationIndex: Int, storeAll: Bool, calleeText: String) r: Void {
 
+    ownArgumentsTyped(c, call, declarationIndex, storeAll, calleeText, "")
+}
+
+// functionType is the type of the function value being called, or "".
+fun ownArgumentsTyped(c: OwnChecker, call: ParserExpressionNode,
+    declarationIndex: Int, storeAll: Bool, calleeText: String,
+    functionType: String) r: Void {
+
+    var parameterTypes = ""
+    if declarationIndex >= 0 {
+        parameterTypes = c.env.registry.callableParameterTypeList(
+            declarationIndex)
+    }
+    let savedExpected = c.expectedFunctionType
     var i = 0
     while i < call.arguments.length() {
         let argument = call.arguments[i]
+        // A named function passed here must fit the parameter's type.
+        c.expectedFunctionType = ""
+        var parameterType = ""
+        if declarationIndex >= 0 {
+            parameterType = localParameterSpelling(parameterTypes, i)
+        } else if functionType != "" {
+            parameterType = ownFunctionTypeParameter(functionType, i)
+        }
+        if functionTypeIsFunction(parameterType) {
+            c.expectedFunctionType = parameterType
+        }
         if argument.kind == "Closure" {
             ownClosure(c, argument)
         } else {
@@ -1028,6 +1088,9 @@ fun ownArguments(c: OwnChecker, call: ParserExpressionNode,
             if declarationIndex >= 0 {
                 transfers = localArgumentTransfers(c.env, declarationIndex,
                     i)
+            } else if functionType != "" {
+                transfers = functionTypeParameterConvention(functionType,
+                    i) == "own"
             }
             if transfers {
                 ownConsume(c, argument, "passed to '" + calleeText +
@@ -1038,6 +1101,23 @@ fun ownArguments(c: OwnChecker, call: ParserExpressionNode,
         }
         i = i + 1
     }
+    c.expectedFunctionType = savedExpected
+}
+
+// Parameter spelling `index` of a function type with its convention prefix
+// removed, so a function-typed parameter of a function type is recognised.
+fun ownFunctionTypeParameter(functionType: String, index: Int) r: String {
+    var parameter = functionTypeParameterAt(functionType, index)
+    if parameter.startsWith("ref:") {
+        parameter = parameter.substring(4, parameter.length())
+    } else if parameter.startsWith("own:") {
+        parameter = parameter.substring(4, parameter.length())
+    } else if parameter.startsWith("move:") {
+        parameter = parameter.substring(5, parameter.length())
+    } else if parameter.startsWith("borrow:") {
+        parameter = parameter.substring(7, parameter.length())
+    }
+    return parameter
 }
 
 fun ownCall(c: OwnChecker, call: ParserExpressionNode) r: Void {
@@ -1045,10 +1125,11 @@ fun ownCall(c: OwnChecker, call: ParserExpressionNode) r: Void {
     ownCheckDefaultValue(c, call)
     let localIndex = c.env.lookupIndex(name)
     if localIndex >= 0 {
-        // A function value: conventions are not part of a function type,
-        // so its arguments are borrowed.
+        // A function value: its type says how each argument is passed;
+        // a parameter without a convention borrows.
         ownUse(c, localIndex, name, false)
-        ownArguments(c, call, -1, false, name)
+        ownArgumentsTyped(c, call, -1, false, name,
+            c.env.types[localIndex])
         return
     }
     let intrinsic = ownIntrinsicKind(call)
@@ -1890,6 +1971,21 @@ fun ownLetStatement(c: OwnChecker, statement: StatementNode) r: Void {
     }
     let identity = c.table.lookup(c.functionOwner, name, statement.line,
         statement.column)
+    // A named function bound as a value must fit the annotated type.
+    let savedExpected = c.expectedFunctionType
+    c.expectedFunctionType = ""
+    if functionTypeIsFunction(statement.variableType.typeName) {
+        c.expectedFunctionType = statement.variableType.typeName
+    }
+    ownLetStatementBody(c, statement, name, identity, initializer,
+        hasInitializer)
+    c.expectedFunctionType = savedExpected
+}
+
+fun ownLetStatementBody(c: OwnChecker, statement: StatementNode,
+    name: String, identity: String, initializer: ParserExpressionNode,
+    hasInitializer: Bool) r: Void {
+
     var kind = 0
     if ownCopyState(c, identity) == 0 {
         if hasInitializer {

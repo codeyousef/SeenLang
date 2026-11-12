@@ -1,0 +1,33 @@
+// EXPECT-OUTPUT: count=3 total=9
+// Receiver conventions: a ref this method modifies, a borrow this method reads, and they nest.
+class Counter {
+    var count: Int
+    var history: Array<Int>
+
+    fun total(borrow this) r: Int {
+        var sum = 0
+        for value in this.history {
+            sum = sum + value
+        }
+        return sum
+    }
+
+    fun bump(ref this, amount: Int) r: Void {
+        this.count = this.count + 1
+        this.history.push(amount)
+    }
+
+    fun bumpByTotal(ref this) r: Void {
+        this.bump(this.total())
+    }
+}
+
+fun main() r: Int {
+    let counter = Counter{count: 0, history: Array<Int>()}
+    counter.bump(1)
+    counter.bump(2)
+    counter.bumpByTotal()
+    counter.history.push(counter.total() - 3)
+    println("count={counter.count} total={counter.total()}")
+    return 0
+}

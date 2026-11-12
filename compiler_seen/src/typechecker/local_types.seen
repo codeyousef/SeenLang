@@ -608,8 +608,19 @@ fun localResolveTypeRef(env: LocalTypeEnv, typeRef: TypeRef,
     var i = 0
     if typeRef.kind != "named" {
         while i < typeRef.arguments.length() {
+            // A function type's parameters keep their conventions
+            // (`(ref T) -> R`): they say how a call through it passes each
+            // argument. The last argument is the result and has none.
+            var kept = ""
+            if typeRef.kind == "function" and
+                i + 1 < typeRef.arguments.length() {
+                kept = typeRef.arguments[i].ownership
+            }
             if not localResolveTypeRef(env, typeRef.arguments[i], declModule,
                 genericOwner, classOwner) { valid = false }
+            if kept == "ref" or kept == "own" or kept == "move" {
+                typeRef.arguments[i].ownership = kept
+            }
             i = i + 1
         }
         return valid
