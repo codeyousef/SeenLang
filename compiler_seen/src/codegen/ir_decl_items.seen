@@ -10,7 +10,7 @@ import codegen.ir_type_mapping.{mapTypeImpl, isClassTypeImpl,
     normalizeSeenTypeNameImpl, normalizeDeclaredTypeNodeImpl}
 import codegen.ir_call_args.{hasFloatParamFuncImpl}
 import codegen.ir_decl_scan.{buildDeclareParamsImpl, buildDeclareStringImpl, shouldRegisterCrossModuleFunctionImpl, shouldSkipStringBuilderMethodDeclImpl, shouldSkipVecMethodDeclImpl, shouldSkipStringHashMapMetadataDeclImpl}
-import codegen.ir_decl_registry.{DeclarationPassState, registerFunctionStateImpl, registerEnumDeclarationStateImpl}
+import codegen.ir_decl_registry.{DeclarationPassState, registerFunctionStateImpl, registerEnumDeclarationStateImpl, registerOwnershipOperationSymbolImpl}
 import codegen.ir_async_registry.{registerAsyncFunctionImpl}
 import codegen.ir_method_receiver.{quoteIdentIfNeededImpl, getDeclaredFunctionNameImpl}
 import codegen.ir_module_emit.{isRuntimeBackedStringCompatFunctionImpl}
@@ -342,6 +342,16 @@ fun registerTopLevelFunctionDeclarationIntoStateImpl(funcObj: FunctionNode,
     }
     registerModuleFreeFunctionDeclarationImpl(funcObj)
     let declaredName = getDeclaredFunctionNameImpl(funcObj, ctx.structNames)
+    var decoratorIndex = 0
+    while decoratorIndex < funcObj.decorators.length() {
+        let decorator = funcObj.decorators[decoratorIndex]
+        if decorator.name == "ownership_operation" and
+            decorator.arguments.length() > 0 {
+            registerOwnershipOperationSymbolImpl(declaredName,
+                decorator.arguments[0])
+        }
+        decoratorIndex = decoratorIndex + 1
+    }
     registerModuleFreeFunctionNativeSymbolImpl(funcObj.name, declaredName)
     registerGenericCallTypeImpl(funcObj, declaredName)
     var receiverOffset = 0

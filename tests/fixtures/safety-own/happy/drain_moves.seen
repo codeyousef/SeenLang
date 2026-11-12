@@ -1,0 +1,31 @@
+// CHECK-ONLY: drain() is lowered by work item F7b; until then this fixture
+// is checked, not compiled.
+// OUTPUT: total=3
+// `for x in a.drain()` moves each element out: the loop variable owns it
+// and may move or free it; a plain `for` only borrows.
+class Item {
+    var weight: Int
+}
+
+fun keep(own item: Item) r: Int {
+    let weight = item.weight
+    item.free()
+    return weight
+}
+
+fun main() r: Int {
+    let items = Array<Item>()
+    items.push(Item{weight: 1})
+    items.push(Item{weight: 2})
+    var total = 0
+    for item in items {
+        total = total + item.weight
+    }
+    total = 0
+    for item in items.drain() {
+        total = total + keep(item)
+    }
+    println("total={total}")
+    items.free()
+    return 0
+}
