@@ -232,6 +232,11 @@ typedef struct PoolSlab {
 } PoolSlab;
 
 _Static_assert(sizeof(PoolSlab) <= POOL_SLAB_HEADER, "pool slab header size");
+/* Slots start POOL_SLAB_HEADER bytes into a slab aligned to its size and are
+ * packed at the slot size, so every class whose slot size is a multiple of 16
+ * hands out 16-byte-aligned slots. A request of 16k bytes always maps to such
+ * a class; classes with vector fields rely on it. */
+_Static_assert(POOL_SLAB_HEADER % 16 == 0, "pool slots keep 16-byte alignment");
 
 // Slabs with at least one available slot, per class. A full slab is unlinked
 // and comes back to the head of its list on the first release into it.
