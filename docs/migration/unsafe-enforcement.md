@@ -63,9 +63,12 @@ way in `memory.introspection`; import them instead of declaring the runtime
 symbols yourself.
 
 `scripts/check_safe_foreign_declarations.py` compares every `@safe`
-declaration bound to the Seen runtime with its C definition and fails when a
-pointer, or an integer the C side uses as an address or handle, hides behind a
-Seen integer.
+declaration with its C definition or prototype (the Seen runtime, other C in
+the repository, or the installed system headers, with handle typedefs
+resolved) and fails when a pointer, or an integer the C side uses as an
+address or handle, hides behind a Seen integer. `--demote` removes `@safe`
+from every declaration it cannot verify on the current host; re-add one only
+where its header is available to verify it (Cocoa and Metal on macOS).
 
 Do not mark a foreign function `@safe` if a wrong argument can break memory:
 functions that free or destroy a resource (a second call is a double free),
