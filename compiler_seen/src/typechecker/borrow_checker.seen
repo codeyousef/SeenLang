@@ -45,6 +45,7 @@ import typechecker.ownership_rules.{conventionForReceiver}
 import typechecker.ownership_rules.{conventionForResult}
 import typechecker.ownership_rules.{conventionTableWord}
 import typechecker.ownership_rules.{footprintOfMethod, footprintFields}
+import typechecker.ownership_rules.{resultMayBorrowParametersWithReceiver}
 import typechecker.ownership_rules.{ownershipTypeIsCopy, bindingKindMerge}
 import typechecker.ownership_rules.{initializerShape, initializerArmCount}
 import typechecker.ownership_rules.{initializerArmAt, initializerArmDiverges}
@@ -2816,11 +2817,63 @@ fun bcBorrowCallHasTemporarySource(bc: BorrowCheck,
 
 // Rule A3 for a write that goes through a temporary: the result of a call
 // that returns `borrow T` is a shared borrow.
+// The call at the bottom of a temporary chain (`m.get(k)` in
+// `m.get(k)?.visits`), or a node of kind "None".
+fun bcInnerCall(expression: ParserExpressionNode) r: ParserExpressionNode {
+    if expression.kind == "Call" or expression.kind == "MethodCall" {
+        return expression
+    }
+    if bcExpressionIsPlaceKind(expression) and
+        expression.operands.length() > 0 and
+        (expression.kind != "MemberAccess" or expression.literalValue == "") {
+        return bcInnerCall(expression.operands[0])
+    }
+    return ParserExpressionNode.new()
+}
+
+// E5: a method whose result is an inferred borrow of its receiver and whose
+// body only reads the receiver serves exclusive callers too: writing through
+// its result is an exclusive borrow of the receiver for the result's live
+// range. Sound because the callee is checked read-only and borrows are
+// second-class, so the result is the only alias it leaves behind.
+fun bcModePolymorphicCall(bc: BorrowCheck, call: ParserExpressionNode)
+    r: Bool {
+
+    if call.kind != "MethodCall" and call.kind != "Call" { return false }
+    if not bcCallHasReceiver(bc, call) { return false }
+    let callee = bcResolveCall(bc, call)
+    return callee.result == "borrow" and callee.declaredResult == "" and
+        callee.canonical != "" and callee.receiver == "borrow"
+}
+
+// Take the receiver of a mode-polymorphic call exclusively (E5).
+fun bcTakeReceiverExclusively(bc: BorrowCheck, call: ParserExpressionNode,
+    useText: String) r: Void {
+
+    var receiver = bcNameExpression("this")
+    if call.kind == "MethodCall" {
+        receiver = bcNameExpression(call.literalValue)
+        if call.literalValue == "" and call.operands.length() > 0 {
+            receiver = call.operands[0]
+        }
+    }
+    if bcPlace(bc, receiver) != "" {
+        bcEvalPlace(bc, receiver, 2, "change through the result of " +
+            bcQuote(call.callee) + ", which needs exclusive access to",
+            useText, false, 0)
+    }
+}
+
 fun bcCheckTemporaryWritable(bc: BorrowCheck,
     expression: ParserExpressionNode, action: String, useText: String)
     r: Void {
 
     if bcTemporaryBorrowResult(bc, expression) != "borrow" { return }
+    let innerCall = bcInnerCall(expression)
+    if bcModePolymorphicCall(bc, innerCall) {
+        bcTakeReceiverExclusively(bc, innerCall, useText)
+        return
+    }
     var verb = action
     if verb == "" { verb = "modify" }
     var headline = "cannot " + verb + " " +
@@ -3958,8 +4011,9 @@ fun bcReturnRootAllowed(bc: BorrowCheck, place: String, depth: Int) r: Bool {
     let flags = bc.bFlags[binding]
     if bcFlagSet(flags, bcFlagReceiver()) { return true }
     if bcFlagSet(flags, bcFlagParameter()) {
-        // A result may borrow from the receiver or from any `borrow`/`ref`
-        // parameter; the caller then loans every such root (F6, widened B4).
+        if bc.hasReceiver and not resultMayBorrowParametersWithReceiver() {
+            return false
+        }
         return bc.bKinds[binding] == 2 or bc.bKinds[binding] == 3
     }
     if bc.bKinds[binding] != 2 and bc.bKinds[binding] != 3 { return false }
@@ -4365,6 +4419,22 @@ fun bcBindInner(bc: BorrowCheck, statement: StatementNode,
             inferredExclusive = true
         }
     }
+    if not isRef and shapeKind == 2 and name != "" and name != "_" and
+        bcModePolymorphicCall(bc, bcInnerCall(initializer)) {
+        // E5: the result of an accessor bound and then changed through.
+        var resultWrites = false
+        if statement.kind == "IfLet" {
+            resultWrites = bcBlockWritesThrough(bc, name, typeName,
+                statement.thenBranch, 0)
+        } else {
+            resultWrites = bcBlockWritesThrough(bc, name, typeName,
+                bc.curBlock, bc.curIndex + 1)
+        }
+        if resultWrites {
+            isRef = true
+            inferredExclusive = true
+        }
+    }
     if isRef {
         // Exclusive borrow of a place (or of a `ref` result).
         if bcExpressionIsPlaceKind(initializer) and
@@ -4381,9 +4451,12 @@ fun bcBindInner(bc: BorrowCheck, statement: StatementNode,
             bcEvalPlace(bc, initializer, 2, refAction, refText, false, 0)
             bc.creatingExclusive = false
         } else {
+            var temporaryText = "ref " + name + " = " + initText
+            if inferredExclusive {
+                temporaryText = keyword + " " + name + " = " + initText
+            }
             bcCheckTemporaryWritable(bc, initializer,
-                "borrow as exclusive (`ref`)",
-                "ref " + name + " = " + initText)
+                "borrow as exclusive (`ref`)", temporaryText)
             bcEval(bc, initializer, 0)
         }
         bcCollectHolds(bc, initializer, true, paths, exclusives)
