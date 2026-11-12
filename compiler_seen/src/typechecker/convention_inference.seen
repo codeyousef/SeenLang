@@ -61,6 +61,7 @@ import typechecker.ownership_rules.{conventionTableReasonAt}
 import typechecker.ownership_rules.{conventionTableLinkableCount}
 import typechecker.ownership_rules.{conventionTableLinkableAt}
 import typechecker.ownership_rules.{initializerShape}
+import typechecker.ownership_rules.{ownershipTypeIsValue}
 import typechecker.ownership_rules.{resultMayBorrowParametersWithReceiver}
 import typechecker.borrow_checker.{BorrowCheck, BorrowCallee}
 import typechecker.borrow_checker.{bcDeclare, bcBeginScope, bcEndScope}
@@ -148,6 +149,11 @@ class ConventionWalk {
     var returnsProjection: Int
     var returnRoots: String
     var returnReason: String
+    // Field moves made by return statements: they make the slot own only
+    // when the result is not inferred a borrow (design 1.6 keeps accessors).
+    var fieldReturnSlots: Array<Int>
+    var fieldReturnReasons: Array<String>
+    var inReturn: Int
     var resultCandidate: Bool
     var line: Int
     // Footprint of the current method on its receiver (E9).
@@ -179,6 +185,9 @@ class ConventionWalk {
             returnsProjection: 1,
             returnRoots: "",
             returnReason: "",
+            fieldReturnSlots: Array<Int>(),
+            fieldReturnReasons: Array<String>(),
+            inReturn: 0,
             resultCandidate: false,
             line: 0,
             receiverToken: "",
@@ -194,12 +203,17 @@ class ConventionWalk {
 }
 
 // Value types (design E6) are copied where ownership would be needed, so
-// they are never inferred own. `String` is decided to be one; its copy
-// semantics are work item I6. Until then a callee that stores a String
-// argument keeps today's rules: callers keep the string, and a checked
-// callee that stores it is reported as before.
-fun cwTypeIsValue(typeName: String) r: Int {
+// they are never inferred own: the shared kernel's predicate, the one the
+// ownership checker uses (String, and data structs of Copy or value fields).
+fun cwTypeIsValue(w: ConventionWalk, typeName: String) r: Int {
     if bcTypeBase(typeName) == "String" { return 1 }
+    var identity = bcTypeCore(typeName)
+    if w.bc.registry.findCanonical(identity) < 0 {
+        let resolved = w.bc.registry.resolveTypeBase(w.bc.moduleName,
+            bcTypeBase(typeName))
+        if resolved != "" { identity = resolved }
+    }
+    if ownershipTypeIsValue(w.bc.registry, identity, 0) { return 1 }
     return 0
 }
 
@@ -404,6 +418,29 @@ fun cwWritePlace(w: ConventionWalk, place: String, reason: String) r: Void {
     if slot >= 0 { cwRaise(w, slot, 1, reason) }
 }
 
+// True when a place is a field path (no element step) of a tracked slot's
+// own binding, so moving it is a partial move of that slot.
+fun cwIsFieldOfSlot(w: ConventionWalk, place: String) r: Bool {
+    if place == "" or place.contains("[") { return false }
+    let root = bcRootOf(place)
+    if place == root { return false }
+    let entry = cwDerivedEntry(w, root)
+    return entry >= 0 and w.dWhole[entry] == 1
+}
+
+// A field move that moves the slot: a field path of the slot whose type is
+// owned (a Copy or value-type field is copied; an unresolved type is not
+// guessed owned).
+fun cwFieldMoveOfSlot(w: ConventionWalk, value: ParserExpressionNode)
+    r: Bool {
+
+    if not cwIsFieldOfSlot(w, bcPlace(w.bc, value)) { return false }
+    let fieldType = bcTypeOf(w.bc, value)
+    if fieldType == "" { return false }
+    if cwTypeIsValue(w, fieldType) == 1 { return false }
+    return bcTypeCopy(w.bc, fieldType) == 0
+}
+
 // The value of an expression is moved (returned owned, stored, passed to
 // `own`): a whole slot value needs ownership.
 fun cwMoveValue(w: ConventionWalk, value: ParserExpressionNode,
@@ -444,12 +481,24 @@ fun cwMoveValue(w: ConventionWalk, value: ParserExpressionNode,
     whole.push(0)
     let slot = cwExpressionSlot(w, value, whole)
     if slot >= 0 {
-        if whole[0] == 1 { cwRaise(w, slot, 2, reason) }
+        if whole[0] == 1 {
+            cwRaise(w, slot, 2, reason)
+        } else if cwFieldMoveOfSlot(w, value) {
+            // Moving a field out of an owner consumes it (rule O7), so the
+            // slot itself must be owned. Elements never leave this way (O6).
+            if w.inReturn == 1 {
+                w.fieldReturnSlots.push(slot)
+                w.fieldReturnReasons.push(reason)
+            } else {
+                cwRaise(w, slot, 2, reason)
+            }
+        }
         cwEvalPlaceParts(w, value)
         return
     }
     cwEval(w, value)
 }
+
 
 // Index expressions inside a place are read.
 fun cwEvalPlaceParts(w: ConventionWalk, expression: ParserExpressionNode)
@@ -596,14 +645,16 @@ fun cwPassValue(w: ConventionWalk, value: ParserExpressionNode,
         return
     }
     cwEvalPlaceParts(w, value)
+    // A field of the slot moves the slot with it (rule O7): `own` reaches the
+    // slot as for the whole value; an element does not (O6).
+    let movesSlot = whole[0] == 1 or cwFieldMoveOfSlot(w, value)
     if edgeCallee != "" {
-        cwEdge(w, slot, edgeCallee, edgeSlot, whole[0] == 1, convention,
-            reason)
+        cwEdge(w, slot, edgeCallee, edgeSlot, movesSlot, convention, reason)
         return
     }
     if convention == "ref" {
         cwRaise(w, slot, 1, reason)
-    } else if convention == "own" and whole[0] == 1 {
+    } else if convention == "own" and movesSlot {
         cwRaise(w, slot, 2, reason)
     }
 }
@@ -977,7 +1028,13 @@ fun cwReturn(w: ConventionWalk, value: ParserExpressionNode) r: Void {
         cwEval(w, value)
         return
     }
-    cwMoveValue(w, value, cwAt(w, "returns it"))
+    w.inReturn = 1
+    var returned = "returns it"
+    if bcExpressionIsPlaceKind(value) and bcPlace(w.bc, value).contains(".") {
+        returned = "returns " + bcDisplay(bcPlace(w.bc, value))
+    }
+    cwMoveValue(w, value, cwAt(w, returned))
+    w.inReturn = 0
 }
 
 
@@ -1235,6 +1292,11 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
     while w.fpWrites.length() > 0 { w.fpWrites.pop() }
     while w.fpCalls.length() > 0 { w.fpCalls.pop() }
     w.fpOpaque = 0
+    while w.fieldReturnSlots.length() > 0 {
+        w.fieldReturnSlots.pop()
+        w.fieldReturnReasons.pop()
+    }
+    w.inReturn = 0
     w.returnCount = 0
     w.returnsProjection = 1
     w.returnRoots = ""
@@ -1264,7 +1326,7 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
             w.slotIndices.push(-1)
             w.slotDemands.push(0)
             w.slotReasons.push("")
-            w.slotValues.push(cwTypeIsValue(receiverType))
+            w.slotValues.push(cwTypeIsValue(w, receiverType))
             w.dTokens.push(bc.bTokens[receiver])
             w.dSlots.push(w.slotIndices.length() - 1)
             w.dWhole.push(1)
@@ -1287,7 +1349,7 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
                 w.slotIndices.push(i)
                 w.slotDemands.push(0)
                 w.slotReasons.push("")
-                w.slotValues.push(cwTypeIsValue(typeName))
+                w.slotValues.push(cwTypeIsValue(w, typeName))
                 w.dTokens.push(bc.bTokens[binding])
                 w.dSlots.push(w.slotIndices.length() - 1)
                 w.dWhole.push(1)
@@ -1313,6 +1375,16 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
     if not hasBody and not (hasClass and
         cwHasDecorator(classNode.decorators, "trait")) {
         return
+    }
+    let resultBorrowCandidate = bc.returnConvention == "" and
+        w.returnCount > 0 and w.returnsProjection == 1 and
+        w.returnRoots != "" and bcTypeCopy(bc, bc.returnType) == 0
+    if not resultBorrowCandidate and bc.returnConvention == "" {
+        var f = 0
+        while f < w.fieldReturnSlots.length() {
+            cwRaise(w, w.fieldReturnSlots[f], 2, w.fieldReturnReasons[f])
+            f = f + 1
+        }
     }
     var s = 0
     while s < w.slotIndices.length() {
