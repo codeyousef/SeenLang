@@ -8,6 +8,23 @@ extern fun seen_memory_used_bytes() r: Int
 @nondeterministic
 extern fun seen_region_scope_depth() r: Int
 
+// Extern calls need unsafe (design 3.10); these wrappers keep the test
+// bodies readable until the standard library exposes safe accessors.
+fun usedBytes() r: Int {
+    var value = 0
+    unsafe {
+        value = seen_memory_used_bytes()
+    }
+    return value
+}
+fun regionDepth() r: Int {
+    var value = 0
+    unsafe {
+        value = seen_region_scope_depth()
+    }
+    return value
+}
+
 class Room {
     var id: Int
     var visited: Int
@@ -70,16 +87,16 @@ fun main() r: Int {
     }
     var routed = 0
     region {
-        routed = seen_region_scope_depth()
+        routed = regionDepth()
     }
-    let before = seen_memory_used_bytes()
+    let before = usedBytes()
     let reached = ringReach(5000)
-    let after = seen_memory_used_bytes()
+    let after = usedBytes()
     if reached != 5000 {
         println("FAIL: reached " + reached.toString() + " of 5000 rooms")
         return 1
     }
-    if seen_region_scope_depth() != 0 {
+    if regionDepth() != 0 {
         println("FAIL: a region is still open")
         return 1
     }

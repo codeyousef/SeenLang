@@ -7,6 +7,23 @@ extern fun seen_memory_used_bytes() r: Int
 @nondeterministic
 extern fun seen_region_scope_depth() r: Int
 
+// Extern calls need unsafe (design 3.10); these wrappers keep the test
+// bodies readable until the standard library exposes safe accessors.
+fun usedBytes() r: Int {
+    var value = 0
+    unsafe {
+        value = seen_memory_used_bytes()
+    }
+    return value
+}
+fun regionDepth() r: Int {
+    var value = 0
+    unsafe {
+        value = seen_region_scope_depth()
+    }
+    return value
+}
+
 class Particle {
     var x: Int
     var y: Int
@@ -38,8 +55,8 @@ fun buildAndSum(count: Int, probe: Probe) r: Int {
             total = total + item.x + item.y + item.name.length()
             j = j + 1
         }
-        depth = seen_region_scope_depth()
-        inside = seen_memory_used_bytes()
+        depth = regionDepth()
+        inside = usedBytes()
     }
     probe.routedDepth = depth
     probe.insideBytes = inside
@@ -67,10 +84,10 @@ fun main() r: Int {
         return 1
     }
 
-    let before = seen_memory_used_bytes()
+    let before = usedBytes()
     let total = buildAndSum(count, probe)
-    let after = seen_memory_used_bytes()
-    let depthAfter = seen_region_scope_depth()
+    let after = usedBytes()
+    let depthAfter = regionDepth()
 
     if total != expected {
         println("FAIL: checksum " + total.toString() + " expected " + expected.toString())
