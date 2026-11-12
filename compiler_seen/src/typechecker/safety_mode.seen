@@ -1,0 +1,1092 @@
+// safety_mode.seen - temporary, internal migration state (FEL-3125).
+//
+// Seen has one set of memory-safety rules for all code. While the compiler
+// sources, the standard library and this repository's old-style tests are
+// being migrated, the compiler keeps an internal list of modules that are not
+// migrated yet. This module answers "is this module on that list?". It is not
+// a user feature: there is no pragma, manifest key or command-line flag, and
+// the list, the switch and this module's special cases are deleted before
+// release (tests/misc_root_tests/seen_safety_migration_release_gate.sh).
+//
+// Contract:
+//   moduleSafetyLevel returns 0 for a module on the unmigrated list (today's
+//   behaviour, no new checks) and 2 for every other module (all rules).
+//   Module names are the lexical semantic identities passed to
+//   checkLexicalSemanticModule (semanticNormalizeModuleIdentity form).
+//   The driver classifies every module and fixes the drop mode before the
+//   first semantic check or codegen step, in the parent process, so forked
+//   workers inherit the same answers. A module the driver never classified
+//   is looked up in the list by its identity.
+//   The internal switch SEEN_INTERNAL_UNMIGRATED_TESTS=1 (set only by this
+//   repository's old-style test runners) makes every module unmigrated.
+//   Every other work item reads this state only through moduleSafetyLevel,
+//   moduleSafetyIsStrict and dropModeEnabled.
+
+import env.env.{getOrDefault}
+
+var g_safetyUnmigratedNames: Array<String> = Array<String>()
+var g_safetyUnmigratedLoaded: Int = 0
+var g_safetyModuleNames: Array<String> = Array<String>()
+var g_safetyModuleLevels: Array<Int> = Array<Int>()
+var g_safetyDropMode: Int = 0
+var g_safetySwitchState: Int = -1
+var g_safetyLastName: String = ""
+var g_safetyLastLevel: Int = -1
+
+// Level of a module on the unmigrated list.
+fun safetyLevelLegacy() r: Int {
+    return 0
+}
+
+// Level of every other module: all rules apply.
+fun safetyLevelStrict() r: Int {
+    return 2
+}
+
+// Name of a level for internal diagnostics and cache keys.
+fun safetyLevelName(level: Int) r: String {
+    if level == 2 { return "strict" }
+    return "legacy"
+}
+
+// True when the internal test switch treats every module as unmigrated.
+fun safetyUnmigratedTestSwitchOn() r: Bool {
+    if g_safetySwitchState < 0 {
+        g_safetySwitchState = 0
+        if getOrDefault("SEEN_INTERNAL_UNMIGRATED_TESTS", "") == "1" {
+            g_safetySwitchState = 1
+        }
+    }
+    return g_safetySwitchState == 1
+}
+
+fun safetyEnsureUnmigratedList() r: Void {
+    if g_safetyUnmigratedLoaded == 1 { return }
+    g_safetyUnmigratedLoaded = 1
+    safetyAppendUnmigratedModules(g_safetyUnmigratedNames)
+}
+
+// Number of modules still on the unmigrated list.
+fun safetyUnmigratedModuleCount() r: Int {
+    safetyEnsureUnmigratedList()
+    return g_safetyUnmigratedNames.length()
+}
+
+// True when the identity names a module on the unmigrated list.
+fun safetyUnmigratedListContains(moduleName: String) r: Bool {
+    if moduleName == "" { return false }
+    safetyEnsureUnmigratedList()
+    var i = 0
+    while i < g_safetyUnmigratedNames.length() {
+        if g_safetyUnmigratedNames[i] == moduleName { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fun safetyDottedModuleTail(path: String, start: Int) r: String {
+    var stop = path.length()
+    if path.endsWith(".seen") { stop = stop - 5 }
+    var result = ""
+    var segmentStart = start
+    var i = start
+    while i < stop {
+        let code = path.byteAt(i)
+        if code == 47 or code == 92 {
+            result = result + path.substring(segmentStart, i) + "."
+            segmentStart = i + 1
+        }
+        i = i + 1
+    }
+    if segmentStart < stop {
+        result = result + path.substring(segmentStart, stop)
+    }
+    return result
+}
+
+// List identity of a source path inside the compiler or standard library
+// trees (checkout or installed layout), or "" for any other path.
+fun safetyListIdentityForPath(path: String) r: String {
+    let compilerMarker = "/compiler_seen/src/"
+    let compilerIndex = path.indexOf(compilerMarker, 0)
+    if compilerIndex >= 0 {
+        return "seen_compiler.src." + safetyDottedModuleTail(path,
+            compilerIndex + compilerMarker.length())
+    }
+    let stdMarker = "/seen_std/src/"
+    let stdIndex = path.indexOf(stdMarker, 0)
+    if stdIndex >= 0 {
+        return "seen_std.src." + safetyDottedModuleTail(path,
+            stdIndex + stdMarker.length())
+    }
+    let installedMarker = "/lib/seen/std/"
+    let installedIndex = path.indexOf(installedMarker, 0)
+    if installedIndex >= 0 {
+        return "seen_std.src." + safetyDottedModuleTail(path,
+            installedIndex + installedMarker.length())
+    }
+    return ""
+}
+
+// Level of one module given its identity and source path: 0 unmigrated,
+// 2 all rules. The identity decides for package views of the standard
+// library; the path decides for checkouts whose manifest name differs.
+fun classifyModuleSafety(moduleName: String, path: String) r: Int {
+    if safetyUnmigratedTestSwitchOn() { return 0 }
+    if safetyUnmigratedListContains(moduleName) { return 0 }
+    let pathIdentity = safetyListIdentityForPath(path)
+    if pathIdentity != "" and pathIdentity != moduleName and
+        safetyUnmigratedListContains(pathIdentity) {
+
+        return 0
+    }
+    return 2
+}
+
+// Level of one module: 0 unmigrated, 2 all rules.
+fun moduleSafetyLevel(moduleName: String) r: Int {
+    if safetyUnmigratedTestSwitchOn() { return 0 }
+    if g_safetyLastLevel >= 0 and g_safetyLastName == moduleName {
+        return g_safetyLastLevel
+    }
+    var level = -1
+    var i = 0
+    while i < g_safetyModuleNames.length() {
+        if g_safetyModuleNames[i] == moduleName {
+            level = g_safetyModuleLevels[i]
+            i = g_safetyModuleNames.length()
+        }
+        i = i + 1
+    }
+    if level < 0 {
+        level = 2
+        if safetyUnmigratedListContains(moduleName) { level = 0 }
+    }
+    g_safetyLastName = moduleName
+    g_safetyLastLevel = level
+    return level
+}
+
+// True when the memory-safety checkers must run for this module.
+fun moduleSafetyIsStrict(moduleName: String) r: Bool {
+    return moduleSafetyLevel(moduleName) == 2
+}
+
+// Record a module's level. Called only by the compiler driver.
+fun setModuleSafetyLevel(moduleName: String, level: Int) r: Void {
+    if moduleName == "" { return }
+    var stored = 2
+    if level == 0 { stored = 0 }
+    g_safetyLastLevel = -1
+    var i = 0
+    while i < g_safetyModuleNames.length() {
+        if g_safetyModuleNames[i] == moduleName {
+            g_safetyModuleLevels[i] = stored
+            return
+        }
+        i = i + 1
+    }
+    g_safetyModuleNames.push(moduleName)
+    g_safetyModuleLevels.push(stored)
+}
+
+// True when the program frees owned values automatically: none of its
+// modules is on the unmigrated list. When false, drop glue must compile to
+// nothing.
+fun dropModeEnabled() r: Bool {
+    if safetyUnmigratedTestSwitchOn() { return false }
+    return g_safetyDropMode == 1
+}
+
+// Fix the program's drop mode. Called only by the compiler driver.
+fun setDropModeEnabled(enabled: Bool) r: Void {
+    g_safetyDropMode = 0
+    if enabled { g_safetyDropMode = 1 }
+}
+
+// Cache-key fragment for the state that can change generated code.
+fun safetyCacheSignature() r: String {
+    var signature = "safety-v1:drop=0"
+    if dropModeEnabled() { signature = "safety-v1:drop=1" }
+    if safetyUnmigratedTestSwitchOn() { signature = signature + ":tests=1" }
+    return signature
+}
+
+// BEGIN UNMIGRATED MODULE LIST
+// One line per compiler or standard-library module that is not migrated to
+// the memory-safety rules yet. Delete a module's line when it is migrated.
+// A new compiler or standard-library module written in the old style needs a
+// line here. The 0.23.0 release gate fails while any line remains.
+fun safetyAppendUnmigratedCompiler0(unmigrated: Array<String>) r: Void {
+    unmigrated.push("seen_compiler.src.benchmarks.arithmetic_benchmarks")
+    unmigrated.push("seen_compiler.src.bootstrap.allocation_owner")
+    unmigrated.push("seen_compiler.src.bootstrap.dead_code")
+    unmigrated.push("seen_compiler.src.bootstrap.frontend")
+    unmigrated.push("seen_compiler.src.bootstrap.intrinsics")
+    unmigrated.push("seen_compiler.src.bootstrap.mod")
+    unmigrated.push("seen_compiler.src.bootstrap.owned_frontend")
+    unmigrated.push("seen_compiler.src.bootstrap.rust_remover")
+    unmigrated.push("seen_compiler.src.bootstrap.verifier")
+    unmigrated.push("seen_compiler.src.codegen.c_gen")
+    unmigrated.push("seen_compiler.src.codegen.generator")
+    unmigrated.push("seen_compiler.src.codegen.gpu.amdgpu_abi")
+    unmigrated.push("seen_compiler.src.codegen.gpu.amdgpu_atomics")
+    unmigrated.push("seen_compiler.src.codegen.gpu.amdgpu_builtins")
+    unmigrated.push("seen_compiler.src.codegen.gpu.amdgpu_casts")
+    unmigrated.push("seen_compiler.src.codegen.gpu.amdgpu_context")
+    unmigrated.push("seen_compiler.src.codegen.gpu.amdgpu_cooperative")
+    unmigrated.push("seen_compiler.src.codegen.gpu.amdgpu_emitter")
+    unmigrated.push("seen_compiler.src.codegen.gpu.amdgpu_intrinsics")
+    unmigrated.push("seen_compiler.src.codegen.gpu.amdgpu_launch")
+    unmigrated.push("seen_compiler.src.codegen.gpu.amdgpu_layout")
+    unmigrated.push("seen_compiler.src.codegen.gpu.amdgpu_math")
+    unmigrated.push("seen_compiler.src.codegen.gpu.amdgpu_matrix_memory")
+    unmigrated.push("seen_compiler.src.codegen.gpu.amdgpu_matrix_plan")
+    unmigrated.push("seen_compiler.src.codegen.gpu.amdgpu_matrix_values")
+    unmigrated.push("seen_compiler.src.codegen.gpu.amdgpu_memory")
+    unmigrated.push("seen_compiler.src.codegen.gpu.amdgpu_packed")
+    unmigrated.push("seen_compiler.src.codegen.gpu.amdgpu_regions")
+    unmigrated.push("seen_compiler.src.codegen.gpu.amdgpu_scalar_bits")
+    unmigrated.push("seen_compiler.src.codegen.gpu.amdgpu_scalar_plan")
+    unmigrated.push("seen_compiler.src.codegen.gpu.amdgpu_subgroup")
+    unmigrated.push("seen_compiler.src.codegen.gpu.amdgpu_subgroup_layout")
+    unmigrated.push("seen_compiler.src.codegen.gpu.amdgpu_subgroup_reduce")
+    unmigrated.push("seen_compiler.src.codegen.gpu.amdgpu_sync")
+    unmigrated.push("seen_compiler.src.codegen.gpu.amdgpu_target")
+    unmigrated.push("seen_compiler.src.codegen.gpu.amdgpu_values")
+    unmigrated.push("seen_compiler.src.codegen.gpu.launch_abi")
+    unmigrated.push("seen_compiler.src.codegen.gpu.metal_abi")
+    unmigrated.push("seen_compiler.src.codegen.gpu.metal_atomics")
+    unmigrated.push("seen_compiler.src.codegen.gpu.metal_context")
+    unmigrated.push("seen_compiler.src.codegen.gpu.metal_emitter")
+    unmigrated.push("seen_compiler.src.codegen.gpu.metal_intrinsics")
+    unmigrated.push("seen_compiler.src.codegen.gpu.metal_layout")
+    unmigrated.push("seen_compiler.src.codegen.gpu.metal_math")
+    unmigrated.push("seen_compiler.src.codegen.gpu.metal_memory")
+    unmigrated.push("seen_compiler.src.codegen.gpu.metal_packed")
+    unmigrated.push("seen_compiler.src.codegen.gpu.metal_regions")
+    unmigrated.push("seen_compiler.src.codegen.gpu.metal_scalar_bits")
+    unmigrated.push("seen_compiler.src.codegen.gpu.metal_scalar_plan")
+    unmigrated.push("seen_compiler.src.codegen.gpu.metal_sync")
+    unmigrated.push("seen_compiler.src.codegen.gpu.metal_sync_plan")
+    unmigrated.push("seen_compiler.src.codegen.gpu.metal_target")
+    unmigrated.push("seen_compiler.src.codegen.gpu.metal_values")
+    unmigrated.push("seen_compiler.src.codegen.gpu.ptx_abi")
+    unmigrated.push("seen_compiler.src.codegen.gpu.ptx_atomics")
+    unmigrated.push("seen_compiler.src.codegen.gpu.ptx_builtins")
+    unmigrated.push("seen_compiler.src.codegen.gpu.ptx_casts")
+    unmigrated.push("seen_compiler.src.codegen.gpu.ptx_context")
+    unmigrated.push("seen_compiler.src.codegen.gpu.ptx_cooperative")
+    unmigrated.push("seen_compiler.src.codegen.gpu.ptx_emitter")
+    unmigrated.push("seen_compiler.src.codegen.gpu.ptx_intrinsics")
+    unmigrated.push("seen_compiler.src.codegen.gpu.ptx_layout")
+    unmigrated.push("seen_compiler.src.codegen.gpu.ptx_math")
+    unmigrated.push("seen_compiler.src.codegen.gpu.ptx_matrix_plan")
+    unmigrated.push("seen_compiler.src.codegen.gpu.ptx_memory")
+    unmigrated.push("seen_compiler.src.codegen.gpu.ptx_memory_plan")
+    unmigrated.push("seen_compiler.src.codegen.gpu.ptx_packed")
+    unmigrated.push("seen_compiler.src.codegen.gpu.ptx_regions")
+    unmigrated.push("seen_compiler.src.codegen.gpu.ptx_scalar_plan")
+    unmigrated.push("seen_compiler.src.codegen.gpu.ptx_subgroup")
+    unmigrated.push("seen_compiler.src.codegen.gpu.ptx_text")
+    unmigrated.push("seen_compiler.src.codegen.gpu.ptx_values")
+    unmigrated.push("seen_compiler.src.codegen.gpu.scalar_float_bits")
+    unmigrated.push("seen_compiler.src.codegen.gpu.scalar_fp16")
+    unmigrated.push("seen_compiler.src.codegen.gpu.scalar_fp8")
+    unmigrated.push("seen_compiler.src.codegen.gpu.scalar_mxfp4")
+    unmigrated.push("seen_compiler.src.codegen.gpu.scalar_ops")
+    unmigrated.push("seen_compiler.src.codegen.gpu.scalar_packed")
+    unmigrated.push("seen_compiler.src.codegen.gpu.scalar_packed_float")
+    unmigrated.push("seen_compiler.src.codegen.gpu.scalar_plan")
+    unmigrated.push("seen_compiler.src.codegen.gpu.scalar_support_plans")
+    unmigrated.push("seen_compiler.src.codegen.gpu.spirv_atomics")
+    unmigrated.push("seen_compiler.src.codegen.gpu.spirv_binary")
+    unmigrated.push("seen_compiler.src.codegen.gpu.spirv_capabilities")
+    unmigrated.push("seen_compiler.src.codegen.gpu.spirv_casts")
+    unmigrated.push("seen_compiler.src.codegen.gpu.spirv_cooperative")
+    unmigrated.push("seen_compiler.src.codegen.gpu.spirv_emitter")
+    unmigrated.push("seen_compiler.src.codegen.gpu.spirv_extended")
+    unmigrated.push("seen_compiler.src.codegen.gpu.spirv_float_bits")
+    unmigrated.push("seen_compiler.src.codegen.gpu.spirv_fp16")
+    unmigrated.push("seen_compiler.src.codegen.gpu.spirv_fp8")
+    unmigrated.push("seen_compiler.src.codegen.gpu.spirv_function")
+    unmigrated.push("seen_compiler.src.codegen.gpu.spirv_intrinsics")
+    unmigrated.push("seen_compiler.src.codegen.gpu.spirv_layout")
+    unmigrated.push("seen_compiler.src.codegen.gpu.spirv_math")
+    unmigrated.push("seen_compiler.src.codegen.gpu.spirv_math_plan")
+    unmigrated.push("seen_compiler.src.codegen.gpu.spirv_memory")
+    unmigrated.push("seen_compiler.src.codegen.gpu.spirv_memory_plan")
+    unmigrated.push("seen_compiler.src.codegen.gpu.spirv_mxfp4")
+    unmigrated.push("seen_compiler.src.codegen.gpu.spirv_packed")
+    unmigrated.push("seen_compiler.src.codegen.gpu.spirv_packed_float")
+    unmigrated.push("seen_compiler.src.codegen.gpu.spirv_regions")
+    unmigrated.push("seen_compiler.src.codegen.gpu.spirv_scalar_plan")
+    unmigrated.push("seen_compiler.src.codegen.gpu.spirv_shared")
+    unmigrated.push("seen_compiler.src.codegen.gpu.spirv_specialization")
+    unmigrated.push("seen_compiler.src.codegen.gpu.spirv_subgroup")
+    unmigrated.push("seen_compiler.src.codegen.gpu.spirv_types")
+    unmigrated.push("seen_compiler.src.codegen.gpu.spirv_values")
+    unmigrated.push("seen_compiler.src.codegen.gpu.spirv_words")
+    unmigrated.push("seen_compiler.src.codegen.gpu.text_buffer")
+    unmigrated.push("seen_compiler.src.codegen.gpu_artifact")
+    unmigrated.push("seen_compiler.src.codegen.gpu_artifact_manifest")
+    unmigrated.push("seen_compiler.src.codegen.gpu_artifact_model")
+    unmigrated.push("seen_compiler.src.codegen.gpu_bytes")
+    unmigrated.push("seen_compiler.src.codegen.gpu_call_plan_model")
+    unmigrated.push("seen_compiler.src.codegen.gpu_emission_frame")
+    unmigrated.push("seen_compiler.src.codegen.gpu_extract")
+    unmigrated.push("seen_compiler.src.codegen.gpu_float_literals")
+    unmigrated.push("seen_compiler.src.codegen.gpu_ir_call_graph")
+    unmigrated.push("seen_compiler.src.codegen.gpu_ir_clone")
+    unmigrated.push("seen_compiler.src.codegen.gpu_ir_convergence")
+    unmigrated.push("seen_compiler.src.codegen.gpu_ir_definitions")
+    unmigrated.push("seen_compiler.src.codegen.gpu_ir_facts")
+    unmigrated.push("seen_compiler.src.codegen.gpu_ir_instruction_types")
+    unmigrated.push("seen_compiler.src.codegen.gpu_ir_memory_rules")
+    unmigrated.push("seen_compiler.src.codegen.gpu_ir_model")
+    unmigrated.push("seen_compiler.src.codegen.gpu_ir_ops")
+    unmigrated.push("seen_compiler.src.codegen.gpu_ir_regions")
+    unmigrated.push("seen_compiler.src.codegen.gpu_ir_requirements")
+    unmigrated.push("seen_compiler.src.codegen.gpu_ir_serialize")
+    unmigrated.push("seen_compiler.src.codegen.gpu_ir_structure")
+    unmigrated.push("seen_compiler.src.codegen.gpu_ir_value_rules")
+    unmigrated.push("seen_compiler.src.codegen.gpu_ir_verify")
+    unmigrated.push("seen_compiler.src.codegen.gpu_lower_blocks")
+    unmigrated.push("seen_compiler.src.codegen.gpu_lower_call_plan")
+    unmigrated.push("seen_compiler.src.codegen.gpu_lower_context")
+    unmigrated.push("seen_compiler.src.codegen.gpu_lower_program")
+    unmigrated.push("seen_compiler.src.codegen.gpu_lower_values")
+    unmigrated.push("seen_compiler.src.codegen.gpu_manifest")
+    unmigrated.push("seen_compiler.src.codegen.gpu_matrix_types")
+    unmigrated.push("seen_compiler.src.codegen.gpu_options")
+    unmigrated.push("seen_compiler.src.codegen.gpu_precision_call_plan")
+    unmigrated.push("seen_compiler.src.codegen.gpu_precision_formats")
+    unmigrated.push("seen_compiler.src.codegen.gpu_precision_rules")
+    unmigrated.push("seen_compiler.src.codegen.gpu_reflection")
+    unmigrated.push("seen_compiler.src.codegen.gpu_reflection_layout")
+    unmigrated.push("seen_compiler.src.codegen.gpu_source")
+    unmigrated.push("seen_compiler.src.codegen.gpu_specialization")
+    unmigrated.push("seen_compiler.src.codegen.gpu_target_capabilities")
+    unmigrated.push("seen_compiler.src.codegen.gpu_target_model")
+}
+
+fun safetyAppendUnmigratedCompiler1(unmigrated: Array<String>) r: Void {
+    unmigrated.push("seen_compiler.src.codegen.interfaces")
+    unmigrated.push("seen_compiler.src.codegen.interfaces_runtime")
+    unmigrated.push("seen_compiler.src.codegen.ir_array_literal_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_array_scalar_emit")
+    unmigrated.push("seen_compiler.src.codegen.ir_assignment_coerce")
+    unmigrated.push("seen_compiler.src.codegen.ir_assignment_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_assignment_gen")
+    unmigrated.push("seen_compiler.src.codegen.ir_assignment_move_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_assignment_receiver_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_async_await")
+    unmigrated.push("seen_compiler.src.codegen.ir_async_registry")
+    unmigrated.push("seen_compiler.src.codegen.ir_async_return")
+    unmigrated.push("seen_compiler.src.codegen.ir_autofree_state")
+    unmigrated.push("seen_compiler.src.codegen.ir_await_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_binary_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_binary_emit")
+    unmigrated.push("seen_compiler.src.codegen.ir_binary_expr")
+    unmigrated.push("seen_compiler.src.codegen.ir_binary_fold_plan")
+    unmigrated.push("seen_compiler.src.codegen.ir_binary_membership")
+    unmigrated.push("seen_compiler.src.codegen.ir_binary_operand_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_binary_plan")
+    unmigrated.push("seen_compiler.src.codegen.ir_binary_short_circuit")
+    unmigrated.push("seen_compiler.src.codegen.ir_binary_short_circuit_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_binary_tail_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_bitfield_access")
+    unmigrated.push("seen_compiler.src.codegen.ir_block_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_bounds_proof")
+    unmigrated.push("seen_compiler.src.codegen.ir_bounds_proof_state")
+    unmigrated.push("seen_compiler.src.codegen.ir_call_args")
+    unmigrated.push("seen_compiler.src.codegen.ir_call_args_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_call_builtin_plan")
+    unmigrated.push("seen_compiler.src.codegen.ir_call_comptime_param")
+    unmigrated.push("seen_compiler.src.codegen.ir_call_constructors")
+    unmigrated.push("seen_compiler.src.codegen.ir_call_dispatch")
+    unmigrated.push("seen_compiler.src.codegen.ir_call_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_call_fixups")
+    unmigrated.push("seen_compiler.src.codegen.ir_call_implicit_this_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_call_implicit_this_emit")
+    unmigrated.push("seen_compiler.src.codegen.ir_call_implicit_this_plan")
+    unmigrated.push("seen_compiler.src.codegen.ir_call_low_level")
+    unmigrated.push("seen_compiler.src.codegen.ir_call_low_level_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_call_meta")
+    unmigrated.push("seen_compiler.src.codegen.ir_call_meta_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_call_regular_emit")
+    unmigrated.push("seen_compiler.src.codegen.ir_call_regular_plan")
+    unmigrated.push("seen_compiler.src.codegen.ir_call_runtime")
+    unmigrated.push("seen_compiler.src.codegen.ir_call_runtime_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_call_runtime_plan")
+    unmigrated.push("seen_compiler.src.codegen.ir_call_type_table")
+    unmigrated.push("seen_compiler.src.codegen.ir_char_codes")
+    unmigrated.push("seen_compiler.src.codegen.ir_class_constructor_gen")
+    unmigrated.push("seen_compiler.src.codegen.ir_class_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_class_gen_support")
+    unmigrated.push("seen_compiler.src.codegen.ir_class_generated_features")
+    unmigrated.push("seen_compiler.src.codegen.ir_class_method_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_class_method_gen")
+    unmigrated.push("seen_compiler.src.codegen.ir_class_type_alias_state")
+    unmigrated.push("seen_compiler.src.codegen.ir_class_type_decorators")
+    unmigrated.push("seen_compiler.src.codegen.ir_class_type_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_class_type_guard_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_class_type_layout")
+    unmigrated.push("seen_compiler.src.codegen.ir_class_type_special")
+    unmigrated.push("seen_compiler.src.codegen.ir_closure_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_codegen_bootstrap_state")
+    unmigrated.push("seen_compiler.src.codegen.ir_codegen_feature_state")
+    unmigrated.push("seen_compiler.src.codegen.ir_codegen_global_state")
+    unmigrated.push("seen_compiler.src.codegen.ir_codegen_metrics_state")
+    unmigrated.push("seen_compiler.src.codegen.ir_codegen_module_state")
+    unmigrated.push("seen_compiler.src.codegen.ir_codegen_reset_state")
+    unmigrated.push("seen_compiler.src.codegen.ir_codegen_state")
+    unmigrated.push("seen_compiler.src.codegen.ir_codegen_state_bridge")
+    unmigrated.push("seen_compiler.src.codegen.ir_codegen_target_state")
+    unmigrated.push("seen_compiler.src.codegen.ir_codegen_type_state")
+    unmigrated.push("seen_compiler.src.codegen.ir_collection_dispatch")
+    unmigrated.push("seen_compiler.src.codegen.ir_comptime_eval")
+    unmigrated.push("seen_compiler.src.codegen.ir_comptime_target")
+    unmigrated.push("seen_compiler.src.codegen.ir_conditional_expr_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_constructor_call_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_constructor_call_plan")
+    unmigrated.push("seen_compiler.src.codegen.ir_constructor_field_emit")
+    unmigrated.push("seen_compiler.src.codegen.ir_constructor_field_plan")
+    unmigrated.push("seen_compiler.src.codegen.ir_control_flow")
+    unmigrated.push("seen_compiler.src.codegen.ir_decl_default_params")
+    unmigrated.push("seen_compiler.src.codegen.ir_decl_feature_runtime")
+    unmigrated.push("seen_compiler.src.codegen.ir_decl_feature_serialization")
+    unmigrated.push("seen_compiler.src.codegen.ir_decl_features")
+    unmigrated.push("seen_compiler.src.codegen.ir_decl_items")
+    unmigrated.push("seen_compiler.src.codegen.ir_decl_late_declares")
+    unmigrated.push("seen_compiler.src.codegen.ir_decl_macro_lsp")
+    unmigrated.push("seen_compiler.src.codegen.ir_decl_parser")
+    unmigrated.push("seen_compiler.src.codegen.ir_decl_pass_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_decl_registration_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_decl_registry")
+    unmigrated.push("seen_compiler.src.codegen.ir_decl_return_types")
+    unmigrated.push("seen_compiler.src.codegen.ir_decl_runtime")
+    unmigrated.push("seen_compiler.src.codegen.ir_decl_runtime_collections")
+    unmigrated.push("seen_compiler.src.codegen.ir_decl_runtime_lsp_json")
+    unmigrated.push("seen_compiler.src.codegen.ir_decl_runtime_memory")
+    unmigrated.push("seen_compiler.src.codegen.ir_decl_runtime_primitives")
+    unmigrated.push("seen_compiler.src.codegen.ir_decl_scan")
+    unmigrated.push("seen_compiler.src.codegen.ir_decl_state_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_decl_string_io")
+    unmigrated.push("seen_compiler.src.codegen.ir_decl_typechecker")
+    unmigrated.push("seen_compiler.src.codegen.ir_declarations")
+    unmigrated.push("seen_compiler.src.codegen.ir_drop_glue")
+    unmigrated.push("seen_compiler.src.codegen.ir_dyn_parameter_metadata")
+    unmigrated.push("seen_compiler.src.codegen.ir_egraph_emit")
+    unmigrated.push("seen_compiler.src.codegen.ir_egraph_rules")
+    unmigrated.push("seen_compiler.src.codegen.ir_enum_ctor_gen")
+    unmigrated.push("seen_compiler.src.codegen.ir_enum_lookup")
+    unmigrated.push("seen_compiler.src.codegen.ir_expr_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_expr_infer_plan")
+    unmigrated.push("seen_compiler.src.codegen.ir_expr_leaf_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_expr_type_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_field_indices")
+    unmigrated.push("seen_compiler.src.codegen.ir_field_layout")
+    unmigrated.push("seen_compiler.src.codegen.ir_field_lookup_state")
+    unmigrated.push("seen_compiler.src.codegen.ir_field_registry")
+    unmigrated.push("seen_compiler.src.codegen.ir_field_type_fallback")
+    unmigrated.push("seen_compiler.src.codegen.ir_forin_emit")
+    unmigrated.push("seen_compiler.src.codegen.ir_forin_iterator_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_forin_statement_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_function_body")
+    unmigrated.push("seen_compiler.src.codegen.ir_function_box_utils")
+    unmigrated.push("seen_compiler.src.codegen.ir_function_dead_store")
+    unmigrated.push("seen_compiler.src.codegen.ir_function_decorator_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_function_decorators")
+    unmigrated.push("seen_compiler.src.codegen.ir_function_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_function_entry_exit")
+    unmigrated.push("seen_compiler.src.codegen.ir_function_gen")
+    unmigrated.push("seen_compiler.src.codegen.ir_function_intrinsic_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_function_intrinsic_emit")
+    unmigrated.push("seen_compiler.src.codegen.ir_function_lifecycle")
+    unmigrated.push("seen_compiler.src.codegen.ir_function_lowering")
+    unmigrated.push("seen_compiler.src.codegen.ir_function_ml_logs")
+    unmigrated.push("seen_compiler.src.codegen.ir_function_param_meta")
+    unmigrated.push("seen_compiler.src.codegen.ir_function_param_scan")
+    unmigrated.push("seen_compiler.src.codegen.ir_function_prebody")
+    unmigrated.push("seen_compiler.src.codegen.ir_function_prelude_analysis")
+    unmigrated.push("seen_compiler.src.codegen.ir_function_scratch")
+    unmigrated.push("seen_compiler.src.codegen.ir_function_scratch_bridge")
+    unmigrated.push("seen_compiler.src.codegen.ir_function_signature_emit")
+    unmigrated.push("seen_compiler.src.codegen.ir_function_snapshots")
+    unmigrated.push("seen_compiler.src.codegen.ir_function_start_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_function_state")
+    unmigrated.push("seen_compiler.src.codegen.ir_function_usage")
+    unmigrated.push("seen_compiler.src.codegen.ir_generator_config_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_generic_aggregate")
+    unmigrated.push("seen_compiler.src.codegen.ir_generic_aggregate_function_abi")
+    unmigrated.push("seen_compiler.src.codegen.ir_generic_aggregate_function_body")
+}
+
+fun safetyAppendUnmigratedCompiler2(unmigrated: Array<String>) r: Void {
+    unmigrated.push("seen_compiler.src.codegen.ir_generic_aggregate_layout")
+    unmigrated.push("seen_compiler.src.codegen.ir_generic_aggregate_visit")
+    unmigrated.push("seen_compiler.src.codegen.ir_generic_call_type")
+    unmigrated.push("seen_compiler.src.codegen.ir_generic_type_specialize")
+    unmigrated.push("seen_compiler.src.codegen.ir_header_field_types")
+    unmigrated.push("seen_compiler.src.codegen.ir_if_statement_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_index_access_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_index_access_gen")
+    unmigrated.push("seen_compiler.src.codegen.ir_index_access_plan")
+    unmigrated.push("seen_compiler.src.codegen.ir_index_element_types")
+    unmigrated.push("seen_compiler.src.codegen.ir_infer_method_leaf_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_infer_type")
+    unmigrated.push("seen_compiler.src.codegen.ir_inline_heuristics")
+    unmigrated.push("seen_compiler.src.codegen.ir_known_struct_field_types")
+    unmigrated.push("seen_compiler.src.codegen.ir_let_statement_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_link_gen")
+    unmigrated.push("seen_compiler.src.codegen.ir_linked_list_dispatch")
+    unmigrated.push("seen_compiler.src.codegen.ir_literal_gen")
+    unmigrated.push("seen_compiler.src.codegen.ir_local_type_fallback")
+    unmigrated.push("seen_compiler.src.codegen.ir_local_type_leaf_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_loop_context")
+    unmigrated.push("seen_compiler.src.codegen.ir_loop_metadata_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_loop_plan")
+    unmigrated.push("seen_compiler.src.codegen.ir_loop_statement_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_lowering_context")
+    unmigrated.push("seen_compiler.src.codegen.ir_lowering_context_bridge")
+    unmigrated.push("seen_compiler.src.codegen.ir_lsp_field_types")
+    unmigrated.push("seen_compiler.src.codegen.ir_member_access")
+    unmigrated.push("seen_compiler.src.codegen.ir_member_access_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_member_access_gen")
+    unmigrated.push("seen_compiler.src.codegen.ir_member_access_plan")
+    unmigrated.push("seen_compiler.src.codegen.ir_member_assignment_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_method_array_mutator_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_method_array_mutator_emit")
+    unmigrated.push("seen_compiler.src.codegen.ir_method_builtin_type_infer")
+    unmigrated.push("seen_compiler.src.codegen.ir_method_call_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_method_call_plan")
+    unmigrated.push("seen_compiler.src.codegen.ir_method_call_type_table")
+    unmigrated.push("seen_compiler.src.codegen.ir_method_fastpath")
+    unmigrated.push("seen_compiler.src.codegen.ir_method_fastpath_emit")
+    unmigrated.push("seen_compiler.src.codegen.ir_method_final_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_method_final_plan")
+    unmigrated.push("seen_compiler.src.codegen.ir_method_finalize")
+    unmigrated.push("seen_compiler.src.codegen.ir_method_gen")
+    unmigrated.push("seen_compiler.src.codegen.ir_method_lower_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_method_lower_emit")
+    unmigrated.push("seen_compiler.src.codegen.ir_method_lower_plan")
+    unmigrated.push("seen_compiler.src.codegen.ir_method_receiver")
+    unmigrated.push("seen_compiler.src.codegen.ir_method_receiver_lookup_gen")
+    unmigrated.push("seen_compiler.src.codegen.ir_method_receiver_lookup_plan")
+    unmigrated.push("seen_compiler.src.codegen.ir_method_receiver_predicates")
+    unmigrated.push("seen_compiler.src.codegen.ir_method_resolved_fastpath_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_method_return_type_collections")
+    unmigrated.push("seen_compiler.src.codegen.ir_method_return_type_lookup")
+    unmigrated.push("seen_compiler.src.codegen.ir_method_static_dispatch")
+    unmigrated.push("seen_compiler.src.codegen.ir_method_static_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_ml_logging")
+    unmigrated.push("seen_compiler.src.codegen.ir_module_constants")
+    unmigrated.push("seen_compiler.src.codegen.ir_module_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_module_emit")
+    unmigrated.push("seen_compiler.src.codegen.ir_module_entry_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_module_function_identity")
+    unmigrated.push("seen_compiler.src.codegen.ir_module_header_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_module_lookup_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_module_program_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_module_tail_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_nullish_gen")
+    unmigrated.push("seen_compiler.src.codegen.ir_optimization")
+    unmigrated.push("seen_compiler.src.codegen.ir_option_aggregate")
+    unmigrated.push("seen_compiler.src.codegen.ir_option_constructor_state")
+    unmigrated.push("seen_compiler.src.codegen.ir_path_expr")
+    unmigrated.push("seen_compiler.src.codegen.ir_program_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_program_flow_plan")
+    unmigrated.push("seen_compiler.src.codegen.ir_ptr_ops")
+    unmigrated.push("seen_compiler.src.codegen.ir_receiver_method_emit")
+    unmigrated.push("seen_compiler.src.codegen.ir_return_statement_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_return_type_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_seen_field_type_lookup")
+    unmigrated.push("seen_compiler.src.codegen.ir_seen_field_type_registered")
+    unmigrated.push("seen_compiler.src.codegen.ir_seen_token_types")
+    unmigrated.push("seen_compiler.src.codegen.ir_simd_builtin_emit")
+    unmigrated.push("seen_compiler.src.codegen.ir_simd_operation_emit")
+    unmigrated.push("seen_compiler.src.codegen.ir_simd_type_helpers")
+    unmigrated.push("seen_compiler.src.codegen.ir_special_expr_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_special_expr_infer")
+    unmigrated.push("seen_compiler.src.codegen.ir_special_top_level_emit")
+    unmigrated.push("seen_compiler.src.codegen.ir_stmt_comptime")
+    unmigrated.push("seen_compiler.src.codegen.ir_stmt_dead_code")
+    unmigrated.push("seen_compiler.src.codegen.ir_stmt_decl")
+    unmigrated.push("seen_compiler.src.codegen.ir_stmt_defer_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_stmt_dispatch_plan")
+    unmigrated.push("seen_compiler.src.codegen.ir_stmt_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_stmt_gen")
+    unmigrated.push("seen_compiler.src.codegen.ir_stmt_return")
+    unmigrated.push("seen_compiler.src.codegen.ir_stmt_scope")
+    unmigrated.push("seen_compiler.src.codegen.ir_stmt_select_plan")
+    unmigrated.push("seen_compiler.src.codegen.ir_stmt_var_collect_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_string_builder_cast_emit")
+    unmigrated.push("seen_compiler.src.codegen.ir_string_collect")
+    unmigrated.push("seen_compiler.src.codegen.ir_string_collect_scan")
+    unmigrated.push("seen_compiler.src.codegen.ir_string_collect_state")
+    unmigrated.push("seen_compiler.src.codegen.ir_string_concat_emit")
+    unmigrated.push("seen_compiler.src.codegen.ir_string_emit")
+    unmigrated.push("seen_compiler.src.codegen.ir_string_interp_gen")
+    unmigrated.push("seen_compiler.src.codegen.ir_string_interp_infer")
+    unmigrated.push("seen_compiler.src.codegen.ir_struct_field_resolution")
+    unmigrated.push("seen_compiler.src.codegen.ir_struct_gen")
+    unmigrated.push("seen_compiler.src.codegen.ir_struct_layout_build")
+    unmigrated.push("seen_compiler.src.codegen.ir_struct_layout_state")
+    unmigrated.push("seen_compiler.src.codegen.ir_struct_literal_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_trait_registry")
+    unmigrated.push("seen_compiler.src.codegen.ir_type_dispatch")
+    unmigrated.push("seen_compiler.src.codegen.ir_type_header")
+    unmigrated.push("seen_compiler.src.codegen.ir_type_header_registry")
+    unmigrated.push("seen_compiler.src.codegen.ir_type_info")
+    unmigrated.push("seen_compiler.src.codegen.ir_type_info_generator_layout")
+    unmigrated.push("seen_compiler.src.codegen.ir_type_layout")
+    unmigrated.push("seen_compiler.src.codegen.ir_type_mapping")
+    unmigrated.push("seen_compiler.src.codegen.ir_type_ops")
+    unmigrated.push("seen_compiler.src.codegen.ir_type_ops_comparison")
+    unmigrated.push("seen_compiler.src.codegen.ir_type_tables")
+    unmigrated.push("seen_compiler.src.codegen.ir_unary_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_unary_expr")
+    unmigrated.push("seen_compiler.src.codegen.ir_value_coercion")
+    unmigrated.push("seen_compiler.src.codegen.ir_variable_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_variable_gen")
+    unmigrated.push("seen_compiler.src.codegen.ir_vec_dispatch")
+    unmigrated.push("seen_compiler.src.codegen.ir_when_arm_gen")
+    unmigrated.push("seen_compiler.src.codegen.ir_when_expr_plan")
+    unmigrated.push("seen_compiler.src.codegen.ir_when_expression_driver")
+    unmigrated.push("seen_compiler.src.codegen.ir_when_pattern_gen")
+    unmigrated.push("seen_compiler.src.codegen.ir_when_result_gen")
+    unmigrated.push("seen_compiler.src.codegen.ir_win64_abi")
+    unmigrated.push("seen_compiler.src.codegen.llvm.mod")
+    unmigrated.push("seen_compiler.src.codegen.llvm.string_utils")
+    unmigrated.push("seen_compiler.src.codegen.llvm_backend")
+    unmigrated.push("seen_compiler.src.codegen.llvm_backend_types")
+    unmigrated.push("seen_compiler.src.codegen.llvm_ir_gen")
+    unmigrated.push("seen_compiler.src.codegen.mod")
+    unmigrated.push("seen_compiler.src.codegen.real_codegen")
+    unmigrated.push("seen_compiler.src.codegen.simd_dispatch")
+    unmigrated.push("seen_compiler.src.codegen.simd_report")
+    unmigrated.push("seen_compiler.src.codegen.simple")
+    unmigrated.push("seen_compiler.src.codegen.source_coverage_emit")
+    unmigrated.push("seen_compiler.src.codegen.source_coverage_encoding")
+    unmigrated.push("seen_compiler.src.codegen.source_coverage_model")
+    unmigrated.push("seen_compiler.src.codegen.source_coverage_state")
+    unmigrated.push("seen_compiler.src.codegen.symbol_interner")
+    unmigrated.push("seen_compiler.src.codegen.type_registry")
+    unmigrated.push("seen_compiler.src.codegen.type_registry_cache")
+}
+
+fun safetyAppendUnmigratedCompiler3(unmigrated: Array<String>) r: Void {
+    unmigrated.push("seen_compiler.src.codegen.type_registry_core")
+    unmigrated.push("seen_compiler.src.codegen.vectorization")
+    unmigrated.push("seen_compiler.src.codegen.vectorization_types")
+    unmigrated.push("seen_compiler.src.codegen.wasm_gen")
+    unmigrated.push("seen_compiler.src.compiler_utils")
+    unmigrated.push("seen_compiler.src.errors.diagnostics")
+    unmigrated.push("seen_compiler.src.errors.error_types")
+    unmigrated.push("seen_compiler.src.errors.formatter")
+    unmigrated.push("seen_compiler.src.errors.mod")
+    unmigrated.push("seen_compiler.src.ffi.mod")
+    unmigrated.push("seen_compiler.src.ffi.z3_ffi")
+    unmigrated.push("seen_compiler.src.imports.graph")
+    unmigrated.push("seen_compiler.src.imports.package_map")
+    unmigrated.push("seen_compiler.src.ir.generator")
+    unmigrated.push("seen_compiler.src.ir.interfaces")
+    unmigrated.push("seen_compiler.src.ir.mod")
+    unmigrated.push("seen_compiler.src.ir.module.Module")
+    unmigrated.push("seen_compiler.src.lexer.interfaces")
+    unmigrated.push("seen_compiler.src.lexer.keyword_manager")
+    unmigrated.push("seen_compiler.src.lexer.language_config")
+    unmigrated.push("seen_compiler.src.lexer.language_pack")
+    unmigrated.push("seen_compiler.src.lexer.lexer")
+    unmigrated.push("seen_compiler.src.lexer.mod")
+    unmigrated.push("seen_compiler.src.lexer.real_lexer")
+    unmigrated.push("seen_compiler.src.lexer.token")
+    unmigrated.push("seen_compiler.src.lexer.token_type")
+    unmigrated.push("seen_compiler.src.lsp.formatter")
+    unmigrated.push("seen_compiler.src.lsp.jsonrpc")
+    unmigrated.push("seen_compiler.src.lsp.server")
+    unmigrated.push("seen_compiler.src.lsp.types")
+    unmigrated.push("seen_compiler.src.macro.ast_node")
+    unmigrated.push("seen_compiler.src.macro.expander")
+    unmigrated.push("seen_compiler.src.macro.interpreter")
+    unmigrated.push("seen_compiler.src.macro.mod")
+    unmigrated.push("seen_compiler.src.macro.registry")
+    unmigrated.push("seen_compiler.src.main")
+    unmigrated.push("seen_compiler.src.main_compiler")
+    unmigrated.push("seen_compiler.src.optimization.arch.architecture_optimizer")
+    unmigrated.push("seen_compiler.src.optimization.base.OptimizationPass")
+    unmigrated.push("seen_compiler.src.optimization.egraph.cost_model")
+    unmigrated.push("seen_compiler.src.optimization.egraph.egraph")
+    unmigrated.push("seen_compiler.src.optimization.egraph.mod")
+    unmigrated.push("seen_compiler.src.optimization.egraph.optimizer")
+    unmigrated.push("seen_compiler.src.optimization.egraph.rewrite_rules")
+    unmigrated.push("seen_compiler.src.optimization.memory.memory_optimizer")
+    unmigrated.push("seen_compiler.src.optimization.ml.feature_extractor")
+    unmigrated.push("seen_compiler.src.optimization.ml.integration_example")
+    unmigrated.push("seen_compiler.src.optimization.ml.ml_optimizer")
+    unmigrated.push("seen_compiler.src.optimization.ml.ml_optimizer_nn")
+    unmigrated.push("seen_compiler.src.optimization.ml.mod_nn")
+    unmigrated.push("seen_compiler.src.optimization.ml.model")
+    unmigrated.push("seen_compiler.src.optimization.ml.neural_network")
+    unmigrated.push("seen_compiler.src.optimization.ml.test_nn_optimizer")
+    unmigrated.push("seen_compiler.src.optimization.ml.training")
+    unmigrated.push("seen_compiler.src.optimization.ml.training_data")
+    unmigrated.push("seen_compiler.src.optimization.ml.types")
+    unmigrated.push("seen_compiler.src.optimization.pgo.profile_guided_optimizer")
+    unmigrated.push("seen_compiler.src.optimization.pgo.profiler")
+    unmigrated.push("seen_compiler.src.optimization.superopt.mod")
+    unmigrated.push("seen_compiler.src.optimization.superopt.superoptimizer")
+    unmigrated.push("seen_compiler.src.optimization.superopt.z3_demo")
+    unmigrated.push("seen_compiler.src.optimization.superopt.z3_solver")
+    unmigrated.push("seen_compiler.src.parser.mod")
+    unmigrated.push("seen_compiler.src.parser.real_parser")
+    unmigrated.push("seen_compiler.src.reactive.runtime")
+    unmigrated.push("seen_compiler.src.release.artifact_pins")
+    unmigrated.push("seen_compiler.src.release.build_instrumentation")
+    unmigrated.push("seen_compiler.src.release.compatibility")
+    unmigrated.push("seen_compiler.src.release.diagnostic_schema")
+    unmigrated.push("seen_compiler.src.release.gate0_certification")
+    unmigrated.push("seen_compiler.src.release.program_artifacts")
+    unmigrated.push("seen_compiler.src.release.program_reproducibility")
+    unmigrated.push("seen_compiler.src.release.release_optimization")
+    unmigrated.push("seen_compiler.src.release.reproducibility")
+    unmigrated.push("seen_compiler.src.runtime.runtime_intrinsics")
+    unmigrated.push("seen_compiler.src.testing.assertions")
+    unmigrated.push("seen_compiler.src.testing.benchmark")
+    unmigrated.push("seen_compiler.src.testing.cli_runner")
+    unmigrated.push("seen_compiler.src.testing.discovery")
+    unmigrated.push("seen_compiler.src.testing.fixture")
+    unmigrated.push("seen_compiler.src.testing.framework")
+    unmigrated.push("seen_compiler.src.testing.fuzz")
+    unmigrated.push("seen_compiler.src.testing.instrumentation")
+    unmigrated.push("seen_compiler.src.testing.leak")
+    unmigrated.push("seen_compiler.src.testing.migration")
+    unmigrated.push("seen_compiler.src.testing.reporters")
+    unmigrated.push("seen_compiler.src.testing.runner")
+    unmigrated.push("seen_compiler.src.testing.snapshot")
+    unmigrated.push("seen_compiler.src.tools.c_import_ast")
+    unmigrated.push("seen_compiler.src.tools.c_import_emit")
+    unmigrated.push("seen_compiler.src.tools.c_import_frontend")
+    unmigrated.push("seen_compiler.src.tools.c_import_gen")
+    unmigrated.push("seen_compiler.src.tools.c_import_layout")
+    unmigrated.push("seen_compiler.src.tools.c_import_state")
+    unmigrated.push("seen_compiler.src.tools.c_import_type_builtin")
+    unmigrated.push("seen_compiler.src.tools.c_import_type_map")
+    unmigrated.push("seen_compiler.src.tools.c_import_util")
+    unmigrated.push("seen_compiler.src.tools.cli_args")
+    unmigrated.push("seen_compiler.src.tools.gpu_command")
+    unmigrated.push("seen_compiler.src.tools.gpu_emit_command")
+    unmigrated.push("seen_compiler.src.tools.release_automation")
+    unmigrated.push("seen_compiler.src.tools.translator")
+    unmigrated.push("seen_compiler.src.trace")
+    unmigrated.push("seen_compiler.src.typechecker.borrow_checker")
+    unmigrated.push("seen_compiler.src.typechecker.c_import_checker")
+    unmigrated.push("seen_compiler.src.typechecker.capability")
+    unmigrated.push("seen_compiler.src.typechecker.check_result")
+    unmigrated.push("seen_compiler.src.typechecker.checker_utils")
+    unmigrated.push("seen_compiler.src.typechecker.component_checker")
+    unmigrated.push("seen_compiler.src.typechecker.determinism")
+    unmigrated.push("seen_compiler.src.typechecker.executor_checker")
+    unmigrated.push("seen_compiler.src.typechecker.gpu_annotations")
+    unmigrated.push("seen_compiler.src.typechecker.gpu_frontend")
+    unmigrated.push("seen_compiler.src.typechecker.gpu_module_frontend")
+    unmigrated.push("seen_compiler.src.typechecker.gpu_scope")
+    unmigrated.push("seen_compiler.src.typechecker.gpu_types")
+    unmigrated.push("seen_compiler.src.typechecker.gpu_workgroup")
+    unmigrated.push("seen_compiler.src.typechecker.hotreload_checker")
+    unmigrated.push("seen_compiler.src.typechecker.interfaces")
+    unmigrated.push("seen_compiler.src.typechecker.lexical_semantic")
+    unmigrated.push("seen_compiler.src.typechecker.liveness")
+    unmigrated.push("seen_compiler.src.typechecker.local_types")
+    unmigrated.push("seen_compiler.src.typechecker.main")
+    unmigrated.push("seen_compiler.src.typechecker.middleware_checker")
+    unmigrated.push("seen_compiler.src.typechecker.mod")
+    unmigrated.push("seen_compiler.src.typechecker.ownership_checker")
+    unmigrated.push("seen_compiler.src.typechecker.ownership_rules")
+    unmigrated.push("seen_compiler.src.typechecker.preallocate_checker")
+    unmigrated.push("seen_compiler.src.typechecker.region_checker")
+    unmigrated.push("seen_compiler.src.typechecker.route_checker")
+    unmigrated.push("seen_compiler.src.typechecker.safety_mode")
+    unmigrated.push("seen_compiler.src.typechecker.semantic_registry")
+    unmigrated.push("seen_compiler.src.typechecker.simd_checker")
+    unmigrated.push("seen_compiler.src.typechecker.specialization_cache")
+    unmigrated.push("seen_compiler.src.typechecker.specialization_identity")
+    unmigrated.push("seen_compiler.src.typechecker.store_checker")
+    unmigrated.push("seen_compiler.src.typechecker.tee_checker")
+    unmigrated.push("seen_compiler.src.typechecker.type_ref")
+    unmigrated.push("seen_compiler.src.typechecker.typechecker")
+    unmigrated.push("seen_compiler.src.typechecker.unsafe_checker")
+    unmigrated.push("seen_compiler.src.types.send_share")
+    unmigrated.push("seen_compiler.src.types.struct_layouts")
+}
+
+fun safetyAppendUnmigratedStd0(unmigrated: Array<String>) r: Void {
+    unmigrated.push("seen_std.src.accelerator.cuda.error")
+    unmigrated.push("seen_std.src.accelerator.cuda.mod")
+    unmigrated.push("seen_std.src.async.barrier")
+    unmigrated.push("seen_std.src.async.completion_io")
+    unmigrated.push("seen_std.src.async.deadline_heap")
+    unmigrated.push("seen_std.src.async.dns")
+    unmigrated.push("seen_std.src.async.dns_wire")
+    unmigrated.push("seen_std.src.async.event_loop")
+    unmigrated.push("seen_std.src.async.executor_core")
+    unmigrated.push("seen_std.src.async.executor_native")
+    unmigrated.push("seen_std.src.async.io_lease")
+    unmigrated.push("seen_std.src.async.io_wakeup")
+    unmigrated.push("seen_std.src.async.join_report")
+    unmigrated.push("seen_std.src.async.mod")
+    unmigrated.push("seen_std.src.async.multithread")
+    unmigrated.push("seen_std.src.async.owned_strings")
+    unmigrated.push("seen_std.src.async.pool_placement")
+    unmigrated.push("seen_std.src.async.pools")
+    unmigrated.push("seen_std.src.async.process_arguments")
+    unmigrated.push("seen_std.src.async.process_native")
+    unmigrated.push("seen_std.src.async.processes")
+    unmigrated.push("seen_std.src.async.queue")
+    unmigrated.push("seen_std.src.async.readiness_native")
+    unmigrated.push("seen_std.src.async.reduction")
+    unmigrated.push("seen_std.src.async.sockets")
+    unmigrated.push("seen_std.src.async.streams")
+    unmigrated.push("seen_std.src.async.structured")
+    unmigrated.push("seen_std.src.async.sync_domain")
+    unmigrated.push("seen_std.src.async.task_diagnostics")
+    unmigrated.push("seen_std.src.async.task_group")
+    unmigrated.push("seen_std.src.async.wait_group")
+    unmigrated.push("seen_std.src.audio.audio")
+    unmigrated.push("seen_std.src.audio.openal")
+    unmigrated.push("seen_std.src.collections.algorithms")
+    unmigrated.push("seen_std.src.collections.bit_set")
+    unmigrated.push("seen_std.src.collections.btree_map")
+    unmigrated.push("seen_std.src.collections.btree_set")
+    unmigrated.push("seen_std.src.collections.byte_buffer")
+    unmigrated.push("seen_std.src.collections.hash.mod")
+    unmigrated.push("seen_std.src.collections.hash_map")
+    unmigrated.push("seen_std.src.collections.hashset")
+    unmigrated.push("seen_std.src.collections.linked_list")
+    unmigrated.push("seen_std.src.collections.list_utils")
+    unmigrated.push("seen_std.src.collections.map")
+    unmigrated.push("seen_std.src.collections.pool")
+    unmigrated.push("seen_std.src.collections.std_string")
+    unmigrated.push("seen_std.src.collections.string_buffer")
+    unmigrated.push("seen_std.src.collections.string_hash_map")
+    unmigrated.push("seen_std.src.collections.vec")
+    unmigrated.push("seen_std.src.collections.vecdeque")
+    unmigrated.push("seen_std.src.compute.allocator")
+    unmigrated.push("seen_std.src.compute.backend")
+    unmigrated.push("seen_std.src.compute.buffer")
+    unmigrated.push("seen_std.src.compute.buffer_region")
+    unmigrated.push("seen_std.src.compute.capabilities")
+    unmigrated.push("seen_std.src.compute.context_lease")
+    unmigrated.push("seen_std.src.compute.cuda_device_transfer")
+    unmigrated.push("seen_std.src.compute.cuda_peer")
+    unmigrated.push("seen_std.src.compute.cuda_staging")
+    unmigrated.push("seen_std.src.compute.device")
+    unmigrated.push("seen_std.src.compute.device_info")
+    unmigrated.push("seen_std.src.compute.discovery")
+    unmigrated.push("seen_std.src.compute.error")
+    unmigrated.push("seen_std.src.compute.fallback")
+    unmigrated.push("seen_std.src.compute.limits")
+    unmigrated.push("seen_std.src.compute.memory_kind")
+    unmigrated.push("seen_std.src.compute.operation")
+    unmigrated.push("seen_std.src.compute.provider")
+    unmigrated.push("seen_std.src.compute.resource_arena_core")
+    unmigrated.push("seen_std.src.compute.resource_geometry")
+    unmigrated.push("seen_std.src.compute.resource_provider")
+    unmigrated.push("seen_std.src.compute.resource_ranges")
+    unmigrated.push("seen_std.src.compute.resource_stats")
+    unmigrated.push("seen_std.src.compute.staging_ring")
+    unmigrated.push("seen_std.src.compute.vulkan_abi")
+    unmigrated.push("seen_std.src.compute.vulkan_buffer_abi")
+    unmigrated.push("seen_std.src.compute.vulkan_error")
+    unmigrated.push("seen_std.src.compute.vulkan_graph")
+    unmigrated.push("seen_std.src.compute.vulkan_host_transfer")
+    unmigrated.push("seen_std.src.compute.vulkan_instance")
+    unmigrated.push("seen_std.src.compute.vulkan_mapping")
+    unmigrated.push("seen_std.src.compute.vulkan_memory")
+    unmigrated.push("seen_std.src.compute.vulkan_memory_info")
+    unmigrated.push("seen_std.src.compute.vulkan_native")
+    unmigrated.push("seen_std.src.compute.vulkan_pipeline")
+    unmigrated.push("seen_std.src.compute.vulkan_pipeline_abi")
+    unmigrated.push("seen_std.src.compute.vulkan_pipeline_artifact")
+    unmigrated.push("seen_std.src.compute.vulkan_pipeline_cache")
+    unmigrated.push("seen_std.src.compute.vulkan_pipeline_cache_file")
+    unmigrated.push("seen_std.src.compute.vulkan_pipeline_device")
+    unmigrated.push("seen_std.src.compute.vulkan_pipeline_dispatch")
+    unmigrated.push("seen_std.src.compute.vulkan_properties")
+    unmigrated.push("seen_std.src.compute.vulkan_provider")
+    unmigrated.push("seen_std.src.compute.vulkan_queue")
+    unmigrated.push("seen_std.src.compute.vulkan_staging")
+    unmigrated.push("seen_std.src.compute.vulkan_stream")
+    unmigrated.push("seen_std.src.compute.vulkan_timeline")
+    unmigrated.push("seen_std.src.compute.vulkan_timestamps")
+    unmigrated.push("seen_std.src.compute.vulkan_transfer")
+    unmigrated.push("seen_std.src.compute.vulkan_transfer_abi")
+    unmigrated.push("seen_std.src.core.binary")
+    unmigrated.push("seen_std.src.core.bitfield")
+    unmigrated.push("seen_std.src.core.compress")
+    unmigrated.push("seen_std.src.core.convert")
+    unmigrated.push("seen_std.src.core.error")
+    unmigrated.push("seen_std.src.core.intrinsics")
+    unmigrated.push("seen_std.src.core.json_derive")
+    unmigrated.push("seen_std.src.core.operation_context")
+    unmigrated.push("seen_std.src.core.option")
+    unmigrated.push("seen_std.src.core.ord")
+    unmigrated.push("seen_std.src.core.ownership")
+    unmigrated.push("seen_std.src.core.packet")
+    unmigrated.push("seen_std.src.core.prelude")
+    unmigrated.push("seen_std.src.core.reflect")
+    unmigrated.push("seen_std.src.core.result")
+    unmigrated.push("seen_std.src.core.secret")
+    unmigrated.push("seen_std.src.core.to_string")
+    unmigrated.push("seen_std.src.core.unit")
+    unmigrated.push("seen_std.src.crypto.md5")
+    unmigrated.push("seen_std.src.crypto.sha256")
+    unmigrated.push("seen_std.src.determinism.context")
+    unmigrated.push("seen_std.src.determinism.policy")
+    unmigrated.push("seen_std.src.env.env")
+    unmigrated.push("seen_std.src.error")
+    unmigrated.push("seen_std.src.ffi.c_types")
+    unmigrated.push("seen_std.src.ffi.cinterop")
+    unmigrated.push("seen_std.src.formats.safetensors")
+    unmigrated.push("seen_std.src.framework.component")
+    unmigrated.push("seen_std.src.framework.executor")
+    unmigrated.push("seen_std.src.framework.hotreload")
+    unmigrated.push("seen_std.src.framework.middleware")
+    unmigrated.push("seen_std.src.framework.routing")
+    unmigrated.push("seen_std.src.framework.store")
+    unmigrated.push("seen_std.src.framework.vdom")
+    unmigrated.push("seen_std.src.framework.vdom_lite")
+    unmigrated.push("seen_std.src.fs.file")
+    unmigrated.push("seen_std.src.fs.mod")
+    unmigrated.push("seen_std.src.fs.operations")
+    unmigrated.push("seen_std.src.fs.path")
+    unmigrated.push("seen_std.src.fs.types")
+    unmigrated.push("seen_std.src.graphics.gpu")
+    unmigrated.push("seen_std.src.graphics.renderer")
+    unmigrated.push("seen_std.src.graphics.shader")
+    unmigrated.push("seen_std.src.hash.mod")
+    unmigrated.push("seen_std.src.inference.iq3_xxs_codebook")
+    unmigrated.push("seen_std.src.inference.quantized_formats")
+    unmigrated.push("seen_std.src.inference.scalars")
+    unmigrated.push("seen_std.src.inference.span")
+    unmigrated.push("seen_std.src.input.gamepad")
+    unmigrated.push("seen_std.src.input.gamepad_unified")
+}
+
+fun safetyAppendUnmigratedStd1(unmigrated: Array<String>) r: Void {
+    unmigrated.push("seen_std.src.io.buffered")
+    unmigrated.push("seen_std.src.io.bytes")
+    unmigrated.push("seen_std.src.io.completion_bytes")
+    unmigrated.push("seen_std.src.io.completion_diagnostics")
+    unmigrated.push("seen_std.src.io.completion_queue")
+    unmigrated.push("seen_std.src.io.completion_types")
+    unmigrated.push("seen_std.src.io.direct")
+    unmigrated.push("seen_std.src.io.file")
+    unmigrated.push("seen_std.src.io.iocp_file")
+    unmigrated.push("seen_std.src.io.iocp_layout")
+    unmigrated.push("seen_std.src.io.iocp_native")
+    unmigrated.push("seen_std.src.io.linux_uring")
+    unmigrated.push("seen_std.src.io.macos_file")
+    unmigrated.push("seen_std.src.io.macos_native")
+    unmigrated.push("seen_std.src.io.macos_positional")
+    unmigrated.push("seen_std.src.io.stdio")
+    unmigrated.push("seen_std.src.io.uring_file")
+    unmigrated.push("seen_std.src.io.uring_layout")
+    unmigrated.push("seen_std.src.io.uring_native")
+    unmigrated.push("seen_std.src.io.windows_iocp")
+    unmigrated.push("seen_std.src.io.worker_completion")
+    unmigrated.push("seen_std.src.io.worker_queue")
+    unmigrated.push("seen_std.src.json.builder")
+    unmigrated.push("seen_std.src.json.canonical")
+    unmigrated.push("seen_std.src.json.float_format")
+    unmigrated.push("seen_std.src.json.mod")
+    unmigrated.push("seen_std.src.json.parser")
+    unmigrated.push("seen_std.src.json.strict")
+    unmigrated.push("seen_std.src.json.value")
+    unmigrated.push("seen_std.src.math.math")
+    unmigrated.push("seen_std.src.memory.aligned_buffer")
+    unmigrated.push("seen_std.src.memory.allocation")
+    unmigrated.push("seen_std.src.memory.mapped_file")
+    unmigrated.push("seen_std.src.memory.mapped_region")
+    unmigrated.push("seen_std.src.memory.pool_region")
+    unmigrated.push("seen_std.src.memory.stack_region")
+    unmigrated.push("seen_std.src.net.poll")
+    unmigrated.push("seen_std.src.net.tcp")
+    unmigrated.push("seen_std.src.operation_context")
+    unmigrated.push("seen_std.src.ownership")
+    unmigrated.push("seen_std.src.platform.darwin.cocoa")
+    unmigrated.push("seen_std.src.platform.darwin.coreaudio")
+    unmigrated.push("seen_std.src.platform.darwin.gamecontroller")
+    unmigrated.push("seen_std.src.platform.darwin.metal")
+    unmigrated.push("seen_std.src.platform.darwin.sdl3")
+    unmigrated.push("seen_std.src.platform.darwin.window")
+    unmigrated.push("seen_std.src.platform.linux.alsa")
+    unmigrated.push("seen_std.src.platform.linux.evdev")
+    unmigrated.push("seen_std.src.platform.linux.libinput")
+    unmigrated.push("seen_std.src.platform.linux.pipewire")
+    unmigrated.push("seen_std.src.platform.linux.sdl3")
+    unmigrated.push("seen_std.src.platform.linux.steam")
+    unmigrated.push("seen_std.src.platform.linux.steam_wrapper")
+    unmigrated.push("seen_std.src.platform.linux.vulkan")
+    unmigrated.push("seen_std.src.platform.linux.wayland")
+    unmigrated.push("seen_std.src.platform.linux.window")
+    unmigrated.push("seen_std.src.platform.linux.x11")
+    unmigrated.push("seen_std.src.platform.web.webgpu")
+    unmigrated.push("seen_std.src.platform.windows.win32")
+    unmigrated.push("seen_std.src.platform.windows.xinput")
+    unmigrated.push("seen_std.src.process.process")
+    unmigrated.push("seen_std.src.random.rng")
+    unmigrated.push("seen_std.src.reactor.mod")
+    unmigrated.push("seen_std.src.reactor.reactor")
+    unmigrated.push("seen_std.src.scripting.lua")
+    unmigrated.push("seen_std.src.secret")
+    unmigrated.push("seen_std.src.security.enclave")
+    unmigrated.push("seen_std.src.simd.arm_blocks")
+    unmigrated.push("seen_std.src.simd.arm_dispatch")
+    unmigrated.push("seen_std.src.simd.arm_kernels")
+    unmigrated.push("seen_std.src.simd.dispatch_plan")
+    unmigrated.push("seen_std.src.simd.dot_clock")
+    unmigrated.push("seen_std.src.simd.dot_contract")
+    unmigrated.push("seen_std.src.simd.dot_scalar")
+    unmigrated.push("seen_std.src.simd.ir_types")
+    unmigrated.push("seen_std.src.simd.memory_operations")
+    unmigrated.push("seen_std.src.simd.operation_types")
+    unmigrated.push("seen_std.src.simd.quantized_decode")
+    unmigrated.push("seen_std.src.simd.simd_math")
+    unmigrated.push("seen_std.src.simd.simd_types")
+    unmigrated.push("seen_std.src.simd.x86_blocks")
+    unmigrated.push("seen_std.src.simd.x86_dispatch")
+    unmigrated.push("seen_std.src.simd.x86_kernels")
+    unmigrated.push("seen_std.src.str.char")
+    unmigrated.push("seen_std.src.str.escape")
+    unmigrated.push("seen_std.src.str.string")
+    unmigrated.push("seen_std.src.sync.arc")
+    unmigrated.push("seen_std.src.sync.atomic")
+    unmigrated.push("seen_std.src.sync.channel")
+    unmigrated.push("seen_std.src.sync.contracts")
+    unmigrated.push("seen_std.src.sync.lock_order")
+    unmigrated.push("seen_std.src.sync.mod")
+    unmigrated.push("seen_std.src.sync.mutex")
+    unmigrated.push("seen_std.src.testing.categories")
+    unmigrated.push("seen_std.src.thread.affinity")
+    unmigrated.push("seen_std.src.thread.mod")
+    unmigrated.push("seen_std.src.time.backoff")
+    unmigrated.push("seen_std.src.time.format")
+    unmigrated.push("seen_std.src.time.mod")
+    unmigrated.push("seen_std.src.time.time")
+    unmigrated.push("seen_std.src.time.timer")
+    unmigrated.push("seen_std.src.uww.fixed")
+    unmigrated.push("seen_std.src.uww.mod")
+}
+
+// END UNMIGRATED MODULE LIST
+
+fun safetyAppendUnmigratedModules(unmigrated: Array<String>) r: Void {
+    safetyAppendUnmigratedCompiler0(unmigrated)
+    safetyAppendUnmigratedCompiler1(unmigrated)
+    safetyAppendUnmigratedCompiler2(unmigrated)
+    safetyAppendUnmigratedCompiler3(unmigrated)
+    safetyAppendUnmigratedStd0(unmigrated)
+    safetyAppendUnmigratedStd1(unmigrated)
+}

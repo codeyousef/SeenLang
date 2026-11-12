@@ -539,8 +539,8 @@ any function signature, since none needs a lifetime.
 Honest limits. Staleness and conflicting use of a `Link` are detected at run
 time, not compile time. Programs that Rust would accept with references and
 that Seen expresses with links pay one compare per use. Soundness holds for
-programs whose modules are all `strict` or `trusted` (section 8); `trusted`
-bodies, `unsafe` blocks and the C runtime are the trusted base.
+programs none of whose modules is on the temporary unmigrated list
+(section 8); `unsafe` blocks and the C runtime are the trusted base.
 
 ## 6. Soundness argument
 
@@ -589,74 +589,77 @@ time on the compiler's own sources, gated in T.
 
 ## 8. Migration
 
-### 8.1 Three safety levels, per module
+Owner decision (2026-11-11), replacing the earlier three-level proposal: Seen
+0.23.0 has **one set of rules, applied to all code**: user programs, the
+standard library and the compiler's own sources. There are no `legacy`,
+`trusted` or `strict` levels, no `//! safety:` pragma, no `[project] safety`
+manifest key, no `--safety=` flag, and no `W_SAFETY_LEGACY_IMPORT` or
+`E_SAFETY_MIXED_DROP_MODE`. Code that must break a rule uses `unsafe` (3.10).
+The owner is the only user and migrates their own projects, HeartOn included.
 
-| Level | Checks | Meaning |
-|---|---|---|
-| `legacy` | today's behaviour only | permissive aliasing, manual `.free()` |
-| `trusted` | signatures use strict conventions; bodies unchecked | an audited legacy body behind a strict interface, the stdlib's first step |
-| `strict` | all rules of section 3 | new code |
+Wherever sections 0 to 7 and 9 say "strict module" read "module"; wherever they
+say "legacy module" read "module on the temporary unmigrated list" below.
 
-How a module gets its level, first match wins:
+### 8.1 Temporary internal migration list
 
-1. A pragma comment in the leading comment block: `//! safety: strict`
-   (or `trusted`, `legacy`). A comment is accepted by every compiler including
-   the frozen stage-1 seed, so compiler sources can adopt it one file at a
-   time.
-2. `[project] safety = "strict"` in the owning `Seen.toml` (the module-to-manifest
-   mapping already exists, `main_compiler.seen:8073-8101`), or
-   `[project] edition = "2026"` and later, which implies it.
-3. `--safety=legacy|warn|strict` on the command line. `warn` reports strict
-   violations as warnings and changes nothing else.
-4. Otherwise `legacy`.
+The rules cannot all land and all existing sources be rewritten in one commit,
+and the compiler must keep building itself throughout. So during development
+only, the compiler carries an internal list of modules that are not migrated
+yet. It is not a user feature: it is not documented for users, not in
+`--help`, and is deleted before release.
 
-### 8.2 Checks are per module, frees are per program
+- The list is a table inside the compiler (`typechecker/safety_mode.seen`)
+  naming the `compiler_seen` and `seen_std` modules not yet migrated.
+- One internal switch, the environment variable
+  `SEEN_INTERNAL_UNMIGRATED_TESTS=1`, treats every module of a compilation as
+  unmigrated. Only this repository's test runners set it, centrally, for the
+  suites written in the old style.
+- A module on the list (or any module under the switch) keeps today's
+  behaviour exactly: none of the new checks, today's parameter-convention
+  rule. Every other module gets all rules.
+- Checks never change generated code, so migrating a module cannot break the
+  bootstrap at run time.
+- Interim soundness gap: an unannotated parameter is `borrow` for every
+  callee, so a checked caller trusts an unmigrated, unchecked callee not to
+  keep or free such an argument. The release gate (8.4) closes the gap by
+  requiring an empty list.
 
-Mixing auto-drop with code that aliases freely is unsound in both call
-directions, so the two concerns are separated:
+Engineers reach this state only through `moduleSafetyLevel(module)`
+(0 unmigrated, 2 all rules) and `dropModeEnabled()`
+(`docs/design/safety-stub-interfaces.md`).
 
-- **Compile-time checks** apply per module at its level. They never change
-  generated code, so turning them on cannot break the bootstrap at run time.
-- **Auto-drop** is a property of the link unit. It is enabled only when no
-  reachable module is `legacy`. Otherwise drop glue compiles to nothing and the
-  program leaks exactly as it does today, which is safe. The mode is recorded
-  in object and package manifests; linking mixed modes is
-  `E_SAFETY_MIXED_DROP_MODE`.
-- A strict module that imports a legacy module gets `W_SAFETY_LEGACY_IMPORT`;
-  `seen check --safety-report` lists the legacy and trusted modules, the
-  `unsafe` blocks and the resulting drop mode.
+### 8.2 Auto-drop while the list is non-empty
 
-### 8.3 Who moves when
+Mixing auto-drop with code that still aliases freely is unsound in both call
+directions. Until the list is empty, auto-drop is therefore on for a program
+only when none of its modules is unmigrated; otherwise drop glue compiles to
+nothing and the program leaks exactly as it does today, which is safe. When
+the list is empty the rule disappears and auto-drop is simply always on.
 
-- **HeartOn (600 modules, not editable here).** Its manifests have no `safety`
-  key and no 2026 edition, so it stays `legacy` and compiles unchanged, with
-  auto-drop off. It adopts strict per module with the pragma, using
-  `--safety=warn` to size the work, and gains auto-drop when its last legacy
-  module is gone.
-- **Standard library.** Step 1: `core`, `collections`, `str`, `sync` become
-  `trusted`: signatures get `own`/`ref`/`borrow`, bodies are audited for
-  retained aliases. That is enough for strict user programs to get auto-drop.
-  Step 2: bodies become `strict` module by module. `linked_list.seen` and
-  `pool.seen` are rewritten on `Link`/`Pool` (section 4.1).
-- **Compiler.** Stage A (0.23.x): all new syntax (`ref x =`, receiver
-  conventions without a type, `Link`, `r: borrow T`, `outside`, `promote`) is
-  added to the compiler written in the legacy style, then the frozen seed is
-  refreshed (`docs/bootstrap.md`). Stage B: modules adopt the pragma in any
-  order; until the refresh they may only use syntax the seed parses, which
-  already includes parameter conventions (`real_parser.seen:2827-2840`; to be
-  confirmed against the seed in work item E). Stage C: when no compiler module
-  is legacy, auto-drop turns on for the compiler and per-module compilation
-  runs inside a `region`, which bounds the memory that today is retained until
-  exit (`main_compiler.seen:8251-8258`).
+### 8.3 Order of migration
 
-### 8.4 Default at 0.23.0
+- **Standard library** first (`core`, `collections`, `str`, `sync`, then the
+  rest): signatures get `own`/`ref`/`borrow`, bodies are fixed or wrapped in
+  `unsafe`. `linked_list.seen` and `pool.seen` are rewritten on `Link`/`Pool`
+  (section 4.1). Programs get auto-drop once every stdlib module they reach is
+  off the list.
+- **Compiler.** New syntax is added to the compiler in the old style, then the
+  frozen seed is refreshed (`docs/bootstrap.md`). Until the refresh a compiler
+  module may only use syntax the seed parses. Modules leave the list in any
+  order. When none is left, per-module compilation can run inside a `region`,
+  which bounds the memory that today is retained until exit
+  (`main_compiler.seen:8251-8258`).
+- **This repository's old-style tests** run under the internal switch until
+  they are rewritten; new memory-safety tests never set it.
 
-`seen init` writes `safety = "strict"` into new manifests. Manifests without
-the key, and single files without a manifest, are `legacy` and print one
-informational line under `seen check`. The keyless default flips to `strict`
-with edition 2026 once the stdlib is fully `trusted` or better. Shipping
-strict-by-default for keyless manifests in 0.23.0 would break HeartOn and the
-bootstrap on day one.
+### 8.4 Release gate for 0.23.0
+
+`tests/misc_root_tests/seen_safety_migration_release_gate.sh` fails while the
+unmigrated list is non-empty, while any runner still references the internal
+switch, or if any of the removed user-facing knobs exists in the compiler. It
+fails today by design and is not in the acceptance list; it must pass before
+0.23.0 ships, at which point `safety_mode.seen` reduces to constants and is
+removed.
 
 ## 9. Implementation plan
 
@@ -669,7 +672,7 @@ driven by a script that greps the expected code
 
 | Id | Work item | Files and functions | Tests | Codes |
 |---|---|---|---|---|
-| **E** | Safety level plumbing: pragma scan, manifest key, CLI flag, per-module level in the registry, link-unit drop mode, cache key includes level and mode. Confirm what the frozen seed parses. | new `typechecker/safety_mode.seen`; `SemanticDeclarationRegistry` gains `moduleSafety` arrays next to `aggregateModules` (`semantic_registry.seen:288-289`, `:372-399`); hook in `registerLexicalSemanticAggregateDomains` (`main_compiler.seen:8073`); gate in `checkLexicalSemanticModule` (`lexical_semantic.seen:1838`) | `tests/fixtures/safety-mode/` (pragma, manifest, precedence, mixed link) | `E_SAFETY_PRAGMA`, `E_SAFETY_MIXED_DROP_MODE`, `W_SAFETY_LEGACY_IMPORT` |
+| **E** | Temporary migration plumbing (section 8): the internal unmigrated-module table, the internal test switch, per-module level in the registry, program drop mode, cache key includes level and mode, the release gate. Confirm what the frozen seed parses. | new `typechecker/safety_mode.seen`; `SemanticDeclarationRegistry` gains `moduleSafety` arrays next to `aggregateModules` (`semantic_registry.seen:288-289`, `:372-399`); hook in `registerLexicalSemanticAggregateDomains` (`main_compiler.seen:8073`); gate in `checkLexicalSemanticModule` (`lexical_semantic.seen:1838`) | `tests/fixtures/safety-mode/`; `tests/misc_root_tests/seen_safety_migration_release_gate.sh` | none |
 | **S** | Shared kernel: place paths, binding-kind table (3.9), effective parameter convention (default `borrow` for strict callees, today's rule for legacy, replacing the inline test at `lexical_semantic.seen:787-789`), `Copy`/owned query over the lifecycle properties. Pure functions, no state. | new `typechecker/ownership_rules.seen`; `registerSemanticFunction` records the callee's level-adjusted convention (`lexical_semantic.seen:470-481`) | unit-style Seen tests under `tests/memory/` | none |
 | **T1** | Local type resolution for strict modules: record function and method return types (today the identity is `canonical#fn`, `lexical_semantic.seen:460-461`), field types (already stored, `semantic_registry.seen:298-301`), element types; resolve `let` without annotation, `for` variables and closure parameters (`:1259-1264`, `:1327`, `:939`). | new `typechecker/local_types.seen`; small registry additions for return types | `tests/fixtures/safety-types/` | `E_OWNERSHIP_TYPE_UNRESOLVED` |
 | **O** | Ownership checker (FEL-3117): O1-O9 for all owned types, loop fixed point, `when` arms, `break`/`continue`/`?`, field/element moves, whole-local consumption. Runs only for strict modules; the legacy `@move` path in `lexical_semantic.seen:719-789` is untouched. | new `typechecker/ownership_checker.seen`, reusing `ScopedBindings` move states (`semantic_registry.seen:1488-1548`); one call from `checkLexicalSemanticModule` | `tests/fixtures/safety-own/{invalid,happy}` including the loop gap of section 1 | `E_OWNERSHIP_USE_AFTER_MOVE`, `E_OWNERSHIP_POSSIBLY_MOVED` (existing), `E_OWNERSHIP_MOVE_FROM_PLACE` |
@@ -680,7 +683,7 @@ driven by a script that greps the expected code
 | **G** | Regions (FEL-3120): replace the dead `RegionChecker` with R2-R5; lower `outside {}` and `promote`. | `typechecker/region_checker.seen` (rewrite); `codegen/ir_stmt_gen.seen:263-292`, `ir_stmt_driver.seen:154-163`; parser additions near `parseRegionStatement` (`real_parser.seen:4945`) | `tests/memory/test_region_*.seen`, `tests/test_region_lifetime_ok.seen`; `tests/fixtures/safety-region/` | `E_REGION_ESCAPE`, `E_REGION_OUTER_MUTATION`, `E_REGION_DROP_TYPE` |
 | **U** | `unsafe` gating and the mutable-global rule (3.10). | new `typechecker/unsafe_checker.seen` | `tests/fixtures/safety-unsafe/` | `E_UNSAFE_REQUIRED` |
 | **P** | Parser surface: `ref x = place`, `for ref x in`, receiver conventions without a type, `r: borrow T`. Written in legacy style so the seed can build it. | `parser/real_parser.seen` (`parseParameterListField` `:2819`, variable statements near `:4925`) | `tests/syntax/`, all six keyword languages | parse errors only |
-| **M** | Stdlib migration to `trusted` then `strict`. | `seen_std/src/{core,collections,str,sync}` | existing E2E suite plus drop-mode-on runs | none |
+| **M** | Stdlib migration off the unmigrated list (section 8). | `seen_std/src/{core,collections,str,sync}` | existing E2E suite plus drop-mode-on runs | none |
 | **T** | Tooling and gates: `--safety-report`, fix-its for conventions and `.clone()`, `docs/errors.md`, compile-time and runtime benchmark gates. | `main_compiler.seen` CLI section; `docs/` | benchmark thresholds in CI | none |
 | **C** | Closures and task captures (3.8), after capture environments exist. | follows the closure-environment work | later | `E_CLOSURE_ESCAPING_BORROW` |
 | **X** | Compiler self-migration, after the seed refresh. | `compiler_seen/src/**` | bootstrap verify tier | none |
@@ -735,12 +738,10 @@ value-type strings, inferred linkability).
    used later (Hylo)?** Recommendation: always a move in the first release
    because codegen can decide it syntactically (3.9). The relaxation only adds
    accepted programs and can follow once a checker-to-codegen channel exists.
-8. **Auto-drop per link unit (8.2).** Recommendation: accept. The alternative,
-   per-module auto-drop next to legacy aliasing, introduces use-after-free in
-   programs that work today.
-9. **Pragma as a comment.** Recommendation: accept `//! safety:` now because
-   the frozen seed tolerates it; add a real module attribute after the seed
-   refresh and keep the comment as a synonym.
+8. **Auto-drop per program (8.2).** Decided: on only when no module of the
+   program is on the temporary unmigrated list; always on once it is empty.
+9. **Pragma as a comment.** Decided: no pragma, manifest key or flag exists
+   (section 8).
 10. **`@view` types (second-class structs holding borrows).** Recommendation:
     schedule after L and G. They remove the largest "Rust accepts, Seen
     rejects" row in section 5 but are not needed for the first ship.
@@ -748,5 +749,5 @@ value-type strings, inferred linkability).
     Recommendation: restrict to constructors and built-in containers first;
     later allow any callee whose `own` parameter provably flows only into its
     receiver or result.
-12. **Keyless default at 0.23.0.** Recommendation: `legacy`, with `seen init`
-    writing `strict` (8.4).
+12. **Default at 0.23.0.** Decided: one rule set for all code; no opt-out
+    other than `unsafe` (section 8).
