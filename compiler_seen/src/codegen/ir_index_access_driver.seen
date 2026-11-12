@@ -1,15 +1,17 @@
-import codegen.ir_bounds_proof_state.{consumeBoundsProof}
+import codegen.source_coverage_state.{emitBoundsSiteFailBranchUnless}
+import codegen.ir_optimization.{emitNullPointerCheckImpl}
+import codegen.ir_bounds_proof_state.{consumeBoundsProof, boundsSnapshotFor, boundsSnapshotLen, boundsSnapshotData, boundsPredicateFor}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl, loadOwnedLiteralValueImpl}
 // ir_index_access_driver.seen - prepared index access lowering leaves.
 
 import str.string.{StringBuilder}
 import parser.real_parser.{ParserExpressionNode}
-import codegen.ir_assignment_gen.{emitPreparedIndexAssignmentStoreImpl}
+import codegen.ir_assignment_gen.{emitPreparedIndexAssignmentStoreImpl, emitPrimitiveIndexStoreAtDataImpl}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
 import codegen.ir_codegen_global_state.{getFunctionReturnTypeWithGlobalStateImpl, getGlobalStructNamesImpl}
 import codegen.ir_codegen_metrics_state.{cseClear}
 import codegen.ir_codegen_type_state.{isClassTypeState, isDataTypeState, mapTypeState, getDataTypeSizeState}
-import codegen.ir_index_access_gen.{emitPointerIndexAddressImpl, emitPreparedPointerIndexAccessImpl, emitPreparedOperatorIndexAccessCallImpl, emitPreparedIndexBoundsCheckImpl, emitPreparedIndexElementAccessImpl}
+import codegen.ir_index_access_gen.{emitArrayElementLoadInlineImpl, emitArrayElementLoadAtDataImpl, emitPointerIndexAddressImpl, emitPreparedPointerIndexAccessImpl, emitPreparedOperatorIndexAccessCallImpl, emitPreparedIndexBoundsCheckImpl, emitPreparedIndexElementAccessImpl}
 import codegen.ir_index_access_plan.{pointerIndexElementTypeImpl, shouldUsePointerIndexAccessImpl, shouldTryOperatorIndexAccessImpl, planTypedIndexAccessImpl}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_member_access_driver.{generateFieldAccessState}
@@ -59,6 +61,9 @@ fun emitIndexBoundsCheckState(output: StringBuilder, arrayReg: String,
     if boundsCheckEnabled == 0 {
         return boundsCheckCount
     }
+    // Integration (nulls x bounds): the bounds check reads the array length,
+    // so the FEL-3121 null-object check must run first.
+    emitNullPointerCheckImpl(output, arrayReg, 3)
     var boundsCountBox = Array<Int>()
     boundsCountBox.push(boundsCheckCount)
     emitPreparedIndexBoundsCheckImpl(output, getFeatureRegBoxImpl(), arrayReg,
@@ -72,6 +77,16 @@ fun emitIndexBoundsCheckState(output: StringBuilder, arrayReg: String,
 fun emitTypedIndexAccessState(output: StringBuilder, arrayType: String,
     arrayReg: String, indexReg: String) r: String {
 
+    if arrayReg != "0" and arrayReg != "null" {
+        // Integration (nulls x bounds): the inline read bypasses the null
+        // check in emitPreparedIndexElementAccessImpl.
+        emitNullPointerCheckImpl(output, arrayReg, 3)
+        let inlineRead = emitArrayElementLoadInlineImpl(output, getFeatureRegBoxImpl(),
+            arrayType, arrayReg, indexReg)
+        if inlineRead != "" {
+            return inlineRead
+        }
+    }
     let typedIndexPlan = planTypedIndexAccessImpl(arrayType)
     var isDataElement = 0
     if isDataTypeState(typedIndexPlan.elementType) {
@@ -99,7 +114,8 @@ fun pointerIndexElementLlvmTypeState(pointerType: String) r: String {
 fun emitPreparedIndexAssignmentState(output: StringBuilder, arrayReg: String,
     indexReg: String, valueReg: String, arrayType: String,
     valueKind: String, valueSeenType: String, boundsCheckEnabled: Int,
-    boundsCheckCount: Int) r: Int {
+    boundsCheckCount: Int, snapshotLen: String, snapshotData: String,
+    snapshotInRange: String) r: Int {
 
     if shouldUsePointerIndexAccessImpl(arrayType) {
         if arrayType.startsWith("*const ") { abort("Error: [E_POINTER_CONST] cannot write through a const pointer") }
@@ -118,12 +134,24 @@ fun emitPreparedIndexAssignmentState(output: StringBuilder, arrayReg: String,
         output.append("  store " + elementLlvm + " " + stored + ", ptr " + address + ", align 1 ; typed ptr[i] assignment\n")
         return boundsCheckCount
     }
+    var checked = boundsCheckEnabled
+    if checked == 1 and snapshotLen != "" {
+        // The loop cannot resize this array: compare against its snapshot length.
+        emitBoundsSiteFailBranchUnless(output, getFeatureRegBoxImpl(), indexReg, snapshotLen,
+            snapshotInRange)
+        checked = 0
+    }
     let nextBoundsCount = emitIndexBoundsCheckState(output, arrayReg,
-        indexReg, boundsCheckEnabled, boundsCheckCount)
+        indexReg, checked, boundsCheckCount)
 
     var elementType: String = "ptr"
     if arrayType.startsWith("Array<") {
         elementType = arrayType.substring(6, arrayType.length() - 1)
+    }
+    if snapshotData != "" and emitPrimitiveIndexStoreAtDataImpl(output,
+        getFeatureRegBoxImpl(), snapshotData, indexReg, valueReg, elementType,
+        valueSeenType, getGlobalStructNamesImpl()) == 1 {
+        return nextBoundsCount
     }
     let llvmElementType = mapTypeState(elementType)
 
@@ -174,9 +202,23 @@ fun generateIndexAccessState(ctx: CodegenLoweringContext,
         output.append("  ; bounds-proof: canonical zero-to-stable-length read\n")
         checked = 0
     }
+    let snapshot = boundsSnapshotFor(expr.operands[0])
+    if checked == 1 and snapshot >= 0 {
+        // The loop cannot resize this array: compare against its snapshot length.
+        emitBoundsSiteFailBranchUnless(output, getFeatureRegBoxImpl(), indexReg,
+            boundsSnapshotLen(snapshot), boundsPredicateFor(expr.operands[0], expr.operands[1]))
+        checked = 0
+    }
     let nextBoundsCount = emitIndexBoundsCheckState(output, arrayReg,
         indexReg, checked, boundsCheckLabelCount)
     let arrayType = inferLoweredExpressionType(ctx, expr.operands[0])
+    if snapshot >= 0 {
+        let snapshotRead = emitArrayElementLoadAtDataImpl(output, getFeatureRegBoxImpl(),
+            arrayType, boundsSnapshotData(snapshot), indexReg)
+        if snapshotRead != "" {
+            return IndexAccessResult.new(snapshotRead, nextBoundsCount)
+        }
+    }
     return IndexAccessResult.new(emitTypedIndexAccessState(output,
         arrayType, arrayReg, indexReg), nextBoundsCount)
 }

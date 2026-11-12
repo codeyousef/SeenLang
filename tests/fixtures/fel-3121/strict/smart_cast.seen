@@ -1,0 +1,118 @@
+// FEL-3121: `T?` values are used through checks, smart casts, `?.` and `?:`.
+class Node {
+    var value: Int
+    var next: Node?
+
+    fun twice() r: Int {
+        return this.value * 2
+    }
+}
+
+fun find(flag: Int) r: Node? {
+    if flag > 5 {
+        return Node{ value: flag, next: null }
+    }
+    return null
+}
+
+fun take(node: Node) r: Int {
+    return node.value
+}
+
+fun sumList(head: Node?) r: Int {
+    var total = 0
+    var cursor = head
+    while cursor != null {
+        total = total + cursor.value
+        cursor = cursor.next
+    }
+    return total
+}
+
+fun firstValue(head: Node?) r: Int {
+    if head == null {
+        return -1
+    }
+    return head.value + head.twice()
+}
+
+fun unwrapOrSelf(maybe: Node?, fallback: Node) r: Node {
+    if maybe != null {
+        return maybe
+    }
+    return fallback
+}
+
+fun describe(maybe: Node?) r: String {
+    if maybe != null {
+        let node: Node = maybe
+        return "node " + take(node).toString() + " " + take(maybe).toString()
+    } else {
+        return "none"
+    }
+}
+
+fun noneCount(maybe: Node?) r: Int {
+    if maybe.isNone() {
+        return -1
+    }
+    return 1
+}
+
+fun giveNull(flag: Int) r: Node? {
+    if flag > 100 {
+        return Node{ value: flag, next: null }
+    }
+    return null
+}
+
+fun main() r: Int {
+    let third = Node{ value: 30, next: null }
+    let second = Node{ value: 20, next: third }
+    let first = Node{ value: 10, next: second }
+    println("sum: " + sumList(first).toString())
+    println("sum empty: " + sumList(null).toString())
+    println("first: " + firstValue(first).toString() + " " + firstValue(null).toString())
+
+    let some = find(9)
+    let none = find(1)
+    let someValue = some?.value
+    println("safe some: " + someValue.toString())
+    let noneValue = none?.value
+    println("safe none: " + noneValue.toString())
+    let picked = none ?: third
+    println("elvis: " + picked.value.toString())
+    let kept = some ?: third
+    println("elvis kept: " + kept.value.toString())
+    println("unwrap or self: " + unwrapOrSelf(none, first).value.toString() + " " + unwrapOrSelf(some, first).value.toString())
+    println("describe: " + describe(some) + " / " + describe(none))
+
+    var holder: Node? = null
+    if holder == null {
+        holder = second
+    }
+    if holder != null {
+        println("holder: " + holder.value.toString())
+    }
+    // null stored into a `T?` local, parameter or return value is a real
+    // null for both `== null` and the Option API.
+    var reset: Node? = second
+    reset = null
+    if reset == null {
+        println("reset: null")
+    }
+    if reset.isNone() {
+        println("reset: none")
+    }
+    println("passed null: " + noneCount(null).toString())
+    let back = giveNull(1)
+    if back == null and back.isNone() {
+        println("returned null: none")
+    }
+    let empty = Node{ value: 5, next: null }
+    if empty.next == null {
+        println("field null: none")
+    }
+    println("PASS: smart casts")
+    return 0
+}

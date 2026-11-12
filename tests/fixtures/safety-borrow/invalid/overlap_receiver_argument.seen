@@ -1,0 +1,40 @@
+// EXPECT: E_BORROW_EXCLUSIVE_OVERLAP
+// Two-phase receivers do not allow passing a borrow of the receiver itself to a method that modifies it.
+class Account {
+    var id: Int
+    var balance: Int
+}
+
+class Bank {
+    var name: String
+    var accounts: Array<Account>
+    var audit: Array<Int>
+}
+
+fun makeBank() r: Bank {
+    let accounts = Array<Account>()
+    accounts.push(Account{id: 1, balance: 100})
+    accounts.push(Account{id: 2, balance: 200})
+    accounts.push(Account{id: 3, balance: 300})
+    return Bank{name: "main", accounts: accounts, audit: Array<Int>()}
+}
+
+class Ledger {
+    var entries: Array<Int>
+
+    fun absorb(ref this, other: Ledger) r: Void {
+        var i = 0
+        while i < other.entries.length() {
+            this.entries.push(other.entries[i])
+            i = i + 1
+        }
+    }
+}
+
+fun main() r: Int {
+    let ledger = Ledger{entries: Array<Int>()}
+    ledger.entries.push(1)
+    ledger.absorb(ledger)
+    println("n={ledger.entries.length()}")
+    return 0
+}

@@ -1,0 +1,71 @@
+// EXPECT-OUTPUT: 27
+// RUN-SKIP: a function returning a nullable class with `return null` on
+// one path miscompiles today (reads 1, loses writes), with or without
+// inference; the checks still run.
+// A lookup that returns a stored value on some paths and `null` on others
+// is inferred to return a borrowed nullable (design 10.1, F6b): no word, no
+// Option, no get/getMut pair. Writing through the found value takes the map
+// exclusively for that block (E5). A function without a receiver may return
+// a place of any of its parameters: the result borrows from all of them.
+// EXPLAIN: result   borrow (returns this.entries[..].value, line
+// EXPLAIN: result   borrow (returns left.best, line
+class User {
+    var visits: Int
+}
+
+class Entry {
+    var key: Int
+    var value: User
+}
+
+class Users {
+    var entries: Array<Entry>
+
+    fun findIndex(key: Int) r: Int {
+        var i = 0
+        while i < this.entries.length() {
+            if this.entries[i].key == key { return i }
+            i = i + 1
+        }
+        return -1
+    }
+
+    fun get(key: Int) r: User? {
+        let i = this.findIndex(key)
+        if i < 0 { return null }
+        return this.entries[i].value
+    }
+}
+
+class Team {
+    var best: User
+}
+
+fun better(left: Team, right: Team) r: User {
+    if left.best.visits >= right.best.visits { return left.best }
+    return right.best
+}
+
+fun main() r: Int {
+    let users = Users{entries: Array<Entry>()}
+    users.entries.push(Entry{key: 1, value: User{visits: 3}})
+    users.entries.push(Entry{key: 2, value: User{visits: 7}})
+    var seen = 0
+    let found = users.get(2)
+    if found != null {
+        seen = found.visits
+    }
+    let first = users.get(1)
+    if first != null {
+        first.visits = first.visits + 10
+    }
+    let missing = users.get(9)
+    if missing != null {
+        seen = seen + 100
+    }
+    let a = Team{best: User{visits: 4}}
+    let b = Team{best: User{visits: 2}}
+    let top = better(a, b)
+    println((seen + users.entries[0].value.visits + top.visits + 3).toString())
+    return 0
+}

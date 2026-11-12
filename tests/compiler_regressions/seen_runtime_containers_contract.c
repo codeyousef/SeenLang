@@ -213,6 +213,10 @@ static void test_builder_view_marker(void) {
     CHECK(view_is_marked(sb));
     seen_sb_shrink(sb->parts);
     CHECK(view_is_marked(sb) && str_is(seen_sb_view(sb->parts), "again"));
+    // The runtime entry compiled code calls for view() returns the same
+    // in-place, marked bytes.
+    SeenString entry = StringBuilder_view(sb);
+    CHECK(entry.data == seen_sb_view(sb->parts).data && str_is(entry, "again"));
     destroy_builder(sb);
 
     StringBuilder* literal = (StringBuilder*)seen_pool_alloc(sizeof(StringBuilder));

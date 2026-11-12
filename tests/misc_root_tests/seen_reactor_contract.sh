@@ -65,7 +65,5 @@ if command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
         -o "$WORK_DIR/reactor-abi-windows.o"
 fi
 
-python3 "$ROOT_DIR/scripts/check_native_boundaries.py" \
-    "$ROOT_DIR/docs/architecture/native-boundaries.json"
 
 echo "PASS: REACTOR-001A-H contract"

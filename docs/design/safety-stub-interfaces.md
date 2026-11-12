@@ -17,11 +17,12 @@ break a rule uses `unsafe`. Do not add any of these knobs.
 What remains is an internal, temporary development mechanism (design
 section 8), deleted before release:
 
-- `moduleSafetyLevel(module)` now means "is this module on the temporary
-  not-yet-migrated list?": `0` = on the list (today's behaviour, none of your
-  checks), `2` = all rules. The names `safetyLevelLegacy()` and
-  `safetyLevelStrict()` are kept only so code written against the first brief
-  keeps compiling. There is no level 1.
+- `moduleOnUnmigratedList(module)` answers "is this module on the temporary
+  not-yet-migrated list?": `true` = on the list (today's behaviour, none of
+  your checks), `false` = all rules. There are no safety levels; the level
+  API of the first brief (`moduleSafetyLevel`, `safetyLevelLegacy`,
+  `safetyLevelStrict` and friends) is deleted and the release gate rejects
+  it.
 - The list is a table inside `typechecker/safety_mode.seen` naming the
   `compiler_seen` and `seen_std` modules not yet migrated, plus one internal
   switch, `SEEN_INTERNAL_UNMIGRATED_TESTS=1`, set centrally by this
@@ -33,13 +34,12 @@ section 8), deleted before release:
   references the switch, or a removed knob exists. It is expected to fail
   during development and is not in the acceptance list.
 
-State at the `safety-stubs` tag: `moduleSafetyLevel` returns `0` for every
-module and `dropModeEnabled()` returns `false`, so no checker runs and the
+State at the `safety-stubs` tag: every module was treated as unmigrated and `dropModeEnabled()` returns `false`, so no checker runs and the
 compiler behaves exactly as before.
 
 State on `safety/foundation` after the tag (work items E and S, merge the
 branch to get them): the table and the switch are real. A module that is not
-on the list is level `2`, so your checker runs on it as soon as it returns
+off the list gets all rules, so your checker runs on it as soon as it returns
 diagnostics. The compiler and the standard library are entirely on the list,
 so the self-build is unaffected.
 
@@ -70,10 +70,10 @@ so the self-build is unaffected.
 One rule is already live for callers that are not on the list: an
 unannotated parameter is `borrow`, for every callee, migrated or not
 (coordinator decision). `own` and `move` consume everywhere.
-`effectiveParameterConvention(declared, calleeLevel)` returns that answer and
-ignores the level. The pre-existing `@move` tracking and the matching
-source-slot handling in codegen use
-`callerViewParameterConvention(declared, callerLevel)` instead, which keeps
+`effectiveParameterConvention(declared)` returns that answer. The
+pre-existing `@move` tracking and the matching source-slot handling in
+codegen use `callerViewParameterConvention(declared, callerUnmigrated)`
+instead, which keeps
 the older consume-by-default reading only when the *caller* is on the list or
 the switch is set, so unmigrated modules and old-style tests behave exactly as
 before. New checkers must use `effectiveParameterConvention`.
@@ -87,6 +87,17 @@ checked program that passes an owned value to the standard library and uses
 it again would be rejected until the whole library is migrated. This is the
 one known interim soundness gap. It closes when the list is empty, which the
 0.23.0 release gate requires.
+
+The reference check narrows the gap for collections (accepted interim
+choice, kept until the standard-library collections are migrated): a method
+of a type from an unmigrated module whose receiver is unannotated and whose
+name says it mutates (`push`, `pop`, `insert`, `remove`, `clear`, `set`,
+`sort`, ...; `bcBuiltinMethodMutates`) is treated as `ref this`, and one
+whose name says it stores (`push`, `insert`, `set`, `put`, `add`, ...;
+`bcBuiltinMethodStores`) takes its borrowing parameters as `own`. So a
+library collection cannot be grown while borrowed or iterated, or made to
+hold a borrow, before it is migrated. This is stricter than the kernel and
+never weaker. Delete it with the list.
 
 ### Syntax the frozen seed accepts
 
@@ -125,7 +136,7 @@ which the seed ignores.
 
 `checkLexicalSemanticModule` (`typechecker/lexical_semantic.seen`) runs, after
 the existing checks and only when
-`moduleSafetyLevel(moduleName) == safetyLevelStrict()`:
+`not moduleOnUnmigratedList(moduleName)`:
 
 1. `resolveLocalTypes(program, moduleName, file, registry)`; its
    `diagnostics` are reported.
@@ -158,26 +169,19 @@ All paths are under `compiler_seen/src/`.
 
 | Function | Meaning |
 |---|---|
-| `safetyLevelLegacy() r: Int` | `0`, module is on the unmigrated list |
-| `safetyLevelStrict() r: Int` | `2`, all rules apply |
-| `safetyLevelName(level: Int) r: String` | `"legacy"` or `"strict"`, internal messages only |
-| `moduleSafetyLevel(moduleName: String) r: Int` | level of one module |
-| `moduleSafetyIsStrict(moduleName: String) r: Bool` | `moduleSafetyLevel(...) == 2` |
+| `moduleOnUnmigratedList(moduleName: String) r: Bool` | the module is on the temporary list: none of the new checks run |
 | `dropModeEnabled() r: Bool` | program frees owned values automatically |
 | `safetyUnmigratedTestSwitchOn() r: Bool` | the internal switch is set |
 | `safetyUnmigratedModuleCount() r: Int` | lines left on the list |
-| `classifyModuleSafety(moduleName: String, path: String) r: Int` | driver only |
-| `setModuleSafetyLevel(moduleName: String, level: Int) r: Void` | driver only |
+| `classifyModuleUnmigrated(moduleName: String, path: String) r: Bool` | driver only |
+| `setModuleUnmigrated(moduleName: String, unmigrated: Bool) r: Void` | driver only |
 | `setDropModeEnabled(enabled: Bool) r: Void` | driver only |
 | `safetyCacheSignature() r: String` | drop mode and switch, for cache keys |
 
-Other work items call only `moduleSafetyLevel`, `moduleSafetyIsStrict` and
-`dropModeEnabled`. The driver classifies every module in
-`registerLexicalSemanticAggregateDomains` (`main_compiler.seen`), before the
-first semantic check and in the parent process, and mirrors the level into
-`SemanticDeclarationRegistry` (`registerModuleSafety`,
-`recordedModuleSafety`). A module the driver never saw is looked up in the
-list by identity.
+Other work items call only `moduleOnUnmigratedList` and `dropModeEnabled`.
+The driver classifies every module in `registerLexicalSemanticAggregateDomains`
+(`main_compiler.seen`), before the first semantic check and in the parent
+process. A module the driver never saw is looked up in the list by identity.
 
 ### `typechecker/ownership_rules.seen` (work item S, foundation; implemented)
 
@@ -204,13 +208,14 @@ value, 2 plain name, 3 projection, 4 `if`/`when`.
 | `bindingKindForInitializer(shape: Int, declaredWithVar: Bool, sourceKind: Int, callReturnsBorrow: Bool) r: Int` | design table 3.9 |
 | `bindingKindMerge(left: Int, right: Int) r: Int` | combine `if`/`when` arms |
 | `bindingKindForParameter(convention: String) r: Int` | owner for `own`/`move`, borrow for `borrow`/`ref` |
-| `effectiveParameterConvention(declared: String, calleeLevel: Int) r: String` | `""` is `borrow` for every callee; the level no longer changes the answer |
-| `callerViewParameterConvention(declared: String, callerLevel: Int) r: String` | only for the older `@move` path and codegen: the declared word for an unmigrated caller, else the effective convention |
+| `effectiveParameterConvention(declared: String) r: String` | `""` is `borrow` for every callee |
+| `callerViewParameterConvention(declared: String, callerUnmigrated: Bool) r: String` | only for the older `@move` path and codegen: the declared word for a caller on the unmigrated list, else the effective convention |
+| `callerViewConventionFor(canonical: String, index: Int, declared: String, callerUnmigrated: Bool) r: String` | as above through the convention accessor (written, else inferred, else borrow) |
 | `conventionTransfersOwnership(convention: String) r: Bool` | argument is moved into the callee |
 | `ownershipTypeIsCopy(registry: SemanticDeclarationRegistry, ownerCanonical: String, typeIdentity: String) r: Int` | 1 Copy, 0 owned, -1 unresolved; `ownerCanonical` is the function or class whose generic parameters are in scope, or `""` |
 
 Limits to know: every element is one path `[]` (rule A4's index
-disjointness is the borrow checker's refinement); `Cast`, `?:` and `??`
+disjointness is the reference check's refinement); `Cast`, `?:` and `??`
 initialisers are shape 0 and therefore kind unknown; a projection of a call
 result (`f().x`) is shape 3 with path `""`.
 
@@ -240,7 +245,21 @@ types belong to T1 and go in the existing `semantic_registry.seen`.
 `class FunctionLiveness` (`names`, `declarationLines`, `declarationColumns`,
 `lastUseLines`, `lastUseColumns`) and
 `computeFunctionLiveness(function: FunctionNode) r: FunctionLiveness`.
-Only the borrow checker uses liveness; B may reshape that module freely.
+Only the reference check uses liveness; B may reshape that module freely.
+
+Rule A4 at run time: checker and code generation decide with one pure
+kernel function, `disjointnessCheckNeeded(left, right)`
+(ownership_rules.seen). For a direct call to a module-local function whose
+two parameters are written `ref`, two element arguments of one array with
+simple indexes that cannot be proved different are accepted, and
+`emitBorrowDisjointnessChecksState` (codegen/ir_call_args_driver.seen)
+emits `icmp eq` + `call @seen_borrow_panic_overlap(i, j)` before the call.
+Provably different indexes emit nothing. The runtime symbol is a weak
+definition in seen_runtime.c with the same message as
+`seen_link.c` on safety/runtime, which overrides it. Two live `ref`
+bindings, method calls and calls into other modules are still rejected.
+`collectBorrowDisjointnessRequests(...)` lists the accepted pairs.
+Function-type conventions are read with `functionTypeParameterConvention`.
 
 ### `typechecker/unsafe_checker.seen` (work item U)
 
@@ -259,9 +278,64 @@ produces an untracked raw address. Once the reference checker (work item B)
 gives `&x` a checked reference type, `&x` producing that reference must
 become safe, as in Rust; only a cast of it to a raw pointer stays unsafe.
 
+### `typechecker/convention_inference.seen` and the accessors (FEL-3127, ergonomics I0-I5, E9)
+
+Conventions are inferred from bodies when no word is written
+(`docs/design/safety-ergonomics.md` E1-E5). **Every checker and code
+generation must read parameter, receiver and result conventions only
+through the accessors in `ownership_rules.seen`**, never from the written
+word alone:
+
+| Function | Meaning |
+|---|---|
+| `conventionForParameter(canonical, index, declared) r: String` | written word, else inferred, else `"borrow"` |
+| `conventionForReceiver(canonical, declared) r: String` | same for the receiver |
+| `conventionForResult(canonical, declared) r: String` | written, else inferred `"borrow"`, else `""` (owned) |
+| `footprintOfMethod(canonical) r: String` | E9: `""` unknown, `"*"` any field, else `"r=a,b;w=c"` |
+| `conventionTableWord(canonical, slot)` | raw table: slot -1 receiver, -2 result, -3 footprint, 0.. parameter |
+
+`canonical` is the registry canonical name (`module::fn`,
+`module::Class.method`); `index` is the position in the declared parameter
+list. The table is solved in the parent (`inferConventionsForGraph` in
+`main_compiler.seen`) before any worker forks. Code generation marks a
+parameter consuming (`"|!name:i|"`) when it is written `own`/`move` or
+inferred `own` (`ir_decl_items.seen`). Drop and links work must use the
+same accessors (inferred `own` decides who drops) and
+`classIsInferredLinkable(canonical)` for the inferred linkable set (E7).
+
 ### `typechecker/region_checker.seen` (work item G)
 
-Existing file, not a stub. G rewrites it and adds its own call.
+Rewritten for rules R2-R5. It was outside the compiler's module graph before,
+so it now has a bridge import and a curated-list entry in `main_compiler.seen`
+like the stub modules.
+
+| Item | Meaning |
+|---|---|
+| `checkRegionsModule(program: ProgramNode, moduleName: String, file: String, registry: SemanticDeclarationRegistry) r: Array<SemanticDiagnostic>` | fifth call in `checkLexicalSemanticModule`; reports `E_REGION_ESCAPE`, `E_REGION_OUTER_MUTATION`, `E_REGION_DROP_TYPE` |
+| `resolveRegionBindings(program, moduleName, file, registry) r: RegionBindingTable` | which bindings of the module hold region-allocated values |
+| `RegionBindingTable.isRegionBound(ownerCanonical: String, name: String, line: Int, column: Int) r: Bool` | "is this binding region-allocated?" |
+| `RegionBindingTable.regionLevel(ownerCanonical, name, line, column) r: Int` | nesting level of the region that owns the value; `0` for the heap |
+
+The key is the one `LocalTypeTable` uses: the canonical name of the function
+(`module::name`, or `module::Class.method`), the binding name, and the line
+and column of the declaring statement (`let`, `var`, `if let`, `for`). A
+parameter is never region-bound. The ownership checker and the reference check call
+`resolveRegionBindings` once per module and skip move, drop and loan rules
+for a binding it reports: region-bound values are not dropped one by one and
+may alias freely (R2). The checker does not use `LocalTypeTable`; it resolves
+the types it needs (declared types, literals, constructors, fields, and
+return types of functions of the same module) itself and treats a value of
+unknown type as owned.
+
+Codegen (`codegen/ir_stmt_gen.seen`): a `region { }` block of a module that is
+not on the unmigrated list lowers to `seen_region_scope_enter`/`_exit`, with
+the exit on every edge out of the block; `outside { }` and `promote(v)` lower
+to `seen_region_outside_begin`/`_end`. A module on the list keeps the
+unrouted `__seen_region_create`/`push`/`pop`/`destroy` region.
+`regionRoutingActiveForCurrentModuleImpl()` answers which of the two applies
+and `regionFrameActiveCountImpl()` whether a region is open at the point
+being lowered; drop elaboration can use both to skip drops of region-bound
+bindings.
 
 ### `codegen/ir_drop_glue.seen` (work item D)
 

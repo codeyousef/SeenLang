@@ -263,6 +263,9 @@ class StatementNode {
     var loopBody: BlockNode
     var line: Int
     var column: Int
+    // Borrow binding marker: "" for let/var/for, "ref" for `ref x = place`
+    // and `for ref x in c`. See docs/design/safety-syntax-ast.md.
+    var bindingKind: String
 
     static fun new() r: StatementNode {
         return StatementNode{
@@ -278,7 +281,8 @@ class StatementNode {
             loopCondition: ParserExpressionNode.new(),
             loopBody: BlockNode.new(),
             line: 0,
-            column: 0
+            column: 0,
+            bindingKind: ""
         }
     }
 }
@@ -326,6 +330,7 @@ var g_uiSlotNames: Array<String> = Array<String>()
 var g_uiSlotBlocks: Array<BlockNode> = Array<BlockNode>()
 var g_uiTrailingBlockSuppressionDepth: Int = 0
 var g_parserRecoveryErrorCount: Int = 0
+var g_arrayBuilderTempId: Int = 0
 
 /// An exclusive session swaps the parser's UI scratch registries. The caller
 /// restores the previous views after lowering, before releasing its AST owner.
@@ -372,6 +377,184 @@ fun getParserRecoveryErrorCount() r: Int {
 
 fun recordParserRecoveryError() r: Void {
     g_parserRecoveryErrorCount = g_parserRecoveryErrorCount + 1
+}
+
+// ---- Safety syntax (FEL-3127): docs/design/safety-syntax-ast.md ----
+// Lexical nesting depth of `region` blocks; `outside` is only a statement
+// keyword while this is positive.
+var g_parserRegionDepth: Int = 0
+
+// `ref x = place`: an exclusive borrow binding (kind stays "Let").
+fun statementIsRefBinding(stmt: StatementNode) r: Bool {
+    return stmt.kind == "Let" and stmt.bindingKind == "ref"
+}
+
+// `for ref x in c`: the loop variable borrows each element exclusively.
+fun statementIsRefLoop(stmt: StatementNode) r: Bool {
+    return stmt.kind == "ForIn" and stmt.bindingKind == "ref"
+}
+
+fun conventionDecoratorValue(decorators: Array<AnnotationNode>,
+    name: String) r: String {
+    var i = 0
+    while i < decorators.length() {
+        let decorator = decorators[i]
+        if decorator.name == name and decorator.arguments.length() > 0 {
+            return decorator.arguments[0]
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+fun conventionPrefixOfTypeName(typeName: String) r: String {
+    if typeName.startsWith("borrow:") { return "borrow" }
+    if typeName.startsWith("ref:") { return "ref" }
+    if typeName.startsWith("own:") { return "own" }
+    if typeName.startsWith("move:") { return "move" }
+    return ""
+}
+
+// "", "borrow", "ref", "own" or "move" as written on the parameter.
+fun parameterConvention(param: ParamNode) r: String {
+    return conventionPrefixOfTypeName(param.paramType.typeName)
+}
+
+// Convention written on the receiver: `fun m(ref this)` (recorded as the
+// internal decorator receiver_convention) or the older typed form
+// `fun m(ref this: Foo)` (kept as the first parameter). "" when none.
+fun functionReceiverConvention(function: FunctionNode) r: String {
+    let recorded = conventionDecoratorValue(function.decorators,
+        "receiver_convention")
+    if recorded != "" {
+        return recorded
+    }
+    if function.params.length() > 0 {
+        let first = function.params[0]
+        if first.name == "this" {
+            return conventionPrefixOfTypeName(first.paramType.typeName)
+        }
+    }
+    return ""
+}
+
+// Parser-trace summary of the safety constructs in a block, in source order:
+// " ref:x", " for_ref:x", " region", " outside", " promote".
+fun appendSafetyShapeOfBlock(block: BlockNode, out: StringBuilder) r: Void {
+    var i = 0
+    while i < block.statements.length() {
+        let stmt = block.statements[i]
+        if statementIsRefBinding(stmt) {
+            out.append(" ref:" + stmt.variableName)
+        }
+        if statementIsRefLoop(stmt) {
+            out.append(" for_ref:" + stmt.variableName)
+        }
+        if stmt.kind == "Region" {
+            out.append(" region")
+        }
+        if stmt.kind == "IfLet" {
+            out.append(" if_let:" + stmt.variableName)
+        }
+        if stmt.kind == "Outside" {
+            out.append(" outside")
+        }
+        if stmt.initializer.kind == "Call" and stmt.initializer.callee == "promote" {
+            out.append(" promote")
+        }
+        appendSafetyShapeOfBlock(stmt.thenBranch, out)
+        appendSafetyShapeOfBlock(stmt.elseBranch, out)
+        appendSafetyShapeOfBlock(stmt.loopBody, out)
+        i = i + 1
+    }
+}
+
+fun parserStringArrayContains(values: Array<String>, value: String) r: Bool {
+    var i = 0
+    while i < values.length() {
+        if values[i] == value {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// Letters, digits, '_' and any byte of a multi-byte UTF-8 character.
+fun parserIsNameByte(b: Int) r: Bool {
+    if b >= 128 { return true }
+    if b >= 48 and b <= 57 { return true }
+    if b >= 65 and b <= 90 { return true }
+    if b >= 97 and b <= 122 { return true }
+    return b == 95
+}
+
+///
+Types every file can name without an import. Mirrors semanticIsBuiltinType and
+semanticBuiltinGenericArity in typechecker/semantic_registry.seen (the parser
+cannot import the typechecker). A receiver argument spelled like one of these
+is that type, never an implicit type parameter.
+///
+fun parserIsBuiltinTypeName(name: String) r: Bool {
+    if name == "Unit" or name == "Void" or name == "Never" or name == "Any" { return true }
+    if name == "Bool" or name == "Boolean" or name == "Char" { return true }
+    if name == "String" or name == "StringBuilder" { return true }
+    if name == "Int" or name == "UInt" or name == "Float" or name == "Byte" { return true }
+    if name == "Int8" or name == "Int16" or name == "Int32" or name == "Int64" { return true }
+    if name == "UInt8" or name == "UInt16" or name == "UInt32" or name == "UInt64" { return true }
+    if name == "Float32" or name == "Float64" { return true }
+    if name == "u8" or name == "u16" or name == "u32" or name == "u64" { return true }
+    if name == "i8" or name == "i16" or name == "i32" or name == "i64" { return true }
+    if name == "f32" or name == "f64" or name == "ptr" or name == "Ptr" { return true }
+    if name == "Array" or name == "List" or name == "Option" or name == "Optional" { return true }
+    if name == "Vec" or name == "Set" or name == "HashSet" or name == "Box" { return true }
+    if name == "Pointer" or name == "LinkedList" or name == "Buffer" { return true }
+    if name == "Result" or name == "Map" or name == "HashMap" or name == "Link" { return true }
+    if name == "Self" { return true }
+    return false
+}
+
+// Byte-wise Levenshtein distance, capped work for the typo hint.
+fun parserEditDistance(a: String, b: String) r: Int {
+    let la = a.length()
+    let lb = b.length()
+    if la > 64 or lb > 64 {
+        return 99
+    }
+    var previousRow = Array<Int>()
+    var j = 0
+    while j <= lb {
+        previousRow.push(j)
+        j = j + 1
+    }
+    var i = 1
+    while i <= la {
+        let currentRow = Array<Int>()
+        currentRow.push(i)
+        j = 1
+        while j <= lb {
+            var cost = 1
+            if a.byteAt(i - 1) == b.byteAt(j - 1) {
+                cost = 0
+            }
+            var best = previousRow[j] + 1
+            let insertCost = currentRow[j - 1] + 1
+            if insertCost < best { best = insertCost }
+            let replaceCost = previousRow[j - 1] + cost
+            if replaceCost < best { best = replaceCost }
+            currentRow.push(best)
+            j = j + 1
+        }
+        previousRow = currentRow
+        i = i + 1
+    }
+    return previousRow[lb]
+}
+
+// "borrow" or "ref" for `r: borrow T` / `r: ref T`, else "". The return
+// TypeNode itself never carries the prefix.
+fun functionReturnConvention(function: FunctionNode) r: String {
+    return conventionDecoratorValue(function.decorators, "return_convention")
 }
 
 fun ensureUiArgListId(expr: ParserExpressionNode) r: String {
@@ -715,6 +898,270 @@ class RealParser {
         return false
     }
 
+    // ---- Safety syntax helpers (docs/design/safety-syntax-ast.md) ----
+
+    fun peekTokenTypeStrAt(offset: Int) r: String {
+        let idx = this.current + offset
+        if idx >= this.tokens.length() {
+            return this.tokens[this.tokens.length() - 1].getType().toString()
+        }
+        return this.tokens[idx].getType().toString()
+    }
+
+    fun peekTokenLineAt(offset: Int) r: Int {
+        let idx = this.current + offset
+        if idx >= this.tokens.length() {
+            return this.tokens[this.tokens.length() - 1].getLine()
+        }
+        return this.tokens[idx].getLine()
+    }
+
+    // Syntax errors for the safety constructs travel inside the AST as
+    // marker items (itemType "SyntaxError": name is the code, importPath[0]
+    // the message), so they share the lifetime of the tree. The frontend
+    // turns them into diagnostics before any other pass sees the tree.
+    fun reportSafetySyntax(line: Int, column: Int, code: String,
+        message: String) r: Void {
+        recordParserRecoveryError()
+        let errorItem = ItemNode.new()
+        errorItem.itemType = "SyntaxError"
+        errorItem.name = code
+        errorItem.importPath.push(message)
+        errorItem.line = line
+        errorItem.column = column
+        this.currentProgram.items.push(errorItem)
+    }
+
+    fun reportSafetySyntaxAtCurrent(code: String, message: String) r: Void {
+        let at = peek()
+        reportSafetySyntax(at.getLine(), at.getColumn(), code, message)
+    }
+
+    ///
+    Canonical English convention word spelled by the token at `offset`, or "".
+    The words stay contextual: both the keyword token (any language) and the
+    plain English spelling are accepted, and callers decide from what follows
+    whether the word is a convention or an ordinary name.
+    ///
+    fun conventionWordAt(offset: Int) r: String {
+        let idx = this.current + offset
+        if idx >= this.tokens.length() - 1 {
+            return ""
+        }
+        let value = this.tokens[idx].getValue()
+        if value == "" {
+            return ""
+        }
+        if value == "borrow" { return "borrow" }
+        if value == "ref" { return "ref" }
+        if value == "own" { return "own" }
+        if value == "move" { return "move" }
+        let typeStr = this.tokens[idx].getType().toString()
+        if typeStr == SeenTokenType.KeywordBorrow.toString() { return "borrow" }
+        if typeStr == SeenTokenType.KeywordRef.toString() { return "ref" }
+        if typeStr == SeenTokenType.KeywordOwn.toString() { return "own" }
+        if typeStr == SeenTokenType.KeywordMove.toString() { return "move" }
+        return ""
+    }
+
+    // Consume a parameter convention. A convention must be followed by the
+    // parameter name; otherwise the word is itself the parameter name.
+    fun matchParamConvention() r: String {
+        let word = conventionWordAt(0)
+        if word == "" {
+            return ""
+        }
+        if not checkNameLikeTokenAt(1) {
+            return ""
+        }
+        advance()
+        if conventionWordAt(0) != "" and checkNameLikeTokenAt(1) {
+            reportSafetySyntaxAtCurrent("E_SYNTAX_CONVENTION",
+                "a parameter takes one convention (borrow, ref or own); remove the second one")
+            advance()
+        }
+        return word
+    }
+
+    // `this`/`self` with no type annotation: `fun m(ref this)`.
+    fun checkUntypedReceiverName() r: Bool {
+        if isAtEnd() {
+            return false
+        }
+        let value = peekTokenValue()
+        if value != "this" and value != "self" {
+            return false
+        }
+        let nextValue = peekAt(1).getValue()
+        return nextValue == "," or nextValue == ")"
+    }
+
+    // Record `fun m(<convention> this)` on this.lastFunction. The receiver
+    // stays implicit, so it is not added to the parameter list.
+    fun recordReceiverConventionField(convention: String) r: Void {
+        if this.lastFunction.params.length() > 0 {
+            reportSafetySyntaxAtCurrent("E_SYNTAX_RECEIVER",
+                "the receiver must be the first parameter: write (" + convention + " this, ...)")
+            advance()
+            return
+        }
+        if functionReceiverConvention(this.lastFunction) != "" {
+            reportSafetySyntaxAtCurrent("E_SYNTAX_RECEIVER",
+                "a method has one receiver; remove the second one")
+            advance()
+            return
+        }
+        advance()
+        let receiverNote = AnnotationNode.new("receiver_convention")
+        receiverNote.addArgument(convention)
+        this.lastFunction.decorators.push(receiverNote)
+    }
+
+    ///
+    `r: borrow T` / `r: ref T`. Called with the cursor on the first token of
+    a return type. The word is a convention only when a type starts after it
+    on the same line, so a type that is itself named `ref` still parses.
+    The convention is recorded on this.lastFunction; the type stays plain.
+    ///
+    fun parseReturnConventionField() r: Void {
+        let word = conventionWordAt(0)
+        if word == "" {
+            return
+        }
+        if peekTokenLineAt(1) != peekTokenLineAt(0) {
+            return
+        }
+        let nextValue = peekAt(1).getValue()
+        if nextValue == "where" {
+            return
+        }
+        if nextValue != "(" and nextValue != "[" and not isIdentifierLikeTokenValue(nextValue) {
+            return
+        }
+        if word == "own" or word == "move" {
+            reportSafetySyntaxAtCurrent("E_SYNTAX_RETURN_CONVENTION",
+                "a return type takes borrow or ref only; a plain return type already hands the value to the caller")
+            advance()
+            return
+        }
+        advance()
+        let returnNote = AnnotationNode.new("return_convention")
+        returnNote.addArgument(word)
+        this.lastFunction.decorators.push(returnNote)
+    }
+
+    ///
+    Statement start `ref NAME = place` or `ref NAME: T = place`. Also true
+    for a bare `ref NAME` at the end of a line so the missing initialiser is
+    reported. `ref = 1`, `ref.f` and `ref(x)` stay ordinary expressions.
+    ///
+    fun checkRefBindingStart() r: Bool {
+        if conventionWordAt(0) != "ref" {
+            return false
+        }
+        if peekTokenLineAt(1) != peekTokenLineAt(0) {
+            return false
+        }
+        if not checkNameLikeTokenAt(1) {
+            return false
+        }
+        let afterValue = peekAt(2).getValue()
+        if afterValue == "=" or afterValue == ":" {
+            return true
+        }
+        if afterValue == "}" or afterValue == ";" {
+            return true
+        }
+        return peekTokenLineAt(2) != peekTokenLineAt(1)
+    }
+
+    // Shape checks the parser can decide alone; the borrow checker owns the
+    // rest (design 3.9).
+    fun validateRefBindingInitializer(initKind: String, line: Int,
+        column: Int, name: String) r: Void {
+        if initKind == "None" {
+            reportSafetySyntax(line, column, "E_SYNTAX_REF_BINDING",
+                "ref binding '" + name + "' needs a place to borrow: write ref " + name + " = place")
+            return
+        }
+        if initKind == "Literal" {
+            reportSafetySyntax(line, column, "E_SYNTAX_REF_BINDING",
+                "ref binding '" + name + "' cannot borrow a literal; a literal is a temporary, use let")
+        }
+    }
+
+    // `for ref NAME in ...`. `for ref in xs` keeps `ref` as the loop variable.
+    fun matchForRefPrefix() r: Bool {
+        if conventionWordAt(0) != "ref" {
+            return false
+        }
+        if not checkNameLikeTokenAt(1) {
+            return false
+        }
+        if peekTokenTypeStrAt(1) == SeenTokenType.KeywordIn.toString() {
+            return false
+        }
+        if peekAt(1).getValue() == "in" {
+            return false
+        }
+        advance()
+        if peekTokenTypeStrAt(1) != SeenTokenType.KeywordIn.toString() {
+            reportSafetySyntax(peekTokenLineAt(0), peek().getColumn(),
+                "E_SYNTAX_FOR_REF",
+                "expected 'in' after the loop variable: write for ref NAME in collection")
+        }
+        return true
+    }
+
+    // True when a class, struct or data type of this name was declared in
+    // this file before the current position.
+    fun declaredClassNameBeforeHere(name: String) r: Bool {
+        var i = 0
+        while i < this.currentProgram.items.length() {
+            let item = this.currentProgram.items[i]
+            if item.itemType == "Class" or item.itemType == "Data" {
+                if item.name == name {
+                    return true
+                }
+            }
+            i = i + 1
+        }
+        return false
+    }
+
+    // `outside` and its opening brace on one line, lexically inside a region.
+    fun checkOutsideBlockStart() r: Bool {
+        if g_parserRegionDepth <= 0 {
+            return false
+        }
+        if isAtEnd() {
+            return false
+        }
+        if peekTokenValue() != "outside" {
+            return false
+        }
+        if peekTokenLineAt(1) != peekTokenLineAt(0) {
+            return false
+        }
+        return peekAt(1).getValue() == "{"
+    }
+
+    // Parse an outside block; the cursor is on `outside`.
+    fun parseOutsideStatement() r: StatementNode {
+        let startTok = advance()
+        let stmt = StatementNode.new()
+        stmt.kind = "Outside"
+        stmt.line = startTok.getLine()
+        stmt.column = startTok.getColumn()
+        consume(SeenTokenType.LeftBrace, "Expected '{' after outside")
+        let savedRegionDepth = g_parserRegionDepth
+        g_parserRegionDepth = 0
+        parseBlockIntoField()
+        g_parserRegionDepth = savedRegionDepth
+        stmt.thenBranch = this.lastParsedBlock
+        return stmt
+    }
+
     fun looksLikeIntegerLiteral(tokenValue: String) r: Bool {
         if tokenValue == "" {
             return false
@@ -923,6 +1370,7 @@ class RealParser {
     `pendingDecorators` and attached to the next declaration that follows.
     ///
     fun parse() r: ProgramNode {
+        g_parserRegionDepth = 0
         this.currentProgram = ProgramNode.new()
         this.pendingDecorators = Array<AnnotationNode>()
         this.pendingSealedModifier = 0
@@ -1182,7 +1630,7 @@ class RealParser {
                 if dataStructPeek.getType() == SeenTokenType.KeywordStruct {
                     advance()   // consume 'data'
                     advance()   // consume 'struct'
-                    parseDataStructItemInto()
+                    parseClassItemInto()
                     continue
                 }
             }
@@ -1340,6 +1788,7 @@ class RealParser {
 
         refineTopLevelGlobalTypes()
         // trace.toString())
+        resolveImplicitReceiverTypeParameters()
         return this.currentProgram
     }
 
@@ -1349,6 +1798,7 @@ class RealParser {
     full statement/expression trees just to register signatures.
     ///
     fun parseDeclarationsOnly() r: ProgramNode {
+        g_parserRegionDepth = 0
         this.currentProgram = ProgramNode.new()
         this.pendingDecorators = Array<AnnotationNode>()
         this.pendingSealedModifier = 0
@@ -1478,7 +1928,7 @@ class RealParser {
                 if dataStructPeek.getType() == SeenTokenType.KeywordStruct {
                     advance()
                     advance()
-                    parseDataStructItemInto()
+                    parseClassDeclarationItemInto()
                     continue
                 }
             }
@@ -1538,6 +1988,7 @@ class RealParser {
             advance()
         }
 
+        resolveImplicitReceiverTypeParameters()
         return this.currentProgram
     }
 
@@ -1734,12 +2185,336 @@ class RealParser {
         return kind == SeenTokenType.Dot.toString()
     }
 
-    fun skipReceiverTypeArgumentsIfPresent() r: Void {
-        if receiverTypeArgumentsFollowedByDot() {
-            let end = genericArgumentsEndOffset()
-            var offset = 0
-            while offset <= end { advance(); offset = offset + 1 }
+    ///
+    Bounded lookahead over an extension receiver's type arguments. Unlike
+    genericArgumentsEndOffset it also accepts bounds (Array<T: Ord + Eq>), which
+    are only meaningful in this position. Returns the offset of the closing
+    '>' or -1.
+    ///
+    fun receiverArgumentsEndOffset() r: Int {
+        if not checkToken(SeenTokenType.LessThan) { return -1 }
+        var depth = 0
+        var offset = 0
+        while offset < 256 {
+            let kind = peekTokenTypeStrAt(offset)
+            if kind == SeenTokenType.LessThan.toString() {
+                depth = depth + 1
+                if depth > 64 { return -1 }
+            } else if kind == SeenTokenType.GreaterThan.toString() {
+                depth = depth - 1
+            } else if kind == SeenTokenType.RightShift.toString() {
+                depth = depth - 2
+            } else {
+                var valid = kind == SeenTokenType.Identifier.toString()
+                if not valid and checkNameLikeTokenAt(offset) { valid = true }
+                if kind == SeenTokenType.IntegerLiteral.toString() { valid = true }
+                if kind == SeenTokenType.Comma.toString() { valid = true }
+                if kind == SeenTokenType.Dot.toString() { valid = true }
+                if kind == SeenTokenType.Multiply.toString() { valid = true }
+                if kind == SeenTokenType.KeywordConst.toString() { valid = true }
+                if kind == SeenTokenType.Colon.toString() { valid = true }
+                if kind == SeenTokenType.Plus.toString() { valid = true }
+                if not valid { return -1 }
+            }
+            if depth < 0 { return -1 }
+            if depth == 0 { return offset }
+            offset = offset + 1
         }
+        return -1
+    }
+
+    ///
+    Extension receiver type arguments: `fun Box<T>.get()`. Each top-level
+    argument that is a bare name, optionally with bounds, is recorded as an
+    internal receiver_type_argument decorator (arguments: name, modifier).
+    resolveImplicitReceiverTypeParameters decides at the end of the parse
+    which of them declare type parameters (design F10, safety-ergonomics 10.3).
+    ///
+    fun recordReceiverTypeArgumentsInto(decorators: Array<AnnotationNode>) r: Void {
+        let end = receiverArgumentsEndOffset()
+        if end < 0 {
+            return
+        }
+        if peekTokenTypeStrAt(end + 1) != SeenTokenType.Dot.toString() {
+            return
+        }
+        advance()
+        var offset = 1
+        var depth = 1
+        var argStart = true
+        while offset < end {
+            let kind = peekTokenTypeStrAt(0)
+            if depth == 1 and kind == SeenTokenType.Comma.toString() {
+                argStart = true
+                advance()
+                offset = offset + 1
+                continue
+            }
+            if depth == 1 and argStart and checkNameLikeToken() {
+                let nextKind = peekTokenTypeStrAt(1)
+                let closesArg = nextKind == SeenTokenType.Comma.toString() or
+                    nextKind == SeenTokenType.GreaterThan.toString() or
+                    nextKind == SeenTokenType.RightShift.toString()
+                if closesArg or nextKind == SeenTokenType.Colon.toString() {
+                    let argName = advance().getValue()
+                    offset = offset + 1
+                    var bounds = ""
+                    if checkToken(SeenTokenType.Colon) {
+                        advance()
+                        offset = offset + 1
+                        while offset < end and not checkToken(SeenTokenType.Comma) {
+                            if checkNameLikeToken() {
+                                if bounds != "" { bounds = bounds + "+" }
+                                bounds = bounds + advance().getValue()
+                            } else {
+                                advance()
+                            }
+                            offset = offset + 1
+                        }
+                    }
+                    var argModifier = ""
+                    if bounds != "" {
+                        argModifier = "bound:" + bounds
+                    }
+                    let receiverArg = AnnotationNode.new("receiver_type_argument")
+                    receiverArg.addArgument(argName)
+                    receiverArg.addArgument(argModifier)
+                    decorators.push(receiverArg)
+                    argStart = false
+                    continue
+                }
+            }
+            argStart = false
+            if kind == SeenTokenType.LessThan.toString() {
+                depth = depth + 1
+            }
+            if kind == SeenTokenType.GreaterThan.toString() {
+                depth = depth - 1
+            }
+            if kind == SeenTokenType.RightShift.toString() {
+                depth = depth - 2
+            }
+            advance()
+            offset = offset + 1
+        }
+        // closing '>'
+        advance()
+    }
+
+    // Type names the parser can see in this file: declarations and names
+    // imported by an explicit symbol list.
+    fun collectFileTypeNames(names: Array<String>) r: Void {
+        var i = 0
+        while i < this.currentProgram.items.length() {
+            let item = this.currentProgram.items[i]
+            if item.itemType == "Class" or item.itemType == "Enum" or item.itemType == "Data" {
+                names.push(item.name)
+            }
+            if item.itemType == "Import" {
+                var si = 0
+                while si < item.importSymbols.length() {
+                    let symbol = item.importSymbols[si]
+                    names.push(symbol.name)
+                    if symbol.alias != "" {
+                        names.push(symbol.alias)
+                    }
+                    si = si + 1
+                }
+            }
+            i = i + 1
+        }
+    }
+
+    ///
+    F10a: a receiver type argument that names no type visible in this file
+    declares a type parameter of the extension, as `T` inside `class Box<T>`.
+    The decision is made here, on the AST, so the checker and codegen read the
+    same generic_parameter decorators (checker results cannot reach codegen).
+    An implicit parameter used nowhere else in the function is most likely a
+    misspelt type and gets W_EXTENSION_TYPE_PARAMETER.
+    ///
+    fun resolveImplicitReceiverTypeParameters() r: Void {
+        let typeNames = Array<String>()
+        collectFileTypeNames(typeNames)
+        var i = 0
+        while i < this.currentProgram.items.length() {
+            let item = this.currentProgram.items[i]
+            if item.itemType == "Function" {
+                resolveImplicitReceiverTypeParametersOf(item.function, typeNames)
+            }
+            i = i + 1
+        }
+    }
+
+    fun resolveImplicitReceiverTypeParametersOf(function: FunctionNode,
+        typeNames: Array<String>) r: Void {
+        let declared = Array<String>()
+        var di = 0
+        while di < function.decorators.length() {
+            let decorator = function.decorators[di]
+            if decorator.name == "generic_parameter" and decorator.arguments.length() > 0 {
+                declared.push(decorator.arguments[0])
+            }
+            di = di + 1
+        }
+        let implicitNames = Array<String>()
+        let implicitModifiers = Array<String>()
+        di = 0
+        while di < function.decorators.length() {
+            let decorator = function.decorators[di]
+            if decorator.name == "receiver_type_argument" and decorator.arguments.length() > 1 {
+                let argName = decorator.arguments[0]
+                if not parserStringArrayContains(declared, argName) and
+                    not parserStringArrayContains(typeNames, argName) and
+                    not parserIsBuiltinTypeName(argName) {
+                    implicitNames.push(argName)
+                    implicitModifiers.push(decorator.arguments[1])
+                    declared.push(argName)
+                }
+            }
+            di = di + 1
+        }
+        if implicitNames.length() == 0 {
+            return
+        }
+        // Receiver parameters come first, as in `fun <T> Box<T>.map<U>`, so
+        // explicit type arguments at call sites bind in the same order.
+        let reordered = Array<AnnotationNode>()
+        var ni = 0
+        while ni < implicitNames.length() {
+            recordGenericParameterDecorator(reordered, implicitNames[ni],
+                implicitModifiers[ni])
+            ni = ni + 1
+        }
+        di = 0
+        while di < function.decorators.length() {
+            reordered.push(function.decorators[di])
+            di = di + 1
+        }
+        function.decorators = reordered
+        traceParsedFunctionShape("receiver-generics", function)
+        ni = 0
+        while ni < implicitNames.length() {
+            if not functionMentionsTypeName(function, implicitNames[ni]) {
+                let warning = AnnotationNode.new("parser_warning")
+                warning.addArgument("W_EXTENSION_TYPE_PARAMETER")
+                warning.addArgument(extensionTypeParameterMessage(implicitNames[ni], typeNames))
+                warning.addArgument(function.line.toString())
+                warning.addArgument(function.column.toString())
+                function.decorators.push(warning)
+            }
+            ni = ni + 1
+        }
+    }
+
+    fun extensionTypeParameterMessage(name: String, typeNames: Array<String>) r: String {
+        let tick = "`"
+        var message = tick + name + tick + " is not a type here, so it is a type parameter"
+        let suggestion = closestTypeName(name, typeNames)
+        if suggestion != "" {
+            return message + "; did you mean " + tick + suggestion + tick + "?"
+        }
+        return message + "; declare or import the type if one was meant"
+    }
+
+    fun closestTypeName(name: String, typeNames: Array<String>) r: String {
+        var best = ""
+        var bestDistance = 3
+        var i = 0
+        while i < typeNames.length() {
+            let distance = parserEditDistance(name, typeNames[i])
+            if distance < bestDistance {
+                best = typeNames[i]
+                bestDistance = distance
+            }
+            i = i + 1
+        }
+        return best
+    }
+
+    // True when typeName mentions name as a whole word, e.g. "Box<T>" has T.
+    fun typeTextMentionsName(typeName: String, name: String) r: Bool {
+        if name == "" or typeName.length() < name.length() {
+            return false
+        }
+        var start = 0
+        while start + name.length() <= typeName.length() {
+            let found = typeName.indexOf(name, start)
+            if found < 0 {
+                return false
+            }
+            let endPos = found + name.length()
+            var leftOk = found == 0
+            if not leftOk {
+                leftOk = not parserIsNameByte(typeName.byteAt(found - 1))
+            }
+            var rightOk = endPos == typeName.length()
+            if not rightOk {
+                rightOk = not parserIsNameByte(typeName.byteAt(endPos))
+            }
+            if leftOk and rightOk {
+                return true
+            }
+            start = found + 1
+        }
+        return false
+    }
+
+    fun functionMentionsTypeName(function: FunctionNode, name: String) r: Bool {
+        if typeTextMentionsName(function.returnType.typeName, name) {
+            return true
+        }
+        var pi = 0
+        while pi < function.params.length() {
+            if typeTextMentionsName(function.params[pi].paramType.typeName, name) {
+                return true
+            }
+            pi = pi + 1
+        }
+        var di = 0
+        while di < function.decorators.length() {
+            let decorator = function.decorators[di]
+            if decorator.name == "generic_parameter" and decorator.arguments.length() > 1 {
+                if typeTextMentionsName(decorator.arguments[1], name) {
+                    return true
+                }
+            }
+            di = di + 1
+        }
+        return blockMentionsTypeName(function.body, name)
+    }
+
+    fun blockMentionsTypeName(block: BlockNode, name: String) r: Bool {
+        var i = 0
+        while i < block.statements.length() {
+            let stmt = block.statements[i]
+            if typeTextMentionsName(stmt.variableType.typeName, name) { return true }
+            if expressionMentionsTypeName(stmt.initializer, name) { return true }
+            if expressionMentionsTypeName(stmt.expression, name) { return true }
+            if expressionMentionsTypeName(stmt.returnValue, name) { return true }
+            if blockMentionsTypeName(stmt.thenBranch, name) { return true }
+            if blockMentionsTypeName(stmt.elseBranch, name) { return true }
+            if blockMentionsTypeName(stmt.loopBody, name) { return true }
+            i = i + 1
+        }
+        return false
+    }
+
+    fun expressionMentionsTypeName(expr: ParserExpressionNode, name: String) r: Bool {
+        if typeTextMentionsName(expr.literalType, name) { return true }
+        if expr.kind == "Cast" and typeTextMentionsName(expr.literalValue, name) { return true }
+        if typeTextMentionsName(expr.callee, name) { return true }
+        var i = 0
+        while i < expr.operands.length() {
+            if expressionMentionsTypeName(expr.operands[i], name) { return true }
+            i = i + 1
+        }
+        i = 0
+        while i < expr.arguments.length() {
+            if expressionMentionsTypeName(expr.arguments[i], name) { return true }
+            i = i + 1
+        }
+        return false
     }
 
     fun skipFunctionBodyAndMarkDeclaration() r: Bool {
@@ -1752,40 +2527,6 @@ class RealParser {
             return true
         }
         return false
-    }
-
-    fun skipExpressionTailAndMarkDeclaration() r: Void {
-        var parenDepth = 0
-        var bracketDepth = 0
-        var braceDepth = 0
-        while not isAtEnd() {
-            if checkToken(SeenTokenType.Semicolon) and parenDepth == 0 and bracketDepth == 0 and braceDepth == 0 {
-                advance()
-                break
-            }
-            if checkToken(SeenTokenType.RightBrace) and parenDepth == 0 and bracketDepth == 0 and braceDepth == 0 {
-                break
-            }
-            if matchTokenStr(SeenTokenType.LeftParen) {
-                parenDepth = parenDepth + 1
-            } else if matchTokenStr(SeenTokenType.RightParen) {
-                if parenDepth > 0 { parenDepth = parenDepth - 1 }
-            } else if matchTokenStr(SeenTokenType.LeftBracket) {
-                bracketDepth = bracketDepth + 1
-            } else if matchTokenStr(SeenTokenType.RightBracket) {
-                if bracketDepth > 0 { bracketDepth = bracketDepth - 1 }
-            } else if matchTokenStr(SeenTokenType.LeftBrace) {
-                braceDepth = braceDepth + 1
-            } else if matchTokenStr(SeenTokenType.RightBrace) {
-                if braceDepth > 0 { braceDepth = braceDepth - 1 }
-            } else {
-                advance()
-            }
-        }
-        let dummyStmt = StatementNode.new()
-        dummyStmt.kind = "DeclarationBody"
-        this.lastFunction.body = BlockNode.new()
-        this.lastFunction.body.statements.push(dummyStmt)
     }
 
     fun skipDeclarationHeaderAndBody() r: Void {
@@ -2578,7 +3319,7 @@ class RealParser {
         func.column = nameToken.getColumn()
         // Handle data type method syntax: fun TypeName.methodName() -> TypeName_methodName
         var funcName = nameToken.getValue()
-        skipReceiverTypeArgumentsIfPresent()
+        recordReceiverTypeArgumentsInto(func.decorators)
         if matchTokenStr(SeenTokenType.Dot) {
             let methodToken = consume(SeenTokenType.Identifier, "Expected method name after dot")
             funcName = funcName + "_" + methodToken.getValue()
@@ -2674,7 +3415,7 @@ class RealParser {
         this.lastFunction.column = nameToken.getColumn()
         // Handle data type method syntax: fun TypeName.methodName() -> TypeName_methodName
         var funcName = nameToken.getValue()
-        skipReceiverTypeArgumentsIfPresent()
+        recordReceiverTypeArgumentsInto(this.lastFunction.decorators)
         if matchTokenStr(SeenTokenType.Dot) {
             let methodToken = consume(SeenTokenType.Identifier, "Expected method name after dot")
             funcName = funcName + "_" + methodToken.getValue()
@@ -2699,23 +3440,11 @@ class RealParser {
             resolvedReturnTypeNullable = this.lastParsedTypeNullable
         }
 
-        // Check for '=>' fat-arrow single-expression body (= followed by >)
+        // Single-expression body: `= expr` (Kotlin) or `=> expr`
         var fatArrowBody = false
         if checkToken(SeenTokenType.Equal) {
-            let fatArrPeek = peekAt(1)
-            if fatArrPeek.getValue() == ">" {
-                advance()   // consume '='
-                advance()   // consume '>'
-                let arrowBodyExpr = parseExpression()
-                let arrowRetStmt = StatementNode.new()
-                arrowRetStmt.kind = "Return"
-                arrowRetStmt.line = nameToken.getLine()
-                arrowRetStmt.column = nameToken.getColumn()
-                arrowRetStmt.returnValue = arrowBodyExpr
-                this.lastFunction.body = BlockNode.new()
-                this.lastFunction.body.statements.push(arrowRetStmt)
-                fatArrowBody = true
-            }
+            parseExpressionBodyIntoLastFunction()
+            fatArrowBody = true
         }
 
         var bodyParsed = false
@@ -2783,7 +3512,7 @@ class RealParser {
         this.lastFunction.column = nameToken.getColumn()
 
         var funcName = nameToken.getValue()
-        skipReceiverTypeArgumentsIfPresent()
+        recordReceiverTypeArgumentsInto(this.lastFunction.decorators)
         if matchTokenStr(SeenTokenType.Dot) {
             let methodToken = consume(SeenTokenType.Identifier, "Expected method name after dot")
             funcName = funcName + "_" + methodToken.getValue()
@@ -2803,19 +3532,8 @@ class RealParser {
         }
 
         var bodyHandled = false
-        if checkToken(SeenTokenType.Equal) {
-            let fatArrPeek = peekAt(1)
-            if fatArrPeek.getValue() == ">" {
-                advance()
-                advance()
-                skipExpressionTailAndMarkDeclaration()
-                bodyHandled = true
-            }
-        }
-        if not bodyHandled {
-            if skipFunctionBodyAndMarkDeclaration() {
-                bodyHandled = true
-            }
+        if skipAnyFunctionBodyAndMarkDeclaration() {
+            bodyHandled = true
         }
         if not bodyHandled {
             this.lastFunction.body = BlockNode.new()
@@ -2939,18 +3657,14 @@ class RealParser {
                 break
             }
             // Check for move/borrow/ref/own ownership qualifier
-            var paramOwnership = ""
-            if matchNameValue("move") {
-                paramOwnership = "move"
-            }
-            if paramOwnership == "" and matchNameValue("borrow") {
-                paramOwnership = "borrow"
-            }
-            if paramOwnership == "" and matchNameValue("ref") {
-                paramOwnership = "ref"
-            }
-            if paramOwnership == "" and matchNameValue("own") {
-                paramOwnership = "own"
+            var paramOwnership = matchParamConvention()
+            // Receiver convention without a type: fun m(ref this)
+            if paramOwnership != "" and checkUntypedReceiverName() {
+                recordReceiverConventionField(paramOwnership)
+                if checkToken(SeenTokenType.Comma) {
+                    advance()
+                }
+                continue
             }
             // Parameter names are name-like even when they spell `r`.
             // Return types are parsed only after the closing parenthesis,
@@ -3144,6 +3858,7 @@ class RealParser {
                                 this.lastFunction.returnType = parsedScratchTypeNode()
                             }
                             this.lastFunction.isStatic = true
+                            traceParsedFunctionShape("method", this.lastFunction)
                             classNode.methods.push(this.lastFunction)
                         }
                         classTokenHandled = true
@@ -3217,6 +3932,7 @@ class RealParser {
                             this.lastFunction.returnType = parsedScratchTypeNode()
                         }
                         this.lastFunction.isStatic = false
+                        traceParsedFunctionShape("method", this.lastFunction)
                         classNode.methods.push(this.lastFunction)
                         // trace
                         classTokenHandled = true
@@ -3312,6 +4028,9 @@ class RealParser {
         // Skip generic type parameters if present (e.g., class BTreeMap<K, V> { ... })
         parseGenericParametersInto(classNode.decorators)
 
+        // Kotlin-style primary constructor: class Point(let x: Float, var y: Float)
+        let hasPrimaryHeader = parsePrimaryConstructorInto(classNode, false)
+
         // Parse optional 'extends ParentClass' clause
         if checkToken(SeenTokenType.KeywordExtends) {
             advance()  // consume 'extends'
@@ -3376,6 +4095,9 @@ class RealParser {
                         field.line = fieldName.getLine()
                         field.column = fieldName.getColumn()
                         classNode.fields.push(field)
+                        if matchTokenStr(SeenTokenType.Equal) {
+                            parseFieldDefaultInto(classNode, field, false)
+                        }
                         // trace
                         classIntoTokenHandled = true
                     }
@@ -3404,12 +4126,7 @@ class RealParser {
                                 resolvedReturnTypeNameInto = this.lastParsedTypeName
                                 resolvedReturnTypeNullableInto = this.lastParsedTypeNullable
                             }
-                            if matchTokenStr(SeenTokenType.LeftBrace) {
-                                parseBlockIntoField()
-                                adoptFunctionBody(this.lastFunction, this.lastParsedBlock)
-                            } else {
-                                this.lastFunction.body = BlockNode.new()
-                            }
+                            parseFunctionBodyIntoLastFunction()
                             applyPendingFunctionParamTypes()
                             if resolvedReturnTypeNameInto != "Unknown" {
                                 this.lastParsedTypeName = resolvedReturnTypeNameInto
@@ -3417,6 +4134,7 @@ class RealParser {
                                 this.lastFunction.returnType = parsedScratchTypeNode()
                             }
                             this.lastFunction.isStatic = true
+                            traceParsedFunctionShape("method", this.lastFunction)
                             classNode.methods.push(this.lastFunction)
                         }
                         classIntoTokenHandled = true
@@ -3489,12 +4207,7 @@ class RealParser {
                             resolvedReturnTypeNameInto2 = this.lastParsedTypeName
                             resolvedReturnTypeNullableInto2 = this.lastParsedTypeNullable
                         }
-                        if matchTokenStr(SeenTokenType.LeftBrace) {
-                            parseBlockIntoField()
-                            adoptFunctionBody(this.lastFunction, this.lastParsedBlock)
-                        } else {
-                            this.lastFunction.body = BlockNode.new()
-                        }
+                        parseFunctionBodyIntoLastFunction()
                         applyPendingFunctionParamTypes()
                         if resolvedReturnTypeNameInto2 != "Unknown" {
                             this.lastParsedTypeName = resolvedReturnTypeNameInto2
@@ -3508,6 +4221,7 @@ class RealParser {
                         if sawAsyncInto == 1 {
                             this.lastFunction.isAsync = true
                         }
+                        traceParsedFunctionShape("method", this.lastFunction)
                         classNode.methods.push(this.lastFunction)
                         classIntoTokenHandled = true
                     }
@@ -3536,6 +4250,9 @@ class RealParser {
                                 bareField.line = bareFieldName.getLine()
                                 bareField.column = bareFieldName.getColumn()
                                 classNode.fields.push(bareField)
+                                if matchTokenStr(SeenTokenType.Equal) {
+                                    parseFieldDefaultInto(classNode, bareField, false)
+                                }
                                 if matchTokenStr(SeenTokenType.Semicolon) { }
                                 if matchTokenStr(SeenTokenType.Comma) { }
                                 classIntoTokenHandled = true
@@ -3565,7 +4282,13 @@ class RealParser {
                 }
             }
             consume(SeenTokenType.RightBrace, "Expected '}' after class body")
+        } else if hasPrimaryHeader {
+            if matchTokenStr(SeenTokenType.Semicolon) { }
         }
+        if hasPrimaryHeader {
+            checkPrimaryConstructorFieldsInto(classNode)
+        }
+        checkFieldDefaultOrderInto(classNode)
 
         // Push directly to this.currentProgram instead of returning
         this.currentProgram.items.push(ItemNode{
@@ -3602,8 +4325,322 @@ class RealParser {
         field.line = fieldName.getLine()
         field.column = fieldName.getColumn()
         classNode.fields.push(field)
+        if matchTokenStr(SeenTokenType.Equal) {
+            parseFieldDefaultInto(classNode, field, true)
+        }
         if matchTokenStr(SeenTokenType.Semicolon) { }
         if matchTokenStr(SeenTokenType.Comma) { }
+    }
+
+    ///
+    Field default value: `retries: Int = 3` in a class header or body.
+    The default becomes the static method `__seen_default_<field>` of the
+    class, with the field type as its result. Code generation calls it for
+    every construction (struct literal or positional constructor) that
+    omits the field, so the default is evaluated in the declaring module,
+    once per construction, and only when the field is not given.
+    The declaration-only pass parses the expression but keeps no body.
+    ///
+    fun parseFieldDefaultInto(classNode: ClassNode, field: ParamNode,
+        declarationOnly: Bool) r: Void {
+
+        let defaultExpr = parseExpression()
+        this.lastFunction = FunctionNode.new()
+        clearPendingFunctionReturnType()
+        clearPendingFunctionParamTypes()
+        this.lastFunction.name = "__seen_default_" + field.name
+        this.lastFunction.line = field.line
+        this.lastFunction.column = field.column
+        this.lastFunction.isStatic = true
+        let defaultType = TypeNode.new()
+        defaultType.typeName = field.paramType.typeName
+        defaultType.isNullable = field.paramType.isNullable
+        this.lastFunction.returnType = defaultType
+        // Every earlier field is a parameter, so a default may read them:
+        // class R(let w: Int, let area: Int = w * w)
+        var earlierIndex = 0
+        while earlierIndex < classNode.fields.length() - 1 {
+            let earlier = classNode.fields[earlierIndex]
+            if not earlier.name.startsWith("@") {
+                let earlierParam = ParamNode.new()
+                earlierParam.name = earlier.name
+                let earlierType = TypeNode.new()
+                earlierType.typeName = earlier.paramType.typeName
+                earlierType.isNullable = earlier.paramType.isNullable
+                earlierParam.paramType = earlierType
+                earlierParam.line = earlier.line
+                earlierParam.column = earlier.column
+                this.lastFunction.params.push(earlierParam)
+            }
+            earlierIndex = earlierIndex + 1
+        }
+        if declarationOnly {
+            let defaultStmt = StatementNode.new()
+            defaultStmt.line = field.line
+            defaultStmt.column = field.column
+            defaultStmt.kind = "DeclarationBody"
+            this.lastFunction.body = BlockNode.new()
+            this.lastFunction.body.statements.push(defaultStmt)
+        } else {
+            this.lastFunction.body = makeReturnBlock(defaultExpr, field.line,
+                field.column)
+        }
+        classNode.methods.push(this.lastFunction)
+    }
+
+    ///
+    Kotlin-style primary constructor header:
+        class Point(let x: Float, var y: Float = 0.0) { ...optional body... }
+    Each entry declares a field in order: `let` is immutable, `var` mutable,
+    and a bare `name: Type` behaves like a bare body field (as in
+    `data struct Color(r: Int, g: Int, b: Int)`). Defaults use
+    parseFieldDefaultInto. Construction stays `Point{x: 1.0, y: 2.0}` or
+    positional `Point(1.0, 2.0)`. Returns true when a header was present.
+    ///
+    fun parsePrimaryConstructorInto(classNode: ClassNode,
+        declarationOnly: Bool) r: Bool {
+
+        if not checkToken(SeenTokenType.LeftParen) {
+            return false
+        }
+        advance()
+        while not checkToken(SeenTokenType.RightParen) and not isAtEnd() {
+            if matchTokenStr(SeenTokenType.KeywordPub) { }
+            var headerMutable = false
+            if matchTokenStr(SeenTokenType.KeywordVar) {
+                headerMutable = true
+            } else if matchTokenStr(SeenTokenType.KeywordLet) {
+                headerMutable = false
+            }
+            if matchTokenStr(SeenTokenType.KeywordMut) {
+                headerMutable = true
+            }
+            let headerName = consume(SeenTokenType.Identifier,
+                "Expected field name in class header")
+            consume(SeenTokenType.Colon, "Expected ':' after field name")
+            let headerType = parseTypeNode()
+            let headerField = ParamNode.new()
+            headerField.name = headerName.getValue()
+            headerField.paramType = headerType
+            headerField.isMutable = headerMutable
+            headerField.line = headerName.getLine()
+            headerField.column = headerName.getColumn()
+            classNode.fields.push(headerField)
+            if matchTokenStr(SeenTokenType.Equal) {
+                parseFieldDefaultInto(classNode, headerField, declarationOnly)
+            }
+            if not matchTokenStr(SeenTokenType.Comma) {
+                break
+            }
+        }
+        consume(SeenTokenType.RightParen, "Expected ')' after class header")
+        classNode.decorators.push(AnnotationNode.new("primary_constructor"))
+        return true
+    }
+
+    // A default may only read fields declared before its own field (they are
+    // the parameters of its default method). A later field is reported here
+    // with a plain message and replaced by 0 so no second, vaguer
+    // unknown-binding error follows.
+    fun checkFieldDefaultOrderInto(classNode: ClassNode) r: Void {
+        var mi = 0
+        while mi < classNode.methods.length() {
+            let method = classNode.methods[mi]
+            if method.name.startsWith("__seen_default_") {
+                let ownField = method.name.substring(15, method.name.length())
+                var ownIndex = 0 - 1
+                var fi = 0
+                while fi < classNode.fields.length() {
+                    if classNode.fields[fi].name == ownField and ownIndex < 0 {
+                        ownIndex = fi
+                    }
+                    fi = fi + 1
+                }
+                if ownIndex >= 0 {
+                    var si = 0
+                    while si < method.body.statements.length() {
+                        checkDefaultStatementOrder(classNode, ownField, ownIndex,
+                            method.body.statements[si])
+                        si = si + 1
+                    }
+                }
+            }
+            mi = mi + 1
+        }
+    }
+
+    fun checkDefaultStatementOrder(classNode: ClassNode, ownField: String,
+        ownIndex: Int, stmt: StatementNode) r: Void {
+
+        checkDefaultExpressionOrder(classNode, ownField, ownIndex,
+            stmt.initializer, stmt.line, stmt.column)
+        checkDefaultExpressionOrder(classNode, ownField, ownIndex,
+            stmt.returnValue, stmt.line, stmt.column)
+        checkDefaultExpressionOrder(classNode, ownField, ownIndex,
+            stmt.expression, stmt.line, stmt.column)
+        var li = 0
+        while li < stmt.loopBody.statements.length() {
+            checkDefaultStatementOrder(classNode, ownField, ownIndex,
+                stmt.loopBody.statements[li])
+            li = li + 1
+        }
+    }
+
+    fun checkDefaultExpressionOrder(classNode: ClassNode, ownField: String,
+        ownIndex: Int, expr: ParserExpressionNode, line: Int, column: Int)
+        r: Void {
+
+        var usedName = ""
+        if expr.kind == "VarExpr" {
+            usedName = expr.variableName
+        }
+        if expr.kind == "MemberAccess" or expr.kind == "MethodCall" {
+            usedName = expr.literalValue
+        }
+        if usedName != "" {
+            var fi = ownIndex
+            while fi < classNode.fields.length() {
+                if classNode.fields[fi].name == usedName {
+                    let orderError = AnnotationNode.new("seen_parse_error")
+                    orderError.addArgument("E_DEFAULT_FIELD_ORDER")
+                    orderError.addArgument("the default of '" + ownField +
+                        "' uses field '" + usedName +
+                        "'; a default can only use fields declared before it, so move '" +
+                        usedName + "' earlier or compute the value without it")
+                    orderError.addArgument(line.toString())
+                    orderError.addArgument(column.toString())
+                    classNode.decorators.push(orderError)
+                    if expr.kind == "VarExpr" {
+                        expr.kind = "Literal"
+                        expr.literalValue = "0"
+                        expr.literalType = "Int"
+                        expr.variableName = ""
+                    }
+                    return
+                }
+                fi = fi + 1
+            }
+        }
+        var oi = 0
+        while oi < expr.operands.length() {
+            checkDefaultExpressionOrder(classNode, ownField, ownIndex,
+                expr.operands[oi], line, column)
+            oi = oi + 1
+        }
+        var ai = 0
+        while ai < expr.arguments.length() {
+            checkDefaultExpressionOrder(classNode, ownField, ownIndex,
+                expr.arguments[ai], line, column)
+            ai = ai + 1
+        }
+    }
+
+    ///
+    A header field declared again in the body is reported by the lexical
+    semantic pass through the `seen_parse_error` class decorator.
+    ///
+    fun checkPrimaryConstructorFieldsInto(classNode: ClassNode) r: Void {
+        var outer = 0
+        while outer < classNode.fields.length() {
+            var inner = outer + 1
+            while inner < classNode.fields.length() {
+                if classNode.fields[inner].name == classNode.fields[outer].name {
+                    let duplicate = AnnotationNode.new("seen_parse_error")
+                    duplicate.addArgument("E_DUPLICATE_FIELD")
+                    duplicate.addArgument("field '" + classNode.fields[outer].name +
+                        "' of '" + classNode.name +
+                        "' is declared twice; remove the body declaration or the header entry")
+                    duplicate.addArgument(classNode.fields[inner].line.toString())
+                    duplicate.addArgument(classNode.fields[inner].column.toString())
+                    classNode.decorators.push(duplicate)
+                    return
+                }
+                inner = inner + 1
+            }
+            outer = outer + 1
+        }
+    }
+
+    ///
+    Single-expression function body, as in Kotlin:
+        fun area() r: Float = this.w * this.h
+        fun area() r: Float => this.w * this.h
+    Called with the cursor on `=`. The body becomes `return <expr>`.
+    ///
+    fun parseExpressionBodyIntoLastFunction() r: Void {
+        let bodyTok = advance()
+        if checkToken(SeenTokenType.GreaterThan) {
+            advance()
+        }
+        let bodyExpr = parseExpression()
+        this.lastFunction.body = makeReturnBlock(bodyExpr, bodyTok.getLine(),
+            bodyTok.getColumn())
+        if matchTokenStr(SeenTokenType.Semicolon) { }
+    }
+
+    ///
+    Block `{ return value }` for expression bodies and field defaults; an
+    array builder value is lowered first (see expandArrayBuilderInto).
+    ///
+    fun makeReturnBlock(value: ParserExpressionNode, line: Int, column: Int)
+        r: BlockNode {
+
+        let returnBlock = BlockNode.new()
+        let returnStmt = StatementNode.new()
+        returnStmt.kind = "Return"
+        returnStmt.line = line
+        returnStmt.column = column
+        returnStmt.returnValue = value
+        if value.kind == "ArrayBuilder" {
+            g_arrayBuilderTempId = g_arrayBuilderTempId + 1
+            let builtName = "__seen_array_built_" + g_arrayBuilderTempId.toString()
+            let builtType = TypeNode.new()
+            if not expandArrayBuilderInto(returnBlock, value, builtName, "Let",
+                builtType, line, column) {
+                return returnBlock
+            }
+            returnStmt.returnValue = makeVariable(builtName)
+        }
+        returnBlock.statements.push(returnStmt)
+        return returnBlock
+    }
+
+    ///
+    Function or method body for the full parse: `{ block }`, `= expr`,
+    `=> expr`, or none (declaration).
+    ///
+    fun parseFunctionBodyIntoLastFunction() r: Void {
+        if checkToken(SeenTokenType.Equal) {
+            parseExpressionBodyIntoLastFunction()
+            return
+        }
+        if matchTokenStr(SeenTokenType.LeftBrace) {
+            parseBlockIntoField()
+            adoptFunctionBody(this.lastFunction, this.lastParsedBlock)
+            return
+        }
+        this.lastFunction.body = BlockNode.new()
+    }
+
+    ///
+    Declaration-only pass: skip a `{ block }` or a `= expr` / `=> expr`
+    body and mark the function as having a body.
+    ///
+    fun skipAnyFunctionBodyAndMarkDeclaration() r: Bool {
+        if checkToken(SeenTokenType.Equal) {
+            advance()
+            if checkToken(SeenTokenType.GreaterThan) {
+                advance()
+            }
+            let _ = parseExpression()
+            let dummyBodyStmt = StatementNode.new()
+            dummyBodyStmt.kind = "DeclarationBody"
+            this.lastFunction.body = BlockNode.new()
+            this.lastFunction.body.statements.push(dummyBodyStmt)
+            if matchTokenStr(SeenTokenType.Semicolon) { }
+            return true
+        }
+        return skipFunctionBodyAndMarkDeclaration()
     }
 
     fun parseOperatorMethodNameDeclarationOnly() r: String {
@@ -3645,7 +4682,7 @@ class RealParser {
             resolvedReturnTypeNullable = this.lastParsedTypeNullable
         }
 
-        if not skipFunctionBodyAndMarkDeclaration() {
+        if not skipAnyFunctionBodyAndMarkDeclaration() {
             this.lastFunction.body = BlockNode.new()
             if matchTokenStr(SeenTokenType.Semicolon) { }
         }
@@ -3659,6 +4696,7 @@ class RealParser {
         if sawAsyncFlag == 1 {
             this.lastFunction.isAsync = true
         }
+        traceParsedFunctionShape("method", this.lastFunction)
         classNode.methods.push(this.lastFunction)
     }
 
@@ -3672,6 +4710,8 @@ class RealParser {
         classNode.name = nameToken.getValue()
 
         parseGenericParametersInto(classNode.decorators)
+
+        let hasPrimaryHeader = parsePrimaryConstructorInto(classNode, true)
 
         if checkToken(SeenTokenType.KeywordExtends) {
             advance()
@@ -3803,6 +4843,11 @@ class RealParser {
                 }
             }
             consume(SeenTokenType.RightBrace, "Expected '}' after class body")
+        } else if hasPrimaryHeader {
+            if matchTokenStr(SeenTokenType.Semicolon) { }
+        }
+        if hasPrimaryHeader {
+            checkPrimaryConstructorFieldsInto(classNode)
         }
 
         let item = ItemNode.new()
@@ -3813,47 +4858,6 @@ class RealParser {
         item.line = nameToken.getLine()
         item.column = nameToken.getColumn()
         this.currentProgram.items.push(item)
-    }
-
-    fun parseDataStructItemInto() r: Void {
-        if isAtEnd() { return }
-        let nameToken = consume(SeenTokenType.Identifier, "Expected struct name")
-        let classNode = ClassNode.new()
-        classNode.name = nameToken.getValue()
-        applyPendingTypeModifiersToClass(classNode)
-
-        // Skip optional generic params <T, U>
-        parseGenericParametersInto(classNode.decorators)
-
-        // Parse parenthesized field list: (name: Type, ...)
-        if matchTokenStr(SeenTokenType.LeftParen) {
-            while not checkToken(SeenTokenType.RightParen) and not isAtEnd() {
-                let fn = consume(SeenTokenType.Identifier, "Expected field name")
-                consume(SeenTokenType.Colon, "Expected ':' after field name")
-                let ft = parseTypeNode()
-                let f = ParamNode.new()
-                f.name = fn.getValue()
-                f.paramType = ft
-                f.line = fn.getLine()
-                f.column = fn.getColumn()
-                classNode.fields.push(f)
-                if not matchTokenStr(SeenTokenType.Comma) { break }
-            }
-            consume(SeenTokenType.RightParen, "Expected ')'")
-        }
-        if matchTokenStr(SeenTokenType.Semicolon) { }
-
-        this.currentProgram.items.push(ItemNode{
-            itemType: "Class", name: classNode.name,
-            visibility: inferVisibility(classNode.name),
-            importPath: Array<String>(),
-            importSymbols: Array<ImportSymbolNode>(),
-            function: FunctionNode.new(),
-            classNode: classNode,
-            enumNode: EnumNode.new(),
-            line: nameToken.getLine(),
-            column: nameToken.getColumn()
-        })
     }
 
     fun parseEnumItem() r: ItemNode {
@@ -4087,14 +5091,8 @@ class RealParser {
     }
 
     fun parseParam() r: ParamNode {
-        // Check for move/borrow ownership qualifier before parameter name
-        var ownership = ""
-        if matchNameValue("move") {
-            ownership = "move"
-        }
-        if ownership == "" and matchNameValue("borrow") {
-            ownership = "borrow"
-        }
+        // Check for move/borrow/ref/own ownership qualifier before parameter name
+        var ownership = matchParamConvention()
         if not checkNameLikeToken() {
             recordParserRecoveryError()
             return ParamNode.new()
@@ -4147,6 +5145,7 @@ class RealParser {
             if tok.getValue() == "r" or tok.getValue() == "seen_std.builtins.r" {
                 advance() // consume "r"
                 if matchTokenStr(SeenTokenType.Colon) {
+                    parseReturnConventionField()
                     parseTypeNodeIntoScratch()
                     return
                 }
@@ -4154,11 +5153,13 @@ class RealParser {
         }
         // Also support arrow syntax for compatibility
         if matchTokenStr(SeenTokenType.Arrow) {
+            parseReturnConventionField()
             parseTypeNodeIntoScratch()
             return
         }
         // Support colon return type syntax: fun foo(): Int { ... }
         if matchTokenStr(SeenTokenType.Colon) {
+            parseReturnConventionField()
             parseTypeNodeIntoScratch()
             return
         }
@@ -4218,6 +5219,36 @@ class RealParser {
             if firstStmt.expression.kind != "" and firstStmt.expression.kind != "None" {
                 msg = msg + " expr=" + firstStmt.expression.kind
             }
+        }
+
+        // Generic parameters in declaration order, including implicit
+        // receiver parameters (F10a): " generics=[T U]".
+        var genericText = ""
+        var gi = 0
+        while gi < fn.decorators.length() {
+            let genericNote = fn.decorators[gi]
+            if genericNote.name == "generic_parameter" and genericNote.arguments.length() > 0 {
+                genericText = genericText + " " + genericNote.arguments[0]
+            }
+            gi = gi + 1
+        }
+        if genericText != "" {
+            msg = msg + " generics=[" + genericText + " ]"
+        }
+        // Safety syntax as recorded on the AST (docs/design/safety-syntax-ast.md)
+        let receiverConvention = functionReceiverConvention(fn)
+        if receiverConvention != "" {
+            msg = msg + " receiver=" + receiverConvention
+        }
+        let returnConvention = functionReturnConvention(fn)
+        if returnConvention != "" {
+            msg = msg + " returns=" + returnConvention
+        }
+        let safetyShape = StringBuilder.new()
+        appendSafetyShapeOfBlock(fn.body, safetyShape)
+        let safetyText = safetyShape.toString()
+        if safetyText != "" {
+            msg = msg + " safety=[" + safetyText + " ]"
         }
 
         traceParse(msg)
@@ -4348,6 +5379,20 @@ class RealParser {
         var signature = "("
         var parameterCount = 0
         while not isAtEnd() and not checkToken(SeenTokenType.RightParen) {
+            // A parameter type may carry a convention: `(ref Stats, Int) -> R`.
+            // It is spelled with the same prefix parameters use (`ref:T`),
+            // so a function type records how a call through it passes each
+            // argument. The word is a convention only when a type follows.
+            var parameterConvention = ""
+            let conventionWord = conventionWordAt(0)
+            if conventionWord != "" {
+                let afterWord = peekAt(1)
+                if checkNameLikeTokenAt(1) or
+                    afterWord.getType() == SeenTokenType.LeftParen {
+                    parameterConvention = conventionWord
+                    advance()
+                }
+            }
             let parameterStart = this.current
             parseTypeNodeIntoScratch()
             if this.lastParsedTypeName == "Unknown" or this.current == parameterStart {
@@ -4356,6 +5401,9 @@ class RealParser {
                 break
             }
             if parameterCount > 0 { signature = signature + "," }
+            if parameterConvention != "" {
+                signature = signature + parameterConvention + ":"
+            }
             signature = signature + this.lastParsedTypeName
             parameterCount = parameterCount + 1
             if not matchTokenStr(SeenTokenType.Comma) { break }
@@ -4563,7 +5611,11 @@ class RealParser {
         // T? is sugar for Option<T>
         if matchTokenStr(SeenTokenType.Question) {
             this.lastParsedTypeNullable = true
-            typeName = "Option<" + typeName + ">"
+            // Link<T>? stays Link<T> with the nullable flag: a link is one
+            // 64-bit value whose 0 is null, never an Option box.
+            if not typeName.startsWith("Link<") {
+                typeName = "Option<" + typeName + ">"
+            }
         }
 
         // : T ! ErrorType → Result<T, ErrorType>
@@ -4661,22 +5713,33 @@ class RealParser {
 
         if matchTokenStr(SeenTokenType.KeywordLet) {
             parseLetStatementField()
+            if expandStatementArrayBuilder() { return }
             this.currentBlock.statements.push(this.lastStatement)
             return
         }
         // 'const' treated as 'let' in statement context
         if matchTokenStr(SeenTokenType.KeywordConst) {
             parseLetStatementField()
+            if expandStatementArrayBuilder() { return }
             this.currentBlock.statements.push(this.lastStatement)
             return
         }
         if matchTokenStr(SeenTokenType.KeywordVar) {
             parseVarStatementField()
+            if expandStatementArrayBuilder() { return }
             this.currentBlock.statements.push(this.lastStatement)
+            return
+        }
+        // Borrow binding: ref x = place
+        if checkRefBindingStart() {
+            advance()
+            let refBindingStmt = parseRefBindingStatement()
+            this.currentBlock.statements.push(refBindingStmt)
             return
         }
         if matchTokenStr(SeenTokenType.KeywordReturn) {
             parseReturnStatementField()
+            if expandStatementArrayBuilder() { return }
             this.currentBlock.statements.push(this.lastStatement)
             return
         }
@@ -4766,14 +5829,19 @@ class RealParser {
             this.currentBlock.statements.push(regionStmt)
             return
         }
+        // outside block inside a region block
+        if checkOutsideBlockStart() {
+            let outsideStmt = parseOutsideStatement()
+            this.currentBlock.statements.push(outsideStmt)
+            return
+        }
         // unsafe block: consume keyword, parse body, set kind to "Unsafe"
         if matchTokenStr(SeenTokenType.KeywordUnsafe) {
             this.lastStatement.kind = "Unsafe"
             if matchTokenStr(SeenTokenType.LeftBrace) {
                 let unsafeBlock2 = BlockNode.new()
                 while not checkToken(SeenTokenType.RightBrace) and not isAtEnd() {
-                    let innerUnsafeStmt = parseStatement()
-                    unsafeBlock2.statements.push(innerUnsafeStmt)
+                    parseStatementIntoBlock(unsafeBlock2)
                 }
                 consume(SeenTokenType.RightBrace, "Expected '}' after unsafe block")
                 this.lastStatement.thenBranch = unsafeBlock2
@@ -4792,8 +5860,7 @@ class RealParser {
                 advance()
                 let deferBlock = BlockNode.new()
                 while not checkToken(SeenTokenType.RightBrace) and not isAtEnd() {
-                    let deferStmt = parseStatement()
-                    deferBlock.statements.push(deferStmt)
+                    parseStatementIntoBlock(deferBlock)
                 }
                 consume(SeenTokenType.RightBrace, "Expected '}' after defer block")
                 this.lastStatement.thenBranch = deferBlock
@@ -4811,8 +5878,7 @@ class RealParser {
                 advance()
                 let errdeferBlock = BlockNode.new()
                 while not checkToken(SeenTokenType.RightBrace) and not isAtEnd() {
-                    let errdeferStmt = parseStatement()
-                    errdeferBlock.statements.push(errdeferStmt)
+                    parseStatementIntoBlock(errdeferBlock)
                 }
                 consume(SeenTokenType.RightBrace, "Expected '}' after errdefer block")
                 this.lastStatement.thenBranch = errdeferBlock
@@ -4833,7 +5899,29 @@ class RealParser {
         }
         // Expression statement
         parseExpressionStatementField()
+        hoistCompoundAssignmentTemps()
+        if expandStatementArrayBuilder() { return }
         this.currentBlock.statements.push(this.lastStatement)
+    }
+
+    // Parse one statement into `block` through parseStatementInto, so every
+    // statement position (function bodies, unsafe/defer/errdefer blocks, UI
+    // blocks) shares the same lowering: array builders and single
+    // evaluation of compound-assignment targets.
+    fun parseStatementIntoBlock(block: BlockNode) r: Void {
+        if matchTokenStr(SeenTokenType.Semicolon) {
+            return
+        }
+        if checkToken(SeenTokenType.KeywordTry) {
+            block.statements.push(parseStatement())
+            return
+        }
+        let outerBlock = this.currentBlock
+        let outerStatement = this.lastStatement
+        this.currentBlock = block
+        parseStatementInto()
+        this.currentBlock = outerBlock
+        this.lastStatement = outerStatement
     }
 
     fun parseStatement() r: StatementNode {
@@ -4848,6 +5936,11 @@ class RealParser {
             }
         }
         if matchTokenStr(SeenTokenType.KeywordVar) { return parseVarStatement() }
+        // Borrow binding: ref x = place
+        if checkRefBindingStart() {
+            advance()
+            return parseRefBindingStatement()
+        }
         if matchTokenStr(SeenTokenType.KeywordReturn) {
             // trace
             return parseReturnStatement()
@@ -4948,6 +6041,9 @@ class RealParser {
             advance()
             return parseRegionStatement()
         }
+        if checkOutsideBlockStart() {
+            return parseOutsideStatement()
+        }
         // unsafe block in parseStatement
         if matchTokenStr(SeenTokenType.KeywordUnsafe) {
             let unsafeStmt = StatementNode.new()
@@ -4957,8 +6053,7 @@ class RealParser {
             if matchTokenStr(SeenTokenType.LeftBrace) {
                 let unsafeBlock = BlockNode.new()
                 while not checkToken(SeenTokenType.RightBrace) and not isAtEnd() {
-                    let innerStmt = parseStatement()
-                    unsafeBlock.statements.push(innerStmt)
+                    parseStatementIntoBlock(unsafeBlock)
                 }
                 consume(SeenTokenType.RightBrace, "Expected '}' after unsafe block")
                 unsafeStmt.thenBranch = unsafeBlock
@@ -4975,8 +6070,7 @@ class RealParser {
                 advance()
                 let deferBlock = BlockNode.new()
                 while not checkToken(SeenTokenType.RightBrace) and not isAtEnd() {
-                    let innerStmt = parseStatement()
-                    deferBlock.statements.push(innerStmt)
+                    parseStatementIntoBlock(deferBlock)
                 }
                 consume(SeenTokenType.RightBrace, "Expected '}' after defer block")
                 deferStmt.thenBranch = deferBlock
@@ -4996,8 +6090,7 @@ class RealParser {
                 advance()
                 let errdeferBlock2 = BlockNode.new()
                 while not checkToken(SeenTokenType.RightBrace) and not isAtEnd() {
-                    let innerStmt2 = parseStatement()
-                    errdeferBlock2.statements.push(innerStmt2)
+                    parseStatementIntoBlock(errdeferBlock2)
                 }
                 consume(SeenTokenType.RightBrace, "Expected '}' after errdefer block")
                 errdeferStmt.thenBranch = errdeferBlock2
@@ -5054,6 +6147,17 @@ class RealParser {
         return stmt
     }
 
+    // Parse `ref x = place` / `ref x: T = place`; `ref` is already consumed.
+    // The node is a "Let" with bindingKind "ref" so existing passes keep
+    // treating it as an immutable alias binding.
+    fun parseRefBindingStatement() r: StatementNode {
+        let stmt = parseLetStatement()
+        stmt.bindingKind = "ref"
+        validateRefBindingInitializer(stmt.initializer.kind, stmt.line,
+            stmt.column, stmt.variableName)
+        return stmt
+    }
+
     // Parse region block: region [strategy] [name] { body }
     fun parseRegionStatement() r: StatementNode {
         let stmt = StatementNode.new()
@@ -5065,17 +6169,22 @@ class RealParser {
         Optional strategy: bump, stack, cxl_near, cxl_far, auto, gpu
         : gpu keyword — also accept KeywordGpu token
         ///
+        var regionStrategySet = false
         if checkToken(SeenTokenType.KeywordGpu) {
             advance()
             stmt.variableType = TypeNode.new()
             stmt.variableType.typeName = "gpu"
+            regionStrategySet = true
             if checkToken(SeenTokenType.Identifier) {
                 let nameVal = peek().getValue()
                 advance()
                 stmt.variableName = nameVal
             }
         }
-        if stmt.variableType.typeName == "" and checkToken(SeenTokenType.Identifier) {
+        // A fresh TypeNode is named "Unknown", not "": test the strategy by a
+        // flag, or `region bump {` and `region name {` are never recognised
+        // and the name is parsed as the first statement of the body.
+        if not regionStrategySet and checkToken(SeenTokenType.Identifier) {
             let stratVal = peek().getValue()
             if stratVal == "bump" or stratVal == "stack" or stratVal == "auto" or stratVal == "cxl_near" or stratVal == "cxl_far" or stratVal == "gpu" {
                 advance()
@@ -5087,11 +6196,17 @@ class RealParser {
                     advance()
                     stmt.variableName = nameVal
                 }
+            } else {
+                // region name { }: a name without a strategy
+                advance()
+                stmt.variableName = stratVal
             }
         }
         // Parse body block
         consume(SeenTokenType.LeftBrace, "Expected '{' after region")
+        g_parserRegionDepth = g_parserRegionDepth + 1
         parseBlockIntoField()
+        g_parserRegionDepth = g_parserRegionDepth - 1
         stmt.thenBranch = this.lastParsedBlock
         return stmt
     }
@@ -5162,6 +6277,10 @@ class RealParser {
 
     fun parseForInStatementField() r: Void {
         this.lastStatement.kind = "ForIn"
+        // for ref x in c: the loop variable borrows each element exclusively
+        if matchForRefPrefix() {
+            this.lastStatement.bindingKind = "ref"
+        }
         // Parse loop variable name -- store in variableName (reuse existing field)
         let varToken = consume(SeenTokenType.Identifier, "Expected loop variable name after 'for'")
         this.lastStatement.variableName = varToken.getValue()
@@ -5339,7 +6458,7 @@ class RealParser {
             advance()
             let effectBlock = BlockNode.new()
             while not checkToken(SeenTokenType.RightBrace) and not isAtEnd() {
-                effectBlock.statements.push(parseStatement())
+                parseStatementIntoBlock(effectBlock)
             }
             consume(SeenTokenType.RightBrace, "Expected '}' after uiEffect block")
             this.lastStatement.thenBranch = effectBlock
@@ -5357,7 +6476,7 @@ class RealParser {
             advance()
             let effectBlock = BlockNode.new()
             while not checkToken(SeenTokenType.RightBrace) and not isAtEnd() {
-                effectBlock.statements.push(parseStatement())
+                parseStatementIntoBlock(effectBlock)
             }
             consume(SeenTokenType.RightBrace, "Expected '}' after uiEffect block")
             stmt.thenBranch = effectBlock
@@ -5524,6 +6643,9 @@ class RealParser {
 
     fun parseForInStatementInto(stmt: StatementNode) r: Void {
         stmt.kind = "ForIn"
+        if matchForRefPrefix() {
+            stmt.bindingKind = "ref"
+        }
         let varToken = consume(SeenTokenType.Identifier, "Expected loop variable name after 'for'")
         stmt.variableName = varToken.getValue()
         consume(SeenTokenType.KeywordIn, "Expected 'in' after loop variable")
@@ -5703,6 +6825,9 @@ class RealParser {
         let startTok = previous()
         stmt.line = startTok.getLine()
         stmt.column = startTok.getColumn()
+        if matchForRefPrefix() {
+            stmt.bindingKind = "ref"
+        }
         let varToken = consume(SeenTokenType.Identifier, "Expected loop variable name after 'for'")
         stmt.variableName = varToken.getValue()
         consume(SeenTokenType.KeywordIn, "Expected 'in' after loop variable")
@@ -5749,6 +6874,112 @@ class RealParser {
     parseBitwise/parseShift.  We must peek ahead for a following `=`
     to disambiguate, and backtrack if it is absent.
     ///
+    // `target op= value` becomes `target = target op value` for a variable,
+    // a field (p.y += 1) or an element (a[i] += 1). Fields and elements used
+    // to drop the update silently. The receiver and index of the target are
+    // evaluated twice, once to read and once to write.
+    fun makeCompoundAssignment(target: ParserExpressionNode, op: String,
+        value: ParserExpressionNode) r: ParserExpressionNode {
+
+        let binaryExpr = ParserExpressionNode.new()
+        binaryExpr.kind = "Binary"
+        binaryExpr.operator = op
+        binaryExpr.operands.push(target)
+        binaryExpr.operands.push(value)
+        let assign = ParserExpressionNode.new()
+        assign.operator = "compound"
+        if target.kind == "MemberAccess" {
+            assign.kind = "MemberAssignment"
+            assign.operands.push(target)
+            assign.operands.push(binaryExpr)
+            return assign
+        }
+        if target.kind == "IndexAccess" {
+            assign.kind = "IndexAssignment"
+            assign.operands.push(target)
+            assign.operands.push(binaryExpr)
+            return assign
+        }
+        assign.kind = "Assignment"
+        assign.operator = ""
+        assign.variableName = getVariableExprName(target)
+        assign.operands.push(binaryExpr)
+        return assign
+    }
+
+    // Evaluate side effects in a compound-assignment target once: a call in
+    // the receiver chain and a non-trivial index are bound to `let`
+    // temporaries before the statement. The target node is shared by the
+    // read and the write, so rewriting it in place updates both. Field
+    // reads and element places themselves are not copied.
+    fun stabilizeCompoundTargetInto(node: ParserExpressionNode, line: Int,
+        column: Int) r: Void {
+
+        if node.kind == "MemberAccess" {
+            if node.literalValue == "" and node.operands.length() > 0 {
+                stabilizeCompoundTargetInto(node.operands[0], line, column)
+            }
+            return
+        }
+        if node.kind == "IndexAccess" {
+            if node.operands.length() > 1 {
+                stabilizeCompoundTargetInto(node.operands[0], line, column)
+                let indexNode = node.operands[1]
+                if indexNode.kind != "VarExpr" and indexNode.kind != "Literal" {
+                    hoistCompoundOperandInto(indexNode, line, column)
+                }
+            }
+            return
+        }
+        if node.kind == "VarExpr" or node.kind == "Literal" {
+            return
+        }
+        hoistCompoundOperandInto(node, line, column)
+    }
+
+    fun hoistCompoundOperandInto(node: ParserExpressionNode, line: Int,
+        column: Int) r: Void {
+
+        g_arrayBuilderTempId = g_arrayBuilderTempId + 1
+        let tempName = "__seen_target_" + g_arrayBuilderTempId.toString()
+        let original = ParserExpressionNode.new()
+        original.kind = node.kind
+        original.operator = node.operator
+        original.literalValue = node.literalValue
+        original.literalType = node.literalType
+        original.variableName = node.variableName
+        original.callee = node.callee
+        original.operands = node.operands
+        original.arguments = node.arguments
+        let tempStmt = StatementNode.new()
+        tempStmt.kind = "Let"
+        tempStmt.variableName = tempName
+        tempStmt.initializer = original
+        tempStmt.line = line
+        tempStmt.column = column
+        this.currentBlock.statements.push(tempStmt)
+        node.kind = "VarExpr"
+        node.operator = ""
+        node.literalValue = ""
+        node.literalType = ""
+        node.variableName = tempName
+        node.callee = ""
+        node.operands = Array<ParserExpressionNode>()
+        node.arguments = Array<ParserExpressionNode>()
+    }
+
+    fun hoistCompoundAssignmentTemps() r: Void {
+        let assignExpr = this.lastStatement.expression
+        if assignExpr.operator != "compound" {
+            return
+        }
+        assignExpr.operator = ""
+        if assignExpr.operands.length() > 0 {
+            stabilizeCompoundTargetInto(assignExpr.operands[0],
+                this.lastStatement.line, this.lastStatement.column)
+        }
+    }
+
     fun parseAssignment() r: ParserExpressionNode {
         let expr = parseOr()
 
@@ -5804,21 +7035,7 @@ class RealParser {
 
         if compoundOp != "" {
             let value = parseAssignment()
-
-            if expr.kind == "VarExpr" {
-                // Transform: x += y  =>  x = x + y
-                let binaryExpr = ParserExpressionNode.new()
-                binaryExpr.kind = "Binary"
-                binaryExpr.operator = compoundOp
-                binaryExpr.operands.push(expr)  // [0] = left (x)
-                binaryExpr.operands.push(value) // [1] = right (y)
-
-                let assign = ParserExpressionNode.new()
-                assign.kind = "Assignment"
-                assign.variableName = getVariableExprName(expr)
-                assign.operands.push(binaryExpr) // [0] = rhs value (x + y)
-                return assign
-            }
+            return makeCompoundAssignment(expr, compoundOp, value)
         }
 
         ///
@@ -5913,16 +7130,7 @@ class RealParser {
         }
         if bwSet == 1 {
             let bwRhs = parseAssignment()
-            let bwBin = ParserExpressionNode.new()
-            bwBin.kind = "Binary"
-            bwBin.operator = bwOp
-            bwBin.operands.push(expr)
-            bwBin.operands.push(bwRhs)
-            let bwAsgn = ParserExpressionNode.new()
-            bwAsgn.kind = "Assignment"
-            bwAsgn.variableName = getVariableExprName(expr)
-            bwAsgn.operands.push(bwBin)
-            return bwAsgn
+            return makeCompoundAssignment(expr, bwOp, bwRhs)
         }
 
         return expr
@@ -6479,11 +7687,265 @@ class RealParser {
                     }
                 }
             }
-            defaultBlock.statements.push(parseStatement())
+            parseStatementIntoBlock(defaultBlock)
         }
         appendDefaultUiSlot(uiExpr, defaultBlock)
         consume(SeenTokenType.RightBrace, "Expected '}' after UI slot block")
         return uiExpr
+    }
+
+    fun isArrayBuilderCallee(callee: String) r: Bool {
+        if callee == "Array" {
+            return true
+        }
+        return callee.startsWith("Array<")
+    }
+
+    ///
+    Parse the block of `Array<T>(n) { i -> body }` (cursor on `{`). The
+    result is a parser-internal "ArrayBuilder" node: callee = array type,
+    operands = the size arguments, variableName = index name, and the body
+    block in the slot registry. The statement parser lowers it into a
+    preallocated array filled by a loop (expandArrayBuilderInto); a builder
+    left anywhere else is reported by the lexical semantic pass.
+    ///
+    fun parseArrayBuilderExpression(callExpr: ParserExpressionNode) r: ParserExpressionNode {
+        let builder = ParserExpressionNode.new()
+        builder.kind = "ArrayBuilder"
+        builder.callee = callExpr.callee
+        var sizeIndex = 0
+        while sizeIndex < callExpr.arguments.length() {
+            builder.operands.push(callExpr.arguments[sizeIndex])
+            sizeIndex = sizeIndex + 1
+        }
+        advance()
+        if checkToken(SeenTokenType.Identifier) {
+            let arrowTok = peekAt(1)
+            if arrowTok.getType() == SeenTokenType.Arrow {
+                builder.variableName = advance().getValue()
+                advance()
+            }
+        }
+        parseBlockIntoField()
+        registerUiSlotBlock(builder, "array_builder", this.lastParsedBlock)
+        return builder
+    }
+
+    fun makeParseErrorStatement(code: String, message: String, line: Int,
+        column: Int) r: StatementNode {
+
+        let marker = ParserExpressionNode.new()
+        marker.kind = "Call"
+        marker.callee = "__seen_parse_error"
+        marker.arguments.push(makeLiteral(code, "String"))
+        marker.arguments.push(makeLiteral(message, "String"))
+        let errorStmt = StatementNode.new()
+        errorStmt.kind = "Expression"
+        errorStmt.expression = marker
+        errorStmt.line = line
+        errorStmt.column = column
+        return errorStmt
+    }
+
+    ///
+    Lower `Array<T>(n) { i -> s1; ...; value }` into `block`:
+        let __seen_array_count_K = n
+        let target = Array<T>(__seen_array_count_K)    (declKind: Let or Var)
+        for i in 0..__seen_array_count_K { s1; ...; target.push(value) }
+    `Array<T>(cap)` preallocates the capacity, so no push grows the array.
+    `declType` is the written type of the binding (may supply T for a bare
+    `Array(n) { ... }`). Returns false after pushing an error statement.
+    ///
+    fun expandArrayBuilderInto(block: BlockNode, builder: ParserExpressionNode,
+        targetName: String, declKind: String, declType: TypeNode, line: Int,
+        column: Int) r: Bool {
+
+        var arrayType = builder.callee
+        if arrayType == "Array" {
+            if declType.typeName.startsWith("Array<") {
+                arrayType = declType.typeName
+            } else {
+                block.statements.push(makeParseErrorStatement("E_ARRAY_BUILDER_TYPE",
+                    "write the element type of the array builder, for example Array<Int>(n) { i -> i * 2 }",
+                    line, column))
+                return false
+            }
+        }
+        if builder.operands.length() != 1 {
+            block.statements.push(makeParseErrorStatement("E_ARRAY_BUILDER_SIZE",
+                "the array builder takes exactly one size argument: " + arrayType + "(n) { i -> ... }",
+                line, column))
+            return false
+        }
+        if builder.variableName == "" {
+            block.statements.push(makeParseErrorStatement("E_ARRAY_BUILDER_INDEX",
+                "name the index of the array builder: " + arrayType + "(n) { i -> ... }",
+                line, column))
+            return false
+        }
+        let body = getUiSlotBlock(builder, 0)
+        let bodyCount = body.statements.length()
+        var valueOk = false
+        if bodyCount > 0 {
+            if body.statements[bodyCount - 1].kind == "Expression" {
+                valueOk = true
+            }
+        }
+        if not valueOk {
+            block.statements.push(makeParseErrorStatement("E_ARRAY_BUILDER_VALUE",
+                "the array builder block must end with the element value, for example { i -> i * 2 }",
+                line, column))
+            return false
+        }
+
+        g_arrayBuilderTempId = g_arrayBuilderTempId + 1
+        let tempId = g_arrayBuilderTempId.toString()
+        let sizeExpr = builder.operands[0]
+        var countName = ""
+        var countLiteral = ""
+        if sizeExpr.kind == "Literal" and sizeExpr.literalType == "Int" {
+            countLiteral = sizeExpr.literalValue
+        } else {
+            countName = "__seen_array_count_" + tempId
+            let countStmt = StatementNode.new()
+            countStmt.kind = "Let"
+            countStmt.variableName = countName
+            countStmt.initializer = sizeExpr
+            countStmt.line = line
+            countStmt.column = column
+            block.statements.push(countStmt)
+        }
+
+        let allocCall = ParserExpressionNode.new()
+        allocCall.kind = "Call"
+        allocCall.callee = arrayType
+        if countName == "" {
+            allocCall.arguments.push(makeLiteral(countLiteral, "Int"))
+        } else {
+            allocCall.arguments.push(makeVariable(countName))
+        }
+        let declStmt = StatementNode.new()
+        declStmt.kind = declKind
+        declStmt.variableName = targetName
+        declStmt.variableType = declType
+        declStmt.initializer = allocCall
+        declStmt.line = line
+        declStmt.column = column
+        block.statements.push(declStmt)
+
+        let rangeExpr = ParserExpressionNode.new()
+        rangeExpr.kind = "Range"
+        rangeExpr.operands.push(makeLiteral("0", "Int"))
+        if countName == "" {
+            rangeExpr.operands.push(makeLiteral(countLiteral, "Int"))
+        } else {
+            rangeExpr.operands.push(makeVariable(countName))
+        }
+        let loopBody = BlockNode.new()
+        var bodyIndex = 0
+        while bodyIndex < bodyCount - 1 {
+            loopBody.statements.push(body.statements[bodyIndex])
+            bodyIndex = bodyIndex + 1
+        }
+        let lastStmt = body.statements[bodyCount - 1]
+        var elementExpr = lastStmt.expression
+        if elementExpr.kind == "ArrayBuilder" {
+            let innerName = "__seen_array_item_" + tempId
+            let innerType = TypeNode.new()
+            if not expandArrayBuilderInto(loopBody, elementExpr, innerName,
+                "Let", innerType, lastStmt.line, lastStmt.column) {
+                return false
+            }
+            elementExpr = makeVariable(innerName)
+        }
+        let pushCall = ParserExpressionNode.new()
+        pushCall.kind = "MethodCall"
+        pushCall.literalValue = targetName
+        pushCall.variableName = "push"
+        pushCall.callee = "push"
+        pushCall.arguments.push(elementExpr)
+        let pushStmt = StatementNode.new()
+        pushStmt.kind = "Expression"
+        pushStmt.expression = pushCall
+        pushStmt.line = lastStmt.line
+        pushStmt.column = lastStmt.column
+        loopBody.statements.push(pushStmt)
+
+        let loopStmt = StatementNode.new()
+        loopStmt.kind = "ForIn"
+        loopStmt.variableName = builder.variableName
+        loopStmt.expression = rangeExpr
+        loopStmt.loopBody = loopBody
+        loopStmt.line = line
+        loopStmt.column = column
+        block.statements.push(loopStmt)
+        return true
+    }
+
+    ///
+    Statement positions that accept an array builder: the whole initializer
+    of `let`/`var`, the value of `return`, and the right side of an
+    assignment. Called after `this.lastStatement` is parsed and before it
+    is pushed; returns true when it pushed the lowered statements itself.
+    ///
+    fun expandStatementArrayBuilder() r: Bool {
+        let stmt = this.lastStatement
+        if stmt.kind == "Let" or stmt.kind == "Var" {
+            if stmt.initializer.kind == "ArrayBuilder" {
+                let _ = expandArrayBuilderInto(this.currentBlock, stmt.initializer,
+                    stmt.variableName, stmt.kind, stmt.variableType, stmt.line,
+                    stmt.column)
+                return true
+            }
+            return false
+        }
+        var builderValue = ParserExpressionNode.new()
+        var found = false
+        if stmt.kind == "Return" {
+            if stmt.returnValue.kind == "ArrayBuilder" {
+                builderValue = stmt.returnValue
+                found = true
+            }
+        }
+        if stmt.kind == "Expression" {
+            let assignExpr = stmt.expression
+            if assignExpr.kind == "Assignment" and assignExpr.operands.length() > 0 {
+                if assignExpr.operands[0].kind == "ArrayBuilder" {
+                    builderValue = assignExpr.operands[0]
+                    found = true
+                }
+            }
+            if assignExpr.kind == "MemberAssignment" or assignExpr.kind == "IndexAssignment" {
+                if assignExpr.operands.length() > 1 {
+                    if assignExpr.operands[1].kind == "ArrayBuilder" {
+                        builderValue = assignExpr.operands[1]
+                        found = true
+                    }
+                }
+            }
+        }
+        if not found {
+            return false
+        }
+        g_arrayBuilderTempId = g_arrayBuilderTempId + 1
+        let builtName = "__seen_array_built_" + g_arrayBuilderTempId.toString()
+        let builtType = TypeNode.new()
+        if not expandArrayBuilderInto(this.currentBlock, builderValue, builtName,
+            "Let", builtType, stmt.line, stmt.column) {
+            return true
+        }
+        if stmt.kind == "Return" {
+            stmt.returnValue = makeVariable(builtName)
+        } else {
+            let targetAssign = stmt.expression
+            if targetAssign.kind == "Assignment" {
+                targetAssign.operands[0] = makeVariable(builtName)
+            } else {
+                targetAssign.operands[1] = makeVariable(builtName)
+            }
+        }
+        this.currentBlock.statements.push(stmt)
+        return true
     }
 
     fun parseCall() r: ParserExpressionNode {
@@ -6547,6 +8009,13 @@ class RealParser {
                 // trace
                 callTokenHandled = true
             }
+            // Sized builder: Array<T>(n) { i -> element }
+            if not callTokenHandled and g_uiTrailingBlockSuppressionDepth == 0 and checkToken(SeenTokenType.LeftBrace) {
+                if expr.kind == "Call" and isArrayBuilderCallee(expr.callee) {
+                    expr = parseArrayBuilderExpression(expr)
+                    callTokenHandled = true
+                }
+            }
             if not callTokenHandled and g_uiTrailingBlockSuppressionDepth == 0 and checkToken(SeenTokenType.LeftBrace) {
                 if expr.kind == "Call" or expr.kind == "MethodCall" or expr.kind == "VarExpr" {
                     expr = parseUiSlotBlockInto(expr)
@@ -6607,7 +8076,7 @@ class RealParser {
                         memberExpr.operands.push(expr)
                         memberLitSet = true
                     }
-                    if not memberLitSet and (expr.kind == "MethodCall" or expr.kind == "Call" or expr.kind == "IndexAccess") {
+                    if not memberLitSet and (expr.kind == "MethodCall" or expr.kind == "Call" or expr.kind == "IndexAccess" or expr.kind == "ArrayBuilder") {
                         // Chained expression: result.method() or arr[0] - store the expression in operands
                         memberExpr.literalValue = ""  // Signal: use operands[0] as receiver
                         memberExpr.operands.push(expr)
@@ -6982,8 +8451,19 @@ class RealParser {
             ///
             let firstChar = name.charAt(0)
             let isUppercase = firstChar >= "A" and firstChar <= "Z"
+            ///
+            Names in Arabic, CJK and other scripts have no ASCII capital, so
+            the case convention cannot mark a type. For them the lookahead
+            below decides alone: no statement starts with `NAME :`, so
+            `Name{ field: ...` is always a struct literal, and the empty form
+            `Name{}` is one only for a class declared earlier in this file.
+            ///
+            var isOtherScriptName = false
+            if name.length() > 0 and name.byteAt(0) >= 128 {
+                isOtherScriptName = true
+            }
             var isStructLiteral = false
-            if isUppercase and checkToken(SeenTokenType.LeftBrace) {
+            if (isUppercase or isOtherScriptName) and checkToken(SeenTokenType.LeftBrace) {
                 ///
                 Lookahead: struct literal requires { IDENTIFIER : pattern
                 This prevents `if X >= MAX_ITEMS { ... }` from treating MAX_ITEMS as struct type
@@ -6992,7 +8472,9 @@ class RealParser {
                 advance() // skip {
                 var looksLikeStruct = false
                 if checkToken(SeenTokenType.RightBrace) {
-                    looksLikeStruct = true
+                    if isUppercase or declaredClassNameBeforeHere(name) {
+                        looksLikeStruct = true
+                    }
                 }
                 if checkToken(SeenTokenType.Identifier) {
                     let savedCurrent2 = this.current
@@ -7456,6 +8938,12 @@ class RealParser {
 
     // Parse `if condition { then } [else { ... }]` into this.lastStatement.
     fun parseIfStatementField() r: Void {
+        // `if let x = e { }` at statement level: the same node as in an
+        // else-if chain (parseIfStatement builds kind "IfLet").
+        if checkToken(SeenTokenType.KeywordLet) {
+            this.lastStatement = parseIfStatement()
+            return
+        }
         this.lastStatement.kind = "If"
         g_uiTrailingBlockSuppressionDepth = g_uiTrailingBlockSuppressionDepth + 1
         parseExpressionInto(this.lastStatement.condition)

@@ -140,6 +140,19 @@ static inline SeenString seen_str_concat(SeenString a, const char* b) {
 // String concatenation (SeenString + SeenString)
 SeenString seen_str_concat_ss(SeenString a, SeenString b);
 
+// Value-semantics strings (refcount header in front of the data; active only
+// in programs built with automatic drop, see seen_runtime.c).
+extern int32_t seen_string_rc_mode;
+void seen_str_retain(SeenString s);
+void seen_str_release(SeenString s);
+void seen_str_free_buffer(char* data, int64_t len);
+int64_t seen_str_header(SeenString s);
+int32_t seen_str_rc_mode_active(void);
+void seen_string_rc_enable(void);
+SeenString seen_str_own_view(SeenString s);
+SeenString seen_str_take(SeenString s);
+void seen_str_mark_view_buffer(char* data);
+
 // Fallible allocation and memory-budget ABI
 void seen_memory_set_limit_bytes(int64_t bytes);
 int64_t seen_memory_limit_bytes(void);
@@ -261,6 +274,10 @@ SeenString seen_char_to_owned_string(int64_t c);
 
 // Get character at index (returns code point)
 int64_t seen_char_at(SeenString s, int64_t index);
+int64_t seen_char_at_checked(SeenString s, int64_t index, const char* file, int64_t line);
+void seen_bounds_fail(int64_t idx, int64_t len, const char* file, int64_t line);
+void seen_arr_bounds_guard(SeenArray* arr, int64_t idx, const char* file, int64_t line);
+void seen_bounds_strict_enable(void);
 
 // Char to Int conversion (identity since Char is stored as i64)
 int64_t Char_toInt(int64_t c);
@@ -375,6 +392,21 @@ void seen_arr_push_ptr(SeenArray* arr, void* p);
 
 // Clear array (reset length to 0 without freeing buffer)
 void seen_arr_clear(SeenArray* arr);
+
+// Relocation primitives: insert/remove shift elements by memmove; truncate
+// forgets the tail; drop_range drops a tail in automatic-drop programs.
+void seen_arr_insert_i64(SeenArray* arr, int64_t idx, int64_t val);
+void seen_arr_insert_f64(SeenArray* arr, int64_t idx, double val);
+void seen_arr_insert_str(SeenArray* arr, int64_t idx, SeenString s);
+int64_t seen_arr_remove_at_i64(SeenArray* arr, int64_t idx);
+double seen_arr_remove_at_f64(SeenArray* arr, int64_t idx);
+SeenString seen_arr_remove_at_str(SeenArray* arr, int64_t idx);
+void seen_arr_truncate(SeenArray* arr, int64_t new_len);
+void seen_arr_reserve(SeenArray* arr, int64_t additional);
+int64_t seen_arr_try_reserve(SeenArray* arr, int64_t additional);
+void seen_arr_drop_range(SeenArray* arr, int64_t from, void (*drop_value)(int64_t));
+SeenArray* seen_arr_take(SeenArray* arr);
+void seen_arr_forget_at(SeenArray* arr, int64_t idx);
 
 // Release array backing storage while keeping the array handle usable.
 void seen_arr_release(SeenArray* arr);
@@ -599,6 +631,9 @@ void seen_runtime_init(int argc, char** argv);
 
 // Called when integer overflow is detected (with --panic-on-overflow flag)
 void seen_panic_overflow(const char* op, int64_t left, int64_t right);
+void seen_null_deref_panic(const char* module, int64_t line, int64_t kind);
+void seen_div_zero_panic(const char* module, int64_t line);
+void seen_panic_overflow_kind(int64_t kind, int64_t left, int64_t right);
 
 // ============================================================================
 // StringBuilder
@@ -684,6 +719,8 @@ int64_t StringBuilder_appendChar(void* sb, int64_t ch);
 // length. seen_sb_view borrows the bytes without copying; the view is valid
 // until the builder is next modified or freed.
 SeenString seen_sb_view(SeenArray* bytes);
+SeenString StringBuilder_view(void* sb);
+void seen_str_mark_view_buffer(char* data);
 int64_t seen_sb_capacity(SeenArray* bytes);
 void seen_sb_reserve(SeenArray* bytes, int64_t additional);
 int64_t seen_sb_byte_at(SeenArray* bytes, int64_t index);
@@ -1009,6 +1046,29 @@ void seen_probe_report(void* probe);
 
 // Free probe resources
 void seen_probe_free(void* probe);
+
+// ============================================================================
+// Runtime container destroy functions
+// Each frees the container's storage and header and returns the bytes to the
+// Seen memory budget. For a container that lives in a routed region
+// (seen_link.h) each is a no-op: the region releases it when it ends.
+// ============================================================================
+
+void Vec_free(void* vec);
+void Vec_free_str(void* vec);
+void Vec_free_float(void* vec);
+void HashMap_free(void* map);
+void HashMap_free_str(void* map);
+void HashMap_free_str_str(void* map);
+void HashMap_free_int_str(void* map);
+void BTreeMap_free(void* map);
+void BTreeMap_free_str(void* map);
+void BTreeMap_free_str_str(void* map);
+void BTreeMap_free_int_str(void* map);
+void LinkedList_free(void* list);
+void LinkedList_free_str(void* list);
+void Map_free(void* map);
+void seen_small_vec_free(int64_t handle);
 
 // ============================================================================
 // Region Runtime (for @preallocate decorator)

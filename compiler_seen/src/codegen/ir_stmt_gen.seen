@@ -8,7 +8,8 @@ Each impl function emits IR scaffolding (labels, branches, phi nodes)
 import parser.real_parser.{BlockNode, ParserExpressionNode, StatementNode}
 import codegen.ir_optimization.{getNextRegFn, getNextBlockFn}
 import codegen.ir_decl_registry.{getFunctionReturnTypeStateImpl}
-import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl}
+import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl, g_moduleFunctionOwner}
+import typechecker.safety_mode.{moduleOnUnmigratedList}
 import codegen.ir_variable_gen.{storeActiveVariableBindingImpl}
 import codegen.ir_literal_gen.{normalizeDoubleLiteralForLlvmImpl}
 import str.string.{StringBuilder}
@@ -260,35 +261,178 @@ fun encodeRegionStrategyImpl(strategy: String) r: String {
     return "0"
 }
 
-fun emitRegionStatementPreambleImpl(output: StringBuilder, regBox: Array<Int>,
-    strategy: String, regionName: String) r: String {
+// Region frames (FEL-3120): the region and outside scopes that are lexically
+// open in the function being lowered, innermost last. Every exit edge of a
+// frame's block (fall-through, return, break, continue, `?` propagation)
+// emits the frame's exit call, so a region is released on every path.
+// Frame kinds: 1 routed region (seen_region_scope_enter/exit), 2 unrouted
+// region of a module on the temporary unmigrated list (create/push, then
+// pop/destroy), 3 outside block (seen_region_outside_begin/end).
+// The base index hides the frames of an enclosing function while a nested
+// function body (parallel_for body, closure) is lowered.
+var g_regionFrameRegs: Array<String> = Array<String>()
+var g_regionFrameKinds: Array<Int> = Array<Int>()
+var g_regionFrameLoops: Array<String> = Array<String>()
+var g_regionFrameCount: Int = 0
+var g_regionFrameBase: Int = 0
+var g_regionFrameSavedBases: Array<Int> = Array<Int>()
+var g_regionFrameSavedBaseCount: Int = 0
+
+// True when `region { }` blocks of the module being lowered route allocation
+// to the region. A module on the temporary unmigrated list is not escape
+// checked, so it keeps the old unrouted region (safety_mode.seen).
+fun regionRoutingActiveForCurrentModuleImpl() r: Bool {
+    return not moduleOnUnmigratedList(g_moduleFunctionOwner)
+}
+
+fun regionFramePushImpl(kind: Int, reg: String, loopLabel: String) r: Void {
+    if g_regionFrameCount < g_regionFrameRegs.length() {
+        g_regionFrameRegs[g_regionFrameCount] = reg
+        g_regionFrameKinds[g_regionFrameCount] = kind
+        g_regionFrameLoops[g_regionFrameCount] = loopLabel
+    } else {
+        g_regionFrameRegs.push(reg)
+        g_regionFrameKinds.push(kind)
+        g_regionFrameLoops.push(loopLabel)
+    }
+    g_regionFrameCount = g_regionFrameCount + 1
+}
+
+fun regionFramePopImpl() r: Void {
+    if g_regionFrameCount > g_regionFrameBase {
+        g_regionFrameCount = g_regionFrameCount - 1
+    }
+}
+
+// Number of region and outside frames open in the current function.
+fun regionFrameActiveCountImpl() r: Int {
+    return g_regionFrameCount - g_regionFrameBase
+}
+
+// A nested function body starts with no open frames of its own.
+fun regionFramesEnterNestedFunctionImpl() r: Void {
+    if g_regionFrameSavedBaseCount < g_regionFrameSavedBases.length() {
+        g_regionFrameSavedBases[g_regionFrameSavedBaseCount] = g_regionFrameBase
+    } else {
+        g_regionFrameSavedBases.push(g_regionFrameBase)
+    }
+    g_regionFrameSavedBaseCount = g_regionFrameSavedBaseCount + 1
+    g_regionFrameBase = g_regionFrameCount
+}
+
+fun regionFramesLeaveNestedFunctionImpl() r: Void {
+    if g_regionFrameSavedBaseCount <= 0 { return }
+    g_regionFrameCount = g_regionFrameBase
+    g_regionFrameSavedBaseCount = g_regionFrameSavedBaseCount - 1
+    g_regionFrameBase = g_regionFrameSavedBases[g_regionFrameSavedBaseCount]
+}
+
+// A top-level function or method starts with no frames at all.
+fun regionFramesResetImpl() r: Void {
+    g_regionFrameCount = 0
+    g_regionFrameBase = 0
+    g_regionFrameSavedBaseCount = 0
+}
+
+fun emitRegionFrameExitImpl(output: StringBuilder, regBox: Array<Int>,
+    frameIndex: Int) r: Void {
+
+    let kind = g_regionFrameKinds[frameIndex]
+    let reg = g_regionFrameRegs[frameIndex]
+    if kind == 1 {
+        output.append("  call void @seen_region_scope_exit(ptr " + reg + ")\n")
+        return
+    }
+    if kind == 2 {
+        let popReg = getNextRegFn(regBox)
+        output.append("  " + popReg + " = call ptr @__seen_region_pop()\n")
+        output.append("  call void @__seen_region_destroy(ptr " + reg + ")\n")
+        return
+    }
+    if kind == 3 {
+        output.append("  call void @seen_region_outside_end(i64 " + reg + ")\n")
+    }
+}
+
+// Exit edge that leaves the function: every open frame, innermost first.
+fun emitRegionFramesExitAllImpl(output: StringBuilder, regBox: Array<Int>)
+    r: Void {
+
+    var frameIndex = g_regionFrameCount - 1
+    while frameIndex >= g_regionFrameBase {
+        emitRegionFrameExitImpl(output, regBox, frameIndex)
+        frameIndex = frameIndex - 1
+    }
+}
+
+// Exit edge of `break` or `continue`: the frames opened inside the loop that
+// is left or restarted. loopLabel is the end label of that loop.
+fun emitRegionFramesExitLoopImpl(output: StringBuilder, regBox: Array<Int>,
+    loopLabel: String) r: Void {
+
+    if loopLabel == "" { return }
+    var frameIndex = g_regionFrameCount - 1
+    while frameIndex >= g_regionFrameBase {
+        if g_regionFrameLoops[frameIndex] != loopLabel { return }
+        emitRegionFrameExitImpl(output, regBox, frameIndex)
+        frameIndex = frameIndex - 1
+    }
+}
+
+// Open a region block. routed selects the routed region of the memory-safety
+// model; otherwise the module is on the temporary unmigrated list and keeps
+// the old unrouted region. The region handle is an SSA value: it dominates
+// every exit edge of the block, so no stack slot is needed (an alloca here
+// would grow the stack on every iteration of an enclosing loop).
+fun emitRegionStatementEnterImpl(output: StringBuilder, regBox: Array<Int>,
+    strategy: String, regionName: String, routed: Bool, loopLabel: String)
+    r: Void {
 
     let strategyInt = encodeRegionStrategyImpl(strategy)
     output.append("  ; region block")
-    if strategy != "" { output.append(" strategy=" + strategy) }
+    if strategy != "" and strategy != "Unknown" {
+        output.append(" strategy=" + strategy)
+    }
     if regionName != "" { output.append(" name=" + regionName) }
     output.append("\n")
 
     let regionReg = getNextRegFn(regBox)
+    if routed {
+        output.append("  " + regionReg +
+            " = call ptr @seen_region_scope_enter(i64 65536, i64 " +
+            strategyInt + ")\n")
+        regionFramePushImpl(1, regionReg, loopLabel)
+        return
+    }
     output.append("  " + regionReg +
         " = call ptr @__seen_region_create(i64 65536, i32 " + strategyInt +
         ")\n")
     output.append("  call void @__seen_region_push(ptr " + regionReg + ")\n")
-
-    let regionSlot = getNextRegFn(regBox)
-    output.append("  " + regionSlot + " = alloca ptr\n")
-    output.append("  store ptr " + regionReg + ", ptr " + regionSlot + "\n")
-    return regionSlot
+    regionFramePushImpl(2, regionReg, loopLabel)
 }
 
-fun emitRegionStatementCleanupImpl(output: StringBuilder, regBox: Array<Int>,
-    regionSlot: String) r: Void {
+// Open an `outside { }` block or the allocation window of `promote(v)`:
+// allocation moves to the allocator that encloses the current region.
+fun emitRegionOutsideEnterImpl(output: StringBuilder, regBox: Array<Int>,
+    loopLabel: String) r: Void {
 
-    let popReg = getNextRegFn(regBox)
-    output.append("  " + popReg + " = call ptr @__seen_region_pop()\n")
-    let loadReg = getNextRegFn(regBox)
-    output.append("  " + loadReg + " = load ptr, ptr " + regionSlot + "\n")
-    output.append("  call void @__seen_region_destroy(ptr " + loadReg + ")\n")
+    let tokenReg = getNextRegFn(regBox)
+    output.append("  " + tokenReg +
+        " = call i64 @seen_region_outside_begin()\n")
+    regionFramePushImpl(3, tokenReg, loopLabel)
+}
+
+// Close the innermost frame. The exit call is emitted only when control can
+// fall out of the block; a block that ended in return/break/continue already
+// emitted its exits on that edge.
+fun emitRegionFrameLeaveImpl(output: StringBuilder, regBox: Array<Int>,
+    blockTerminated: Bool) r: Void {
+
+    if g_regionFrameCount <= g_regionFrameBase { return }
+    if not blockTerminated {
+        emitRegionFrameExitImpl(output, regBox, g_regionFrameCount - 1)
+    }
+    regionFramePopImpl()
 }
 
 fun classifyParallelForRangeExprImpl(rangeExpr: ParserExpressionNode) r: Int {

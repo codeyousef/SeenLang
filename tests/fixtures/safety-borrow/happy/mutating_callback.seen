@@ -1,0 +1,37 @@
+// CHECK-ONLY: run through the ownership contract fixture callbacks_borrow
+// Function types carry conventions: a function that modifies its argument is a value of `(ref Stats, Int) -> Int`, and a call through it takes the argument exclusively.
+class Stats {
+    var total: Int
+    var calls: Int
+}
+
+fun add(ref stats: Stats, amount: Int) r: Int {
+    stats.total = stats.total + amount
+    stats.calls = stats.calls + 1
+    return stats.total
+}
+
+fun peek(stats: Stats, amount: Int) r: Int {
+    return stats.total + amount
+}
+
+fun drive(ref stats: Stats, values: Array<Int>, step: (ref Stats, Int) -> Int) r: Int {
+    var last = 0
+    for v in values {
+        last = step(stats, v)
+    }
+    return last
+}
+
+fun main() r: Int {
+    let stats = Stats{total: 0, calls: 0}
+    let values = Array<Int>()
+    values.push(5)
+    values.push(10)
+    drive(stats, values, add)
+    // A borrowing function may stand where the type grants exclusive access.
+    drive(stats, values, peek)
+    let step: (ref Stats, Int) -> Int = add
+    step(stats, 1)
+    return stats.calls
+}

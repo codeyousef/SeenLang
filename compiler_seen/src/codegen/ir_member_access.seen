@@ -4,7 +4,7 @@ Extracted from llvm_ir_gen.seen expression lowering.
 ///
 
 import str.string.{StringBuilder}
-import codegen.ir_optimization.{getNextRegFn}
+import codegen.ir_optimization.{getNextRegFn, emitNullHandleCheckImpl}
 import codegen.ir_seen_field_type_lookup.{getSeenFieldTypeImpl}
 import codegen.ir_simd_type_helpers.{swizzleLaneIndexImpl, simdLaneCountImpl, isSwizzlePatternImpl}
 import codegen.ir_method_receiver.{getSemanticFieldTypeImpl}
@@ -231,6 +231,7 @@ fun prepareExpressionMemberReceiverImpl(output: StringBuilder, regBox: Array<Int
         return tmpReg
     }
     if isClassReceiver == 1 {
+        emitNullHandleCheckImpl(output, receiverReg, 1)
         let ptrReg = getNextRegFn(regBox)
         output.append("  " + ptrReg + " = inttoptr i64 " + receiverReg + " to ptr\n")
         return ptrReg
@@ -258,6 +259,7 @@ fun prepareVariableMemberReceiverImpl(output: StringBuilder, regBox: Array<Int>,
     if isClassReceiver == 1 {
         let loadReg = getNextRegFn(regBox)
         output.append("  " + loadReg + " = load i64, ptr " + varReg + "\n")
+        emitNullHandleCheckImpl(output, loadReg, 1)
         let ptrReg = getNextRegFn(regBox)
         output.append("  " + ptrReg + " = inttoptr i64 " + loadReg + " to ptr\n")
         return ptrReg
@@ -289,6 +291,7 @@ fun prepareModuleConstMemberReceiverImpl(output: StringBuilder, regBox: Array<In
     if constSeenType != "" and isClassReceiver == 1 {
         let loadReg = getNextRegFn(regBox)
         output.append("  " + loadReg + " = load i64, ptr " + quotedGlobalName + invariantSuffix + "\n")
+        emitNullHandleCheckImpl(output, loadReg, 1)
         let ptrReg = getNextRegFn(regBox)
         output.append("  " + ptrReg + " = inttoptr i64 " + loadReg + " to ptr\n")
         return ptrReg

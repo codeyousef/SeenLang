@@ -34,13 +34,16 @@ SEEN_LOW_MEMORY=1 scripts/perf_gate.sh --record-baseline --suite runtime
 SEEN_LOW_MEMORY=1 scripts/perf_gate.sh --record-baseline --suite build --tier quick
 ```
 
-Baselines are stored under `target/seen-build/perf-baselines/`. Results and
-temporary binaries are written under `target/seen-build/perf-results/`.
+Baselines are stored under `.seen/agent-tools/perf-gate/perf-baselines/`.
+Results and temporary binaries are written under
+`.seen/agent-tools/perf-gate/perf-results/`. Set `SEEN_PERF_OUTPUT_ROOT` or
+`SEEN_ARTIFACT_ROOT` to move them; the root must stay inside the repository
+and be ignored by Git.
 
 ## Gate Coverage
 
 - `stdlib`: collection behavior, byte buffers, string/JSON, math, sort/search
-- `runtime`: allocation-budget behavior
+- `runtime`: allocation-budget behavior and SIMD reductions
 - `build`: tiered rebuild duration, peak memory, cache hit rate, compiler size
 - `release-lto`: default merged LTO plus explicit bounded `--lto=thin`
 - `packages`: release artifact staging and reuse

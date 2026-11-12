@@ -31,12 +31,12 @@ def check(ir_dir: Path, log: Path) -> None:
     for name in ['provedTensor', 'updateTensor']:
         if 'bounds-proof: canonical zero-to-stable-length read' not in functions[name]:
             raise ValueError(f'missing proof marker in {name}')
-        if re.search(r'call void @seen_bounds_check\(', functions[name]):
+        if re.search(r'call void @seen_bounds_(?:check|fail)\(', functions[name]):
             raise ValueError(f'proved access still has a frontend bounds guard in {name}')
     if 'bounds-proof: canonical zero-to-stable-length write' not in functions['updateTensor']:
         raise ValueError('missing write proof')
     for name in ['shiftedTensor', 'callInLoop', 'checkedBulk']:
-        if not re.search(r'call void @seen_bounds_check\(', functions[name]):
+        if not re.search(r'call void @seen_bounds_(?:check|fail)\(', functions[name]):
             raise ValueError(f'unproved access lost its frontend bounds guard in {name}')
     records = []
     for line in log.read_text().splitlines():

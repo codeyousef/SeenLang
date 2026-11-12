@@ -1,0 +1,97 @@
+// FEL-3121: integer overflow wraps (two's complement) by default, at -O3.
+// Each function below is miscompiled if the compiler marks the operation
+// `nsw`: the optimizer may then assume the wrapped result cannot happen.
+
+// With `add nsw` on the loop variable, `i > 0` can never become false and the
+// loop only ends through the step limit.
+fun stepsUntilWrap(start: Int) r: Int {
+    var i = start
+    var steps = 0
+    while i > 0 {
+        i = i + 1
+        steps = steps + 1
+        if steps > 1000 {
+            return -1
+        }
+    }
+    return steps
+}
+
+// With `sub nsw 0, x`, a negative x can never negate to a negative value.
+fun negationClass(x: Int) r: Int {
+    if x < 0 {
+        let y = -x
+        if y < 0 {
+            return 1
+        }
+        return 2
+    }
+    return 0
+}
+
+fun absIsNegative(x: Int) r: Bool {
+    return x.abs() < 0
+}
+
+fun addWraps(x: Int) r: Bool {
+    return x + 1 < x
+}
+
+fun scaleTwice(x: Int) r: Int {
+    return (x * 65536) * 65536
+}
+
+fun countDown(start: Int) r: Int {
+    var i = start
+    var steps = 0
+    while i < 0 {
+        i = i - 1
+        steps = steps + 1
+        if steps > 1000 {
+            return -1
+        }
+    }
+    return steps
+}
+
+fun main() r: Int {
+    let inputs = Array<Int>()
+    inputs.push(9223372036854775802)
+    inputs.push(9223372036854775807)
+    inputs.push(-1)
+    inputs.push(3)
+    let nearMax = inputs[0]
+    let max = inputs[1]
+    let minusOne = inputs[2]
+    let min = max + 1
+    println("min: " + min.toString())
+    let steps = stepsUntilWrap(nearMax)
+    println("steps until wrap: " + steps.toString())
+    let negClass = negationClass(min)
+    println("negation class: " + negClass.toString())
+    let negated = -min
+    println("negated min: " + negated.toString())
+    if absIsNegative(min) {
+        println("abs of min is negative: yes")
+    } else {
+        println("abs of min is negative: no")
+    }
+    if addWraps(max) {
+        println("max + 1 < max: yes")
+    } else {
+        println("max + 1 < max: no")
+    }
+    let scaled = scaleTwice(inputs[3] + 4294967296)
+    println("scale twice: " + scaled.toString())
+    let down = countDown(min + 4)
+    println("count down: " + down.toString())
+    let quotient = min / minusOne
+    println("min / -1: " + quotient.toString())
+    let remainder = min % minusOne
+    println("min % -1: " + remainder.toString())
+    let doubled = max * 2
+    println("max * 2: " + doubled.toString())
+    let below = min - 1
+    println("min - 1: " + below.toString())
+    return 0
+}

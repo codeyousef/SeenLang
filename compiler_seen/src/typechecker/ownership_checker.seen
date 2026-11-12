@@ -6,15 +6,18 @@
 // (E_OWNERSHIP_USE_AFTER_MOVE, E_OWNERSHIP_POSSIBLY_MOVED,
 // E_OWNERSHIP_MOVE_FROM_PLACE, E_OWNERSHIP_TYPE_UNRESOLVED for a place whose
 // type cannot be resolved, E_DROP_NOT_OWNER for `.free()` on a value the
-// caller does not own, and E_OWNERSHIP_FUNCTION_VALUE for a function that
-// takes ownership of a parameter and is used as a value). It must not mutate the registry or the AST: the
+// caller does not own, E_OWNERSHIP_FUNCTION_VALUE for a function that
+// takes ownership of a parameter and is used as a value, and
+// E_OWNERSHIP_TAKE_PLACE / E_OWNERSHIP_TAKE_NOT_NULLABLE for misuse of the
+// compiler-known take, replace and swap operations). It must not mutate the registry or the AST: the
 // check can run in a forked worker. The caller owns the returned array.
 // The older @move path in lexical_semantic.seen is separate and untouched.
 //
 // Model. Every binding of an owned (non-Copy) type is an owner or a borrow,
 // decided from its initialiser by design table 3.9. An owner has a state:
 // 0 available, 1 moved, 2 moved on some paths, 3 moved by an earlier
-// iteration of the enclosing loop. One forward walk per function carries the
+// iteration of the enclosing loop, 4 some of its fields moved (partial
+// move: the remaining fields stay usable, the whole value does not). One forward walk per function carries the
 // states through branches, loops (to a fixed point), break, continue, early
 // return and `when` arms. Expression nodes have no source position, so a
 // diagnostic names the statement that contains the move and the use.
@@ -29,14 +32,25 @@ import typechecker.semantic_registry.{semanticIsBuiltinType}
 import typechecker.semantic_registry.{semanticBuiltinGenericArity}
 import typechecker.gpu_annotations.{gpuFunctionStage}
 import typechecker.ownership_rules.{conventionTransfersOwnership}
-import typechecker.ownership_rules.{effectiveParameterConvention}
-import typechecker.ownership_rules.{initializerShape, ownershipTypeIsCopy}
+import typechecker.safety_mode.{moduleOnUnmigratedList}
+import typechecker.ownership_rules.{conventionForParameter}
+import typechecker.ownership_rules.{conventionTableReason}
+import typechecker.ownership_rules.{conventionTableWord}
+import typechecker.ownership_rules.{conventionForReceiver}
+import typechecker.ownership_rules.{conventionForResult}
+import typechecker.ownership_rules.{initializerShape, ownershipTypeIsCopy, builtinMethodReturnsBorrow}
+import typechecker.ownership_rules.{ownershipIntrinsicCandidate}
+import typechecker.ownership_rules.{functionTypeIsFunction}
+import typechecker.ownership_rules.{functionTypeParameterConvention}
+import typechecker.ownership_rules.{functionTypeParameterAt}
+import typechecker.ownership_rules.{functionTypeDisplay}
 import typechecker.local_types.{LocalTypeTable, LocalTypeEnv}
+import typechecker.region_checker.{RegionBindingTable, resolveRegionBindings}
 import typechecker.local_types.{localTypeOfExpression, localReceiverType}
 import typechecker.local_types.{localCalleeIndex, localBeginFunction}
 import typechecker.local_types.{localCallableReturnsBorrow}
 import typechecker.local_types.{localCallableConsumesReceiver}
-import typechecker.local_types.{localArgumentTransfers}
+import typechecker.local_types.{localArgumentTransfers, localCallOperation}
 import typechecker.local_types.{localParameterSpelling, localResolveSpelling}
 import typechecker.local_types.{localTypeIsNullable, localTypeBaseName}
 import typechecker.local_types.{localStripNullable, localStartsUppercase}
@@ -50,6 +64,7 @@ class OwnSnapshot {
     var lines: Array<Int>
     var columns: Array<Int>
     var reasons: Array<Int>
+    var fields: Array<String>
     var dead: Int
 
     static fun new() r: OwnSnapshot {
@@ -58,6 +73,7 @@ class OwnSnapshot {
             lines: Array<Int>(),
             columns: Array<Int>(),
             reasons: Array<Int>(),
+            fields: Array<String>(),
             dead: 0
         }
     }
@@ -66,19 +82,26 @@ class OwnSnapshot {
 class OwnChecker {
     var env: LocalTypeEnv
     var table: LocalTypeTable
+    // Bindings holding region-allocated values (design R2): they alias
+    // freely and are never moved or dropped one by one. Escapes out of the
+    // region are the region checker's job.
+    var regions: RegionBindingTable
     var diagnostics: Array<SemanticDiagnostic>
     var functionOwner: String
     // Per binding, parallel to env.names.
     // kinds: 0 untracked (Copy or unresolved type), 1 owner, 2 borrow.
     var kinds: Array<Int>
     // origins: 0 local, 1 parameter, 2 loop variable, 3 receiver,
-    // 4 pattern, closure, if-let or catch binding.
+    // 4 pattern, closure, if-let or catch binding, 5 region-bound value.
     var origins: Array<Int>
     var states: Array<Int>
     var moveLines: Array<Int>
     var moveColumns: Array<Int>
     // moveReasons: 0 moved, 1 freed by .free()
     var moveReasons: Array<Int>
+    // Fields moved out of a partially moved owner (state 4), see
+    // ownFieldsAdd.
+    var movedFields: Array<String>
     // 1 when the current point is unreachable (after return, break, ...).
     var dead: Int
     var line: Int
@@ -102,11 +125,21 @@ class OwnChecker {
     var reportedKeys: Array<String>
     var copyKeys: Array<String>
     var copyValues: Array<Int>
+    // Function type a named function used as a value must fit, or "" when
+    // the context gives none (then every parameter borrows).
+    var expectedFunctionType: String
+    // Why the current move happens when inference decided it ("`save`
+    // keeps its argument: ..."), and the reasons recorded per move site.
+    var currentWhy: String
+    var whyKeys: Array<String>
+    var whyTexts: Array<String>
 
-    static fun new(env: LocalTypeEnv, table: LocalTypeTable) r: OwnChecker {
+    static fun new(env: LocalTypeEnv, table: LocalTypeTable,
+        regions: RegionBindingTable) r: OwnChecker {
         return OwnChecker{
             env: env,
             table: table,
+            regions: regions,
             diagnostics: Array<SemanticDiagnostic>(),
             functionOwner: "",
             kinds: Array<Int>(),
@@ -115,6 +148,7 @@ class OwnChecker {
             moveLines: Array<Int>(),
             moveColumns: Array<Int>(),
             moveReasons: Array<Int>(),
+            movedFields: Array<String>(),
             dead: 0,
             line: 0,
             column: 0,
@@ -134,7 +168,11 @@ class OwnChecker {
             placeFieldOnly: 0,
             reportedKeys: Array<String>(),
             copyKeys: Array<String>(),
-            copyValues: Array<Int>()
+            copyValues: Array<Int>(),
+            expectedFunctionType: "",
+            currentWhy: "",
+            whyKeys: Array<String>(),
+            whyTexts: Array<String>()
         }
     }
 }
@@ -176,15 +214,129 @@ fun ownOriginText(origin: Int) r: String {
 
 fun ownMoveHint(origin: Int) r: String {
     if origin == 1 {
-        return "declare the parameter 'own' to take ownership, or pass " +
-            "a .clone()"
+        return "remove 'borrow' from the parameter so Seen infers 'own' " +
+            "and the function takes ownership, or keep borrowing it"
     }
     if origin == 3 {
-        return "use .clone(), or a take operation that leaves the " +
-            "receiver valid"
+        return "keep borrowing it, or move it out with take(...) or " +
+            "replace(...), which leave the receiver valid"
     }
-    return "use .clone(), keep borrowing it, or use a take operation " +
-        "that leaves the container valid"
+    return "keep borrowing it, or move it out with take(...), " +
+        "replace(...) or swap(...), which leave the container valid"
+}
+
+// ---- Partially moved fields ----
+// The fields moved out of an owner are kept as a string of entries
+// ";name@line L, column C;" (moved on every path) or ";?name@...;" (moved
+// on some paths).
+
+fun ownFieldsFind(fields: String, field: String) r: Int {
+    let definite = fields.indexOf(";" + field + "@", 0)
+    if definite >= 0 { return definite }
+    return fields.indexOf(";?" + field + "@", 0)
+}
+
+// Entry text of one field ("name@position" or "?name@position"), or "".
+fun ownFieldsEntry(fields: String, field: String) r: String {
+    let start = ownFieldsFind(fields, field)
+    if start < 0 { return "" }
+    let end = fields.indexOf(";", start + 1)
+    if end < 0 { return "" }
+    return fields.substring(start + 1, end)
+}
+
+fun ownFieldsRemove(fields: String, field: String) r: String {
+    let start = ownFieldsFind(fields, field)
+    if start < 0 { return fields }
+    let end = fields.indexOf(";", start + 1)
+    if end < 0 { return fields }
+    return fields.substring(0, start) +
+        fields.substring(end + 1, fields.length())
+}
+
+fun ownFieldsAdd(fields: String, field: String, position: String)
+    r: String {
+
+    return ownFieldsRemove(fields, field) + ";" + field + "@" + position +
+        ";"
+}
+
+fun ownEntryName(entry: String) r: String {
+    var start = 0
+    if entry.startsWith("?") { start = 1 }
+    let at = entry.indexOf("@", 0)
+    if at < 0 { return entry.substring(start, entry.length()) }
+    return entry.substring(start, at)
+}
+
+fun ownEntryPosition(entry: String) r: String {
+    let at = entry.indexOf("@", 0)
+    if at < 0 { return "" }
+    return entry.substring(at + 1, entry.length())
+}
+
+// Entry number `index` of a field string, or "".
+fun ownFieldsEntryAt(fields: String, index: Int) r: String {
+    var count = 0
+    var start = 0
+    while start < fields.length() {
+        if fields.byteAt(start) == 59 {
+            let end = fields.indexOf(";", start + 1)
+            if end < 0 { return "" }
+            if count == index { return fields.substring(start + 1, end) }
+            count = count + 1
+            start = end + 1
+        } else {
+            start = start + 1
+        }
+    }
+    return ""
+}
+
+// The fields of two paths at a join: moved on both paths stays definite,
+// moved on one path only becomes "moved on some paths".
+fun ownFieldsMerge(left: String, right: String) r: String {
+    var merged = ""
+    var index = 0
+    var entry = ownFieldsEntryAt(left, index)
+    while entry != "" {
+        let name = ownEntryName(entry)
+        let other = ownFieldsEntry(right, name)
+        if other != "" and not entry.startsWith("?") and
+            not other.startsWith("?") {
+            merged = merged + ";" + entry + ";"
+        } else {
+            merged = merged + ";?" + name + "@" + ownEntryPosition(entry) +
+                ";"
+        }
+        index = index + 1
+        entry = ownFieldsEntryAt(left, index)
+    }
+    index = 0
+    entry = ownFieldsEntryAt(right, index)
+    while entry != "" {
+        let name = ownEntryName(entry)
+        if ownFieldsEntry(left, name) == "" {
+            merged = merged + ";?" + name + "@" + ownEntryPosition(entry) +
+                ";"
+        }
+        index = index + 1
+        entry = ownFieldsEntryAt(right, index)
+    }
+    return merged
+}
+
+// First entry moved on every path, else the first entry, else "".
+fun ownFieldsFirstEntry(fields: String) r: String {
+    var index = 0
+    var entry = ownFieldsEntryAt(fields, index)
+    var first = entry
+    while entry != "" {
+        if not entry.startsWith("?") { return entry }
+        index = index + 1
+        entry = ownFieldsEntryAt(fields, index)
+    }
+    return first
 }
 
 // ---- Type queries ----
@@ -241,6 +393,7 @@ fun ownDefine(c: OwnChecker, name: String, identity: String, kind: Int,
     c.moveLines.push(0)
     c.moveColumns.push(0)
     c.moveReasons.push(0)
+    c.movedFields.push("")
 }
 
 fun ownBeginScope(c: OwnChecker) r: Void {
@@ -259,6 +412,7 @@ fun ownEndScope(c: OwnChecker) r: Void {
         c.moveLines.pop()
         c.moveColumns.pop()
         c.moveReasons.pop()
+        c.movedFields.pop()
     }
 }
 
@@ -270,6 +424,7 @@ fun ownSnapshot(c: OwnChecker) r: OwnSnapshot {
         snapshot.lines.push(c.moveLines[i])
         snapshot.columns.push(c.moveColumns[i])
         snapshot.reasons.push(c.moveReasons[i])
+        snapshot.fields.push(c.movedFields[i])
         i = i + 1
     }
     snapshot.dead = c.dead
@@ -283,6 +438,7 @@ fun ownRestore(c: OwnChecker, snapshot: OwnSnapshot) r: Void {
         c.moveLines[i] = snapshot.lines[i]
         c.moveColumns[i] = snapshot.columns[i]
         c.moveReasons[i] = snapshot.reasons[i]
+        c.movedFields[i] = snapshot.fields[i]
         i = i + 1
     }
     c.dead = snapshot.dead
@@ -297,8 +453,17 @@ fun ownJoin(c: OwnChecker, other: OwnSnapshot) r: Void {
     }
     var i = 0
     while i < c.states.length() and i < other.states.length() {
-        if c.states[i] != other.states[i] {
-            if c.states[i] == 0 {
+        let mine = c.states[i]
+        let theirs = other.states[i]
+        if (mine == 0 or mine == 4) and (theirs == 0 or theirs == 4) {
+            if c.movedFields[i] != other.fields[i] {
+                let merged = ownFieldsMerge(c.movedFields[i],
+                    other.fields[i])
+                c.movedFields[i] = merged
+                if merged == "" { c.states[i] = 0 } else { c.states[i] = 4 }
+            }
+        } else if mine != theirs {
+            if mine == 0 {
                 c.moveLines[i] = other.lines[i]
                 c.moveColumns[i] = other.columns[i]
                 c.moveReasons[i] = other.reasons[i]
@@ -321,7 +486,15 @@ fun ownLoopHead(entry: OwnSnapshot, back: OwnSnapshot) r: OwnSnapshot {
         var line = entry.lines[i]
         var column = entry.columns[i]
         var reason = entry.reasons[i]
+        var fields = entry.fields[i]
         if back.dead == 0 and i < back.states.length() and
+            (state == 0 or state == 4) and
+            (back.states[i] == 0 or back.states[i] == 4) {
+
+            // Fields moved by the body are moved on some paths at the head.
+            fields = ownFieldsMerge(entry.fields[i], back.fields[i])
+            if fields == "" { state = 0 } else { state = 4 }
+        } else if back.dead == 0 and i < back.states.length() and
             back.states[i] != state {
 
             if state == 0 {
@@ -337,6 +510,7 @@ fun ownLoopHead(entry: OwnSnapshot, back: OwnSnapshot) r: OwnSnapshot {
         head.lines.push(line)
         head.columns.push(column)
         head.reasons.push(reason)
+        head.fields.push(fields)
         i = i + 1
     }
     return head
@@ -348,6 +522,7 @@ fun ownSnapshotsEqual(left: OwnSnapshot, right: OwnSnapshot) r: Bool {
     var i = 0
     while i < left.states.length() {
         if left.states[i] != right.states[i] { return false }
+        if left.fields[i] != right.fields[i] { return false }
         i = i + 1
     }
     return true
@@ -368,7 +543,64 @@ fun ownMoveBinding(c: OwnChecker, index: Int, reason: Int) r: Void {
     c.moveLines[index] = c.line
     c.moveColumns[index] = c.column
     c.moveReasons[index] = reason
+    c.movedFields[index] = ""
+    if c.currentWhy != "" {
+        c.whyKeys.push(c.line.toString() + ":" + c.column.toString())
+        c.whyTexts.push(c.currentWhy)
+    }
     if c.tryDepth > 0 { c.tryMoved.push(index) }
+}
+
+// Move one field out of an owner local (partial move, design O7 refined):
+// the other fields stay usable, the whole value does not.
+fun ownMoveField(c: OwnChecker, index: Int, field: String) r: Void {
+    if c.dead != 0 { return }
+    let state = c.states[index]
+    if state != 0 and state != 4 { return }
+    if state == 0 {
+        c.moveLines[index] = c.line
+        c.moveColumns[index] = c.column
+        c.moveReasons[index] = 0
+    }
+    c.movedFields[index] = ownFieldsAdd(c.movedFields[index], field,
+        ownPosition(c.line, c.column))
+    c.states[index] = 4
+}
+
+// A field of an owner is used: an error only when that field was moved.
+fun ownUseField(c: OwnChecker, index: Int, name: String, field: String)
+    r: Void {
+
+    if c.kinds[index] != 1 { return }
+    if c.states[index] != 4 or field == "" {
+        ownUse(c, index, name, false)
+        return
+    }
+    let entry = ownFieldsEntry(c.movedFields[index], field)
+    if entry == "" { return }
+    let moved = ownEntryPosition(entry)
+    let used = ownPosition(c.line, c.column)
+    let path = name + "." + field
+    if entry.startsWith("?") {
+        ownReport(c, "E_OWNERSHIP_POSSIBLY_MOVED", "use@" + moved, path,
+            "'" + path + "' may have been moved at " + moved +
+            " on another control-flow path; used at " + used)
+        return
+    }
+    ownReport(c, "E_OWNERSHIP_USE_AFTER_MOVE", "use@" + moved, path,
+        "'" + path + "' is used after it was moved at " + moved +
+        "; used at " + used)
+}
+
+// The recorded reason for the move at a position, or "".
+fun ownWhyAt(c: OwnChecker, line: Int, column: Int) r: String {
+    let key = line.toString() + ":" + column.toString()
+    var i = c.whyKeys.length() - 1
+    while i >= 0 {
+        if c.whyKeys[i] == key { return c.whyTexts[i] }
+        i = i - 1
+    }
+    return ""
 }
 
 // Check that an owner is usable at the current point.
@@ -376,6 +608,24 @@ fun ownUse(c: OwnChecker, index: Int, name: String, freeing: Bool) r: Void {
     if c.kinds[index] != 1 { return }
     let state = c.states[index]
     if state == 0 { return }
+    if state == 4 {
+        let entry = ownFieldsFirstEntry(c.movedFields[index])
+        let fieldMoved = ownEntryPosition(entry)
+        let fieldName = ownEntryName(entry)
+        let usedAt = ownPosition(c.line, c.column)
+        if entry.startsWith("?") {
+            ownReport(c, "E_OWNERSHIP_POSSIBLY_MOVED", "use@" + fieldMoved,
+                name, "'" + name + "' is used as a whole, but its field '" +
+                fieldName + "' may have been moved at " + fieldMoved +
+                " on another control-flow path; used at " + usedAt)
+            return
+        }
+        ownReport(c, "E_OWNERSHIP_USE_AFTER_MOVE", "use@" + fieldMoved, name,
+            "'" + name + "' is used as a whole after its field '" +
+            fieldName + "' was moved at " + fieldMoved + "; used at " +
+            usedAt)
+        return
+    }
     let moved = ownPosition(c.moveLines[index], c.moveColumns[index])
     let used = ownPosition(c.line, c.column)
     let freed = c.moveReasons[index] == 1
@@ -408,9 +658,17 @@ fun ownUse(c: OwnChecker, index: Int, name: String, freeing: Bool) r: Void {
             "; used at " + used)
         return
     }
+    var detail = ""
+    let why = ownWhyAt(c, c.moveLines[index], c.moveColumns[index])
+    if why != "" {
+        detail = "\n  note: " + moved + ": " + why +
+            "\n  note: " + used + ": reads '" + name + "' after it moved" +
+            "\n  help: read what you need from '" + name + "' before " +
+            moved + ", or keep a link to it instead of the value"
+    }
     ownReport(c, "E_OWNERSHIP_USE_AFTER_MOVE", group, name,
         "'" + name + "' is used after it was moved at " + moved +
-        "; used at " + used)
+        "; used at " + used + detail)
 }
 
 // ---- Places ----
@@ -468,7 +726,31 @@ fun ownPlaceText(expression: ParserExpressionNode) r: String {
     if expression.kind == "IndexAccess" and expression.operands.length() > 0 {
         return ownPlaceText(expression.operands[0]) + "[...]"
     }
+    if expression.kind == "MethodCall" {
+        var receiver = expression.literalValue
+        if receiver == "" and expression.operands.length() > 0 {
+            receiver = ownPlaceText(expression.operands[0])
+        }
+        return receiver + "." + expression.callee + "(...)"
+    }
+    if expression.kind == "Call" { return expression.callee + "(...)" }
     return "this value"
+}
+
+// First field named on a field path rooted in a binding ("a" for
+// "spec.a.b"), or "".
+fun ownFirstField(expression: ParserExpressionNode) r: String {
+    if expression.kind == "MemberAccess" {
+        if expression.literalValue != "" { return expression.variableName }
+        if expression.operands.length() > 0 {
+            let inner = expression.operands[0]
+            if inner.kind == "VarExpr" or inner.kind == "Variable" {
+                return expression.variableName
+            }
+            return ownFirstField(inner)
+        }
+    }
+    return ""
 }
 
 // What a root name denotes: 1 a local binding, 2 a field of the receiver
@@ -490,7 +772,12 @@ fun ownPathHasUserDrop(c: OwnChecker, expression: ParserExpressionNode)
     var depth = 0
     while node.kind == "MemberAccess" and depth < 64 {
         let receiverIdentity = localReceiverType(c.env, node)
-        if ownTypeHasUserDrop(c, receiverIdentity) { return true }
+        // A class's own destructor may take its fields apart: that is how
+        // it releases them. Anywhere else a partial move out of a class
+        // with a user-written destructor would leave the destructor running
+        // on a value with missing fields.
+        if ownTypeHasUserDrop(c, receiverIdentity) and
+            not ownInsideDestructorOf(c, receiverIdentity) { return true }
         if node.literalValue == "" and node.operands.length() > 0 {
             node = node.operands[0]
         } else {
@@ -501,6 +788,164 @@ fun ownPathHasUserDrop(c: OwnChecker, expression: ParserExpressionNode)
     return false
 }
 
+// True when the function being checked is the user-written destructor
+// (`fun drop()`) of the class of this identity.
+fun ownInsideDestructorOf(c: OwnChecker, identity: String) r: Bool {
+    let base = localTypeBaseName(localStripNullable(identity))
+    if base == "" { return false }
+    return c.functionOwner == base + ".drop"
+}
+
+// True when a place expression is rooted in a region-bound binding: its
+// value and everything reachable from it alias freely inside the region.
+fun ownIsRegionRooted(c: OwnChecker, expression: ParserExpressionNode)
+    r: Bool {
+
+    let saved = c.placeFieldOnly
+    let root = ownPlaceRootName(c, expression)
+    c.placeFieldOnly = saved
+    if root == "" { return false }
+    let index = c.env.lookupIndex(root)
+    return index >= 0 and c.origins[index] == 5
+}
+
+// True when an expression is a place rooted in a binding, a field of the
+// receiver or a global.
+fun ownExpressionIsPlace(c: OwnChecker, expression: ParserExpressionNode)
+    r: Bool {
+
+    let saved = c.placeFieldOnly
+    let root = ownPlaceRootName(c, expression)
+    c.placeFieldOnly = saved
+    if root == "" { return false }
+    return ownRootClass(c, root) != 0
+}
+
+// Builtin and library accessors that return an element their container
+// keeps owning. Only consuming operations (pop, remove, swapRemove, take)
+// hand out an owner.
+fun ownAccessorName(name: String) r: Bool {
+    // One list for the checker and drop elaboration (ownership_rules.seen).
+    return builtinMethodReturnsBorrow(name)
+}
+
+// True when a method call's receiver is not owned by the caller.
+fun ownReceiverIsBorrowed(c: OwnChecker, call: ParserExpressionNode)
+    r: Bool {
+
+    if call.literalValue != "" {
+        let index = c.env.lookupIndex(call.literalValue)
+        if index >= 0 { return c.kinds[index] == 2 }
+        let rootClass = ownRootClass(c, call.literalValue)
+        return rootClass == 2 or rootClass == 3
+    }
+    if call.operands.length() == 0 { return false }
+    let base = call.operands[0]
+    if ownExpressionIsPlace(c, base) {
+        // A field of an owner local is owned through it: consuming it is a
+        // partial move of that local, not a move out of a borrow.
+        let saved = c.placeFieldOnly
+        let root = ownPlaceRootName(c, base)
+        let fieldOnly = c.placeFieldOnly
+        c.placeFieldOnly = saved
+        let rootIndex = c.env.lookupIndex(root)
+        if rootIndex >= 0 and c.kinds[rootIndex] == 1 and fieldOnly == 1 and
+            not ownPathHasUserDrop(c, base) {
+            return false
+        }
+        return true
+    }
+    return ownIsBorrowedValue(c, base)
+}
+
+// True when a method call returns a value its receiver keeps owning.
+fun ownCallResultIsBorrowed(c: OwnChecker, call: ParserExpressionNode)
+    r: Bool {
+
+    let env = c.env
+    let receiverIdentity = localReceiverType(env, call)
+    let receiverKind = env.receiverKind
+    let declarationIndex = localCalleeIndex(env, call)
+    if receiverKind != 0 {
+        return localCallableReturnsBorrow(env, declarationIndex)
+    }
+    if declarationIndex >= 0 {
+        let calleeModule = env.registry.modules[declarationIndex]
+        if calleeModule == env.moduleName or
+            not moduleOnUnmigratedList(calleeModule) {
+            // A checked callee says what it returns: its body cannot hand
+            // out a stored element as an owner (E_OWNERSHIP_MOVE_FROM_PLACE).
+            return localCallableReturnsBorrow(env, declarationIndex)
+        }
+    }
+    // Builtin or not yet migrated callee: classify by the operation.
+    if ownAccessorName(call.callee) { return true }
+    if ownBuiltinMethodConsumesReceiver(call.callee) and
+        (localTypeIsNullable(receiverIdentity) or
+            receiverIdentity.startsWith("Result<")) {
+        return ownReceiverIsBorrowed(c, call)
+    }
+    return localCallableReturnsBorrow(env, declarationIndex)
+}
+
+// True when the value of an expression is stored in, or borrowed from,
+// something the expression does not own: a borrow binding, a place, an
+// element, or the result of an accessor or borrowed-result call. Such a
+// value can be read but never moved or freed by this function.
+fun ownIsBorrowedValue(c: OwnChecker, expression: ParserExpressionNode)
+    r: Bool {
+
+    let kind = expression.kind
+    if kind == "VarExpr" or kind == "Variable" {
+        let name = ownExpressionName(expression)
+        let index = c.env.lookupIndex(name)
+        if index >= 0 { return c.kinds[index] == 2 }
+        let rootClass = ownRootClass(c, name)
+        return rootClass == 2 or rootClass == 3
+    }
+    if (kind == "MemberAccess" or kind == "SafeNavigation" or
+        kind == "IndexAccess") and ownIsRegionRooted(c, expression) {
+        return false
+    }
+    if kind == "MemberAccess" or kind == "SafeNavigation" {
+        if expression.literalValue != "" {
+            return ownRootClass(c, expression.literalValue) != 0
+        }
+        if expression.operands.length() == 0 { return false }
+        let base = expression.operands[0]
+        if ownExpressionIsPlace(c, base) { return true }
+        return ownIsBorrowedValue(c, base)
+    }
+    if kind == "IndexAccess" { return true }
+    if kind == "MethodCall" { return ownCallResultIsBorrowed(c, expression) }
+    if kind == "Call" {
+        return localCallableReturnsBorrow(c.env,
+            localCalleeIndex(c.env, expression))
+    }
+    if (kind == "Cast" or kind == "TryPropagate" or kind == "Await") and
+        expression.operands.length() > 0 {
+        return ownIsBorrowedValue(c, expression.operands[0])
+    }
+    if (kind == "Elvis" or kind == "NullCoalesce") and
+        expression.operands.length() > 1 {
+        return ownIsBorrowedValue(c, expression.operands[0]) or
+            ownIsBorrowedValue(c, expression.operands[1])
+    }
+    return false
+}
+
+// A borrowed value of an owned type is required as an owner.
+fun ownCheckBorrowedConsumed(c: OwnChecker, expression: ParserExpressionNode,
+    context: String) r: Void {
+
+    if not ownIsBorrowedValue(c, expression) { return }
+    if ownCopyState(c, localTypeOfExpression(c.env, expression)) != 0 {
+        return
+    }
+    ownReportMoveFromPlace(c, ownPlaceText(expression),
+        "a value its container keeps owning", context, ownMoveHint(0))
+}
+
 fun ownReportMoveFromPlace(c: OwnChecker, placeText: String, what: String,
     context: String, hint: String) r: Void {
 
@@ -509,10 +954,13 @@ fun ownReportMoveFromPlace(c: OwnChecker, placeText: String, what: String,
         what + "; " + hint)
 }
 
-// A function type does not record parameter conventions, and a call through
-// a function value borrows its arguments. A named function that takes
-// ownership of an owned parameter therefore cannot be used as a value: the
-// caller would keep using what the callee consumed.
+// A function type says how a call through it passes each argument
+// (`(own T) -> R`); a parameter without a convention borrows. A named
+// function used as a value must agree with the expected type
+// (c.expectedFunctionType, "" when the context gives none) on ownership:
+// a parameter it consumes must be `own` in the type, or the caller would
+// keep using what the callee consumed; a parameter the type passes `own`
+// must be consumed, or nothing would drop it.
 fun ownFunctionValue(c: OwnChecker, name: String) r: Void {
     if name == "" or name == "null" or name == "this" { return }
     if c.env.hasInstanceField(name) { return }
@@ -529,18 +977,42 @@ fun ownFunctionValue(c: OwnChecker, name: String) r: Void {
         if spelling == "" {
             more = false
         } else {
-            if localArgumentTransfers(c.env, index, parameterIndex) {
+            let consumes = localArgumentTransfers(c.env, index,
+                parameterIndex)
+            let typeOwns = functionTypeParameterConvention(
+                c.expectedFunctionType, parameterIndex) == "own"
+            if consumes != typeOwns {
                 let identity = localResolveSpelling(c.env, spelling, false,
                     registry.modules[index], registry.canonicalNames[index],
                     "")
                 if ownCopyState(c, identity) != 1 {
                     let position = parameterIndex + 1
-                    ownReport(c, "E_OWNERSHIP_FUNCTION_VALUE", "value", name,
-                        "function '" + name + "' cannot be used as a " +
-                        "value: it takes ownership of parameter " +
-                        position.toString() + ", and a function value " +
-                        "does not carry that convention; call it directly " +
-                        "or wrap it in a function that borrows")
+                    if consumes {
+                        var expected = "no function type is expected " +
+                            "here, so a call through it borrows its " +
+                            "arguments"
+                        if c.expectedFunctionType != "" {
+                            expected = "the expected type '" +
+                                functionTypeDisplay(c.expectedFunctionType) + "' does not " +
+                                "pass that parameter as `own`"
+                        }
+                        ownReport(c, "E_OWNERSHIP_FUNCTION_VALUE", "value",
+                            name, "function '" + name + "' cannot be " +
+                            "used as a value: it takes ownership of " +
+                            "parameter " + position.toString() + ", and " +
+                            expected + "; give the function type an `own` " +
+                            "parameter (`(own T) -> R`) or call it directly")
+                    } else {
+                        ownReport(c, "E_OWNERSHIP_FUNCTION_VALUE", "value",
+                            name, "function '" + name + "' cannot be " +
+                            "used as a value of '" +
+                            functionTypeDisplay(c.expectedFunctionType) +
+                            "': that type passes parameter " +
+                            position.toString() + " as `own`, but '" + name +
+                            "' only borrows it, so nothing would drop the " +
+                            "value; declare the parameter `own` or use a " +
+                            "borrowing function type")
+                    }
                     return
                 }
             }
@@ -597,9 +1069,17 @@ fun ownConsumePlace(c: OwnChecker, expression: ParserExpressionNode,
     ownRead(c, expression)
     let root = ownPlaceRootName(c, expression)
     let fieldOnly = c.placeFieldOnly
-    if root == "" { return }
+    if root == "" {
+        // A projection of a computed value: owned only when that value is.
+        ownCheckBorrowedConsumed(c, expression, context)
+        return
+    }
     let rootClass = ownRootClass(c, root)
     if rootClass == 0 { return }
+    if rootClass == 1 and c.origins[c.env.lookupIndex(root)] == 5 {
+        // Region-bound values alias freely (design R2).
+        return
+    }
     let placeText = ownPlaceText(expression)
     let copyState = ownCopyState(c, localTypeOfExpression(c.env, expression))
     if copyState == 1 { return }
@@ -614,8 +1094,15 @@ fun ownConsumePlace(c: OwnChecker, expression: ParserExpressionNode,
         if index >= 0 and c.kinds[index] == 1 and fieldOnly == 1 and
             not ownPathHasUserDrop(c, expression) {
 
-            // O7: moving a field out of an owner local consumes the local.
-            if c.states[index] == 0 { ownMoveBinding(c, index, 0) }
+            // O7: moving a field out of an owner local leaves the local
+            // partially moved: its other fields stay usable, the whole
+            // value does not.
+            let field = ownFirstField(expression)
+            if field == "" {
+                if c.states[index] == 0 { ownMoveBinding(c, index, 0) }
+            } else {
+                ownMoveField(c, index, field)
+            }
             return
         }
         if index >= 0 and c.kinds[index] == 1 and fieldOnly == 1 {
@@ -645,15 +1132,41 @@ fun ownBuiltinMethodStoresArguments(methodName: String) r: Bool {
 fun ownBuiltinMethodConsumesReceiver(methodName: String) r: Bool {
     return methodName == "unwrap" or methodName == "expect" or
         methodName == "unwrapOr" or methodName == "getOrElse" or
-        methodName == "unwrapErr"
+        methodName == "unwrapErr" or methodName == "intoOk" or
+        methodName == "intoErr"
 }
 
 fun ownArguments(c: OwnChecker, call: ParserExpressionNode,
     declarationIndex: Int, storeAll: Bool, calleeText: String) r: Void {
 
+    ownArgumentsTyped(c, call, declarationIndex, storeAll, calleeText, "")
+}
+
+// functionType is the type of the function value being called, or "".
+fun ownArgumentsTyped(c: OwnChecker, call: ParserExpressionNode,
+    declarationIndex: Int, storeAll: Bool, calleeText: String,
+    functionType: String) r: Void {
+
+    var parameterTypes = ""
+    if declarationIndex >= 0 {
+        parameterTypes = c.env.registry.callableParameterTypeList(
+            declarationIndex)
+    }
+    let savedExpected = c.expectedFunctionType
     var i = 0
     while i < call.arguments.length() {
         let argument = call.arguments[i]
+        // A named function passed here must fit the parameter's type.
+        c.expectedFunctionType = ""
+        var parameterType = ""
+        if declarationIndex >= 0 {
+            parameterType = localParameterSpelling(parameterTypes, i)
+        } else if functionType != "" {
+            parameterType = ownFunctionTypeParameter(functionType, i)
+        }
+        if functionTypeIsFunction(parameterType) {
+            c.expectedFunctionType = parameterType
+        }
         if argument.kind == "Closure" {
             ownClosure(c, argument)
         } else {
@@ -661,26 +1174,66 @@ fun ownArguments(c: OwnChecker, call: ParserExpressionNode,
             if declarationIndex >= 0 {
                 transfers = localArgumentTransfers(c.env, declarationIndex,
                     i)
+            } else if functionType != "" {
+                transfers = functionTypeParameterConvention(functionType,
+                    i) == "own"
             }
             if transfers {
+                // An inferred `own`: say which line of the callee keeps it.
+                if declarationIndex >= 0 {
+                    let calleeCanonical =
+                        c.env.registry.canonicalNames[declarationIndex]
+                    let reason = conventionTableReason(calleeCanonical, i)
+                    if reason != "" and
+                        conventionTableWord(calleeCanonical, i) == "own" {
+                        c.currentWhy = "'" + calleeText + "' keeps its " +
+                            "argument (" + reason + ")"
+                    }
+                }
                 ownConsume(c, argument, "passed to '" + calleeText +
                     "', which takes ownership")
+                c.currentWhy = ""
             } else {
                 ownRead(c, argument)
             }
         }
         i = i + 1
     }
+    c.expectedFunctionType = savedExpected
+}
+
+// Parameter spelling `index` of a function type with its convention prefix
+// removed, so a function-typed parameter of a function type is recognised.
+fun ownFunctionTypeParameter(functionType: String, index: Int) r: String {
+    var parameter = functionTypeParameterAt(functionType, index)
+    if parameter.startsWith("ref:") {
+        parameter = parameter.substring(4, parameter.length())
+    } else if parameter.startsWith("own:") {
+        parameter = parameter.substring(4, parameter.length())
+    } else if parameter.startsWith("move:") {
+        parameter = parameter.substring(5, parameter.length())
+    } else if parameter.startsWith("borrow:") {
+        parameter = parameter.substring(7, parameter.length())
+    }
+    return parameter
 }
 
 fun ownCall(c: OwnChecker, call: ParserExpressionNode) r: Void {
     let name = call.callee
+    ownCheckDefaultValue(c, call)
     let localIndex = c.env.lookupIndex(name)
     if localIndex >= 0 {
-        // A function value: conventions are not part of a function type,
-        // so its arguments are borrowed.
+        // A function value: its type says how each argument is passed;
+        // a parameter without a convention borrows.
         ownUse(c, localIndex, name, false)
-        ownArguments(c, call, -1, false, name)
+        ownArgumentsTyped(c, call, -1, false, name,
+            c.env.types[localIndex])
+        return
+    }
+    let intrinsic = ownershipIntrinsicCandidate(
+        localCallOperation(c.env, call), call.arguments.length())
+    if intrinsic > 0 {
+        ownIntrinsic(c, call, intrinsic)
         return
     }
     let declarationIndex = localCalleeIndex(c.env, call)
@@ -707,10 +1260,91 @@ fun ownCall(c: OwnChecker, call: ParserExpressionNode) r: Void {
     ownArguments(c, call, -1, storeAll, name)
 }
 
+
+// A place the operations may read and write twice: a binding, field or
+// element path whose index expressions are names or literals.
+fun ownIsPurePlace(c: OwnChecker, expression: ParserExpressionNode) r: Bool {
+    let kind = expression.kind
+    if kind == "VarExpr" or kind == "Variable" {
+        let name = ownExpressionName(expression)
+        if name == "" or name == "null" { return false }
+        if c.env.lookupIndex(name) >= 0 { return true }
+        let rootClass = ownRootClass(c, name)
+        return rootClass == 2 or rootClass == 3
+    }
+    if kind == "MemberAccess" {
+        if expression.literalValue != "" {
+            return ownRootClass(c, expression.literalValue) != 0
+        }
+        if expression.operands.length() == 0 { return false }
+        return ownIsPurePlace(c, expression.operands[0])
+    }
+    if kind == "IndexAccess" {
+        if expression.operands.length() < 2 { return false }
+        let index = expression.operands[1]
+        if index.kind != "Literal" and index.kind != "VarExpr" and
+            index.kind != "Variable" { return false }
+        return ownIsPurePlace(c, expression.operands[0])
+    }
+    return false
+}
+
+// take(place) moves the value out and leaves null behind; replace(place,
+// value) moves the old value out and stores the new one; swap(a, b)
+// exchanges two places. The places stay valid, so nothing is moved from
+// the caller's point of view except replace's new value.
+fun ownIntrinsic(c: OwnChecker, call: ParserExpressionNode, kind: Int)
+    r: Void {
+
+    var operation = "take"
+    if kind == 2 { operation = "replace" }
+    if kind == 3 { operation = "swap" }
+    let place = call.arguments[0]
+    var placesValid = ownIsPurePlace(c, place)
+    if kind == 3 and not ownIsPurePlace(c, call.arguments[1]) {
+        placesValid = false
+    }
+    if not placesValid {
+        ownReport(c, "E_OWNERSHIP_TAKE_PLACE", "intrinsic", operation,
+            "'" + operation + "' needs a variable, field or element as its " +
+            "place argument, with names or literals as indexes; bind the " +
+            "container to a local first")
+        var argumentIndex = 0
+        while argumentIndex < call.arguments.length() {
+            ownRead(c, call.arguments[argumentIndex])
+            argumentIndex = argumentIndex + 1
+        }
+        return
+    }
+    ownRead(c, place)
+    if kind == 1 {
+        let identity = localTypeOfExpression(c.env, place)
+        if identity != "" and not localTypeIsNullable(identity) and
+            ownCopyState(c, identity) == 0 {
+
+            let placeText = ownPlaceText(place)
+            ownReport(c, "E_OWNERSHIP_TAKE_NOT_NULLABLE", "intrinsic",
+                placeText, "take(" + placeText + ") leaves null behind, " +
+                "but '" + placeText + "' has the non-nullable type '" +
+                identity + "'; use replace(" + placeText + ", value) instead")
+        }
+        return
+    }
+    if kind == 2 {
+        ownConsume(c, call.arguments[1], "stored by replace into '" +
+            ownPlaceText(place) + "'")
+        return
+    }
+    ownRead(c, call.arguments[1])
+}
+
 // `.free()` (or drop) on a bound name.
 fun ownFreeBinding(c: OwnChecker, name: String, index: Int) r: Void {
     if c.kinds[index] == 1 {
-        ownUse(c, index, name, true)
+        // Freeing a partially moved owner releases what is left of it (the
+        // final consumption in a hand-written destructor); only a value
+        // moved or freed as a whole cannot be freed again.
+        if c.states[index] != 4 { ownUse(c, index, name, true) }
         ownMoveBinding(c, index, 1)
         return
     }
@@ -726,7 +1360,33 @@ fun ownFreeBinding(c: OwnChecker, name: String, index: Int) r: Void {
 fun ownFreePlace(c: OwnChecker, receiver: ParserExpressionNode) r: Void {
     ownRead(c, receiver)
     let root = ownPlaceRootName(c, receiver)
-    if root == "" { return }
+    let fieldOnly = c.placeFieldOnly
+    if root != "" and fieldOnly == 1 {
+        let rootIndex = c.env.lookupIndex(root)
+        if rootIndex >= 0 and c.kinds[rootIndex] == 1 and
+            not ownPathHasUserDrop(c, receiver) {
+            // Freeing a field of an owned value (a hand-written destructor
+            // `this.a.free()` under `own this`): the value becomes partially
+            // moved; its other fields and the value itself must still be
+            // released.
+            let field = ownFirstField(receiver)
+            if field != "" {
+                ownMoveField(c, rootIndex, field)
+                return
+            }
+        }
+    }
+    if root == "" {
+        if c.unsafeDepth == 0 and ownIsBorrowedValue(c, receiver) and
+            ownCopyState(c, localTypeOfExpression(c.env, receiver)) == 0 {
+
+            let text = ownPlaceText(receiver)
+            ownReport(c, "E_DROP_NOT_OWNER", "drop", text,
+                "'" + text + "' cannot be freed here: its container still " +
+                "owns the value, and only the owner may free a value")
+        }
+        return
+    }
     if ownRootClass(c, root) == 0 { return }
     if c.unsafeDepth > 0 { return }
     if ownCopyState(c, localTypeOfExpression(c.env, receiver)) == 1 {
@@ -750,6 +1410,14 @@ fun ownMethodCall(c: OwnChecker, call: ParserExpressionNode) r: Void {
             ownFreeBinding(c, call.literalValue, receiverIndex)
         } else if simple {
             let rootClass = ownRootClass(c, call.literalValue)
+            let thisIndex = env.lookupIndex("this")
+            if rootClass == 2 and thisIndex >= 0 and
+                c.kinds[thisIndex] == 1 {
+                // A field of an owned receiver, written without `this`.
+                ownUseField(c, thisIndex, "this", call.literalValue)
+                ownMoveField(c, thisIndex, call.literalValue)
+                return
+            }
             if (rootClass == 2 or rootClass == 3) and c.unsafeDepth == 0 {
                 let fieldIdentity = localReceiverType(env, call)
                 if ownCopyState(c, fieldIdentity) != 1 {
@@ -776,7 +1444,10 @@ fun ownMethodCall(c: OwnChecker, call: ParserExpressionNode) r: Void {
                 declarationIndex)
         } else if (localTypeIsNullable(receiverIdentity) or
             receiverIdentity.startsWith("Result<")) and
-            ownBuiltinMethodConsumesReceiver(methodName) {
+            ownBuiltinMethodConsumesReceiver(methodName) and
+            not ownReceiverIsBorrowed(c, call) {
+            // Unwrapping a borrowed optional yields a borrow of its
+            // payload; only an owned optional is consumed.
             consumesReceiver = true
         }
     }
@@ -996,7 +1667,8 @@ fun ownRead(c: OwnChecker, expression: ParserExpressionNode) r: Void {
         if expression.literalValue != "" {
             let index = c.env.lookupIndex(expression.literalValue)
             if index >= 0 {
-                ownUse(c, index, expression.literalValue, false)
+                ownUseField(c, index, expression.literalValue,
+                    expression.variableName)
             }
         } else if expression.operands.length() > 0 {
             ownRead(c, expression.operands[0])
@@ -1048,6 +1720,7 @@ fun ownRead(c: OwnChecker, expression: ParserExpressionNode) r: Void {
         if targetIndex >= 0 and c.kinds[targetIndex] == 1 and c.dead == 0 {
             // Assignment gives the owner a new value.
             c.states[targetIndex] = 0
+            c.movedFields[targetIndex] = ""
         }
         return
     }
@@ -1058,7 +1731,14 @@ fun ownRead(c: OwnChecker, expression: ParserExpressionNode) r: Void {
             ownPlaceText(target) + "'")
         if target.kind == "MemberAccess" and target.literalValue != "" {
             let index = c.env.lookupIndex(target.literalValue)
-            if index >= 0 {
+            if index >= 0 and c.kinds[index] == 1 and c.states[index] == 4 {
+                // Writing a moved field gives it a value again.
+                c.movedFields[index] = ownFieldsRemove(c.movedFields[index],
+                    target.variableName)
+                if c.movedFields[index] == "" and c.dead == 0 {
+                    c.states[index] = 0
+                }
+            } else if index >= 0 {
                 ownUse(c, index, target.literalValue, false)
             }
         } else {
@@ -1167,6 +1847,19 @@ fun ownConsume(c: OwnChecker, expression: ParserExpressionNode,
         return
     }
     ownRead(c, expression)
+    if kind == "Call" or kind == "MethodCall" {
+        // An accessor result or a borrowed result is not an owner.
+        ownCheckBorrowedConsumed(c, expression, context)
+    }
+}
+
+fun ownReportVarFromPlace(c: OwnChecker, initializer: ParserExpressionNode)
+    r: Void {
+
+    ownReportMoveFromPlace(c, ownPlaceText(initializer),
+        "owned by its container, and 'var' asks for an independent owner",
+        "bound with 'var'", "bind it with 'let' to borrow it, or move it " +
+        "out with take(...) or replace(...)")
 }
 
 // Evaluate a let/var initialiser of an owned type and return the kind of
@@ -1194,24 +1887,43 @@ fun ownInitializer(c: OwnChecker, initializer: ParserExpressionNode,
                 ownReportMoveFromPlace(c, name,
                     "owned by its container, and 'var' asks for an " +
                     "independent owner", "bound with 'var'",
-                    "use .clone(), bind it with 'let' or 'ref' to borrow " +
-                    "it, or use a take operation")
+                    "bind it with 'let' to borrow it, or move it out with " +
+                    "take(...) or replace(...)")
             }
             return 2
         }
         return 1
     }
     if shape == 3 {
+        if declaredWithVar {
+            // `var x = owner.field`: an independent owner taken out of an
+            // owned value is a partial move of it (design O7), allowed
+            // unless a user-written destructor still needs the field.
+            let savedFieldOnly = c.placeFieldOnly
+            let moveRoot = ownPlaceRootName(c, initializer)
+            let moveFieldOnly = c.placeFieldOnly
+            c.placeFieldOnly = savedFieldOnly
+            let moveRootIndex = c.env.lookupIndex(moveRoot)
+            if moveRoot != "" and moveRootIndex >= 0 and
+                c.kinds[moveRootIndex] == 1 and moveFieldOnly == 1 and
+                c.origins[moveRootIndex] != 5 and
+                not ownPathHasUserDrop(c, initializer) {
+                ownConsumePlace(c, initializer, "bound with 'var'")
+                return 1
+            }
+        }
         ownRead(c, initializer)
         let root = ownPlaceRootName(c, initializer)
-        if root == "" { return 1 }
-        if ownRootClass(c, root) == 0 { return 1 }
+        var borrowed = false
+        if root != "" {
+            borrowed = ownRootClass(c, root) != 0
+        } else {
+            // A projection of a computed value (`a.get(0).child`).
+            borrowed = ownIsBorrowedValue(c, initializer)
+        }
+        if not borrowed { return 1 }
         if declaredWithVar {
-            ownReportMoveFromPlace(c, ownPlaceText(initializer),
-                "owned by its container, and 'var' asks for an " +
-                "independent owner", "bound with 'var'",
-                "use .clone(), bind it with 'let' or 'ref' to borrow it, " +
-                "or use a take operation")
+            ownReportVarFromPlace(c, initializer)
         }
         return 2
     }
@@ -1224,8 +1936,12 @@ fun ownInitializer(c: OwnChecker, initializer: ParserExpressionNode,
     if shape == 1 {
         ownRead(c, initializer)
         if kind == "Call" or kind == "MethodCall" {
-            if localCallableReturnsBorrow(c.env,
-                localCalleeIndex(c.env, initializer)) { return 2 }
+            // An accessor (`items.get(0)`) or a borrowed result binds a
+            // borrow of what the container keeps owning (design 3.9).
+            if ownIsBorrowedValue(c, initializer) {
+                if declaredWithVar { ownReportVarFromPlace(c, initializer) }
+                return 2
+            }
         }
         return 1
     }
@@ -1286,6 +2002,41 @@ fun ownJoinLoopEdges(c: OwnChecker, snapshots: Array<OwnSnapshot>,
     }
 }
 
+// True for `container.drain()` on a builtin or not yet migrated collection:
+// consuming iteration that moves every element out and leaves the
+// container empty (design 10.2). A migrated container's own drain method
+// says what it returns through its signature instead.
+fun ownIsDrainIteration(c: OwnChecker, iterable: ParserExpressionNode)
+    r: Bool {
+
+    if iterable.kind != "MethodCall" or iterable.callee != "drain" or
+        iterable.arguments.length() != 0 { return false }
+    let env = c.env
+    let declarationIndex = localCalleeIndex(env, iterable)
+    if declarationIndex < 0 { return true }
+    let calleeModule = env.registry.modules[declarationIndex]
+    return calleeModule != env.moduleName and
+        moduleOnUnmigratedList(calleeModule)
+}
+
+// `__default<T>()` creates a value nobody constructed. For a Copy T that is
+// a zero value; for any other T it is a fake owner that drop would free, so
+// it needs `unsafe` (design 10.2).
+fun ownCheckDefaultValue(c: OwnChecker, call: ParserExpressionNode) r: Void {
+    if call.callee != "__default" and not call.callee.startsWith("__default<") {
+        return
+    }
+    if c.unsafeDepth > 0 { return }
+    let identity = localTypeOfExpression(c.env, call)
+    if ownCopyState(c, identity) == 1 { return }
+    var shown = identity
+    if shown == "" { shown = "an unresolved type" }
+    ownReport(c, "E_UNSAFE_REQUIRED", "default", call.callee,
+        "'" + call.callee + "()' creates a value nobody constructed, and '" +
+        shown + "' is not Copy: drop would free it; store null in a " +
+        "nullable slot, construct a real value, or wrap the call in unsafe")
+}
+
 fun ownLoop(c: OwnChecker, statement: StatementNode, isFor: Bool) r: Void {
     let entry = ownSnapshot(c)
     var head = entry
@@ -1313,8 +2064,20 @@ fun ownLoop(c: OwnChecker, statement: StatementNode, isFor: Bool) r: Void {
                 let identity = c.table.lookup(c.functionOwner,
                     statement.variableName, statement.line, statement.column)
                 var kind = 0
-                if ownCopyState(c, identity) == 0 { kind = 2 }
-                ownDefine(c, statement.variableName, identity, kind, 2)
+                var origin = 2
+                if c.regions.isRegionBound(c.functionOwner,
+                    statement.variableName, statement.line,
+                    statement.column) {
+                    origin = 5
+                } else if ownCopyState(c, identity) == 0 {
+                    // `for x in a.drain()` moves each element out: the loop
+                    // variable owns it. Any other loop borrows its element.
+                    kind = 2
+                    if ownIsDrainIteration(c, statement.expression) {
+                        kind = 1
+                    }
+                }
+                ownDefine(c, statement.variableName, identity, kind, origin)
             }
             ownBlock(c, statement.loopBody)
             ownEndScope(c)
@@ -1350,6 +2113,27 @@ fun ownLetStatement(c: OwnChecker, statement: StatementNode) r: Void {
     }
     let identity = c.table.lookup(c.functionOwner, name, statement.line,
         statement.column)
+    // A named function bound as a value must fit the annotated type.
+    let savedExpected = c.expectedFunctionType
+    c.expectedFunctionType = ""
+    if functionTypeIsFunction(statement.variableType.typeName) {
+        c.expectedFunctionType = statement.variableType.typeName
+    }
+    ownLetStatementBody(c, statement, name, identity, initializer,
+        hasInitializer)
+    c.expectedFunctionType = savedExpected
+}
+
+fun ownLetStatementBody(c: OwnChecker, statement: StatementNode,
+    name: String, identity: String, initializer: ParserExpressionNode,
+    hasInitializer: Bool) r: Void {
+
+    if c.regions.isRegionBound(c.functionOwner, name, statement.line,
+        statement.column) {
+        ownRead(c, initializer)
+        ownDefine(c, name, identity, 0, 5)
+        return
+    }
     var kind = 0
     if ownCopyState(c, identity) == 0 {
         if hasInitializer {
@@ -1405,7 +2189,12 @@ fun ownStatement(c: OwnChecker, statement: StatementNode) r: Void {
         let identity = c.table.lookup(c.functionOwner,
             statement.variableName, statement.line, statement.column)
         var bindingKind = 0
-        if ownCopyState(c, identity) == 0 {
+        var bindingOrigin = 4
+        if c.regions.isRegionBound(c.functionOwner, statement.variableName,
+            statement.line, statement.column) {
+            ownRead(c, statement.condition)
+            bindingOrigin = 5
+        } else if ownCopyState(c, identity) == 0 {
             bindingKind = ownInitializer(c, statement.condition, false)
         } else {
             ownRead(c, statement.condition)
@@ -1413,7 +2202,8 @@ fun ownStatement(c: OwnChecker, statement: StatementNode) r: Void {
         let entry = ownSnapshot(c)
         ownBeginScope(c)
         if statement.variableName != "" and statement.variableName != "_" {
-            ownDefine(c, statement.variableName, identity, bindingKind, 4)
+            ownDefine(c, statement.variableName, identity, bindingKind,
+                bindingOrigin)
         }
         ownBlock(c, statement.thenBranch)
         ownEndScope(c)
@@ -1539,6 +2329,21 @@ fun ownParameterConvention(typeName: String) r: String {
     return ""
 }
 
+// Word written in a convention decorator of a declaration, "" when none.
+fun ownDecoratorConvention(registry: SemanticDeclarationRegistry,
+    canonical: String, name: String) r: String {
+
+    if registry.decoratorHasArgument(canonical, name, "own") or
+        registry.decoratorHasArgument(canonical, name, "move") {
+        return "own"
+    }
+    if registry.decoratorHasArgument(canonical, name, "ref") { return "ref" }
+    if registry.decoratorHasArgument(canonical, name, "borrow") {
+        return "borrow"
+    }
+    return ""
+}
+
 fun ownFunction(c: OwnChecker, function: FunctionNode,
     classCanonical: String) r: Void {
 
@@ -1552,6 +2357,7 @@ fun ownFunction(c: OwnChecker, function: FunctionNode,
         c.moveLines.pop()
         c.moveColumns.pop()
         c.moveReasons.pop()
+        c.movedFields.pop()
     }
     while c.breakDepths.length() > 0 {
         c.breakDepths.pop()
@@ -1578,11 +2384,11 @@ fun ownFunction(c: OwnChecker, function: FunctionNode,
     let registry = env.registry
     c.returnsBorrow = 0
     let returnName = function.returnType.typeName
+    let resultConvention = conventionForResult(c.functionOwner,
+        ownDecoratorConvention(registry, c.functionOwner,
+            "return_convention"))
     if returnName.startsWith("borrow:") or returnName.startsWith("ref:") or
-        registry.decoratorHasArgument(c.functionOwner, "return_convention",
-            "borrow") or
-        registry.decoratorHasArgument(c.functionOwner, "return_convention",
-            "ref") {
+        resultConvention == "borrow" or resultConvention == "ref" {
         c.returnsBorrow = 1
     }
 
@@ -1591,10 +2397,15 @@ fun ownFunction(c: OwnChecker, function: FunctionNode,
         var receiverKind = 0
         if ownCopyState(c, env.thisType) == 0 {
             receiverKind = 2
-            if registry.decoratorHasArgument(c.functionOwner,
-                "receiver_convention", "own") or
-                registry.decoratorHasArgument(c.functionOwner,
-                    "receiver_convention", "move") {
+            let receiverConvention = conventionForReceiver(c.functionOwner,
+                ownDecoratorConvention(registry, c.functionOwner,
+                    "receiver_convention"))
+            if receiverConvention == "own" or receiverConvention == "move" {
+                receiverKind = 1
+            }
+            // A user-written destructor consumes the value it destroys.
+            if function.name == "drop" and classCanonical != "" and
+                function.params.length() == 0 {
                 receiverKind = 1
             }
         }
@@ -1608,9 +2419,9 @@ fun ownFunction(c: OwnChecker, function: FunctionNode,
                 parameter.line, parameter.column)
             var kind = 0
             if ownCopyState(c, identity) == 0 {
-                // This module is checked, so the default is `borrow`.
-                let convention = effectiveParameterConvention(
-                    ownParameterConvention(parameter.paramType.typeName), 2)
+                // Written word, else inferred, else `borrow`.
+                let convention = conventionForParameter(c.functionOwner, i,
+                    ownParameterConvention(parameter.paramType.typeName))
                 if conventionTransfersOwnership(convention) {
                     kind = 1
                 } else {
@@ -1633,7 +2444,8 @@ fun checkOwnershipModule(program: ProgramNode, moduleName: String,
     localTypes: LocalTypeTable) r: Array<SemanticDiagnostic> {
 
     let env = LocalTypeEnv.new(registry, moduleName, file)
-    let checker = OwnChecker.new(env, localTypes)
+    let checker = OwnChecker.new(env, localTypes,
+        resolveRegionBindings(program, moduleName, file, registry))
     localTypes.cursor = 0
     var i = 0
     while i < program.items.length() {

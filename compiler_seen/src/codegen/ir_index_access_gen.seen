@@ -1,8 +1,9 @@
 // ir_index_access_gen.seen - low-level index-access emission helpers.
 
 import str.string.{StringBuilder}
-import codegen.ir_optimization.{getNextRegFn}
+import codegen.ir_optimization.{getNextRegFn, emitNullPointerCheckImpl}
 import codegen.ir_field_layout.{emitSeenArrayLengthLoadImpl}
+import codegen.source_coverage_state.{emitBoundsSiteArrayGuard, boundsSiteChecksEnabled}
 import codegen.ir_method_receiver_predicates.{isArrayReceiverTypeImpl}
 import codegen.ir_type_mapping.{isFixedWidthScalarTypeImpl,
     getFixedWidthScalarLlvmTypeImpl}
@@ -52,21 +53,9 @@ fun emitIndexBoundsCheckImpl(output: StringBuilder, regBox: Array<Int>,
     arrayReg: String, indexReg: String, boundsCountBox: Array<Int>) r: Void {
 
     boundsCountBox[0] = boundsCountBox[0] + 1
-    let lenReg = emitSeenArrayLengthLoadImpl(output, regBox, arrayReg, "")
-    let oobReg = getNextRegFn(regBox)
-    // SSA registers remain unique across nested lowering and state snapshots.
-    let suffix = oobReg.substring(1, oobReg.length())
-    let bcFailLabel = "bounds_fail_" + suffix
-    let bcOkLabel = "bounds_ok_" + suffix
-    output.append("  " + oobReg + " = icmp uge i64 " + indexReg + ", " +
-        lenReg + "\n")
-    output.append("  br i1 " + oobReg + ", label %" + bcFailLabel +
-        ", label %" + bcOkLabel + "\n")
-    output.append(bcFailLabel + ":\n")
-    output.append("  call void @seen_bounds_check(i64 " + indexReg +
-        ", i64 " + lenReg + ")\n")
-    output.append("  unreachable\n")
-    output.append(bcOkLabel + ":\n")
+    // SSA registers remain unique across nested lowering and state snapshots,
+    // so the shared guard derives its labels from the comparison register.
+    emitBoundsSiteArrayGuard(output, regBox, arrayReg, indexReg)
 }
 
 fun emitPreparedIndexBoundsCheckImpl(output: StringBuilder,
@@ -145,6 +134,61 @@ fun emitTypedArrayIndexAccessImpl(output: StringBuilder,
     return ""
 }
 
+// LLVM element type for arrays whose elements load and store inline: Int and
+// Float always; Char, Bool and fixed-width scalars when index checks are on
+// (their unchecked builds keep the runtime helpers and their old behaviour).
+fun arrayInlineElementLlvmTypeImpl(arrayType: String) r: String {
+    if not arrayType.startsWith("Array<") or not arrayType.endsWith(">") { return "" }
+    let element = arrayType.substring(6, arrayType.length() - 1)
+    if element == "Int" { return "i64" }
+    if element == "Float" { return "double" }
+    if not boundsSiteChecksEnabled() { return "" }
+    if element == "Char" or element == "Bool" { return "i64" }
+    if isFixedWidthScalarTypeImpl(element) { return getFixedWidthScalarLlvmTypeImpl(element) }
+    return ""
+}
+
+fun arrayInlineElementAlignImpl(elementLlvm: String) r: String {
+    if elementLlvm == "i8" { return "1" }
+    if elementLlvm == "i16" { return "2" }
+    if elementLlvm == "i32" or elementLlvm == "float" { return "4" }
+    return "8"
+}
+
+// Element read through a data pointer already in a register.
+fun emitArrayElementLoadAtDataImpl(output: StringBuilder, regBox: Array<Int>,
+    arrayType: String, dataPtrReg: String, indexReg: String) r: String {
+    let elementLlvm = arrayInlineElementLlvmTypeImpl(arrayType)
+    if elementLlvm == "" { return "" }
+    var tbaa: String = ""
+    if arrayType == "Array<Int>" { tbaa = ", !tbaa !105" }
+    if arrayType == "Array<Float>" { tbaa = ", !tbaa !106" }
+    let elemPtrReg = getNextRegFn(regBox)
+    output.append("  " + elemPtrReg + " = getelementptr inbounds nuw " + elementLlvm + ", ptr " +
+        dataPtrReg + ", i64 " + indexReg + "\n")
+    let resultReg = getNextRegFn(regBox)
+    output.append("  " + resultReg + " = load " + elementLlvm + ", ptr " + elemPtrReg +
+        ", align " + arrayInlineElementAlignImpl(elementLlvm) + tbaa + "\n")
+    if arrayType == "Array<Bool>" {
+        let boolReg = getNextRegFn(regBox)
+        output.append("  " + boolReg + " = icmp ne i64 " + resultReg + ", 0\n")
+        return boolReg
+    }
+    return resultReg
+}
+
+// Element read that loads the data pointer from the array header first.
+fun emitArrayElementLoadInlineImpl(output: StringBuilder, regBox: Array<Int>,
+    arrayType: String, arrayReg: String, indexReg: String) r: String {
+    if arrayInlineElementLlvmTypeImpl(arrayType) == "" { return "" }
+    let dataPtrPtrReg = getNextRegFn(regBox)
+    output.append("  " + dataPtrPtrReg + " = getelementptr inbounds %SeenArray, ptr " + arrayReg +
+        ", i32 0, i32 3\n")
+    let dataPtrReg = getNextRegFn(regBox)
+    output.append("  " + dataPtrReg + " = load ptr, ptr " + dataPtrPtrReg + ", !tbaa !104\n")
+    return emitArrayElementLoadAtDataImpl(output, regBox, arrayType, dataPtrReg, indexReg)
+}
+
 fun emitFallbackIndexElementAccessImpl(output: StringBuilder,
     regBox: Array<Int>, arrayReg: String, indexReg: String,
     elementType: String, isDataElement: Int, isClassElement: Int)
@@ -215,6 +259,7 @@ fun emitPreparedIndexElementAccessImpl(output: StringBuilder,
     indexReg: String, elementType: String, isDataElement: Int,
     isClassElement: Int) r: String {
 
+    emitNullPointerCheckImpl(output, arrayReg, 3)
     let typedIndexReg = emitTypedArrayIndexAccessImpl(output, regBox,
         typedAction, arrayReg, indexReg)
     if typedIndexReg != "" {

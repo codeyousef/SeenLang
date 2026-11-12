@@ -120,12 +120,3 @@ their explicit library entry and retain root `Seen.toml`, `Seen.lock`,
 `tests/`, `examples/`, `README.md`, and `LICENSE` paths. A different or
 incomplete layout is a breaking alpha contract change and must update the
 manifest binding, native validator, fixtures, and consumers together.
-
-The schema validator's pinned microbenchmark uses five warmups and thirty
-samples with a hard five-percent regression ceiling:
-`python3 scripts/benchmark_compatibility_manifest.py releases/compatibility-manifest.json tests/fixtures/core-002a/happy/benchmark.json`.
-The runtime generate/consume benchmark uses the same sample policy and applies
-the hard five-percent ceiling to its ratio against a same-process canonical
-JSON control workload, so the pinned gate remains meaningful across runner
-speeds:
-`python3 scripts/benchmark_compatibility_runtime.py releases/compatibility-manifest.json tests/fixtures/core-002b/happy/benchmark.json`.

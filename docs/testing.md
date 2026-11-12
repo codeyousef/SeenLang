@@ -424,85 +424,13 @@ the DNS wire parser and process argument validators. A structured CNAME/IPv6 cor
 datagrams using the existing socket ABI; query/answer policy stays in Seen.
 Process tests own, terminate and reap every child, including unclaimed spawn jobs.
 
-## Leak and soak resource providers
-
-TEST-002D defines `seen-test-leak-soak-v1`. A canonical snapshot registers
-bounded providers for allocations, file descriptors, threads, child processes,
-mapped windows, asynchronous I/O requests and completions, persistent workers
-and tasks, GPU objects, staging bytes, and committed and resident VRAM. Each
-provider reports baseline, peak, final, acquired, and released values after at
-least 10,000 iterations.
-
-Available providers must balance their lifecycle totals and return to the
-baseline. Retained resources fail with `test.002d.leak`; inconsistent peaks,
-ordering, unsupported-provider measurements, and VRAM residency above committed
-memory fail closed. A provider for a capability not yet implemented is retained
-in canonical order with `available=false` and zero metrics—never silently
-substituted. The JSON fixtures are synthetic contract data, not I/O or GPU
-hardware certification.
-
-The native policy is `testing.leak`; serialized acceptance uses
-`scripts/check_leak_soak_evidence.py`. Run
-`tests/misc_root_tests/seen_leak_soak_contract.sh`, setting
-`SEEN_TEST_002D_FUZZ_SECONDS=60` for the required seed-1101 fuzz duration. The
-compiling example is `compiler_seen/examples/test_leak_soak.seen`, and the
-native 10,000-validation soak is
-`tests/fixtures/soak/test_002d_leak_soak.seen`.
-
-## Benchmark baseline and regression evidence
-
-TEST-002C defines `seen-benchmark-evidence-v1`, a strict, canonical evidence
-tuple for Colibri performance claims. Each record binds the hardware,
-toolchain, source and baseline commits, exact command, read-back cgroup limits,
-five warmups, thirty sorted nanosecond samples, their median, bandwidth, peak
-RSS and VRAM, transfer volume, correctness, fallback count, backend maturity,
-and whether real hardware executed. Unknown or duplicate fields fail closed.
-
-Designated kernels have a hard five-percent median regression ceiling. They
-must execute on hardware, may not use fallback, and cannot use `unsupported` or
-`compile-only` evidence. CPU records cannot claim VRAM, transfers, or GPU
-execution. The RTX 4090 JSON under `tests/fixtures/test-002c` is synthetic
-contract data only; it is not hardware certification.
-
-The native policy lives in `testing.benchmark`; the Python checker only
-validates serialized acceptance evidence. Run
-`tests/misc_root_tests/seen_benchmark_evidence_contract.sh`, setting
-`SEEN_TEST_002C_FUZZ_SECONDS=60` for required seed-1101 fuzz evidence. The
-compiling example is `compiler_seen/examples/test_benchmark_evidence.seen`.
-Legacy `scripts/perf_gate.sh` suite baselines remain useful general regression
-signals, but cannot substitute for this Colibri evidence tuple.
-
-## Fuzz corpus minimization and replay
-
-TEST-002B defines `seen-test-fuzz-corpus-v1`. A corpus manifest pins its seed,
-target, maximum input size, required replay count, and canonical byte-ordered
-entries. Each entry records its original and minimized sizes, lowercase SHA-256
-content address, stable `test.*` failure code, and the failure code observed by
-every replay. Unknown fields, duplicate identities or payloads, unstable
-replays, non-canonical order, and oversized input fail closed.
-
-Minimized payloads live in `cases/<sha256>.bin` beside the manifest. Validation
-requires contained, non-symlink regular files whose length and digest match the
-manifest. The minimizer uses deterministic chunk deletion and accepts a change
-only while the caller's failure predicate continues to reproduce. Canonical
-output is written with an fsync-and-rename transaction; cancellation and write
-failures remove temporary output. Corpus parsing, ordering, bounds, and replay
-policy are native Seen; the Python checker is acceptance tooling for serialized
-fixtures and never supplies production policy.
-
-The compiling example is
-`compiler_seen/examples/test_fuzz_corpus.seen`. The acceptance command is
-`tests/misc_root_tests/seen_fuzz_corpus_contract.sh`; set
-`SEEN_TEST_002B_FUZZ_SECONDS=60` for the required seed-1101 fuzz duration.
-
 ## Sanitizer and coverage profiles
 
 TEST-002A defines `seen-test-instrumentation-v1`. The current unreleased 0.23.0
 compiler exposes `default`, `ci`, `coverage`, `sanitizer-undefined`, and
 `sanitizer-thread` through `seen test <path> --profile <profile>`; published
-0.22.11 does not include that command. Maintained acceptance harnesses include
-`tests/misc_root_tests/seen_test_instrumentation_contract.sh` and
-`tests/misc_root_tests/seen_test_runner_contract.sh`. Compiler-capable invocations
+0.22.11 does not include that command. The maintained acceptance harness is
+`tests/misc_root_tests/seen_test_instrumentation_contract.sh`. Compiler-capable invocations
 must use the verified containment described in [bootstrap.md](bootstrap.md).
 Seen test
 sources are compiled with the matching compiler instrumentation, execute under
@@ -728,11 +656,6 @@ Native Seen exposes `TestPrimaryCategory` and `TestPlatformCategory`; ignored,
 slow, and privileged remain independent flags so categories compose without
 stringly typed combinations.
 
-`scripts/discover_seen_tests.py --discover <absolute-repository-root>` is the
-strict host oracle for the current compiler's canonical `seen test` execution
-command. It emits canonical JSON to standard output. Validation is available
-with `--validate <manifest>` and never repairs input.
-
 ## Canonical test runner
 
 The current unreleased 0.23.0 compiler's canonical `seen test <path>` command
@@ -751,18 +674,14 @@ transactionally with repeatable `--report json:<path>` and
 `--report junit:<path>` options; paths must remain below `.seen_cache/test/` or
 `.seen/` and may not traverse symlinks or parent segments.
 
-The legacy `scripts/run_all_tests.sh` continues to record and validate the same
-discovery inventory while migration to the canonical source runner proceeds.
-
 ## Package-owned test migration
 
 TEST-001F defines `seen-test-migration-v1`, the fail-closed ownership map for
 compiler, standard-library, and external-package tests. Each source has an
 explicit package root, manifest, tests root, category, platform, and bounded
-test count. The host oracle rejects missing or symlinked topology, unsafe paths,
+test count. Native Seen rejects missing or symlinked topology, unsafe paths,
 unknown or duplicate fields, reordered sources, inconsistent totals, and input
-above the configured limits; native Seen exposes the equivalent typed plan and
-stable `test.001f.*` errors.
+above the configured limits with stable `test.001f.*` errors.
 
 The package-owned migration contract includes the external-package fixture
 alongside compiler and standard-library tests. Every migrated `.seen` test runs

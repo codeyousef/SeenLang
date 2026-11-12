@@ -6,10 +6,128 @@ import codegen.ir_method_return_type_lookup.{getReceiverMethodReturnTypeImpl}
 import codegen.ir_method_receiver.{inferTypeRegistryFieldTypeImpl, getSemanticFieldTypeImpl}
 import codegen.type_registry_core.{findStructReg}
 import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, getGlobalStructLlvmFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl}
+import codegen.ir_codegen_feature_state.{lookupClassParentWithFeatureStateImpl}
 import codegen.ir_codegen_feature_state.{getFeatureReprCClassNamesImpl, getFeatureTypeAliasNamesImpl, getFeatureTypeAliasTargetsImpl, getFeatureTypeAliasCountImpl, getFeatureEnumTypeNamesImpl}
 import codegen.ir_codegen_module_state.{findCachedIrgenFieldIndex, cacheIrgenFieldIndex}
 import codegen.ir_string_collect.{trimSpacesImpl}
 
+
+// Values of the fields of the object being constructed, for defaults that
+// read earlier fields (`class R(let w: Int, let area: Int = w * w)`). The
+// default method takes every earlier field as a parameter; construction
+// lowering records each field's value here and a "__seen_field_ref" node
+// reads it back. Frames nest for constructions inside arguments.
+var g_ctorFieldRefNames: Array<String> = Array<String>()
+var g_ctorFieldRefRegs: Array<String> = Array<String>()
+var g_ctorFieldRefTypes: Array<String> = Array<String>()
+var g_ctorFieldRefFrames: Array<Int> = Array<Int>()
+
+fun beginConstructionFieldRefsState() r: Void {
+    g_ctorFieldRefFrames.push(g_ctorFieldRefNames.length())
+}
+
+fun endConstructionFieldRefsState() r: Void {
+    if g_ctorFieldRefFrames.length() == 0 {
+        return
+    }
+    let base = g_ctorFieldRefFrames.pop()
+    while g_ctorFieldRefNames.length() > base {
+        let _ = g_ctorFieldRefNames.pop()
+        let _ = g_ctorFieldRefRegs.pop()
+        let _ = g_ctorFieldRefTypes.pop()
+    }
+}
+
+fun recordConstructionFieldRefState(fieldName: String, reg: String,
+    seenType: String) r: Void {
+
+    g_ctorFieldRefNames.push(fieldName)
+    g_ctorFieldRefRegs.push(reg)
+    g_ctorFieldRefTypes.push(seenType)
+}
+
+// Register holding an earlier field's value, or the typed zero when the
+// field was left at its zero value.
+fun lookupConstructionFieldRefState(fieldName: String, llvmType: String)
+    r: String {
+
+    var base = 0
+    if g_ctorFieldRefFrames.length() > 0 {
+        base = g_ctorFieldRefFrames[g_ctorFieldRefFrames.length() - 1]
+    }
+    var i = g_ctorFieldRefNames.length() - 1
+    while i >= base {
+        if g_ctorFieldRefNames[i] == fieldName {
+            return g_ctorFieldRefRegs[i]
+        }
+        i = i - 1
+    }
+    if llvmType == "i64" or llvmType == "i32" or llvmType == "i16" or
+        llvmType == "i8" {
+        return "0"
+    }
+    if llvmType == "i1" {
+        return "false"
+    }
+    if llvmType == "double" or llvmType == "float" {
+        return "0.0"
+    }
+    if llvmType == "ptr" {
+        return "null"
+    }
+    return "zeroinitializer"
+}
+
+// Seen type recorded for an earlier field, or "" when it was not given.
+fun lookupConstructionFieldRefTypeState(fieldName: String) r: String {
+    var base = 0
+    if g_ctorFieldRefFrames.length() > 0 {
+        base = g_ctorFieldRefFrames[g_ctorFieldRefFrames.length() - 1]
+    }
+    var i = g_ctorFieldRefNames.length() - 1
+    while i >= base {
+        if g_ctorFieldRefNames[i] == fieldName {
+            return g_ctorFieldRefTypes[i]
+        }
+        i = i - 1
+    }
+    return ""
+}
+
+// Name of the static method that computes the declared default of a field
+// (`class C(let f: T = value)` or `var f: T = value` in the body; see the
+// parser's parseFieldDefaultInto), or "" when the field has no default.
+fun classFieldDefaultMethodState(className: String, fieldName: String)
+    r: String {
+
+    if classFieldDefaultOwnerState(className, fieldName) == "" {
+        return ""
+    }
+    return "__seen_default_" + fieldName
+}
+
+// Class that declares the default of a field: the class itself or, for an
+// inherited field, the ancestor that declares it.
+fun classFieldDefaultOwnerState(className: String, fieldName: String)
+    r: String {
+
+    let methodName = "__seen_default_" + fieldName
+    var owner = className
+    var depth = 0
+    while owner != "" and depth < 64 {
+        let structIdx = findStructReg(owner, getGlobalStructNamesImpl())
+        if structIdx >= 0 {
+            let declaredMethods = "," +
+                getGlobalStructMethodNamesImpl()[structIdx] + ","
+            if declaredMethods.contains("," + methodName + ",") {
+                return owner
+            }
+        }
+        owner = lookupClassParentWithFeatureStateImpl(owner)
+        depth = depth + 1
+    }
+    return ""
+}
 
 fun getFieldInfoState(structName: String, fieldName: String) r: Int {
     let cacheKey = getGlobalStructNamesImpl().length().toString() + ":" +

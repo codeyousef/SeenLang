@@ -188,6 +188,30 @@ fun preRegisterClassTypesImpl(program: ProgramNode, structNames: Array<String>,
     }
 }
 
+// Native symbols of declarations marked @ownership_operation("<name>"):
+// fallback bodies of take/replace/swap that codegen replaces with the
+// operation at every call.
+var g_ownershipOperationSymbols: Array<String> = Array<String>()
+var g_ownershipOperationNames: Array<String> = Array<String>()
+
+fun registerOwnershipOperationSymbolImpl(symbol: String, operation: String)
+    r: Void {
+    g_ownershipOperationSymbols.push(symbol)
+    g_ownershipOperationNames.push(operation)
+}
+
+// The operation a native symbol is the fallback body of, or "".
+fun ownershipOperationOfSymbolImpl(symbol: String) r: String {
+    var i = 0
+    while i < g_ownershipOperationSymbols.length() {
+        if g_ownershipOperationSymbols[i] == symbol {
+            return g_ownershipOperationNames[i]
+        }
+        i = i + 1
+    }
+    return ""
+}
+
 fun registerFunctionStateImpl(name: String, retType: String,
     funcNames: Array<String>, funcRetTypes: Array<String>) r: Void {
     funcNames.push(name)
@@ -368,4 +392,186 @@ fun emitLateUserDeclaresStateImpl(output: StringBuilder,
     lateXmDeclareStrs: String, lateXmDeclareCount: Int) r: Void {
     emitLateUserDeclaresImpl(output, definedFuncs, lateXmDeclareNames,
         lateXmDeclareStrs, lateXmDeclareCount)
+}
+
+// ---------------------------------------------------------------------------
+// Parameter-convention marks (borrow/ref/own, borrowed results, rule A4).
+// One token per mark in a hash set. They used to be appended to one String
+// (DeclarationPassState.funcBorrowParams) with `s = s + ...`; this runtime
+// keeps every intermediate String, so a compiler self-build copied that
+// string once per parameter of every function (quadratic memory). Tokens:
+//   "<fn>:<i>"       parameter i written borrow or ref
+//   "&<fn>:<i>"      parameter i is ref (rule A4), written or inferred
+//   "!<fn>:<i>"      parameter i written own/move or inferred own
+//   "own!<fn>:<i>"   drop mode: argument i moves into the callee
+//   "rb!<fn>"        the result is a borrow
+//   "M:<mangled>"    a method (checked by name, not on the argument path)
+//   "&.<m>:<p>" / "~.<m>:<p>"  method named m, position p ("this" for the
+//                    receiver) is / is not ref
+// Adding a token "&..." also records its prefix up to the last ':' so
+// "does any position of this callee have a ref mark" is one lookup.
+var g_conventionMarkKeys: Array<String> = Array<String>()
+var g_conventionMarkNext: Array<Int> = Array<Int>()
+var g_conventionMarkBuckets: Array<Int> = Array<Int>()
+
+fun conventionMarkHash(key: String) r: Int {
+    var hash = 5381
+    var i = 0
+    while i < key.length() {
+        hash = (hash * 33 + key.byteAt(i)) % 1000000007
+        i = i + 1
+    }
+    return hash
+}
+
+fun conventionMarkFind(key: String) r: Int {
+    if g_conventionMarkBuckets.length() == 0 { return -1 }
+    var entry = g_conventionMarkBuckets[conventionMarkHash(key) %
+        g_conventionMarkBuckets.length()]
+    while entry >= 0 {
+        if g_conventionMarkKeys[entry] == key { return entry }
+        entry = g_conventionMarkNext[entry]
+    }
+    return -1
+}
+
+fun conventionMarkRehash(capacity: Int) r: Void {
+    while g_conventionMarkBuckets.length() > 0 { g_conventionMarkBuckets.pop() }
+    while g_conventionMarkBuckets.length() < capacity {
+        g_conventionMarkBuckets.push(-1)
+    }
+    var entry = 0
+    while entry < g_conventionMarkKeys.length() {
+        let bucket = conventionMarkHash(g_conventionMarkKeys[entry]) % capacity
+        g_conventionMarkNext[entry] = g_conventionMarkBuckets[bucket]
+        g_conventionMarkBuckets[bucket] = entry
+        entry = entry + 1
+    }
+}
+
+fun conventionMarkInsert(key: String) r: Void {
+    if conventionMarkFind(key) >= 0 { return }
+    g_conventionMarkKeys.push(key)
+    g_conventionMarkNext.push(-1)
+    if g_conventionMarkKeys.length() * 2 > g_conventionMarkBuckets.length() {
+        var capacity = 64
+        while capacity < g_conventionMarkKeys.length() * 4 {
+            capacity = capacity * 2
+        }
+        conventionMarkRehash(capacity)
+        return
+    }
+    let entry = g_conventionMarkKeys.length() - 1
+    let bucket = conventionMarkHash(key) % g_conventionMarkBuckets.length()
+    g_conventionMarkNext[entry] = g_conventionMarkBuckets[bucket]
+    g_conventionMarkBuckets[bucket] = entry
+}
+
+fun addConventionMarkImpl(token: String) r: Void {
+    conventionMarkInsert(token)
+    if token.startsWith("&") {
+        var last = token.length() - 1
+        while last > 0 and token.byteAt(last) != 58 { last = last - 1 }
+        if last > 0 { conventionMarkInsert(token.substring(0, last + 1)) }
+    }
+}
+
+fun hasConventionMarkImpl(token: String) r: Bool {
+    return conventionMarkFind(token) >= 0
+}
+
+// ---------------------------------------------------------------------------
+// Parameter counts and default arguments by function. They used to be
+// "name:count|" and "name:index:value:type|" Strings grown with `s = s + ...`
+// once per function (quadratic in this runtime) and searched with indexOf.
+var g_paramCountKeys: Array<String> = Array<String>()
+var g_paramCountValues: Array<Int> = Array<Int>()
+var g_paramCountNext: Array<Int> = Array<Int>()
+var g_paramCountBuckets: Array<Int> = Array<Int>()
+var g_paramDefaultKeys: Array<String> = Array<String>()
+var g_paramDefaultValues: Array<String> = Array<String>()
+var g_paramDefaultNext: Array<Int> = Array<Int>()
+var g_paramDefaultBuckets: Array<Int> = Array<Int>()
+
+fun declTableFind(keys: Array<String>, next: Array<Int>,
+    buckets: Array<Int>, key: String) r: Int {
+
+    if buckets.length() == 0 { return -1 }
+    var entry = buckets[conventionMarkHash(key) % buckets.length()]
+    while entry >= 0 {
+        if keys[entry] == key { return entry }
+        entry = next[entry]
+    }
+    return -1
+}
+
+// Links the last pushed key into the buckets, growing them when full.
+fun declTableLinkLast(keys: Array<String>, next: Array<Int>,
+    buckets: Array<Int>) r: Void {
+
+    if keys.length() * 2 > buckets.length() {
+        var capacity = 64
+        while capacity < keys.length() * 4 { capacity = capacity * 2 }
+        while buckets.length() > 0 { buckets.pop() }
+        while buckets.length() < capacity { buckets.push(-1) }
+        var entry = 0
+        while entry < keys.length() {
+            let bucket = conventionMarkHash(keys[entry]) % capacity
+            next[entry] = buckets[bucket]
+            buckets[bucket] = entry
+            entry = entry + 1
+        }
+        return
+    }
+    let last = keys.length() - 1
+    let bucket = conventionMarkHash(keys[last]) % buckets.length()
+    next[last] = buckets[bucket]
+    buckets[bucket] = last
+}
+
+fun registerFunctionParamCountImpl(funcName: String, count: Int) r: Void {
+    let found = declTableFind(g_paramCountKeys, g_paramCountNext,
+        g_paramCountBuckets, funcName)
+    if found >= 0 { return }
+    g_paramCountKeys.push(funcName)
+    g_paramCountValues.push(count)
+    g_paramCountNext.push(-1)
+    declTableLinkLast(g_paramCountKeys, g_paramCountNext, g_paramCountBuckets)
+}
+
+// Registered parameter count of a function, or -1.
+fun functionParamCountImpl(funcName: String) r: Int {
+    let found = declTableFind(g_paramCountKeys, g_paramCountNext,
+        g_paramCountBuckets, funcName)
+    if found < 0 { return -1 }
+    return g_paramCountValues[found]
+}
+
+fun registerFunctionParamDefaultImpl(funcName: String, paramIdx: Int,
+    value: String, typeName: String) r: Void {
+
+    let key = funcName + ":" + paramIdx.toString()
+    let entryText = value + ":" + typeName
+    let found = declTableFind(g_paramDefaultKeys, g_paramDefaultNext,
+        g_paramDefaultBuckets, key)
+    // The first registration wins, as the first match of the old indexOf
+    // lookup did (declaration pass before the per-function pre-pass).
+    if found >= 0 { return }
+    g_paramDefaultKeys.push(key)
+    g_paramDefaultValues.push(entryText)
+    g_paramDefaultNext.push(-1)
+    declTableLinkLast(g_paramDefaultKeys, g_paramDefaultNext,
+        g_paramDefaultBuckets)
+}
+
+// "value:type" of a registered default argument, or "".
+fun functionParamDefaultImpl(funcName: String, paramIdx: Int) r: String {
+    let found = declTableFind(g_paramDefaultKeys, g_paramDefaultNext,
+        g_paramDefaultBuckets, funcName + ":" + paramIdx.toString())
+    if found < 0 { return "" }
+    return g_paramDefaultValues[found]
+}
+
+fun anyFunctionParamDefaultsImpl() r: Bool {
+    return g_paramDefaultKeys.length() > 0
 }

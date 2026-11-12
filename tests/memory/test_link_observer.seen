@@ -1,0 +1,107 @@
+// Observer pattern: the subject holds links to its observers, every observer
+// holds a link to the subject, and observers update the subject while they
+// are being notified. An observer that was destroyed is skipped.
+import collections.pool.{Pool}
+import memory.link.{linkLiveCount}
+
+@linkable
+class Subject {
+    var value: Int
+    var alerts: Int
+    var notifications: Int
+    var observers: Array<Link<Observer>>
+
+    fun attach(o: Link<Observer>) r: Void {
+        this.observers.push(o)
+    }
+
+    // Tells every living observer; returns how many were told.
+    fun set(value: Int) r: Int {
+        this.value = value
+        var told = 0
+        for o in this.observers {
+            if o.isAlive() {
+                o.onChange()
+                told = told + 1
+            }
+        }
+        return told
+    }
+}
+
+@linkable
+class Observer {
+    var id: Int
+    var threshold: Int
+    var seen: Int
+    var subject: Link<Subject>
+
+    fun onChange() r: Void {
+        // Reads and writes the subject through the link while the subject is
+        // in the middle of notifying.
+        this.seen = this.seen + this.subject.value
+        this.subject.notifications = this.subject.notifications + 1
+        if this.subject.value > this.threshold {
+            this.subject.alerts = this.subject.alerts + this.id
+        }
+    }
+}
+
+fun main() r: Int {
+    let baseline = linkLiveCount()
+    let subject = Subject{ value: 0, alerts: 0, notifications: 0, observers: Array<Link<Observer>>() }
+    let hub = link(subject)
+    let watchers = Pool<Observer>.new()
+    let handles = Array<Link<Observer>>()
+    var i = 1
+    while i <= 5 {
+        let o = watchers.add(Observer{ id: i, threshold: i * 9, seen: 0, subject: hub })
+        handles.push(o)
+        hub.attach(o)
+        i = i + 1
+    }
+
+    var told = 0
+    var step = 0
+    while step < 12 {
+        // Called through the link: the subject is pinned for the call.
+        told = told + hub.set((step * 17) % 50)
+        if step == 5 {
+            watchers.destroy(handles[1])
+        }
+        if step == 8 {
+            watchers.destroy(handles[3])
+        }
+        step = step + 1
+    }
+
+    var total = 0
+    var gone = 0
+    for o in handles {
+        if o.isAlive() {
+            total = total + o.seen * o.id
+        } else {
+            gone = gone + 1
+        }
+    }
+    let alerts = subject.alerts
+    let notifications = subject.notifications
+    let live = linkLiveCount() - baseline
+    println("told={told} total={total} alerts={alerts} notifications={notifications} gone={gone} live={live}")
+
+    watchers.dispose()
+    subject.free()
+    let leaked = linkLiveCount() - baseline
+    let hubStale = not hub.isAlive()
+    handles.free()
+    watchers.free()
+
+    let checksum = total * 1000 + alerts * 10 + told
+    println("checksum={checksum}")
+    if checksum == 1998291 and notifications == told and gone == 2 and live == 4 and leaked == 0 and hubStale {
+        println("PASS")
+        return 0
+    }
+    println("FAIL")
+    return 1
+}

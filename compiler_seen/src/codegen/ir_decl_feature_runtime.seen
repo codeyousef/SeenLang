@@ -5,6 +5,124 @@ import codegen.ir_simd_type_helpers.{simdScalarTypeImpl, simdLlvmSuffixImpl, sim
 
 import str.string.{StringBuilder}
 import codegen.ir_declarations.{isFuncDefinedInModule}
+import codegen.ir_optimization.{safetyNullCheckEnabledImpl, safetyDefinedArithmeticImpl}
+import codegen.ir_module_function_identity.{moduleSafetyLabelImpl}
+
+// FEL-3121: per-module safety helpers. They are internal alwaysinline
+// definitions so a call site stays one instruction in the lowering and becomes
+// a compare plus a branch to a cold, noreturn block after optimization.
+fun emitSafetyHelperDefinitions(output: StringBuilder,
+    definedFuncs: Array<String>) r: Void {
+
+    let nullCheck = safetyNullCheckEnabledImpl()
+    let definedArithmetic = safetyDefinedArithmeticImpl()
+    if not nullCheck and not definedArithmetic { return }
+    let lb = "{"
+    let rb = "}"
+    let label = moduleSafetyLabelImpl()
+    let labelBytes = label.length() + 1
+    output.append("; Safety helpers (null dereference and integer division)\n")
+    output.append("@.seen.safety.module = private unnamed_addr constant [" +
+        labelBytes.toString() + " x i8] c\"" + label + "\\00\"\n")
+    if nullCheck {
+        if not isFuncDefinedInModule("seen_null_deref_panic", definedFuncs) {
+            output.append("declare void @seen_null_deref_panic(ptr, i64, i64) cold noreturn nounwind\n")
+        }
+        output.append("define internal void @__seen_nullchk(i64 %h, i64 %line, i64 %kind) alwaysinline nounwind " + lb + "\n")
+        output.append("entry:\n")
+        output.append("  %z = icmp eq i64 %h, 0\n")
+        output.append("  br i1 %z, label %fail, label %ok\n")
+        output.append("fail:\n")
+        output.append("  call void @seen_null_deref_panic(ptr @.seen.safety.module, i64 %line, i64 %kind)\n")
+        output.append("  unreachable\n")
+        output.append("ok:\n")
+        output.append("  ret void\n")
+        output.append(rb + "\n")
+        output.append("define internal void @__seen_nullchk_ptr(ptr %p, i64 %line, i64 %kind) alwaysinline nounwind " + lb + "\n")
+        output.append("entry:\n")
+        output.append("  %z = icmp eq ptr %p, null\n")
+        output.append("  br i1 %z, label %fail, label %ok\n")
+        output.append("fail:\n")
+        output.append("  call void @seen_null_deref_panic(ptr @.seen.safety.module, i64 %line, i64 %kind)\n")
+        output.append("  unreachable\n")
+        output.append("ok:\n")
+        output.append("  ret void\n")
+        output.append(rb + "\n")
+    }
+    if definedArithmetic {
+        if not isFuncDefinedInModule("seen_div_zero_panic", definedFuncs) {
+            output.append("declare void @seen_div_zero_panic(ptr, i64) cold noreturn nounwind\n")
+        }
+        emitSafetyDivisionHelper(output, "sdiv", true)
+        emitSafetyDivisionHelper(output, "srem", true)
+        emitSafetyDivisionHelper(output, "udiv", false)
+        emitSafetyDivisionHelper(output, "urem", false)
+    }
+}
+
+// FEL-3121: reading an Option box behind a `T?` value. A zero handle and a
+// box without a value are both "no value". Always emitted: narrowed `T?`
+// receivers, `?.` and `?:` use them in every module.
+fun emitOptionAccessHelpers(output: StringBuilder, definedFuncs: Array<String>)
+    r: Void {
+
+    let lb = "{"
+    let rb = "}"
+    if not isFuncDefinedInModule("seen_panic_overflow_kind", definedFuncs) {
+        output.append("declare void @seen_panic_overflow_kind(i64, i64, i64) cold noreturn nounwind\n")
+    }
+    output.append("define internal i1 @__seen_opt_has(i64 %b) alwaysinline nounwind " + lb + "\n")
+    output.append("entry:\n")
+    output.append("  %z = icmp eq i64 %b, 0\n")
+    output.append("  br i1 %z, label %none, label %box\n")
+    output.append("box:\n")
+    output.append("  %p = inttoptr i64 %b to ptr\n")
+    output.append("  %h = load i1, ptr %p\n")
+    output.append("  ret i1 %h\n")
+    output.append("none:\n")
+    output.append("  ret i1 false\n")
+    output.append(rb + "\n")
+    output.append("define internal i64 @__seen_opt_val(i64 %b) alwaysinline nounwind " + lb + "\n")
+    output.append("entry:\n")
+    output.append("  %p = inttoptr i64 %b to ptr\n")
+    output.append("  %vp = getelementptr inbounds " + lb + " i1, i64 " + rb + ", ptr %p, i32 0, i32 1\n")
+    output.append("  %v = load i64, ptr %vp\n")
+    output.append("  ret i64 %v\n")
+    output.append(rb + "\n")
+}
+
+// Division by zero stops the program; the one signed overflow case
+// (minimum / -1) wraps like every other integer operation.
+fun emitSafetyDivisionHelper(output: StringBuilder, opcode: String,
+    isSigned: Bool) r: Void {
+
+    let lb = "{"
+    let rb = "}"
+    output.append("define internal i64 @__seen_" + opcode +
+        "(i64 %a, i64 %b, i64 %line) alwaysinline nounwind " + lb + "\n")
+    output.append("entry:\n")
+    output.append("  %z = icmp eq i64 %b, 0\n")
+    output.append("  br i1 %z, label %fail, label %ok\n")
+    output.append("fail:\n")
+    output.append("  call void @seen_div_zero_panic(ptr @.seen.safety.module, i64 %line)\n")
+    output.append("  unreachable\n")
+    output.append("ok:\n")
+    if isSigned {
+        output.append("  %m = icmp eq i64 %b, -1\n")
+        output.append("  %d = select i1 %m, i64 1, i64 %b\n")
+        output.append("  %q = " + opcode + " i64 %a, %d\n")
+        if opcode == "sdiv" {
+            output.append("  %n = sub i64 0, %a\n")
+            output.append("  %r = select i1 %m, i64 %n, i64 %q\n")
+        } else {
+            output.append("  %r = select i1 %m, i64 0, i64 %q\n")
+        }
+    } else {
+        output.append("  %r = " + opcode + " i64 %a, %b\n")
+    }
+    output.append("  ret i64 %r\n")
+    output.append(rb + "\n")
+}
 
 // Emit P0-P3 feature declarations (concurrency, safety, SIMD, GPU, derive, etc.)
 fun emitFeatureDecls(output: StringBuilder, definedFuncs: Array<String>) r: Void {
@@ -65,6 +183,21 @@ fun emitFeatureDecls(output: StringBuilder, definedFuncs: Array<String>) r: Void
     if not isFuncDefinedInModule("seen_bounds_check", definedFuncs) {
         output.append("declare void @seen_bounds_check(i64, i64) nounwind\n")
     }
+    if not isFuncDefinedInModule("seen_borrow_panic_overlap", definedFuncs) {
+        output.append("declare void @seen_borrow_panic_overlap(i64, i64) noreturn nounwind\n")
+    }
+    if not isFuncDefinedInModule("seen_bounds_fail", definedFuncs) {
+        output.append("declare void @seen_bounds_fail(i64, i64, ptr, i64) cold noreturn nounwind\n")
+    }
+    if not isFuncDefinedInModule("seen_arr_bounds_guard", definedFuncs) {
+        output.append("declare void @seen_arr_bounds_guard(ptr, i64, ptr, i64) nounwind\n")
+    }
+    if not isFuncDefinedInModule("seen_char_at_checked", definedFuncs) {
+        output.append("declare i64 @seen_char_at_checked(%SeenString, i64, ptr, i64) nounwind\n")
+    }
+    if not isFuncDefinedInModule("seen_bounds_strict_enable", definedFuncs) {
+        output.append("declare void @seen_bounds_strict_enable() nounwind\n")
+    }
     if not isFuncDefinedInModule("seen_checked_add", definedFuncs) {
         output.append("declare void @seen_checked_add(i64, i64) nounwind\n")
     }
@@ -104,6 +237,9 @@ fun emitFeatureDecls(output: StringBuilder, definedFuncs: Array<String>) r: Void
     output.append("declare " + ovfLB + "i64, i1" + ovfRB + " @llvm.sadd.with.overflow.i64(i64, i64) nounwind readnone\n")
     output.append("declare " + ovfLB + "i64, i1" + ovfRB + " @llvm.ssub.with.overflow.i64(i64, i64) nounwind readnone\n")
     output.append("declare " + ovfLB + "i64, i1" + ovfRB + " @llvm.smul.with.overflow.i64(i64, i64) nounwind readnone\n")
+    output.append("declare " + ovfLB + "i64, i1" + ovfRB + " @llvm.uadd.with.overflow.i64(i64, i64) nounwind readnone\n")
+    output.append("declare " + ovfLB + "i64, i1" + ovfRB + " @llvm.usub.with.overflow.i64(i64, i64) nounwind readnone\n")
+    output.append("declare " + ovfLB + "i64, i1" + ovfRB + " @llvm.umul.with.overflow.i64(i64, i64) nounwind readnone\n")
 
     // SIMD reduction intrinsics
     output.append("; SIMD vector reduction intrinsics\n")
@@ -170,9 +306,33 @@ fun emitFeatureDecls(output: StringBuilder, definedFuncs: Array<String>) r: Void
         output.append("declare void @seen_barrier() nounwind\n")
     }
 
+    // Routed regions of the memory-safety model (docs/design/safety-link-abi.md).
+    // Skipped when the module declares the function itself as an extern, or
+    // the two declarations would collide.
+    if not isFuncDefinedInModule("seen_region_scope_enter", definedFuncs) {
+        output.append("declare ptr @seen_region_scope_enter(i64, i64) nounwind\n")
+    }
+    if not isFuncDefinedInModule("seen_region_scope_exit", definedFuncs) {
+        output.append("declare void @seen_region_scope_exit(ptr) nounwind\n")
+    }
+    if not isFuncDefinedInModule("seen_region_outside_begin", definedFuncs) {
+        output.append("declare i64 @seen_region_outside_begin() nounwind\n")
+    }
+    if not isFuncDefinedInModule("seen_region_outside_end", definedFuncs) {
+        output.append("declare void @seen_region_outside_end(i64) nounwind\n")
+    }
+
+    // promote(v) of a String (region escape by copy).
+    if not isFuncDefinedInModule("seen_string_clone_owned", definedFuncs) {
+        output.append("declare %SeenString @seen_string_clone_owned(%SeenString) nounwind\n")
+    }
+
     // Derive helpers.
     if not isFuncDefinedInModule("seen_arr_clone", definedFuncs) {
         output.append("declare i64 @seen_arr_clone(i64) nounwind\n")
+    }
+    if not isFuncDefinedInModule("seen_arr_clone_value", definedFuncs) {
+        output.append("declare ptr @seen_arr_clone_value(ptr, i32) nounwind\n")
     }
     if not isFuncDefinedInModule("seen_hash_int", definedFuncs) {
         output.append("declare i64 @seen_hash_int(i64) nounwind\n")
@@ -292,6 +452,8 @@ fun emitFeatureDecls(output: StringBuilder, definedFuncs: Array<String>) r: Void
     }
 
     // Safety runtime.
+    emitSafetyHelperDefinitions(output, definedFuncs)
+    emitOptionAccessHelpers(output, definedFuncs)
     if not isFuncDefinedInModule("seen_null_assign_warning", definedFuncs) {
         output.append("declare void @seen_null_assign_warning(%SeenString, i64) nounwind\n")
     }

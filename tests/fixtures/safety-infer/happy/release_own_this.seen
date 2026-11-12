@@ -1,0 +1,42 @@
+// EXPECT-OUTPUT: 11
+// Hand-written destructors (stdlib finding F18): a method that frees or
+// consumes `this` is inferred `own this`, and a call gives up the receiver.
+// EXPLAIN: fun Blob.release()               receiver own    (this.free(), line
+// EXPLAIN: fun Blob.retire()                receiver own    (archive(this), line
+// EXPLAIN: fun Blob.size()                  receiver borrow
+class Blob {
+    var bytes: Array<Int>
+
+    fun size() r: Int {
+        return this.bytes.length()
+    }
+
+    fun release() r: Void {
+        this.free()
+    }
+
+    fun retire() r: Int {
+        return archive(this)
+    }
+}
+
+fun archive(own buffer: Blob) r: Int {
+    let n = buffer.size()
+    buffer.free()
+    return n
+}
+
+fun main() r: Int {
+    let a = Blob{bytes: Array<Int>()}
+    a.bytes.push(1)
+    let b = Blob{bytes: Array<Int>()}
+    var i = 0
+    while i < 10 {
+        b.bytes.push(i)
+        i = i + 1
+    }
+    let n = a.size() + b.retire()
+    a.release()
+    println(n.toString())
+    return 0
+}

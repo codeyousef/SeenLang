@@ -1,0 +1,46 @@
+// OUTPUT: exits=4 reached=3 promoted=2
+// Inside a region, values alias freely (design R2): a cyclic graph needs no
+// links, no take and no copies, and the ownership rules do not apply to its
+// bindings. promote(v) copies a value out of the region (through its
+// clone()) as an ordinary owner, with the type of v.
+class Room {
+    var id: Int
+    var exits: Array<Room>
+}
+
+class Label {
+    var id: Int
+
+    fun clone() r: Label {
+        return Label{id: this.id}
+    }
+}
+
+fun main() r: Int {
+    var exits = 0
+    var reached = 0
+    var promotedId = 0
+    region {
+        let a = Room{id: 1, exits: Array<Room>()}
+        let b = Room{id: 2, exits: Array<Room>()}
+        let c = Room{id: 3, exits: Array<Room>()}
+        a.exits.push(b)
+        b.exits.push(c)
+        c.exits.push(a)
+        a.exits.push(a)
+        exits = a.exits.length() + b.exits.length() + c.exits.length()
+        var current = a
+        var steps = 0
+        while steps < 3 {
+            current = current.exits[0]
+            reached = reached + 1
+            steps = steps + 1
+        }
+        let label = Label{id: b.id}
+        let kept = promote(label)
+        promotedId = kept.id
+        kept.free()
+    }
+    println("exits={exits} reached={reached} promoted={promotedId}")
+    return 0
+}

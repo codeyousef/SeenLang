@@ -1,10 +1,14 @@
+import codegen.ir_bounds_proof.{planLoopArraySnapshot, LoopSnapshotPlan}
+import codegen.ir_bounds_proof_state.{boundsSnapshotMark, boundsSnapshotNamed, boundsSnapshotLen, pushBoundsSnapshot, popBoundsSnapshots, boundsPredicateMark, pushBoundsPredicate, popBoundsPredicates}
 import codegen.source_coverage_state.{coverSourceBranch, sourceCoverageActive}
 import codegen.simd_report.{appendBoundsLoopRecord}
 // ir_loop_statement_driver.seen - while and for-in statement lowering.
 
 import parser.real_parser.{StatementNode, ParserExpressionNode}
 import str.string.{StringBuilder}
+import codegen.ir_drop_glue.{dropLoopEnter, dropLoopExit}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl, getFeatureBoundsCheckEnabledImpl}
+import codegen.ir_codegen_global_state.{bindNarrowedNamesWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl}
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getBlockTerminatedWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl, getCurrentLoopCondLabelWithGlobalStateImpl, setCurrentLoopCondLabelWithGlobalStateImpl, getCurrentLoopEndLabelWithGlobalStateImpl, setCurrentLoopEndLabelWithGlobalStateImpl, getGlobalFuncNamesImpl, getGlobalFuncRetTypesImpl}
 import codegen.ir_codegen_metrics_state.{cseClear, g_inductionVarName}
 import codegen.ir_codegen_module_state.{findModuleConstantWithModuleStateImpl, isModuleConstMutableWithModuleStateImpl}
@@ -18,7 +22,7 @@ import codegen.ir_loop_metadata_driver.{appendLoopTileHint, appendNestedLoopMeta
 import codegen.ir_loop_plan.{planMemcpyOptimizedWhileLoopImpl, iteratorProtocolFunctionNameImpl, planIteratorProtocolForInLoopImpl}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, lowerExpressionInto, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_ml_logging.{mlLogDecision}
-import codegen.ir_optimization.{getNextRegFn}
+import codegen.ir_optimization.{getNextRegFn, narrowNamesWhenTrueImpl}
 import codegen.ir_type_ops_comparison.{emitComparisonBinaryOpImpl}
 import codegen.ir_variable_gen.{emitLocalVariableLoadImpl, findActiveVariableIndexImpl}
 import codegen.ir_decl_registry.{getFunctionReturnTypeStateImpl}
@@ -205,7 +209,7 @@ fun tryLowerWhileLengthMethodOperandState(output: StringBuilder,
             varRegs[receiverIdx])
         let strLenReg = getNextRegFn(getFeatureRegBoxImpl())
         output.append("  " + strLenReg +
-            " = call i64 @seen_length(%SeenString " + receiverLoadReg + ")\n")
+            " = extractvalue %SeenString " + receiverLoadReg + ", 0\n")
         return strLenReg
     }
     if not receiverType.startsWith("Array<") and receiverType != "Array" and
@@ -216,8 +220,10 @@ fun tryLowerWhileLengthMethodOperandState(output: StringBuilder,
     let receiverLoadReg = emitLocalVariableLoadImpl(output,
         getFeatureRegBoxImpl(), mapTypeState(receiverType),
         varRegs[receiverIdx])
+    // The header length has its own TBAA tag, so element stores in the loop
+    // body do not force a reload of the bound.
     return emitSeenArrayLengthLoadImpl(output, getFeatureRegBoxImpl(),
-        receiverLoadReg, "")
+        receiverLoadReg, ", !tbaa !108")
 }
 
 fun lowerWhileComparisonOperandState(ctx: CodegenLoweringContext,
@@ -372,6 +378,153 @@ fun tryEmitMemcpyOptimizedWhileLoopState(
     return MemcpyWhileDriverResult.new(true, newLoopsOptimized)
 }
 
+// Load one length and data pointer per array the loop cannot resize (see
+// planLoopArraySnapshot). A null array snapshots as length 0, so every
+// access to it fails its check instead of dereferencing null.
+fun emitLoopArraySnapshotsState(ctx: CodegenLoweringContext,
+    output: StringBuilder, stmt: StatementNode,
+    varNames: Array<String>, varRegs: Array<String>, varTypes: Array<String>)
+    r: Void {
+
+    if getFeatureBoundsCheckEnabledImpl() == 0 { return }
+    let active = getBoundedActiveVarCountWithGlobalStateImpl(varNames)
+    let plan = planLoopArraySnapshot(stmt, varNames, varTypes, active)
+    let arrays = plan.arrays
+    var arrayIndex = 0
+    while arrayIndex < arrays.length() {
+        let name = arrays[arrayIndex]
+        let varIdx = findActiveVariableIndexImpl(varNames, active, name)
+        if varIdx >= 0 and boundsSnapshotNamed(name) < 0 and
+            mapTypeState(varTypes[varIdx]) == "ptr" {
+            let arrayReg = emitLocalVariableLoadImpl(output,
+                getFeatureRegBoxImpl(), "ptr", varRegs[varIdx])
+            let nullReg = getNextRegFn(getFeatureRegBoxImpl())
+            let suffix = nullReg.substring(1, nullReg.length())
+            let loadLabel = "snap_load_" + suffix
+            let nullLabel = "snap_null_" + suffix
+            let doneLabel = "snap_done_" + suffix
+            output.append("  " + nullReg + " = icmp eq ptr " + arrayReg + ", null\n")
+            output.append("  br i1 " + nullReg + ", label %" + nullLabel + ", label %" + loadLabel + "\n")
+            output.append(loadLabel + ":\n")
+            let lenPtrReg = getNextRegFn(getFeatureRegBoxImpl())
+            output.append("  " + lenPtrReg + " = getelementptr inbounds %SeenArray, ptr " + arrayReg + ", i32 0, i32 0\n")
+            let lenReg = getNextRegFn(getFeatureRegBoxImpl())
+            output.append("  " + lenReg + " = load i64, ptr " + lenPtrReg + ", !tbaa !108, !range !187\n")
+            let dataPtrPtrReg = getNextRegFn(getFeatureRegBoxImpl())
+            output.append("  " + dataPtrPtrReg + " = getelementptr inbounds %SeenArray, ptr " + arrayReg + ", i32 0, i32 3\n")
+            let dataReg = getNextRegFn(getFeatureRegBoxImpl())
+            output.append("  " + dataReg + " = load ptr, ptr " + dataPtrPtrReg + ", !tbaa !104\n")
+            output.append("  br label %" + doneLabel + "\n")
+            output.append(nullLabel + ":\n")
+            output.append("  br label %" + doneLabel + "\n")
+            output.append(doneLabel + ":\n")
+            let lenPhiReg = getNextRegFn(getFeatureRegBoxImpl())
+            output.append("  " + lenPhiReg + " = phi i64 [ " + lenReg + ", %" + loadLabel + " ], [ 0, %" + nullLabel + " ]\n")
+            let dataPhiReg = getNextRegFn(getFeatureRegBoxImpl())
+            output.append("  " + dataPhiReg + " = phi ptr [ " + dataReg + ", %" + loadLabel + " ], [ null, %" + nullLabel + " ]\n")
+            output.append("  ; bounds-snapshot: " + name + "\n")
+            pushBoundsSnapshot(name, lenPhiReg, dataPhiReg)
+        }
+        arrayIndex = arrayIndex + 1
+    }
+    emitLoopRangePredicatesState(ctx, output, plan, varNames, varRegs)
+}
+
+// One loop-invariant i1: every predicated index the loop can form is in
+// range. All predicated checks of the loop share it, so LLVM unswitches the
+// loop once into a check-free copy and a checked copy.
+fun emitLoopRangePredicatesState(ctx: CodegenLoweringContext,
+    output: StringBuilder, plan: LoopSnapshotPlan, varNames: Array<String>,
+    varRegs: Array<String>) r: Void {
+
+    if plan.induction == "" or plan.predArrays.length() == 0 { return }
+    let active = getBoundedActiveVarCountWithGlobalStateImpl(varNames)
+    let inductionIdx = findActiveVariableIndexImpl(varNames, active, plan.induction)
+    if inductionIdx < 0 { return }
+    let regBox = getFeatureRegBoxImpl()
+    let startReg = emitLocalVariableLoadImpl(output, regBox, "i64", varRegs[inductionIdx])
+    let endReg = lowerExpression(ctx, plan.rangeEnd)
+    let startLowReg = getNextRegFn(regBox)
+    output.append("  " + startLowReg + " = icmp sge i64 " + startReg + ", 0\n")
+    var allReg: String = startLowReg
+    var predIndex = 0
+    while predIndex < plan.predArrays.length() {
+        let snapshot = boundsSnapshotNamed(plan.predArrays[predIndex])
+        if snapshot >= 0 {
+            let lenReg = boundsSnapshotLen(snapshot)
+            var fitsReg: String = ""
+            if plan.predInvariant[predIndex] == 1 {
+                // a[e] with e fixed for the whole loop: 0 <= e < len.
+                let invariantReg = lowerExpression(ctx, plan.predOffsets[predIndex])
+                let invariantLowReg = getNextRegFn(regBox)
+                output.append("  " + invariantLowReg + " = icmp sge i64 " + invariantReg + ", 0\n")
+                let invariantHighReg = getNextRegFn(regBox)
+                output.append("  " + invariantHighReg + " = icmp slt i64 " + invariantReg + ", " + lenReg + "\n")
+                fitsReg = getNextRegFn(regBox)
+                output.append("  " + fitsReg + " = and i1 " + invariantLowReg + ", " + invariantHighReg + "\n")
+            } else if plan.predHasOffset[predIndex] == 0 and plan.predHasStride[predIndex] == 0 {
+                // a[k]: every k < end and k >= start >= 0, so end <= len suffices.
+                fitsReg = getNextRegFn(regBox)
+                output.append("  " + fitsReg + " = icmp sle i64 " + endReg + ", " + lenReg + "\n")
+            } else {
+                var offsetReg: String = "0"
+                if plan.predHasOffset[predIndex] == 1 {
+                    offsetReg = lowerExpression(ctx, plan.predOffsets[predIndex])
+                }
+                var strideReg: String = "1"
+                if plan.predHasStride[predIndex] == 1 {
+                    strideReg = lowerExpression(ctx, plan.predStrides[predIndex])
+                }
+                let offsetLowReg = getNextRegFn(regBox)
+                output.append("  " + offsetLowReg + " = icmp sge i64 " + offsetReg + ", 0\n")
+                let offsetHighReg = getNextRegFn(regBox)
+                output.append("  " + offsetHighReg + " = icmp slt i64 " + offsetReg + ", " + lenReg + "\n")
+                let strideLowReg = getNextRegFn(regBox)
+                output.append("  " + strideLowReg + " = icmp sge i64 " + strideReg + ", 0\n")
+                let stridePosReg = getNextRegFn(regBox)
+                output.append("  " + stridePosReg + " = icmp sgt i64 " + strideReg + ", 0\n")
+                let divisorReg = getNextRegFn(regBox)
+                output.append("  " + divisorReg + " = select i1 " + stridePosReg + ", i64 " + strideReg + ", i64 1\n")
+                let lastSlotReg = getNextRegFn(regBox)
+                output.append("  " + lastSlotReg + " = sub i64 " + lenReg + ", 1\n")
+                let roomReg = getNextRegFn(regBox)
+                output.append("  " + roomReg + " = sub i64 " + lastSlotReg + ", " + offsetReg + "\n")
+                let maxStepReg = getNextRegFn(regBox)
+                output.append("  " + maxStepReg + " = sdiv i64 " + roomReg + ", " + divisorReg + "\n")
+                let lastStepReg = getNextRegFn(regBox)
+                output.append("  " + lastStepReg + " = sub i64 " + endReg + ", 1\n")
+                let stepFitsReg = getNextRegFn(regBox)
+                output.append("  " + stepFitsReg + " = icmp sle i64 " + lastStepReg + ", " + maxStepReg + "\n")
+                let strideFitsReg = getNextRegFn(regBox)
+                output.append("  " + strideFitsReg + " = select i1 " + stridePosReg + ", i1 " + stepFitsReg + ", i1 true\n")
+                let both1Reg = getNextRegFn(regBox)
+                output.append("  " + both1Reg + " = and i1 " + offsetLowReg + ", " + offsetHighReg + "\n")
+                let both2Reg = getNextRegFn(regBox)
+                output.append("  " + both2Reg + " = and i1 " + both1Reg + ", " + strideLowReg + "\n")
+                fitsReg = getNextRegFn(regBox)
+                output.append("  " + fitsReg + " = and i1 " + both2Reg + ", " + strideFitsReg + "\n")
+            }
+            let nextAllReg = getNextRegFn(regBox)
+            output.append("  " + nextAllReg + " = and i1 " + allReg + ", " + fitsReg + "\n")
+            allReg = nextAllReg
+        }
+        predIndex = predIndex + 1
+    }
+    // A loop that never runs indexes nothing.
+    let emptyReg = getNextRegFn(regBox)
+    output.append("  " + emptyReg + " = icmp sge i64 " + startReg + ", " + endReg + "\n")
+    let inRangeReg = getNextRegFn(regBox)
+    output.append("  " + inRangeReg + " = or i1 " + emptyReg + ", " + allReg + "\n")
+    output.append("  ; bounds-range: " + plan.induction + "\n")
+    predIndex = 0
+    while predIndex < plan.predArrays.length() {
+        if boundsSnapshotNamed(plan.predArrays[predIndex]) >= 0 {
+            pushBoundsPredicate(plan.predArrays[predIndex], plan.predKeys[predIndex], inRangeReg)
+        }
+        predIndex = predIndex + 1
+    }
+}
+
 fun generateWhileStatementState(ctx: CodegenLoweringContext,
     output: StringBuilder, stmt: StatementNode, varNames: Array<String>,
     varRegs: Array<String>, varTypes: Array<String>,
@@ -434,6 +587,9 @@ fun generateWhileStatementState(ctx: CodegenLoweringContext,
         mlLogDecision("break-flag", "early-exit", breakFlagVar)
     }
 
+    let snapshotMark = boundsSnapshotMark()
+    let predicateMark = boundsPredicateMark()
+    emitLoopArraySnapshotsState(ctx, output, stmt, varNames, varRegs, varTypes)
     output.append("  br label %" + loopContext.condLabel + "\n")
     output.append(loopContext.condLabel + ":\n")
     cseClear()
@@ -450,7 +606,19 @@ fun generateWhileStatementState(ctx: CodegenLoweringContext,
     output.append(loopContext.bodyLabel + ":\n")
     cseClear()
     setBlockTerminatedWithGlobalStateImpl(false)
+    // FEL-3121: `while x != null` narrows x in the body; the unwrapped handle
+    // is reloaded at the start of every iteration.
+    let savedNarrowCount = getBoundedActiveVarCountWithGlobalStateImpl(varNames)
+    if stmt.kind == "While" {
+        let _ = bindNarrowedNamesWithGlobalStateImpl(output,
+            getFeatureRegBoxImpl(), varNames, varRegs, varTypes,
+            narrowNamesWhenTrueImpl(stmt.loopCondition), stmt.line,
+            stmt.column, "w")
+    }
+    dropLoopEnter(getBoundedActiveVarCountWithGlobalStateImpl(varNames))
     lowerBlock(ctx, stmt.loopBody)
+    dropLoopExit()
+    setActiveVarCountWithGlobalStateImpl(savedNarrowCount)
     appendBoundsLoopRecord(output, loopContext.loopMetaId, stmt.line, stmt.column,
         "unsupported-loop-form", 0, getFeatureBoundsCheckEnabledImpl())
     let bodyTerminated =
@@ -460,6 +628,8 @@ fun generateWhileStatementState(ctx: CodegenLoweringContext,
             ", !llvm.loop !" + loopContext.loopMetaIdStr + "\n")
     }
     emitFunctionBodyLoopEndLabelImpl(output, loopContext.endLabel)
+    popBoundsSnapshots(snapshotMark)
+    popBoundsPredicates(predicateMark)
     cseClear()
     setBlockTerminatedWithGlobalStateImpl(false)
 

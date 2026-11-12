@@ -400,22 +400,63 @@ export function setupCommands(context: vscode.ExtensionContext) {
 
     context.subscriptions.push(
         vscode.commands.registerCommand('seen.pkgPublish', async () => {
-            const registry = await vscode.window.showOpenDialog({
-                canSelectFiles: false,
-                canSelectFolders: true,
-                canSelectMany: false,
-                openLabel: 'Select registry directory'
-            });
-            if (!registry || registry.length === 0) {
-                return;
-            }
+            // `seen pkg publish [project] [options]` (seen-pkg): one optional
+            // project operand; the registry, credential and source
+            // declaration are options. Empty answers are left out, so
+            // seen-pkg reports what is still missing.
             const root = await promptProjectRoot('Publish which Seen project?');
             if (root === undefined) {
                 return;
             }
-            const args = ['pkg', 'publish', registry[0].fsPath];
+            const args = ['pkg', 'publish'];
             if (root.length > 0) {
                 args.push(root);
+            }
+            const registry = await vscode.window.showInputBox({
+                prompt: 'Registry origin (empty for the default registry)',
+                placeHolder: 'https://registry.example'
+            });
+            if (registry === undefined) {
+                return;
+            }
+            if (registry.trim().length > 0) {
+                args.push('--registry', registry.trim());
+            }
+            if (process.platform !== 'win32') {
+                // Windows takes SEEN_REGISTRY_TOKEN from the environment.
+                const tokenFile = await vscode.window.showOpenDialog({
+                    canSelectFiles: true,
+                    canSelectFolders: false,
+                    canSelectMany: false,
+                    openLabel: 'Select registry token file (mode 0600)'
+                });
+                if (!tokenFile || tokenFile.length === 0) {
+                    return;
+                }
+                args.push('--token-file', tokenFile[0].fsPath);
+            }
+            const forge = await vscode.window.showQuickPick(['github', 'gitlab'], {
+                placeHolder: 'Source forge'
+            });
+            if (forge === undefined) {
+                return;
+            }
+            args.push('--source-forge', forge);
+            const sourceFields: Array<[string, string]> = [
+                ['--source-repository-id', 'Source repository id'],
+                ['--source-installation-id', 'Source installation id'],
+                ['--source-ref', 'Source ref (for example refs/heads/main)'],
+                ['--source-commit', 'Source commit (full hash)'],
+                ['--license-spdx', 'License (SPDX identifier)']
+            ];
+            for (const [flag, prompt] of sourceFields) {
+                const value = await vscode.window.showInputBox({ prompt });
+                if (value === undefined) {
+                    return;
+                }
+                if (value.trim().length > 0) {
+                    args.push(flag, value.trim());
+                }
             }
             await executeSeenTask('Seen Package Publish', 'pkg-publish', args);
         })

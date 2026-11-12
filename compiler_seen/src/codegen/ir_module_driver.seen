@@ -10,6 +10,7 @@ import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inf
 import codegen.ir_module_entry_driver.{emitMultipleModuleEntryState, emitSingleModuleEntryState}
 import codegen.ir_module_tail_driver.{emitSharedModuleTailState}
 import codegen.ir_program_flow_plan.{shouldVisitProgramFlowIndexImpl}
+import codegen.ir_call_args_driver.{resetBindingDisjointnessChecks, addProgramBindingDisjointnessChecks}
 
 fun generateMultipleState(ctx: CodegenLoweringContext,
     output: StringBuilder, stringConstants: Array<String>,
@@ -34,6 +35,12 @@ fun emitMultipleState(ctx: CodegenLoweringContext,
         stringConstants, programs)
 
     syncLoweringState(ctx)
+    resetBindingDisjointnessChecks()
+    var checkPi = 0
+    while shouldVisitProgramFlowIndexImpl(checkPi, programs.length()) {
+        addProgramBindingDisjointnessChecks(programs[checkPi])
+        checkPi = checkPi + 1
+    }
 
     var classPi = 0
     while shouldVisitProgramFlowIndexImpl(classPi, programs.length()) {
@@ -87,6 +94,8 @@ fun emitSingleWithInitializationState(ctx: CodegenLoweringContext,
     let definedFuncs = moduleEntry.definedFuncs
 
     syncLoweringState(ctx)
+    resetBindingDisjointnessChecks()
+    addProgramBindingDisjointnessChecks(program)
     lowerProgramClasses(ctx, program)
     lowerProgramTopLevelFunctions(ctx, program, moduleIndex, false)
 

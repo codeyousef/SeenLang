@@ -34,11 +34,23 @@ var count = 0
 count = count + 1
 ```
 
-### Value binding (`val`)
+### Declared without an initializer
 
 ```seen
-val MAX_SIZE = 1024
+var total: Int
+total = 4
+println(total.toString())
 ```
+
+A local declared without an initializer must be assigned on every path before
+it is read; reading it where some path leaves it unassigned is a compile error
+(`E_UNINITIALIZED_READ`). The analysis follows `if`/`else`, loops (a `while`
+body may run zero times; `while true` continues only through `break`), early
+`return`/`throw`/`break`/`continue`, `try`/`catch`, and the short-circuit
+operators (an assignment on the right of `and`/`or` may not happen).
+
+`val` appears in the language packs but is not an active keyword. Use `let`
+for immutable bindings.
 
 ### Constants and statics
 
@@ -91,12 +103,20 @@ fun logMessage(msg: String) {
 }
 ```
 
-### Fat arrow syntax
+### Single-expression functions
 
-For single-expression bodies:
+A body that is one expression can follow `=` (as in Kotlin) or `=>`. It
+means `{ return <expression> }`, works for top-level functions, methods and
+static methods, and the result type may be omitted for top-level functions:
 
 ```seen
-fun double(x: Int) r: Int => x * 2
+fun double(x: Int) r: Int = x * 2
+fun triple(x: Int) = x * 3
+fun label(x: Int) r: String => "v{x}"
+
+class Rect(let w: Int, let h: Int) {
+    fun area() r: Int = this.w * this.h
+}
 ```
 
 ### Multiple parameters
@@ -265,9 +285,71 @@ class Point {
 }
 ```
 
-### Constructors
+### Class headers (primary constructors)
 
-Use `static fun new(...)` by convention:
+Fields can be declared in the class header, one line instead of one line per
+field. `let` fields are immutable, `var` fields mutable; a bare `name: Type`
+behaves like a bare body field. The body is optional:
+
+```seen
+class Point(let x: Float, var y: Float)
+
+class Config(let name: String, let retries: Int = 3, var tags: Array<String> = Array<String>()) {
+    var hits: Int = 0              // body fields can have defaults too
+
+    fun describe() r: String = "{this.name} x{this.retries}"
+}
+```
+
+Header fields come first in field order, then body fields. Declaring the same
+field in the header and the body is `E_DUPLICATE_FIELD`. `struct` and
+`data struct` accept the same header (`data struct Color(r: Int, g: Int, b: Int = 255)`).
+
+### Construction
+
+A class is built with named fields or with positional arguments in field
+order. Both forms work for every class, with or without a header:
+
+```seen
+let a = Point{x: 1.0, y: 2.0}      // named, any order
+let b = Point(1.0, 2.0)            // positional, field order
+let c = Config("svc")              // trailing fields take their defaults
+let d = Config{name: "db", hits: 5}
+```
+
+A default value is any expression. It is evaluated in the module that
+declares the class, each time an object is built without that field, and
+never when the field is given. A default may read the fields declared before
+it (Kotlin's rule):
+
+```seen
+class Rect(let w: Int, let h: Int = w, let area: Int = w * h)
+let r = Rect(3)                    // h = 3, area = 9
+```
+
+Positional arguments fill fields from the left; named arguments may follow
+them and fill any field, in any order, with defaults filling the rest:
+
+```seen
+let a = Rect(4, area: 1)           // h takes its default (4)
+let b = Rect(h: 6, w: 2)
+```
+
+Using a later field in a default is `E_DEFAULT_FIELD_ORDER`.
+
+Every field that has no default and is not nullable must be given, including
+fields inherited from a parent class (they come first in positional order,
+and the parent's defaults apply); otherwise construction is
+`E_MISSING_FIELD`, naming the field. A nullable
+field (`var note: String?`) that is left out starts as `null`. Other
+construction errors: `E_UNKNOWN_FIELD` (a name that is not a field),
+`E_DUPLICATE_ARGUMENT` (a field given twice), `E_CONSTRUCTOR_ARGUMENT`
+(positional after named, or too many arguments).
+
+### Factory functions
+
+`static fun new(...)` remains a convention for constructors that do more than
+store fields:
 
 ```seen
 let p = Point.new(3.0, 4.0)
@@ -321,7 +403,8 @@ sealed class Expr {
 data struct Color(r: Int, g: Int, b: Int)
 ```
 
-This is a compact value type declaration.
+This is a compact value type declaration. The header accepts `let`/`var`,
+defaults and an optional body like a class header.
 
 ### Regular struct (alias for class)
 
@@ -352,8 +435,8 @@ enum Direction {
 let dir = Direction.North
 ```
 
-The production 0.10 compiler has exercised codegen for plain identifier
-variants. Treat payload variants as experimental until a focused parser,
+The compiler has tested codegen for plain identifier variants. Treat payload
+variants as experimental until a focused parser,
 exhaustiveness, construction, and codegen test covers the exact form.
 
 ## Traits and impl
@@ -476,8 +559,11 @@ name = "Alice"
 ### Safe access with `?.`
 
 ```seen
-let len = name?.length()  // returns null if name is null
+let len = name?.length()
 ```
+
+Currently `x?.field` yields the field's zero value, not `null`, when `x` is
+null. See [Known Limitations](known-limitations.md#language-and-code-generation).
 
 ### Null coalescing with `??`
 
@@ -492,6 +578,80 @@ if let n = name {
     println("Name is {n}")
 }
 ```
+
+`if let` currently compiles only for `Link<T>?` values. For other `T?` values,
+use an `!= null` check (class types are smart-cast, see below) or `?:`.
+
+### Null is checked at compile time
+
+A class type `T` never holds `null`; only `T?` does. Assigning, returning,
+passing or storing `null` where a `T` is expected is a compile error
+(`E_NULL_NOT_ALLOWED`):
+
+```seen
+var current: Node = null      // error: declare it as Node?
+var current: Node? = null     // ok
+```
+
+A `T?` must be checked before it is used as a `T`. Reading a field, calling
+a method or indexing through a `T?`, or passing, returning or binding it
+where a `T` is required, is a compile error (`E_NULLABLE_UNCHECKED`) unless
+the value has been checked:
+
+```seen
+fun total(head: Node?) r: Int {
+    var sum = 0
+    var cursor = head
+    while cursor != null {
+        sum = sum + cursor.value     // smart cast: cursor is a Node here
+        cursor = cursor.next
+    }
+    return sum
+}
+
+fun first(head: Node?) r: Int {
+    if head == null {
+        return -1
+    }
+    return head.value                // smart cast after the early return
+}
+```
+
+`if x != null`, `if x == null { return }` (also `break`, `continue`,
+`throw`) and `while x != null` smart-cast a `T?` local or parameter whose `T`
+is a class. Inside the checked region `x.field`, `x.method()`, `f(x)` for a
+`T` parameter, `let y: T = x` and `return x` use the checked value. The cast
+ends where `x` is assigned, and a loop that assigns `x` is not narrowed by an
+outer check. A `T?` field cannot be smart-cast (another reference may change
+it): copy it to a local first, or use `?.` and `?:`:
+
+```seen
+let spare = holder.spare
+if spare != null {
+    use(spare)
+}
+let weight = holder.spare?.weight ?: 0
+let node = maybeNode ?: fallbackNode
+```
+
+A `T` is accepted wherever a `T?` is expected. The `Option` methods
+(`isSome()`, `isNone()`, `unwrap()`, `unwrapOr(...)`, `expect(...)`) remain
+available on a `T?`.
+
+### Null dereference at run time
+
+Code that is not checked at compile time can still hold a null handle. Every
+field access, method call and array index checks the handle, and a null one
+stops the program with the source location instead of reading invalid
+memory:
+
+```text
+PANIC: null dereference: field access on a null object at account.seen:24
+```
+
+The check is a compare and a branch to a cold block; the optimizer removes it
+where the handle is known to be non-null and hoists it out of loops where the
+handle does not change.
 
 ## Result Types
 
@@ -596,7 +756,37 @@ let len = arr.length()
 
 ```seen
 let zeros = Array<Int>.withLength(100)
+let buffer = Array<Int>(100)          // empty, capacity 100
+let filled = Array<Int>(100, 0)       // 100 zeros
 ```
+
+### Sized array builder
+
+`Array<T>(n) { i -> element }` builds an array of `n` elements, computing
+element `i` from the block (Kotlin's `List(n) { ... }`). The array is
+allocated once with capacity `n` and filled by a loop, so it never grows.
+`n` is evaluated once. The block may contain statements; its last line is
+the element:
+
+```seen
+let squares = Array<Int>(10) { i -> i * i }
+let entities = Array<Entity>(n) { i -> Entity(i, 40 + i * 9) }
+let table = Array<Array<Int>>(3) { r -> Array<Int>(4) { c -> r * 10 + c } }
+let typed: Array<Int> = Array(3) { k -> k + 10 }   // T taken from the binding
+let rows = Array<String>(count) { i ->
+    let n = i + 1
+    "row {n}"
+}
+```
+
+The builder can be the initializer of `let`/`var`, the value of `return` or
+of a single-expression function, the right side of an assignment, a field
+default, or the element of another builder. Anywhere else (for example
+directly as a call argument) it is `E_ARRAY_BUILDER_POSITION`: bind it to a
+`let` first. The index needs a name (`{ i -> ... }`), the element type must
+be written (`Array<T>`, or the binding's type), and the block must end with
+an expression; wrap an `if` used as the element in parentheses:
+`Array<Int>(n) { i -> (if i % 2 == 0 { i } else { 0 - i }) }`.
 
 ### HashMap
 
@@ -644,6 +834,44 @@ Inclusive `..=` syntax is not currently accepted by the parser.
 ### Arithmetic
 
 `+`, `-`, `*`, `/`, `%`
+
+Integer arithmetic is defined for every input. `+`, `-`, `*`, unary `-` and
+`abs()` wrap in two's complement on overflow, in every build profile:
+`9223372036854775807 + 1` is `-9223372036854775808`. Division and remainder by
+zero stop the program (`PANIC: integer division by zero at file.seen:LINE`),
+and the one overflowing quotient, the minimum integer divided by `-1`, wraps to
+the minimum integer with remainder `0`.
+
+Shift counts are reduced to the operand width (`x << 70` on an `Int` shifts
+by 6), so a shift never has an undefined result.
+
+Compile with `--panic-on-overflow` to stop the program on overflow instead of
+wrapping: `+`, `-`, `*`, unary minus and `abs()` on every integer type
+including the fixed-width ones (`Int8` ... `UInt64`), and shift counts outside
+`0` up to the operand width minus one.
+
+Floating-point arithmetic is strict IEEE 754 in every build profile, the same
+as Rust: operations are evaluated in source order, NaN, infinities and signed
+zero behave as the standard says, and `a * b + c` is rounded twice (it is not
+fused into one multiply-add). Put `@fast_math` on a function to let the
+optimizer reassociate, fuse and assume finite values inside that function
+only:
+
+```seen
+@fast_math
+fun dot(a: Array<Float>, b: Array<Float>) r: Float {
+    var total = 0.0
+    var i = 0
+    while i < a.length() {
+        total = total + a[i] * b[i]
+        i = i + 1
+    }
+    return total
+}
+```
+
+`--fast-math` applies the same relaxation to a whole program. Neither changes
+memory safety; both change numeric results.
 
 ### Comparison
 
@@ -782,6 +1010,37 @@ class Vec2 {
 The operator symbol is part of the method name (`operator+`, `operator-`,
 `operator*`, and so on); `operator fun +` is not the active grammar.
 
+## Ownership and References
+
+Every class instance, array and container has one owner. Assigning it,
+returning it, storing it or passing it to an `own` parameter moves it; the old
+name cannot be used afterwards. The compiler frees an owner when its scope
+ends, so ordinary code calls no `.free()`. `String` is a value type: reusing a
+string copies it cheaply.
+
+Parameters are borrowed by default. The compiler infers whether a function
+only reads a parameter (`borrow`), changes it (`ref`) or keeps it (`own`),
+and the same for `this`. You can write the word to fix an API; it is checked.
+
+```seen
+class Cart {
+    var items: Array<Item>
+    var total: Int
+
+    fun add(item: Item) {            // inferred: ref this, own item
+        this.total = this.total + item.price
+        this.items.push(item)
+    }
+}
+```
+
+The reference check rejects a reference that could outlive its value and a
+change to a value while something else reads it, such as pushing to an array
+while a `let` binding still points at one of its elements. For graphs and
+back-pointers use `Link<T>`; for groups of short-lived values use
+`region { }`. There are no lifetime annotations and no safety modes. See
+[Memory Model](memory-model.md).
+
 ## Unsafe Blocks
 
 Raw pointer and foreign operations are compile errors (`E_UNSAFE_REQUIRED`)
@@ -802,7 +1061,7 @@ fun currentProcess() r: Int {
 
 // The whole body is an unsafe context; every call needs one too.
 unsafe fun readSlot(address: Int) r: Int {
-    return ptr_deref_i32(address)
+    return ptr_deref_i32(address) as Int
 }
 ```
 

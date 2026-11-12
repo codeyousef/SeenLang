@@ -1,0 +1,181 @@
+// Region exit paths (FEL-3120): a region is released on every path out of
+// its block: fall-through, return, break and continue. A region that stayed
+// open would show as a non-zero scope depth and as memory above the
+// baseline, and the next exit would abort in the runtime.
+
+@nondeterministic
+extern fun seen_memory_used_bytes() r: Int
+@nondeterministic
+extern fun seen_region_scope_depth() r: Int
+
+// Extern calls need unsafe (design 3.10); these wrappers keep the test
+// bodies readable until the standard library exposes safe accessors.
+fun usedBytes() r: Int {
+    var value = 0
+    unsafe {
+        value = seen_memory_used_bytes()
+    }
+    return value
+}
+fun regionDepth() r: Int {
+    var value = 0
+    unsafe {
+        value = seen_region_scope_depth()
+    }
+    return value
+}
+
+class Note {
+    var value: Int
+    var text: String
+}
+
+// Leaves the region by `continue` (negative values), `break` (zero),
+// `return` (value above the limit) and by falling through.
+fun scan(values: Array<Int>, limit: Int) r: Int {
+    var seen = 0
+    var i = 0
+    while i < values.length() {
+        let value = values[i]
+        i = i + 1
+        region {
+            let notes = Array<Note>()
+            var k = 0
+            while k < 50 {
+                notes.push(Note{value: value + k, text: "note " + k.toString()})
+                k = k + 1
+            }
+            if value < 0 {
+                continue
+            }
+            if value == 0 {
+                break
+            }
+            if value > limit {
+                return notes[0].value * 1000 + seen
+            }
+            seen = seen + notes.length()
+        }
+    }
+    return seen
+}
+
+// Returns from two nested regions at once.
+fun nestedReturn(flag: Int) r: Int {
+    region {
+        let outer = Note{value: 7, text: "outer"}
+        region {
+            let inner = Note{value: 35, text: "inner"}
+            if flag == 1 {
+                return outer.value + inner.value
+            }
+        }
+        if flag == 2 {
+            return outer.value
+        }
+    }
+    return 0
+}
+
+// break and continue leave a region nested inside another loop's region.
+// The inner region hands its Copy result to the outer block, which records
+// it: outer-region objects are read-only inside the inner region.
+fun nestedLoops(rounds: Int) r: Int {
+    var total = 0
+    region {
+        let log = Array<Int>()
+        var round = 0
+        while round < rounds {
+            round = round + 1
+            var step = 0
+            while step < 10 {
+                step = step + 1
+                var keep = 0
+                region {
+                    let note = Note{value: step, text: "step " + step.toString()}
+                    if note.value == 3 {
+                        continue
+                    }
+                    if note.value == 7 {
+                        break
+                    }
+                    keep = note.value
+                }
+                log.push(keep)
+            }
+        }
+        var i = 0
+        while i < log.length() {
+            total = total + log[i]
+            i = i + 1
+        }
+    }
+    return total
+}
+
+fun check(label: String, actual: Int, expected: Int) r: Int {
+    if actual != expected {
+        println("FAIL: " + label + " returned " + actual.toString() + ", expected " + expected.toString())
+        return 1
+    }
+    if regionDepth() != 0 {
+        println("FAIL: " + label + " left a region open")
+        return 1
+    }
+    return 0
+}
+
+fun main() r: Int {
+    var routed = 0
+    region {
+        routed = regionDepth()
+    }
+    let fallThrough = [1, 2, 3]
+    let withContinue = [1, -5, 2, -6, 3]
+    let withBreak = [1, 2, 0, 3, 4]
+    let withReturn = [1, 2, 99, 3]
+    // Warm up every path once so allocator caches are in their steady state.
+    scan(fallThrough, 10)
+    scan(withContinue, 10)
+    scan(withBreak, 10)
+    scan(withReturn, 10)
+    nestedReturn(1)
+    nestedReturn(2)
+    nestedReturn(0)
+    nestedLoops(2)
+
+    let before = usedBytes()
+    var failures = 0
+    failures = failures + check("fall-through", scan(fallThrough, 10), 150)
+    failures = failures + check("continue", scan(withContinue, 10), 150)
+    failures = failures + check("break", scan(withBreak, 10), 100)
+    failures = failures + check("return", scan(withReturn, 10), 99100)
+    failures = failures + check("nested return inner", nestedReturn(1), 42)
+    failures = failures + check("nested return outer", nestedReturn(2), 7)
+    failures = failures + check("nested fall-through", nestedReturn(0), 0)
+    // Per round: steps 1, 2, 4, 5, 6 are logged; 3 continues; 7 breaks.
+    failures = failures + check("nested loops", nestedLoops(4), 72)
+    let after = usedBytes()
+    // Heap values created outside every region are freed by hand (automatic
+    // drop is a separate work item), so a leak report under LeakSanitizer can
+    // only come from the region machinery.
+    fallThrough.free()
+    withContinue.free()
+    withBreak.free()
+    withReturn.free()
+    if failures != 0 {
+        return 1
+    }
+    if routed == 0 {
+        println("UNROUTED: region block ran without allocation routing")
+        return 0
+    }
+    if after != before {
+        println("FAIL: an early exit kept region memory: before " +
+            before.toString() + " after " + after.toString())
+        return 1
+    }
+    println("ROUTED: early exits released every region")
+    println("PASS: region is released on return, break, continue and fall-through")
+    return 0
+}

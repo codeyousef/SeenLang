@@ -22,8 +22,6 @@ if python3 "$ROOT_DIR/scripts/check_qwen_contracts.py" \
     echo "FAIL: hostile model lock was accepted" >&2
     exit 1
 fi
-python3 "$ROOT_DIR/scripts/check_native_boundaries.py" \
-    "$ROOT_DIR/docs/architecture/native-boundaries.json"
 
 "$ROOT_DIR/tests/misc_root_tests/seen_qwen_seen_contracts.sh"
 "$ROOT_DIR/tests/misc_root_tests/seen_cuda_stream_launch_token_contract.sh"

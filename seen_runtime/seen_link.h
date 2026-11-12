@@ -33,7 +33,7 @@
 extern "C" {
 #endif
 
-#define SEEN_LINK_ABI_VERSION 1
+#define SEEN_LINK_ABI_VERSION 2
 
 // ============================================================================
 // Link encoding (one i64, `Copy`)
@@ -74,7 +74,9 @@ extern "C" {
 // generation reaches SEEN_LINK_GENERATION_RETIRED is never handed out again,
 // so a 16-bit generation can never wrap and a stale link can never match.
 // 0 is never a live generation (reserved so that a zero-filled or reclaimed
-// page reads as "no object here").
+// page reads as "no object here"). seen_link_make copies a live header
+// generation, so no link ever carries 0 or 0xFFFF; the check therefore needs
+// only the one equality compare.
 #define SEEN_LINK_GENERATION_NONE    0x0000u
 #define SEEN_LINK_GENERATION_FIRST   0x0001u
 #define SEEN_LINK_GENERATION_LAST    0xFFFEu   // last generation that can be live
@@ -99,9 +101,10 @@ extern "C" {
 //                                        Pool<T>, or SEEN_LINK_NO_OWNER
 //
 // Fields are separate (not one packed integer) so the layout is the same on
-// little- and big-endian targets. The object itself is 16-byte aligned. The
-// 8 bytes before the header belong to the allocator (slot class and a magic
-// word); the compiler never reads them.
+// little- and big-endian targets. The header is the whole per-object
+// overhead: slot = header + object, nothing before the header. Objects from
+// seen_link_alloc are 8-byte aligned (the guarantee seen_pool_alloc gives
+// class instances today); seen_link_alloc_aligned(size, 16) gives 16.
 //
 // The header is not atomic. Links and linkable objects are neither `Send`
 // nor `Share` (design rule L5, E_LINK_SEND): every header read or write
@@ -122,23 +125,26 @@ typedef struct SeenLinkHeader {
 #define SEEN_LINK_PIN_SHARED_MAX      0x7FFFu   // 32767 simultaneous shared borrows
 #define SEEN_LINK_PIN_FREE            0xFFFFu
 #define SEEN_LINK_NO_OWNER            0xFFFFFFFFu
-#define SEEN_LINK_OBJECT_ALIGNMENT    16
+#define SEEN_LINK_OBJECT_ALIGNMENT    8         // seen_link_alloc
+#define SEEN_LINK_OBJECT_ALIGNMENT_MAX 16       // seen_link_alloc_aligned
 
 // ============================================================================
 // Link allocation
 // ============================================================================
 
 // Allocate storage for one linkable object of `size` bytes and return the
-// object pointer (16-byte aligned, header already initialised: live
-// generation, pins 0, owner_index SEEN_LINK_NO_OWNER).
+// object pointer (8-byte aligned, header already initialised: live
+// generation, pins 0, owner_index SEEN_LINK_NO_OWNER). Payload is rounded up
+// to a multiple of 8, so a 16-byte object occupies a 24-byte slot.
 //
 // The bytes are NOT zero-filled: a recycled slot holds stale data. The
 // compiler zero-fills exactly as it does after seen_pool_alloc.
 //
 // Storage is type-stable: a slot keeps its address, size class and header
-// position for the life of the process and its memory is never returned to
-// the operating system, so reading the header through any link that was ever
-// valid is always a defined read.
+// position for the life of the process and its address range is never
+// unmapped, so reading the header through any link that was ever valid is
+// always a defined read. Physical pages whose slots are all retired are
+// returned to the OS and read back as zero (generation 0, never live).
 //
 // Never returns NULL: aborts through the runtime allocation-failure path when
 // memory or the Seen memory budget is exhausted. Never served from a region
@@ -146,6 +152,11 @@ typedef struct SeenLinkHeader {
 // Cost: pop of a thread-local free list (about the cost of seen_pool_alloc,
 // without its global allocator guard).
 void* seen_link_alloc(int64_t size);
+
+// Same, for a type that needs 16-byte alignment (SIMD or 128-bit fields).
+// `alignment` <= 8 behaves like seen_link_alloc; 16 gives a 16-byte aligned
+// object (its slot stride is a multiple of 16); any other value aborts.
+void* seen_link_alloc_aligned(int64_t size, int64_t alignment);
 
 // Drop a linkable object: invalidate every link to it and recycle the slot.
 // Panics `link.borrowed` if the object is pinned (shared or exclusive).
@@ -278,7 +289,8 @@ int64_t seen_link_abi_version(void);     // SEEN_LINK_ABI_VERSION
 int64_t seen_link_abi_encoding(void);    // SEEN_LINK_ENCODING_PACKED48
 int64_t seen_link_live_count(void);      // live link objects, calling thread
 int64_t seen_link_retired_count(void);   // retired slots, calling thread
-int64_t seen_link_reserved_bytes(void);  // slab bytes held by the calling thread
+int64_t seen_link_reserved_bytes(void);  // segment bytes charged to the calling thread
+int64_t seen_link_reclaimed_bytes(void); // retired bytes returned to the OS, calling thread
 
 // ============================================================================
 // Region routing (design 3.7, rule R1)
@@ -295,7 +307,10 @@ int64_t seen_link_reserved_bytes(void);  // slab bytes held by the calling threa
 //
 // Routing applies to: seen_pool_alloc, seen_checked_malloc,
 // seen_checked_realloc, seen_checked_aligned_alloc, array headers and array
-// buffers, and runtime string buffers. It does not apply to
+// buffers, runtime string buffers, and the runtime containers (Vec, HashMap,
+// BTreeMap, LinkedList, Map, SmallVec, ByteArray, ByteBuffer, primitive
+// buffers), whose storage always follows their header. Routed blocks carry
+// no header; the region is accounted per chunk. It does not apply to
 // seen_link_alloc, to seen_try_malloc and the other fallible budget
 // primitives when called directly, or to runtime-internal state.
 //

@@ -36,7 +36,7 @@ my_project/
 | `name` | String | Yes | Project name |
 | `version` | String | Yes | Semantic version (e.g., `"1.0.0"`) |
 | `language` | String | No | Keyword language: `en`, `ar`, `es`, `ru`, `zh`, `ja` (default: `en`) |
-| `visibility` | String | No | Visibility model: `"caps"` (capability-based) |
+| `visibility` | String | No | Metadata only; not read by the compiler. The strict publishing manifest rejects it |
 | `description` | String | No | Project description |
 | `authors` | Array | No | List of author names |
 | `edition` | String | No | Language edition (e.g., `"2025"`) |
@@ -292,13 +292,14 @@ The LSP formatter reads these values from the nearest `Seen.toml`. Standard LSP
 `tabSize` and `insertSpaces` options override `indent`; the other defaults are a
 100-column width, trailing commas, and conservative import sorting. Sorting
 keeps comments attached to their import and never merges or deduplicates
-imports. Invalid regions are left byte-identical. The 0.10 CLI has no
+imports. Invalid regions are left byte-identical. The CLI has no
 standalone formatter subcommand.
 
 ## [test] Section
 
-Test settings are reserved for project tooling. Use repository test scripts or
-package-specific test runners where provided.
+Test settings are reserved for project tooling. The `seen test` command does
+not read this section; it takes its filter, profile, timeout, and report
+settings from command-line flags (see [Testing](testing.md#canonical-test-runner)).
 
 ```toml
 [test]

@@ -268,7 +268,7 @@ static void test_size_classes(void) {
     int64_t links[COUNT];
     for (int i = 0; i < COUNT; i++) {
         objects[i] = seen_link_alloc(sizes[i]);
-        CHECK(((uintptr_t)objects[i] & 15) == 0);
+        CHECK(((uintptr_t)objects[i] & (SEEN_LINK_OBJECT_ALIGNMENT - 1)) == 0);
         if (sizes[i] > 0) memset(objects[i], 0xA5, (size_t)sizes[i]);
         links[i] = seen_link_make(objects[i]);
     }
@@ -294,6 +294,114 @@ static void test_size_classes(void) {
         CHECK(*(int64_t*)seen_link_check(seen_link_make(many[i])) == i);
     }
     for (int i = 0; i < MANY; i++) seen_link_free(many[i]);
+
+    // The header is the whole overhead: consecutive 16-byte objects are 24
+    // bytes apart (the shuffled-walk cost the 16-byte prefix used to double).
+    void* first = seen_link_alloc(16);
+    void* second = seen_link_alloc(16);
+    CHECK((char*)second - (char*)first == 24);
+    seen_link_free(second);
+    seen_link_free(first);
+
+    // 16-byte alignment on request, for every size up to the dedicated range.
+    for (int64_t size = 0; size <= 70000; size += (size < 2100 ? 1 : 997)) {
+        void* a = seen_link_alloc_aligned(size, 16);
+        void* b = seen_link_alloc_aligned(size, 16);
+        CHECK(((uintptr_t)a & 15) == 0);
+        CHECK(((uintptr_t)b & 15) == 0);
+        if (size > 0) {
+            memset(a, 0x5A, (size_t)size);
+            memset(b, 0xC3, (size_t)size);
+            CHECK(((unsigned char*)a)[size - 1] == 0x5A);
+        }
+        CHECK(seen_link_check(seen_link_make(a)) == a);
+        seen_link_free(b);
+        seen_link_free(a);
+    }
+    void* small_aligned = seen_link_alloc_aligned(40, 8);
+    CHECK(((uintptr_t)small_aligned & 7) == 0);
+    seen_link_free(small_aligned);
+}
+
+// Drive `object` (which must be the only free slot of its class) through
+// every remaining generation until it retires. Returns the links made on the
+// way that the caller may keep.
+static void exhaust_slot(void* object, int64_t size) {
+    int64_t retired_before = seen_link_retired_count();
+    void* slot = object;
+    for (;;) {
+        seen_link_free(slot);
+        if (seen_link_retired_count() != retired_before) return;
+        slot = seen_link_alloc(size);
+        CHECK(slot == object);
+    }
+}
+
+// Retired slots are reclaimed: once every slot overlapping a 4 KiB unit is
+// retired the unit goes back to the OS (and the budget), reads zero, and
+// links into it stay dead. A unit that still holds a live object is kept.
+static void test_reclaim(void) {
+    // Stride 1024 (payload 1016): slots start at segment+248+1024*i, so the
+    // unit [4096, 8192) is overlapped by slots 3..7 and the unit
+    // [8192, 12288) by slots 7..11. No other test uses this class.
+    const int64_t size = 1016;
+    enum { SLOTS = 12 };
+    void* objects[SLOTS];
+    for (int i = 0; i < SLOTS; i++) {
+        objects[i] = seen_link_alloc(size);
+        memset(objects[i], 0x11 * (i + 1), (size_t)size);
+    }
+    uintptr_t segment = (uintptr_t)objects[0] & ~(uintptr_t)((256u << 10) - 1);
+    CHECK((uintptr_t)objects[0] - segment == 256);
+    for (int i = 1; i < SLOTS; i++) CHECK((char*)objects[i] - (char*)objects[i - 1] == 1024);
+
+    int64_t first_link = seen_link_make(objects[4]);
+    int64_t reclaimed_before = seen_link_reclaimed_bytes();
+    int64_t reserved_before = seen_link_reserved_bytes();
+    for (int j = 3; j <= 7; j++) {
+        CHECK(seen_link_reclaimed_bytes() == reclaimed_before);
+        exhaust_slot(objects[j], size);
+    }
+    // Exactly the one unit whose slots are all retired was reclaimed.
+    CHECK(seen_link_reclaimed_bytes() == reclaimed_before + 4096);
+    CHECK(seen_link_reserved_bytes() == reserved_before - 4096);
+    CHECK(header_generation(objects[4]) == SEEN_LINK_GENERATION_NONE);
+    CHECK(header_generation(objects[3]) == SEEN_LINK_GENERATION_RETIRED);   // header in unit 0
+    CHECK(seen_link_is_alive(first_link) == 0);
+    CHECK(PANICS_WITH("link.stale", seen_link_check(first_link)));
+    CHECK(strstr(panic_message, "reclaimed") != NULL);
+    // Every generation a link can carry (1..0xFFFE; seen_link_make never
+    // issues 0 or 0xFFFF) is dead against the reclaimed slot.
+    for (uint64_t g = SEEN_LINK_GENERATION_FIRST; g <= SEEN_LINK_GENERATION_LAST; g++) {
+        CHECK(seen_link_is_alive((int64_t)((g << 48) | (uint64_t)(uintptr_t)objects[5])) == 0);
+    }
+    // Neighbours are untouched; retired slots never come back.
+    for (int i = 0; i < SLOTS; i++) {
+        if (i >= 3 && i <= 7) continue;
+        CHECK(((unsigned char*)objects[i])[size - 1] == (unsigned char)(0x11 * (i + 1)));
+        CHECK(seen_link_check(seen_link_make(objects[i])) == objects[i]);
+    }
+    void* fresh = seen_link_alloc(size);
+    for (int j = 3; j <= 7; j++) CHECK(fresh != objects[j]);
+    seen_link_free(fresh);
+    for (int i = 0; i < SLOTS; i++) {
+        if (i < 3 || i > 7) seen_link_free(objects[i]);
+    }
+    // Live and free slots keep [8192, 12288) mapped and charged.
+    CHECK(seen_link_reclaimed_bytes() == reclaimed_before + 4096);
+
+    // A dedicated segment returns everything but its first unit.
+    void* big = seen_link_alloc(100000);
+    memset(big, 0x77, 100000);
+    int64_t big_link = seen_link_make(big);
+    reclaimed_before = seen_link_reclaimed_bytes();
+    exhaust_slot(big, 100000);
+    CHECK(seen_link_reclaimed_bytes() - reclaimed_before == 135168 - 4096);
+    CHECK(header_generation(big) == SEEN_LINK_GENERATION_RETIRED);
+    CHECK(seen_link_is_alive(big_link) == 0);
+    void* big2 = seen_link_alloc(100000);
+    CHECK(big2 != big);
+    seen_link_free(big2);
 }
 
 // A thread allocates and frees link objects and exits. Its heap is parked
@@ -481,6 +589,7 @@ int main(void) {
     test_pins();
     test_borrow_overlap();
     test_size_classes();
+    test_reclaim();
     test_thread_handover();
     test_region_scope();
     test_region_threads();

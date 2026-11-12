@@ -1,0 +1,181 @@
+// Development and contract driver for the borrow checker (FEL-3119).
+// Parses each file named on the command line, builds a one-module registry
+// and prints the borrow diagnostics. Exit code 1 when any file has one.
+import bootstrap.frontend.{run_frontend}
+import parser.real_parser.{ProgramNode}
+import typechecker.lexical_semantic.{collectLexicalSemanticModule}
+import typechecker.lexical_semantic.{checkLexicalSemanticModule}
+import typechecker.semantic_registry.{SemanticDeclarationRegistry}
+import typechecker.semantic_registry.{SemanticDiagnostic}
+import typechecker.local_types.{LocalTypeTable, resolveLocalTypes}
+import typechecker.borrow_checker.{checkBorrowsModule}
+import typechecker.convention_inference.{inferConventionsForModule}
+import typechecker.convention_inference.{explainConventionsOfModule}
+import typechecker.convention_inference.{writeConventionsIntoSource}
+import io.file.{readText}
+
+fun main() r: Int {
+    let argv = args()
+    var status = 0
+    var index = 1
+    var dumpFields = false
+    var fullPass = false
+    var dumpTypes = false
+    var explain = false
+    var language = "en"
+    var summary = false
+    var writeWords = false
+    // --bench <what> <n>: time one phase n times without checking (what is
+    // infer, check, frontend or none), for the inference cost gate.
+    var benchWhat = ""
+    var benchCount = 0
+    while index < argv.length() {
+        let path = argv[index]
+        if path == "--full" {
+            // The whole lexical semantic pass, every memory-safety checker
+            // included (the module is not on the unmigrated list).
+            fullPass = true
+            index = index + 1
+            continue
+        }
+        if path == "--language" and index + 1 < argv.length() {
+            language = argv[index + 1]
+            index = index + 2
+            continue
+        }
+        if path == "--types" {
+            dumpTypes = true
+            index = index + 1
+            continue
+        }
+        if path == "--explain" {
+            // Print the inferred conventions (seen check
+            // --explain-conventions) before the diagnostics.
+            explain = true
+            index = index + 1
+            continue
+        }
+        if path == "--lang" and index + 1 < argv.length() {
+            language = argv[index + 1]
+            index = index + 2
+            continue
+        }
+        if path == "--bench" and index + 2 < argv.length() {
+            benchWhat = argv[index + 1]
+            benchCount = argv[index + 2].toInt()
+            index = index + 3
+            continue
+        }
+        if path == "--write" {
+            writeWords = true
+            index = index + 1
+            continue
+        }
+        if path == "--summary" {
+            summary = true
+            index = index + 1
+            continue
+        }
+        if path == "--dump" {
+            dumpFields = true
+            index = index + 1
+            continue
+        }
+        let source = readText(path)
+        let frontend = run_frontend(source, path, language)
+        if not frontend.success {
+            println("error[E_FRONTEND]: " + path + " does not parse")
+            status = 2
+        } else {
+            var item = 0
+            while dumpFields and item < frontend.program.items.length() {
+                let node = frontend.program.items[item]
+                if node.itemType == "Class" {
+                    var field = 0
+                    while field < node.classNode.fields.length() {
+                        println("field " + node.classNode.name + "." +
+                            node.classNode.fields[field].name + ": " +
+                            node.classNode.fields[field].paramType.typeName)
+                        field = field + 1
+                    }
+                }
+                if node.itemType == "Function" {
+                    var statement = 0
+                    while statement < node.function.body.statements.length() {
+                        println("statement " + node.function.name + ": " +
+                            node.function.body.statements[statement].kind +
+                            " cond=" + node.function.body.statements[
+                                statement].condition.kind)
+                        statement = statement + 1
+                    }
+                }
+                item = item + 1
+            }
+            let registry = SemanticDeclarationRegistry.new()
+            let collected = collectLexicalSemanticModule(frontend.program,
+                "m", path, registry)
+            let localTypes = resolveLocalTypes(frontend.program, "m", path,
+                registry)
+            if benchWhat != "" {
+                var round = 0
+                while round < benchCount {
+                    if benchWhat == "infer" {
+                        let _ = inferConventionsForModule(frontend.program,
+                            "m", registry, localTypes)
+                    } else if benchWhat == "check" {
+                        let again = resolveLocalTypes(frontend.program, "m",
+                            path, registry)
+                        let _ = checkBorrowsModule(frontend.program, "m",
+                            path, registry, again)
+                    } else if benchWhat == "frontend" {
+                        let _ = run_frontend(source, path, language)
+                    }
+                    round = round + 1
+                }
+                println("bench " + benchWhat + " " + benchCount.toString() +
+                    ": " + path)
+                index = index + 1
+                continue
+            }
+            // Conventions are inferred before any checker runs (I2).
+            let summaryText = inferConventionsForModule(frontend.program,
+                "m", registry, localTypes)
+            if summary { print(summaryText) }
+            if writeWords {
+                println(writeConventionsIntoSource(frontend.program, "m",
+                    registry, source, language))
+            }
+            if explain {
+                print(explainConventionsOfModule(frontend.program, "m", path,
+                    registry))
+            }
+            var row = 0
+            while dumpTypes and row < localTypes.names.length() {
+                println("type " + localTypes.owners[row] + " " +
+                    localTypes.names[row] + " " +
+                    localTypes.typeIdentities[row])
+                row = row + 1
+            }
+            var diagnostics = checkBorrowsModule(frontend.program, "m", path,
+                registry, localTypes)
+            if fullPass {
+                diagnostics = checkLexicalSemanticModule(frontend.program,
+                    "m", path, registry).diagnostics
+            }
+            var d = 0
+            while d < diagnostics.length() {
+                let diagnostic = diagnostics[d]
+                println("error[" + diagnostic.code + "]: " +
+                    diagnostic.message)
+                println("  --> " + diagnostic.location.file + ":" +
+                    diagnostic.location.line.toString() + ":" +
+                    diagnostic.location.column.toString())
+                d = d + 1
+            }
+            if diagnostics.length() > 0 and status == 0 { status = 1 }
+            if diagnostics.length() == 0 { println("ok: " + path) }
+        }
+        index = index + 1
+    }
+    return status
+}

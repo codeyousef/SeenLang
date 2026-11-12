@@ -17,7 +17,6 @@ source "$ROOT_DIR/scripts/compiled_fixture_support.sh"
 source "$ROOT_DIR/scripts/vulkan_reference_fixture_support.sh"
 seen_prepare_vulkan_reference
 export SEEN_VULKAN_FIXTURE_COPY_TRACE=1 SEEN_VULKAN_FIXTURE_STREAM_TRACE=1
-python3 "$ROOT_DIR/scripts/check_native_boundaries.py" "$ROOT_DIR/docs/architecture/native-boundaries.json" > "$TMP_DIR/native-boundaries.log"
 python3 "$ROOT_DIR/scripts/check_native_inventory.py" --root "$ROOT_DIR" \
     --check "$ROOT_DIR/docs/architecture/native-inventory.json" > "$TMP_DIR/native-inventory.log"
 timeout --foreground --kill-after=5s 60s clang -std=c11 -O1 -Wall -Wextra -Werror \

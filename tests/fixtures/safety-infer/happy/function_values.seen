@@ -1,0 +1,41 @@
+// EXPECT-OUTPUT: 30
+// A named function used as a value has the type of its inferred signature
+// (design 1.4): `onItem` writes its Stats argument, so it is a
+// `(ref Stats, Int) -> Int` and fits where that type is expected. A written
+// function type keeps "unannotated parameter = borrow", so the callback type
+// here writes `ref`; `peek` only reads and fits too.
+class Stats {
+    var total: Int
+    var calls: Int
+}
+
+fun onItem(stats: Stats, amount: Int) r: Int {
+    stats.total = stats.total + amount
+    stats.calls = stats.calls + 1
+    return stats.total
+}
+
+fun peek(stats: Stats, amount: Int) r: Int {
+    return stats.total + amount
+}
+
+fun drive(stats: Stats, values: Array<Int>, step: (ref Stats, Int) -> Int) r: Int {
+    var last = 0
+    for v in values {
+        last = step(stats, v)
+    }
+    return last
+}
+
+fun main() r: Int {
+    let stats = Stats{total: 0, calls: 0}
+    let values = Array<Int>()
+    values.push(5)
+    values.push(10)
+    drive(stats, values, onItem)
+    let seen = drive(stats, values, peek)
+    let step: (ref Stats, Int) -> Int = onItem
+    step(stats, 1)
+    println((seen + stats.calls + 2).toString())
+    return 0
+}

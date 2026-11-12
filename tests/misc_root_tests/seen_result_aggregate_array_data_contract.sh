@@ -65,7 +65,10 @@ find "$WORK_DIR/ir-result_aggregate-release" -maxdepth 1 -type f \
     -name '*.ll' -print0 | sort -z | xargs -0 cat >"$RESULT_IR"
 grep -Eq 'load %LocalView, ptr ' "$RESULT_IR"
 grep -Eq 'load %AggregateView, ptr ' "$RESULT_IR"
-if grep -Eq '= call i64 @Result_(unwrap|expect)\(' "$RESULT_IR"; then
+# System V String thunks (safety/values) wrap every external String-shaped
+# declaration; their bodies call the C symbol. Only user call sites count.
+if grep -E '= call i64 @(__seen_w64n\.)?Result_(unwrap|expect)\(' "$RESULT_IR" |
+    grep -vq '%sv\.'; then
     echo "FAIL: aggregate Result payload used the erased i64 ABI" >&2
     exit 1
 fi

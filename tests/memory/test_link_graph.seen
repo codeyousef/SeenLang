@@ -1,0 +1,125 @@
+// Cyclic graph: cities hold links to their neighbours, including back edges
+// and a self loop. Traversal marks cities through the links.
+import collections.pool.{Pool}
+import memory.link.{linkLiveCount}
+
+@linkable
+class City {
+    var id: Int
+    var weight: Int
+    var visited: Bool
+    var roads: Array<Link<City>>
+}
+
+// Number of cities reachable from `start`, visiting each once.
+fun reach(start: Link<City>) r: Int {
+    var count = 0
+    let work = Array<Link<City>>()
+    work.push(start)
+    while work.length() > 0 {
+        let c = work.pop()
+        if not c.visited {
+            c.visited = true
+            count = count + 1
+            for next in c.roads {
+                work.push(next)
+            }
+        }
+    }
+    work.free()
+    return count
+}
+
+// Depth-first order checksum; recursion follows cycles safely because the
+// visited flag is written through the link before descending.
+fun visit(c: Link<City>, order: Int) r: Int {
+    if c.visited {
+        return order
+    }
+    c.visited = true
+    var result = (order * 31 + c.id + 1) % 1000003
+    var i = 0
+    while i < c.roads.length() {
+        result = visit(c.roads[i], result)
+        i = i + 1
+    }
+    return result
+}
+
+fun main() r: Int {
+    let baseline = linkLiveCount()
+    let n = 8
+    let cities = Pool<City>.new()
+    let ids = Array<Link<City>>()
+    var i = 0
+    while i < n {
+        ids.push(cities.add(City{ id: i, weight: i + 1, visited: false, roads: Array<Link<City>>() }))
+        i = i + 1
+    }
+    // A ring over the first six cities, chords, one self loop; cities 6 and 7
+    // form a separate two-cycle.
+    i = 0
+    while i < 6 {
+        ids[i].roads.push(ids[(i + 1) % 6])
+        ids[i].roads.push(ids[(i * 3 + 1) % 6])
+        i = i + 1
+    }
+    ids[2].roads.push(ids[2])
+    ids[6].roads.push(ids[7])
+    ids[7].roads.push(ids[6])
+
+    let reachable = reach(ids[0])
+    var unreached = 0
+    for c in ids {
+        if not c.visited {
+            unreached = unreached + 1
+        }
+        c.visited = false
+    }
+    let order = visit(ids[3], 7)
+    let island = reach(ids[6])
+
+    // Every city adds its weight to each neighbour, through the links.
+    for c in ids {
+        for next in c.roads {
+            next.weight = next.weight + c.id
+        }
+    }
+    var total = 0
+    for c in ids {
+        total = total + c.weight * (c.id + 1)
+    }
+    let live = linkLiveCount() - baseline
+    println("reachable={reachable} unreached={unreached} order={order} island={island} total={total} live={live}")
+
+    // Destroying one city leaves its neighbours holding stale links.
+    cities.destroy(ids[1])
+    var staleRoads = 0
+    for c in ids {
+        if c.isAlive() {
+            for next in c.roads {
+                if not next.isAlive() {
+                    staleRoads = staleRoads + 1
+                }
+            }
+        }
+    }
+
+    for c in ids {
+        if c.isAlive() {
+        }
+    }
+    cities.dispose()
+    let leaked = linkLiveCount() - baseline
+    ids.free()
+    cities.free()
+
+    let checksum = reachable * 1000000 + island * 100000 + order + total * 10 + staleRoads
+    println("checksum={checksum} staleRoads={staleRoads}")
+    if checksum == 7024949 and live == 8 and leaked == 0 and unreached == 2 {
+        println("PASS")
+        return 0
+    }
+    println("FAIL")
+    return 1
+}

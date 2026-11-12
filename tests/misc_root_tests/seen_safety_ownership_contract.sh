@@ -14,6 +14,8 @@
 #   // EXPECT: <code>            the diagnostic code that must be reported
 #   // EXPECT-TEXT: <fragment>   text the diagnostic must contain
 #   // OUTPUT: <stdout line>     happy fixtures: exact program output
+#   // CHECK-ONLY: <reason>       happy fixture checked, not compiled
+#   // LANGUAGE: <code>           keyword language of the fixture (default en)
 #   // TYPE: <function> <name> <type identity>   resolved local type
 set -euo pipefail
 
@@ -24,6 +26,7 @@ COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
 INVALID="$ROOT_DIR/tests/fixtures/safety-own/invalid"
 HAPPY="$ROOT_DIR/tests/fixtures/safety-own/happy"
 TYPES="$ROOT_DIR/tests/fixtures/safety-types"
+UNRESOLVED="$ROOT_DIR/tests/fixtures/safety-own/unresolved"
 DRIVER_SOURCE="$ROOT_DIR/compiler_seen/tests/safety_ownership_driver.seen"
 MODULE=project.fixture
 fail() { echo "FAIL: safety ownership contract: $*" >&2; exit 1; }
@@ -44,6 +47,11 @@ done
 for source in "$HAPPY"/*.seen; do
     grep -Eq '^// OUTPUT: ' "$source" ||
         fail "$(basename "$source") names no expected output"
+done
+# Calls that only look like take/replace/swap stay unresolved (E009).
+for source in "$UNRESOLVED"/*.seen; do
+    grep -Fxq '// EXPECT: E009' "$source" ||
+        fail "$(basename "$source") must expect E009"
 done
 grep -lFxq '// EXPECT: E_OWNERSHIP_TYPE_UNRESOLVED' "$TYPES"/*.seen ||
     fail "no type fixture expects E_OWNERSHIP_TYPE_UNRESOLVED"
@@ -94,12 +102,25 @@ run_strict() {
 
 show() { sed -n '1,40p' "$1" >&2; }
 
+# has_code <code> <log>: the log reports error[<code>]. Driver-stage
+# diagnostics are coloured, so compare without ANSI escapes.
+has_code() {
+    sed -E 's/\x1b\[[0-9;]*m//g' "$2" | grep -Fq "error[$1]"
+}
+
 # ---- Half 1: the checkers, called directly ----
 
 DRIVER="$WORK_DIR/safety_ownership_driver"
 run_compiler compile "$DRIVER_SOURCE" "$DRIVER" --fast --no-cache \
     --jobs 1 --opt-jobs 1 >"$WORK_DIR/driver.compile.log" 2>&1 ||
     { show "$WORK_DIR/driver.compile.log"; fail "driver did not compile"; }
+
+# Keyword language of a fixture (`// LANGUAGE: ar`), English by default.
+fixture_language() {
+    local language
+    language="$(sed -n 's|^// LANGUAGE: ||p' "$1" | head -n 1)"
+    printf '%s' "${language:-en}"
+}
 
 # drive <log> <args...>: run the driver; it must parse every file.
 drive() {
@@ -141,7 +162,7 @@ expect_only_expected_codes() {
 for source in "$INVALID"/*.seen; do
     name="$(basename "$source" .seen)"
     log="$WORK_DIR/invalid-$name.log"
-    drive "$log" "$source"
+    drive "$log" --language "$(fixture_language "$source")" "$source"
     expect_diagnostics "$source" "$log"
     expect_only_expected_codes "$source" "$log"
 done
@@ -149,17 +170,20 @@ done
 for source in "$HAPPY"/*.seen; do
     name="$(basename "$source" .seen)"
     log="$WORK_DIR/happy-$name.log"
-    drive "$log" "$source"
+    drive "$log" --language "$(fixture_language "$source")" "$source"
     grep -Fxq 'DONE 0' "$log" ||
         { show "$log"; fail "$name: a correct program was rejected"; }
+    # A fixture whose operation is not lowered yet is checked only.
+    if grep -q '^// CHECK-ONLY: ' "$source"; then continue; fi
     run_strict compile "$source" "$WORK_DIR/happy-$name" --fast \
+        --language "$(fixture_language "$source")" \
         --no-cache --jobs 1 --opt-jobs 1 >"$WORK_DIR/happy-$name.compile.log" \
         2>&1 || { show "$WORK_DIR/happy-$name.compile.log";
             fail "$name did not compile"; }
     timeout --foreground --kill-after=5s 60s "$WORK_DIR/happy-$name" \
         >"$WORK_DIR/happy-$name.out" 2>&1 ||
         { show "$WORK_DIR/happy-$name.out"; fail "$name failed at run time"; }
-    expected="$(sed -n '1s|^// OUTPUT: ||p' "$source")"
+    expected="$(sed -n 's|^// OUTPUT: ||p' "$source" | head -n 1)"
     grep -Fxq -- "$expected" "$WORK_DIR/happy-$name.out" ||
         { show "$WORK_DIR/happy-$name.out";
             fail "$name: expected output '$expected'"; }
@@ -197,20 +221,69 @@ done
 for source in "$INVALID"/*.seen "$TYPES"/unresolved_*.seen; do
     name="$(basename "$source" .seen)"
     log="$WORK_DIR/check-$name.log"
-    if run_strict check "$source" >"$log" 2>&1; then
+    if run_strict check "$source" --language "$(fixture_language "$source")" \
+        >"$log" 2>&1; then
         fail "$name was accepted by seen check"
     fi
     while IFS= read -r code; do
-        grep -Fq "error[$code]" "$log" ||
+        has_code "$code" "$log" ||
             { show "$log"; fail "$name: seen check did not report $code"; }
     done < <(sed -n 's|^// EXPECT: ||p' "$source")
     grep -Fq "$(basename "$source"):" "$log" ||
         fail "$name: diagnostic has no source position"
 done
+for source in "$UNRESOLVED"/*.seen; do
+    name="$(basename "$source" .seen)"
+    log="$WORK_DIR/check-unresolved-$name.log"
+    if run_strict check "$source" >"$log" 2>&1; then
+        fail "$name was accepted by seen check"
+    fi
+    has_code E009 "$log" ||
+        { show "$log"; fail "$name: expected E009, not a later failure"; }
+done
+# take/replace/swap declared in core.option (@ownership_operation) need
+# the standard library, so they are checked end to end only.
+STDLIB_OPS="$ROOT_DIR/tests/fixtures/safety-own/stdlib"
+log="$WORK_DIR/stdlib-declared-invalid.log"
+if run_strict check "$STDLIB_OPS/declared_take_not_nullable.seen" >"$log" 2>&1
+then
+    fail "core.option ownershipTake on a non-nullable place was accepted"
+fi
+has_code E_OWNERSHIP_TAKE_NOT_NULLABLE "$log" ||
+    { show "$log"; fail "core.option ownershipTake skipped the take rules"; }
+run_strict compile "$STDLIB_OPS/declared_operations.seen" \
+    "$WORK_DIR/stdlib-declared" --fast --no-cache --jobs 1 --opt-jobs 1 \
+    >"$WORK_DIR/stdlib-declared.compile.log" 2>&1 ||
+    { show "$WORK_DIR/stdlib-declared.compile.log";
+        fail "core.option operations did not compile"; }
+timeout --foreground --kill-after=5s 60s "$WORK_DIR/stdlib-declared" \
+    >"$WORK_DIR/stdlib-declared.out" 2>&1 ||
+    { show "$WORK_DIR/stdlib-declared.out";
+        fail "core.option operations reached their fallback bodies"; }
+grep -Fxq "old=3 now=4 taken=5 left=0 swapped=2,1" \
+    "$WORK_DIR/stdlib-declared.out" ||
+    { show "$WORK_DIR/stdlib-declared.out"; fail "core.option operations"; }
+# The fallbacks must not collide with str.string's replace or with a
+# program's own take/swap (a shared native symbol fails at link time).
+run_strict compile "$STDLIB_OPS/coexist.seen" "$WORK_DIR/stdlib-coexist" \
+    --release --no-cache --jobs 1 --opt-jobs 1 \
+    >"$WORK_DIR/stdlib-coexist.compile.log" 2>&1 ||
+    { show "$WORK_DIR/stdlib-coexist.compile.log";
+        fail "core.option and str.string did not link together"; }
+timeout --foreground --kill-after=5s 60s "$WORK_DIR/stdlib-coexist" \
+    >"$WORK_DIR/stdlib-coexist.out" 2>&1 ||
+    { show "$WORK_DIR/stdlib-coexist.out"; fail "coexist fixture failed"; }
+grep -Fxq "text=a-b taken=9 swapped=5 old=2" "$WORK_DIR/stdlib-coexist.out" ||
+    { show "$WORK_DIR/stdlib-coexist.out"; fail "coexist fixture output"; }
+
+log="$WORK_DIR/check-crossmodule.log"
+run_strict check "$ROOT_DIR/tests/fixtures/safety-own/crossmodule/main.seen" \
+    >"$log" 2>&1 || { show "$log"; fail "cross-module factories rejected"; }
 for source in "$HAPPY"/*.seen; do
     name="$(basename "$source" .seen)"
     log="$WORK_DIR/check-happy-$name.log"
-    run_strict check "$source" >"$log" 2>&1 ||
+    run_strict check "$source" --language "$(fixture_language "$source")" \
+        >"$log" 2>&1 ||
         { show "$log"; fail "$name was rejected by seen check"; }
 done
 

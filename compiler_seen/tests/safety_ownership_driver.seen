@@ -3,7 +3,8 @@
 // list, and prints what they report. Driven by
 // tests/misc_root_tests/seen_safety_ownership_contract.sh.
 //
-// Usage: safety_ownership_driver [--types] [--repeat] <file.seen>...
+// Usage: safety_ownership_driver [--types] [--repeat] [--language <code>]
+//        <file.seen>...
 // --repeat runs the two passes 20 more times, to measure their cost.
 // Output, one line each:
 //   FILE <path>
@@ -17,6 +18,7 @@ import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 import typechecker.semantic_registry.{SemanticDiagnostic}
 import typechecker.local_types.{LocalTypeTable, resolveLocalTypes}
 import typechecker.ownership_checker.{checkOwnershipModule}
+import typechecker.convention_inference.{inferConventionsForModule}
 
 fun driverPrintDiagnostics(diagnostics: Array<SemanticDiagnostic>) r: Int {
     var i = 0
@@ -30,13 +32,14 @@ fun driverPrintDiagnostics(diagnostics: Array<SemanticDiagnostic>) r: Int {
     return diagnostics.length()
 }
 
-fun driverCheckFile(path: String, showTypes: Bool, repeats: Int) r: Int {
+fun driverCheckFile(path: String, showTypes: Bool, repeats: Int,
+    language: String) r: Int {
     println("FILE " + path)
     if not exists(path) {
         println("PARSE-ERROR " + path)
         return 1
     }
-    let frontend = run_frontend(readText(path), path, "en")
+    let frontend = run_frontend(readText(path), path, language)
     if frontend.hasErrors() {
         println("PARSE-ERROR " + path)
         return 1
@@ -60,6 +63,9 @@ fun driverCheckFile(path: String, showTypes: Bool, repeats: Int) r: Int {
         }
     }
     count = count + driverPrintDiagnostics(table.diagnostics)
+    // Conventions are inferred before any checker runs (I2).
+    let _ = inferConventionsForModule(frontend.program, moduleName,
+        registry, table)
     count = count + driverPrintDiagnostics(checkOwnershipModule(
         frontend.program, moduleName, path, registry, table))
     var repeat = 0
@@ -78,17 +84,24 @@ fun main() r: Int {
     let argv = args()
     var showTypes = false
     var repeats = 0
+    var language = "en"
+    var takeLanguage = false
     var failures = 0
     var files = 0
     var i = 1
     while i < argv.length() {
-        if argv[i] == "--types" {
+        if takeLanguage {
+            language = argv[i]
+            takeLanguage = false
+        } else if argv[i] == "--language" {
+            takeLanguage = true
+        } else if argv[i] == "--types" {
             showTypes = true
         } else if argv[i] == "--repeat" {
             repeats = 20
         } else {
             failures = failures + driverCheckFile(argv[i], showTypes,
-                repeats)
+                repeats, language)
             files = files + 1
         }
         i = i + 1

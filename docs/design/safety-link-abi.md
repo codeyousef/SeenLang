@@ -3,7 +3,30 @@
 Status: ABI published at tag `safety-link-abi`. Header: `seen_runtime/seen_link.h`.
 Implementation: `seen_runtime/seen_link.c` (compiled as part of `seen_runtime.c`).
 Specification: `docs/design/memory-safety-model.md` sections 3.6, 3.7, 7.
-`SEEN_LINK_ABI_VERSION` is 1.
+`SEEN_LINK_ABI_VERSION` is 2.
+
+### Changes from version 1 (tag `safety-link-abi`)
+
+For the compiler side (branch safety/links). Nothing else changed: the link
+encoding, the header offsets, the inline check, `link(x)` and A4 sequences,
+every other signature and the panic texts are as in version 1.
+
+1. `seen_link_alloc` returns **8-byte** aligned objects (was 16), the same
+   guarantee `seen_pool_alloc` gives class instances today.
+   `SEEN_LINK_OBJECT_ALIGNMENT` is 8; `SEEN_LINK_OBJECT_ALIGNMENT_MAX` is 16.
+   The header stays 8-byte aligned, so `load i16 ..., align 8` is still valid.
+2. New: `declare ptr @seen_link_alloc_aligned(i64, i64) nounwind` for a
+   `@linkable` class that needs 16-byte alignment (SIMD or 128-bit fields).
+   Alignment <= 8 behaves like `seen_link_alloc`; 16 gives 16; anything else
+   aborts.
+3. New: `declare i64 @seen_link_reclaimed_bytes() nounwind` (introspection).
+4. The 8 bytes before the header no longer belong to the allocator: the slot
+   is exactly header + object. Compiled code never read them.
+5. A header in a reclaimed page reads generation 0 (never live), see 1.1.
+
+Reason: with a 16-byte prefix a 16-byte node took a 32-byte slot, and a
+shuffled walk over 1M nodes was 1.5x slower than the same walk over a
+contiguous array (measurements in section 3). The slot is now 24 bytes.
 
 All integers are `i64`, all pointers are `ptr`, every function is `nounwind`.
 The `declare` lines below match the C signatures exactly; emit them verbatim
@@ -29,9 +52,14 @@ Object header, 8 bytes immediately before the object:
 | -6 | `i16` | pins | bit 15 exclusive, bits 0..14 shared count, `0xFFFF` free slot |
 | -4 | `i32` | owner_index | `Pool<T>` slot, `0xFFFFFFFF` none |
 
-Objects are 16-byte aligned. Storage is type-stable: a slot never moves, never
-changes size class and its memory is never returned to the OS, so loading the
-generation through any link that was ever valid is a defined read.
+The header is the whole per-object overhead: the slot is header + object,
+the payload is rounded up to a multiple of 8, and objects are 8-byte aligned
+(`seen_link_alloc_aligned(size, 16)` gives 16). Storage is type-stable: a slot
+never moves or changes size class, and its address range is never unmapped,
+so loading the generation through any link that was ever valid is a defined
+read. Segments are 256 KiB, aligned to their size (the allocator finds a
+slot's segment by masking the address), and come from 2 MiB-aligned arenas so
+that the kernel can back them with transparent huge pages.
 
 ### The 16-bit generation: wraparound risk and mitigation
 
@@ -46,19 +74,45 @@ most 65534 objects and no generation is ever reused, so a stale link can never
 match. Detection is deterministic, not probabilistic. Generation 0 is never
 live either, so a zero-filled page reads as "no object".
 
-Cost of the mitigation: retired slots are permanent. The loss is one slot per
-65534 drops of that slot, i.e. `slot_bytes / 65534` bytes per link allocation
-in the worst case (every allocation reuses a slot). For a 64-byte object
-(80-byte slot) that is 0.0012 bytes per allocation: 10 million link
-allocate/drop pairs per second leak about 12 KiB/s, about 1 GiB per day. A
-workload at 100 thousand pairs per second loses about 10 MiB per day. This is
-real and unbounded for a process that churns links forever at a high rate. Not
-implemented, possible later without an ABI change: when every slot of a slab
-is retired, return its pages with `madvise(MADV_DONTNEED)`; the header then
-reads 0, which is never a live generation, so checks stay correct and the cost
-becomes address space only (128 TiB of user space lasts centuries at the rate
-above). `seen_link_retired_count()` exposes the count so a long-running
-program can watch it.
+A link can never carry generation 0 or 0xFFFF, because `seen_link_make` copies
+a live header generation. The check therefore needs only its one compare,
+including against reclaimed pages, which read 0.
+
+### 1.1 Reclaiming retired slots
+
+Retirement alone leaks one slot per 65534 drops of that slot: about 1 GiB a
+day at 10 million link allocate/drop pairs per second. Retired memory is now
+returned to the OS, without widening the generation and without scanning for
+links.
+
+Scheme. Each segment counts, per reclaim unit (4 KiB, or the OS page size if
+larger), the slots overlapping that unit that are not retired. A slot is
+counted out of every unit it overlaps when it retires. When a unit's count
+reaches 0, every slot touching it is retired, so no live object, free-list
+link or future allocation can be there. The unit is then reset to fresh zero
+pages: `madvise(MADV_DONTNEED)` on Linux, a fixed anonymous remap on macOS,
+decommit plus recommit on Windows. Its bytes go back to the Seen memory
+budget. Unit 0 of a segment holds the segment header and is never reset. A
+dedicated (single-object) segment returns everything but its first unit when
+its slot retires.
+
+Why it is sound. The allocator never writes to a reset unit again and never
+hands out an address in it again. Stale links into it read generation 0,
+which no link carries, so they stay dead forever. Reads stay defined because
+the range stays mapped. No epoch or sweep is needed: the proof that no link
+can match is that the address is never reissued.
+
+Bounds.
+- Memory that is retired but not yet returned lies only in units that still
+  overlap a non-retired slot (live, free, or not yet carved). That is at most
+  two units per such slot, so it is bounded by the peak object population,
+  not by how long the program runs or how much it churns.
+- Address space is consumed only by fully retired units: `stride / 65534`
+  bytes per allocation. For a 24-byte slot at 10 million allocations per
+  second that is about 3.7 KB/s, so 128 TiB of user address space lasts more
+  than 1000 years.
+
+`seen_link_retired_count()` and `seen_link_reclaimed_bytes()` expose both.
 
 ### Address width and the fat fallback
 
@@ -97,6 +151,8 @@ declare i64  @seen_link_abi_encoding() nounwind
 declare i64  @seen_link_live_count() nounwind
 declare i64  @seen_link_retired_count() nounwind
 declare i64  @seen_link_reserved_bytes() nounwind
+declare i64  @seen_link_reclaimed_bytes() nounwind
+declare ptr  @seen_link_alloc_aligned(i64, i64) nounwind
 ```
 
 Do not add `readonly`, `noalias` or `nonnull` beyond what is written here
@@ -107,7 +163,8 @@ may panic.
 
 | Function | Use | Behaviour | Cost |
 |---|---|---|---|
-| `seen_link_alloc(size)` | constructor of a `@linkable` class, instead of `seen_pool_alloc`/`seen_checked_malloc` | Returns a 16-aligned object with header set (live generation, no pins, no owner). **Not zero-filled**; zero it as after `seen_pool_alloc`. Never NULL. Never region-routed. | thread-local free-list pop; no lock |
+| `seen_link_alloc(size)` | constructor of a `@linkable` class, instead of `seen_pool_alloc`/`seen_checked_malloc` | Returns an 8-aligned object with header set (live generation, no pins, no owner). **Not zero-filled**; zero it as after `seen_pool_alloc`. Never NULL. Never region-routed. | thread-local free-list pop; no lock |
+| `seen_link_alloc_aligned(size, align)` | constructor of a `@linkable` class whose fields need 16-byte alignment | As `seen_link_alloc`, 16-aligned when `align` is 16 (stride is a multiple of 16). | same |
 | `seen_link_free(obj)` | drop glue of a `@linkable` class, after field drops | Panics `link.borrowed` if pinned. Generation += 1; retires the slot at 0xFFFF. Aborts on double free or a non-link pointer. NULL is a no-op. | two header stores, one push |
 | `seen_link_make(obj)` | `link(x)` | `(generation << 48) \| obj`. Inline it. NULL gives 0. | one 16-bit load |
 | `seen_link_check(link)` | out-of-line instant check | Object, or panic `link.stale` (also for 0). | see inline form |
@@ -217,11 +274,57 @@ declare void @seen_checked_free(ptr, i64) nounwind
 What is routed while a region is the target: `seen_pool_alloc`,
 `seen_checked_malloc`, `seen_checked_realloc`, `seen_checked_aligned_alloc`,
 array headers and buffers (`seen_arr_new_*`, pushes and other growth), runtime
-string buffers. What is not: `seen_link_alloc` (rule R1), the fallible
-`seen_try_*` primitives when called directly, runtime-internal state, and the
-runtime-native containers that allocate through `seen_try_malloc` (`Vec`,
-`BTreeMap`, `ByteArray`, maps): those stay on the heap and must still be
-dropped individually or they leak.
+string buffers, and the runtime-native containers (below). What is not:
+`seen_link_alloc` (rule R1), the fallible `seen_try_*` primitives when called
+directly, and runtime-internal state.
+
+### Runtime containers
+
+The runtime-native containers are routed too: `Vec` (Int, String, Float),
+`HashMap` (all four key/value layouts), `BTreeMap` (all four), `LinkedList`
+(Int, String), `Map`, `SmallVec`, `ByteArray`, the runtime `ByteBuffer`, and
+the `Int32/Int64/Float32/Float64` buffers. The stdlib wrappers built on them
+(`HashSet`, `Set`, `BTreeSet`, `StringHashMap`, `StringBuffer`, `ByteBuffer`)
+hold only these containers, arrays and class instances, so they are routed
+as well. The region checker can therefore drop these types from
+`E_REGION_DROP_TYPE`.
+
+- A container header is a value: it comes from the current routing target.
+- Everything the container owns (buffers, entry arrays, list nodes, `Map` key
+  copies) is allocated where its header lives. A region container stays in
+  its region, also when grown inside `outside { }`. A heap container stays on
+  the heap when it grows while a region is routing, so it survives the
+  region.
+- `Option` boxes and result arrays returned by lookups (`get`, `keys`,
+  `values`) are values handed to the caller and come from the current target.
+- Releasing a region container, or anything it owns, is a no-op.
+
+New destroy functions (there were none for these four families, plus `Map`
+and `SmallVec`). Each frees storage and header and returns the bytes to the
+budget; each is a no-op for a container in a routed region:
+
+```llvm
+declare void @Vec_free(ptr) nounwind
+declare void @Vec_free_str(ptr) nounwind
+declare void @Vec_free_float(ptr) nounwind
+declare void @HashMap_free(ptr) nounwind
+declare void @HashMap_free_str(ptr) nounwind
+declare void @HashMap_free_str_str(ptr) nounwind
+declare void @HashMap_free_int_str(ptr) nounwind
+declare void @BTreeMap_free(ptr) nounwind
+declare void @BTreeMap_free_str(ptr) nounwind
+declare void @BTreeMap_free_str_str(ptr) nounwind
+declare void @BTreeMap_free_int_str(ptr) nounwind
+declare void @LinkedList_free(ptr) nounwind
+declare void @LinkedList_free_str(ptr) nounwind
+declare void @Map_free(ptr) nounwind
+declare void @seen_small_vec_free(i64) nounwind
+```
+
+Keys and values stored in `HashMap`, `BTreeMap` and `Vec<String>` are not
+copied, so destroying the container never frees them. `Map` copies its keys
+and frees the copies. `ByteArray` and the primitive buffers keep their
+existing `release` (storage only), which is also a no-op in a region.
 
 Release: every runtime release path (`seen_pool_free`, `seen_arr_free`,
 `seen_arr_release`, string release, `seen_checked_free`, and every internal
@@ -237,8 +340,25 @@ Allocation follows the owner:
 - growing a heap-owned buffer stays on the heap while a region is routing;
 - the first buffer of an empty array goes where the array header lives.
 
-Routed blocks carry a 16-byte prefix (size and accounting), so the region can
-grow the most recent block in place and keep `memoryStats()` exact.
+Routed blocks carry no header: a 32-byte object costs 32 bytes, aligned to 8
+for `seen_pool_alloc` sizes and to 16 or more otherwise. A tree of 1M 32-byte
+nodes grows resident memory by 33.6 MB in a region, against 33.9 MB on the
+heap; with the old 16-byte prefix it was 50.4-51.4 MB. Building it costs
+7.0 ns/node against 13-14.5 on the heap.
+
+Accounting is per chunk. A chunk is charged to the Seen memory budget when
+the region obtains it and credited when the region ends. Every budgeted
+release helper (`seen_pool_free`, `seen_checked_free`,
+`seen_aligned_buffer_free` and the internal free-and-release helpers used by
+arrays, strings and containers) recognises a region-owned pointer before it
+touches the budget and does nothing. So a released block keeps its chunk's
+charge until the region really returns the memory, and `memoryStats()` stays
+exact.
+
+Because chunks double, the budget can be charged up to about 2x the bytes a
+region has touched; the untouched tail of the newest chunk is charged but not
+resident (67 MB charged for the 33.6 MB tree above). The newest block still
+grows in place, because it ends at the chunk cursor.
 
 Threading: routing state is a per-thread stack. A region is entered, used and
 exited by one thread. A new thread starts unrouted. Other threads may read
@@ -255,29 +375,84 @@ outgrows its first chunk does not pay page faults again each time.
 
 ### Measured cost
 
-`tests/compiler_regressions/seen_link_bench.c`, clang -O3, x86-64, best of 7
-rounds (run by `tests/misc_root_tests/seen_link_runtime_abi.sh`, not gated):
+AMD Ryzen 9 7950X3D, clang -O3, best of 7 rounds, pinned to one core
+(`taskset -c 2`, the 96 MB V-cache die, unless noted). "Before" is version 1
+(commit e5614b11). Both benchmarks run in
+`tests/misc_root_tests/seen_link_runtime_abi.sh` and are not gated.
+
+Pointer chase (`tests/compiler_regressions/seen_link_chase_bench.c`): a
+linked list of 16-byte nodes `{value, next}`, ns per hop. "Array + index" is
+the Rust equivalent (`Vec<Node>` plus `usize` with a bounds check); "pool
+pointer" is an unchecked pointer to a `seen_pool_alloc(16)` object; "link" is
+a checked link with the inline check.
+
+| Walk | Array + index | Pool pointer | Link before (32 B slot) | Link now (24 B slot) |
+|---|---|---|---|---|
+| 1M nodes, allocation order | 1.45 | 1.08 | 1.42 | 1.49 |
+| 1M nodes, shuffled | 12.9 | 15.9 | 19.2 | 13.2 |
+| 1M nodes, shuffled, 32 MB L3 die (cpu 14) | 12.0 | 15.5 | 46-55 | 12.4-13.6 |
+| 8M nodes, shuffled (DRAM) | 43 | 51 | 92 | 69 |
+| 8M nodes, shuffled (DRAM), cpu 14 | 100 | 110 | 117 | 103 |
+
+Links now match the array within noise while the list fits in cache, and beat
+the pool pointer. The pool pointer is slower than the array because its
+malloc'd slabs never get huge pages, so a random walk misses the TLB; link
+arenas do get them. At 8M nodes on the V-cache die links stay 1.6x the array.
+The cause is footprint: 192 MB of slots against 128 MB of array, and the
+96 MB cache holds more of the array. Rust's `Rc<RefCell<Node>>` (at least 40
+bytes per node) has a larger footprint than either.
+
+Run-to-run variance (15 runs each, shuffled 1M nodes, median / min-max,
+ns/hop). The benchmark also reports, per run, how much of the walked memory
+sits on transparent huge pages. "24-byte pointer" is an unchecked walk over
+24-byte pool nodes: the link footprint without the check.
+
+| Placement | Array + index | Pool pointer | 24-byte pointer | Link | Link memory on huge pages |
+|---|---|---|---|---|---|
+| cpu 2 (96 MB L3) | 12.9 / 12.9-12.9 | 15.9 / 15.9-16.0 | 17.7 / 17.7-17.8 | 13.2 / 13.2-13.3 | all touched memory, every run |
+| cpu 14 (32 MB L3, shared) | 12.2 / 12.1-13.5 | 17.0 / 15.8-21.1 | 49.7 / 38-65 | 31.4 / 13.1-61.9 | same |
+| unpinned | 12.4 / 12.1-17.4 | 17.1 / 15.9-45.7 | 46.3 / 36-84 | 39.6 / 13.9-64.7 | same |
+| cpu 14, 512K nodes (12 MB) | 11.7 / 11.7-11.8 | 13.0 / 12.9-13.1 | 13.7 / 13.6-16.7 | 12.0 / 12.0-12.5 | same |
+| cpu 2, huge pages denied | 16.2 / 16.2-16.3 | 16.0 / 15.9-16.0 | 17.7 / 17.7-17.8 | 18.2 / 18.2-18.3 | none |
+
+The swing reported from compiled Seen (median 32 against 21 for plain
+references) is the L3 capacity cliff on the 32 MB die, not huge pages.
+- Huge pages back all touched link memory in every run.
+- The unchecked walk with the same 24-byte footprint swings even more.
+- Halving the list removes the swing on the same core.
+- With huge pages denied the walk is slower (18.2) but steady.
+
+24 MB of link slots sits close to a 32 MB L3 that other processes on the die
+compete for; 16 MB of array or 16-byte pool nodes does not. 24 bytes is the
+floor for a 16-byte payload with an 8-byte header, and Rust's generational
+equivalent (`slotmap`, a 4-byte version next to each value) also uses
+24-byte slots for a 16-byte value. Compare link benchmarks pinned to one
+core, or against the 24-byte pointer control.
+
+Operations (`tests/compiler_regressions/seen_link_bench.c`, ns/op, unpinned
+run inside the capped regression script):
 
 | Operation | ns/op |
 |---|---|
-| field read through a raw pointer | 1.37 |
-| field read through a link, inline check | 1.34 |
-| field read through a link, `seen_link_check()` call | 1.46 |
-| `seen_link_is_alive()` | 1.58 |
-| pin shared + release | 2.43 |
-| pin exclusive + release | 2.19 |
-| `seen_link_alloc(48)` + `seen_link_free` | 5.80 |
-| `seen_pool_alloc(48)` + `seen_pool_free`, before this work | 6.52 |
-| `seen_pool_alloc(48)` + `seen_pool_free`, now | 6.78 |
-| `seen_checked_malloc(256)` + free, before / now | 15.9 / 15.8 |
-| `seen_pool_alloc(48)` inside a routed region (65536 objects, incl. exit) | 3.7 |
+| field read through a raw pointer | 1.30 |
+| field read through a link, inline check | 1.44 |
+| field read through a link, `seen_link_check()` call | 1.29 |
+| `seen_link_is_alive()` | 1.47 |
+| pin shared + release | 2.18 |
+| pin exclusive + release | 2.18 |
+| `seen_link_alloc(48)` + `seen_link_free` | 5.32 |
+| `seen_pool_alloc(48)` + `seen_pool_free` | 6.77 |
+| `seen_checked_malloc(256)` + free | 16.0 |
+| `seen_pool_alloc(48)` inside a routed region (65536 objects, incl. exit) | 3.6 |
 | region enter + exit, empty | 22 |
-| heap pool alloc + free while a region is live | 8.7 |
 
-The inline check is within noise of the unchecked read in this loop (the
-header shares a cache line with the object). The routing test adds about
-0.25 ns (4%) to a pool allocate/free pair outside any region; `malloc`-backed
-allocation is unchanged.
+Allocating 65536 link objects and then freeing them all, pinned: allocation
+costs the same as version 1, about 1.6-2.0 ns. Free costs about 0.6 ns more
+for 48-byte objects and about 1 ns more for 16-byte objects. The extra time
+is the exact slot validation: the segment-header read plus a
+multiply-and-compare that rejects any pointer inside a link segment that is
+not a carved slot. Version 1 had only a per-slot magic word, which rejected
+such pointers only probabilistically.
 
 ## 4. Changes to the existing region handle API (`seen_region.h`)
 
