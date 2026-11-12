@@ -860,7 +860,14 @@ fun semNullIsHandle(result: LexicalSemanticResult, moduleName: String,
     if semNullIsNullable(spelled) or spelled.startsWith("*") { return false }
     let base = semNullBase(spelled)
     if base == "Array" or base.endsWith(".Array") { return true }
+    if semNullIsLinkBase(base) { return true }
     return semNullClassIndex(result, moduleName, spelled) >= 0
+}
+
+// `Link<T>` is a checked reference; `Link<T>?` is the same 64-bit value with
+// 0 for null (never an Option box), so narrowing needs no unwrapping.
+fun semNullIsLinkBase(base: String) r: Bool {
+    return base == "Link" or base.endsWith(".Link")
 }
 
 fun semNullClassCanonical(result: LexicalSemanticResult, moduleName: String,
@@ -1421,8 +1428,10 @@ fun semNullNarrowable(result: LexicalSemanticResult, bindings: ScopedBindings,
     var i = 0
     while i < names.length() {
         let spelled = semNullBindingSpelled(bindings, names[i])
+        let payload = semNullPayload(spelled)
         if semNullIsNullable(spelled) and
-            semNullClassIndex(result, moduleName, semNullPayload(spelled)) >= 0 {
+            (semNullClassIndex(result, moduleName, payload) >= 0 or
+            semNullIsLinkBase(semNullBase(payload))) {
             kept.push(names[i])
         }
         i = i + 1
