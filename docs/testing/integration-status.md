@@ -185,6 +185,12 @@ compile ok (1336 s, cgroup peak 11.3 GB), Stage-1 acceptance failed after
 (compiler_seen/tests/safety_stub_interfaces.seen) assigns the mutable
 global g_failures outside unsafe (foundation/unsafe).
 
+Attempt 4c (f3c2d5f6 + stub test fix): verify compile ok (1565 s);
+acceptance passed safety-interfaces, stopped on the safety-mode fixtures
+(Parcel() without its required field, concise E_MISSING_FIELD), fixed in
+c741608b. Attempt 5 queued on c741608b with a keep-going acceptance run in
+parallel.
+
 ### Self-host memory (compiler built by an integrated compiler)
 
 The milestone C compiler compiling compiler_seen/src/main_compiler.seen
@@ -215,7 +221,10 @@ The 2.6 GB difference is all in generic aggregate preparation, which runs
 the codegen declaration pass for every module in the parent; that pass
 grew funcBorrowParams and funcParamCountArr quadratically. Replaced by
 2a0e190a (convention marks in a hash set) and f3c2d5f6 (parameter counts,
-default arguments, generated definitions).
+default arguments, generated definitions). With both in the compiler (built
+from f3c2d5f6): generic aggregate preparation 2.86 GB, IR generation
+3.94 GB, link 4.13 GB, about 2.1 GB below the old builder; peak tree RSS
+8.81 GB (was 17.79 GB).
 
 ### Release-gate failures at the integration tip (round 2)
 
