@@ -824,6 +824,8 @@ mkdir -p -- "$instrumentation_dir"
 "$instrumentation_output"
 python3 "$REPO_ROOT/scripts/check_build_instrumentation.py" \
     --evidence "$instrumentation_dir/evidence.json"
+COMPILER="$REAL_COMPILER" \
+    "$REPO_ROOT/tests/misc_root_tests/seen_coverage_profile_runtime_contract.sh"
 
 release_dir="$ACCEPTANCE_ROOT/core-rel-003"
 release_fixture="$REPO_ROOT/tests/fixtures/core-rel-003/happy/main.seen"
