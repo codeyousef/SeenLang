@@ -61,6 +61,7 @@ import typechecker.ownership_rules.{conventionTableReasonAt}
 import typechecker.ownership_rules.{conventionTableLinkableCount}
 import typechecker.ownership_rules.{conventionTableLinkableAt}
 import typechecker.ownership_rules.{initializerShape}
+import typechecker.ownership_rules.{resultMayBorrowParametersWithReceiver}
 import typechecker.borrow_checker.{BorrowCheck, BorrowCallee}
 import typechecker.borrow_checker.{bcDeclare, bcBeginScope, bcEndScope}
 import typechecker.borrow_checker.{bcLookup, bcPlace, bcPlaceBinding}
@@ -826,6 +827,13 @@ fun cwEval(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
 // Record one return path for result inference.
 fun cwNoteReturn(w: ConventionWalk, value: ParserExpressionNode) r: Void {
     w.returnCount = w.returnCount + 1
+    // `return null` is compatible with returned places (section 10.1 rule
+    // 1, F6b): the result is a borrowed nullable.
+    if (value.kind == "Literal" and value.literalValue == "null") or
+        ((value.kind == "VarExpr" or value.kind == "Variable") and
+            value.variableName == "null") {
+        return
+    }
     if not bcExpressionIsPlaceKind(value) {
         w.returnsProjection = 0
         return
@@ -842,9 +850,11 @@ fun cwNoteReturn(w: ConventionWalk, value: ParserExpressionNode) r: Void {
         w.returnsProjection = 0
         return
     }
-    // Rule B4 roots: the receiver, or with no receiver a parameter.
+    // Rule B4 roots: the receiver, or a parameter (with a receiver only
+    // once the reference check loans every root, F6a).
     let isReceiver = (w.bc.bFlags[binding] / 8) % 2 == 1
-    if w.bc.hasReceiver and not isReceiver {
+    if w.bc.hasReceiver and not isReceiver and
+        not resultMayBorrowParametersWithReceiver() {
         w.returnsProjection = 0
         return
     }
