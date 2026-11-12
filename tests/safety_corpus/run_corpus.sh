@@ -424,7 +424,29 @@ kloc() { # Kotlin LOC for a safe program, or -
     cat <<'NOTES'
 ## Notes on reading the tables
 
-(written after the run)
+- Each bug program contains one bug. `control.seen` is the same program without it. A Seen verdict only counts when the control is `passed` in that mode.
+- `silently-wrong` in the bug corpus means "undetected", not "visibly corrupted". Rows marked `(same output as control)` printed exactly what the bug-free control prints; the bug still executed.
+- The Seen sources follow the 0.23.0 rules: automatic drop, `own` only where a function consumes its argument (inference cannot know that intent), `T?` where null is meant, `Link<T>` for references that do not own, `unsafe` around raw APIs, concise class headers. The pre-safety sources are kept next to them as `legacy_main.seen`, `legacy_control.seen` and `safe/*/legacy.seen`; the baseline columns were measured on those.
+- Rust programs are unchanged: `main.rs` is the natural safe-Rust attempt, `workaround.rs` the idiomatic fix.
+- Seen `sanitized` mode instruments the C runtime only; class instances come from the runtime pool allocator, which AddressSanitizer does not see.
+- `checked` mode passes `--bounds-check --null-safety`, which are accepted no-ops now that both checks are on by default.
+
+### How each bug is written in 0.23.0 Seen
+
+- `use_after_free`, `double_free`, `double_free_last_object`: an explicit early drop (`.free()` on the owner) followed by a use or a second drop.
+- `use_after_move_class`, `use_after_move_array`, `use_after_move_annotated`, `use_after_move_loop`, `use_after_move_branch`: the consuming function declares `own`; the annotated variants also keep `@move` on the class.
+- `dangling_return`: the function's own `defer` releases the object it returns (Seen has no references to stack slots).
+- `ref_in_struct_outlives`: the same source as before; storing `rows` in the struct now moves it, so the later `rows.free()` is a use after move.
+- `null_deref_lookup`: the lookup returns `User?` (an inferred borrowed nullable, ergonomics F6); the caller checks one result and not the other. `null_deref_optional_field`: the first link is checked, the second is read unchecked.
+- `uninit_field`: the class header has no default for `timeoutMs` and the constructor call omits it.
+- `data_race_global_via_call`: the bug program is the natural attempt without `unsafe` (as Rust's `main.rs` has no `unsafe`); the control updates the global once, on the main thread, inside `unsafe`.
+- `use_after_region_handle`: the raw region API is `extern`, so both programs call it inside `unsafe`; the bug is the stale-handle dereference. `use_after_region_block` uses the `region { }` block.
+- `leak_forgot_free` (`// NOBUG:`): under automatic drop a forgotten free cannot be written without `unsafe { forget(x) }`. `leak_cycle` (`// NOBUG:`): owned values form a tree and mutual references are non-owning links, so a reference cycle cannot keep objects alive. Both programs are the natural Seen code for the same task and count as `passed` when they run cleanly.
+- `int_overflow`: overflow is defined (wrapping) in 0.23.0 unless `--panic-on-overflow` is given (see the single-flag probes). `rustc -O` also wraps; a Rust debug build would panic.
+
+### Safe corpus sources
+
+`safe/*/main.seen` starts from `seen_inferred/` (the concise, ergonomics-inferred version) and adds only what the measured compiler still requires: `@linkable` and `link(...)` written out (their inference is not implemented), `import collections.pool.{Pool}` where a Pool is used, and type annotations the checker asks for (`E_OWNERSHIP_TYPE_UNRESOLVED`). Where the compiler still rejects or miscompiles the idiomatic code, the program is left idiomatic and the failure is recorded rather than worked around.
 NOTES
 } > "$MD"
 
