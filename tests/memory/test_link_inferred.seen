@@ -1,0 +1,58 @@
+// Linkability is inferred (design E7): none of these classes is marked
+// @linkable. Each becomes linkable by use, and is allocated by the link
+// allocator, so links to it are checked:
+//   Node    - named as a Link<Node> field type
+//   Sensor  - only ever passed to link(x)
+//   Item    - only a type argument of Pool<T: Linkable>, never spelled Link<Item>
+import collections.pool.{Pool}
+
+class Node {
+    var value: Int
+    var next: Link<Node>?
+}
+
+class Sensor {
+    var reading: Int
+}
+
+class Item {
+    var weight: Int
+}
+
+fun main() r: Int {
+    var score = 0
+
+    let first = Node{ value: 1, next: null }
+    let second = Node{ value: 2, next: null }
+    first.next = link(second)
+    if let n = first.next {
+        score = score + n.value * 10
+    }
+
+    let sensor = Sensor{ reading: 5 }
+    let watch = link(sensor)
+    watch.reading = watch.reading + 2
+    score = score + sensor.reading * 100
+
+    let crate = Pool<Item>.new()
+    let a = crate.add(Item{ weight: 3 })
+    let b = crate.add(Item{ weight: 4 })
+    score = score + (a.weight + b.weight) * 1000
+    crate.destroy(a)
+    if not a.isAlive() and b.isAlive() {
+        score = score + 10000
+    }
+
+    sensor.free()
+    if not watch.isAlive() {
+        score = score + 100000
+    }
+
+    println("checksum={score}")
+    if score == 117720 {
+        println("PASS")
+        return 0
+    }
+    println("FAIL")
+    return 1
+}

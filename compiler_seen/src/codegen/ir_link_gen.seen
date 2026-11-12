@@ -15,8 +15,10 @@
 import str.string.{StringBuilder}
 import parser.real_parser.{ParserExpressionNode}
 import codegen.ir_optimization.{getNextRegFn, getNextBlockFn}
+import typechecker.ownership_rules.{conventionTableLinkableCount, conventionTableLinkableAt}
 
 var g_linkLoweringActive: Int = 0
+var g_linkInferredSynced: Int = 0
 var g_linkableClassNames: Array<String> = Array<String>()
 var g_linkPinRegs: Array<String> = Array<String>()
 var g_linkPinKinds: Array<Int> = Array<Int>()
@@ -25,8 +27,24 @@ var g_linkPinBase: Int = 0
 var g_linkPinBaseStack: Array<Int> = Array<Int>()
 var g_linkPinBaseDepth: Int = 0
 
-// True once any @linkable class was registered. Every hook tests this first.
+// Adopt the classes the convention inference proved are link targets (E7:
+// any class used as Link<T>, with link(x) or as a Linkable type argument).
+// The table is filled before code generation; syncing is a count compare.
+fun linkSyncInferredClasses() r: Void {
+    let count = conventionTableLinkableCount()
+    if count == g_linkInferredSynced { return }
+    var i = g_linkInferredSynced
+    if count < g_linkInferredSynced { i = 0 }
+    while i < count {
+        registerLinkableClass(conventionTableLinkableAt(i))
+        i = i + 1
+    }
+    g_linkInferredSynced = count
+}
+
+// True once any linkable class is known. Every hook tests this first.
 fun linkLoweringActive() r: Bool {
+    linkSyncInferredClasses()
     return g_linkLoweringActive != 0
 }
 
@@ -81,6 +99,7 @@ fun registerLinkableClass(className: String) r: Void {
 
 // True when the type is a class declared @linkable (not a Link to one).
 fun isLinkableClassName(typeName: String) r: Bool {
+    linkSyncInferredClasses()
     if g_linkLoweringActive == 0 {
         return false
     }
@@ -326,6 +345,7 @@ fun linkPinNestedEnd() r: Void {
 
 // Declarations of the link runtime, verbatim from the ABI document.
 fun emitLinkRuntimeDecls(output: StringBuilder) r: Void {
+    linkSyncInferredClasses()
     if g_linkLoweringActive == 0 {
         return
     }
