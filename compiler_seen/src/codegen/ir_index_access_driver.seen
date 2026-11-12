@@ -1,4 +1,5 @@
 import codegen.source_coverage_state.{emitBoundsSiteFailBranchUnless}
+import codegen.ir_optimization.{emitNullPointerCheckImpl}
 import codegen.ir_bounds_proof_state.{consumeBoundsProof, boundsSnapshotFor, boundsSnapshotLen, boundsSnapshotData, boundsPredicateFor}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl, loadOwnedLiteralValueImpl}
 // ir_index_access_driver.seen - prepared index access lowering leaves.
@@ -60,6 +61,9 @@ fun emitIndexBoundsCheckState(output: StringBuilder, arrayReg: String,
     if boundsCheckEnabled == 0 {
         return boundsCheckCount
     }
+    // Integration (nulls x bounds): the bounds check reads the array length,
+    // so the FEL-3121 null-object check must run first.
+    emitNullPointerCheckImpl(output, arrayReg, 3)
     var boundsCountBox = Array<Int>()
     boundsCountBox.push(boundsCheckCount)
     emitPreparedIndexBoundsCheckImpl(output, getFeatureRegBoxImpl(), arrayReg,
@@ -74,6 +78,9 @@ fun emitTypedIndexAccessState(output: StringBuilder, arrayType: String,
     arrayReg: String, indexReg: String) r: String {
 
     if arrayReg != "0" and arrayReg != "null" {
+        // Integration (nulls x bounds): the inline read bypasses the null
+        // check in emitPreparedIndexElementAccessImpl.
+        emitNullPointerCheckImpl(output, arrayReg, 3)
         let inlineRead = emitArrayElementLoadInlineImpl(output, getFeatureRegBoxImpl(),
             arrayType, arrayReg, indexReg)
         if inlineRead != "" {
