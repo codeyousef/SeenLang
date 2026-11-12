@@ -631,6 +631,24 @@ Foundations**.
 
 ### Changed
 
+- **Breaking:** `unsafe` is now enforced (FEL-3116). Outside an `unsafe` block
+  or an `unsafe fun`, these are compile errors with the stable code
+  `E_UNSAFE_REQUIRED`: raw pointer dereference (`*p`), address-of (`&x`),
+  indexing and arithmetic on `*T` bindings, the `ptr_deref*`, `ptr_store*`,
+  `ptr_add` and `ptr_alloc_*` intrinsics, `transmute`, the raw memory
+  intrinsics (`stackAlloc`, `constructAt`, `cstr_to_str`, `seen_pool_free`,
+  `simd_unsafe_*`), calls to `extern` functions and calls to an `unsafe fun`.
+  Earlier compilers only wrote a comment into the generated IR and kept
+  compiling. The diagnostic names the operation, the file, line and column,
+  and how to fix it. `unsafe fun` (and `@unsafe` on methods) is new syntax; its
+  body is an unsafe context and calling it requires one. Taking a function
+  value of an extern or unsafe function, reading a mutable global of an
+  unsynchronised type and assigning a mutable global also need `unsafe`, and
+  global initializers are checked. There is no opt-out: the rule applies to
+  all code. Write `unsafe` once, at the binding: a pointer-free foreign
+  declaration marked `@safe` is called like any Seen function, and a
+  pointer-taking one gets a safe wrapper (`@safe` on a pointer signature is
+  `E_UNSAFE_SAFE_DECLARATION`). See `docs/migration/unsafe-enforcement.md`.
 - Queue version-branch CI behind its active run so publishing acceptance fixes
   preserves the verification already underway. Explicit `[replace-ci]` repair
   commits can replace a run with a proven obsolete configuration.

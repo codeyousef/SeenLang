@@ -205,6 +205,7 @@ bash -n \
     tests/misc_root_tests/seen_stdlib_component_payload.sh \
     tests/misc_root_tests/seen_mapped_close_ownership.sh \
     tests/misc_root_tests/seen_open_issue_regressions.sh \
+    tests/misc_root_tests/seen_unsafe_enforcement.sh \
     tests/misc_root_tests/seen_windows_abi_transform.sh \
     tests/misc_root_tests/seen_macos_package_client_packaging.sh \
     tests/misc_root_tests/test_release_packaging.sh

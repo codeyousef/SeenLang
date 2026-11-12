@@ -44,7 +44,7 @@ class GpuVulkanDispatch {
         if built.isErr() { let error = built.unwrapErr(); built.releaseContainer(); let released = owner.release(); released.releaseContainer(); return Err<GpuVulkanDispatch, GpuError>(error) }
         built.releaseContainer(); return Ok<GpuVulkanDispatch, GpuError>(owner)
     }
-    fun construct(operation: OperationContext) r: Result<Bool, GpuError> {
+    fun construct(operation: OperationContext) r: Result<Bool, GpuError> { unsafe {
         if this.closed or this.retained or this.commandPool != (0 as UInt64) or this.descriptorPool != (0 as UInt64) or this.command != (0 as UInt64) or this.sets.length() != 0 {
             return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.dispatch.prepare", "native dispatch construction is single-use"))
         }
@@ -124,8 +124,8 @@ class GpuVulkanDispatch {
         if commanded != (0 as Int32) { return Err<Bool, GpuError>(gpuVkContextFailure(core.lease, commanded, "gpu.vulkan.dispatch.command")) }
         if command == (0 as UInt64) { return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.dispatch.prepare", "native command identity is empty")) }
         return Ok<Bool, GpuError>(true)
-    }
-    fun record(x: UInt64, y: UInt64, z: UInt64) r: Result<Bool, GpuError> {
+    } }
+    fun record(x: UInt64, y: UInt64, z: UInt64) r: Result<Bool, GpuError> { unsafe {
         let pipeline = this.pipeline
         if this.closed or pipeline.closed { return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.dispatch", "dispatch or pipeline is closed")) }
         if this.faultBits != (0 as UInt32) { return Err<Bool, GpuError>(this.shaderFault()) }
@@ -169,7 +169,7 @@ class GpuVulkanDispatch {
         let ended = vkEndCommandBuffer(this.command)
         if ended != (0 as Int32) { return Err<Bool, GpuError>(gpuVkContextFailure(pipeline.stream.lease, ended, "gpu.vulkan.dispatch.end")) }
         return Ok<Bool, GpuError>(true)
-    }
+    } }
     fun submit(x: UInt64, y: UInt64, z: UInt64, operation: OperationContext) r: Result<UInt64, GpuError> {
         let recorded = this.record(x, y, z); if recorded.isErr() { let error = recorded.unwrapErr(); recorded.releaseContainer(); return Err<UInt64, GpuError>(error) }; recorded.releaseContainer()
         let submitted = this.pipeline.stream.submit(this.command, operation); this.admitted(submitted); return submitted
@@ -207,7 +207,7 @@ class GpuVulkanDispatch {
         error.progress = this.sequence
         return error
     }
-    fun close() r: Result<Bool, GpuError> {
+    fun close() r: Result<Bool, GpuError> { unsafe {
         if this.closed { return Ok<Bool, GpuError>(false) }
         if this.pending { return Err<Bool, GpuError>(gpuFailure("gpu.busy", "gpu.vulkan.dispatch.close", "native command and buffer regions await completion observation")) }
         if this.commandPool != (0 as UInt64) or this.descriptorPool != (0 as UInt64) {
@@ -227,6 +227,6 @@ class GpuVulkanDispatch {
             if not duplicate and i != this.faultIndex { let released = this.regions[i].release(); if released.isErr() { abort("prepared dispatch lost its retained region generation") }; released.releaseContainer() }; i = i + 1
         }
         this.regions.free(); this.sets.free(); if this.retained { this.pipeline.borrowers = this.pipeline.borrowers - 1; this.retained = false }; this.closed = true; return Ok<Bool, GpuError>(true)
-    }
+    } }
     fun release() r: Result<Bool, GpuError> { let closed = this.close(); if closed.isErr() { return closed }; closed.releaseContainer(); this.free(); return Ok<Bool, GpuError>(true) }
 }

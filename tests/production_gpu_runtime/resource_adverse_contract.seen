@@ -26,7 +26,7 @@ fun rejectedAllocator(result: Result<GpuAllocator, GpuError>, code: String) r: V
     if error.code != code or error.retryable { abort("GPU allocator policy diagnostic changed") }
     error.release()
 }
-fun construction() r: Void {
+fun construction() r: Void { unsafe {
     let world = resourceWorld(512 as UInt64, 32, 2)
     rejectedAllocator(GpuAllocator.create(world.context, GpuMemoryKind.DeviceLocal, 64 as UInt64, 2, world.operation), "gpu.unsupported_capability")
     var index = 0
@@ -52,8 +52,8 @@ fun construction() r: Void {
     let exhausted = GpuAllocator.open(world.context, prepared, GpuMemoryKind.DeviceLocal, 64 as UInt64, 2, world.operation)
     seen_memory_set_limit_bytes(previous); rejectedAllocator(exhausted, "gpu.limit")
     world.release()
-}
-fun admission() r: Void {
+} }
+fun admission() r: Void { unsafe {
     let world = resourceWorld(512 as UInt64, 32, 2)
     world.operation.cancellation = true
     rejected(GpuBuffer<UInt32>.allocate(world.allocator, 1 as UInt64, 4 as UInt64, 16 as UInt64, world.operation), "gpu.cancelled", 0)
@@ -82,7 +82,7 @@ fun admission() r: Void {
     rejected(GpuBuffer<UInt32>.allocate(quota.allocator, 1 as UInt64, 4 as UInt64, 16 as UInt64, quota.operation), "gpu.limit", 0)
     if quota.counts.attempts != 0 or quota.device.core.resourceBorrowers != 1 { abort("resource owner quota was checked after native allocation") }
     quota.release()
-}
+} }
 fun cleanup() r: Void {
     let late = resourceWorld(512 as UInt64, 32, 2)
     late.counts.late = true; late.counts.failDestroy = 1
@@ -151,9 +151,9 @@ fun budgetsAndGenerations() r: Void {
     rejected(GpuBuffer<UInt32>.allocate(retired.allocator, 1 as UInt64, 4 as UInt64, 16 as UInt64, retired.operation), "gpu.invalid", 0)
     retired.release()
 }
-fun main() r: Int {
+fun main() r: Int { unsafe {
     let baseline = seen_memory_used_bytes(); construction(); admission(); cleanup(); budgetsAndGenerations()
     if seen_memory_used_bytes() != baseline { abort("GPU adverse construction cleanup or quota path leaked Seen resources") }
     println("PASS: GPU-006B adverse budgets late results quarantine cleanup progress and retired generations retain exact ownership")
     return 0
-}
+} }

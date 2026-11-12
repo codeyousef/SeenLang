@@ -72,7 +72,7 @@ class FoundationDriver {
     fun address(offset: Int) r: *UInt8 { return ((this.host as UInt64) + (offset as UInt64)) as *UInt8 }
     fun words(offset: Int) r: *UInt32 { return this.address(offset) as *UInt32 }
     fun samples(offset: Int) r: *Int64 { return this.address(offset) as *Int64 }
-    fun open(filename: *const UInt8, entry: *const UInt8) r: Bool {
+    fun open(filename: *const UInt8, entry: *const UInt8) r: Bool { unsafe {
         this.host = seen_try_aligned_realloc(null as *Void, 0 as Int64, 2048 as Int64, 16 as Int64) as *UInt8
         if this.host == (null as *UInt8) { return false }
         var i = 0; while i < 2048 { this.host[i] = 0 as UInt8; i = i + 1 }
@@ -125,8 +125,8 @@ class FoundationDriver {
         parameters[2] = (&this.output) as *Void; parameters[3] = (&this.outputCount) as *Void
         parameters[4] = uniform as *Void; parameters[5] = (&this.fault) as *Void
         return true
-    }
-    fun poll(useEvent: Bool) r: Bool {
+    } }
+    fun poll(useEvent: Bool) r: Bool { unsafe {
         let started = seen_time_monotonic_nanos(); if started < (0 as Int64) { return false }
         var fuel = 0
         while fuel < 1000000 {
@@ -141,8 +141,8 @@ class FoundationDriver {
                 if now < started or now - started >= (2000000000 as Int64) { println("CUDA completion deadline"); return false }
             }
         }; println("CUDA completion fuel exhausted"); return false
-    }
-    fun launch() r: Bool {
+    } }
+    fun launch() r: Bool { unsafe {
         if this.pending { return false }; this.recorded = false
         if not nativeOkay(cuEventRecord(this.start, this.stream), "cuEventRecord.start") { return false }
         this.pending = true
@@ -154,16 +154,16 @@ class FoundationDriver {
         if not nativeOkay(cuEventElapsedTime(&this.milliseconds, this.start, this.stop), "cuEventElapsedTime") { return false }
         if not (this.milliseconds >= (0.0 as Float32) and this.milliseconds <= (2000.0 as Float32)) { return false }
         this.cycles = this.cycles + 1; return true
-    }
-    fun readback() r: Bool {
+    } }
+    fun readback() r: Bool { unsafe {
         if this.pending or not this.recorded { return false }
         if not nativeOkay(cuMemcpyDtoH_v2(this.address(448) as *Void, this.output, 148 as UInt64), "cuMemcpyDtoH_v2.output") { return false }; this.downloaded = this.downloaded + 148
         if not nativeOkay(cuMemcpyDtoH_v2(this.address(784) as *Void, this.fault, 4 as UInt64), "cuMemcpyDtoH_v2.fault") { return false }; this.downloaded = this.downloaded + 4
         let output = this.words(448); var i = 0
         while i < 37 { if output[i] != ((8 * i + 7) as UInt32) { println("CUDA output element mismatch"); println(i); return false }; i = i + 1 }
         return this.words(784)[0] == (0 as UInt32)
-    }
-    fun close() r: Bool {
+    } }
+    fun close() r: Bool { unsafe {
         var drained = true
         if this.pending { drained = this.poll(this.recorded) }
         // On a failed retirement proof, do not free potentially borrowed backing.
@@ -183,10 +183,10 @@ class FoundationDriver {
         if this.module != (null as *Void) { if nativeOkay(cuModuleUnload(this.module), "cuModuleUnload") { this.module = null as *Void; this.function = null as *Void } else { drained = false } }
         if this.context != (null as *Void) { if nativeOkay(cuCtxDestroy_v2(this.context), "cuCtxDestroy_v2") { this.context = null as *Void } else { drained = false } }
         return drained
-    }
-    fun releaseHost() r: Void {
+    } }
+    fun releaseHost() r: Void { unsafe {
         if this.host != (null as *UInt8) {
             seen_aligned_buffer_free(this.host as *Void, 2048 as Int64, 16 as Int64); this.host = null as *UInt8
         }; this.free()
-    }
+    } }
 }

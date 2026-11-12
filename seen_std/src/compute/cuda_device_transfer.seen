@@ -55,7 +55,7 @@ class GpuCudaDeviceTransfer {
         let status = CudaNativeStatus{code: this.failedStatus, nativeCode: this.failedNative, deviceOrdinal: this.destination.core.stream.device, maturity: 0 as Int32, operation: null as *const Char, message: null as *const Char}
         return gpuCudaStagingFailure(status, "gpu.cuda.transfer", this.sequence)
     }
-    fun start(operation: OperationContext) r: Result<Bool, GpuError> {
+    fun start(operation: OperationContext) r: Result<Bool, GpuError> { unsafe {
         if this.closed or this.started or not this.source.retired() or not this.destination.reserved() or this.source.core.poisoned or this.destination.core.poisoned {
             return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.cuda.transfer.start", "transfer requires fresh retained source and destination"))
         }
@@ -101,7 +101,7 @@ class GpuCudaDeviceTransfer {
         let observed = gpuCheckOperation(operation, "gpu.cuda.transfer.start")
         if observed.isErr() { let error = observed.unwrapErr(); observed.releaseContainer(); error.progress = sequence; return Err<Bool, GpuError>(error) }; observed.releaseContainer()
         return Ok<Bool, GpuError>(true)
-    }
+    } }
     /// Nonblocking post-admission observation ignores cancellation. Failed native
     /// work retains both tickets/link until actual event/private-stream retirement.
     fun poll() r: Result<Bool, GpuError> {

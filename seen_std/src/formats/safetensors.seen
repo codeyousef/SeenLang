@@ -9,6 +9,7 @@ import memory.mapped_file.{MappedFile, MappedWindow, MmapError}
 import io.file.{readTextChecked}
 import fs.path.{dirname}
 
+@safe
 extern "C" fun seen_string_clone_owned(value: String) r: String
 extern "C" fun seen_string_release_owned(value: String) r: Void
 extern "C" fun seen_string_view_bytes(data: *const UInt8,
@@ -47,7 +48,7 @@ class TensorBytes {
     var shape: Array<UInt64>
 
     fun close() r: Void {
-        seen_string_release_owned(this.dtype)
+        unsafe { seen_string_release_owned(this.dtype) }
         this.shape.free()
     }
 }
@@ -76,8 +77,8 @@ class SafeTensorMetadata {
         this.closed = true
         var index = 0
         while index < this.names.length() {
-            seen_string_release_owned(this.names[index])
-            seen_string_release_owned(this.tensors[index].dtype)
+            unsafe { seen_string_release_owned(this.names[index]) }
+            unsafe { seen_string_release_owned(this.tensors[index].dtype) }
             this.tensors[index].shape.free()
             this.tensors[index].free()
             index = index + 1
@@ -93,7 +94,7 @@ class SafeTensorFile {
     var metadata: SafeTensorMetadata
 
     static fun open(path: String, policy: SafeTensorPolicy)
-        r: Result<SafeTensorFile, SafeTensorError> {
+        r: Result<SafeTensorFile, SafeTensorError> { unsafe {
         let opened = MappedFile.openReadonly(path)
         if opened.isErr() {
             opened.unwrapErr().free()
@@ -178,7 +179,7 @@ class SafeTensorFile {
         return Ok<SafeTensorFile, SafeTensorError>(SafeTensorFile{
             file: file, metadata: metadata
         })
-    }
+    } }
 
     fun tensorWindow(name: String) r: Result<MappedWindow, SafeTensorError> {
         let tensor = this.metadata.tensor(name)
@@ -229,8 +230,8 @@ class SafeTensorShardIndex {
     fun close() r: Void {
         var index = 0
         while index < this.tensorNames.length() {
-            seen_string_release_owned(this.tensorNames[index])
-            seen_string_release_owned(this.shardNames[index])
+            unsafe { seen_string_release_owned(this.tensorNames[index]) }
+            unsafe { seen_string_release_owned(this.shardNames[index]) }
             index = index + 1
         }
         this.tensorNames.free(); this.shardNames.free()
@@ -256,8 +257,8 @@ fun destroySafeTensorShardParts(names: Array<String>, shards: Array<String>)
     r: Void {
     var index = 0
     while index < names.length() {
-        seen_string_release_owned(names[index])
-        seen_string_release_owned(shards[index])
+        unsafe { seen_string_release_owned(names[index]) }
+        unsafe { seen_string_release_owned(shards[index]) }
         index = index + 1
     }
     names.free(); shards.free()
@@ -412,12 +413,12 @@ fun cloneSafeTensorPolicy(source: SafeTensorPolicy) r: SafeTensorPolicy {
 fun closeSafeTensorPolicy(policy: SafeTensorPolicy) r: Void {
     var index = 0
     while index < policy.allowPrefixes.length() {
-        seen_string_release_owned(policy.allowPrefixes[index])
+        unsafe { seen_string_release_owned(policy.allowPrefixes[index]) }
         index = index + 1
     }
     index = 0
     while index < policy.denyPrefixes.length() {
-        seen_string_release_owned(policy.denyPrefixes[index])
+        unsafe { seen_string_release_owned(policy.denyPrefixes[index]) }
         index = index + 1
     }
     policy.allowPrefixes.free()
@@ -547,7 +548,7 @@ class SafeTensorSet {
     fun close() r: Bool {
         if not this.active { return false }
         this.active = false
-        seen_string_release_owned(this.sourcePath)
+        unsafe { seen_string_release_owned(this.sourcePath) }
         closeSafeTensorPolicy(this.policy)
         return true
     }
@@ -557,8 +558,8 @@ fun destroySafeTensorParts(names: Array<String>, tensors: Array<TensorBytes>)
     r: Void {
     var index = 0
     while index < names.length() {
-        seen_string_release_owned(names[index])
-        seen_string_release_owned(tensors[index].dtype)
+        unsafe { seen_string_release_owned(names[index]) }
+        unsafe { seen_string_release_owned(tensors[index].dtype) }
         tensors[index].shape.free()
         tensors[index].free()
         index = index + 1

@@ -23,10 +23,10 @@ import memory.aligned_buffer.{OwnedBuffer}
 import memory.allocation.{allocationBudgetAvailable}
 import sync.atomic.{seen_sync_atomic_create, seen_sync_atomic_destroy}
 
-fun gpuVkReleaseIdentity(identity: UInt64) r: Void {
+fun gpuVkReleaseIdentity(identity: UInt64) r: Void { unsafe {
     var native = identity
     if seen_sync_atomic_destroy(&native) != (0 as Int32) { abort("Vulkan provider identity ownership was invalidated") }
-}
+} }
 
 @move
 class VulkanDeviceRecord {
@@ -52,7 +52,7 @@ class GpuVulkanProvider {
     var records: Array<VulkanDeviceRecord>
 
     static fun discover(context: OperationContext, borrow limits: GpuLimits, allowSoftware: Bool)
-        r: Result<GpuVulkanProvider, GpuError> {
+        r: Result<GpuVulkanProvider, GpuError> { unsafe {
         let valid = limits.validate()
         if valid.isErr() { let error = valid.unwrapErr(); valid.releaseContainer(); return Err<GpuVulkanProvider, GpuError>(error) }
         valid.releaseContainer()
@@ -84,9 +84,9 @@ class GpuVulkanProvider {
             return Err<GpuVulkanProvider, GpuError>(error)
         }
         enumerated.releaseContainer(); return Ok<GpuVulkanProvider, GpuError>(provider)
-    }
+    } }
 
-    fun enumerate(context: OperationContext, allowSoftware: Bool) r: Result<Bool, GpuError> {
+    fun enumerate(context: OperationContext, allowSoftware: Bool) r: Result<Bool, GpuError> { unsafe {
         var count = 0 as UInt32
         let counted = vkEnumeratePhysicalDevices(this.instance.native, &count, null as *UInt64)
         if counted != (0 as Int32) { return Err<Bool, GpuError>(gpuVkFailure(counted, "gpu.vulkan.discovery")) }
@@ -114,7 +114,7 @@ class GpuVulkanProvider {
         gpuVkDrop(buffer)
         if this.records.length() == 0 { return Err<Bool, GpuError>(gpuFailure("gpu.unavailable", "gpu.vulkan.discovery", "no permitted Vulkan compute devices were discovered")) }
         return gpuCheckOperation(context, "gpu.vulkan.discovery")
-    }
+    } }
 
     fun admit(physical: UInt64, ordinal: Int, allowSoftware: Bool) r: Result<Bool, GpuError> {
         let allocated = VulkanMetadata.create()
@@ -165,7 +165,7 @@ class GpuVulkanProvider {
 
     fun backend() r: GpuBackend { return GpuBackend.Vulkan }
     fun identity() r: UInt64 { return this.domain }
-    fun createContext(ordinal: Int) r: Result<UInt64, GpuError> {
+    fun createContext(ordinal: Int) r: Result<UInt64, GpuError> { unsafe {
         var index = 0
         while index < this.records.length() {
             let record = this.records[index]
@@ -183,11 +183,11 @@ class GpuVulkanProvider {
             index = index + 1
         }
         return Err<UInt64, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.context", "device ordinal is not admitted by this provider"))
-    }
-    fun destroyContext(native: UInt64) r: Result<Bool, GpuError> {
+    } }
+    fun destroyContext(native: UInt64) r: Result<Bool, GpuError> { unsafe {
         if native == (0 as UInt64) { return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.context.close", "Vulkan device identity is empty")) }
         vkDestroyDevice(native, null as *Void); return Ok<Bool, GpuError>(true)
-    }
+    } }
     fun resources(native: UInt64, ordinal: Int) r: Result<GpuResourceProviderHandle, GpuError> {
         var index = 0
         while index < this.records.length() {

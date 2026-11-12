@@ -97,7 +97,7 @@ fun graphFOracle(borrow output: GpuBuffer<UInt32>, borrow intermediate: GpuBuffe
 fun graphFGraphSpace(borrow stream: GpuVulkanStream, borrow pipeline: GpuVulkanPipeline,
     borrow input: GpuBuffer<UInt32>, borrow intermediate: GpuBuffer<UInt32>,
     borrow output: GpuBuffer<UInt32>, borrow scale: GpuBuffer<UInt32>,
-    borrow fault: GpuBuffer<UInt32>, op: OperationContext) r: Void {
+    borrow fault: GpuBuffer<UInt32>, op: OperationContext) r: Void { unsafe {
     var mask = 0
     while mask < 64 {
         let baseline = seen_memory_used_bytes(); var possibilities = 0
@@ -143,13 +143,13 @@ fun graphFGraphSpace(borrow stream: GpuVulkanStream, borrow pipeline: GpuVulkanP
     if maximum.order.length() != 64 { abort("64-node native graph boundary was truncated") }
     node = 0; while node < 64 { if maximum.order[node] != node { abort("maximum graph dependency order differs") }; node = node + 1 }
     completed(maximum.release(), true)
-}
+} }
 
 /// argv: SPIR-V reflection explicit-device mode [expected-native-error].
 /// mode: plain | timed | checked | checked-loss | prepare-fault | submit-fault | poll-fault.
 /// Native fault modes are driven by the F runner's direct SDK fault driver;
 /// no production state or native success is synthesized by this fixture.
-fun main() r: Int {
+fun main() r: Int { unsafe {
     let baseline = seen_memory_used_bytes(); let atomics = seen_sync_live_atomics(); let arguments = args()
     if arguments.length() < 5 or arguments.length() > 6 { abort("requires SPIR-V reflection device mode and optional native error") }
     let mode = arguments[4]
@@ -326,4 +326,4 @@ fun main() r: Int {
     physical.release(); limits.release(); releaseOperation(op); seen_string_release_owned(binary); seen_string_release_owned(reflection); releaseArgs(arguments)
     if seen_memory_used_bytes() != baseline or seen_sync_live_atomics() != atomics { abort("native graph contract retained Seen owners") }
     println("PASS: native persistent graph ownership, producer-consumer execution and bounded lifecycle contract"); return 0
-}
+} }

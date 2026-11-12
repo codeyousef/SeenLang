@@ -79,7 +79,7 @@ impl ExecutorJob for ExecutorProbe {
         return true
     }
 
-    fun release(this: ExecutorProbe) r: Bool {
+    fun release(this: ExecutorProbe) r: Bool { unsafe {
         if this.releases != (0 as UInt64) {
             var previous = 0 as Int64
             if seen_sync_atomic_fetch_add(this.releases, 1 as Int64,
@@ -89,14 +89,14 @@ impl ExecutorJob for ExecutorProbe {
         }
         this.free()
         return true
-    }
+    } }
 }
 
 fun ownProbe(value: ExecutorProbe) r: ExecutorOwnedJob<ExecutorProbe> {
     return must(ExecutorOwnedJob<ExecutorProbe>.bind(value, value))
 }
 
-fun ownerBinding() r: Bool {
+fun ownerBinding() r: Bool { unsafe {
     let baseline = seen_memory_used_bytes(); var i = 0
     while i < 100 {
         let first = ExecutorProbe{mode: 0, number: 1, result: 0, releases: 0 as UInt64}
@@ -108,9 +108,9 @@ fun ownerBinding() r: Bool {
         let destroyed = ownProbe(ExecutorProbe{mode: 0, number: 4, result: 0, releases: 0 as UInt64})
         if not destroyed.release() or seen_memory_used_bytes() != baseline { return false }; i = i + 1
     }; return true
-}
+} }
 
-fun happy(context: AsyncOperationContext) r: Bool {
+fun happy(context: AsyncOperationContext) r: Bool { unsafe {
     let limits = poolLimits(2, 8)
     let pool = must(MultithreadExecutor<ExecutorProbe>.create(limits))
     limits.free()
@@ -134,9 +134,9 @@ fun happy(context: AsyncOperationContext) r: Bool {
     must(pool.close())
     must(pool.release())
     return seen_executor_live_threads() == (0 as UInt64)
-}
+} }
 
-fun nested(context: AsyncOperationContext) r: Bool {
+fun nested(context: AsyncOperationContext) r: Bool { unsafe {
     let limits = poolLimits(1, 4)
     let pool = must(MultithreadExecutor<ExecutorProbe>.create(limits))
     limits.free()
@@ -147,7 +147,7 @@ fun nested(context: AsyncOperationContext) r: Bool {
         seen_executor_live_threads() == (1 as UInt64)
     value.release(); handle.free(); must(pool.release())
     return valid
-}
+} }
 
 fun limitsAndInvalid(context: AsyncOperationContext) r: Bool {
     let invalid = poolLimits(0, 1)
@@ -174,7 +174,7 @@ fun limitsAndInvalid(context: AsyncOperationContext) r: Bool {
     return true
 }
 
-fun cancellationAndCleanup(context: AsyncOperationContext) r: Bool {
+fun cancellationAndCleanup(context: AsyncOperationContext) r: Bool { unsafe {
     var counter = 0 as UInt64
     if seen_sync_atomic_create(0 as Int64, &counter) != (0 as Int32) { return false }
     let limits = poolLimits(1, 2)
@@ -213,9 +213,9 @@ fun cancellationAndCleanup(context: AsyncOperationContext) r: Bool {
     }
     if seen_sync_atomic_destroy(&counter) != (0 as Int32) { return false }
     return released == (4 as Int64)
-}
+} }
 
-fun main() r: Int {
+fun main() r: Int { unsafe {
     if not ownerBinding() { return 20 }
     println("PASS: ASYNC-002A concrete dispatch binding alias rejection and cleanup")
     let memory = seen_memory_used_bytes()
@@ -238,4 +238,4 @@ fun main() r: Int {
         seen_memory_used_bytes() != memory { return 5 }
     println("PASS: ASYNC-002A_cleanup")
     return 0
-}
+} }

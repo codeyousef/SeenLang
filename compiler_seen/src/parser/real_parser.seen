@@ -1482,6 +1482,15 @@ class RealParser {
                 }
             }
 
+            // FEL-3116: 'unsafe fun' — push @unsafe decorator, fall through to fun
+            if checkToken(SeenTokenType.KeywordUnsafe) {
+                let unsafeFunPeek = peekAt(1)
+                if unsafeFunPeek.getType() == getKeywordFunType() {
+                    advance()
+                    this.pendingDecorators.push(AnnotationNode.new("unsafe"))
+                }
+            }
+
             // 'async fun' — push @async decorator and fall through to fun handler
             if checkToken(SeenTokenType.KeywordAsync) {
                 let asyncFunPeek = peekAt(1)
@@ -1772,6 +1781,14 @@ class RealParser {
                 if peekedVal == "extern" {
                     advance()
                     this.pendingDecorators.push(AnnotationNode.new("extern"))
+                }
+            }
+
+            if checkToken(SeenTokenType.KeywordUnsafe) {
+                let unsafeDeclPeek = peekAt(1)
+                if unsafeDeclPeek.getType() == getKeywordFunType() {
+                    advance()
+                    this.pendingDecorators.push(AnnotationNode.new("unsafe"))
                 }
             }
 
@@ -2209,10 +2226,13 @@ class RealParser {
         return this.currentProgram.items.length() - 1
     }
 
-    fun appendTopLevelGlobalInitializer(varName: String, initExpr: ParserExpressionNode) r: Void {
+    fun appendTopLevelGlobalInitializer(varName: String, initExpr: ParserExpressionNode,
+        line: Int, column: Int) r: Void {
         let initIdx = ensureTopLevelInitFunctionIndex()
         let initStmt = StatementNode.new()
         initStmt.kind = "Assignment"
+        initStmt.line = line
+        initStmt.column = column
         initStmt.variableName = varName
         initStmt.initializer = initExpr
         let initItem = this.currentProgram.items[initIdx]
@@ -2598,7 +2618,8 @@ class RealParser {
         this.currentProgram.items.push(gvItem)
 
         if gvHasInitializer {
-            appendTopLevelGlobalInitializer(gvName, gvInitExpr)
+            appendTopLevelGlobalInitializer(gvName, gvInitExpr,
+                gvNameToken.getLine(), gvNameToken.getColumn())
         }
     }
 
@@ -2724,6 +2745,10 @@ class RealParser {
         if checkToken(SeenTokenType.KeywordInline) {
             advance()
             decoratorName = "inline"
+        } else if checkToken(SeenTokenType.KeywordUnsafe) {
+            // FEL-3116: `@unsafe fun` is the decorator spelling of `unsafe fun`.
+            advance()
+            decoratorName = "unsafe"
         } else {
             let nameToken = consume(SeenTokenType.Identifier, "Expected decorator name after '@'")
             decoratorName = nameToken.getValue()
@@ -2880,7 +2905,7 @@ class RealParser {
         if matchTokenStr(SeenTokenType.LeftBrace) {
             // trace
             parseBlockIntoField()
-            func.body = this.lastParsedBlock
+            adoptFunctionBody(func, this.lastParsedBlock)
             // trace.toString())
             funcBodyParsed = true
         }
@@ -2987,7 +3012,7 @@ class RealParser {
         if not fatArrowBody {
             if matchTokenStr(SeenTokenType.LeftBrace) {
                 parseBlockIntoField()
-                this.lastFunction.body = this.lastParsedBlock
+                adoptFunctionBody(this.lastFunction, this.lastParsedBlock)
                 bodyParsed = true
             }
             if not bodyParsed {
@@ -3098,6 +3123,21 @@ class RealParser {
         item.line = this.lastFunction.line
         item.column = this.lastFunction.column
         this.currentProgram.items.push(item)
+    }
+
+    // FEL-3116: a body that is exactly one `unsafe` block is recorded as an
+    // unsafe body and adopted as that block's contents. The unsafe gate reads
+    // the marker; every other pass sees the same statements as before, so
+    // marking a whole body cannot change inlining, loop or scope analysis.
+    fun adoptFunctionBody(function: FunctionNode, block: BlockNode) r: Void {
+        function.body = block
+        if block.statements.length() == 1 {
+            let onlyStatement = block.statements[0]
+            if onlyStatement.kind == "Unsafe" {
+                function.body = onlyStatement.thenBranch
+                function.decorators.push(AnnotationNode.new("unsafe_body"))
+            }
+        }
     }
 
     // Apply pending decorators to this.lastFunction and clear them
@@ -3379,7 +3419,7 @@ class RealParser {
                             }
                             if matchTokenStr(SeenTokenType.LeftBrace) {
                                 parseBlockIntoField()
-                                this.lastFunction.body = this.lastParsedBlock
+                                adoptFunctionBody(this.lastFunction, this.lastParsedBlock)
                             } else {
                                 this.lastFunction.body = BlockNode.new()
                             }
@@ -3453,7 +3493,7 @@ class RealParser {
                         }
                         if matchTokenStr(SeenTokenType.LeftBrace) {
                             parseBlockIntoField()
-                            this.lastFunction.body = this.lastParsedBlock
+                            adoptFunctionBody(this.lastFunction, this.lastParsedBlock)
                         } else {
                             this.lastFunction.body = BlockNode.new()
                         }
@@ -3654,7 +3694,7 @@ class RealParser {
                             }
                             if matchTokenStr(SeenTokenType.LeftBrace) {
                                 parseBlockIntoField()
-                                this.lastFunction.body = this.lastParsedBlock
+                                adoptFunctionBody(this.lastFunction, this.lastParsedBlock)
                             } else {
                                 this.lastFunction.body = BlockNode.new()
                             }
@@ -3740,7 +3780,7 @@ class RealParser {
                         }
                         if matchTokenStr(SeenTokenType.LeftBrace) {
                             parseBlockIntoField()
-                            this.lastFunction.body = this.lastParsedBlock
+                            adoptFunctionBody(this.lastFunction, this.lastParsedBlock)
                         } else {
                             this.lastFunction.body = BlockNode.new()
                         }

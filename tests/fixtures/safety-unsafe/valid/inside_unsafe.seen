@@ -1,0 +1,31 @@
+// FEL-3116: every gated operation compiles and runs inside `unsafe`.
+extern "C" fun getpid() r: Int32
+extern fun getppid() r: Int32
+
+fun main() r: Int {
+    var x = 42
+    var total = 0
+    unsafe {
+        let p: *Int = &x
+        total = total + *p
+
+        let slot: Int = ptr_alloc_i32()
+        ptr_store_i32(slot, 7)
+        total = total + ptr_deref_i32(slot)
+
+        let bits: Int = 4614253070214989087
+        let asFloat: Float = transmute<Float>(bits)
+        let back: Int = transmute<Int>(asFloat)
+        if back == bits { total = total + 1 }
+
+        let pid = getpid() as Int
+        let parent = getppid() as Int
+        if pid > 0 and parent >= 0 { total = total + 1 }
+    }
+    if total == 51 {
+        println("unsafe block: OK")
+        return 0
+    }
+    println("unsafe block: FAIL " + total.toString())
+    return 1
+}

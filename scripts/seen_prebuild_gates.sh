@@ -371,6 +371,8 @@ grep -Fq 'seen_extern_runtime_declaration_dedup.sh' \
     "$SCRIPT_DIR/seen_stage1_acceptance.sh"
 grep -Fq 'seen_semantic_foundation.sh' \
     "$SCRIPT_DIR/seen_stage1_acceptance.sh"
+grep -Fq 'seen_unsafe_enforcement.sh' \
+    "$SCRIPT_DIR/seen_stage1_acceptance.sh"
 grep -Fq 'lsp_formatter_jsonrpc.py' "$SCRIPT_DIR/seen_stage1_acceptance.sh"
 grep -Fq 'seen_editor_feature_parity.sh' "$SCRIPT_DIR/seen_stage1_acceptance.sh"
 grep -Fq 'seen_atomic_text_io.sh' "$SCRIPT_DIR/seen_stage1_acceptance.sh"

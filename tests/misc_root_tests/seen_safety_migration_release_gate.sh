@@ -48,6 +48,13 @@ if [ -n "$switch_files" ]; then
     printf '%s\n' "$switch_files" | sed 's/^/    /' >&2
 fi
 
+# 2b. Internal unsafe migration audit (FEL-3116), deleted with the list.
+audit_files=$(git grep -l -F SEEN_INTERNAL_UNSAFE_AUDIT -- . ":!$SELF" ':!docs' || true)
+if [ -n "$audit_files" ]; then
+    report "the internal unsafe audit device is still referenced by:"
+    printf '%s\n' "$audit_files" | sed 's/^/    /' >&2
+fi
+
 # 3. Removed user-facing knobs.
 knob_files=$(git grep -l -E -e '--safety[= ]' -e '//! *safety:' \
     -e 'E_SAFETY_PRAGMA' -e 'E_SAFETY_MIXED_DROP_MODE' \

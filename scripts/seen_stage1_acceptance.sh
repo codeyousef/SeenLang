@@ -1057,6 +1057,7 @@ run_fixture structured-async-example \
     "$REPO_ROOT/seen_std/examples/structured_async.seen"
 "$REPO_ROOT/tests/misc_root_tests/seen_extern_runtime_declaration_dedup.sh"
 "$REPO_ROOT/tests/misc_root_tests/seen_semantic_foundation.sh"
+"$REPO_ROOT/tests/misc_root_tests/seen_unsafe_enforcement.sh"
 SEEN_SELFHOSTED_ABI_COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_selfhosted_abi_smoke.sh"
 

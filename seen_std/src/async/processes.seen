@@ -54,7 +54,7 @@ class AsyncProcess {
         if which == 2 { this.error = empty }
         return stream
     }
-    fun pollExit() r: Result<Option<AsyncProcessExit>, AsyncError> {
+    fun pollExit() r: Result<Option<AsyncProcessExit>, AsyncError> { unsafe {
         if not this.reaped {
             var done = 0 as Int32; var code = 0 as Int32; var signal = 0 as Int32
             let status = seen_async_process_wait(this.pid, 0 as Int32, &done, &code, &signal)
@@ -68,7 +68,7 @@ class AsyncProcess {
         }
         return Ok<Option<AsyncProcessExit>, AsyncError>(Some<AsyncProcessExit>(AsyncProcessExit{
             code: this.exitCode, signal: this.exitSignal}))
-    }
+    } }
     fun cancel() r: Result<Bool, AsyncError> {
         if this.reaped { return Ok<Bool, AsyncError>(true) }
         let status = seen_async_process_signal(this.descriptor.native, 9 as Int32)
@@ -121,7 +121,7 @@ class AsyncProcess {
 class ProcessConstruction {
     var handles: Array<Option<OwnedHandle>>
 
-    fun pipe(parentWrite: Int32) r: Int32 {
+    fun pipe(parentWrite: Int32) r: Int32 { unsafe {
         if this.handles.length() >= 6 { return 2 as Int32 }
         var readFd = -1 as Int64; var writeFd = -1 as Int64
         let status = seen_async_process_pipe(parentWrite, &readFd, &writeFd)
@@ -129,7 +129,7 @@ class ProcessConstruction {
         this.handles.push(Some<OwnedHandle>(OwnedHandle{native: readFd, valid: true, owned: true}))
         this.handles.push(Some<OwnedHandle>(OwnedHandle{native: writeFd, valid: true, owned: true}))
         return 0 as Int32
-    }
+    } }
     fun take(index: Int) r: OwnedHandle {
         let handle = this.handles[index].unwrap()
         this.handles[index].free(); this.handles[index] = None<OwnedHandle>()
@@ -157,7 +157,7 @@ class ProcessConstruction {
 
 // Cleanup only: called on a blocking worker or while draining owned jobs.
 // No PID can be reused while this exclusive child owner has not reaped it.
-fun processKillAndReap(pid: Int64) r: Void {
+fun processKillAndReap(pid: Int64) r: Void { unsafe {
     let killed = seen_async_process_kill_unreaped(pid)
     if killed != (0 as Int32) { abort("owned child could not be terminated") }
     var done = 0 as Int32; var code = 0 as Int32; var signal = 0 as Int32
@@ -166,7 +166,7 @@ fun processKillAndReap(pid: Int64) r: Void {
         status = seen_async_process_wait(pid, 1 as Int32, &done, &code, &signal)
     }
     if status != (0 as Int32) or done != (1 as Int32) { abort("owned child could not be reaped") }
-}
+} }
 
 @send
 @move
@@ -213,7 +213,7 @@ class ProcessSpawnJob {
             maxTransferBytes: maxTransferBytes, childQuota: Some<AsyncIoLease>(childQuota),
             leases: Some<AsyncIoLeaseCounter>(leases), process: None<AsyncProcess>()})
     }
-    fun run(context: ExecutorTaskContext) r: Bool {
+    fun run(context: ExecutorTaskContext) r: Bool { unsafe {
         if context.isCancelled() or this.process.isSome() or this.leases.isNone() or this.childQuota.isNone() { return false }
         let construction = ProcessConstruction{handles: Array<Option<OwnedHandle>>()}
         var status = construction.pipe(1 as Int32)
@@ -247,7 +247,7 @@ class ProcessSpawnJob {
         construction.release()
         this.process.free(); this.process = Some<AsyncProcess>(process)
         return true
-    }
+    } }
     fun takeProcess() r: Result<AsyncProcess, AsyncError> {
         if this.process.isNone() {
             return Err<AsyncProcess, AsyncError>(executorFailure(1 as Int32, "process.take", 0 as UInt64))

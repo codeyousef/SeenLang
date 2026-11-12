@@ -9,7 +9,7 @@ class TensorEntry {
     var endOffset: Int
 
     static fun new(name: String, dtype: String, shape: Array<Int>,
-        startOffset: Int, endOffset: Int) r: TensorEntry {
+        startOffset: Int, endOffset: Int) r: TensorEntry { unsafe {
 
         return TensorEntry{
             name: seen_string_clone_owned(name),
@@ -18,7 +18,7 @@ class TensorEntry {
             startOffset: startOffset,
             endOffset: endOffset
         }
-    }
+    } }
 }
 
 fun copyShape(shape: Array<Int>) r: Array<Int> {
@@ -41,7 +41,7 @@ class TensorSlot {
     var found: Bool
 
     static fun resolved(logicalName: String, entry: TensorEntry)
-        r: TensorSlot {
+        r: TensorSlot { unsafe {
 
         return TensorSlot{
             logicalName: seen_string_clone_owned(logicalName),
@@ -52,9 +52,9 @@ class TensorSlot {
             byteLength: entry.endOffset - entry.startOffset,
             found: true
         }
-    }
+    } }
 
-    static fun missing(logicalName: String) r: TensorSlot {
+    static fun missing(logicalName: String) r: TensorSlot { unsafe {
         return TensorSlot{
             logicalName: seen_string_clone_owned(logicalName),
             sourceName: seen_string_clone_owned(""),
@@ -64,7 +64,7 @@ class TensorSlot {
             byteLength: 0,
             found: false
         }
-    }
+    } }
 }
 
 class SafetensorsInfo {
@@ -143,10 +143,10 @@ class SafetensorsInfo {
         while index < this.entries.length() {
             let entry = this.entries[index]
             if entry.name == sourceName {
-                seen_string_release_owned(slot.sourceName)
-                seen_string_release_owned(slot.dtype)
-                slot.sourceName = seen_string_clone_owned(entry.name)
-                slot.dtype = seen_string_clone_owned(entry.dtype)
+                unsafe { seen_string_release_owned(slot.sourceName) }
+                unsafe { seen_string_release_owned(slot.dtype) }
+                unsafe { slot.sourceName = seen_string_clone_owned(entry.name) }
+                unsafe { slot.dtype = seen_string_clone_owned(entry.dtype) }
                 slot.startOffset = entry.startOffset
                 slot.byteLength = entry.endOffset - entry.startOffset
                 slot.found = true
@@ -161,8 +161,8 @@ class SafetensorsInfo {
 }
 
 fun destroyTensorEntry(entry: TensorEntry) r: Void {
-    seen_string_release_owned(entry.name)
-    seen_string_release_owned(entry.dtype)
+    unsafe { seen_string_release_owned(entry.name) }
+    unsafe { seen_string_release_owned(entry.dtype) }
     entry.shape.free()
     entry.free()
 }
@@ -178,9 +178,9 @@ fun destroySafetensorsInfo(info: SafetensorsInfo) r: Void {
 }
 
 fun destroyTensorSlot(slot: TensorSlot) r: Void {
-    seen_string_release_owned(slot.logicalName)
-    seen_string_release_owned(slot.sourceName)
-    seen_string_release_owned(slot.dtype)
+    unsafe { seen_string_release_owned(slot.logicalName) }
+    unsafe { seen_string_release_owned(slot.sourceName) }
+    unsafe { seen_string_release_owned(slot.dtype) }
     slot.shape.free()
     slot.free()
 }
@@ -225,7 +225,7 @@ fun loadSlotBatch() r: Array<TensorSlot> {
     return slots
 }
 
-fun main() r: Int {
+fun main() r: Int { unsafe {
     // Complete found result returned through two destroyed local Array owners.
     let embedding = loadSlot(
         "token_embeddings", "model.embed_tokens.weight")
@@ -386,4 +386,4 @@ fun main() r: Int {
     destroyTensorSlot(norm)
     destroyTensorSlot(embedding)
     return 0
-}
+} }
