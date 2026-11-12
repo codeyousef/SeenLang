@@ -3614,6 +3614,30 @@ class RealParser {
             var fi = ownIndex
             while fi < classNode.fields.length() {
                 if classNode.fields[fi].name == usedName {
+                    // One report per default, even if it names several later fields.
+                    var alreadyReported = false
+                    var di = 0
+                    while di < classNode.decorators.length() {
+                        let existing = classNode.decorators[di]
+                        if existing.name == "seen_parse_error" and
+                            existing.arguments.length() > 1 {
+                            if existing.arguments[0] == "E_DEFAULT_FIELD_ORDER" and
+                                existing.arguments[1].startsWith("the default of '" +
+                                    ownField + "'") {
+                                alreadyReported = true
+                            }
+                        }
+                        di = di + 1
+                    }
+                    if alreadyReported {
+                        if expr.kind == "VarExpr" {
+                            expr.kind = "Literal"
+                            expr.literalValue = "0"
+                            expr.literalType = "Int"
+                            expr.variableName = ""
+                        }
+                        return
+                    }
                     let orderError = AnnotationNode.new("seen_parse_error")
                     orderError.addArgument("E_DEFAULT_FIELD_ORDER")
                     orderError.addArgument("the default of '" + ownField +
