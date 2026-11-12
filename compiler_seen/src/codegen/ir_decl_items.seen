@@ -15,7 +15,7 @@ import codegen.ir_type_mapping.{mapTypeImpl, isClassTypeImpl,
 import codegen.ir_call_args.{hasFloatParamFuncImpl}
 import codegen.ir_optimization.{registerParamSeenTypeImpl}
 import codegen.ir_decl_scan.{buildDeclareParamsImpl, buildDeclareStringImpl, shouldRegisterCrossModuleFunctionImpl, shouldSkipStringBuilderMethodDeclImpl, shouldSkipVecMethodDeclImpl, shouldSkipStringHashMapMetadataDeclImpl}
-import codegen.ir_decl_registry.{DeclarationPassState, registerFunctionStateImpl, registerEnumDeclarationStateImpl, registerOwnershipOperationSymbolImpl}
+import codegen.ir_decl_registry.{addConventionMarkImpl, registerFunctionParamDefaultImpl, registerFunctionParamCountImpl, DeclarationPassState, registerFunctionStateImpl, registerEnumDeclarationStateImpl, registerOwnershipOperationSymbolImpl}
 import codegen.ir_async_registry.{registerAsyncFunctionImpl}
 import codegen.ir_method_receiver.{quoteIdentIfNeededImpl, getDeclaredFunctionNameImpl}
 import codegen.ir_module_emit.{isRuntimeBackedStringCompatFunctionImpl}
@@ -180,8 +180,8 @@ fun registerDefaultParamMetadataIntoStateImpl(implFuncName: String,
     if defTypeName != "String" and defTypeName != "Char" {
         defValue = resolveRegisteredDefaultConstantImpl(rawDefaultValue, ctx)
     }
-    ctx.state.funcDefaultsArr = ctx.state.funcDefaultsArr + implFuncName + ":" +
-        paramIdx.toString() + ":" + defValue + ":" + defTypeName + "|"
+    registerFunctionParamDefaultImpl(implFuncName, paramIdx, defValue,
+        defTypeName)
 }
 
 fun registerFunctionParamDefaultMetadataIntoStateImpl(fn: FunctionNode,
@@ -195,8 +195,7 @@ fun registerFunctionParamDefaultMetadataIntoStateImpl(fn: FunctionNode,
     }
 
     if fn.params.length() > 0 {
-        ctx.state.funcParamCountArr = ctx.state.funcParamCountArr + implFuncName +
-            ":" + fn.params.length().toString() + "|"
+        registerFunctionParamCountImpl(implFuncName, fn.params.length())
     }
 }
 
@@ -219,8 +218,7 @@ fun registerMethodNameRefMarkersImpl(method: FunctionNode,
 
     // "|M:Class_method|": method calls are checked by name in
     // generateMethodCallState, so the argument path leaves them alone.
-    state.funcBorrowParams = state.funcBorrowParams + "|M:" + mangledName +
-        "|"
+    addConventionMarkImpl("M:" + mangledName)
     let prefix = "." + method.name + ":"
     var typedReceiver = method.params.length() > 0 and
         (method.params[0].name == "this" or method.params[0].name == "self")
@@ -229,7 +227,7 @@ fun registerMethodNameRefMarkersImpl(method: FunctionNode,
     while p < method.params.length() {
         let parameter = method.params[p]
         if not (p == 0 and typedReceiver) {
-            var mark = "|~"
+            var mark = "~"
             var isRef = parameter.paramType.typeName.startsWith("ref:")
             if not isRef and canonical != "" and
                 declaredParameterConventionImpl(
@@ -238,25 +236,23 @@ fun registerMethodNameRefMarkersImpl(method: FunctionNode,
                 isRef = true
             }
             if isRef and not typedReceiver {
-                mark = "|&"
+                mark = "&"
             }
-            state.funcBorrowParams = state.funcBorrowParams + mark + prefix +
-                position.toString() + "|"
+            addConventionMarkImpl(mark + prefix + position.toString())
             position = position + 1
         }
         p = p + 1
     }
-    var receiverMark = "|~"
+    var receiverMark = "~"
     var receiverWord = conventionDecoratorValue(method.decorators,
         "receiver_convention")
     if receiverWord == "" and canonical != "" {
         receiverWord = conventionTableWord(canonical, -1)
     }
     if not method.isStatic and not typedReceiver and receiverWord == "ref" {
-        receiverMark = "|&"
+        receiverMark = "&"
     }
-    state.funcBorrowParams = state.funcBorrowParams + receiverMark + prefix +
-        "this|"
+    addConventionMarkImpl(receiverMark + prefix + "this")
 }
 
 // Convention word a parameter was declared with ("own", "move", "borrow",
@@ -317,8 +313,7 @@ fun registerFunctionBorrowMetadataIntoStateImpl(fn: FunctionNode,
             resultConvention = conventionForResult(canonical, declaredResult)
         }
         if resultConvention == "borrow" or resultConvention == "ref" {
-            state.funcBorrowParams = state.funcBorrowParams + "|rb!" +
-                implFuncName + "|"
+            addConventionMarkImpl("rb!" + implFuncName)
         }
     }
     var paramIdx = 0
@@ -329,32 +324,31 @@ fun registerFunctionBorrowMetadataIntoStateImpl(fn: FunctionNode,
         if rawTypeName.startsWith("borrow:") or
             rawTypeName.startsWith("ref:") {
 
-            state.funcBorrowParams = state.funcBorrowParams + "|" +
-                implFuncName + ":" + paramIdx.toString() + "|"
+            addConventionMarkImpl(implFuncName + ":" + paramIdx.toString())
             // "|&name:index|" marks a `ref` parameter: two element arguments
             // of one array get the rule A4 check (ir_call_args_driver.seen).
             if rawTypeName.startsWith("ref:") {
-                state.funcBorrowParams = state.funcBorrowParams + "|&" +
-                    implFuncName + ":" + paramIdx.toString() + "|"
+                addConventionMarkImpl("&" + implFuncName + ":" +
+                    paramIdx.toString())
             }
         } else if rawTypeName.startsWith("own:") or
             rawTypeName.startsWith("move:") {
 
-            state.funcBorrowParams = state.funcBorrowParams + "|!" +
-                implFuncName + ":" + paramIdx.toString() + "|"
+            addConventionMarkImpl("!" + implFuncName + ":" +
+                paramIdx.toString())
         } else if canonical != "" and
             conventionTableWord(canonical, paramIdx) == "own" {
 
-            state.funcBorrowParams = state.funcBorrowParams + "|!" +
-                implFuncName + ":" + paramIdx.toString() + "|"
+            addConventionMarkImpl("!" + implFuncName + ":" +
+                paramIdx.toString())
         } else if canonical != "" and
             conventionTableWord(canonical, paramIdx) == "ref" {
 
             // An inferred `ref` gets the rule A4 mark like a written one,
             // so the reference check and code generation agree
             // (borrow_checker.seen reads conventionForParameter).
-            state.funcBorrowParams = state.funcBorrowParams + "|&" +
-                implFuncName + ":" + paramIdx.toString() + "|"
+            addConventionMarkImpl("&" + implFuncName + ":" +
+                paramIdx.toString())
         }
         // Drop mode: record the parameters that take ownership, keyed by
         // argument position, so every call site moves its argument and the
@@ -380,8 +374,8 @@ fun registerFunctionBorrowMetadataIntoStateImpl(fn: FunctionNode,
             if fn.params[0].name == "this" or fn.params[0].name == "self" {
                 argumentIdx = paramIdx - 1
             }
-            state.funcBorrowParams = state.funcBorrowParams + "|own!" +
-                implFuncName + ":" + argumentIdx.toString() + "|"
+            addConventionMarkImpl("own!" + implFuncName + ":" +
+                argumentIdx.toString())
         }
         paramIdx = paramIdx + 1
     }

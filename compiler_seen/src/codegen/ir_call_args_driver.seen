@@ -1,5 +1,6 @@
 // ir_call_args_driver.seen - recursive call argument preparation.
 
+import codegen.ir_decl_registry.{hasConventionMarkImpl}
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
 import codegen.ir_autofree_state.{dropNoteCallArgumentState}
@@ -7,7 +8,7 @@ import codegen.ir_call_args.{fillDefaultParamsImpl, appendPreparedCallArgImpl, l
 import codegen.ir_codegen_global_state.{registerBoxedTraitImplWithGlobalStateImpl, narrowedValueRegWithGlobalStateImpl, narrowedValueTypeWithGlobalStateImpl, narrowPayloadTypeImpl, getGlobalStructNamesImpl}
 import codegen.ir_optimization.{paramSeenTypeImpl}
 import codegen.ir_assignment_coerce.{coerceOptionStoreValueCoreImpl}
-import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, setDefaultFillArgsImpl, getDefaultFillArgRegsImpl, getDefaultFillArgTypeStrsImpl, getFeatureDynParamFuncsImpl, getFeatureFloatParamFuncNamesImpl, getFeatureFloatParamParamIdxsImpl, getFeatureMoveOnlyClassesImpl, getFeatureFuncParamCountArrImpl, getFeatureFuncDefaultsArrImpl, getFeatureFuncBorrowParamsImpl}
+import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, setDefaultFillArgsImpl, getDefaultFillArgRegsImpl, getDefaultFillArgTypeStrsImpl, getFeatureDynParamFuncsImpl, getFeatureFloatParamFuncNamesImpl, getFeatureFloatParamParamIdxsImpl, getFeatureMoveOnlyClassesImpl, getFeatureFuncParamCountArrImpl, getFeatureFuncDefaultsArrImpl}
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getStringConstantPrefixWithGlobalStateImpl}
 import codegen.ir_codegen_global_state.{getModuleConstantNamesWithGlobalStateImpl, getModuleConstantValuesWithGlobalStateImpl, getModuleConstantTypesWithGlobalStateImpl}
 import codegen.ir_codegen_type_state.{isReprCDataTypeState, mapTypeState, getDataTypeSizeState}
@@ -108,8 +109,9 @@ fun emitDisjointIndexCompareState(output: StringBuilder, firstIndex: String,
 fun methodPositionIsRef(markers: String, method: String, position: String)
     r: Bool {
 
-    let key = "." + method + ":" + position + "|"
-    return markers.contains("|&" + key) and not markers.contains("|~" + key)
+    let key = "." + method + ":" + position
+    return hasConventionMarkImpl("&" + key) and
+        not hasConventionMarkImpl("~" + key)
 }
 
 // Before a method call whose two `ref` positions (the receiver counts as
@@ -118,9 +120,9 @@ fun methodPositionIsRef(markers: String, method: String, position: String)
 fun emitMethodDisjointnessChecksState(ctx: CodegenLoweringContext,
     output: StringBuilder, expr: ParserExpressionNode) r: Void {
 
-    let markers = getFeatureFuncBorrowParamsImpl()
+    let markers = ""
     let method = expr.callee
-    if not markers.contains("|&." + method + ":") { return }
+    if not hasConventionMarkImpl("&." + method + ":") { return }
     let arguments = expr.arguments
     let hasElementReceiver = expr.literalValue == "" and
         expr.operands.length() > 0 and expr.operands[0].kind == "IndexAccess"
@@ -185,16 +187,15 @@ fun emitBorrowDisjointnessChecksState(ctx: CodegenLoweringContext,
     output: StringBuilder, funcName: String,
     arguments: Array<ParserExpressionNode>) r: Void {
 
-    let markers = getFeatureFuncBorrowParamsImpl()
-    if not markers.contains("|&" + funcName + ":") { return }
+    if not hasConventionMarkImpl("&" + funcName + ":") { return }
     // A method: checked once, by name, in generateMethodCallState.
-    if markers.contains("|M:" + funcName + "|") { return }
+    if hasConventionMarkImpl("M:" + funcName) { return }
     var i = 0
     while i < arguments.length() {
         var j = i + 1
         while j < arguments.length() {
-            if markers.contains("|&" + funcName + ":" + i.toString() + "|") and
-                markers.contains("|&" + funcName + ":" + j.toString() + "|") and
+            if hasConventionMarkImpl("&" + funcName + ":" + i.toString()) and
+                hasConventionMarkImpl("&" + funcName + ":" + j.toString()) and
                 disjointnessCheckNeeded(arguments[i], arguments[j]) == 2 {
 
                 let firstIndex = lowerExpression(ctx,
@@ -283,12 +284,12 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
 
         dropNoteCallArgumentState(ctx, output, funcName, argIdx, argExpr,
             argReg, argType, varNames, varTypes)
-        let borrowKey = "|" + funcName + ":" + argIdx.toString() + "|"
-        let consumeKey = "|!" + funcName + ":" + argIdx.toString() + "|"
+        let borrowKey = funcName + ":" + argIdx.toString()
+        let consumeKey = "!" + funcName + ":" + argIdx.toString()
         var declaredConvention: String = ""
-        if getFeatureFuncBorrowParamsImpl().contains(borrowKey) {
+        if hasConventionMarkImpl(borrowKey) {
             declaredConvention = "borrow"
-        } else if getFeatureFuncBorrowParamsImpl().contains(consumeKey) {
+        } else if hasConventionMarkImpl(consumeKey) {
             declaredConvention = "own"
         }
         let argumentBorrows = not conventionTransfersOwnership(
