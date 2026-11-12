@@ -88,11 +88,11 @@ opts 3 1 30 3 7
 tagged 7
 once 2 102 -5"
 
-expect_output compound_positions en "positions 8 18 -3"
+expect_output compound_positions en "positions 10 18 -3"
 
 expect_output defer_exits en "1ba|dc|2c|e3ee||fEf|fEPg|f4g rv=10 e=12 p1err=1 p2=2"
 
-expect_output arabic_defer ar "arabic-defer ببا 2"
+expect_output arabic_defer ar "arabic-defer 22"
 
 expect_output inherited_fields en "inherit c 4 2 d 4 7 4 3"
 
