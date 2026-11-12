@@ -65,7 +65,7 @@ Measured against the owner's five objectives:
   unannotated parameter currently *consumes* a move-only argument
   (`lexical_semantic.seen:787-789`). `inout`, documented in
   `docs/memory-model.md`, is not in that parser list.
-- **No borrow checker.** The lifecycle prover explicitly defers borrow and
+- **No reference check.** The lifecycle prover explicitly defers borrow and
   `ref` fields to "the later borrow checker"
   (`semantic_registry.seen:1107-1111`).
 - **Lifecycle properties exist.** `Copy`, `Equatable`, `Drop`, `Send`, `Share`

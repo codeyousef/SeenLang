@@ -64,7 +64,7 @@ Parse errors (`E_SYNTAX_REF_BINDING`):
 - `ref x` or `ref x: T` with no initialiser: a borrow needs a place.
 - `ref x = <literal>` (number, string, character, boolean, `null`): a literal
   is a temporary, not a place. Every other initialiser shape is left to the
-  borrow checker, because `ref x = f()` is legal when `f` returns `ref T`.
+  reference check, because `ref x = f()` is legal when `f` returns `ref T`.
 
 ## 2. Loops: `for ref x in c`
 

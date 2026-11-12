@@ -3,9 +3,10 @@
 ## Option\<T\>
 
 Generic optional value container. Represents a value that may or may not exist.
+Read the payload through the methods below.
 
 ```seen
-import core.option
+import core.option.{Option, Some, None}
 ```
 
 ### Constructors
@@ -28,6 +29,10 @@ let opt = Option<Int>.New()  // Empty option (alternative)
 | `Store(value: T)` | `Void` | Set the value |
 | `Replace(value: T)` | `Option<T>` | Replace value, return old |
 | `Clear()` | `Void` | Remove value |
+
+`IsSome`, `IsNone`, `Unwrap`, `Expect` and `UnwrapOr` are capitalized forms of
+the same methods. `Option<T>.WithValue(v)` is the same as `Some(v)`, and the
+free function `UnwrapOr(option, default)` is the same as `unwrapOr`.
 
 ### Example
 
@@ -85,30 +90,6 @@ fun process() r: Result<Int, String> {
     return Ok(x * 2)
 }
 ```
-
-## Allocation Errors
-
-`memory/allocation` defines the resource-safety side of Seen's memory model.
-
-```seen
-import memory.allocation
-```
-
-### Types
-
-| Type | Description |
-|------|-------------|
-| `AllocError` | Allocation failure details, including requested bytes and current budget state |
-| `MemoryStats` | Current limit, used bytes, peak bytes, remaining bytes, and failure count |
-
-### Functions
-
-| Function | Return | Description |
-|----------|--------|-------------|
-| `setMemoryLimitBytes(bytes)` | `Void` | Set the process allocation budget |
-| `memoryStats()` | `MemoryStats` | Read runtime allocation counters |
-| `memoryRemainingBytes()` | `Int` | Return available tracked allocation budget |
-| `ensureAllocationBudget(bytes)` | `Result<Unit, AllocError>` | Check budget before a fallible allocation path |
 
 ### Example
 
@@ -232,6 +213,10 @@ Other core modules:
 
 | Module | Purpose |
 |--------|---------|
+| `core/error` | `SeenError`, `SeenErrorKind`, `TypedErrorSpec` and error rendering |
+| `core/operation_context` | `OperationContext` and `OperationLimits` for cancellation, deadlines and limits |
+| `core/ownership` | `OwnedResourceToken` and `acquireOwnedResource` |
+| `core/secret` | `SecretString`, `SecretBytes` and `SecretRevealPolicy`; values print redacted |
 | `core/binary` | Binary encoding helpers |
 | `core/bitfield` | Bitfield helpers |
 | `core/compress` | Compression helpers |

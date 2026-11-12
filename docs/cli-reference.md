@@ -1,9 +1,8 @@
 # CLI Reference
 
 This page documents the current **0.23.0 development source (unreleased)**.
-The latest published compiler is **0.22.11**. Both use `seen compile`; the
-legacy build subcommand is unsupported. Canonical `seen test` is available in current source but
-is not a command in published 0.22.11.
+The latest published compiler is **0.22.13**. Both use `seen compile`; the
+legacy build subcommand is unsupported.
 
 ## Commands
 
@@ -42,13 +41,16 @@ Common options:
 | `--offline` | Prohibit package-network access and use only verified local metadata and blobs |
 | `--frozen` | Apply both `--locked` and `--offline` |
 | `--language <lang>` / `-l <lang>` | Source keyword language: `en`, `ar`, `es`, `ru`, `zh`, `ja` |
-| `--target=<platform>` / `--target <platform>` | Cross-compile target |
+| `--target=<platform>` / `--target <platform>` / `-t <platform>` | Cross-compile target |
 | `--target-cpu=<cpu>` | CPU baseline: `native`, `x86-64`, `x86-64-v3`, `x86-64-v4`, `rv64gc` |
 | `--simd=<policy>` | SIMD policy: `auto`, `none`, `sse4.2`, `avx2`, `avx512` |
 | `--simd-report` / `--simd-report=full` | Show LLVM vectorization reports |
 | `--backend=<name>` / `--backend <name>` | Backend selector; the compiler supports LLVM |
 | `--deterministic` | Enable the deterministic semantic profile and force `--simd=none` |
 | `--sanitize=<policy>` | Sanitizer policy: `address`, `undefined`, `thread`, `memory` |
+| `-g` / `--debug` | Emit debug information for modules, runtime and ABI shims |
+| `--coverage` | Emit LLVM coverage instrumentation |
+| `--instrumentation-report <path>` | Write canonical source/compile/hardware evidence JSON |
 | `--pgo-generate` | Build with profile-generation instrumentation |
 | `--pgo-use=<path>` | Use a merged PGO profile |
 | `--ml-log=<path>` | Collect optimization training data |
@@ -69,6 +71,15 @@ Common options:
 | `--jobs <n>` | Bound parallel IR-generation workers |
 | `--opt-jobs <n>` | Bound parallel optimizer workers |
 | `--projectprefix <n>` | Large-project validation prefix hint |
+| `--feature <name>` | Enable a feature for `@cfg("<name>")` declarations; repeatable |
+| `--warn-unused-result` | Warn when a call's result is ignored |
+| `--emit-compile-db` | Write `compile_commands.json` for the emitted objects |
+| `--O2` | Moderate optimization, used by bootstrap stages |
+| `--gpu-backend <none\|spirv\|cuda\|hip\|metal>`, `--gpu-target <target>`, `--gpu-entry <name>` (repeatable), `--gpu-fallback <error\|cpu>`, `--gpu-manifest <Seen.toml>` | GPU kernel options; see [GPU](api-reference/gpu.md) |
+| `--emit-glsl` | Deprecated (`W_GPU_LEGACY_GLSL`); use `seen gpu reflect` |
+
+Memory-safety checks have no flags. Ownership, the reference check, bounds,
+null and `unsafe` rules apply to every build; see [Memory Model](memory-model.md).
 
 Supported target platforms in the compiler help are:
 
@@ -139,10 +150,16 @@ or be verified as Git-ignored, and it must not traverse symbolic links.
 Run frontend/type checks without building an executable.
 
 ```bash
-seen check <input.seen> [--profile deterministic|--deterministic] [--locked|--offline|--frozen]
+seen check <input.seen> [--profile deterministic|--deterministic] [--language <lang>] \
+  [--explain-conventions] [--write-conventions] [--locked|--offline|--frozen]
 ```
 
 Package resolution modes have the same meaning as for `seen compile`.
+
+`--explain-conventions` prints every parameter, receiver and result convention
+(`borrow`, `ref`, `own`) the compiler inferred, with the line that forced it.
+`--write-conventions` inserts the inferred words into the source, which is how
+a library author fixes a public API. See [Memory Model](memory-model.md#parameters-receivers-and-results).
 For `check`, `--deterministic` is an alias for `--profile deterministic`; no
 artifact is produced and no code-generation claim is made.
 
@@ -168,10 +185,9 @@ diagnostics during the run. Run flags may appear before or after the input path.
 `--deterministic` selects the deterministic semantic and scalar-SIMD policy and
 uses the AOT pipeline because the JIT path does not accept a SIMD policy.
 
-### `seen test` (0.23.0 development only)
+### `seen test`
 
-Run the canonical deterministic test inventory on Linux x86-64. This command is
-not available in the published 0.22.11 binary.
+Run the canonical deterministic test inventory on Linux x86-64.
 
 ```bash
 seen test <project> [--filter <text>] \
@@ -291,7 +307,7 @@ seen pkg yank|report [options]
 
 The service exposes authenticated report, yank, appeal, and emergency-security
 workflows, while their CLI commands and private-package access remain inactive
-in current 0.23.0 development as well as published 0.22.11. The development
+in current 0.23.0 development as well as published 0.22.13. The development
 service and embedded trust root are live; production remains absent and fails
 closed.
 
@@ -305,6 +321,17 @@ seen lipo <x86_64_binary> <arm64_binary> [--output=<universal>]
 seen lipo --from-source <source.seen> [--output=<universal>]
 seen ipa <executable> <AppName> [--bundle-id=...] [--version=...] [--provisioning-profile=...]
 ```
+
+### GPU Commands
+
+```bash
+seen gpu reflect <input.seen> --output <reflection.json> [--gpu-entry <name>]
+seen gpu emit <input.seen> --gpu-backend <backend> --gpu-target <target> --output <artifact>
+```
+
+`reflect` writes typed kernel reflection metadata; `emit` writes a kernel
+artifact (SPIR-V, PTX, AMDGPU LLVM or Metal). See [GPU](api-reference/gpu.md)
+for backends, targets and the `[gpu]` manifest section.
 
 ### Other Commands
 
@@ -349,8 +376,7 @@ and exported-module full-LTO eligibility restrictions are unchanged.
 The compiler intentionally does not expose the legacy source-wrapper commands
 `build`, `init`, `fmt`, `format`, or `clean`. These commands fail with a clear
 diagnostic. Use `seen compile` for builds and project-specific scripts for
-scaffolding and cleanup. Published 0.22.11 also rejects `test`; current 0.23.0
-source instead provides the canonical command documented above.
+scaffolding and cleanup.
 
 The compiler is LLVM-only. Passing `--backend=c` to `seen compile` fails with an
 explicit unsupported-backend diagnostic.

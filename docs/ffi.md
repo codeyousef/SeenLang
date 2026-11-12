@@ -31,13 +31,37 @@ fun __CloseFile(fd: Int) r: Int {}
 
 ### Using C functions
 
+The compiler cannot check what C code does, so calling a foreign function
+needs `unsafe` (`E_UNSAFE_REQUIRED` otherwise):
+
 ```seen
+extern fun strlen(value: *const UInt8) r: UInt64
+
+fun cLength(text: *const UInt8) r: UInt64 {
+    unsafe {
+        return strlen(text)
+    }
+}
+```
+
+Write `unsafe` once, at the binding. A foreign function without pointers that
+cannot misbehave for any argument can be declared `@safe` and is then called
+like any Seen function:
+
+```seen
+@safe
 extern fun seen_memory_used_bytes() r: Int
 
 fun main() {
     println("Seen-managed bytes: {seen_memory_used_bytes()}")
 }
 ```
+
+`@safe` on a declaration that takes or returns a raw pointer is
+`E_UNSAFE_SAFE_DECLARATION`; wrap such a function in a Seen function that
+checks its arguments and calls it inside `unsafe`. Do not mark a function
+`@safe` if a wrong argument can break memory. See
+[Unsafe enforcement](migration/unsafe-enforcement.md).
 
 ### Linking C libraries
 

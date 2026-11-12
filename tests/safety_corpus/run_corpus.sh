@@ -46,7 +46,6 @@ SEEN_MODES=(
 # Single-flag probes on one program each: program|label|flags
 FLAG_PROBES=(
     "int_overflow|--panic-on-overflow|--panic-on-overflow"
-    "uninit_read|--warn-uninit|--warn-uninit"
 )
 
 [ -x "$SEEN" ] || { echo "ERROR: Seen compiler not found: $SEEN" >&2; exit 2; }

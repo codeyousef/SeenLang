@@ -46,14 +46,9 @@ for symbol in 'var bindingKind: String' 'fun statementIsRefBinding' \
         fail "undocumented parser API: $name"
 done
 # F11a (safety-ergonomics 10.4): the interim spellings @receiver_convention
-# and @return_convention must not reach the seed refresh. Fold this check into
-# seen_safety_migration_release_gate.sh when both branches are merged.
-if grep -rEn '@(receiver|return)_convention' \
-    "$ROOT_DIR/compiler_seen/src" "$ROOT_DIR/seen_std/src" >/dev/null 2>&1; then
-    grep -rEn '@(receiver|return)_convention' \
-        "$ROOT_DIR/compiler_seen/src" "$ROOT_DIR/seen_std/src" >&2
-    fail "interim convention decorators in compiler or stdlib sources"
-fi
+# and @return_convention may appear in seen_std until owned-receiver inference
+# lands; they must not ship. That check lives in
+# tests/misc_root_tests/seen_safety_migration_release_gate.sh (section 2d).
 for lang in en ar; do
     [ -f "$ROOT_DIR/tests/syntax/if_let/if_let_$lang.seen" ] ||
         fail "missing $lang if let fixture"

@@ -417,7 +417,7 @@ so the C ABI of every runtime function and extern is unchanged. The word at
 The drop fast path is sound because a count of 1 means this is the only copy,
 so no other thread can be incrementing it concurrently. Whether a "move" or a
 "copy" is emitted is decided by codegen with the same pure liveness function
-the borrow checker uses (`safety/borrow:typechecker/liveness.seen`
+the reference check uses (`safety/borrow:typechecker/liveness.seen`
 `computeFunctionLiveness`): a use of a binding that is its last use on every
 path moves; otherwise it retains. This keeps the "checker and codegen decide
 alike" rule of 3.9 without a checker-to-codegen channel.

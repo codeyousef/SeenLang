@@ -1,11 +1,15 @@
 # seen_std
 
-Bootstrap-friendly Seen standard library surface that the self-hosted compiler
-relies on. The goal is to capture the minimal Option/Result/prelude helpers,
-collections shims, async task handles, and FFI glue so Stage-1 no longer sprinkles
-ad-hoc definitions throughout the tree.
+The Seen standard library, written in Seen. Sources live in `src/`, grouped by
+family (`core`, `collections`, `str`, `io`, `fs`, `async`, `sync`, `memory`,
+`compute`, `simd`, and others). `Seen.modules.lock` records the module hashes.
 
-This is **not** the final public stdlib—it mirrors just enough functionality to keep
-the bootstrap pipeline deterministic. Once the ABI guard workflow lands we can lock
-the module hashes recorded in `Seen.modules.lock` and start shipping packaged
-releases (`libseen_std.seenpkg`).
+Import a module by its path under `src/`, for example:
+
+```seen
+import collections.hash_map.{HashMap}
+import str.string.{StringBuilder}
+```
+
+- [API reference](../docs/api-reference/index.md)
+- [Full module index](../docs/api-reference/stdlib-modules.md)

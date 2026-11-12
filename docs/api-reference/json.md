@@ -30,10 +30,11 @@ import core.json_derive
 |----------|-------|-------------|
 | `JSON_NULL` | 0 | Null value |
 | `JSON_BOOL` | 1 | Boolean |
-| `JSON_NUMBER` | 2 | Integer or floating-point number |
-| `JSON_STRING` | 3 | String |
-| `JSON_ARRAY` | 4 | Array |
-| `JSON_OBJECT` | 5 | Object |
+| `JSON_INT` | 2 | Integer |
+| `JSON_FLOAT` | 3 | Floating-point number |
+| `JSON_STRING` | 4 | String |
+| `JSON_ARRAY` | 5 | Array |
+| `JSON_OBJECT` | 6 | Object |
 
 ## JSON Module
 
@@ -157,20 +158,28 @@ println(text)
 releaseJsonText(text)
 ```
 
-## Runtime JSON Functions
+## Strict and Canonical JSON
 
-| Function | Description |
-|----------|-------------|
-| `seen_json_parse(str)` | Parse JSON string |
-| `seen_json_stringify(val)` | Serialize to JSON string |
-| `seen_json_get_type(val)` | Get value type |
-| `seen_json_get_int(val)` | Extract integer |
-| `seen_json_get_float(val)` | Extract float |
-| `seen_json_get_string(val)` | Extract string |
-| `seen_json_get_bool(val)` | Extract boolean |
-| `seen_json_array_length(val)` | Get array length |
-| `seen_json_array_get(val, idx)` | Get array element |
-| `seen_json_object_get(val, key)` | Get object field |
+`json/strict` parses untrusted input with explicit limits:
+
+```seen
+import json.strict.{parseStrictJson, StrictJsonLimits}
+
+let parsed = parseStrictJson(payload, StrictJsonLimits.manifests())
+```
+
+`parseStrictJson(input, limits)` returns `Result<JsonParseResult,
+StrictJsonError>`. `StrictJsonLimits` bounds input bytes, depth, value count and
+string bytes. `enforceStrictJsonUnknownFields(value, knownFields, policy)`
+accepts or rejects unknown object keys (`JSON_UNKNOWN_FIELDS_ALLOW` or
+`JSON_UNKNOWN_FIELDS_REJECT`). `validateJsonUtf8` and `parseStrictInt64` are
+the matching UTF-8 and integer checks.
+
+`json/canonical` provides `canonicalizeJson(value)`, which returns
+`Result<String, CanonicalJsonError>` with object keys in UTF-16 order.
+
+`@derive(Json)` code calls `seen_json_*` runtime functions. Those are internal;
+use the generated methods or the modules above.
 
 ## Example
 

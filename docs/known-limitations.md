@@ -38,7 +38,11 @@ docs.
   alias.
 - `seen --version` / `seen -v` and `seen --help` / `seen -h` are supported by
   the shipped compiler.
-- These are not shipped compiler commands yet: `seen init`, `seen fmt`, `seen format`, `seen clean`, and `seen test`. They fail with an explicit unsupported-command diagnostic instead of silently advertising source-wrapper behavior.
+- These are not compiler commands: `seen init`, `seen fmt`, `seen format`, and
+  `seen clean`. They fail with an `Unknown command` error and the usage text.
+  Formatting is available only through the language server.
+- `seen test <project>` exists in the 0.23.0 development compiler but not in
+  the published 0.22.11 release. It runs one worker at a time (`--jobs 1`).
 - The shipped backend selector is LLVM-only. `--backend=c` is intentionally
   unsupported until a production C backend is wired into the release entrypoint.
 
@@ -107,13 +111,14 @@ the nondeterministic usage where allowed.
   not narrow the rest of the same condition (`x != null and x.value > 0`
   must be split), `T?` values of value types (`Int?`, `String?`) are not
   smart-cast (use `?:` or `unwrap()`), and `x?.field` yields the field's zero
-  value rather than a nullable result. `if let` is not supported.
+  value rather than a nullable result. `if let` parses, but it compiles only
+  for `Link<T>?` values. Code generation does not support it on other `T?`
+  values yet, so use an `!= null` check there.
 - A smart-cast `T?` is accepted as a `T` in member access, arguments of user
   functions, `let y: T = x` and `return x`; assigning it to an existing `T`
   variable or field still needs `x.unwrap()`.
 - `--panic-on-overflow` does not cover `Int32`-and-narrower division, and
   `UInt64` traps report their operands as signed numbers.
-- `--warn-uninit` and `--stack-check` are accepted but have no effect.
 - `@async` and `await` lower coroutine syntax, but they do not implicitly start
   operating-system threads. Production coordination uses the bounded
   `async.mod` scope/executor surface; no poll-all or best-effort cancellation
