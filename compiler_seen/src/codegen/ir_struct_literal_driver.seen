@@ -82,6 +82,16 @@ fun resolveStructLiteralLayoutInfoState(expr: ParserExpressionNode,
 
     if structIdx >= 0 {
         var structSize = getGlobalStructSizesImpl()[structIdx]
+        // The registered size counts every field as one word; a vector or
+        // other wide field makes the aligned layout larger. Allocate the
+        // larger of the two, as the constructor path does, so the field
+        // stores never run past the object.
+        let alignedSize = computeStructSizeFromLayoutImpl(
+            getGlobalStructLayoutsImpl()[structIdx], getGlobalStructNamesImpl(),
+            getGlobalStructLayoutsImpl(), getGlobalStructSizesImpl())
+        if alignedSize > structSize {
+            structSize = alignedSize
+        }
         if structSize < 8 {
             structSize = 8
         }
