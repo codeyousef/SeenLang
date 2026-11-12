@@ -207,24 +207,27 @@ module discovery 0.40 GB, declaration scan 1.30 GB, convention inference
 preparation 7.61 GB (highest recorded); reached Pass 2b 150/527 before
 the probe's own 1500 s timeout, no memory kill.
 
-Parent mem_used per phase self-building a039691b (outside the guard):
+Parent mem_used per phase self-building a039691b (outside the guard,
+SEEN_TRACE_BUILD; all three builds succeed):
 
-| Phase | old builder | seen-integ-oomfix |
-|---|---|---|
-| declaration scan | 1.41 GB | 1.30 GB |
-| convention inference | - | 1.95 GB |
-| generic aggregate preparation | 4.99 GB | 7.61 GB |
-| IR generation (527 modules) | 6.04 GB | 8.68 GB |
-| link | 6.24 GB | 8.86 GB |
+| Phase | old builder | seen-integ-oomfix (before) | built from f3c2d5f6 (after) |
+|---|---|---|---|
+| declaration scan | 1.41 GB | 1.30 GB | 1.30 GB |
+| convention inference | - | 1.95 GB | 1.96 GB |
+| lexical semantic check | 1.41 GB | 1.31 GB | 1.31 GB |
+| generic aggregate preparation | 4.99 GB | 7.61 GB | 2.86 GB |
+| cache hashing | 5.55 GB | 8.19 GB | 3.45 GB |
+| IR generation (527 modules) | 6.04 GB | 8.68 GB | 3.94 GB |
+| link (end of build) | 6.24 GB | 8.86 GB | 4.13 GB |
+| peak tree RSS (parent + forked worker) | - | 17.79 GB | 8.81 GB |
 
-The 2.6 GB difference is all in generic aggregate preparation, which runs
-the codegen declaration pass for every module in the parent; that pass
-grew funcBorrowParams and funcParamCountArr quadratically. Replaced by
-2a0e190a (convention marks in a hash set) and f3c2d5f6 (parameter counts,
-default arguments, generated definitions). With both in the compiler (built
-from f3c2d5f6): generic aggregate preparation 2.86 GB, IR generation
-3.94 GB, link 4.13 GB, about 2.1 GB below the old builder; peak tree RSS
-8.81 GB (was 17.79 GB).
+Generic aggregate preparation runs the codegen declaration pass for every
+module in the parent; that pass grew funcBorrowParams and funcParamCountArr
+quadratically. 2a0e190a (convention marks in a hash set) and f3c2d5f6
+(parameter counts, default arguments, generated definitions) replace them;
+Pass 2 stays flat (+0.5 GB over 527 modules). Published builder:
+builders/seen-integ-memfix (sha256 eb2abcb6e8e775c2...), built from
+f3c2d5f6.
 
 ### Release-gate failures at the integration tip (round 2)
 
