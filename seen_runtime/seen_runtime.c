@@ -5467,7 +5467,13 @@ void print(SeenString s) {
  * whole allocation, so seen_arr_release frees it like any array buffer. */
 #define SEEN_SB_PREFIX 32
 #ifndef SEEN_STRING_VIEW_HEADER
+/* Until safety/values (value strings) is merged, which defines both of these
+ * earlier in this file with the same meaning. */
 #define SEEN_STRING_VIEW_HEADER (INT64_MIN + 2)
+void seen_str_mark_view_buffer(char* data) {
+    if (!data) return;
+    *(int64_t*)(void*)(data - 8) = SEEN_STRING_VIEW_HEADER;
+}
 #endif
 
 static inline char* seen_sb_data(SeenArray* buf) {
@@ -5480,7 +5486,7 @@ static inline int64_t seen_sb_room(SeenArray* buf) {
 }
 
 static inline void seen_sb_mark_view(SeenArray* buf) {
-    *(int64_t*)(void*)(seen_sb_data(buf) - 8) = SEEN_STRING_VIEW_HEADER;
+    seen_str_mark_view_buffer(seen_sb_data(buf));
 }
 
 static void seen_sb_release_data(void* data, int64_t bytes) {
@@ -5556,7 +5562,7 @@ static SeenArray* seen_sb_adopt_parts(SeenArray* buf) {
         cap = seen_sb_grown_capacity(0, SEEN_SB_PREFIX + total + 1);
         data = (char*)seen_owner_try_alloc(buf, cap, 32);
         if (!data) seen_oom_abort("StringBuilder flatten", cap);
-        *(int64_t*)(void*)(data + SEEN_SB_PREFIX - 8) = SEEN_STRING_VIEW_HEADER;
+        seen_str_mark_view_buffer(data + SEEN_SB_PREFIX);
         char* write = data + SEEN_SB_PREFIX;
         for (int64_t i = 0; i < count; i++) {
             if (parts[i].len <= 0) continue;
@@ -5681,6 +5687,18 @@ int64_t StringBuilder_append(void* s, SeenString str) {
     if (__builtin_expect(!sb || str.len <= 0 || !str.data, 0)) return 0;
     sb->totalLength = seen_sb_append_bytes(seen_sb_buffer(sb), str.data, str.len);
     return 0;
+}
+
+// StringBuilder.view(): the builder's bytes as a non-owning string, no copy.
+// The word in front of the bytes carries the view marker, so retain/release
+// skip it and a consumer that keeps it takes an owned copy (safety/values).
+// Weak so that, where the Seen-level str.string method is compiled, that
+// definition (the same view) wins.
+SEEN_WEAK SeenString StringBuilder_view(void* s) {
+    StringBuilder* sb = (StringBuilder*)s;
+    SeenString empty = { 0, "" };
+    if (!sb) return empty;
+    return seen_sb_view(seen_sb_buffer(sb));
 }
 
 // Convert StringBuilder to an independent pool-owned string
