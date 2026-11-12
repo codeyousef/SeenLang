@@ -227,7 +227,7 @@ grep -Fq "'total' may be read before it is assigned" "$WORK_DIR/strict/uninit_re
     fail "definite-assignment diagnostic does not name the local"
 expect_rejections uninit_paths E_UNINITIALIZED_READ 4
 
-expect_rejections narrow_paths_invalid E_NULLABLE_UNCHECKED 5
+expect_rejections field_paths_bad E_NULLABLE_UNCHECKED 5
 
 # --- Accepted forms ---------------------------------------------------------
 compile strict/smart_cast smart_cast
@@ -293,7 +293,7 @@ expect_out wraps_i32 "i32: -2147483296"
 expect_out wraps_u8 "u8: 254"
 
 # Field paths stay narrowed until written or passed to a writer.
-compile strict/narrow_paths narrow_paths
+compile strict/field_paths_ok narrow_paths
 run narrow_paths
 expect_out narrow_paths "empty last: -1"
 expect_out narrow_paths "sum: 12"
@@ -302,7 +302,7 @@ expect_out narrow_paths "first two: 34"
 expect_out narrow_paths "tail weight: 10"
 expect_out narrow_paths "walked: 12"
 expect_out narrow_paths "PASS: field path narrowing"
-compile strict/narrow_paths_es narrow_paths_es --language es
+compile strict/field_paths_es narrow_paths_es --language es
 run narrow_paths_es
 expect_out narrow_paths_es "suma: 16"
 expect_out narrow_paths_es "EXITO: estrechamiento"
