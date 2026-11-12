@@ -4175,10 +4175,40 @@ fun bcEvalCall(bc: BorrowCheck, expression: ParserExpressionNode) r: Void {
 }
 
 // Write to a place: `target = value`.
+// True when `place = value` writes a borrow binding back to the very place
+// it borrows (`var values = this.items` ... `this.items = values`): the
+// same value is stored where it already is, so nothing escapes and nothing
+// is replaced.
+fun bcIsWriteBack(bc: BorrowCheck, targetPlace: String,
+    value: ParserExpressionNode) r: Bool {
+
+    if targetPlace == "" { return false }
+    if value.kind != "VarExpr" and value.kind != "Variable" { return false }
+    let binding = bcLookup(bc, value.variableName)
+    if binding < 0 { return false }
+    if bc.bKinds[binding] != 2 and bc.bKinds[binding] != 3 { return false }
+    var loan = 0
+    while loan < bc.lPaths.length() {
+        if bc.lKind[loan] == 0 and bc.lHolder[loan] == binding and
+            bc.lPaths[loan] == targetPlace and
+            bc.lLines[loan] == bc.bLines[binding] and
+            bc.lColumns[loan] == bc.bColumns[binding] {
+            return true
+        }
+        loan = loan + 1
+    }
+    return false
+}
+
 fun bcEvalStore(bc: BorrowCheck, target: ParserExpressionNode,
     value: ParserExpressionNode, home: String, whole: ParserExpressionNode)
     r: Void {
 
+    if bcIsWriteBack(bc, bcPlace(bc, target), value) {
+        bcUseName(bc, value.variableName, false)
+        bcEvalPlaceParts(bc, target, false)
+        return
+    }
     bcCheckEscape(bc, value, home, bcEscapeHelp(bc, value))
     bcEvalValue(bc, value, "move")
     bcEvalPlace(bc, target, 2, "assign to", bcText(bc, whole, 0), false, 0)
@@ -4236,6 +4266,13 @@ fun bcEvalAssignment(bc: BorrowCheck, expression: ParserExpressionNode)
     let name = expression.variableName
     let binding = bcLookup(bc, name)
     let text = bcText(bc, expression, 0)
+    if binding < 0 and expression.operands.length() > 0 and
+        bcIsWriteBack(bc, bcNamePlace(bc, name), expression.operands[0]) {
+        // `field = copy` writing a borrow back to the implicit field it
+        // borrows: nothing escapes.
+        bcUseName(bc, expression.operands[0].variableName, false)
+        return
+    }
     if binding >= 0 and bc.bKinds[binding] == 2 and
         bc.bMutable[binding] == 1 and
         not bcFlagSet(bc.bFlags[binding], bcFlagParameter()) and
