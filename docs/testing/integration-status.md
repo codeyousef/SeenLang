@@ -95,7 +95,7 @@ Contracts with the milestone A compiler:
 | seen_unsafe_enforcement | PASS | |
 | seen_safety_defaults_contract | FAIL | null_index: SIGTRAP instead of the null PANIC (nulls x bounds ordering; integration fix in round 2) |
 | seen_float_strict_contract | PASS | |
-| seen_bounds_default_contract | FAIL | "fixed-width reads still go through seen_arr_get_element_ptr" (bounds) |
+| seen_bounds_default_contract | FAIL | "fixed-width reads still go through seen_arr_get_element_ptr": stale contract script in the milestone A snapshot; integration HEAD has bounds' corrected grep |
 | seen_safety_syntax_contract | FAIL | greps `error[CODE]` but diagnostics are ANSI-coloured (parser; also with the parser's own dev compiler) |
 | seen_owned_resource_contract | PASS | |
 | seen_runtime_containers_contract | PASS | |
@@ -118,6 +118,13 @@ Run outside the capped scope:
 - `SEEN_INTERNAL_SAFETY_DEV` (nulls) and `SEEN_INTERNAL_BOUNDS_CHECKS`
   (bounds): removed by nulls 1a1cd678 and bounds e2d8e65d; no longer
   present.
+
+### Notes
+
+- links b2412fe9 (real layout sizes for classes with vector or 128-bit
+  fields; fixes a heap overflow) has been in the integration tree since
+  round 1, so milestone C and later builds include it. Watch drop glue,
+  value classes and region routing for size/alignment effects.
 
 ### Open cross-branch issues (routed by the coordinator)
 
