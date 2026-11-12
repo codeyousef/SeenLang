@@ -1203,10 +1203,12 @@ void seen_str_release(SeenString s) {
     }
 }
 
-// Header word of a string, for tests: 0 for an empty string.
-int64_t seen_str_header(SeenString s) {
+// Header word of a string, for tests: 0 for an empty string. A sequentially
+// consistent atomic read, so an optimizer can never reuse an earlier read
+// across a retain or release.
+__attribute__((noinline)) int64_t seen_str_header(SeenString s) {
     if (s.len <= 0 || !s.data) return 0;
-    return *(int64_t*)(void*)(s.data - 8);
+    return __atomic_load_n((int64_t*)(void*)(s.data - 8), __ATOMIC_SEQ_CST);
 }
 
 // Called first in main by a program built with automatic drop.
