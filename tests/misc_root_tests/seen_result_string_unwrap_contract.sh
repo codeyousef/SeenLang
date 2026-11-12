@@ -64,7 +64,7 @@ for profile in fast release; do
             echo "FAIL: $fixture $profile lost the String payload layout" >&2
             exit 1
         }
-        rg --no-ignore -q 'call i64 @seen_length\(%SeenString ' "$ir_dir" || {
+        rg --no-ignore -q 'call i64 @(__seen_w64n\.)?seen_length\(%SeenString |= extractvalue %SeenString .*, 0 ; length inline' "$ir_dir" || {
             echo "FAIL: $fixture $profile omitted typed String.length" >&2
             exit 1
         }
@@ -82,7 +82,7 @@ for profile in fast release; do
         echo "FAIL: packaged readText $profile emitted ptr_length" >&2
         exit 1
     fi
-    rg --no-ignore -q 'call i64 @seen_length\(%SeenString ' "$ir_dir" || {
+    rg --no-ignore -q 'call i64 @(__seen_w64n\.)?seen_length\(%SeenString |= extractvalue %SeenString .*, 0 ; length inline' "$ir_dir" || {
         echo "FAIL: packaged readText $profile omitted typed String.length" >&2
         exit 1
     }
