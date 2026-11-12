@@ -419,6 +419,85 @@ fun emitArrayBasicMethodImpl(output: StringBuilder, regBox: Array<Int>,
         output.append("  call void @seen_arr_clear(ptr " + receiverReg + ")\n")
         return "0"
     }
+    let relocated = emitArrayRelocationMethodImpl(output, regBox, methodName,
+        receiverReg, hasStringElem, hasFloatElem, arg0Reg, arg1Reg,
+        arg1SeenType)
+    return relocated
+}
+
+///
+emitArrayRelocationMethodImpl — Array<T> insert, remove(i)/removeAt,
+truncate, reserve, tryReserve and drain. Elements move by bit copy; no
+element is dropped here (automatic drop handles truncate's tail before the
+call). Returns "" for anything else or a missing argument.
+///
+fun emitArrayRelocationMethodImpl(output: StringBuilder, regBox: Array<Int>,
+    methodName: String, receiverReg: String, hasStringElem: Bool,
+    hasFloatElem: Bool, arg0Reg: String, arg1Reg: String,
+    arg1SeenType: String) r: String {
+
+    if methodName == "drain" {
+        let drainedReg = getNextRegFn(regBox)
+        output.append("  " + drainedReg + " = call ptr @seen_arr_take(ptr " +
+            receiverReg + ")\n")
+        return drainedReg
+    }
+    if arg0Reg == "" { return "" }
+    if methodName == "insert" {
+        if arg1Reg == "" { return "" }
+        if hasStringElem {
+            output.append("  call void @seen_arr_insert_str(ptr " +
+                receiverReg + ", i64 " + arg0Reg + ", %SeenString " +
+                arg1Reg + ")\n")
+        } else if hasFloatElem {
+            let floatArgReg = coerceArrayFloatArgImpl(output, regBox,
+                arg1Reg, arg1SeenType)
+            output.append("  call void @seen_arr_insert_f64(ptr " +
+                receiverReg + ", i64 " + arg0Reg + ", double " +
+                floatArgReg + ")\n")
+        } else {
+            output.append("  call void @seen_arr_insert_i64(ptr " +
+                receiverReg + ", i64 " + arg0Reg + ", i64 " + arg1Reg +
+                ")\n")
+        }
+        return "0"
+    }
+    if methodName == "remove" or methodName == "removeAt" {
+        if arg1Reg != "" { return "" }
+        let removedReg = getNextRegFn(regBox)
+        if hasStringElem {
+            output.append("  " + removedReg +
+                " = call %SeenString @seen_arr_remove_at_str(ptr " +
+                receiverReg + ", i64 " + arg0Reg + ")\n")
+        } else if hasFloatElem {
+            output.append("  " + removedReg +
+                " = call double @seen_arr_remove_at_f64(ptr " +
+                receiverReg + ", i64 " + arg0Reg + ")\n")
+        } else {
+            output.append("  " + removedReg +
+                " = call i64 @seen_arr_remove_at_i64(ptr " + receiverReg +
+                ", i64 " + arg0Reg + ")\n")
+        }
+        return removedReg
+    }
+    if methodName == "truncate" {
+        output.append("  call void @seen_arr_truncate(ptr " + receiverReg +
+            ", i64 " + arg0Reg + ")\n")
+        return "0"
+    }
+    if methodName == "reserve" {
+        output.append("  call void @seen_arr_reserve(ptr " + receiverReg +
+            ", i64 " + arg0Reg + ")\n")
+        return "0"
+    }
+    if methodName == "tryReserve" {
+        let rawReg = getNextRegFn(regBox)
+        output.append("  " + rawReg + " = call i64 @seen_arr_try_reserve(ptr " +
+            receiverReg + ", i64 " + arg0Reg + ")\n")
+        let okReg = getNextRegFn(regBox)
+        output.append("  " + okReg + " = trunc i64 " + rawReg + " to i1\n")
+        return okReg
+    }
     return ""
 }
 

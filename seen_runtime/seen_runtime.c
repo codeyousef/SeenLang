@@ -4121,6 +4121,195 @@ void seen_arr_clear(SeenArray* arr) {
     if (arr) arr->len = 0;
 }
 
+// ---- relocation primitives (Array.insert, remove(i), truncate, reserve,
+// tryReserve, drain). Elements move by memmove: a move is a bit copy, so no
+// element is duplicated or dropped here. Dropping is the caller's business
+// (seen_arr_drop_range) and happens only in automatic-drop programs.
+
+// Grow the buffer so it holds at least `needed` elements. Returns 1 on
+// success, 0 when the size overflows or the allocation fails and
+// `may_fail` is set (the array is then unchanged).
+static int seen_arr_grow_to(SeenArray* arr, int64_t needed, int may_fail,
+    const char* context) {
+    if (arr->element_size <= 0) arr->element_size = (int64_t)sizeof(int64_t);
+    if (needed <= arr->cap) return 1;
+    int64_t new_cap = arr->cap < 8 ? 8 : arr->cap;
+    while (new_cap < needed) {
+        if (new_cap > INT64_MAX / 2) { new_cap = needed; break; }
+        new_cap *= 2;
+    }
+    if (new_cap > INT64_MAX / arr->element_size) {
+        if (may_fail) return 0;
+        seen_oom_abort(context, new_cap);
+    }
+    size_t old_sz = (size_t)arr->cap * (size_t)arr->element_size;
+    size_t new_sz = (size_t)new_cap * (size_t)arr->element_size;
+    if (may_fail) {
+        void* p = seen_array_buffer_try_realloc(arr, (int64_t)old_sz,
+            (int64_t)new_sz);
+        if (!p) return 0;
+        arr->data = p;
+    } else {
+        arr->data = seen_aligned_realloc_array(arr, old_sz, new_sz, new_cap,
+            context);
+    }
+    arr->cap = new_cap;
+    return 1;
+}
+
+// Open a gap of one element at idx (0 <= idx <= len) and return its address.
+static char* seen_arr_open_gap(SeenArray* arr, int64_t idx,
+    const char* context) {
+    if (!arr) { fprintf(stderr, "%s: NULL array\n", context); abort(); }
+    if (idx < 0 || idx > arr->len) seen_bounds_fail(idx, arr->len, context, 0);
+    if (arr->len == INT64_MAX) seen_oom_abort(context, arr->len);
+    seen_arr_grow_to(arr, arr->len + 1, 0, context);
+    char* base = (char*)arr->data;
+    size_t es = (size_t)arr->element_size;
+    memmove(base + ((size_t)idx + 1) * es, base + (size_t)idx * es,
+        (size_t)(arr->len - idx) * es);
+    arr->len++;
+    return base + (size_t)idx * es;
+}
+
+void seen_arr_insert_i64(SeenArray* arr, int64_t idx, int64_t val) {
+    char* slot = seen_arr_open_gap(arr, idx, "Array.insert");
+    if (arr->element_size == (int64_t)sizeof(int64_t)) {
+        memcpy(slot, &val, sizeof(int64_t));
+    } else if (val != 0) {
+        // Inline struct element: val points at the value to copy in.
+        memcpy(slot, (void*)(intptr_t)val, (size_t)arr->element_size);
+    } else {
+        memset(slot, 0, (size_t)arr->element_size);
+    }
+}
+
+void seen_arr_insert_f64(SeenArray* arr, int64_t idx, double val) {
+    char* slot = seen_arr_open_gap(arr, idx, "Array.insert");
+    memcpy(slot, &val, sizeof(double));
+}
+
+void seen_arr_insert_str(SeenArray* arr, int64_t idx, SeenString s) {
+    char* slot = seen_arr_open_gap(arr, idx, "Array.insert");
+    memcpy(slot, &s, sizeof(SeenString));
+}
+
+// Close the gap at idx (0 <= idx < len); the removed element was copied out
+// by the caller first.
+static void seen_arr_close_gap(SeenArray* arr, int64_t idx) {
+    char* base = (char*)arr->data;
+    size_t es = (size_t)arr->element_size;
+    memmove(base + (size_t)idx * es, base + ((size_t)idx + 1) * es,
+        (size_t)(arr->len - idx - 1) * es);
+    arr->len--;
+}
+
+int64_t seen_arr_remove_at_i64(SeenArray* arr, int64_t idx) {
+    if (!arr || idx < 0 || idx >= arr->len) {
+        seen_bounds_fail(idx, arr ? arr->len : 0, "Array.remove", 0);
+    }
+    int64_t val = 0;
+    memcpy(&val, (char*)arr->data + (size_t)idx * (size_t)arr->element_size,
+        sizeof(int64_t));
+    seen_arr_close_gap(arr, idx);
+    return val;
+}
+
+double seen_arr_remove_at_f64(SeenArray* arr, int64_t idx) {
+    int64_t bits = seen_arr_remove_at_i64(arr, idx);
+    double val;
+    memcpy(&val, &bits, sizeof(double));
+    return val;
+}
+
+SeenString seen_arr_remove_at_str(SeenArray* arr, int64_t idx) {
+    if (!arr || idx < 0 || idx >= arr->len) {
+        seen_bounds_fail(idx, arr ? arr->len : 0, "Array.remove", 0);
+    }
+    SeenString val;
+    memcpy(&val, (char*)arr->data + (size_t)idx * sizeof(SeenString),
+        sizeof(SeenString));
+    seen_arr_close_gap(arr, idx);
+    return val;
+}
+
+// Shorten to new_len elements (no-op when new_len >= len). The elements
+// past new_len are forgotten; automatic drop drops them first through
+// seen_arr_drop_range.
+void seen_arr_truncate(SeenArray* arr, int64_t new_len) {
+    if (!arr) return;
+    if (new_len < 0) new_len = 0;
+    if (new_len < arr->len) arr->len = new_len;
+}
+
+void seen_arr_reserve(SeenArray* arr, int64_t additional) {
+    if (!arr || additional <= 0) return;
+    if (arr->len > INT64_MAX - additional) seen_oom_abort("Array.reserve", additional);
+    seen_arr_grow_to(arr, arr->len + additional, 0, "Array.reserve");
+}
+
+// 1 when the capacity now covers len + additional, 0 when the request
+// cannot be met (the array is unchanged).
+int64_t seen_arr_try_reserve(SeenArray* arr, int64_t additional) {
+    if (!arr) return 0;
+    if (additional <= 0) return 1;
+    if (arr->len > INT64_MAX - additional) return 0;
+    return seen_arr_grow_to(arr, arr->len + additional, 1, "Array.tryReserve");
+}
+
+// Automatic drop: drop the elements at from..len-1, in ascending order,
+// and zero their slots. 8-byte handle elements go through drop_value (a
+// type's drop glue); String elements (16 bytes) release their count. Any
+// other element width holds no owned handles.
+void seen_arr_drop_range(SeenArray* arr, int64_t from,
+    void (*drop_value)(int64_t)) {
+    if (!arr || !arr->data) return;
+    if (from < 0) from = 0;
+    if (arr->element_size == (int64_t)sizeof(int64_t) && drop_value) {
+        int64_t* data = (int64_t*)arr->data;
+        for (int64_t i = from; i < arr->len; i++) {
+            int64_t v = data[i];
+            data[i] = 0;
+            if (v) drop_value(v);
+        }
+    } else if (arr->element_size == (int64_t)sizeof(SeenString) && !drop_value) {
+        SeenString* data = (SeenString*)arr->data;
+        for (int64_t i = from; i < arr->len; i++) {
+            SeenString s = data[i];
+            data[i].len = 0;
+            data[i].data = NULL;
+            seen_str_release(s);
+        }
+    }
+}
+
+// Array.drain(): a new array takes the elements and the buffer; the
+// receiver is left empty and usable (its next push allocates afresh).
+SeenArray* seen_arr_take(SeenArray* arr) {
+    SeenArray* out = (SeenArray*)seen_value_try_malloc(sizeof(SeenArray));
+    if (!out) seen_oom_abort("Array.drain header", sizeof(SeenArray));
+    if (!arr) {
+        out->len = 0;
+        out->cap = 0;
+        out->element_size = (int64_t)sizeof(int64_t);
+        out->data = NULL;
+        return out;
+    }
+    *out = *arr;
+    arr->len = 0;
+    arr->cap = 0;
+    arr->data = NULL;
+    return out;
+}
+
+// Drain iteration: the loop variable now owns element idx, so its slot is
+// cleared (only 8-byte handle slots hold owners).
+void seen_arr_forget_at(SeenArray* arr, int64_t idx) {
+    if (!arr || !arr->data || idx < 0 || idx >= arr->len) return;
+    if (arr->element_size != (int64_t)sizeof(int64_t)) return;
+    ((int64_t*)arr->data)[idx] = 0;
+}
+
 void seen_arr_release(SeenArray* arr) {
     if (!arr) return;
     if (arr->data) {

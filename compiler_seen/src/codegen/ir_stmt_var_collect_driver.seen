@@ -10,6 +10,7 @@ import codegen.ir_expr_type_driver.{inferExpressionTypeState, resolveLiteralMeth
 import codegen.ir_field_lookup_state.{getMethodReturnTypeState, getSeenFieldTypeState}
 import codegen.ir_infer_type.{inferStaticFactoryMethodTypeImpl}
 import codegen.ir_local_type_leaf_driver.{findVarTypeState}
+import codegen.ir_drop_glue.{dropGlueActive}
 import codegen.ir_stmt_decl.{shouldInferDeclarationInitializerTypeImpl, resolveDeclarationBaseTypeImpl, resolveLetStatementTypeImpl, classifyCollectedStatementKindImpl, shouldTraceCollectedDeclarationTypeImpl, resolveCollectedForInElementTypeImpl, buildForInIndexNameImpl}
 import codegen.ir_string_collect.{getBaseTypeNameImpl}
 
@@ -233,6 +234,13 @@ fun collectStmtVarsState(stmt: StatementNode, varNames: Array<String>,
                 forInElemType)
             let forInIdxName = buildForInIndexNameImpl(stmt.variableName)
             appendCollectedDeclarationWithGlobalStateImpl(forInIdxName, "Int")
+            if dropGlueActive() and forInExprKind == "MethodCall" and
+                stmt.expression.callee == "drain" and
+                stmt.expression.arguments.length() == 0 {
+                // Slot of the drained array (automatic drop, F7b).
+                appendCollectedDeclarationWithGlobalStateImpl(
+                    "__forin_drain_" + stmt.variableName, "Int")
+            }
         }
         collectVariableDeclarationsState(stmt.loopBody, varNames, varTypes,
             stringConstants)
