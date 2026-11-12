@@ -1,0 +1,75 @@
+// Automatic drop (FEL-3118) with take, replace and swap (design O6): the old
+// value is handed to the caller (take, replace) or to the other place
+// (swap), so the write never drops it; everything is still dropped exactly
+// once at scope exit. No manual free; every round returns to the baseline.
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+class Node {
+    var value: Int
+    var next: Node?
+}
+
+class Slot {
+    var item: Node
+}
+
+fun maybeNode(value: Int) r: Node? {
+    if value > 0 {
+        return Node{value: value, next: null}
+    }
+    return null
+}
+
+fun takeRound(seed: Int) r: Int {
+    let head = Node{value: 1, next: null}
+    head.next = maybeNode(seed + 1)
+    let taken = take(head.next)
+    var total = 0
+    if taken != null { total = total + taken.unwrap().value }
+    if head.next == null { total = total + 1 }
+    return total
+}
+
+fun replaceRound(seed: Int) r: Int {
+    let slot = Slot{item: Node{value: seed, next: null}}
+    let old = replace(slot.item, Node{value: seed + 1, next: null})
+    var local = Node{value: 7, next: null}
+    let previous = replace(local, Node{value: 8, next: null})
+    return old.value + slot.item.value + previous.value + local.value
+}
+
+fun swapRound(seed: Int) r: Int {
+    let one = Slot{item: Node{value: 1, next: null}}
+    let two = Slot{item: Node{value: 2, next: null}}
+    swap(one.item, two.item)
+    var left = Node{value: 3, next: null}
+    var right = Node{value: 4, next: null}
+    swap(left, right)
+    if one.item.value != 2 or two.item.value != 1 { return -1000 }
+    if left.value != 4 or right.value != 3 { return -1000 }
+    return one.item.value + left.value + seed
+}
+
+fun main() r: Int {
+    var checksum = takeRound(1) + replaceRound(1) + swapRound(1)
+    let baseline = seen_memory_used_bytes()
+    var iteration = 0
+    while iteration < 1000 {
+        let t = takeRound(iteration)
+        let r = replaceRound(iteration)
+        let s = swapRound(iteration)
+        if s < 0 {
+            println("FAIL: swap did not exchange the two places")
+            return 1
+        }
+        if seen_memory_used_bytes() != baseline {
+            println("FAIL: take, replace or swap leaked or freed a value twice")
+            return 2
+        }
+        checksum = checksum + t + r + s
+        iteration = iteration + 1
+    }
+    if checksum == 0 { return 3 }
+    println("PASS: take, replace and swap hand values on and drop each exactly once")
+    return 0
+}

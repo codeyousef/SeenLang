@@ -3,6 +3,8 @@
 import codegen.source_coverage_state.{boundsSiteDebugAssertEnabled}
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
+import codegen.ir_drop_glue.{dropTempMark}
+import codegen.ir_autofree_state.{dropAfterCallState}
 import codegen.ir_call_builtin_plan.{planMetaBuiltinCallImpl}
 import codegen.ir_call_comptime_param.{applyComptimeParamSpecializationState}
 import codegen.ir_call_implicit_this_driver.{tryGenerateImplicitThisCallState}
@@ -52,6 +54,7 @@ fun generateCallWithGlobalState(ctx: CodegenLoweringContext,
     varNames: Array<String>, varRegs: Array<String>,
     varTypes: Array<String>, stringConstants: Array<String>) r: String {
 
+    let dropCallTempMark = dropTempMark()
     let result = generateCallState(ctx, output, expr, varNames, varRegs,
         varTypes, stringConstants, boundsSiteDebugAssertEnabled(),
         getFeatureBoundsCheckLabelCountImpl(),
@@ -62,6 +65,10 @@ fun generateCallWithGlobalState(ctx: CodegenLoweringContext,
         getFeatureEnumVariantFieldCountsImpl(),
         getFeatureEnumVariantCountImpl())
     setFeatureBoundsCheckLabelCountImpl(result.boundsCheckLabelCount)
+    // Moves required by the callee's conventions, then the temporaries
+    // that were only lent to it (nothing unless drop mode is on).
+    dropAfterCallState(ctx, output, expr, varNames, dropCallTempMark,
+        isLoweringBlockTerminated(ctx))
     return result.resultReg
 }
 

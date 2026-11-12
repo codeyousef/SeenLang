@@ -1,0 +1,81 @@
+// Every argument expression is evaluated exactly once, on every call path.
+// Map methods on a local map used to evaluate each argument twice (once for
+// a fast path that then gave up, once for the generic dispatch), so any
+// argument with a side effect ran twice.
+var g_count: Int = 0
+
+class Counter {
+    var total: Int
+
+    fun add(amount: Int) r: Int {
+        this.total = this.total + amount
+        return this.total
+    }
+
+    fun next(amount: Int) r: Counter {
+        return Counter{total: this.total + amount}
+    }
+}
+
+fun tick(value: Int) r: Int {
+    g_count = g_count + 1
+    return value
+}
+
+fun tickText(own value: String) r: String {
+    g_count = g_count + 1
+    println("argument evaluated: " + value)
+    return value
+}
+
+fun plain(a: Int, b: Int) r: Int {
+    return a + b
+}
+
+fun expect(label: String, expected: Int) r: Int {
+    if g_count != expected {
+        println("FAIL: " + label + " evaluated its arguments " +
+            g_count.toString() + " times, expected " + expected.toString())
+        g_count = 0
+        return 1
+    }
+    g_count = 0
+    return 0
+}
+
+fun main() r: Int {
+    var failures = 0
+    g_count = 0
+    plain(tick(1), tick(2))
+    failures = failures + expect("plain call", 2)
+    let counter = Counter{total: 0}
+    counter.add(tick(1))
+    failures = failures + expect("method call", 1)
+    counter.next(tick(1)).add(tick(2))
+    failures = failures + expect("chained call", 2)
+    let byId = HashMap<Int, Int>()
+    byId.insert(tick(1), tick(2))
+    failures = failures + expect("map insert (Int keys)", 2)
+    let byName = HashMap<String, Int>()
+    byName.insert(tickText("key"), tick(3))
+    failures = failures + expect("map insert (String keys)", 2)
+    byId.get(tick(1))
+    failures = failures + expect("map get", 1)
+    byId.containsKey(tick(1))
+    failures = failures + expect("map containsKey", 1)
+    let numbers = Array<Int>()
+    numbers.push(tick(4))
+    failures = failures + expect("array push", 1)
+    let text = "abcdef"
+    text.substring(tick(0), tick(2))
+    failures = failures + expect("string method", 2)
+    let vec = Vec<Int>()
+    vec.push(tick(5))
+    failures = failures + expect("vec push", 1)
+    let tree = BTreeMap<Int, Int>()
+    tree.insert(tick(1), tick(2))
+    failures = failures + expect("btreemap insert", 2)
+    if failures != 0 { return 1 }
+    println("PASS: every call argument is evaluated exactly once")
+    return 0
+}

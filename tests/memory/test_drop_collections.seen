@@ -1,0 +1,126 @@
+// Automatic drop (FEL-3118) of the runtime-native collections Vec, BTreeMap,
+// LinkedList and Map: storage is released and every owned value dropped.
+// Consuming operations (pop, remove, popFront, popBack) hand the caller an
+// owner, which is dropped too. No manual free; rounds return to baseline.
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+class Entry {
+    var value: Int
+    var tags: Array<Int>
+}
+
+fun makeEntry(seed: Int) r: Entry {
+    let tags = Array<Int>()
+    tags.push(seed)
+    return Entry{value: seed, tags: tags}
+}
+
+fun vecRound(seed: Int) r: Int {
+    let entries = Vec<Entry>()
+    var i = 0
+    while i < 20 {
+        let entry = makeEntry(seed + i)
+        entries.push(entry)
+        i = i + 1
+    }
+    let popped = entries.pop()
+    entries.pop()
+    let numbers = Vec<Int>()
+    numbers.push(seed)
+    let words = Vec<String>()
+    words.push("word")
+    return entries.len() + popped.value + numbers.len() + words.len()
+}
+
+fun treeRound(seed: Int) r: Int {
+    let byId = BTreeMap<Int, Entry>()
+    var i = 0
+    while i < 20 {
+        let entry = makeEntry(seed + i)
+        byId.insert(i, entry)
+        i = i + 1
+    }
+    let removed: Entry? = byId.remove(3)
+    byId.remove(4)
+    let byName = BTreeMap<String, Entry>()
+    let first = makeEntry(seed)
+    byName.insert("first", first)
+    let labels = BTreeMap<String, String>()
+    labels.insert("a", "b")
+    var total = byId.size() + byName.size() + labels.size()
+    if removed != null { total = total + 1 }
+    return total
+}
+
+fun listRound(seed: Int) r: Int {
+    let list = LinkedList<Entry>()
+    var i = 0
+    while i < 20 {
+        let entry = makeEntry(seed + i)
+        list.pushBack(entry)
+        i = i + 1
+    }
+    let front: Entry? = list.popFront()
+    list.popBack()
+    let words = LinkedList<String>()
+    words.pushBack("word")
+    var total = list.size() + words.size()
+    if front != null { total = total + 1 }
+    return total
+}
+
+fun mapRound(seed: Int) r: Int {
+    let byId = HashMap<Int, Entry>()
+    var i = 0
+    while i < 20 {
+        let entry = makeEntry(seed + i)
+        byId.insert(i, entry)
+        i = i + 1
+    }
+    let removed: Entry? = byId.remove(5)
+    byId.remove(6)
+    let counts = HashMap<Int, Int>()
+    counts.insert(1, seed)
+    counts.insert(2, seed)
+    counts.remove(1)
+    let gone: Int? = counts.remove(2)
+    if gone != null { counts.insert(3, seed) }
+    let viaMap = Map<Int, Entry>()
+    let one = makeEntry(seed)
+    viaMap.put(1, one)
+    var total = byId.size() + viaMap.size()
+    if removed != null { total = total + 1 }
+    return total
+}
+
+fun main() r: Int {
+    var checksum = vecRound(1) + treeRound(1) + listRound(1) + mapRound(1)
+    let baseline = seen_memory_used_bytes()
+    var iteration = 0
+    while iteration < 500 {
+        checksum = checksum + vecRound(iteration)
+        if seen_memory_used_bytes() != baseline {
+            println("FAIL: a Vec or its elements were not dropped")
+            return 1
+        }
+        checksum = checksum + treeRound(iteration)
+        if seen_memory_used_bytes() != baseline {
+            println("FAIL: a BTreeMap or its values were not dropped")
+            return 2
+        }
+        checksum = checksum + listRound(iteration)
+        if seen_memory_used_bytes() != baseline {
+            println("FAIL: a LinkedList or its values were not dropped")
+            return 3
+        }
+        checksum = checksum + mapRound(iteration)
+        if seen_memory_used_bytes() != baseline {
+            println("FAIL: a map, a removed value or Map storage was not dropped")
+            return 4
+        }
+        iteration = iteration + 1
+    }
+    if checksum == 0 { return 5 }
+    println("PASS: automatic drop of Vec, BTreeMap, LinkedList, Map and consumed elements restores the baseline")
+    return 0
+}

@@ -2,6 +2,9 @@
 
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
+import codegen.ir_drop_glue.{dropGlueActive, dropTempMark}
+import codegen.ir_lowering_context_bridge.{beginMethodArgumentScope, endMethodArgumentScope}
+import codegen.ir_autofree_state.{dropMoveStructLiteralFieldsState, dropMoveExprListCtxState, dropTryManualFreeState, dropAfterUserFreeState, dropAfterMethodCallState}
 import codegen.ir_array_literal_driver.{generateArrayLiteralState}
 import codegen.ir_await_driver.{generateAwaitExpressionState}
 import codegen.ir_binary_driver.{generateBinaryState}
@@ -171,11 +174,16 @@ fun generateConstructionExpressionState(ctx: CodegenLoweringContext,
     stringConstants: Array<String>, state: ExpressionDriverState) r: String {
 
     if expr.kind == "StructLiteral" {
-        return generateStructLiteralState(ctx, output, expr, varNames,
-            varTypes, stringConstants)
+        let structLiteralReg = generateStructLiteralState(ctx, output, expr,
+            varNames, varTypes, stringConstants)
+        // O2: owners stored into a literal move into it.
+        dropMoveStructLiteralFieldsState(ctx, output, expr, varNames)
+        return structLiteralReg
     }
     if expr.kind == "ArrayLiteral" {
-        return generateArrayLiteralState(ctx, output, expr)
+        let arrayLiteralReg = generateArrayLiteralState(ctx, output, expr)
+        dropMoveExprListCtxState(ctx, output, expr.arguments, varNames)
+        return arrayLiteralReg
     }
     if expr.kind == "StringInterpolation" {
         return generateStringInterpolationState(ctx, output, expr, varNames,
@@ -246,6 +254,31 @@ fun generateSpecialExpressionState(ctx: CodegenLoweringContext,
     return ""
 }
 
+fun generateMethodCallWithDropState(ctx: CodegenLoweringContext,
+    output: StringBuilder, expr: ParserExpressionNode,
+    varNames: Array<String>, varRegs: Array<String>,
+    varTypes: Array<String>, stringConstants: Array<String>) r: String {
+
+    if not dropGlueActive() {
+        return generateMethodCallState(ctx, output, expr, varNames, varRegs,
+            varTypes, stringConstants)
+    }
+    // D5: free() on an owner local is an early drop.
+    let manualFree = dropTryManualFreeState(ctx, output, expr, varNames)
+    if manualFree == 1 {
+        return "0"
+    }
+    let methodTempMark = dropTempMark()
+    let methodCallReg = generateMethodCallState(ctx, output, expr,
+        varNames, varRegs, varTypes, stringConstants)
+    if manualFree == 2 {
+        dropAfterUserFreeState(output, expr, varNames)
+    }
+    dropAfterMethodCallState(ctx, output, expr, varNames, varTypes,
+        methodTempMark, isLoweringBlockTerminated(ctx))
+    return methodCallReg
+}
+
 fun generateExpressionState(ctx: CodegenLoweringContext,
     output: StringBuilder, expr: ParserExpressionNode,
     varNames: Array<String>, varRegs: Array<String>,
@@ -289,8 +322,11 @@ fun generateExpressionState(ctx: CodegenLoweringContext,
         return callReg
     }
     if expr.kind == "MethodCall" {
-        return generateMethodCallState(ctx, output, expr, varNames, varRegs,
-            varTypes, stringConstants)
+        beginMethodArgumentScope(expr.arguments)
+        let methodResult = generateMethodCallWithDropState(ctx, output, expr,
+            varNames, varRegs, varTypes, stringConstants)
+        endMethodArgumentScope()
+        return methodResult
     }
     if expr.kind == "MemberAccess" {
         return generateMemberAccessState(ctx, output, expr, varNames,

@@ -1,0 +1,68 @@
+// Automatic drop (FEL-3118, design D4): a field that owns the same type
+// (next: Node?) is released by a loop, so a 10-million-node list drops with
+// constant stack. A recursive drop would overflow the stack long before.
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+class Node {
+    var value: Int
+    var next: Node?
+}
+
+class Cell<T> {
+    var item: T
+    var next: Cell<T>?
+}
+
+class Payload {
+    var id: Int
+}
+
+fun buildList(count: Int) r: Node {
+    var head = Node{value: 0, next: null}
+    var i = 1
+    while i < count {
+        let node = Node{value: i, next: head}
+        head = node
+        i = i + 1
+    }
+    return head
+}
+
+fun buildCells(count: Int) r: Cell<Payload> {
+    var head = Cell<Payload>{item: Payload{id: 0}, next: null}
+    var i = 1
+    while i < count {
+        let cell = Cell<Payload>{item: Payload{id: i}, next: head}
+        head = cell
+        i = i + 1
+    }
+    return head
+}
+
+fun listRound(count: Int) r: Int {
+    let list = buildList(count)
+    return list.value
+}
+
+fun cellRound(count: Int) r: Int {
+    let cells = buildCells(count)
+    return cells.item.id
+}
+
+fun main() r: Int {
+    var checksum = listRound(10) + cellRound(10)
+    let baseline = seen_memory_used_bytes()
+    checksum = checksum + listRound(10000000)
+    if seen_memory_used_bytes() != baseline {
+        println("FAIL: the 10-million-node list was not fully dropped")
+        return 1
+    }
+    checksum = checksum + cellRound(1000000)
+    if seen_memory_used_bytes() != baseline {
+        println("FAIL: the generic chain was not fully dropped")
+        return 2
+    }
+    if checksum == 0 { return 3 }
+    println("PASS: a 10-million-node list and a generic chain drop iteratively")
+    return 0
+}

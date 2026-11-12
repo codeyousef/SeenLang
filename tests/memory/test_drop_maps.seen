@@ -1,0 +1,50 @@
+// Automatic drop (FEL-3118) of HashMap<K, V>: the map storage is released and
+// every owned value it holds is dropped. Values passed to insert move into
+// the map. No manual free; every round must return to the baseline.
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+class Entry {
+    var value: Int
+    var tags: Array<Int>
+}
+
+fun makeEntry(seed: Int) r: Entry {
+    let tags = Array<Int>()
+    tags.push(seed)
+    return Entry{value: seed, tags: tags}
+}
+
+fun mapRound(seed: Int) r: Int {
+    let byId = HashMap<Int, Entry>()
+    var i = 0
+    while i < 40 {
+        let entry = makeEntry(seed + i)
+        byId.insert(i, entry)
+        i = i + 1
+    }
+    let byName = HashMap<String, Entry>()
+    let first = makeEntry(seed)
+    byName.insert("first", first)
+    let second = makeEntry(seed + 1)
+    byName.insert("second", second)
+    let counts = HashMap<Int, Int>()
+    counts.insert(1, seed)
+    return byId.size() + byName.size() + counts.size()
+}
+
+fun main() r: Int {
+    var checksum = mapRound(1)
+    let baseline = seen_memory_used_bytes()
+    var iteration = 0
+    while iteration < 500 {
+        checksum = checksum + mapRound(iteration)
+        if seen_memory_used_bytes() != baseline {
+            println("FAIL: a map or the values it owns were not dropped")
+            return 1
+        }
+        iteration = iteration + 1
+    }
+    if checksum == 0 { return 2 }
+    println("PASS: automatic drop of HashMap storage and values restores the baseline")
+    return 0
+}

@@ -111,7 +111,13 @@ fun emitAsyncCoroutineEpilogueImpl(output: StringBuilder, regBox: Array<Int>, bl
     output.append("\n" + cleanupLabel + ":\n")
     let coroMemReg = getNextRegFn(regBox)
     output.append("  " + coroMemReg + " = call ptr @llvm.coro.free(token " + coroId + ", ptr " + coroHdl + ")\n")
-    output.append("  call void @free(ptr " + coroMemReg + ")\n")
+    // The frame came from seen_checked_malloc(llvm.coro.size): release it
+    // through the matching region-aware, budget-accounted entry point.
+    let coroFreeSizeReg = getNextRegFn(regBox)
+    let coroFreeSize64Reg = getNextRegFn(regBox)
+    output.append("  " + coroFreeSizeReg + " = call i32 @llvm.coro.size.i32()\n")
+    output.append("  " + coroFreeSize64Reg + " = zext i32 " + coroFreeSizeReg + " to i64\n")
+    output.append("  call void @seen_checked_free(ptr " + coroMemReg + ", i64 " + coroFreeSize64Reg + ")\n")
     output.append("  br label %" + suspendLabel + "\n")
 
     output.append("\n" + suspendLabel + ":\n")
