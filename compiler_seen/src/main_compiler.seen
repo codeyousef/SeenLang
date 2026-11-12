@@ -8205,6 +8205,27 @@ fun safetyModuleLabel(nativeIdentity: String, modulePath: String) r: String {
     return modulePath.substring(start, modulePath.length())
 }
 
+// FEL-3121: CPU for the per-module optimizer, matching llc's -mcpu choice.
+// Without it the optimizer models a generic x86-64: the unroller and the
+// vectorizers pick shapes the post-link SLP pass then rejects (spectral_norm
+// stayed scalar while Rust's code divided eight lanes at a time).
+fun moduleOptCpuOption(targetCpu: String, simdPolicy: String,
+    crossTarget: String) r: String {
+
+    if crossTarget != "" { return "" }
+    if simdPolicy == "none" { return "" }
+    if targetCpu == "" or targetCpu == "native" { return " -mcpu=native" }
+    if targetCpu.startsWith("x86-64") {
+        let machine: CommandResult = runCommand("uname -m")
+        if commandWasSuccessful(machine) and
+            (machine.output.contains("arm64") or
+            machine.output.contains("aarch64")) {
+            return " -mcpu=native"
+        }
+    }
+    return " -mcpu=" + targetCpu
+}
+
 // Multiply-add fusion changes rounded results, so code generation fuses only
 // under --fast-math; `@fast_math` functions carry per-instruction flags.
 fun fpContractLlcOption() r: String {
@@ -15605,6 +15626,10 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
         let pgoOptFlags = buildPgoOptFlags(pgoMode, pgoPath)
         // Bitcode handed to ThinLTO must not already contain post-link CG
         // profile flags: LLD produces those at its own post-link phase.
+        // The per-module optimizer sees the same CPU as code generation, so
+        // its unrolling and the later ThinLTO SLP pass see real vector costs.
+        let moduleOptCpuFlag = moduleOptCpuOption(targetCpu, simdPolicy,
+            normalizedCrossTarget)
         var moduleDefaultPipeline = "default"
         if pgoMode != "" and g_ltoMode == "thin" and g_fastMode == 0 and
             g_picMode == 0 and moduleInstrumentationFlags == "" {
@@ -15655,7 +15680,8 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
             let objFile = moduleTempPath(compileTempDir, midx, ".o")
 
             var moduleOptCmd = llvmOptScriptTool + " -passes='" +
-                optPasses + "'" + optInternalize + " -inline-threshold=" +
+                optPasses + "'" + optInternalize + moduleOptCpuFlag +
+                " -inline-threshold=" +
                 optThreshold + " -S " + mainCompilerShellQuote(llFile) +
                 " -o " + mainCompilerShellQuote(optFile) + pgoOptFlags
             var androidClangOptLevel = "-O3"

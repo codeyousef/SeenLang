@@ -1,0 +1,53 @@
+// FEL-3121: a method returning `T?` hands back either a stored object (boxed
+// into the `T?`) or null; callers read it through ==, smart casts, ?. and ?:.
+// (A borrowed result, `r: borrow User?`, uses the same representation.)
+class User {
+    var name: String
+    var visits: Int
+}
+
+class Users {
+    var ids: Array<Int>
+    var entries: Array<User>
+
+    fun get(id: Int) r: User? {
+        var i = 0
+        while i < this.ids.length() {
+            if this.ids[i] == id {
+                return this.entries[i]
+            }
+            i = i + 1
+        }
+        return null
+    }
+
+    fun add(id: Int, user: User) r: Void {
+        this.ids.push(id)
+        this.entries.push(user)
+    }
+}
+
+fun main() r: Int {
+    let users = Users{ ids: Array<Int>(), entries: Array<User>() }
+    users.add(7, User{ name: "ada", visits: 3 })
+    users.add(9, User{ name: "bob", visits: 5 })
+    let found = users.get(9)
+    if found != null {
+        found.visits = found.visits + 1
+        println("found: " + found.name + " " + found.visits.toString())
+    }
+    let missing = users.get(4)
+    if missing == null {
+        println("missing: null")
+    }
+    let fallback = User{ name: "guest", visits: 0 }
+    let chosen = missing ?: fallback
+    println("chosen: " + chosen.name)
+    let visits = users.get(7)?.visits
+    println("visits: " + visits.toString())
+    let again = users.get(9)
+    if again != null {
+        println("stored: " + again.visits.toString())
+    }
+    return 0
+}
