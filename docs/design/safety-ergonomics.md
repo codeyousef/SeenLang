@@ -717,6 +717,15 @@ lines longer on `doubly_linked_list` (the `Pool` field and `destroy` call of
 Seen's one-line `if let ... else` and headers whose defaults replace Kotlin's
 body initializers.
 
+Compiled with the `safety/concise` compiler (no links, so `Link<T>` was
+replaced by `T` and `link(x)` by `x` in a scratch copy): `two_mut_elements`,
+`method_during_iteration`, `callback_mutating_state` (callback types without
+`ref`), `cache_ref_while_insert`, `graph_cycles` and `observer` print the
+expected checksum. `doubly_linked_list` and `entities_cross_refs` need `Pool`
+and `if let`; `tree_parent_pointers` crashes on `p != null` for a null class
+field and `self_referential` hits an array-literal element codegen bug; both
+also fail with the pre-change compiler and are not caused by the new forms.
+
 ## 7. Implementation plan
 
 Parallel work items, each small enough to start now. "Stub" means the
