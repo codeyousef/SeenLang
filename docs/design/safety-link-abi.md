@@ -402,6 +402,33 @@ The cause is footprint: 192 MB of slots against 128 MB of array, and the
 96 MB cache holds more of the array. Rust's `Rc<RefCell<Node>>` (at least 40
 bytes per node) has a larger footprint than either.
 
+Run-to-run variance (15 runs each, shuffled 1M nodes, median / min-max,
+ns/hop). The benchmark also reports, per run, how much of the walked memory
+sits on transparent huge pages. "24-byte pointer" is an unchecked walk over
+24-byte pool nodes: the link footprint without the check.
+
+| Placement | Array + index | Pool pointer | 24-byte pointer | Link | Link memory on huge pages |
+|---|---|---|---|---|---|
+| cpu 2 (96 MB L3) | 12.9 / 12.9-12.9 | 15.9 / 15.9-16.0 | 17.7 / 17.7-17.8 | 13.2 / 13.2-13.3 | all touched memory, every run |
+| cpu 14 (32 MB L3, shared) | 12.2 / 12.1-13.5 | 17.0 / 15.8-21.1 | 49.7 / 38-65 | 31.4 / 13.1-61.9 | same |
+| unpinned | 12.4 / 12.1-17.4 | 17.1 / 15.9-45.7 | 46.3 / 36-84 | 39.6 / 13.9-64.7 | same |
+| cpu 14, 512K nodes (12 MB) | 11.7 / 11.7-11.8 | 13.0 / 12.9-13.1 | 13.7 / 13.6-16.7 | 12.0 / 12.0-12.5 | same |
+| cpu 2, huge pages denied | 16.2 / 16.2-16.3 | 16.0 / 15.9-16.0 | 17.7 / 17.7-17.8 | 18.2 / 18.2-18.3 | none |
+
+The swing reported from compiled Seen (median 32 against 21 for plain
+references) is the L3 capacity cliff on the 32 MB die, not huge pages.
+- Huge pages back all touched link memory in every run.
+- The unchecked walk with the same 24-byte footprint swings even more.
+- Halving the list removes the swing on the same core.
+- With huge pages denied the walk is slower (18.2) but steady.
+
+24 MB of link slots sits close to a 32 MB L3 that other processes on the die
+compete for; 16 MB of array or 16-byte pool nodes does not. 24 bytes is the
+floor for a 16-byte payload with an 8-byte header, and Rust's generational
+equivalent (`slotmap`, a 4-byte version next to each value) also uses
+24-byte slots for a 16-byte value. Compare link benchmarks pinned to one
+core, or against the 24-byte pointer control.
+
 Operations (`tests/compiler_regressions/seen_link_bench.c`, ns/op, unpinned
 run inside the capped regression script):
 
