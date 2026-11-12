@@ -190,22 +190,25 @@ for fixture in "$FIXTURES"/happy/*.seen; do
         fail "$name: printed '$actual', expected '$expected'"
 done
 
-# An inferred borrowed result bound with `let` is never freed by the caller:
+# An inferred borrowed result bound with `let` is never freed by the caller,
+# and a generic value stored by an inferred-own parameter is freed once:
 # no double free or use after free under AddressSanitizer. Leak detection is
 # off: without automatic drop (safety/drop) owned values are not freed yet.
-if ! run_compiler compile "$FIXTURES/happy/accessor_results.seen" \
-    "$WORK_DIR/accessor_asan.bin" --sanitize=address --no-cache \
-    >"$WORK_DIR/accessor_asan.compile" 2>&1; then
-    tail -n 30 "$WORK_DIR/accessor_asan.compile" >&2
-    fail "accessor_results does not compile with --sanitize=address"
-fi
-status=0
-ASAN_OPTIONS=detect_leaks=0 timeout 60s "$WORK_DIR/accessor_asan.bin" \
-    >"$WORK_DIR/accessor_asan.run" 2>&1 ||
-    status=$?
-[ "$status" -eq 0 ] && ! grep -q 'AddressSanitizer' "$WORK_DIR/accessor_asan.run" ||
-    { cat "$WORK_DIR/accessor_asan.run" >&2
-    fail "accessor_results is not clean under AddressSanitizer"; }
+for asan_name in accessor_results generic_stores; do
+    if ! run_compiler compile "$FIXTURES/happy/$asan_name.seen" \
+        "$WORK_DIR/$asan_name.asan" --sanitize=address --no-cache \
+        >"$WORK_DIR/$asan_name.asan.compile" 2>&1; then
+        tail -n 30 "$WORK_DIR/$asan_name.asan.compile" >&2
+        fail "$asan_name does not compile with --sanitize=address"
+    fi
+    status=0
+    ASAN_OPTIONS=detect_leaks=0 timeout 60s "$WORK_DIR/$asan_name.asan" \
+        >"$WORK_DIR/$asan_name.asan.run" 2>&1 || status=$?
+    [ "$status" -eq 0 ] && ! grep -q 'AddressSanitizer' \
+        "$WORK_DIR/$asan_name.asan.run" || {
+        cat "$WORK_DIR/$asan_name.asan.run" >&2
+        fail "$asan_name is not clean under AddressSanitizer"; }
+done
 
 # The inferred linkable set (E7).
 timeout 60 "$BORROW_DRIVER" --summary "$FIXTURES/linkable/link_targets.seen" \
