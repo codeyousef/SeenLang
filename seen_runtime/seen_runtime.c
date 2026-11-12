@@ -12745,7 +12745,85 @@ void LinkedList_clear_str(void* llPtr) {
 
 // ============================================================================
 // Thread Sleep / Yield
-// =====================================================================static void* seen_thread_runner(void* raw) {
+// ============================================================================
+
+// Sleep the current thread for `ms` milliseconds.
+void __ThreadSleep(int64_t ms) {
+#ifdef _WIN32
+    Sleep((DWORD)ms);
+#else
+    struct timespec ts;
+    ts.tv_sec  = ms / 1000;
+    ts.tv_nsec = (ms % 1000) * 1000000L;
+    nanosleep(&ts, NULL);
+#endif
+}
+
+// ============================================================================
+// Async Runtime Support
+// ============================================================================
+
+// Yield the current thread to the OS scheduler.
+// Used by the async runtime to avoid busy-waiting when no tasks are ready.
+void __thread_yield(void) {
+#ifdef _WIN32
+    SwitchToThread();
+#else
+    sched_yield();
+#endif
+}
+
+// __ThreadYield is the Seen-facing name; __thread_yield is the legacy internal name.
+void __ThreadYield(void) {
+#ifdef _WIN32
+    SwitchToThread();
+#else
+    sched_yield();
+#endif
+}
+
+// Return an opaque thread ID for the current thread.
+int64_t __ThreadCurrent(void) {
+#ifdef _WIN32
+    return (int64_t)GetCurrentThreadId();
+#else
+    return (int64_t)(uintptr_t)pthread_self();
+#endif
+}
+
+// ============================================================================
+// Raw Thread Create / Join (low-level, for internal compiler use)
+// ============================================================================
+
+typedef struct {
+    int64_t (*fn)(int64_t);
+    int64_t arg;
+} SeenThreadArg;
+
+// FEL-3116: thread-local globals. Each module with unsynchronised mutable
+// globals registers one initializer from a process constructor; every thread
+// the runtime starts runs them before user code, so its copies start from the
+// globals' initializers. Registration happens before main, single-threaded.
+#define SEEN_THREAD_INITIALIZERS_MAX 4096
+static void (*seen_thread_initializers[SEEN_THREAD_INITIALIZERS_MAX])(void);
+static int64_t seen_thread_initializer_count = 0;
+
+void seen_register_thread_initializer(void (*initializer)(void)) {
+    if (!initializer) return;
+    if (seen_thread_initializer_count >= SEEN_THREAD_INITIALIZERS_MAX) {
+        fprintf(stderr, "seen: too many thread-local global initializers\n");
+        abort();
+    }
+    seen_thread_initializers[seen_thread_initializer_count++] = initializer;
+}
+
+void seen_run_thread_initializers(void) {
+    for (int64_t i = 0; i < seen_thread_initializer_count; i++) {
+        seen_thread_initializers[i]();
+    }
+}
+
+static void* seen_thread_runner(void* raw) {
     SeenThreadArg* a = (SeenThreadArg*)raw;
     seen_run_thread_initializers();
     a->fn(a->arg);

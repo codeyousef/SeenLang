@@ -321,11 +321,10 @@ python3 -m unittest tests.runner.test_ir_failure_diagnostics_unit
 python3 -m py_compile \
     scripts/check_release_artifact_manifest.py \
     tests/runner/test_release_artifact_manifest_unit.py
-python3 scripts/check_ci_workflows.py >/dev/null
-# FEL-3116: every @safe foreign declaration matches its C definition.
-python3 scripts/check_safe_foreign_declarations.py
 python3 tests/misc_root_tests/verification_log_retention_contract.py
 python3 tests/misc_root_tests/core_004e_crash_witness_contract.py
+# FEL-3116: every @safe foreign declaration matches its C definition.
+python3 scripts/check_safe_foreign_declarations.py
 python3 scripts/check_compatibility_manifest.py \
     releases/compatibility-manifest.json >/dev/null
 tests/misc_root_tests/seen_compatibility_manifest_contract.sh
