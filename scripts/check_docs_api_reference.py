@@ -104,7 +104,6 @@ def check_api_module_coverage(errors: list[str]) -> None:
         "graphics.md",
         "input.md",
         "memory.md",
-        "net.md",
         "platform.md",
         "scripting.md",
         "security.md",
