@@ -23,6 +23,8 @@ import codegen.ir_special_expr_infer.{inferIndexAccessExprTypeImpl, inferKnownAr
 import codegen.ir_type_tables.{inferFieldTypeFallback, inferIndexElementType, resolveTryPropagateTypeImpl}
 import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl}
 import codegen.ir_field_lookup_state.{getMethodReturnTypeState}
+import typechecker.ownership_rules.{ownershipIntrinsicCallKind, ownershipIntrinsicCandidate}
+import codegen.ir_decl_registry.{isOwnershipOperationSymbolImpl}
 
 var g_genericCallInferenceDepth = 0
 
@@ -483,9 +485,48 @@ fun inferSpecialExprTypeLocalState(expr: ParserExpressionNode,
         arrayLiteralType, stringInterpolationType, unaryType, awaitType,
         nullishSpecialType, branchingSpecialType, fixedSpecialType)
 }
+// The compiler-known ownership operation a call performs (design O6), or
+// 0: decided by the shared kernel predicate, with the callees codegen would
+// resolve for this call (local function value, module function, generic
+// function, method of the enclosing class) as the visible user callee.
+fun codegenOwnershipIntrinsicKind(expr: ParserExpressionNode,
+    varNames: Array<String>) r: Int {
+
+    if expr.kind != "Call" { return 0 }
+    if ownershipIntrinsicCandidate(expr.callee,
+        expr.arguments.length()) == 0 { return 0 }
+    var visible = false
+    if findActiveVariableIndexWithGlobalStateImpl(varNames,
+        expr.callee) >= 0 { visible = true }
+    let symbol = resolveModuleFreeFunctionSymbolImpl(expr.callee)
+    // The fallback body of the operation (@ownership_operation) is not a
+    // user callee.
+    if not isOwnershipOperationSymbolImpl(symbol) {
+        if getFunctionReturnTypeWithGlobalStateImpl(symbol) != "" or
+            getFunctionReturnTypeWithGlobalStateImpl(expr.callee) != "" {
+            visible = true
+        }
+        if findGenericCallTypeImpl(symbol) >= 0 or
+            findGenericCallTypeImpl(expr.callee) >= 0 { visible = true }
+    }
+    let currentClass = getGlobalCurrentClassNameImpl()
+    if currentClass != "" and
+        getMethodReturnTypeState(currentClass, expr.callee) != "" {
+        visible = true
+    }
+    return ownershipIntrinsicCallKind(expr, visible)
+}
+
 fun inferExpressionTypeState(expr: ParserExpressionNode,
     varNames: Array<String>, varTypes: Array<String>,
     stringConstants: Array<String>) r: String {
+    if expr.kind == "PrecomputedValue" { return expr.literalType }
+    let intrinsicKind = codegenOwnershipIntrinsicKind(expr, varNames)
+    if intrinsicKind == 3 { return "Void" }
+    if intrinsicKind > 0 {
+        return inferExpressionTypeState(expr.arguments[0], varNames,
+            varTypes, stringConstants)
+    }
     if (expr.kind == "Call" or (expr.kind == "MethodCall" and expr.literalValue == "" and expr.operands.length() == 0)) and
         findActiveVariableIndexWithGlobalStateImpl(varNames, expr.callee) >= 0 {
         // Lexical function pointers use the low-level i64 indirect-call ABI,

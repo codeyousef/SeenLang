@@ -1,0 +1,55 @@
+// OUTPUT: weight=9 left=1 count=2
+// Values move into containers and literals, come back out of `pop`, and a
+// field moved out of an owner local consumes that local.
+class Item {
+    var weight: Int
+}
+
+class Crate {
+    var item: Item
+    var count: Int
+}
+
+fun weigh(move item: Item) r: Int {
+    let weight = item.weight
+    item.free()
+    return weight
+}
+
+fun heaviest(items: Array<Item>) r: Int {
+    var best = 0
+    for item in items {
+        if item.weight > best {
+            best = item.weight
+        }
+    }
+    return best
+}
+
+fun main() r: Int {
+    let items = Array<Item>()
+    let first = Item{weight: 4}
+    items.push(first)
+    items.push(Item{weight: 5})
+    items.push(Item{weight: 2})
+    let top = heaviest(items)
+
+    // `pop` hands back an owner.
+    let last = items.pop()
+    var weight = weigh(last)
+    let second = items.pop()
+    weight = weight + weigh(second) - top + top
+
+    // The crate owns its item; moving the item out consumes the crate.
+    let inner = Item{weight: 2}
+    let crate = Crate{item: inner, count: 2}
+    let count = crate.count
+    weight = weight + weigh(crate.item)
+
+    let left = items.length()
+    let remaining = items.pop()
+    remaining.free()
+    items.free()
+    println("weight={weight} left={left} count={count}")
+    return 0
+}

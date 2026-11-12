@@ -252,3 +252,70 @@ fun ownershipTypeIsCopy(registry: SemanticDeclarationRegistry,
     if state == 0 { return 0 }
     return -1
 }
+
+// ---- Compiler-known ownership operations (design O6) ----
+// take(place), replace(place, value) and swap(place, place). The checker,
+// the unresolved-call check in the driver and codegen all decide through
+// ownershipIntrinsicCallKind, each passing whether a user function, method
+// or function value of that name is visible at the call by its own scope
+// resolution. A visible declaration always wins.
+
+// 1 take, 2 replace, 3 swap when the name has exactly the operation's
+// arity (1, 2, 2); 0 otherwise.
+fun ownershipIntrinsicCandidate(callee: String, argumentCount: Int) r: Int {
+    if callee == "take" and argumentCount == 1 { return 1 }
+    if callee == "replace" and argumentCount == 2 { return 2 }
+    if callee == "swap" and argumentCount == 2 { return 3 }
+    return 0
+}
+
+// Syntactic place an operation reads and writes: a name, or a field or
+// element path from one whose index expressions are names or literals, so
+// that evaluating it twice has no side effects.
+fun ownershipIntrinsicPlaceShape(expression: ParserExpressionNode) r: Bool {
+    let kind = expression.kind
+    if kind == "VarExpr" or kind == "Variable" {
+        var name = expression.variableName
+        if name == "" { name = expression.literalValue }
+        return name != "" and name != "null"
+    }
+    if kind == "MemberAccess" {
+        if expression.literalValue != "" { return true }
+        if expression.operands.length() == 0 { return false }
+        return ownershipIntrinsicPlaceShape(expression.operands[0])
+    }
+    if kind == "IndexAccess" {
+        if expression.operands.length() < 2 { return false }
+        let index = expression.operands[1]
+        if index.kind != "Literal" and index.kind != "VarExpr" and
+            index.kind != "Variable" { return false }
+        return ownershipIntrinsicPlaceShape(expression.operands[0])
+    }
+    return false
+}
+
+// The decorator that marks a declared function as the fallback body of an
+// operation, so that compilers which do not know the operation (the frozen
+// seed) still resolve the call: `@ownership_operation("take") fun take<T>(
+// ...)`. Such a declaration is not a user callee: the operation applies.
+fun ownershipOperationDecorator() r: String {
+    return "ownership_operation"
+}
+
+// The operation a call performs, or 0 for an ordinary call: the name and
+// arity match, no user callee of that name is visible, and every place
+// argument has a place shape.
+fun ownershipIntrinsicCallKind(expression: ParserExpressionNode,
+    userCalleeVisible: Bool) r: Int {
+
+    if expression.kind != "Call" or userCalleeVisible { return 0 }
+    let kind = ownershipIntrinsicCandidate(expression.callee,
+        expression.arguments.length())
+    if kind == 0 { return 0 }
+    if not ownershipIntrinsicPlaceShape(expression.arguments[0]) { return 0 }
+    if kind == 3 and
+        not ownershipIntrinsicPlaceShape(expression.arguments[1]) {
+        return 0
+    }
+    return kind
+}

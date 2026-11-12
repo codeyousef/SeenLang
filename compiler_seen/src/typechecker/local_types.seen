@@ -1,17 +1,43 @@
 // local_types.seen - local type resolution for migrated modules.
-// Work item T1 (FEL-3125), design section 9 row T1 and rule O9.
+// Work item T1 (FEL-3117/FEL-3127), design section 9 row T1 and rule O9.
 //
 // Contract: resolveLocalTypes walks one module and records the resolved type
-// identity of every local binding (unannotated let/var, for variables,
-// closure parameters). It reports E_OWNERSHIP_TYPE_UNRESOLVED for bindings it
+// identity of every local binding (parameters, let/var, for variables,
+// if-let and catch variables, closure parameters, when-pattern bindings).
+// It reports E_OWNERSHIP_TYPE_UNRESOLVED for an unannotated binding it
 // cannot resolve. It is called only for migrated modules. The ownership and
 // borrow checkers read the table through lookup and never guess a type.
 // A binding is keyed by its owning function's canonical name, its name and
-// the line and column of its declaration.
+// the line and column of its declaration. Expression nodes carry no source
+// position, so a binding introduced inside an expression (closure parameter,
+// when-pattern binding) uses the position of its enclosing statement, as do
+// for, if-let and catch variables. Parameters use their own position.
+//
+// Type identities are the canonical strings of TypeRef.canonicalIdentity:
+// module-qualified declarations ("m::Account"), builtins ("Int",
+// "Array<m::Account>"), nullable suffix "?", function types "(A,B) -> R" and
+// generic parameters "generic:<owner>::T". The empty string means unresolved.
+//
+// The expression type engine (LocalTypeEnv, localTypeOfExpression and the
+// helpers below) is shared with the ownership checker, which needs the type
+// of places and call results. It reads the registry and never mutates it.
 
-import parser.real_parser.{ProgramNode}
+import parser.real_parser.{ProgramNode, FunctionNode, ClassNode, BlockNode,
+    StatementNode}
+import parser.real_parser.{ParserExpressionNode, TypeNode, ParamNode}
+import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute}
 import typechecker.semantic_registry.{SemanticDiagnostic}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
+import typechecker.semantic_registry.{semanticCanonicalDeclaration}
+import typechecker.semantic_registry.{semanticIsBuiltinType}
+import typechecker.semantic_registry.{semanticBuiltinGenericArity}
+import typechecker.gpu_annotations.{gpuFunctionStage}
+import simd.ir_types.{simdBuiltinLanes, simdMaskLanes}
+import typechecker.safety_mode.{moduleSafetyLevel}
+import typechecker.ownership_rules.{conventionTransfersOwnership}
+import typechecker.ownership_rules.{effectiveParameterConvention}
+import typechecker.ownership_rules.{ownershipIntrinsicCandidate, ownershipOperationDecorator}
+
 
 class LocalTypeTable {
     var owners: Array<String>
@@ -20,6 +46,7 @@ class LocalTypeTable {
     var columns: Array<Int>
     var typeIdentities: Array<String>
     var diagnostics: Array<SemanticDiagnostic>
+    var cursor: Int
 
     static fun new() r: LocalTypeTable {
         return LocalTypeTable{
@@ -28,7 +55,8 @@ class LocalTypeTable {
             lines: Array<Int>(),
             columns: Array<Int>(),
             typeIdentities: Array<String>(),
-            diagnostics: Array<SemanticDiagnostic>()
+            diagnostics: Array<SemanticDiagnostic>(),
+            cursor: 0
         }
     }
 
@@ -43,16 +71,34 @@ class LocalTypeTable {
         this.typeIdentities.push(typeIdentity)
     }
 
+    fun matches(index: Int, ownerCanonical: String, name: String, line: Int,
+        column: Int) r: Bool {
+
+        return this.names[index] == name and this.lines[index] == line and
+            this.columns[index] == column and
+            this.owners[index] == ownerCanonical
+    }
+
     // Resolved type identity of a binding, or "" when it is not recorded.
+    // Checkers visit bindings in the order they were recorded, so the search
+    // resumes after the previous hit and wraps around.
     fun lookup(ownerCanonical: String, name: String, line: Int, column: Int)
         r: String {
 
-        var i = 0
-        while i < this.names.length() {
-            if this.names[i] == name and this.lines[i] == line and
-                this.columns[i] == column and
-                this.owners[i] == ownerCanonical {
-
+        let count = this.names.length()
+        if this.cursor < 0 or this.cursor > count { this.cursor = 0 }
+        var i = this.cursor
+        while i < count {
+            if this.matches(i, ownerCanonical, name, line, column) {
+                this.cursor = i + 1
+                return this.typeIdentities[i]
+            }
+            i = i + 1
+        }
+        i = 0
+        while i < this.cursor and i < count {
+            if this.matches(i, ownerCanonical, name, line, column) {
+                this.cursor = i + 1
                 return this.typeIdentities[i]
             }
             i = i + 1
@@ -61,10 +107,2044 @@ class LocalTypeTable {
     }
 }
 
+// String-keyed lookup cache (open addressing). The registry answers by
+// linear search over every declaration of the program; a module walk asks
+// the same few questions thousands of times.
+class LocalCache {
+    var keys: Array<String>
+    var numbers: Array<Int>
+    var texts: Array<String>
+    // One entry per bucket: 0 empty, otherwise 1 + index into keys.
+    var slots: Array<Int>
+    var capacity: Int
+
+    static fun new() r: LocalCache {
+        let cache = LocalCache{
+            keys: Array<String>(),
+            numbers: Array<Int>(),
+            texts: Array<String>(),
+            slots: Array<Int>(),
+            capacity: 0
+        }
+        cache.resize(256)
+        return cache
+    }
+
+    fun bucketOf(key: String) r: Int {
+        var hash = 5381
+        var i = 0
+        while i < key.length() {
+            hash = (hash * 33 + key.byteAt(i)) % 2147483647
+            i = i + 1
+        }
+        return hash % this.capacity
+    }
+
+    fun place(entry: Int) r: Void {
+        var bucket = this.bucketOf(this.keys[entry])
+        while this.slots[bucket] != 0 {
+            bucket = bucket + 1
+            if bucket >= this.capacity { bucket = 0 }
+        }
+        this.slots[bucket] = entry + 1
+    }
+
+    fun resize(newCapacity: Int) r: Void {
+        while this.slots.length() > 0 { this.slots.pop() }
+        var i = 0
+        while i < newCapacity {
+            this.slots.push(0)
+            i = i + 1
+        }
+        this.capacity = newCapacity
+        i = 0
+        while i < this.keys.length() {
+            this.place(i)
+            i = i + 1
+        }
+    }
+
+    // Entry index of a key, or -1.
+    fun find(key: String) r: Int {
+        var bucket = this.bucketOf(key)
+        while this.slots[bucket] != 0 {
+            let entry = this.slots[bucket] - 1
+            if this.keys[entry] == key { return entry }
+            bucket = bucket + 1
+            if bucket >= this.capacity { bucket = 0 }
+        }
+        return -1
+    }
+
+    // Add a key that find did not return.
+    fun add(key: String, number: Int, text: String) r: Void {
+        if (this.keys.length() + 1) * 2 > this.capacity {
+            this.resize(this.capacity * 2)
+        }
+        this.keys.push(key)
+        this.numbers.push(number)
+        this.texts.push(text)
+        this.place(this.keys.length() - 1)
+    }
+}
+
+// Scoped local bindings plus the lookup caches of one module walk.
+class LocalTypeEnv {
+    var registry: SemanticDeclarationRegistry
+    var moduleName: String
+    var file: String
+    var functionOwner: String
+    var classOwner: String
+    var thisType: String
+    var names: Array<String>
+    var types: Array<String>
+    var scopeStarts: Array<Int>
+    // Result of the last localReceiverType call: 0 value, 1 type name
+    // (static member or enum variant), 2 module alias or unknown name.
+    var receiverKind: Int
+    var canonicalCache: LocalCache
+    var nameCache: LocalCache
+    var calleeCache: LocalCache
+    var fieldCache: LocalCache
+    var genericCache: LocalCache
+    var signatureCache: LocalCache
+    // Derived type identities: field of a receiver identity, element of a
+    // collection identity, result of a non-generic callable or builtin
+    // method. Keys carry a one-letter prefix per question.
+    var typeCache: LocalCache
+    var emptyNames: Array<String>
+    var fieldOwners: Array<String>
+    var fieldStarts: Array<Int>
+
+    static fun new(registry: SemanticDeclarationRegistry, moduleName: String,
+        file: String) r: LocalTypeEnv {
+
+        return LocalTypeEnv{
+            registry: registry,
+            moduleName: moduleName,
+            file: file,
+            functionOwner: "",
+            classOwner: "",
+            thisType: "",
+            names: Array<String>(),
+            types: Array<String>(),
+            scopeStarts: Array<Int>(),
+            receiverKind: 0,
+            canonicalCache: LocalCache.new(),
+            nameCache: LocalCache.new(),
+            calleeCache: LocalCache.new(),
+            fieldCache: LocalCache.new(),
+            genericCache: LocalCache.new(),
+            signatureCache: LocalCache.new(),
+            typeCache: LocalCache.new(),
+            emptyNames: Array<String>(),
+            fieldOwners: Array<String>(),
+            fieldStarts: Array<Int>()
+        }
+    }
+
+    fun beginFunction(functionOwner: String, classOwner: String,
+        thisType: String) r: Void {
+
+        this.functionOwner = functionOwner
+        this.classOwner = classOwner
+        this.thisType = thisType
+        while this.names.length() > 0 {
+            this.names.pop()
+            this.types.pop()
+        }
+        while this.scopeStarts.length() > 0 { this.scopeStarts.pop() }
+    }
+
+    fun beginScope() r: Void {
+        this.scopeStarts.push(this.names.length())
+    }
+
+    fun endScope() r: Void {
+        if this.scopeStarts.length() == 0 { return }
+        let start = this.scopeStarts[this.scopeStarts.length() - 1]
+        while this.names.length() > start {
+            this.names.pop()
+            this.types.pop()
+        }
+        this.scopeStarts.pop()
+    }
+
+    fun define(name: String, typeIdentity: String) r: Void {
+        this.names.push(name)
+        this.types.push(typeIdentity)
+    }
+
+    fun lookupIndex(name: String) r: Int {
+        var i = this.names.length() - 1
+        while i >= 0 {
+            if this.names[i] == name { return i }
+            i = i - 1
+        }
+        return -1
+    }
+
+    // Registry declaration index of a canonical name, cached per module.
+    fun findCanonical(canonicalName: String) r: Int {
+        let entry = this.canonicalCache.find(canonicalName)
+        if entry >= 0 { return this.canonicalCache.numbers[entry] }
+        let index = this.registry.findCanonical(canonicalName)
+        this.canonicalCache.add(canonicalName, index, "")
+        return index
+    }
+
+    // registry.lookupIndex for a name written in this module, cached.
+    fun lookupName(name: String) r: Int {
+        let entry = this.nameCache.find(name)
+        if entry >= 0 { return this.nameCache.numbers[entry] }
+        let index = this.registry.lookupIndex(this.moduleName, name)
+        this.nameCache.add(name, index, "")
+        return index
+    }
+
+    // registry.lookupIndex for a name written in any module.
+    fun lookupNameIn(declModule: String, name: String) r: Int {
+        if declModule == this.moduleName { return this.lookupName(name) }
+        return this.registry.lookupIndex(declModule, name)
+    }
+
+    // registry.lookupCallableIndex for a callee written in this module.
+    fun lookupCallable(callee: String) r: Int {
+        let entry = this.calleeCache.find(callee)
+        if entry >= 0 { return this.calleeCache.numbers[entry] }
+        let index = this.registry.lookupCallableIndex(this.moduleName, callee)
+        this.calleeCache.add(callee, index, "")
+        return index
+    }
+
+    // True when `name` is a field visible through the enclosing class.
+    fun hasInstanceField(name: String) r: Bool {
+        if this.thisType == "" or this.classOwner == "" { return false }
+        let key = this.classOwner + "|" + name
+        let entry = this.fieldCache.find(key)
+        if entry >= 0 { return this.fieldCache.numbers[entry] == 1 }
+        var found = 0
+        if this.registry.hasVisibleInstanceField(this.classOwner, name) {
+            found = 1
+        }
+        this.fieldCache.add(key, found, "")
+        return found == 1
+    }
+
+    // Generic parameter names of a declaration joined with ';', cached.
+    fun genericNamesText(ownerCanonical: String) r: String {
+        let entry = this.genericCache.find(ownerCanonical)
+        if entry >= 0 { return this.genericCache.texts[entry] }
+        var text = ""
+        var i = 0
+        while i < this.registry.genericOwners.length() {
+            if this.registry.genericOwners[i] == ownerCanonical {
+                if text != "" { text = text + ";" }
+                text = text + this.registry.genericNames[i]
+            }
+            i = i + 1
+        }
+        this.genericCache.add(ownerCanonical, 0, text)
+        return text
+    }
+
+    // Cached facts about one callable declaration. The number holds flags:
+    // 1 the receiver is consumed (`own this`), 2 the result is a borrow,
+    // 4 an unlisted parameter moves its argument (unmigrated callee). The
+    // text has one letter per declared parameter: 'o' the argument moves
+    // into the callee, 'b' it is borrowed.
+    fun signatureEntry(declarationIndex: Int) r: Int {
+        let registry = this.registry
+        let canonical = registry.canonicalNames[declarationIndex]
+        let cached = this.signatureCache.find(canonical)
+        if cached >= 0 { return cached }
+        let calleeModule = registry.modules[declarationIndex]
+        var level = 2
+        if calleeModule != this.moduleName {
+            level = moduleSafetyLevel(calleeModule)
+        }
+        var flags = 0
+        if registry.decoratorHasArgument(canonical, "receiver_convention",
+            "own") or registry.decoratorHasArgument(canonical,
+                "receiver_convention", "move") { flags = flags + 1 }
+        let returnSpelling = registry.callableReturnTypeName(declarationIndex)
+        if returnSpelling.startsWith("borrow:") or
+            returnSpelling.startsWith("ref:") or
+            registry.decoratorHasArgument(canonical, "return_convention",
+                "borrow") or
+            registry.decoratorHasArgument(canonical, "return_convention",
+                "ref") { flags = flags + 2 }
+        if conventionTransfersOwnership(
+            effectiveParameterConvention("", level)) {
+            flags = flags + 4
+        }
+        // Declared conventions, by parameter index.
+        let declaredIndices = Array<Int>()
+        let declaredWords = Array<String>()
+        var row = 0
+        while row < registry.parameterOwners.length() {
+            if registry.parameterOwners[row] == canonical {
+                declaredIndices.push(registry.parameterIndices[row])
+                declaredWords.push(registry.parameterOwnerships[row])
+            }
+            row = row + 1
+        }
+        let list = registry.callableParameterTypeList(declarationIndex)
+        var parameterCount = 0
+        if list != "" {
+            parameterCount = 1
+            var scan = 0
+            while scan < list.length() {
+                if list.byteAt(scan) == 59 {
+                    parameterCount = parameterCount + 1
+                }
+                scan = scan + 1
+            }
+        }
+        var letters = ""
+        var parameterIndex = 0
+        while parameterIndex < parameterCount {
+            var declared = ""
+            var find = 0
+            while find < declaredIndices.length() {
+                if declaredIndices[find] == parameterIndex {
+                    declared = declaredWords[find]
+                }
+                find = find + 1
+            }
+            if conventionTransfersOwnership(
+                effectiveParameterConvention(declared, level)) {
+                letters = letters + "o"
+            } else {
+                letters = letters + "b"
+            }
+            parameterIndex = parameterIndex + 1
+        }
+        this.signatureCache.add(canonical, flags, letters)
+        return this.signatureCache.find(canonical)
+    }
+
+    // First registry field row of one aggregate, cached per module. The
+    // rows of one aggregate are contiguous: they are registered together.
+    fun fieldStart(ownerCanonical: String) r: Int {
+        var i = this.fieldOwners.length() - 1
+        while i >= 0 {
+            if this.fieldOwners[i] == ownerCanonical {
+                return this.fieldStarts[i]
+            }
+            i = i - 1
+        }
+        var start = -1
+        var row = 0
+        while row < this.registry.lifecycleFieldOwners.length() {
+            if this.registry.lifecycleFieldOwners[row] == ownerCanonical {
+                start = row
+                break
+            }
+            row = row + 1
+        }
+        this.fieldOwners.push(ownerCanonical)
+        this.fieldStarts.push(start)
+        return start
+    }
+}
+
+// ---- Identity helpers ----
+
+fun localTypeIsNullable(identity: String) r: Bool {
+    return identity.endsWith("?") or identity.startsWith("Option<") or
+        identity.startsWith("Optional<")
+}
+
+// Identity without its nullable wrapper: "T?" and "Option<T>" give "T".
+fun localStripNullable(identity: String) r: String {
+    if identity.endsWith("?") {
+        return identity.substring(0, identity.length() - 1)
+    }
+    if identity.startsWith("Option<") or identity.startsWith("Optional<") {
+        let typeRef = parseTypeRef(identity, 0, 0, "")
+        if typeRef.valid and typeRef.arguments.length() == 1 {
+            return typeRef.arguments[0].canonical()
+        }
+    }
+    return identity
+}
+
+// Declaration name of an identity: "m::Box<Int>?" gives "m::Box". Function,
+// pointer and fixed-array identities have no declaration name.
+fun localTypeBaseName(identity: String) r: String {
+    if identity == "" { return "" }
+    let first = identity.byteAt(0)
+    if first == 40 or first == 42 { return "" }
+    if identity.startsWith("dyn ") { return "" }
+    var text = identity
+    if text.endsWith("?") { text = text.substring(0, text.length() - 1) }
+    if text.endsWith("]") { return "" }
+    let genericStart = text.indexOf("<", 0)
+    if genericStart > 0 { return text.substring(0, genericStart) }
+    return text
+}
+
+// Last segment of a canonical declaration name: "m::Vec" gives "Vec".
+fun localLeafName(base: String) r: String {
+    var i = base.length() - 1
+    while i > 0 {
+        if base.byteAt(i) == 58 and base.byteAt(i - 1) == 58 {
+            return base.substring(i + 1, base.length())
+        }
+        i = i - 1
+    }
+    return base
+}
+
+// Generic names the compiler itself implements. Every other builtin
+// generic name (Vec, HashMap, Box, ...) yields to a visible declaration of
+// that name, whose fields and method signatures are then authoritative.
+fun localIsIntrinsicGeneric(name: String) r: Bool {
+    return name == "Array" or name == "Option" or name == "Optional" or
+        name == "Result"
+}
+
+fun localStartsUppercase(name: String) r: Bool {
+    if name == "" { return false }
+    let first = name.byteAt(0)
+    return first >= 65 and first <= 90
+}
+
+fun localIsSequenceBase(base: String) r: Bool {
+    return base == "Array" or base == "List" or base == "Vec" or
+        base == "Set" or base == "HashSet" or base == "LinkedList" or
+        base == "SmallVec"
+}
+
+fun localIsMapBase(base: String) r: Bool {
+    return base == "Map" or base == "HashMap" or base == "BTreeMap"
+}
+
+fun localIsNumericIdentity(identity: String) r: Bool {
+    return identity == "Int" or identity == "UInt" or identity == "Float" or
+        identity == "Int8" or identity == "Int16" or identity == "Int32" or
+        identity == "Int64" or identity == "UInt8" or identity == "UInt16" or
+        identity == "UInt32" or identity == "UInt64" or
+        identity == "Float32" or identity == "Float64" or
+        identity == "Byte" or identity == "u8" or identity == "i8" or
+        identity == "i16" or identity == "i32" or identity == "i64" or
+        identity == "u16" or identity == "u32" or identity == "u64" or
+        identity == "f32" or identity == "f64"
+}
+
+// One entry of a ';'-joined parameter spelling list, or "".
+fun localParameterSpelling(list: String, index: Int) r: String {
+    var current = 0
+    var start = 0
+    var i = 0
+    while i <= list.length() {
+        var atEnd = i == list.length()
+        if not atEnd { atEnd = list.byteAt(i) == 59 }
+        if atEnd {
+            if current == index { return list.substring(start, i) }
+            current = current + 1
+            start = i + 1
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+fun localGenericNames(env: LocalTypeEnv, ownerCanonical: String)
+    r: Array<String> {
+
+    if ownerCanonical == "" { return env.emptyNames }
+    let text = env.genericNamesText(ownerCanonical)
+    if text == "" { return env.emptyNames }
+    let names = Array<String>()
+    var start = 0
+    var i = 0
+    while i <= text.length() {
+        var atEnd = i == text.length()
+        if not atEnd { atEnd = text.byteAt(i) == 59 }
+        if atEnd {
+            names.push(text.substring(start, i))
+            start = i + 1
+        }
+        i = i + 1
+    }
+    return names
+}
+
+// Class that declares a method canonical ("m::C.f" gives "m::C"), or "".
+fun localMethodOwner(canonicalName: String) r: String {
+    var dot = -1
+    var i = canonicalName.length() - 1
+    while i >= 0 {
+        let code = canonicalName.byteAt(i)
+        if code == 58 { break }
+        if code == 46 {
+            dot = i
+            break
+        }
+        i = i - 1
+    }
+    if dot <= 0 { return "" }
+    return canonicalName.substring(0, dot)
+}
+
+// ---- Type spelling resolution ----
+
+// Resolve a parsed type spelling in the module that wrote it. Sets the
+// identity of every component; returns false when a name is unknown.
+fun localResolveTypeRef(env: LocalTypeEnv, typeRef: TypeRef,
+    declModule: String, genericOwner: String, classOwner: String) r: Bool {
+
+    if not typeRef.valid { return false }
+    typeRef.ownership = ""
+    if typeRef.base == "" or typeRef.base == "Unknown" { return false }
+    if typeRef.kind == "constant" { return true }
+    // The parser spells `T?` as Option<T> and also keeps the nullable flag;
+    // one wrapper is the identity.
+    if typeRef.nullable and (typeRef.base == "Option" or
+        typeRef.base == "Optional") { typeRef.nullable = false }
+    var valid = true
+    var i = 0
+    if typeRef.kind != "named" {
+        while i < typeRef.arguments.length() {
+            if not localResolveTypeRef(env, typeRef.arguments[i], declModule,
+                genericOwner, classOwner) { valid = false }
+            i = i + 1
+        }
+        return valid
+    }
+    if typeRef.base.startsWith("generic:") { return true }
+    if typeRef.arguments.length() == 0 {
+        if classOwner != "" and
+            env.registry.isGenericParameter(classOwner, typeRef.base) {
+
+            typeRef.identityBase = "generic:" + classOwner + "::" +
+                typeRef.base
+            return true
+        }
+        if genericOwner != "" and
+            env.registry.isGenericParameter(genericOwner, typeRef.base) {
+
+            typeRef.identityBase = "generic:" + genericOwner + "::" +
+                typeRef.base
+            return true
+        }
+    }
+    var declared = -1
+    if not semanticIsBuiltinType(typeRef.base) and
+        not localIsIntrinsicGeneric(typeRef.base) {
+
+        if typeRef.base.contains("::") {
+            declared = env.findCanonical(typeRef.base)
+        }
+        if declared < 0 {
+            declared = env.lookupNameIn(declModule, typeRef.base)
+        }
+        if declared >= 0 {
+            let kind = env.registry.kinds[declared]
+            if kind != "Class" and kind != "Struct" and kind != "Enum" and
+                kind != "Trait" and kind != "TypeAlias" and kind != "Union" {
+                declared = -1
+            }
+        }
+    }
+    if declared >= 0 {
+        typeRef.identityBase = env.registry.canonicalNames[declared]
+    } else if semanticIsBuiltinType(typeRef.base) or
+        semanticBuiltinGenericArity(typeRef.base) >= 0 {
+
+        typeRef.identityBase = typeRef.base
+    } else {
+        return false
+    }
+    while i < typeRef.arguments.length() {
+        if not localResolveTypeRef(env, typeRef.arguments[i], declModule,
+            genericOwner, classOwner) { valid = false }
+        i = i + 1
+    }
+    return valid
+}
+
+// Identity of a type spelling, or "" when it cannot be resolved.
+fun localResolveSpelling(env: LocalTypeEnv, spelling: String,
+    nullable: Bool, declModule: String, genericOwner: String,
+    classOwner: String) r: String {
+
+    if spelling == "" or spelling == "Unknown" { return "" }
+    var text = spelling
+    let defaultMarker = text.indexOf("~default~", 0)
+    if defaultMarker >= 0 { text = text.substring(0, defaultMarker) }
+    let typeRef = parseTypeRef(text, 0, 0, "")
+    if not typeRef.valid { return "" }
+    if nullable and typeRef.base != "Option" { typeRef.nullable = true }
+    if not localResolveTypeRef(env, typeRef, declModule, genericOwner,
+        classOwner) { return "" }
+    return typeRef.canonicalIdentity()
+}
+
+// Resolve a spelling written in the function being walked.
+fun localResolveLocalSpelling(env: LocalTypeEnv, spelling: String,
+    nullable: Bool) r: String {
+
+    return localResolveSpelling(env, spelling, nullable, env.moduleName,
+        env.functionOwner, env.classOwner)
+}
+
+// ---- Fields, elements and methods ----
+
+// Canonical name of the parent class of an aggregate, or "".
+fun localParentOwner(env: LocalTypeEnv, ownerCanonical: String) r: String {
+    var row = env.fieldStart(ownerCanonical)
+    if row < 0 { return "" }
+    let registry = env.registry
+    while row < registry.lifecycleFieldOwners.length() and
+        registry.lifecycleFieldOwners[row] == ownerCanonical {
+
+        if registry.lifecycleFieldNames[row] == "@parent" {
+            let parentRef = parseTypeRef(registry.lifecycleFieldTypeNames[row],
+                0, 0, "")
+            if not parentRef.valid { return "" }
+            let parentIndex = registry.lookupIndex(
+                registry.lifecycleFieldModules[row], parentRef.base)
+            if parentIndex < 0 { return "" }
+            return registry.canonicalNames[parentIndex]
+        }
+        row = row + 1
+    }
+    return ""
+}
+
+// Registry field row of a field declared by an aggregate, or -1.
+fun localFieldRow(env: LocalTypeEnv, ownerCanonical: String,
+    fieldName: String) r: Int {
+
+    var row = env.fieldStart(ownerCanonical)
+    if row < 0 { return -1 }
+    let registry = env.registry
+    while row < registry.lifecycleFieldOwners.length() and
+        registry.lifecycleFieldOwners[row] == ownerCanonical {
+
+        if registry.lifecycleFieldNames[row] == fieldName { return row }
+        row = row + 1
+    }
+    return -1
+}
+
+// Type identity of a field read through a receiver of the given identity.
+fun localFieldType(env: LocalTypeEnv, receiverIdentity: String,
+    fieldName: String) r: String {
+
+    if receiverIdentity == "" or fieldName == "" { return "" }
+    let key = "f|" + receiverIdentity + "|" + fieldName
+    let entry = env.typeCache.find(key)
+    if entry >= 0 { return env.typeCache.texts[entry] }
+    let identity = localFieldTypeUncached(env, receiverIdentity, fieldName)
+    env.typeCache.add(key, 0, identity)
+    return identity
+}
+
+fun localFieldTypeUncached(env: LocalTypeEnv, receiverIdentity: String,
+    fieldName: String) r: String {
+
+    let receiver = localStripNullable(receiverIdentity)
+    let receiverRef = parseTypeRef(receiver, 0, 0, "")
+    if not receiverRef.valid or receiverRef.kind != "named" { return "" }
+    if receiverRef.base == "String" or localIsSequenceBase(receiverRef.base) or
+        localIsMapBase(receiverRef.base) {
+
+        if fieldName == "length" or fieldName == "size" { return "Int" }
+        return ""
+    }
+    var owner = receiverRef.base
+    var depth = 0
+    while owner != "" and depth < 32 {
+        let row = localFieldRow(env, owner, fieldName)
+        if row >= 0 {
+            let fieldRef = parseTypeRef(
+                env.registry.lifecycleFieldTypeNames[row], 0, 0, "")
+            if not localResolveTypeRef(env, fieldRef,
+                env.registry.lifecycleFieldModules[row], owner, owner) {
+                return ""
+            }
+            if depth == 0 and receiverRef.arguments.length() > 0 {
+                let names = localGenericNames(env, owner)
+                if names.length() == receiverRef.arguments.length() {
+                    let substituted = typeRefSubstitute(fieldRef, names,
+                        receiverRef.arguments)
+                    return substituted.canonicalIdentity()
+                }
+            }
+            return fieldRef.canonicalIdentity()
+        }
+        owner = localParentOwner(env, owner)
+        depth = depth + 1
+    }
+    return ""
+}
+
+// Element type of a collection identity. forIteration selects the `for`
+// variable type; otherwise the type of `collection[index]`.
+fun localElementType(env: LocalTypeEnv, collectionIdentity: String,
+    forIteration: Bool) r: String {
+
+    if collectionIdentity == "" { return "" }
+    var key = "x|" + collectionIdentity
+    if forIteration { key = "i|" + collectionIdentity }
+    let entry = env.typeCache.find(key)
+    if entry >= 0 { return env.typeCache.texts[entry] }
+    let identity = localElementTypeUncached(env, collectionIdentity,
+        forIteration)
+    env.typeCache.add(key, 0, identity)
+    return identity
+}
+
+fun localElementTypeUncached(env: LocalTypeEnv, collectionIdentity: String,
+    forIteration: Bool) r: String {
+
+    if collectionIdentity == "Range" {
+        if forIteration { return "Int" }
+        return ""
+    }
+    let typeRef = parseTypeRef(collectionIdentity, 0, 0, "")
+    if not typeRef.valid { return "" }
+    if typeRef.kind == "fixed_array" {
+        return typeRef.arguments[0].canonical()
+    }
+    if typeRef.kind == "pointer" or typeRef.kind == "const_pointer" {
+        if forIteration { return "" }
+        return typeRef.arguments[0].canonical()
+    }
+    if typeRef.kind != "named" { return "" }
+    var target = typeRef
+    if (typeRef.base == "Option" or typeRef.base == "Optional") and
+        typeRef.arguments.length() == 1 {
+        target = typeRef.arguments[0]
+    }
+    if target.kind != "named" { return "" }
+    if target.base == "String" { return "Char" }
+    let leaf = localLeafName(target.base)
+    if localIsSequenceBase(leaf) and target.arguments.length() >= 1 {
+        return target.arguments[0].canonical()
+    }
+    if not forIteration and localIsMapBase(leaf) and
+        target.arguments.length() == 2 {
+        return target.arguments[1].canonical()
+    }
+    return ""
+}
+
+// Declaration index of a method found on a class or one of its parents.
+fun localFindMethodIndex(env: LocalTypeEnv, ownerCanonical: String,
+    methodName: String) r: Int {
+
+    var owner = ownerCanonical
+    var depth = 0
+    while owner != "" and depth < 32 {
+        let index = env.findCanonical(owner + "." + methodName)
+        if index >= 0 { return index }
+        owner = localParentOwner(env, owner)
+        depth = depth + 1
+    }
+    return localExtensionIndex(env, ownerCanonical, methodName)
+}
+
+// Declaration index of an extension function `fun Type.method(...)`, which
+// the parser declares as the free function `Type_method`, or -1.
+fun localExtensionIndex(env: LocalTypeEnv, typeBase: String,
+    methodName: String) r: Int {
+
+    if typeBase == "" { return -1 }
+    let index = env.lookupName(localLeafName(typeBase) + "_" + methodName)
+    if index >= 0 and env.registry.kinds[index] == "Function" { return index }
+    return -1
+}
+
+// Type identity of a global declaration, or "".
+fun localGlobalType(env: LocalTypeEnv, declarationIndex: Int) r: String {
+    if declarationIndex < 0 or
+        declarationIndex >= env.registry.typeIdentities.length() { return "" }
+    return localResolveSpelling(env,
+        env.registry.typeIdentities[declarationIndex], false,
+        env.registry.modules[declarationIndex], "", "")
+}
+
+// Function type identity of a named function used as a value.
+fun localFunctionValueType(env: LocalTypeEnv, declarationIndex: Int)
+    r: String {
+
+    let registry = env.registry
+    let canonical = registry.canonicalNames[declarationIndex]
+    let declModule = registry.modules[declarationIndex]
+    let classOwner = localMethodOwner(canonical)
+    let list = registry.callableParameterTypeList(declarationIndex)
+    var text = "("
+    var index = 0
+    var done = list == ""
+    while not done {
+        let spelling = localParameterSpelling(list, index)
+        if spelling == "" {
+            done = true
+        } else {
+            let identity = localResolveSpelling(env, spelling, false,
+                declModule, canonical, classOwner)
+            if identity == "" { return "() -> Unknown" }
+            if index > 0 { text = text + "," }
+            text = text + identity
+            index = index + 1
+        }
+    }
+    var result = localResolveSpelling(env,
+        registry.callableReturnTypeName(declarationIndex), false, declModule,
+        canonical, classOwner)
+    if result == "" { result = "Unknown" }
+    return text + ") -> " + result
+}
+
+// True when the callee declares `r: borrow T` or `r: ref T`.
+fun localCallableReturnsBorrow(env: LocalTypeEnv, declarationIndex: Int)
+    r: Bool {
+
+    if declarationIndex < 0 { return false }
+    let kind = env.registry.kinds[declarationIndex]
+    if kind != "Function" and kind != "Method" { return false }
+    let entry = env.signatureEntry(declarationIndex)
+    let flags = env.signatureCache.numbers[entry]
+    return (flags / 2) % 2 == 1
+}
+
+// True when the callee declares `own this`.
+fun localCallableConsumesReceiver(env: LocalTypeEnv, declarationIndex: Int)
+    r: Bool {
+
+    if declarationIndex < 0 { return false }
+    let kind = env.registry.kinds[declarationIndex]
+    if kind != "Function" and kind != "Method" { return false }
+    let entry = env.signatureEntry(declarationIndex)
+    return env.signatureCache.numbers[entry] % 2 == 1
+}
+
+// True when argument `parameterIndex` of a resolved callee moves into it.
+// A constructor call stores its arguments.
+fun localArgumentTransfers(env: LocalTypeEnv, declarationIndex: Int,
+    parameterIndex: Int) r: Bool {
+
+    let kind = env.registry.kinds[declarationIndex]
+    if kind != "Function" and kind != "Method" { return true }
+    let entry = env.signatureEntry(declarationIndex)
+    let letters = env.signatureCache.texts[entry]
+    if parameterIndex >= 0 and parameterIndex < letters.length() {
+        return letters.byteAt(parameterIndex) == 111
+    }
+    return (env.signatureCache.numbers[entry] / 4) % 2 == 1
+}
+
+// Return type of a resolved function or method call. receiverIdentity is
+// the receiver (or static owner) identity whose type arguments instantiate
+// the class generics, or "".
+fun localCallableReturnType(env: LocalTypeEnv, declarationIndex: Int,
+    receiverIdentity: String, expression: ParserExpressionNode) r: String {
+
+    let registry = env.registry
+    let spelling = registry.callableReturnTypeName(declarationIndex)
+    if spelling == "" or spelling == "Unknown" { return "" }
+    let canonical = registry.canonicalNames[declarationIndex]
+    // A result that mentions no type parameter is the same at every call.
+    let cached = env.typeCache.find(canonical)
+    if cached >= 0 { return env.typeCache.texts[cached] }
+    var classOwner = ""
+    if registry.kinds[declarationIndex] == "Method" {
+        classOwner = localMethodOwner(canonical)
+    }
+    var result = parseTypeRef(spelling, 0, 0, "")
+    if not localResolveTypeRef(env, result, registry.modules[declarationIndex],
+        canonical, classOwner) { return "" }
+    let declared = result.canonicalIdentity()
+    if not declared.contains("generic:") {
+        env.typeCache.add(canonical, 0, declared)
+        return declared
+    }
+
+    if classOwner != "" and receiverIdentity != "" {
+        let receiverRef = parseTypeRef(localStripNullable(receiverIdentity),
+            0, 0, "")
+        if receiverRef.valid and receiverRef.arguments.length() > 0 {
+            let classNames = localGenericNames(env, classOwner)
+            if classNames.length() == receiverRef.arguments.length() {
+                result = typeRefSubstitute(result, classNames,
+                    receiverRef.arguments)
+            }
+        }
+    }
+
+    let functionNames = localGenericNames(env, canonical)
+    if functionNames.length() > 0 {
+        let foundNames = Array<String>()
+        let foundValues = Array<TypeRef>()
+        if expression.callee.contains("<") {
+            let explicit = parseTypeRef(expression.callee, 0, 0, "")
+            if explicit.valid and
+                explicit.arguments.length() == functionNames.length() {
+
+                var explicitIndex = 0
+                while explicitIndex < functionNames.length() {
+                    let argument = explicit.arguments[explicitIndex]
+                    if localResolveTypeRef(env, argument, env.moduleName,
+                        env.functionOwner, env.classOwner) {
+
+                        let resolved = parseTypeRef(
+                            argument.canonicalIdentity(), 0, 0, "")
+                        if resolved.valid {
+                            foundNames.push(functionNames[explicitIndex])
+                            foundValues.push(resolved)
+                        }
+                    }
+                    explicitIndex = explicitIndex + 1
+                }
+            }
+        } else {
+            let list = registry.callableParameterTypeList(declarationIndex)
+            var nameIndex = 0
+            while nameIndex < functionNames.length() {
+                let genericName = functionNames[nameIndex]
+                var argumentIndex = 0
+                var inferred = false
+                while not inferred and
+                    argumentIndex < expression.arguments.length() {
+
+                    let parameterRef = parseTypeRef(
+                        localParameterSpelling(list, argumentIndex), 0, 0, "")
+                    if parameterRef.valid and parameterRef.kind == "named" {
+                        var argumentIdentity = ""
+                        if parameterRef.base == genericName and
+                            parameterRef.arguments.length() == 0 {
+
+                            argumentIdentity = localTypeOfExpression(env,
+                                expression.arguments[argumentIndex])
+                            if parameterRef.nullable {
+                                argumentIdentity = localStripNullable(
+                                    argumentIdentity)
+                            }
+                        } else if parameterRef.arguments.length() == 1 and
+                            parameterRef.arguments[0].base == genericName and
+                            parameterRef.arguments[0].arguments.length() == 0 {
+
+                            let actual = parseTypeRef(localStripNullable(
+                                localTypeOfExpression(env,
+                                    expression.arguments[argumentIndex])),
+                                0, 0, "")
+                            if actual.valid and actual.kind == "named" and
+                                actual.arguments.length() == 1 {
+
+                                argumentIdentity =
+                                    actual.arguments[0].canonical()
+                            }
+                        }
+                        if argumentIdentity != "" and
+                            argumentIdentity != "Null" {
+
+                            let value = parseTypeRef(argumentIdentity, 0, 0,
+                                "")
+                            if value.valid {
+                                foundNames.push(genericName)
+                                foundValues.push(value)
+                                inferred = true
+                            }
+                        }
+                    }
+                    argumentIndex = argumentIndex + 1
+                }
+                nameIndex = nameIndex + 1
+            }
+        }
+        if foundNames.length() > 0 {
+            result = typeRefSubstitute(result, foundNames, foundValues)
+        }
+    }
+
+    let identity = result.canonicalIdentity()
+    if identity.contains("generic:" + canonical + "::") { return "" }
+    if classOwner != "" and classOwner != env.classOwner and
+        identity.contains("generic:" + classOwner + "::") { return "" }
+    return identity
+}
+
+// Return type of a builtin method, selected by the receiver's identity.
+fun localBuiltinMethodType(env: LocalTypeEnv, receiverIdentity: String,
+    methodName: String) r: String {
+
+    if methodName == "toString" { return "String" }
+    if receiverIdentity == "" { return "" }
+    if methodName == "clone" { return receiverIdentity }
+    if methodName == "equals" { return "Bool" }
+    if methodName == "free" { return "Void" }
+    let key = "m|" + receiverIdentity + "|" + methodName
+    let entry = env.typeCache.find(key)
+    if entry >= 0 { return env.typeCache.texts[entry] }
+    let identity = localBuiltinMethodTypeUncached(env, receiverIdentity,
+        methodName)
+    env.typeCache.add(key, 0, identity)
+    return identity
+}
+
+fun localBuiltinMethodTypeUncached(env: LocalTypeEnv,
+    receiverIdentity: String, methodName: String) r: String {
+
+
+    let typeRef = parseTypeRef(receiverIdentity, 0, 0, "")
+    if not typeRef.valid or typeRef.kind != "named" { return "" }
+    let base = localLeafName(typeRef.base)
+    let optional = (base == "Option" or base == "Optional") and
+        typeRef.arguments.length() == 1
+    if typeRef.nullable or optional {
+        if methodName == "isSome" or methodName == "isNone" or
+            methodName == "isNull" { return "Bool" }
+        if methodName == "unwrap" or methodName == "expect" or
+            methodName == "unwrapOr" or methodName == "getOrElse" {
+
+            return localStripNullable(receiverIdentity)
+        }
+        if optional { return "" }
+    }
+    if base == "Result" and typeRef.arguments.length() == 2 {
+        if methodName == "isOk" or methodName == "isOkay" or
+            methodName == "isErr" { return "Bool" }
+        if methodName == "unwrap" or methodName == "expect" or
+            methodName == "unwrapOr" {
+            return typeRef.arguments[0].canonical()
+        }
+        if methodName == "unwrapErr" {
+            return typeRef.arguments[1].canonical()
+        }
+        return ""
+    }
+    if base == "String" {
+        if methodName == "length" or methodName == "size" or
+            methodName == "indexOf" or methodName == "lastIndexOf" or
+            methodName == "byteAt" or methodName == "charCodeAt" or
+            methodName == "toInt" or methodName == "lengthCodepoints" {
+            return "Int"
+        }
+        if methodName == "toFloat" { return "Float" }
+        if methodName == "charAt" { return "Char" }
+        if methodName == "substring" or methodName == "trim" or
+            methodName == "replace" or methodName == "toLowerCase" or
+            methodName == "toUpperCase" or methodName == "repeat" or
+            methodName == "reverse" { return "String" }
+        if methodName == "startsWith" or methodName == "endsWith" or
+            methodName == "contains" or methodName == "isEmpty" {
+            return "Bool"
+        }
+        if methodName == "split" { return "Array<String>" }
+        return ""
+    }
+    if base == "StringBuilder" {
+        if methodName == "length" { return "Int" }
+        if methodName == "append" or methodName == "appendChar" or
+            methodName == "appendInt" or methodName == "appendFloat" or
+            methodName == "clear" { return "Void" }
+        return ""
+    }
+    if localIsSequenceBase(base) and typeRef.arguments.length() >= 1 {
+        if methodName == "length" or methodName == "len" or
+            methodName == "size" or methodName == "indexOf" {
+            return "Int"
+        }
+        if methodName == "isEmpty" or methodName == "contains" {
+            return "Bool"
+        }
+        if methodName == "push" or methodName == "set" or
+            methodName == "clear" or methodName == "swap" or
+            methodName == "insert" or methodName == "sort" {
+            return "Void"
+        }
+        if methodName == "pop" or methodName == "get" or
+            methodName == "first" or methodName == "last" or
+            methodName == "remove" or methodName == "swapRemove" {
+            return typeRef.arguments[0].canonical()
+        }
+        if methodName == "join" { return "String" }
+        // Consuming iteration: yields the elements, leaves the array empty.
+        if methodName == "drain" { return receiverIdentity }
+        return ""
+    }
+    if localIsMapBase(base) and typeRef.arguments.length() == 2 {
+        if methodName == "size" or methodName == "len" or
+            methodName == "length" { return "Int" }
+        if methodName == "containsKey" or methodName == "isEmpty" {
+            return "Bool"
+        }
+        if methodName == "set" or methodName == "put" or
+            methodName == "clear" { return "Void" }
+        if methodName == "getOrDefault" {
+            return typeRef.arguments[1].canonical()
+        }
+        if methodName == "get" or methodName == "remove" {
+            return "Option<" + typeRef.arguments[1].canonical() + ">"
+        }
+        if methodName == "insert" { return "Void" }
+        if methodName == "keys" {
+            return "Array<" + typeRef.arguments[0].canonical() + ">"
+        }
+        if methodName == "values" {
+            return "Array<" + typeRef.arguments[1].canonical() + ">"
+        }
+        return ""
+    }
+    if localIsNumericIdentity(receiverIdentity) or receiverIdentity == "Char" {
+        if methodName == "toInt" { return "Int" }
+        if methodName == "toFloat" { return "Float" }
+        if methodName == "abs" or methodName == "min" or
+            methodName == "max" { return receiverIdentity }
+        return ""
+    }
+    return ""
+}
+
+// ---- Calls ----
+
+// True when a call resolves to a user function, method or function value.
+// A declaration marked @ownership_operation("<name>") is the fallback body
+// of the compiler-known operation of that name, not a user callee.
+fun localCalleeIsUserFunction(env: LocalTypeEnv,
+    expression: ParserExpressionNode) r: Bool {
+
+    if env.lookupIndex(expression.callee) >= 0 { return true }
+    let index = localCalleeIndex(env, expression)
+    if index < 0 { return false }
+    return not env.registry.decoratorHasArgument(
+        env.registry.canonicalNames[index], ownershipOperationDecorator(),
+        expression.callee)
+}
+
+// Return type of a runtime builtin free function. Only names the compiler
+// itself implements are listed; a declared function of the same name is
+// resolved through the registry before this table is consulted.
+fun localBuiltinFunctionType(name: String) r: String {
+    if name == "println" or name == "print" or name == "eprintln" or
+        name == "eprint" or name == "abort" or name == "panic" {
+        return "Void"
+    }
+    if name == "readText" or name == "trim" or name == "trimStart" or
+        name == "trimEnd" or name == "padStart" or name == "padEnd" or
+        name == "repeat" or name == "replace" or name == "replaceAll" or
+        name == "replaceFirst" or name == "removePrefix" or
+        name == "removeSuffix" or name == "ensurePrefix" or
+        name == "ensureSuffix" or name == "join" or name == "toString" {
+        return "String"
+    }
+    if name == "split" or name == "lines" or name == "words" or
+        name == "args" { return "Array<String>" }
+    if name == "isBlank" or name == "isWhitespace" or
+        name == "startsWith" or name == "endsWith" or name == "contains" or
+        name == "exists" or name == "writeText" { return "Bool" }
+    if name == "indexOf" or name == "lastIndexOf" or name == "absInt" or
+        name == "minInt" or name == "maxInt" { return "Int" }
+    if name == "absFloat" or name == "sqrt" { return "Float" }
+    if name.startsWith("__") {
+        if name == "__GetTime" or name == "__Sqrt" or name == "__Sin" or
+            name == "__Cos" or name == "__Exp" or name == "__Log" or
+            name == "__Pow" or name == "__Fabs" or
+            name == "__IntToFloat" { return "Float" }
+        if name == "__FloatToInt" { return "Int" }
+        if name == "__IntToString" or name == "__FloatToString" {
+            return "String"
+        }
+        if name == "__Print" or name == "__PrintInt" or
+            name == "__PrintFloat" or name == "__PrintRaw" or
+            name == "__FlushStdout" { return "Void" }
+    }
+    return ""
+}
+
+// Type identity of a method receiver or member-access base. Sets
+// env.receiverKind: 0 value, 1 type name, 2 module alias or unknown name.
+fun localReceiverType(env: LocalTypeEnv, expression: ParserExpressionNode)
+    r: String {
+
+    env.receiverKind = 0
+    if expression.literalValue == "" {
+        if expression.operands.length() > 0 {
+            let operandType = localTypeOfExpression(env,
+                expression.operands[0])
+            env.receiverKind = 0
+            return operandType
+        }
+        return ""
+    }
+    let name = expression.literalValue
+    let localIndex = env.lookupIndex(name)
+    if localIndex >= 0 { return env.types[localIndex] }
+    if name == "this" { return env.thisType }
+    if env.hasInstanceField(name) {
+        return localFieldType(env, env.thisType, name)
+    }
+    let declarationIndex = env.lookupName(name)
+    if declarationIndex >= 0 and
+        env.registry.kinds[declarationIndex] == "Global" {
+
+        return localGlobalType(env, declarationIndex)
+    }
+    let typeIdentity = localResolveLocalSpelling(env, name, false)
+    if typeIdentity != "" {
+        env.receiverKind = 1
+        return typeIdentity
+    }
+    env.receiverKind = 2
+    return ""
+}
+
+// Declaration index of the function, method or constructed type a call
+// names, or -1. For a MethodCall the receiver identity is returned through
+// localReceiverType by the caller; this helper repeats that resolution.
+fun localCalleeIndex(env: LocalTypeEnv, expression: ParserExpressionNode)
+    r: Int {
+
+    let registry = env.registry
+    if expression.kind == "Call" {
+        if expression.callee == "" { return -1 }
+        if env.lookupIndex(expression.callee) >= 0 { return -1 }
+        var index = env.lookupCallable(expression.callee)
+        if index < 0 and env.classOwner != "" and
+            not expression.callee.contains("<") {
+
+            index = localFindMethodIndex(env, env.classOwner,
+                expression.callee)
+        }
+        if index < 0 { return -1 }
+        return index
+    }
+    if expression.kind != "MethodCall" { return -1 }
+    let receiverIdentity = localReceiverType(env, expression)
+    let receiverKind = env.receiverKind
+    if receiverKind == 2 {
+        if expression.literalValue == "" { return -1 }
+        let aliased = env.lookupName(expression.literalValue + "." +
+            expression.callee)
+        if aliased < 0 { return -1 }
+        return aliased
+    }
+    if receiverIdentity == "" { return -1 }
+    let base = localTypeBaseName(localStripNullable(receiverIdentity))
+    if base == "" { return -1 }
+    if semanticIsBuiltinType(base) or semanticBuiltinGenericArity(base) >= 0 {
+        return localExtensionIndex(env, base, expression.callee)
+    }
+    return localFindMethodIndex(env, base, expression.callee)
+}
+
+fun localTypeOfCall(env: LocalTypeEnv, expression: ParserExpressionNode)
+    r: String {
+
+    let registry = env.registry
+    if expression.kind == "Call" {
+        let name = expression.callee
+        if name == "" { return "" }
+        let localIndex = env.lookupIndex(name)
+        if localIndex >= 0 {
+            let valueRef = parseTypeRef(env.types[localIndex], 0, 0, "")
+            if valueRef.valid and valueRef.kind == "function" and
+                valueRef.arguments.length() > 0 {
+
+                let returned = valueRef.arguments[
+                    valueRef.arguments.length() - 1].canonical()
+                if returned == "Unknown" { return "" }
+                return returned
+            }
+            return ""
+        }
+        let intrinsic = ownershipIntrinsicCandidate(name,
+            expression.arguments.length())
+        if intrinsic > 0 {
+            // Compiler-known ownership operations (design O6) unless a
+            // declared function of that name is visible.
+            if not localCalleeIsUserFunction(env, expression) {
+                if intrinsic == 3 { return "Void" }
+                return localTypeOfExpression(env, expression.arguments[0])
+            }
+        }
+        // SIMD vector and mask constructors are named after their type
+        // (`f32x4(...)`, `mask4(...)`).
+        if simdBuiltinLanes(name) > 0 or simdMaskLanes(name) > 0 {
+            return name
+        }
+        if name == "Some" and expression.arguments.length() == 1 {
+            let payload = localTypeOfExpression(env, expression.arguments[0])
+            if payload == "" or payload == "Null" { return "" }
+            return "Option<" + payload + ">"
+        }
+        let index = localCalleeIndex(env, expression)
+        if index >= 0 {
+            let kind = registry.kinds[index]
+            if kind == "Function" or kind == "Method" {
+                return localCallableReturnType(env, index, "", expression)
+            }
+            if kind == "Class" or kind == "Struct" or kind == "Union" {
+                return localResolveLocalSpelling(env, name, false)
+            }
+            return ""
+        }
+        if localStartsUppercase(name) {
+            return localResolveLocalSpelling(env, name, false)
+        }
+        return localBuiltinFunctionType(name)
+    }
+
+    let methodName = expression.callee
+    let receiverIdentity = localReceiverType(env, expression)
+    let receiverKind = env.receiverKind
+    if receiverKind == 2 {
+        if expression.literalValue == "" { return "" }
+        let aliased = env.lookupName(expression.literalValue + "." +
+            methodName)
+        if aliased >= 0 and (registry.kinds[aliased] == "Function" or
+            registry.kinds[aliased] == "Method") {
+
+            return localCallableReturnType(env, aliased, "", expression)
+        }
+        if methodName == "toString" { return "String" }
+        return ""
+    }
+    if receiverIdentity == "" {
+        if methodName == "toString" { return "String" }
+        return ""
+    }
+    if receiverKind == 1 {
+        let staticBase = localTypeBaseName(receiverIdentity)
+        if staticBase == "" { return "" }
+        if semanticIsBuiltinType(staticBase) or
+            semanticBuiltinGenericArity(staticBase) >= 0 {
+
+            if staticBase == "String" and methodName == "fromCharCode" {
+                return "String"
+            }
+            // Factories of builtin non-generic types (`StringBuilder.new()`)
+            // return the type itself.
+            if semanticIsBuiltinType(staticBase) and
+                (methodName == "new" or methodName == "withCapacity" or
+                    methodName == "create") {
+                return receiverIdentity
+            }
+            if semanticBuiltinGenericArity(staticBase) >= 0 and
+                (methodName == "new" or methodName == "withCapacity") {
+                return receiverIdentity
+            }
+            return ""
+        }
+        let ownerIndex = env.findCanonical(staticBase)
+        if ownerIndex >= 0 and registry.kinds[ownerIndex] == "Enum" {
+            return receiverIdentity
+        }
+        let staticIndex = localFindMethodIndex(env, staticBase, methodName)
+        if staticIndex >= 0 {
+            return localCallableReturnType(env, staticIndex, receiverIdentity,
+                expression)
+        }
+        return ""
+    }
+
+    if localTypeIsNullable(receiverIdentity) {
+        if methodName == "unwrap" or methodName == "expect" or
+            methodName == "unwrapOr" or methodName == "getOrElse" or
+            methodName == "isSome" or methodName == "isNone" or
+            methodName == "isNull" {
+
+            return localBuiltinMethodType(env, receiverIdentity, methodName)
+        }
+    }
+    let receiver = localStripNullable(receiverIdentity)
+    let base = localTypeBaseName(receiver)
+    if base != "" and not semanticIsBuiltinType(base) and
+        semanticBuiltinGenericArity(base) < 0 {
+
+        let methodIndex = localFindMethodIndex(env, base, methodName)
+        if methodIndex >= 0 {
+            return localCallableReturnType(env, methodIndex, receiver,
+                expression)
+        }
+        // A library collection that does not declare the method itself
+        // (or is not loaded) falls back to the builtin table by name.
+        return localBuiltinMethodType(env, receiver, methodName)
+    }
+    let extensionIndex = localExtensionIndex(env, base, methodName)
+    if extensionIndex >= 0 {
+        return localCallableReturnType(env, extensionIndex, "", expression)
+    }
+    return localBuiltinMethodType(env, receiver, methodName)
+}
+
+// ---- When patterns ----
+
+// Number of bindings a when-arm pattern introduces.
+fun localPatternBindingCount(pattern: ParserExpressionNode) r: Int {
+    if pattern.kind != "Pattern" { return 0 }
+    if pattern.variableName == "Is" { return pattern.operands.length() }
+    if pattern.variableName == "Variable" {
+        if pattern.callee != "" and pattern.callee != "_" and
+            not localStartsUppercase(pattern.callee) { return 1 }
+    }
+    return 0
+}
+
+fun localPatternBindingName(pattern: ParserExpressionNode, index: Int)
+    r: String {
+
+    if pattern.variableName == "Is" {
+        if index < pattern.operands.length() {
+            return pattern.operands[index].literalValue
+        }
+        return ""
+    }
+    return pattern.callee
+}
+
+// Type identity of one pattern binding given the subject's identity.
+fun localPatternBindingType(env: LocalTypeEnv, pattern: ParserExpressionNode,
+    index: Int, subjectIdentity: String) r: String {
+
+    if pattern.variableName == "Is" {
+        if index >= pattern.operands.length() { return "" }
+        let classIdentity = localResolveLocalSpelling(env,
+            pattern.literalValue, false)
+        if classIdentity == "" { return "" }
+        return localFieldType(env, classIdentity,
+            pattern.operands[index].variableName)
+    }
+    if subjectIdentity == "Null" { return "" }
+    return subjectIdentity
+}
+
+// ---- Expression types ----
+
+fun localBinaryIsBoolean(operator: String) r: Bool {
+    return operator == "==" or operator == "!=" or operator == "<" or
+        operator == ">" or operator == "<=" or operator == ">=" or
+        operator == "in" or operator == "and" or operator == "or" or
+        operator == "is" or operator == "&&" or operator == "||"
+}
+
+// Type identity of an expression, or "" when it cannot be resolved. The
+// pseudo identities "Null" (the null literal) and "Range" are returned for
+// those two forms only.
+fun localTypeOfExpression(env: LocalTypeEnv, expression: ParserExpressionNode)
+    r: String {
+
+    let kind = expression.kind
+    if kind == "Literal" {
+        let literalType = expression.literalType
+        if literalType == "Int" or literalType == "Float" or
+            literalType == "String" or literalType == "Char" or
+            literalType == "Bool" { return literalType }
+        return ""
+    }
+    if kind == "VarExpr" or kind == "Variable" {
+        var name = expression.variableName
+        if name == "" { name = expression.literalValue }
+        if name == "" { return "" }
+        let localIndex = env.lookupIndex(name)
+        if localIndex >= 0 { return env.types[localIndex] }
+        if name == "null" { return "Null" }
+        if name == "this" { return env.thisType }
+        if name == "true" or name == "false" { return "Bool" }
+        if env.hasInstanceField(name) {
+            return localFieldType(env, env.thisType, name)
+        }
+        var declarationIndex = env.lookupName(name)
+        if declarationIndex < 0 and env.classOwner != "" {
+            declarationIndex = localFindMethodIndex(env, env.classOwner, name)
+        }
+        if declarationIndex >= 0 {
+            let declarationKind = env.registry.kinds[declarationIndex]
+            if declarationKind == "Global" {
+                return localGlobalType(env, declarationIndex)
+            }
+            if declarationKind == "Function" or declarationKind == "Method" {
+                return localFunctionValueType(env, declarationIndex)
+            }
+        }
+        return ""
+    }
+    if kind == "StructLiteral" {
+        return localResolveLocalSpelling(env, expression.literalType, false)
+    }
+    if kind == "ArrayLiteral" {
+        if expression.arguments.length() == 0 { return "" }
+        let element = localTypeOfExpression(env, expression.arguments[0])
+        if element == "" or element == "Null" { return "" }
+        return "Array<" + element + ">"
+    }
+    if kind == "StringInterpolation" { return "String" }
+    if kind == "IsExpression" { return "Bool" }
+    if kind == "Range" { return "Range" }
+    if kind == "Binary" {
+        if localBinaryIsBoolean(expression.operator) { return "Bool" }
+        var left = ""
+        var right = ""
+        if expression.operands.length() > 0 {
+            left = localTypeOfExpression(env, expression.operands[0])
+        }
+        if expression.operands.length() > 1 {
+            right = localTypeOfExpression(env, expression.operands[1])
+        }
+        if left == "Null" { left = "" }
+        if right == "Null" { right = "" }
+        if left == "String" or right == "String" { return "String" }
+        if left == "Float" or right == "Float" { return "Float" }
+        if left != "" { return left }
+        return right
+    }
+    if kind == "Unary" {
+        if expression.operator == "!" { return "Bool" }
+        if expression.operands.length() == 0 { return "" }
+        let operand = localTypeOfExpression(env, expression.operands[0])
+        if expression.operator == "&" {
+            if operand == "" or operand == "Null" { return "ptr" }
+            return "*" + operand
+        }
+        if expression.operator == "*" {
+            if operand.startsWith("*") {
+                return localElementType(env, operand, false)
+            }
+            return ""
+        }
+        if operand == "Null" { return "" }
+        return operand
+    }
+    if kind == "Cast" {
+        return localResolveLocalSpelling(env, expression.literalValue, false)
+    }
+    if kind == "Call" or kind == "MethodCall" {
+        let callType = localTypeOfCall(env, expression)
+        if callType == "Unknown" { return "" }
+        return callType
+    }
+    if kind == "MemberAccess" {
+        let receiverIdentity = localReceiverType(env, expression)
+        let receiverKind = env.receiverKind
+        let member = expression.variableName
+        if receiverKind == 1 {
+            let base = localTypeBaseName(receiverIdentity)
+            if base == "" { return "" }
+            let ownerIndex = env.findCanonical(base)
+            if ownerIndex >= 0 and env.registry.kinds[ownerIndex] == "Enum" {
+                return receiverIdentity
+            }
+            return ""
+        }
+        if receiverKind == 2 {
+            if expression.literalValue == "" { return "" }
+            let aliased = env.lookupName(expression.literalValue + "." +
+                member)
+            if aliased >= 0 and env.registry.kinds[aliased] == "Global" {
+                return localGlobalType(env, aliased)
+            }
+            return ""
+        }
+        return localFieldType(env, receiverIdentity, member)
+    }
+    if kind == "SafeNavigation" {
+        if expression.operands.length() == 0 { return "" }
+        let receiverIdentity = localTypeOfExpression(env,
+            expression.operands[0])
+        let fieldIdentity = localFieldType(env, receiverIdentity,
+            expression.variableName)
+        if fieldIdentity == "" { return "" }
+        if localTypeIsNullable(fieldIdentity) { return fieldIdentity }
+        return fieldIdentity + "?"
+    }
+    if kind == "IndexAccess" {
+        if expression.operands.length() == 0 { return "" }
+        return localElementType(env, localTypeOfExpression(env,
+            expression.operands[0]), false)
+    }
+    if kind == "IfExpression" {
+        if expression.operands.length() < 3 { return "" }
+        let thenIdentity = localTypeOfExpression(env, expression.operands[1])
+        let elseIdentity = localTypeOfExpression(env, expression.operands[2])
+        if thenIdentity == "Null" {
+            if elseIdentity == "" or elseIdentity == "Null" { return "" }
+            if localTypeIsNullable(elseIdentity) { return elseIdentity }
+            return elseIdentity + "?"
+        }
+        if thenIdentity != "" {
+            if elseIdentity == "Null" and
+                not localTypeIsNullable(thenIdentity) {
+                return thenIdentity + "?"
+            }
+            return thenIdentity
+        }
+        return elseIdentity
+    }
+    if kind == "WhenExpression" {
+        var subjectIdentity = ""
+        if expression.operands.length() > 0 {
+            subjectIdentity = localTypeOfExpression(env,
+                expression.operands[0])
+        }
+        var armIndex = 0
+        while armIndex < expression.arguments.length() {
+            let arm = expression.arguments[armIndex]
+            if arm.kind == "PatternArm" and arm.operands.length() > 1 and
+                arm.operands[1].kind != "ReturnExpr" {
+
+                env.beginScope()
+                let pattern = arm.operands[0]
+                let bindingCount = localPatternBindingCount(pattern)
+                var bindingIndex = 0
+                while bindingIndex < bindingCount {
+                    env.define(localPatternBindingName(pattern, bindingIndex),
+                        localPatternBindingType(env, pattern, bindingIndex,
+                            subjectIdentity))
+                    bindingIndex = bindingIndex + 1
+                }
+                let armIdentity = localTypeOfExpression(env, arm.operands[1])
+                env.endScope()
+                if armIdentity != "" and armIdentity != "Null" {
+                    return armIdentity
+                }
+            }
+            armIndex = armIndex + 1
+        }
+        return ""
+    }
+    if kind == "Elvis" or kind == "NullCoalesce" {
+        if expression.operands.length() < 2 { return "" }
+        let left = localTypeOfExpression(env, expression.operands[0])
+        if left != "" and left != "Null" { return localStripNullable(left) }
+        let right = localTypeOfExpression(env, expression.operands[1])
+        if right == "Null" { return "" }
+        return right
+    }
+    if kind == "TryPropagate" {
+        if expression.operands.length() == 0 { return "" }
+        let inner = localTypeOfExpression(env, expression.operands[0])
+        if inner == "" or inner == "Null" { return "" }
+        if inner.startsWith("Result<") {
+            let resultRef = parseTypeRef(inner, 0, 0, "")
+            if resultRef.valid and resultRef.arguments.length() == 2 {
+                return resultRef.arguments[0].canonical()
+            }
+            return ""
+        }
+        if localTypeIsNullable(inner) { return localStripNullable(inner) }
+        return ""
+    }
+    if kind == "Await" {
+        if expression.operands.length() == 0 { return "" }
+        let awaited = localTypeOfExpression(env, expression.operands[0])
+        if awaited == "Null" { return "" }
+        return awaited
+    }
+    if kind == "Closure" { return "() -> Unknown" }
+    if kind == "Assignment" or kind == "MemberAssignment" or
+        kind == "IndexAssignment" { return "Void" }
+    return ""
+}
+
+// ---- Closure parameter context ----
+
+// Function type identity expected for argument `argumentIndex` of a call,
+// or "" when the callee or its parameter type is unknown.
+fun localExpectedArgumentType(env: LocalTypeEnv,
+    expression: ParserExpressionNode, argumentIndex: Int) r: String {
+
+    let registry = env.registry
+    var receiverIdentity = ""
+    if expression.kind == "MethodCall" {
+        receiverIdentity = localReceiverType(env, expression)
+        if env.receiverKind != 0 { receiverIdentity = "" }
+    }
+    let index = localCalleeIndex(env, expression)
+    if index < 0 { return "" }
+    let kind = registry.kinds[index]
+    if kind != "Function" and kind != "Method" { return "" }
+    let canonical = registry.canonicalNames[index]
+    var classOwner = ""
+    if kind == "Method" { classOwner = localMethodOwner(canonical) }
+    let spelling = localParameterSpelling(
+        registry.callableParameterTypeList(index), argumentIndex)
+    if spelling == "" { return "" }
+    var parameterRef = parseTypeRef(spelling, 0, 0, "")
+    if not localResolveTypeRef(env, parameterRef, registry.modules[index],
+        canonical, classOwner) { return "" }
+    if classOwner != "" and receiverIdentity != "" {
+        let receiverRef = parseTypeRef(localStripNullable(receiverIdentity),
+            0, 0, "")
+        if receiverRef.valid and receiverRef.arguments.length() > 0 {
+            let classNames = localGenericNames(env, classOwner)
+            if classNames.length() == receiverRef.arguments.length() {
+                parameterRef = typeRefSubstitute(parameterRef, classNames,
+                    receiverRef.arguments)
+            }
+        }
+    }
+    return parameterRef.canonicalIdentity()
+}
+
+// Type identity of closure parameter `parameterIndex` when the closure is
+// argument `argumentIndex` of `call`; "" when it cannot be resolved.
+// `call` may be a node of kind "None" for a closure outside a call.
+fun localClosureParameterType(env: LocalTypeEnv, call: ParserExpressionNode,
+    argumentIndex: Int, parameterIndex: Int) r: String {
+
+    if call.kind != "Call" and call.kind != "MethodCall" { return "" }
+    let expected = localExpectedArgumentType(env, call, argumentIndex)
+    if expected != "" {
+        let expectedRef = parseTypeRef(expected, 0, 0, "")
+        if expectedRef.valid and expectedRef.kind == "function" and
+            parameterIndex + 1 < expectedRef.arguments.length() {
+
+            let identity = expectedRef.arguments[parameterIndex].canonical()
+            if identity.contains("generic:") and
+                not identity.contains("generic:" + env.functionOwner +
+                    "::") and (env.classOwner == "" or
+                    not identity.contains("generic:" + env.classOwner +
+                        "::")) { return "" }
+            return identity
+        }
+        return ""
+    }
+    if call.kind == "MethodCall" and parameterIndex == 0 {
+        let receiverIdentity = localReceiverType(env, call)
+        if env.receiverKind != 0 or receiverIdentity == "" { return "" }
+        let base = localTypeBaseName(localStripNullable(receiverIdentity))
+        if base == "Array" or base == "List" {
+            let method = call.callee
+            if method == "forEach" or method == "each" or method == "map" or
+                method == "filter" or method == "any" or method == "all" or
+                method == "find" or method == "findIndex" or
+                method == "count" {
+
+                return localElementType(env, receiverIdentity, true)
+            }
+        }
+    }
+    return ""
+}
+
+// ---- Module walk (work item T1) ----
+
+class LocalTypeResolver {
+    var env: LocalTypeEnv
+    var table: LocalTypeTable
+
+    static fun new(env: LocalTypeEnv, table: LocalTypeTable)
+        r: LocalTypeResolver {
+
+        return LocalTypeResolver{ env: env, table: table }
+    }
+}
+
+fun localReportUnresolved(resolver: LocalTypeResolver, name: String,
+    hint: String, line: Int, column: Int) r: Void {
+
+    resolver.table.diagnostics.push(SemanticDiagnostic.new(
+        "E_OWNERSHIP_TYPE_UNRESOLVED",
+        "cannot resolve the type of '" + name + "'; " + hint,
+        resolver.env.file, line, column))
+}
+
+// Define and record one binding; report it when it is unresolved and the
+// program gave no annotation.
+fun localBind(resolver: LocalTypeResolver, name: String, identity: String,
+    annotated: Bool, hint: String, line: Int, column: Int) r: Void {
+
+    if name == "" or name == "_" { return }
+    var resolved = identity
+    if resolved == "Null" or resolved == "Unknown" { resolved = "" }
+    resolver.env.define(name, resolved)
+    if resolved != "" {
+        resolver.table.record(resolver.env.functionOwner, name, line, column,
+            resolved)
+    } else if not annotated {
+        localReportUnresolved(resolver, name, hint, line, column)
+    }
+}
+
+fun localWalkClosure(resolver: LocalTypeResolver,
+    closure: ParserExpressionNode, call: ParserExpressionNode,
+    argumentIndex: Int, line: Int, column: Int) r: Void {
+
+    let env = resolver.env
+    let parameterTypes = Array<String>()
+    var parameterIndex = 0
+    while parameterIndex < closure.arguments.length() {
+        parameterTypes.push(localClosureParameterType(env, call,
+            argumentIndex, parameterIndex))
+        parameterIndex = parameterIndex + 1
+    }
+    env.beginScope()
+    parameterIndex = 0
+    while parameterIndex < closure.arguments.length() {
+        localBind(resolver, closure.arguments[parameterIndex].literalValue,
+            parameterTypes[parameterIndex], false,
+            "pass a named function whose parameter types are declared",
+            line, column)
+        parameterIndex = parameterIndex + 1
+    }
+    var bodyIndex = 0
+    while bodyIndex < closure.operands.length() {
+        localWalkExpression(resolver, closure.operands[bodyIndex], line,
+            column)
+        bodyIndex = bodyIndex + 1
+    }
+    env.endScope()
+}
+
+// Visit an expression to record the bindings it introduces.
+fun localWalkExpression(resolver: LocalTypeResolver,
+    expression: ParserExpressionNode, line: Int, column: Int) r: Void {
+
+    let kind = expression.kind
+    if kind == "None" or kind == "" or kind == "Literal" or
+        kind == "VarExpr" or kind == "Sentinel" { return }
+    let env = resolver.env
+    if kind == "Closure" {
+        localWalkClosure(resolver, expression, ParserExpressionNode.new(), 0,
+            line, column)
+        return
+    }
+    if kind == "WhenExpression" {
+        var subjectIdentity = ""
+        if expression.operands.length() > 0 {
+            localWalkExpression(resolver, expression.operands[0], line,
+                column)
+            subjectIdentity = localTypeOfExpression(env,
+                expression.operands[0])
+        }
+        var armIndex = 0
+        while armIndex < expression.arguments.length() {
+            let arm = expression.arguments[armIndex]
+            if arm.kind == "PatternArm" and arm.operands.length() > 1 {
+                let pattern = arm.operands[0]
+                let bindingCount = localPatternBindingCount(pattern)
+                let bindingTypes = Array<String>()
+                var bindingIndex = 0
+                while bindingIndex < bindingCount {
+                    bindingTypes.push(localPatternBindingType(env, pattern,
+                        bindingIndex, subjectIdentity))
+                    bindingIndex = bindingIndex + 1
+                }
+                env.beginScope()
+                bindingIndex = 0
+                while bindingIndex < bindingCount {
+                    localBind(resolver,
+                        localPatternBindingName(pattern, bindingIndex),
+                        bindingTypes[bindingIndex], false,
+                        "bind the matched value to an annotated local first",
+                        line, column)
+                    bindingIndex = bindingIndex + 1
+                }
+                if arm.operands.length() > 2 {
+                    localWalkExpression(resolver, arm.operands[2], line,
+                        column)
+                }
+                localWalkExpression(resolver, arm.operands[1], line, column)
+                env.endScope()
+            }
+            armIndex = armIndex + 1
+        }
+        return
+    }
+    var i = 0
+    while i < expression.operands.length() {
+        localWalkExpression(resolver, expression.operands[i], line, column)
+        i = i + 1
+    }
+    if kind == "StringInterpolation" { return }
+    i = 0
+    while i < expression.arguments.length() {
+        let argument = expression.arguments[i]
+        if argument.kind == "Closure" and
+            (kind == "Call" or kind == "MethodCall") {
+
+            localWalkClosure(resolver, argument, expression, i, line, column)
+        } else {
+            localWalkExpression(resolver, argument, line, column)
+        }
+        i = i + 1
+    }
+}
+
+fun localWalkBlock(resolver: LocalTypeResolver, block: BlockNode) r: Void {
+    let env = resolver.env
+    env.beginScope()
+    var i = 0
+    while i < block.statements.length() {
+        let statement = block.statements[i]
+        let kind = statement.kind
+        let line = statement.line
+        let column = statement.column
+        if kind == "Let" or kind == "Var" or kind == "UiState" or
+            kind == "UiComputed" {
+
+            localWalkExpression(resolver, statement.initializer, line, column)
+            let typeName = statement.variableType.typeName
+            let annotated = typeName != "" and typeName != "Unknown"
+            var identity = ""
+            if annotated {
+                identity = localResolveLocalSpelling(env, typeName,
+                    statement.variableType.isNullable)
+            } else {
+                identity = localTypeOfExpression(env, statement.initializer)
+            }
+            localBind(resolver, statement.variableName, identity, annotated,
+                "add a type annotation", line, column)
+        } else if kind == "Return" {
+            localWalkExpression(resolver, statement.returnValue, line, column)
+        } else if kind == "If" {
+            localWalkExpression(resolver, statement.condition, line, column)
+            localWalkBlock(resolver, statement.thenBranch)
+            localWalkBlock(resolver, statement.elseBranch)
+        } else if kind == "While" {
+            localWalkExpression(resolver, statement.loopCondition, line,
+                column)
+            localWalkBlock(resolver, statement.loopBody)
+        } else if kind == "ForIn" or kind == "ParallelFor" {
+            localWalkExpression(resolver, statement.expression, line, column)
+            let elementIdentity = localElementType(env,
+                localTypeOfExpression(env, statement.expression), true)
+            env.beginScope()
+            localBind(resolver, statement.variableName, elementIdentity,
+                false, "bind the collection to an annotated local first",
+                line, column)
+            localWalkBlock(resolver, statement.loopBody)
+            env.endScope()
+        } else if kind == "IfLet" {
+            localWalkExpression(resolver, statement.condition, line, column)
+            let conditionIdentity = localTypeOfExpression(env,
+                statement.condition)
+            var boundIdentity = ""
+            if conditionIdentity != "" and conditionIdentity != "Null" {
+                boundIdentity = localStripNullable(conditionIdentity)
+            }
+            env.beginScope()
+            localBind(resolver, statement.variableName, boundIdentity, false,
+                "bind the tested value to an annotated local first", line,
+                column)
+            localWalkBlock(resolver, statement.thenBranch)
+            env.endScope()
+            localWalkBlock(resolver, statement.elseBranch)
+        } else if kind == "TryCatch" {
+            localWalkBlock(resolver, statement.thenBranch)
+            env.beginScope()
+            if statement.variableName != "" {
+                // A caught error has no static type; it is the dynamic top
+                // type, which is owned and never Copy.
+                localBind(resolver, statement.variableName, "Any", true, "",
+                    line, column)
+            }
+            localWalkBlock(resolver, statement.elseBranch)
+            env.endScope()
+        } else {
+            localWalkExpression(resolver, statement.expression, line, column)
+            localWalkExpression(resolver, statement.condition, line, column)
+            localWalkBlock(resolver, statement.thenBranch)
+            localWalkBlock(resolver, statement.elseBranch)
+            localWalkBlock(resolver, statement.loopBody)
+        }
+        i = i + 1
+    }
+    env.endScope()
+}
+
+// Identity of `this` inside a class: the class applied to its own generic
+// parameters.
+fun localThisType(env: LocalTypeEnv, classCanonical: String) r: String {
+    let names = localGenericNames(env, classCanonical)
+    if names.length() == 0 { return classCanonical }
+    var text = classCanonical + "<"
+    var i = 0
+    while i < names.length() {
+        if i > 0 { text = text + "," }
+        text = text + "generic:" + classCanonical + "::" + names[i]
+        i = i + 1
+    }
+    return text + ">"
+}
+
+// Enter one function: set the owner context and return its canonical name.
+// classCanonical is "" for a free function.
+fun localBeginFunction(env: LocalTypeEnv, function: FunctionNode,
+    classCanonical: String) r: String {
+
+    var functionOwner = semanticCanonicalDeclaration(env.moduleName,
+        function.name)
+    if classCanonical != "" {
+        functionOwner = classCanonical + "." + function.name
+    }
+    var thisType = ""
+    var classOwner = classCanonical
+    if classCanonical != "" and not function.isStatic {
+        thisType = localThisType(env, classCanonical)
+    }
+    if classCanonical == "" and not function.isStatic {
+        // The parser spells `fun Type.method(...)` as `Type_method` and
+        // keeps no receiver field; recover the receiver when the prefix
+        // names a type, as the lexical check does.
+        let separator = function.name.indexOf("_", 0)
+        if separator > 0 {
+            let receiver = env.registry.resolveTypeBase(env.moduleName,
+                function.name.substring(0, separator))
+            if receiver != "" {
+                if semanticIsBuiltinType(receiver) or
+                    semanticBuiltinGenericArity(receiver) >= 0 {
+                    thisType = receiver
+                } else {
+                    thisType = localThisType(env, receiver)
+                    classOwner = receiver
+                }
+            }
+        }
+    }
+    env.beginFunction(functionOwner, classOwner, thisType)
+    return functionOwner
+}
+
+fun localWalkFunction(resolver: LocalTypeResolver, function: FunctionNode,
+    classCanonical: String) r: Void {
+
+    if gpuFunctionStage(function) != 0 { return }
+    let env = resolver.env
+    let functionOwner = localBeginFunction(env, function, classCanonical)
+    env.beginScope()
+    var i = 0
+    while i < function.params.length() {
+        let parameter = function.params[i]
+        let identity = localResolveLocalSpelling(env,
+            parameter.paramType.typeName, parameter.paramType.isNullable)
+        // An unknown parameter type is already an E_TYPE_UNKNOWN error.
+        localBind(resolver, parameter.name, identity, true, "",
+            parameter.line, parameter.column)
+        i = i + 1
+    }
+    localWalkBlock(resolver, function.body)
+    env.endScope()
+}
+
 // Resolve the local types of one module.
-// Stub: an empty table with no diagnostics.
 fun resolveLocalTypes(program: ProgramNode, moduleName: String, file: String,
     registry: SemanticDeclarationRegistry) r: LocalTypeTable {
 
-    return LocalTypeTable.new()
+    let table = LocalTypeTable.new()
+    let env = LocalTypeEnv.new(registry, moduleName, file)
+    let resolver = LocalTypeResolver.new(env, table)
+    var i = 0
+    while i < program.items.length() {
+        let item = program.items[i]
+        if item.itemType == "Function" {
+            localWalkFunction(resolver, item.function, "")
+        } else if item.itemType == "Class" {
+            let classCanonical = semanticCanonicalDeclaration(moduleName,
+                item.classNode.name)
+            var methodIndex = 0
+            while methodIndex < item.classNode.methods.length() {
+                localWalkFunction(resolver,
+                    item.classNode.methods[methodIndex], classCanonical)
+                methodIndex = methodIndex + 1
+            }
+        }
+        i = i + 1
+    }
+    return table
 }

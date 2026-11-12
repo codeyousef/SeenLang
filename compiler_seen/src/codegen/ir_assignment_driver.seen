@@ -4,7 +4,7 @@ import codegen.ir_bounds_proof_state.{consumeBoundsProof}
 import parser.real_parser.{ParserExpressionNode, StatementNode}
 import str.string.{StringBuilder}
 import codegen.ir_assignment_move_driver.{applyMoveAssignmentSemanticsState, emitTriviallyCopyableAssignmentNoteState}
-import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
+import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBoundsCheckEnabledImpl, getFeatureBoundsCheckLabelCountImpl, setFeatureBoundsCheckLabelCountImpl}
 import codegen.ir_codegen_global_state.{getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructLayoutsImpl}
 import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_field_lookup_state.{getFieldInfoState, getFieldTypeState, getSeenFieldTypeState}
@@ -270,6 +270,83 @@ fun generateMemberAssignmentState(ctx: CodegenLoweringContext,
     }
     emitImplicitThisMemberAssignmentState(output, receiverName, fieldName,
         valueReg, value.kind, valueSeenType, varNames, varRegs, varTypes)
+}
+
+// Store `value` into `place` as an assignment statement would.
+fun emitOwnershipIntrinsicStoreState(ctx: CodegenLoweringContext,
+    output: StringBuilder, place: ParserExpressionNode,
+    value: ParserExpressionNode, varNames: Array<String>,
+    varRegs: Array<String>, varTypes: Array<String>) r: Void {
+
+    if place.kind == "VarExpr" or place.kind == "Variable" {
+        let assign = ParserExpressionNode.new()
+        assign.kind = "Assignment"
+        assign.variableName = place.variableName
+        if assign.variableName == "" {
+            assign.variableName = place.literalValue
+        }
+        assign.operands.push(value)
+        generateAssignmentExprState(ctx, output, assign, varNames, varRegs,
+            varTypes)
+        return
+    }
+    if place.kind == "MemberAccess" {
+        let memberAssign = ParserExpressionNode.new()
+        memberAssign.kind = "MemberAssignment"
+        memberAssign.operands.push(place)
+        memberAssign.operands.push(value)
+        generateMemberAssignmentState(ctx, output, memberAssign, varNames,
+            varRegs, varTypes)
+        return
+    }
+    let indexAssign = ParserExpressionNode.new()
+    indexAssign.kind = "IndexAssignment"
+    indexAssign.operands.push(place)
+    indexAssign.operands.push(value)
+    let indexResult = generateIndexAssignmentState(ctx, output, indexAssign,
+        getFeatureBoundsCheckEnabledImpl(),
+        getFeatureBoundsCheckLabelCountImpl())
+    setFeatureBoundsCheckLabelCountImpl(indexResult.boundsCheckLabelCount)
+}
+
+// Lower take(place), replace(place, value) and swap(a, b) (design O6).
+// take reads the place and stores null; replace reads the place and stores
+// the new value; swap reads `a`, stores `b` into `a` and the old `a` into
+// `b`. The read value is the result. No old value is released here: it is
+// handed to the caller (take, replace) or to the other place (swap).
+fun generateOwnershipIntrinsicState(ctx: CodegenLoweringContext,
+    output: StringBuilder, expr: ParserExpressionNode, kind: Int,
+    varNames: Array<String>, varRegs: Array<String>, varTypes: Array<String>)
+    r: String {
+
+    let place = expr.arguments[0]
+    let oldType = inferLoweredExpressionType(ctx, place)
+    let oldReg = lowerExpression(ctx, place)
+    if kind == 1 {
+        let nullValue = ParserExpressionNode.new()
+        nullValue.kind = "VarExpr"
+        nullValue.variableName = "null"
+        emitOwnershipIntrinsicStoreState(ctx, output, place, nullValue,
+            varNames, varRegs, varTypes)
+        return oldReg
+    }
+    if kind == 2 {
+        emitOwnershipIntrinsicStoreState(ctx, output, place,
+            expr.arguments[1], varNames, varRegs, varTypes)
+        return oldReg
+    }
+    let other = expr.arguments[1]
+    emitOwnershipIntrinsicStoreState(ctx, output, place, other, varNames,
+        varRegs, varTypes)
+    // The old value of `a` is already in a register: hand it to the store
+    // as a precomputed expression of its type.
+    let saved = ParserExpressionNode.new()
+    saved.kind = "PrecomputedValue"
+    saved.literalValue = oldReg
+    saved.literalType = oldType
+    emitOwnershipIntrinsicStoreState(ctx, output, other, saved, varNames,
+        varRegs, varTypes)
+    return "0"
 }
 
 fun generateIndexAssignmentState(ctx: CodegenLoweringContext,
