@@ -1,0 +1,401 @@
+#!/usr/bin/env bash
+# Seen vs Rust memory-safety corpus runner (FEL-3122).
+#
+# Compiles and runs every program under bugs/ and safe/ in Seen (three flag
+# modes) and Rust (rustc -O), classifies each result, and writes results.tsv
+# and results.md next to this script.
+#
+# Usage:  tests/safety_corpus/run_corpus.sh [--only NAME_SUBSTRING] [--out DIR]
+# Env:    SEEN   Seen compiler binary (default: the 0.23.0-dev build below)
+#         RUSTC  Rust compiler (default /usr/bin/rustc)
+#
+# Every Seen compile runs inside the capped memory scope with a private /tmp;
+# all inputs and outputs stay inside the checkout. Compiles are serial.
+
+set -u
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+ROOT="$(cd "$SCRIPT_DIR/../.." && pwd -P)"
+SEEN="${SEEN:-/home/yousef/.codex/worktrees/seen-fel3111/.seen/agent-tools/seen-fel3110-dev}"
+RUSTC="${RUSTC:-/usr/bin/rustc}"
+WORK_REL=".seen/agent-tools/corpus/run"
+WORK="$ROOT/$WORK_REL"
+OUT_DIR="$SCRIPT_DIR"
+ONLY=""
+COMPILE_TIMEOUT_SECS=240
+RUN_TIMEOUT_SECS=20
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --only) ONLY=$2; shift 2 ;;
+        --out) OUT_DIR=$2; shift 2 ;;
+        -h|--help) sed -n 2,14p "$0"; exit 0 ;;
+        *) echo "unknown argument: $1" >&2; exit 64 ;;
+    esac
+done
+
+# Seen flag modes: name|flags
+SEEN_MODES=(
+    "default|"
+    "checked|--bounds-check --null-safety"
+    "sanitized|--bounds-check --null-safety --sanitize address"
+)
+# Single-flag probes on one program each: program|label|flags
+FLAG_PROBES=(
+    "int_overflow|--panic-on-overflow|--panic-on-overflow"
+    "uninit_read|--warn-uninit|--warn-uninit"
+)
+
+[ -x "$SEEN" ] || { echo "ERROR: Seen compiler not found: $SEEN" >&2; exit 2; }
+[ -x "$RUSTC" ] || { echo "ERROR: rustc not found: $RUSTC" >&2; exit 2; }
+cd "$ROOT" || exit 2
+rm -rf "$WORK"
+mkdir -p "$WORK" "$OUT_DIR"
+ulimit -c 0
+
+TSV="$OUT_DIR/results.tsv"
+MD="$OUT_DIR/results.md"
+printf 'corpus\tprogram\tlanguage\tmode\toutcome\tdetail\tnote\n' > "$TSV"
+
+strip_ansi() { sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g'; }
+one_line() { tr '\t\r' '  ' | tr '\n' ' ' | sed -E 's/  +/ /g; s/^ //; s/ $//' | cut -c1-160; }
+signal_name() {
+    case "$1" in
+        4) echo SIGILL ;; 6) echo SIGABRT ;; 7) echo SIGBUS ;; 8) echo SIGFPE ;;
+        9) echo SIGKILL ;; 11) echo SIGSEGV ;; 13) echo SIGPIPE ;; *) echo "signal $1" ;;
+    esac
+}
+# Lines of code: non-blank lines that are not pure // comments.
+loc() { grep -vE '^\s*(//.*)?$' "$1" | wc -l | tr -d ' '; }
+
+# Globals set by compile_* and run_binary.
+C_STATUS=""; C_DETAIL=""; C_NOTE=""
+R_OUTCOME=""; R_DETAIL=""; R_NOTE=""; R_STDOUT=""
+
+# compile_seen <src-rel> <outdir-rel> <flags...>
+compile_seen() {
+    local src=$1 outdir=$2; shift 2
+    mkdir -p "$ROOT/$outdir"
+    local log="$ROOT/$outdir/compile.log" rc
+    rm -f "$ROOT/$outdir/bin"
+    # shellcheck disable=SC2068
+    scripts/run_with_project_artifacts.sh safety-corpus -- \
+        scripts/run_in_hard_memory_scope.sh --label "safety corpus $src" \
+        --timeout-secs "$COMPILE_TIMEOUT_SECS" -- \
+        "$SEEN" compile "$src" "$outdir/bin" --fast --no-cache $@ \
+        > "$log.raw" 2>&1
+    rc=$?
+    strip_ansi < "$log.raw" > "$log"; rm -f "$log.raw"
+    classify_compile "$rc" "$ROOT/$outdir/bin" "$log" 'error\[E[A-Z0-9_]+\]'
+}
+
+# compile_rust <src-rel> <outdir-rel>
+compile_rust() {
+    local src=$1 outdir=$2 rc
+    mkdir -p "$ROOT/$outdir"
+    local log="$ROOT/$outdir/compile.log"
+    rm -f "$ROOT/$outdir/bin"
+    timeout "$COMPILE_TIMEOUT_SECS" "$RUSTC" -O --edition 2021 \
+        -o "$ROOT/$outdir/bin" "$src" > "$log" 2>&1
+    rc=$?
+    classify_compile "$rc" "$ROOT/$outdir/bin" "$log" 'error\[E[0-9]+\]'
+}
+
+# classify_compile <rc> <binary> <log> <diagnostic-code-regex>
+classify_compile() {
+    local rc=$1 bin=$2 log=$3 code_re=$4 codes
+    C_DETAIL=""; C_NOTE=""
+    if [ "$rc" -eq 0 ] && [ -x "$bin" ]; then C_STATUS=ok; return; fi
+    codes=$(grep -oE "^$code_re" "$log" | sed -E 's/error\[(.*)\]/\1/' | sort -u | paste -sd, -)
+    if [ -n "$codes" ]; then
+        # A diagnostic with an error code: the compiler rejected the program.
+        C_STATUS=compile-rejected
+        C_DETAIL=$codes
+        C_NOTE=$(grep -E "^$code_re" "$log" | head -1 | one_line)
+    else
+        # No coded diagnostic: the toolchain itself failed (internal error,
+        # invalid IR, link failure, timeout). This is not a safety verdict.
+        C_STATUS=compiler-error
+        if [ "$rc" -eq 124 ]; then C_DETAIL=timeout; else C_DETAIL="exit $rc"; fi
+        C_NOTE=$(grep -iE 'error' "$log" | head -1 | sed "s#$ROOT/##g" | one_line)
+    fi
+}
+
+# run_binary <corpus: bugs|safe|control> <outdir-rel> <expected-file-or-empty> <nobug:0|1>
+run_binary() {
+    local corpus=$1 outdir=$2 expected=$3 nobug=$4 rc sig first err san
+    local dir="$ROOT/$outdir"
+    { ( cd "$dir" && timeout -k 2 "$RUN_TIMEOUT_SECS" ./bin > stdout.txt 2> stderr.txt ); rc=$?; } 2>/dev/null
+    R_STDOUT=$(cat "$dir/stdout.txt")
+    first=$(head -3 "$dir/stdout.txt" | one_line)
+    err=$(grep -vE '^\s*$' "$dir/stderr.txt" | grep -vE '^=+$|^timeout: the monitored command dumped core' | head -2 | sed -E 's/==[0-9]+==//; s/\([0-9]+\) //' | one_line)
+    R_DETAIL=""; R_NOTE=""
+    if [ "$rc" -eq 0 ]; then
+        if [ "$corpus" = control ]; then
+            R_OUTCOME=passed
+        elif [ "$corpus" = safe ]; then
+            if [ -n "$expected" ] && [ "$R_STDOUT" = "$(cat "$expected")" ]; then
+                R_OUTCOME=passed
+            else
+                R_OUTCOME=silently-wrong
+                R_DETAIL="expected $(one_line < "$expected")"
+            fi
+        elif [ "$nobug" -eq 1 ]; then
+            R_OUTCOME=passed
+            R_DETAIL="bug not expressible"
+        else
+            R_OUTCOME=silently-wrong
+        fi
+        R_NOTE="stdout: $first"
+    elif [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+        R_OUTCOME=timeout
+        R_DETAIL="no exit within ${RUN_TIMEOUT_SECS}s"
+        R_NOTE="stdout: $first"
+    elif grep -qE 'AddressSanitizer:? ?(DEADLYSIGNAL|: SEGV)' "$dir/stderr.txt"; then
+        R_OUTCOME=crashed
+        R_DETAIL="SIGSEGV (reported by ASan)"
+        R_NOTE="stdout: $first"
+    elif [ "$rc" -gt 128 ]; then
+        sig=$((rc - 128))
+        if [ "$sig" -eq 6 ] && [ -n "$err" ] &&
+            ! grep -qE '^(free\(\)|malloc\(\)|double free|corrupted|munmap_chunk|realloc\(\))' "$dir/stderr.txt"; then
+            # Deliberate abort with a runtime diagnostic.
+            R_OUTCOME=runtime-trapped
+            R_DETAIL="abort"
+            R_NOTE="stderr: $err"
+        else
+            R_OUTCOME=crashed
+            R_DETAIL=$(signal_name "$sig")
+            R_NOTE="stdout: $first${err:+ | stderr: $err}"
+        fi
+    elif [ -n "$err" ]; then
+        R_OUTCOME=runtime-trapped
+        san=$(grep -oE '(AddressSanitizer: [a-z-]+|LeakSanitizer)' "$dir/stderr.txt" | head -1 | sed 's/AddressSanitizer: /ASan /')
+        if [ -n "$san" ]; then
+            R_DETAIL=$san
+        elif grep -q 'panicked at' "$dir/stderr.txt"; then
+            R_DETAIL="panic"
+        else
+            R_DETAIL="exit $rc"
+        fi
+        R_NOTE="stderr: $err"
+    else
+        R_OUTCOME=crashed
+        R_DETAIL="exit $rc, no message"
+        R_NOTE="stdout: $first"
+    fi
+}
+
+emit() { # corpus program language mode outcome detail note
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" "$6" "$7" >> "$TSV"
+    printf '  %-6s %-28s %-5s %-10s %s%s\n' "$1" "$2" "$3" "$4" "$5" "${6:+ [$6]}"
+}
+
+# build_and_run <corpus> <program> <language> <mode> <src-rel> <expected> <nobug> [seen flags...]
+# Sets B_OUTCOME / B_STDOUT.
+B_OUTCOME=""; B_STDOUT=""
+build_and_run() {
+    local corpus=$1 program=$2 lang=$3 mode=$4 src=$5 expected=$6 nobug=$7; shift 7
+    local outdir="$WORK_REL/$corpus/$program/$lang-$mode"
+    B_STDOUT=""
+    if [ "$lang" = seen ]; then compile_seen "$src" "$outdir" "$@"; else compile_rust "$src" "$outdir"; fi
+    if [ "$C_STATUS" != ok ]; then
+        B_OUTCOME=$C_STATUS
+        emit "$corpus" "$program" "$lang" "$mode" "$C_STATUS" "$C_DETAIL" "$C_NOTE"
+        return
+    fi
+    run_binary "$corpus" "$outdir" "$expected" "$nobug"
+    B_OUTCOME=$R_OUTCOME; B_STDOUT=$R_STDOUT
+    emit "$corpus" "$program" "$lang" "$mode" "$R_OUTCOME" "$R_DETAIL" "$R_NOTE"
+}
+
+has_nobug() { grep -q '^// NOBUG:' "$1" && echo 1 || echo 0; }
+
+echo "Seen:  $SEEN"
+echo "Rust:  $RUSTC"
+
+# ---------------------------------------------------------------- bug corpus
+for dir in "$SCRIPT_DIR"/bugs/*/; do
+    name=$(basename "$dir")
+    case "$name" in *"$ONLY"*) ;; *) continue ;; esac
+    rel="tests/safety_corpus/bugs/$name"
+    echo "bugs/$name"
+
+    # Controls: the same Seen program with the bug removed, built with
+    # default flags and with the sanitized flags. A control must compile and
+    # exit 0, otherwise the verdict on main.seen in that mode proves nothing.
+    control_stdout=""; control_ok=0
+    for entry in "control|" "control-sanitized|${SEEN_MODES[2]#*|}"; do
+        cmode=${entry%%|*}; cflags=${entry#*|}
+        # shellcheck disable=SC2086
+        compile_seen "$rel/control.seen" "$WORK_REL/bugs/$name/seen-$cmode" $cflags
+        if [ "$C_STATUS" = ok ]; then
+            run_binary control "$WORK_REL/bugs/$name/seen-$cmode" "" 0
+            if [ "$cmode" = control ]; then
+                control_stdout=$R_STDOUT
+                [ "$R_OUTCOME" = passed ] && control_ok=1
+            fi
+            emit bugs "$name" seen "$cmode" "$R_OUTCOME" "$R_DETAIL" "$R_NOTE"
+        else
+            emit bugs "$name" seen "$cmode" "$C_STATUS" "$C_DETAIL" "$C_NOTE"
+        fi
+    done
+
+    nobug=$(has_nobug "$dir/main.seen")
+    for entry in "${SEEN_MODES[@]}"; do
+        mode=${entry%%|*}; flags=${entry#*|}
+        # shellcheck disable=SC2086
+        build_and_run bugs "$name" seen "$mode" "$rel/main.seen" "" "$nobug" $flags
+        if [ "$B_OUTCOME" = silently-wrong ] && [ "$control_ok" -eq 1 ] &&
+            [ "$B_STDOUT" = "$control_stdout" ]; then
+            # Rewrite the note of the row just written: output equals control.
+            sed -i '$ s/$/ (same output as control)/' "$TSV"
+        fi
+    done
+    build_and_run bugs "$name" rust natural "$rel/main.rs" "" "$(has_nobug "$dir/main.rs")"
+done
+
+# --------------------------------------------------------------- flag probes
+for probe in "${FLAG_PROBES[@]}"; do
+    IFS='|' read -r name label flags <<< "$probe"
+    case "$name" in *"$ONLY"*) ;; *) continue ;; esac
+    [ -f "$SCRIPT_DIR/bugs/$name/main.seen" ] || continue
+    echo "probe/$name $label"
+    # shellcheck disable=SC2086
+    build_and_run probe "$name" seen "$label" "tests/safety_corpus/bugs/$name/main.seen" "" 0 $flags
+done
+
+# --------------------------------------------------------------- safe corpus
+for dir in "$SCRIPT_DIR"/safe/*/; do
+    name=$(basename "$dir")
+    case "$name" in *"$ONLY"*) ;; *) continue ;; esac
+    rel="tests/safety_corpus/safe/$name"
+    echo "safe/$name"
+    for entry in "${SEEN_MODES[@]}"; do
+        mode=${entry%%|*}; flags=${entry#*|}
+        # shellcheck disable=SC2086
+        build_and_run safe "$name" seen "$mode" "$rel/main.seen" "$dir/expected.txt" 0 $flags
+    done
+    build_and_run safe "$name" rust natural "$rel/main.rs" "$dir/expected.txt" 0
+    if [ -f "$dir/workaround.rs" ]; then
+        build_and_run safe "$name" rust workaround "$rel/workaround.rs" "$dir/expected.txt" 0
+    fi
+done
+
+# ------------------------------------------------------------------- report
+cell() { # corpus program language mode -> "outcome (detail)"
+    awk -F'\t' -v c="$1" -v p="$2" -v l="$3" -v m="$4" \
+        '$1==c && $2==p && $3==l && $4==m { printf "%s%s", $5, ($6 != "" ? " (" $6 ")" : ""); found=1 }
+         END { if (!found) printf "-" }' "$TSV"
+}
+counts() { # corpus language mode
+    awk -F'\t' -v c="$1" -v l="$2" -v m="$3" '$1==c && $3==l && $4==m { n[$5]++ }
+        END { split("compile-rejected runtime-trapped silently-wrong crashed timeout passed compiler-error", o, " ");
+              for (i = 1; i <= 7; i++) printf "%s%d", (i > 1 ? "\t" : ""), n[o[i]] + 0 }' "$TSV"
+}
+count_row() { # label corpus language mode
+    IFS=$'\t' read -r a b c d e f g <<< "$(counts "$2" "$3" "$4")"
+    echo "| $1 | $a | $b | $c | $d | $e | $f | $g |"
+}
+
+{
+    echo "# Seen vs Rust safety corpus: results"
+    echo
+    echo "Generated by \`tests/safety_corpus/run_corpus.sh\`. Do not edit by hand."
+    echo
+    echo "- Seen compiler: \`$("$SEEN" --version 2>/dev/null | head -1)\` (\`$(basename "$SEEN")\`), invoked as \`seen compile <src> <out> --fast --no-cache [mode flags]\`"
+    echo "- Rust compiler: \`$("$RUSTC" --version)\`, invoked as \`rustc -O --edition 2021\`"
+    echo "- Seen modes: \`default\` (no flags), \`checked\` (\`--bounds-check --null-safety\`), \`sanitized\` (\`--bounds-check --null-safety --sanitize address\`)"
+    echo
+    echo "Outcomes:"
+    echo
+    echo "- \`compile-rejected\`: the compiler refused the program with a coded diagnostic (code in brackets)."
+    echo "- \`runtime-trapped\`: the program stopped with a diagnostic message (panic, runtime abort, sanitizer report)."
+    echo "- \`silently-wrong\`: bug corpus: the bug executed and the program exited 0 with no diagnostic; safe corpus: exit 0 with the wrong checksum."
+    echo "- \`crashed\`: killed by a signal (or non-zero exit) without a language-level diagnostic."
+    echo "- \`timeout\`: did not exit within ${RUN_TIMEOUT_SECS}s."
+    echo "- \`passed\`: safe corpus: exit 0 with the expected checksum; bug corpus: only when the source is marked \`// NOBUG:\` because the bug cannot be written in that language."
+    echo "- \`compiler-error\`: the toolchain failed without a coded diagnostic (invalid IR, link error, internal error). Not a safety verdict."
+    echo
+    echo "## Bug corpus: summary"
+    echo
+    echo "| Language / mode | compile-rejected | runtime-trapped | silently-wrong | crashed | timeout | passed | compiler-error |"
+    echo "|---|---|---|---|---|---|---|---|"
+    count_row "Seen default" bugs seen default
+    count_row "Seen checked" bugs seen checked
+    count_row "Seen sanitized" bugs seen sanitized
+    count_row "Rust (natural safe attempt)" bugs rust natural
+    echo
+    echo "## Bug corpus: per program"
+    echo
+    echo "| Program | Seen default | Seen checked | Seen sanitized | Rust | Seen control | Seen control, sanitized |"
+    echo "|---|---|---|---|---|---|---|"
+    for dir in "$SCRIPT_DIR"/bugs/*/; do
+        name=$(basename "$dir")
+        case "$name" in *"$ONLY"*) ;; *) continue ;; esac
+        echo "| $name | $(cell bugs "$name" seen default) | $(cell bugs "$name" seen checked) | $(cell bugs "$name" seen sanitized) | $(cell bugs "$name" rust natural) | $(cell bugs "$name" seen control) | $(cell bugs "$name" seen control-sanitized) |"
+    done
+    echo
+    echo "A Seen verdict only counts when the control (the same program with the bug removed) is \`passed\` in that mode."
+    echo
+    echo "## Single-flag probes"
+    echo
+    echo "| Program | Seen flag | Outcome | Note |"
+    echo "|---|---|---|---|"
+    awk -F'\t' '$1=="probe" { gsub(/\|/, "\\|", $7); printf "| %s | `%s` | %s%s | %s |\n", $2, $4, $5, ($6 != "" ? " (" $6 ")" : ""), $7 }' "$TSV"
+    echo
+    echo "## Safe corpus: summary"
+    echo
+    echo "| Language / mode | compile-rejected | runtime-trapped | silently-wrong | crashed | timeout | passed | compiler-error |"
+    echo "|---|---|---|---|---|---|---|---|"
+    count_row "Seen default" safe seen default
+    count_row "Seen checked" safe seen checked
+    count_row "Seen sanitized" safe seen sanitized
+    count_row "Rust natural" safe rust natural
+    count_row "Rust workaround" safe rust workaround
+    echo
+    echo "## Safe corpus: per program"
+    echo
+    echo "Lines of code exclude blank lines and \`//\` comment lines."
+    echo
+    echo "| Program | Seen default | Seen checked | Seen sanitized | Rust natural | Rust workaround | LOC Seen | LOC Rust natural | LOC Rust workaround |"
+    echo "|---|---|---|---|---|---|---|---|---|"
+    for dir in "$SCRIPT_DIR"/safe/*/; do
+        name=$(basename "$dir")
+        case "$name" in *"$ONLY"*) ;; *) continue ;; esac
+        wl="-"; [ -f "$dir/workaround.rs" ] && wl=$(loc "$dir/workaround.rs")
+        echo "| $name | $(cell safe "$name" seen default) | $(cell safe "$name" seen checked) | $(cell safe "$name" seen sanitized) | $(cell safe "$name" rust natural) | $(cell safe "$name" rust workaround) | $(loc "$dir/main.seen") | $(loc "$dir/main.rs") | $wl |"
+    done
+    echo
+    echo "## Observed output and diagnostics"
+    echo
+    echo "| Corpus | Program | Language | Mode | Outcome | Note |"
+    echo "|---|---|---|---|---|---|"
+    awk -F'\t' 'NR > 1 && $1 != "probe" { gsub(/\|/, "\\|", $7); printf "| %s | %s | %s | %s | %s | %s |\n", $1, $2, $3, $4, $5, $7 }' "$TSV"
+    echo
+    cat <<'NOTES'
+## Notes on reading the tables
+
+- Each bug program contains one bug. Seen programs free what they allocate, so a `LeakSanitizer` report in `sanitized` mode means the leak is the bug under test.
+- `silently-wrong` in the bug corpus means "undetected", not "visibly corrupted". Rows marked `(same output as control)` printed exactly what the bug-free control prints; the memory error still executed.
+- Seen `sanitized` mode instruments the C runtime only. Class instances come from the runtime pool allocator, which AddressSanitizer does not see, so use-after-free and double free of class instances stay undetected in that mode; array storage is covered.
+- `double_free_last_object` is trapped by a pool accounting check that fires only when the pool's live byte count would go negative. `double_free` is the same bug with other objects alive, and is not detected.
+- `use_after_move_annotated`, `use_after_move_branch` and `use_after_move_loop` use a class annotated `@move`. `use_after_move_class` and `use_after_move_array` use unannotated types.
+- `dangling_return`: Seen has no references to stack slots. The Seen program returns an object that the function's own `defer` has released.
+- `data_race`, `data_race_global_via_call` and `send_non_thread_safe` use `parallel_for` in Seen and `std::thread` in Rust.
+- `leak_forgot_free` cannot be written in natural safe Rust (the buffer is dropped automatically); `main.rs` is marked `// NOBUG:` and counted as `passed`.
+- `int_overflow`: `rustc -O` disables overflow checks, so Rust wraps silently here; a debug build would panic.
+- `uninit_field`: Seen zero-fills omitted fields, so the read is deterministic but still undiagnosed.
+
+## What could not be expressed in Seen with this compiler
+
+- `use_after_region_block`: the documented `region name { }` block does not compile when the block allocates a class instance (the optimizer rejects the generated IR), so the control fails and the program yields no verdict. `use_after_region_handle` covers the runtime region API instead.
+- Links are declared with plain class types holding `null` (for example `var next: DNode`). Assigning to a field declared `T?` after construction stores a wrong value in this build, so `T?` fields are used only in `null_deref_optional_field`, where they are set in the constructor.
+- Capturing closures do not exist, and a non-capturing lambda passed as an argument returned 0 instead of its result. `safe/callback_mutating_state` therefore uses named functions and an explicit context object, which is closer to a Rust workaround than to the natural Rust closure version.
+- The documented `own` parameter modifier and `move` expression are not used: `let b = move a` is rejected as an unknown binding, and a field read through an `own` parameter returned the wrong field. Ownership transfer is written as a plain call.
+- `--panic-on-overflow` makes the optimizer reject the generated IR for any checked arithmetic, and `--warn-uninit` produced no diagnostic (see the single-flag probes).
+NOTES
+} > "$MD"
+
+echo "wrote $TSV"
+echo "wrote $MD"

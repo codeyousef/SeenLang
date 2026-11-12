@@ -1,10 +1,76 @@
+// Ownership transfer of @move values: every legal transfer must keep the
+// value intact for its single owner. The rejected forms (read after transfer,
+// read after a conditional transfer) are compile errors and are covered by
+// tests/safety_corpus/bugs/use_after_move_annotated and use_after_move_branch.
 @move
 class Resource {
-    handle: Int
+    var handle: Int
+    var uses: Int
+}
+
+fun consume(r: Resource) r: Int {
+    let handle = r.handle + r.uses
+    r.free()
+    return handle
+}
+
+fun touch(r: Resource) r: Resource {
+    r.uses = r.uses + 1
+    return r
 }
 
 fun main() r: Int {
-    let r1 = Resource(42)
+    var failed = 0
+
+    // Transfer by assignment: the new binding owns the same object.
+    let first = Resource{handle: 42, uses: 0}
+    let second = first
+    if second.handle != 42 {
+        println("FAIL: assignment transfer lost the value")
+        failed = failed + 1
+    }
+
+    // Transfer through a call and back out again.
+    let third = touch(second)
+    let fourth = touch(third)
+    if fourth.handle != 42 or fourth.uses != 2 {
+        println("FAIL: transfer through a call lost the value")
+        failed = failed + 1
+    }
+
+    // Final transfer to a consumer.
+    if consume(fourth) != 44 {
+        println("FAIL: consumer saw the wrong value")
+        failed = failed + 1
+    }
+
+    // Transfer on one branch only, with no read after the join.
+    let spare = Resource{handle: 7, uses: 1}
+    var total = 0
+    if failed == 0 {
+        total = consume(spare)
+    }
+    if total != 8 {
+        println("FAIL: conditional transfer lost the value")
+        failed = failed + 1
+    }
+
+    // A fresh owner per loop iteration.
+    var sum = 0
+    var i = 0
+    while i < 4 {
+        let scoped = Resource{handle: i, uses: 0}
+        sum = sum + consume(touch(scoped))
+        i = i + 1
+    }
+    if sum != 10 {
+        println("FAIL: per-iteration owners lost values")
+        failed = failed + 1
+    }
+
+    if failed > 0 {
+        return 1
+    }
     println("PASS: use_after_move")
     return 0
 }
