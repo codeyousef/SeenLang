@@ -12,6 +12,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
+ASAN_RUNNER="$ROOT_DIR/scripts/run_asan_in_hard_memory_scope.sh"
 SCOPE=seen-safety-region
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
 MEMORY_TESTS="$ROOT_DIR/tests/memory"
@@ -39,7 +40,7 @@ for symbol in seen_region_scope_enter seen_region_scope_exit \
     seen_region_outside_begin seen_region_outside_end; do
     grep -Fq "@$symbol(" "$SOURCES/codegen/ir_stmt_gen.seen" ||
         fail "codegen never emits $symbol"
-    grep -Fq "@$symbol(" "$SOURCES/codegen/ir_decl_runtime_memory.seen" ||
+    grep -Fq "@$symbol(" "$SOURCES/codegen/ir_decl_feature_runtime.seen" ||
         fail "codegen never declares $symbol"
 done
 for fixture in escape_return escape_assign_outer_binding \
@@ -50,7 +51,7 @@ for fixture in escape_return escape_assign_outer_binding \
         fail "missing negative fixture $fixture"
 done
 for test in test_region_baseline test_region_cycle test_region_early_exit \
-    test_region_nested; do
+    test_region_nested test_region_containers; do
     [ -f "$MEMORY_TESTS/$test.seen" ] || fail "missing $test.seen"
 done
 grep -Fq 'seen_safety_region_contract.sh' \
@@ -140,6 +141,8 @@ run_positive region_early_exit "$MEMORY_TESTS/test_region_early_exit.seen" \
     'PASS: region is released on return, break, continue and fall-through' 1
 run_positive region_nested "$MEMORY_TESTS/test_region_nested.seen" \
     'PASS: nested regions release independently' 1
+run_positive region_containers "$MEMORY_TESTS/test_region_containers.seen" \
+    'PASS: runtime containers live in regions and heap containers survive them' 1
 # `region <strategy> { }` and `region <name> { }` used to parse the word as
 # the first statement of the body (undefined symbol at link time).
 run_positive region_lifetime_ok "$ROOT_DIR/tests/test_region_lifetime_ok.seen" \
@@ -158,6 +161,27 @@ if [ "$GATE" = stub ]; then
     echo "PASS: region blocks compile and run unrouted (gate stub)"
     exit 0
 fi
+
+# AddressSanitizer pass over the runtime tests: region enter/exit, routed
+# allocation, release no-ops and heap containers grown during a region must
+# not touch freed or foreign memory. (ASan sees a region chunk as one heap
+# block, so it cannot see misuse inside a live region; the escape checker is
+# what rules that out.)
+for test in test_region_baseline test_region_cycle test_region_early_exit \
+    test_region_nested test_region_containers; do
+    asan_log="$WORK_DIR/$test-asan.log"
+    run_compiler compile "$MEMORY_TESTS/$test.seen" "$WORK_DIR/$test-asan" \
+        --fast --sanitize=address --no-cache --target-cpu=x86-64 --jobs 1 \
+        --opt-jobs 1 >"$asan_log" 2>&1 ||
+        { sed -n '1,60p' "$asan_log" >&2; fail "$test did not compile with ASan"; }
+    timeout --foreground --kill-after=5s 300s \
+        bash "$ASAN_RUNNER" --target-root "$WORK_DIR" \
+            --compile-log "$asan_log" -- "$WORK_DIR/$test-asan" \
+            >>"$asan_log" 2>&1 ||
+        { tail -n 60 "$asan_log" >&2; fail "$test failed under ASan"; }
+    grep -q '^PASS: ' "$asan_log" ||
+        { tail -n 40 "$asan_log" >&2; fail "$test printed no PASS under ASan"; }
+done
 
 # The same binary source compiled as an unmigrated module keeps the old
 # unrouted region: routing without the escape check would be unsound.

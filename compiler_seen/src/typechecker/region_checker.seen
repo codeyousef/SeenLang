@@ -14,9 +14,10 @@
 //   R4  outer owned places are read-only inside the region; outer Copy
 //       variables stay writable; `outside { }` lifts the restriction
 //       (E_REGION_OUTER_MUTATION).
-//   R5  a type with a user `drop`, a @c_resource type, or a runtime-native
-//       container whose storage the region does not serve cannot be created
-//       region-bound (E_REGION_DROP_TYPE).
+//   R5  a type with a user `drop` or a @c_resource type cannot be created
+//       region-bound (E_REGION_DROP_TYPE): the region releases memory without
+//       running any code, so the drop body or the foreign destructor (closing
+//       a descriptor, freeing foreign memory, flushing) would never run.
 //
 // Levels. A region block nested k deep has level k; the heap is level 0. A
 // value carries the level of the allocator that may hold memory it reaches.
@@ -297,11 +298,13 @@ fun regionTrimSpaces(text: String) r: String {
     return text.substring(start, stop)
 }
 
-// Runtime-native containers that allocate through the fallible primitives,
-// which region routing does not serve (docs/design/safety-link-abi.md
-// section 3). Created region-bound they would never be released. Temporary:
-// the entry goes away when the runtime routes the container.
-fun regionTypeIsUnroutedNative(base: String) r: Bool {
+// Runtime-native containers and the stdlib wrappers built only on them. They
+// are owned (never Copy) and their built-in methods are known. Since the
+// runtime routes them (docs/design/safety-link-abi.md, "Runtime containers":
+// the header comes from the current region and everything the container owns
+// follows the header; releasing a region container is a no-op) they may be
+// created region-bound like any other value.
+fun regionTypeIsRuntimeContainer(base: String) r: Bool {
     if base == "Vec" or base == "Map" or base == "HashMap" or
         base == "StringHashMap" or base == "BTreeMap" { return true }
     if base == "HashSet" or base == "Set" or base == "BTreeSet" or
@@ -369,12 +372,15 @@ fun regionTypeIsCopy(ctx: RegionCheckContext, rawType: String) r: Int {
     if base == "String" or base == "StringBuilder" or base == "Any" {
         return 0
     }
+    // `Link<T>?` is a nullable word; every other `T?` and every Option may be
+    // a heap box (Some(...) allocates, and container lookups return boxes from
+    // the current allocator), so it is owned, whatever T is.
     if base == "Link" { return 1 }
-    if base == "Option" or base == "Optional" {
-        return regionTypeIsCopy(ctx, regionTypeArgument(typeName, 0))
+    if rawType.endsWith("?") or base == "Option" or base == "Optional" {
+        return 0
     }
     if semanticBuiltinGenericArity(base) >= 0 { return 0 }
-    if regionTypeIsUnroutedNative(base) { return 0 }
+    if regionTypeIsRuntimeContainer(base) { return 0 }
     if semanticIsBuiltinType(base) { return 1 }
     if base == "Range" { return 1 }
     let canonical = regionCanonicalType(ctx, base)
@@ -402,9 +408,6 @@ fun regionTypeDropReason(ctx: RegionCheckContext, rawType: String) r: String {
     let typeName = regionStripTypeDecoration(rawType)
     if typeName == "" { return "" }
     let base = regionTypeBase(typeName)
-    if regionTypeIsUnroutedNative(base) {
-        return "its storage is not served by the region and would never be released"
-    }
     let classItem = regionFindClassItem(ctx, base)
     if classItem >= 0 {
         let classNode = ctx.program.items[classItem].classNode
@@ -612,7 +615,7 @@ fun regionMethodReturnType(ctx: RegionCheckContext, receiverType: String,
     if base == "" { return "" }
     if not semanticIsBuiltinType(base) and
         semanticBuiltinGenericArity(base) < 0 and
-        not regionTypeIsUnroutedNative(base) {
+        not regionTypeIsRuntimeContainer(base) {
 
         return ""
     }
@@ -642,6 +645,30 @@ fun regionMethodReturnType(ctx: RegionCheckContext, receiverType: String,
         return "String"
     }
     if methodName == "clone" { return typeName }
+    if methodName == "len" { return "Int" }
+    if base == "Map" or base == "HashMap" or base == "BTreeMap" or
+        base == "StringHashMap" {
+
+        if methodName == "get" or methodName == "remove" {
+            return "Option<" + regionTypeArgument(typeName, 1) + ">"
+        }
+        if methodName == "getOrDefault" or methodName == "getUnchecked" or
+            methodName == "removeOrDefault" or
+            methodName == "removeUnchecked" {
+
+            return regionTypeArgument(typeName, 1)
+        }
+    }
+    if base == "Vec" or base == "LinkedList" or base == "SmallVec" {
+        if methodName == "get" or methodName == "pop" or
+            methodName == "first" or methodName == "last" or
+            methodName == "popFront" or methodName == "popBack" or
+            methodName == "peekFront" or methodName == "peekBack" or
+            methodName == "remove" {
+
+            return regionTypeArgument(typeName, 0)
+        }
+    }
     if base == "Array" or base == "List" {
         if methodName == "get" or methodName == "pop" or
             methodName == "first" or methodName == "last" or
@@ -710,7 +737,7 @@ fun regionTypeOf(ctx: RegionCheckContext, expression: ParserExpressionNode)
         let base = regionTypeBase(callee)
         if regionFindClassItem(ctx, base) >= 0 { return callee }
         if semanticBuiltinGenericArity(base) >= 0 or
-            regionTypeIsUnroutedNative(base) {
+            regionTypeIsRuntimeContainer(base) {
 
             return callee
         }

@@ -155,7 +155,7 @@ region ends. In exchange a region value may not leave its region:
 |---|---|
 | `E_REGION_ESCAPE` | returning or throwing a region value, assigning it to a variable, field or element that outlives the block, pushing it into an outer collection, storing it in a global, passing it to an `own` parameter, capturing it in a closure that leaves the block, handing it to another thread |
 | `E_REGION_OUTER_MUTATION` | changing an owned value that lives outside the region (outer `Copy` variables stay writable) |
-| `E_REGION_DROP_TYPE` | creating a value whose type declares `drop`, is `@c_resource`, or is a runtime-native container the region does not serve (`Vec`, `Map`/`HashMap`, `BTreeMap`, `LinkedList`, `SmallVec`, `ByteArray`) |
+| `E_REGION_DROP_TYPE` | creating a value whose type declares `drop` or is `@c_resource`: the region frees memory without running code, so the destructor would never run |
 
 Two forms move data across the boundary:
 
@@ -180,6 +180,11 @@ region {
 whose class has a `clone()` method. `outside { }` suspends the region:
 allocation inside it goes to the enclosing allocator and outer values may be
 changed.
+
+Arrays, strings, class instances and the runtime containers (`Vec`,
+`HashMap`/`Map`, `BTreeMap`, `LinkedList`, `SmallVec`, `ByteArray` and the
+sets and buffers built on them) are all allocated from the region and freed
+with it.
 
 There is no separate `arena { }` block: `region { }` is the arena. The
 runtime arena functions below remain available for manual use.
