@@ -179,7 +179,7 @@ class GpuVulkanCommandGraph {
     }
     /// Borrow native mappings without transferring graph regions to a mapping
     /// wrapper: failed mapping must leave the graph's sole region owner intact.
-    fun mapFaults() r: Result<Bool, GpuError> {
+    fun mapFaults() r: Result<Bool, GpuError> { unsafe {
         if this.closed or this.faultRegions.length() != this.regions.length() { return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.graph.map_fault", "graph has not validated its fault regions")) }
         let ready = this.core.lease.admission("gpu.vulkan.graph.map_fault")
         if ready.isErr() { return ready }; ready.releaseContainer()
@@ -197,8 +197,8 @@ class GpuVulkanCommandGraph {
                 block.mappedBorrowers = block.mappedBorrowers + 1; this.faultAddresses[i] = block.mappedAddress + region.offset
             }; i = i + 1
         }; return Ok<Bool, GpuError>(true)
-    }
-    fun allocateDescriptors() r: Result<Bool, GpuError> {
+    } }
+    fun allocateDescriptors() r: Result<Bool, GpuError> { unsafe {
         if this.closed or this.descriptorPool != (0 as UInt64) or this.order.length() != this.nodes.length() { return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.graph.prepare", "descriptor setup requires a validated fresh graph")) }
         let ready = this.core.lease.admission("gpu.vulkan.graph.prepare")
         if ready.isErr() { return ready }; ready.releaseContainer()
@@ -232,9 +232,9 @@ class GpuVulkanCommandGraph {
                 }; i = i + 1
             }
         }; gpuVkDrop(scratch); return Ok<Bool, GpuError>(true)
-    }
+    } }
     /// Recorded once with usage flags zero: resubmission follows retirement.
-    fun record() r: Result<Bool, GpuError> {
+    fun record() r: Result<Bool, GpuError> { unsafe {
         if this.closed or this.commandPool != (0 as UInt64) or this.nodes.length() == 0 or this.order.length() != this.nodes.length() { return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.graph.record", "command recording requires a validated fresh graph")) }
         let ready = this.core.lease.admission("gpu.vulkan.graph.record")
         if ready.isErr() { return ready }; ready.releaseContainer()
@@ -273,7 +273,7 @@ class GpuVulkanCommandGraph {
         }
         if this.timingRetained { this.timing.unwrap().recordEnd(command) }
         let ended = vkEndCommandBuffer(command); if ended != (0 as Int32) { return Err<Bool, GpuError>(gpuVkContextFailure(this.core.lease, ended, "gpu.vulkan.graph.end")) }; return Ok<Bool, GpuError>(true)
-    }
+    } }
     fun submit(operation: OperationContext) r: Result<UInt64, GpuError> {
         if this.closed { return Err<UInt64, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.graph.submit", "graph is closed")) }
         if this.faultBits != (0 as UInt32) { return Err<UInt64, GpuError>(this.shaderFault()) }
@@ -285,7 +285,7 @@ class GpuVulkanCommandGraph {
         if sequence != (0 as UInt64) { this.sequence = sequence; this.pending = true; this.sample.ready = false; if this.timingRetained { this.timing.unwrap().markSubmitted(sequence) } }
         return result
     }
-    fun poll() r: Result<Bool, GpuError> {
+    fun poll() r: Result<Bool, GpuError> { unsafe {
         if this.closed or this.sequence == (0 as UInt64) { return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.graph.poll", "graph has no live submitted sequence")) }
         if this.faultBits != (0 as UInt32) { this.observeTimingRetirement(); return Err<Bool, GpuError>(this.shaderFault()) }
         if this.terminal { this.observeTimingRetirement(); return Err<Bool, GpuError>(this.deviceLost()) }
@@ -309,7 +309,7 @@ class GpuVulkanCommandGraph {
         this.pending = false
         if this.timingRetained { let timed = this.timing.unwrap().poll(this.sample); if timed.isErr() { return timed }; if not timed.unwrap() { return timed }; timed.releaseContainer() }
         return Ok<Bool, GpuError>(true)
-    }
+    } }
     /// Sticky diagnostics do not abandon a timestamp owner's failed native
     /// retirement observation. Each later poll makes one nonblocking attempt.
     fun observeTimingRetirement() r: Void {
@@ -324,7 +324,7 @@ class GpuVulkanCommandGraph {
         error.nativeCode.free(); error.nativeCode = Some<Int64>(this.faultBits as Int64); error.progress = this.sequence; return error
     }
     fun deviceLost() r: GpuError { let error = this.core.lease.lostFailure("gpu.vulkan.graph.poll"); error.progress = this.sequence; return error }
-    fun close() r: Result<Bool, GpuError> {
+    fun close() r: Result<Bool, GpuError> { unsafe {
         if this.closed { return Ok<Bool, GpuError>(false) }
         if this.pending {
             let retired = this.core.retired(this.sequence)
@@ -345,6 +345,6 @@ class GpuVulkanCommandGraph {
         if this.timingRetained { this.timing.unwrap().dropGraph(); this.timingRetained = false }; this.timing.free(); this.sample.free()
         this.order.free(); this.reaches.free(); this.faultRegions.free(); this.faultAddresses.free()
         if this.retained { this.core.dropBorrow(); this.retained = false }; this.closed = true; return Ok<Bool, GpuError>(true)
-    }
+    } }
     fun release() r: Result<Bool, GpuError> { let closed = this.close(); if closed.isErr() { return closed }; closed.releaseContainer(); this.free(); return Ok<Bool, GpuError>(true) }
 }

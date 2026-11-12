@@ -12,7 +12,9 @@ import memory.allocation.{allocationBudgetAvailable}
 
 extern "C" fun cudaGetDeviceCount(count: *Int32) r: Int32
 extern "C" fun cudaDeviceCanAccessPeer(access: *Int32, device: Int32, peer: Int32) r: Int32
+@safe
 extern "C" fun cudaDeviceEnablePeerAccess(peer: Int32, flags: UInt32) r: Int32
+@safe
 extern "C" fun cudaDeviceDisablePeerAccess(peer: Int32) r: Int32
 extern "C" fun cudaMemcpyPeerAsync(destination: *Void, destinationDevice: Int32,
     source: *const Void, sourceDevice: Int32, bytes: UInt64, stream: *Void) r: Int32
@@ -38,7 +40,7 @@ class GpuCudaPeerCapability {
     /// Direction is destination access to source. Same-device memory is NOT
     /// advertised as peer capability. A false result is native capability data,
     /// not a request to silently perform a host-mediated transfer.
-    static fun query(source: Int32, destination: Int32, operation: OperationContext) r: Result<GpuCudaPeerCapability, GpuError> {
+    static fun query(source: Int32, destination: Int32, operation: OperationContext) r: Result<GpuCudaPeerCapability, GpuError> { unsafe {
         if source < (0 as Int32) or destination < (0 as Int32) { return Err<GpuCudaPeerCapability, GpuError>(gpuFailure("gpu.invalid", "gpu.cuda.peer.query", "negative peer device ordinal")) }
         let checked = gpuCheckOperation(operation, "gpu.cuda.peer.query")
         if checked.isErr() { let error = checked.unwrapErr(); checked.releaseContainer(); return Err<GpuCudaPeerCapability, GpuError>(error) }; checked.releaseContainer()
@@ -55,7 +57,7 @@ class GpuCudaPeerCapability {
         let observed = gpuCheckOperation(operation, "gpu.cuda.peer.query")
         if observed.isErr() { let error = observed.unwrapErr(); observed.releaseContainer(); return Err<GpuCudaPeerCapability, GpuError>(error) }; observed.releaseContainer()
         return Ok<GpuCudaPeerCapability, GpuError>(GpuCudaPeerCapability{sourceDevice: source, destinationDevice: destination, nativeDeviceCount: count, sameDevice: source == destination, canAccessPeer: access == (1 as Int32)})
-    }
+    } }
 }
 
 @move

@@ -4,6 +4,7 @@ import str.string.{StringBuilder}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.type_registry_core.{findStructReg, isDataTypeReg, getDataTypeSizeReg, getTypeSizeReg}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl, computeStructSizeFromLayoutImpl}
+import codegen.ir_link_gen.{isLinkableClassName, emitLinkableAllocation}
 
 fun resolveClassConstructorStructSizeImpl(structIdx: Int,
     structNames: Array<String>, structSizes: Array<Int>,
@@ -31,6 +32,12 @@ fun emitClassHeapAllocationImpl(output: StringBuilder, regBox: Array<Int>,
 
     let structSize = resolveClassConstructorStructSizeImpl(structIdx,
         structNames, structSizes, structLayouts)
+    if structIdx >= 0 and isLinkableClassName(structNames[structIdx]) {
+        // @linkable objects live in the link allocator: type-stable slots
+        // with the generation header in front (design 3.6, L2).
+        return emitLinkableAllocation(output, regBox, structSize,
+            structLayouts[structIdx])
+    }
     let allocReg = getNextRegFn(regBox)
     if structSize <= 80 {
         output.append("  " + allocReg + " = call ptr @seen_pool_alloc(i64 " +

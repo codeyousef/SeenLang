@@ -1,0 +1,56 @@
+// A T? field written by a struct literal holds an Option box, like every
+// other T? slot. Literals used to store the raw value (or 0 for null), so
+// reading the field segfaulted or returned garbage in every program. This
+// must hold with automatic drop on and off.
+class Node {
+    var value: Int
+    var next: Node?
+}
+
+class Counter {
+    var label: Int
+    var count: Int?
+}
+
+class Maybe<T> {
+    var item: T?
+}
+
+fun main() r: Int {
+    let tail = Node{value: 2, next: null}
+    let head = Node{value: 1, next: Node{value: 5, next: null}}
+    if tail.next != null {
+        println("FAIL: a null T? field reads as present")
+        return 1
+    }
+    if head.next == null {
+        println("FAIL: a class value in a T? field reads as absent")
+        return 2
+    }
+    if head.next.unwrap().value != 5 {
+        println("FAIL: a class value in a T? field reads the wrong object")
+        return 3
+    }
+    let counted = Counter{label: 1, count: 7}
+    let empty = Counter{label: 2, count: null}
+    if counted.count == null or counted.count.unwrap() != 7 {
+        println("FAIL: an Int? field written by a literal is wrong")
+        return 4
+    }
+    if empty.count != null {
+        println("FAIL: a null Int? field reads as present")
+        return 5
+    }
+    let some = Maybe<Node>{item: Node{value: 9, next: null}}
+    let none = Maybe<Node>{item: null}
+    if some.item == null or none.item != null {
+        println("FAIL: a generic T? field written by a literal is wrong")
+        return 6
+    }
+    if some.item.unwrap().value != 9 {
+        println("FAIL: a generic T? field reads the wrong object")
+        return 7
+    }
+    println("PASS: struct literals box T? fields")
+    return 0
+}

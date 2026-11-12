@@ -606,7 +606,6 @@ for direct_script in \
     "$ROOT_DIR/scripts/build_package_client.sh" \
     "$ROOT_DIR/scripts/seen_stage1_acceptance.sh" \
     "$ROOT_DIR/scripts/seen_prebuild_gates.sh" \
-    "$ROOT_DIR/scripts/run_all_tests.sh" \
     "$ROOT_DIR/tests/e2e_multilang/run_all_e2e.sh"; do
 
     grep -Fq 'run_in_hard_memory_scope.sh' "$direct_script" ||
@@ -715,11 +714,7 @@ grep -Fq 'cd "$PROJECT_DIR"' "$SELFHOSTED_ABI_SMOKE" ||
 grep -Fq 'compile main.seen "$OUTPUT_FILE" --fast --no-cache' \
     "$SELFHOSTED_ABI_SMOKE" ||
     fail "self-hosted ABI smoke does not compile the project entry"
-if grep -Fq 'eval ' "$ROOT_DIR/scripts/run_all_tests.sh"; then
-    fail "legacy all-tests still executes interpolated compiler commands with eval"
-fi
 for direct_compile_script in \
-    "$ROOT_DIR/scripts/run_all_tests.sh" \
     "$ROOT_DIR/scripts/seen_stage1_acceptance.sh" \
     "$ROOT_DIR/tests/e2e_multilang/run_all_e2e.sh"; do
     grep -Fq 'verify_fork_serializer.sh' "$direct_compile_script" ||

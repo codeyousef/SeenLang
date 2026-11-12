@@ -2,6 +2,9 @@ import codegen.ir_dyn_parameter_metadata.{registerDeclaredDynParametersImpl}
 // Declaration-item registration helpers.
 // Keeps Pass 1 declaration-item plumbing out of llvm_ir_gen.seen.
 
+import codegen.ir_drop_glue.{dropGlueActive}
+import typechecker.ownership_rules.{callerViewParameterConvention, conventionTransfersOwnership}
+import typechecker.safety_mode.{safetyLevelStrict}
 import parser.real_parser.{ProgramNode, FunctionNode, ItemNode, ParamNode}
 import parser.real_parser.{conventionDecoratorValue}
 import codegen.ir_generic_call_type.{registerGenericCallTypeImpl}
@@ -10,14 +13,17 @@ import codegen.ir_string_collect.{getBaseTypeNameImpl}
 import codegen.ir_type_mapping.{mapTypeImpl, isClassTypeImpl,
     normalizeSeenTypeNameImpl, normalizeDeclaredTypeNodeImpl}
 import codegen.ir_call_args.{hasFloatParamFuncImpl}
+import codegen.ir_optimization.{registerParamSeenTypeImpl}
 import codegen.ir_decl_scan.{buildDeclareParamsImpl, buildDeclareStringImpl, shouldRegisterCrossModuleFunctionImpl, shouldSkipStringBuilderMethodDeclImpl, shouldSkipVecMethodDeclImpl, shouldSkipStringHashMapMetadataDeclImpl}
-import codegen.ir_decl_registry.{DeclarationPassState, registerFunctionStateImpl, registerEnumDeclarationStateImpl}
+import codegen.ir_decl_registry.{DeclarationPassState, registerFunctionStateImpl, registerEnumDeclarationStateImpl, registerOwnershipOperationSymbolImpl}
 import codegen.ir_async_registry.{registerAsyncFunctionImpl}
 import codegen.ir_method_receiver.{quoteIdentIfNeededImpl, getDeclaredFunctionNameImpl}
 import codegen.ir_module_emit.{isRuntimeBackedStringCompatFunctionImpl}
 import codegen.ir_module_function_identity.{registerModuleFreeFunctionDeclarationImpl,
     registerModuleFreeFunctionNativeSymbolImpl, g_moduleFunctionOwner}
 import codegen.ir_generic_aggregate.{genericAggregateTrustedDefaultDeclarationImpl}
+import typechecker.ownership_rules.{conventionTableSize, conventionTableWord}
+import typechecker.semantic_registry.{semanticCanonicalDeclaration}
 
 class DeclarationItemContext {
     var structNames: Array<String>
@@ -236,14 +242,36 @@ fun registerMethodNameRefMarkersImpl(method: FunctionNode,
         "this|"
 }
 
+// Convention word a parameter was declared with ("own", "move", "borrow",
+// "ref"), or "" when it is unannotated.
+fun declaredParameterConventionImpl(rawTypeName: String) r: String {
+    if rawTypeName.startsWith("own:") { return "own" }
+    if rawTypeName.startsWith("move:") { return "move" }
+    if rawTypeName.startsWith("borrow:") { return "borrow" }
+    if rawTypeName.startsWith("ref:") { return "ref" }
+    return ""
+}
+
 fun registerFunctionBorrowMetadataIntoStateImpl(fn: FunctionNode,
-    implFuncName: String, state: DeclarationPassState) r: Void {
+    implFuncName: String, state: DeclarationPassState,
+    semanticLocalName: String) r: Void {
 
     // "|name:index|" marks a parameter declared borrow or ref. "|!name:index|"
-    // marks one declared own or move, so a call site can tell a consuming
-    // parameter from an unannotated one (ir_call_args_driver.seen).
+    // marks one declared own or move, or one without a word that convention
+    // inference made own (typechecker/ownership_rules.seen
+    // conventionForParameter), so a call site can tell a consuming parameter
+    // from a borrowing one (ir_call_args_driver.seen). Only checked callers
+    // read the "|!" marks; inferred words never add a "|" mark, which
+    // unmigrated callers read.
+    var canonical = ""
+    if conventionTableSize() > 0 and g_moduleFunctionOwner != "" {
+        canonical = semanticCanonicalDeclaration(g_moduleFunctionOwner,
+            semanticLocalName)
+    }
     var paramIdx = 0
     while paramIdx < fn.params.length() {
+        registerParamSeenTypeImpl(implFuncName, paramIdx,
+            normalizeDeclaredTypeNodeImpl(fn.params[paramIdx].paramType))
         let rawTypeName = fn.params[paramIdx].paramType.typeName
         if rawTypeName.startsWith("borrow:") or
             rawTypeName.startsWith("ref:") {
@@ -261,6 +289,36 @@ fun registerFunctionBorrowMetadataIntoStateImpl(fn: FunctionNode,
 
             state.funcBorrowParams = state.funcBorrowParams + "|!" +
                 implFuncName + ":" + paramIdx.toString() + "|"
+        } else if canonical != "" and
+            conventionTableWord(canonical, paramIdx) == "own" {
+
+            state.funcBorrowParams = state.funcBorrowParams + "|!" +
+                implFuncName + ":" + paramIdx.toString() + "|"
+        }
+        // Drop mode: record the parameters that take ownership, keyed by
+        // argument position, so every call site moves its argument and the
+        // callee drops it. The decision is the shared kernel's
+        // (ownership_rules.seen): drop mode is on only when every module is
+        // migrated, so the caller view is that of a migrated caller, where an
+        // unannotated parameter borrows. "own!" cannot match a borrow key.
+        // Integration (drop x inference, ergonomics I3): a parameter written
+        // without a word takes the inferred convention, the same word the
+        // "|!" mark above and the checkers use.
+        var dropConvention = declaredParameterConventionImpl(rawTypeName)
+        if dropConvention == "" and canonical != "" and
+            conventionTableWord(canonical, paramIdx) == "own" {
+            dropConvention = "own"
+        }
+        if dropGlueActive() and conventionTransfersOwnership(
+            callerViewParameterConvention(dropConvention,
+                safetyLevelStrict())) {
+
+            var argumentIdx = paramIdx
+            if fn.params[0].name == "this" or fn.params[0].name == "self" {
+                argumentIdx = paramIdx - 1
+            }
+            state.funcBorrowParams = state.funcBorrowParams + "|own!" +
+                implFuncName + ":" + argumentIdx.toString() + "|"
         }
         paramIdx = paramIdx + 1
     }
@@ -346,7 +404,7 @@ fun registerClassMethodDeclarationsIntoStateImpl(className: String,
         registerFunctionParamDefaultMetadataIntoStateImpl(method, mangledName,
             ctx)
         registerFunctionBorrowMetadataIntoStateImpl(method, mangledName,
-            ctx.state)
+            ctx.state, className + "." + method.name)
         registerMethodNameRefMarkersImpl(method, mangledName, ctx.state)
 
         var methodRetLlvm = mapDeclaredTypeImpl(methodRetTypeName,
@@ -392,6 +450,16 @@ fun registerTopLevelFunctionDeclarationIntoStateImpl(funcObj: FunctionNode,
     }
     registerModuleFreeFunctionDeclarationImpl(funcObj)
     let declaredName = getDeclaredFunctionNameImpl(funcObj, ctx.structNames)
+    var decoratorIndex = 0
+    while decoratorIndex < funcObj.decorators.length() {
+        let decorator = funcObj.decorators[decoratorIndex]
+        if decorator.name == "ownership_operation" and
+            decorator.arguments.length() > 0 {
+            registerOwnershipOperationSymbolImpl(declaredName,
+                decorator.arguments[0])
+        }
+        decoratorIndex = decoratorIndex + 1
+    }
     registerModuleFreeFunctionNativeSymbolImpl(funcObj.name, declaredName)
     registerGenericCallTypeImpl(funcObj, declaredName)
     var receiverOffset = 0
@@ -412,7 +480,7 @@ fun registerTopLevelFunctionDeclarationIntoStateImpl(funcObj: FunctionNode,
     registerFunctionParamDefaultMetadataIntoStateImpl(funcObj, declaredName,
         ctx)
     registerFunctionBorrowMetadataIntoStateImpl(funcObj, declaredName,
-        ctx.state)
+        ctx.state, funcObj.name)
 
     let bodyStmtCount = funcObj.body.statements.length()
     var declRetLlvm = mapDeclaredTypeImpl(funcRetTypeName, ctx.structNames,

@@ -1,126 +1,106 @@
 // Reverse Complement Benchmark
-// Faithful port of benchmarks/production/06_revcomp.seen
-// Same complement table, same LCG, same sequence generation
-
-use std::time::Instant;
+// Port of the Seen reference benchmarks/production/06_revcomp.seen.
+// Parameters: n = 5,000,000 bases (LCG seed 42), 50 ping-pong repetitions;
+// each repetition allocates a fresh zero-filled result array, writes it by
+// index, and frees the previous sequence. Sequences and the 256-entry
+// complement table are Vec<i64> (Seen Array<Int>).
+// checksum += next[r] * (r + 1) + next[n - 1 - r] per repetition, plus the sum
+// of the final sequence.
+// Protocol: the workload runs exactly once and prints one `Checksum:` line;
+// the external runner measures process wall time and peak RSS.
+// Differences from Seen: none.
 
 fn create_complement_table() -> Vec<i64> {
-    let mut table: Vec<i64> = (0..256).map(|i| i as i64).collect();
+    let mut table: Vec<i64> = vec![0; 256];
+    for i in 0..256 {
+        table[i] = i as i64;
+    }
 
-    // Uppercase
-    table[65] = 84;   // A -> T
-    table[67] = 71;   // C -> G
-    table[71] = 67;   // G -> C
-    table[84] = 65;   // T -> A
-    table[85] = 65;   // U -> A
-    table[77] = 75;   // M -> K
-    table[82] = 89;   // R -> Y
-    table[87] = 87;   // W -> W
-    table[83] = 83;   // S -> S
-    table[89] = 82;   // Y -> R
-    table[75] = 77;   // K -> M
-    table[86] = 66;   // V -> B
-    table[72] = 68;   // H -> D
-    table[68] = 72;   // D -> H
-    table[66] = 86;   // B -> V
-    table[78] = 78;   // N -> N
+    table[65] = 84;
+    table[67] = 71;
+    table[71] = 67;
+    table[84] = 65;
+    table[85] = 65;
+    table[77] = 75;
+    table[82] = 89;
+    table[87] = 87;
+    table[83] = 83;
+    table[89] = 82;
+    table[75] = 77;
+    table[86] = 66;
+    table[72] = 68;
+    table[68] = 72;
+    table[66] = 86;
+    table[78] = 78;
 
-    // Lowercase
-    table[97] = 116;  // a -> t
-    table[99] = 103;  // c -> g
-    table[103] = 99;  // g -> c
-    table[116] = 97;  // t -> a
-    table[117] = 97;  // u -> a
-    table[109] = 107;  // m -> k
-    table[114] = 121;  // r -> y
-    table[119] = 119;  // w -> w
-    table[115] = 115;  // s -> s
-    table[121] = 114;  // y -> r
-    table[107] = 109;  // k -> m
-    table[118] = 98;   // v -> b
-    table[104] = 100;  // h -> d
-    table[100] = 104;  // d -> h
-    table[98] = 118;   // b -> v
-    table[110] = 110;  // n -> n
+    table[97] = 116;
+    table[99] = 103;
+    table[103] = 99;
+    table[116] = 97;
+    table[117] = 97;
+    table[109] = 107;
+    table[114] = 121;
+    table[119] = 119;
+    table[115] = 115;
+    table[121] = 114;
+    table[107] = 109;
+    table[118] = 98;
+    table[104] = 100;
+    table[100] = 104;
+    table[98] = 118;
+    table[110] = 110;
 
     table
 }
 
 fn reverse_complement(seq: &[i64], table: &[i64]) -> Vec<i64> {
     let len = seq.len();
-    let mut result = Vec::with_capacity(len);
+    let mut result: Vec<i64> = vec![0; len];
 
-    let mut i = len as i64 - 1;
-    while i >= 0 {
-        let complement = table[seq[i as usize] as usize];
-        result.push(complement);
-        i -= 1;
+    for i in 0..len {
+        result[i] = table[seq[len - 1 - i] as usize];
     }
 
     result
 }
 
 fn generate_sequence(n: usize, seed: i64) -> Vec<i64> {
-    let mut seq = Vec::with_capacity(n);
-    let bases: [i64; 4] = [65, 67, 71, 84];
+    let mut seq: Vec<i64> = vec![0; n];
+    let bases: Vec<i64> = vec![65, 67, 71, 84];
 
     let mut current_seed = seed;
-    let mut i = 0;
-    while i < n {
+    for i in 0..n {
         current_seed = (current_seed * 1103515245 + 12345) % 2147483647;
         if current_seed < 0 {
             current_seed = -current_seed;
         }
         let idx = (current_seed % 4) as usize;
-        seq.push(bases[idx]);
-        i += 1;
+        seq[i] = bases[idx];
     }
 
     seq
 }
 
 fn compute_checksum(seq: &[i64]) -> i64 {
-    let mut sum = 0i64;
-    for &val in seq {
-        sum += val;
+    let mut sum = 0;
+    for &v in seq {
+        sum += v;
     }
     sum
 }
 
 fn main() {
     let n: usize = 5_000_000;
-
-    println!("Reverse Complement Benchmark");
-    println!("Sequence length: {}", n);
-
+    let reps: usize = 50;
     let table = create_complement_table();
-    let seq = generate_sequence(n, 42);
-
-    let warmup_runs = 3;
-    println!("Warming up ({} runs)...", warmup_runs);
-    for _ in 0..warmup_runs {
-        let _ = reverse_complement(&seq, &table);
+    let mut cur = generate_sequence(n, 42);
+    let mut checksum: i64 = 0;
+    for r in 0..reps {
+        let next = reverse_complement(&cur, &table);
+        checksum += next[r] * (r as i64 + 1) + next[n - 1 - r];
+        // Assignment drops (frees) the previous sequence, as Seen's cur.free().
+        cur = next;
     }
-
-    println!("Running measured iterations...");
-    let iterations = 5;
-    let mut min_time = f64::MAX;
-    let mut best_result: Vec<i64> = Vec::new();
-
-    for _ in 0..iterations {
-        let start = Instant::now();
-        let result = reverse_complement(&seq, &table);
-        let elapsed = start.elapsed().as_secs_f64() * 1000.0;
-
-        if elapsed < min_time {
-            min_time = elapsed;
-            best_result = result;
-        }
-    }
-
-    let checksum = compute_checksum(&best_result);
-
+    checksum += compute_checksum(&cur);
     println!("Checksum: {}", checksum);
-    println!("Min time: {:.9} ms", min_time);
-    println!("Throughput: {:.9} Mbp/s", n as f64 / (min_time / 1000.0) / 1_000_000.0);
 }

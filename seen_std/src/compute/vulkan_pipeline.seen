@@ -40,7 +40,7 @@ class GpuVulkanPipeline {
     var queueFamily: UInt32
     var uniformRange: UInt64
 
-    static fun open(borrow allocator: GpuAllocator, borrow stream: GpuVulkanStream, borrow physical: GpuVulkanPipelineDevice, artifact: GpuVulkanArtifact, initialEnvelope: Array<Int>, operation: OperationContext) r: Result<GpuVulkanPipeline, GpuError> {
+    static fun open(borrow allocator: GpuAllocator, borrow stream: GpuVulkanStream, borrow physical: GpuVulkanPipelineDevice, artifact: GpuVulkanArtifact, initialEnvelope: Array<Int>, operation: OperationContext) r: Result<GpuVulkanPipeline, GpuError> { unsafe {
         if stream.core.closed or allocator.core.closed {
             artifact.release(); return Err<GpuVulkanPipeline, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.pipeline.open", "pipeline requires live allocator and stream owners"))
         }
@@ -60,8 +60,8 @@ class GpuVulkanPipeline {
         let created = owner.prepare(allocator, physical, initialCache, operation); initialCache.free()
         if created.isErr() { let error = created.unwrapErr(); created.releaseContainer(); let released = owner.release(); released.releaseContainer(); return Err<GpuVulkanPipeline, GpuError>(error) }
         created.releaseContainer(); return Ok<GpuVulkanPipeline, GpuError>(owner)
-    }
-    fun prepare(borrow allocator: GpuAllocator, borrow physical: GpuVulkanPipelineDevice, initialCache: Array<Int>, operation: OperationContext) r: Result<Bool, GpuError> {
+    } }
+    fun prepare(borrow allocator: GpuAllocator, borrow physical: GpuVulkanPipelineDevice, initialCache: Array<Int>, operation: OperationContext) r: Result<Bool, GpuError> { unsafe {
         if this.closed or this.retained or this.shader != (0 as UInt64) or this.cache != (0 as UInt64) or this.layout != (0 as UInt64) or this.pipeline != (0 as UInt64) or this.sets.length() != 0 or this.stream.closed {
             return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.pipeline.open", "native pipeline construction is single-use"))
         }
@@ -163,8 +163,8 @@ class GpuVulkanPipeline {
         if built != (0 as Int32) { return Err<Bool, GpuError>(gpuVkContextFailure(core.lease, built, "gpu.vulkan.pipeline.create")) }
         if pipeline == (0 as UInt64) { return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.pipeline.create", "native pipeline identity is empty")) }
         return Ok<Bool, GpuError>(true)
-    }
-    fun cacheBytes() r: Result<Array<Int>, GpuError> {
+    } }
+    fun cacheBytes() r: Result<Array<Int>, GpuError> { unsafe {
         if this.closed { return Err<Array<Int>, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.cache", "pipeline is closed")) }
         let ready = this.stream.lease.admission("gpu.vulkan.cache")
         if ready.isErr() { let error = ready.unwrapErr(); ready.releaseContainer(); return Err<Array<Int>, GpuError>(error) }; ready.releaseContainer()
@@ -181,7 +181,7 @@ class GpuVulkanPipeline {
         if size < (32 as UInt64) or size > bytes.byteLength { gpuVkDrop(bytes); return Err<Array<Int>, GpuError>(gpuFailure("gpu.cache_invalid", "gpu.vulkan.cache", "native pipeline cache capture is truncated or exceeds its measured byte span")) }
         let output = Array<Int>(); var i = 0; while i < size as Int { output.push(bytes.data[i] as Int); i = i + 1 }
         gpuVkDrop(bytes); return Ok<Array<Int>, GpuError>(output)
-    }
+    } }
     fun saveCache(path: Path, operation: OperationContext) r: Result<Bool, GpuError> {
         let checked = gpuCheckOperation(operation, "gpu.vulkan.cache.save")
         if checked.isErr() { return checked }; checked.releaseContainer()
@@ -189,7 +189,7 @@ class GpuVulkanPipeline {
         let bytes = captured.unwrap(); captured.releaseContainer()
         let saved = gpuVkSavePipelineCache(path, this.cacheIdentity, bytes, operation); bytes.free(); return saved
     }
-    fun close() r: Result<Bool, GpuError> {
+    fun close() r: Result<Bool, GpuError> { unsafe {
         if this.closed { return Ok<Bool, GpuError>(false) }
         if this.borrowers != 0 { return Err<Bool, GpuError>(gpuFailure("gpu.busy", "gpu.vulkan.pipeline.close", "prepared dispatch owners retain this pipeline")) }
         let device = this.stream.device
@@ -200,7 +200,7 @@ class GpuVulkanPipeline {
         if this.cache != (0 as UInt64) { vkDestroyPipelineCache(device, this.cache, null as *Void); this.cache = 0 as UInt64 }
         if this.retained { this.stream.dropBorrow(); this.retained = false }
         this.artifact.release(); seen_string_release_owned(this.cacheIdentity); this.closed = true; return Ok<Bool, GpuError>(true)
-    }
+    } }
     fun release() r: Result<Bool, GpuError> { let closed = this.close(); if closed.isErr() { return closed }; closed.releaseContainer(); this.free(); return Ok<Bool, GpuError>(true) }
 }
 extern "C" fun seen_cstr_free(value: *Void) r: Void

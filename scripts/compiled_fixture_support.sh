@@ -24,7 +24,9 @@ fi
 cleanup() {
     local status=$?
     if [ "$status" -eq 0 ] && [ -z "${SEEN_KEEP_TMP:-}" ]; then
-        case "$TMP_DIR" in "$SEEN_ARTIFACT_ROOT"/"$FIXTURE_ARTIFACT_PREFIX".*) rm -rf -- "$TMP_DIR" ;; *) status=1 ;; esac
+        # Package caches and views are published read-only; make them removable.
+        case "$TMP_DIR" in "$SEEN_ARTIFACT_ROOT"/"$FIXTURE_ARTIFACT_PREFIX".*)
+            chmod -R u+w -- "$TMP_DIR" && rm -rf -- "$TMP_DIR" || status=1 ;; *) status=1 ;; esac
     else
         echo "Preserved fixture artifacts: $TMP_DIR" >&2
         seen_report_fixture_failure_logs "$TMP_DIR"

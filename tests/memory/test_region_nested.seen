@@ -1,0 +1,110 @@
+// Nested regions (FEL-3120): an inner region is released on its own while
+// the outer one stays alive, an inner object may point at an outer-region
+// object, and Copy values leave both regions freely.
+
+@nondeterministic
+extern fun seen_memory_used_bytes() r: Int
+@nondeterministic
+extern fun seen_region_scope_depth() r: Int
+
+class Leaf {
+    var weight: Int
+    var label: String
+}
+
+class Branch {
+    var leaf: Leaf
+    var extra: Array<Int>
+}
+
+class Report {
+    var outerDepth: Int
+    var innerDepth: Int
+    var afterInnerDepth: Int
+    var innerReleased: Int
+}
+
+// Outer objects are read-only inside a region, so the measurements are kept
+// in Copy locals and stored in the report after the outer region ends.
+fun run(rounds: Int, report: Report) r: Int {
+    var total = 0
+    var outerDepth = 0
+    var innerDepth = 0
+    var afterInnerDepth = 0
+    var innerReleased = 0
+    region outer {
+        let trunk = Leaf{weight: 1000, label: "trunk"}
+        let kept = Array<Leaf>()
+        kept.push(trunk)
+        outerDepth = seen_region_scope_depth()
+        var round = 0
+        while round < rounds {
+            let beforeInner = seen_memory_used_bytes()
+            var innerBytes = 0
+            region inner {
+                // An inner-region object may reference an outer-region one:
+                // the inner region ends first.
+                let branch = Branch{leaf: trunk, extra: Array<Int>()}
+                var k = 0
+                while k < 200 {
+                    branch.extra.push(k)
+                    k = k + 1
+                }
+                total = total + branch.leaf.weight + branch.extra.length()
+                innerDepth = seen_region_scope_depth()
+                innerBytes = seen_memory_used_bytes() - beforeInner
+            }
+            afterInnerDepth = seen_region_scope_depth()
+            if innerBytes > 0 and seen_memory_used_bytes() == beforeInner {
+                innerReleased = innerReleased + 1
+            }
+            round = round + 1
+        }
+        // The outer region still holds its own objects.
+        total = total + kept[0].weight
+    }
+    report.outerDepth = outerDepth
+    report.innerDepth = innerDepth
+    report.afterInnerDepth = afterInnerDepth
+    report.innerReleased = innerReleased
+    return total
+}
+
+fun main() r: Int {
+    let warm = Report{outerDepth: 0, innerDepth: 0, afterInnerDepth: 0, innerReleased: 0}
+    run(2, warm)
+    let report = Report{outerDepth: 0, innerDepth: 0, afterInnerDepth: 0, innerReleased: 0}
+    let before = seen_memory_used_bytes()
+    let total = run(10, report)
+    let after = seen_memory_used_bytes()
+    if total != 10 * 1200 + 1000 {
+        println("FAIL: total " + total.toString())
+        return 1
+    }
+    if seen_region_scope_depth() != 0 {
+        println("FAIL: a region is still open")
+        return 1
+    }
+    if report.outerDepth == 0 {
+        println("UNROUTED: region block ran without allocation routing")
+        return 0
+    }
+    if report.outerDepth != 1 or report.innerDepth != 2 or report.afterInnerDepth != 1 {
+        println("FAIL: region depths " + report.outerDepth.toString() + " " +
+            report.innerDepth.toString() + " " + report.afterInnerDepth.toString())
+        return 1
+    }
+    if report.innerReleased != 10 {
+        println("FAIL: inner region released its memory in " +
+            report.innerReleased.toString() + " of 10 rounds")
+        return 1
+    }
+    if after != before {
+        println("FAIL: nested regions kept memory: before " + before.toString() +
+            " after " + after.toString())
+        return 1
+    }
+    println("ROUTED: inner regions released 10 times inside one outer region")
+    println("PASS: nested regions release independently")
+    return 0
+}

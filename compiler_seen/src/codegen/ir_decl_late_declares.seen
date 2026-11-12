@@ -3,6 +3,8 @@
 import str.string.{StringBuilder}
 import codegen.ir_optimization.{pipeGet}
 
+extern "C" fun seen_sb_line_contains(bytes: Array<UInt8>, needle: String, alternatives: String) r: Bool
+
 fun ensureLateDeclareStringBoxValue(box: Array<String>) r: Void {
     if box.length() == 0 {
         box.push("")
@@ -108,18 +110,10 @@ fun moduleAlreadyDeclaresFunctionCoreImpl(ir: String, name: String) r: Bool {
 fun moduleBuilderAlreadyDeclaresFunctionCoreImpl(output: StringBuilder,
     name: String) r: Bool {
 
+    // The builder is one contiguous buffer: look for a line that names the
+    // symbol together with a declare or define keyword, without copying it.
     let symbolSig = "@" + quoteDeclScanIdentIfNeededCore(name) + "("
-    var i = 0
-    while i < output.parts.length() {
-        let part = output.parts[i]
-        if part.contains(symbolSig) and
-            (part.contains("declare ") or part.contains("define ")) {
-
-            return true
-        }
-        i = i + 1
-    }
-    return false
+    return seen_sb_line_contains(output.parts, symbolSig, "declare \ndefine ")
 }
 
 fun definedFuncListContainsCoreImpl(definedFuncs: Array<String>, name: String) r: Bool {

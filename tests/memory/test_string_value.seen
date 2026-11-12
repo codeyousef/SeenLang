@@ -1,0 +1,176 @@
+// Value-semantics strings (docs/design/safety-ergonomics.md E6, work item
+// I6). A String copies implicitly: copies share one buffer with a refcount,
+// literals are static. There is no .clone() and no manual free anywhere in
+// this file; every round must leave the allocator exactly at its baseline.
+extern "C" fun seen_memory_used_bytes() r: Int64
+extern "C" fun seen_str_header(s: String) r: Int64
+
+class Person {
+    var name: String
+    var city: String
+    var age: Int
+}
+
+var g_failures: Int = 0
+
+fun check(ok: Bool, what: String) r: Void {
+    if not ok {
+        println("FAIL: " + what)
+        g_failures = g_failures + 1
+    }
+}
+
+fun identity(text: String) r: String {
+    return text
+}
+
+fun nameOf(person: Person) r: String {
+    return person.name
+}
+
+fun greeting(who: String) r: String {
+    let message = "hello, " + who
+    return message
+}
+
+fun copiesRound(seed: Int) r: Int {
+    let a = "value-" + seed.toString()
+    let b = a
+    var c = b
+    check(seen_str_header(a) == 3, "three names share one buffer")
+    c = "other-" + seed.toString()
+    check(seen_str_header(a) == 2, "reassignment drops one copy")
+    let d = identity(a)
+    check(d == a, "identity returns an equal string")
+    let e = greeting(b)
+    check(e == "hello, value-" + seed.toString(), "returned local moves out")
+    return a.length() + b.length() + c.length() + d.length() + e.length()
+}
+
+fun substringRound(seed: Int) r: Int {
+    let text = "  Seen strings " + seed.toString() + "  "
+    let trimmed = text.trim()
+    let upper = trimmed.toUpperCase()
+    let part = trimmed.substring(0, 4)
+    let swapped = trimmed.replace("strings", "values")
+    check(part == "Seen", "substring")
+    check(upper.startsWith("SEEN STRINGS"), "toUpperCase")
+    check(swapped.contains("values"), "replace")
+    check(trimmed.reverse().length() == trimmed.length(), "reverse")
+    return trimmed.length() + upper.length() + part.length() +
+        swapped.length()
+}
+
+fun concatLoopRound(seed: Int) r: Int {
+    var acc = ""
+    var i = 0
+    while i < 200 {
+        acc = acc + "ab"
+        if i % 50 == 0 {
+            acc = acc + "[" + i.toString() + "]"
+        }
+        i = i + 1
+    }
+    let interpolated = "seed {seed} length {acc.length()}"
+    check(interpolated.length() > 10, "interpolation")
+    return acc.length()
+}
+
+fun arrayRound(seed: Int) r: Int {
+    let names = Array<String>()
+    let shared = "shared-" + seed.toString()
+    var i = 0
+    while i < 20 {
+        names.push("item-" + i.toString())
+        names.push(shared)
+        i = i + 1
+    }
+    names[0] = "replaced"
+    names[1] = names[3]
+    let last = names.pop()
+    check(last == shared, "pop returns the stored copy")
+    let first = names[0]
+    check(first == "replaced", "index read copies")
+    check(seen_str_header(shared) > 1, "array elements share the buffer")
+    return names.length() + last.length() + first.length()
+}
+
+fun classRound(seed: Int) r: Int {
+    let city = "City-" + seed.toString()
+    let person = Person{name: "Ada " + seed.toString(), city: city, age: 36}
+    let before = nameOf(person)
+    person.name = "Grace " + seed.toString()
+    person.city = person.name
+    check(before.startsWith("Ada"), "a copy outlives a field overwrite")
+    check(person.city == person.name, "field copied from field")
+    return before.length() + person.name.length() + city.length()
+}
+
+fun literalRound() r: Int {
+    let literal = "a literal is static and never counted"
+    var total = 0
+    var i = 0
+    while i < 1000 {
+        let copy = literal
+        total = total + copy.length()
+        i = i + 1
+    }
+    check(seen_str_header(literal) < 0, "literal header is static")
+    return total
+}
+
+fun threadRound(seed: Int) r: Int {
+    let shared: String = "crossing threads " + seed.toString()
+    parallel_for i in 0..8 {
+        var j = 0
+        while j < 2000 {
+            let copy = shared
+            let longer = copy + "!"
+            if longer.length() != copy.length() + 1 {
+                abort("cross-thread copy corrupted")
+            }
+            j = j + 1
+        }
+    }
+    check(seen_str_header(shared) == 1, "every thread dropped its copies")
+    return shared.length()
+}
+
+fun measure(name: String, round: Int) r: Void {
+    let base = seen_memory_used_bytes()
+    var result = 0
+    if round == 0 { result = copiesRound(7) }
+    if round == 1 { result = substringRound(7) }
+    if round == 2 { result = concatLoopRound(7) }
+    if round == 3 { result = arrayRound(7) }
+    if round == 4 { result = classRound(7) }
+    if round == 5 { result = literalRound() }
+    if round == 7 { result = threadRound(7) }
+    let after = seen_memory_used_bytes()
+    check(result > 0, name + " ran")
+    if after != base {
+        println("FAIL: " + name + " leaked " + (after - base).toString() +
+            " bytes")
+        g_failures = g_failures + 1
+    }
+}
+
+fun main() r: Int {
+    var round = 0
+    while round < 3 {
+        measure("copies", 0)
+        measure("substrings", 1)
+        measure("concatenation in a loop", 2)
+        measure("strings in arrays", 3)
+        measure("strings in class fields", 4)
+        measure("literals", 5)
+        measure("strings crossing threads", 7)
+        round = round + 1
+    }
+    if g_failures != 0 {
+        println("FAIL: " + g_failures.toString() + " string value checks")
+        return 1
+    }
+    println("PASS: value strings copy, share and free exactly once")
+    return 0
+}

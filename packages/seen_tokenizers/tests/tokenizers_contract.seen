@@ -28,9 +28,9 @@ fun main() r: Void {
     let sliced = tokenizerSubstringByCodepoints(literal, 0, 1)
     require(sliced == marker,
         "codepoint slicing must not truncate UTF-8")
-    seen_string_release_owned(sliced)
-    seen_string_release_owned(constructed)
-    seen_string_release_owned(marker)
+    unsafe { seen_string_release_owned(sliced) }
+    unsafe { seen_string_release_owned(constructed) }
+    unsafe { seen_string_release_owned(marker) }
 
     let input = readText("tests/fixtures/tokenizers/qwen_utf8_tokenizer.json")
     let parsed = parseTokenizerJson(input, TokenizerLimits.qwen())
@@ -73,7 +73,7 @@ fun main() r: Void {
     let decodedText = decoded.unwrap()
     require(decodedText == "▁hi",
         "byte BPE must round trip UTF-8")
-    seen_string_release_owned(decodedText)
+    unsafe { seen_string_release_owned(decodedText) }
     ids.free()
 
     let rejected = byteBpeEncode(spec, "<|end|>",
@@ -103,13 +103,13 @@ fun main() r: Void {
         "duplicate JSON keys must be rejected")
     let duplicateIdText = readText("tests/fixtures/tokenizers/duplicate-id.json")
     let duplicateId = parseTokenizerJson(duplicateIdText, TokenizerLimits.qwen())
-    seen_string_release_owned(duplicateIdText)
+    unsafe { seen_string_release_owned(duplicateIdText) }
     require(duplicateId.isErr() and
         duplicateId.unwrapErr().code == "tokenizer.duplicate_id",
         "duplicate vocabulary identifiers must be rejected")
     let badMergeText = readText("tests/fixtures/tokenizers/invalid-merge.json")
     let badMerge = parseTokenizerJson(badMergeText, TokenizerLimits.qwen())
-    seen_string_release_owned(badMergeText)
+    unsafe { seen_string_release_owned(badMergeText) }
     require(badMerge.isErr() and badMerge.unwrapErr().code == "tokenizer.merge",
         "malformed merge entries must be rejected")
     let tinyLimits = TokenizerLimits{ maxInputBytes: 8, maxDepth: 2,
@@ -128,6 +128,6 @@ fun main() r: Void {
         tokenizerUnicodeDataSha256().length() == 64,
         "Unicode tables must expose their exact reproducibility lock")
     spec.close()
-    seen_string_release_owned(input)
+    unsafe { seen_string_release_owned(input) }
     println("PASS: FEL-589/FEL-1125/FEL-1126 UTF-8, Unicode, JSON, and byte BPE")
 }

@@ -45,6 +45,19 @@ for symbol in 'var bindingKind: String' 'fun statementIsRefBinding' \
     grep -Fq "$name" "$ROOT_DIR/docs/design/safety-syntax-ast.md" ||
         fail "undocumented parser API: $name"
 done
+# F11a (safety-ergonomics 10.4): the interim spellings @receiver_convention
+# and @return_convention must not reach the seed refresh. Fold this check into
+# seen_safety_migration_release_gate.sh when both branches are merged.
+if grep -rEn '@(receiver|return)_convention' \
+    "$ROOT_DIR/compiler_seen/src" "$ROOT_DIR/seen_std/src" >/dev/null 2>&1; then
+    grep -rEn '@(receiver|return)_convention' \
+        "$ROOT_DIR/compiler_seen/src" "$ROOT_DIR/seen_std/src" >&2
+    fail "interim convention decorators in compiler or stdlib sources"
+fi
+for lang in en ar es ja ru zh; do
+    [ -f "$ROOT_DIR/tests/syntax/extensions/extensions_$lang.seen" ] ||
+        fail "missing $lang extension fixture"
+done
 grep -Fq 'seen_safety_syntax_contract.sh' \
     "$ROOT_DIR/scripts/seen_stage1_acceptance.sh" || fail "Stage-1 wiring"
 
@@ -182,6 +195,48 @@ expect_shape safety_contextual_names add 'params=[borrow:Int, own:Int]'
 expect_shape safety_contextual_names scale 'params=[ref:Int, move:Int]'
 grep -Fxq 'PASS: safety syntax lowers with existing semantics' \
     "$WORK_DIR/safety_syntax_run.run.log" || fail "run fixture"
+
+# F10 (safety-ergonomics 10.3): generic extension functions. check_ok reads
+# from $POSITIVE, so these use their own loop.
+check_ext() {
+    local source=$1 lang=$2 name
+    name="$(basename "$source" .seen)"
+    local log="$WORK_DIR/$name.trace"
+    if ! SEEN_TRACE_PARSER=1 run_compiler check "$source" --language "$lang" \
+        >"$log" 2>&1; then
+        sed -n '1,40p' "$log" >&2
+        fail "$name was rejected"
+    fi
+    if grep -Eq 'error\[' "$log"; then
+        fail "$name reported an error"
+    fi
+}
+for lang in en ar es ja ru zh; do
+    check_ext "$ROOT_DIR/tests/syntax/extensions/extensions_$lang.seen" "$lang"
+    fixture="extensions_$lang"
+    expect_shape "$fixture" Box_get 'generics=[ T ]' 'return=T'
+    expect_shape "$fixture" Box_map 'generics=[ T U ]'
+    expect_shape "$fixture" Box_peek 'generics=[ T ]'
+    reject_shape "$fixture" Box_twice 'generics='
+done
+TYPES="$ROOT_DIR/tests/fixtures/safety-types"
+check_ext "$TYPES/extension_generic_implicit.seen" en
+expect_shape extension_generic_implicit Pair_swap 'generics=[ A B ]'
+expect_shape extension_generic_implicit Box_atLeast 'generics=[ T ]'
+check_ext "$TYPES/extension_concrete_receiver.seen" en
+for function in Array_joined Box_userId Box_doubled; do
+    reject_shape extension_concrete_receiver "$function" 'generics='
+done
+grep -Fq 'W_EXTENSION_TYPE_PARAMETER' \
+    "$WORK_DIR/extension_concrete_receiver.trace" &&
+    fail "concrete receivers must not warn"
+check_ext "$TYPES/extension_type_parameter_typo.seen" en
+grep -Fq 'warning[W_EXTENSION_TYPE_PARAMETER]' \
+    "$WORK_DIR/extension_type_parameter_typo.trace" ||
+    fail "misspelt receiver type did not warn"
+grep -Fq 'did you mean `User`?' \
+    "$WORK_DIR/extension_type_parameter_typo.trace" ||
+    fail "misspelt receiver type warning has no suggestion"
 
 # Scripts without ASCII capitals: struct literals are recognised by shape,
 # and every spelling of null is the null literal.

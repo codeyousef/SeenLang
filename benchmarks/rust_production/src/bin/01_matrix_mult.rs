@@ -1,8 +1,11 @@
 // Matrix Multiplication Benchmark (SGEMM)
-// Faithful port of benchmarks/production/01_matrix_mult.seen
-// Same algorithm: cache-blocked matrix multiply with block_size=64, size=512
-
-use std::time::Instant;
+// Port of the Seen reference benchmarks/production/01_matrix_mult.seen.
+// Parameters: size = 1024, block_size = 64, seeds 12345 / 67890; one blocked
+// multiply into a zeroed C. Matrices are flat Vec<f64> (Seen Array<Float>).
+// Protocol: the workload runs exactly once and prints one `Checksum:` line;
+// the external runner measures process wall time and peak RSS.
+// Differences from Seen: none in algorithm. Rust evaluates floating point
+// strictly (no fast-math), so the inner dot product is not reassociated.
 
 fn matrix_new(size: usize) -> Vec<f64> {
     vec![0.0; size * size]
@@ -10,13 +13,13 @@ fn matrix_new(size: usize) -> Vec<f64> {
 
 fn matrix_fill_random(data: &mut [f64], seed: i64) {
     let mut current_seed = seed;
-    for val in data.iter_mut() {
-        current_seed = (current_seed.wrapping_mul(1103515245) + 12345) % 2147483647;
+    for value in data.iter_mut() {
+        current_seed = (current_seed * 1103515245 + 12345) % 2147483647;
         if current_seed < 0 {
             current_seed = -current_seed;
         }
         let value_int = current_seed % 10000;
-        *val = value_int as f64 / 10000.0;
+        *value = value_int as f64 / 10000.0;
     }
 }
 
@@ -33,20 +36,14 @@ fn matrix_multiply(a: &[f64], b: &[f64], c: &mut [f64], size: usize) {
                 let j_end = (jj + block_size).min(size);
                 let k_end = (kk + block_size).min(size);
 
-                let mut i = ii;
-                while i < i_end {
-                    let mut j = jj;
-                    while j < j_end {
+                for i in ii..i_end {
+                    for j in jj..j_end {
                         let mut sum = c[i * size + j];
-                        let mut k = kk;
-                        while k < k_end {
+                        for k in kk..k_end {
                             sum += a[i * size + k] * b[k * size + j];
-                            k += 1;
                         }
                         c[i * size + j] = sum;
-                        j += 1;
                     }
-                    i += 1;
                 }
 
                 kk += block_size;
@@ -58,49 +55,20 @@ fn matrix_multiply(a: &[f64], b: &[f64], c: &mut [f64], size: usize) {
 }
 
 fn compute_checksum(data: &[f64]) -> f64 {
-    data.iter().sum()
+    let mut sum = 0.0;
+    for &v in data {
+        sum += v;
+    }
+    sum
 }
 
 fn main() {
     let size = 1024;
-
-    println!("Matrix Multiplication Benchmark (SGEMM)");
-    println!("Matrix size: {}x{}", size, size);
-
     let mut a = matrix_new(size);
     let mut b = matrix_new(size);
     let mut c = matrix_new(size);
-
     matrix_fill_random(&mut a, 12345);
     matrix_fill_random(&mut b, 67890);
-
-    let warmup_runs = 3;
-    println!("Warming up ({} runs)...", warmup_runs);
-    for _ in 0..warmup_runs {
-        matrix_multiply(&a, &b, &mut c, size);
-    }
-
-    println!("Running measured iterations...");
-    let iterations = 5;
-    let mut min_time = f64::MAX;
-
-    for _ in 0..iterations {
-        let mut c_fresh = matrix_new(size);
-
-        let start = Instant::now();
-        matrix_multiply(&a, &b, &mut c_fresh, size);
-        let elapsed = start.elapsed().as_secs_f64() * 1000.0;
-
-        if elapsed < min_time {
-            min_time = elapsed;
-        }
-    }
-
-    let checksum = compute_checksum(&c);
-    let size_f = size as f64;
-    let gflops = (2.0 * size_f * size_f * size_f) / (min_time / 1000.0) / 1_000_000_000.0;
-
-    println!("Checksum: {}", checksum);
-    println!("Min time: {:.9} ms", min_time);
-    println!("Performance: {:.9} GFLOPS", gflops);
+    matrix_multiply(&a, &b, &mut c, size);
+    println!("Checksum: {:.9}", compute_checksum(&c));
 }

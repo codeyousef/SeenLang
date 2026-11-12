@@ -123,7 +123,7 @@ fun happy(borrow ring: GpuCudaStagingRing, op: OperationContext) r: Void {
 fun crossRing(borrow ring: GpuCudaStagingRing, op: OperationContext) r: Void {
     let source = ticket(ring.reserve(1 as UInt64, op))
     var byte = 213 as UInt8
-    done(source.write(Span<UInt8>{data: (&byte) as *const UInt8, length: 1 as UInt64}, 0 as UInt64, op), true)
+    unsafe { done(source.write(Span<UInt8>{data: (&byte) as *const UInt8, length: 1 as UInt64}, 0 as UInt64, op), true) }
     done(gpuCudaStagingUpload(source, op), true); ready(source)
     let prepared = GpuCudaStagingRing.prepare(64 as UInt64, 1, 128 as UInt64)
     if prepared.isErr() { abort("second CUDA ring preparation failed") }
@@ -193,7 +193,7 @@ fun seededCycle(borrow ring: GpuCudaStagingRing, op: OperationContext,
     }
     return bytes
 }
-fun seededSoak(borrow ring: GpuCudaStagingRing, op: OperationContext) r: Void {
+fun seededSoak(borrow ring: GpuCudaStagingRing, op: OperationContext) r: Void { unsafe {
     let storage = OwnedBuffer<UInt8>.allocate(128 as UInt64, 1 as UInt64, 64 as UInt64)
     if storage.isErr() { abort("CUDA soak host storage unavailable") }
     let host = storage.unwrap(); storage.releaseContainer()
@@ -214,7 +214,7 @@ fun seededSoak(borrow ring: GpuCudaStagingRing, op: OperationContext) r: Void {
     while width < 64 { if widths[width] == 0 { abort("seeded CUDA corpus omitted a payload width") }; width = width + 1 }
     widths.free(); host.close(); host.free()
     println("CUDA_STAGING_SOAK seed=17317 cycles=4096 copies=12288 live=stable")
-}
+} }
 @noinline
 fun lifecycleCycle(op: OperationContext, borrow host: OwnedBuffer<UInt8>, cycles: Int, seed: Int) r: Void {
     let prepared = GpuCudaStagingRing.prepare(64 as UInt64, 3, 512 as UInt64)
@@ -229,7 +229,7 @@ fun lifecycleCycle(op: OperationContext, borrow host: OwnedBuffer<UInt8>, cycles
     }
     done(child.release(), true)
 }
-fun lifecycleSoak(borrow parent: GpuCudaStagingRing, op: OperationContext) r: Void {
+fun lifecycleSoak(borrow parent: GpuCudaStagingRing, op: OperationContext) r: Void { unsafe {
     let sentinel = ticket(parent.reserve(1 as UInt64, op))
     var byte = 227 as UInt8
     done(sentinel.write(Span<UInt8>{data: (&byte) as *const UInt8, length: 1 as UInt64}, 0 as UInt64, op), true)
@@ -265,17 +265,17 @@ fun lifecycleSoak(borrow parent: GpuCudaStagingRing, op: OperationContext) r: Vo
     if byte != (227 as UInt8) { abort("CUDA lifecycle child teardown corrupted its parent owner") }
     done(result.release(), true); done(sentinel.release(), true)
     println("CUDA_STAGING_LIFECYCLE min_cycles=10000 max_cycles=1000000 min_ms=60000 reuses=4 live=stable reserve=stable parent=227")
-}
+} }
 fun batchReuse(borrow ring: GpuCudaStagingRing, op: OperationContext) r: Void {
     let first = ticket(ring.reserve(1 as UInt64, op))
     let second = ticket(ring.reserve(1 as UInt64, op))
     let third = ticket(ring.reserve(1 as UInt64, op))
     var byte = 213 as UInt8
-    done(first.write(Span<UInt8>{data: (&byte) as *const UInt8, length: 1 as UInt64}, 0 as UInt64, op), true)
+    unsafe { done(first.write(Span<UInt8>{data: (&byte) as *const UInt8, length: 1 as UInt64}, 0 as UInt64, op), true) }
     byte = 128 as UInt8
-    done(second.write(Span<UInt8>{data: (&byte) as *const UInt8, length: 1 as UInt64}, 0 as UInt64, op), true)
+    unsafe { done(second.write(Span<UInt8>{data: (&byte) as *const UInt8, length: 1 as UInt64}, 0 as UInt64, op), true) }
     byte = 1 as UInt8
-    done(third.write(Span<UInt8>{data: (&byte) as *const UInt8, length: 1 as UInt64}, 0 as UInt64, op), true)
+    unsafe { done(third.write(Span<UInt8>{data: (&byte) as *const UInt8, length: 1 as UInt64}, 0 as UInt64, op), true) }
     // All three submissions are retained concurrently. Only observation of the
     // last event on the SAME private stream may retire every earlier lease.
     done(gpuCudaStagingUpload(first, op), true); done(gpuCudaStagingUpload(second, op), true)
@@ -294,7 +294,7 @@ fun batchReuse(borrow ring: GpuCudaStagingRing, op: OperationContext) r: Void {
     done(first.release(), true) // Must not close the replacement's backing.
     rejected(second.close(), "gpu.busy"); ready(reused)
     byte = 0 as UInt8
-    done(reused.read(MutableSpan<UInt8>{data: &byte, length: 1 as UInt64}, 0 as UInt64, op), true)
+    unsafe { done(reused.read(MutableSpan<UInt8>{data: &byte, length: 1 as UInt64}, 0 as UInt64, op), true) }
     if byte != (128 as UInt8) { abort("CUDA recycled slot or stale ticket corrupted byte output") }
     done(reused.release(), true); done(second.release(), true); done(third.release(), true)
 }
@@ -319,7 +319,7 @@ fun failureCycle(borrow ring: GpuCudaStagingRing, op: OperationContext, mode: St
     while index < 29 { host.data[index] = index as UInt8; index = index + 1 }
     done(source.write(Span<UInt8>{data: host.data as *const UInt8, length: 29 as UInt64}, 0 as UInt64, op), true)
     if mode == "late-timeout" {
-        op.monotonicDeadline = seen_time_monotonic_nanos() + (1000000000 as Int64)
+        unsafe { op.monotonicDeadline = seen_time_monotonic_nanos() + (1000000000 as Int64) }
         let submitted = gpuCudaStagingUpload(source, op)
         if submitted.isOkay() { abort("late CUDA deadline was ignored") }
         let error = submitted.unwrapErr(); submitted.releaseContainer()
@@ -352,7 +352,7 @@ fun failureCycle(borrow ring: GpuCudaStagingRing, op: OperationContext, mode: St
     if error.code != "gpu.unavailable" { abort("CUDA staging poison diagnostic changed") }; error.release()
     done(source.release(), true); host.close(); host.free()
 }
-fun main() r: Int {
+fun main() r: Int { unsafe {
     let baseline = seen_memory_used_bytes(); let arguments = args()
     classification()
     if arguments.length() != 2 { abort("CUDA staging requires explicit test mode") }
@@ -396,4 +396,4 @@ fun main() r: Int {
     if seen_memory_used_bytes() != baseline { abort("CUDA pinned staging retained live allocation") }
     println("PASS: CUDA pinned staging H2D D2D D2H bounded tickets retained borrowers consumer acknowledgement and cold cleanup")
     return 0
-}
+} }

@@ -56,17 +56,17 @@ class GpuVulkanMappedRegion {
         }
         if not this.region.lease.ready() { return Err<UInt8, GpuError>(this.region.lease.lostFailure("gpu.vulkan.map.read")) }
         let data = this.address as *UInt8
-        return Ok<UInt8, GpuError>(data[offset])
+        unsafe { return Ok<UInt8, GpuError>(data[offset]) }
     }
-    fun writeByte(offset: UInt64, value: UInt8) r: Result<Bool, GpuError> {
+    fun writeByte(offset: UInt64, value: UInt8) r: Result<Bool, GpuError> { unsafe {
         if not this.valid() or not this.region.write or offset >= this.region.bytes {
             return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.map.write", "mapped write requires an active exclusive byte region"))
         }
         if not this.region.lease.ready() { return Err<Bool, GpuError>(this.region.lease.lostFailure("gpu.vulkan.map.write")) }
         let data = this.address as *UInt8; data[offset] = value
         return Ok<Bool, GpuError>(true)
-    }
-    fun close() r: Result<Bool, GpuError> {
+    } }
+    fun close() r: Result<Bool, GpuError> { unsafe {
         if not this.active { return Ok<Bool, GpuError>(false) }
         if not this.valid() {
             return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.map.close", "mapped region lifetime is invalid"))
@@ -87,7 +87,7 @@ class GpuVulkanMappedRegion {
         arena.mappedBorrowers = arena.mappedBorrowers - 1
         gpuVkDropMappingRegion(this.region); this.active = false; this.address = 0 as UInt64
         return Ok<Bool, GpuError>(true)
-    }
+    } }
     fun release() r: Result<Bool, GpuError> {
         let closed = this.close()
         if closed.isErr() { return closed }
@@ -134,7 +134,7 @@ fun gpuVkMapRegion(region: GpuBufferRegion, operation: OperationContext)
 }
 
 private fun gpuVkMapOwnedRegion(region: GpuBufferRegion, operation: OperationContext)
-    r: Result<GpuVulkanMappedRegion, GpuError> {
+    r: Result<GpuVulkanMappedRegion, GpuError> { unsafe {
     let ready = region.lease.admission("gpu.vulkan.map")
     if ready.isErr() {
         let error = ready.unwrapErr(); ready.releaseContainer(); gpuVkDropMappingRegion(region)
@@ -199,4 +199,4 @@ private fun gpuVkMapOwnedRegion(region: GpuBufferRegion, operation: OperationCon
     let mapped = GpuVulkanMappedRegion{region: region, block: block,
         address: arena.mappedAddress + region.offset, active: true}
     return Ok<GpuVulkanMappedRegion, GpuError>(mapped)
-}
+} }

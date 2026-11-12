@@ -11,6 +11,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <sys/mman.h>
+#include <pthread.h>
 
 #ifdef __linux__
 #include <unistd.h>
@@ -54,19 +55,59 @@ static int seen_numa_node_count(void) {
 // Global State
 // ============================================================================
 
+// Threading model.
+//   - The region registry, the region id counter and the generational handle
+//     table are process-wide and guarded by g_region_lock (recursive, because
+//     destroying a region destroys its children).
+//   - The region stack (push/pop/current) is per thread.
+//   - A region's bump pointer is not synchronised: one thread allocates from a
+//     region at a time. The global default region is the exception; it is
+//     shared by every thread and its allocations take g_region_lock.
+static pthread_mutex_t g_region_lock;
+static pthread_once_t g_region_lock_once = PTHREAD_ONCE_INIT;
+
+static void seen_region_lock_init(void) {
+    pthread_mutexattr_t attributes;
+    if (pthread_mutexattr_init(&attributes) != 0 ||
+        pthread_mutexattr_settype(&attributes, PTHREAD_MUTEX_RECURSIVE) != 0 ||
+        pthread_mutex_init(&g_region_lock, &attributes) != 0) {
+        fputs("Seen runtime error: cannot create the region lock\n", stderr);
+        abort();
+    }
+    pthread_mutexattr_destroy(&attributes);
+}
+
+static void seen_region_lock(void) {
+    pthread_once(&g_region_lock_once, seen_region_lock_init);
+    pthread_mutex_lock(&g_region_lock);
+}
+
+static void seen_region_unlock(void) {
+    pthread_mutex_unlock(&g_region_lock);
+}
+
 // Active regions
 static SeenRegion* g_regions[SEEN_MAX_REGIONS];
 static int g_region_count = 0;
 static int64_t g_next_region_id = 1;
 
-// Region stack for nested allocations
-static SeenRegion* g_region_stack[SEEN_MAX_REGION_STACK];
-static int g_region_stack_depth = 0;
+// Region stack for nested allocations (per thread)
+static _Thread_local SeenRegion* g_region_stack[SEEN_MAX_REGION_STACK];
+static _Thread_local int g_region_stack_depth = 0;
 
 // Global default region
 static SeenRegion* g_global_region = NULL;
 
-// Generational handle table
+// Generational handle table.
+//
+// A slot's generation only grows: +1 when a handle is issued (odd while
+// live), +1 when the handle is invalidated (even while free). A slot whose
+// generation reaches SEEN_HANDLE_GENERATION_RETIRED is retired: it is never
+// issued again. Generations therefore always fit in the 16 bits of the
+// packed int64 handle and are never reused, so a stale handle can never
+// match a later allocation.
+#define SEEN_HANDLE_GENERATION_RETIRED 0xFFFE
+
 typedef struct {
     void* ptr;              // Pointer to allocated memory
     int64_t generation;     // Generation counter
@@ -75,28 +116,61 @@ typedef struct {
 } HandleSlot;
 
 static HandleSlot g_handle_table[SEEN_MAX_HANDLES];
-static int64_t g_next_handle_slot = 0;
+// Slots [0, g_handle_fresh) have been issued at least once; reusable ones
+// are stacked in g_handle_free.
+static int32_t g_handle_free[SEEN_MAX_HANDLES];
+static int32_t g_handle_free_count = 0;
+static int32_t g_handle_fresh = 0;
+static int64_t g_handle_retired = 0;
 
 // Initialization flag
 static int g_region_initialized = 0;
+
+// Invalidate every live handle of a region. Caller holds g_region_lock.
+static void seen_region_invalidate_handles(SeenRegion* region) {
+    if (region->handle_count <= 0) return;
+    for (int32_t i = 0; i < g_handle_fresh; i++) {
+        HandleSlot* slot = &g_handle_table[i];
+        if (!slot->active || slot->region_id != region->region_id) continue;
+        slot->active = 0;
+        slot->generation++;
+        slot->ptr = NULL;
+        if (slot->generation >= SEEN_HANDLE_GENERATION_RETIRED) {
+            g_handle_retired++;
+        } else {
+            g_handle_free[g_handle_free_count++] = i;
+        }
+    }
+    region->handle_count = 0;
+}
+
+__attribute__((noreturn, cold))
+static void seen_region_panic_stale(SeenRegionHandle handle, const char* reason) {
+    fprintf(stderr,
+        "PANIC: region.stale: %s (slot %lld, handle generation %lld, region #%lld)\n",
+        reason, (long long)handle.slot_index, (long long)handle.generation,
+        (long long)handle.region_id);
+    fflush(stderr);
+    abort();
+}
 
 // ============================================================================
 // Initialization
 // ============================================================================
 
 void __seen_region_init(void) {
-    if (g_region_initialized) return;
-    g_region_initialized = 1;
-
-    // Initialize handle table
-    memset(g_handle_table, 0, sizeof(g_handle_table));
-
-    // Create global default region
-    g_global_region = __seen_region_create_named(
-        SEEN_GLOBAL_REGION_SIZE,
-        SEEN_REGION_BUMP,
-        "global"
-    );
+    seen_region_lock();
+    if (!g_region_initialized) {
+        g_region_initialized = 1;
+        // The handle table is zero-initialised static storage.
+        // Create global default region
+        g_global_region = __seen_region_create_named(
+            SEEN_GLOBAL_REGION_SIZE,
+            SEEN_REGION_BUMP,
+            "global"
+        );
+    }
+    seen_region_unlock();
 }
 
 // ============================================================================
@@ -191,6 +265,21 @@ SeenRegion* __seen_region_create_named(int64_t size, int32_t strategy, const cha
     }
 
     // Initialize region
+    seen_region_lock();
+    if (g_region_count >= SEEN_MAX_REGIONS) {
+        seen_region_unlock();
+        fprintf(stderr, "ERROR: Maximum number of regions reached (%d)\n", SEEN_MAX_REGIONS);
+        if (strategy == SEEN_REGION_GPU || strategy == SEEN_REGION_CXL_NEAR ||
+            strategy == SEEN_REGION_CXL_FAR) {
+            munmap(base, (size_t)size);
+        } else {
+            free(base);
+        }
+        seen_memory_release_bytes(size);
+        seen_memory_release_bytes((int64_t)sizeof(SeenRegion));
+        free(region);
+        return NULL;
+    }
     region->base = base;
     region->size = (size_t)size;
     region->offset = 0;
@@ -205,15 +294,18 @@ SeenRegion* __seen_region_create_named(int64_t size, int32_t strategy, const cha
     region->active = 1;
     region->name = name;
     region->pinning_attrs = NULL;  // VSD pinning attributes (optional)
+    region->handle_count = 0;
 
     // Register region
     g_regions[g_region_count++] = region;
+    seen_region_unlock();
 
     return region;
 }
 
 void __seen_region_destroy(SeenRegion* region) {
     if (!region) return;
+    seen_region_lock();
 
     // Cascading destroy: destroy child regions first
     for (int i = g_region_count - 1; i >= 0; i--) {
@@ -224,13 +316,7 @@ void __seen_region_destroy(SeenRegion* region) {
     }
 
     // Invalidate all handles for this region
-    for (int i = 0; i < SEEN_MAX_HANDLES; i++) {
-        if (g_handle_table[i].region_id == region->region_id && g_handle_table[i].active) {
-            g_handle_table[i].active = 0;
-            g_handle_table[i].generation++;
-            g_handle_table[i].ptr = NULL;
-        }
-    }
+    seen_region_invalidate_handles(region);
 
     // Free pinning attributes if present
     if (region->pinning_attrs) {
@@ -272,6 +358,7 @@ void __seen_region_destroy(SeenRegion* region) {
     // Free region structure
     seen_memory_release_bytes((int64_t)sizeof(SeenRegion));
     free(region);
+    seen_region_unlock();
 }
 
 void __seen_region_reset(SeenRegion* region) {
@@ -282,19 +369,32 @@ void __seen_region_reset(SeenRegion* region) {
     region->alloc_count = 0;
 
     // Invalidate handles but don't free
-    for (int i = 0; i < SEEN_MAX_HANDLES; i++) {
-        if (g_handle_table[i].region_id == region->region_id && g_handle_table[i].active) {
-            g_handle_table[i].active = 0;
-            g_handle_table[i].generation++;
-        }
-    }
+    seen_region_lock();
+    seen_region_invalidate_handles(region);
+    seen_region_unlock();
 }
 
 // ============================================================================
 // Region Allocation
 // ============================================================================
 
+static void* seen_region_alloc_unlocked(SeenRegion* region, int64_t size, int64_t alignment);
+
 void* __seen_region_alloc(SeenRegion* region, int64_t size, int64_t alignment) {
+    if (!region) return NULL;
+    if (region != g_global_region) {
+        return seen_region_alloc_unlocked(region, size, alignment);
+    }
+    // The global default region is shared by every thread. Its capacity
+    // never changes, so an oversized request is refused without the lock.
+    if (size <= 0 || (uint64_t)size > (uint64_t)SEEN_GLOBAL_REGION_SIZE) return NULL;
+    seen_region_lock();
+    void* ptr = seen_region_alloc_unlocked(region, size, alignment);
+    seen_region_unlock();
+    return ptr;
+}
+
+static void* seen_region_alloc_unlocked(SeenRegion* region, int64_t size, int64_t alignment) {
     if (!region || !region->active || !region->base) {
         return NULL;
     }
@@ -422,19 +522,18 @@ SeenRegionHandle __seen_region_alloc_handle(SeenRegion* region, int64_t size) {
         return handle;
     }
 
-    // Find a free slot in handle table
-    int slot = -1;
-    for (int i = 0; i < SEEN_MAX_HANDLES; i++) {
-        int idx = (g_next_handle_slot + i) % SEEN_MAX_HANDLES;
-        if (!g_handle_table[idx].active) {
-            slot = idx;
-            break;
-        }
+    // Take a reusable slot, else a never-used one. A full table is an
+    // allocation failure: a live slot is never taken from another handle.
+    seen_region_lock();
+    int32_t slot = -1;
+    if (g_handle_free_count > 0) {
+        slot = g_handle_free[--g_handle_free_count];
+    } else if (g_handle_fresh < SEEN_MAX_HANDLES) {
+        slot = g_handle_fresh++;
     }
-
     if (slot < 0) {
-        // Handle table full - try to reuse oldest
-        slot = g_next_handle_slot % SEEN_MAX_HANDLES;
+        seen_region_unlock();
+        return handle;
     }
 
     // Set up handle slot
@@ -442,62 +541,55 @@ SeenRegionHandle __seen_region_alloc_handle(SeenRegion* region, int64_t size) {
     g_handle_table[slot].generation++;
     g_handle_table[slot].region_id = region->region_id;
     g_handle_table[slot].active = 1;
+    region->handle_count++;
 
     // Create handle
     handle.region_id = region->region_id;
     handle.generation = g_handle_table[slot].generation;
     handle.slot_index = slot;
-
-    g_next_handle_slot = (slot + 1) % SEEN_MAX_HANDLES;
+    seen_region_unlock();
 
     return handle;
 }
 
-void* __seen_region_deref_handle(SeenRegionHandle handle) {
+// Shared lookup. Returns NULL and sets *reason when the handle is not valid.
+static void* seen_region_handle_lookup(SeenRegionHandle handle, const char** reason) {
     if (handle.slot_index < 0 || handle.slot_index >= SEEN_MAX_HANDLES) {
+        *reason = "invalid region handle";
         return NULL;
     }
 
+    seen_region_lock();
     HandleSlot* slot = &g_handle_table[handle.slot_index];
-
-    // Check if handle is valid
-    if (!slot->active) {
-        return NULL;
+    void* ptr = NULL;
+    if (!slot->active || slot->generation != handle.generation) {
+        *reason = "region handle used after its region was destroyed or reset";
+    } else if (slot->region_id != handle.region_id) {
+        *reason = "region handle does not belong to its region";
+    } else {
+        ptr = slot->ptr;
+        *reason = NULL;
     }
+    seen_region_unlock();
+    return ptr;
+}
 
-    if (slot->generation != handle.generation) {
-        // Handle is stale (generation mismatch)
-        return NULL;
-    }
+void* __seen_region_deref_handle(SeenRegionHandle handle) {
+    const char* reason = NULL;
+    void* ptr = seen_region_handle_lookup(handle, &reason);
+    if (__builtin_expect(reason != NULL, 0)) seen_region_panic_stale(handle, reason);
+    return ptr;
+}
 
-    if (slot->region_id != handle.region_id) {
-        // Region mismatch
-        return NULL;
-    }
-
-    return slot->ptr;
+void* __seen_region_try_deref_handle(SeenRegionHandle handle) {
+    const char* reason = NULL;
+    return seen_region_handle_lookup(handle, &reason);
 }
 
 int __seen_region_handle_valid(SeenRegionHandle handle) {
-    if (handle.slot_index < 0 || handle.slot_index >= SEEN_MAX_HANDLES) {
-        return 0;
-    }
-
-    HandleSlot* slot = &g_handle_table[handle.slot_index];
-
-    if (!slot->active) {
-        return 0;
-    }
-
-    if (slot->generation != handle.generation) {
-        return 0;
-    }
-
-    if (slot->region_id != handle.region_id) {
-        return 0;
-    }
-
-    return 1;
+    const char* reason = NULL;
+    (void)seen_region_handle_lookup(handle, &reason);
+    return reason == NULL ? 1 : 0;
 }
 
 // ============================================================================
@@ -536,6 +628,7 @@ void __seen_region_print_stats(SeenRegion* region) {
 }
 
 void __seen_region_print_all(void) {
+    seen_region_lock();
     fprintf(stderr, "\n=== SEEN REGION STATUS ===\n");
     fprintf(stderr, "Active regions: %d\n", g_region_count);
     fprintf(stderr, "Stack depth: %d\n", g_region_stack_depth);
@@ -548,13 +641,15 @@ void __seen_region_print_all(void) {
 
     // Count active handles
     int active_handles = 0;
-    for (int i = 0; i < SEEN_MAX_HANDLES; i++) {
+    for (int i = 0; i < g_handle_fresh; i++) {
         if (g_handle_table[i].active) {
             active_handles++;
         }
     }
-    fprintf(stderr, "Active handles: %d / %d\n", active_handles, SEEN_MAX_HANDLES);
+    fprintf(stderr, "Active handles: %d / %d (retired slots: %lld)\n",
+            active_handles, SEEN_MAX_HANDLES, (long long)g_handle_retired);
     fprintf(stderr, "===========================\n");
+    seen_region_unlock();
 }
 
 // Print all region stats (public API for seen_perf_report)
@@ -610,12 +705,19 @@ int64_t seen_region_current(void) {
 
 int64_t seen_region_alloc_handle(int64_t region_handle, int64_t size) {
     SeenRegion* region = (SeenRegion*)(uintptr_t)region_handle;
-    SeenRegionHandle h = __seen_region_alloc_handle(region, size);
+    SeenRegionHandle h = {0, 0, -1};
+    // A region id that does not fit the packed form gets the invalid handle
+    // rather than a truncated id that could name another region.
+    if (region && region->region_id <= 0xFFFFFFFFLL) {
+        h = __seen_region_alloc_handle(region, size);
+    }
     // Pack 3 fields into single int64:
-    //   bits  0-15: slot_index (max 65535)
-    //   bits 16-31: generation (mod 65536)
-    //   bits 32-63: region_id
-    return ((h.region_id & 0xFFFFFFFF) << 32)
+    //   bits  0-15: slot_index (max 65535; 0xFFFF with generation 0 is the
+    //               invalid handle)
+    //   bits 16-31: generation (always < 0xFFFE: slots retire before the
+    //               generation can exceed 16 bits, so nothing is truncated)
+    //   bits 32-63: region_id (checked above)
+    return (int64_t)(((uint64_t)h.region_id & 0xFFFFFFFF) << 32)
          | ((h.generation & 0xFFFF) << 16)
          | (h.slot_index & 0xFFFF);
 }
@@ -631,6 +733,12 @@ static SeenRegionHandle unpack_handle(int64_t packed) {
 int64_t seen_region_deref_handle(int64_t packed_handle) {
     SeenRegionHandle h = unpack_handle(packed_handle);
     void* ptr = __seen_region_deref_handle(h);
+    return (int64_t)(uintptr_t)ptr;
+}
+
+int64_t seen_region_try_deref_handle(int64_t packed_handle) {
+    SeenRegionHandle h = unpack_handle(packed_handle);
+    void* ptr = __seen_region_try_deref_handle(h);
     return (int64_t)(uintptr_t)ptr;
 }
 

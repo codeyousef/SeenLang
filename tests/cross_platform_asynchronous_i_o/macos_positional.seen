@@ -9,14 +9,14 @@ import memory.aligned_buffer.{OwnedBuffer}
 import fixture_support.{ioMust, ioRequire, ioContext}
 import sync.contracts.{seen_time_monotonic_nanos}
 extern "C" fun seen_memory_used_bytes() r: Int64
-fun macosAwait(borrow queue: MacPositionalQueue) r: Void {
+fun macosAwait(borrow queue: MacPositionalQueue) r: Void { unsafe {
     let start = seen_time_monotonic_nanos(); ioRequire(start >= (0 as Int64) and start <= (9223372031854775807 as Int64))
     let deadline = start + (5000000000 as Int64); var now = start
     while queue.worker.core.nativeActive != 0 {
         ioMust(queue.publishCancellation()); ioMust(queue.reap(queue.worker.core.capacity))
         let next = seen_time_monotonic_nanos(); ioRequire(next >= now and next < deadline); now = next
     }
-}
+} }
 fun macosTake(borrow queue: MacPositionalQueue) r: IoCompletion {
     let ready = queue.poll(); ioRequire(ready.isSome()); let completion = ready.unwrap(); ready.free(); return completion
 }
@@ -49,7 +49,7 @@ fun macosNativeRound(borrow queue: MacPositionalQueue, path: String, borrow opti
     }
     first.free(); second.free()
 }
-fun main() r: Int {
+fun main() r: Int { unsafe {
     let arguments = args(); if arguments.length() != 2 { releaseArgs(arguments); return 2 }
     let context = ioContext(); let limits = IoQueueLimits{depth: 2, maxTransferBytes: 64 as UInt64, maxOwnedBytes: 128 as UInt64, maxMetadataBytes: 8192 as UInt64}
     let baseline = seen_memory_used_bytes(); let created = MacPositionalQueue.create(limits, 2, 262144 as UInt64, context)
@@ -75,4 +75,4 @@ fun main() r: Int {
     println("PASS: IO-002D native positional cached F_NOCACHE cancellation and cleanup")
     println("{\"schema\":\"seen-io-macos-v1\",\"backend\":\"macos-positional-workers\",\"classification\":\"verified\",\"workers\":2,\"nocache_required\":true,\"native_overlap_verified\":false,\"fallback_count\":0}")
     return 0
-}
+} }

@@ -1,0 +1,26 @@
+// EXPECT-OUTPUT: 3
+// Conventions and footprints inferred in another module (design 1.2, E9):
+// `charge` and `Ledger.add` are solved across the module boundary, and
+// `ledger.record` borrows only the fields it touches, so it may run while
+// the loop walks `ledger.items`.
+// EXPLAIN-MODULE: shop.seen
+import shop.{Item, Ledger, charge}
+
+fun audit(ledger: Ledger) r: Int {
+    var n = 0
+    for item in ledger.items {
+        ledger.record(item.qty * item.price)
+        item.qty = item.qty - 1
+        n = n + 1
+    }
+    return n
+}
+
+fun main() r: Int {
+    let ledger = Ledger{items: Array<Item>(), total: 0, log: Array<Int>()}
+    ledger.add(Item{qty: 1, price: 2})
+    ledger.add(Item{qty: 3, price: 4})
+    charge(ledger, 5)
+    println((audit(ledger) + ledger.log.length() - 2).toString())
+    return 0
+}

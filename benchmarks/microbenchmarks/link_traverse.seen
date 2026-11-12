@@ -1,0 +1,144 @@
+// Micro-benchmark for links (FEL-3126): one hop along a 1M-node linked list
+// through a `Link` (generation-checked) versus through a plain reference
+// (unchecked handle). Reports picoseconds per hop for a list laid out in
+// allocation order and for the same list in a shuffled order, where every hop
+// is a cache miss.
+//
+// Design budget (memory-safety-model.md section 7): one generation load and
+// compare per use.
+
+extern fun seen_time_monotonic_nanos() r: Int64
+
+@linkable
+class LNode {
+    var value: Int
+    var next: Link<LNode>?
+}
+
+class RNode {
+    var value: Int
+    var next: RNode
+}
+
+fun sumLinks(head: Link<LNode>?) r: Int {
+    var sum = 0
+    var cur = head
+    while cur != null {
+        sum = sum + cur.value
+        cur = cur.next
+    }
+    return sum
+}
+
+fun sumRefs(head: RNode) r: Int {
+    var sum = 0
+    var cur = head
+    while cur != null {
+        sum = sum + cur.value
+        cur = cur.next
+    }
+    return sum
+}
+
+fun visitingOrder(n: Int, shuffled: Bool) r: Array<Int> {
+    let order = Array<Int>()
+    var i = 0
+    while i < n {
+        order.push(i)
+        i = i + 1
+    }
+    if shuffled {
+        var state = 12345
+        i = n - 1
+        while i > 0 {
+            state = (state * 1103515245 + 12345) % 2147483648
+            let j = state % (i + 1)
+            let kept = order[i]
+            order[i] = order[j]
+            order[j] = kept
+            i = i - 1
+        }
+    }
+    return order
+}
+
+fun nowNanos() r: Int {
+    return seen_time_monotonic_nanos() as Int
+}
+
+// Returns 0 when both lists produced the same sums.
+fun bench(label: String, n: Int, reps: Int, shuffled: Bool) r: Int {
+    let order = visitingOrder(n, shuffled)
+    let lnodes = Array<LNode>()
+    let rnodes = Array<RNode>()
+    var i = 0
+    while i < n {
+        lnodes.push(LNode{ value: i, next: null })
+        rnodes.push(RNode{ value: i, next: null })
+        i = i + 1
+    }
+    i = 0
+    while i < n - 1 {
+        lnodes[order[i]].next = link(lnodes[order[i + 1]])
+        rnodes[order[i]].next = rnodes[order[i + 1]]
+        i = i + 1
+    }
+    let lhead = link(lnodes[order[0]])
+    let rhead = rnodes[order[0]]
+
+    var mismatch = sumLinks(lhead) - sumRefs(rhead)
+    var bestLink = 0
+    var bestRef = 0
+    var round = 0
+    while round < 7 {
+        var acc = 0
+        var rep = 0
+        let l0 = nowNanos()
+        while rep < reps {
+            acc = acc + sumLinks(lhead)
+            rep = rep + 1
+        }
+        let l1 = nowNanos()
+        rep = 0
+        let r0 = nowNanos()
+        while rep < reps {
+            acc = acc - sumRefs(rhead)
+            rep = rep + 1
+        }
+        let r1 = nowNanos()
+        mismatch = mismatch + acc
+        if round == 0 or l1 - l0 < bestLink {
+            bestLink = l1 - l0
+        }
+        if round == 0 or r1 - r0 < bestRef {
+            bestRef = r1 - r0
+        }
+        round = round + 1
+    }
+    let hops = n * reps
+    let linkPs = bestLink * 1000 / hops
+    let refPs = bestRef * 1000 / hops
+    println("{label}: link {linkPs} ps/hop, reference {refPs} ps/hop, difference {linkPs - refPs} ps/hop")
+
+    i = 0
+    while i < n {
+        lnodes[i].free()
+        rnodes[i].free()
+        i = i + 1
+    }
+    lnodes.free()
+    rnodes.free()
+    order.free()
+    return mismatch
+}
+
+fun main() r: Int {
+    let n = 1000000
+    var mismatch = bench("allocation order", n, 20, false)
+    mismatch = mismatch + bench("shuffled order", n, 4, true)
+    if mismatch != 0 {
+        println("FAIL: link and reference traversals disagree")
+        return 1
+    }
+    return 0
+}

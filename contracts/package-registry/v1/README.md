@@ -320,12 +320,8 @@ reauthentication.
 
 ## Contract verification
 
-Run:
-
-```bash
-python3 tests/package_registry_contracts.py
-```
-
-The test uses only the Python standard library so compiler and service builds
-can consume the same fixtures without a package-manager bootstrap dependency.
-Passing it establishes consistency with the normative v1 contract.
+The package client's Go tests (`tools/seen-pkg`) verify the TUF metadata
+examples and the resolver graph cases against the real verifier and resolver;
+stage-1 acceptance runs `go test ./...` and the loopback-registry package
+tests. The other fixtures document the service contract and have no consumer
+in this repository.

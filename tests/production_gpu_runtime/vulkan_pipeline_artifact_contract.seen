@@ -14,31 +14,31 @@ fun artifactReject(result: Result<GpuVulkanArtifact, GpuError>) r: Void {
     if result.isOkay() { result.unwrap().release(); abort("malformed physical ABI was accepted") }
     let error = result.unwrapErr(); result.releaseContainer(); if error.code != "gpu.unsupported_abi" { abort("physical ABI diagnostic changed") }; error.release()
 }
-fun artifactMutate(text: String, index: Int, value: Int) r: String {
+fun artifactMutate(text: String, index: Int, value: Int) r: String { unsafe {
     let allocated = OwnedBuffer<UInt8>.allocate(text.length() as UInt64, 1 as UInt64, 16 as UInt64)
     if allocated.isErr() { abort("artifact mutation buffer unavailable") }; let buffer = allocated.unwrap(); allocated.releaseContainer(); var i = 0
     while i < text.length() { buffer.data[i] = text.byteAt(i) as UInt8; i = i + 1 }; buffer.data[index] = value as UInt8
     let output = seen_string_clone_owned(seen_string_view_bytes(buffer.data as *const UInt8, text.length() as Int64)); buffer.close(); buffer.free(); return output
-}
-fun artifactReplace(text: String, before: String, after: String) r: String {
+} }
+fun artifactReplace(text: String, before: String, after: String) r: String { unsafe {
     var i = 0
     while i <= text.length() - before.length() {
         var equal = true; var j = 0; while j < before.length() { if text.byteAt(i + j) != before.byteAt(j) { equal = false }; j = j + 1 }
         if equal { let first = text.substring(0, i); let last = text.substring(i + before.length(), text.length()); let partial = first + after; let output = partial + last; seen_string_release_owned(partial); seen_string_release_owned(first); seen_string_release_owned(last); return output }; i = i + 1
     }; abort("actual emitted reflection lacks mutation field")
-}
+} }
 fun artifactWord(text: String, index: Int) r: Int {
     let n = index * 4
     return text.byteAt(n) | (text.byteAt(n + 1) << 8) | (text.byteAt(n + 2) << 16) | (text.byteAt(n + 3) << 24)
 }
-fun artifactBinary(words: Array<Int>) r: String {
+fun artifactBinary(words: Array<Int>) r: String { unsafe {
     let allocated = OwnedBuffer<UInt8>.allocate((words.length() * 4) as UInt64, 1 as UInt64, 16 as UInt64)
     if allocated.isErr() { abort("SPIR-V mutation buffer unavailable") }
     let buffer = allocated.unwrap(); allocated.releaseContainer(); var i = 0
     while i < words.length() { var b = 0; while b < 4 { buffer.data[i * 4 + b] = ((words[i] >> (b * 8)) & 255) as UInt8; b = b + 1 }; i = i + 1 }
     let output = seen_string_clone_owned(seen_string_view_bytes(buffer.data as *const UInt8, (words.length() * 4) as Int64))
     buffer.close(); buffer.free(); return output
-}
+} }
 fun artifactInsert(text: String, offset: Int, inserted: Array<Int>) r: String {
     let words = Array<Int>(); var i = 0
     while i < text.length() / 4 {
@@ -90,7 +90,7 @@ fun artifactShared(text: String, length: Int, stride: Int, listed: Bool) r: Stri
 fun artifactConsume(result: Result<GpuVulkanArtifact, GpuError>) r: Void {
     if result.isOkay() { result.unwrap().release() } else { let error = result.unwrapErr(); if error.code != "gpu.unsupported_abi" and error.code != "gpu.limit" and error.code != "gpu.out_of_memory" { abort("fuzz diagnostic escaped contract") }; error.release() }; result.releaseContainer()
 }
-fun main() r: Int {
+fun main() r: Int { unsafe {
     let baseline = seen_memory_used_bytes(); let arguments = args()
     if arguments.length() != 4 { abort("requires actual emitted SPIR-V, reflection and contract or fuzz") }
     if size(arguments[1]) < 20 or size(arguments[1]) > 33554432 or size(arguments[2]) < 1 or size(arguments[2]) > 4194304 { abort("artifact fuzz input bounds invalid") }
@@ -177,4 +177,4 @@ fun main() r: Int {
         abort("artifact reflection or cache parsing leaked owned memory")
     }
     println("PASS: actual artifact reflection ABI negative corpus bounded cache corruption and seed1101 parser ownership"); return 0
-}
+} }

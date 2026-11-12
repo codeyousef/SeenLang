@@ -36,7 +36,7 @@ class VulkanMetadata {
         sizes.free(); metadata.reset()
         return Ok<VulkanMetadata, GpuError>(metadata)
     }
-    fun reset() r: Void {
+    fun reset() r: Void { unsafe {
         var index = 0
         while index < this.buffers.length() {
             let buffer = this.buffers[index]; var offset = 0 as UInt64
@@ -49,13 +49,13 @@ class VulkanMetadata {
         let identityWords = identity.data as *UInt32; identityWords[0] = 1000071004 as UInt32
         let identityPointers = identity.data as *UInt64; identityPointers[1] = subgroup.data as UInt64
         let subgroupWords = subgroup.data as *UInt32; subgroupWords[0] = 1000094000 as UInt32
-    }
+    } }
     fun capture(physical: UInt64) r: Result<Bool, GpuError> {
         if physical == (0 as UInt64) { return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.properties", "physical device identity is empty")) }
         this.reset()
-        vkGetPhysicalDeviceProperties2(physical, this.buffers[0].data)
-        vkGetPhysicalDeviceMemoryProperties(physical, this.buffers[3].data)
-        vkGetPhysicalDeviceFeatures(physical, this.buffers[4].data)
+        unsafe { vkGetPhysicalDeviceProperties2(physical, this.buffers[0].data) }
+        unsafe { vkGetPhysicalDeviceMemoryProperties(physical, this.buffers[3].data) }
+        unsafe { vkGetPhysicalDeviceFeatures(physical, this.buffers[4].data) }
         return Ok<Bool, GpuError>(true)
     }
 
@@ -123,7 +123,7 @@ class VulkanMetadata {
     }
 
     fun report(ordinal: Int, providerId: UInt64, kind: GpuDeviceKind,
-        capabilities: GpuCapabilities, borrow limits: GpuLimits) r: Result<GpuDeviceInfo, GpuError> {
+        capabilities: GpuCapabilities, borrow limits: GpuLimits) r: Result<GpuDeviceInfo, GpuError> { unsafe {
         let properties = this.buffers[0]; let identity = this.buffers[1]; var index = 0
         var nameLength = 0
         while nameLength < 256 and properties.data[36 + nameLength] != (0 as UInt8) { nameLength = nameLength + 1 }
@@ -159,7 +159,7 @@ class VulkanMetadata {
         let valid = report.validate(limits)
         if valid.isErr() { let error = valid.unwrapErr(); valid.releaseContainer(); report.release(); return Err<GpuDeviceInfo, GpuError>(error) }
         valid.releaseContainer(); return Ok<GpuDeviceInfo, GpuError>(report)
-    }
+    } }
     fun release() r: Void {
         var index = 0
         while index < this.buffers.length() { gpuVkDrop(this.buffers[index]); index = index + 1 }

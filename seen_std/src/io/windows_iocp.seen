@@ -31,7 +31,7 @@ class WindowsIocpQueue {
     var poisoned: Bool
     var closed: Bool
 
-    static fun create(borrow limits: IoQueueLimits, maxOverlappedBytes: UInt64) r: Result<WindowsIocpQueue, IocpCreateFailure> {
+    static fun create(borrow limits: IoQueueLimits, maxOverlappedBytes: UInt64) r: Result<WindowsIocpQueue, IocpCreateFailure> { unsafe {
         if not limits.valid() or maxOverlappedBytes > (2097152 as UInt64) or
             (limits.depth as UInt64) * (32 as UInt64) > maxOverlappedBytes {
             return iocpCreateRejected(ioQueueFailure(2 as Int32, "io.iocp.create.limit", 0 as UInt64), 0 as UInt32)
@@ -54,7 +54,7 @@ class WindowsIocpQueue {
             port: OwnedHandle{native: port, owned: true, valid: true}, records: records,
             pendingCancellation: None<IoRegistration>(), lastNativeResult: 0 as UInt32,
             lastCancellationResult: 0 as UInt32, poisoned: false, closed: false})
-    }
+    } }
     fun available() r: Bool { return not this.closed and not this.poisoned }
     fun record(slot: Int) r: *UInt8 {
         if this.closed or this.records.data == (null as *UInt8) or slot < 0 or slot >= this.core.capacity or
@@ -97,7 +97,7 @@ class WindowsIocpQueue {
         let descriptor: OwnedHandle = opened.unwrap(); opened.releaseContainer()
         return this.core.reserve(IoRequest.create(descriptor, buffer, operation, offset, bytes, context))
     }
-    fun submit(token: UInt64) r: Result<Bool, AsyncError> {
+    fun submit(token: UInt64) r: Result<Bool, AsyncError> { unsafe {
         if not this.available() { return Err<Bool, AsyncError>(ioQueueFailure(3 as Int32, "io.iocp.submit", 0 as UInt64)) }
         let result = this.core.submission(token)
         if result.isErr() { let error = result.unwrapErr(); result.releaseContainer(); return Err<Bool, AsyncError>(error) }
@@ -119,7 +119,7 @@ class WindowsIocpQueue {
         let completed = this.core.complete(token, 0 as UInt64, iocpStatus(status), status as Int64); completed.releaseContainer()
         if status == (38 as UInt32) { return Ok<Bool, AsyncError>(true) }
         return Err<Bool, AsyncError>(ioQueueFailure(iocpStatus(status), "io.iocp.submit.native", 0 as UInt64))
-    }
+    } }
     fun fault(operation: String) r: AsyncError {
         this.poisoned = true; return ioQueueFailure(3 as Int32, operation, 0 as UInt64)
     }
@@ -136,7 +136,7 @@ class WindowsIocpQueue {
         }
         completed.releaseContainer(); return Ok<Bool, AsyncError>(true)
     }
-    fun reap(maximum: Int) r: Result<UInt64, AsyncError> {
+    fun reap(maximum: Int) r: Result<UInt64, AsyncError> { unsafe {
         if not this.available() or maximum <= 0 or maximum > this.core.capacity {
             return Err<UInt64, AsyncError>(ioQueueFailure(1 as Int32, "io.iocp.reap", 0 as UInt64))
         }
@@ -154,10 +154,10 @@ class WindowsIocpQueue {
             accepted.releaseContainer(); count = count + (1 as UInt64)
         }
         return Ok<UInt64, AsyncError>(count)
-    }
+    } }
     fun deviceRemoved(nativeResult: Int64) r: UInt64 { return this.core.deviceRemoved(nativeResult) }
     fun cancel(token: UInt64) r: Result<Bool, AsyncError> { return this.core.cancel(token) }
-    fun publishCancellation() r: Result<Bool, AsyncError> {
+    fun publishCancellation() r: Result<Bool, AsyncError> { unsafe {
         if not this.available() { return Err<Bool, AsyncError>(ioQueueFailure(3 as Int32, "io.iocp.cancel", 0 as UInt64)) }
         if this.pendingCancellation.isNone() {
             this.pendingCancellation.free(); this.pendingCancellation = this.core.nextCancellation()
@@ -173,7 +173,7 @@ class WindowsIocpQueue {
         }
         registration.free(); this.pendingCancellation.free(); this.pendingCancellation = None<IoRegistration>()
         return Ok<Bool, AsyncError>(true)
-    }
+    } }
     fun poll() r: Option<IoCompletion> { return this.core.poll() }
     fun shutdown() r: Void { this.core.shutdown() }
     fun close() r: Result<Bool, AsyncError> {

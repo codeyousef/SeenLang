@@ -32,13 +32,13 @@ fun errorIs<T>(result: Result<T, AsyncError>, code: String) r: Bool {
     let matches = error.code == code
     error.free(); return matches
 }
-fun atomicValue(handle: UInt64) r: Int64 {
+fun atomicValue(handle: UInt64) r: Int64 { unsafe {
     var value = 0 as Int64
     if seen_sync_atomic_load(handle, 4 as Int32, &value) != (0 as Int32) {
         abort("pool counter read failed")
     }
     return value
-}
+} }
 fun context() r: AsyncOperationContext {
     return AsyncOperationContext{operation: OperationContext{
         cancellation: false, monotonicDeadline: 9223372036854775807 as Int64,
@@ -60,17 +60,17 @@ class IoProbe {
         this.observed = event.timer and descriptor == (-1 as Int64)
         return not task.isCancelled()
     }
-    fun release() r: Bool {
+    fun release() r: Bool { unsafe {
         var previous = 0 as Int64
         let status = seen_sync_atomic_fetch_add(this.releases, 1 as Int64, 4 as Int32, &previous)
         this.free(); return status == (0 as Int32)
-    }
+    } }
 }
 fun emptyHandle() r: OwnedHandle {
     return OwnedHandle{native: -1 as Int64, owned: false, valid: false}
 }
 fun probe(releases: UInt64) r: IoProbe { return IoProbe{releases: releases, observed: false} }
-fun main() r: Int {
+fun main() r: Int { unsafe {
     let memory = seen_memory_used_bytes()
     let readiness = seen_async_readiness_live_handles()
     let reactors = seen_reactor_live_handles(); let atomics = seen_sync_live_atomics()
@@ -163,7 +163,7 @@ fun main() r: Int {
     if seen_memory_used_bytes() != memory { abort("reactor lifecycle leaked allocations") }
     println("PASS: ASYNC-002D_cleanup")
     return 0
-}
+} }
 
 
 import async.event_loop.{AsyncIoRegistration}

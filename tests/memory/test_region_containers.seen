@@ -1,0 +1,174 @@
+// Runtime containers in regions (FEL-3120): Vec, HashMap, BTreeMap,
+// LinkedList and HashSet created inside a region come from the region (their
+// headers and everything they own) and are released with it, with no
+// destroy calls. Heap containers grown during a region keep heap storage and
+// stay valid after it: once through `outside { }` (the only way checked code
+// may change them) and once while the region is still the allocation target,
+// through the raw runtime API, which is what unchecked callees would do.
+
+import collections.hashset.{HashSet}
+
+@nondeterministic
+extern fun seen_memory_used_bytes() r: Int
+@nondeterministic
+extern fun seen_region_scope_depth() r: Int
+@nondeterministic
+extern fun seen_region_scope_enter(initialBytes: Int, strategy: Int) r: *Void
+@nondeterministic
+extern fun seen_region_scope_exit(region: *Void) r: Void
+
+// Builds one container of each family inside a region and returns a checksum.
+fun containersInRegion(count: Int) r: Int {
+    var total = 0
+    region {
+        let numbers = Vec<Int>()
+        let byName = HashMap<String, Int>()
+        let ordered = BTreeMap<String, Int>.new()
+        let queue = LinkedList<Int>()
+        let seen = HashSet<Int>.new()
+        var i = 0
+        while i < count {
+            numbers.push(i)
+            byName.insert("k" + i.toString(), i * 2)
+            ordered.insert("o" + i.toString(), i * 3)
+            queue.pushBack(i)
+            seen.insert(i % 100)
+            i = i + 1
+        }
+        total = total + numbers.len() + numbers.get(count - 1)
+        total = total + byName.size() + byName.getOrDefault("k7", 0)
+        total = total + ordered.getOrDefault("o5", 0)
+        total = total + queue.size()
+        total = total + seen.len()
+    }
+    return total
+}
+
+fun expected(count: Int) r: Int {
+    return count + (count - 1) + count + 14 + 15 + count + 100
+}
+
+// A region container grown inside `outside { }` of a nested region stays in
+// its own (outer) region and is released with it.
+fun nestedGrowth(count: Int) r: Int {
+    var total = 0
+    region {
+        let numbers = Vec<Int>()
+        region {
+            var i = 0
+            while i < count {
+                outside {
+                    numbers.push(i)
+                }
+                i = i + 1
+            }
+        }
+        total = numbers.len() + numbers.get(count - 1)
+    }
+    return total
+}
+
+// Fills and drops a region so freed region memory is reused.
+fun churn(seed: Int) r: Int {
+    var total = 0
+    region {
+        let junk = HashMap<String, Int>()
+        var i = 0
+        while i < 2000 {
+            junk.insert("junk" + (seed * 10000 + i).toString(), 0 - i)
+            i = i + 1
+        }
+        total = junk.size()
+    }
+    return total
+}
+
+fun main() r: Int {
+    var routed = 0
+    region {
+        routed = seen_region_scope_depth()
+    }
+    // Warm up allocator state, then measure.
+    containersInRegion(64)
+    nestedGrowth(16)
+    let count = 5000
+    let before = seen_memory_used_bytes()
+    let total = containersInRegion(count)
+    let nested = nestedGrowth(3000)
+    let after = seen_memory_used_bytes()
+    if total != expected(count) {
+        println("FAIL: container checksum " + total.toString() + " expected " + expected(count).toString())
+        return 1
+    }
+    if nested != 3000 + 2999 {
+        println("FAIL: nested growth " + nested.toString())
+        return 1
+    }
+    if seen_region_scope_depth() != 0 {
+        println("FAIL: a region is still open")
+        return 1
+    }
+    if routed == 0 {
+        println("UNROUTED: region block ran without allocation routing")
+        return 0
+    }
+    if after != before {
+        println("FAIL: region containers kept memory: before " + before.toString() +
+            " after " + after.toString())
+        return 1
+    }
+
+    // Heap containers grown during a region.
+    let heapNumbers = Vec<Int>()
+    let heapNames = HashMap<String, Int>()
+    let heapQueue = LinkedList<Int>()
+    heapNumbers.push(0)
+    heapNames.insert("first", 0)
+    heapQueue.pushBack(0)
+    region {
+        var i = 1
+        while i < 3000 {
+            let label = "item " + i.toString()
+            outside {
+                heapNumbers.push(i)
+                heapNames.insert(promote(label), i)
+                heapQueue.pushBack(i)
+            }
+            i = i + 1
+        }
+    }
+    // Growth while the region is the allocation target: storage must stay
+    // on the heap because the containers' headers are on the heap.
+    unsafe {
+        let handle = seen_region_scope_enter(0, 0)
+        var j = 3000
+        while j < 6000 {
+            heapNumbers.push(j)
+            heapQueue.pushBack(j)
+            j = j + 1
+        }
+        seen_region_scope_exit(handle)
+    }
+    var round = 0
+    while round < 10 {
+        churn(round)
+        round = round + 1
+    }
+    if heapNumbers.len() != 6000 or heapNumbers.get(5999) != 5999 or
+        heapNumbers.get(2500) != 2500 {
+
+        println("FAIL: heap Vec lost data grown during a region")
+        return 1
+    }
+    if heapNames.size() != 3000 or heapNames.getOrDefault("item 2999", -1) != 2999 {
+        println("FAIL: heap HashMap lost data grown during a region")
+        return 1
+    }
+    if heapQueue.size() != 6000 {
+        println("FAIL: heap LinkedList lost data grown during a region")
+        return 1
+    }
+    println("ROUTED: region containers released, heap containers kept")
+    println("PASS: runtime containers live in regions and heap containers survive them")
+    return 0
+}

@@ -5,6 +5,7 @@ import core.operation_context.{OperationContext}
 import memory.aligned_buffer.{OwnedBuffer, ownedBufferByteRangeValid}
 import inference.span.{PackedView, MutablePackedView, unsafePackedGet, packedSet}
 import simd.ir_types.{SimdIrError, simdIrFailure, simdBuiltinLanes, simdBuiltinLane, simdLaneBits}
+@safe
 extern "C" fun seen_time_monotonic_nanos() r: Int64
 
 class SimdMemoryProgress {
@@ -62,7 +63,7 @@ fun simdPackingBitsValid(bits: Int) r: Bool { return bits == 2 or bits == 3 or b
 fun transformPackedSimdBytes(borrow source: OwnedBuffer<UInt8>, sourceOffset: UInt64,
     borrow destination: OwnedBuffer<UInt8>, destinationOffset: UInt64,
     count: UInt64, bits: Int, pack: Bool, context: OperationContext,
-    borrow progress: SimdMemoryProgress) r: Result<Bool, SimdIrError> {
+    borrow progress: SimdMemoryProgress) r: Result<Bool, SimdIrError> { unsafe {
     if not simdPackingBitsValid(bits) or count > (4096 as UInt64) {
         return Err<Bool, SimdIrError>(simdMemoryFailure("simd.limit", "packing-geometry"))
     }
@@ -114,13 +115,13 @@ fun transformPackedSimdBytes(borrow source: OwnedBuffer<UInt8>, sourceOffset: UI
         i = i + (1 as UInt64); progress.completed = i
     }
     return completeSimdMemoryOperation(context, progress, count)
-}
+} }
 
 // Copy preserves lane bit patterns, including NaNs. All currently supported
 // lanes are 32 or 64 bits, so one integer lowering serves every value type.
 fun copyMaskedSimd(borrow source: OwnedBuffer<UInt8>, sourceOffset: UInt64,
     borrow destination: OwnedBuffer<UInt8>, destinationOffset: UInt64, vector: String,
-    active: Int, context: OperationContext, borrow progress: SimdMemoryProgress) r: Result<Bool, SimdIrError> {
+    active: Int, context: OperationContext, borrow progress: SimdMemoryProgress) r: Result<Bool, SimdIrError> { unsafe {
     let lanes = simdBuiltinLanes(vector)
     let scalarBytes = simdLaneBits(simdBuiltinLane(vector)) / 8
     if lanes == 0 or active < 0 or active > lanes {
@@ -141,27 +142,27 @@ fun copyMaskedSimd(borrow source: OwnedBuffer<UInt8>, sourceOffset: UInt64,
     let words = (bytes / (4 as UInt64)) as Int
     let widthWords = lanes * scalarBytes / 4
     if widthWords == 4 {
-        let mask = mask4(words > 0, words > 1, words > 2, words > 3)
+        let mask: mask4 = mask4(words > 0, words > 1, words > 2, words > 3)
         let value: i32x4 = simd_unsafe_masked_load_i32x4(input, mask, i32x4(0, 0, 0, 0))
         simd_unsafe_masked_store_i32x4(value, output, mask)
     }
     if widthWords == 8 {
-        let mask = mask8(words > 0, words > 1, words > 2, words > 3, words > 4, words > 5, words > 6, words > 7)
+        let mask: mask8 = mask8(words > 0, words > 1, words > 2, words > 3, words > 4, words > 5, words > 6, words > 7)
         let value: i32x8 = simd_unsafe_masked_load_i32x8(input, mask, i32x8(0, 0, 0, 0, 0, 0, 0, 0))
         simd_unsafe_masked_store_i32x8(value, output, mask)
     }
     if widthWords == 16 {
-        let mask = mask16(words > 0, words > 1, words > 2, words > 3, words > 4, words > 5, words > 6, words > 7, words > 8, words > 9, words > 10, words > 11, words > 12, words > 13, words > 14, words > 15)
+        let mask: mask16 = mask16(words > 0, words > 1, words > 2, words > 3, words > 4, words > 5, words > 6, words > 7, words > 8, words > 9, words > 10, words > 11, words > 12, words > 13, words > 14, words > 15)
         let value: i32x16 = simd_unsafe_masked_load_i32x16(input, mask, i32x16(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
         simd_unsafe_masked_store_i32x16(value, output, mask)
     }
     return completeSimdMemoryOperation(context, progress, active as UInt64)
-}
+} }
 
 // A hint covers one admitted byte in an owned allocation; it never promises
 // residency, completion, or timing. Locality is a closed caller policy.
 fun prefetchSimdBlock(borrow buffer: OwnedBuffer<UInt8>, offset: UInt64, locality: Int,
-    context: OperationContext, borrow progress: SimdMemoryProgress) r: Result<Bool, SimdIrError> {
+    context: OperationContext, borrow progress: SimdMemoryProgress) r: Result<Bool, SimdIrError> { unsafe {
     if locality < 0 or locality > 3 {
         return Err<Bool, SimdIrError>(simdMemoryFailure("simd.invalid_policy", "prefetch-locality"))
     }
@@ -176,4 +177,4 @@ fun prefetchSimdBlock(borrow buffer: OwnedBuffer<UInt8>, offset: UInt64, localit
     if locality == 2 { simd_unsafe_prefetch_read_2(address) }
     if locality == 3 { simd_unsafe_prefetch_read_3(address) }
     return completeSimdMemoryOperation(context, progress, 1 as UInt64)
-}
+} }

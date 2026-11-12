@@ -18,21 +18,21 @@ fun specializationIr(borrow module: GpuIrModule) r: String {
     let result = serializeGpuIr(module); requireSpecialization(result.isOkay())
     let text = result.unwrap(); result.releaseContainer(); return text
 }
-fun specializationBytes(borrow module: GpuIrModule, borrow options: GpuOptions) r: String {
+fun specializationBytes(borrow module: GpuIrModule, borrow options: GpuOptions) r: String { unsafe {
     let result = buildGpuArtifact(module, options)
     if result.isErr() { gpuPrintValidation(result.unwrapErr()) }
     requireSpecialization(result.isOkay()); let artifact = result.unwrap(); result.releaseContainer()
     let text = seen_string_clone_owned(artifact.binary); artifact.release(); return text
-}
-fun rejectSpecialization(borrow module: GpuIrModule, ids: Array<Int>, values: Array<Int>) r: Void {
+} }
+fun rejectSpecialization(borrow module: GpuIrModule, ids: Array<Int>, values: Array<Int>) r: Void { unsafe {
     let baseline = seen_memory_used_bytes(); let result = materializeGpuSpecializations(module, ids, values)
     requireSpecialization(result.isErr()); let error = result.unwrapErr(); result.releaseContainer()
     requireSpecialization(error.diagnostics.length() > 0)
     requireSpecialization(error.diagnostics[0].code == "E_GPU_SPECIALIZATION_OVERRIDE")
     error.release(); requireSpecialization(seen_memory_used_bytes() == baseline)
     ids.free(); values.free()
-}
-fun checkSpecialization(backend: String) r: Void {
+} }
+fun checkSpecialization(backend: String) r: Void { unsafe {
     let parsed = lowerGpuSource("@device fun configured() r: Int32 { return specializeInt32(7, 4, 1, 8) } @compute(1) fun chosen(output: WriteBuffer<Int32>) { output[0] = configured() } @compute(1) fun unsigned_choice(output: WriteBuffer<UInt32>) { output[0] = specializeUInt32(9, 5 as UInt32, 0 as UInt32, 4294967295 as UInt32) } @compute(1) fun signed_limits(output: WriteBuffer<Int32>) { output[0] = specializeInt32(11, 0, -2147483648, 2147483647) }", "ptx-specialization.seen")
     if parsed.isErr() { gpuPrintValidation(parsed.unwrapErr()) }
     requireSpecialization(parsed.isOkay()); let source = parsed.unwrap(); parsed.releaseContainer()
@@ -81,8 +81,8 @@ fun checkSpecialization(backend: String) r: Void {
     requireSpecialization(independentPtx == defaultPtx)
     releaseJsonText(independentPtx); independent.release(); releaseJsonText(defaultPtx); releaseJsonText(before)
     options.release(); ids.free(); values.free()
-}
-fun main() r: Int {
+} }
+fun main() r: Int { unsafe {
     let baseline = seen_memory_used_bytes(); let arguments = args()
     requireSpecialization(arguments.length() == 2 and (arguments[1] == "cuda" or arguments[1] == "hip" or arguments[1] == "metal"))
     let cuda = arguments[1] == "cuda"; let metal = arguments[1] == "metal"
@@ -92,4 +92,4 @@ fun main() r: Int {
     else if metal { println("PASS: Metal bounded specialization overrides preserve source and independent clone ownership") }
     else { println("PASS: AMDGPU bounded specialization overrides preserve source and independent clone ownership") }
     return 0
-}
+} }

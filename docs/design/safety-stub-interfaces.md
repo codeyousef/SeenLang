@@ -114,7 +114,10 @@ Checked with `check` on both the seed and the current 0.23.0 compiler:
 | `fun f(x: borrow T)` (convention after the colon) | rejected, unknown type `borrow` | rejected |
 | `r: borrow T`, `r: ref T` result | rejected | rejected |
 | `ref x = place` | rejected, `E_BINDING_UNKNOWN` | rejected |
-| `//` comments, `unsafe { }` | accepted | accepted |
+| `//` comments | accepted | accepted |
+| `unsafe { }` | parsed, then **silently dropped**: no code is emitted for the block (seed IR for `fun f(x: Int) r: Int { var v = x; unsafe { v = v + 40 }; return v }` returns `x`; a body that is one block returns `0`) | accepted |
+| `unsafe fun f()` | rejected | accepted |
+| `@unsafe fun f()`, `@safe extern fun f()` (decorators) | accepted, decorator ignored | accepted |
 
 The convention is a prefix of the parameter name. The design text writes some
 examples as `x: borrow T`; that spelling does not exist. Receiver conventions
@@ -122,6 +125,12 @@ without a type, borrowed results and `ref x =` are new syntax (work item P)
 and cannot appear in compiler sources before the seed refresh. "Accepted"
 here means parsed and checked; the seed attaches no meaning to a typed `this`
 parameter beyond an ordinary parameter.
+
+Consequence for `unsafe`: until the seed is refreshed, a module the seed
+compiles (every compiler source and the standard-library modules the compiler
+imports) must not contain an `unsafe { }` block or `unsafe fun`. It may use
+`@safe` on pointer-free foreign declarations and `@unsafe` on functions,
+which the seed ignores.
 
 ## Call sites
 
@@ -260,11 +269,79 @@ Function-type conventions are read with `functionTypeParameterConvention`.
 
 ### `typechecker/unsafe_checker.seen` (work item U)
 
-`checkUnsafeModule(program: ProgramNode, moduleName: String, file: String, registry: SemanticDeclarationRegistry) r: Array<SemanticDiagnostic>`
+`checkUnsafeModule(program: ProgramNode, moduleName: String, file: String, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable) r: Array<SemanticDiagnostic>`
+
+Implemented (FEL-3116). This module gates indexing and arithmetic on any
+expression whose local type is a raw pointer. Dereference, address-of, the
+low-level intrinsics, extern and `unsafe fun` calls, function values of
+those, global initializers and the mutable-global rule are checked in
+`lexical_semantic.seen` (`semanticCheckUnsafeOperation`), which owns the
+scoped bindings and declaration details they need. Both run only for modules
+off the unmigrated list.
+
+Planned relaxation, not to be forgotten: `&x` needs `unsafe` today because it
+produces an untracked raw address. Once the reference checker (work item B)
+gives `&x` a checked reference type, `&x` producing that reference must
+become safe, as in Rust; only a cast of it to a raw pointer stays unsafe.
+
+### `typechecker/convention_inference.seen` and the accessors (FEL-3127, ergonomics I0-I5, E9)
+
+Conventions are inferred from bodies when no word is written
+(`docs/design/safety-ergonomics.md` E1-E5). **Every checker and code
+generation must read parameter, receiver and result conventions only
+through the accessors in `ownership_rules.seen`**, never from the written
+word alone:
+
+| Function | Meaning |
+|---|---|
+| `conventionForParameter(canonical, index, declared) r: String` | written word, else inferred, else `"borrow"` |
+| `conventionForReceiver(canonical, declared) r: String` | same for the receiver |
+| `conventionForResult(canonical, declared) r: String` | written, else inferred `"borrow"`, else `""` (owned) |
+| `footprintOfMethod(canonical) r: String` | E9: `""` unknown, `"*"` any field, else `"r=a,b;w=c"` |
+| `conventionTableWord(canonical, slot)` | raw table: slot -1 receiver, -2 result, -3 footprint, 0.. parameter |
+
+`canonical` is the registry canonical name (`module::fn`,
+`module::Class.method`); `index` is the position in the declared parameter
+list. The table is solved in the parent (`inferConventionsForGraph` in
+`main_compiler.seen`) before any worker forks. Code generation marks a
+parameter consuming (`"|!name:i|"`) when it is written `own`/`move` or
+inferred `own` (`ir_decl_items.seen`). Drop and links work must use the
+same accessors (inferred `own` decides who drops) and
+`classIsInferredLinkable(canonical)` for the inferred linkable set (E7).
 
 ### `typechecker/region_checker.seen` (work item G)
 
-Existing file, not a stub. G rewrites it and adds its own call.
+Rewritten for rules R2-R5. It was outside the compiler's module graph before,
+so it now has a bridge import and a curated-list entry in `main_compiler.seen`
+like the stub modules.
+
+| Item | Meaning |
+|---|---|
+| `checkRegionsModule(program: ProgramNode, moduleName: String, file: String, registry: SemanticDeclarationRegistry) r: Array<SemanticDiagnostic>` | fifth call in `checkLexicalSemanticModule`; reports `E_REGION_ESCAPE`, `E_REGION_OUTER_MUTATION`, `E_REGION_DROP_TYPE` |
+| `resolveRegionBindings(program, moduleName, file, registry) r: RegionBindingTable` | which bindings of the module hold region-allocated values |
+| `RegionBindingTable.isRegionBound(ownerCanonical: String, name: String, line: Int, column: Int) r: Bool` | "is this binding region-allocated?" |
+| `RegionBindingTable.regionLevel(ownerCanonical, name, line, column) r: Int` | nesting level of the region that owns the value; `0` for the heap |
+
+The key is the one `LocalTypeTable` uses: the canonical name of the function
+(`module::name`, or `module::Class.method`), the binding name, and the line
+and column of the declaring statement (`let`, `var`, `if let`, `for`). A
+parameter is never region-bound. The ownership and borrow checkers call
+`resolveRegionBindings` once per module and skip move, drop and loan rules
+for a binding it reports: region-bound values are not dropped one by one and
+may alias freely (R2). The checker does not use `LocalTypeTable`; it resolves
+the types it needs (declared types, literals, constructors, fields, and
+return types of functions of the same module) itself and treats a value of
+unknown type as owned.
+
+Codegen (`codegen/ir_stmt_gen.seen`): a `region { }` block of a module that is
+not on the unmigrated list lowers to `seen_region_scope_enter`/`_exit`, with
+the exit on every edge out of the block; `outside { }` and `promote(v)` lower
+to `seen_region_outside_begin`/`_end`. A module on the list keeps the
+unrouted `__seen_region_create`/`push`/`pop`/`destroy` region.
+`regionRoutingActiveForCurrentModuleImpl()` answers which of the two applies
+and `regionFrameActiveCountImpl()` whether a region is open at the point
+being lowered; drop elaboration can use both to skip drops of region-bound
+bindings.
 
 ### `codegen/ir_drop_glue.seen` (work item D)
 

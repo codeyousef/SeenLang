@@ -6,6 +6,29 @@ Extracted from llvm_ir_gen.seen to keep string literal IR emission thin.
 import str.string.{StringBuilder}
 import io.file.{readText, exists}
 import codegen.ir_string_collect.{ensureStringConstCache, findCachedStringConstIndex, cacheStringConstUnchecked}
+import typechecker.safety_mode.{dropModeEnabled}
+
+// Definition of one string constant named `name` ("@.str.<suffix>").
+// With automatic drop a String is refcounted (ergonomics E6): the bytes
+// are preceded by a static header word, INT64_MIN, which retain and release
+// skip. `name` stays an alias of the bytes, so every existing reference to
+// it is unchanged.
+fun stringConstantDefinitionImpl(name: String, escaped: String,
+    byteLen: Int) r: String {
+
+    let arrayType = "[" + byteLen.toString() + " x i8]"
+    let bytes = arrayType + " c\"" + escaped + "\\00\""
+    if not dropModeEnabled() or not name.startsWith("@.str.") {
+        return name + " = private unnamed_addr constant " + bytes + "\n"
+    }
+    let headerName = "@.strh." + name.substring(6, name.length())
+    let headerType = "<{ i64, " + arrayType + " }>"
+    return headerName + " = private unnamed_addr constant " + headerType +
+        " <{ i64 -9223372036854775808, " + bytes + " }>, align 8\n" +
+        name + " = private unnamed_addr alias " + arrayType +
+        ", getelementptr inbounds (" + headerType + ", ptr " + headerName +
+        ", i32 0, i32 1)\n"
+}
 
 ///
 Escape a string for embedding in LLVM IR constant data. Replaces
@@ -96,9 +119,8 @@ fun emitAdditionalGeneratedStringConstantsImpl(output: StringBuilder,
         let scStr = stringConstants[sci]
         let escaped = escapeStringImpl(scStr)
         let scLen = scStr.length() + 1
-        output.append("@.str." + stringConstantPrefix + sci.toString() +
-            " = private unnamed_addr constant [" + scLen.toString() +
-            " x i8] c\"" + escaped + "\\00\"\n")
+        output.append(stringConstantDefinitionImpl("@.str." +
+            stringConstantPrefix + sci.toString(), escaped, scLen))
         sci = sci + 1
     }
 }
@@ -125,9 +147,8 @@ fun emitStringConstantsImpl(output: StringBuilder, stringConstants: Array<String
         let str = stringConstants[i]
         let escaped = escapeStringImpl(str)
         let len = str.length() + 1
-        output.append("@.str." + i.toString() +
-            " = private unnamed_addr constant [" + len.toString() +
-            " x i8] c\"" + escaped + "\\00\"\n")
+        output.append(stringConstantDefinitionImpl("@.str." + i.toString(),
+            escaped, len))
         i = i + 1
     }
     if stringConstants.length() > 0 {
@@ -143,9 +164,8 @@ fun emitStringConstantsWithPrefixImpl(output: StringBuilder,
         let str = stringConstants[i]
         let escaped = escapeStringImpl(str)
         let len = str.length() + 1
-        output.append("@.str.M" + moduleIndex.toString() + "." +
-            i.toString() + " = private unnamed_addr constant [" +
-            len.toString() + " x i8] c\"" + escaped + "\\00\"\n")
+        output.append(stringConstantDefinitionImpl("@.str.M" +
+            moduleIndex.toString() + "." + i.toString(), escaped, len))
         i = i + 1
     }
     if stringConstants.length() > 0 {

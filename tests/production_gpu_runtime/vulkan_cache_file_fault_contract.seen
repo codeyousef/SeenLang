@@ -13,7 +13,7 @@ extern "C" fun seen_memory_set_limit_bytes(bytes: Int64) r: Void
 extern "C" fun seen_memory_allocation_failures() r: Int64
 extern "C" fun seen_time_monotonic_nanos() r: Int64
 
-fun rejectWrapperAllocation(path: String, flags: Int32) r: Void {
+fun rejectWrapperAllocation(path: String, flags: Int32) r: Void { unsafe {
     let nativePath = path.toCString()
     var handle = 0 as UInt64; var alignment = 0 as UInt64
     var active = 0 as Int32; var fallbacks = 0 as UInt64
@@ -29,7 +29,7 @@ fun rejectWrapperAllocation(path: String, flags: Int32) r: Void {
         seen_memory_allocation_failures() != failures + (1 as Int64) {
         abort("post-open wrapper allocation failure did not preserve native status and ownership")
     }
-}
+} }
 
 fun postCreateRegressions(path: Path, staging: String, bytes: Array<Int>,
     operation: OperationContext) r: Void {
@@ -41,7 +41,7 @@ fun postCreateRegressions(path: Path, staging: String, bytes: Array<Int>,
     rejectWrapperAllocation(staging, 2 as Int32)
     let existing = readText(staging)
     if existing != "FOREIGN" { abort("ordinary open allocation failure removed a foreign file") }
-    seen_string_release_owned(existing)
+    unsafe { seen_string_release_owned(existing) }
     let collision = gpuVkAtomicCacheWrite(path, bytes, operation)
     if collision.isOkay() { abort("competing exclusive staging was reused") }
     let error = collision.unwrapErr(); collision.releaseContainer()
@@ -52,11 +52,11 @@ fun postCreateRegressions(path: Path, staging: String, bytes: Array<Int>,
     error.release()
     let competing = readText(staging)
     if competing != "FOREIGN" { abort("failed exclusive creation removed competing staging") }
-    seen_string_release_owned(competing)
+    unsafe { seen_string_release_owned(competing) }
     if not deleteFile(staging) { abort("could not release fixture-owned competing staging") }
 }
 
-fun main() r: Int {
+fun main() r: Int { unsafe {
     let baseline = seen_memory_used_bytes(); let arguments = args()
     if arguments.length() != 3 { abort("requires cache destination and native fault mode") }
     let destinationText = arguments[1]; let mode = arguments[2]
@@ -102,4 +102,4 @@ fun main() r: Int {
     path.raw.free(); path.free(); operation.traceId.free(); operation.limits.free(); operation.free(); releaseArgs(arguments)
     if seen_memory_used_bytes() != baseline { abort("native cache failure retained Seen ownership") }
     return 0
-}
+} }

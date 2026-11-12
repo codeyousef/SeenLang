@@ -9,7 +9,7 @@ import async.executor_core.{executorReleaseContext}
 import fixture_support.{ioMust, ioRequire, ioContext, ioTake}
 extern "C" fun seen_time_monotonic_nanos() r: Int64
 extern "C" fun seen_memory_used_bytes() r: Int64
-fun iocpAwait(borrow queue: WindowsIocpQueue) r: Void {
+fun iocpAwait(borrow queue: WindowsIocpQueue) r: Void { unsafe {
     let start = seen_time_monotonic_nanos()
     ioRequire(start >= (0 as Int64) and start <= (9223372031854775807 as Int64))
     let deadline = start + (5000000000 as Int64); var now = start
@@ -17,7 +17,7 @@ fun iocpAwait(borrow queue: WindowsIocpQueue) r: Void {
         ioMust(queue.publishCancellation()); ioMust(queue.reap(queue.core.capacity))
         let next = seen_time_monotonic_nanos(); ioRequire(next >= now and next < deadline); now = next
     }
-}
+} }
 fun iocpNativeReserve(borrow queue: WindowsIocpQueue, path: String, borrow options: OpenOptions,
     context: AsyncOperationContext, block: Int, write: Bool) r: IoRegistration {
     let buffer: OwnedBuffer<UInt8> = ioMust(OwnedBuffer<UInt8>.allocate(64 as UInt64, 1 as UInt64, 16 as UInt64))
@@ -48,7 +48,7 @@ fun iocpNativeRound(borrow queue: WindowsIocpQueue, path: String, borrow options
     }
     first.free(); second.free()
 }
-fun main() r: Int {
+fun main() r: Int { unsafe {
     let arguments = args(); if arguments.length() != 2 { releaseArgs(arguments); return 2 }
     let limits = IoQueueLimits{depth: 2, maxTransferBytes: 64 as UInt64, maxOwnedBytes: 128 as UInt64, maxMetadataBytes: 8192 as UInt64}
     let baseline = seen_memory_used_bytes(); let created = WindowsIocpQueue.create(limits, 64 as UInt64)
@@ -80,4 +80,4 @@ fun main() r: Int {
     println("PASS: IO-002C native overlapped writes reads EOF cancellation and repeated cleanup")
     println("{\"schema\":\"seen-io-iocp-v1\",\"backend\":\"iocp\",\"classification\":\"verified\",\"scope\":\"windows-file-contract\",\"submission_overlap\":2,\"native_overlap_verified\":false,\"fallback_count\":0}")
     return 0
-}
+} }

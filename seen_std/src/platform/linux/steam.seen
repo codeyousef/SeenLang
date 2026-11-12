@@ -91,10 +91,14 @@ Direct C FFI Declarations - Link to libsteam_api.so
 ///
 
 // Core Steam API initialization
+@safe
 extern "C" fun SteamAPI_Init() r: Int32
 extern "C" fun SteamAPI_Shutdown() r: Void
+@safe
 extern "C" fun SteamAPI_RestartAppIfNecessary(unOwnAppID: UInt32) r: Int32
+@safe
 extern "C" fun SteamAPI_RunCallbacks() r: Void
+@safe
 extern "C" fun SteamAPI_IsSteamRunning() r: Int32
 
 // Client interface access (returns opaque pointers)
@@ -226,7 +230,7 @@ fun steam_init() r: Result<Unit, SeenError> {
 
 // Shutdown Steam API
 fun steam_shutdown() r: Void {
-    SteamAPI_Shutdown()
+    unsafe { SteamAPI_Shutdown() }
 }
 
 // Run Steam callbacks (should be called regularly in game loop)
@@ -235,25 +239,25 @@ fun steam_run_callbacks() r: Void {
 }
 
 // Get current user's Steam ID
-fun steam_get_user_id() r: UInt64 {
+fun steam_get_user_id() r: UInt64 { unsafe {
     let user = SteamUser()
     if user == null {
         return 0
     }
     return SteamAPI_ISteamUser_GetSteamID(user)
-}
+} }
 
 // Check if user is logged in
-fun steam_is_logged_in() r: Bool {
+fun steam_is_logged_in() r: Bool { unsafe {
     let user = SteamUser()
     if user == null {
         return false
     }
     return SteamAPI_ISteamUser_BLoggedOn(user) != 0
-}
+} }
 
 // Get user's persona name (display name)
-fun steam_get_persona_name() r: String {
+fun steam_get_persona_name() r: String { unsafe {
     let friends = SteamFriends()
     if friends == null {
         return ""
@@ -263,90 +267,90 @@ fun steam_get_persona_name() r: String {
         return ""
     }
     return String.fromCString(name)
-}
+} }
 
 // Get friend count
-fun steam_get_friend_count() r: Int {
+fun steam_get_friend_count() r: Int { unsafe {
     let friends = SteamFriends()
     if friends == null {
         return 0
     }
     return SteamAPI_ISteamFriends_GetFriendCount(friends, k_EFriendFlagImmediate as Int32) as Int
-}
+} }
 
 // Set rich presence
-fun steam_set_rich_presence(key: String, value: String) r: Bool {
+fun steam_set_rich_presence(key: String, value: String) r: Bool { unsafe {
     let friends = SteamFriends()
     if friends == null {
         return false
     }
     return SteamAPI_ISteamFriends_SetRichPresence(friends, key.toCString(), value.toCString()) != 0
-}
+} }
 
 // Clear rich presence
-fun steam_clear_rich_presence() r: Void {
+fun steam_clear_rich_presence() r: Void { unsafe {
     let friends = SteamFriends()
     if friends != null {
         SteamAPI_ISteamFriends_ClearRichPresence(friends)
     }
-}
+} }
 
 // Get app ID
-fun steam_get_app_id() r: UInt32 {
+fun steam_get_app_id() r: UInt32 { unsafe {
     let utils = SteamUtils()
     if utils == null {
         return 0
     }
     return SteamAPI_ISteamUtils_GetAppID(utils)
-}
+} }
 
 // Check if overlay is enabled
-fun steam_is_overlay_enabled() r: Bool {
+fun steam_is_overlay_enabled() r: Bool { unsafe {
     let utils = SteamUtils()
     if utils == null {
         return false
     }
     return SteamAPI_ISteamUtils_IsOverlayEnabled(utils) != 0
-}
+} }
 
 // Check if running on Steam Deck
-fun steam_is_steam_deck() r: Bool {
+fun steam_is_steam_deck() r: Bool { unsafe {
     let utils = SteamUtils()
     if utils == null {
         return false
     }
     return SteamAPI_ISteamUtils_IsSteamRunningOnSteamDeck(utils) != 0
-}
+} }
 
 // Check if in Big Picture mode
-fun steam_is_big_picture_mode() r: Bool {
+fun steam_is_big_picture_mode() r: Bool { unsafe {
     let utils = SteamUtils()
     if utils == null {
         return false
     }
     return SteamAPI_ISteamUtils_IsSteamInBigPictureMode(utils) != 0
-}
+} }
 
 // Request current stats from Steam
-fun steam_request_stats() r: Bool {
+fun steam_request_stats() r: Bool { unsafe {
     let stats = SteamUserStats()
     if stats == null {
         return false
     }
     return SteamAPI_ISteamUserStats_RequestCurrentStats(stats) != 0
-}
+} }
 
 // Store stats to Steam
-fun steam_store_stats() r: Bool {
+fun steam_store_stats() r: Bool { unsafe {
     let stats = SteamUserStats()
     if stats == null {
         return false
     }
     return SteamAPI_ISteamUserStats_StoreStats(stats) != 0
-}
+} }
 
 // Unlock achievement
-fun steam_unlock_achievement(name: String) r: Bool {
+fun steam_unlock_achievement(name: String) r: Bool { unsafe {
     let stats = SteamUserStats()
     if stats == null {
         return false
@@ -358,10 +362,10 @@ fun steam_unlock_achievement(name: String) r: Bool {
         return true
     }
     return false
-}
+} }
 
 // Check if achievement is unlocked
-fun steam_has_achievement(name: String) r: Bool {
+fun steam_has_achievement(name: String) r: Bool { unsafe {
     let stats = SteamUserStats()
     if stats == null {
         return false
@@ -369,10 +373,10 @@ fun steam_has_achievement(name: String) r: Bool {
     var achieved: Int32 = 0
     let result = SteamAPI_ISteamUserStats_GetAchievement(stats, name.toCString(), &achieved)
     return result != 0 and achieved != 0
-}
+} }
 
 // Get integer stat
-fun steam_get_stat_int(name: String) r: Int {
+fun steam_get_stat_int(name: String) r: Int { unsafe {
     let stats = SteamUserStats()
     if stats == null {
         return 0
@@ -380,19 +384,19 @@ fun steam_get_stat_int(name: String) r: Int {
     var value: Int32 = 0
     let _ = SteamAPI_ISteamUserStats_GetStatInt32(stats, name.toCString(), &value)
     return value as Int
-}
+} }
 
 // Set integer stat
-fun steam_set_stat_int(name: String, value: Int) r: Bool {
+fun steam_set_stat_int(name: String, value: Int) r: Bool { unsafe {
     let stats = SteamUserStats()
     if stats == null {
         return false
     }
     return SteamAPI_ISteamUserStats_SetStatInt32(stats, name.toCString(), value as Int32) != 0
-}
+} }
 
 // Get current game language
-fun steam_get_game_language() r: String {
+fun steam_get_game_language() r: String { unsafe {
     let apps = SteamApps()
     if apps == null {
         return "english"
@@ -402,40 +406,40 @@ fun steam_get_game_language() r: String {
         return "english"
     }
     return String.fromCString(lang)
-}
+} }
 
 // Check if DLC is installed
-fun steam_is_dlc_installed(appId: Int) r: Bool {
+fun steam_is_dlc_installed(appId: Int) r: Bool { unsafe {
     let apps = SteamApps()
     if apps == null {
         return false
     }
     return SteamAPI_ISteamApps_BIsDlcInstalled(apps, appId as UInt32) != 0
-}
+} }
 
 // Check if cloud save is enabled
-fun steam_is_cloud_enabled() r: Bool {
+fun steam_is_cloud_enabled() r: Bool { unsafe {
     let storage = SteamRemoteStorage()
     if storage == null {
         return false
     }
     return SteamAPI_ISteamRemoteStorage_IsCloudEnabledForApp(storage) != 0
-}
+} }
 
 // Check if file exists in cloud
-fun steam_cloud_file_exists(file: String) r: Bool {
+fun steam_cloud_file_exists(file: String) r: Bool { unsafe {
     let storage = SteamRemoteStorage()
     if storage == null {
         return false
     }
     return SteamAPI_ISteamRemoteStorage_FileExists(storage, file.toCString()) != 0
-}
+} }
 
 // Delete cloud file
-fun steam_cloud_delete_file(file: String) r: Bool {
+fun steam_cloud_delete_file(file: String) r: Bool { unsafe {
     let storage = SteamRemoteStorage()
     if storage == null {
         return false
     }
     return SteamAPI_ISteamRemoteStorage_FileDelete(storage, file.toCString()) != 0
-}
+} }

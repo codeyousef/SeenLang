@@ -1,0 +1,163 @@
+// Programs the region checker accepts (design 3.7): Copy values leave the
+// region freely, promote copies owned values out, region values are passed
+// to functions that only borrow them, and an inner region may point at an
+// outer one. Every promoted value is checked after its region is gone and
+// after later regions have reused the memory.
+
+@nondeterministic
+extern fun seen_region_scope_depth() r: Int
+
+@derive(Clone)
+class Point {
+    var x: Int
+    var y: Int
+}
+
+class Label {
+    var id: Int
+    var text: String
+
+    // A deep copy: the text is cloned with the allocator in force, which is
+    // the enclosing one while promote runs.
+    fun clone() r: Label {
+        return Label{id: this.id, text: promote(this.text)}
+    }
+}
+
+fun sumPoints(points: Array<Point>) r: Int {
+    var total = 0
+    var i = 0
+    while i < points.length() {
+        total = total + points[i].x + points[i].y
+        i = i + 1
+    }
+    return total
+}
+
+// A Copy result computed from region values.
+fun copyResult(count: Int) r: Int {
+    var total = 0
+    region {
+        let points = Array<Point>()
+        var i = 0
+        while i < count {
+            points.push(Point{x: i, y: i + 1})
+            i = i + 1
+        }
+        total = sumPoints(points)
+    }
+    return total
+}
+
+fun promotedString(i: Int) r: String {
+    region {
+        let text = "item " + i.toString() + " of the region"
+        return promote(text)
+    }
+    return ""
+}
+
+fun promotedArray(count: Int) r: Array<Int> {
+    region {
+        let values = Array<Int>()
+        var i = 0
+        while i < count {
+            values.push(i * 3)
+            i = i + 1
+        }
+        return promote(values)
+    }
+    return Array<Int>()
+}
+
+fun promotedObject(i: Int) r: Label {
+    region {
+        let label = Label{id: i, text: "label " + i.toString()}
+        return promote(label)
+    }
+    return Label{id: 0, text: ""}
+}
+
+fun promotedCopyFields(i: Int) r: Point {
+    region {
+        let point = Point{x: i, y: i * 2}
+        return promote(point)
+    }
+    return Point{x: 0, y: 0}
+}
+
+// Fills and discards a region so that freed region memory is reused.
+fun churn(seed: Int) r: Int {
+    var total = 0
+    region {
+        let labels = Array<Label>()
+        var i = 0
+        while i < 500 {
+            labels.push(Label{id: seed + i, text: "churn " + (seed * 1000 + i).toString()})
+            i = i + 1
+        }
+        total = labels[499].id + labels[0].text.length()
+    }
+    return total
+}
+
+fun nestedReference() r: Int {
+    var total = 0
+    region {
+        let anchor = Point{x: 40, y: 2}
+        region {
+            let pair = Array<Point>()
+            pair.push(anchor)
+            pair.push(Point{x: 100, y: 200})
+            total = sumPoints(pair)
+        }
+        total = total + anchor.x
+    }
+    return total
+}
+
+fun main() r: Int {
+    var failures = 0
+    if copyResult(100) != 10000 {
+        println("FAIL: copy result")
+        failures = failures + 1
+    }
+    let text = promotedString(7)
+    let values = promotedArray(5)
+    let label = promotedObject(9)
+    let point = promotedCopyFields(21)
+    var round = 0
+    while round < 20 {
+        churn(round)
+        round = round + 1
+    }
+    if text != "item 7 of the region" {
+        println("FAIL: promoted string is '" + text + "'")
+        failures = failures + 1
+    }
+    if values.length() != 5 or values[4] != 12 or values[1] != 3 {
+        println("FAIL: promoted array")
+        failures = failures + 1
+    }
+    if label.id != 9 or label.text != "label 9" {
+        println("FAIL: promoted object has text '" + label.text + "'")
+        failures = failures + 1
+    }
+    if point.x != 21 or point.y != 42 {
+        println("FAIL: promoted point")
+        failures = failures + 1
+    }
+    if nestedReference() != 382 {
+        println("FAIL: nested reference")
+        failures = failures + 1
+    }
+    if seen_region_scope_depth() != 0 {
+        println("FAIL: a region is still open")
+        failures = failures + 1
+    }
+    if failures != 0 {
+        return 1
+    }
+    println("PASS: region checker accepts Copy results, promote and borrows")
+    return 0
+}

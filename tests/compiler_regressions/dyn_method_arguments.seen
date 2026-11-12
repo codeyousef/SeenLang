@@ -16,11 +16,11 @@ class MethodValueHandle {
         return MethodValueHandle.create(provider)
     }
     fun value() r: Int { return this.provider.value() }
-    fun release() r: Void { seen_pool_free(this.provider as *Void, 16 as Int64); this.free() }
+    fun release() r: Void { unsafe { seen_pool_free(this.provider as *Void, 16 as Int64); this.free() } }
 }
-fun ownedMethodValue(provider: dyn MethodValue) r: Int {
+fun ownedMethodValue(provider: dyn MethodValue) r: Int { unsafe {
     let value = provider.value(); seen_pool_free(provider as *Void, 16 as Int64); return value
-}
+} }
 fun genericMethodValue<T>(identity: T, provider: dyn MethodValue) r: Int { return ownedMethodValue(provider) }
 class MethodValueReader {
     var reserved: Int
@@ -31,7 +31,7 @@ class MethodValueReader {
 // Similar names must not inherit another function's dynamic parameter slot.
 fun prefixedreadMethodValue(provider: dyn MethodValue) r: Int { return ownedMethodValue(provider) }
 fun readMethodValue(provider: MethodProvider) r: Int { return provider.number }
-fun main() r: Int {
+fun main() r: Int { unsafe {
     let initial = seen_memory_used_bytes(); let reader = MethodValueReader{reserved: 0}
     let baseline = seen_memory_used_bytes(); var i = 0
     while i < 100 {
@@ -52,4 +52,4 @@ fun main() r: Int {
     }
     reader.free(); if seen_memory_used_bytes() != initial { abort("method trait fixture owner leaked") }
     println("PASS: static instance and forwarded trait arguments preserve identity and box ownership"); return 0
-}
+} }

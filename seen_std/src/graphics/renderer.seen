@@ -384,7 +384,7 @@ class VulkanRenderer {
     }
 
     // Create Vulkan instance
-    fun createInstance(config: RendererConfig) r: Result<Unit, SeenError> {
+    fun createInstance(config: RendererConfig) r: Result<Unit, SeenError> { unsafe {
         // Build extension names array
         var extensionNames: Array<*Char> = Array<*Char>()
         extensionNames.push("VK_KHR_surface".toCString())
@@ -413,10 +413,10 @@ class VulkanRenderer {
         }
 
         return Ok(Unit{})
-    }
+    } }
 
     // Select best physical device
-    fun selectPhysicalDevice() r: Result<Unit, SeenError> {
+    fun selectPhysicalDevice() r: Result<Unit, SeenError> { unsafe {
         var deviceCount: UInt32 = 0
         let enumResult = seen_vk_enumerate_physical_devices(this.instance, &deviceCount, null)
         if vk_failed(enumResult) or deviceCount == 0 {
@@ -469,10 +469,10 @@ class VulkanRenderer {
         }
 
         return Ok(Unit{})
-    }
+    } }
 
     // Create logical device
-    fun createLogicalDevice() r: Result<Unit, SeenError> {
+    fun createLogicalDevice() r: Result<Unit, SeenError> { unsafe {
         var extensionNames: Array<*Char> = Array<*Char>()
         extensionNames.push("VK_KHR_swapchain".toCString())
 
@@ -494,10 +494,10 @@ class VulkanRenderer {
         seen_vk_get_device_queue(this.device, this.presentQueueFamily, 0, &this.presentQueue)
 
         return Ok(Unit{})
-    }
+    } }
 
     // Create swapchain
-    fun createSwapchain(width: UInt32, height: UInt32, vsync: Bool) r: Result<Unit, SeenError> {
+    fun createSwapchain(width: UInt32, height: UInt32, vsync: Bool) r: Result<Unit, SeenError> { unsafe {
         // Get surface capabilities
         var minImageCount: UInt32 = 0
         var maxImageCount: UInt32 = 0
@@ -604,10 +604,10 @@ class VulkanRenderer {
         }
 
         return Ok(Unit{})
-    }
+    } }
 
     // Create render pass
-    fun createRenderPass() r: Result<Unit, SeenError> {
+    fun createRenderPass() r: Result<Unit, SeenError> { unsafe {
         var attachmentFormat: UInt32 = this.swapchainFormat
         var loadOp: UInt32 = VK_ATTACHMENT_LOAD_OP_CLEAR
         var storeOp: UInt32 = VK_ATTACHMENT_STORE_OP_STORE
@@ -632,10 +632,10 @@ class VulkanRenderer {
         }
 
         return Ok(Unit{})
-    }
+    } }
 
     // Create framebuffers
-    fun createFramebuffers() r: Result<Unit, SeenError> {
+    fun createFramebuffers() r: Result<Unit, SeenError> { unsafe {
         this.framebuffers = Array<UInt64>()
 
         var i = 0
@@ -659,10 +659,10 @@ class VulkanRenderer {
         }
 
         return Ok(Unit{})
-    }
+    } }
 
     // Create command pool
-    fun createCommandPool() r: Result<Unit, SeenError> {
+    fun createCommandPool() r: Result<Unit, SeenError> { unsafe {
         let result = seen_vk_create_command_pool(
             this.device,
             this.graphicsQueueFamily,
@@ -676,10 +676,10 @@ class VulkanRenderer {
         }
 
         return Ok(Unit{})
-    }
+    } }
 
     // Create per-frame resources
-    fun createFrameResources() r: Result<Unit, SeenError> {
+    fun createFrameResources() r: Result<Unit, SeenError> { unsafe {
         this.frames = Array<FrameData>()
 
         var i = 0
@@ -722,7 +722,7 @@ class VulkanRenderer {
         }
 
         return Ok(Unit{})
-    }
+    } }
 
     // Set clear color
     fun setClearColor(color: ClearColor) r: Void {
@@ -736,7 +736,7 @@ class VulkanRenderer {
     image, and begins the command buffer and render pass.
     Returns the image index for endFrame().
     ///
-    fun beginFrame() r: Result<UInt32, SeenError> {
+    fun beginFrame() r: Result<UInt32, SeenError> { unsafe {
         let frame = this.frames[this.currentFrame]
 
         // Wait for previous frame
@@ -801,7 +801,7 @@ class VulkanRenderer {
         )
 
         return Ok(imageIndex)
-    }
+    } }
 
     ///
     End the current frame and present to screen.
@@ -809,7 +809,7 @@ class VulkanRenderer {
     Ends the render pass, submits commands, and presents.
     Pass the imageIndex returned from beginFrame().
     ///
-    fun endFrame(imageIndex: UInt32) r: Result<Unit, SeenError> {
+    fun endFrame(imageIndex: UInt32) r: Result<Unit, SeenError> { unsafe {
         let frame = this.frames[this.currentFrame]
 
         // End render pass
@@ -855,19 +855,19 @@ class VulkanRenderer {
         this.currentFrame = (this.currentFrame + 1) % MAX_FRAMES_IN_FLIGHT
 
         return Ok(Unit{})
-    }
+    } }
 
     // Bind a pipeline for rendering
-    fun bindPipeline(pipeline: Pipeline) r: Void {
+    fun bindPipeline(pipeline: Pipeline) r: Void { unsafe {
         let frame = this.frames[this.currentFrame]
         seen_vk_cmd_bind_pipeline(frame.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.handle)
-    }
+    } }
 
     // Draw vertices
-    fun draw(vertexCount: UInt32, instanceCount: UInt32, firstVertex: UInt32, firstInstance: UInt32) r: Void {
+    fun draw(vertexCount: UInt32, instanceCount: UInt32, firstVertex: UInt32, firstInstance: UInt32) r: Void { unsafe {
         let frame = this.frames[this.currentFrame]
         seen_vk_cmd_draw(frame.commandBuffer, vertexCount, instanceCount, firstVertex, firstInstance)
-    }
+    } }
 
     // Draw indexed vertices
     fun drawIndexed(indexCount: UInt32, instanceCount: UInt32, firstIndex: UInt32, vertexOffset: Int32, firstInstance: UInt32) r: Void {
@@ -881,7 +881,7 @@ class VulkanRenderer {
     Takes vertex and fragment shader bytecode as UInt32 arrays.
     The pipeline uses default settings (triangle list, back-face cull).
     ///
-    fun createPipeline(vertSpirv: Array<UInt32>, fragSpirv: Array<UInt32>) r: Result<Pipeline, SeenError> {
+    fun createPipeline(vertSpirv: Array<UInt32>, fragSpirv: Array<UInt32>) r: Result<Pipeline, SeenError> { unsafe {
         var pipeline = Pipeline.empty()
 
         // Create shader modules
@@ -946,7 +946,7 @@ class VulkanRenderer {
         }
 
         return Ok(pipeline)
-    }
+    } }
 
     // Destroy a pipeline
     fun destroyPipeline(pipeline: Pipeline) r: Void {
@@ -964,7 +964,7 @@ class VulkanRenderer {
     Call this when receiving a WindowResized event or when
     beginFrame() returns a swapchain out-of-date error.
     ///
-    fun resize(width: UInt32, height: UInt32) r: Result<Unit, SeenError> {
+    fun resize(width: UInt32, height: UInt32) r: Result<Unit, SeenError> { unsafe {
         let _ = seen_vk_device_wait_idle(this.device)
 
         // Cleanup old swapchain resources
@@ -985,30 +985,30 @@ class VulkanRenderer {
         }
 
         return Ok(Unit{})
-    }
+    } }
 
     // Destroy swapchain image views
-    fun destroySwapchainImageViews() r: Void {
+    fun destroySwapchainImageViews() r: Void { unsafe {
         var i = 0
         while i < this.swapchainImageViews.length() {
             seen_vk_destroy_image_view(this.device, this.swapchainImageViews[i])
             i = i + 1
         }
         this.swapchainImageViews = Array<UInt64>()
-    }
+    } }
 
     // Destroy framebuffers
-    fun destroyFramebuffers() r: Void {
+    fun destroyFramebuffers() r: Void { unsafe {
         var i = 0
         while i < this.framebuffers.length() {
             seen_vk_destroy_framebuffer(this.device, this.framebuffers[i])
             i = i + 1
         }
         this.framebuffers = Array<UInt64>()
-    }
+    } }
 
     // Destroy frame resources
-    fun destroyFrameResources() r: Void {
+    fun destroyFrameResources() r: Void { unsafe {
         var i = 0
         while i < this.frames.length() {
             let frame = this.frames[i]
@@ -1018,56 +1018,56 @@ class VulkanRenderer {
             i = i + 1
         }
         this.frames = Array<FrameData>()
-    }
+    } }
 
     // Destroy command pool
-    fun destroyCommandPool() r: Void {
+    fun destroyCommandPool() r: Void { unsafe {
         if this.commandPool != 0 {
             seen_vk_destroy_command_pool(this.device, this.commandPool)
             this.commandPool = 0
         }
-    }
+    } }
 
     // Destroy render pass
-    fun destroyRenderPass() r: Void {
+    fun destroyRenderPass() r: Void { unsafe {
         if this.renderPass != 0 {
             seen_vk_destroy_render_pass(this.device, this.renderPass)
             this.renderPass = 0
         }
-    }
+    } }
 
     // Destroy swapchain
-    fun destroySwapchain() r: Void {
+    fun destroySwapchain() r: Void { unsafe {
         this.destroySwapchainImageViews()
         if this.swapchain != 0 {
             seen_vk_destroy_swapchain(this.device, this.swapchain)
             this.swapchain = 0
         }
-    }
+    } }
 
     // Destroy device
-    fun destroyDevice() r: Void {
+    fun destroyDevice() r: Void { unsafe {
         if this.device != 0 {
             seen_vk_destroy_device(this.device)
             this.device = 0
         }
-    }
+    } }
 
     // Destroy surface
-    fun destroySurface() r: Void {
+    fun destroySurface() r: Void { unsafe {
         if this.surface != 0 {
             seen_vk_destroy_surface(this.instance, this.surface)
             this.surface = 0
         }
-    }
+    } }
 
     // Destroy instance
-    fun destroyInstance() r: Void {
+    fun destroyInstance() r: Void { unsafe {
         if this.instance != 0 {
             seen_vk_destroy_instance(this.instance)
             this.instance = 0
         }
-    }
+    } }
 
     ///
     Destroy all Vulkan resources and cleanup.
@@ -1075,7 +1075,7 @@ class VulkanRenderer {
     Waits for GPU idle before destroying. Must be called
     before destroying the window.
     ///
-    fun destroy() r: Void {
+    fun destroy() r: Void { unsafe {
         let _ = seen_vk_device_wait_idle(this.device)
 
         this.destroyFrameResources()
@@ -1086,5 +1086,5 @@ class VulkanRenderer {
         this.destroyDevice()
         this.destroySurface()
         this.destroyInstance()
-    }
+    } }
 }

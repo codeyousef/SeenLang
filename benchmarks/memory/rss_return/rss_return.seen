@@ -1,0 +1,113 @@
+///
+rss_return (Seen) - is memory returned to the OS after a large structure is freed?
+
+Workload (identical in the Seen, Rust, C++ and Zig versions):
+  * record RSS (rss_before_kb);
+  * allocate N = 4,000,000 small heap nodes (4 x 64-bit fields, 32 bytes each),
+    held in an array of pointers; record RSS (rss_peak_kb);
+  * fold a checksum over all nodes;
+  * free every node in index order, then the array; record RSS
+    (rss_after_free_kb). rss_retained_kb = rss_after_free_kb - rss_before_kb.
+No malloc_trim or allocator tuning is used: this is each language's default
+behaviour. RSS is read without allocating, so the measurement itself cannot
+change what the allocator does.
+
+Seen facilities used: `class Node` instances (runtime size-class pool
+allocator, 32-byte slots carved from 1 MiB slabs) released with `node.free()`;
+the pointers live in an `Array<Node>` grown by push and released with
+`nodes.free()`. The pool allocator recycles freed slots through a free list
+but never releases its slabs, so freed objects are not returned to the OS.
+RSS is read from /proc/self/statm through libc open/read/close FFI.
+///
+
+extern fun open(path: Int, flags: Int) r: Int
+extern fun read(fd: Int, buf: Int, n: Int) r: Int
+extern fun close(fd: Int) r: Int
+extern fun calloc(n: Int, sz: Int) r: Int
+
+class Node {
+    var a: Int
+    var b: Int
+    var c: Int
+    var d: Int
+}
+
+class Prime {
+    var v: Int
+}
+
+// Resident set size in kB: second field of /proc/self/statm times 4 (4 kB pages).
+fun rssKb(path: Int, buf: Int) r: Int {
+    let fd = open(path, 0)
+    if fd < 0 {
+        return 0 - 1
+    }
+    let n = read(fd, buf, 255)
+    close(fd)
+    var pages = 0
+    unsafe {
+        var i = 0
+        while i < n and (ptr_deref_i8(buf + i) as Int) != 32 {
+            i = i + 1
+        }
+        i = i + 1
+        while i < n {
+            let ch = ptr_deref_i8(buf + i) as Int
+            if ch < 48 or ch > 57 {
+                i = n
+            } else {
+                pages = pages * 10 + (ch - 48)
+                i = i + 1
+            }
+        }
+    }
+    return pages * 4
+}
+
+fun main() {
+    let statmPath = str_to_cstr("/proc/self/statm")
+    let statmBuf = calloc(1, 256)
+    let n = 4000000
+    let modulus = 1000000007
+
+    // Prime the allocator: allocate and free one small heap object before
+    // anything is measured. glibc 2.44 malloc does not trim the heap after a
+    // mass free when the process had never called free() before the structure
+    // was built; every real program has, so all four versions do this
+    // (README.md, "Allocator priming").
+    let prime = Prime { v: 0 }
+    prime.free()
+
+    let before = rssKb(statmPath, statmBuf)
+    println("Metric rss_before_kb: " + before.toString())
+
+    var rng = 42
+    let nodes = Array<Node>()
+    var i = 0
+    while i < n {
+        rng = (rng * 48271) % 2147483647
+        nodes.push(Node { a: i, b: rng, c: rng % 1000, d: i * 2 })
+        i = i + 1
+    }
+    println("Metric rss_peak_kb: " + rssKb(statmPath, statmBuf).toString())
+
+    var checksum = 0
+    i = 0
+    while i < n {
+        let node = nodes[i]
+        checksum = (checksum * 31 + node.a + node.b % 1000 + node.c + node.d) % modulus
+        i = i + 1
+    }
+
+    i = 0
+    while i < n {
+        let node = nodes[i]
+        node.free()
+        i = i + 1
+    }
+    nodes.free()
+    let after = rssKb(statmPath, statmBuf)
+    println("Metric rss_after_free_kb: " + after.toString())
+    println("Metric rss_retained_kb: " + (after - before).toString())
+    println("Checksum: " + checksum.toString())
+}

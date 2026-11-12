@@ -53,9 +53,9 @@ trait ExecutorJob {
 }
 
 
-fun executorWitnessMatches(value: UInt64, address: UInt64) r: Bool {
+fun executorWitnessMatches(value: UInt64, address: UInt64) r: Bool { unsafe {
     let words = address as *UInt64; return words[0] == value
-}
+} }
 
 /// Capture dispatch without moving the concrete job. Argument coercion creates
 /// the owned trait box; the returned box must be bound or dropped while the
@@ -173,8 +173,8 @@ fun executorReleaseContext(context: AsyncOperationContext) r: Void {
 // Only snapshots created by executorCopyContext own their string storage.
 // Caller-created contexts may borrow literals and use executorReleaseContext.
 fun executorReleaseSnapshot(context: AsyncOperationContext) r: Void {
-    seen_string_release_owned(context.operation.traceId.value)
-    seen_string_release_owned(context.resourceId)
+    unsafe { seen_string_release_owned(context.operation.traceId.value) }
+    unsafe { seen_string_release_owned(context.resourceId) }
     executorReleaseContext(context)
 }
 
@@ -192,7 +192,7 @@ fun executorReleaseTicket(ticket: ExecutorTicket, releaseJob: Bool) r: Void {
     if releaseJob and not ticket.job.release() {
         abort("executor job destructor violated its ownership contract")
     }
-    seen_pool_free(ticket.job as *Void, 16 as Int64)
+    unsafe { seen_pool_free(ticket.job as *Void, 16 as Int64) }
     executorReleaseSnapshot(ticket.operation)
     if ticket.diagnostic.isSome() { ticket.diagnostic.unwrap().release() }
     if ticket.fallback.isSome() { ticket.fallback.unwrap().release() }
@@ -462,13 +462,13 @@ class ExecutorCore {
     fun admit(job: dyn ExecutorJob, operation: AsyncOperationContext)
         r: Result<Int, AsyncError> {
         if this.closed {
-            seen_pool_free(job as *Void, 16 as Int64)
+            unsafe { seen_pool_free(job as *Void, 16 as Int64) }
             return Err<Int, AsyncError>(executorFailure(1 as Int32,
                 "executor.spawn", 0 as UInt64))
         }
         let status = this.lock(operation.operation.monotonicDeadline)
         if status != (0 as Int32) {
-            seen_pool_free(job as *Void, 16 as Int64)
+            unsafe { seen_pool_free(job as *Void, 16 as Int64) }
             return Err<Int, AsyncError>(executorFailure(status,
                 "executor.spawn", 0 as UInt64))
         }
@@ -481,7 +481,7 @@ class ExecutorCore {
             if this.stopping { failed = 1 as Int32 }
             let progress = this.completed
             this.unlock()
-            seen_pool_free(job as *Void, 16 as Int64)
+            unsafe { seen_pool_free(job as *Void, 16 as Int64) }
             return Err<Int, AsyncError>(executorContextFailure(failed,
                 "executor.spawn", progress, operation))
         }
@@ -593,7 +593,7 @@ class ExecutorCore {
     /// Exclusive owner operation: no external submit/join/close may race it.
     /// Worker callbacks may still submit until stopping is published. A
     /// failed native join preserves the handle and all storage for retry.
-    fun shutdown(cancelPending: Bool) r: Int32 {
+    fun shutdown(cancelPending: Bool) r: Int32 { unsafe {
         if this.closed or this.stopped { return 0 as Int32 }
         if this.ownsWorker() { return 1 as Int32 }
         // Construction acquires synchronization before starting any worker.
@@ -627,9 +627,9 @@ class ExecutorCore {
         }
         this.stopped = true
         return 0 as Int32
-    }
+    } }
 
-    fun close() r: Int32 {
+    fun close() r: Int32 { unsafe {
         if this.closed { return 0 as Int32 }
         if this.mutex != (0 as UInt64) {
             let locked = this.lock(EXECUTOR_FOREVER)
@@ -662,7 +662,7 @@ class ExecutorCore {
         this.closed = true
         this.outstanding = 0
         return 0 as Int32
-    }
+    } }
 }
 
 fun executorWorkerEntry(argument: Int) r: Int {

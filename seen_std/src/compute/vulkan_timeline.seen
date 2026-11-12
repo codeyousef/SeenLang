@@ -14,7 +14,7 @@ fun gpuVkTimelineSupported(borrow enabled: OwnedBuffer<UInt8>) r: Result<Bool, G
     }
     return Ok<Bool, GpuError>(gpuVkU32(enabled, 16 as UInt64) == (1 as UInt32))
 }
-fun gpuVkCaptureTimeline(physical: UInt64) r: Result<OwnedBuffer<UInt8>, GpuError> {
+fun gpuVkCaptureTimeline(physical: UInt64) r: Result<OwnedBuffer<UInt8>, GpuError> { unsafe {
     if physical == (0 as UInt64) {
         return Err<OwnedBuffer<UInt8>, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.timeline", "Vulkan timeline query requires a physical device"))
     }
@@ -27,7 +27,7 @@ fun gpuVkCaptureTimeline(physical: UInt64) r: Result<OwnedBuffer<UInt8>, GpuErro
     let tag = enabled.data as *UInt32; tag[0] = 1000207000 as UInt32
     let root = features.data as *UInt32; root[0] = 1000059000 as UInt32
     let chain = features.data as *UInt64; chain[1] = enabled.data as UInt64
-    vkGetPhysicalDeviceFeatures2(physical, features.data)
+    unsafe { vkGetPhysicalDeviceFeatures2(physical, features.data) }
     let validRoot = gpuVkU32(features, 0 as UInt64) == (1000059000 as UInt32) and
         gpuVkU64(features, 8 as UInt64) == (enabled.data as UInt64)
     gpuVkDrop(features)
@@ -37,4 +37,4 @@ fun gpuVkCaptureTimeline(physical: UInt64) r: Result<OwnedBuffer<UInt8>, GpuErro
     let supported = gpuVkTimelineSupported(enabled)
     if supported.isErr() { let error = supported.unwrapErr(); supported.releaseContainer(); gpuVkDrop(enabled); return Err<OwnedBuffer<UInt8>, GpuError>(error) }
     supported.releaseContainer(); return Ok<OwnedBuffer<UInt8>, GpuError>(enabled)
-}
+} }

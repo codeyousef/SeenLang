@@ -37,11 +37,11 @@ fun graphFTake<T>(result: Result<T, GpuError>) r: T {
     if result.isErr() { let error = result.unwrapErr(); println(error.code); println(error.message); error.release(); result.releaseContainer(); abort("native soak GPU operation failed; no fallback") }
     let value = result.unwrap(); result.releaseContainer(); return value
 }
-fun soakDeadline() r: Int64 {
+fun soakDeadline() r: Int64 { unsafe {
     let now = seen_time_monotonic_nanos()
     if now < (0 as Int64) or now > (9223371976854775807 as Int64) { abort("async.limit: monotonic deadline overflow") }
     return now + (60000000000 as Int64)
-}
+} }
 fun graphFMap(borrow buffer: GpuBuffer<UInt32>, write: Bool, op: OperationContext) r: GpuVulkanMappedRegion {
     return graphFTake<GpuVulkanMappedRegion>(gpuVkMapBuffer(buffer, 0 as UInt64, buffer.byteLength, write, op))
 }
@@ -96,7 +96,7 @@ class SoakGpu {
     var fault: GpuBuffer<UInt32>
     var limits: GpuLimits
     var operation: OperationContext
-    static fun open(binaryPath: String, reflectionPath: String, hardware: Bool) r: SoakGpu {
+    static fun open(binaryPath: String, reflectionPath: String, hardware: Bool) r: SoakGpu { unsafe {
         if size(binaryPath) < 20 or size(binaryPath) > 33554432 or size(reflectionPath) < 1 or size(reflectionPath) > 4194304 { abort("async.invalid: shader artifact extent") }
         let binary = readText(binaryPath); let reflection = readText(reflectionPath)
         let op = operation(); op.monotonicDeadline = soakDeadline()
@@ -137,9 +137,9 @@ class SoakGpu {
         return SoakGpu{device: device, context: context, physical: physical, allocator: allocator,
             stream: stream, pipeline: pipeline, input: input, middle: middle, output: output,
             scale: scale, fault: fault, limits: limits, operation: op}
-    }
+    } }
     fun cycle(borrow reactor: AsyncEventLoop<IoStressProbe>, ctx: AsyncOperationContext,
-        executed: UInt64, released: UInt64) r: Void {
+        executed: UInt64, released: UInt64) r: Void { unsafe {
         this.operation.monotonicDeadline = ctx.operation.monotonicDeadline
         var readFd = -1 as Int64; var writeFd = -1 as Int64
         if seen_async_process_pipe(1 as Int32, &readFd, &writeFd) != (0 as Int32) { abort("GPU notification pipe failed") }
@@ -171,7 +171,7 @@ class SoakGpu {
         progress.free(); span.release(); awaitDispatch(reactor, ctx)
         if reactor.matches(registration) { abort("GPU notification registration retained") }
         registration.free(); must(writer.release())
-    }
+    } }
     fun release() r: Void {
         completed(this.pipeline.release(), true)
         completed(this.input.release(), true); completed(this.middle.release(), true)

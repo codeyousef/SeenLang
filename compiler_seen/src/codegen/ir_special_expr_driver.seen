@@ -1,13 +1,16 @@
 // ir_special_expr_driver.seen - cast/is/try-propagate expression leaves.
 
+import codegen.ir_link_gen.{emitLinkPinReleasesForReturn}
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
+import codegen.ir_autofree_state.{dropReturnEdgeState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
 import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_enum_ctor_gen.{lookupEnumVariantTagStateImpl, isEnumVariantStateImpl}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_string_builder_cast_emit.{emitCastExprImpl}
 import codegen.ir_optimization.{getNextRegFn}
+import codegen.ir_stmt_gen.{emitRegionFramesExitAllImpl}
 
 fun emitCastSpecialExpressionState(ctx: CodegenLoweringContext,
     output: StringBuilder, expr: ParserExpressionNode) r: String {
@@ -74,7 +77,13 @@ fun emitTryPropagateExpressionState(ctx: CodegenLoweringContext,
             tryOkLabel + ", label %" + tryErrLabel + "\n")
 
         output.append(tryErrLabel + ":\n")
+        // The early return leaves every pinned loop of this function.
+        emitLinkPinReleasesForReturn(output)
+        // Error propagation leaves the function: release every open region.
+        emitRegionFramesExitAllImpl(output, getFeatureRegBoxImpl())
         let tryRetType = mapTypeState(currentFunctionReturnType)
+        // Error propagation leaves every scope of the function (D1).
+        dropReturnEdgeState(output, "")
         if tryRetType == "void" {
             output.append("  ret void\n")
         } else {

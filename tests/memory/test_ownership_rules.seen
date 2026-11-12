@@ -15,11 +15,23 @@ import typechecker.ownership_rules.{placePathOf, placeRoot, placeIsRoot,
     bindingKindOwner, bindingKindBorrow, bindingKindMoveFromPlace,
     bindingKindMixed}
 
+// The test is single-threaded; its failure counter is a mutable global, so
+// every access is an `unsafe` statement that it is not shared (FEL-3116).
 var g_failures: Int = 0
+
+fun recordFailure() r: Void {
+    unsafe { g_failures = g_failures + 1 }
+}
+
+fun failureCount() r: Int {
+    var count = 0
+    unsafe { count = g_failures }
+    return count
+}
 
 fun expectInt(label: String, actual: Int, expected: Int) r: Void {
     if actual != expected {
-        g_failures = g_failures + 1
+        recordFailure()
         println("FAIL: " + label + ": got " + actual.toString() +
             ", expected " + expected.toString())
     }
@@ -27,7 +39,7 @@ fun expectInt(label: String, actual: Int, expected: Int) r: Void {
 
 fun expectText(label: String, actual: String, expected: String) r: Void {
     if actual != expected {
-        g_failures = g_failures + 1
+        recordFailure()
         println("FAIL: " + label + ": got '" + actual + "', expected '" +
             expected + "'")
     }
@@ -35,7 +47,7 @@ fun expectText(label: String, actual: String, expected: String) r: Void {
 
 fun expectTrue(label: String, actual: Bool) r: Void {
     if not actual {
-        g_failures = g_failures + 1
+        recordFailure()
         println("FAIL: " + label)
     }
 }
@@ -209,13 +221,16 @@ fun checkParsedShapes() r: Void {
             bindingKindOwner())
     }
 
-    let registry = SemanticDeclarationRegistry.new()
+    // runLexicalSemanticPass keeps the registry in its result (it is
+    // inferred `own`), so read it back from there.
     let checked = runLexicalSemanticPass(program, "probe", "probe.seen",
-        registry)
+        SemanticDeclarationRegistry.new())
+    let registry = checked.registry
     expectTrue("probe source passes the semantic foundation", checked.success)
     expectInt("Int is Copy", ownershipTypeIsCopy(registry, "", "Int"), 1)
     expectInt("Bool is Copy", ownershipTypeIsCopy(registry, "", "Bool"), 1)
-    expectInt("String is owned", ownershipTypeIsCopy(registry, "", "String"), 0)
+    // String is a value type (safety-ergonomics.md E6): it copies implicitly.
+    expectInt("String is a value type", ownershipTypeIsCopy(registry, "", "String"), 1)
     expectInt("Crate is owned", ownershipTypeIsCopy(registry, "",
         semanticCanonicalDeclaration("probe", "Crate")), 0)
     expectInt("empty identity is unresolved",
@@ -232,11 +247,12 @@ fun main() r: Int {
     checkBindingTable()
     checkConventions()
     checkParsedShapes()
-    if g_failures == 0 {
+    let failures = failureCount()
+    if failures == 0 {
         println("PASS: ownership rules kernel")
         return 0
     }
-    println("FAIL: ownership rules kernel: " + g_failures.toString() +
+    println("FAIL: ownership rules kernel: " + failures.toString() +
         " mismatch(es)")
     return 1
 }

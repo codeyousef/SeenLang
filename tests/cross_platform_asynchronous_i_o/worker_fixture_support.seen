@@ -8,20 +8,20 @@ import sync.atomic.{seen_sync_atomic_create, seen_sync_atomic_load, seen_sync_at
 import fixture_support.{ioMust, ioRequire, ioFixtureRequest}
 import sync.contracts.{seen_time_monotonic_nanos}
 
-fun workerCounter() r: UInt64 {
+fun workerCounter() r: UInt64 { unsafe {
     var handle = 0 as UInt64; ioRequire(seen_sync_atomic_create(0 as Int64, &handle) == (0 as Int32)); return handle
-}
-fun workerCount(handle: UInt64) r: Int64 {
+} }
+fun workerCount(handle: UInt64) r: Int64 { unsafe {
     var value = 0 as Int64; ioRequire(seen_sync_atomic_load(handle, 4 as Int32, &value) == (0 as Int32)); return value
-}
-fun workerAdd(handle: UInt64) r: Void {
+} }
+fun workerAdd(handle: UInt64) r: Void { unsafe {
     var previous = 0 as Int64; ioRequire(seen_sync_atomic_fetch_add(handle, 1 as Int64, 4 as Int32, &previous) == (0 as Int32))
-}
-fun workerWait(handle: UInt64, required: Int64) r: Void {
+} }
+fun workerWait(handle: UInt64, required: Int64) r: Void { unsafe {
     let start = seen_time_monotonic_nanos(); ioRequire(start >= (0 as Int64) and start <= (9223372031854775807 as Int64))
     var now = start; let deadline = start + (5000000000 as Int64)
     while workerCount(handle) < required { let next = seen_time_monotonic_nanos(); ioRequire(next >= now and next < deadline); now = next }
-}
+} }
 @send
 class WorkerMockJob {
     var outcome: WorkerIoOutcome
@@ -55,7 +55,7 @@ fun workerFixtureSubmit(borrow queue: WorkerCompletionQueue<WorkerMockJob>, cont
         started: started, released: released, progressValue: progress, statusValue: status}
     prepared.release(); ioMust(queue.submit(registration.token, ioMust(ExecutorOwnedJob<WorkerMockJob>.bind(job, job)))); return registration
 }
-fun workerDrain(borrow queue: WorkerCompletionQueue<WorkerMockJob>, invalid: Bool) r: Void {
+fun workerDrain(borrow queue: WorkerCompletionQueue<WorkerMockJob>, invalid: Bool) r: Void { unsafe {
     let start = seen_time_monotonic_nanos(); ioRequire(start >= (0 as Int64) and start <= (9223372031854775807 as Int64))
     let deadline = start + (5000000000 as Int64); var now = start
     while queue.core.nativeActive != 0 {
@@ -63,7 +63,7 @@ fun workerDrain(borrow queue: WorkerCompletionQueue<WorkerMockJob>, invalid: Boo
         if result.isErr() { ioRequire(invalid and result.unwrapErr().operation == "io.worker.outcome.invalid"); result.unwrapErr().free() }
         result.releaseContainer(); let next = seen_time_monotonic_nanos(); ioRequire(next >= now and next < deadline); now = next
     }
-}
+} }
 fun workerTake(borrow queue: WorkerCompletionQueue<WorkerMockJob>) r: IoCompletion {
     let ready = queue.poll(); ioRequire(ready.isSome()); let completion = ready.unwrap(); ready.free(); return completion
 }

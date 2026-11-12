@@ -1,6 +1,7 @@
 /// Seen capability validation and explicit per-thread ARM selection.
 import core.result.{Result, Ok, Err}
 import simd.ir_types.{SimdIrError, simdIrFailure}
+@safe
 extern "C" fun seen_cpu_has_feature(name: String) r: Int64
 extern "C" fun seen_arm_sve_vector_bytes(bytes: *UInt64) r: Int32
 
@@ -14,14 +15,14 @@ class ArmSimdCapabilities {
         return this.neon and this.vectorBytes >= (16 as UInt64) and
             this.vectorBytes <= (256 as UInt64) and this.vectorBytes % (16 as UInt64) == (0 as UInt64)
     }
-    static fun current() r: Result<ArmSimdCapabilities, SimdIrError> {
+    static fun current() r: Result<ArmSimdCapabilities, SimdIrError> { unsafe {
         let neon = seen_cpu_has_feature("neon") != (0 as Int64)
         let sve = seen_cpu_has_feature("sve") != (0 as Int64)
         var bytes = 0 as UInt64
         var status = 0 as Int32
         if sve { status = seen_arm_sve_vector_bytes(&bytes) }
         return ArmSimdCapabilities.fromProbe(neon, sve, status, bytes)
-    }
+    } }
     static fun fromProbe(neon: Bool, hardwareSve: Bool, status: Int32, bytes: UInt64)
         r: Result<ArmSimdCapabilities, SimdIrError> {
         if hardwareSve and not neon {

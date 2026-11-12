@@ -34,7 +34,7 @@ fun handle(fd: Int64, owned: Bool) r: OwnedHandle {
 fun probe(executed: UInt64, released: UInt64, lease: Option<AsyncIoLease>) r: IoStressProbe {
     return IoStressProbe{lease: lease, executed: executed, released: released, observed: false}
 }
-fun awaitDispatch(borrow reactor: AsyncEventLoop<IoStressProbe>, ctx: AsyncOperationContext) r: Void {
+fun awaitDispatch(borrow reactor: AsyncEventLoop<IoStressProbe>, ctx: AsyncOperationContext) r: Void { unsafe {
     // Bounded software wait: absence of readiness fails instead of busy spinning
     // forever. Each wait uses the existing wake-driven kernel poller.
     let polling = executorCopyContext(ctx)
@@ -52,9 +52,9 @@ fun awaitDispatch(borrow reactor: AsyncEventLoop<IoStressProbe>, ctx: AsyncOpera
         attempts = attempts + 1
     }
     abort("I/O stress readiness deadline exceeded")
-}
+} }
 fun pipeRound(borrow reactor: AsyncEventLoop<IoStressProbe>, ctx: AsyncOperationContext,
-    executed: UInt64, released: UInt64, cancel: Bool) r: Void {
+    executed: UInt64, released: UInt64, cancel: Bool) r: Void { unsafe {
     var readFd = -1 as Int64; var writeFd = -1 as Int64
     if seen_async_process_pipe(1 as Int32, &readFd, &writeFd) != (0 as Int32) { abort("stress pipe failed") }
     let writer = must(AsyncFdStream.take(handle(writeFd, true), 1 as UInt64))
@@ -74,8 +74,8 @@ fun pipeRound(borrow reactor: AsyncEventLoop<IoStressProbe>, ctx: AsyncOperation
     }
     if reactor.matches(registration) { abort("completed I/O generation retained") }
     registration.free(); must(writer.release())
-}
-fun reap(borrow queue: AsyncFileCompletionQueue) r: CompletedFileIo {
+} }
+fun reap(borrow queue: AsyncFileCompletionQueue) r: CompletedFileIo { unsafe {
     let start = seen_time_monotonic_nanos()
     if start < (0 as Int64) or start > (9223372026854775807 as Int64) { abort("completion clock invalid") }
     while seen_time_monotonic_nanos() - start < (10000000000 as Int64) {
@@ -84,7 +84,7 @@ fun reap(borrow queue: AsyncFileCompletionQueue) r: CompletedFileIo {
         completed.free(); __ThreadYield()
     }
     abort("kernel completion did not relinquish borrowed storage")
-}
+} }
 fun finishCancellation(borrow queue: AsyncFileCompletionQueue, value: Option<CompletedFileIo>) r: CompletedFileIo {
     if value.isSome() { return value.unwrap() }
     return reap(queue)

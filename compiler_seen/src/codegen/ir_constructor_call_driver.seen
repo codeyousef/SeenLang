@@ -1,10 +1,11 @@
 // ir_constructor_call_driver.seen - recursive constructor-call drivers.
 
 import parser.real_parser.{ParserExpressionNode}
+import parser.real_parser.{getUiCallArgName, clearUiCallArgNames}
 import str.string.{StringBuilder}
 import codegen.ir_call_constructors.{emitArrayBulkInitImpl, emitArrayPreallocImpl, emitArrayInlineImpl, emitSmallVecConstructorImpl, isArrayConstructorNameImpl, resolveArrayConstructorElementTypeImpl, resolveArrayConstructorElementSizeImpl, isSmallVecConstructorNameImpl, isCollectionConstructorNameImpl, emitCollectionConstructorImpl}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl, isReprCConstructorTypeWithFeatureStateImpl}
-import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalStructSizesImpl, getGlobalStructLayoutsImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl}
+import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalStructSizesImpl, getGlobalStructLayoutsImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, narrowPayloadTypeImpl}
 import codegen.ir_codegen_state.{getSharedCodegenState}
 import codegen.ir_codegen_type_state.{mapTypeState, isClassTypeState, isDataTypeState, getDataTypeSizeState}
 import codegen.ir_constructor_call_plan.{planArrayConstructorCallImpl, shouldEmitSmallVecConstructorImpl, shouldEmitCollectionConstructorImpl, shouldReadFirstConstructorArgImpl}
@@ -13,10 +14,14 @@ import codegen.ir_constructor_field_plan.{planNextConstructorFieldTypeImpl, plan
 import codegen.ir_constructor_field_emit.{emitPreparedReprCConstructorImpl, emitPreparedClassConstructorFieldStoreImpl}
 import codegen.ir_class_constructor_gen.{emitClassHeapAllocationImpl, emitClassArrayFieldInitializersImpl, resolveClassConstructorFieldOffsetImpl}
 import codegen.ir_function_state.{currentFunctionAlignToImpl}
+import codegen.ir_assignment_coerce.{coerceOptionStoreValueCoreImpl}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl}
 import codegen.type_registry_core.{findStructReg, getTypeSizeReg}
+import codegen.ir_field_lookup_state.{classFieldDefaultMethodState}
+import codegen.ir_field_lookup_state.{beginConstructionFieldRefsState, endConstructionFieldRefsState, recordConstructionFieldRefState}
+import codegen.ir_struct_literal_driver.{makeFieldDefaultCallState}
 
 fun resolveArrayConstructorElementSizeState(funcName: String,
     elementType: String) r: Int {
@@ -154,6 +159,138 @@ fun tryGenerateReprCClassConstructorCallState(
         funcName, reprCArgRegs, reprCFieldTypes)
 }
 
+// Positional construction `Class(a, b)` that omits trailing fields: each
+// omitted field with a declared default gets `Class.__seen_default_f()`;
+// an omitted field without one before a defaulted field gets a skip marker
+// (kind "__seen_skip_field") so it keeps the zero/empty initial value.
+// `Class(a, f: b)`: named arguments move to their field's position (the
+// semantic pass has already rejected unknown, repeated and misplaced names).
+// Gaps before the last given field get the field default or a skip marker.
+fun placeNamedConstructorArgumentsState(expr: ParserExpressionNode,
+    className: String, fieldNamesText: String) r: Void {
+
+    var hasNamed = false
+    var ai = 0
+    while ai < expr.arguments.length() {
+        if getUiCallArgName(expr, ai) != "" {
+            hasNamed = true
+        }
+        ai = ai + 1
+    }
+    if not hasNamed {
+        return
+    }
+    let fieldList = Array<String>()
+    let total = fieldNamesText.length()
+    var start = 0
+    while start < total {
+        var stop = fieldNamesText.indexOf(",", start)
+        if stop < 0 {
+            stop = total
+        }
+        fieldList.push(fieldNamesText.substring(start, stop))
+        start = stop + 1
+    }
+    let slots = Array<ParserExpressionNode>()
+    let filled = Array<Int>()
+    var si = 0
+    while si < fieldList.length() {
+        slots.push(ParserExpressionNode.new())
+        filled.push(0)
+        si = si + 1
+    }
+    var lastFilled = 0 - 1
+    ai = 0
+    while ai < expr.arguments.length() {
+        let argName = getUiCallArgName(expr, ai)
+        var slot = ai
+        if argName != "" {
+            slot = 0 - 1
+            var fi = 0
+            while fi < fieldList.length() {
+                if fieldList[fi] == argName {
+                    slot = fi
+                }
+                fi = fi + 1
+            }
+        }
+        if slot >= 0 and slot < slots.length() {
+            slots[slot] = expr.arguments[ai]
+            filled[slot] = 1
+            if slot > lastFilled {
+                lastFilled = slot
+            }
+        }
+        ai = ai + 1
+    }
+    let placed = Array<ParserExpressionNode>()
+    si = 0
+    while si <= lastFilled {
+        if filled[si] == 1 {
+            placed.push(slots[si])
+        } else {
+            let gapDefault = classFieldDefaultMethodState(className,
+                fieldList[si])
+            if gapDefault != "" {
+                placed.push(makeFieldDefaultCallState(className, gapDefault,
+                    si, fieldNamesText))
+            } else {
+                let gapSkip = ParserExpressionNode.new()
+                gapSkip.kind = "__seen_skip_field"
+                placed.push(gapSkip)
+            }
+        }
+        si = si + 1
+    }
+    clearUiCallArgNames(expr)
+    expr.arguments = placed
+}
+
+fun appendPositionalFieldDefaultsState(expr: ParserExpressionNode,
+    className: String, structIdx: Int) r: Void {
+
+    if structIdx < 0 {
+        return
+    }
+    placeNamedConstructorArgumentsState(expr, className,
+        getGlobalStructFieldNamesImpl()[structIdx])
+    let fieldNamesText = getGlobalStructFieldNamesImpl()[structIdx]
+    let defaultNames = Array<String>()
+    let total = fieldNamesText.length()
+    var start = 0
+    var fieldPos = 0
+    var lastDefaultPos = 0 - 1
+    while start < total {
+        var stop = fieldNamesText.indexOf(",", start)
+        if stop < 0 {
+            stop = total
+        }
+        var methodName = ""
+        if fieldPos >= expr.arguments.length() {
+            methodName = classFieldDefaultMethodState(className,
+                fieldNamesText.substring(start, stop))
+            if methodName != "" {
+                lastDefaultPos = fieldPos
+            }
+        }
+        defaultNames.push(methodName)
+        fieldPos = fieldPos + 1
+        start = stop + 1
+    }
+    var pos = expr.arguments.length()
+    while pos <= lastDefaultPos {
+        if defaultNames[pos] != "" {
+            expr.arguments.push(makeFieldDefaultCallState(className,
+                defaultNames[pos], pos, fieldNamesText))
+        } else {
+            let skipField = ParserExpressionNode.new()
+            skipField.kind = "__seen_skip_field"
+            expr.arguments.push(skipField)
+        }
+        pos = pos + 1
+    }
+}
+
 fun emitClassConstructorArgumentStoresState(
     ctx: CodegenLoweringContext, output: StringBuilder,
     expr: ParserExpressionNode, ptrReg: String, structIdx: Int)
@@ -164,6 +301,9 @@ fun emitClassConstructorArgumentStoresState(
     }
 
     let ctorFieldTypesStr = getGlobalStructFieldTypesImpl()[structIdx]
+    let ctorFieldNamesStr = getGlobalStructFieldNamesImpl()[structIdx]
+    var ctorNamePos = 0
+    beginConstructionFieldRefsState()
     var ctorByteOffset = 0
     var ctorTypePos = 0
     var ctorArgIdx = 0
@@ -173,7 +313,49 @@ fun emitClassConstructorArgumentStoresState(
         let ctorTypePlan = planNextConstructorFieldTypeImpl(
             ctorFieldTypesStr, ctorTypePos)
         let ctorArgExpr = expr.arguments[ctorArgIdx]
-        let ctorArgReg = lowerExpression(ctx, ctorArgExpr)
+        var ctorNameEnd = ctorFieldNamesStr.indexOf(",", ctorNamePos)
+        if ctorNameEnd < 0 {
+            ctorNameEnd = ctorFieldNamesStr.length()
+        }
+        var ctorFieldName = ""
+        if ctorNamePos <= ctorFieldNamesStr.length() {
+            ctorFieldName = ctorFieldNamesStr.substring(ctorNamePos, ctorNameEnd)
+        }
+        ctorNamePos = ctorNameEnd + 1
+        if ctorArgExpr.kind == "__seen_skip_field" {
+            let skipFieldByteSize = getTypeSizeReg(
+                ctorTypePlan.fieldSeenType, getGlobalStructNamesImpl(),
+                getGlobalStructSizesImpl())
+            ctorByteOffset = ctorByteOffset + skipFieldByteSize
+            ctorArgIdx = ctorArgIdx + 1
+            ctorTypePos = ctorTypePlan.nextTypePos
+            continue
+        }
+        var ctorArgReg = lowerExpression(ctx, ctorArgExpr)
+        // FEL-3121: a T stored into a `T?` field is boxed. Box before the
+        // field pointer register is reserved so SSA numbers stay ascending.
+        var ctorBoxedSeenType = ""
+        if narrowPayloadTypeImpl(ctorTypePlan.fieldSeenType) != "" {
+            let ctorValueSeenType = inferLoweredExpressionType(ctx, ctorArgExpr)
+            if ctorArgReg == "0" or ctorArgReg == "null" or
+                (narrowPayloadTypeImpl(ctorValueSeenType) == "" and
+                not ctorValueSeenType.startsWith("Option")) {
+                let ctorBoxedReg = coerceOptionStoreValueCoreImpl(output,
+                    getFeatureRegBoxImpl(), ctorTypePlan.fieldSeenType,
+                    ctorValueSeenType, ctorArgReg, ctorArgExpr.kind,
+                    getGlobalStructNamesImpl())
+                if ctorBoxedReg != ctorArgReg {
+                    ctorArgReg = ctorBoxedReg
+                    ctorBoxedSeenType = ctorTypePlan.fieldSeenType
+                }
+            }
+        }
+        var ctorRecordedType = ctorBoxedSeenType
+        if ctorRecordedType == "" {
+            ctorRecordedType = inferLoweredExpressionType(ctx, ctorArgExpr)
+        }
+        recordConstructionFieldRefState(ctorFieldName, ctorArgReg,
+            ctorRecordedType)
         let ctorFieldPtrReg = getNextRegFn(getFeatureRegBoxImpl())
         let ctorFieldOffset = resolveClassConstructorFieldOffsetImpl(
             structIdx, ctorArgIdx, ctorByteOffset,
@@ -202,8 +384,9 @@ fun emitClassConstructorArgumentStoresState(
         }
         var ctorStoreReg = ctorArgReg
         if not (ctorIsDataField and ctorArgExpr.kind == "StructLiteral") {
-            let ctorArgSeenType =
+            var ctorArgSeenType =
                 inferLoweredExpressionType(ctx, ctorArgExpr)
+            if ctorBoxedSeenType != "" { ctorArgSeenType = ctorBoxedSeenType }
             ctorStoreReg = coerceConstructorArgForLlvmTargetState(output,
                 ctorStoreLlvmType, ctorArgSeenType, ctorArgReg)
         }
@@ -215,6 +398,7 @@ fun emitClassConstructorArgumentStoresState(
         ctorArgIdx = ctorArgIdx + 1
         ctorTypePos = ctorStorePlan.nextTypePos
     }
+    endConstructionFieldRefsState()
 }
 
 fun tryGenerateHeapClassConstructorCallState(
@@ -226,6 +410,7 @@ fun tryGenerateHeapClassConstructorCallState(
         return ""
     }
 
+    appendPositionalFieldDefaultsState(expr, funcName, structIdx)
     let ptrReg = emitClassHeapAllocationImpl(output, getFeatureRegBoxImpl(),
         structIdx, getGlobalStructNamesImpl(), getGlobalStructSizesImpl(),
         getGlobalStructLayoutsImpl())

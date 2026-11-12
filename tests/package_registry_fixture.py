@@ -26,7 +26,14 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-from package_registry_contracts import CONTRACT, canonical_json_bytes as canonical
+CONTRACT = Path(__file__).resolve().parents[1] / "contracts" / "package-registry" / "v1"
+
+
+def canonical(value):
+    """Encode the frozen tuf-canonical-json-v1 representation."""
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"),
+                      sort_keys=True).encode("utf-8")
+
 
 HOSTS = ("registry.fixture.test", "alternate.fixture.test")
 REPOSITORY = "seen-dev-test-fixture-v1"

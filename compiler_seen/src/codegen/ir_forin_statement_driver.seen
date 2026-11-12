@@ -1,3 +1,4 @@
+import codegen.ir_link_gen.{linkLoweringActive, linkMarkReceiverSpine, linkPinDepth, emitLinkPinReleasesDownTo}
 import codegen.ir_index_access_driver.{emitIndexBoundsCheckState}
 import codegen.ir_bounds_proof.{BoundsProofPlan, proveRangeArrayBounds}
 import codegen.ir_bounds_proof_state.{enterBoundsProof, leaveBoundsProof, boundsProofAccessCount}
@@ -6,6 +7,7 @@ import codegen.simd_report.{appendBoundsLoopRecord}
 
 import parser.real_parser.{StatementNode, ParserExpressionNode}
 import str.string.{StringBuilder}
+import codegen.ir_drop_glue.{dropLoopEnter, dropLoopExit}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl, getFeatureBoundsCheckEnabledImpl, getFeatureBoundsCheckLabelCountImpl, setFeatureBoundsCheckLabelCountImpl}
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, getBlockTerminatedWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl, getCurrentLoopCondLabelWithGlobalStateImpl, setCurrentLoopCondLabelWithGlobalStateImpl, getCurrentLoopEndLabelWithGlobalStateImpl, setCurrentLoopEndLabelWithGlobalStateImpl, resolveFunctionBodyForInLoopVariableStorageWithGlobalStateImpl, resolveFunctionBodyForInIndexAllocaWithGlobalStateImpl}
 import codegen.ir_codegen_metrics_state.{cseClear}
@@ -50,6 +52,7 @@ fun generateForInStatementState(ctx: CodegenLoweringContext,
     let savedForInVarCount =
         getBoundedActiveVarCountWithGlobalStateImpl(varNames)
 
+    let forInLinkPinDepth = linkPinDepth()
     let loopVarName = stmt.variableName
     let loopVarExpr = ParserExpressionNode.new()
     loopVarExpr.kind = "Variable"
@@ -91,7 +94,9 @@ fun generateForInStatementState(ctx: CodegenLoweringContext,
         let proofScope = enterBoundsProof(proof)
         let incrementLabel = getNextBlockFn(getFeatureBlockBoxImpl())
         setCurrentLoopCondLabelWithGlobalStateImpl(incrementLabel)
+        dropLoopEnter(getBoundedActiveVarCountWithGlobalStateImpl(varNames))
         lowerBlock(ctx, stmt.loopBody)
+        dropLoopExit()
         appendBoundsLoopRecord(output, loopContext.loopMetaId, stmt.line, stmt.column,
             proofScope.plan.reason, boundsProofAccessCount(), boundsEnabled)
         leaveBoundsProof(proofScope)
@@ -113,6 +118,12 @@ fun generateForInStatementState(ctx: CodegenLoweringContext,
                 loopContext.endLabel, varNames)
             return
         }
+        if linkLoweringActive() {
+            // Iterating a collection reached through a link borrows the
+            // linked object for the whole loop (L3): shared pin, released
+            // at the loop exit and before any return inside the body.
+            linkMarkReceiverSpine(forInIterable, "pin")
+        }
         let arrReg = lowerExpression(ctx, forInIterable)
         let iterType = iterableType
         var elementType: String = "Int"
@@ -127,7 +138,7 @@ fun generateForInStatementState(ctx: CodegenLoweringContext,
                 arrStrReg = "zeroinitializer"
             }
             output.append("  " + lenReg +
-                " = call i64 @seen_length(%SeenString " + arrStrReg + ")\n")
+                " = extractvalue %SeenString " + arrStrReg + ", 0\n")
         } else {
             lenReg = emitSeenArrayLengthLoadImpl(output,
                 getFeatureRegBoxImpl(), arrReg, ", !tbaa !108")
@@ -165,7 +176,9 @@ fun generateForInStatementState(ctx: CodegenLoweringContext,
         }
         let incrementLabel = getNextBlockFn(getFeatureBlockBoxImpl())
         setCurrentLoopCondLabelWithGlobalStateImpl(incrementLabel)
+        dropLoopEnter(getBoundedActiveVarCountWithGlobalStateImpl(varNames))
         lowerBlock(ctx, stmt.loopBody)
+        dropLoopExit()
         appendBoundsLoopRecord(output, loopContext.loopMetaId, stmt.line, stmt.column,
             "mutable-iteration-state", 0, getFeatureBoundsCheckEnabledImpl())
         if not getBlockTerminatedWithGlobalStateImpl() {
@@ -179,4 +192,7 @@ fun generateForInStatementState(ctx: CodegenLoweringContext,
     restoreForInLoopContextState(output, savedForInVarCount,
         loopContext.savedCondLabel, loopContext.savedEndLabel,
         loopContext.endLabel, varNames)
+    if linkLoweringActive() {
+        emitLinkPinReleasesDownTo(output, forInLinkPinDepth, false)
+    }
 }

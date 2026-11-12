@@ -3,7 +3,8 @@
 # section 8.4). Seen ships one rule set for all code. This gate FAILS while
 # any part of the temporary internal migration mechanism remains:
 #   1. the unmigrated-module list in typechecker/safety_mode.seen is non-empty;
-#   2. any script or test still references the internal test switch;
+#   2. any tracked file still references an internal SEEN_INTERNAL_* switch
+#      (the test switch, or any switch that turns a safety check off);
 #   3. any removed user-facing knob exists in the compiler.
 # While the list is non-empty there is one known interim soundness gap: a
 # checked caller trusts an unmigrated, unchecked callee to treat its
@@ -17,7 +18,7 @@ set -euo pipefail
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
 SAFETY_MODE="$ROOT_DIR/compiler_seen/src/typechecker/safety_mode.seen"
 SELF="tests/misc_root_tests/seen_safety_migration_release_gate.sh"
-SWITCH=SEEN_INTERNAL_UNMIGRATED_TESTS
+SWITCH_PATTERN=SEEN_INTERNAL_[A-Z0-9_]+
 failures=0
 
 report() {
@@ -41,22 +42,43 @@ if [ -f "$SAFETY_MODE" ]; then
         report "the unmigrated-module list section still exists in safety_mode.seen"
 fi
 
-# 2. Internal test switch.
-switch_files=$(git grep -l -F "$SWITCH" -- . ":!$SELF" ':!docs' || true)
+# 1b. Development-only migration check override (FEL-3128).
+if [ -f "$SAFETY_MODE" ] &&
+    grep -q -e 'INTERNAL MIGRATION CHECK OVERRIDE' \
+        -e 'SEEN_INTERNAL_MIGRATION_CHECK' "$SAFETY_MODE"; then
+    report "the development-only SEEN_INTERNAL_MIGRATION_CHECK override still exists in safety_mode.seen"
+fi
+override_files=$(git -c grep.threads=1 grep -l -F SEEN_INTERNAL_MIGRATION_CHECK -- . ":!$SELF" \
+    ':!docs' ':!compiler_seen/src/typechecker/safety_mode.seen' || true)
+if [ -n "$override_files" ]; then
+    report "the development-only SEEN_INTERNAL_MIGRATION_CHECK override is still referenced by:"
+    printf '%s\n' "$override_files" | sed 's/^/    /' >&2
+fi
+
+# 2. Internal switches: the test switch and any switch that turns a check off.
+switch_files=$(git -c grep.threads=1 grep -l -E "$SWITCH_PATTERN" -- . ":!$SELF" ':!docs' || true)
 if [ -n "$switch_files" ]; then
-    report "the internal switch $SWITCH is still referenced by:"
-    printf '%s\n' "$switch_files" | sed 's/^/    /' >&2
+    report "internal switches ($SWITCH_PATTERN) are still referenced by:"
+    git -c grep.threads=1 grep -n -o -E "$SWITCH_PATTERN" -- . ":!$SELF" ':!docs' |
+        sed 's/^/    /' >&2
+fi
+
+# 2b. Internal unsafe migration audit (FEL-3116), deleted with the list.
+audit_files=$(git -c grep.threads=1 grep -l -F SEEN_INTERNAL_UNSAFE_AUDIT -- . ":!$SELF" ':!docs' || true)
+if [ -n "$audit_files" ]; then
+    report "the internal unsafe audit device is still referenced by:"
+    printf '%s\n' "$audit_files" | sed 's/^/    /' >&2
 fi
 
 # 3. Removed user-facing knobs.
-knob_files=$(git grep -l -E -e '--safety[= ]' -e '//! *safety:' \
+knob_files=$(git -c grep.threads=1 grep -l -E -e '--safety[= ]' -e '//! *safety:' \
     -e 'E_SAFETY_PRAGMA' -e 'E_SAFETY_MIXED_DROP_MODE' \
     -e 'W_SAFETY_LEGACY_IMPORT' -- compiler_seen/src seen_std/src || true)
 if [ -n "$knob_files" ]; then
     report "a removed user-facing safety knob exists in:"
     printf '%s\n' "$knob_files" | sed 's/^/    /' >&2
 fi
-manifest_key_files=$(git grep -l -E '^[[:space:]]*safety[[:space:]]*=' \
+manifest_key_files=$(git -c grep.threads=1 grep -l -E '^[[:space:]]*safety[[:space:]]*=' \
     -- '*Seen.toml' || true)
 if [ -n "$manifest_key_files" ]; then
     report "a manifest declares a safety key:"

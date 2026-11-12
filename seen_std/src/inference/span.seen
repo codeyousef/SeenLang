@@ -17,7 +17,7 @@ class Span<T> {
     var data: *const T
     var length: UInt64
 
-    fun subspan(offset: UInt64, count: UInt64) r: Result<Span<T>, SpanError> {
+    fun subspan(offset: UInt64, count: UInt64) r: Result<Span<T>, SpanError> { unsafe {
         if offset > this.length or count > this.length - offset {
             return Err<Span<T>, SpanError>(spanError("span.range",
                 "span range exceeds its owner bound"))
@@ -25,7 +25,7 @@ class Span<T> {
         return Ok<Span<T>, SpanError>(Span<T>{
             data: (this.data as *T) + (offset as Int), length: count
         })
-    }
+    } }
 }
 
 @repr(C)
@@ -35,7 +35,7 @@ class MutableSpan<T> {
     var length: UInt64
 
     fun subspan(offset: UInt64, count: UInt64)
-        r: Result<MutableSpan<T>, SpanError> {
+        r: Result<MutableSpan<T>, SpanError> { unsafe {
         if offset > this.length or count > this.length - offset {
             return Err<MutableSpan<T>, SpanError>(spanError("span.range",
                 "mutable span range exceeds its owner bound"))
@@ -43,7 +43,7 @@ class MutableSpan<T> {
         return Ok<MutableSpan<T>, SpanError>(MutableSpan<T>{
             data: this.data + (offset as Int), length: count
         })
-    }
+    } }
 }
 
 @repr(C)
@@ -101,7 +101,7 @@ fun packedGet(view: PackedView, index: UInt64) r: UInt8? {
 /// Allocation-free low-level read. The caller must prove a non-null data owner,
 /// bits in 2..8, a non-overflowing in-range index, and coverage of both bytes.
 /// Prefer packedGet for untrusted metadata; validated bulk kernels may use this.
-fun unsafePackedGet(view: PackedView, index: UInt64) r: UInt8 {
+fun unsafePackedGet(view: PackedView, index: UInt64) r: UInt8 { unsafe {
     let bitOffset = index * (view.bitsPerElement as UInt64)
     let byteIndex = bitOffset / (8 as UInt64)
     let shift = (bitOffset % (8 as UInt64)) as UInt8
@@ -111,9 +111,9 @@ fun unsafePackedGet(view: PackedView, index: UInt64) r: UInt8 {
     }
     let mask = ((1 as UInt16) << (view.bitsPerElement as UInt16)) - (1 as UInt16)
     return ((word >> (shift as UInt16)) & mask) as UInt8
-}
+} }
 
-fun packedSet(view: MutablePackedView, index: UInt64, value: UInt8) r: Bool {
+fun packedSet(view: MutablePackedView, index: UInt64, value: UInt8) r: Bool { unsafe {
     if not packedIndexGeometryValid(view.data as *const UInt8, view.elementCount, index, view.bitsPerElement) or
         (view.bitsPerElement < (8 as UInt8) and
          (value as UInt16) >= ((1 as UInt16) <<
@@ -135,4 +135,4 @@ fun packedSet(view: MutablePackedView, index: UInt64, value: UInt8) r: Bool {
         view.data[byteIndex + (1 as UInt64)] = (word >> 8) as UInt8
     }
     return true
-}
+} }

@@ -2,8 +2,11 @@
 
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
+import codegen.ir_autofree_state.{dropNoteCallArgumentState}
 import codegen.ir_call_args.{fillDefaultParamsImpl, appendPreparedCallArgImpl, lookupDynParamTraitImpl, trimGenericTypeNameImpl}
-import codegen.ir_codegen_global_state.{registerBoxedTraitImplWithGlobalStateImpl}
+import codegen.ir_codegen_global_state.{registerBoxedTraitImplWithGlobalStateImpl, narrowedValueRegWithGlobalStateImpl, narrowedValueTypeWithGlobalStateImpl, narrowPayloadTypeImpl, getGlobalStructNamesImpl}
+import codegen.ir_optimization.{paramSeenTypeImpl}
+import codegen.ir_assignment_coerce.{coerceOptionStoreValueCoreImpl}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, setDefaultFillArgsImpl, getDefaultFillArgRegsImpl, getDefaultFillArgTypeStrsImpl, getFeatureDynParamFuncsImpl, getFeatureFloatParamFuncNamesImpl, getFeatureFloatParamParamIdxsImpl, getFeatureMoveOnlyClassesImpl, getFeatureFuncParamCountArrImpl, getFeatureFuncDefaultsArrImpl, getFeatureFuncBorrowParamsImpl}
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getStringConstantPrefixWithGlobalStateImpl}
 import codegen.ir_codegen_global_state.{getModuleConstantNamesWithGlobalStateImpl, getModuleConstantValuesWithGlobalStateImpl, getModuleConstantTypesWithGlobalStateImpl}
@@ -12,6 +15,8 @@ import codegen.ir_function_state.{getCurrentFunctionEmissionStateImpl, recordMov
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_module_function_identity.{g_moduleFunctionOwner}
 import typechecker.safety_mode.{moduleSafetyLevel}
+import typechecker.ownership_rules.{callerViewParameterConvention,
+    conventionTransfersOwnership}
 import codegen.ir_variable_gen.{findActiveVariableIndexImpl, shouldNullifyMovedArgumentSourceImpl, resolveMovedArgumentSourceNameImpl, shouldRecordMovedArgumentSourceImpl}
 import codegen.ir_optimization.{getNextRegFn}
 import typechecker.ownership_rules.{disjointnessCheckNeeded}
@@ -218,9 +223,8 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
     let floatParamParamIdxs = getFeatureFloatParamParamIdxsImpl()
     let moveOnlyClasses = getFeatureMoveOnlyClassesImpl()
     emitBorrowDisjointnessChecksState(ctx, output, funcName, arguments)
-    // Same rule as the checker (typechecker/ownership_rules.seen): an
-    // unannotated parameter borrows. A caller on the temporary unmigrated
-    // list keeps the older rule, where only borrow/ref parameters borrow.
+    // The default convention is decided only in
+    // typechecker/ownership_rules.seen; codegen passes it the declared word.
     var callerLevel = 0
     if g_moduleFunctionOwner != "" {
         callerLevel = moduleSafetyLevel(g_moduleFunctionOwner)
@@ -228,8 +232,37 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
     var argIdx = 0
     while argIdx < arguments.length() {
         let argExpr = arguments[argIdx]
-        let argReg = lowerExpression(ctx, argExpr)
-        let argType = inferLoweredExpressionType(ctx, argExpr)
+        // FEL-3121: a narrowed `T?` local passed to a T parameter passes the
+        // unwrapped handle; a T passed to a `T?` parameter is boxed.
+        let paramSeenType = paramSeenTypeImpl(funcName, argIdx)
+        let paramIsOption = narrowPayloadTypeImpl(paramSeenType) != ""
+        var argReg = ""
+        var argType = ""
+        if paramSeenType != "" and not paramIsOption {
+            argReg = narrowedValueRegWithGlobalStateImpl(output,
+                getFeatureRegBoxImpl(), varNames, varRegs, argExpr)
+            if argReg != "" {
+                argType = narrowedValueTypeWithGlobalStateImpl(varNames,
+                    varTypes, argExpr)
+            }
+        }
+        if argReg == "" {
+            argReg = lowerExpression(ctx, argExpr)
+            argType = inferLoweredExpressionType(ctx, argExpr)
+        }
+        let argIsNullLiteral = argReg == "0" or argReg == "null"
+        if paramIsOption and (argIsNullLiteral or
+            (narrowPayloadTypeImpl(argType) == "" and
+            argType != "" and argType != "Unknown" and
+            not argType.startsWith("Option"))) {
+            let boxedReg = coerceOptionStoreValueCoreImpl(output,
+                getFeatureRegBoxImpl(), paramSeenType, argType, argReg,
+                argExpr.kind, getGlobalStructNamesImpl())
+            if boxedReg != argReg {
+                argReg = boxedReg
+                argType = paramSeenType
+            }
+        }
         let argLlvmType = mapTypeState(argType)
         if enableDynBoxing and not argType.startsWith("dyn ") {
             let traitName = lookupDynParamTraitImpl(funcName, argIdx, dynParamFuncs)
@@ -248,14 +281,18 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
             dynParamFuncs, enableDynBoxing, enableFloatPromotion,
             floatParamFuncNames, floatParamParamIdxs)
 
+        dropNoteCallArgumentState(ctx, output, funcName, argIdx, argExpr,
+            argReg, argType, varNames, varTypes)
         let borrowKey = "|" + funcName + ":" + argIdx.toString() + "|"
-        var argumentBorrows = getFeatureFuncBorrowParamsImpl().contains(
-            borrowKey)
-        if not argumentBorrows and callerLevel != 0 {
-            let consumeKey = "|!" + funcName + ":" + argIdx.toString() + "|"
-            argumentBorrows = not getFeatureFuncBorrowParamsImpl().contains(
-                consumeKey)
+        let consumeKey = "|!" + funcName + ":" + argIdx.toString() + "|"
+        var declaredConvention = ""
+        if getFeatureFuncBorrowParamsImpl().contains(borrowKey) {
+            declaredConvention = "borrow"
+        } else if getFeatureFuncBorrowParamsImpl().contains(consumeKey) {
+            declaredConvention = "own"
         }
+        let argumentBorrows = not conventionTransfersOwnership(
+            callerViewParameterConvention(declaredConvention, callerLevel))
         if not argumentBorrows and shouldNullifyMovedArgumentSourceImpl(
             nullifyMovedSources, moveOnlyClasses, argType) {
 

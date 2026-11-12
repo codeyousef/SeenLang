@@ -1,0 +1,159 @@
+// Doubly linked list on links: insert and remove in the middle, traversal in
+// both directions. Removing the same node twice is harmless and a handle to a
+// removed node is stale, not dangling.
+import collections.pool.{Pool}
+import memory.link.{linkLiveCount}
+
+@linkable
+class Node {
+    var value: Int
+    var prev: Link<Node>?
+    var next: Link<Node>?
+}
+
+class NodeList {
+    var nodes: Pool<Node>
+    var head: Link<Node>?
+    var tail: Link<Node>?
+
+    fun pushBack(value: Int) r: Link<Node> {
+        let n = this.nodes.add(Node{ value: value, prev: this.tail, next: null })
+        if this.tail != null {
+            this.tail.next = n
+        } else {
+            this.head = n
+        }
+        this.tail = n
+        return n
+    }
+
+    fun insertAfter(at: Link<Node>, value: Int) r: Link<Node> {
+        let after = at.next
+        let n = this.nodes.add(Node{ value: value, prev: at, next: after })
+        at.next = n
+        if after != null {
+            after.prev = n
+        } else {
+            this.tail = n
+        }
+        return n
+    }
+
+    // Unlinks and frees `n`; returns its value, or -1 when `n` is not a live
+    // node of this list.
+    fun remove(n: Link<Node>) r: Int {
+        if not this.nodes.contains(n) {
+            return 0 - 1
+        }
+        let before = n.prev
+        let after = n.next
+        if before != null {
+            before.next = after
+        } else {
+            this.head = after
+        }
+        if after != null {
+            after.prev = before
+        } else {
+            this.tail = before
+        }
+        let value = n.value
+        this.nodes.destroy(n)
+        return value
+    }
+
+    fun forward() r: Int {
+        var sum = 0
+        var cur = this.head
+        while cur != null {
+            sum = (sum * 31 + cur.value) % 1000003
+            cur = cur.next
+        }
+        return sum
+    }
+
+    fun backward() r: Int {
+        var sum = 0
+        var cur = this.tail
+        while cur != null {
+            sum = (sum * 31 + cur.value) % 1000003
+            cur = cur.prev
+        }
+        return sum
+    }
+}
+
+fun main() r: Int {
+    let baseline = linkLiveCount()
+    let list = NodeList{ nodes: Pool<Node>.new(), head: null, tail: null }
+    let handles = Array<Link<Node>>()
+    var i = 1
+    while i <= 9 {
+        handles.push(list.pushBack(i))
+        i = i + 1
+    }
+    // Insert in the middle and at the tail.
+    let mid = list.insertAfter(handles[3], 100)
+    let last = list.insertAfter(list.tail, 200)
+
+    // Remove every third original node, the head and the inserted tail.
+    var removed = 0
+    i = 2
+    while i < 9 {
+        removed = removed + list.remove(handles[i])
+        i = i + 3
+    }
+    removed = removed + list.remove(handles[0])
+    removed = removed + list.remove(last)
+
+    // A second remove of the same node finds nothing to do.
+    let again = list.remove(handles[2])
+    var staleSeen = 0
+    if not handles[2].isAlive() {
+        staleSeen = staleSeen + 1
+    }
+    if not last.isAlive() {
+        staleSeen = staleSeen + 1
+    }
+    if mid.isAlive() {
+        staleSeen = staleSeen + 10
+    }
+
+    // Pool.remove hands ownership out as T?: a live node once, then null.
+    let spare = list.nodes.add(Node{ value: 77, prev: null, next: null })
+    let taken = list.nodes.remove(spare)
+    let takenAgain = list.nodes.remove(spare)
+    var removeChecks = 0
+    if taken.isSome() and takenAgain == null {
+        let owned = taken.unwrap()
+        if owned.value == 77 and spare.isAlive() {
+            removeChecks = 1
+        }
+        owned.free()
+        if not spare.isAlive() {
+            removeChecks = removeChecks + 1
+        }
+    }
+
+    let forward = list.forward()
+    let backward = list.backward()
+    let length = list.nodes.length()
+    let live = linkLiveCount() - baseline
+    println("forward={forward} backward={backward} removed={removed} again={again} length={length} live={live} stale={staleSeen}")
+
+    list.nodes.dispose()
+    let leaked = linkLiveCount() - baseline
+    handles.free()
+    list.nodes.free()
+    list.free()
+
+    let checksum = forward * 7 + backward * 3 + removed * 1000 + length * 100 + staleSeen
+    println("checksum={checksum}")
+    if checksum == 9000894 and again == 0 - 1 and live == 6 and leaked == 0 and
+        removeChecks == 2 {
+        println("PASS")
+        return 0
+    }
+    println("FAIL")
+    return 1
+}

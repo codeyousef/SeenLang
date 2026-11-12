@@ -114,7 +114,7 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
     var closed: Bool
 
     static fun create(executor: MultithreadExecutor<ReadyIoJob<T>>, capacity: Int)
-        r: Result<AsyncEventLoop<T>, AsyncError> {
+        r: Result<AsyncEventLoop<T>, AsyncError> { unsafe {
         if capacity <= 0 or capacity > 1048576 {
             return Err<AsyncEventLoop<T>, AsyncError>(executorFailure(2 as Int32, "io.create", 0 as UInt64))
         }
@@ -161,7 +161,7 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
             return Err<AsyncEventLoop<T>, AsyncError>(executorFailure(status, "io.create", 0 as UInt64))
         }
         return Ok<AsyncEventLoop<T>, AsyncError>(reactor)
-    }
+    } }
 
     fun matches(registration: AsyncIoRegistration) r: Bool {
         let slot = registration.slot
@@ -328,7 +328,7 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
         return 0 as Int32
     }
 
-    fun pollOnce(maxEvents: Int, context: AsyncOperationContext) r: Result<Int, AsyncError> {
+    fun pollOnce(maxEvents: Int, context: AsyncOperationContext) r: Result<Int, AsyncError> { unsafe {
         let valid = validateAsyncContext(context, "io.poll", 0 as UInt64)
         if valid.isErr() {
             let error = valid.unwrapErr(); valid.releaseContainer(); return Err<Int, AsyncError>(error)
@@ -399,7 +399,7 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
         }
         after.releaseContainer()
         return Ok<Int, AsyncError>(count as Int)
-    }
+    } }
 
     // Admission failure retains the ready job and its descriptor for retry.
     // Success transfers both to the executor join handle; it must be reaped.
@@ -437,7 +437,7 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
         var status = 0 as Int32
         if this.native >= (0 as Int64) or this.wake >= (0 as Int64) {
             var native = this.native; var wake = this.wake
-            status = seen_async_readiness_close(&native, &wake)
+            unsafe { status = seen_async_readiness_close(&native, &wake) }
             this.native = native; this.wake = wake
         }
         if status != (0 as Int32) {

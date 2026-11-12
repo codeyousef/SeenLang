@@ -2,12 +2,16 @@
 
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
+import codegen.ir_drop_glue.{dropGlueActive}
+import codegen.ir_autofree_state.{dropStringTakeValueState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
-import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalStructLayoutsImpl, getGlobalStructSizesImpl, getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl}
+import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalStructLayoutsImpl, getGlobalStructSizesImpl, getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl, narrowPayloadTypeImpl}
 import codegen.ir_codegen_type_state.{isClassHandleLikeTypeState, isClassTypeState, isDataTypeState, mapTypeState}
 import codegen.ir_expr_type_driver.{inferExpressionTypeState}
 import codegen.ir_field_lookup_state.{getFieldInfoState, getFieldTypeState}
-import codegen.ir_field_lookup_state.{getSeenFieldTypeState}
+import codegen.ir_field_lookup_state.{getSeenFieldTypeState, classFieldDefaultMethodState}
+import codegen.ir_field_lookup_state.{beginConstructionFieldRefsState, endConstructionFieldRefsState, recordConstructionFieldRefState}
+import codegen.ir_codegen_global_state.{getGlobalStructFieldNamesImpl}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
 import codegen.ir_optimization.{getNextRegFn, splitPipe}
@@ -17,7 +21,12 @@ import codegen.ir_type_info.{g_resolvedFieldIndex, g_resolvedFieldTypeCode, deco
 import codegen.ir_type_layout.{getLlvmTypeSizeImpl, computeStructSizeFromLayoutImpl}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl, eraseFloatingWordImpl}
 import codegen.ir_assignment_gen.{coerceMethodCallHandleAssignmentImpl}
+import codegen.ir_assignment_coerce.{coerceOptionStoreValueCoreImpl}
 import codegen.type_registry_core.{findStructReg}
+import codegen.ir_assignment_coerce.{optionStoreInnerTypeCoreImpl, coerceOptionStoreValueCoreImpl}
+import codegen.ir_declarations.{emitNoneConstructorImpl}
+import codegen.ir_option_constructor_state.{emitTypedSomeConstructorState}
+import codegen.ir_link_gen.{isLinkableClassName, emitLinkableAllocation}
 
 fun inferStructLiteralFieldTypeFromValueExprState(
     valueExpr: ParserExpressionNode, varNames: Array<String>,
@@ -81,6 +90,16 @@ fun resolveStructLiteralLayoutInfoState(expr: ParserExpressionNode,
 
     if structIdx >= 0 {
         var structSize = getGlobalStructSizesImpl()[structIdx]
+        // The registered size counts every field as one word; a vector or
+        // other wide field makes the aligned layout larger. Allocate the
+        // larger of the two, as the constructor path does, so the field
+        // stores never run past the object.
+        let alignedSize = computeStructSizeFromLayoutImpl(
+            getGlobalStructLayoutsImpl()[structIdx], getGlobalStructNamesImpl(),
+            getGlobalStructLayoutsImpl(), getGlobalStructSizesImpl())
+        if alignedSize > structSize {
+            structSize = alignedSize
+        }
         if structSize < 8 {
             structSize = 8
         }
@@ -124,6 +143,11 @@ fun allocateStructLiteralStorageState(output: StringBuilder,
     }
     output.append("  ; escape-analysis: heap-to-stack candidate (" +
         structSize.toString() + " bytes)\n")
+    if dropGlueActive() {
+        // Fields a literal leaves out must read as "no value" to drop glue.
+        output.append("  call void @llvm.memset.p0.i64(ptr " + mallocReg +
+            ", i8 0, i64 " + structSize.toString() + ", i1 false)\n")
+    }
     return mallocReg
 }
 
@@ -190,6 +214,177 @@ fun resolveStructLiteralFieldValueState(ctx: CodegenLoweringContext,
     return valueReg
 }
 
+// A T? field holds an Option box like every other T? slot. Struct literals
+// used to store the raw value (or 0 for null), which every reader then
+// misread as a box: a segfault or a wrong value for any program. Box the
+// value here: null is None, a class, generic instance, array or Int value is
+// Some(value), an expression already of an Option type is stored as is.
+// For a field whose payload is a generic parameter (item: T?) the payload
+// type is the value's type. Other payload types are left unchanged.
+fun boxOptionLiteralFieldState(ctx: CodegenLoweringContext,
+    output: StringBuilder, structName: String, fieldName: String,
+    value: ParserExpressionNode, fieldReg: String) r: String {
+
+    let optionFieldType = getSeenFieldTypeState(structName, fieldName)
+    var inner = optionStoreInnerTypeCoreImpl(optionFieldType)
+    if inner == "" and optionFieldType.endsWith("?") {
+        inner = optionFieldType.substring(0, optionFieldType.length() - 1)
+    }
+    if inner == "" { return fieldReg }
+    let valueName = value.variableName
+    let isNull = (value.kind == "Variable" or value.kind == "VarExpr") and
+        (valueName == "null" or
+        (valueName == "" and value.literalValue == "null"))
+    if isNull {
+        return emitNoneConstructorImpl(output, getFeatureRegBoxImpl())
+    }
+    let valueType = inferLoweredExpressionType(ctx, value)
+    if valueType.startsWith("Option") or valueType.endsWith("?") or
+        valueType == "" or valueType == "Unknown" {
+        return fieldReg
+    }
+    var payloadType = inner
+    var innerBase = inner
+    let innerOpen = inner.indexOf("<")
+    if innerOpen > 0 { innerBase = inner.substring(0, innerOpen) }
+    let innerIsClass = findStructReg(innerBase,
+        getGlobalStructNamesImpl()) >= 0
+    let innerIsBuiltin = inner == "Int" or inner == "String" or
+        inner == "Bool" or inner == "Float" or inner == "Char" or
+        inner.startsWith("Array<")
+    if not innerIsClass and not innerIsBuiltin and not inner.contains("<") {
+        // Generic parameter: the value's own type is the payload.
+        payloadType = valueType
+    }
+    var payloadBase = payloadType
+    let payloadOpen = payloadType.indexOf("<")
+    if payloadOpen > 0 { payloadBase = payloadType.substring(0, payloadOpen) }
+    if payloadType == "Int" {
+        return emitTypedSomeConstructorState(output, getFeatureRegBoxImpl(),
+            fieldReg, "Int", 0)
+    }
+    if payloadType.startsWith("Array<") {
+        return coerceOptionStoreValueCoreImpl(output, getFeatureRegBoxImpl(),
+            "Option<" + payloadType + ">", valueType, fieldReg, value.kind,
+            getGlobalStructNamesImpl())
+    }
+    if findStructReg(payloadBase, getGlobalStructNamesImpl()) >= 0 and
+        not isDataTypeState(payloadType) {
+        return coerceOptionStoreValueCoreImpl(output, getFeatureRegBoxImpl(),
+            "Option<" + payloadType + ">", valueType, fieldReg, value.kind,
+            getGlobalStructNamesImpl())
+    }
+    return fieldReg
+}
+
+fun structLiteralNamesFieldState(expr: ParserExpressionNode,
+    fieldName: String) r: Bool {
+
+    var argIdx = 0
+    while argIdx < expr.arguments.length() {
+        if expr.arguments[argIdx].variableName == fieldName {
+            return true
+        }
+        argIdx = argIdx + 1
+    }
+    return false
+}
+
+fun structLiteralOmitsFieldsState(expr: ParserExpressionNode,
+    structIdx: Int) r: Bool {
+
+    if structIdx < 0 {
+        return false
+    }
+    let fieldNamesText = getGlobalStructFieldNamesImpl()[structIdx]
+    let total = fieldNamesText.length()
+    var start = 0
+    while start < total {
+        var stop = fieldNamesText.indexOf(",", start)
+        if stop < 0 {
+            stop = total
+        }
+        let fieldName = fieldNamesText.substring(start, stop)
+        if fieldName != "" {
+            if not structLiteralNamesFieldState(expr, fieldName) {
+                return true
+            }
+        }
+        start = stop + 1
+    }
+    return false
+}
+
+// Static call `Class.__seen_default_<field>(earlier fields...)` that yields
+// a field default; the parser gives the method one parameter per earlier
+// field, read back through "__seen_field_ref" nodes.
+fun makeFieldDefaultCallState(className: String, methodName: String,
+    fieldIndex: Int, fieldNamesText: String) r: ParserExpressionNode {
+
+    let defaultCall = ParserExpressionNode.new()
+    defaultCall.kind = "MethodCall"
+    defaultCall.literalValue = className
+    defaultCall.variableName = methodName
+    defaultCall.callee = methodName
+    let total = fieldNamesText.length()
+    var start = 0
+    var position = 0
+    while start < total and position < fieldIndex {
+        var stop = fieldNamesText.indexOf(",", start)
+        if stop < 0 {
+            stop = total
+        }
+        let earlierName = fieldNamesText.substring(start, stop)
+        if earlierName != "" and not earlierName.startsWith("@") {
+            let fieldRef = ParserExpressionNode.new()
+            fieldRef.kind = "__seen_field_ref"
+            fieldRef.variableName = earlierName
+            fieldRef.literalType = getSeenFieldTypeState(className, earlierName)
+            defaultCall.arguments.push(fieldRef)
+        }
+        position = position + 1
+        start = stop + 1
+    }
+    return defaultCall
+}
+
+// Fields omitted from `Class{...}` that declare a default get
+// `field: Class.__seen_default_field()`. The rewrite is idempotent.
+fun appendStructLiteralFieldDefaultsState(expr: ParserExpressionNode,
+    structName: String, structIdx: Int) r: Void {
+
+    if structIdx < 0 {
+        return
+    }
+    let fieldNamesText = getGlobalStructFieldNamesImpl()[structIdx]
+    let total = fieldNamesText.length()
+    var start = 0
+    var fieldPos = 0
+    while start < total {
+        var stop = fieldNamesText.indexOf(",", start)
+        if stop < 0 {
+            stop = total
+        }
+        let fieldName = fieldNamesText.substring(start, stop)
+        if fieldName != "" {
+            if not structLiteralNamesFieldState(expr, fieldName) {
+                let methodName = classFieldDefaultMethodState(structName,
+                    fieldName)
+                if methodName != "" {
+                    let defaultField = ParserExpressionNode.new()
+                    defaultField.kind = "StructField"
+                    defaultField.variableName = fieldName
+                    defaultField.operands.push(makeFieldDefaultCallState(
+                        structName, methodName, fieldPos, fieldNamesText))
+                    expr.arguments.push(defaultField)
+                }
+            }
+        }
+        fieldPos = fieldPos + 1
+        start = stop + 1
+    }
+}
+
 fun generateStructLiteralState(ctx: CodegenLoweringContext,
     output: StringBuilder, expr: ParserExpressionNode,
     varNames: Array<String>, varTypes: Array<String>,
@@ -197,11 +392,26 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
 
     let structName = expr.literalType
     let structIdx = findStructReg(structName, getGlobalStructNamesImpl())
+    appendStructLiteralFieldDefaultsState(expr, structName, structIdx)
+    beginConstructionFieldRefsState()
     let layoutInfo = splitPipe(resolveStructLiteralLayoutInfoState(expr,
         structName, structIdx, varNames, varTypes, stringConstants))
     let structSize = layoutInfo[0].toInt()
     let structLayout = layoutInfo[1]
-    let mallocReg = allocateStructLiteralStorageState(output, structSize)
+    var mallocReg: String = ""
+    if isLinkableClassName(structName) {
+        // @linkable objects live in the link allocator (design 3.6, L2).
+        mallocReg = emitLinkableAllocation(output, getFeatureRegBoxImpl(),
+            structSize, structLayout)
+    } else {
+        mallocReg = allocateStructLiteralStorageState(output, structSize)
+    }
+    // Pool memory is recycled; a literal that leaves fields out must not
+    // expose stale bytes in them.
+    if structLiteralOmitsFieldsState(expr, structIdx) {
+        output.append("  call void @llvm.memset.p0.i64(ptr " + mallocReg +
+            ", i8 0, i64 " + structSize.toString() + ", i1 false)\n")
+    }
 
     var slFieldRegs = Array<String>()
     var slFieldTypes = Array<String>()
@@ -215,8 +425,13 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
             varNames, varTypes, stringConstants))
         let fieldType = fieldInfo[0]
         let gepIndex = fieldInfo[1].toInt()
+        var literalFieldBoxed = false
         var fieldReg = resolveStructLiteralFieldValueState(ctx, structName,
             structIdx, fieldName, fieldExpr)
+        if fieldExpr.operands.length() > 0 {
+            recordConstructionFieldRefState(fieldName, fieldReg,
+                inferLoweredExpressionType(ctx, fieldExpr.operands[0]))
+        }
         if fieldExpr.operands.length() > 0 {
             let fieldValueExpr = fieldExpr.operands[0]
             if fieldValueExpr.kind == "StructLiteral" and
@@ -231,25 +446,60 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
                     fieldValueExpr)
                 let rawFieldReg = fieldReg
                 let fieldValueLlvmType = mapTypeState(fieldValueSeenType)
-                let semanticFieldType = mapTypeState(
-                    getSeenFieldTypeState(structName, fieldName))
-                if fieldType == "i64" and
-                    (semanticFieldType == "double" or semanticFieldType == "float") {
-                    let scalar = coerceValueForLlvmTargetImpl(output,
-                        getFeatureRegBoxImpl(), semanticFieldType,
-                        fieldValueSeenType, fieldValueLlvmType, fieldReg)
-                    fieldReg = eraseFloatingWordImpl(output,
-                        getFeatureRegBoxImpl(), semanticFieldType, scalar)
-                } else {
-                    fieldReg = coerceValueForLlvmTargetImpl(output,
-                        getFeatureRegBoxImpl(), fieldType, fieldValueSeenType,
-                        fieldValueLlvmType, fieldReg)
+                let fieldSeenType = getSeenFieldTypeState(structName, fieldName)
+                let semanticFieldType = mapTypeState(fieldSeenType)
+                // FEL-3121: one representation rule for `T?` fields, shared
+                // with assignments, arguments and returns: a T is boxed and
+                // null becomes a None box.
+                var boxedIntoOption = false
+                if narrowPayloadTypeImpl(fieldSeenType) != "" and
+                    (rawFieldReg == "0" or rawFieldReg == "null" or
+                    (narrowPayloadTypeImpl(fieldValueSeenType) == "" and
+                    not fieldValueSeenType.startsWith("Option"))) {
+                    let boxedReg = coerceOptionStoreValueCoreImpl(output,
+                        getFeatureRegBoxImpl(), fieldSeenType,
+                        fieldValueSeenType, rawFieldReg, fieldValueExpr.kind,
+                        getGlobalStructNamesImpl())
+                    if boxedReg != rawFieldReg {
+                        fieldReg = boxedReg
+                        boxedIntoOption = true
+                        literalFieldBoxed = true
+                    }
                 }
-                fieldReg = coerceMethodCallHandleAssignmentImpl(output,
-                    getFeatureRegBoxImpl(), fieldType, fieldValueSeenType,
-                    rawFieldReg, fieldValueExpr.kind, fieldReg,
-                    getGlobalStructNamesImpl())
+                // A boxed `T?` handle is stored as is.
+                if not boxedIntoOption {
+                    if fieldType == "i64" and
+                        (semanticFieldType == "double" or semanticFieldType == "float") {
+                        let scalar = coerceValueForLlvmTargetImpl(output,
+                            getFeatureRegBoxImpl(), semanticFieldType,
+                            fieldValueSeenType, fieldValueLlvmType, fieldReg)
+                        fieldReg = eraseFloatingWordImpl(output,
+                            getFeatureRegBoxImpl(), semanticFieldType, scalar)
+                    } else {
+                        fieldReg = coerceValueForLlvmTargetImpl(output,
+                            getFeatureRegBoxImpl(), fieldType,
+                            fieldValueSeenType, fieldValueLlvmType, fieldReg)
+                    }
+                    fieldReg = coerceMethodCallHandleAssignmentImpl(output,
+                        getFeatureRegBoxImpl(), fieldType, fieldValueSeenType,
+                        rawFieldReg, fieldValueExpr.kind, fieldReg,
+                        getGlobalStructNamesImpl())
+                }
+                if fieldType == "%SeenString" and
+                    fieldValueSeenType == "String" {
+                    // The new object keeps the String (E6).
+                    fieldReg = dropStringTakeValueState(output,
+                        fieldValueExpr, fieldReg)
+                }
             }
+        }
+        // Integration: nulls' FEL-3121 boxing above is authoritative for
+        // `T?` fields; drop's literal boxing only handles what it declined
+        // (generic `T?` fields), so a value is never boxed twice.
+        if fieldExpr.operands.length() > 0 and fieldType == "i64" and
+            structIdx >= 0 and not literalFieldBoxed {
+            fieldReg = boxOptionLiteralFieldState(ctx, output, structName,
+                fieldName, fieldExpr.operands[0], fieldReg)
         }
         slFieldRegs.push(fieldReg)
         slFieldTypes.push(fieldType)
@@ -257,6 +507,7 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
         fieldIdx = fieldIdx + 1
     }
 
+    endConstructionFieldRefsState()
     emitStructFieldStoresImpl(output, getFeatureRegBoxImpl(), structLayout,
         mallocReg, slFieldRegs, slFieldTypes, slGepIndices)
 

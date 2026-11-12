@@ -1,0 +1,115 @@
+// Entity list where entities refer to each other and some are destroyed in
+// the middle of an iteration. A destroyed target is detected, never read.
+import collections.pool.{Pool}
+import memory.link.{linkLiveCount}
+
+@linkable
+class Entity {
+    var id: Int
+    var hp: Int
+    var attack: Int
+    var kills: Int
+    var target: Link<Entity>?
+}
+
+class World {
+    var entities: Pool<Entity>
+    var destroyed: Int
+
+    // One round: every living entity hits its target; an entity whose hp
+    // reaches zero is destroyed at once, while the round is still running.
+    fun tick() r: Int {
+        var hits = 0
+        let snapshot = this.entities.links()
+        for e in snapshot {
+            if e.isAlive() {
+                if e.target != null and e.target.isAlive() {
+                    let victim = e.target
+                    victim.hp = victim.hp - e.attack
+                    hits = hits + 1
+                    if victim.hp <= 0 {
+                        e.kills = e.kills + 1
+                        // Take over the victim's target before it goes.
+                        e.target = victim.target
+                        this.entities.destroy(victim)
+                        this.destroyed = this.destroyed + 1
+                    }
+                } else {
+                    e.target = this.pickTarget(e)
+                }
+            }
+        }
+        snapshot.free()
+        return hits
+    }
+
+    // The living entity with the largest id other than `seeker`, or null.
+    fun pickTarget(seeker: Link<Entity>) r: Link<Entity>? {
+        var best: Link<Entity>? = null
+        var bestId = 0 - 1
+        var i = 0
+        while i < this.entities.length() {
+            let candidate = this.entities.linkAt(i)
+            if candidate != seeker and candidate.id > bestId {
+                best = candidate
+                bestId = candidate.id
+            }
+            i = i + 1
+        }
+        return best
+    }
+}
+
+fun main() r: Int {
+    let baseline = linkLiveCount()
+    let world = World{ entities: Pool<Entity>.new(), destroyed: 0 }
+    let n = 8
+    let ids = Array<Link<Entity>>()
+    var i = 0
+    while i < n {
+        ids.push(world.entities.add(Entity{ id: i, hp: 30 + i * 7, attack: 6 + (i * 5) % 9, kills: 0, target: null }))
+        i = i + 1
+    }
+    i = 0
+    while i < n {
+        ids[i].target = ids[(i + 3) % n]
+        i = i + 1
+    }
+
+    var hits = 0
+    var rounds = 0
+    while rounds < 14 and world.entities.length() > 1 {
+        hits = hits + world.tick()
+        rounds = rounds + 1
+    }
+
+    var survivors = 0
+    var total = 0
+    var stale = 0
+    for e in ids {
+        if e.isAlive() {
+            survivors = survivors + 1
+            total = total + (e.hp + 100) * (e.id + 1) + e.kills * 1000
+        } else {
+            stale = stale + 1
+        }
+    }
+    let live = linkLiveCount() - baseline
+    let destroyed = world.destroyed
+    println("rounds={rounds} hits={hits} survivors={survivors} destroyed={destroyed} total={total} live={live} stale={stale}")
+
+    world.entities.dispose()
+    let leaked = linkLiveCount() - baseline
+    ids.free()
+    world.entities.free()
+    world.free()
+
+    let checksum = total * 1000 + hits * 10 + survivors
+    println("checksum={checksum}")
+    if checksum == 3112421 and live == survivors and survivors + destroyed == 8 and stale == destroyed and leaked == 0 {
+        println("PASS")
+        return 0
+    }
+    println("FAIL")
+    return 1
+}
