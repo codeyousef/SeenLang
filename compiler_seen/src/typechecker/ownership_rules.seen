@@ -20,6 +20,7 @@
 // Parameter conventions are the registry words: "borrow", "ref", "own",
 // "move", or "" for an unannotated parameter.
 
+import str.string.{StringBuilder}
 import parser.real_parser.{ParserExpressionNode}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 
@@ -554,19 +555,28 @@ fun conventionForResult(canonical: String, declared: String) r: String {
 // one "L<TAB>class" line per linkable class: how the isolated semantic
 // coordinator hands the solved table back to the compile process.
 fun conventionTableText() r: String {
-    var text = ""
+    // One builder, not `text = text + ...`: the compiler's own runtime keeps
+    // every intermediate String, so concatenating 8068 slots in a self-build
+    // grew past the 16 GiB build cap (quadratic copies).
+    let text = StringBuilder.new()
     var i = 0
     while i < g_conventionKeys.length() {
-        text = text + g_conventionKeys[i] + "\t" + g_conventionWords[i] +
-            "\t" + g_conventionReasons[i] + "\n"
+        text.append(g_conventionKeys[i])
+        text.append("\t")
+        text.append(g_conventionWords[i])
+        text.append("\t")
+        text.append(g_conventionReasons[i])
+        text.append("\n")
         i = i + 1
     }
     i = 0
     while i < g_conventionLinkable.length() {
-        text = text + "L\t" + g_conventionLinkable[i] + "\n"
+        text.append("L\t")
+        text.append(g_conventionLinkable[i])
+        text.append("\n")
         i = i + 1
     }
-    return text
+    return text.toString()
 }
 
 // Replace the table by one written with conventionTableText.
