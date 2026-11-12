@@ -615,9 +615,19 @@ fun sysvIsFloating(t: String) r: Bool {
 fun sysvPlan(sig: W64Signature, names: Array<String>,
     bodies: Array<String>) r: String {
 
+    return stringAbiPlan(sig, names, bodies, false)
+}
+
+// AArch64 (AAPCS64, Linux and Apple): clang passes and returns a 16-byte
+// composite as [2 x i64] whatever registers remain ("a" argument, "q"
+// result); the data pointer travels as an i64.
+fun stringAbiPlan(sig: W64Signature, names: Array<String>,
+    bodies: Array<String>, aarch64: Bool) r: String {
+
     var plan = "n"
     if sysvIsPair(sig.returnType, names, bodies) {
         plan = "p"
+        if aarch64 { plan = "q" }
     } else {
         if sysvIsNonScalar(sig.returnType) { return "" }
     }
@@ -628,7 +638,9 @@ fun sysvPlan(sig: W64Signature, names: Array<String>,
         if param == "..." { return "" }
         let pt = w64ParamType(param)
         if sysvIsPair(pt, names, bodies) {
-            if intRegs >= 2 {
+            if aarch64 {
+                plan = plan + "a"
+            } else if intRegs >= 2 {
                 plan = plan + "s"
                 intRegs = intRegs - 2
             } else {
@@ -647,11 +659,12 @@ fun sysvPlan(sig: W64Signature, names: Array<String>,
 }
 
 fun sysvPlanNeeded(plan: String) r: Bool {
-    return plan.startsWith("p") or plan.contains("s") or plan.contains("b")
+    return plan.startsWith("p") or plan.startsWith("q") or plan.contains("s") or
+        plan.contains("b") or plan.contains("a")
 }
 
 fun sysvCandidates(lines: Array<String>, names: Array<String>,
-    bodies: Array<String>) r: String {
+    bodies: Array<String>, aarch64: Bool) r: String {
 
     var result = "|"
     var i = 0
@@ -664,7 +677,7 @@ fun sysvCandidates(lines: Array<String>, names: Array<String>,
                 w64HasWord(sig.prefix, "available_externally"))
             if sig.keyword != "" and external and
                 not sig.name.startsWith("llvm.") {
-                if sysvPlanNeeded(sysvPlan(sig, names, bodies)) {
+                if sysvPlanNeeded(stringAbiPlan(sig, names, bodies, aarch64)) {
                     result = result + sig.name + "|"
                 }
             }
@@ -676,6 +689,7 @@ fun sysvCandidates(lines: Array<String>, names: Array<String>,
 
 fun sysvCReturn(sig: W64Signature, plan: String) r: String {
     if plan.startsWith("p") { return "{ i64, ptr }" }
+    if plan.startsWith("q") { return "[2 x i64]" }
     return sig.returnType
 }
 
@@ -695,6 +709,9 @@ fun sysvCParams(sig: W64Signature, plan: String, named: Bool) r: String {
             if named { piece = piece + " " + a + ".1" }
         } else if kind == "b" {
             piece = "ptr byval(" + pt + ") align 8"
+            if named { piece = piece + " " + a }
+        } else if kind == "a" {
+            piece = "[2 x i64]"
             if named { piece = piece + " " + a }
         } else {
             piece = pt
@@ -735,6 +752,17 @@ fun sysvEmitDeclare(sig: W64Signature, plan: String, out: StringBuilder)
             body.append("  " + a + ".1 = extractvalue " + pt + " " + a +
                 ", 1\n")
             arg = "i64 " + a + ".0, ptr " + a + ".1"
+        } else if kind == "a" {
+            body.append("  " + a + ".0 = extractvalue " + pt + " " + a +
+                ", 0\n")
+            body.append("  " + a + ".1 = extractvalue " + pt + " " + a +
+                ", 1\n")
+            body.append("  " + a + ".i = ptrtoint ptr " + a + ".1 to i64\n")
+            body.append("  " + a + ".x0 = insertvalue [2 x i64] undef, i64 " +
+                a + ".0, 0\n")
+            body.append("  " + a + ".x = insertvalue [2 x i64] " + a +
+                ".x0, i64 " + a + ".i, 1\n")
+            arg = "[2 x i64] " + a + ".x"
         } else if kind == "b" {
             body.append("  " + a + ".m = alloca " + pt + ", align 8\n")
             body.append("  store " + pt + " " + a + ", ptr " + a +
@@ -746,7 +774,15 @@ fun sysvEmitDeclare(sig: W64Signature, plan: String, out: StringBuilder)
         i = i + 1
     }
     let callee = " @" + sig.name + "(" + args + ")\n"
-    if plan.startsWith("p") {
+    if plan.startsWith("q") {
+        body.append("  %sv.r = call [2 x i64]" + callee)
+        body.append("  %sv.r0 = extractvalue [2 x i64] %sv.r, 0\n")
+        body.append("  %sv.ri = extractvalue [2 x i64] %sv.r, 1\n")
+        body.append("  %sv.r1 = inttoptr i64 %sv.ri to ptr\n")
+        body.append("  %sv.v0 = insertvalue " + retType + " undef, i64 %sv.r0, 0\n")
+        body.append("  %sv.v1 = insertvalue " + retType + " %sv.v0, ptr %sv.r1, 1\n")
+        body.append("  ret " + retType + " %sv.v1\n")
+    } else if plan.startsWith("p") {
         body.append("  %sv.r = call { i64, ptr }" + callee)
         body.append("  %sv.r0 = extractvalue { i64, ptr } %sv.r, 0\n")
         body.append("  %sv.r1 = extractvalue { i64, ptr } %sv.r, 1\n")
@@ -789,6 +825,15 @@ fun sysvEmitWrapper(sig: W64Signature, plan: String, out: StringBuilder)
             body.append("  " + a + ".v = load " + pt + ", ptr " + a +
                 ", align 8\n")
             arg = pt + " " + a + ".v"
+        } else if kind == "a" {
+            body.append("  " + a + ".0 = extractvalue [2 x i64] " + a + ", 0\n")
+            body.append("  " + a + ".i = extractvalue [2 x i64] " + a + ", 1\n")
+            body.append("  " + a + ".1 = inttoptr i64 " + a + ".i to ptr\n")
+            body.append("  " + a + ".v0 = insertvalue " + pt + " undef, i64 " +
+                a + ".0, 0\n")
+            body.append("  " + a + ".v = insertvalue " + pt + " " + a +
+                ".v0, ptr " + a + ".1, 1\n")
+            arg = pt + " " + a + ".v"
         }
         if args.length() > 0 { args = args + ", " }
         args = args + arg
@@ -800,7 +845,14 @@ fun sysvEmitWrapper(sig: W64Signature, plan: String, out: StringBuilder)
         body.append("  ret void\n")
     } else {
         body.append("  %sv.r = call " + retType + callee)
-        if plan.startsWith("p") {
+        if plan.startsWith("q") {
+            body.append("  %sv.r0 = extractvalue " + retType + " %sv.r, 0\n")
+            body.append("  %sv.r1 = extractvalue " + retType + " %sv.r, 1\n")
+            body.append("  %sv.ri = ptrtoint ptr %sv.r1 to i64\n")
+            body.append("  %sv.c0 = insertvalue [2 x i64] undef, i64 %sv.r0, 0\n")
+            body.append("  %sv.c1 = insertvalue [2 x i64] %sv.c0, i64 %sv.ri, 1\n")
+            body.append("  ret [2 x i64] %sv.c1\n")
+        } else if plan.startsWith("p") {
             body.append("  %sv.r0 = extractvalue " + retType + " %sv.r, 0\n")
             body.append("  %sv.r1 = extractvalue " + retType + " %sv.r, 1\n")
             body.append("  %sv.c0 = insertvalue { i64, ptr } undef, i64 %sv.r0, 0\n")
@@ -818,6 +870,14 @@ fun sysvEmitWrapper(sig: W64Signature, plan: String, out: StringBuilder)
 }
 
 fun lowerSysVStringAbi(ir: String) r: String {
+    return lowerStringAbi(ir, false)
+}
+
+fun lowerAArch64StringAbi(ir: String) r: String {
+    return lowerStringAbi(ir, true)
+}
+
+fun lowerStringAbi(ir: String, aarch64: Bool) r: String {
     let lines = Array<String>()
     let names = Array<String>()
     let bodies = Array<String>()
@@ -836,7 +896,7 @@ fun lowerSysVStringAbi(ir: String) r: String {
         lines.push(line)
         pos = lineEnd + 1
     }
-    let candidates = sysvCandidates(lines, names, bodies)
+    let candidates = sysvCandidates(lines, names, bodies, aarch64)
     if candidates == "|" { return ir }
     let out = StringBuilder.new()
     var i = 0
@@ -847,7 +907,7 @@ fun lowerSysVStringAbi(ir: String) r: String {
             let sig = w64ParseHeader(line)
             if sig.keyword != "" and candidates.contains("|" + sig.name + "|") {
                 handled = true
-                let plan = sysvPlan(sig, names, bodies)
+                let plan = stringAbiPlan(sig, names, bodies, aarch64)
                 if sig.keyword == "declare" {
                     sysvEmitDeclare(sig, plan, out)
                 } else {
@@ -877,6 +937,9 @@ fun writeTargetModuleIrImpl(output: StringBuilder, path: String) r: Bool {
     }
     if triple.startsWith("x86_64") {
         return writeText(path, lowerSysVStringAbi(output.toString()))
+    }
+    if triple.startsWith("aarch64") or triple.startsWith("arm64") {
+        return writeText(path, lowerAArch64StringAbi(output.toString()))
     }
     return output.writeToFile(path)
 }
