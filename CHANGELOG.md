@@ -681,6 +681,10 @@ Foundations**.
   declaration that follows it in the file.
 - A struct literal that leaves out fields no longer exposes stale memory in
   them; the omitted fields start zeroed.
+- Compound assignment to a field or element (`p.y += 1`, `a[i] -= 2`,
+  `flags |= 4` on a field) silently did nothing; it now updates the target.
+- Struct literals of types named in scripts without letter case (Arabic,
+  Chinese, Japanese, ...), such as `نقطة{x: 2, y: 3}`, are recognised.
 
 - Serial `--no-fork` builds of large graphs no longer keep every module's AST
   in the compiler (FEL-3110). The runtime does not collect ASTs, so Pass 1b and
