@@ -641,7 +641,9 @@ void seen_panic_overflow_kind(int64_t kind, int64_t left, int64_t right);
 
 // One growable contiguous byte buffer. `parts` is a byte array
 // (element_size == 1) whose len is the authoritative length and whose cap is
-// the reserved byte count; totalLength mirrors len after every runtime call.
+// the allocation size; the bytes start 32 bytes in, behind an 8-byte word
+// holding the non-owning view marker INT64_MIN + 2. totalLength mirrors len
+// after every runtime call.
 // The 16-byte shape is fixed: compiled Seen code allocates and reads it.
 typedef struct {
     SeenArray* parts;
