@@ -32,6 +32,28 @@ fun generateClosureState(ctx: CodegenLoweringContext,
         paramIdx = paramIdx + 1
     }
 
+    // The closure is lowered as a separate function that reuses the binding
+    // tables from index 0; keep the enclosing function's bindings intact so
+    // locals declared before the lambda stay visible after it.
+    let savedBindingNames = Array<String>()
+    let savedBindingRegs = Array<String>()
+    let savedBindingTypes = Array<String>()
+    var savedBindingIdx = 0
+    while savedBindingIdx < varNames.length() {
+        savedBindingNames.push(varNames[savedBindingIdx])
+        if savedBindingIdx < varRegs.length() {
+            savedBindingRegs.push(varRegs[savedBindingIdx])
+        } else {
+            savedBindingRegs.push("")
+        }
+        if savedBindingIdx < varTypes.length() {
+            savedBindingTypes.push(varTypes[savedBindingIdx])
+        } else {
+            savedBindingTypes.push("")
+        }
+        savedBindingIdx = savedBindingIdx + 1
+    }
+
     let clSavedState = beginLoweringNestedScratch(ctx, "Int")
     let nestedOutput = getSharedCodegenState().output
 
@@ -84,6 +106,19 @@ fun generateClosureState(ctx: CodegenLoweringContext,
     let definition = nestedOutput.toString()
 
     restoreLoweringNestedScratch(ctx, clSavedState)
+    var restoreBindingIdx = 0
+    while restoreBindingIdx < savedBindingNames.length() {
+        if restoreBindingIdx < varNames.length() {
+            varNames[restoreBindingIdx] = savedBindingNames[restoreBindingIdx]
+        }
+        if restoreBindingIdx < varRegs.length() {
+            varRegs[restoreBindingIdx] = savedBindingRegs[restoreBindingIdx]
+        }
+        if restoreBindingIdx < varTypes.length() {
+            varTypes[restoreBindingIdx] = savedBindingTypes[restoreBindingIdx]
+        }
+        restoreBindingIdx = restoreBindingIdx + 1
+    }
     appendFeatureGeneratedDefinitionImpl(definition)
 
     let clResultReg = getNextRegFn(getFeatureRegBoxImpl())
