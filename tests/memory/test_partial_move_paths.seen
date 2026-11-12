@@ -1,0 +1,151 @@
+// Automatic drop (FEL-3118) of partially moved values. A field moved out of
+// an owner empties its slot; the owner's drop then frees only the fields
+// still there. Covered: a field moved on one branch only, a field moved
+// inside a loop, `var x = owner.field`, a method that consumes its receiver
+// and takes it apart, and a destructor that frees one of its own fields.
+// Each round must return to the allocation baseline, and ASan must stay
+// clean (no double free).
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+fun usedBytes() r: Int64 {
+    var used: Int64 = 0
+    unsafe {
+        used = seen_memory_used_bytes()
+    }
+    return used
+}
+
+class Part {
+    var size: Int
+    var tags: Array<Int>
+}
+
+fun makePart(size: Int) r: Part {
+    let tags = Array<Int>()
+    tags.push(size)
+    return Part{size: size, tags: tags}
+}
+
+class Pair {
+    var left: Part
+    var right: Part
+
+    // Consumes the pair: frees its fields and itself.
+    @receiver_convention(own)
+    fun total() r: Int {
+        let size = this.left.size + this.right.size
+        this.left.free()
+        this.right.free()
+        this.free()
+        return size
+    }
+}
+
+class Bundle {
+    var first: Part
+    var second: Part
+
+    // Consumes the bundle: its fields move into the new pair.
+    @receiver_convention(own)
+    fun intoPair() r: Pair {
+        return Pair{left: this.first, right: this.second}
+    }
+}
+
+class Slot {
+    var part: Part
+    var count: Int
+
+    fun drop() r: Void {
+        this.part.free()
+    }
+}
+
+fun consume(own part: Part) r: Int {
+    return part.size
+}
+
+fun makeBundle(seed: Int) r: Bundle {
+    return Bundle{first: makePart(seed), second: makePart(seed + 1)}
+}
+
+// Moved out on one branch only: the other branch drops both fields.
+fun oneBranch(seed: Int, take: Bool) r: Int {
+    let bundle = makeBundle(seed)
+    var total = 0
+    if take {
+        total = consume(bundle.first)
+    } else {
+        total = bundle.second.size
+    }
+    return total
+}
+
+// Moved out inside a loop: the field is given a new value each time.
+fun inLoop(seed: Int) r: Int {
+    var bundle = makeBundle(seed)
+    var total = 0
+    var i = 0
+    while i < 4 {
+        total = total + consume(bundle.first)
+        bundle.first = makePart(seed + i)
+        i = i + 1
+    }
+    return total
+}
+
+// `var x = owner.field` moves the field; `let y = owner.field` borrows.
+fun varMove(seed: Int) r: Int {
+    let bundle = makeBundle(seed)
+    var kept = bundle.second
+    let first = bundle.first
+    let total = kept.size + first.size + bundle.first.size
+    kept.free()
+    return total
+}
+
+fun receivers(seed: Int) r: Int {
+    let bundle = makeBundle(seed)
+    let pair = bundle.intoPair()
+    let parts = pair.total()
+    let slot = Slot{part: makePart(seed), count: 1}
+    return parts + slot.part.size + slot.count
+}
+
+fun round(seed: Int) r: Int {
+    return oneBranch(seed, true) + oneBranch(seed, false) + inLoop(seed) +
+        varMove(seed) + receivers(seed)
+}
+
+fun main() r: Int {
+    if oneBranch(3, true) != 3 or oneBranch(3, false) != 4 {
+        println("FAIL: a branch read the wrong field")
+        return 1
+    }
+    if inLoop(1) != 1 + 1 + 2 + 3 {
+        println("FAIL: a field moved in a loop was not refilled")
+        return 2
+    }
+    if varMove(2) != 3 + 2 + 2 {
+        println("FAIL: var/let field bindings read wrongly")
+        return 3
+    }
+    if receivers(1) != 1 + 2 + 1 + 1 {
+        println("FAIL: a consuming method or destructor read wrongly")
+        return 4
+    }
+    var checksum = round(1)
+    let baseline = usedBytes()
+    var i = 0
+    while i < 500 {
+        checksum = checksum + round(i)
+        if usedBytes() != baseline {
+            println("FAIL: a partially moved value leaked or was freed twice")
+            return 5
+        }
+        i = i + 1
+    }
+    if checksum == 0 { return 6 }
+    println("PASS: partially moved values drop only the fields still there")
+    return 0
+}

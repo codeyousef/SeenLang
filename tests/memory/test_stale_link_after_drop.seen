@@ -1,0 +1,77 @@
+// Automatic drop (FEL-3118) of @linkable objects on every drop path: scope
+// exit, reassignment, an array element, and a @linkable field of another
+// object. Each object comes from the link allocator and must be released
+// with seen_link_free, which bumps its generation: every link to it is then
+// stale. The last step dereferences a stale link, which must trap with
+// "PANIC: link.stale" (never "free(): invalid size" or a double free).
+// The contract expects this program to abort after printing its line.
+
+@linkable
+class Cell {
+    var id: Int
+    var tags: Array<Int>
+}
+
+class Holder {
+    var cell: Cell
+    var label: Int
+}
+
+fun makeCell(id: Int) r: Cell {
+    let tags = Array<Int>()
+    tags.push(id)
+    return Cell{id: id, tags: tags}
+}
+
+// Scope exit drops the cell.
+fun linkAfterScopeExit(id: Int) r: Link<Cell> {
+    let cell = makeCell(id)
+    return link(cell)
+}
+
+// Dropping the array drops its elements.
+fun linkAfterElementDrop(id: Int) r: Link<Cell> {
+    let cells = Array<Cell>()
+    cells.push(makeCell(id))
+    return link(cells[0])
+}
+
+// Dropping the holder drops its @linkable field.
+fun linkAfterFieldDrop(id: Int) r: Link<Cell> {
+    let holder = Holder{cell: makeCell(id), label: id}
+    return link(holder.cell)
+}
+
+fun main() r: Int {
+    let afterScope = linkAfterScopeExit(1)
+    if afterScope.isAlive() {
+        println("FAIL: scope exit did not release the @linkable object")
+        return 1
+    }
+    var current = makeCell(2)
+    let afterReassign: Link<Cell> = link(current)
+    current = makeCell(3)
+    if afterReassign.isAlive() {
+        println("FAIL: reassignment did not release the old @linkable object")
+        return 2
+    }
+    let afterElement = linkAfterElementDrop(4)
+    if afterElement.isAlive() {
+        println("FAIL: dropping an array did not release its @linkable element")
+        return 3
+    }
+    let afterField = linkAfterFieldDrop(5)
+    if afterField.isAlive() {
+        println("FAIL: dropping an object did not release its @linkable field")
+        return 4
+    }
+    let live: Link<Cell> = link(current)
+    if not live.isAlive() or live.id != 3 {
+        println("FAIL: the live @linkable object was released")
+        return 5
+    }
+    println("STALE-LINKS: every drop path released through the link allocator")
+    // Must trap: the object behind this link was dropped.
+    println("unreachable {afterScope.id}")
+    return 6
+}

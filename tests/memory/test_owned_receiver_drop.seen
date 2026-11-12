@@ -1,0 +1,85 @@
+// Automatic drop (FEL-3118) of an owned receiver. A method that frees or
+// consumes `this` (receiver inferred or written `own`) owns its receiver:
+// `this.free()` is an early drop, `archive(this)` moves it, and the method
+// drops it at its exits otherwise. The caller gives the receiver up at the
+// call: it is not dropped again at scope exit. Clean under ASan, and every
+// round returns to the allocation baseline.
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+fun usedBytes() r: Int64 {
+    var used: Int64 = 0
+    unsafe {
+        used = seen_memory_used_bytes()
+    }
+    return used
+}
+
+class Blob {
+    var bytes: Array<Int>
+
+    fun size() r: Int {
+        return this.bytes.length()
+    }
+
+    // Inferred `own this`: frees the receiver.
+    fun release() r: Void {
+        this.free()
+    }
+
+    // Inferred `own this`: moves the receiver into an own parameter.
+    fun retire() r: Int {
+        return archive(this)
+    }
+
+    // Written `own this`, the receiver dropped when the method returns.
+    @receiver_convention(own)
+    fun measure() r: Int {
+        return this.bytes.length() * 2
+    }
+}
+
+fun archive(own buffer: Blob) r: Int {
+    let n = buffer.size()
+    buffer.free()
+    return n
+}
+
+fun makeBlob(count: Int) r: Blob {
+    let blob = Blob{bytes: Array<Int>()}
+    var i = 0
+    while i < count {
+        blob.bytes.push(i)
+        i = i + 1
+    }
+    return blob
+}
+
+fun round(seed: Int) r: Int {
+    let a = makeBlob(1)
+    let b = makeBlob(seed % 7 + 1)
+    let c = makeBlob(3)
+    let n = a.size() + b.retire() + c.measure()
+    a.release()
+    return n
+}
+
+fun main() r: Int {
+    if round(9) != 1 + 3 + 6 {
+        println("FAIL: owned-receiver methods read wrongly: {round(9)}")
+        return 1
+    }
+    var checksum = round(1)
+    let baseline = usedBytes()
+    var i = 0
+    while i < 1000 {
+        checksum = checksum + round(i)
+        if usedBytes() != baseline {
+            println("FAIL: an owned receiver leaked or was dropped twice")
+            return 2
+        }
+        i = i + 1
+    }
+    if checksum == 0 { return 3 }
+    println("PASS: methods that consume their receiver own it; callers give it up")
+    return 0
+}

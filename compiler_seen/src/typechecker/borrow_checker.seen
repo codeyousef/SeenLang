@@ -4825,6 +4825,13 @@ fun bcEnterForLoop(bc: BorrowCheck, statement: StatementNode) r: Void {
         // the variable is still only a borrow of each element.
         variableKind = 2
     }
+    if not isRef and variableKind == 2 and iterable.kind == "MethodCall" and
+        iterable.callee == "drain" and iterable.arguments.length() == 0 {
+        // Consuming iteration (design 10.2, F7b): drain() moves each element
+        // out of its container, so the loop variable owns it and may move
+        // it on or return it.
+        variableKind = 1
+    }
     let variable = bcDeclare(bc, statement.variableName, variableKind, false,
         variableType, -1, bcFlagLoopVariable() + bcFlagInitialised(),
         bcQuote(header))

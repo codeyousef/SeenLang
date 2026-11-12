@@ -75,6 +75,12 @@ POSITIVE=(
     "option-literals|$ROOT_DIR/tests/codegen/test_option_literal_fields.seen|PASS: struct literals box T? fields"
     "take-replace-swap|$ROOT_DIR/tests/memory/test_drop_take_replace_swap.seen|PASS: take, replace and swap hand values on and drop each exactly once"
     "linkable|$ROOT_DIR/tests/memory/test_drop_linkable.seen|PASS: @linkable objects drop their fields and release through the link allocator"
+    "partial-move-paths|$ROOT_DIR/tests/memory/test_partial_move_paths.seen|PASS: partially moved values drop only the fields still there"
+    "self-assignment|$ROOT_DIR/tests/memory/test_self_assignment.seen|PASS: writing a place back into itself keeps the object"
+    "owned-receiver|$ROOT_DIR/tests/memory/test_owned_receiver_drop.seen|PASS: methods that consume their receiver own it; callers give it up"
+    "link-tree|$ROOT_DIR/tests/memory/test_link_tree.seen|PASS"
+    "explicit-free|$ROOT_DIR/tests/memory/test_explicit_free_consumes.seen|PASS: explicit frees consume the owner; drop frees what is left"
+    "borrowed-result|$ROOT_DIR/tests/memory/test_borrowed_result_rooted.seen|PASS: borrowed results are never dropped by the caller"
     "array-relocation|$ROOT_DIR/tests/memory/test_array_relocation.seen|PASS: Array insert, remove, swap, truncate, reserve, clear and drain keep every element exactly once"
     "generic-conventions|$ROOT_DIR/tests/codegen/test_generic_param_conventions.seen|PASS: convention words on generic parameters are not part of the type"
     "conventions|$ROOT_DIR/tests/codegen/test_param_convention_field_access.seen|PASS: fields are read and written correctly through own, move, borrow and ref parameters"
@@ -161,6 +167,36 @@ for entry in "${POSITIVE[@]}"; do
         fail "$name printed no PASS line under AddressSanitizer"
 done
 
+# @linkable objects dropped on every path (scope exit, reassignment, array
+# element, field) release through seen_link_free: their links go stale and
+# a stale dereference traps with link.stale, never a libc free error.
+STALE_SOURCE="$ROOT_DIR/tests/memory/test_stale_link_after_drop.seen"
+for profile in fast release; do
+    stale_bin="$WORK_DIR/stale-trap-$profile"
+    stale_log="$WORK_DIR/stale-trap-$profile.log"
+    stale_flags=("${COMMON_FLAGS[@]}")
+    case "$profile" in
+        fast) stale_flags+=(--fast) ;;
+        release) stale_flags+=(--release --lto=thin) ;;
+    esac
+    run_compiler compile "$STALE_SOURCE" "$stale_bin" "${stale_flags[@]}" \
+        >"$stale_log" 2>&1 ||
+        fail "the stale-link trap test does not compile ($profile, see $stale_log)"
+    if timeout --foreground --kill-after=5s 60s "$stale_bin" \
+        >>"$stale_log" 2>&1; then
+        fail "a stale link dereference after drop did not trap ($profile)"
+    fi
+    grep -Fq 'STALE-LINKS: every drop path released through the link allocator' \
+        "$stale_log" ||
+        fail "a drop path did not release a @linkable object ($profile, see $stale_log)"
+    grep -Fq 'PANIC: link.stale' "$stale_log" ||
+        fail "the stale dereference did not trap with link.stale ($profile, see $stale_log)"
+    if grep -Eq 'free\(\): invalid|double free|AddressSanitizer: (attempting|heap-use)' \
+        "$stale_log"; then
+        fail "dropping a @linkable object corrupted the heap ($profile, see $stale_log)"
+    fi
+done
+
 # The generated code frees through glue and the accounted runtime entry
 # points, never through libc free.
 RELEASE_IR="$WORK_DIR/release.ll"
@@ -189,5 +225,16 @@ for fixture in free_borrow_parameter free_field free_borrow_binding; do
     [ "$count" -eq 1 ] ||
         fail "$fixture reported E_DROP_NOT_OWNER $count times (see $log)"
 done
+
+# An explicit free (x.free(), or a method that frees its receiver) consumes
+# the owner: a later use is E_OWNERSHIP_USE_AFTER_MOVE.
+uaf_log="$WORK_DIR/invalid-use_after_free.log"
+if run_compiler compile "$FIXTURES/invalid/use_after_free.seen" \
+    "$WORK_DIR/invalid-use_after_free" --fast "${COMMON_FLAGS[@]}" \
+    >"$uaf_log" 2>&1; then
+    fail "use_after_free was accepted"
+fi
+[ "$(grep -c 'E_OWNERSHIP_USE_AFTER_MOVE' "$uaf_log" || true)" -eq 2 ] ||
+    fail "use_after_free did not report both uses after free (see $uaf_log)"
 
 echo "PASS: automatic drop contract (locals, fields, arrays, exits, moves, temporaries, own parameters, order, E_DROP_NOT_OWNER)"

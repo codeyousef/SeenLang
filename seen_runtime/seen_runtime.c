@@ -4191,6 +4191,8 @@ void seen_arr_insert_f64(SeenArray* arr, int64_t idx, double val) {
 
 void seen_arr_insert_str(SeenArray* arr, int64_t idx, SeenString s) {
     char* slot = seen_arr_open_gap(arr, idx, "Array.insert");
+    // As seen_arr_push_str: in rc mode the array keeps its own count.
+    if (seen_string_rc_active()) seen_str_retain(s);
     memcpy(slot, &s, sizeof(SeenString));
 }
 
@@ -4284,7 +4286,7 @@ void seen_arr_drop_range(SeenArray* arr, int64_t from,
 }
 
 // Array.drain(): a new array takes the elements and the buffer; the
-// receiver is left empty and usable (its next push allocates afresh).
+// receiver is left empty with a new buffer.
 SeenArray* seen_arr_take(SeenArray* arr) {
     SeenArray* out = (SeenArray*)seen_value_try_malloc(sizeof(SeenArray));
     if (!out) seen_oom_abort("Array.drain header", sizeof(SeenArray));
@@ -4296,9 +4298,15 @@ SeenArray* seen_arr_take(SeenArray* arr) {
         return out;
     }
     *out = *arr;
+    // The receiver stays usable with a fresh 8-element buffer: the inlined
+    // push grows by doubling the capacity, so it must never see capacity 0.
+    int64_t element_size = arr->element_size > 0 ? arr->element_size
+        : (int64_t)sizeof(int64_t);
     arr->len = 0;
-    arr->cap = 0;
-    arr->data = NULL;
+    arr->cap = 8;
+    arr->element_size = element_size;
+    arr->data = seen_owner_try_alloc(arr, 8 * element_size, 32);
+    if (!arr->data) seen_oom_abort("Array.drain buffer", 8 * element_size);
     return out;
 }
 

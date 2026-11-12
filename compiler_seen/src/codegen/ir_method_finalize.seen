@@ -352,6 +352,27 @@ fun tryGenerateSpecializedInstanceMethodCallImpl(output: StringBuilder,
         return receiverReg
     }
 
+    if instanceTypeName == "Result" and
+        (methodName == "intoOk" or methodName == "intoErr") and
+        argRegs.length() == 0 {
+        // F20: a generic Result method has one erased body, where the
+        // payload is a word and a String or data payload is still boxed.
+        // Moving the payload out is lowered here, at the instantiated call
+        // site, as the specialised unwrap (reads the payload with its real
+        // representation) followed by the specialised releaseContainer
+        // (frees the payload box and the container).
+        var readName = "unwrap"
+        if methodName == "intoErr" { readName = "unwrapErr" }
+        let movedPayloadReg = tryGenerateSpecializedInstanceMethodCallImpl(
+            output, regBox, readName, instanceTypeName, receiverType,
+            returnTypeStr, receiverLlvmType, receiverReg, argRegs)
+        if movedPayloadReg == "" { return "" }
+        tryGenerateSpecializedInstanceMethodCallImpl(output, regBox,
+            "releaseContainer", instanceTypeName, receiverType, "Void",
+            receiverLlvmType, receiverReg, argRegs)
+        return movedPayloadReg
+    }
+
     if instanceTypeName == "Result" and methodName == "releaseContainer" {
         let okType = extractResultInnerType(receiverType)
         let errType = extractResultErrorType(receiverType)
@@ -548,6 +569,21 @@ fun emitPreparedFinalMethodDispatchState(output: StringBuilder,
     if shouldEmitUserMethod and receiverLlvmType == "ptr" {
         recordLateUserDeclareIntoStateImpl(funcName, llvmReturnType,
             argTypeStrs, 1, lateState)
+    }
+    if shouldTrySpecialized and instanceTypeName == "Result" and
+        receiverLlvmType == "ptr" and
+        (methodName == "intoOk" or methodName == "intoErr") {
+        // The call site expands into unwrap/unwrapErr + releaseContainer.
+        let noArgTypes = Array<String>()
+        if methodName == "intoOk" {
+            recordLateUserDeclareIntoStateImpl("Result_unwrap", "i64",
+                noArgTypes, 1, lateState)
+        } else {
+            recordLateUserDeclareIntoStateImpl("Result_unwrapErr", "i64",
+                noArgTypes, 1, lateState)
+        }
+        recordLateUserDeclareIntoStateImpl("Result_releaseContainer", "void",
+            noArgTypes, 1, lateState)
     }
 
     let shouldForceSpecializedMapResult =

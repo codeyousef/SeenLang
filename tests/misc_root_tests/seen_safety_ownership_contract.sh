@@ -192,6 +192,9 @@ done
 types_checked=0
 for source in "$TYPES"/*.seen; do
     name="$(basename "$source" .seen)"
+    # Other contracts keep fixtures here too; this loop owns the ones with
+    # TYPE or EXPECT headers.
+    grep -Eq '^// (TYPE|EXPECT): ' "$source" || continue
     log="$WORK_DIR/types-$name.log"
     drive "$log" --types "$source"
     if grep -q '^// EXPECT: ' "$source"; then
