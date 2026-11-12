@@ -151,6 +151,10 @@ timeout --foreground --kill-after=5s 300s bash "$ASAN_RUNNER" \
 grep -Fq "$MEMORY_PASS" "$asan_log" ||
     fail "no PASS line under AddressSanitizer"
 
+# Strings in maps (not under LeakSanitizer: maps have no destructor yet).
+compile_program map "$ROOT_DIR/tests/fixtures/string-value/map_values.seen" fast
+run_program map fast "PASS: map values are copies and overwrites release the old value"
+
 # clone(): values copy, owned objects are rejected in plain words.
 CLONE_TEST="$ROOT_DIR/tests/fixtures/string-value/clone_values.seen"
 compile_program clone "$CLONE_TEST" fast
