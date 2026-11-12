@@ -15,8 +15,8 @@ acceptance surface. Hosted CI first exports a fresh portable Stage3 candidate
 after both bootstrap stages and hello checks. This candidate is explicitly
 unverified: it does not install a production compiler or create a release stamp.
 
-The canonical acceptance runner supports five complete groups: `core`,
-`io-simd`, `gpu-emitter`, `gpu-runtime` and `async`. Its default `--group all`
+The canonical acceptance runner supports six complete groups: `core`,
+`io-simd`, `gpu-emitter`, `gpu-runtime`, `async` and `regressions`. Its default `--group all`
 preserves local full/verify behavior. Hosted workers run these groups on separate
 machines with identical candidate bytes, same-commit source, fresh live kernel
 containment, zero swap and serial compiler workers. No profile, native assertion,
@@ -27,10 +27,13 @@ harness gates followed by the complete fifteen-child runtime Gate C aggregate.
 This keeps those independent checks from starving behind the full emitter corpus.
 `async` runs the complete existing ten-gate async block independently, so that
 tail cannot be starved by runtime work. No gate is shortened; `--group all`
-preserves the original execution order.
+preserves the original execution order. `regressions` runs the fixed-bug
+regression suites and the language, package, import-c, CLI-build-mode,
+determinism and ownership tests; it runs only at the verify tier, so the quick
+tier is unchanged.
 
 The final required job rejects missing, failed or skipped dependencies and
-validates all five source/candidate-bound completion receipts plus the same-run
+validates all six source/candidate-bound completion receipts plus the same-run
 native Linux ARM64 qualification bundle before installation. It then executes
 the installed compiler's Gate 0 checks and writes the full release stamp.
 Only this job can produce the exact-commit release toolchain.
@@ -145,7 +148,7 @@ The finalizer verifies the transported ARM compiler/client manifest, source
 identities, full-suite logs, native compiler version, kernel limits/events,
 sanitizer control executable and raw findings, and paired benchmark telemetry.
 The bundle is qualification evidence, not a production ARM release asset or
-GPU/hardware certification. Both native jobs and all five CPU groups must
+GPU/hardware certification. Both native jobs and all six CPU groups must
 complete successfully; emulation, missing evidence and skipped jobs fail closed.
 
 The v4 containment manifest describes the existing live-memory formula:

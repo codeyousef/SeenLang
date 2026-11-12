@@ -168,6 +168,9 @@ bash -n \
     tests/misc_root_tests/seen_generic_reprc_abi.sh \
     tests/misc_root_tests/seen_prebuilt_generic_reprc_abi.sh \
     tests/misc_root_tests/seen_compiled_fixture_harness_linux_x86_64.sh \
+    tests/misc_root_tests/seen_language_regression_corpus.sh \
+    tests/misc_root_tests/seen_sync_capture_fixtures.sh \
+    tests/misc_root_tests/seen_bootstrap_source_view.sh \
     tests/misc_root_tests/seen_ir_only_phase_linux_x86_64.sh \
     tests/misc_root_tests/seen_select_guard_safety.sh \
     tests/misc_root_tests/seen_safety_ownership_contract.sh \
