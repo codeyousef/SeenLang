@@ -1,0 +1,68 @@
+// FEL-3121: every line marked BAD loses its narrowing and is rejected with
+// E_NULLABLE_UNCHECKED.
+class Node {
+    var value: Int
+    var next: Node?
+}
+
+class Queue {
+    var head: Node?
+    var tail: Node?
+}
+
+fun reset(ref queue: Queue) r: Void {
+    queue.head = null
+    queue.tail = null
+}
+
+fun take(node: Node) r: Int {
+    return node.value
+}
+
+fun afterWrite(queue: Queue, other: Node?) r: Int {
+    if queue.head != null {
+        queue.head = other
+        return queue.head.value                // BAD: the path was written
+    }
+    return 0
+}
+
+fun afterMutatingCall(queue: Queue) r: Int {
+    if queue.tail != null {
+        reset(queue)
+        return queue.tail.value                // BAD: reset may write queue.tail
+    }
+    return 0
+}
+
+fun asValue(queue: Queue) r: Int {
+    if queue.tail != null {
+        return take(queue.tail)                // BAD: a field value is not cast
+    }
+    return 0
+}
+
+fun afterRootWrite(start: Queue, other: Queue) r: Int {
+    var queue = start
+    if queue.head != null {
+        queue = other
+        return queue.head.value                // BAD: the root was reassigned
+    }
+    return 0
+}
+
+fun loopReassign(head: Node?) r: Int {
+    var total = 0
+    var cursor = head
+    while cursor != null {
+        cursor = cursor.next
+        total = total + cursor.value           // BAD: cursor was reassigned
+    }
+    return total
+}
+
+fun main() r: Int {
+    let queue = Queue{ head: null, tail: null }
+    return afterWrite(queue, null) + afterMutatingCall(queue) +
+        asValue(queue) + afterRootWrite(queue, queue) + loopReassign(null)
+}
