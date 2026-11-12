@@ -1,10 +1,9 @@
 // Exercises the public surface of the memory-safety modules (FEL-3125).
 // The temporary migration state is read from the process environment, so the
 // same binary is run with and without SEEN_INTERNAL_UNMIGRATED_TESTS=1.
-import typechecker.safety_mode.{moduleSafetyLevel, moduleSafetyIsStrict,
-    dropModeEnabled, safetyLevelName, safetyLevelLegacy,
-    safetyLevelStrict, setModuleSafetyLevel, setDropModeEnabled,
-    classifyModuleSafety, safetyUnmigratedTestSwitchOn,
+import typechecker.safety_mode.{moduleOnUnmigratedList,
+    dropModeEnabled, setModuleUnmigrated, setDropModeEnabled,
+    classifyModuleUnmigrated, safetyUnmigratedTestSwitchOn,
     safetyUnmigratedModuleCount, safetyCacheSignature}
 import typechecker.ownership_rules.{effectiveParameterConvention,
     conventionTransfersOwnership, placeRoot, placesOverlap,
@@ -34,20 +33,15 @@ fun checkMigrationState() r: Int {
     let stdModule = "seen_std.src.io.file"
     let compilerModule = "seen_compiler.src.typechecker.safety_mode"
     let userModule = "project.src.main"
-    failures = failures + expect("level constants", safetyLevelLegacy() == 0 and
-        safetyLevelStrict() == 2)
-    failures = failures + expect("level names", safetyLevelName(2) == "strict" and
-        safetyLevelName(0) == "legacy")
     failures = failures + expect("unmigrated list is populated", safetyUnmigratedModuleCount() > 0)
-    failures = failures + expect("stdlib module is unmigrated", moduleSafetyLevel(stdModule) == 0)
+    failures = failures + expect("stdlib module is unmigrated", moduleOnUnmigratedList(stdModule))
     failures = failures + expect("compiler module is unmigrated",
-        moduleSafetyLevel(compilerModule) == 0)
-    failures = failures + expect("stdlib module is not strict", not moduleSafetyIsStrict(stdModule))
+        moduleOnUnmigratedList(compilerModule))
     if safetyUnmigratedTestSwitchOn() {
         // The internal switch: every module keeps the older behaviour.
-        failures = failures + expect("switch: user module", moduleSafetyLevel(userModule) == 0)
-        failures = failures + expect("switch: classification", classifyModuleSafety(userModule,
-            "/home/user/app/src/main.seen") == 0)
+        failures = failures + expect("switch: user module", moduleOnUnmigratedList(userModule))
+        failures = failures + expect("switch: classification", classifyModuleUnmigrated(userModule,
+            "/home/user/app/src/main.seen"))
         setDropModeEnabled(true)
         failures = failures + expect("switch: drops stay off", not dropModeEnabled())
         failures = failures + expect("switch: cache signature",
@@ -55,25 +49,24 @@ fun checkMigrationState() r: Int {
         return failures
     }
     // Default: every module that is not on the list gets all rules.
-    failures = failures + expect("user module gets all rules", moduleSafetyLevel(userModule) == 2)
-    failures = failures + expect("user module is strict", moduleSafetyIsStrict(userModule))
-    failures = failures + expect("user path classification", classifyModuleSafety(userModule,
-        "/home/user/app/src/main.seen") == 2)
-    failures = failures + expect("checkout stdlib path", classifyModuleSafety("other.io.file",
-        "/work/seen/seen_std/src/io/file.seen") == 0)
-    failures = failures + expect("installed stdlib path", classifyModuleSafety("other.io.file",
-        "/usr/lib/seen/std/io/file.seen") == 0)
-    failures = failures + expect("compiler path", classifyModuleSafety("other.safety_mode",
-        "/work/seen/compiler_seen/src/typechecker/safety_mode.seen") == 0)
-    failures = failures + expect("stdlib view identity", classifyModuleSafety(stdModule,
-        "/work/app/.seen/views/local/a/b/source/src/io/file.seen") == 0)
-    failures = failures + expect("unknown stdlib-like path", classifyModuleSafety("other.thing",
-        "/work/seen/seen_std/src/not/a/module.seen") == 2)
-    setModuleSafetyLevel(userModule, 0)
+    failures = failures + expect("user module gets all rules", not moduleOnUnmigratedList(userModule))
+    failures = failures + expect("user path classification", not classifyModuleUnmigrated(userModule,
+        "/home/user/app/src/main.seen"))
+    failures = failures + expect("checkout stdlib path", classifyModuleUnmigrated("other.io.file",
+        "/work/seen/seen_std/src/io/file.seen"))
+    failures = failures + expect("installed stdlib path", classifyModuleUnmigrated("other.io.file",
+        "/usr/lib/seen/std/io/file.seen"))
+    failures = failures + expect("compiler path", classifyModuleUnmigrated("other.safety_mode",
+        "/work/seen/compiler_seen/src/typechecker/safety_mode.seen"))
+    failures = failures + expect("stdlib view identity", classifyModuleUnmigrated(stdModule,
+        "/work/app/.seen/views/local/a/b/source/src/io/file.seen"))
+    failures = failures + expect("unknown stdlib-like path", not classifyModuleUnmigrated("other.thing",
+        "/work/seen/seen_std/src/not/a/module.seen"))
+    setModuleUnmigrated(userModule, true)
     failures = failures + expect("driver override to unmigrated",
-        moduleSafetyLevel(userModule) == 0)
-    setModuleSafetyLevel(userModule, 2)
-    failures = failures + expect("driver override back", moduleSafetyLevel(userModule) == 2)
+        moduleOnUnmigratedList(userModule))
+    setModuleUnmigrated(userModule, false)
+    failures = failures + expect("driver override back", not moduleOnUnmigratedList(userModule))
     failures = failures + expect("drops start off", not dropModeEnabled())
     failures = failures + expect("cache signature off",
         safetyCacheSignature() == "safety-v1:drop=0")
@@ -95,17 +88,13 @@ fun main() r: Int {
     failures = failures + expect("own transfers", conventionTransfersOwnership("own") and
         not conventionTransfersOwnership("borrow"))
     failures = failures + expect("default convention",
-        effectiveParameterConvention("", 2) == "borrow" and
-        effectiveParameterConvention("", 0) == "borrow" and
-        effectiveParameterConvention("own", 0) == "own")
+        effectiveParameterConvention("") == "borrow" and
+        effectiveParameterConvention("own") == "own")
     failures = failures + expect("place helpers", placeRoot("a.b") == "a" and
         placesOverlap("a", "a.b") and not placesOverlap("a", "b"))
     failures = failures + expect("binding table", bindingKindMerge(1, 2) == 4 and
         bindingKindForInitializer(3, true, 0, false) == 3)
     let registry = SemanticDeclarationRegistry.new()
-    registry.registerModuleSafety("m", 2)
-    failures = failures + expect("registry mirror", registry.recordedModuleSafety("m") == 2 and
-        registry.recordedModuleSafety("n") == -1)
     failures = failures + expect("unresolved type is not Copy",
         ownershipTypeIsCopy(registry, "", "") == -1)
     // Convention accessors (ergonomics I0): written word, then the
