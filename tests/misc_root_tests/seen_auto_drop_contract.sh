@@ -161,6 +161,36 @@ for entry in "${POSITIVE[@]}"; do
         fail "$name printed no PASS line under AddressSanitizer"
 done
 
+# @linkable objects dropped on every path (scope exit, reassignment, array
+# element, field) release through seen_link_free: their links go stale and
+# a stale dereference traps with link.stale, never a libc free error.
+STALE_SOURCE="$ROOT_DIR/tests/memory/test_drop_linkable_stale_trap.seen"
+for profile in fast release; do
+    stale_bin="$WORK_DIR/stale-trap-$profile"
+    stale_log="$WORK_DIR/stale-trap-$profile.log"
+    stale_flags=("${COMMON_FLAGS[@]}")
+    case "$profile" in
+        fast) stale_flags+=(--fast) ;;
+        release) stale_flags+=(--release --lto=thin) ;;
+    esac
+    run_compiler compile "$STALE_SOURCE" "$stale_bin" "${stale_flags[@]}" \
+        >"$stale_log" 2>&1 ||
+        fail "the stale-link trap test does not compile ($profile, see $stale_log)"
+    if timeout --foreground --kill-after=5s 60s "$stale_bin" \
+        >>"$stale_log" 2>&1; then
+        fail "a stale link dereference after drop did not trap ($profile)"
+    fi
+    grep -Fq 'STALE-LINKS: every drop path released through the link allocator' \
+        "$stale_log" ||
+        fail "a drop path did not release a @linkable object ($profile, see $stale_log)"
+    grep -Fq 'PANIC: link.stale' "$stale_log" ||
+        fail "the stale dereference did not trap with link.stale ($profile, see $stale_log)"
+    if grep -Eq 'free\(\): invalid|double free|AddressSanitizer: (attempting|heap-use)' \
+        "$stale_log"; then
+        fail "dropping a @linkable object corrupted the heap ($profile, see $stale_log)"
+    fi
+done
+
 # The generated code frees through glue and the accounted runtime entry
 # points, never through libc free.
 RELEASE_IR="$WORK_DIR/release.ll"

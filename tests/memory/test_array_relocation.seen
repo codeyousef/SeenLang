@@ -16,18 +16,18 @@ fun usedBytes() r: Int64 {
     return used
 }
 
-class Box {
+class Crate {
     var value: Int
     var tags: Array<Int>
 }
 
-fun makeBox(seed: Int) r: Box {
+fun makeCrate(seed: Int) r: Crate {
     let tags = Array<Int>()
     tags.push(seed)
-    return Box{value: seed, tags: tags}
+    return Crate{value: seed, tags: tags}
 }
 
-fun keep(own box: Box) r: Int {
+fun keep(own box: Crate) r: Int {
     return box.value
 }
 
@@ -49,7 +49,7 @@ fun checkInts() r: Int {
     values.insert(4, 4)
     if digits(values) != 1234 or values.length() != 5 { return 1 }
     let removed = values.remove(0)
-    let last = values.removeAt(3)
+    let last: Int = values.removeAt(3)
     if removed != 0 or last != 4 or digits(values) != 123 { return 2 }
     values.swap(0, 2)
     if digits(values) != 321 { return 3 }
@@ -90,10 +90,10 @@ fun checkStrings() r: Int {
 }
 
 fun checkOwners() r: Int {
-    let boxes = Array<Box>()
+    let boxes = Array<Crate>()
     var i = 0
     while i < 6 {
-        boxes.insert(0, makeBox(i))
+        boxes.insert(0, makeCrate(i))
         i = i + 1
     }
     if boxes[0].value != 5 or boxes[5].value != 0 { return 20 }
@@ -106,10 +106,10 @@ fun checkOwners() r: Int {
 
 // One round of every primitive on owning elements; nothing may leak.
 fun ownerRound(seed: Int) r: Int {
-    let boxes = Array<Box>()
+    let boxes = Array<Crate>()
     var i = 0
     while i < 12 {
-        boxes.insert(i / 2, makeBox(seed + i))
+        boxes.insert(i / 2, makeCrate(seed + i))
         i = i + 1
     }
     let taken = boxes.remove(3)
@@ -117,6 +117,10 @@ fun ownerRound(seed: Int) r: Int {
     boxes.swap(1, 2)
     boxes.truncate(8)
     boxes.reserve(64)
+    let spare = Array<Crate>()
+    spare.push(makeCrate(seed))
+    spare.push(makeCrate(seed + 1))
+    spare.drain()
     var total = taken.value + boxes.length()
     var seen = 0
     for box in boxes.drain() {
@@ -130,22 +134,24 @@ fun ownerRound(seed: Int) r: Int {
         }
     }
     for i2 in 0..5 {
-        boxes.push(makeBox(i2))
+        boxes.push(makeCrate(i2))
     }
     boxes.clear()
-    boxes.push(makeBox(seed))
+    boxes.push(makeCrate(seed))
     let words = Array<String>()
     words.push("x{seed}")
     words.insert(0, "y{seed}")
+    words.insert(1, "z{seed}")
+    let removedWord = words.remove(0)
     words.truncate(1)
-    return total + seen + words.length()
+    return total + seen + words.length() + removedWord.length()
 }
 
 fun drainReturns(seed: Int) r: Int {
-    let boxes = Array<Box>()
-    boxes.push(makeBox(seed))
-    boxes.push(makeBox(seed + 1))
-    boxes.push(makeBox(seed + 2))
+    let boxes = Array<Crate>()
+    boxes.push(makeCrate(seed))
+    boxes.push(makeCrate(seed + 1))
+    boxes.push(makeCrate(seed + 2))
     for box in boxes.drain() {
         if box.value == seed + 1 {
             return box.value
