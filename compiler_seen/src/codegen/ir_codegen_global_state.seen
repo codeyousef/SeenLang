@@ -2,6 +2,7 @@
 // These remain module globals instead of LLVMIRGenerator fields so older
 // bootstrap compilers do not need to lower self-hosted field stores for them.
 
+import codegen.source_coverage_state.{boundsSiteChecksEnabled}
 import parser.real_parser.{ProgramNode, ClassNode, FunctionNode, StatementNode, ParserExpressionNode}
 import codegen.ir_generic_call_type.{resetGenericCallTypesImpl}
 import codegen.ir_codegen_target_state.{resetForeignScalarAbiImpl}
@@ -698,6 +699,10 @@ fun emitMainFunctionEntryWithGlobalStateImpl(output: StringBuilder,
         " @main(i32 %argc, ptr %argv) #0 {\n")
     output.append("entry:\n")
     output.append("  call void @seen_runtime_init(i32 %argc, ptr %argv)\n")
+    if boundsSiteChecksEnabled() {
+        // Runtime-backed accessors trap instead of returning a default value.
+        output.append("  call void @seen_bounds_strict_enable()\n")
+    }
 
     let preAllocatedLlvmTypes = Array<String>()
     let typeAliasNames = getFeatureTypeAliasNamesImpl()

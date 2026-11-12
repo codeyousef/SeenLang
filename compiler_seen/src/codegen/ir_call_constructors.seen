@@ -8,7 +8,7 @@ import codegen.ir_optimization.{getNextRegFn, getNextBlockFn}
 import codegen.type_registry_core.{isDataTypeReg, getDataTypeSizeReg}
 import codegen.ir_literal_gen.{normalizeDoubleLiteralForLlvmImpl}
 import codegen.ir_type_mapping.{isFixedWidthScalarTypeImpl,
-    getFixedWidthScalarSizeImpl}
+    getFixedWidthScalarSizeImpl, getFixedWidthScalarLlvmTypeImpl}
 import str.string.{StringBuilder}
 
 fun isArrayConstructorNameImpl(funcName: String) r: Bool {
@@ -380,10 +380,25 @@ fun emitArrayBulkInitImpl(output: StringBuilder, regBox: Array<Int>, blockLabelB
         output.append("  " + arrReg + " = call noalias ptr @seen_arr_new_filled_double(i64 " + countReg + ", double " + doubleValueReg + ")\n")
         return arrReg
     }
+    // Fixed-width elements use their own stride, like every other path that
+    // creates, indexes or resizes such an array.
+    var bulkElemSz = 8
+    var bulkElemLlvm = "i64"
+    if elementType == "String" { bulkElemSz = 16 }
+    if isFixedWidthScalarTypeImpl(elementType) {
+        bulkElemSz = getFixedWidthScalarSizeImpl(elementType)
+        bulkElemLlvm = getFixedWidthScalarLlvmTypeImpl(elementType)
+        output.append("  call void @seen_bounds_check(i64 " + countReg + ", i64 " +
+            (9223372036854775807 / bulkElemSz).toString() + ")\n")
+    }
     let arrReg = getNextRegFn(regBox)
     output.append("  " + arrReg + " = call noalias ptr @seen_checked_malloc(i64 32)\n")
     let byteSizeReg = getNextRegFn(regBox)
-    output.append("  " + byteSizeReg + " = shl i64 " + countReg + ", 3\n")
+    if bulkElemSz == 8 {
+        output.append("  " + byteSizeReg + " = shl i64 " + countReg + ", 3\n")
+    } else {
+        output.append("  " + byteSizeReg + " = mul i64 " + countReg + ", " + bulkElemSz.toString() + "\n")
+    }
     let dataReg = getNextRegFn(regBox)
     if alignToVal > 0 {
             output.append("  " + dataReg + " = call noalias ptr @seen_checked_aligned_alloc(i64 " + alignToVal.toString() + ", i64 " + byteSizeReg + ") ; @align_to\n")
@@ -398,8 +413,6 @@ fun emitArrayBulkInitImpl(output: StringBuilder, regBox: Array<Int>, blockLabelB
     output.append("  store i64 " + countReg + ", ptr " + capPtr + ", align 8\n")
     let szPtr = getNextRegFn(regBox)
     output.append("  " + szPtr + " = getelementptr inbounds %SeenArray, ptr " + arrReg + ", i32 0, i32 2\n")
-    var bulkElemSz = 8
-    if elementType == "String" { bulkElemSz = 16 }
     output.append("  store i64 " + bulkElemSz.toString() + ", ptr " + szPtr + ", align 8\n")
     let dataPtrPtr = getNextRegFn(regBox)
     output.append("  " + dataPtrPtr + " = getelementptr inbounds %SeenArray, ptr " + arrReg + ", i32 0, i32 3\n")
@@ -423,8 +436,10 @@ fun emitArrayBulkInitImpl(output: StringBuilder, regBox: Array<Int>, blockLabelB
     output.append("  br i1 " + fillCmpReg + ", label %" + fillBody + ", label %" + fillDone + "\n")
     output.append(fillBody + ":\n")
     let elemPtr = getNextRegFn(regBox)
-    output.append("  " + elemPtr + " = getelementptr inbounds i64, ptr " + dataReg + ", i64 " + idxLoad + "\n")
-    output.append("  store i64 " + valueReg + ", ptr " + elemPtr + "\n")
+    output.append("  " + elemPtr + " = getelementptr inbounds " + bulkElemLlvm + ", ptr " + dataReg + ", i64 " + idxLoad + "\n")
+    var bulkValue: String = valueReg
+    if bulkElemLlvm == "float" or bulkElemLlvm == "double" { bulkValue = normalizeDoubleLiteralForLlvmImpl(valueReg) }
+    output.append("  store " + bulkElemLlvm + " " + bulkValue + ", ptr " + elemPtr + "\n")
     let nextIdx = getNextRegFn(regBox)
     output.append("  " + nextIdx + " = add nsw i64 " + idxLoad + ", 1\n")
     output.append("  store i64 " + nextIdx + ", ptr " + idxAlloca + "\n")

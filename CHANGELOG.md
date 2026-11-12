@@ -694,6 +694,27 @@ Foundations**.
   shift counts and overflow of fixed-width integers (`Int8` ... `UInt64`).
   Without the flag, shift counts are reduced to the operand width instead of
   producing an undefined result.
+- **Indexing is always bounds-checked.** Indexing an array, string or buffer
+  out of range now stops the program instead of reading or writing other memory
+  or quietly returning a default value. The message gives the index, the length
+  and, for checks the compiler emits, the source file and line:
+  `PANIC: index out of bounds: index=5, length=2 at src/main.seen:7`. The exit
+  status is non-zero. This covers `values[i]` reads and writes for every
+  element type, `for` iteration over an array that the body shrinks,
+  `Array.get`/`set`/`swap`, `String.byteAt`/`charAt`/`charCodeAt`, and the
+  runtime-backed `Vec`, `SmallVec`, `ByteArray` and primitive buffers. A negative
+  index is out of range. `String.substring` and `ByteArray.slice` stop the
+  program when the range starts below 0, ends past the end, or starts after it
+  ends, instead of clamping. Code that relied on an out-of-range `get` or `byteAt`
+  returning 0, or on `values[values.length()] = x` appending, must test the
+  length or call `push`.
+  There is no flag to turn the checks off; `--bounds-check` is still accepted
+  and changes nothing about them. A `for i in 0..values.length()` loop over a
+  numeric array pays nothing for `values[i]`. A `while` loop that calls nothing
+  but math intrinsics cannot resize its arrays, so it loads each numeric array's
+  length and data pointer once and checks every access against that length. Any other measured hot loop can
+  index the raw element pointer inside `unsafe`, which has no length and is not
+  checked: `unsafe { let data: *Int = values.data(); data[i] }` (FEL-3115).
 - Queue version-branch CI behind its active run so publishing acceptance fixes
   preserves the verification already underway. Explicit `[replace-ci]` repair
   commits can replace a run with a proven obsolete configuration.

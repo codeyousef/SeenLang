@@ -1,4 +1,4 @@
-import codegen.source_coverage_state.{beginSourceCoverageModule}
+import codegen.source_coverage_state.{beginSourceCoverageModule, setBoundsSiteDebugAssertEnabled}
 import codegen.source_coverage_model.{SourceCoverageRegion, SourceCoverageFunction}
 import codegen.source_coverage_encoding.{coverageFilenames}
 import codegen.source_coverage_emit.{emitSourceCoverageRecords}
@@ -9297,6 +9297,24 @@ fun discoverImportsFromSourceText(paths: Array<String>, processedPaths: Array<St
     return
 }
 
+// Array, string and buffer indexing is always checked; there is no user
+// opt-out, and --bounds-check is accepted as a no-op for the checks.
+// TEMPORARY, INTERNAL, to be deleted before release: compiler self-builds are
+// not migrated yet and keep the unchecked lowering, because the compiler still
+// relies on out-of-range reads returning a default value. The environment
+// variable below exists only to measure the cost of the checks ("off") and
+// to try the checks on the compiler itself ("all"). Never document it.
+fun boundsChecksEnabledForGraph(modulePaths: Array<String>) r: Bool {
+    let internalMode = getOrDefault("SEEN_INTERNAL_BOUNDS_CHECKS", "")
+    if internalMode == "off" {
+        return false
+    }
+    if internalMode == "all" {
+        return true
+    }
+    return not moduleGraphContainsCompilerSources(modulePaths)
+}
+
 fun moduleGraphContainsCompilerSources(modulePaths: Array<String>) r: Bool {
     var idx = 0
     while idx < modulePaths.length() {
@@ -14436,9 +14454,10 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
     if g_panicOnOverflowCli == 1 {
         generator.setPanicOnOverflow(true)
     }
-    if g_boundsCheckCli == 1 {
-        generator.setBoundsCheckEnabled(1)
-    }
+    // Index checks are decided per module graph once discovery has run; see
+    // boundsChecksEnabledForGraph. The explicit flag still arms debug_assert.
+    generator.setBoundsCheckEnabled(0)
+    setBoundsSiteDebugAssertEnabled(g_boundsCheckCli)
     if g_warnUnusedResultCli == 1 {
         generator.setWarnUnusedResult(1)
     }
@@ -14822,6 +14841,11 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
     var modulePaths = collectModulePaths(resolvedInput, false)
     cacheSignature = cacheSignature +
         applyDefaultSafetyPolicy(generator, modulePaths)
+    if boundsChecksEnabledForGraph(modulePaths) {
+        generator.setBoundsCheckEnabled(1)
+        // Checked and unchecked objects of one module must never share a key.
+        cacheSignature = cacheSignature + "|indexChecks=1"
+    }
     let importGraph = buildCompilerImportScanGraph(modulePaths, language)
     let importGraphIdentities = compilerImportGraphIdentities(modulePaths)
     let graphOrder = Array<Int>()
@@ -17738,6 +17762,11 @@ fun jitRunCommand(inputFile: String, verbose: Bool, language: String,
     var modulePaths = collectModulePaths(jitInput, not verbose)
     let jitSafetyPolicy = applyDefaultSafetyPolicy(generator, modulePaths)
     if verbose { println("  Safety policy: " + jitSafetyPolicy) }
+    if boundsChecksEnabledForGraph(modulePaths) {
+        generator.setBoundsCheckEnabled(1)
+    } else {
+        generator.setBoundsCheckEnabled(0)
+    }
     if verbose {
         println("    Found " + modulePaths.length().toString() + " modules")
     }

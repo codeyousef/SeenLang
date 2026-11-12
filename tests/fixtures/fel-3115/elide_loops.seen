@@ -1,0 +1,84 @@
+// FEL-3115: a counted loop over an array's own length pays no bounds check;
+// a shifted subscript in the same shape keeps its guard.
+@noinline
+fun provedSum(values: Array<Int>) r: Int {
+    var total = 0
+    for i in 0..values.length() { total = total + values[i] }
+    return total
+}
+
+@noinline
+fun provedScale(values: Array<Int>) r: Void {
+    for i in 0..values.length() { values[i] = values[i] * 2 }
+}
+
+@noinline
+fun shiftedSum(values: Array<Int>) r: Int {
+    var total = 0
+    for i in 1..values.length() { total = total + values[i - 1] }
+    return total
+}
+
+// No call can resize a or b, so the loop loads each length and data pointer
+// once and checks every access against them.
+@noinline
+fun snapshotSum(a: Array<Float>, b: Array<Float>, n: Int) r: Float {
+    var total = 0.0
+    var i = 0
+    while i < n {
+        let d = a[i] - b[i]
+        total = total + __Sqrt(d * d)
+        a[i] = d
+        i = i + 1
+    }
+    return total
+}
+
+// push resizes values inside the loop: no snapshot, every access reloads.
+@noinline
+fun growing(values: Array<Int>, n: Int) r: Int {
+    var total = 0
+    var i = 0
+    while i < n {
+        values.push(i)
+        total = total + values[i]
+        i = i + 1
+    }
+    return total
+}
+
+// k runs over [start, end) and indexes a[row + k] and b[k * width + col]:
+// one range test before the loop covers every access.
+@noinline
+fun rangeDot(a: Array<Float>, b: Array<Float>, row: Int, col: Int, width: Int, start: Int, end: Int) r: Float {
+    var sum = 0.0
+    var k = start
+    while k < end {
+        sum = sum + a[row + k] * b[k * width + col]
+        k = k + 1
+    }
+    return sum
+}
+
+fun main() r: Int {
+    let values = Array<Int>()
+    var i = 0
+    while i < 64 {
+        values.push(i)
+        i = i + 1
+    }
+    provedScale(values)
+    let a = Array<Float>(4, 2.0)
+    let b = Array<Float>(4, 1.0)
+    let snap = snapshotSum(a, b, 4)
+    if snap < 3.5 or snap > 4.5 { return 3 }
+    if a[3] < 0.5 or a[3] > 1.5 { return 4 }
+    let ma = Array<Float>(16, 1.0)
+    let mb = Array<Float>(16, 2.0)
+    let dot = rangeDot(ma, mb, 4, 1, 4, 0, 4)
+    if dot < 7.5 or dot > 8.5 { return 6 }
+    let grown = Array<Int>()
+    if growing(grown, 4) != 6 { return 5 }
+    println("PASS: elided loops sum=" + provedSum(values).toString() + " shifted=" + shiftedSum(values).toString())
+    return 0
+}
