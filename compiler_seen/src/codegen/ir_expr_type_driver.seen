@@ -1,4 +1,5 @@
 import simd.ir_types.{simdComparisonMaskName, simdIsComparisonOperator}
+import codegen.ir_field_lookup_state.{lookupConstructionFieldRefTypeState}
 import parser.real_parser.{ParserExpressionNode}
 import codegen.ir_generic_call_type.{findGenericCallTypeImpl, genericCallDeclarationImpl, specializeGenericCallReturnImpl}
 import codegen.ir_generic_type_specialize.{genericTypeArgumentsImpl}
@@ -486,6 +487,13 @@ fun inferSpecialExprTypeLocalState(expr: ParserExpressionNode,
 fun inferExpressionTypeState(expr: ParserExpressionNode,
     varNames: Array<String>, varTypes: Array<String>,
     stringConstants: Array<String>) r: String {
+    if expr.kind == "__seen_field_ref" {
+        let recordedType = lookupConstructionFieldRefTypeState(expr.variableName)
+        if recordedType != "" {
+            return recordedType
+        }
+        return expr.literalType
+    }
     if (expr.kind == "Call" or (expr.kind == "MethodCall" and expr.literalValue == "" and expr.operands.length() == 0)) and
         findActiveVariableIndexWithGlobalStateImpl(varNames, expr.callee) >= 0 {
         // Lexical function pointers use the low-level i64 indirect-call ABI,
