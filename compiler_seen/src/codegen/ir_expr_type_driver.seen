@@ -23,8 +23,8 @@ import codegen.ir_special_expr_infer.{inferIndexAccessExprTypeImpl, inferKnownAr
 import codegen.ir_type_tables.{inferFieldTypeFallback, inferIndexElementType, resolveTryPropagateTypeImpl}
 import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl}
 import codegen.ir_field_lookup_state.{getMethodReturnTypeState}
-import typechecker.ownership_rules.{ownershipIntrinsicCallKind, ownershipIntrinsicCandidate}
-import codegen.ir_decl_registry.{isOwnershipOperationSymbolImpl}
+import typechecker.ownership_rules.{ownershipOperationCallKind}
+import codegen.ir_decl_registry.{ownershipOperationOfSymbolImpl}
 
 var g_genericCallInferenceDepth = 0
 
@@ -493,28 +493,28 @@ fun codegenOwnershipIntrinsicKind(expr: ParserExpressionNode,
     varNames: Array<String>) r: Int {
 
     if expr.kind != "Call" { return 0 }
-    if ownershipIntrinsicCandidate(expr.callee,
-        expr.arguments.length()) == 0 { return 0 }
-    var visible = false
     if findActiveVariableIndexWithGlobalStateImpl(varNames,
-        expr.callee) >= 0 { visible = true }
+        expr.callee) >= 0 { return 0 }
     let symbol = resolveModuleFreeFunctionSymbolImpl(expr.callee)
-    // The fallback body of the operation (@ownership_operation) is not a
-    // user callee.
-    if not isOwnershipOperationSymbolImpl(symbol) {
-        if getFunctionReturnTypeWithGlobalStateImpl(symbol) != "" or
-            getFunctionReturnTypeWithGlobalStateImpl(expr.callee) != "" {
-            visible = true
-        }
-        if findGenericCallTypeImpl(symbol) >= 0 or
-            findGenericCallTypeImpl(expr.callee) >= 0 { visible = true }
+    // The fallback body of an operation (@ownership_operation) is not a
+    // user callee: the call is that operation.
+    let declaredOperation = ownershipOperationOfSymbolImpl(symbol)
+    if declaredOperation != "" {
+        return ownershipOperationCallKind(expr, declaredOperation, false)
     }
+    var visible = false
+    if getFunctionReturnTypeWithGlobalStateImpl(symbol) != "" or
+        getFunctionReturnTypeWithGlobalStateImpl(expr.callee) != "" {
+        visible = true
+    }
+    if findGenericCallTypeImpl(symbol) >= 0 or
+        findGenericCallTypeImpl(expr.callee) >= 0 { visible = true }
     let currentClass = getGlobalCurrentClassNameImpl()
     if currentClass != "" and
         getMethodReturnTypeState(currentClass, expr.callee) != "" {
         visible = true
     }
-    return ownershipIntrinsicCallKind(expr, visible)
+    return ownershipOperationCallKind(expr, expr.callee, visible)
 }
 
 fun inferExpressionTypeState(expr: ParserExpressionNode,
