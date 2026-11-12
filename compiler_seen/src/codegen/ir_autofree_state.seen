@@ -27,7 +27,7 @@ import codegen.ir_generic_aggregate.{genericAggregateClassCountImpl, genericAggr
 import typechecker.ownership_rules.{builtinMethodYieldsOwner, builtinMethodStoresArguments}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl}
 import codegen.ir_string_collect.{extractStructFieldTypesImpl}
-import codegen.ir_drop_glue.{dropGlueActive, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase}
+import codegen.ir_drop_glue.{dropGlueActive, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
 
 var g_dropExcludedCache: String = ""
 var g_dropExcludedCacheStamp: Int = -1
@@ -1223,16 +1223,18 @@ fun dropStringNoteFreshPieceState(output: StringBuilder, valueReg: String)
 }
 
 // A consumer keeps this String value (binding, field, return, owning
-// parameter): take the temporary's count, or copy (retain) anything else.
+// parameter): take the temporary's count, or copy anything else (a retain,
+// or a byte copy of a non-owning view). Returns the register to store,
+// which differs from valueReg only when a copy was made.
 fun dropStringTakeValueState(output: StringBuilder,
-    expr: ParserExpressionNode, valueReg: String) r: Void {
+    expr: ParserExpressionNode, valueReg: String) r: String {
 
-    if not dropGlueActive() { return }
-    if not valueReg.startsWith("%") { return }
-    if expr.kind == "Literal" { return }
-    if dropStringClaimTemp(output, valueReg) { return }
+    if not dropGlueActive() { return valueReg }
+    if not valueReg.startsWith("%") { return valueReg }
+    if expr.kind == "Literal" { return valueReg }
+    if dropStringClaimTemp(output, valueReg) { return valueReg }
     dropStringEnsureHelpersState()
-    emitDropStringRetain(output, valueReg)
+    return emitDropStringTake(output, getFeatureRegBoxImpl(), valueReg)
 }
 
 // String interpolation in drop mode: the same concatenation chain as
@@ -1322,7 +1324,13 @@ fun dropStringNoteCallArgumentState(output: StringBuilder, funcName: String,
 
     if dropCalleeOwnsArgumentState(funcName, argIdx) or
         dropCalleeIsConstructorState(funcName) {
-        dropStringTakeValueState(output, argExpr, argReg)
+        // The argument register is already in the call: a view passed here
+        // is retained, not copied (views come from StringBuilder.view()).
+        if argExpr.kind != "Literal" and argReg.startsWith("%") and
+            not dropStringClaimTemp(output, argReg) {
+            dropStringEnsureHelpersState()
+            emitDropStringRetain(output, argReg)
+        }
         return
     }
     if argExpr.kind == "MemberAccess" or argExpr.kind == "IndexAccess" {
@@ -1343,18 +1351,18 @@ fun dropStringNoteCallArgumentState(output: StringBuilder, funcName: String,
 // claimed or retained.
 fun dropStringReturnValueState(output: StringBuilder,
     returnExpr: ParserExpressionNode, returnReg: String,
-    returnedBinding: String, varNames: Array<String>) r: Void {
+    returnedBinding: String, varNames: Array<String>) r: String {
 
-    if not dropGlueActive() { return }
+    if not dropGlueActive() { return returnReg }
     if getCurrentFunctionReturnTypeWithGlobalStateImpl() != "String" {
-        return
+        return returnReg
     }
     if returnedBinding != "" {
         let idx = findActiveVariableIndexWithGlobalStateImpl(varNames,
             returnedBinding)
-        if dropFindOwner(returnedBinding, idx) >= 0 { return }
+        if dropFindOwner(returnedBinding, idx) >= 0 { return returnReg }
     }
-    dropStringTakeValueState(output, returnExpr, returnReg)
+    return dropStringTakeValueState(output, returnExpr, returnReg)
 }
 
 fun dropStringStatementMarkState() r: Int {

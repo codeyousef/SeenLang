@@ -604,7 +604,31 @@ fun dropStringHelperDefinition() r: String {
     if dropGlueWasEmitted("#string") { return "" }
     dropGlueMarkEmitted("#string")
     return "declare void @seen_str_free_buffer(ptr, i64) nounwind\n" +
-        "declare void @seen_string_rc_enable() nounwind\n\n" +
+        "declare void @seen_string_rc_enable() nounwind\n" +
+        "declare %SeenString @seen_str_own_view(%SeenString) nounwind\n\n" +
+        "define linkonce_odr %SeenString @__seen_str_take(%SeenString %s) nounwind alwaysinline {\n" +
+        "entry:\n" +
+        "  %len = extractvalue %SeenString %s, 0\n" +
+        "  %live = icmp sgt i64 %len, 0\n" +
+        "  br i1 %live, label %check, label %same\n" +
+        "check:\n" +
+        "  %data = extractvalue %SeenString %s, 1\n" +
+        "  %hp = getelementptr inbounds i8, ptr %data, i64 -8\n" +
+        "  %h = load atomic i64, ptr %hp monotonic, align 8\n" +
+        "  %heap = icmp sgt i64 %h, 0\n" +
+        "  br i1 %heap, label %inc, label %notheap\n" +
+        "inc:\n" +
+        "  %old = atomicrmw add ptr %hp, i64 1 monotonic, align 8\n" +
+        "  br label %same\n" +
+        "notheap:\n" +
+        "  %view = icmp eq i64 %h, -9223372036854775806\n" +
+        "  br i1 %view, label %copy, label %same\n" +
+        "copy:\n" +
+        "  %owned = call %SeenString @seen_str_own_view(%SeenString %s)\n" +
+        "  ret %SeenString %owned\n" +
+        "same:\n" +
+        "  ret %SeenString %s\n" +
+        "}\n\n" +
         "define linkonce_odr void @__seen_str_retain(%SeenString %s) nounwind alwaysinline {\n" +
         "entry:\n" +
         "  %len = extractvalue %SeenString %s, 0\n" +
@@ -660,6 +684,20 @@ fun emitDropStringRetain(output: StringBuilder, valueReg: String) r: Void {
     if not valueReg.startsWith("%") { return }
     output.append("  call void @__seen_str_retain(%SeenString " + valueReg +
         ")\n")
+}
+
+// A consumer keeps a borrowed String: one count of a heap string, or an
+// owned copy of a non-owning view (header INT64_MIN + 2). Returns the
+// register holding the value to store.
+fun emitDropStringTake(output: StringBuilder, regBox: Array<Int>,
+    valueReg: String) r: String {
+
+    if not valueReg.startsWith("%") { return valueReg }
+    let takenReg = getNextRegFn(regBox)
+    output.append("  " + takenReg +
+        " = call %SeenString @__seen_str_take(%SeenString " + valueReg +
+        ")\n")
+    return takenReg
 }
 
 fun emitDropStringRelease(output: StringBuilder, valueReg: String) r: Void {

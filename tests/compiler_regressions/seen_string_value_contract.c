@@ -212,8 +212,36 @@ static void test_cross_thread_copies(void) {
     CHECK(seen_memory_used_bytes() == base);
 }
 
+// A view (StringBuilder.view()) is non-owning: copying and dropping it is
+// free, keeping it makes an owned copy that outlives the buffer.
+static void test_views(void) {
+    int64_t base = seen_memory_used_bytes();
+    char* block = malloc(8 + 32);
+    char* bytes = block + 8;
+    seen_str_mark_view_buffer(bytes);
+    memcpy(bytes, "builder bytes", 14);
+    SeenString view = { 13, bytes };
+    CHECK(seen_str_header(view) == INT64_MIN + 2);
+    for (int i = 0; i < 100; i++) {
+        seen_str_retain(view);
+        seen_str_release(view);
+    }
+    CHECK(seen_str_header(view) == INT64_MIN + 2);
+    SeenString kept = seen_str_take(view);
+    CHECK(kept.data != view.data && seen_str_header(kept) == 1);
+    memset(bytes, 'x', 13);
+    free(block);
+    CHECK(memcmp(kept.data, "builder bytes", 13) == 0);
+    SeenString again = seen_str_take(kept);
+    CHECK(again.data == kept.data && seen_str_header(kept) == 2);
+    seen_str_release(again);
+    seen_str_release(kept);
+    CHECK(seen_memory_used_bytes() == base);
+}
+
 int main(void) {
     CHECK(seen_str_rc_mode_active() == 1);
+    test_views();
     test_heap_header_and_fast_path();
     test_exact_block_size();
     test_static_and_empty();

@@ -1495,6 +1495,12 @@ static char* seen_runtime_alloc_chars(int64_t len, const char* context) {
 SEEN_WEAK int32_t seen_string_rc_mode = 0;
 #define SEEN_STRING_STATIC_HEADER INT64_MIN
 #define SEEN_STRING_REGION_HEADER (INT64_MIN + 1)
+// A non-owning view into a buffer someone else owns (StringBuilder.view()):
+// the owner keeps this word in front of its bytes. Retain and release skip
+// it like a literal; a consumer that keeps a view (binding, field, return)
+// gets an owned copy from seen_str_own_view, so a stored view can never
+// outlive the buffer. The checker treats view() as a borrow of its owner.
+#define SEEN_STRING_VIEW_HEADER (INT64_MIN + 2)
 
 typedef struct {
     int64_t header;
@@ -1553,6 +1559,37 @@ void seen_str_release(SeenString s) {
         (count > 1 && __atomic_fetch_sub(header, 1, __ATOMIC_ACQ_REL) == 1)) {
         seen_pool_free(header, s.len + 9);
     }
+}
+
+// The owned copy a consumer stores in place of a view (count 1).
+SeenString seen_str_own_view(SeenString s) {
+    if (s.len <= 0 || !s.data) {
+        SeenString empty = { 0, seen_string_empty_storage.data };
+        return empty;
+    }
+    char* data = seen_string_rc_alloc(s.len, "seen_str_own_view");
+    memcpy(data, s.data, (size_t)s.len);
+    data[s.len] = 0;
+    SeenString owned = { s.len, data };
+    return owned;
+}
+
+// An owner of a byte buffer that hands out views reserves 8 bytes in front
+// of the bytes and marks them here once (the marker scheme of the header
+// table above; no per-view cost).
+void seen_str_mark_view_buffer(char* data) {
+    if (!data) return;
+    *(int64_t*)(void*)(data - 8) = SEEN_STRING_VIEW_HEADER;
+}
+
+// Copy for a consumer that keeps a string: a retain, or a copy of a view.
+SeenString seen_str_take(SeenString s) {
+    if (s.len <= 0 || !s.data) return s;
+    int64_t header = __atomic_load_n((int64_t*)(void*)(s.data - 8),
+        __ATOMIC_RELAXED);
+    if (header == SEEN_STRING_VIEW_HEADER) return seen_str_own_view(s);
+    seen_str_retain(s);
+    return s;
 }
 
 // Header word of a string, for tests: 0 for an empty string. A sequentially
