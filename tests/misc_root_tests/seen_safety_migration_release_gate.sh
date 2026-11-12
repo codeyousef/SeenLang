@@ -48,7 +48,7 @@ if [ -f "$SAFETY_MODE" ] &&
         -e 'SEEN_INTERNAL_MIGRATION_CHECK' "$SAFETY_MODE"; then
     report "the development-only SEEN_INTERNAL_MIGRATION_CHECK override still exists in safety_mode.seen"
 fi
-override_files=$(git grep -l -F SEEN_INTERNAL_MIGRATION_CHECK -- . ":!$SELF" \
+override_files=$(git -c grep.threads=1 grep -l -F SEEN_INTERNAL_MIGRATION_CHECK -- . ":!$SELF" \
     ':!docs' ':!compiler_seen/src/typechecker/safety_mode.seen' || true)
 if [ -n "$override_files" ]; then
     report "the development-only SEEN_INTERNAL_MIGRATION_CHECK override is still referenced by:"
@@ -64,7 +64,7 @@ if [ -n "$switch_files" ]; then
 fi
 
 # 2b. Internal unsafe migration audit (FEL-3116), deleted with the list.
-audit_files=$(git grep -l -F SEEN_INTERNAL_UNSAFE_AUDIT -- . ":!$SELF" ':!docs' || true)
+audit_files=$(git -c grep.threads=1 grep -l -F SEEN_INTERNAL_UNSAFE_AUDIT -- . ":!$SELF" ':!docs' || true)
 if [ -n "$audit_files" ]; then
     report "the internal unsafe audit device is still referenced by:"
     printf '%s\n' "$audit_files" | sed 's/^/    /' >&2
