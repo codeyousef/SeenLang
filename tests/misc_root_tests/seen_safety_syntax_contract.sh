@@ -256,18 +256,13 @@ grep -Fq 'did you mean `User`?' \
     "$WORK_DIR/extension_type_parameter_typo.trace" ||
     fail "misspelt receiver type warning has no suggestion"
 
-# Statement-level `if let` is an IfLet and keeps the statement after it.
+# Statement-level `if let` is an IfLet and keeps the statement after it:
+# main has ten statements, two of them IfLet (before the fix the first one
+# became an If on a variable named `let` and swallowed the next statement).
 for lang in en ar; do
-    fixture="if_let_$lang"
-    log="$WORK_DIR/$fixture.run.log"
-    run_compiler compile "$ROOT_DIR/tests/syntax/if_let/$fixture.seen" \
-        "$WORK_DIR/$fixture" --language "$lang" --fast --no-cache --jobs 1 \
-        --opt-jobs 1 >"$log" 2>&1 ||
-        { sed -n '1,60p' "$log" >&2; fail "$fixture compile"; }
-    timeout --foreground --kill-after=5s 60s "$WORK_DIR/$fixture" \
-        >>"$log" 2>&1 || { sed -n '1,60p' "$log" >&2; fail "$fixture run"; }
-    grep -Fxq "PASS: statement-level if let ($lang)" "$log" ||
-        fail "$fixture result"
+    check_ext "$ROOT_DIR/tests/syntax/if_let/if_let_$lang.seen" "$lang"
+    expect_shape "if_let_$lang" main 'body=10' \
+        'safety=[ if_let:found if_let:missing ]'
 done
 
 # Scripts without ASCII capitals: struct literals are recognised by shape,
