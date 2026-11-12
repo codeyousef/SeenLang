@@ -565,8 +565,28 @@ checks the regular-file kind on the acquired descriptor, so a FIFO without a
 writer cannot trap the caller inside open.
 
 Only load trusted cache files. Envelope identity and SHA-256 integrity checks do
-not authenticate the provenance of opaque vendor data. A truncated native cache
-header is rejected rather than padded or turned into a usable cache.
+not authenticate the provenance of opaque vendor data.
+
+Cache data that fails a check is rejected and rebuilt, never fed to the driver:
+
+- `gpuVkLoadPipelineCache` returns a `GpuVulkanCacheData`. Stale, foreign,
+  corrupt, truncated or nonregular cache files give empty `bytes` and one
+  `gpu.cache_rejected` diagnostic in `rejection`, whose single cause is the
+  original `gpu.cache_invalid` failure. A missing file, I/O failure,
+  cancellation, deadline or allocation failure is still an error.
+- `GpuVulkanPipeline.open` does the same for an envelope that fails decoding,
+  a native header whose size, version, vendor, device or UUID does not match
+  the device, and data the driver refuses in `vkCreatePipelineCache`. The
+  pipeline opens on an empty cache, `cacheRejections` holds the diagnostic,
+  and `cacheSeedBytes` is the byte count the driver actually received (zero
+  after a rejection).
+- `cacheBytes()` rejects a capture whose header is short or does not match the
+  device, instead of padding or persisting it. `saveCache` then returns
+  `Ok(false)`, writes nothing, and records the reason in `saveRejection`.
+  Mesa lavapipe 26.2.5 measures an empty cache as 32 bytes but writes a
+  20-byte header, so on that driver `saveCache` returns `Ok(false)`;
+  `tests/production_gpu_runtime/vulkan_pipeline_cache_header_probe.c`
+  reproduces it without Seen.
 
 `bash tests/misc_root_tests/seen_gpu_runtime_e.sh` is the required
 software-reference acceptance entrypoint. Physical execution is a separate

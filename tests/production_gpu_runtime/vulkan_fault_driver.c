@@ -546,6 +546,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreatePipelineCache(VkDevice device,
     h_cache_initial(info->initialDataSize);
     #endif
     if (fault("pipeline-cache-status")) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    /* The driver refuses seeded data only: the pipeline must retry empty. */
+    if (info->initialDataSize && fault("pipeline-cache-seed-status")) return VK_ERROR_OUT_OF_HOST_MEMORY;
     if (fault("pipeline-cache-empty")) { *cache = VK_NULL_HANDLE; return VK_SUCCESS; }
     NEXT(vkCreatePipelineCache); VkResult status = next(device, info, allocator, cache);
     if (status == VK_SUCCESS && *cache) track(cache_ids, (uint64_t)(uintptr_t)*cache, 1);

@@ -1,4 +1,4 @@
-import compute.vulkan_pipeline_cache.{gpuVkCacheEncode, gpuVkCacheDecode, gpuVkCacheDigest, gpuVkLoadPipelineCache, GPU_VULKAN_CACHE_MAX_BYTES}
+import compute.vulkan_pipeline_cache.{gpuVkCacheEncode, gpuVkCacheDecode, gpuVkCacheDigest, gpuVkLoadPipelineCache, GPU_VULKAN_CACHE_MAX_BYTES, GpuVulkanCacheData}
 import compute.vulkan_pipeline_cache_file.{gpuVkAtomicCacheWrite}
 import compute.error.{GpuError}
 import core.result.{Result}
@@ -44,6 +44,18 @@ fun cacheAdverseReject(result: Result<Array<Int>, GpuError>, name: String) r: Vo
     if result.isOkay() { result.unwrap().free(); result.releaseContainer(); abort("malformed cache accepted") }
     let error = result.unwrapErr(); result.releaseContainer()
     cacheAdverseError(error, "gpu.cache_invalid", name, -1, false, 0); error.release()
+}
+/// Malformed persistent data is never handed back as cache bytes: the load
+/// succeeds with no bytes and one gpu.cache_rejected diagnostic whose only
+/// cause is the original typed gpu.cache_invalid failure.
+fun cacheAdverseLoadRejected(result: Result<GpuVulkanCacheData, GpuError>, name: String) r: Void {
+    if result.isErr() { let error = result.unwrapErr(); result.releaseContainer(); println(error.code); abort("malformed cache load failed instead of rebuilding") }
+    let data = result.unwrap(); result.releaseContainer()
+    if not data.rejected() or data.bytes.length() != 0 or data.rejection.length() != 1 { abort("malformed cache bytes were accepted") }
+    let rejection = data.rejection[0]
+    cacheAdverseError(rejection, "gpu.cache_rejected", "gpu.vulkan.cache.read", -1, false, 1)
+    cacheAdverseError(rejection.causes[0], "gpu.cache_invalid", name, -1, false, 0)
+    data.release()
 }
 fun cacheAdverseEqual(actual: Array<Int>, expected: Array<Int>) r: Void {
     if actual.length() != expected.length() { abort("cache adverse byte count changed") }
@@ -104,13 +116,13 @@ fun cacheAdverseCodec(payload: Array<Int>) r: Void { unsafe {
 fun cacheAdverseLoadContract(path: Path, identity: String) r: Void { unsafe {
     let op = operation(); let steady = seen_memory_used_bytes(); let descriptors = cacheAdverseDescriptors()
     let absent = gpuVkLoadPipelineCache(path, identity, op)
-    if absent.isOkay() { abort("missing requested cache became a success") }
+    if absent.isOkay() { absent.unwrap().release(); abort("missing requested cache became a success") }
     let missing = absent.unwrapErr(); absent.releaseContainer()
     cacheAdverseError(missing, "gpu.unavailable", "gpu.vulkan.cache.open", 5, false, 0); missing.release()
     if not writeText(path.asString(), "short") { abort("cache short fixture creation failed") }
-    cacheAdverseReject(gpuVkLoadPipelineCache(path, identity, op), "gpu.vulkan.cache")
+    cacheAdverseLoadRejected(gpuVkLoadPipelineCache(path, identity, op), "gpu.vulkan.cache")
     if not writeText(path.asString(), "01234567890123456789012345678901") { abort("cache malformed fixture creation failed") }
-    cacheAdverseReject(gpuVkLoadPipelineCache(path, identity, op), "gpu.vulkan.cache")
+    cacheAdverseLoadRejected(gpuVkLoadPipelineCache(path, identity, op), "gpu.vulkan.cache")
     // A real sparse file exceeds the read bound without allocating its contents.
     let options = OpenOptions{read: false, write: true, create: false, truncate: false, append: false, exclusive: false, directory: false, noFollow: true}
     let opened = File.open(op, path, options, DirectIoPolicy.Off); options.free()
@@ -120,10 +132,10 @@ fun cacheAdverseLoadContract(path: Path, identity: String) r: Void { unsafe {
     if grown.isErr() { abort("cache sparse fixture resize failed") }; grown.releaseContainer()
     let closed = file.close(); file.directIo.free(); file.free()
     if closed.isErr() { abort("cache sparse fixture close failed") }; closed.releaseContainer()
-    cacheAdverseReject(gpuVkLoadPipelineCache(path, identity, op), "gpu.vulkan.cache")
+    cacheAdverseLoadRejected(gpuVkLoadPipelineCache(path, identity, op), "gpu.vulkan.cache")
     op.cancellation = true
     let cancelled = gpuVkLoadPipelineCache(path, identity, op)
-    if cancelled.isOkay() { abort("cache ignored cancellation before acquisition") }
+    if cancelled.isOkay() { cancelled.unwrap().release(); abort("cache ignored cancellation before acquisition") }
     let cancellation = cancelled.unwrapErr(); cancelled.releaseContainer()
     cacheAdverseError(cancellation, "gpu.cancelled", "gpu.vulkan.cache.read", -1, false, 0); cancellation.release(); op.cancellation = false
     let afterBytes = seen_memory_used_bytes(); let afterDescriptors = cacheAdverseDescriptors()
@@ -152,14 +164,18 @@ fun main() r: Int { unsafe {
         let loaded = gpuVkLoadPipelineCache(path, identity, op)
         if mode == "pread-short" or mode == "pread-eintr" {
             if loaded.isErr() { abort("cache failed to recover from legal short read or EINTR") }
-            let actual = loaded.unwrap(); loaded.releaseContainer(); cacheAdverseEqual(actual, bytes); actual.free()
+            let data = loaded.unwrap(); loaded.releaseContainer()
+            if data.rejected() { abort("legal short read or EINTR rejected a valid cache") }
+            let actual = data.take(); cacheAdverseEqual(actual, bytes); actual.free()
+        } else if mode == "pread-eof" {
+            // A file that ends early is incomplete data: rejected, never used.
+            cacheAdverseLoadRejected(loaded, "gpu.vulkan.cache")
         } else {
-            if loaded.isOkay() { abort("cache read fault became success") }
+            if loaded.isOkay() { loaded.unwrap().release(); abort("cache read fault became success") }
             let error = loaded.unwrapErr(); loaded.releaseContainer()
             var code = "gpu.unavailable"; var name = "gpu.vulkan.cache.read"; var native = 4; var retryable = false; var causes = 0
             if mode == "close-error" { name = "gpu.vulkan.cache.close" }
             if mode == "pread-unavailable" { native = 8; retryable = true }
-            if mode == "pread-eof" { code = "gpu.cache_invalid"; name = "gpu.vulkan.cache"; native = -1 }
             if mode == "expire-partial" or mode == "expire-close" { code = "gpu.timeout"; native = -1 }
             if mode == "read-close-error" { causes = 1 }
             cacheAdverseError(error, code, name, native, retryable, causes)
@@ -172,6 +188,6 @@ fun main() r: Int { unsafe {
     }
     payload.free(); path.raw.free(); path.free(); releaseArgs(arguments)
     if seen_memory_used_bytes() != baseline { abort("cache adverse fixture retained live ownership") }
-    println("PASS: cache adverse codec and read lifecycle preserve typed diagnostics and exact ownership")
+    println("PASS: cache adverse codec and read lifecycle preserve typed diagnostics, reject malformed data and keep exact ownership")
     return 0
 } }
