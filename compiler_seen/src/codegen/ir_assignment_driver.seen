@@ -4,7 +4,7 @@ import codegen.ir_bounds_proof_state.{consumeBoundsProof, boundsSnapshotFor, bou
 import parser.real_parser.{ParserExpressionNode, StatementNode}
 import str.string.{StringBuilder}
 import codegen.ir_drop_glue.{dropSuppressOverwriteBegin, dropSuppressOverwriteEnd}
-import codegen.ir_autofree_state.{dropBeginOwnerOverwriteState, dropFinishOwnerOverwriteState, dropMoveOutOfExprState, dropMoveOutOfExprCtxState, dropStringTakeValueState, dropStringBeginLocalAssignState, dropStringFinishLocalAssignState, dropStringFieldOwnedState}
+import codegen.ir_autofree_state.{dropExprVariableName, dropBeginOwnerOverwriteState, dropFinishOwnerOverwriteState, dropMoveOutOfExprState, dropMoveOutOfExprCtxState, dropStringTakeValueState, dropStringBeginLocalAssignState, dropStringFinishLocalAssignState, dropStringFieldOwnedState}
 import codegen.ir_assignment_move_driver.{applyMoveAssignmentSemanticsState, emitTriviallyCopyableAssignmentNoteState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBoundsCheckEnabledImpl, getFeatureBoundsCheckLabelCountImpl, setFeatureBoundsCheckLabelCountImpl}
 import codegen.ir_codegen_global_state.{getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructLayoutsImpl, narrowPayloadTypeImpl}
@@ -216,7 +216,10 @@ fun emitLocalVariableAssignmentState(ctx: CodegenLoweringContext,
     emitStoreValueToPtrImpl(output, llvmType, localStoredReg, varRegs[idx])
     dropStringFinishLocalAssignState(output, stringOldReg)
     dropFinishOwnerOverwriteState(output, varRegs[idx], dropOldReg)
-    dropMoveOutOfExprCtxState(ctx, output, valueExpr, varNames)
+    // `x = x` moves nothing.
+    if dropExprVariableName(valueExpr) != varNames[idx] {
+        dropMoveOutOfExprCtxState(ctx, output, valueExpr, varNames)
+    }
     return varType
 }
 

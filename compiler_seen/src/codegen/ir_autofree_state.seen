@@ -27,6 +27,7 @@ import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl}
 import codegen.ir_generic_aggregate.{genericAggregateClassCountImpl, genericAggregateClassParameterTableImpl}
 import typechecker.ownership_rules.{builtinMethodYieldsOwner, builtinMethodStoresArguments}
 import codegen.ir_codegen_type_state.{isDataTypeState}
+import codegen.ir_codegen_metrics_state.{cseClear}
 import codegen.ir_lowering_context_bridge.{loweredMethodArgumentRegister}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl}
 import codegen.ir_string_collect.{extractStructFieldTypesImpl}
@@ -653,8 +654,13 @@ fun dropFinishOwnerOverwriteState(output: StringBuilder, slotReg: String,
     let entry = dropFindOwnerBySlot(slotReg)
     if entry < 0 { return }
     dropBindCurrentModuleState()
-    emitDropValue(output, getFeatureRegBoxImpl(), dropOwnerType(entry),
-        oldValueReg)
+    let kind = dropTypeKind(dropOwnerType(entry))
+    if kind == 0 or not oldValueReg.startsWith("%") { return }
+    // Drop the old value only when the slot now holds another handle.
+    let newValueReg = emitDropLoadSlot(output, getFeatureRegBoxImpl(), kind,
+        slotReg)
+    emitDropIfReplacedState(output, dropOwnerType(entry),
+        dropSlotLlvmType(kind), oldValueReg, newValueReg)
 }
 
 // True for a place whose evaluation has no side effect: a name or a chain
@@ -701,8 +707,38 @@ fun dropFinishPlaceOverwriteState(ctx: CodegenLoweringContext,
         emitDropStringRelease(output, oldValueReg)
         return
     }
-    if dropKindOfTypeState(placeType) == 0 { return }
-    emitDropValue(output, getFeatureRegBoxImpl(), placeType, oldValueReg)
+    let kind = dropKindOfTypeState(placeType)
+    if kind == 0 { return }
+    // The old value was read before the new one was evaluated. Drop it only
+    // when the place now holds a different handle: `x.f = x.f` (or a borrow
+    // of x.f written back) stores the same object and must not free it.
+    if not oldValueReg.startsWith("%") { return }
+    cseClear()
+    let newValueReg = lowerExpression(ctx, placeExpr)
+    if not newValueReg.startsWith("%") {
+        emitDropValue(output, getFeatureRegBoxImpl(), placeType, oldValueReg)
+        return
+    }
+    emitDropIfReplacedState(output, placeType, dropSlotLlvmType(kind),
+        oldValueReg, newValueReg)
+}
+
+// Drop oldReg unless it is the same handle as newReg (self-assignment).
+fun emitDropIfReplacedState(output: StringBuilder, typeName: String,
+    llvmType: String, oldReg: String, newReg: String) r: Void {
+
+    let sameReg = getNextRegFn(getFeatureRegBoxImpl())
+    output.append("  " + sameReg + " = icmp eq " + llvmType + " " + oldReg +
+        ", " + newReg + "\n")
+    let dropLabel = getNextBlockFn(getFeatureBlockBoxImpl())
+    let doneLabel = getNextBlockFn(getFeatureBlockBoxImpl())
+    output.append("  br i1 " + sameReg + ", label %" + doneLabel +
+        ", label %" + dropLabel + "\n")
+    output.append(dropLabel + ":\n")
+    emitDropValue(output, getFeatureRegBoxImpl(), typeName, oldReg)
+    output.append("  br label %" + doneLabel + "\n")
+    output.append(doneLabel + ":\n")
+    cseClear()
 }
 
 fun dropEnsureElementHelperState() r: Void {
@@ -764,7 +800,61 @@ fun dropFinishElementOverwriteState(ctx: CodegenLoweringContext,
     if oldHandleReg == "" { return }
     let elementType = dropElementPlaceTypeState(ctx, placeExpr)
     if elementType == "" { return }
+    // Same rule as fields: `arr[i] = arr[i]` keeps the object. The element
+    // is read again (as a word) after the store and compared.
+    let arrayReg = lowerExpression(ctx, placeExpr.operands[0])
+    let indexReg = lowerExpression(ctx, placeExpr.operands[1])
+    if not arrayReg.startsWith("%") {
+        emitDropHandle(output, elementType, oldHandleReg)
+        return
+    }
+    let newHandleReg = getNextRegFn(getFeatureRegBoxImpl())
+    output.append("  " + newHandleReg +
+        " = call i64 @__seen_drop_element_at(ptr " + arrayReg + ", i64 " +
+        indexReg + ")\n")
+    let sameReg = getNextRegFn(getFeatureRegBoxImpl())
+    output.append("  " + sameReg + " = icmp eq i64 " + oldHandleReg + ", " +
+        newHandleReg + "\n")
+    let dropLabel = getNextBlockFn(getFeatureBlockBoxImpl())
+    let doneLabel = getNextBlockFn(getFeatureBlockBoxImpl())
+    output.append("  br i1 " + sameReg + ", label %" + doneLabel +
+        ", label %" + dropLabel + "\n")
+    output.append(dropLabel + ":\n")
     emitDropHandle(output, elementType, oldHandleReg)
+    output.append("  br label %" + doneLabel + "\n")
+    output.append(doneLabel + ":\n")
+    cseClear()
+}
+
+// True when two pure places name the same storage: the same local, the
+// same field path, or the same element with the same literal or name index.
+fun dropSamePlace(a: ParserExpressionNode, b: ParserExpressionNode) r: Bool {
+    if (a.kind == "Variable" or a.kind == "VarExpr") and
+        (b.kind == "Variable" or b.kind == "VarExpr") {
+        return dropExprVariableName(a) == dropExprVariableName(b) and
+            dropExprVariableName(a) != ""
+    }
+    if a.kind == "MemberAccess" and b.kind == "MemberAccess" {
+        if a.variableName != b.variableName { return false }
+        if a.operands.length() > 0 and b.operands.length() > 0 {
+            return dropSamePlace(a.operands[0], b.operands[0])
+        }
+        return a.operands.length() == 0 and b.operands.length() == 0 and
+            a.literalValue == b.literalValue and a.literalValue != ""
+    }
+    if a.kind == "IndexAccess" and b.kind == "IndexAccess" and
+        a.operands.length() > 1 and b.operands.length() > 1 {
+        let ia = a.operands[1]
+        let ib = b.operands[1]
+        var sameIndex = false
+        if ia.kind == "Literal" and ib.kind == "Literal" {
+            sameIndex = ia.literalValue == ib.literalValue
+        } else {
+            sameIndex = dropSamePlace(ia, ib)
+        }
+        return sameIndex and dropSamePlace(a.operands[0], b.operands[0])
+    }
+    return false
 }
 
 // True when the function returns a borrow (mark "|rb!name|", recorded from

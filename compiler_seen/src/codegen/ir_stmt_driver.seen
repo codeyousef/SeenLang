@@ -4,7 +4,7 @@ import codegen.source_coverage_state.{coverSourceStatement}
 import parser.real_parser.{BlockNode, ParserExpressionNode, StatementNode}
 import str.string.{StringBuilder}
 import codegen.ir_drop_glue.{dropGlueActive, dropNoteStatementPosition, dropUnsafeEnter, dropUnsafeExit}
-import codegen.ir_autofree_state.{dropLoopEdgeState, dropExprIsPurePlace, dropBeginPlaceOverwriteState, dropFinishPlaceOverwriteState, dropBeginElementOverwriteState, dropFinishElementOverwriteState, dropMoveOutOfExprCtxState, dropDiscardedStatementValueState, dropRewriteDiscardedRemoveState, dropStringStatementMarkState, dropStringStatementEndState, dropStringEnterFunctionState, dropMoveOutOfExprState}
+import codegen.ir_autofree_state.{dropSamePlace, dropLoopEdgeState, dropExprIsPurePlace, dropBeginPlaceOverwriteState, dropFinishPlaceOverwriteState, dropBeginElementOverwriteState, dropFinishElementOverwriteState, dropMoveOutOfExprCtxState, dropDiscardedStatementValueState, dropRewriteDiscardedRemoveState, dropStringStatementMarkState, dropStringStatementEndState, dropStringEnterFunctionState, dropMoveOutOfExprState}
 import codegen.ir_assignment_driver.{generateAssignmentExprState, generateAssignmentStatementState, generateMemberAssignmentState, generateIndexAssignmentState}
 import codegen.ir_block_driver.{generateBlockState}
 import codegen.ir_codegen_state.{getSharedCodegenState}
@@ -149,8 +149,12 @@ fun generateExpressionStatementState(ctx: CodegenLoweringContext,
                 dropFinishElementOverwriteState(ctx, output,
                     stmt.expression.operands[0], dropOldReg)
             }
-            dropMoveOutOfExprCtxState(ctx, output,
-                stmt.expression.operands[1], varNames)
+            // Writing a place back into itself moves nothing.
+            if not dropSamePlace(stmt.expression.operands[0],
+                stmt.expression.operands[1]) {
+                dropMoveOutOfExprCtxState(ctx, output,
+                    stmt.expression.operands[1], varNames)
+            }
         }
         return
     }
