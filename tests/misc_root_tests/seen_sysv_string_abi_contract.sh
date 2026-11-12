@@ -61,4 +61,31 @@ cmp -s "$WORK_DIR/plain.status" "$WORK_DIR/lowered.status" ||
     fail "the lowered program computes a different result"
 [ "$(cat "$WORK_DIR/lowered.calls")" = 0 ] ||
     fail "runtime String calls were not inlined after ThinLTO"
-echo "PASS: System V String ABI contract (split pairs, byval, C entry points; inlined after ThinLTO: $(cat "$WORK_DIR/plain.calls") calls -> 0)"
+# AArch64 (Linux and Apple): clang's [2 x i64] form. Checked at the IR level
+# (no AArch64 machine needed): after linking with the clang-compiled runtime
+# and opt -O3, the lowered module has no runtime String calls left in main.
+"$WORK_DIR/lower" "$FIXTURES/module.ll" "$WORK_DIR/a64.ll" aarch64 >/dev/null ||
+    fail "the AArch64 pass failed"
+grep -Fq 'declare i64 @seen_byte_at([2 x i64], i64)' "$WORK_DIR/a64.ll" ||
+    fail "AArch64: a String argument is not [2 x i64]"
+grep -Fq 'declare [2 x i64] @seen_pick([2 x i64], [2 x i64], [2 x i64], [2 x i64])' \
+    "$WORK_DIR/a64.ll" || fail "AArch64: String result is not [2 x i64]"
+for triple in aarch64-unknown-linux-gnu arm64-apple-macosx14.0.0; do
+    clang --target="$triple" -O2 -S -emit-llvm "$FIXTURES/runtime.c" -o - |
+        sed -E 's/"(target-cpu|target-features|tune-cpu)"="[^"]*"//g' \
+        >"$WORK_DIR/rt-$triple.ll"
+    for variant in plain lowered; do
+        source="$FIXTURES/module.ll"
+        [ "$variant" = lowered ] && source="$WORK_DIR/a64.ll"
+        { echo "target triple = \"$triple\""; cat "$source"; } \
+            >"$WORK_DIR/m-$triple-$variant.ll"
+        llvm-link "$WORK_DIR/m-$triple-$variant.ll" "$WORK_DIR/rt-$triple.ll" \
+            -o "$WORK_DIR/l-$triple-$variant.bc"
+        opt -O3 "$WORK_DIR/l-$triple-$variant.bc" -S -o "$WORK_DIR/l-$triple-$variant.ll"
+    done
+    lowered_calls=$(awk '/define.*@main/,/^}/' "$WORK_DIR/l-$triple-lowered.ll" |
+        grep -cE 'call .*@seen_(byte_at|pick|user_len)' || true)
+    [ "$lowered_calls" = 0 ] || fail "$triple: runtime String calls were not inlined"
+done
+
+echo "PASS: System V String ABI contract (AArch64 Linux and Apple [2 x i64] inlined; split pairs, byval, C entry points; inlined after ThinLTO: $(cat "$WORK_DIR/plain.calls") calls -> 0)"
