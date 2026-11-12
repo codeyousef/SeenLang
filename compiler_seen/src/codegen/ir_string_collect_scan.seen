@@ -1,6 +1,7 @@
 // ir_string_collect_scan.seen - AST walks for string constants and self-calls.
 
 import parser.real_parser.{ParserExpressionNode, ProgramNode, BlockNode, StatementNode, getUiSlotCount, getUiSlotBlock}
+import parser.real_parser.{closureHasBlock, getClosureBlock}
 import codegen.ir_string_collect.{ensureStringConstCache, hasCachedStringConst, cacheStringConstUnchecked}
 
 ///
@@ -262,11 +263,9 @@ fun collectStringConstantsFromExprImpl(expr: ParserExpressionNode, stringConstan
             collectStringConstantsFromExprImpl(expr.operands[clOperandIdx], stringConstants, callCountNamesBox, callCountEntriesBox)
             clOperandIdx = clOperandIdx + 1
         }
-        var clSlotIdx = 0
-        while clSlotIdx < getUiSlotCount(expr) {
-            collectStringConstantsFromBlockImpl(getUiSlotBlock(expr, clSlotIdx),
+        if closureHasBlock(expr) {
+            collectStringConstantsFromBlockImpl(getClosureBlock(expr),
                 stringConstants, callCountNamesBox, callCountEntriesBox)
-            clSlotIdx = clSlotIdx + 1
         }
     }
     if expr.kind == "UiCallback" {

@@ -452,6 +452,31 @@ fun getUiSlotBlock(expr: ParserExpressionNode, index: Int) r: BlockNode {
     return BlockNode.new()
 }
 
+// Block bodies of lambdas (|x| { ... }). The id lives in `callee`, which a
+// Closure node does not otherwise use; `literalType` stays free so type
+// inference never sees a registry id.
+var g_closureBlocks: Array<BlockNode> = Array<BlockNode>()
+
+fun registerClosureBlock(expr: ParserExpressionNode, block: BlockNode) r: Void {
+    expr.callee = "__closure_block:" + g_closureBlocks.length().toString()
+    g_closureBlocks.push(block)
+}
+
+fun closureHasBlock(expr: ParserExpressionNode) r: Bool {
+    return expr.kind == "Closure" and expr.callee.startsWith("__closure_block:")
+}
+
+fun getClosureBlock(expr: ParserExpressionNode) r: BlockNode {
+    if not expr.callee.startsWith("__closure_block:") {
+        return BlockNode.new()
+    }
+    let index = expr.callee.substring(16, expr.callee.length()).toInt()
+    if index < 0 or index >= g_closureBlocks.length() {
+        return BlockNode.new()
+    }
+    return g_closureBlocks[index]
+}
+
 fun getUiCallbackBlock(expr: ParserExpressionNode) r: BlockNode {
     return getUiSlotBlock(expr, 0)
 }
@@ -7636,7 +7661,7 @@ class RealParser {
         let closureExpr = ParserExpressionNode.new()
         closureExpr.kind = "Closure"
         closureExpr.arguments = params
-        registerUiSlotBlock(closureExpr, "closure_body", body)
+        registerClosureBlock(closureExpr, body)
         let count = body.statements.length()
         var hasValue = false
         if count > 0 {
