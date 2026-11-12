@@ -1,0 +1,52 @@
+// SAFE: self-referential object. The cursor owns its words and holds checked
+// links to two of them. Conventions and @linkable inferred
+// (safety-ergonomics.md).
+class Word {
+    var text: String
+    var hits: Int
+}
+
+class Cursor {
+    var words: Array<Word>
+    var index: Int
+    var current: Link<Word>
+    var longest: Link<Word>
+
+    fun advance() r: Bool {
+        if this.index + 1 >= this.words.length() {
+            return false
+        }
+        this.index += 1
+        this.current = this.words[this.index]
+        this.current.hits += 1
+        if this.current.text.length() > this.longest.text.length() {
+            this.longest = this.current
+        }
+        return true
+    }
+}
+
+fun makeCursor() r: Cursor {
+    let words = [Word{text: "a", hits: 0}, Word{text: "graph", hits: 0}, Word{text: "of", hits: 0}, Word{text: "references", hits: 0}, Word{text: "works", hits: 0}]
+    words[0].hits = 1
+    let first = link(words[0])
+    return Cursor{words: words, index: 0, current: first, longest: first}
+}
+
+fun main() {
+    let cursor = makeCursor()
+    var steps = 0
+    while cursor.advance() {
+        steps += 1
+        cursor.words.push(Word{text: "x", hits: 0})
+        if steps >= 6 {
+            break
+        }
+    }
+    cursor.longest.hits += 100
+    var total = 0
+    for i in 0..cursor.words.length() {
+        total += cursor.words[i].hits * (i + 1)
+    }
+    println("checksum={total * 1000 + cursor.longest.text.length() * 10 + cursor.current.text.length()}")
+}
