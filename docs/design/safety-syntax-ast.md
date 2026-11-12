@@ -249,6 +249,14 @@ type reachable only through a wildcard import or an unlisted prelude type
 would be read as a type parameter; Seen imports name their symbols, and the
 typo warning catches an unused misreading.
 
+## 9b. Statement-level `if let`
+
+`if let x = e { } [else { }]` as a statement is `kind == "IfLet"`, the same
+node an `else if let` chain already produced (binding in `variableName`,
+value in `condition` or `expression` exactly as `parseIfStatement` fills
+them). Before, the statement form became an `If` on a variable named `let`
+and the following statement was lost. Same fix as safety/borrow 054818d7.
+
 ## 10. Initialiser shapes for the section 3.9 table
 
 The parser does not classify initialisers; work item S does. The expression
@@ -291,6 +299,7 @@ lines.
   (only `move:` and `borrow:`), so a free function with a `ref` or `own`
   parameter of class type passes `seen check` but fails in the optimizer. This
   predates the parser work and belongs to the shared-kernel and drop items.
-- Diagnostic columns for statements that start with a non-ASCII keyword can
-  be wrong (a Japanese `参照 x = 5` on column 5 reports column 1). The line
-  is right; the column comes from the lexer's token position.
+- Columns count characters (UTF-8 code points) in every script. Before
+  FEL-3127 the lexer subtracted a token's byte length from a column it
+  advanced per character, so non-ASCII lines reported early or negative
+  columns (a Japanese `参照 x = 5` at column 5 reported column 1).
