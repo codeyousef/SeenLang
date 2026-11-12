@@ -200,7 +200,64 @@ the return label `r`. `link` and `Link` are left to work item L.
 | `outside` | `خارج` | `fuera` | `外側` | `снаружи` | `外面` |
 | `promote` | `ترقية` | `promover` | `昇格` | `повысить` | `提升` |
 
-## 9. Initialiser shapes for the section 3.9 table
+## 9. Non-Latin scripts: struct literals and null
+
+Both matter to the 3.9 table, because "literal or constructor" must be
+recognised the same way in every keyword language.
+
+- `Name{ field: value }` is a `StructLiteral` (`literalType` is the type
+  name) in every script. Names starting with an ASCII capital are recognised
+  as before; names starting with any non-ASCII character (Arabic, CJK,
+  Cyrillic) are recognised by the `{ NAME :` lookahead, and the empty form
+  `Name{}` only for a class declared earlier in the same file. Before this
+  fix such literals were parsed as UI trailing blocks.
+- Every spelling of null (`null`, `عدم`, `空`, `ноль`, `nulo`) reaches the
+  parser with the token value `null` (the lexer normalises it), so null is
+  always `kind == "VarExpr"` with `variableName == "null"`, as it has been
+  for English.
+
+## 9a. Generic extension functions (F10, safety-ergonomics 10.3)
+
+- `fun Box<T>.get() r: T`: every top-level receiver type argument that is a
+  bare name (optionally with bounds, `Box<T: Ord + Eq>`) is recorded as an
+  internal `receiver_type_argument` decorator (arguments: name, modifier).
+- At the end of each parse, a receiver argument that names no type visible in
+  the file becomes a `generic_parameter` decorator, exactly the decorator
+  `fun <T> Box<T>.get()` produces. Visible means: a builtin type (the list in
+  `parserIsBuiltinTypeName`, mirroring `semanticIsBuiltinType` and
+  `semanticBuiltinGenericArity`), a class, enum or data type declared in the
+  file, or a name or alias in an explicit `import a.b.{Name}` list.
+- Implicit receiver parameters come first, then the function's own
+  (`fun Box<T>.map<U>` gives `T`, `U`), so call-site type arguments bind in
+  the same order as with `fun <T> Box<T>.map<U>`.
+- Read the generic names as before: `generic_parameter` decorators,
+  `genericParameterNameAt`. Nothing needs to look at
+  `receiver_type_argument`.
+- An implicit parameter mentioned nowhere else in the signature or body gets
+  the warning `W_EXTENSION_TYPE_PARAMETER` ("`Usr` is not a type here, so it
+  is a type parameter; did you mean `User`?", suggestion within edit distance
+  2). It is carried as an internal `parser_warning` decorator on the function
+  (code, message, line, column) and reported by the frontend.
+- `fun <T> Box<T>.get()` (F10b) was already accepted by the current parser;
+  only the frozen seed lacks it.
+
+Deviation from the design: 10.3 places the "is this a type in scope?"
+decision in the checker (`resolveSemanticTypeRef`). It is made in the parser
+instead because codegen instantiates generics from the same decorators and
+cannot see checker results (memory-safety-model section 1). The cost is that a
+type reachable only through a wildcard import or an unlisted prelude type
+would be read as a type parameter; Seen imports name their symbols, and the
+typo warning catches an unused misreading.
+
+## 9b. Statement-level `if let`
+
+`if let x = e { } [else { }]` as a statement is `kind == "IfLet"`, the same
+node an `else if let` chain already produced (binding in `variableName`,
+value in `condition` or `expression` exactly as `parseIfStatement` fills
+them). Before, the statement form became an `If` on a variable named `let`
+and the following statement was lost. Same fix as safety/borrow 054818d7.
+
+## 10. Initialiser shapes for the section 3.9 table
 
 The parser does not classify initialisers; work item S does. The expression
 kinds that correspond to the rows of the table are:
@@ -212,7 +269,7 @@ kinds that correspond to the rows of the table are:
 | field, element, safe navigation | `MemberAccess`, `IndexAccess`, `SafeNavigation` |
 | `if`/`when` expression | `IfExpression`, `WhenExpression` |
 
-## 10. Diagnostics
+## 11. Diagnostics
 
 Syntax errors for the new constructs are reported through the normal frontend
 diagnostics with these codes: `E_SYNTAX_REF_BINDING`, `E_SYNTAX_FOR_REF`,
@@ -224,15 +281,16 @@ The parser stores each one in the tree as a marker item (`ItemNode` with
 any other pass runs. Passes that walk `program.items` never see them on a
 successful parse.
 
-## 11. Seeing the AST
+## 12. Seeing the AST
 
 `SEEN_TRACE_PARSER=1 seen check file.seen` prints one line per function and
 method. The safety facts are appended to it: `receiver=ref`, `returns=borrow`
 and `safety=[ ref:x for_ref:y region outside promote ]` (constructs in source
-order). `tests/misc_root_tests/seen_safety_syntax_contract.sh` asserts on
-these lines.
+order), and `generics=[ T U ]` when the function has generic parameters.
+`tests/misc_root_tests/seen_safety_syntax_contract.sh` asserts on these
+lines.
 
-## 12. Known side effects and gaps
+## 13. Known side effects and gaps
 
 - A function that carries `receiver_convention` or `return_convention` has a
   decorator, and the dead-code pass skips unused-parameter warnings (W003) for
@@ -241,3 +299,7 @@ these lines.
   (only `move:` and `borrow:`), so a free function with a `ref` or `own`
   parameter of class type passes `seen check` but fails in the optimizer. This
   predates the parser work and belongs to the shared-kernel and drop items.
+- Columns count characters (UTF-8 code points) in every script. Before
+  FEL-3127 the lexer subtracted a token's byte length from a column it
+  advanced per character, so non-ASCII lines reported early or negative
+  columns (a Japanese `参照 x = 5` at column 5 reported column 1).
