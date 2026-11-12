@@ -73,6 +73,21 @@ fun emitClassArrayFieldInitializersImpl(output: StringBuilder,
     structLayouts: Array<String>, structFieldNames: Array<String>,
     structFieldTypes: Array<String>) r: Void {
 
+    emitClassArrayFieldInitializersFromImpl(output, regBox, ptrReg, structIdx,
+        structNames, structSizes, structLayouts, structFieldNames,
+        structFieldTypes, 0)
+}
+
+// Give every array field from index firstField on a fresh empty array. A
+// constructor call stores its positional arguments (explicit values and
+// declared defaults) into the first fields; pre-filling those fields as well
+// leaked one array per field per construction.
+fun emitClassArrayFieldInitializersFromImpl(output: StringBuilder,
+    regBox: Array<Int>, ptrReg: String, structIdx: Int,
+    structNames: Array<String>, structSizes: Array<Int>,
+    structLayouts: Array<String>, structFieldNames: Array<String>,
+    structFieldTypes: Array<String>, firstField: Int) r: Void {
+
     if structIdx < 0 {
         return
     }
@@ -102,6 +117,9 @@ fun emitClassArrayFieldInitializersImpl(output: StringBuilder,
         }
         if fieldSeenType.startsWith("List<") {
             isArrayField = 1
+        }
+        if isArrayField == 1 and fieldIndex < firstField {
+            isArrayField = 0
         }
         if isArrayField == 1 {
             let fieldOffset = resolveClassConstructorFieldOffsetImpl(

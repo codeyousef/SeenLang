@@ -9,13 +9,13 @@
 import parser.real_parser.{ParserExpressionNode, StatementNode, FunctionNode}
 import str.string.{StringBuilder}
 import process.process.{processExit}
-import codegen.ir_decl_registry.{lookupCResourceDestructorStateImpl, recordLateUserDeclareIntoStateImpl}
+import codegen.ir_decl_registry.{hasConventionMarkImpl, lookupCResourceDestructorStateImpl, recordLateUserDeclareIntoStateImpl}
 import codegen.ir_decl_state_driver.{captureLateUserDeclareState, applyLateUserDeclareState}
 import codegen.ir_method_array_mutator_emit.{emitPoolFreeFromValueSlotImpl}
 import codegen.ir_optimization.{getNextRegFn, getNextBlockFn}
 import codegen.type_registry_core.{getPoolEligibleClassSizeReg, findStructReg}
 import codegen.ir_codegen_global_state.{getPreAllocatedVarCountWithGlobalStateImpl, getPreAllocatedVarNameWithGlobalStateImpl, getPreAllocatedVarTypeWithGlobalStateImpl, findActiveVariableIndexWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructSizesImpl, getGlobalStructLayoutsImpl, getGlobalStructFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, getGlobalStructFieldNamesImpl, getStringConstantPrefixWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl}
-import codegen.ir_codegen_feature_state.{getFeatureReprCClassNamesImpl, getFeatureCResourceClassesImpl, getFeatureCResourceDestructorsImpl, getFeatureRegBoxImpl, getFeatureBlockBoxImpl, getFeatureEnumTypeNamesImpl, getFeatureUnionTypesImpl, getFeatureInheritanceChildNamesImpl, getFeatureInheritanceParentNamesImpl, appendFeatureGeneratedDefinitionImpl, getFeatureGeneratedDefinitionsImpl, getFeatureInsideUnsafeImpl, getFeatureEnumVariantNamesImpl, getFeatureEnumVariantCountImpl, getFeatureFuncBorrowParamsImpl}
+import codegen.ir_codegen_feature_state.{getFeatureReprCClassNamesImpl, getFeatureCResourceClassesImpl, getFeatureCResourceDestructorsImpl, getFeatureRegBoxImpl, getFeatureBlockBoxImpl, getFeatureEnumTypeNamesImpl, getFeatureUnionTypesImpl, getFeatureInheritanceChildNamesImpl, getFeatureInheritanceParentNamesImpl, appendFeatureGeneratedDefinitionImpl, getFeatureGeneratedDefinitionsImpl, getFeatureGeneratedDefinitionsLengthImpl, getFeatureInsideUnsafeImpl, getFeatureEnumVariantNamesImpl, getFeatureEnumVariantCountImpl}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType}
 import codegen.ir_function_state.{getCurrentFunctionEmissionStateImpl}
 import codegen.ir_codegen_global_state.{getCurrentFunctionReturnTypeWithGlobalStateImpl}
@@ -23,11 +23,13 @@ import codegen.ir_string_interp_gen.{emitSeenStringConcatImpl, convertInterpolat
 import codegen.ir_path_expr.{buildChainedPathExprImpl}
 import codegen.ir_enum_lookup.{isEnumVariantImpl}
 import codegen.ir_variable_gen.{getExprVariableNameImpl}
+import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl}
 import codegen.ir_generic_aggregate.{genericAggregateClassCountImpl, genericAggregateClassParameterTableImpl}
 import typechecker.ownership_rules.{builtinMethodYieldsOwner, builtinMethodStoresArguments}
+import codegen.ir_codegen_type_state.{isDataTypeState}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl}
 import codegen.ir_string_collect.{extractStructFieldTypesImpl}
-import codegen.ir_drop_glue.{dropGlueActive, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
+import codegen.ir_drop_glue.{dropGlueActive, dropCanonicalType, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
 
 var g_dropExcludedCache: String = ""
 var g_dropExcludedCacheStamp: Int = -1
@@ -80,12 +82,12 @@ fun dropEnsureGlueState(typeName: String) r: Void {
     dropStringEnsureHelpersState()
     dropBindCurrentModuleState()
     dropGlueSyncModule(getStringConstantPrefixWithGlobalStateImpl(),
-        getFeatureGeneratedDefinitionsImpl().length())
+        getFeatureGeneratedDefinitionsLengthImpl())
     let definitions = dropGlueDefinitionsFor(typeName)
     if definitions == "" { return }
     appendFeatureGeneratedDefinitionImpl(definitions)
     dropGlueNoteDefinitionsLength(
-        getFeatureGeneratedDefinitionsImpl().length())
+        getFeatureGeneratedDefinitionsLengthImpl())
     let userDropClasses = dropTakeUserDropClasses()
     let destructors = dropTakeDestructors()
     if userDropClasses.length() == 0 and destructors.length() == 0 { return }
@@ -354,7 +356,11 @@ fun dropMethodCallReturnsOwnerState(ctx: CodegenLoweringContext,
     if collectionBase == "Array" or collectionBase == "Vec" or
         collectionBase == "HashMap" or collectionBase == "Map" or
         collectionBase == "BTreeMap" or collectionBase == "LinkedList" {
-        if collectionBase == "Array" and methodName == "clone" { return true }
+        if collectionBase == "Array" and
+            (methodName == "clone" or methodName == "drain") {
+            // A fresh array: a copy, or the drained elements and buffer.
+            return true
+        }
         // One list for checker and codegen (ownership_rules.seen); the
         // result must also have the shape the runtime returns, so a wrong
         // inferred type can never drive glue of the wrong type.
@@ -379,7 +385,11 @@ fun dropMethodCallReturnsOwnerState(ctx: CodegenLoweringContext,
         receiverBase == "StringHashMap" or receiverBase == "LinkedList" {
         return false
     }
-    return findStructReg(receiverBase, getGlobalStructNamesImpl()) >= 0
+    if findStructReg(receiverBase, getGlobalStructNamesImpl()) < 0 {
+        return false
+    }
+    // A method returning a borrow of its receiver never yields an owner.
+    return not dropCalleeReturnsBorrowState(receiverBase + "_" + methodName)
 }
 
 // Design table 3.9, decided from the initialiser alone:
@@ -392,7 +402,14 @@ fun dropInitializerShapeState(ctx: CodegenLoweringContext,
 
     if not dropGlueActive() { return 0 }
     let kind = expr.kind
-    if kind == "StructLiteral" or kind == "ArrayLiteral" or kind == "Call" {
+    if kind == "Call" {
+        // A call returning a borrow (3.9) binds a borrow.
+        if dropCalleeReturnsBorrowState(dropCallBaseName(expr.callee)) {
+            return 0
+        }
+        return 1
+    }
+    if kind == "StructLiteral" or kind == "ArrayLiteral" {
         return 1
     }
     if kind == "MethodCall" {
@@ -658,12 +675,12 @@ fun dropFinishPlaceOverwriteState(ctx: CodegenLoweringContext,
 fun dropEnsureElementHelperState() r: Void {
     dropBindCurrentModuleState()
     dropGlueSyncModule(getStringConstantPrefixWithGlobalStateImpl(),
-        getFeatureGeneratedDefinitionsImpl().length())
+        getFeatureGeneratedDefinitionsLengthImpl())
     let definition = dropElementHelperDefinition()
     if definition == "" { return }
     appendFeatureGeneratedDefinitionImpl(definition)
     dropGlueNoteDefinitionsLength(
-        getFeatureGeneratedDefinitionsImpl().length())
+        getFeatureGeneratedDefinitionsLengthImpl())
 }
 
 // Element type of the array an index place writes to when glue can drop
@@ -717,12 +734,24 @@ fun dropFinishElementOverwriteState(ctx: CodegenLoweringContext,
     emitDropHandle(output, elementType, oldHandleReg)
 }
 
+// True when the function returns a borrow (mark "|rb!name|", recorded from
+// conventionForResult at declaration time): its result is never an owner.
+fun dropCalleeReturnsBorrowState(funcName: String) r: Bool {
+    if funcName == "" { return false }
+    if hasConventionMarkImpl("rb!" + funcName) { return true }
+    let resolved = resolveModuleFreeFunctionSymbolImpl(funcName)
+    if resolved != "" and resolved != funcName {
+        return hasConventionMarkImpl("rb!" + resolved)
+    }
+    return false
+}
+
 // Parameter conventions are looked up in the borrow table, where own and
 // move parameters are recorded as "|own!function:index|".
 fun dropCalleeOwnsArgumentState(funcName: String, argIdx: Int) r: Bool {
     if funcName == "" { return false }
-    return getFeatureFuncBorrowParamsImpl().contains("|own!" + funcName +
-        ":" + argIdx.toString() + "|")
+    return hasConventionMarkImpl("own!" + funcName + ":" +
+        argIdx.toString())
 }
 
 fun dropCallBaseName(callee: String) r: String {
@@ -1106,12 +1135,12 @@ fun dropRewriteDiscardedRemoveState(ctx: CodegenLoweringContext,
 fun dropStringEnsureHelpersState() r: Void {
     if not dropGlueActive() { return }
     dropGlueSyncModule(getStringConstantPrefixWithGlobalStateImpl(),
-        getFeatureGeneratedDefinitionsImpl().length())
+        getFeatureGeneratedDefinitionsLengthImpl())
     let definition = dropStringHelperDefinition()
     if definition == "" { return }
     appendFeatureGeneratedDefinitionImpl(definition)
     dropGlueNoteDefinitionsLength(
-        getFeatureGeneratedDefinitionsImpl().length())
+        getFeatureGeneratedDefinitionsLengthImpl())
 }
 
 // A function body starts (still in its entry block): temporary slots.
@@ -1452,4 +1481,41 @@ fun tryLowerCloneState(ctx: CodegenLoweringContext, output: StringBuilder,
             " to say how to copy it, or add @derive(Clone).")
     }
     return ""
+}
+
+// ---- array relocation (F7b) -------------------------------------------------
+
+// Array.clear() and Array.truncate(n) forget a tail of the array: drop the
+// elements at fromReg..len-1 first (ascending order, slots zeroed). Strings
+// release their count; elements of other widths own nothing.
+fun dropArrayTailState(output: StringBuilder, receiverReg: String,
+    receiverType: String, fromReg: String) r: Void {
+
+    if not dropGlueActive() { return }
+    if receiverReg == "" or fromReg == "" { return }
+    let elementType = dropArrayElementType(receiverType)
+    if elementType == "" { return }
+    if elementType == "String" {
+        output.append("  call void @seen_arr_drop_range(ptr " + receiverReg +
+            ", i64 " + fromReg + ", ptr null)\n")
+        return
+    }
+    if dropKindOfTypeState(elementType) == 0 { return }
+    if isDataTypeState(elementType) { return }
+    dropEnsureGlueState(elementType)
+    output.append("  call void @seen_arr_drop_range(ptr " + receiverReg +
+        ", i64 " + fromReg + ", ptr @\"" + dropCanonicalType(elementType) +
+        ".__drop\")\n")
+}
+
+// `for x in a.drain()`: does the loop variable own each element? True for
+// handle elements with drop glue; a String or value element stays in the
+// drained array, which releases it when the loop ends.
+fun dropDrainElementOwnedState(elementType: String) r: Bool {
+    if not dropGlueActive() { return false }
+    if elementType == "" or elementType == "String" { return false }
+    if dropKindOfTypeState(elementType) == 0 { return false }
+    if isDataTypeState(elementType) { return false }
+    dropEnsureGlueState(elementType)
+    return true
 }

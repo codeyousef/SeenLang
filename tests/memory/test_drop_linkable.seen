@@ -1,0 +1,77 @@
+// Automatic drop (FEL-3118) of @linkable objects: they come from the link
+// allocator, so drop glue drops their owned fields and then releases the
+// object with seen_link_free, which bumps its generation. A link to a
+// dropped object is then stale, cycles of links do not keep anything alive,
+// and the live-object and byte counts return to their baselines.
+extern "C" fun seen_memory_used_bytes() r: Int64
+extern "C" fun seen_link_live_count() r: Int64
+
+fun usedBytes() r: Int64 {
+    var used: Int64 = 0
+    unsafe {
+        used = seen_memory_used_bytes()
+    }
+    return used
+}
+
+fun liveLinks() r: Int64 {
+    var live: Int64 = 0
+    unsafe {
+        live = seen_link_live_count()
+    }
+    return live
+}
+
+@linkable
+class Room {
+    var id: Int
+    var exits: Array<Link<Room>>
+    var tags: Array<Int>
+}
+
+fun makeRoom(id: Int) r: Room {
+    return Room{id: id, exits: Array<Link<Room>>(), tags: Array<Int>()}
+}
+
+fun cycleRound(seed: Int) r: Int {
+    let a = makeRoom(seed)
+    let b = makeRoom(seed + 1)
+    a.exits.push(link(b))
+    b.exits.push(link(a))
+    a.tags.push(seed)
+    b.tags.push(seed + 1)
+    let toB = a.exits[0]
+    return toB.id + b.exits.length()
+}
+
+fun danglingLink(seed: Int) r: Link<Room> {
+    let room = makeRoom(seed)
+    return link(room)
+}
+
+fun main() r: Int {
+    var checksum = cycleRound(1)
+    let stale = danglingLink(7)
+    if stale.isAlive() {
+        println("FAIL: a link to a dropped @linkable object is still alive")
+        return 1
+    }
+    let linkBaseline = liveLinks()
+    let byteBaseline = usedBytes()
+    var iteration = 0
+    while iteration < 1000 {
+        checksum = checksum + cycleRound(iteration)
+        if liveLinks() != linkBaseline {
+            println("FAIL: @linkable objects were not released")
+            return 2
+        }
+        if usedBytes() != byteBaseline {
+            println("FAIL: the fields of @linkable objects were not dropped")
+            return 3
+        }
+        iteration = iteration + 1
+    }
+    if checksum == 0 { return 4 }
+    println("PASS: @linkable objects drop their fields and release through the link allocator")
+    return 0
+}

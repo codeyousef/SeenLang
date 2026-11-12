@@ -88,8 +88,8 @@ fi
 CUDA_IR="$WORK_DIR/cuda.ll"
 find "$WORK_DIR/ir-cuda_stdlib_surface-release" -maxdepth 1 -type f \
     -name '*.ll' -print0 | sort -z | xargs -0 cat >"$CUDA_IR"
-grep -Eq 'call %SeenString @seen_cstr_to_str\(ptr ' "$CUDA_IR"
-if grep -Eq '(call|declare) %SeenString @String_fromCString\(' "$CUDA_IR"; then
+grep -Eq 'call %SeenString @(__seen_w64n\.)?seen_cstr_to_str\(ptr ' "$CUDA_IR"
+if grep -Eq '(call|declare) %SeenString @(__seen_w64n\.)?String_fromCString\(' "$CUDA_IR"; then
     echo "FAIL: CUDA error conversion emitted an undefined static-method symbol" >&2
     exit 1
 fi

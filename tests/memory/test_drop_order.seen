@@ -1,17 +1,29 @@
 // Automatic drop (FEL-3118, design 3.2 D2, D4): a class's own drop() runs
 // first, then its owned fields in declaration order; locals are dropped in
 // reverse declaration order.
-extern "C" fun seen_memory_used_bytes() r: Int64
 
 var g_trace: Int = 0
 var g_dropCount: Int = 0
+
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+// The allocator's live byte count (a foreign call, so it needs unsafe).
+fun usedBytes() r: Int64 {
+    var used: Int64 = 0
+    unsafe {
+        used = seen_memory_used_bytes()
+    }
+    return used
+}
 
 class Tracked {
     var id: Int
 
     fun drop() r: Void {
-        g_trace = g_trace * 10 + this.id
-        g_dropCount = g_dropCount + 1
+        unsafe {
+            g_trace = g_trace * 10 + this.id
+            g_dropCount = g_dropCount + 1
+        }
     }
 }
 
@@ -21,8 +33,10 @@ class Holder {
     var second: Tracked
 
     fun drop() r: Void {
-        g_trace = g_trace * 10 + this.id
-        g_dropCount = g_dropCount + 1
+        unsafe {
+            g_trace = g_trace * 10 + this.id
+            g_dropCount = g_dropCount + 1
+        }
     }
 }
 
@@ -38,32 +52,55 @@ fun fieldOrder() r: Int {
     return holder.id
 }
 
+fun trace() r: Int {
+    var value = 0
+    unsafe {
+        value = g_trace
+    }
+    return value
+}
+
+fun dropCount() r: Int {
+    var value = 0
+    unsafe {
+        value = g_dropCount
+    }
+    return value
+}
+
+fun resetCounters() r: Void {
+    unsafe {
+        g_trace = 0
+        g_dropCount = 0
+    }
+}
+
 fun main() r: Int {
-    g_trace = 0
+    resetCounters()
     localOrder()
-    if g_trace != 321 {
+    if trace() != 321 {
         println("FAIL: locals were not dropped in reverse declaration order")
         return 1
     }
-    g_trace = 0
+    resetCounters()
     fieldOrder()
-    if g_trace != 789 {
+    if trace() != 789 {
         println("FAIL: drop() then fields in declaration order was not kept")
         return 2
     }
-    g_dropCount = 0
+    resetCounters()
     fieldOrder()
-    if g_dropCount != 3 {
+    if dropCount() != 3 {
         println("FAIL: an object and its two fields must run three drop() bodies")
         return 3
     }
     let warm = localOrder() + fieldOrder()
-    let baseline = seen_memory_used_bytes()
+    let baseline = usedBytes()
     var iteration = 0
     while iteration < 1000 {
         localOrder()
         fieldOrder()
-        if seen_memory_used_bytes() != baseline {
+        if usedBytes() != baseline {
             println("FAIL: classes with drop() did not release their storage")
             return 4
         }

@@ -2,11 +2,21 @@
 // rules. The destructor runs exactly once per resource, at scope exit, on
 // early return and on reassignment; a moved resource is destroyed by its
 // new owner only. @c_resource("free") is an ordinary Seen object.
-extern "C" fun seen_memory_used_bytes() r: Int64
 
 var g_released: Int = 0
 
 @c_resource("releaseTicket")
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+// The allocator's live byte count (a foreign call, so it needs unsafe).
+fun usedBytes() r: Int64 {
+    var used: Int64 = 0
+    unsafe {
+        used = seen_memory_used_bytes()
+    }
+    return used
+}
+
 class Ticket {
     var id: Int
 }
@@ -17,8 +27,8 @@ class Plain {
 }
 
 fun releaseTicket(handle: Int) r: Void {
-    g_released = g_released + 1
     unsafe {
+        g_released = g_released + 1
         let ticket = handle as Ticket
         ticket.free()
     }
@@ -57,8 +67,10 @@ fun reassignAndMove(seed: Int) r: Int {
 
 fun main() r: Int {
     var checksum = scopeExit(1) + earlyReturn(1) + reassignAndMove(1)
-    let baseline = seen_memory_used_bytes()
-    g_released = 0
+    let baseline = usedBytes()
+    unsafe {
+        g_released = 0
+    }
     var iteration = 0
     while iteration < 1000 {
         checksum = checksum + scopeExit(iteration) + earlyReturn(iteration) +
@@ -66,12 +78,16 @@ fun main() r: Int {
         iteration = iteration + 1
     }
     // scopeExit 2, earlyReturn 1, reassignAndMove 2 tickets per round.
-    if g_released != 5000 {
-        println("FAIL: destructor ran " + g_released.toString() +
+    var released = 0
+    unsafe {
+        released = g_released
+    }
+    if released != 5000 {
+        println("FAIL: destructor ran " + released.toString() +
             " times, expected 5000")
         return 1
     }
-    if seen_memory_used_bytes() != baseline {
+    if usedBytes() != baseline {
         println("FAIL: @c_resource objects were not released")
         return 2
     }

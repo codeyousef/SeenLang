@@ -2,7 +2,17 @@
 // LinkedList and Map: storage is released and every owned value dropped.
 // Consuming operations (pop, remove, popFront, popBack) hand the caller an
 // owner, which is dropped too. No manual free; rounds return to baseline.
+
 extern "C" fun seen_memory_used_bytes() r: Int64
+
+// The allocator's live byte count (a foreign call, so it needs unsafe).
+fun usedBytes() r: Int64 {
+    var used: Int64 = 0
+    unsafe {
+        used = seen_memory_used_bytes()
+    }
+    return used
+}
 
 class Entry {
     var value: Int
@@ -95,26 +105,26 @@ fun mapRound(seed: Int) r: Int {
 
 fun main() r: Int {
     var checksum = vecRound(1) + treeRound(1) + listRound(1) + mapRound(1)
-    let baseline = seen_memory_used_bytes()
+    let baseline = usedBytes()
     var iteration = 0
     while iteration < 500 {
         checksum = checksum + vecRound(iteration)
-        if seen_memory_used_bytes() != baseline {
+        if usedBytes() != baseline {
             println("FAIL: a Vec or its elements were not dropped")
             return 1
         }
         checksum = checksum + treeRound(iteration)
-        if seen_memory_used_bytes() != baseline {
+        if usedBytes() != baseline {
             println("FAIL: a BTreeMap or its values were not dropped")
             return 2
         }
         checksum = checksum + listRound(iteration)
-        if seen_memory_used_bytes() != baseline {
+        if usedBytes() != baseline {
             println("FAIL: a LinkedList or its values were not dropped")
             return 3
         }
         checksum = checksum + mapRound(iteration)
-        if seen_memory_used_bytes() != baseline {
+        if usedBytes() != baseline {
             println("FAIL: a map, a removed value or Map storage was not dropped")
             return 4
         }

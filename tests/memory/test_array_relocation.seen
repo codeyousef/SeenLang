@@ -1,0 +1,192 @@
+// Array relocation primitives (F7b): insert, remove(i), swap, truncate,
+// reserve, tryReserve, clear and consuming drain(). Elements move by bit
+// copy, so nothing is duplicated; under automatic drop (FEL-3118) truncate
+// and clear drop the tail they forget, remove(i) hands the caller an owner,
+// and `for x in a.drain()` moves each element into the loop variable.
+// Values are checked first, then every round must return to the baseline.
+
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+// The allocator's live byte count (a foreign call, so it needs unsafe).
+fun usedBytes() r: Int64 {
+    var used: Int64 = 0
+    unsafe {
+        used = seen_memory_used_bytes()
+    }
+    return used
+}
+
+class Box {
+    var value: Int
+    var tags: Array<Int>
+}
+
+fun makeBox(seed: Int) r: Box {
+    let tags = Array<Int>()
+    tags.push(seed)
+    return Box{value: seed, tags: tags}
+}
+
+fun keep(own box: Box) r: Int {
+    return box.value
+}
+
+fun digits(values: Array<Int>) r: Int {
+    var total = 0
+    for v in values {
+        total = total * 10 + v
+    }
+    return total
+}
+
+// Plain Int arrays: positions and lengths after each primitive.
+fun checkInts() r: Int {
+    let values = Array<Int>()
+    values.push(1)
+    values.push(3)
+    values.insert(1, 2)
+    values.insert(0, 0)
+    values.insert(4, 4)
+    if digits(values) != 1234 or values.length() != 5 { return 1 }
+    let removed = values.remove(0)
+    let last = values.removeAt(3)
+    if removed != 0 or last != 4 or digits(values) != 123 { return 2 }
+    values.swap(0, 2)
+    if digits(values) != 321 { return 3 }
+    values.truncate(1)
+    if digits(values) != 3 or values.length() != 1 { return 4 }
+    values.truncate(10)
+    if values.length() != 1 { return 5 }
+    values.reserve(100)
+    if not values.tryReserve(10) { return 6 }
+    var i = 0
+    while i < 100 {
+        values.push(i)
+        i = i + 1
+    }
+    if values.length() != 101 { return 7 }
+    var drained = 0
+    for v in values.drain() {
+        drained = drained + 1
+    }
+    if drained != 101 or values.length() != 0 { return 8 }
+    values.push(7)
+    if digits(values) != 7 { return 9 }
+    return 0
+}
+
+fun checkStrings() r: Int {
+    let words = Array<String>()
+    words.push("b")
+    words.insert(0, "a")
+    words.insert(2, "c")
+    let middle = words.remove(1)
+    if middle != "b" or words.length() != 2 { return 10 }
+    if words[0] != "a" or words[1] != "c" { return 11 }
+    words.truncate(1)
+    words.clear()
+    if words.length() != 0 { return 12 }
+    return 0
+}
+
+fun checkOwners() r: Int {
+    let boxes = Array<Box>()
+    var i = 0
+    while i < 6 {
+        boxes.insert(0, makeBox(i))
+        i = i + 1
+    }
+    if boxes[0].value != 5 or boxes[5].value != 0 { return 20 }
+    let taken = boxes.remove(2)
+    if taken.value != 3 or boxes.length() != 5 { return 21 }
+    boxes.swap(0, 4)
+    if boxes[0].value != 0 or boxes[4].value != 5 { return 22 }
+    return 0
+}
+
+// One round of every primitive on owning elements; nothing may leak.
+fun ownerRound(seed: Int) r: Int {
+    let boxes = Array<Box>()
+    var i = 0
+    while i < 12 {
+        boxes.insert(i / 2, makeBox(seed + i))
+        i = i + 1
+    }
+    let taken = boxes.remove(3)
+    boxes.removeAt(0)
+    boxes.swap(1, 2)
+    boxes.truncate(8)
+    boxes.reserve(64)
+    var total = taken.value + boxes.length()
+    var seen = 0
+    for box in boxes.drain() {
+        seen = seen + 1
+        if seen == 3 { continue }
+        if seen == 6 { break }
+        if seen == 2 {
+            total = total + keep(box)
+        } else {
+            total = total + box.value
+        }
+    }
+    for i2 in 0..5 {
+        boxes.push(makeBox(i2))
+    }
+    boxes.clear()
+    boxes.push(makeBox(seed))
+    let words = Array<String>()
+    words.push("x{seed}")
+    words.insert(0, "y{seed}")
+    words.truncate(1)
+    return total + seen + words.length()
+}
+
+fun drainReturns(seed: Int) r: Int {
+    let boxes = Array<Box>()
+    boxes.push(makeBox(seed))
+    boxes.push(makeBox(seed + 1))
+    boxes.push(makeBox(seed + 2))
+    for box in boxes.drain() {
+        if box.value == seed + 1 {
+            return box.value
+        }
+    }
+    return 0
+}
+
+fun main() r: Int {
+    let intResult = checkInts()
+    if intResult != 0 {
+        println("FAIL: Int relocation check {intResult}")
+        return intResult
+    }
+    let stringResult = checkStrings()
+    if stringResult != 0 {
+        println("FAIL: String relocation check {stringResult}")
+        return stringResult
+    }
+    let ownerResult = checkOwners()
+    if ownerResult != 0 {
+        println("FAIL: owner relocation check {ownerResult}")
+        return ownerResult
+    }
+    var checksum = ownerRound(1) + drainReturns(1)
+    let baseline = usedBytes()
+    var iteration = 0
+    while iteration < 300 {
+        checksum = checksum + ownerRound(iteration)
+        if usedBytes() != baseline {
+            println("FAIL: a relocated, truncated, cleared or drained element was not dropped")
+            return 30
+        }
+        checksum = checksum + drainReturns(iteration)
+        if usedBytes() != baseline {
+            println("FAIL: a return inside a drain loop leaked the remaining elements")
+            return 31
+        }
+        iteration = iteration + 1
+    }
+    if checksum == 0 { return 32 }
+    println("PASS: Array insert, remove, swap, truncate, reserve, clear and drain keep every element exactly once")
+    return 0
+}

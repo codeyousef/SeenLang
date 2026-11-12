@@ -163,9 +163,34 @@ First attempt (tip ec96fa53): stopped in the verify-tier prebuild gates
   37260325 (1), concise e71d51f7/8e290610 (2), links eca3362e (1):
   d8381864.
 
-Second attempt queued on 7b8b16cd (includes round 4). Expected to stop at
-the memory/allocation.seen unsafe failure in Stage-1 acceptance until
-safety/unsafe lands its fix.
+Second attempt (7b8b16cd, includes round 4): prebuild gates ok (26 s),
+verify compile ok (755 s), Stage-1 acceptance failed after 293 s: the
+FEL-1547/1548 graph and Option layout contracts passed, then
+seen_safety_mode_contract stopped on memory/allocation.seen
+(E_UNSAFE_REQUIRED). Fixed by unsafe d66aee18, merged in round 5.
+
+Third attempt (round-5 tip 1d0629a6): prebuild gates ok (26 s), verify
+compile ok (757 s), Stage-1 acceptance failed after 360 s:
+seen_safety_mode_contract, ownership-rules double free
+(OwnedFrontend_release -> FrontendAllocationOwner_release ->
+seen_pool_release_owner): observer-based allocation owners free a HashMap's
+storage, and perf's owner-slot release frees it again (perf).
+
+### Self-host memory (compiler built by an integrated compiler)
+
+The milestone C compiler compiling compiler_seen/src/main_compiler.seen
+(527 modules) was killed at the 16 GiB cap. Trace (mem_used): module
+discovery 0.39 GB, declaration scan 1.25 GB, convention inference ok at
+1.89 GB (8068 slots), then killed before the first Pass 1b module. Cause:
+conventionTableText built the exported table with `text = text + ...`;
+the compiler's unmigrated runtime keeps every intermediate String.
+Replica of the loop: 16,451,440 kB peak; with a StringBuilder: under 8 MB.
+Fixed in ef9ec606 (owner: inference to adopt). The fixed compiler
+(builders/seen-integ-oomfix, sha256 6825389b...) compiling the same sources:
+module discovery 0.40 GB, declaration scan 1.30 GB, convention inference
+1.95 GB (8112 slots), lexical semantic check 1.31 GB, generic aggregate
+preparation 7.61 GB (highest recorded); reached Pass 2b 150/527 before
+the probe's own 1500 s timeout, no memory kill.
 
 ### Release-gate failures at the integration tip (round 2)
 

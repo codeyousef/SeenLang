@@ -27,12 +27,13 @@
 //           class layout is erased, field types are substituted here)
 //   kind 4: Option<T> / T? (i64 handle to the 24-byte pool box
 //           { i1 present, payload at offset 8 }; 0 means no box)
-//   kind 5: HashMap<K, V> / Map<K, V> (i64 handle to the runtime map;
-//           released by seen_hashmap_release, which drops every value)
+//   kind 5: HashMap<K, V> / Map<K, V> (i64 handle to the runtime map)
 //   kind 6: Vec<T>, kind 7: BTreeMap<K, V>, kind 8: LinkedList<T> (i64
-//           handles to runtime-native collections, released by
-//           seen_vec_release / seen_btreemap_release /
-//           seen_linkedlist_release)
+//           handles to runtime-native collections)
+// Kinds 5-8 call seen_*_drop_values (the owned values) and then the
+// runtime's own destroy function (HashMap_free*, Vec_free*, BTreeMap_free*,
+// LinkedList_free*), which releases storage and header and is a no-op for a
+// container in a region.
 // The runtime variant of a collection (int, String or Float elements) is
 // chosen by the constructor from the type spelling; glue uses the same test
 // (dropSpellingHasStringKey/Value) so sizes always agree.
@@ -44,6 +45,7 @@ import codegen.ir_optimization.{getNextRegFn}
 import codegen.type_registry_core.{findStructReg}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl}
 import codegen.ir_string_collect.{extractStructFieldTypesImpl}
+import codegen.ir_link_gen.{isLinkableClassName}
 
 var g_dropStructNames: Array<String> = Array<String>()
 var g_dropStructLayouts: Array<String> = Array<String>()
@@ -328,7 +330,8 @@ fun dropClassIndexOfBase(typeName: String) r: Int {
     if typeName == "StringBuilder" or typeName == "Vec" or
         typeName == "HashMap" or typeName == "BTreeMap" or
         typeName == "LinkedList" or typeName == "Option" or
-        typeName == "Result" or typeName == "Unit" or typeName == "Map" {
+        typeName == "Result" or typeName == "Unit" or typeName == "Map" or
+        typeName == "Link" or typeName == "Pool" {
         return -1
     }
     if g_dropExcludedTypes.contains("|" + typeName + "|") { return -1 }
@@ -362,6 +365,8 @@ fun dropGenericInstanceIndex(typeName: String) r: Int {
     if not canonical.contains("<") or not dropSpellingIsSafe(canonical) {
         return -1
     }
+    // Link<T> is a Copy generational reference: never dropped.
+    if canonical.startsWith("Link<") { return -1 }
     let base = dropGenericBase(canonical)
     let idx = dropClassIndexOfBase(base)
     if idx < 0 { return -1 }
@@ -606,7 +611,7 @@ fun dropStringHelperDefinition() r: String {
     return "declare void @seen_str_free_buffer(ptr, i64) nounwind\n" +
         "declare void @seen_string_rc_enable() nounwind\n" +
         "declare %SeenString @seen_str_own_view(%SeenString) nounwind\n\n" +
-        "define linkonce_odr %SeenString @__seen_str_take(%SeenString %s) nounwind alwaysinline {\n" +
+        "define internal %SeenString @__seen_str_take(%SeenString %s) nounwind alwaysinline {\n" +
         "entry:\n" +
         "  %len = extractvalue %SeenString %s, 0\n" +
         "  %live = icmp sgt i64 %len, 0\n" +
@@ -629,7 +634,7 @@ fun dropStringHelperDefinition() r: String {
         "same:\n" +
         "  ret %SeenString %s\n" +
         "}\n\n" +
-        "define linkonce_odr void @__seen_str_retain(%SeenString %s) nounwind alwaysinline {\n" +
+        "define internal void @__seen_str_retain(%SeenString %s) nounwind alwaysinline {\n" +
         "entry:\n" +
         "  %len = extractvalue %SeenString %s, 0\n" +
         "  %live = icmp sgt i64 %len, 0\n" +
@@ -646,7 +651,7 @@ fun dropStringHelperDefinition() r: String {
         "done:\n" +
         "  ret void\n" +
         "}\n\n" +
-        "define linkonce_odr void @__seen_str_release(%SeenString %s) nounwind alwaysinline {\n" +
+        "define internal void @__seen_str_release(%SeenString %s) nounwind alwaysinline {\n" +
         "entry:\n" +
         "  %len = extractvalue %SeenString %s, 0\n" +
         "  %live = icmp sgt i64 %len, 0\n" +
@@ -994,8 +999,15 @@ fun dropAppendObjectGlue(output: StringBuilder, typeName: String,
             fieldIdx = fieldIdx + 1
         }
     }
-    output.append("  call void @seen_pool_free(ptr %p, i64 " +
-        classSize.toString() + ")\n")
+    if isLinkableClassName(dropGenericBase(typeName)) {
+        // @linkable objects come from the link allocator: its release
+        // bumps the generation (stale links fail their check) and panics
+        // link.borrowed when the object is still pinned.
+        output.append("  call void @seen_link_free(ptr %p)\n")
+    } else {
+        output.append("  call void @seen_pool_free(ptr %p, i64 " +
+            classSize.toString() + ")\n")
+    }
     if chainField >= 0 and chainIsOption {
         output.append("  %cvnull = icmp eq i64 %cv, 0\n")
         output.append("  br i1 %cvnull, label %nonext, label %unbox\n")
@@ -1088,21 +1100,28 @@ fun dropAppendHashMapGlue(output: StringBuilder, typeName: String,
     pending: Array<String>) r: Void {
 
     let args = dropHashMapArguments(typeName)
-    var keySize = 8
-    if dropSpellingHasStringKey(typeName) { keySize = 16 }
-    var valueSize = 8
-    if dropSpellingHasStringValue(typeName) { valueSize = 16 }
-    var valueGlue = "null"
-    if valueSize == 8 and dropTypeKind(args[1]) != 0 {
-        let value = dropCanonicalType(args[1])
-        valueGlue = "@\"" + value + ".__drop\""
-        pending.push(value)
-    }
     output.append(dropGlueHeader(typeName))
-    output.append("  call void @seen_hashmap_release(ptr %p, i64 " +
-        keySize.toString() + ", i64 " + valueSize.toString() + ", ptr " +
-        valueGlue + ")\n")
+    if not dropSpellingHasStringValue(typeName) {
+        let glue = dropValueGlueArgument(args[1], pending)
+        if glue != "null" {
+            output.append("  call void @seen_hashmap_drop_values(ptr %p, ptr " +
+                glue + ")\n")
+        }
+    }
+    output.append("  call void @HashMap_free" +
+        dropMapVariantSuffix(typeName) + "(ptr %p)\n")
     output.append("  br label %done\ndone:\n  ret void\n}\n\n")
+}
+
+// "", "_str", "_str_str" or "_int_str": the runtime variant the map
+// constructors choose from the same spelling tests.
+fun dropMapVariantSuffix(typeName: String) r: String {
+    let stringKey = dropSpellingHasStringKey(typeName)
+    let stringValue = dropSpellingHasStringValue(typeName)
+    if stringKey and stringValue { return "_str_str" }
+    if stringKey { return "_str" }
+    if stringValue { return "_int_str" }
+    return ""
 }
 
 fun dropAppendArrayGlue(output: StringBuilder, typeName: String,
@@ -1161,47 +1180,50 @@ fun dropAppendRuntimeCollectionGlue(output: StringBuilder, typeName: String,
     let args = dropGenericArguments(dropCanonicalType(typeName))
     output.append(dropGlueHeader(typeName))
     if base == "Vec" {
-        var elemSize = 8
-        var glue = "null"
         if dropSpellingHasStringKey(typeName) {
-            elemSize = 16
+            output.append("  call void @Vec_free_str(ptr %p)\n")
         } else {
-            if not typeName.contains("<Float") {
-                glue = dropValueGlueArgument(args[0], pending)
+            if typeName.contains("<Float") {
+                output.append("  call void @Vec_free_float(ptr %p)\n")
+            } else {
+                let glue = dropValueGlueArgument(args[0], pending)
+                if glue != "null" {
+                    output.append("  call void @seen_vec_drop_values(ptr %p, ptr " +
+                        glue + ")\n")
+                }
+                output.append("  call void @Vec_free(ptr %p)\n")
             }
         }
-        output.append("  call void @seen_vec_release(ptr %p, i64 " +
-            elemSize.toString() + ", ptr " + glue + ")\n")
     }
     if base == "BTreeMap" {
-        let stringKey = dropSpellingHasStringKey(typeName)
-        let stringValue = dropSpellingHasStringValue(typeName)
-        var entrySize = 16
-        var valueOffset = 8
-        if stringKey {
-            entrySize = 24
-            valueOffset = 16
+        if not dropSpellingHasStringValue(typeName) {
+            var entrySize = 16
+            var valueOffset = 8
+            if dropSpellingHasStringKey(typeName) {
+                entrySize = 24
+                valueOffset = 16
+            }
+            let glue = dropValueGlueArgument(args[1], pending)
+            if glue != "null" {
+                output.append("  call void @seen_btreemap_drop_values(ptr %p, i64 " +
+                    entrySize.toString() + ", i64 " + valueOffset.toString() +
+                    ", ptr " + glue + ")\n")
+            }
         }
-        if stringValue {
-            entrySize = entrySize + 8
-            valueOffset = -1
-        }
-        var glue = "null"
-        if valueOffset >= 0 { glue = dropValueGlueArgument(args[1], pending) }
-        output.append("  call void @seen_btreemap_release(ptr %p, i64 " +
-            entrySize.toString() + ", i64 " + valueOffset.toString() +
-            ", ptr " + glue + ")\n")
+        output.append("  call void @BTreeMap_free" +
+            dropMapVariantSuffix(typeName) + "(ptr %p)\n")
     }
     if base == "LinkedList" {
-        var valueSize = 8
-        var glue = "null"
         if dropSpellingHasStringKey(typeName) {
-            valueSize = 16
+            output.append("  call void @LinkedList_free_str(ptr %p)\n")
         } else {
-            glue = dropValueGlueArgument(args[0], pending)
+            let glue = dropValueGlueArgument(args[0], pending)
+            if glue != "null" {
+                output.append("  call void @seen_linkedlist_drop_values(ptr %p, ptr " +
+                    glue + ")\n")
+            }
+            output.append("  call void @LinkedList_free(ptr %p)\n")
         }
-        output.append("  call void @seen_linkedlist_release(ptr %p, i64 " +
-            valueSize.toString() + ", ptr " + glue + ")\n")
     }
     output.append("  br label %done\ndone:\n  ret void\n}\n\n")
 }
