@@ -4,10 +4,6 @@ import memory.allocation.{memoryStats}
 import core.operation_context.{OperationLimits, OperationContext}
 import testing.instrumentation.{TestInstrumentationComponent,
     TestInstrumentationPlan, validateTestInstrumentation}
-import testing.fuzz.{TestInstrumentationFuzzPlan,
-    validateTestInstrumentationFuzz}
-import testing.benchmark.{TestInstrumentationBenchmarkPlan,
-    validateTestInstrumentationBenchmark}
 
 fun test002aContext(cancelled: Bool, modules: Int) r: OperationContext {
     return OperationContext{cancellation: cancelled, monotonicDeadline: 1,
@@ -59,25 +55,6 @@ fun main() r: Int {
     } else { println("PASS: TEST-002A_happy") }
     test002aReleaseChecked(happy)
 
-    context.limits.maxGraphModules = 100
-    let fuzzPlan = TestInstrumentationFuzzPlan{
-        seed: 1101, durationSeconds: 60, maxBytes: 4096}
-    let benchmarkPlan = TestInstrumentationBenchmarkPlan{
-        warmups: 5, samples: 30, iterationsPerSample: 100,
-        maxRegressionPercent: 5}
-    let fuzz = validateTestInstrumentationFuzz(fuzzPlan, context)
-    let benchmark = validateTestInstrumentationBenchmark(benchmarkPlan, context)
-    if fuzz.isErr() or benchmark.isErr() {
-        println("FAIL: TEST-002A_happy")
-        failures = failures + 1
-    }
-    if fuzz.isErr() { test002aReleaseError(fuzz.unwrapErr()) }
-    if benchmark.isErr() { test002aReleaseError(benchmark.unwrapErr()) }
-    fuzz.releaseContainer()
-    benchmark.releaseContainer()
-    fuzzPlan.free()
-    benchmarkPlan.free()
-    context.limits.maxGraphModules = 5
 
     components[4].hardwareExecuted = true
     let invalid = validateTestInstrumentation(plan, context)

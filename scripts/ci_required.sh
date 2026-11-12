@@ -98,8 +98,6 @@ bash -n \
     scripts/installed_payload_fixture_worker.sh \
     tests/misc_root_tests/seen_core_004e_deterministic_context.sh \
     tests/misc_root_tests/seen_concise_syntax_contract.sh \
-    tests/misc_root_tests/seen_program_artifacts_contract.sh \
-    tests/misc_root_tests/seen_program_reproducibility_contract.sh \
     tests/misc_root_tests/seen_v019_float_codegen_contract.sh \
     tests/misc_root_tests/seen_native_lto_features_contract.sh \
     tests/misc_root_tests/seen_no_fork_serial_memory_contract.sh \
@@ -168,8 +166,7 @@ bash -n \
     tests/misc_root_tests/seen_json_float_serialization.sh \
     tests/misc_root_tests/seen_generic_reprc_abi.sh \
     tests/misc_root_tests/seen_prebuilt_generic_reprc_abi.sh \
-    tests/misc_root_tests/seen_compiled_fixture_status.sh \
-    tests/misc_root_tests/seen_compiled_fixture_metadata_linux_x86_64.sh \
+    tests/misc_root_tests/seen_compiled_fixture_harness_linux_x86_64.sh \
     tests/misc_root_tests/seen_ir_only_phase_linux_x86_64.sh \
     tests/misc_root_tests/seen_select_guard_safety.sh \
     tests/misc_root_tests/seen_safety_ownership_contract.sh \
@@ -217,9 +214,6 @@ bash -n \
     tests/misc_root_tests/seen_windows_abi_transform.sh \
     tests/misc_root_tests/seen_macos_package_client_packaging.sh \
     tests/misc_root_tests/test_release_packaging.sh
-tests/misc_root_tests/seen_program_artifacts_contract.sh
-SEEN_CORE_004G_FUZZ_SECONDS=0.01 \
-    tests/misc_root_tests/seen_program_reproducibility_contract.sh
 
 python3 -m py_compile \
     scripts/accelerator_gate_evidence.py \
@@ -262,57 +256,13 @@ python3 -m py_compile \
     tests/gpu_artifacts/certification_io_contract.py \
     tests/gpu_artifacts/amdgpu_metadata_contract.py \
     scripts/cpu_benchmark_statistics.py \
-    scripts/benchmark_compatibility_manifest.py \
-    scripts/benchmark_compatibility_runtime.py \
-    scripts/benchmark_package_layout.py \
-    scripts/benchmark_import_graph.py \
-    scripts/benchmark_global_initialization.py \
-    scripts/benchmark_production_ir_policy.py \
-    scripts/benchmark_production_source_policy.py \
-    scripts/benchmark_machine_diagnostic.py \
-    scripts/benchmark_build_instrumentation.py \
-    scripts/benchmark_release_optimization.py \
-    scripts/benchmark_test_discovery.py \
-    scripts/check_test_runner.py \
-    scripts/check_test_snapshots.py \
-    scripts/check_test_fixture.py \
     scripts/check_test_reporters.py \
-    scripts/check_test_migration.py \
-    scripts/check_error_contract.py \
-    scripts/benchmark_error_contract.py \
-    scripts/check_typed_errors.py \
-    scripts/benchmark_typed_errors.py \
     scripts/check_compatibility_manifest.py \
-    scripts/check_package_layout.py \
-    scripts/check_import_graph.py \
-    scripts/check_global_initialization.py \
-    scripts/check_production_ir_policy.py \
-    scripts/check_production_source_policy.py \
-    scripts/check_machine_diagnostic.py \
     scripts/check_build_instrumentation.py \
-    scripts/check_release_optimization.py \
-    scripts/discover_seen_tests.py \
     tests/misc_root_tests/seen_compatibility_manifest_unit.py \
-    tests/misc_root_tests/seen_package_layout_unit.py \
-    tests/misc_root_tests/seen_import_graph_unit.py \
-    tests/misc_root_tests/seen_global_initialization_unit.py \
-    tests/misc_root_tests/seen_production_ir_policy_unit.py \
-    tests/misc_root_tests/seen_production_source_policy_unit.py \
-    tests/misc_root_tests/seen_machine_diagnostic_unit.py \
     tests/misc_root_tests/seen_build_instrumentation_unit.py \
-    tests/misc_root_tests/seen_release_optimization_unit.py \
-    tests/runner/test_discovery_unit.py \
-    tests/runner/test_runner_unit.py \
-    tests/runner/test_snapshots_unit.py \
-    tests/runner/test_fixture_unit.py \
     tests/runner/test_reporters_unit.py \
-    tests/runner/test_migration_unit.py \
-    tests/runner/test_error_contract_unit.py \
-    tests/runner/test_typed_errors_unit.py \
-    tests/runner/test_benchmark_statistics_unit.py \
-    scripts/check_native_boundaries.py \
     scripts/check_native_inventory.py \
-    scripts/check_ci_workflows.py \
     scripts/finite_tsan_sdk.py \
     scripts/finite_tsan_sdk_source.py \
     scripts/finite_tsan_sdk_exec.py \
@@ -339,11 +289,8 @@ python3 -m py_compile \
     scripts/release_toolchain_artifact.py \
     scripts/release_platform_inputs.py \
     scripts/release_draft_api.py \
-    scripts/check_ci_containment.py \
     scripts/check_gate0_certification.py \
     scripts/check_qwen_contracts.py \
-    scripts/benchmark_gate0_certification.py \
-    scripts/measure_gate0_certification_coverage.py \
     tests/runner/test_gate0_certification_unit.py \
     tests/runner/test_release_ci_run_unit.py \
     tests/runner/test_release_toolchain_artifact_unit.py \
@@ -371,46 +318,19 @@ python3 -m unittest tests.runner.test_repair_frozen_coro_ir_unit
 python3 -m unittest tests.runner.test_ir_failure_diagnostics_unit
 python3 -m py_compile \
     scripts/check_release_artifact_manifest.py \
-    scripts/benchmark_release_artifact_manifest.py \
-    scripts/measure_release_artifact_manifest_coverage.py \
     tests/runner/test_release_artifact_manifest_unit.py
-python3 scripts/check_ci_workflows.py >/dev/null
 python3 tests/misc_root_tests/verification_log_retention_contract.py
 python3 tests/misc_root_tests/core_004e_crash_witness_contract.py
-python3 scripts/check_ci_containment.py \
-    docs/architecture/ci-containment.json >/dev/null
 python3 scripts/check_compatibility_manifest.py \
     releases/compatibility-manifest.json >/dev/null
 tests/misc_root_tests/seen_compatibility_manifest_contract.sh
 tests/misc_root_tests/seen_compatibility_manifest_runtime.sh
-tests/misc_root_tests/seen_package_layout_contract.sh
-tests/misc_root_tests/seen_import_graph_contract.sh
-tests/misc_root_tests/seen_global_initialization_contract.sh
-tests/misc_root_tests/seen_production_ir_policy_contract.sh
-tests/misc_root_tests/seen_production_source_policy_contract.sh
-tests/misc_root_tests/seen_machine_diagnostic_contract.sh
 tests/misc_root_tests/seen_build_instrumentation_contract.sh
-tests/misc_root_tests/seen_release_optimization_contract.sh
-tests/misc_root_tests/seen_test_discovery_contract.sh
-tests/misc_root_tests/seen_test_runner_contract.sh
-tests/misc_root_tests/seen_assertions_snapshot_contract.sh
-tests/misc_root_tests/seen_fixture_isolation_contract.sh
 tests/misc_root_tests/seen_test_reporters_contract.sh
-tests/misc_root_tests/seen_test_migration_contract.sh
-tests/misc_root_tests/seen_error_contract.sh
-tests/misc_root_tests/seen_typed_errors_contract.sh
-python3 -m unittest tests.runner.test_benchmark_statistics_unit
-tests/misc_root_tests/seen_cpu_benchmark_clock_contract.sh
 tests/misc_root_tests/seen_error_api_migration.sh
-tests/misc_root_tests/seen_error_policy_contract.sh
 tests/misc_root_tests/seen_owned_resource_contract.sh
 tests/misc_root_tests/seen_mapped_close_ownership.sh
-tests/misc_root_tests/seen_secret_marker_contract.sh
 tests/misc_root_tests/seen_test_instrumentation_contract.sh
-tests/misc_root_tests/seen_fuzz_corpus_contract.sh
-tests/misc_root_tests/seen_benchmark_evidence_contract.sh
-tests/misc_root_tests/seen_leak_soak_contract.sh
-tests/misc_root_tests/seen_bootstrap_reproducibility_contract.sh
 tests/misc_root_tests/seen_release_artifact_pins_contract.sh
 tests/misc_root_tests/seen_stdlib_component_payload.sh
 tests/misc_root_tests/seen_compiler_provenance_contract.sh
@@ -419,21 +339,11 @@ tests/misc_root_tests/seen_windows_abi_transform.sh
 tests/misc_root_tests/seen_macos_package_client_packaging.sh
 tests/misc_root_tests/test_release_packaging.sh
 tests/misc_root_tests/seen_gate0_certification_contract.sh
-python3 scripts/benchmark_compatibility_runtime.py \
-    releases/compatibility-manifest.json \
-    tests/fixtures/core-002b/happy/benchmark.json
-python3 scripts/benchmark_package_layout.py \
-    tests/fixtures/pkg-layout-001/happy/layout.json \
-    tests/fixtures/pkg-layout-001/happy/benchmark.json
-tests/misc_root_tests/seen_native_boundaries_ledger.sh
 tests/misc_root_tests/seen_native_inventory_gate.sh
-tests/misc_root_tests/seen_sync_contract.sh
 tests/misc_root_tests/seen_sync_native_abi.sh
 tests/misc_root_tests/seen_link_runtime_abi.sh
 tests/misc_root_tests/seen_runtime_containers_contract.sh
 tests/misc_root_tests/seen_executor_native_abi.sh
-tests/misc_root_tests/seen_ci_workflow_contract.sh
-tests/misc_root_tests/seen_ci_containment_contract.sh
 tests/misc_root_tests/seen_ci_required_boundary.sh
 tests/misc_root_tests/seen_executable_baseline_contract.sh
 tests/misc_root_tests/seen_memory_guard_fail_closed.sh

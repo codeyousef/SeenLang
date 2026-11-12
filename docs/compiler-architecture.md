@@ -155,9 +155,10 @@ physical checkout roots, while temporary outputs are published atomically.
 CORE-004G defines `seen-program-reproducibility-v1` for independent-builder
 certification of that corpus. The canonical record binds source/toolchain
 inputs, builder identities, exact artifact bytes, cleanup, cancellation, and
-bounded diagnostics. Required CI validates these contracts before bootstrap;
-release-toolchain preparation revalidates them without starting a second full
-compiler/package build.
+bounded diagnostics. `tests/misc_root_tests/seen_program_reproducibility_runtime.sh`
+builds the `tests/fixtures/core-004f/corpus` programs with two independent
+builders and two checkout roots and certifies the raw artifact bytes with
+`scripts/certify_two_builder_programs.py`.
 
 The measured native matrix requires a Linux x86-64 host and pins the CPU
 baseline to `x86-64`. It does not request cross-target compilation, which has
@@ -190,32 +191,10 @@ exercise retained common-shim linkage and outside-enclave state; they do not
 certify physical enclave hardware.
 
 
-### Two-builder reproducibility
-
-CORE-004A defines `seen-bootstrap-reproducibility-v1` in
-`release.reproducibility`. Certification requires the same pinned bootstrap
-builder binary hash in two distinct build roots, while pinning the same source
-commit and tree digest, source-date epoch, toolchain signature,
-command, target, and read-back containment limits. Both final compiler
-artifacts must be byte-identical either raw (`normalization=none`) or after the
-strict `elf64-x86_64-v1` transform. That transform requires a valid little-endian
-ELF64 x86-64 image, zeroes only the GNU build-ID descriptor, and sorts the
-fixed-width `.rela.dyn` records after proving their relocation offsets are
-unique. All other bytes remain covered by the normalized SHA-256.
-
-`scripts/release_bootstrap_matrix.sh` accepts an independently produced peer
-Stage-3 artifact and its builder/root identities, re-verifies the active hard
-scope, and delegates safe file hashing plus atomic evidence output to
-`scripts/certify_two_builder_bootstrap.py`. Missing peer inputs, equal builder
-or root identities, toolchain drift, unsafe files, and artifact mismatch fail
-closed. A changed bootstrap-seed hash is rejected rather than confused with
-environmental independence. The evidence schema is `releases/manifest.schema.json`; the checker is
-`scripts/check_bootstrap_reproducibility.py`. No new foreign symbol is added.
-
 ### Signed release component pins
 
-CORE-004B defines `seen-release-artifact-manifest-v1` in
-`release.artifact_pins`. A production release has exactly four ordered
+CORE-004B defines `seen-release-artifact-manifest-v1`, checked at the artifact
+boundary by `scripts/check_release_artifact_manifest.py`. A production release has exactly four ordered
 components: compiler, runtime, standard library, and version-coupled package
 client. Each component is a regular non-symlink file with a bounded byte size,
 SHA-256 checksum, verified signature bundle, and bundle digest. The canonical
@@ -224,9 +203,7 @@ signing mode, identity, and issuer. Unknown fields, unsafe names, reordered or
 duplicate roles, absent sidecars, mismatched bytes, and post-sign verification
 fail closed with `core.004b.*` diagnostics.
 
-The native module owns validation and policy. The Python checker mirrors the
-contract at the artifact boundary, while `sign_release.sh` and
-`verify_release.sh` invoke the external signature tool as a ledger-neutral
+`sign_release.sh` and `verify_release.sh` invoke the external signature tool as a ledger-neutral
 process. Release packaging never builds or substitutes a missing package
 client and produces deterministic runtime and standard-library archives. This
 adds no native ABI symbol.
@@ -294,23 +271,12 @@ instead of exposing the live v3 release manifest; newly produced compilers use
 the live checkout record. This permits a fail-closed ABI transition without
 teaching either compiler to ignore or repair a compatibility mismatch.
 
-### Unmodified production IR
+### Unmodified production IR and source
 
-Location: `compiler_seen/src/imports/graph.seen`,
-`compiler_seen/src/main_compiler.seen`, and `scripts/safe_rebuild.sh`
-
-CORE-003C makes native codegen output the only production optimizer input. The
-public `validateUnmodifiedProductionIr` entry point returns
-`Result<ProductionIrPlan, SeenError>` and accepts only canonical bounded
-artifact paths whose emitted and optimizer-input SHA-256 identities are exact
-matches. Repair requests, changed bytes, unsupported platforms, invalid bounds,
-and cancellation fail closed with stable `core.003c.*` diagnostics. The plan is
-rendered deterministically as `seen-production-ir-policy-v1` and always reports
-`repair_allowed: false`.
-
-Current compiler, recovery, Windows cross-build, and saved-IR preflight paths
-pass emitted IR directly to LLVM. Optimizer and object-emission failures retain
-the raw artifact and return typed diagnostics; there is no retry with rewritten
+Native codegen output is the only production optimizer input. Current
+compiler, recovery, Windows cross-build, and saved-IR preflight paths pass
+emitted IR directly to LLVM. Optimizer and object-emission failures retain the
+raw artifact and return typed diagnostics; there is no retry with rewritten
 IR. The immutable frozen Stage-1 compiler has one explicitly marked bootstrap
 compatibility adapter because its historical output predates the native fixes.
 That marker is cleared at rebuild entry, granted only to the exact frozen
@@ -318,69 +284,14 @@ compile or its captured raw artifacts, and any adapter failure aborts. A
 repaired Stage-2 seed can build Stage 3 but can never be selected for production
 installation; only unmodified current-compiler output is eligible.
 
-The compiling API example is
-`compiler_seen/examples/production_ir_policy.seen`. CORE-003C adds no foreign
-symbol, so the native-boundary ledger remains unchanged. The existing
-`seen-object-cache-abi-v3` identity also binds the unmodified production-IR
-handoff policy; IR bytes and object semantics are unchanged for current
-compilers.
-
-### Unmodified production source
-
-Location: `compiler_seen/src/imports/graph.seen` and
-`scripts/safe_rebuild.sh`
-
-CORE-003D makes checked-out source bytes the only production compiler input.
-The public `validateUnmodifiedProductionSources` entry point returns
-`Result<ProductionSourcePlan, SeenError>` and accepts only canonical bounded
-paths whose checkout and compiler-input SHA-256 identities match exactly.
-Rewrite requests, changed bytes, unsupported platforms, invalid bounds, and
-cancellation fail closed with stable `core.003d.*` diagnostics. The
-deterministic `seen-production-source-policy-v1` plan always reports
-`rewrite_allowed: false`.
-
 The bootstrap source view may relocate regular files to provide an immutable
 frozen compatibility manifest and a symlink-free package layout, but it copies
-every Seen source file unchanged and verifies each copy with `cmp`. The former
-triple-slash body stripping and the obsolete Rust codegen rewrite utility are
-removed. Current compilers, frozen builders, recovery builders, and platform
-builds therefore see source bytes that are identical to the checkout; a source
-compatibility failure stops the build instead of synthesizing alternate source.
-
-The compiling API example is
-`compiler_seen/examples/production_source_policy.seen`. CORE-003D adds no
-foreign symbol, so the native-boundary ledger remains unchanged. The existing
-`seen-object-cache-abi-v3` identity also binds the unmodified production-source
-handoff policy.
-
-### Stable machine diagnostics
-
-Location: `compiler_seen/src/release/diagnostic_schema.seen`
-
-CORE-REL-001 defines the `seen-machine-diagnostic-v1` envelope around the
-existing `SeenError` contract. `validateMachineDiagnostic` returns
-`Result<MachineDiagnostic, SeenError>` and validates every caller-owned field
-before serialization: stable code/subsystem/operation identities, a 4 KiB
-message, at most eight causes per node and eight nested levels, optional native
-code, retry/redaction classes, canonical relative source locations, and bounded
-accelerator context. Existing diagnostic codes are payload values and are not
-renamed by the envelope.
-
-Accelerator metadata records backend, target, device capability, entry point,
-source line/column, explicit fallback reason, and exactly one maturity state:
-`unsupported`, `compile-only`, `experimental-hardware`, `verified`, or
-`production-certified`. Compile-only evidence is therefore distinguishable
-from real hardware execution. Sensitive errors replace the message, source
-path, and fallback reason with `<redacted>` before canonical JSON is emitted.
-Validation, limit, cancellation, and unsupported-platform failures use stable
-`core.rel.001.*` codes and never retry implicitly.
-
-The compiling example is `compiler_seen/examples/machine_diagnostic.seen`.
-The release compatibility schema binds `seen-machine-diagnostic-v1` to the
-existing `seen-object-cache-abi-v3` compiler identity. This avoids adding a
-structural compatibility bridge that older bootstrap compilers cannot parse.
-CORE-REL-001 adds no foreign symbol and does not change the native-boundary
-ledger.
+every Seen source file unchanged and verifies each copy with `cmp`
+(`tests/misc_root_tests/seen_bootstrap_source_view.sh` exercises this in the
+prebuild gates). Current compilers, frozen builders, recovery builders, and
+platform builds therefore see source bytes that are identical to the checkout;
+a source compatibility failure stops the build instead of synthesizing
+alternate source.
 
 ## Code Generation
 
@@ -495,7 +406,7 @@ Native ABI use is explicit and versioned in
 [`architecture/native-boundaries.json`](architecture/native-boundaries.json).
 It records the owning subsystem, purpose, ABI, supported platforms, and each
 foreign symbol. The ledger is a fail-closed contract: update it alongside any
-production FFI addition, then run `tests/misc_root_tests/seen_native_boundaries_ledger.sh`.
+production FFI addition.
 The JSON shape is defined by
 [`../schemas/native-boundaries.schema.json`](../schemas/native-boundaries.schema.json).
 
@@ -591,24 +502,12 @@ until an equivalent read-back-verified aggregate boundary exists.
 
 Obsolete disabled workflows are not retained as fallbacks: they referenced
 unsupported compiler commands and paths and bypassed current containment
-policy. `scripts/check_ci_workflows.py` scans `.github` with explicit file and
-byte bounds, rejects links and retired workflow paths, and validates the reviewed
-YAML semantics, including the graph, commands, action pins, permissions, and
-release authorization. Display-step labels, comments, and formatting are not
-authorization. Its bounded, dependency-free YAML subset rejects aliases, tags,
-duplicate keys, and unsupported syntax rather than interpreting them loosely. Run
-`tests/misc_root_tests/seen_ci_workflow_contract.sh` and
-`tests/misc_root_tests/seen_ci_containment_contract.sh` after any CI-policy
-change.
+policy. Actions are pinned by commit SHA in the workflow files themselves.
 
-The native `release.gate0_certification` policy validates the clean-checkout,
-active-CI, pinned compiler, resource-limit, platform-applicability, and ordered
-build/test/fuzz-smoke/package evidence before Gate 0 can close. Repair is
-explicitly forbidden and disabled workflows must be absent. Linux x86-64 is
-required; Linux ARM64 receives static-policy coverage; macOS and Windows fail
-closed until equivalent containment exists. The compiling example is
-`compiler_seen/examples/gate0_certification.seen`. This certification adds no
-foreign symbol, so the native-boundary ledger remains unchanged.
+`scripts/certify_gate0_clean_checkout.sh` closes Gate 0: it requires a clean
+checkout, re-verifies containment, runs a canonical `seen test` against the
+installed compiler, packs a source package twice and compares the bytes, and
+writes evidence validated by `scripts/check_gate0_certification.py`.
 
 ## Release compatibility contract
 
