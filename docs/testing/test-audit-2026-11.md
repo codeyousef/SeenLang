@@ -322,9 +322,10 @@ The CI plumbing was updated in `ci.yml`, `run_ci_required.sh`,
 `run_ci_acceptance_group.sh`, `ci_bootstrap_candidate.py`,
 `check_release_ci_run.py` and the docs.
 
-Each wired item passed against a compiler built from this branch. The group ran
-in about 4–6 minutes of script time in the focused runs, under heavy machine
-load.
+The whole group passed end to end at the verify tier against a compiler built
+from this branch: `PASS: verify Stage-1 acceptance group regressions`, in
+1,003 s on a heavily loaded machine. It runs as its own hosted job, in parallel
+with the other groups.
 
 `compiled_fixture_support.sh` now makes read-only package caches removable.
 Before this change, the package tests printed PASS and then failed in cleanup.
