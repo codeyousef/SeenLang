@@ -185,7 +185,12 @@ discovery 0.39 GB, declaration scan 1.25 GB, convention inference ok at
 conventionTableText built the exported table with `text = text + ...`;
 the compiler's unmigrated runtime keeps every intermediate String.
 Replica of the loop: 16,451,440 kB peak; with a StringBuilder: under 8 MB.
-Fixed in ef9ec606 (owner: inference to adopt).
+Fixed in ef9ec606 (owner: inference to adopt). The fixed compiler
+(builders/seen-integ-oomfix, sha256 6825389b...) compiling the same sources:
+module discovery 0.40 GB, declaration scan 1.30 GB, convention inference
+1.95 GB (8112 slots), lexical semantic check 1.31 GB, generic aggregate
+preparation 7.61 GB (highest recorded); reached Pass 2b 150/527 before
+the probe's own 1500 s timeout, no memory kill.
 
 ### Release-gate failures at the integration tip (round 2)
 
