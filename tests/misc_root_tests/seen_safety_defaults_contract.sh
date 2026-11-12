@@ -307,6 +307,16 @@ run narrow_paths_es
 expect_out narrow_paths_es "suma: 16"
 expect_out narrow_paths_es "EXITO: estrechamiento"
 
+# Option members inside a null guard: the box's own members unless the class
+# declares the same name.
+compile strict/option_members option_members
+run option_members
+expect_out option_members "unwrap: 4"
+expect_out option_members "expect: 4"
+expect_out option_members "isSome: yes"
+expect_out option_members "direct: 4"
+expect_out option_members "class value: 30"
+
 # A `T?` result that is either a stored object or null.
 compile strict/nullable_lookup nullable_lookup
 run nullable_lookup
