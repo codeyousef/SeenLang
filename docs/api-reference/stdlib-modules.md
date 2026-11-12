@@ -14,6 +14,7 @@ byte-offset and Unicode-codepoint APIs are intentionally distinct.
 
 | Family | Purpose |
 |--------|---------|
+| `(root)` | Facades re-exporting `core` error, operation-context, ownership, and secret types |
 | `accelerator` | Low-level accelerator bindings |
 | `async` | Structured tasks, executor pools, readiness and async I/O helpers |
 | `audio` | Audio backend/device wrappers |
@@ -27,21 +28,19 @@ byte-offset and Unicode-codepoint APIs are intentionally distinct.
 | `formats` | Bounded binary format readers |
 | `framework` | Component, routing, middleware, store, VDOM, hot reload |
 | `fs` | Raw paths, move-only files, directories, links, durability, and traversal |
-| `graphics` | GPU, renderer, shader helpers |
+| `graphics` | GPU resource and shader helpers |
 | `hash` | Hash helpers |
 | `inference` | Quantized formats, scalar and span helpers |
 | `input` | Gamepad/input abstractions |
 | `io` | File, buffered, and stdio helpers |
 | `json` | JSON values, parser, builder |
 | `math` | Math helpers |
-| `memory` | Allocation budget, statistics, and region helpers |
+| `memory` | Allocation budget, runtime counters, links, and region helpers |
 | `platform` | OS-specific windows/audio/input/GPU bindings |
-| `operation_context` | Cancellation, deadline, and operation-limit facade |
 | `process` | Process execution helpers |
 | `random` | Random number generators |
 | `reactor` | Readiness reactor primitives |
 | `scripting` | Lua integration |
-| `secret` | Secret-value facade |
 | `security` | TEE/enclave helpers |
 | `simd` | SIMD vector/math helpers |
 | `str` | Character, escape, and string utilities |
@@ -322,6 +321,8 @@ direct-ready memory streams are distinct from OS completion-queue adapters.
 
 - `memory/aligned_buffer`
 - `memory/allocation`
+- `memory/introspection`
+- `memory/link`
 - `memory/mapped_file`
 - `memory/mapped_region`
 - `memory/pool_region`
@@ -366,10 +367,6 @@ direct-ready memory streams are distinct from OS completion-queue adapters.
 ### `scripting`
 
 - `scripting/lua`
-
-### `secret`
-
-- `secret`
 
 ### `security`
 

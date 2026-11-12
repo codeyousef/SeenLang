@@ -15,9 +15,13 @@ let executor = DeterministicExecutor<Int>.create(limits).unwrap()
 let scope = Scope<Int>.create(executor, CancellationSource.root(1))
 let handle = scope.spawn(42, 0).unwrap()
 scope.runUntilIdle()
-let answer = scope.join(handle, operationContext()).unwrap()
+let answer = scope.join(handle, joinContext()).unwrap()
 scope.close()
 ```
+
+`joinContext()` stands for an application helper that builds an
+`AsyncOperationContext` with a deadline, limits, and a fallback policy.
+`seen_std/tests/async/async-001d.seen` shows a complete one.
 
 The ready queue is wake-driven and bounded. It coalesces duplicate wakes and
 does not scan dormant tasks. Cancellation propagates once through its bounded

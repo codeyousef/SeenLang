@@ -52,6 +52,14 @@ serves compatibility callers. Together these paths track scoped symbols,
 nullable information, deterministic-mode checks, effect/capability
 requirements, and conservative unused/unreachable warnings.
 
+Memory-safety checks also live here. `convention_inference.seen` infers
+parameter conventions (`borrow`, `ref`, `own`), which
+`seen check --explain-conventions` prints and `--write-conventions` writes into
+the source. The ownership, reference-check, region, and unsafe modules then
+report use-after-move, conflicting references, escaping references, and raw
+operations outside `unsafe`. One rule set applies to all code; there are no
+safety levels or opt-out flags.
+
 Large project graphs establish one aggregate visibility domain per owning
 `Seen.toml` before declaration collection. Declarations in modules explicitly
 owned by the entry manifest remain project-visible in both forked and

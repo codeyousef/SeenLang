@@ -1,18 +1,74 @@
 # Memory
 
-Modules: `memory/allocation`, `memory/mapped_region`, `memory/pool_region`,
-`memory/stack_region`
+Modules: `memory/allocation`, `memory/introspection`, `memory/link`,
+`memory/aligned_buffer`, `memory/mapped_file`, `memory/mapped_region`,
+`memory/pool_region`, `memory/stack_region`
 
-These modules expose allocation-budget helpers and region-style memory helpers
-used by higher-level runtime and application code.
+These modules expose allocation-budget helpers, runtime counters, link
+counters, and region-style memory helpers.
 
 | Type | Module | Purpose |
 |------|--------|---------|
 | `AllocError` | `memory/allocation` | Allocation failure details for `Result` APIs |
 | `MemoryStats` | `memory/allocation` | Current runtime memory limit, usage, peak, remaining budget, and failures |
+| `OwnedBuffer<T>` | `memory/aligned_buffer` | Move-only aligned buffer; `allocate(...)` and `close()` |
+| `MappedFile` / `MappedWindow` | `memory/mapped_file` | Read-only mapped file and checked windows into it |
 | `MappedRegion` | `memory/mapped_region` | Memory-mapped allocation region |
 | `PoolRegion` | `memory/pool_region` | Pool-backed allocation region |
 | `StackRegion` | `memory/stack_region` | Stack-like allocation region |
+
+## Allocation budget
+
+```seen
+import memory.allocation.{setMemoryLimitBytes, memoryStats, ensureAllocationBudget}
+```
+
+| Function | Return | Description |
+|----------|--------|-------------|
+| `setMemoryLimitBytes(bytes)` | `Void` | Set the process allocation budget |
+| `memoryStats()` / `MemoryStats.current()` | `MemoryStats` | Snapshot of limit, used, peak, remaining and failure count |
+| `memoryRemainingBytes()` | `Int` | Remaining tracked budget |
+| `memoryReservedBytes()` | `Int` | Recyclable pool capacity not currently checked out |
+| `allocationBudgetAvailable(bytes)` | `Bool` | Check the budget without allocating an error |
+| `ensureAllocationBudget(bytes)` | `Result<Unit, AllocError>` | Check the budget before a fallible allocation |
+
+## Runtime counters
+
+`memory/introspection` reads runtime state for tests, benchmarks and
+diagnostics. Callers do not need `unsafe`. All functions are
+`@nondeterministic`.
+
+| Function | Return | Description |
+|----------|--------|-------------|
+| `memoryUsedBytes()` | `Int64` | Live allocated bytes, including checked-out pool slots |
+| `memoryPeakBytes()` | `Int64` | Highest committed byte count so far |
+| `memoryPoolReservedBytes()` | `Int64` | Recyclable pool capacity not checked out |
+| `memoryLimitBytes()` | `Int64` | Allocation budget in bytes, or 0 when unlimited |
+| `liveAtomicCount()`, `liveMutexCount()`, `liveConditionCount()` | `UInt64` | Live sync objects |
+| `liveExecutorThreadCount()`, `liveReadinessHandleCount()` | `UInt64` | Live executor threads and readiness handles |
+| `monotonicNanos()` | `Int64` | Monotonic clock in nanoseconds |
+
+Prefer these functions to local `extern` declarations of the same runtime
+symbols (`seen_memory_used_bytes`, `seen_memory_limit_bytes`,
+`seen_memory_reserved_bytes`, and so on).
+
+## Links
+
+`Link<T>` is a checked, copyable reference to a `@linkable` object. `Link<T>`,
+`link(x)`, member access through a link and `isAlive()` are part of the
+language. Using a link after its target was freed stops the program with
+`link.stale`. Freeing a target while it is borrowed stops it with
+`link.borrowed`. Neither can corrupt memory. `collections/pool` provides
+`Pool<T>`, the usual owner of linked objects; see
+[Collections](collections.md#poolt).
+
+`memory/link` holds the queries that have no syntax of their own:
+
+| Function | Return | Description |
+|----------|--------|-------------|
+| `linkLiveCount()` | `Int` | Live `@linkable` objects owned by the calling thread |
+| `linkRetiredCount()` | `Int` | Link slots this thread has retired after heavy reuse |
+| `linkReclaimedBytes()` | `Int` | Bytes of retired slots returned to the operating system |
 
 See [Memory Model](../memory-model.md) for conceptual background.
 

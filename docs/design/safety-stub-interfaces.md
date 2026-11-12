@@ -88,7 +88,7 @@ it again would be rejected until the whole library is migrated. This is the
 one known interim soundness gap. It closes when the list is empty, which the
 0.23.0 release gate requires.
 
-The borrow checker narrows the gap for collections (accepted interim
+The reference check narrows the gap for collections (accepted interim
 choice, kept until the standard-library collections are migrated): a method
 of a type from an unmigrated module whose receiver is unannotated and whose
 name says it mutates (`push`, `pop`, `insert`, `remove`, `clear`, `set`,
@@ -215,7 +215,7 @@ value, 2 plain name, 3 projection, 4 `if`/`when`.
 | `ownershipTypeIsCopy(registry: SemanticDeclarationRegistry, ownerCanonical: String, typeIdentity: String) r: Int` | 1 Copy, 0 owned, -1 unresolved; `ownerCanonical` is the function or class whose generic parameters are in scope, or `""` |
 
 Limits to know: every element is one path `[]` (rule A4's index
-disjointness is the borrow checker's refinement); `Cast`, `?:` and `??`
+disjointness is the reference check's refinement); `Cast`, `?:` and `??`
 initialisers are shape 0 and therefore kind unknown; a projection of a call
 result (`f().x`) is shape 3 with path `""`.
 
@@ -245,7 +245,7 @@ types belong to T1 and go in the existing `semantic_registry.seen`.
 `class FunctionLiveness` (`names`, `declarationLines`, `declarationColumns`,
 `lastUseLines`, `lastUseColumns`) and
 `computeFunctionLiveness(function: FunctionNode) r: FunctionLiveness`.
-Only the borrow checker uses liveness; B may reshape that module freely.
+Only the reference check uses liveness; B may reshape that module freely.
 
 Rule A4 at run time: checker and code generation decide with one pure
 kernel function, `disjointnessCheckNeeded(left, right)`
@@ -319,7 +319,7 @@ like the stub modules.
 The key is the one `LocalTypeTable` uses: the canonical name of the function
 (`module::name`, or `module::Class.method`), the binding name, and the line
 and column of the declaring statement (`let`, `var`, `if let`, `for`). A
-parameter is never region-bound. The ownership and borrow checkers call
+parameter is never region-bound. The ownership checker and the reference check call
 `resolveRegionBindings` once per module and skip move, drop and loan rules
 for a binding it reports: region-bound values are not dropped one by one and
 may alias freely (R2). The checker does not use `LocalTypeTable`; it resolves

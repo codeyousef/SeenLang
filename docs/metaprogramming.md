@@ -19,7 +19,7 @@ comptime if (target.isLinux) {
 ```
 
 Available target properties include `pointerSize`, `isLinux`, `isWindows`,
-`isMacos`, `isIos`, `isSimulator`, `isAarch64`, `isRiscv64`, `hasSSE2`,
+`isMacos`, `isIos`, `isSimulator`, `isX86_64`, `isAarch64`, `isRiscv64`, `hasSSE2`,
 `hasAVX2`, `hasAVX512`, `hasFMA`, `hasNeon`, and `hasRVV`.
 
 ### Compile-time parameters
