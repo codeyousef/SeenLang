@@ -216,7 +216,7 @@ import typechecker.gpu_module_frontend.{gpuCheckModule as _seedGpuCheckModule}
 // module list predates them.
 import typechecker.safety_mode.{moduleSafetyLevel as _seedModuleSafetyLevel,
     classifyModuleSafety, setModuleSafetyLevel, setDropModeEnabled,
-    dropModeEnabled, safetyUnmigratedTestSwitchOn}
+    dropModeEnabled, safetyUnmigratedTestSwitchOn, safetyLevelLegacy}
 import typechecker.ownership_rules.{effectiveParameterConvention as _seedEffectiveParameterConvention}
 import typechecker.ownership_rules.{ownershipIntrinsicCandidate, ownershipIntrinsicCallKind, ownershipOperationDecorator}
 import typechecker.local_types.{resolveLocalTypes as _seedResolveLocalTypes}
@@ -9300,22 +9300,18 @@ fun discoverImportsFromSourceText(paths: Array<String>, processedPaths: Array<St
     return
 }
 
-// Array, string and buffer indexing is always checked; there is no user
-// opt-out, and --bounds-check is accepted as a no-op for the checks.
-// TEMPORARY, INTERNAL, to be deleted before release: compiler self-builds are
-// not migrated yet and keep the unchecked lowering, because the compiler still
-// relies on out-of-range reads returning a default value. The environment
-// variable below exists only to measure the cost of the checks ("off") and
-// to try the checks on the compiler itself ("all"). Never document it.
+// Array, string and buffer indexing is always checked; there is no opt-out,
+// and --bounds-check is accepted without effect on the checks. The only
+// exception is the temporary internal not-yet-migrated list
+// (typechecker/safety_mode.seen, deleted before release): while the compiler's
+// own driver module is on it, a compiler self-build keeps the unchecked
+// lowering, because the frozen seed cannot emit the checks and the compiler
+// has not been audited for out-of-range reads that relied on a default value.
 fun boundsChecksEnabledForGraph(modulePaths: Array<String>) r: Bool {
-    let internalMode = getOrDefault("SEEN_INTERNAL_BOUNDS_CHECKS", "")
-    if internalMode == "off" {
-        return false
-    }
-    if internalMode == "all" {
+    if not moduleGraphContainsCompilerSources(modulePaths) {
         return true
     }
-    return not moduleGraphContainsCompilerSources(modulePaths)
+    return _seedModuleSafetyLevel("seen_compiler.src.main_compiler") != safetyLevelLegacy()
 }
 
 fun moduleGraphContainsCompilerSources(modulePaths: Array<String>) r: Bool {

@@ -176,7 +176,7 @@ run fixed_width_in_range
 [ "$RUN_STATUS" -eq 0 ] || fail "fixed-width program failed (status $RUN_STATUS)"
 grep -F 'PASS: fixed-width total=30018605982' "$TMP_DIR/fixed_width_in_range-fast.log" ||
     fail 'fixed-width program printed an unexpected result'
-! grep -rFq 'seen_arr_get_element_ptr(' "$TMP_DIR/fixed_width_in_range-fast-ir" ||
+! grep -rFq 'call ptr @seen_arr_get_element_ptr(' "$TMP_DIR/fixed_width_in_range-fast-ir" ||
     fail 'fixed-width reads still go through seen_arr_get_element_ptr'
 ! grep -rFq 'call void @Array_set(' "$TMP_DIR/fixed_width_in_range-fast-ir" ||
     fail 'fixed-width writes still go through Array_set'

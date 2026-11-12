@@ -296,9 +296,12 @@ class LoopSnapshotPlan {
     var predHasOffset: Array<Int>
     var predStrides: Array<ParserExpressionNode>
     var predHasStride: Array<Int>
+    var predInvariant: Array<Int>
+    var predIncomplete: Int
 }
 class AffineIndex {
     var ok: Int
+    var invariant: Int
     var offset: ParserExpressionNode
     var hasOffset: Int
     var stride: ParserExpressionNode
@@ -383,8 +386,16 @@ fun rangeInductionTerm(borrow expression: ParserExpressionNode, result: AffineIn
 }
 fun rangeAffineIndex(borrow expression: ParserExpressionNode, scan: LoopSnapshotScan, induction: String,
     names: Array<String>, types: Array<String>, active: Int) r: AffineIndex {
-    let result = AffineIndex{ok: 0, offset: ParserExpressionNode.new(), hasOffset: 0,
+    let result = AffineIndex{ok: 0, invariant: 0, offset: ParserExpressionNode.new(), hasOffset: 0,
         stride: ParserExpressionNode.new(), hasStride: 0}
+    if rangeInvariant(expression, scan, induction, names, types, active, 0) {
+        // The same element on every iteration.
+        result.offset = expression
+        result.hasOffset = 1
+        result.invariant = 1
+        result.ok = 1
+        return result
+    }
     if rangeInductionTerm(expression, result, scan, induction, names, types, active) {
         result.ok = 1
         return result
@@ -421,13 +432,17 @@ fun rangeRecordAccess(borrow access: ParserExpressionNode, plan: LoopSnapshotPla
         i = i + 1
     }
     let affine = rangeAffineIndex(access.operands[1], scan, plan.induction, names, types, active)
-    if affine.ok != 1 { return }
+    if affine.ok != 1 {
+        plan.predIncomplete = 1
+        return
+    }
     plan.predArrays.push(receiver)
     plan.predKeys.push(key)
     plan.predOffsets.push(affine.offset)
     plan.predHasOffset.push(affine.hasOffset)
     plan.predStrides.push(affine.stride)
     plan.predHasStride.push(affine.hasStride)
+    plan.predInvariant.push(affine.invariant)
 }
 fun rangeCollectExpression(borrow expression: ParserExpressionNode, plan: LoopSnapshotPlan,
     scan: LoopSnapshotScan, names: Array<String>, types: Array<String>, active: Int, depth: Int) r: Void {
@@ -450,6 +465,8 @@ fun rangeCollectStatements(borrow statements: Array<StatementNode>, plan: LoopSn
     var i = 0
     while i < statements.length() {
         let statement = statements[i]
+        if statement.kind == "While" { plan.predIncomplete = 1 }
+        if statement.kind == "Expression" and statement.expression.kind == "MethodCall" { plan.predIncomplete = 1 }
         rangeCollectExpression(statement.initializer, plan, scan, names, types, active, depth + 1)
         rangeCollectExpression(statement.expression, plan, scan, names, types, active, depth + 1)
         rangeCollectExpression(statement.condition, plan, scan, names, types, active, depth + 1)
@@ -492,13 +509,21 @@ fun planLoopRangePredicates(borrow statement: StatementNode, plan: LoopSnapshotP
     plan.induction = induction
     plan.rangeEnd = condition.operands[1]
     rangeCollectStatements(body, plan, scan, names, types, active, 0)
+    // The test pays off only when it can remove every check of an innermost
+    // loop; otherwise unswitching just duplicates code.
+    if plan.predIncomplete == 1 {
+        plan.induction = ""
+        plan.predArrays.clear()
+        plan.predKeys.clear()
+    }
 }
 fun planLoopArraySnapshot(borrow statement: StatementNode, names: Array<String>,
     types: Array<String>, active: Int) r: LoopSnapshotPlan {
     let plan = LoopSnapshotPlan{arrays: Array<String>(), induction: "", rangeEnd: ParserExpressionNode.new(),
         predArrays: Array<String>(), predKeys: Array<String>(),
         predOffsets: Array<ParserExpressionNode>(), predHasOffset: Array<Int>(),
-        predStrides: Array<ParserExpressionNode>(), predHasStride: Array<Int>()}
+        predStrides: Array<ParserExpressionNode>(), predHasStride: Array<Int>(),
+        predInvariant: Array<Int>(), predIncomplete: 0}
     if statement.kind != "While" { return plan }
     let scan = LoopSnapshotScan{known: Array<String>(), shadowed: Array<String>(),
         assigned: Array<String>(), arrays: Array<String>(), visited: 0}
