@@ -955,6 +955,19 @@ import local_module.{Thing}
 Prebuilt package artifacts expose declarations through `interface.index.tsv`
 and link implementation objects through `objects.tsv`.
 
+### Which modules are compiled
+
+A build compiles the entry file and every module it imports, directly or
+through other imports, plus the modules a project's `Seen.toml` lists under
+`modules`. Nothing else is compiled. In particular, a file is never pulled in
+because of its name: `parser_helpers.seen` next to `parser.seen` is compiled
+only if something imports it or the manifest lists it.
+
+```seen
+// main.seen
+import main_helper.{helperValue}   // main_helper.seen is compiled because of this import
+```
+
 ## Effects and Capabilities
 
 Functions can declare required capabilities with `effect(Token)`:

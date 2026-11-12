@@ -6107,114 +6107,6 @@ fun pkgCommand(argv: Array<String>) r: Int {
         return 0
     }
 
-    if subcommand == "publish" {
-        if argv.length() < 4 {
-            println("Error: pkg publish requires a registry directory")
-            printPkgUsage()
-            return 1
-        }
-        let registryRoot = resolveProjectPath(currentWorkingDir(), argv[3])
-        if isHttpRegistryLocation(registryRoot) {
-            println("Error: pkg publish currently supports local registry directories only")
-            return 1
-        }
-        var manifestPath = resolveProjectManifestPathFromCwd()
-        if argv.length() >= 5 {
-            manifestPath = resolveProjectManifestPath(argv[4])
-        }
-        if manifestPath == "" {
-            println("Error: could not find Seen.toml for pkg publish")
-            return 1
-        }
-        let tomlContent = loadFileContent(manifestPath)
-        let projectName = extractTomlProjectName(tomlContent)
-        let version = extractTomlProjectVersion(tomlContent)
-        if projectName == "" or version == "" {
-            println("Error: package project must define [project].name and [project].version")
-            return 1
-        }
-        if not isPackageDependencyAlias(projectName) or
-            isCompilerImportRoot(projectName) {
-            println("Error: package [project].name must be a portable ASCII module root")
-            return 1
-        }
-        var packageIdentity = extractTomlPackageIdentity(tomlContent)
-        if packageIdentity == "" {
-            packageIdentity = projectName
-            if not isLegacyRegistryPackageName(packageIdentity) {
-                println("Error: legacy package name must be a lowercase safe path segment")
-                return 1
-            }
-        } else {
-            if not isCanonicalPackageIdentity(packageIdentity) {
-                println("Error: [package].identity must be a lowercase owner/name identity")
-                return 1
-            }
-        }
-        if not isExactSemanticVersion(version) {
-            println("Error: package version must be an exact semantic version")
-            return 1
-        }
-
-        var indexDir = registryRoot + "/index"
-        let packageOwner = packageIdentityOwner(packageIdentity)
-        if packageOwner != "" {
-            indexDir = indexDir + "/" + packageOwner
-        }
-        let archiveDir = registryRoot + "/archives/" + packageIdentity
-        if not ensureDirectory(indexDir) or not ensureDirectory(archiveDir) {
-            println("Error: failed to create registry directories under " + registryRoot)
-            return 1
-        }
-        let indexPath = indexDir + "/" +
-            packageIdentityName(packageIdentity) + ".toml"
-        let existingIndex = loadFileContent(indexPath)
-        if existingIndex != "" {
-            let existingRelease = extractRegistryRelease(existingIndex, version)
-            if existingRelease.version != "" {
-                println("Error: package `" + packageIdentity + "` version `" + version + "` is already published")
-                return 1
-            }
-        }
-
-        let archiveName = packageArchiveFileName(
-            packageIdentityName(packageIdentity), version)
-        let archivePath = archiveDir + "/" + archiveName
-        if not createPackageArchive(manifestPath, archivePath) {
-            println("Error: failed to create publish archive")
-            return 1
-        }
-        let archiveSha = computeFileSha256(archivePath)
-        if archiveSha == "" {
-            removePathIfExists(archivePath)
-            println("Error: failed to compute archive sha256")
-            return 1
-        }
-
-        var newIndex = existingIndex
-        if newIndex == "" {
-            newIndex = "version = 1\n"
-        }
-        if not newIndex.endsWith("\n") {
-            newIndex = newIndex + "\n"
-        }
-        newIndex = newIndex + "\n[[releases]]\n"
-        newIndex = newIndex + "version = \"" + version + "\"\n"
-        newIndex = newIndex + "archive = \"archives/" + packageIdentity +
-            "/" + archiveName + "\"\n"
-        newIndex = newIndex + "sha256 = \"" + archiveSha + "\"\n"
-        if not writeTextAtomically(indexPath, newIndex) {
-            removePathIfExists(archivePath)
-            println("Error: failed to update registry index `" +
-                indexPath + "`")
-            return 1
-        }
-        println("Published " + packageIdentity + " " + version + " to " + registryRoot)
-        println("Index:   " + indexPath)
-        println("Archive: " + archivePath)
-        return 0
-    }
-
     printPkgUsage()
     return 1
 }
@@ -7104,16 +6996,6 @@ fun appendManifestCompanionModulesFromToml(paths: Array<String>,
                     candidateFile.endsWith(".seen") {
                     shouldAddCandidate = true
                 }
-                if currentModuleIndex >= 0 and moduleIdx < currentModuleIndex {
-                    if candidateFile == "behavior.seen" or
-                        candidateFile.endsWith("_constants.seen") or
-                        candidateFile.endsWith("_conversion_support.seen") or
-                        candidateFile.endsWith("_enum.seen") or
-                        candidateFile.endsWith("_type.seen") or
-                        candidateFile.endsWith("_hash_map.seen") {
-                        shouldAddCandidate = true
-                    }
-                }
                 if shouldAddCandidate {
                     matchedCompanionCandidate = true
                     let candidatePath = resolveProjectPath(projectRootReal,
@@ -7131,39 +7013,6 @@ fun appendManifestCompanionModulesFromToml(paths: Array<String>,
     return false
 }
 
-fun appendFilesystemCompanionModulesForPath(paths: Array<String>,
-    processedPaths: Array<String>, normalizedCurrent: String) r: Void {
-
-    let sourceDir = getSourceDir(normalizedCurrent)
-    if sourceDir == "" {
-        return
-    }
-
-    let fileName = getLastSegment(normalizedCurrent)
-    let stem = stripSeenExtension(fileName)
-    if stem == "" {
-        return
-    }
-
-    let companionPrefix = stem + "_"
-    let findCompanions: CommandResult = runCommand("find " +
-        mainCompilerShellQuote(sourceDir) +
-        " -maxdepth 1 -type f -name " +
-        mainCompilerShellQuote(companionPrefix + "*.seen") + " | sort")
-    if commandWasSuccessful(findCompanions) {
-        let discovered = findCompanions.output.split("\n")
-        var discoveredIdx = 0
-        while discoveredIdx < discovered.length() {
-            let candidatePath = discovered[discoveredIdx].trim()
-            if candidatePath != "" and candidatePath != normalizedCurrent {
-                pushUniqueCompanionPath(paths, processedPaths, candidatePath)
-            }
-            discoveredIdx = discoveredIdx + 1
-        }
-    }
-    return
-}
-
 fun appendManifestCompanionModulesForPath(paths: Array<String>,
     processedPaths: Array<String>, currentPath: String) r: Void {
 
@@ -7173,22 +7022,14 @@ fun appendManifestCompanionModulesForPath(paths: Array<String>,
         return
     }
 
-    let manifestCovered = appendManifestCompanionModulesFromToml(paths, processedPaths,
+    let _ = appendManifestCompanionModulesFromToml(paths, processedPaths,
         normalizedCurrent, findNearestSeenTomlFromDir(sourceDir))
-    if not manifestCovered {
-        appendFilesystemCompanionModulesForPath(paths, processedPaths,
-            normalizedCurrent)
-    }
 
     let canonicalCurrent = canonicalFilesystemPath(normalizedCurrent)
     if canonicalCurrent != "" and canonicalCurrent != normalizedCurrent {
         let canonicalSourceDir = getSourceDir(canonicalCurrent)
-        let canonicalManifestCovered = appendManifestCompanionModulesFromToml(paths, processedPaths,
+        let _ = appendManifestCompanionModulesFromToml(paths, processedPaths,
             canonicalCurrent, findNearestSeenTomlFromDir(canonicalSourceDir))
-        if not canonicalManifestCovered {
-            appendFilesystemCompanionModulesForPath(paths, processedPaths,
-                canonicalCurrent)
-        }
     }
     return
 }
@@ -13837,7 +13678,7 @@ fun sourcesNeedLinuxPlatformVulkanShim(modulePaths: Array<String>) r: Bool {
     var mi = 0
     while mi < modulePaths.length() {
         let modulePath = modulePaths[mi]
-        if modulePath.endsWith("/seen_std/src/platform/linux/vulkan.seen") or modulePath.endsWith("/seen_std/src/graphics/renderer.seen") {
+        if modulePath.endsWith("/seen_std/src/platform/linux/vulkan.seen") {
             return true
         }
         mi = mi + 1
@@ -17162,7 +17003,7 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
         var platformShimFlags = ""
         if needsLinuxVulkanShim {
             if not pkgConfigExists("vulkan") {
-                println("    Error: missing pkg-config package 'vulkan' required by platform.linux.vulkan/graphics.renderer")
+                println("    Error: missing pkg-config package 'vulkan' required by platform.linux.vulkan")
                 return 1
             }
             platformShimFlags = platformShimFlags + " -DSEEN_USE_VULKAN"
