@@ -3611,7 +3611,7 @@ bool seen_byte_array_try_reserve(void* handle, int64_t required) {
         if (new_cap > INT64_MAX / 2) return false;
         new_cap *= 2;
     }
-    uint8_t* new_data = (uint8_t*)seen_try_realloc(
+    uint8_t* new_data = (uint8_t*)seen_container_try_realloc(bytes,
         bytes->data, bytes->cap, new_cap);
     if (!new_data) return false;
     bytes->data = new_data;
@@ -3632,11 +3632,12 @@ int64_t seen_byte_array_capacity(void* handle) {
 }
 
 void* seen_byte_array_new(int64_t capacity) {
-    SeenByteArray* bytes = (SeenByteArray*)seen_try_malloc(sizeof(SeenByteArray));
+    SeenByteArray* bytes = (SeenByteArray*)seen_container_try_alloc(NULL,
+        sizeof(SeenByteArray));
     if (!bytes) seen_oom_abort("ByteArray header", sizeof(SeenByteArray));
     bytes->cap = seen_byte_capacity(capacity > 0 ? capacity : 16);
     bytes->len = 0;
-    bytes->data = (uint8_t*)seen_try_malloc(bytes->cap);
+    bytes->data = (uint8_t*)seen_container_try_alloc(bytes, bytes->cap);
     if (!bytes->data) seen_oom_abort("ByteArray data", bytes->cap);
     return bytes;
 }
@@ -3653,7 +3654,7 @@ void seen_byte_array_clear(void* handle) {
 
 void seen_byte_array_release(void* handle) {
     SeenByteArray* bytes = (SeenByteArray*)handle;
-    if (!bytes) return;
+    if (!bytes || seen_container_in_region(bytes)) return;
     if (bytes->data) {
         seen_runtime_free_budgeted(bytes->data, bytes->cap > 0 ? bytes->cap : 1);
     }
@@ -3768,13 +3769,14 @@ static SeenPrimitiveBuffer* seen_primitive_buffer_new(int64_t capacity,
                                                       int64_t elem_size,
                                                       const char* label) {
     SeenPrimitiveBuffer* buffer =
-        (SeenPrimitiveBuffer*)seen_try_malloc((int64_t)sizeof(SeenPrimitiveBuffer));
+        (SeenPrimitiveBuffer*)seen_container_try_alloc(NULL,
+            (int64_t)sizeof(SeenPrimitiveBuffer));
     if (!buffer) seen_oom_abort(label, (int64_t)sizeof(SeenPrimitiveBuffer));
     buffer->cap = seen_primitive_capacity(capacity > 0 ? capacity : 16);
     buffer->len = 0;
     buffer->elem_size = elem_size;
     int64_t bytes = buffer->cap * elem_size;
-    buffer->data = seen_try_malloc(bytes);
+    buffer->data = seen_container_try_alloc(buffer, bytes);
     if (!buffer->data) seen_oom_abort(label, bytes);
     return buffer;
 }
@@ -3801,7 +3803,8 @@ bool seen_primitive_buffer_try_reserve(void* handle, int64_t required) {
     }
     int64_t old_bytes = buffer->cap * buffer->elem_size;
     int64_t new_bytes = new_cap * buffer->elem_size;
-    void* new_data = seen_try_realloc(buffer->data, old_bytes, new_bytes);
+    void* new_data = seen_container_try_realloc(buffer, buffer->data,
+        old_bytes, new_bytes);
     if (!new_data) return false;
     buffer->data = new_data;
     buffer->cap = new_cap;
@@ -3815,7 +3818,7 @@ int64_t seen_primitive_buffer_capacity(void* handle) {
 
 void seen_primitive_buffer_release(void* handle) {
     SeenPrimitiveBuffer* buffer = (SeenPrimitiveBuffer*)handle;
-    if (!buffer) return;
+    if (!buffer || seen_container_in_region(buffer)) return;
     if (buffer->data) {
         int64_t bytes = 0;
         if (buffer->cap > 0 && buffer->elem_size > 0 &&
@@ -5376,15 +5379,18 @@ static int64_t Map_checked_bytes(int64_t count, int64_t elem_size, const char* c
     return count * elem_size;
 }
 
-static void* Map_alloc_array(int64_t count, int64_t elem_size, const char* context) {
+static void* Map_alloc_array(SeenMap* map, int64_t count, int64_t elem_size,
+    const char* context) {
     int64_t bytes = Map_checked_bytes(count, elem_size, context);
-    void* ptr = seen_try_malloc(bytes > 0 ? bytes : 1);
+    void* ptr = seen_container_try_alloc(map, bytes > 0 ? bytes : 1);
     if (!ptr) seen_oom_abort(context, bytes);
     return ptr;
 }
 
-static void* Map_calloc_array(int64_t count, int64_t elem_size, const char* context) {
-    void* ptr = seen_try_calloc(count > 0 ? count : 1, elem_size > 0 ? elem_size : 1);
+static void* Map_calloc_array(SeenMap* map, int64_t count, int64_t elem_size,
+    const char* context) {
+    void* ptr = seen_container_try_calloc(map, count > 0 ? count : 1,
+        elem_size > 0 ? elem_size : 1);
     if (!ptr) seen_oom_abort(context, Map_checked_bytes(count, elem_size, context));
     return ptr;
 }
@@ -5467,41 +5473,36 @@ static void Map_rebuild_index(SeenMap* map, int64_t requested_capacity) {
     int64_t new_capacity = Map_next_power_of_two(requested_capacity, "Map_rebuild_index capacity");
 
     map->index_capacity = new_capacity;
-    map->index_entries = (int64_t*)Map_alloc_array(
+    map->index_entries = (int64_t*)Map_alloc_array(map,
         new_capacity, (int64_t)sizeof(int64_t), "Map_rebuild_index entries");
-    map->index_states = (uint8_t*)Map_calloc_array(
+    map->index_states = (uint8_t*)Map_calloc_array(map,
         new_capacity, (int64_t)sizeof(uint8_t), "Map_rebuild_index states");
 
     for (int64_t i = 0; i < map->size; i++) {
         Map_index_insert_existing(map, i);
     }
 
-    if (old_entries) {
-        free(old_entries);
-        seen_memory_release_reservation(Map_checked_bytes(
-            old_capacity, (int64_t)sizeof(int64_t), "Map_rebuild_index old entries"));
-    }
-    if (old_states) {
-        free(old_states);
-        seen_memory_release_reservation(Map_checked_bytes(
-            old_capacity, (int64_t)sizeof(uint8_t), "Map_rebuild_index old states"));
-    }
+    // Region-aware: storage of a region map stays until the region ends.
+    seen_runtime_free_budgeted(old_entries, Map_checked_bytes(
+        old_capacity, (int64_t)sizeof(int64_t), "Map_rebuild_index old entries"));
+    seen_runtime_free_budgeted(old_states, Map_checked_bytes(
+        old_capacity, (int64_t)sizeof(uint8_t), "Map_rebuild_index old states"));
 }
 
 SEEN_WEAK void* Map_new(void) {
-    SeenMap* map = (SeenMap*)seen_try_malloc(sizeof(SeenMap));
+    SeenMap* map = (SeenMap*)seen_container_try_alloc(NULL, sizeof(SeenMap));
     if (!map) seen_oom_abort("Map_new header", sizeof(SeenMap));
     map->magic = 0x5345454E4D4150ULL;
     map->capacity = MAP_INITIAL_CAPACITY;
     map->index_capacity = MAP_INITIAL_INDEX_CAPACITY;
     map->size = 0;
-    map->keys = (SeenString*)Map_alloc_array(
+    map->keys = (SeenString*)Map_alloc_array(map,
         map->capacity, (int64_t)sizeof(SeenString), "Map_new keys");
-    map->values = (int64_t*)Map_alloc_array(
+    map->values = (int64_t*)Map_alloc_array(map,
         map->capacity, (int64_t)sizeof(int64_t), "Map_new values");
-    map->index_entries = (int64_t*)Map_alloc_array(
+    map->index_entries = (int64_t*)Map_alloc_array(map,
         map->index_capacity, (int64_t)sizeof(int64_t), "Map_new index entries");
-    map->index_states = (uint8_t*)Map_calloc_array(
+    map->index_states = (uint8_t*)Map_calloc_array(map,
         map->index_capacity, (int64_t)sizeof(uint8_t), "Map_new index states");
     return map;
 }
@@ -5557,7 +5558,7 @@ SEEN_WEAK int64_t Map_put(void* m, SeenString key, int64_t value) {
         seen_oom_abort("Map_put key", INT64_MAX);
     }
     int64_t key_bytes = Map_checked_bytes(key.len + 1, 1, "Map_put key");
-    char* key_copy = (char*)seen_try_malloc(key_bytes);
+    char* key_copy = (char*)seen_container_try_alloc(map, key_bytes);
     if (!key_copy) seen_oom_abort("Map_put key", key_bytes);
     if (key.len > 0) {
         memcpy(key_copy, key.data, key.len);
@@ -5572,6 +5573,24 @@ SEEN_WEAK int64_t Map_put(void* m, SeenString key, int64_t value) {
     map->size++;
 
     return 0;  // No previous value
+}
+
+/* Destroy a Map: its key copies, storage and header. A no-op for a map that
+ * lives in a routed region (the region releases it). */
+SEEN_WEAK void Map_free(void* m) {
+    SeenMap* map = (SeenMap*)m;
+    if (!map || seen_container_in_region(map)) return;
+    Map_check(map, "Map_free");
+    for (int64_t i = 0; i < map->size; i++) {
+        seen_runtime_free_budgeted(map->keys[i].data, map->keys[i].len + 1);
+    }
+    seen_runtime_free_budgeted(map->keys, map->capacity * (int64_t)sizeof(SeenString));
+    seen_runtime_free_budgeted(map->values, map->capacity * (int64_t)sizeof(int64_t));
+    seen_runtime_free_budgeted(map->index_entries,
+        map->index_capacity * (int64_t)sizeof(int64_t));
+    seen_runtime_free_budgeted(map->index_states, map->index_capacity);
+    map->magic = 0;
+    seen_runtime_free_budgeted(map, (int64_t)sizeof(SeenMap));
 }
 
 SEEN_WEAK int64_t Map_set(void* m, SeenString key, int64_t value) {
@@ -5629,7 +5648,7 @@ SEEN_WEAK SeenArray Map_keys(void* m) {
     result.element_size = sizeof(SeenString);
     int64_t data_bytes = Map_checked_bytes(
         map->size, (int64_t)sizeof(SeenString), "Map_keys result");
-    result.data = seen_try_malloc(data_bytes > 0 ? data_bytes : 1);
+    result.data = seen_value_try_malloc(data_bytes > 0 ? data_bytes : 1);
     if (!result.data) seen_oom_abort("Map_keys result", data_bytes);
 
     for (int64_t i = 0; i < map->size; i++) {
@@ -5649,7 +5668,7 @@ SEEN_WEAK SeenArray Map_values(void* m) {
     result.element_size = sizeof(int64_t);
     int64_t data_bytes = Map_checked_bytes(
         map->size, (int64_t)sizeof(int64_t), "Map_values result");
-    result.data = seen_try_malloc(data_bytes > 0 ? data_bytes : 1);
+    result.data = seen_value_try_malloc(data_bytes > 0 ? data_bytes : 1);
     if (!result.data) seen_oom_abort("Map_values result", data_bytes);
 
     for (int64_t i = 0; i < map->size; i++) {
@@ -6651,24 +6670,24 @@ static int64_t Vec_next_capacity(int64_t capacity, const char* context) {
     return capacity * 2;
 }
 
-static void* Vec_alloc_data(int64_t count, int64_t elem_size,
+static void* Vec_alloc_data(const void* owner, int64_t count, int64_t elem_size,
     const char* context) {
     int64_t bytes = Vec_checked_bytes(count, elem_size, context);
-    void* ptr = seen_try_malloc(bytes);
+    void* ptr = seen_container_try_alloc(owner, bytes);
     if (!ptr) seen_oom_abort(context, bytes);
     return ptr;
 }
 
-static void* Vec_realloc_data(void* old, int64_t old_count,
+static void* Vec_realloc_data(const void* owner, void* old, int64_t old_count,
     int64_t new_count, int64_t elem_size, const char* context) {
     int64_t old_bytes = Vec_checked_bytes(old_count, elem_size, context);
     int64_t new_bytes = Vec_checked_bytes(new_count, elem_size, context);
-    void* ptr = seen_try_realloc(old, old_bytes, new_bytes);
+    void* ptr = seen_container_try_realloc(owner, old, old_bytes, new_bytes);
     if (!ptr) seen_oom_abort(context, new_bytes);
     return ptr;
 }
 
-static bool Vec_try_reserve_raw(void** data, int64_t* capacity,
+static bool Vec_try_reserve_raw(const void* owner, void** data, int64_t* capacity,
     int64_t required_capacity, int64_t elem_size, int64_t* requested_out) {
     SEEN_ALLOCATOR_SCOPE();
     if (required_capacity <= *capacity) return true;
@@ -6688,7 +6707,8 @@ static bool Vec_try_reserve_raw(void** data, int64_t* capacity,
         if (requested_out) *requested_out = new_bytes;
         return false;
     }
-    void* next = seen_try_realloc(*data, *data ? old_bytes : 0, new_bytes);
+    void* next = seen_container_try_realloc(owner, *data, *data ? old_bytes : 0,
+        new_bytes);
     if (!next) {
         if (requested_out) *requested_out = new_bytes;
         return false;
@@ -6698,8 +6718,19 @@ static bool Vec_try_reserve_raw(void** data, int64_t* capacity,
     return true;
 }
 
+/* Destroy a Vec and its buffer. A no-op for a Vec in a routed region. */
+void Vec_free(void* vecPtr) {
+    SeenVec* vec = (SeenVec*)vecPtr;
+    if (!vec || seen_container_in_region(vec)) return;
+    if (vec->data) {
+        seen_runtime_free_budgeted(vec->data,
+            Vec_checked_bytes(vec->capacity, (int64_t)sizeof(int64_t), "Vec_free"));
+    }
+    seen_runtime_free_budgeted(vec, (int64_t)sizeof(SeenVec));
+}
+
 void* Vec_new(void) {
-    SeenVec* vec = (SeenVec*)seen_try_malloc(sizeof(SeenVec));
+    SeenVec* vec = (SeenVec*)seen_container_try_alloc(NULL, sizeof(SeenVec));
     if (!vec) seen_oom_abort("Vec_new header", sizeof(SeenVec));
     vec->data = NULL;
     vec->length = 0;
@@ -6712,7 +6743,7 @@ void Vec_push(void* vecPtr, int64_t value) {
     if (vec->length >= vec->capacity) {
         int64_t oldCap = vec->capacity;
         int64_t newCap = Vec_next_capacity(vec->capacity, "Vec_push grow");
-        vec->data = (int64_t*)Vec_realloc_data(vec->data, oldCap, newCap,
+        vec->data = (int64_t*)Vec_realloc_data(vec, vec->data, oldCap, newCap,
             (int64_t)sizeof(int64_t), "Vec_push data");
         vec->capacity = newCap;
     }
@@ -6755,7 +6786,7 @@ void Vec_ensureCapacity(void* vecPtr, int64_t capacity) {
     while (newCap < capacity) {
         newCap = Vec_next_capacity(newCap, "Vec_ensureCapacity grow");
     }
-    vec->data = (int64_t*)Vec_realloc_data(vec->data, vec->capacity,
+    vec->data = (int64_t*)Vec_realloc_data(vec, vec->data, vec->capacity,
         newCap, (int64_t)sizeof(int64_t), "Vec_ensureCapacity data");
     vec->capacity = newCap;
 }
@@ -6764,7 +6795,7 @@ int64_t Vec_tryEnsureCapacity(void* vecPtr, int64_t capacity) {
     SeenVec* vec = (SeenVec*)vecPtr;
     int64_t requested = capacity * (int64_t)sizeof(int64_t);
     if (!vec) return seen_result_err_alloc(requested);
-    if (!Vec_try_reserve_raw((void**)&vec->data, &vec->capacity, capacity,
+    if (!Vec_try_reserve_raw(vec, (void**)&vec->data, &vec->capacity, capacity,
         (int64_t)sizeof(int64_t), &requested)) {
         return seen_result_err_alloc(requested);
     }
@@ -6775,7 +6806,7 @@ int64_t Vec_tryPush(void* vecPtr, int64_t value) {
     SeenVec* vec = (SeenVec*)vecPtr;
     if (!vec) return seen_result_err_alloc((int64_t)sizeof(int64_t));
     int64_t requested = 0;
-    if (!Vec_try_reserve_raw((void**)&vec->data, &vec->capacity,
+    if (!Vec_try_reserve_raw(vec, (void**)&vec->data, &vec->capacity,
         vec->length + 1, (int64_t)sizeof(int64_t), &requested)) {
         return seen_result_err_alloc(requested);
     }
@@ -6830,7 +6861,7 @@ void Vec_insert(void* vecPtr, int64_t index, int64_t value) {
     if (vec->length >= vec->capacity) {
         int64_t oldCap = vec->capacity;
         int64_t newCap = Vec_next_capacity(vec->capacity, "Vec_insert grow");
-        vec->data = (int64_t*)Vec_realloc_data(vec->data, oldCap, newCap,
+        vec->data = (int64_t*)Vec_realloc_data(vec, vec->data, oldCap, newCap,
             (int64_t)sizeof(int64_t), "Vec_insert data");
         vec->capacity = newCap;
     }
@@ -6971,18 +7002,19 @@ static int64_t BTreeMap_checked_bytes(int64_t count, int64_t elem_size, const ch
     return count * elem_size;
 }
 
-static void* BTreeMap_alloc_entries(int64_t count, int64_t elem_size, const char* context) {
+static void* BTreeMap_alloc_entries(const void* owner, int64_t count, int64_t elem_size,
+    const char* context) {
     int64_t bytes = BTreeMap_checked_bytes(count, elem_size, context);
-    void* ptr = seen_try_malloc(bytes);
+    void* ptr = seen_container_try_alloc(owner, bytes);
     if (!ptr) seen_oom_abort(context, bytes);
     return ptr;
 }
 
-static void* BTreeMap_grow_entries(void* old, int64_t old_count, int64_t new_count,
-    int64_t elem_size, const char* context) {
+static void* BTreeMap_grow_entries(const void* owner, void* old, int64_t old_count,
+    int64_t new_count, int64_t elem_size, const char* context) {
     int64_t old_bytes = BTreeMap_checked_bytes(old_count, elem_size, context);
     int64_t new_bytes = BTreeMap_checked_bytes(new_count, elem_size, context);
-    void* ptr = seen_try_realloc(old, old_bytes, new_bytes);
+    void* ptr = seen_container_try_realloc(owner, old, old_bytes, new_bytes);
     if (!ptr) seen_oom_abort(context, new_bytes);
     return ptr;
 }
@@ -7023,7 +7055,7 @@ static int BTreeMap_compare_string(SeenString a, SeenString b) {
 // Helper: create Option<V> as Some(value) or None
 static int64_t BTreeMap_make_some(int64_t value) {
     // Option layout: { i1 hasValue, i64 value }
-    uint8_t* opt = (uint8_t*)seen_try_malloc(16);
+    uint8_t* opt = (uint8_t*)seen_value_try_malloc(16);
     if (!opt) seen_oom_abort("BTreeMap Option<Int> Some", 16);
     *opt = 1;  // hasValue = true
     *(int64_t*)(opt + 8) = value;
@@ -7031,17 +7063,17 @@ static int64_t BTreeMap_make_some(int64_t value) {
 }
 
 static int64_t BTreeMap_make_none(void) {
-    uint8_t* opt = (uint8_t*)seen_try_malloc(16);
+    uint8_t* opt = (uint8_t*)seen_value_try_malloc(16);
     if (!opt) seen_oom_abort("BTreeMap Option<Int> None", 16);
     *opt = 0;  // hasValue = false
     return (int64_t)opt;
 }
 
 void* BTreeMap_new(void) {
-    SeenBTreeMap* map = (SeenBTreeMap*)seen_try_malloc(sizeof(SeenBTreeMap));
+    SeenBTreeMap* map = (SeenBTreeMap*)seen_container_try_alloc(NULL, sizeof(SeenBTreeMap));
     if (!map) seen_oom_abort("BTreeMap_new header", sizeof(SeenBTreeMap));
     map->capacity = 16;
-    map->entries = (BTreeMapEntry*)BTreeMap_alloc_entries(
+    map->entries = (BTreeMapEntry*)BTreeMap_alloc_entries(map,
         map->capacity, (int64_t)sizeof(BTreeMapEntry), "BTreeMap_new entries");
     map->length = 0;
     return map;
@@ -7058,7 +7090,7 @@ bool BTreeMap_insert(void* mapPtr, int64_t key, int64_t value) {
     if (map->length >= map->capacity) {
         int64_t old_capacity = map->capacity;
         map->capacity = BTreeMap_next_capacity(map->capacity, "BTreeMap_insert grow");
-        map->entries = (BTreeMapEntry*)BTreeMap_grow_entries(
+        map->entries = (BTreeMapEntry*)BTreeMap_grow_entries(map,
             map->entries, old_capacity, map->capacity,
             (int64_t)sizeof(BTreeMapEntry), "BTreeMap_insert entries");
     }
@@ -7157,6 +7189,27 @@ int64_t BTreeMap_removeUnchecked(void* mapPtr, int64_t key) {
     return BTreeMap_removeOrDefault(mapPtr, key, 0);
 }
 
+/* All four BTreeMap layouts are { entries, capacity, length } and own only
+ * their entry array (string keys and values are not copied). Destroying a
+ * map that lives in a routed region is a no-op. */
+typedef struct {
+    void* entries;
+    int64_t capacity;
+    int64_t length;
+} SeenBTreeMapLayout;
+
+static void BTreeMap_destroy(void* mapPtr, int64_t entry_size) {
+    SeenBTreeMapLayout* map = (SeenBTreeMapLayout*)mapPtr;
+    if (!map || seen_container_in_region(map)) return;
+    seen_runtime_free_budgeted(map->entries,
+        BTreeMap_checked_bytes(map->capacity, entry_size, "BTreeMap_free entries"));
+    seen_runtime_free_budgeted(map, (int64_t)sizeof(SeenBTreeMapLayout));
+}
+
+void BTreeMap_free(void* mapPtr) {
+    BTreeMap_destroy(mapPtr, (int64_t)sizeof(BTreeMapEntry));
+}
+
 void BTreeMap_clear(void* mapPtr) {
     SeenBTreeMap* map = (SeenBTreeMap*)mapPtr;
     map->length = 0;
@@ -7173,11 +7226,21 @@ typedef struct {
     int64_t capacity;
 } SeenVecStr;
 
+void Vec_free_str(void* vecPtr) {
+    SeenVecStr* vec = (SeenVecStr*)vecPtr;
+    if (!vec || seen_container_in_region(vec)) return;
+    if (vec->data) {
+        seen_runtime_free_budgeted(vec->data,
+            Vec_checked_bytes(vec->capacity, (int64_t)sizeof(SeenString), "Vec_free_str"));
+    }
+    seen_runtime_free_budgeted(vec, (int64_t)sizeof(SeenVecStr));
+}
+
 void* Vec_new_str(void) {
-    SeenVecStr* vec = (SeenVecStr*)seen_try_malloc(sizeof(SeenVecStr));
+    SeenVecStr* vec = (SeenVecStr*)seen_container_try_alloc(NULL, sizeof(SeenVecStr));
     if (!vec) seen_oom_abort("Vec_new_str header", sizeof(SeenVecStr));
     vec->capacity = 8;
-    vec->data = (SeenString*)Vec_alloc_data(vec->capacity,
+    vec->data = (SeenString*)Vec_alloc_data(vec, vec->capacity,
         (int64_t)sizeof(SeenString), "Vec_new_str data");
     vec->length = 0;
     return vec;
@@ -7188,7 +7251,7 @@ void Vec_push_str(void* vecPtr, SeenString value) {
     if (vec->length >= vec->capacity) {
         int64_t oldCap = vec->capacity;
         vec->capacity = Vec_next_capacity(vec->capacity, "Vec_push_str grow");
-        vec->data = (SeenString*)Vec_realloc_data(vec->data, oldCap,
+        vec->data = (SeenString*)Vec_realloc_data(vec, vec->data, oldCap,
             vec->capacity, (int64_t)sizeof(SeenString), "Vec_push_str data");
     }
     vec->data[vec->length++] = value;
@@ -7198,7 +7261,7 @@ int64_t Vec_tryEnsureCapacity_str(void* vecPtr, int64_t capacity) {
     SeenVecStr* vec = (SeenVecStr*)vecPtr;
     int64_t requested = capacity * (int64_t)sizeof(SeenString);
     if (!vec) return seen_result_err_alloc(requested);
-    if (!Vec_try_reserve_raw((void**)&vec->data, &vec->capacity, capacity,
+    if (!Vec_try_reserve_raw(vec, (void**)&vec->data, &vec->capacity, capacity,
         (int64_t)sizeof(SeenString), &requested)) {
         return seen_result_err_alloc(requested);
     }
@@ -7209,7 +7272,7 @@ int64_t Vec_tryPush_str(void* vecPtr, SeenString value) {
     SeenVecStr* vec = (SeenVecStr*)vecPtr;
     if (!vec) return seen_result_err_alloc((int64_t)sizeof(SeenString));
     int64_t requested = 0;
-    if (!Vec_try_reserve_raw((void**)&vec->data, &vec->capacity,
+    if (!Vec_try_reserve_raw(vec, (void**)&vec->data, &vec->capacity,
         vec->length + 1, (int64_t)sizeof(SeenString), &requested)) {
         return seen_result_err_alloc(requested);
     }
@@ -7243,7 +7306,7 @@ void Vec_ensureCapacity_str(void* vecPtr, int64_t capacity) {
     while (newCap < capacity) {
         newCap = Vec_next_capacity(newCap, "Vec_ensureCapacity_str grow");
     }
-    vec->data = (SeenString*)Vec_realloc_data(vec->data, vec->capacity,
+    vec->data = (SeenString*)Vec_realloc_data(vec, vec->data, vec->capacity,
         newCap, (int64_t)sizeof(SeenString), "Vec_ensureCapacity_str data");
     vec->capacity = newCap;
 }
@@ -7319,7 +7382,7 @@ void Vec_insert_str(void* vecPtr, int64_t index, SeenString value) {
     if (vec->length >= vec->capacity) {
         int64_t oldCap = vec->capacity;
         vec->capacity = Vec_next_capacity(vec->capacity, "Vec_insert_str grow");
-        vec->data = (SeenString*)Vec_realloc_data(vec->data, oldCap,
+        vec->data = (SeenString*)Vec_realloc_data(vec, vec->data, oldCap,
             vec->capacity, (int64_t)sizeof(SeenString), "Vec_insert_str data");
     }
     for (int64_t i = vec->length; i > index; i--) {
@@ -7388,11 +7451,21 @@ typedef struct {
     int64_t capacity;
 } SeenVecFloat;
 
+void Vec_free_float(void* vecPtr) {
+    SeenVecFloat* vec = (SeenVecFloat*)vecPtr;
+    if (!vec || seen_container_in_region(vec)) return;
+    if (vec->data) {
+        seen_runtime_free_budgeted(vec->data,
+            Vec_checked_bytes(vec->capacity, (int64_t)sizeof(double), "Vec_free_float"));
+    }
+    seen_runtime_free_budgeted(vec, (int64_t)sizeof(SeenVecFloat));
+}
+
 void* Vec_new_float(void) {
-    SeenVecFloat* vec = (SeenVecFloat*)seen_try_malloc(sizeof(SeenVecFloat));
+    SeenVecFloat* vec = (SeenVecFloat*)seen_container_try_alloc(NULL, sizeof(SeenVecFloat));
     if (!vec) seen_oom_abort("Vec_new_float header", sizeof(SeenVecFloat));
     vec->capacity = 8;
-    vec->data = (double*)Vec_alloc_data(vec->capacity,
+    vec->data = (double*)Vec_alloc_data(vec, vec->capacity,
         (int64_t)sizeof(double), "Vec_new_float data");
     vec->length = 0;
     return vec;
@@ -7404,7 +7477,7 @@ void Vec_push_float(void* vecPtr, double value) {
         int64_t oldCap = vec->capacity;
         vec->capacity = Vec_next_capacity(vec->capacity,
             "Vec_push_float grow");
-        vec->data = (double*)Vec_realloc_data(vec->data, oldCap,
+        vec->data = (double*)Vec_realloc_data(vec, vec->data, oldCap,
             vec->capacity, (int64_t)sizeof(double), "Vec_push_float data");
     }
     vec->data[vec->length++] = value;
@@ -7414,7 +7487,7 @@ int64_t Vec_tryEnsureCapacity_float(void* vecPtr, int64_t capacity) {
     SeenVecFloat* vec = (SeenVecFloat*)vecPtr;
     int64_t requested = capacity * (int64_t)sizeof(double);
     if (!vec) return seen_result_err_alloc(requested);
-    if (!Vec_try_reserve_raw((void**)&vec->data, &vec->capacity, capacity,
+    if (!Vec_try_reserve_raw(vec, (void**)&vec->data, &vec->capacity, capacity,
         (int64_t)sizeof(double), &requested)) {
         return seen_result_err_alloc(requested);
     }
@@ -7425,7 +7498,7 @@ int64_t Vec_tryPush_float(void* vecPtr, double value) {
     SeenVecFloat* vec = (SeenVecFloat*)vecPtr;
     if (!vec) return seen_result_err_alloc((int64_t)sizeof(double));
     int64_t requested = 0;
-    if (!Vec_try_reserve_raw((void**)&vec->data, &vec->capacity,
+    if (!Vec_try_reserve_raw(vec, (void**)&vec->data, &vec->capacity,
         vec->length + 1, (int64_t)sizeof(double), &requested)) {
         return seen_result_err_alloc(requested);
     }
@@ -7474,7 +7547,7 @@ void Vec_ensureCapacity_float(void* vecPtr, int64_t capacity) {
     while (newCap < capacity) {
         newCap = Vec_next_capacity(newCap, "Vec_ensureCapacity_float grow");
     }
-    vec->data = (double*)Vec_realloc_data(vec->data, vec->capacity,
+    vec->data = (double*)Vec_realloc_data(vec, vec->data, vec->capacity,
         newCap, (int64_t)sizeof(double), "Vec_ensureCapacity_float data");
     vec->capacity = newCap;
 }
@@ -7525,7 +7598,7 @@ void Vec_insert_float(void* vecPtr, int64_t index, double value) {
         int64_t oldCap = vec->capacity;
         vec->capacity = Vec_next_capacity(vec->capacity,
             "Vec_insert_float grow");
-        vec->data = (double*)Vec_realloc_data(vec->data, oldCap,
+        vec->data = (double*)Vec_realloc_data(vec, vec->data, oldCap,
             vec->capacity, (int64_t)sizeof(double), "Vec_insert_float data");
     }
     for (int64_t i = vec->length; i > index; i--) {
@@ -7676,11 +7749,15 @@ static int64_t BTreeMap_find_str(BTreeEntryStr* entries, int64_t length,
     return low;
 }
 
+void BTreeMap_free_str(void* mapPtr) {
+    BTreeMap_destroy(mapPtr, (int64_t)sizeof(BTreeEntryStr));
+}
+
 void* BTreeMap_new_str(void) {
-    SeenBTreeMapStr* map = (SeenBTreeMapStr*)seen_try_malloc(sizeof(SeenBTreeMapStr));
+    SeenBTreeMapStr* map = (SeenBTreeMapStr*)seen_container_try_alloc(NULL, sizeof(SeenBTreeMapStr));
     if (!map) seen_oom_abort("BTreeMap_new_str header", sizeof(SeenBTreeMapStr));
     map->capacity = 16;
-    map->entries = (BTreeEntryStr*)BTreeMap_alloc_entries(
+    map->entries = (BTreeEntryStr*)BTreeMap_alloc_entries(map,
         map->capacity, (int64_t)sizeof(BTreeEntryStr), "BTreeMap_new_str entries");
     map->length = 0;
     return map;
@@ -7697,7 +7774,7 @@ bool BTreeMap_insert_str(void* mapPtr, SeenString key, int64_t value) {
     if (map->length >= map->capacity) {
         int64_t old_capacity = map->capacity;
         map->capacity = BTreeMap_next_capacity(map->capacity, "BTreeMap_insert_str grow");
-        map->entries = (BTreeEntryStr*)BTreeMap_grow_entries(
+        map->entries = (BTreeEntryStr*)BTreeMap_grow_entries(map,
             map->entries, old_capacity, map->capacity,
             (int64_t)sizeof(BTreeEntryStr), "BTreeMap_insert_str entries");
     }
@@ -7839,11 +7916,15 @@ static int64_t BTreeMap_find_str_str(BTreeEntryStrStr* entries, int64_t length,
     return low;
 }
 
+void BTreeMap_free_str_str(void* mapPtr) {
+    BTreeMap_destroy(mapPtr, (int64_t)sizeof(BTreeEntryStrStr));
+}
+
 void* BTreeMap_new_str_str(void) {
-    SeenBTreeMapStrStr* map = (SeenBTreeMapStrStr*)seen_try_malloc(sizeof(SeenBTreeMapStrStr));
+    SeenBTreeMapStrStr* map = (SeenBTreeMapStrStr*)seen_container_try_alloc(NULL, sizeof(SeenBTreeMapStrStr));
     if (!map) seen_oom_abort("BTreeMap_new_str_str header", sizeof(SeenBTreeMapStrStr));
     map->capacity = 16;
-    map->entries = (BTreeEntryStrStr*)BTreeMap_alloc_entries(
+    map->entries = (BTreeEntryStrStr*)BTreeMap_alloc_entries(map,
         map->capacity, (int64_t)sizeof(BTreeEntryStrStr), "BTreeMap_new_str_str entries");
     map->length = 0;
     return map;
@@ -7860,7 +7941,7 @@ bool BTreeMap_insert_str_str(void* mapPtr, SeenString key, SeenString value) {
     if (map->length >= map->capacity) {
         int64_t old_capacity = map->capacity;
         map->capacity = BTreeMap_next_capacity(map->capacity, "BTreeMap_insert_str_str grow");
-        map->entries = (BTreeEntryStrStr*)BTreeMap_grow_entries(
+        map->entries = (BTreeEntryStrStr*)BTreeMap_grow_entries(map,
             map->entries, old_capacity, map->capacity,
             (int64_t)sizeof(BTreeEntryStrStr), "BTreeMap_insert_str_str entries");
     }
@@ -7877,7 +7958,7 @@ bool BTreeMap_insert_str_str(void* mapPtr, SeenString key, SeenString value) {
 // Helper: create Option<String> as Some(value)
 static int64_t BTreeMap_make_some_str(SeenString value) {
     // Option<String> layout: { i1 hasValue (8 bytes with padding), SeenString value (16 bytes) } = 24 bytes
-    uint8_t* opt = (uint8_t*)seen_try_malloc(24);
+    uint8_t* opt = (uint8_t*)seen_value_try_malloc(24);
     if (!opt) seen_oom_abort("BTreeMap Option<String> Some", 24);
     *opt = 1;  // hasValue = true
     *(SeenString*)(opt + 8) = value;  // Store SeenString at offset 8
@@ -7885,7 +7966,7 @@ static int64_t BTreeMap_make_some_str(SeenString value) {
 }
 
 static int64_t BTreeMap_make_none_str(void) {
-    uint8_t* opt = (uint8_t*)seen_try_malloc(24);
+    uint8_t* opt = (uint8_t*)seen_value_try_malloc(24);
     if (!opt) seen_oom_abort("BTreeMap Option<String> None", 24);
     *opt = 0;  // hasValue = false
     // Leave value uninitialized (will be checked via hasValue before access)
@@ -8022,11 +8103,15 @@ static int64_t BTreeMap_find_int_str(BTreeEntryIntStr* entries, int64_t length,
     return low;
 }
 
+void BTreeMap_free_int_str(void* mapPtr) {
+    BTreeMap_destroy(mapPtr, (int64_t)sizeof(BTreeEntryIntStr));
+}
+
 void* BTreeMap_new_int_str(void) {
-    SeenBTreeMapIntStr* map = (SeenBTreeMapIntStr*)seen_try_malloc(sizeof(SeenBTreeMapIntStr));
+    SeenBTreeMapIntStr* map = (SeenBTreeMapIntStr*)seen_container_try_alloc(NULL, sizeof(SeenBTreeMapIntStr));
     if (!map) seen_oom_abort("BTreeMap_new_int_str header", sizeof(SeenBTreeMapIntStr));
     map->capacity = 16;
-    map->entries = (BTreeEntryIntStr*)BTreeMap_alloc_entries(
+    map->entries = (BTreeEntryIntStr*)BTreeMap_alloc_entries(map,
         map->capacity, (int64_t)sizeof(BTreeEntryIntStr), "BTreeMap_new_int_str entries");
     map->length = 0;
     return map;
@@ -8043,7 +8128,7 @@ bool BTreeMap_insert_int_str(void* mapPtr, int64_t key, SeenString value) {
     if (map->length >= map->capacity) {
         int64_t old_capacity = map->capacity;
         map->capacity = BTreeMap_next_capacity(map->capacity, "BTreeMap_insert_int_str grow");
-        map->entries = (BTreeEntryIntStr*)BTreeMap_grow_entries(
+        map->entries = (BTreeEntryIntStr*)BTreeMap_grow_entries(map,
             map->entries, old_capacity, map->capacity,
             (int64_t)sizeof(BTreeEntryIntStr), "BTreeMap_insert_int_str entries");
     }
@@ -9941,7 +10026,7 @@ static uint64_t hashmap_hash_int(int64_t key) {
     return h;
 }
 
-static void* hashmap_alloc_array(int64_t count, size_t element_size,
+static void* hashmap_alloc_array(const void* owner, int64_t count, size_t element_size,
                                  bool zeroed, const char* context) {
     if (count <= 0) count = 1;
     if (element_size == 0 ||
@@ -9949,8 +10034,9 @@ static void* hashmap_alloc_array(int64_t count, size_t element_size,
         seen_oom_abort(context, (size_t)-1);
     }
     size_t bytes = (size_t)count * element_size;
-    void* ptr = zeroed ? seen_try_calloc((size_t)count, element_size)
-                       : seen_try_malloc(bytes);
+    // The header (owner NULL) goes to the routing target; storage follows it.
+    void* ptr = zeroed ? seen_container_try_calloc(owner, count, (int64_t)element_size)
+                       : seen_container_try_alloc(owner, (int64_t)bytes);
     if (!ptr) seen_oom_abort(context, bytes);
     return ptr;
 }
@@ -9975,11 +10061,11 @@ static void hashmap_grow(SeenHashMap* map) {
     uint8_t* old_states = map->states;
     int64_t new_cap = old_cap * 2;
     int64_t mask = new_cap - 1;
-    int64_t* new_keys = (int64_t*)hashmap_alloc_array(new_cap,
+    int64_t* new_keys = (int64_t*)hashmap_alloc_array(map, new_cap,
         sizeof(int64_t), false, "HashMap_grow keys");
-    int64_t* new_values = (int64_t*)hashmap_alloc_array(new_cap,
+    int64_t* new_values = (int64_t*)hashmap_alloc_array(map, new_cap,
         sizeof(int64_t), false, "HashMap_grow values");
-    uint8_t* new_states = (uint8_t*)hashmap_alloc_array(new_cap,
+    uint8_t* new_states = (uint8_t*)hashmap_alloc_array(map, new_cap,
         sizeof(uint8_t), true, "HashMap_grow states");
     for (int64_t i = 0; i < old_cap; i++) {
         if (old_states[i] == 1) {
@@ -10002,15 +10088,32 @@ static void hashmap_grow(SeenHashMap* map) {
     map->tombstones = 0;
 }
 
+/* Destroy a HashMap (any of the four layouts, which share keys, values,
+ * states, capacity in that order): its storage and header. Keys and values
+ * are not copied, so nothing else is owned. A no-op in a routed region. */
+static void hashmap_destroy(void* mapPtr, void* keys, void* values, void* states,
+    int64_t capacity, size_t key_size, size_t value_size, size_t header_size) {
+    if (!mapPtr || seen_container_in_region(mapPtr)) return;
+    hashmap_release_storage(keys, values, states, capacity, key_size, value_size);
+    seen_runtime_free_budgeted(mapPtr, (int64_t)header_size);
+}
+
+void HashMap_free(void* mapPtr) {
+    SeenHashMap* map = (SeenHashMap*)mapPtr;
+    if (!map) return;
+    hashmap_destroy(map, map->keys, map->values, map->states, map->capacity,
+        sizeof(int64_t), sizeof(int64_t), sizeof(SeenHashMap));
+}
+
 void* HashMap_new(void) {
-    SeenHashMap* map = (SeenHashMap*)hashmap_alloc_array(1,
+    SeenHashMap* map = (SeenHashMap*)hashmap_alloc_array(NULL, 1,
         sizeof(SeenHashMap), false, "HashMap_new header");
     map->capacity = 16;
-    map->keys = (int64_t*)hashmap_alloc_array(map->capacity,
+    map->keys = (int64_t*)hashmap_alloc_array(map, map->capacity,
         sizeof(int64_t), false, "HashMap_new keys");
-    map->values = (int64_t*)hashmap_alloc_array(map->capacity,
+    map->values = (int64_t*)hashmap_alloc_array(map, map->capacity,
         sizeof(int64_t), false, "HashMap_new values");
-    map->states = (uint8_t*)hashmap_alloc_array(map->capacity,
+    map->states = (uint8_t*)hashmap_alloc_array(map, map->capacity,
         sizeof(uint8_t), true, "HashMap_new states");
     map->length = 0;
     map->tombstones = 0;
@@ -10020,14 +10123,14 @@ void* HashMap_new(void) {
 void* HashMap_new_with_capacity(int64_t capacity) {
     int64_t cap = 16;
     while (cap < capacity) cap *= 2;
-    SeenHashMap* map = (SeenHashMap*)hashmap_alloc_array(1,
+    SeenHashMap* map = (SeenHashMap*)hashmap_alloc_array(NULL, 1,
         sizeof(SeenHashMap), false, "HashMap_new_with_capacity header");
     map->capacity = cap;
-    map->keys = (int64_t*)hashmap_alloc_array(cap, sizeof(int64_t),
+    map->keys = (int64_t*)hashmap_alloc_array(map, cap, sizeof(int64_t),
         false, "HashMap_new_with_capacity keys");
-    map->values = (int64_t*)hashmap_alloc_array(cap, sizeof(int64_t),
+    map->values = (int64_t*)hashmap_alloc_array(map, cap, sizeof(int64_t),
         false, "HashMap_new_with_capacity values");
-    map->states = (uint8_t*)hashmap_alloc_array(cap, sizeof(uint8_t),
+    map->states = (uint8_t*)hashmap_alloc_array(map, cap, sizeof(uint8_t),
         true, "HashMap_new_with_capacity states");
     map->length = 0;
     map->tombstones = 0;
@@ -10232,11 +10335,11 @@ static void hashmap_grow_str(SeenHashMapStr* map) {
     uint8_t* old_states = map->states;
     int64_t new_cap = old_cap * 2;
     int64_t mask = new_cap - 1;
-    SeenString* new_keys = (SeenString*)hashmap_alloc_array(new_cap,
+    SeenString* new_keys = (SeenString*)hashmap_alloc_array(map, new_cap,
         sizeof(SeenString), false, "HashMap_grow_str keys");
-    int64_t* new_values = (int64_t*)hashmap_alloc_array(new_cap,
+    int64_t* new_values = (int64_t*)hashmap_alloc_array(map, new_cap,
         sizeof(int64_t), false, "HashMap_grow_str values");
-    uint8_t* new_states = (uint8_t*)hashmap_alloc_array(new_cap,
+    uint8_t* new_states = (uint8_t*)hashmap_alloc_array(map, new_cap,
         sizeof(uint8_t), true, "HashMap_grow_str states");
     for (int64_t i = 0; i < old_cap; i++) {
         if (old_states[i] == 1) {
@@ -10259,15 +10362,22 @@ static void hashmap_grow_str(SeenHashMapStr* map) {
     map->tombstones = 0;
 }
 
+void HashMap_free_str(void* mapPtr) {
+    SeenHashMapStr* map = (SeenHashMapStr*)mapPtr;
+    if (!map) return;
+    hashmap_destroy(map, map->keys, map->values, map->states, map->capacity,
+        sizeof(SeenString), sizeof(int64_t), sizeof(SeenHashMapStr));
+}
+
 void* HashMap_new_str(void) {
-    SeenHashMapStr* map = (SeenHashMapStr*)hashmap_alloc_array(1,
+    SeenHashMapStr* map = (SeenHashMapStr*)hashmap_alloc_array(NULL, 1,
         sizeof(SeenHashMapStr), false, "HashMap_new_str header");
     map->capacity = 16;
-    map->keys = (SeenString*)hashmap_alloc_array(map->capacity,
+    map->keys = (SeenString*)hashmap_alloc_array(map, map->capacity,
         sizeof(SeenString), false, "HashMap_new_str keys");
-    map->values = (int64_t*)hashmap_alloc_array(map->capacity,
+    map->values = (int64_t*)hashmap_alloc_array(map, map->capacity,
         sizeof(int64_t), false, "HashMap_new_str values");
-    map->states = (uint8_t*)hashmap_alloc_array(map->capacity,
+    map->states = (uint8_t*)hashmap_alloc_array(map, map->capacity,
         sizeof(uint8_t), true, "HashMap_new_str states");
     map->length = 0;
     map->tombstones = 0;
@@ -10277,15 +10387,15 @@ void* HashMap_new_str(void) {
 void* HashMap_new_str_with_capacity(int64_t capacity) {
     int64_t cap = 16;
     while (cap < capacity) cap *= 2;
-    SeenHashMapStr* map = (SeenHashMapStr*)hashmap_alloc_array(1,
+    SeenHashMapStr* map = (SeenHashMapStr*)hashmap_alloc_array(NULL, 1,
         sizeof(SeenHashMapStr), false,
         "HashMap_new_str_with_capacity header");
     map->capacity = cap;
-    map->keys = (SeenString*)hashmap_alloc_array(cap, sizeof(SeenString),
+    map->keys = (SeenString*)hashmap_alloc_array(map, cap, sizeof(SeenString),
         false, "HashMap_new_str_with_capacity keys");
-    map->values = (int64_t*)hashmap_alloc_array(cap, sizeof(int64_t),
+    map->values = (int64_t*)hashmap_alloc_array(map, cap, sizeof(int64_t),
         false, "HashMap_new_str_with_capacity values");
-    map->states = (uint8_t*)hashmap_alloc_array(cap, sizeof(uint8_t),
+    map->states = (uint8_t*)hashmap_alloc_array(map, cap, sizeof(uint8_t),
         true, "HashMap_new_str_with_capacity states");
     map->length = 0;
     map->tombstones = 0;
@@ -10469,11 +10579,11 @@ static void hashmap_grow_str_str(SeenHashMapStrStr* map) {
     uint8_t* old_states = map->states;
     int64_t new_cap = old_cap * 2;
     int64_t mask = new_cap - 1;
-    SeenString* new_keys = (SeenString*)hashmap_alloc_array(new_cap,
+    SeenString* new_keys = (SeenString*)hashmap_alloc_array(map, new_cap,
         sizeof(SeenString), false, "HashMap_grow_str_str keys");
-    SeenString* new_values = (SeenString*)hashmap_alloc_array(new_cap,
+    SeenString* new_values = (SeenString*)hashmap_alloc_array(map, new_cap,
         sizeof(SeenString), false, "HashMap_grow_str_str values");
-    uint8_t* new_states = (uint8_t*)hashmap_alloc_array(new_cap,
+    uint8_t* new_states = (uint8_t*)hashmap_alloc_array(map, new_cap,
         sizeof(uint8_t), true, "HashMap_grow_str_str states");
     for (int64_t i = 0; i < old_cap; i++) {
         if (old_states[i] == 1) {
@@ -10496,15 +10606,22 @@ static void hashmap_grow_str_str(SeenHashMapStrStr* map) {
     map->tombstones = 0;
 }
 
+void HashMap_free_str_str(void* mapPtr) {
+    SeenHashMapStrStr* map = (SeenHashMapStrStr*)mapPtr;
+    if (!map) return;
+    hashmap_destroy(map, map->keys, map->values, map->states, map->capacity,
+        sizeof(SeenString), sizeof(SeenString), sizeof(SeenHashMapStrStr));
+}
+
 void* HashMap_new_str_str(void) {
-    SeenHashMapStrStr* map = (SeenHashMapStrStr*)hashmap_alloc_array(1,
+    SeenHashMapStrStr* map = (SeenHashMapStrStr*)hashmap_alloc_array(NULL, 1,
         sizeof(SeenHashMapStrStr), false, "HashMap_new_str_str header");
     map->capacity = 16;
-    map->keys = (SeenString*)hashmap_alloc_array(map->capacity,
+    map->keys = (SeenString*)hashmap_alloc_array(map, map->capacity,
         sizeof(SeenString), false, "HashMap_new_str_str keys");
-    map->values = (SeenString*)hashmap_alloc_array(map->capacity,
+    map->values = (SeenString*)hashmap_alloc_array(map, map->capacity,
         sizeof(SeenString), false, "HashMap_new_str_str values");
-    map->states = (uint8_t*)hashmap_alloc_array(map->capacity,
+    map->states = (uint8_t*)hashmap_alloc_array(map, map->capacity,
         sizeof(uint8_t), true, "HashMap_new_str_str states");
     map->length = 0;
     map->tombstones = 0;
@@ -10514,15 +10631,15 @@ void* HashMap_new_str_str(void) {
 void* HashMap_new_str_str_with_capacity(int64_t capacity) {
     int64_t cap = 16;
     while (cap < capacity) cap *= 2;
-    SeenHashMapStrStr* map = (SeenHashMapStrStr*)hashmap_alloc_array(1,
+    SeenHashMapStrStr* map = (SeenHashMapStrStr*)hashmap_alloc_array(NULL, 1,
         sizeof(SeenHashMapStrStr), false,
         "HashMap_new_str_str_with_capacity header");
     map->capacity = cap;
-    map->keys = (SeenString*)hashmap_alloc_array(cap, sizeof(SeenString),
+    map->keys = (SeenString*)hashmap_alloc_array(map, cap, sizeof(SeenString),
         false, "HashMap_new_str_str_with_capacity keys");
-    map->values = (SeenString*)hashmap_alloc_array(cap, sizeof(SeenString),
+    map->values = (SeenString*)hashmap_alloc_array(map, cap, sizeof(SeenString),
         false, "HashMap_new_str_str_with_capacity values");
-    map->states = (uint8_t*)hashmap_alloc_array(cap, sizeof(uint8_t),
+    map->states = (uint8_t*)hashmap_alloc_array(map, cap, sizeof(uint8_t),
         true, "HashMap_new_str_str_with_capacity states");
     map->length = 0;
     map->tombstones = 0;
@@ -10708,11 +10825,11 @@ static void hashmap_grow_int_str(SeenHashMapIntStr* map) {
     uint8_t* old_states = map->states;
     int64_t new_cap = old_cap * 2;
     int64_t mask = new_cap - 1;
-    int64_t* new_keys = (int64_t*)hashmap_alloc_array(new_cap,
+    int64_t* new_keys = (int64_t*)hashmap_alloc_array(map, new_cap,
         sizeof(int64_t), false, "HashMap_grow_int_str keys");
-    SeenString* new_values = (SeenString*)hashmap_alloc_array(new_cap,
+    SeenString* new_values = (SeenString*)hashmap_alloc_array(map, new_cap,
         sizeof(SeenString), false, "HashMap_grow_int_str values");
-    uint8_t* new_states = (uint8_t*)hashmap_alloc_array(new_cap,
+    uint8_t* new_states = (uint8_t*)hashmap_alloc_array(map, new_cap,
         sizeof(uint8_t), true, "HashMap_grow_int_str states");
     for (int64_t i = 0; i < old_cap; i++) {
         if (old_states[i] == 1) {
@@ -10735,15 +10852,22 @@ static void hashmap_grow_int_str(SeenHashMapIntStr* map) {
     map->tombstones = 0;
 }
 
+void HashMap_free_int_str(void* mapPtr) {
+    SeenHashMapIntStr* map = (SeenHashMapIntStr*)mapPtr;
+    if (!map) return;
+    hashmap_destroy(map, map->keys, map->values, map->states, map->capacity,
+        sizeof(int64_t), sizeof(SeenString), sizeof(SeenHashMapIntStr));
+}
+
 void* HashMap_new_int_str(void) {
-    SeenHashMapIntStr* map = (SeenHashMapIntStr*)hashmap_alloc_array(1,
+    SeenHashMapIntStr* map = (SeenHashMapIntStr*)hashmap_alloc_array(NULL, 1,
         sizeof(SeenHashMapIntStr), false, "HashMap_new_int_str header");
     map->capacity = 16;
-    map->keys = (int64_t*)hashmap_alloc_array(map->capacity,
+    map->keys = (int64_t*)hashmap_alloc_array(map, map->capacity,
         sizeof(int64_t), false, "HashMap_new_int_str keys");
-    map->values = (SeenString*)hashmap_alloc_array(map->capacity,
+    map->values = (SeenString*)hashmap_alloc_array(map, map->capacity,
         sizeof(SeenString), false, "HashMap_new_int_str values");
-    map->states = (uint8_t*)hashmap_alloc_array(map->capacity,
+    map->states = (uint8_t*)hashmap_alloc_array(map, map->capacity,
         sizeof(uint8_t), true, "HashMap_new_int_str states");
     map->length = 0;
     map->tombstones = 0;
@@ -10753,15 +10877,15 @@ void* HashMap_new_int_str(void) {
 void* HashMap_new_int_str_with_capacity(int64_t capacity) {
     int64_t cap = 16;
     while (cap < capacity) cap *= 2;
-    SeenHashMapIntStr* map = (SeenHashMapIntStr*)hashmap_alloc_array(1,
+    SeenHashMapIntStr* map = (SeenHashMapIntStr*)hashmap_alloc_array(NULL, 1,
         sizeof(SeenHashMapIntStr), false,
         "HashMap_new_int_str_with_capacity header");
     map->capacity = cap;
-    map->keys = (int64_t*)hashmap_alloc_array(cap, sizeof(int64_t),
+    map->keys = (int64_t*)hashmap_alloc_array(map, cap, sizeof(int64_t),
         false, "HashMap_new_int_str_with_capacity keys");
-    map->values = (SeenString*)hashmap_alloc_array(cap, sizeof(SeenString),
+    map->values = (SeenString*)hashmap_alloc_array(map, cap, sizeof(SeenString),
         false, "HashMap_new_int_str_with_capacity values");
-    map->states = (uint8_t*)hashmap_alloc_array(cap, sizeof(uint8_t),
+    map->states = (uint8_t*)hashmap_alloc_array(map, cap, sizeof(uint8_t),
         true, "HashMap_new_int_str_with_capacity states");
     map->length = 0;
     map->tombstones = 0;
@@ -10945,7 +11069,7 @@ typedef struct {
 } SeenLinkedList;
 
 void* LinkedList_new(void) {
-    SeenLinkedList* ll = (SeenLinkedList*)seen_try_calloc(
+    SeenLinkedList* ll = (SeenLinkedList*)seen_container_try_calloc(NULL,
         1, sizeof(SeenLinkedList));
     if (!ll) return NULL;
     return ll;
@@ -10953,7 +11077,7 @@ void* LinkedList_new(void) {
 
 void LinkedList_pushFront(void* llPtr, int64_t value) {
     SeenLinkedList* ll = (SeenLinkedList*)llPtr;
-    LLNode* node = (LLNode*)seen_try_malloc(sizeof(LLNode));
+    LLNode* node = (LLNode*)seen_container_try_alloc(ll, sizeof(LLNode));
     if (!node) seen_oom_abort("LinkedList node", sizeof(LLNode));
     node->value = value;
     node->prev = NULL;
@@ -10966,7 +11090,7 @@ void LinkedList_pushFront(void* llPtr, int64_t value) {
 
 void LinkedList_pushBack(void* llPtr, int64_t value) {
     SeenLinkedList* ll = (SeenLinkedList*)llPtr;
-    LLNode* node = (LLNode*)seen_try_malloc(sizeof(LLNode));
+    LLNode* node = (LLNode*)seen_container_try_alloc(ll, sizeof(LLNode));
     if (!node) seen_oom_abort("LinkedList node", sizeof(LLNode));
     node->value = value;
     node->prev = ll->tail;
@@ -11049,6 +11173,15 @@ void LinkedList_clear(void* llPtr) {
     ll->length = 0;
 }
 
+/* Destroy a LinkedList: every node, then the header. A no-op for a list in
+ * a routed region (the region releases it). */
+void LinkedList_free(void* llPtr) {
+    SeenLinkedList* ll = (SeenLinkedList*)llPtr;
+    if (!ll || seen_container_in_region(ll)) return;
+    LinkedList_clear(ll);
+    seen_runtime_free_budgeted(ll, (int64_t)sizeof(SeenLinkedList));
+}
+
 // ============================================================================
 // LinkedList<String> Runtime
 // ============================================================================
@@ -11066,14 +11199,14 @@ typedef struct {
 } SeenLinkedListStr;
 
 void* LinkedList_new_str(void) {
-    SeenLinkedListStr* ll = (SeenLinkedListStr*)seen_try_calloc(
+    SeenLinkedListStr* ll = (SeenLinkedListStr*)seen_container_try_calloc(NULL,
         1, sizeof(SeenLinkedListStr));
     return ll;
 }
 
 void LinkedList_pushFront_str(void* llPtr, SeenString value) {
     SeenLinkedListStr* ll = (SeenLinkedListStr*)llPtr;
-    LLNodeStr* node = (LLNodeStr*)seen_try_malloc(sizeof(LLNodeStr));
+    LLNodeStr* node = (LLNodeStr*)seen_container_try_alloc(ll, sizeof(LLNodeStr));
     if (!node) seen_oom_abort("LinkedList<String> node", sizeof(LLNodeStr));
     node->value = value;
     node->prev = NULL;
@@ -11086,7 +11219,7 @@ void LinkedList_pushFront_str(void* llPtr, SeenString value) {
 
 void LinkedList_pushBack_str(void* llPtr, SeenString value) {
     SeenLinkedListStr* ll = (SeenLinkedListStr*)llPtr;
-    LLNodeStr* node = (LLNodeStr*)seen_try_malloc(sizeof(LLNodeStr));
+    LLNodeStr* node = (LLNodeStr*)seen_container_try_alloc(ll, sizeof(LLNodeStr));
     if (!node) seen_oom_abort("LinkedList<String> node", sizeof(LLNodeStr));
     node->value = value;
     node->prev = ll->tail;
@@ -11143,6 +11276,15 @@ int64_t LinkedList_size_str(void* llPtr) {
 bool LinkedList_isEmpty_str(void* llPtr) {
     SeenLinkedListStr* ll = (SeenLinkedListStr*)llPtr;
     return ll->length == 0;
+}
+
+void LinkedList_clear_str(void* llPtr);
+
+void LinkedList_free_str(void* llPtr) {
+    SeenLinkedListStr* ll = (SeenLinkedListStr*)llPtr;
+    if (!ll || seen_container_in_region(ll)) return;
+    LinkedList_clear_str(ll);
+    seen_runtime_free_budgeted(ll, (int64_t)sizeof(SeenLinkedListStr));
 }
 
 void LinkedList_clear_str(void* llPtr) {
@@ -13085,7 +13227,7 @@ int64_t seen_arr_clone(int64_t src) {
     dst->cap = cap;
     dst->element_size = srcArr->element_size;
     if (cap > 0 && srcArr->data) {
-        dst->data = Vec_alloc_data(cap, srcArr->element_size,
+        dst->data = Vec_alloc_data(dst, cap, srcArr->element_size,
             "seen_arr_clone data");
         if (len > 0) {
             memcpy(dst->data, srcArr->data,
@@ -13153,11 +13295,11 @@ typedef struct {
 
 static SeenByteBuffer* seen_bytebuf_new(int64_t cap) {
     SeenByteBuffer* buf =
-        (SeenByteBuffer*)seen_try_malloc(sizeof(SeenByteBuffer));
+        (SeenByteBuffer*)seen_container_try_alloc(NULL, sizeof(SeenByteBuffer));
     if (!buf) seen_oom_abort("binary buffer header", sizeof(SeenByteBuffer));
     buf->length = 0;
     buf->capacity = cap > 0 ? cap : 64;
-    buf->data = (uint8_t*)Vec_alloc_data(buf->capacity,
+    buf->data = (uint8_t*)Vec_alloc_data(buf, buf->capacity,
         (int64_t)sizeof(uint8_t), "binary buffer data");
     return buf;
 }
@@ -13176,7 +13318,7 @@ static void seen_bytebuf_ensure(SeenByteBuffer* buf, int64_t extra) {
         if (newCap < oldCap) {
             seen_oom_abort("binary buffer grow overflow", INT64_MAX);
         }
-        buf->data = (uint8_t*)Vec_realloc_data(buf->data, oldCap, newCap,
+        buf->data = (uint8_t*)Vec_realloc_data(buf, buf->data, oldCap, newCap,
             (int64_t)sizeof(uint8_t), "binary buffer data");
         buf->capacity = newCap;
     }
@@ -13358,7 +13500,7 @@ int64_t seen_json_start_object(int64_t unused) {
         (SeenJsonBuilder*)seen_try_malloc(sizeof(SeenJsonBuilder));
     if (!jb) seen_oom_abort("json builder header", sizeof(SeenJsonBuilder));
     jb->capacity = 256;
-    jb->data = (char*)Vec_alloc_data(jb->capacity, (int64_t)sizeof(char),
+    jb->data = (char*)Vec_alloc_data(jb, jb->capacity, (int64_t)sizeof(char),
         "json builder data");
     jb->data[0] = '{';
     jb->length = 1;
@@ -13377,7 +13519,7 @@ static void jb_ensure(SeenJsonBuilder* jb, int64_t extra) {
             seen_oom_abort("json builder grow overflow", INT64_MAX);
         }
         jb->capacity = jb->capacity * 2 + extra;
-        jb->data = (char*)Vec_realloc_data(jb->data, oldCapacity,
+        jb->data = (char*)Vec_realloc_data(jb, jb->data, oldCapacity,
             jb->capacity, (int64_t)sizeof(char), "json builder data");
     }
 }
@@ -13792,7 +13934,7 @@ void seen_stack_overflow_panic(void) {
 // ============================================================================
 
 int64_t seen_small_vec_new(int64_t inline_capacity) {
-    SeenSmallVec *sv = (SeenSmallVec *)seen_try_malloc(sizeof(SeenSmallVec));
+    SeenSmallVec *sv = (SeenSmallVec *)seen_container_try_alloc(NULL, sizeof(SeenSmallVec));
     if (!sv) return 0;
     sv->data = NULL;
     memset(sv->inline_buf, 0, sizeof(sv->inline_buf));
@@ -13812,7 +13954,7 @@ static void sv_ensure_capacity(SeenSmallVec *sv, int64_t needed) {
     int64_t new_bytes = new_cap * (int64_t)sizeof(int64_t);
     if (sv->data == NULL) {
         // Transition from inline to heap
-        sv->data = (int64_t *)seen_try_malloc(new_bytes);
+        sv->data = (int64_t *)seen_container_try_alloc(sv, new_bytes);
         if (!sv->data) seen_oom_abort("SmallVec heap storage", new_bytes);
         // Copy inline data to heap
         for (int64_t i = 0; i < sv->length; i++) {
@@ -13820,12 +13962,22 @@ static void sv_ensure_capacity(SeenSmallVec *sv, int64_t needed) {
         }
     } else {
         int64_t old_bytes = sv->capacity * (int64_t)sizeof(int64_t);
-        int64_t* grown = (int64_t *)seen_try_realloc(
+        int64_t* grown = (int64_t *)seen_container_try_realloc(sv,
             sv->data, old_bytes, new_bytes);
         if (!grown) seen_oom_abort("SmallVec heap growth", new_bytes);
         sv->data = grown;
     }
     sv->capacity = new_cap;
+}
+
+/* Destroy a SmallVec and any spilled storage. A no-op in a routed region. */
+void seen_small_vec_free(int64_t handle) {
+    SeenSmallVec *sv = (SeenSmallVec *)(uintptr_t)handle;
+    if (!sv || seen_container_in_region(sv)) return;
+    if (sv->data) {
+        seen_runtime_free_budgeted(sv->data, sv->capacity * (int64_t)sizeof(int64_t));
+    }
+    seen_runtime_free_budgeted(sv, (int64_t)sizeof(SeenSmallVec));
 }
 
 static int64_t *sv_get_ptr(SeenSmallVec *sv) {

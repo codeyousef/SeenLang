@@ -307,7 +307,10 @@ int64_t seen_link_reclaimed_bytes(void); // retired bytes returned to the OS, ca
 //
 // Routing applies to: seen_pool_alloc, seen_checked_malloc,
 // seen_checked_realloc, seen_checked_aligned_alloc, array headers and array
-// buffers, and runtime string buffers. It does not apply to
+// buffers, runtime string buffers, and the runtime containers (Vec, HashMap,
+// BTreeMap, LinkedList, Map, SmallVec, ByteArray, ByteBuffer, primitive
+// buffers), whose storage always follows their header. Routed blocks carry
+// no header; the region is accounted per chunk. It does not apply to
 // seen_link_alloc, to seen_try_malloc and the other fallible budget
 // primitives when called directly, or to runtime-internal state.
 //

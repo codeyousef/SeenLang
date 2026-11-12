@@ -1012,6 +1012,29 @@ void seen_probe_report(void* probe);
 void seen_probe_free(void* probe);
 
 // ============================================================================
+// Runtime container destroy functions
+// Each frees the container's storage and header and returns the bytes to the
+// Seen memory budget. For a container that lives in a routed region
+// (seen_link.h) each is a no-op: the region releases it when it ends.
+// ============================================================================
+
+void Vec_free(void* vec);
+void Vec_free_str(void* vec);
+void Vec_free_float(void* vec);
+void HashMap_free(void* map);
+void HashMap_free_str(void* map);
+void HashMap_free_str_str(void* map);
+void HashMap_free_int_str(void* map);
+void BTreeMap_free(void* map);
+void BTreeMap_free_str(void* map);
+void BTreeMap_free_str_str(void* map);
+void BTreeMap_free_int_str(void* map);
+void LinkedList_free(void* list);
+void LinkedList_free_str(void* list);
+void Map_free(void* map);
+void seen_small_vec_free(int64_t handle);
+
+// ============================================================================
 // Region Runtime (for @preallocate decorator)
 // Full declarations in seen_region.h
 // ============================================================================

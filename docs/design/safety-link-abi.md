@@ -274,11 +274,57 @@ declare void @seen_checked_free(ptr, i64) nounwind
 What is routed while a region is the target: `seen_pool_alloc`,
 `seen_checked_malloc`, `seen_checked_realloc`, `seen_checked_aligned_alloc`,
 array headers and buffers (`seen_arr_new_*`, pushes and other growth), runtime
-string buffers. What is not: `seen_link_alloc` (rule R1), the fallible
-`seen_try_*` primitives when called directly, runtime-internal state, and the
-runtime-native containers that allocate through `seen_try_malloc` (`Vec`,
-`BTreeMap`, `ByteArray`, maps): those stay on the heap and must still be
-dropped individually or they leak.
+string buffers, and the runtime-native containers (below). What is not:
+`seen_link_alloc` (rule R1), the fallible `seen_try_*` primitives when called
+directly, and runtime-internal state.
+
+### Runtime containers
+
+The runtime-native containers are routed too: `Vec` (Int, String, Float),
+`HashMap` (all four key/value layouts), `BTreeMap` (all four), `LinkedList`
+(Int, String), `Map`, `SmallVec`, `ByteArray`, the runtime `ByteBuffer`, and
+the `Int32/Int64/Float32/Float64` buffers. The stdlib wrappers built on them
+(`HashSet`, `Set`, `BTreeSet`, `StringHashMap`, `StringBuffer`, `ByteBuffer`)
+hold only these containers, arrays and class instances, so they are routed
+as well. The region checker can therefore drop these types from
+`E_REGION_DROP_TYPE`.
+
+- A container header is a value: it comes from the current routing target.
+- Everything the container owns (buffers, entry arrays, list nodes, `Map` key
+  copies) is allocated where its header lives. A region container stays in
+  its region, also when grown inside `outside { }`. A heap container stays on
+  the heap when it grows while a region is routing, so it survives the
+  region.
+- `Option` boxes and result arrays returned by lookups (`get`, `keys`,
+  `values`) are values handed to the caller and come from the current target.
+- Releasing a region container, or anything it owns, is a no-op.
+
+New destroy functions (there were none for these four families, plus `Map`
+and `SmallVec`). Each frees storage and header and returns the bytes to the
+budget; each is a no-op for a container in a routed region:
+
+```llvm
+declare void @Vec_free(ptr) nounwind
+declare void @Vec_free_str(ptr) nounwind
+declare void @Vec_free_float(ptr) nounwind
+declare void @HashMap_free(ptr) nounwind
+declare void @HashMap_free_str(ptr) nounwind
+declare void @HashMap_free_str_str(ptr) nounwind
+declare void @HashMap_free_int_str(ptr) nounwind
+declare void @BTreeMap_free(ptr) nounwind
+declare void @BTreeMap_free_str(ptr) nounwind
+declare void @BTreeMap_free_str_str(ptr) nounwind
+declare void @BTreeMap_free_int_str(ptr) nounwind
+declare void @LinkedList_free(ptr) nounwind
+declare void @LinkedList_free_str(ptr) nounwind
+declare void @Map_free(ptr) nounwind
+declare void @seen_small_vec_free(i64) nounwind
+```
+
+Keys and values stored in `HashMap`, `BTreeMap` and `Vec<String>` are not
+copied, so destroying the container never frees them. `Map` copies its keys
+and frees the copies. `ByteArray` and the primitive buffers keep their
+existing `release` (storage only), which is also a no-op in a region.
 
 Release: every runtime release path (`seen_pool_free`, `seen_arr_free`,
 `seen_arr_release`, string release, `seen_checked_free`, and every internal
@@ -294,8 +340,25 @@ Allocation follows the owner:
 - growing a heap-owned buffer stays on the heap while a region is routing;
 - the first buffer of an empty array goes where the array header lives.
 
-Routed blocks carry a 16-byte prefix (size and accounting), so the region can
-grow the most recent block in place and keep `memoryStats()` exact.
+Routed blocks carry no header: a 32-byte object costs 32 bytes, aligned to 8
+for `seen_pool_alloc` sizes and to 16 or more otherwise. A tree of 1M 32-byte
+nodes grows resident memory by 33.6 MB in a region, against 33.9 MB on the
+heap; with the old 16-byte prefix it was 50.4-51.4 MB. Building it costs
+7.0 ns/node against 13-14.5 on the heap.
+
+Accounting is per chunk. A chunk is charged to the Seen memory budget when
+the region obtains it and credited when the region ends. Every budgeted
+release helper (`seen_pool_free`, `seen_checked_free`,
+`seen_aligned_buffer_free` and the internal free-and-release helpers used by
+arrays, strings and containers) recognises a region-owned pointer before it
+touches the budget and does nothing. So a released block keeps its chunk's
+charge until the region really returns the memory, and `memoryStats()` stays
+exact.
+
+Because chunks double, the budget can be charged up to about 2x the bytes a
+region has touched; the untouched tail of the newest chunk is charged but not
+resident (67 MB charged for the 33.6 MB tree above). The newest block still
+grows in place, because it ends at the chunk cursor.
 
 Threading: routing state is a per-thread stack. A region is entered, used and
 exited by one thread. A new thread starts unrouted. Other threads may read
