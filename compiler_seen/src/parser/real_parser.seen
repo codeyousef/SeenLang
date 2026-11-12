@@ -452,25 +452,32 @@ fun getUiSlotBlock(expr: ParserExpressionNode, index: Int) r: BlockNode {
     return BlockNode.new()
 }
 
-// Block bodies of lambdas (|x| { ... }). The id lives in `callee`, which a
-// Closure node does not otherwise use; `literalType` stays free so type
-// inference never sees a registry id.
+// Block bodies of lambdas (|x| { ... }). A Closure node with a block keeps
+// a marker literal in operands[1] (operands[0] is the value) naming the
+// entry here; no string field is reused, so type inference is unaffected.
 var g_closureBlocks: Array<BlockNode> = Array<BlockNode>()
 
 fun registerClosureBlock(expr: ParserExpressionNode, block: BlockNode) r: Void {
-    expr.callee = "__closure_block:" + g_closureBlocks.length().toString()
+    let marker = ParserExpressionNode.new()
+    marker.kind = "Literal"
+    marker.literalType = "__closure_block"
+    marker.literalValue = g_closureBlocks.length().toString()
     g_closureBlocks.push(block)
+    expr.operands.push(marker)
 }
 
 fun closureHasBlock(expr: ParserExpressionNode) r: Bool {
-    return expr.kind == "Closure" and expr.callee.startsWith("__closure_block:")
+    if expr.kind != "Closure" or expr.operands.length() < 2 {
+        return false
+    }
+    return expr.operands[1].literalType == "__closure_block"
 }
 
 fun getClosureBlock(expr: ParserExpressionNode) r: BlockNode {
-    if not expr.callee.startsWith("__closure_block:") {
+    if not closureHasBlock(expr) {
         return BlockNode.new()
     }
-    let index = expr.callee.substring(16, expr.callee.length()).toInt()
+    let index = expr.operands[1].literalValue.toInt()
     if index < 0 or index >= g_closureBlocks.length() {
         return BlockNode.new()
     }
@@ -7661,7 +7668,6 @@ class RealParser {
         let closureExpr = ParserExpressionNode.new()
         closureExpr.kind = "Closure"
         closureExpr.arguments = params
-        registerClosureBlock(closureExpr, body)
         let count = body.statements.length()
         var hasValue = false
         if count > 0 {
@@ -7680,6 +7686,7 @@ class RealParser {
         } else {
             closureExpr.operands.push(makeLiteral("0", "Int"))
         }
+        registerClosureBlock(closureExpr, body)
         return closureExpr
     }
 
