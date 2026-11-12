@@ -1,93 +1,70 @@
 // Spectral Norm Benchmark
-// Same algorithm as Seen: eigenvalue approximation, N=5500, 10 power iterations
-#include <cstdio>
-#include <cstdint>
+// Port of the Seen reference benchmarks/production/11_spectral_norm.seen.
+// Parameters: n = 5500, 10 power iterations (each = two A^T*A products).
+// Vectors are std::vector<double>; eval_a does its index arithmetic in
+// 64-bit integers (Seen's Int) before converting to double.
+// Checksum = sqrt(u.v / v.v).
+// Single-shot protocol: one `Checksum:` line, no timing, no warmup.
+// Differences from Seen: none.
 #include <cmath>
+#include <cstdint>
+#include <cstdio>
 #include <vector>
-#include <chrono>
 
-static inline double eval_a(int i, int j) {
-    int ij = i + j;
-    return 1.0 / (double)(ij * (ij + 1) / 2 + i + 1);
+static double eval_a(int64_t i, int64_t j) {
+    const int64_t ij = i + j;
+    const int64_t denom = ij * (ij + 1) / 2 + i + 1;
+    return 1.0 / static_cast<double>(denom);
 }
 
-static void multiply_av(const double* v, double* out, int n) {
-    for (int i = 0; i < n; i++) {
+static void multiply_av(const std::vector<double>& v, std::vector<double>& out, int64_t n) {
+    for (int64_t i = 0; i < n; i++) {
         double sum = 0.0;
-        for (int j = 0; j < n; j++) {
+        for (int64_t j = 0; j < n; j++) {
             sum += eval_a(i, j) * v[j];
         }
         out[i] = sum;
     }
 }
 
-static void multiply_atv(const double* v, double* out, int n) {
-    for (int i = 0; i < n; i++) {
+static void multiply_atv(const std::vector<double>& v, std::vector<double>& out, int64_t n) {
+    for (int64_t i = 0; i < n; i++) {
         double sum = 0.0;
-        for (int j = 0; j < n; j++) {
+        for (int64_t j = 0; j < n; j++) {
             sum += eval_a(j, i) * v[j];
         }
         out[i] = sum;
     }
 }
 
-static void multiply_atav(const double* v, double* out, double* tmp, int n) {
+static void multiply_atav(const std::vector<double>& v, std::vector<double>& out,
+                          std::vector<double>& tmp, int64_t n) {
     multiply_av(v, tmp, n);
     multiply_atv(tmp, out, n);
 }
 
-static double run_spectral_norm(int n) {
-    std::vector<double> u((size_t)n, 1.0);
-    std::vector<double> v((size_t)n, 0.0);
-    std::vector<double> tmp((size_t)n, 0.0);
+static double run_spectral_norm(int64_t n) {
+    std::vector<double> u(n, 1.0);
+    std::vector<double> v(n, 0.0);
+    std::vector<double> tmp(n, 0.0);
 
-    for (int iter = 0; iter < 10; iter++) {
-        multiply_atav(u.data(), v.data(), tmp.data(), n);
-        multiply_atav(v.data(), u.data(), tmp.data(), n);
+    for (int64_t iter = 0; iter < 10; iter++) {
+        multiply_atav(u, v, tmp, n);
+        multiply_atav(v, u, tmp, n);
     }
 
-    double vbv = 0.0, vv = 0.0;
-    for (int i = 0; i < n; i++) {
-        vbv += u[(size_t)i] * v[(size_t)i];
-        vv += v[(size_t)i] * v[(size_t)i];
+    double vbv = 0.0;
+    double vv = 0.0;
+    for (int64_t i = 0; i < n; i++) {
+        vbv += u[i] * v[i];
+        vv += v[i] * v[i];
     }
 
     return std::sqrt(vbv / vv);
 }
 
 int main() {
-    int n = 5500;
-
-    printf("Spectral Norm Benchmark\n");
-    printf("N: %d\n", n);
-
-    int warmup_runs = 3;
-    printf("Warming up (%d runs at n=500)...\n", warmup_runs);
-    for (int w = 0; w < warmup_runs; w++) {
-        (void)run_spectral_norm(500);
-    }
-
-    printf("Running measured iterations...\n");
-    int iterations = 5;
-    double min_time = 1e18;
-    double result = 0.0;
-
-    for (int iter = 0; iter < iterations; iter++) {
-        auto start = std::chrono::high_resolution_clock::now();
-        double norm = run_spectral_norm(n);
-        auto end = std::chrono::high_resolution_clock::now();
-        double elapsed = std::chrono::duration<double, std::milli>(end - start).count();
-        if (elapsed < min_time) {
-            min_time = elapsed;
-            result = norm;
-        }
-    }
-
-    double flops = 40.0 * 2.0 * (double)n * (double)n;
-    double mflops = flops / (min_time / 1000.0) / 1e6;
-
-    printf("Spectral norm: %.9f\n", result);
-    printf("Min time: %.6f ms\n", min_time);
-    printf("Throughput: %.6f MFLOPS\n", mflops);
+    const int64_t n = 5500;
+    std::printf("Checksum: %.9f\n", run_spectral_norm(n));
     return 0;
 }

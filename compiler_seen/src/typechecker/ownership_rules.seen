@@ -20,7 +20,10 @@
 // Parameter conventions are the registry words: "borrow", "ref", "own",
 // "move", or "" for an unannotated parameter.
 
-import parser.real_parser.{ParserExpressionNode}
+import str.string.{StringBuilder}
+import parser.real_parser.{ParserExpressionNode, FunctionNode, BlockNode}
+import parser.real_parser.{StatementNode}
+import typechecker.liveness.{FunctionLiveness, computeFunctionLiveness}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 
 fun bindingKindUnknown() r: Int {
@@ -206,31 +209,39 @@ fun bindingKindForParameter(convention: String) r: Int {
 
 // Convention a parameter declared with `declared` has: an unannotated
 // parameter is "borrow" for every callee, migrated or not; `own` and `move`
-// consume everywhere. calleeLevel (safety_mode.seen) is accepted so callers
-// keep stating whose rule they ask about, but it no longer changes the answer.
+// consume everywhere.
 //
 // Interim soundness gap: a callee in a module on the temporary unmigrated
 // list is not checked, so it is only trusted to treat its unannotated
 // parameters as borrows. The gap closes when the list is empty, which the
 // 0.23.0 release gate requires.
-fun effectiveParameterConvention(declared: String, calleeLevel: Int)
-    r: String {
-
+fun effectiveParameterConvention(declared: String) r: String {
     if declared == "" { return "borrow" }
     return declared
 }
 
-// Convention as seen by the older @move tracking of an unmigrated caller
-// (level 0): the declared word, so an unannotated parameter still consumes
-// and unmigrated modules and old-style tests behave exactly as before. Any
-// other caller sees effectiveParameterConvention. Only the pre-existing
-// @move path in lexical_semantic.seen and the matching source-slot handling
-// in codegen use this; new checkers use effectiveParameterConvention.
-fun callerViewParameterConvention(declared: String, callerLevel: Int)
+// Convention as seen by the older @move tracking of a caller on the
+// temporary unmigrated list: the declared word, so an unannotated parameter
+// still consumes and unmigrated modules and old-style tests behave exactly
+// as before. Any other caller sees effectiveParameterConvention. Only the
+// pre-existing @move path in lexical_semantic.seen and the matching
+// source-slot handling in codegen use this; new checkers use
+// effectiveParameterConvention.
+fun callerViewParameterConvention(declared: String, callerUnmigrated: Bool)
     r: String {
 
-    if callerLevel == 0 { return declared }
-    return effectiveParameterConvention(declared, callerLevel)
+    if callerUnmigrated { return declared }
+    return effectiveParameterConvention(declared)
+}
+
+// Same as callerViewParameterConvention for a checked caller, but through
+// the convention accessor: the written word, else the inferred word, else
+// borrow. An unmigrated caller still sees only the written word.
+fun callerViewConventionFor(canonical: String, index: Int, declared: String,
+    callerUnmigrated: Bool) r: String {
+
+    if callerUnmigrated { return declared }
+    return conventionForParameter(canonical, index, declared)
 }
 
 // True when passing an argument under this effective convention transfers
@@ -242,10 +253,15 @@ fun conventionTransfersOwnership(convention: String) r: Bool {
 // Copy/owned query for a resolved type identity: 1 Copy, 0 owned,
 // -1 unresolved (never guess Copy). ownerCanonical is the canonical name of
 // the function or class whose generic parameters are in scope, or "".
+//
+// Value types (docs/design/safety-ergonomics.md E6) answer 1 too: for the
+// checkers a value type behaves like Copy (no moves, no loans); codegen
+// makes the copy a retain.
 fun ownershipTypeIsCopy(registry: SemanticDeclarationRegistry,
     ownerCanonical: String, typeIdentity: String) r: Int {
 
     if typeIdentity == "" or typeIdentity == "Unknown" { return -1 }
+    if ownershipTypeIsValue(registry, typeIdentity, 0) { return 1 }
     let state = registry.lifecycleIdentityPropertyState(ownerCanonical,
         typeIdentity, "Copy")
     if state == 1 { return 1 }
@@ -332,4 +348,818 @@ fun ownershipOperationCallKind(expression: ParserExpressionNode,
         return 0
     }
     return kind
+}
+
+// ---- Conventions in function types (FEL-3119) ----
+// A function type may say how a call through it passes each argument:
+// `(ref Stats, Int) -> Int` is spelled "(ref:Stats,Int) -> Int". A
+// parameter without a convention borrows, as for declared parameters.
+
+// The spelling with one outer convention prefix removed, or "" when it is
+// not a function type.
+fun functionTypeCore(spelling: String) r: String {
+    var core = spelling
+    if core.startsWith("borrow:") { core = core.substring(7, core.length()) }
+    else if core.startsWith("ref:") { core = core.substring(4, core.length()) }
+    else if core.startsWith("own:") { core = core.substring(4, core.length()) }
+    else if core.startsWith("move:") { core = core.substring(5, core.length()) }
+    if core.startsWith("fn(") { core = core.substring(2, core.length()) }
+    if not core.startsWith("(") { return "" }
+    return core
+}
+
+// True when the spelling is a function type.
+fun functionTypeIsFunction(spelling: String) r: Bool {
+    return functionTypeCore(spelling) != ""
+}
+
+// Parameter spelling `index` of a function type, or "" when absent.
+fun functionTypeParameterAt(spelling: String, index: Int) r: String {
+    let core = functionTypeCore(spelling)
+    if core == "" { return "" }
+    var depth = 0
+    var current = 0
+    var start = 1
+    var i = 1
+    while i < core.length() {
+        let ch = core.byteAt(i)
+        if ch == 40 or ch == 60 or ch == 91 { depth = depth + 1 }
+        if ch == 41 or ch == 62 or ch == 93 {
+            if depth == 0 {
+                if current == index and i > start {
+                    return core.substring(start, i)
+                }
+                return ""
+            }
+            depth = depth - 1
+        }
+        if ch == 44 and depth == 0 {
+            if current == index { return core.substring(start, i) }
+            current = current + 1
+            start = i + 1
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+// Effective convention of parameter `index` of a function type: "borrow",
+// "ref" or "own" ("move" is "own"). A parameter written without one, or a
+// spelling that is not a function type, borrows.
+fun functionTypeParameterConvention(spelling: String, index: Int) r: String {
+    let parameter = functionTypeParameterAt(spelling, index)
+    if parameter.startsWith("ref:") { return "ref" }
+    if parameter.startsWith("own:") or parameter.startsWith("move:") {
+        return "own"
+    }
+    return "borrow"
+}
+
+// True when a function whose parameter has convention `declared` may be
+// used as a value of a function type whose parameter has `expected`. The
+// two must agree, except that a borrowing function may stand where the
+// type grants exclusive access (it simply uses less). For a Copy parameter
+// only `ref` matters, since `own` and `borrow` both pass a copy.
+fun functionValueConventionFits(declared: String, expected: String,
+    parameterIsCopy: Bool) r: Bool {
+
+    var have = declared
+    var want = expected
+    if have == "" { have = "borrow" }
+    if want == "" { want = "borrow" }
+    if have == "move" { have = "own" }
+    if want == "move" { want = "own" }
+    if parameterIsCopy {
+        if have == "own" { have = "borrow" }
+        if want == "own" { want = "borrow" }
+    }
+    if have == want { return true }
+    return have == "borrow" and want == "ref"
+}
+
+// A function type as the programmer writes it: "(own:T,Int) -> R" is
+// shown as "(own T, Int) -> R".
+fun functionTypeDisplay(spelling: String) r: String {
+    var out = ""
+    var i = 0
+    while i < spelling.length() {
+        let ch = spelling.byteAt(i)
+        if ch == 44 {
+            out = out + ", "
+        } else if ch == 58 and i > 0 and (spelling.substring(0, i).endsWith("own") or
+            spelling.substring(0, i).endsWith("ref") or
+            spelling.substring(0, i).endsWith("move") or
+            spelling.substring(0, i).endsWith("borrow")) {
+            out = out + " "
+        } else {
+            out = out + spelling.substring(i, i + 1)
+        }
+        i = i + 1
+    }
+    return out
+}
+
+// ---- Rule A4: disjoint array elements (FEL-3119) ----
+// The borrow checker and code generation decide with this one function
+// whether two exclusive element arguments of one call need the runtime
+// check `i != j` (panic `borrow.overlap`).
+//   0  not applicable: not both `base[index]` of one simple base, or an
+//      index is not a simple expression
+//   1  provably different elements (distinct literals, `i` and `i + 1`):
+//      no check is emitted
+//   2  may be the same element: the check is emitted before the call
+//   3  provably the same element: a compile-time error, no check
+// A simple base is a name or a field chain without indexing; a simple
+// index is an integer literal, a name, or `name + n` / `name - n`. Both are
+// free of side effects, so evaluating them again for the check is exact.
+
+fun disjointSimpleBaseText(expression: ParserExpressionNode) r: String {
+    if expression.kind == "VarExpr" or expression.kind == "Variable" {
+        if expression.variableName != "" { return expression.variableName }
+        return expression.literalValue
+    }
+    if expression.kind == "MemberAccess" {
+        if expression.literalValue != "" {
+            return expression.literalValue + "." + expression.variableName
+        }
+        if expression.operands.length() > 0 {
+            let inner = disjointSimpleBaseText(expression.operands[0])
+            if inner == "" { return "" }
+            return inner + "." + expression.variableName
+        }
+    }
+    return ""
+}
+
+fun disjointIsDigits(text: String) r: Bool {
+    if text.length() == 0 { return false }
+    var i = 0
+    while i < text.length() {
+        let ch = text.byteAt(i)
+        if ch < 48 or ch > 57 { return false }
+        i = i + 1
+    }
+    return true
+}
+
+fun disjointDigitsValue(text: String) r: Int {
+    var value = 0
+    var i = 0
+    while i < text.length() {
+        value = value * 10 + (text.byteAt(i) - 48)
+        i = i + 1
+    }
+    return value
+}
+
+// Variable part of a simple index ("" for a literal), or "?" when the index
+// is not simple.
+fun disjointIndexName(index: ParserExpressionNode) r: String {
+    if index.kind == "Literal" and disjointIsDigits(index.literalValue) {
+        return ""
+    }
+    if index.kind == "VarExpr" or index.kind == "Variable" {
+        if index.variableName != "" { return index.variableName }
+        return "?"
+    }
+    if index.kind == "Binary" and index.operands.length() > 1 and
+        (index.operator == "+" or index.operator == "-") {
+
+        let left = index.operands[0]
+        let right = index.operands[1]
+        if (left.kind == "VarExpr" or left.kind == "Variable") and
+            left.variableName != "" and right.kind == "Literal" and
+            disjointIsDigits(right.literalValue) {
+
+            return left.variableName
+        }
+    }
+    return "?"
+}
+
+// Constant part of a simple index.
+fun disjointIndexOffset(index: ParserExpressionNode) r: Int {
+    if index.kind == "Literal" { return disjointDigitsValue(index.literalValue) }
+    if index.kind == "Binary" and index.operands.length() > 1 {
+        let amount = disjointDigitsValue(index.operands[1].literalValue)
+        if index.operator == "-" { return 0 - amount }
+        return amount
+    }
+    return 0
+}
+
+fun disjointnessCheckNeeded(left: ParserExpressionNode,
+    right: ParserExpressionNode) r: Int {
+
+    if left.kind != "IndexAccess" or right.kind != "IndexAccess" { return 0 }
+    if left.operands.length() < 2 or right.operands.length() < 2 { return 0 }
+    let leftBase = disjointSimpleBaseText(left.operands[0])
+    if leftBase == "" or
+        leftBase != disjointSimpleBaseText(right.operands[0]) { return 0 }
+    let leftName = disjointIndexName(left.operands[1])
+    let rightName = disjointIndexName(right.operands[1])
+    if leftName == "?" or rightName == "?" { return 0 }
+    if leftName == rightName {
+        if disjointIndexOffset(left.operands[1]) ==
+            disjointIndexOffset(right.operands[1]) { return 3 }
+        return 1
+    }
+    return 2
+}
+
+// ---- Rule A4 for two live `ref` bindings (FEL-3119) ----
+// `ref a = xs[i]` ... `ref b = xs[j]` while `a` is still used: the program
+// checks `i != j` where `b` is created. Checker and code generation both
+// take the list from disjointBindingChecks, so a pair is accepted exactly
+// when its check is emitted. A pair is listed only when the array and both
+// indexes are simple and cannot change between the two bindings (each name
+// is declared once in the function, never assigned and never passed to a
+// call) and neither binding is inside a region.
+
+class DisjointBindingCheck {
+    // Position of the second binding, where the check runs.
+    var line: Int
+    var column: Int
+    // Position of the first binding.
+    var firstLine: Int
+    var firstColumn: Int
+    var firstIndex: ParserExpressionNode
+    var secondIndex: ParserExpressionNode
+
+    static fun new(line: Int, column: Int, firstLine: Int, firstColumn: Int,
+        firstIndex: ParserExpressionNode, secondIndex: ParserExpressionNode)
+        r: DisjointBindingCheck {
+
+        return DisjointBindingCheck{
+            line: line,
+            column: column,
+            firstLine: firstLine,
+            firstColumn: firstColumn,
+            firstIndex: firstIndex,
+            secondIndex: secondIndex
+        }
+    }
+}
+
+class DisjointScan {
+    var declared: Array<String>
+    var unstable: Array<String>
+    var ordinals: Array<Int>
+    var statements: Array<StatementNode>
+    var regionFlags: Array<Int>
+    var regionDepth: Int
+
+    static fun new() r: DisjointScan {
+        return DisjointScan{
+            declared: Array<String>(),
+            unstable: Array<String>(),
+            ordinals: Array<Int>(),
+            statements: Array<StatementNode>(),
+            regionFlags: Array<Int>(),
+            regionDepth: 0
+        }
+    }
+}
+
+fun disjointNoteName(names: Array<String>, name: String) r: Void {
+    if name != "" { names.push(name) }
+}
+
+fun disjointCount(names: Array<String>, name: String) r: Int {
+    var count = 0
+    var i = 0
+    while i < names.length() {
+        if names[i] == name { count = count + 1 }
+        i = i + 1
+    }
+    return count
+}
+
+// Names an expression may change: assignment targets and bare call
+// arguments (a callee may take them `ref`).
+fun disjointScanExpression(scan: DisjointScan, expression: ParserExpressionNode)
+    r: Void {
+
+    let kind = expression.kind
+    if kind == "None" or kind == "Literal" { return }
+    if kind == "Assignment" { disjointNoteName(scan.unstable, expression.variableName) }
+    if kind == "Call" or kind == "MethodCall" {
+        var a = 0
+        while a < expression.arguments.length() {
+            let argument = expression.arguments[a]
+            if argument.kind == "VarExpr" or argument.kind == "Variable" {
+                disjointNoteName(scan.unstable, argument.variableName)
+            }
+            a = a + 1
+        }
+    }
+    var i = 0
+    while i < expression.operands.length() {
+        disjointScanExpression(scan, expression.operands[i])
+        i = i + 1
+    }
+    i = 0
+    while i < expression.arguments.length() {
+        disjointScanExpression(scan, expression.arguments[i])
+        i = i + 1
+    }
+}
+
+// Preorder walk with the same numbering as liveness.seen.
+fun disjointScanBlock(scan: DisjointScan, block: BlockNode, ordinal: Array<Int>)
+    r: Void {
+
+    var i = 0
+    while i < block.statements.length() {
+        let statement = block.statements[i]
+        ordinal[0] = ordinal[0] + 1
+        let kind = statement.kind
+        if kind == "Let" or kind == "Var" or kind == "IfLet" or
+            kind == "ForIn" or kind == "ParallelFor" or kind == "TryCatch" or
+            kind == "UiState" or kind == "UiComputed" {
+
+            disjointNoteName(scan.declared, statement.variableName)
+        }
+        if kind == "Var" { disjointNoteName(scan.unstable, statement.variableName) }
+        disjointScanExpression(scan, statement.initializer)
+        disjointScanExpression(scan, statement.returnValue)
+        disjointScanExpression(scan, statement.expression)
+        disjointScanExpression(scan, statement.condition)
+        disjointScanExpression(scan, statement.loopCondition)
+        scan.ordinals.push(ordinal[0])
+        scan.statements.push(statement)
+        if scan.regionDepth > 0 { scan.regionFlags.push(1) } else { scan.regionFlags.push(0) }
+        if kind == "Region" { scan.regionDepth = scan.regionDepth + 1 }
+        disjointScanBlock(scan, statement.thenBranch, ordinal)
+        disjointScanBlock(scan, statement.elseBranch, ordinal)
+        disjointScanBlock(scan, statement.loopBody, ordinal)
+        if kind == "Region" { scan.regionDepth = scan.regionDepth - 1 }
+        i = i + 1
+    }
+}
+
+fun disjointNameStable(scan: DisjointScan, name: String) r: Bool {
+    if name == "" { return true }
+    return disjointCount(scan.declared, name) <= 1 and
+        disjointCount(scan.unstable, name) == 0
+}
+
+// Root name of a simple base ("bank" for "bank.accounts").
+fun disjointBaseRoot(text: String) r: String {
+    var i = 0
+    while i < text.length() {
+        if text.byteAt(i) == 46 { return text.substring(0, i) }
+        i = i + 1
+    }
+    return text
+}
+
+// True when a statement is `ref x = base[index]` with a simple, stable base
+// and index outside a region.
+fun disjointBindingCandidate(scan: DisjointScan, at: Int) r: Bool {
+    let statement = scan.statements[at]
+    if statement.kind != "Let" or statement.bindingKind != "ref" { return false }
+    if scan.regionFlags[at] != 0 { return false }
+    let initializer = statement.initializer
+    if initializer.kind != "IndexAccess" or initializer.operands.length() < 2 {
+        return false
+    }
+    let base = disjointSimpleBaseText(initializer.operands[0])
+    if base == "" or not disjointNameStable(scan, disjointBaseRoot(base)) {
+        return false
+    }
+    let indexName = disjointIndexName(initializer.operands[1])
+    if indexName == "?" or not disjointNameStable(scan, indexName) {
+        return false
+    }
+    return true
+}
+
+fun disjointBindingChecks(function: FunctionNode)
+    r: Array<DisjointBindingCheck> {
+
+    let checks = Array<DisjointBindingCheck>()
+    let scan = DisjointScan.new()
+    var p = 0
+    while p < function.params.length() {
+        disjointNoteName(scan.declared, function.params[p].name)
+        if function.params[p].paramType.typeName.startsWith("ref:") {
+            disjointNoteName(scan.unstable, function.params[p].name)
+        }
+        p = p + 1
+    }
+    let ordinal = Array<Int>()
+    ordinal.push(0)
+    disjointScanBlock(scan, function.body, ordinal)
+    let live = computeFunctionLiveness(function)
+    var second = 0
+    while second < scan.statements.length() {
+        if disjointBindingCandidate(scan, second) {
+            let statement = scan.statements[second]
+            let secondOrdinal = scan.ordinals[second]
+            if live.lineAt(secondOrdinal) != statement.line { return checks }
+            var first = 0
+            while first < second {
+                if disjointBindingCandidate(scan, first) {
+                    let earlier = scan.statements[first]
+                    let id = live.declaredAt(scan.ordinals[first])
+                    if id >= 0 and live.isLiveAfterHead(secondOrdinal, id) and
+                        disjointnessCheckNeeded(earlier.initializer,
+                            statement.initializer) == 2 {
+
+                        checks.push(DisjointBindingCheck.new(statement.line,
+                            statement.column, earlier.line, earlier.column,
+                            earlier.initializer.operands[1],
+                            statement.initializer.operands[1]))
+                    }
+                }
+                first = first + 1
+            }
+        }
+        second = second + 1
+    }
+    return checks
+}
+
+// ---- Inferred conventions (ergonomics E1-E5, FEL-3127) ----
+// The solved convention table. typechecker/convention_inference.seen fills
+// it once per compilation, in the parent process before any checker or
+// code-generation worker forks, so every consumer reads the same table.
+// Checkers and code generation must read conventions only through the
+// three accessors below: a written word always wins, then the inferred
+// word, then the default.
+//
+// Keys are "<canonical>#<slot>": slot -1 is the receiver, -2 the result,
+// 0.. a parameter (index into the declared parameter list).
+
+var g_conventionKeys: Array<String> = Array<String>()
+var g_conventionWords: Array<String> = Array<String>()
+var g_conventionReasons: Array<String> = Array<String>()
+var g_conventionNext: Array<Int> = Array<Int>()
+var g_conventionBuckets: Array<Int> = Array<Int>()
+var g_conventionLinkable: Array<String> = Array<String>()
+
+fun conventionKeyHash(key: String) r: Int {
+    var hash = 5381
+    var i = 0
+    while i < key.length() {
+        hash = (hash * 33 + key.byteAt(i)) % 1000000007
+        i = i + 1
+    }
+    return hash
+}
+
+fun conventionTableKey(canonical: String, slot: Int) r: String {
+    return canonical + "#" + slot.toString()
+}
+
+fun conventionTableFind(key: String) r: Int {
+    if g_conventionBuckets.length() == 0 { return -1 }
+    var entry = g_conventionBuckets[conventionKeyHash(key) %
+        g_conventionBuckets.length()]
+    while entry >= 0 {
+        if g_conventionKeys[entry] == key { return entry }
+        entry = g_conventionNext[entry]
+    }
+    return -1
+}
+
+fun conventionTableRehash(capacity: Int) r: Void {
+    while g_conventionBuckets.length() > 0 { g_conventionBuckets.pop() }
+    while g_conventionBuckets.length() < capacity {
+        g_conventionBuckets.push(-1)
+    }
+    var entry = 0
+    while entry < g_conventionKeys.length() {
+        let bucket = conventionKeyHash(g_conventionKeys[entry]) % capacity
+        g_conventionNext[entry] = g_conventionBuckets[bucket]
+        g_conventionBuckets[bucket] = entry
+        entry = entry + 1
+    }
+}
+
+// Forget every inferred convention and linkable class.
+fun conventionTableClear() r: Void {
+    while g_conventionKeys.length() > 0 {
+        g_conventionKeys.pop()
+        g_conventionWords.pop()
+        g_conventionReasons.pop()
+        g_conventionNext.pop()
+    }
+    while g_conventionBuckets.length() > 0 { g_conventionBuckets.pop() }
+    while g_conventionLinkable.length() > 0 { g_conventionLinkable.pop() }
+}
+
+// Record the inferred convention of one slot. Only the solver calls this.
+fun conventionTableSet(canonical: String, slot: Int, word: String,
+    reason: String) r: Void {
+
+    let key = conventionTableKey(canonical, slot)
+    let found = conventionTableFind(key)
+    if found >= 0 {
+        g_conventionWords[found] = word
+        g_conventionReasons[found] = reason
+        return
+    }
+    g_conventionKeys.push(key)
+    g_conventionWords.push(word)
+    g_conventionReasons.push(reason)
+    g_conventionNext.push(-1)
+    if g_conventionKeys.length() * 2 > g_conventionBuckets.length() {
+        var capacity = 64
+        while capacity < g_conventionKeys.length() * 4 {
+            capacity = capacity * 2
+        }
+        conventionTableRehash(capacity)
+        return
+    }
+    let entry = g_conventionKeys.length() - 1
+    let bucket = conventionKeyHash(key) % g_conventionBuckets.length()
+    g_conventionNext[entry] = g_conventionBuckets[bucket]
+    g_conventionBuckets[bucket] = entry
+}
+
+// Inferred word of one slot, or "" when nothing was inferred for it.
+fun conventionTableWord(canonical: String, slot: Int) r: String {
+    let found = conventionTableFind(conventionTableKey(canonical, slot))
+    if found < 0 { return "" }
+    return g_conventionWords[found]
+}
+
+// Why the slot has its inferred word ("writes this.total, line 14"), or "".
+fun conventionTableReason(canonical: String, slot: Int) r: String {
+    let found = conventionTableFind(conventionTableKey(canonical, slot))
+    if found < 0 { return "" }
+    return g_conventionReasons[found]
+}
+
+fun conventionTableSize() r: Int {
+    return g_conventionKeys.length()
+}
+
+fun conventionTableKeyAt(index: Int) r: String {
+    return g_conventionKeys[index]
+}
+
+fun conventionTableWordAt(index: Int) r: String {
+    return g_conventionWords[index]
+}
+
+fun conventionTableReasonAt(index: Int) r: String {
+    return g_conventionReasons[index]
+}
+
+fun conventionTableSetLinkable(classCanonical: String) r: Void {
+    if conventionTableIsLinkable(classCanonical) { return }
+    g_conventionLinkable.push(classCanonical)
+}
+
+fun conventionTableIsLinkable(classCanonical: String) r: Bool {
+    var i = 0
+    while i < g_conventionLinkable.length() {
+        if g_conventionLinkable[i] == classCanonical { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fun conventionTableLinkableCount() r: Int {
+    return g_conventionLinkable.length()
+}
+
+fun conventionTableLinkableAt(index: Int) r: String {
+    return g_conventionLinkable[index]
+}
+
+// Convention of parameter `index` of the function `canonical`: the written
+// word if there is one, else the inferred word, else "borrow". This replaces
+// the "" -> "borrow" default of effectiveParameterConvention for every
+// checker and for code generation.
+fun conventionForParameter(canonical: String, index: Int, declared: String)
+    r: String {
+
+    if declared != "" { return declared }
+    let inferred = conventionTableWord(canonical, index)
+    if inferred != "" { return inferred }
+    return "borrow"
+}
+
+// Convention of the receiver of method `canonical`, same rule.
+fun conventionForReceiver(canonical: String, declared: String) r: String {
+    if declared != "" { return declared }
+    let inferred = conventionTableWord(canonical, -1)
+    if inferred != "" { return inferred }
+    return "borrow"
+}
+
+// Result convention of `canonical`: the written word, else the inferred
+// "borrow"/"ref", else "" (an owned or Copy result).
+fun conventionForResult(canonical: String, declared: String) r: String {
+    if declared != "" { return declared }
+    return conventionTableWord(canonical, -2)
+}
+
+// The whole table as text, one "key<TAB>word<TAB>reason" line per slot and
+// one "L<TAB>class" line per linkable class: how the isolated semantic
+// coordinator hands the solved table back to the compile process.
+fun conventionTableText() r: String {
+    // One builder, not `text = text + ...`: the compiler's own runtime keeps
+    // every intermediate String, so concatenating 8068 slots in a self-build
+    // grew past the 16 GiB build cap (quadratic copies).
+    let text = StringBuilder.new()
+    var i = 0
+    while i < g_conventionKeys.length() {
+        text.append(g_conventionKeys[i])
+        text.append("\t")
+        text.append(g_conventionWords[i])
+        text.append("\t")
+        text.append(g_conventionReasons[i])
+        text.append("\n")
+        i = i + 1
+    }
+    i = 0
+    while i < g_conventionLinkable.length() {
+        text.append("L\t")
+        text.append(g_conventionLinkable[i])
+        text.append("\n")
+        i = i + 1
+    }
+    return text.toString()
+}
+
+// Replace the table by one written with conventionTableText.
+fun conventionTableLoad(text: String) r: Void {
+    conventionTableClear()
+    var start = 0
+    var i = 0
+    while i <= text.length() {
+        if i == text.length() or text.byteAt(i) == 10 {
+            if i > start {
+                let line = text.substring(start, i)
+                let firstTab = line.indexOf("\t", 0)
+                if firstTab > 0 {
+                    let key = line.substring(0, firstTab)
+                    let rest = line.substring(firstTab + 1, line.length())
+                    if key == "L" {
+                        conventionTableSetLinkable(rest)
+                    } else {
+                        let secondTab = rest.indexOf("\t", 0)
+                        var word = rest
+                        var reason = ""
+                        if secondTab >= 0 {
+                            word = rest.substring(0, secondTab)
+                            reason = rest.substring(secondTab + 1,
+                                rest.length())
+                        }
+                        var hash = key.length() - 1
+                        while hash > 0 and key.byteAt(hash) != 35 {
+                            hash = hash - 1
+                        }
+                        if hash > 0 {
+                            let slotText = key.substring(hash + 1,
+                                key.length())
+                            var slot = 0
+                            var negative = false
+                            var d = 0
+                            if slotText.length() > 0 and
+                                slotText.byteAt(0) == 45 {
+                                negative = true
+                                d = 1
+                            }
+                            while d < slotText.length() {
+                                slot = slot * 10 + slotText.byteAt(d) - 48
+                                d = d + 1
+                            }
+                            if negative { slot = 0 - slot }
+                            conventionTableSet(key.substring(0, hash), slot,
+                                word, reason)
+                        }
+                    }
+                }
+            }
+            start = i + 1
+        }
+        i = i + 1
+    }
+}
+
+// ---- Method footprints (ergonomics E9, FEL-3127) ----
+// The first-level fields of `this` a method reads and writes, closed over
+// the methods it calls on `this` (convention_inference.seen). "" when not
+// known (no summary), "*" when it may reach any field, else
+// "r=<fields>;w=<fields>". A call on `this` borrows only these fields.
+fun footprintOfMethod(canonical: String) r: String {
+    if canonical == "" { return "" }
+    return conventionTableWord(canonical, -3)
+}
+
+// Rule B4 roots of a returned borrow (design section 10.1 rule 3, F6a): a
+// function with a receiver may return a place of the receiver only, until
+// the reference check also loans every borrowed argument at the call site;
+// then this answers true and a method may also return a place of any of its
+// borrow/ref parameters. Result inference and the borrow checker both ask
+// here, so they always agree.
+fun resultMayBorrowParametersWithReceiver() r: Bool {
+    // Integration: safety/borrow b550313b (F6a) loans every borrowed root
+    // at the call site, so the switch is on wherever both are merged.
+    return true
+}
+
+// The fields of one half of a footprint: write true for "w=", else "r=".
+fun footprintFields(footprint: String, write: Bool) r: Array<String> {
+    let fields = Array<String>()
+    var marker = "r="
+    if write { marker = "w=" }
+    var start = footprint.indexOf(marker, 0)
+    if start < 0 { return fields }
+    start = start + 2
+    var end = start
+    while end < footprint.length() and footprint.byteAt(end) != 59 {
+        end = end + 1
+    }
+    var from = start
+    var i = start
+    while i <= end {
+        if i == end or footprint.byteAt(i) == 44 {
+            if i > from { fields.push(footprint.substring(from, i)) }
+            from = i + 1
+        }
+        i = i + 1
+    }
+    return fields
+}
+
+// Builtin and runtime-native collection methods, classified once for the
+// ownership checker and for drop elaboration (design O6, F8). An accessor
+// returns an element its container keeps owning: the result is a borrow.
+fun builtinMethodReturnsBorrow(methodName: String) r: Bool {
+    return methodName == "get" or methodName == "getAt" or
+        methodName == "at" or methodName == "first" or
+        methodName == "last" or methodName == "peek" or
+        methodName == "peekFront" or methodName == "peekBack" or
+        methodName == "front" or methodName == "back" or
+        methodName == "top" or methodName == "getOrDefault" or
+        methodName == "getUnchecked" or methodName == "getOrNull" or
+        methodName == "find" or methodName == "lookup"
+}
+
+// A consuming operation removes the element from its container and hands
+// the caller an owner.
+fun builtinMethodYieldsOwner(methodName: String) r: Bool {
+    return methodName == "pop" or methodName == "popFront" or
+        methodName == "popBack" or methodName == "remove" or
+        methodName == "removeAt" or methodName == "removeLast" or
+        methodName == "removeFirst" or methodName == "swapRemove" or
+        methodName == "take" or methodName == "dequeue" or
+        methodName == "shift" or methodName == "removeOrDefault" or
+        methodName == "removeUnchecked"
+}
+
+// Builtin collection methods that store their arguments: the arguments are
+// moved into the container.
+fun builtinMethodStoresArguments(methodName: String) r: Bool {
+    return methodName == "push" or methodName == "insert" or
+        methodName == "set" or methodName == "add" or
+        methodName == "append" or methodName == "put" or
+        methodName == "pushFront" or methodName == "pushBack" or
+        methodName == "enqueue" or methodName == "unshift" or
+        methodName == "tryPut" or methodName == "tryInsert" or
+        methodName == "tryPush"
+}
+
+// Value types (E6, items I6/I7): String, and a data struct whose fields
+// are all Copy or value types and which has no drop, @c_resource or @move.
+// Copying one is implicit and never E_OWNERSHIP_USE_AFTER_MOVE.
+fun ownershipTypeIsValue(registry: SemanticDeclarationRegistry,
+    typeIdentity: String, depth: Int) r: Bool {
+
+    if typeIdentity == "String" { return true }
+    if depth > 8 { return false }
+    if typeIdentity == "" or typeIdentity.contains("<") or
+        typeIdentity.contains("?") or typeIdentity.contains("generic:") {
+        return false
+    }
+    let index = registry.findCanonical(typeIdentity)
+    if index < 0 { return false }
+    if registry.kinds[index] != "Struct" { return false }
+    let canonical = registry.canonicalNames[index]
+    if registry.hasDecorator(canonical, "c_resource") or
+        registry.hasDecorator(canonical, "move") {
+        return false
+    }
+    var fieldCount = 0
+    var i = 0
+    while i < registry.lifecycleFieldOwners.length() {
+        if registry.lifecycleFieldOwners[i] == canonical {
+            let fieldType = registry.lifecycleFieldTypeNames[i]
+            fieldCount = fieldCount + 1
+            if not ownershipTypeIsValue(registry, fieldType, depth + 1) {
+                let state = registry.lifecycleIdentityPropertyState(
+                    canonical, fieldType, "Copy")
+                if state != 1 { return false }
+            }
+        }
+        i = i + 1
+    }
+    return fieldCount > 0
 }

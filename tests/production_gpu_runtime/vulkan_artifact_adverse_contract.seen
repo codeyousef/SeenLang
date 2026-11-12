@@ -12,7 +12,7 @@ extern "C" fun seen_memory_used_bytes() r: Int64
 // Every parser invocation owns its result, diagnostic and artifact independently
 // of the borrowed input strings. Check the native allocation counter per call,
 // as well as around repeated construction/destruction of the mutations.
-fun adverseReject(binary: String, reflection: String, entry: String, operation: String) r: Void {
+fun adverseReject(binary: String, reflection: String, entry: String, operation: String) r: Void { unsafe {
     let baseline = seen_memory_used_bytes()
     let result = GpuVulkanArtifact.parse(binary, reflection, entry)
     if result.isOkay() { result.unwrap().release(); result.releaseContainer(); abort("adverse artifact was admitted") }
@@ -25,8 +25,8 @@ fun adverseReject(binary: String, reflection: String, entry: String, operation: 
     }
     error.release()
     if seen_memory_used_bytes() != baseline { abort("artifact rejection retained native owned bytes") }
-}
-fun adverseAccept(binary: String, reflection: String, entry: String, count: Int, groups: Int, shared: Int) r: Void {
+} }
+fun adverseAccept(binary: String, reflection: String, entry: String, count: Int, groups: Int, shared: Int) r: Void { unsafe {
     let baseline = seen_memory_used_bytes()
     let result = GpuVulkanArtifact.parse(binary, reflection, entry)
     if result.isErr() { println(result.unwrapErr().code); println(result.unwrapErr().operation); abort("supported artifact boundary was rejected") }
@@ -36,7 +36,7 @@ fun adverseAccept(binary: String, reflection: String, entry: String, count: Int,
     }
     artifact.release()
     if seen_memory_used_bytes() != baseline { abort("artifact success retained native owned bytes") }
-}
+} }
 fun adverseJson(text: String) r: JsonParseResult {
     let limits = StrictJsonLimits{maxInputBytes: 4194304, maxDepth: 16, maxValues: 65536, maxStringBytes: 4096}
     let result = parseStrictJson(text, limits); limits.free()
@@ -62,7 +62,7 @@ fun adverseEntry(root: JsonValue, name: String) r: JsonValue {
 // index -2 selects the document, -1 an entry, otherwise a descriptor.
 // Preserve raw numeric tokens: jsonToString currently narrows numbers to Int.
 // The sentinel is a detached, borrowed-literal string node owned by the tree.
-fun adverseChange(reflection: String, entry: String, index: Int, key: String, value: String) r: String {
+fun adverseChange(reflection: String, entry: String, index: Int, key: String, value: String) r: String { unsafe {
     let tree = adverseJson(reflection); let root = tree.value.unwrap(); var target = root
     if index != -2 { target = adverseEntry(root, entry) }
     if index >= 0 { target = adverseAt(adverseField(target, "bindings"), index) }
@@ -70,12 +70,12 @@ fun adverseChange(reflection: String, entry: String, index: Int, key: String, va
     let skeleton = jsonToString(root); destroyJsonParseResult(tree, true)
     let output = adverseReplace(skeleton, "\"__seen_artifact_adverse_value__\"", value)
     seen_string_release_owned(skeleton); return output
-}
-fun adverseJsonReject(binary: String, reflection: String, index: Int, key: String, value: String, operation: String) r: Void {
+} }
+fun adverseJsonReject(binary: String, reflection: String, index: Int, key: String, value: String, operation: String) r: Void { unsafe {
     let changed = adverseChange(reflection, "foundation", index, key, value)
     adverseReject(binary, changed, "foundation", operation); seen_string_release_owned(changed)
-}
-fun adverseReplace(text: String, before: String, after: String) r: String {
+} }
+fun adverseReplace(text: String, before: String, after: String) r: String { unsafe {
     if before.length() == 0 or text.length() > 4194304 { abort("fixture replacement bounds invalid") }
     var i = 0
     while i <= text.length() - before.length() {
@@ -87,13 +87,13 @@ fun adverseReplace(text: String, before: String, after: String) r: String {
             seen_string_release_owned(first); seen_string_release_owned(last); seen_string_release_owned(partial); return output
         }; i = i + 1
     }; abort("actual reflection replacement anchor missing")
-}
+} }
 fun adverseWord(binary: String, index: Int) r: Int {
     if index < 0 or index >= binary.length() / 4 { abort("fixture SPIR-V read outside words") }
     let offset = index * 4
     return binary.byteAt(offset) | (binary.byteAt(offset + 1) << 8) | (binary.byteAt(offset + 2) << 16) | (binary.byteAt(offset + 3) << 24)
 }
-fun adverseBinary(words: Array<Int>) r: String {
+fun adverseBinary(words: Array<Int>) r: String { unsafe {
     if words.length() < 1 or words.length() > 8388608 { abort("fixture SPIR-V output bounds invalid") }
     let allocated = OwnedBuffer<UInt8>.allocate((words.length() * 4) as UInt64, 1 as UInt64, 16 as UInt64)
     if allocated.isErr() { abort("fixture word allocation failed") }
@@ -103,17 +103,17 @@ fun adverseBinary(words: Array<Int>) r: String {
     }
     let output = seen_string_clone_owned(seen_string_view_bytes(buffer.data as *const UInt8, (words.length() * 4) as Int64))
     buffer.close(); buffer.free(); return output
-}
+} }
 fun adverseSetWord(binary: String, index: Int, value: Int) r: String {
     if index < 0 or index >= binary.length() / 4 { abort("fixture SPIR-V write outside words") }
     let words = Array<Int>(); var i = 0
     while i < binary.length() / 4 { if i == index { words.push(value) } else { words.push(adverseWord(binary, i)) }; i = i + 1 }
     let output = adverseBinary(words); words.free(); return output
 }
-fun adverseWordReject(binary: String, reflection: String, index: Int, value: Int, operation: String) r: Void {
+fun adverseWordReject(binary: String, reflection: String, index: Int, value: Int, operation: String) r: Void { unsafe {
     let changed = adverseSetWord(binary, index, value)
     adverseReject(changed, reflection, "foundation", operation); seen_string_release_owned(changed)
-}
+} }
 fun adverseFind(binary: String, opcode: Int, id: Int) r: Int {
     var offset = 5
     while offset < binary.length() / 4 {
@@ -181,15 +181,15 @@ fun adverseRename(binary: String, previous: String, name: String) r: String {
     }
     let output = adverseBinary(words); words.free(); return output
 }
-fun adverseName(length: Int) r: String {
+fun adverseName(length: Int) r: String { unsafe {
     let allocated = OwnedBuffer<UInt8>.allocate(length as UInt64, 1 as UInt64, 16 as UInt64)
     if allocated.isErr() { abort("fixture name allocation failed") }
     let buffer = allocated.unwrap(); allocated.releaseContainer(); var i = 0
     while i < length { buffer.data[i] = 97 as UInt8; i = i + 1 }
     let output = seen_string_clone_owned(seen_string_view_bytes(buffer.data as *const UInt8, length as Int64))
     buffer.close(); buffer.free(); return output
-}
-fun adverseAdmission(binary: String, reflection: String) r: Void {
+} }
+fun adverseAdmission(binary: String, reflection: String) r: Void { unsafe {
     adverseReject(binary, reflection, "", "gpu.vulkan.artifact")
     let longName = adverseName(129); adverseReject(binary, reflection, longName, "gpu.vulkan.artifact"); seen_string_release_owned(longName)
     let shortBinary = binary.substring(0, 19); adverseReject(shortBinary, reflection, "foundation", "gpu.vulkan.artifact"); seen_string_release_owned(shortBinary)
@@ -215,8 +215,8 @@ fun adverseAdmission(binary: String, reflection: String) r: Void {
         adverseAccept(changedBinary, changedReflection, name, 4, 1, 0)
         seen_string_release_owned(changedBinary); seen_string_release_owned(changedReflection); seen_string_release_owned(jsonName); seen_string_release_owned(name); i = i + 1
     }; names.free()
-}
-fun adverseReflectionCases(binary: String, reflection: String) r: Void {
+} }
+fun adverseReflectionCases(binary: String, reflection: String) r: Void { unsafe {
     let entryOperation = "gpu.vulkan.artifact.reflection"; let physicalOperation = "gpu.vulkan.artifact.physical"
     let kinds = ["null", "false", "0", "\"entries\"", "{}"]
     var i = 0; while i < kinds.length() {
@@ -261,8 +261,8 @@ fun adverseReflectionCases(binary: String, reflection: String) r: Void {
     storage.set("type", JsonValue_number(1001)); storage.set("value_type", JsonValue_number(1)); storage.set("scalar_type", JsonValue_number(1))
     let storageReflection = jsonToString(storageRoot); destroyJsonParseResult(storageTree, true)
     adverseReject(binary, storageReflection, "foundation", entryOperation); seen_string_release_owned(storageReflection)
-}
-fun adverseEntryIsolation(binary: String, reflection: String) r: Void {
+} }
+fun adverseEntryIsolation(binary: String, reflection: String) r: Void { unsafe {
     let tree = adverseJson(reflection); let root = tree.value.unwrap(); let entries = adverseField(root, "entries")
     let selected = jsonToString(adverseEntry(root, "foundation")); let duplicate = adverseJson(selected)
     entries.push(duplicate.value.unwrap()); destroyJsonParseResult(duplicate, false); seen_string_release_owned(selected)
@@ -295,8 +295,8 @@ fun adverseEntryIsolation(binary: String, reflection: String) r: Void {
     adverseReject(binary, noFault, "foundation", "gpu.vulkan.artifact.reflection")
     let falseFault = adverseChange(noFault, "foundation", -1, "fault_binding", "-1")
     adverseReject(binary, falseFault, "foundation", "gpu.vulkan.artifact.physical"); seen_string_release_owned(falseFault); seen_string_release_owned(noFault)
-}
-fun adversePhysicalCases(binary: String, reflection: String) r: Void {
+} }
+fun adversePhysicalCases(binary: String, reflection: String) r: Void { unsafe {
     let operation = "gpu.vulkan.artifact.physical"
     let versions = [65536, 66560, 67328]; var i = 0
     while i < versions.length() { adverseWordReject(binary, reflection, 1, versions[i], operation); i = i + 1 }; versions.free()
@@ -391,8 +391,8 @@ fun adversePhysicalCases(binary: String, reflection: String) r: Void {
     words[words.length() - 1] = (2 << 16) | 0; let truncated = adverseBinary(words); adverseReject(truncated, reflection, "foundation", operation); seen_string_release_owned(truncated)
     words[words.length() - 1] = (1 << 16) | 65535; let unknown = adverseBinary(words)
     adverseReject(unknown, reflection, "foundation", "gpu.vulkan.artifact.conformance"); seen_string_release_owned(unknown); words.free()
-}
-fun main() r: Int {
+} }
+fun main() r: Int { unsafe {
     let baseline = seen_memory_used_bytes(); let arguments = args()
     if arguments.length() != 3 { abort("requires actual emitted SPIR-V and reflection") }
     if size(arguments[1]) < 20 or size(arguments[1]) > 33554432 or size(arguments[2]) < 1 or size(arguments[2]) > 4194304 { abort("actual artifact input bounds invalid") }
@@ -408,4 +408,4 @@ fun main() r: Int {
     seen_string_release_owned(binary); seen_string_release_owned(reflection); releaseArgs(arguments)
     if seen_memory_used_bytes() != baseline { abort("adverse artifact fixture retained inputs or argument ownership") }
     return 0
-}
+} }

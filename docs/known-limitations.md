@@ -98,6 +98,22 @@ the nondeterministic usage where allowed.
   mutable outer-local captures and owned closure environments are unsupported;
   use checked synchronization or explicit `Send` task state. See
   [Concurrency](concurrency.md).
+- `T?` is represented as an Option box (one allocation per non-null value);
+  Rust's `Option<&T>` costs nothing extra. A pointer-sized nullable handle is
+  not implemented yet.
+- Smart casts cover `T?` locals and parameters whose `T` is a class or a
+  `Link<U>`, inside
+  `if`/`while` regions and after an early exit. Checks inside a condition do
+  not narrow the rest of the same condition (`x != null and x.value > 0`
+  must be split), `T?` values of value types (`Int?`, `String?`) are not
+  smart-cast (use `?:` or `unwrap()`), and `x?.field` yields the field's zero
+  value rather than a nullable result. `if let` is not supported.
+- A smart-cast `T?` is accepted as a `T` in member access, arguments of user
+  functions, `let y: T = x` and `return x`; assigning it to an existing `T`
+  variable or field still needs `x.unwrap()`.
+- `--panic-on-overflow` does not cover `Int32`-and-narrower division, and
+  `UInt64` traps report their operands as signed numbers.
+- `--warn-uninit` and `--stack-check` are accepted but have no effect.
 - `@async` and `await` lower coroutine syntax, but they do not implicitly start
   operating-system threads. Production coordination uses the bounded
   `async.mod` scope/executor surface; no poll-all or best-effort cancellation

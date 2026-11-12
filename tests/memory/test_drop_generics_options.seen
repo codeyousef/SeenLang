@@ -1,0 +1,118 @@
+// Automatic drop (FEL-3118) for generic class instances, Option payloads and
+// boxes, and a user generic with Result's layout. No manual free: every round
+// must leave the allocator exactly at its baseline.
+
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+// The allocator's live byte count (a foreign call, so it needs unsafe).
+fun usedBytes() r: Int64 {
+    var used: Int64 = 0
+    unsafe {
+        used = seen_memory_used_bytes()
+    }
+    return used
+}
+
+class Leaf {
+    var value: Int
+}
+
+class Box<T> {
+    var item: T
+    var count: Int
+}
+
+class Pair<A, B> {
+    var first: A
+    var second: B
+}
+
+// Same layout as core.result.Result<T, E>.
+class Outcome<T, E> {
+    var isOk: Bool
+    var okStorage: Array<T>
+    var errStorage: Array<E>
+}
+
+class Maybe<T> {
+    var item: T?
+    var count: Int
+}
+
+class Holder {
+    var id: Int
+    var maybe: Leaf?
+    var boxed: Box<Leaf>
+}
+
+fun makeBox(seed: Int) r: Box<Leaf> {
+    return Box<Leaf>{item: Leaf{value: seed}, count: 1}
+}
+
+fun find(seed: Int) r: Leaf? {
+    if seed % 2 == 0 {
+        return Leaf{value: seed}
+    }
+    return null
+}
+
+fun succeed(seed: Int) r: Outcome<Leaf, Leaf> {
+    let ok = Array<Leaf>()
+    ok.push(Leaf{value: seed})
+    return Outcome<Leaf, Leaf>{isOk: true, okStorage: ok,
+        errStorage: Array<Leaf>()}
+}
+
+fun genericsRound(seed: Int) r: Int {
+    let box = makeBox(seed)
+    let nested = Box<Box<Leaf>>{item: makeBox(seed + 1), count: 2}
+    let pair = Pair<Leaf, Array<Leaf>>{first: Leaf{value: seed},
+        second: Array<Leaf>()}
+    pair.second.push(Leaf{value: 3})
+    let numbers = Box<Int>{item: seed, count: 3}
+    let outcome = succeed(seed)
+    return box.count + nested.count + pair.second.length() +
+        numbers.item + outcome.okStorage.length()
+}
+
+fun optionsRound(seed: Int) r: Int {
+    let present = find(seed * 2)
+    let absent = find(seed * 2 + 1)
+    let holder = Holder{id: seed, maybe: Leaf{value: seed}, boxed: makeBox(seed)}
+    let empty = Holder{id: seed, maybe: null, boxed: makeBox(seed)}
+    var total = holder.id + empty.id
+    if present != null { total = total + 1 }
+    if absent == null { total = total + 1 }
+    if holder.maybe != null { total = total + 1 }
+    if empty.maybe == null { total = total + 1 }
+    let options = Array<Box<Leaf>>()
+    options.push(makeBox(seed))
+    // T? whose payload is a generic parameter is boxed like any T? field.
+    let some = Maybe<Leaf>{item: Leaf{value: seed}, count: 1}
+    let none = Maybe<Leaf>{item: null, count: 2}
+    if some.item != null { total = total + 1 }
+    if none.item == null { total = total + 1 }
+    return total + options.length() + some.count + none.count
+}
+
+fun main() r: Int {
+    var checksum = genericsRound(1) + optionsRound(1)
+    let baseline = usedBytes()
+    var iteration = 0
+    while iteration < 1000 {
+        checksum = checksum + genericsRound(iteration)
+        if usedBytes() != baseline {
+            println("FAIL: generic class instances were not dropped")
+            return 1
+        }
+        checksum = checksum + optionsRound(iteration)
+        if usedBytes() != baseline {
+            println("FAIL: Option payloads or boxes were not dropped")
+            return 2
+        }
+        iteration = iteration + 1
+    }
+    if checksum == 0 { return 3 }
+    println("PASS: automatic drop of generic instances and Option values restores the baseline")
+    return 0
+}

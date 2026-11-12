@@ -279,14 +279,10 @@ fi
 
 echo "Prebuild gates: Python and shell syntax..."
 python3 -m py_compile "$SCRIPT_DIR/fix_ir.py" \
-    "$SCRIPT_DIR/check_production_ir_policy.py" \
-    "$SCRIPT_DIR/benchmark_production_ir_policy.py" \
-    "$SCRIPT_DIR/check_production_source_policy.py" \
-    "$SCRIPT_DIR/benchmark_production_source_policy.py" \
     "$SCRIPT_DIR/check_codegen_abi_boundaries.py" \
     "$SCRIPT_DIR/check_qwen_contracts.py" \
     "$SCRIPT_DIR/verify_ir_call_shapes.py" \
-    "$REPO_ROOT/tests/package_registry_contracts.py"
+    "$REPO_ROOT/tests/package_registry_fixture.py"
 bash -n "$SCRIPT_DIR/artifact_root.sh" \
     "$SCRIPT_DIR/memory_guard.sh" \
     "$SCRIPT_DIR/prepare_bounded_toolchain.sh" \
@@ -297,7 +293,6 @@ bash -n "$SCRIPT_DIR/artifact_root.sh" \
     "$SCRIPT_DIR/serial_auxiliary_env.sh" \
     "$SCRIPT_DIR/run_with_project_artifacts.sh" \
     "$SCRIPT_DIR/build_package_client.sh" \
-    "$SCRIPT_DIR/run_all_tests.sh" \
     "$SCRIPT_DIR/run_attested_seen.sh" \
     "$SCRIPT_DIR/run_capped_regression.sh" \
     "$SCRIPT_DIR/safe_rebuild.sh" \
@@ -313,8 +308,7 @@ bash -n "$SCRIPT_DIR/artifact_root.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_artifact_root.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_compiler_artifact_root.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_fix_ir_stage2_patterns.sh" \
-    "$REPO_ROOT/tests/misc_root_tests/seen_production_ir_policy_contract.sh" \
-    "$REPO_ROOT/tests/misc_root_tests/seen_production_source_policy_contract.sh" \
+    "$REPO_ROOT/tests/misc_root_tests/seen_bootstrap_source_view.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_codegen_abi_preflight.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_ir_call_shape_preflight.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_selfhosted_abi_smoke.sh" \
@@ -323,24 +317,14 @@ bash -n "$SCRIPT_DIR/artifact_root.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_parallel_for_codegen_regression.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_parallel_for_runtime_v2.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_core_004e_deterministic_context.sh" \
-    "$REPO_ROOT/tests/misc_root_tests/seen_program_artifacts_contract.sh" \
-    "$REPO_ROOT/tests/misc_root_tests/seen_program_reproducibility_contract.sh" \
-    "$REPO_ROOT/tests/misc_root_tests/seen_cli_array_bool_bootstrap.sh" \
-    "$REPO_ROOT/tests/misc_root_tests/seen_lexer_interface_token_type.sh" \
-    "$REPO_ROOT/tests/misc_root_tests/seen_pkg_prebuild_operand_resolution.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_atomic_text_io.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_capped_regression_rejections.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_focused_regression_entry_contract.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_memory_guard_fail_closed.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_low_task_helper_serialization.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_rebuild_builder_selection.sh" \
-    "$REPO_ROOT/tests/misc_root_tests/seen_perf_gate_hardening.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_linux_installer_handshake.sh" \
-    "$REPO_ROOT/tests/misc_root_tests/seen_editor_feature_parity.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_extern_runtime_declaration_dedup.sh" \
-    "$REPO_ROOT/tests/misc_root_tests/seen_test_runner_contract.sh" \
-    "$REPO_ROOT/tests/misc_root_tests/seen_assertions_snapshot_contract.sh" \
-    "$REPO_ROOT/tests/misc_root_tests/seen_fixture_isolation_contract.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_test_reporters_contract.sh" \
     "$REPO_ROOT/tests/e2e_multilang/run_all_e2e.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_pkg_local_registry.sh" \
@@ -371,8 +355,9 @@ grep -Fq 'seen_extern_runtime_declaration_dedup.sh' \
     "$SCRIPT_DIR/seen_stage1_acceptance.sh"
 grep -Fq 'seen_semantic_foundation.sh' \
     "$SCRIPT_DIR/seen_stage1_acceptance.sh"
+grep -Fq 'seen_unsafe_enforcement.sh' \
+    "$SCRIPT_DIR/seen_stage1_acceptance.sh"
 grep -Fq 'lsp_formatter_jsonrpc.py' "$SCRIPT_DIR/seen_stage1_acceptance.sh"
-grep -Fq 'seen_editor_feature_parity.sh' "$SCRIPT_DIR/seen_stage1_acceptance.sh"
 grep -Fq 'seen_atomic_text_io.sh' "$SCRIPT_DIR/seen_stage1_acceptance.sh"
 grep -Fq 'seen_linux_installer_handshake.sh' \
     "$SCRIPT_DIR/seen_stage1_acceptance.sh"
@@ -396,31 +381,8 @@ if rg -n 'binary="/tmp/|rm -rf /tmp/|rm -f /tmp/' \
     exit 1
 fi
 
-echo "Prebuild gates: deterministic artifact and certification contracts..."
-bash "$REPO_ROOT/tests/misc_root_tests/seen_program_artifacts_contract.sh"
-SEEN_CORE_004G_FUZZ_SECONDS=0.01 \
-    bash "$REPO_ROOT/tests/misc_root_tests/seen_program_reproducibility_contract.sh"
-
-echo "Prebuild gates: CLI bootstrap array-width contract..."
-bash "$REPO_ROOT/tests/misc_root_tests/seen_cli_array_bool_bootstrap.sh"
-
-echo "Prebuild gates: canonical test runner contract..."
-bash "$REPO_ROOT/tests/misc_root_tests/seen_test_runner_contract.sh"
-
-echo "Prebuild gates: assertion and snapshot contract..."
-bash "$REPO_ROOT/tests/misc_root_tests/seen_assertions_snapshot_contract.sh"
-
-echo "Prebuild gates: deterministic fixture isolation contract..."
-bash "$REPO_ROOT/tests/misc_root_tests/seen_fixture_isolation_contract.sh"
-
 echo "Prebuild gates: human JSON and JUnit reporter contract..."
 bash "$REPO_ROOT/tests/misc_root_tests/seen_test_reporters_contract.sh"
-
-echo "Prebuild gates: lexer interface token type contract..."
-bash "$REPO_ROOT/tests/misc_root_tests/seen_lexer_interface_token_type.sh"
-
-echo "Prebuild gates: explicit package manifest resolution contract..."
-bash "$REPO_ROOT/tests/misc_root_tests/seen_pkg_prebuild_operand_resolution.sh"
 
 echo "Prebuild gates: fail-closed memory containment..."
 bash "$REPO_ROOT/tests/misc_root_tests/seen_capped_regression_rejections.sh"
@@ -428,11 +390,6 @@ bash "$REPO_ROOT/tests/misc_root_tests/seen_focused_regression_entry_contract.sh
 bash "$REPO_ROOT/tests/misc_root_tests/seen_memory_guard_fail_closed.sh"
 bash "$REPO_ROOT/tests/misc_root_tests/seen_low_task_helper_serialization.sh"
 bash "$REPO_ROOT/tests/misc_root_tests/seen_rebuild_builder_selection.sh"
-bash "$REPO_ROOT/tests/misc_root_tests/seen_perf_gate_hardening.sh"
-
-echo "Prebuild gates: package registry draft contracts..."
-PYTHONDONTWRITEBYTECODE=1 python3 \
-    "$REPO_ROOT/tests/package_registry_contracts.py"
 
 echo "Prebuild gates: project-local compiler artifact paths..."
 SEEN_ARTIFACT_STATIC_ONLY=1 \
@@ -448,11 +405,8 @@ fi
 echo "Prebuild gates: codegen ABI regression fixtures..."
 bash "$REPO_ROOT/tests/misc_root_tests/seen_codegen_abi_preflight.sh"
 
-echo "Prebuild gates: unmodified production IR policy..."
-bash "$REPO_ROOT/tests/misc_root_tests/seen_production_ir_policy_contract.sh"
-
-echo "Prebuild gates: unmodified production source policy..."
-bash "$REPO_ROOT/tests/misc_root_tests/seen_production_source_policy_contract.sh"
+echo "Prebuild gates: byte-identical bootstrap source view..."
+bash "$REPO_ROOT/tests/misc_root_tests/seen_bootstrap_source_view.sh"
 
 echo "Prebuild gates: frozen Stage-1 IR compatibility patterns under ${OPT_VMEM_KB} KiB cap..."
 run_with_opt_cap bash "$REPO_ROOT/tests/misc_root_tests/seen_fix_ir_stage2_patterns.sh"

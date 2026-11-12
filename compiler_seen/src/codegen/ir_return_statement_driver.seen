@@ -4,7 +4,7 @@ import parser.real_parser.{StatementNode, ParserExpressionNode}
 import str.string.{StringBuilder}
 import codegen.ir_async_return.{prepareAsyncReturnValuePlanImpl, emitAsyncReturnValueBranchImpl, emitAsyncReturnVoidBranchImpl}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl}
-import codegen.ir_codegen_global_state.{getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl, getCurrentFunctionReturnTypeWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl, getGlobalStructNamesImpl}
+import codegen.ir_codegen_global_state.{getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl, getCurrentFunctionReturnTypeWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl, getGlobalStructNamesImpl, narrowedValueRegWithGlobalStateImpl, narrowPayloadTypeImpl}
 import codegen.ir_codegen_type_state.{mapTypeState, isDataTypeState, getDataTypeSizeState}
 import codegen.ir_function_state.{getCurrentFunctionEmissionStateImpl, currentFunctionRegionSizeBytesImpl, isCurrentFunctionAsyncLoweringImpl, markTailCallPositionImpl}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
@@ -14,7 +14,8 @@ import codegen.ir_stmt_return.{emitErrdeferTempReturnLoadImpl, emitReturnRegionA
 import codegen.ir_assignment_coerce.{coerceOptionStoreValueCoreImpl}
 import codegen.ir_string_emit.{getStringConstantIndexImpl}
 import codegen.ir_function_body.{beginFunctionBodyReturnDeferCleanupImpl, beginFunctionBodyVoidErrdeferCleanupImpl, beginFunctionBodyValueErrdeferCleanupImpl, finishFunctionBodyValueErrdeferCleanupImpl}
-import codegen.ir_autofree_state.{emitOwnedCResourceCleanupState}
+import codegen.ir_autofree_state.{emitOwnedCResourceCleanupState, dropDetachReturnedFieldState, dropStringReturnValueState}
+import codegen.ir_link_gen.{emitLinkPinReleasesForReturn}
 import codegen.ir_variable_gen.{getExprVariableNameImpl}
 
 class ReturnValueResolutionState {
@@ -171,6 +172,7 @@ fun generateReturnStatementState(ctx: CodegenLoweringContext,
 
     if stmt.returnValue.kind == "None" {
         emitOwnedCResourceCleanupState(output, varNames, varRegs, "")
+        emitLinkPinReleasesForReturn(output)
         emitRegionFramesExitAllImpl(output, getFeatureRegBoxImpl())
         let emptyReturnType = mapTypeState(
             getCurrentFunctionReturnTypeWithGlobalStateImpl())
@@ -189,6 +191,7 @@ fun generateReturnStatementState(ctx: CodegenLoweringContext,
         stmt.returnValue.literalValue)
     if charValue != "" {
         emitOwnedCResourceCleanupState(output, varNames, varRegs, "")
+        emitLinkPinReleasesForReturn(output)
         emitRegionFramesExitAllImpl(output, getFeatureRegBoxImpl())
         emitCharLiteralReturnImpl(output, charValue)
         setBlockTerminatedWithGlobalStateImpl(true)
@@ -204,6 +207,15 @@ fun generateReturnStatementState(ctx: CodegenLoweringContext,
     var returnExprType = normalizeIfConditionTypeImpl(stmt.returnValue,
         inferredReturnExprType)
     var returnValueReg = returnValueState.valueReg
+    // FEL-3121: `return x` with x a narrowed `T?` in a function returning T.
+    if narrowPayloadTypeImpl(currentReturnType) == "" {
+        let narrowedReturnReg = narrowedValueRegWithGlobalStateImpl(output,
+            getFeatureRegBoxImpl(), varNames, varRegs, stmt.returnValue)
+        if narrowedReturnReg != "" {
+            returnValueReg = narrowedReturnReg
+            returnExprType = currentReturnType
+        }
+    }
     if llvmType == "i64" and
         not returnValueIsExplicitOptionConstructorImpl(stmt.returnValue) {
         let optionReturnReg = coerceOptionStoreValueCoreImpl(output,
@@ -222,8 +234,13 @@ fun generateReturnStatementState(ctx: CodegenLoweringContext,
         returnedBinding = getExprVariableNameImpl(
             stmt.returnValue.variableName, stmt.returnValue.literalValue)
     }
+    dropDetachReturnedFieldState(ctx, output, stmt.returnValue, varNames)
+    // E6: the caller receives one count of a returned String.
+    returnValueReg = dropStringReturnValueState(output, stmt.returnValue,
+        returnValueReg, returnedBinding, varNames)
     emitOwnedCResourceCleanupState(output, varNames, varRegs,
         returnedBinding)
+    emitLinkPinReleasesForReturn(output)
     var literalBytes = 0
     if isDataTypeState(currentReturnType) and stmt.returnValue.kind == "StructLiteral" {
         literalBytes = getDataTypeSizeState(currentReturnType)

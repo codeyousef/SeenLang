@@ -3,6 +3,8 @@ import codegen.source_coverage_state.{coverSourceStatement}
 
 import parser.real_parser.{BlockNode, ParserExpressionNode, StatementNode}
 import str.string.{StringBuilder}
+import codegen.ir_drop_glue.{dropGlueActive, dropNoteStatementPosition}
+import codegen.ir_autofree_state.{dropLoopEdgeState, dropExprIsPurePlace, dropBeginPlaceOverwriteState, dropFinishPlaceOverwriteState, dropBeginElementOverwriteState, dropFinishElementOverwriteState, dropMoveOutOfExprCtxState, dropDiscardedStatementValueState, dropRewriteDiscardedRemoveState, dropStringStatementMarkState, dropStringStatementEndState, dropStringEnterFunctionState, dropMoveOutOfExprState}
 import codegen.ir_assignment_driver.{generateAssignmentExprState, generateAssignmentStatementState, generateMemberAssignmentState, generateIndexAssignmentState}
 import codegen.ir_block_driver.{generateBlockState}
 import codegen.ir_codegen_state.{getSharedCodegenState}
@@ -19,7 +21,7 @@ import codegen.ir_loop_context.{emitContinueStatementImpl, emitBreakStatementImp
 import codegen.ir_loop_statement_driver.{generateWhileStatementState}
 import codegen.ir_forin_statement_driver.{generateForInStatementState}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
-import codegen.ir_optimization.{getNextRegFn}
+import codegen.ir_optimization.{getNextRegFn, setSafetyLineImpl}
 import codegen.ir_return_statement_driver.{generateReturnStatementState}
 import codegen.ir_stmt_comptime.{classifyComptimeStatementKindImpl, shouldProcessComptimeLetImpl, shouldRegisterComptimeIntValueImpl, shouldRegisterComptimeStringValueImpl, shouldProcessComptimeAssignmentImpl, shouldApplyComptimeAssignmentUpdateImpl, shouldProcessComptimeWhileImpl, shouldContinueComptimeWhileImpl, shouldEmitRuntimeComptimeStatementImpl, resolveComptimeAssignmentTargetImpl, emitComptimeIntNoteImpl, emitComptimeStringNoteImpl, emitComptimeWhileUnrolledNoteImpl, resolveComptimeAssertMessageImpl, emitComptimeAssertFailureNoteImpl, emitComptimeAssertAbortImpl, emitComptimeAssertPassedNoteImpl, classifyComptimeAssertResultImpl, classifyComptimeIfBranchImpl, shouldGenerateComptimeIfThenImpl, shouldGenerateComptimeIfElseImpl, emitComptimeIfBranchNoteImpl, registerComptimeVarState, updateComptimeVarState, registerComptimeStrVarState, evaluateConstExprStrState, evaluateConstExprState}
 import codegen.ir_stmt_defer_driver.{generateDeferredStatement}
@@ -65,6 +67,8 @@ fun generateStatementWithGlobalState(ctx: CodegenLoweringContext,
     varRegs: Array<String>, varTypes: Array<String>,
     stringConstants: Array<String>) r: Void {
 
+    // FEL-3121: runtime safety traps report the enclosing statement's line.
+    if stmt.line > 0 { setSafetyLineImpl(stmt.line) }
     let state = StatementDriverState.new(getFeatureBoundsCheckLabelCountImpl(),
         g_branchesEliminated, g_loopsOptimized, g_reductionChainsDetected,
         g_inductionVarName, getFeatureErrdeferTempAllocaImpl(),
@@ -98,22 +102,66 @@ fun generateExpressionStatementState(ctx: CodegenLoweringContext,
             varRegs, varTypes)
         return
     }
-    if exprStmtAction == 2 {
-        generateMemberAssignmentState(ctx, output, stmt.expression, varNames,
-            varRegs, varTypes)
-        return
-    }
-    if exprStmtAction == 3 {
-        let assignResult = generateIndexAssignmentState(ctx, output,
-            stmt.expression, boundsCheckEnabled,
-            state.boundsCheckLabelCount)
-        state.boundsCheckLabelCount = assignResult.boundsCheckLabelCount
+    if exprStmtAction == 2 or exprStmtAction == 3 {
+        // D1(b): a field or element is an owning place. Its old value is
+        // dropped after the new one is stored, and a named source moves in.
+        var dropOldReg: String = ""
+        var dropPlaceIsPure = false
+        if dropGlueActive() and stmt.expression.operands.length() > 1 {
+            let dropPlace = stmt.expression.operands[0]
+            if exprStmtAction == 2 {
+                dropPlaceIsPure = dropExprIsPurePlace(dropPlace)
+                if dropPlaceIsPure {
+                    dropOldReg = dropBeginPlaceOverwriteState(ctx, dropPlace,
+                        stmt.expression.operands[1], varNames, varTypes)
+                }
+            } else {
+                if dropPlace.operands.length() > 1 {
+                    let dropIndex = dropPlace.operands[1]
+                    if dropExprIsPurePlace(dropPlace.operands[0]) and
+                        (dropIndex.kind == "Literal" or
+                        dropIndex.kind == "Variable" or
+                        dropIndex.kind == "VarExpr") {
+                        dropPlaceIsPure = true
+                    }
+                }
+                if dropPlaceIsPure {
+                    dropOldReg = dropBeginElementOverwriteState(ctx, output,
+                        dropPlace, stmt.expression.operands[1], varNames,
+                        varTypes)
+                }
+            }
+        }
+        if exprStmtAction == 2 {
+            generateMemberAssignmentState(ctx, output, stmt.expression,
+                varNames, varRegs, varTypes)
+        } else {
+            let assignResult = generateIndexAssignmentState(ctx, output,
+                stmt.expression, boundsCheckEnabled,
+                state.boundsCheckLabelCount)
+            state.boundsCheckLabelCount = assignResult.boundsCheckLabelCount
+        }
+        if dropGlueActive() and stmt.expression.operands.length() > 1 {
+            if exprStmtAction == 2 {
+                dropFinishPlaceOverwriteState(ctx, output,
+                    stmt.expression.operands[0], dropOldReg)
+            } else {
+                dropFinishElementOverwriteState(ctx, output,
+                    stmt.expression.operands[0], dropOldReg)
+            }
+            dropMoveOutOfExprCtxState(ctx, output,
+                stmt.expression.operands[1], varNames)
+        }
         return
     }
     emitUnusedResultCallWarningImpl(output, stmt.expression, warnUnusedResult,
         state.tryCatchLabel, getGlobalFuncNamesImpl(),
         getGlobalFuncRetTypesImpl())
-    lowerExpression(ctx, stmt.expression)
+    let discardedExpr = dropRewriteDiscardedRemoveState(ctx, stmt.expression)
+    let discardedValueReg = lowerExpression(ctx, discardedExpr)
+    dropDiscardedStatementValueState(ctx, output, discardedExpr,
+        discardedValueReg, varNames, varTypes,
+        isLoweringBlockTerminated(ctx))
 }
 
 fun generateTryCatchStatementState(ctx: CodegenLoweringContext,
@@ -237,6 +285,7 @@ fun generateParallelForStatementState(ctx: CodegenLoweringContext,
     let inductionSlot = "%pfor.index.addr"
     nestedOutput.append("  " + inductionSlot + " = alloca i64\n")
     nestedOutput.append("  store i64 %0, ptr " + inductionSlot + "\n")
+    dropStringEnterFunctionState(nestedOutput)
     let nestedState = getSharedCodegenState()
     setActiveVarCountWithGlobalStateImpl(storeActiveVariableBindingImpl(
         nestedState.varNames, nestedState.varRegs, nestedState.varTypes,
@@ -447,6 +496,28 @@ fun generateStatementState(ctx: CodegenLoweringContext,
     mlVectorizeThreshold: Int, state: StatementDriverState) r: Void {
 
     coverSourceStatement(output, stmt.line, stmt.column)
+    dropNoteStatementPosition(stmt.line, stmt.column)
+    let stringTempMark = dropStringStatementMarkState()
+    generateStatementDispatchState(ctx, output, stmt, varNames, varRegs,
+        varTypes, stringConstants, deferCount, deferExprs, errdeferCount,
+        errdeferExprs, deadStoreSkipVars, distinctTypeNames,
+        boundsCheckEnabled, warnUnusedResult, mlUnrollThreshold,
+        mlVectorizeThreshold, state)
+    // String temporaries of this statement (ergonomics E6).
+    dropStringStatementEndState(output, stringTempMark,
+        isLoweringBlockTerminated(ctx))
+}
+
+fun generateStatementDispatchState(ctx: CodegenLoweringContext,
+    output: StringBuilder, stmt: StatementNode, varNames: Array<String>,
+    varRegs: Array<String>, varTypes: Array<String>,
+    stringConstants: Array<String>, deferCount: Int,
+    deferExprs: Array<ParserExpressionNode>, errdeferCount: Int,
+    errdeferExprs: Array<ParserExpressionNode>, deadStoreSkipVars: String,
+    distinctTypeNames: String, boundsCheckEnabled: Int,
+    warnUnusedResult: Int, mlUnrollThreshold: Int,
+    mlVectorizeThreshold: Int, state: StatementDriverState) r: Void {
+
     let dispatchAction = planStatementDispatchImpl(stmt.kind)
     if dispatchAction == 1 {
         generateLetStatementState(ctx, output, stmt, varNames, varRegs,
@@ -492,6 +563,7 @@ fun generateStatementState(ctx: CodegenLoweringContext,
         generateRegionStatementState(ctx, output, stmt)
     }
     if dispatchAction == 10 {
+        dropLoopEdgeState(output)
         emitRegionFramesExitLoopImpl(output, getFeatureRegBoxImpl(),
             getCurrentLoopEndLabelWithGlobalStateImpl())
         if emitContinueStatementImpl(output,
@@ -500,6 +572,7 @@ fun generateStatementState(ctx: CodegenLoweringContext,
         }
     }
     if dispatchAction == 11 {
+        dropLoopEdgeState(output)
         emitRegionFramesExitLoopImpl(output, getFeatureRegBoxImpl(),
             getCurrentLoopEndLabelWithGlobalStateImpl())
         if emitBreakStatementImpl(output,

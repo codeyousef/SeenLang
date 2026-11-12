@@ -1,3 +1,5 @@
+import codegen.ir_link_gen.{isLinkTypeName, isLinkableClassName}
+import codegen.ir_decl_registry.{registerFunctionParamDefaultImpl}
 import codegen.ir_dyn_parameter_metadata.{recordPreRegisteredDynParameterImpl}
 ///
 ir_function_param_meta.seen — parameter metadata helpers extracted from
@@ -35,6 +37,13 @@ fun stripFunctionSignatureParameterTypeImpl(typeName: String) r: String {
         strippedTypeName = strippedTypeName.substring(7,
             strippedTypeName.length())
     }
+    // `own` and `ref` are conventions too: the type is what follows.
+    if strippedTypeName.startsWith("own:") {
+        strippedTypeName = strippedTypeName.substring(4, strippedTypeName.length())
+    }
+    if strippedTypeName.startsWith("ref:") {
+        strippedTypeName = strippedTypeName.substring(4, strippedTypeName.length())
+    }
     if strippedTypeName.contains("~default~") {
         let defPos = strippedTypeName.indexOf("~default~", 0)
         strippedTypeName = strippedTypeName.substring(0, defPos)
@@ -57,6 +66,16 @@ fun stripFunctionAllocaParameterTypeImpl(typeName: String,
     if strippedTypeName.startsWith("borrow:") {
         ownershipBox[0] = "borrow"
         strippedTypeName = strippedTypeName.substring(7,
+            strippedTypeName.length())
+    }
+    // `own` consumes like `move`; `ref` lowers like an unannotated handle.
+    if strippedTypeName.startsWith("own:") {
+        ownershipBox[0] = "move"
+        strippedTypeName = strippedTypeName.substring(4,
+            strippedTypeName.length())
+    }
+    if strippedTypeName.startsWith("ref:") {
+        strippedTypeName = strippedTypeName.substring(4,
             strippedTypeName.length())
     }
     if strippedTypeName.contains("~default~") {
@@ -170,24 +189,15 @@ fun buildFunctionParameterDeclsImpl(fn: FunctionNode, noAliasEnabled: Bool,
             typeAliasNames, typeAliasTargets, typeAliasCount, enumTypeNames,
             reprCClassNames)
         let quotedParamArgName = quoteIdentIfNeededImpl(param.name + ".arg")
+        // A @linkable object or a link may be reached through any number
+        // of links: never promise the optimizer it is unaliased (L4).
         paramDecls.push(buildFunctionParameterDeclImpl(paramType,
-            quotedParamArgName, noAliasEnabled))
+            quotedParamArgName, noAliasEnabled and
+            not isLinkTypeName(sigTypeName) and
+            not isLinkableClassName(sigTypeName)))
         paramIdx = paramIdx + 1
     }
     return paramDecls
-}
-
-fun emitBorrowParameterHandleImpl(output: StringBuilder, regBox: Array<Int>,
-    paramName: String, quotedParamArgName: String) r: Void {
-
-    let currentRegion = getNextRegFn(regBox)
-    output.append("  " + currentRegion + " = call ptr @__seen_region_current()\n")
-    let handleReg = getNextRegFn(regBox)
-    output.append("  " + handleReg +
-        " = call i64 @__seen_region_alloc_handle(ptr " + currentRegion +
-        ", ptr %" + quotedParamArgName + ")\n")
-    output.append("  ; borrow handle for " + paramName + " = " +
-        handleReg + "\n")
 }
 
 fun recordPreRegisteredComptimeParameterImpl(fnName: String,
@@ -228,6 +238,12 @@ fun recordPreRegisteredDefaultParameterImpl(implFuncName: String,
         defaultTypeName = defaultTypeName.substring(7,
             defaultTypeName.length())
     }
+    if defaultTypeName.startsWith("own:") {
+        defaultTypeName = defaultTypeName.substring(4, defaultTypeName.length())
+    }
+    if defaultTypeName.startsWith("ref:") {
+        defaultTypeName = defaultTypeName.substring(4, defaultTypeName.length())
+    }
     if defaultTypeName.startsWith("comptime:") {
         defaultTypeName = defaultTypeName.substring(9,
             defaultTypeName.length())
@@ -247,8 +263,8 @@ fun recordPreRegisteredDefaultParameterImpl(implFuncName: String,
         if defTypeName == "%SeenString" {
             defTypeName = "String"
         }
-        funcDefaultsArrBox[0] = funcDefaultsArrBox[0] + implFuncName + ":" +
-            paramIdx.toString() + ":" + defValue + ":" + defTypeName + "|"
+        registerFunctionParamDefaultImpl(implFuncName, paramIdx, defValue,
+            defTypeName)
     }
 }
 
@@ -272,6 +288,12 @@ fun preRegisterFunctionParametersImpl(fn: FunctionNode, implFuncName: String,
         }
         if preTypeName.startsWith("borrow:") {
             preTypeName = preTypeName.substring(7, preTypeName.length())
+        }
+        if preTypeName.startsWith("own:") {
+            preTypeName = preTypeName.substring(4, preTypeName.length())
+        }
+        if preTypeName.startsWith("ref:") {
+            preTypeName = preTypeName.substring(4, preTypeName.length())
         }
         let effectivePreTypeName =
             recordPreRegisteredComptimeParameterImpl(fn.name, param.name,
@@ -323,10 +345,6 @@ fun emitFunctionParameterAllocasImpl(output: StringBuilder, regBox: Array<Int>,
         storeFunctionBindingImpl(varNames, varRegs, varTypes,
             activeVarCountBox, param.name, paramStorageReg,
             semanticSeenTypeName)
-        if paramOwnership == "borrow" {
-            emitBorrowParameterHandleImpl(output, regBox, param.name,
-                quotedParamArgName)
-        }
         paramIdx = paramIdx + 1
     }
 }

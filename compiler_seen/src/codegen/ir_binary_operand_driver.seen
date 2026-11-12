@@ -9,6 +9,7 @@ import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpressionInto,
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_string_concat_emit.{exprHasStringConcatMarkerImpl, coerceStringConcatPieceRegImpl}
 import codegen.ir_variable_driver.{generateVariableState}
+import codegen.ir_autofree_state.{dropStringNoteFreshPieceState}
 
 fun lowerBinaryOperandState(ctx: CodegenLoweringContext,
     output: StringBuilder, expr: ParserExpressionNode,
@@ -72,9 +73,16 @@ fun generateFlattenedStringConcatState(ctx: CodegenLoweringContext,
             varNames, varRegs, varTypes, stringConstants)
         let pieceStrReg = coerceStringConcatPieceRegImpl(output,
             getFeatureRegBoxImpl(), pieceReg, pieceTypes[pieceIdx])
+        if pieceStrReg != pieceReg {
+            // A converted piece is a fresh String (E6).
+            dropStringNoteFreshPieceState(output, pieceStrReg)
+        }
         if pieceIdx == 0 {
             resultReg = pieceStrReg
         } else {
+            if pieceIdx > 1 {
+                dropStringNoteFreshPieceState(output, resultReg)
+            }
             let concatReg = getNextRegFn(getFeatureRegBoxImpl())
             output.append("  " + concatReg +
                 " = call %SeenString @seen_str_concat_ss(%SeenString " +

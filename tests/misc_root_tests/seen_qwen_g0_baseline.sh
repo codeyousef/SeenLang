@@ -74,7 +74,8 @@ BASE002=$(run_probe BASE-002 env SEEN_BIN="$SEEN_BIN" \
 BASE003=$(run_probe BASE-003 "$ROOT_DIR/tests/misc_root_tests/seen_owned_resource_contract.sh")
 BASE004=$(run_probe BASE-004 "$ROOT_DIR/tests/misc_root_tests/seen_qwen_mapped_file_large.sh")
 BASE005=$BASE002
-BASE006=$(run_probe BASE-006 "$ROOT_DIR/tests/misc_root_tests/seen_release_optimization_contract.sh")
+BASE006=$(run_probe BASE-006 env COMPILER="$SEEN_BIN" \
+    "$ROOT_DIR/tests/misc_root_tests/test_pgo.sh")
 BASE007=$(run_probe BASE-007 python3 "$ROOT_DIR/scripts/check_qwen_contracts.py" \
     --schema-dir "$ROOT_DIR/schemas/qwen" --document \
     "$ROOT_DIR/schemas/qwen/qwen-model-lock.schema.json" \

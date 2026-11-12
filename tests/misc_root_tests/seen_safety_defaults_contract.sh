@@ -1,0 +1,322 @@
+#!/usr/bin/env bash
+# FEL-3121: null safety is on by default and integer overflow is defined.
+#
+# User programs must stop with a message and a source location when a null
+# object handle is dereferenced (field access, method call, indexing), wrap on
+# integer overflow at the default -O3 pipeline, stop on division by zero, and
+# There is no opt-out: `--null-safety` is an accepted no-op and
+# `--panic-on-overflow` turns overflow into a trap. At compile time, null is
+# only a value of `T?`, a `T?` must be checked before use (smart casts, `?.`,
+# `?:`), and a local must be assigned on every path before it is read. The
+# run-time null trap is the defence for code the checker does not cover yet;
+# its fixtures live in the repository's unmigrated test tree on purpose.
+set -euo pipefail
+
+ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
+SCOPE=seen-safety-defaults
+COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
+
+if [ "${SEEN_CAPPED_REGRESSION_ACTIVE:-0}" != 1 ]; then
+    exec bash "$CAPPED_ENTRY" "$SCOPE" --compiler "$COMPILER" -- bash "$0"
+fi
+bash "$CAPPED_ENTRY" --verify-active "$SCOPE" --compiler "$COMPILER"
+COMPILER="${SEEN_CAPPED_REGRESSION_COMPILER:-$COMPILER}"
+ATTESTED_SEEN="${SEEN_ATTESTED_COMPILER_RUNNER:?}"
+FIXTURES="$ROOT_DIR/tests/fixtures/fel-3121"
+WORK_DIR="$(mktemp -d "$SEEN_ARTIFACT_ROOT/safety-defaults.XXXXXX")"
+
+cleanup() {
+    local status=$?
+    case "$WORK_DIR" in
+        "$SEEN_ARTIFACT_ROOT"/safety-defaults.*)
+            if [ "$status" -eq 0 ] && [ -z "${SEEN_KEEP_TMP:-}" ]; then
+                [ -d "$WORK_DIR" ] && [ ! -L "$WORK_DIR" ] &&
+                    rm -rf -- "$WORK_DIR"
+            else
+                echo "Preserved safety-defaults artifacts: $WORK_DIR" >&2
+            fi
+            ;;
+        *) status=1 ;;
+    esac
+    exit "$status"
+}
+trap cleanup EXIT
+
+fail() {
+    echo "FAIL: FEL-3121 safety defaults: $*" >&2
+    exit 1
+}
+
+# Fixtures under strict/ and the p2 test follow all 0.23 rules; the others are
+# pre-0.23 programs that exercise the run-time traps, compiled under the
+# repository's temporary unmigrated-test switch (FEL-3125).
+migration_switch() {
+    case "$1" in
+        strict/*|../../p2/*) echo 0 ;;
+        *) echo 1 ;;
+    esac
+}
+
+# compile <name> <output-tag> [compiler flags...]
+compile() {
+    local name=$1 tag=$2
+    shift 2
+    if ! SEEN_INTERNAL_UNMIGRATED_TESTS=$(migration_switch "$name") \
+        timeout --foreground --kill-after=10s 600s \
+        bash "$ATTESTED_SEEN" "$COMPILER" compile "$FIXTURES/$name.seen" \
+        "$WORK_DIR/$tag" --no-cache "$@" >"$WORK_DIR/$tag.compile.log" 2>&1; then
+        tail -n 60 "$WORK_DIR/$tag.compile.log" >&2
+        fail "$name did not compile ($*)"
+    fi
+}
+
+# run <output-tag>: records stdout, stderr and the exit status.
+run() {
+    local tag=$1 status=0
+    timeout --foreground --kill-after=5s 60s "$WORK_DIR/$tag" \
+        >"$WORK_DIR/$tag.out" 2>"$WORK_DIR/$tag.err" || status=$?
+    echo "$status" >"$WORK_DIR/$tag.status"
+}
+
+expect_out() {
+    grep -Fxq -- "$2" "$WORK_DIR/$1.out" ||
+        { cat "$WORK_DIR/$1.out" "$WORK_DIR/$1.err" >&2
+          fail "$1: missing output line: $2"; }
+}
+
+refuse_out() {
+    if grep -Fq -- "$2" "$WORK_DIR/$1.out"; then
+        cat "$WORK_DIR/$1.out" >&2
+        fail "$1: continued past the trap: $2"
+    fi
+}
+
+# expect_trap <output-tag> <stderr text>: aborted with the message.
+expect_trap() {
+    local tag=$1 text=$2 status
+    status=$(cat "$WORK_DIR/$tag.status")
+    grep -Fq -- "$text" "$WORK_DIR/$tag.err" ||
+        { cat "$WORK_DIR/$tag.out" "$WORK_DIR/$tag.err" >&2
+          fail "$tag: expected trap message: $text (exit $status)"; }
+    [ "$status" -eq 134 ] || fail "$tag: expected abort status 134, got $status"
+}
+
+# expect_rejected <name> <diagnostic code>: the compiler refuses the program.
+expect_rejected() {
+    local name=$1 code=$2
+    if SEEN_INTERNAL_UNMIGRATED_TESTS=$(migration_switch "$name") \
+        timeout --foreground --kill-after=10s 600s \
+        bash "$ATTESTED_SEEN" "$COMPILER" compile "$FIXTURES/$name.seen" \
+        "$WORK_DIR/$name" --no-cache >"$WORK_DIR/$name.compile.log" 2>&1; then
+        fail "$name compiled, expected $code"
+    fi
+    grep -Fq -- "$code" "$WORK_DIR/$name.compile.log" ||
+        { tail -n 40 "$WORK_DIR/$name.compile.log" >&2
+          fail "$name: rejected without $code"; }
+    [ ! -e "$WORK_DIR/$name" ] || fail "$name: rejected program left a binary"
+}
+
+# --- Null dereference traps by default -----------------------------------
+compile null_field null_field
+run null_field
+expect_out null_field "present balance: 40"
+expect_out null_field "before null field access"
+refuse_out null_field "after null field access"
+expect_trap null_field \
+    "PANIC: null dereference: field access on a null object at seenlang/tests/fixtures/fel-3121/null_field.seen:24"
+
+compile null_method null_method
+run null_method
+expect_out null_method "live bump: 11"
+expect_out null_method "before null method call"
+refuse_out null_method "after null method call"
+expect_trap null_method \
+    "PANIC: null dereference: method call on a null object at seenlang/tests/fixtures/fel-3121/null_method.seen:32"
+
+compile null_index null_index
+run null_index
+expect_out null_index "head value: 3"
+expect_out null_index "real element: 11"
+expect_out null_index "before null indexing"
+refuse_out null_index "after null indexing"
+expect_trap null_index \
+    "PANIC: null dereference: indexing on a null object at seenlang/tests/fixtures/fel-3121/null_index.seen:31"
+
+compile null_chain null_chain
+run null_chain
+expect_out null_chain "second: 2"
+refuse_out null_chain "after null chain"
+expect_trap null_chain \
+    "PANIC: null dereference: field access on a null object at seenlang/tests/fixtures/fel-3121/null_chain.seen:12"
+
+# --- The old flag is an accepted no-op; the release pipeline traps too -----
+compile null_field null_field_flag --null-safety --release
+run null_field_flag
+expect_out null_field_flag "present balance: 40"
+refuse_out null_field_flag "after null field access"
+expect_trap null_field_flag \
+    "PANIC: null dereference: field access on a null object at seenlang/tests/fixtures/fel-3121/null_field.seen:24"
+
+# --- Integer overflow wraps deterministically at -O3 ----------------------
+compile overflow_wrap overflow_wrap
+run overflow_wrap
+[ "$(cat "$WORK_DIR/overflow_wrap.status")" -eq 0 ] ||
+    { cat "$WORK_DIR/overflow_wrap.err" >&2; fail "overflow_wrap did not exit 0"; }
+expect_out overflow_wrap "min: -9223372036854775808"
+expect_out overflow_wrap "steps until wrap: 6"
+expect_out overflow_wrap "negation class: 1"
+expect_out overflow_wrap "negated min: -9223372036854775808"
+expect_out overflow_wrap "abs of min is negative: yes"
+expect_out overflow_wrap "max + 1 < max: yes"
+expect_out overflow_wrap "scale twice: 12884901888"
+expect_out overflow_wrap "count down: 5"
+expect_out overflow_wrap "min / -1: -9223372036854775808"
+expect_out overflow_wrap "min % -1: 0"
+expect_out overflow_wrap "max * 2: -2"
+expect_out overflow_wrap "min - 1: 9223372036854775807"
+
+# The release pipeline must agree with the default one.
+compile overflow_wrap overflow_wrap_release --release
+run overflow_wrap_release
+cmp -s "$WORK_DIR/overflow_wrap.out" "$WORK_DIR/overflow_wrap_release.out" ||
+    { diff "$WORK_DIR/overflow_wrap.out" "$WORK_DIR/overflow_wrap_release.out" >&2 || true
+      fail "release build wraps differently from the default build"; }
+
+# --- --panic-on-overflow traps -------------------------------------------
+compile overflow_panic overflow_panic --panic-on-overflow
+run overflow_panic
+expect_out overflow_panic "before overflow"
+refuse_out overflow_panic "after overflow"
+expect_trap overflow_panic "PANIC: integer overflow in add"
+
+compile overflow_panic overflow_panic_default
+run overflow_panic_default
+expect_out overflow_panic_default "steps: 6"
+expect_out overflow_panic_default "after overflow"
+
+# --- Division by zero traps ----------------------------------------------
+compile div_zero div_zero
+run div_zero
+expect_out div_zero "ratio: 25"
+expect_out div_zero "remainder: 2"
+expect_out div_zero "before division by zero"
+refuse_out div_zero "after division by zero"
+expect_trap div_zero "PANIC: integer division by zero at seenlang/tests/fixtures/fel-3121/div_zero.seen:3"
+
+# --- Compile-time rejections ---------------------------------------------
+# expect_rejections <name> <code> <count>: every line marked BAD is reported.
+expect_rejections() {
+    local name=$1 code=$2 expected=$3 found
+    expect_rejected "strict/$name" "$code"
+    found=$(grep -c -- "$code" "$WORK_DIR/strict/$name.compile.log" || true)
+    [ "$found" -ge "$expected" ] ||
+        { cat "$WORK_DIR/strict/$name.compile.log" >&2
+          fail "$name: expected $expected $code diagnostics, found $found"; }
+}
+mkdir -p "$WORK_DIR/strict"
+expect_rejections nullable_unchecked E_NULLABLE_UNCHECKED 1
+grep -Fq "'found' has type" "$WORK_DIR/strict/nullable_unchecked.compile.log" ||
+    fail "nullable diagnostic does not name the binding"
+expect_rejections null_not_allowed E_NULL_NOT_ALLOWED 6
+expect_rejections nullable_misuse E_NULLABLE_UNCHECKED 7
+grep -Fq "copy it to a local" "$WORK_DIR/strict/nullable_misuse.compile.log" ||
+    fail "nullable field-chain diagnostic lacks its hint"
+expect_rejections uninit_read E_UNINITIALIZED_READ 1
+grep -Fq "'total' may be read before it is assigned" "$WORK_DIR/strict/uninit_read.compile.log" ||
+    fail "definite-assignment diagnostic does not name the local"
+expect_rejections uninit_paths E_UNINITIALIZED_READ 4
+
+# --- Accepted forms ---------------------------------------------------------
+compile strict/smart_cast smart_cast
+run smart_cast
+[ "$(cat "$WORK_DIR/smart_cast.status")" -eq 0 ] ||
+    { cat "$WORK_DIR/smart_cast.out" "$WORK_DIR/smart_cast.err" >&2; fail "smart_cast did not exit 0"; }
+expect_out smart_cast "sum: 60"
+expect_out smart_cast "sum empty: 0"
+expect_out smart_cast "first: 30 -1"
+expect_out smart_cast "safe some: 9"
+expect_out smart_cast "safe none: 0"
+expect_out smart_cast "elvis: 30"
+expect_out smart_cast "elvis kept: 9"
+expect_out smart_cast "unwrap or self: 10 9"
+expect_out smart_cast "describe: node 9 9 / none"
+expect_out smart_cast "holder: 20"
+expect_out smart_cast "reset: null"
+expect_out smart_cast "reset: none"
+expect_out smart_cast "passed null: -1"
+expect_out smart_cast "returned null: none"
+expect_out smart_cast "field null: none"
+expect_out smart_cast "PASS: smart casts"
+
+compile strict/uninit_ok uninit_ok
+run uninit_ok
+expect_out uninit_ok "both: 1 2"
+expect_out uninit_ok "early: 8 -1"
+expect_out uninit_ok "forever: 8"
+expect_out uninit_ok "nested: both a none"
+expect_out uninit_ok "PASS: definite assignment"
+
+# --- --panic-on-overflow coverage ------------------------------------------
+compile strict/overflow_cover overflow_cover --panic-on-overflow
+for case_name in neg abs shl i32 u8; do
+    status=0
+    timeout --foreground --kill-after=5s 60s "$WORK_DIR/overflow_cover" "$case_name" \
+        >"$WORK_DIR/overflow_$case_name.out" 2>"$WORK_DIR/overflow_$case_name.err" || status=$?
+    [ "$status" -eq 134 ] ||
+        { cat "$WORK_DIR/overflow_$case_name.out" "$WORK_DIR/overflow_$case_name.err" >&2
+          fail "--panic-on-overflow did not trap for $case_name (exit $status)"; }
+    if grep -Fq "done: $case_name" "$WORK_DIR/overflow_$case_name.out"; then
+        fail "--panic-on-overflow continued after $case_name"
+    fi
+done
+grep -Fq "PANIC: integer overflow in neg" "$WORK_DIR/overflow_neg.err" || fail "neg trap message"
+grep -Fq "PANIC: integer overflow in abs" "$WORK_DIR/overflow_abs.err" || fail "abs trap message"
+grep -Fq "PANIC: shift amount out of range" "$WORK_DIR/overflow_shl.err" || fail "shift trap message"
+grep -Fq "PANIC: integer overflow in add" "$WORK_DIR/overflow_i32.err" || fail "Int32 trap message"
+grep -Fq "PANIC: integer overflow in sub" "$WORK_DIR/overflow_u8.err" || fail "UInt8 trap message"
+# Without the flag the same operations wrap (shift counts are masked).
+compile strict/overflow_cover overflow_wraps
+for case_name in neg abs shl i32 u8; do
+    timeout --foreground --kill-after=5s 60s "$WORK_DIR/overflow_wraps" "$case_name" \
+        >"$WORK_DIR/wraps_$case_name.out" 2>&1 ||
+        { cat "$WORK_DIR/wraps_$case_name.out" >&2; fail "$case_name trapped without the flag"; }
+done
+expect_out wraps_neg "neg: -9223372036854775808"
+expect_out wraps_abs "abs: -9223372036854775808"
+expect_out wraps_shl "shl: 64"
+expect_out wraps_i32 "i32: -2147483296"
+expect_out wraps_u8 "u8: 254"
+
+# A `T?` result that is either a stored object or null.
+compile strict/nullable_lookup nullable_lookup
+run nullable_lookup
+expect_out nullable_lookup "found: bob 6"
+expect_out nullable_lookup "missing: null"
+expect_out nullable_lookup "chosen: guest"
+expect_out nullable_lookup "visits: 3"
+expect_out nullable_lookup "stored: 6"
+
+# --- Corpus regressions ------------------------------------------------------
+# A class field holding null, read into a local and compared with null.
+compile legacy/tree_parent_pointers tree_legacy
+run tree_legacy
+expect_out tree_legacy "checksum=130294287"
+compile strict/tree_parent_pointers tree_strict
+run tree_strict
+expect_out tree_strict "checksum=130294287"
+# A field assignment through an element of an array literal of objects.
+compile strict/array_literal_fields array_literal
+run array_literal
+expect_out array_literal "hits: 5 7 2"
+expect_out array_literal "text: off"
+expect_out array_literal "total: 25"
+
+compile ../../p2/test_null_safety p2_null_safety
+run p2_null_safety
+[ "$(cat "$WORK_DIR/p2_null_safety.status")" -eq 0 ] ||
+    { cat "$WORK_DIR/p2_null_safety.out" "$WORK_DIR/p2_null_safety.err" >&2
+      fail "tests/p2/test_null_safety.seen did not exit 0"; }
+expect_out p2_null_safety "PASS: null_safety"
+
+echo "PASS: FEL-3121 null traps, defined overflow, division and initialization defaults"

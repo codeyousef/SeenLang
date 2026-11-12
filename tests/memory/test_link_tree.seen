@@ -1,0 +1,108 @@
+// Tree with parent pointers: every widget owns its children and holds a link
+// to its parent. Walks go both ways.
+import memory.link.{linkLiveCount}
+
+@linkable
+class Widget {
+    var id: Int
+    var total: Int
+    var parent: Link<Widget>?
+    var children: Array<Widget>
+
+    fun addChild(child: Widget) r: Void {
+        child.parent = link(this)
+        this.children.push(child)
+    }
+
+    fun depth() r: Int {
+        var d = 0
+        var p = this.parent
+        while p != null {
+            d = d + 1
+            p = p.parent
+        }
+        return d
+    }
+
+    // Adds `amount` to this widget and every ancestor.
+    fun bubble(amount: Int) r: Void {
+        this.total = this.total + amount
+        var p = this.parent
+        while p != null {
+            p.total = p.total + amount
+            p = p.parent
+        }
+    }
+
+    // Identifier of the root, found through the parent links.
+    fun rootId() r: Int {
+        var top = link(this)
+        while top.parent != null {
+            top = top.parent
+        }
+        return top.id
+    }
+}
+
+fun makeWidget(id: Int) r: Widget {
+    return Widget{ id: id, total: 0, parent: null, children: Array<Widget>() }
+}
+
+fun subtreeSum(w: Widget) r: Int {
+    var sum = w.id * (w.depth() + 1)
+    for c in w.children {
+        sum = sum + subtreeSum(c)
+    }
+    return sum
+}
+
+fun main() r: Int {
+    let baseline = linkLiveCount()
+    let root = makeWidget(1)
+    let all = Array<Link<Widget>>()
+    all.push(link(root))
+    var id = 2
+    while id <= 15 {
+        // Widget `id` becomes a child of widget `id / 2`: a complete binary
+        // tree, attached through links to widgets created earlier.
+        let child = makeWidget(id)
+        all.push(link(child))
+        all[id / 2 - 1].addChild(child)
+        id = id + 1
+    }
+
+    var depths = 0
+    var roots = 0
+    for w in all {
+        depths = depths + w.depth() * w.id
+        roots = roots + w.rootId()
+        w.bubble(w.id)
+    }
+    let sum = subtreeSum(root)
+    let live = linkLiveCount() - baseline
+    let leaf = all[14]
+    let leafParent = leaf.parent.id
+    let rootTotal = root.total
+    println("depths={depths} roots={roots} rootTotal={rootTotal} sum={sum} live={live} leafParent={leafParent}")
+
+    // Dropping the root drops the children it owns, and theirs: every link
+    // into the tree becomes stale.
+    root.free()
+    let leaked = linkLiveCount() - baseline
+    var stale = 0
+    for w in all {
+        if not w.isAlive() {
+            stale = stale + 1
+        }
+    }
+    all.free()
+
+    let checksum = depths * 1000 + roots * 100 + rootTotal * 10 + sum + leafParent
+    println("checksum={checksum} stale={stale}")
+    if checksum == 328152 and live == 15 and leaked == 0 and stale == 15 {
+        println("PASS")
+        return 0
+    }
+    println("FAIL")
+    return 1
+}

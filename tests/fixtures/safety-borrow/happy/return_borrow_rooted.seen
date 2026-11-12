@@ -1,0 +1,55 @@
+// EXPECT-OUTPUT: first=1 best=300 count=4
+// Rule B4: a borrow result rooted in the receiver or in a borrow parameter.
+class Account {
+    var id: Int
+    var balance: Int
+}
+
+class Bank {
+    var name: String
+    var accounts: Array<Account>
+    var audit: Array<Int>
+}
+
+fun makeBank() r: Bank {
+    let accounts = Array<Account>()
+    accounts.push(Account{id: 1, balance: 100})
+    accounts.push(Account{id: 2, balance: 200})
+    accounts.push(Account{id: 3, balance: 300})
+    return Bank{name: "main", accounts: accounts, audit: Array<Int>()}
+}
+
+class Branch {
+    var bank: Bank
+
+    fun vault(borrow this) r: borrow Bank {
+        return this.bank
+    }
+
+    fun grow(ref this) r: Void {
+        this.bank.accounts.push(Account{id: 4, balance: 1})
+    }
+}
+
+fun richest(borrow accounts: Array<Account>) r: borrow Account {
+    var best = 0
+    var i = 1
+    while i < accounts.length() {
+        if accounts[i].balance > accounts[best].balance {
+            best = i
+        }
+        i = i + 1
+    }
+    return accounts[best]
+}
+
+fun main() r: Int {
+    let branch = Branch{bank: makeBank()}
+    let first = branch.vault().accounts[0]
+    let firstId = first.id
+    let best = richest(branch.vault().accounts)
+    let bestBalance = best.balance
+    branch.grow()
+    println("first={firstId} best={bestBalance} count={branch.vault().accounts.length()}")
+    return 0
+}

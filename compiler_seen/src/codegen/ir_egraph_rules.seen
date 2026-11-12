@@ -1,5 +1,7 @@
 // ir_egraph_rules.seen - E-graph peephole action selection.
 
+import codegen.ir_optimization.{fpFastEnabledImpl}
+
 ///
 --- E-graph consolidated peephole lookup ---
 Returns an action string for integer binary operations:
@@ -148,11 +150,37 @@ fun egraphSelfComparison(op: String) r: String {
     return ""
 }
 
+// Rewrites that are exact under IEEE 754 for every input, including NaN,
+// infinities and signed zero. `x + 0.0`, `x * 0.0` and `0.0 - x` are not.
+fun egraphLookupFloatStrict(op: String, leftLitVal: String, rightLitVal: String, leftIsLit: Bool, rightIsLit: Bool) r: String {
+    if op == "-" {
+        if rightIsLit and rightLitVal == "0.0" { return "identity_left" }
+    }
+    if op == "*" {
+        if rightIsLit and rightLitVal == "1.0" { return "identity_left" }
+        if leftIsLit and leftLitVal == "1.0" { return "identity_right" }
+        if rightIsLit and rightLitVal == "2.0" { return "fadd_self" }
+    }
+    if op == "/" {
+        if rightIsLit and rightLitVal == "1.0" { return "identity_left" }
+        if rightIsLit and rightLitVal == "2.0" { return "fmul_half" }
+        if rightIsLit and rightLitVal == "4.0" { return "fmul_quarter" }
+        if rightIsLit and rightLitVal == "8.0" { return "fmul_eighth" }
+        if rightIsLit and rightLitVal == "16.0" { return "fmul_sixteenth" }
+        if rightIsLit and rightLitVal == "0.5" { return "fadd_self" }
+    }
+    return ""
+}
+
 ///
 Float-specific e-graph lookup.
 Returns action string (same convention as egraphLookup).
 ///
 fun egraphLookupFloat(op: String, leftLitVal: String, rightLitVal: String, leftIsLit: Bool, rightIsLit: Bool) r: String {
+    if not fpFastEnabledImpl() {
+        return egraphLookupFloatStrict(op, leftLitVal, rightLitVal, leftIsLit,
+            rightIsLit)
+    }
     if op == "+" {
         if rightIsLit and (rightLitVal == "0.0" or rightLitVal == "0") { return "identity_left" }
         if leftIsLit and (leftLitVal == "0.0" or leftLitVal == "0") { return "identity_right" }

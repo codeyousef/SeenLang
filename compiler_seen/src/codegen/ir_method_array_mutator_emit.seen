@@ -1,6 +1,7 @@
 // ir_method_array_mutator_emit.seen - array mutator emission helpers.
 
 import str.string.{StringBuilder}
+import codegen.source_coverage_state.{boundsSiteChecksEnabled, emitBoundsSiteArrayGuard, emitBoundsSiteFailBranch}
 import codegen.ir_optimization.{getNextRegFn, getNextBlockFn}
 import codegen.ir_array_scalar_emit.{emitArrayBooleanPushImpl}
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl}
@@ -326,35 +327,60 @@ fun emitArrayPopMutationImpl(output: StringBuilder, regBox: Array<Int>,
     return popResultReg
 }
 
+// Element storage type for swap: elements are swapped at their own stride.
+fun arraySwapElementLlvmTypeImpl(receiverType: String) r: String {
+    if not receiverType.startsWith("Array<") or not receiverType.endsWith(">") { return "i64" }
+    let element = receiverType.substring(6, receiverType.length() - 1)
+    if element == "String" { return "%SeenString" }
+    if element == "Float" { return "double" }
+    if isFixedWidthScalarTypeImpl(element) { return getFixedWidthScalarLlvmTypeImpl(element) }
+    return "i64"
+}
+
 fun emitArraySwapMutationImpl(output: StringBuilder, regBox: Array<Int>,
-    arrayPtrReg: String, idxAReg: String, idxBReg: String) r: String {
+    arrayPtrReg: String, idxAReg: String, idxBReg: String,
+    receiverType: String, snapshotLen: String, snapshotData: String) r: String {
 
     if arrayPtrReg == "" {
         return ""
     }
-    let dataPPReg = getNextRegFn(regBox)
-    output.append("  " + dataPPReg +
-        " = getelementptr inbounds %SeenArray, ptr " + arrayPtrReg +
-        ", i32 0, i32 3\n")
-    let dataPReg = getNextRegFn(regBox)
-    output.append("  " + dataPReg + " = load ptr, ptr " + dataPPReg +
-        ", !tbaa !104\n")
+    let elementLlvm = arraySwapElementLlvmTypeImpl(receiverType)
+    var tbaa: String = ""
+    if elementLlvm == "i64" { tbaa = ", !tbaa !105" }
+    var dataPReg: String = snapshotData
+    if boundsSiteChecksEnabled() and snapshotLen != "" {
+        // Loop snapshot: the array cannot be resized inside this loop.
+        emitBoundsSiteFailBranch(output, regBox, idxAReg, snapshotLen)
+        emitBoundsSiteFailBranch(output, regBox, idxBReg, snapshotLen)
+    } else if boundsSiteChecksEnabled() {
+        emitBoundsSiteArrayGuard(output, regBox, arrayPtrReg, idxAReg)
+        emitBoundsSiteArrayGuard(output, regBox, arrayPtrReg, idxBReg)
+    }
+    if dataPReg == "" {
+        let dataPPReg = getNextRegFn(regBox)
+        output.append("  " + dataPPReg +
+            " = getelementptr inbounds %SeenArray, ptr " + arrayPtrReg +
+            ", i32 0, i32 3\n")
+        dataPReg = getNextRegFn(regBox)
+        output.append("  " + dataPReg + " = load ptr, ptr " + dataPPReg +
+            ", !tbaa !104\n")
+    }
     let elemAPtrReg = getNextRegFn(regBox)
-    output.append("  " + elemAPtrReg + " = getelementptr inbounds i64, ptr "
+    output.append("  " + elemAPtrReg + " = getelementptr inbounds " + elementLlvm + ", ptr "
         + dataPReg + ", i64 " + idxAReg + "\n")
     let elemBPtrReg = getNextRegFn(regBox)
-    output.append("  " + elemBPtrReg + " = getelementptr inbounds i64, ptr "
+    output.append("  " + elemBPtrReg + " = getelementptr inbounds " + elementLlvm + ", ptr "
         + dataPReg + ", i64 " + idxBReg + "\n")
     let valAReg = getNextRegFn(regBox)
-    output.append("  " + valAReg + " = load i64, ptr " + elemAPtrReg +
-        ", align 8, !tbaa !105\n")
+    output.append("  " + valAReg + " = load " + elementLlvm + ", ptr " + elemAPtrReg +
+        tbaa + "\n")
     let valBReg = getNextRegFn(regBox)
-    output.append("  " + valBReg + " = load i64, ptr " + elemBPtrReg +
-        ", align 8, !tbaa !105\n")
-    output.append("  store i64 " + valBReg + ", ptr " + elemAPtrReg +
-        ", align 8, !tbaa !105\n")
-    output.append("  store i64 " + valAReg + ", ptr " + elemBPtrReg +
-        ", align 8, !tbaa !105\n")
+    output.append("  " + valBReg + " = load " + elementLlvm + ", ptr " + elemBPtrReg +
+        tbaa + "\n")
+    output.append("  store " + elementLlvm + " " + valBReg + ", ptr " + elemAPtrReg +
+        tbaa + "\n")
+    output.append("  store " + elementLlvm + " " + valAReg + ", ptr " + elemBPtrReg +
+        tbaa + "\n")
     return "0"
 }
 
@@ -386,7 +412,8 @@ fun emitClassFreeMutationImpl(output: StringBuilder, regBox: Array<Int>,
         output.append("  " + valReg + " = load i64, ptr " + valueSlotReg + "\n")
         let ptrReg = getNextRegFn(regBox)
         output.append("  " + ptrReg + " = inttoptr i64 " + valReg + " to ptr\n")
-        output.append("  call void @free(ptr " + ptrReg + ")\n")
+        output.append("  call void @seen_checked_free(ptr " + ptrReg +
+            ", i64 0)\n")
     }
     return "0"
 }
@@ -428,10 +455,11 @@ fun emitPreparedArrayPopMutatorImpl(output: StringBuilder,
 
 fun emitPreparedArraySwapMutatorImpl(output: StringBuilder,
     regBox: Array<Int>, arrayPtrReg: String, idxAReg: String,
-    idxBReg: String) r: String {
+    idxBReg: String, receiverType: String, snapshotLen: String,
+    snapshotData: String) r: String {
 
     return emitArraySwapMutationImpl(output, regBox, arrayPtrReg, idxAReg,
-        idxBReg)
+        idxBReg, receiverType, snapshotLen, snapshotData)
 }
 
 fun emitPreparedClassFreeMutatorImpl(output: StringBuilder,
@@ -587,7 +615,8 @@ fun emitPreparedArrayPopMutatorMethodStateImpl(output: StringBuilder,
 
 fun emitPreparedArraySwapMutatorMethodStateImpl(output: StringBuilder,
     regBox: Array<Int>, arrayPtrReg: String, receiverReg: String,
-    idxAReg: String, idxBReg: String) r: String {
+    idxAReg: String, idxBReg: String, receiverType: String,
+    snapshotLen: String, snapshotData: String) r: String {
 
     var resolvedArrayPtrReg = arrayPtrReg
     let swapPointerPlan = planArrayMutatorFallbackPointerImpl(
@@ -597,7 +626,8 @@ fun emitPreparedArraySwapMutatorMethodStateImpl(output: StringBuilder,
     }
     if swapPointerPlan.shouldEmitWithPointer {
         return emitPreparedArraySwapMutatorImpl(output, regBox,
-            resolvedArrayPtrReg, idxAReg, idxBReg)
+            resolvedArrayPtrReg, idxAReg, idxBReg, receiverType, snapshotLen,
+            snapshotData)
     }
     return ""
 }

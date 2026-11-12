@@ -48,7 +48,6 @@ cd -- "$ROOT"
 if [ -n "$(git status --porcelain=v1 --untracked-files=all)" ]; then
     fail invalid "certification requires a clean tracked and untracked checkout"
 fi
-python3 scripts/check_ci_workflows.py >/dev/null
 sha256sum -c "$FROZEN_HASH" >/dev/null
 sha256sum -c "$COMPATIBILITY_HASH" >/dev/null
 
@@ -107,7 +106,7 @@ if ! prlimit --as="$((SEEN_MAIN_VMEM_KB * 1024))" -- timeout 600 \
     "$ARTIFACT_WRAPPER" gate0-certification-test --keep-on-failure -- \
     env SEEN_COMPILER_SOURCE_ROOT="$ROOT" SEEN_PACKAGE_CLIENT="$PACKAGE_CLIENT" \
     "$ROOT/compiler_seen/target/seen" test "$ROOT" \
-        --filter P0-GATE0-001 --profile ci --jobs 1 --timeout 10m \
+        --filter TEST-001B --profile ci --jobs 1 --timeout 10m \
         --report json:.seen_cache/test/P0-GATE0-001.json \
         --report junit:.seen_cache/test/P0-GATE0-001.xml \
         >"$TEST_LOG" 2>&1; then

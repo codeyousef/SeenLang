@@ -4,48 +4,1690 @@
 // Contract: every entry point emits nothing unless dropGlueActive() is true,
 // so programs with unmigrated modules keep today's IR byte for byte. Handles are i64 slots;
 // a moved slot holds 0 and a drop is "if slot != 0 then call glue" (D3).
-// Whether a binding owns is decided only through typechecker.ownership_rules.
+// The null test lives at the top of every glue function so a drop site is
+// straight-line code (load, call, store 0): it can be emitted in the middle
+// of an expression without opening a basic block. After inlining LLVM folds
+// the test whenever the slot is known.
+//
+// This module is a leaf: it keeps the per-function owner table and builds IR
+// text from registry arrays bound by its callers (dropBindRegistry). The
+// state-aware wrappers used by the statement drivers are in
+// ir_autofree_state.seen.
+//
+// Owner table: one entry per owning binding of the function being lowered,
+// in declaration order: binding name, slot register, Seen type and the
+// binding's index in the active variable list. Block exit pops the entries
+// of the block, so the table is always the set of owners in scope.
+//
+// Droppable types (anything else is never dropped and leaks as before):
+//   kind 1: a non-generic Seen class instance, @c_resource included
+//           (i64 handle slot)
+//   kind 2: Array<T> (ptr slot to a heap SeenArray header)
+//   kind 3: an instance of a generic Seen class, Box<Leaf> (i64 handle; the
+//           class layout is erased, field types are substituted here)
+//   kind 4: Option<T> / T? (i64 handle to the 24-byte pool box
+//           { i1 present, payload at offset 8 }; 0 means no box)
+//   kind 5: HashMap<K, V> / Map<K, V> (i64 handle to the runtime map)
+//   kind 6: Vec<T>, kind 7: BTreeMap<K, V>, kind 8: LinkedList<T> (i64
+//           handles to runtime-native collections)
+// Kinds 5-8 call seen_*_drop_values (the owned values) and then the
+// runtime's own destroy function (HashMap_free*, Vec_free*, BTreeMap_free*,
+// LinkedList_free*), which releases storage and header and is a no-op for a
+// container in a region.
+// The runtime variant of a collection (int, String or Float elements) is
+// chosen by the constructor from the type spelling; glue uses the same test
+// (dropSpellingHasStringKey/Value) so sizes always agree.
+// Type spellings are canonicalised first: "T?" is "Option<T>".
 
 import str.string.{StringBuilder}
 import typechecker.safety_mode.{dropModeEnabled}
+import codegen.ir_optimization.{getNextRegFn}
+import codegen.type_registry_core.{findStructReg}
+import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl}
+import codegen.ir_string_collect.{extractStructFieldTypesImpl}
+import codegen.ir_link_gen.{isLinkableClassName}
+
+var g_dropStructNames: Array<String> = Array<String>()
+var g_dropStructLayouts: Array<String> = Array<String>()
+var g_dropStructFieldTypes: Array<String> = Array<String>()
+var g_dropStructSizes: Array<Int> = Array<Int>()
+var g_dropStructMethodNames: Array<String> = Array<String>()
+var g_dropStructMethodRetTypes: Array<String> = Array<String>()
+var g_dropExcludedTypes: String = ""
+var g_dropCResourceClasses: String = ""
+var g_dropCResourceDestructors: String = ""
+var g_dropGenericNames: Array<String> = Array<String>()
+var g_dropGenericParams: Array<String> = Array<String>()
+var g_dropDestructors: Array<String> = Array<String>()
+var g_dropDestructorCount: Int = 0
+
+var g_dropOwnerNames: Array<String> = Array<String>()
+var g_dropOwnerRegs: Array<String> = Array<String>()
+var g_dropOwnerTypes: Array<String> = Array<String>()
+var g_dropOwnerIndexes: Array<Int> = Array<Int>()
+var g_dropOwnerCount: Int = 0
+var g_dropOwnerBase: Int = 0
+
+var g_dropLoopBases: Array<Int> = Array<Int>()
+var g_dropLoopDepth: Int = 0
+var g_dropLoopFloor: Int = 0
+
+var g_dropTempRegs: Array<String> = Array<String>()
+var g_dropTempTypes: Array<String> = Array<String>()
+var g_dropTempCount: Int = 0
+var g_dropTempFloor: Int = 0
+
+var g_dropSavedOwnerBases: Array<Int> = Array<Int>()
+var g_dropSavedLoopFloors: Array<Int> = Array<Int>()
+var g_dropSavedTempFloors: Array<Int> = Array<Int>()
+var g_dropSavedDepth: Int = 0
+
+var g_dropGlueEmitted: Array<String> = Array<String>()
+var g_dropGlueEmittedCount: Int = 0
+var g_dropGlueModuleKey: String = ""
+var g_dropGlueDefinitionsLength: Int = 0
+var g_dropUserDropClasses: Array<String> = Array<String>()
+var g_dropUserDropCount: Int = 0
+
+var g_dropSuppressOverwrite: Int = 0
+var g_dropStatementLine: Int = 0
+var g_dropStatementColumn: Int = 0
 
 // True when this program emits real drops.
 fun dropGlueActive() r: Bool {
     return dropModeEnabled()
 }
 
-// Symbol of the drop glue for an owned type ("T.__drop" form), or "" when
-// the type needs no drop. Stub: "".
-fun dropGlueSymbol(typeName: String) r: String {
+fun dropNoteStatementPosition(line: Int, column: Int) r: Void {
+    g_dropStatementLine = line
+    g_dropStatementColumn = column
+}
+
+fun dropStatementPositionText() r: String {
+    return g_dropStatementLine.toString() + ":" +
+        g_dropStatementColumn.toString()
+}
+
+// Bind the type registry the glue builder reads. excludedTypes is a
+// pipe-separated list of class names that are never dropped by glue
+// (repr(C), @c_resource, enums, unions, classes in an inheritance chain).
+fun dropBindRegistry(structNames: Array<String>,
+    structLayouts: Array<String>, structFieldTypes: Array<String>,
+    structSizes: Array<Int>, structMethodNames: Array<String>,
+    structMethodRetTypes: Array<String>, excludedTypes: String) r: Void {
+
+    g_dropStructNames = structNames
+    g_dropStructLayouts = structLayouts
+    g_dropStructFieldTypes = structFieldTypes
+    g_dropStructSizes = structSizes
+    g_dropStructMethodNames = structMethodNames
+    g_dropStructMethodRetTypes = structMethodRetTypes
+    g_dropExcludedTypes = "|" + excludedTypes + "|"
+}
+
+fun dropBindCResources(classes: String, destructors: String) r: Void {
+    g_dropCResourceClasses = classes
+    g_dropCResourceDestructors = destructors
+}
+
+// Destructor named by @c_resource for a class, or "" when it is not one.
+fun dropCResourceDestructor(typeName: String) r: String {
+    let classes = dropSplitList(g_dropCResourceClasses, "|")
+    let destructors = dropSplitList(g_dropCResourceDestructors, "|")
+    var i = 0
+    while i < classes.length() {
+        if classes[i] == typeName {
+            if i < destructors.length() and destructors[i] != "" {
+                return destructors[i]
+            }
+            return "free"
+        }
+        i = i + 1
+    }
     return ""
 }
 
-// Emit the glue definition for one owned type into its defining module (D4).
-// Stub: emits nothing.
+fun dropNoteDestructor(name: String) r: Void {
+    if g_dropDestructorCount < g_dropDestructors.length() {
+        g_dropDestructors[g_dropDestructorCount] = name
+    } else {
+        g_dropDestructors.push(name)
+    }
+    g_dropDestructorCount = g_dropDestructorCount + 1
+}
+
+// @c_resource destructors named by glue since the last call; the caller
+// declares them in the module.
+fun dropTakeDestructors() r: Array<String> {
+    let result = Array<String>()
+    var i = 0
+    while i < g_dropDestructorCount {
+        result.push(g_dropDestructors[i])
+        i = i + 1
+    }
+    g_dropDestructorCount = 0
+    return result
+}
+
+fun dropTypeNameIsPlain(typeName: String) r: Bool {
+    if typeName == "" or typeName == "Unknown" { return false }
+    if typeName.contains("<") or typeName.contains(">") { return false }
+    if typeName.contains("?") or typeName.contains(" ") { return false }
+    if typeName.contains("*") or typeName.contains("[") { return false }
+    if typeName.contains(":") or typeName.contains("|") { return false }
+    if typeName.contains("(") or typeName.contains(",") { return false }
+    if typeName.contains("\"") or typeName.contains("\\") { return false }
+    return true
+}
+
+fun dropTrim(text: String) r: String {
+    var start = 0
+    var stop = text.length()
+    while start < stop and text.byteAt(start) == 32 { start = start + 1 }
+    while stop > start and text.byteAt(stop - 1) == 32 { stop = stop - 1 }
+    return text.substring(start, stop)
+}
+
+// "T?" is spelled "Option<T>" everywhere in glue.
+fun dropCanonicalType(typeName: String) r: String {
+    let trimmed = dropTrim(typeName)
+    if trimmed.length() > 1 and trimmed.endsWith("?") {
+        return "Option<" + dropCanonicalType(trimmed.substring(0,
+            trimmed.length() - 1)) + ">"
+    }
+    if trimmed.startsWith("Optional<") {
+        return "Option<" + trimmed.substring(9, trimmed.length())
+    }
+    return trimmed
+}
+
+// Base name of a generic spelling ("Box" for "Box<Leaf>"), or the name.
+fun dropGenericBase(typeName: String) r: String {
+    let open = typeName.indexOf("<")
+    if open < 0 { return typeName }
+    return typeName.substring(0, open)
+}
+
+// Top-level type arguments of a generic spelling, trimmed.
+fun dropGenericArguments(typeName: String) r: Array<String> {
+    let args = Array<String>()
+    let open = typeName.indexOf("<")
+    if open < 0 or not typeName.endsWith(">") { return args }
+    var depth = 0
+    var start = open + 1
+    var i = open + 1
+    let stop = typeName.length() - 1
+    while i < stop {
+        let code = typeName.byteAt(i)
+        if code == 60 { depth = depth + 1 }
+        if code == 62 { depth = depth - 1 }
+        if code == 44 and depth == 0 {
+            args.push(dropTrim(typeName.substring(start, i)))
+            start = i + 1
+        }
+        i = i + 1
+    }
+    if stop > start { args.push(dropTrim(typeName.substring(start, stop))) }
+    return args
+}
+
+fun dropSpellingIsSafe(typeName: String) r: Bool {
+    if typeName == "" or typeName == "Unknown" { return false }
+    if typeName.contains("\"") or typeName.contains("\\") { return false }
+    if typeName.contains("*") or typeName.contains("[") { return false }
+    if typeName.contains(":") or typeName.contains("|") { return false }
+    if typeName.contains("(") or typeName.contains("?") { return false }
+    return true
+}
+
+fun dropArrayElementType(typeName: String) r: String {
+    let canonical = dropCanonicalType(typeName)
+    if not canonical.startsWith("Array<") { return "" }
+    if not dropSpellingIsSafe(canonical) { return "" }
+    let args = dropGenericArguments(canonical)
+    if args.length() != 1 { return "" }
+    return args[0]
+}
+
+fun dropOptionPayloadType(typeName: String) r: String {
+    let canonical = dropCanonicalType(typeName)
+    if not canonical.startsWith("Option<") { return "" }
+    if not dropSpellingIsSafe(canonical) { return "" }
+    let args = dropGenericArguments(canonical)
+    if args.length() != 1 { return "" }
+    return args[0]
+}
+
+// Bind the generic parameter names of every Seen class: names[i] is a
+// class, params[i] its comma-separated parameter names.
+fun dropBindGenericParameters(names: Array<String>, params: Array<String>)
+    r: Void {
+
+    g_dropGenericNames = names
+    g_dropGenericParams = params
+}
+
+fun dropGenericParameterList(base: String) r: Array<String> {
+    var i = 0
+    while i < g_dropGenericNames.length() and i < g_dropGenericParams.length() {
+        if g_dropGenericNames[i] == base {
+            return dropSplitList(g_dropGenericParams[i], ",")
+        }
+        i = i + 1
+    }
+    return Array<String>()
+}
+
+fun dropIsIdentByte(code: Int) r: Bool {
+    return (code >= 65 and code <= 90) or (code >= 97 and code <= 122) or
+        (code >= 48 and code <= 57) or code == 95 or code == 46
+}
+
+// Replace whole identifier tokens equal to a parameter by its argument.
+fun dropSubstituteType(text: String, params: Array<String>,
+    args: Array<String>) r: String {
+
+    var result = ""
+    var i = 0
+    while i < text.length() {
+        if dropIsIdentByte(text.byteAt(i)) {
+            var j = i
+            while j < text.length() and dropIsIdentByte(text.byteAt(j)) {
+                j = j + 1
+            }
+            let token = text.substring(i, j)
+            var replaced = token
+            var k = 0
+            while k < params.length() and k < args.length() {
+                if params[k] == token { replaced = args[k] }
+                k = k + 1
+            }
+            result = result + replaced
+            i = j
+        } else {
+            result = result + text.substring(i, i + 1)
+            i = i + 1
+        }
+    }
+    return result
+}
+
+// Class registry index of a plain class name, or -1 when glue must not
+// touch the class.
+fun dropClassIndexOfBase(typeName: String) r: Int {
+    if typeName == "" or typeName.contains("<") or typeName.contains(">") or
+        typeName.contains(" ") or typeName.contains(",") or
+        not dropSpellingIsSafe(typeName) {
+        return -1
+    }
+    if typeName == "Int" or typeName == "Float" or typeName == "Bool" or
+        typeName == "String" or typeName == "Char" or typeName == "Void" or
+        typeName == "Boolean" or typeName == "Array" or typeName == "List" {
+        return -1
+    }
+    // Runtime-native containers and handles are registered like classes but
+    // their storage belongs to the C runtime, not to a Seen constructor.
+    if typeName == "StringBuilder" or typeName == "Vec" or
+        typeName == "HashMap" or typeName == "BTreeMap" or
+        typeName == "LinkedList" or typeName == "Option" or
+        typeName == "Result" or typeName == "Unit" or typeName == "Map" or
+        typeName == "Link" or typeName == "Pool" {
+        return -1
+    }
+    if g_dropExcludedTypes.contains("|" + typeName + "|") { return -1 }
+    let idx = findStructReg(typeName, g_dropStructNames)
+    if idx < 0 { return -1 }
+    if idx >= g_dropStructLayouts.length() or
+        idx >= g_dropStructSizes.length() or
+        idx >= g_dropStructFieldTypes.length() {
+        return -1
+    }
+    if g_dropStructLayouts[idx].length() == 0 { return -1 }
+    if g_dropStructSizes[idx] <= 0 { return -1 }
+    return idx
+}
+
+// A plain (non-generic) droppable class: generic classes are only dropped
+// through a concrete instance spelling.
+fun dropClassIndex(typeName: String) r: Int {
+    let idx = dropClassIndexOfBase(dropCanonicalType(typeName))
+    if idx < 0 { return -1 }
+    if dropGenericParameterList(dropCanonicalType(typeName)).length() > 0 {
+        return -1
+    }
+    return idx
+}
+
+// Registry index of the generic class of an instance spelling whose
+// argument count matches its declaration, or -1.
+fun dropGenericInstanceIndex(typeName: String) r: Int {
+    let canonical = dropCanonicalType(typeName)
+    if not canonical.contains("<") or not dropSpellingIsSafe(canonical) {
+        return -1
+    }
+    // Link<T> is a Copy generational reference: never dropped.
+    if canonical.startsWith("Link<") { return -1 }
+    let base = dropGenericBase(canonical)
+    let idx = dropClassIndexOfBase(base)
+    if idx < 0 { return -1 }
+    let params = dropGenericParameterList(base)
+    if params.length() == 0 { return -1 }
+    if params.length() != dropGenericArguments(canonical).length() {
+        return -1
+    }
+    return idx
+}
+
+// Same tests as emitCollectionConstructorImpl.
+fun dropSpellingHasStringKey(typeName: String) r: Bool {
+    return typeName.contains("<String")
+}
+
+fun dropSpellingHasStringValue(typeName: String) r: Bool {
+    return typeName.contains(", String>") or typeName.contains(",String>")
+}
+
+// Base name of a runtime-native collection spelling, or "".
+fun dropRuntimeCollectionBase(typeName: String) r: String {
+    let canonical = dropCanonicalType(typeName)
+    if not dropSpellingIsSafe(canonical) { return "" }
+    let base = dropGenericBase(canonical)
+    let args = dropGenericArguments(canonical)
+    if (base == "Vec" or base == "LinkedList") and args.length() == 1 {
+        return base
+    }
+    if base == "BTreeMap" and args.length() == 2 {
+        if args[0] == "String" or args[0] == "Int" { return base }
+    }
+    return ""
+}
+
+fun dropHashMapArguments(typeName: String) r: Array<String> {
+    let canonical = dropCanonicalType(typeName)
+    if (not canonical.startsWith("HashMap<") and
+        not canonical.startsWith("Map<")) or
+        not dropSpellingIsSafe(canonical) {
+        return Array<String>()
+    }
+    let args = dropGenericArguments(canonical)
+    if args.length() != 2 { return Array<String>() }
+    if args[0] != "String" and args[0] != "Int" { return Array<String>() }
+    return args
+}
+
+// 0 not droppable, 1 class, 2 array, 3 generic instance, 4 option, 5 map.
+fun dropTypeKind(typeName: String) r: Int {
+    if not dropGlueActive() { return 0 }
+    if dropArrayElementType(typeName) != "" { return 2 }
+    if dropOptionPayloadType(typeName) != "" { return 4 }
+    if dropHashMapArguments(typeName).length() == 2 { return 5 }
+    let collection = dropRuntimeCollectionBase(typeName)
+    if collection == "Vec" { return 6 }
+    if collection == "BTreeMap" { return 7 }
+    if collection == "LinkedList" { return 8 }
+    if dropClassIndex(typeName) >= 0 { return 1 }
+    if dropGenericInstanceIndex(typeName) >= 0 { return 3 }
+    return 0
+}
+
+// LLVM type of an owner slot of the given kind.
+fun dropSlotLlvmType(kind: Int) r: String {
+    if kind == 2 { return "ptr" }
+    return "i64"
+}
+
+// Symbol of the drop glue for an owned type ("T.__drop" form), or "" when
+// the type needs no drop.
+fun dropGlueSymbol(typeName: String) r: String {
+    if dropTypeKind(typeName) == 0 { return "" }
+    return "@\"" + dropCanonicalType(typeName) + ".__drop\""
+}
+
+fun dropSplitList(text: String, separator: String) r: Array<String> {
+    let parts = Array<String>()
+    if text == "" { return parts }
+    var start = 0
+    while start < text.length() {
+        var next = text.indexOf(separator, start)
+        if next < 0 { next = text.length() }
+        parts.push(text.substring(start, next))
+        start = next + 1
+    }
+    if text.endsWith(separator) { parts.push("") }
+    return parts
+}
+
+fun dropClassHasMethod(classIdx: Int, methodName: String) r: Bool {
+    if classIdx < 0 or classIdx >= g_dropStructMethodNames.length() {
+        return false
+    }
+    let names = "," + g_dropStructMethodNames[classIdx] + ","
+    return names.contains("," + methodName + ",")
+}
+
+fun dropClassMethodReturnType(classIdx: Int, methodName: String) r: String {
+    if classIdx < 0 or classIdx >= g_dropStructMethodNames.length() or
+        classIdx >= g_dropStructMethodRetTypes.length() {
+        return ""
+    }
+    let names = dropSplitList(g_dropStructMethodNames[classIdx], ",")
+    let types = dropSplitList(g_dropStructMethodRetTypes[classIdx], "|")
+    var i = 0
+    while i < names.length() and i < types.length() {
+        if names[i] == methodName { return types[i] }
+        i = i + 1
+    }
+    return ""
+}
+
+// True when the class declares its own free(): the manual call then keeps
+// its meaning and consumes the binding.
+fun dropTypeHasUserFree(typeName: String) r: Bool {
+    var idx = dropClassIndex(typeName)
+    if idx < 0 { idx = dropGenericInstanceIndex(typeName) }
+    return dropClassHasMethod(idx, "free")
+}
+
+fun dropGlueWasEmitted(typeName: String) r: Bool {
+    var i = 0
+    while i < g_dropGlueEmittedCount {
+        if g_dropGlueEmitted[i] == typeName { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fun dropGlueMarkEmitted(typeName: String) r: Void {
+    if g_dropGlueEmittedCount < g_dropGlueEmitted.length() {
+        g_dropGlueEmitted[g_dropGlueEmittedCount] = typeName
+    } else {
+        g_dropGlueEmitted.push(typeName)
+    }
+    g_dropGlueEmittedCount = g_dropGlueEmittedCount + 1
+}
+
+// Text that identifies an emitted glue definition inside a module.
+fun dropGlueDefinitionMarker(typeName: String) r: String {
+    return "void @\"" + typeName + ".__drop\"(i64 %h)"
+}
+
+// The glue of one module is emitted once. moduleKey names the module being
+// lowered and definitionsLength is the size of its pending definition text,
+// which only grows inside one module. Either one going back means a new
+// module: forget what was emitted.
+fun dropGlueSyncModule(moduleKey: String, definitionsLength: Int) r: Void {
+    if moduleKey != g_dropGlueModuleKey or
+        definitionsLength < g_dropGlueDefinitionsLength {
+
+        g_dropGlueEmittedCount = 0
+        g_dropUserDropCount = 0
+        g_dropDestructorCount = 0
+        g_dropGlueModuleKey = moduleKey
+    }
+    g_dropGlueDefinitionsLength = definitionsLength
+}
+
+fun dropGlueNoteDefinitionsLength(definitionsLength: Int) r: Void {
+    g_dropGlueDefinitionsLength = definitionsLength
+}
+
+fun dropGlueHeader(typeName: String) r: String {
+    return "define linkonce_odr " + dropGlueDefinitionMarker(typeName) +
+        " nounwind inlinehint {\nentry:\n" +
+        "  %isnull = icmp eq i64 %h, 0\n" +
+        "  br i1 %isnull, label %done, label %live\nlive:\n" +
+        "  %p = inttoptr i64 %h to ptr\n"
+}
+
+fun dropNoteUserDropClass(typeName: String) r: Void {
+    if g_dropUserDropCount < g_dropUserDropClasses.length() {
+        g_dropUserDropClasses[g_dropUserDropCount] = typeName
+    } else {
+        g_dropUserDropClasses.push(typeName)
+    }
+    g_dropUserDropCount = g_dropUserDropCount + 1
+}
+
+// Classes whose glue calls a user drop() since the last call; the caller
+// must make sure "Class_drop" is declared in the module.
+fun dropTakeUserDropClasses() r: Array<String> {
+    let result = Array<String>()
+    var i = 0
+    while i < g_dropUserDropCount {
+        result.push(g_dropUserDropClasses[i])
+        i = i + 1
+    }
+    g_dropUserDropCount = 0
+    return result
+}
+
+// ---- String values (ergonomics E6, work item I6) --------------------------
+// In drop mode a String is a refcounted value (seen_runtime.c, section
+// "Value-semantics strings"): a copy is a retain and a drop is a release,
+// both inline helpers defined once per module. Owner slots, String fields
+// of droppable classes and elements of Array<String> each hold one count
+// (+1); every other String value is a borrow (+0).
+//
+// Temporaries. Every String expression that is not a place yields +1: a
+// fresh result is registered as it is, a borrowed one is retained first.
+// A registered temporary is parked in one of the function's entry-block
+// slots %seen.st<k> and released when its statement ends. Because the slot
+// is memory, the release never needs the value to dominate it: a slot whose
+// producer did not run holds zero, and releasing zero does nothing. A
+// consumer that keeps the value (binding, field, return) claims it, which
+// empties the slot. Registering first releases what the slot still holds,
+// so a loop condition evaluated again frees the previous iteration's value.
+// When no slot is free the value is simply not registered: it then leaks,
+// which is safe.
+
+var g_strSlotsReady: Int = 0
+var g_strTempRegs: Array<String> = Array<String>()
+var g_strTempDepth: Int = 0
+var g_strTempFloor: Int = 0
+var g_strLoopTempBases: Array<Int> = Array<Int>()
+var g_strSavedReady: Array<Int> = Array<Int>()
+var g_strSavedFloors: Array<Int> = Array<Int>()
+var g_strSavedDepths: Array<Int> = Array<Int>()
+
+fun dropStringSlotLimit() r: Int {
+    return 16
+}
+
+fun dropStringSlotName(index: Int) r: String {
+    return "%seen.st" + index.toString()
+}
+
+// True when the function being lowered has temporary slots.
+fun dropStringSlotsReady() r: Bool {
+    return g_strSlotsReady == 1 and dropGlueActive()
+}
+
+// Helpers every module that touches a String in drop mode defines once.
+// The release reads the header with acquire ordering; a count of 1 is the
+// only copy and is freed without an atomic update (design 2.2).
+fun dropStringHelperDefinition() r: String {
+    if dropGlueWasEmitted("#string") { return "" }
+    dropGlueMarkEmitted("#string")
+    return "declare void @seen_str_free_buffer(ptr, i64) nounwind\n" +
+        "declare void @seen_string_rc_enable() nounwind\n" +
+        "declare %SeenString @seen_str_own_view(%SeenString) nounwind\n\n" +
+        "define internal %SeenString @__seen_str_take(%SeenString %s) nounwind alwaysinline {\n" +
+        "entry:\n" +
+        "  %len = extractvalue %SeenString %s, 0\n" +
+        "  %live = icmp sgt i64 %len, 0\n" +
+        "  br i1 %live, label %check, label %same\n" +
+        "check:\n" +
+        "  %data = extractvalue %SeenString %s, 1\n" +
+        "  %hp = getelementptr inbounds i8, ptr %data, i64 -8\n" +
+        "  %h = load atomic i64, ptr %hp monotonic, align 8\n" +
+        "  %heap = icmp sgt i64 %h, 0\n" +
+        "  br i1 %heap, label %inc, label %notheap\n" +
+        "inc:\n" +
+        "  %old = atomicrmw add ptr %hp, i64 1 monotonic, align 8\n" +
+        "  br label %same\n" +
+        "notheap:\n" +
+        "  %view = icmp eq i64 %h, -9223372036854775806\n" +
+        "  br i1 %view, label %copy, label %same\n" +
+        "copy:\n" +
+        "  %owned = call %SeenString @seen_str_own_view(%SeenString %s)\n" +
+        "  ret %SeenString %owned\n" +
+        "same:\n" +
+        "  ret %SeenString %s\n" +
+        "}\n\n" +
+        "define internal void @__seen_str_retain(%SeenString %s) nounwind alwaysinline {\n" +
+        "entry:\n" +
+        "  %len = extractvalue %SeenString %s, 0\n" +
+        "  %live = icmp sgt i64 %len, 0\n" +
+        "  br i1 %live, label %check, label %done\n" +
+        "check:\n" +
+        "  %data = extractvalue %SeenString %s, 1\n" +
+        "  %hp = getelementptr inbounds i8, ptr %data, i64 -8\n" +
+        "  %h = load atomic i64, ptr %hp monotonic, align 8\n" +
+        "  %heap = icmp sgt i64 %h, 0\n" +
+        "  br i1 %heap, label %inc, label %done\n" +
+        "inc:\n" +
+        "  %old = atomicrmw add ptr %hp, i64 1 monotonic, align 8\n" +
+        "  br label %done\n" +
+        "done:\n" +
+        "  ret void\n" +
+        "}\n\n" +
+        "define internal void @__seen_str_release(%SeenString %s) nounwind alwaysinline {\n" +
+        "entry:\n" +
+        "  %len = extractvalue %SeenString %s, 0\n" +
+        "  %live = icmp sgt i64 %len, 0\n" +
+        "  br i1 %live, label %check, label %done\n" +
+        "check:\n" +
+        "  %data = extractvalue %SeenString %s, 1\n" +
+        "  %hp = getelementptr inbounds i8, ptr %data, i64 -8\n" +
+        "  %h = load atomic i64, ptr %hp acquire, align 8\n" +
+        "  %only = icmp eq i64 %h, 1\n" +
+        "  br i1 %only, label %free, label %shared\n" +
+        "shared:\n" +
+        "  %many = icmp sgt i64 %h, 1\n" +
+        "  br i1 %many, label %dec, label %done\n" +
+        "dec:\n" +
+        "  %old = atomicrmw sub ptr %hp, i64 1 acq_rel, align 8\n" +
+        "  %last = icmp eq i64 %old, 1\n" +
+        "  br i1 %last, label %free, label %done\n" +
+        "free:\n" +
+        "  call void @seen_str_free_buffer(ptr %data, i64 %len)\n" +
+        "  br label %done\n" +
+        "done:\n" +
+        "  ret void\n" +
+        "}\n\n"
+}
+
+// main switches the runtime to headered strings before anything else runs
+// (a call, so the opt internalize step cannot hide it). Emitted once per
+// program, in the module that defines main.
+fun dropStringRcEnableCall() r: String {
+    if not dropGlueActive() { return "" }
+    return "  call void @seen_string_rc_enable()\n"
+}
+
+fun emitDropStringRetain(output: StringBuilder, valueReg: String) r: Void {
+    if not valueReg.startsWith("%") { return }
+    output.append("  call void @__seen_str_retain(%SeenString " + valueReg +
+        ")\n")
+}
+
+// A consumer keeps a borrowed String: one count of a heap string, or an
+// owned copy of a non-owning view (header INT64_MIN + 2). Returns the
+// register holding the value to store.
+fun emitDropStringTake(output: StringBuilder, regBox: Array<Int>,
+    valueReg: String) r: String {
+
+    if not valueReg.startsWith("%") { return valueReg }
+    let takenReg = getNextRegFn(regBox)
+    output.append("  " + takenReg +
+        " = call %SeenString @__seen_str_take(%SeenString " + valueReg +
+        ")\n")
+    return takenReg
+}
+
+fun emitDropStringRelease(output: StringBuilder, valueReg: String) r: Void {
+    if not valueReg.startsWith("%") { return }
+    output.append("  call void @__seen_str_release(%SeenString " +
+        valueReg + ")\n")
+}
+
+// Release the String a slot holds (owner local or temporary) and empty it.
+fun emitDropStringSlot(output: StringBuilder, regBox: Array<Int>,
+    slotReg: String) r: Void {
+
+    let loaded = getNextRegFn(regBox)
+    output.append("  " + loaded + " = load %SeenString, ptr " + slotReg +
+        "\n")
+    emitDropStringRelease(output, loaded)
+    output.append("  store %SeenString zeroinitializer, ptr " + slotReg +
+        "\n")
+}
+
+// Every String field of a droppable class reaches its drop glue here.
+fun emitDropStringAt(output: StringBuilder, tag: String, fieldAddrReg: String)
+    r: Void {
+
+    output.append("  %sv" + tag + " = load %SeenString, ptr " +
+        fieldAddrReg + "\n")
+    output.append("  call void @__seen_str_release(%SeenString %sv" + tag +
+        ")\n")
+}
+
+// Entry block of a function body: the temporary slots, all empty.
+fun emitDropStringFunctionSlots(output: StringBuilder) r: Void {
+    g_strTempDepth = g_strTempFloor
+    g_strSlotsReady = 0
+    if not dropGlueActive() { return }
+    var i = 0
+    while i < dropStringSlotLimit() {
+        output.append("  " + dropStringSlotName(i) +
+            " = alloca %SeenString, align 8\n")
+        output.append("  store %SeenString zeroinitializer, ptr " +
+            dropStringSlotName(i) + "\n")
+        i = i + 1
+    }
+    g_strSlotsReady = 1
+}
+
+// No temporary slots in the function being lowered (coroutine bodies).
+fun dropResetStringSlotsReady() r: Void {
+    g_strTempDepth = g_strTempFloor
+    g_strSlotsReady = 0
+}
+
+fun dropStringTempMark() r: Int {
+    return g_strTempDepth
+}
+
+fun dropStringFindTemp(valueReg: String) r: Int {
+    if not valueReg.startsWith("%") { return -1 }
+    var i = g_strTempDepth - 1
+    while i >= g_strTempFloor {
+        if g_strTempRegs[i] == valueReg { return i }
+        i = i - 1
+    }
+    return -1
+}
+
+// Park a +1 String value until the end of its statement. Returns false
+// when it could not be registered (no slots, no free slot, a constant).
+fun dropStringRegisterTemp(output: StringBuilder, regBox: Array<Int>,
+    valueReg: String) r: Bool {
+
+    if not dropStringSlotsReady() { return false }
+    if not valueReg.startsWith("%") { return false }
+    if dropStringFindTemp(valueReg) >= 0 { return true }
+    let slotIndex = g_strTempDepth - g_strTempFloor
+    if slotIndex >= dropStringSlotLimit() { return false }
+    let slot = dropStringSlotName(slotIndex)
+    emitDropStringSlot(output, regBox, slot)
+    output.append("  store %SeenString " + valueReg + ", ptr " + slot + "\n")
+    if g_strTempDepth < g_strTempRegs.length() {
+        g_strTempRegs[g_strTempDepth] = valueReg
+    } else {
+        g_strTempRegs.push(valueReg)
+    }
+    g_strTempDepth = g_strTempDepth + 1
+    return true
+}
+
+// A consumer keeps this value: take it out of its slot. False when the
+// value is not a registered temporary.
+fun dropStringClaimTemp(output: StringBuilder, valueReg: String) r: Bool {
+    let entry = dropStringFindTemp(valueReg)
+    if entry < 0 { return false }
+    output.append("  store %SeenString zeroinitializer, ptr " +
+        dropStringSlotName(entry - g_strTempFloor) + "\n")
+    g_strTempRegs[entry] = ""
+    return true
+}
+
+// Index of the newest unclaimed temporary registered at or after mark, or
+// -1. Used where a consumer sees the expression but not its register.
+fun dropStringNewestTempSince(mark: Int) r: Int {
+    var floor = mark
+    if floor < g_strTempFloor { floor = g_strTempFloor }
+    var i = g_strTempDepth - 1
+    while i >= floor {
+        if g_strTempRegs[i] != "" { return i }
+        i = i - 1
+    }
+    return -1
+}
+
+fun dropStringTempReg(entry: Int) r: String {
+    return g_strTempRegs[entry]
+}
+
+// Release the temporaries registered at or after fromDepth without
+// forgetting them (a return, break or continue edge).
+fun emitDropStringReleaseTempsFrom(output: StringBuilder,
+    regBox: Array<Int>, fromDepth: Int) r: Void {
+
+    if not dropStringSlotsReady() { return }
+    var floor = fromDepth
+    if floor < g_strTempFloor { floor = g_strTempFloor }
+    var i = g_strTempDepth - 1
+    while i >= floor {
+        if g_strTempRegs[i] != "" {
+            emitDropStringSlot(output, regBox,
+                dropStringSlotName(i - g_strTempFloor))
+        }
+        i = i - 1
+    }
+}
+
+// A statement ends: release its temporaries (unless control already left)
+// and forget them.
+fun emitDropStringFlushTemps(output: StringBuilder, regBox: Array<Int>,
+    mark: Int, terminated: Bool) r: Void {
+
+    var floor = mark
+    if floor < g_strTempFloor { floor = g_strTempFloor }
+    if floor >= g_strTempDepth { return }
+    if not terminated {
+        emitDropStringReleaseTempsFrom(output, regBox, floor)
+    }
+    g_strTempDepth = floor
+}
+
+fun dropStringInnermostLoopTempBase() r: Int {
+    if g_dropLoopDepth <= g_dropLoopFloor { return -1 }
+    if g_dropLoopDepth - 1 >= g_strLoopTempBases.length() { return -1 }
+    return g_strLoopTempBases[g_dropLoopDepth - 1]
+}
+
+// Array<String> glue walks 16-byte elements and releases each one.
+fun dropAppendStringElementRelease(output: StringBuilder) r: Void {
+    output.append("  %slen = load i64, ptr %p\n")
+    output.append("  %sesa = getelementptr inbounds i8, ptr %p, i64 16\n")
+    output.append("  %ses = load i64, ptr %sesa\n")
+    output.append("  %sda = getelementptr inbounds i8, ptr %p, i64 24\n")
+    output.append("  %sdata = load ptr, ptr %sda\n")
+    output.append("  %swide = icmp eq i64 %ses, 16\n")
+    output.append("  %shasdata = icmp ne ptr %sdata, null\n")
+    output.append("  %swalk = and i1 %swide, %shasdata\n")
+    output.append("  br i1 %swalk, label %sloop, label %release\n")
+    output.append("sloop:\n")
+    output.append("  %si = phi i64 [ 0, %live ], [ %sinext, %sbody ]\n")
+    output.append("  %smore = icmp slt i64 %si, %slen\n")
+    output.append("  br i1 %smore, label %sbody, label %release\n")
+    output.append("sbody:\n")
+    output.append("  %sea = getelementptr inbounds %SeenString, ptr %sdata, i64 %si\n")
+    output.append("  %se = load %SeenString, ptr %sea\n")
+    output.append("  call void @__seen_str_release(%SeenString %se)\n")
+    output.append("  %sinext = add nuw nsw i64 %si, 1\n")
+    output.append("  br label %sloop\n")
+    output.append("release:\n")
+}
+
+// Load one owned field value as an i64 handle into %fv<tag> and call its
+// glue. layoutType is the field's LLVM type in the class layout.
+fun dropAppendFieldDrop(output: StringBuilder, fieldType: String,
+    layoutType: String, offset: Int, tag: String, pending: Array<String>)
+    r: Void {
+
+    let kind = dropTypeKind(fieldType)
+    if kind == 0 { return }
+    let canonical = dropCanonicalType(fieldType)
+    output.append("  %fa" + tag + " = getelementptr inbounds i8, ptr %p, i64 " +
+        offset.toString() + "\n")
+    if layoutType == "ptr" {
+        output.append("  %fp" + tag + " = load ptr, ptr %fa" + tag + "\n")
+        output.append("  %fv" + tag + " = ptrtoint ptr %fp" + tag +
+            " to i64\n")
+    } else {
+        output.append("  %fv" + tag + " = load i64, ptr %fa" + tag + "\n")
+    }
+    output.append("  call void @\"" + canonical + ".__drop\"(i64 %fv" + tag +
+        ")\n")
+    pending.push(canonical)
+}
+
+// A field slot holds a droppable value of this kind: arrays live in ptr
+// slots, or in i64 slots when the field is an erased generic parameter.
+fun dropFieldLayoutFits(kind: Int, layoutType: String) r: Bool {
+    if kind == 0 { return false }
+    if kind == 2 { return layoutType == "ptr" or layoutType == "i64" }
+    return layoutType == "i64"
+}
+
+// Glue of a class or generic class instance. fieldTypes are the (already
+// substituted) field types; userDropSymbol is "" or the class's drop().
+// A field owning the same type (next: T or next: T?) is released by a loop,
+// so chains of any length use constant stack (D4).
+fun dropAppendObjectGlue(output: StringBuilder, typeName: String,
+    classIdx: Int, fieldTypes: Array<String>, userDropSymbol: String,
+    pending: Array<String>) r: Void {
+
+    let layout = g_dropStructLayouts[classIdx]
+    let layoutFields = extractStructFieldTypesImpl(layout)
+    var classSize = g_dropStructSizes[classIdx]
+    if classSize < 8 { classSize = 8 }
+    var chainField = -1
+    var chainIsOption = false
+    if layoutFields.length() == fieldTypes.length() {
+        var c = 0
+        while c < fieldTypes.length() and chainField < 0 {
+            let candidate = dropCanonicalType(fieldTypes[c])
+            if layoutFields[c] == "i64" {
+                if candidate == typeName { chainField = c }
+                if candidate == "Option<" + typeName + ">" {
+                    chainField = c
+                    chainIsOption = true
+                }
+            }
+            c = c + 1
+        }
+    }
+    output.append("define linkonce_odr " + dropGlueDefinitionMarker(typeName) +
+        " nounwind {\nentry:\n  br label %loop\nloop:\n")
+    if chainField >= 0 and chainIsOption {
+        output.append("  %cur = phi i64 [ %h, %entry ], [ 0, %nonext ], " +
+            "[ %nextv, %unbox ]\n")
+    } else {
+        if chainField >= 0 {
+            output.append("  %cur = phi i64 [ %h, %entry ], [ %cv, %live ]\n")
+        } else {
+            output.append("  %cur = phi i64 [ %h, %entry ]\n")
+        }
+    }
+    output.append("  %isnull = icmp eq i64 %cur, 0\n")
+    output.append("  br i1 %isnull, label %done, label %live\nlive:\n")
+    output.append("  %p = inttoptr i64 %cur to ptr\n")
+    // D4: user drop body first, then the owned fields in declaration order,
+    // then the storage.
+    if userDropSymbol != "" {
+        output.append("  call void @\"" + userDropSymbol + "\"(ptr %p)\n")
+    }
+    if chainField >= 0 {
+        let chainOffset = computeStructFieldOffsetFromLayoutImpl(layout,
+            chainField, g_dropStructNames, g_dropStructLayouts,
+            g_dropStructSizes)
+        output.append("  %ca = getelementptr inbounds i8, ptr %p, i64 " +
+            chainOffset.toString() + "\n")
+        output.append("  %cv = load i64, ptr %ca\n")
+        output.append("  store i64 0, ptr %ca\n")
+    }
+    if layoutFields.length() == fieldTypes.length() {
+        var fieldIdx = 0
+        while fieldIdx < fieldTypes.length() {
+            let fieldType = fieldTypes[fieldIdx]
+            let offset = computeStructFieldOffsetFromLayoutImpl(layout,
+                fieldIdx, g_dropStructNames, g_dropStructLayouts,
+                g_dropStructSizes)
+            if offset >= 0 and fieldType == "String" and
+                layoutFields[fieldIdx] == "%SeenString" {
+                let stringTag = "s" + fieldIdx.toString()
+                let stringAddr = "%fa" + stringTag
+                let stringText = StringBuilder.new()
+                emitDropStringAt(stringText, stringTag, stringAddr)
+                let stringCode = stringText.toString()
+                if stringCode != "" {
+                    output.append("  " + stringAddr +
+                        " = getelementptr inbounds i8, ptr %p, i64 " +
+                        offset.toString() + "\n")
+                    output.append(stringCode)
+                }
+            }
+            if offset >= 0 and fieldIdx != chainField and
+                dropFieldLayoutFits(dropTypeKind(fieldType),
+                    layoutFields[fieldIdx]) {
+                dropAppendFieldDrop(output, fieldType, layoutFields[fieldIdx],
+                    offset, fieldIdx.toString(), pending)
+            }
+            fieldIdx = fieldIdx + 1
+        }
+    }
+    if isLinkableClassName(dropGenericBase(typeName)) {
+        // @linkable objects come from the link allocator: its release
+        // bumps the generation (stale links fail their check) and panics
+        // link.borrowed when the object is still pinned.
+        output.append("  call void @seen_link_free(ptr %p)\n")
+    } else {
+        output.append("  call void @seen_pool_free(ptr %p, i64 " +
+            classSize.toString() + ")\n")
+    }
+    if chainField >= 0 and chainIsOption {
+        output.append("  %cvnull = icmp eq i64 %cv, 0\n")
+        output.append("  br i1 %cvnull, label %nonext, label %unbox\n")
+        output.append("nonext:\n  br label %loop\n")
+        output.append("unbox:\n  %bp = inttoptr i64 %cv to ptr\n")
+        output.append("  %tag = load i1, ptr %bp\n")
+        output.append("  %bpa = getelementptr inbounds i8, ptr %bp, i64 8\n")
+        output.append("  %bv = load i64, ptr %bpa\n")
+        output.append("  call void @seen_pool_free(ptr %bp, i64 24)\n")
+        output.append("  %nextv = select i1 %tag, i64 %bv, i64 0\n")
+        output.append("  br label %loop\n")
+    } else {
+        if chainField >= 0 {
+            output.append("  br label %loop\n")
+        } else {
+            output.append("  br label %done\n")
+        }
+    }
+    output.append("done:\n  ret void\n}\n\n")
+}
+
+fun dropUserDropSymbol(classIdx: Int, base: String) r: String {
+    if not dropClassHasMethod(classIdx, "drop") { return "" }
+    let userReturn = dropClassMethodReturnType(classIdx, "drop")
+    if userReturn == "" or userReturn == "Void" or userReturn == "Unit" {
+        dropNoteUserDropClass(base)
+        return base + "_drop"
+    }
+    return ""
+}
+
+fun dropAppendClassGlue(output: StringBuilder, typeName: String,
+    classIdx: Int, pending: Array<String>) r: Void {
+
+    let destructor = dropCResourceDestructor(typeName)
+    if destructor != "" and destructor != "free" {
+        // @c_resource: the named destructor owns the release (D4 for
+        // foreign resources). "free" means an ordinary Seen object.
+        output.append(dropGlueHeader(typeName))
+        output.append("  call void @" + destructor + "(i64 %h)\n")
+        output.append("  br label %done\ndone:\n  ret void\n}\n\n")
+        dropNoteDestructor(destructor)
+        return
+    }
+    let fieldTypes = dropSplitList(g_dropStructFieldTypes[classIdx], "|")
+    dropAppendObjectGlue(output, typeName, classIdx, fieldTypes,
+        dropUserDropSymbol(classIdx, typeName), pending)
+}
+
+fun dropAppendGenericGlue(output: StringBuilder, typeName: String,
+    classIdx: Int, pending: Array<String>) r: Void {
+
+    let base = dropGenericBase(typeName)
+    let params = dropGenericParameterList(base)
+    let args = dropGenericArguments(typeName)
+    let rawTypes = dropSplitList(g_dropStructFieldTypes[classIdx], "|")
+    let fieldTypes = Array<String>()
+    var i = 0
+    while i < rawTypes.length() {
+        fieldTypes.push(dropCanonicalType(dropSubstituteType(rawTypes[i],
+            params, args)))
+        i = i + 1
+    }
+    dropAppendObjectGlue(output, typeName, classIdx, fieldTypes,
+        dropUserDropSymbol(classIdx, base), pending)
+}
+
+// Option<T>: drop the payload when present, then the 24-byte box.
+fun dropAppendOptionGlue(output: StringBuilder, typeName: String,
+    payloadType: String, pending: Array<String>) r: Void {
+
+    output.append(dropGlueHeader(typeName))
+    if dropTypeKind(payloadType) != 0 {
+        let payload = dropCanonicalType(payloadType)
+        output.append("  %tag = load i1, ptr %p\n")
+        output.append("  br i1 %tag, label %some, label %release\nsome:\n")
+        output.append("  %pa = getelementptr inbounds i8, ptr %p, i64 8\n")
+        output.append("  %pv = load i64, ptr %pa\n")
+        output.append("  call void @\"" + payload + ".__drop\"(i64 %pv)\n")
+        output.append("  br label %release\nrelease:\n")
+        pending.push(payload)
+    }
+    output.append("  call void @seen_pool_free(ptr %p, i64 24)\n")
+    output.append("  br label %done\ndone:\n  ret void\n}\n\n")
+}
+
+// HashMap<K, V>: the runtime walks the occupied slots, calls the value glue
+// for each, then releases keys, values, states and the header.
+fun dropAppendHashMapGlue(output: StringBuilder, typeName: String,
+    pending: Array<String>) r: Void {
+
+    let args = dropHashMapArguments(typeName)
+    output.append(dropGlueHeader(typeName))
+    if not dropSpellingHasStringValue(typeName) {
+        let glue = dropValueGlueArgument(args[1], pending)
+        if glue != "null" {
+            output.append("  call void @seen_hashmap_drop_values(ptr %p, ptr " +
+                glue + ")\n")
+        }
+    }
+    output.append("  call void @HashMap_free" +
+        dropMapVariantSuffix(typeName) + "(ptr %p)\n")
+    output.append("  br label %done\ndone:\n  ret void\n}\n\n")
+}
+
+// "", "_str", "_str_str" or "_int_str": the runtime variant the map
+// constructors choose from the same spelling tests.
+fun dropMapVariantSuffix(typeName: String) r: String {
+    let stringKey = dropSpellingHasStringKey(typeName)
+    let stringValue = dropSpellingHasStringValue(typeName)
+    if stringKey and stringValue { return "_str_str" }
+    if stringKey { return "_str" }
+    if stringValue { return "_int_str" }
+    return ""
+}
+
+fun dropAppendArrayGlue(output: StringBuilder, typeName: String,
+    elementType: String, pending: Array<String>) r: Void {
+
+    output.append(dropGlueHeader(typeName))
+    if dropTypeKind(elementType) != 0 {
+        // D2: elements by ascending index. Handles are 8-byte elements;
+        // any other element width is left to the buffer release.
+        output.append("  %len = load i64, ptr %p\n")
+        output.append("  %esa = getelementptr inbounds i8, ptr %p, i64 16\n")
+        output.append("  %es = load i64, ptr %esa\n")
+        output.append("  %da = getelementptr inbounds i8, ptr %p, i64 24\n")
+        output.append("  %data = load ptr, ptr %da\n")
+        output.append("  %wide = icmp eq i64 %es, 8\n")
+        output.append("  %hasdata = icmp ne ptr %data, null\n")
+        output.append("  %walk = and i1 %wide, %hasdata\n")
+        output.append("  br i1 %walk, label %loop, label %release\n")
+        output.append("loop:\n")
+        output.append("  %i = phi i64 [ 0, %live ], [ %inext, %body ]\n")
+        output.append("  %more = icmp slt i64 %i, %len\n")
+        output.append("  br i1 %more, label %body, label %release\n")
+        output.append("body:\n")
+        output.append("  %ea = getelementptr inbounds i64, ptr %data, i64 %i\n")
+        output.append("  %e = load i64, ptr %ea\n")
+        output.append("  call void @\"" + dropCanonicalType(elementType) +
+            ".__drop\"(i64 %e)\n")
+        output.append("  %inext = add nuw nsw i64 %i, 1\n")
+        output.append("  br label %loop\n")
+        output.append("release:\n")
+        pending.push(dropCanonicalType(elementType))
+    }
+    if elementType == "String" {
+        dropAppendStringElementRelease(output)
+    }
+    output.append("  call void @seen_arr_free(ptr %p)\n")
+    output.append("  br label %done\ndone:\n  ret void\n}\n\n")
+}
+
+// Glue symbol of an 8-byte element/value type for a runtime release call,
+// or "null" when the values need no drop.
+fun dropValueGlueArgument(valueType: String, pending: Array<String>)
+    r: String {
+
+    if dropTypeKind(valueType) == 0 { return "null" }
+    let value = dropCanonicalType(valueType)
+    pending.push(value)
+    return "@\"" + value + ".__drop\""
+}
+
+// Vec<T>, BTreeMap<K, V>, LinkedList<T>: one runtime call releases the
+// storage after calling the value glue for every element.
+fun dropAppendRuntimeCollectionGlue(output: StringBuilder, typeName: String,
+    base: String, pending: Array<String>) r: Void {
+
+    let args = dropGenericArguments(dropCanonicalType(typeName))
+    output.append(dropGlueHeader(typeName))
+    if base == "Vec" {
+        if dropSpellingHasStringKey(typeName) {
+            output.append("  call void @Vec_free_str(ptr %p)\n")
+        } else {
+            if typeName.contains("<Float") {
+                output.append("  call void @Vec_free_float(ptr %p)\n")
+            } else {
+                let glue = dropValueGlueArgument(args[0], pending)
+                if glue != "null" {
+                    output.append("  call void @seen_vec_drop_values(ptr %p, ptr " +
+                        glue + ")\n")
+                }
+                output.append("  call void @Vec_free(ptr %p)\n")
+            }
+        }
+    }
+    if base == "BTreeMap" {
+        if not dropSpellingHasStringValue(typeName) {
+            var entrySize = 16
+            var valueOffset = 8
+            if dropSpellingHasStringKey(typeName) {
+                entrySize = 24
+                valueOffset = 16
+            }
+            let glue = dropValueGlueArgument(args[1], pending)
+            if glue != "null" {
+                output.append("  call void @seen_btreemap_drop_values(ptr %p, i64 " +
+                    entrySize.toString() + ", i64 " + valueOffset.toString() +
+                    ", ptr " + glue + ")\n")
+            }
+        }
+        output.append("  call void @BTreeMap_free" +
+            dropMapVariantSuffix(typeName) + "(ptr %p)\n")
+    }
+    if base == "LinkedList" {
+        if dropSpellingHasStringKey(typeName) {
+            output.append("  call void @LinkedList_free_str(ptr %p)\n")
+        } else {
+            let glue = dropValueGlueArgument(args[0], pending)
+            if glue != "null" {
+                output.append("  call void @seen_linkedlist_drop_values(ptr %p, ptr " +
+                    glue + ")\n")
+            }
+            output.append("  call void @LinkedList_free(ptr %p)\n")
+        }
+    }
+    output.append("  br label %done\ndone:\n  ret void\n}\n\n")
+}
+
+// Emit the glue definition for one owned type and for every type its glue
+// calls, skipping the ones this module already has (D4). Glue is
+// linkonce_odr so each module that drops a type carries its own copy.
 fun emitDropGlueDefinition(output: StringBuilder, typeName: String) r: Void {
-    return
+    if dropTypeKind(typeName) == 0 { return }
+    let pending = Array<String>()
+    pending.push(dropCanonicalType(typeName))
+    var next = 0
+    while next < pending.length() {
+        let current = pending[next]
+        next = next + 1
+        if not dropGlueWasEmitted(current) {
+            let kind = dropTypeKind(current)
+            if kind == 1 {
+                dropGlueMarkEmitted(current)
+                dropAppendClassGlue(output, current, dropClassIndex(current),
+                    pending)
+            }
+            if kind == 2 {
+                dropGlueMarkEmitted(current)
+                dropAppendArrayGlue(output, current,
+                    dropArrayElementType(current), pending)
+            }
+            if kind == 3 {
+                dropGlueMarkEmitted(current)
+                dropAppendGenericGlue(output, current,
+                    dropGenericInstanceIndex(current), pending)
+            }
+            if kind == 4 {
+                dropGlueMarkEmitted(current)
+                dropAppendOptionGlue(output, current,
+                    dropOptionPayloadType(current), pending)
+            }
+            if kind == 5 {
+                dropGlueMarkEmitted(current)
+                dropAppendHashMapGlue(output, current, pending)
+            }
+            if kind == 6 or kind == 7 or kind == 8 {
+                dropGlueMarkEmitted(current)
+                dropAppendRuntimeCollectionGlue(output, current,
+                    dropRuntimeCollectionBase(current), pending)
+            }
+        }
+    }
 }
 
-// Emit "if the i64 slot is non-zero, call the type's glue" for one owner
-// slot (D3). Stub: emits nothing.
-fun emitDropSlot(output: StringBuilder, typeName: String, slotReg: String)
-    r: Void {
-
-    return
-}
-
-// Emit the scope-exit drops for the given owner bindings in reverse
-// declaration order, skipping skipVar (the returned binding) (D1, D2).
-// Stub: emits nothing.
-fun emitScopeExitDrops(output: StringBuilder, varNames: Array<String>,
-    varTypes: Array<String>, varRegs: Array<String>, skipVar: String)
-    r: Void {
-
-    return
+// Glue definitions still missing from the current module for this type,
+// or "" when there is nothing to add.
+fun dropGlueDefinitionsFor(typeName: String) r: String {
+    if dropTypeKind(typeName) == 0 { return "" }
+    if dropGlueWasEmitted(dropCanonicalType(typeName)) { return "" }
+    let text = StringBuilder.new()
+    emitDropGlueDefinition(text, typeName)
+    return text.toString()
 }
 
 // Emit "store 0 into the source slot" after a move (D3).
-// Stub: emits nothing.
 fun emitMoveOutOfSlot(output: StringBuilder, slotReg: String) r: Void {
-    return
+    if not dropGlueActive() { return }
+    output.append("  store i64 0, ptr " + slotReg + " ; moved\n")
+}
+
+fun emitDropZeroSlot(output: StringBuilder, kind: Int, slotReg: String)
+    r: Void {
+
+    if kind == 2 {
+        output.append("  store ptr null, ptr " + slotReg + " ; moved\n")
+        return
+    }
+    // Every other droppable kind lives in an i64 handle slot.
+    if kind != 0 {
+        output.append("  store i64 0, ptr " + slotReg + " ; moved\n")
+    }
+}
+
+// Drop the value in valueReg (an i64 handle for a class, a ptr for an
+// array). Constants need no drop.
+fun emitDropValue(output: StringBuilder, regBox: Array<Int>,
+    typeName: String, valueReg: String) r: Void {
+
+    let kind = dropTypeKind(typeName)
+    if kind == 0 { return }
+    if not valueReg.startsWith("%") { return }
+    if kind == 2 {
+        let handleReg = getNextRegFn(regBox)
+        output.append("  " + handleReg + " = ptrtoint ptr " + valueReg +
+            " to i64\n")
+        output.append("  call void @\"" + dropCanonicalType(typeName) +
+            ".__drop\"(i64 " + handleReg + ")\n")
+        return
+    }
+    output.append("  call void @\"" + dropCanonicalType(typeName) +
+        ".__drop\"(i64 " + valueReg + ")\n")
+}
+
+// Drop a value that is already an i64 handle (class handle, or an array
+// header address read as a word).
+fun emitDropHandle(output: StringBuilder, typeName: String,
+    handleReg: String) r: Void {
+
+    if dropTypeKind(typeName) == 0 { return }
+    if not handleReg.startsWith("%") { return }
+    output.append("  call void @\"" + dropCanonicalType(typeName) +
+        ".__drop\"(i64 " + handleReg + ")\n")
+}
+
+// Helper every module defines at most once: the handle stored in an array
+// element, or 0 when the index is out of range or the elements are not
+// 8-byte handles. Used to read the old value of an element that is about to
+// be overwritten.
+fun dropElementHelperDefinition() r: String {
+    if dropGlueWasEmitted("#element") { return "" }
+    dropGlueMarkEmitted("#element")
+    return "define linkonce_odr i64 @__seen_drop_element_at(ptr %arr, i64 %idx) nounwind inlinehint {\n" +
+        "entry:\n" +
+        "  %isnull = icmp eq ptr %arr, null\n" +
+        "  br i1 %isnull, label %none, label %check\n" +
+        "check:\n" +
+        "  %len = load i64, ptr %arr\n" +
+        "  %esa = getelementptr inbounds i8, ptr %arr, i64 16\n" +
+        "  %es = load i64, ptr %esa\n" +
+        "  %inb = icmp ult i64 %idx, %len\n" +
+        "  %wide = icmp eq i64 %es, 8\n" +
+        "  %ok = and i1 %inb, %wide\n" +
+        "  br i1 %ok, label %read, label %none\n" +
+        "read:\n" +
+        "  %da = getelementptr inbounds i8, ptr %arr, i64 24\n" +
+        "  %data = load ptr, ptr %da\n" +
+        "  %ea = getelementptr inbounds i64, ptr %data, i64 %idx\n" +
+        "  %e = load i64, ptr %ea\n" +
+        "  ret i64 %e\n" +
+        "none:\n" +
+        "  ret i64 0\n" +
+        "}\n\n"
+}
+
+// Load the current value of an owner slot.
+fun emitDropLoadSlot(output: StringBuilder, regBox: Array<Int>, kind: Int,
+    slotReg: String) r: String {
+
+    let loadReg = getNextRegFn(regBox)
+    output.append("  " + loadReg + " = load " + dropSlotLlvmType(kind) +
+        ", ptr " + slotReg + "\n")
+    return loadReg
+}
+
+// Emit "if the slot is non-zero, call the type's glue", then zero the slot
+// so a later drop of the same slot does nothing (D3).
+fun emitDropSlotWithRegBox(output: StringBuilder, regBox: Array<Int>,
+    typeName: String, slotReg: String) r: Void {
+
+    if typeName == "String" {
+        if dropGlueActive() and slotReg.startsWith("%") {
+            emitDropStringSlot(output, regBox, slotReg)
+        }
+        return
+    }
+    let kind = dropTypeKind(typeName)
+    if kind == 0 { return }
+    let loaded = emitDropLoadSlot(output, regBox, kind, slotReg)
+    emitDropValue(output, regBox, typeName, loaded)
+    emitDropZeroSlot(output, kind, slotReg)
+}
+
+// ---- owner table ----------------------------------------------------------
+
+fun dropOwnerCount() r: Int {
+    return g_dropOwnerCount
+}
+
+fun dropOwnerBase() r: Int {
+    return g_dropOwnerBase
+}
+
+fun dropOwnerName(entry: Int) r: String {
+    return g_dropOwnerNames[entry]
+}
+
+fun dropOwnerReg(entry: Int) r: String {
+    return g_dropOwnerRegs[entry]
+}
+
+fun dropOwnerType(entry: Int) r: String {
+    return g_dropOwnerTypes[entry]
+}
+
+fun dropOwnerIndex(entry: Int) r: Int {
+    return g_dropOwnerIndexes[entry]
+}
+
+// Record an owning binding. activeIndex is its index in the active
+// variable list.
+fun dropRegisterOwner(name: String, slotReg: String, typeName: String,
+    activeIndex: Int) r: Void {
+
+    if not dropGlueActive() { return }
+    if slotReg == "" or not slotReg.startsWith("%") { return }
+    if g_dropOwnerCount < g_dropOwnerNames.length() {
+        g_dropOwnerNames[g_dropOwnerCount] = name
+        g_dropOwnerRegs[g_dropOwnerCount] = slotReg
+        g_dropOwnerTypes[g_dropOwnerCount] = typeName
+        g_dropOwnerIndexes[g_dropOwnerCount] = activeIndex
+    } else {
+        g_dropOwnerNames.push(name)
+        g_dropOwnerRegs.push(slotReg)
+        g_dropOwnerTypes.push(typeName)
+        g_dropOwnerIndexes.push(activeIndex)
+    }
+    g_dropOwnerCount = g_dropOwnerCount + 1
+}
+
+// Entry of the owner bound at this active index under this name, or -1.
+fun dropFindOwner(name: String, activeIndex: Int) r: Int {
+    if activeIndex < 0 { return -1 }
+    var i = g_dropOwnerCount - 1
+    while i >= g_dropOwnerBase {
+        if g_dropOwnerIndexes[i] == activeIndex and
+            g_dropOwnerNames[i] == name {
+            return i
+        }
+        i = i - 1
+    }
+    return -1
+}
+
+// Entry of the owner stored in this slot, or -1.
+fun dropFindOwnerBySlot(slotReg: String) r: Int {
+    var i = g_dropOwnerCount - 1
+    while i >= g_dropOwnerBase {
+        if g_dropOwnerRegs[i] == slotReg { return i }
+        i = i - 1
+    }
+    return -1
+}
+
+fun dropSlotIsOwner(slotReg: String) r: Bool {
+    var i = g_dropOwnerCount - 1
+    while i >= g_dropOwnerBase {
+        if g_dropOwnerRegs[i] == slotReg { return true }
+        i = i - 1
+    }
+    return false
+}
+
+// Forget the owners bound at or after firstActiveIndex (block exit).
+fun dropForgetOwnersFrom(firstActiveIndex: Int) r: Void {
+    while g_dropOwnerCount > g_dropOwnerBase and
+        g_dropOwnerIndexes[g_dropOwnerCount - 1] >= firstActiveIndex {
+        g_dropOwnerCount = g_dropOwnerCount - 1
+    }
+}
+
+// Emit the drops of every owner bound at or after firstActiveIndex, in
+// reverse declaration order, skipping the binding named skipVar (D1, D2).
+// The table is not changed: the lexical scope may still be open.
+fun emitDropOwnersFrom(output: StringBuilder, regBox: Array<Int>,
+    firstActiveIndex: Int, skipVar: String) r: Void {
+
+    if not dropGlueActive() { return }
+    var i = g_dropOwnerCount - 1
+    while i >= g_dropOwnerBase and
+        g_dropOwnerIndexes[i] >= firstActiveIndex {
+
+        if skipVar == "" or g_dropOwnerNames[i] != skipVar {
+            emitDropSlotWithRegBox(output, regBox, g_dropOwnerTypes[i],
+                g_dropOwnerRegs[i])
+        }
+        i = i - 1
+    }
+}
+
+// Types of the owners bound at or after firstActiveIndex (their glue must
+// exist in the module before the drops are emitted).
+fun dropOwnerTypesFrom(firstActiveIndex: Int) r: Array<String> {
+    let types = Array<String>()
+    var i = g_dropOwnerCount - 1
+    while i >= g_dropOwnerBase and
+        g_dropOwnerIndexes[i] >= firstActiveIndex {
+        types.push(g_dropOwnerTypes[i])
+        i = i - 1
+    }
+    return types
+}
+
+// Design-facing form of the scope-exit emitter: drop the named owner slots
+// in reverse declaration order, skipping skipVar.
+fun emitScopeExitDrops(output: StringBuilder, regBox: Array<Int>,
+    varNames: Array<String>, varTypes: Array<String>, varRegs: Array<String>,
+    skipVar: String) r: Void {
+
+    if not dropGlueActive() { return }
+    var i = varNames.length() - 1
+    while i >= 0 {
+        if i < varTypes.length() and i < varRegs.length() and
+            varNames[i] != skipVar {
+            emitDropSlotWithRegBox(output, regBox, varTypes[i], varRegs[i])
+        }
+        i = i - 1
+    }
+}
+
+fun emitDropSlot(output: StringBuilder, regBox: Array<Int>,
+    typeName: String, slotReg: String) r: Void {
+
+    if not dropGlueActive() { return }
+    emitDropSlotWithRegBox(output, regBox, typeName, slotReg)
+}
+
+// ---- loops ----------------------------------------------------------------
+
+// A loop body starts: owners bound at or after activeVarCount belong to one
+// iteration and are dropped by break and continue.
+fun dropLoopEnter(activeVarCount: Int) r: Void {
+    if not dropGlueActive() { return }
+    if g_dropLoopDepth < g_dropLoopBases.length() {
+        g_dropLoopBases[g_dropLoopDepth] = activeVarCount
+    } else {
+        g_dropLoopBases.push(activeVarCount)
+    }
+    if g_dropLoopDepth < g_strLoopTempBases.length() {
+        g_strLoopTempBases[g_dropLoopDepth] = g_strTempDepth
+    } else {
+        g_strLoopTempBases.push(g_strTempDepth)
+    }
+    g_dropLoopDepth = g_dropLoopDepth + 1
+}
+
+fun dropLoopExit() r: Void {
+    if not dropGlueActive() { return }
+    if g_dropLoopDepth > g_dropLoopFloor {
+        g_dropLoopDepth = g_dropLoopDepth - 1
+    }
+}
+
+// Active index of the first binding of the innermost loop body, or -1 when
+// no loop of this function is open.
+fun dropInnermostLoopBase() r: Int {
+    if g_dropLoopDepth <= g_dropLoopFloor { return -1 }
+    return g_dropLoopBases[g_dropLoopDepth - 1]
+}
+
+// ---- call temporaries -----------------------------------------------------
+
+fun dropTempMark() r: Int {
+    return g_dropTempCount
+}
+
+// A fresh owned value was passed to a parameter that only borrows it; it is
+// dropped once the call has returned.
+fun dropTempPush(valueReg: String, typeName: String) r: Void {
+    if not dropGlueActive() { return }
+    if not valueReg.startsWith("%") { return }
+    if g_dropTempCount < g_dropTempRegs.length() {
+        g_dropTempRegs[g_dropTempCount] = valueReg
+        g_dropTempTypes[g_dropTempCount] = typeName
+    } else {
+        g_dropTempRegs.push(valueReg)
+        g_dropTempTypes.push(typeName)
+    }
+    g_dropTempCount = g_dropTempCount + 1
+}
+
+fun dropTempTypesSince(mark: Int) r: Array<String> {
+    let types = Array<String>()
+    var i = g_dropTempCount - 1
+    while i >= mark and i >= g_dropTempFloor {
+        types.push(g_dropTempTypes[i])
+        i = i - 1
+    }
+    return types
+}
+
+// Drop the temporaries pushed since mark, newest first (D2), and forget
+// them.
+fun emitDropTempsSince(output: StringBuilder, regBox: Array<Int>, mark: Int)
+    r: Void {
+
+    var floor = mark
+    if floor < g_dropTempFloor { floor = g_dropTempFloor }
+    var i = g_dropTempCount - 1
+    while i >= floor {
+        emitDropValue(output, regBox, g_dropTempTypes[i], g_dropTempRegs[i])
+        i = i - 1
+    }
+    if g_dropTempCount > floor { g_dropTempCount = floor }
+}
+
+fun dropTempDiscardSince(mark: Int) r: Void {
+    var floor = mark
+    if floor < g_dropTempFloor { floor = g_dropTempFloor }
+    if g_dropTempCount > floor { g_dropTempCount = floor }
+}
+
+// ---- function boundaries --------------------------------------------------
+
+// A function or method body starts: no owners, loops or temporaries.
+fun dropResetFunctionState() r: Void {
+    g_dropOwnerCount = g_dropOwnerBase
+    g_dropLoopDepth = g_dropLoopFloor
+    g_dropTempCount = g_dropTempFloor
+    g_strTempDepth = g_strTempFloor
+    g_strSlotsReady = 0
+}
+
+fun dropPushSavedInt(values: Array<Int>, depth: Int, value: Int) r: Void {
+    if depth < values.length() {
+        values[depth] = value
+    } else {
+        values.push(value)
+    }
+}
+
+// A nested function (closure, parallel body, trait shim) is lowered while
+// the enclosing one is still open: hide the enclosing function's state.
+fun dropEnterNestedFunction() r: Void {
+    dropPushSavedInt(g_dropSavedOwnerBases, g_dropSavedDepth,
+        g_dropOwnerBase)
+    dropPushSavedInt(g_dropSavedLoopFloors, g_dropSavedDepth,
+        g_dropLoopFloor)
+    dropPushSavedInt(g_dropSavedTempFloors, g_dropSavedDepth,
+        g_dropTempFloor)
+    dropPushSavedInt(g_strSavedReady, g_dropSavedDepth, g_strSlotsReady)
+    dropPushSavedInt(g_strSavedFloors, g_dropSavedDepth, g_strTempFloor)
+    dropPushSavedInt(g_strSavedDepths, g_dropSavedDepth, g_strTempDepth)
+    g_dropSavedDepth = g_dropSavedDepth + 1
+    g_dropOwnerBase = g_dropOwnerCount
+    g_dropLoopFloor = g_dropLoopDepth
+    g_dropTempFloor = g_dropTempCount
+    // The nested function gets its own slots when its body starts.
+    g_strTempFloor = g_strTempDepth
+    g_strSlotsReady = 0
+}
+
+fun dropLeaveNestedFunction() r: Void {
+    if g_dropSavedDepth <= 0 { return }
+    g_dropOwnerCount = g_dropOwnerBase
+    g_dropLoopDepth = g_dropLoopFloor
+    g_dropTempCount = g_dropTempFloor
+    g_dropSavedDepth = g_dropSavedDepth - 1
+    g_dropOwnerBase = g_dropSavedOwnerBases[g_dropSavedDepth]
+    g_dropLoopFloor = g_dropSavedLoopFloors[g_dropSavedDepth]
+    g_dropTempFloor = g_dropSavedTempFloors[g_dropSavedDepth]
+    g_strSlotsReady = g_strSavedReady[g_dropSavedDepth]
+    g_strTempFloor = g_strSavedFloors[g_dropSavedDepth]
+    g_strTempDepth = g_strSavedDepths[g_dropSavedDepth]
+}
+
+// take/replace/swap write a place whose old value is handed on (to the
+// caller or to the other place): while they store, an overwrite must not
+// drop the old value.
+fun dropSuppressOverwriteBegin() r: Void {
+    g_dropSuppressOverwrite = g_dropSuppressOverwrite + 1
+}
+
+fun dropSuppressOverwriteEnd() r: Void {
+    if g_dropSuppressOverwrite > 0 {
+        g_dropSuppressOverwrite = g_dropSuppressOverwrite - 1
+    }
+}
+
+fun dropOverwriteSuppressed() r: Bool {
+    return g_dropSuppressOverwrite > 0
 }

@@ -1,13 +1,17 @@
 // ir_conditional_expr_driver.seen - recursive conditional value lowering.
 
+import codegen.ir_link_gen.{isLinkTypeName}
+import codegen.ir_optimization.{getNextBlockFn}
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl}
 import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
-import codegen.ir_member_access_driver.{generateMemberAccessState}
+import codegen.ir_member_access_driver.{generateMemberAccessState, generateExpressionReceiverMemberAccessState}
+import codegen.ir_field_lookup_state.{getFieldTypeState}
+import codegen.ir_codegen_global_state.{narrowPayloadTypeImpl}
 import codegen.ir_nullish_gen.{emitNullishCheckComparisonImpl, defaultValueForLlvmTypeImpl, emitNullishBranchingImpl, emitNullishBranchToEndImpl, enterNullishElseBranchImpl, finalizeNullishMergeImpl, buildSafeNavigationMemberExprImpl}
-import codegen.ir_optimization.{splitPipe}
+import codegen.ir_optimization.{splitPipe, getNextRegFn}
 import codegen.ir_stmt_gen.{emitConditionToI1Impl, normalizeIfConditionTypeImpl, emitIfExpressionBranchValueImpl, emitPhiMergeValueImpl}
 
 fun emitIfExpressionSideEffectsState(ctx: CodegenLoweringContext,
@@ -87,11 +91,67 @@ fun generateIfExpressionState(ctx: CodegenLoweringContext,
         elseReg, elsePhiLabel)
 }
 
+// FEL-3121: `x ?: fallback` and `x?.field` on a `T?` value test the Option
+// box (no box, or a box without a value, is null) and use its payload.
+fun emitOptionIsNoneState(output: StringBuilder, boxReg: String) r: String {
+    let regBox = getFeatureRegBoxImpl()
+    let hasReg = getNextRegFn(regBox)
+    output.append("  " + hasReg + " = call i1 @__seen_opt_has(i64 " + boxReg +
+        ")\n")
+    let noneReg = getNextRegFn(regBox)
+    output.append("  " + noneReg + " = xor i1 " + hasReg + ", true\n")
+    return noneReg
+}
+
+fun emitOptionPayloadState(output: StringBuilder, boxReg: String) r: String {
+    let valueReg = getNextRegFn(getFeatureRegBoxImpl())
+    output.append("  " + valueReg + " = call i64 @__seen_opt_val(i64 " +
+        boxReg + ")\n")
+    return valueReg
+}
+
+fun optionHandlePayloadState(seenType: String) r: String {
+    // A Link<T>? is a nullable i64 compared with 0, never an Option box.
+    if isLinkTypeName(seenType) { return "" }
+    let payload = narrowPayloadTypeImpl(seenType)
+    if payload == "" { return "" }
+    if mapTypeState(payload) != "i64" { return "" }
+    if mapTypeState(seenType) != "i64" { return "" }
+    return payload
+}
+
+fun generateOptionElvisState(ctx: CodegenLoweringContext,
+    output: StringBuilder, expr: ParserExpressionNode, leftReg: String)
+    r: String {
+
+    let noneReg = emitOptionIsNoneState(output, leftReg)
+    let branchLabels = splitPipe(emitNullishBranchingImpl(output,
+        getFeatureBlockBoxImpl(), noneReg))
+    let thenLabel = branchLabels[0]
+    let elseLabel = branchLabels[1]
+    let endLabel = branchLabels[2]
+    let payloadReg = emitOptionPayloadState(output, leftReg)
+    emitNullishBranchToEndImpl(output, endLabel)
+    enterNullishElseBranchImpl(output, elseLabel)
+    let rightReg = lowerExpression(ctx, expr.operands[1])
+    // The right operand may open blocks of its own; name the block that
+    // reaches the end in the phi.
+    let elseJoinLabel = getNextBlockFn(getFeatureBlockBoxImpl())
+    output.append("  br label %" + elseJoinLabel + "\n")
+    output.append(elseJoinLabel + ":\n")
+    emitNullishBranchToEndImpl(output, endLabel)
+    return finalizeNullishMergeImpl(output, getFeatureRegBoxImpl(), endLabel,
+        "i64", payloadReg, thenLabel, rightReg, elseJoinLabel)
+}
+
 fun generateElvisState(ctx: CodegenLoweringContext,
     output: StringBuilder, expr: ParserExpressionNode) r: String {
 
     let leftReg = lowerExpression(ctx, expr.operands[0])
     let leftType = inferLoweredExpressionType(ctx, expr.operands[0])
+    if optionHandlePayloadState(leftType) != "" {
+        return generateOptionElvisState(ctx, output, expr, leftReg)
+    }
     let llvmType = mapTypeState(leftType)
     let cmpReg = emitNullishCheckComparisonImpl(output,
         getFeatureRegBoxImpl(), leftReg, llvmType)
@@ -105,10 +165,15 @@ fun generateElvisState(ctx: CodegenLoweringContext,
 
     enterNullishElseBranchImpl(output, elseLabel)
     let rightReg = lowerExpression(ctx, expr.operands[1])
+    // The right operand may open blocks of its own; name the block that
+    // reaches the end in the phi.
+    let elseJoinLabel = getNextBlockFn(getFeatureBlockBoxImpl())
+    output.append("  br label %" + elseJoinLabel + "\n")
+    output.append(elseJoinLabel + ":\n")
     emitNullishBranchToEndImpl(output, endLabel)
 
     return finalizeNullishMergeImpl(output, getFeatureRegBoxImpl(), endLabel,
-        llvmType, leftReg, thenLabel, rightReg, elseLabel)
+        llvmType, leftReg, thenLabel, rightReg, elseJoinLabel)
 }
 
 fun generateSafeNavigationState(ctx: CodegenLoweringContext,
@@ -120,6 +185,25 @@ fun generateSafeNavigationState(ctx: CodegenLoweringContext,
 
     let recvReg = lowerExpression(ctx, expr.operands[0])
     let recvType = inferLoweredExpressionType(ctx, expr.operands[0])
+    let optionPayload = optionHandlePayloadState(recvType)
+    if optionPayload != "" {
+        let fieldLlvm = getFieldTypeState(optionPayload, expr.variableName)
+        if fieldLlvm != "" {
+            let noneReg = emitOptionIsNoneState(output, recvReg)
+            let optLabels = splitPipe(emitNullishBranchingImpl(output,
+                getFeatureBlockBoxImpl(), noneReg))
+            let payloadReg = emitOptionPayloadState(output, recvReg)
+            let fieldReg = generateExpressionReceiverMemberAccessState(output,
+                payloadReg, optionPayload, expr.variableName)
+            emitNullishBranchToEndImpl(output, optLabels[2])
+            enterNullishElseBranchImpl(output, optLabels[1])
+            let fieldDefault = defaultValueForLlvmTypeImpl(fieldLlvm)
+            emitNullishBranchToEndImpl(output, optLabels[2])
+            return finalizeNullishMergeImpl(output, getFeatureRegBoxImpl(),
+                optLabels[2], fieldLlvm, fieldReg, optLabels[0], fieldDefault,
+                optLabels[1])
+        }
+    }
     let cmpReg = emitNullishCheckComparisonImpl(output,
         getFeatureRegBoxImpl(), recvReg, mapTypeState(recvType))
     let branchLabels = splitPipe(emitNullishBranchingImpl(output,
@@ -135,6 +219,11 @@ fun generateSafeNavigationState(ctx: CodegenLoweringContext,
         enumVariantTags, enumVariantFieldCounts, enumVariantCount)
     let memberType = inferLoweredExpressionType(ctx, memberExpr)
     let memberLlvm = mapTypeState(memberType)
+    // The member access may open blocks of its own (a link's generation
+    // check does); the phi must name the block that actually reaches the end.
+    let thenJoinLabel = getNextBlockFn(getFeatureBlockBoxImpl())
+    output.append("  br label %" + thenJoinLabel + "\n")
+    output.append(thenJoinLabel + ":\n")
     emitNullishBranchToEndImpl(output, endLabel)
 
     enterNullishElseBranchImpl(output, elseLabel)
@@ -142,5 +231,5 @@ fun generateSafeNavigationState(ctx: CodegenLoweringContext,
     emitNullishBranchToEndImpl(output, endLabel)
 
     return finalizeNullishMergeImpl(output, getFeatureRegBoxImpl(), endLabel,
-        memberLlvm, memberReg, thenLabel, defaultVal, elseLabel)
+        memberLlvm, memberReg, thenJoinLabel, defaultVal, elseLabel)
 }

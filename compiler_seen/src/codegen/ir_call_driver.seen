@@ -1,7 +1,10 @@
 // ir_call_driver.seen - recursive function call orchestration.
 
+import codegen.source_coverage_state.{boundsSiteDebugAssertEnabled}
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
+import codegen.ir_drop_glue.{dropTempMark}
+import codegen.ir_autofree_state.{dropAfterCallState}
 import codegen.ir_call_builtin_plan.{planMetaBuiltinCallImpl}
 import codegen.ir_call_comptime_param.{applyComptimeParamSpecializationState}
 import codegen.ir_call_implicit_this_driver.{tryGenerateImplicitThisCallState}
@@ -54,8 +57,9 @@ fun generateCallWithGlobalState(ctx: CodegenLoweringContext,
     varNames: Array<String>, varRegs: Array<String>,
     varTypes: Array<String>, stringConstants: Array<String>) r: String {
 
+    let dropCallTempMark = dropTempMark()
     let result = generateCallState(ctx, output, expr, varNames, varRegs,
-        varTypes, stringConstants, getFeatureBoundsCheckEnabledImpl(),
+        varTypes, stringConstants, boundsSiteDebugAssertEnabled(),
         getFeatureBoundsCheckLabelCountImpl(),
         getFeatureComptimeParamCountImpl(),
         getFeatureComptimeParamFuncNamesImpl(), getFeatureInsideUnsafeImpl(),
@@ -64,6 +68,10 @@ fun generateCallWithGlobalState(ctx: CodegenLoweringContext,
         getFeatureEnumVariantFieldCountsImpl(),
         getFeatureEnumVariantCountImpl())
     setFeatureBoundsCheckLabelCountImpl(result.boundsCheckLabelCount)
+    // Moves required by the callee's conventions, then the temporaries
+    // that were only lent to it (nothing unless drop mode is on).
+    dropAfterCallState(ctx, output, expr, varNames, dropCallTempMark,
+        isLoweringBlockTerminated(ctx))
     return result.resultReg
 }
 
@@ -89,10 +97,9 @@ fun tryGenerateMetaBuiltinCallState(ctx: CodegenLoweringContext,
 
 
     if metaPlan.action == 4 {
-        if insideUnsafe == 0 {
-            output.append("  ; ERROR: transmute requires unsafe block\n")
-            return "0"
-        }
+        // FEL-3116: the unsafe gate is the semantic E_UNSAFE_REQUIRED check.
+        // Lowering must not depend on block depth: an `unsafe fun` body and
+        // an adopted unsafe body are unsafe contexts without a block.
         if metaPlan.hasArg0 {
             let tmSrcReg = lowerExpression(ctx, expr.arguments[0])
             let tmSrcType = inferLoweredExpressionType(ctx, expr.arguments[0])

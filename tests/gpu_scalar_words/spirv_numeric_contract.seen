@@ -9,7 +9,7 @@ import codegen.gpu.scalar_packed.{scalarPackedPlan}
 import codegen.gpu.spirv_scalar_plan.{emitSpirvScalarPlan}
 import json.builder.{releaseJsonText}
 extern "C" fun seen_memory_used_bytes() r: Int64
-fun wordGolden(record: PackedWordGolden) r: Void {
+fun wordGolden(record: PackedWordGolden) r: Void { unsafe {
     let baseline = seen_memory_used_bytes(); let validation = GpuIrValidation.create(); let context = createGpuSpirvContext(validation)
     let function = createGpuSpirvFunction(context, 1, 1, 1); var valueType = 3
     if record.insert { valueType = gpuPrecisionValueType(record.format) }
@@ -19,11 +19,11 @@ fun wordGolden(record: PackedWordGolden) r: Void {
     witnessRequire(witnessSpirvScalar(context, function, output.laneValid) == record.laneValid)
     witnessRequire(witnessSpirvScalar(context, function, output.scaleValid) == record.scaleValid)
     output.free(); function.release(); context.release(); validation.release(); witnessRequire(seen_memory_used_bytes() == baseline)
-}
+} }
 
 fun printNumericGoldenValue(value: Int) r: Void { let text = value.toString(); println(text); releaseJsonText(text) }
 
-fun golden(format: Int, word: Int, scale: Int, insert: Bool, expected: Int) r: Void {
+fun golden(format: Int, word: Int, scale: Int, insert: Bool, expected: Int) r: Void { unsafe {
     let baseline = seen_memory_used_bytes(); let validation = GpuIrValidation.create(); let context = createGpuSpirvContext(validation)
     let function = createGpuSpirvFunction(context, 1, 1, 1); var typeCode = 3
     if insert { typeCode = gpuPrecisionValueType(format) }
@@ -35,8 +35,8 @@ fun golden(format: Int, word: Int, scale: Int, insert: Bool, expected: Int) r: V
         abort("packed SPIR-V conversion differs from fixed format golden")
     }
     function.release(); context.release(); validation.release(); witnessRequire(seen_memory_used_bytes() == baseline)
-}
-fun main() r: Int {
+} }
+fun main() r: Int { unsafe {
     let baseline = seen_memory_used_bytes(); let records = packedNumericGoldens(); var index = 0
     while index < records.length() {
         let record = records[index]; golden(record.format, record.word, record.scale, record.insert, record.expected)
@@ -47,4 +47,4 @@ fun main() r: Int {
     words.free(); witnessRequire(seen_memory_used_bytes() == baseline)
     println("PASS: GPU-002B emitted scalar SPIR-V matches fixed IEEE packed goldens and allocation baseline")
     return 0
-}
+} }

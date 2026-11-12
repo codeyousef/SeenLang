@@ -5,13 +5,15 @@ Sub-functions split into ir_decl_runtime.seen, ir_decl_parser.seen, ir_decl_feat
 ///
 
 import str.string.{StringBuilder}
-import codegen.ir_optimization.{getNextRegFn}
+import codegen.ir_optimization.{getNextRegFn, fpFlagsImpl}
 import codegen.ir_type_info.{findStructIdx}
 import codegen.ir_literal_gen.{normalizeDoubleLiteralForLlvmImpl}
 import codegen.ir_decl_late_declares.{moduleBuilderAlreadyDeclaresFunctionCoreImpl}
 import codegen.ir_type_mapping.{getFixedWidthScalarLlvmTypeImpl}
 import codegen.ir_codegen_target_state.{foreignScalarReturnPrefixImpl, foreignScalarParameterSuffixImpl}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl}
+
+extern "C" fun seen_sb_contains(bytes: Array<UInt8>, needle: String) r: Bool
 
 // Check if a function name is defined in the current module
 fun isFuncDefinedInModule(name: String, definedFuncs: Array<String>) r: Bool {
@@ -71,7 +73,7 @@ fun emitMathBuiltinImpl(output: StringBuilder, regBox: Array<Int>,
     // __Sqrt → llvm.sqrt.f64
     if funcName == "__Sqrt" {
         let resultReg = getNextRegFn(regBox)
-        output.append("  " + resultReg + " = call fast double @llvm.sqrt.f64(double " + doubleArg0 + ")\n")
+        output.append("  " + resultReg + " = call " + fpFlagsImpl() + "double @llvm.sqrt.f64(double " + doubleArg0 + ")\n")
         return resultReg
     }
 
@@ -85,14 +87,14 @@ fun emitMathBuiltinImpl(output: StringBuilder, regBox: Array<Int>,
         if funcName == "__Log" { intrinsicName = "@llvm.log.f64" }
         if funcName == "__Log10" { intrinsicName = "@llvm.log10.f64" }
         if funcName == "__Fabs" { intrinsicName = "@llvm.fabs.f64" }
-        output.append("  " + resultReg + " = call fast double " + intrinsicName + "(double " + doubleArg0 + ")\n")
+        output.append("  " + resultReg + " = call " + fpFlagsImpl() + "double " + intrinsicName + "(double " + doubleArg0 + ")\n")
         return resultReg
     }
 
     // __Pow → llvm.pow.f64 (2-arg)
     if funcName == "__Pow" {
         let resultReg = getNextRegFn(regBox)
-        output.append("  " + resultReg + " = call fast double @llvm.pow.f64(double " + doubleArg0 + ", double " + doubleArg1 + ")\n")
+        output.append("  " + resultReg + " = call " + fpFlagsImpl() + "double @llvm.pow.f64(double " + doubleArg0 + ", double " + doubleArg1 + ")\n")
         return resultReg
     }
 
@@ -107,14 +109,14 @@ fun emitMathBuiltinImpl(output: StringBuilder, regBox: Array<Int>,
         if funcName == "__Cosh" { runtimeName = "@__Cosh" }
         if funcName == "__Tanh" { runtimeName = "@__Tanh" }
         if funcName == "__Tan" { runtimeName = "@__Tan" }
-        output.append("  " + resultReg + " = call fast double " + runtimeName + "(double " + doubleArg0 + ")\n")
+        output.append("  " + resultReg + " = call " + fpFlagsImpl() + "double " + runtimeName + "(double " + doubleArg0 + ")\n")
         return resultReg
     }
 
     // __Atan2 → runtime wrapper (2-arg)
     if funcName == "__Atan2" {
         let resultReg = getNextRegFn(regBox)
-        output.append("  " + resultReg + " = call fast double @__Atan2(double " + doubleArg0 + ", double " + doubleArg1 + ")\n")
+        output.append("  " + resultReg + " = call " + fpFlagsImpl() + "double @__Atan2(double " + doubleArg0 + ", double " + doubleArg1 + ")\n")
         return resultReg
     }
 
@@ -122,7 +124,7 @@ fun emitMathBuiltinImpl(output: StringBuilder, regBox: Array<Int>,
     // absFloat → llvm.fabs.f64
     if funcName == "absFloat" {
         let resultReg = getNextRegFn(regBox)
-        output.append("  " + resultReg + " = call fast double @llvm.fabs.f64(double " + doubleArg0 + ") ; float abs intrinsic\n")
+        output.append("  " + resultReg + " = call " + fpFlagsImpl() + "double @llvm.fabs.f64(double " + doubleArg0 + ") ; float abs intrinsic\n")
         return resultReg
     }
 
@@ -303,13 +305,7 @@ fun emitExternDeclImpl(output: StringBuilder,
             output, externSymbol)
         var matchingDeclaration = false
         if alreadyDeclared {
-            var declarationPartIdx = 0
-            while declarationPartIdx < output.parts.length() {
-                if output.parts[declarationPartIdx].contains(externSignature) {
-                    matchingDeclaration = true
-                }
-                declarationPartIdx = declarationPartIdx + 1
-            }
+            matchingDeclaration = seen_sb_contains(output.parts, externSignature)
         }
         if not alreadyDeclared or not matchingDeclaration {
             // A mismatched same-name declaration is emitted deliberately so

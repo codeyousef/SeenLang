@@ -59,7 +59,7 @@ fun pipelineCacheRejected(result: Result<Bool, GpuError>, code: String) r: Void 
 fun pipelineCacheUnchanged(path: Path, expected: String) r: Void {
     let actual = readText(path.asString())
     if actual != expected { abort("failed cache publication replaced the previous cache") }
-    seen_string_release_owned(actual)
+    unsafe { seen_string_release_owned(actual) }
 }
 fun pipelineCacheFsTake<T>(result: Result<T, FsError>) r: T {
     if result.isErr() { println(result.unwrapErr().code); abort("cache fixture filesystem operation failed") }
@@ -85,7 +85,7 @@ fun pipelineRegions(borrow input: GpuBuffer<UInt32>, borrow output: GpuBuffer<UI
     regions.push(pipelineTake<GpuBufferRegion>(scale.region(0 as UInt64, 16 as UInt64, false, op)))
     regions.push(pipelineTake<GpuBufferRegion>(fault.region(0 as UInt64, 4 as UInt64, true, op))); return regions
 }
-fun main() r: Int {
+fun main() r: Int { unsafe {
     let baseline = seen_memory_used_bytes(); let atomics = seen_sync_live_atomics(); let arguments = args()
     if arguments.length() != 5 { abort("requires emitted SPIR-V, actual reflection, cache path and explicit software-reference or rtx4090") }
     if size(arguments[1]) < 20 or size(arguments[1]) > 33554432 or size(arguments[2]) < 1 or size(arguments[2]) > 4194304 { abort("artifact input size is invalid") }
@@ -286,4 +286,4 @@ fun main() r: Int {
     seen_string_release_owned(binary); seen_string_release_owned(reflection); releaseArgs(arguments)
     if seen_memory_used_bytes() != baseline or seen_sync_live_atomics() != atomics { abort("pipeline dispatch cache lifecycle retained owned Seen resources") }
     println("PASS: actual emitted multi-entry SPIR-V bindings dispatch scalar parity persistent cache and cold cleanup"); return 0
-}
+} }

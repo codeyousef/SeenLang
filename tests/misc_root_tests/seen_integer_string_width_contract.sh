@@ -58,8 +58,8 @@ for profile in fast release; do
         grep -Eq " = sext i$width .* to i64" "$ir"
         grep -Eq " = zext i$width .* to i64" "$ir"
     done
-    grep -Eq 'call %SeenString @seen_int_to_string\(i64 %' "$ir"
-    grep -Eq 'call %SeenString @seen_uint_to_string\(i64 %' "$ir"
+    grep -Eq 'call %SeenString @(__seen_w64n\.)?seen_int_to_string\(i64 %' "$ir"
+    grep -Eq 'call %SeenString @(__seen_w64n\.)?seen_uint_to_string\(i64 %' "$ir"
 done
 
 echo 'PASS: fixed-width integer string conversion contract'

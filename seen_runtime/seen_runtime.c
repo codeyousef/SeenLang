@@ -54,6 +54,7 @@
 #include <pthread.h>
 #include <spawn.h>
 #include <dlfcn.h>
+#include <sys/mman.h>
 
 // Apple platform headers
 #if defined(__APPLE__)
@@ -107,13 +108,27 @@ static inline void* seen_aligned_alloc(size_t alignment, size_t size) {
  * Nested allocator helpers reuse the owning thread's guard. In particular,
  * a slab allocation may reserve physical memory without deadlocking itself.
  * The cleanup guard releases on every early return. */
-static atomic_flag seen_allocator_guard = ATOMIC_FLAG_INIT;
+static atomic_bool seen_allocator_guard;
 static _Thread_local unsigned int seen_allocator_depth;
 
-static void seen_allocator_enter(void) {
-    if (seen_allocator_depth++ != 0) return;
-    while (atomic_flag_test_and_set_explicit(&seen_allocator_guard,
-                                            memory_order_acquire)) {
+/* glibc publishes whether the process has ever had a second thread. While it
+ * has not, nothing can hold or contend the guard, so taking it needs no
+ * locked instruction; it is still marked held, so a thread created inside a
+ * transaction waits like any other. */
+#if defined(__GLIBC__) && defined(__GLIBC_PREREQ)
+#if __GLIBC_PREREQ(2, 32)
+#include <sys/single_threaded.h>
+#define SEEN_PROCESS_SINGLE_THREADED() (__libc_single_threaded)
+#endif
+#endif
+#ifndef SEEN_PROCESS_SINGLE_THREADED
+#define SEEN_PROCESS_SINGLE_THREADED() 0
+#endif
+
+__attribute__((cold, noinline))
+static void seen_allocator_enter_contended(void) {
+    while (atomic_exchange_explicit(&seen_allocator_guard, true,
+                                    memory_order_acquire)) {
 #if defined(_WIN32)
         SwitchToThread();
 #else
@@ -122,10 +137,25 @@ static void seen_allocator_enter(void) {
     }
 }
 
-static void seen_allocator_leave(void) {
-    if (--seen_allocator_depth == 0)
-        atomic_flag_clear_explicit(&seen_allocator_guard, memory_order_release);
+static inline void seen_allocator_enter(void) {
+    if (seen_allocator_depth++ != 0) return;
+    if (__builtin_expect(SEEN_PROCESS_SINGLE_THREADED() != 0, 1)) {
+        atomic_store_explicit(&seen_allocator_guard, true, memory_order_relaxed);
+        return;
+    }
+    if (__builtin_expect(atomic_exchange_explicit(&seen_allocator_guard, true,
+                                                  memory_order_acquire), 0)) {
+        seen_allocator_enter_contended();
+    }
 }
+
+static inline void seen_allocator_leave(void) {
+    if (--seen_allocator_depth == 0)
+        atomic_store_explicit(&seen_allocator_guard, false, memory_order_release);
+}
+
+static void seen_allocator_fork_enter(void) { seen_allocator_enter(); }
+static void seen_allocator_fork_leave(void) { seen_allocator_leave(); }
 
 static void seen_allocator_scope_leave(int *active) {
     if (*active) seen_allocator_leave();
@@ -138,8 +168,8 @@ static void seen_allocator_scope_leave(int *active) {
 #if !defined(_WIN32)
 static pthread_once_t seen_allocator_fork_once = PTHREAD_ONCE_INIT;
 static void seen_allocator_register_fork_handlers(void) {
-    if (pthread_atfork(seen_allocator_enter, seen_allocator_leave,
-                       seen_allocator_leave) != 0) {
+    if (pthread_atfork(seen_allocator_fork_enter, seen_allocator_fork_leave,
+                       seen_allocator_fork_leave) != 0) {
         fputs("Seen runtime cannot install allocator fork guards\n", stderr);
         abort();
     }
@@ -156,30 +186,148 @@ static inline size_t seen_align_up(size_t n, size_t align);
 static void seen_oom_abort(const char* context, int64_t size);
 
 // ============================================================================
-// Pool Allocator - size-class slab allocator with free-list recycling
+// Pool Allocator - size-class slab allocator
+//
+// Objects of up to 256 bytes come from 1 MiB slabs, one size class per slab,
+// with no per-object header. Slabs are aligned to their size and registered in
+// a two-level table, so the slab of any pointer is found with two loads
+// instead of a walk over every slab. Each slab keeps its own free list and
+// live count. When the last object of a slab is released, the slab stays if it
+// is its class's only slab with room, else it goes to a small cache of whole
+// slabs, and beyond that back to the operating system.
 // ============================================================================
 
-#define POOL_NUM_CLASSES 10      // size classes: 8,16,24,...,80
-#define POOL_SLAB_SIZE (1 << 20) // 1MB slabs
-#define POOL_MAX_SIZE (POOL_NUM_CLASSES * 8) // 80 bytes max
+// Size classes: every 8 bytes up to 80, every 16 up to 128, every 32 up to 256.
+#define POOL_NUM_CLASSES 17
+// Classes past the size classes hold runtime objects that own further storage
+// (the four HashMap header kinds). Compiled code releases such a header with
+// seen_pool_free like any class instance; its slab tells the pool what else
+// has to be released with it.
+#define POOL_OWNER_CLASSES 4
+#define POOL_TOTAL_CLASSES (POOL_NUM_CLASSES + POOL_OWNER_CLASSES)
+#define POOL_OWNER_SLOT 48
+#define POOL_SLAB_SHIFT 20
+#define POOL_SLAB_SIZE (1 << POOL_SLAB_SHIFT) // 1MB slabs
+#define POOL_MAX_SIZE 256
+// A slab is sized against the remaining budget as one of this many shares.
+#define POOL_BUDGET_SHARES 20
+#define POOL_SLAB_HEADER 64      // keeps 16-byte slot alignment
+#define POOL_EMPTY_CACHE_MAX 2   // fully free slabs kept to avoid map/unmap thrash
+#define POOL_ADDRESS_BITS 48
+#define POOL_LEAF_BITS 14
+#define POOL_ROOT_BITS (POOL_ADDRESS_BITS - POOL_SLAB_SHIFT - POOL_LEAF_BITS)
 
 typedef struct PoolSlab {
-    char *base;
-    size_t used;
-    size_t capacity;
+    void *free;            // released slots of this slab
+    uint32_t used;         // bump offset from the slab start
+    uint32_t capacity;     // usable bytes from the slab start
+    uint32_t live;         // checked-out slots
+    uint16_t cls;
+    uint16_t listed;       // 1 while on its class's list of slabs with room
+    uint32_t slot;         // slot size in bytes
+    uint32_t reciprocal;   // ceil(2^32 / slot)
+    uint32_t span;         // request sizes slot - span + 1 .. slot use this class
     struct PoolSlab *next;
+    struct PoolSlab *prev;
 } PoolSlab;
 
-static void *pool_freelists[POOL_NUM_CLASSES]; // per-class free lists
-static PoolSlab *pool_slabs[POOL_NUM_CLASSES]; // per-class slab chains
+_Static_assert(sizeof(PoolSlab) <= POOL_SLAB_HEADER, "pool slab header size");
+/* Slots start POOL_SLAB_HEADER bytes into a slab aligned to its size and are
+ * packed at the slot size, so every class whose slot size is a multiple of 16
+ * hands out 16-byte-aligned slots. A request of 16k bytes always maps to such
+ * a class; classes with vector fields rely on it. */
+_Static_assert(POOL_SLAB_HEADER % 16 == 0, "pool slots keep 16-byte alignment");
+
+// Slabs with at least one available slot, per class. A full slab is unlinked
+// and comes back to the head of its list on the first release into it.
+static PoolSlab *pool_available[POOL_TOTAL_CLASSES];
+static PoolSlab *pool_empty_cache[POOL_EMPTY_CACHE_MAX];
+static int pool_empty_cached = 0;
+// Address -> slab. The root covers 48 address bits; a leaf (128 KiB of
+// pointers, touched only where slabs live) covers 16 GiB.
+static PoolSlab **pool_slab_root[1 << POOL_ROOT_BITS];
 // Physical slab capacity remains charged against the allocation budget, but
 // only checked-out slots are live user allocations. Both counters and the
-// freelist are protected by the same reentrant allocator transaction.
+// slab lists are protected by the same reentrant allocator transaction.
 static int64_t pool_committed_bytes = 0;
 static int64_t pool_live_bytes = 0;
 
-static inline int pool_class(size_t size) {
-    return (int)((size + 7) / 8) - 1; // 8->0, 16->1, ..., 80->9
+static const uint16_t pool_class_slots[POOL_NUM_CLASSES] = {
+    8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 96, 112, 128, 160, 192, 224, 256
+};
+
+/* Class of a request of 1..POOL_MAX_SIZE bytes. */
+static inline unsigned pool_size_class(uint64_t size) {
+    if (__builtin_expect(size <= 80, 1)) return (unsigned)(size - 1) >> 3;
+    if (size <= 128) return 10 + ((unsigned)(size - 81) >> 4);
+    return 13 + ((unsigned)(size - 129) >> 5);
+}
+
+static inline uint32_t pool_class_slot(unsigned cls) {
+    return cls < POOL_NUM_CLASSES ? pool_class_slots[cls] : POOL_OWNER_SLOT;
+}
+
+static void seen_pool_release_owner(void *object, unsigned kind);
+
+static inline PoolSlab *pool_slab_of(const void *pointer) {
+    uint64_t address = (uint64_t)(uintptr_t)pointer;
+    if (__builtin_expect((address >> POOL_ADDRESS_BITS) != 0, 0)) return NULL;
+    PoolSlab **leaf =
+        pool_slab_root[address >> (POOL_SLAB_SHIFT + POOL_LEAF_BITS)];
+    if (__builtin_expect(leaf == NULL, 0)) return NULL;
+    return leaf[(address >> POOL_SLAB_SHIFT) & ((1u << POOL_LEAF_BITS) - 1)];
+}
+
+static int pool_slab_register(void *base, PoolSlab *slab) {
+    uint64_t address = (uint64_t)(uintptr_t)base;
+    if ((address >> POOL_ADDRESS_BITS) != 0) return 0;
+    size_t root = (size_t)(address >> (POOL_SLAB_SHIFT + POOL_LEAF_BITS));
+    PoolSlab **leaf = pool_slab_root[root];
+    if (!leaf) {
+        if (!slab) return 1;
+        /* Allocator metadata: not charged to the program's budget. */
+        leaf = (PoolSlab **)calloc((size_t)1 << POOL_LEAF_BITS,
+                                   sizeof(PoolSlab *));
+        if (!leaf) return 0;
+        pool_slab_root[root] = leaf;
+    }
+    leaf[(address >> POOL_SLAB_SHIFT) & ((1u << POOL_LEAF_BITS) - 1)] = slab;
+    return 1;
+}
+
+/* One slab-aligned, slab-sized block straight from the operating system, so
+ * that releasing it really lowers the resident set. */
+static void *pool_os_map(void) {
+#if defined(_WIN32)
+    return _aligned_malloc(POOL_SLAB_SIZE, POOL_SLAB_SIZE);
+#else
+    const uintptr_t mask = (uintptr_t)POOL_SLAB_SIZE - 1;
+    /* Consecutive anonymous mappings are usually adjacent, so after the
+       first slab an exact-size request tends to come back aligned. */
+    void *exact = mmap(NULL, POOL_SLAB_SIZE, PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (exact == MAP_FAILED) return NULL;
+    if (((uintptr_t)exact & mask) == 0) return exact;
+    munmap(exact, POOL_SLAB_SIZE);
+    size_t span = (size_t)POOL_SLAB_SIZE * 2;
+    char *raw = (char *)mmap(NULL, span, PROT_READ | PROT_WRITE,
+                             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (raw == MAP_FAILED) return NULL;
+    uintptr_t aligned = ((uintptr_t)raw + mask) & ~mask;
+    size_t head = (size_t)(aligned - (uintptr_t)raw);
+    size_t tail = span - head - POOL_SLAB_SIZE;
+    if (head) munmap(raw, head);
+    if (tail) munmap((char *)aligned + POOL_SLAB_SIZE, tail);
+    return (void *)aligned;
+#endif
+}
+
+static void pool_os_unmap(void *base) {
+#if defined(_WIN32)
+    _aligned_free(base);
+#else
+    munmap(base, POOL_SLAB_SIZE);
+#endif
 }
 
 static size_t seen_pool_slab_capacity(size_t slot) {
@@ -187,68 +335,182 @@ static size_t seen_pool_slab_capacity(size_t slot) {
     size_t capacity = POOL_SLAB_SIZE;
     /* Preserve headroom for other size classes and diagnostics. A small
        request must not require a full megabyte of unneeded slab reserve. */
-    if (remaining < (int64_t)POOL_SLAB_SIZE * (POOL_NUM_CLASSES * 2)) {
-        capacity = remaining > 0 ? (size_t)remaining / (POOL_NUM_CLASSES * 2) : 0;
-        if (capacity < slot) capacity = slot;
-        capacity -= capacity % slot;
+    if (remaining < (int64_t)POOL_SLAB_SIZE * POOL_BUDGET_SHARES) {
+        capacity = remaining > 0 ? (size_t)remaining / POOL_BUDGET_SHARES : 0;
+        if (capacity > POOL_SLAB_SIZE) capacity = POOL_SLAB_SIZE;
+        size_t slots = capacity > POOL_SLAB_HEADER ?
+            (capacity - POOL_SLAB_HEADER) / slot : 0;
+        if (slots == 0) slots = 1;
+        capacity = POOL_SLAB_HEADER + slots * slot;
     }
     return capacity;
 }
 
-__attribute__((hot, malloc))
-static void *seen_pool_alloc_inner(int64_t size) {
-    SEEN_ALLOCATOR_SCOPE();
-    if (__builtin_expect(size <= 0 || size > POOL_MAX_SIZE, 0))
-        return seen_try_malloc(size > 0 ? size : 1);
-    int cls = pool_class((size_t)size);
-    size_t slot = (size_t)(cls + 1) * 8;
+static inline void pool_list_push(PoolSlab *slab) {
+    PoolSlab *head = pool_available[slab->cls];
+    slab->prev = NULL;
+    slab->next = head;
+    if (head) head->prev = slab;
+    pool_available[slab->cls] = slab;
+    slab->listed = 1;
+}
 
-    // Fast path: pop free list
-    void *p = pool_freelists[cls];
-    if (__builtin_expect(p != NULL, 1)) {
-        void *next = *(void **)p;
-        pool_freelists[cls] = next;
-        // Prefetch next free-list entry for the NEXT allocation of this size class
-        __builtin_prefetch(next, 1, 3);
-        pool_live_bytes += (int64_t)slot;
-        return p;
-    }
+static inline void pool_list_remove(PoolSlab *slab) {
+    if (slab->prev) slab->prev->next = slab->next;
+    else pool_available[slab->cls] = slab->next;
+    if (slab->next) slab->next->prev = slab->prev;
+    slab->next = NULL;
+    slab->prev = NULL;
+    slab->listed = 0;
+}
 
-    // Slow path: bump-allocate from slab
-    PoolSlab *slab = pool_slabs[cls];
-    if (__builtin_expect(!slab || slab->used + slot > slab->capacity, 0)) {
-        slab = (PoolSlab *)seen_try_malloc(sizeof(PoolSlab));
-        if (!slab) return NULL;
-        slab->capacity = seen_pool_slab_capacity(slot);
-        slab->base = (char *)seen_try_malloc(slab->capacity);
-        if (!slab->base) {
-            seen_memory_release_bytes((int64_t)sizeof(PoolSlab));
-            free(slab);
+static void pool_slab_release(PoolSlab *slab) {
+    size_t capacity = slab->capacity;
+    (void)pool_slab_register(slab, NULL);
+    pool_os_unmap(slab);
+    pool_committed_bytes -= (int64_t)capacity;
+    seen_memory_release_bytes((int64_t)capacity);
+}
+
+/* A slab with room for class `cls`, linked at the head of its list. */
+__attribute__((cold, noinline))
+static PoolSlab *pool_slab_acquire(unsigned cls) {
+    size_t slot = pool_class_slot(cls);
+    PoolSlab *slab = NULL;
+    if (pool_empty_cached > 0) {
+        slab = pool_empty_cache[--pool_empty_cached];
+    } else {
+        size_t capacity = seen_pool_slab_capacity(slot);
+        if (!seen_memory_try_reserve_bytes((int64_t)capacity)) return NULL;
+        slab = (PoolSlab *)pool_os_map();
+        if (slab && !pool_slab_register(slab, slab)) {
+            pool_os_unmap(slab);
+            slab = NULL;
+        }
+        if (!slab) {
+            seen_memory_release_bytes((int64_t)capacity);
             return NULL;
         }
-        slab->used = 0;
-        slab->next = pool_slabs[cls];
-        pool_slabs[cls] = slab;
-        pool_committed_bytes += (int64_t)(slab->capacity + sizeof(PoolSlab));
+        pool_committed_bytes += (int64_t)capacity;
+        slab->capacity = (uint32_t)capacity;
     }
-    p = slab->base + slab->used;
-    slab->used += slot;
+    slab->free = NULL;
+    slab->used = POOL_SLAB_HEADER;
+    slab->live = 0;
+    slab->cls = (uint16_t)cls;
+    slab->slot = (uint32_t)slot;
+    /* ceil(2^32 / slot): exact quotients for offsets below the slab size. */
+    slab->reciprocal = (uint32_t)((((uint64_t)1 << 32) + slot - 1) / slot);
+    slab->span = cls >= POOL_NUM_CLASSES ? 1
+        : (uint32_t)(slot - (cls > 0 ? pool_class_slots[cls - 1] : 0));
+    pool_list_push(slab);
+    return slab;
+}
+
+/* The last object of `slab` was released and its class has other slabs with
+ * room: keep a few whole slabs for reuse by any class and hand the rest back
+ * to the operating system. */
+__attribute__((cold, noinline))
+static void pool_slab_retire(PoolSlab *slab) {
+    if (!slab->listed && pool_available[slab->cls] == NULL) {
+        /* A one-slot slab that was full: it is the class's only slab. */
+        slab->free = NULL;
+        slab->used = POOL_SLAB_HEADER;
+        pool_list_push(slab);
+        return;
+    }
+    if (slab->listed) pool_list_remove(slab);
+    if (slab->capacity == POOL_SLAB_SIZE &&
+        pool_empty_cached < POOL_EMPTY_CACHE_MAX) {
+        slab->free = NULL;
+        slab->used = POOL_SLAB_HEADER;
+        pool_empty_cache[pool_empty_cached++] = slab;
+        return;
+    }
+    pool_slab_release(slab);
+}
+
+/* The head slab of class `cls` has no slot left: unlink full slabs until one
+ * with room is found, or take a new slab. A full slab is unlinked only here,
+ * when allocation reaches it, not when its last slot is handed out; otherwise
+ * a release into it followed by an allocation would unlink and relink it on
+ * every round of an allocate/release churn. */
+__attribute__((cold, noinline))
+static PoolSlab *pool_slab_refill(unsigned cls, uint32_t slot) {
+    PoolSlab *slab = pool_available[cls];
+    while (slab && !slab->free && slab->used + slot > slab->capacity) {
+        pool_list_remove(slab);
+        slab = pool_available[cls];
+    }
+    return slab ? slab : pool_slab_acquire(cls);
+}
+
+/* One slot of class `cls`; the caller holds the allocator transaction. */
+__attribute__((always_inline))
+static inline void *seen_pool_take(unsigned cls, uint32_t slot) {
+    PoolSlab *slab = pool_available[cls];
+    if (__builtin_expect(slab == NULL, 0)) {
+        slab = pool_slab_acquire(cls);
+        if (!slab) return NULL;
+    }
+    // Fast path: pop the slab's free list; otherwise bump-allocate.
+    void *p = slab->free;
+    if (__builtin_expect(p != NULL, 1)) {
+        slab->free = *(void **)p;
+    } else if (__builtin_expect(slab->used + slot <= slab->capacity, 1)) {
+        p = (char *)slab + slab->used;
+        slab->used += slot;
+    } else {
+        slab = pool_slab_refill(cls, slot);
+        if (!slab) return NULL;
+        p = slab->free;
+        if (p) {
+            slab->free = *(void **)p;
+        } else {
+            p = (char *)slab + slab->used;
+            slab->used += slot;
+        }
+    }
     pool_live_bytes += (int64_t)slot;
+    slab->live++;
     return p;
 }
 
-void *seen_pool_alloc(int64_t size) {
-    if (__builtin_expect(seen_route_target_tls != NULL, 0)) {
-        /* Inside a routed region: bump-allocate from it (design rule R1). */
-        void *routed = seen_route_alloc(seen_route_target_tls, size, 8);
-        if (!routed) seen_oom_abort("pool allocation in region", size > 0 ? size : 1);
-        return routed;
+__attribute__((hot, malloc, always_inline))
+static inline void *seen_pool_alloc_body(int64_t size) {
+    if (__builtin_expect((uint64_t)(size - 1) >= POOL_MAX_SIZE, 0))
+        return seen_try_malloc(size > 0 ? size : 1);
+    unsigned cls = pool_size_class((uint64_t)size);
+    return seen_pool_take(cls, pool_class_slots[cls]);
+}
+
+/* While the process has never had a second thread, nothing else can touch the
+ * pool, so the common paths skip the allocator transaction altogether. Any
+ * nested call made from inside them (slab acquisition, budget accounting)
+ * still takes the transaction itself. */
+__attribute__((hot, malloc, always_inline))
+static inline void *seen_pool_alloc_inner(int64_t size) {
+    if (__builtin_expect(SEEN_PROCESS_SINGLE_THREADED() != 0, 1))
+        return seen_pool_alloc_body(size);
+    SEEN_ALLOCATOR_SCOPE();
+    return seen_pool_alloc_body(size);
+}
+
+/* A 48-byte header for a runtime object of owner kind `kind`. Releasing it
+ * with seen_pool_free(header, 48) also releases what it owns. */
+static void *seen_pool_alloc_owner(unsigned kind, const char *context) {
+    void *pointer;
+    {
+        SEEN_ALLOCATOR_SCOPE();
+        pointer = seen_pool_take(POOL_NUM_CLASSES + kind, POOL_OWNER_SLOT);
     }
-    if (!seen_allocation_observer || seen_allocation_observer_busy) {
-        void *pointer = seen_pool_alloc_inner(size);
-        if (!pointer) seen_oom_abort("pool allocation", size > 0 ? size : 1);
-        return pointer;
-    }
+    if (!pointer) seen_oom_abort(context, POOL_OWNER_SLOT);
+    seen_allocation_observe(1, 0, pointer, POOL_OWNER_SLOT, 1);
+    return pointer;
+}
+
+__attribute__((cold, noinline))
+static void *seen_pool_alloc_observed(int64_t size) {
     seen_allocation_observer_nested++;
     void *pointer = seen_pool_alloc_inner(size);
     seen_allocation_observer_nested--;
@@ -257,31 +519,113 @@ void *seen_pool_alloc(int64_t size) {
     return pointer;
 }
 
-/* Generic class cleanup also receives malloc-backed native headers. A size
- * alone cannot prove slab provenance: putting a raw header on a freelist
- * makes pool_live_bytes negative and retains one raw allocation per cycle.
- * Search the expected class first; the other classes detect wrong-size frees
- * without moving a slot into an incompatible freelist. The allocator guard
- * keeps slab metadata stable throughout this lookup and the release. */
-static int seen_pool_pointer_class(const void *pointer, int preferred) {
-    uintptr_t address = (uintptr_t)pointer;
-    for (int pass = -1; pass < POOL_NUM_CLASSES; ++pass) {
-        int cls = pass < 0 ? preferred : pass;
-        if (cls < 0 || cls >= POOL_NUM_CLASSES ||
-            (pass >= 0 && cls == preferred)) continue;
-        for (PoolSlab *slab = pool_slabs[cls]; slab; slab = slab->next) {
-            uintptr_t base = (uintptr_t)slab->base;
-            if (address < base || address - base >= slab->capacity) continue;
-            size_t offset = (size_t)(address - base);
-            size_t slot = (size_t)(cls + 1) * 8;
-            if (offset >= slab->used || offset % slot != 0) {
-                fputs("Seen pool release is not an allocated slot boundary\n", stderr);
-                abort();
-            }
-            return cls;
-        }
+void *seen_pool_alloc(int64_t size) {
+    if (__builtin_expect(seen_route_target_tls != NULL, 0)) {
+        /* Inside a routed region: bump-allocate from it (design rule R1). */
+        /* Same alignment the heap pool gives: a size that is a multiple of
+         * 16 (any class with a 16-byte-aligned field, e.g. <4 x float>,
+         * is padded to one) gets a 16-byte aligned block, others 8. */
+        void *routed = seen_route_alloc(seen_route_target_tls, size,
+            (size & 15) == 0 ? 16 : 8);
+        if (!routed) seen_oom_abort("pool allocation in region", size > 0 ? size : 1);
+        return routed;
     }
-    return -1;
+    if (__builtin_expect(seen_allocation_observer != NULL, 0) &&
+        !seen_allocation_observer_busy) {
+        return seen_pool_alloc_observed(size);
+    }
+    void *pointer = seen_pool_alloc_inner(size);
+    if (__builtin_expect(!pointer, 0))
+        seen_oom_abort("pool allocation", size > 0 ? size : 1);
+    return pointer;
+}
+
+/* Generic class cleanup also receives malloc-backed native headers. A size
+ * alone cannot prove slab provenance: putting a raw header on a free list
+ * makes pool_live_bytes negative and retains one raw allocation per cycle.
+ * The slab table answers provenance exactly; a pointer outside every slab is
+ * released with free(). The allocator guard keeps slab metadata stable
+ * throughout the lookup and the release. */
+/* Every release that is not a plain return of a valid slot to a slab that
+ * keeps other live slots and is already listed: null, observed, foreign,
+ * invalid, owner-class and emptying releases. */
+__attribute__((cold, noinline))
+static void seen_pool_free_general(void *ptr, int64_t size) {
+    if (__builtin_expect(!ptr, 0)) return;
+    if (__builtin_expect(seen_allocation_observer != NULL, 0) &&
+        seen_allocation_observe(4, (uint64_t)(uintptr_t)ptr, NULL, size, 1)) return;
+    PoolSlab *slab = pool_slab_of(ptr);
+    if (__builtin_expect(slab == NULL, 0)) {
+        seen_memory_release_bytes(size > 0 ? size : 1);
+        free(ptr); return;
+    }
+    uint32_t slot = slab->slot;
+    uint32_t offset = (uint32_t)((uintptr_t)ptr - (uintptr_t)slab);
+    uint32_t relative = offset - POOL_SLAB_HEADER;
+    uint32_t index = (uint32_t)(((uint64_t)relative * slab->reciprocal) >> 32);
+    /* offset < header wraps `relative` far past `used`. */
+    if (__builtin_expect(relative >= slab->used - POOL_SLAB_HEADER ||
+                         index * slot != relative, 0)) {
+        fputs("Seen pool release is not an allocated slot boundary\n", stderr);
+        abort();
+    }
+    /* The size must name this slab's class: slot - span < size <= slot. */
+    uint32_t live = slab->live;
+    unsigned cls = slab->cls;
+    if (__builtin_expect((uint64_t)((int64_t)slot - size) >= slab->span ||
+                         live == 0, 0)) {
+        fputs("Seen pool release size class mismatch\n", stderr);
+        abort();
+    }
+    if (__builtin_expect(cls >= POOL_NUM_CLASSES, 0)) {
+        seen_pool_release_owner(ptr, cls - POOL_NUM_CLASSES);
+    }
+    pool_live_bytes -= (int64_t)slot;
+    *(void **)ptr = slab->free;
+    slab->free = ptr;
+    slab->live = --live;
+    if (live == 0) {
+        /* The class's only slab with room stays where it is, so an
+           allocate/release pair never leaves the fast path. */
+        if (pool_available[cls] == slab && slab->next == NULL) return;
+        pool_slab_retire(slab);
+        return;
+    }
+    if (__builtin_expect(!slab->listed, 0)) pool_list_push(slab);
+}
+
+/* The common release, with no call on its way: a valid slot of the stated
+ * size goes back to a slab that keeps other live slots, or that is its class's
+ * only slab with room. Anything else takes the general path, which
+ * repeats every check. */
+__attribute__((hot, always_inline))
+static inline void seen_pool_free_body(void *ptr, int64_t size) {
+    PoolSlab *slab = pool_slab_of(ptr);
+    if (__builtin_expect(slab == NULL || seen_allocation_observer != NULL, 0)) {
+        seen_pool_free_general(ptr, size);
+        return;
+    }
+    uint32_t slot = slab->slot;
+    uint32_t relative = (uint32_t)((uintptr_t)ptr - (uintptr_t)slab) -
+        POOL_SLAB_HEADER;
+    uint32_t index = (uint32_t)(((uint64_t)relative * slab->reciprocal) >> 32);
+    uint32_t live = slab->live;
+    if (__builtin_expect(relative >= slab->used - POOL_SLAB_HEADER ||
+                         index * slot != relative ||
+                         (uint64_t)((int64_t)slot - size) >= slab->span ||
+                         live == 0 || slab->cls >= POOL_NUM_CLASSES, 0) ||
+        /* Emptying a slab is a plain release only for the class's one slab
+           with room, which stays where it is. */
+        (live == 1 && (pool_available[slab->cls] != slab || slab->next != NULL))) {
+        seen_pool_free_general(ptr, size);
+        return;
+    }
+    pool_live_bytes -= (int64_t)slot;
+    *(void **)ptr = slab->free;
+    slab->free = ptr;
+    slab->live = live - 1;
+    /* A slab that allocation found full has room again. */
+    if (__builtin_expect(!slab->listed, 0)) pool_list_push(slab);
 }
 
 __attribute__((hot))
@@ -289,23 +633,12 @@ void seen_pool_free(void *ptr, int64_t size) {
     /* A region-owned slot is released with its region, never individually. */
     if (__builtin_expect(seen_route_live_tls != NULL, 0) && ptr &&
         seen_route_owner_slow(ptr)) return;
+    if (__builtin_expect(SEEN_PROCESS_SINGLE_THREADED() != 0, 1)) {
+        seen_pool_free_body(ptr, size);
+        return;
+    }
     SEEN_ALLOCATOR_SCOPE();
-    if (__builtin_expect(!ptr, 0)) return;
-    if (seen_allocation_observe(4, (uint64_t)(uintptr_t)ptr, NULL, size, 1)) return;
-    int expected = size > 0 && size <= POOL_MAX_SIZE ?
-        pool_class((size_t)size) : -1;
-    int cls = seen_pool_pointer_class(ptr, expected);
-    if (cls < 0) {
-        seen_memory_release_bytes(size > 0 ? size : 1);
-        free(ptr); return;
-    }
-    if (cls != expected || pool_live_bytes < (int64_t)(cls + 1) * 8) {
-        fputs("Seen pool release size class mismatch\n", stderr);
-        abort();
-    }
-    pool_live_bytes -= (int64_t)(cls + 1) * 8;
-    *(void **)ptr = pool_freelists[cls];
-    pool_freelists[cls] = ptr;
+    seen_pool_free_body(ptr, size);
 }
 
 // ============================================================================
@@ -1152,7 +1485,148 @@ static char* seen_runtime_alloc_chars(int64_t len, const char* context) {
     return data;
 }
 
+// ============================================================================
+// Value-semantics strings (docs/design/safety-ergonomics.md E6, item I6)
+// ============================================================================
+// A program built with automatic drop defines seen_string_rc_mode = 1 as a
+// strong symbol; every other program links this weak zero and keeps the old
+// string layout, so nothing below changes its behaviour. In rc mode the
+// word in front of a string's data is its header:
+//   INT64_MIN      static (literal or runtime constant): never freed
+//   INT64_MIN + 1  region-owned: released with its region
+//   >= 1           heap reference count
+// A heap string is one pool block of exactly len + 9 bytes (header, bytes,
+// NUL), so a release gives it back from the length alone. Empty strings are
+// never heap allocated: len == 0 means "nothing to count" everywhere.
+// The count is atomic because String is Share (semantic_registry.seen): a
+// copy may be made or dropped on another thread. A release that reads 1
+// owns the only copy and frees without an atomic read-modify-write.
+SEEN_WEAK int32_t seen_string_rc_mode = 0;
+#define SEEN_STRING_STATIC_HEADER INT64_MIN
+#define SEEN_STRING_REGION_HEADER (INT64_MIN + 1)
+// A non-owning view into a buffer someone else owns (StringBuilder.view()):
+// the owner keeps this word in front of its bytes. Retain and release skip
+// it like a literal; a consumer that keeps a view (binding, field, return)
+// gets an owned copy from seen_str_own_view, so a stored view can never
+// outlive the buffer. The checker treats view() as a borrow of its owner.
+#define SEEN_STRING_VIEW_HEADER (INT64_MIN + 2)
+
+typedef struct {
+    int64_t header;
+    char data[8];
+} SeenStaticStringStorage;
+
+static SeenStaticStringStorage seen_string_empty_storage = {
+    SEEN_STRING_STATIC_HEADER, { 0 } };
+
+#define SEEN_STATIC_STRING(name, text) \
+    static const struct { int64_t header; char data[sizeof(text)]; } name = \
+        { SEEN_STRING_STATIC_HEADER, text }
+
+static inline int seen_string_rc_active(void) {
+    return seen_string_rc_mode != 0;
+}
+
+static char* seen_string_rc_alloc(int64_t len, const char* context) {
+    if (len < 0 || len > INT64_MAX - 9) {
+        seen_oom_abort(context, len);
+    }
+    if (len == 0) return seen_string_empty_storage.data;
+    int routed = seen_route_target_tls != NULL;
+    char* block = (char*)seen_pool_alloc(len + 9);
+    if (!block) {
+        seen_oom_abort(context, len + 9);
+    }
+    *(int64_t*)block = routed ? SEEN_STRING_REGION_HEADER : 1;
+    return block + 8;
+}
+
+// Give back the buffer of a string whose last copy was dropped.
+void seen_str_free_buffer(char* data, int64_t len) {
+    if (!data || len <= 0) return;
+    int64_t* header = (int64_t*)(void*)(data - 8);
+    if (*header < 0) return;
+    seen_pool_free(header, len + 9);
+}
+
+// Copy: one relaxed increment; static and region strings are free.
+void seen_str_retain(SeenString s) {
+    if (s.len <= 0 || !s.data) return;
+    int64_t* header = (int64_t*)(void*)(s.data - 8);
+    if (__atomic_load_n(header, __ATOMIC_RELAXED) > 0) {
+        __atomic_fetch_add(header, 1, __ATOMIC_RELAXED);
+    }
+}
+
+// Drop: a count of 1 is the only copy, so no other thread can touch the
+// header and the free needs no atomic update.
+void seen_str_release(SeenString s) {
+    if (s.len <= 0 || !s.data) return;
+    int64_t* header = (int64_t*)(void*)(s.data - 8);
+    int64_t count = __atomic_load_n(header, __ATOMIC_ACQUIRE);
+    if (count == 1 ||
+        (count > 1 && __atomic_fetch_sub(header, 1, __ATOMIC_ACQ_REL) == 1)) {
+        seen_pool_free(header, s.len + 9);
+    }
+}
+
+// The owned copy a consumer stores in place of a view (count 1).
+SeenString seen_str_own_view(SeenString s) {
+    if (s.len <= 0 || !s.data) {
+        SeenString empty = { 0, seen_string_empty_storage.data };
+        return empty;
+    }
+    char* data = seen_string_rc_alloc(s.len, "seen_str_own_view");
+    memcpy(data, s.data, (size_t)s.len);
+    data[s.len] = 0;
+    SeenString owned = { s.len, data };
+    return owned;
+}
+
+// An owner of a byte buffer that hands out views reserves 8 bytes in front
+// of the bytes and marks them here once (the marker scheme of the header
+// table above; no per-view cost).
+void seen_str_mark_view_buffer(char* data) {
+    if (!data) return;
+    *(int64_t*)(void*)(data - 8) = SEEN_STRING_VIEW_HEADER;
+}
+
+// Copy for a consumer that keeps a string: a retain, or a copy of a view.
+SeenString seen_str_take(SeenString s) {
+    if (s.len <= 0 || !s.data) return s;
+    int64_t header = __atomic_load_n((int64_t*)(void*)(s.data - 8),
+        __ATOMIC_RELAXED);
+    if (header == SEEN_STRING_VIEW_HEADER) return seen_str_own_view(s);
+    seen_str_retain(s);
+    return s;
+}
+
+// Header word of a string, for tests: 0 for an empty string. A sequentially
+// consistent atomic read, so an optimizer can never reuse an earlier read
+// across a retain or release.
+__attribute__((noinline)) int64_t seen_str_header(SeenString s) {
+    if (s.len <= 0 || !s.data) return 0;
+    return __atomic_load_n((int64_t*)(void*)(s.data - 8), __ATOMIC_SEQ_CST);
+}
+
+// Called first in main by a program built with automatic drop.
+void seen_string_rc_enable(void) {
+    seen_string_rc_mode = 1;
+}
+
+int32_t seen_str_rc_mode_active(void) {
+    return seen_string_rc_mode != 0;
+}
+
+// A runtime function returns one of its inputs unchanged: in rc mode the
+// caller receives a new copy.
+static inline SeenString seen_string_return_input(SeenString s) {
+    if (seen_string_rc_active()) seen_str_retain(s);
+    return s;
+}
+
 static char* seen_runtime_alloc_pool_chars(int64_t len, const char* context) {
+    if (seen_string_rc_active()) return seen_string_rc_alloc(len, context);
     if (len < 0 || len >= INT64_MAX) {
         seen_oom_abort(context, len);
     }
@@ -1203,9 +1677,31 @@ static void seen_runtime_cstring_free(char* value, SeenString source) {
     seen_runtime_free_budgeted(value, source.len + 1);
 }
 
+static char* seen_string_alloc_chars(int64_t len, const char* context) {
+    if (seen_string_rc_active()) return seen_string_rc_alloc(len, context);
+    return seen_runtime_alloc_chars(len, context);
+}
+
+// A producer allocated `allocated` bytes and wrote `len`: in rc mode a heap
+// string must be exactly len + 9 bytes, so a shorter result is moved into
+// an exact block.
+static SeenString seen_string_owned_result(char* data, int64_t allocated,
+    int64_t len, const char* context) {
+    SeenString result = { len, data };
+    if (!seen_string_rc_active() || len == allocated || allocated <= 0) {
+        return result;
+    }
+    char* exact = seen_string_rc_alloc(len, context);
+    if (len > 0) memcpy(exact, data, (size_t)len);
+    exact[len] = 0;
+    seen_str_free_buffer(data, allocated);
+    result.data = exact;
+    return result;
+}
+
 static SeenString seen_runtime_copy_string_slice(const char* src, int64_t len,
     const char* context) {
-    char* data = seen_runtime_alloc_chars(len, context);
+    char* data = seen_string_alloc_chars(len, context);
     if (len > 0) {
         memcpy(data, src, (size_t)len);
     }
@@ -1256,12 +1752,12 @@ SeenString __ReadFile(int64_t fd) {
 
     // For full file read, read from current position
     long remaining = size - cur;
-    char* data = seen_runtime_alloc_chars((int64_t)remaining, "__ReadFile");
+    char* data = seen_string_alloc_chars((int64_t)remaining, "__ReadFile");
     size_t read = fread(data, 1, remaining, f);
     data[read] = 0;
 
-    SeenString result = { read, data };
-    return result;
+    return seen_string_owned_result(data, (int64_t)remaining, (int64_t)read,
+        "__ReadFile");
 }
 
 static SeenArray* seen_arr_new_i64_capacity(int64_t capacity) {
@@ -3105,6 +3601,14 @@ SeenArray* __GetCommandLineArgs(void) {
     for (int i = 0; i < count; i++) {
         const char *value = g_seen_deterministic_inputs.enabled
             ? g_seen_deterministic_inputs.args[i] : g_argv[i];
+        if (seen_string_rc_active()) {
+            // A headered copy; the array takes over its only count.
+            SeenString owned = seen_runtime_copy_string_slice(value,
+                (int64_t)strlen(value), "command line argument");
+            seen_arr_push_str(arr, owned);
+            seen_str_release(owned);
+            continue;
+        }
         SeenString arg = seen_str_copy(value);
         seen_arr_push_str(arr, arg);
     }
@@ -3241,6 +3745,7 @@ SeenArray split(SeenString text, SeenString delimiter) {
             SeenString s = seen_runtime_copy_string_slice(
                 text.data + byte_idx, ch_len, "split character");
             seen_arr_push_str(&result, s);
+            if (seen_string_rc_active()) seen_str_release(s);
             byte_idx = next_byte_idx;
         }
         return result;
@@ -3254,6 +3759,7 @@ SeenArray split(SeenString text, SeenString delimiter) {
             SeenString s = seen_runtime_copy_string_slice(text.data + start,
                 len, "split segment");
             seen_arr_push_str(&result, s);
+            if (seen_string_rc_active()) seen_str_release(s);
             start = i + delimiter.len;
             i = start - 1; // Will be incremented by loop
         }
@@ -3264,6 +3770,7 @@ SeenArray split(SeenString text, SeenString delimiter) {
     SeenString s = seen_runtime_copy_string_slice(text.data + start, len,
         "split segment");
     seen_arr_push_str(&result, s);
+    if (seen_string_rc_active()) seen_str_release(s);
 
     return result;
 }
@@ -3285,7 +3792,7 @@ SEEN_WEAK SeenString trim(SeenString text) {
     }
 
     if (start == 0 && end == text.len) {
-        return text;
+        return seen_string_return_input(text);
     }
 
     int64_t len = end - start;
@@ -3296,11 +3803,77 @@ SEEN_WEAK SeenString trim(SeenString text) {
 // Array Functions (implementations for LLVM backend linking)
 // ============================================================================
 
+// ============================================================================
+// Bounds-check failures (FEL-3115)
+// ============================================================================
+
+// Set by programs compiled with index checks: accessors that otherwise return
+// a default value for an out-of-range index stop the program instead.
+static int g_seen_bounds_strict = 0;
+
+void seen_bounds_strict_enable(void) {
+    g_seen_bounds_strict = 1;
+}
+
+void seen_bounds_fail(int64_t idx, int64_t len, const char* file, int64_t line) {
+    fflush(stdout);
+    if (file && file[0] != '\0' && line > 0) {
+        fprintf(stderr, "PANIC: index out of bounds: index=%lld, length=%lld at %s:%lld\n",
+                (long long)idx, (long long)len, file, (long long)line);
+    } else if (file && file[0] != '\0') {
+        fprintf(stderr, "PANIC: index out of bounds: index=%lld, length=%lld in %s\n",
+                (long long)idx, (long long)len, file);
+    } else {
+        fprintf(stderr, "PANIC: index out of bounds: index=%lld, length=%lld\n",
+                (long long)idx, (long long)len);
+    }
+    abort();
+}
+
+static void seen_bounds_strict_fail(const char* what, int64_t idx, int64_t len) {
+    fflush(stdout);
+    fprintf(stderr, "PANIC: index out of bounds: index=%lld, length=%lld (%s)\n",
+            (long long)idx, (long long)len, what);
+    abort();
+}
+
+#define SEEN_BOUNDS_STRICT_CHECK(what, idx, len) \
+    do { \
+        if (g_seen_bounds_strict && ((idx) < 0 || (idx) >= (len))) \
+            seen_bounds_strict_fail((what), (int64_t)(idx), (int64_t)(len)); \
+    } while (0)
+
+// Range [start, end) taken by substring and slice operations.
+static void seen_bounds_range_check(const char* what, int64_t start, int64_t end, int64_t len) {
+    if (!g_seen_bounds_strict) return;
+    if (start < 0 || end > len || start > end) {
+        fflush(stdout);
+        fprintf(stderr, "PANIC: range out of bounds: start=%lld, end=%lld, length=%lld (%s)\n",
+                (long long)start, (long long)end, (long long)len, what);
+        abort();
+    }
+}
+
+// Insertion accepts idx == len (append).
+#define SEEN_BOUNDS_STRICT_CHECK_INSERT(what, idx, len) \
+    do { \
+        if (g_seen_bounds_strict && ((idx) < 0 || (idx) > (len))) \
+            seen_bounds_strict_fail((what), (int64_t)(idx), (int64_t)(len)); \
+    } while (0)
+
+// Guard emitted before helper-backed array methods. A null array keeps the
+// helper's own behaviour.
+void seen_arr_bounds_guard(SeenArray* arr, int64_t idx, const char* file, int64_t line) {
+    if (!arr) return;
+    if (idx < 0 || idx >= arr->len) seen_bounds_fail(idx, arr->len, file, line);
+}
+
 static long g_arr_get_str_count = 0;
 SeenString seen_arr_get_str(SeenArray a, int64_t idx) {
     g_arr_get_str_count++;
     // Note: codegen may set element_size=8 for String arrays; this is harmless
     // since this function uses sizeof(SeenString) for indexing regardless
+    SEEN_BOUNDS_STRICT_CHECK("Array", idx, a.len);
     if (idx < 0 || idx >= a.len) {
         SeenString empty = { 0, "" };
         return empty;
@@ -3455,6 +4028,8 @@ void seen_arr_push_str(SeenArray* arr, SeenString s) {
             "seen_arr_push_str");
         arr->cap = new_cap;
     }
+    // In rc mode the array keeps its own copy of the string.
+    if (seen_string_rc_active()) seen_str_retain(s);
     ((SeenString*)arr->data)[arr->len++] = s;
 }
 
@@ -3546,6 +4121,195 @@ void seen_arr_clear(SeenArray* arr) {
     if (arr) arr->len = 0;
 }
 
+// ---- relocation primitives (Array.insert, remove(i), truncate, reserve,
+// tryReserve, drain). Elements move by memmove: a move is a bit copy, so no
+// element is duplicated or dropped here. Dropping is the caller's business
+// (seen_arr_drop_range) and happens only in automatic-drop programs.
+
+// Grow the buffer so it holds at least `needed` elements. Returns 1 on
+// success, 0 when the size overflows or the allocation fails and
+// `may_fail` is set (the array is then unchanged).
+static int seen_arr_grow_to(SeenArray* arr, int64_t needed, int may_fail,
+    const char* context) {
+    if (arr->element_size <= 0) arr->element_size = (int64_t)sizeof(int64_t);
+    if (needed <= arr->cap) return 1;
+    int64_t new_cap = arr->cap < 8 ? 8 : arr->cap;
+    while (new_cap < needed) {
+        if (new_cap > INT64_MAX / 2) { new_cap = needed; break; }
+        new_cap *= 2;
+    }
+    if (new_cap > INT64_MAX / arr->element_size) {
+        if (may_fail) return 0;
+        seen_oom_abort(context, new_cap);
+    }
+    size_t old_sz = (size_t)arr->cap * (size_t)arr->element_size;
+    size_t new_sz = (size_t)new_cap * (size_t)arr->element_size;
+    if (may_fail) {
+        void* p = seen_array_buffer_try_realloc(arr, (int64_t)old_sz,
+            (int64_t)new_sz);
+        if (!p) return 0;
+        arr->data = p;
+    } else {
+        arr->data = seen_aligned_realloc_array(arr, old_sz, new_sz, new_cap,
+            context);
+    }
+    arr->cap = new_cap;
+    return 1;
+}
+
+// Open a gap of one element at idx (0 <= idx <= len) and return its address.
+static char* seen_arr_open_gap(SeenArray* arr, int64_t idx,
+    const char* context) {
+    if (!arr) { fprintf(stderr, "%s: NULL array\n", context); abort(); }
+    if (idx < 0 || idx > arr->len) seen_bounds_fail(idx, arr->len, context, 0);
+    if (arr->len == INT64_MAX) seen_oom_abort(context, arr->len);
+    seen_arr_grow_to(arr, arr->len + 1, 0, context);
+    char* base = (char*)arr->data;
+    size_t es = (size_t)arr->element_size;
+    memmove(base + ((size_t)idx + 1) * es, base + (size_t)idx * es,
+        (size_t)(arr->len - idx) * es);
+    arr->len++;
+    return base + (size_t)idx * es;
+}
+
+void seen_arr_insert_i64(SeenArray* arr, int64_t idx, int64_t val) {
+    char* slot = seen_arr_open_gap(arr, idx, "Array.insert");
+    if (arr->element_size == (int64_t)sizeof(int64_t)) {
+        memcpy(slot, &val, sizeof(int64_t));
+    } else if (val != 0) {
+        // Inline struct element: val points at the value to copy in.
+        memcpy(slot, (void*)(intptr_t)val, (size_t)arr->element_size);
+    } else {
+        memset(slot, 0, (size_t)arr->element_size);
+    }
+}
+
+void seen_arr_insert_f64(SeenArray* arr, int64_t idx, double val) {
+    char* slot = seen_arr_open_gap(arr, idx, "Array.insert");
+    memcpy(slot, &val, sizeof(double));
+}
+
+void seen_arr_insert_str(SeenArray* arr, int64_t idx, SeenString s) {
+    char* slot = seen_arr_open_gap(arr, idx, "Array.insert");
+    memcpy(slot, &s, sizeof(SeenString));
+}
+
+// Close the gap at idx (0 <= idx < len); the removed element was copied out
+// by the caller first.
+static void seen_arr_close_gap(SeenArray* arr, int64_t idx) {
+    char* base = (char*)arr->data;
+    size_t es = (size_t)arr->element_size;
+    memmove(base + (size_t)idx * es, base + ((size_t)idx + 1) * es,
+        (size_t)(arr->len - idx - 1) * es);
+    arr->len--;
+}
+
+int64_t seen_arr_remove_at_i64(SeenArray* arr, int64_t idx) {
+    if (!arr || idx < 0 || idx >= arr->len) {
+        seen_bounds_fail(idx, arr ? arr->len : 0, "Array.remove", 0);
+    }
+    int64_t val = 0;
+    memcpy(&val, (char*)arr->data + (size_t)idx * (size_t)arr->element_size,
+        sizeof(int64_t));
+    seen_arr_close_gap(arr, idx);
+    return val;
+}
+
+double seen_arr_remove_at_f64(SeenArray* arr, int64_t idx) {
+    int64_t bits = seen_arr_remove_at_i64(arr, idx);
+    double val;
+    memcpy(&val, &bits, sizeof(double));
+    return val;
+}
+
+SeenString seen_arr_remove_at_str(SeenArray* arr, int64_t idx) {
+    if (!arr || idx < 0 || idx >= arr->len) {
+        seen_bounds_fail(idx, arr ? arr->len : 0, "Array.remove", 0);
+    }
+    SeenString val;
+    memcpy(&val, (char*)arr->data + (size_t)idx * sizeof(SeenString),
+        sizeof(SeenString));
+    seen_arr_close_gap(arr, idx);
+    return val;
+}
+
+// Shorten to new_len elements (no-op when new_len >= len). The elements
+// past new_len are forgotten; automatic drop drops them first through
+// seen_arr_drop_range.
+void seen_arr_truncate(SeenArray* arr, int64_t new_len) {
+    if (!arr) return;
+    if (new_len < 0) new_len = 0;
+    if (new_len < arr->len) arr->len = new_len;
+}
+
+void seen_arr_reserve(SeenArray* arr, int64_t additional) {
+    if (!arr || additional <= 0) return;
+    if (arr->len > INT64_MAX - additional) seen_oom_abort("Array.reserve", additional);
+    seen_arr_grow_to(arr, arr->len + additional, 0, "Array.reserve");
+}
+
+// 1 when the capacity now covers len + additional, 0 when the request
+// cannot be met (the array is unchanged).
+int64_t seen_arr_try_reserve(SeenArray* arr, int64_t additional) {
+    if (!arr) return 0;
+    if (additional <= 0) return 1;
+    if (arr->len > INT64_MAX - additional) return 0;
+    return seen_arr_grow_to(arr, arr->len + additional, 1, "Array.tryReserve");
+}
+
+// Automatic drop: drop the elements at from..len-1, in ascending order,
+// and zero their slots. 8-byte handle elements go through drop_value (a
+// type's drop glue); String elements (16 bytes) release their count. Any
+// other element width holds no owned handles.
+void seen_arr_drop_range(SeenArray* arr, int64_t from,
+    void (*drop_value)(int64_t)) {
+    if (!arr || !arr->data) return;
+    if (from < 0) from = 0;
+    if (arr->element_size == (int64_t)sizeof(int64_t) && drop_value) {
+        int64_t* data = (int64_t*)arr->data;
+        for (int64_t i = from; i < arr->len; i++) {
+            int64_t v = data[i];
+            data[i] = 0;
+            if (v) drop_value(v);
+        }
+    } else if (arr->element_size == (int64_t)sizeof(SeenString) && !drop_value) {
+        SeenString* data = (SeenString*)arr->data;
+        for (int64_t i = from; i < arr->len; i++) {
+            SeenString s = data[i];
+            data[i].len = 0;
+            data[i].data = NULL;
+            seen_str_release(s);
+        }
+    }
+}
+
+// Array.drain(): a new array takes the elements and the buffer; the
+// receiver is left empty and usable (its next push allocates afresh).
+SeenArray* seen_arr_take(SeenArray* arr) {
+    SeenArray* out = (SeenArray*)seen_value_try_malloc(sizeof(SeenArray));
+    if (!out) seen_oom_abort("Array.drain header", sizeof(SeenArray));
+    if (!arr) {
+        out->len = 0;
+        out->cap = 0;
+        out->element_size = (int64_t)sizeof(int64_t);
+        out->data = NULL;
+        return out;
+    }
+    *out = *arr;
+    arr->len = 0;
+    arr->cap = 0;
+    arr->data = NULL;
+    return out;
+}
+
+// Drain iteration: the loop variable now owns element idx, so its slot is
+// cleared (only 8-byte handle slots hold owners).
+void seen_arr_forget_at(SeenArray* arr, int64_t idx) {
+    if (!arr || !arr->data || idx < 0 || idx >= arr->len) return;
+    if (arr->element_size != (int64_t)sizeof(int64_t)) return;
+    ((int64_t*)arr->data)[idx] = 0;
+}
+
 void seen_arr_release(SeenArray* arr) {
     if (!arr) return;
     if (arr->data) {
@@ -3572,6 +4336,35 @@ void seen_arr_release_f64(SeenArray* arr) {
 
 void seen_arr_release_str(SeenArray* arr) {
     seen_arr_release(arr);
+}
+
+// Array<T>.clone() for element types that copy (scalars and, with
+// strings != 0, String: each element copy is a retain in rc mode). The new
+// array uses the same header and buffer allocators as Array<T>() and push,
+// so automatic drop releases it like any other array.
+void* seen_arr_clone_value(SeenArray* src, int32_t strings) {
+    int64_t element_size = src && src->element_size > 0 ? src->element_size : 8;
+    if (strings) element_size = (int64_t)sizeof(SeenString);
+    SeenArray* dst = seen_arr_new_with_size_ptr(element_size);
+    if (!src || src->len <= 0 || !src->data) return dst;
+    if (src->len > INT64_MAX / element_size) {
+        seen_oom_abort("Array clone size overflow", INT64_MAX);
+    }
+    int64_t bytes = src->len * element_size;
+    if (src->len > dst->cap) {
+        void* grown = seen_array_buffer_try_realloc(dst,
+            dst->cap * element_size, bytes);
+        if (!grown) seen_oom_abort("Array clone", bytes);
+        dst->data = grown;
+        dst->cap = src->len;
+    }
+    memcpy(dst->data, src->data, (size_t)bytes);
+    dst->len = src->len;
+    if (strings && seen_string_rc_active()) {
+        SeenString* items = (SeenString*)dst->data;
+        for (int64_t i = 0; i < dst->len; i++) seen_str_retain(items[i]);
+    }
+    return dst;
 }
 
 void seen_arr_free(SeenArray* arr) {
@@ -3681,7 +4474,7 @@ void seen_byte_array_append(void* handle, void* other_handle) {
 int64_t seen_byte_array_get(void* handle, int64_t index) {
     SeenByteArray* bytes = (SeenByteArray*)handle;
     if (!bytes || index < 0 || index >= bytes->len) {
-        fprintf(stderr, "ByteArray index out of bounds\n");
+        fprintf(stderr, "PANIC: ByteArray index out of bounds: index=%lld, length=%lld\n", (long long)index, (long long)(bytes ? bytes->len : 0));
         abort();
     }
     return (int64_t)bytes->data[index];
@@ -3690,7 +4483,7 @@ int64_t seen_byte_array_get(void* handle, int64_t index) {
 void seen_byte_array_set(void* handle, int64_t index, int64_t value) {
     SeenByteArray* bytes = (SeenByteArray*)handle;
     if (!bytes || index < 0 || index >= bytes->len) {
-        fprintf(stderr, "ByteArray index out of bounds\n");
+        fprintf(stderr, "PANIC: ByteArray index out of bounds: index=%lld, length=%lld\n", (long long)index, (long long)(bytes ? bytes->len : 0));
         abort();
     }
     bytes->data[index] = (uint8_t)(value & 255);
@@ -3705,6 +4498,7 @@ void seen_byte_array_fill(void* handle, int64_t value) {
 void* seen_byte_array_slice(void* handle, int64_t start, int64_t end) {
     SeenByteArray* bytes = (SeenByteArray*)handle;
     if (!bytes) return seen_byte_array_new(0);
+    seen_bounds_range_check("ByteArray.slice", start, end, bytes->len);
     if (start < 0) start = 0;
     if (end > bytes->len) end = bytes->len;
     if (end < start) end = start;
@@ -3837,7 +4631,7 @@ static void seen_primitive_check_index(SeenPrimitiveBuffer* buffer,
                                        int64_t index,
                                        const char* label) {
     if (!buffer || index < 0 || index >= buffer->len) {
-        fprintf(stderr, "%s index out of bounds\n", label);
+        fprintf(stderr, "PANIC: %s index out of bounds: index=%lld, length=%lld\n", label, (long long)index, (long long)(buffer ? buffer->len : 0));
         abort();
     }
 }
@@ -4176,6 +4970,20 @@ int64_t Array_push(SeenArray* arr, void* element) {
 
 // Set element at index (copies element_size bytes)
 void Array_set(SeenArray* arr, int64_t index, void* element) {
+    /* Fast path: an in-bounds store of a scalar-sized element. Growth, wide
+     * elements and every error keep the checked path below. */
+    if (__builtin_expect(arr != NULL && element != NULL && index >= 0 &&
+                         index < arr->len, 1)) {
+        char* slot = (char*)arr->data + index * arr->element_size;
+        switch (arr->element_size) {
+            case 8: memcpy(slot, element, 8); return;
+            case 4: memcpy(slot, element, 4); return;
+            case 1: memcpy(slot, element, 1); return;
+            case 2: memcpy(slot, element, 2); return;
+            case 16: memcpy(slot, element, 16); return;
+            default: break;
+        }
+    }
     if (!arr || !element) {
         fprintf(stderr, "Array_set: invalid args (arr=%p element=%p)\n", (void*)arr, element);
         abort();
@@ -4206,6 +5014,7 @@ void Array_set(SeenArray* arr, int64_t index, void* element) {
 
 // Direct i64 set - avoids alloca in caller (prevents stack overflow in tight loops)
 void seen_arr_set_i64(SeenArray* arr, int64_t index, int64_t val) {
+    if (arr) SEEN_BOUNDS_STRICT_CHECK("Array", index, arr->len);
     if (!arr || index < 0 || index >= arr->len) return;
     if (arr->element_size == (int64_t)sizeof(int64_t)) {
         ((int64_t*)arr->data)[index] = val;
@@ -4221,6 +5030,38 @@ void seen_arr_set_i64(SeenArray* arr, int64_t index, int64_t val) {
 }
 
 // Bulk array initialization - creates array pre-filled with a value
+/* Zero a large block without writing to it. Dropping the whole pages of a
+ * private anonymous mapping makes the kernel supply zero pages on first use,
+ * which is what calloc relies on for fresh memory: a zero-filled array is then
+ * touched once, by its first real writes, instead of twice. Only pages that
+ * lie entirely inside the block are dropped; the partial pages at either end
+ * are cleared by hand. Any failure falls back to memset. */
+#define SEEN_ZERO_FILL_LAZY_BYTES ((size_t)4 << 20)
+
+static void seen_zero_fill(void* data, size_t bytes) {
+#if defined(__linux__) && defined(__GLIBC__) && defined(MADV_DONTNEED)
+    static size_t page_size;
+    /* Only heap blocks: region memory is left to the plain memset. */
+    if (bytes >= SEEN_ZERO_FILL_LAZY_BYTES && !seen_route_owner(data)) {
+        if (!page_size) {
+            long reported = sysconf(_SC_PAGESIZE);
+            page_size = reported > 0 ? (size_t)reported : 4096;
+        }
+        uintptr_t start = (uintptr_t)data;
+        uintptr_t end = start + bytes;
+        uintptr_t first = (start + page_size - 1) & ~((uintptr_t)page_size - 1);
+        uintptr_t last = end & ~((uintptr_t)page_size - 1);
+        if (last > first &&
+            madvise((void*)first, (size_t)(last - first), MADV_DONTNEED) == 0) {
+            if (first > start) memset(data, 0, (size_t)(first - start));
+            if (end > last) memset((void*)last, 0, (size_t)(end - last));
+            return;
+        }
+    }
+#endif
+    memset(data, 0, bytes);
+}
+
 SeenArray* seen_arr_new_filled_i64(int64_t count, int64_t value) {
     if (count < 0 || count > INT64_MAX / (int64_t)sizeof(int64_t)) {
         seen_oom_abort("seen_arr_new_filled_i64", count);
@@ -4234,6 +5075,10 @@ SeenArray* seen_arr_new_filled_i64(int64_t count, int64_t value) {
     arr->data = seen_owner_try_alloc(arr, (int64_t)(sz ? sz : 32), 32);
     if (!arr->data) seen_oom_abort("seen_arr_new_filled_i64 data", (int64_t)sz);
     int64_t* data = (int64_t*)arr->data;
+    if (value == 0) {
+        seen_zero_fill(data, sz);
+        return arr;
+    }
     for (int64_t i = 0; i < count; i++) data[i] = value;
     return arr;
 }
@@ -4251,25 +5096,39 @@ SeenArray* seen_arr_new_filled_double(int64_t count, double value) {
     arr->data = seen_owner_try_alloc(arr, (int64_t)(sz ? sz : 32), 32);
     if (!arr->data) seen_oom_abort("seen_arr_new_filled_double data", (int64_t)sz);
     double* data = (double*)arr->data;
+    uint64_t value_bits;
+    memcpy(&value_bits, &value, sizeof(value_bits));
+    if (value_bits == 0) {
+        seen_zero_fill(data, sz);
+        return arr;
+    }
     for (int64_t i = 0; i < count; i++) data[i] = value;
     return arr;
 }
 
 // Direct double set - avoids alloca in caller
 void seen_arr_set_double(SeenArray* arr, int64_t index, double val) {
+    if (arr) SEEN_BOUNDS_STRICT_CHECK("Array", index, arr->len);
     if (!arr || index < 0 || index >= arr->len) return;
     ((double*)arr->data)[index] = val;
 }
 
 void seen_arr_set_str(SeenArray* arr, int64_t index, SeenString s) {
+    if (arr) SEEN_BOUNDS_STRICT_CHECK("Array", index, arr->len);
     if (!arr || index < 0 || index >= arr->len) return;
     if (arr->element_size != (int64_t)sizeof(SeenString)) {
         arr->element_size = sizeof(SeenString);
+    }
+    if (seen_string_rc_active()) {
+        // Copy the new string before the old one is dropped (a[i] = a[i]).
+        seen_str_retain(s);
+        seen_str_release(((SeenString*)arr->data)[index]);
     }
     ((SeenString*)arr->data)[index] = s;
 }
 
 FrontendDiagnostic* seen_arr_get_diag(SeenArray a, int64_t idx) {
+    SEEN_BOUNDS_STRICT_CHECK("Array", idx, a.len);
     if (idx < 0 || idx >= a.len) {
         static FrontendDiagnostic empty = { { 0, "" }, 0, 0, { 0, "" }, { 0, "" } };
         return &empty;
@@ -4283,6 +5142,7 @@ void* seen_arr_get_ptr(SeenArray a, int64_t idx) {
         fprintf(stderr, "seen_arr_get_ptr: element_size mismatch (%ld)\n", (long)a.element_size);
         abort();
     }
+    SEEN_BOUNDS_STRICT_CHECK("Array", idx, a.len);
     if (idx < 0 || idx >= a.len) {
         return NULL;
     }
@@ -4296,6 +5156,7 @@ void* seen_arr_get_element(SeenArray a, int64_t idx) {
         fprintf(stderr, "seen_arr_get_element: invalid element_size (%ld)\n", (long)a.element_size);
         abort();
     }
+    SEEN_BOUNDS_STRICT_CHECK("Array", idx, a.len);
     if (idx < 0 || idx >= a.len) {
         return NULL;
     }
@@ -4307,6 +5168,7 @@ void* seen_arr_get_element(SeenArray a, int64_t idx) {
 // Used to deserialize integer/pointer fields from a byte array
 int64_t seen_arr_get_i64(SeenArray* arr, int64_t idx) {
     if (!arr) return 0;
+    SEEN_BOUNDS_STRICT_CHECK("Array", idx, arr->len);
     if (idx < 0 || idx >= arr->len) return 0;
     // Assume elements are stored as i64 (8 bytes each)
     if (arr->element_size == sizeof(int64_t)) {
@@ -4335,6 +5197,7 @@ SeenString seen_arr_get_str_ptr(SeenArray* a, int64_t idx) {
     static SeenString empty = { 0, "" };
     if (!a) return empty;
     // Note: codegen may set element_size=8 for String arrays; harmless
+    SEEN_BOUNDS_STRICT_CHECK("Array", idx, a->len);
     if (idx < 0 || idx >= a->len) {
         return empty;
     }
@@ -4344,6 +5207,7 @@ SeenString seen_arr_get_str_ptr(SeenArray* a, int64_t idx) {
 FrontendDiagnostic* seen_arr_get_diag_ptr(SeenArray* a, int64_t idx) {
     static FrontendDiagnostic empty = { { 0, "" }, 0, 0, { 0, "" }, { 0, "" } };
     if (!a) return &empty;
+    SEEN_BOUNDS_STRICT_CHECK("Array", idx, a->len);
     if (idx < 0 || idx >= a->len) {
         return &empty;
     }
@@ -4360,6 +5224,7 @@ void* seen_arr_get_ptr_ptr(SeenArray* a, int64_t idx) {
         fprintf(stderr, "  being accessed as if it were an Array of pointers.\n");
         abort();
     }
+    SEEN_BOUNDS_STRICT_CHECK("Array", idx, a->len);
     if (idx < 0 || idx >= a->len) {
         return NULL;
     }
@@ -4372,6 +5237,7 @@ void* seen_arr_get_element_ptr(SeenArray* a, int64_t idx) {
         fprintf(stderr, "seen_arr_get_element_ptr: invalid element_size (%ld)\n", (long)a->element_size);
         abort();
     }
+    SEEN_BOUNDS_STRICT_CHECK("Array", idx, a->len);
     if (idx < 0 || idx >= a->len) {
         return NULL;
     }
@@ -4384,6 +5250,10 @@ void* seen_arr_get_element_ptr(SeenArray* a, int64_t idx) {
 
 SeenString seen_cstr_to_str(const char* s) {
     SeenString result = { strlen(s), (char*)s };
+    // A view of C memory has no header: in rc mode it becomes a copy.
+    if (seen_string_rc_active()) {
+        return seen_runtime_copy_string_slice(s, result.len, "seen_cstr_to_str");
+    }
     return result;
 }
 
@@ -4430,6 +5300,7 @@ SeenString seen_substring(SeenString s, int64_t start, int64_t end) {
         fprintf(stderr, "[RUNTIME ERROR] seen_substring: NULL data with len=%ld\n", (long)s.len);
         abort();
     }
+    seen_bounds_range_check("String.substring", start, end, s.len);
     if (start < 0) start = 0;
     if (end > s.len) end = s.len;
     if (start >= end) {
@@ -4451,10 +5322,10 @@ SeenString seen_str_concat_ss(SeenString a, SeenString b) {
         return result;
     }
     if (a.data == NULL && a.len == 0) {
-        return b;
+        return seen_string_return_input(b);
     }
     if (b.data == NULL && b.len == 0) {
-        return a;
+        return seen_string_return_input(a);
     }
     // Non-zero length with NULL data is a real error
     if (a.data == NULL || b.data == NULL) {
@@ -4506,6 +5377,13 @@ SeenString seen_float_to_string(double f) {
 }
 
 SeenString seen_bool_to_string(bool b) {
+    if (seen_string_rc_active()) {
+        SEEN_STATIC_STRING(seen_true_text, "true");
+        SEEN_STATIC_STRING(seen_false_text, "false");
+        SeenString text = { b ? 4 : 5,
+            (char*)(b ? seen_true_text.data : seen_false_text.data) };
+        return text;
+    }
     if (b) {
         SeenString result = { 4, "true" };
         return result;
@@ -4543,7 +5421,7 @@ static SeenString seen_char_to_str_with_allocator(int64_t c, bool pool_owned) {
     buf[len] = '\0';
     char* owned = pool_owned
         ? seen_runtime_alloc_pool_chars(len, "seen_char_to_owned_string")
-        : seen_runtime_alloc_chars(len, "seen_char_to_str");
+        : seen_string_alloc_chars(len, "seen_char_to_str");
     memcpy(owned, local, (size_t)len + 1);
     SeenString result = { len, owned };
     return result;
@@ -4578,6 +5456,15 @@ int64_t seen_char_at(SeenString s, int64_t index) {
     const unsigned char* data = (const unsigned char*)s.data;
     int64_t codepoint_idx = 0;
     int64_t byte_idx = 0;
+
+    // ASCII bytes are one code point each: skip whole words of them at once.
+    while (codepoint_idx + 8 <= index && byte_idx + 8 <= s.len) {
+        uint64_t word;
+        memcpy(&word, data + byte_idx, sizeof(word));
+        if (word & 0x8080808080808080ull) break;
+        byte_idx += 8;
+        codepoint_idx += 8;
+    }
 
     // Iterate through UTF-8 codepoints until we reach the desired index
     while (byte_idx < s.len && codepoint_idx < index) {
@@ -4638,6 +5525,29 @@ int64_t seen_byte_at(SeenString s, int64_t byte_idx) {
         return 0;
     }
     return (int64_t)(unsigned char)s.data[byte_idx];
+}
+
+// Checked String.charAt(): index counts code points. Fails when the index is
+// negative or not below the string's code point count.
+int64_t seen_char_at_checked(SeenString s, int64_t index, const char* file, int64_t line) {
+    const unsigned char* data = (const unsigned char*)s.data;
+    int64_t codepoint_idx = 0;
+    int64_t byte_idx = 0;
+    if (index >= 0) {
+        while (byte_idx < s.len && codepoint_idx < index) {
+            unsigned char c = data[byte_idx];
+            if ((c & 0x80) == 0) byte_idx += 1;
+            else if ((c & 0xE0) == 0xC0) byte_idx += 2;
+            else if ((c & 0xF0) == 0xE0) byte_idx += 3;
+            else if ((c & 0xF8) == 0xF0) byte_idx += 4;
+            else byte_idx += 1;
+            codepoint_idx++;
+        }
+    }
+    if (index < 0 || byte_idx >= s.len) {
+        seen_bounds_fail(index, seen_utf8_codepoint_count(s), file, line);
+    }
+    return seen_char_at(s, index);
 }
 
 // String.byteAt() method - byte-level access (generated by old stage1_frozen as @String_byteAt)
@@ -4707,7 +5617,7 @@ int64_t Char_toLowerCase(int64_t c) {
 
 SeenString String_toUpperCase(SeenString s) {
     if (s.len == 0) return s;
-    char* buf = seen_runtime_alloc_chars(s.len, "String_toUpperCase");
+    char* buf = seen_string_alloc_chars(s.len, "String_toUpperCase");
     for (int64_t i = 0; i < s.len; i++) {
         unsigned char c = (unsigned char)s.data[i];
         buf[i] = (c >= 'a' && c <= 'z') ? (char)(c - 32) : (char)c;
@@ -4719,7 +5629,7 @@ SeenString String_toUpperCase(SeenString s) {
 
 SeenString String_toLowerCase(SeenString s) {
     if (s.len == 0) return s;
-    char* buf = seen_runtime_alloc_chars(s.len, "String_toLowerCase");
+    char* buf = seen_string_alloc_chars(s.len, "String_toLowerCase");
     for (int64_t i = 0; i < s.len; i++) {
         unsigned char c = (unsigned char)s.data[i];
         buf[i] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : (char)c;
@@ -4755,8 +5665,8 @@ double String_toFloat(SeenString s) {
 }
 
 SeenString String_reverse(SeenString s) {
-    if (s.len <= 1) return s;
-    char* buf = seen_runtime_alloc_chars(s.len, "String_reverse");
+    if (s.len <= 1) return seen_string_return_input(s);
+    char* buf = seen_string_alloc_chars(s.len, "String_reverse");
     for (int64_t i = 0; i < s.len; i++) {
         buf[i] = s.data[s.len - 1 - i];
     }
@@ -4783,7 +5693,7 @@ int64_t String_count(SeenString s, SeenString needle) {
 
 SeenString String_replace(SeenString s, SeenString old, SeenString replacement) {
     if (old.len == 0 || s.len == 0) {
-        char* copy = seen_runtime_alloc_chars(s.len, "String_replace copy");
+        char* copy = seen_string_alloc_chars(s.len, "String_replace copy");
         if (s.len > 0) memcpy(copy, s.data, s.len);
         copy[s.len] = '\0';
         SeenString result = { s.len, copy };
@@ -4803,7 +5713,7 @@ SeenString String_replace(SeenString s, SeenString old, SeenString replacement) 
     }
     int64_t newLen = s.len + count * delta;
     if (newLen < 0) seen_oom_abort("String_replace size overflow", newLen);
-    char* buf = seen_runtime_alloc_chars(newLen, "String_replace");
+    char* buf = seen_string_alloc_chars(newLen, "String_replace");
     int64_t pos = 0;
     for (int64_t i = 0; i < s.len; ) {
         if (i <= s.len - old.len && memcmp(s.data + i, old.data, old.len) == 0) {
@@ -5086,121 +5996,332 @@ void print(SeenString s) {
 
 // ============================================================================
 // StringBuilder Implementation (LLVM pointer-based calling convention)
+//
+// A builder is one growable contiguous byte buffer. The handle keeps its
+// historical 16-byte shape { SeenArray* parts; int64_t totalLength } because
+// compiled Seen code allocates and reads it directly. `parts` is a byte array
+// (element_size == 1): its len is the authoritative length, its cap the size
+// of the allocation, and totalLength mirrors len after every runtime call. The
+// bytes start SEEN_SB_PREFIX bytes in, behind the non-owning view marker.
+// Appends copy into the buffer with amortised doubling, numbers are formatted
+// in place, clear() keeps the capacity, and seen_sb_view() exposes the bytes
+// without copying.
 // ============================================================================
 
-// Allocate a StringBuilder on the heap and return pointer
-void* StringBuilder_new(void) {
+#define SEEN_SB_MIN_CAPACITY 64
+/* The bytes start SEEN_SB_PREFIX bytes into the allocation, which keeps them
+ * 32-byte aligned and leaves the 8-byte word right in front of them for the
+ * value-string header: a view of the buffer carries the non-owning marker, so
+ * copying or dropping it in a refcounted program is a no-op. `cap` counts the
+ * whole allocation, so seen_arr_release frees it like any array buffer. */
+#define SEEN_SB_PREFIX 32
+#ifndef SEEN_STRING_VIEW_HEADER
+/* Until safety/values (value strings) is merged, which defines both of these
+ * earlier in this file with the same meaning. */
+#define SEEN_STRING_VIEW_HEADER (INT64_MIN + 2)
+void seen_str_mark_view_buffer(char* data) {
+    if (!data) return;
+    *(int64_t*)(void*)(data - 8) = SEEN_STRING_VIEW_HEADER;
+}
+#endif
+
+static inline char* seen_sb_data(SeenArray* buf) {
+    return (char*)buf->data + SEEN_SB_PREFIX;
+}
+
+/* Bytes that can still be appended, keeping one for the terminator. */
+static inline int64_t seen_sb_room(SeenArray* buf) {
+    return buf->cap - SEEN_SB_PREFIX - buf->len;
+}
+
+static inline void seen_sb_mark_view(SeenArray* buf) {
+    seen_str_mark_view_buffer(seen_sb_data(buf));
+}
+
+static void seen_sb_release_data(void* data, int64_t bytes) {
+    if (!data) return;
+    /* A region-owned buffer is released with its region. */
+    if (seen_route_owner(data)) return;
+    seen_runtime_free_aligned_budgeted(data, bytes > 0 ? bytes : 32, 32);
+}
+
+static int64_t seen_sb_grown_capacity(int64_t cap, int64_t required) {
+    int64_t next = SEEN_SB_PREFIX + SEEN_SB_MIN_CAPACITY;
+    if (cap >= SEEN_SB_PREFIX + SEEN_SB_MIN_CAPACITY) {
+        next = cap > INT64_MAX / 2 ? INT64_MAX : cap * 2;
+    }
+    return next < required ? required : next;
+}
+
+/* Reserve room for `extra` more bytes plus a terminator, so that a view never
+ * has to reallocate. `alias` may point into text that lives in this very
+ * buffer (a builder appended to itself); the rebased pointer is returned.
+ * (Returned rather than updated through a pointer, so that callers keep it in
+ * a register: an address-taken local costs a stack slot and a canary.) */
+__attribute__((cold, noinline))
+static const char* seen_sb_grow(SeenArray* buf, int64_t extra, const char* alias) {
+    if (extra < 0 || buf->len < 0 || buf->cap < 0 ||
+        INT64_MAX - SEEN_SB_PREFIX - buf->len - 1 < extra) {
+        seen_oom_abort("StringBuilder length overflow", INT64_MAX);
+    }
+    int64_t required = SEEN_SB_PREFIX + buf->len + extra + 1;
+    if (required <= buf->cap && buf->data) return alias;
+    int64_t new_cap = seen_sb_grown_capacity(buf->cap, required);
+    int64_t alias_offset = -1;
+    if (alias && buf->data) {
+        uintptr_t base = (uintptr_t)buf->data;
+        uintptr_t address = (uintptr_t)alias;
+        if (address >= base && address - base < (uintptr_t)buf->cap) {
+            alias_offset = (int64_t)(address - base);
+        }
+    }
+    void* data = seen_array_buffer_try_realloc(buf, buf->cap, new_cap);
+    if (!data) seen_oom_abort("StringBuilder grow", new_cap);
+    buf->data = data;
+    buf->cap = new_cap;
+    seen_sb_mark_view(buf);
+    return alias_offset >= 0 ? (const char*)data + alias_offset : alias;
+}
+
+/* Turn an array of string parts into a byte buffer in place. A builder made
+ * from a class literal, or by code written for the old representation,
+ * carries such an array (16-byte elements); it is flattened once and
+ * continues as bytes. */
+__attribute__((cold, noinline))
+static SeenArray* seen_sb_adopt_parts(SeenArray* buf) {
+    SeenString* parts = (SeenString*)buf->data;
+    int64_t count = parts && buf->len > 0 ? buf->len : 0;
+    int64_t total = 0;
+    for (int64_t i = 0; i < count; i++) {
+        if (parts[i].len <= 0) continue;
+        if (!parts[i].data || INT64_MAX - 1 - total < parts[i].len) {
+            fprintf(stderr, "StringBuilder: invalid string part\n");
+            abort();
+        }
+        total += parts[i].len;
+    }
+    int64_t old_bytes = 0;
+    if (buf->cap > 0 && buf->element_size > 0 &&
+        buf->cap <= INT64_MAX / buf->element_size) {
+        old_bytes = buf->cap * buf->element_size;
+    }
+    char* data = NULL;
+    int64_t cap = 0;
+    if (total > 0) {
+        cap = seen_sb_grown_capacity(0, SEEN_SB_PREFIX + total + 1);
+        data = (char*)seen_owner_try_alloc(buf, cap, 32);
+        if (!data) seen_oom_abort("StringBuilder flatten", cap);
+        seen_str_mark_view_buffer(data + SEEN_SB_PREFIX);
+        char* write = data + SEEN_SB_PREFIX;
+        for (int64_t i = 0; i < count; i++) {
+            if (parts[i].len <= 0) continue;
+            memcpy(write, parts[i].data, (size_t)parts[i].len);
+            write += parts[i].len;
+        }
+    }
+    seen_sb_release_data(buf->data, old_bytes);
+    buf->data = data;
+    buf->len = total;
+    buf->cap = cap;
+    buf->element_size = 1;
+    return buf;
+}
+
+__attribute__((cold, noinline))
+static SeenArray* seen_sb_adopt_buffer(StringBuilder* sb) {
+    SeenArray* buf = sb->parts;
+    if (!buf) {
+        buf = (SeenArray*)seen_value_try_malloc(sizeof(SeenArray));
+        if (!buf) seen_oom_abort("StringBuilder buffer header", sizeof(SeenArray));
+        buf->len = 0;
+        buf->cap = 0;
+        buf->element_size = 1;
+        buf->data = NULL;
+        sb->parts = buf;
+    } else {
+        seen_sb_adopt_parts(buf);
+    }
+    sb->totalLength = buf->len;
+    return buf;
+}
+
+static inline SeenArray* seen_sb_buffer(StringBuilder* sb) {
+    SeenArray* buf = sb->parts;
+    if (__builtin_expect(buf != NULL && buf->element_size == 1, 1)) return buf;
+    return seen_sb_adopt_buffer(sb);
+}
+
+/* An empty Array<UInt8> (a builder written as a class literal) has no prefix
+ * yet; its first growth adds it. Any other byte array is already a builder
+ * buffer. */
+
+/* The byte buffer behind a `parts` handle passed in from Seen code. */
+static inline SeenArray* seen_sb_bytes(SeenArray* buf) {
+    if (__builtin_expect(buf == NULL, 0)) {
+        fprintf(stderr, "StringBuilder: missing buffer\n");
+        abort();
+    }
+    if (__builtin_expect(buf->element_size == 1, 1)) return buf;
+    return seen_sb_adopt_parts(buf);
+}
+
+/* Pointer to `extra` writable bytes at the end of the buffer. */
+static inline char* seen_sb_tail(SeenArray* buf, int64_t extra) {
+    if (__builtin_expect(extra >= seen_sb_room(buf), 0)) {
+        (void)seen_sb_grow(buf, extra, NULL);
+    }
+    return seen_sb_data(buf) + buf->len;
+}
+
+/* Short appends dominate (keys, punctuation, numbers): copy up to 16 bytes
+ * with two overlapping moves instead of a call into the C library. */
+static inline void seen_sb_copy(char* out, const char* data, int64_t len) {
+    if (len <= 16) {
+        if (len >= 8) {
+            uint64_t head, tail;
+            memcpy(&head, data, 8);
+            memcpy(&tail, data + len - 8, 8);
+            memcpy(out, &head, 8);
+            memcpy(out + len - 8, &tail, 8);
+        } else if (len >= 4) {
+            uint32_t head, tail;
+            memcpy(&head, data, 4);
+            memcpy(&tail, data + len - 4, 4);
+            memcpy(out, &head, 4);
+            memcpy(out + len - 4, &tail, 4);
+        } else if (len > 0) {
+            out[0] = data[0];
+            out[len >> 1] = data[len >> 1];
+            out[len - 1] = data[len - 1];
+        }
+        return;
+    }
+    memcpy(out, data, (size_t)len);
+}
+
+static inline int64_t seen_sb_append_bytes(SeenArray* buf, const char* data,
+                                           int64_t len) {
+    if (__builtin_expect(len >= seen_sb_room(buf), 0)) {
+        data = seen_sb_grow(buf, len, data);
+    }
+    seen_sb_copy(seen_sb_data(buf) + buf->len, data, len);
+    buf->len += len;
+    return buf->len;
+}
+
+static void* seen_sb_new(int64_t capacity) {
     StringBuilder* sb = (StringBuilder*)seen_pool_alloc(sizeof(StringBuilder));
     if (!sb) seen_oom_abort("StringBuilder_new", sizeof(StringBuilder));
-    *sb = StringBuilder_new_value();  // Call inline version
+    sb->parts = NULL;
+    sb->totalLength = 0;
+    SeenArray* buf = seen_sb_adopt_buffer(sb);
+    if (capacity < SEEN_SB_MIN_CAPACITY - 1) capacity = SEEN_SB_MIN_CAPACITY - 1;
+    (void)seen_sb_grow(buf, capacity, NULL);
     return sb;
 }
 
-// Allocate a StringBuilder with pre-allocated capacity for parts array
+// Allocate a StringBuilder on the heap and return pointer
+void* StringBuilder_new(void) {
+    return seen_sb_new(0);
+}
+
+// Allocate a StringBuilder with room for `cap` bytes
 void* StringBuilder_new_with_capacity(int64_t cap) {
-    if (cap < 0) cap = 0;
-    StringBuilder* sb = (StringBuilder*)seen_pool_alloc(sizeof(StringBuilder));
-    if (!sb) seen_oom_abort("StringBuilder_new_with_capacity header", sizeof(StringBuilder));
-    SeenArray* parts = (SeenArray*)seen_value_try_malloc(sizeof(SeenArray));
-    if (!parts) seen_oom_abort("StringBuilder_new_with_capacity parts", sizeof(SeenArray));
-    int64_t actual_cap = cap > 0 ? cap : 8;
-    int64_t data_size = actual_cap * (int64_t)sizeof(SeenString);
-    parts->data = seen_owner_try_alloc(parts, data_size, 32);
-    if (!parts->data) seen_oom_abort("StringBuilder_new_with_capacity data", data_size);
-    parts->len = 0;
-    parts->cap = actual_cap;
-    parts->element_size = sizeof(SeenString);
-    sb->parts = parts;
-    sb->totalLength = 0;
-    return sb;
+    return seen_sb_new(cap > 0 ? cap : 0);
 }
 
 // Append text to StringBuilder, returns 0 for LLVM compatibility
 int64_t StringBuilder_append(void* s, SeenString str) {
     StringBuilder* sb = (StringBuilder*)s;
-    StringBuilder_append_value(sb, str);  // Call inline version
+    if (__builtin_expect(!sb || str.len <= 0 || !str.data, 0)) return 0;
+    sb->totalLength = seen_sb_append_bytes(seen_sb_buffer(sb), str.data, str.len);
     return 0;
 }
 
-// Convert StringBuilder to string
+// StringBuilder.view(): the builder's bytes as a non-owning string, no copy.
+// The word in front of the bytes carries the view marker, so retain/release
+// skip it and a consumer that keeps it takes an owned copy (safety/values).
+// Weak so that, where the Seen-level str.string method is compiled, that
+// definition (the same view) wins.
+SEEN_WEAK SeenString StringBuilder_view(void* s) {
+    StringBuilder* sb = (StringBuilder*)s;
+    SeenString empty = { 0, "" };
+    if (!sb) return empty;
+    return seen_sb_view(seen_sb_buffer(sb));
+}
+
+// Convert StringBuilder to an independent pool-owned string
 SeenString StringBuilder_toString(void* s) {
     StringBuilder* sb = (StringBuilder*)s;
-    return StringBuilder_toString_value(sb);  // Call inline version
+    SeenArray* buf = seen_sb_buffer(sb);
+    int64_t len = buf->len > 0 ? buf->len : 0;
+    char* data = seen_runtime_alloc_pool_chars(len, "StringBuilder_toString");
+    if (len > 0) memcpy(data, seen_sb_data(buf), (size_t)len);
+    data[len] = 0;
+    SeenString result = { len, data };
+    return result;
+}
+
+/* Legacy part arrays (16-byte string elements) are still accepted by the
+ * flatten entry points; a builder's own buffer is a byte array. */
+static int64_t seen_sb_parts_total(SeenArray* parts, const char* context) {
+    int64_t total = 0;
+    if (!parts || !parts->data) return 0;
+    if (parts->element_size == 1) return parts->len > 0 ? parts->len : 0;
+    for (int64_t i = 0; i < parts->len; i++) {
+        SeenString part = ((SeenString*)parts->data)[i];
+        if (part.len <= 0) continue;
+        if (!part.data) {
+            fprintf(stderr, "%s: invalid part\n", context);
+            abort();
+        }
+        if (INT64_MAX - 1 - total < part.len) seen_oom_abort(context, INT64_MAX);
+        total += part.len;
+    }
+    return total;
+}
+
+static void seen_sb_parts_copy(SeenArray* parts, char* write) {
+    if (!parts || !parts->data) return;
+    if (parts->element_size == 1) {
+        if (parts->len > 0) memcpy(write, seen_sb_data(parts), (size_t)parts->len);
+        return;
+    }
+    for (int64_t i = 0; i < parts->len; i++) {
+        SeenString part = ((SeenString*)parts->data)[i];
+        if (part.len <= 0) continue;
+        memcpy(write, part.data, (size_t)part.len);
+        write += part.len;
+    }
 }
 
 SeenString seen_string_builder_flatten(SeenArray* parts, int64_t totalLength) {
     (void)totalLength;
-    if (!parts || parts->len <= 0) {
-        return seen_cstr_to_str("");
-    }
-
-    int64_t actual_total = 0;
-    for (int64_t i = 0; i < parts->len; i++) {
-        SeenString part = ((SeenString*)parts->data)[i];
-        if (part.len > 0) {
-            if (INT64_MAX - actual_total < part.len) {
-                seen_oom_abort("StringBuilder flatten length overflow", INT64_MAX);
-            }
-            actual_total += part.len;
-        }
-    }
-
-    char* data = (char*)seen_value_try_malloc(actual_total + 1);
+    int64_t total = seen_sb_parts_total(parts, "StringBuilder flatten");
+    if (total <= 0) return seen_cstr_to_str("");
+    char* data = (char*)seen_value_try_malloc(total + 1);
     if (!data) {
         SeenString empty = { 0, "" };
         return empty;
     }
-
-    char* write = data;
-    for (int64_t i = 0; i < parts->len; i++) {
-        SeenString part = ((SeenString*)parts->data)[i];
-        if (part.len > 0) {
-            memcpy(write, part.data, (size_t)part.len);
-            write += part.len;
-        }
-    }
-    *write = 0;
-    SeenString result = { actual_total, data };
+    seen_sb_parts_copy(parts, data);
+    data[total] = 0;
+    SeenString result = { total, data };
     return result;
 }
 
-// Build JSON-owned string storage. Unlike StringBuilder.toString(), this
-// always returns a distinct allocation, including for zero or one part, so a
-// caller can release it deterministically without knowing part provenance.
+// Build JSON-owned string storage. This always returns a distinct pool-owned
+// allocation, including for an empty builder, so a caller can release it
+// deterministically with seen_string_release_owned.
 SeenString seen_string_builder_flatten_owned(SeenArray* parts, int64_t totalLength) {
     (void)totalLength;
-    int64_t actual_total = 0;
-    if (parts) {
-        for (int64_t i = 0; i < parts->len; i++) {
-            SeenString part = ((SeenString*)parts->data)[i];
-            if (part.len < 0 || (part.len > 0 && !part.data)) {
-                fprintf(stderr, "seen_string_builder_flatten_owned: invalid part\n");
-                abort();
-            }
-            if (part.len > 0) {
-                if (INT64_MAX - actual_total < part.len) {
-                    seen_oom_abort("owned StringBuilder flatten length overflow",
-                        INT64_MAX);
-                }
-                actual_total += part.len;
-            }
-        }
-    }
-
-    char* data = seen_runtime_alloc_pool_chars(actual_total,
+    int64_t total = seen_sb_parts_total(parts,
+        "seen_string_builder_flatten_owned");
+    char* data = seen_runtime_alloc_pool_chars(total,
         "owned StringBuilder flatten");
-    char* write = data;
-    if (parts) {
-        for (int64_t i = 0; i < parts->len; i++) {
-            SeenString part = ((SeenString*)parts->data)[i];
-            if (part.len > 0) {
-                memcpy(write, part.data, (size_t)part.len);
-                write += part.len;
-            }
-        }
-    }
-    *write = 0;
-    SeenString result = { actual_total, data };
+    seen_sb_parts_copy(parts, data);
+    data[total] = 0;
+    SeenString result = { total, data };
     return result;
 }
 
@@ -5226,6 +6347,12 @@ SeenString seen_string_view_bytes(const uint8_t* data, int64_t length) {
     }
     result.len = length;
     result.data = (char*)(uintptr_t)data;
+    // Views are copies in rc mode: the copy owns its own count, so it can
+    // never outlive the buffer it was read from.
+    if (seen_string_rc_active()) {
+        return seen_runtime_copy_string_slice((const char*)data, length,
+            "seen_string_view_bytes");
+    }
     return result;
 }
 
@@ -5234,12 +6361,17 @@ void seen_string_release_owned(SeenString value) {
         fprintf(stderr, "seen_string_release_owned: invalid owned string\n");
         abort();
     }
+    if (seen_string_rc_active()) {
+        seen_str_release(value);
+        return;
+    }
     seen_pool_free(value.data, value.len + 1);
 }
 
 bool StringBuilder_writeToFile_impl(void* s, SeenString path) {
     StringBuilder* sb = (StringBuilder*)s;
-    if (!sb || !sb->parts || path.len < 0 || !path.data) return false;
+    if (!sb || path.len < 0 || !path.data) return false;
+    SeenArray* buf = seen_sb_buffer(sb);
 
     char* cpath = (char*)seen_try_malloc(path.len + 1);
     if (!cpath) return false;
@@ -5250,13 +6382,10 @@ bool StringBuilder_writeToFile_impl(void* s, SeenString path) {
     seen_runtime_free_budgeted(cpath, path.len + 1);
     if (!f) return false;
 
-    for (int64_t i = 0; i < sb->parts->len; i++) {
-        SeenString part = ((SeenString*)sb->parts->data)[i];
-        if (part.len <= 0) continue;
-        if (!part.data || fwrite(part.data, 1, (size_t)part.len, f) != (size_t)part.len) {
-            fclose(f);
-            return false;
-        }
+    if (buf->len > 0 &&
+        fwrite(seen_sb_data(buf), 1, (size_t)buf->len, f) != (size_t)buf->len) {
+        fclose(f);
+        return false;
     }
     return fclose(f) == 0;
 }
@@ -5265,32 +6394,76 @@ SEEN_WEAK bool StringBuilder_writeToFile(void* s, SeenString path) {
     return StringBuilder_writeToFile_impl(s, path);
 }
 
-// Get length of StringBuilder
+// Get length of StringBuilder. Reads only the handle (see the declared
+// memory(argmem: read) attribute in ir_decl_runtime.seen).
 int64_t StringBuilder_length(void* s) {
     StringBuilder* sb = (StringBuilder*)s;
     return sb->totalLength;
 }
 
-// Clear StringBuilder
+// Clear StringBuilder: drop the contents, keep the capacity
 void StringBuilder_clear_impl(void* s) {
     StringBuilder* sb = (StringBuilder*)s;
-    StringBuilder_clear(sb);  // Call inline version
+    if (!sb) return;
+    SeenArray* buf = sb->parts;
+    if (__builtin_expect(!buf || buf->element_size != 1, 0)) {
+        /* Old-style part array: nothing worth flattening, just retag it. */
+        if (buf) {
+            buf->len = 0;
+        }
+        buf = seen_sb_adopt_buffer(sb);
+    }
+    buf->len = 0;
+    sb->totalLength = 0;
 }
 
-// Fast integer-to-string (avoids sprintf overhead)
-static inline int fast_i64_to_buf(char* buf, int64_t n) {
-    if (n == 0) { buf[0] = '0'; buf[1] = '\0'; return 1; }
-    char tmp[24];
-    int i = 0;
-    int neg = 0;
-    uint64_t u;
-    if (n < 0) { neg = 1; u = (uint64_t)(-(n + 1)) + 1; } else { u = (uint64_t)n; }
-    while (u > 0) { tmp[i++] = '0' + (char)(u % 10); u /= 10; }
-    int len = 0;
-    if (neg) buf[len++] = '-';
-    while (i > 0) buf[len++] = tmp[--i];
-    buf[len] = '\0';
-    return len;
+static const char seen_sb_digit_pairs[201] =
+    "00010203040506070809101112131415161718192021222324"
+    "25262728293031323334353637383940414243444546474849"
+    "50515253545556575859606162636465666768697071727374"
+    "75767778798081828384858687888990919293949596979899";
+
+static inline int seen_sb_u64_digits(uint64_t value) {
+    int digits = 1;
+    for (;;) {
+        if (value < 10) return digits;
+        if (value < 100) return digits + 1;
+        if (value < 1000) return digits + 2;
+        if (value < 10000) return digits + 3;
+        value /= 10000u;
+        digits += 4;
+    }
+}
+
+/* Decimal digits of `value` written at `out` (at most 20 bytes, no
+ * terminator); returns the number of bytes written. */
+static inline int seen_sb_format_u64(char* out, uint64_t value) {
+    int digits = seen_sb_u64_digits(value);
+    char* write = out + digits;
+    while (value >= 100) {
+        unsigned pair = (unsigned)(value % 100);
+        value /= 100;
+        write -= 2;
+        memcpy(write, seen_sb_digit_pairs + 2 * pair, 2);
+    }
+    if (value >= 10) {
+        write -= 2;
+        memcpy(write, seen_sb_digit_pairs + 2 * (unsigned)value, 2);
+    } else {
+        *--write = (char)('0' + (char)value);
+    }
+    return digits;
+}
+
+static inline int seen_sb_format_i64(char* out, int64_t value) {
+    uint64_t magnitude = (uint64_t)value;
+    int sign = 0;
+    if (value < 0) {
+        *out++ = '-';
+        magnitude = 0 - magnitude;
+        sign = 1;
+    }
+    return sign + seen_sb_format_u64(out, magnitude);
 }
 
 // Fast float-to-string with 6 decimal places (avoids snprintf overhead)
@@ -5301,15 +6474,7 @@ static inline int fast_f64_to_buf(char* buf, double f) {
     uint64_t int_part = (uint64_t)f;
     double frac = f - (double)int_part;
     // Write integer part
-    if (int_part == 0) {
-        buf[pos++] = '0';
-    } else {
-        char tmp[24];
-        int i = 0;
-        uint64_t u = int_part;
-        while (u > 0) { tmp[i++] = '0' + (char)(u % 10); u /= 10; }
-        while (i > 0) buf[pos++] = tmp[--i];
-    }
+    pos += seen_sb_format_u64(buf + pos, int_part);
     // Write decimal point and 6 fractional digits
     buf[pos++] = '.';
     // Multiply by 1e6 and round
@@ -5322,35 +6487,221 @@ static inline int fast_f64_to_buf(char* buf, double f) {
     buf[pos + 1] = '0' + (char)(frac_digits % 10); frac_digits /= 10;
     buf[pos + 0] = '0' + (char)(frac_digits % 10);
     pos += 6;
-    buf[pos] = '\0';
     return pos;
 }
 
-// Fused append float — fast dtoa + pool alloc + direct push
+// Append a float with 6 decimal places, formatted in place
 int64_t StringBuilder_appendFloat(void* s, double f) {
     StringBuilder* sb = (StringBuilder*)s;
-    char buf[64];
-    int len = fast_f64_to_buf(buf, f);
-    char* data = (char*)seen_pool_alloc(len + 1);
-    memcpy(data, buf, len + 1);
-    SeenString str = { len, data };
-    sb->totalLength += len;
-    seen_arr_push_str_fast(sb->parts, str);
+    SeenArray* buf = seen_sb_buffer(sb);
+    /* sign + 20 integer digits + point + 6 fraction digits */
+    char* out = seen_sb_tail(buf, 28);
+    buf->len += fast_f64_to_buf(out, f);
+    sb->totalLength = buf->len;
     return 0;
 }
 
-// Fused append int — fast itoa + pool alloc + direct push
+// Append a decimal integer, formatted in place
 int64_t StringBuilder_appendInt(void* s, int64_t n) {
     StringBuilder* sb = (StringBuilder*)s;
-    char local[32];
-    int len = fast_i64_to_buf(local, n);
-    char* buf = seen_runtime_alloc_pool_chars(len,
-        "StringBuilder_appendInt");
-    memcpy(buf, local, (size_t)len + 1);
-    SeenString str = { len, buf };
-    sb->totalLength += len;
-    seen_arr_push_str_fast(sb->parts, str);
+    SeenArray* buf = seen_sb_buffer(sb);
+    /* sign + 20 digits */
+    char* out = seen_sb_tail(buf, 21);
+    buf->len += seen_sb_format_i64(out, n);
+    sb->totalLength = buf->len;
     return 0;
+}
+
+// Append one Unicode code point as UTF-8 (same encoding as seen_char_to_str)
+int64_t StringBuilder_appendChar(void* s, int64_t c) {
+    StringBuilder* sb = (StringBuilder*)s;
+    SeenArray* buf = seen_sb_buffer(sb);
+    char* out = seen_sb_tail(buf, 4);
+    int len;
+    if (c < 0x80) {
+        out[0] = (char)c;
+        len = 1;
+    } else if (c < 0x800) {
+        out[0] = (char)(0xC0 | (c >> 6));
+        out[1] = (char)(0x80 | (c & 0x3F));
+        len = 2;
+    } else if (c < 0x10000) {
+        out[0] = (char)(0xE0 | (c >> 12));
+        out[1] = (char)(0x80 | ((c >> 6) & 0x3F));
+        out[2] = (char)(0x80 | (c & 0x3F));
+        len = 3;
+    } else {
+        out[0] = (char)(0xF0 | (c >> 18));
+        out[1] = (char)(0x80 | ((c >> 12) & 0x3F));
+        out[2] = (char)(0x80 | ((c >> 6) & 0x3F));
+        out[3] = (char)(0x80 | (c & 0x3F));
+        len = 4;
+    }
+    buf->len += len;
+    sb->totalLength = buf->len;
+    return 0;
+}
+
+// ----------------------------------------------------------------------------
+// Direct byte access (seen_std str.string StringBuilder methods). Each entry
+// point takes the builder's `parts` buffer; the ones that change the length
+// return the new length for the caller to store in totalLength.
+// ----------------------------------------------------------------------------
+
+/* Borrowed view of the bytes: no copy, NUL-terminated, valid until the
+ * builder is next appended to, cleared, truncated or freed. */
+SeenString seen_sb_view(SeenArray* bytes) {
+    SeenArray* buf = seen_sb_bytes(bytes);
+    SeenString result = { 0, "" };
+    if (buf->len <= 0) return result;
+    char* tail = seen_sb_tail(buf, 0);
+    *tail = 0;
+    result.len = buf->len;
+    result.data = seen_sb_data(buf);
+    return result;
+}
+
+int64_t seen_sb_capacity(SeenArray* bytes) {
+    SeenArray* buf = seen_sb_bytes(bytes);
+    return buf->cap > SEEN_SB_PREFIX ? buf->cap - SEEN_SB_PREFIX - 1 : 0;
+}
+
+void seen_sb_reserve(SeenArray* bytes, int64_t additional) {
+    SeenArray* buf = seen_sb_bytes(bytes);
+    if (additional > 0) (void)seen_sb_tail(buf, additional);
+}
+
+static void seen_sb_index_abort(const char* what, int64_t index, int64_t len) {
+    fprintf(stderr, "StringBuilder %s: index %lld out of bounds for length %lld\n",
+        what, (long long)index, (long long)len);
+    abort();
+}
+
+int64_t seen_sb_byte_at(SeenArray* bytes, int64_t index) {
+    SeenArray* buf = seen_sb_bytes(bytes);
+    if (__builtin_expect(index < 0 || index >= buf->len, 0)) {
+        seen_sb_index_abort("byteAt", index, buf->len);
+    }
+    return (int64_t)((const uint8_t*)seen_sb_data(buf))[index];
+}
+
+void seen_sb_set_byte(SeenArray* bytes, int64_t index, int64_t value) {
+    SeenArray* buf = seen_sb_bytes(bytes);
+    if (__builtin_expect(index < 0 || index >= buf->len, 0)) {
+        seen_sb_index_abort("setByteAt", index, buf->len);
+    }
+    ((uint8_t*)seen_sb_data(buf))[index] = (uint8_t)(value & 255);
+}
+
+int64_t seen_sb_append_byte(SeenArray* bytes, int64_t value) {
+    SeenArray* buf = seen_sb_bytes(bytes);
+    char* out = seen_sb_tail(buf, 1);
+    *out = (char)(value & 255);
+    buf->len += 1;
+    return buf->len;
+}
+
+/* Append text[start, end) without materialising the substring. */
+int64_t seen_sb_append_slice(SeenArray* bytes, SeenString text, int64_t start,
+                             int64_t end) {
+    SeenArray* buf = seen_sb_bytes(bytes);
+    if (!text.data) return buf->len;
+    if (start < 0) start = 0;
+    if (end > text.len) end = text.len;
+    if (end <= start) return buf->len;
+    return seen_sb_append_bytes(buf, text.data + start, end - start);
+}
+
+/* Shorten the contents to `length` bytes; the capacity is kept. */
+int64_t seen_sb_truncate(SeenArray* bytes, int64_t length) {
+    SeenArray* buf = seen_sb_bytes(bytes);
+    if (length < 0) length = 0;
+    if (length < buf->len) buf->len = length;
+    return buf->len;
+}
+
+/* Give unused capacity back to the allocator. */
+void seen_sb_shrink(SeenArray* bytes) {
+    SeenArray* buf = seen_sb_bytes(bytes);
+    int64_t wanted = SEEN_SB_PREFIX + buf->len + 1;
+    if (wanted < SEEN_SB_PREFIX + SEEN_SB_MIN_CAPACITY)
+        wanted = SEEN_SB_PREFIX + SEEN_SB_MIN_CAPACITY;
+    if (!buf->data || buf->cap <= wanted) return;
+    void* data = seen_array_buffer_try_realloc(buf, buf->cap, wanted);
+    if (!data) return;
+    buf->data = data;
+    buf->cap = wanted;
+}
+
+/* Substring search over a buffer that can be megabytes long (the compiler
+ * scans its output for declarations): use the C library's memmem where there
+ * is one. Same results as seen_string_index_of_bytes. */
+static int64_t seen_sb_find(SeenString text, SeenString needle, int64_t start) {
+#if !defined(_WIN32)
+    if (start < 0) start = 0;
+    if (needle.len > 1 && text.data && needle.data && text.len >= needle.len &&
+        start <= text.len - needle.len) {
+        const char* found = (const char*)memmem(text.data + start,
+            (size_t)(text.len - start), needle.data, (size_t)needle.len);
+        return found ? (int64_t)(found - text.data) : -1;
+    }
+#endif
+    return seen_string_index_of_bytes(text, needle, start);
+}
+
+bool seen_sb_contains(SeenArray* bytes, SeenString needle) {
+    SeenArray* buf = seen_sb_bytes(bytes);
+    if (!buf->data) return needle.len == 0;
+    SeenString text = { buf->len, seen_sb_data(buf) };
+    return seen_sb_find(text, needle, 0) >= 0;
+}
+
+int64_t seen_sb_index_of(SeenArray* bytes, SeenString needle, int64_t start) {
+    SeenArray* buf = seen_sb_bytes(bytes);
+    if (!buf->data) return needle.len == 0 && start <= 0 ? 0 : -1;
+    SeenString text = { buf->len, seen_sb_data(buf) };
+    return seen_sb_find(text, needle, start);
+}
+
+/* True when some line of the contents holds `needle` together with one of
+ * the newline-separated `alternatives`. (One string for the alternatives keeps
+ * the call within the argument registers, where a by-value string cannot be
+ * split between a register and the stack.) */
+bool seen_sb_line_contains(SeenArray* bytes, SeenString needle,
+                           SeenString alternatives) {
+    SeenArray* buf = seen_sb_bytes(bytes);
+    if (needle.len <= 0 || alternatives.len <= 0 || !alternatives.data) {
+        return false;
+    }
+    if (!buf->data) return false;
+    const char* data = seen_sb_data(buf);
+    int64_t len = buf->len;
+    SeenString text = { len, seen_sb_data(buf) };
+    int64_t from = 0;
+    while (from < len) {
+        int64_t hit = seen_sb_find(text, needle, from);
+        if (hit < 0) return false;
+        int64_t line_start = hit;
+        while (line_start > 0 && data[line_start - 1] != '\n') line_start--;
+        const char* newline = (const char*)memchr(data + hit, '\n',
+            (size_t)(len - hit));
+        int64_t line_end = newline ? (int64_t)(newline - data) : len;
+        SeenString line = { line_end - line_start, (char*)data + line_start };
+        int64_t option_start = 0;
+        while (option_start <= alternatives.len) {
+            const char* option_end = (const char*)memchr(
+                alternatives.data + option_start, '\n',
+                (size_t)(alternatives.len - option_start));
+            int64_t option_len = option_end
+                ? (int64_t)(option_end - alternatives.data) - option_start
+                : alternatives.len - option_start;
+            SeenString option = { option_len, alternatives.data + option_start };
+            if (option_len > 0 && seen_sb_find(line, option, 0) >= 0) return true;
+            option_start += option_len + 1;
+        }
+        from = line_end + 1;
+    }
+    return false;
 }
 
 // ============================================================================
@@ -5926,13 +7277,6 @@ int64_t lastIndexOf(SeenString text, SeenString needle, int64_t start) {
     return -1;
 }
 
-int64_t StringBuilder_appendChar(void* sb, int64_t ch) {
-    StringBuilder* s = (StringBuilder*)sb;
-    SeenString charStr = seen_char_to_str(ch);
-    StringBuilder_append_value(s, charStr);
-    return 0;
-}
-
 // ============================================================================
 // Stdin/Stdout Functions (for LSP and interactive programs)
 // ============================================================================
@@ -5994,7 +7338,7 @@ SeenString __ReadStdinBytes(int64_t count) {
         return empty;
     }
 
-    char* buffer = seen_runtime_alloc_chars(count, "__ReadStdinBytes");
+    char* buffer = seen_string_alloc_chars(count, "__ReadStdinBytes");
 
     size_t total_read = 0;
     while (total_read < (size_t)count) {
@@ -6007,8 +7351,8 @@ SeenString __ReadStdinBytes(int64_t count) {
     }
 
     buffer[total_read] = '\0';
-    SeenString result = { total_read, buffer };
-    return result;
+    return seen_string_owned_result(buffer, count, (int64_t)total_read,
+        "__ReadStdinBytes");
 }
 
 // Flush stdout buffer
@@ -6752,12 +8096,14 @@ void Vec_push(void* vecPtr, int64_t value) {
 
 int64_t Vec_get(void* vecPtr, int64_t index) {
     SeenVec* vec = (SeenVec*)vecPtr;
+    SEEN_BOUNDS_STRICT_CHECK("Vec", index, vec->length);
     if (index < 0 || index >= vec->length) return 0;
     return vec->data[index];
 }
 
 void Vec_set(void* vecPtr, int64_t index, int64_t value) {
     SeenVec* vec = (SeenVec*)vecPtr;
+    SEEN_BOUNDS_STRICT_CHECK("Vec", index, vec->length);
     if (index < 0 || index >= vec->length) return;
     vec->data[index] = value;
 }
@@ -6846,6 +8192,7 @@ void Vec_reverse(void* vecPtr) {
 
 int64_t Vec_remove(void* vecPtr, int64_t index) {
     SeenVec* vec = (SeenVec*)vecPtr;
+    SEEN_BOUNDS_STRICT_CHECK("Vec", index, vec->length);
     if (index < 0 || index >= vec->length) return 0;
     int64_t removed = vec->data[index];
     for (int64_t i = index; i < vec->length - 1; i++) {
@@ -6857,6 +8204,7 @@ int64_t Vec_remove(void* vecPtr, int64_t index) {
 
 void Vec_insert(void* vecPtr, int64_t index, int64_t value) {
     SeenVec* vec = (SeenVec*)vecPtr;
+    SEEN_BOUNDS_STRICT_CHECK_INSERT("Vec", index, vec->length);
     if (index < 0 || index > vec->length) return;
     if (vec->length >= vec->capacity) {
         int64_t oldCap = vec->capacity;
@@ -7055,16 +8403,16 @@ static int BTreeMap_compare_string(SeenString a, SeenString b) {
 // Helper: create Option<V> as Some(value) or None
 static int64_t BTreeMap_make_some(int64_t value) {
     // Option layout: { i1 hasValue, i64 value }
-    uint8_t* opt = (uint8_t*)seen_value_try_malloc(16);
-    if (!opt) seen_oom_abort("BTreeMap Option<Int> Some", 16);
+    /* The compiler Option heap ABI: a 24-byte pool box, released by
+     * compiler-emitted code with seen_pool_free(box, 24). */
+    uint8_t* opt = (uint8_t*)seen_pool_alloc(24);
     *opt = 1;  // hasValue = true
     *(int64_t*)(opt + 8) = value;
     return (int64_t)opt;
 }
 
 static int64_t BTreeMap_make_none(void) {
-    uint8_t* opt = (uint8_t*)seen_value_try_malloc(16);
-    if (!opt) seen_oom_abort("BTreeMap Option<Int> None", 16);
+    uint8_t* opt = (uint8_t*)seen_pool_alloc(24);
     *opt = 0;  // hasValue = false
     return (int64_t)opt;
 }
@@ -7282,6 +8630,7 @@ int64_t Vec_tryPush_str(void* vecPtr, SeenString value) {
 
 SeenString Vec_get_str(void* vecPtr, int64_t index) {
     SeenVecStr* vec = (SeenVecStr*)vecPtr;
+    SEEN_BOUNDS_STRICT_CHECK("Vec", index, vec->length);
     if (index < 0 || index >= vec->length) {
         SeenString empty = {0, NULL};
         return empty;
@@ -7313,6 +8662,7 @@ void Vec_ensureCapacity_str(void* vecPtr, int64_t capacity) {
 
 void Vec_set_str(void* vecPtr, int64_t index, SeenString value) {
     SeenVecStr* vec = (SeenVecStr*)vecPtr;
+    SEEN_BOUNDS_STRICT_CHECK("Vec", index, vec->length);
     if (index < 0 || index >= vec->length) return;
     vec->data[index] = value;
 }
@@ -7364,6 +8714,7 @@ void Vec_reverse_str(void* vecPtr) {
 
 SeenString Vec_remove_str(void* vecPtr, int64_t index) {
     SeenVecStr* vec = (SeenVecStr*)vecPtr;
+    SEEN_BOUNDS_STRICT_CHECK("Vec", index, vec->length);
     if (index < 0 || index >= vec->length) {
         SeenString empty = {0, NULL};
         return empty;
@@ -7378,6 +8729,7 @@ SeenString Vec_remove_str(void* vecPtr, int64_t index) {
 
 void Vec_insert_str(void* vecPtr, int64_t index, SeenString value) {
     SeenVecStr* vec = (SeenVecStr*)vecPtr;
+    SEEN_BOUNDS_STRICT_CHECK_INSERT("Vec", index, vec->length);
     if (index < 0 || index > vec->length) return;
     if (vec->length >= vec->capacity) {
         int64_t oldCap = vec->capacity;
@@ -7508,12 +8860,14 @@ int64_t Vec_tryPush_float(void* vecPtr, double value) {
 
 double Vec_get_float(void* vecPtr, int64_t index) {
     SeenVecFloat* vec = (SeenVecFloat*)vecPtr;
+    SEEN_BOUNDS_STRICT_CHECK("Vec", index, vec->length);
     if (index < 0 || index >= vec->length) return 0.0;
     return vec->data[index];
 }
 
 void Vec_set_float(void* vecPtr, int64_t index, double value) {
     SeenVecFloat* vec = (SeenVecFloat*)vecPtr;
+    SEEN_BOUNDS_STRICT_CHECK("Vec", index, vec->length);
     if (index < 0 || index >= vec->length) return;
     vec->data[index] = value;
 }
@@ -7582,6 +8936,7 @@ void Vec_reverse_float(void* vecPtr) {
 
 double Vec_remove_float(void* vecPtr, int64_t index) {
     SeenVecFloat* vec = (SeenVecFloat*)vecPtr;
+    SEEN_BOUNDS_STRICT_CHECK("Vec", index, vec->length);
     if (index < 0 || index >= vec->length) return 0.0;
     double removed = vec->data[index];
     for (int64_t i = index; i < vec->length - 1; i++) {
@@ -7593,6 +8948,7 @@ double Vec_remove_float(void* vecPtr, int64_t index) {
 
 void Vec_insert_float(void* vecPtr, int64_t index, double value) {
     SeenVecFloat* vec = (SeenVecFloat*)vecPtr;
+    SEEN_BOUNDS_STRICT_CHECK_INSERT("Vec", index, vec->length);
     if (index < 0 || index > vec->length) return;
     if (vec->length >= vec->capacity) {
         int64_t oldCap = vec->capacity;
@@ -7958,16 +9314,14 @@ bool BTreeMap_insert_str_str(void* mapPtr, SeenString key, SeenString value) {
 // Helper: create Option<String> as Some(value)
 static int64_t BTreeMap_make_some_str(SeenString value) {
     // Option<String> layout: { i1 hasValue (8 bytes with padding), SeenString value (16 bytes) } = 24 bytes
-    uint8_t* opt = (uint8_t*)seen_value_try_malloc(24);
-    if (!opt) seen_oom_abort("BTreeMap Option<String> Some", 24);
+    uint8_t* opt = (uint8_t*)seen_pool_alloc(24);  /* compiler Option heap ABI */
     *opt = 1;  // hasValue = true
     *(SeenString*)(opt + 8) = value;  // Store SeenString at offset 8
     return (int64_t)opt;
 }
 
 static int64_t BTreeMap_make_none_str(void) {
-    uint8_t* opt = (uint8_t*)seen_value_try_malloc(24);
-    if (!opt) seen_oom_abort("BTreeMap Option<String> None", 24);
+    uint8_t* opt = (uint8_t*)seen_pool_alloc(24);  /* compiler Option heap ABI */
     *opt = 0;  // hasValue = false
     // Leave value uninitialized (will be checked via hasValue before access)
     return (int64_t)opt;
@@ -10004,13 +11358,15 @@ void __simd_prefix_sum(SeenArray* arr, int64_t len) {
 // ============================================================================
 // HashMap<K,V> Runtime - Open addressing with linear probing (SOA layout)
 // Layout: { keys*, values*, states*, capacity, length, tombstones }
+// Removal uses backward-shift deletion; `tombstones` stays 0 and is kept only
+// for layout compatibility.
 // SOA = Struct-of-Arrays: states[] is contiguous for cache-friendly probing
 // ============================================================================
 
 typedef struct {
     int64_t* keys;
     int64_t* values;
-    uint8_t* states;     // 0=empty, 1=occupied, 2=tombstone
+    uint8_t* states;     // 0=empty, 1=occupied
     int64_t capacity;
     int64_t length;
     int64_t tombstones;
@@ -10026,6 +11382,33 @@ static uint64_t hashmap_hash_int(int64_t key) {
     return h;
 }
 
+/* Removal shifts the rest of the probe run back into the hole, so the table
+ * never holds tombstones: lookups stop at the first empty slot of a run that
+ * is as short as the live entries allow, and insert/remove churn at a steady
+ * size never forces a rehash or growth. */
+#define SEEN_HASHMAP_DEFINE_ERASE(NAME, MAP_TYPE, HASH)                       \
+static void NAME(MAP_TYPE* map, int64_t hole) {                               \
+    int64_t mask = map->capacity - 1;                                         \
+    int64_t next = hole;                                                      \
+    for (;;) {                                                                \
+        next = (next + 1) & mask;                                             \
+        if (map->states[next] != 1) break;                                    \
+        int64_t home = (int64_t)(HASH(map->keys[next]) & (uint64_t)mask);     \
+        /* The entry stays when its home slot lies in (hole, next]. */        \
+        bool stays = hole <= next ? (home > hole && home <= next)             \
+                                  : (home > hole || home <= next);            \
+        if (!stays) {                                                         \
+            map->keys[hole] = map->keys[next];                                \
+            map->values[hole] = map->values[next];                            \
+            hole = next;                                                      \
+        }                                                                     \
+    }                                                                         \
+    map->states[hole] = 0;                                                    \
+    map->length--;                                                            \
+}
+
+SEEN_HASHMAP_DEFINE_ERASE(hashmap_erase_int_int, SeenHashMap, hashmap_hash_int)
+
 static void* hashmap_alloc_array(const void* owner, int64_t count, size_t element_size,
                                  bool zeroed, const char* context) {
     if (count <= 0) count = 1;
@@ -10034,9 +11417,16 @@ static void* hashmap_alloc_array(const void* owner, int64_t count, size_t elemen
         seen_oom_abort(context, (size_t)-1);
     }
     size_t bytes = (size_t)count * element_size;
+    /* Map tables belong to their map header, which the pool releases
+     * together with them (seen_pool_release_owner). They are not reported to
+     * an allocation observer: an owner that recorded both the header and the
+     * table would release the table twice. Releases of untracked addresses
+     * are ignored by observers, so growing a table needs nothing further. */
+    seen_allocation_observer_nested++;
     // The header (owner NULL) goes to the routing target; storage follows it.
     void* ptr = zeroed ? seen_container_try_calloc(owner, count, (int64_t)element_size)
                        : seen_container_try_alloc(owner, (int64_t)bytes);
+    seen_allocation_observer_nested--;
     if (!ptr) seen_oom_abort(context, bytes);
     return ptr;
 }
@@ -10088,14 +11478,30 @@ static void hashmap_grow(SeenHashMap* map) {
     map->tombstones = 0;
 }
 
+/* A HashMap header of owner kind `kind` (0 int/int, 1 str/int, 2 str/str,
+ * 3 int/str). Outside a region it is a pool owner slot, whose release
+ * (seen_pool_free(map, 48), what compiled code emits for map.free()) also
+ * releases the table. Inside a routed region it comes from the region like
+ * any value, and its storage follows it there (design rule R1). */
+static void* hashmap_alloc_header(unsigned kind, size_t header_size,
+                                  const char* context) {
+    if (__builtin_expect(seen_route_target_tls != NULL, 0))
+        return hashmap_alloc_array(NULL, 1, header_size, false, context);
+    return seen_pool_alloc_owner(kind, context);
+}
+
 /* Destroy a HashMap (any of the four layouts, which share keys, values,
  * states, capacity in that order): its storage and header. Keys and values
- * are not copied, so nothing else is owned. A no-op in a routed region. */
+ * are not copied, so nothing else is owned. A no-op in a routed region.
+ * Releasing the owner slot releases the storage (seen_pool_release_owner). */
 static void hashmap_destroy(void* mapPtr, void* keys, void* values, void* states,
     int64_t capacity, size_t key_size, size_t value_size, size_t header_size) {
+    (void)keys; (void)values; (void)states; (void)capacity;
+    (void)key_size; (void)value_size;
     if (!mapPtr || seen_container_in_region(mapPtr)) return;
-    hashmap_release_storage(keys, values, states, capacity, key_size, value_size);
-    seen_runtime_free_budgeted(mapPtr, (int64_t)header_size);
+    if (header_size != POOL_OWNER_SLOT)
+        seen_oom_abort("HashMap header geometry", (int64_t)header_size);
+    seen_pool_free(mapPtr, POOL_OWNER_SLOT);
 }
 
 void HashMap_free(void* mapPtr) {
@@ -10106,8 +11512,8 @@ void HashMap_free(void* mapPtr) {
 }
 
 void* HashMap_new(void) {
-    SeenHashMap* map = (SeenHashMap*)hashmap_alloc_array(NULL, 1,
-        sizeof(SeenHashMap), false, "HashMap_new header");
+    SeenHashMap* map = (SeenHashMap*)hashmap_alloc_header(0, sizeof(SeenHashMap),
+        "HashMap_new header");
     map->capacity = 16;
     map->keys = (int64_t*)hashmap_alloc_array(map, map->capacity,
         sizeof(int64_t), false, "HashMap_new keys");
@@ -10123,8 +11529,8 @@ void* HashMap_new(void) {
 void* HashMap_new_with_capacity(int64_t capacity) {
     int64_t cap = 16;
     while (cap < capacity) cap *= 2;
-    SeenHashMap* map = (SeenHashMap*)hashmap_alloc_array(NULL, 1,
-        sizeof(SeenHashMap), false, "HashMap_new_with_capacity header");
+    SeenHashMap* map = (SeenHashMap*)hashmap_alloc_header(0, sizeof(SeenHashMap),
+        "HashMap_new_with_capacity header");
     map->capacity = cap;
     map->keys = (int64_t*)hashmap_alloc_array(map, cap, sizeof(int64_t),
         false, "HashMap_new_with_capacity keys");
@@ -10233,9 +11639,7 @@ int64_t HashMap_remove(void* mapPtr, int64_t key) {
         }
         if (map->states[idx] == 1 && map->keys[idx] == key) {
             int64_t val = map->values[idx];
-            map->states[idx] = 2;
-            map->length--;
-            map->tombstones++;
+            hashmap_erase_int_int(map, idx);
             return BTreeMap_make_some(val);
         }
         idx = (idx + 1) & mask;
@@ -10253,9 +11657,7 @@ int64_t HashMap_removeOrDefault(void* mapPtr, int64_t key, int64_t defaultValue)
         }
         if (map->states[idx] == 1 && map->keys[idx] == key) {
             int64_t val = map->values[idx];
-            map->states[idx] = 2;
-            map->length--;
-            map->tombstones++;
+            hashmap_erase_int_int(map, idx);
             return val;
         }
         idx = (idx + 1) & mask;
@@ -10328,6 +11730,8 @@ static bool hashmap_str_eq(SeenString a, SeenString b) {
     return a.len == b.len && (a.len == 0 || memcmp(a.data, b.data, a.len) == 0);
 }
 
+SEEN_HASHMAP_DEFINE_ERASE(hashmap_erase_str_int, SeenHashMapStr, hashmap_hash_str)
+
 static void hashmap_grow_str(SeenHashMapStr* map) {
     int64_t old_cap = map->capacity;
     SeenString* old_keys = map->keys;
@@ -10369,9 +11773,22 @@ void HashMap_free_str(void* mapPtr) {
         sizeof(SeenString), sizeof(int64_t), sizeof(SeenHashMapStr));
 }
 
+/* Automatic drop (FEL-3118): call the value type's drop glue for every
+ * occupied slot of a HashMap with 8-byte values. Every map variant shares the
+ * SeenHashMap header layout { keys, values, states, capacity, ... }. The map
+ * itself is then released by its HashMap_free* destroy function. */
+void seen_hashmap_drop_values(void* mapPtr, void (*drop_value)(int64_t)) {
+    SeenHashMap* map = (SeenHashMap*)mapPtr;
+    if (!map || !drop_value || !map->values || !map->states) return;
+    int64_t* values = (int64_t*)map->values;
+    for (int64_t i = 0; i < map->capacity; i++) {
+        if (map->states[i] == 1) drop_value(values[i]);
+    }
+}
+
 void* HashMap_new_str(void) {
-    SeenHashMapStr* map = (SeenHashMapStr*)hashmap_alloc_array(NULL, 1,
-        sizeof(SeenHashMapStr), false, "HashMap_new_str header");
+    SeenHashMapStr* map = (SeenHashMapStr*)hashmap_alloc_header(1, sizeof(SeenHashMapStr),
+        "HashMap_new_str header");
     map->capacity = 16;
     map->keys = (SeenString*)hashmap_alloc_array(map, map->capacity,
         sizeof(SeenString), false, "HashMap_new_str keys");
@@ -10387,8 +11804,7 @@ void* HashMap_new_str(void) {
 void* HashMap_new_str_with_capacity(int64_t capacity) {
     int64_t cap = 16;
     while (cap < capacity) cap *= 2;
-    SeenHashMapStr* map = (SeenHashMapStr*)hashmap_alloc_array(NULL, 1,
-        sizeof(SeenHashMapStr), false,
+    SeenHashMapStr* map = (SeenHashMapStr*)hashmap_alloc_header(1, sizeof(SeenHashMapStr),
         "HashMap_new_str_with_capacity header");
     map->capacity = cap;
     map->keys = (SeenString*)hashmap_alloc_array(map, cap, sizeof(SeenString),
@@ -10404,6 +11820,8 @@ void* HashMap_new_str_with_capacity(int64_t capacity) {
 
 bool HashMap_insert_str(void* mapPtr, SeenString key, int64_t value) {
     SeenHashMapStr* map = (SeenHashMapStr*)mapPtr;
+    // In rc mode the map keeps its own copy of a new key.
+    int rc_copy = seen_string_rc_active();
     if ((map->length + map->tombstones) * 10 >= map->capacity * 7) {
         hashmap_grow_str(map);
     }
@@ -10414,6 +11832,7 @@ bool HashMap_insert_str(void* mapPtr, SeenString key, int64_t value) {
     while (1) {
         if (map->states[idx] == 0) {
             int64_t ins = (first_tombstone >= 0) ? first_tombstone : idx;
+            if (rc_copy) seen_str_retain(key);
             map->keys[ins] = key;
             map->values[ins] = value;
             map->states[ins] = 1;
@@ -10494,9 +11913,7 @@ int64_t HashMap_remove_str(void* mapPtr, SeenString key) {
         if (map->states[idx] == 0) return BTreeMap_make_none();
         if (map->states[idx] == 1 && hashmap_str_eq(map->keys[idx], key)) {
             int64_t val = map->values[idx];
-            map->states[idx] = 2;
-            map->length--;
-            map->tombstones++;
+            hashmap_erase_str_int(map, idx);
             return BTreeMap_make_some(val);
         }
         idx = (idx + 1) & mask;
@@ -10512,9 +11929,7 @@ int64_t HashMap_removeOrDefault_str(void* mapPtr, SeenString key, int64_t defaul
         if (map->states[idx] == 0) return defaultValue;
         if (map->states[idx] == 1 && hashmap_str_eq(map->keys[idx], key)) {
             int64_t val = map->values[idx];
-            map->states[idx] = 2;
-            map->length--;
-            map->tombstones++;
+            hashmap_erase_str_int(map, idx);
             return val;
         }
         idx = (idx + 1) & mask;
@@ -10572,6 +11987,8 @@ typedef struct {
     int64_t tombstones;
 } SeenHashMapStrStr;
 
+SEEN_HASHMAP_DEFINE_ERASE(hashmap_erase_str_str, SeenHashMapStrStr, hashmap_hash_str)
+
 static void hashmap_grow_str_str(SeenHashMapStrStr* map) {
     int64_t old_cap = map->capacity;
     SeenString* old_keys = map->keys;
@@ -10614,8 +12031,8 @@ void HashMap_free_str_str(void* mapPtr) {
 }
 
 void* HashMap_new_str_str(void) {
-    SeenHashMapStrStr* map = (SeenHashMapStrStr*)hashmap_alloc_array(NULL, 1,
-        sizeof(SeenHashMapStrStr), false, "HashMap_new_str_str header");
+    SeenHashMapStrStr* map = (SeenHashMapStrStr*)hashmap_alloc_header(2, sizeof(SeenHashMapStrStr),
+        "HashMap_new_str_str header");
     map->capacity = 16;
     map->keys = (SeenString*)hashmap_alloc_array(map, map->capacity,
         sizeof(SeenString), false, "HashMap_new_str_str keys");
@@ -10631,8 +12048,7 @@ void* HashMap_new_str_str(void) {
 void* HashMap_new_str_str_with_capacity(int64_t capacity) {
     int64_t cap = 16;
     while (cap < capacity) cap *= 2;
-    SeenHashMapStrStr* map = (SeenHashMapStrStr*)hashmap_alloc_array(NULL, 1,
-        sizeof(SeenHashMapStrStr), false,
+    SeenHashMapStrStr* map = (SeenHashMapStrStr*)hashmap_alloc_header(2, sizeof(SeenHashMapStrStr),
         "HashMap_new_str_str_with_capacity header");
     map->capacity = cap;
     map->keys = (SeenString*)hashmap_alloc_array(map, cap, sizeof(SeenString),
@@ -10648,6 +12064,10 @@ void* HashMap_new_str_str_with_capacity(int64_t capacity) {
 
 bool HashMap_insert_str_str(void* mapPtr, SeenString key, SeenString value) {
     SeenHashMapStrStr* map = (SeenHashMapStrStr*)mapPtr;
+    // In rc mode the map keeps its own copies; an overwritten value is
+    // dropped after the new one was copied.
+    int rc_copy = seen_string_rc_active();
+    if (rc_copy) seen_str_retain(value);
     if ((map->length + map->tombstones) * 10 >= map->capacity * 7) {
         hashmap_grow_str_str(map);
     }
@@ -10658,6 +12078,7 @@ bool HashMap_insert_str_str(void* mapPtr, SeenString key, SeenString value) {
     while (1) {
         if (map->states[idx] == 0) {
             int64_t ins = (first_tombstone >= 0) ? first_tombstone : idx;
+            if (rc_copy) seen_str_retain(key);
             map->keys[ins] = key;
             map->values[ins] = value;
             map->states[ins] = 1;
@@ -10669,6 +12090,7 @@ bool HashMap_insert_str_str(void* mapPtr, SeenString key, SeenString value) {
             first_tombstone = idx;
         }
         if (map->states[idx] == 1 && hashmap_str_eq(map->keys[idx], key)) {
+            if (rc_copy) seen_str_release(map->values[idx]);
             map->values[idx] = value;
             return false;
         }
@@ -10739,9 +12161,7 @@ int64_t HashMap_remove_str_str(void* mapPtr, SeenString key) {
         if (map->states[idx] == 0) return BTreeMap_make_none_str();
         if (map->states[idx] == 1 && hashmap_str_eq(map->keys[idx], key)) {
             SeenString val = map->values[idx];
-            map->states[idx] = 2;
-            map->length--;
-            map->tombstones++;
+            hashmap_erase_str_str(map, idx);
             return BTreeMap_make_some_str(val);
         }
         idx = (idx + 1) & mask;
@@ -10757,9 +12177,7 @@ SeenString HashMap_removeOrDefault_str_str(void* mapPtr, SeenString key, SeenStr
         if (map->states[idx] == 0) return defaultValue;
         if (map->states[idx] == 1 && hashmap_str_eq(map->keys[idx], key)) {
             SeenString val = map->values[idx];
-            map->states[idx] = 2;
-            map->length--;
-            map->tombstones++;
+            hashmap_erase_str_str(map, idx);
             return val;
         }
         idx = (idx + 1) & mask;
@@ -10818,6 +12236,36 @@ typedef struct {
     int64_t tombstones;
 } SeenHashMapIntStr;
 
+SEEN_HASHMAP_DEFINE_ERASE(hashmap_erase_int_str, SeenHashMapIntStr, hashmap_hash_int)
+
+/* The pool releases a map header (seen_pool_free(map, 48), which is what
+ * compiled code emits for map.free()): release the table with it. Keys and
+ * values that are strings are not owned by the map. */
+_Static_assert(sizeof(SeenHashMap) == POOL_OWNER_SLOT &&
+               sizeof(SeenHashMapStr) == POOL_OWNER_SLOT &&
+               sizeof(SeenHashMapStrStr) == POOL_OWNER_SLOT &&
+               sizeof(SeenHashMapIntStr) == POOL_OWNER_SLOT,
+               "HashMap headers fill one owner slot");
+
+static void seen_pool_release_owner(void *object, unsigned kind) {
+    static const size_t key_sizes[POOL_OWNER_CLASSES] = {
+        sizeof(int64_t), sizeof(SeenString), sizeof(SeenString), sizeof(int64_t)
+    };
+    static const size_t value_sizes[POOL_OWNER_CLASSES] = {
+        sizeof(int64_t), sizeof(int64_t), sizeof(SeenString), sizeof(SeenString)
+    };
+    /* The four header types share their first three fields and capacity. */
+    SeenHashMap *map = (SeenHashMap *)object;
+    if (kind >= POOL_OWNER_CLASSES || !map->states) return;
+    hashmap_release_storage(map->keys, map->values, map->states,
+        map->capacity, key_sizes[kind], value_sizes[kind]);
+    map->keys = NULL;
+    map->values = NULL;
+    map->states = NULL;
+    map->capacity = 0;
+    map->length = 0;
+}
+
 static void hashmap_grow_int_str(SeenHashMapIntStr* map) {
     int64_t old_cap = map->capacity;
     int64_t* old_keys = map->keys;
@@ -10860,8 +12308,8 @@ void HashMap_free_int_str(void* mapPtr) {
 }
 
 void* HashMap_new_int_str(void) {
-    SeenHashMapIntStr* map = (SeenHashMapIntStr*)hashmap_alloc_array(NULL, 1,
-        sizeof(SeenHashMapIntStr), false, "HashMap_new_int_str header");
+    SeenHashMapIntStr* map = (SeenHashMapIntStr*)hashmap_alloc_header(3, sizeof(SeenHashMapIntStr),
+        "HashMap_new_int_str header");
     map->capacity = 16;
     map->keys = (int64_t*)hashmap_alloc_array(map, map->capacity,
         sizeof(int64_t), false, "HashMap_new_int_str keys");
@@ -10877,8 +12325,7 @@ void* HashMap_new_int_str(void) {
 void* HashMap_new_int_str_with_capacity(int64_t capacity) {
     int64_t cap = 16;
     while (cap < capacity) cap *= 2;
-    SeenHashMapIntStr* map = (SeenHashMapIntStr*)hashmap_alloc_array(NULL, 1,
-        sizeof(SeenHashMapIntStr), false,
+    SeenHashMapIntStr* map = (SeenHashMapIntStr*)hashmap_alloc_header(3, sizeof(SeenHashMapIntStr),
         "HashMap_new_int_str_with_capacity header");
     map->capacity = cap;
     map->keys = (int64_t*)hashmap_alloc_array(map, cap, sizeof(int64_t),
@@ -10985,9 +12432,7 @@ int64_t HashMap_remove_int_str(void* mapPtr, int64_t key) {
         if (map->states[idx] == 0) return BTreeMap_make_none_str();
         if (map->states[idx] == 1 && map->keys[idx] == key) {
             SeenString val = map->values[idx];
-            map->states[idx] = 2;
-            map->length--;
-            map->tombstones++;
+            hashmap_erase_int_str(map, idx);
             return BTreeMap_make_some_str(val);
         }
         idx = (idx + 1) & mask;
@@ -11003,9 +12448,7 @@ SeenString HashMap_removeOrDefault_int_str(void* mapPtr, int64_t key, SeenString
         if (map->states[idx] == 0) return defaultValue;
         if (map->states[idx] == 1 && map->keys[idx] == key) {
             SeenString val = map->values[idx];
-            map->states[idx] = 2;
-            map->length--;
-            map->tombstones++;
+            hashmap_erase_int_str(map, idx);
             return val;
         }
         idx = (idx + 1) & mask;
@@ -13403,7 +14846,7 @@ SeenString seen_binary_read_str(int64_t buf_handle, int64_t offset) {
     int32_t slen = 0;
     memcpy(&slen, buf->data + offset, 4);
     if (slen < 0 || offset + 4 + slen > buf->length) return result;
-    char* data = seen_runtime_alloc_chars(slen, "binary read string");
+    char* data = seen_string_alloc_chars(slen, "binary read string");
     memcpy(data, buf->data + offset + 4, slen);
     data[slen] = '\0';
     result.data = data;
@@ -13565,6 +15008,10 @@ static SeenString seen_json_trim_slice(const char* start, const char* end) {
         end--;
     }
     SeenString result = {(int64_t)(end - start), (char*)start};
+    if (seen_string_rc_active()) {
+        return seen_runtime_copy_string_slice(start, result.len,
+            "seen_json_trim_slice");
+    }
     return result;
 }
 
@@ -13758,7 +15205,7 @@ SeenString seen_json_decode_string(SeenString raw) {
         return empty;
     }
 
-    char* out = seen_runtime_alloc_chars(trimmed.len - 2,
+    char* out = seen_string_alloc_chars(trimmed.len - 2,
         "seen_json_decode_string");
 
     int64_t out_len = 0;
@@ -13792,8 +15239,8 @@ SeenString seen_json_decode_string(SeenString raw) {
     }
 
     out[out_len] = '\0';
-    SeenString result = {out_len, out};
-    return result;
+    return seen_string_owned_result(out, trimmed.len - 2, out_len,
+        "seen_json_decode_string");
 }
 
 int64_t seen_json_decode_bool(SeenString raw) {
@@ -13895,6 +15342,48 @@ void seen_null_assign_warning(SeenString name, int64_t line) {
         fprintf(stderr, "[null-safety] Warning: assigning null to non-optional variable at line %lld\n",
                 (long long)line);
     }
+}
+
+// FEL-3121: a null object handle was about to be dereferenced. The compiler
+// emits the compare; this cold function only reports and stops the program.
+// kind: 1 = field access, 2 = method call, 3 = indexing.
+__attribute__((noreturn, cold))
+void seen_null_deref_panic(const char* module, int64_t line, int64_t kind) {
+    const char* what = "use";
+    if (kind == 1) what = "field access";
+    else if (kind == 2) what = "method call";
+    else if (kind == 3) what = "indexing";
+    fprintf(stderr, "PANIC: null dereference: %s on a null object at %s:%lld\n",
+            what, module ? module : "unknown", (long long)line);
+    fflush(stderr);
+    abort();
+}
+
+// FEL-3121: --panic-on-overflow for operations without a dedicated checked
+// helper. kind: 1 add, 2 sub, 3 mul, 4 neg, 5 abs, 6 shift amount.
+__attribute__((noreturn, cold))
+void seen_panic_overflow_kind(int64_t kind, int64_t left, int64_t right) {
+    switch (kind) {
+    case 1: fprintf(stderr, "PANIC: integer overflow in add: %lld + %lld\n", (long long)left, (long long)right); break;
+    case 2: fprintf(stderr, "PANIC: integer overflow in sub: %lld - %lld\n", (long long)left, (long long)right); break;
+    case 3: fprintf(stderr, "PANIC: integer overflow in mul: %lld * %lld\n", (long long)left, (long long)right); break;
+    case 4: fprintf(stderr, "PANIC: integer overflow in neg: -(%lld)\n", (long long)left); break;
+    case 5: fprintf(stderr, "PANIC: integer overflow in abs: abs(%lld)\n", (long long)left); break;
+    case 6: fprintf(stderr, "PANIC: shift amount out of range: %lld shifted by %lld\n", (long long)left, (long long)right); break;
+    default: fprintf(stderr, "PANIC: integer overflow\n"); break;
+    }
+    fflush(stderr);
+    abort();
+}
+
+// FEL-3121: integer division or remainder by zero stops the program instead
+// of being undefined.
+__attribute__((noreturn, cold))
+void seen_div_zero_panic(const char* module, int64_t line) {
+    fprintf(stderr, "PANIC: integer division by zero at %s:%lld\n",
+            module ? module : "unknown", (long long)line);
+    fflush(stderr);
+    abort();
 }
 
 void seen_use_after_move(SeenString name) {
@@ -14003,6 +15492,7 @@ void seen_small_vec_push_str(int64_t handle, int64_t value) {
 
 int64_t seen_small_vec_get_i64(int64_t handle, int64_t index) {
     SeenSmallVec *sv = (SeenSmallVec *)handle;
+    if (sv) SEEN_BOUNDS_STRICT_CHECK("SmallVec", index, sv->length);
     if (!sv || index < 0 || index >= sv->length) return 0;
     int64_t *buf = sv_get_ptr(sv);
     return buf[index];
@@ -14073,13 +15563,13 @@ SEEN_WEAK void seen_vk_cmd_write_timestamp(int64_t a, int64_t b, int64_t c) { (v
 // Hearton engine string helpers (SeenString already typedef'd above)
 SeenString hearton_int_to_str(int64_t val) {
     char buf[32]; int n = snprintf(buf, sizeof(buf), "%ld", (long)val);
-    char* s = seen_runtime_alloc_chars(n, "hearton_int_to_str");
+    char* s = seen_string_alloc_chars(n, "hearton_int_to_str");
     memcpy(s, buf, (size_t)n + 1);
     return (SeenString){n, s};
 }
 SeenString hearton_float_to_str(double val) {
     char buf[64]; int n = snprintf(buf, sizeof(buf), "%.6f", val);
-    char* s = seen_runtime_alloc_chars(n, "hearton_float_to_str");
+    char* s = seen_string_alloc_chars(n, "hearton_float_to_str");
     memcpy(s, buf, (size_t)n + 1);
     return (SeenString){n, s};
 }
@@ -14109,7 +15599,7 @@ SeenString seen_string_token(int64_t s_len, char* s_data, int64_t d_len, char* d
         if (s_data[i] == d_data[0]) { end = i; break; }
     }
     int64_t len = end - start;
-    char* r = seen_runtime_alloc_chars(len, "seen_string_token");
+    char* r = seen_string_alloc_chars(len, "seen_string_token");
     memcpy(r, s_data + start, (size_t)len);
     r[len] = 0;
     return (SeenString){len, r};
@@ -14682,6 +16172,36 @@ int main(int argc, char** argv) {
     return seen_main();
 }
 #endif
+
+/* Automatic drop (FEL-3118) of the runtime-native collections: call the
+ * element type's drop glue for every stored 8-byte element. The container
+ * is then released by its Vec_free* / BTreeMap_free* / LinkedList_free*
+ * destroy function (which never frees the elements themselves). */
+void seen_vec_drop_values(void* vecPtr, void (*drop_value)(int64_t)) {
+    SeenVec* vec = (SeenVec*)vecPtr;
+    if (!vec || !drop_value || !vec->data) return;
+    for (int64_t i = 0; i < vec->length; i++) drop_value(vec->data[i]);
+}
+
+void seen_btreemap_drop_values(void* mapPtr, int64_t entry_size,
+    int64_t value_offset, void (*drop_value)(int64_t)) {
+    SeenBTreeMap* map = (SeenBTreeMap*)mapPtr;
+    if (!map || !drop_value || !map->entries) return;
+    if (entry_size <= 0 || value_offset < 0 || value_offset + 8 > entry_size) {
+        fputs("seen_btreemap_drop_values: invalid entry geometry\n", stderr);
+        abort();
+    }
+    char* entries = (char*)map->entries;
+    for (int64_t i = 0; i < map->length; i++) {
+        drop_value(*(int64_t*)(entries + i * entry_size + value_offset));
+    }
+}
+
+void seen_linkedlist_drop_values(void* llPtr, void (*drop_value)(int64_t)) {
+    SeenLinkedList* ll = (SeenLinkedList*)llPtr;
+    if (!ll || !drop_value) return;
+    for (LLNode* cur = ll->head; cur; cur = cur->next) drop_value(cur->value);
+}
 
 // Keep allocation notification macros private to this translation unit.
 #undef free

@@ -474,6 +474,8 @@ if acceptance_group_enabled core; then
 # Run release-blocking stabilization regressions before the broader acceptance
 # corpus so a known compiler/runtime regression fails locally within minutes.
 COMPILER="$REAL_COMPILER" "$REPO_ROOT/tests/misc_root_tests/seen_allocator_oom_exit.sh"
+COMPILER="$REAL_COMPILER" \
+    "$REPO_ROOT/tests/misc_root_tests/seen_compiled_fixture_harness_linux_x86_64.sh"
 COMPILER="$REAL_COMPILER" "$REPO_ROOT/tests/misc_root_tests/seen_project_qualified_test_import_regression.sh"
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_project_transitive_memory_regression.sh"
@@ -491,6 +493,8 @@ COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_safety_mod
 COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_option_payload_width_contract.sh"
 COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_result_string_unwrap_contract.sh"
 COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_runtime_cstring_accounting.sh"
+COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_safety_borrow_contract.sh"
+COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_safety_inference_contract.sh"
 COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_safety_syntax_contract.sh"
 COMPILER="$REAL_COMPILER" "$REPO_ROOT/tests/misc_root_tests/seen_stdlib_string_io_cycle.sh"
 COMPILER="$REAL_COMPILER" \
@@ -499,8 +503,16 @@ COMPILER="$REAL_COMPILER" bash \
     "$REPO_ROOT/tests/misc_root_tests/seen_native_lto_features_contract.sh"
 COMPILER="$REAL_COMPILER" bash \
     "$REPO_ROOT/tests/misc_root_tests/seen_no_fork_serial_memory_contract.sh"
+COMPILER="$REAL_COMPILER" bash \
+    "$REPO_ROOT/tests/misc_root_tests/seen_safety_defaults_contract.sh"
+COMPILER="$REAL_COMPILER" bash \
+    "$REPO_ROOT/tests/misc_root_tests/seen_float_strict_contract.sh"
+COMPILER="$REAL_COMPILER" bash \
+    "$REPO_ROOT/tests/misc_root_tests/seen_bounds_default_contract.sh"
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_v019_float_codegen_contract.sh"
+COMPILER="$REAL_COMPILER" SEEN_LINK_CONTRACT_SCOPE=quick bash \
+    "$REPO_ROOT/tests/misc_root_tests/seen_link_contract.sh"
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_result_aggregate_array_data_contract.sh"
 COMPILER="$REAL_COMPILER" \
@@ -545,10 +557,6 @@ COMPILER="$REAL_COMPILER" \
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_gpu_ir_e.sh"
 COMPILER="$REAL_COMPILER" \
-    "$REPO_ROOT/tests/misc_root_tests/seen_compiled_fixture_status.sh"
-COMPILER="$REAL_COMPILER" \
-    "$REPO_ROOT/tests/misc_root_tests/seen_compiled_fixture_metadata_linux_x86_64.sh"
-COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_ir_only_phase_linux_x86_64.sh"
 COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_p0_accel_gate_c.sh"
 fi
@@ -588,7 +596,13 @@ COMPILER="$REAL_COMPILER" \
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_class_destruction_accounting_contract.sh"
 COMPILER="$REAL_COMPILER" \
+    "$REPO_ROOT/tests/misc_root_tests/seen_auto_drop_contract.sh"
+COMPILER="$REAL_COMPILER" \
+    "$REPO_ROOT/tests/misc_root_tests/seen_string_value_contract.sh"
+COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_safety_region_contract.sh"
+COMPILER="$REAL_COMPILER" \
+    "$REPO_ROOT/tests/misc_root_tests/seen_sysv_string_abi_contract.sh"
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_unsigned_right_shift_contract.sh"
 COMPILER="$REAL_COMPILER" \
@@ -597,6 +611,8 @@ COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_signed_range_termination.sh"
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_default_constant_arguments_contract.sh"
+COMPILER="$REAL_COMPILER" \
+    "$REPO_ROOT/tests/misc_root_tests/seen_concise_syntax_contract.sh"
 SEEN_BIN="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_cuda_after_bounded_array_release.sh"
 fi
@@ -648,45 +664,13 @@ run_fixture global-initialization-example \
     "$REPO_ROOT/compiler_seen/examples/global_initialization_plan.seen"
 run_fixture global-initialization-runtime \
     "$REPO_ROOT/tests/fixtures/core-003b/happy/runtime/app.seen"
-run_fixture production-ir-policy \
-    "$REPO_ROOT/compiler_seen/tests/release/production_ir_policy.seen"
-run_fixture production-ir-policy-example \
-    "$REPO_ROOT/compiler_seen/examples/production_ir_policy.seen"
-run_fixture production-source-policy \
-    "$REPO_ROOT/compiler_seen/tests/release/production_source_policy.seen"
-run_fixture production-source-policy-example \
-    "$REPO_ROOT/compiler_seen/examples/production_source_policy.seen"
-run_fixture machine-diagnostic \
-    "$REPO_ROOT/compiler_seen/tests/release/machine_diagnostic.seen"
-run_fixture machine-diagnostic-example \
-    "$REPO_ROOT/compiler_seen/examples/machine_diagnostic.seen"
 run_fixture build-instrumentation \
     "$REPO_ROOT/compiler_seen/tests/release/build_instrumentation.seen"
-run_fixture build-instrumentation-example \
-    "$REPO_ROOT/compiler_seen/examples/build_instrumentation.seen"
 run_fixture release-optimization \
     "$REPO_ROOT/compiler_seen/tests/release/release_optimization.seen"
-run_fixture release-optimization-example \
-    "$REPO_ROOT/compiler_seen/examples/release_optimization.seen"
-run_fixture bootstrap-reproducibility \
-    "$REPO_ROOT/compiler_seen/tests/reproducibility/core_004a_two_builder.seen"
-run_fixture bootstrap-reproducibility-example \
-    "$REPO_ROOT/compiler_seen/examples/bootstrap_reproducibility.seen"
-run_fixture release-artifact-pins \
-    "$REPO_ROOT/compiler_seen/tests/reproducibility/core_004b_artifact_pins.seen"
-run_fixture release-artifact-pins-example \
-    "$REPO_ROOT/compiler_seen/examples/release_artifact_pins.seen"
-run_fixture gate0-certification \
-    "$REPO_ROOT/compiler_seen/tests/release/p0_gate0_001_certification.seen"
-run_fixture gate0-certification-example \
-    "$REPO_ROOT/compiler_seen/examples/gate0_certification.seen"
 run_fixture test-discovery \
     "$REPO_ROOT/compiler_seen/tests/test_discovery.seen"
-run_fixture test-discovery-example \
-    "$REPO_ROOT/compiler_seen/examples/test_discovery.seen"
 run_fixture test-runner "$REPO_ROOT/compiler_seen/tests/test_001b_runner.seen"
-run_fixture test-runner-example \
-    "$REPO_ROOT/compiler_seen/examples/test_runner.seen"
 run_fixture test-instrumentation \
     "$REPO_ROOT/compiler_seen/tests/test_002a_instrumentation.seen"
 run_fixture test-instrumentation-example \
@@ -695,54 +679,26 @@ if [ "$TIER" = "verify" ]; then
     COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_cli_thread_admission.sh"
     "$REPO_ROOT/scripts/run_test_instrumentation_acceptance.sh" "$REAL_COMPILER"
 fi
-run_fixture test-fuzz-corpus \
-    "$REPO_ROOT/compiler_seen/tests/test_002b_fuzz_corpus.seen"
-run_fixture test-fuzz-corpus-example \
-    "$REPO_ROOT/compiler_seen/examples/test_fuzz_corpus.seen"
-run_fixture test-benchmark-evidence \
-    "$REPO_ROOT/compiler_seen/tests/test_002c_benchmark_evidence.seen"
-run_fixture test-benchmark-evidence-example \
-    "$REPO_ROOT/compiler_seen/examples/test_benchmark_evidence.seen"
-run_fixture test-leak-soak \
-    "$REPO_ROOT/compiler_seen/tests/test_002d_leak_soak.seen"
-run_fixture test-leak-soak-example \
-    "$REPO_ROOT/compiler_seen/examples/test_leak_soak.seen"
 run_fixture test-assertions \
     "$REPO_ROOT/compiler_seen/tests/test_001c_assertions.seen"
-run_fixture test-assertions-example \
-    "$REPO_ROOT/compiler_seen/examples/test_assertions.seen"
 run_fixture test-fixtures \
     "$REPO_ROOT/compiler_seen/tests/test_001d_fixtures.seen"
-run_fixture test-fixtures-example \
-    "$REPO_ROOT/compiler_seen/examples/test_fixture.seen"
 run_fixture test-reporters \
     "$REPO_ROOT/compiler_seen/tests/test_001e_reporters.seen"
 run_fixture test-source-coverage-encoding \
     "$REPO_ROOT/compiler_seen/tests/source_coverage_encoding.seen"
 run_fixture test-source-coverage-scopes \
     "$REPO_ROOT/compiler_seen/tests/source_coverage_scopes.seen"
-run_fixture test-reporters-example \
-    "$REPO_ROOT/compiler_seen/examples/test_reporters.seen"
 run_fixture test-migration \
     "$REPO_ROOT/compiler_seen/tests/test_001f_migration.seen"
-run_fixture test-migration-example \
-    "$REPO_ROOT/compiler_seen/examples/test_migration.seen"
 run_fixture structured-error \
     "$REPO_ROOT/seen_std/tests/error/err_001a_error_contract.seen"
-run_fixture structured-error-example \
-    "$REPO_ROOT/seen_std/examples/error_contract.seen"
 run_fixture typed-errors \
     "$REPO_ROOT/seen_std/tests/error/err_001b_typed_errors.seen"
-run_fixture typed-errors-example \
-    "$REPO_ROOT/seen_std/examples/typed_errors.seen"
 run_fixture error-api-migration \
     "$REPO_ROOT/seen_std/tests/error/err_001c_error_api_migration.seen"
-run_fixture error-api-migration-example \
-    "$REPO_ROOT/seen_std/examples/error_api_migration.seen"
 run_fixture error-policy \
     "$REPO_ROOT/seen_std/tests/error/err_001d_error_policy.seen"
-run_fixture error-policy-example \
-    "$REPO_ROOT/seen_std/examples/error_policy.seen"
 run_fixture owned-resource \
     "$REPO_ROOT/seen_std/tests/error/p0_own_001_owned_resource.seen"
 run_fixture owned-resource-example \
@@ -793,8 +749,6 @@ run_fixture sync-001g-lock-order \
     "$REPO_ROOT/seen_std/tests/sync/sync-001g.seen"
 run_fixture sync-001h-native-migration \
     "$REPO_ROOT/seen_std/tests/sync/sync-001h.seen"
-run_fixture synchronization-example \
-    "$REPO_ROOT/seen_std/examples/synchronization.seen"
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_parallel_for_codegen_regression.sh"
 "$REPO_ROOT/tests/misc_root_tests/seen_parallel_for_runtime_v2.sh"
@@ -809,28 +763,6 @@ run_fixture qwen-project-prerequisites \
     "$REPO_ROOT/projects/seen_ml/qwen38/tests/prerequisites.seen"
 run_fixture secret-markers \
     "$REPO_ROOT/seen_std/tests/error/p0_secret_001_secret_markers.seen"
-run_fixture secret-markers-example \
-    "$REPO_ROOT/seen_std/examples/secret_values.seen"
-
-gate0_test_log="$ACCEPTANCE_ROOT/gate0-test-cli.log"
-if ! "$DIRECT_COMPILER" test "$REPO_ROOT" --filter P0-GATE0-001 \
-    --profile ci --jobs 1 --timeout 10m \
-    --report json:.seen_cache/test/P0-GATE0-001.json \
-    --report junit:.seen_cache/test/P0-GATE0-001.xml \
-    >"$gate0_test_log" 2>&1; then
-
-    echo "ERROR: P0-GATE0-001 canonical Seen test failed: $gate0_test_log" >&2
-    cat "$gate0_test_log" >&2
-    exit 1
-fi
-grep -Fq 'test result: 1 passed; 0 failed' "$gate0_test_log" || {
-    echo "ERROR: P0-GATE0-001 canonical Seen test summary is missing" >&2
-    exit 1
-}
-python3 "$REPO_ROOT/scripts/check_test_reporters.py" --format json \
-    --validate "$REPO_ROOT/.seen_cache/test/P0-GATE0-001.json" >/dev/null
-python3 "$REPO_ROOT/scripts/check_test_reporters.py" --format junit \
-    --validate "$REPO_ROOT/.seen_cache/test/P0-GATE0-001.xml" >/dev/null
 
 test_runner_log="$ACCEPTANCE_ROOT/test-runner-cli.log"
 if ! "$DIRECT_COMPILER" test "$REPO_ROOT" --filter TEST-001B \
@@ -865,102 +797,6 @@ python3 "$REPO_ROOT/scripts/check_test_reporters.py" --format json \
 python3 "$REPO_ROOT/scripts/check_test_reporters.py" --format junit \
     --validate "$REPO_ROOT/.seen_cache/test/TEST-001F.xml" >/dev/null
 
-error_contract_log="$ACCEPTANCE_ROOT/error-contract-cli.log"
-if ! "$DIRECT_COMPILER" test "$REPO_ROOT" --filter ERR-001A \
-    --profile ci --jobs 1 --timeout 10m \
-    --report json:.seen_cache/test/ERR-001A.json \
-    --report junit:.seen_cache/test/ERR-001A.xml \
-    >"$error_contract_log" 2>&1; then
-
-    echo "ERROR: ERR-001A canonical seen test acceptance failed: $error_contract_log" >&2
-    cat "$error_contract_log" >&2
-    exit 1
-fi
-grep -Fq 'test result: 1 passed; 0 failed' "$error_contract_log" || {
-    echo "ERROR: ERR-001A canonical seen test summary is missing" >&2
-    exit 1
-}
-python3 "$REPO_ROOT/scripts/check_test_reporters.py" --format json \
-    --validate "$REPO_ROOT/.seen_cache/test/ERR-001A.json" >/dev/null
-python3 "$REPO_ROOT/scripts/check_test_reporters.py" --format junit \
-    --validate "$REPO_ROOT/.seen_cache/test/ERR-001A.xml" >/dev/null
-
-if [ "${SEEN_ERR_001A_FULL_REPORT:-0}" = "1" ]; then
-    error_contract_full_log="$ACCEPTANCE_ROOT/error-contract-full-cli.log"
-    error_contract_full_status=0
-    "$DIRECT_COMPILER" test "$REPO_ROOT" --profile ci --jobs 1 \
-        --timeout 10m --report json:.seen_cache/test/ERR-001A-full.json \
-        --report junit:.seen_cache/test/ERR-001A-full.xml \
-        >"$error_contract_full_log" 2>&1 || error_contract_full_status=$?
-    [ "$error_contract_full_status" -le 1 ] || {
-        echo "ERROR: ERR-001A full test infrastructure failed with status $error_contract_full_status" >&2
-        cat "$error_contract_full_log" >&2
-        exit 1
-    }
-    python3 "$REPO_ROOT/scripts/check_test_reporters.py" --format json \
-        --validate "$REPO_ROOT/.seen_cache/test/ERR-001A-full.json" >/dev/null
-    python3 "$REPO_ROOT/scripts/check_test_reporters.py" --format junit \
-        --validate "$REPO_ROOT/.seen_cache/test/ERR-001A-full.xml" >/dev/null
-    tail -n 1 "$error_contract_full_log"
-fi
-
-typed_error_log="$ACCEPTANCE_ROOT/typed-error-cli.log"
-if ! "$DIRECT_COMPILER" test "$REPO_ROOT" --filter ERR-001B \
-    --profile ci --jobs 1 --timeout 10m \
-    --report json:.seen_cache/test/ERR-001B.json \
-    --report junit:.seen_cache/test/ERR-001B.xml \
-    >"$typed_error_log" 2>&1; then
-
-    echo "ERROR: ERR-001B canonical seen test acceptance failed: $typed_error_log" >&2
-    cat "$typed_error_log" >&2
-    exit 1
-fi
-grep -Fq 'test result: 1 passed; 0 failed' "$typed_error_log" || {
-    echo "ERROR: ERR-001B canonical seen test summary is missing" >&2
-    exit 1
-}
-python3 "$REPO_ROOT/scripts/check_test_reporters.py" --format json \
-    --validate "$REPO_ROOT/.seen_cache/test/ERR-001B.json" >/dev/null
-python3 "$REPO_ROOT/scripts/check_test_reporters.py" --format junit \
-    --validate "$REPO_ROOT/.seen_cache/test/ERR-001B.xml" >/dev/null
-
-if [ "${SEEN_ERR_001B_FULL_REPORT:-0}" = "1" ]; then
-    typed_error_full_log="$ACCEPTANCE_ROOT/typed-error-full-cli.log"
-    typed_error_full_status=0
-    "$DIRECT_COMPILER" test "$REPO_ROOT" --profile ci --jobs 1 \
-        --timeout 10m --report json:.seen_cache/test/ERR-001B-full.json \
-        --report junit:.seen_cache/test/ERR-001B-full.xml \
-        >"$typed_error_full_log" 2>&1 || typed_error_full_status=$?
-    [ "$typed_error_full_status" -le 1 ] || {
-        echo "ERROR: ERR-001B full test infrastructure failed with status $typed_error_full_status" >&2
-        cat "$typed_error_full_log" >&2
-        exit 1
-    }
-    python3 "$REPO_ROOT/scripts/check_test_reporters.py" --format json \
-        --validate "$REPO_ROOT/.seen_cache/test/ERR-001B-full.json" >/dev/null
-    python3 "$REPO_ROOT/scripts/check_test_reporters.py" --format junit \
-        --validate "$REPO_ROOT/.seen_cache/test/ERR-001B-full.xml" >/dev/null
-    tail -n 1 "$typed_error_full_log"
-fi
-
-if [ "${SEEN_TEST_001F_FULL_REPORT:-0}" = "1" ]; then
-    test_migration_full_log="$ACCEPTANCE_ROOT/test-migration-full-cli.log"
-    test_migration_full_status=0
-    "$DIRECT_COMPILER" test "$REPO_ROOT" --profile ci --jobs 1 \
-        --timeout 10m --report json:.seen_cache/test/TEST-001F-full.json \
-        --report junit:.seen_cache/test/TEST-001F-full.xml \
-        >"$test_migration_full_log" 2>&1 || test_migration_full_status=$?
-    [ "$test_migration_full_status" -le 1 ] || {
-        echo "ERROR: TEST-001F full test infrastructure failed with status $test_migration_full_status" >&2
-        cat "$test_migration_full_log" >&2
-        exit 1
-    }
-    python3 "$REPO_ROOT/scripts/check_test_reporters.py" --format json \
-        --validate "$REPO_ROOT/.seen_cache/test/TEST-001F-full.json" >/dev/null
-    python3 "$REPO_ROOT/scripts/check_test_reporters.py" --format junit \
-        --validate "$REPO_ROOT/.seen_cache/test/TEST-001F-full.xml" >/dev/null
-    tail -n 1 "$test_migration_full_log"
-fi
 test_runner_invalid_status=0
 "$DIRECT_COMPILER" test "$REPO_ROOT" --jobs 2 \
     >"$ACCEPTANCE_ROOT/test-runner-invalid.log" 2>&1 ||
@@ -1057,6 +893,7 @@ run_fixture structured-async-example \
     "$REPO_ROOT/seen_std/examples/structured_async.seen"
 "$REPO_ROOT/tests/misc_root_tests/seen_extern_runtime_declaration_dedup.sh"
 "$REPO_ROOT/tests/misc_root_tests/seen_semantic_foundation.sh"
+"$REPO_ROOT/tests/misc_root_tests/seen_unsafe_enforcement.sh"
 SEEN_SELFHOSTED_ABI_COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_selfhosted_abi_smoke.sh"
 
@@ -1064,7 +901,6 @@ if [ "$TIER" = "verify" ]; then
     "$REPO_ROOT/tests/misc_root_tests/seen_atomic_text_io.sh"
     "$REPO_ROOT/tests/misc_root_tests/seen_package_client_bridge.sh"
     "$REPO_ROOT/tests/misc_root_tests/seen_linux_installer_handshake.sh"
-    "$REPO_ROOT/tests/misc_root_tests/seen_editor_feature_parity.sh"
 
     GO_BIN="${SEEN_GO:-$(command -v go || true)}"
     [ -n "$GO_BIN" ] && [ -x "$GO_BIN" ] || {

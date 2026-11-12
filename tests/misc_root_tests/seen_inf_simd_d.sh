@@ -48,6 +48,7 @@ for fixture in bad_operation_arity bad_operation_lane bad_operation_name bad_shu
     rg -Fq "$expected" "$TMP_DIR/00-active.log"
 done
 ir_dir="$TMP_DIR/operations-release-ir"
+python3 "$ROOT_DIR/scripts/check_simd_packed_allocations.py" --self-test "$TMP_DIR/packed-check-self-test"
 python3 "$ROOT_DIR/scripts/check_simd_packed_allocations.py" "$ir_dir"
 for pattern in llvm.masked.load.v4f32.p0 llvm.masked.load.v8f32.p0 llvm.masked.load.v16f32.p0 \
     llvm.masked.store.v16i8.p0 llvm.fma.v16f32 llvm.prefetch.p0 shufflevector; do

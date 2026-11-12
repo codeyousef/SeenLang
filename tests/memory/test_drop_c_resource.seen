@@ -1,0 +1,97 @@
+// Automatic drop (FEL-3118): @c_resource types follow the general owner
+// rules. The destructor runs exactly once per resource, at scope exit, on
+// early return and on reassignment; a moved resource is destroyed by its
+// new owner only. @c_resource("free") is an ordinary Seen object.
+
+var g_released: Int = 0
+
+@c_resource("releaseTicket")
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+// The allocator's live byte count (a foreign call, so it needs unsafe).
+fun usedBytes() r: Int64 {
+    var used: Int64 = 0
+    unsafe {
+        used = seen_memory_used_bytes()
+    }
+    return used
+}
+
+class Ticket {
+    var id: Int
+}
+
+@c_resource("free")
+class Plain {
+    var id: Int
+}
+
+fun releaseTicket(handle: Int) r: Void {
+    unsafe {
+        g_released = g_released + 1
+        let ticket = handle as Ticket
+        ticket.free()
+    }
+}
+
+fun openTicket(id: Int) r: Ticket {
+    return Ticket{id: id}
+}
+
+fun keep(own ticket: Ticket) r: Int {
+    return ticket.id
+}
+
+fun scopeExit(seed: Int) r: Int {
+    let a = openTicket(seed)
+    let b = openTicket(seed + 1)
+    let plain = Plain{id: seed}
+    return a.id + b.id + plain.id
+}
+
+fun earlyReturn(seed: Int) r: Int {
+    let a = openTicket(seed)
+    if seed >= 0 {
+        return a.id
+    }
+    let b = openTicket(seed)
+    return b.id
+}
+
+fun reassignAndMove(seed: Int) r: Int {
+    var current = openTicket(seed)
+    current = openTicket(seed + 1)
+    let moved = current
+    return keep(moved)
+}
+
+fun main() r: Int {
+    var checksum = scopeExit(1) + earlyReturn(1) + reassignAndMove(1)
+    let baseline = usedBytes()
+    unsafe {
+        g_released = 0
+    }
+    var iteration = 0
+    while iteration < 1000 {
+        checksum = checksum + scopeExit(iteration) + earlyReturn(iteration) +
+            reassignAndMove(iteration)
+        iteration = iteration + 1
+    }
+    // scopeExit 2, earlyReturn 1, reassignAndMove 2 tickets per round.
+    var released = 0
+    unsafe {
+        released = g_released
+    }
+    if released != 5000 {
+        println("FAIL: destructor ran " + released.toString() +
+            " times, expected 5000")
+        return 1
+    }
+    if usedBytes() != baseline {
+        println("FAIL: @c_resource objects were not released")
+        return 2
+    }
+    if checksum == 0 { return 3 }
+    println("PASS: @c_resource destructors run exactly once under automatic drop")
+    return 0
+}

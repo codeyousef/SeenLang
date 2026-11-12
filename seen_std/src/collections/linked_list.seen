@@ -1,168 +1,146 @@
-///
-seen_std.collections.linked_list
-Doubly-linked list with O(1) operations for LRU cache implementation.
-///
+// seen_std.collections.linked_list
+//
+// LinkList<T>: a doubly linked list built on links. The list owns its nodes
+// through a Pool; `prev`, `next`, `head` and `tail` are `Link` values, so a
+// node can be unlinked from the middle in O(1) and a handle to a removed node
+// is stale instead of dangling.
+//
+//     let list = LinkList<Int>.new()
+//     let a = list.pushBack(1)
+//     let b = list.pushBack(2)
+//     list.pushBack(3)
+//     list.remove(b)               // O(1), from the middle
+//     var cur = list.head
+//     while cur != null { total = total + cur.value; cur = cur.next }
+//
+// (The class is named LinkList because `LinkedList` is the runtime-native
+// list type.)
 
-import core.option.{Option, Some, None}
+import collections.pool.{Pool}
 
-class Node<T> {
+@linkable
+class LinkListNode<T> {
     var value: T
-    var prev: Option<Node<T>>
-    var next: Option<Node<T>>
-
-    fun new(value: T) -> Node<T> {
-        return Node<T> {
-            value: value,
-            prev: None<Node<T>>(),
-            next: None<Node<T>>()
-        }
-    }
+    var prev: Link<LinkListNode<T>>?
+    var next: Link<LinkListNode<T>>?
 }
 
-class LinkedList<T> {
-    var head: Option<Node<T>>
-    var tail: Option<Node<T>>
-    var length: Int
+class LinkList<T> {
+    var nodes: Pool<LinkListNode<T>>
+    var head: Link<LinkListNode<T>>?
+    var tail: Link<LinkListNode<T>>?
 
-    fun new() -> LinkedList<T> {
-        return LinkedList<T> {
-            head: None<Node<T>>(),
-            tail: None<Node<T>>(),
-            length: 0
+    static fun new() r: LinkList<T> {
+        return LinkList<T>{
+            nodes: Pool<LinkListNode<T>>.new(),
+            head: null,
+            tail: null
         }
     }
 
-    fun pushFront(this: LinkedList<T>, value: T) -> Node<T> {
-        let node = Node<T>.new(value)
-        
-        if this.head.isNone() {
-            this.head = Some<Node<T>>(node)
-            this.tail = Some<Node<T>>(node)
+    fun length() r: Int {
+        return this.nodes.length()
+    }
+
+    fun isEmpty() r: Bool {
+        return this.nodes.length() == 0
+    }
+
+    // True when `n` is a live node of this list.
+    fun contains(n: Link<LinkListNode<T>>) r: Bool {
+        return this.nodes.contains(n)
+    }
+
+    fun pushBack(value: T) r: Link<LinkListNode<T>> {
+        let n = this.nodes.add(LinkListNode<T>{
+            value: value, prev: this.tail, next: null })
+        if this.tail != null {
+            this.tail.next = n
         } else {
-            let oldHead = this.head.unwrap()
-            node.next = Some<Node<T>>(oldHead)
-            oldHead.prev = Some<Node<T>>(node)
-            this.head = Some<Node<T>>(node)
+            this.head = n
         }
-        
-        this.length = this.length + 1
-        return node
+        this.tail = n
+        return n
     }
 
-    fun pushBack(this: LinkedList<T>, value: T) -> Node<T> {
-        let node = Node<T>.new(value)
-        
-        if this.tail.isNone() {
-            this.head = Some<Node<T>>(node)
-            this.tail = Some<Node<T>>(node)
+    fun pushFront(value: T) r: Link<LinkListNode<T>> {
+        let n = this.nodes.add(LinkListNode<T>{
+            value: value, prev: null, next: this.head })
+        if this.head != null {
+            this.head.prev = n
         } else {
-            let oldTail = this.tail.unwrap()
-            node.prev = Some<Node<T>>(oldTail)
-            oldTail.next = Some<Node<T>>(node)
-            this.tail = Some<Node<T>>(node)
+            this.tail = n
         }
-        
-        this.length = this.length + 1
-        return node
+        this.head = n
+        return n
     }
 
-    fun popFront(this: LinkedList<T>) -> Option<T> {
-        if this.head.isNone() {
-            return None<T>()
-        }
+    // Insert a new node after `at`, which must be a live node of this list.
+    fun insertAfter(at: Link<LinkListNode<T>>, value: T)
+        r: Link<LinkListNode<T>> {
 
-        let node = this.head.unwrap()
-        let value = node.value
-
-        if node.next.isNone() {
-            this.head = None<Node<T>>()
-            this.tail = None<Node<T>>()
+        let after = at.next
+        let n = this.nodes.add(LinkListNode<T>{
+            value: value, prev: at, next: after })
+        at.next = n
+        if after != null {
+            after.prev = n
         } else {
-            let nextNode = node.next.unwrap()
-            nextNode.prev = None<Node<T>>()
-            this.head = Some<Node<T>>(nextNode)
+            this.tail = n
         }
-
-        this.length = this.length - 1
-        return Some<T>(value)
+        return n
     }
 
-    fun popBack(this: LinkedList<T>) -> Option<T> {
-        if this.tail.isNone() {
-            return None<T>()
-        }
+    // Insert a new node before `at`, which must be a live node of this list.
+    fun insertBefore(at: Link<LinkListNode<T>>, value: T)
+        r: Link<LinkListNode<T>> {
 
-        let node = this.tail.unwrap()
-        let value = node.value
-
-        if node.prev.isNone() {
-            this.head = None<Node<T>>()
-            this.tail = None<Node<T>>()
+        let before = at.prev
+        let n = this.nodes.add(LinkListNode<T>{
+            value: value, prev: before, next: at })
+        at.prev = n
+        if before != null {
+            before.next = n
         } else {
-            let prevNode = node.prev.unwrap()
-            prevNode.next = None<Node<T>>()
-            this.tail = Some<Node<T>>(prevNode)
+            this.head = n
         }
-
-        this.length = this.length - 1
-        return Some<T>(value)
+        return n
     }
 
-    fun remove(this: LinkedList<T>, node: Node<T>) -> Void {
-        if node.prev.isNone() {
-            this.head = node.next
+    // Unlink and free `n`. Returns false when `n` is stale or belongs to
+    // another list; removing the same node twice is therefore harmless.
+    fun remove(n: Link<LinkListNode<T>>) r: Bool {
+        if not this.nodes.contains(n) {
+            return false
+        }
+        let before = n.prev
+        let after = n.next
+        if before != null {
+            before.next = after
         } else {
-            let prevNode = node.prev.unwrap()
-            prevNode.next = node.next
+            this.head = after
         }
-
-        if node.next.isNone() {
-            this.tail = node.prev
+        if after != null {
+            after.prev = before
         } else {
-            let nextNode = node.next.unwrap()
-            nextNode.prev = node.prev
+            this.tail = before
         }
-
-        this.length = this.length - 1
+        return this.nodes.destroy(n)
     }
 
-    fun moveToFront(this: LinkedList<T>, node: Node<T>) -> Void {
-        if this.head.isSome() {
-            let headNode = this.head.unwrap()
-            if node == headNode {
-                return
-            }
-        }
-
-        this.remove(node)
-        
-        if this.head.isNone() {
-            this.head = Some<Node<T>>(node)
-            this.tail = Some<Node<T>>(node)
-            node.prev = None<Node<T>>()
-            node.next = None<Node<T>>()
-        } else {
-            let oldHead = this.head.unwrap()
-            node.next = Some<Node<T>>(oldHead)
-            node.prev = None<Node<T>>()
-            oldHead.prev = Some<Node<T>>(node)
-            this.head = Some<Node<T>>(node)
-        }
-
-        this.length = this.length + 1
+    // Free every node.
+    fun clear() r: Void {
+        this.nodes.clear()
+        this.head = null
+        this.tail = null
     }
 
-    fun size(this: LinkedList<T>) -> Int {
-        return this.length
-    }
-
-    fun isEmpty(this: LinkedList<T>) -> Bool {
-        return this.length == 0
-    }
-
-    fun clear(this: LinkedList<T>) -> Void {
-        this.head = None<Node<T>>()
-        this.tail = None<Node<T>>()
-        this.length = 0
+    // Free every node and the list's own storage. The list object itself is
+    // released by its owner.
+    fun dispose() r: Void {
+        this.nodes.dispose()
+        this.nodes.free()
+        this.head = null
+        this.tail = null
     }
 }

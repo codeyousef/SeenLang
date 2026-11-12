@@ -26,6 +26,7 @@ Two rules hold for everything below:
 | `for ref x in c` | `StatementNode` | `kind == "ForIn"`, `bindingKind == "ref"` |
 | `fun m(ref this)` | `FunctionNode` | `functionReceiverConvention(fn) == "ref"`; no `this` entry in `fn.params` |
 | `fun f(ref a: T)` | `ParamNode` | `parameterConvention(p) == "ref"` (type name keeps its `ref:` prefix, as today) |
+| `(ref T, U) -> R` | `TypeNode` | `typeName == "(ref:T,U) -> R"` |
 | `r: borrow T` | `FunctionNode` | `functionReturnConvention(fn) == "borrow"`; `fn.returnType` is plain `T` |
 | `outside { }` in a region | `StatementNode` | `kind == "Outside"`, body in `thenBranch` |
 | `promote(v)` | `ParserExpressionNode` | `kind == "Call"`, `callee == "promote"`, one argument |
@@ -116,6 +117,28 @@ Two fixes to convention parsing that the new syntax needs:
 - Conventions are matched by token kind as well as by English spelling, so the
   translated keywords (`مرجع`, `参照`, `ссылка`, ...) work in parameter lists.
   Before, only the English words were recognised there.
+
+### Conventions in function types (FEL-3119)
+
+A parameter of a function type may carry a convention:
+
+```
+fun drive(ref stats: Stats, step: (ref Stats, Int) -> Int) r: Int
+```
+
+- The type is spelled with the same prefix declared parameters use:
+  `(ref:Stats,Int) -> Int`. A parameter written without a convention
+  borrows. `move` is accepted and means `own`.
+- The word is a convention only when a type follows it (a name or `(`), and
+  it is matched by token kind, so the translated keywords work.
+- A call through a function value passes each argument as its type says.
+  A named function may be used as a value of a function type it fits: a
+  `ref` parameter needs `ref` in the type, an `own` parameter needs `own`,
+  and a borrowing function may stand where the type says `ref`. Where no
+  function type is expected, every parameter must borrow.
+- Read conventions with `functionTypeParameterConvention(spelling, index)`
+  in `typechecker/ownership_rules.seen`. Code generation is unchanged: every
+  function type lowers to `ptr`.
 
 ## 4. Borrowed return types
 

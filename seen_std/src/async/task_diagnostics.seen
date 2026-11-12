@@ -96,7 +96,7 @@ class TaskDiagnostic {
             message: seen_string_clone_owned(visible), causes: copied, progress: progress,
             retryable: retry == RetryClass.Transient})
     }
-    fun snapshot() r: Result<TaskDiagnostic, AsyncError> {
+    fun snapshot() r: Result<TaskDiagnostic, AsyncError> { unsafe {
         if this.causes.length() < 0 { return Err<TaskDiagnostic, AsyncError>(taskDiagnosticRejected(false)) }
         if this.causes.length() > 8 or this.message.length() > 4096 or
             this.causes.strings.byteLength > (4105 as UInt64) {
@@ -120,14 +120,14 @@ class TaskDiagnostic {
         i = 0
         while i < values.length() { seen_string_release_owned(values[i]); i = i + 1 }
         values.free(); return copied
-    }
+    } }
     fun code() r: String {
         if this.kind == TaskDiagnosticKind.Fallback { return "async.fallback" }
         return asyncStatusCode(this.status)
     }
-    fun release() r: Void {
+    fun release() r: Void { unsafe {
         this.causes.release(); seen_string_release_owned(this.message); this.free()
-    }
+    } }
 }
 
 // A capture owns metadata only; it is not a cancellation source or a retained
@@ -140,5 +140,5 @@ class TaskCapture {
     var deadline: Int64
     var fallbackPolicy: Int
     var depth: Int
-    fun release() r: Void { seen_string_release_owned(this.resourceId); seen_string_release_owned(this.traceId); this.free() }
+    fun release() r: Void { unsafe { seen_string_release_owned(this.resourceId); seen_string_release_owned(this.traceId); this.free() } }
 }

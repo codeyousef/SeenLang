@@ -7,7 +7,7 @@ import simd.dot_contract.{DotOperation, DotProgress}
 import simd.x86_kernels.{executeX86Dot, executeX86DotWithClock, X86DotBackend}
 extern "C" fun seen_memory_used_bytes() r: Int64
 extern "C" fun seen_string_release_owned(value: String) r: Void
-fun memoryUnchanged(before: Int64, phase: String) r: Void {
+fun memoryUnchanged(before: Int64, phase: String) r: Void { unsafe {
     let after = seen_memory_used_bytes()
     if after != before {
         let beforeText = before.toString(); let afterText = after.toString()
@@ -15,14 +15,14 @@ fun memoryUnchanged(before: Int64, phase: String) r: Void {
         seen_string_release_owned(beforeText); seen_string_release_owned(afterText)
         abort("x86 allocation ownership regression")
     }
-}
-fun clockOwnership() r: Void {
+} }
+fun clockOwnership() r: Void { unsafe {
     let baseline = seen_memory_used_bytes(); var i = 0
     while i < 16 {
         let provider = NativeDotClock{reserved: 0}; let clock = DotClockHandle.create(provider)
         clock.release(); provider.free(); memoryUnchanged(baseline, "clock handle and borrowed provider"); i = i + 1
     }
-}
+} }
 fun capabilitiesMatrix() r: Void {
     var bits = 0
     while bits < 32 {
@@ -46,7 +46,7 @@ fun capabilitiesMatrix() r: Void {
         caps.free(); bits = bits + 1
     }
 }
-fun main() r: Int {
+fun main() r: Int { unsafe {
     clockOwnership()
     let backendProvider = X86DotBackend{reserved: 0}; let backend = DotBackendHandle.create(backendProvider)
     let ctx = context(); let left: OwnedBuffer<UInt8> = must(OwnedBuffer<UInt8>.allocate(32768 as UInt64, 1 as UInt64, 64 as UInt64))
@@ -105,4 +105,4 @@ fun main() r: Int {
     ctx.limits.free(); ctx.traceId.free(); ctx.free()
     println("PASS: SEEN-INF-002B_cleanup")
     return 0
-}
+} }

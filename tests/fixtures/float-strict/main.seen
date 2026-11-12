@@ -1,0 +1,103 @@
+// Floating point is strict IEEE 754 by default. Every check below has a
+// different answer under fast-math: NaN and infinity are assumed away,
+// signed zero is ignored, sums are reassociated and a*b+c is fused.
+// Inputs come from an array so nothing is folded at compile time.
+
+fun sumInOrder(values: Array<Float>) r: Float {
+    var total = 0.0
+    var i = 0
+    while i < values.length() {
+        total = total + values[i]
+        i = i + 1
+    }
+    return total
+}
+
+@fast_math
+fun sumRelaxed(values: Array<Float>) r: Float {
+    var total = 0.0
+    var i = 0
+    while i < values.length() {
+        total = total + values[i]
+        i = i + 1
+    }
+    return total
+}
+
+fun mulAdd(a: Float, b: Float, c: Float) r: Float {
+    return a * b + c
+}
+
+fun timesZero(x: Float) r: Float {
+    return x * 0.0
+}
+
+fun plusZero(x: Float) r: Float {
+    return x + 0.0
+}
+
+fun zeroMinus(x: Float) r: Float {
+    return 0.0 - x
+}
+
+fun differsFromItself(x: Float) r: Bool {
+    return x != x
+}
+
+fun report(label: String, ok: Bool) r: Int {
+    if ok {
+        println(label + ": strict")
+        return 0
+    }
+    println(label + ": RELAXED")
+    return 1
+}
+
+fun main() r: Int {
+    let inputs = Array<Float>()
+    inputs.push(0.0)
+    inputs.push(1.0)
+    inputs.push(134217729.0)
+    inputs.push(-18014398777917440.0)
+    let zero = inputs[0]
+    let one = inputs[1]
+    let nan = zero / zero
+    let inf = one / zero
+    let negZero = zero * (zero - one)
+
+    let series = Array<Float>()
+    var group = 0
+    while group < 1024 {
+        series.push(10000000000000000.0)
+        series.push(1.0)
+        series.push(-10000000000000000.0)
+        series.push(1.0)
+        group = group + 1
+    }
+
+    var failures = 0
+    // Left-to-right the large terms cancel inside every group: exactly 1.0.
+    failures = failures + report("ordered sum", sumInOrder(series) == 1.0)
+    // (2^27+1)^2 rounds to 2^54+2^28, so the unfused result is exactly 0.0.
+    failures = failures + report("no fused multiply-add", mulAdd(inputs[2], inputs[2], inputs[3]) == 0.0)
+    failures = failures + report("nan differs from itself", differsFromItself(nan))
+    failures = failures + report("nan comparison is false", not (nan < one) and not (nan >= one))
+    failures = failures + report("infinity times zero is nan", differsFromItself(timesZero(inf)))
+    failures = failures + report("negative zero plus zero", one / plusZero(negZero) > zero)
+    failures = failures + report("zero minus zero", one / zeroMinus(zero) > zero)
+    failures = failures + report("negative zero is kept", one / negZero < zero)
+    failures = failures + report("min ignores nan", nan.min(one) == one)
+
+    let relaxed = sumRelaxed(series)
+    if relaxed == 1.0 {
+        println("relaxed sum: same as ordered")
+    } else {
+        println("relaxed sum: reassociated")
+    }
+    if failures != 0 {
+        println("FAIL: float strict")
+        return 1
+    }
+    println("PASS: float strict")
+    return 0
+}

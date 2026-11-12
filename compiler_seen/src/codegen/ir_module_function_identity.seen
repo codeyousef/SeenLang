@@ -10,6 +10,8 @@ var g_moduleFunctionNativeNames: Array<String> = Array<String>()
 var g_moduleFunctionNamespace: String = ""
 var g_moduleFunctionOwner: String = ""
 var g_moduleFunctionBindingsActive = 0
+// FEL-3121: source label printed by the null-dereference and division traps.
+var g_moduleSafetyLabel: String = ""
 var g_moduleFunctionBindingRegistry: SemanticDeclarationRegistry = SemanticDeclarationRegistry.new()
 
 fun resetModuleFunctionIdentitiesImpl() r: Void {
@@ -35,6 +37,40 @@ fun resetModuleFunctionIdentitiesImpl() r: Void {
     g_moduleFunctionBindingsActive = 0
 }
 
+// Keep only bytes that are literal inside an LLVM c"..." constant, so a path
+// can never break out of the string or need an escape sequence.
+fun setModuleSafetyLabelImpl(label: String) r: Void {
+    let builder = StringBuilder.new()
+    var i = 0
+    while i < label.length() and i < 240 {
+        let ch = label.byteAt(i)
+        var keep = false
+        if ch >= 48 and ch <= 57 { keep = true }
+        if ch >= 65 and ch <= 90 { keep = true }
+        if ch >= 97 and ch <= 122 { keep = true }
+        if ch == 45 or ch == 46 or ch == 47 or ch == 95 { keep = true }
+        if keep {
+            builder.append(label.substring(i, i + 1))
+        } else {
+            builder.append("_")
+        }
+        i = i + 1
+    }
+    if g_moduleSafetyLabel != "" {
+        seen_string_release_owned(g_moduleSafetyLabel)
+    }
+    g_moduleSafetyLabel = ""
+    let sanitized = builder.toString()
+    if sanitized != "" {
+        g_moduleSafetyLabel = seen_string_clone_owned(sanitized)
+    }
+}
+
+fun moduleSafetyLabelImpl() r: String {
+    if g_moduleSafetyLabel == "" { return "unknown" }
+    return g_moduleSafetyLabel
+}
+
 fun moduleFunctionKeepsNativeAbiImpl(fn: FunctionNode) r: Bool {
     if fn.isExtern { return true }
     var i = 0
@@ -51,7 +87,7 @@ fun moduleFunctionNamespaceImpl(identity: String) r: String {
     // hash collisions. Archive digests belong here only for source packages:
     // their verified archive already exists before native compilation begins.
     let digits = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
-    let result = StringBuilder{parts: Array<String>(), totalLength: 0}
+    let result = StringBuilder.new()
     result.append("__seen_module_")
     var i = 0
     while i < identity.length() {

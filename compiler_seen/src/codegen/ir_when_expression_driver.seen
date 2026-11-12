@@ -2,6 +2,8 @@
 
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
+import codegen.ir_autofree_state.{dropReturnEdgeState, dropStringReturnValueState}
+import codegen.ir_codegen_state.{getSharedCodegenState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl}
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getBlockTerminatedWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl, getCurrentFunctionReturnTypeWithGlobalStateImpl}
 import codegen.ir_codegen_metrics_state.{cseClear}
@@ -56,9 +58,22 @@ fun emitWhenArmResultState(ctx: CodegenLoweringContext,
             getCurrentFunctionReturnTypeWithGlobalStateImpl())
         if resultPlan.shouldReadReturnValue {
             let retValReg = lowerExpression(ctx, armResult.operands[0])
+            var returnedBinding: String = ""
+            if armResult.operands[0].kind == "Variable" or
+                armResult.operands[0].kind == "VarExpr" {
+                returnedBinding = armResult.operands[0].variableName
+                if returnedBinding == "" {
+                    returnedBinding = armResult.operands[0].literalValue
+                }
+            }
+            let ownedRetReg = dropStringReturnValueState(output,
+                armResult.operands[0], retValReg, returnedBinding,
+                getSharedCodegenState().varNames)
+            dropReturnEdgeState(output, returnedBinding)
             emitRegionFramesExitAllImpl(output, getFeatureRegBoxImpl())
-            emitWhenArmReturnImpl(output, retType, retValReg, true)
+            emitWhenArmReturnImpl(output, retType, ownedRetReg, true)
         } else {
+            dropReturnEdgeState(output, "")
             emitRegionFramesExitAllImpl(output, getFeatureRegBoxImpl())
             emitWhenArmReturnImpl(output, retType, "", false)
         }

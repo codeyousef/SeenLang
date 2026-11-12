@@ -1,8 +1,16 @@
 ///
 JSON Serialization Benchmark
-High-performance JSON encoding using StringBuilder (O(n) vs O(n²))
-Optimized: shared tags, pre-computed tags JSON, reused StringBuilder, no object allocation
+Serializes n objects to JSON text, one at a time, through a reused
+StringBuilder (one contiguous buffer, cleared per object, capacity kept). One
+byte of each object, read from the buffer through the zero-copy view(), is
+folded into the checksum, so the bytes must really be produced.
+Floats are written with exactly 6 fractional digits (value = id * 0.125 is
+exact in binary, so every language prints the same digits).
+Protocol (benchmarks/run_language_comparison.sh): the workload runs exactly once,
+prints one `Checksum:` line; the runner measures process wall time and peak RSS.
 ///
+
+import str.string.{StringBuilder}
 
 fun serialize_into(sb: StringBuilder, id: Int, value: Float, active: Int, tags_json: String) -> Void {
     sb.append("{\"id\":")
@@ -22,71 +30,29 @@ fun serialize_into(sb: StringBuilder, id: Int, value: Float, active: Int, tags_j
 
 fun benchmark_json(n: Int) -> Int {
     let tags_json = "\"tag1\",\"tag2\",\"tag3\",\"tag4\",\"tag5\""
-
     let sb = StringBuilder.new()
-    var total_length = 0
-
+    var checksum = 0
     var i = 0
     while i < n {
         sb.clear()
         let active_val = 1 - (i - (i / 2) * 2)
-        let value = i.toFloat() * 3.14159
+        let value = i.toFloat() * 0.125
         serialize_into(sb, i, value, active_val, tags_json)
-        total_length = total_length + sb.length()
-        i = i + 1
-    }
-
-    return total_length
-}
-
-fun main() -> Int {
-    let n = 1000000
-
-    __Print("JSON Serialization Benchmark\n")
-    __Print("Objects to serialize: ")
-    __PrintInt(n)
-    __Print("\n")
-
-    let warmup_runs = 3
-    __Print("Warming up (")
-    __PrintInt(warmup_runs)
-    __Print(" runs)...\n")
-    var w = 0
-    while w < warmup_runs {
-        let result_warmup = benchmark_json(n / 10)
-        w = w + 1
-    }
-
-    __Print("Running measured iterations...\n")
-    let iterations = 5
-    var min_time = 1000000.0
-    var result_length = 0
-
-    var i = 0
-    while i < iterations {
-        let start = __GetTime()
-        let total_length = benchmark_json(n)
-        let end = __GetTime()
-
-        let elapsed = (end - start) * 1000.0
-        if elapsed < min_time {
-            min_time = elapsed
-            result_length = total_length
+        // The view borrows sb's buffer; it is read before sb changes again.
+        unsafe {
+            let text = sb.view()
+            let len = text.length()
+            checksum = checksum + len + text.byteAt(i % len)
         }
         i = i + 1
     }
+    return checksum
+}
 
-    __Print("Total JSON length: ")
-    __PrintInt(result_length)
-    __Print("\nMin time: ")
-    __PrintFloat(min_time)
-    __Print(" ms\n")
-    __Print("Objects per second: ")
-    __PrintFloat(n.toFloat() / (min_time / 1000.0) / 1000.0)
-    __Print(" thousand\n")
-    __Print("Throughput: ")
-    __PrintFloat(result_length.toFloat() / (min_time / 1000.0) / 1000000.0)
-    __Print(" MB/s\n")
-
+fun main() -> Int {
+    let n = 5000000
+    __Print("Checksum: ")
+    __PrintInt(benchmark_json(n))
+    __Print("\n")
     return 0
 }

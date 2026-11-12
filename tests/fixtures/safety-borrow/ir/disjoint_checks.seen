@@ -1,0 +1,60 @@
+// EXPECT-IR-CHECKS: 5
+// Rule A4 in the generated code: one `i != j` check for each pair whose
+// indexes cannot be told apart (transfer i/j, ledger.move i/j, sendTo j/i,
+// ref b j against a i, ref c i + 1 against b j), and none for literals or
+// i and i + 1 (transfer 0/1 and i/i + 1, sendTo 0/1, c against a).
+class Account {
+    var id: Int
+    var balance: Int
+
+    fun sendTo(ref this, ref other: Account, amount: Int) r: Void {
+        this.balance = this.balance - amount
+        other.balance = other.balance + amount
+    }
+}
+
+class Ledger {
+    var count: Int
+
+    fun move(ref from: Account, ref to: Account, amount: Int) r: Void {
+        from.balance = from.balance - amount
+        to.balance = to.balance + amount
+    }
+}
+
+class Bank {
+    var name: String
+    var accounts: Array<Account>
+    var audit: Array<Int>
+}
+
+fun makeBank() r: Bank {
+    let accounts = Array<Account>()
+    accounts.push(Account{id: 1, balance: 100})
+    accounts.push(Account{id: 2, balance: 200})
+    accounts.push(Account{id: 3, balance: 300})
+    return Bank{name: "main", accounts: accounts, audit: Array<Int>()}
+}
+
+fun transfer(ref from: Account, ref to: Account, amount: Int) r: Void {
+    from.balance = from.balance - amount
+    to.balance = to.balance + amount
+}
+
+fun main() r: Int {
+    let bank = makeBank()
+    let ledger = Ledger{count: 0}
+    let i = 1
+    let j = bank.accounts.length() - 1
+    transfer(bank.accounts[0], bank.accounts[1], 5)
+    transfer(bank.accounts[i], bank.accounts[i + 1], 5)
+    transfer(bank.accounts[i], bank.accounts[j], 5)
+    ledger.move(bank.accounts[i], bank.accounts[j], 5)
+    bank.accounts[0].sendTo(bank.accounts[1], 5)
+    bank.accounts[j].sendTo(bank.accounts[i], 5)
+    ref a = bank.accounts[i]
+    ref b = bank.accounts[j]
+    ref c = bank.accounts[i + 1]
+    a.balance = b.balance + c.balance
+    return 0
+}

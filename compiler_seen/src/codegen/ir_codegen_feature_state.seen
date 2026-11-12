@@ -8,6 +8,7 @@ import parser.real_parser.{ParserExpressionNode, FunctionNode, StatementNode, Cl
 import str.string.{StringBuilder}
 import codegen.ir_codegen_state.{CodegenState, resetFunctionLoweringOptions}
 import codegen.ir_decl_registry.{DeclarationPassState, isAsyncFunctionStateImpl, getAsyncDeclaredRetTypeStateImpl}
+import codegen.ir_decl_registry.{lookupParentClassStateImpl}
 import codegen.ir_function_decorators.{prepareFunctionAttributeStateSnapshotImpl, prepareFunctionDecoratorPreflightSnapshotImpl, tryHandleIntrinsicFunctionGenerationStateImpl}
 import codegen.ir_function_lifecycle.{shouldReturnAfterFunctionDecoratorPreflightImpl, planFunctionIntrinsicFlowImpl}
 import codegen.ir_function_scratch.{resetLocalCodegenStateImpl}
@@ -22,7 +23,8 @@ import codegen.ir_struct_layout_build.{StructLayoutRegistrationSnapshot, prepare
 import codegen.ir_comptime_eval.{registerComptimeVarStateImpl, updateComptimeVarStateImpl, registerComptimeStrVarStateImpl, lookupComptimeVarImpl, evaluateConstExprStrImpl, evaluateConstExprImpl}
 import codegen.ir_module_emit.{emitTraitVtableConstantsImpl, emitGeneratedClosuresImpl, emitGlobalConstructorsImpl, emitTBAAMetadataImpl}
 import codegen.ir_bitfield_access.{findBitfieldWidthImpl}
-import codegen.ir_optimization.{pipeGet}
+import codegen.source_coverage_state.{setBoundsSiteChecksEnabled}
+import codegen.ir_optimization.{pipeGet, setSafetyNullCheckImpl, setSafetyZeroInitImpl, setSafetyDefinedArithmeticImpl, setFpFastGlobalImpl, setSafetyPanicOnOverflowImpl}
 import json.builder.{seen_string_clone_owned, seen_string_release_owned}
 
 var g_panicOnOverflow: Bool = false
@@ -117,6 +119,10 @@ fun getFeatureBoundsCheckEnabledImpl() r: Int { return g_boundsCheckEnabled }
 fun setFeatureBoundsCheckLabelCountImpl(count: Int) r: Void { g_boundsCheckLabelCount = count }
 fun getFeatureCurrentClassParentNameImpl() r: String { return g_currentClassParentName }
 fun setFeatureCurrentClassParentNameImpl(parentName: String) r: Void { g_currentClassParentName = parentName }
+fun lookupClassParentWithFeatureStateImpl(childName: String) r: String {
+    return lookupParentClassStateImpl(childName, g_inheritanceChildNames,
+        g_inheritanceParentNames, g_inheritanceCount)
+}
 /// Reserve before recursive lowering; callbacks share one module-owned ID space.
 fun reserveFeatureClosureIdImpl() r: Int {
     let id = g_closureCount
@@ -132,9 +138,34 @@ fun reserveFeatureParallelBodyIdImpl() r: Int {
 }
 
 /// Nested expressions/statements must never publish stale definition snapshots.
+// Generated definitions (closures, drop glue) of the module being lowered,
+// kept as parts: `g_closureDefs = g_closureDefs + definition` copied the
+// whole text per definition and this runtime keeps every copy.
+var g_closureDefParts: Array<String> = Array<String>()
+var g_closureDefsLength: Int = 0
 fun appendFeatureGeneratedDefinitionImpl(definition: String) r: Void {
-    g_closureDefs = g_closureDefs + definition
+    g_closureDefParts.push(definition)
+    g_closureDefsLength = g_closureDefsLength + definition.length()
 }
+fun getFeatureGeneratedDefinitionsImpl() r: String {
+    let text = StringBuilder.new()
+    var i = 0
+    while i < g_closureDefParts.length() {
+        text.append(g_closureDefParts[i])
+        i = i + 1
+    }
+    return text.toString()
+}
+fun getFeatureGeneratedDefinitionsLengthImpl() r: Int {
+    return g_closureDefsLength
+}
+// A new module starts with no generated definitions.
+fun clearFeatureGeneratedDefinitionsImpl() r: Void {
+    while g_closureDefParts.length() > 0 { g_closureDefParts.pop() }
+    g_closureDefsLength = 0
+}
+fun getFeatureInheritanceChildNamesImpl() r: String { return g_inheritanceChildNames }
+fun getFeatureInheritanceParentNamesImpl() r: String { return g_inheritanceParentNames }
 fun getFeatureComptimeParamCountImpl() r: Int { return g_comptimeParamCount }
 fun getFeatureComptimeParamFuncNamesImpl() r: String { return g_comptimeParamFuncNames }
 fun getFeatureInsideUnsafeImpl() r: Int { return g_insideUnsafe }
@@ -685,10 +716,17 @@ fun resetFeatureModuleScratchStateImpl() r: Void {
 
 fun setPanicOnOverflowStateImpl(enabled: Bool) r: Void {
     g_panicOnOverflow = enabled
+    if enabled {
+        setSafetyPanicOnOverflowImpl(1)
+    } else {
+        setSafetyPanicOnOverflowImpl(0)
+    }
 }
 
 fun setBoundsCheckEnabledStateImpl(enabled: Int) r: Void {
     g_boundsCheckEnabled = enabled
+    // Leaf emitters read the same switch without importing this owner module.
+    setBoundsSiteChecksEnabled(enabled)
 }
 
 fun setWarnUnusedResultStateImpl(enabled: Int) r: Void {
@@ -697,10 +735,20 @@ fun setWarnUnusedResultStateImpl(enabled: Int) r: Void {
 
 fun setNullSafetyEnabledStateImpl(enabled: Int) r: Void {
     g_nullSafetyEnabled = enabled
+    setSafetyNullCheckImpl(enabled)
 }
 
 fun setUninitCheckEnabledStateImpl(enabled: Int) r: Void {
     g_uninitCheckEnabled = enabled
+    setSafetyZeroInitImpl(enabled)
+}
+
+fun setFastMathStateImpl(enabled: Int) r: Void {
+    setFpFastGlobalImpl(enabled)
+}
+
+fun setDefinedArithmeticStateImpl(enabled: Int) r: Void {
+    setSafetyDefinedArithmeticImpl(enabled)
 }
 
 fun setStackCheckEnabledStateImpl(enabled: Int) r: Void {
@@ -752,7 +800,7 @@ fun emitTraitVtableConstantsWithFeatureStateImpl(output: StringBuilder) r: Void 
 }
 
 fun emitGeneratedClosuresWithFeatureStateImpl(output: StringBuilder) r: Void {
-    emitGeneratedClosuresImpl(output, g_closureDefs)
+    emitGeneratedClosuresImpl(output, getFeatureGeneratedDefinitionsImpl())
 }
 
 fun emitGlobalConstructorsWithFeatureStateImpl(output: StringBuilder,

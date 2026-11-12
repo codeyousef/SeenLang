@@ -1,0 +1,102 @@
+// Automatic drop (FEL-3118, design O7): moving one owned field out of an
+// owner local leaves the other fields behind; they are dropped with the
+// object at its scope exit, and the moved field is not dropped twice.
+
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+// The allocator's live byte count (a foreign call, so it needs unsafe).
+fun usedBytes() r: Int64 {
+    var used: Int64 = 0
+    unsafe {
+        used = seen_memory_used_bytes()
+    }
+    return used
+}
+
+class Part {
+    var value: Int
+}
+
+class Whole {
+    var left: Part
+    var right: Part
+    var spares: Array<Part>
+}
+
+class Holder {
+    var part: Part
+}
+
+fun makeWhole(seed: Int) r: Whole {
+    let spares = Array<Part>()
+    spares.push(Part{value: seed + 2})
+    return Whole{left: Part{value: seed}, right: Part{value: seed + 1},
+        spares: spares}
+}
+
+fun consume(own part: Part) r: Int {
+    return part.value
+}
+
+fun moveIntoCall(seed: Int) r: Int {
+    let whole = makeWhole(seed)
+    return consume(whole.left)
+}
+
+fun takeRight(seed: Int) r: Part {
+    let whole = makeWhole(seed)
+    return whole.right
+}
+
+fun moveIntoLiteral(seed: Int) r: Int {
+    let whole = makeWhole(seed)
+    let holder = Holder{part: whole.left}
+    return holder.part.value
+}
+
+fun moveIntoArray(seed: Int) r: Int {
+    let whole = makeWhole(seed)
+    let parts = Array<Part>()
+    parts.push(whole.right)
+    return parts.length()
+}
+
+fun moveIntoLocal(seed: Int) r: Int {
+    let whole = makeWhole(seed)
+    var kept = Part{value: 9}
+    kept = whole.left
+    return kept.value
+}
+
+// Two fields moved out of one local: only the spares remain to be dropped.
+fun moveTwoFields(seed: Int) r: Int {
+    let whole = makeWhole(seed)
+    let first = consume(whole.left)
+    let second = consume(whole.right)
+    return first + second
+}
+
+fun round(seed: Int) r: Int {
+    var total = moveIntoCall(seed) + moveIntoLiteral(seed) +
+        moveIntoArray(seed) + moveIntoLocal(seed) + moveTwoFields(seed)
+    let right = takeRight(seed)
+    total = total + right.value
+    return total
+}
+
+fun main() r: Int {
+    var checksum = round(1)
+    let baseline = usedBytes()
+    var iteration = 0
+    while iteration < 1000 {
+        checksum = checksum + round(iteration)
+        if usedBytes() != baseline {
+            println("FAIL: fields left behind by a partial move were not dropped")
+            return 1
+        }
+        iteration = iteration + 1
+    }
+    if checksum == 0 { return 2 }
+    println("PASS: partial moves drop the remaining fields exactly once")
+    return 0
+}

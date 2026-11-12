@@ -17,11 +17,12 @@ break a rule uses `unsafe`. Do not add any of these knobs.
 What remains is an internal, temporary development mechanism (design
 section 8), deleted before release:
 
-- `moduleSafetyLevel(module)` now means "is this module on the temporary
-  not-yet-migrated list?": `0` = on the list (today's behaviour, none of your
-  checks), `2` = all rules. The names `safetyLevelLegacy()` and
-  `safetyLevelStrict()` are kept only so code written against the first brief
-  keeps compiling. There is no level 1.
+- `moduleOnUnmigratedList(module)` answers "is this module on the temporary
+  not-yet-migrated list?": `true` = on the list (today's behaviour, none of
+  your checks), `false` = all rules. There are no safety levels; the level
+  API of the first brief (`moduleSafetyLevel`, `safetyLevelLegacy`,
+  `safetyLevelStrict` and friends) is deleted and the release gate rejects
+  it.
 - The list is a table inside `typechecker/safety_mode.seen` naming the
   `compiler_seen` and `seen_std` modules not yet migrated, plus one internal
   switch, `SEEN_INTERNAL_UNMIGRATED_TESTS=1`, set centrally by this
@@ -33,13 +34,12 @@ section 8), deleted before release:
   references the switch, or a removed knob exists. It is expected to fail
   during development and is not in the acceptance list.
 
-State at the `safety-stubs` tag: `moduleSafetyLevel` returns `0` for every
-module and `dropModeEnabled()` returns `false`, so no checker runs and the
+State at the `safety-stubs` tag: every module was treated as unmigrated and `dropModeEnabled()` returns `false`, so no checker runs and the
 compiler behaves exactly as before.
 
 State on `safety/foundation` after the tag (work items E and S, merge the
 branch to get them): the table and the switch are real. A module that is not
-on the list is level `2`, so your checker runs on it as soon as it returns
+off the list gets all rules, so your checker runs on it as soon as it returns
 diagnostics. The compiler and the standard library are entirely on the list,
 so the self-build is unaffected.
 
@@ -70,10 +70,10 @@ so the self-build is unaffected.
 One rule is already live for callers that are not on the list: an
 unannotated parameter is `borrow`, for every callee, migrated or not
 (coordinator decision). `own` and `move` consume everywhere.
-`effectiveParameterConvention(declared, calleeLevel)` returns that answer and
-ignores the level. The pre-existing `@move` tracking and the matching
-source-slot handling in codegen use
-`callerViewParameterConvention(declared, callerLevel)` instead, which keeps
+`effectiveParameterConvention(declared)` returns that answer. The
+pre-existing `@move` tracking and the matching source-slot handling in
+codegen use `callerViewParameterConvention(declared, callerUnmigrated)`
+instead, which keeps
 the older consume-by-default reading only when the *caller* is on the list or
 the switch is set, so unmigrated modules and old-style tests behave exactly as
 before. New checkers must use `effectiveParameterConvention`.
@@ -87,6 +87,17 @@ checked program that passes an owned value to the standard library and uses
 it again would be rejected until the whole library is migrated. This is the
 one known interim soundness gap. It closes when the list is empty, which the
 0.23.0 release gate requires.
+
+The borrow checker narrows the gap for collections (accepted interim
+choice, kept until the standard-library collections are migrated): a method
+of a type from an unmigrated module whose receiver is unannotated and whose
+name says it mutates (`push`, `pop`, `insert`, `remove`, `clear`, `set`,
+`sort`, ...; `bcBuiltinMethodMutates`) is treated as `ref this`, and one
+whose name says it stores (`push`, `insert`, `set`, `put`, `add`, ...;
+`bcBuiltinMethodStores`) takes its borrowing parameters as `own`. So a
+library collection cannot be grown while borrowed or iterated, or made to
+hold a borrow, before it is migrated. This is stricter than the kernel and
+never weaker. Delete it with the list.
 
 ### Syntax the frozen seed accepts
 
@@ -103,7 +114,10 @@ Checked with `check` on both the seed and the current 0.23.0 compiler:
 | `fun f(x: borrow T)` (convention after the colon) | rejected, unknown type `borrow` | rejected |
 | `r: borrow T`, `r: ref T` result | rejected | rejected |
 | `ref x = place` | rejected, `E_BINDING_UNKNOWN` | rejected |
-| `//` comments, `unsafe { }` | accepted | accepted |
+| `//` comments | accepted | accepted |
+| `unsafe { }` | parsed, then **silently dropped**: no code is emitted for the block (seed IR for `fun f(x: Int) r: Int { var v = x; unsafe { v = v + 40 }; return v }` returns `x`; a body that is one block returns `0`) | accepted |
+| `unsafe fun f()` | rejected | accepted |
+| `@unsafe fun f()`, `@safe extern fun f()` (decorators) | accepted, decorator ignored | accepted |
 
 The convention is a prefix of the parameter name. The design text writes some
 examples as `x: borrow T`; that spelling does not exist. Receiver conventions
@@ -112,11 +126,17 @@ and cannot appear in compiler sources before the seed refresh. "Accepted"
 here means parsed and checked; the seed attaches no meaning to a typed `this`
 parameter beyond an ordinary parameter.
 
+Consequence for `unsafe`: until the seed is refreshed, a module the seed
+compiles (every compiler source and the standard-library modules the compiler
+imports) must not contain an `unsafe { }` block or `unsafe fun`. It may use
+`@safe` on pointer-free foreign declarations and `@unsafe` on functions,
+which the seed ignores.
+
 ## Call sites
 
 `checkLexicalSemanticModule` (`typechecker/lexical_semantic.seen`) runs, after
 the existing checks and only when
-`moduleSafetyLevel(moduleName) == safetyLevelStrict()`:
+`not moduleOnUnmigratedList(moduleName)`:
 
 1. `resolveLocalTypes(program, moduleName, file, registry)`; its
    `diagnostics` are reported.
@@ -149,26 +169,19 @@ All paths are under `compiler_seen/src/`.
 
 | Function | Meaning |
 |---|---|
-| `safetyLevelLegacy() r: Int` | `0`, module is on the unmigrated list |
-| `safetyLevelStrict() r: Int` | `2`, all rules apply |
-| `safetyLevelName(level: Int) r: String` | `"legacy"` or `"strict"`, internal messages only |
-| `moduleSafetyLevel(moduleName: String) r: Int` | level of one module |
-| `moduleSafetyIsStrict(moduleName: String) r: Bool` | `moduleSafetyLevel(...) == 2` |
+| `moduleOnUnmigratedList(moduleName: String) r: Bool` | the module is on the temporary list: none of the new checks run |
 | `dropModeEnabled() r: Bool` | program frees owned values automatically |
 | `safetyUnmigratedTestSwitchOn() r: Bool` | the internal switch is set |
 | `safetyUnmigratedModuleCount() r: Int` | lines left on the list |
-| `classifyModuleSafety(moduleName: String, path: String) r: Int` | driver only |
-| `setModuleSafetyLevel(moduleName: String, level: Int) r: Void` | driver only |
+| `classifyModuleUnmigrated(moduleName: String, path: String) r: Bool` | driver only |
+| `setModuleUnmigrated(moduleName: String, unmigrated: Bool) r: Void` | driver only |
 | `setDropModeEnabled(enabled: Bool) r: Void` | driver only |
 | `safetyCacheSignature() r: String` | drop mode and switch, for cache keys |
 
-Other work items call only `moduleSafetyLevel`, `moduleSafetyIsStrict` and
-`dropModeEnabled`. The driver classifies every module in
-`registerLexicalSemanticAggregateDomains` (`main_compiler.seen`), before the
-first semantic check and in the parent process, and mirrors the level into
-`SemanticDeclarationRegistry` (`registerModuleSafety`,
-`recordedModuleSafety`). A module the driver never saw is looked up in the
-list by identity.
+Other work items call only `moduleOnUnmigratedList` and `dropModeEnabled`.
+The driver classifies every module in `registerLexicalSemanticAggregateDomains`
+(`main_compiler.seen`), before the first semantic check and in the parent
+process. A module the driver never saw is looked up in the list by identity.
 
 ### `typechecker/ownership_rules.seen` (work item S, foundation; implemented)
 
@@ -195,8 +208,9 @@ value, 2 plain name, 3 projection, 4 `if`/`when`.
 | `bindingKindForInitializer(shape: Int, declaredWithVar: Bool, sourceKind: Int, callReturnsBorrow: Bool) r: Int` | design table 3.9 |
 | `bindingKindMerge(left: Int, right: Int) r: Int` | combine `if`/`when` arms |
 | `bindingKindForParameter(convention: String) r: Int` | owner for `own`/`move`, borrow for `borrow`/`ref` |
-| `effectiveParameterConvention(declared: String, calleeLevel: Int) r: String` | `""` is `borrow` for every callee; the level no longer changes the answer |
-| `callerViewParameterConvention(declared: String, callerLevel: Int) r: String` | only for the older `@move` path and codegen: the declared word for an unmigrated caller, else the effective convention |
+| `effectiveParameterConvention(declared: String) r: String` | `""` is `borrow` for every callee |
+| `callerViewParameterConvention(declared: String, callerUnmigrated: Bool) r: String` | only for the older `@move` path and codegen: the declared word for a caller on the unmigrated list, else the effective convention |
+| `callerViewConventionFor(canonical: String, index: Int, declared: String, callerUnmigrated: Bool) r: String` | as above through the convention accessor (written, else inferred, else borrow) |
 | `conventionTransfersOwnership(convention: String) r: Bool` | argument is moved into the callee |
 | `ownershipTypeIsCopy(registry: SemanticDeclarationRegistry, ownerCanonical: String, typeIdentity: String) r: Int` | 1 Copy, 0 owned, -1 unresolved; `ownerCanonical` is the function or class whose generic parameters are in scope, or `""` |
 
@@ -233,9 +247,61 @@ types belong to T1 and go in the existing `semantic_registry.seen`.
 `computeFunctionLiveness(function: FunctionNode) r: FunctionLiveness`.
 Only the borrow checker uses liveness; B may reshape that module freely.
 
+Rule A4 at run time: checker and code generation decide with one pure
+kernel function, `disjointnessCheckNeeded(left, right)`
+(ownership_rules.seen). For a direct call to a module-local function whose
+two parameters are written `ref`, two element arguments of one array with
+simple indexes that cannot be proved different are accepted, and
+`emitBorrowDisjointnessChecksState` (codegen/ir_call_args_driver.seen)
+emits `icmp eq` + `call @seen_borrow_panic_overlap(i, j)` before the call.
+Provably different indexes emit nothing. The runtime symbol is a weak
+definition in seen_runtime.c with the same message as
+`seen_link.c` on safety/runtime, which overrides it. Two live `ref`
+bindings, method calls and calls into other modules are still rejected.
+`collectBorrowDisjointnessRequests(...)` lists the accepted pairs.
+Function-type conventions are read with `functionTypeParameterConvention`.
+
 ### `typechecker/unsafe_checker.seen` (work item U)
 
-`checkUnsafeModule(program: ProgramNode, moduleName: String, file: String, registry: SemanticDeclarationRegistry) r: Array<SemanticDiagnostic>`
+`checkUnsafeModule(program: ProgramNode, moduleName: String, file: String, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable) r: Array<SemanticDiagnostic>`
+
+Implemented (FEL-3116). This module gates indexing and arithmetic on any
+expression whose local type is a raw pointer. Dereference, address-of, the
+low-level intrinsics, extern and `unsafe fun` calls, function values of
+those, global initializers and the mutable-global rule are checked in
+`lexical_semantic.seen` (`semanticCheckUnsafeOperation`), which owns the
+scoped bindings and declaration details they need. Both run only for modules
+off the unmigrated list.
+
+Planned relaxation, not to be forgotten: `&x` needs `unsafe` today because it
+produces an untracked raw address. Once the reference checker (work item B)
+gives `&x` a checked reference type, `&x` producing that reference must
+become safe, as in Rust; only a cast of it to a raw pointer stays unsafe.
+
+### `typechecker/convention_inference.seen` and the accessors (FEL-3127, ergonomics I0-I5, E9)
+
+Conventions are inferred from bodies when no word is written
+(`docs/design/safety-ergonomics.md` E1-E5). **Every checker and code
+generation must read parameter, receiver and result conventions only
+through the accessors in `ownership_rules.seen`**, never from the written
+word alone:
+
+| Function | Meaning |
+|---|---|
+| `conventionForParameter(canonical, index, declared) r: String` | written word, else inferred, else `"borrow"` |
+| `conventionForReceiver(canonical, declared) r: String` | same for the receiver |
+| `conventionForResult(canonical, declared) r: String` | written, else inferred `"borrow"`, else `""` (owned) |
+| `footprintOfMethod(canonical) r: String` | E9: `""` unknown, `"*"` any field, else `"r=a,b;w=c"` |
+| `conventionTableWord(canonical, slot)` | raw table: slot -1 receiver, -2 result, -3 footprint, 0.. parameter |
+
+`canonical` is the registry canonical name (`module::fn`,
+`module::Class.method`); `index` is the position in the declared parameter
+list. The table is solved in the parent (`inferConventionsForGraph` in
+`main_compiler.seen`) before any worker forks. Code generation marks a
+parameter consuming (`"|!name:i|"`) when it is written `own`/`move` or
+inferred `own` (`ir_decl_items.seen`). Drop and links work must use the
+same accessors (inferred `own` decides who drops) and
+`classIsInferredLinkable(canonical)` for the inferred linkable set (E7).
 
 ### `typechecker/region_checker.seen` (work item G)
 

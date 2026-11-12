@@ -29,13 +29,13 @@ fun errorIs<T>(result: Result<T, AsyncError>, code: String) r: Bool {
     let matches = error.code == code
     error.free(); return matches
 }
-fun atomicValue(handle: UInt64) r: Int64 {
+fun atomicValue(handle: UInt64) r: Int64 { unsafe {
     var value = 0 as Int64
     if seen_sync_atomic_load(handle, 4 as Int32, &value) != (0 as Int32) {
         abort("pool counter read failed")
     }
     return value
-}
+} }
 fun context() r: AsyncOperationContext {
     return AsyncOperationContext{operation: OperationContext{
         cancellation: false, monotonicDeadline: 9223372036854775807 as Int64,
@@ -55,7 +55,7 @@ class PolicyProbe {
     var releases: UInt64
     var started: UInt64
     var capture: Option<TaskCapture>
-    fun run(task: ExecutorTaskContext) r: Bool {
+    fun run(task: ExecutorTaskContext) r: Bool { unsafe {
         if task.panicPolicy() != TaskPanicPolicy.CooperativeFailure { return false }
         let advanced = task.advanceProgress(3 as UInt64)
         if advanced.isErr() { advanced.unwrapErr().free(); advanced.releaseContainer(); return false }
@@ -101,18 +101,18 @@ class PolicyProbe {
             return true
         }
         return true
-    }
-    fun release() r: Bool {
+    } }
+    fun release() r: Bool { unsafe {
         if this.capture.isSome() { this.capture.unwrap().release() }
         this.capture.free(); var previous = 0 as Int64
         let status = seen_sync_atomic_fetch_add(this.releases, 1 as Int64, 4 as Int32, &previous)
         this.free(); return status == (0 as Int32)
-    }
+    } }
 }
 fun probe(mode: Int, releases: UInt64, started: UInt64) r: PolicyProbe {
     return PolicyProbe{mode: mode, releases: releases, started: started, capture: None<TaskCapture>()}
 }
-fun main() r: Int {
+fun main() r: Int { unsafe {
     let threads = seen_executor_live_threads(); let mutexes = seen_sync_live_mutexes()
     let conditions = seen_sync_live_conditions()
     let ctx = context(); let config = limits()
@@ -189,7 +189,7 @@ fun main() r: Int {
         seen_sync_live_conditions() != conditions { return 17 }
     println("PASS: ASYNC-002F_cleanup")
     return 0
-}
+} }
 
 
 import async.multithread.{ExecutorJoinHandle}

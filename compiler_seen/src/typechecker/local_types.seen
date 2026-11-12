@@ -33,10 +33,11 @@ import typechecker.semantic_registry.{semanticIsBuiltinType}
 import typechecker.semantic_registry.{semanticBuiltinGenericArity}
 import typechecker.gpu_annotations.{gpuFunctionStage}
 import simd.ir_types.{simdBuiltinLanes, simdMaskLanes}
-import typechecker.safety_mode.{moduleSafetyLevel}
 import typechecker.ownership_rules.{conventionTransfersOwnership}
-import typechecker.ownership_rules.{effectiveParameterConvention}
 import typechecker.ownership_rules.{ownershipIntrinsicCandidate, ownershipOperationDecorator}
+import typechecker.ownership_rules.{conventionForParameter}
+import typechecker.ownership_rules.{conventionForReceiver}
+import typechecker.ownership_rules.{conventionForResult}
 
 
 class LocalTypeTable {
@@ -358,25 +359,33 @@ class LocalTypeEnv {
         let canonical = registry.canonicalNames[declarationIndex]
         let cached = this.signatureCache.find(canonical)
         if cached >= 0 { return cached }
-        let calleeModule = registry.modules[declarationIndex]
-        var level = 2
-        if calleeModule != this.moduleName {
-            level = moduleSafetyLevel(calleeModule)
-        }
         var flags = 0
+        // Conventions: the written word, else the inferred one
+        // (convention_inference.seen), else borrow.
+        var declaredReceiver = ""
         if registry.decoratorHasArgument(canonical, "receiver_convention",
             "own") or registry.decoratorHasArgument(canonical,
-                "receiver_convention", "move") { flags = flags + 1 }
+                "receiver_convention", "move") { declaredReceiver = "own" }
+        else if registry.decoratorHasArgument(canonical,
+            "receiver_convention", "ref") { declaredReceiver = "ref" }
+        else if registry.decoratorHasArgument(canonical,
+            "receiver_convention", "borrow") { declaredReceiver = "borrow" }
+        let receiverConvention = conventionForReceiver(canonical,
+            declaredReceiver)
+        if receiverConvention == "own" or receiverConvention == "move" {
+            flags = flags + 1
+        }
+        var declaredResult = ""
+        if registry.decoratorHasArgument(canonical, "return_convention",
+            "borrow") { declaredResult = "borrow" }
+        else if registry.decoratorHasArgument(canonical, "return_convention",
+            "ref") { declaredResult = "ref" }
+        let resultConvention = conventionForResult(canonical, declaredResult)
         let returnSpelling = registry.callableReturnTypeName(declarationIndex)
         if returnSpelling.startsWith("borrow:") or
             returnSpelling.startsWith("ref:") or
-            registry.decoratorHasArgument(canonical, "return_convention",
-                "borrow") or
-            registry.decoratorHasArgument(canonical, "return_convention",
-                "ref") { flags = flags + 2 }
-        if conventionTransfersOwnership(
-            effectiveParameterConvention("", level)) {
-            flags = flags + 4
+            resultConvention == "borrow" or resultConvention == "ref" {
+            flags = flags + 2
         }
         // Declared conventions, by parameter index.
         let declaredIndices = Array<Int>()
@@ -413,7 +422,7 @@ class LocalTypeEnv {
                 find = find + 1
             }
             if conventionTransfersOwnership(
-                effectiveParameterConvention(declared, level)) {
+                conventionForParameter(canonical, parameterIndex, declared)) {
                 letters = letters + "o"
             } else {
                 letters = letters + "b"
@@ -608,8 +617,19 @@ fun localResolveTypeRef(env: LocalTypeEnv, typeRef: TypeRef,
     var i = 0
     if typeRef.kind != "named" {
         while i < typeRef.arguments.length() {
+            // A function type's parameters keep their conventions
+            // (`(ref T) -> R`): they say how a call through it passes each
+            // argument. The last argument is the result and has none.
+            var kept = ""
+            if typeRef.kind == "function" and
+                i + 1 < typeRef.arguments.length() {
+                kept = typeRef.arguments[i].ownership
+            }
             if not localResolveTypeRef(env, typeRef.arguments[i], declModule,
                 genericOwner, classOwner) { valid = false }
+            if kept == "ref" or kept == "own" or kept == "move" {
+                typeRef.arguments[i].ownership = kept
+            }
             i = i + 1
         }
         return valid
@@ -744,10 +764,22 @@ fun localFieldType(env: LocalTypeEnv, receiverIdentity: String,
     return identity
 }
 
+// Target of a Link<T> identity (links auto-dereference, design 3.6 L3), or
+// the identity itself.
+fun localLinkDeref(identity: String) r: String {
+    let stripped = localStripNullable(identity)
+    let ref = parseTypeRef(stripped, 0, 0, "")
+    if ref.valid and ref.kind == "named" and ref.base == "Link" and
+        ref.arguments.length() == 1 {
+        return ref.arguments[0].canonicalIdentity()
+    }
+    return identity
+}
+
 fun localFieldTypeUncached(env: LocalTypeEnv, receiverIdentity: String,
     fieldName: String) r: String {
 
-    let receiver = localStripNullable(receiverIdentity)
+    let receiver = localStripNullable(localLinkDeref(receiverIdentity))
     let receiverRef = parseTypeRef(receiver, 0, 0, "")
     if not receiverRef.valid or receiverRef.kind != "named" { return "" }
     if receiverRef.base == "String" or localIsSequenceBase(receiverRef.base) or
@@ -1193,12 +1225,15 @@ fun localBuiltinMethodTypeUncached(env: LocalTypeEnv,
         }
         if methodName == "push" or methodName == "set" or
             methodName == "clear" or methodName == "swap" or
-            methodName == "insert" or methodName == "sort" {
+            methodName == "insert" or methodName == "sort" or
+            methodName == "truncate" or methodName == "reserve" {
             return "Void"
         }
+        if methodName == "tryReserve" { return "Bool" }
         if methodName == "pop" or methodName == "get" or
             methodName == "first" or methodName == "last" or
-            methodName == "remove" or methodName == "swapRemove" {
+            methodName == "remove" or methodName == "swapRemove" or
+            methodName == "removeAt" {
             return typeRef.arguments[0].canonical()
         }
         if methodName == "join" { return "String" }
@@ -1427,6 +1462,29 @@ fun localTypeOfCall(env: LocalTypeEnv, expression: ParserExpressionNode)
         if simdBuiltinLanes(name) > 0 or simdMaskLanes(name) > 0 {
             return name
         }
+        // link(x) has type Link<T> unless the program defines `link`.
+        if name == "link" and expression.arguments.length() == 1 and
+            localCalleeIndex(env, expression) < 0 {
+            let linked = localTypeOfExpression(env, expression.arguments[0])
+            if linked == "" or linked == "Null" { return "" }
+            let linkedRef = parseTypeRef(localStripNullable(linked), 0, 0, "")
+            if linkedRef.valid and linkedRef.base == "Link" { return linked }
+            return "Link<" + localStripNullable(linked) + ">"
+        }
+        // Standard-library link intrinsics (seen_std collections.pool,
+        // memory.link): the dereference yields the target type.
+        if name == "__seen_link_deref" and expression.arguments.length() == 1 {
+            let derefTarget = localLinkDeref(
+                localTypeOfExpression(env, expression.arguments[0]))
+            if derefTarget == "" { return "" }
+            return localStripNullable(derefTarget)
+        }
+        if name == "__seen_link_free" or
+            name == "__seen_link_set_owner_index" { return "Void" }
+        if name == "__seen_link_owner_index" or name == "__seen_link_slot" or
+            name == "__seen_link_live_count" or
+            name == "__seen_link_retired_count" or
+            name == "__seen_link_reclaimed_bytes" { return "Int" }
         if name == "Some" and expression.arguments.length() == 1 {
             let payload = localTypeOfExpression(env, expression.arguments[0])
             if payload == "" or payload == "Null" { return "" }
@@ -1502,6 +1560,19 @@ fun localTypeOfCall(env: LocalTypeEnv, expression: ParserExpressionNode)
         return ""
     }
 
+    // Links: isAlive() is the link's own method; every other method is the
+    // target's (auto-dereference, design 3.6 L3).
+    let linkTarget = localLinkDeref(receiverIdentity)
+    if linkTarget != receiverIdentity {
+        if methodName == "isAlive" { return "Bool" }
+        let targetBase = localTypeBaseName(localStripNullable(linkTarget))
+        let linkMethodIndex = localFindMethodIndex(env, targetBase, methodName)
+        if linkMethodIndex >= 0 {
+            return localCallableReturnType(env, linkMethodIndex,
+                localStripNullable(linkTarget), expression)
+        }
+        return ""
+    }
     if localTypeIsNullable(receiverIdentity) {
         if methodName == "unwrap" or methodName == "expect" or
             methodName == "unwrapOr" or methodName == "getOrElse" or

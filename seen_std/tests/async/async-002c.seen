@@ -27,13 +27,13 @@ fun errorIs<T>(result: Result<T, AsyncError>, code: String) r: Bool {
     let matches = error.code == code
     error.free(); return matches
 }
-fun atomicValue(handle: UInt64) r: Int64 {
+fun atomicValue(handle: UInt64) r: Int64 { unsafe {
     var value = 0 as Int64
     if seen_sync_atomic_load(handle, 4 as Int32, &value) != (0 as Int32) {
         abort("pool counter read failed")
     }
     return value
-}
+} }
 fun context() r: AsyncOperationContext {
     return AsyncOperationContext{operation: OperationContext{
         cancellation: false, monotonicDeadline: 9223372036854775807 as Int64,
@@ -56,7 +56,7 @@ class PoolProbe {
     var started: UInt64
 }
 impl ExecutorJob for PoolProbe {
-    fun run(this: PoolProbe, task: ExecutorTaskContext) r: Bool {
+    fun run(this: PoolProbe, task: ExecutorTaskContext) r: Bool { unsafe {
         if this.mode == 1 {
             var previous = 0 as Int64
             if seen_sync_atomic_fetch_add(this.started, 1 as Int64,
@@ -67,19 +67,19 @@ impl ExecutorJob for PoolProbe {
         if this.mode == 2 { task.fail(4 as Int32); return true }
         this.result = this.number * 2
         return true
-    }
-    fun release(this: PoolProbe) r: Bool {
+    } }
+    fun release(this: PoolProbe) r: Bool { unsafe {
         var previous = 0 as Int64
         if seen_sync_atomic_fetch_add(this.releases, 1 as Int64,
             4 as Int32, &previous) != (0 as Int32) { return false }
         this.free(); return true
-    }
+    } }
 }
 fun probe(mode: Int, number: Int, releases: UInt64, started: UInt64) r: PoolProbe {
     return PoolProbe{mode: mode, number: number, result: 0,
         releases: releases, started: started}
 }
-fun main() r: Int {
+fun main() r: Int { unsafe {
     let threadBaseline = seen_executor_live_threads()
     let mutexBaseline = seen_sync_live_mutexes()
     let conditionBaseline = seen_sync_live_conditions()
@@ -141,7 +141,7 @@ fun main() r: Int {
         seen_sync_live_conditions() != conditionBaseline { return 14 }
     println("PASS: ASYNC-002C_cleanup")
     return 0
-}
+} }
 
 
 import async.pools.{PoolJoinHandle}

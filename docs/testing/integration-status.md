@@ -1,0 +1,259 @@
+# Memory-safety integration status
+
+Internal engineering record for the `safety/integration` branch, which merges
+every memory-safety work branch into one tree so integration problems
+surface early. It is updated each integration round. Nothing here is
+user-facing.
+
+## Procedure
+
+- One merge commit per branch, in dependency order. After every merge that
+  touches `compiler_seen/src`, a capped `seen check
+  compiler_seen/src/main_compiler.seen` runs with the stage builder.
+- Milestone builds go through the shared build queue in a detached snapshot
+  worktree (`seen-ms-integration-build`, `seen-ms-integration-buildC`), so
+  integration can continue while a build waits for a slot.
+- Contract scripts run in one queue ticket through
+  `safe_rebuild.sh --regression-script` with
+  `.seen/agent-tools/integ/run_contracts.sh` (local helper, not committed).
+
+## Round 1 (2026-11-12)
+
+### Branches merged
+
+| Branch | Merged commit | Round-2 re-merge |
+|---|---|---|
+| safety/design | b157f5ac | |
+| safety/ergonomics | a6b98ac1 | |
+| safety/foundation | d95d804c | fb1afe76 |
+| safety/runtime | fcb309f9 | |
+| safety/perf | 4e387cc8 | |
+| safety/ownership | 57336614 | 937235b0 |
+| safety/borrow | b550313b | d00d6dd6 |
+| safety/inference | a9e92fb8 | 7cd25f7f |
+| safety/unsafe | a4237c5b (WIP tip) | f7cfd4dd |
+| safety/nulls | 9cb5d790 | 1a1cd678 |
+| safety/bounds | 56b675b3 | 31bb9bbc |
+| safety/drop | 1479058b | |
+| safety/values | ce4ec61f | 852fa02d |
+| safety/links | c78377a6 | |
+| safety/regions | d5c373cf | 2ba495d2 |
+| safety/parser | 1b7a183a (+1) | |
+| safety/concise | a1f47ebd | 1bb35875 |
+| safety/stdlib | c7f989b9 | a83a8670 |
+| safety/corpus | b37d33ff | |
+| safety/bench | a64c895c (already in perf) | |
+| chore/test-ci-audit | 1f8659a4 | 6d7fd129 |
+
+Milestone tags: `integ-milestone-A` (foundation through bounds, plus the
+overlap-panic fix), `integ-milestone-B` (+ drop, values, links, regions),
+`integ-milestone-C` (everything; moved to each round's tip).
+
+### Overlaps resolved (one implementation kept)
+
+| Bug fixed more than once | Kept | Dropped |
+|---|---|---|
+| own:/ref: parameter prefix stripping in codegen | borrow 527c9a0b (also covers ir_type_mapping) | drop 3c37d28d (its test kept) |
+| `--help` probe in the safety mode contract | foundation d95d804c | borrow 0b1e6d2e, unsafe 71af193c |
+| struct literal into `T?` fields | nulls (FEL-3121 boxing) | drop's boxOptionLiteralFieldState runs only where nulls declined (per-field guard; it double-boxed) |
+| region/link runtime vs pool fast path (seen_runtime.c) | both: perf owner-slot HashMap headers outside regions, runtime routing inside; destroy/release through seen_pool_free(map, 48) | runtime/drop `free()` of the header |
+| convention reading layer in the reference check | inference accessors (I3) | borrow b8cebf49 bc*ConventionOf |
+| caseless struct-literal type names | borrow/parser dd9f7212 | concise 1846e6c5 |
+| `seen_borrow_panic_overlap` | runtime (seen_link.c) | borrow's weak copy in seen_runtime.c (redefinition in one translation unit) |
+| builtin accessor/store classification | ownership_rules.seen (drop, shared) | borrow's identical copy |
+| tests/p2/test_null_safety.seen rewrite | nulls | corpus (stores null in a non-nullable field) |
+| release gate "other SEEN_INTERNAL_* switch" check | foundation fb1afe76 | nulls' older section 2b |
+
+### Integration fixes made here (not owned by a single branch)
+
+- `generateMethodCallCoreState`: drop's method-call wrapper calls links'
+  link-aware lowering when link lowering is active.
+- Exit paths run link pin releases / drop edge work before region frame
+  exits.
+- Null-object check before the bounds check and before inline index reads
+  (bounds' inline path loaded the length of a null array).
+- `resultMayBorrowParametersWithReceiver()` is on: borrow F6a and
+  inference F6b are both merged.
+- Unmigrated list: a module is off when unsafe or stdlib took it off.
+  746 entries after round 2.
+
+### Milestone A (quick build of integ-milestone-A)
+
+Compiler built (677 s). Quick Stage-1 acceptance stopped at its first test:
+`seen_project_transitive_memory_regression.sh` (FEL-1547/1548), duplicate
+symbol `replace` (core.option fallback vs str.string). Fixed by ownership
+f83a3657, merged in round 2.
+
+Contracts with the milestone A compiler:
+
+| Contract | Result | Owner / cause |
+|---|---|---|
+| seen_safety_mode_contract | FAIL | duplicate `replace` (ownership, fixed f83a3657) |
+| seen_safety_ownership_contract | FAIL | default_copy.seen: `use of undefined value '@__default'` (ownership; to confirm on the branch) |
+| seen_safety_borrow_contract | FAIL | contract greps seen_runtime.c for seen_borrow_panic_overlap; the one definition is in seen_link.c (borrow: look in seen_link.c too) |
+| seen_safety_inference_contract | PASS | |
+| seen_unsafe_enforcement | PASS | |
+| seen_safety_defaults_contract | FAIL | null_index: SIGTRAP instead of the null PANIC (nulls x bounds ordering; integration fix in round 2) |
+| seen_float_strict_contract | PASS | |
+| seen_bounds_default_contract | FAIL | "fixed-width reads still go through seen_arr_get_element_ptr": stale contract script in the milestone A snapshot; integration HEAD has bounds' corrected grep |
+| seen_safety_syntax_contract | FAIL | greps `error[CODE]` but diagnostics are ANSI-coloured (parser; also with the parser's own dev compiler) |
+| seen_owned_resource_contract | PASS | |
+| seen_runtime_containers_contract | PASS | |
+| seen_link_runtime_abi | PASS | |
+| seen_safety_migration_release_gate | FAIL (expected) | in the capped scope `git grep` cannot create threads (pids.max=24), so switch findings are lost (foundation) |
+| drop/values/links/regions/concise contracts | not in milestone A | |
+
+e2e: the run inside the focused-regression scope was killed (exit 137) when
+the e2e runner opened its own 16 GiB memory scope; e2e is run on its own
+instead (see milestone C).
+
+### Milestone C (quick build of snapshot ac6d24cc)
+
+Compiler built (738 s). Quick Stage-1 acceptance passed the FEL-1547/1548
+graph and Option layout checks, then failed at
+seen_safety_mode_contract: seen_std/src/memory/allocation.seen fails the
+unsafe rules (E_UNSAFE_REQUIRED at lines 52, 86, 115, 122, 126; module
+taken off the list by stdlib only). Owner: unsafe.
+
+Contracts with the milestone C compiler (snapshot predates the null-check
+reorder, the drop/inference fix e9f3ef4c and foundation 0df38121):
+
+| Contract | Result | Owner / cause |
+|---|---|---|
+| seen_safety_mode_contract | FAIL | memory/allocation.seen unsafe (unsafe) |
+| seen_safety_ownership_contract | FAIL | partial_move_branch.seen moves a String field; String is a value type (E6) now (ownership: use a class field) |
+| seen_safety_borrow_contract | FAIL | still greps seen_runtime.c for the overlap panic (borrow) |
+| seen_safety_inference_contract | FAIL (abort) | accessor_results.seen prints 104 then "Seen pool release size class mismatch": inferred borrowed result dropped as an owner (drop) |
+| seen_unsafe_enforcement | FAIL | memory/allocation.seen (unsafe) |
+| seen_safety_defaults_contract | FAIL | null_index SIGTRAP; fixed by the null-check reorder after this snapshot |
+| seen_float_strict_contract | PASS | |
+| seen_bounds_default_contract | PASS | |
+| seen_auto_drop_contract | PASS | |
+| seen_string_value_contract | FAIL | drop_probe.seen calls extern seen_memory_used_bytes outside unsafe (values: @safe on the pointer-free extern) |
+| seen_link_contract | PASS | |
+| seen_safety_region_contract | FAIL | tests/memory/test_region_baseline.seen calls seen_region_scope_depth / seen_memory_used_bytes outside unsafe (regions) |
+| seen_safety_syntax_contract | FAIL | extensions_en: trace of Box_get lacks 'generics=[ T ]' (parser) |
+| seen_concise_syntax_contract | PASS | |
+| seen_owned_resource_contract | PASS | |
+| seen_runtime_containers_contract | PASS | |
+| seen_link_runtime_abi | PASS | |
+| seen_safety_migration_release_gate | FAIL (expected) | 746 listed modules, list section, SEEN_INTERNAL_MIGRATION_CHECK |
+
+Pass: 8 of 17 (gate excluded).
+
+Safety corpus (old sources, before corpus 31ef2d41): bugs 23 rejected /
+2 trapped / 2 undetected, but 11 controls rejected; safe 0 of 10. The
+corpus branch's own run of the rewritten sources on this compiler (834b0c03)
+measures bugs 21 rejected / 3 trapped / 1 undetected (int_overflow) /
+1 NOBUG, 24 of 27 controls passing, safe 2 of 10.
+
+e2e (milestone C compiler, run as its own focused regression under
+safe_rebuild): TOTAL 66 passed, 0 failed, 0 skipped (six languages).
+
+### Verify tier
+
+First attempt (tip ec96fa53): stopped in the verify-tier prebuild gates
+(15 s), before any compile. `check_codegen_abi_boundaries.py` reported
+14 errors, fixed here:
+
+- StatementNode.bindingKind (parser df4036cc) missing from the codegen
+  known-struct tables (5 sites): 7b8b16cd.
+- Driver locals initialised with a string literal need `: String` (old
+  bootstrap may lower them as i64): nulls 1e4ed530 (5), foundation
+  37260325 (1), concise e71d51f7/8e290610 (2), links eca3362e (1):
+  d8381864.
+
+Second attempt (7b8b16cd, includes round 4): prebuild gates ok (26 s),
+verify compile ok (755 s), Stage-1 acceptance failed after 293 s: the
+FEL-1547/1548 graph and Option layout contracts passed, then
+seen_safety_mode_contract stopped on memory/allocation.seen
+(E_UNSAFE_REQUIRED). Fixed by unsafe d66aee18, merged in round 5.
+
+Third attempt (round-5 tip 1d0629a6): prebuild gates ok (26 s), verify
+compile ok (757 s), Stage-1 acceptance failed after 360 s:
+seen_safety_mode_contract, ownership-rules double free
+(OwnedFrontend_release -> FrontendAllocationOwner_release ->
+seen_pool_release_owner): observer-based allocation owners free a HashMap's
+storage, and perf's owner-slot release frees it again (perf).
+
+Fourth attempt (a039691b, builder seen-integ-oomfix): stopped by the memory
+guard's machine-wide available-reserve check (state=reserve_limit, own
+cgroup peak 10.4 GB, no OOM events) while 5 builds ran; not a compiler
+limit. Attempt 4b (2a0e190a, 3-slot queue): prebuild gates ok, verify
+compile ok (1336 s, cgroup peak 11.3 GB), Stage-1 acceptance failed after
+790 s: ownership-rules now passes (perf 5ca6cf8d); safety-interfaces
+(compiler_seen/tests/safety_stub_interfaces.seen) assigns the mutable
+global g_failures outside unsafe (foundation/unsafe).
+
+Attempt 4c (f3c2d5f6 + stub test fix): verify compile ok (1565 s);
+acceptance passed safety-interfaces, stopped on the safety-mode fixtures
+(Parcel() without its required field, concise E_MISSING_FIELD), fixed in
+c741608b. Attempt 5 queued on c741608b with a keep-going acceptance run in
+parallel.
+
+### Self-host memory (compiler built by an integrated compiler)
+
+The milestone C compiler compiling compiler_seen/src/main_compiler.seen
+(527 modules) was killed at the 16 GiB cap. Trace (mem_used): module
+discovery 0.39 GB, declaration scan 1.25 GB, convention inference ok at
+1.89 GB (8068 slots), then killed before the first Pass 1b module. Cause:
+conventionTableText built the exported table with `text = text + ...`;
+the compiler's unmigrated runtime keeps every intermediate String.
+Replica of the loop: 16,451,440 kB peak; with a StringBuilder: under 8 MB.
+Fixed in ef9ec606 (owner: inference to adopt). The fixed compiler
+(builders/seen-integ-oomfix, sha256 6825389b...) compiling the same sources:
+module discovery 0.40 GB, declaration scan 1.30 GB, convention inference
+1.95 GB (8112 slots), lexical semantic check 1.31 GB, generic aggregate
+preparation 7.61 GB (highest recorded); reached Pass 2b 150/527 before
+the probe's own 1500 s timeout, no memory kill.
+
+Parent mem_used per phase self-building a039691b (outside the guard,
+SEEN_TRACE_BUILD; all three builds succeed):
+
+| Phase | old builder | seen-integ-oomfix (before) | built from f3c2d5f6 (after) |
+|---|---|---|---|
+| declaration scan | 1.41 GB | 1.30 GB | 1.30 GB |
+| convention inference | - | 1.95 GB | 1.96 GB |
+| lexical semantic check | 1.41 GB | 1.31 GB | 1.31 GB |
+| generic aggregate preparation | 4.99 GB | 7.61 GB | 2.86 GB |
+| cache hashing | 5.55 GB | 8.19 GB | 3.45 GB |
+| IR generation (527 modules) | 6.04 GB | 8.68 GB | 3.94 GB |
+| link (end of build) | 6.24 GB | 8.86 GB | 4.13 GB |
+| peak tree RSS (parent + forked worker) | - | 17.79 GB | 8.81 GB |
+
+Generic aggregate preparation runs the codegen declaration pass for every
+module in the parent; that pass grew funcBorrowParams and funcParamCountArr
+quadratically. 2a0e190a (convention marks in a hash set) and f3c2d5f6
+(parameter counts, default arguments, generated definitions) replace them;
+Pass 2 stays flat (+0.5 GB over 527 modules). Published builder:
+builders/seen-integ-memfix (sha256 eb2abcb6e8e775c2...), built from
+f3c2d5f6.
+
+### Release-gate failures at the integration tip (round 2)
+
+Run outside the capped scope:
+
+- 746 modules on the unmigrated list; the list section exists.
+- `SEEN_INTERNAL_MIGRATION_CHECK` override (stdlib) in safety_mode.seen.
+- `SEEN_INTERNAL_UNSAFE_AUDIT` (unsafe) in lexical_semantic.seen.
+- `SEEN_INTERNAL_UNMIGRATED_TESTS` in the runners and contract scripts.
+- `SEEN_INTERNAL_SAFETY_DEV` (nulls) and `SEEN_INTERNAL_BOUNDS_CHECKS`
+  (bounds): removed by nulls 1a1cd678 and bounds e2d8e65d; no longer
+  present.
+
+### Notes
+
+- links b2412fe9 (real layout sizes for classes with vector or 128-bit
+  fields; fixes a heap overflow) has been in the integration tree since
+  round 1, so milestone C and later builds include it. Watch drop glue,
+  value classes and region routing for size/alignment effects.
+
+### Open cross-branch issues (routed by the coordinator)
+
+| Issue | Owner |
+|---|---|
+| StringBuilder.view() strings under refcounted values | values (852fa02d merged in round 2) |
+| drop glue for @linkable classes (free via seen_link_free) | drop |
+| nulls/bounds private gates | nulls, bounds (both landed) |
+| borrow callee-cache declaredRef, shared builtin list | borrow (both landed) |
+| @safe on perf's seen_sb_* externs | unsafe |

@@ -1,0 +1,50 @@
+// Strings in a HashMap (E6): the map keeps its own copies, and overwriting
+// a value drops the old one, so memory stays flat. (Built-in maps have no
+// destructor yet, so the map itself is never freed: this program is not run
+// under LeakSanitizer.)
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+// Foreign calls need unsafe; these wrappers keep the test bodies plain.
+fun usedBytes() r: Int64 {
+    var value: Int64 = 0
+    unsafe {
+        value = seen_memory_used_bytes()
+    }
+    return value
+}
+
+
+var g_failures: Int = 0
+
+fun check(ok: Bool, what: String) r: Void {
+    if not ok {
+        println("FAIL: " + what)
+        g_failures = g_failures + 1
+    }
+}
+
+fun mapRound(seed: Int) r: Int {
+    let map = HashMap<String, String>()
+    map.insert("key", "first")
+    let base = usedBytes()
+    var i = 0
+    while i < 500 {
+        map.insert("key", "value-" + i.toString())
+        let read = map.getOrDefault("key", "")
+        check(read.length() > 0, "map read")
+        i = i + 1
+    }
+    // Overwriting a value drops the old one: memory stays flat.
+    let grown = usedBytes() - base
+    check(grown < 64, "map overwrite releases the old value")
+    let key = "k-" + seed.toString()
+    map.insert(key, key)
+    return map.size()
+}
+
+fun main() r: Int {
+    check(mapRound(7) > 0, "map round")
+    if g_failures != 0 { return 1 }
+    println("PASS: map values are copies and overwrites release the old value")
+    return 0
+}

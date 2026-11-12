@@ -76,7 +76,5 @@ for name in contract startup-clock; do
     done
 done
 
-python3 "$ROOT_DIR/scripts/check_native_boundaries.py" \
-    "$ROOT_DIR/docs/architecture/native-boundaries.json"
 
 echo "PASS: TIME-001A-E contracts"

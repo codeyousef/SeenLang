@@ -16,7 +16,7 @@ extern "C" fun seen_time_monotonic_nanos() r: Int64
 
 // Linux-only consumer: count actual descriptors, including this iterator's own
 // descriptor consistently. Do not mistake restored Seen ownership for fd close.
-fun descriptorCount() r: Int {
+fun descriptorCount() r: Int { unsafe {
     let directory = "/proc/self/fd"; let text = directory.toCString(); var handle = 0 as UInt64
     let opened = seen_fs_directory_open(directory.length() as Int64, text as *const Char, &handle)
     seen_cstr_free(text as *Void)
@@ -26,13 +26,13 @@ fun descriptorCount() r: Int {
     let closed = seen_fs_directory_close_value(handle)
     if status != (0 as Int64) or closed != (0 as Int32) { abort("cache fixture descriptor inventory failed") }
     return count
-}
-fun reducedBudget(original: Int64, headroom: Int64) r: Void {
+} }
+fun reducedBudget(original: Int64, headroom: Int64) r: Void { unsafe {
     var target = seen_memory_used_bytes() + seen_memory_reserved_bytes() + headroom
     // Never relax an inherited target limit, nor change the aggregate OS policy.
     if original > (0 as Int64) and target > original { target = original }
     seen_memory_set_limit_bytes(target)
-}
+} }
 fun rejected(value: Result<Array<Int>, GpuError>, operationName: String) r: Void {
     if value.isOkay() { abort("cache exceeded the admitted tracked allocation budget") }
     let error = value.unwrapErr(); value.releaseContainer()
@@ -48,7 +48,7 @@ fun equalBytes(actual: Array<Int>, expected: Array<Int>) r: Void {
         if actual[i] != expected[i] { abort("cache roundtrip changed its bytes") }; i = i + 1
     }
 }
-fun main() r: Int {
+fun main() r: Int { unsafe {
     let baseline = seen_memory_used_bytes(); let arguments = args()
     if arguments.length() != 3 { abort("requires regular-cache destination and an existing no-writer FIFO") }
     if GPU_VULKAN_CACHE_MAX_BYTES != 16777216 { abort("public cache byte bound changed") }
@@ -128,4 +128,4 @@ fun main() r: Int {
     if seen_memory_used_bytes() != baseline { abort("cache budget or FIFO fixture retained live ownership") }
     println("PASS: Vulkan cache bounded capacity and checksum admission return typed OOM with exact cleanup; no-writer FIFO rejects within deadline")
     return 0
-}
+} }

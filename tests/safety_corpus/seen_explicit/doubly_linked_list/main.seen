@@ -1,0 +1,64 @@
+// SAFE: doubly linked list with removal from the middle and traversal in
+// both directions. A Pool owns the nodes; prev/next are checked links.
+// Explicit conventions (design before the ergonomics decisions).
+@linkable
+class DNode {
+    var value: Int
+    var prev: Link<DNode>?
+    var next: Link<DNode>?
+}
+
+class DList {
+    var nodes: Pool<DNode>
+    var head: Link<DNode>?
+    var tail: Link<DNode>?
+    var len: Int
+
+    fun pushBack(ref this, value: Int) r: Link<DNode> {
+        let node = this.nodes.add(DNode{value: value, prev: this.tail, next: null})
+        if let t = this.tail { t.next = node } else { this.head = node }
+        this.tail = node
+        this.len += 1
+        return node
+    }
+
+    fun unlink(ref this, node: Link<DNode>) r: Int {
+        let prev = node.prev
+        let next = node.next
+        if let p = prev { p.next = next } else { this.head = next }
+        if let n = next { n.prev = prev } else { this.tail = prev }
+        this.len -= 1
+        let value = node.value
+        this.nodes.destroy(node)
+        return value
+    }
+}
+
+fun main() {
+    let list = DList{nodes: Pool<DNode>.new(), head: null, tail: null, len: 0}
+    for i in 1..10 {
+        list.pushBack(i)
+    }
+    var removed = 0
+    var cur = list.head
+    while cur != null {
+        let next = cur.next
+        if cur.value % 3 == 0 {
+            removed += list.unlink(cur)
+        }
+        cur = next
+    }
+    var forward = 0
+    cur = list.head
+    while cur != null {
+        forward = (forward * 10 + cur.value) % 1000003
+        cur = cur.next
+    }
+    var backward = 0
+    cur = list.tail
+    while cur != null {
+        backward = (backward * 10 + cur.value) % 1000003
+        cur = cur.prev
+    }
+    println("checksum={forward * 1000003 + backward + removed * list.len}")
+}

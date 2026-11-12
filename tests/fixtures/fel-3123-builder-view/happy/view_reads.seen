@@ -1,0 +1,43 @@
+// EXPECT-OUTPUT: PASS: StringBuilder.view() reads the builder's bytes in place
+// StringBuilder.view() borrows the builder's contiguous buffer: no copy, the
+// same bytes toString() copies, correct after growth, clear and reuse.
+fun check(label: String, ok: Bool) r: Int {
+    if ok { return 0 }
+    println("FAIL: " + label)
+    return 1
+}
+
+fun main() r: Int {
+    let sb: StringBuilder = StringBuilder.new()
+    var failures = 0
+    sb.append("key=")
+    sb.appendInt(-42)
+    sb.appendChar('!')
+    let first: String = sb.view()
+    failures = failures + check("contents", first == "key=-42!")
+    failures = failures + check("length", first.length() == 8)
+    failures = failures + check("byte", first.byteAt(4) == 45)
+    failures = failures + check("same as copy", sb.view() == sb.toString())
+
+    // Grow well past the first buffer; a fresh view sees every byte.
+    var i = 0
+    while i < 2000 {
+        sb.appendInt(i % 10)
+        i = i + 1
+    }
+    let grown: String = sb.view()
+    failures = failures + check("grown length", grown.length() == 2008)
+    failures = failures + check("grown prefix", grown.startsWith("key=-42!0123"))
+    failures = failures + check("grown tail", grown.endsWith("789"))
+
+    // Clear keeps the capacity; a view after reuse shows only the new text.
+    sb.clear()
+    failures = failures + check("cleared", sb.view() == "")
+    sb.append("again")
+    failures = failures + check("reused", sb.view() == "again")
+
+    if failures == 0 {
+        println("PASS: StringBuilder.view() reads the builder's bytes in place")
+    }
+    return failures
+}
