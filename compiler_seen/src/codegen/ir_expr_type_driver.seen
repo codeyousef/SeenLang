@@ -3,7 +3,7 @@ import parser.real_parser.{ParserExpressionNode}
 import codegen.ir_generic_call_type.{findGenericCallTypeImpl, genericCallDeclarationImpl, specializeGenericCallReturnImpl}
 import codegen.ir_generic_type_specialize.{genericTypeArgumentsImpl}
 import codegen.ir_call_regular_plan.{stripGenericCalleeNameImpl}
-import codegen.ir_codegen_type_state.{mapTypeState}
+import codegen.ir_codegen_type_state.{mapTypeState, isClassTypeState}
 import codegen.ir_codegen_feature_state.{getAsyncDeclaredRetTypeWithFeatureStateImpl, getEnumVariantCountWithFeatureStateImpl, isEnumVariantWithFeatureStateImpl, lookupEnumParentWithFeatureStateImpl, getFeatureEnumVariantNamesImpl, getFeatureEnumVariantParentImpl}
 import codegen.ir_enum_lookup.{findEnumVariantInParentImpl}
 import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, getGlobalCurrentClassNameImpl, getFunctionReturnTypeWithGlobalStateImpl, findActiveVariableIndexWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl}
@@ -442,6 +442,11 @@ fun inferArrayLiteralExprTypeLocalState(expr: ParserExpressionNode,
         let firstElemType = inferExpressionTypeState(expr.arguments[0],
             varNames, varTypes, stringConstants)
         knownArrayType = inferKnownArrayLiteralTypeImpl(firstElemType)
+        // FEL-3121: `[A{...}, ...]` is an Array<A> of class handles, so
+        // `arr[0].f = v` resolves A's field instead of treating it as Int.
+        if knownArrayType == "" and isClassTypeState(firstElemType) {
+            knownArrayType = "Array<" + firstElemType + ">"
+        }
     }
     return inferArrayLiteralExprTypeImpl(expr.arguments.length(),
         knownArrayType)
