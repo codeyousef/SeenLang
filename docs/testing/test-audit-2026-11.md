@@ -368,6 +368,72 @@ Gaps with no real test at all:
 - `seen test --jobs N>1` is rejected by design (exit 2), so it has no
   happy-path test.
 
+## Tests that rely on the unmigrated-test switch (measured 2026-11-12)
+
+The release gate forbids `SEEN_INTERNAL_UNMIGRATED_TESTS`, but the integration
+runners default it to `1`. This section measures which tests fail with the
+switch forced to `0`.
+
+**Setup:**
+
+- **Compiler:** integration build `builders/seen-integ-oomfix` (sha256
+  `6825389b…`, built from `ef9ec606`).
+- **Source:** `ef9ec606`.
+
+**What was run:**
+
+- **(A)** `seen check` on all 1,542 test, example and fixture sources, with
+  the switch off. Each failure was re-checked with the switch on.
+- **(B)** Every stage-1 acceptance script (112) and every run_fixture
+  program (65), with the switch off. Failures were re-run with it on.
+- The multilingual e2e suite, with the switch off.
+
+The per-test list, with error codes, is
+`docs/testing/unmigrated-switch-failures-2026-11.tsv`. Only failures that
+appear when the switch is turned off are listed. Failures that also happen with
+the switch on are pre-existing and are not counted.
+
+| Surface | Fail only with switch off | Pass | Fail either way |
+|---|---|---|---|
+| Sources, `seen check` | 620 (+1 that exceeded the 16 GiB job cap) | 546 | 375 |
+| Acceptance scripts | 42 | 37 | 33 |
+| run_fixture programs | 30 | 29 | 6 |
+| e2e | 11 tests (`test_keywords_types` in all 6 languages, `test_keywords_parse` in 5), all `E_MISSING_FIELD` | | |
+
+Classification of the 693 switch-dependent items. The rules are applied per
+error message; the `primary` column in the TSV holds the result:
+
+| Group | Items | Meaning |
+|---|---|---|
+| Slop to delete | 0 | Everything the audit rules mark as slop was already removed. Integration merged the first audit pass, and nothing else here is hollow. |
+| Checker gap (route to owners; do not rewrite tests) | 394 | Correct code rejected. The main causes are listed after this table. |
+| Test code must migrate (genuine rule violations) | 240 | The test itself breaks a rule. Needs per-test review, because some Copy-type and return-convention cases are still mixed in. |
+| Legitimately needs `unsafe` | 49 | The only errors are `E_UNSAFE_REQUIRED`: raw-pointer indexing, reading or assigning a mutable non-synchronised global, or calling an extern function. A shared mutable test global could instead become an immutable or synchronised global. |
+| Runtime behaviour change, no compile error | 10 | Scripts and one fixture that compile but fail with drop mode on: IR-shape assertions, aborts (134), sanitizer runs. They need individual review. |
+
+The checker gaps, by cause:
+
+- **`unwrap()`, `unwrapErr()`, `isErr()`, `isOkay()` and `isSome()`** are
+  treated as consuming the Result or Option. This accounts for about 450 of
+  the use-after-move errors.
+- **Fluent builder methods** (JSON builder `key`, `intProp`, `startObject`,
+  and so on) consume their receiver.
+- **`E_OWNERSHIP_TYPE_UNRESOLVED`** fires on code that compiles, about 300
+  errors.
+- **"no directory for convention summaries"** is a driver failure that occurs
+  whenever a test imports compiler modules (81 files).
+- **Unannotated parameters that are mutated** (`E_BORROW_IMMUTABLE`). The
+  planned convention inference should infer `ref` for these.
+- **Copy scalars treated as borrows.** Returning or storing a Copy scalar that
+  was read through a borrow raises `E_BORROW_ESCAPES`.
+- **Fresh call results.** Moving a call result such as `lexer.tokenize()` is
+  treated as moving out of a container.
+- **Memory blow-up.** The strict check of
+  `tests/compiler_regressions/fel_1538_safetensors_reader.seen` exceeded
+  16 GiB.
+
+The defaults stay in the runners because this list is not empty.
+
 ## Verification
 
 - **Syntax:** `bash -n` and `py_compile` pass for every added or modified
