@@ -3,7 +3,9 @@
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
 import codegen.ir_call_args.{fillDefaultParamsImpl, appendPreparedCallArgImpl, lookupDynParamTraitImpl, trimGenericTypeNameImpl}
-import codegen.ir_codegen_global_state.{registerBoxedTraitImplWithGlobalStateImpl}
+import codegen.ir_codegen_global_state.{registerBoxedTraitImplWithGlobalStateImpl, narrowedValueRegWithGlobalStateImpl, narrowedValueTypeWithGlobalStateImpl, narrowPayloadTypeImpl, getGlobalStructNamesImpl}
+import codegen.ir_optimization.{paramSeenTypeImpl}
+import codegen.ir_assignment_coerce.{coerceOptionStoreValueCoreImpl}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, setDefaultFillArgsImpl, getDefaultFillArgRegsImpl, getDefaultFillArgTypeStrsImpl, getFeatureDynParamFuncsImpl, getFeatureFloatParamFuncNamesImpl, getFeatureFloatParamParamIdxsImpl, getFeatureMoveOnlyClassesImpl, getFeatureFuncParamCountArrImpl, getFeatureFuncDefaultsArrImpl, getFeatureFuncBorrowParamsImpl}
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getStringConstantPrefixWithGlobalStateImpl}
 import codegen.ir_codegen_global_state.{getModuleConstantNamesWithGlobalStateImpl, getModuleConstantValuesWithGlobalStateImpl, getModuleConstantTypesWithGlobalStateImpl}
@@ -229,8 +231,37 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
     var argIdx = 0
     while argIdx < arguments.length() {
         let argExpr = arguments[argIdx]
-        let argReg = lowerExpression(ctx, argExpr)
-        let argType = inferLoweredExpressionType(ctx, argExpr)
+        // FEL-3121: a narrowed `T?` local passed to a T parameter passes the
+        // unwrapped handle; a T passed to a `T?` parameter is boxed.
+        let paramSeenType = paramSeenTypeImpl(funcName, argIdx)
+        let paramIsOption = narrowPayloadTypeImpl(paramSeenType) != ""
+        var argReg = ""
+        var argType = ""
+        if paramSeenType != "" and not paramIsOption {
+            argReg = narrowedValueRegWithGlobalStateImpl(output,
+                getFeatureRegBoxImpl(), varNames, varRegs, argExpr)
+            if argReg != "" {
+                argType = narrowedValueTypeWithGlobalStateImpl(varNames,
+                    varTypes, argExpr)
+            }
+        }
+        if argReg == "" {
+            argReg = lowerExpression(ctx, argExpr)
+            argType = inferLoweredExpressionType(ctx, argExpr)
+        }
+        let argIsNullLiteral = argReg == "0" or argReg == "null"
+        if paramIsOption and (argIsNullLiteral or
+            (narrowPayloadTypeImpl(argType) == "" and
+            argType != "" and argType != "Unknown" and
+            not argType.startsWith("Option"))) {
+            let boxedReg = coerceOptionStoreValueCoreImpl(output,
+                getFeatureRegBoxImpl(), paramSeenType, argType, argReg,
+                argExpr.kind, getGlobalStructNamesImpl())
+            if boxedReg != argReg {
+                argReg = boxedReg
+                argType = paramSeenType
+            }
+        }
         let argLlvmType = mapTypeState(argType)
         if enableDynBoxing and not argType.startsWith("dyn ") {
             let traitName = lookupDynParamTraitImpl(funcName, argIdx, dynParamFuncs)

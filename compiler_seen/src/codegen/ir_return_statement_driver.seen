@@ -4,7 +4,7 @@ import parser.real_parser.{StatementNode, ParserExpressionNode}
 import str.string.{StringBuilder}
 import codegen.ir_async_return.{prepareAsyncReturnValuePlanImpl, emitAsyncReturnValueBranchImpl, emitAsyncReturnVoidBranchImpl}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl}
-import codegen.ir_codegen_global_state.{getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl, getCurrentFunctionReturnTypeWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl, getGlobalStructNamesImpl}
+import codegen.ir_codegen_global_state.{getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl, getCurrentFunctionReturnTypeWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl, getGlobalStructNamesImpl, narrowedValueRegWithGlobalStateImpl, narrowPayloadTypeImpl}
 import codegen.ir_codegen_type_state.{mapTypeState, isDataTypeState, getDataTypeSizeState}
 import codegen.ir_function_state.{getCurrentFunctionEmissionStateImpl, currentFunctionRegionSizeBytesImpl, isCurrentFunctionAsyncLoweringImpl, markTailCallPositionImpl}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
@@ -200,6 +200,15 @@ fun generateReturnStatementState(ctx: CodegenLoweringContext,
     var returnExprType = normalizeIfConditionTypeImpl(stmt.returnValue,
         inferredReturnExprType)
     var returnValueReg = returnValueState.valueReg
+    // FEL-3121: `return x` with x a narrowed `T?` in a function returning T.
+    if narrowPayloadTypeImpl(currentReturnType) == "" {
+        let narrowedReturnReg = narrowedValueRegWithGlobalStateImpl(output,
+            getFeatureRegBoxImpl(), varNames, varRegs, stmt.returnValue)
+        if narrowedReturnReg != "" {
+            returnValueReg = narrowedReturnReg
+            returnExprType = currentReturnType
+        }
+    }
     if llvmType == "i64" and
         not returnValueIsExplicitOptionConstructorImpl(stmt.returnValue) {
         let optionReturnReg = coerceOptionStoreValueCoreImpl(output,

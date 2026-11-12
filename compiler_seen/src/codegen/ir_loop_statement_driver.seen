@@ -5,6 +5,7 @@ import codegen.simd_report.{appendBoundsLoopRecord}
 import parser.real_parser.{StatementNode, ParserExpressionNode}
 import str.string.{StringBuilder}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl, getFeatureBoundsCheckEnabledImpl}
+import codegen.ir_codegen_global_state.{bindNarrowedNamesWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl}
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getBlockTerminatedWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl, getCurrentLoopCondLabelWithGlobalStateImpl, setCurrentLoopCondLabelWithGlobalStateImpl, getCurrentLoopEndLabelWithGlobalStateImpl, setCurrentLoopEndLabelWithGlobalStateImpl, getGlobalFuncNamesImpl, getGlobalFuncRetTypesImpl}
 import codegen.ir_codegen_metrics_state.{cseClear, g_inductionVarName}
 import codegen.ir_codegen_module_state.{findModuleConstantWithModuleStateImpl, isModuleConstMutableWithModuleStateImpl}
@@ -18,7 +19,7 @@ import codegen.ir_loop_metadata_driver.{appendLoopTileHint, appendNestedLoopMeta
 import codegen.ir_loop_plan.{planMemcpyOptimizedWhileLoopImpl, iteratorProtocolFunctionNameImpl, planIteratorProtocolForInLoopImpl}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, lowerExpressionInto, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_ml_logging.{mlLogDecision}
-import codegen.ir_optimization.{getNextRegFn}
+import codegen.ir_optimization.{getNextRegFn, narrowNamesWhenTrueImpl}
 import codegen.ir_type_ops_comparison.{emitComparisonBinaryOpImpl}
 import codegen.ir_variable_gen.{emitLocalVariableLoadImpl, findActiveVariableIndexImpl}
 import codegen.ir_decl_registry.{getFunctionReturnTypeStateImpl}
@@ -450,7 +451,17 @@ fun generateWhileStatementState(ctx: CodegenLoweringContext,
     output.append(loopContext.bodyLabel + ":\n")
     cseClear()
     setBlockTerminatedWithGlobalStateImpl(false)
+    // FEL-3121: `while x != null` narrows x in the body; the unwrapped handle
+    // is reloaded at the start of every iteration.
+    let savedNarrowCount = getBoundedActiveVarCountWithGlobalStateImpl(varNames)
+    if stmt.kind == "While" {
+        let _ = bindNarrowedNamesWithGlobalStateImpl(output,
+            getFeatureRegBoxImpl(), varNames, varRegs, varTypes,
+            narrowNamesWhenTrueImpl(stmt.loopCondition), stmt.line,
+            stmt.column, "w")
+    }
     lowerBlock(ctx, stmt.loopBody)
+    setActiveVarCountWithGlobalStateImpl(savedNarrowCount)
     appendBoundsLoopRecord(output, loopContext.loopMetaId, stmt.line, stmt.column,
         "unsupported-loop-form", 0, getFeatureBoundsCheckEnabledImpl())
     let bodyTerminated =

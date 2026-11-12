@@ -57,9 +57,11 @@ import typechecker.type_ref.{parseTypeRef as _seedParseTypeRef}
 import lsp.server.{runLspServer}
 import typechecker.determinism.{DeterminismEffectGraph, printDeterminismErrors}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticNormalizeModuleIdentity}
-import typechecker.lexical_semantic.{LexicalSemanticResult, collectLexicalSemanticModule, checkLexicalSemanticModule}
+import typechecker.lexical_semantic.{LexicalSemanticResult, collectLexicalSemanticModule, checkLexicalSemanticModule, setSemanticSafetyChecksEnabled}
+import codegen.ir_optimization.{setSafetyZeroInitImpl, setSafetyMigratedModuleImpl}
 import codegen.ir_module_function_identity.{resetModuleFunctionIdentitiesImpl,
-    prepareModuleFunctionIdentityImpl, installModuleFreeFunctionBindingsImpl}
+    prepareModuleFunctionIdentityImpl, installModuleFreeFunctionBindingsImpl,
+    setModuleSafetyLabelImpl}
 import typechecker.gpu_frontend.{gpuCheckFunction as _seedGpuCheckFunction}
 import typechecker.gpu_types.{gpuParseType as _seedGpuParseType}
 import typechecker.gpu_scope.{GpuCheckContext as _seedGpuCheckContext}
@@ -8170,6 +8172,133 @@ fun prepareCompilerModuleFunctionIdentity(inputFile: String,
     }
     prepareModuleFunctionIdentityImpl(
         semanticNormalizeModuleIdentity(nativeIdentity), nativeIdentity)
+    setModuleSafetyLabelImpl(safetyModuleLabel(nativeIdentity, modulePath))
+    // Definite assignment is proven in migrated modules, so their locals need
+    // no zero-initialization fallback.
+    let moduleMigrated = safetyModuleMigrated(modulePath)
+    if g_safetyZeroInitPolicy == 1 and not moduleMigrated {
+        setSafetyZeroInitImpl(1)
+    } else {
+        setSafetyZeroInitImpl(0)
+    }
+    if g_safetyChecksPolicy == 1 and moduleMigrated {
+        setSafetyMigratedModuleImpl(1)
+    } else {
+        setSafetyMigratedModuleImpl(0)
+    }
+}
+
+// FEL-3121: the source label a runtime safety trap prints. It is the stable
+// module identity when that is project-relative and otherwise the file name,
+// so the same program produces the same binary from any checkout directory.
+fun safetyModuleLabel(nativeIdentity: String, modulePath: String) r: String {
+    if nativeIdentity != "" and not isAbsolutePath(nativeIdentity) {
+        return nativeIdentity
+    }
+    var start = 0
+    var i = 0
+    while i < modulePath.length() {
+        if modulePath.byteAt(i) == 47 or modulePath.byteAt(i) == 92 {
+            start = i + 1
+        }
+        i = i + 1
+    }
+    return modulePath.substring(start, modulePath.length())
+}
+
+// Multiply-add fusion changes rounded results, so code generation fuses only
+// under --fast-math; `@fast_math` functions carry per-instruction flags.
+fun fpContractLlcOption() r: String {
+    if g_fastMathCli == 1 { return " -fp-contract=fast" }
+    return ""
+}
+
+fun fpContractClangOption() r: String {
+    if g_fastMathCli == 1 { return " -ffp-contract=fast" }
+    return " -ffp-contract=off"
+}
+
+// FEL-3121 program-level policy, refined per module by safetyModuleMigrated.
+var g_safetyChecksPolicy = 1
+var g_safetyZeroInitPolicy = 1
+var g_safetyRootLoaded = 0
+var g_safetyRoot = ""
+
+///
+TEMPORARY INTERNAL development device (delete before release; never
+documented for users): modules that are not migrated to the 0.23 safety
+rules yet. Compile-time null and definite-assignment checks skip them and
+their locals keep the zero-initialization fallback. Covered: this
+repository's standard library and compiler sources, and its pre-0.23 test
+suites except the directories already migrated.
+///
+fun safetyModuleMigrated(modulePath: String) r: Bool {
+    var realPath = resolveRealInputPath(modulePath)
+    if realPath == "" { realPath = modulePath }
+    if realPath.contains("/lib/seen/std/") { return false }
+    if g_safetyRootLoaded == 0 {
+        g_safetyRootLoaded = 1
+        let compilerRoot = getCompilerRoot()
+        if compilerRoot != "" {
+            g_safetyRoot = canonicalFilesystemPath(compilerRoot)
+            if g_safetyRoot == "" { g_safetyRoot = compilerRoot }
+        }
+    }
+    let root = g_safetyRoot
+    if root == "" { return true }
+    if realPath.startsWith(root + "/seen_std/") or
+        realPath.startsWith(root + "/compiler_seen/") {
+        return false
+    }
+    if realPath.startsWith(root + "/tests/") {
+        if realPath.contains("/tests/fixtures/fel-3121/strict/") or
+            realPath.contains("/tests/fixtures/float-strict/") or
+            realPath.endsWith("/tests/p2/test_null_safety.seen") {
+            return true
+        }
+        return false
+    }
+    return true
+}
+
+///
+FEL-3121 safety policy. Every program traps on a null dereference, gives
+integer arithmetic defined results and starts declared-only locals at zero.
+There is no user-facing switch. Two temporary internal development devices
+remain and must be deleted before release:
+  1. compiler self-builds are not migrated yet and keep the previous lowering;
+  2. SEEN_INTERNAL_SAFETY_DEV is a bit mask used only to measure cost:
+     1 = no null checks, 2 = previous arithmetic lowering,
+     4 = apply the full policy to a compiler self-build as well.
+Returns the object-cache signature fragment for the chosen policy.
+///
+fun applyDefaultSafetyPolicy(generator: LLVMIRGenerator,
+    modulePaths: Array<String>) r: String {
+
+    let devMask = readPositiveEnvInt("SEEN_INTERNAL_SAFETY_DEV")
+    var migrated = 1
+    if moduleGraphContainsCompilerSources(modulePaths) {
+        migrated = 0
+        if devMask >= 4 { migrated = 1 }
+    }
+    var nullCheck = migrated
+    var definedArithmetic = migrated
+    let zeroInit = migrated
+    if devMask == 1 or devMask == 3 or devMask == 5 or devMask == 7 {
+        nullCheck = 0
+    }
+    if devMask == 2 or devMask == 3 or devMask == 6 or devMask == 7 {
+        definedArithmetic = 0
+    }
+    g_safetyChecksPolicy = migrated
+    g_safetyZeroInitPolicy = zeroInit
+    setSemanticSafetyChecksEnabled(migrated)
+    generator.setNullSafetyEnabled(nullCheck)
+    generator.setDefinedArithmetic(definedArithmetic)
+    generator.setUninitCheckEnabled(zeroInit)
+    generator.setFastMath(g_fastMathCli)
+    return "|fastmath=" + g_fastMathCli.toString() + "|nullchk=" + nullCheck.toString() + "|definedint=" +
+        definedArithmetic.toString() + "|zeroinit=" + zeroInit.toString()
 }
 
 // How the last generic discovery chose its modules, for the build trace.
@@ -8377,6 +8506,11 @@ fun checkResolvedLexicalSemanticModule(frontend: FrontendResult,
     modulePath: String, registry: SemanticDeclarationRegistry)
     r: LexicalSemanticResult {
 
+    if g_safetyChecksPolicy == 1 and safetyModuleMigrated(modulePath) {
+        setSemanticSafetyChecksEnabled(1)
+    } else {
+        setSemanticSafetyChecksEnabled(0)
+    }
     return checkLexicalSemanticModule(frontend.program,
         lexicalSemanticModuleIdentity(modulePath), modulePath, registry)
 }
@@ -14144,6 +14278,8 @@ var g_warnUnusedResultCli = 0
 var g_emitGlsl = 0
 // Safety control CLI flags (Int, not Bool -- Stage1 limitation)
 var g_nullSafetyCli = 0
+// Floating point is strict IEEE 754 unless --fast-math asks otherwise.
+var g_fastMathCli = 0
 var g_uninitCheckCli = 0
 var g_stackCheckCli = 0
 var g_sanitizerModeCli = 0
@@ -14306,13 +14442,9 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
     if g_warnUnusedResultCli == 1 {
         generator.setWarnUnusedResult(1)
     }
-    // Safety control flags
-    if g_nullSafetyCli == 1 {
-        generator.setNullSafetyEnabled(1)
-    }
-    if g_uninitCheckCli == 1 {
-        generator.setUninitCheckEnabled(1)
-    }
+    // Safety control flags. Null checks, defined integer arithmetic and
+    // zero-initialized locals are decided by applyDefaultSafetyPolicy once the
+    // module graph is known.
     if g_stackCheckCli == 1 {
         generator.setStackCheckEnabled(1)
     }
@@ -14688,6 +14820,8 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
     println("  [Pass 0] Discovering module graph...")
     let pass0Start = getTraceTimeSeconds()
     var modulePaths = collectModulePaths(resolvedInput, false)
+    cacheSignature = cacheSignature +
+        applyDefaultSafetyPolicy(generator, modulePaths)
     let importGraph = buildCompilerImportScanGraph(modulePaths, language)
     let importGraphIdentities = compilerImportGraphIdentities(modulePaths)
     let graphOrder = Array<Int>()
@@ -16107,7 +16241,7 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
                             // Compile merged optimized IR to single object file
                             let mergedObj = compileTempDir + "/seen_merged_release.o"
                             let mergedLlcCmd = llvmLlcTool +
-                                " -filetype=obj -O3 -relocation-model=pic -enable-misched -enable-post-misched -enable-shrink-wrap -fp-contract=fast -mcpu=" +
+                                " -filetype=obj -O3 -relocation-model=pic -enable-misched -enable-post-misched -enable-shrink-wrap" + fpContractLlcOption() + " -mcpu=" +
                                 llvmLlcCpu + " " +
                                 mainCompilerShellQuote(mergedOpt) + " -o " +
                                 mainCompilerShellQuote(mergedObj)
@@ -16680,7 +16814,7 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
             } else {
                 linkCmd = "clang -O3 -flto=thin " + darwinThinltoFlag +
                     " " + clangMarch +
-                    " -Wl,-dead_strip -ffp-contract=fast -Wno-unused-command-line-argument "
+                    " -Wl,-dead_strip" + fpContractClangOption() + " -Wno-unused-command-line-argument "
             }
         }
     } else {
@@ -16695,7 +16829,7 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
             } else {
                 linkCmd = "clang -O3 -flto=thin -fuse-ld=lld " +
                     lldThinltoFlag + " " + clangMarch +
-                    " -Wl,--gc-sections -ffp-contract=fast -Wno-unused-command-line-argument -mllvm -inline-threshold=1500 "
+                    " -Wl,--gc-sections" + fpContractClangOption() + " -Wno-unused-command-line-argument -mllvm -inline-threshold=1500 "
             }
             if clangMarch == "-march=native" {
                 let nativeFeatures = nativeLtoFeatureList()
@@ -17292,6 +17426,13 @@ fun checkCommandWithProfile(inputFile: String, profile: String, language: String
     let sourceCode = sourceResult.content
 
     var checkModulePaths = collectModulePaths(resolvedInput, true)
+    // FEL-3121: `check` reports the same safety diagnostics as `compile`.
+    // Compiler sources are not migrated yet (temporary, see
+    // applyDefaultSafetyPolicy).
+    g_safetyChecksPolicy = 1
+    if moduleGraphContainsCompilerSources(checkModulePaths) {
+        g_safetyChecksPolicy = 0
+    }
     let checkGraph = buildCompilerImportScanGraph(checkModulePaths, language)
     let checkGraphIdentities = compilerImportGraphIdentities(checkModulePaths)
     let checkOrder = Array<Int>()
@@ -17595,6 +17736,8 @@ fun jitRunCommand(inputFile: String, verbose: Bool, language: String,
         println("  [Pass 1] Scanning declarations...")
     }
     var modulePaths = collectModulePaths(jitInput, not verbose)
+    let jitSafetyPolicy = applyDefaultSafetyPolicy(generator, modulePaths)
+    if verbose { println("  Safety policy: " + jitSafetyPolicy) }
     if verbose {
         println("    Found " + modulePaths.length().toString() + " modules")
     }
@@ -18311,6 +18454,7 @@ fun parseCompileCli(argv: Array<String>) r: CliArguments {
     addCliOptionAlias(flags, flagNames, "--warn-unused-result", "--warn-unused-result")
     addCliOptionAlias(flags, flagNames, "--emit-glsl", "--emit-glsl")
     addCliOptionAlias(flags, flagNames, "--null-safety", "--null-safety")
+    addCliOptionAlias(flags, flagNames, "--fast-math", "--fast-math")
     addCliOptionAlias(flags, flagNames, "--warn-uninit", "--warn-uninit")
     addCliOptionAlias(flags, flagNames, "--stack-check", "--stack-check")
     addCliOptionAlias(flags, flagNames, "--emit-compile-db", "--emit-compile-db")
@@ -18876,6 +19020,7 @@ fun main() r: Int {
             g_emitGlsl = 1
         }
         if parsed.hasOption("--null-safety") { g_nullSafetyCli = 1 }
+        if parsed.hasOption("--fast-math") { g_fastMathCli = 1 }
         if parsed.hasOption("--warn-uninit") { g_uninitCheckCli = 1 }
         if parsed.hasOption("--stack-check") { g_stackCheckCli = 1 }
         if parsed.hasOption("--emit-compile-db") { g_emitCompileDb = 1 }

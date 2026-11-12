@@ -4,12 +4,12 @@ import codegen.source_coverage_state.{sourceCoverageActive, coverSourceBranch}
 import parser.real_parser.{StatementNode}
 import str.string.{StringBuilder}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl}
-import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, getBlockTerminatedWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl}
+import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, getBlockTerminatedWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl, bindNarrowedNamesWithGlobalStateImpl}
 import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_function_body.{planFunctionBodyConstantIfImpl, emitFunctionBodyConstantIfNoteImpl, emitFunctionBodyPairedSelectStoreImpl, emitFunctionBodySingleArmSelectStoreImpl, emitFunctionBodyIfBranchingImpl}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_ml_logging.{mlLogDecision}
-import codegen.ir_optimization.{getNextRegFn}
+import codegen.ir_optimization.{getNextRegFn, narrowNamesWhenTrueImpl, narrowNamesWhenFalseImpl, narrowNamesAfterIfImpl}
 import codegen.ir_stmt_gen.{emitConditionToI1Impl, computeIfBranchWeightMetadataForStatementImpl, finalizeConditionalEndBlockImpl, emitIfLetBindingStateImpl}
 import codegen.ir_stmt_select_plan.{planPairedAssignmentSelectIfImpl, planSingleArmSelectIfImpl}
 import codegen.ir_variable_gen.{findActiveVariableIndexImpl}
@@ -153,10 +153,17 @@ fun generateIfStatementState(ctx: CodegenLoweringContext,
     if constantResult.branchesEliminated != branchesEliminated {
         return constantResult
     }
-    let selectResult = tryEmitSelectOptimizedIfStatementState(ctx, output,
-        stmt, varNames, varRegs, varTypes, branchesEliminated)
-    if selectResult.branchesEliminated != branchesEliminated {
-        return selectResult
+    // FEL-3121: a null test narrows `T?` locals in the guarded branch. The
+    // select shortcut evaluates both arms unconditionally, so it is not used
+    // when the condition narrows anything.
+    let narrowTrue = narrowNamesWhenTrueImpl(stmt.condition)
+    let narrowFalse = narrowNamesWhenFalseImpl(stmt.condition)
+    if narrowTrue.length() == 0 and narrowFalse.length() == 0 {
+        let selectResult = tryEmitSelectOptimizedIfStatementState(ctx, output,
+            stmt, varNames, varRegs, varTypes, branchesEliminated)
+        if selectResult.branchesEliminated != branchesEliminated {
+            return selectResult
+        }
     }
 
     let condReg = lowerExpression(ctx, stmt.condition)
@@ -171,7 +178,11 @@ fun generateIfStatementState(ctx: CodegenLoweringContext,
     let moveState = getCurrentFunctionEmissionStateImpl()
     let beforeMovedNames = moveState.movedVarNames
     let beforeMovedCount = moveState.movedVarCount
+    let savedNarrowCount = getBoundedActiveVarCountWithGlobalStateImpl(varNames)
+    let _ = bindNarrowedNamesWithGlobalStateImpl(output, getFeatureRegBoxImpl(),
+        varNames, varRegs, varTypes, narrowTrue, stmt.line, stmt.column, "t")
     lowerBlock(ctx, stmt.thenBranch)
+    setActiveVarCountWithGlobalStateImpl(savedNarrowCount)
     let thenTerminated = getBlockTerminatedWithGlobalStateImpl()
     let thenMovedNames = moveState.movedVarNames
     let thenMovedCount = moveState.movedVarCount
@@ -181,7 +192,11 @@ fun generateIfStatementState(ctx: CodegenLoweringContext,
     setBlockTerminatedWithGlobalStateImpl(false)
     restoreMovedVariablesImpl(moveState, beforeMovedNames, beforeMovedCount)
     if hasElseBranch {
+        let _ = bindNarrowedNamesWithGlobalStateImpl(output,
+            getFeatureRegBoxImpl(), varNames, varRegs, varTypes, narrowFalse,
+            stmt.line, stmt.column, "e")
         lowerBlock(ctx, stmt.elseBranch)
+        setActiveVarCountWithGlobalStateImpl(savedNarrowCount)
     }
     let elseTerminated = getBlockTerminatedWithGlobalStateImpl()
     let elseMovedNames = moveState.movedVarNames
@@ -203,6 +218,11 @@ fun generateIfStatementState(ctx: CodegenLoweringContext,
         hasElseBranch and thenTerminated and elseTerminated
     if not allBranchesTerminated {
         output.append(branching.endLabel + ":\n")
+        // `if x == null { return }` narrows x for the rest of the block.
+        let afterNames = narrowNamesAfterIfImpl(stmt, narrowTrue, narrowFalse)
+        let _ = bindNarrowedNamesWithGlobalStateImpl(output,
+            getFeatureRegBoxImpl(), varNames, varRegs, varTypes, afterNames,
+            stmt.line, stmt.column, "a")
     }
     setBlockTerminatedWithGlobalStateImpl(allBranchesTerminated)
     return IfStatementDriverResult.new(branchesEliminated)

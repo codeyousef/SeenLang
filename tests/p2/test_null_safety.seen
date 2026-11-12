@@ -1,5 +1,144 @@
+// Null safety (FEL-3121). Class handles never hold null; `T?` values may and
+// must be checked before use. This test exercises the accepted forms: smart
+// casts after `!= null`, `== null` with an early return and `while != null`,
+// `?.` and `?:`, passing a checked value as a T, and the Option API. The
+// rejected forms and the run-time trap are covered by
+// tests/misc_root_tests/seen_safety_defaults_contract.sh.
+
+class Leaf {
+    var weight: Int
+    var label: String
+
+    fun doubled() r: Int {
+        return this.weight * 2
+    }
+}
+
+class Link {
+    var value: Int
+    var next: Link?
+}
+
+class Holder {
+    var primary: Leaf
+    var spare: Leaf?
+
+    fun spareWeight() r: Int {
+        let spare = this.spare
+        if spare == null {
+            return -1
+        }
+        return spare.weight
+    }
+}
+
+fun maybeLeaf(weight: Int) r: Leaf? {
+    if weight > 0 {
+        return Leaf{ weight: weight, label: "leaf" }
+    }
+    return null
+}
+
+fun weightOf(leaf: Leaf) r: Int {
+    return leaf.weight
+}
+
+fun chainLength(head: Link?) r: Int {
+    var count = 0
+    var cursor = head
+    while cursor != null {
+        count = count + 1
+        cursor = cursor.next
+    }
+    return count
+}
+
+fun chainSum(head: Link?) r: Int {
+    var total = 0
+    var cursor = head
+    while cursor != null {
+        total = total + cursor.value
+        cursor = cursor.next
+    }
+    return total
+}
+
 fun main() r: Int {
-    var x = 42
+    var failures = 0
+    let weights = Array<Int>()
+    weights.push(21)
+    weights.push(0)
+
+    // A fresh object is never null.
+    let fresh = Leaf{ weight: 4, label: "fresh" }
+    if fresh.weight != 4 or fresh.doubled() != 8 or fresh.label != "fresh" {
+        println("FAIL: fresh handle")
+        failures = failures + 1
+    }
+
+    // Smart cast after a null comparison.
+    let present = maybeLeaf(weights[0])
+    if present != null {
+        if present.doubled() != 42 or weightOf(present) != 21 {
+            println("FAIL: smart cast")
+            failures = failures + 1
+        }
+    } else {
+        println("FAIL: present value compared equal to null")
+        failures = failures + 1
+    }
+    let absent = maybeLeaf(weights[1])
+    if absent != null {
+        println("FAIL: absent value compared unequal to null")
+        failures = failures + 1
+    }
+
+    // `?.` and `?:`.
+    if (absent?.weight ?: -5) != -5 {
+        println("FAIL: safe access on null")
+        failures = failures + 1
+    }
+    let fallback = absent ?: fresh
+    if fallback.weight != 4 {
+        println("FAIL: elvis fallback")
+        failures = failures + 1
+    }
+
+    // Null-terminated chains end on the null link.
+    let third = Link{ value: 30, next: null }
+    let second = Link{ value: 20, next: third }
+    let first = Link{ value: 10, next: second }
+    if chainLength(first) != 3 or chainSum(first) != 60 {
+        println("FAIL: chain traversal")
+        failures = failures + 1
+    }
+    if chainLength(null) != 0 {
+        println("FAIL: empty chain")
+        failures = failures + 1
+    }
+
+    // A null field is observable without being dereferenced.
+    let partial = Holder{ primary: fresh, spare: null }
+    let full = Holder{ primary: fresh, spare: present }
+    if partial.spareWeight() != -1 or full.spareWeight() != 21 {
+        println("FAIL: guarded field")
+        failures = failures + 1
+    }
+    if partial.primary.weight != 4 {
+        println("FAIL: nested field")
+        failures = failures + 1
+    }
+
+    // The Option API still works on `T?`.
+    if absent.isSome() or present.isNone() {
+        println("FAIL: option api")
+        failures = failures + 1
+    }
+
+    if failures != 0 {
+        println("FAIL: null_safety")
+        return 1
+    }
     println("PASS: null_safety")
     return 0
 }

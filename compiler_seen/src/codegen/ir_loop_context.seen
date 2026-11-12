@@ -4,7 +4,7 @@ Extracted from ir_control_flow.seen / ir_optimization.seen for FEL-5 SRP.
 ///
 
 import str.string.{StringBuilder}
-import codegen.ir_optimization.{parseIntManual, selectSimdWidth}
+import codegen.ir_optimization.{parseIntManual, selectSimdWidth, fpFastGlobalEnabledImpl}
 import codegen.ir_codegen_state.{FunctionLoweringOptions}
 
 fun ensureLoopContextStringBoxValue(box: Array<String>) r: Void {
@@ -116,8 +116,18 @@ fun emitLoopMetadataImpl(output: StringBuilder, options: FunctionLoweringOptions
         vecWidth = vecWidth / 2
         if vecWidth < 2 { vecWidth = 2 }
     }
-    output.append("!200 = !{!\"llvm.loop.vectorize.enable\", i1 true}\n")
-    output.append("!201 = !{!\"llvm.loop.vectorize.width\", i32 " + vecWidth.toString() + "}\n")
+    // A forced vectorize hint or an explicit width lets LLVM reorder
+    // floating-point reductions exactly as fast-math does. Under strict
+    // IEEE semantics the loops keep neutral nodes and LLVM vectorizes only
+    // what is legal without reordering.
+    let forceVectorize = fpFastGlobalEnabledImpl()
+    if forceVectorize {
+        output.append("!200 = !{!\"llvm.loop.vectorize.enable\", i1 true}\n")
+        output.append("!201 = !{!\"llvm.loop.vectorize.width\", i32 " + vecWidth.toString() + "}\n")
+    } else {
+        output.append("!200 = !{!\"seen.loop.vectorize.auto\"}\n")
+        output.append("!201 = !{!\"seen.loop.vectorize.auto.width\"}\n")
+    }
     output.append("!199 = !{!\"llvm.loop.vectorize.enable\", i1 false}\n")
     if unrollCnt > 0 {
         output.append("!198 = !{!\"llvm.loop.unroll.count\", i32 " + unrollCnt.toString() + "}\n")
@@ -133,7 +143,11 @@ fun emitLoopMetadataImpl(output: StringBuilder, options: FunctionLoweringOptions
     let lbrace = "{"
     output.append("!188 = !" + lbrace + "i64 0, i64 2147483648}\n")
     let wideVecWidth = vecWidth * 2
-    output.append("!191 = !{!\"llvm.loop.vectorize.width\", i32 " + wideVecWidth.toString() + "}\n")
+    if forceVectorize {
+        output.append("!191 = !{!\"llvm.loop.vectorize.width\", i32 " + wideVecWidth.toString() + "}\n")
+    } else {
+        output.append("!191 = !{!\"seen.loop.vectorize.auto.wide\"}\n")
+    }
     var nextTileNodeId = blockBox[0] + 302
     let maxMeta = blockBox[0]
     var reductionFlags = ""

@@ -66,6 +66,16 @@ fun optionStoreInnerIsClassCoreImpl(innerType: String,
     return 0
 }
 
+// The null literal (parsed as the name `null`) lowers to the constant 0; an
+// integer literal 0 is a value and becomes Some(0).
+fun optionStoreValueIsNullCoreImpl(valueReg: String, valueKind: String)
+    r: Bool {
+
+    if valueReg == "null" { return true }
+    if valueReg != "0" { return false }
+    return valueKind != "Literal"
+}
+
 fun coerceOptionStoreValueCoreImpl(output: StringBuilder, regBox: Array<Int>,
     targetSeenType: String, sourceSeenType: String, valueReg: String, valueKind: String,
     structNames: Array<String>) r: String {
@@ -74,11 +84,14 @@ fun coerceOptionStoreValueCoreImpl(output: StringBuilder, regBox: Array<Int>,
     if innerType == "" {
         return valueReg
     }
+    // FEL-3121: one representation rule for `T?`. A null literal stored into
+    // a `T?` slot becomes a None box, whatever type inference gave the
+    // literal; reads also treat a zero handle as null.
+    if optionStoreValueIsNullCoreImpl(valueReg, valueKind) {
+        return emitNoneConstructorImpl(output, regBox)
+    }
     if optionStoreSourceAlreadyWrappedCoreImpl(targetSeenType, sourceSeenType) {
         return valueReg
-    }
-    if valueReg == "0" or valueReg == "null" {
-        return emitNoneConstructorImpl(output, regBox)
     }
     if sourceSeenType == "" or sourceSeenType == "Unknown" {
         return valueReg

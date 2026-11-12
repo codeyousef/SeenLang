@@ -102,6 +102,8 @@ bash -n \
     tests/misc_root_tests/seen_v019_float_codegen_contract.sh \
     tests/misc_root_tests/seen_native_lto_features_contract.sh \
     tests/misc_root_tests/seen_no_fork_serial_memory_contract.sh \
+    tests/misc_root_tests/seen_safety_defaults_contract.sh \
+    tests/misc_root_tests/seen_float_strict_contract.sh \
     tests/misc_root_tests/seen_result_aggregate_array_data_contract.sh \
     tests/misc_root_tests/seen_result_scalar_payload_contract.sh \
     tests/misc_root_tests/seen_inf_simd_a.sh \

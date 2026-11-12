@@ -649,6 +649,51 @@ Foundations**.
   declaration marked `@safe` is called like any Seen function, and a
   pointer-taking one gets a safe wrapper (`@safe` on a pointer signature is
   `E_UNSAFE_SAFE_DECLARATION`). See `docs/migration/unsafe-enforcement.md`.
+- **Null dereferences stop the program by default (FEL-3121).** Reading or
+  writing a field, calling a method, or indexing through a `null` object handle
+  now prints `PANIC: null dereference: <kind> on a null object at
+  <file>:<line>` and aborts, instead of reading invalid memory. Before this
+  release the check needed `--null-safety`, and that flag emitted nothing. The
+  check is a compare and a branch to a cold block and is removed where the
+  handle is proven non-null. It has no opt-out; `--null-safety` is accepted
+  and ignored.
+- **Integer arithmetic is defined for every input (FEL-3121).** `+`, `-`, `*`,
+  unary `-` and `abs()` wrap in two's complement in every profile; the compiler
+  no longer marks user loop counters, negation, `abs()` or folded constant
+  multiplications as non-overflowing, which let the optimizer assume overflow
+  never happened. Division and remainder by zero print `PANIC: integer division
+  by zero at <file>:<line>` and abort, and the minimum integer divided by `-1`
+  wraps. `--panic-on-overflow` remains the trapping mode and now also covers
+  loop counters.
+- **Floating point is strict IEEE 754 by default.** The compiler used to mark
+  every floating-point operation `fast`, fuse `a * b + c`, and pass
+  `-fp-contract=fast` to code generation, so results could differ from Rust,
+  C++ and Zig and NaN, infinity and signed zero were not reliable. Operations
+  now carry no fast-math flags and are not fused, in every profile. `x + 0.0`,
+  `x * 0.0` and `0.0 - x` are no longer simplified. Numeric results of
+  existing programs can change in the last bits, and loops that relied on
+  reassociation to vectorize a floating-point sum run slower. Add `@fast_math`
+  to a function, or pass `--fast-math` for a whole program, to get the old
+  behaviour.
+- `--panic-on-overflow` works again: it produced IR the optimizer rejected.
+- **Null is checked at compile time.** A class type `T` no longer accepts
+  `null`; only `T?` does (`E_NULL_NOT_ALLOWED` for `null` assigned, returned,
+  passed or stored as a `T`). A `T?` must be checked before it is used as a
+  `T` (`E_NULLABLE_UNCHECKED`, for locals, parameters, fields and call
+  results). `if x != null`, `if x == null { return }` and `while x != null`
+  smart-cast a `T?` local or parameter, and `x?.field` and `x ?: fallback`
+  now work on `T?` values (they used to read the Option box as the object).
+  Passing a `T` to a `T?` parameter, assigning it to a `T?` local or storing
+  it in a `T?` field now boxes it; before, the raw handle was stored and read
+  back as a box.
+- **Definite assignment.** Reading a local of any type on a path where it may
+  not have been assigned is a compile error (`E_UNINITIALIZED_READ`). The
+  analysis covers branches, loops, early exits, `try`/`catch` and
+  short-circuit operators.
+- `--panic-on-overflow` now also traps on unary minus, `abs()`, out-of-range
+  shift counts and overflow of fixed-width integers (`Int8` ... `UInt64`).
+  Without the flag, shift counts are reduced to the operand width instead of
+  producing an undefined result.
 - Queue version-branch CI behind its active run so publishing acceptance fixes
   preserves the verification already underway. Explicit `[replace-ci]` repair
   commits can replace a run with a proven obsolete configuration.

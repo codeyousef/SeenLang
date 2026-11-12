@@ -2,10 +2,12 @@
 
 import parser.real_parser.{BlockNode, StatementNode, ParserExpressionNode}
 import trace.{traceGen}
-import codegen.ir_codegen_global_state.{findStructWithGlobalStateImpl, appendCollectedDeclarationWithGlobalStateImpl}
+import codegen.ir_codegen_global_state.{findStructWithGlobalStateImpl, appendCollectedDeclarationWithGlobalStateImpl, getPreAllocatedVarsWithGlobalStateImpl, getPreAllocatedTypesWithGlobalStateImpl, narrowPayloadTypeImpl}
+import codegen.ir_codegen_type_state.{isClassTypeState}
+import codegen.ir_optimization.{narrowNamesWhenTrueImpl, narrowNamesWhenFalseImpl, narrowNamesAfterIfImpl, narrowSlotNameImpl, narrowReceiverNameImpl, narrowRewriteStatementsImpl, safetyMigratedModuleImpl}
 import codegen.ir_type_mapping.{normalizeDeclaredTypeNodeImpl}
 import codegen.ir_expr_type_driver.{inferExpressionTypeState, resolveLiteralMethodReceiverTypeState}
-import codegen.ir_field_lookup_state.{getMethodReturnTypeState}
+import codegen.ir_field_lookup_state.{getMethodReturnTypeState, getSeenFieldTypeState}
 import codegen.ir_infer_type.{inferStaticFactoryMethodTypeImpl}
 import codegen.ir_local_type_leaf_driver.{findVarTypeState}
 import codegen.ir_stmt_decl.{shouldInferDeclarationInitializerTypeImpl, resolveDeclarationBaseTypeImpl, resolveLetStatementTypeImpl, classifyCollectedStatementKindImpl, shouldTraceCollectedDeclarationTypeImpl, resolveCollectedForInElementTypeImpl, buildForInIndexNameImpl}
@@ -81,8 +83,88 @@ fun collectVariableDeclarationsState(block: BlockNode, varNames: Array<String>,
     while i < block.statements.length() {
         let stmt = block.statements[i]
         collectStmtVarsState(stmt, varNames, varTypes, stringConstants)
+        if stmt.kind == "If" {
+            // `if x == null { return }`: x stays narrowed for the rest of
+            // this block.
+            let afterNames = narrowNamesAfterIfImpl(stmt,
+                narrowNamesWhenTrueImpl(stmt.condition),
+                narrowNamesWhenFalseImpl(stmt.condition))
+            reserveNarrowedSitesState(afterNames, stmt.line, stmt.column, "a",
+                block, i + 1, varNames, varTypes)
+        }
         i = i + 1
     }
+}
+
+// FEL-3121: type of a name as the pre-scan sees it (latest collected local,
+// then the visible bindings such as parameters).
+fun narrowScanTypeOfState(name: String, varNames: Array<String>,
+    varTypes: Array<String>) r: String {
+
+    let collectedNames = getPreAllocatedVarsWithGlobalStateImpl()
+    let collectedTypes = getPreAllocatedTypesWithGlobalStateImpl()
+    var i = collectedNames.length() - 1
+    while i >= 0 {
+        if collectedNames[i] == name and i < collectedTypes.length() {
+            return collectedTypes[i]
+        }
+        i = i - 1
+    }
+    return findVarTypeState(varNames, varTypes, name)
+}
+
+// Reserve the slot for each narrowed `T?` local whose payload is a class
+// handle, and rename its receivers in the region that the check guards.
+fun reserveNarrowedSitesState(names: Array<String>, line: Int, column: Int,
+    tag: String, region: BlockNode, start: Int, varNames: Array<String>,
+    varTypes: Array<String>) r: Void {
+
+    // Smart casts are a 0.23 language rule: modules that are not migrated
+    // keep their previous lowering.
+    if not safetyMigratedModuleImpl() { return }
+    var i = 0
+    while i < names.length() {
+        let name = names[i]
+        let payload = narrowPayloadTypeImpl(narrowScanTypeOfState(name,
+            varNames, varTypes))
+        if payload != "" and isClassTypeState(payload) {
+            appendCollectedDeclarationWithGlobalStateImpl(
+                narrowSlotNameImpl(name, line, column, tag), "Int")
+            appendCollectedDeclarationWithGlobalStateImpl(
+                narrowReceiverNameImpl(name), payload)
+            let _ = narrowRewriteStatementsImpl(region, start, name,
+                narrowReceiverNameImpl(name), narrowPayloadMembersState(payload))
+        }
+        i = i + 1
+    }
+}
+
+// Option member names that the payload class also declares; on a smart-cast
+// receiver they mean the class member.
+fun narrowPayloadMembersState(payload: String) r: Array<String> {
+    let members = Array<String>()
+    let candidates = Array<String>()
+    candidates.push("value")
+    candidates.push("hasValue")
+    candidates.push("isSome")
+    candidates.push("isNone")
+    candidates.push("unwrap")
+    candidates.push("expect")
+    candidates.push("unwrapOr")
+    candidates.push("free")
+    candidates.push("map")
+    candidates.push("toString")
+    candidates.push("clone")
+    var i = 0
+    while i < candidates.length() {
+        let candidate = candidates[i]
+        if getSeenFieldTypeState(payload, candidate) != "" or
+            getMethodReturnTypeState(payload, candidate) != "" {
+            members.push(candidate)
+        }
+        i = i + 1
+    }
+    return members
 }
 
 fun collectStmtVarsState(stmt: StatementNode, varNames: Array<String>,
@@ -108,12 +190,25 @@ fun collectStmtVarsState(stmt: StatementNode, varNames: Array<String>,
             varType)
     }
     if collectedStmtKind == 2 {
+        reserveNarrowedSitesState(narrowNamesWhenTrueImpl(stmt.condition),
+            stmt.line, stmt.column, "t", stmt.thenBranch, 0, varNames,
+            varTypes)
         collectVariableDeclarationsState(stmt.thenBranch, varNames, varTypes,
             stringConstants)
+        if stmt.elseBranch.statements.length() > 0 {
+            reserveNarrowedSitesState(narrowNamesWhenFalseImpl(stmt.condition),
+                stmt.line, stmt.column, "e", stmt.elseBranch, 0, varNames,
+                varTypes)
+        }
         collectVariableDeclarationsState(stmt.elseBranch, varNames, varTypes,
             stringConstants)
     }
     if collectedStmtKind == 3 {
+        if stmt.kind == "While" {
+            reserveNarrowedSitesState(narrowNamesWhenTrueImpl(
+                stmt.loopCondition), stmt.line, stmt.column, "w",
+                stmt.loopBody, 0, varNames, varTypes)
+        }
         collectVariableDeclarationsState(stmt.loopBody, varNames, varTypes,
             stringConstants)
     }

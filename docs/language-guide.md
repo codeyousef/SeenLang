@@ -34,6 +34,21 @@ var count = 0
 count = count + 1
 ```
 
+### Declared without an initializer
+
+```seen
+var total: Int
+total = 4
+println(total.toString())
+```
+
+A local declared without an initializer must be assigned on every path before
+it is read; reading it where some path leaves it unassigned is a compile error
+(`E_UNINITIALIZED_READ`). The analysis follows `if`/`else`, loops (a `while`
+body may run zero times; `while true` continues only through `break`), early
+`return`/`throw`/`break`/`continue`, `try`/`catch`, and the short-circuit
+operators (an assignment on the right of `and`/`or` may not happen).
+
 ### Value binding (`val`)
 
 ```seen
@@ -493,6 +508,77 @@ if let n = name {
 }
 ```
 
+### Null is checked at compile time
+
+A class type `T` never holds `null`; only `T?` does. Assigning, returning,
+passing or storing `null` where a `T` is expected is a compile error
+(`E_NULL_NOT_ALLOWED`):
+
+```seen
+var current: Node = null      // error: declare it as Node?
+var current: Node? = null     // ok
+```
+
+A `T?` must be checked before it is used as a `T`. Reading a field, calling
+a method or indexing through a `T?`, or passing, returning or binding it
+where a `T` is required, is a compile error (`E_NULLABLE_UNCHECKED`) unless
+the value has been checked:
+
+```seen
+fun total(head: Node?) r: Int {
+    var sum = 0
+    var cursor = head
+    while cursor != null {
+        sum = sum + cursor.value     // smart cast: cursor is a Node here
+        cursor = cursor.next
+    }
+    return sum
+}
+
+fun first(head: Node?) r: Int {
+    if head == null {
+        return -1
+    }
+    return head.value                // smart cast after the early return
+}
+```
+
+`if x != null`, `if x == null { return }` (also `break`, `continue`,
+`throw`) and `while x != null` smart-cast a `T?` local or parameter whose `T`
+is a class. Inside the checked region `x.field`, `x.method()`, `f(x)` for a
+`T` parameter, `let y: T = x` and `return x` use the checked value. The cast
+ends where `x` is assigned, and a loop that assigns `x` is not narrowed by an
+outer check. A `T?` field cannot be smart-cast (another reference may change
+it): copy it to a local first, or use `?.` and `?:`:
+
+```seen
+let spare = holder.spare
+if spare != null {
+    use(spare)
+}
+let weight = holder.spare?.weight ?: 0
+let node = maybeNode ?: fallbackNode
+```
+
+A `T` is accepted wherever a `T?` is expected. The `Option` methods
+(`isSome()`, `isNone()`, `unwrap()`, `unwrapOr(...)`, `expect(...)`) remain
+available on a `T?`.
+
+### Null dereference at run time
+
+Code that is not checked at compile time can still hold a null handle. Every
+field access, method call and array index checks the handle, and a null one
+stops the program with the source location instead of reading invalid
+memory:
+
+```text
+PANIC: null dereference: field access on a null object at account.seen:24
+```
+
+The check is a compare and a branch to a cold block; the optimizer removes it
+where the handle is known to be non-null and hoists it out of loops where the
+handle does not change.
+
 ## Result Types
 
 ### Result<T, E>
@@ -644,6 +730,44 @@ Inclusive `..=` syntax is not currently accepted by the parser.
 ### Arithmetic
 
 `+`, `-`, `*`, `/`, `%`
+
+Integer arithmetic is defined for every input. `+`, `-`, `*`, unary `-` and
+`abs()` wrap in two's complement on overflow, in every build profile:
+`9223372036854775807 + 1` is `-9223372036854775808`. Division and remainder by
+zero stop the program (`PANIC: integer division by zero at file.seen:LINE`),
+and the one overflowing quotient, the minimum integer divided by `-1`, wraps to
+the minimum integer with remainder `0`.
+
+Shift counts are reduced to the operand width (`x << 70` on an `Int` shifts
+by 6), so a shift never has an undefined result.
+
+Compile with `--panic-on-overflow` to stop the program on overflow instead of
+wrapping: `+`, `-`, `*`, unary minus and `abs()` on every integer type
+including the fixed-width ones (`Int8` ... `UInt64`), and shift counts outside
+`0` up to the operand width minus one.
+
+Floating-point arithmetic is strict IEEE 754 in every build profile, the same
+as Rust: operations are evaluated in source order, NaN, infinities and signed
+zero behave as the standard says, and `a * b + c` is rounded twice (it is not
+fused into one multiply-add). Put `@fast_math` on a function to let the
+optimizer reassociate, fuse and assume finite values inside that function
+only:
+
+```seen
+@fast_math
+fun dot(a: Array<Float>, b: Array<Float>) r: Float {
+    var total = 0.0
+    var i = 0
+    while i < a.length() {
+        total = total + a[i] * b[i]
+        i = i + 1
+    }
+    return total
+}
+```
+
+`--fast-math` applies the same relaxation to a whole program. Neither changes
+memory safety; both change numeric results.
 
 ### Comparison
 

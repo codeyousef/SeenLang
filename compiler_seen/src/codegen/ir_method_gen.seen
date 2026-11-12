@@ -4,7 +4,7 @@ Extracted from llvm_ir_gen.seen generateMethodCall() to follow SRP
 Each impl function returns a result register string, or "" for fallthrough
 ///
 
-import codegen.ir_optimization.{getNextRegFn}
+import codegen.ir_optimization.{getNextRegFn, safetyDefinedArithmeticImpl, fpFlagsImpl, safetyPanicOnOverflowImpl, emitOverflowTrapImpl}
 import str.string.{StringBuilder}
 import codegen.ir_literal_gen.{normalizeDoubleLiteralForLlvmImpl}
 
@@ -171,19 +171,27 @@ arg0Reg/arg1Reg: pre-generated argument registers (for min/max/clamp)
 fun emitNumericMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName: String, receiverReg: String, receiverType: String, arg0Reg: String, arg1Reg: String) r: String {
     // Int.abs() - branchless absolute value
     if methodName == "abs" and (receiverType == "Int" or receiverType == "") {
+        if safetyPanicOnOverflowImpl() {
+            let absBadReg = getNextRegFn(regBox)
+            output.append("  " + absBadReg + " = icmp eq i64 " + receiverReg +
+                ", -9223372036854775808\n")
+            emitOverflowTrapImpl(output, regBox, absBadReg, 5, receiverReg, "0")
+        }
         let shiftReg = getNextRegFn(regBox)
         output.append("  " + shiftReg + " = ashr i64 " + receiverReg + ", 63\n")
         let xorReg = getNextRegFn(regBox)
         output.append("  " + xorReg + " = xor i64 " + receiverReg + ", " + shiftReg + "\n")
         let resultReg = getNextRegFn(regBox)
-        output.append("  " + resultReg + " = sub nsw i64 " + xorReg + ", " + shiftReg + "\n")
+        var absSubOp = " = sub nsw i64 "
+        if safetyDefinedArithmeticImpl() { absSubOp = " = sub i64 " }
+        output.append("  " + resultReg + absSubOp + xorReg + ", " + shiftReg + "\n")
         return resultReg
     }
     // Float.abs()
     if methodName == "abs" and receiverType == "Float" {
         let resultReg = getNextRegFn(regBox)
         let doubleReceiverReg = normalizeDoubleLiteralForLlvmImpl(receiverReg)
-        output.append("  " + resultReg + " = call fast double @llvm.fabs.f64(double " + doubleReceiverReg + ")\n")
+        output.append("  " + resultReg + " = call " + fpFlagsImpl() + "double @llvm.fabs.f64(double " + doubleReceiverReg + ")\n")
         return resultReg
     }
     // Int.min(other)
@@ -199,7 +207,7 @@ fun emitNumericMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName:
         let resultReg = getNextRegFn(regBox)
         let doubleReceiverReg = normalizeDoubleLiteralForLlvmImpl(receiverReg)
         let doubleArg0Reg = normalizeDoubleLiteralForLlvmImpl(arg0Reg)
-        output.append("  " + resultReg + " = call fast double @llvm.minnum.f64(double " + doubleReceiverReg + ", double " + doubleArg0Reg + ")\n")
+        output.append("  " + resultReg + " = call " + fpFlagsImpl() + "double @llvm.minnum.f64(double " + doubleReceiverReg + ", double " + doubleArg0Reg + ")\n")
         return resultReg
     }
     // Int.max(other)
@@ -215,7 +223,7 @@ fun emitNumericMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName:
         let resultReg = getNextRegFn(regBox)
         let doubleReceiverReg = normalizeDoubleLiteralForLlvmImpl(receiverReg)
         let doubleArg0Reg = normalizeDoubleLiteralForLlvmImpl(arg0Reg)
-        output.append("  " + resultReg + " = call fast double @llvm.maxnum.f64(double " + doubleReceiverReg + ", double " + doubleArg0Reg + ")\n")
+        output.append("  " + resultReg + " = call " + fpFlagsImpl() + "double @llvm.maxnum.f64(double " + doubleReceiverReg + ", double " + doubleArg0Reg + ")\n")
         return resultReg
     }
     // Int.clamp(low, high)
@@ -234,28 +242,28 @@ fun emitNumericMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName:
     if methodName == "floor" and (receiverType == "Float" or receiverType == "") {
         let resultReg = getNextRegFn(regBox)
         let doubleReceiverReg = normalizeDoubleLiteralForLlvmImpl(receiverReg)
-        output.append("  " + resultReg + " = call fast double @llvm.floor.f64(double " + doubleReceiverReg + ")\n")
+        output.append("  " + resultReg + " = call " + fpFlagsImpl() + "double @llvm.floor.f64(double " + doubleReceiverReg + ")\n")
         return resultReg
     }
     // Float.ceil()
     if methodName == "ceil" and (receiverType == "Float" or receiverType == "") {
         let resultReg = getNextRegFn(regBox)
         let doubleReceiverReg = normalizeDoubleLiteralForLlvmImpl(receiverReg)
-        output.append("  " + resultReg + " = call fast double @llvm.ceil.f64(double " + doubleReceiverReg + ")\n")
+        output.append("  " + resultReg + " = call " + fpFlagsImpl() + "double @llvm.ceil.f64(double " + doubleReceiverReg + ")\n")
         return resultReg
     }
     // Float.round()
     if methodName == "round" and (receiverType == "Float" or receiverType == "") {
         let resultReg = getNextRegFn(regBox)
         let doubleReceiverReg = normalizeDoubleLiteralForLlvmImpl(receiverReg)
-        output.append("  " + resultReg + " = call fast double @llvm.round.f64(double " + doubleReceiverReg + ")\n")
+        output.append("  " + resultReg + " = call " + fpFlagsImpl() + "double @llvm.round.f64(double " + doubleReceiverReg + ")\n")
         return resultReg
     }
     // Float.sqrt()
     if methodName == "sqrt" and (receiverType == "Float" or receiverType == "") {
         let resultReg = getNextRegFn(regBox)
         let doubleReceiverReg = normalizeDoubleLiteralForLlvmImpl(receiverReg)
-        output.append("  " + resultReg + " = call fast double @llvm.sqrt.f64(double " + doubleReceiverReg + ")\n")
+        output.append("  " + resultReg + " = call " + fpFlagsImpl() + "double @llvm.sqrt.f64(double " + doubleReceiverReg + ")\n")
         return resultReg
     }
     // Float.isNaN() - NaN != NaN (must NOT use fast flag)
