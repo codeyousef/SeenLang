@@ -31,26 +31,6 @@ class Room {
     var exits: Array<Room>
 }
 
-// Depth-first walk over the cyclic graph with an explicit work list.
-fun countReachable(start: Room) r: Int {
-    var count = 0
-    let work = Array<Room>()
-    work.push(start)
-    while work.length() > 0 {
-        let room = work.pop()
-        if room.visited == 0 {
-            room.visited = 1
-            count = count + 1
-            var i = 0
-            while i < room.exits.length() {
-                work.push(room.exits[i])
-                i = i + 1
-            }
-        }
-    }
-    return count
-}
-
 // A ring of `size` rooms where each room links its two neighbours and the
 // first room, plus a self loop on room 0: every room is aliased at least
 // three times and the graph is full of cycles.
@@ -75,7 +55,23 @@ fun ringReach(size: Int) r: Int {
         }
         let first = rooms[0]
         first.exits.push(first)
-        reached = countReachable(first)
+        // Depth-first walk with an explicit work list. The walk stays inside
+        // the region: the work list holds aliases of region values, which only
+        // region-bound storage may do without links (design R2).
+        let work = Array<Room>()
+        work.push(first)
+        while work.length() > 0 {
+            let room = work.pop()
+            if room.visited == 0 {
+                room.visited = 1
+                reached = reached + 1
+                var k = 0
+                while k < room.exits.length() {
+                    work.push(room.exits[k])
+                    k = k + 1
+                }
+            }
+        }
     }
     return reached
 }
