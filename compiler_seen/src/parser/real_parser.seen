@@ -434,6 +434,88 @@ fun appendSafetyShapeOfBlock(block: BlockNode, out: StringBuilder) r: Void {
     }
 }
 
+fun parserStringArrayContains(values: Array<String>, value: String) r: Bool {
+    var i = 0
+    while i < values.length() {
+        if values[i] == value {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// Letters, digits, '_' and any byte of a multi-byte UTF-8 character.
+fun parserIsNameByte(b: Int) r: Bool {
+    if b >= 128 { return true }
+    if b >= 48 and b <= 57 { return true }
+    if b >= 65 and b <= 90 { return true }
+    if b >= 97 and b <= 122 { return true }
+    return b == 95
+}
+
+///
+Types every file can name without an import. Mirrors semanticIsBuiltinType and
+semanticBuiltinGenericArity in typechecker/semantic_registry.seen (the parser
+cannot import the typechecker). A receiver argument spelled like one of these
+is that type, never an implicit type parameter.
+///
+fun parserIsBuiltinTypeName(name: String) r: Bool {
+    if name == "Unit" or name == "Void" or name == "Never" or name == "Any" { return true }
+    if name == "Bool" or name == "Boolean" or name == "Char" { return true }
+    if name == "String" or name == "StringBuilder" { return true }
+    if name == "Int" or name == "UInt" or name == "Float" or name == "Byte" { return true }
+    if name == "Int8" or name == "Int16" or name == "Int32" or name == "Int64" { return true }
+    if name == "UInt8" or name == "UInt16" or name == "UInt32" or name == "UInt64" { return true }
+    if name == "Float32" or name == "Float64" { return true }
+    if name == "u8" or name == "u16" or name == "u32" or name == "u64" { return true }
+    if name == "i8" or name == "i16" or name == "i32" or name == "i64" { return true }
+    if name == "f32" or name == "f64" or name == "ptr" or name == "Ptr" { return true }
+    if name == "Array" or name == "List" or name == "Option" or name == "Optional" { return true }
+    if name == "Vec" or name == "Set" or name == "HashSet" or name == "Box" { return true }
+    if name == "Pointer" or name == "LinkedList" or name == "Buffer" { return true }
+    if name == "Result" or name == "Map" or name == "HashMap" or name == "Link" { return true }
+    if name == "Self" { return true }
+    return false
+}
+
+// Byte-wise Levenshtein distance, capped work for the typo hint.
+fun parserEditDistance(a: String, b: String) r: Int {
+    let la = a.length()
+    let lb = b.length()
+    if la > 64 or lb > 64 {
+        return 99
+    }
+    var previousRow = Array<Int>()
+    var j = 0
+    while j <= lb {
+        previousRow.push(j)
+        j = j + 1
+    }
+    var i = 1
+    while i <= la {
+        let currentRow = Array<Int>()
+        currentRow.push(i)
+        j = 1
+        while j <= lb {
+            var cost = 1
+            if a.byteAt(i - 1) == b.byteAt(j - 1) {
+                cost = 0
+            }
+            var best = previousRow[j] + 1
+            let insertCost = currentRow[j - 1] + 1
+            if insertCost < best { best = insertCost }
+            let replaceCost = previousRow[j - 1] + cost
+            if replaceCost < best { best = replaceCost }
+            currentRow.push(best)
+            j = j + 1
+        }
+        previousRow = currentRow
+        i = i + 1
+    }
+    return previousRow[lb]
+}
+
 // "borrow" or "ref" for `r: borrow T` / `r: ref T`, else "". The return
 // TypeNode itself never carries the prefix.
 fun functionReturnConvention(function: FunctionNode) r: String {
@@ -1662,6 +1744,7 @@ class RealParser {
 
         refineTopLevelGlobalTypes()
         // trace.toString())
+        resolveImplicitReceiverTypeParameters()
         return this.currentProgram
     }
 
@@ -1853,6 +1936,7 @@ class RealParser {
             advance()
         }
 
+        resolveImplicitReceiverTypeParameters()
         return this.currentProgram
     }
 
@@ -2049,12 +2133,335 @@ class RealParser {
         return kind == SeenTokenType.Dot.toString()
     }
 
-    fun skipReceiverTypeArgumentsIfPresent() r: Void {
-        if receiverTypeArgumentsFollowedByDot() {
-            let end = genericArgumentsEndOffset()
-            var offset = 0
-            while offset <= end { advance(); offset = offset + 1 }
+    ///
+    Bounded lookahead over an extension receiver's type arguments. Unlike
+    genericArgumentsEndOffset it also accepts bounds (Array<T: Ord + Eq>), which
+    are only meaningful in this position. Returns the offset of the closing
+    '>' or -1.
+    ///
+    fun receiverArgumentsEndOffset() r: Int {
+        if not checkToken(SeenTokenType.LessThan) { return -1 }
+        var depth = 0
+        var offset = 0
+        while offset < 256 {
+            let kind = peekTokenTypeStrAt(offset)
+            if kind == SeenTokenType.LessThan.toString() {
+                depth = depth + 1
+                if depth > 64 { return -1 }
+            } else if kind == SeenTokenType.GreaterThan.toString() {
+                depth = depth - 1
+            } else if kind == SeenTokenType.RightShift.toString() {
+                depth = depth - 2
+            } else {
+                var valid = kind == SeenTokenType.Identifier.toString()
+                if not valid and checkNameLikeTokenAt(offset) { valid = true }
+                if kind == SeenTokenType.IntegerLiteral.toString() { valid = true }
+                if kind == SeenTokenType.Comma.toString() { valid = true }
+                if kind == SeenTokenType.Dot.toString() { valid = true }
+                if kind == SeenTokenType.Multiply.toString() { valid = true }
+                if kind == SeenTokenType.KeywordConst.toString() { valid = true }
+                if kind == SeenTokenType.Colon.toString() { valid = true }
+                if kind == SeenTokenType.Plus.toString() { valid = true }
+                if not valid { return -1 }
+            }
+            if depth < 0 { return -1 }
+            if depth == 0 { return offset }
+            offset = offset + 1
         }
+        return -1
+    }
+
+    ///
+    Extension receiver type arguments: `fun Box<T>.get()`. Each top-level
+    argument that is a bare name, optionally with bounds, is recorded as an
+    internal receiver_type_argument decorator (arguments: name, modifier).
+    resolveImplicitReceiverTypeParameters decides at the end of the parse
+    which of them declare type parameters (design F10, safety-ergonomics 10.3).
+    ///
+    fun recordReceiverTypeArgumentsInto(decorators: Array<AnnotationNode>) r: Void {
+        let end = receiverArgumentsEndOffset()
+        if end < 0 {
+            return
+        }
+        if peekTokenTypeStrAt(end + 1) != SeenTokenType.Dot.toString() {
+            return
+        }
+        advance()
+        var offset = 1
+        var depth = 1
+        var argStart = true
+        while offset < end {
+            let kind = peekTokenTypeStrAt(0)
+            if depth == 1 and kind == SeenTokenType.Comma.toString() {
+                argStart = true
+                advance()
+                offset = offset + 1
+                continue
+            }
+            if depth == 1 and argStart and checkNameLikeToken() {
+                let nextKind = peekTokenTypeStrAt(1)
+                let closesArg = nextKind == SeenTokenType.Comma.toString() or
+                    nextKind == SeenTokenType.GreaterThan.toString() or
+                    nextKind == SeenTokenType.RightShift.toString()
+                if closesArg or nextKind == SeenTokenType.Colon.toString() {
+                    let argName = advance().getValue()
+                    offset = offset + 1
+                    var bounds = ""
+                    if checkToken(SeenTokenType.Colon) {
+                        advance()
+                        offset = offset + 1
+                        while offset < end and not checkToken(SeenTokenType.Comma) {
+                            if checkNameLikeToken() {
+                                if bounds != "" { bounds = bounds + "+" }
+                                bounds = bounds + advance().getValue()
+                            } else {
+                                advance()
+                            }
+                            offset = offset + 1
+                        }
+                    }
+                    var argModifier = ""
+                    if bounds != "" {
+                        argModifier = "bound:" + bounds
+                    }
+                    let receiverArg = AnnotationNode.new("receiver_type_argument")
+                    receiverArg.addArgument(argName)
+                    receiverArg.addArgument(argModifier)
+                    decorators.push(receiverArg)
+                    argStart = false
+                    continue
+                }
+            }
+            argStart = false
+            if kind == SeenTokenType.LessThan.toString() {
+                depth = depth + 1
+            }
+            if kind == SeenTokenType.GreaterThan.toString() {
+                depth = depth - 1
+            }
+            if kind == SeenTokenType.RightShift.toString() {
+                depth = depth - 2
+            }
+            advance()
+            offset = offset + 1
+        }
+        // closing '>'
+        advance()
+    }
+
+    // Type names the parser can see in this file: declarations and names
+    // imported by an explicit symbol list.
+    fun collectFileTypeNames(names: Array<String>) r: Void {
+        var i = 0
+        while i < this.currentProgram.items.length() {
+            let item = this.currentProgram.items[i]
+            if item.itemType == "Class" or item.itemType == "Enum" or item.itemType == "Data" {
+                names.push(item.name)
+            }
+            if item.itemType == "Import" {
+                var si = 0
+                while si < item.importSymbols.length() {
+                    let symbol = item.importSymbols[si]
+                    names.push(symbol.name)
+                    if symbol.alias != "" {
+                        names.push(symbol.alias)
+                    }
+                    si = si + 1
+                }
+            }
+            i = i + 1
+        }
+    }
+
+    ///
+    F10a: a receiver type argument that names no type visible in this file
+    declares a type parameter of the extension, as `T` inside `class Box<T>`.
+    The decision is made here, on the AST, so the checker and codegen read the
+    same generic_parameter decorators (checker results cannot reach codegen).
+    An implicit parameter used nowhere else in the function is most likely a
+    misspelt type and gets W_EXTENSION_TYPE_PARAMETER.
+    ///
+    fun resolveImplicitReceiverTypeParameters() r: Void {
+        let typeNames = Array<String>()
+        collectFileTypeNames(typeNames)
+        var i = 0
+        while i < this.currentProgram.items.length() {
+            let item = this.currentProgram.items[i]
+            if item.itemType == "Function" {
+                resolveImplicitReceiverTypeParametersOf(item.function, typeNames)
+            }
+            i = i + 1
+        }
+    }
+
+    fun resolveImplicitReceiverTypeParametersOf(function: FunctionNode,
+        typeNames: Array<String>) r: Void {
+        let declared = Array<String>()
+        var di = 0
+        while di < function.decorators.length() {
+            let decorator = function.decorators[di]
+            if decorator.name == "generic_parameter" and decorator.arguments.length() > 0 {
+                declared.push(decorator.arguments[0])
+            }
+            di = di + 1
+        }
+        let implicitNames = Array<String>()
+        let implicitModifiers = Array<String>()
+        di = 0
+        while di < function.decorators.length() {
+            let decorator = function.decorators[di]
+            if decorator.name == "receiver_type_argument" and decorator.arguments.length() > 1 {
+                let argName = decorator.arguments[0]
+                if not parserStringArrayContains(declared, argName) and
+                    not parserStringArrayContains(typeNames, argName) and
+                    not parserIsBuiltinTypeName(argName) {
+                    implicitNames.push(argName)
+                    implicitModifiers.push(decorator.arguments[1])
+                    declared.push(argName)
+                }
+            }
+            di = di + 1
+        }
+        if implicitNames.length() == 0 {
+            return
+        }
+        // Receiver parameters come first, as in `fun <T> Box<T>.map<U>`, so
+        // explicit type arguments at call sites bind in the same order.
+        let reordered = Array<AnnotationNode>()
+        var ni = 0
+        while ni < implicitNames.length() {
+            recordGenericParameterDecorator(reordered, implicitNames[ni],
+                implicitModifiers[ni])
+            ni = ni + 1
+        }
+        di = 0
+        while di < function.decorators.length() {
+            reordered.push(function.decorators[di])
+            di = di + 1
+        }
+        function.decorators = reordered
+        ni = 0
+        while ni < implicitNames.length() {
+            if not functionMentionsTypeName(function, implicitNames[ni]) {
+                let warning = AnnotationNode.new("parser_warning")
+                warning.addArgument("W_EXTENSION_TYPE_PARAMETER")
+                warning.addArgument(extensionTypeParameterMessage(implicitNames[ni], typeNames))
+                warning.addArgument(function.line.toString())
+                warning.addArgument(function.column.toString())
+                function.decorators.push(warning)
+            }
+            ni = ni + 1
+        }
+    }
+
+    fun extensionTypeParameterMessage(name: String, typeNames: Array<String>) r: String {
+        let tick = "`"
+        var message = tick + name + tick + " is not a type here, so it is a type parameter"
+        let suggestion = closestTypeName(name, typeNames)
+        if suggestion != "" {
+            return message + "; did you mean " + tick + suggestion + tick + "?"
+        }
+        return message + "; declare or import the type if one was meant"
+    }
+
+    fun closestTypeName(name: String, typeNames: Array<String>) r: String {
+        var best = ""
+        var bestDistance = 3
+        var i = 0
+        while i < typeNames.length() {
+            let distance = parserEditDistance(name, typeNames[i])
+            if distance < bestDistance {
+                best = typeNames[i]
+                bestDistance = distance
+            }
+            i = i + 1
+        }
+        return best
+    }
+
+    // True when typeName mentions name as a whole word, e.g. "Box<T>" has T.
+    fun typeTextMentionsName(typeName: String, name: String) r: Bool {
+        if name == "" or typeName.length() < name.length() {
+            return false
+        }
+        var start = 0
+        while start + name.length() <= typeName.length() {
+            let found = typeName.indexOf(name, start)
+            if found < 0 {
+                return false
+            }
+            let endPos = found + name.length()
+            var leftOk = found == 0
+            if not leftOk {
+                leftOk = not parserIsNameByte(typeName.byteAt(found - 1))
+            }
+            var rightOk = endPos == typeName.length()
+            if not rightOk {
+                rightOk = not parserIsNameByte(typeName.byteAt(endPos))
+            }
+            if leftOk and rightOk {
+                return true
+            }
+            start = found + 1
+        }
+        return false
+    }
+
+    fun functionMentionsTypeName(function: FunctionNode, name: String) r: Bool {
+        if typeTextMentionsName(function.returnType.typeName, name) {
+            return true
+        }
+        var pi = 0
+        while pi < function.params.length() {
+            if typeTextMentionsName(function.params[pi].paramType.typeName, name) {
+                return true
+            }
+            pi = pi + 1
+        }
+        var di = 0
+        while di < function.decorators.length() {
+            let decorator = function.decorators[di]
+            if decorator.name == "generic_parameter" and decorator.arguments.length() > 1 {
+                if typeTextMentionsName(decorator.arguments[1], name) {
+                    return true
+                }
+            }
+            di = di + 1
+        }
+        return blockMentionsTypeName(function.body, name)
+    }
+
+    fun blockMentionsTypeName(block: BlockNode, name: String) r: Bool {
+        var i = 0
+        while i < block.statements.length() {
+            let stmt = block.statements[i]
+            if typeTextMentionsName(stmt.variableType.typeName, name) { return true }
+            if expressionMentionsTypeName(stmt.initializer, name) { return true }
+            if expressionMentionsTypeName(stmt.expression, name) { return true }
+            if expressionMentionsTypeName(stmt.returnValue, name) { return true }
+            if blockMentionsTypeName(stmt.thenBranch, name) { return true }
+            if blockMentionsTypeName(stmt.elseBranch, name) { return true }
+            if blockMentionsTypeName(stmt.loopBody, name) { return true }
+            i = i + 1
+        }
+        return false
+    }
+
+    fun expressionMentionsTypeName(expr: ParserExpressionNode, name: String) r: Bool {
+        if typeTextMentionsName(expr.literalType, name) { return true }
+        if expr.kind == "Cast" and typeTextMentionsName(expr.literalValue, name) { return true }
+        if typeTextMentionsName(expr.callee, name) { return true }
+        var i = 0
+        while i < expr.operands.length() {
+            if expressionMentionsTypeName(expr.operands[i], name) { return true }
+            i = i + 1
+        }
+        i = 0
+        while i < expr.arguments.length() {
+            if expressionMentionsTypeName(expr.arguments[i], name) { return true }
+            i = i + 1
+        }
+        return false
     }
 
     fun skipFunctionBodyAndMarkDeclaration() r: Bool {
@@ -2843,7 +3250,7 @@ class RealParser {
         func.column = nameToken.getColumn()
         // Handle data type method syntax: fun TypeName.methodName() -> TypeName_methodName
         var funcName = nameToken.getValue()
-        skipReceiverTypeArgumentsIfPresent()
+        recordReceiverTypeArgumentsInto(func.decorators)
         if matchTokenStr(SeenTokenType.Dot) {
             let methodToken = consume(SeenTokenType.Identifier, "Expected method name after dot")
             funcName = funcName + "_" + methodToken.getValue()
@@ -2939,7 +3346,7 @@ class RealParser {
         this.lastFunction.column = nameToken.getColumn()
         // Handle data type method syntax: fun TypeName.methodName() -> TypeName_methodName
         var funcName = nameToken.getValue()
-        skipReceiverTypeArgumentsIfPresent()
+        recordReceiverTypeArgumentsInto(this.lastFunction.decorators)
         if matchTokenStr(SeenTokenType.Dot) {
             let methodToken = consume(SeenTokenType.Identifier, "Expected method name after dot")
             funcName = funcName + "_" + methodToken.getValue()
@@ -3048,7 +3455,7 @@ class RealParser {
         this.lastFunction.column = nameToken.getColumn()
 
         var funcName = nameToken.getValue()
-        skipReceiverTypeArgumentsIfPresent()
+        recordReceiverTypeArgumentsInto(this.lastFunction.decorators)
         if matchTokenStr(SeenTokenType.Dot) {
             let methodToken = consume(SeenTokenType.Identifier, "Expected method name after dot")
             funcName = funcName + "_" + methodToken.getValue()
@@ -4468,6 +4875,20 @@ class RealParser {
             }
         }
 
+        // Generic parameters in declaration order, including implicit
+        // receiver parameters (F10a): " generics=[T U]".
+        var genericText = ""
+        var gi = 0
+        while gi < fn.decorators.length() {
+            let genericNote = fn.decorators[gi]
+            if genericNote.name == "generic_parameter" and genericNote.arguments.length() > 0 {
+                genericText = genericText + " " + genericNote.arguments[0]
+            }
+            gi = gi + 1
+        }
+        if genericText != "" {
+            msg = msg + " generics=[" + genericText + " ]"
+        }
         // Safety syntax as recorded on the AST (docs/design/safety-syntax-ast.md)
         let receiverConvention = functionReceiverConvention(fn)
         if receiverConvention != "" {

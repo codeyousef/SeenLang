@@ -216,6 +216,39 @@ recognised the same way in every keyword language.
   always `kind == "VarExpr"` with `variableName == "null"`, as it has been
   for English.
 
+## 9a. Generic extension functions (F10, safety-ergonomics 10.3)
+
+- `fun Box<T>.get() r: T`: every top-level receiver type argument that is a
+  bare name (optionally with bounds, `Box<T: Ord + Eq>`) is recorded as an
+  internal `receiver_type_argument` decorator (arguments: name, modifier).
+- At the end of each parse, a receiver argument that names no type visible in
+  the file becomes a `generic_parameter` decorator, exactly the decorator
+  `fun <T> Box<T>.get()` produces. Visible means: a builtin type (the list in
+  `parserIsBuiltinTypeName`, mirroring `semanticIsBuiltinType` and
+  `semanticBuiltinGenericArity`), a class, enum or data type declared in the
+  file, or a name or alias in an explicit `import a.b.{Name}` list.
+- Implicit receiver parameters come first, then the function's own
+  (`fun Box<T>.map<U>` gives `T`, `U`), so call-site type arguments bind in
+  the same order as with `fun <T> Box<T>.map<U>`.
+- Read the generic names as before: `generic_parameter` decorators,
+  `genericParameterNameAt`. Nothing needs to look at
+  `receiver_type_argument`.
+- An implicit parameter mentioned nowhere else in the signature or body gets
+  the warning `W_EXTENSION_TYPE_PARAMETER` ("`Usr` is not a type here, so it
+  is a type parameter; did you mean `User`?", suggestion within edit distance
+  2). It is carried as an internal `parser_warning` decorator on the function
+  (code, message, line, column) and reported by the frontend.
+- `fun <T> Box<T>.get()` (F10b) was already accepted by the current parser;
+  only the frozen seed lacks it.
+
+Deviation from the design: 10.3 places the "is this a type in scope?"
+decision in the checker (`resolveSemanticTypeRef`). It is made in the parser
+instead because codegen instantiates generics from the same decorators and
+cannot see checker results (memory-safety-model section 1). The cost is that a
+type reachable only through a wildcard import or an unlisted prelude type
+would be read as a type parameter; Seen imports name their symbols, and the
+typo warning catches an unused misreading.
+
 ## 10. Initialiser shapes for the section 3.9 table
 
 The parser does not classify initialisers; work item S does. The expression
@@ -245,8 +278,9 @@ successful parse.
 `SEEN_TRACE_PARSER=1 seen check file.seen` prints one line per function and
 method. The safety facts are appended to it: `receiver=ref`, `returns=borrow`
 and `safety=[ ref:x for_ref:y region outside promote ]` (constructs in source
-order). `tests/misc_root_tests/seen_safety_syntax_contract.sh` asserts on
-these lines.
+order), and `generics=[ T U ]` when the function has generic parameters.
+`tests/misc_root_tests/seen_safety_syntax_contract.sh` asserts on these
+lines.
 
 ## 13. Known side effects and gaps
 
