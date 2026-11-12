@@ -1234,6 +1234,18 @@ fun bcPlace(bc: BorrowCheck, expression: ParserExpressionNode) r: String {
         return bcNamePlace(bc, name)
     }
     if kind == "MemberAccess" {
+        // A path that crosses a link is not a place of its root (design 3.6
+        // L3): the linked object's storage is guarded by the generation
+        // check and pins at run time, and an owned field read through a
+        // link cannot be bound (E_LINK_FIELD_BINDING).
+        if expression.operands.length() > 0 and
+            bcTypeBase(bcTypeOf(bc, expression.operands[0])) == "Link" {
+            return ""
+        }
+        if expression.literalValue != "" and
+            bcTypeBase(bcNameType(bc, expression.literalValue)) == "Link" {
+            return ""
+        }
         var base = ""
         if expression.literalValue != "" {
             base = bcNamePlace(bc, expression.literalValue)
