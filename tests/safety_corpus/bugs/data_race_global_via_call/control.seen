@@ -1,4 +1,7 @@
-// CONTROL: the function called from the workers touches no shared state.
+// CONTROL: the function called from the workers touches no shared state; the
+// global is updated once, by the main thread. A mutable global is only
+// reachable inside `unsafe` in 0.23.0, so the single-threaded update is
+// written there.
 var hits: Int = 0
 
 fun record(i: Int) r: Int {
@@ -9,7 +12,11 @@ fun main() r: Int {
     parallel_for i in 0..200000 {
         record(i)
     }
-    hits = hits + 200000
-    println("hits={hits}")
+    var total = 0
+    unsafe {
+        hits = hits + 200000
+        total = hits
+    }
+    println("hits={total}")
     return 0
 }

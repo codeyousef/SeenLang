@@ -1,49 +1,37 @@
-// SAFE: entity list where entities refer to each other. Each tick every
-// living entity damages its target and retargets when the target dies.
-class Entity {
-    var id: Int
-    var hp: Int
-    var attack: Int
-    var target: Entity
-}
+// SAFE: entity list where entities refer to each other through checked links.
+// Conventions and @linkable inferred (safety-ergonomics.md); class header and
+// the sized Array builder.
+// Adapted to the milestone C compiler: @linkable and link(...) written out
+// (inference of both is not implemented yet) and type annotations added
+// where the checker asks for them.
+@linkable
+class Entity(let id: Int, var hp: Int, var attack: Int, var target: Link<Entity>? = null)
 
-fun main() r: Int {
+fun main() {
     let n = 6
-    let entities = Array<Entity>()
-    var i = 0
-    while i < n {
-        entities.push(Entity{id: i, hp: 40 + i * 9, attack: 5 + (i * 4) % 7, target: null})
-        i = i + 1
+    let entities = Array<Entity>(n) { i -> Entity(i, 40 + i * 9, 5 + (i * 4) % 7) }
+    for i in 0..n {
+        entities[i].target = link(entities[(i + 2) % n])
     }
-    i = 0
-    while i < n {
-        entities[i].target = entities[(i + 2) % n]
-        i = i + 1
-    }
-
     var kills = 0
-    var tick = 0
-    while tick < 12 {
+    for tick in 0..12 {
         for e in entities {
-            if e.hp > 0 and e.target.hp > 0 {
-                e.target.hp = e.target.hp - e.attack
-                if e.target.hp <= 0 {
-                    kills = kills + 1
-                    e.attack = e.attack + 2
-                    e.target = e.target.target
+            if let t = e.target {
+                if e.hp > 0 and t.hp > 0 {
+                    t.hp -= e.attack
+                    if t.hp <= 0 {
+                        kills += 1
+                        e.attack += 2
+                        let next: Link<Entity>? = t.target
+                        e.target = next
+                    }
                 }
             }
         }
-        tick = tick + 1
     }
     var total = 0
     for e in entities {
-        total = total + (e.hp + 100) * (e.id + 1) + e.target.id
+        total += (e.hp + 100) * (e.id + 1) + (e.target?.id ?? 0)
     }
     println("checksum={total * 100 + kills}")
-    for e in entities {
-        e.free()
-    }
-    entities.free()
-    return 0
 }

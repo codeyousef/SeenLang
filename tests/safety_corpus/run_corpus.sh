@@ -3,10 +3,12 @@
 #
 # Compiles and runs every program under bugs/ and safe/ in Seen (three flag
 # modes) and Rust (rustc -O), classifies each result, and writes results.tsv
-# and results.md next to this script.
+# and results.md next to this script. results.md also compares the run with
+# baseline/results.tsv: the pre-safety compiler on the legacy_*.seen and
+# safe/*/legacy.seen sources, recorded at commit e6e15774.
 #
 # Usage:  tests/safety_corpus/run_corpus.sh [--only NAME_SUBSTRING] [--out DIR]
-# Env:    SEEN   Seen compiler binary (default: the 0.23.0-dev build below)
+# Env:    SEEN   Seen compiler binary (default: the integrated milestone C build below)
 #         RUSTC  Rust compiler (default /usr/bin/rustc)
 #
 # Every Seen compile runs inside the capped memory scope with a private /tmp;
@@ -16,7 +18,8 @@ set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 ROOT="$(cd "$SCRIPT_DIR/../.." && pwd -P)"
-SEEN="${SEEN:-/home/yousef/.codex/worktrees/seen-fel3111/.seen/agent-tools/seen-fel3110-dev}"
+SEEN="${SEEN:-/home/yousef/.codex/worktrees/seen-ms-integration-buildC/.seen/agent-tools/seen-integ-C}"
+BASE="$SCRIPT_DIR/baseline/results.tsv"
 RUSTC="${RUSTC:-/usr/bin/rustc}"
 WORK_REL=".seen/agent-tools/corpus/run"
 WORK="$ROOT/$WORK_REL"
@@ -293,9 +296,20 @@ counts() { # corpus language mode
         END { split("compile-rejected runtime-trapped silently-wrong crashed timeout passed compiler-error", o, " ");
               for (i = 1; i <= 7; i++) printf "%s%d", (i > 1 ? "\t" : ""), n[o[i]] + 0 }' "$TSV"
 }
-count_row() { # label corpus language mode
+count_row() { # label corpus language mode [tsv]
+    local saved=$TSV
+    [ -n "${5:-}" ] && TSV=$5
     IFS=$'\t' read -r a b c d e f g <<< "$(counts "$2" "$3" "$4")"
+    TSV=$saved
     echo "| $1 | $a | $b | $c | $d | $e | $f | $g |"
+}
+bcell() { # like cell, from the baseline file
+    if [ ! -f "$BASE" ]; then printf -- "-"; return; fi
+    local saved=$TSV; TSV=$BASE; cell "$@"; TSV=$saved
+}
+kloc() { # Kotlin LOC for a safe program, or -
+    local f="$SCRIPT_DIR/kotlin/$1/Main.kt"
+    if [ -f "$f" ]; then loc "$f"; else printf -- "-"; fi
 }
 
 {
@@ -317,6 +331,40 @@ count_row() { # label corpus language mode
     echo "- \`passed\`: safe corpus: exit 0 with the expected checksum; bug corpus: only when the source is marked \`// NOBUG:\` because the bug cannot be written in that language."
     echo "- \`compiler-error\`: the toolchain failed without a coded diagnostic (invalid IR, link error, internal error). Not a safety verdict."
     echo
+    if [ -f "$BASE" ]; then
+        echo "## Before and after"
+        echo
+        echo "Baseline: the pre-safety 0.23.0-dev compiler (\`seen-fel3110-dev\`) on the legacy sources (\`bugs/*/legacy_*.seen\`, \`safe/*/legacy.seen\`), from \`baseline/results.tsv\`. Now: this run, on the rewritten sources."
+        echo
+        echo "| Corpus / language / mode | compile-rejected | runtime-trapped | silently-wrong | crashed | timeout | passed | compiler-error |"
+        echo "|---|---|---|---|---|---|---|---|"
+        count_row "bugs: Seen default, baseline" bugs seen default "$BASE"
+        count_row "bugs: Seen default, now" bugs seen default
+        count_row "bugs: Seen sanitized, baseline" bugs seen sanitized "$BASE"
+        count_row "bugs: Seen sanitized, now" bugs seen sanitized
+        count_row "bugs: Rust" bugs rust natural
+        count_row "safe: Seen default, baseline" safe seen default "$BASE"
+        count_row "safe: Seen default, now" safe seen default
+        count_row "safe: Rust natural" safe rust natural
+        count_row "safe: Rust workaround" safe rust workaround
+        echo
+        echo "| Bug program | Seen default, baseline | Seen default, now | Seen sanitized, now | Rust | Seen control, now |"
+        echo "|---|---|---|---|---|---|"
+        for dir in "$SCRIPT_DIR"/bugs/*/; do
+            name=$(basename "$dir")
+            case "$name" in *"$ONLY"*) ;; *) continue ;; esac
+            echo "| $name | $(bcell bugs "$name" seen default) | $(cell bugs "$name" seen default) | $(cell bugs "$name" seen sanitized) | $(cell bugs "$name" rust natural) | $(cell bugs "$name" seen control) |"
+        done
+        echo
+        echo "| Safe program | Seen default, baseline | Seen default, now | Rust natural | Rust workaround |"
+        echo "|---|---|---|---|---|"
+        for dir in "$SCRIPT_DIR"/safe/*/; do
+            name=$(basename "$dir")
+            case "$name" in *"$ONLY"*) ;; *) continue ;; esac
+            echo "| $name | $(bcell safe "$name" seen default) | $(cell safe "$name" seen default) | $(cell safe "$name" rust natural) | $(cell safe "$name" rust workaround) |"
+        done
+        echo
+    fi
     echo "## Bug corpus: summary"
     echo
     echo "| Language / mode | compile-rejected | runtime-trapped | silently-wrong | crashed | timeout | passed | compiler-error |"
@@ -356,15 +404,15 @@ count_row() { # label corpus language mode
     echo
     echo "## Safe corpus: per program"
     echo
-    echo "Lines of code exclude blank lines and \`//\` comment lines."
+    echo "Lines of code exclude blank lines and \`//\` comment lines. \`LOC Seen\` is the measured \`main.seen\`; \`LOC Seen legacy\` is the pre-safety version; Kotlin sources are counted, not run (no Kotlin compiler on this host). \`conciseness.py\` gives convention-word and indirection counts."
     echo
-    echo "| Program | Seen default | Seen checked | Seen sanitized | Rust natural | Rust workaround | LOC Seen | LOC Rust natural | LOC Rust workaround |"
-    echo "|---|---|---|---|---|---|---|---|---|"
+    echo "| Program | Seen default | Seen checked | Seen sanitized | Rust natural | Rust workaround | LOC Seen | LOC Seen legacy | LOC Rust natural | LOC Rust workaround | LOC Kotlin |"
+    echo "|---|---|---|---|---|---|---|---|---|---|---|"
     for dir in "$SCRIPT_DIR"/safe/*/; do
         name=$(basename "$dir")
         case "$name" in *"$ONLY"*) ;; *) continue ;; esac
         wl="-"; [ -f "$dir/workaround.rs" ] && wl=$(loc "$dir/workaround.rs")
-        echo "| $name | $(cell safe "$name" seen default) | $(cell safe "$name" seen checked) | $(cell safe "$name" seen sanitized) | $(cell safe "$name" rust natural) | $(cell safe "$name" rust workaround) | $(loc "$dir/main.seen") | $(loc "$dir/main.rs") | $wl |"
+        echo "| $name | $(cell safe "$name" seen default) | $(cell safe "$name" seen checked) | $(cell safe "$name" seen sanitized) | $(cell safe "$name" rust natural) | $(cell safe "$name" rust workaround) | $(loc "$dir/main.seen") | $(loc "$dir/legacy.seen") | $(loc "$dir/main.rs") | $wl | $(kloc "$name") |"
     done
     echo
     echo "## Observed output and diagnostics"
@@ -376,24 +424,7 @@ count_row() { # label corpus language mode
     cat <<'NOTES'
 ## Notes on reading the tables
 
-- Each bug program contains one bug. Seen programs free what they allocate, so a `LeakSanitizer` report in `sanitized` mode means the leak is the bug under test.
-- `silently-wrong` in the bug corpus means "undetected", not "visibly corrupted". Rows marked `(same output as control)` printed exactly what the bug-free control prints; the memory error still executed.
-- Seen `sanitized` mode instruments the C runtime only. Class instances come from the runtime pool allocator, which AddressSanitizer does not see, so use-after-free and double free of class instances stay undetected in that mode; array storage is covered.
-- `double_free_last_object` is trapped by a pool accounting check that fires only when the pool's live byte count would go negative. `double_free` is the same bug with other objects alive, and is not detected.
-- `use_after_move_annotated`, `use_after_move_branch` and `use_after_move_loop` use a class annotated `@move`. `use_after_move_class` and `use_after_move_array` use unannotated types.
-- `dangling_return`: Seen has no references to stack slots. The Seen program returns an object that the function's own `defer` has released.
-- `data_race`, `data_race_global_via_call` and `send_non_thread_safe` use `parallel_for` in Seen and `std::thread` in Rust.
-- `leak_forgot_free` cannot be written in natural safe Rust (the buffer is dropped automatically); `main.rs` is marked `// NOBUG:` and counted as `passed`.
-- `int_overflow`: `rustc -O` disables overflow checks, so Rust wraps silently here; a debug build would panic.
-- `uninit_field`: Seen zero-fills omitted fields, so the read is deterministic but still undiagnosed.
-
-## What could not be expressed in Seen with this compiler
-
-- `use_after_region_block`: the documented `region name { }` block does not compile when the block allocates a class instance (the optimizer rejects the generated IR), so the control fails and the program yields no verdict. `use_after_region_handle` covers the runtime region API instead.
-- Links are declared with plain class types holding `null` (for example `var next: DNode`). Assigning to a field declared `T?` after construction stores a wrong value in this build, so `T?` fields are used only in `null_deref_optional_field`, where they are set in the constructor.
-- Capturing closures do not exist, and a non-capturing lambda passed as an argument returned 0 instead of its result. `safe/callback_mutating_state` therefore uses named functions and an explicit context object, which is closer to a Rust workaround than to the natural Rust closure version.
-- The documented `own` parameter modifier and `move` expression are not used: `let b = move a` is rejected as an unknown binding, and a field read through an `own` parameter returned the wrong field. Ownership transfer is written as a plain call.
-- `--panic-on-overflow` makes the optimizer reject the generated IR for any checked arithmetic, and `--warn-uninit` produced no diagnostic (see the single-flag probes).
+(written after the run)
 NOTES
 } > "$MD"
 
