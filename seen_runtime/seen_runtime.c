@@ -14039,19 +14039,6 @@ void seen_bounds_check(int64_t idx, int64_t len) {
     }
 }
 
-// Rule A4 (design 3.4): two exclusive element borrows of one array whose
-// indexes the compiler could not prove different. Weak so the link runtime
-// (seen_link.c, same message and signature) replaces it when present.
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((weak, noreturn, cold))
-#endif
-void seen_borrow_panic_overlap(int64_t first_index, int64_t second_index) {
-    fprintf(stderr, "PANIC: borrow.overlap: two exclusive element borrows name the same element (index %lld and index %lld)\n",
-            (long long)first_index, (long long)second_index);
-    fflush(stderr);
-    abort();
-}
-
 // ============================================================================
 // Integer Overflow Checking
 // ============================================================================
