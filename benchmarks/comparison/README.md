@@ -1,69 +1,108 @@
-# Fair 4-Language Benchmark Comparison
+# Seen vs Rust, C++ and Zig
 
-Compares **Seen**, **Rust**, **C (GCC)**, and **C++ (G++)** on 8 benchmarks with identical algorithms and parameters.
-
-## Quick Start
+One runner builds and measures everything:
 
 ```bash
-cd benchmarks/comparison
-chmod +x run_comparison.sh
-./run_comparison.sh
+benchmarks/run_language_comparison.sh            # 5 runs per binary
+benchmarks/run_language_comparison.sh --runs 9 --only '^(03|08)_'
 ```
 
-The script will:
-1. Detect available compilers (skips missing ones)
-2. Compile all benchmarks with equivalent optimization flags
-3. Run each benchmark, extract min time, peak RSS, and checksums
-4. Validate checksums match across all languages
-5. Generate a markdown report at `results/comparison_report.md`
+It writes `benchmarks/results/language_comparison.md` (report),
+`language_comparison.tsv` (one row per benchmark and build) and
+`language_comparison_metrics.tsv` (in-program RSS metrics of the memory suite).
+Interpretation that is not generated lives in
+`benchmarks/results/language_comparison_notes.md` and is appended to the report.
+
+## Sources
+
+| Language | CPU benchmarks (17) | Memory suite (5) |
+|---|---|---|
+| Seen | `benchmarks/production/NN_name.seen` (the reference) | `benchmarks/memory/<name>/<name>.seen` |
+| Rust | `benchmarks/rust_production/src/bin/NN_name.rs` | `benchmarks/memory/<name>/<name>.rs` (+ `Cargo.toml`, bumpalo) |
+| C++ | `benchmarks/comparison/cpp/NN_name.cpp` | `benchmarks/memory/<name>/<name>.cpp` |
+| Zig | `benchmarks/comparison/zig/NN_name.zig` (Zig 0.17) | `benchmarks/memory/<name>/<name>.zig` |
+
+`benchmarks/comparison/c/` and `run_comparison.sh` are the older four-language
+comparison. They still use the previous multi-iteration protocol and old
+parameters, are not built by the runner, and must not be mixed with its results.
+
+## Builds
+
+| Column | Command |
+|---|---|
+| Seen | `seen compile <src> <out> --bounds-check` |
+| Seen (before safety work) | `seen compile <src> <out>` |
+| Rust | `rustc -C opt-level=3 -C lto=fat -C target-cpu=native` |
+| C++ | `g++ -O3 -flto -march=native -std=c++17` |
+| Zig | `zig build-exe -OReleaseFast -lc` (targets the host CPU by default) |
+| C++ -ffast-math | C++ flags plus `-ffast-math`, reference only |
+
+Flags are defined in `params.sh`.
+
+## Protocol
+
+- Every program performs its workload exactly once and prints one
+  `Checksum: <value>` line. There are no warm-ups, internal timers or repeated
+  iterations inside the programs.
+- The runner starts each binary N times (default 5), interleaving the builds
+  within each round, and records process wall time and peak RSS
+  (`/usr/bin/time -v` when installed, otherwise the same `wait4` `ru_maxrss`
+  counter through `benchmarks/harness/measure_child.c`). It reports minimum and
+  median.
+- Checksums must agree across all builds: integers exactly, floating-point
+  sums within 1e-9 relative (Seen and the `-ffast-math` column may reassociate
+  sums, so the last digits can differ).
+
+## Parity rules
+
+- Same algorithm, control flow, PRNG, parameters and allocation pattern as the
+  Seen reference.
+- Same data widths: Seen `Int` is 64-bit, so integer arrays are `int64_t` /
+  `i64` everywhere (including the Fannkuch permutation arrays and the sieve
+  flags); `Float` is `double` / `f64`.
+- Ordinary safe, idiomatic code in every language: no unchecked indexing, no
+  manual SIMD, no threads, no per-function fast-math attributes.
+- LRU cache: each language uses its standard hash map (Seen built-in
+  `HashMap<Int, Int>`, Rust `std::collections::HashMap` with the default
+  SipHash hasher, C++ `std::unordered_map`, Zig `std.AutoHashMap`).
+- Binary Trees builds real trees: one heap allocation per node from the
+  language's default allocator, two owning child links per node.
 
 ## Benchmarks
 
-| # | Name | Category | Key Parameters |
-|---|------|----------|----------------|
-| 01 | Matrix Multiply | FP compute | size=1024, block_size=64 |
-| 02 | Sieve | Memory bandwidth | limit=10,000,000 |
-| 03 | Binary Trees | Allocation stress | min_depth=4, max_depth=21 (C/C++), 20 (Seen/Rust) |
-| 05 | N-Body | FP compute | 50M steps, dt=0.01 |
-| 08 | LRU Cache | Hash map heavy | 10M ops, capacity=100K |
-| 09 | JSON Serialize | String handling | 1M objects |
-| 11 | Spectral Norm | Dense FP math | N=5500, 10 power iterations |
-| 12 | Fannkuch | Integer permutations | N=12 |
+| # | Name | Parameters | Checksum |
+|---|---|---|---|
+| 01 | Matrix multiply | 1024 x 1024, block 64, one multiply | sum of C |
+| 02 | Sieve | limit 10M, 10 repetitions | prime count + prime sum |
+| 03 | Binary trees | depth 4..18 | nodes counted |
+| 04 | Fasta | n = 5M (50M symbols) | sum of symbols |
+| 05 | N-body | 20M steps | final energy |
+| 06 | Reverse complement | 5M symbols, 50 passes | sampled symbols + final sum |
+| 07 | Mandelbrot | 4096 x 4096, 100 iterations | total iterations |
+| 08 | LRU cache | 10M operations, capacity 100K, 200,003 keys | sum of values hit |
+| 09 | JSON serialize | 5M objects | length + one byte per object |
+| 10 | HTTP echo | 20M responses | length + one byte per response |
+| 11 | Spectral norm | N = 5500 | norm |
+| 12 | Fannkuch | N = 11 | checksum * 1000 + max flips |
+| 13 | Great circle | 20M pairs | total distance |
+| 14 | Hyperbolic PDE | grid 10,000, 4000 steps | grid sum |
+| 15 | DFT spectrum | N = 8192 | log/sqrt of power, phase of real peaks |
+| 16 | Euler totient | 1..10,000 | sum of phi |
+| 17 | Fibonacci | 4 x 10^9 terms | wrapping sum |
 
-## Compilation Flags
+The memory suite is described in `benchmarks/memory/README.md`.
 
-| Language | Compiler | Flags |
-|----------|----------|-------|
-| Seen | `compiler_seen/target/seen compile` | Default (opt -O3, llc -O3 -mcpu=native, clang -O3 -flto) |
-| Rust | `rustc` | `-C opt-level=3 -C lto=fat -C target-cpu=native` |
-| C | `gcc` | `-O3 -flto -march=native -lm` |
-| C++ | `g++` | `-O3 -flto -march=native -std=c++17 -lm` |
+## Known asymmetries
 
-## Algorithm Parity Rules
+These are stated in the report as well.
 
-- **Same algorithm, line-for-line equivalent control flow** across all languages
-- `int64_t` arrays where Seen uses `Array<Int>` (not `char`/`bool`)
-- `double` where Seen uses `Float`
-- Same PRNG seeds, same iteration counts, same data structures
-- Float formatting: `%.6f` (6 decimal places) matching Seen's `fast_f64_to_buf`
-
-## Caveats
-
-1. Seen's pool allocator advantages in allocation-heavy benchmarks (Binary Trees)
-2. LRU: different hash map implementations (SwissTable vs linear probing vs std::unordered_map)
-3. Fannkuch: Seen uses 64-bit ints for perm arrays; C/C++/Rust use 32-bit
-4. Seen's C runtime is compiled with Clang; C/C++ benchmarks use GCC
-5. Binary Trees uses different max_depth between C/C++ (21) and Seen/Rust (20)
-
-## Directory Structure
-
-```
-comparison/
-├── c/                  # C implementations (8 files)
-├── cpp/                # C++ implementations (8 files)
-├── build/              # Compiled binaries (generated)
-├── results/            # Benchmark reports (generated)
-├── params.sh           # Shared parameters
-├── run_comparison.sh   # Runner script
-└── README.md           # This file
-```
+1. Seen emits LLVM `fast` floating-point flags by default; Rust, C++ and Zig
+   use strict IEEE semantics. The `C++ -ffast-math` column shows what the same
+   licence is worth to another compiler.
+2. JSON and HTTP echo use each language's idiomatic zero-copy access: Seen
+   reads its `StringBuilder` buffer through `view()` and `byteAt()`, as Rust,
+   C++ and Zig read their reused buffers. (Before FEL-3123 Seen's builder was
+   a list of parts and had to copy each result with `toString()`.)
+3. Seen class instances and short strings come from the runtime's size-class
+   pool; the other languages use glibc malloc directly.
+4. Seen's backend is LLVM (as are Rust's and Zig's); C++ is built with GCC.

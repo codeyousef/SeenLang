@@ -1,139 +1,107 @@
-// FASTA DNA Sequence Generation Benchmark
-// LCG RNG, ALU repeat, IUB/HomoSapiens random frequency tables
-// N=5,000,000 nucleotides, initial seed=42
+// FASTA Generation Benchmark -- Zig port of the Seen reference
+// benchmarks/production/04_fasta.seen.
+//
+// Parameters: n = 5,000,000; ALU repeat of 2n, IUB random of 3n, Homo sapiens
+// random of 5n, one shared LCG (seed 42, *3877 +29573 mod 139968).
+// Sequences are contiguous arrays of 64-bit integers (Seen's Array<Int>), the
+// frequency tables are parallel arrays (i64 codes / f64 cumulative
+// probabilities), and all three sequences stay alive until the checksum
+// (sum of all elements) is computed.
+//
+// Protocol: the workload runs exactly once and prints one `Checksum:` line;
+// the external runner measures process wall time and peak RSS.
+//
+// Differences from Seen: memory comes from std.heap.c_allocator (libc malloc);
+// the small frequency tables are stack arrays rather than heap arrays; the
+// sequences are freed at scope exit (Seen leaves them to process exit);
+// output goes through libc printf.
 const std = @import("std");
 
-const IM: i64 = 139968;
-const IA: i64 = 3877;
-const IC: i64 = 29573;
+const allocator = std.heap.c_allocator;
 
-var g_seed: i64 = 42;
+const Random = struct {
+    seed: i64,
 
-fn lcgRandom() f64 {
-    g_seed = @rem(g_seed * IA + IC, IM);
-    return @as(f64, @floatFromInt(g_seed)) / @as(f64, @floatFromInt(IM));
-}
-
-const ALU = "GGCCGGGCGCGGTGGCTCACGCCTGTAATCCCAGCACTTTGGGAGGCCGAGGCGGGCGGATCACCTGAGGTCAGGAGTTCGAGACCAGCCTGGCCAAC" ++
-    "ATGGTGAAACCCCGTCTCTACTAAAAATACAAAAATTAGCCGGGCGTGGTGGCGCGCGCCTGTAATCCCAGCTACTCGGGAGGCTGAGGCAGGAGAAT" ++
-    "CGCTTGAACCCGGGAGGCGGAGGTTGCAGTGAGCCGAGATCGCGCCACTGCACTCCAGCCTGGGCGACAGAGCGAGACTCCGTCTCAAAAA";
-
-const ALU_LEN: usize = 287;
-
-const AminoAcid = struct {
-    c: u8,
-    p: f64,
+    fn next(self: *Random) f64 {
+        self.seed = @rem(self.seed * 3877 + 29573, 139968);
+        return @as(f64, @floatFromInt(self.seed)) / 139968.0;
+    }
 };
 
-// Original (non-cumulative) probabilities
-const iub_orig = [15]AminoAcid{
-    .{ .c = 'a', .p = 0.27 }, .{ .c = 'c', .p = 0.12 }, .{ .c = 'g', .p = 0.12 }, .{ .c = 't', .p = 0.27 },
-    .{ .c = 'B', .p = 0.02 }, .{ .c = 'D', .p = 0.02 }, .{ .c = 'H', .p = 0.02 }, .{ .c = 'K', .p = 0.02 },
-    .{ .c = 'M', .p = 0.02 }, .{ .c = 'N', .p = 0.02 }, .{ .c = 'R', .p = 0.02 }, .{ .c = 'S', .p = 0.02 },
-    .{ .c = 'V', .p = 0.02 }, .{ .c = 'W', .p = 0.02 }, .{ .c = 'Y', .p = 0.02 },
-};
-
-const hs_orig = [4]AminoAcid{
-    .{ .c = 'a', .p = 0.3029549426680 }, .{ .c = 'c', .p = 0.1979883004921 },
-    .{ .c = 'g', .p = 0.1975473066391 }, .{ .c = 't', .p = 0.3015094502008 },
-};
-
-fn makeCumulative(table: []AminoAcid) void {
-    var cp: f64 = 0.0;
-    for (table) |*entry| {
-        cp += entry.p;
-        entry.p = cp;
+fn makeCumulative(freq_probs: []f64) void {
+    var cumulative: f64 = 0.0;
+    for (freq_probs) |*p| {
+        cumulative += p.*;
+        p.* = cumulative;
     }
 }
 
-fn selectRandom(table: []const AminoAcid) u8 {
-    const r = lcgRandom();
-    for (table) |entry| {
-        if (r < entry.p) return entry.c;
-    }
-    return table[table.len - 1].c;
-}
-
-fn repeatFasta(out: []u8, n: usize) i64 {
-    var checksum: i64 = 0;
+fn repeatFasta(s: []const i64, n: usize) ![]i64 {
+    const result = try allocator.alloc(i64, n);
+    @memset(result, 0);
+    const len = s.len;
     for (0..n) |i| {
-        const c = ALU[i % ALU_LEN];
-        out[i] = c;
-        checksum += @as(i64, @intCast(c));
+        result[i] = s[i % len];
     }
-    return checksum;
+    return result;
 }
 
-fn randomFasta(out: []u8, n: usize, table: []const AminoAcid) i64 {
-    var checksum: i64 = 0;
+fn randomFasta(freq_chars: []const i64, freq_probs: []const f64, n: usize, rng: *Random) ![]i64 {
+    const result = try allocator.alloc(i64, n);
+    @memset(result, 0);
+    const num_freqs = freq_probs.len;
     for (0..n) |i| {
-        const c = selectRandom(table);
-        out[i] = c;
-        checksum += @as(i64, @intCast(c));
-    }
-    return checksum;
-}
-
-fn runFasta(allocator: std.mem.Allocator, n: usize) !i64 {
-    g_seed = 42;
-
-    const repeat_n = n * 2;
-    const iub_n = n * 3;
-    const hs_n = n * 5;
-
-    const buf1 = try allocator.alloc(u8, repeat_n);
-    defer allocator.free(buf1);
-    const buf2 = try allocator.alloc(u8, iub_n);
-    defer allocator.free(buf2);
-    const buf3 = try allocator.alloc(u8, hs_n);
-    defer allocator.free(buf3);
-
-    // Copy and make cumulative
-    var iub: [15]AminoAcid = iub_orig;
-    var hs: [4]AminoAcid = hs_orig;
-    makeCumulative(&iub);
-    makeCumulative(&hs);
-
-    var checksum: i64 = 0;
-    checksum += repeatFasta(buf1, repeat_n);
-    checksum += randomFasta(buf2, iub_n, &iub);
-    checksum += randomFasta(buf3, hs_n, &hs);
-
-    return checksum;
-}
-
-pub fn main() !void {
-    const stdout = std.fs.File.stdout().deprecatedWriter();
-    const allocator = std.heap.page_allocator;
-
-    const n: usize = 5_000_000;
-
-    try stdout.print("FASTA DNA Sequence Generation Benchmark\n", .{});
-    try stdout.print("N: {d} nucleotides\n", .{n});
-
-    // Warmup
-    try stdout.print("Warming up (3 runs)...\n", .{});
-    for (0..3) |_| {
-        _ = try runFasta(allocator, n);
-    }
-
-    // Measured iterations
-    try stdout.print("Running measured iterations...\n", .{});
-    const iterations = 5;
-    var min_time: f64 = 1e18;
-    var result_checksum: i64 = 0;
-
-    for (0..iterations) |_| {
-        var timer = try std.time.Timer.start();
-        const checksum = try runFasta(allocator, n);
-        const elapsed_ns = timer.read();
-        const elapsed_ms = @as(f64, @floatFromInt(elapsed_ns)) / 1_000_000.0;
-        if (elapsed_ms < min_time) {
-            min_time = elapsed_ms;
-            result_checksum = checksum;
+        const r = rng.next();
+        // Early-break search: stop scanning as soon as the match is found.
+        var si: usize = 0;
+        while (si < num_freqs) : (si += 1) {
+            if (r < freq_probs[si]) {
+                result[i] = freq_chars[si];
+                break;
+            }
+        }
+        if (si == num_freqs) {
+            result[i] = freq_chars[num_freqs - 1];
         }
     }
+    return result;
+}
 
-    try stdout.print("Checksum: {d}\n", .{result_checksum});
-    try stdout.print("Min time: {d:.6} ms\n", .{min_time});
+fn computeChecksum(data: []const i64) i64 {
+    var sum: i64 = 0;
+    for (data) |v| sum += v;
+    return sum;
+}
+
+const alu_str = "GGCCGGGCGCGGTGGCTCACGCCTGTAATCCCAGCACTTTGGGAGGCCGAGGCGGGCGGATCACCTGAGGTCAGGAGTTCGAGACCAGCCTGGCCAACATGGTGAAACCCCGTCTCTACTAAAAATACAAAAATTAGCCGGGCGTGGTGGCGCGCGCCTGTAATCCCAGCTACTCGGGAGGCTGAGGCAGGAGAATCGCTTGAACCCGGGAGGCGGAGGTTGCAGTGAGCCGAGATCGCGCCACTGCACTCCAGCCTGGGCGACAGAGCGAGACTCCGTCTCAAAAA";
+
+pub fn main() !void {
+    const n: usize = 5_000_000;
+
+    var alu: std.ArrayList(i64) = .empty;
+    defer alu.deinit(allocator);
+    for (alu_str[0..287]) |ch| {
+        try alu.append(allocator, ch);
+    }
+
+    // Homo sapiens frequency table (4 entries)
+    const hs_chars = [4]i64{ 'a', 'c', 'g', 't' };
+    var hs_probs = [4]f64{ 0.3029549426680, 0.1979883004921, 0.1975473066391, 0.3015094502008 };
+    makeCumulative(&hs_probs);
+
+    // IUB frequency table (15 entries)
+    const iub_chars = [15]i64{ 'a', 'c', 'g', 't', 'B', 'D', 'H', 'K', 'M', 'N', 'R', 'S', 'V', 'W', 'Y' };
+    var iub_probs = [15]f64{ 0.27, 0.12, 0.12, 0.27, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02 };
+    makeCumulative(&iub_probs);
+
+    var rng = Random{ .seed = 42 };
+    const seq1 = try repeatFasta(alu.items, n * 2);
+    defer allocator.free(seq1);
+    const seq2 = try randomFasta(&iub_chars, &iub_probs, n * 3, &rng);
+    defer allocator.free(seq2);
+    const seq3 = try randomFasta(&hs_chars, &hs_probs, n * 5, &rng);
+    defer allocator.free(seq3);
+
+    const checksum = computeChecksum(seq1) + computeChecksum(seq2) + computeChecksum(seq3);
+    _ = std.c.printf("Checksum: %lld\n", @as(c_longlong, checksum));
 }
