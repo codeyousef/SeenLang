@@ -3,7 +3,7 @@ import codegen.source_coverage_state.{beginSourceCoverageFunction, endSourceCove
 
 import parser.real_parser.{FunctionNode}
 import str.string.{StringBuilder}
-import codegen.ir_drop_glue.{dropSetInDestructor}
+import codegen.ir_drop_glue.{dropSetInDestructor, dropFunctionHasUnsafeBody, dropUnsafeEnter, dropUnsafeExit}
 import codegen.ir_autofree_state.{dropRegisterOwnParamsState, dropFunctionFallthroughState, dropStringEnterFunctionState}
 import codegen.ir_class_method_gen.{tryEmitOptionClassMethodShimImpl, collectClassMethodParameterInfoImpl, emitClassMethodSignatureStateImpl, emitClassMethodReceiverBindingStateImpl, emitClassMethodParameterBindingsStateImpl, emitClassMethodConstructorSetupStateImpl, tryEmitClassMethodConstructorReturnStateImpl, emitClassMethodDefaultReturnStateImpl}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, setFeatureCurrentClassParentNameImpl}
@@ -143,7 +143,10 @@ fun generateClassMethodFromListState(ctx: CodegenLoweringContext,
     beginSourceCoverageFunction(output, className + "_" + methodName, method.line, method.column)
     dropSetInDestructor(methodName == "drop" and not method.isStatic and
         method.params.length() == 0)
+    let unsafeBody = dropFunctionHasUnsafeBody(method.decorators)
+    if unsafeBody { dropUnsafeEnter() }
     lowerBlock(ctx, method.body)
+    if unsafeBody { dropUnsafeExit() }
     dropSetInDestructor(false)
     endSourceCoverageFunction()
     dropFunctionFallthroughState(output,

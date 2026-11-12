@@ -28,7 +28,6 @@ import codegen.ir_generic_aggregate.{genericAggregateClassCountImpl, genericAggr
 import typechecker.ownership_rules.{builtinMethodYieldsOwner, builtinMethodStoresArguments}
 import codegen.ir_codegen_type_state.{isDataTypeState}
 import codegen.ir_codegen_metrics_state.{cseClear}
-import codegen.ir_lowering_context_bridge.{loweredMethodArgumentRegister}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl}
 import codegen.ir_string_collect.{extractStructFieldTypesImpl}
 import codegen.ir_drop_glue.{dropGlueActive, dropCanonicalType, dropInsideUnsafe, dropInDestructor, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
@@ -991,10 +990,6 @@ fun dropAfterMethodCallState(ctx: CodegenLoweringContext,
         // A builtin container keeps what it is given.
         if builtinMethodStoresArguments(methodName) {
             dropMoveExprListCtxState(ctx, output, expr.arguments, varNames)
-            if storeBase == "Array" and
-                dropArrayElementType(receiverType) == "String" {
-                dropStringKeepStoredArgumentsState(ctx, output, expr)
-            }
         }
         // A built-in container may keep what it was given.
         dropTempDiscardSince(tempMark)
@@ -1670,26 +1665,3 @@ fun dropDrainElementOwnedState(elementType: String) r: Bool {
     return true
 }
 
-// An element of Array<String> holds one count (see the String protocol). A
-// String stored by push, insert or set takes the count of a parked
-// temporary, or retains anything else; without this the statement end
-// released a temporary the array still held.
-fun dropStringKeepStoredArgumentsState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode) r: Void {
-
-    if not dropGlueActive() { return }
-    var i = 0
-    while i < expr.arguments.length() {
-        let argExpr = expr.arguments[i]
-        if argExpr.kind != "Literal" and
-            inferLoweredExpressionType(ctx, argExpr) == "String" {
-            let argReg = loweredMethodArgumentRegister(argExpr)
-            if argReg.startsWith("%") and
-                not dropStringClaimTemp(output, argReg) {
-                dropStringEnsureHelpersState()
-                emitDropStringRetain(output, argReg)
-            }
-        }
-        i = i + 1
-    }
-}

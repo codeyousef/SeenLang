@@ -4191,6 +4191,8 @@ void seen_arr_insert_f64(SeenArray* arr, int64_t idx, double val) {
 
 void seen_arr_insert_str(SeenArray* arr, int64_t idx, SeenString s) {
     char* slot = seen_arr_open_gap(arr, idx, "Array.insert");
+    // As seen_arr_push_str: in rc mode the array keeps its own count.
+    if (seen_string_rc_active()) seen_str_retain(s);
     memcpy(slot, &s, sizeof(SeenString));
 }
 
