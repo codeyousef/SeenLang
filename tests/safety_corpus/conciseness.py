@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Conciseness metric for the safety corpus safe/ programs.
 
-Counts, per program and in total, for five versions of each program:
+Counts, per program and in total, for six versions of each program:
 
-  seen-legacy    safe/<p>/main.seen        Seen as written today (aliasing, manual free)
+  seen-legacy    safe/<p>/legacy.seen      Seen as written before the safety rules (aliasing, manual free)
+  seen-measured  safe/<p>/main.seen        the version the corpus runner compiles: seen-inferred
+                                           plus what the current compiler still requires
   seen-explicit  seen_explicit/<p>/main.seen   new rules, every convention word written
   seen-inferred  seen_inferred/<p>/main.seen   new rules with the ergonomics decisions
   kotlin         kotlin/<p>/Main.kt           idiomatic Kotlin
@@ -43,7 +45,8 @@ PROGRAMS = [
 ]
 
 VERSIONS = [
-    ("seen-legacy", "corpus", "safe/{p}/main.seen", "seen"),
+    ("seen-legacy", "corpus", "safe/{p}/legacy.seen", "seen"),
+    ("seen-measured", "corpus", "safe/{p}/main.seen", "seen"),
     ("seen-explicit", "root", "seen_explicit/{p}/main.seen", "seen"),
     ("seen-inferred", "root", "seen_inferred/{p}/main.seen", "seen"),
     ("kotlin", "root", "kotlin/{p}/Main.kt", "kotlin"),

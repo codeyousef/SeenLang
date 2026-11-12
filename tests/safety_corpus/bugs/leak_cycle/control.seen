@@ -1,19 +1,23 @@
-// CONTROL: both objects of each pair are released.
-class Peer {
-    var id: Int
-    var other: Peer
-}
+// CONTROL: the same program: both objects of each pair are owned by the
+// array and dropped with it at the end of every iteration.
+@linkable
+class Peer(var id: Int, var other: Link<Peer>?)
 
 fun main() r: Int {
     var checksum = 0
     var round = 0
     while round < 2000 {
-        let a = Peer{id: round, other: null}
-        let b = Peer{id: round + 1, other: a}
+        let pair = Array<Peer>()
+        pair.push(Peer(round, null))
+        pair.push(Peer(round + 1, null))
+        let a: Link<Peer> = link(pair[0])
+        let b: Link<Peer> = link(pair[1])
         a.other = b
-        checksum = checksum + a.other.id
-        a.free()
-        b.free()
+        b.other = a
+        let o: Link<Peer>? = a.other
+        if let p = o {
+            checksum = checksum + p.id
+        }
         round = round + 1
     }
     println("checksum={checksum}")
