@@ -108,11 +108,12 @@ inferred from function bodies, and strings will copy implicitly. So:
   seed-compatible spelling is the internal decorator
   `@receiver_convention(ref)` / `@return_convention(borrow)` (findings F11);
   list it the same way.
-- Never add `.clone()` on strings. It is miscompiled today (findings F3) and
-  will be unnecessary once strings copy implicitly. Where a borrowed string
-  must be stored, prefer a `move` parameter; when the string is a field of a
-  borrowed value, use the one copy helper (`errorStringCopy` in
-  `core/error.seen`) and list the call.
+- Never add `.clone()` or `move` for strings. Strings will copy implicitly
+  (ergonomics E6, addendum 10.6); a `move` on a `String` parameter is a word
+  inference and E6 make unnecessary. A violation that exists only because a
+  string is stored or returned is left in place: the module stays listed.
+  (Earlier commits on this branch added such words; they are listed for
+  removal in the report.)
 - A module whose violations are all "String is owned" (findings F4) stays on
   the list: wait for implicit string copies instead of churning its API.
 
@@ -120,7 +121,7 @@ When the checker does demand a word:
 
 | The checker says... | Add |
 |---|---|
-| a borrowed parameter is stored, returned, or passed to a `move` parameter | `move x: T` on that parameter (then the same on any caller that forwards its own parameter) |
+| a borrowed non-`String` parameter is stored, returned, or passed to a `move` parameter | `move x: T` on that parameter (then the same on any caller that forwards its own parameter) |
 | `E_OWNERSHIP_TYPE_UNRESOLVED` on a local | the type annotation it asks for |
 
 Use `move`, not `own`, until safety/drop's codegen fix is merged (`own:` and
@@ -220,6 +221,12 @@ remove it.
 drop the field goes away with its owner; until then such shallow-release
 helpers (`Result.releaseContainer`) stay on the list (finding F5). A
 `.free()` that is really needed on a non-owner goes in `unsafe { }`.
+
+### 4.7b `x.unwrap(); x.releaseContainer()` and hand-written `release()`
+
+Do not delete these by hand: deleting them leaks, and allocation-baseline
+tests notice (findings F5). Wait for `Result.intoOk()`/`intoErr()` (F5) and
+for user `drop` / inferred `own this` (F18).
 
 ### 4.8 Shifting elements with `get`/`set` (`collections`)
 
