@@ -50,6 +50,7 @@ import typechecker.ownership_rules.{functionTypeParameterConvention}
 import typechecker.ownership_rules.{functionValueConventionFits}
 import typechecker.ownership_rules.{functionTypeDisplay}
 import typechecker.ownership_rules.{disjointnessCheckNeeded}
+import typechecker.ownership_rules.{builtinMethodReturnsBorrow}
 import typechecker.ownership_rules.{DisjointBindingCheck, disjointBindingChecks}
 import typechecker.local_types.{localParameterSpelling}
 import typechecker.safety_mode.{moduleSafetyLevel}
@@ -1907,15 +1908,6 @@ fun bcBuiltinMethodStores(method: String) r: Bool {
         method == "addLast" or method == "prepend"
 }
 
-// Built-in accessors hand out the element itself, not a copy: for an owned
-// element type their result is a borrow of the receiver. Until the
-// standard library declares `r: borrow T` on them (work item M).
-fun bcBuiltinMethodReturnsBorrow(method: String) r: Bool {
-    return method == "get" or method == "first" or method == "last" or
-        method == "at" or method == "peek" or method == "getOrNull" or
-        method == "front" or method == "back" or method == "top"
-}
-
 // Methods that only read, used when the receiver's type is unresolved.
 fun bcMethodNameReadsOnly(method: String) r: Bool {
     return method == "length" or method == "size" or method == "len" or
@@ -1972,7 +1964,7 @@ fun bcBuiltinCallee(bc: BorrowCheck, receiverType: String, method: String,
     if bcBuiltinMethodStores(method) and not immutableValue {
         callee.fallbackParameter = "own"
     }
-    if bcBuiltinMethodReturnsBorrow(method) and not immutableValue {
+    if builtinMethodReturnsBorrow(method) and not immutableValue {
         callee.result = "borrow"
     }
     callee.returnType = bcBuiltinMethodReturnType(receiverType, method)
@@ -2014,7 +2006,7 @@ fun bcResolveMethod(bc: BorrowCheck, receiverType: String, method: String,
         callee.fallbackParameter = "borrow"
     }
     if bcBuiltinMethodStores(method) { callee.fallbackParameter = "own" }
-    if bcBuiltinMethodReturnsBorrow(method) { callee.result = "borrow" }
+    if builtinMethodReturnsBorrow(method) { callee.result = "borrow" }
     return callee
 }
 
