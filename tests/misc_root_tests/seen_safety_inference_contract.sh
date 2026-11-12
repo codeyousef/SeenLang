@@ -11,6 +11,7 @@
 #             // EXPLAIN: <text>      the --explain-conventions output has it
 #             // EXPLAIN-NOT: <text>  ... and does not have it
 #             // LANG: <code>         keyword language (default en)
+#             // RUN-SKIP: <reason>   checked, not compiled and run
 #   cross_module/: main.seen (happy), the others expect the code on line 1;
 #             checked end to end through `seen check`.
 set -euo pipefail
@@ -172,6 +173,10 @@ for fixture in "$FIXTURES"/happy/*.seen; do
             cat "$WORK_DIR/$name.check" >&2
             fail "$name: seen check --explain-conventions lacks '$text'"; }
     done < <(sed -n 's|^// EXPLAIN: ||p' "$fixture")
+    if grep -q '^// RUN-SKIP: ' "$fixture"; then
+        echo "note: $name is checked but not run: $(header RUN-SKIP "$fixture")"
+        continue
+    fi
     expected="$(header EXPECT-OUTPUT "$fixture")"
     binary="$WORK_DIR/$name.bin"
     if ! run_compiler compile "$fixture" "$binary" --language "$lang" \
@@ -184,6 +189,34 @@ for fixture in "$FIXTURES"/happy/*.seen; do
     [ "$actual" = "$expected" ] ||
         fail "$name: printed '$actual', expected '$expected'"
 done
+
+# An inferred borrowed result bound with `let` is never freed by the caller:
+# no double free or use after free under AddressSanitizer. Leak detection is
+# off: without automatic drop (safety/drop) owned values are not freed yet.
+if ! run_compiler compile "$FIXTURES/happy/accessor_results.seen" \
+    "$WORK_DIR/accessor_asan.bin" --sanitize=address --no-cache \
+    >"$WORK_DIR/accessor_asan.compile" 2>&1; then
+    tail -n 30 "$WORK_DIR/accessor_asan.compile" >&2
+    fail "accessor_results does not compile with --sanitize=address"
+fi
+status=0
+ASAN_OPTIONS=detect_leaks=0 timeout 60s "$WORK_DIR/accessor_asan.bin" \
+    >"$WORK_DIR/accessor_asan.run" 2>&1 ||
+    status=$?
+[ "$status" -eq 0 ] && ! grep -q 'AddressSanitizer' "$WORK_DIR/accessor_asan.run" ||
+    { cat "$WORK_DIR/accessor_asan.run" >&2
+    fail "accessor_results is not clean under AddressSanitizer"; }
+
+# The inferred linkable set (E7).
+timeout 60 "$BORROW_DRIVER" --summary "$FIXTURES/linkable/link_targets.seen" \
+    >"$WORK_DIR/linkable.log" 2>&1 || true
+grep -q "^L	m::Node$" "$WORK_DIR/linkable.log" ||
+    fail "Link<Node> did not make Node linkable"
+grep -q "^L	m::Other$" "$WORK_DIR/linkable.log" ||
+    fail "link(n) did not make Other linkable"
+if grep -q "^L	m::Unlinked$" "$WORK_DIR/linkable.log"; then
+    fail "Unlinked was made linkable"
+fi
 
 # Across modules, end to end.
 CROSS="$FIXTURES/cross_module"
