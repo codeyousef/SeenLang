@@ -73,7 +73,8 @@ report = json.load(open(sys.argv[1]))
 source = sys.argv[2]
 functions = [f for unit in report["data"] for f in unit["functions"]]
 def count(suffix):
-    matches = [f for f in functions if f["name"].endswith(suffix) and
+    # Seen records are named "<function>:<index within the module>".
+    matches = [f for f in functions if f["name"].rsplit(":", 1)[0] == suffix and
                any(name.endswith(source) for name in f["filenames"])]
     if len(matches) != 1:
         raise SystemExit(f"expected one {suffix} record, got {len(matches)}")
