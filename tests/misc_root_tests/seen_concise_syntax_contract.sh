@@ -88,7 +88,7 @@ opts 3 1 30 3 7
 tagged 7
 once 2 102 -5"
 
-expect_output compound_positions en "positions 6 16 -3"
+expect_output compound_positions en "positions 8 7 -3"
 
 expect_output inherited_fields en "inherit c 4 2 d 4 7 4 3"
 

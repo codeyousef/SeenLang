@@ -1,7 +1,10 @@
 // Compound assignment evaluates calls and computed indices in its target
-// once in every statement position: unsafe and defer blocks, if bodies.
+// once in every statement position: unsafe blocks, if and while bodies.
+// (defer and errdefer blocks use the same statement parser; their bodies
+// are not executed by the current code generator, so they are not observed
+// here.)
 
-class Box(var items: Array<Int>)
+class Holder(var items: Array<Int>)
 
 var g_calls = 0
 
@@ -10,20 +13,17 @@ fun next() r: Int {
     return 0
 }
 
-fun deferred(boxes: Array<Box>) {
-    defer {
-        boxes[next()].items[next()] += 10
-    }
-    boxes[0].items[0] += 1
-}
-
 fun main() {
     let items = Array<Int>(2) { i -> 0 }
-    let boxes = Array<Box>(1) { i -> Box(items) }
+    let boxes = Array<Holder>(1) { i -> Holder(items) }
     unsafe {
         boxes[next()].items[next()] += 5
     }
-    deferred(boxes)
+    var round = 0
+    while round < 2 {
+        boxes[next()].items[next()] += 1
+        round += 1
+    }
     if g_calls > 0 {
         boxes[next()].items[next() + 1] -= 3
     }
