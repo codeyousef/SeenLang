@@ -91,6 +91,10 @@ clang -O3 -pthread -I "$RUNTIME_DIR" "$TEST_DIR/seen_link_bench.c" \
     "$RUNTIME_DIR/seen_runtime.c" "$RUNTIME_DIR/seen_region.c" \
     -o "$WORK_DIR/bench" -lm -ldl >"$WORK_DIR/bench.compile.log" 2>&1
 timeout --foreground --kill-after=5s 300s "$WORK_DIR/bench"
+clang -O3 -pthread -I "$RUNTIME_DIR" "$TEST_DIR/seen_link_chase_bench.c" \
+    "$RUNTIME_DIR/seen_runtime.c" "$RUNTIME_DIR/seen_region.c" \
+    -o "$WORK_DIR/chase" -lm -ldl >"$WORK_DIR/chase.compile.log" 2>&1
+timeout --foreground --kill-after=5s 300s "$WORK_DIR/chase"
 
 if command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
     x86_64-w64-mingw32-gcc -std=c11 -O2 -Wall -Wextra -Werror \
