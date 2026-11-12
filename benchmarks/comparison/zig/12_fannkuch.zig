@@ -1,25 +1,40 @@
-// Fannkuch-Redux Benchmark
-// Same algorithm as C/Seen: Heap's algorithm variant for permutation generation
-// Uses i64 for perm arrays (matching Seen's Int type)
-// N=12
+// Fannkuch-Redux Benchmark -- Zig port of the Seen reference
+// benchmarks/production/12_fannkuch.seen.
+//
+// Parameters: N = 11. The permutation and count arrays are heap-allocated
+// arrays of 64-bit integers (Seen's Array<Int>). Prints `Max flips: N`, then
+// `Checksum: <alternating flip sum * 1000 + max flips>`.
+//
+// Protocol: the workload runs exactly once; the external runner measures
+// process wall time and peak RSS.
+//
+// Differences from Seen: the result pair is returned as a struct instead of
+// being written into a two-element out array; memory comes from
+// std.heap.c_allocator (libc malloc); output goes through libc printf.
 const std = @import("std");
+
+const allocator = std.heap.c_allocator;
 
 const FannkuchResult = struct {
     checksum: i64,
     max_flips: i64,
 };
 
-fn runFannkuch(allocator: std.mem.Allocator, n: usize) !FannkuchResult {
-    const perm = try allocator.alloc(i64, n);
+fn zeroed(n: usize) ![]i64 {
+    const data = try allocator.alloc(i64, n);
+    @memset(data, 0);
+    return data;
+}
+
+fn runFannkuch(n: usize) !FannkuchResult {
+    const perm = try zeroed(n);
     defer allocator.free(perm);
-    const perm1 = try allocator.alloc(i64, n);
+    const perm1 = try zeroed(n);
     defer allocator.free(perm1);
-    const count = try allocator.alloc(i64, n);
+    const count = try zeroed(n);
     defer allocator.free(count);
 
-    for (0..n) |i| {
-        perm1[i] = @intCast(i);
-    }
+    for (perm1, 0..) |*slot, idx| slot.* = @intCast(idx);
 
     var max_flips: i64 = 0;
     var checksum: i64 = 0;
@@ -27,30 +42,31 @@ fn runFannkuch(allocator: std.mem.Allocator, n: usize) !FannkuchResult {
     var r: usize = n;
 
     while (true) {
+        // Decrement r, setting count[r-1] = r
         while (r != 1) {
             count[r - 1] = @intCast(r);
             r -= 1;
         }
 
-        for (0..n) |i| {
-            perm[i] = perm1[i];
+        // Copy perm1 to perm
+        for (0..n) |ci| {
+            perm[ci] = perm1[ci];
         }
 
         // Count flips
         var flips: i64 = 0;
-        var k: usize = @intCast(perm[0]);
+        var k = perm[0];
         while (k != 0) {
+            // Reverse perm[0..k]
             var lo: usize = 0;
-            var hi: usize = k;
+            var hi: usize = @intCast(k);
             while (lo < hi) {
-                const tmp = perm[lo];
-                perm[lo] = perm[hi];
-                perm[hi] = tmp;
+                std.mem.swap(i64, &perm[lo], &perm[hi]);
                 lo += 1;
                 hi -= 1;
             }
             flips += 1;
-            k = @intCast(perm[0]);
+            k = perm[0];
         }
 
         if (flips > max_flips) max_flips = flips;
@@ -60,21 +76,20 @@ fn runFannkuch(allocator: std.mem.Allocator, n: usize) !FannkuchResult {
         } else {
             checksum -= flips;
         }
+
         perm_count += 1;
 
         // Generate next permutation
         r = 1;
         while (true) {
             if (r >= n) {
-                return FannkuchResult{
-                    .checksum = checksum,
-                    .max_flips = max_flips,
-                };
+                // All permutations done
+                return .{ .checksum = checksum, .max_flips = max_flips };
             }
 
             const perm0 = perm1[0];
-            for (0..r) |i| {
-                perm1[i] = perm1[i + 1];
+            for (0..r) |pi| {
+                perm1[pi] = perm1[pi + 1];
             }
             perm1[r] = perm0;
 
@@ -86,38 +101,8 @@ fn runFannkuch(allocator: std.mem.Allocator, n: usize) !FannkuchResult {
 }
 
 pub fn main() !void {
-    const stdout = std.fs.File.stdout().deprecatedWriter();
-    const allocator = std.heap.page_allocator;
-
-    const n: usize = 12;
-
-    try stdout.print("Fannkuch-Redux Benchmark\n", .{});
-    try stdout.print("N: {d}\n", .{n});
-
-    // Warmup
-    try stdout.print("Warming up (1 run at n=10)...\n", .{});
-    _ = try runFannkuch(allocator, 10);
-
-    // Measured iterations
-    try stdout.print("Running measured iterations...\n", .{});
-    const iterations = 3;
-    var min_time: f64 = 1e18;
-    var result_checksum: i64 = 0;
-    var result_max_flips: i64 = 0;
-
-    for (0..iterations) |_| {
-        var timer = try std.time.Timer.start();
-        const result = try runFannkuch(allocator, n);
-        const elapsed_ns = timer.read();
-        const elapsed_ms = @as(f64, @floatFromInt(elapsed_ns)) / 1_000_000.0;
-        if (elapsed_ms < min_time) {
-            min_time = elapsed_ms;
-            result_checksum = result.checksum;
-            result_max_flips = result.max_flips;
-        }
-    }
-
-    try stdout.print("Checksum: {d}\n", .{result_checksum});
-    try stdout.print("Max flips: {d}\n", .{result_max_flips});
-    try stdout.print("Min time: {d:.6} ms\n", .{min_time});
+    const n: usize = 11;
+    const result = try runFannkuch(n);
+    _ = std.c.printf("Max flips: %lld\n", @as(c_longlong, result.max_flips));
+    _ = std.c.printf("Checksum: %lld\n", @as(c_longlong, result.checksum * 1000 + result.max_flips));
 }

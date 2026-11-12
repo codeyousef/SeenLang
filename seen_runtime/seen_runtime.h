@@ -155,6 +155,9 @@ SeenMemorySnapshot seen_memory_snapshot(void);
 void seen_result_release_boxed_aggregate(void* result, int64_t ok_size,
     int64_t err_size);
 void* seen_try_malloc(int64_t size);
+// seen_try_malloc for a value the program will own: served from the innermost
+// routed region inside `region { }` (seen_link.h), else from the heap.
+void* seen_value_try_malloc(int64_t size);
 void* seen_try_calloc(int64_t count, int64_t size);
 void* seen_try_realloc(void* old, int64_t old_size, int64_t new_size);
 void* seen_checked_malloc(int64_t size);
@@ -601,6 +604,10 @@ void seen_panic_overflow(const char* op, int64_t left, int64_t right);
 // StringBuilder
 // ============================================================================
 
+// One growable contiguous byte buffer. `parts` is a byte array
+// (element_size == 1) whose len is the authoritative length and whose cap is
+// the reserved byte count; totalLength mirrors len after every runtime call.
+// The 16-byte shape is fixed: compiled Seen code allocates and reads it.
 typedef struct {
     SeenArray* parts;
     int64_t totalLength;
@@ -669,14 +676,33 @@ int64_t StringBuilder_length(void* sb);
 void StringBuilder_clear_impl(void* sb);
 int64_t StringBuilder_appendFloat(void* sb, double f);
 int64_t StringBuilder_appendInt(void* sb, int64_t n);
+int64_t StringBuilder_appendChar(void* sb, int64_t ch);
+// Direct byte access for seen_std's StringBuilder methods. Each function takes
+// the builder's `parts` buffer; the ones that change the length return the new
+// length. seen_sb_view borrows the bytes without copying; the view is valid
+// until the builder is next modified or freed.
+SeenString seen_sb_view(SeenArray* bytes);
+int64_t seen_sb_capacity(SeenArray* bytes);
+void seen_sb_reserve(SeenArray* bytes, int64_t additional);
+int64_t seen_sb_byte_at(SeenArray* bytes, int64_t index);
+void seen_sb_set_byte(SeenArray* bytes, int64_t index, int64_t value);
+int64_t seen_sb_append_byte(SeenArray* bytes, int64_t value);
+int64_t seen_sb_append_slice(SeenArray* bytes, SeenString text, int64_t start,
+    int64_t end);
+int64_t seen_sb_truncate(SeenArray* bytes, int64_t length);
+void seen_sb_shrink(SeenArray* bytes);
+bool seen_sb_contains(SeenArray* bytes, SeenString needle);
+int64_t seen_sb_index_of(SeenArray* bytes, SeenString needle, int64_t start);
+bool seen_sb_line_contains(SeenArray* bytes, SeenString needle,
+    SeenString alternatives);
 
-// Helper inline version for code that uses value-based StringBuilder
+// Compatibility helpers for C code written against the value-based builder.
 static inline StringBuilder StringBuilder_new_value(void) {
-    StringBuilder sb = { seen_arr_new_str_ptr(), 0 };
+    StringBuilder sb = { NULL, 0 };
     return sb;
 }
 
-// Fast-path push for StringBuilder (skips validation, relies on LTO inlining)
+// Fast-path push for string arrays (skips validation, relies on LTO inlining)
 static inline void seen_arr_push_str_fast(SeenArray* arr, SeenString s) {
     if (__builtin_expect(arr->len >= arr->cap, 0)) {
         if (arr->cap > INT64_MAX / 2) return;
@@ -693,52 +719,26 @@ static inline void seen_arr_push_str_fast(SeenArray* arr, SeenString s) {
 }
 
 static inline bool StringBuilder_tryAppend_value(StringBuilder* sb, SeenString text) {
-    if (!sb || !sb->parts || text.len < 0) return false;
-    if (text.len == 0) return true;
-    if (INT64_MAX - sb->totalLength < text.len) return false;
-    int64_t old_len = sb->parts->len;
-    sb->totalLength += text.len;
-    seen_arr_push_str_fast(sb->parts, text);
-    if (sb->parts->len == old_len) {
-        sb->totalLength -= text.len;
-        return false;
-    }
+    if (!sb || text.len < 0) return false;
+    (void)StringBuilder_append(sb, text);
     return true;
 }
 
 static inline void StringBuilder_append_value(StringBuilder* sb, SeenString text) {
-    (void)StringBuilder_tryAppend_value(sb, text);
+    (void)StringBuilder_append(sb, text);
 }
 
 static inline void StringBuilder_appendLine(StringBuilder* sb, SeenString text) {
-    StringBuilder_append_value(sb, text);
-    StringBuilder_append_value(sb, seen_cstr_to_str("\n"));
+    (void)StringBuilder_append(sb, text);
+    (void)StringBuilder_append(sb, seen_cstr_to_str("\n"));
 }
 
 static inline void StringBuilder_clear(StringBuilder* sb) {
-    if (!sb) return;
-    if (sb->parts) {
-        seen_arr_free(sb->parts);
-    }
-    sb->parts = seen_arr_new_str_ptr();
-    sb->totalLength = 0;
+    StringBuilder_clear_impl(sb);
 }
 
 static inline SeenString StringBuilder_toString_value(StringBuilder* sb) {
-    char* data = (char*)seen_try_malloc(sb->totalLength + 1);
-    if (!data) {
-        SeenString empty = { 0, "" };
-        return empty;
-    }
-    char* ptr = data;
-    for (int64_t i = 0; i < sb->parts->len; i++) {
-        SeenString part = ((SeenString*)sb->parts->data)[i];
-        memcpy(ptr, part.data, part.len);
-        ptr += part.len;
-    }
-    *ptr = 0;
-    SeenString result = { sb->totalLength, data };
-    return result;
+    return StringBuilder_toString(sb);
 }
 
 // ============================================================================

@@ -36,7 +36,14 @@ static int64_t seen_allocation_observe(int64_t event, uint64_t old,
     return result;
 }
 
+/* seen_runtime.c: 1 when the pointer belongs to a live routed region of this
+ * thread, in which case it is released with the region and must not be
+ * freed here. */
+static int seen_route_release_owned(void *pointer);
+
 static void seen_observed_free(void *pointer) {
+    if (__builtin_expect(seen_route_live_tls != NULL, 0) &&
+        seen_route_release_owned(pointer)) return;
     if (pointer) seen_allocation_observe(3, (uint64_t)(uintptr_t)pointer, NULL, 0, 0);
     free(pointer);
 }
@@ -45,6 +52,8 @@ static void seen_observed_free(void *pointer) {
 
 #ifdef _WIN32
 static void seen_observed_aligned_free(void *pointer) {
+    if (__builtin_expect(seen_route_live_tls != NULL, 0) &&
+        seen_route_release_owned(pointer)) return;
     if (pointer) seen_allocation_observe(3, (uint64_t)(uintptr_t)pointer, NULL, 0, 0);
     _aligned_free(pointer);
 }

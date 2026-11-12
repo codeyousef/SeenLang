@@ -1,68 +1,37 @@
-// HTTP Echo Server Benchmark
-// Simulated HTTP request/response processing
-// Same algorithm as Seen: build HTTP response string for each request, sum lengths
+// HTTP Echo Benchmark
+// Port of the Seen reference benchmarks/production/10_http_echo.seen.
+// Parameters: n = 20,000,000 simulated responses; each is header prefix +
+// echoed body + request sequence number + suffix appended into a reused String buffer that is cleared
+// per request. checksum += len + byte at (i % len) per response.
+// Protocol: the workload runs exactly once and prints one `Checksum:` line;
+// the external runner measures process wall time and peak RSS.
+// Like Seen (StringBuilder.view() over its contiguous buffer), the reused
+// String buffer is read in place: no per-request copy or allocation.
 
-use std::hint::black_box;
-use std::time::Instant;
+use std::fmt::Write;
 
-fn process_request(body: &str) -> String {
-    let mut response = String::with_capacity(200);
-    response.push_str("HTTP/1.1 200 OK\r\n");
-    response.push_str("Content-Type: application/json\r\n");
-    response.push_str("Server: Seen/1.0\r\n");
-    response.push_str("\r\n");
-    response.push_str("{\"echo\":\"");
-    response.push_str(body);
-    response.push_str("\"}");
-    response
-}
-
-fn benchmark_http(n: usize) -> i64 {
+fn benchmark_http(n: i64) -> i64 {
     let test_data = "{\"user\":\"test\",\"action\":\"ping\",\"timestamp\":1234567890}";
-    let mut total_length: i64 = 0;
-    for _ in 0..n {
-        let response = process_request(test_data);
-        total_length += black_box(response).len() as i64;
+    let prefix = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nServer: Seen/1.0\r\n\r\n{\"echo\":\"";
+    let middle = "\",\"seq\":";
+    let suffix = "}";
+    let mut sb = String::new();
+    let mut checksum: i64 = 0;
+    for i in 0..n {
+        sb.clear();
+        sb.push_str(prefix);
+        sb.push_str(test_data);
+        sb.push_str(middle);
+        write!(sb, "{}", i).unwrap();
+        sb.push_str(suffix);
+        let text = sb.as_bytes();
+        let len = text.len();
+        checksum += len as i64 + text[i as usize % len] as i64;
     }
-    total_length
+    checksum
 }
 
 fn main() {
-    let n: usize = 5_000_000;
-
-    println!("HTTP Echo Server Benchmark");
-    println!("Requests to process: {}", n);
-
-    let warmup_runs = 3;
-    println!("Warming up ({} runs)...", warmup_runs);
-    for _ in 0..warmup_runs {
-        let _ = benchmark_http(n / 10);
-    }
-
-    println!("Running measured iterations...");
-    let iterations = 5;
-    let mut min_time = f64::MAX;
-    let mut result_length: i64 = 0;
-
-    for _ in 0..iterations {
-        let start = Instant::now();
-        let total_length = benchmark_http(n);
-        let elapsed = start.elapsed().as_secs_f64() * 1000.0;
-
-        if elapsed < min_time {
-            min_time = elapsed;
-            result_length = total_length;
-        }
-    }
-
-    println!("Checksum: {}", result_length);
-    println!("Min time: {:.9} ms", min_time);
-    println!(
-        "Requests per second: {:.9} thousand",
-        n as f64 / (min_time / 1000.0) / 1000.0
-    );
-    println!(
-        "Throughput: {:.9} MB/s",
-        result_length as f64 / (min_time / 1000.0) / 1_000_000.0
-    );
+    let n: i64 = 20_000_000;
+    println!("Checksum: {}", benchmark_http(n));
 }
