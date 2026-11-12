@@ -14,11 +14,13 @@ import typechecker.local_types.{LocalTypeTable}
 import codegen.ir_drop_glue.{dropGlueActive, dropGlueSymbol}
 import codegen.ir_link_gen.{isLinkTypeName, linkTargetTypeName}
 
+// Single-threaded test: its failure counter is a mutable global, so each
+// access is an `unsafe` statement that it is not shared (FEL-3116).
 var g_failures: Int = 0
 
 fun expect(label: String, condition: Bool) r: Void {
     if not condition {
-        g_failures = g_failures + 1
+        unsafe { g_failures = g_failures + 1 }
         println("FAIL: " + label)
     }
 }
@@ -104,7 +106,9 @@ fun main() r: Int {
     expect("drop glue stub", dropGlueSymbol("Int") == "")
     expect("link stub", not isLinkTypeName("Int") and
         linkTargetTypeName("Int") == "")
-    if g_failures == 0 {
+    var failures = 0
+    unsafe { failures = g_failures }
+    if failures == 0 {
         println("safety module interfaces: ok")
         return 0
     }

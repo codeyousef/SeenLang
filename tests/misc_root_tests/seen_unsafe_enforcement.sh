@@ -186,7 +186,7 @@ cat >"$WORK_DIR/stdlib_user.seen" <<'SEEN'
 import str.string.{StringBuilder}
 
 fun main() r: Int {
-    let builder = StringBuilder.new()
+    let builder: StringBuilder = StringBuilder.new()
     builder.append("stdlib ")
     builder.append("user")
     println(builder.toString())
