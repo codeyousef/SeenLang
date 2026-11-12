@@ -764,10 +764,22 @@ fun localFieldType(env: LocalTypeEnv, receiverIdentity: String,
     return identity
 }
 
+// Target of a Link<T> identity (links auto-dereference, design 3.6 L3), or
+// the identity itself.
+fun localLinkDeref(identity: String) r: String {
+    let stripped = localStripNullable(identity)
+    let ref = parseTypeRef(stripped, 0, 0, "")
+    if ref.valid and ref.kind == "named" and ref.base == "Link" and
+        ref.arguments.length() == 1 {
+        return ref.arguments[0].canonicalIdentity()
+    }
+    return identity
+}
+
 fun localFieldTypeUncached(env: LocalTypeEnv, receiverIdentity: String,
     fieldName: String) r: String {
 
-    let receiver = localStripNullable(receiverIdentity)
+    let receiver = localStripNullable(localLinkDeref(receiverIdentity))
     let receiverRef = parseTypeRef(receiver, 0, 0, "")
     if not receiverRef.valid or receiverRef.kind != "named" { return "" }
     if receiverRef.base == "String" or localIsSequenceBase(receiverRef.base) or
@@ -1429,6 +1441,29 @@ fun localTypeOfCall(env: LocalTypeEnv, expression: ParserExpressionNode)
         if simdBuiltinLanes(name) > 0 or simdMaskLanes(name) > 0 {
             return name
         }
+        // link(x) has type Link<T> unless the program defines `link`.
+        if name == "link" and expression.arguments.length() == 1 and
+            localCalleeIndex(env, expression) < 0 {
+            let linked = localTypeOfExpression(env, expression.arguments[0])
+            if linked == "" or linked == "Null" { return "" }
+            let linkedRef = parseTypeRef(localStripNullable(linked), 0, 0, "")
+            if linkedRef.valid and linkedRef.base == "Link" { return linked }
+            return "Link<" + localStripNullable(linked) + ">"
+        }
+        // Standard-library link intrinsics (seen_std collections.pool,
+        // memory.link): the dereference yields the target type.
+        if name == "__seen_link_deref" and expression.arguments.length() == 1 {
+            let derefTarget = localLinkDeref(
+                localTypeOfExpression(env, expression.arguments[0]))
+            if derefTarget == "" { return "" }
+            return localStripNullable(derefTarget)
+        }
+        if name == "__seen_link_free" or
+            name == "__seen_link_set_owner_index" { return "Void" }
+        if name == "__seen_link_owner_index" or name == "__seen_link_slot" or
+            name == "__seen_link_live_count" or
+            name == "__seen_link_retired_count" or
+            name == "__seen_link_reclaimed_bytes" { return "Int" }
         if name == "Some" and expression.arguments.length() == 1 {
             let payload = localTypeOfExpression(env, expression.arguments[0])
             if payload == "" or payload == "Null" { return "" }
@@ -1504,6 +1539,19 @@ fun localTypeOfCall(env: LocalTypeEnv, expression: ParserExpressionNode)
         return ""
     }
 
+    // Links: isAlive() is the link's own method; every other method is the
+    // target's (auto-dereference, design 3.6 L3).
+    let linkTarget = localLinkDeref(receiverIdentity)
+    if linkTarget != receiverIdentity {
+        if methodName == "isAlive" { return "Bool" }
+        let targetBase = localTypeBaseName(localStripNullable(linkTarget))
+        let linkMethodIndex = localFindMethodIndex(env, targetBase, methodName)
+        if linkMethodIndex >= 0 {
+            return localCallableReturnType(env, linkMethodIndex,
+                localStripNullable(linkTarget), expression)
+        }
+        return ""
+    }
     if localTypeIsNullable(receiverIdentity) {
         if methodName == "unwrap" or methodName == "expect" or
             methodName == "unwrapOr" or methodName == "getOrElse" or

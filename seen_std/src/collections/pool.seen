@@ -34,26 +34,33 @@ class Pool<T: Linkable> {
     }
 
     // Take ownership of `item` and return a link to it.
-    fun add(item: T) r: Link<T> {
-        // link() stops the program if `item` is not a @linkable object, so the
-        // header write below can never touch an ordinary object.
-        let made = link(item)
+    fun add(own item: T) r: Link<T> {
+        let made: Link<T> = link(item)
         __seen_link_set_owner_index(item, this.items.length())
         this.items.push(item)
         return made
     }
 
+    // Slot of the live object `l` names in this pool, or -1 when `l` is
+    // stale or names an object of another owner.
+    fun slotOf(l: Link<T>) r: Int {
+        if not l.isAlive() {
+            return 0 - 1
+        }
+        let index: Int = __seen_link_slot(l)
+        if index < 0 or index >= this.items.length() {
+            return 0 - 1
+        }
+        let here: Link<T> = link(this.items[index])
+        if here != l {
+            return 0 - 1
+        }
+        return index
+    }
+
     // True when `l` names a live object owned by this pool.
     fun contains(l: Link<T>) r: Bool {
-        if not l.isAlive() {
-            return false
-        }
-        let item = __seen_link_deref(l)
-        let index = __seen_link_owner_index(item)
-        if index < 0 or index >= this.items.length() {
-            return false
-        }
-        return this.items[index] == item
+        return this.slotOf(l) >= 0
     }
 
     // Link to the object in slot `index` (0 <= index < length()). Slots are
@@ -74,28 +81,28 @@ class Pool<T: Linkable> {
         return result
     }
 
-    // Unlink `item` from its slot. The last object moves into the gap.
-    fun detach(item: T) r: Void {
-        let index = __seen_link_owner_index(item)
+    // Move the object in slot `index` out of the pool: the last object moves
+    // into the gap, so every operation stays O(1).
+    fun takeAt(index: Int) r: T {
         let last = this.items.length() - 1
         if index != last {
-            let moved = this.items[last]
-            this.items[index] = moved
-            __seen_link_set_owner_index(moved, index)
+            this.items.swap(index, last)
+            __seen_link_set_owner_index(this.items[index], index)
         }
-        this.items.pop()
+        let item: T = this.items.pop()
         __seen_link_set_owner_index(item, 0 - 1)
+        return item
     }
 
     // Remove the object and free it. Every link to it becomes stale. Returns
     // false when `l` is already stale or names an object of another owner.
     // Stops the program with link.borrowed when the object is borrowed.
     fun destroy(l: Link<T>) r: Bool {
-        if not this.contains(l) {
+        let index = this.slotOf(l)
+        if index < 0 {
             return false
         }
-        let item = __seen_link_deref(l)
-        this.detach(item)
+        let item: T = this.takeAt(index)
         __seen_link_free(item)
         return true
     }
@@ -104,30 +111,24 @@ class Pool<T: Linkable> {
     // valid until the caller frees it. Returns null (None) when `l` is stale
     // or names an object of another owner.
     fun remove(l: Link<T>) r: T? {
-        if not this.contains(l) {
+        let index = this.slotOf(l)
+        if index < 0 {
             return null
         }
-        let item = __seen_link_deref(l)
-        this.detach(item)
-        return item
+        return this.takeAt(index)
     }
 
     // Free every object the pool owns.
     fun clear() r: Void {
-        var i = this.items.length() - 1
-        while i >= 0 {
-            let item = this.items[i]
+        while this.items.length() > 0 {
+            let item: T = this.items.pop()
             __seen_link_set_owner_index(item, 0 - 1)
             __seen_link_free(item)
-            this.items.pop()
-            i = i - 1
         }
     }
 
-    // Free every object and the pool's own storage. The pool object itself is
-    // released by its owner.
+    // Free every object. The pool's own storage is released with the pool.
     fun dispose() r: Void {
         this.clear()
-        this.items.free()
     }
 }

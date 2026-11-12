@@ -374,6 +374,19 @@ fun generateLinkBuiltinCallState(ctx: CodegenLoweringContext,
         emitLinkableFree(output, getFeatureRegBoxImpl(), argReg)
         return "0"
     }
+    if callee == "__seen_link_slot" {
+        // Owner slot of the object a link names: the instant check, then
+        // the header's owner index (-1 for none). Never binds the object.
+        let slotObjReg = emitLinkCheckedAccess(output, getFeatureRegBoxImpl(),
+            getFeatureBlockBoxImpl(), argReg, "")
+        let slotPtrReg = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + slotPtrReg + " = inttoptr i64 " + slotObjReg +
+            " to ptr\n")
+        let slotReg = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + slotReg +
+            " = call i64 @seen_link_owner_index(ptr " + slotPtrReg + ")\n")
+        return slotReg
+    }
     if callee == "__seen_link_owner_index" {
         let ownerPtrReg = getNextRegFn(getFeatureRegBoxImpl())
         output.append("  " + ownerPtrReg + " = inttoptr i64 " + argReg +
