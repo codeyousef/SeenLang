@@ -96,7 +96,7 @@ expect_output arabic_defer ar "arabic-defer 22"
 
 expect_output inherited_fields en "inherit c 4 2 d 4 7 4 3"
 
-expect_output block_lambda en "lambda 17 15 15 10 calls=2"
+expect_output block_lambda en "lambda 17 15 15 10 calls=2 plain=6 base=5"
 
 expect_output arabic_concise ar "arabic 11 5 42 16 33 6 17"
 
