@@ -6,6 +6,7 @@ import codegen.ir_method_return_type_lookup.{getReceiverMethodReturnTypeImpl}
 import codegen.ir_method_receiver.{inferTypeRegistryFieldTypeImpl, getSemanticFieldTypeImpl}
 import codegen.type_registry_core.{findStructReg}
 import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, getGlobalStructLlvmFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl}
+import codegen.ir_codegen_feature_state.{lookupClassParentWithFeatureStateImpl}
 import codegen.ir_codegen_feature_state.{getFeatureReprCClassNamesImpl, getFeatureTypeAliasNamesImpl, getFeatureTypeAliasTargetsImpl, getFeatureTypeAliasCountImpl, getFeatureEnumTypeNamesImpl}
 import codegen.ir_codegen_module_state.{findCachedIrgenFieldIndex, cacheIrgenFieldIndex}
 import codegen.ir_string_collect.{trimSpacesImpl}
@@ -99,14 +100,31 @@ fun lookupConstructionFieldRefTypeState(fieldName: String) r: String {
 fun classFieldDefaultMethodState(className: String, fieldName: String)
     r: String {
 
-    let structIdx = findStructReg(className, getGlobalStructNamesImpl())
-    if structIdx < 0 {
+    if classFieldDefaultOwnerState(className, fieldName) == "" {
         return ""
     }
+    return "__seen_default_" + fieldName
+}
+
+// Class that declares the default of a field: the class itself or, for an
+// inherited field, the ancestor that declares it.
+fun classFieldDefaultOwnerState(className: String, fieldName: String)
+    r: String {
+
     let methodName = "__seen_default_" + fieldName
-    let declaredMethods = "," + getGlobalStructMethodNamesImpl()[structIdx] + ","
-    if declaredMethods.contains("," + methodName + ",") {
-        return methodName
+    var owner = className
+    var depth = 0
+    while owner != "" and depth < 64 {
+        let structIdx = findStructReg(owner, getGlobalStructNamesImpl())
+        if structIdx >= 0 {
+            let declaredMethods = "," +
+                getGlobalStructMethodNamesImpl()[structIdx] + ","
+            if declaredMethods.contains("," + methodName + ",") {
+                return owner
+            }
+        }
+        owner = lookupClassParentWithFeatureStateImpl(owner)
+        depth = depth + 1
     }
     return ""
 }

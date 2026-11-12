@@ -4212,6 +4212,7 @@ class RealParser {
         if hasPrimaryHeader {
             checkPrimaryConstructorFieldsInto(classNode)
         }
+        checkFieldDefaultOrderInto(classNode)
 
         // Push directly to this.currentProgram instead of returning
         this.currentProgram.items.push(ItemNode{
@@ -4359,6 +4360,103 @@ class RealParser {
         consume(SeenTokenType.RightParen, "Expected ')' after class header")
         classNode.decorators.push(AnnotationNode.new("primary_constructor"))
         return true
+    }
+
+    // A default may only read fields declared before its own field (they are
+    // the parameters of its default method). A later field is reported here
+    // with a plain message and replaced by 0 so no second, vaguer
+    // unknown-binding error follows.
+    fun checkFieldDefaultOrderInto(classNode: ClassNode) r: Void {
+        var mi = 0
+        while mi < classNode.methods.length() {
+            let method = classNode.methods[mi]
+            if method.name.startsWith("__seen_default_") {
+                let ownField = method.name.substring(15, method.name.length())
+                var ownIndex = 0 - 1
+                var fi = 0
+                while fi < classNode.fields.length() {
+                    if classNode.fields[fi].name == ownField and ownIndex < 0 {
+                        ownIndex = fi
+                    }
+                    fi = fi + 1
+                }
+                if ownIndex >= 0 {
+                    var si = 0
+                    while si < method.body.statements.length() {
+                        checkDefaultStatementOrder(classNode, ownField, ownIndex,
+                            method.body.statements[si])
+                        si = si + 1
+                    }
+                }
+            }
+            mi = mi + 1
+        }
+    }
+
+    fun checkDefaultStatementOrder(classNode: ClassNode, ownField: String,
+        ownIndex: Int, stmt: StatementNode) r: Void {
+
+        checkDefaultExpressionOrder(classNode, ownField, ownIndex,
+            stmt.initializer, stmt.line, stmt.column)
+        checkDefaultExpressionOrder(classNode, ownField, ownIndex,
+            stmt.returnValue, stmt.line, stmt.column)
+        checkDefaultExpressionOrder(classNode, ownField, ownIndex,
+            stmt.expression, stmt.line, stmt.column)
+        var li = 0
+        while li < stmt.loopBody.statements.length() {
+            checkDefaultStatementOrder(classNode, ownField, ownIndex,
+                stmt.loopBody.statements[li])
+            li = li + 1
+        }
+    }
+
+    fun checkDefaultExpressionOrder(classNode: ClassNode, ownField: String,
+        ownIndex: Int, expr: ParserExpressionNode, line: Int, column: Int)
+        r: Void {
+
+        var usedName = ""
+        if expr.kind == "VarExpr" {
+            usedName = expr.variableName
+        }
+        if expr.kind == "MemberAccess" or expr.kind == "MethodCall" {
+            usedName = expr.literalValue
+        }
+        if usedName != "" {
+            var fi = ownIndex
+            while fi < classNode.fields.length() {
+                if classNode.fields[fi].name == usedName {
+                    let orderError = AnnotationNode.new("seen_parse_error")
+                    orderError.addArgument("E_DEFAULT_FIELD_ORDER")
+                    orderError.addArgument("the default of '" + ownField +
+                        "' uses field '" + usedName +
+                        "'; a default can only use fields declared before it, so move '" +
+                        usedName + "' earlier or compute the value without it")
+                    orderError.addArgument(line.toString())
+                    orderError.addArgument(column.toString())
+                    classNode.decorators.push(orderError)
+                    if expr.kind == "VarExpr" {
+                        expr.kind = "Literal"
+                        expr.literalValue = "0"
+                        expr.literalType = "Int"
+                        expr.variableName = ""
+                    }
+                    return
+                }
+                fi = fi + 1
+            }
+        }
+        var oi = 0
+        while oi < expr.operands.length() {
+            checkDefaultExpressionOrder(classNode, ownField, ownIndex,
+                expr.operands[oi], line, column)
+            oi = oi + 1
+        }
+        var ai = 0
+        while ai < expr.arguments.length() {
+            checkDefaultExpressionOrder(classNode, ownField, ownIndex,
+                expr.arguments[ai], line, column)
+            ai = ai + 1
+        }
     }
 
     ///
@@ -5667,8 +5765,7 @@ class RealParser {
             if matchTokenStr(SeenTokenType.LeftBrace) {
                 let unsafeBlock2 = BlockNode.new()
                 while not checkToken(SeenTokenType.RightBrace) and not isAtEnd() {
-                    let innerUnsafeStmt = parseStatement()
-                    unsafeBlock2.statements.push(innerUnsafeStmt)
+                    parseStatementIntoBlock(unsafeBlock2)
                 }
                 consume(SeenTokenType.RightBrace, "Expected '}' after unsafe block")
                 this.lastStatement.thenBranch = unsafeBlock2
@@ -5687,8 +5784,7 @@ class RealParser {
                 advance()
                 let deferBlock = BlockNode.new()
                 while not checkToken(SeenTokenType.RightBrace) and not isAtEnd() {
-                    let deferStmt = parseStatement()
-                    deferBlock.statements.push(deferStmt)
+                    parseStatementIntoBlock(deferBlock)
                 }
                 consume(SeenTokenType.RightBrace, "Expected '}' after defer block")
                 this.lastStatement.thenBranch = deferBlock
@@ -5706,8 +5802,7 @@ class RealParser {
                 advance()
                 let errdeferBlock = BlockNode.new()
                 while not checkToken(SeenTokenType.RightBrace) and not isAtEnd() {
-                    let errdeferStmt = parseStatement()
-                    errdeferBlock.statements.push(errdeferStmt)
+                    parseStatementIntoBlock(errdeferBlock)
                 }
                 consume(SeenTokenType.RightBrace, "Expected '}' after errdefer block")
                 this.lastStatement.thenBranch = errdeferBlock
@@ -5731,6 +5826,26 @@ class RealParser {
         hoistCompoundAssignmentTemps()
         if expandStatementArrayBuilder() { return }
         this.currentBlock.statements.push(this.lastStatement)
+    }
+
+    // Parse one statement into `block` through parseStatementInto, so every
+    // statement position (function bodies, unsafe/defer/errdefer blocks, UI
+    // blocks) shares the same lowering: array builders and single
+    // evaluation of compound-assignment targets.
+    fun parseStatementIntoBlock(block: BlockNode) r: Void {
+        if matchTokenStr(SeenTokenType.Semicolon) {
+            return
+        }
+        if checkToken(SeenTokenType.KeywordTry) {
+            block.statements.push(parseStatement())
+            return
+        }
+        let outerBlock = this.currentBlock
+        let outerStatement = this.lastStatement
+        this.currentBlock = block
+        parseStatementInto()
+        this.currentBlock = outerBlock
+        this.lastStatement = outerStatement
     }
 
     fun parseStatement() r: StatementNode {
@@ -5862,8 +5977,7 @@ class RealParser {
             if matchTokenStr(SeenTokenType.LeftBrace) {
                 let unsafeBlock = BlockNode.new()
                 while not checkToken(SeenTokenType.RightBrace) and not isAtEnd() {
-                    let innerStmt = parseStatement()
-                    unsafeBlock.statements.push(innerStmt)
+                    parseStatementIntoBlock(unsafeBlock)
                 }
                 consume(SeenTokenType.RightBrace, "Expected '}' after unsafe block")
                 unsafeStmt.thenBranch = unsafeBlock
@@ -5880,8 +5994,7 @@ class RealParser {
                 advance()
                 let deferBlock = BlockNode.new()
                 while not checkToken(SeenTokenType.RightBrace) and not isAtEnd() {
-                    let innerStmt = parseStatement()
-                    deferBlock.statements.push(innerStmt)
+                    parseStatementIntoBlock(deferBlock)
                 }
                 consume(SeenTokenType.RightBrace, "Expected '}' after defer block")
                 deferStmt.thenBranch = deferBlock
@@ -5901,8 +6014,7 @@ class RealParser {
                 advance()
                 let errdeferBlock2 = BlockNode.new()
                 while not checkToken(SeenTokenType.RightBrace) and not isAtEnd() {
-                    let innerStmt2 = parseStatement()
-                    errdeferBlock2.statements.push(innerStmt2)
+                    parseStatementIntoBlock(errdeferBlock2)
                 }
                 consume(SeenTokenType.RightBrace, "Expected '}' after errdefer block")
                 errdeferStmt.thenBranch = errdeferBlock2
@@ -6270,7 +6382,7 @@ class RealParser {
             advance()
             let effectBlock = BlockNode.new()
             while not checkToken(SeenTokenType.RightBrace) and not isAtEnd() {
-                effectBlock.statements.push(parseStatement())
+                parseStatementIntoBlock(effectBlock)
             }
             consume(SeenTokenType.RightBrace, "Expected '}' after uiEffect block")
             this.lastStatement.thenBranch = effectBlock
@@ -6288,7 +6400,7 @@ class RealParser {
             advance()
             let effectBlock = BlockNode.new()
             while not checkToken(SeenTokenType.RightBrace) and not isAtEnd() {
-                effectBlock.statements.push(parseStatement())
+                parseStatementIntoBlock(effectBlock)
             }
             consume(SeenTokenType.RightBrace, "Expected '}' after uiEffect block")
             stmt.thenBranch = effectBlock
@@ -7499,7 +7611,7 @@ class RealParser {
                     }
                 }
             }
-            defaultBlock.statements.push(parseStatement())
+            parseStatementIntoBlock(defaultBlock)
         }
         appendDefaultUiSlot(uiExpr, defaultBlock)
         consume(SeenTokenType.RightBrace, "Expected '}' after UI slot block")
