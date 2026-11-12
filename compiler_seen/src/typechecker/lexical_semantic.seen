@@ -29,6 +29,11 @@ import typechecker.semantic_registry.{semanticFoundationTypeBase}
 import typechecker.semantic_registry.{semanticNormalizeModuleIdentity}
 import typechecker.gpu_annotations.{gpuFunctionStage}
 import typechecker.gpu_module_frontend.{gpuCheckModule}
+import typechecker.safety_mode.{moduleSafetyLevel, safetyLevelStrict}
+import typechecker.local_types.{LocalTypeTable, resolveLocalTypes}
+import typechecker.ownership_checker.{checkOwnershipModule}
+import typechecker.borrow_checker.{checkBorrowsModule}
+import typechecker.unsafe_checker.{checkUnsafeModule}
 
 class LexicalSemanticResult {
     var success: Bool
@@ -3037,6 +3042,20 @@ fun collectLexicalSemanticModule(program: ProgramNode, moduleName: String,
     return result
 }
 
+// Merge the diagnostics of one memory-safety pass. These passes run for every
+// module that is not on the temporary unmigrated list (safety_mode.seen).
+fun semanticAppendSafetyDiagnostics(result: LexicalSemanticResult,
+    diagnostics: Array<SemanticDiagnostic>) r: Void {
+
+    var i = 0
+    while i < diagnostics.length() {
+        let diagnostic = diagnostics[i]
+        result.diagnostics.push(diagnostic)
+        result.success = false
+        i = i + 1
+    }
+}
+
 ///
 Pass 1b API: validate the semantics this foundation can prove using the complete
 cross-module registry. Later passes remain responsible for exhaustive call
@@ -3050,6 +3069,17 @@ fun checkLexicalSemanticModule(program: ProgramNode, moduleName: String,
     let result = LexicalSemanticResult.new(registry)
     checkSemanticDeclarations(result, program, moduleName, file,
         Array<String>())
+    if moduleSafetyLevel(moduleName) == safetyLevelStrict() {
+        let localTypes = resolveLocalTypes(program, moduleName, file,
+            registry)
+        semanticAppendSafetyDiagnostics(result, localTypes.diagnostics)
+        semanticAppendSafetyDiagnostics(result, checkOwnershipModule(program,
+            moduleName, file, registry, localTypes))
+        semanticAppendSafetyDiagnostics(result, checkBorrowsModule(program,
+            moduleName, file, registry, localTypes))
+        semanticAppendSafetyDiagnostics(result, checkUnsafeModule(program,
+            moduleName, file, registry))
+    }
     return result
 }
 
