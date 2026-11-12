@@ -3,7 +3,7 @@ import codegen.source_coverage_state.{beginSourceCoverageFunction, endSourceCove
 
 import parser.real_parser.{FunctionNode}
 import str.string.{StringBuilder}
-import codegen.ir_autofree_state.{dropRegisterOwnParamsState, dropFunctionFallthroughState}
+import codegen.ir_autofree_state.{dropRegisterOwnParamsState, dropFunctionFallthroughState, dropStringEnterFunctionState, dropStringNoteMainState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, prepareFunctionPreBodyWithFeatureStateImpl, setFeatureCurrentClassParentNameImpl}
 import codegen.ir_codegen_global_state.{emitMainFunctionEntryWithGlobalStateImpl, getBlockTerminatedWithGlobalStateImpl}
 import codegen.ir_codegen_metrics_state.{cseClear, prepareFunctionPreludeAnalysisWithMetricsStateImpl}
@@ -50,6 +50,8 @@ fun prepareFunctionPreBodyAndTryEmitMainState(
     functionEmission.isMainFunc = 1
     let mainReturnType = emitMainFunctionEntryWithGlobalStateImpl(output,
         getFeatureRegBoxImpl(), returnTypeBox[0])
+    dropStringNoteMainState()
+    dropStringEnterFunctionState(output)
     beginSourceCoverageFunction(output, implFuncName, fn.line, fn.column)
     lowerBlock(ctx, fn.body)
     endSourceCoverageFunction()
@@ -123,6 +125,7 @@ fun generateFunctionState(ctx: CodegenLoweringContext,
         applyFunctionUnusedParamMlLogsImpl(entrySetup.unusedParams, fnName)
     }
 
+    dropStringEnterFunctionState(output)
     dropRegisterOwnParamsState(fn, fnName, state.varNames, state.varRegs,
         state.varTypes)
     beginSourceCoverageFunction(output, fnName, fn.line, fn.column)

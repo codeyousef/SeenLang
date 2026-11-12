@@ -556,20 +556,286 @@ fun dropTakeUserDropClasses() r: Array<String> {
     return result
 }
 
-// ---- String drop: the single swap point -----------------------------------
-// Design open question 1 / ergonomics E6. A String is a 16-byte {len, data}
-// value that may point at a literal, a view or a pool allocation, and today
-// it is copied freely, so no drop is sound yet: strings leak exactly as
-// before (measured in the FEL-3118 report). When the runtime gives strings a
-// refcount header, this is the only function to change: emit the one
-// release call for the String stored at fieldAddrReg (a ptr to the
-// %SeenString), e.g. "call void @seen_string_release(ptr <addr>)".
-// Every String field of a class reaches drop glue through here; local
-// String slots and String array elements will use the same entry.
+// ---- String values (ergonomics E6, work item I6) --------------------------
+// In drop mode a String is a refcounted value (seen_runtime.c, section
+// "Value-semantics strings"): a copy is a retain and a drop is a release,
+// both inline helpers defined once per module. Owner slots, String fields
+// of droppable classes and elements of Array<String> each hold one count
+// (+1); every other String value is a borrow (+0).
+//
+// Temporaries. Every String expression that is not a place yields +1: a
+// fresh result is registered as it is, a borrowed one is retained first.
+// A registered temporary is parked in one of the function's entry-block
+// slots %seen.st<k> and released when its statement ends. Because the slot
+// is memory, the release never needs the value to dominate it: a slot whose
+// producer did not run holds zero, and releasing zero does nothing. A
+// consumer that keeps the value (binding, field, return) claims it, which
+// empties the slot. Registering first releases what the slot still holds,
+// so a loop condition evaluated again frees the previous iteration's value.
+// When no slot is free the value is simply not registered: it then leaks,
+// which is safe.
+
+var g_strSlotsReady: Int = 0
+var g_strTempRegs: Array<String> = Array<String>()
+var g_strTempDepth: Int = 0
+var g_strTempFloor: Int = 0
+var g_strLoopTempBases: Array<Int> = Array<Int>()
+var g_strSavedReady: Array<Int> = Array<Int>()
+var g_strSavedFloors: Array<Int> = Array<Int>()
+var g_strSavedDepths: Array<Int> = Array<Int>()
+
+fun dropStringSlotLimit() r: Int {
+    return 16
+}
+
+fun dropStringSlotName(index: Int) r: String {
+    return "%seen.st" + index.toString()
+}
+
+// True when the function being lowered has temporary slots.
+fun dropStringSlotsReady() r: Bool {
+    return g_strSlotsReady == 1 and dropGlueActive()
+}
+
+// Helpers every module that touches a String in drop mode defines once.
+// The release reads the header with acquire ordering; a count of 1 is the
+// only copy and is freed without an atomic update (design 2.2).
+fun dropStringHelperDefinition() r: String {
+    if dropGlueWasEmitted("#string") { return "" }
+    dropGlueMarkEmitted("#string")
+    return "declare void @seen_str_free_buffer(ptr, i64) nounwind\n" +
+        "declare void @seen_string_rc_enable() nounwind\n\n" +
+        "define linkonce_odr void @__seen_str_retain(%SeenString %s) nounwind alwaysinline {\n" +
+        "entry:\n" +
+        "  %len = extractvalue %SeenString %s, 0\n" +
+        "  %live = icmp sgt i64 %len, 0\n" +
+        "  br i1 %live, label %check, label %done\n" +
+        "check:\n" +
+        "  %data = extractvalue %SeenString %s, 1\n" +
+        "  %hp = getelementptr inbounds i8, ptr %data, i64 -8\n" +
+        "  %h = load atomic i64, ptr %hp monotonic, align 8\n" +
+        "  %heap = icmp sgt i64 %h, 0\n" +
+        "  br i1 %heap, label %inc, label %done\n" +
+        "inc:\n" +
+        "  %old = atomicrmw add ptr %hp, i64 1 monotonic, align 8\n" +
+        "  br label %done\n" +
+        "done:\n" +
+        "  ret void\n" +
+        "}\n\n" +
+        "define linkonce_odr void @__seen_str_release(%SeenString %s) nounwind alwaysinline {\n" +
+        "entry:\n" +
+        "  %len = extractvalue %SeenString %s, 0\n" +
+        "  %live = icmp sgt i64 %len, 0\n" +
+        "  br i1 %live, label %check, label %done\n" +
+        "check:\n" +
+        "  %data = extractvalue %SeenString %s, 1\n" +
+        "  %hp = getelementptr inbounds i8, ptr %data, i64 -8\n" +
+        "  %h = load atomic i64, ptr %hp acquire, align 8\n" +
+        "  %only = icmp eq i64 %h, 1\n" +
+        "  br i1 %only, label %free, label %shared\n" +
+        "shared:\n" +
+        "  %many = icmp sgt i64 %h, 1\n" +
+        "  br i1 %many, label %dec, label %done\n" +
+        "dec:\n" +
+        "  %old = atomicrmw sub ptr %hp, i64 1 acq_rel, align 8\n" +
+        "  %last = icmp eq i64 %old, 1\n" +
+        "  br i1 %last, label %free, label %done\n" +
+        "free:\n" +
+        "  call void @seen_str_free_buffer(ptr %data, i64 %len)\n" +
+        "  br label %done\n" +
+        "done:\n" +
+        "  ret void\n" +
+        "}\n\n"
+}
+
+// main switches the runtime to headered strings before anything else runs
+// (a call, so the opt internalize step cannot hide it). Emitted once per
+// program, in the module that defines main.
+fun dropStringRcEnableCall() r: String {
+    if not dropGlueActive() { return "" }
+    return "  call void @seen_string_rc_enable()\n"
+}
+
+fun emitDropStringRetain(output: StringBuilder, valueReg: String) r: Void {
+    if not valueReg.startsWith("%") { return }
+    output.append("  call void @__seen_str_retain(%SeenString " + valueReg +
+        ")\n")
+}
+
+fun emitDropStringRelease(output: StringBuilder, valueReg: String) r: Void {
+    if not valueReg.startsWith("%") { return }
+    output.append("  call void @__seen_str_release(%SeenString " +
+        valueReg + ")\n")
+}
+
+// Release the String a slot holds (owner local or temporary) and empty it.
+fun emitDropStringSlot(output: StringBuilder, regBox: Array<Int>,
+    slotReg: String) r: Void {
+
+    let loaded = getNextRegFn(regBox)
+    output.append("  " + loaded + " = load %SeenString, ptr " + slotReg +
+        "\n")
+    emitDropStringRelease(output, loaded)
+    output.append("  store %SeenString zeroinitializer, ptr " + slotReg +
+        "\n")
+}
+
+// Every String field of a droppable class reaches its drop glue here.
 fun emitDropStringAt(output: StringBuilder, tag: String, fieldAddrReg: String)
     r: Void {
 
-    return
+    output.append("  %sv" + tag + " = load %SeenString, ptr " +
+        fieldAddrReg + "\n")
+    output.append("  call void @__seen_str_release(%SeenString %sv" + tag +
+        ")\n")
+}
+
+// Entry block of a function body: the temporary slots, all empty.
+fun emitDropStringFunctionSlots(output: StringBuilder) r: Void {
+    g_strTempDepth = g_strTempFloor
+    g_strSlotsReady = 0
+    if not dropGlueActive() { return }
+    var i = 0
+    while i < dropStringSlotLimit() {
+        output.append("  " + dropStringSlotName(i) +
+            " = alloca %SeenString, align 8\n")
+        output.append("  store %SeenString zeroinitializer, ptr " +
+            dropStringSlotName(i) + "\n")
+        i = i + 1
+    }
+    g_strSlotsReady = 1
+}
+
+// No temporary slots in the function being lowered (coroutine bodies).
+fun dropResetStringSlotsReady() r: Void {
+    g_strTempDepth = g_strTempFloor
+    g_strSlotsReady = 0
+}
+
+fun dropStringTempMark() r: Int {
+    return g_strTempDepth
+}
+
+fun dropStringFindTemp(valueReg: String) r: Int {
+    if not valueReg.startsWith("%") { return -1 }
+    var i = g_strTempDepth - 1
+    while i >= g_strTempFloor {
+        if g_strTempRegs[i] == valueReg { return i }
+        i = i - 1
+    }
+    return -1
+}
+
+// Park a +1 String value until the end of its statement. Returns false
+// when it could not be registered (no slots, no free slot, a constant).
+fun dropStringRegisterTemp(output: StringBuilder, regBox: Array<Int>,
+    valueReg: String) r: Bool {
+
+    if not dropStringSlotsReady() { return false }
+    if not valueReg.startsWith("%") { return false }
+    if dropStringFindTemp(valueReg) >= 0 { return true }
+    let slotIndex = g_strTempDepth - g_strTempFloor
+    if slotIndex >= dropStringSlotLimit() { return false }
+    let slot = dropStringSlotName(slotIndex)
+    emitDropStringSlot(output, regBox, slot)
+    output.append("  store %SeenString " + valueReg + ", ptr " + slot + "\n")
+    if g_strTempDepth < g_strTempRegs.length() {
+        g_strTempRegs[g_strTempDepth] = valueReg
+    } else {
+        g_strTempRegs.push(valueReg)
+    }
+    g_strTempDepth = g_strTempDepth + 1
+    return true
+}
+
+// A consumer keeps this value: take it out of its slot. False when the
+// value is not a registered temporary.
+fun dropStringClaimTemp(output: StringBuilder, valueReg: String) r: Bool {
+    let entry = dropStringFindTemp(valueReg)
+    if entry < 0 { return false }
+    output.append("  store %SeenString zeroinitializer, ptr " +
+        dropStringSlotName(entry - g_strTempFloor) + "\n")
+    g_strTempRegs[entry] = ""
+    return true
+}
+
+// Index of the newest unclaimed temporary registered at or after mark, or
+// -1. Used where a consumer sees the expression but not its register.
+fun dropStringNewestTempSince(mark: Int) r: Int {
+    var floor = mark
+    if floor < g_strTempFloor { floor = g_strTempFloor }
+    var i = g_strTempDepth - 1
+    while i >= floor {
+        if g_strTempRegs[i] != "" { return i }
+        i = i - 1
+    }
+    return -1
+}
+
+fun dropStringTempReg(entry: Int) r: String {
+    return g_strTempRegs[entry]
+}
+
+// Release the temporaries registered at or after fromDepth without
+// forgetting them (a return, break or continue edge).
+fun emitDropStringReleaseTempsFrom(output: StringBuilder,
+    regBox: Array<Int>, fromDepth: Int) r: Void {
+
+    if not dropStringSlotsReady() { return }
+    var floor = fromDepth
+    if floor < g_strTempFloor { floor = g_strTempFloor }
+    var i = g_strTempDepth - 1
+    while i >= floor {
+        if g_strTempRegs[i] != "" {
+            emitDropStringSlot(output, regBox,
+                dropStringSlotName(i - g_strTempFloor))
+        }
+        i = i - 1
+    }
+}
+
+// A statement ends: release its temporaries (unless control already left)
+// and forget them.
+fun emitDropStringFlushTemps(output: StringBuilder, regBox: Array<Int>,
+    mark: Int, terminated: Bool) r: Void {
+
+    var floor = mark
+    if floor < g_strTempFloor { floor = g_strTempFloor }
+    if floor >= g_strTempDepth { return }
+    if not terminated {
+        emitDropStringReleaseTempsFrom(output, regBox, floor)
+    }
+    g_strTempDepth = floor
+}
+
+fun dropStringInnermostLoopTempBase() r: Int {
+    if g_dropLoopDepth <= g_dropLoopFloor { return -1 }
+    if g_dropLoopDepth - 1 >= g_strLoopTempBases.length() { return -1 }
+    return g_strLoopTempBases[g_dropLoopDepth - 1]
+}
+
+// Array<String> glue walks 16-byte elements and releases each one.
+fun dropAppendStringElementRelease(output: StringBuilder) r: Void {
+    output.append("  %slen = load i64, ptr %p\n")
+    output.append("  %sesa = getelementptr inbounds i8, ptr %p, i64 16\n")
+    output.append("  %ses = load i64, ptr %sesa\n")
+    output.append("  %sda = getelementptr inbounds i8, ptr %p, i64 24\n")
+    output.append("  %sdata = load ptr, ptr %sda\n")
+    output.append("  %swide = icmp eq i64 %ses, 16\n")
+    output.append("  %shasdata = icmp ne ptr %sdata, null\n")
+    output.append("  %swalk = and i1 %swide, %shasdata\n")
+    output.append("  br i1 %swalk, label %sloop, label %release\n")
+    output.append("sloop:\n")
+    output.append("  %si = phi i64 [ 0, %live ], [ %sinext, %sbody ]\n")
+    output.append("  %smore = icmp slt i64 %si, %slen\n")
+    output.append("  br i1 %smore, label %sbody, label %release\n")
+    output.append("sbody:\n")
+    output.append("  %sea = getelementptr inbounds %SeenString, ptr %sdata, i64 %si\n")
+    output.append("  %se = load %SeenString, ptr %sea\n")
+    output.append("  call void @__seen_str_release(%SeenString %se)\n")
+    output.append("  %sinext = add nuw nsw i64 %si, 1\n")
+    output.append("  br label %sloop\n")
+    output.append("release:\n")
 }
 
 // Load one owned field value as an i64 handle into %fv<tag> and call its
@@ -831,6 +1097,9 @@ fun dropAppendArrayGlue(output: StringBuilder, typeName: String,
         output.append("release:\n")
         pending.push(dropCanonicalType(elementType))
     }
+    if elementType == "String" {
+        dropAppendStringElementRelease(output)
+    }
     output.append("  call void @seen_arr_free(ptr %p)\n")
     output.append("  br label %done\ndone:\n  ret void\n}\n\n")
 }
@@ -1050,6 +1319,12 @@ fun emitDropLoadSlot(output: StringBuilder, regBox: Array<Int>, kind: Int,
 fun emitDropSlotWithRegBox(output: StringBuilder, regBox: Array<Int>,
     typeName: String, slotReg: String) r: Void {
 
+    if typeName == "String" {
+        if dropGlueActive() and slotReg.startsWith("%") {
+            emitDropStringSlot(output, regBox, slotReg)
+        }
+        return
+    }
     let kind = dropTypeKind(typeName)
     if kind == 0 { return }
     let loaded = emitDropLoadSlot(output, regBox, kind, slotReg)
@@ -1212,6 +1487,11 @@ fun dropLoopEnter(activeVarCount: Int) r: Void {
     } else {
         g_dropLoopBases.push(activeVarCount)
     }
+    if g_dropLoopDepth < g_strLoopTempBases.length() {
+        g_strLoopTempBases[g_dropLoopDepth] = g_strTempDepth
+    } else {
+        g_strLoopTempBases.push(g_strTempDepth)
+    }
     g_dropLoopDepth = g_dropLoopDepth + 1
 }
 
@@ -1288,6 +1568,8 @@ fun dropResetFunctionState() r: Void {
     g_dropOwnerCount = g_dropOwnerBase
     g_dropLoopDepth = g_dropLoopFloor
     g_dropTempCount = g_dropTempFloor
+    g_strTempDepth = g_strTempFloor
+    g_strSlotsReady = 0
 }
 
 fun dropPushSavedInt(values: Array<Int>, depth: Int, value: Int) r: Void {
@@ -1307,10 +1589,16 @@ fun dropEnterNestedFunction() r: Void {
         g_dropLoopFloor)
     dropPushSavedInt(g_dropSavedTempFloors, g_dropSavedDepth,
         g_dropTempFloor)
+    dropPushSavedInt(g_strSavedReady, g_dropSavedDepth, g_strSlotsReady)
+    dropPushSavedInt(g_strSavedFloors, g_dropSavedDepth, g_strTempFloor)
+    dropPushSavedInt(g_strSavedDepths, g_dropSavedDepth, g_strTempDepth)
     g_dropSavedDepth = g_dropSavedDepth + 1
     g_dropOwnerBase = g_dropOwnerCount
     g_dropLoopFloor = g_dropLoopDepth
     g_dropTempFloor = g_dropTempCount
+    // The nested function gets its own slots when its body starts.
+    g_strTempFloor = g_strTempDepth
+    g_strSlotsReady = 0
 }
 
 fun dropLeaveNestedFunction() r: Void {
@@ -1322,6 +1610,9 @@ fun dropLeaveNestedFunction() r: Void {
     g_dropOwnerBase = g_dropSavedOwnerBases[g_dropSavedDepth]
     g_dropLoopFloor = g_dropSavedLoopFloors[g_dropSavedDepth]
     g_dropTempFloor = g_dropSavedTempFloors[g_dropSavedDepth]
+    g_strSlotsReady = g_strSavedReady[g_dropSavedDepth]
+    g_strTempFloor = g_strSavedFloors[g_dropSavedDepth]
+    g_strTempDepth = g_strSavedDepths[g_dropSavedDepth]
 }
 
 // take/replace/swap write a place whose old value is handed on (to the

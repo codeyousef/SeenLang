@@ -3,6 +3,7 @@
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
 import codegen.ir_drop_glue.{dropGlueActive}
+import codegen.ir_autofree_state.{dropStringTakeValueState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
 import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalStructLayoutsImpl, getGlobalStructSizesImpl, getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl, narrowPayloadTypeImpl}
 import codegen.ir_codegen_type_state.{isClassHandleLikeTypeState, isClassTypeState, isDataTypeState, mapTypeState}
@@ -288,6 +289,7 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
             varNames, varTypes, stringConstants))
         let fieldType = fieldInfo[0]
         let gepIndex = fieldInfo[1].toInt()
+        var literalFieldBoxed = false
         var fieldReg = resolveStructLiteralFieldValueState(ctx, structName,
             structIdx, fieldName, fieldExpr)
         if fieldExpr.operands.length() > 0 {
@@ -321,6 +323,7 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
                     if boxedReg != rawFieldReg {
                         fieldReg = boxedReg
                         boxedIntoOption = true
+                        literalFieldBoxed = true
                     }
                 }
                 // A boxed `T?` handle is stored as is.
@@ -342,10 +345,19 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
                         rawFieldReg, fieldValueExpr.kind, fieldReg,
                         getGlobalStructNamesImpl())
                 }
+                if fieldType == "%SeenString" and
+                    fieldValueSeenType == "String" {
+                    // The new object keeps the String (E6).
+                    dropStringTakeValueState(output, fieldValueExpr,
+                        fieldReg)
+                }
             }
         }
+        // Integration: nulls' FEL-3121 boxing above is authoritative for
+        // `T?` fields; drop's literal boxing only handles what it declined
+        // (generic `T?` fields), so a value is never boxed twice.
         if fieldExpr.operands.length() > 0 and fieldType == "i64" and
-            structIdx >= 0 {
+            structIdx >= 0 and not literalFieldBoxed {
             fieldReg = boxOptionLiteralFieldState(ctx, output, structName,
                 fieldName, fieldExpr.operands[0], fieldReg)
         }

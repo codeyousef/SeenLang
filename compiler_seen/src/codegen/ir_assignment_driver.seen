@@ -4,7 +4,7 @@ import codegen.ir_bounds_proof_state.{consumeBoundsProof, boundsSnapshotFor, bou
 import parser.real_parser.{ParserExpressionNode, StatementNode}
 import str.string.{StringBuilder}
 import codegen.ir_drop_glue.{dropSuppressOverwriteBegin, dropSuppressOverwriteEnd}
-import codegen.ir_autofree_state.{dropBeginOwnerOverwriteState, dropFinishOwnerOverwriteState, dropMoveOutOfExprState, dropMoveOutOfExprCtxState}
+import codegen.ir_autofree_state.{dropBeginOwnerOverwriteState, dropFinishOwnerOverwriteState, dropMoveOutOfExprState, dropMoveOutOfExprCtxState, dropStringTakeValueState, dropStringBeginLocalAssignState, dropStringFinishLocalAssignState, dropStringFieldOwnedState}
 import codegen.ir_assignment_move_driver.{applyMoveAssignmentSemanticsState, emitTriviallyCopyableAssignmentNoteState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBoundsCheckEnabledImpl, getFeatureBoundsCheckLabelCountImpl, setFeatureBoundsCheckLabelCountImpl}
 import codegen.ir_codegen_global_state.{getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructLayoutsImpl, narrowPayloadTypeImpl}
@@ -120,9 +120,23 @@ fun tryGenerateImplicitThisFieldAssignmentState(
     let valueSeenType = inferLoweredExpressionType(ctx, valueExpr)
     let storedValueReg = coerceAssignmentValueForLlvmTargetState(output,
         fieldType, valueSeenType, valueReg)
+    // E6: the field keeps the new String; a field of a droppable class
+    // releases the old one after the store.
+    var stringOldReg: String = ""
+    if fieldSeenType == "String" and fieldType == "%SeenString" {
+        let thisField = ParserExpressionNode.new()
+        thisField.kind = "MemberAccess"
+        thisField.literalValue = "this"
+        thisField.variableName = varName
+        if dropStringFieldOwnedState(ctx, thisField) {
+            stringOldReg = lowerExpression(ctx, thisField)
+        }
+        dropStringTakeValueState(output, valueExpr, storedValueReg)
+    }
     emitImplicitThisFieldStoreImpl(output, getFeatureRegBoxImpl(),
         varRegs[thisIdx], getGlobalStructLayoutsImpl()[structIdx],
         fieldIdx, fieldType, storedValueReg)
+    dropStringFinishLocalAssignState(output, stringOldReg)
     return 1
 }
 
@@ -187,7 +201,15 @@ fun emitLocalVariableAssignmentState(ctx: CodegenLoweringContext,
     // right-hand side was evaluated and stored; a named owner source moves.
     let dropOldReg = dropBeginOwnerOverwriteState(ctx, output, varRegs[idx],
         valueExpr, varNames, varTypes)
+    // E6: an owning String local releases its old value after the new one
+    // was claimed or copied (so "s = s" is safe).
+    let stringOldReg = dropStringBeginLocalAssignState(output, varRegs[idx],
+        varType)
+    if varType == "String" and llvmType == "%SeenString" {
+        dropStringTakeValueState(output, valueExpr, storedValueReg)
+    }
     emitStoreValueToPtrImpl(output, llvmType, storedValueReg, varRegs[idx])
+    dropStringFinishLocalAssignState(output, stringOldReg)
     dropFinishOwnerOverwriteState(output, varRegs[idx], dropOldReg)
     dropMoveOutOfExprCtxState(ctx, output, valueExpr, varNames)
     return varType
@@ -249,6 +271,10 @@ fun generateMemberAssignmentState(ctx: CodegenLoweringContext,
 
     let valueReg = lowerExpression(ctx, value)
     let valueSeenType = inferLoweredExpressionType(ctx, value)
+    if valueSeenType == "String" {
+        // A field keeps its String (E6): claim a temporary or copy.
+        dropStringTakeValueState(output, value, valueReg)
+    }
 
     if memberAccess.operands.length() > 0 and memberAccess.literalValue == "" {
         let receiverExpr = memberAccess.operands[0]

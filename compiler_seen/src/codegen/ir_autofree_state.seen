@@ -17,6 +17,9 @@ import codegen.type_registry_core.{getPoolEligibleClassSizeReg, findStructReg}
 import codegen.ir_codegen_global_state.{getPreAllocatedVarCountWithGlobalStateImpl, getPreAllocatedVarNameWithGlobalStateImpl, getPreAllocatedVarTypeWithGlobalStateImpl, findActiveVariableIndexWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructSizesImpl, getGlobalStructLayoutsImpl, getGlobalStructFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, getGlobalStructFieldNamesImpl, getStringConstantPrefixWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl}
 import codegen.ir_codegen_feature_state.{getFeatureReprCClassNamesImpl, getFeatureCResourceClassesImpl, getFeatureCResourceDestructorsImpl, getFeatureRegBoxImpl, getFeatureBlockBoxImpl, getFeatureEnumTypeNamesImpl, getFeatureUnionTypesImpl, getFeatureInheritanceChildNamesImpl, getFeatureInheritanceParentNamesImpl, appendFeatureGeneratedDefinitionImpl, getFeatureGeneratedDefinitionsImpl, getFeatureInsideUnsafeImpl, getFeatureEnumVariantNamesImpl, getFeatureEnumVariantCountImpl, getFeatureFuncBorrowParamsImpl}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType}
+import codegen.ir_function_state.{getCurrentFunctionEmissionStateImpl}
+import codegen.ir_codegen_global_state.{getCurrentFunctionReturnTypeWithGlobalStateImpl}
+import codegen.ir_string_interp_gen.{emitSeenStringConcatImpl, convertInterpolatedValueToStringImpl}
 import codegen.ir_path_expr.{buildChainedPathExprImpl}
 import codegen.ir_enum_lookup.{isEnumVariantImpl}
 import codegen.ir_variable_gen.{getExprVariableNameImpl}
@@ -24,7 +27,7 @@ import codegen.ir_generic_aggregate.{genericAggregateClassCountImpl, genericAggr
 import typechecker.ownership_rules.{builtinMethodYieldsOwner, builtinMethodStoresArguments}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl}
 import codegen.ir_string_collect.{extractStructFieldTypesImpl}
-import codegen.ir_drop_glue.{dropGlueActive, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed}
+import codegen.ir_drop_glue.{dropGlueActive, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase}
 
 var g_dropExcludedCache: String = ""
 var g_dropExcludedCacheStamp: Int = -1
@@ -74,6 +77,7 @@ fun dropKindOfTypeState(typeName: String) r: Int {
 // Make sure the module being lowered defines the glue of this type.
 fun dropEnsureGlueState(typeName: String) r: Void {
     if not dropGlueActive() { return }
+    dropStringEnsureHelpersState()
     dropBindCurrentModuleState()
     dropGlueSyncModule(getStringConstantPrefixWithGlobalStateImpl(),
         getFeatureGeneratedDefinitionsImpl().length())
@@ -411,6 +415,13 @@ fun dropPrepareLetSlotState(output: StringBuilder, stmt: StatementNode,
     if stmt.initializer.kind != "None" and stmt.initializer.kind != "Literal" {
         return
     }
+    if varType == "String" {
+        if llvmType == "%SeenString" and slotReg.startsWith("%") {
+            output.append("  store %SeenString zeroinitializer, ptr " +
+                slotReg + "\n")
+        }
+        return
+    }
     let kind = dropKindOfTypeState(varType)
     if kind == 0 or llvmType != dropSlotLlvmType(kind) { return }
     if not slotReg.startsWith("%") { return }
@@ -425,6 +436,20 @@ fun dropNoteLetBindingState(ctx: CodegenLoweringContext,
     llvmType: String) r: Void {
 
     if not dropGlueActive() { return }
+    if varType == "String" {
+        // A String binding always owns one count: its initialiser was
+        // claimed or retained when it was stored (dropStringTakeValueState).
+        if llvmType == "%SeenString" and slotReg.startsWith("%") {
+            let stringIndex = findActiveVariableIndexWithGlobalStateImpl(
+                varNames, stmt.variableName)
+            if stringIndex >= 0 {
+                dropStringEnsureHelpersState()
+                dropRegisterOwner(stmt.variableName, slotReg, "String",
+                    stringIndex)
+            }
+        }
+        return
+    }
     let shape = dropInitializerShapeState(ctx, stmt.initializer, varNames,
         varTypes)
     let kind = dropKindOfTypeState(varType)
@@ -519,6 +544,7 @@ fun dropFunctionFallthroughState(output: StringBuilder, terminated: Bool)
 fun dropReturnEdgeState(output: StringBuilder, skipVar: String) r: Void {
     if not dropGlueActive() { return }
     dropBindCurrentModuleState()
+    emitDropStringReleaseTempsFrom(output, getFeatureRegBoxImpl(), 0)
     emitDropOwnersFrom(output, getFeatureRegBoxImpl(), 0, skipVar)
 }
 
@@ -528,6 +554,11 @@ fun dropLoopEdgeState(output: StringBuilder) r: Void {
     let base = dropInnermostLoopBase()
     if base < 0 { return }
     dropBindCurrentModuleState()
+    let stringBase = dropStringInnermostLoopTempBase()
+    if stringBase >= 0 {
+        emitDropStringReleaseTempsFrom(output, getFeatureRegBoxImpl(),
+            stringBase)
+    }
     emitDropOwnersFrom(output, getFeatureRegBoxImpl(), base, "")
 }
 
@@ -596,6 +627,11 @@ fun dropBeginPlaceOverwriteState(ctx: CodegenLoweringContext,
     varNames: Array<String>, varTypes: Array<String>) r: String {
 
     if not dropGlueActive() { return "" }
+    if dropStringFieldOwnedState(ctx, placeExpr) {
+        // A String field always owns its value, whatever replaces it.
+        dropStringEnsureHelpersState()
+        return lowerExpression(ctx, placeExpr)
+    }
     if not dropValueReplacesOwnerState(ctx, valueExpr, varNames, varTypes) {
         return ""
     }
@@ -611,6 +647,10 @@ fun dropFinishPlaceOverwriteState(ctx: CodegenLoweringContext,
 
     if oldValueReg == "" { return }
     let placeType = inferLoweredExpressionType(ctx, placeExpr)
+    if placeType == "String" {
+        emitDropStringRelease(output, oldValueReg)
+        return
+    }
     if dropKindOfTypeState(placeType) == 0 { return }
     emitDropValue(output, getFeatureRegBoxImpl(), placeType, oldValueReg)
 }
@@ -715,6 +755,11 @@ fun dropNoteCallArgumentState(ctx: CodegenLoweringContext,
     varNames: Array<String>, varTypes: Array<String>) r: Void {
 
     if not dropGlueActive() { return }
+    if argType == "String" {
+        dropStringNoteCallArgumentState(output, funcName, argIdx, argExpr,
+            argReg)
+        return
+    }
     if dropCalleeOwnsArgumentState(funcName, argIdx) {
         // The argument value is already in a register: empty its source.
         dropMoveOutOfExprCtxState(ctx, output, argExpr, varNames)
@@ -1050,4 +1095,353 @@ fun dropRewriteDiscardedRemoveState(ctx: CodegenLoweringContext,
     arguments.push(zero)
     rewritten.arguments = arguments
     return rewritten
+}
+
+// ---- String values (ergonomics E6, work item I6) --------------------------
+// See ir_drop_glue.seen, section "String values", for the protocol. These
+// wrappers decide, from the expression, which String values are fresh (+1)
+// and where a consumer keeps a value.
+
+// The retain/release helpers exist in the module being lowered.
+fun dropStringEnsureHelpersState() r: Void {
+    if not dropGlueActive() { return }
+    dropGlueSyncModule(getStringConstantPrefixWithGlobalStateImpl(),
+        getFeatureGeneratedDefinitionsImpl().length())
+    let definition = dropStringHelperDefinition()
+    if definition == "" { return }
+    appendFeatureGeneratedDefinitionImpl(definition)
+    dropGlueNoteDefinitionsLength(
+        getFeatureGeneratedDefinitionsImpl().length())
+}
+
+// A function body starts (still in its entry block): temporary slots.
+// Coroutine bodies get none; their String temporaries leak, which is safe.
+fun dropStringEnterFunctionState(output: StringBuilder) r: Void {
+    if not dropGlueActive() { return }
+    if getCurrentFunctionEmissionStateImpl().asyncCoroId != "" {
+        dropResetStringSlotsReady()
+        return
+    }
+    dropStringEnsureHelpersState()
+    emitDropStringFunctionSlots(output)
+}
+
+// main is lowered: this program's runtime uses headered strings.
+fun dropStringNoteMainState() r: Void {
+    if not dropGlueActive() { return }
+    // The helper block declares seen_string_rc_enable, called first in main.
+    dropStringEnsureHelpersState()
+}
+
+// A place whose value a String consumer may read again: a name, or a field
+// or element path from one.
+fun dropStringIsPlace(expr: ParserExpressionNode) r: Bool {
+    if expr.kind == "Variable" or expr.kind == "VarExpr" { return true }
+    if expr.kind == "MemberAccess" { return dropExprIsPurePlace(expr) }
+    if expr.kind == "IndexAccess" and expr.operands.length() > 1 {
+        let index = expr.operands[1]
+        if not dropStringIsPlace(expr.operands[0]) { return false }
+        return index.kind == "Literal" or index.kind == "Variable" or
+            index.kind == "VarExpr"
+    }
+    return false
+}
+
+// Built-in and Seen methods whose String result is a new count (+1). Any
+// method not listed is treated as returning a borrow, so a consumer that
+// keeps the value retains it: a miss leaks, it never frees early.
+fun dropStringMethodIsFresh(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode, varNames: Array<String>) r: Bool {
+
+    let methodName = expr.callee
+    let receiverExpr = dropMethodReceiverExpr(expr)
+    if receiverExpr.kind == "None" { return false }
+    let receiverName = dropExprVariableName(receiverExpr)
+    if receiverName != "" and
+        findActiveVariableIndexWithGlobalStateImpl(varNames,
+            receiverName) < 0 {
+        if receiverName == "String" { return methodName == "fromCharCode" }
+        if dropStringClassHasSeenMethods(receiverName) { return true }
+    }
+    let receiverType = inferLoweredExpressionType(ctx, receiverExpr)
+    if receiverType == "String" {
+        return methodName == "trim" or methodName == "substring" or
+            methodName == "toUpperCase" or methodName == "toLowerCase" or
+            methodName == "reverse" or methodName == "replace"
+    }
+    if receiverType == "Int" or receiverType == "Float" or
+        receiverType == "Bool" or receiverType == "Char" {
+        return methodName == "toString"
+    }
+    if receiverType == "Array<String>" { return methodName == "pop" }
+    return dropStringClassHasSeenMethods(receiverType)
+}
+
+// A class whose methods are compiled Seen code (and so return +1 Strings).
+fun dropStringClassHasSeenMethods(typeName: String) r: Bool {
+    if typeName == "" or typeName.contains("<") or typeName.contains("?") {
+        return false
+    }
+    if typeName == "StringBuilder" or typeName == "Vec" or
+        typeName == "HashMap" or typeName == "BTreeMap" or
+        typeName == "LinkedList" or typeName == "Option" or
+        typeName == "Result" or typeName == "Map" or typeName == "String" or
+        typeName == "Array" {
+        return false
+    }
+    return findStructReg(typeName, getGlobalStructNamesImpl()) >= 0
+}
+
+// Every lowered expression passes here: a fresh String result is parked
+// until its statement ends.
+fun dropStringNoteProducedState(ctx: CodegenLoweringContext,
+    output: StringBuilder, expr: ParserExpressionNode, valueReg: String,
+    varNames: Array<String>) r: Void {
+
+    if not dropStringSlotsReady() { return }
+    if not valueReg.startsWith("%") { return }
+    let kind = expr.kind
+    var candidate = false
+    if kind == "Binary" and expr.operator == "+" { candidate = true }
+    if kind == "StringInterpolation" or kind == "Call" { candidate = true }
+    if kind == "MethodCall" { candidate = true }
+    if not candidate { return }
+    if inferLoweredExpressionType(ctx, expr) != "String" { return }
+    if kind == "MethodCall" {
+        if not dropStringMethodIsFresh(ctx, expr, varNames) { return }
+    }
+    dropStringRegisterTemp(output, getFeatureRegBoxImpl(), valueReg)
+}
+
+// A fresh piece of a concatenation or interpolation (a conversion or an
+// intermediate result).
+fun dropStringNoteFreshPieceState(output: StringBuilder, valueReg: String)
+    r: Void {
+
+    if not dropStringSlotsReady() { return }
+    dropStringRegisterTemp(output, getFeatureRegBoxImpl(), valueReg)
+}
+
+// A consumer keeps this String value (binding, field, return, owning
+// parameter): take the temporary's count, or copy (retain) anything else.
+fun dropStringTakeValueState(output: StringBuilder,
+    expr: ParserExpressionNode, valueReg: String) r: Void {
+
+    if not dropGlueActive() { return }
+    if not valueReg.startsWith("%") { return }
+    if expr.kind == "Literal" { return }
+    if dropStringClaimTemp(output, valueReg) { return }
+    dropStringEnsureHelpersState()
+    emitDropStringRetain(output, valueReg)
+}
+
+// String interpolation in drop mode: the same concatenation chain as
+// generateStringInterpolationFromPartsImpl, with every intermediate value
+// and conversion parked so it is released at the end of the statement.
+fun dropStringInterpolationState(output: StringBuilder,
+    partRegs: Array<String>, exprRegs: Array<String>,
+    exprTypes: Array<String>) r: String {
+
+    let regBox = getFeatureRegBoxImpl()
+    var resultReg = ""
+    var i = 0
+    while i < partRegs.length() {
+        if resultReg == "" {
+            resultReg = partRegs[i]
+        } else {
+            dropStringNoteFreshPieceState(output, resultReg)
+            resultReg = emitSeenStringConcatImpl(output, regBox, resultReg,
+                partRegs[i])
+        }
+        if i < exprRegs.length() {
+            let exprStringReg = convertInterpolatedValueToStringImpl(output,
+                regBox, exprRegs[i], exprTypes[i])
+            if exprStringReg != exprRegs[i] {
+                dropStringNoteFreshPieceState(output, exprStringReg)
+            }
+            if i > 0 or resultReg != partRegs[0] {
+                dropStringNoteFreshPieceState(output, resultReg)
+            }
+            resultReg = emitSeenStringConcatImpl(output, regBox, resultReg,
+                exprStringReg)
+        }
+        i = i + 1
+    }
+    return resultReg
+}
+
+// A local is assigned: returns the old value of an owning String local
+// (loaded before the store), or "".
+fun dropStringBeginLocalAssignState(output: StringBuilder, slotReg: String,
+    varType: String) r: String {
+
+    if not dropGlueActive() or varType != "String" { return "" }
+    if dropFindOwnerBySlot(slotReg) < 0 { return "" }
+    let oldReg = getNextRegFn(getFeatureRegBoxImpl())
+    output.append("  " + oldReg + " = load %SeenString, ptr " + slotReg +
+        "\n")
+    return oldReg
+}
+
+fun dropStringFinishLocalAssignState(output: StringBuilder, oldReg: String)
+    r: Void {
+
+    if oldReg == "" { return }
+    emitDropStringRelease(output, oldReg)
+}
+
+// True when placeExpr is a String field of an object whose drop glue
+// releases it: such a field always owns one count.
+fun dropStringFieldOwnedState(ctx: CodegenLoweringContext,
+    placeExpr: ParserExpressionNode) r: Bool {
+
+    if not dropGlueActive() { return false }
+    if placeExpr.kind != "MemberAccess" { return false }
+    if inferLoweredExpressionType(ctx, placeExpr) != "String" { return false }
+    var receiverExpr = ParserExpressionNode.new()
+    if placeExpr.operands.length() > 0 {
+        receiverExpr = placeExpr.operands[0]
+    } else {
+        if placeExpr.literalValue == "" { return false }
+        if placeExpr.literalValue.contains(".") {
+            receiverExpr = buildChainedPathExprImpl(placeExpr.literalValue)
+        } else {
+            receiverExpr = dropVariableExprNamed(placeExpr.literalValue)
+        }
+    }
+    if receiverExpr.kind == "None" or receiverExpr.kind == "" { return false }
+    let receiverType = inferLoweredExpressionType(ctx, receiverExpr)
+    return dropKindOfTypeState(receiverType) == 1
+}
+
+// An argument of type String. An owning parameter or a constructor keeps
+// it. A field or element passed to a borrowing parameter is copied for the
+// call, because the callee may overwrite that field while it borrows it.
+fun dropStringNoteCallArgumentState(output: StringBuilder, funcName: String,
+    argIdx: Int, argExpr: ParserExpressionNode, argReg: String) r: Void {
+
+    if dropCalleeOwnsArgumentState(funcName, argIdx) or
+        dropCalleeIsConstructorState(funcName) {
+        dropStringTakeValueState(output, argExpr, argReg)
+        return
+    }
+    if argExpr.kind == "MemberAccess" or argExpr.kind == "IndexAccess" {
+        if not argReg.startsWith("%") { return }
+        if not dropStringSlotsReady() { return }
+        dropStringEnsureHelpersState()
+        emitDropStringRetain(output, argReg)
+        if not dropStringRegisterTemp(output, getFeatureRegBoxImpl(),
+            argReg) {
+            // No slot: undo the copy rather than leak it.
+            emitDropStringRelease(output, argReg)
+        }
+    }
+}
+
+// A return of a String value: the caller receives one count. A returned
+// owner local moves (its scope-exit drop is skipped); anything else is
+// claimed or retained.
+fun dropStringReturnValueState(output: StringBuilder,
+    returnExpr: ParserExpressionNode, returnReg: String,
+    returnedBinding: String, varNames: Array<String>) r: Void {
+
+    if not dropGlueActive() { return }
+    if getCurrentFunctionReturnTypeWithGlobalStateImpl() != "String" {
+        return
+    }
+    if returnedBinding != "" {
+        let idx = findActiveVariableIndexWithGlobalStateImpl(varNames,
+            returnedBinding)
+        if dropFindOwner(returnedBinding, idx) >= 0 { return }
+    }
+    dropStringTakeValueState(output, returnExpr, returnReg)
+}
+
+fun dropStringStatementMarkState() r: Int {
+    return dropStringTempMark()
+}
+
+// A statement ends: release the temporaries it parked.
+fun dropStringStatementEndState(output: StringBuilder, mark: Int,
+    terminated: Bool) r: Void {
+
+    if not dropGlueActive() { return }
+    emitDropStringFlushTemps(output, getFeatureRegBoxImpl(), mark,
+        terminated)
+}
+
+// ---- clone() on value and owned types (E6) --------------------------------
+// String is a value type: s.clone() is the same copy as "let t = s" (the
+// consumer retains). Array<T>.clone() of Copy or String elements is a real
+// copy. Every other clone() a class does not define is rejected at compile
+// time in plain words instead of failing to link or yielding a wrong value.
+// Returns "" when the call is not handled here.
+
+fun cloneValueElementType(elementType: String) r: Int {
+    if elementType == "String" { return 2 }
+    if elementType == "Int" or elementType == "Int64" or
+        elementType == "Int32" or elementType == "UInt" or
+        elementType == "UInt64" or elementType == "Float" or
+        elementType == "Float64" or elementType == "Bool" or
+        elementType == "Char" or elementType == "Byte" {
+        return 1
+    }
+    return 0
+}
+
+fun cloneReject(receiverText: String, reason: String, fix: String) r: Void {
+    println("error[E_CLONE_UNSUPPORTED]: " + dropStatementPositionText() +
+        ": '" + receiverText + ".clone()' is not available: " + reason +
+        ". " + fix)
+    processExit(1)
+}
+
+fun tryLowerCloneState(ctx: CodegenLoweringContext, output: StringBuilder,
+    expr: ParserExpressionNode, varNames: Array<String>) r: String {
+
+    if expr.callee != "clone" or expr.arguments.length() != 0 { return "" }
+    let receiverExpr = dropMethodReceiverExpr(expr)
+    if receiverExpr.kind == "None" { return "" }
+    let receiverName = dropExprVariableName(receiverExpr)
+    var receiverText = receiverName
+    if receiverText == "" { receiverText = "value" }
+    let receiverType = inferLoweredExpressionType(ctx, receiverExpr)
+    if receiverType == "String" {
+        return lowerExpression(ctx, receiverExpr)
+    }
+    if receiverType.startsWith("Array<") and receiverType.endsWith(">") {
+        let elementType = receiverType.substring(6,
+            receiverType.length() - 1)
+        let elementKind = cloneValueElementType(elementType)
+        if elementKind == 0 {
+            cloneReject(receiverText, "its elements (" + elementType +
+                ") are owned objects and a deep copy of owned elements is " +
+                "not available yet",
+                "Build the new array yourself: push a new " + elementType +
+                " for each element.")
+            return ""
+        }
+        let arrayReg = lowerExpression(ctx, receiverExpr)
+        let resultReg = getNextRegFn(getFeatureRegBoxImpl())
+        var stringFlag = "0"
+        if elementKind == 2 { stringFlag = "1" }
+        output.append("  " + resultReg +
+            " = call ptr @seen_arr_clone_value(ptr " + arrayReg + ", i32 " +
+            stringFlag + ")\n")
+        return resultReg
+    }
+    let classIdx = findStructReg(receiverType, getGlobalStructNamesImpl())
+    if classIdx >= 0 and not receiverType.contains("<") {
+        let methodNames = getGlobalStructMethodNamesImpl()
+        if classIdx < methodNames.length() {
+            let names = "," + methodNames[classIdx] + ","
+            if names.contains(",clone,") { return "" }
+        }
+        cloneReject(receiverText, "class " + receiverType +
+            " has no clone() method, and a class instance is owned: it " +
+            "never copies by itself",
+            "Write fun clone() r: " + receiverType + " in " + receiverType +
+            " to say how to copy it, or add @derive(Clone).")
+    }
+    return ""
 }

@@ -2,7 +2,7 @@
 
 import parser.real_parser.{StatementNode}
 import str.string.{StringBuilder}
-import codegen.ir_autofree_state.{dropPrepareLetSlotState, dropNoteLetBindingState}
+import codegen.ir_autofree_state.{dropPrepareLetSlotState, dropNoteLetBindingState, dropStringTakeValueState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
 import codegen.ir_codegen_global_state.{getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl, prepareLetStatementPlanWithGlobalStateImpl, resolveLetPreAllocatedRegWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, getGlobalStructNamesImpl, narrowedValueRegWithGlobalStateImpl, narrowedValueTypeWithGlobalStateImpl, narrowPayloadTypeImpl}
 import codegen.ir_codegen_type_state.{mapTypeState, isClassTypeState, isDataTypeState, getDataTypeSizeState}
@@ -107,6 +107,10 @@ fun emitLetStatementInitializerState(ctx: CodegenLoweringContext,
     }
     emitDeclarationInitializerStoreImpl(output, llvmType, storedValueReg,
         reg)
+    if varType == "String" and llvmType == "%SeenString" {
+        // The binding owns one count (E6): claim a temporary or copy.
+        dropStringTakeValueState(output, stmt.initializer, storedValueReg)
+    }
     if stmt.initializer.kind == "StructLiteral" and
         llvmType.startsWith("%") and isDataTypeState(initializerType) {
         let literalSize = getDataTypeSizeState(initializerType)
