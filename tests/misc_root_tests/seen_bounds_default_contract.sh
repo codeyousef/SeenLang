@@ -181,6 +181,12 @@ grep -F 'PASS: fixed-width total=30018605982' "$TMP_DIR/fixed_width_in_range-fas
 ! grep -rFq 'call void @Array_set(' "$TMP_DIR/fixed_width_in_range-fast-ir" ||
     fail 'fixed-width writes still go through Array_set'
 
+build element_type_inference
+run element_type_inference
+[ "$RUN_STATUS" -eq 0 ] || fail "element type inference failed (status $RUN_STATUS)"
+grep -F 'PASS: element type inference' "$TMP_DIR/element_type_inference-fast.log" ||
+    fail 'element type inference printed no result'
+
 build swap_element_kinds
 run swap_element_kinds
 [ "$RUN_STATUS" -eq 0 ] || fail "swap fixture failed (status $RUN_STATUS)"
