@@ -1,0 +1,98 @@
+// Region aliasing (FEL-3120, design R2): a cyclic, freely aliased object
+// graph is built inside a region with no frees, no links and no runtime
+// checks. Nothing is released until the region ends, so every alias stays
+// valid for the whole block.
+
+@nondeterministic
+extern fun seen_memory_used_bytes() r: Int
+@nondeterministic
+extern fun seen_region_scope_depth() r: Int
+
+class Room {
+    var id: Int
+    var visited: Int
+    var exits: Array<Room>
+}
+
+// Depth-first walk over the cyclic graph with an explicit work list.
+fun countReachable(start: Room) r: Int {
+    var count = 0
+    let work = Array<Room>()
+    work.push(start)
+    while work.length() > 0 {
+        let room = work.pop()
+        if room.visited == 0 {
+            room.visited = 1
+            count = count + 1
+            var i = 0
+            while i < room.exits.length() {
+                work.push(room.exits[i])
+                i = i + 1
+            }
+        }
+    }
+    return count
+}
+
+// A ring of `size` rooms where each room links its two neighbours and the
+// first room, plus a self loop on room 0: every room is aliased at least
+// three times and the graph is full of cycles.
+fun ringReach(size: Int) r: Int {
+    var reached = 0
+    region {
+        let rooms = Array<Room>()
+        var i = 0
+        while i < size {
+            rooms.push(Room{id: i, visited: 0, exits: Array<Room>()})
+            i = i + 1
+        }
+        i = 0
+        while i < size {
+            let room = rooms[i]
+            let next = rooms[(i + 1) % size]
+            let previous = rooms[(i + size - 1) % size]
+            room.exits.push(next)
+            room.exits.push(previous)
+            room.exits.push(rooms[0])
+            i = i + 1
+        }
+        let first = rooms[0]
+        first.exits.push(first)
+        reached = countReachable(first)
+    }
+    return reached
+}
+
+fun main() r: Int {
+    if ringReach(8) != 8 {
+        println("FAIL: small ring")
+        return 1
+    }
+    var routed = 0
+    region {
+        routed = seen_region_scope_depth()
+    }
+    let before = seen_memory_used_bytes()
+    let reached = ringReach(5000)
+    let after = seen_memory_used_bytes()
+    if reached != 5000 {
+        println("FAIL: reached " + reached.toString() + " of 5000 rooms")
+        return 1
+    }
+    if seen_region_scope_depth() != 0 {
+        println("FAIL: a region is still open")
+        return 1
+    }
+    if routed == 0 {
+        println("UNROUTED: region block ran without allocation routing")
+        return 0
+    }
+    if after != before {
+        println("FAIL: the cyclic graph was not released: before " +
+            before.toString() + " after " + after.toString())
+        return 1
+    }
+    println("ROUTED: cyclic graph of 5000 rooms released with its region")
+    println("PASS: cyclic graph inside a region needs no frees and no checks")
+    return 0
+}

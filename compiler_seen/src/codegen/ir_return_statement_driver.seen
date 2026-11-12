@@ -9,7 +9,7 @@ import codegen.ir_codegen_type_state.{mapTypeState, isDataTypeState, getDataType
 import codegen.ir_function_state.{getCurrentFunctionEmissionStateImpl, currentFunctionRegionSizeBytesImpl, isCurrentFunctionAsyncLoweringImpl, markTailCallPositionImpl}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_optimization.{getNextRegFn}
-import codegen.ir_stmt_gen.{normalizeIfConditionTypeImpl}
+import codegen.ir_stmt_gen.{normalizeIfConditionTypeImpl, emitRegionFramesExitAllImpl}
 import codegen.ir_stmt_return.{emitErrdeferTempReturnLoadImpl, emitReturnRegionAndProfileCleanupImpl, emitDefaultEmptyReturnStatementImpl, emitCharLiteralReturnImpl, shouldSeedReturnPendingArrayLiteralTypeImpl, shouldMarkReturnTailCallImpl, resolveCharLiteralReturnValueImpl, emitFinalReturnStatementValueImpl}
 import codegen.ir_assignment_coerce.{coerceOptionStoreValueCoreImpl}
 import codegen.ir_string_emit.{getStringConstantIndexImpl}
@@ -95,12 +95,14 @@ fun tryEmitAsyncReturnStatementState(ctx: CodegenLoweringContext,
         }
         let valueReg = lowerExpression(ctx, stmt.returnValue)
         setPendingArrayLiteralTypeWithGlobalStateImpl(savedPendingType)
+        emitRegionFramesExitAllImpl(output, getFeatureRegBoxImpl())
         let promiseType = mapTypeState(currentReturnType)
         emitAsyncReturnValueBranchImpl(output, promiseType, valueReg,
             functionEmission.asyncPromise, functionEmission.asyncFinalLabel)
         setBlockTerminatedWithGlobalStateImpl(true)
         return true
     }
+    emitRegionFramesExitAllImpl(output, getFeatureRegBoxImpl())
     emitAsyncReturnVoidBranchImpl(output, functionEmission.asyncFinalLabel)
     setBlockTerminatedWithGlobalStateImpl(true)
     return true
@@ -171,6 +173,7 @@ fun generateReturnStatementState(ctx: CodegenLoweringContext,
     if stmt.returnValue.kind == "None" {
         emitOwnedCResourceCleanupState(output, varNames, varRegs, "")
         emitLinkPinReleasesForReturn(output)
+        emitRegionFramesExitAllImpl(output, getFeatureRegBoxImpl())
         let emptyReturnType = mapTypeState(
             getCurrentFunctionReturnTypeWithGlobalStateImpl())
         emitDefaultEmptyReturnStatementImpl(output, emptyReturnType,
@@ -189,6 +192,7 @@ fun generateReturnStatementState(ctx: CodegenLoweringContext,
     if charValue != "" {
         emitOwnedCResourceCleanupState(output, varNames, varRegs, "")
         emitLinkPinReleasesForReturn(output)
+        emitRegionFramesExitAllImpl(output, getFeatureRegBoxImpl())
         emitCharLiteralReturnImpl(output, charValue)
         setBlockTerminatedWithGlobalStateImpl(true)
         return newErrdeferTempAlloca

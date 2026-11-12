@@ -26,7 +26,7 @@ import codegen.ir_return_statement_driver.{generateReturnStatementState}
 import codegen.ir_stmt_comptime.{classifyComptimeStatementKindImpl, shouldProcessComptimeLetImpl, shouldRegisterComptimeIntValueImpl, shouldRegisterComptimeStringValueImpl, shouldProcessComptimeAssignmentImpl, shouldApplyComptimeAssignmentUpdateImpl, shouldProcessComptimeWhileImpl, shouldContinueComptimeWhileImpl, shouldEmitRuntimeComptimeStatementImpl, resolveComptimeAssignmentTargetImpl, emitComptimeIntNoteImpl, emitComptimeStringNoteImpl, emitComptimeWhileUnrolledNoteImpl, resolveComptimeAssertMessageImpl, emitComptimeAssertFailureNoteImpl, emitComptimeAssertAbortImpl, emitComptimeAssertPassedNoteImpl, classifyComptimeAssertResultImpl, classifyComptimeIfBranchImpl, shouldGenerateComptimeIfThenImpl, shouldGenerateComptimeIfElseImpl, emitComptimeIfBranchNoteImpl, registerComptimeVarState, updateComptimeVarState, registerComptimeStrVarState, evaluateConstExprStrState, evaluateConstExprState}
 import codegen.ir_stmt_defer_driver.{generateDeferredStatement}
 import codegen.ir_stmt_dispatch_plan.{planStatementDispatchImpl}
-import codegen.ir_stmt_gen.{classifyParallelForRangeExprImpl, collectParallelCaptureNamesImpl, buildParallelForBodyFunctionNameImpl, emitParallelForBodyHeaderImpl, finalizeParallelForBodyImpl, emitRegionStatementPreambleImpl, emitRegionStatementCleanupImpl, emitUnusedResultCallWarningImpl}
+import codegen.ir_stmt_gen.{classifyParallelForRangeExprImpl, collectParallelCaptureNamesImpl, buildParallelForBodyFunctionNameImpl, emitParallelForBodyHeaderImpl, finalizeParallelForBodyImpl, emitRegionStatementEnterImpl, emitRegionOutsideEnterImpl, emitRegionFrameLeaveImpl, emitRegionFramesExitLoopImpl, regionFrameActiveCountImpl, regionRoutingActiveForCurrentModuleImpl, emitUnusedResultCallWarningImpl}
 import codegen.ir_stmt_scope.{enterUnsafeStatementImpl, exitUnsafeStatementImpl, beginTryCatchStatementSnapshotImpl, finalizeTryCatchArmImpl, emitTryCatchCatchHeaderImpl, emitTryCatchFooterImpl}
 import codegen.ir_variable_gen.{findActiveVariableIndexImpl,
     storeActiveVariableBindingImpl}
@@ -203,11 +203,33 @@ fun generateRegionStatementState(ctx: CodegenLoweringContext,
     output: StringBuilder, stmt: StatementNode) r: Void {
 
     let strategy = normalizeDeclaredTypeNodeImpl(stmt.variableType)
-    let regionSlot = emitRegionStatementPreambleImpl(output,
-        getFeatureRegBoxImpl(), strategy, stmt.variableName)
+    emitRegionStatementEnterImpl(output, getFeatureRegBoxImpl(), strategy,
+        stmt.variableName, regionRoutingActiveForCurrentModuleImpl(),
+        getCurrentLoopEndLabelWithGlobalStateImpl())
     lowerBlock(ctx, stmt.thenBranch)
-    emitRegionStatementCleanupImpl(output, getFeatureRegBoxImpl(),
-        regionSlot)
+    let regionTerminated = isLoweringBlockTerminated(ctx)
+    emitRegionFrameLeaveImpl(output, getFeatureRegBoxImpl(),
+        regionTerminated)
+}
+
+// outside { }: allocation inside the block goes to the allocator enclosing
+// the current region. Without an open routed region the block is plain.
+fun generateOutsideStatementState(ctx: CodegenLoweringContext,
+    output: StringBuilder, stmt: StatementNode) r: Void {
+
+    if regionFrameActiveCountImpl() == 0 or
+        not regionRoutingActiveForCurrentModuleImpl() {
+
+        lowerBlock(ctx, stmt.thenBranch)
+        return
+    }
+    output.append("  ; outside block\n")
+    emitRegionOutsideEnterImpl(output, getFeatureRegBoxImpl(),
+        getCurrentLoopEndLabelWithGlobalStateImpl())
+    lowerBlock(ctx, stmt.thenBranch)
+    let outsideTerminated = isLoweringBlockTerminated(ctx)
+    emitRegionFrameLeaveImpl(output, getFeatureRegBoxImpl(),
+        outsideTerminated)
 }
 
 fun generateParallelForStatementState(ctx: CodegenLoweringContext,
@@ -542,6 +564,8 @@ fun generateStatementDispatchState(ctx: CodegenLoweringContext,
     }
     if dispatchAction == 10 {
         dropLoopEdgeState(output)
+        emitRegionFramesExitLoopImpl(output, getFeatureRegBoxImpl(),
+            getCurrentLoopEndLabelWithGlobalStateImpl())
         if emitContinueStatementImpl(output,
             getCurrentLoopCondLabelWithGlobalStateImpl()) == 1 {
             setBlockTerminatedWithGlobalStateImpl(true)
@@ -549,6 +573,8 @@ fun generateStatementDispatchState(ctx: CodegenLoweringContext,
     }
     if dispatchAction == 11 {
         dropLoopEdgeState(output)
+        emitRegionFramesExitLoopImpl(output, getFeatureRegBoxImpl(),
+            getCurrentLoopEndLabelWithGlobalStateImpl())
         if emitBreakStatementImpl(output,
             getCurrentLoopEndLabelWithGlobalStateImpl()) == 1 {
             setBlockTerminatedWithGlobalStateImpl(true)
@@ -577,4 +603,7 @@ fun generateStatementDispatchState(ctx: CodegenLoweringContext,
     if dispatchAction == 19 { generateComptimeAssertState(output, stmt) }
     if dispatchAction == 20 { generateComptimeIfState(ctx, output, stmt) }
     if dispatchAction == 21 { generateUiEffectStatementState(ctx, stmt) }
+    if dispatchAction == 22 {
+        generateOutsideStatementState(ctx, output, stmt)
+    }
 }

@@ -5422,17 +5422,22 @@ class RealParser {
         Optional strategy: bump, stack, cxl_near, cxl_far, auto, gpu
         : gpu keyword — also accept KeywordGpu token
         ///
+        var regionStrategySet = false
         if checkToken(SeenTokenType.KeywordGpu) {
             advance()
             stmt.variableType = TypeNode.new()
             stmt.variableType.typeName = "gpu"
+            regionStrategySet = true
             if checkToken(SeenTokenType.Identifier) {
                 let nameVal = peek().getValue()
                 advance()
                 stmt.variableName = nameVal
             }
         }
-        if stmt.variableType.typeName == "" and checkToken(SeenTokenType.Identifier) {
+        // A fresh TypeNode is named "Unknown", not "": test the strategy by a
+        // flag, or `region bump {` and `region name {` are never recognised
+        // and the name is parsed as the first statement of the body.
+        if not regionStrategySet and checkToken(SeenTokenType.Identifier) {
             let stratVal = peek().getValue()
             if stratVal == "bump" or stratVal == "stack" or stratVal == "auto" or stratVal == "cxl_near" or stratVal == "cxl_far" or stratVal == "gpu" {
                 advance()
@@ -5444,6 +5449,10 @@ class RealParser {
                     advance()
                     stmt.variableName = nameVal
                 }
+            } else {
+                // region name { }: a name without a strategy
+                advance()
+                stmt.variableName = stratVal
             }
         }
         // Parse body block

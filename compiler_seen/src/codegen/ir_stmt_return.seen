@@ -3,7 +3,7 @@
 import codegen.ir_function_signature_emit.{emitDefaultReturnValueImpl}
 import codegen.ir_type_info.{charToCodeStr}
 import codegen.ir_optimization.{getNextRegFn}
-import codegen.ir_stmt_gen.{emitConditionToI1Impl}
+import codegen.ir_stmt_gen.{emitConditionToI1Impl, emitRegionFramesExitAllImpl}
 import codegen.ir_value_coercion.{loadOwnedLiteralValueImpl}
 import codegen.ir_literal_gen.{normalizeDoubleLiteralForLlvmImpl}
 import str.string.{StringBuilder}
@@ -228,12 +228,16 @@ fun emitFinalReturnStatementValueImpl(output: StringBuilder,
     returnExprType: String, returnExprLlvmType: String, llvmType: String,
     rawValueReg: String, literalBytes: Int) r: Void {
 
+    // The returned value is fully computed (and loaded, for an inline
+    // struct) before the open regions are released.
     if llvmType == "void" {
+        emitRegionFramesExitAllImpl(output, regBox)
         output.append("  ret void\n")
         return
     }
     let valueReg = normalizeReturnStatementValueRegImpl(output, regBox,
         isDataReturnType, returnKind, returnExprType, llvmType,
         returnExprLlvmType, rawValueReg, literalBytes)
+    emitRegionFramesExitAllImpl(output, regBox)
     output.append("  ret " + llvmType + " " + valueReg + "\n")
 }
