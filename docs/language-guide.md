@@ -323,8 +323,12 @@ let a = Rect(4, area: 1)           // h takes its default (4)
 let b = Rect(h: 6, w: 2)
 ```
 
-Every field that has no default and is not nullable must be given;
-otherwise construction is `E_MISSING_FIELD`, naming the field. A nullable
+Using a later field in a default is `E_DEFAULT_FIELD_ORDER`.
+
+Every field that has no default and is not nullable must be given, including
+fields inherited from a parent class (they come first in positional order,
+and the parent's defaults apply); otherwise construction is
+`E_MISSING_FIELD`, naming the field. A nullable
 field (`var note: String?`) that is left out starts as `null`. Other
 construction errors: `E_UNKNOWN_FIELD` (a name that is not a field),
 `E_DUPLICATE_ARGUMENT` (a field given twice), `E_CONSTRUCTOR_ARGUMENT`
