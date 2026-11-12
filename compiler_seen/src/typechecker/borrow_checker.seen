@@ -102,6 +102,9 @@ class BorrowCallee {
     var returnType: String
     // Declared parameter type spellings, where known.
     var parameterTypes: Array<String>
+    // True when the result is a non-owning view (StringBuilder.view()): a
+    // borrow of the receiver even though its type is a value type.
+    var viewResult: Bool
     // 1 where the parameter is written `ref` in a module-local declaration:
     // what code generation reads to emit the rule A4 check.
     var declaredRef: Array<Int>
@@ -131,7 +134,8 @@ class BorrowCallee {
             declaredReceiver: "",
             declaredParameters: Array<String>(),
             declaredResult: "",
-            slotOffset: 0
+            slotOffset: 0,
+            viewResult: false
         }
     }
 
@@ -1808,6 +1812,7 @@ fun bcCalleeFromRegistry(bc: BorrowCheck, qualified: String,
             copy.declaredResult = hit.declaredResult
             copy.slotOffset = hit.slotOffset
             copy.declaredRef = hit.declaredRef
+            copy.viewResult = hit.viewResult
             return copy
         }
         cached = cached + 1
@@ -1915,7 +1920,8 @@ fun bcBuiltinMethodMutates(method: String) r: Bool {
         method == "appendLine" or method == "sortBy" or method == "dedup" or
         method == "retain" or method == "shrink" or method == "prepend" or
         method == "setLength" or method == "increment" or
-        method == "decrement" or method == "write" or method == "writeLine"
+        method == "decrement" or method == "write" or method == "writeLine" or
+        method == "setByteAt" or method == "shrinkToFit"
 }
 
 // Built-in methods that keep their arguments inside the receiver.
@@ -1992,8 +1998,29 @@ fun bcBuiltinCallee(bc: BorrowCheck, receiverType: String, method: String,
     return callee
 }
 
+// Methods whose result is a non-owning String view of the receiver's buffer
+// (safety/values: StringBuilder.view(), header INT64_MIN + 2). The view
+// borrows the receiver: it cannot outlive it, cannot be stored or
+// returned, and the receiver cannot change while the view is live.
+fun bcMethodReturnsView(receiverType: String, method: String) r: Bool {
+    return bcTypeBase(receiverType) == "StringBuilder" and method == "view"
+}
+
 fun bcResolveMethod(bc: BorrowCheck, receiverType: String, method: String,
     argumentCount: Int, display: String) r: BorrowCallee {
+
+    let resolved = bcResolveMethodPlain(bc, receiverType, method,
+        argumentCount, display)
+    if bcMethodReturnsView(receiverType, method) {
+        resolved.result = "borrow"
+        resolved.viewResult = true
+        if resolved.receiver == "" { resolved.receiver = "borrow" }
+    }
+    return resolved
+}
+
+fun bcResolveMethodPlain(bc: BorrowCheck, receiverType: String,
+    method: String, argumentCount: Int, display: String) r: BorrowCallee {
 
     let base = bcTypeBase(receiverType)
     if method == "free" and base != "" and bcFindMethod(bc, base, method) < 0 {
@@ -2193,6 +2220,7 @@ fun bcExpressionIsPlaceKind(expression: ParserExpressionNode) r: Bool {
 fun bcCallResultIsCopy(bc: BorrowCheck, expression: ParserExpressionNode,
     callee: BorrowCallee) r: Bool {
 
+    if callee.viewResult { return false }
     var resultType = callee.returnType
     if resultType == "" { resultType = bcTypeOf(bc, expression) }
     // A class type parameter in the result is decided per instantiation:
@@ -2262,7 +2290,12 @@ fun bcCollectHolds(bc: BorrowCheck, expression: ParserExpressionNode,
             }
             return
         }
-        if bcTypeCopy(bc, bcTypeOf(bc, expression)) == 1 and not exclusive {
+        let holdBinding = bcPlaceBinding(bc, place)
+        let bareBorrow = holdBinding >= 0 and
+            place == bc.bTokens[holdBinding] and
+            (bc.bKinds[holdBinding] == 2 or bc.bKinds[holdBinding] == 3)
+        if not bareBorrow and bcTypeCopy(bc, bcTypeOf(bc, expression)) == 1 and
+            not exclusive {
             return
         }
         paths.push(place)
@@ -2342,7 +2375,15 @@ fun bcBorrowSource(bc: BorrowCheck, expression: ParserExpressionNode)
             }
             return ""
         }
-        if bcTypeCopy(bc, bcTypeOf(bc, expression)) == 1 { return "" }
+        let viewBinding = bcPlaceBinding(bc, place)
+        let bareBorrow = viewBinding >= 0 and
+            place == bc.bTokens[viewBinding] and
+            (bc.bKinds[viewBinding] == 2 or bc.bKinds[viewBinding] == 3)
+        // A bare borrow binding of a Copy or value type exists only for a
+        // non-owning view; it stays a borrow.
+        if not bareBorrow and bcTypeCopy(bc, bcTypeOf(bc, expression)) == 1 {
+            return ""
+        }
         let binding = bcPlaceBinding(bc, place)
         if binding < 0 { return "" }
         if bcFlagSet(bc.bFlags[binding], bcFlagRegion()) { return "" }
@@ -4229,9 +4270,16 @@ fun bcInitializerKind(bc: BorrowCheck, expression: ParserExpressionNode)
         let place = bcPlace(bc, expression)
         if place == "" { return 1 }
         if bcPlaceExempt(bc, place) { return 1 }
+        let binding = bcPlaceBinding(bc, place)
+        // Rebinding a view (a bare borrow binding of a value type) keeps it
+        // a borrow of the same owner.
+        let bareBorrow = binding >= 0 and place == bc.bTokens[binding] and
+            (bc.bKinds[binding] == 2 or bc.bKinds[binding] == 3)
+        if bareBorrow and bcTypeCopy(bc, bcTypeOf(bc, expression)) == 1 {
+            return 2
+        }
         if bcTypeCopy(bc, bcTypeOf(bc, expression)) == 1 { return 1 }
         var sourceKind = 1
-        let binding = bcPlaceBinding(bc, place)
         if binding >= 0 and
             (bc.bKinds[binding] == 2 or bc.bKinds[binding] == 3) {
 
