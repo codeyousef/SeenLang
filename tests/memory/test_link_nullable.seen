@@ -1,0 +1,47 @@
+// Link<T>? is a nullable 64-bit value: `if let`, `?.` and `??` test it
+// against 0 and bind the same value. A link is copyable, so passing the same
+// link twice is two copies, not two exclusive borrows.
+@linkable
+class Cell {
+    var id: Int
+    var amount: Int
+    var next: Link<Cell>?
+}
+
+fun transfer(from: Link<Cell>, to: Link<Cell>, amount: Int) r: Int {
+    from.amount = from.amount - amount
+    to.amount = to.amount + amount
+    return from.amount + to.amount
+}
+
+fun main() r: Int {
+    let a = Cell{ id: 1, amount: 10, next: null }
+    let b = Cell{ id: 2, amount: 20, next: null }
+    let first = link(a)
+    let second = link(b)
+    first.next = second
+
+    var score = 0
+    if let n = first.next {
+        score = score + n.id * 100
+    }
+    if let none = second.next {
+        score = score + 100000
+    }
+    score = score + (first.next?.amount ?? 0)
+    score = score + (second.next?.amount ?? 7)
+
+    // The same link twice: both parameters copy it.
+    score = score + transfer(first, first, 3)
+    score = score + transfer(first, second, 4)
+
+    println("checksum={score}")
+    a.free()
+    b.free()
+    if score == 277 {
+        println("PASS")
+        return 0
+    }
+    println("FAIL")
+    return 1
+}
