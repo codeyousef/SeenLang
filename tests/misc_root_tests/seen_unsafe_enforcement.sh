@@ -143,6 +143,7 @@ ACCEPTED=(
     "unsafe_fun:unsafe fun: OK"
     "safe_operations:safe operations: OK"
     "safe_extern:safe extern: OK"
+    "introspection:introspection: OK"
 )
 
 for entry in "${ACCEPTED[@]}"; do

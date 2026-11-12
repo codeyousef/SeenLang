@@ -33,7 +33,7 @@ class OwnedAsyncIoJob<T: Send + AsyncIoJob> {
     var dispatchAddress: UInt64
     static fun bind(value: T, dispatch: dyn AsyncIoJob) r: Result<OwnedAsyncIoJob<T>, AsyncError> {
         if not executorWitnessMatches(value as UInt64, dispatch as UInt64) {
-            releaseTraitDispatchBox(dispatch as UInt64)
+            unsafe { releaseTraitDispatchBox(dispatch as UInt64) }
             return Err<OwnedAsyncIoJob<T>, AsyncError>(executorFailure(1 as Int32, "io.job.alias", 0 as UInt64))
         }
         return Ok<OwnedAsyncIoJob<T>, AsyncError>(OwnedAsyncIoJob<T>{value: value, dispatchAddress: dispatch as UInt64})
@@ -42,13 +42,13 @@ class OwnedAsyncIoJob<T: Send + AsyncIoJob> {
         let dispatch: dyn AsyncIoJob = this.dispatchAddress as dyn AsyncIoJob
         return dispatch.onEvent(event, descriptor, context)
     }
-    fun take() r: T {
+    fun take() r: T { unsafe {
         let value = this.value; releaseTraitDispatchBox(this.dispatchAddress); this.free(); return value
-    }
-    fun release() r: Bool {
+    } }
+    fun release() r: Bool { unsafe {
         let dispatch: dyn AsyncIoJob = this.dispatchAddress as dyn AsyncIoJob
         let released = dispatch.release(); releaseTraitDispatchBox(this.dispatchAddress); this.free(); return released
-    }
+    } }
 }
 
 @send

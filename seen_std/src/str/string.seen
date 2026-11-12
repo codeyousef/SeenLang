@@ -15,16 +15,28 @@ import memory.allocation.{AllocError, ensureAllocationBudget}
 @safe
 extern "C" fun seen_string_builder_flatten(parts: Array<UInt8>, totalLength: Int) r: String
 extern "C" fun seen_arr_free(parts: Array<String>) r: Void
+// Not @safe: the result aliases the builder's buffer and dangles after the
+// builder grows, shrinks, clears or is freed (FEL-3116).
 extern "C" fun seen_sb_view(bytes: Array<UInt8>) r: String
+@safe
 extern "C" fun seen_sb_capacity(bytes: Array<UInt8>) r: Int
+@safe
 extern "C" fun seen_sb_reserve(bytes: Array<UInt8>, additional: Int) r: Void
+@safe
 extern "C" fun seen_sb_byte_at(bytes: Array<UInt8>, index: Int) r: Int
+@safe
 extern "C" fun seen_sb_set_byte(bytes: Array<UInt8>, index: Int, value: Int) r: Void
+@safe
 extern "C" fun seen_sb_append_byte(bytes: Array<UInt8>, value: Int) r: Int
+@safe
 extern "C" fun seen_sb_append_slice(bytes: Array<UInt8>, text: String, start: Int, end: Int) r: Int
+@safe
 extern "C" fun seen_sb_truncate(bytes: Array<UInt8>, length: Int) r: Int
+@safe
 extern "C" fun seen_sb_shrink(bytes: Array<UInt8>) r: Void
+@safe
 extern "C" fun seen_sb_contains(bytes: Array<UInt8>, needle: String) r: Bool
+@safe
 extern "C" fun seen_sb_index_of(bytes: Array<UInt8>, needle: String, start: Int) r: Int
 @safe
 extern "C" fun seen_string_contains_fast(text: String, needle: String) r: Bool
@@ -133,7 +145,9 @@ class StringBuilder {
 
     // The contents without a copy. The returned string borrows the builder's
     // buffer: it is valid only until the builder is next changed or freed.
-    // Use toString() for a string that outlives the builder.
+    // Use toString() for a string that outlives the builder. Unsafe until
+    // borrowed results can tie the string's lifetime to the builder.
+    @unsafe
     fun view() r: String {
         return seen_sb_view(this.parts)
     }

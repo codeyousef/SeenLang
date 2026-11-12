@@ -65,7 +65,7 @@ fun executorCaptureWitness(borrow witness: dyn ExecutorJob) r: dyn ExecutorJob {
 }
 
 fun executorDropWitness(witness: dyn ExecutorJob) r: Void {
-    releaseTraitDispatchBox(witness as UInt64)
+    unsafe { releaseTraitDispatchBox(witness as UInt64) }
 }
 
 /// Capture a concrete trait witness before crossing an erased generic ABI.
@@ -82,7 +82,7 @@ class ExecutorOwnedJob<T: Send + ExecutorJob> {
 
     static fun bind(value: T, dispatch: dyn ExecutorJob) r: Result<ExecutorOwnedJob<T>, AsyncError> {
         if not executorWitnessMatches(value as UInt64, dispatch as UInt64) {
-            releaseTraitDispatchBox(dispatch as UInt64)
+            unsafe { releaseTraitDispatchBox(dispatch as UInt64) }
             return Err<ExecutorOwnedJob<T>, AsyncError>(executorFailure(1 as Int32, "executor.job.alias", 0 as UInt64))
         }
         return Ok<ExecutorOwnedJob<T>, AsyncError>(ExecutorOwnedJob<T>{value: value, dispatchAddress: dispatch as UInt64})
@@ -91,15 +91,15 @@ class ExecutorOwnedJob<T: Send + ExecutorJob> {
         let dispatch: dyn ExecutorJob = this.dispatchAddress as dyn ExecutorJob
         return dispatch.run(context)
     }
-    fun take() r: T {
+    fun take() r: T { unsafe {
         let value = this.value
         releaseTraitDispatchBox(this.dispatchAddress); this.free(); return value
-    }
-    fun release() r: Bool {
+    } }
+    fun release() r: Bool { unsafe {
         let dispatch: dyn ExecutorJob = this.dispatchAddress as dyn ExecutorJob
         let released = dispatch.release()
         releaseTraitDispatchBox(this.dispatchAddress); this.free(); return released
-    }
+    } }
 }
 
 fun executorFailure(status: Int32, operation: String, progress: UInt64)
