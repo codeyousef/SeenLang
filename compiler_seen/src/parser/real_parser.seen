@@ -296,6 +296,18 @@ var g_uiSlotBlocks: Array<BlockNode> = Array<BlockNode>()
 var g_uiTrailingBlockSuppressionDepth: Int = 0
 var g_parserRecoveryErrorCount: Int = 0
 var g_arrayBuilderTempId: Int = 0
+// The implicit prelude applies to user modules; compiler and standard
+// library sources keep explicit imports (the frontend sets this per file).
+var g_parserPreludeEnabled: Int = 1
+
+fun setParserPreludeForFile(fileLabel: String) r: Void {
+    g_parserPreludeEnabled = 1
+    if fileLabel.contains("compiler_seen/src/") or
+        fileLabel.contains("seen_std/src/") or
+        fileLabel.contains("/lib/seen/std/") {
+        g_parserPreludeEnabled = 0
+    }
+}
 
 /// An exclusive session swaps the parser's UI scratch registries. The caller
 /// restores the previous views after lowering, before releasing its AST owner.
@@ -1332,8 +1344,108 @@ class RealParser {
         }
 
         refineTopLevelGlobalTypes()
+        injectPreludeImports()
         // trace.toString())
         return this.currentProgram
+    }
+
+    // Implicit prelude: Result, Ok, Err (core.result) and Option, Some, None
+    // (core.option) need no import, as in Rust's prelude and Kotlin's
+    // built-ins. A synthetic import is added for each name the module uses
+    // unqualified, unless the module declares that name itself (a local
+    // declaration shadows the prelude) or already imports it (an explicit
+    // import stays valid and the prelude adds nothing).
+    fun injectPreludeImports() r: Void {
+        if g_parserPreludeEnabled == 0 {
+            return
+        }
+        let resultNames = Array<String>()
+        resultNames.push("Result")
+        resultNames.push("Ok")
+        resultNames.push("Err")
+        injectPreludeModuleImport("result", resultNames)
+        let optionNames = Array<String>()
+        optionNames.push("Option")
+        optionNames.push("Some")
+        optionNames.push("None")
+        injectPreludeModuleImport("option", optionNames)
+    }
+
+    fun injectPreludeModuleImport(moduleLeaf: String, names: Array<String>)
+        r: Void {
+
+        let symbols = Array<ImportSymbolNode>()
+        var ni = 0
+        while ni < names.length() {
+            let name = names[ni]
+            if preludeNameIsUsed(name) and not programBindsName(name) {
+                let symbol = ImportSymbolNode.new()
+                symbol.name = name
+                symbols.push(symbol)
+            }
+            ni = ni + 1
+        }
+        if symbols.length() == 0 {
+            return
+        }
+        let segments = Array<String>()
+        segments.push("core")
+        segments.push(moduleLeaf)
+        let item = ItemNode.new()
+        item.itemType = "Import"
+        item.name = "core." + moduleLeaf
+        item.visibility = "prelude"
+        item.importPath = segments
+        item.importSymbols = symbols
+        item.line = 0
+        item.column = 0
+        this.currentProgram.items.push(item)
+    }
+
+    // The name appears as an identifier that is not a member (`x.None`).
+    fun preludeNameIsUsed(name: String) r: Bool {
+        var ti = 0
+        while ti < this.tokens.length() {
+            if this.tokens[ti].getValue() == name {
+                var qualified = false
+                if ti > 0 {
+                    if this.tokens[ti - 1].getValue() == "." {
+                        qualified = true
+                    }
+                }
+                if not qualified {
+                    return true
+                }
+            }
+            ti = ti + 1
+        }
+        return false
+    }
+
+    // A top-level declaration or an import (or alias) of this name.
+    fun programBindsName(name: String) r: Bool {
+        var ii = 0
+        while ii < this.currentProgram.items.length() {
+            let item = this.currentProgram.items[ii]
+            if item.itemType == "Import" {
+                var si = 0
+                while si < item.importSymbols.length() {
+                    let symbol = item.importSymbols[si]
+                    var bound = symbol.name
+                    if symbol.alias != "" {
+                        bound = symbol.alias
+                    }
+                    if bound == name {
+                        return true
+                    }
+                    si = si + 1
+                }
+            } else if item.name == name {
+                return true
+            }
+            ii = ii + 1
+        }
+        return false
     }
 
     ///
@@ -1523,6 +1635,7 @@ class RealParser {
             advance()
         }
 
+        injectPreludeImports()
         return this.currentProgram
     }
 

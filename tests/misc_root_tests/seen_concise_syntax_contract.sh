@@ -98,6 +98,12 @@ expect_output inherited_fields en "inherit c 4 2 d 4 7 4 3"
 
 expect_output block_lambda en "lambda 17 15 15 10 calls=2 plain=6 base=5"
 
+expect_output prelude en "prelude 6 1 2 1"
+
+expect_output prelude_explicit_and_shadow en "explicit 1 shadow 105"
+
+expect_output arabic_prelude ar "arabic-prelude 42 1"
+
 expect_output arabic_concise ar "arabic 11 5 42 16 33 6 17"
 
 check_rejected() {

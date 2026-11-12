@@ -8866,7 +8866,68 @@ fun discoverImportsFromSourceText(paths: Array<String>, processedPaths: Array<St
         pos = pos + 1
     }
     queueImplicitRuntimeMemoryImport(paths, processedPaths, inputFile, currentPath, sourceDir, isBootstrap, content)
+    queueImplicitPreludeImports(paths, processedPaths, inputFile, currentPath, sourceDir, isBootstrap, content)
     return
+}
+
+// True when `name` occurs as a whole word that is not a member (`x.None`).
+fun sourceTextUsesPreludeName(content: String, name: String) r: Bool {
+    var from = 0
+    while from < content.length() {
+        let at = content.indexOf(name, from)
+        if at < 0 {
+            return false
+        }
+        var wordStart = true
+        if at > 0 {
+            let before = content.byteAt(at - 1)
+            if before == 46 or before == 95 or (before >= 48 and before <= 57) or
+                (before >= 65 and before <= 90) or (before >= 97 and before <= 122) {
+                wordStart = false
+            }
+        }
+        var wordEnd = true
+        let after = at + name.length()
+        if after < content.length() {
+            let next = content.byteAt(after)
+            if next == 95 or (next >= 48 and next <= 57) or
+                (next >= 65 and next <= 90) or (next >= 97 and next <= 122) {
+                wordEnd = false
+            }
+        }
+        if wordStart and wordEnd {
+            return true
+        }
+        from = at + 1
+    }
+    return false
+}
+
+// Implicit prelude (see the parser's injectPreludeImports): a module that
+// uses Result/Ok/Err or Option/Some/None gets core.result / core.option in
+// its graph without writing the import. Compiler sources keep their explicit
+// imports, so the frozen seed sees no change.
+fun queueImplicitPreludeImports(paths: Array<String>, processedPaths: Array<String>, inputFile: String, currentPath: String, sourceDir: String, isBootstrap: Bool, content: String) r: Void {
+    if isBootstrap or isCompilerSourceDir(sourceDir) or
+        isStdlibSourceDir(sourceDir) {
+        return
+    }
+    if not currentPath.endsWith("core/result.seen") {
+        if sourceTextUsesPreludeName(content, "Result") or
+            sourceTextUsesPreludeName(content, "Ok") or
+            sourceTextUsesPreludeName(content, "Err") {
+            queueImportTextPath(paths, processedPaths, inputFile, currentPath,
+                sourceDir, isBootstrap, "core.result.{Result}")
+        }
+    }
+    if not currentPath.endsWith("core/option.seen") {
+        if sourceTextUsesPreludeName(content, "Option") or
+            sourceTextUsesPreludeName(content, "Some") or
+            sourceTextUsesPreludeName(content, "None") {
+            queueImportTextPath(paths, processedPaths, inputFile, currentPath,
+                sourceDir, isBootstrap, "core.option.{Option}")
+        }
+    }
 }
 
 fun moduleGraphContainsCompilerSources(modulePaths: Array<String>) r: Bool {
