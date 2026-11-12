@@ -35,7 +35,6 @@ byte-offset and Unicode-codepoint APIs are intentionally distinct.
 | `json` | JSON values, parser, builder |
 | `math` | Math helpers |
 | `memory` | Allocation budget, statistics, and region helpers |
-| `net` | Polling and TCP wrappers |
 | `platform` | OS-specific windows/audio/input/GPU bindings |
 | `operation_context` | Cancellation, deadline, and operation-limit facade |
 | `process` | Process execution helpers |
@@ -100,7 +99,6 @@ byte-offset and Unicode-codepoint APIs are intentionally distinct.
 
 ### `audio`
 
-- `audio/audio`
 - `audio/openal`
 
 ### `collections`
@@ -242,7 +240,6 @@ byte-offset and Unicode-codepoint APIs are intentionally distinct.
 ### `graphics`
 
 - `graphics/gpu`
-- `graphics/renderer`
 - `graphics/shader`
 
 ### `hash`
@@ -258,7 +255,6 @@ byte-offset and Unicode-codepoint APIs are intentionally distinct.
 
 ### `input`
 
-- `input/gamepad`
 - `input/gamepad_unified`
 
 ### `io`
@@ -330,11 +326,6 @@ direct-ready memory streams are distinct from OS completion-queue adapters.
 - `memory/mapped_region`
 - `memory/pool_region`
 - `memory/stack_region`
-
-### `net`
-
-- `net/poll`
-- `net/tcp`
 
 ### `platform`
 

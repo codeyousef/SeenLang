@@ -152,6 +152,28 @@ arguments (F9 family, ownership engineer) unblocks it; nothing else is
 needed. The decorator is required while `core/result.seen` is listed
 (inference does not look into listed bodies).
 
+### F20. `Result.intoOk()`/`intoErr()` miscompile as library methods
+
+With safety/ownership fb63994a the checker accepts the consuming pair
+(the 470 converted call sites resolve and pass), but the generated code is
+wrong at run time. Written either with `pop()` or as exactly the old pair
+(`let v = this.unwrap(); this.releaseContainer(); return v`), programs using
+it crash: "double free or corruption" or "free(): invalid size"
+(`seen_std/tests/async/async-002b,002d,002f.seen`,
+`tests/inference_simd/arm_dot_contract.seen`), "seen_result_release_boxed_aggregate:
+invalid payload" (`qwen_prerequisites.seen`), SIGSEGV
+(`fs_001_contract.seen`, the IO-002A completion and diagnostics contracts),
+and an optimizer IR type error (`'%19' defined with type 'i64' but expected
+'%SeenString'`, `compute/vulkan_pipeline_artifact.seen` through
+`cpu_contract.seen`). `Result` payload handling is special-cased at call
+sites (boxed aggregate payloads, the runtime release helper), and that
+lowering does not happen inside a generic method of `Result`. The inline pair
+at the call site works; the same pair moved into a method does not. Needs
+codegen support (drop/values engineer): lower `intoOk`/`intoErr` like the
+call-site pair, or make generic `Result` methods use the same payload
+convention. Until then the conversion stays uncommitted (script and
+`Result` version are in this worktree's `.seen/agent-tools/stdlib/`).
+
 ### F19. A convention word on a generic parameter breaks generic inference in codegen
 
 `fun Ok<T, E>(move value: T)` makes every inferred call `Ok(x)` fail in
@@ -210,6 +232,27 @@ returned inside `Result` (B2), `r: borrow T` cannot be spelled in a
 seed-compiled module (F11), and closures that capture do not lower. Both
 `core.secret` and the `secret` surface stay on the list until a borrowed
 `Result`/nullable return (or capturing closures) exist.
+
+### F21. Inference gaps measured on the remaining standard library
+
+Measurement only (nothing committed): with `move` added automatically to
+every borrowed parameter the checker flags, on the 148 still-listed modules,
+the 312 borrowed-parameter violations split as follows. These are the cases
+convention inference (ergonomics E1) must cover so that no explicit word is
+written.
+
+| Gap | Sites |
+|---|---|
+| parameter stored into a new object literal (constructor-like) | 162 |
+| parameter passed to a consuming call (`push`, `insert`, `Ok`, `Err`, `Some`, an `own` parameter) | 73 |
+| parameter stored into a field or element of an existing object | 47 |
+| parameter returned | 30 |
+
+By parameter type: 109 non-String, non-generic (inference), 149 `String`
+(implicit string copies, F4), 39 bare generic `T` (inference, and F19 for
+codegen). Adding the 109 words unblocked only `core/option.seen` (and
+`collections/pool.seen`, left to the links engineer): every other module is
+also blocked by F18, F20 or F4.
 
 ## Checker and compiler issues found on the way
 

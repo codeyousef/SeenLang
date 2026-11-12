@@ -1270,6 +1270,12 @@ fun localBuiltinMethodTypeUncached(env: LocalTypeEnv,
 
 // ---- Calls ----
 
+fun localCalleeIsDeclared(env: LocalTypeEnv, expression: ParserExpressionNode)
+    r: Bool {
+    return env.lookupIndex(expression.callee) >= 0 or
+        localCalleeIndex(env, expression) >= 0
+}
+
 // The ownership operation a call names (design O6): the callee for an
 // undeclared call, the decorator argument for a declaration marked
 // @ownership_operation("<operation>"), or "" for a call of a user function,
@@ -1437,6 +1443,12 @@ fun localTypeOfCall(env: LocalTypeEnv, expression: ParserExpressionNode)
             localCallOperation(env, expression), expression.arguments.length())
         if intrinsic == 3 { return "Void" }
         if intrinsic > 0 {
+            return localTypeOfExpression(env, expression.arguments[0])
+        }
+        // promote(v) deep-copies a region value out of its region: an owner
+        // of the same type (design R3).
+        if name == "promote" and expression.arguments.length() == 1 and
+            not localCalleeIsDeclared(env, expression) {
             return localTypeOfExpression(env, expression.arguments[0])
         }
         // SIMD vector and mask constructors are named after their type
