@@ -90,6 +90,15 @@ import io.file
 | `writeLines` | `(path: String, lines: Array<String>) r: Bool` | Write lines with newline separators |
 | `size` | `(path: String) r: Int` | Return file size, or `-1` on failure |
 | `hash` | `(path: String) r: String` | Return a stable file-content hash string |
+| `writeTextAtomically` | `(path: String, content: String) r: Bool` | Write through a temporary file and replace; symlink destinations are rejected |
+| `replaceFile` | `(source: String, destination: String) r: Bool` | Replace `destination` with `source` |
+| `readBytes` | `(path: String) r: Array<Int>` | Read the whole file as bytes |
+| `readBytesPrefix` | `(path: String, maxBytes: Int) r: Array<Int>` | Read at most `maxBytes` from the start |
+| `readBytesRange` | `(path: String, offset: Int, byteCount: Int) r: Array<Int>` | Read a byte range |
+| `writeBytes` | `(path: String, bytes: Array<Int>) r: Bool` | Write bytes to a file |
+| `writeBytesAt` | `(path: String, offset: Int, bytes: Array<Int>) r: Bool` | Overwrite bytes at an offset |
+| `copyFileBytes` | `(src: String, dst: String) r: Bool` | Copy a file |
+| `readTextChecked` | `(path: String) r: CheckedTextRead` | Read text with a `SeenError` on failure |
 
 ### Example
 
@@ -102,29 +111,36 @@ writeText("output.txt", "Hello, World!")
 
 ### FsFile Class
 
-For more control over file operations:
+For more control over file operations. Every operation returns a `Result`
+carrying a `SeenError`, so use `?` or check it:
 
 ```seen
-let file = FsFile.open("data.txt")
-let content = file.readContent()
-file.closeFile()
+let file = FsFile.open("data.txt")?
+let content = file.readContent()?
+file.closeFile()?
 ```
 
 | Method | Return | Description |
 |--------|--------|-------------|
-| `open(path: String)` | `FsFile` | Open for reading |
-| `create(path: String)` | `FsFile` | Open for writing (create/truncate) |
-| `readContent()` | `String` | Read all content |
-| `read_bytes(size: Int)` | `Array<Int>` | Read N bytes |
-| `writeContent(content: String)` | `Void` | Write string |
-| `write_bytes(data: Array<Int>)` | `Void` | Write bytes |
-| `closeFile()` | `Void` | Close file |
-| `size()` | `Int` | Get file size |
+| `open(path: String)` (static) | `Result<FsFile, SeenError>` | Open for reading |
+| `create(path: String)` (static) | `Result<FsFile, SeenError>` | Open for writing (create/truncate) |
+| `readContent()` | `Result<String, SeenError>` | Read all content |
+| `read_bytes(size: Int)` | `Result<Array<Int>, SeenError>` | Read N bytes |
+| `writeContent(content: String)` | `Result<Int, SeenError>` | Write string; returns bytes written |
+| `write_bytes(bytes: Array<Int>)` | `Result<Int, SeenError>` | Write bytes; returns bytes written |
+| `closeFile()` | `Result<Unit, SeenError>` | Close file |
+| `size()` | `Result<Int, SeenError>` | Get file size |
 
-`FsFileResult` represents file-open/read outcomes that need to carry success
-state alongside file data or errors.
+`readTextChecked(path)` returns a `CheckedTextRead` for callers that want the
+text and error in one value.
 
 ### Runtime File Functions
+
+These are runtime entry points used inside `io.file`. They are not visible to
+user code unless declared as `extern fun`, and calling an extern needs
+`unsafe`. Use the `io.file` functions instead: `exists(path)`,
+`deleteFile(path)`, `createDirectory(path)`, `size(path)`, `readBytes(path)`,
+`writeBytes(path, bytes)` and the `FsFile` methods above.
 
 | Function | Description |
 |----------|-------------|
@@ -363,6 +379,8 @@ Source/frontend checks alone do not establish executable platform verification.
 | `__PrintRaw(s: String)` | Print without newline (for LSP headers) |
 | `__FlushStdout()` | Flush stdout buffer |
 
+`io.stdio` also provides `flushStdout()` and `printRaw(s)`.
+
 The compiler handles `Int`, `Float`, fixed-width signed and unsigned integers,
 `Float32`, `Float64`, `Char`, `Bool`, and `String` output. Numeric aliases use
 their actual width and signedness before conversion to the formatter ABI.
@@ -373,6 +391,10 @@ is unchanged: an owned numeric `toString()` result passed to output remains
 caller-owned.
 
 ### Input
+
+Use `readLine()` and `readStdinBytes(count)` from `io.stdio`. The runtime
+functions below back them and need an `extern` declaration and `unsafe` to
+call directly.
 
 | Function | Description |
 |----------|-------------|
@@ -387,8 +409,8 @@ import io.stdio
 
 | Method | Return | Description |
 |--------|--------|-------------|
-| `nextLine()` | `String` | Read next line |
-| `isEof()` | `Bool` | Check end of input |
+| `nextLine()` | `String?` | Read next line; `null` at end of input |
+| `isEof()` | `Int` | `1` once end of input was reached, else `0` |
 
 ### ContentLengthReader
 

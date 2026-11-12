@@ -862,6 +862,8 @@ The authoritative declarations are in `seen_runtime/seen_gpu.h`:
 | `seen_gpu_fence_create`, `seen_gpu_fence_wait`, `seen_gpu_fence_destroy` | fence lifecycle |
 | `seen_gpu_device_wait_idle` | wait for outstanding device work |
 
+These are C runtime functions. Seen code reaches them through `extern`
+declarations, such as those in `graphics.gpu`, and calls them inside `unsafe`.
 `seen_gpu_buffer_create(size, usage)` uses usage `0` for storage, `1` for
 uniform, and `2` for indirect buffers. Read/write calls receive a buffer handle,
 a CPU pointer, and a byte count. `seen_gpu_dispatch` receives a pipeline handle,
