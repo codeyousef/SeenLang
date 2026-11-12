@@ -4,6 +4,7 @@ Extracted from ir_call_dispatch.seen to keep argument preparation separate
 from constructor/static dispatch and final call emission.
 ///
 
+import codegen.ir_decl_registry.{anyFunctionParamDefaultsImpl, functionParamCountImpl, functionParamDefaultImpl}
 import codegen.ir_optimization.{getNextRegFn, parseIntManual}
 import codegen.ir_type_mapping.{isDataTypeImpl,
     getFixedWidthScalarLlvmTypeImpl}
@@ -54,24 +55,15 @@ fun defaultValueStartsLikeIdentifierImpl(value: String) r: Bool {
 }
 
 fun fillDefaultParamsImpl(output: StringBuilder, regBox: Array<Int>, funcName: String, argRegs: Array<String>, argTypeStrs: Array<String>, funcParamCountArr: String, funcDefaultsArr: String, strConstPrefix: String, stringConstants: Array<String>, moduleConstantNames: Array<String>, moduleConstantValues: Array<String>, moduleConstantTypes: Array<String>) r: Void {
-    if funcDefaultsArr == "" { return }
-    var dfFuncLookup = funcName + ":"
-    var dfPcPos = funcParamCountArr.indexOf(dfFuncLookup, 0)
-    if dfPcPos < 0 { return }
-    var dfPcStart = dfPcPos + dfFuncLookup.length()
-    var dfPcEnd = funcParamCountArr.indexOf("|", dfPcStart)
-    if dfPcEnd < 0 { dfPcEnd = funcParamCountArr.length() }
-    var dfExpectedStr = funcParamCountArr.substring(dfPcStart, dfPcEnd)
-    var dfExpectedCount = parseIntManual(dfExpectedStr)
+    // The two String parameters are kept for the call shape; the registry
+    // lives in hash tables (ir_decl_registry.seen).
+    if not anyFunctionParamDefaultsImpl() { return }
+    var dfExpectedCount = functionParamCountImpl(funcName)
+    if dfExpectedCount < 0 { return }
     var dfFillIdx = argRegs.length()
     while dfFillIdx < dfExpectedCount {
-        var dfLookup = funcName + ":" + dfFillIdx.toString() + ":"
-        var dfPos = funcDefaultsArr.indexOf(dfLookup, 0)
-        if dfPos >= 0 {
-            var dfStart = dfPos + dfLookup.length()
-            var dfEnd = funcDefaultsArr.indexOf("|", dfStart)
-            if dfEnd < 0 { dfEnd = funcDefaultsArr.length() }
-            var dfEntry = funcDefaultsArr.substring(dfStart, dfEnd)
+        var dfEntry = functionParamDefaultImpl(funcName, dfFillIdx)
+        if dfEntry != "" {
             var dfColon = dfEntry.indexOf(":", 0)
             if dfColon > 0 {
                 var dfValue = dfEntry.substring(0, dfColon)
