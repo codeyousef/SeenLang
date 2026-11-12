@@ -117,6 +117,27 @@ reused in a loop stops allocating once it has reached its working size), and
 import str.string.{StringBuilder}
 ```
 
+`view()` borrows the builder. The reference check enforces this at compile
+time:
+
+- A view may be read, printed, compared and passed to functions while the
+  builder is unchanged.
+- Changing the builder while the view is still used later is
+  `E_BORROW_CONFLICT`. Once the view's last use is past, the builder may
+  change again.
+- Storing the view in a field or returning it is `E_BORROW_ESCAPES`, because
+  it would outlive the builder. Call `toString()` to get an owned copy to
+  keep.
+
+```seen
+let sb = StringBuilder.new()
+sb.append("hello")
+let v: String = sb.view()
+let len = v.length()          // last use of v
+sb.append(" world")           // fine: v is no longer used
+let kept = sb.toString()      // an owned copy that can be stored or returned
+```
+
 Import the class to use the full method list below; without the import only
 `new`, `append`, `appendInt`, `appendFloat`, `appendChar`, `clear`, `length`,
 `toString` and `writeToFile` are available.
@@ -145,7 +166,7 @@ let sb = StringBuilder.new()
 | `capacity()` | `Int` | Bytes the builder holds before it grows |
 | `reserve(additional: Int)` | `Void` | Make room for `additional` more bytes |
 | `shrinkToFit()` | `Void` | Return unused capacity |
-| `view()` | `String` | The contents without a copy; valid until the builder is next changed or freed |
+| `view()` | `String` | The contents without a copy, borrowed from the builder (see below) |
 | `byteAt(index: Int)` | `Int` | Read one byte (index below `length()`) |
 | `setByteAt(index: Int, value: Int)` | `Void` | Overwrite one byte in place |
 | `containsText(needle: String)` | `Bool` | Substring search over the contents |
