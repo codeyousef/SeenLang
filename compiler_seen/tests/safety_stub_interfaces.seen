@@ -1,10 +1,9 @@
 // Exercises the public surface of the memory-safety modules (FEL-3125).
 // The temporary migration state is read from the process environment, so the
 // same binary is run with and without SEEN_INTERNAL_UNMIGRATED_TESTS=1.
-import typechecker.safety_mode.{moduleSafetyLevel, moduleSafetyIsStrict,
-    dropModeEnabled, safetyLevelName, safetyLevelLegacy,
-    safetyLevelStrict, setModuleSafetyLevel, setDropModeEnabled,
-    classifyModuleSafety, safetyUnmigratedTestSwitchOn,
+import typechecker.safety_mode.{moduleOnUnmigratedList,
+    dropModeEnabled, setModuleUnmigrated, setDropModeEnabled,
+    classifyModuleUnmigrated, safetyUnmigratedTestSwitchOn,
     safetyUnmigratedModuleCount, safetyCacheSignature}
 import typechecker.ownership_rules.{effectiveParameterConvention,
     conventionTransfersOwnership, placeRoot, placesOverlap,
@@ -19,107 +18,100 @@ import typechecker.convention_inference.{inferredConvention,
 import codegen.ir_drop_glue.{dropGlueActive, dropGlueSymbol}
 import codegen.ir_link_gen.{isLinkTypeName, linkTargetTypeName}
 
-var g_failures: Int = 0
-
-fun expect(label: String, condition: Bool) r: Void {
+// The failure count is a local of each check function, not a mutable
+// global: expect returns 1 for a failed check and 0 otherwise.
+fun expect(label: String, condition: Bool) r: Int {
     if not condition {
-        g_failures = g_failures + 1
         println("FAIL: " + label)
+        return 1
     }
+    return 0
 }
 
-fun checkMigrationState() r: Void {
+fun checkMigrationState() r: Int {
+    var failures = 0
     let stdModule = "seen_std.src.io.file"
     let compilerModule = "seen_compiler.src.typechecker.safety_mode"
     let userModule = "project.src.main"
-    expect("level constants", safetyLevelLegacy() == 0 and
-        safetyLevelStrict() == 2)
-    expect("level names", safetyLevelName(2) == "strict" and
-        safetyLevelName(0) == "legacy")
-    expect("unmigrated list is populated", safetyUnmigratedModuleCount() > 0)
-    expect("stdlib module is unmigrated", moduleSafetyLevel(stdModule) == 0)
-    expect("compiler module is unmigrated",
-        moduleSafetyLevel(compilerModule) == 0)
-    expect("stdlib module is not strict", not moduleSafetyIsStrict(stdModule))
+    failures = failures + expect("unmigrated list is populated", safetyUnmigratedModuleCount() > 0)
+    failures = failures + expect("stdlib module is unmigrated", moduleOnUnmigratedList(stdModule))
+    failures = failures + expect("compiler module is unmigrated",
+        moduleOnUnmigratedList(compilerModule))
     if safetyUnmigratedTestSwitchOn() {
         // The internal switch: every module keeps the older behaviour.
-        expect("switch: user module", moduleSafetyLevel(userModule) == 0)
-        expect("switch: classification", classifyModuleSafety(userModule,
-            "/home/user/app/src/main.seen") == 0)
+        failures = failures + expect("switch: user module", moduleOnUnmigratedList(userModule))
+        failures = failures + expect("switch: classification", classifyModuleUnmigrated(userModule,
+            "/home/user/app/src/main.seen"))
         setDropModeEnabled(true)
-        expect("switch: drops stay off", not dropModeEnabled())
-        expect("switch: cache signature",
+        failures = failures + expect("switch: drops stay off", not dropModeEnabled())
+        failures = failures + expect("switch: cache signature",
             safetyCacheSignature() == "safety-v1:drop=0:tests=1")
-        return
+        return failures
     }
     // Default: every module that is not on the list gets all rules.
-    expect("user module gets all rules", moduleSafetyLevel(userModule) == 2)
-    expect("user module is strict", moduleSafetyIsStrict(userModule))
-    expect("user path classification", classifyModuleSafety(userModule,
-        "/home/user/app/src/main.seen") == 2)
-    expect("checkout stdlib path", classifyModuleSafety("other.io.file",
-        "/work/seen/seen_std/src/io/file.seen") == 0)
-    expect("installed stdlib path", classifyModuleSafety("other.io.file",
-        "/usr/lib/seen/std/io/file.seen") == 0)
-    expect("compiler path", classifyModuleSafety("other.safety_mode",
-        "/work/seen/compiler_seen/src/typechecker/safety_mode.seen") == 0)
-    expect("stdlib view identity", classifyModuleSafety(stdModule,
-        "/work/app/.seen/views/local/a/b/source/src/io/file.seen") == 0)
-    expect("unknown stdlib-like path", classifyModuleSafety("other.thing",
-        "/work/seen/seen_std/src/not/a/module.seen") == 2)
-    setModuleSafetyLevel(userModule, 0)
-    expect("driver override to unmigrated",
-        moduleSafetyLevel(userModule) == 0)
-    setModuleSafetyLevel(userModule, 2)
-    expect("driver override back", moduleSafetyLevel(userModule) == 2)
-    expect("drops start off", not dropModeEnabled())
-    expect("cache signature off",
+    failures = failures + expect("user module gets all rules", not moduleOnUnmigratedList(userModule))
+    failures = failures + expect("user path classification", not classifyModuleUnmigrated(userModule,
+        "/home/user/app/src/main.seen"))
+    failures = failures + expect("checkout stdlib path", classifyModuleUnmigrated("other.io.file",
+        "/work/seen/seen_std/src/io/file.seen"))
+    failures = failures + expect("installed stdlib path", classifyModuleUnmigrated("other.io.file",
+        "/usr/lib/seen/std/io/file.seen"))
+    failures = failures + expect("compiler path", classifyModuleUnmigrated("other.safety_mode",
+        "/work/seen/compiler_seen/src/typechecker/safety_mode.seen"))
+    failures = failures + expect("stdlib view identity", classifyModuleUnmigrated(stdModule,
+        "/work/app/.seen/views/local/a/b/source/src/io/file.seen"))
+    failures = failures + expect("unknown stdlib-like path", not classifyModuleUnmigrated("other.thing",
+        "/work/seen/seen_std/src/not/a/module.seen"))
+    setModuleUnmigrated(userModule, true)
+    failures = failures + expect("driver override to unmigrated",
+        moduleOnUnmigratedList(userModule))
+    setModuleUnmigrated(userModule, false)
+    failures = failures + expect("driver override back", not moduleOnUnmigratedList(userModule))
+    failures = failures + expect("drops start off", not dropModeEnabled())
+    failures = failures + expect("cache signature off",
         safetyCacheSignature() == "safety-v1:drop=0")
     setDropModeEnabled(true)
-    expect("drops on", dropModeEnabled() and dropGlueActive())
-    expect("cache signature on",
+    failures = failures + expect("drops on", dropModeEnabled() and dropGlueActive())
+    failures = failures + expect("cache signature on",
         safetyCacheSignature() == "safety-v1:drop=1")
     setDropModeEnabled(false)
-    expect("drops off again", not dropModeEnabled() and not dropGlueActive())
+    failures = failures + expect("drops off again", not dropModeEnabled() and not dropGlueActive())
+    return failures
 }
 
 fun main() r: Int {
-    checkMigrationState()
+    var failures = checkMigrationState()
     let table = LocalTypeTable.new()
     table.record("m::f", "x", 3, 9, "Int")
-    expect("local type lookup", table.lookup("m::f", "x", 3, 9) == "Int")
-    expect("local type miss", table.lookup("m::f", "y", 3, 9) == "")
-    expect("own transfers", conventionTransfersOwnership("own") and
+    failures = failures + expect("local type lookup", table.lookup("m::f", "x", 3, 9) == "Int")
+    failures = failures + expect("local type miss", table.lookup("m::f", "y", 3, 9) == "")
+    failures = failures + expect("own transfers", conventionTransfersOwnership("own") and
         not conventionTransfersOwnership("borrow"))
-    expect("default convention",
-        effectiveParameterConvention("", 2) == "borrow" and
-        effectiveParameterConvention("", 0) == "borrow" and
-        effectiveParameterConvention("own", 0) == "own")
-    expect("place helpers", placeRoot("a.b") == "a" and
+    failures = failures + expect("default convention",
+        effectiveParameterConvention("") == "borrow" and
+        effectiveParameterConvention("own") == "own")
+    failures = failures + expect("place helpers", placeRoot("a.b") == "a" and
         placesOverlap("a", "a.b") and not placesOverlap("a", "b"))
-    expect("binding table", bindingKindMerge(1, 2) == 4 and
+    failures = failures + expect("binding table", bindingKindMerge(1, 2) == 4 and
         bindingKindForInitializer(3, true, 0, false) == 3)
     let registry = SemanticDeclarationRegistry.new()
-    registry.registerModuleSafety("m", 2)
-    expect("registry mirror", registry.recordedModuleSafety("m") == 2 and
-        registry.recordedModuleSafety("n") == -1)
-    expect("unresolved type is not Copy",
+    failures = failures + expect("unresolved type is not Copy",
         ownershipTypeIsCopy(registry, "", "") == -1)
     // Convention accessors (ergonomics I0): written word, then the
     // inferred word, then "borrow" (an owned result for the result slot).
-    expect("accessor default", conventionForParameter("m::f", 0, "") ==
+    failures = failures + expect("accessor default", conventionForParameter("m::f", 0, "") ==
         "borrow" and conventionForReceiver("m::C.g", "") == "borrow" and
         conventionForResult("m::f", "") == "")
     conventionTableSet("m::f", 0, "own", "stores it, line 3")
     conventionTableSet("m::C.g", -1, "ref", "writes this.n, line 7")
-    expect("accessor inferred", conventionForParameter("m::f", 0, "") ==
+    failures = failures + expect("accessor inferred", conventionForParameter("m::f", 0, "") ==
         "own" and conventionForReceiver("m::C.g", "") == "ref" and
         inferredConvention("m::f", 0) == "own" and
         inferredConventionReason("m::f", 0) == "stores it, line 3")
-    expect("written word wins", conventionForParameter("m::f", 0,
+    failures = failures + expect("written word wins", conventionForParameter("m::f", 0,
         "borrow") == "borrow" and conventionForReceiver("m::C.g",
         "borrow") == "borrow")
-    expect("other slot not inferred",
+    failures = failures + expect("other slot not inferred",
         conventionForParameter("m::f", 1, "") == "borrow" and
         inferredConvention("m::f", 1) == "")
     var many = 0
@@ -127,19 +119,19 @@ fun main() r: Int {
         conventionTableSet("m::h" + many.toString(), 0, "ref", "")
         many = many + 1
     }
-    expect("table grows", inferredConvention("m::h0", 0) == "ref" and
+    failures = failures + expect("table grows", inferredConvention("m::h0", 0) == "ref" and
         inferredConvention("m::h299", 0) == "ref" and
         inferredConvention("m::f", 0) == "own")
     conventionTableClear()
-    expect("table clears", inferredConvention("m::f", 0) == "" and
+    failures = failures + expect("table clears", inferredConvention("m::f", 0) == "" and
         not classIsInferredLinkable("m::C"))
     solveConventions(Array<String>())
-    expect("empty solve", conventionForParameter("m::f", 0, "") == "borrow")
+    failures = failures + expect("empty solve", conventionForParameter("m::f", 0, "") == "borrow")
     // Stubs that other work items fill in.
-    expect("drop glue stub", dropGlueSymbol("Int") == "")
-    expect("link stub", not isLinkTypeName("Int") and
+    failures = failures + expect("drop glue stub", dropGlueSymbol("Int") == "")
+    failures = failures + expect("link stub", not isLinkTypeName("Int") and
         linkTargetTypeName("Int") == "")
-    if g_failures == 0 {
+    if failures == 0 {
         println("safety module interfaces: ok")
         return 0
     }

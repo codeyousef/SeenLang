@@ -70,6 +70,20 @@ if [ -n "$audit_files" ]; then
     printf '%s\n' "$audit_files" | sed 's/^/    /' >&2
 fi
 
+# 2c. Safety levels and modes. There is one rule set; the only migration
+# device is the unmigrated list above. The removed level API must not come
+# back in code or tests.
+level_files=$(git -c grep.threads=1 grep -l -E \
+    -e '\bsafetyLevel(Legacy|Strict|Trusted|Name)\b' \
+    -e '\b(moduleSafetyLevel|moduleSafetyIsStrict|setModuleSafetyLevel)\b' \
+    -e '\b(classifyModuleSafety|registerModuleSafety|recordedModuleSafety)\b' \
+    -e '\b(callerLevel|calleeLevel)\b' \
+    -- compiler_seen seen_std tests scripts ":!$SELF" || true)
+if [ -n "$level_files" ]; then
+    report "a removed safety-level API is referenced by:"
+    printf '%s\n' "$level_files" | sed 's/^/    /' >&2
+fi
+
 # 3. Removed user-facing knobs.
 knob_files=$(git -c grep.threads=1 grep -l -E -e '--safety[= ]' -e '//! *safety:' \
     -e 'E_SAFETY_PRAGMA' -e 'E_SAFETY_MIXED_DROP_MODE' \

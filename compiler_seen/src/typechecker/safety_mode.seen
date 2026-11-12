@@ -9,8 +9,9 @@
 // release (tests/misc_root_tests/seen_safety_migration_release_gate.sh).
 //
 // Contract:
-//   moduleSafetyLevel returns 0 for a module on the unmigrated list (today's
-//   behaviour, no new checks) and 2 for every other module (all rules).
+//   moduleOnUnmigratedList is true for a module on the unmigrated list
+//   (today's behaviour, no new checks) and false for every other module (all
+//   rules). There are no safety levels: one rule set applies to all code.
 //   Module names are the lexical semantic identities passed to
 //   checkLexicalSemanticModule (semanticNormalizeModuleIdentity form).
 //   The driver classifies every module and fixes the drop mode before the
@@ -19,35 +20,19 @@
 //   is looked up in the list by its identity.
 //   The internal switch SEEN_INTERNAL_UNMIGRATED_TESTS=1 (set only by this
 //   repository's old-style test runners) makes every module unmigrated.
-//   Every other work item reads this state only through moduleSafetyLevel,
-//   moduleSafetyIsStrict and dropModeEnabled.
+//   Every other work item reads this state only through
+//   moduleOnUnmigratedList and dropModeEnabled.
 
 import env.env.{getOrDefault}
 
 var g_safetyUnmigratedNames: Array<String> = Array<String>()
 var g_safetyUnmigratedLoaded: Int = 0
 var g_safetyModuleNames: Array<String> = Array<String>()
-var g_safetyModuleLevels: Array<Int> = Array<Int>()
+var g_safetyModuleUnmigrated: Array<Int> = Array<Int>()
 var g_safetyDropMode: Int = 0
 var g_safetySwitchState: Int = -1
 var g_safetyLastName: String = ""
-var g_safetyLastLevel: Int = -1
-
-// Level of a module on the unmigrated list.
-fun safetyLevelLegacy() r: Int {
-    return 0
-}
-
-// Level of every other module: all rules apply.
-fun safetyLevelStrict() r: Int {
-    return 2
-}
-
-// Name of a level for internal diagnostics and cache keys.
-fun safetyLevelName(level: Int) r: String {
-    if level == 2 { return "strict" }
-    return "legacy"
-}
+var g_safetyLastUnmigrated: Int = -1
 
 // True when the internal test switch treats every module as unmigrated.
 fun safetyUnmigratedTestSwitchOn() r: Bool {
@@ -172,66 +157,62 @@ fun safetyListIdentityForPath(path: String) r: String {
     return ""
 }
 
-// Level of one module given its identity and source path: 0 unmigrated,
-// 2 all rules. The identity decides for package views of the standard
+// True when a module, given its identity and source path, is on the
+// unmigrated list. The identity decides for package views of the standard
 // library; the path decides for checkouts whose manifest name differs.
-fun classifyModuleSafety(moduleName: String, path: String) r: Int {
-    if safetyUnmigratedTestSwitchOn() { return 0 }
-    if safetyUnmigratedListContains(moduleName) { return 0 }
+fun classifyModuleUnmigrated(moduleName: String, path: String) r: Bool {
+    if safetyUnmigratedTestSwitchOn() { return true }
+    if safetyUnmigratedListContains(moduleName) { return true }
     let pathIdentity = safetyListIdentityForPath(path)
     if pathIdentity != "" and pathIdentity != moduleName and
         safetyUnmigratedListContains(pathIdentity) {
 
-        return 0
+        return true
     }
-    return 2
+    return false
 }
 
-// Level of one module: 0 unmigrated, 2 all rules.
-fun moduleSafetyLevel(moduleName: String) r: Int {
-    if safetyUnmigratedTestSwitchOn() { return 0 }
-    if g_safetyLastLevel >= 0 and g_safetyLastName == moduleName {
-        return g_safetyLastLevel
+// True when a module is on the unmigrated list: none of the new checks run
+// for it. Every other module gets all rules.
+fun moduleOnUnmigratedList(moduleName: String) r: Bool {
+    if safetyUnmigratedTestSwitchOn() { return true }
+    if g_safetyLastUnmigrated >= 0 and g_safetyLastName == moduleName {
+        return g_safetyLastUnmigrated == 1
     }
-    var level = -1
+    var unmigrated = -1
     var i = 0
     while i < g_safetyModuleNames.length() {
         if g_safetyModuleNames[i] == moduleName {
-            level = g_safetyModuleLevels[i]
+            unmigrated = g_safetyModuleUnmigrated[i]
             i = g_safetyModuleNames.length()
         }
         i = i + 1
     }
-    if level < 0 {
-        level = 2
-        if safetyUnmigratedListContains(moduleName) { level = 0 }
+    if unmigrated < 0 {
+        unmigrated = 0
+        if safetyUnmigratedListContains(moduleName) { unmigrated = 1 }
     }
     g_safetyLastName = moduleName
-    g_safetyLastLevel = level
-    return level
+    g_safetyLastUnmigrated = unmigrated
+    return unmigrated == 1
 }
 
-// True when the memory-safety checkers must run for this module.
-fun moduleSafetyIsStrict(moduleName: String) r: Bool {
-    return moduleSafetyLevel(moduleName) == 2
-}
-
-// Record a module's level. Called only by the compiler driver.
-fun setModuleSafetyLevel(moduleName: String, level: Int) r: Void {
+// Record whether a module is on the list. Called only by the compiler driver.
+fun setModuleUnmigrated(moduleName: String, unmigrated: Bool) r: Void {
     if moduleName == "" { return }
-    var stored = 2
-    if level == 0 { stored = 0 }
-    g_safetyLastLevel = -1
+    var stored = 0
+    if unmigrated { stored = 1 }
+    g_safetyLastUnmigrated = -1
     var i = 0
     while i < g_safetyModuleNames.length() {
         if g_safetyModuleNames[i] == moduleName {
-            g_safetyModuleLevels[i] = stored
+            g_safetyModuleUnmigrated[i] = stored
             return
         }
         i = i + 1
     }
     g_safetyModuleNames.push(moduleName)
-    g_safetyModuleLevels.push(stored)
+    g_safetyModuleUnmigrated.push(stored)
 }
 
 // True when the program frees owned values automatically: none of its

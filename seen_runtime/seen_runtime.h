@@ -719,6 +719,8 @@ int64_t StringBuilder_appendChar(void* sb, int64_t ch);
 // length. seen_sb_view borrows the bytes without copying; the view is valid
 // until the builder is next modified or freed.
 SeenString seen_sb_view(SeenArray* bytes);
+SeenString StringBuilder_view(void* sb);
+void seen_str_mark_view_buffer(char* data);
 int64_t seen_sb_capacity(SeenArray* bytes);
 void seen_sb_reserve(SeenArray* bytes, int64_t additional);
 int64_t seen_sb_byte_at(SeenArray* bytes, int64_t index);

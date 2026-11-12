@@ -30,7 +30,7 @@ import typechecker.semantic_registry.{semanticFoundationTypeBase}
 import typechecker.semantic_registry.{semanticNormalizeModuleIdentity}
 import typechecker.gpu_annotations.{gpuFunctionStage}
 import typechecker.gpu_module_frontend.{gpuCheckModule}
-import typechecker.safety_mode.{moduleSafetyLevel, safetyLevelStrict}
+import typechecker.safety_mode.{moduleOnUnmigratedList}
 import env.env.{getOrDefault}
 import typechecker.ownership_rules.{callerViewConventionFor,
     conventionTransfersOwnership}
@@ -2205,9 +2205,9 @@ fun semanticCallArgumentTransfersOwnership(result: LexicalSemanticResult,
         }
     }
     let ownership = result.registry.callParameterOwnership(moduleName, callee, argumentIndex)
-    let callerLevel = moduleSafetyLevel(moduleName)
+    let callerUnmigrated = moduleOnUnmigratedList(moduleName)
     var calleeCanonical = ""
-    if callerLevel != 0 and ownership == "" {
+    if not callerUnmigrated and ownership == "" {
         // Only a checked caller reads inferred conventions.
         let calleeIndex = result.registry.lookupCallableIndex(moduleName,
             callee)
@@ -2221,7 +2221,7 @@ fun semanticCallArgumentTransfersOwnership(result: LexicalSemanticResult,
     // on the temporary unmigrated list keeps the older consume-by-default
     // rule.
     return conventionTransfersOwnership(callerViewConventionFor(
-        calleeCanonical, argumentIndex, ownership, callerLevel))
+        calleeCanonical, argumentIndex, ownership, callerUnmigrated))
 }
 
 fun semanticSimdShuffleIndexValid(expression: ParserExpressionNode, lanes: Int) r: Bool {
@@ -2615,7 +2615,7 @@ fun semanticCheckConstruction(result: LexicalSemanticResult,
     semanticCollectConstructionFields(result.registry, classCanonical,
         fieldNames, fieldTypes, fieldOwners, 0)
     var fi = 0
-    var strictFields = moduleSafetyLevel(moduleName) == safetyLevelStrict() or
+    var strictFields = not moduleOnUnmigratedList(moduleName) or
         result.registry.hasDecorator(classCanonical, "primary_constructor")
     var oi = 0
     while oi < fieldOwners.length() {
@@ -3964,7 +3964,7 @@ fun checkLexicalSemanticModule(program: ProgramNode, moduleName: String,
 
     let result = LexicalSemanticResult.new(registry)
     g_semanticUnsafePolicy = 1
-    if moduleSafetyLevel(moduleName) == safetyLevelStrict() {
+    if not moduleOnUnmigratedList(moduleName) {
         g_semanticUnsafePolicy = 0
     } else if getOrDefault("SEEN_INTERNAL_UNSAFE_AUDIT", "") == "1" {
         // Temporary migration device (deleted with the unmigrated list):
@@ -3974,7 +3974,7 @@ fun checkLexicalSemanticModule(program: ProgramNode, moduleName: String,
     checkSemanticDeclarations(result, program, moduleName, file,
         Array<String>())
     g_semanticUnsafePolicy = 0
-    if moduleSafetyLevel(moduleName) == safetyLevelStrict() {
+    if not moduleOnUnmigratedList(moduleName) {
         let localTypes = resolveLocalTypes(program, moduleName, file,
             registry)
         semanticAppendSafetyDiagnostics(result, localTypes.diagnostics)

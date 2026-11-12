@@ -155,6 +155,11 @@ grep -Fq "$MEMORY_PASS" "$asan_log" ||
 compile_program map "$ROOT_DIR/tests/fixtures/string-value/map_values.seen" fast
 run_program map fast "PASS: map values are copies and overwrites release the old value"
 
+# StringBuilder.view(): prints, passes and copies the builder's text.
+compile_program view "$ROOT_DIR/tests/fixtures/string-value/builder_view.seen" fast
+run_program view fast "PASS: StringBuilder.view() prints and copies the builder's text"
+grep -Fxq "view-7" "$WORK_DIR/view-fast.log" || fail "view() printed the wrong text"
+
 # clone(): values copy, owned objects are rejected in plain words.
 CLONE_TEST="$ROOT_DIR/tests/fixtures/string-value/clone_values.seen"
 compile_program clone "$CLONE_TEST" fast

@@ -107,43 +107,39 @@ fun checkBindingTable() r: Void {
 }
 
 fun checkConventions() r: Void {
-    // Default convention: borrow.
-    expectText("default", effectiveParameterConvention("", 2), "borrow")
-    expectText("own", effectiveParameterConvention("own", 2), "own")
-    expectText("move", effectiveParameterConvention("move", 2), "move")
-    expectText("ref", effectiveParameterConvention("ref", 2), "ref")
-    expectText("borrow", effectiveParameterConvention("borrow", 2), "borrow")
-    // The same holds for a callee on the unmigrated list: it is trusted to
-    // borrow until it is migrated and checked.
-    expectText("unmigrated default", effectiveParameterConvention("", 0), "borrow")
-    expectText("unmigrated ref", effectiveParameterConvention("ref", 0), "ref")
-    expectText("unmigrated own", effectiveParameterConvention("own", 0), "own")
-    expectText("unmigrated move", effectiveParameterConvention("move", 0), "move")
-    // Only the older @move tracking of an unmigrated caller keeps the
-    // consume-by-default reading.
-    expectText("old caller default", callerViewParameterConvention("", 0), "")
-    expectText("old caller borrow", callerViewParameterConvention("borrow", 0), "borrow")
-    expectText("old caller own", callerViewParameterConvention("own", 0), "own")
-    expectText("checked caller default", callerViewParameterConvention("", 2), "borrow")
-    expectText("checked caller own", callerViewParameterConvention("own", 2), "own")
+    // Default convention: borrow, for every callee (one rule set). A callee
+    // on the temporary unmigrated list is trusted to borrow until it is
+    // migrated and checked.
+    expectText("default", effectiveParameterConvention(""), "borrow")
+    expectText("own", effectiveParameterConvention("own"), "own")
+    expectText("move", effectiveParameterConvention("move"), "move")
+    expectText("ref", effectiveParameterConvention("ref"), "ref")
+    expectText("borrow", effectiveParameterConvention("borrow"), "borrow")
+    // Only the older @move tracking of a caller on the unmigrated list keeps
+    // the consume-by-default reading.
+    expectText("old caller default", callerViewParameterConvention("", true), "")
+    expectText("old caller borrow", callerViewParameterConvention("borrow", true), "borrow")
+    expectText("old caller own", callerViewParameterConvention("own", true), "own")
+    expectText("checked caller default", callerViewParameterConvention("", false), "borrow")
+    expectText("checked caller own", callerViewParameterConvention("own", false), "own")
     expectTrue("old caller unannotated transfers", conventionTransfersOwnership(
-        callerViewParameterConvention("", 0)))
+        callerViewParameterConvention("", true)))
     expectTrue("unmigrated callee default keeps", not conventionTransfersOwnership(
-        effectiveParameterConvention("", 0)))
+        effectiveParameterConvention("")))
     expectTrue("own transfers", conventionTransfersOwnership("own"))
     expectTrue("move transfers", conventionTransfersOwnership("move"))
     expectTrue("raw unannotated word transfers", conventionTransfersOwnership(""))
     expectTrue("borrow keeps", not conventionTransfersOwnership("borrow"))
     expectTrue("ref keeps", not conventionTransfersOwnership("ref"))
     expectTrue("default keeps", not conventionTransfersOwnership(
-        effectiveParameterConvention("", 2)))
+        effectiveParameterConvention("")))
     expectInt("own parameter owns", bindingKindForParameter("own"), 1)
     expectInt("move parameter owns", bindingKindForParameter("move"), 1)
     expectInt("borrow parameter borrows", bindingKindForParameter("borrow"), 2)
     expectInt("ref parameter borrows", bindingKindForParameter("ref"), 2)
     expectInt("raw unannotated word has no kind", bindingKindForParameter(""), 0)
     expectInt("unannotated parameter borrows", bindingKindForParameter(
-        effectiveParameterConvention("", 2)), 2)
+        effectiveParameterConvention("")), 2)
 }
 
 fun probeSource() r: String {

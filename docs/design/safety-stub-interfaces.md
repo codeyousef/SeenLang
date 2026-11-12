@@ -17,11 +17,12 @@ break a rule uses `unsafe`. Do not add any of these knobs.
 What remains is an internal, temporary development mechanism (design
 section 8), deleted before release:
 
-- `moduleSafetyLevel(module)` now means "is this module on the temporary
-  not-yet-migrated list?": `0` = on the list (today's behaviour, none of your
-  checks), `2` = all rules. The names `safetyLevelLegacy()` and
-  `safetyLevelStrict()` are kept only so code written against the first brief
-  keeps compiling. There is no level 1.
+- `moduleOnUnmigratedList(module)` answers "is this module on the temporary
+  not-yet-migrated list?": `true` = on the list (today's behaviour, none of
+  your checks), `false` = all rules. There are no safety levels; the level
+  API of the first brief (`moduleSafetyLevel`, `safetyLevelLegacy`,
+  `safetyLevelStrict` and friends) is deleted and the release gate rejects
+  it.
 - The list is a table inside `typechecker/safety_mode.seen` naming the
   `compiler_seen` and `seen_std` modules not yet migrated, plus one internal
   switch, `SEEN_INTERNAL_UNMIGRATED_TESTS=1`, set centrally by this
@@ -33,13 +34,12 @@ section 8), deleted before release:
   references the switch, or a removed knob exists. It is expected to fail
   during development and is not in the acceptance list.
 
-State at the `safety-stubs` tag: `moduleSafetyLevel` returns `0` for every
-module and `dropModeEnabled()` returns `false`, so no checker runs and the
+State at the `safety-stubs` tag: every module was treated as unmigrated and `dropModeEnabled()` returns `false`, so no checker runs and the
 compiler behaves exactly as before.
 
 State on `safety/foundation` after the tag (work items E and S, merge the
 branch to get them): the table and the switch are real. A module that is not
-on the list is level `2`, so your checker runs on it as soon as it returns
+off the list gets all rules, so your checker runs on it as soon as it returns
 diagnostics. The compiler and the standard library are entirely on the list,
 so the self-build is unaffected.
 
@@ -70,10 +70,10 @@ so the self-build is unaffected.
 One rule is already live for callers that are not on the list: an
 unannotated parameter is `borrow`, for every callee, migrated or not
 (coordinator decision). `own` and `move` consume everywhere.
-`effectiveParameterConvention(declared, calleeLevel)` returns that answer and
-ignores the level. The pre-existing `@move` tracking and the matching
-source-slot handling in codegen use
-`callerViewParameterConvention(declared, callerLevel)` instead, which keeps
+`effectiveParameterConvention(declared)` returns that answer. The
+pre-existing `@move` tracking and the matching source-slot handling in
+codegen use `callerViewParameterConvention(declared, callerUnmigrated)`
+instead, which keeps
 the older consume-by-default reading only when the *caller* is on the list or
 the switch is set, so unmigrated modules and old-style tests behave exactly as
 before. New checkers must use `effectiveParameterConvention`.
@@ -136,7 +136,7 @@ which the seed ignores.
 
 `checkLexicalSemanticModule` (`typechecker/lexical_semantic.seen`) runs, after
 the existing checks and only when
-`moduleSafetyLevel(moduleName) == safetyLevelStrict()`:
+`not moduleOnUnmigratedList(moduleName)`:
 
 1. `resolveLocalTypes(program, moduleName, file, registry)`; its
    `diagnostics` are reported.
@@ -169,26 +169,19 @@ All paths are under `compiler_seen/src/`.
 
 | Function | Meaning |
 |---|---|
-| `safetyLevelLegacy() r: Int` | `0`, module is on the unmigrated list |
-| `safetyLevelStrict() r: Int` | `2`, all rules apply |
-| `safetyLevelName(level: Int) r: String` | `"legacy"` or `"strict"`, internal messages only |
-| `moduleSafetyLevel(moduleName: String) r: Int` | level of one module |
-| `moduleSafetyIsStrict(moduleName: String) r: Bool` | `moduleSafetyLevel(...) == 2` |
+| `moduleOnUnmigratedList(moduleName: String) r: Bool` | the module is on the temporary list: none of the new checks run |
 | `dropModeEnabled() r: Bool` | program frees owned values automatically |
 | `safetyUnmigratedTestSwitchOn() r: Bool` | the internal switch is set |
 | `safetyUnmigratedModuleCount() r: Int` | lines left on the list |
-| `classifyModuleSafety(moduleName: String, path: String) r: Int` | driver only |
-| `setModuleSafetyLevel(moduleName: String, level: Int) r: Void` | driver only |
+| `classifyModuleUnmigrated(moduleName: String, path: String) r: Bool` | driver only |
+| `setModuleUnmigrated(moduleName: String, unmigrated: Bool) r: Void` | driver only |
 | `setDropModeEnabled(enabled: Bool) r: Void` | driver only |
 | `safetyCacheSignature() r: String` | drop mode and switch, for cache keys |
 
-Other work items call only `moduleSafetyLevel`, `moduleSafetyIsStrict` and
-`dropModeEnabled`. The driver classifies every module in
-`registerLexicalSemanticAggregateDomains` (`main_compiler.seen`), before the
-first semantic check and in the parent process, and mirrors the level into
-`SemanticDeclarationRegistry` (`registerModuleSafety`,
-`recordedModuleSafety`). A module the driver never saw is looked up in the
-list by identity.
+Other work items call only `moduleOnUnmigratedList` and `dropModeEnabled`.
+The driver classifies every module in `registerLexicalSemanticAggregateDomains`
+(`main_compiler.seen`), before the first semantic check and in the parent
+process. A module the driver never saw is looked up in the list by identity.
 
 ### `typechecker/ownership_rules.seen` (work item S, foundation; implemented)
 
@@ -215,8 +208,9 @@ value, 2 plain name, 3 projection, 4 `if`/`when`.
 | `bindingKindForInitializer(shape: Int, declaredWithVar: Bool, sourceKind: Int, callReturnsBorrow: Bool) r: Int` | design table 3.9 |
 | `bindingKindMerge(left: Int, right: Int) r: Int` | combine `if`/`when` arms |
 | `bindingKindForParameter(convention: String) r: Int` | owner for `own`/`move`, borrow for `borrow`/`ref` |
-| `effectiveParameterConvention(declared: String, calleeLevel: Int) r: String` | `""` is `borrow` for every callee; the level no longer changes the answer |
-| `callerViewParameterConvention(declared: String, callerLevel: Int) r: String` | only for the older `@move` path and codegen: the declared word for an unmigrated caller, else the effective convention |
+| `effectiveParameterConvention(declared: String) r: String` | `""` is `borrow` for every callee |
+| `callerViewParameterConvention(declared: String, callerUnmigrated: Bool) r: String` | only for the older `@move` path and codegen: the declared word for a caller on the unmigrated list, else the effective convention |
+| `callerViewConventionFor(canonical: String, index: Int, declared: String, callerUnmigrated: Bool) r: String` | as above through the convention accessor (written, else inferred, else borrow) |
 | `conventionTransfersOwnership(convention: String) r: Bool` | argument is moved into the callee |
 | `ownershipTypeIsCopy(registry: SemanticDeclarationRegistry, ownerCanonical: String, typeIdentity: String) r: Int` | 1 Copy, 0 owned, -1 unresolved; `ownerCanonical` is the function or class whose generic parameters are in scope, or `""` |
 

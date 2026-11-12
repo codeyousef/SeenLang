@@ -214,9 +214,9 @@ import bootstrap.owned_frontend.{OwnedFrontend as _seedOwnedFrontend}
 import typechecker.gpu_module_frontend.{gpuCheckModule as _seedGpuCheckModule}
 // Memory-safety modules (FEL-3125): bridge imports for builders whose curated
 // module list predates them.
-import typechecker.safety_mode.{moduleSafetyLevel as _seedModuleSafetyLevel,
-    classifyModuleSafety, setModuleSafetyLevel, setDropModeEnabled,
-    dropModeEnabled, safetyUnmigratedTestSwitchOn, safetyLevelLegacy, moduleSafetyIsStrict}
+import typechecker.safety_mode.{moduleOnUnmigratedList as _seedModuleOnUnmigratedList,
+    classifyModuleUnmigrated, setModuleUnmigrated, setDropModeEnabled,
+    dropModeEnabled, safetyUnmigratedTestSwitchOn}
 import typechecker.ownership_rules.{effectiveParameterConvention as _seedEffectiveParameterConvention}
 import typechecker.ownership_rules.{ownershipIntrinsicCandidate, ownershipOperationCallKind, ownershipOperationDecorator}
 import typechecker.local_types.{resolveLocalTypes as _seedResolveLocalTypes}
@@ -229,7 +229,7 @@ import typechecker.convention_inference.{solveConventions,
     conventionSummaryOfModule, inferredInterfaceText,
     explainConventionsOfModule, writeConventionsIntoSource,
     conventionDriftText, inferredSnapshotText}
-import typechecker.safety_mode.{moduleSafetyLevel}
+import typechecker.safety_mode.{moduleOnUnmigratedList}
 import typechecker.local_types.{resolveLocalTypes}
 import typechecker.ownership_rules.{conventionTableClear,
     conventionTableText, conventionTableLoad, conventionTableSize}
@@ -8131,11 +8131,10 @@ fun registerLexicalSemanticAggregateDomains(inputFile: String,
         // Temporary migration state (typechecker/safety_mode.seen). It is
         // fixed here, in the parent, so forked semantic and codegen workers
         // inherit it.
-        let moduleSafety = classifyModuleSafety(moduleIdentity,
+        let moduleUnmigrated = classifyModuleUnmigrated(moduleIdentity,
             resolveRealInputPath(modulePath))
-        setModuleSafetyLevel(moduleIdentity, moduleSafety)
-        registry.registerModuleSafety(moduleIdentity, moduleSafety)
-        if moduleSafety == 0 {
+        setModuleUnmigrated(moduleIdentity, moduleUnmigrated)
+        if moduleUnmigrated {
             unmigratedModuleCount = unmigratedModuleCount + 1
         }
         moduleIndex = moduleIndex + 1
@@ -8178,7 +8177,7 @@ fun prepareCompilerModuleFunctionIdentity(inputFile: String,
     setModuleSafetyLabelImpl(safetyModuleLabel(nativeIdentity, modulePath))
     // Definite assignment is proven in migrated modules, so their locals need
     // no zero-initialization fallback.
-    if safetyModuleStrict(modulePath) {
+    if safetyModuleGetsAllRules(modulePath) {
         setSafetyZeroInitImpl(0)
         setSafetyMigratedModuleImpl(1)
     } else {
@@ -8245,8 +8244,9 @@ apply to every module that is not on the temporary unmigrated list
 zero-initialization fallback. The run-time null traps and defined integer
 arithmetic apply to all code, including the compiler itself.
 ///
-fun safetyModuleStrict(modulePath: String) r: Bool {
-    return moduleSafetyIsStrict(lexicalSemanticModuleIdentity(modulePath))
+fun safetyModuleGetsAllRules(modulePath: String) r: Bool {
+    return not _seedModuleOnUnmigratedList(
+        lexicalSemanticModuleIdentity(modulePath))
 }
 
 ///
@@ -8469,7 +8469,7 @@ fun checkResolvedLexicalSemanticModule(frontend: FrontendResult,
     modulePath: String, registry: SemanticDeclarationRegistry)
     r: LexicalSemanticResult {
 
-    if safetyModuleStrict(modulePath) {
+    if safetyModuleGetsAllRules(modulePath) {
         setSemanticSafetyChecksEnabled(1)
     } else {
         setSemanticSafetyChecksEnabled(0)
@@ -8506,8 +8506,8 @@ fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
     var strictModules = 0
     var i = 0
     while i < modulePaths.length() {
-        if moduleSafetyLevel(lexicalSemanticModuleIdentity(
-            modulePaths[i])) == 2 {
+        if not moduleOnUnmigratedList(lexicalSemanticModuleIdentity(
+            modulePaths[i])) {
             strictModules = strictModules + 1
         }
         i = i + 1
@@ -8590,7 +8590,7 @@ fun reportConventions(modulePaths: Array<String>, language: String,
     while i < modulePaths.length() {
         let modulePath = modulePaths[i]
         let identity = lexicalSemanticModuleIdentity(modulePath)
-        if moduleSafetyLevel(identity) == 2 {
+        if not moduleOnUnmigratedList(identity) {
             let frontend = parseModule(modulePath, language)
             if frontend.success {
                 if g_explainConventions != 0 {
@@ -8637,7 +8637,7 @@ fun checkConventionDrift(inputFile: String, modulePaths: Array<String>)
     var i = 0
     while i < modulePaths.length() {
         let identity = lexicalSemanticModuleIdentity(modulePaths[i])
-        if moduleSafetyLevel(identity) == 2 {
+        if not moduleOnUnmigratedList(identity) {
             current = current + inferredSnapshotText(identity)
         }
         i = i + 1
@@ -9271,7 +9271,7 @@ fun boundsChecksEnabledForGraph(modulePaths: Array<String>) r: Bool {
     if not moduleGraphContainsCompilerSources(modulePaths) {
         return true
     }
-    return _seedModuleSafetyLevel("seen_compiler.src.main_compiler") != safetyLevelLegacy()
+    return not _seedModuleOnUnmigratedList("seen_compiler.src.main_compiler")
 }
 
 fun moduleGraphContainsCompilerSources(modulePaths: Array<String>) r: Bool {
