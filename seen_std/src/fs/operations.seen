@@ -52,7 +52,7 @@ class Directory {
     var path: Path
 
     static fun open(context: OperationContext, path: Path)
-        r: Result<Directory, FsError> {
+        r: Result<Directory, FsError> { unsafe {
         let checked = validateFsContext(context, "directory-open")
         if checked.isErr() { return Err<Directory, FsError>(checked.unwrapErr()) }
         var handle: UInt64 = 0 as UInt64
@@ -63,7 +63,7 @@ class Directory {
             return Err<Directory, FsError>(fsFailure(status, "directory-open"))
         }
         return Ok<Directory, FsError>(Directory{ handle: handle, path: path })
-    }
+    } }
 
     fun next(context: OperationContext) r: Result<DirectoryNext, FsError> {
         let checked = validateFsContext(context, "directory-next")
@@ -87,17 +87,17 @@ class Directory {
         })
     }
 
-    fun close() r: Result<Bool, FsError> {
+    fun close() r: Result<Bool, FsError> { unsafe {
         let status = seen_fs_directory_close_value(this.handle)
         if status != FS_OK {
             return Err<Bool, FsError>(fsFailure(status, "directory-close"))
         }
         this.handle = 0 as UInt64
         return Ok<Bool, FsError>(true)
-    }
+    } }
 }
 
-fun pathStatus(path: Path, operation: String) r: Result<Int, FsError> {
+fun pathStatus(path: Path, operation: String) r: Result<Int, FsError> { unsafe {
     let value = path.asString()
     let kind = seen_fs_path_kind_result(value.length() as Int64,
         value.toCString())
@@ -105,10 +105,10 @@ fun pathStatus(path: Path, operation: String) r: Result<Int, FsError> {
         return Err<Int, FsError>(fsFailure((-kind) as Int32, operation))
     }
     return Ok<Int, FsError>(kind as Int)
-}
+} }
 
 fun createDirectoryPath(context: OperationContext, path: Path, mode: UInt64)
-    r: Result<Bool, FsError> {
+    r: Result<Bool, FsError> { unsafe {
     let checked = validateFsContext(context, "create-directory")
     if checked.isErr() { return Err<Bool, FsError>(checked.unwrapErr()) }
     let value = path.asString()
@@ -118,10 +118,10 @@ fun createDirectoryPath(context: OperationContext, path: Path, mode: UInt64)
         return Err<Bool, FsError>(fsFailure(status, "create-directory"))
     }
     return Ok<Bool, FsError>(true)
-}
+} }
 
 fun createSymbolicLink(context: OperationContext, target: Path, linkPath: Path)
-    r: Result<Bool, FsError> {
+    r: Result<Bool, FsError> { unsafe {
     let checked = validateFsContext(context, "symlink")
     if checked.isErr() { return Err<Bool, FsError>(checked.unwrapErr()) }
     let targetValue = target.asString()
@@ -131,10 +131,10 @@ fun createSymbolicLink(context: OperationContext, target: Path, linkPath: Path)
         linkValue.toCString())
     if status != FS_OK { return Err<Bool, FsError>(fsFailure(status, "symlink")) }
     return Ok<Bool, FsError>(true)
-}
+} }
 
 fun readSymbolicLink(context: OperationContext, path: Path)
-    r: Result<OsString, FsError> {
+    r: Result<OsString, FsError> { unsafe {
     let checked = validateFsContext(context, "readlink")
     if checked.isErr() { return Err<OsString, FsError>(checked.unwrapErr()) }
     var status: Int32 = 0 as Int32
@@ -145,7 +145,7 @@ fun readSymbolicLink(context: OperationContext, path: Path)
     let raw = OsString.fromString(target)
     if raw.isErr() { return Err<OsString, FsError>(raw.unwrapErr()) }
     return Ok<OsString, FsError>(raw.unwrap())
-}
+} }
 
 class TemporaryFile {
     var file: File
@@ -153,7 +153,7 @@ class TemporaryFile {
 }
 
 fun createTemporaryBeside(context: OperationContext, destination: Path)
-    r: Result<TemporaryFile, FsError> {
+    r: Result<TemporaryFile, FsError> { unsafe {
     let checked = validateFsContext(context, "temporary-file")
     if checked.isErr() { return Err<TemporaryFile, FsError>(checked.unwrapErr()) }
     var attempt = 0
@@ -185,9 +185,9 @@ fun createTemporaryBeside(context: OperationContext, destination: Path)
     }
     return Err<TemporaryFile, FsError>(fsFailure(6 as Int32,
         "temporary-file"))
-}
+} }
 
-fun removeSingle(path: Path, directory: Bool) r: Result<Bool, FsError> {
+fun removeSingle(path: Path, directory: Bool) r: Result<Bool, FsError> { unsafe {
     let value = path.asString()
     var directoryFlag: Int32 = 0 as Int32
     if directory { directoryFlag = 1 as Int32 }
@@ -195,10 +195,10 @@ fun removeSingle(path: Path, directory: Bool) r: Result<Bool, FsError> {
         value.toCString(), directoryFlag)
     if status != FS_OK { return Err<Bool, FsError>(fsFailure(status, "remove")) }
     return Ok<Bool, FsError>(true)
-}
+} }
 
 fun renamePath(source: Path, destination: Path, noReplace: Bool)
-    r: Result<Bool, FsError> {
+    r: Result<Bool, FsError> { unsafe {
     let sourceValue = source.asString()
     let destinationValue = destination.asString()
     var noReplaceFlag: Int32 = 0 as Int32
@@ -208,7 +208,7 @@ fun renamePath(source: Path, destination: Path, noReplace: Bool)
         destinationValue.toCString(), noReplaceFlag)
     if status != FS_OK { return Err<Bool, FsError>(fsFailure(status, "rename")) }
     return Ok<Bool, FsError>(true)
-}
+} }
 
 class AtomicOptions {
     var replaceExisting: Bool
@@ -470,7 +470,7 @@ fun moveAcrossFilesystems(context: OperationContext, source: Path,
     return Ok<Bool, FsError>(true)
 }
 
-fun filesystemKind(path: Path) r: Result<Int, FsError> {
+fun filesystemKind(path: Path) r: Result<Int, FsError> { unsafe {
     let value = path.asString()
     let kind = seen_fs_filesystem_kind_result(value.length() as Int64,
         value.toCString())
@@ -479,4 +479,4 @@ fun filesystemKind(path: Path) r: Result<Int, FsError> {
             "filesystem-kind"))
     }
     return Ok<Int, FsError>(kind as Int)
-}
+} }

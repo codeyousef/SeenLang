@@ -49,7 +49,7 @@ fun validateArrayRange(values: Array<Int>, offset: Int, count: Int,
 
 private fun openFileWithFlags(context: OperationContext, path: Path,
     options: OpenOptions, policy: DirectIoPolicy, extraFlags: Int32)
-    r: Result<File, FsError> {
+    r: Result<File, FsError> { unsafe {
     let contextCheck = validateFsContext(context, "open")
     if contextCheck.isErr() {
         let error = contextCheck.unwrapErr(); contextCheck.releaseContainer()
@@ -79,7 +79,7 @@ private fun openFileWithFlags(context: OperationContext, path: Path,
             fallbackCount: fallbacks
         }
     })
-}
+} }
 
 @move
 class File {
@@ -101,7 +101,7 @@ class File {
         return openFileWithFlags(context, path, options, policy, 256 as Int32)
     }
 
-    fun metadata(context: OperationContext) r: Result<FileMetadata, FsError> {
+    fun metadata(context: OperationContext) r: Result<FileMetadata, FsError> { unsafe {
         let contextCheck = validateFsContext(context, "metadata")
         if contextCheck.isErr() {
             let error = contextCheck.unwrapErr(); contextCheck.releaseContainer()
@@ -125,11 +125,11 @@ class File {
             modifiedNanoseconds: modified, device: device,
             inode: inode, links: links
         })
-    }
+    } }
 
     fun readAt(context: OperationContext, fileOffset: UInt64,
         destination: Array<Int>, destinationOffset: Int, count: Int)
-        r: Result<Int, FsError> {
+        r: Result<Int, FsError> { unsafe {
         let contextCheck = validateFsContext(context, "read-at")
         if contextCheck.isErr() {
             let error = contextCheck.unwrapErr(); contextCheck.releaseContainer()
@@ -150,11 +150,11 @@ class File {
                 "read-at"))
         }
         return Ok<Int, FsError>(transferred as Int)
-    }
+    } }
 
     fun writeAt(context: OperationContext, fileOffset: UInt64,
         source: Array<Int>, sourceOffset: Int, count: Int)
-        r: Result<Int, FsError> {
+        r: Result<Int, FsError> { unsafe {
         let contextCheck = validateFsContext(context, "write-at")
         if contextCheck.isErr() {
             let error = contextCheck.unwrapErr(); contextCheck.releaseContainer()
@@ -174,7 +174,7 @@ class File {
                 "write-at"))
         }
         return Ok<Int, FsError>(transferred as Int)
-    }
+    } }
 
     fun writeAllAt(context: OperationContext, fileOffset: UInt64,
         source: Array<Int>) r: Result<Int, FsError> {
@@ -197,7 +197,7 @@ class File {
     }
 
     fun sync(context: OperationContext, dataOnly: Bool)
-        r: Result<Bool, FsError> {
+        r: Result<Bool, FsError> { unsafe {
         let contextCheck = validateFsContext(context, "sync")
         if contextCheck.isErr() {
             let error = contextCheck.unwrapErr(); contextCheck.releaseContainer()
@@ -209,10 +209,10 @@ class File {
         let status = seen_fs_sync(this.handle, dataFlag)
         if status != FS_OK { return Err<Bool, FsError>(fsFailure(status, "sync")) }
         return Ok<Bool, FsError>(true)
-    }
+    } }
 
     fun preallocate(context: OperationContext, offset: UInt64, length: UInt64)
-        r: Result<Bool, FsError> {
+        r: Result<Bool, FsError> { unsafe {
         let contextCheck = validateFsContext(context, "preallocate")
         if contextCheck.isErr() {
             let error = contextCheck.unwrapErr(); contextCheck.releaseContainer()
@@ -222,7 +222,7 @@ class File {
         let status = seen_fs_preallocate(this.handle, offset, length)
         if status != FS_OK { return Err<Bool, FsError>(fsFailure(status, "preallocate")) }
         return Ok<Bool, FsError>(true)
-    }
+    } }
 
     fun truncate(context: OperationContext, length: UInt64)
         r: Result<Bool, FsError> {
@@ -250,7 +250,7 @@ class File {
         return Ok<Bool, FsError>(true)
     }
 
-    fun space(context: OperationContext) r: Result<SpaceInfo, FsError> {
+    fun space(context: OperationContext) r: Result<SpaceInfo, FsError> { unsafe {
         let contextCheck = validateFsContext(context, "space")
         if contextCheck.isErr() {
             let error = contextCheck.unwrapErr(); contextCheck.releaseContainer()
@@ -265,7 +265,7 @@ class File {
         return Ok<SpaceInfo, FsError>(SpaceInfo{
             available: available, total: total, blockSize: blockSize
         })
-    }
+    } }
 
     fun lock(context: OperationContext, exclusive: Bool, wait: Bool)
         r: Result<Bool, FsError> {
@@ -296,12 +296,12 @@ class File {
         return Ok<Bool, FsError>(true)
     }
 
-    fun close() r: Result<Bool, FsError> {
+    fun close() r: Result<Bool, FsError> { unsafe {
         let handle = this.handle
         if handle == (0 as UInt64) { return Ok<Bool, FsError>(false) }
         this.handle = 0 as UInt64
         let status = seen_fs_close_value(handle)
         if status != FS_OK { return Err<Bool, FsError>(fsFailure(status, "close")) }
         return Ok<Bool, FsError>(true)
-    }
+    } }
 }

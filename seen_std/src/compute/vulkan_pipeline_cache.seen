@@ -26,7 +26,7 @@ private fun gpuVkCacheArrayPeakBytes(count: Int) r: Int {
 // Fixed headroom covers envelope strings (identity <=4096), SHA state/block/
 // compression/hex rendering, owned-buffer metadata, and typed return owners.
 let GPU_VULKAN_CACHE_SCRATCH_BYTES: Int = 65536
-fun gpuVkCacheDigest(payload: Array<Int>) r: Result<String, GpuError> {
+fun gpuVkCacheDigest(payload: Array<Int>) r: Result<String, GpuError> { unsafe {
     let arrayPeak = gpuVkCacheArrayPeakBytes(payload.length())
     // updateString builds another Array<Int> while the packed OwnedBuffer lives.
     if arrayPeak < 0 or not allocationBudgetAvailable(arrayPeak + payload.length() + GPU_VULKAN_CACHE_SCRATCH_BYTES) {
@@ -40,9 +40,9 @@ fun gpuVkCacheDigest(payload: Array<Int>) r: Result<String, GpuError> {
         buffer.data[i] = payload[i] as UInt8; i = i + 1
     }
     let digest = gpuVkDigest(seen_string_view_bytes(buffer.data as *const UInt8, payload.length() as Int64)); gpuVkDrop(buffer); return digest
-}
+} }
 fun gpuVkCacheFailure() r: GpuError { return gpuFailure("gpu.cache_invalid", "gpu.vulkan.cache", "cache identity, integrity, bounds or persistent I/O failed") }
-fun gpuVkCacheEncode(identity: String, payload: Array<Int>) r: Result<Array<Int>, GpuError> {
+fun gpuVkCacheEncode(identity: String, payload: Array<Int>) r: Result<Array<Int>, GpuError> { unsafe {
     if identity.length() < 1 or identity.length() > 4096 { return Err<Array<Int>, GpuError>(gpuFailure("gpu.cache_invalid", "gpu.vulkan.cache.encode", "cache identity exceeds envelope bounds")) }
     if payload.length() < 32 or payload.length() > GPU_VULKAN_CACHE_MAX_BYTES { return Err<Array<Int>, GpuError>(gpuFailure("gpu.cache_invalid", "gpu.vulkan.cache.encode", "cache payload exceeds envelope bounds")) }
     let magic = "seen-vulkan-cache-v1\n"
@@ -59,8 +59,8 @@ fun gpuVkCacheEncode(identity: String, payload: Array<Int>) r: Result<Array<Int>
     let output = Array<Int>(); var i = 0; while i < header.length() { output.push(header.byteAt(i)); i = i + 1 }
     i = 0; while i < payload.length() { output.push(payload[i]); i = i + 1 }
     seen_string_release_owned(header); seen_string_release_owned(digest); return Ok<Array<Int>, GpuError>(output)
-}
-fun gpuVkCacheDecode(identity: String, bytes: Array<Int>) r: Result<Array<Int>, GpuError> {
+} }
+fun gpuVkCacheDecode(identity: String, bytes: Array<Int>) r: Result<Array<Int>, GpuError> { unsafe {
     if identity.length() < 1 or identity.length() > 4096 or bytes.length() > GPU_VULKAN_CACHE_MAX_BYTES + 8192 { return Err<Array<Int>, GpuError>(gpuVkCacheFailure()) }
     if not allocationBudgetAvailable(GPU_VULKAN_CACHE_SCRATCH_BYTES) {
         return Err<Array<Int>, GpuError>(gpuVkPipelineOom("gpu.vulkan.cache.decode"))
@@ -89,8 +89,8 @@ fun gpuVkCacheDecode(identity: String, bytes: Array<Int>) r: Result<Array<Int>, 
     seen_string_release_owned(prefix)
     if not valid { payload.free(); return Err<Array<Int>, GpuError>(gpuVkCacheFailure()) }
     return Ok<Array<Int>, GpuError>(payload)
-}
-private fun gpuVkReadPipelineCache(borrow file: File, operation: OperationContext) r: Result<Array<Int>, GpuError> {
+} }
+private fun gpuVkReadPipelineCache(borrow file: File, operation: OperationContext) r: Result<Array<Int>, GpuError> { unsafe {
     var size = 0 as UInt64; var kind = 0 as Int32; var mode = 0 as UInt64; var modified = 0 as Int64
     var device = 0 as UInt64; var inode = 0 as UInt64; var links = 0 as UInt64
     let status = seen_fs_metadata(file.handle, &size, &kind, &mode, &modified, &device, &inode, &links)
@@ -117,7 +117,7 @@ private fun gpuVkReadPipelineCache(borrow file: File, operation: OperationContex
         i = i + (count as Int)
     }
     return Ok<Array<Int>, GpuError>(bytes)
-}
+} }
 fun gpuVkLoadPipelineCache(path: Path, identity: String, operation: OperationContext) r: Result<Array<Int>, GpuError> {
     let checked = gpuCheckOperation(operation, "gpu.vulkan.cache.read")
     if checked.isErr() { let error = checked.unwrapErr(); checked.releaseContainer(); return Err<Array<Int>, GpuError>(error) }

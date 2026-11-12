@@ -30,12 +30,12 @@ class DnsWire {
     var length: Int
     fun byte(index: Int) r: Int {
         if index < 0 or index >= this.length { abort("DNS parser checked-range invariant") }
-        return (ptr_deref_i8((this.storage.data as Int) + index) as Int) & 255
+        unsafe { return (ptr_deref_i8((this.storage.data as Int) + index) as Int) & 255 }
     }
     fun word(index: Int) r: Int { return this.byte(index) * 256 + this.byte(index + 1) }
     fun put(index: Int, value: Int) r: Void {
         if index < 0 or index >= this.length { abort("DNS encoder checked-range invariant") }
-        ptr_store_i8((this.storage.data as Int) + index, value as Int8)
+        unsafe { ptr_store_i8((this.storage.data as Int) + index, value as Int8) }
     }
     fun release() r: Bool { this.storage.close(); this.storage.free(); this.free(); return true }
 }
@@ -46,7 +46,7 @@ class DnsDecodedName {
 fun dnsNameFailure(buffer: OwnedBuffer<UInt8>) r: Result<DnsDecodedName, AsyncError> {
     buffer.close(); buffer.free(); return dnsInvalid<DnsDecodedName>("dns.name")
 }
-fun decodeDnsName(borrow wire: DnsWire, offset: Int) r: Result<DnsDecodedName, AsyncError> {
+fun decodeDnsName(borrow wire: DnsWire, offset: Int) r: Result<DnsDecodedName, AsyncError> { unsafe {
     if wire.storage.data == (null as *UInt8) or wire.length < 12 or wire.length > 4096 or
         (wire.length as UInt64) > wire.storage.byteLength or offset < 12 or offset >= wire.length { return dnsInvalid<DnsDecodedName>("dns.name") }
     let allocated = OwnedBuffer<UInt8>.allocate(256 as UInt64, 1 as UInt64, 16 as UInt64)
@@ -91,7 +91,7 @@ fun decodeDnsName(borrow wire: DnsWire, offset: Int) r: Result<DnsDecodedName, A
         steps = steps + 1
     }
     return dnsNameFailure(output)
-}
+} }
 
 @send
 @move
@@ -151,7 +151,7 @@ class DnsQuestion {
         let ownedName = canonical.value; canonical.free()
         return Ok<DnsQuestion, AsyncError>(DnsQuestion{wire: wire, name: ownedName, id: id, kind: kind})
     }
-    fun release() r: Bool { this.wire.release(); seen_string_release_owned(this.name); this.free(); return true }
+    fun release() r: Bool { unsafe { this.wire.release(); seen_string_release_owned(this.name); this.free(); return true } }
 }
 class DnsAddress {
     var bytes: Array<Int>
@@ -165,11 +165,11 @@ class DnsAddress {
 class DnsResponse {
     var addresses: Array<DnsAddress>
     var canonicalName: String
-    fun release() r: Void {
+    fun release() r: Void { unsafe {
         var i = 0
         while i < this.addresses.length() { this.addresses[i].release(); i = i + 1 }
         this.addresses.free(); seen_string_release_owned(this.canonicalName); this.free()
-    }
+    } }
 }
 class DnsResourceRecord {
     var owner: String
@@ -179,7 +179,7 @@ class DnsResourceRecord {
     var ttl: UInt64
     var canonical: Option<String>
 }
-fun releaseDnsRecords(records: Array<DnsResourceRecord>) r: Void {
+fun releaseDnsRecords(records: Array<DnsResourceRecord>) r: Void { unsafe {
     var i = 0
     while i < records.length() {
         let record = records[i]
@@ -187,13 +187,13 @@ fun releaseDnsRecords(records: Array<DnsResourceRecord>) r: Void {
         record.canonical.free(); seen_string_release_owned(record.owner); record.free(); i = i + 1
     }
     records.free()
-}
+} }
 fun dnsRecordFailure(records: Array<DnsResourceRecord>, status: Int32) r: Result<DnsResponse, AsyncError> {
     releaseDnsRecords(records)
     return Err<DnsResponse, AsyncError>(executorFailure(status, "dns.response", 0 as UInt64))
 }
 
-fun decodeDnsResponse(borrow wire: DnsWire, borrow question: DnsQuestion, maxAnswers: Int) r: Result<DnsResponse, AsyncError> {
+fun decodeDnsResponse(borrow wire: DnsWire, borrow question: DnsQuestion, maxAnswers: Int) r: Result<DnsResponse, AsyncError> { unsafe {
     if wire.storage.data == (null as *UInt8) or wire.length < 12 or wire.length > 4096 or wire.length > (wire.storage.byteLength as Int) or
         maxAnswers <= 0 or maxAnswers > 128 { return dnsInvalid<DnsResponse>("dns.response") }
     if wire.word(0) != question.id or (wire.byte(2) & 128) == 0 or (wire.byte(2) & 120) != 0 or
@@ -306,4 +306,4 @@ fun decodeDnsResponse(borrow wire: DnsWire, borrow question: DnsQuestion, maxAns
     }
     releaseDnsRecords(records)
     return Ok<DnsResponse, AsyncError>(response)
-}
+} }

@@ -76,7 +76,7 @@ class GpuVulkanStreamCore {
         return this.admit(command, event.core, event.sequence, true, operation)
     }
     fun admit(command: UInt64, dependency: GpuVulkanStreamCore, value: UInt64,
-        waiting: Bool, operation: OperationContext) r: Result<UInt64, GpuError> {
+        waiting: Bool, operation: OperationContext) r: Result<UInt64, GpuError> { unsafe {
         if this.closed or not this.lease.valid() {
             return Err<UInt64, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.stream.submit", "stream core is closed or stale"))
         }
@@ -136,7 +136,7 @@ class GpuVulkanStreamCore {
             return Err<UInt64, GpuError>(error)
         }
         return Ok<UInt64, GpuError>(sequence)
-    }
+    } }
     fun retireSlot(index: Int) r: Void {
         let slot = this.slots[index]
         if not slot.pending { abort("native stream slot retired twice") }
@@ -149,7 +149,7 @@ class GpuVulkanStreamCore {
     }
     /// Nonblocking observation ignores cancellation after admission. Device loss
     /// retires all resource use, but lastCompleted must never validate outputs.
-    fun poll(sequence: UInt64) r: Result<Bool, GpuError> {
+    fun poll(sequence: UInt64) r: Result<Bool, GpuError> { unsafe {
         if this.closed or not this.lease.valid() or sequence == (0 as UInt64) or sequence > this.lastSubmitted {
             return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.stream.poll", "signal is outside this live submitted timeline"))
         }
@@ -178,7 +178,7 @@ class GpuVulkanStreamCore {
         }
         this.lastCompleted = sequence
         return Ok<Bool, GpuError>(true)
-    }
+    } }
     /// Native retirement proof, never an output-validity or admission predicate.
     fun retired(sequence: UInt64) r: Bool {
         if sequence == (0 as UInt64) or sequence > this.lastSubmitted { return false }
@@ -191,7 +191,7 @@ class GpuVulkanStreamCore {
         }
         return false
     }
-    fun close() r: Result<Bool, GpuError> {
+    fun close() r: Result<Bool, GpuError> { unsafe {
         if this.closed { return Ok<Bool, GpuError>(false) }
         if this.inFlight != 0 or this.borrowers != 0 or this.eventBorrowers != 0 or this.waitBorrowers != 0 {
             return Err<Bool, GpuError>(gpuFailure("gpu.busy", "gpu.vulkan.stream.close", "pending work or retained native timeline borrowers remain"))
@@ -201,13 +201,13 @@ class GpuVulkanStreamCore {
         while index < this.slots.length() { this.slots[index].free(); index = index + 1 }
         this.slots.free(); gpuReleaseResourceLease(this.lease); this.closed = true
         return Ok<Bool, GpuError>(true)
-    }
+    } }
 }
 
 @move
 class GpuVulkanStream {
     var core: GpuVulkanStreamCore
-    static fun open(borrow allocator: GpuAllocator, slots: Int, operation: OperationContext) r: Result<GpuVulkanStream, GpuError> {
+    static fun open(borrow allocator: GpuAllocator, slots: Int, operation: OperationContext) r: Result<GpuVulkanStream, GpuError> { unsafe {
         if allocator.core.closed or not allocator.core.lease.valid() {
             return Err<GpuVulkanStream, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.stream.open", "stream requires a live allocator context"))
         }
@@ -246,7 +246,7 @@ class GpuVulkanStream {
             index = index + 1
         }
         return Ok<GpuVulkanStream, GpuError>(owner)
-    }
+    } }
     fun signal(operation: OperationContext) r: Result<UInt64, GpuError> { return this.core.submit(0 as UInt64, operation) }
     fun wait(borrow event: GpuVulkanEvent, operation: OperationContext) r: Result<UInt64, GpuError> { return this.core.submitAfter(0 as UInt64, event, operation) }
     fun poll(sequence: UInt64) r: Result<Bool, GpuError> { return this.core.poll(sequence) }

@@ -95,7 +95,7 @@ class AtomicInt {
     var handle: UInt64
     var active: Bool
 
-    static fun create(initial: Int64) r: Result<AtomicInt, SyncError> {
+    static fun create(initial: Int64) r: Result<AtomicInt, SyncError> { unsafe {
         var handle: UInt64 = 0 as UInt64
         let status = seen_sync_atomic_create(initial, &handle)
         if status != SYNC_NATIVE_OK {
@@ -103,9 +103,9 @@ class AtomicInt {
                 "atomic.create", 0 as UInt64))
         }
         return Ok<AtomicInt, SyncError>(AtomicInt{handle: handle, active: true})
-    }
+    } }
 
-    fun load(order: MemoryOrder) r: Result<Int64, SyncError> {
+    fun load(order: MemoryOrder) r: Result<Int64, SyncError> { unsafe {
         if not this.active {
             return Err<Int64, SyncError>(syncFailure("sync.invalid",
                 "atomic.load", "atomic value is closed", false, 0 as UInt64))
@@ -124,9 +124,9 @@ class AtomicInt {
                 "atomic.load", 0 as UInt64))
         }
         return Ok<Int64, SyncError>(value)
-    }
+    } }
 
-    fun store(value: Int64, order: MemoryOrder) r: Result<Bool, SyncError> {
+    fun store(value: Int64, order: MemoryOrder) r: Result<Bool, SyncError> { unsafe {
         if not this.active {
             return Err<Bool, SyncError>(syncFailure("sync.invalid",
                 "atomic.store", "atomic value is closed", false, 0 as UInt64))
@@ -141,10 +141,10 @@ class AtomicInt {
                 "atomic.store", 0 as UInt64))
         }
         return Ok<Bool, SyncError>(true)
-    }
+    } }
 
     fun exchange(value: Int64, order: MemoryOrder)
-        r: Result<Int64, SyncError> {
+        r: Result<Int64, SyncError> { unsafe {
         if not this.active {
             return Err<Int64, SyncError>(syncFailure("sync.invalid",
                 "atomic.exchange", "atomic value is closed", false,
@@ -158,10 +158,10 @@ class AtomicInt {
                 "atomic.exchange", 0 as UInt64))
         }
         return Ok<Int64, SyncError>(previous)
-    }
+    } }
 
     fun fetchAdd(value: Int64, order: MemoryOrder)
-        r: Result<Int64, SyncError> {
+        r: Result<Int64, SyncError> { unsafe {
         var previous: Int64 = 0 as Int64
         if not this.active {
             return Err<Int64, SyncError>(syncFailure("sync.invalid",
@@ -175,10 +175,10 @@ class AtomicInt {
                 "atomic.fetch_add", 0 as UInt64))
         }
         return Ok<Int64, SyncError>(previous)
-    }
+    } }
 
     fun fetchSub(value: Int64, order: MemoryOrder)
-        r: Result<Int64, SyncError> {
+        r: Result<Int64, SyncError> { unsafe {
         var previous: Int64 = 0 as Int64
         if not this.active {
             return Err<Int64, SyncError>(syncFailure("sync.invalid",
@@ -192,11 +192,11 @@ class AtomicInt {
                 "atomic.fetch_sub", 0 as UInt64))
         }
         return Ok<Int64, SyncError>(previous)
-    }
+    } }
 
     fun compareExchange(expected: Int64, desired: Int64,
         successOrder: MemoryOrder, failureOrder: MemoryOrder)
-        r: Result<AtomicCompareExchange, SyncError> {
+        r: Result<AtomicCompareExchange, SyncError> { unsafe {
 
         if not this.active {
             return Err<AtomicCompareExchange, SyncError>(syncFailure(
@@ -222,9 +222,9 @@ class AtomicInt {
         }
         return Ok<AtomicCompareExchange, SyncError>(AtomicCompareExchange{
             exchanged: exchanged == (1 as Int32), previous: observed})
-    }
+    } }
 
-    fun close() r: Result<Bool, SyncError> {
+    fun close() r: Result<Bool, SyncError> { unsafe {
         if not this.active { return Ok<Bool, SyncError>(false) }
         let status = seen_sync_atomic_destroy(&this.handle)
         if status != SYNC_NATIVE_OK {
@@ -233,7 +233,7 @@ class AtomicInt {
         }
         this.active = false
         return Ok<Bool, SyncError>(true)
-    }
+    } }
 }
 
 /// Generic atomicity uses the same narrow platform mutex ABI. Specialized
@@ -244,7 +244,7 @@ class Atomic<T: Share> {
     var value: T
     var active: Bool
 
-    static fun create(value: T) r: Result<Atomic<T>, SyncError> {
+    static fun create(value: T) r: Result<Atomic<T>, SyncError> { unsafe {
         var handle: UInt64 = 0 as UInt64
         let status = seen_sync_mutex_create(&handle)
         if status != SYNC_NATIVE_OK {
@@ -253,7 +253,7 @@ class Atomic<T: Share> {
         }
         return Ok<Atomic<T>, SyncError>(Atomic<T>{handle: handle,
             value: value, active: true})
-    }
+    } }
 
     fun load(context: OperationContext, order: MemoryOrder)
         r: Result<T, SyncError> {
@@ -306,7 +306,7 @@ class Atomic<T: Share> {
         return Ok<Bool, SyncError>(true)
     }
 
-    fun close() r: Result<Bool, SyncError> {
+    fun close() r: Result<Bool, SyncError> { unsafe {
         if not this.active { return Ok<Bool, SyncError>(false) }
         let status = seen_sync_mutex_destroy(&this.handle)
         if status != SYNC_NATIVE_OK {
@@ -315,7 +315,7 @@ class Atomic<T: Share> {
         }
         this.active = false
         return Ok<Bool, SyncError>(true)
-    }
+    } }
 }
 
 @move

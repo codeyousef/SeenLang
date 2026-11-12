@@ -45,7 +45,7 @@ class GpuCudaStagingSlot {
     var recorded: Bool // Event record AND observation remain usable as proof.
     var deviceReady: Bool
 
-    fun close() r: Result<Bool, GpuError> {
+    fun close() r: Result<Bool, GpuError> { unsafe {
         let event = seen_cuda_event_destroy(&this.event.handle)
         if not cudaSucceeded(event) { return Err<Bool, GpuError>(gpuCudaStagingFailure(event, "gpu.cuda.staging.close", 0 as UInt64)) }
         let device = seen_cuda_free(&this.device.handle)
@@ -55,7 +55,7 @@ class GpuCudaStagingSlot {
         if not cudaSucceeded(host) { return Err<Bool, GpuError>(gpuCudaStagingFailure(host, "gpu.cuda.staging.close", 0 as UInt64)) }
         this.host.data = null as *Void; this.host.byteLength = 0 as UInt64
         return Ok<Bool, GpuError>(true)
-    }
+    } }
 }
 class GpuCudaStagingCore {
     var metadata: GpuStagingRing
@@ -85,7 +85,7 @@ class GpuCudaStagingCore {
             index = index + 1
         }
     }
-    fun close() r: Result<Bool, GpuError> {
+    fun close() r: Result<Bool, GpuError> { unsafe {
         if this.closed { return Ok<Bool, GpuError>(false) }
         if this.metadata.core.borrowers != 0 or this.metadata.core.inFlight != 0 {
             return Err<Bool, GpuError>(gpuFailure("gpu.busy", "gpu.cuda.staging.close", "CUDA staging tickets or native work still own backing"))
@@ -102,7 +102,7 @@ class GpuCudaStagingCore {
         if metadata.isErr() { return metadata }
         metadata.releaseContainer(); this.closed = true
         return Ok<Bool, GpuError>(true)
-    }
+    } }
 }
 
 @move
@@ -135,7 +135,7 @@ class GpuCudaStagingRing {
     }
     /// On failure THIS owner retains every acquired prefix, including failed
     /// cleanup handles. Call close/release; never discard the prepared owner.
-    fun open(device: Int32, operation: OperationContext) r: Result<Bool, GpuError> {
+    fun open(device: Int32, operation: OperationContext) r: Result<Bool, GpuError> { unsafe {
         if this.core.closed or this.core.started or device < (0 as Int32) {
             return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.cuda.staging.open", "CUDA staging open requires a fresh owner and explicit device"))
         }
@@ -170,7 +170,7 @@ class GpuCudaStagingRing {
             if observed.isErr() { return observed }; observed.releaseContainer(); index = index + 1
         }
         this.core.ready = true; return Ok<Bool, GpuError>(true)
-    }
+    } }
     fun reserve(bytes: UInt64, operation: OperationContext) r: Result<GpuCudaStagingTicket, GpuError> {
         if not this.core.ready or this.core.closed or bytes == (0 as UInt64) or bytes > this.core.stride {
             return Err<GpuCudaStagingTicket, GpuError>(gpuFailure("gpu.invalid", "gpu.cuda.staging.reserve", "CUDA staging reservation escapes its initialized fixed backing"))
@@ -231,7 +231,7 @@ class GpuCudaStagingTicket {
         if offset + source.length > this.initialized { this.initialized = offset + source.length }
         return Ok<Bool, GpuError>(true)
     }
-    fun poll() r: Result<Bool, GpuError> {
+    fun poll() r: Result<Bool, GpuError> { unsafe {
         if not this.valid() or this.core.slots[this.buffer].direction == 0 {
             return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.cuda.staging.poll", "CUDA staging ticket has no submitted work"))
         }
@@ -262,7 +262,7 @@ class GpuCudaStagingTicket {
             error.progress = slot.sequence; return Err<Bool, GpuError>(error)
         }
         return Ok<Bool, GpuError>(not slot.pending)
-    }
+    } }
     fun read(destination: MutableSpan<UInt8>, offset: UInt64, operation: OperationContext) r: Result<Bool, GpuError> {
         if not this.retired() or this.core.poisoned or this.core.slots[this.buffer].direction != 2 or
             offset > this.bytes or destination.length > this.bytes - offset or
@@ -291,7 +291,7 @@ class GpuCudaStagingTicket {
 }
 
 fun gpuCudaStagingSubmit(borrow ticket: GpuCudaStagingTicket, source: Int, sourceOffset: UInt64,
-    direction: Int, operation: OperationContext) r: Result<Bool, GpuError> {
+    direction: Int, operation: OperationContext) r: Result<Bool, GpuError> { unsafe {
     if not ticket.reserved() or ticket.core.poisoned {
         return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.cuda.staging.submit", "CUDA staging submission requires an active unsubmitted ticket"))
     }
@@ -328,7 +328,7 @@ fun gpuCudaStagingSubmit(borrow ticket: GpuCudaStagingTicket, source: Int, sourc
     let observed = gpuCheckOperation(operation, "gpu.cuda.staging.submit")
     if observed.isErr() { let error = observed.unwrapErr(); observed.releaseContainer(); error.progress = sequence; return Err<Bool, GpuError>(error) }
     observed.releaseContainer(); return Ok<Bool, GpuError>(true)
-}
+} }
 fun gpuCudaStagingUpload(borrow ticket: GpuCudaStagingTicket, operation: OperationContext) r: Result<Bool, GpuError> {
     if ticket.initialized != ticket.bytes { return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.cuda.staging.upload", "upload payload is not fully initialized")) }
     return gpuCudaStagingSubmit(ticket, -1, 0 as UInt64, 1, operation)

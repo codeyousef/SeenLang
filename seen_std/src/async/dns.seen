@@ -34,7 +34,7 @@ class AsyncDnsQuery {
     }
     // Call on readiness. Unavailable retains all owners for retry. A terminal
     // result requires removing borrowed registrations before query release.
-    fun step() r: Result<DnsResponse, AsyncError> {
+    fun step() r: Result<DnsResponse, AsyncError> { unsafe {
         if this.finished or this.closed {
             return Err<DnsResponse, AsyncError>(executorFailure(1 as Int32, "dns.step", 0 as UInt64))
         }
@@ -69,7 +69,7 @@ class AsyncDnsQuery {
         }
         this.response.length = received as Int; this.finished = true
         return decodeDnsResponse(this.response, this.question, this.maxAnswers)
-    }
+    } }
     fun close() r: Result<Bool, AsyncError> {
         if this.closed { return Ok<Bool, AsyncError>(true) }
         let idle = this.notifications.idleStatus()
@@ -107,7 +107,7 @@ class AsyncDnsResolver {
     var maxResponseBytes: Int
 
     static fun create(server: SocketAddress, maxQueries: Int, maxAnswers: Int,
-        maxResponseBytes: Int) r: Result<AsyncDnsResolver, AsyncError> {
+        maxResponseBytes: Int) r: Result<AsyncDnsResolver, AsyncError> { unsafe {
         if maxQueries <= 0 or maxQueries > 1024 or maxAnswers <= 0 or maxAnswers > 128 or
             maxResponseBytes < 512 or maxResponseBytes > 4096 {
             return Err<AsyncDnsResolver, AsyncError>(executorFailure(2 as Int32, "dns.create", 0 as UInt64))
@@ -134,9 +134,9 @@ class AsyncDnsResolver {
         let quota = allocated.unwrap(); allocated.releaseContainer()
         return Ok<AsyncDnsResolver, AsyncError>(AsyncDnsResolver{server: snapshot, quota: quota,
             maxAnswers: maxAnswers, maxResponseBytes: maxResponseBytes})
-    }
+    } }
 
-    fun start(name: String, kind: Int, context: AsyncOperationContext) r: Result<AsyncDnsQuery, AsyncError> {
+    fun start(name: String, kind: Int, context: AsyncOperationContext) r: Result<AsyncDnsQuery, AsyncError> { unsafe {
         let valid = validateAsyncContext(context, "dns.start", 0 as UInt64)
         if valid.isErr() {
             let error = valid.unwrapErr(); valid.releaseContainer(); return Err<AsyncDnsQuery, AsyncError>(error)
@@ -189,7 +189,7 @@ class AsyncDnsResolver {
         }
         query.descriptor.native = descriptor; query.descriptor.valid = true
         return Ok<AsyncDnsQuery, AsyncError>(query)
-    }
+    } }
 
     fun release() r: Result<Bool, AsyncError> {
         let status = this.quota.release()

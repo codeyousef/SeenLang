@@ -41,7 +41,7 @@ class BoundedChannel<T: Send> {
     var active: Bool
 
     static fun create(capacity: Int)
-        r: Result<BoundedChannel<T>, SyncError> {
+        r: Result<BoundedChannel<T>, SyncError> { unsafe {
 
         let checked = syncValidateCapacity(capacity, "channel.create")
         if checked.isErr() {
@@ -82,7 +82,7 @@ class BoundedChannel<T: Send> {
             values: storage, head: 0, tail: 0, count: 0,
             capacity: capacity, waiters: 0, closed: false,
             destroying: false, active: true})
-    }
+    } }
 
     fun unlockFailure(operation: String, progress: UInt64)
         r: Result<Bool, SyncError> {
@@ -313,7 +313,7 @@ class BoundedChannel<T: Send> {
 
         // Zero handles are idempotent, so partial teardown remains retryable.
         if this.notEmpty != (0 as UInt64) {
-            status = seen_sync_condition_destroy(&this.notEmpty)
+            unsafe { status = seen_sync_condition_destroy(&this.notEmpty) }
             if status != SYNC_NATIVE_OK {
                 this.destroying = false
                 return Err<Bool, SyncError>(syncNativeFailure(status,
@@ -321,7 +321,7 @@ class BoundedChannel<T: Send> {
             }
         }
         if this.notFull != (0 as UInt64) {
-            status = seen_sync_condition_destroy(&this.notFull)
+            unsafe { status = seen_sync_condition_destroy(&this.notFull) }
             if status != SYNC_NATIVE_OK {
                 this.destroying = false
                 return Err<Bool, SyncError>(syncNativeFailure(status,
@@ -329,7 +329,7 @@ class BoundedChannel<T: Send> {
             }
         }
         if this.mutex != (0 as UInt64) {
-            status = seen_sync_mutex_destroy(&this.mutex)
+            unsafe { status = seen_sync_mutex_destroy(&this.mutex) }
             if status != SYNC_NATIVE_OK {
                 this.destroying = false
                 return Err<Bool, SyncError>(syncNativeFailure(status,

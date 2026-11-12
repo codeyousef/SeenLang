@@ -68,12 +68,12 @@ class GpuVulkanArtifact {
     var sharedBytes: Int
     var requiredCapabilities: Int
     var groups: Int
-    fun release() r: Void {
+    fun release() r: Void { unsafe {
         var i = 0; while i < this.bindings.length() { this.bindings[i].free(); i = i + 1 }
         this.bindings.free(); seen_string_release_owned(this.binary); seen_string_release_owned(this.reflection)
         seen_string_release_owned(this.entry); seen_string_release_owned(this.identity); this.free()
-    }
-    static fun parse(binary: String, reflection: String, entry: String) r: Result<GpuVulkanArtifact, GpuError> {
+    } }
+    static fun parse(binary: String, reflection: String, entry: String) r: Result<GpuVulkanArtifact, GpuError> { unsafe {
         if binary.length() < 20 or binary.length() > 33554432 or binary.length() % 4 != 0 or reflection.length() > 4194304 or entry.length() < 1 or entry.length() > 128 {
             return Err<GpuVulkanArtifact, GpuError>(gpuVkArtifactError())
         }
@@ -162,12 +162,12 @@ class GpuVulkanArtifact {
         seen_string_release_owned(owner.identity); owner.identity = gpuVkPipelineIdentity(first, second, entry)
         seen_string_release_owned(first); seen_string_release_owned(second)
         return Ok<GpuVulkanArtifact, GpuError>(owner)
-    }
+    } }
     fun word(index: Int) r: Int {
         let n = index * 4
         return this.binary.byteAt(n) | (this.binary.byteAt(n + 1) << 8) | (this.binary.byteAt(n + 2) << 16) | (this.binary.byteAt(n + 3) << 24)
     }
-    fun validateOfficial() r: Result<Bool, GpuError> {
+    fun validateOfficial() r: Result<Bool, GpuError> { unsafe {
         var target = 12 as Int32
         if this.word(1) == 67072 { target = 13 as Int32 }
         let status = seen_spirv_validate_binary(this.binary, target)
@@ -177,7 +177,7 @@ class GpuVulkanArtifact {
         if status == (-2 as Int32) { return Err<Bool, GpuError>(gpuVkPipelineOom("gpu.vulkan.artifact")) }
         if status != (0 as Int32) { return Err<Bool, GpuError>(gpuFailure("gpu.unsupported_abi", "gpu.vulkan.artifact.conformance", "official SPIRV-Tools validation rejected the module")) }
         return Ok<Bool, GpuError>(true)
-    }
+    } }
     /// Physical verification accepts only the compiler's scalar buffer block
     /// ABI. Unsupported pointer/descriptor-array ABIs fail before Vulkan calls.
     fun physicalValid() r: Bool {

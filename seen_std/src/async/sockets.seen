@@ -52,7 +52,7 @@ class SocketAddress {
         let packed = allocated.unwrap(); allocated.releaseContainer()
         i = 0
         while i < bytes.length() {
-            ptr_store_i8((packed.data as Int) + i, bytes[i] as Int8)
+            unsafe { ptr_store_i8((packed.data as Int) + i, bytes[i] as Int8) }
             i = i + 1
         }
         return Ok<SocketAddress, AsyncError>(SocketAddress{packed: packed, port: port as UInt16})
@@ -72,7 +72,7 @@ class AsyncTcpSocket {
     var maxTransferBytes: UInt64
 
     static fun create(family: Int, maxTransferBytes: UInt64)
-        r: Result<AsyncTcpSocket, AsyncError> {
+        r: Result<AsyncTcpSocket, AsyncError> { unsafe {
         if (family != 4 and family != 6) or maxTransferBytes == (0 as UInt64) or
             maxTransferBytes > (16777216 as UInt64) {
             return Err<AsyncTcpSocket, AsyncError>(executorFailure(2 as Int32, "socket.create", 0 as UInt64))
@@ -84,9 +84,9 @@ class AsyncTcpSocket {
         }
         return Ok<AsyncTcpSocket, AsyncError>(AsyncTcpSocket{descriptor:
             OwnedHandle{native: handle, owned: true, valid: true}, maxTransferBytes: maxTransferBytes})
-    }
+    } }
 
-    fun bind(address: SocketAddress, context: AsyncOperationContext) r: Result<Bool, AsyncError> {
+    fun bind(address: SocketAddress, context: AsyncOperationContext) r: Result<Bool, AsyncError> { unsafe {
         let valid = validateAsyncContext(context, "socket.bind", 0 as UInt64)
         if valid.isErr() {
             let error = valid.unwrapErr(); valid.releaseContainer(); return Err<Bool, AsyncError>(error)
@@ -101,7 +101,7 @@ class AsyncTcpSocket {
             return Err<Bool, AsyncError>(asyncSocketFailure(status, "socket.bind", 0 as UInt64))
         }
         return Ok<Bool, AsyncError>(true)
-    }
+    } }
 
     fun listen(backlog: Int) r: Result<Bool, AsyncError> {
         if not this.descriptor.valid or backlog <= 0 or backlog > 1024 {
@@ -114,7 +114,7 @@ class AsyncTcpSocket {
         return Ok<Bool, AsyncError>(true)
     }
 
-    fun accept(context: AsyncOperationContext) r: Result<AsyncTcpSocket, AsyncError> {
+    fun accept(context: AsyncOperationContext) r: Result<AsyncTcpSocket, AsyncError> { unsafe {
         let valid = validateAsyncContext(context, "socket.accept", 0 as UInt64)
         if valid.isErr() {
             let error = valid.unwrapErr(); valid.releaseContainer(); return Err<AsyncTcpSocket, AsyncError>(error)
@@ -130,10 +130,10 @@ class AsyncTcpSocket {
         }
         return Ok<AsyncTcpSocket, AsyncError>(AsyncTcpSocket{descriptor:
             OwnedHandle{native: client, owned: true, valid: true}, maxTransferBytes: this.maxTransferBytes})
-    }
+    } }
 
     fun beginConnect(address: SocketAddress, context: AsyncOperationContext)
-        r: Result<SocketConnectState, AsyncError> {
+        r: Result<SocketConnectState, AsyncError> { unsafe {
         let valid = validateAsyncContext(context, "socket.connect", 0 as UInt64)
         if valid.isErr() {
             let error = valid.unwrapErr(); valid.releaseContainer(); return Err<SocketConnectState, AsyncError>(error)
@@ -149,7 +149,7 @@ class AsyncTcpSocket {
             return Err<SocketConnectState, AsyncError>(asyncSocketFailure(status, "socket.connect", 0 as UInt64))
         }
         return Ok<SocketConnectState, AsyncError>(SocketConnectState.Ready)
-    }
+    } }
 
     fun finishConnect() r: Result<Bool, AsyncError> {
         if not this.descriptor.valid {
@@ -176,9 +176,9 @@ class AsyncTcpSocket {
         var completed = 0 as UInt64
         var status = 0 as Int32
         if write {
-            status = seen_async_socket_write(this.descriptor.native, buffer.data as *Void, bytes, &completed)
+            unsafe { status = seen_async_socket_write(this.descriptor.native, buffer.data as *Void, bytes, &completed) }
         } else {
-            status = seen_async_socket_read(this.descriptor.native, buffer.data as *Void, bytes, &completed)
+            unsafe { status = seen_async_socket_read(this.descriptor.native, buffer.data as *Void, bytes, &completed) }
         }
         if status != (0 as Int32) {
             return Err<SocketProgress, AsyncError>(asyncSocketFailure(status, "socket.transfer", completed))
@@ -191,7 +191,7 @@ class AsyncTcpSocket {
     fun write(buffer: OwnedBuffer<UInt8>, bytes: UInt64, context: AsyncOperationContext)
         r: Result<SocketProgress, AsyncError> { return this.transfer(true, buffer, bytes, context) }
 
-    fun boundPort() r: Result<Int, AsyncError> {
+    fun boundPort() r: Result<Int, AsyncError> { unsafe {
         if not this.descriptor.valid {
             return Err<Int, AsyncError>(executorFailure(1 as Int32, "socket.port", 0 as UInt64))
         }
@@ -201,7 +201,7 @@ class AsyncTcpSocket {
             return Err<Int, AsyncError>(asyncSocketFailure(status, "socket.port", 0 as UInt64))
         }
         return Ok<Int, AsyncError>(port as Int)
-    }
+    } }
 
     fun intoHandle() r: OwnedHandle {
         let descriptor = this.descriptor; this.free(); return descriptor

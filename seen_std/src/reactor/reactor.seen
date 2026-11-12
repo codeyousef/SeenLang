@@ -139,7 +139,7 @@ class OwnedHandle {
             owned: false, valid: true})
     }
 
-    fun close() r: Result<Bool, ReactorError> {
+    fun close() r: Result<Bool, ReactorError> { unsafe {
         if not this.valid { return Ok<Bool, ReactorError>(true) }
         if this.owned {
             let status = seen_reactor_native_handle_close(this.native)
@@ -154,7 +154,7 @@ class OwnedHandle {
         this.valid = false
         this.native = -1 as Int64
         return Ok<Bool, ReactorError>(true)
-    }
+    } }
 }
 
 class Registration {
@@ -212,7 +212,7 @@ class Reactor {
     var timers: Array<ReactorTimer>
     var diagnosticsValue: ReactorDiagnostics
 
-    static fun withCapacity(capacity: Int) r: Result<Reactor, ReactorError> {
+    static fun withCapacity(capacity: Int) r: Result<Reactor, ReactorError> { unsafe {
         if capacity <= 0 or capacity > REACTOR_MAX_CAPACITY {
             return Err<Reactor, ReactorError>(reactorFailure(REACTOR_LIMIT,
                 "create", 0 as UInt64))
@@ -235,7 +235,7 @@ class Reactor {
                 wakeups: 0 as UInt64, staleEvents: 0 as UInt64,
                 deregistrations: 0 as UInt64, timerEvents: 0 as UInt64,
                 fairTurn: 0 as UInt64}})
-    }
+    } }
 
     fun allocateIdentity() r: Registration {
         let token = this.nextToken
@@ -298,7 +298,7 @@ class Reactor {
     }
 
     fun deregister(registration: Registration)
-        r: Result<Bool, ReactorError> {
+        r: Result<Bool, ReactorError> { unsafe {
         var index = 0
         while index < this.entries.length() {
             let entry = this.entries[index]
@@ -329,7 +329,7 @@ class Reactor {
         }
         return Err<Bool, ReactorError>(reactorFailure(REACTOR_NOT_FOUND,
             "deregister", 0 as UInt64))
-    }
+    } }
 
     fun wakeup() r: Result<Bool, ReactorError> {
         let status = seen_reactor_wakeup(this.handle)
@@ -429,7 +429,7 @@ class Reactor {
     }
 
     fun poll(context: OperationContext, maxEvents: Int)
-        r: Result<Array<Event>, ReactorError> {
+        r: Result<Array<Event>, ReactorError> { unsafe {
         let contextCheck = reactorContextFailure(context, "poll")
         if contextCheck.isErr() {
             return Err<Array<Event>, ReactorError>(contextCheck.unwrapErr())
@@ -505,13 +505,13 @@ class Reactor {
         this.diagnosticsValue.fairTurn =
             this.diagnosticsValue.fairTurn + (1 as UInt64)
         return Ok<Array<Event>, ReactorError>(events)
-    }
+    } }
 
     fun diagnostics() r: ReactorDiagnostics {
         return this.diagnosticsValue
     }
 
-    fun close() r: Result<Bool, ReactorError> {
+    fun close() r: Result<Bool, ReactorError> { unsafe {
         if this.handle == (0 as UInt64) {
             return Ok<Bool, ReactorError>(true)
         }
@@ -549,5 +549,5 @@ class Reactor {
                 "close.resource", 0 as UInt64))
         }
         return Ok<Bool, ReactorError>(true)
-    }
+    } }
 }

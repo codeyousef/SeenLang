@@ -51,23 +51,23 @@ class OwnedCStringVector {
         let pointers = table.unwrap(); table.releaseContainer()
         i = 0; var at = 0
         while i < values.length() {
-            ptr_store_i64((pointers.data as Int) + i * 8, (strings.data as Int) + at)
+            unsafe { ptr_store_i64((pointers.data as Int) + i * 8, (strings.data as Int) + at) }
             var j = 0
             while j < values[i].length() {
-                ptr_store_i8((strings.data as Int) + at, values[i].byteAt(j) as Int8)
+                unsafe { ptr_store_i8((strings.data as Int) + at, values[i].byteAt(j) as Int8) }
                 j = j + 1; at = at + 1
             }
-            ptr_store_i8((strings.data as Int) + at, 0 as Int8)
+            unsafe { ptr_store_i8((strings.data as Int) + at, 0 as Int8) }
             at = at + 1; i = i + 1
         }
-        ptr_store_i64((pointers.data as Int) + i * 8, 0)
+        unsafe { ptr_store_i64((pointers.data as Int) + i * 8, 0) }
         return Ok<OwnedCStringVector, AsyncError>(OwnedCStringVector{strings: strings, pointers: pointers,
             count: values.length()})
     }
     fun length() r: Int { return this.count }
     // Returned strings are owned copies, so no borrowed view can escape the
     // lifetime of this vector or enter an unrelated Send capture.
-    fun get(index: Int) r: Result<String, AsyncError> {
+    fun get(index: Int) r: Result<String, AsyncError> { unsafe {
         if this.count < 0 or this.count > 256 or index < 0 or index >= this.count or
             this.strings.data == (null as *UInt8) or this.pointers.data == (null as *UInt8) or
             this.strings.byteLength == (0 as UInt64) or this.strings.byteLength > (65536 as UInt64) or
@@ -83,7 +83,7 @@ class OwnedCStringVector {
         }
         let view = seen_string_view_bytes(start as *const UInt8, (next - start - 1) as Int64)
         return Ok<String, AsyncError>(seen_string_clone_owned(view))
-    }
+    } }
     fun release() r: Bool {
         this.pointers.close(); this.pointers.free(); this.strings.close(); this.strings.free(); this.free()
         return true
