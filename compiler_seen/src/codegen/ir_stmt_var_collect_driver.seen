@@ -2,12 +2,13 @@
 
 import parser.real_parser.{BlockNode, StatementNode, ParserExpressionNode}
 import trace.{traceGen}
-import codegen.ir_codegen_global_state.{findStructWithGlobalStateImpl, appendCollectedDeclarationWithGlobalStateImpl, getPreAllocatedVarsWithGlobalStateImpl, getPreAllocatedTypesWithGlobalStateImpl, narrowPayloadTypeImpl}
+import codegen.ir_codegen_global_state.{findStructWithGlobalStateImpl, getGlobalStructFieldNamesImpl, appendCollectedDeclarationWithGlobalStateImpl, getPreAllocatedVarsWithGlobalStateImpl, getPreAllocatedTypesWithGlobalStateImpl, narrowPayloadTypeImpl}
 import codegen.ir_codegen_type_state.{isClassTypeState}
 import codegen.ir_optimization.{narrowNamesWhenTrueImpl, narrowNamesWhenFalseImpl, narrowNamesAfterIfImpl, narrowSlotNameImpl, narrowReceiverNameImpl, narrowRewriteStatementsImpl, safetyMigratedModuleImpl}
 import codegen.ir_type_mapping.{normalizeDeclaredTypeNodeImpl}
 import codegen.ir_expr_type_driver.{inferExpressionTypeState, resolveLiteralMethodReceiverTypeState}
 import codegen.ir_field_lookup_state.{getMethodReturnTypeState, getSeenFieldTypeState}
+import codegen.ir_field_registry.{resolveFieldIndexFromNamesImpl}
 import codegen.ir_infer_type.{inferStaticFactoryMethodTypeImpl}
 import codegen.ir_local_type_leaf_driver.{findVarTypeState}
 import codegen.ir_drop_glue.{dropGlueActive}
@@ -114,6 +115,27 @@ fun narrowScanTypeOfState(name: String, varNames: Array<String>,
     return findVarTypeState(varNames, varTypes, name)
 }
 
+// Type of a local or of a field path `a.b.c` as the pre-scan sees it.
+fun narrowScanPathTypeState(path: String, varNames: Array<String>,
+    varTypes: Array<String>) r: String {
+
+    var dot = path.indexOf(".", 0)
+    if dot < 0 { return narrowScanTypeOfState(path, varNames, varTypes) }
+    var current = narrowScanTypeOfState(path.substring(0, dot), varNames,
+        varTypes)
+    var start = dot + 1
+    while start < path.length() and current != "" {
+        dot = path.indexOf(".", start)
+        if dot < 0 { dot = path.length() }
+        var owner = current
+        let ownerPayload = narrowPayloadTypeImpl(owner)
+        if ownerPayload != "" { owner = ownerPayload }
+        current = getSeenFieldTypeState(owner, path.substring(start, dot))
+        start = dot + 1
+    }
+    return current
+}
+
 // Reserve the slot for each narrowed `T?` local whose payload is a class
 // handle, and rename its receivers in the region that the check guards.
 fun reserveNarrowedSitesState(names: Array<String>, line: Int, column: Int,
@@ -126,7 +148,7 @@ fun reserveNarrowedSitesState(names: Array<String>, line: Int, column: Int,
     var i = 0
     while i < names.length() {
         let name = names[i]
-        let payload = narrowPayloadTypeImpl(narrowScanTypeOfState(name,
+        let payload = narrowPayloadTypeImpl(narrowScanPathTypeState(name,
             varNames, varTypes))
         if payload != "" and isClassTypeState(payload) {
             appendCollectedDeclarationWithGlobalStateImpl(
@@ -156,10 +178,20 @@ fun narrowPayloadMembersState(payload: String) r: Array<String> {
     candidates.push("map")
     candidates.push("toString")
     candidates.push("clone")
+    // A field counts only when the class declares it: the field-type lookup
+    // answers "Int" for a field a registered class does not have, which made
+    // every Option member look like a class member and sent `x.unwrap()` on a
+    // narrowed `T?` to an undefined `T_unwrap`.
+    let structIndex = findStructWithGlobalStateImpl(payload)
+    var fieldNames = ""
+    let allFieldNames = getGlobalStructFieldNamesImpl()
+    if structIndex >= 0 and structIndex < allFieldNames.length() {
+        fieldNames = allFieldNames[structIndex]
+    }
     var i = 0
     while i < candidates.length() {
         let candidate = candidates[i]
-        if getSeenFieldTypeState(payload, candidate) != "" or
+        if resolveFieldIndexFromNamesImpl(candidate, fieldNames) >= 0 or
             getMethodReturnTypeState(payload, candidate) != "" {
             members.push(candidate)
         }

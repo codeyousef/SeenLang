@@ -930,6 +930,8 @@ var g_semReturnSpelled: String = ""
 var g_semSigNames: Array<String> = Array<String>()
 var g_semSigParams: Array<String> = Array<String>()
 var g_semSigReturns: Array<String> = Array<String>()
+var g_semSigRawParams: Array<String> = Array<String>()
+var g_semSigReceiverMutates: Array<Int> = Array<Int>()
 // Registry declaration index -> signature index (-1 when none).
 var g_semSigByDeclaration: Array<Int> = Array<Int>()
 
@@ -1005,6 +1007,34 @@ fun semNullRecordSignature(canonical: String, declarationIndex: Int,
             semanticLifecycleTypeNodeSpelling(function.params[i].paramType))
         i = i + 1
     }
+    var rawParams = ""
+    var mutates = 0
+    var r = 0
+    while r < function.params.length() {
+        if r > 0 { rawParams = rawParams + "|#|" }
+        let rawType = function.params[r].paramType.typeName
+        rawParams = rawParams + rawType
+        if r == 0 and function.params[r].name == "this" and
+            (rawType.startsWith("ref:") or rawType.startsWith("own:") or
+            rawType.startsWith("move:")) {
+            mutates = 1
+        }
+        r = r + 1
+    }
+    var d = 0
+    while d < function.decorators.length() {
+        let decorator = function.decorators[d]
+        if decorator.name == "receiver_convention" and
+            decorator.arguments.length() > 0 {
+            let convention = decorator.arguments[0]
+            if convention == "ref" or convention == "own" or convention == "move" {
+                mutates = 1
+            }
+        }
+        d = d + 1
+    }
+    g_semSigRawParams.push(rawParams)
+    g_semSigReceiverMutates.push(mutates)
     g_semSigNames.push(canonical)
     g_semSigParams.push(params)
     g_semSigReturns.push(semanticLifecycleTypeNodeSpelling(function.returnType))
@@ -1024,6 +1054,22 @@ fun semNullSignatureForDeclaration(index: Int) r: Int {
 fun semNullSignatureParam(signature: Int, index: Int) r: String {
     if signature < 0 { return "" }
     let joined = g_semSigParams[signature]
+    var start = 0
+    var current = 0
+    while start <= joined.length() {
+        var stop = joined.indexOf("|#|", start)
+        if stop < 0 { stop = joined.length() }
+        if current == index { return joined.substring(start, stop) }
+        if stop >= joined.length() { return "" }
+        current = current + 1
+        start = stop + 3
+    }
+    return ""
+}
+
+fun semNullSignatureParamRaw(signature: Int, index: Int) r: String {
+    if signature < 0 { return "" }
+    let joined = g_semSigRawParams[signature]
     var start = 0
     var current = 0
     while start <= joined.length() {
@@ -1177,8 +1223,17 @@ fun semNullBoxMember(result: LexicalSemanticResult, moduleName: String,
     return true
 }
 
-// `Node?` instead of the internal Option spelling.
+// `Node?` instead of the internal Option spelling or a module-qualified name.
 fun semNullShow(spelled: String) r: String {
+    let qualified = spelled.lastIndexOf("::")
+    if qualified >= 0 and spelled.indexOf("<", 0) < 0 {
+        return semNullShowPlain(spelled.substring(qualified + 2,
+            spelled.length()))
+    }
+    return semNullShowPlain(spelled)
+}
+
+fun semNullShowPlain(spelled: String) r: String {
     if semNullIsNullable(spelled) {
         var payload = semNullPayload(spelled)
         let dot = payload.lastIndexOf(".")
@@ -1218,7 +1273,8 @@ fun semNullLocalSpelled(bindings: ScopedBindings, name: String) r: String {
     return spelled
 }
 
-// Type of a dotted receiver path `a.b.c` (a binding followed by fields).
+// Type of a dotted receiver path `a.b.c` (a binding followed by fields),
+// with narrowed prefixes read as their payload.
 fun semNullPathSpelled(result: LexicalSemanticResult,
     bindings: ScopedBindings, moduleName: String, path: String) r: String {
 
@@ -1231,9 +1287,26 @@ fun semNullPathSpelled(result: LexicalSemanticResult,
         if dot < 0 { dot = path.length() }
         current = semNullFieldSpelled(result, moduleName, current,
             path.substring(start, dot))
+        let prefix = path.substring(0, dot)
+        if semNullHas(g_semNarrowed, prefix) and semNullIsNullable(current) {
+            current = semNullPayload(current)
+        }
         start = dot + 1
     }
     return current
+}
+
+// Declared type of a field path, ignoring any narrowing of the path itself.
+fun semNullPathDeclaredSpelled(result: LexicalSemanticResult,
+    bindings: ScopedBindings, moduleName: String, path: String) r: String {
+
+    let dot = path.lastIndexOf(".")
+    if dot < 0 { return semNullBindingSpelled(bindings, path) }
+    let owner = semNullPathSpelled(result, bindings, moduleName,
+        path.substring(0, dot))
+    if owner == "" { return "" }
+    return semNullFieldSpelled(result, moduleName, owner,
+        path.substring(dot + 1, path.length()))
 }
 
 fun semNullReceiverSpelled(result: LexicalSemanticResult,
@@ -1286,8 +1359,14 @@ fun semNullTypeOf(result: LexicalSemanticResult,
         let receiver = semNullReceiverSpelled(result, expression, bindings,
             moduleName)
         if receiver == "" { return "" }
-        return semNullFieldChainSpelled(result, moduleName, receiver,
+        let fieldType = semNullFieldChainSpelled(result, moduleName, receiver,
             expression.variableName)
+        let path = semNullPathOf(expression)
+        if path != "" and semNullHas(g_semNarrowed, path) and
+            semNullIsNullable(fieldType) {
+            return semNullPayload(fieldType)
+        }
+        return fieldType
     }
     if kind == "MethodCall" {
         let method = expression.callee
@@ -1417,6 +1496,9 @@ fun semNullCheckReceiver(result: LexicalSemanticResult,
             let field = path.substring(start, dot)
             described = described + "." + field
             current = semNullFieldSpelled(result, moduleName, current, field)
+            if semNullHas(g_semNarrowed, described) and semNullIsNullable(current) {
+                current = semNullPayload(current)
+            }
             start = dot + 1
         }
     } else if expression.operands.length() > 0 {
@@ -1448,6 +1530,9 @@ fun semNullCheckReceiver(result: LexicalSemanticResult,
         described = described + "." + segment
         current = semNullFieldSpelled(result, moduleName, current, segment)
         if current == "" { return }
+        if semNullHas(g_semNarrowed, described) and semNullIsNullable(current) {
+            current = semNullPayload(current)
+        }
         segmentStart = dot + 1
     }
 }
@@ -1591,11 +1676,29 @@ fun semNullCheckReturn(result: LexicalSemanticResult, statement: StatementNode,
 // --- narrowing regions (mirror of codegen narrow* helpers) ----------------
 
 fun semNullSimpleName(expression: ParserExpressionNode) r: String {
-    if expression.kind != "VarExpr" and expression.kind != "Variable" { return "" }
-    var name = expression.variableName
-    if name == "" { name = expression.literalValue }
-    if name == "null" or name == "this" { return "" }
-    return name
+    let path = semNullPathOf(expression)
+    if path == "this" { return "" }
+    return path
+}
+
+// `x`, `this.f` or `a.b.c` for a local or field path, else "".
+fun semNullPathOf(expression: ParserExpressionNode) r: String {
+    if expression.kind == "VarExpr" or expression.kind == "Variable" {
+        var name = expression.variableName
+        if name == "" { name = expression.literalValue }
+        if name == "null" { return "" }
+        return name
+    }
+    if expression.kind == "MemberAccess" and expression.variableName != "" {
+        if expression.literalValue != "" {
+            return expression.literalValue + "." + expression.variableName
+        }
+        if expression.operands.length() > 0 {
+            let inner = semNullPathOf(expression.operands[0])
+            if inner != "" { return inner + "." + expression.variableName }
+        }
+    }
+    return ""
 }
 
 fun semNullCollect(expression: ParserExpressionNode, op: String,
@@ -1657,7 +1760,11 @@ fun semNullNarrowable(result: LexicalSemanticResult, bindings: ScopedBindings,
     let kept = Array<String>()
     var i = 0
     while i < names.length() {
-        let spelled = semNullBindingSpelled(bindings, names[i])
+        var spelled = semNullBindingSpelled(bindings, names[i])
+        if semNullRootOf(names[i]) != names[i] {
+            spelled = semNullPathDeclaredSpelled(result, bindings, moduleName,
+                names[i])
+        }
         let payload = semNullPayload(spelled)
         if semNullIsNullable(spelled) and
             (semNullClassIndex(result, moduleName, payload) >= 0 or
@@ -1669,51 +1776,154 @@ fun semNullNarrowable(result: LexicalSemanticResult, bindings: ScopedBindings,
     return kept
 }
 
-fun semNullExprAssigns(expression: ParserExpressionNode, name: String) r: Bool {
-    if expression.kind == "Assignment" and expression.variableName == name {
+fun semNullRootOf(path: String) r: String {
+    let dot = path.indexOf(".", 0)
+    if dot < 0 { return path }
+    return path.substring(0, dot)
+}
+
+// True when `path` is `prefix` or lies inside it (`prefix.x...`).
+fun semNullPathWithin(path: String, prefix: String) r: Bool {
+    if prefix == "" { return false }
+    return path == prefix or path.startsWith(prefix + ".")
+}
+
+// Receiver path of a member access or method call (`a`, `this.tail`).
+fun semNullReceiverPath(expression: ParserExpressionNode) r: String {
+    if expression.literalValue != "" { return expression.literalValue }
+    if expression.operands.length() > 0 {
+        return semNullPathOf(expression.operands[0])
+    }
+    return ""
+}
+
+// True when a call may write through its receiver: the method takes
+// `ref this` (or owns it), or is not known to only read.
+fun semNullMethodMayMutate(result: LexicalSemanticResult, moduleName: String,
+    bindings: ScopedBindings, receiverPath: String, method: String) r: Bool {
+
+    let receiverType = semNullPathSpelled(result, bindings, moduleName,
+        receiverPath)
+    let signature = semNullMethodSignature(result, moduleName, receiverType,
+        method)
+    if signature < 0 { return true }
+    return g_semSigReceiverMutates[signature] == 1
+}
+
+// True when argument `index` of a call is passed by a convention that lets
+// the callee write through it (`ref`, `own`, `move`) or the callee is unknown.
+fun semNullArgumentMayMutate(signature: Int, index: Int) r: Bool {
+    if signature < 0 { return true }
+    let declared = semNullSignatureParamRaw(signature, index)
+    return declared.startsWith("ref:") or declared.startsWith("own:") or
+        declared.startsWith("move:")
+}
+
+// Does evaluating `expression` end the narrowing of `name`? A local ends at
+// an assignment to it. A field path ends at an assignment to its root, a
+// write to the path or a prefix of it, or a call that may write through a
+// prefix of it; calls that only read keep it (shared-XOR-exclusive aliasing
+// means nothing else can write the path meanwhile).
+fun semNullExprAssigns(result: LexicalSemanticResult, moduleName: String,
+    bindings: ScopedBindings, expression: ParserExpressionNode, name: String)
+    r: Bool {
+
+    let root = semNullRootOf(name)
+    let isPath = root != name
+    if expression.kind == "Assignment" and expression.variableName == root {
         return true
+    }
+    // Storing the narrowed path itself somewhere else moves it out of its
+    // place (the ownership rules decide); the narrowing ends there.
+    if isPath and (expression.kind == "Assignment" or
+        expression.kind == "MemberAssignment") and
+        expression.operands.length() > 0 and
+        semNullPathOf(expression.operands[expression.operands.length() - 1]) == name {
+        return true
+    }
+    if isPath and expression.kind == "MemberAssignment" and
+        expression.operands.length() > 0 {
+        let target = semNullPathOf(expression.operands[0])
+        if target != "" and semNullPathWithin(name, target) { return true }
+    }
+    if isPath and expression.kind == "MethodCall" {
+        let receiverPath = semNullReceiverPath(expression)
+        if receiverPath != "" and semNullPathWithin(name, receiverPath) and
+            semNullMethodMayMutate(result, moduleName, bindings, receiverPath,
+                expression.callee) {
+            return true
+        }
+    }
+    if isPath and (expression.kind == "Call" or expression.kind == "MethodCall") {
+        var signature = -1
+        if expression.kind == "Call" {
+            signature = semNullCallSignature(result, moduleName,
+                expression.callee)
+        } else {
+            signature = semNullMethodSignature(result, moduleName,
+                semNullPathSpelled(result, bindings, moduleName,
+                    semNullReceiverPath(expression)), expression.callee)
+        }
+        var argument = 0
+        while argument < expression.arguments.length() {
+            let argumentPath = semNullPathOf(expression.arguments[argument])
+            if argumentPath != "" and semNullPathWithin(name, argumentPath) and
+                semNullArgumentMayMutate(signature, argument) {
+                return true
+            }
+            argument = argument + 1
+        }
     }
     var i = 0
     while i < expression.operands.length() {
-        if semNullExprAssigns(expression.operands[i], name) { return true }
+        if semNullExprAssigns(result, moduleName, bindings,
+            expression.operands[i], name) { return true }
         i = i + 1
     }
     i = 0
     while i < expression.arguments.length() {
-        if semNullExprAssigns(expression.arguments[i], name) { return true }
+        if semNullExprAssigns(result, moduleName, bindings,
+            expression.arguments[i], name) { return true }
         i = i + 1
     }
     return false
 }
 
-fun semNullStatementAssigns(statement: StatementNode, name: String) r: Bool {
-    if semNullExprAssigns(statement.initializer, name) { return true }
-    if semNullExprAssigns(statement.expression, name) { return true }
-    if semNullExprAssigns(statement.returnValue, name) { return true }
-    if semNullExprAssigns(statement.condition, name) { return true }
-    if semNullExprAssigns(statement.loopCondition, name) { return true }
-    if semNullBlockAssigns(statement.thenBranch, name) { return true }
-    if semNullBlockAssigns(statement.elseBranch, name) { return true }
-    if semNullBlockAssigns(statement.loopBody, name) { return true }
+fun semNullStatementAssigns(result: LexicalSemanticResult, moduleName: String,
+    bindings: ScopedBindings, statement: StatementNode, name: String) r: Bool {
+
+    if semNullExprAssigns(result, moduleName, bindings, statement.initializer, name) { return true }
+    if semNullExprAssigns(result, moduleName, bindings, statement.expression, name) { return true }
+    if semNullExprAssigns(result, moduleName, bindings, statement.returnValue, name) { return true }
+    if semNullExprAssigns(result, moduleName, bindings, statement.condition, name) { return true }
+    if semNullExprAssigns(result, moduleName, bindings, statement.loopCondition, name) { return true }
+    if semNullBlockAssigns(result, moduleName, bindings, statement.thenBranch, name) { return true }
+    if semNullBlockAssigns(result, moduleName, bindings, statement.elseBranch, name) { return true }
+    if semNullBlockAssigns(result, moduleName, bindings, statement.loopBody, name) { return true }
     return false
 }
 
-fun semNullBlockAssigns(block: BlockNode, name: String) r: Bool {
+fun semNullBlockAssigns(result: LexicalSemanticResult, moduleName: String,
+    bindings: ScopedBindings, block: BlockNode, name: String) r: Bool {
+
     var i = 0
     while i < block.statements.length() {
-        if semNullStatementAssigns(block.statements[i], name) { return true }
+        if semNullStatementAssigns(result, moduleName, bindings,
+            block.statements[i], name) { return true }
         i = i + 1
     }
     return false
 }
 
-fun semNullWithoutAssigned(names: Array<String>, statement: StatementNode)
+fun semNullWithoutAssigned(result: LexicalSemanticResult, moduleName: String,
+    bindings: ScopedBindings, names: Array<String>, statement: StatementNode)
     r: Array<String> {
 
     let kept = Array<String>()
     var i = 0
     while i < names.length() {
-        if not semNullStatementAssigns(statement, names[i]) {
+        if not semNullStatementAssigns(result, moduleName, bindings,
+            statement, names[i]) {
             kept.push(names[i])
         }
         i = i + 1
@@ -1726,10 +1936,29 @@ fun semNullAfterStatement(result: LexicalSemanticResult,
     before: Array<String>) r: Array<String> {
 
     if statement.kind == "Let" or statement.kind == "Var" {
-        // A local of the same name ends the region for this block.
-        return semNullRemove(before, statement.variableName)
+        // A local of the same name ends the region for this block, and with
+        // it every narrowed field path rooted at that name.
+        var kept = semNullRemove(before, statement.variableName)
+        let rooted = Array<String>()
+        var r = 0
+        while r < kept.length() {
+            if semNullRootOf(kept[r]) != statement.variableName {
+                rooted.push(kept[r])
+            }
+            r = r + 1
+        }
+        kept = rooted
+        // Binding a narrowed field path itself moves it out of its place.
+        let boundPath = semNullPathOf(statement.initializer)
+        if boundPath.indexOf(".", 0) >= 0 {
+            kept = semNullRemove(kept, boundPath)
+        }
+        // A local's initializer can still end a field path (a mutating call).
+        return semNullWithoutAssigned(result, moduleName, bindings, kept,
+            statement)
     }
-    var after = semNullWithoutAssigned(before, statement)
+    var after = semNullWithoutAssigned(result, moduleName, bindings, before,
+        statement)
     if statement.kind == "If" {
         let whenTrue = semNullNamesWhenTrue(statement.condition)
         let whenFalse = semNullNamesWhenFalse(statement.condition)
@@ -3305,7 +3534,8 @@ fun semanticCheckBlock(result: LexicalSemanticResult, block: BlockNode,
         } else if statement.kind == "While" {
             // A name the loop assigns is not narrowed anywhere in the loop:
             // the next iteration would see the new value.
-            let loopNarrow = semNullWithoutAssigned(narrowBefore, statement)
+            let loopNarrow = semNullWithoutAssigned(result, moduleName,
+                bindings, narrowBefore, statement)
             g_semNarrowed = loopNarrow
             semanticCheckExpression(result, statement.loopCondition, bindings,
                 moduleName, file, statement.line, statement.column, ownerType, genericOwner, genericNames)
@@ -3323,7 +3553,8 @@ fun semanticCheckBlock(result: LexicalSemanticResult, block: BlockNode,
         } else if statement.kind == "ForIn" or
             statement.kind == "ParallelFor" {
 
-            g_semNarrowed = semNullWithoutAssigned(narrowBefore, statement)
+            g_semNarrowed = semNullWithoutAssigned(result, moduleName,
+                bindings, narrowBefore, statement)
             if statement.kind == "ForIn" {
                 g_semNarrowed = semNullRemove(g_semNarrowed,
                     statement.variableName)
