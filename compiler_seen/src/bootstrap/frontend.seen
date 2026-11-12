@@ -1147,6 +1147,24 @@ fun frontendAddUnsupportedPayloadEnumDiagnostics(result: FrontendResult,
         // Safety-syntax parse errors travel as marker items (FEL-3127,
         // docs/design/safety-syntax-ast.md): name is the code, importPath[0]
         // the message.
+        // Parser warnings ride on the function they concern as internal
+        // parser_warning decorators: code, message, line, column.
+        if item.itemType == "Function" {
+            var wi = 0
+            while wi < item.function.decorators.length() {
+                let note = item.function.decorators[wi]
+                if note.name == "parser_warning" and note.arguments.length() > 3 {
+                    let warningCode: String = note.arguments[0]
+                    let warningText: String = note.arguments[1]
+                    let lineText: String = note.arguments[2]
+                    let columnText: String = note.arguments[3]
+                    result.addDiagnostic(frontendDiagnostic(fileLabel,
+                        lineText.toInt(), columnText.toInt(), "warning",
+                        encodeDiagMessage(warningText, warningCode, "", "", 0)))
+                }
+                wi = wi + 1
+            }
+        }
         if item.itemType == "SyntaxError" {
             var syntaxMessage = "syntax error"
             if item.importPath.length() > 0 {
