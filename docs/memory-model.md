@@ -166,8 +166,16 @@ Two exceptions keep inference from changing what a program computes:
 To see what the compiler inferred, and which line forced each choice:
 
 ```bash
-seen check shop.seen --explain-conventions
-seen check shop.seen --write-conventions   # insert the inferred words into the source
+seen check --explain-conventions shop.seen
+seen check --write-conventions shop.seen   # insert the inferred words into the source
+```
+
+The output names each inferred word and its reason:
+
+```text
+shop.seen:9 fun Cart.add(item: Item)         receiver ref    (writes this.total, line 10)
+                                             item     own    (this.items.push(item), line 11)
+shop.seen:14 fun Cart.count()                receiver borrow
 ```
 
 A build that infers a stronger convention for a public function than the last
