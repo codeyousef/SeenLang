@@ -3,16 +3,15 @@ seen_std.core.option
 Direct-value Option<T> matching the runtime unwrap helpers.
 ///
 
-extern fun __default<T>() r: T
-
 class Option<T> {
     var hasValue: Bool
-    var value: T
+    // Null when empty: an empty Option holds no value that drop could free.
+    var value: T?
 
     static fun New() r: Option<T> {
         return Option{
             hasValue: false,
-            value: __default<T>()
+            value: null
         }
     }
 
@@ -40,36 +39,36 @@ class Option<T> {
         if not this.hasValue {
             abort("called unwrap() on None option")
         }
-        return this.value
+        return this.value.unwrap()
     }
 
     fun Expect(message: String) r: T {
-        if this.hasValue {
-            return this.value
+        if not this.hasValue {
+            abort(message)
         }
-        abort(message)
-        return this.Unwrap()
+        return this.value.unwrap()
     }
 
     fun UnwrapOr(defaultValue: T) r: T {
         if this.hasValue {
-            return this.value
+            return this.value.unwrap()
         }
         return defaultValue
     }
 
     fun Replace(value: T) r: Option<T> {
-        var previous: Option<T> = None()
-        if this.hasValue {
-            previous = Some(this.value)
-        }
+        let previous = ownershipTake(this.value)
+        let hadValue = this.hasValue
         this.Store(value)
-        return previous
+        if hadValue {
+            return Some(previous.unwrap())
+        }
+        return None()
     }
 
     fun Clear() r: Void {
         this.hasValue = false
-        this.value = __default<T>()
+        this.value = null
     }
 
     // Lowercase aliases for compatibility
@@ -104,15 +103,12 @@ fun Some<T>(value: T) r: Option<T> {
 fun None<T>() r: Option<T> {
     return Option<T>{
         hasValue: false,
-        value: __default<T>()
+        value: null
     }
 }
 
 fun UnwrapOr<T>(option: Option<T>, defaultValue: T) r: T {
-    if option.hasValue {
-        return option.value
-    }
-    return defaultValue
+    return option.UnwrapOr(defaultValue)
 }
 
 // Compiler-known ownership operations (memory-safety design O6):
