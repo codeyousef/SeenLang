@@ -69,6 +69,14 @@ class ErrorPolicyDecision {
     var redacted: Bool
 }
 
+// An independent copy of a string, for storing a value the caller only
+// borrows. String.clone() is not lowered by today's code generator
+// (docs/design/safety-migration-findings.md, F13); switch callers to
+// .clone() once it is.
+fun errorStringCopy(text: String) r: String {
+    return text.substring(0, text.length())
+}
+
 fun errorIdentityValid(value: String) r: Bool {
     if value.length() == 0 or
         value.length() > SEEN_ERROR_MAX_IDENTITY_BYTES { return false }
@@ -84,8 +92,8 @@ fun errorIdentityValid(value: String) r: Bool {
     return true
 }
 
-fun errorLiteral(code: String, subsystem: String, operation: String,
-    message: String, retry: RetryClass,
+fun errorLiteral(move code: String, move subsystem: String,
+    move operation: String, move message: String, retry: RetryClass,
     redaction: RedactionClass) r: SeenError {
 
     return SeenError{
@@ -97,17 +105,17 @@ fun errorLiteral(code: String, subsystem: String, operation: String,
     }
 }
 
-fun err001aFailure(code: String, message: String) r: SeenError {
+fun err001aFailure(move code: String, move message: String) r: SeenError {
     return errorLiteral(code, "error", "validate", message,
         RetryClass.Never, RedactionClass.Public)
 }
 
-fun err001bFailure(code: String, message: String) r: SeenError {
+fun err001bFailure(move code: String, move message: String) r: SeenError {
     return errorLiteral(code, "error", "classify", message,
         RetryClass.Never, RedactionClass.Public)
 }
 
-fun err001dFailure(code: String, message: String) r: SeenError {
+fun err001dFailure(move code: String, move message: String) r: SeenError {
     return errorLiteral(code, "error-policy", "classify", message,
         RetryClass.Never, RedactionClass.Public)
 }
@@ -157,7 +165,8 @@ fun classifySeenError(value: SeenError, attempt: Int, maxAttempts: Int)
         }
     }
     let redacted = value.redaction == RedactionClass.Sensitive
-    let rendered = if redacted { "[redacted]" } else { value.message }
+    var rendered = "[redacted]"
+    if not redacted { rendered = errorStringCopy(value.message) }
     return Ok<ErrorPolicyDecision, SeenError>(ErrorPolicyDecision{
         disposition: disposition, attempt: attempt, maxAttempts: maxAttempts,
         message: rendered, redacted: redacted
@@ -195,13 +204,15 @@ fun typedSeenError(spec: TypedErrorSpec) r: Result<SeenError, SeenError> {
     return Ok<SeenError, SeenError>(SeenError{
         code: AsciiString{ value: "err.001b." + category },
         subsystem: AsciiString{ value: category },
-        operation: spec.operation, message: spec.message,
+        operation: AsciiString{ value: errorStringCopy(spec.operation.value) },
+        message: errorStringCopy(spec.message),
         causes: Vec<SeenError>.new(), nativeCode: spec.nativeCode,
         retry: spec.retry, redaction: spec.redaction
     })
 }
 
-fun seenFailure<T>(kind: SeenErrorKind, operation: String, message: String,
+fun seenFailure<T>(kind: SeenErrorKind, move operation: String,
+    move message: String,
     nativeCode: Option<Int64>, retry: RetryClass,
     redaction: RedactionClass) r: Result<T, SeenError> {
 
@@ -247,7 +258,7 @@ fun seenErrorValidity(value: SeenError, depth: Int) r: Int {
     return 0
 }
 
-fun validateSeenError(value: SeenError)
+fun validateSeenError(move value: SeenError)
     r: Result<SeenError, SeenError> {
 
     let validity = seenErrorValidity(value, 0)

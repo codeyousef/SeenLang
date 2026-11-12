@@ -72,9 +72,53 @@ fun safetyUnmigratedModuleCount() r: Int {
     return g_safetyUnmigratedNames.length()
 }
 
+// BEGIN INTERNAL MIGRATION CHECK OVERRIDE
+// Development only (FEL-3128). SEEN_INTERNAL_MIGRATION_CHECK holds a
+// comma-separated list of module identity prefixes. A listed module whose
+// identity starts with one of them is checked with all rules although its
+// line is still on the unmigrated list, so a migration can be iterated on
+// without rebuilding the compiler for every list edit. It can only add
+// checks, never remove one. Not a user feature: the release gate
+// (tests/misc_root_tests/seen_safety_migration_release_gate.sh) fails while
+// this block or its variable exists.
+var g_safetyCheckPrefixes: Array<String> = Array<String>()
+var g_safetyCheckPrefixesLoaded: Int = 0
+
+fun safetyMigrationCheckForced(moduleName: String) r: Bool {
+    if g_safetyCheckPrefixesLoaded == 0 {
+        g_safetyCheckPrefixesLoaded = 1
+        let spec = getOrDefault("SEEN_INTERNAL_MIGRATION_CHECK", "")
+        var segmentStart = 0
+        var i = 0
+        while i <= spec.length() {
+            var atBreak = false
+            if i == spec.length() {
+                atBreak = true
+            } else {
+                if spec.byteAt(i) == 44 { atBreak = true }
+            }
+            if atBreak {
+                if i > segmentStart {
+                    g_safetyCheckPrefixes.push(spec.substring(segmentStart, i))
+                }
+                segmentStart = i + 1
+            }
+            i = i + 1
+        }
+    }
+    var p = 0
+    while p < g_safetyCheckPrefixes.length() {
+        if moduleName.startsWith(g_safetyCheckPrefixes[p]) { return true }
+        p = p + 1
+    }
+    return false
+}
+// END INTERNAL MIGRATION CHECK OVERRIDE
+
 // True when the identity names a module on the unmigrated list.
 fun safetyUnmigratedListContains(moduleName: String) r: Bool {
     if moduleName == "" { return false }
+    if safetyMigrationCheckForced(moduleName) { return false }
     safetyEnsureUnmigratedList()
     var i = 0
     while i < g_safetyUnmigratedNames.length() {
@@ -827,16 +871,11 @@ fun safetyAppendUnmigratedStd0(unmigrated: Array<String>) r: Void {
     unmigrated.push("seen_std.src.collections.list_utils")
     unmigrated.push("seen_std.src.collections.map")
     unmigrated.push("seen_std.src.collections.vec")
-    unmigrated.push("seen_std.src.core.error")
-    unmigrated.push("seen_std.src.core.operation_context")
     unmigrated.push("seen_std.src.core.option")
-    unmigrated.push("seen_std.src.core.prelude")
     unmigrated.push("seen_std.src.core.result")
-    unmigrated.push("seen_std.src.core.unit")
     unmigrated.push("seen_std.src.crypto.md5")
     unmigrated.push("seen_std.src.crypto.sha256")
     unmigrated.push("seen_std.src.env.env")
-    unmigrated.push("seen_std.src.error")
     unmigrated.push("seen_std.src.ffi.cinterop")
     unmigrated.push("seen_std.src.framework.routing")
     unmigrated.push("seen_std.src.fs.path")
@@ -853,24 +892,16 @@ fun safetyAppendUnmigratedStd1(unmigrated: Array<String>) r: Void {
     unmigrated.push("seen_std.src.json.float_format")
     unmigrated.push("seen_std.src.json.parser")
     unmigrated.push("seen_std.src.json.value")
-    unmigrated.push("seen_std.src.math.math")
-    unmigrated.push("seen_std.src.memory.allocation")
     unmigrated.push("seen_std.src.net.poll")
     unmigrated.push("seen_std.src.net.tcp")
-    unmigrated.push("seen_std.src.operation_context")
-    unmigrated.push("seen_std.src.ownership")
     unmigrated.push("seen_std.src.platform.windows.win32")
     unmigrated.push("seen_std.src.platform.windows.xinput")
     unmigrated.push("seen_std.src.process.process")
-    unmigrated.push("seen_std.src.random.rng")
     unmigrated.push("seen_std.src.scripting.lua")
     unmigrated.push("seen_std.src.secret")
     unmigrated.push("seen_std.src.simd.dispatch_plan")
     unmigrated.push("seen_std.src.simd.ir_types")
-    unmigrated.push("seen_std.src.simd.operation_types")
     unmigrated.push("seen_std.src.str.string")
-    unmigrated.push("seen_std.src.testing.categories")
-    unmigrated.push("seen_std.src.thread.mod")
     unmigrated.push("seen_std.src.time.time")
 }
 
