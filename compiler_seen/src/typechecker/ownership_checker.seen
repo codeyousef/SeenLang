@@ -41,7 +41,7 @@ import typechecker.local_types.{localTypeOfExpression, localReceiverType}
 import typechecker.local_types.{localCalleeIndex, localBeginFunction}
 import typechecker.local_types.{localCallableReturnsBorrow}
 import typechecker.local_types.{localCallableConsumesReceiver}
-import typechecker.local_types.{localArgumentTransfers}
+import typechecker.local_types.{localArgumentTransfers, localCalleeIsUserFunction}
 import typechecker.local_types.{localParameterSpelling, localResolveSpelling}
 import typechecker.local_types.{localTypeIsNullable, localTypeBaseName}
 import typechecker.local_types.{localStripNullable, localStartsUppercase}
@@ -1051,14 +1051,14 @@ fun ownCall(c: OwnChecker, call: ParserExpressionNode) r: Void {
         ownArguments(c, call, -1, false, name)
         return
     }
+    let intrinsic = ownIntrinsicKind(call)
+    if intrinsic > 0 and not localCalleeIsUserFunction(c.env, call) {
+        ownIntrinsic(c, call, intrinsic)
+        return
+    }
     let declarationIndex = localCalleeIndex(c.env, call)
     if declarationIndex >= 0 {
         ownArguments(c, call, declarationIndex, false, name)
-        return
-    }
-    let intrinsic = ownIntrinsicKind(call)
-    if intrinsic > 0 {
-        ownIntrinsic(c, call, intrinsic)
         return
     }
     if (name == "drop" or name == "forget") and

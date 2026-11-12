@@ -216,7 +216,7 @@ import typechecker.safety_mode.{moduleSafetyLevel as _seedModuleSafetyLevel,
     classifyModuleSafety, setModuleSafetyLevel, setDropModeEnabled,
     dropModeEnabled, safetyUnmigratedTestSwitchOn}
 import typechecker.ownership_rules.{effectiveParameterConvention as _seedEffectiveParameterConvention}
-import typechecker.ownership_rules.{ownershipIntrinsicCandidate, ownershipIntrinsicCallKind}
+import typechecker.ownership_rules.{ownershipIntrinsicCandidate, ownershipIntrinsicCallKind, ownershipOperationDecorator}
 import typechecker.local_types.{resolveLocalTypes as _seedResolveLocalTypes}
 import typechecker.ownership_checker.{checkOwnershipModule as _seedCheckOwnershipModule}
 import typechecker.liveness.{computeFunctionLiveness as _seedComputeFunctionLiveness}
@@ -11585,6 +11585,22 @@ fun isResolvableFreeFunctionCall(modulePath: String,
     return false
 }
 
+fun functionDeclaresOwnershipOperation(function: FunctionNode,
+    operation: String) r: Bool {
+
+    var i = 0
+    while i < function.decorators.length() {
+        let decorator = function.decorators[i]
+        if decorator.name == ownershipOperationDecorator() and
+            decorator.arguments.length() > 0 and
+            decorator.arguments[0] == operation {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
 fun addOwnershipIntrinsicPlaceDiagnostic(result: FrontendResult,
     modulePath: String, line: Int, callName: String) r: Void {
 
@@ -12148,9 +12164,22 @@ fun checkUnresolvedFreeCallExpression(result: FrontendResult,
         checkImportedFreeFunctionArgumentTypes(result, modulePath,
             moduleProgram, expr, boundNames, boundTypes, ownerClassName,
             funcLine)
-        let callResolvable = isResolvableFreeFunctionCall(modulePath,
+        var callResolvable = isResolvableFreeFunctionCall(modulePath,
             moduleProgram, expr.callee, boundNames, boundTypes,
             ownerClassName)
+        let declaredResolvable = callResolvable
+        if callResolvable and lookupBoundType(boundNames, boundTypes,
+            stripCallGenericArguments(expr.callee)) == "" {
+            // A declaration marked @ownership_operation("<name>") is the
+            // fallback body of the operation, not a user callee.
+            let declared = findReferencedFunctionInModules(modulePath,
+                moduleProgram, g_validationModulePaths,
+                g_validationFrontends, stripCallGenericArguments(expr.callee))
+            if declared.name != "" and
+                functionDeclaresOwnershipOperation(declared, expr.callee) {
+                callResolvable = false
+            }
+        }
         // Compiler-known take/replace/swap (design O6): the same kernel
         // predicate as the checker and codegen, with this check's own
         // resolution as the visible user callee.
@@ -12161,7 +12190,7 @@ fun checkUnresolvedFreeCallExpression(result: FrontendResult,
             intrinsicKind == 0 {
             addOwnershipIntrinsicPlaceDiagnostic(result, modulePath,
                 funcLine, expr.callee)
-        } else if not callResolvable and intrinsicKind == 0 {
+        } else if not declaredResolvable and intrinsicKind == 0 {
             if not sourceTextImportMentionsResolvableSymbol(modulePath,
                 stripCallGenericArguments(expr.callee)) {
                 addUnresolvedFreeCallDiagnostic(result, modulePath, funcLine,

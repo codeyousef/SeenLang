@@ -36,7 +36,7 @@ import simd.ir_types.{simdBuiltinLanes, simdMaskLanes}
 import typechecker.safety_mode.{moduleSafetyLevel}
 import typechecker.ownership_rules.{conventionTransfersOwnership}
 import typechecker.ownership_rules.{effectiveParameterConvention}
-import typechecker.ownership_rules.{ownershipIntrinsicCandidate}
+import typechecker.ownership_rules.{ownershipIntrinsicCandidate, ownershipOperationDecorator}
 
 
 class LocalTypeTable {
@@ -1203,6 +1203,20 @@ fun localBuiltinMethodTypeUncached(env: LocalTypeEnv,
 
 // ---- Calls ----
 
+// True when a call resolves to a user function, method or function value.
+// A declaration marked @ownership_operation("<name>") is the fallback body
+// of the compiler-known operation of that name, not a user callee.
+fun localCalleeIsUserFunction(env: LocalTypeEnv,
+    expression: ParserExpressionNode) r: Bool {
+
+    if env.lookupIndex(expression.callee) >= 0 { return true }
+    let index = localCalleeIndex(env, expression)
+    if index < 0 { return false }
+    return not env.registry.decoratorHasArgument(
+        env.registry.canonicalNames[index], ownershipOperationDecorator(),
+        expression.callee)
+}
+
 // Return type of a runtime builtin free function. Only names the compiler
 // itself implements are listed; a declared function of the same name is
 // resolved through the registry before this table is consulted.
@@ -1344,7 +1358,7 @@ fun localTypeOfCall(env: LocalTypeEnv, expression: ParserExpressionNode)
         if intrinsic > 0 {
             // Compiler-known ownership operations (design O6) unless a
             // declared function of that name is visible.
-            if localCalleeIndex(env, expression) < 0 {
+            if not localCalleeIsUserFunction(env, expression) {
                 if intrinsic == 3 { return "Void" }
                 return localTypeOfExpression(env, expression.arguments[0])
             }

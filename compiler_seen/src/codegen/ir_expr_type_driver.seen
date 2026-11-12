@@ -24,6 +24,7 @@ import codegen.ir_type_tables.{inferFieldTypeFallback, inferIndexElementType, re
 import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl}
 import codegen.ir_field_lookup_state.{getMethodReturnTypeState}
 import typechecker.ownership_rules.{ownershipIntrinsicCallKind, ownershipIntrinsicCandidate}
+import codegen.ir_decl_registry.{isOwnershipOperationSymbolImpl}
 
 var g_genericCallInferenceDepth = 0
 
@@ -498,12 +499,16 @@ fun codegenOwnershipIntrinsicKind(expr: ParserExpressionNode,
     if findActiveVariableIndexWithGlobalStateImpl(varNames,
         expr.callee) >= 0 { visible = true }
     let symbol = resolveModuleFreeFunctionSymbolImpl(expr.callee)
-    if getFunctionReturnTypeWithGlobalStateImpl(symbol) != "" or
-        getFunctionReturnTypeWithGlobalStateImpl(expr.callee) != "" {
-        visible = true
+    // The fallback body of the operation (@ownership_operation) is not a
+    // user callee.
+    if not isOwnershipOperationSymbolImpl(symbol) {
+        if getFunctionReturnTypeWithGlobalStateImpl(symbol) != "" or
+            getFunctionReturnTypeWithGlobalStateImpl(expr.callee) != "" {
+            visible = true
+        }
+        if findGenericCallTypeImpl(symbol) >= 0 or
+            findGenericCallTypeImpl(expr.callee) >= 0 { visible = true }
     }
-    if findGenericCallTypeImpl(symbol) >= 0 or
-        findGenericCallTypeImpl(expr.callee) >= 0 { visible = true }
     let currentClass = getGlobalCurrentClassNameImpl()
     if currentClass != "" and
         getMethodReturnTypeState(currentClass, expr.callee) != "" {
