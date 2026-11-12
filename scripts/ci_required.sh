@@ -107,6 +107,7 @@ bash -n \
     tests/misc_root_tests/seen_bounds_default_contract.sh \
     tests/misc_root_tests/seen_result_aggregate_array_data_contract.sh \
     tests/misc_root_tests/seen_result_scalar_payload_contract.sh \
+    tests/misc_root_tests/seen_link_contract.sh \
     tests/misc_root_tests/seen_inf_simd_a.sh \
     tests/misc_root_tests/seen_async_io_a.sh \
     tests/misc_root_tests/seen_async_io_b.sh \

@@ -15,6 +15,7 @@ import codegen.ir_assignment_coerce.{coerceOptionStoreValueCoreImpl}
 import codegen.ir_string_emit.{getStringConstantIndexImpl}
 import codegen.ir_function_body.{beginFunctionBodyReturnDeferCleanupImpl, beginFunctionBodyVoidErrdeferCleanupImpl, beginFunctionBodyValueErrdeferCleanupImpl, finishFunctionBodyValueErrdeferCleanupImpl}
 import codegen.ir_autofree_state.{emitOwnedCResourceCleanupState, dropDetachReturnedFieldState, dropStringReturnValueState}
+import codegen.ir_link_gen.{emitLinkPinReleasesForReturn}
 import codegen.ir_variable_gen.{getExprVariableNameImpl}
 
 class ReturnValueResolutionState {
@@ -169,6 +170,7 @@ fun generateReturnStatementState(ctx: CodegenLoweringContext,
 
     if stmt.returnValue.kind == "None" {
         emitOwnedCResourceCleanupState(output, varNames, varRegs, "")
+        emitLinkPinReleasesForReturn(output)
         let emptyReturnType = mapTypeState(
             getCurrentFunctionReturnTypeWithGlobalStateImpl())
         emitDefaultEmptyReturnStatementImpl(output, emptyReturnType,
@@ -186,6 +188,7 @@ fun generateReturnStatementState(ctx: CodegenLoweringContext,
         stmt.returnValue.literalValue)
     if charValue != "" {
         emitOwnedCResourceCleanupState(output, varNames, varRegs, "")
+        emitLinkPinReleasesForReturn(output)
         emitCharLiteralReturnImpl(output, charValue)
         setBlockTerminatedWithGlobalStateImpl(true)
         return newErrdeferTempAlloca
@@ -233,6 +236,7 @@ fun generateReturnStatementState(ctx: CodegenLoweringContext,
         returnedBinding, varNames)
     emitOwnedCResourceCleanupState(output, varNames, varRegs,
         returnedBinding)
+    emitLinkPinReleasesForReturn(output)
     var literalBytes = 0
     if isDataTypeState(currentReturnType) and stmt.returnValue.kind == "StructLiteral" {
         literalBytes = getDataTypeSizeState(currentReturnType)

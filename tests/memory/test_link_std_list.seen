@@ -1,0 +1,80 @@
+// The standard library list built on links: push at both ends, insert and
+// remove in the middle, traversal in both directions.
+import collections.linked_list.{LinkList, LinkListNode}
+import memory.link.{linkLiveCount}
+
+fun digest(list: LinkList<Int>) r: Int {
+    var sum = 0
+    var cur = list.head
+    while cur != null {
+        sum = (sum * 31 + cur.value) % 1000003
+        cur = cur.next
+    }
+    return sum
+}
+
+fun digestBack(list: LinkList<Int>) r: Int {
+    var sum = 0
+    var cur = list.tail
+    while cur != null {
+        sum = (sum * 31 + cur.value) % 1000003
+        cur = cur.prev
+    }
+    return sum
+}
+
+fun main() r: Int {
+    let baseline = linkLiveCount()
+    let list = LinkList<Int>.new()
+    let a = list.pushBack(10)
+    let b = list.pushBack(20)
+    let c = list.pushBack(30)
+    let z = list.pushFront(5)
+    let m = list.insertAfter(b, 25)
+    let k = list.insertBefore(a, 7)
+    // 5 7 10 20 25 30
+    let full = digest(list)
+    let fullLength = list.length()
+
+    var removed = 0
+    if list.remove(b) {
+        removed = removed + 1
+    }
+    if list.remove(b) {
+        removed = removed + 10
+    }
+    if list.remove(z) {
+        removed = removed + 1
+    }
+    if list.remove(c) {
+        removed = removed + 1
+    }
+    // 7 10 25
+    let forward = digest(list)
+    let backward = digestBack(list)
+    var alive = 0
+    if a.isAlive() and m.isAlive() and k.isAlive() {
+        alive = alive + 1
+    }
+    if not b.isAlive() and not z.isAlive() and not c.isAlive() {
+        alive = alive + 1
+    }
+    k.value = k.value + 100
+    let headValue = list.head.value
+    let live = linkLiveCount() - baseline
+    let length = list.length()
+    println("full={full} fullLength={fullLength} forward={forward} backward={backward} removed={removed} alive={alive} head={headValue} live={live}")
+
+    list.dispose()
+    let leaked = linkLiveCount() - baseline
+    list.free()
+
+    let checksum = full + forward * 3 + backward + removed * 100000 + headValue
+    println("checksum={checksum}")
+    if checksum == 1273525 and alive == 2 and fullLength == 6 and length == 3 and live == 3 and leaked == 0 {
+        println("PASS")
+        return 0
+    }
+    println("FAIL")
+    return 1
+}

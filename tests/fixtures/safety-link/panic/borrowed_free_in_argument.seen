@@ -1,0 +1,26 @@
+// EXPECT-PANIC: link.borrowed
+import collections.pool.{Pool}
+
+@linkable
+class Node {
+    var value: Int
+    var items: Array<Int>
+}
+
+// `items` belongs to `victim`. Freeing `victim` while the call still holds
+// `items` must stop the program instead of leaving `items` dangling.
+fun consume(items: Array<Int>, pool: Pool<Node>, victim: Link<Node>) r: Int {
+    pool.destroy(victim)
+    return items.length()
+}
+
+fun main() r: Int {
+    let pool = Pool<Node>.new()
+    let a = pool.add(Node{ value: 1, items: Array<Int>() })
+    a.items.push(4)
+    println("before {a.items.length()}")
+    // The owned field passed as an argument pins `a` for the call.
+    let n = consume(a.items, pool, a)
+    println("after {n}")
+    return 0
+}
