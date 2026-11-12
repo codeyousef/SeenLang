@@ -8,6 +8,23 @@ extern fun seen_memory_used_bytes() r: Int
 @nondeterministic
 extern fun seen_region_scope_depth() r: Int
 
+// Extern calls need unsafe (design 3.10); these wrappers keep the test
+// bodies readable until the standard library exposes safe accessors.
+fun usedBytes() r: Int {
+    var value = 0
+    unsafe {
+        value = seen_memory_used_bytes()
+    }
+    return value
+}
+fun regionDepth() r: Int {
+    var value = 0
+    unsafe {
+        value = seen_region_scope_depth()
+    }
+    return value
+}
+
 class Note {
     var value: Int
     var text: String
@@ -101,7 +118,7 @@ fun check(label: String, actual: Int, expected: Int) r: Int {
         println("FAIL: " + label + " returned " + actual.toString() + ", expected " + expected.toString())
         return 1
     }
-    if seen_region_scope_depth() != 0 {
+    if regionDepth() != 0 {
         println("FAIL: " + label + " left a region open")
         return 1
     }
@@ -111,7 +128,7 @@ fun check(label: String, actual: Int, expected: Int) r: Int {
 fun main() r: Int {
     var routed = 0
     region {
-        routed = seen_region_scope_depth()
+        routed = regionDepth()
     }
     let fallThrough = [1, 2, 3]
     let withContinue = [1, -5, 2, -6, 3]
@@ -127,7 +144,7 @@ fun main() r: Int {
     nestedReturn(0)
     nestedLoops(2)
 
-    let before = seen_memory_used_bytes()
+    let before = usedBytes()
     var failures = 0
     failures = failures + check("fall-through", scan(fallThrough, 10), 150)
     failures = failures + check("continue", scan(withContinue, 10), 150)
@@ -138,7 +155,7 @@ fun main() r: Int {
     failures = failures + check("nested fall-through", nestedReturn(0), 0)
     // Per round: steps 1, 2, 4, 5, 6 are logged; 3 continues; 7 breaks.
     failures = failures + check("nested loops", nestedLoops(4), 72)
-    let after = seen_memory_used_bytes()
+    let after = usedBytes()
     // Heap values created outside every region are freed by hand (automatic
     // drop is a separate work item), so a leak report under LeakSanitizer can
     // only come from the region machinery.

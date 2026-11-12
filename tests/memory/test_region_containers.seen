@@ -26,6 +26,23 @@ extern fun HashMap_free(map: HashMap<Int, Int>) r: Void
 @nondeterministic
 extern fun LinkedList_free(list: LinkedList<Int>) r: Void
 
+// Extern calls need unsafe (design 3.10); these wrappers keep the test
+// bodies readable until the standard library exposes safe accessors.
+fun usedBytes() r: Int {
+    var value = 0
+    unsafe {
+        value = seen_memory_used_bytes()
+    }
+    return value
+}
+fun regionDepth() r: Int {
+    var value = 0
+    unsafe {
+        value = seen_region_scope_depth()
+    }
+    return value
+}
+
 // Builds one container of each family inside a region and returns a checksum.
 fun containersInRegion(count: Int) r: Int {
     var total = 0
@@ -95,16 +112,16 @@ fun churn(seed: Int) r: Int {
 fun main() r: Int {
     var routed = 0
     region {
-        routed = seen_region_scope_depth()
+        routed = regionDepth()
     }
     // Warm up allocator state, then measure.
     containersInRegion(64)
     nestedGrowth(16)
     let count = 5000
-    let before = seen_memory_used_bytes()
+    let before = usedBytes()
     let total = containersInRegion(count)
     let nested = nestedGrowth(3000)
-    let after = seen_memory_used_bytes()
+    let after = usedBytes()
     if total != expected(count) {
         println("FAIL: container checksum " + total.toString() + " expected " + expected(count).toString())
         return 1
@@ -113,7 +130,7 @@ fun main() r: Int {
         println("FAIL: nested growth " + nested.toString())
         return 1
     }
-    if seen_region_scope_depth() != 0 {
+    if regionDepth() != 0 {
         println("FAIL: a region is still open")
         return 1
     }
@@ -177,9 +194,11 @@ fun main() r: Int {
         println("FAIL: heap LinkedList lost data grown during a region")
         return 1
     }
-    Vec_free(heapNumbers)
-    HashMap_free(heapNames)
-    LinkedList_free(heapQueue)
+    unsafe {
+        Vec_free(heapNumbers)
+        HashMap_free(heapNames)
+        LinkedList_free(heapQueue)
+    }
     println("ROUTED: region containers released, heap containers kept")
     println("PASS: runtime containers live in regions and heap containers survive them")
     return 0

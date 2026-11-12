@@ -7,6 +7,23 @@ extern fun seen_memory_used_bytes() r: Int
 @nondeterministic
 extern fun seen_region_scope_depth() r: Int
 
+// Extern calls need unsafe (design 3.10); these wrappers keep the test
+// bodies readable until the standard library exposes safe accessors.
+fun usedBytes() r: Int {
+    var value = 0
+    unsafe {
+        value = seen_memory_used_bytes()
+    }
+    return value
+}
+fun regionDepth() r: Int {
+    var value = 0
+    unsafe {
+        value = seen_region_scope_depth()
+    }
+    return value
+}
+
 class Leaf {
     var weight: Int
     var label: String
@@ -36,10 +53,10 @@ fun run(rounds: Int, report: Report) r: Int {
         let trunk = Leaf{weight: 1000, label: "trunk"}
         let kept = Array<Leaf>()
         kept.push(trunk)
-        outerDepth = seen_region_scope_depth()
+        outerDepth = regionDepth()
         var round = 0
         while round < rounds {
-            let beforeInner = seen_memory_used_bytes()
+            let beforeInner = usedBytes()
             var innerBytes = 0
             region inner {
                 // An inner-region object may reference an outer-region one:
@@ -51,11 +68,11 @@ fun run(rounds: Int, report: Report) r: Int {
                     k = k + 1
                 }
                 total = total + branch.leaf.weight + branch.extra.length()
-                innerDepth = seen_region_scope_depth()
-                innerBytes = seen_memory_used_bytes() - beforeInner
+                innerDepth = regionDepth()
+                innerBytes = usedBytes() - beforeInner
             }
-            afterInnerDepth = seen_region_scope_depth()
-            if innerBytes > 0 and seen_memory_used_bytes() == beforeInner {
+            afterInnerDepth = regionDepth()
+            if innerBytes > 0 and usedBytes() == beforeInner {
                 innerReleased = innerReleased + 1
             }
             round = round + 1
@@ -74,9 +91,9 @@ fun main() r: Int {
     let warm = Report{outerDepth: 0, innerDepth: 0, afterInnerDepth: 0, innerReleased: 0}
     run(2, warm)
     let report = Report{outerDepth: 0, innerDepth: 0, afterInnerDepth: 0, innerReleased: 0}
-    let before = seen_memory_used_bytes()
+    let before = usedBytes()
     let total = run(10, report)
-    let after = seen_memory_used_bytes()
+    let after = usedBytes()
     let outerDepth = report.outerDepth
     let innerDepth = report.innerDepth
     let afterInnerDepth = report.afterInnerDepth
@@ -87,7 +104,7 @@ fun main() r: Int {
         println("FAIL: total " + total.toString())
         return 1
     }
-    if seen_region_scope_depth() != 0 {
+    if regionDepth() != 0 {
         println("FAIL: a region is still open")
         return 1
     }
