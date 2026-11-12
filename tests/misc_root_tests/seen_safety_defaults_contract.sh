@@ -237,6 +237,8 @@ run smart_cast
 expect_out smart_cast "sum: 60"
 expect_out smart_cast "sum empty: 0"
 expect_out smart_cast "first: 30 -1"
+expect_out smart_cast "second via path: 20"
+expect_out smart_cast "third via path: 30"
 expect_out smart_cast "safe some: 9"
 expect_out smart_cast "safe none: 0"
 expect_out smart_cast "elvis: 30"
