@@ -13,7 +13,8 @@ import codegen.ir_ml_logging.{mlLogDecision}
 import codegen.ir_optimization.{getNextRegFn, narrowNamesWhenTrueImpl, narrowNamesWhenFalseImpl, narrowNamesAfterIfImpl}
 import codegen.ir_stmt_gen.{emitConditionToI1Impl, computeIfBranchWeightMetadataForStatementImpl, finalizeConditionalEndBlockImpl, emitIfLetBindingStateImpl}
 import codegen.ir_stmt_select_plan.{planPairedAssignmentSelectIfImpl, planSingleArmSelectIfImpl}
-import codegen.ir_variable_gen.{findActiveVariableIndexImpl}
+import codegen.ir_variable_gen.{findActiveVariableIndexImpl, storeActiveVariableBindingImpl}
+import codegen.ir_link_gen.{linkLoweringActive, isLinkTypeName}
 import codegen.ir_function_state.{getCurrentFunctionEmissionStateImpl, restoreMovedVariablesImpl, mergeMovedVariablesImpl}
 
 class IfStatementDriverResult {
@@ -242,22 +243,59 @@ fun generateIfStatementState(ctx: CodegenLoweringContext,
     return IfStatementDriverResult.new(branchesEliminated)
 }
 
+fun emitIfLetLinkBindingState(output: StringBuilder, varNames: Array<String>,
+    varRegs: Array<String>, varTypes: Array<String>, activeVarCount: Int,
+    bindName: String, linkReg: String, linkType: String) r: Int {
+
+    let bindReg = getNextRegFn(getFeatureRegBoxImpl())
+    output.append("  " + bindReg + " = alloca i64, align 8\n")
+    output.append("  store i64 " + linkReg + ", ptr " + bindReg + "\n")
+    return storeActiveVariableBindingImpl(varNames, varRegs, varTypes,
+        activeVarCount, bindName, bindReg, linkType)
+}
+
 fun generateIfLetStatementState(ctx: CodegenLoweringContext,
     output: StringBuilder, stmt: StatementNode, varNames: Array<String>,
     varRegs: Array<String>, varTypes: Array<String>) r: Void {
 
+    // `if let n = l` on a Link<T>? (a nullable i64, design 3.6 L1): test the
+    // value against 0 and bind the same i64 as a non-null Link<T>.
+    var linkSubjectType: String = ""
+    if linkLoweringActive() {
+        let subjectType = inferLoweredExpressionType(ctx, stmt.condition)
+        if isLinkTypeName(subjectType) {
+            linkSubjectType = subjectType
+            if linkSubjectType.endsWith("?") {
+                linkSubjectType = linkSubjectType.substring(0,
+                    linkSubjectType.length() - 1)
+            }
+        }
+    }
     let condReg = lowerExpression(ctx, stmt.condition)
-    coverSourceBranch(output, condReg)
+    var branchReg = condReg
+    if linkSubjectType != "" {
+        branchReg = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + branchReg + " = icmp ne i64 " + condReg +
+            ", 0\n")
+    }
+    coverSourceBranch(output, branchReg)
     let branching = emitFunctionBodyIfBranchingImpl(output,
-        getFeatureBlockBoxImpl(), condReg, "")
+        getFeatureBlockBoxImpl(), branchReg, "")
     let savedIfLetVarCount =
         getBoundedActiveVarCountWithGlobalStateImpl(varNames)
     let moveState = getCurrentFunctionEmissionStateImpl()
     let beforeMovedNames = moveState.movedVarNames
     let beforeMovedCount = moveState.movedVarCount
-    let boundCount = emitIfLetBindingStateImpl(output, getFeatureRegBoxImpl(),
-        varNames, varRegs, varTypes, savedIfLetVarCount, stmt.variableName,
-        condReg)
+    var boundCount = 0
+    if linkSubjectType != "" {
+        boundCount = emitIfLetLinkBindingState(output, varNames, varRegs,
+            varTypes, savedIfLetVarCount, stmt.variableName, condReg,
+            linkSubjectType)
+    } else {
+        boundCount = emitIfLetBindingStateImpl(output, getFeatureRegBoxImpl(),
+            varNames, varRegs, varTypes, savedIfLetVarCount, stmt.variableName,
+            condReg)
+    }
     setActiveVarCountWithGlobalStateImpl(boundCount)
     lowerBlock(ctx, stmt.thenBranch)
     setActiveVarCountWithGlobalStateImpl(savedIfLetVarCount)

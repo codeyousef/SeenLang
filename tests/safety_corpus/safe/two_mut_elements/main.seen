@@ -1,45 +1,33 @@
-// SAFE: two mutable elements of one array are updated together.
-class Account {
-    var id: Int
-    var balance: Int
-}
+// SAFE: two mutable elements of one array are updated together. The two
+// `ref` arguments get one runtime `a != b` check (rule A4).
+// Conventions and @linkable inferred (safety-ergonomics.md); class header and
+// the sized Array builder.
+class Account(let id: Int, var balance: Int)
 
 fun transfer(from: Account, to: Account, amount: Int) r: Bool {
     if from.balance < amount {
         return false
     }
-    from.balance = from.balance - amount
-    to.balance = to.balance + amount
+    from.balance -= amount
+    to.balance += amount
     return true
 }
 
-fun main() r: Int {
-    let accounts = Array<Account>()
-    var i = 0
-    while i < 5 {
-        accounts.push(Account{id: i, balance: 100 * (i + 1)})
-        i = i + 1
-    }
+fun main() {
+    let accounts = Array<Account>(5) { i -> Account(i, 100 * (i + 1)) }
     var ok = 0
-    var round = 0
-    while round < 20 {
+    for round in 0..20 {
         let a = round % 5
         let b = (round * 2 + 1) % 5
         if a != b {
             if transfer(accounts[a], accounts[b], 35 + round * 7) {
-                ok = ok + 1
+                ok += 1
             }
         }
-        round = round + 1
     }
     var total = 0
     for acct in accounts {
-        total = total + acct.balance * (acct.id + 1)
+        total += acct.balance * (acct.id + 1)
     }
     println("checksum={total * 100 + ok}")
-    for acct in accounts {
-        acct.free()
-    }
-    accounts.free()
-    return 0
 }

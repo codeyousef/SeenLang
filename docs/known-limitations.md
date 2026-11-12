@@ -101,7 +101,8 @@ the nondeterministic usage where allowed.
 - `T?` is represented as an Option box (one allocation per non-null value);
   Rust's `Option<&T>` costs nothing extra. A pointer-sized nullable handle is
   not implemented yet.
-- Smart casts cover `T?` locals and parameters whose `T` is a class, inside
+- Smart casts cover `T?` locals and parameters whose `T` is a class or a
+  `Link<U>`, inside
   `if`/`while` regions and after an early exit. Checks inside a condition do
   not narrow the rest of the same condition (`x != null and x.value > 0`
   must be split), `T?` values of value types (`Int?`, `String?`) are not

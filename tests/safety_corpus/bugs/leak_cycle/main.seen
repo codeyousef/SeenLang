@@ -1,18 +1,24 @@
 // BUG: leak through a reference cycle: pairs of objects point at each other
 // and nothing ever releases them.
-class Peer {
-    var id: Int
-    var other: Peer
-}
+// NOBUG: owned values form a tree in Seen 0.23.0, so two objects cannot own each other; mutual references are Link<T> values, which do not own and cannot keep an object alive (no reference counting exists outside Arc<T: Share>, which cannot be mutated after construction to close a cycle).
+@linkable
+class Peer(var id: Int, var other: Link<Peer>?)
 
 fun main() r: Int {
     var checksum = 0
     var round = 0
     while round < 2000 {
-        let a = Peer{id: round, other: null}
-        let b = Peer{id: round + 1, other: a}
+        let pair = Array<Peer>()
+        pair.push(Peer(round, null))
+        pair.push(Peer(round + 1, null))
+        let a: Link<Peer> = link(pair[0])
+        let b: Link<Peer> = link(pair[1])
         a.other = b
-        checksum = checksum + a.other.id
+        b.other = a
+        let o: Link<Peer>? = a.other
+        if let p = o {
+            checksum = checksum + p.id
+        }
         round = round + 1
     }
     println("checksum={checksum}")

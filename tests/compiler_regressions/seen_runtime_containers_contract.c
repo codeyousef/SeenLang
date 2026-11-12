@@ -548,6 +548,49 @@ static void test_pool_returns_memory(void) {
     free(objects);
 }
 
+// Classes with vector fields are laid out with 16-byte alignment and rely on
+// the pool returning 16-byte-aligned slots for every size that is a multiple
+// of 16. Odd-sized requests in between, slab reuse across classes (the cache
+// of whole slabs) and the free-list path must all keep that.
+static void test_pool_alignment(void) {
+    int64_t used_before = seen_memory_used_bytes();
+    enum { ROUNDS = 3, COUNT = 60000 };
+    static void* aligned_objects[COUNT];
+    static int aligned_sizes[COUNT];
+    static void* odd_objects[COUNT];
+    static int odd_sizes[COUNT];
+    static const int odd[] = { 1, 7, 13, 24, 40, 56, 72, 88, 100, 120, 200, 250 };
+    for (int round = 0; round < ROUNDS; round++) {
+        for (int i = 0; i < COUNT; i++) {
+            int odd_size = odd[(i + round) % 12];
+            odd_objects[i] = seen_pool_alloc(odd_size);
+            odd_sizes[i] = odd_size;
+            memset(odd_objects[i], 0x5a, (size_t)odd_size);
+            // 48 and 64 bytes most of the time, every other multiple of 16
+            // up to 256 now and then.
+            int size = (i % 3 == 0) ? 48 : (i % 3 == 1) ? 64 : 16 * (1 + (int)(rng() % 16));
+            unsigned char* object = (unsigned char*)seen_pool_alloc(size);
+            CHECK(((uintptr_t)object & 15) == 0);
+            memset(object, 0xa5, (size_t)size);
+            aligned_objects[i] = object;
+            aligned_sizes[i] = size;
+            // Release some at once so the free lists hand slots back out.
+            if (i % 5 == 4) {
+                seen_pool_free(odd_objects[i - 1], odd_sizes[i - 1]);
+                odd_objects[i - 1] = NULL;
+                seen_pool_free(aligned_objects[i - 2], aligned_sizes[i - 2]);
+                aligned_objects[i - 2] = seen_pool_alloc(aligned_sizes[i - 2]);
+                CHECK(((uintptr_t)aligned_objects[i - 2] & 15) == 0);
+            }
+        }
+        for (int i = 0; i < COUNT; i++) {
+            if (odd_objects[i]) seen_pool_free(odd_objects[i], odd_sizes[i]);
+            seen_pool_free(aligned_objects[i], aligned_sizes[i]);
+        }
+        CHECK(seen_memory_used_bytes() == used_before);
+    }
+}
+
 // Interleaved allocate/release with live contents checked at every release.
 static void test_pool_churn(void) {
     int64_t used_before = seen_memory_used_bytes();
@@ -665,6 +708,7 @@ int main(int argc, char** argv) {
     test_map_string_keys();
 
     test_pool_returns_memory();
+    test_pool_alignment();
     test_pool_churn();
     CHECK(child_panics(pool_wrong_size, "Seen pool release size class mismatch"));
     CHECK(child_panics(pool_interior_pointer, "not an allocated slot boundary"));

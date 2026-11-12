@@ -1,62 +1,47 @@
 // SAFE: tree whose nodes point at both their children and their parent.
-class TNode {
-    var value: Int
-    var sum: Int
-    var parent: TNode
-    var children: Array<TNode>
+// One array owns every node; parent and child edges are checked links.
+// Conventions and @linkable inferred (safety-ergonomics.md); class header with
+// defaults and the sized Array builder.
+// Adapted to the milestone C compiler: @linkable and link(...) written out
+// (inference of both is not implemented yet) and type annotations added
+// where the checker asks for them.
+@linkable
+class TNode(let value: Int, var sum: Int = 0, var parent: Link<TNode>? = null) {
+    var children: Array<Link<TNode>> = Array<Link<TNode>>()
 }
 
 fun depth(node: TNode) r: Int {
     var d = 0
     var p = node.parent
     while p != null {
-        d = d + 1
+        d += 1
         p = p.parent
     }
     return d
 }
 
-fun main() r: Int {
+fun main() {
     let n = 10
-    let nodes = Array<TNode>()
-    var i = 0
-    while i < n {
-        nodes.push(TNode{value: i * i + 1, sum: 0, parent: null, children: Array<TNode>()})
-        i = i + 1
+    let nodes = Array<TNode>(n) { i -> TNode(i * i + 1) }
+    for i in 1..n {
+        nodes[i].parent = link(nodes[(i - 1) / 2])
+        nodes[(i - 1) / 2].children.push(link(nodes[i]))
     }
-    i = 1
-    while i < n {
-        let child = nodes[i]
-        let parent = nodes[(i - 1) / 2]
-        child.parent = parent
-        parent.children.push(child)
-        i = i + 1
-    }
-
     var depths = 0
-    i = 0
-    while i < n {
-        depths = depths + depth(nodes[i]) * (i + 1)
-        i = i + 1
+    for i in 0..n {
+        depths += depth(nodes[i]) * (i + 1)
     }
-    // Every node adds its value to all of its ancestors.
     for node in nodes {
         var p = node.parent
         while p != null {
-            p.sum = p.sum + node.value
+            p.sum += node.value
             p = p.parent
         }
     }
     let root = nodes[0]
     var kids = 0
     for c in root.children {
-        kids = kids + c.sum
+        kids += c.sum
     }
     println("checksum={depths * 1000000 + root.sum * 1000 + kids}")
-    for node in nodes {
-        node.children.free()
-        node.free()
-    }
-    nodes.free()
-    return 0
 }

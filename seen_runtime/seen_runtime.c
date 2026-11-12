@@ -232,6 +232,11 @@ typedef struct PoolSlab {
 } PoolSlab;
 
 _Static_assert(sizeof(PoolSlab) <= POOL_SLAB_HEADER, "pool slab header size");
+/* Slots start POOL_SLAB_HEADER bytes into a slab aligned to its size and are
+ * packed at the slot size, so every class whose slot size is a multiple of 16
+ * hands out 16-byte-aligned slots. A request of 16k bytes always maps to such
+ * a class; classes with vector fields rely on it. */
+_Static_assert(POOL_SLAB_HEADER % 16 == 0, "pool slots keep 16-byte alignment");
 
 // Slabs with at least one available slot, per class. A full slab is unlinked
 // and comes back to the head of its list on the first release into it.
@@ -517,7 +522,11 @@ static void *seen_pool_alloc_observed(int64_t size) {
 void *seen_pool_alloc(int64_t size) {
     if (__builtin_expect(seen_route_target_tls != NULL, 0)) {
         /* Inside a routed region: bump-allocate from it (design rule R1). */
-        void *routed = seen_route_alloc(seen_route_target_tls, size, 8);
+        /* Same alignment the heap pool gives: a size that is a multiple of
+         * 16 (any class with a 16-byte-aligned field, e.g. <4 x float>,
+         * is padded to one) gets a 16-byte aligned block, others 8. */
+        void *routed = seen_route_alloc(seen_route_target_tls, size,
+            (size & 15) == 0 ? 16 : 8);
         if (!routed) seen_oom_abort("pool allocation in region", size > 0 ? size : 1);
         return routed;
     }

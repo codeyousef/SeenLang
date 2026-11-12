@@ -1090,7 +1090,14 @@ fun semNullIsHandle(result: LexicalSemanticResult, moduleName: String,
     if semNullIsNullable(spelled) or spelled.startsWith("*") { return false }
     let base = semNullBase(spelled)
     if base == "Array" or base.endsWith(".Array") { return true }
+    if semNullIsLinkBase(base) { return true }
     return semNullClassIndex(result, moduleName, spelled) >= 0
+}
+
+// `Link<T>` is a checked reference; `Link<T>?` is the same 64-bit value with
+// 0 for null (never an Option box), so narrowing needs no unwrapping.
+fun semNullIsLinkBase(base: String) r: Bool {
+    return base == "Link" or base.endsWith(".Link")
 }
 
 fun semNullClassCanonical(result: LexicalSemanticResult, moduleName: String,
@@ -1651,8 +1658,10 @@ fun semNullNarrowable(result: LexicalSemanticResult, bindings: ScopedBindings,
     var i = 0
     while i < names.length() {
         let spelled = semNullBindingSpelled(bindings, names[i])
+        let payload = semNullPayload(spelled)
         if semNullIsNullable(spelled) and
-            semNullClassIndex(result, moduleName, semNullPayload(spelled)) >= 0 {
+            (semNullClassIndex(result, moduleName, payload) >= 0 or
+            semNullIsLinkBase(semNullBase(payload))) {
             kept.push(names[i])
         }
         i = i + 1
@@ -2502,6 +2511,70 @@ fun semanticConstructionFieldIsOptional(registry: SemanticDeclarationRegistry,
         fieldName) >= 0
 }
 
+// Fields of a class in construction order: inherited fields first (the
+// parent's layout), then the class's own. `owners` names the declaring
+// class of each field, where its default method lives.
+fun semanticCollectConstructionFields(registry: SemanticDeclarationRegistry,
+    classCanonical: String, names: Array<String>, types: Array<String>,
+    owners: Array<String>, depth: Int) r: Void {
+
+    if depth > 64 { return }
+    var fi = 0
+    while fi < registry.lifecycleFieldOwners.length() {
+        if registry.lifecycleFieldOwners[fi] == classCanonical and
+            registry.lifecycleFieldNames[fi] == "@parent" {
+            let parentRef = parseTypeRef(registry.lifecycleFieldTypeNames[fi],
+                registry.lifecycleFieldLines[fi],
+                registry.lifecycleFieldColumns[fi],
+                registry.lifecycleFieldFiles[fi])
+            if parentRef.valid and parentRef.base != "" {
+                let parentIndex = registry.lookupIndex(
+                    registry.lifecycleFieldModules[fi], parentRef.base)
+                if parentIndex >= 0 and
+                    parentIndex < registry.canonicalNames.length() {
+                    semanticCollectConstructionFields(registry,
+                        registry.canonicalNames[parentIndex], names, types,
+                        owners, depth + 1)
+                }
+            }
+        }
+        fi = fi + 1
+    }
+    fi = 0
+    while fi < registry.lifecycleFieldOwners.length() {
+        if registry.lifecycleFieldOwners[fi] == classCanonical and
+            registry.lifecycleFieldNames[fi] != "@parent" {
+            names.push(registry.lifecycleFieldNames[fi])
+            types.push(registry.lifecycleFieldTypeNames[fi])
+            owners.push(classCanonical)
+        }
+        fi = fi + 1
+    }
+}
+
+// True when evaluating a compound-assignment target twice would repeat a
+// call or a computed index (mirrors the parser's statement rewrite).
+fun semanticCompoundTargetHasEffects(target: ParserExpressionNode) r: Bool {
+    if target.kind == "VarExpr" or target.kind == "Literal" { return false }
+    if target.kind == "MemberAccess" {
+        if target.literalValue == "" and target.operands.length() > 0 {
+            return semanticCompoundTargetHasEffects(target.operands[0])
+        }
+        return false
+    }
+    if target.kind == "IndexAccess" {
+        if target.operands.length() > 1 {
+            if semanticCompoundTargetHasEffects(target.operands[0]) {
+                return true
+            }
+            let index = target.operands[1]
+            return index.kind != "VarExpr" and index.kind != "Literal"
+        }
+        return false
+    }
+    return true
+}
+
 fun semanticNameListContains(names: Array<String>, name: String) r: Bool {
     var i = 0
     while i < names.length() {
@@ -2538,18 +2611,19 @@ fun semanticCheckConstruction(result: LexicalSemanticResult,
 
     let fieldNames = Array<String>()
     let fieldTypes = Array<String>()
+    let fieldOwners = Array<String>()
+    semanticCollectConstructionFields(result.registry, classCanonical,
+        fieldNames, fieldTypes, fieldOwners, 0)
     var fi = 0
-    while fi < result.registry.lifecycleFieldOwners.length() {
-        if result.registry.lifecycleFieldOwners[fi] == classCanonical {
-            // Inherited fields are laid out by the parent; not checked here.
-            if result.registry.lifecycleFieldNames[fi] == "@parent" { return }
-            fieldNames.push(result.registry.lifecycleFieldNames[fi])
-            fieldTypes.push(result.registry.lifecycleFieldTypeNames[fi])
-        }
-        fi = fi + 1
-    }
-    let strictFields = moduleSafetyLevel(moduleName) == safetyLevelStrict() or
+    var strictFields = moduleSafetyLevel(moduleName) == safetyLevelStrict() or
         result.registry.hasDecorator(classCanonical, "primary_constructor")
+    var oi = 0
+    while oi < fieldOwners.length() {
+        if result.registry.hasDecorator(fieldOwners[oi], "primary_constructor") {
+            strictFields = true
+        }
+        oi = oi + 1
+    }
 
     let given = Array<String>()
     var sawNamed = false
@@ -2599,7 +2673,7 @@ fun semanticCheckConstruction(result: LexicalSemanticResult,
         let fieldName = fieldNames[fi]
         if not semanticNameListContains(given, fieldName) and
             not semanticConstructionFieldIsOptional(result.registry,
-                classCanonical, fieldName, fieldTypes[fi]) {
+                fieldOwners[fi], fieldName, fieldTypes[fi]) {
             let lb = "{"
             result.addError("E_MISSING_FIELD", "'" + typeName +
                 "' needs a value for field '" + fieldName +
@@ -2644,6 +2718,18 @@ fun semanticCheckExpression(result: LexicalSemanticResult,
     if expression.kind == "Call" or expression.kind == "StructLiteral" {
         semanticCheckConstruction(result, expression, moduleName, file, line,
             column)
+    }
+    // Statements bind side effects of a compound-assignment target once (the
+    // parser clears the marker there). An expression position such as a
+    // lambda body has no statement to bind them in.
+    if (expression.kind == "MemberAssignment" or
+        expression.kind == "IndexAssignment") and
+        expression.operator == "compound" and expression.operands.length() > 0 {
+        if semanticCompoundTargetHasEffects(expression.operands[0]) {
+            result.addError("E_COMPOUND_TARGET",
+                "this compound assignment is not a statement, so a call or computed index in its target would run twice; bind that part to a let first (let t = items[next()]) or write the update as its own statement",
+                file, line, column)
+        }
     }
     // A static factory receiver is a type application even when its result
     // binding has no explicit annotation. Reuse declaration-bound validation.

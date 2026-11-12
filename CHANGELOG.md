@@ -22,7 +22,9 @@ Foundations**.
   `Point{x: 1.0, y: 2.0}`; positional `Point(1.0, 2.0)` fills fields in order
   and leaves trailing fields to their defaults (`Config("svc")`), and named
   arguments may follow (`Rect(4, area: 1)`, `Rect(h: 6, w: 2)`). A default
-  may read earlier fields (`class Rect(let w: Int, let h: Int = w)`).
+  may read earlier fields (`class Rect(let w: Int, let h: Int = w)`; a later
+  field is `E_DEFAULT_FIELD_ORDER`). Inherited fields are constructed and
+  checked too, with the parent's defaults.
   Leaving out a field that has no default and is not nullable is
   `E_MISSING_FIELD`; unknown, repeated or misplaced constructor arguments are
   `E_UNKNOWN_FIELD`, `E_DUPLICATE_ARGUMENT` and `E_CONSTRUCTOR_ARGUMENT`.
@@ -772,7 +774,9 @@ Foundations**.
   them; the omitted fields start zeroed.
 - Compound assignment to a field or element (`p.y += 1`, `a[i] -= 2`,
   `flags |= 4` on a field) silently did nothing; it now updates the target,
-  evaluating calls and indices in the target once.
+  evaluating calls and indices in the target once. Where the assignment is
+  not a statement (a lambda body), a call or computed index in the target is
+  `E_COMPOUND_TARGET` instead of running twice.
 - Struct literals of types named in scripts without letter case (Arabic,
   Chinese, Japanese, ...), such as `نقطة{x: 2, y: 3}`, are recognised.
 

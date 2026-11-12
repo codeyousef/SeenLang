@@ -126,6 +126,23 @@ static void test_pool_and_malloc_routing(void) {
     CHECK(moved[99] == 7);
     memset(moved, 9, 300000);
 
+    // Pool-sized blocks keep the heap pool's alignment: 16 for sizes that are
+    // multiples of 16 (classes with vector fields), at least 8 otherwise.
+    for (int i = 0; i < 64; i++) {
+        void* odd = seen_pool_alloc(24);              // skews the cursor by 8
+        CHECK(((uintptr_t)odd & 7) == 0);
+        void* vector_class = seen_pool_alloc(48);
+        CHECK(((uintptr_t)vector_class & 15) == 0);
+        void* small_vector_class = seen_pool_alloc(16 + 16 * (i & 3));
+        CHECK(((uintptr_t)small_vector_class & 15) == 0);
+    }
+    void* heap_vector_class = NULL;
+    int64_t pool_token = seen_region_outside_begin();
+    heap_vector_class = seen_pool_alloc(48);
+    seen_region_outside_end(pool_token);
+    CHECK(((uintptr_t)heap_vector_class & 15) == 0);
+    seen_pool_free(heap_vector_class, 48);
+
     seen_region_scope_exit(region);
     CHECK(seen_region_scope_depth() == 0);
     CHECK(seen_region_owns(small) == 0);

@@ -335,9 +335,34 @@ class SeenLexer {
         return sourceSize + tokensSize + internalSize
     }
 
+    ///
+    Columns count characters (UTF-8 code points), not bytes, in every script.
+    tokenLength is the token's byte span ending at the cursor, so the start
+    column is the cursor column minus the characters in that span. For ASCII
+    the two counts are equal.
+    ///
     fun emitToken(tokenType: SeenTokenType, tokenValue: String, tokenLength: Int) r: Void {
         let tokenLine = this.line
-        let tokenColumn = this.column - tokenLength
+        var spanStart = this.position - tokenLength
+        if spanStart < 0 {
+            spanStart = 0
+        }
+        var spanChars = 0
+        var spanCursor = spanStart
+        while spanCursor < this.position {
+            let spanByte = this.source.byteAt(spanCursor).toInt()
+            if spanByte < 128 or spanByte >= 192 {
+                spanChars = spanChars + 1
+            }
+            spanCursor = spanCursor + 1
+        }
+        if this.position - spanStart < tokenLength {
+            spanChars = spanChars + tokenLength - (this.position - spanStart)
+        }
+        var tokenColumn = this.column - spanChars
+        if tokenColumn < 1 {
+            tokenColumn = 1
+        }
         let tokenFileId = this.fileId
         let token = seenMakeToken(tokenType, tokenValue, tokenLine, tokenColumn, tokenLength, tokenFileId)
         this.tokens.push(token)
@@ -377,14 +402,26 @@ class SeenLexer {
     
     fun advance() r: Void {
         if this.position < this.source.length() {
-            if this.source.byteAt(this.position).toInt() == 10 {
+            let advanceByte = this.source.byteAt(this.position).toInt()
+            if advanceByte == 10 {
                 this.line = this.line + 1
                 this.column = 1
-            } else {
+            } else if advanceByte < 128 or advanceByte >= 192 {
+                // UTF-8 continuation bytes (0x80-0xBF) are part of the
+                // character already counted: columns count characters.
                 this.column = this.column + 1
             }
             this.position = this.position + 1
         }
+    }
+
+    // Byte offset of the first byte of the line holding the cursor.
+    fun currentLineStartOffset() r: Int {
+        var start = this.position
+        while start > 0 and this.source.byteAt(start - 1).toInt() != 10 {
+            start = start - 1
+        }
+        return start
     }
     
     fun getCurrentPosition() r: Position {
@@ -524,10 +561,7 @@ class SeenLexer {
             return false
         }
 
-        var left = this.position - this.column + 1
-        if left < 0 {
-            left = 0
-        }
+        var left = currentLineStartOffset()
         while left < this.position {
             let leftByte = this.source.byteAt(left)
             if leftByte != 32 and leftByte != 9 and leftByte != 13 {
@@ -566,7 +600,7 @@ class SeenLexer {
     }
 
     fun previousLineStartsWithTripleSlash() r: Bool {
-        var currentStart = this.position - this.column + 1
+        var currentStart = currentLineStartOffset()
         if currentStart <= 0 { return false }
         var previousEnd = currentStart - 1
         if previousEnd > 0 and this.source.byteAt(previousEnd - 1) == 13 {

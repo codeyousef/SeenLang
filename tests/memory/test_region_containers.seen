@@ -16,6 +16,32 @@ extern fun seen_region_scope_depth() r: Int
 extern fun seen_region_scope_enter(initialBytes: Int, strategy: Int) r: *Void
 @nondeterministic
 extern fun seen_region_scope_exit(region: *Void) r: Void
+// Runtime destroy functions (docs/design/safety-link-abi.md). Codegen does
+// not call them yet, so the heap containers are released by hand and a leak
+// report under LeakSanitizer can only come from the region machinery.
+@nondeterministic
+extern fun Vec_free(vec: Vec<Int>) r: Void
+@nondeterministic
+extern fun HashMap_free(map: HashMap<Int, Int>) r: Void
+@nondeterministic
+extern fun LinkedList_free(list: LinkedList<Int>) r: Void
+
+// Extern calls need unsafe (design 3.10); these wrappers keep the test
+// bodies readable until the standard library exposes safe accessors.
+fun usedBytes() r: Int {
+    var value = 0
+    unsafe {
+        value = seen_memory_used_bytes()
+    }
+    return value
+}
+fun regionDepth() r: Int {
+    var value = 0
+    unsafe {
+        value = seen_region_scope_depth()
+    }
+    return value
+}
 
 // Builds one container of each family inside a region and returns a checksum.
 fun containersInRegion(count: Int) r: Int {
@@ -86,16 +112,16 @@ fun churn(seed: Int) r: Int {
 fun main() r: Int {
     var routed = 0
     region {
-        routed = seen_region_scope_depth()
+        routed = regionDepth()
     }
     // Warm up allocator state, then measure.
     containersInRegion(64)
     nestedGrowth(16)
     let count = 5000
-    let before = seen_memory_used_bytes()
+    let before = usedBytes()
     let total = containersInRegion(count)
     let nested = nestedGrowth(3000)
-    let after = seen_memory_used_bytes()
+    let after = usedBytes()
     if total != expected(count) {
         println("FAIL: container checksum " + total.toString() + " expected " + expected(count).toString())
         return 1
@@ -104,7 +130,7 @@ fun main() r: Int {
         println("FAIL: nested growth " + nested.toString())
         return 1
     }
-    if seen_region_scope_depth() != 0 {
+    if regionDepth() != 0 {
         println("FAIL: a region is still open")
         return 1
     }
@@ -120,18 +146,18 @@ fun main() r: Int {
 
     // Heap containers grown during a region.
     let heapNumbers = Vec<Int>()
-    let heapNames = HashMap<String, Int>()
+    let heapNames = HashMap<Int, Int>()
     let heapQueue = LinkedList<Int>()
     heapNumbers.push(0)
-    heapNames.insert("first", 0)
+    heapNames.insert(0, 0)
     heapQueue.pushBack(0)
     region {
         var i = 1
         while i < 3000 {
-            let label = "item " + i.toString()
+            let doubled = i * 2
             outside {
                 heapNumbers.push(i)
-                heapNames.insert(promote(label), i)
+                heapNames.insert(i, doubled)
                 heapQueue.pushBack(i)
             }
             i = i + 1
@@ -160,13 +186,18 @@ fun main() r: Int {
         println("FAIL: heap Vec lost data grown during a region")
         return 1
     }
-    if heapNames.size() != 3000 or heapNames.getOrDefault("item 2999", -1) != 2999 {
+    if heapNames.size() != 3000 or heapNames.getOrDefault(2999, -1) != 5998 {
         println("FAIL: heap HashMap lost data grown during a region")
         return 1
     }
     if heapQueue.size() != 6000 {
         println("FAIL: heap LinkedList lost data grown during a region")
         return 1
+    }
+    unsafe {
+        Vec_free(heapNumbers)
+        HashMap_free(heapNames)
+        LinkedList_free(heapQueue)
     }
     println("ROUTED: region containers released, heap containers kept")
     println("PASS: runtime containers live in regions and heap containers survive them")
