@@ -5,10 +5,10 @@
 # conflicting uses and suggests a fix; every fixture under happy/ must be
 # accepted, and the runnable ones must print their expected line.
 #
-# The checker is driven through compiler_seen/tests/borrow_checker_driver.seen
-# so the contract holds whatever the state of the temporary unmigrated-module
-# list is. When the compiler under test already applies the rules to user
-# modules, the same fixtures are also asserted through `seen check`.
+# Every verdict comes from the real CLI (`seen check`, `seen compile`), run
+# with the rules on: the temporary internal switch that test runners set for
+# old-style suites (SEEN_INTERNAL_UNMIGRATED_TESTS) is forced off here, so
+# the fixtures see exactly what a user's program sees.
 set -euo pipefail
 
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
@@ -18,13 +18,11 @@ COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
 FIXTURES="$ROOT_DIR/tests/fixtures/safety-borrow"
 CHECKER="$ROOT_DIR/compiler_seen/src/typechecker/borrow_checker.seen"
 LIVENESS="$ROOT_DIR/compiler_seen/src/typechecker/liveness.seen"
-DRIVER_SOURCE="$ROOT_DIR/compiler_seen/tests/borrow_checker_driver.seen"
 CODES="E_BORROW_CONFLICT E_BORROW_EXCLUSIVE_OVERLAP E_BORROW_IMMUTABLE \
 E_BORROW_ESCAPES E_BORROW_RETURN_ROOT E_BORROW_MIXED_INIT"
 fail() { echo "FAIL: safety borrow contract: $*" >&2; exit 1; }
 
 # Static half: needs no compiler, so it also runs in the required CI lane.
-[ -f "$DRIVER_SOURCE" ] || fail "missing driver source"
 invalid_count=0
 for fixture in "$FIXTURES"/invalid/*.seen; do
     code="$(sed -n '1s|^// EXPECT: ||p' "$fixture")"
@@ -137,36 +135,46 @@ run_compiler() {
 }
 
 cd "$ROOT_DIR"
-DRIVER="$WORK_DIR/borrow_checker_driver"
-if ! run_compiler compile "$DRIVER_SOURCE" "$DRIVER" --fast --no-cache \
-    >"$WORK_DIR/driver-build.log" 2>&1; then
-    tail -n 40 "$WORK_DIR/driver-build.log" >&2
-    fail "the checker driver does not compile"
-fi
-[ -x "$DRIVER" ] || fail "the checker driver was not produced"
+# User code gets every memory-safety rule: no unmigrated-test switch here.
+export SEEN_INTERNAL_UNMIGRATED_TESTS=0
 
-run_driver() {
-    timeout --foreground --kill-after=5s 60s "$DRIVER" "$@"
+strip_colour() {
+    sed 's/\x1b\[[0-9;]*m//g' "$1"
 }
 
-# Rejections: the expected code, both uses and a suggested fix.
+# Codes a rejection fixture may report besides its own: the other
+# memory-safety checkers may flag the same bug independently, and a fixture
+# can name further codes on an `// ALSO:` line.
+extra_allowed() {
+    local fixture=$1 extra=$2
+    case "$extra" in
+        error\[E_OWNERSHIP_*|error\[E_UNSAFE_REQUIRED\]|error\[E_NULLABLE_*) return 0 ;;
+    esac
+    local code="${extra#error[}"
+    code="${code%]}"
+    sed -n '1,4p' "$fixture" | grep -E '^// ALSO:' | grep -Fqw "$code"
+}
+
+# Rejections, through `seen check`: the expected code, both uses, a position
+# and a suggested fix.
 for fixture in "$FIXTURES"/invalid/*.seen; do
     name="$(basename "$fixture" .seen)"
     code="$(sed -n '1s|^// EXPECT: ||p' "$fixture")"
-    log="$WORK_DIR/$name.log"
-    status=0
-    run_driver "$fixture" >"$log" 2>&1 || status=$?
-    [ "$status" -eq 1 ] || {
-        sed -n '1,20p' "$log" >&2
-        fail "$name: driver exit $status, expected a rejection"
-    }
+    raw="$WORK_DIR/$name.check.raw"
+    log="$WORK_DIR/$name.check.log"
+    if run_compiler check "$fixture" >"$raw" 2>&1; then
+        fail "$name: accepted by seen check"
+    fi
+    strip_colour "$raw" >"$log"
     grep -Fq "error[$code]" "$log" || {
-        sed -n '1,20p' "$log" >&2
-        fail "$name: expected $code"
+        sed -n '1,30p' "$log" >&2
+        fail "$name: seen check did not report $code"
     }
-    others="$(grep -o 'error\[[A-Z_]*\]' "$log" | sort -u |
-        grep -Fv "error[$code]" || true)"
-    [ -z "$others" ] || fail "$name: unexpected extra diagnostics: $others"
+    for extra in $(grep -o '^error\[[A-Z0-9_]*\]' "$log" | sort -u |
+        grep -Fvx "error[$code]" || true); do
+        extra_allowed "$fixture" "$extra" ||
+            fail "$name: unexpected extra diagnostic $extra"
+    done
     block="$(awk -v code="error[$code]" '
         index($0, code) == 1 { on = 1 }
         on { print }
@@ -179,30 +187,47 @@ for fixture in "$FIXTURES"/invalid/*.seen; do
         fail "$name: diagnostic gives no source position"
 done
 
+# Rejections, through `seen compile`: the same code and no executable.
+for fixture in "$FIXTURES"/invalid/*.seen; do
+    name="$(basename "$fixture" .seen)"
+    code="$(sed -n '1s|^// EXPECT: ||p' "$fixture")"
+    binary="$WORK_DIR/$name.rejected.bin"
+    raw="$WORK_DIR/$name.compile.raw"
+    if run_compiler compile "$fixture" "$binary" --fast --no-cache \
+        >"$raw" 2>&1; then
+        fail "$name: compiled by seen compile"
+    fi
+    strip_colour "$raw" | grep -Fq "error[$code]" ||
+        fail "$name: seen compile did not report $code"
+    [ ! -e "$binary" ] || fail "$name: seen compile left an executable"
+done
+
 # Keyword languages: conventions are matched by token kind.
 for fixture in "$FIXTURES"/languages/*.seen; do
     name="$(basename "$fixture" .seen)"
     lang="$(sed -n '1s|^// LANGUAGE: ||p' "$fixture")"
     expected="$(sed -n '2s|^// EXPECT: ||p' "$fixture")"
-    log="$WORK_DIR/$name.log"
-    run_driver --language "$lang" "$fixture" >"$log" 2>&1 || true
+    raw="$WORK_DIR/$name.raw"
+    status=0
+    run_compiler check "$fixture" --language "$lang" >"$raw" 2>&1 || status=$?
     if [ "$expected" = ok ]; then
-        grep -q '^ok: ' "$log" || { sed -n '1,20p' "$log" >&2; fail "$name: rejected"; }
+        [ "$status" -eq 0 ] || { strip_colour "$raw" | sed -n '1,30p' >&2;
+            fail "$name: rejected by seen check"; }
     else
-        grep -Fq "error[$expected]" "$log" ||
-            { sed -n '1,20p' "$log" >&2; fail "$name: expected $expected"; }
+        [ "$status" -ne 0 ] || fail "$name: accepted by seen check"
+        strip_colour "$raw" | grep -Fq "error[$expected]" ||
+            fail "$name: seen check did not report $expected"
     fi
 done
 
-# Acceptance.
+# Acceptance, through `seen check`.
 for fixture in "$FIXTURES"/happy/*.seen; do
     name="$(basename "$fixture" .seen)"
-    log="$WORK_DIR/$name.log"
-    if ! run_driver "$fixture" >"$log" 2>&1; then
-        sed -n '1,20p' "$log" >&2
-        fail "$name: a correct program was rejected"
+    raw="$WORK_DIR/$name.check.raw"
+    if ! run_compiler check "$fixture" >"$raw" 2>&1; then
+        strip_colour "$raw" | sed -n '1,30p' >&2
+        fail "$name: a correct program was rejected by seen check"
     fi
-    grep -q '^ok: ' "$log" || fail "$name: driver did not accept"
 done
 
 # The accepted programs still mean what they say: compile, run, compare.
@@ -226,8 +251,6 @@ done
 for fixture in "$FIXTURES"/traps/*.seen; do
     name="$(basename "$fixture" .seen)"
     expected="$(sed -n '1s|^// EXPECT-TRAP: ||p' "$fixture")"
-    log="$WORK_DIR/$name.log"
-    run_driver "$fixture" >"$log" 2>&1 || fail "$name: rejected at compile time"
     binary="$WORK_DIR/$name.bin"
     if ! run_compiler compile "$fixture" "$binary" --fast --no-cache \
         >"$WORK_DIR/$name.compile.log" 2>&1; then
@@ -281,23 +304,4 @@ found="$(cat "$WORK_DIR/a4_main-ir"/*.ll | grep -c 'call void @seen_borrow_panic
 [ "$found" = "$expected_checks" ] ||
     fail "a4_main: $found disjointness checks in the IR, expected $expected_checks"
 
-# When the compiler under test applies the rules to user modules, the same
-# verdicts must come out of `seen check`.
-probe="$WORK_DIR/native-probe.log"
-run_compiler check "$FIXTURES/invalid/conflict_iterate_pop.seen" \
-    >"$probe" 2>&1 || true
-if grep -Fq 'error[E_BORROW_CONFLICT]' "$probe"; then
-    for fixture in "$FIXTURES"/invalid/*.seen; do
-        name="$(basename "$fixture" .seen)"
-        code="$(sed -n '1s|^// EXPECT: ||p' "$fixture")"
-        log="$WORK_DIR/$name.native.log"
-        if run_compiler check "$fixture" >"$log" 2>&1; then
-            fail "$name: accepted by seen check"
-        fi
-        grep -Fq "error[$code]" "$log" ||
-            fail "$name: seen check did not report $code"
-    done
-    echo "PASS: safety borrow contract (driver and seen check, $invalid_count rejected, $happy_count accepted)"
-else
-    echo "PASS: safety borrow contract (driver, $invalid_count rejected, $happy_count accepted; seen check does not apply the rules to user modules yet)"
-fi
+echo "PASS: safety borrow contract (seen check and seen compile: $invalid_count rejected, $happy_count accepted)"
