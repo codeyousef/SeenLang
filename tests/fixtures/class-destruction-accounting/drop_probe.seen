@@ -3,6 +3,16 @@
 // assertions apply while the temporary internal migration switch exists.
 extern "C" fun seen_memory_used_bytes() r: Int64
 
+// Foreign calls need unsafe; these wrappers keep the test bodies plain.
+fun usedBytes() r: Int64 {
+    var value: Int64 = 0
+    unsafe {
+        value = seen_memory_used_bytes()
+    }
+    return value
+}
+
+
 class ProbeValue {
     var number: Int
 }
@@ -18,14 +28,14 @@ fun allocateOnce(seed: Int) r: Int {
 
 fun main() r: Int {
     var total = allocateOnce(1)
-    let baseline = seen_memory_used_bytes()
+    let baseline = usedBytes()
     var iteration = 0
     while iteration < 64 {
         total = total + allocateOnce(iteration)
         iteration = iteration + 1
     }
     if total == 0 { return 1 }
-    if seen_memory_used_bytes() == baseline {
+    if usedBytes() == baseline {
         println("DROP_MODE=on")
     } else {
         println("DROP_MODE=off")

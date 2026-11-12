@@ -182,7 +182,7 @@ grep -Fq '@__seen_str_release(%SeenString %s)' "$IR" ||
     fail "no inline release helper was emitted"
 grep -Fq 'call void @seen_string_rc_enable()' "$IR" ||
     fail "the program does not switch the runtime to headered strings"
-grep -Eq '^@\.strh\.[^ ]+ = private unnamed_addr constant <\{ i64 -9223372036854775808' "$IR" ||
+grep -Eq '^@\.strh\.[^ ]+ = private unnamed_addr constant <.* <\{ i64 -9223372036854775808, ' "$IR" ||
     fail "string literals carry no static header"
 
 echo "PASS: string value contract (runtime header protocol, copies, substrings, concatenation, arrays, fields, maps, literals, threads, Spanish keywords; fast, release and ASan)"
