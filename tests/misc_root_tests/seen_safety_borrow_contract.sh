@@ -241,8 +241,12 @@ for fixture in "$FIXTURES"/happy/*.seen; do
         tail -n 30 "$WORK_DIR/$name.compile.log" >&2
         fail "$name: does not compile"
     fi
-    actual="$(timeout --foreground --kill-after=5s 30s "$binary" 2>&1 |
-        tail -n 1)"
+    status=0
+    output="$(timeout --foreground --kill-after=5s 30s "$binary" 2>&1)" ||
+        status=$?
+    [ "$status" -eq 0 ] || fail "$name: exited with status $status: $(
+        printf '%s\n' "$output" | tail -n 2 | tr '\n' ' ')"
+    actual="$(printf '%s\n' "$output" | tail -n 1)"
     [ "$actual" = "$expected" ] ||
         fail "$name: printed '$actual', expected '$expected'"
 done
@@ -296,8 +300,11 @@ if ! run_compiler compile "$modules_main" "$WORK_DIR/a4_main.bin" --fast \
     tail -n 30 "$WORK_DIR/a4_main.log" >&2
     fail "a4_main: does not compile"
 fi
-actual="$(timeout --foreground --kill-after=5s 30s "$WORK_DIR/a4_main.bin" 2>&1 |
-    tail -n 1)"
+status=0
+output="$(timeout --foreground --kill-after=5s 30s "$WORK_DIR/a4_main.bin" 2>&1)" ||
+    status=$?
+[ "$status" -eq 0 ] || fail "a4_main: exited with status $status"
+actual="$(printf '%s\n' "$output" | tail -n 1)"
 [ "$actual" = "$expected" ] ||
     fail "a4_main: printed '$actual', expected '$expected'"
 found="$(cat "$WORK_DIR/a4_main-ir"/*.ll | grep -c 'call void @seen_borrow_panic_overlap' || true)"
