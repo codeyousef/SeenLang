@@ -1,7 +1,17 @@
 // Automatic drop (FEL-3118, design 3.2 D1): every exit edge of a scope runs
 // its drops: early return, break, continue and a conditionally moved owner.
 // No manual free; every iteration must leave the allocator at its baseline.
+
 extern "C" fun seen_memory_used_bytes() r: Int64
+
+// The allocator's live byte count (a foreign call, so it needs unsafe).
+fun usedBytes() r: Int64 {
+    var used: Int64 = 0
+    unsafe {
+        used = seen_memory_used_bytes()
+    }
+    return used
+}
 
 class Item {
     var value: Int
@@ -114,27 +124,27 @@ fun main() r: Int {
         conditionalMoveRound(0) + conditionalMoveRound(1)
     let warm = returnsOwner(1)
     checksum = checksum + warm.first.value
-    let baseline = seen_memory_used_bytes()
+    let baseline = usedBytes()
     var iteration = 0
     while iteration < 999 {
         checksum = checksum + earlyReturnRound(iteration)
-        if seen_memory_used_bytes() != baseline {
+        if usedBytes() != baseline {
             println("FAIL: early return did not drop the owners in scope")
             return 1
         }
         let returned = returnsOwner(iteration)
         checksum = checksum + consume(returned)
-        if seen_memory_used_bytes() != baseline {
+        if usedBytes() != baseline {
             println("FAIL: returning an owner dropped or leaked a binding")
             return 2
         }
         checksum = checksum + breakContinueRound(iteration)
-        if seen_memory_used_bytes() != baseline {
+        if usedBytes() != baseline {
             println("FAIL: break or continue skipped a drop")
             return 3
         }
         checksum = checksum + conditionalMoveRound(iteration)
-        if seen_memory_used_bytes() != baseline {
+        if usedBytes() != baseline {
             println("FAIL: a conditionally moved owner was leaked")
             return 4
         }

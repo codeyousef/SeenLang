@@ -1,0 +1,33 @@
+// EXPECT-OUTPUT: checksum=536016
+// Rule A4 with inferred conventions (the rewritten two_mut_elements corpus
+// program): transfer writes both parameters, so they are inferred `ref`,
+// and the call gets one runtime i != j check without any written word.
+class Account(let id: Int, var balance: Int)
+
+fun transfer(from: Account, to: Account, amount: Int) r: Bool {
+    if from.balance < amount {
+        return false
+    }
+    from.balance -= amount
+    to.balance += amount
+    return true
+}
+
+fun main() {
+    let accounts = Array<Account>(5) { i -> Account(i, 100 * (i + 1)) }
+    var ok = 0
+    for round in 0..20 {
+        let a = round % 5
+        let b = (round * 2 + 1) % 5
+        if a != b {
+            if transfer(accounts[a], accounts[b], 35 + round * 7) {
+                ok += 1
+            }
+        }
+    }
+    var total = 0
+    for acct in accounts {
+        total += acct.balance * (acct.id + 1)
+    }
+    println("checksum={total * 100 + ok}")
+}

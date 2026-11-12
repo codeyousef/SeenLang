@@ -1703,14 +1703,13 @@ fun bcCalleeUnmigrated(bc: BorrowCheck, calleeModule: String) r: Bool {
 fun bcLocalCanonical(bc: BorrowCheck, className: String,
     functionName: String) r: String {
 
+    // The registry's spelling (registerSemanticFunction): the class of this
+    // module, even when its name shadows a built-in type.
     if className == "" {
         return semanticCanonicalDeclaration(bc.moduleName, functionName)
     }
-    var owner = bc.registry.resolveTypeBase(bc.moduleName, className)
-    if owner == "" {
-        owner = semanticCanonicalDeclaration(bc.moduleName, className)
-    }
-    return owner + "." + functionName
+    return semanticCanonicalDeclaration(bc.moduleName,
+        className + "." + functionName)
 }
 
 fun bcCalleeFromFunction(bc: BorrowCheck, function: FunctionNode,
@@ -1733,8 +1732,9 @@ fun bcCalleeFromFunction(bc: BorrowCheck, function: FunctionNode,
             callee.parameters.push(bcEffective(bc, canonical, i,
                 parameterConvention(parameter)))
             callee.parameterTypes.push(parameter.paramType.typeName)
-            // The written word, as code generation sees it.
-            if parameterConvention(parameter) == "ref" {
+            // `ref` written or inferred, as code generation marks it
+            // (ir_decl_items.registerFunctionBorrowMetadataIntoStateImpl).
+            if callee.parameters[callee.parameters.length() - 1] == "ref" {
                 callee.declaredRef.push(1)
             } else {
                 callee.declaredRef.push(0)
@@ -1848,10 +1848,9 @@ fun bcCalleeFromRegistryUncached(bc: BorrowCheck, qualified: String,
         callee.declaredParameters.push(declared)
         callee.parameters.push(bcEffective(bc, canonical, i, declared))
         callee.parameterTypes.push(localParameterSpelling(typeList, i))
-        // The written word, which code generation reads from the same
-        // declaration in its module.
-        if bc.registry.callParameterOwnership(bc.moduleName, qualified, i) ==
-            "ref" {
+        // `ref` written or inferred, which code generation marks from the
+        // same declaration in its module.
+        if callee.parameters[callee.parameters.length() - 1] == "ref" {
             callee.declaredRef.push(1)
         } else {
             callee.declaredRef.push(0)
@@ -3125,8 +3124,14 @@ fun bcEvalArgumentWithExpectation(bc: BorrowCheck,
     let exclusive = convention == "ref"
     if bcExpressionIsPlaceKind(argument) and bcPlace(bc, argument) != "" {
         let place = bcPlace(bc, argument)
-        if not exclusive and bcTypeCopy(bc, bcTypeOf(bc, argument)) == 1 {
-            // A Copy value is passed by value: nothing stays borrowed.
+        let argumentType = bcTypeOf(bc, argument)
+        if (not exclusive and bcTypeCopy(bc, argumentType) == 1) or
+            bcTypeIsLink(argumentType) {
+            // A Copy value is passed by value: nothing stays borrowed. A
+            // `Link<T>` is a Copy value too, and a write through it is
+            // checked when the program runs (L3), so even a `ref` link
+            // parameter holds no static borrow: passing one link twice is
+            // not an overlap.
             bcEvalPlace(bc, argument, 0, "", text, false, 0)
             return
         }
@@ -3203,19 +3208,25 @@ fun bcMethodNameRefEverywhere(bc: BorrowCheck, method: String,
                         function.params[0].name == "self") {
                     return false
                 }
+                // Written word, else the inferred one, as code generation
+                // marks it (ir_decl_items.registerMethodNameRefMarkersImpl).
+                let methodCanonical = semanticCanonicalDeclaration(
+                    bc.moduleName, classNode.name + "." + function.name)
                 var k = 0
                 while k < positions.length() {
                     let position = positions[k]
                     if position == "this" {
-                        if function.isStatic or
-                            functionReceiverConvention(function) != "ref" {
+                        if function.isStatic or conventionForReceiver(
+                            methodCanonical,
+                            functionReceiverConvention(function)) != "ref" {
                             return false
                         }
                     } else {
                         let index = bcParseInt(position)
                         if index >= function.params.length() or
-                            parameterConvention(function.params[index]) !=
-                                "ref" {
+                            conventionForParameter(methodCanonical, index,
+                                parameterConvention(
+                                    function.params[index])) != "ref" {
                             return false
                         }
                     }
@@ -3304,13 +3315,32 @@ fun bcGuardedElementPairs(bc: BorrowCheck, expression: ParserExpressionNode,
     return pairs
 }
 
+// True when a held place text is the guarded one, or (for a receiver whose
+// borrow is narrowed to the fields the method touches, E9) a field of it:
+// the runtime check compares the element indexes, which covers every field.
+fun bcHoldMatchesGuard(hold: String, guard: String) r: Bool {
+    if hold == guard { return true }
+    return hold.startsWith("receiver ") and guard.startsWith("receiver ") and
+        hold.startsWith(guard + ".")
+}
+
 fun bcPairGuarded(guarded: Array<String>, first: String, second: String)
     r: Bool {
 
     var k = 0
     while k < guarded.length() {
-        if guarded[k] == first + "\n" + second or
-            guarded[k] == second + "\n" + first { return true }
+        let separator = guarded[k].indexOf("\n", 0)
+        if separator > 0 {
+            let left = guarded[k].substring(0, separator)
+            let right = guarded[k].substring(separator + 1,
+                guarded[k].length())
+            if (bcHoldMatchesGuard(first, left) and
+                bcHoldMatchesGuard(second, right)) or
+                (bcHoldMatchesGuard(first, right) and
+                    bcHoldMatchesGuard(second, left)) {
+                return true
+            }
+        }
         k = k + 1
     }
     return false
@@ -4862,7 +4892,8 @@ fun bcCheckFunction(bc: BorrowCheck, function: FunctionNode,
                 className)
         }
         if ownerClass != "" {
-            bc.functionCanonical = bc.ownerCanonical + "." + functionName
+            bc.functionCanonical = semanticCanonicalDeclaration(
+                bc.moduleName, ownerClass + "." + functionName)
         }
     }
     bc.hasReceiver = className != "" and not function.isStatic

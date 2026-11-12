@@ -1,63 +1,55 @@
 // SAFE: doubly linked list with removal from the middle and traversal in
-// both directions.
-class DNode {
-    var value: Int
-    var prev: DNode
-    var next: DNode
-}
+// both directions. A Pool owns the nodes; prev/next are checked links.
+// Conventions and @linkable inferred (safety-ergonomics.md); class header and
+// field defaults.
+// Adapted to the milestone C compiler: @linkable and link(...) written out
+// (inference of both is not implemented yet) and type annotations added
+// where the checker asks for them.
+import collections.pool.{Pool}
+
+@linkable
+class DNode(let value: Int, var prev: Link<DNode>?, var next: Link<DNode>? = null)
 
 class DList {
-    var head: DNode
-    var tail: DNode
-    var len: Int
+    var nodes: Pool<DNode> = Pool<DNode>.new()
+    var head: Link<DNode>? = null
+    var tail: Link<DNode>? = null
+    var len: Int = 0
 
-    fun pushBack(value: Int) r: DNode {
-        let node = DNode{value: value, prev: this.tail, next: null}
-        if this.tail == null {
-            this.head = node
-        } else {
-            this.tail.next = node
-        }
+    fun pushBack(value: Int) r: Link<DNode> {
+        let node = this.nodes.add(DNode(value, this.tail))
+        if let t = this.tail { t.next = node } else { this.head = node }
         this.tail = node
-        this.len = this.len + 1
+        this.len += 1
         return node
     }
 
-    fun unlink(node: DNode) r: Int {
-        if node.prev == null {
-            this.head = node.next
-        } else {
-            node.prev.next = node.next
-        }
-        if node.next == null {
-            this.tail = node.prev
-        } else {
-            node.next.prev = node.prev
-        }
-        this.len = this.len - 1
-        let value = node.value
-        node.free()
+    fun unlink(node: Link<DNode>) r: Int {
+        let prev: Link<DNode>? = node.prev
+        let next: Link<DNode>? = node.next
+        if let p = prev { p.next = next } else { this.head = next }
+        if let n = next { n.prev = prev } else { this.tail = prev }
+        this.len -= 1
+        let value: Int = node.value
+        this.nodes.destroy(node)
         return value
     }
 }
 
-fun main() r: Int {
-    let list = DList{head: null, tail: null, len: 0}
-    var i = 1
-    while i <= 9 {
+fun main() {
+    let list = DList()
+    for i in 1..10 {
         list.pushBack(i)
-        i = i + 1
     }
     var removed = 0
     var cur = list.head
     while cur != null {
-        let next = cur.next
+        let next: Link<DNode>? = cur.next
         if cur.value % 3 == 0 {
-            removed = removed + list.unlink(cur)
+            removed += list.unlink(cur)
         }
         cur = next
     }
-
     var forward = 0
     cur = list.head
     while cur != null {
@@ -71,12 +63,4 @@ fun main() r: Int {
         cur = cur.prev
     }
     println("checksum={forward * 1000003 + backward + removed * list.len}")
-    cur = list.head
-    while cur != null {
-        let next = cur.next
-        cur.free()
-        cur = next
-    }
-    list.free()
-    return 0
 }

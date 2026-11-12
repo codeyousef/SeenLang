@@ -393,6 +393,21 @@ void seen_arr_push_ptr(SeenArray* arr, void* p);
 // Clear array (reset length to 0 without freeing buffer)
 void seen_arr_clear(SeenArray* arr);
 
+// Relocation primitives: insert/remove shift elements by memmove; truncate
+// forgets the tail; drop_range drops a tail in automatic-drop programs.
+void seen_arr_insert_i64(SeenArray* arr, int64_t idx, int64_t val);
+void seen_arr_insert_f64(SeenArray* arr, int64_t idx, double val);
+void seen_arr_insert_str(SeenArray* arr, int64_t idx, SeenString s);
+int64_t seen_arr_remove_at_i64(SeenArray* arr, int64_t idx);
+double seen_arr_remove_at_f64(SeenArray* arr, int64_t idx);
+SeenString seen_arr_remove_at_str(SeenArray* arr, int64_t idx);
+void seen_arr_truncate(SeenArray* arr, int64_t new_len);
+void seen_arr_reserve(SeenArray* arr, int64_t additional);
+int64_t seen_arr_try_reserve(SeenArray* arr, int64_t additional);
+void seen_arr_drop_range(SeenArray* arr, int64_t from, void (*drop_value)(int64_t));
+SeenArray* seen_arr_take(SeenArray* arr);
+void seen_arr_forget_at(SeenArray* arr, int64_t idx);
+
 // Release array backing storage while keeping the array handle usable.
 void seen_arr_release(SeenArray* arr);
 void seen_arr_release_i64(SeenArray* arr);

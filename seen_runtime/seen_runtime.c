@@ -232,6 +232,11 @@ typedef struct PoolSlab {
 } PoolSlab;
 
 _Static_assert(sizeof(PoolSlab) <= POOL_SLAB_HEADER, "pool slab header size");
+/* Slots start POOL_SLAB_HEADER bytes into a slab aligned to its size and are
+ * packed at the slot size, so every class whose slot size is a multiple of 16
+ * hands out 16-byte-aligned slots. A request of 16k bytes always maps to such
+ * a class; classes with vector fields rely on it. */
+_Static_assert(POOL_SLAB_HEADER % 16 == 0, "pool slots keep 16-byte alignment");
 
 // Slabs with at least one available slot, per class. A full slab is unlinked
 // and comes back to the head of its list on the first release into it.
@@ -517,7 +522,11 @@ static void *seen_pool_alloc_observed(int64_t size) {
 void *seen_pool_alloc(int64_t size) {
     if (__builtin_expect(seen_route_target_tls != NULL, 0)) {
         /* Inside a routed region: bump-allocate from it (design rule R1). */
-        void *routed = seen_route_alloc(seen_route_target_tls, size, 8);
+        /* Same alignment the heap pool gives: a size that is a multiple of
+         * 16 (any class with a 16-byte-aligned field, e.g. <4 x float>,
+         * is padded to one) gets a 16-byte aligned block, others 8. */
+        void *routed = seen_route_alloc(seen_route_target_tls, size,
+            (size & 15) == 0 ? 16 : 8);
         if (!routed) seen_oom_abort("pool allocation in region", size > 0 ? size : 1);
         return routed;
     }
@@ -4110,6 +4119,195 @@ SeenString seen_arr_pop_str(SeenArray* arr) {
 // Clear array (reset length to 0 without freeing buffer — reuse allocation)
 void seen_arr_clear(SeenArray* arr) {
     if (arr) arr->len = 0;
+}
+
+// ---- relocation primitives (Array.insert, remove(i), truncate, reserve,
+// tryReserve, drain). Elements move by memmove: a move is a bit copy, so no
+// element is duplicated or dropped here. Dropping is the caller's business
+// (seen_arr_drop_range) and happens only in automatic-drop programs.
+
+// Grow the buffer so it holds at least `needed` elements. Returns 1 on
+// success, 0 when the size overflows or the allocation fails and
+// `may_fail` is set (the array is then unchanged).
+static int seen_arr_grow_to(SeenArray* arr, int64_t needed, int may_fail,
+    const char* context) {
+    if (arr->element_size <= 0) arr->element_size = (int64_t)sizeof(int64_t);
+    if (needed <= arr->cap) return 1;
+    int64_t new_cap = arr->cap < 8 ? 8 : arr->cap;
+    while (new_cap < needed) {
+        if (new_cap > INT64_MAX / 2) { new_cap = needed; break; }
+        new_cap *= 2;
+    }
+    if (new_cap > INT64_MAX / arr->element_size) {
+        if (may_fail) return 0;
+        seen_oom_abort(context, new_cap);
+    }
+    size_t old_sz = (size_t)arr->cap * (size_t)arr->element_size;
+    size_t new_sz = (size_t)new_cap * (size_t)arr->element_size;
+    if (may_fail) {
+        void* p = seen_array_buffer_try_realloc(arr, (int64_t)old_sz,
+            (int64_t)new_sz);
+        if (!p) return 0;
+        arr->data = p;
+    } else {
+        arr->data = seen_aligned_realloc_array(arr, old_sz, new_sz, new_cap,
+            context);
+    }
+    arr->cap = new_cap;
+    return 1;
+}
+
+// Open a gap of one element at idx (0 <= idx <= len) and return its address.
+static char* seen_arr_open_gap(SeenArray* arr, int64_t idx,
+    const char* context) {
+    if (!arr) { fprintf(stderr, "%s: NULL array\n", context); abort(); }
+    if (idx < 0 || idx > arr->len) seen_bounds_fail(idx, arr->len, context, 0);
+    if (arr->len == INT64_MAX) seen_oom_abort(context, arr->len);
+    seen_arr_grow_to(arr, arr->len + 1, 0, context);
+    char* base = (char*)arr->data;
+    size_t es = (size_t)arr->element_size;
+    memmove(base + ((size_t)idx + 1) * es, base + (size_t)idx * es,
+        (size_t)(arr->len - idx) * es);
+    arr->len++;
+    return base + (size_t)idx * es;
+}
+
+void seen_arr_insert_i64(SeenArray* arr, int64_t idx, int64_t val) {
+    char* slot = seen_arr_open_gap(arr, idx, "Array.insert");
+    if (arr->element_size == (int64_t)sizeof(int64_t)) {
+        memcpy(slot, &val, sizeof(int64_t));
+    } else if (val != 0) {
+        // Inline struct element: val points at the value to copy in.
+        memcpy(slot, (void*)(intptr_t)val, (size_t)arr->element_size);
+    } else {
+        memset(slot, 0, (size_t)arr->element_size);
+    }
+}
+
+void seen_arr_insert_f64(SeenArray* arr, int64_t idx, double val) {
+    char* slot = seen_arr_open_gap(arr, idx, "Array.insert");
+    memcpy(slot, &val, sizeof(double));
+}
+
+void seen_arr_insert_str(SeenArray* arr, int64_t idx, SeenString s) {
+    char* slot = seen_arr_open_gap(arr, idx, "Array.insert");
+    memcpy(slot, &s, sizeof(SeenString));
+}
+
+// Close the gap at idx (0 <= idx < len); the removed element was copied out
+// by the caller first.
+static void seen_arr_close_gap(SeenArray* arr, int64_t idx) {
+    char* base = (char*)arr->data;
+    size_t es = (size_t)arr->element_size;
+    memmove(base + (size_t)idx * es, base + ((size_t)idx + 1) * es,
+        (size_t)(arr->len - idx - 1) * es);
+    arr->len--;
+}
+
+int64_t seen_arr_remove_at_i64(SeenArray* arr, int64_t idx) {
+    if (!arr || idx < 0 || idx >= arr->len) {
+        seen_bounds_fail(idx, arr ? arr->len : 0, "Array.remove", 0);
+    }
+    int64_t val = 0;
+    memcpy(&val, (char*)arr->data + (size_t)idx * (size_t)arr->element_size,
+        sizeof(int64_t));
+    seen_arr_close_gap(arr, idx);
+    return val;
+}
+
+double seen_arr_remove_at_f64(SeenArray* arr, int64_t idx) {
+    int64_t bits = seen_arr_remove_at_i64(arr, idx);
+    double val;
+    memcpy(&val, &bits, sizeof(double));
+    return val;
+}
+
+SeenString seen_arr_remove_at_str(SeenArray* arr, int64_t idx) {
+    if (!arr || idx < 0 || idx >= arr->len) {
+        seen_bounds_fail(idx, arr ? arr->len : 0, "Array.remove", 0);
+    }
+    SeenString val;
+    memcpy(&val, (char*)arr->data + (size_t)idx * sizeof(SeenString),
+        sizeof(SeenString));
+    seen_arr_close_gap(arr, idx);
+    return val;
+}
+
+// Shorten to new_len elements (no-op when new_len >= len). The elements
+// past new_len are forgotten; automatic drop drops them first through
+// seen_arr_drop_range.
+void seen_arr_truncate(SeenArray* arr, int64_t new_len) {
+    if (!arr) return;
+    if (new_len < 0) new_len = 0;
+    if (new_len < arr->len) arr->len = new_len;
+}
+
+void seen_arr_reserve(SeenArray* arr, int64_t additional) {
+    if (!arr || additional <= 0) return;
+    if (arr->len > INT64_MAX - additional) seen_oom_abort("Array.reserve", additional);
+    seen_arr_grow_to(arr, arr->len + additional, 0, "Array.reserve");
+}
+
+// 1 when the capacity now covers len + additional, 0 when the request
+// cannot be met (the array is unchanged).
+int64_t seen_arr_try_reserve(SeenArray* arr, int64_t additional) {
+    if (!arr) return 0;
+    if (additional <= 0) return 1;
+    if (arr->len > INT64_MAX - additional) return 0;
+    return seen_arr_grow_to(arr, arr->len + additional, 1, "Array.tryReserve");
+}
+
+// Automatic drop: drop the elements at from..len-1, in ascending order,
+// and zero their slots. 8-byte handle elements go through drop_value (a
+// type's drop glue); String elements (16 bytes) release their count. Any
+// other element width holds no owned handles.
+void seen_arr_drop_range(SeenArray* arr, int64_t from,
+    void (*drop_value)(int64_t)) {
+    if (!arr || !arr->data) return;
+    if (from < 0) from = 0;
+    if (arr->element_size == (int64_t)sizeof(int64_t) && drop_value) {
+        int64_t* data = (int64_t*)arr->data;
+        for (int64_t i = from; i < arr->len; i++) {
+            int64_t v = data[i];
+            data[i] = 0;
+            if (v) drop_value(v);
+        }
+    } else if (arr->element_size == (int64_t)sizeof(SeenString) && !drop_value) {
+        SeenString* data = (SeenString*)arr->data;
+        for (int64_t i = from; i < arr->len; i++) {
+            SeenString s = data[i];
+            data[i].len = 0;
+            data[i].data = NULL;
+            seen_str_release(s);
+        }
+    }
+}
+
+// Array.drain(): a new array takes the elements and the buffer; the
+// receiver is left empty and usable (its next push allocates afresh).
+SeenArray* seen_arr_take(SeenArray* arr) {
+    SeenArray* out = (SeenArray*)seen_value_try_malloc(sizeof(SeenArray));
+    if (!out) seen_oom_abort("Array.drain header", sizeof(SeenArray));
+    if (!arr) {
+        out->len = 0;
+        out->cap = 0;
+        out->element_size = (int64_t)sizeof(int64_t);
+        out->data = NULL;
+        return out;
+    }
+    *out = *arr;
+    arr->len = 0;
+    arr->cap = 0;
+    arr->data = NULL;
+    return out;
+}
+
+// Drain iteration: the loop variable now owns element idx, so its slot is
+// cleared (only 8-byte handle slots hold owners).
+void seen_arr_forget_at(SeenArray* arr, int64_t idx) {
+    if (!arr || !arr->data || idx < 0 || idx >= arr->len) return;
+    if (arr->element_size != (int64_t)sizeof(int64_t)) return;
+    ((int64_t*)arr->data)[idx] = 0;
 }
 
 void seen_arr_release(SeenArray* arr) {
@@ -11489,30 +11687,17 @@ void HashMap_free_str(void* mapPtr) {
         sizeof(SeenString), sizeof(int64_t), sizeof(SeenHashMapStr));
 }
 
-/* Automatic drop of a compiler-owned HashMap<K, V> (FEL-3118). Every map
- * variant shares the SeenHashMap header layout { keys, values, states,
- * capacity, length, tombstones }. key_size/value_size are 8 or 16 (String).
- * drop_value, when given, is the value type's drop glue and is called for
- * every occupied slot of an 8-byte value column. */
-void seen_hashmap_release(void* mapPtr, int64_t key_size,
-    int64_t value_size, void (*drop_value)(int64_t)) {
+/* Automatic drop (FEL-3118): call the value type's drop glue for every
+ * occupied slot of a HashMap with 8-byte values. Every map variant shares the
+ * SeenHashMap header layout { keys, values, states, capacity, ... }. The map
+ * itself is then released by its HashMap_free* destroy function. */
+void seen_hashmap_drop_values(void* mapPtr, void (*drop_value)(int64_t)) {
     SeenHashMap* map = (SeenHashMap*)mapPtr;
-    if (!map) return;
-    if ((key_size != 8 && key_size != 16) ||
-        (value_size != 8 && value_size != 16)) {
-        fputs("seen_hashmap_release: invalid map geometry\n", stderr);
-        abort();
+    if (!map || !drop_value || !map->values || !map->states) return;
+    int64_t* values = (int64_t*)map->values;
+    for (int64_t i = 0; i < map->capacity; i++) {
+        if (map->states[i] == 1) drop_value(values[i]);
     }
-    if (drop_value && value_size == 8) {
-        int64_t* values = (int64_t*)map->values;
-        for (int64_t i = 0; i < map->capacity; i++) {
-            if (map->states[i] == 1) drop_value(values[i]);
-        }
-    }
-    /* The header is a pool owner slot (or region memory): hashmap_destroy
-     * releases slot and table together, and nothing inside a region. */
-    hashmap_destroy(map, map->keys, map->values, map->states, map->capacity,
-        (size_t)key_size, (size_t)value_size, sizeof(SeenHashMap));
 }
 
 void* HashMap_new_str(void) {
@@ -15902,73 +16087,34 @@ int main(int argc, char** argv) {
 }
 #endif
 
-/* Automatic drop (FEL-3118) of the runtime-native collections. The value
- * column is walked only for 8-byte values and only when drop_value (the
- * value type's compiler drop glue) is given; storage and header are then
- * released with the exact sizes they were reserved with. */
-void seen_vec_release(void* vecPtr, int64_t elem_size,
-    void (*drop_value)(int64_t)) {
+/* Automatic drop (FEL-3118) of the runtime-native collections: call the
+ * element type's drop glue for every stored 8-byte element. The container
+ * is then released by its Vec_free* / BTreeMap_free* / LinkedList_free*
+ * destroy function (which never frees the elements themselves). */
+void seen_vec_drop_values(void* vecPtr, void (*drop_value)(int64_t)) {
     SeenVec* vec = (SeenVec*)vecPtr;
-    if (!vec) return;
-    if (elem_size != 8 && elem_size != 16) {
-        fputs("seen_vec_release: invalid element size\n", stderr);
-        abort();
-    }
-    if (vec->data) {
-        if (drop_value && elem_size == 8) {
-            for (int64_t i = 0; i < vec->length; i++) drop_value(vec->data[i]);
-        }
-        seen_runtime_free_budgeted(vec->data,
-            Vec_checked_bytes(vec->capacity, elem_size, "seen_vec_release"));
-    }
-    seen_runtime_free_budgeted(vec, (int64_t)sizeof(SeenVec));
+    if (!vec || !drop_value || !vec->data) return;
+    for (int64_t i = 0; i < vec->length; i++) drop_value(vec->data[i]);
 }
 
-void seen_btreemap_release(void* mapPtr, int64_t entry_size,
+void seen_btreemap_drop_values(void* mapPtr, int64_t entry_size,
     int64_t value_offset, void (*drop_value)(int64_t)) {
     SeenBTreeMap* map = (SeenBTreeMap*)mapPtr;
-    if (!map) return;
-    if (entry_size != 16 && entry_size != 24 && entry_size != 32) {
-        fputs("seen_btreemap_release: invalid entry size\n", stderr);
+    if (!map || !drop_value || !map->entries) return;
+    if (entry_size <= 0 || value_offset < 0 || value_offset + 8 > entry_size) {
+        fputs("seen_btreemap_drop_values: invalid entry geometry\n", stderr);
         abort();
     }
     char* entries = (char*)map->entries;
-    if (entries) {
-        if (drop_value && value_offset >= 0 &&
-            value_offset + 8 <= entry_size) {
-            for (int64_t i = 0; i < map->length; i++) {
-                drop_value(*(int64_t*)(entries + i * entry_size + value_offset));
-            }
-        }
-        seen_runtime_free_budgeted(entries, BTreeMap_checked_bytes(
-            map->capacity, entry_size, "seen_btreemap_release"));
+    for (int64_t i = 0; i < map->length; i++) {
+        drop_value(*(int64_t*)(entries + i * entry_size + value_offset));
     }
-    seen_runtime_free_budgeted(map, (int64_t)sizeof(SeenBTreeMap));
 }
 
-void seen_linkedlist_release(void* llPtr, int64_t value_size,
-    void (*drop_value)(int64_t)) {
-    if (!llPtr) return;
-    if (value_size == 16) {
-        SeenLinkedListStr* ll = (SeenLinkedListStr*)llPtr;
-        LLNodeStr* cur = ll->head;
-        while (cur) {
-            LLNodeStr* next = cur->next;
-            seen_runtime_free_budgeted(cur, (int64_t)sizeof(LLNodeStr));
-            cur = next;
-        }
-        seen_runtime_free_budgeted(ll, (int64_t)sizeof(SeenLinkedListStr));
-        return;
-    }
+void seen_linkedlist_drop_values(void* llPtr, void (*drop_value)(int64_t)) {
     SeenLinkedList* ll = (SeenLinkedList*)llPtr;
-    LLNode* cur = ll->head;
-    while (cur) {
-        LLNode* next = cur->next;
-        if (drop_value) drop_value(cur->value);
-        seen_runtime_free_budgeted(cur, (int64_t)sizeof(LLNode));
-        cur = next;
-    }
-    seen_runtime_free_budgeted(ll, (int64_t)sizeof(SeenLinkedList));
+    if (!ll || !drop_value) return;
+    for (LLNode* cur = ll->head; cur; cur = cur->next) drop_value(cur->value);
 }
 
 // Keep allocation notification macros private to this translation unit.

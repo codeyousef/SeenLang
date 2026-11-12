@@ -54,6 +54,10 @@ if grep -rEn '@(receiver|return)_convention' \
         "$ROOT_DIR/compiler_seen/src" "$ROOT_DIR/seen_std/src" >&2
     fail "interim convention decorators in compiler or stdlib sources"
 fi
+for lang in en ar; do
+    [ -f "$ROOT_DIR/tests/syntax/if_let/if_let_$lang.seen" ] ||
+        fail "missing $lang if let fixture"
+done
 for lang in en ar es ja ru zh; do
     [ -f "$ROOT_DIR/tests/syntax/extensions/extensions_$lang.seen" ] ||
         fail "missing $lang extension fixture"
@@ -93,9 +97,17 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Diagnostics are ANSI-coloured and the compiler has no switch for that, so
+# strip colour before anything greps the output.
 run_compiler() {
+    local status
+    set +e
     timeout --foreground --kill-after=10s 600s \
-        bash "$ATTESTED_SEEN" "$COMPILER" "$@"
+        bash "$ATTESTED_SEEN" "$COMPILER" "$@" 2>&1 |
+        sed -u 's/\x1b\[[0-9;]*m//g'
+    status=${PIPESTATUS[0]}
+    set -e
+    return "$status"
 }
 
 # check_ok <fixture> <language>: the fixture passes `seen check` and its
@@ -113,32 +125,38 @@ check_ok() {
     fi
 }
 
-# expect_shape <fixture> <function> <text>...: the parser trace line of
-# <function> contains every <text>.
+# expect_shape <fixture> <function> <text>...: one parser trace line of
+# <function> contains every <text>. A function can have several lines (full
+# parse, declaration pass, and receiver-generics after the end-of-parse
+# resolution of implicit receiver type parameters).
 expect_shape() {
     local fixture=$1 function=$2
     shift 2
-    local line
-    line="$(grep -F "[trace:parser]" "$WORK_DIR/$fixture.trace" |
-        grep -F " name=$function " | head -n 1 || true)"
-    [ -n "$line" ] || fail "$fixture: no parser trace for $function"
-    local text
-    for text in "$@"; do
-        case "$line" in
-            *"$text"*) ;;
-            *) fail "$fixture: $function lacks '$text' in: $line" ;;
-        esac
-    done
+    local lines line text matched
+    lines="$(grep -F "[trace:parser]" "$WORK_DIR/$fixture.trace" |
+        grep -F " name=$function " || true)"
+    [ -n "$lines" ] || fail "$fixture: no parser trace for $function"
+    while IFS= read -r line; do
+        matched=1
+        for text in "$@"; do
+            case "$line" in
+                *"$text"*) ;;
+                *) matched=0; break ;;
+            esac
+        done
+        [ "$matched" -eq 1 ] && return 0
+    done <<< "$lines"
+    fail "$fixture: no trace line of $function has all of: $* (lines: $lines)"
 }
 
-# reject_shape <fixture> <function> <text>: the trace line must not contain it.
+# reject_shape <fixture> <function> <text>: no trace line of it contains it.
 reject_shape() {
     local fixture=$1 function=$2 text=$3
-    local line
-    line="$(grep -F "[trace:parser]" "$WORK_DIR/$fixture.trace" |
-        grep -F " name=$function " | head -n 1 || true)"
-    [ -n "$line" ] || fail "$fixture: no parser trace for $function"
-    case "$line" in
+    local lines
+    lines="$(grep -F "[trace:parser]" "$WORK_DIR/$fixture.trace" |
+        grep -F " name=$function " || true)"
+    [ -n "$lines" ] || fail "$fixture: no parser trace for $function"
+    case "$lines" in
         *"$text"*) fail "$fixture: $function unexpectedly has '$text'" ;;
     esac
 }
@@ -238,6 +256,20 @@ grep -Fq 'did you mean `User`?' \
     "$WORK_DIR/extension_type_parameter_typo.trace" ||
     fail "misspelt receiver type warning has no suggestion"
 
+# Statement-level `if let` is an IfLet and keeps the statement after it.
+for lang in en ar; do
+    fixture="if_let_$lang"
+    log="$WORK_DIR/$fixture.run.log"
+    run_compiler compile "$ROOT_DIR/tests/syntax/if_let/$fixture.seen" \
+        "$WORK_DIR/$fixture" --language "$lang" --fast --no-cache --jobs 1 \
+        --opt-jobs 1 >"$log" 2>&1 ||
+        { sed -n '1,60p' "$log" >&2; fail "$fixture compile"; }
+    timeout --foreground --kill-after=5s 60s "$WORK_DIR/$fixture" \
+        >>"$log" 2>&1 || { sed -n '1,60p' "$log" >&2; fail "$fixture run"; }
+    grep -Fxq "PASS: statement-level if let ($lang)" "$log" ||
+        fail "$fixture result"
+done
+
 # Scripts without ASCII capitals: struct literals are recognised by shape,
 # and every spelling of null is the null literal.
 NONLATIN="$ROOT_DIR/tests/syntax/nonlatin"
@@ -271,8 +303,15 @@ for source in "$INVALID"/*.seen; do
         { sed -n '1,30p' "$log" >&2; fail "$name: expected $code"; }
     grep -Fq "$(basename "$source"):" "$log" ||
         fail "$name: diagnostic has no source position"
+    # Optional third header line `// at: LINE:COLUMN` pins the position;
+    # columns count characters in every script.
+    at="$(sed -n '3s|^// at: ||p' "$source")"
+    if [ -n "$at" ]; then
+        grep -Fq "$(basename "$source"):$at" "$log" ||
+            { grep -F -- '-->' "$log" >&2; fail "$name: expected position $at"; }
+    fi
     negatives=$((negatives + 1))
 done
-[ "$negatives" -ge 10 ] || fail "expected at least 10 negative fixtures"
+[ "$negatives" -ge 12 ] || fail "expected at least 12 negative fixtures"
 
 echo "PASS: safety syntax parses in six languages with the documented AST"

@@ -1,23 +1,20 @@
-// SAFE: self-referential struct. The cursor owns its words and also holds
-// references to two of them (the current word and the longest word so far).
-class Word {
-    var text: String
-    var hits: Int
-}
+// SAFE: self-referential object. The cursor owns its words and holds checked
+// links to two of them. Conventions and @linkable inferred
+// (safety-ergonomics.md); class headers with defaults.
+// Adapted to the milestone C compiler: @linkable and link(...) written out
+// (inference of both is not implemented yet) and type annotations added
+// where the checker asks for them.
+@linkable
+class Word(let text: String, var hits: Int = 0)
 
-class Cursor {
-    var words: Array<Word>
-    var index: Int
-    var current: Word
-    var longest: Word
-
+class Cursor(var words: Array<Word>, var index: Int, var current: Link<Word>, var longest: Link<Word>) {
     fun advance() r: Bool {
         if this.index + 1 >= this.words.length() {
             return false
         }
-        this.index = this.index + 1
-        this.current = this.words[this.index]
-        this.current.hits = this.current.hits + 1
+        this.index += 1
+        this.current = link(this.words[this.index])
+        this.current.hits += 1
         if this.current.text.length() > this.longest.text.length() {
             this.longest = this.current
         }
@@ -26,40 +23,26 @@ class Cursor {
 }
 
 fun makeCursor() r: Cursor {
-    let words = Array<Word>()
-    words.push(Word{text: "a", hits: 0})
-    words.push(Word{text: "graph", hits: 0})
-    words.push(Word{text: "of", hits: 0})
-    words.push(Word{text: "references", hits: 0})
-    words.push(Word{text: "works", hits: 0})
-    let first = words[0]
-    first.hits = 1
-    return Cursor{words: words, index: 0, current: first, longest: first}
+    let words = [Word("a"), Word("graph"), Word("of"), Word("references"), Word("works")]
+    words[0].hits = 1
+    let first: Link<Word> = link(words[0])
+    return Cursor(words, 0, first, first)
 }
 
-fun main() r: Int {
+fun main() {
     let cursor = makeCursor()
     var steps = 0
     while cursor.advance() {
-        steps = steps + 1
-        // The owner keeps growing while references into it are held.
-        cursor.words.push(Word{text: "x", hits: 0})
+        steps += 1
+        cursor.words.push(Word("x"))
         if steps >= 6 {
             break
         }
     }
-    cursor.longest.hits = cursor.longest.hits + 100
+    cursor.longest.hits += 100
     var total = 0
-    var i = 0
-    while i < cursor.words.length() {
-        total = total + cursor.words[i].hits * (i + 1)
-        i = i + 1
+    for i in 0..cursor.words.length() {
+        total += cursor.words[i].hits * (i + 1)
     }
     println("checksum={total * 1000 + cursor.longest.text.length() * 10 + cursor.current.text.length()}")
-    for w in cursor.words {
-        w.free()
-    }
-    cursor.words.free()
-    cursor.free()
-    return 0
 }

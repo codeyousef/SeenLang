@@ -1,7 +1,17 @@
 // Automatic drop (FEL-3118) for generic class instances, Option payloads and
 // boxes, and a user generic with Result's layout. No manual free: every round
 // must leave the allocator exactly at its baseline.
+
 extern "C" fun seen_memory_used_bytes() r: Int64
+
+// The allocator's live byte count (a foreign call, so it needs unsafe).
+fun usedBytes() r: Int64 {
+    var used: Int64 = 0
+    unsafe {
+        used = seen_memory_used_bytes()
+    }
+    return used
+}
 
 class Leaf {
     var value: Int
@@ -87,16 +97,16 @@ fun optionsRound(seed: Int) r: Int {
 
 fun main() r: Int {
     var checksum = genericsRound(1) + optionsRound(1)
-    let baseline = seen_memory_used_bytes()
+    let baseline = usedBytes()
     var iteration = 0
     while iteration < 1000 {
         checksum = checksum + genericsRound(iteration)
-        if seen_memory_used_bytes() != baseline {
+        if usedBytes() != baseline {
             println("FAIL: generic class instances were not dropped")
             return 1
         }
         checksum = checksum + optionsRound(iteration)
-        if seen_memory_used_bytes() != baseline {
+        if usedBytes() != baseline {
             println("FAIL: Option payloads or boxes were not dropped")
             return 2
         }

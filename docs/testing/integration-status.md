@@ -107,6 +107,66 @@ e2e: the run inside the focused-regression scope was killed (exit 137) when
 the e2e runner opened its own 16 GiB memory scope; e2e is run on its own
 instead (see milestone C).
 
+### Milestone C (quick build of snapshot ac6d24cc)
+
+Compiler built (738 s). Quick Stage-1 acceptance passed the FEL-1547/1548
+graph and Option layout checks, then failed at
+seen_safety_mode_contract: seen_std/src/memory/allocation.seen fails the
+unsafe rules (E_UNSAFE_REQUIRED at lines 52, 86, 115, 122, 126; module
+taken off the list by stdlib only). Owner: unsafe.
+
+Contracts with the milestone C compiler (snapshot predates the null-check
+reorder, the drop/inference fix e9f3ef4c and foundation 0df38121):
+
+| Contract | Result | Owner / cause |
+|---|---|---|
+| seen_safety_mode_contract | FAIL | memory/allocation.seen unsafe (unsafe) |
+| seen_safety_ownership_contract | FAIL | partial_move_branch.seen moves a String field; String is a value type (E6) now (ownership: use a class field) |
+| seen_safety_borrow_contract | FAIL | still greps seen_runtime.c for the overlap panic (borrow) |
+| seen_safety_inference_contract | FAIL (abort) | accessor_results.seen prints 104 then "Seen pool release size class mismatch": inferred borrowed result dropped as an owner (drop) |
+| seen_unsafe_enforcement | FAIL | memory/allocation.seen (unsafe) |
+| seen_safety_defaults_contract | FAIL | null_index SIGTRAP; fixed by the null-check reorder after this snapshot |
+| seen_float_strict_contract | PASS | |
+| seen_bounds_default_contract | PASS | |
+| seen_auto_drop_contract | PASS | |
+| seen_string_value_contract | FAIL | drop_probe.seen calls extern seen_memory_used_bytes outside unsafe (values: @safe on the pointer-free extern) |
+| seen_link_contract | PASS | |
+| seen_safety_region_contract | FAIL | tests/memory/test_region_baseline.seen calls seen_region_scope_depth / seen_memory_used_bytes outside unsafe (regions) |
+| seen_safety_syntax_contract | FAIL | extensions_en: trace of Box_get lacks 'generics=[ T ]' (parser) |
+| seen_concise_syntax_contract | PASS | |
+| seen_owned_resource_contract | PASS | |
+| seen_runtime_containers_contract | PASS | |
+| seen_link_runtime_abi | PASS | |
+| seen_safety_migration_release_gate | FAIL (expected) | 746 listed modules, list section, SEEN_INTERNAL_MIGRATION_CHECK |
+
+Pass: 8 of 17 (gate excluded).
+
+Safety corpus (old sources, before corpus 31ef2d41): bugs 23 rejected /
+2 trapped / 2 undetected, but 11 controls rejected; safe 0 of 10. The
+corpus branch's own run of the rewritten sources on this compiler (834b0c03)
+measures bugs 21 rejected / 3 trapped / 1 undetected (int_overflow) /
+1 NOBUG, 24 of 27 controls passing, safe 2 of 10.
+
+e2e (milestone C compiler, run as its own focused regression under
+safe_rebuild): TOTAL 66 passed, 0 failed, 0 skipped (six languages).
+
+### Verify tier
+
+First attempt (tip ec96fa53): stopped in the verify-tier prebuild gates
+(15 s), before any compile. `check_codegen_abi_boundaries.py` reported
+14 errors, fixed here:
+
+- StatementNode.bindingKind (parser df4036cc) missing from the codegen
+  known-struct tables (5 sites): 7b8b16cd.
+- Driver locals initialised with a string literal need `: String` (old
+  bootstrap may lower them as i64): nulls 1e4ed530 (5), foundation
+  37260325 (1), concise e71d51f7/8e290610 (2), links eca3362e (1):
+  d8381864.
+
+Second attempt queued on 7b8b16cd (includes round 4). Expected to stop at
+the memory/allocation.seen unsafe failure in Stage-1 acceptance until
+safety/unsafe lands its fix.
+
 ### Release-gate failures at the integration tip (round 2)
 
 Run outside the capped scope:

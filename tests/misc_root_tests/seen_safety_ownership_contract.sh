@@ -101,6 +101,12 @@ run_strict() {
 
 show() { sed -n '1,40p' "$1" >&2; }
 
+# has_code <code> <log>: the log reports error[<code>]. Driver-stage
+# diagnostics are coloured, so compare without ANSI escapes.
+has_code() {
+    sed -E 's/\x1b\[[0-9;]*m//g' "$2" | grep -Fq "error[$1]"
+}
+
 # ---- Half 1: the checkers, called directly ----
 
 DRIVER="$WORK_DIR/safety_ownership_driver"
@@ -210,7 +216,7 @@ for source in "$INVALID"/*.seen "$TYPES"/unresolved_*.seen; do
         fail "$name was accepted by seen check"
     fi
     while IFS= read -r code; do
-        grep -Fq "error[$code]" "$log" ||
+        has_code "$code" "$log" ||
             { show "$log"; fail "$name: seen check did not report $code"; }
     done < <(sed -n 's|^// EXPECT: ||p' "$source")
     grep -Fq "$(basename "$source"):" "$log" ||
@@ -222,7 +228,7 @@ for source in "$UNRESOLVED"/*.seen; do
     if run_strict check "$source" >"$log" 2>&1; then
         fail "$name was accepted by seen check"
     fi
-    grep -Fq "error[E009]" "$log" ||
+    has_code E009 "$log" ||
         { show "$log"; fail "$name: expected E009, not a later failure"; }
 done
 # take/replace/swap declared in core.option (@ownership_operation) need
@@ -233,7 +239,7 @@ if run_strict check "$STDLIB_OPS/declared_take_not_nullable.seen" >"$log" 2>&1
 then
     fail "core.option ownershipTake on a non-nullable place was accepted"
 fi
-grep -Fq "error[E_OWNERSHIP_TAKE_NOT_NULLABLE]" "$log" ||
+has_code E_OWNERSHIP_TAKE_NOT_NULLABLE "$log" ||
     { show "$log"; fail "core.option ownershipTake skipped the take rules"; }
 run_strict compile "$STDLIB_OPS/declared_operations.seen" \
     "$WORK_DIR/stdlib-declared" --fast --no-cache --jobs 1 --opt-jobs 1 \

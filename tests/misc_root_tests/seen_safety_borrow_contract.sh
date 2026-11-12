@@ -59,8 +59,19 @@ for fixture in "$FIXTURES"/languages/*.seen; do
 done
 [ "$language_count" -ge 1 ] || fail "no non-English fixture"
 [ -f "$FIXTURES/modules/a4_main.seen" ] || fail "no cross-module rule A4 fixture"
-grep -Fq 'seen_borrow_panic_overlap' "$ROOT_DIR/seen_runtime/seen_runtime.c" ||
-    fail "runtime has no borrow.overlap panic"
+# Exactly one runtime definition of the rule A4 panic: seen_link.c (the
+# link runtime) in the integrated tree, or the weak fallback in
+# seen_runtime.c on a branch without it.
+overlap_definitions=0
+for runtime_source in "$ROOT_DIR/seen_runtime/seen_runtime.c" \
+    "$ROOT_DIR/seen_runtime/seen_link.c"; do
+    [ -f "$runtime_source" ] || continue
+    if grep -Eq '^void seen_borrow_panic_overlap\(' "$runtime_source"; then
+        overlap_definitions=$((overlap_definitions + 1))
+    fi
+done
+[ "$overlap_definitions" -eq 1 ] ||
+    fail "expected one definition of seen_borrow_panic_overlap, found $overlap_definitions"
 grep -Fq 'disjointnessCheckNeeded' \
     "$ROOT_DIR/compiler_seen/src/codegen/ir_call_args_driver.seen" ||
     fail "code generation does not use the shared rule A4 predicate"

@@ -1,7 +1,17 @@
 // Automatic drop (FEL-3118): compiler-generated class destruction restores
 // allocator accounting with no manual free, for pool-sized objects, objects
 // larger than a pool slot, and object graphs that mix both.
+
 extern "C" fun seen_memory_used_bytes() r: Int64
+
+// The allocator's live byte count (a foreign call, so it needs unsafe).
+fun usedBytes() r: Int64 {
+    var used: Int64 = 0
+    unsafe {
+        used = seen_memory_used_bytes()
+    }
+    return used
+}
 
 class SmallValue {
     var number: Int
@@ -77,16 +87,16 @@ fun exerciseGraph(seed: Int) r: Int {
 
 fun main() r: Int {
     var checksum = exerciseOrdinaryClass() + exerciseGraph(1)
-    let baseline = seen_memory_used_bytes()
+    let baseline = usedBytes()
     var iteration = 0
     while iteration < 200 {
         checksum = checksum + exerciseOrdinaryClass()
-        if seen_memory_used_bytes() != baseline {
+        if usedBytes() != baseline {
             println("FAIL: ordinary class destruction did not restore allocator baseline")
             return 1
         }
         checksum = checksum + exerciseGraph(iteration)
-        if seen_memory_used_bytes() != baseline {
+        if usedBytes() != baseline {
             println("FAIL: object graph destruction did not restore allocator baseline")
             return 2
         }

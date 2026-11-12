@@ -17,6 +17,37 @@ extern fun seen_memory_used_bytes() r: Int
 @nondeterministic
 extern fun seen_region_scope_depth() r: Int
 
+// Extern calls need unsafe (design 3.10); these wrappers keep the test
+// bodies readable until the standard library exposes safe accessors.
+fun usedBytes() r: Int {
+    var value = 0
+    unsafe {
+        value = seen_memory_used_bytes()
+    }
+    return value
+}
+fun regionDepth() r: Int {
+    var value = 0
+    unsafe {
+        value = seen_region_scope_depth()
+    }
+    return value
+}
+fun monotonicNanos() r: Int {
+    var value = 0
+    unsafe {
+        value = seen_time_monotonic_nanos()
+    }
+    return value
+}
+fun peakBytes() r: Int {
+    var value = 0
+    unsafe {
+        value = seen_memory_peak_bytes()
+    }
+    return value
+}
+
 class TreeNode {
     var left: TreeNode
     var right: TreeNode
@@ -84,7 +115,7 @@ fun main() r: Int {
 
     var routed = 0
     region {
-        routed = seen_region_scope_depth()
+        routed = regionDepth()
     }
     if mode == "region" and routed == 0 {
         println("UNROUTED: region blocks do not route allocation in this build")
@@ -95,16 +126,16 @@ fun main() r: Int {
     var total = 0
     var checksum = 0
     var round = 0
-    let baseline = seen_memory_used_bytes()
+    let baseline = usedBytes()
     while round < rounds {
-        let start = seen_time_monotonic_nanos()
+        let start = monotonicNanos()
         var check = 0
         if mode == "region" {
             check = roundInRegion(depth)
         } else {
             check = roundOnHeap(depth)
         }
-        let elapsed = seen_time_monotonic_nanos() - start
+        let elapsed = monotonicNanos() - start
         if round == 0 or elapsed < best {
             best = elapsed
         }
@@ -116,12 +147,12 @@ fun main() r: Int {
         checksum = check
         round = round + 1
     }
-    let leaked = seen_memory_used_bytes() - baseline
+    let leaked = usedBytes() - baseline
     println("mode=" + mode + " nodes=" + nodes.toString() + " rounds=" + rounds.toString())
     println("checksum=" + checksum.toString())
     println("best_ms=" + (best / 1000000).toString() + " mean_ms=" + (total / rounds / 1000000).toString())
     println("best_ns_per_node=" + (best / nodes).toString())
-    println("peak_used_bytes=" + seen_memory_peak_bytes().toString())
+    println("peak_used_bytes=" + peakBytes().toString())
     println("retained_bytes=" + leaked.toString())
     return 0
 }

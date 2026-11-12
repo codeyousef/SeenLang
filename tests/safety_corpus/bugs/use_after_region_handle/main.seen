@@ -1,19 +1,25 @@
 // BUG: use of a value after its region ended, through the runtime region API
 // (generational handles). The handle is dereferenced after region destroy.
+// The raw region API is extern, so 0.23.0 only allows it inside `unsafe`;
+// the bug is written as a programmer using that API would write it.
 extern fun seen_region_create(size: Int, strategy: Int) r: Int
 extern fun seen_region_destroy(region: Int) r: Void
 extern fun seen_region_alloc_handle(region: Int, size: Int) r: Int
 extern fun seen_region_deref_handle(handle: Int) r: Int
 
 fun main() r: Int {
-    let region = seen_region_create(4096, 0)
-    let handle = seen_region_alloc_handle(region, 64)
-    let slot = seen_region_deref_handle(handle) as *Int64
-    slot[0] = 42 as Int64
-    let inside = slot[0] as Int
-    seen_region_destroy(region)
-    let stale = seen_region_deref_handle(handle) as *Int64
-    let after = stale[0] as Int
+    var inside = 0
+    var after = 0
+    unsafe {
+        let region = seen_region_create(4096, 0)
+        let handle = seen_region_alloc_handle(region, 64)
+        let slot = seen_region_deref_handle(handle) as *Int64
+        slot[0] = 42 as Int64
+        inside = slot[0] as Int
+        seen_region_destroy(region)
+        let stale = seen_region_deref_handle(handle) as *Int64
+        after = stale[0] as Int
+    }
     println("inside={inside} after={after}")
     return 0
 }
