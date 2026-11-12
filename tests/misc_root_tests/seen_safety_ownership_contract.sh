@@ -14,6 +14,7 @@
 #   // EXPECT: <code>            the diagnostic code that must be reported
 #   // EXPECT-TEXT: <fragment>   text the diagnostic must contain
 #   // OUTPUT: <stdout line>     happy fixtures: exact program output
+#   // CHECK-ONLY: <reason>       happy fixture checked, not compiled
 #   // TYPE: <function> <name> <type identity>   resolved local type
 set -euo pipefail
 
@@ -158,6 +159,8 @@ for source in "$HAPPY"/*.seen; do
     drive "$log" "$source"
     grep -Fxq 'DONE 0' "$log" ||
         { show "$log"; fail "$name: a correct program was rejected"; }
+    # A fixture whose operation is not lowered yet is checked only.
+    if grep -q '^// CHECK-ONLY: ' "$source"; then continue; fi
     run_strict compile "$source" "$WORK_DIR/happy-$name" --fast \
         --no-cache --jobs 1 --opt-jobs 1 >"$WORK_DIR/happy-$name.compile.log" \
         2>&1 || { show "$WORK_DIR/happy-$name.compile.log";
@@ -165,7 +168,7 @@ for source in "$HAPPY"/*.seen; do
     timeout --foreground --kill-after=5s 60s "$WORK_DIR/happy-$name" \
         >"$WORK_DIR/happy-$name.out" 2>&1 ||
         { show "$WORK_DIR/happy-$name.out"; fail "$name failed at run time"; }
-    expected="$(sed -n '1s|^// OUTPUT: ||p' "$source")"
+    expected="$(sed -n 's|^// OUTPUT: ||p' "$source" | head -n 1)"
     grep -Fxq -- "$expected" "$WORK_DIR/happy-$name.out" ||
         { show "$WORK_DIR/happy-$name.out";
             fail "$name: expected output '$expected'"; }

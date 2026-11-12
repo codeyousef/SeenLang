@@ -1042,6 +1042,7 @@ fun ownArguments(c: OwnChecker, call: ParserExpressionNode,
 
 fun ownCall(c: OwnChecker, call: ParserExpressionNode) r: Void {
     let name = call.callee
+    ownCheckDefaultValue(c, call)
     let localIndex = c.env.lookupIndex(name)
     if localIndex >= 0 {
         // A function value: conventions are not part of a function type,
@@ -1783,6 +1784,41 @@ fun ownJoinLoopEdges(c: OwnChecker, snapshots: Array<OwnSnapshot>,
     }
 }
 
+// True for `container.drain()` on a builtin or not yet migrated collection:
+// consuming iteration that moves every element out and leaves the
+// container empty (design 10.2). A migrated container's own drain method
+// says what it returns through its signature instead.
+fun ownIsDrainIteration(c: OwnChecker, iterable: ParserExpressionNode)
+    r: Bool {
+
+    if iterable.kind != "MethodCall" or iterable.callee != "drain" or
+        iterable.arguments.length() != 0 { return false }
+    let env = c.env
+    let declarationIndex = localCalleeIndex(env, iterable)
+    if declarationIndex < 0 { return true }
+    let calleeModule = env.registry.modules[declarationIndex]
+    return calleeModule != env.moduleName and
+        moduleSafetyLevel(calleeModule) == 0
+}
+
+// `__default<T>()` creates a value nobody constructed. For a Copy T that is
+// a zero value; for any other T it is a fake owner that drop would free, so
+// it needs `unsafe` (design 10.2).
+fun ownCheckDefaultValue(c: OwnChecker, call: ParserExpressionNode) r: Void {
+    if call.callee != "__default" and not call.callee.startsWith("__default<") {
+        return
+    }
+    if c.unsafeDepth > 0 { return }
+    let identity = localTypeOfExpression(c.env, call)
+    if ownCopyState(c, identity) == 1 { return }
+    var shown = identity
+    if shown == "" { shown = "an unresolved type" }
+    ownReport(c, "E_UNSAFE_REQUIRED", "default", call.callee,
+        "'" + call.callee + "()' creates a value nobody constructed, and '" +
+        shown + "' is not Copy: drop would free it; store null in a " +
+        "nullable slot, construct a real value, or wrap the call in unsafe")
+}
+
 fun ownLoop(c: OwnChecker, statement: StatementNode, isFor: Bool) r: Void {
     let entry = ownSnapshot(c)
     var head = entry
@@ -1810,7 +1846,14 @@ fun ownLoop(c: OwnChecker, statement: StatementNode, isFor: Bool) r: Void {
                 let identity = c.table.lookup(c.functionOwner,
                     statement.variableName, statement.line, statement.column)
                 var kind = 0
-                if ownCopyState(c, identity) == 0 { kind = 2 }
+                if ownCopyState(c, identity) == 0 {
+                    // `for x in a.drain()` moves each element out: the loop
+                    // variable owns it. Any other loop borrows its element.
+                    kind = 2
+                    if ownIsDrainIteration(c, statement.expression) {
+                        kind = 1
+                    }
+                }
                 ownDefine(c, statement.variableName, identity, kind, 2)
             }
             ownBlock(c, statement.loopBody)
