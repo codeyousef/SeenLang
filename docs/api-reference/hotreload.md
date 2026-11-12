@@ -3,7 +3,7 @@
 The `framework.hotreload` module wraps dynamic shared-module loading and reload bookkeeping.
 
 ```seen
-import framework::hotreload
+import framework.hotreload
 ```
 
 ## HotModule

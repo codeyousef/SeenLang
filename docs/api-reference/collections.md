@@ -80,7 +80,12 @@ let v = Vec<Int>.withCapacity(1000)
 | `isEmpty()` | `Bool` | Check empty |
 | `capacity()` | `Int` | Total capacity |
 | `clear()` | `Void` | Remove all elements |
-| `reverse()` | `Void` | Reverse in place |
+| `reserve(capacity: Int)` | `Void` | Grow storage up front |
+| `toArray()` | `Array<T>` | Copy into an `Array<T>` |
+
+`tryWithCapacity`, `tryPush`, `tryReserve` and `tryToArray` return
+`Result<_, AllocError>` instead of stopping when the allocation budget is
+exhausted.
 
 ## HashMap\<K, V\>
 
@@ -112,24 +117,18 @@ let map = HashMap<String, Int>.withCapacity(100)
 | `containsKey(key: K)` | `Bool` | Probe without allocating an `Option` result |
 | `getUnchecked(key: K)` | `V` | Direct lookup for hot paths after `containsKey`; missing keys are caller error |
 | `remove(key: K)` | `Option<V>` | Remove by key |
-| `len()` | `Int` | Number of entries |
+| `removeOrDefault(key: K, defaultValue: V)` | `V` | Remove without allocating an `Option` result |
+| `keys()` / `values()` | `Vec<K>` / `Vec<V>` | Snapshot of keys or values |
+| `len()` / `size()` | `Int` | Number of entries |
 | `isEmpty()` | `Bool` | Check empty |
 | `clear()` | `Void` | Remove all entries |
+| `reserve(requiredEntries: Int)` | `Void` | Grow storage up front |
 
-### Runtime HashMap Functions
+`tryWithCapacity`, `tryInsert` and `tryReserve` return `Result<_, AllocError>`
+instead of stopping when the allocation budget is exhausted.
 
-4 variants per operation (key types: `int_int`, `int_str`, `str_int`, `str_str`):
-
-| Function | Description |
-|----------|-------------|
-| `hashmap_new_*()` | Create new map |
-| `hashmap_new_*_with_capacity(cap)` | Create with capacity |
-| `hashmap_insert_*(map, key, val)` | Insert |
-| `hashmap_get_*(map, key)` | Lookup |
-| `hashmap_getUnchecked_*(map, key)` | Direct lookup without constructing an `Option` wrapper |
-| `hashmap_remove_*(map, key)` | Remove |
-| `hashmap_clear_*(map)` | Clear all entries |
-| `hashmap_size_*(map)` | Get size |
+The compiler lowers `HashMap` method calls on common key/value types to
+runtime functions. Those functions are internal; call the methods.
 
 ### Example
 
@@ -153,20 +152,9 @@ Ordered map based on B-tree. Keys are kept sorted.
 import collections.btree_map
 ```
 
-Same interface as HashMap, but with ordered iteration.
-
-### Runtime BTreeMap Functions
-
-4 variants (`int_int`, `int_str`, `str_int`, `str_str`):
-
-| Function | Description |
-|----------|-------------|
-| `btreemap_new_*()` | Create new map |
-| `btreemap_insert_*(map, key, val)` | Insert (maintains order) |
-| `btreemap_get_*(map, key)` | Lookup |
-| `btreemap_remove_*(map, key)` | Remove |
-| `btreemap_clear_*(map)` | Clear |
-| `btreemap_size_*(map)` | Size |
+Same lookup and removal methods as HashMap, but `keys()` and `values()` are
+returned in key order. `insert(key, value)` returns `Bool`. There are no
+`try*` variants.
 
 ## HashSet\<T\>
 
@@ -176,6 +164,10 @@ Unordered set backed by `HashMap<T, Unit>`.
 import collections.hashset
 ```
 
+Methods: `insert`, `remove`, `contains`, `len`, `isEmpty`, `clear`, `reserve`,
+plus `try*` variants. `StringHashSet` in the same module is the string-key
+form.
+
 ## BTreeSet\<T\>
 
 Ordered set backed by `BTreeMap<T, Unit>`.
@@ -184,36 +176,46 @@ Ordered set backed by `BTreeMap<T, Unit>`.
 import collections.btree_set
 ```
 
+Methods: `insert`, `remove`, `contains`, `values`, `len`, `isEmpty`, `clear`.
+
 ## LinkedList\<T\>
 
-Doubly-linked list.
-
-```seen
-import collections.linked_list
-```
+Built-in doubly linked list. The compiler maps its methods to runtime calls.
 
 ### Methods
 
+| Method | Description |
+|--------|-------------|
+| `pushFront(value: T)` / `pushBack(value: T)` | Add to front or back |
+| `popFront()` / `popBack()` | Remove from front or back |
+| `peekFront()` / `peekBack()` | Read front or back without removing |
+| `len()` / `size()` | Length |
+| `isEmpty()` | Check empty |
+| `clear()` | Remove all elements |
+
+## LinkList\<T\>
+
+Doubly linked list whose nodes are owned by a `Pool<LinkListNode<T>>`.
+`head`, `tail`, `prev` and `next` are `Link` values, so a node can be removed
+from the middle in O(1). A handle to a removed node is stale, not dangling.
+
+```seen
+import collections.linked_list.{LinkList}
+
+let list = LinkList<Int>.new()
+let a = list.pushBack(1)
+let b = list.pushBack(2)
+list.remove(b)
+```
+
 | Method | Return | Description |
 |--------|--------|-------------|
-| `push_front(value: T)` | `Void` | Add to front |
-| `push_back(value: T)` | `Void` | Add to back |
-| `pop_front()` | `T` | Remove from front |
-| `pop_back()` | `T` | Remove from back |
-| `len()` | `Int` | Length |
-
-### Runtime LinkedList Functions
-
-2 variants (`int`, `str`):
-
-| Function | Description |
-|----------|-------------|
-| `linkedlist_new_*()` | Create new list |
-| `linkedlist_push_front_*(list, val)` | Push front |
-| `linkedlist_push_back_*(list, val)` | Push back |
-| `linkedlist_pop_front_*(list)` | Pop front |
-| `linkedlist_pop_back_*(list)` | Pop back |
-| `linkedlist_size_*(list)` | Size |
+| `pushBack(value)` / `pushFront(value)` | `Link<LinkListNode<T>>` | Add a node |
+| `insertAfter(at, value)` / `insertBefore(at, value)` | `Link<LinkListNode<T>>` | Insert next to a live node |
+| `remove(n)` | `Bool` | Unlink and free; false if `n` is stale or not in this list |
+| `contains(n)` | `Bool` | True when `n` is a live node of this list |
+| `length()` / `isEmpty()` | `Int` / `Bool` | Size queries |
+| `clear()` / `dispose()` | `Void` | Free every node |
 
 ## VecDeque\<T\>
 
@@ -223,7 +225,9 @@ Double-ended queue with O(1) front/back operations.
 import collections.vecdeque
 ```
 
-`collections/vecdeque` currently exposes `IntVecDeque` for integer queues.
+`VecDeque<T>` and the integer form `IntVecDeque` provide `pushBack`,
+`pushFront`, `popFront`, `popBack`, `front`, `back`, `get`, `len`, `isEmpty`
+and `clear`. Pops and reads return `Option`.
 
 ## SmallVec\<T\>
 
@@ -246,6 +250,12 @@ Optimized `HashMap<String, V>` with string-specific hashing.
 ```seen
 import collections.string_hash_map
 ```
+
+## Map\<K, V\>
+
+Compatibility map in `collections/map`. It uses `put(key, value)` instead of
+`insert` and adds `containsValue(value)`. The compiler lowers it to the same
+runtime as `HashMap`.
 
 ## ByteBuffer
 
@@ -335,8 +345,34 @@ operations that need a class-style surface.
 
 ## Pool\<T\>
 
-Object pool for reusing allocated objects.
+`Pool<T: Linkable>` owns many `@linkable` objects. Everything else refers to
+them through `Link<T>` values, which can be copied, stored in fields and
+collections, and form cycles. Using a link after its object was destroyed
+stops the program with `link.stale`; it never reads freed memory.
 
 ```seen
-import collections.pool
+import collections.pool.{Pool}
+
+@linkable
+class Entity { var hp: Int; var target: Link<Entity>? }
+
+let world = Pool<Entity>.new()
+let a = world.add(Entity{ hp: 10, target: null })
+let b = world.add(Entity{ hp: 12, target: a })
+world.destroy(a)
+b.target.isAlive()   // false
 ```
+
+| Method | Return | Description |
+|--------|--------|-------------|
+| `add(item)` | `Link<T>` | Take ownership and return a link |
+| `destroy(l)` | `Bool` | Free the object; every link to it becomes stale |
+| `remove(l)` | `T?` | Hand the object back to the caller |
+| `contains(l)` | `Bool` | True when `l` names a live object of this pool |
+| `linkAt(index)` | `Link<T>` | Link to a slot; slot order changes on removal |
+| `links()` | `Array<Link<T>>` | Snapshot of links to every object |
+| `length()` / `isEmpty()` | `Int` / `Bool` | Size queries |
+| `clear()` / `dispose()` | `Void` | Free every object |
+
+`add`, `remove`, `destroy` and `contains` are O(1). Link counters are in
+`memory/link`; see [Memory](memory.md#links).
