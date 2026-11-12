@@ -1,0 +1,54 @@
+// EXPECT: E_BORROW_ESCAPES
+// F6: the borrowed result of a lookup cannot be stored in a collection that outlives it.
+class User {
+    var name: String
+    var visits: Int
+}
+
+class Users {
+    var ids: Array<Int>
+    var entries: Array<User>
+
+    fun get(borrow this, id: Int) r: borrow User? {
+        var i = 0
+        while i < this.ids.length() {
+            if this.ids[i] == id {
+                return this.entries[i]
+            }
+            i = i + 1
+        }
+        return null
+    }
+
+    fun getOrDefault(borrow this, id: Int, fallback: User) r: borrow User {
+        var i = 0
+        while i < this.ids.length() {
+            if this.ids[i] == id {
+                return this.entries[i]
+            }
+            i = i + 1
+        }
+        return fallback
+    }
+
+    fun add(ref this, id: Int, own user: User) r: Void {
+        this.ids.push(id)
+        this.entries.push(user)
+    }
+}
+
+fun makeUsers() r: Users {
+    let users = Users{ids: Array<Int>(), entries: Array<User>()}
+    users.add(1, User{name: "ann", visits: 3})
+    users.add(2, User{name: "bob", visits: 5})
+    return users
+}
+
+fun main() r: Int {
+    let users = makeUsers()
+    let kept = Array<User>()
+    if let user = users.get(1) {
+        kept.push(user)
+    }
+    return kept.length()
+}

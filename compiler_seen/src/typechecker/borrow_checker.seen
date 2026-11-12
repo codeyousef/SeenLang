@@ -2178,7 +2178,47 @@ fun bcCallResultIsCopy(bc: BorrowCheck, expression: ParserExpressionNode,
 
     var resultType = callee.returnType
     if resultType == "" { resultType = bcTypeOf(bc, expression) }
+    // A class type parameter in the result is decided per instantiation:
+    // `Table<Int>.get` yields an Int, which is copied out (F6 rule 4).
+    if expression.kind == "MethodCall" and bcCallHasReceiver(bc, expression) {
+        var receiverType = ""
+        if expression.literalValue != "" {
+            receiverType = bcNameType(bc, expression.literalValue)
+        } else if expression.operands.length() > 0 {
+            receiverType = bcTypeOf(bc, expression.operands[0])
+        }
+        let instantiated = bcInstantiateClassParameter(bc, receiverType,
+            resultType)
+        if instantiated != "" { resultType = instantiated }
+    }
     return bcTypeCopy(bc, resultType) == 1
+}
+
+// The type argument of `receiverType` that a class type parameter named
+// `typeName` stands for, or "".
+fun bcInstantiateClassParameter(bc: BorrowCheck, receiverType: String,
+    typeName: String) r: String {
+
+    let base = bcTypeBase(receiverType)
+    let name = bcTypeCore(typeName)
+    if base == "" or name == "" or name.contains("<") { return "" }
+    var canonical = bc.registry.resolveTypeBase(bc.moduleName, base)
+    if canonical == "" and bc.registry.findCanonical(base) >= 0 {
+        canonical = base
+    }
+    if canonical == "" { return "" }
+    var position = 0
+    var i = 0
+    while i < bc.registry.genericOwners.length() {
+        if bc.registry.genericOwners[i] == canonical {
+            if bc.registry.genericNames[i] == name {
+                return bcTypeArgument(receiverType, position)
+            }
+            position = position + 1
+        }
+        i = i + 1
+    }
+    return ""
 }
 
 // Collect the places the value of an expression borrows from, with the
@@ -2217,6 +2257,8 @@ fun bcCollectHolds(bc: BorrowCheck, expression: ParserExpressionNode,
         if callee.result != "borrow" and callee.result != "ref" { return }
         if bcCallResultIsCopy(bc, expression, callee) { return }
         let resultExclusive = callee.result == "ref"
+        // The result may borrow from the receiver and from every
+        // `borrow`/`ref` argument (rule B4 widened by F6): all are loaned.
         if bcCallHasReceiver(bc, expression) {
             let receiver = bcReceiverPlace(bc, expression)
             if receiver != "" {
@@ -2226,7 +2268,6 @@ fun bcCollectHolds(bc: BorrowCheck, expression: ParserExpressionNode,
                 bcCollectHolds(bc, expression.operands[0], resultExclusive,
                     paths, flags)
             }
-            return
         }
         var i = 0
         while i < expression.arguments.length() {
@@ -2725,8 +2766,9 @@ fun bcBorrowCallHasTemporarySource(bc: BorrowCheck,
     }
     let callee = bcResolveCall(bc, expression)
     if callee.result != "borrow" and callee.result != "ref" { return false }
-    if bcCallHasReceiver(bc, expression) {
-        return bcReceiverPlace(bc, expression) == ""
+    if bcCallHasReceiver(bc, expression) and
+        bcReceiverPlace(bc, expression) == "" {
+        return true
     }
     var i = 0
     while i < expression.arguments.length() {
@@ -3835,7 +3877,8 @@ fun bcReturnRootAllowed(bc: BorrowCheck, place: String, depth: Int) r: Bool {
     let flags = bc.bFlags[binding]
     if bcFlagSet(flags, bcFlagReceiver()) { return true }
     if bcFlagSet(flags, bcFlagParameter()) {
-        if bc.hasReceiver { return false }
+        // A result may borrow from the receiver or from any `borrow`/`ref`
+        // parameter; the caller then loans every such root (F6, widened B4).
         return bc.bKinds[binding] == 2 or bc.bKinds[binding] == 3
     }
     if bc.bKinds[binding] != 2 and bc.bKinds[binding] != 3 { return false }
@@ -3862,10 +3905,6 @@ fun bcReturnRootProblem(bc: BorrowCheck, place: String) r: String {
     if binding < 0 { return bcQuote(bcDisplay(place)) + " is not a parameter" }
     let name = bcQuote(bc.bNames[binding])
     if bcFlagSet(bc.bFlags[binding], bcFlagParameter()) {
-        if bc.hasReceiver {
-            return name + " is a parameter, but the result of a method " +
-                "borrows from its receiver only"
-        }
         return name + " is an `own` parameter: it is dropped when " +
             bcQuote(bc.functionName) + " returns"
     }
@@ -3892,7 +3931,10 @@ fun bcCheckReturn(bc: BorrowCheck, value: ParserExpressionNode) r: Void {
         let flags = Array<Int>()
         bcCollectHolds(bc, value, bc.returnConvention == "ref", paths, flags)
         var allowedRoot = "one of its `borrow`/`ref` parameters"
-        if bc.hasReceiver { allowedRoot = "its receiver `this`" }
+        if bc.hasReceiver {
+            allowedRoot = "its receiver `this` or one of its `borrow`/`ref` " +
+                "parameters"
+        }
         if paths.length() == 0 {
             let message = "cannot return " + bcQuote(text) + " as a `" +
                 bc.returnConvention + "` result: it is not a place " +
@@ -4045,9 +4087,16 @@ fun bcInitializerKind(bc: BorrowCheck, expression: ParserExpressionNode)
         }
         return 1
     }
-    if kind == "NullCoalesce" or kind == "Elvis" or kind == "Cast" or
-        kind == "TryPropagate" or kind == "Await" {
+    if (kind == "NullCoalesce" or kind == "Elvis") and
+        expression.operands.length() > 1 {
 
+        // `found ?? default` (F6): for a Copy or value type both arms are
+        // copies; otherwise the two arms must agree like the arms of `if`.
+        if bcTypeCopy(bc, bcTypeOf(bc, expression)) == 1 { return 1 }
+        return bcMergeKinds(bcInitializerKind(bc, expression.operands[0]),
+            bcInitializerKind(bc, expression.operands[1]))
+    }
+    if kind == "Cast" or kind == "TryPropagate" or kind == "Await" {
         var i = 0
         while i < expression.operands.length() {
             if bcInitializerKind(bc, expression.operands[i]) == 2 {
@@ -4070,7 +4119,19 @@ fun bcReportMixedInit(bc: BorrowCheck, statement: StatementNode) r: Void {
     let initializer = statement.initializer
     var ownedArm = ""
     var borrowedArm = ""
-    if initializer.kind == "IfExpression" and
+    let coalesce = (initializer.kind == "NullCoalesce" or
+        initializer.kind == "Elvis") and initializer.operands.length() > 1
+    if coalesce {
+        let found = initializer.operands[0]
+        let fallback = initializer.operands[1]
+        if bcInitializerKind(bc, found) == 2 {
+            borrowedArm = bcText(bc, found, 0)
+            ownedArm = bcText(bc, fallback, 0)
+        } else {
+            borrowedArm = bcText(bc, fallback, 0)
+            ownedArm = bcText(bc, found, 0)
+        }
+    } else if initializer.kind == "IfExpression" and
         initializer.operands.length() > 2 {
 
         var first = 1
@@ -4100,6 +4161,23 @@ fun bcReportMixedInit(bc: BorrowCheck, statement: StatementNode) r: Void {
         }
     }
     let name = statement.variableName
+    if coalesce {
+        let coalesceMessage = "the two sides of `??` that initialise " +
+            bcQuote(name) + " disagree: one refers to an existing value, " +
+            "the other produces a new one" +
+            bcNote("found value, " + bcPosition(statement.line,
+                statement.column) + ": " + bcQuote(borrowedArm) +
+                " refers to a value stored elsewhere, which must not be " +
+                "dropped") +
+            bcNote("default, " + bcPosition(statement.line,
+                statement.column) + ": " + bcQuote(ownedArm) +
+                " is a new value that " + bcQuote(name) + " would own") +
+            bcHelp("use `getOrInsert(key) { ... }` to store the default, " +
+                "or copy the found value (`" + borrowedArm + "?.clone()`)")
+        bcReport(bc, "E_BORROW_MIXED_INIT", coalesceMessage, statement.line,
+            statement.column)
+        return
+    }
     let message = "the branches that initialise " + bcQuote(name) +
         " disagree: one produces a new value, another refers to an " +
         "existing one" +
