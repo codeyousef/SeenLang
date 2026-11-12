@@ -33,7 +33,7 @@ code --install-extension seen-*.vsix
 
 | Command | Typical CLI |
 |---------|-------------|
-| Seen: Build Project | `seen compile <file> [output]` |
+| Seen: Compile Current File | `seen compile <file> [output]` |
 | Seen: Run Project | `seen run <file>` |
 | Seen: Check Project | `seen check <file>` |
 | Seen: Compile Shared Module Objects | `seen compile ... --pic --object-manifest <path>` |
@@ -83,7 +83,7 @@ operations and supports completions/hover for packages, annotations, effects,
 capabilities, hot reload, imports, sealed classes, exports, new collection and
 memory types, and stdlib modules.
 
-Document formatting is LSP-only; the 0.10 CLI has no standalone formatter
+Document formatting is LSP-only; the CLI has no standalone formatter
 subcommand.
 Defaults are 100 columns, four-space indentation, trailing commas, and sorted
 valid top-level import blocks. The nearest `Seen.toml` `[format]` section can set
@@ -148,6 +148,15 @@ runs the `seen-deterministic-context-v1` executable contract with the freshly
 accepted compiler, and validates `seen-program-reproducibility-v1` again during
 release-toolchain preparation. These raw-byte evidence contracts are distinct
 from normalized self-hosting comparison.
+
+`seen check` can also show the parameter conventions it inferred. Use
+`--explain-conventions` to print each inferred word with the line that forced
+it, or `--write-conventions` to insert the inferred words into the source:
+
+```bash
+seen check src/main.seen --explain-conventions
+seen check src/main.seen --write-conventions
+```
 
 The checker and LSP surface warning diagnostics for conservative dead-code
 cases, including unreachable statements, unused locals or parameters, unused
