@@ -285,7 +285,7 @@ class GpuVulkanCommandGraph {
         if sequence != (0 as UInt64) { this.sequence = sequence; this.pending = true; this.sample.ready = false; if this.timingRetained { this.timing.unwrap().markSubmitted(sequence) } }
         return result
     }
-    fun poll() r: Result<Bool, GpuError> {
+    fun poll() r: Result<Bool, GpuError> { unsafe {
         if this.closed or this.sequence == (0 as UInt64) { return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.graph.poll", "graph has no live submitted sequence")) }
         if this.faultBits != (0 as UInt32) { this.observeTimingRetirement(); return Err<Bool, GpuError>(this.shaderFault()) }
         if this.terminal { this.observeTimingRetirement(); return Err<Bool, GpuError>(this.deviceLost()) }
@@ -309,7 +309,7 @@ class GpuVulkanCommandGraph {
         this.pending = false
         if this.timingRetained { let timed = this.timing.unwrap().poll(this.sample); if timed.isErr() { return timed }; if not timed.unwrap() { return timed }; timed.releaseContainer() }
         return Ok<Bool, GpuError>(true)
-    }
+    } }
     /// Sticky diagnostics do not abandon a timestamp owner's failed native
     /// retirement observation. Each later poll makes one nonblocking attempt.
     fun observeTimingRetirement() r: Void {

@@ -219,7 +219,7 @@ class GpuCudaStagingTicket {
         if not this.valid() { return false }
         return this.slice.isComplete() and not this.core.slots[this.buffer].pending
     }
-    fun write(source: Span<UInt8>, offset: UInt64, operation: OperationContext) r: Result<Bool, GpuError> {
+    fun write(source: Span<UInt8>, offset: UInt64, operation: OperationContext) r: Result<Bool, GpuError> { unsafe {
         if not this.reserved() or offset > this.initialized or offset > this.bytes or source.length > this.bytes - offset or
             not gpuCudaStagingSpan(source.data, source.length) {
             return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.cuda.staging.write", "host write escapes reserved initialized staging bytes"))
@@ -230,7 +230,7 @@ class GpuCudaStagingTicket {
         while index < source.length { target[offset + index] = source.data[index]; index = index + (1 as UInt64) }
         if offset + source.length > this.initialized { this.initialized = offset + source.length }
         return Ok<Bool, GpuError>(true)
-    }
+    } }
     fun poll() r: Result<Bool, GpuError> { unsafe {
         if not this.valid() or this.core.slots[this.buffer].direction == 0 {
             return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.cuda.staging.poll", "CUDA staging ticket has no submitted work"))
@@ -263,7 +263,7 @@ class GpuCudaStagingTicket {
         }
         return Ok<Bool, GpuError>(not slot.pending)
     } }
-    fun read(destination: MutableSpan<UInt8>, offset: UInt64, operation: OperationContext) r: Result<Bool, GpuError> {
+    fun read(destination: MutableSpan<UInt8>, offset: UInt64, operation: OperationContext) r: Result<Bool, GpuError> { unsafe {
         if not this.retired() or this.core.poisoned or this.core.slots[this.buffer].direction != 2 or
             offset > this.bytes or destination.length > this.bytes - offset or
             not gpuCudaStagingSpan(destination.data as *const UInt8, destination.length) {
@@ -274,7 +274,7 @@ class GpuCudaStagingTicket {
         let source = this.core.slots[this.buffer].host.data as *const UInt8; var index = 0 as UInt64
         while index < destination.length { destination.data[index] = source[offset + index]; index = index + (1 as UInt64) }
         return Ok<Bool, GpuError>(true)
-    }
+    } }
     fun close() r: Result<Bool, GpuError> {
         if not this.active { return Ok<Bool, GpuError>(false) }
         if this.core.slots[this.buffer].pending or this.core.slots[this.buffer].readers != 0 {
