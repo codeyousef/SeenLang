@@ -240,7 +240,11 @@ static void *seen_pool_alloc_inner(int64_t size) {
 void *seen_pool_alloc(int64_t size) {
     if (__builtin_expect(seen_route_target_tls != NULL, 0)) {
         /* Inside a routed region: bump-allocate from it (design rule R1). */
-        void *routed = seen_route_alloc(seen_route_target_tls, size, 8);
+        /* Same alignment the heap pool gives: a size that is a multiple of
+         * 16 (any class with a 16-byte-aligned field, e.g. <4 x float>,
+         * is padded to one) gets a 16-byte aligned block, others 8. */
+        void *routed = seen_route_alloc(seen_route_target_tls, size,
+            (size & 15) == 0 ? 16 : 8);
         if (!routed) seen_oom_abort("pool allocation in region", size > 0 ? size : 1);
         return routed;
     }
