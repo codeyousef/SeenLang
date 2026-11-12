@@ -12,6 +12,27 @@ Foundations**.
 
 ### Added
 
+- Class headers (primary constructors), as in Kotlin:
+  `class Point(let x: Float, var y: Float)` declares the fields in one line,
+  and the class body is optional. `struct` and `data struct` take the same
+  header. Fields in the header or the body can have default values of any
+  expression: `class Config(let name: String, let retries: Int = 3)`,
+  `var hits: Int = 0`. A default is evaluated in the declaring module, each
+  time an object is built without that field. Construction stays
+  `Point{x: 1.0, y: 2.0}`; positional `Point(1.0, 2.0)` fills fields in order
+  and leaves trailing fields to their defaults (`Config("svc")`). Declaring a
+  field in both header and body is `E_DUPLICATE_FIELD`.
+- Sized array builder `Array<T>(n) { i -> element }`, like Kotlin's
+  `List(n) { ... }`: allocates the array once with capacity `n` and fills it in
+  a loop, evaluating `n` once. The block may hold statements before the
+  element value, and builders nest. It is accepted as a `let`/`var`
+  initializer (the element type may come from the binding's type), a
+  `return` value, an assignment's right side, a field default and a
+  single-expression body; elsewhere it is `E_ARRAY_BUILDER_POSITION`. Other
+  mistakes report `E_ARRAY_BUILDER_TYPE`, `E_ARRAY_BUILDER_SIZE`,
+  `E_ARRAY_BUILDER_INDEX` or `E_ARRAY_BUILDER_VALUE` with the fix.
+- Single-expression functions with `=`: `fun area() r: Int = this.w * this.h`.
+  `=` and the existing `=>` now also work for methods and static methods.
 - Required CI now executes the Windows IOCP backend on a native `windows-2025`
   runner. `native-windows-inputs` cross-builds the native and contract fixtures
   for both profiles with the exact candidate, and `native-windows` runs them
@@ -734,6 +755,20 @@ Foundations**.
   until their separate verification is completed.
 
 ### Fixed
+
+- A method written with `=> expr` returned 0 instead of the expression's
+  value, and a function written with `= expr` silently compiled to an empty
+  body; both now return the expression.
+- A field initializer in a class body (`var hits: Int = 100`) was silently
+  ignored; it is now the field's default.
+- Declaration scanning of a top-level `fun f() => expr` no longer skips every
+  declaration that follows it in the file.
+- A struct literal that leaves out fields no longer exposes stale memory in
+  them; the omitted fields start zeroed.
+- Compound assignment to a field or element (`p.y += 1`, `a[i] -= 2`,
+  `flags |= 4` on a field) silently did nothing; it now updates the target.
+- Struct literals of types named in scripts without letter case (Arabic,
+  Chinese, Japanese, ...), such as `نقطة{x: 2, y: 3}`, are recognised.
 
 - Serial `--no-fork` builds of large graphs no longer keep every module's AST
   in the compiler (FEL-3110). The runtime does not collect ASTs, so Pass 1b and

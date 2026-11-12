@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# Concise syntax: primary-constructor class headers with field defaults,
+# single-expression functions, and the sized Array<T>(n) { i -> ... } builder.
+set -euo pipefail
+
+ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
+SCOPE=seen-concise-syntax
+COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
+
+if [ "${SEEN_CAPPED_REGRESSION_ACTIVE:-0}" != 1 ]; then
+    exec bash "$CAPPED_ENTRY" "$SCOPE" --compiler "$COMPILER" -- bash "$0"
+fi
+bash "$CAPPED_ENTRY" --verify-active "$SCOPE" --compiler "$COMPILER"
+COMPILER="${SEEN_CAPPED_REGRESSION_COMPILER:-$COMPILER}"
+ATTESTED_SEEN="${SEEN_ATTESTED_COMPILER_RUNNER:?}"
+FIXTURES="$ROOT_DIR/tests/fixtures/concise-syntax"
+WORK_DIR="$(mktemp -d "$SEEN_ARTIFACT_ROOT/concise-syntax.XXXXXX")"
+export SEEN_DATA_PATH="$ROOT_DIR/languages"
+
+cleanup() {
+    local status=$?
+    case "$WORK_DIR" in
+        "$SEEN_ARTIFACT_ROOT"/concise-syntax.*)
+            if [ "$status" -eq 0 ] && [ -z "${SEEN_KEEP_TMP:-}" ]; then
+                [ -d "$WORK_DIR" ] && [ ! -L "$WORK_DIR" ] &&
+                    rm -rf -- "$WORK_DIR"
+            else
+                echo "Preserved concise-syntax artifacts: $WORK_DIR" >&2
+            fi
+            ;;
+        *) status=1 ;;
+    esac
+    exit "$status"
+}
+trap cleanup EXIT
+
+run_compiler() {
+    bash "$ATTESTED_SEEN" "$COMPILER" "$@"
+}
+
+expect_output() {
+    local fixture=$1 language=$2 expected=$3
+    local output="$WORK_DIR/$fixture"
+    run_compiler compile "$FIXTURES/happy/$fixture.seen" "$output" \
+        --no-cache --fast --jobs 1 --opt-jobs 1 --language "$language"
+    local actual
+    actual="$(timeout --foreground --kill-after=5s 60s "$output")"
+    if [ "$actual" != "$expected" ]; then
+        echo "FAIL: $fixture printed unexpected output" >&2
+        diff <(printf '%s\n' "$expected") <(printf '%s\n' "$actual") >&2 || true
+        exit 1
+    fi
+}
+
+expect_output primary_constructor en "point 3 14
+literal 1 2
+config svc:3:42 hits=102 tags=2 last=102
+named db:3:5 hits=100 tags=0
+positional api:7:42
+color 258
+white 765
+pair 11
+tree 2 3 0
+defaults 2 9 calls=1"
+
+expect_output array_builder en "evens 5 0 8
+names 4 n2 extra
+typed 12
+entities 6 1095
+once 4 calls=1
+blocks 49
+table 3 4 23
+empty 0
+returned 9 8
+reassigned 2 9
+grid 3 3
+reset 5 -4"
+
+expect_output expression_body en "fns 8 12 v7 6
+methods 12 14 25"
+
+expect_output cross_module en "cross local 5 6 remote 1 6"
+
+expect_output arabic_concise ar "arabic 11 5 42 16 33"
+
+check_rejected() {
+    local fixture=$1 code=$2
+    set +e
+    local rejected_output
+    rejected_output="$(run_compiler check "$FIXTURES/invalid/$fixture.seen" 2>&1)"
+    local rejected_status=$?
+    set -e
+    if [ "$rejected_status" -eq 0 ] ||
+        ! grep -Fq "$code" <<<"$rejected_output"; then
+        echo "FAIL: $fixture did not fail with $code" >&2
+        printf '%s\n' "$rejected_output" >&2
+        exit 1
+    fi
+}
+
+check_rejected builder_argument E_ARRAY_BUILDER_POSITION
+check_rejected builder_untyped E_ARRAY_BUILDER_TYPE
+check_rejected builder_no_index E_ARRAY_BUILDER_INDEX
+check_rejected builder_no_value E_ARRAY_BUILDER_VALUE
+check_rejected builder_two_sizes E_ARRAY_BUILDER_SIZE
+check_rejected duplicate_field E_DUPLICATE_FIELD
+
+echo "PASS: concise class headers, field defaults, expression bodies and array builders"

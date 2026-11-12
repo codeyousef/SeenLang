@@ -9,7 +9,8 @@ import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalStruc
 import codegen.ir_codegen_type_state.{isClassHandleLikeTypeState, isClassTypeState, isDataTypeState, mapTypeState}
 import codegen.ir_expr_type_driver.{inferExpressionTypeState}
 import codegen.ir_field_lookup_state.{getFieldInfoState, getFieldTypeState}
-import codegen.ir_field_lookup_state.{getSeenFieldTypeState}
+import codegen.ir_field_lookup_state.{getSeenFieldTypeState, classFieldDefaultMethodState}
+import codegen.ir_codegen_global_state.{getGlobalStructFieldNamesImpl}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
 import codegen.ir_optimization.{getNextRegFn, splitPipe}
@@ -275,6 +276,91 @@ fun boxOptionLiteralFieldState(ctx: CodegenLoweringContext,
     return fieldReg
 }
 
+fun structLiteralNamesFieldState(expr: ParserExpressionNode,
+    fieldName: String) r: Bool {
+
+    var argIdx = 0
+    while argIdx < expr.arguments.length() {
+        if expr.arguments[argIdx].variableName == fieldName {
+            return true
+        }
+        argIdx = argIdx + 1
+    }
+    return false
+}
+
+fun structLiteralOmitsFieldsState(expr: ParserExpressionNode,
+    structIdx: Int) r: Bool {
+
+    if structIdx < 0 {
+        return false
+    }
+    let fieldNamesText = getGlobalStructFieldNamesImpl()[structIdx]
+    let total = fieldNamesText.length()
+    var start = 0
+    while start < total {
+        var stop = fieldNamesText.indexOf(",", start)
+        if stop < 0 {
+            stop = total
+        }
+        let fieldName = fieldNamesText.substring(start, stop)
+        if fieldName != "" {
+            if not structLiteralNamesFieldState(expr, fieldName) {
+                return true
+            }
+        }
+        start = stop + 1
+    }
+    return false
+}
+
+// Static call `Class.__seen_default_<field>()` that yields a field default.
+fun makeFieldDefaultCallState(className: String, methodName: String)
+    r: ParserExpressionNode {
+
+    let defaultCall = ParserExpressionNode.new()
+    defaultCall.kind = "MethodCall"
+    defaultCall.literalValue = className
+    defaultCall.variableName = methodName
+    defaultCall.callee = methodName
+    return defaultCall
+}
+
+// Fields omitted from `Class{...}` that declare a default get
+// `field: Class.__seen_default_field()`. The rewrite is idempotent.
+fun appendStructLiteralFieldDefaultsState(expr: ParserExpressionNode,
+    structName: String, structIdx: Int) r: Void {
+
+    if structIdx < 0 {
+        return
+    }
+    let fieldNamesText = getGlobalStructFieldNamesImpl()[structIdx]
+    let total = fieldNamesText.length()
+    var start = 0
+    while start < total {
+        var stop = fieldNamesText.indexOf(",", start)
+        if stop < 0 {
+            stop = total
+        }
+        let fieldName = fieldNamesText.substring(start, stop)
+        if fieldName != "" {
+            if not structLiteralNamesFieldState(expr, fieldName) {
+                let methodName = classFieldDefaultMethodState(structName,
+                    fieldName)
+                if methodName != "" {
+                    let defaultField = ParserExpressionNode.new()
+                    defaultField.kind = "StructField"
+                    defaultField.variableName = fieldName
+                    defaultField.operands.push(makeFieldDefaultCallState(
+                        structName, methodName))
+                    expr.arguments.push(defaultField)
+                }
+            }
+        }
+        start = stop + 1
+    }
+}
+
 fun generateStructLiteralState(ctx: CodegenLoweringContext,
     output: StringBuilder, expr: ParserExpressionNode,
     varNames: Array<String>, varTypes: Array<String>,
@@ -282,6 +368,7 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
 
     let structName = expr.literalType
     let structIdx = findStructReg(structName, getGlobalStructNamesImpl())
+    appendStructLiteralFieldDefaultsState(expr, structName, structIdx)
     let layoutInfo = splitPipe(resolveStructLiteralLayoutInfoState(expr,
         structName, structIdx, varNames, varTypes, stringConstants))
     let structSize = layoutInfo[0].toInt()
@@ -293,6 +380,12 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
             structSize, structLayout)
     } else {
         mallocReg = allocateStructLiteralStorageState(output, structSize)
+    }
+    // Pool memory is recycled; a literal that leaves fields out must not
+    // expose stale bytes in them.
+    if structLiteralOmitsFieldsState(expr, structIdx) {
+        output.append("  call void @llvm.memset.p0.i64(ptr " + mallocReg +
+            ", i8 0, i64 " + structSize.toString() + ", i1 false)\n")
     }
 
     var slFieldRegs = Array<String>()

@@ -693,6 +693,39 @@ rust +34%, seen-legacy +45%. Seen-inferred is 14% below Rust.
   auto-drop (29 `.free()` lines and their loops) and idiomatic ranges; the
   legacy files predate both choices, so that comparison flatters the new rules.
 
+### 6.4 After the concise syntax (branch `safety/concise`)
+
+The two non-safety causes of 6.3 are implemented (language guide, "Class
+headers" and "Sized array builder"): primary-constructor class headers with
+field defaults, positional construction (which already existed), the sized
+builder `Array<T>(n) { i -> ... }`, and `= expr` bodies. The
+`seen_inferred/` programs were rewritten with them, keeping every safety
+word and the Kotlin programs' structure (a builder only where Kotlin uses
+`List(n) { }`, header lines up to 120 columns, otherwise body fields with
+defaults as in Kotlin):
+
+| version | loc | vs Kotlin |
+|---|---|---|
+| seen-inferred (before) | 413 | +15% |
+| seen-inferred (concise) | 354 | -1% |
+| kotlin | 359 | 0 |
+| rust | 481 | +34% |
+
+Per program, Seen is shorter than Kotlin on 4 programs, equal on 5, and two
+lines longer on `doubly_linked_list` (the `Pool` field and `destroy` call of
+6.3). The remaining safety cost is the same ~8 lines; it is now paid for by
+Seen's one-line `if let ... else` and headers whose defaults replace Kotlin's
+body initializers.
+
+Compiled with the `safety/concise` compiler (no links, so `Link<T>` was
+replaced by `T` and `link(x)` by `x` in a scratch copy): `two_mut_elements`,
+`method_during_iteration`, `callback_mutating_state` (callback types without
+`ref`), `cache_ref_while_insert`, `graph_cycles` and `observer` print the
+expected checksum. `doubly_linked_list` and `entities_cross_refs` need `Pool`
+and `if let`; `tree_parent_pointers` crashes on `p != null` for a null class
+field and `self_referential` hits an array-literal element codegen bug; both
+also fail with the pre-change compiler and are not caused by the new forms.
+
 ## 7. Implementation plan
 
 Parallel work items, each small enough to start now. "Stub" means the
