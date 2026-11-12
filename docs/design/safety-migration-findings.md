@@ -98,6 +98,78 @@ and the checker treats `unwrapErr` as consuming, so the second call is
 (drop the consumed `Result`), but until drop mode is on, deleting the call
 leaks the container. Blocks `core/result.seen` and `sync/atomic.seen`.
 
+Decision (coordinator, 2026-11-12): delete the idiom now and accept the
+interim leak. **Tried and not committed**, for two measured reasons:
+
+1. The leak is observable. Deleting the 822 calls (73 modules) makes tests
+   that assert allocation baselines fail: `seen_std/tests/async/async-002e.seen`
+   ("stream/process/DNS lifecycle leaked allocations"),
+   `tests/cross_platform_asynchronous_i_o/completion_contract.seen` (IO-002A
+   "deterministic cleanup live-allocation baseline") and
+   `diagnostics_contract.seen` ("completion I/O contract failed"). These run
+   in the acceptance lanes, so the deletion is a regression there until drop
+   mode is on.
+2. Removing the calls does not by itself unblock the modules: after it, the
+   survey with the merged `safety/ownership` checker found only 4 more
+   passing modules (`io/iocp_file`, `simd/arm_kernels`,
+   `compute/vulkan_queue`, `compute/vulkan_timeline`); the rest are blocked
+   by F18.
+
+`core/result.seen` cannot switch `unwrap` and friends to the consuming
+`pop()` form either: unmigrated callers unwrap the same `Result` twice
+(`seen_std/tests/error/err_001d_error_policy.seen:18-20` and about 20 more
+stdlib and regression tests abort with "called unwrap() on Err result").
+Those call sites are use-after-move under the rules and get fixed when they
+migrate; `core/result.seen` goes last.
+
+**Leak-free alternative, ready except for one checker gap.** A consuming
+accessor pair on `Result`, written in the still-listed module:
+
+```seen
+@receiver_convention(own)
+fun intoOk() r: T {          // let v = r.unwrap(); r.releaseContainer()
+    if not this.isOk or this.okStorage.length() == 0 {
+        abort("called unwrap() on Err result")
+    }
+    let value = this.okStorage.pop()
+    this.releaseContainer()
+    return value
+}
+// intoErr() likewise; releaseContainer() itself gets @receiver_convention(own)
+```
+
+It frees exactly what the old pair freed, passes the frozen seed, and a
+script converted 470 of the 822 call sites
+(`let x = r.unwrap(); r.releaseContainer()` -> `let x = r.intoOk()`, the
+`unwrapErr` and `.free()` variants likewise); the other 352 discard a
+`Result<Unit>`/`Result<Bool>` and become a consuming `releaseContainer()`.
+Blocked because local type resolution resolves the payload type of
+`unwrap`/`unwrapErr` by name only (`local_types.seen`, the special case for
+`unwrap`/`expect`/`unwrapOr`/`getOrElse`/`unwrapErr`), so every
+`let error = r.intoErr()` is `E_OWNERSHIP_TYPE_UNRESOLVED`. Resolving a
+generic class method's declared return type with the receiver's type
+arguments (F9 family, ownership engineer) unblocks it; nothing else is
+needed. The decorator is required while `core/result.seen` is listed
+(inference does not look into listed bodies).
+
+### F19. A convention word on a generic parameter breaks generic inference in codegen
+
+`fun Ok<T, E>(move value: T)` makes every inferred call `Ok(x)` fail in
+code generation: `E_GENERIC_AGGREGATE cannot prove inferred generic function
+arguments: seen_std.src.core.result::Ok` (compiling
+`seen_std/tests/json_builder_basic.seen`, from `io/file.seen`). The
+convention prefix (`move:T`) reaches the generic-argument inference as part
+of the type. Belongs to the drop/codegen owner (the same family as F12, where
+`own:`/`ref:` prefixes are not stripped).
+
+### F17. The frozen seed does not know `take`, `replace` or `swap`
+
+`replace(this.value, value)` in `core/option.seen` fails the seed with
+`E009: unresolved function 'replace'`. Every module the compiler imports is
+compiled by the seed in the full tier, so those modules cannot use the F1
+intrinsics until the seed refresh (ergonomics 10.4). `core/option.seen`
+stays listed for this reason (`Option.Replace`).
+
 ### F6. Lookups that return a stored value inside `Option`/`Result`
 
 `BTreeMap.get(key) r: Option<V>` returns `Some(this.entries.get(i).value)`;
