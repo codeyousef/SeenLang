@@ -233,6 +233,27 @@ seed-compiled module (F11), and closures that capture do not lower. Both
 `core.secret` and the `secret` surface stay on the list until a borrowed
 `Result`/nullable return (or capturing closures) exist.
 
+### F21. Inference gaps measured on the remaining standard library
+
+Measurement only (nothing committed): with `move` added automatically to
+every borrowed parameter the checker flags, on the 148 still-listed modules,
+the 312 borrowed-parameter violations split as follows. These are the cases
+convention inference (ergonomics E1) must cover so that no explicit word is
+written.
+
+| Gap | Sites |
+|---|---|
+| parameter stored into a new object literal (constructor-like) | 162 |
+| parameter passed to a consuming call (`push`, `insert`, `Ok`, `Err`, `Some`, an `own` parameter) | 73 |
+| parameter stored into a field or element of an existing object | 47 |
+| parameter returned | 30 |
+
+By parameter type: 109 non-String, non-generic (inference), 149 `String`
+(implicit string copies, F4), 39 bare generic `T` (inference, and F19 for
+codegen). Adding the 109 words unblocked only `core/option.seen` (and
+`collections/pool.seen`, left to the links engineer): every other module is
+also blocked by F18, F20 or F4.
+
 ## Checker and compiler issues found on the way
 
 ### F8. Built-in `Array.get(i)` result is treated as an owner (soundness hole)
