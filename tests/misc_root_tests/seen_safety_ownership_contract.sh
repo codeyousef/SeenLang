@@ -247,6 +247,18 @@ timeout --foreground --kill-after=5s 60s "$WORK_DIR/stdlib-declared" \
 grep -Fxq "old=3 now=4 taken=5 left=0 swapped=2,1" \
     "$WORK_DIR/stdlib-declared.out" ||
     { show "$WORK_DIR/stdlib-declared.out"; fail "core.option operations"; }
+# The fallbacks must not collide with str.string's replace or with a
+# program's own take/swap (a shared native symbol fails at link time).
+run_strict compile "$STDLIB_OPS/coexist.seen" "$WORK_DIR/stdlib-coexist" \
+    --release --no-cache --jobs 1 --opt-jobs 1 \
+    >"$WORK_DIR/stdlib-coexist.compile.log" 2>&1 ||
+    { show "$WORK_DIR/stdlib-coexist.compile.log";
+        fail "core.option and str.string did not link together"; }
+timeout --foreground --kill-after=5s 60s "$WORK_DIR/stdlib-coexist" \
+    >"$WORK_DIR/stdlib-coexist.out" 2>&1 ||
+    { show "$WORK_DIR/stdlib-coexist.out"; fail "coexist fixture failed"; }
+grep -Fxq "text=a-b taken=9 swapped=5 old=2" "$WORK_DIR/stdlib-coexist.out" ||
+    { show "$WORK_DIR/stdlib-coexist.out"; fail "coexist fixture output"; }
 
 log="$WORK_DIR/check-crossmodule.log"
 run_strict check "$ROOT_DIR/tests/fixtures/safety-own/crossmodule/main.seen" \
