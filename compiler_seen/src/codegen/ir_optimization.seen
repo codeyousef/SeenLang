@@ -320,23 +320,16 @@ fun narrowRewriteExprImpl(expr: ParserExpressionNode, name: String,
     newName: String, payloadMembers: Array<String>) r: Void {
 
     if expr.kind == "Closure" or expr.kind == "UiCallback" { return }
-    // A narrowed field path used as a receiver reads the unwrapped slot.
-    if name.indexOf(".", 0) >= 0 and
-        (expr.kind == "MemberAccess" or expr.kind == "MethodCall") and
-        expr.literalValue == "" and expr.operands.length() > 0 and
-        narrowPathOfImpl(expr.operands[0]) == name {
-        var pathMember = expr.variableName
-        if expr.kind == "MethodCall" and expr.callee != "" {
-            pathMember = expr.callee
+    // A narrowed field path reads the unwrapped slot wherever it is used,
+    // as a receiver or as a value; only a write to the path itself and an
+    // Option-box member keep the original place.
+    if name.indexOf(".", 0) >= 0 {
+        if narrowPathOfImpl(expr) == name {
+            narrowPathNodeToSlotImpl(expr, newName)
+            return
         }
-        if pathMember != "" and (not narrowOptionMemberImpl(pathMember) or
-            narrowListHasImpl(payloadMembers, pathMember)) {
-            let slot = expr.operands[0]
-            slot.kind = "VarExpr"
-            slot.variableName = newName
-            slot.literalValue = ""
-            slot.operands = Array<ParserExpressionNode>()
-        }
+        narrowRewritePathOperandsImpl(expr, name, newName, payloadMembers)
+        return
     }
     if (expr.kind == "MemberAccess" or expr.kind == "MethodCall") and
         expr.literalValue == name {
@@ -360,6 +353,59 @@ fun narrowRewriteExprImpl(expr: ParserExpressionNode, name: String,
     i = 0
     while i < expr.arguments.length() {
         narrowRewriteExprImpl(expr.arguments[i], name, newName, payloadMembers)
+        i = i + 1
+    }
+}
+
+fun narrowPathNodeToSlotImpl(node: ParserExpressionNode, newName: String)
+    r: Void {
+    node.kind = "VarExpr"
+    node.variableName = newName
+    node.literalValue = ""
+    node.operands = Array<ParserExpressionNode>()
+}
+
+fun narrowRewritePathOperandsImpl(expr: ParserExpressionNode, name: String,
+    newName: String, payloadMembers: Array<String>) r: Void {
+
+    if expr.kind == "Closure" or expr.kind == "UiCallback" { return }
+    // `x.f.isSome()` keeps reading the Option box of `x.f`.
+    var keepFirstOperand = false
+    if (expr.kind == "MemberAccess" or expr.kind == "MethodCall") and
+        expr.literalValue == "" {
+        var member = expr.variableName
+        if expr.kind == "MethodCall" and expr.callee != "" {
+            member = expr.callee
+        }
+        if narrowOptionMemberImpl(member) and
+            not narrowListHasImpl(payloadMembers, member) {
+            keepFirstOperand = true
+        }
+    }
+    // `x.f = v` writes the place itself.
+    if expr.kind == "MemberAssignment" { keepFirstOperand = true }
+    var i = 0
+    while i < expr.operands.length() {
+        let operand = expr.operands[i]
+        if narrowPathOfImpl(operand) == name {
+            if not (i == 0 and keepFirstOperand) {
+                narrowPathNodeToSlotImpl(operand, newName)
+            }
+        } else {
+            narrowRewritePathOperandsImpl(operand, name, newName,
+                payloadMembers)
+        }
+        i = i + 1
+    }
+    i = 0
+    while i < expr.arguments.length() {
+        let argument = expr.arguments[i]
+        if narrowPathOfImpl(argument) == name {
+            narrowPathNodeToSlotImpl(argument, newName)
+        } else {
+            narrowRewritePathOperandsImpl(argument, name, newName,
+                payloadMembers)
+        }
         i = i + 1
     }
 }

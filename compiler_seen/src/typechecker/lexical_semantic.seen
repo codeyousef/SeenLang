@@ -1214,25 +1214,10 @@ fun semNullCheckValueInto(result: LexicalSemanticResult, target: String,
     if name != "" and not smartCast {
         valueType = semNullBindingSpelled(bindings, name)
     }
-    // A narrowed field path is smart-cast as a receiver; as a value it still
-    // holds the `T?` (unless it is a raw `Link<U>?`), so it must be copied.
-    let valuePath = semNullPathOf(value)
-    var narrowedPathValue = false
-    if valuePath.indexOf(".", 0) >= 0 and semNullHas(g_semNarrowed, valuePath) {
-        let declaredPathType = semNullPathDeclaredSpelled(result, bindings,
-            moduleName, valuePath)
-        if not semNullIsLinkBase(semNullBase(semNullPayload(declaredPathType))) {
-            valueType = declaredPathType
-            narrowedPathValue = true
-        }
-    }
     if semNullIsNullable(valueType) {
         var hint = "check it with 'if x != null' first, or use '?:' to supply a default"
         if name != "" {
             hint = "check it with 'if " + name + " != null' first, or use '?:' to supply a default"
-        }
-        if narrowedPathValue {
-            hint = "the field is checked, but only member access through it is smart-cast; copy it to a local first (let v = " + valuePath + ")"
         }
         if name != "" and semNullHas(g_semNarrowed, name) {
             hint = "it is checked here, but only member access, arguments, 'let x: T =' and 'return' use the check; write " + name + ".unwrap()"
@@ -1609,6 +1594,14 @@ fun semNullExprAssigns(result: LexicalSemanticResult, moduleName: String,
     if expression.kind == "Assignment" and expression.variableName == root {
         return true
     }
+    // Storing the narrowed path itself somewhere else moves it out of its
+    // place (the ownership rules decide); the narrowing ends there.
+    if isPath and (expression.kind == "Assignment" or
+        expression.kind == "MemberAssignment") and
+        expression.operands.length() > 0 and
+        semNullPathOf(expression.operands[expression.operands.length() - 1]) == name {
+        return true
+    }
     if isPath and expression.kind == "MemberAssignment" and
         expression.operands.length() > 0 {
         let target = semNullPathOf(expression.operands[0])
@@ -1716,6 +1709,8 @@ fun semNullAfterStatement(result: LexicalSemanticResult,
             r = r + 1
         }
         kept = rooted
+        // Binding the narrowed path itself moves it out of its place.
+        kept = semNullRemove(kept, semNullPathOf(statement.initializer))
         // A local's initializer can still end a field path (a mutating call).
         return semNullWithoutAssigned(result, moduleName, bindings, kept,
             statement)

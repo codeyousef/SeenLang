@@ -228,8 +228,6 @@ grep -Fq "'total' may be read before it is assigned" "$WORK_DIR/strict/uninit_re
 expect_rejections uninit_paths E_UNINITIALIZED_READ 4
 
 expect_rejections narrow_paths_invalid E_NULLABLE_UNCHECKED 5
-grep -Fq "copy it to a local first" "$WORK_DIR/strict/narrow_paths_invalid.compile.log" ||
-    fail "narrowed field used as a value lacks its hint"
 
 # --- Accepted forms ---------------------------------------------------------
 compile strict/smart_cast smart_cast
@@ -299,6 +297,7 @@ expect_out narrow_paths "empty last: -1"
 expect_out narrow_paths "sum: 12"
 expect_out narrow_paths "last: 505"
 expect_out narrow_paths "first two: 34"
+expect_out narrow_paths "tail weight: 10"
 expect_out narrow_paths "walked: 12"
 expect_out narrow_paths "PASS: field path narrowing"
 compile strict/narrow_paths_es narrow_paths_es --language es
