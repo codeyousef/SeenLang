@@ -8,7 +8,7 @@ import codegen.ir_optimization.{parseIntManual, splitPipe, getNextRegFn, emitNul
 import codegen.ir_codegen_feature_state.{findFeatureBitfieldWidthImpl}
 import codegen.ir_member_access.{emitFieldAccessPtrImpl, emitFieldAccessLoadImpl, emitBitfieldMaskLoadImpl}
 import codegen.ir_type_info.{findStructDeclarationIdx, g_resolvedFieldIndex, getLLVMIRGeneratorFieldIndexImpl, getLLVMIRGeneratorStructLayoutImpl}
-import codegen.ir_seen_field_type_lookup.{getSeenFieldTypeImpl}
+import codegen.ir_seen_field_type_lookup.{getSeenFieldTypeImpl, getSeenFieldTypeOrSlotDefaultImpl}
 import codegen.ir_type_mapping.{mapTypeImpl, isClassHandleLikeTypeImpl}
 import codegen.ir_struct_field_resolution.{resolveKnownStructFieldImpl}
 import codegen.ir_path_expr.{splitFirstPathDotImpl, splitChainedPathImpl}
@@ -328,7 +328,7 @@ fun emitChainedFieldAccessTailImpl(output: StringBuilder, regBox: Array<Int>,
             typeAliasNames, typeAliasTargets, typeAliasCount, enumTypeNames,
             bitfieldCount, bitfieldKeys, bitfieldWidths)
     }
-    let fieldSeenType = getSeenFieldTypeImpl(structType, fieldName, structNames,
+    let fieldSeenType = getSeenFieldTypeOrSlotDefaultImpl(structType, fieldName, structNames,
         structFieldNames, structFieldTypes)
     return emitSimpleFieldAccessLoadImpl(output, regBox, ptrReg, structType,
         fieldName, fieldSeenType, structNames, structLayouts,
@@ -378,7 +378,7 @@ fun tryEmitChainedFieldAccessImpl(output: StringBuilder, regBox: Array<Int>,
         return "0"
     }
 
-    let firstType = getSeenFieldTypeImpl(structType, firstField, structNames,
+    let firstType = getSeenFieldTypeOrSlotDefaultImpl(structType, firstField, structNames,
         structFieldNames, structFieldTypes)
     if isScalarFieldChainTerminalTypeImpl(firstType) {
         output.append("; WARNING: chained field access not resolved, baseType='" +
@@ -526,7 +526,7 @@ fun walkMemberAccessChainPointerImpl(output: StringBuilder, regBox: Array<Int>,
     var chainIdx = 0
     while chainIdx < pathSegments.length() {
         let chainField = pathSegments[chainIdx]
-        let chainFieldType = getSeenFieldTypeImpl(chainType, chainField,
+        let chainFieldType = getSeenFieldTypeOrSlotDefaultImpl(chainType, chainField,
             structNames, structFieldNames, structFieldTypes)
         chainPtr = resolveMemberAccessFieldReceiverPtrImpl(output, regBox,
             chainPtr, chainType, chainField, chainFieldType, structNames,

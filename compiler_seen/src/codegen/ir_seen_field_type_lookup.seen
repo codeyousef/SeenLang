@@ -7,6 +7,19 @@ Extracted from ir_type_info.seen
 import codegen.ir_type_info.{g_seenFieldTypeCacheValues, findSeenFieldTypeCacheRecord, cacheSeenFieldType, findStructIdx, findStructDeclarationIdx}
 import codegen.ir_seen_field_type_registered.{getSeenFieldTypeEmptyRegistryFallbackImpl, resolveSeenFieldTypeFromRegisteredListsImpl}
 
+// The field's type, or "Int" (the i64 slot every handle and word fits) when
+// the class does not declare it. Only callers that must emit a load, store or
+// slot without a declared field use this; type inference asks
+// getSeenFieldTypeImpl, which answers "" (unknown) for a missing field.
+fun getSeenFieldTypeOrSlotDefaultImpl(structName: String, fieldName: String,
+    structNames: Array<String>, structFieldNames: Array<String>,
+    structFieldTypes: Array<String>) r: String {
+    let declared = getSeenFieldTypeImpl(structName, fieldName, structNames,
+        structFieldNames, structFieldTypes)
+    if declared == "" { return "Int" }
+    return declared
+}
+
 fun getSeenFieldTypeImpl(structName: String, fieldName: String, structNames: Array<String>, structFieldNames: Array<String>, structFieldTypes: Array<String>) r: String {
     if structName.contains("<") {
         let declarationIndex = findStructDeclarationIdx(structNames, structName)
@@ -473,8 +486,10 @@ fun getSeenFieldTypeImpl(structName: String, fieldName: String, structNames: Arr
             if fieldName == "objectKeyOwnership" { return "Array<Bool>" }
             if fieldName == "objectValues" { return "Array<JsonValue>" }
         }
-        cacheSeenFieldType(cacheKey, structLen, "Int")
-        return "Int"  // Default
+        // Unknown: a missing field has no type (callers that lay out a
+        // slot ask getSeenFieldTypeOrSlotDefaultImpl for the i64 default).
+        cacheSeenFieldType(cacheKey, structLen, "")
+        return ""
     }
 
     let fieldNamesStr = structFieldNames[idx]

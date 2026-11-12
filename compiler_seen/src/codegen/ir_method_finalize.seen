@@ -8,7 +8,7 @@ import parser.real_parser.{ParserExpressionNode}
 import codegen.ir_optimization.{getNextRegFn, emitNullHandleCheckImpl}
 import codegen.ir_value_coercion.{reifyErasedWordImpl}
 import codegen.ir_field_lookup_state.{getMethodReturnTypeState}
-import codegen.ir_option_aggregate.{emitOptionAggregateUnwrapImpl}
+import codegen.ir_option_aggregate.{emitOptionAggregateUnwrapImpl, emitOptionExpectCheckImpl}
 import codegen.ir_call_dispatch.{emitOptionUnwrapSpecializedImpl, emitUserMethodCallImpl}
 import codegen.ir_string_collect.{getBaseTypeNameImpl}
 import codegen.ir_codegen_type_state.{mapTypeState, isClassTypeState, isDataTypeState, isClassHandleLikeTypeState, getDataTypeSizeState}
@@ -449,7 +449,15 @@ fun tryGenerateSpecializedInstanceMethodCallImpl(output: StringBuilder,
         return reifyErasedWordImpl(output, regBox, payloadLlvmType, payloadWord)
     }
 
-    if methodName == "unwrap" and instanceTypeName == "Option" {
+    let optionExpect = methodName == "expect" and argRegs.length() > 0
+    if (methodName == "unwrap" or optionExpect) and
+        instanceTypeName == "Option" {
+        if optionExpect {
+            // expect(message): unwrap after a None check that panics with
+            // the caller's message (there is no Option_expect symbol).
+            emitOptionExpectCheckImpl(output, regBox, receiverLlvmType,
+                receiverReg, argRegs[0])
+        }
         let innerType = extractOptionInnerTypeImpl(receiverType, returnTypeStr)
         if isDataTypeState(innerType) {
             return emitOptionAggregateUnwrapImpl(output, regBox, receiverReg,
@@ -462,8 +470,18 @@ fun tryGenerateSpecializedInstanceMethodCallImpl(output: StringBuilder,
             baseInnerType == "HashMap" or baseInnerType == "Result" {
             isClassInner = 1
         }
-        return emitOptionUnwrapSpecializedImpl(output, regBox, innerType,
-            receiverLlvmType, receiverReg, isClassInner)
+        let unwrapped = emitOptionUnwrapSpecializedImpl(output, regBox,
+            innerType, receiverLlvmType, receiverReg, isClassInner)
+        if unwrapped == "" and optionExpect {
+            // The generic path would call the missing Option_expect: the
+            // check above already ran, so take the erased payload word.
+            let word = getNextRegFn(regBox)
+            output.append("  " + word + " = call i64 @Option_unwrap(" +
+                receiverLlvmType + " " + receiverReg + ")\n")
+            return reifyErasedWordImpl(output, regBox, mapTypeState(innerType),
+                word)
+        }
+        return unwrapped
     }
 
     return ""
