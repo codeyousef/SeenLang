@@ -5811,14 +5811,37 @@ void print(SeenString s) {
 // A builder is one growable contiguous byte buffer. The handle keeps its
 // historical 16-byte shape { SeenArray* parts; int64_t totalLength } because
 // compiled Seen code allocates and reads it directly. `parts` is a byte array
-// (element_size == 1): its len is the authoritative length, its cap the
-// reserved byte count, and totalLength mirrors len after every runtime call.
+// (element_size == 1): its len is the authoritative length, its cap the size
+// of the allocation, and totalLength mirrors len after every runtime call. The
+// bytes start SEEN_SB_PREFIX bytes in, behind the non-owning view marker.
 // Appends copy into the buffer with amortised doubling, numbers are formatted
 // in place, clear() keeps the capacity, and seen_sb_view() exposes the bytes
 // without copying.
 // ============================================================================
 
 #define SEEN_SB_MIN_CAPACITY 64
+/* The bytes start SEEN_SB_PREFIX bytes into the allocation, which keeps them
+ * 32-byte aligned and leaves the 8-byte word right in front of them for the
+ * value-string header: a view of the buffer carries the non-owning marker, so
+ * copying or dropping it in a refcounted program is a no-op. `cap` counts the
+ * whole allocation, so seen_arr_release frees it like any array buffer. */
+#define SEEN_SB_PREFIX 32
+#ifndef SEEN_STRING_VIEW_HEADER
+#define SEEN_STRING_VIEW_HEADER (INT64_MIN + 2)
+#endif
+
+static inline char* seen_sb_data(SeenArray* buf) {
+    return (char*)buf->data + SEEN_SB_PREFIX;
+}
+
+/* Bytes that can still be appended, keeping one for the terminator. */
+static inline int64_t seen_sb_room(SeenArray* buf) {
+    return buf->cap - SEEN_SB_PREFIX - buf->len;
+}
+
+static inline void seen_sb_mark_view(SeenArray* buf) {
+    *(int64_t*)(void*)(seen_sb_data(buf) - 8) = SEEN_STRING_VIEW_HEADER;
+}
 
 static void seen_sb_release_data(void* data, int64_t bytes) {
     if (!data) return;
@@ -5828,29 +5851,31 @@ static void seen_sb_release_data(void* data, int64_t bytes) {
 }
 
 static int64_t seen_sb_grown_capacity(int64_t cap, int64_t required) {
-    int64_t next = SEEN_SB_MIN_CAPACITY;
-    if (cap >= SEEN_SB_MIN_CAPACITY) {
+    int64_t next = SEEN_SB_PREFIX + SEEN_SB_MIN_CAPACITY;
+    if (cap >= SEEN_SB_PREFIX + SEEN_SB_MIN_CAPACITY) {
         next = cap > INT64_MAX / 2 ? INT64_MAX : cap * 2;
     }
     return next < required ? required : next;
 }
 
 /* Reserve room for `extra` more bytes plus a terminator, so that a view never
- * has to reallocate. `alias`, when given, points into text that may live in
- * this very buffer (a builder appended to itself) and is rebased. */
+ * has to reallocate. `alias` may point into text that lives in this very
+ * buffer (a builder appended to itself); the rebased pointer is returned.
+ * (Returned rather than updated through a pointer, so that callers keep it in
+ * a register: an address-taken local costs a stack slot and a canary.) */
 __attribute__((cold, noinline))
-static void seen_sb_grow(SeenArray* buf, int64_t extra, const char** alias) {
-    if (extra < 0 || buf->len < 0 || buf->cap < 0 || buf->len > buf->cap ||
-        INT64_MAX - buf->len - 1 < extra) {
+static const char* seen_sb_grow(SeenArray* buf, int64_t extra, const char* alias) {
+    if (extra < 0 || buf->len < 0 || buf->cap < 0 ||
+        INT64_MAX - SEEN_SB_PREFIX - buf->len - 1 < extra) {
         seen_oom_abort("StringBuilder length overflow", INT64_MAX);
     }
-    int64_t required = buf->len + extra + 1;
-    if (required <= buf->cap) return;
+    int64_t required = SEEN_SB_PREFIX + buf->len + extra + 1;
+    if (required <= buf->cap && buf->data) return alias;
     int64_t new_cap = seen_sb_grown_capacity(buf->cap, required);
     int64_t alias_offset = -1;
-    if (alias && *alias && buf->data) {
+    if (alias && buf->data) {
         uintptr_t base = (uintptr_t)buf->data;
-        uintptr_t address = (uintptr_t)*alias;
+        uintptr_t address = (uintptr_t)alias;
         if (address >= base && address - base < (uintptr_t)buf->cap) {
             alias_offset = (int64_t)(address - base);
         }
@@ -5859,7 +5884,8 @@ static void seen_sb_grow(SeenArray* buf, int64_t extra, const char** alias) {
     if (!data) seen_oom_abort("StringBuilder grow", new_cap);
     buf->data = data;
     buf->cap = new_cap;
-    if (alias_offset >= 0) *alias = (const char*)data + alias_offset;
+    seen_sb_mark_view(buf);
+    return alias_offset >= 0 ? (const char*)data + alias_offset : alias;
 }
 
 /* Turn an array of string parts into a byte buffer in place. A builder made
@@ -5887,10 +5913,11 @@ static SeenArray* seen_sb_adopt_parts(SeenArray* buf) {
     char* data = NULL;
     int64_t cap = 0;
     if (total > 0) {
-        cap = seen_sb_grown_capacity(0, total + 1);
+        cap = seen_sb_grown_capacity(0, SEEN_SB_PREFIX + total + 1);
         data = (char*)seen_owner_try_alloc(buf, cap, 32);
         if (!data) seen_oom_abort("StringBuilder flatten", cap);
-        char* write = data;
+        *(int64_t*)(void*)(data + SEEN_SB_PREFIX - 8) = SEEN_STRING_VIEW_HEADER;
+        char* write = data + SEEN_SB_PREFIX;
         for (int64_t i = 0; i < count; i++) {
             if (parts[i].len <= 0) continue;
             memcpy(write, parts[i].data, (size_t)parts[i].len);
@@ -5929,6 +5956,10 @@ static inline SeenArray* seen_sb_buffer(StringBuilder* sb) {
     return seen_sb_adopt_buffer(sb);
 }
 
+/* An empty Array<UInt8> (a builder written as a class literal) has no prefix
+ * yet; its first growth adds it. Any other byte array is already a builder
+ * buffer. */
+
 /* The byte buffer behind a `parts` handle passed in from Seen code. */
 static inline SeenArray* seen_sb_bytes(SeenArray* buf) {
     if (__builtin_expect(buf == NULL, 0)) {
@@ -5941,18 +5972,44 @@ static inline SeenArray* seen_sb_bytes(SeenArray* buf) {
 
 /* Pointer to `extra` writable bytes at the end of the buffer. */
 static inline char* seen_sb_tail(SeenArray* buf, int64_t extra) {
-    if (__builtin_expect(extra >= buf->cap - buf->len, 0)) {
-        seen_sb_grow(buf, extra, NULL);
+    if (__builtin_expect(extra >= seen_sb_room(buf), 0)) {
+        (void)seen_sb_grow(buf, extra, NULL);
     }
-    return (char*)buf->data + buf->len;
+    return seen_sb_data(buf) + buf->len;
+}
+
+/* Short appends dominate (keys, punctuation, numbers): copy up to 16 bytes
+ * with two overlapping moves instead of a call into the C library. */
+static inline void seen_sb_copy(char* out, const char* data, int64_t len) {
+    if (len <= 16) {
+        if (len >= 8) {
+            uint64_t head, tail;
+            memcpy(&head, data, 8);
+            memcpy(&tail, data + len - 8, 8);
+            memcpy(out, &head, 8);
+            memcpy(out + len - 8, &tail, 8);
+        } else if (len >= 4) {
+            uint32_t head, tail;
+            memcpy(&head, data, 4);
+            memcpy(&tail, data + len - 4, 4);
+            memcpy(out, &head, 4);
+            memcpy(out + len - 4, &tail, 4);
+        } else if (len > 0) {
+            out[0] = data[0];
+            out[len >> 1] = data[len >> 1];
+            out[len - 1] = data[len - 1];
+        }
+        return;
+    }
+    memcpy(out, data, (size_t)len);
 }
 
 static inline int64_t seen_sb_append_bytes(SeenArray* buf, const char* data,
                                            int64_t len) {
-    if (__builtin_expect(len >= buf->cap - buf->len, 0)) {
-        seen_sb_grow(buf, len, &data);
+    if (__builtin_expect(len >= seen_sb_room(buf), 0)) {
+        data = seen_sb_grow(buf, len, data);
     }
-    memcpy((char*)buf->data + buf->len, data, (size_t)len);
+    seen_sb_copy(seen_sb_data(buf) + buf->len, data, len);
     buf->len += len;
     return buf->len;
 }
@@ -5964,7 +6021,7 @@ static void* seen_sb_new(int64_t capacity) {
     sb->totalLength = 0;
     SeenArray* buf = seen_sb_adopt_buffer(sb);
     if (capacity < SEEN_SB_MIN_CAPACITY - 1) capacity = SEEN_SB_MIN_CAPACITY - 1;
-    seen_sb_grow(buf, capacity, NULL);
+    (void)seen_sb_grow(buf, capacity, NULL);
     return sb;
 }
 
@@ -5992,7 +6049,7 @@ SeenString StringBuilder_toString(void* s) {
     SeenArray* buf = seen_sb_buffer(sb);
     int64_t len = buf->len > 0 ? buf->len : 0;
     char* data = seen_runtime_alloc_pool_chars(len, "StringBuilder_toString");
-    if (len > 0) memcpy(data, buf->data, (size_t)len);
+    if (len > 0) memcpy(data, seen_sb_data(buf), (size_t)len);
     data[len] = 0;
     SeenString result = { len, data };
     return result;
@@ -6020,7 +6077,7 @@ static int64_t seen_sb_parts_total(SeenArray* parts, const char* context) {
 static void seen_sb_parts_copy(SeenArray* parts, char* write) {
     if (!parts || !parts->data) return;
     if (parts->element_size == 1) {
-        if (parts->len > 0) memcpy(write, parts->data, (size_t)parts->len);
+        if (parts->len > 0) memcpy(write, seen_sb_data(parts), (size_t)parts->len);
         return;
     }
     for (int64_t i = 0; i < parts->len; i++) {
@@ -6119,7 +6176,7 @@ bool StringBuilder_writeToFile_impl(void* s, SeenString path) {
     if (!f) return false;
 
     if (buf->len > 0 &&
-        fwrite(buf->data, 1, (size_t)buf->len, f) != (size_t)buf->len) {
+        fwrite(seen_sb_data(buf), 1, (size_t)buf->len, f) != (size_t)buf->len) {
         fclose(f);
         return false;
     }
@@ -6293,13 +6350,13 @@ SeenString seen_sb_view(SeenArray* bytes) {
     char* tail = seen_sb_tail(buf, 0);
     *tail = 0;
     result.len = buf->len;
-    result.data = (char*)buf->data;
+    result.data = seen_sb_data(buf);
     return result;
 }
 
 int64_t seen_sb_capacity(SeenArray* bytes) {
     SeenArray* buf = seen_sb_bytes(bytes);
-    return buf->cap > 0 ? buf->cap - 1 : 0;
+    return buf->cap > SEEN_SB_PREFIX ? buf->cap - SEEN_SB_PREFIX - 1 : 0;
 }
 
 void seen_sb_reserve(SeenArray* bytes, int64_t additional) {
@@ -6318,7 +6375,7 @@ int64_t seen_sb_byte_at(SeenArray* bytes, int64_t index) {
     if (__builtin_expect(index < 0 || index >= buf->len, 0)) {
         seen_sb_index_abort("byteAt", index, buf->len);
     }
-    return (int64_t)((const uint8_t*)buf->data)[index];
+    return (int64_t)((const uint8_t*)seen_sb_data(buf))[index];
 }
 
 void seen_sb_set_byte(SeenArray* bytes, int64_t index, int64_t value) {
@@ -6326,7 +6383,7 @@ void seen_sb_set_byte(SeenArray* bytes, int64_t index, int64_t value) {
     if (__builtin_expect(index < 0 || index >= buf->len, 0)) {
         seen_sb_index_abort("setByteAt", index, buf->len);
     }
-    ((uint8_t*)buf->data)[index] = (uint8_t)(value & 255);
+    ((uint8_t*)seen_sb_data(buf))[index] = (uint8_t)(value & 255);
 }
 
 int64_t seen_sb_append_byte(SeenArray* bytes, int64_t value) {
@@ -6359,8 +6416,9 @@ int64_t seen_sb_truncate(SeenArray* bytes, int64_t length) {
 /* Give unused capacity back to the allocator. */
 void seen_sb_shrink(SeenArray* bytes) {
     SeenArray* buf = seen_sb_bytes(bytes);
-    int64_t wanted = buf->len + 1;
-    if (wanted < SEEN_SB_MIN_CAPACITY) wanted = SEEN_SB_MIN_CAPACITY;
+    int64_t wanted = SEEN_SB_PREFIX + buf->len + 1;
+    if (wanted < SEEN_SB_PREFIX + SEEN_SB_MIN_CAPACITY)
+        wanted = SEEN_SB_PREFIX + SEEN_SB_MIN_CAPACITY;
     if (!buf->data || buf->cap <= wanted) return;
     void* data = seen_array_buffer_try_realloc(buf, buf->cap, wanted);
     if (!data) return;
@@ -6386,13 +6444,15 @@ static int64_t seen_sb_find(SeenString text, SeenString needle, int64_t start) {
 
 bool seen_sb_contains(SeenArray* bytes, SeenString needle) {
     SeenArray* buf = seen_sb_bytes(bytes);
-    SeenString text = { buf->len, (char*)buf->data };
+    if (!buf->data) return needle.len == 0;
+    SeenString text = { buf->len, seen_sb_data(buf) };
     return seen_sb_find(text, needle, 0) >= 0;
 }
 
 int64_t seen_sb_index_of(SeenArray* bytes, SeenString needle, int64_t start) {
     SeenArray* buf = seen_sb_bytes(bytes);
-    SeenString text = { buf->len, (char*)buf->data };
+    if (!buf->data) return needle.len == 0 && start <= 0 ? 0 : -1;
+    SeenString text = { buf->len, seen_sb_data(buf) };
     return seen_sb_find(text, needle, start);
 }
 
@@ -6406,9 +6466,10 @@ bool seen_sb_line_contains(SeenArray* bytes, SeenString needle,
     if (needle.len <= 0 || alternatives.len <= 0 || !alternatives.data) {
         return false;
     }
-    const char* data = (const char*)buf->data;
+    if (!buf->data) return false;
+    const char* data = seen_sb_data(buf);
     int64_t len = buf->len;
-    SeenString text = { len, (char*)buf->data };
+    SeenString text = { len, seen_sb_data(buf) };
     int64_t from = 0;
     while (from < len) {
         int64_t hit = seen_sb_find(text, needle, from);
