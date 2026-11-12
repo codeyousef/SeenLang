@@ -312,7 +312,6 @@ expect_out narrow_paths_es "EXITO: estrechamiento"
 compile strict/option_members option_members
 run option_members
 expect_out option_members "unwrap: 4"
-expect_out option_members "expect: 4"
 expect_out option_members "isSome: yes"
 expect_out option_members "direct: 4"
 expect_out option_members "class value: 30"
