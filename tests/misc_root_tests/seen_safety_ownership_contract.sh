@@ -225,6 +225,41 @@ for source in "$UNRESOLVED"/*.seen; do
     grep -Fq "error[E009]" "$log" ||
         { show "$log"; fail "$name: expected E009, not a later failure"; }
 done
+# take/replace/swap declared in core.option (@ownership_operation) need
+# the standard library, so they are checked end to end only.
+STDLIB_OPS="$ROOT_DIR/tests/fixtures/safety-own/stdlib"
+log="$WORK_DIR/stdlib-declared-invalid.log"
+if run_strict check "$STDLIB_OPS/declared_take_not_nullable.seen" >"$log" 2>&1
+then
+    fail "core.option ownershipTake on a non-nullable place was accepted"
+fi
+grep -Fq "error[E_OWNERSHIP_TAKE_NOT_NULLABLE]" "$log" ||
+    { show "$log"; fail "core.option ownershipTake skipped the take rules"; }
+run_strict compile "$STDLIB_OPS/declared_operations.seen" \
+    "$WORK_DIR/stdlib-declared" --fast --no-cache --jobs 1 --opt-jobs 1 \
+    >"$WORK_DIR/stdlib-declared.compile.log" 2>&1 ||
+    { show "$WORK_DIR/stdlib-declared.compile.log";
+        fail "core.option operations did not compile"; }
+timeout --foreground --kill-after=5s 60s "$WORK_DIR/stdlib-declared" \
+    >"$WORK_DIR/stdlib-declared.out" 2>&1 ||
+    { show "$WORK_DIR/stdlib-declared.out";
+        fail "core.option operations reached their fallback bodies"; }
+grep -Fxq "old=3 now=4 taken=5 left=0 swapped=2,1" \
+    "$WORK_DIR/stdlib-declared.out" ||
+    { show "$WORK_DIR/stdlib-declared.out"; fail "core.option operations"; }
+# The fallbacks must not collide with str.string's replace or with a
+# program's own take/swap (a shared native symbol fails at link time).
+run_strict compile "$STDLIB_OPS/coexist.seen" "$WORK_DIR/stdlib-coexist" \
+    --release --no-cache --jobs 1 --opt-jobs 1 \
+    >"$WORK_DIR/stdlib-coexist.compile.log" 2>&1 ||
+    { show "$WORK_DIR/stdlib-coexist.compile.log";
+        fail "core.option and str.string did not link together"; }
+timeout --foreground --kill-after=5s 60s "$WORK_DIR/stdlib-coexist" \
+    >"$WORK_DIR/stdlib-coexist.out" 2>&1 ||
+    { show "$WORK_DIR/stdlib-coexist.out"; fail "coexist fixture failed"; }
+grep -Fxq "text=a-b taken=9 swapped=5 old=2" "$WORK_DIR/stdlib-coexist.out" ||
+    { show "$WORK_DIR/stdlib-coexist.out"; fail "coexist fixture output"; }
+
 log="$WORK_DIR/check-crossmodule.log"
 run_strict check "$ROOT_DIR/tests/fixtures/safety-own/crossmodule/main.seen" \
     >"$log" 2>&1 || { show "$log"; fail "cross-module factories rejected"; }

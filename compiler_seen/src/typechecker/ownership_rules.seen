@@ -313,8 +313,12 @@ fun ownershipIntrinsicPlaceShape(expression: ParserExpressionNode) r: Bool {
 
 // The decorator that marks a declared function as the fallback body of an
 // operation, so that compilers which do not know the operation (the frozen
-// seed) still resolve the call: `@ownership_operation("take") fun take<T>(
-// ...)`. Such a declaration is not a user callee: the operation applies.
+// seed) still resolve the call: `@ownership_operation("take") fun
+// ownershipTake<T>(...)` in core/option.seen. A call of such a declaration
+// is the named operation, whatever the function is called. The declared
+// names differ from take/replace/swap because standard-library free
+// functions share one native symbol namespace (str.string has its own
+// three-argument replace).
 fun ownershipOperationDecorator() r: String {
     return "ownership_operation"
 }
@@ -325,8 +329,18 @@ fun ownershipOperationDecorator() r: String {
 fun ownershipIntrinsicCallKind(expression: ParserExpressionNode,
     userCalleeVisible: Bool) r: Int {
 
+    return ownershipOperationCallKind(expression, expression.callee,
+        userCalleeVisible)
+}
+
+// As ownershipIntrinsicCallKind, for a call whose operation name is given:
+// the callee name for an undeclared call, or the decorator argument of an
+// @ownership_operation declaration.
+fun ownershipOperationCallKind(expression: ParserExpressionNode,
+    operation: String, userCalleeVisible: Bool) r: Int {
+
     if expression.kind != "Call" or userCalleeVisible { return 0 }
-    let kind = ownershipIntrinsicCandidate(expression.callee,
+    let kind = ownershipIntrinsicCandidate(operation,
         expression.arguments.length())
     if kind == 0 { return 0 }
     if not ownershipIntrinsicPlaceShape(expression.arguments[0]) { return 0 }

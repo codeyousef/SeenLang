@@ -869,6 +869,38 @@ fun localFindMethodIndex(env: LocalTypeEnv, ownerCanonical: String,
     return localExtensionIndex(env, ownerCanonical, methodName)
 }
 
+// Canonical name of the declared class behind a builtin generic name (the
+// standard library's Result, Option, ...), or "". Its method signatures are
+// authoritative for receivers whose identity uses the builtin name.
+fun localDeclaredClassFor(env: LocalTypeEnv, leaf: String) r: String {
+    if leaf == "" { return "" }
+    let key = "d|" + leaf
+    let entry = env.typeCache.find(key)
+    if entry >= 0 { return env.typeCache.texts[entry] }
+    var found = ""
+    let visible = env.lookupName(leaf)
+    if visible >= 0 and (env.registry.kinds[visible] == "Class" or
+        env.registry.kinds[visible] == "Struct") {
+        found = env.registry.canonicalNames[visible]
+    } else {
+        // Not imported here: use the program's single declaration of it.
+        var count = 0
+        var i = 0
+        while i < env.registry.names.length() {
+            if env.registry.names[i] == leaf and
+                (env.registry.kinds[i] == "Class" or
+                    env.registry.kinds[i] == "Struct") {
+                count = count + 1
+                found = env.registry.canonicalNames[i]
+            }
+            i = i + 1
+        }
+        if count != 1 { found = "" }
+    }
+    env.typeCache.add(key, 0, found)
+    return found
+}
+
 // Declaration index of an extension function `fun Type.method(...)`, which
 // the parser declares as the free function `Type_method`, or -1.
 fun localExtensionIndex(env: LocalTypeEnv, typeBase: String,
@@ -1223,18 +1255,30 @@ fun localBuiltinMethodTypeUncached(env: LocalTypeEnv,
 
 // ---- Calls ----
 
-// True when a call resolves to a user function, method or function value.
-// A declaration marked @ownership_operation("<name>") is the fallback body
-// of the compiler-known operation of that name, not a user callee.
-fun localCalleeIsUserFunction(env: LocalTypeEnv,
-    expression: ParserExpressionNode) r: Bool {
+// The ownership operation a call names (design O6): the callee for an
+// undeclared call, the decorator argument for a declaration marked
+// @ownership_operation("<operation>"), or "" for a call of a user function,
+// method or function value.
+fun localCallOperation(env: LocalTypeEnv, expression: ParserExpressionNode)
+    r: String {
 
-    if env.lookupIndex(expression.callee) >= 0 { return true }
+    if expression.kind != "Call" { return "" }
+    if env.lookupIndex(expression.callee) >= 0 { return "" }
     let index = localCalleeIndex(env, expression)
-    if index < 0 { return false }
-    return not env.registry.decoratorHasArgument(
-        env.registry.canonicalNames[index], ownershipOperationDecorator(),
-        expression.callee)
+    if index < 0 { return expression.callee }
+    let registry = env.registry
+    let canonical = registry.canonicalNames[index]
+    var i = 0
+    while i < registry.decoratorOwners.length() {
+        if registry.decoratorOwners[i] == canonical and
+            registry.decoratorNames[i] == ownershipOperationDecorator() and
+            registry.decoratorArgumentCounts[i] > 0 {
+            return registry.decoratorArguments[
+                registry.decoratorArgumentStarts[i]]
+        }
+        i = i + 1
+    }
+    return ""
 }
 
 // Return type of a runtime builtin free function. Only names the compiler
@@ -1373,15 +1417,12 @@ fun localTypeOfCall(env: LocalTypeEnv, expression: ParserExpressionNode)
             }
             return ""
         }
-        let intrinsic = ownershipIntrinsicCandidate(name,
-            expression.arguments.length())
+        // Compiler-known ownership operations (design O6).
+        let intrinsic = ownershipIntrinsicCandidate(
+            localCallOperation(env, expression), expression.arguments.length())
+        if intrinsic == 3 { return "Void" }
         if intrinsic > 0 {
-            // Compiler-known ownership operations (design O6) unless a
-            // declared function of that name is visible.
-            if not localCalleeIsUserFunction(env, expression) {
-                if intrinsic == 3 { return "Void" }
-                return localTypeOfExpression(env, expression.arguments[0])
-            }
+            return localTypeOfExpression(env, expression.arguments[0])
         }
         // SIMD vector and mask constructors are named after their type
         // (`f32x4(...)`, `mask4(...)`).
@@ -1489,6 +1530,19 @@ fun localTypeOfCall(env: LocalTypeEnv, expression: ParserExpressionNode)
     let extensionIndex = localExtensionIndex(env, base, methodName)
     if extensionIndex >= 0 {
         return localCallableReturnType(env, extensionIndex, "", expression)
+    }
+    // A builtin generic name with a declared class behind it: the declared
+    // signature, with the receiver's type arguments substituted, decides
+    // (`Result<T, E>.intoErr() r: E`). The name table is the fallback.
+    let declaredClass = localDeclaredClassFor(env, localLeafName(base))
+    if declaredClass != "" {
+        let declaredMethod = localFindMethodIndex(env, declaredClass,
+            methodName)
+        if declaredMethod >= 0 {
+            let declaredType = localCallableReturnType(env, declaredMethod,
+                receiver, expression)
+            if declaredType != "" { return declaredType }
+        }
     }
     return localBuiltinMethodType(env, receiver, methodName)
 }

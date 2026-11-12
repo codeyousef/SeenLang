@@ -49,7 +49,7 @@ import typechecker.local_types.{localTypeOfExpression, localReceiverType}
 import typechecker.local_types.{localCalleeIndex, localBeginFunction}
 import typechecker.local_types.{localCallableReturnsBorrow}
 import typechecker.local_types.{localCallableConsumesReceiver}
-import typechecker.local_types.{localArgumentTransfers, localCalleeIsUserFunction}
+import typechecker.local_types.{localArgumentTransfers, localCallOperation}
 import typechecker.local_types.{localParameterSpelling, localResolveSpelling}
 import typechecker.local_types.{localTypeIsNullable, localTypeBaseName}
 import typechecker.local_types.{localStripNullable, localStartsUppercase}
@@ -808,7 +808,20 @@ fun ownReceiverIsBorrowed(c: OwnChecker, call: ParserExpressionNode)
     }
     if call.operands.length() == 0 { return false }
     let base = call.operands[0]
-    if ownExpressionIsPlace(c, base) { return true }
+    if ownExpressionIsPlace(c, base) {
+        // A field of an owner local is owned through it: consuming it is a
+        // partial move of that local, not a move out of a borrow.
+        let saved = c.placeFieldOnly
+        let root = ownPlaceRootName(c, base)
+        let fieldOnly = c.placeFieldOnly
+        c.placeFieldOnly = saved
+        let rootIndex = c.env.lookupIndex(root)
+        if rootIndex >= 0 and c.kinds[rootIndex] == 1 and fieldOnly == 1 and
+            not ownPathHasUserDrop(c, base) {
+            return false
+        }
+        return true
+    }
     return ownIsBorrowedValue(c, base)
 }
 
@@ -1078,7 +1091,8 @@ fun ownBuiltinMethodStoresArguments(methodName: String) r: Bool {
 fun ownBuiltinMethodConsumesReceiver(methodName: String) r: Bool {
     return methodName == "unwrap" or methodName == "expect" or
         methodName == "unwrapOr" or methodName == "getOrElse" or
-        methodName == "unwrapErr"
+        methodName == "unwrapErr" or methodName == "intoOk" or
+        methodName == "intoErr"
 }
 
 fun ownArguments(c: OwnChecker, call: ParserExpressionNode,
@@ -1175,8 +1189,9 @@ fun ownCall(c: OwnChecker, call: ParserExpressionNode) r: Void {
             c.env.types[localIndex])
         return
     }
-    let intrinsic = ownIntrinsicKind(call)
-    if intrinsic > 0 and not localCalleeIsUserFunction(c.env, call) {
+    let intrinsic = ownershipIntrinsicCandidate(
+        localCallOperation(c.env, call), call.arguments.length())
+    if intrinsic > 0 {
         ownIntrinsic(c, call, intrinsic)
         return
     }
@@ -1204,14 +1219,6 @@ fun ownCall(c: OwnChecker, call: ParserExpressionNode) r: Void {
     ownArguments(c, call, -1, storeAll, name)
 }
 
-// Compiler-known ownership operations (design O6): 1 take(place),
-// 2 replace(place, value), 3 swap(place, place). ownCall reaches this only
-// when no user function, method or function value of the name is visible
-// (registry resolution); a candidate whose places do not have a place shape
-// is reported here, as the driver's call check reports it.
-fun ownIntrinsicKind(call: ParserExpressionNode) r: Int {
-    return ownershipIntrinsicCandidate(call.callee, call.arguments.length())
-}
 
 // A place the operations may read and write twice: a binding, field or
 // element path whose index expressions are names or literals.
@@ -1248,7 +1255,9 @@ fun ownIsPurePlace(c: OwnChecker, expression: ParserExpressionNode) r: Bool {
 fun ownIntrinsic(c: OwnChecker, call: ParserExpressionNode, kind: Int)
     r: Void {
 
-    let operation = call.callee
+    var operation = "take"
+    if kind == 2 { operation = "replace" }
+    if kind == 3 { operation = "swap" }
     let place = call.arguments[0]
     var placesValid = ownIsPurePlace(c, place)
     if kind == 3 and not ownIsPurePlace(c, call.arguments[1]) {
@@ -1291,7 +1300,10 @@ fun ownIntrinsic(c: OwnChecker, call: ParserExpressionNode, kind: Int)
 // `.free()` (or drop) on a bound name.
 fun ownFreeBinding(c: OwnChecker, name: String, index: Int) r: Void {
     if c.kinds[index] == 1 {
-        ownUse(c, index, name, true)
+        // Freeing a partially moved owner releases what is left of it (the
+        // final consumption in a hand-written destructor); only a value
+        // moved or freed as a whole cannot be freed again.
+        if c.states[index] != 4 { ownUse(c, index, name, true) }
         ownMoveBinding(c, index, 1)
         return
     }
@@ -1307,6 +1319,22 @@ fun ownFreeBinding(c: OwnChecker, name: String, index: Int) r: Void {
 fun ownFreePlace(c: OwnChecker, receiver: ParserExpressionNode) r: Void {
     ownRead(c, receiver)
     let root = ownPlaceRootName(c, receiver)
+    let fieldOnly = c.placeFieldOnly
+    if root != "" and fieldOnly == 1 {
+        let rootIndex = c.env.lookupIndex(root)
+        if rootIndex >= 0 and c.kinds[rootIndex] == 1 and
+            not ownPathHasUserDrop(c, receiver) {
+            // Freeing a field of an owned value (a hand-written destructor
+            // `this.a.free()` under `own this`): the value becomes partially
+            // moved; its other fields and the value itself must still be
+            // released.
+            let field = ownFirstField(receiver)
+            if field != "" {
+                ownMoveField(c, rootIndex, field)
+                return
+            }
+        }
+    }
     if root == "" {
         if c.unsafeDepth == 0 and ownIsBorrowedValue(c, receiver) and
             ownCopyState(c, localTypeOfExpression(c.env, receiver)) == 0 {
@@ -1341,6 +1369,14 @@ fun ownMethodCall(c: OwnChecker, call: ParserExpressionNode) r: Void {
             ownFreeBinding(c, call.literalValue, receiverIndex)
         } else if simple {
             let rootClass = ownRootClass(c, call.literalValue)
+            let thisIndex = env.lookupIndex("this")
+            if rootClass == 2 and thisIndex >= 0 and
+                c.kinds[thisIndex] == 1 {
+                // A field of an owned receiver, written without `this`.
+                ownUseField(c, thisIndex, "this", call.literalValue)
+                ownMoveField(c, thisIndex, call.literalValue)
+                return
+            }
             if (rootClass == 2 or rootClass == 3) and c.unsafeDepth == 0 {
                 let fieldIdentity = localReceiverType(env, call)
                 if ownCopyState(c, fieldIdentity) != 1 {
