@@ -9,6 +9,10 @@ This directory contains the frozen bootstrap compiler for the Seen language.
 - `stage1_frozen.seen-pkg-source.tar.gz` - Source snapshot for the exact
   version-coupled package client used by frozen bootstrap compilers
 - `stage1_frozen.seen-pkg-source.sha256` - SHA256 hash for that source snapshot
+- `stage1_frozen_v3` / `stage1_frozen_v3.sha256` - Linux x86-64-v3 build of the
+  frozen compiler and its hash
+- `stage1_frozen.compatibility-manifest.json` / `.sha256` - Immutable
+  compatibility manifest paired with the frozen compiler
 - `stage1_frozen_macos_arm64` - Verified working self-hosted Seen compiler (macOS ARM64/Apple Silicon)
 - `stage1_frozen_macos_arm64.sha256` - SHA256 hash for macOS ARM64 verification
 - `macos_opt_wrapper.py` - LLVM IR fixup wrapper for macOS bootstrap (fixes ABI mismatches)
@@ -24,23 +28,17 @@ This directory contains the frozen bootstrap compiler for the Seen language.
 
 ### Rebuilding the Compiler
 
-To rebuild the self-hosted compiler from scratch:
+Rebuild the compiler only through `scripts/safe_rebuild.sh`, with an explicit
+tier and the memory caps described in [docs/bootstrap.md](../docs/bootstrap.md):
 
 ```bash
-# Use the safe rebuild script (recommended)
-./scripts/safe_rebuild.sh
-
-# Or manually:
-# Build stage2 from frozen stage1
-./bootstrap/stage1_frozen compile compiler_seen/src/main_compiler.seen stage2_new
-
-# Build stage3 from stage2 (should match stage2 if bootstrap is stable)
-./stage2_new compile compiler_seen/src/main_compiler.seen stage3_new
-
-# Verify bootstrap
-diff stage2_new stage3_new
-# If files differ, bootstrap verification failed
+./scripts/safe_rebuild.sh --tier quick    # compiler_seen/target/seen-dev
+./scripts/safe_rebuild.sh --tier verify   # compiler_seen/target/seen
+./scripts/safe_rebuild.sh --tier full     # cold Stage 1/2/3 verification (default)
 ```
+
+Do not compile `compiler_seen/src/main_compiler.seen` by hand without those
+caps. A full compiler build can exhaust host memory.
 
 ### Verifying the Frozen Compiler
 
@@ -53,7 +51,7 @@ sha256sum -c bootstrap/stage1_frozen.sha256
 This compiler achieves bootstrap at stage2 == stage3:
 - Built from the current HEAD sources
 - Produces identical binaries when recompiling itself
-- Verified using `./scripts/safe_rebuild.sh`
+- Verified using `./scripts/safe_rebuild.sh --tier full`
 
 ## Current Features
 
@@ -74,7 +72,7 @@ To update:
 
 ```bash
 # 1. Build and verify new compiler achieves fixed-point
-./scripts/safe_rebuild.sh
+./scripts/safe_rebuild.sh --tier full
 
 # 2. If successful, update frozen compiler
 cp compiler_seen/target/seen bootstrap/stage1_frozen
@@ -100,9 +98,9 @@ When adding new methods to core classes like `LLVMIRGenerator`:
    - Add `declare void @ClassName_methodName(...)` to the hardcoded declarations list
    - Do NOT call the method yet
 
-2. **Step 2**: Run `./scripts/safe_rebuild.sh` and update frozen compiler
+2. **Step 2**: Run a verified rebuild and update the frozen compiler
    ```bash
-   ./scripts/safe_rebuild.sh
+   ./scripts/safe_rebuild.sh --tier full
    cp compiler_seen/target/seen bootstrap/stage1_frozen
    sha256sum bootstrap/stage1_frozen > bootstrap/stage1_frozen.sha256
    ```
@@ -111,7 +109,7 @@ When adding new methods to core classes like `LLVMIRGenerator`:
    - The frozen compiler now knows about the method
    - Add calls in other files
 
-4. **Step 4**: Run `./scripts/safe_rebuild.sh` again to verify
+4. **Step 4**: Run `./scripts/safe_rebuild.sh --tier full` again to verify
 
 ## Architecture Notes
 
@@ -128,12 +126,8 @@ On macOS, the bootstrap uses an LLVM IR fixup wrapper (`macos_opt_wrapper.py`) t
 
 ## Emergency Recovery
 
-If bootstrap is broken:
-
-```bash
-# Linux: Use the frozen compiler directly
-./bootstrap/stage1_frozen compile compiler_seen/src/main_compiler.seen recovery_compiler
-
-# macOS ARM64: Use the macOS frozen compiler
-./bootstrap/stage1_frozen_macos_arm64 compile compiler_seen/src/main_compiler.seen recovery_compiler
-```
+If bootstrap is broken, inspect the first failing module or log before
+retrying. `scripts/safe_rebuild.sh --tier full` already starts from the frozen
+compiler. Follow the recovery and containment rules in
+[docs/bootstrap.md](../docs/bootstrap.md) instead of running
+`bootstrap/stage1_frozen` on the compiler sources by hand.

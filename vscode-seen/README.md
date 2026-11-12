@@ -18,7 +18,6 @@
 - **Go to Definition / Find References** -- Navigate your codebase
 - **Code Formatting** -- Format with `Shift+Alt+F` through LSP formatting
 - **Debugging** -- Breakpoints, stepping, variable inspection
-- **REPL** -- Interactive Seen session in the terminal
 - **Compile Integration** -- Compile, run, check, and package from the editor
 - **Shared Module Builds** -- Compile PIC objects and object manifests for hot-reload/shared-library workflows
 - **Package Workflows** -- Run `seen pkg fetch`, `pack`, `prebuild`, and `publish` from VS Code
@@ -44,8 +43,7 @@
 | Seen: Package Pack | -- | Create a package archive |
 | Seen: Package Prebuild | -- | Emit prebuilt package artifacts |
 | Seen: Package Publish | -- | Publish to a local static registry |
-| Seen: Initialize New Project | -- | Scaffold a new Seen project |
-| Seen: Open REPL | -- | Launch interactive REPL |
+| Seen: Open REPL | -- | Shows a notice: the shipped compiler has no REPL |
 | Seen: Switch Project Language | -- | Change keyword language |
 | Seen: Translate to Another Language | -- | Translate code keywords |
 
