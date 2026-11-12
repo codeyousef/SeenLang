@@ -84,6 +84,15 @@ if [ -n "$level_files" ]; then
     printf '%s\n' "$level_files" | sed 's/^/    /' >&2
 fi
 
+# 2d. Interim convention decorators (safety-ergonomics 10.4, F11a) must not
+# reach the seed refresh (moved here from seen_safety_syntax_contract.sh).
+interim_files=$(git -c grep.threads=1 grep -l -E '@(receiver|return)_convention' \
+    -- compiler_seen/src seen_std/src || true)
+if [ -n "$interim_files" ]; then
+    report "interim convention decorators remain in:"
+    printf '%s\n' "$interim_files" | sed 's/^/    /' >&2
+fi
+
 # 3. Removed user-facing knobs.
 knob_files=$(git -c grep.threads=1 grep -l -E -e '--safety[= ]' -e '//! *safety:' \
     -e 'E_SAFETY_PRAGMA' -e 'E_SAFETY_MIXED_DROP_MODE' \
