@@ -56,10 +56,10 @@ if [ -n "$override_files" ]; then
 fi
 
 # 2. Internal switches: the test switch and any switch that turns a check off.
-switch_files=$(git grep -l -E "$SWITCH_PATTERN" -- . ":!$SELF" ':!docs' || true)
+switch_files=$(git -c grep.threads=1 grep -l -E "$SWITCH_PATTERN" -- . ":!$SELF" ':!docs' || true)
 if [ -n "$switch_files" ]; then
     report "internal switches ($SWITCH_PATTERN) are still referenced by:"
-    git grep -n -o -E "$SWITCH_PATTERN" -- . ":!$SELF" ':!docs' |
+    git -c grep.threads=1 grep -n -o -E "$SWITCH_PATTERN" -- . ":!$SELF" ':!docs' |
         sed 's/^/    /' >&2
 fi
 
@@ -71,14 +71,14 @@ if [ -n "$audit_files" ]; then
 fi
 
 # 3. Removed user-facing knobs.
-knob_files=$(git grep -l -E -e '--safety[= ]' -e '//! *safety:' \
+knob_files=$(git -c grep.threads=1 grep -l -E -e '--safety[= ]' -e '//! *safety:' \
     -e 'E_SAFETY_PRAGMA' -e 'E_SAFETY_MIXED_DROP_MODE' \
     -e 'W_SAFETY_LEGACY_IMPORT' -- compiler_seen/src seen_std/src || true)
 if [ -n "$knob_files" ]; then
     report "a removed user-facing safety knob exists in:"
     printf '%s\n' "$knob_files" | sed 's/^/    /' >&2
 fi
-manifest_key_files=$(git grep -l -E '^[[:space:]]*safety[[:space:]]*=' \
+manifest_key_files=$(git -c grep.threads=1 grep -l -E '^[[:space:]]*safety[[:space:]]*=' \
     -- '*Seen.toml' || true)
 if [ -n "$manifest_key_files" ]; then
     report "a manifest declares a safety key:"
