@@ -37,6 +37,7 @@ import typechecker.ownership_rules.{effectiveParameterConvention}
 import typechecker.ownership_rules.{initializerShape, ownershipTypeIsCopy}
 import typechecker.ownership_rules.{ownershipIntrinsicCandidate}
 import typechecker.local_types.{LocalTypeTable, LocalTypeEnv}
+import typechecker.region_checker.{RegionBindingTable, resolveRegionBindings}
 import typechecker.local_types.{localTypeOfExpression, localReceiverType}
 import typechecker.local_types.{localCalleeIndex, localBeginFunction}
 import typechecker.local_types.{localCallableReturnsBorrow}
@@ -73,13 +74,17 @@ class OwnSnapshot {
 class OwnChecker {
     var env: LocalTypeEnv
     var table: LocalTypeTable
+    // Bindings holding region-allocated values (design R2): they alias
+    // freely and are never moved or dropped one by one. Escapes out of the
+    // region are the region checker's job.
+    var regions: RegionBindingTable
     var diagnostics: Array<SemanticDiagnostic>
     var functionOwner: String
     // Per binding, parallel to env.names.
     // kinds: 0 untracked (Copy or unresolved type), 1 owner, 2 borrow.
     var kinds: Array<Int>
     // origins: 0 local, 1 parameter, 2 loop variable, 3 receiver,
-    // 4 pattern, closure, if-let or catch binding.
+    // 4 pattern, closure, if-let or catch binding, 5 region-bound value.
     var origins: Array<Int>
     var states: Array<Int>
     var moveLines: Array<Int>
@@ -113,10 +118,12 @@ class OwnChecker {
     var copyKeys: Array<String>
     var copyValues: Array<Int>
 
-    static fun new(env: LocalTypeEnv, table: LocalTypeTable) r: OwnChecker {
+    static fun new(env: LocalTypeEnv, table: LocalTypeTable,
+        regions: RegionBindingTable) r: OwnChecker {
         return OwnChecker{
             env: env,
             table: table,
+            regions: regions,
             diagnostics: Array<SemanticDiagnostic>(),
             functionOwner: "",
             kinds: Array<Int>(),
@@ -733,6 +740,19 @@ fun ownPathHasUserDrop(c: OwnChecker, expression: ParserExpressionNode)
     return false
 }
 
+// True when a place expression is rooted in a region-bound binding: its
+// value and everything reachable from it alias freely inside the region.
+fun ownIsRegionRooted(c: OwnChecker, expression: ParserExpressionNode)
+    r: Bool {
+
+    let saved = c.placeFieldOnly
+    let root = ownPlaceRootName(c, expression)
+    c.placeFieldOnly = saved
+    if root == "" { return false }
+    let index = c.env.lookupIndex(root)
+    return index >= 0 and c.origins[index] == 5
+}
+
 // True when an expression is a place rooted in a binding, a field of the
 // receiver or a global.
 fun ownExpressionIsPlace(c: OwnChecker, expression: ParserExpressionNode)
@@ -830,6 +850,10 @@ fun ownIsBorrowedValue(c: OwnChecker, expression: ParserExpressionNode)
         if index >= 0 { return c.kinds[index] == 2 }
         let rootClass = ownRootClass(c, name)
         return rootClass == 2 or rootClass == 3
+    }
+    if (kind == "MemberAccess" or kind == "SafeNavigation" or
+        kind == "IndexAccess") and ownIsRegionRooted(c, expression) {
+        return false
     }
     if kind == "MemberAccess" or kind == "SafeNavigation" {
         if expression.literalValue != "" {
@@ -973,6 +997,10 @@ fun ownConsumePlace(c: OwnChecker, expression: ParserExpressionNode,
     }
     let rootClass = ownRootClass(c, root)
     if rootClass == 0 { return }
+    if rootClass == 1 and c.origins[c.env.lookupIndex(root)] == 5 {
+        // Region-bound values alias freely (design R2).
+        return
+    }
     let placeText = ownPlaceText(expression)
     let copyState = ownCopyState(c, localTypeOfExpression(c.env, expression))
     if copyState == 1 { return }
@@ -1882,7 +1910,12 @@ fun ownLoop(c: OwnChecker, statement: StatementNode, isFor: Bool) r: Void {
                 let identity = c.table.lookup(c.functionOwner,
                     statement.variableName, statement.line, statement.column)
                 var kind = 0
-                if ownCopyState(c, identity) == 0 {
+                var origin = 2
+                if c.regions.isRegionBound(c.functionOwner,
+                    statement.variableName, statement.line,
+                    statement.column) {
+                    origin = 5
+                } else if ownCopyState(c, identity) == 0 {
                     // `for x in a.drain()` moves each element out: the loop
                     // variable owns it. Any other loop borrows its element.
                     kind = 2
@@ -1890,7 +1923,7 @@ fun ownLoop(c: OwnChecker, statement: StatementNode, isFor: Bool) r: Void {
                         kind = 1
                     }
                 }
-                ownDefine(c, statement.variableName, identity, kind, 2)
+                ownDefine(c, statement.variableName, identity, kind, origin)
             }
             ownBlock(c, statement.loopBody)
             ownEndScope(c)
@@ -1926,6 +1959,12 @@ fun ownLetStatement(c: OwnChecker, statement: StatementNode) r: Void {
     }
     let identity = c.table.lookup(c.functionOwner, name, statement.line,
         statement.column)
+    if c.regions.isRegionBound(c.functionOwner, name, statement.line,
+        statement.column) {
+        ownRead(c, initializer)
+        ownDefine(c, name, identity, 0, 5)
+        return
+    }
     var kind = 0
     if ownCopyState(c, identity) == 0 {
         if hasInitializer {
@@ -1981,7 +2020,12 @@ fun ownStatement(c: OwnChecker, statement: StatementNode) r: Void {
         let identity = c.table.lookup(c.functionOwner,
             statement.variableName, statement.line, statement.column)
         var bindingKind = 0
-        if ownCopyState(c, identity) == 0 {
+        var bindingOrigin = 4
+        if c.regions.isRegionBound(c.functionOwner, statement.variableName,
+            statement.line, statement.column) {
+            ownRead(c, statement.condition)
+            bindingOrigin = 5
+        } else if ownCopyState(c, identity) == 0 {
             bindingKind = ownInitializer(c, statement.condition, false)
         } else {
             ownRead(c, statement.condition)
@@ -1989,7 +2033,8 @@ fun ownStatement(c: OwnChecker, statement: StatementNode) r: Void {
         let entry = ownSnapshot(c)
         ownBeginScope(c)
         if statement.variableName != "" and statement.variableName != "_" {
-            ownDefine(c, statement.variableName, identity, bindingKind, 4)
+            ownDefine(c, statement.variableName, identity, bindingKind,
+                bindingOrigin)
         }
         ownBlock(c, statement.thenBranch)
         ownEndScope(c)
@@ -2210,7 +2255,8 @@ fun checkOwnershipModule(program: ProgramNode, moduleName: String,
     localTypes: LocalTypeTable) r: Array<SemanticDiagnostic> {
 
     let env = LocalTypeEnv.new(registry, moduleName, file)
-    let checker = OwnChecker.new(env, localTypes)
+    let checker = OwnChecker.new(env, localTypes,
+        resolveRegionBindings(program, moduleName, file, registry))
     localTypes.cursor = 0
     var i = 0
     while i < program.items.length() {
