@@ -26,9 +26,10 @@ import codegen.ir_variable_gen.{getExprVariableNameImpl}
 import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl}
 import codegen.ir_generic_aggregate.{genericAggregateClassCountImpl, genericAggregateClassParameterTableImpl}
 import typechecker.ownership_rules.{builtinMethodYieldsOwner, builtinMethodStoresArguments}
+import codegen.ir_codegen_type_state.{isDataTypeState}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl}
 import codegen.ir_string_collect.{extractStructFieldTypesImpl}
-import codegen.ir_drop_glue.{dropGlueActive, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
+import codegen.ir_drop_glue.{dropGlueActive, dropCanonicalType, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
 
 var g_dropExcludedCache: String = ""
 var g_dropExcludedCacheStamp: Int = -1
@@ -355,7 +356,11 @@ fun dropMethodCallReturnsOwnerState(ctx: CodegenLoweringContext,
     if collectionBase == "Array" or collectionBase == "Vec" or
         collectionBase == "HashMap" or collectionBase == "Map" or
         collectionBase == "BTreeMap" or collectionBase == "LinkedList" {
-        if collectionBase == "Array" and methodName == "clone" { return true }
+        if collectionBase == "Array" and
+            (methodName == "clone" or methodName == "drain") {
+            // A fresh array: a copy, or the drained elements and buffer.
+            return true
+        }
         // One list for checker and codegen (ownership_rules.seen); the
         // result must also have the shape the runtime returns, so a wrong
         // inferred type can never drive glue of the wrong type.
@@ -1477,4 +1482,41 @@ fun tryLowerCloneState(ctx: CodegenLoweringContext, output: StringBuilder,
             " to say how to copy it, or add @derive(Clone).")
     }
     return ""
+}
+
+// ---- array relocation (F7b) -------------------------------------------------
+
+// Array.clear() and Array.truncate(n) forget a tail of the array: drop the
+// elements at fromReg..len-1 first (ascending order, slots zeroed). Strings
+// release their count; elements of other widths own nothing.
+fun dropArrayTailState(output: StringBuilder, receiverReg: String,
+    receiverType: String, fromReg: String) r: Void {
+
+    if not dropGlueActive() { return }
+    if receiverReg == "" or fromReg == "" { return }
+    let elementType = dropArrayElementType(receiverType)
+    if elementType == "" { return }
+    if elementType == "String" {
+        output.append("  call void @seen_arr_drop_range(ptr " + receiverReg +
+            ", i64 " + fromReg + ", ptr null)\n")
+        return
+    }
+    if dropKindOfTypeState(elementType) == 0 { return }
+    if isDataTypeState(elementType) { return }
+    dropEnsureGlueState(elementType)
+    output.append("  call void @seen_arr_drop_range(ptr " + receiverReg +
+        ", i64 " + fromReg + ", ptr @\"" + dropCanonicalType(elementType) +
+        ".__drop\")\n")
+}
+
+// `for x in a.drain()`: does the loop variable own each element? True for
+// handle elements with drop glue; a String or value element stays in the
+// drained array, which releases it when the loop ends.
+fun dropDrainElementOwnedState(elementType: String) r: Bool {
+    if not dropGlueActive() { return false }
+    if elementType == "" or elementType == "String" { return false }
+    if dropKindOfTypeState(elementType) == 0 { return false }
+    if isDataTypeState(elementType) { return false }
+    dropEnsureGlueState(elementType)
+    return true
 }
