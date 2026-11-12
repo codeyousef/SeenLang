@@ -61,6 +61,9 @@ fun generateClosureState(ctx: CodegenLoweringContext,
         "(" + paramList + ") {\n")
     nestedOutput.append("entry:\n")
 
+    // Parameters bind in the nested function's own tables (the nested
+    // scratch replaced them); the enclosing tables are left alone.
+    let nestedState = getSharedCodegenState()
     paramIdx = 0
     while paramIdx < expr.arguments.length() {
         let cpName = expr.arguments[paramIdx].literalValue
@@ -69,10 +72,12 @@ fun generateClosureState(ctx: CodegenLoweringContext,
         nestedOutput.append("  " + cpLocal + " = alloca i64\n")
         nestedOutput.append("  store i64 " + cpReg + ", ptr " +
             cpLocal + "\n")
-        setActiveVarCountWithGlobalStateImpl(storeActiveVariableBindingImpl(
-            varNames, varRegs, varTypes,
-            getBoundedActiveVarCountWithGlobalStateImpl(varNames), cpName,
-            cpLocal, "Int"))
+        let cpCount = storeActiveVariableBindingImpl(nestedState.varNames,
+            nestedState.varRegs, nestedState.varTypes,
+            getBoundedActiveVarCountWithGlobalStateImpl(nestedState.varNames),
+            cpName, cpLocal, "Int")
+        setActiveVarCountWithGlobalStateImpl(cpCount)
+        nestedState.activeVarCount = cpCount
         paramIdx = paramIdx + 1
     }
 
