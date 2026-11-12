@@ -121,6 +121,7 @@ fun tryGenerateImplicitThisFieldAssignmentState(
     // E6: the field keeps the new String; a field of a droppable class
     // releases the old one after the store.
     var stringOldReg: String = ""
+    var thisStoredReg = storedValueReg
     if fieldSeenType == "String" and fieldType == "%SeenString" {
         let thisField = ParserExpressionNode.new()
         thisField.kind = "MemberAccess"
@@ -129,11 +130,12 @@ fun tryGenerateImplicitThisFieldAssignmentState(
         if dropStringFieldOwnedState(ctx, thisField) {
             stringOldReg = lowerExpression(ctx, thisField)
         }
-        dropStringTakeValueState(output, valueExpr, storedValueReg)
+        thisStoredReg = dropStringTakeValueState(output, valueExpr,
+            storedValueReg)
     }
     emitImplicitThisFieldStoreImpl(output, getFeatureRegBoxImpl(),
         varRegs[thisIdx], getGlobalStructLayoutsImpl()[structIdx],
-        fieldIdx, fieldType, storedValueReg)
+        fieldIdx, fieldType, thisStoredReg)
     dropStringFinishLocalAssignState(output, stringOldReg)
     return 1
 }
@@ -193,10 +195,12 @@ fun emitLocalVariableAssignmentState(ctx: CodegenLoweringContext,
     // was claimed or copied (so "s = s" is safe).
     let stringOldReg = dropStringBeginLocalAssignState(output, varRegs[idx],
         varType)
+    var localStoredReg = storedValueReg
     if varType == "String" and llvmType == "%SeenString" {
-        dropStringTakeValueState(output, valueExpr, storedValueReg)
+        localStoredReg = dropStringTakeValueState(output, valueExpr,
+            storedValueReg)
     }
-    emitStoreValueToPtrImpl(output, llvmType, storedValueReg, varRegs[idx])
+    emitStoreValueToPtrImpl(output, llvmType, localStoredReg, varRegs[idx])
     dropStringFinishLocalAssignState(output, stringOldReg)
     dropFinishOwnerOverwriteState(output, varRegs[idx], dropOldReg)
     dropMoveOutOfExprState(output, valueExpr, varNames)
@@ -257,11 +261,11 @@ fun generateMemberAssignmentState(ctx: CodegenLoweringContext,
     let receiverName = memberAccess.literalValue
     let fieldName = memberAccess.variableName
 
-    let valueReg = lowerExpression(ctx, value)
+    var valueReg = lowerExpression(ctx, value)
     let valueSeenType = inferLoweredExpressionType(ctx, value)
     if valueSeenType == "String" {
         // A field keeps its String (E6): claim a temporary or copy.
-        dropStringTakeValueState(output, value, valueReg)
+        valueReg = dropStringTakeValueState(output, value, valueReg)
     }
 
     if memberAccess.operands.length() > 0 and memberAccess.literalValue == "" {
