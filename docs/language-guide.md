@@ -307,15 +307,28 @@ let d = Config{name: "db", hits: 5}
 
 A default value is any expression. It is evaluated in the module that
 declares the class, each time an object is built without that field, and
-never when the field is given. A default cannot refer to other fields.
-Positional arguments fill fields from the left; to skip a field in the
-middle, use the named form. Named arguments inside the positional form
-(`Point(y: 2.0)`) are not supported; use `Point{y: 2.0}`.
+never when the field is given. A default may read the fields declared before
+it (Kotlin's rule):
 
-A field without a default that is left out starts zeroed (`0`, `false`,
-`null`, empty string). Give array and class fields a default
-(`var items: Array<Int> = Array<Int>()`) so every construction form starts
-them the same way.
+```seen
+class Rect(let w: Int, let h: Int = w, let area: Int = w * h)
+let r = Rect(3)                    // h = 3, area = 9
+```
+
+Positional arguments fill fields from the left; named arguments may follow
+them and fill any field, in any order, with defaults filling the rest:
+
+```seen
+let a = Rect(4, area: 1)           // h takes its default (4)
+let b = Rect(h: 6, w: 2)
+```
+
+Every field that has no default and is not nullable must be given;
+otherwise construction is `E_MISSING_FIELD`, naming the field. A nullable
+field (`var note: String?`) that is left out starts as `null`. Other
+construction errors: `E_UNKNOWN_FIELD` (a name that is not a field),
+`E_DUPLICATE_ARGUMENT` (a field given twice), `E_CONSTRUCTOR_ARGUMENT`
+(positional after named, or too many arguments).
 
 ### Factory functions
 
