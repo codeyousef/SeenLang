@@ -481,7 +481,14 @@ fun cwMoveValue(w: ConventionWalk, value: ParserExpressionNode,
     whole.push(0)
     let slot = cwExpressionSlot(w, value, whole)
     if slot >= 0 {
-        if whole[0] == 1 {
+        let isReceiverItself = whole[0] == 1 and
+            bcPlace(w.bc, value) == w.receiverToken and w.receiverToken != ""
+        if whole[0] == 1 and w.inReturn == 1 and isReceiverItself {
+            // Decided at the end of the function: a borrowed result when
+            // every path returns a place of the receiver, else own.
+            w.fieldReturnSlots.push(slot)
+            w.fieldReturnReasons.push(reason)
+        } else if whole[0] == 1 {
             cwRaise(w, slot, 2, reason)
         } else if cwFieldMoveOfSlot(w, value) {
             // Moving a field out of an owner consumes it (rule O7), so the
@@ -981,7 +988,12 @@ fun cwNoteReturn(w: ConventionWalk, value: ParserExpressionNode) r: Void {
     }
     let place = bcPlace(w.bc, value)
     let root = bcRootOf(place)
-    if place == "" or place == root or place.startsWith("@") {
+    // `return this` (a fluent builder) borrows the receiver itself, as in
+    // Kotlin; a parameter returned whole is moved through instead.
+    let wholeReceiver = place == root and place == w.receiverToken and
+        w.receiverToken != ""
+    if place == "" or (place == root and not wholeReceiver) or
+        place.startsWith("@") {
         w.returnsProjection = 0
         return
     }
@@ -1413,7 +1425,7 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
         w.returnsProjection == 1 and w.returnRoots != "" and
         bcTypeCopy(bc, bc.returnType) == 0 {
         w.out.push("R\t" + w.functionCanonical + "\t" + w.returnRoots +
-            "\t" + w.returnReason)
+            "\t" + w.returnReason + "\t" + functionReceiverConvention(function))
     }
 }
 
@@ -1804,6 +1816,7 @@ fun solveConventions(summaries: Array<String>) r: Void {
     let resultFunctions = Array<String>()
     let resultRoots = Array<String>()
     let resultReasons = Array<String>()
+    let resultReceiverWords = Array<String>()
     let edgeRecords = Array<String>()
     let footprintRecords = Array<String>()
     let overrideRecords = Array<String>()
@@ -1835,6 +1848,11 @@ fun solveConventions(summaries: Array<String>) r: Void {
                         resultFunctions.push(fields[1])
                         resultRoots.push(fields[2])
                         resultReasons.push(fields[3])
+                        if fields.length() >= 5 {
+                            resultReceiverWords.push(fields[4])
+                        } else {
+                            resultReceiverWords.push("")
+                        }
                     } else if tag == "L" and fields.length() >= 2 {
                         conventionTableSetLinkable(fields[1])
                     } else if tag == "F" {
@@ -1924,15 +1942,26 @@ fun solveConventions(summaries: Array<String>) r: Void {
     var r = 0
     while r < resultFunctions.length() {
         let roots = conventionRecordRoots(resultRoots[r])
+        // The result has the exclusivity of its roots (rule B4): `ref`
+        // when one is `ref` (a builder on a `ref` receiver), else borrow.
         var allBorrow = true
+        var anyRef = false
         var q = 0
         while q < roots.length() {
             let index = solve.find(resultFunctions[r] + "#" + roots[q])
             if index >= 0 and solve.demands[index] >= 2 { allBorrow = false }
+            if index >= 0 and solve.demands[index] == 1 { anyRef = true }
+            if index < 0 and roots[q] == "-1" {
+                let written = resultReceiverWords[r]
+                if written == "own" or written == "move" { allBorrow = false }
+                if written == "ref" { anyRef = true }
+            }
             q = q + 1
         }
         if allBorrow {
-            conventionTableSet(resultFunctions[r], -2, "borrow",
+            var resultWord = "borrow"
+            if anyRef { resultWord = "ref" }
+            conventionTableSet(resultFunctions[r], -2, resultWord,
                 resultReasons[r])
         }
         r = r + 1
