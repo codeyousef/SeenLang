@@ -55,6 +55,13 @@ Seen meets foreign code or raw memory, and that place is small and audited:
    indexing and `transmute` behind small safe functions in the module that
    owns the memory, not at every use.
 
+Runtime counters (`memoryUsedBytes()`, `memoryPeakBytes()`,
+`memoryPoolReservedBytes()`, `memoryLimitBytes()`, `liveAtomicCount()`,
+`liveMutexCount()`, `liveConditionCount()`, `liveExecutorThreadCount()`,
+`liveReadinessHandleCount()`, `monotonicNanos()`) are already declared this
+way in `memory.introspection`; import them instead of declaring the runtime
+symbols yourself.
+
 Do not mark a foreign function `@safe` if a wrong argument can break memory:
 functions that free or destroy a resource (a second call is a double free),
 take an address as an `Int`, or write through an argument. Give those a
