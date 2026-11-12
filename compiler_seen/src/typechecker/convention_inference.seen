@@ -410,6 +410,12 @@ fun cwMoveValue(w: ConventionWalk, value: ParserExpressionNode,
     reason: String) r: Void {
 
     let kind = value.kind
+    if (kind == "Cast" or kind == "TryPropagate" or kind == "Await") and
+        value.operands.length() > 0 {
+        // The ownership checker moves the operand of these.
+        cwMoveValue(w, value.operands[0], reason)
+        return
+    }
     if kind == "IfExpression" and value.operands.length() > 2 {
         cwEval(w, value.operands[0])
         cwMoveValue(w, value.operands[1], reason)
@@ -549,6 +555,12 @@ fun cwPassValue(w: ConventionWalk, value: ParserExpressionNode,
     convention: String, edgeCallee: String, edgeSlot: Int, reason: String)
     r: Void {
 
+    if (value.kind == "Cast" or value.kind == "TryPropagate" or
+        value.kind == "Await") and value.operands.length() > 0 {
+        cwPassValue(w, value.operands[0], convention, edgeCallee, edgeSlot,
+            reason)
+        return
+    }
     if value.kind == "Closure" {
         if convention == "borrow" and edgeCallee == "" {
             cwInlineClosure(w, value)
@@ -611,13 +623,73 @@ fun cwCallReachesSlot(w: ConventionWalk, expression: ParserExpressionNode,
     var i = 0
     while i < expression.arguments.length() {
         let argument = expression.arguments[i]
-        if argument.kind == "Closure" or argument.kind == "IfExpression" {
+        if argument.kind == "Closure" or argument.kind == "IfExpression" or
+            argument.kind == "Cast" {
             return true
         }
         if cwExpressionSlot(w, argument, whole) >= 0 { return true }
         i = i + 1
     }
     return false
+}
+
+fun bcNameExpressionLocal(name: String) r: ParserExpressionNode {
+    let expression = ParserExpressionNode.new()
+    expression.kind = "VarExpr"
+    expression.variableName = name
+    return expression
+}
+
+// The ownership checker's rules for callees without a declaration
+// (ownership_checker.seen ownCall / ownMethodCall), mirrored so inference
+// infers `own` wherever that checker will move the argument: payload and
+// constructor calls (`Some`, `Ok`, `Err`, any capitalised callee), static
+// calls on an enum, and built-in methods that store their arguments.
+fun cwUndeclaredCallStores(w: ConventionWalk,
+    expression: ParserExpressionNode, callee: BorrowCallee) r: Bool {
+
+    if callee.canonical != "" { return false }
+    if expression.kind == "Call" {
+        let name = expression.callee
+        if bcLookup(w.bc, name) >= 0 { return false }
+        if name == "Some" or name == "Ok" or name == "Err" { return true }
+        if name.length() > 0 {
+            let first = name.byteAt(0)
+            if first >= 65 and first <= 90 { return true }
+        }
+        return false
+    }
+    if expression.literalValue != "" and
+        bcLookup(w.bc, expression.literalValue) < 0 {
+        // Type.method(...): an enum variant stores its payload.
+        let index = w.bc.registry.lookupIndex(w.bc.moduleName,
+            bcTypeBase(expression.literalValue))
+        if index >= 0 and w.bc.registry.kinds[index] == "Enum" { return true }
+    }
+    let method = expression.callee
+    return method == "send" or method == "offer" or method == "pushBack" or
+        method == "pushFront"
+}
+
+// `unwrap`-style calls on a nullable or Result receiver move the payload
+// out of it (ownership_checker.seen ownBuiltinMethodConsumesReceiver).
+fun cwConsumesReceiver(w: ConventionWalk, expression: ParserExpressionNode)
+    r: Bool {
+
+    let method = expression.callee
+    if method != "unwrap" and method != "expect" and method != "unwrapOr" and
+        method != "getOrElse" and method != "unwrapErr" {
+        return false
+    }
+    var receiverType = ""
+    if expression.literalValue != "" {
+        receiverType = bcTypeOf(w.bc, bcNameExpressionLocal(
+            expression.literalValue))
+    } else if expression.operands.length() > 0 {
+        receiverType = bcTypeOf(w.bc, expression.operands[0])
+    }
+    return receiverType.endsWith("?") or receiverType.startsWith("Result<") or
+        receiverType.startsWith("Option<")
 }
 
 fun cwCall(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
@@ -682,7 +754,11 @@ fun cwCall(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
             whole.push(0)
             let slot = cwPlaceSlot(w, receiverPlace, whole)
             if slot >= 0 {
-                if callee.canonical != "" and callee.declaredReceiver == "" {
+                if expression.kind == "MethodCall" and
+                    cwConsumesReceiver(w, expression) {
+                    if whole[0] == 1 { cwRaise(w, slot, 2, text) }
+                } else if callee.canonical != "" and
+                    callee.declaredReceiver == "" {
                     cwEdge(w, slot, callee.canonical, -1, whole[0] == 1,
                         callee.receiver, text)
                 } else if callee.receiver == "ref" or
@@ -698,11 +774,13 @@ fun cwCall(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
 
         cwEval(w, expression.operands[0])
     }
+    let undeclaredStores = cwUndeclaredCallStores(w, expression, callee)
     var i = 0
     while i < expression.arguments.length() {
         let argument = expression.arguments[i]
         var convention = callee.conventionAt(i)
         if convention == "unresolved" { convention = "borrow" }
+        if undeclaredStores { convention = "own" }
         var edgeCallee = ""
         if callee.canonical != "" and callee.declaredAt(i) == "" and
             i < callee.parameters.length() {
