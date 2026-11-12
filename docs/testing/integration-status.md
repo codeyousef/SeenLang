@@ -176,6 +176,15 @@ seen_safety_mode_contract, ownership-rules double free
 seen_pool_release_owner): observer-based allocation owners free a HashMap's
 storage, and perf's owner-slot release frees it again (perf).
 
+Fourth attempt (a039691b, builder seen-integ-oomfix): stopped by the memory
+guard's machine-wide available-reserve check (state=reserve_limit, own
+cgroup peak 10.4 GB, no OOM events) while 5 builds ran; not a compiler
+limit. Attempt 4b (2a0e190a, 3-slot queue): prebuild gates ok, verify
+compile ok (1336 s, cgroup peak 11.3 GB), Stage-1 acceptance failed after
+790 s: ownership-rules now passes (perf 5ca6cf8d); safety-interfaces
+(compiler_seen/tests/safety_stub_interfaces.seen) assigns the mutable
+global g_failures outside unsafe (foundation/unsafe).
+
 ### Self-host memory (compiler built by an integrated compiler)
 
 The milestone C compiler compiling compiler_seen/src/main_compiler.seen
@@ -191,6 +200,22 @@ module discovery 0.40 GB, declaration scan 1.30 GB, convention inference
 1.95 GB (8112 slots), lexical semantic check 1.31 GB, generic aggregate
 preparation 7.61 GB (highest recorded); reached Pass 2b 150/527 before
 the probe's own 1500 s timeout, no memory kill.
+
+Parent mem_used per phase self-building a039691b (outside the guard):
+
+| Phase | old builder | seen-integ-oomfix |
+|---|---|---|
+| declaration scan | 1.41 GB | 1.30 GB |
+| convention inference | - | 1.95 GB |
+| generic aggregate preparation | 4.99 GB | 7.61 GB |
+| IR generation (527 modules) | 6.04 GB | 8.68 GB |
+| link | 6.24 GB | 8.86 GB |
+
+The 2.6 GB difference is all in generic aggregate preparation, which runs
+the codegen declaration pass for every module in the parent; that pass
+grew funcBorrowParams and funcParamCountArr quadratically. Replaced by
+2a0e190a (convention marks in a hash set) and f3c2d5f6 (parameter counts,
+default arguments, generated definitions).
 
 ### Release-gate failures at the integration tip (round 2)
 
