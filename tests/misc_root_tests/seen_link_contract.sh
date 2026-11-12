@@ -25,6 +25,10 @@ if [ "${SEEN_CAPPED_REGRESSION_ACTIVE:-0}" != 1 ]; then
 fi
 bash "$CAPPED_ENTRY" --verify-active "$SCOPE" --compiler "$COMPILER"
 COMPILER="${SEEN_CAPPED_REGRESSION_COMPILER:-$COMPILER}"
+# The link tests follow the full memory-safety rules (ownership, borrows,
+# automatic drop): run them with every rule on, not under the temporary
+# unmigrated-test switch the shared runners set for older suites.
+unset SEEN_INTERNAL_UNMIGRATED_TESTS
 ATTESTED_SEEN="${SEEN_ATTESTED_COMPILER_RUNNER:?}"
 TESTS="$ROOT_DIR/tests/memory"
 FIXTURES="$ROOT_DIR/tests/fixtures/safety-link"
