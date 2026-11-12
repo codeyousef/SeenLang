@@ -83,6 +83,18 @@ class NodeList {
     }
 }
 
+// Removes `spare` from the list's pool: 1 when the first remove hands the
+// live node out and the second finds nothing.
+fun takeSpare(list: NodeList, spare: Link<Node>) r: Int {
+    let taken = list.nodes.remove(spare)
+    let takenAgain = list.nodes.remove(spare)
+    if taken.isSome() and takenAgain == null and spare.isAlive() and
+        taken.unwrap().value == 77 {
+        return 1
+    }
+    return 0
+}
+
 fun main() r: Int {
     let baseline = linkLiveCount()
     let list = NodeList{ nodes: Pool<Node>.new(), head: null, tail: null }
@@ -94,7 +106,7 @@ fun main() r: Int {
     }
     // Insert in the middle and at the tail.
     let mid = list.insertAfter(handles[3], 100)
-    let last = list.insertAfter(list.tail, 200)
+    let last = list.insertAfter(handles[8], 200)
 
     // Remove every third original node, the head and the inserted tail.
     var removed = 0
@@ -120,19 +132,11 @@ fun main() r: Int {
     }
 
     // Pool.remove hands ownership out as T?: a live node once, then null.
+    // The node is freed when that owner is dropped, at the helper's return.
     let spare = list.nodes.add(Node{ value: 77, prev: null, next: null })
-    let taken = list.nodes.remove(spare)
-    let takenAgain = list.nodes.remove(spare)
-    var removeChecks = 0
-    if taken.isSome() and takenAgain == null {
-        let owned = taken.unwrap()
-        if owned.value == 77 and spare.isAlive() {
-            removeChecks = 1
-        }
-        owned.free()
-        if not spare.isAlive() {
-            removeChecks = removeChecks + 1
-        }
+    var removeChecks = takeSpare(list, spare)
+    if not spare.isAlive() {
+        removeChecks = removeChecks + 1
     }
 
     let forward = list.forward()
