@@ -26,7 +26,7 @@ source "$ARTIFACT_ROOT_SCRIPT"
 
 usage() {
     cat <<EOF
-Usage: $0 --tier quick|verify --compiler <fresh-compiler> [--group all|core|io-simd|gpu-emitter|gpu-runtime|async]
+Usage: $0 --tier quick|verify --compiler <fresh-compiler> [--group all|core|io-simd|gpu-emitter|gpu-runtime|async|regressions]
 
 Runs the selected Stage-1 acceptance surface against exactly the compiler
 path supplied by the caller. All generated files stay below the repository's
@@ -93,7 +93,7 @@ case "$TIER" in
 esac
 
 case "$GROUP" in
-    all|core|io-simd|gpu-emitter|gpu-runtime|async) ;;
+    all|core|io-simd|gpu-emitter|gpu-runtime|async|regressions) ;;
     *) echo "ERROR: unknown acceptance group: $GROUP" >&2; exit 2 ;;
 esac
 acceptance_group_enabled() {
@@ -910,6 +910,67 @@ if [ "$TIER" = "verify" ]; then
     COMPILER="$REAL_COMPILER" \
         "$REPO_ROOT/tests/e2e_multilang/run_all_e2e.sh"
 fi
+fi
+
+# Verify tier only, so the quick tier's time budget is unchanged.
+if acceptance_group_enabled regressions && [ "$TIER" = "verify" ]; then
+M="$REPO_ROOT/tests/misc_root_tests"
+for regression in \
+    seen_fix_regressions.sh seen_trainer_blocker_regressions.sh \
+    seen_language_regression_corpus.sh seen_sync_capture_fixtures.sh \
+    seen_build_modules_struct_arg.sh seen_companion_struct_literal_arg.sh \
+    seen_return_class_get_helper.sh seen_string_equality_return_regression.sh \
+    seen_unresolved_struct_literal_diagnostic.sh \
+    seen_checked_allocation_codegen.sh seen_comptime_fail_closed.sh \
+    seen_fix_ir_global_ctors.sh seen_native_runtime_flags.sh \
+    seen_import_c_anonymous_records.sh seen_import_c_array_fallbacks.sh \
+    seen_import_c_bitfields.sh seen_import_c_bitfields_64.sh \
+    seen_import_c_bootstrap_module.sh seen_import_c_enums.sh \
+    seen_import_c_real_headers.sh seen_import_c_typedefs.sh \
+    seen_import_c_unions.sh \
+    seen_pkg_local_registry.sh seen_pkg_scoped_identity.sh \
+    seen_pkg_prebuild_artifact_string_fields.sh \
+    seen_pkg_prebuild_artifact_string_helpers.sh \
+    seen_pkg_prebuild_artifact_unqualified_string_helpers.sh \
+    seen_pkg_prebuild_concurrent_temp_paths.sh \
+    seen_package_run_preparation.sh \
+    test_pgo.sh test_incremental.sh test_sanitizers.sh \
+    test_simd_flags_linux_x86_64.sh test_simd_integration_linux_x86_64.sh \
+    seen_simd_benchmark_metadata.sh seen_toolchain_driver_aliases_linux_x86_64.sh \
+    seen_gpu_runtime_wrapper_link.sh seen_vk_readback_shim.sh \
+    seen_artifact_root.sh seen_build_installers_package_client.sh \
+    seen_windows_package_client_freshness.sh seen_full_release_stamp.sh; do
+    COMPILER="$REAL_COMPILER" SEEN_BIN="$REAL_COMPILER" SEEN_JOBS=1 SEEN_OPT_JOBS=1 \
+        bash "$M/$regression"
+done
+SEEN_BIN="$REAL_COMPILER" bash "$REPO_ROOT/scripts/validate_determinism.sh"
+SEEN_OWNERSHIP_COMPILER="$REAL_COMPILER" COMPILER="$REAL_COMPILER" \
+    bash "$M/seen_owned_resource_contract.sh"
+
+# `seen test` with several selected tests, and the failing-test exit code.
+multi_log="$ACCEPTANCE_ROOT/seen-test-multi.log"
+"$DIRECT_COMPILER" test "$REPO_ROOT" --filter source_coverage --profile ci \
+    --jobs 1 --timeout 10m >"$multi_log" 2>&1 || {
+    echo "ERROR: multi-test seen test run failed: $multi_log" >&2
+    cat "$multi_log" >&2
+    exit 1
+}
+grep -Fq 'test result: 2 passed; 0 failed' "$multi_log" || {
+    echo "ERROR: multi-test seen test run did not select and pass two tests" >&2
+    cat "$multi_log" >&2
+    exit 1
+}
+failing_log="$ACCEPTANCE_ROOT/seen-test-failing.log"
+failing_status=0
+"$DIRECT_COMPILER" test "$REPO_ROOT" --filter runner_expected_failure \
+    --include-ignored --profile ci --jobs 1 --timeout 10m \
+    >"$failing_log" 2>&1 || failing_status=$?
+[ "$failing_status" -eq 1 ] &&
+    grep -Fq 'test result: 0 passed; 1 failed' "$failing_log" || {
+    echo "ERROR: a failing test did not make seen test exit 1 (status $failing_status)" >&2
+    cat "$failing_log" >&2
+    exit 1
+}
 fi
 
 echo "PASS: $TIER Stage-1 acceptance group $GROUP against $COMPILER"

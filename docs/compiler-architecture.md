@@ -488,7 +488,7 @@ publishing extracted files. An environment marker alone is never scope evidence.
 Each phase/group retains separately named, bounded failure-log tails and gate
 evidence, never failed bulk compiler IR. Candidate and receipt artifacts use
 source-SHA-bound names and same-run downloads. Release verification additionally
-requires all nine actual jobs to have completed successfully and the live
+requires all ten actual jobs to have completed successfully and the live
 same-run exact-source final toolchain artifact; a workflow-level green conclusion
 or candidate upload alone is not certification.
 
