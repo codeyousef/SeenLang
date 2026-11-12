@@ -416,6 +416,7 @@ tests/misc_root_tests/seen_native_boundaries_ledger.sh
 tests/misc_root_tests/seen_native_inventory_gate.sh
 tests/misc_root_tests/seen_sync_contract.sh
 tests/misc_root_tests/seen_sync_native_abi.sh
+tests/misc_root_tests/seen_link_runtime_abi.sh
 tests/misc_root_tests/seen_executor_native_abi.sh
 tests/misc_root_tests/seen_ci_workflow_contract.sh
 tests/misc_root_tests/seen_ci_containment_contract.sh

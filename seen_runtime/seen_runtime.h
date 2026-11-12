@@ -155,6 +155,9 @@ SeenMemorySnapshot seen_memory_snapshot(void);
 void seen_result_release_boxed_aggregate(void* result, int64_t ok_size,
     int64_t err_size);
 void* seen_try_malloc(int64_t size);
+// seen_try_malloc for a value the program will own: served from the innermost
+// routed region inside `region { }` (seen_link.h), else from the heap.
+void* seen_value_try_malloc(int64_t size);
 void* seen_try_calloc(int64_t count, int64_t size);
 void* seen_try_realloc(void* old, int64_t old_size, int64_t new_size);
 void* seen_checked_malloc(int64_t size);
@@ -725,7 +728,7 @@ static inline void StringBuilder_clear(StringBuilder* sb) {
 }
 
 static inline SeenString StringBuilder_toString_value(StringBuilder* sb) {
-    char* data = (char*)seen_try_malloc(sb->totalLength + 1);
+    char* data = (char*)seen_value_try_malloc(sb->totalLength + 1);
     if (!data) {
         SeenString empty = { 0, "" };
         return empty;
@@ -1007,6 +1010,29 @@ void seen_probe_report(void* probe);
 
 // Free probe resources
 void seen_probe_free(void* probe);
+
+// ============================================================================
+// Runtime container destroy functions
+// Each frees the container's storage and header and returns the bytes to the
+// Seen memory budget. For a container that lives in a routed region
+// (seen_link.h) each is a no-op: the region releases it when it ends.
+// ============================================================================
+
+void Vec_free(void* vec);
+void Vec_free_str(void* vec);
+void Vec_free_float(void* vec);
+void HashMap_free(void* map);
+void HashMap_free_str(void* map);
+void HashMap_free_str_str(void* map);
+void HashMap_free_int_str(void* map);
+void BTreeMap_free(void* map);
+void BTreeMap_free_str(void* map);
+void BTreeMap_free_str_str(void* map);
+void BTreeMap_free_int_str(void* map);
+void LinkedList_free(void* list);
+void LinkedList_free_str(void* list);
+void Map_free(void* map);
+void seen_small_vec_free(int64_t handle);
 
 // ============================================================================
 // Region Runtime (for @preallocate decorator)
