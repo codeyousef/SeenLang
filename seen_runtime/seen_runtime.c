@@ -240,8 +240,7 @@ static void *seen_pool_alloc_inner(int64_t size) {
 void *seen_pool_alloc(int64_t size) {
     if (__builtin_expect(seen_route_target_tls != NULL, 0)) {
         /* Inside a routed region: bump-allocate from it (design rule R1). */
-        void *routed = seen_route_alloc(seen_route_target_tls, size, 16,
-            size > 0 ? size : 1);
+        void *routed = seen_route_alloc(seen_route_target_tls, size, 8);
         if (!routed) seen_oom_abort("pool allocation in region", size > 0 ? size : 1);
         return routed;
     }
@@ -835,7 +834,7 @@ void* seen_try_realloc(void* old, int64_t old_size, int64_t new_size) {
          * inside its own region whatever the current routing target is. */
         SeenRouteRegion* region = seen_route_owner_slow(old);
         if (region) {
-            return seen_route_realloc(region, old, old_size, new_size, 16, new_size);
+            return seen_route_realloc(region, old, old_size, new_size, 16);
         }
     }
     if (!seen_memory_can_reserve(old ? old_size : 0, new_size)) return NULL;
@@ -890,7 +889,7 @@ static int64_t seen_aligned_accounted_size(int64_t size, int64_t alignment) {
 void* seen_value_try_malloc(int64_t size) {
     SeenRouteRegion* target = seen_route_target_tls;
     if (__builtin_expect(target != NULL, 0)) {
-        return seen_route_alloc(target, size, 16, size > 0 ? size : 1);
+        return seen_route_alloc(target, size, 16);
     }
     return seen_try_malloc(size);
 }
@@ -920,8 +919,7 @@ void* seen_try_aligned_realloc(void* old, int64_t old_size, int64_t new_size,
     if (__builtin_expect(seen_route_live_tls != NULL, 0) && old) {
         SeenRouteRegion* region = seen_route_owner_slow(old);
         if (region) {
-            return seen_route_realloc(region, old, old_size, new_size, alignment,
-                new_accounted);
+            return seen_route_realloc(region, old, old_size, new_size, alignment);
         }
     }
     if (!seen_memory_can_reserve(old_accounted, new_accounted)) {
@@ -965,8 +963,7 @@ void* seen_checked_aligned_alloc(int64_t alignment, int64_t size) {
     if (__builtin_expect(target != NULL, 0)) {
         if (alignment <= 0) alignment = 32;
         if (size <= 0) size = alignment;
-        ptr = seen_route_alloc(target, size, alignment,
-            seen_aligned_accounted_size(size, alignment));
+        ptr = seen_route_alloc(target, size, alignment);
     } else {
         ptr = seen_try_aligned_realloc(NULL, 0, size, alignment);
     }
@@ -1000,19 +997,13 @@ static int seen_link_raw_recharge(size_t bytes) {
     return seen_memory_try_reserve_bytes((int64_t)bytes) != 0;
 }
 
-/* Called by every runtime free while this thread has a live routed region.
- * Returns 1 when the pointer is region-owned: the caller must then not free
- * it. Region memory is charged to the budget per chunk, but release paths
- * give back the per-block charge a heap allocation would have carried
- * (before or after the free). Hand that charge back so the budget stays
- * exact. */
+/* Called by the observed libc free while this thread has a live routed
+ * region. Returns 1 when the pointer is region-owned: the caller must then
+ * not free it (the region releases it). Region memory is accounted per chunk,
+ * and every budgeted release helper below recognises region-owned pointers
+ * before it touches the budget, so nothing needs correcting here. */
 static int seen_route_release_owned(void *pointer) {
-    if (!pointer) return 0;
-    SeenRouteRegion* region = seen_route_owner_slow(pointer);
-    if (!region) return 0;
-    int64_t accounted = seen_route_block_accounted(region, pointer);
-    if (accounted > 0) seen_memory_commit_reservation(0, accounted);
-    return 1;
+    return pointer && seen_route_owner_slow(pointer) ? 1 : 0;
 }
 
 /* Allocate a buffer that belongs to `owner` (an array header): in the
@@ -1021,10 +1012,9 @@ static int seen_route_release_owned(void *pointer) {
 static void* seen_owner_try_alloc(const void* owner, int64_t size, int64_t alignment) {
     SeenRouteRegion* region = seen_route_owner(owner);
     if (__builtin_expect(region != NULL, 0)) {
-        if (alignment <= 0) return seen_route_alloc(region, size, 16, size > 0 ? size : 1);
+        if (alignment <= 0) return seen_route_alloc(region, size, 16);
         if (size <= 0) size = alignment;
-        return seen_route_alloc(region, size, alignment,
-            seen_aligned_accounted_size(size, alignment));
+        return seen_route_alloc(region, size, alignment);
     }
     if (alignment <= 0) return seen_try_malloc(size);
     return seen_try_aligned_realloc(NULL, 0, size, alignment);
@@ -1045,8 +1035,46 @@ void seen_checked_free(void* pointer, int64_t size) {
     free(pointer);
 }
 
+/* Runtime containers (Vec, HashMap, BTreeMap, LinkedList, Map, SmallVec,
+ * ByteArray, ByteBuffer, primitive buffers). A container header is a value
+ * like any other: it comes from the current routing target. Everything the
+ * container owns (buffers, nodes, key copies) is allocated where its header
+ * lives, so a region container stays in its region and a heap container
+ * stays on the heap whatever is routing when it grows. Releasing storage of
+ * a region container is a no-op (seen_runtime_free_budgeted). */
+static void* seen_container_try_alloc(const void* owner, int64_t size) {
+    if (!owner) return seen_value_try_malloc(size);
+    return seen_owner_try_alloc(owner, size, 0);
+}
+
+static void* seen_container_try_calloc(const void* owner, int64_t count, int64_t size) {
+    if (count <= 0 || size <= 0) {
+        count = 1;
+        size = 1;
+    }
+    if (count > INT64_MAX / size) return NULL;
+    SeenRouteRegion* region = owner ? seen_route_owner(owner) : seen_route_target_tls;
+    if (__builtin_expect(region != NULL, 0)) {
+        void* block = seen_route_alloc(region, count * size, 16);
+        if (block) memset(block, 0, (size_t)(count * size));
+        return block;
+    }
+    return seen_try_calloc(count, size);
+}
+
+static void* seen_container_try_realloc(const void* owner, void* old,
+    int64_t old_size, int64_t new_size) {
+    if (!old) return seen_container_try_alloc(owner, new_size);
+    return seen_try_realloc(old, old_size, new_size);   /* follows `old` */
+}
+
+/* 1 when `container` is region-owned: destroying it is then a no-op. */
+static int seen_container_in_region(const void* container) {
+    return seen_route_owner(container) != NULL;
+}
+
 void seen_aligned_buffer_free(void* ptr, int64_t size, int64_t alignment) {
-    if (!ptr) return;
+    if (!ptr || seen_route_owner(ptr)) return;
     seen_memory_release_reservation(seen_aligned_accounted_size(size, alignment));
     seen_aligned_free(ptr);
 }
@@ -1135,15 +1163,17 @@ static char* seen_runtime_alloc_pool_chars(int64_t len, const char* context) {
     return data;
 }
 
+/* Both helpers leave region-owned pointers alone, budget included: the
+ * region releases them, and their chunk's charge, when it ends. */
 static void seen_runtime_free_budgeted(void* ptr, int64_t size) {
-    if (!ptr) return;
+    if (!ptr || seen_route_owner(ptr)) return;
     seen_memory_release_reservation(size);
     free(ptr);
 }
 
 static void seen_runtime_free_aligned_budgeted(void* ptr, int64_t size,
     int64_t alignment) {
-    if (!ptr) return;
+    if (!ptr || seen_route_owner(ptr)) return;
     seen_memory_release_reservation(seen_aligned_accounted_size(size, alignment));
     seen_aligned_free(ptr);
 }

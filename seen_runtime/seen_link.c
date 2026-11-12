@@ -789,21 +789,15 @@ int64_t seen_link_reclaimed_bytes(void) {
 // ============================================================================
 //
 // A routed region is a chain of chunks. The region record lives at the start
-// of its first chunk, so entering a region is one allocation. Every block
-// handed out is preceded by a 16-byte prefix:
-//
-//   block - 16 : uint64_t size   payload bytes
-//   block -  8 : uint64_t tag    magic in the top 16 bits, and below it the
-//                                bytes a heap allocation of this block would
-//                                have charged to the Seen memory budget
-//
-// The prefix lets realloc grow the newest block in place and lets a no-op
-// release keep the memory budget exact (see seen_route_release_owned in
-// seen_runtime.c).
+// of its first chunk, so entering a region is one allocation. Blocks are
+// bump-allocated with no per-block header, so a 32-byte object costs 32
+// bytes. Memory is accounted per chunk: a chunk is charged to the Seen memory
+// budget when it is obtained and credited when the region ends. Release
+// functions recognise region-owned pointers before they touch the budget and
+// do nothing, so a "released" block keeps its chunk's charge until the region
+// ends, which is when the memory really comes back.
 
 #define SEEN_ROUTE_REGION_MAGIC   0x5345454E52474E31ull   // "SEENRGN1"
-#define SEEN_ROUTE_BLOCK_MAGIC    0x5EE7ull
-#define SEEN_ROUTE_BLOCK_PREFIX   16
 #define SEEN_ROUTE_DEFAULT_BYTES  65536
 #define SEEN_ROUTE_MIN_BYTES      1024
 #define SEEN_ROUTE_MAX_CHUNK      ((size_t)64 << 20)
@@ -994,100 +988,66 @@ static int seen_route_add_chunk(SeenRouteRegion* region, size_t need) {
     return 1;
 }
 
-// Bump-allocate `size` bytes from `region`. `accounted` is what the heap
-// path would have charged for this block. Returns NULL only when a new chunk
-// cannot be obtained (memory or budget exhausted) or the request is absurd.
-static void* seen_route_alloc(SeenRouteRegion* region, int64_t size,
-    int64_t alignment, int64_t accounted) {
+// Bump-allocate `size` bytes from `region`, aligned to `alignment` (a power
+// of two, at least 8). Blocks carry no header: the region accounts for its
+// memory per chunk. Returns NULL only when a new chunk cannot be obtained
+// (memory or budget exhausted) or the request is absurd.
+static void* seen_route_alloc(SeenRouteRegion* region, int64_t size, int64_t alignment) {
     if (size <= 0) size = 1;
     if (SEEN_LINK_UNLIKELY(size > SEEN_ROUTE_MAX_REQUEST)) return NULL;
-    if (alignment < 16) alignment = 16;
+    if (alignment < 8) alignment = 8;
     if (SEEN_LINK_UNLIKELY((alignment & (alignment - 1)) != 0)) return NULL;
-    if (accounted < 0) accounted = 0;
     for (;;) {
         SeenRouteChunk* chunk = region->chunk;
-        uintptr_t block = seen_route_align_up(
-            (uintptr_t)chunk->cursor + SEEN_ROUTE_BLOCK_PREFIX, (uintptr_t)alignment);
+        uintptr_t block = seen_route_align_up((uintptr_t)chunk->cursor, (uintptr_t)alignment);
         if (SEEN_LINK_LIKELY(block + (uintptr_t)size <= (uintptr_t)chunk->end)) {
-            uint64_t prefix[2];
-            prefix[0] = (uint64_t)size;
-            prefix[1] = (SEEN_ROUTE_BLOCK_MAGIC << 48) | (uint64_t)accounted;
-            memcpy((char*)block - SEEN_ROUTE_BLOCK_PREFIX, prefix, sizeof(prefix));
             chunk->cursor = (char*)block + size;
             region->last_block = (char*)block;
             region->used += size;
             return (void*)block;
         }
-        size_t need = sizeof(SeenRouteChunk) + SEEN_ROUTE_BLOCK_PREFIX +
-            (size_t)alignment + (size_t)size;
+        size_t need = sizeof(SeenRouteChunk) + (size_t)alignment + (size_t)size;
         if (!seen_route_add_chunk(region, need)) return NULL;
     }
 }
 
-// Reads the prefix of a block. Returns 0 when `block` is not the start of a
-// routed block (an interior pointer).
-static inline int seen_route_block_prefix(const void* block, uint64_t* size,
-    uint64_t* accounted) {
-    uint64_t prefix[2];
-    memcpy(prefix, (const char*)block - SEEN_ROUTE_BLOCK_PREFIX, sizeof(prefix));
-    if ((prefix[1] >> 48) != SEEN_ROUTE_BLOCK_MAGIC) return 0;
-    *size = prefix[0];
-    *accounted = prefix[1] & 0x0000FFFFFFFFFFFFull;
-    return 1;
-}
-
-// Looks up the prefix of a region-owned pointer. Returns 0 when `block` is
-// not the start of a block of `region` (an interior pointer).
-static int seen_route_block_info(const SeenRouteRegion* region, const void* block,
-    uint64_t* size, uint64_t* accounted) {
-    for (const SeenRouteChunk* chunk = region->chunk; chunk; chunk = chunk->older) {
-        if ((const char*)block >= chunk->begin && (const char*)block < chunk->end) {
-            // A block never starts in the first 16 payload bytes of a chunk.
-            if ((const char*)block < chunk->begin + SEEN_ROUTE_BLOCK_PREFIX) return 0;
-            return seen_route_block_prefix(block, size, accounted);
+// The chunk of `region` holding `pointer`, or NULL.
+static SeenRouteChunk* seen_route_chunk_of(SeenRouteRegion* region, const void* pointer) {
+    for (SeenRouteChunk* chunk = region->chunk; chunk; chunk = chunk->older) {
+        if ((const char*)pointer >= chunk->begin && (const char*)pointer < chunk->end) {
+            return chunk;
         }
     }
-    return 0;
-}
-
-// Budget bytes to hand back when a region-owned block is "released".
-SEEN_LINK_RUNTIME_ONLY static inline int64_t seen_route_block_accounted(const SeenRouteRegion* region,
-    const void* block) {
-    uint64_t size = 0;
-    uint64_t accounted = 0;
-    return seen_route_block_info(region, block, &size, &accounted) ? (int64_t)accounted : 0;
+    return NULL;
 }
 
 // Resize a region-owned block inside its own region ("allocation follows the
 // owner"). The newest block grows or shrinks in place; any other block is
 // copied to a new block and the old bytes stay until the region ends.
+// `old_size` comes from the caller (the block has no header); the copy never
+// reads past the chunk that holds `old`, whatever `old_size` says.
 SEEN_LINK_RUNTIME_ONLY static void* seen_route_realloc(SeenRouteRegion* region, void* old,
-    int64_t old_size, int64_t new_size, int64_t alignment, int64_t accounted) {
+    int64_t old_size, int64_t new_size, int64_t alignment) {
     if (new_size <= 0) new_size = 1;
-    if (alignment < 16) alignment = 16;
-    if (accounted < 0) accounted = 0;
-    uint64_t known_size = 0;
-    uint64_t known_accounted = 0;
-    if (seen_route_block_info(region, old, &known_size, &known_accounted)) {
-        old_size = (int64_t)known_size;
-    }
+    if (alignment < 8) alignment = 8;
     if (old_size < 0) old_size = 0;
     SeenRouteChunk* chunk = region->chunk;
     if ((char*)old == region->last_block &&
         ((uintptr_t)old & ((uintptr_t)alignment - 1)) == 0 &&
         new_size <= SEEN_ROUTE_MAX_REQUEST &&
         (uintptr_t)old + (uintptr_t)new_size <= (uintptr_t)chunk->end) {
-        uint64_t prefix[2];
-        prefix[0] = (uint64_t)new_size;
-        prefix[1] = (SEEN_ROUTE_BLOCK_MAGIC << 48) | (uint64_t)accounted;
-        memcpy((char*)old - SEEN_ROUTE_BLOCK_PREFIX, prefix, sizeof(prefix));
+        int64_t current = (int64_t)(chunk->cursor - (char*)old);
         chunk->cursor = (char*)old + new_size;
-        region->used += new_size - old_size;
+        region->used += new_size - current;
         return old;
     }
-    void* block = seen_route_alloc(region, new_size, alignment, accounted);
+    SeenRouteChunk* home = seen_route_chunk_of(region, old);
+    int64_t readable = home ? (int64_t)(home->end - (char*)old) : 0;
+    void* block = seen_route_alloc(region, new_size, alignment);
     if (!block) return NULL;
-    memcpy(block, old, (size_t)(old_size < new_size ? old_size : new_size));
+    int64_t copy = old_size < new_size ? old_size : new_size;
+    if (copy > readable) copy = readable;
+    if (copy > 0) memcpy(block, old, (size_t)copy);
     return block;
 }
 
@@ -1204,7 +1164,7 @@ void* seen_region_scope_alloc(void* handle, int64_t size, int64_t alignment) {
     if (SEEN_LINK_UNLIKELY(!seen_route_valid_alignment(alignment))) {
         seen_link_fatal("seen_region_scope_alloc: alignment must be a power of two up to 65536");
     }
-    void* block = seen_route_alloc(region, size, alignment, 0);
+    void* block = seen_route_alloc(region, size, alignment);
     if (!block) seen_link_raw_oom("region scope allocation", size);
     return block;
 }
