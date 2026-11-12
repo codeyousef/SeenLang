@@ -1813,13 +1813,18 @@ fun classIsInferredLinkable(canonical: String) r: Bool {
 // solve order, which follows module and declaration order, so the text is
 // deterministic.
 fun inferredInterfaceText(moduleName: String) r: String {
+    // A builder, never `text = text + ...`: the compiler's runtime keeps
+    // every intermediate String (see conventionTableText).
     let prefix = moduleName + "::"
-    var text = ""
+    let text = StringBuilder.new()
     var i = 0
     while i < conventionTableSize() {
         let key = conventionTableKeyAt(i)
         if key.startsWith(prefix) and conventionTableWordAt(i) != "borrow" {
-            text = text + key + "=" + conventionTableWordAt(i) + ";"
+            text.append(key)
+            text.append("=")
+            text.append(conventionTableWordAt(i))
+            text.append(";")
         }
         i = i + 1
     }
@@ -1827,11 +1832,13 @@ fun inferredInterfaceText(moduleName: String) r: String {
     while i < conventionTableLinkableCount() {
         let canonical = conventionTableLinkableAt(i)
         if canonical.startsWith(prefix) {
-            text = text + "linkable:" + canonical + ";"
+            text.append("linkable:")
+            text.append(canonical)
+            text.append(";")
         }
         i = i + 1
     }
-    return text
+    return text.toString()
 }
 
 // Infer the conventions of a compilation that is one module (the checker
@@ -1961,13 +1968,14 @@ fun explainConventionsOfModule(program: ProgramNode, moduleName: String,
         }
         i = i + 1
     }
-    var text = ""
+    let text = StringBuilder.new()
     var l = 0
     while l < lines.length() {
-        text = text + lines[l] + "\n"
+        text.append(lines[l])
+        text.append("\n")
         l = l + 1
     }
-    return text
+    return text.toString()
 }
 
 // ---------------------------------------------------------------------------
@@ -1978,16 +1986,19 @@ fun explainConventionsOfModule(program: ProgramNode, moduleName: String,
 // the drift snapshot: "key=word;" entries in solve order.
 fun inferredSnapshotText(moduleName: String) r: String {
     let prefix = moduleName + "::"
-    var text = ""
+    let text = StringBuilder.new()
     var i = 0
     while i < conventionTableSize() {
         let key = conventionTableKeyAt(i)
         if key.startsWith(prefix) and not key.endsWith("#-3") {
-            text = text + key + "=" + conventionTableWordAt(i) + ";"
+            text.append(key)
+            text.append("=")
+            text.append(conventionTableWordAt(i))
+            text.append(";")
         }
         i = i + 1
     }
-    return text
+    return text.toString()
 }
 
 // Word recorded for a key in a "key=word;" snapshot, "" when absent.
@@ -2012,7 +2023,7 @@ fun conventionSnapshotWord(snapshot: String, key: String) r: String {
 // that now needs a stronger convention. Weakening is compatible and silent;
 // slots that did not exist before are new API, not drift.
 fun conventionDriftText(previous: String, current: String) r: String {
-    var text = ""
+    let text = StringBuilder.new()
     var start = 0
     while start < current.length() {
         var end = start
@@ -2034,20 +2045,20 @@ fun conventionDriftText(previous: String, current: String) r: String {
                 if slot == -1 { what = "its receiver" }
                 if slot == -2 { what = "its result" }
                 let canonical = key.substring(0, hash)
-                text = text + "warning[W_CONVENTION_CHANGED]: `" +
+                text.append("warning[W_CONVENTION_CHANGED]: `" +
                     conventionCalleeName(key) + "` now takes " + what +
-                    " as `" + word + "` (it was `" + before + "`)"
+                    " as `" + word + "` (it was `" + before + "`)")
                 let reason = conventionTableReason(canonical, slot)
-                if reason != "" { text = text + ": " + reason }
-                text = text + "\n  help: callers compiled against the old " +
+                if reason != "" { text.append(": " + reason) }
+                text.append("\n  help: callers compiled against the old " +
                     "interface must be rebuilt; write `" + before +
                     "` in the signature to keep it, or publish a new major " +
-                    "version\n"
+                    "version\n")
             }
         }
         start = end + 1
     }
-    return text
+    return text.toString()
 }
 
 // Byte offset of `name` followed by optional spaces and ':' on a line, or -1.
@@ -2176,7 +2187,7 @@ fun writeConventionsIntoSource(program: ProgramNode, moduleName: String,
         i = i + 1
     }
     if edits.lines.length() == 0 { return source }
-    var out = ""
+    let out = StringBuilder.new()
     var l = 0
     while l < sourceLines.length() {
         var text = sourceLines[l]
@@ -2203,9 +2214,9 @@ fun writeConventionsIntoSource(program: ProgramNode, moduleName: String,
                 applied = true
             }
         }
-        out = out + text
-        if l + 1 < sourceLines.length() { out = out + "\n" }
+        out.append(text)
+        if l + 1 < sourceLines.length() { out.append("\n") }
         l = l + 1
     }
-    return out
+    return out.toString()
 }

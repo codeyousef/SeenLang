@@ -8405,6 +8405,15 @@ fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
     buildTraceFinish("convention inference", startTime, "ok",
         "modules=" + modulePaths.length().toString() + " slots=" +
         conventionTableSize().toString())
+    if buildTracePath() != "" {
+        // Exercise the export the isolated coordinator performs, so a
+        // traced `seen check` measures it too (memory regression check in
+        // seen_safety_inference_contract.sh).
+        let exportStart = getTraceTimeSeconds()
+        let exported = conventionTableText()
+        buildTraceFinish("convention table export", exportStart, "ok",
+            "bytes=" + exported.length().toString())
+    }
     return 0
 }
 
@@ -8461,15 +8470,16 @@ fun checkConventionDrift(inputFile: String, modulePaths: Array<String>)
     let snapshotDir = getSourceDir(resolveRealInputPath(manifest)) +
         "/.seen/interface"
     let snapshotPath = snapshotDir + "/" + packageName + ".conventions"
-    var current = ""
+    let currentText = StringBuilder.new()
     var i = 0
     while i < modulePaths.length() {
         let identity = lexicalSemanticModuleIdentity(modulePaths[i])
         if moduleSafetyLevel(identity) == 2 {
-            current = current + inferredSnapshotText(identity)
+            currentText.append(inferredSnapshotText(identity))
         }
         i = i + 1
     }
+    let current = currentText.toString()
     // Applications are never affected: only a package without a build
     // entry is a library.
     if extractTomlBuildEntry(manifestContent) == "" and exists(snapshotPath) {

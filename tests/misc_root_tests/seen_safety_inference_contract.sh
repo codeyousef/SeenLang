@@ -296,4 +296,23 @@ grep -Fq 'warning[W_CONVENTION_CHANGED]: `Board.count` now takes parameter 1 as 
     "$WORK_DIR/drift2.log" || { cat "$WORK_DIR/drift2.log" >&2
     fail "no W_CONVENTION_CHANGED"; }
 
+# Memory: inference and the table export over the whole compiler graph
+# (527 modules, reached from a probe module under all rules) stay well
+# under 4 GiB. Each string is built once; a quadratic `text = text + ...`
+# accumulator once grew past 16 GiB here.
+PROBE_TRACE="$WORK_DIR/probe.trace"
+if ! SEEN_TRACE_BUILD="$PROBE_TRACE" timeout --foreground --kill-after=10s \
+    2400s env SEEN_INTERNAL_UNMIGRATED_TESTS=0 bash "$ATTESTED_SEEN" \
+    "$COMPILER" check "$ROOT_DIR/compiler_seen/tests/convention_inference_probe.seen" \
+    >"$WORK_DIR/probe.log" 2>&1; then
+    tail -n 30 "$WORK_DIR/probe.log" >&2
+    fail "seen check of the compiler-graph probe failed"
+fi
+probe_line="$(grep '"phase":"convention table export"' "$PROBE_TRACE" | tail -n 1)"
+[ -n "$probe_line" ] || fail "no convention table export trace on the compiler graph"
+probe_peak="$(printf '%s\n' "$probe_line" | sed -n 's/.*mem_peak=\([0-9]*\).*/\1/p')"
+[ -n "$probe_peak" ] && [ "$probe_peak" -lt 4294967296 ] ||
+    fail "inference on the compiler graph peaked at ${probe_peak:-?} bytes (limit 4 GiB)"
+echo "note: compiler-graph inference peak $probe_peak bytes"
+
 echo "PASS: safety inference contract ($invalid_count rejected, $happy_count accepted, cross-module, tooling)"
