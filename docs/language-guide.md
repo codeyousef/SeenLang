@@ -49,11 +49,8 @@ body may run zero times; `while true` continues only through `break`), early
 `return`/`throw`/`break`/`continue`, `try`/`catch`, and the short-circuit
 operators (an assignment on the right of `and`/`or` may not happen).
 
-### Value binding (`val`)
-
-```seen
-val MAX_SIZE = 1024
-```
+`val` appears in the language packs but is not an active keyword. Use `let`
+for immutable bindings.
 
 ### Constants and statics
 
@@ -438,8 +435,8 @@ enum Direction {
 let dir = Direction.North
 ```
 
-The production 0.10 compiler has exercised codegen for plain identifier
-variants. Treat payload variants as experimental until a focused parser,
+The compiler has tested codegen for plain identifier variants. Treat payload
+variants as experimental until a focused parser,
 exhaustiveness, construction, and codegen test covers the exact form.
 
 ## Traits and impl
@@ -562,8 +559,11 @@ name = "Alice"
 ### Safe access with `?.`
 
 ```seen
-let len = name?.length()  // returns null if name is null
+let len = name?.length()
 ```
+
+Currently `x?.field` yields the field's zero value, not `null`, when `x` is
+null. See [Known Limitations](known-limitations.md#language-and-code-generation).
 
 ### Null coalescing with `??`
 
@@ -578,6 +578,9 @@ if let n = name {
     println("Name is {n}")
 }
 ```
+
+`if let` currently compiles only for `Link<T>?` values. For other `T?` values,
+use an `!= null` check (class types are smart-cast, see below) or `?:`.
 
 ### Null is checked at compile time
 
@@ -1007,6 +1010,37 @@ class Vec2 {
 The operator symbol is part of the method name (`operator+`, `operator-`,
 `operator*`, and so on); `operator fun +` is not the active grammar.
 
+## Ownership and References
+
+Every class instance, array and container has one owner. Assigning it,
+returning it, storing it or passing it to an `own` parameter moves it; the old
+name cannot be used afterwards. The compiler frees an owner when its scope
+ends, so ordinary code calls no `.free()`. `String` is a value type: reusing a
+string copies it cheaply.
+
+Parameters are borrowed by default. The compiler infers whether a function
+only reads a parameter (`borrow`), changes it (`ref`) or keeps it (`own`),
+and the same for `this`. You can write the word to fix an API; it is checked.
+
+```seen
+class Cart {
+    var items: Array<Item>
+    var total: Int
+
+    fun add(item: Item) {            // inferred: ref this, own item
+        this.total = this.total + item.price
+        this.items.push(item)
+    }
+}
+```
+
+The reference check rejects a reference that could outlive its value and a
+change to a value while something else reads it, such as pushing to an array
+while a `let` binding still points at one of its elements. For graphs and
+back-pointers use `Link<T>`; for groups of short-lived values use
+`region { }`. There are no lifetime annotations and no safety modes. See
+[Memory Model](memory-model.md).
+
 ## Unsafe Blocks
 
 Raw pointer and foreign operations are compile errors (`E_UNSAFE_REQUIRED`)
@@ -1027,7 +1061,7 @@ fun currentProcess() r: Int {
 
 // The whole body is an unsafe context; every call needs one too.
 unsafe fun readSlot(address: Int) r: Int {
-    return ptr_deref_i32(address)
+    return ptr_deref_i32(address) as Int
 }
 ```
 
