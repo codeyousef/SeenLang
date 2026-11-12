@@ -729,7 +729,12 @@ fun ownPathHasUserDrop(c: OwnChecker, expression: ParserExpressionNode)
     var depth = 0
     while node.kind == "MemberAccess" and depth < 64 {
         let receiverIdentity = localReceiverType(c.env, node)
-        if ownTypeHasUserDrop(c, receiverIdentity) { return true }
+        // A class's own destructor may take its fields apart: that is how
+        // it releases them. Anywhere else a partial move out of a class
+        // with a user-written destructor would leave the destructor running
+        // on a value with missing fields.
+        if ownTypeHasUserDrop(c, receiverIdentity) and
+            not ownInsideDestructorOf(c, receiverIdentity) { return true }
         if node.literalValue == "" and node.operands.length() > 0 {
             node = node.operands[0]
         } else {
@@ -738,6 +743,14 @@ fun ownPathHasUserDrop(c: OwnChecker, expression: ParserExpressionNode)
         depth = depth + 1
     }
     return false
+}
+
+// True when the function being checked is the user-written destructor
+// (`fun drop()`) of the class of this identity.
+fun ownInsideDestructorOf(c: OwnChecker, identity: String) r: Bool {
+    let base = localTypeBaseName(localStripNullable(identity))
+    if base == "" { return false }
+    return c.functionOwner == base + ".drop"
 }
 
 // True when a place expression is rooted in a region-bound binding: its
@@ -1758,6 +1771,23 @@ fun ownInitializer(c: OwnChecker, initializer: ParserExpressionNode,
         return 1
     }
     if shape == 3 {
+        if declaredWithVar {
+            // `var x = owner.field`: an independent owner taken out of an
+            // owned value is a partial move of it (design O7), allowed
+            // unless a user-written destructor still needs the field.
+            let savedFieldOnly = c.placeFieldOnly
+            let moveRoot = ownPlaceRootName(c, initializer)
+            let moveFieldOnly = c.placeFieldOnly
+            c.placeFieldOnly = savedFieldOnly
+            let moveRootIndex = c.env.lookupIndex(moveRoot)
+            if moveRoot != "" and moveRootIndex >= 0 and
+                c.kinds[moveRootIndex] == 1 and moveFieldOnly == 1 and
+                c.origins[moveRootIndex] != 5 and
+                not ownPathHasUserDrop(c, initializer) {
+                ownConsumePlace(c, initializer, "bound with 'var'")
+                return 1
+            }
+        }
         ownRead(c, initializer)
         let root = ownPlaceRootName(c, initializer)
         var borrowed = false
@@ -2217,6 +2247,11 @@ fun ownFunction(c: OwnChecker, function: FunctionNode,
                 "receiver_convention", "own") or
                 registry.decoratorHasArgument(c.functionOwner,
                     "receiver_convention", "move") {
+                receiverKind = 1
+            }
+            // A user-written destructor consumes the value it destroys.
+            if function.name == "drop" and classCanonical != "" and
+                function.params.length() == 0 {
                 receiverKind = 1
             }
         }

@@ -15,6 +15,7 @@
 #   // EXPECT-TEXT: <fragment>   text the diagnostic must contain
 #   // OUTPUT: <stdout line>     happy fixtures: exact program output
 #   // CHECK-ONLY: <reason>       happy fixture checked, not compiled
+#   // LANGUAGE: <code>           keyword language of the fixture (default en)
 #   // TYPE: <function> <name> <type identity>   resolved local type
 set -euo pipefail
 
@@ -114,6 +115,13 @@ run_compiler compile "$DRIVER_SOURCE" "$DRIVER" --fast --no-cache \
     --jobs 1 --opt-jobs 1 >"$WORK_DIR/driver.compile.log" 2>&1 ||
     { show "$WORK_DIR/driver.compile.log"; fail "driver did not compile"; }
 
+# Keyword language of a fixture (`// LANGUAGE: ar`), English by default.
+fixture_language() {
+    local language
+    language="$(sed -n 's|^// LANGUAGE: ||p' "$1" | head -n 1)"
+    printf '%s' "${language:-en}"
+}
+
 # drive <log> <args...>: run the driver; it must parse every file.
 drive() {
     local log=$1
@@ -154,7 +162,7 @@ expect_only_expected_codes() {
 for source in "$INVALID"/*.seen; do
     name="$(basename "$source" .seen)"
     log="$WORK_DIR/invalid-$name.log"
-    drive "$log" "$source"
+    drive "$log" --language "$(fixture_language "$source")" "$source"
     expect_diagnostics "$source" "$log"
     expect_only_expected_codes "$source" "$log"
 done
@@ -162,12 +170,13 @@ done
 for source in "$HAPPY"/*.seen; do
     name="$(basename "$source" .seen)"
     log="$WORK_DIR/happy-$name.log"
-    drive "$log" "$source"
+    drive "$log" --language "$(fixture_language "$source")" "$source"
     grep -Fxq 'DONE 0' "$log" ||
         { show "$log"; fail "$name: a correct program was rejected"; }
     # A fixture whose operation is not lowered yet is checked only.
     if grep -q '^// CHECK-ONLY: ' "$source"; then continue; fi
     run_strict compile "$source" "$WORK_DIR/happy-$name" --fast \
+        --language "$(fixture_language "$source")" \
         --no-cache --jobs 1 --opt-jobs 1 >"$WORK_DIR/happy-$name.compile.log" \
         2>&1 || { show "$WORK_DIR/happy-$name.compile.log";
             fail "$name did not compile"; }
@@ -212,7 +221,8 @@ done
 for source in "$INVALID"/*.seen "$TYPES"/unresolved_*.seen; do
     name="$(basename "$source" .seen)"
     log="$WORK_DIR/check-$name.log"
-    if run_strict check "$source" >"$log" 2>&1; then
+    if run_strict check "$source" --language "$(fixture_language "$source")" \
+        >"$log" 2>&1; then
         fail "$name was accepted by seen check"
     fi
     while IFS= read -r code; do
@@ -272,7 +282,8 @@ run_strict check "$ROOT_DIR/tests/fixtures/safety-own/crossmodule/main.seen" \
 for source in "$HAPPY"/*.seen; do
     name="$(basename "$source" .seen)"
     log="$WORK_DIR/check-happy-$name.log"
-    run_strict check "$source" >"$log" 2>&1 ||
+    run_strict check "$source" --language "$(fixture_language "$source")" \
+        >"$log" 2>&1 ||
         { show "$log"; fail "$name was rejected by seen check"; }
 done
 
