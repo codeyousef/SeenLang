@@ -235,6 +235,16 @@ fun callerViewParameterConvention(declared: String, callerLevel: Int)
     return effectiveParameterConvention(declared, callerLevel)
 }
 
+// Same as callerViewParameterConvention for a checked caller, but through
+// the convention accessor: the written word, else the inferred word, else
+// borrow. An unmigrated caller still sees only the written word.
+fun callerViewConventionFor(canonical: String, index: Int, declared: String,
+    callerLevel: Int) r: String {
+
+    if callerLevel == 0 { return declared }
+    return conventionForParameter(canonical, index, declared)
+}
+
 // True when passing an argument under this effective convention transfers
 // ownership to the callee. Matches the test used today.
 fun conventionTransfersOwnership(convention: String) r: Bool {
@@ -751,4 +761,291 @@ fun disjointBindingChecks(function: FunctionNode)
         second = second + 1
     }
     return checks
+}
+
+// ---- Inferred conventions (ergonomics E1-E5, FEL-3127) ----
+// The solved convention table. typechecker/convention_inference.seen fills
+// it once per compilation, in the parent process before any checker or
+// code-generation worker forks, so every consumer reads the same table.
+// Checkers and code generation must read conventions only through the
+// three accessors below: a written word always wins, then the inferred
+// word, then the default.
+//
+// Keys are "<canonical>#<slot>": slot -1 is the receiver, -2 the result,
+// 0.. a parameter (index into the declared parameter list).
+
+var g_conventionKeys: Array<String> = Array<String>()
+var g_conventionWords: Array<String> = Array<String>()
+var g_conventionReasons: Array<String> = Array<String>()
+var g_conventionNext: Array<Int> = Array<Int>()
+var g_conventionBuckets: Array<Int> = Array<Int>()
+var g_conventionLinkable: Array<String> = Array<String>()
+
+fun conventionKeyHash(key: String) r: Int {
+    var hash = 5381
+    var i = 0
+    while i < key.length() {
+        hash = (hash * 33 + key.byteAt(i)) % 1000000007
+        i = i + 1
+    }
+    return hash
+}
+
+fun conventionTableKey(canonical: String, slot: Int) r: String {
+    return canonical + "#" + slot.toString()
+}
+
+fun conventionTableFind(key: String) r: Int {
+    if g_conventionBuckets.length() == 0 { return -1 }
+    var entry = g_conventionBuckets[conventionKeyHash(key) %
+        g_conventionBuckets.length()]
+    while entry >= 0 {
+        if g_conventionKeys[entry] == key { return entry }
+        entry = g_conventionNext[entry]
+    }
+    return -1
+}
+
+fun conventionTableRehash(capacity: Int) r: Void {
+    while g_conventionBuckets.length() > 0 { g_conventionBuckets.pop() }
+    while g_conventionBuckets.length() < capacity {
+        g_conventionBuckets.push(-1)
+    }
+    var entry = 0
+    while entry < g_conventionKeys.length() {
+        let bucket = conventionKeyHash(g_conventionKeys[entry]) % capacity
+        g_conventionNext[entry] = g_conventionBuckets[bucket]
+        g_conventionBuckets[bucket] = entry
+        entry = entry + 1
+    }
+}
+
+// Forget every inferred convention and linkable class.
+fun conventionTableClear() r: Void {
+    while g_conventionKeys.length() > 0 {
+        g_conventionKeys.pop()
+        g_conventionWords.pop()
+        g_conventionReasons.pop()
+        g_conventionNext.pop()
+    }
+    while g_conventionBuckets.length() > 0 { g_conventionBuckets.pop() }
+    while g_conventionLinkable.length() > 0 { g_conventionLinkable.pop() }
+}
+
+// Record the inferred convention of one slot. Only the solver calls this.
+fun conventionTableSet(canonical: String, slot: Int, word: String,
+    reason: String) r: Void {
+
+    let key = conventionTableKey(canonical, slot)
+    let found = conventionTableFind(key)
+    if found >= 0 {
+        g_conventionWords[found] = word
+        g_conventionReasons[found] = reason
+        return
+    }
+    g_conventionKeys.push(key)
+    g_conventionWords.push(word)
+    g_conventionReasons.push(reason)
+    g_conventionNext.push(-1)
+    if g_conventionKeys.length() * 2 > g_conventionBuckets.length() {
+        var capacity = 64
+        while capacity < g_conventionKeys.length() * 4 {
+            capacity = capacity * 2
+        }
+        conventionTableRehash(capacity)
+        return
+    }
+    let entry = g_conventionKeys.length() - 1
+    let bucket = conventionKeyHash(key) % g_conventionBuckets.length()
+    g_conventionNext[entry] = g_conventionBuckets[bucket]
+    g_conventionBuckets[bucket] = entry
+}
+
+// Inferred word of one slot, or "" when nothing was inferred for it.
+fun conventionTableWord(canonical: String, slot: Int) r: String {
+    let found = conventionTableFind(conventionTableKey(canonical, slot))
+    if found < 0 { return "" }
+    return g_conventionWords[found]
+}
+
+// Why the slot has its inferred word ("writes this.total, line 14"), or "".
+fun conventionTableReason(canonical: String, slot: Int) r: String {
+    let found = conventionTableFind(conventionTableKey(canonical, slot))
+    if found < 0 { return "" }
+    return g_conventionReasons[found]
+}
+
+fun conventionTableSize() r: Int {
+    return g_conventionKeys.length()
+}
+
+fun conventionTableKeyAt(index: Int) r: String {
+    return g_conventionKeys[index]
+}
+
+fun conventionTableWordAt(index: Int) r: String {
+    return g_conventionWords[index]
+}
+
+fun conventionTableReasonAt(index: Int) r: String {
+    return g_conventionReasons[index]
+}
+
+fun conventionTableSetLinkable(classCanonical: String) r: Void {
+    if conventionTableIsLinkable(classCanonical) { return }
+    g_conventionLinkable.push(classCanonical)
+}
+
+fun conventionTableIsLinkable(classCanonical: String) r: Bool {
+    var i = 0
+    while i < g_conventionLinkable.length() {
+        if g_conventionLinkable[i] == classCanonical { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fun conventionTableLinkableCount() r: Int {
+    return g_conventionLinkable.length()
+}
+
+fun conventionTableLinkableAt(index: Int) r: String {
+    return g_conventionLinkable[index]
+}
+
+// Convention of parameter `index` of the function `canonical`: the written
+// word if there is one, else the inferred word, else "borrow". This replaces
+// the "" -> "borrow" default of effectiveParameterConvention for every
+// checker and for code generation.
+fun conventionForParameter(canonical: String, index: Int, declared: String)
+    r: String {
+
+    if declared != "" { return declared }
+    let inferred = conventionTableWord(canonical, index)
+    if inferred != "" { return inferred }
+    return "borrow"
+}
+
+// Convention of the receiver of method `canonical`, same rule.
+fun conventionForReceiver(canonical: String, declared: String) r: String {
+    if declared != "" { return declared }
+    let inferred = conventionTableWord(canonical, -1)
+    if inferred != "" { return inferred }
+    return "borrow"
+}
+
+// Result convention of `canonical`: the written word, else the inferred
+// "borrow"/"ref", else "" (an owned or Copy result).
+fun conventionForResult(canonical: String, declared: String) r: String {
+    if declared != "" { return declared }
+    return conventionTableWord(canonical, -2)
+}
+
+// The whole table as text, one "key<TAB>word<TAB>reason" line per slot and
+// one "L<TAB>class" line per linkable class: how the isolated semantic
+// coordinator hands the solved table back to the compile process.
+fun conventionTableText() r: String {
+    var text = ""
+    var i = 0
+    while i < g_conventionKeys.length() {
+        text = text + g_conventionKeys[i] + "\t" + g_conventionWords[i] +
+            "\t" + g_conventionReasons[i] + "\n"
+        i = i + 1
+    }
+    i = 0
+    while i < g_conventionLinkable.length() {
+        text = text + "L\t" + g_conventionLinkable[i] + "\n"
+        i = i + 1
+    }
+    return text
+}
+
+// Replace the table by one written with conventionTableText.
+fun conventionTableLoad(text: String) r: Void {
+    conventionTableClear()
+    var start = 0
+    var i = 0
+    while i <= text.length() {
+        if i == text.length() or text.byteAt(i) == 10 {
+            if i > start {
+                let line = text.substring(start, i)
+                let firstTab = line.indexOf("\t", 0)
+                if firstTab > 0 {
+                    let key = line.substring(0, firstTab)
+                    let rest = line.substring(firstTab + 1, line.length())
+                    if key == "L" {
+                        conventionTableSetLinkable(rest)
+                    } else {
+                        let secondTab = rest.indexOf("\t", 0)
+                        var word = rest
+                        var reason = ""
+                        if secondTab >= 0 {
+                            word = rest.substring(0, secondTab)
+                            reason = rest.substring(secondTab + 1,
+                                rest.length())
+                        }
+                        var hash = key.length() - 1
+                        while hash > 0 and key.byteAt(hash) != 35 {
+                            hash = hash - 1
+                        }
+                        if hash > 0 {
+                            let slotText = key.substring(hash + 1,
+                                key.length())
+                            var slot = 0
+                            var negative = false
+                            var d = 0
+                            if slotText.length() > 0 and
+                                slotText.byteAt(0) == 45 {
+                                negative = true
+                                d = 1
+                            }
+                            while d < slotText.length() {
+                                slot = slot * 10 + slotText.byteAt(d) - 48
+                                d = d + 1
+                            }
+                            if negative { slot = 0 - slot }
+                            conventionTableSet(key.substring(0, hash), slot,
+                                word, reason)
+                        }
+                    }
+                }
+            }
+            start = i + 1
+        }
+        i = i + 1
+    }
+}
+
+// ---- Method footprints (ergonomics E9, FEL-3127) ----
+// The first-level fields of `this` a method reads and writes, closed over
+// the methods it calls on `this` (convention_inference.seen). "" when not
+// known (no summary), "*" when it may reach any field, else
+// "r=<fields>;w=<fields>". A call on `this` borrows only these fields.
+fun footprintOfMethod(canonical: String) r: String {
+    if canonical == "" { return "" }
+    return conventionTableWord(canonical, -3)
+}
+
+// The fields of one half of a footprint: write true for "w=", else "r=".
+fun footprintFields(footprint: String, write: Bool) r: Array<String> {
+    let fields = Array<String>()
+    var marker = "r="
+    if write { marker = "w=" }
+    var start = footprint.indexOf(marker, 0)
+    if start < 0 { return fields }
+    start = start + 2
+    var end = start
+    while end < footprint.length() and footprint.byteAt(end) != 59 {
+        end = end + 1
+    }
+    var from = start
+    var i = start
+    while i <= end {
+        if i == end or footprint.byteAt(i) == 44 {
+            if i > from { fields.push(footprint.substring(from, i)) }
+            from = i + 1
+        }
+        i = i + 1
+    }
+    return fields
 }

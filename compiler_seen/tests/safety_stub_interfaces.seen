@@ -11,6 +11,11 @@ import typechecker.ownership_rules.{effectiveParameterConvention,
     bindingKindForInitializer, bindingKindMerge, ownershipTypeIsCopy}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 import typechecker.local_types.{LocalTypeTable}
+import typechecker.ownership_rules.{conventionForParameter,
+    conventionForReceiver, conventionForResult, conventionTableSet,
+    conventionTableClear}
+import typechecker.convention_inference.{inferredConvention,
+    inferredConventionReason, classIsInferredLinkable, solveConventions}
 import codegen.ir_drop_glue.{dropGlueActive, dropGlueSymbol}
 import codegen.ir_link_gen.{isLinkTypeName, linkTargetTypeName}
 
@@ -100,6 +105,36 @@ fun main() r: Int {
         registry.recordedModuleSafety("n") == -1)
     expect("unresolved type is not Copy",
         ownershipTypeIsCopy(registry, "", "") == -1)
+    // Convention accessors (ergonomics I0): written word, then the
+    // inferred word, then "borrow" (an owned result for the result slot).
+    expect("accessor default", conventionForParameter("m::f", 0, "") ==
+        "borrow" and conventionForReceiver("m::C.g", "") == "borrow" and
+        conventionForResult("m::f", "") == "")
+    conventionTableSet("m::f", 0, "own", "stores it, line 3")
+    conventionTableSet("m::C.g", -1, "ref", "writes this.n, line 7")
+    expect("accessor inferred", conventionForParameter("m::f", 0, "") ==
+        "own" and conventionForReceiver("m::C.g", "") == "ref" and
+        inferredConvention("m::f", 0) == "own" and
+        inferredConventionReason("m::f", 0) == "stores it, line 3")
+    expect("written word wins", conventionForParameter("m::f", 0,
+        "borrow") == "borrow" and conventionForReceiver("m::C.g",
+        "borrow") == "borrow")
+    expect("other slot not inferred",
+        conventionForParameter("m::f", 1, "") == "borrow" and
+        inferredConvention("m::f", 1) == "")
+    var many = 0
+    while many < 300 {
+        conventionTableSet("m::h" + many.toString(), 0, "ref", "")
+        many = many + 1
+    }
+    expect("table grows", inferredConvention("m::h0", 0) == "ref" and
+        inferredConvention("m::h299", 0) == "ref" and
+        inferredConvention("m::f", 0) == "own")
+    conventionTableClear()
+    expect("table clears", inferredConvention("m::f", 0) == "" and
+        not classIsInferredLinkable("m::C"))
+    solveConventions(Array<String>())
+    expect("empty solve", conventionForParameter("m::f", 0, "") == "borrow")
     // Stubs that other work items fill in.
     expect("drop glue stub", dropGlueSymbol("Int") == "")
     expect("link stub", not isLinkTypeName("Int") and

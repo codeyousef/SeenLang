@@ -1,0 +1,81 @@
+// EXPECT-OUTPUT: 153
+// Convention inference (design 1.1): no convention word is written anywhere.
+// EXPLAIN: fun Cart.add(item: Item)
+// EXPLAIN: receiver ref    (writes this.total, line 24)
+// EXPLAIN: item     own    (this.items.push(item), line 25)
+// EXPLAIN: fun Cart.count()                 receiver borrow
+// EXPLAIN: result   borrow (returns this.items[0], line 34)
+// EXPLAIN: account  ref    (writes account.balance, line 43)
+// EXPLAIN: account  ref    (deposit(account, amount), line 47; deposit modifies its argument
+// EXPLAIN: cart     ref    (cart.add(item), line 52; Cart.add modifies its receiver
+// EXPLAIN: item     own    (cart.add(item), line 52; Cart.add keeps its argument
+// EXPLAIN: item     own    (cart.items.push(held), line 58)
+// EXPLAIN: fun balanceOf(account: Account)  account  borrow
+// EXPLAIN-NOT: fun twice(
+class Item {
+    var price: Int
+}
+
+class Cart {
+    var items: Array<Item>
+    var total: Int
+
+    fun add(item: Item) r: Void {
+        this.total = this.total + item.price
+        this.items.push(item)
+    }
+
+    fun count() r: Int {
+        return this.items.length()
+    }
+
+    // Returns a place of the receiver: the result is a borrow (design 1.6).
+    fun first() r: Item {
+        return this.items[0]
+    }
+}
+
+class Account {
+    var balance: Int
+}
+
+fun deposit(account: Account, amount: Int) r: Void {
+    account.balance = account.balance + amount
+}
+
+fun depositTwice(account: Account, amount: Int) r: Void {
+    deposit(account, amount)
+    deposit(account, amount)
+}
+
+fun keep(cart: Cart, item: Item) r: Void {
+    cart.add(item)
+}
+
+// A local bound to the parameter and then moved moves the parameter.
+fun stash(cart: Cart, item: Item) r: Void {
+    let held = item
+    cart.items.push(held)
+}
+
+fun balanceOf(account: Account) r: Int {
+    return account.balance
+}
+
+// Copy parameters are never inferred.
+fun twice(n: Int) r: Int {
+    return n * 2
+}
+
+fun main() r: Int {
+    let cart = Cart{items: Array<Item>(), total: 0}
+    cart.add(Item{price: 10})
+    keep(cart, Item{price: 20})
+    stash(cart, Item{price: 5})
+    let account = Account{balance: 100}
+    depositTwice(account, 5)
+    let firstPrice = cart.first().price
+    println((cart.total + balanceOf(account) + firstPrice +
+        cart.count() + twice(2) - 4).toString())
+    return 0
+}

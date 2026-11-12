@@ -33,7 +33,11 @@ import typechecker.semantic_registry.{semanticBuiltinGenericArity}
 import typechecker.gpu_annotations.{gpuFunctionStage}
 import typechecker.ownership_rules.{conventionTransfersOwnership}
 import typechecker.safety_mode.{moduleSafetyLevel}
-import typechecker.ownership_rules.{effectiveParameterConvention}
+import typechecker.ownership_rules.{conventionForParameter}
+import typechecker.ownership_rules.{conventionTableReason}
+import typechecker.ownership_rules.{conventionTableWord}
+import typechecker.ownership_rules.{conventionForReceiver}
+import typechecker.ownership_rules.{conventionForResult}
 import typechecker.ownership_rules.{initializerShape, ownershipTypeIsCopy}
 import typechecker.ownership_rules.{ownershipIntrinsicCandidate}
 import typechecker.ownership_rules.{functionTypeIsFunction}
@@ -119,6 +123,11 @@ class OwnChecker {
     // Function type a named function used as a value must fit, or "" when
     // the context gives none (then every parameter borrows).
     var expectedFunctionType: String
+    // Why the current move happens when inference decided it ("`save`
+    // keeps its argument: ..."), and the reasons recorded per move site.
+    var currentWhy: String
+    var whyKeys: Array<String>
+    var whyTexts: Array<String>
 
     static fun new(env: LocalTypeEnv, table: LocalTypeTable) r: OwnChecker {
         return OwnChecker{
@@ -153,7 +162,10 @@ class OwnChecker {
             reportedKeys: Array<String>(),
             copyKeys: Array<String>(),
             copyValues: Array<Int>(),
-            expectedFunctionType: ""
+            expectedFunctionType: "",
+            currentWhy: "",
+            whyKeys: Array<String>(),
+            whyTexts: Array<String>()
         }
     }
 }
@@ -195,8 +207,8 @@ fun ownOriginText(origin: Int) r: String {
 
 fun ownMoveHint(origin: Int) r: String {
     if origin == 1 {
-        return "declare the parameter 'own' to take ownership, or keep " +
-            "borrowing it"
+        return "remove 'borrow' from the parameter so Seen infers 'own' " +
+            "and the function takes ownership, or keep borrowing it"
     }
     if origin == 3 {
         return "keep borrowing it, or move it out with take(...) or " +
@@ -525,6 +537,10 @@ fun ownMoveBinding(c: OwnChecker, index: Int, reason: Int) r: Void {
     c.moveColumns[index] = c.column
     c.moveReasons[index] = reason
     c.movedFields[index] = ""
+    if c.currentWhy != "" {
+        c.whyKeys.push(c.line.toString() + ":" + c.column.toString())
+        c.whyTexts.push(c.currentWhy)
+    }
     if c.tryDepth > 0 { c.tryMoved.push(index) }
 }
 
@@ -567,6 +583,17 @@ fun ownUseField(c: OwnChecker, index: Int, name: String, field: String)
     ownReport(c, "E_OWNERSHIP_USE_AFTER_MOVE", "use@" + moved, path,
         "'" + path + "' is used after it was moved at " + moved +
         "; used at " + used)
+}
+
+// The recorded reason for the move at a position, or "".
+fun ownWhyAt(c: OwnChecker, line: Int, column: Int) r: String {
+    let key = line.toString() + ":" + column.toString()
+    var i = c.whyKeys.length() - 1
+    while i >= 0 {
+        if c.whyKeys[i] == key { return c.whyTexts[i] }
+        i = i - 1
+    }
+    return ""
 }
 
 // Check that an owner is usable at the current point.
@@ -624,9 +651,17 @@ fun ownUse(c: OwnChecker, index: Int, name: String, freeing: Bool) r: Void {
             "; used at " + used)
         return
     }
+    var detail = ""
+    let why = ownWhyAt(c, c.moveLines[index], c.moveColumns[index])
+    if why != "" {
+        detail = "\n  note: " + moved + ": " + why +
+            "\n  note: " + used + ": reads '" + name + "' after it moved" +
+            "\n  help: read what you need from '" + name + "' before " +
+            moved + ", or keep a link to it instead of the value"
+    }
     ownReport(c, "E_OWNERSHIP_USE_AFTER_MOVE", group, name,
         "'" + name + "' is used after it was moved at " + moved +
-        "; used at " + used)
+        "; used at " + used + detail)
 }
 
 // ---- Places ----
@@ -1093,8 +1128,20 @@ fun ownArgumentsTyped(c: OwnChecker, call: ParserExpressionNode,
                     i) == "own"
             }
             if transfers {
+                // An inferred `own`: say which line of the callee keeps it.
+                if declarationIndex >= 0 {
+                    let calleeCanonical =
+                        c.env.registry.canonicalNames[declarationIndex]
+                    let reason = conventionTableReason(calleeCanonical, i)
+                    if reason != "" and
+                        conventionTableWord(calleeCanonical, i) == "own" {
+                        c.currentWhy = "'" + calleeText + "' keeps its " +
+                            "argument (" + reason + ")"
+                    }
+                }
                 ownConsume(c, argument, "passed to '" + calleeText +
                     "', which takes ownership")
+                c.currentWhy = ""
             } else {
                 ownRead(c, argument)
             }
@@ -2175,6 +2222,21 @@ fun ownParameterConvention(typeName: String) r: String {
     return ""
 }
 
+// Word written in a convention decorator of a declaration, "" when none.
+fun ownDecoratorConvention(registry: SemanticDeclarationRegistry,
+    canonical: String, name: String) r: String {
+
+    if registry.decoratorHasArgument(canonical, name, "own") or
+        registry.decoratorHasArgument(canonical, name, "move") {
+        return "own"
+    }
+    if registry.decoratorHasArgument(canonical, name, "ref") { return "ref" }
+    if registry.decoratorHasArgument(canonical, name, "borrow") {
+        return "borrow"
+    }
+    return ""
+}
+
 fun ownFunction(c: OwnChecker, function: FunctionNode,
     classCanonical: String) r: Void {
 
@@ -2215,11 +2277,11 @@ fun ownFunction(c: OwnChecker, function: FunctionNode,
     let registry = env.registry
     c.returnsBorrow = 0
     let returnName = function.returnType.typeName
+    let resultConvention = conventionForResult(c.functionOwner,
+        ownDecoratorConvention(registry, c.functionOwner,
+            "return_convention"))
     if returnName.startsWith("borrow:") or returnName.startsWith("ref:") or
-        registry.decoratorHasArgument(c.functionOwner, "return_convention",
-            "borrow") or
-        registry.decoratorHasArgument(c.functionOwner, "return_convention",
-            "ref") {
+        resultConvention == "borrow" or resultConvention == "ref" {
         c.returnsBorrow = 1
     }
 
@@ -2228,10 +2290,10 @@ fun ownFunction(c: OwnChecker, function: FunctionNode,
         var receiverKind = 0
         if ownCopyState(c, env.thisType) == 0 {
             receiverKind = 2
-            if registry.decoratorHasArgument(c.functionOwner,
-                "receiver_convention", "own") or
-                registry.decoratorHasArgument(c.functionOwner,
-                    "receiver_convention", "move") {
+            let receiverConvention = conventionForReceiver(c.functionOwner,
+                ownDecoratorConvention(registry, c.functionOwner,
+                    "receiver_convention"))
+            if receiverConvention == "own" or receiverConvention == "move" {
                 receiverKind = 1
             }
         }
@@ -2245,9 +2307,9 @@ fun ownFunction(c: OwnChecker, function: FunctionNode,
                 parameter.line, parameter.column)
             var kind = 0
             if ownCopyState(c, identity) == 0 {
-                // This module is checked, so the default is `borrow`.
-                let convention = effectiveParameterConvention(
-                    ownParameterConvention(parameter.paramType.typeName), 2)
+                // Written word, else inferred, else `borrow`.
+                let convention = conventionForParameter(c.functionOwner, i,
+                    ownParameterConvention(parameter.paramType.typeName))
                 if conventionTransfersOwnership(convention) {
                     kind = 1
                 } else {

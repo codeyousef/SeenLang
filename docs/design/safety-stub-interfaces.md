@@ -262,6 +262,31 @@ Function-type conventions are read with `functionTypeParameterConvention`.
 
 `checkUnsafeModule(program: ProgramNode, moduleName: String, file: String, registry: SemanticDeclarationRegistry) r: Array<SemanticDiagnostic>`
 
+### `typechecker/convention_inference.seen` and the accessors (FEL-3127, ergonomics I0-I5, E9)
+
+Conventions are inferred from bodies when no word is written
+(`docs/design/safety-ergonomics.md` E1-E5). **Every checker and code
+generation must read parameter, receiver and result conventions only
+through the accessors in `ownership_rules.seen`**, never from the written
+word alone:
+
+| Function | Meaning |
+|---|---|
+| `conventionForParameter(canonical, index, declared) r: String` | written word, else inferred, else `"borrow"` |
+| `conventionForReceiver(canonical, declared) r: String` | same for the receiver |
+| `conventionForResult(canonical, declared) r: String` | written, else inferred `"borrow"`, else `""` (owned) |
+| `footprintOfMethod(canonical) r: String` | E9: `""` unknown, `"*"` any field, else `"r=a,b;w=c"` |
+| `conventionTableWord(canonical, slot)` | raw table: slot -1 receiver, -2 result, -3 footprint, 0.. parameter |
+
+`canonical` is the registry canonical name (`module::fn`,
+`module::Class.method`); `index` is the position in the declared parameter
+list. The table is solved in the parent (`inferConventionsForGraph` in
+`main_compiler.seen`) before any worker forks. Code generation marks a
+parameter consuming (`"|!name:i|"`) when it is written `own`/`move` or
+inferred `own` (`ir_decl_items.seen`). Drop and links work must use the
+same accessors (inferred `own` decides who drops) and
+`classIsInferredLinkable(canonical)` for the inferred linkable set (E7).
+
 ### `typechecker/region_checker.seen` (work item G)
 
 Existing file, not a stub. G rewrites it and adds its own call.

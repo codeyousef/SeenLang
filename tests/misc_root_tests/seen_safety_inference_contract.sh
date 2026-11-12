@@ -1,0 +1,263 @@
+#!/usr/bin/env bash
+# FEL-3127: convention inference (docs/design/safety-ergonomics.md E1-E5,
+# E9, E3 tooling). Parameter, receiver and result conventions are inferred
+# from bodies when no word is written; local bindings and loop variables
+# become exclusive when written through; method footprints narrow calls on
+# a receiver.
+#
+# Fixture headers (tests/fixtures/safety-infer):
+#   invalid/: // EXPECT: <code>      and  // DRIVER: borrow|own
+#   happy/:   // EXPECT-OUTPUT: <last stdout line>
+#             // EXPLAIN: <text>      the --explain-conventions output has it
+#             // EXPLAIN-NOT: <text>  ... and does not have it
+#             // LANG: <code>         keyword language (default en)
+#   cross_module/: main.seen (happy), the others expect the code on line 1;
+#             checked end to end through `seen check`.
+set -euo pipefail
+
+ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
+SCOPE=seen-safety-inference
+COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
+FIXTURES="$ROOT_DIR/tests/fixtures/safety-infer"
+INFERENCE="$ROOT_DIR/compiler_seen/src/typechecker/convention_inference.seen"
+RULES="$ROOT_DIR/compiler_seen/src/typechecker/ownership_rules.seen"
+BORROW_DRIVER_SOURCE="$ROOT_DIR/compiler_seen/tests/borrow_checker_driver.seen"
+OWN_DRIVER_SOURCE="$ROOT_DIR/compiler_seen/tests/safety_ownership_driver.seen"
+fail() { echo "FAIL: safety inference contract: $*" >&2; exit 1; }
+
+# Static half.
+for symbol in 'fun conventionSummaryOfModule' 'fun solveConventions' \
+    'fun inferredConvention' 'fun inferredConventionReason' \
+    'fun classIsInferredLinkable' 'fun inferredInterfaceText' \
+    'fun explainConventionsOfModule' 'fun writeConventionsIntoSource'; do
+    grep -Fq "$symbol" "$INFERENCE" || fail "inference API: $symbol"
+done
+for symbol in 'fun conventionForParameter' 'fun conventionForReceiver' \
+    'fun conventionForResult' 'fun footprintOfMethod'; do
+    grep -Fq "$symbol" "$RULES" || fail "accessor: $symbol"
+done
+invalid_count=0
+for fixture in "$FIXTURES"/invalid/*.seen; do
+    grep -Eq '^// EXPECT: E_[A-Z_]+$' "$fixture" ||
+        fail "$(basename "$fixture") names no expected code"
+    grep -Eq '^// DRIVER: (borrow|own)$' "$fixture" ||
+        fail "$(basename "$fixture") names no driver"
+    invalid_count=$((invalid_count + 1))
+done
+happy_count=0
+for fixture in "$FIXTURES"/happy/*.seen; do
+    grep -q '^// EXPECT-OUTPUT: ' "$fixture" ||
+        fail "$(basename "$fixture") names no expected output"
+    happy_count=$((happy_count + 1))
+done
+grep -lq '^// LANG: ' "$FIXTURES"/happy/*.seen ||
+    fail "no fixture in a non-English keyword language"
+grep -Fq 'seen_safety_inference_contract.sh' \
+    "$ROOT_DIR/scripts/seen_stage1_acceptance.sh" || fail "Stage-1 wiring"
+if [ "${SEEN_SAFETY_INFERENCE_STATIC_ONLY:-0}" = 1 ]; then
+    echo "PASS: safety inference contract (static half)"
+    exit 0
+fi
+
+if [ "${SEEN_CAPPED_REGRESSION_ACTIVE:-0}" != 1 ]; then
+    exec bash "$CAPPED_ENTRY" "$SCOPE" --compiler "$COMPILER" -- bash "$0"
+fi
+bash "$CAPPED_ENTRY" --verify-active "$SCOPE" --compiler "$COMPILER"
+COMPILER="${SEEN_CAPPED_REGRESSION_COMPILER:-$COMPILER}"
+ATTESTED_SEEN="${SEEN_ATTESTED_COMPILER_RUNNER:?}"
+export SEEN_COMPILER_SOURCE_ROOT="$ROOT_DIR"
+export SEEN_DATA_PATH="$ROOT_DIR/languages"
+WORK_DIR="$(mktemp -d "$SEEN_ARTIFACT_ROOT/safety-inference.XXXXXX")"
+
+cleanup() {
+    local status=$?
+    case "$WORK_DIR" in
+        "$SEEN_ARTIFACT_ROOT"/safety-inference.*)
+            if [ "$status" -eq 0 ] && [ -z "${SEEN_KEEP_TMP:-}" ]; then
+                [ -d "$WORK_DIR" ] && [ ! -L "$WORK_DIR" ] &&
+                    rm -rf -- "$WORK_DIR"
+            else
+                echo "Preserved safety inference artifacts: $WORK_DIR" >&2
+            fi
+            ;;
+        *) status=1 ;;
+    esac
+    exit "$status"
+}
+trap cleanup EXIT
+
+run_compiler() {
+    timeout --foreground --kill-after=10s 900s \
+        env SEEN_INTERNAL_UNMIGRATED_TESTS=0 \
+        bash "$ATTESTED_SEEN" "$COMPILER" "$@"
+}
+
+# The checker drivers import compiler modules written in the old style, so
+# they are built like the compiler's other tools.
+run_tool_compiler() {
+    timeout --foreground --kill-after=10s 900s \
+        bash "$ATTESTED_SEEN" "$COMPILER" "$@"
+}
+
+cd "$ROOT_DIR"
+BORROW_DRIVER="$WORK_DIR/borrow_checker_driver"
+OWN_DRIVER="$WORK_DIR/safety_ownership_driver"
+for pair in "$BORROW_DRIVER_SOURCE:$BORROW_DRIVER" \
+    "$OWN_DRIVER_SOURCE:$OWN_DRIVER"; do
+    source="${pair%%:*}"
+    binary="${pair#*:}"
+    if ! run_tool_compiler compile "$source" "$binary" --fast --no-cache \
+        >"$binary.log" 2>&1; then
+        tail -n 40 "$binary.log" >&2
+        fail "driver $(basename "$source") does not compile"
+    fi
+done
+
+header() { sed -n "s|^// $1: ||p" "$2" | head -n 1; }
+
+# Rejections, through the checker the fixture names.
+for fixture in "$FIXTURES"/invalid/*.seen; do
+    name="$(basename "$fixture" .seen)"
+    code="$(header EXPECT "$fixture")"
+    log="$WORK_DIR/$name.log"
+    if [ "$(header DRIVER "$fixture")" = own ]; then
+        timeout 60 "$OWN_DRIVER" "$fixture" >"$log" 2>&1 || true
+        grep -q "^DIAG $code " "$log" || {
+            sed -n '1,20p' "$log" >&2; fail "$name: expected $code"; }
+    else
+        status=0
+        timeout 60 "$BORROW_DRIVER" "$fixture" >"$log" 2>&1 || status=$?
+        [ "$status" -eq 1 ] || { sed -n '1,20p' "$log" >&2
+            fail "$name: driver exit $status, expected a rejection"; }
+        grep -Fq "error[$code]" "$log" || {
+            sed -n '1,20p' "$log" >&2; fail "$name: expected $code"; }
+        grep -q '^  help: ' "$log" || fail "$name: no suggested fix"
+    fi
+done
+
+# Acceptance, the explanation, and what the programs compute.
+for fixture in "$FIXTURES"/happy/*.seen; do
+    name="$(basename "$fixture" .seen)"
+    lang="$(header LANG "$fixture")"
+    [ -n "$lang" ] || lang=en
+    log="$WORK_DIR/$name.explain"
+    timeout 60 "$BORROW_DRIVER" --lang "$lang" --explain "$fixture" \
+        >"$log" 2>&1 || { sed -n '1,30p' "$log" >&2
+        fail "$name: rejected by the borrow checker"; }
+    grep -q '^ok: ' "$log" || fail "$name: borrow driver did not accept"
+    while IFS= read -r text; do
+        grep -Fq -- "$text" "$log" || { cat "$log" >&2
+            fail "$name: explanation lacks '$text'"; }
+    done < <(sed -n 's|^// EXPLAIN: ||p' "$fixture")
+    while IFS= read -r text; do
+        if grep -Fq -- "$text" "$log"; then
+            fail "$name: explanation has '$text'"
+        fi
+    done < <(sed -n 's|^// EXPLAIN-NOT: ||p' "$fixture")
+    if [ "$lang" = en ]; then
+        timeout 60 "$OWN_DRIVER" "$fixture" >"$WORK_DIR/$name.own" 2>&1 ||
+            true
+        grep -q '^DONE 0$' "$WORK_DIR/$name.own" || {
+            cat "$WORK_DIR/$name.own" >&2
+            fail "$name: rejected by the ownership checker"; }
+    fi
+    if ! run_compiler check "$fixture" --language "$lang" \
+        --explain-conventions >"$WORK_DIR/$name.check" 2>&1; then
+        sed -n '1,30p' "$WORK_DIR/$name.check" >&2
+        fail "$name: rejected by seen check"
+    fi
+    while IFS= read -r text; do
+        grep -Fq -- "$text" "$WORK_DIR/$name.check" || {
+            cat "$WORK_DIR/$name.check" >&2
+            fail "$name: seen check --explain-conventions lacks '$text'"; }
+    done < <(sed -n 's|^// EXPLAIN: ||p' "$fixture")
+    expected="$(header EXPECT-OUTPUT "$fixture")"
+    binary="$WORK_DIR/$name.bin"
+    if ! run_compiler compile "$fixture" "$binary" --language "$lang" \
+        --fast --no-cache >"$WORK_DIR/$name.compile" 2>&1; then
+        tail -n 30 "$WORK_DIR/$name.compile" >&2
+        fail "$name: does not compile"
+    fi
+    actual="$(timeout --foreground --kill-after=5s 30s "$binary" 2>&1 |
+        tail -n 1)"
+    [ "$actual" = "$expected" ] ||
+        fail "$name: printed '$actual', expected '$expected'"
+done
+
+# Across modules, end to end.
+CROSS="$FIXTURES/cross_module"
+run_compiler check "$CROSS/main.seen" --explain-conventions \
+    >"$WORK_DIR/cross.check" 2>&1 || { cat "$WORK_DIR/cross.check" >&2
+    fail "cross_module/main.seen rejected"; }
+grep -Fq 'fun charge(ledger: Ledger, amount: Int) ledger' \
+    "$WORK_DIR/cross.check" || { cat "$WORK_DIR/cross.check" >&2
+    fail "cross-module explanation lacks charge"; }
+run_compiler compile "$CROSS/main.seen" "$WORK_DIR/cross.bin" --fast \
+    --no-cache >"$WORK_DIR/cross.compile" 2>&1 || {
+    tail -n 30 "$WORK_DIR/cross.compile" >&2
+    fail "cross_module/main.seen does not compile"; }
+[ "$(timeout 30s "$WORK_DIR/cross.bin" | tail -n 1)" = \
+    "$(header EXPECT-OUTPUT "$CROSS/main.seen")" ] ||
+    fail "cross_module/main.seen printed the wrong result"
+for fixture in "$CROSS"/use_after_move.seen "$CROSS"/footprint_conflict.seen; do
+    name="$(basename "$fixture" .seen)"
+    code="$(header EXPECT "$fixture")"
+    if run_compiler check "$fixture" >"$WORK_DIR/cross.$name" 2>&1; then
+        fail "cross_module/$name accepted"
+    fi
+    grep -Fq "error[$code]" "$WORK_DIR/cross.$name" || {
+        cat "$WORK_DIR/cross.$name" >&2
+        fail "cross_module/$name: expected $code"; }
+done
+
+# --write-conventions writes the inferred words, and the result still checks.
+cp "$FIXTURES/happy/rules.seen" "$WORK_DIR/written.seen"
+run_compiler check "$WORK_DIR/written.seen" --write-conventions \
+    >"$WORK_DIR/written.log" 2>&1 || fail "--write-conventions failed"
+grep -Fq 'fun add(ref this, own item: Item)' "$WORK_DIR/written.seen" ||
+    fail "--write-conventions did not write the receiver and parameter"
+grep -Fq 'fun deposit(ref account: Account' "$WORK_DIR/written.seen" ||
+    fail "--write-conventions did not write ref account"
+run_compiler check "$WORK_DIR/written.seen" >"$WORK_DIR/written2.log" 2>&1 ||
+    fail "the written source no longer checks"
+
+# W_CONVENTION_CHANGED: a library's public function now keeps its argument.
+LIB="$WORK_DIR/lib"
+mkdir -p "$LIB/src"
+cat >"$LIB/Seen.toml" <<'TOML'
+manifest-version = 1
+
+[project]
+name = "inference_drift"
+version = "0.1.0"
+language = "en"
+modules = ["src/lib.seen"]
+TOML
+cat >"$LIB/src/lib.seen" <<'SEEN'
+fun main() r: Int {
+    return 0
+}
+class Note {
+    var text: Int
+}
+class Board {
+    var notes: Array<Note>
+    fun count(note: Note) r: Int {
+        return note.text
+    }
+}
+SEEN
+run_compiler check "$LIB/src/lib.seen" >"$WORK_DIR/drift1.log" 2>&1 ||
+    { cat "$WORK_DIR/drift1.log" >&2; fail "drift baseline rejected"; }
+[ -f "$LIB/.seen/interface/inference_drift.conventions" ] ||
+    fail "no convention snapshot was written"
+sed -i 's|        return note.text|        this.notes.push(note)\n        return 0|' \
+    "$LIB/src/lib.seen"
+run_compiler check "$LIB/src/lib.seen" >"$WORK_DIR/drift2.log" 2>&1 ||
+    { cat "$WORK_DIR/drift2.log" >&2; fail "drift change rejected"; }
+grep -Fq 'warning[W_CONVENTION_CHANGED]: `Board.count` now takes parameter 1 as `own`' \
+    "$WORK_DIR/drift2.log" || { cat "$WORK_DIR/drift2.log" >&2
+    fail "no W_CONVENTION_CHANGED"; }
+
+echo "PASS: safety inference contract ($invalid_count rejected, $happy_count accepted, cross-module, tooling)"

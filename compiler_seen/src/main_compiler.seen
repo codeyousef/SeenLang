@@ -222,6 +222,15 @@ import typechecker.ownership_checker.{checkOwnershipModule as _seedCheckOwnershi
 import typechecker.liveness.{computeFunctionLiveness as _seedComputeFunctionLiveness}
 import typechecker.borrow_checker.{checkBorrowsModule as _seedCheckBorrowsModule}
 import typechecker.unsafe_checker.{checkUnsafeModule as _seedCheckUnsafeModule}
+import typechecker.convention_inference.{solveConventions as _seedSolveConventions}
+import typechecker.convention_inference.{solveConventions,
+    conventionSummaryOfModule, inferredInterfaceText,
+    explainConventionsOfModule, writeConventionsIntoSource,
+    conventionDriftText, inferredSnapshotText}
+import typechecker.safety_mode.{moduleSafetyLevel}
+import typechecker.local_types.{resolveLocalTypes}
+import typechecker.ownership_rules.{conventionTableClear,
+    conventionTableText, conventionTableLoad, conventionTableSize}
 import codegen.ir_drop_glue.{dropGlueActive as _seedDropGlueActive}
 import codegen.ir_link_gen.{isLinkTypeName as _seedIsLinkTypeName}
 import release.compatibility.{CompatibilityManifest as _seedCompatibilityManifest,
@@ -8385,6 +8394,167 @@ fun noForkSerialIsolationEnabled(modulePaths: Array<String>) r: Bool {
         not moduleGraphContainsCompilerSources(modulePaths)
 }
 
+// Convention inference for a whole module graph (ergonomics I1/I2,
+// FEL-3127). Summarises every module's bodies and solves the least fixed
+// point in this process, before any semantic or codegen worker forks, so all
+// of them read one table (typechecker/ownership_rules.seen). Nothing reads
+// inferred conventions unless some module gets all rules, so a graph made
+// only of modules on the temporary unmigrated list (the compiler itself)
+// skips the work. Large graphs summarise each module in a forked worker,
+// as the semantic gate does, so the parent never retains the full ASTs.
+fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
+    language: String, registry: SemanticDeclarationRegistry) r: Int {
+
+    conventionTableClear()
+    var strictModules = 0
+    var i = 0
+    while i < modulePaths.length() {
+        if moduleSafetyLevel(lexicalSemanticModuleIdentity(
+            modulePaths[i])) == 2 {
+            strictModules = strictModules + 1
+        }
+        i = i + 1
+    }
+    if strictModules == 0 { return 0 }
+    let startTime = getTraceTimeSeconds()
+    let isolate = modulePaths.length() > 48 and g_noFork == 0
+    var summaryDir = ""
+    if isolate {
+        summaryDir = compilerArtifactPath("convention-summaries")
+        if summaryDir == "" or not ensureDirectory(summaryDir) {
+            println("    Error: no directory for convention summaries")
+            return 1
+        }
+    }
+    let summaries = Array<String>()
+    i = 0
+    while i < modulePaths.length() {
+        let modulePath = modulePaths[i]
+        let identity = lexicalSemanticModuleIdentity(modulePath)
+        if isPrebuiltPackageModulePathForInput(inputFile, modulePath) {
+            i = i + 1
+            continue
+        }
+        if isolate {
+            let summaryPath = summaryDir + "/" + i.toString() + ".summary"
+            let pid = processFork()
+            if pid < 0 {
+                println("    Error: convention worker fork failed")
+                return 1
+            }
+            if pid == 0 {
+                var exitCode = 0
+                let frontend = parseModule(modulePath, language)
+                if frontend.success {
+                    let localTypes = resolveLocalTypes(frontend.program,
+                        identity, modulePath, registry)
+                    if not writeText(summaryPath, conventionSummaryOfModule(
+                        frontend.program, identity, registry, localTypes)) {
+                        exitCode = 1
+                    }
+                } else {
+                    exitCode = 1
+                }
+                processExit(exitCode)
+            }
+            if waitPid(pid) != 0 {
+                // A module that does not parse is reported by the
+                // semantic gate; it contributes no summary.
+                summaries.push("")
+            } else {
+                summaries.push(loadFileContent(summaryPath))
+            }
+        } else {
+            let frontend = parseModule(modulePath, language)
+            if frontend.success {
+                let localTypes = resolveLocalTypes(frontend.program, identity,
+                    modulePath, registry)
+                summaries.push(conventionSummaryOfModule(frontend.program,
+                    identity, registry, localTypes))
+            }
+        }
+        i = i + 1
+    }
+    solveConventions(summaries)
+    if summaryDir != "" { removePathIfExists(summaryDir) }
+    buildTraceFinish("convention inference", startTime, "ok",
+        "modules=" + modulePaths.length().toString() + " slots=" +
+        conventionTableSize().toString())
+    return 0
+}
+
+// seen check --explain-conventions and --write-conventions: every inferred
+// word of the modules that get all rules, with the line that forced it, or
+// the same words written into the sources.
+fun reportConventions(modulePaths: Array<String>, language: String,
+    registry: SemanticDeclarationRegistry) r: Int {
+
+    var i = 0
+    while i < modulePaths.length() {
+        let modulePath = modulePaths[i]
+        let identity = lexicalSemanticModuleIdentity(modulePath)
+        if moduleSafetyLevel(identity) == 2 {
+            let frontend = parseModule(modulePath, language)
+            if frontend.success {
+                if g_explainConventions != 0 {
+                    print(explainConventionsOfModule(frontend.program,
+                        identity, modulePath, registry))
+                }
+                if g_writeConventions != 0 {
+                    let source = loadFileContent(modulePath)
+                    let written = writeConventionsIntoSource(
+                        frontend.program, identity, registry, source,
+                        language)
+                    if written != source {
+                        if not writeTextAtomically(modulePath, written) {
+                            println("error: could not write " + modulePath)
+                            return 1
+                        }
+                        println("wrote conventions: " + modulePath)
+                    }
+                }
+            }
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+// Public API drift (design 1.3): a library package whose public functions
+// now need a stronger convention than the last snapshot gets
+// W_CONVENTION_CHANGED. Every run refreshes the snapshot, which is
+// generated and ignored, under .seen/interface/ next to the manifest.
+fun checkConventionDrift(inputFile: String, modulePaths: Array<String>)
+    r: Void {
+
+    if conventionTableSize() == 0 { return }
+    let manifest = findNearestSeenTomlForInput(inputFile)
+    if manifest == "" { return }
+    let manifestContent = loadFileContent(manifest)
+    var packageName = extractTomlProjectName(manifestContent)
+    if packageName == "" { packageName = "package" }
+    let snapshotDir = getSourceDir(resolveRealInputPath(manifest)) +
+        "/.seen/interface"
+    let snapshotPath = snapshotDir + "/" + packageName + ".conventions"
+    var current = ""
+    var i = 0
+    while i < modulePaths.length() {
+        let identity = lexicalSemanticModuleIdentity(modulePaths[i])
+        if moduleSafetyLevel(identity) == 2 {
+            current = current + inferredSnapshotText(identity)
+        }
+        i = i + 1
+    }
+    // Applications are never affected: only a package without a build
+    // entry is a library.
+    if extractTomlBuildEntry(manifestContent) == "" and exists(snapshotPath) {
+        print(conventionDriftText(loadFileContent(snapshotPath), current))
+    }
+    if ensureDirectory(snapshotDir) {
+        let _ = writeTextAtomically(snapshotPath, current)
+    }
+}
+
 ///
 Run the full-body half of the lexical semantic gate over a complete module
 graph. No LLVM generator or codegen state is created here, so the check command can
@@ -8501,6 +8671,17 @@ fun validateIsolatedLexicalSemanticGraph(modulePaths: Array<String>,
         }
         moduleIndex = moduleIndex + 1
     }
+    if inferConventionsForGraph(inputFile, modulePaths, language,
+        registry) != 0 {
+        return 1
+    }
+    if g_conventionTableExportPath != "" {
+        if not writeText(g_conventionTableExportPath,
+            conventionTableText()) {
+            println("    Error: could not export the convention table")
+            return 1
+        }
+    }
     return validateLexicalSemanticModulePaths(modulePaths, language, registry,
         showCompileProgress)
 }
@@ -8576,8 +8757,12 @@ fun moduleDeclarationFingerprint(modulePath: String,
     let stableIdentity = stableModuleCacheIdentity(modulePath)
     let frontend = parseModuleDeclarations(modulePath, language)
     if frontend.success {
-        return "decl-v3|" + stableIdentity + "|" +
-            canonicalProgramDeclarations(frontend.program)
+        // decl-v4: inferred conventions and linkable classes are part of
+        // the interface (ergonomics E3), so a body change that flips a
+        // convention rebuilds every dependent like a signature edit.
+        return "decl-v4|" + stableIdentity + "|" +
+            canonicalProgramDeclarations(frontend.program) + "|conv:" +
+            inferredInterfaceText(lexicalSemanticModuleIdentity(modulePath))
     }
     // Pass 1 already rejects this path. Include the complete source in the
     // cache input so a malformed declaration can never alias a valid module.
@@ -9651,6 +9836,7 @@ fun collectModulePaths(inputFile: String, quiet: Bool) r: Array<String> {
         modules.push("typechecker.liveness")
         modules.push("typechecker.borrow_checker")
         modules.push("typechecker.unsafe_checker")
+        modules.push("typechecker.convention_inference")
         modules.push("codegen.ir_drop_glue")
         modules.push("codegen.ir_link_gen")
         modules.push("codegen.gpu_call_plan_model")
@@ -13977,6 +14163,12 @@ var g_objectManifestPath: String = ""
 var g_programBuildIdentityRoot: String = ""
 // Disable fork-parallel IR generation (use sequential in-process generation)
 var g_noFork = 0
+// seen check --explain-conventions / --write-conventions (FEL-3127).
+var g_explainConventions = 0
+var g_writeConventions = 0
+// When set, the isolated semantic coordinator writes the solved
+// convention table here for the parent to load.
+var g_conventionTableExportPath: String = ""
 // Show per-module compile details and full warning diagnostics.
 var g_compilerVerbose = 0
 ///
@@ -14680,7 +14872,15 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
     println("  [Pass 1b] Checking lexical semantics...")
     let semanticCheckStart = getTraceTimeSeconds()
     var semanticValidationStatus = 0
+    var conventionExportPath = ""
     if isolateCompileSemanticGate {
+        // The coordinator infers conventions; codegen workers fork from
+        // this process, so the table comes back through a file.
+        conventionExportPath = compilerArtifactPath("convention-table.tsv")
+        g_conventionTableExportPath = conventionExportPath
+        if conventionExportPath != "" {
+            let _ = writeText(conventionExportPath, "")
+        }
         let semanticCoordinatorPid = processFork()
         if semanticCoordinatorPid < 0 {
             println("    Error: semantic coordinator fork failed")
@@ -14693,9 +14893,21 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
             processExit(isolatedSemanticStatus)
         }
         semanticValidationStatus = waitPid(semanticCoordinatorPid)
+        g_conventionTableExportPath = ""
+        conventionTableClear()
+        if semanticValidationStatus == 0 and conventionExportPath != "" {
+            conventionTableLoad(loadFileContent(conventionExportPath))
+        }
     } else {
-        semanticValidationStatus = validateLexicalSemanticModulePaths(
-            modulePaths, language, semanticRegistry, 1)
+        semanticValidationStatus = inferConventionsForGraph(resolvedInput,
+            modulePaths, language, semanticRegistry)
+        if semanticValidationStatus == 0 {
+            semanticValidationStatus = validateLexicalSemanticModulePaths(
+                modulePaths, language, semanticRegistry, 1)
+        }
+    }
+    if semanticValidationStatus == 0 {
+        checkConventionDrift(resolvedInput, modulePaths)
     }
     if semanticValidationStatus != 0 {
         return semanticValidationStatus
@@ -17162,11 +17374,22 @@ fun checkCommandWithProfile(inputFile: String, profile: String, language: String
         }
         checkSemanticIndex = checkSemanticIndex + 1
     }
+    if inferConventionsForGraph(resolvedInput, checkModulePaths, language,
+        checkSemanticRegistry) != 0 {
+        return 1
+    }
+    if g_explainConventions != 0 or g_writeConventions != 0 {
+        if reportConventions(checkModulePaths, language,
+            checkSemanticRegistry) != 0 {
+            return 1
+        }
+    }
     let checkSemanticStatus = validateLexicalSemanticModulePaths(
         checkModulePaths, language, checkSemanticRegistry, 0)
     if checkSemanticStatus != 0 {
         return checkSemanticStatus
     }
+    checkConventionDrift(resolvedInput, checkModulePaths)
 
     if profile == "deterministic" {
         let deterministicSemanticStatus =
@@ -17710,7 +17933,7 @@ fun printCompileUsage() r: Void {
 }
 
 fun printCheckUsage() r: Void {
-    println("Usage: seen check <input.seen> [--profile deterministic|--deterministic] [--language <lang>] [--locked|--offline|--frozen]")
+    println("Usage: seen check <input.seen> [--profile deterministic|--deterministic] [--language <lang>] [--explain-conventions] [--write-conventions] [--locked|--offline|--frozen]")
     return
 }
 
@@ -18138,6 +18361,10 @@ fun parseCheckCli(argv: Array<String>) r: CliArguments {
     addCliOptionAlias(flags, flagNames, "--offline", "--offline")
     addCliOptionAlias(flags, flagNames, "--frozen", "--frozen")
     addCliOptionAlias(flags, flagNames, "--deterministic", "--deterministic")
+    addCliOptionAlias(flags, flagNames, "--explain-conventions",
+        "--explain-conventions")
+    addCliOptionAlias(flags, flagNames, "--write-conventions",
+        "--write-conventions")
     let values = Array<String>()
     let valueNames = Array<String>()
     addCliOptionAlias(values, valueNames, "--profile", "--profile")
@@ -18777,6 +19004,12 @@ fun main() r: Int {
             return reportDeterministicCliPolicyError(deterministicPolicy)
         }
         applyPackageModeCli(parsed)
+        if parsed.hasOption("--explain-conventions") {
+            g_explainConventions = 1
+        }
+        if parsed.hasOption("--write-conventions") {
+            g_writeConventions = 1
+        }
         let inputFile = parsed.positionals[0]
         let profile = deterministicPolicy.profile
         var language = parsed.valueOr("--language", "en")

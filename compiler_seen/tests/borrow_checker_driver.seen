@@ -9,6 +9,9 @@ import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 import typechecker.semantic_registry.{SemanticDiagnostic}
 import typechecker.local_types.{LocalTypeTable, resolveLocalTypes}
 import typechecker.borrow_checker.{checkBorrowsModule}
+import typechecker.convention_inference.{inferConventionsForModule}
+import typechecker.convention_inference.{explainConventionsOfModule}
+import typechecker.convention_inference.{writeConventionsIntoSource}
 import io.file.{readText}
 
 fun main() r: Int {
@@ -18,7 +21,14 @@ fun main() r: Int {
     var dumpFields = false
     var fullPass = false
     var dumpTypes = false
+    var explain = false
     var language = "en"
+    var summary = false
+    var writeWords = false
+    // --bench <what> <n>: time one phase n times without checking (what is
+    // infer, check, frontend or none), for the inference cost gate.
+    var benchWhat = ""
+    var benchCount = 0
     while index < argv.length() {
         let path = argv[index]
         if path == "--full" {
@@ -35,6 +45,34 @@ fun main() r: Int {
         }
         if path == "--types" {
             dumpTypes = true
+            index = index + 1
+            continue
+        }
+        if path == "--explain" {
+            // Print the inferred conventions (seen check
+            // --explain-conventions) before the diagnostics.
+            explain = true
+            index = index + 1
+            continue
+        }
+        if path == "--lang" and index + 1 < argv.length() {
+            language = argv[index + 1]
+            index = index + 2
+            continue
+        }
+        if path == "--bench" and index + 2 < argv.length() {
+            benchWhat = argv[index + 1]
+            benchCount = argv[index + 2].toInt()
+            index = index + 3
+            continue
+        }
+        if path == "--write" {
+            writeWords = true
+            index = index + 1
+            continue
+        }
+        if path == "--summary" {
+            summary = true
             index = index + 1
             continue
         }
@@ -78,6 +116,39 @@ fun main() r: Int {
                 "m", path, registry)
             let localTypes = resolveLocalTypes(frontend.program, "m", path,
                 registry)
+            if benchWhat != "" {
+                var round = 0
+                while round < benchCount {
+                    if benchWhat == "infer" {
+                        let _ = inferConventionsForModule(frontend.program,
+                            "m", registry, localTypes)
+                    } else if benchWhat == "check" {
+                        let again = resolveLocalTypes(frontend.program, "m",
+                            path, registry)
+                        let _ = checkBorrowsModule(frontend.program, "m",
+                            path, registry, again)
+                    } else if benchWhat == "frontend" {
+                        let _ = run_frontend(source, path, language)
+                    }
+                    round = round + 1
+                }
+                println("bench " + benchWhat + " " + benchCount.toString() +
+                    ": " + path)
+                index = index + 1
+                continue
+            }
+            // Conventions are inferred before any checker runs (I2).
+            let summaryText = inferConventionsForModule(frontend.program,
+                "m", registry, localTypes)
+            if summary { print(summaryText) }
+            if writeWords {
+                println(writeConventionsIntoSource(frontend.program, "m",
+                    registry, source, language))
+            }
+            if explain {
+                print(explainConventionsOfModule(frontend.program, "m", path,
+                    registry))
+            }
             var row = 0
             while dumpTypes and row < localTypes.names.length() {
                 println("type " + localTypes.owners[row] + " " +
