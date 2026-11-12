@@ -999,7 +999,18 @@ fun bcFieldType(bc: BorrowCheck, ownerType: String, fieldName: String)
         while i < bc.registry.lifecycleFieldOwners.length() {
             if bc.registry.lifecycleFieldOwners[i] == canonical {
                 if bc.registry.lifecycleFieldNames[i] == fieldName {
-                    return bcTypeCore(bc.registry.lifecycleFieldTypeNames[i])
+                    let declared = bcTypeCore(
+                        bc.registry.lifecycleFieldTypeNames[i])
+                    // A field declared with a class type parameter has the
+                    // receiver's type argument: Holder<Shared>.value is a
+                    // Shared, so its own fields resolve (and Copy fields of
+                    // it are copied out, not borrowed).
+                    if depth == 0 {
+                        let instantiated = bcInstantiateClassParameter(bc,
+                            ownerType, declared)
+                        if instantiated != "" { return instantiated }
+                    }
+                    return declared
                 }
                 if bc.registry.lifecycleFieldNames[i] == "@parent" {
                     parent = bc.registry.lifecycleFieldTypeNames[i]
@@ -2366,6 +2377,20 @@ fun bcCollectHolds(bc: BorrowCheck, expression: ParserExpressionNode,
     let kind = expression.kind
     if bcExpressionIsPlaceKind(expression) {
         let place = bcPlace(bc, expression)
+        if place == "" and expression.operands.length() > 0 {
+            // A projection of a payload extraction borrows the receiver,
+            // where the payload lives (a value-typed one is copied out).
+            let extractionRoot = bcExtractionReceiverPlace(bc,
+                expression.operands[0])
+            if extractionRoot != "" {
+                if bcTypeCopy(bc, bcTypeOf(bc, expression)) != 1 and
+                    not bcPlaceExempt(bc, extractionRoot) {
+                    paths.push(extractionRoot)
+                    if exclusive { flags.push(1) } else { flags.push(0) }
+                }
+                return
+            }
+        }
         if place == "" {
             if expression.operands.length() > 0 and kind != "IndexAccess" {
                 // Field of a temporary: borrows what the temporary borrows.
@@ -2893,6 +2918,19 @@ fun bcTemporaryBorrowResult(bc: BorrowCheck,
 
 // True when the expression is a field or element of an owned temporary:
 // a value that is dropped at the end of the statement.
+// The receiver place of an Option/Result payload extraction
+// (`polled.unwrap()`), or "": a projection of it (`polled.unwrap()[0]`,
+// `r.unwrapErr().code`) reads through the receiver, where the payload still
+// lives, as the ownership checker treats it.
+fun bcExtractionReceiverPlace(bc: BorrowCheck,
+    expression: ParserExpressionNode) r: String {
+
+    if expression.kind != "MethodCall" { return "" }
+    if not ownBuiltinMethodConsumesReceiver(expression.callee) { return "" }
+    if not bcCallHasReceiver(bc, expression) { return "" }
+    return bcReceiverPlace(bc, expression)
+}
+
 fun bcIsProjectionOfOwnedTemporary(bc: BorrowCheck,
     expression: ParserExpressionNode) r: Bool {
 
@@ -2905,6 +2943,7 @@ fun bcIsProjectionOfOwnedTemporary(bc: BorrowCheck,
     }
     if expression.operands.length() == 0 { return false }
     let base = expression.operands[0]
+    if bcExtractionReceiverPlace(bc, base) != "" { return false }
     if base.kind == "Call" or base.kind == "MethodCall" {
         let baseCallee = bcResolveCall(bc, base)
         if bcCallResultIsCopy(bc, base, baseCallee) { return false }
@@ -4840,6 +4879,12 @@ fun bcInitializerKind(bc: BorrowCheck, expression: ParserExpressionNode)
     }
     if shape == 2 or shape == 3 {
         let place = bcPlace(bc, expression)
+        if place == "" and expression.operands.length() > 0 and
+            bcExtractionReceiverPlace(bc, expression.operands[0]) != "" {
+            // `polled.unwrap()[0]`: a borrow of the receiver's payload.
+            if bcTypeCopy(bc, bcTypeOf(bc, expression)) == 1 { return 1 }
+            return 2
+        }
         if place == "" { return 1 }
         if bcPlaceExempt(bc, place) { return 1 }
         let binding = bcPlaceBinding(bc, place)
