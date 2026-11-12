@@ -77,6 +77,8 @@ POSITIVE=(
     "linkable|$ROOT_DIR/tests/memory/test_drop_linkable.seen|PASS: @linkable objects drop their fields and release through the link allocator"
     "partial-move-paths|$ROOT_DIR/tests/memory/test_partial_move_paths.seen|PASS: partially moved values drop only the fields still there"
     "self-assignment|$ROOT_DIR/tests/memory/test_self_assignment.seen|PASS: writing a place back into itself keeps the object"
+    "owned-receiver|$ROOT_DIR/tests/memory/test_owned_receiver_drop.seen|PASS: methods that consume their receiver own it; callers give it up"
+    "link-tree|$ROOT_DIR/tests/memory/test_link_tree.seen|PASS"
     "borrowed-result|$ROOT_DIR/tests/memory/test_borrowed_result_rooted.seen|PASS: borrowed results are never dropped by the caller"
     "array-relocation|$ROOT_DIR/tests/memory/test_array_relocation.seen|PASS: Array insert, remove, swap, truncate, reserve, clear and drain keep every element exactly once"
     "generic-conventions|$ROOT_DIR/tests/codegen/test_generic_param_conventions.seen|PASS: convention words on generic parameters are not part of the type"
