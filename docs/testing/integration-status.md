@@ -147,8 +147,25 @@ corpus branch's own run of the rewritten sources on this compiler (834b0c03)
 measures bugs 21 rejected / 3 trapped / 1 undetected (int_overflow) /
 1 NOBUG, 24 of 27 controls passing, safe 2 of 10.
 
-e2e: must run under safe_rebuild (scope-attested fork serializer); queued
-as its own regression script.
+e2e (milestone C compiler, run as its own focused regression under
+safe_rebuild): TOTAL 66 passed, 0 failed, 0 skipped (six languages).
+
+### Verify tier
+
+First attempt (tip ec96fa53): stopped in the verify-tier prebuild gates
+(15 s), before any compile. `check_codegen_abi_boundaries.py` reported
+14 errors, fixed here:
+
+- StatementNode.bindingKind (parser df4036cc) missing from the codegen
+  known-struct tables (5 sites): 7b8b16cd.
+- Driver locals initialised with a string literal need `: String` (old
+  bootstrap may lower them as i64): nulls 1e4ed530 (5), foundation
+  37260325 (1), concise e71d51f7/8e290610 (2), links eca3362e (1):
+  d8381864.
+
+Second attempt queued on 7b8b16cd (includes round 4). Expected to stop at
+the memory/allocation.seen unsafe failure in Stage-1 acceptance until
+safety/unsafe lands its fix.
 
 ### Release-gate failures at the integration tip (round 2)
 
