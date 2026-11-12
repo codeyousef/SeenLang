@@ -3,7 +3,7 @@ import codegen.ir_dyn_parameter_metadata.{registerDeclaredDynParametersImpl}
 // Keeps Pass 1 declaration-item plumbing out of llvm_ir_gen.seen.
 
 import codegen.ir_drop_glue.{dropGlueActive}
-import typechecker.ownership_rules.{conventionForResult, conventionForParameter, callerViewParameterConvention, conventionTransfersOwnership}
+import typechecker.ownership_rules.{conventionForResult, conventionForParameter, conventionForReceiver, callerViewParameterConvention, conventionTransfersOwnership}
 import typechecker.safety_mode.{safetyLevelStrict}
 import parser.real_parser.{ProgramNode, FunctionNode, ItemNode, ParamNode}
 import parser.real_parser.{conventionDecoratorValue}
@@ -265,6 +265,51 @@ fun declaredParameterConventionImpl(rawTypeName: String) r: String {
     return ""
 }
 
+// Drop mode: a method that consumes its receiver (the written word on an
+// explicit `this`, @receiver_convention, else the inferred word: the same
+// accessor the ownership checker uses, conventionForReceiver). The caller
+// then gives up the receiver and the method owns `this`.
+fun registerOwnedReceiverMarkImpl(fn: FunctionNode, implFuncName: String,
+    semanticLocalName: String) r: Void {
+
+    if not dropGlueActive() { return }
+    var declared = ""
+    if fn.params.length() > 0 and
+        (fn.params[0].name == "this" or fn.params[0].name == "self") {
+        declared = declaredParameterConventionImpl(
+            fn.params[0].paramType.typeName)
+    }
+    var decoratorIdx = 0
+    while decoratorIdx < fn.decorators.length() {
+        let decorator = fn.decorators[decoratorIdx]
+        if decorator.name == "receiver_convention" {
+            var argIdx = 0
+            while argIdx < decorator.arguments.length() {
+                let word = decorator.arguments[argIdx]
+                if word == "own" or word == "\"own\"" { declared = "own" }
+                if word == "move" or word == "\"move\"" { declared = "move" }
+                if word == "borrow" or word == "\"borrow\"" {
+                    declared = "borrow"
+                }
+                if word == "ref" or word == "\"ref\"" { declared = "ref" }
+                argIdx = argIdx + 1
+            }
+        }
+        decoratorIdx = decoratorIdx + 1
+    }
+    var convention = declared
+    if conventionTableSize() > 0 and g_moduleFunctionOwner != "" {
+        let canonical = semanticCanonicalDeclaration(g_moduleFunctionOwner,
+            semanticLocalName)
+        if canonical != "" {
+            convention = conventionForReceiver(canonical, declared)
+        }
+    }
+    if convention == "own" or convention == "move" {
+        addConventionMarkImpl("ownrecv!" + implFuncName)
+    }
+}
+
 fun registerFunctionBorrowMetadataIntoStateImpl(fn: FunctionNode,
     implFuncName: String, state: DeclarationPassState,
     semanticLocalName: String) r: Void {
@@ -462,6 +507,10 @@ fun registerClassMethodDeclarationsIntoStateImpl(className: String,
             ctx)
         registerFunctionBorrowMetadataIntoStateImpl(method, mangledName,
             ctx.state, className + "." + method.name)
+        if not method.isStatic {
+            registerOwnedReceiverMarkImpl(method, mangledName,
+                className + "." + method.name)
+        }
         registerMethodNameRefMarkersImpl(method, mangledName, ctx.state,
             className + "." + method.name)
 

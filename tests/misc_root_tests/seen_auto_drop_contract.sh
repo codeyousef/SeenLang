@@ -75,6 +75,7 @@ POSITIVE=(
     "option-literals|$ROOT_DIR/tests/codegen/test_option_literal_fields.seen|PASS: struct literals box T? fields"
     "take-replace-swap|$ROOT_DIR/tests/memory/test_drop_take_replace_swap.seen|PASS: take, replace and swap hand values on and drop each exactly once"
     "linkable|$ROOT_DIR/tests/memory/test_drop_linkable.seen|PASS: @linkable objects drop their fields and release through the link allocator"
+    "partial-move-paths|$ROOT_DIR/tests/memory/test_partial_move_paths.seen|PASS: partially moved values drop only the fields still there"
     "borrowed-result|$ROOT_DIR/tests/memory/test_borrowed_result_rooted.seen|PASS: borrowed results are never dropped by the caller"
     "array-relocation|$ROOT_DIR/tests/memory/test_array_relocation.seen|PASS: Array insert, remove, swap, truncate, reserve, clear and drain keep every element exactly once"
     "generic-conventions|$ROOT_DIR/tests/codegen/test_generic_param_conventions.seen|PASS: convention words on generic parameters are not part of the type"

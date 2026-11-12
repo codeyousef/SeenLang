@@ -30,7 +30,7 @@ import codegen.ir_codegen_type_state.{isDataTypeState}
 import codegen.ir_lowering_context_bridge.{loweredMethodArgumentRegister}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl}
 import codegen.ir_string_collect.{extractStructFieldTypesImpl}
-import codegen.ir_drop_glue.{dropGlueActive, dropCanonicalType, dropInsideUnsafe, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
+import codegen.ir_drop_glue.{dropGlueActive, dropCanonicalType, dropInsideUnsafe, dropInDestructor, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
 
 var g_dropExcludedCache: String = ""
 var g_dropExcludedCacheStamp: Int = -1
@@ -167,7 +167,11 @@ fun dropExprIsOwnerFieldPathState(expr: ParserExpressionNode,
 
     if expr.kind != "MemberAccess" { return false }
     let root = dropFieldPathRoot(expr)
-    if root == "" or root == "this" { return false }
+    if root == "" { return false }
+    // `this` is a root inside a class's own drop() (the value being
+    // destroyed) and in a method that consumes its receiver (registered as
+    // an owner below).
+    if root == "this" and dropInDestructor() { return true }
     let idx = findActiveVariableIndexWithGlobalStateImpl(varNames, root)
     return dropFindOwner(root, idx) >= 0
 }
@@ -485,6 +489,14 @@ fun dropNoteLetBindingState(ctx: CodegenLoweringContext,
         // type is not one glue can drop yet.
         dropMoveOutOfExprState(output, stmt.initializer, varNames)
     }
+    if stmt.kind == "Var" and kind != 0 and
+        llvmType == dropSlotLlvmType(kind) and slotReg.startsWith("%") and
+        dropExprIsOwnerFieldPathState(stmt.initializer, varNames) {
+        // `var x = owner.field` moves the field out of an owner (the
+        // ownership checker's rule; `let x = owner.field` only borrows).
+        dropDetachOwnerFieldState(ctx, output, stmt.initializer, varNames)
+        owns = true
+    }
     if not owns { return }
     let activeIndex = findActiveVariableIndexWithGlobalStateImpl(varNames,
         stmt.variableName)
@@ -502,6 +514,7 @@ fun dropRegisterOwnParamsState(fn: FunctionNode, implFuncName: String,
     varTypes: Array<String>) r: Void {
 
     if not dropGlueActive() { return }
+    dropRegisterOwnedReceiverState(implFuncName, varNames, varRegs, varTypes)
     if fn.params.length() == 0 { return }
     var receiverOffset = 0
     if fn.params[0].name == "this" or fn.params[0].name == "self" {
@@ -530,6 +543,25 @@ fun dropRegisterOwnParamsState(fn: FunctionNode, implFuncName: String,
         }
         paramIdx = paramIdx + 1
     }
+}
+
+// A method that consumes its receiver owns `this`: it is dropped at the
+// method's exits unless the body moved or freed it (D6, receivers).
+fun dropRegisterOwnedReceiverState(implFuncName: String,
+    varNames: Array<String>, varRegs: Array<String>,
+    varTypes: Array<String>) r: Void {
+
+    if not hasConventionMarkImpl("ownrecv!" + implFuncName) { return }
+    let idx = findActiveVariableIndexWithGlobalStateImpl(varNames, "this")
+    if idx < 0 or idx >= varRegs.length() or idx >= varTypes.length() {
+        return
+    }
+    let kind = dropKindOfTypeState(varTypes[idx])
+    if kind == 0 or kind == 2 { return }
+    if not varRegs[idx].startsWith("%") { return }
+    if dropFindOwner("this", idx) >= 0 { return }
+    dropEnsureGlueState(varTypes[idx])
+    dropRegisterOwner("this", varRegs[idx], varTypes[idx], idx)
 }
 
 // A lexical block ends: drop its owners in reverse declaration order unless
@@ -881,6 +913,11 @@ fun dropAfterMethodCallState(ctx: CodegenLoweringContext,
     var owner = receiverType
     let genericStart = owner.indexOf("<")
     if genericStart > 0 { owner = owner.substring(0, genericStart) }
+    if owner != "" and receiverExpr.kind != "None" and
+        hasConventionMarkImpl("ownrecv!" + owner + "_" + methodName) {
+        // The method consumes its receiver: the caller gives it up.
+        dropMoveOutOfExprCtxState(ctx, output, receiverExpr, varNames)
+    }
     if owner != "" {
         var argIdx = 0
         while argIdx < expr.arguments.length() {
@@ -945,6 +982,20 @@ fun dropTryManualFreeState(ctx: CodegenLoweringContext,
         dropRejectNotOwner(receiverName,
             "'" + receiverName + "' is a borrow, not an owner")
         return 0
+    }
+    if receiverExpr.kind == "MemberAccess" and
+        dropExprIsOwnerFieldPathState(receiverExpr, varNames) {
+        // `owner.field.free()` on a field of an owner (or of the value a
+        // destructor or consuming method destroys): drop the field now and
+        // empty its slot, so the owner's glue skips it (partial move).
+        let fieldValueReg = lowerExpression(ctx, receiverExpr)
+        dropEnsureGlueState(receiverType)
+        if fieldValueReg.startsWith("%") {
+            emitDropValue(output, getFeatureRegBoxImpl(), receiverType,
+                fieldValueReg)
+        }
+        dropDetachOwnerFieldState(ctx, output, receiverExpr, varNames)
+        return 1
     }
     if getFeatureInsideUnsafeImpl() > 0 or dropInsideUnsafe() { return 0 }
     if receiverExpr.kind == "MemberAccess" {
