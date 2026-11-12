@@ -1,0 +1,66 @@
+// safety_mode.seen - temporary, internal migration state (FEL-3125).
+//
+// Seen has one set of memory-safety rules for all code. While the compiler
+// sources, the standard library and this repository's old-style tests are
+// being migrated, the compiler keeps an internal list of modules that are not
+// migrated yet. This module answers "is this module on that list?". It is not
+// a user feature: there is no pragma, manifest key or command-line flag, and
+// the list and this module's special cases are deleted before release
+// (release gate: tests/misc_root_tests/seen_safety_migration_release_gate.sh).
+//
+// Contract:
+//   moduleSafetyLevel returns 0 for a module on the unmigrated list (today's
+//   behaviour, no new checks) and 2 for every other module (all rules).
+//   Module names are the lexical semantic identities passed to
+//   checkLexicalSemanticModule (semanticNormalizeModuleIdentity form).
+//   The driver classifies every module and fixes the drop mode before the
+//   first semantic check or codegen step, in the parent process, so forked
+//   workers inherit the same answers.
+//   Every other work item reads this state only through moduleSafetyLevel,
+//   moduleSafetyIsStrict and dropModeEnabled.
+
+// Level of a module on the unmigrated list.
+fun safetyLevelLegacy() r: Int {
+    return 0
+}
+
+// Level of every other module: all rules apply.
+fun safetyLevelStrict() r: Int {
+    return 2
+}
+
+// Name of a level for internal diagnostics and cache keys.
+fun safetyLevelName(level: Int) r: String {
+    if level == 2 { return "strict" }
+    return "legacy"
+}
+
+// Level of one module: 0 unmigrated, 2 all rules.
+// Stub: every module is unmigrated, so nothing changes yet.
+fun moduleSafetyLevel(moduleName: String) r: Int {
+    return 0
+}
+
+// True when the memory-safety checkers must run for this module.
+fun moduleSafetyIsStrict(moduleName: String) r: Bool {
+    return moduleSafetyLevel(moduleName) == 2
+}
+
+// Record a module's level. Called only by the compiler driver.
+// Stub: ignored.
+fun setModuleSafetyLevel(moduleName: String, level: Int) r: Void {
+    return
+}
+
+// True when the program frees owned values automatically: none of its
+// modules is on the unmigrated list. When false, drop glue must compile to
+// nothing. Stub: off.
+fun dropModeEnabled() r: Bool {
+    return false
+}
+
+// Fix the program's drop mode. Called only by the compiler driver.
+// Stub: ignored.
+fun setDropModeEnabled(enabled: Bool) r: Void {
+    return
+}

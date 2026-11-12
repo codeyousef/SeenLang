@@ -1,0 +1,53 @@
+// Exercises the public surface of the memory-safety modules (FEL-3125).
+import typechecker.safety_mode.{moduleSafetyLevel, moduleSafetyIsStrict,
+    dropModeEnabled, safetyLevelName, safetyLevelLegacy,
+    safetyLevelStrict, setModuleSafetyLevel, setDropModeEnabled}
+import typechecker.ownership_rules.{effectiveParameterConvention,
+    conventionTransfersOwnership, placeRoot, placesOverlap,
+    bindingKindForInitializer, bindingKindMerge, ownershipTypeIsCopy}
+import typechecker.semantic_registry.{SemanticDeclarationRegistry}
+import typechecker.local_types.{LocalTypeTable}
+import codegen.ir_drop_glue.{dropGlueActive, dropGlueSymbol}
+import codegen.ir_link_gen.{isLinkTypeName, linkTargetTypeName}
+
+fun main() r: Int {
+    var failures = 0
+    if safetyLevelLegacy() != 0 or safetyLevelStrict() != 2 {
+        failures = failures + 1
+    }
+    if safetyLevelName(2) != "strict" or safetyLevelName(0) != "legacy" {
+        failures = failures + 1
+    }
+    let table = LocalTypeTable.new()
+    table.record("m::f", "x", 3, 9, "Int")
+    if table.lookup("m::f", "x", 3, 9) != "Int" { failures = failures + 1 }
+    if table.lookup("m::f", "y", 3, 9) != "" { failures = failures + 1 }
+    if not conventionTransfersOwnership("own") or
+        conventionTransfersOwnership("borrow") { failures = failures + 1 }
+    if dropGlueActive() != dropModeEnabled() { failures = failures + 1 }
+    // Stub behaviour at the safety-stubs tag: every module is unmigrated, so
+    // no checker runs, drops are off and no type is a link.
+    setModuleSafetyLevel("m", safetyLevelStrict())
+    setDropModeEnabled(false)
+    if moduleSafetyLevel("unclassified") != 0 or
+        moduleSafetyIsStrict("unclassified") or dropModeEnabled() {
+        failures = failures + 1
+    }
+    if effectiveParameterConvention("ref", 0) != "ref" or
+        effectiveParameterConvention("", 0) != "" { failures = failures + 1 }
+    if placeRoot("") != "" or placesOverlap("a", "b") { failures = failures + 1 }
+    if bindingKindMerge(0, 0) != 0 or
+        bindingKindForInitializer(0, false, 0, false) != 0 {
+        failures = failures + 1
+    }
+    let registry = SemanticDeclarationRegistry.new()
+    if ownershipTypeIsCopy(registry, "m", "") != -1 { failures = failures + 1 }
+    if dropGlueSymbol("Int") != "" or isLinkTypeName("Int") or
+        linkTargetTypeName("Int") != "" { failures = failures + 1 }
+    if failures == 0 {
+        println("safety stub interfaces: ok")
+        return 0
+    }
+    println("safety stub interfaces: FAILED")
+    return 1
+}
