@@ -35,7 +35,7 @@ fun dotError(target: String, code: String, capability: String, message: String) 
     return simdIrFailure(code, target, capability, "dot", "kernel", message)
 }
 fun dotContextStatus(context: OperationContext, borrow clock: DotClockHandle,
-    previous: *Int64) r: Int {
+    previous: *Int64) r: Int { unsafe {
     if context.cancellation { return 1 }
     if context.monotonicDeadline < (0 as Int64) { return 2 }
     if context.monotonicDeadline != (9223372036854775807 as Int64) {
@@ -45,7 +45,7 @@ fun dotContextStatus(context: OperationContext, borrow clock: DotClockHandle,
         if now >= context.monotonicDeadline { return 2 }
     }
     return 0
-}
+} }
 fun dotStatusError(target: String, status: Int) r: SimdIrError {
     if status == 1 { return dotError(target, "simd.cancelled", "cancellation", "dot operation cancelled") }
     if status == 2 { return dotError(target, "simd.timeout", "deadline", "dot operation deadline expired") }
@@ -87,13 +87,13 @@ class DotBackendHandle {
     fun integerBlock(variant: Int, left: UInt64, right: UInt64, count: UInt64) r: Int64 {
         return this.provider.integerBlock(variant, left, right, count)
     }
-    fun release() r: Void { seen_pool_free(this.provider as *Void, 16 as Int64); this.free() }
+    fun release() r: Void { unsafe { seen_pool_free(this.provider as *Void, 16 as Int64); this.free() } }
 }
 fun executeDotWithBackend(borrow left: OwnedBuffer<UInt8>,
     leftOffset: UInt64, borrow right: OwnedBuffer<UInt8>, rightOffset: UInt64,
     count: UInt64, operation: DotOperation, policy: String, allowScalarFallback: Bool,
     deterministic: Bool, context: OperationContext, borrow progress: DotProgress,
-    borrow clock: DotClockHandle, borrow backend: DotBackendHandle) r: Result<Bool, SimdIrError> {
+    borrow clock: DotClockHandle, borrow backend: DotBackendHandle) r: Result<Bool, SimdIrError> { unsafe {
     let reported = backend.target()
     var target = "portable"
     if reported == "x86_64" { target = "x86_64" }
@@ -146,4 +146,4 @@ fun executeDotWithBackend(borrow left: OwnedBuffer<UInt8>,
         if status != 0 { return Err<Bool, SimdIrError>(dotStatusError(target, status)) }
     }
     return Ok<Bool, SimdIrError>(true)
-}
+} }

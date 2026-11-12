@@ -25,7 +25,7 @@ fun textBlocks(count: Int) r: String {
     while index < count { builder.append("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"); index = index + 1 }
     let text = builder.toString(); builder.parts.free(); builder.free(); return text
 }
-fun invalidDiagnostics() r: Void {
+fun invalidDiagnostics() r: Void { unsafe {
     let causes = Array<String>()
     expectError(TaskDiagnostic.create(TaskDiagnosticKind.Fallback, 1 as Int32, TaskBackend.Scalar,
         "fallback", causes, 0 as UInt64, RetryClass.Never, RedactionClass.Public), "async.invalid", 0 as UInt64)
@@ -48,8 +48,8 @@ fun invalidDiagnostics() r: Void {
     let large = textBlocks(1024); causes.push(large)
     expectError(OwnedCStringVector.pack(causes), "async.limit", 0 as UInt64)
     causes.clear(); seen_string_release_owned(large); causes.free()
-}
-fun ownedCauses() r: Void {
+} }
+fun ownedCauses() r: Void { unsafe {
     let values = ["first", "second", "third"]
     let diagnostic = must(TaskDiagnostic.create(TaskDiagnosticKind.Failure, 3 as Int32, TaskBackend.Native,
         "failure", values, 4 as UInt64, RetryClass.Transient, RedactionClass.Public))
@@ -90,11 +90,11 @@ fun ownedCauses() r: Void {
     let many = Array<String>(); var index = 0
     while index < 257 { many.push("value"); index = index + 1 }
     expectError(OwnedCStringVector.pack(many), "async.limit", 0 as UInt64); many.free()
-}
-fun main() r: Int {
+} }
+fun main() r: Int { unsafe {
     let memory = seen_memory_used_bytes()
     invalidDiagnostics(); ownedCauses()
     if seen_memory_used_bytes() != memory { abort("task diagnostic adverse paths leaked allocations") }
     println("PASS: ASYNC-002F adverse diagnostics bound causes, redaction, retry and owned strings")
     return 0
-}
+} }

@@ -84,7 +84,7 @@ fun gpuVkDeviceInfo(queue: *const VulkanDeviceQueueCreateInfo, features: *const 
         pEnabledFeatures: features}
 }
 
-fun gpuVkAbiValid() r: Bool {
+fun gpuVkAbiValid() r: Bool { unsafe {
     // repr(C) factory results are native values. Borrow their local storage;
     // inspect SDK-defined offsets instead of treating a value as a heap handle.
     let app = gpuVkApplicationInfo()
@@ -104,9 +104,9 @@ fun gpuVkAbiValid() r: Bool {
         queuePointers[4] == ((&priority) as UInt64) and
         deviceWords[5] == (1 as UInt32) and devicePointers[3] == ((&queue) as UInt64) and
         devicePointers[8] == ((&app) as UInt64)
-}
+} }
 
-fun gpuVkAllocate(bytes: UInt64) r: Result<OwnedBuffer<UInt8>, GpuError> {
+fun gpuVkAllocate(bytes: UInt64) r: Result<OwnedBuffer<UInt8>, GpuError> { unsafe {
     if bytes == (0 as UInt64) or bytes > (4096 as UInt64) {
         return Err<OwnedBuffer<UInt8>, GpuError>(gpuFailure("gpu.limit", "gpu.vulkan.abi", "Vulkan ABI buffer exceeds its bound"))
     }
@@ -119,7 +119,7 @@ fun gpuVkAllocate(bytes: UInt64) r: Result<OwnedBuffer<UInt8>, GpuError> {
     var index = 0 as UInt64
     while index < bytes { buffer.data[index] = 0 as UInt8; index = index + (1 as UInt64) }
     return Ok<OwnedBuffer<UInt8>, GpuError>(buffer)
-}
+} }
 
 /// Internal fixed-layout access. Every offset is SDK-checked, aligned and
 /// checked against the owning buffer before forming the native view.
@@ -128,13 +128,13 @@ fun gpuVkU32(borrow buffer: OwnedBuffer<UInt8>, offset: UInt64) r: UInt32 {
         abort("invalid Vulkan ABI word offset")
     }
     let words = buffer.data as *UInt32
-    return words[offset / (4 as UInt64)]
+    unsafe { return words[offset / (4 as UInt64)] }
 }
 fun gpuVkU64(borrow buffer: OwnedBuffer<UInt8>, offset: UInt64) r: UInt64 {
     if buffer.byteLength < (8 as UInt64) or offset % (8 as UInt64) != (0 as UInt64) or offset > buffer.byteLength - (8 as UInt64) {
         abort("invalid Vulkan ABI double-word offset")
     }
     let words = buffer.data as *UInt64
-    return words[offset / (8 as UInt64)]
+    unsafe { return words[offset / (8 as UInt64)] }
 }
 fun gpuVkDrop(buffer: OwnedBuffer<UInt8>) r: Void { buffer.close(); buffer.free() }

@@ -1,121 +1,117 @@
 // Reverse Complement Benchmark
-// Same algorithm as Seen: 256-entry complement table, LCG sequence generation
-// N=5,000,000
-#include <cstdio>
+// Port of the Seen reference benchmarks/production/06_revcomp.seen.
+// Parameters: n = 5,000,000 bases (LCG seed 42), 50 ping-pong repetitions.
+// Sequences and the 256-entry complement table are 64-bit integers
+// (std::vector<int64_t>, matching Seen's Array<Int>). Each repetition
+// allocates a fresh result array and frees the previous sequence.
+// checksum += next[r] * (r + 1) + next[n - 1 - r] per repetition, plus the
+// sum of the final sequence.
+// Single-shot protocol: one `Checksum:` line, no timing, no warmup.
+// Differences from Seen: Seen's Array<Int>.withLength(len) becomes
+// std::vector<int64_t>(len), which value-initializes (zero-fills) its
+// elements; that is the ordinary C++ way to get a vector of a given length.
 #include <cstdint>
+#include <cstdio>
+#include <utility>
 #include <vector>
-#include <chrono>
 
-static std::vector<int> create_complement_table() {
-    std::vector<int> table(256);
-    for (int i = 0; i < 256; i++) {
+static std::vector<int64_t> create_complement_table() {
+    std::vector<int64_t> table(256, 0);
+    for (int64_t i = 0; i < 256; i++) {
         table[i] = i;
     }
 
-    // Uppercase
-    table[65] = 84;   // A -> T
-    table[67] = 71;   // C -> G
-    table[71] = 67;   // G -> C
-    table[84] = 65;   // T -> A
-    table[85] = 65;   // U -> A
-    table[77] = 75;   // M -> K
-    table[82] = 89;   // R -> Y
-    table[87] = 87;   // W -> W
-    table[83] = 83;   // S -> S
-    table[89] = 82;   // Y -> R
-    table[75] = 77;   // K -> M
-    table[86] = 66;   // V -> B
-    table[72] = 68;   // H -> D
-    table[68] = 72;   // D -> H
-    table[66] = 86;   // B -> V
-    table[78] = 78;   // N -> N
+    table[65] = 84;
+    table[67] = 71;
+    table[71] = 67;
+    table[84] = 65;
+    table[85] = 65;
+    table[77] = 75;
+    table[82] = 89;
+    table[87] = 87;
+    table[83] = 83;
+    table[89] = 82;
+    table[75] = 77;
+    table[86] = 66;
+    table[72] = 68;
+    table[68] = 72;
+    table[66] = 86;
+    table[78] = 78;
 
-    // Lowercase
-    table[97] = 116;  // a -> t
-    table[99] = 103;  // c -> g
-    table[103] = 99;  // g -> c
-    table[116] = 97;  // t -> a
-    table[117] = 97;  // u -> a
-    table[109] = 107; // m -> k
-    table[114] = 121; // r -> y
-    table[119] = 119; // w -> w
-    table[115] = 115; // s -> s
-    table[121] = 114; // y -> r
-    table[107] = 109; // k -> m
-    table[118] = 98;  // v -> b
-    table[104] = 100; // h -> d
-    table[100] = 104; // d -> h
-    table[98] = 118;  // b -> v
-    table[110] = 110; // n -> n
+    table[97] = 116;
+    table[99] = 103;
+    table[103] = 99;
+    table[116] = 97;
+    table[117] = 97;
+    table[109] = 107;
+    table[114] = 121;
+    table[119] = 119;
+    table[115] = 115;
+    table[121] = 114;
+    table[107] = 109;
+    table[118] = 98;
+    table[104] = 100;
+    table[100] = 104;
+    table[98] = 118;
+    table[110] = 110;
 
     return table;
 }
 
-static std::vector<int> generate_sequence(int64_t n, int64_t seed) {
-    std::vector<int> seq((size_t)n);
-    int bases[4] = {65, 67, 71, 84}; // A, C, G, T
+static std::vector<int64_t> reverse_complement(const std::vector<int64_t>& seq,
+                                               const std::vector<int64_t>& table) {
+    const int64_t len = static_cast<int64_t>(seq.size());
+    std::vector<int64_t> result(len);
+
+    for (int64_t i = 0; i < len; i++) {
+        result[i] = table[seq[len - 1 - i]];
+    }
+
+    return result;
+}
+
+static std::vector<int64_t> generate_sequence(int64_t n, int64_t seed) {
+    std::vector<int64_t> seq(n);
+    std::vector<int64_t> bases(4, 0);
+    bases[0] = 65;
+    bases[1] = 67;
+    bases[2] = 71;
+    bases[3] = 84;
 
     int64_t current_seed = seed;
     for (int64_t i = 0; i < n; i++) {
         current_seed = (current_seed * 1103515245 + 12345) % 2147483647;
-        if (current_seed < 0) current_seed = -current_seed;
-        int idx = (int)(current_seed % 4);
-        seq[(size_t)i] = bases[idx];
+        if (current_seed < 0) {
+            current_seed = -current_seed;
+        }
+        const int64_t idx = current_seed % 4;
+        seq[i] = bases[idx];
     }
 
     return seq;
 }
 
-static std::vector<int> reverse_complement(const std::vector<int>& seq,
-                                            const std::vector<int>& table) {
-    int64_t len = (int64_t)seq.size();
-    std::vector<int> result((size_t)len);
-    for (int64_t i = 0; i < len; i++) {
-        result[(size_t)i] = table[(size_t)seq[(size_t)(len - 1 - i)]];
-    }
-    return result;
-}
-
-static int64_t compute_checksum(const std::vector<int>& seq) {
+static int64_t compute_checksum(const std::vector<int64_t>& seq) {
     int64_t sum = 0;
-    for (size_t i = 0; i < seq.size(); i++) {
+    const int64_t len = static_cast<int64_t>(seq.size());
+    for (int64_t i = 0; i < len; i++) {
         sum += seq[i];
     }
     return sum;
 }
 
 int main() {
-    int64_t n = 5000000;
-
-    printf("Reverse Complement Benchmark\n");
-    printf("Sequence length: %ld\n", (long)n);
-
-    auto table = create_complement_table();
-    auto seq = generate_sequence(n, 42);
-
-    int warmup_runs = 3;
-    printf("Warming up (%d runs)...\n", warmup_runs);
-    for (int w = 0; w < warmup_runs; w++) {
-        auto result = reverse_complement(seq, table);
+    const int64_t n = 5000000;
+    const int64_t reps = 50;
+    const std::vector<int64_t> table = create_complement_table();
+    std::vector<int64_t> cur = generate_sequence(n, 42);
+    int64_t checksum = 0;
+    for (int64_t r = 0; r < reps; r++) {
+        std::vector<int64_t> next = reverse_complement(cur, table);
+        checksum += next[r] * (r + 1) + next[n - 1 - r];
+        cur = std::move(next);  // frees the previous sequence
     }
-
-    printf("Running measured iterations...\n");
-    int iterations = 5;
-    double min_time = 1e18;
-    int64_t result_checksum = 0;
-
-    for (int i = 0; i < iterations; i++) {
-        auto start = std::chrono::high_resolution_clock::now();
-        auto result = reverse_complement(seq, table);
-        auto end = std::chrono::high_resolution_clock::now();
-        double elapsed = std::chrono::duration<double, std::milli>(end - start).count();
-        if (elapsed < min_time) {
-            min_time = elapsed;
-            result_checksum = compute_checksum(result);
-        }
-    }
-
-    printf("Checksum: %ld\n", (long)result_checksum);
-    printf("Min time: %.6f ms\n", min_time);
+    checksum += compute_checksum(cur);
+    std::printf("Checksum: %lld\n", static_cast<long long>(checksum));
     return 0;
 }

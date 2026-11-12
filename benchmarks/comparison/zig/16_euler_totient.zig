@@ -1,27 +1,32 @@
-// Euler Totient (Number Theory) Benchmark
-// Computes Euler's totient function phi(n) for n = 1..N using brute-force GCD
-// Pure integer math -- fair comparison (no hardware intrinsic advantage)
-// N=10000
+// Euler Totient (Number Theory) Benchmark -- Zig port of the Seen reference
+// benchmarks/production/16_euler_totient.seen.
+//
+// Parameters: limit = 10000. phi(n) is computed by brute force, counting
+// k in [1, n) with gcd(k, n) == 1 (Euclid with 64-bit signed remainder).
+// Checksum = sum of phi(n) for n = 1..limit.
+//
+// Protocol: the workload runs exactly once and prints one `Checksum:` line;
+// the external runner measures process wall time and peak RSS.
+//
+// Differences from Seen: output goes through libc printf.
 const std = @import("std");
 
-fn gcd(a_init: i64, b_init: i64) i64 {
-    var a = a_init;
-    var b = b_init;
-    while (b > 0) {
-        const temp = b;
-        b = @rem(a, b);
-        a = temp;
+fn gcd(a: i64, b: i64) i64 {
+    var x = a;
+    var y = b;
+    while (y > 0) {
+        const temp = y;
+        y = @rem(x, y);
+        x = temp;
     }
-    return a;
+    return x;
 }
 
 fn eulerTotient(n: i64) i64 {
     var count: i64 = 0;
     var k: i64 = 1;
     while (k < n) : (k += 1) {
-        if (gcd(k, n) == 1) {
-            count += 1;
-        }
+        if (gcd(k, n) == 1) count += 1;
     }
     return count;
 }
@@ -35,40 +40,7 @@ fn runTotientSum(limit: i64) i64 {
     return total;
 }
 
-pub fn main() !void {
-    const stdout = std.fs.File.stdout().deprecatedWriter();
-
+pub fn main() void {
     const n: i64 = 10000;
-
-    try stdout.print("Euler Totient (Number Theory) Benchmark\n", .{});
-    try stdout.print("Computing phi(1) to phi({d})\n", .{n});
-
-    // Warmup
-    const warmup_runs = 3;
-    try stdout.print("Warming up ({d} runs at n=1000)...\n", .{warmup_runs});
-    for (0..warmup_runs) |_| {
-        _ = runTotientSum(1000);
-    }
-
-    // Measured iterations
-    try stdout.print("Running measured iterations...\n", .{});
-    const iterations = 5;
-    var min_time: f64 = 1e18;
-    var result: i64 = 0;
-
-    for (0..iterations) |_| {
-        var timer = try std.time.Timer.start();
-        const checksum = runTotientSum(n);
-        const elapsed_ns = timer.read();
-        const elapsed_ms = @as(f64, @floatFromInt(elapsed_ns)) / 1_000_000.0;
-        if (elapsed_ms < min_time) {
-            min_time = elapsed_ms;
-            result = checksum;
-        }
-    }
-
-    try stdout.print("Checksum: {d}\n", .{result});
-    try stdout.print("Min time: {d:.6} ms\n", .{min_time});
-    const n_f: f64 = @floatFromInt(n);
-    try stdout.print("Totients per second: {d:.6} million\n", .{n_f / (min_time / 1000.0) / 1000000.0});
+    _ = std.c.printf("Checksum: %lld\n", @as(c_longlong, runTotientSum(n)));
 }

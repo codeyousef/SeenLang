@@ -2,18 +2,49 @@
 
 import str.string.{StringBuilder}
 import codegen.ir_codegen_target_state.{llvmCoroutineEndReturnsVoid}
+import codegen.ir_drop_glue.{dropGlueActive}
+import codegen.ir_link_gen.{emitLinkRuntimeDecls}
 
 fun emitMemoryRuntimeDecls(output: StringBuilder) r: Void {
     // Memory allocation — allockind attributes enable heap-to-stack promotion and DSE
     output.append("declare noalias ptr @malloc(i64) nounwind allockind(\"alloc,uninitialized\") allocsize(0)\n")
     output.append("declare void @free(ptr nocapture) nounwind allockind(\"free\")\n")
+    // Region-aware, budget-accounted release for compiler-emitted frees
+    // (safety-link-abi section 3). Never emit libc free directly.
+    output.append("declare void @seen_checked_free(ptr, i64) nounwind\n")
+    if dropGlueActive() {
+        // Automatic drop of HashMap<K, V> (ir_drop_glue.seen).
+        output.append("declare void @seen_hashmap_drop_values(ptr, ptr) nounwind\n")
+        output.append("declare void @seen_vec_drop_values(ptr, ptr) nounwind\n")
+        output.append("declare void @seen_btreemap_drop_values(ptr, i64, i64, ptr) nounwind\n")
+        output.append("declare void @seen_linkedlist_drop_values(ptr, ptr) nounwind\n")
+        // Container destroy functions (safety-link-abi.md, runtime R1).
+        output.append("declare void @Vec_free(ptr) nounwind\n")
+        output.append("declare void @Vec_free_str(ptr) nounwind\n")
+        output.append("declare void @Vec_free_float(ptr) nounwind\n")
+        output.append("declare void @HashMap_free(ptr) nounwind\n")
+        output.append("declare void @HashMap_free_str(ptr) nounwind\n")
+        output.append("declare void @HashMap_free_str_str(ptr) nounwind\n")
+        output.append("declare void @HashMap_free_int_str(ptr) nounwind\n")
+        output.append("declare void @BTreeMap_free(ptr) nounwind\n")
+        output.append("declare void @BTreeMap_free_str(ptr) nounwind\n")
+        output.append("declare void @BTreeMap_free_str_str(ptr) nounwind\n")
+        output.append("declare void @BTreeMap_free_int_str(ptr) nounwind\n")
+        output.append("declare void @LinkedList_free(ptr) nounwind\n")
+        output.append("declare void @LinkedList_free_str(ptr) nounwind\n")
+    }
     output.append("declare noalias ptr @realloc(ptr nocapture, i64) nounwind allockind(\"realloc\") allocsize(1)\n")
     output.append("declare noalias ptr @aligned_alloc(i64, i64) nounwind allockind(\"alloc,uninitialized,aligned\") allocsize(1)\n")
-    output.append("declare noalias ptr @seen_checked_malloc(i64) nounwind allockind(\"alloc,uninitialized\") allocsize(0)\n")
+    // Both allocators abort instead of returning NULL. Saying so lets LLVM
+    // fold the null test of a drop that directly follows an allocation. Only
+    // in drop mode, so other programs keep today's declarations.
+    var allocatorResult: String = "noalias ptr"
+    if dropGlueActive() { allocatorResult = "noalias nonnull ptr" }
+    output.append("declare " + allocatorResult + " @seen_checked_malloc(i64) nounwind allockind(\"alloc,uninitialized\") allocsize(0)\n")
     output.append("declare ptr @seen_checked_realloc(ptr, i64, i64) nounwind\n")
     output.append("declare noalias ptr @seen_checked_aligned_alloc(i64, i64) nounwind allockind(\"alloc,uninitialized,aligned\") allocsize(1)\n")
     // Pool allocator for class instances — allockind enables LLVM to treat as allocator/deallocator pair
-    output.append("declare noalias ptr @seen_pool_alloc(i64) nounwind allockind(\"alloc,uninitialized\") allocsize(0)\n")
+    output.append("declare " + allocatorResult + " @seen_pool_alloc(i64) nounwind allockind(\"alloc,uninitialized\") allocsize(0)\n")
     output.append("declare void @seen_pool_free(ptr nocapture, i64) nounwind allockind(\"free\")\n")
     // Region allocator
     output.append("declare ptr @__seen_region_create(i64, i32) nounwind\n")
@@ -23,8 +54,9 @@ fun emitMemoryRuntimeDecls(output: StringBuilder) r: Void {
     output.append("declare void @__seen_region_push(ptr) nounwind\n")
     output.append("declare ptr @__seen_region_pop() nounwind\n")
     output.append("declare ptr @__seen_region_current() nounwind\n")
+    // Link runtime (seen_link.c); emitted only when a @linkable class exists.
+    emitLinkRuntimeDecls(output)
     // Generational handles for Vale-style safety
-    output.append("declare i64 @__seen_region_alloc_handle(ptr, ptr) nounwind\n")
     output.append("declare ptr @__seen_region_deref_handle(ptr, i64) nounwind\n")
     output.append("declare i64 @__seen_region_handle_valid(ptr, i64) nounwind readonly\n")
     // TEE / enclave runtime functions

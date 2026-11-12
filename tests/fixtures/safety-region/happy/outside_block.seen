@@ -1,0 +1,128 @@
+// outside { } (design 3.7 R4): inside a region, an outside block allocates
+// in the enclosing allocator and may change outer values, so promoted copies
+// can be stored in outer collections. The block is left correctly by
+// fall-through, break and return.
+
+@nondeterministic
+extern fun seen_memory_used_bytes() r: Int
+@nondeterministic
+extern fun seen_region_scope_depth() r: Int
+
+// Extern calls need unsafe (design 3.10); these wrappers keep the test
+// bodies readable until the standard library exposes safe accessors.
+fun usedBytes() r: Int {
+    var value = 0
+    unsafe {
+        value = seen_memory_used_bytes()
+    }
+    return value
+}
+fun regionDepth() r: Int {
+    var value = 0
+    unsafe {
+        value = seen_region_scope_depth()
+    }
+    return value
+}
+
+class Entry {
+    var id: Int
+    var text: String
+
+    fun clone() r: Entry {
+        return Entry{id: this.id, text: promote(this.text)}
+    }
+}
+
+// Returns from inside an outside block inside a region.
+fun firstLong(limit: Int) r: String {
+    var i = 0
+    while i < 100 {
+        region {
+            let text = "candidate " + (i * i).toString()
+            if text.length() > limit {
+                outside {
+                    let copy = promote(text)
+                    return copy
+                }
+            }
+        }
+        i = i + 1
+    }
+    return "none"
+}
+
+fun main() r: Int {
+    let history = Array<Entry>()
+    let names = Array<String>()
+    var kept = 0
+    var depthInside = 0
+    var depthOutside = 0
+    region {
+        var i = 0
+        while i < 1000 {
+            let entry = Entry{id: i, text: "entry " + i.toString()}
+            if i % 100 == 0 {
+                outside {
+                    history.push(promote(entry))
+                    names.push(promote(entry.text))
+                    kept = kept + 1
+                    depthOutside = regionDepth()
+                }
+            }
+            if i == 950 {
+                outside {
+                    break
+                }
+            }
+            i = i + 1
+        }
+        depthInside = regionDepth()
+    }
+    if regionDepth() != 0 {
+        println("FAIL: a region is still open")
+        return 1
+    }
+    // Reuse the released region memory before reading the promoted copies.
+    var round = 0
+    while round < 10 {
+        region {
+            let junk = Array<Entry>()
+            var k = 0
+            while k < 1000 {
+                junk.push(Entry{id: 0 - k, text: "junk " + (round * 7919 + k).toString()})
+                k = k + 1
+            }
+        }
+        round = round + 1
+    }
+    if kept != 10 or history.length() != 10 or names.length() != 10 {
+        println("FAIL: kept " + kept.toString())
+        return 1
+    }
+    var index = 0
+    while index < 10 {
+        let expected = "entry " + (index * 100).toString()
+        if history[index].id != index * 100 or history[index].text != expected or
+            names[index] != expected {
+
+            println("FAIL: promoted entry " + index.toString() + " is '" + history[index].text + "'")
+            return 1
+        }
+        index = index + 1
+    }
+    if firstLong(12) != "candidate 100" {
+        println("FAIL: return from an outside block gave '" + firstLong(12) + "'")
+        return 1
+    }
+    if regionDepth() != 0 {
+        println("FAIL: return from an outside block left a region open")
+        return 1
+    }
+    if depthInside == 1 and depthOutside != 1 {
+        println("FAIL: outside block closed the region")
+        return 1
+    }
+    println("PASS: outside block allocates in the enclosing allocator")
+    return 0
+}

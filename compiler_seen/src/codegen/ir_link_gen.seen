@@ -1,44 +1,562 @@
 // ir_link_gen.seen - Link<T> lowering.
-// Work item L (FEL-3125), design section 3.6.
+// Work item L (FEL-3126), design section 3.6.
 //
 // Contract: a Link<T> is one i64 (48-bit address, 16-bit generation; 0 is
-// null). Every entry point emits nothing for types that are not links, so
+// null). Nothing here runs unless the program declares a @linkable class, so
 // programs without links keep today's IR byte for byte. The runtime entry
-// points come from work item R1 (seen_runtime/seen_link.c).
+// points come from work item R1 (seen_runtime/seen_link.c); the declare lines
+// below match docs/design/safety-link-abi.md.
+//
+// This module is a leaf on purpose: it holds the link state, the type-name
+// predicates, the synthetic AST nodes and the IR emitters. The drivers that
+// need recursive lowering (ir_expr_driver, ir_expr_type_driver,
+// ir_assignment_driver, ir_forin_statement_driver) call into it.
 
 import str.string.{StringBuilder}
+import parser.real_parser.{ParserExpressionNode}
+import codegen.ir_optimization.{getNextRegFn, getNextBlockFn}
 
-// True when the type name is Link<T> or Link<T>?. Stub: false.
-fun isLinkTypeName(typeName: String) r: Bool {
+var g_linkLoweringActive: Int = 0
+var g_linkableClassNames: Array<String> = Array<String>()
+var g_linkPinRegs: Array<String> = Array<String>()
+var g_linkPinKinds: Array<Int> = Array<Int>()
+var g_linkPinCount: Int = 0
+var g_linkPinBase: Int = 0
+var g_linkPinBaseStack: Array<Int> = Array<Int>()
+var g_linkPinBaseDepth: Int = 0
+
+// True once any @linkable class was registered. Every hook tests this first.
+fun linkLoweringActive() r: Bool {
+    return g_linkLoweringActive != 0
+}
+
+// Name of a type without module qualifier, generic arguments or a trailing
+// '?'. "a.b.Node<T>?" gives "Node".
+fun linkBaseTypeName(typeName: String) r: String {
+    var end = typeName.length()
+    var i = 0
+    while i < typeName.length() {
+        if typeName.byteAt(i) == 60 {
+            end = i
+            i = typeName.length()
+        }
+        i = i + 1
+    }
+    if end > 0 and typeName.byteAt(end - 1) == 63 {
+        end = end - 1
+    }
+    var start = 0
+    i = 0
+    while i < end {
+        let c = typeName.byteAt(i)
+        if c == 46 or c == 58 {
+            start = i + 1
+        }
+        i = i + 1
+    }
+    if start >= end {
+        return ""
+    }
+    return typeName.substring(start, end)
+}
+
+// Feed point of the linkable set: explicit @linkable today, and the classes
+// the linkability inference (ergonomics E7) proves are Link targets later.
+// isLinkableClassName is the one codegen query.
+fun registerLinkableClass(className: String) r: Void {
+    let base = linkBaseTypeName(className)
+    if base == "" {
+        return
+    }
+    g_linkLoweringActive = 1
+    var i = 0
+    while i < g_linkableClassNames.length() {
+        if g_linkableClassNames[i] == base {
+            return
+        }
+        i = i + 1
+    }
+    g_linkableClassNames.push(base)
+}
+
+// True when the type is a class declared @linkable (not a Link to one).
+fun isLinkableClassName(typeName: String) r: Bool {
+    if g_linkLoweringActive == 0 {
+        return false
+    }
+    if typeName.startsWith("Link<") {
+        return false
+    }
+    let base = linkBaseTypeName(typeName)
+    if base == "" {
+        return false
+    }
+    var i = 0
+    while i < g_linkableClassNames.length() {
+        if g_linkableClassNames[i] == base {
+            return true
+        }
+        i = i + 1
+    }
     return false
 }
 
-// Target type T of Link<T>, or "" when the type is not a link. Stub: "".
+// True when the type name is Link<T> or Link<T>?.
+fun isLinkTypeName(typeName: String) r: Bool {
+    if not typeName.startsWith("Link<") {
+        return false
+    }
+    return typeName.endsWith(">") or typeName.endsWith(">?")
+}
+
+// Target type T of Link<T>, or "" when the type is not a link.
 fun linkTargetTypeName(typeName: String) r: String {
-    return ""
+    if not isLinkTypeName(typeName) {
+        return ""
+    }
+    var end = typeName.length() - 1
+    if typeName.endsWith(">?") {
+        end = typeName.length() - 2
+    }
+    if end <= 5 {
+        return ""
+    }
+    return typeName.substring(5, end)
+}
+
+// Copy types need only the generation check when written through a link;
+// every other field type is owned and needs an unborrowed target (L3).
+fun linkFieldTypeIsCopy(fieldType: String) r: Bool {
+    if fieldType == "Int" or fieldType == "Bool" or fieldType == "Boolean" or
+        fieldType == "Float" or fieldType == "Char" or fieldType == "Byte" {
+        return true
+    }
+    if fieldType == "Int8" or fieldType == "Int16" or fieldType == "Int32" or
+        fieldType == "Int64" or fieldType == "UInt8" or
+        fieldType == "UInt16" or fieldType == "UInt32" or
+        fieldType == "UInt64" or fieldType == "Float32" or
+        fieldType == "Float64" or fieldType == "UInt" {
+        return true
+    }
+    if fieldType == "ptr" or fieldType == "Ptr" {
+        return true
+    }
+    return isLinkTypeName(fieldType)
+}
+
+// Builtin collection methods that change the receiver. Called on an owned
+// field reached through a link they need an unborrowed target.
+fun linkBuiltinMethodMutates(methodName: String) r: Bool {
+    return methodName == "push" or methodName == "pop" or
+        methodName == "insert" or methodName == "remove" or
+        methodName == "removeAt" or methodName == "clear" or
+        methodName == "set" or methodName == "put" or
+        methodName == "swap" or methodName == "sort" or
+        methodName == "reverse" or methodName == "append" or
+        methodName == "truncate" or methodName == "resize" or
+        methodName == "reserve" or methodName == "free" or
+        methodName == "pushFront" or methodName == "pushBack" or
+        methodName == "popFront" or methodName == "popBack" or
+        methodName == "delete" or methodName == "extend"
+}
+
+// ---------------------------------------------------------------------------
+// Synthetic nodes
+// ---------------------------------------------------------------------------
+
+fun linkDerefCalleeName() r: String {
+    return "__seen_link_deref"
+}
+
+fun isLinkDerefNode(expr: ParserExpressionNode) r: Bool {
+    return expr.kind == "Call" and expr.callee == "__seen_link_deref"
+}
+
+// Wrap a link-typed expression in the checked-dereference node. literalType
+// carries the target type so inference never needs the wrapped expression.
+// operator is the access mode: "" generation check, "pin" shared pin held by
+// the enclosing call or loop, "excl" target must be unborrowed.
+fun makeLinkDerefNode(inner: ParserExpressionNode, targetType: String)
+    r: ParserExpressionNode {
+
+    let node = ParserExpressionNode.new()
+    node.kind = "Call"
+    node.callee = "__seen_link_deref"
+    node.literalType = targetType
+    node.arguments.push(inner)
+    return node
+}
+
+fun makeLinkVariableNode(name: String) r: ParserExpressionNode {
+    let node = ParserExpressionNode.new()
+    node.kind = "Variable"
+    node.variableName = name
+    return node
+}
+
+// True for a receiver spelling that names one plain binding: no path, call,
+// index or scope characters.
+fun linkIsSimpleReceiverName(name: String) r: Bool {
+    if name == "" {
+        return false
+    }
+    var i = 0
+    while i < name.length() {
+        let c = name.byteAt(i)
+        if c == 46 or c == 40 or c == 41 or c == 91 or c == 93 or c == 58 or
+            c == 60 or c == 62 or c == 32 {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+// Mark the dereference nearest to the receiver on its spine. Returns 1 when a
+// dereference was found. "pin" is never weakened to another mode.
+fun linkMarkReceiverSpine(receiver: ParserExpressionNode, mode: String)
+    r: Int {
+
+    var node = receiver
+    var guard = 0
+    while guard < 64 {
+        if isLinkDerefNode(node) {
+            if node.operator != "pin" {
+                node.operator = mode
+            }
+            return 1
+        }
+        if (node.kind == "MemberAccess" or node.kind == "IndexAccess") and
+            node.operands.length() > 0 {
+            node = node.operands[0]
+        } else {
+            return 0
+        }
+        guard = guard + 1
+    }
+    return 0
+}
+
+// ---------------------------------------------------------------------------
+// Pin stack: objects pinned by an enclosing call or for-in loop of the
+// function being lowered. Kind 0 is shared, 1 exclusive.
+// ---------------------------------------------------------------------------
+
+fun linkPinDepth() r: Int {
+    return g_linkPinCount
+}
+
+fun linkPinPush(objPtrReg: String, kind: Int) r: Void {
+    if g_linkPinCount < g_linkPinRegs.length() {
+        g_linkPinRegs[g_linkPinCount] = objPtrReg
+        g_linkPinKinds[g_linkPinCount] = kind
+    } else {
+        g_linkPinRegs.push(objPtrReg)
+        g_linkPinKinds.push(kind)
+    }
+    g_linkPinCount = g_linkPinCount + 1
+}
+
+fun emitLinkReleaseCall(output: StringBuilder, objPtrReg: String, kind: Int)
+    r: Void {
+
+    if kind == 1 {
+        output.append("  call void @seen_link_release_exclusive(ptr " +
+            objPtrReg + ")\n")
+    } else {
+        output.append("  call void @seen_link_release_shared(ptr " +
+            objPtrReg + ")\n")
+    }
+}
+
+// Release and forget every pin taken since `depth` (innermost first).
+fun emitLinkPinReleasesDownTo(output: StringBuilder, depth: Int,
+    blockTerminated: Bool) r: Void {
+
+    while g_linkPinCount > depth and g_linkPinCount > 0 {
+        g_linkPinCount = g_linkPinCount - 1
+        if not blockTerminated {
+            emitLinkReleaseCall(output, g_linkPinRegs[g_linkPinCount],
+                g_linkPinKinds[g_linkPinCount])
+        }
+    }
+}
+
+// A return leaves every enclosing pinned loop: release the pins of the
+// current function without forgetting them (the loop exits still need them).
+fun emitLinkPinReleasesForReturn(output: StringBuilder) r: Void {
+    if g_linkLoweringActive == 0 {
+        return
+    }
+    var i = g_linkPinCount - 1
+    while i >= g_linkPinBase and i >= 0 {
+        emitLinkReleaseCall(output, g_linkPinRegs[i], g_linkPinKinds[i])
+        i = i - 1
+    }
+}
+
+// A function body lowered while another one is in progress (closure,
+// parallel_for body, trait default method) must not release the pins of the
+// function that contains it. Called by the nested-scratch begin and restore.
+fun linkPinNestedBegin() r: Void {
+    if g_linkLoweringActive == 0 {
+        return
+    }
+    if g_linkPinBaseDepth < g_linkPinBaseStack.length() {
+        g_linkPinBaseStack[g_linkPinBaseDepth] = g_linkPinBase
+    } else {
+        g_linkPinBaseStack.push(g_linkPinBase)
+    }
+    g_linkPinBaseDepth = g_linkPinBaseDepth + 1
+    g_linkPinBase = g_linkPinCount
+}
+
+fun linkPinNestedEnd() r: Void {
+    if g_linkLoweringActive == 0 or g_linkPinBaseDepth == 0 {
+        return
+    }
+    g_linkPinCount = g_linkPinBase
+    g_linkPinBaseDepth = g_linkPinBaseDepth - 1
+    g_linkPinBase = g_linkPinBaseStack[g_linkPinBaseDepth]
+}
+
+// ---------------------------------------------------------------------------
+// IR emitters
+// ---------------------------------------------------------------------------
+
+// Declarations of the link runtime, verbatim from the ABI document.
+fun emitLinkRuntimeDecls(output: StringBuilder) r: Void {
+    if g_linkLoweringActive == 0 {
+        return
+    }
+    // No noalias on the allocator: stale links still read the header of a
+    // reused slot through pointers that are not based on the new result.
+    output.append("declare nonnull ptr @seen_link_alloc(i64) nounwind\n")
+    output.append("declare ptr @seen_link_alloc_aligned(i64, i64) nounwind\n")
+    output.append("declare void @seen_link_free(ptr) nounwind\n")
+    output.append("declare i64 @seen_link_make(ptr) nounwind\n")
+    output.append("declare ptr @seen_link_check(i64) nounwind\n")
+    output.append("declare i64 @seen_link_is_alive(i64) nounwind\n")
+    output.append("declare ptr @seen_link_get(i64) nounwind\n")
+    output.append("declare ptr @seen_link_pin_shared(i64) nounwind\n")
+    output.append("declare ptr @seen_link_pin_exclusive(i64) nounwind\n")
+    output.append("declare void @seen_link_object_pin_shared(ptr) nounwind\n")
+    output.append("declare void @seen_link_object_pin_exclusive(ptr) nounwind\n")
+    output.append("declare void @seen_link_release_shared(ptr) nounwind\n")
+    output.append("declare void @seen_link_release_exclusive(ptr) nounwind\n")
+    output.append("declare i64 @seen_link_owner_index(ptr) nounwind\n")
+    output.append("declare void @seen_link_set_owner_index(ptr, i64) nounwind\n")
+    output.append("declare void @seen_link_panic_stale(i64) nounwind noreturn cold\n")
+    output.append("declare void @seen_link_panic_borrowed(ptr, i64) nounwind noreturn cold\n")
+    output.append("declare i64 @seen_link_live_count() nounwind\n")
+    output.append("declare i64 @seen_link_retired_count() nounwind\n")
+    output.append("declare i64 @seen_link_reserved_bytes() nounwind\n")
+    output.append("declare i64 @seen_link_reclaimed_bytes() nounwind\n")
+}
+
+// True when an LLVM struct layout holds a field that needs 16-byte alignment
+// (vectors, 128-bit integers and long doubles). Link objects are 8-aligned by
+// default (ABI v2); such classes use seen_link_alloc_aligned(size, 16).
+fun linkLayoutNeeds16ByteAlignment(layout: String) r: Bool {
+    return layout.contains("x float>") or layout.contains("x double>") or
+        layout.contains("x i8>") or layout.contains("x i16>") or
+        layout.contains("x i32>") or layout.contains("x i64>") or
+        layout.contains("x i1>") or layout.contains("i128") or
+        layout.contains("fp128") or layout.contains("x86_fp80")
+}
+
+// Allocation of a @linkable object: link allocator, then the same zero fill
+// the pool path gets. Returns the object pointer register.
+fun emitLinkableAllocation(output: StringBuilder, regBox: Array<Int>,
+    structSize: Int, layout: String) r: String {
+
+    var size = structSize
+    if size < 8 {
+        size = 8
+    }
+    let allocReg = getNextRegFn(regBox)
+    if linkLayoutNeeds16ByteAlignment(layout) {
+        output.append("  " + allocReg +
+            " = call ptr @seen_link_alloc_aligned(i64 " + size.toString() +
+            ", i64 16)\n")
+    } else {
+        output.append("  " + allocReg + " = call ptr @seen_link_alloc(i64 " +
+            size.toString() + ")\n")
+    }
+    output.append("  call void @llvm.memset.p0.i64(ptr " + allocReg +
+        ", i8 0, i64 " + size.toString() + ", i1 false)\n")
+    return allocReg
+}
+
+// Free of a @linkable object held as an i64 handle. The runtime panics
+// link.borrowed when the object is pinned and bumps the generation.
+fun emitLinkableFree(output: StringBuilder, regBox: Array<Int>,
+    handleReg: String) r: Void {
+
+    let ptrReg = getNextRegFn(regBox)
+    output.append("  " + ptrReg + " = inttoptr i64 " + handleReg +
+        " to ptr\n")
+    output.append("  call void @seen_link_free(ptr " + ptrReg + ")\n")
+}
+
+// link(x) for an object whose static type is a @linkable class: read the
+// generation from the header and pack it above the address.
+fun emitLinkMakeInline(output: StringBuilder, regBox: Array<Int>,
+    blockBox: Array<Int>, handleReg: String) r: String {
+
+    let nonNullLabel = getNextBlockFn(blockBox)
+    let doneLabel = getNextBlockFn(blockBox)
+    let entryLabel = getNextBlockFn(blockBox)
+    output.append("  br label %" + entryLabel + "\n")
+    output.append(entryLabel + ":\n")
+    let isNullReg = getNextRegFn(regBox)
+    output.append("  " + isNullReg + " = icmp eq i64 " + handleReg + ", 0\n")
+    output.append("  br i1 " + isNullReg + ", label %" + doneLabel +
+        ", label %" + nonNullLabel + "\n")
+    output.append(nonNullLabel + ":\n")
+    let objReg = getNextRegFn(regBox)
+    output.append("  " + objReg + " = inttoptr i64 " + handleReg + " to ptr\n")
+    let hdrReg = getNextRegFn(regBox)
+    output.append("  " + hdrReg + " = getelementptr inbounds i8, ptr " +
+        objReg + ", i64 -8\n")
+    let genReg = getNextRegFn(regBox)
+    output.append("  " + genReg + " = load i16, ptr " + hdrReg +
+        ", align 8\n")
+    let gen64Reg = getNextRegFn(regBox)
+    output.append("  " + gen64Reg + " = zext i16 " + genReg + " to i64\n")
+    let hiReg = getNextRegFn(regBox)
+    output.append("  " + hiReg + " = shl i64 " + gen64Reg + ", 48\n")
+    let packedReg = getNextRegFn(regBox)
+    output.append("  " + packedReg + " = or i64 " + hiReg + ", " + handleReg +
+        "\n")
+    output.append("  br label %" + doneLabel + "\n")
+    output.append(doneLabel + ":\n")
+    let resultReg = getNextRegFn(regBox)
+    output.append("  " + resultReg + " = phi i64 [ 0, %" + entryLabel +
+        " ], [ " + packedReg + ", %" + nonNullLabel + " ]\n")
+    return resultReg
+}
+
+// link(x) when the static type is not known to be @linkable (a generic
+// parameter): the runtime validates the object and aborts on a non-link one.
+fun emitLinkMakeChecked(output: StringBuilder, regBox: Array<Int>,
+    handleReg: String) r: String {
+
+    let objReg = getNextRegFn(regBox)
+    output.append("  " + objReg + " = inttoptr i64 " + handleReg + " to ptr\n")
+    let resultReg = getNextRegFn(regBox)
+    output.append("  " + resultReg + " = call i64 @seen_link_make(ptr " +
+        objReg + ")\n")
+    return resultReg
+}
+
+// l.isAlive(): never panics; false for the null link.
+fun emitLinkIsAlive(output: StringBuilder, regBox: Array<Int>,
+    linkReg: String) r: String {
+
+    let aliveReg = getNextRegFn(regBox)
+    output.append("  " + aliveReg + " = call i64 @seen_link_is_alive(i64 " +
+        linkReg + ")\n")
+    let boolReg = getNextRegFn(regBox)
+    output.append("  " + boolReg + " = icmp ne i64 " + aliveReg + ", 0\n")
+    return boolReg
+}
+
+// The instant check (L3): unpack, null test, one generation load and compare,
+// cold call to the runtime panic. `mode` is "" (check only), "pin" (shared
+// pin, pushed on the pin stack for the caller to release) or "excl" (the
+// target must not be borrowed). Returns the object handle as an i64 register.
+fun emitLinkCheckedAccess(output: StringBuilder, regBox: Array<Int>,
+    blockBox: Array<Int>, linkReg: String, mode: String) r: String {
+
+    let staleLabel = getNextBlockFn(blockBox)
+    let headerLabel = getNextBlockFn(blockBox)
+    let liveLabel = getNextBlockFn(blockBox)
+
+    let addrReg = getNextRegFn(regBox)
+    output.append("  " + addrReg + " = and i64 " + linkReg +
+        ", 281474976710655\n")
+    let gen64Reg = getNextRegFn(regBox)
+    output.append("  " + gen64Reg + " = lshr i64 " + linkReg + ", 48\n")
+    let genReg = getNextRegFn(regBox)
+    output.append("  " + genReg + " = trunc i64 " + gen64Reg + " to i16\n")
+    let objReg = getNextRegFn(regBox)
+    output.append("  " + objReg + " = inttoptr i64 " + addrReg + " to ptr\n")
+    // Null test on the whole link, not the masked address: equivalent for
+    // every link safe code can make (null is 0; a live object has a nonzero
+    // address and a generation in 1..0xFFFE), and it folds with an
+    // enclosing `l != null` test.
+    let isNullReg = getNextRegFn(regBox)
+    output.append("  " + isNullReg + " = icmp eq i64 " + linkReg + ", 0\n")
+    output.append("  br i1 " + isNullReg + ", label %" + staleLabel +
+        ", label %" + headerLabel + "\n")
+    output.append(headerLabel + ":\n")
+    let hdrReg = getNextRegFn(regBox)
+    output.append("  " + hdrReg + " = getelementptr inbounds i8, ptr " +
+        objReg + ", i64 -8\n")
+    let curReg = getNextRegFn(regBox)
+    output.append("  " + curReg + " = load i16, ptr " + hdrReg +
+        ", align 8\n")
+    let okReg = getNextRegFn(regBox)
+    output.append("  " + okReg + " = icmp eq i16 " + curReg + ", " + genReg +
+        "\n")
+    output.append("  br i1 " + okReg + ", label %" + liveLabel + ", label %" +
+        staleLabel + "\n")
+    output.append(staleLabel + ":\n")
+    output.append("  call void @seen_link_panic_stale(i64 " + linkReg + ")\n")
+    output.append("  unreachable\n")
+    output.append(liveLabel + ":\n")
+
+    if mode == "pin" {
+        output.append("  call void @seen_link_object_pin_shared(ptr " +
+            objReg + ")\n")
+        linkPinPush(objReg, 0)
+    }
+    if mode == "excl" {
+        let borrowedLabel = getNextBlockFn(blockBox)
+        let freeLabel = getNextBlockFn(blockBox)
+        let pinsPtrReg = getNextRegFn(regBox)
+        output.append("  " + pinsPtrReg +
+            " = getelementptr inbounds i8, ptr " + objReg + ", i64 -6\n")
+        let pinsReg = getNextRegFn(regBox)
+        output.append("  " + pinsReg + " = load i16, ptr " + pinsPtrReg +
+            ", align 2\n")
+        let heldReg = getNextRegFn(regBox)
+        output.append("  " + heldReg + " = icmp ne i16 " + pinsReg + ", 0\n")
+        output.append("  br i1 " + heldReg + ", label %" + borrowedLabel +
+            ", label %" + freeLabel + "\n")
+        output.append(borrowedLabel + ":\n")
+        output.append("  call void @seen_link_panic_borrowed(ptr " + objReg +
+            ", i64 1)\n")
+        output.append("  unreachable\n")
+        output.append(freeLabel + ":\n")
+    }
+    return addrReg
 }
 
 // Emit the generation check for one access through a link and return the
 // register holding the object handle (L3 instant check).
-// Stub: emits nothing and returns the link register.
-fun emitLinkCheckedHandle(output: StringBuilder, linkReg: String)
-    r: String {
+fun emitLinkCheckedHandle(output: StringBuilder, regBox: Array<Int>,
+    blockBox: Array<Int>, linkReg: String) r: String {
 
-    return linkReg
+    return emitLinkCheckedAccess(output, regBox, blockBox, linkReg, "")
 }
 
-// Emit a shared (exclusive == false) or exclusive pin of the object for a
-// scoped borrow through a link (L3). Stub: emits nothing.
-fun emitLinkPin(output: StringBuilder, linkReg: String, exclusive: Bool)
-    r: Void {
+// Emit a shared pin of the object for a scoped borrow through a link (L3).
+// The pin is recorded on the pin stack; emitLinkPinReleasesDownTo releases
+// it. Exclusive scoped pins need receiver conventions (work item P) and are
+// lowered as the unborrowed-target check until then.
+fun emitLinkPin(output: StringBuilder, regBox: Array<Int>,
+    blockBox: Array<Int>, linkReg: String, exclusive: Bool) r: String {
 
-    return
+    if exclusive {
+        return emitLinkCheckedAccess(output, regBox, blockBox, linkReg,
+            "excl")
+    }
+    return emitLinkCheckedAccess(output, regBox, blockBox, linkReg, "pin")
 }
 
-// Emit the release that matches emitLinkPin on one exit edge.
-// Stub: emits nothing.
-fun emitLinkRelease(output: StringBuilder, linkReg: String, exclusive: Bool)
-    r: Void {
-
-    return
+// Emit the release that matches the innermost emitLinkPin on one exit edge.
+fun emitLinkRelease(output: StringBuilder, depth: Int) r: Void {
+    emitLinkPinReleasesDownTo(output, depth, false)
 }

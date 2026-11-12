@@ -39,7 +39,7 @@ fun timestampUnchanged(borrow sample: GpuVulkanTimestampSample) r: Void {
 fun timestampSentinel(borrow sample: GpuVulkanTimestampSample) r: Void {
     sample.startTicks = 17 as UInt64; sample.endTicks = 23 as UInt64; sample.elapsedTicks = 6 as UInt64; sample.elapsedNanoseconds = 12.0; sample.ready = true
 }
-fun timestampArithmetic() r: Void {
+fun timestampArithmetic() r: Void { unsafe {
     if gpuVkTimestampElapsed(0 as UInt64, 0 as UInt64, 1) != (0 as UInt64) or gpuVkTimestampElapsed(1 as UInt64, 0 as UInt64, 1) != (1 as UInt64) { abort("one-bit timestamp wrap differs") }
     if gpuVkTimestampElapsed(250 as UInt64, 3 as UInt64, 8) != (9 as UInt64) or gpuVkTimestampElapsed(506 as UInt64, 259 as UInt64, 8) != (9 as UInt64) { abort("timestamp low-bit masking or wrap differs") }
     if gpuVkTimestampElapsed(9223372036854775806 as UInt64, 1 as UInt64, 63) != (3 as UInt64) { abort("63-bit timestamp wrap differs") }
@@ -50,8 +50,8 @@ fun timestampArithmetic() r: Void {
     let abi = VulkanTimestampPoolInfo{sType: 11 as UInt32, pNext: null as *Void, flags: 0 as UInt32, queryType: 2 as UInt32, queryCount: 2 as UInt32, pipelineStatistics: 0 as UInt32}
     let words = (&abi) as *UInt32; let pointers = (&abi) as *UInt64
     if words[0] != (11 as UInt32) or pointers[1] != (0 as UInt64) or words[4] != (0 as UInt32) or words[5] != (2 as UInt32) or words[6] != (2 as UInt32) or words[7] != (0 as UInt32) { abort("Seen query pool info differs from SDK ABI") }
-}
-fun main() r: Int {
+} }
+fun main() r: Int { unsafe {
     let baseline = seen_memory_used_bytes(); let atomics = seen_sync_live_atomics(); timestampArithmetic()
     let arguments = args()
     if arguments.length() != 2 and arguments.length() != 3 { abort("timestamp fixture requires software-reference or rtx4090, optional --faults") }
@@ -177,4 +177,4 @@ fun main() r: Int {
     if seen_memory_used_bytes() != baseline or seen_sync_live_atomics() != atomics { abort("timestamp lifecycle retained Seen owners") }
     println("PASS: GPU-006F native timestamp period width exact wrap nonblocking availability reusable queries cancellation and cold cleanup")
     return 0
-}
+} }

@@ -1,11 +1,15 @@
 // Sieve of Eratosthenes Benchmark
-// Faithful port of benchmarks/production/02_sieve.seen
-// Same algorithm: basic sieve with Vec<i64> flags, limit=100000
-
-use std::time::Instant;
+// Port of the Seen reference benchmarks/production/02_sieve.seen.
+// Parameters: limit = 10,000,000, 10 repetitions. Flags are 64-bit integers
+// (Vec<i64>, matching Seen's Array<Int>); primes are pushed to a growable
+// Vec<i64> that starts empty; both arrays are freed every repetition.
+// checksum += prime count + prime sum per repetition.
+// Protocol: the workload runs exactly once and prints one `Checksum:` line;
+// the external runner measures process wall time and peak RSS.
+// Differences from Seen: none.
 
 fn sieve_of_eratosthenes(limit: usize) -> Vec<i64> {
-    let mut is_prime = vec![1i64; limit + 1];
+    let mut is_prime: Vec<i64> = vec![1; limit + 1];
 
     is_prime[0] = 0;
     is_prime[1] = 0;
@@ -22,7 +26,7 @@ fn sieve_of_eratosthenes(limit: usize) -> Vec<i64> {
         p += 1;
     }
 
-    let mut primes = Vec::new();
+    let mut primes: Vec<i64> = Vec::new();
     for idx in 2..=limit {
         if is_prime[idx] != 0 {
             primes.push(idx as i64);
@@ -30,44 +34,25 @@ fn sieve_of_eratosthenes(limit: usize) -> Vec<i64> {
     }
 
     primes
+    // is_prime is freed here (Seen: is_prime.free())
 }
 
 fn compute_checksum(primes: &[i64]) -> i64 {
-    primes.iter().sum()
+    let mut sum = 0;
+    for &p in primes {
+        sum += p;
+    }
+    sum
 }
 
 fn main() {
-    let limit = 10000000;
-
-    println!("Sieve of Eratosthenes Benchmark");
-    println!("Finding primes up to: {}", limit);
-
-    let warmup_runs = 3;
-    println!("Warming up ({} runs)...", warmup_runs);
-    for _ in 0..warmup_runs {
-        let _ = sieve_of_eratosthenes(limit);
-    }
-
-    println!("Running measured iterations...");
-    let iterations = 5;
-    let mut min_time = f64::MAX;
-    let mut result_primes = Vec::new();
-
-    for _ in 0..iterations {
-        let start = Instant::now();
+    let limit = 10_000_000;
+    let reps = 10;
+    let mut checksum: i64 = 0;
+    for _ in 0..reps {
         let primes = sieve_of_eratosthenes(limit);
-        let elapsed = start.elapsed().as_secs_f64() * 1000.0;
-
-        if elapsed < min_time {
-            min_time = elapsed;
-            result_primes = primes;
-        }
+        checksum += primes.len() as i64 + compute_checksum(&primes);
+        // primes is freed at the end of each repetition (Seen: primes.free())
     }
-
-    let prime_count = result_primes.len();
-    let checksum = compute_checksum(&result_primes);
-
-    println!("Prime count: {}", prime_count);
     println!("Checksum: {}", checksum);
-    println!("Min time: {:.9} ms", min_time);
 }

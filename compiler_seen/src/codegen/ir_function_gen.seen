@@ -6,7 +6,7 @@ Literal, signature, intrinsic, and dead-store helpers live in focused modules.
 
 import parser.real_parser.{FunctionNode}
 import simd.ir_types.{simdTargetFeatures}
-import codegen.ir_optimization.{getNextRegFn}
+import codegen.ir_optimization.{getNextRegFn, setFpFastFunctionImpl}
 import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
 import codegen.ir_method_receiver.{getDeclaredFunctionNameImpl}
 import codegen.ir_trait_registry.{appendTraitImplEntryImpl, autoRegisterTraitImplsImpl}
@@ -311,6 +311,12 @@ fun prepareFunctionAttributesImpl(output: StringBuilder, fn: FunctionNode,
     ensureFunctionStringBoxValue(specializationNamesBox)
     ensureFunctionIntBoxValue(specializationCountBox)
 
+    // Floating point is strict IEEE 754 unless the function opts in.
+    if hasFunctionDecoratorGenImpl(fn, "fast_math") {
+        setFpFastFunctionImpl(1)
+    } else {
+        setFpFastFunctionImpl(0)
+    }
     var funcAttrs = ""
     if fn.isInline {
         funcAttrs = " alwaysinline"

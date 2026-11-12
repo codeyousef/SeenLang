@@ -1,0 +1,161 @@
+///
+steady_state (Seen) - does RSS stay flat in a long-running bounded cache?
+
+Workload (identical in the Seen, Rust, C++ and Zig versions):
+  * a cache of at most CAP = 100,000 entries: hash map key -> small heap
+    object (3 x 64-bit fields), plus a ring buffer of keys for FIFO eviction;
+  * ROUNDS = 50 rounds of PER_ROUND = 200,000 steps (10,000,000 in total).
+    Each step: if the cache is full, evict the oldest key (remove from the
+    map, fold and free its object); insert a new unique key with a freshly
+    allocated object; look up one pseudo-random live key and fold its value;
+  * RSS is sampled after every round: rss_round_NN_kb is printed for rounds
+    1, 5, 10, ..., 50 and rss_steady_min_kb / rss_steady_max_kb cover rounds
+    26..50 (the second half);
+  * finally every entry is removed and freed and the map is destroyed
+    (rss_after_free_kb).
+
+Seen facilities used: the built-in `HashMap<Int, Entry>(capacityHint)` (runtime
+open-addressing table, linear probing with tombstones), `class Entry`
+instances from the runtime pool allocator released with `entry.free()`, and
+an `Array<Int>` ring. Looking up / removing a class value uses
+getOrDefault / removeOrDefault with one shared sentinel object.
+`map.free()` only releases the map header (the runtime has no destructor for
+the table storage). RSS is read from /proc/self/statm through libc FFI.
+///
+
+extern fun open(path: Int, flags: Int) r: Int
+extern fun read(fd: Int, buf: Int, n: Int) r: Int
+extern fun close(fd: Int) r: Int
+extern fun calloc(n: Int, sz: Int) r: Int
+
+class Entry {
+    var key: Int
+    var x: Int
+    var y: Int
+}
+
+class Prime {
+    var v: Int
+}
+
+// Resident set size in kB: second field of /proc/self/statm times 4 (4 kB pages).
+fun rssKb(path: Int, buf: Int) r: Int {
+    let fd = open(path, 0)
+    if fd < 0 {
+        return 0 - 1
+    }
+    let n = read(fd, buf, 255)
+    close(fd)
+    var pages = 0
+    unsafe {
+        var i = 0
+        while i < n and (ptr_deref_i8(buf + i) as Int) != 32 {
+            i = i + 1
+        }
+        i = i + 1
+        while i < n {
+            let ch = ptr_deref_i8(buf + i) as Int
+            if ch < 48 or ch > 57 {
+                i = n
+            } else {
+                pages = pages * 10 + (ch - 48)
+                i = i + 1
+            }
+        }
+    }
+    return pages * 4
+}
+
+fun main() {
+    let statmPath = str_to_cstr("/proc/self/statm")
+    let statmBuf = calloc(1, 256)
+    let cap = 100000
+    let rounds = 50
+    let perRound = 200000
+    let modulus = 1000000007
+
+    // Prime the allocator: allocate and free one small heap object before
+    // anything is measured. glibc 2.44 malloc does not trim the heap after a
+    // mass free when the process had never called free() before the structure
+    // was built; every real program has, so all four versions do this
+    // (README.md, "Allocator priming").
+    let prime = Prime { v: 0 }
+    prime.free()
+
+    println("Metric rss_before_kb: " + rssKb(statmPath, statmBuf).toString())
+
+    var map = HashMap<Int, Entry>(cap)
+    let ring = Array<Int>(cap, 0)
+    let sentinel = Entry { key: 0, x: 0, y: 0 }
+    var head = 0
+    var count = 0
+    var rng = 42
+    var checksum = 0
+    var g = 0
+    var steadyMin = 0
+    var steadyMax = 0
+
+    var round = 1
+    while round <= rounds {
+        var s = 0
+        while s < perRound {
+            rng = (rng * 48271) % 2147483647
+            let key = (g * 2654435761) % 1099511627776 + 1
+            if count == cap {
+                let old = map.removeOrDefault(ring[head], sentinel)
+                checksum = (checksum * 31 + old.x + old.y) % modulus
+                old.free()
+            } else {
+                count = count + 1
+            }
+            map.insert(key, Entry { key: key, x: rng % 1000003, y: g % 1000 })
+            ring[head] = key
+            head = head + 1
+            if head == cap {
+                head = 0
+            }
+            let probe = ring[rng % cap]
+            if probe != 0 {
+                let hit = map.getOrDefault(probe, sentinel)
+                checksum = (checksum + hit.x) % modulus
+            }
+            g = g + 1
+            s = s + 1
+        }
+        let rss = rssKb(statmPath, statmBuf)
+        if round == 1 or round % 5 == 0 {
+            if round < 10 {
+                println("Metric rss_round_0" + round.toString() + "_kb: " + rss.toString())
+            } else {
+                println("Metric rss_round_" + round.toString() + "_kb: " + rss.toString())
+            }
+        }
+        if round > rounds / 2 {
+            if steadyMin == 0 or rss < steadyMin {
+                steadyMin = rss
+            }
+            if rss > steadyMax {
+                steadyMax = rss
+            }
+        }
+        round = round + 1
+    }
+    println("Metric rss_steady_min_kb: " + steadyMin.toString())
+    println("Metric rss_steady_max_kb: " + steadyMax.toString())
+
+    var i = 0
+    while i < cap {
+        let key = ring[i]
+        if key != 0 {
+            let old = map.removeOrDefault(key, sentinel)
+            checksum = (checksum * 31 + old.x + old.y) % modulus
+            old.free()
+        }
+        i = i + 1
+    }
+    map.free()
+    ring.free()
+    sentinel.free()
+    println("Metric rss_after_free_kb: " + rssKb(statmPath, statmBuf).toString())
+    println("Checksum: " + checksum.toString())
+}

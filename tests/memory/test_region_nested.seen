@@ -1,0 +1,133 @@
+// Nested regions (FEL-3120): an inner region is released on its own while
+// the outer one stays alive, an inner object may point at an outer-region
+// object, and Copy values leave both regions freely.
+
+@nondeterministic
+extern fun seen_memory_used_bytes() r: Int
+@nondeterministic
+extern fun seen_region_scope_depth() r: Int
+
+// Extern calls need unsafe (design 3.10); these wrappers keep the test
+// bodies readable until the standard library exposes safe accessors.
+fun usedBytes() r: Int {
+    var value = 0
+    unsafe {
+        value = seen_memory_used_bytes()
+    }
+    return value
+}
+fun regionDepth() r: Int {
+    var value = 0
+    unsafe {
+        value = seen_region_scope_depth()
+    }
+    return value
+}
+
+class Leaf {
+    var weight: Int
+    var label: String
+}
+
+class Branch {
+    var leaf: Leaf
+    var extra: Array<Int>
+}
+
+class Report {
+    var outerDepth: Int
+    var innerDepth: Int
+    var afterInnerDepth: Int
+    var innerReleased: Int
+}
+
+// Outer objects are read-only inside a region, so the measurements are kept
+// in Copy locals and stored in the report after the outer region ends.
+fun run(rounds: Int, report: Report) r: Int {
+    var total = 0
+    var outerDepth = 0
+    var innerDepth = 0
+    var afterInnerDepth = 0
+    var innerReleased = 0
+    region outer {
+        let trunk = Leaf{weight: 1000, label: "trunk"}
+        let kept = Array<Leaf>()
+        kept.push(trunk)
+        outerDepth = regionDepth()
+        var round = 0
+        while round < rounds {
+            let beforeInner = usedBytes()
+            var innerBytes = 0
+            region inner {
+                // An inner-region object may reference an outer-region one:
+                // the inner region ends first.
+                let branch = Branch{leaf: trunk, extra: Array<Int>()}
+                var k = 0
+                while k < 200 {
+                    branch.extra.push(k)
+                    k = k + 1
+                }
+                total = total + branch.leaf.weight + branch.extra.length()
+                innerDepth = regionDepth()
+                innerBytes = usedBytes() - beforeInner
+            }
+            afterInnerDepth = regionDepth()
+            if innerBytes > 0 and usedBytes() == beforeInner {
+                innerReleased = innerReleased + 1
+            }
+            round = round + 1
+        }
+        // The outer region still holds its own objects.
+        total = total + kept[0].weight
+    }
+    report.outerDepth = outerDepth
+    report.innerDepth = innerDepth
+    report.afterInnerDepth = afterInnerDepth
+    report.innerReleased = innerReleased
+    return total
+}
+
+fun main() r: Int {
+    let warm = Report{outerDepth: 0, innerDepth: 0, afterInnerDepth: 0, innerReleased: 0}
+    run(2, warm)
+    let report = Report{outerDepth: 0, innerDepth: 0, afterInnerDepth: 0, innerReleased: 0}
+    let before = usedBytes()
+    let total = run(10, report)
+    let after = usedBytes()
+    let outerDepth = report.outerDepth
+    let innerDepth = report.innerDepth
+    let afterInnerDepth = report.afterInnerDepth
+    let innerReleased = report.innerReleased
+    warm.free()
+    report.free()
+    if total != 10 * 1200 + 1000 {
+        println("FAIL: total " + total.toString())
+        return 1
+    }
+    if regionDepth() != 0 {
+        println("FAIL: a region is still open")
+        return 1
+    }
+    if outerDepth == 0 {
+        println("UNROUTED: region block ran without allocation routing")
+        return 0
+    }
+    if outerDepth != 1 or innerDepth != 2 or afterInnerDepth != 1 {
+        println("FAIL: region depths " + outerDepth.toString() + " " +
+            innerDepth.toString() + " " + afterInnerDepth.toString())
+        return 1
+    }
+    if innerReleased != 10 {
+        println("FAIL: inner region released its memory in " +
+            innerReleased.toString() + " of 10 rounds")
+        return 1
+    }
+    if after != before {
+        println("FAIL: nested regions kept memory: before " + before.toString() +
+            " after " + after.toString())
+        return 1
+    }
+    println("ROUTED: inner regions released 10 times inside one outer region")
+    println("PASS: nested regions release independently")
+    return 0
+}

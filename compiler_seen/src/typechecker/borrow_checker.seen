@@ -54,6 +54,9 @@ import typechecker.ownership_rules.{functionTypeIsFunction}
 import typechecker.ownership_rules.{functionTypeParameterConvention}
 import typechecker.ownership_rules.{functionValueConventionFits}
 import typechecker.ownership_rules.{functionTypeDisplay}
+import typechecker.ownership_rules.{disjointnessCheckNeeded}
+import typechecker.ownership_rules.{builtinMethodReturnsBorrow}
+import typechecker.ownership_rules.{DisjointBindingCheck, disjointBindingChecks}
 import typechecker.ownership_rules.{placePathOf, placeRoot}
 import typechecker.local_types.{localParameterSpelling}
 import typechecker.safety_mode.{moduleSafetyLevel}
@@ -99,6 +102,12 @@ class BorrowCallee {
     var returnType: String
     // Declared parameter type spellings, where known.
     var parameterTypes: Array<String>
+    // True when the result is a non-owning view (StringBuilder.view()): a
+    // borrow of the receiver even though its type is a value type.
+    var viewResult: Bool
+    // 1 where the parameter is written `ref` in a module-local declaration:
+    // what code generation reads to emit the rule A4 check.
+    var declaredRef: Array<Int>
     // Canonical name of a declared callee ("" otherwise) and the words
     // written in its signature ("" where none was written). Convention
     // inference turns an unwritten slot into an edge to the callee.
@@ -120,11 +129,13 @@ class BorrowCallee {
             result: "",
             returnType: "",
             parameterTypes: Array<String>(),
+            declaredRef: Array<Int>(),
             canonical: "",
             declaredReceiver: "",
             declaredParameters: Array<String>(),
             declaredResult: "",
-            slotOffset: 0
+            slotOffset: 0,
+            viewResult: false
         }
     }
 
@@ -187,6 +198,9 @@ class BorrowCheck {
     // Function type a named function used as a value must fit, or "" for
     // a context that gives none (then every parameter must borrow).
     var expectedFunctionType: String
+    // Rule A4 checks code generation emits for two live `ref` bindings in
+    // the current function (ownership_rules.disjointBindingChecks).
+    var bindingChecks: Array<DisjointBindingCheck>
     // Root tokens written while a closure body is evaluated inline.
     var writeLog: Array<String>
     var writeLogDepth: Int
@@ -260,6 +274,7 @@ class BorrowCheck {
             regionDepth: 0,
             creatingExclusive: false,
             expectedFunctionType: "",
+            bindingChecks: Array<DisjointBindingCheck>(),
             writeLog: Array<String>(),
             writeLogDepth: 0,
             shadowSerial: 0,
@@ -302,12 +317,15 @@ fun bcFlagLoopVariable() r: Int { return 4 }
 fun bcFlagReceiver() r: Int { return 8 }
 fun bcFlagInitialised() r: Int { return 16 }
 
-// The runtime `i != j` check of rule A4 is not lowered yet. Until code
-// generation consumes the requests, two exclusive element borrows whose
-// indices cannot be proved distinct are rejected instead of accepted.
-// Flip this when the check is emitted (panic `borrow.overlap`).
+// Rule A4 at run time. Code generation emits `if i == j { panic
+// borrow.overlap }` before a direct call to a module-local function whose
+// two parameters are declared `ref` and whose arguments are elements of one
+// array (ownership_rules.disjointnessCheckNeeded == 2). Exactly those pairs
+// are accepted; every other pair of element borrows whose indexes cannot be
+// proved different is still rejected (two live `ref` bindings, method
+// calls, calls into other modules).
 fun borrowDisjointnessLoweringAvailable() r: Bool {
-    return false
+    return true
 }
 
 // ---------------------------------------------------------------------------
@@ -1522,9 +1540,10 @@ fun bcConflictHelp(bc: BorrowCheck, loan: Int, mode: Int) r: String {
     }
     if bc.creatingExclusive and bc.lExclusive[loan] == 1 {
         return "the two exclusive borrows may be the same element: use " +
-            "indices that differ by a constant (`i` and `i + 1`) or two " +
-            "literals; a runtime `i != j` check for this case is planned " +
-            "but not generated yet"
+            "indexes that differ by a constant (`i` and `i + 1`) or two " +
+            "literals, or pass both elements to one function with two " +
+            "`ref` parameters, where the program checks `i != j` when " +
+            "it runs"
     }
     let holder = bc.lHolder[loan]
     var holderName = "the borrow"
@@ -1581,6 +1600,28 @@ fun bcReportConflict(bc: BorrowCheck, place: String, mode: Int,
         bc.currentColumn)
 }
 
+// True when code generation checks this binding pair at run time: the
+// conflicting loan is the direct loan of an earlier `ref x = xs[i]` that
+// disjointBindingChecks lists for the current statement.
+fun bcBindingPairChecked(bc: BorrowCheck, loan: Int) r: Bool {
+    let holder = bc.lHolder[loan]
+    if holder < 0 or holder >= bc.bLines.length() { return false }
+    var k = 0
+    while k < bc.bindingChecks.length() {
+        let check = bc.bindingChecks[k]
+        if check.line == bc.currentLine and check.column == bc.currentColumn and
+            check.firstLine == bc.bLines[holder] and
+            check.firstColumn == bc.bColumns[holder] and
+            bc.lLines[loan] == bc.bLines[holder] and
+            bc.lColumns[loan] == bc.bColumns[holder] {
+
+            return true
+        }
+        k = k + 1
+    }
+    return false
+}
+
 // Test one access against rule A3 (immutability) and rule A1 (live loans).
 // skipCall is the serial of the call whose own argument loans must not be
 // tested (rule A2 reports those as an overlap instead).
@@ -1630,12 +1671,13 @@ fun bcAccess(bc: BorrowCheck, place: String, mode: Int, action: String,
         }
         if applies and not bcLoanLive(bc, loan) { applies = false }
         if applies and overlap == 2 and bc.creatingExclusive and
-            bc.lExclusive[loan] == 1 and bc.lKind[loan] == 0 {
+            bc.lExclusive[loan] == 1 and bc.lKind[loan] == 0 and
+            bcBindingPairChecked(bc, loan) {
 
-            // Rule A4: two exclusive element borrows whose indices cannot
-            // be told apart are settled by one runtime `i != j` check.
+            // Rule A4 for two live `ref` bindings: the program checks
+            // `i != j` here; keep looking for any other conflict.
             bcRequestDisjointness(bc, bc.lPaths[loan], place)
-            if borrowDisjointnessLoweringAvailable() { applies = false }
+            applies = false
         }
         if applies {
             bcReportConflict(bc, place, mode, action, useText, loan)
@@ -1706,6 +1748,13 @@ fun bcCalleeFromFunction(bc: BorrowCheck, function: FunctionNode,
             callee.parameters.push(bcEffective(bc, canonical, i,
                 parameterConvention(parameter)))
             callee.parameterTypes.push(parameter.paramType.typeName)
+            // `ref` written or inferred, as code generation marks it
+            // (ir_decl_items.registerFunctionBorrowMetadataIntoStateImpl).
+            if callee.parameters[callee.parameters.length() - 1] == "ref" {
+                callee.declaredRef.push(1)
+            } else {
+                callee.declaredRef.push(0)
+            }
         }
         i = i + 1
     }
@@ -1774,6 +1823,8 @@ fun bcCalleeFromRegistry(bc: BorrowCheck, qualified: String,
             copy.declaredParameters = hit.declaredParameters
             copy.declaredResult = hit.declaredResult
             copy.slotOffset = hit.slotOffset
+            copy.declaredRef = hit.declaredRef
+            copy.viewResult = hit.viewResult
             return copy
         }
         cached = cached + 1
@@ -1814,6 +1865,13 @@ fun bcCalleeFromRegistryUncached(bc: BorrowCheck, qualified: String,
         callee.declaredParameters.push(declared)
         callee.parameters.push(bcEffective(bc, canonical, i, declared))
         callee.parameterTypes.push(localParameterSpelling(typeList, i))
+        // `ref` written or inferred, which code generation marks from the
+        // same declaration in its module.
+        if callee.parameters[callee.parameters.length() - 1] == "ref" {
+            callee.declaredRef.push(1)
+        } else {
+            callee.declaredRef.push(0)
+        }
         i = i + 1
     }
     callee.fallbackParameter = "borrow"
@@ -1874,7 +1932,8 @@ fun bcBuiltinMethodMutates(method: String) r: Bool {
         method == "appendLine" or method == "sortBy" or method == "dedup" or
         method == "retain" or method == "shrink" or method == "prepend" or
         method == "setLength" or method == "increment" or
-        method == "decrement" or method == "write" or method == "writeLine"
+        method == "decrement" or method == "write" or method == "writeLine" or
+        method == "setByteAt" or method == "shrinkToFit"
 }
 
 // Built-in methods that keep their arguments inside the receiver.
@@ -1884,15 +1943,6 @@ fun bcBuiltinMethodStores(method: String) r: Bool {
         method == "unshift" or method == "pushFront" or
         method == "pushBack" or method == "addFirst" or
         method == "addLast" or method == "prepend"
-}
-
-// Built-in accessors hand out the element itself, not a copy: for an owned
-// element type their result is a borrow of the receiver. Until the
-// standard library declares `r: borrow T` on them (work item M).
-fun bcBuiltinMethodReturnsBorrow(method: String) r: Bool {
-    return method == "get" or method == "first" or method == "last" or
-        method == "at" or method == "peek" or method == "getOrNull" or
-        method == "front" or method == "back" or method == "top"
 }
 
 // Methods that only read, used when the receiver's type is unresolved.
@@ -1953,15 +2003,36 @@ fun bcBuiltinCallee(bc: BorrowCheck, receiverType: String, method: String,
     if bcBuiltinMethodStores(method) and not immutableValue {
         callee.fallbackParameter = "own"
     }
-    if bcBuiltinMethodReturnsBorrow(method) and not immutableValue {
+    if builtinMethodReturnsBorrow(method) and not immutableValue {
         callee.result = "borrow"
     }
     callee.returnType = bcBuiltinMethodReturnType(receiverType, method)
     return callee
 }
 
+// Methods whose result is a non-owning String view of the receiver's buffer
+// (safety/values: StringBuilder.view(), header INT64_MIN + 2). The view
+// borrows the receiver: it cannot outlive it, cannot be stored or
+// returned, and the receiver cannot change while the view is live.
+fun bcMethodReturnsView(receiverType: String, method: String) r: Bool {
+    return bcTypeBase(receiverType) == "StringBuilder" and method == "view"
+}
+
 fun bcResolveMethod(bc: BorrowCheck, receiverType: String, method: String,
     argumentCount: Int, display: String) r: BorrowCallee {
+
+    let resolved = bcResolveMethodPlain(bc, receiverType, method,
+        argumentCount, display)
+    if bcMethodReturnsView(receiverType, method) {
+        resolved.result = "borrow"
+        resolved.viewResult = true
+        if resolved.receiver == "" { resolved.receiver = "borrow" }
+    }
+    return resolved
+}
+
+fun bcResolveMethodPlain(bc: BorrowCheck, receiverType: String,
+    method: String, argumentCount: Int, display: String) r: BorrowCallee {
 
     let base = bcTypeBase(receiverType)
     if method == "free" and base != "" and bcFindMethod(bc, base, method) < 0 {
@@ -1996,7 +2067,7 @@ fun bcResolveMethod(bc: BorrowCheck, receiverType: String, method: String,
         callee.fallbackParameter = "borrow"
     }
     if bcBuiltinMethodStores(method) { callee.fallbackParameter = "own" }
-    if bcBuiltinMethodReturnsBorrow(method) { callee.result = "borrow" }
+    if builtinMethodReturnsBorrow(method) { callee.result = "borrow" }
     return callee
 }
 
@@ -2161,9 +2232,50 @@ fun bcExpressionIsPlaceKind(expression: ParserExpressionNode) r: Bool {
 fun bcCallResultIsCopy(bc: BorrowCheck, expression: ParserExpressionNode,
     callee: BorrowCallee) r: Bool {
 
+    if callee.viewResult { return false }
     var resultType = callee.returnType
     if resultType == "" { resultType = bcTypeOf(bc, expression) }
+    // A class type parameter in the result is decided per instantiation:
+    // `Table<Int>.get` yields an Int, which is copied out (F6 rule 4).
+    if expression.kind == "MethodCall" and bcCallHasReceiver(bc, expression) {
+        var receiverType = ""
+        if expression.literalValue != "" {
+            receiverType = bcNameType(bc, expression.literalValue)
+        } else if expression.operands.length() > 0 {
+            receiverType = bcTypeOf(bc, expression.operands[0])
+        }
+        let instantiated = bcInstantiateClassParameter(bc, receiverType,
+            resultType)
+        if instantiated != "" { resultType = instantiated }
+    }
     return bcTypeCopy(bc, resultType) == 1
+}
+
+// The type argument of `receiverType` that a class type parameter named
+// `typeName` stands for, or "".
+fun bcInstantiateClassParameter(bc: BorrowCheck, receiverType: String,
+    typeName: String) r: String {
+
+    let base = bcTypeBase(receiverType)
+    let name = bcTypeCore(typeName)
+    if base == "" or name == "" or name.contains("<") { return "" }
+    var canonical = bc.registry.resolveTypeBase(bc.moduleName, base)
+    if canonical == "" and bc.registry.findCanonical(base) >= 0 {
+        canonical = base
+    }
+    if canonical == "" { return "" }
+    var position = 0
+    var i = 0
+    while i < bc.registry.genericOwners.length() {
+        if bc.registry.genericOwners[i] == canonical {
+            if bc.registry.genericNames[i] == name {
+                return bcTypeArgument(receiverType, position)
+            }
+            position = position + 1
+        }
+        i = i + 1
+    }
+    return ""
 }
 
 // Collect the places the value of an expression borrows from, with the
@@ -2190,7 +2302,12 @@ fun bcCollectHolds(bc: BorrowCheck, expression: ParserExpressionNode,
             }
             return
         }
-        if bcTypeCopy(bc, bcTypeOf(bc, expression)) == 1 and not exclusive {
+        let holdBinding = bcPlaceBinding(bc, place)
+        let bareBorrow = holdBinding >= 0 and
+            place == bc.bTokens[holdBinding] and
+            (bc.bKinds[holdBinding] == 2 or bc.bKinds[holdBinding] == 3)
+        if not bareBorrow and bcTypeCopy(bc, bcTypeOf(bc, expression)) == 1 and
+            not exclusive {
             return
         }
         paths.push(place)
@@ -2202,6 +2319,8 @@ fun bcCollectHolds(bc: BorrowCheck, expression: ParserExpressionNode,
         if callee.result != "borrow" and callee.result != "ref" { return }
         if bcCallResultIsCopy(bc, expression, callee) { return }
         let resultExclusive = callee.result == "ref"
+        // The result may borrow from the receiver and from every
+        // `borrow`/`ref` argument (rule B4 widened by F6): all are loaned.
         if bcCallHasReceiver(bc, expression) {
             let receiver = bcReceiverPlace(bc, expression)
             if receiver != "" {
@@ -2211,7 +2330,6 @@ fun bcCollectHolds(bc: BorrowCheck, expression: ParserExpressionNode,
                 bcCollectHolds(bc, expression.operands[0], resultExclusive,
                     paths, flags)
             }
-            return
         }
         var i = 0
         while i < expression.arguments.length() {
@@ -2269,7 +2387,15 @@ fun bcBorrowSource(bc: BorrowCheck, expression: ParserExpressionNode)
             }
             return ""
         }
-        if bcTypeCopy(bc, bcTypeOf(bc, expression)) == 1 { return "" }
+        let viewBinding = bcPlaceBinding(bc, place)
+        let bareBorrow = viewBinding >= 0 and
+            place == bc.bTokens[viewBinding] and
+            (bc.bKinds[viewBinding] == 2 or bc.bKinds[viewBinding] == 3)
+        // A bare borrow binding of a Copy or value type exists only for a
+        // non-owning view; it stays a borrow.
+        if not bareBorrow and bcTypeCopy(bc, bcTypeOf(bc, expression)) == 1 {
+            return ""
+        }
         let binding = bcPlaceBinding(bc, place)
         if binding < 0 { return "" }
         if bcFlagSet(bc.bFlags[binding], bcFlagRegion()) { return "" }
@@ -2726,8 +2852,9 @@ fun bcBorrowCallHasTemporarySource(bc: BorrowCheck,
     }
     let callee = bcResolveCall(bc, expression)
     if callee.result != "borrow" and callee.result != "ref" { return false }
-    if bcCallHasReceiver(bc, expression) {
-        return bcReceiverPlace(bc, expression) == ""
+    if bcCallHasReceiver(bc, expression) and
+        bcReceiverPlace(bc, expression) == "" {
+        return true
     }
     var i = 0
     while i < expression.arguments.length() {
@@ -2817,8 +2944,8 @@ fun bcCheckTemporaryWritable(bc: BorrowCheck,
             "read-only)") +
         bcNote("write, " + bcPosition(bc.currentLine, bc.currentColumn) +
             ": " + bcQuote(useText)) +
-        bcHelp("have the callee return `r: ref T` from a `ref` receiver " +
-            "or parameter if callers must modify the result")
+        bcHelp("to let callers change the result, make the called " +
+            "function return `ref T` from a `ref` receiver or parameter")
     bcReport(bc, "E_BORROW_IMMUTABLE", message, bc.currentLine,
         bc.currentColumn)
 }
@@ -3054,8 +3181,14 @@ fun bcEvalArgumentWithExpectation(bc: BorrowCheck,
     let exclusive = convention == "ref"
     if bcExpressionIsPlaceKind(argument) and bcPlace(bc, argument) != "" {
         let place = bcPlace(bc, argument)
-        if not exclusive and bcTypeCopy(bc, bcTypeOf(bc, argument)) == 1 {
-            // A Copy value is passed by value: nothing stays borrowed.
+        let argumentType = bcTypeOf(bc, argument)
+        if (not exclusive and bcTypeCopy(bc, argumentType) == 1) or
+            bcTypeIsLink(argumentType) {
+            // A Copy value is passed by value: nothing stays borrowed. A
+            // `Link<T>` is a Copy value too, and a write through it is
+            // checked when the program runs (L3), so even a `ref` link
+            // parameter holds no static borrow: passing one link twice is
+            // not an overlap.
             bcEvalPlace(bc, argument, 0, "", text, false, 0)
             return
         }
@@ -3100,8 +3233,178 @@ fun bcEvalArgumentWithExpectation(bc: BorrowCheck,
 // Rule A2: a `ref` argument must not overlap any other argument of the same
 // call. Two exclusive element borrows of one array with indices that cannot
 // be told apart ask for the runtime check of rule A4.
+// True when every method named `method` in the program is declared in
+// this module with an untyped receiver, `ref` at each listed position
+// ("this" for the receiver). Code generation guards a method call by method
+// name, so this is the condition under which its check is certainly
+// emitted (ir_decl_items.registerMethodNameRefMarkersImpl).
+fun bcMethodNameRefEverywhere(bc: BorrowCheck, method: String,
+    positions: Array<String>) r: Bool {
+
+    let suffix = "." + method
+    var found = false
+    var d = 0
+    while d < bc.registry.names.length() {
+        if bc.registry.kinds[d] == "Method" and
+            bc.registry.names[d].endsWith(suffix) and
+            bc.registry.modules[d] != bc.moduleName {
+            return false
+        }
+        d = d + 1
+    }
+    var c = 0
+    while c < bc.classNodes.length() {
+        let classNode = bc.classNodes[c]
+        var m = 0
+        while m < classNode.methods.length() {
+            let function = classNode.methods[m]
+            if function.name == method {
+                found = true
+                if function.params.length() > 0 and
+                    (function.params[0].name == "this" or
+                        function.params[0].name == "self") {
+                    return false
+                }
+                // Written word, else the inferred one, as code generation
+                // marks it (ir_decl_items.registerMethodNameRefMarkersImpl).
+                let methodCanonical = semanticCanonicalDeclaration(
+                    bc.moduleName, classNode.name + "." + function.name)
+                var k = 0
+                while k < positions.length() {
+                    let position = positions[k]
+                    if position == "this" {
+                        if function.isStatic or conventionForReceiver(
+                            methodCanonical,
+                            functionReceiverConvention(function)) != "ref" {
+                            return false
+                        }
+                    } else {
+                        let index = bcParseInt(position)
+                        if index >= function.params.length() or
+                            conventionForParameter(methodCanonical, index,
+                                parameterConvention(
+                                    function.params[index])) != "ref" {
+                            return false
+                        }
+                    }
+                    k = k + 1
+                }
+            }
+            m = m + 1
+        }
+        c = c + 1
+    }
+    return found
+}
+
+fun bcPositions(first: String, second: String) r: Array<String> {
+    let positions = Array<String>()
+    positions.push(first)
+    positions.push(second)
+    return positions
+}
+
+// Argument pairs code generation will guard with the rule A4 check, as
+// "first text\nsecond text" (a receiver is "receiver <text>").
+fun bcGuardedElementPairs(bc: BorrowCheck, expression: ParserExpressionNode,
+    callee: BorrowCallee) r: Array<String> {
+
+    let pairs = Array<String>()
+    let arguments = expression.arguments
+    if expression.kind == "Call" {
+        if bcCallHasImplicitReceiver(bc, expression) { return pairs }
+        // A function of this module, or of another module (its written
+        // conventions come from the registry, as code generation's do).
+        if bcFindFunction(bc, expression.callee) < 0 and callee.known != 1 {
+            return pairs
+        }
+        var i = 0
+        while i < arguments.length() {
+            var j = i + 1
+            while j < arguments.length() {
+                if i < callee.declaredRef.length() and
+                    j < callee.declaredRef.length() and
+                    callee.declaredRef[i] == 1 and
+                    callee.declaredRef[j] == 1 and
+                    disjointnessCheckNeeded(arguments[i], arguments[j]) == 2 {
+
+                    pairs.push(bcText(bc, arguments[i], 0) + "\n" +
+                        bcText(bc, arguments[j], 0))
+                }
+                j = j + 1
+            }
+            i = i + 1
+        }
+        return pairs
+    }
+    if expression.kind != "MethodCall" { return pairs }
+    let method = expression.callee
+    if expression.literalValue == "" and expression.operands.length() > 0 and
+        expression.operands[0].kind == "IndexAccess" {
+
+        var k = 0
+        while k < arguments.length() {
+            if disjointnessCheckNeeded(expression.operands[0],
+                arguments[k]) == 2 and bcMethodNameRefEverywhere(bc, method,
+                    bcPositions("this", k.toString())) {
+
+                pairs.push("receiver " + bcText(bc, expression.operands[0],
+                    0) + "\n" + bcText(bc, arguments[k], 0))
+            }
+            k = k + 1
+        }
+    }
+    var i = 0
+    while i < arguments.length() {
+        var j = i + 1
+        while j < arguments.length() {
+            if disjointnessCheckNeeded(arguments[i], arguments[j]) == 2 and
+                bcMethodNameRefEverywhere(bc, method,
+                    bcPositions(i.toString(), j.toString())) {
+
+                pairs.push(bcText(bc, arguments[i], 0) + "\n" +
+                    bcText(bc, arguments[j], 0))
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    return pairs
+}
+
+// True when a held place text is the guarded one, or (for a receiver whose
+// borrow is narrowed to the fields the method touches, E9) a field of it:
+// the runtime check compares the element indexes, which covers every field.
+fun bcHoldMatchesGuard(hold: String, guard: String) r: Bool {
+    if hold == guard { return true }
+    return hold.startsWith("receiver ") and guard.startsWith("receiver ") and
+        hold.startsWith(guard + ".")
+}
+
+fun bcPairGuarded(guarded: Array<String>, first: String, second: String)
+    r: Bool {
+
+    var k = 0
+    while k < guarded.length() {
+        let separator = guarded[k].indexOf("\n", 0)
+        if separator > 0 {
+            let left = guarded[k].substring(0, separator)
+            let right = guarded[k].substring(separator + 1,
+                guarded[k].length())
+            if (bcHoldMatchesGuard(first, left) and
+                bcHoldMatchesGuard(second, right)) or
+                (bcHoldMatchesGuard(first, right) and
+                    bcHoldMatchesGuard(second, left)) {
+                return true
+            }
+        }
+        k = k + 1
+    }
+    return false
+}
+
 fun bcCheckArgumentOverlaps(bc: BorrowCheck, firstHold: Int,
-    calleeDisplay: String) r: Void {
+    calleeDisplay: String, guarded: Array<String>) r: Void {
 
     var i = firstHold
     while i < bc.hPaths.length() {
@@ -3110,15 +3413,20 @@ fun bcCheckArgumentOverlaps(bc: BorrowCheck, firstHold: Int,
             if bc.hExclusive[i] == 1 or bc.hExclusive[j] == 1 {
                 let overlap = bcOverlap(bc.hPaths[i], bc.hPaths[j])
                 var bothElements = false
+                var checkedAtRunTime = false
                 if overlap == 2 and bc.hExclusive[i] == 1 and
                     bc.hExclusive[j] == 1 {
 
                     bothElements = true
-                    bcRequestDisjointness(bc, bc.hPaths[i], bc.hPaths[j])
+                    if borrowDisjointnessLoweringAvailable() and
+                        bcPairGuarded(guarded, bc.hTexts[i], bc.hTexts[j]) {
+
+                        bcRequestDisjointness(bc, bc.hPaths[i],
+                            bc.hPaths[j])
+                        checkedAtRunTime = true
+                    }
                 }
-                if overlap == 1 or (overlap == 2 and
-                    (not bothElements or
-                        not borrowDisjointnessLoweringAvailable())) {
+                if overlap == 1 or (overlap == 2 and not checkedAtRunTime) {
 
                     bcReportOverlap(bc, i, j, calleeDisplay, overlap)
                 }
@@ -3197,10 +3505,11 @@ fun bcReportOverlap(bc: BorrowCheck, first: Int, second: Int,
         headline = firstLabel + " and " + secondLabel + " in the call " +
             bcQuote(calleeDisplay) + " may be the same element: the " +
             "indices cannot be proved different"
-        help = "use indices that differ by a constant (`i` and `i + 1`) " +
-            "or two literals, or do the work through one `ref` to the " +
-            "whole array; a runtime `i != j` check for this case is " +
-            "planned but not generated yet"
+        help = "use indexes that differ by a constant (`i` and `i + 1`) " +
+            "or two literals, or index the array with plain names " +
+            "(`a[i]`, `a[j]`) in a call to a function of this module " +
+            "whose parameters are declared `ref`, where the program " +
+            "checks `i != j` when it runs"
     }
     let message = headline +
         bcNote("first, " + bcPosition(bc.currentLine, bc.currentColumn) +
@@ -3390,7 +3699,8 @@ fun bcEvalCall(bc: BorrowCheck, expression: ParserExpressionNode) r: Void {
             }
         }
     }
-    bcCheckArgumentOverlaps(bc, holdMark, callee.display)
+    bcCheckArgumentOverlaps(bc, holdMark, callee.display,
+        bcGuardedElementPairs(bc, expression, callee))
     if inlineClosures > 0 {
         // The receiver is borrowed for the whole call; closure bodies run
         // inside it.
@@ -3451,8 +3761,8 @@ fun bcRepointBorrow(bc: BorrowCheck, binding: Int,
             bcNote("assignment, " + bcPosition(bc.currentLine,
                 bc.currentColumn) + ": " + bcQuote(text) + " assigns a " +
                 "fresh or moved value, which nothing would ever drop") +
-            bcHelp("declare a separate owner with `let` for the new " +
-                "value, or assign a place to borrow from")
+            bcHelp("put the new value in its own `let` variable, or assign " +
+                "an existing variable, field or element instead")
         bcReport(bc, "E_BORROW_MIXED_INIT", message, bc.currentLine,
             bc.currentColumn)
         bcEval(bc, value, 0)
@@ -3817,10 +4127,6 @@ fun bcReturnRootProblem(bc: BorrowCheck, place: String) r: String {
     if binding < 0 { return bcQuote(bcDisplay(place)) + " is not a parameter" }
     let name = bcQuote(bc.bNames[binding])
     if bcFlagSet(bc.bFlags[binding], bcFlagParameter()) {
-        if bc.hasReceiver {
-            return name + " is a parameter, but the result of a method " +
-                "borrows from its receiver only"
-        }
         return name + " is an `own` parameter: it is dropped when " +
             bcQuote(bc.functionName) + " returns"
     }
@@ -3847,7 +4153,10 @@ fun bcCheckReturn(bc: BorrowCheck, value: ParserExpressionNode) r: Void {
         let flags = Array<Int>()
         bcCollectHolds(bc, value, bc.returnConvention == "ref", paths, flags)
         var allowedRoot = "one of its `borrow`/`ref` parameters"
-        if bc.hasReceiver { allowedRoot = "its receiver `this`" }
+        if bc.hasReceiver {
+            allowedRoot = "its receiver `this` or one of its `borrow`/`ref` " +
+                "parameters"
+        }
         if paths.length() == 0 {
             let message = "cannot return " + bcQuote(text) + " as a `" +
                 bc.returnConvention + "` result: it is not a place " +
@@ -3977,9 +4286,16 @@ fun bcInitializerKind(bc: BorrowCheck, expression: ParserExpressionNode)
         let place = bcPlace(bc, expression)
         if place == "" { return 1 }
         if bcPlaceExempt(bc, place) { return 1 }
+        let binding = bcPlaceBinding(bc, place)
+        // Rebinding a view (a bare borrow binding of a value type) keeps it
+        // a borrow of the same owner.
+        let bareBorrow = binding >= 0 and place == bc.bTokens[binding] and
+            (bc.bKinds[binding] == 2 or bc.bKinds[binding] == 3)
+        if bareBorrow and bcTypeCopy(bc, bcTypeOf(bc, expression)) == 1 {
+            return 2
+        }
         if bcTypeCopy(bc, bcTypeOf(bc, expression)) == 1 { return 1 }
         var sourceKind = 1
-        let binding = bcPlaceBinding(bc, place)
         if binding >= 0 and
             (bc.bKinds[binding] == 2 or bc.bKinds[binding] == 3) {
 
@@ -4000,9 +4316,16 @@ fun bcInitializerKind(bc: BorrowCheck, expression: ParserExpressionNode)
         }
         return 1
     }
-    if kind == "NullCoalesce" or kind == "Elvis" or kind == "Cast" or
-        kind == "TryPropagate" or kind == "Await" {
+    if (kind == "NullCoalesce" or kind == "Elvis") and
+        expression.operands.length() > 1 {
 
+        // `found ?? default` (F6): for a Copy or value type both arms are
+        // copies; otherwise the two arms must agree like the arms of `if`.
+        if bcTypeCopy(bc, bcTypeOf(bc, expression)) == 1 { return 1 }
+        return bcMergeKinds(bcInitializerKind(bc, expression.operands[0]),
+            bcInitializerKind(bc, expression.operands[1]))
+    }
+    if kind == "Cast" or kind == "TryPropagate" or kind == "Await" {
         var i = 0
         while i < expression.operands.length() {
             if bcInitializerKind(bc, expression.operands[i]) == 2 {
@@ -4025,7 +4348,19 @@ fun bcReportMixedInit(bc: BorrowCheck, statement: StatementNode) r: Void {
     let initializer = statement.initializer
     var ownedArm = ""
     var borrowedArm = ""
-    if initializer.kind == "IfExpression" and
+    let coalesce = (initializer.kind == "NullCoalesce" or
+        initializer.kind == "Elvis") and initializer.operands.length() > 1
+    if coalesce {
+        let found = initializer.operands[0]
+        let fallback = initializer.operands[1]
+        if bcInitializerKind(bc, found) == 2 {
+            borrowedArm = bcText(bc, found, 0)
+            ownedArm = bcText(bc, fallback, 0)
+        } else {
+            borrowedArm = bcText(bc, fallback, 0)
+            ownedArm = bcText(bc, found, 0)
+        }
+    } else if initializer.kind == "IfExpression" and
         initializer.operands.length() > 2 {
 
         var first = 1
@@ -4055,17 +4390,36 @@ fun bcReportMixedInit(bc: BorrowCheck, statement: StatementNode) r: Void {
         }
     }
     let name = statement.variableName
-    let message = "the arms that initialise " + bcQuote(name) +
-        " disagree: one yields an owned value, another a borrow" +
-        bcNote("owned arm, " + bcPosition(statement.line,
+    if coalesce {
+        let coalesceMessage = "the two sides of `??` that initialise " +
+            bcQuote(name) + " disagree: one refers to an existing value, " +
+            "the other produces a new one" +
+            bcNote("found value, " + bcPosition(statement.line,
+                statement.column) + ": " + bcQuote(borrowedArm) +
+                " refers to a value stored elsewhere, which must not be " +
+                "dropped") +
+            bcNote("default, " + bcPosition(statement.line,
+                statement.column) + ": " + bcQuote(ownedArm) +
+                " is a new value that " + bcQuote(name) + " would own") +
+            bcHelp("use `getOrInsert(key) { ... }` to store the default, " +
+                "or copy the found value (`" + borrowedArm + "?.clone()`)")
+        bcReport(bc, "E_BORROW_MIXED_INIT", coalesceMessage, statement.line,
+            statement.column)
+        return
+    }
+    let message = "the branches that initialise " + bcQuote(name) +
+        " disagree: one produces a new value, another refers to an " +
+        "existing one" +
+        bcNote("new value, " + bcPosition(statement.line,
             statement.column) + ": " + bcQuote(ownedArm) + " makes " +
             bcQuote(name) + " an owner that is dropped at the end of its " +
             "scope") +
-        bcNote("borrowed arm, " + bcPosition(statement.line,
+        bcNote("existing value, " + bcPosition(statement.line,
             statement.column) + ": " + bcQuote(borrowedArm) + " makes " +
             bcQuote(name) + " a borrow that must not be dropped") +
-        bcHelp("make both arms owned (`" + borrowedArm + ".clone()`) or " +
-            "bind both arms from places")
+        bcHelp("make both branches produce a new value (for example `" +
+            borrowedArm + ".clone()`), or make both name an existing " +
+            "variable, field or element")
     bcReport(bc, "E_BORROW_MIXED_INIT", message, statement.line,
         statement.column)
 }
@@ -4618,6 +4972,7 @@ fun bcCheckFunction(bc: BorrowCheck, function: FunctionNode,
         bc.receiverConvention = "own"
     }
     bc.liveness = computeFunctionLiveness(function)
+    bc.bindingChecks = disjointBindingChecks(function)
     bc.ordinal = 0
     bc.currentOrdinal = 0
     bc.currentLine = function.line
@@ -4698,8 +5053,8 @@ fun bcCheckFields(bc: BorrowCheck, classNode: ClassNode) r: Void {
                     "that created it ends, but an object of " +
                     bcQuote(classNode.name) + " can outlive both") +
                 bcHelp("store the value itself (`" + field.name +
-                    ": T`), or a `Link<T>`, or " +
-                    "pass the borrow to each method as a parameter")
+                    ": T`), store a `Link<T>` to it, or pass it to each " +
+                    "method that needs it as a parameter instead")
             bcReport(bc, "E_BORROW_ESCAPES", message, field.line,
                 field.column)
         }

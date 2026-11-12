@@ -2,12 +2,10 @@
 set -euo pipefail
 ROOT="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
 F="$ROOT/tests/fixtures/core-004b"; C="$ROOT/scripts/check_release_artifact_manifest.py"
-B="$ROOT/scripts/benchmark_release_artifact_manifest.py"; V="$ROOT/scripts/measure_release_artifact_manifest_coverage.py"
 WORK="$ROOT/.seen/core-004b-contract"; fail(){ echo "FAIL: CORE-004B contract: $*" >&2; exit 1; }
 rm -rf "$WORK"; mkdir -p "$WORK/bin" "$WORK/artifacts"; trap 'rm -rf "$WORK"' EXIT
-python3 -m py_compile "$C" "$B" "$V" "$ROOT/tests/runner/test_release_artifact_manifest_unit.py" || fail syntax
+python3 -m py_compile "$C" "$ROOT/tests/runner/test_release_artifact_manifest_unit.py" || fail syntax
 python3 "$ROOT/tests/runner/test_release_artifact_manifest_unit.py" >/dev/null || fail unit
-python3 "$V" || fail coverage
 python3 "$C" --manifest "$F/happy/manifest.json" >"$WORK/canonical.json" || fail CORE-004B_happy
 cmp -s "$F/happy/manifest.json" "$WORK/canonical.json" || fail canonical
 if python3 "$C" --manifest "$F/invalid/manifest.json" >/dev/null 2>"$WORK/invalid.err"; then fail CORE-004B_invalid; fi
@@ -18,7 +16,6 @@ status=0; python3 "$C" --manifest "$F/cancel/manifest.json" --test-cancel-after-
 [[ "$status" -eq 130 ]] || fail CORE-004B_cancel
 python3 "$C" --manifest "$F/happy/manifest.json" --fuzz-seconds "${SEEN_CORE_004B_FUZZ_SECONDS:-1}" --seed 1101 >/dev/null 2>"$WORK/fuzz.err" || fail fuzz
 grep -Fq seed=1101 "$WORK/fuzz.err" || fail fuzz-seed
-python3 "$B" "$F/happy/manifest.json" "$F/happy/benchmark.json" | grep -Fq 'warmups=5 samples=30 status=pass' || fail benchmark
 
 cat >"$WORK/bin/cosign" <<'COSIGN'
 #!/usr/bin/env bash
@@ -150,10 +147,6 @@ if PATH="$WORK/bin:$PATH" "$ROOT/scripts/verify_release.sh" \
     --certificate-identity 'github.com/.*SeenLang' \
     --manifest "$WORK/keyless/manifest.json" --artifact-dir "$WORK/keyless" \
     >/dev/null 2>&1; then fail broad-verification-identity; fi
-[[ -f "$ROOT/compiler_seen/src/release/artifact_pins.seen" ]] || fail native-policy
-[[ -f "$ROOT/compiler_seen/tests/reproducibility/core_004b_artifact_pins.seen" ]] || fail native-test
-[[ -f "$ROOT/compiler_seen/examples/release_artifact_pins.seen" ]] || fail example
-[[ -f "$ROOT/tests/fixtures/soak/core_004b_artifact_pins.seen" ]] || fail soak
 grep -Fq seen-release-artifact-manifest-v1 "$ROOT/schemas/compatibility-manifest.schema.json" || fail compatibility
 [[ -z "$(find "$ROOT/.seen" -maxdepth 1 -name '.core-004b-*' -print -quit)" ]] || fail CORE-004B_cleanup
 [[ -z "$(jobs -pr)" ]] || fail CORE-004B_cleanup

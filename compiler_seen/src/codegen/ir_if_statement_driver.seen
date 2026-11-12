@@ -4,15 +4,17 @@ import codegen.source_coverage_state.{sourceCoverageActive, coverSourceBranch}
 import parser.real_parser.{StatementNode}
 import str.string.{StringBuilder}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl}
-import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, getBlockTerminatedWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl}
+import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, getBlockTerminatedWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl, bindNarrowedNamesWithGlobalStateImpl}
 import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_function_body.{planFunctionBodyConstantIfImpl, emitFunctionBodyConstantIfNoteImpl, emitFunctionBodyPairedSelectStoreImpl, emitFunctionBodySingleArmSelectStoreImpl, emitFunctionBodyIfBranchingImpl}
+import codegen.ir_drop_glue.{dropSlotIsOwner, dropGlueActive, dropOwnerCount, dropOwnerBase}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_ml_logging.{mlLogDecision}
-import codegen.ir_optimization.{getNextRegFn}
+import codegen.ir_optimization.{getNextRegFn, narrowNamesWhenTrueImpl, narrowNamesWhenFalseImpl, narrowNamesAfterIfImpl}
 import codegen.ir_stmt_gen.{emitConditionToI1Impl, computeIfBranchWeightMetadataForStatementImpl, finalizeConditionalEndBlockImpl, emitIfLetBindingStateImpl}
 import codegen.ir_stmt_select_plan.{planPairedAssignmentSelectIfImpl, planSingleArmSelectIfImpl}
-import codegen.ir_variable_gen.{findActiveVariableIndexImpl}
+import codegen.ir_variable_gen.{findActiveVariableIndexImpl, storeActiveVariableBindingImpl}
+import codegen.ir_link_gen.{linkLoweringActive, isLinkTypeName}
 import codegen.ir_function_state.{getCurrentFunctionEmissionStateImpl, restoreMovedVariablesImpl, mergeMovedVariablesImpl}
 
 class IfStatementDriverResult {
@@ -70,6 +72,11 @@ fun tryEmitPairedAssignmentSelectIfStatementState(
         return IfStatementDriverResult.new(branchesEliminated)
     }
 
+    // An owning slot is assigned through the assignment driver so the old
+    // value is dropped and a named source is moved; never through a select.
+    if dropSlotIsOwner(varRegs[varIdx]) {
+        return IfStatementDriverResult.new(branchesEliminated)
+    }
     let varType = varTypes[varIdx]
     let llvmType = mapTypeState(varType)
     if llvmType != "i64" and llvmType != "double" {
@@ -109,6 +116,9 @@ fun tryEmitSingleArmSelectIfStatementState(ctx: CodegenLoweringContext,
         return IfStatementDriverResult.new(branchesEliminated)
     }
 
+    if dropSlotIsOwner(varRegs[singleIdx]) {
+        return IfStatementDriverResult.new(branchesEliminated)
+    }
     let singleType = varTypes[singleIdx]
     let singleLlvmType = mapTypeState(singleType)
     if singleLlvmType != "i64" and singleLlvmType != "double" {
@@ -134,6 +144,11 @@ fun tryEmitSelectOptimizedIfStatementState(ctx: CodegenLoweringContext,
     branchesEliminated: Int) r: IfStatementDriverResult {
 
     if sourceCoverageActive() { return IfStatementDriverResult.new(branchesEliminated) }
+    // With owners in scope an assignment may move its source or drop the
+    // old value; both need the ordinary assignment path in each branch.
+    if dropGlueActive() and dropOwnerCount() > dropOwnerBase() {
+        return IfStatementDriverResult.new(branchesEliminated)
+    }
     let pairedResult = tryEmitPairedAssignmentSelectIfStatementState(ctx,
         output, stmt, varNames, varRegs, varTypes, branchesEliminated)
     if pairedResult.branchesEliminated != branchesEliminated {
@@ -153,10 +168,17 @@ fun generateIfStatementState(ctx: CodegenLoweringContext,
     if constantResult.branchesEliminated != branchesEliminated {
         return constantResult
     }
-    let selectResult = tryEmitSelectOptimizedIfStatementState(ctx, output,
-        stmt, varNames, varRegs, varTypes, branchesEliminated)
-    if selectResult.branchesEliminated != branchesEliminated {
-        return selectResult
+    // FEL-3121: a null test narrows `T?` locals in the guarded branch. The
+    // select shortcut evaluates both arms unconditionally, so it is not used
+    // when the condition narrows anything.
+    let narrowTrue = narrowNamesWhenTrueImpl(stmt.condition)
+    let narrowFalse = narrowNamesWhenFalseImpl(stmt.condition)
+    if narrowTrue.length() == 0 and narrowFalse.length() == 0 {
+        let selectResult = tryEmitSelectOptimizedIfStatementState(ctx, output,
+            stmt, varNames, varRegs, varTypes, branchesEliminated)
+        if selectResult.branchesEliminated != branchesEliminated {
+            return selectResult
+        }
     }
 
     let condReg = lowerExpression(ctx, stmt.condition)
@@ -171,7 +193,11 @@ fun generateIfStatementState(ctx: CodegenLoweringContext,
     let moveState = getCurrentFunctionEmissionStateImpl()
     let beforeMovedNames = moveState.movedVarNames
     let beforeMovedCount = moveState.movedVarCount
+    let savedNarrowCount = getBoundedActiveVarCountWithGlobalStateImpl(varNames)
+    let _ = bindNarrowedNamesWithGlobalStateImpl(output, getFeatureRegBoxImpl(),
+        varNames, varRegs, varTypes, narrowTrue, stmt.line, stmt.column, "t")
     lowerBlock(ctx, stmt.thenBranch)
+    setActiveVarCountWithGlobalStateImpl(savedNarrowCount)
     let thenTerminated = getBlockTerminatedWithGlobalStateImpl()
     let thenMovedNames = moveState.movedVarNames
     let thenMovedCount = moveState.movedVarCount
@@ -181,7 +207,11 @@ fun generateIfStatementState(ctx: CodegenLoweringContext,
     setBlockTerminatedWithGlobalStateImpl(false)
     restoreMovedVariablesImpl(moveState, beforeMovedNames, beforeMovedCount)
     if hasElseBranch {
+        let _ = bindNarrowedNamesWithGlobalStateImpl(output,
+            getFeatureRegBoxImpl(), varNames, varRegs, varTypes, narrowFalse,
+            stmt.line, stmt.column, "e")
         lowerBlock(ctx, stmt.elseBranch)
+        setActiveVarCountWithGlobalStateImpl(savedNarrowCount)
     }
     let elseTerminated = getBlockTerminatedWithGlobalStateImpl()
     let elseMovedNames = moveState.movedVarNames
@@ -203,27 +233,69 @@ fun generateIfStatementState(ctx: CodegenLoweringContext,
         hasElseBranch and thenTerminated and elseTerminated
     if not allBranchesTerminated {
         output.append(branching.endLabel + ":\n")
+        // `if x == null { return }` narrows x for the rest of the block.
+        let afterNames = narrowNamesAfterIfImpl(stmt, narrowTrue, narrowFalse)
+        let _ = bindNarrowedNamesWithGlobalStateImpl(output,
+            getFeatureRegBoxImpl(), varNames, varRegs, varTypes, afterNames,
+            stmt.line, stmt.column, "a")
     }
     setBlockTerminatedWithGlobalStateImpl(allBranchesTerminated)
     return IfStatementDriverResult.new(branchesEliminated)
+}
+
+fun emitIfLetLinkBindingState(output: StringBuilder, varNames: Array<String>,
+    varRegs: Array<String>, varTypes: Array<String>, activeVarCount: Int,
+    bindName: String, linkReg: String, linkType: String) r: Int {
+
+    let bindReg = getNextRegFn(getFeatureRegBoxImpl())
+    output.append("  " + bindReg + " = alloca i64, align 8\n")
+    output.append("  store i64 " + linkReg + ", ptr " + bindReg + "\n")
+    return storeActiveVariableBindingImpl(varNames, varRegs, varTypes,
+        activeVarCount, bindName, bindReg, linkType)
 }
 
 fun generateIfLetStatementState(ctx: CodegenLoweringContext,
     output: StringBuilder, stmt: StatementNode, varNames: Array<String>,
     varRegs: Array<String>, varTypes: Array<String>) r: Void {
 
+    // `if let n = l` on a Link<T>? (a nullable i64, design 3.6 L1): test the
+    // value against 0 and bind the same i64 as a non-null Link<T>.
+    var linkSubjectType: String = ""
+    if linkLoweringActive() {
+        let subjectType = inferLoweredExpressionType(ctx, stmt.condition)
+        if isLinkTypeName(subjectType) {
+            linkSubjectType = subjectType
+            if linkSubjectType.endsWith("?") {
+                linkSubjectType = linkSubjectType.substring(0,
+                    linkSubjectType.length() - 1)
+            }
+        }
+    }
     let condReg = lowerExpression(ctx, stmt.condition)
-    coverSourceBranch(output, condReg)
+    var branchReg = condReg
+    if linkSubjectType != "" {
+        branchReg = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + branchReg + " = icmp ne i64 " + condReg +
+            ", 0\n")
+    }
+    coverSourceBranch(output, branchReg)
     let branching = emitFunctionBodyIfBranchingImpl(output,
-        getFeatureBlockBoxImpl(), condReg, "")
+        getFeatureBlockBoxImpl(), branchReg, "")
     let savedIfLetVarCount =
         getBoundedActiveVarCountWithGlobalStateImpl(varNames)
     let moveState = getCurrentFunctionEmissionStateImpl()
     let beforeMovedNames = moveState.movedVarNames
     let beforeMovedCount = moveState.movedVarCount
-    let boundCount = emitIfLetBindingStateImpl(output, getFeatureRegBoxImpl(),
-        varNames, varRegs, varTypes, savedIfLetVarCount, stmt.variableName,
-        condReg)
+    var boundCount = 0
+    if linkSubjectType != "" {
+        boundCount = emitIfLetLinkBindingState(output, varNames, varRegs,
+            varTypes, savedIfLetVarCount, stmt.variableName, condReg,
+            linkSubjectType)
+    } else {
+        boundCount = emitIfLetBindingStateImpl(output, getFeatureRegBoxImpl(),
+            varNames, varRegs, varTypes, savedIfLetVarCount, stmt.variableName,
+            condReg)
+    }
     setActiveVarCountWithGlobalStateImpl(boundCount)
     lowerBlock(ctx, stmt.thenBranch)
     setActiveVarCountWithGlobalStateImpl(savedIfLetVarCount)

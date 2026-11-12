@@ -17,7 +17,7 @@ extern "C" fun seen_time_monotonic_nanos() r: Int64
 // / SEEN_CACHE_READ_MODE: metadata-error, pread-error, pread-unavailable,
 // pread-eof, pread-short, pread-eintr, close-error, read-close-error,
 // expire-partial, expire-close. Each invocation owns and removes its path.
-fun cacheAdverseDescriptors() r: Int {
+fun cacheAdverseDescriptors() r: Int { unsafe {
     let directory = "/proc/self/fd"; let text = directory.toCString(); var handle = 0 as UInt64
     let opened = seen_fs_directory_open(directory.length() as Int64, text as *const Char, &handle)
     seen_cstr_free(text as *Void)
@@ -27,7 +27,7 @@ fun cacheAdverseDescriptors() r: Int {
     let closed = seen_fs_directory_close_value(handle)
     if status != (0 as Int64) or closed != (0 as Int32) { abort("cache adverse descriptor inventory failed") }
     return count
-}
+} }
 fun cacheAdverseError(error: GpuError, code: String, name: String, native: Int, retryable: Bool, causes: Int) r: Void {
     if error.code != code or error.operation != name or error.subsystem != "gpu" or
         error.retryable != retryable or error.progress != (0 as UInt64) or error.causes.length() != causes {
@@ -51,7 +51,7 @@ fun cacheAdverseEqual(actual: Array<Int>, expected: Array<Int>) r: Void {
         if actual[i] != expected[i] { abort("cache adverse bytes changed") }; i = i + 1
     }
 }
-fun cacheAdverseCodec(payload: Array<Int>) r: Void {
+fun cacheAdverseCodec(payload: Array<Int>) r: Void { unsafe {
     let baseline = seen_memory_used_bytes()
     var maximum = seen_string_clone_owned("x")
     while maximum.length() < 4096 {
@@ -100,8 +100,8 @@ fun cacheAdverseCodec(payload: Array<Int>) r: Void {
         }; i = i + 1
     }; invalid.free(); positions.free(); envelope.free(); seen_string_release_owned(oversized); seen_string_release_owned(maximum)
     if seen_memory_used_bytes() != baseline { abort("cache codec adverse cases retained ownership") }
-}
-fun cacheAdverseLoadContract(path: Path, identity: String) r: Void {
+} }
+fun cacheAdverseLoadContract(path: Path, identity: String) r: Void { unsafe {
     let op = operation(); let steady = seen_memory_used_bytes(); let descriptors = cacheAdverseDescriptors()
     let absent = gpuVkLoadPipelineCache(path, identity, op)
     if absent.isOkay() { abort("missing requested cache became a success") }
@@ -129,8 +129,8 @@ fun cacheAdverseLoadContract(path: Path, identity: String) r: Void {
     let afterBytes = seen_memory_used_bytes(); let afterDescriptors = cacheAdverseDescriptors()
     if afterBytes != steady or afterDescriptors != descriptors { abort("cache load rejection retained allocation or fd") }
     if not deleteFile(path.asString()) { abort("cache sparse fixture cleanup failed") }; releaseOperation(op)
-}
-fun main() r: Int {
+} }
+fun main() r: Int { unsafe {
     let baseline = seen_memory_used_bytes(); let arguments = args()
     if arguments.length() != 3 { abort("requires absent absolute cache path and adverse mode") }
     let mode = arguments[2]; let text = arguments[1]
@@ -174,4 +174,4 @@ fun main() r: Int {
     if seen_memory_used_bytes() != baseline { abort("cache adverse fixture retained live ownership") }
     println("PASS: cache adverse codec and read lifecycle preserve typed diagnostics and exact ownership")
     return 0
-}
+} }

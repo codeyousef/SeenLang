@@ -1,0 +1,36 @@
+// EXPECT-PANIC: link.stale
+import collections.pool.{Pool}
+
+@linkable
+class Node {
+    var value: Int
+    var name: String
+    var items: Array<Int>
+    var next: Link<Node>?
+
+    fun bump(amount: Int) r: Int {
+        this.value = this.value + amount
+        return this.value
+    }
+}
+
+fun makeNode(value: Int) r: Node {
+    return Node{ value: value, name: "n", items: Array<Int>(), next: null }
+}
+
+fun main() r: Int {
+    let pool = Pool<Node>.new()
+    let old = pool.add(makeNode(1))
+    pool.destroy(old)
+    // The allocator hands the same slot to the next object. The old link
+    // must not start working again.
+    let fresh = pool.add(makeNode(2))
+    if old.isAlive() {
+        println("old link came back to life")
+        return 0
+    }
+    println("before {fresh.value}")
+    let v = old.value
+    println("after {v}")
+    return 0
+}

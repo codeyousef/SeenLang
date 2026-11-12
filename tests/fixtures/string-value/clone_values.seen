@@ -1,0 +1,49 @@
+// clone() on value types and arrays of them (E6): String.clone() is the
+// same copy as binding it to a second name; Array<T>.clone() of Copy or
+// String elements is an independent array.
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+// Foreign calls need unsafe; these wrappers keep the test bodies plain.
+fun usedBytes() r: Int64 {
+    var value: Int64 = 0
+    unsafe {
+        value = seen_memory_used_bytes()
+    }
+    return value
+}
+
+
+fun round(seed: Int) r: Int {
+    let s = "text-" + seed.toString()
+    let t = s.clone()
+    if t != s { return -1 }
+    let numbers = Array<Int>()
+    numbers.push(seed)
+    numbers.push(seed + 1)
+    let copy = numbers.clone()
+    copy.push(99)
+    copy[0] = 7
+    if numbers.length() != 2 or numbers[0] != seed { return -2 }
+    let names = Array<String>()
+    names.push("a-" + seed.toString())
+    names.push(s)
+    let names2 = names.clone()
+    names2[0] = "changed"
+    if names[0] != "a-" + seed.toString() or names2[1] != s { return -3 }
+    return copy.length() + names2.length()
+}
+
+fun main() r: Int {
+    let base = usedBytes()
+    var i = 0
+    while i < 3 {
+        if round(i) != 5 {
+            println("FAIL: clone round " + i.toString())
+            return 1
+        }
+        i = i + 1
+    }
+    let leaked = usedBytes() - base
+    println("PASS: clone copies strings and arrays of values (leaked " + leaked.toString() + ")")
+    return 0
+}

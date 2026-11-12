@@ -32,7 +32,9 @@ import typechecker.semantic_registry.{semanticCanonicalDeclaration}
 import typechecker.semantic_registry.{semanticIsBuiltinType}
 import typechecker.semantic_registry.{semanticBuiltinGenericArity}
 import typechecker.gpu_annotations.{gpuFunctionStage}
+import simd.ir_types.{simdBuiltinLanes, simdMaskLanes}
 import typechecker.ownership_rules.{conventionTransfersOwnership}
+import typechecker.ownership_rules.{ownershipIntrinsicCandidate, ownershipOperationDecorator}
 import typechecker.ownership_rules.{conventionForParameter}
 import typechecker.ownership_rules.{conventionForReceiver}
 import typechecker.ownership_rules.{conventionForResult}
@@ -762,10 +764,22 @@ fun localFieldType(env: LocalTypeEnv, receiverIdentity: String,
     return identity
 }
 
+// Target of a Link<T> identity (links auto-dereference, design 3.6 L3), or
+// the identity itself.
+fun localLinkDeref(identity: String) r: String {
+    let stripped = localStripNullable(identity)
+    let ref = parseTypeRef(stripped, 0, 0, "")
+    if ref.valid and ref.kind == "named" and ref.base == "Link" and
+        ref.arguments.length() == 1 {
+        return ref.arguments[0].canonicalIdentity()
+    }
+    return identity
+}
+
 fun localFieldTypeUncached(env: LocalTypeEnv, receiverIdentity: String,
     fieldName: String) r: String {
 
-    let receiver = localStripNullable(receiverIdentity)
+    let receiver = localStripNullable(localLinkDeref(receiverIdentity))
     let receiverRef = parseTypeRef(receiver, 0, 0, "")
     if not receiverRef.valid or receiverRef.kind != "named" { return "" }
     if receiverRef.base == "String" or localIsSequenceBase(receiverRef.base) or
@@ -865,6 +879,38 @@ fun localFindMethodIndex(env: LocalTypeEnv, ownerCanonical: String,
         depth = depth + 1
     }
     return localExtensionIndex(env, ownerCanonical, methodName)
+}
+
+// Canonical name of the declared class behind a builtin generic name (the
+// standard library's Result, Option, ...), or "". Its method signatures are
+// authoritative for receivers whose identity uses the builtin name.
+fun localDeclaredClassFor(env: LocalTypeEnv, leaf: String) r: String {
+    if leaf == "" { return "" }
+    let key = "d|" + leaf
+    let entry = env.typeCache.find(key)
+    if entry >= 0 { return env.typeCache.texts[entry] }
+    var found = ""
+    let visible = env.lookupName(leaf)
+    if visible >= 0 and (env.registry.kinds[visible] == "Class" or
+        env.registry.kinds[visible] == "Struct") {
+        found = env.registry.canonicalNames[visible]
+    } else {
+        // Not imported here: use the program's single declaration of it.
+        var count = 0
+        var i = 0
+        while i < env.registry.names.length() {
+            if env.registry.names[i] == leaf and
+                (env.registry.kinds[i] == "Class" or
+                    env.registry.kinds[i] == "Struct") {
+                count = count + 1
+                found = env.registry.canonicalNames[i]
+            }
+            i = i + 1
+        }
+        if count != 1 { found = "" }
+    }
+    env.typeCache.add(key, 0, found)
+    return found
 }
 
 // Declaration index of an extension function `fun Type.method(...)`, which
@@ -1173,15 +1219,20 @@ fun localBuiltinMethodTypeUncached(env: LocalTypeEnv,
         }
         if methodName == "push" or methodName == "set" or
             methodName == "clear" or methodName == "swap" or
-            methodName == "insert" or methodName == "sort" {
+            methodName == "insert" or methodName == "sort" or
+            methodName == "truncate" or methodName == "reserve" {
             return "Void"
         }
+        if methodName == "tryReserve" { return "Bool" }
         if methodName == "pop" or methodName == "get" or
             methodName == "first" or methodName == "last" or
-            methodName == "remove" or methodName == "swapRemove" {
+            methodName == "remove" or methodName == "swapRemove" or
+            methodName == "removeAt" {
             return typeRef.arguments[0].canonical()
         }
         if methodName == "join" { return "String" }
+        // Consuming iteration: yields the elements, leaves the array empty.
+        if methodName == "drain" { return receiverIdentity }
         return ""
     }
     if localIsMapBase(base) and typeRef.arguments.length() == 2 {
@@ -1195,6 +1246,10 @@ fun localBuiltinMethodTypeUncached(env: LocalTypeEnv,
         if methodName == "getOrDefault" {
             return typeRef.arguments[1].canonical()
         }
+        if methodName == "get" or methodName == "remove" {
+            return "Option<" + typeRef.arguments[1].canonical() + ">"
+        }
+        if methodName == "insert" { return "Void" }
         if methodName == "keys" {
             return "Array<" + typeRef.arguments[0].canonical() + ">"
         }
@@ -1214,6 +1269,32 @@ fun localBuiltinMethodTypeUncached(env: LocalTypeEnv,
 }
 
 // ---- Calls ----
+
+// The ownership operation a call names (design O6): the callee for an
+// undeclared call, the decorator argument for a declaration marked
+// @ownership_operation("<operation>"), or "" for a call of a user function,
+// method or function value.
+fun localCallOperation(env: LocalTypeEnv, expression: ParserExpressionNode)
+    r: String {
+
+    if expression.kind != "Call" { return "" }
+    if env.lookupIndex(expression.callee) >= 0 { return "" }
+    let index = localCalleeIndex(env, expression)
+    if index < 0 { return expression.callee }
+    let registry = env.registry
+    let canonical = registry.canonicalNames[index]
+    var i = 0
+    while i < registry.decoratorOwners.length() {
+        if registry.decoratorOwners[i] == canonical and
+            registry.decoratorNames[i] == ownershipOperationDecorator() and
+            registry.decoratorArgumentCounts[i] > 0 {
+            return registry.decoratorArguments[
+                registry.decoratorArgumentStarts[i]]
+        }
+        i = i + 1
+    }
+    return ""
+}
 
 // Return type of a runtime builtin free function. Only names the compiler
 // itself implements are listed; a declared function of the same name is
@@ -1351,6 +1432,41 @@ fun localTypeOfCall(env: LocalTypeEnv, expression: ParserExpressionNode)
             }
             return ""
         }
+        // Compiler-known ownership operations (design O6).
+        let intrinsic = ownershipIntrinsicCandidate(
+            localCallOperation(env, expression), expression.arguments.length())
+        if intrinsic == 3 { return "Void" }
+        if intrinsic > 0 {
+            return localTypeOfExpression(env, expression.arguments[0])
+        }
+        // SIMD vector and mask constructors are named after their type
+        // (`f32x4(...)`, `mask4(...)`).
+        if simdBuiltinLanes(name) > 0 or simdMaskLanes(name) > 0 {
+            return name
+        }
+        // link(x) has type Link<T> unless the program defines `link`.
+        if name == "link" and expression.arguments.length() == 1 and
+            localCalleeIndex(env, expression) < 0 {
+            let linked = localTypeOfExpression(env, expression.arguments[0])
+            if linked == "" or linked == "Null" { return "" }
+            let linkedRef = parseTypeRef(localStripNullable(linked), 0, 0, "")
+            if linkedRef.valid and linkedRef.base == "Link" { return linked }
+            return "Link<" + localStripNullable(linked) + ">"
+        }
+        // Standard-library link intrinsics (seen_std collections.pool,
+        // memory.link): the dereference yields the target type.
+        if name == "__seen_link_deref" and expression.arguments.length() == 1 {
+            let derefTarget = localLinkDeref(
+                localTypeOfExpression(env, expression.arguments[0]))
+            if derefTarget == "" { return "" }
+            return localStripNullable(derefTarget)
+        }
+        if name == "__seen_link_free" or
+            name == "__seen_link_set_owner_index" { return "Void" }
+        if name == "__seen_link_owner_index" or name == "__seen_link_slot" or
+            name == "__seen_link_live_count" or
+            name == "__seen_link_retired_count" or
+            name == "__seen_link_reclaimed_bytes" { return "Int" }
         if name == "Some" and expression.arguments.length() == 1 {
             let payload = localTypeOfExpression(env, expression.arguments[0])
             if payload == "" or payload == "Null" { return "" }
@@ -1401,6 +1517,13 @@ fun localTypeOfCall(env: LocalTypeEnv, expression: ParserExpressionNode)
             if staticBase == "String" and methodName == "fromCharCode" {
                 return "String"
             }
+            // Factories of builtin non-generic types (`StringBuilder.new()`)
+            // return the type itself.
+            if semanticIsBuiltinType(staticBase) and
+                (methodName == "new" or methodName == "withCapacity" or
+                    methodName == "create") {
+                return receiverIdentity
+            }
             if semanticBuiltinGenericArity(staticBase) >= 0 and
                 (methodName == "new" or methodName == "withCapacity") {
                 return receiverIdentity
@@ -1419,6 +1542,19 @@ fun localTypeOfCall(env: LocalTypeEnv, expression: ParserExpressionNode)
         return ""
     }
 
+    // Links: isAlive() is the link's own method; every other method is the
+    // target's (auto-dereference, design 3.6 L3).
+    let linkTarget = localLinkDeref(receiverIdentity)
+    if linkTarget != receiverIdentity {
+        if methodName == "isAlive" { return "Bool" }
+        let targetBase = localTypeBaseName(localStripNullable(linkTarget))
+        let linkMethodIndex = localFindMethodIndex(env, targetBase, methodName)
+        if linkMethodIndex >= 0 {
+            return localCallableReturnType(env, linkMethodIndex,
+                localStripNullable(linkTarget), expression)
+        }
+        return ""
+    }
     if localTypeIsNullable(receiverIdentity) {
         if methodName == "unwrap" or methodName == "expect" or
             methodName == "unwrapOr" or methodName == "getOrElse" or
@@ -1445,6 +1581,19 @@ fun localTypeOfCall(env: LocalTypeEnv, expression: ParserExpressionNode)
     let extensionIndex = localExtensionIndex(env, base, methodName)
     if extensionIndex >= 0 {
         return localCallableReturnType(env, extensionIndex, "", expression)
+    }
+    // A builtin generic name with a declared class behind it: the declared
+    // signature, with the receiver's type arguments substituted, decides
+    // (`Result<T, E>.intoErr() r: E`). The name table is the fallback.
+    let declaredClass = localDeclaredClassFor(env, localLeafName(base))
+    if declaredClass != "" {
+        let declaredMethod = localFindMethodIndex(env, declaredClass,
+            methodName)
+        if declaredMethod >= 0 {
+            let declaredType = localCallableReturnType(env, declaredMethod,
+                receiver, expression)
+            if declaredType != "" { return declaredType }
+        }
     }
     return localBuiltinMethodType(env, receiver, methodName)
 }

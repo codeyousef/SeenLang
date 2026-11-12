@@ -147,7 +147,7 @@ class GpuVulkanStagingTicket {
     }
     /// The caller owns the source span for this synchronous bounded copy.
     /// Only a contiguous initialized prefix can later be submitted for upload.
-    fun write(source: Span<UInt8>, offset: UInt64, operation: OperationContext) r: Result<Bool, GpuError> {
+    fun write(source: Span<UInt8>, offset: UInt64, operation: OperationContext) r: Result<Bool, GpuError> { unsafe {
         if not this.reserved() or offset > this.initialized or offset > this.bytes or
             source.length > this.bytes - offset or not gpuVkStagingSpanValid(source.data, source.length) {
             return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.staging.write", "host write escapes reserved initialized staging bytes"))
@@ -162,7 +162,7 @@ class GpuVulkanStagingTicket {
         closed.releaseContainer()
         if offset + source.length > this.initialized { this.initialized = offset + source.length }
         return Ok<Bool, GpuError>(true)
-    }
+    } }
     fun poll() r: Result<Bool, GpuError> {
         if not this.valid() or this.direction == 0 {
             return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.staging.poll", "staging ticket has no submitted native work"))
@@ -182,7 +182,7 @@ class GpuVulkanStagingTicket {
     }
     /// The caller exclusively owns the destination span for this synchronous
     /// copy; no native pointer or mapping escapes the method.
-    fun read(destination: MutableSpan<UInt8>, offset: UInt64, operation: OperationContext) r: Result<Bool, GpuError> {
+    fun read(destination: MutableSpan<UInt8>, offset: UInt64, operation: OperationContext) r: Result<Bool, GpuError> { unsafe {
         if not this.valid() or this.direction != 2 or not this.slice.isComplete() or
             offset > this.bytes or destination.length > this.bytes - offset or
             not gpuVkStagingSpanValid(destination.data as *const UInt8, destination.length) {
@@ -198,7 +198,7 @@ class GpuVulkanStagingTicket {
         let closed = view.release()
         if closed.isErr() { abort("confined coherent staging read mapping lost cleanup ownership") }
         closed.releaseContainer(); return Ok<Bool, GpuError>(true)
-    }
+    } }
     fun close() r: Result<Bool, GpuError> {
         if not this.active { return Ok<Bool, GpuError>(false) }
         let dropped = this.slice.release()

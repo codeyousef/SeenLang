@@ -1,0 +1,39 @@
+// A linkable class with a SIMD field needs 16-byte alignment: the compiler
+// allocates it with seen_link_alloc_aligned(size, 16) (link ABI v2). Vector
+// loads and stores through the link would fault on a misaligned object.
+import collections.pool.{Pool}
+
+@linkable
+class Particle {
+    var id: Int
+    var position: f32x4
+    var next: Link<Particle>?
+}
+
+fun main() r: Int {
+    let particles = Pool<Particle>.new()
+    var previous: Link<Particle>? = null
+    var i = 0
+    while i < 64 {
+        let p = particles.add(Particle{ id: i, position: f32x4(1.0, 2.0, 3.0, 4.0), next: previous })
+        previous = p
+        i = i + 1
+    }
+    var total = 0.0
+    var cur = previous
+    while cur != null {
+        cur.position = cur.position * f32x4(2.0, 2.0, 2.0, 2.0)
+        total = total + cur.position.reduce_add()
+        cur = cur.next
+    }
+    let checksum = total as Int
+    println("checksum={checksum}")
+    particles.dispose()
+    particles.free()
+    if checksum == 1280 {
+        println("PASS")
+        return 0
+    }
+    println("FAIL")
+    return 1
+}

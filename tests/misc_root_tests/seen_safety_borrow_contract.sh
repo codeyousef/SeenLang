@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# FEL-3119: borrow checker contract (design sections 3.3, 3.4, 3.5, 3.9).
+# FEL-3119: reference check contract (design sections 3.3, 3.4, 3.5, 3.9).
 # Every fixture under tests/fixtures/safety-borrow/invalid must be rejected
 # with the code named on its first line, by a diagnostic that names both
 # conflicting uses and suggests a fix; every fixture under happy/ must be
@@ -40,6 +40,41 @@ for fixture in "$FIXTURES"/happy/*.seen; do
         fail "$(basename "$fixture") has no EXPECT-OUTPUT or CHECK-ONLY line"
     happy_count=$((happy_count + 1))
 done
+for fixture in "$FIXTURES"/traps/*.seen; do
+    sed -n '1p' "$fixture" | grep -q '^// EXPECT-TRAP: PANIC: ' ||
+        fail "$(basename "$fixture") has no EXPECT-TRAP line"
+done
+for fixture in "$FIXTURES"/ir/*.seen; do
+    sed -n '1p' "$fixture" | grep -Eq '^// EXPECT-IR-CHECKS: [0-9]+$' ||
+        fail "$(basename "$fixture") has no EXPECT-IR-CHECKS line"
+done
+language_count=0
+for fixture in "$FIXTURES"/languages/*.seen; do
+    lang="$(sed -n '1s|^// LANGUAGE: ||p' "$fixture")"
+    [ -n "$lang" ] && [ "$lang" != en ] ||
+        fail "$(basename "$fixture") names no non-English language"
+    sed -n '2p' "$fixture" | grep -Eq '^// EXPECT: (ok|E_BORROW_[A-Z_]+)$' ||
+        fail "$(basename "$fixture") has no EXPECT line"
+    language_count=$((language_count + 1))
+done
+[ "$language_count" -ge 1 ] || fail "no non-English fixture"
+[ -f "$FIXTURES/modules/a4_main.seen" ] || fail "no cross-module rule A4 fixture"
+# Exactly one runtime definition of the rule A4 panic: seen_link.c (the
+# link runtime) in the integrated tree, or the weak fallback in
+# seen_runtime.c on a branch without it.
+overlap_definitions=0
+for runtime_source in "$ROOT_DIR/seen_runtime/seen_runtime.c" \
+    "$ROOT_DIR/seen_runtime/seen_link.c"; do
+    [ -f "$runtime_source" ] || continue
+    if grep -Eq '^void seen_borrow_panic_overlap\(' "$runtime_source"; then
+        overlap_definitions=$((overlap_definitions + 1))
+    fi
+done
+[ "$overlap_definitions" -eq 1 ] ||
+    fail "expected one definition of seen_borrow_panic_overlap, found $overlap_definitions"
+grep -Fq 'disjointnessCheckNeeded' \
+    "$ROOT_DIR/compiler_seen/src/codegen/ir_call_args_driver.seen" ||
+    fail "code generation does not use the shared rule A4 predicate"
 [ "$invalid_count" -ge 40 ] || fail "only $invalid_count invalid fixtures"
 [ "$happy_count" -ge 15 ] || fail "only $happy_count happy fixtures"
 for code in $CODES; do
@@ -144,6 +179,21 @@ for fixture in "$FIXTURES"/invalid/*.seen; do
         fail "$name: diagnostic gives no source position"
 done
 
+# Keyword languages: conventions are matched by token kind.
+for fixture in "$FIXTURES"/languages/*.seen; do
+    name="$(basename "$fixture" .seen)"
+    lang="$(sed -n '1s|^// LANGUAGE: ||p' "$fixture")"
+    expected="$(sed -n '2s|^// EXPECT: ||p' "$fixture")"
+    log="$WORK_DIR/$name.log"
+    run_driver --language "$lang" "$fixture" >"$log" 2>&1 || true
+    if [ "$expected" = ok ]; then
+        grep -q '^ok: ' "$log" || { sed -n '1,20p' "$log" >&2; fail "$name: rejected"; }
+    else
+        grep -Fq "error[$expected]" "$log" ||
+            { sed -n '1,20p' "$log" >&2; fail "$name: expected $expected"; }
+    fi
+done
+
 # Acceptance.
 for fixture in "$FIXTURES"/happy/*.seen; do
     name="$(basename "$fixture" .seen)"
@@ -171,6 +221,65 @@ for fixture in "$FIXTURES"/happy/*.seen; do
     [ "$actual" = "$expected" ] ||
         fail "$name: printed '$actual', expected '$expected'"
 done
+
+# Rule A4 at run time: equal indexes stop the program with a clean message.
+for fixture in "$FIXTURES"/traps/*.seen; do
+    name="$(basename "$fixture" .seen)"
+    expected="$(sed -n '1s|^// EXPECT-TRAP: ||p' "$fixture")"
+    log="$WORK_DIR/$name.log"
+    run_driver "$fixture" >"$log" 2>&1 || fail "$name: rejected at compile time"
+    binary="$WORK_DIR/$name.bin"
+    if ! run_compiler compile "$fixture" "$binary" --fast --no-cache \
+        >"$WORK_DIR/$name.compile.log" 2>&1; then
+        tail -n 30 "$WORK_DIR/$name.compile.log" >&2
+        fail "$name: does not compile"
+    fi
+    status=0
+    timeout --foreground --kill-after=5s 30s "$binary" \
+        >"$WORK_DIR/$name.out" 2>"$WORK_DIR/$name.err" || status=$?
+    [ "$status" -ne 0 ] || fail "$name: exited 0 instead of trapping"
+    grep -Fxq "$expected" "$WORK_DIR/$name.err" || {
+        cat "$WORK_DIR/$name.err" >&2
+        fail "$name: no '$expected' on stderr"
+    }
+    if [ -s "$WORK_DIR/$name.out" ]; then
+        fail "$name: the program kept running after the trap"
+    fi
+done
+
+# Rule A4 in the generated code: a check only where it can fire.
+for fixture in "$FIXTURES"/ir/*.seen; do
+    name="$(basename "$fixture" .seen)"
+    expected="$(sed -n '1s|^// EXPECT-IR-CHECKS: ||p' "$fixture")"
+    ir_dir="$WORK_DIR/$name-ir"
+    if ! run_compiler compile "$fixture" "$WORK_DIR/$name.bin" --fast \
+        --no-cache --emit-module-ir-dir "$ir_dir" --stop-after-ir \
+        >"$WORK_DIR/$name.ir.log" 2>&1; then
+        tail -n 30 "$WORK_DIR/$name.ir.log" >&2
+        fail "$name: IR was not produced"
+    fi
+    found="$(cat "$ir_dir"/*.ll | grep -c 'call void @seen_borrow_panic_overlap' || true)"
+    [ "$found" = "$expected" ] ||
+        fail "$name: $found disjointness checks in the IR, expected $expected"
+done
+
+# Rule A4 across modules: run, and exactly one check in the caller's IR.
+modules_main="$FIXTURES/modules/a4_main.seen"
+expected="$(sed -n '1s|^// EXPECT-OUTPUT: ||p' "$modules_main")"
+expected_checks="$(sed -n '2s|^// EXPECT-IR-CHECKS: ||p' "$modules_main")"
+if ! run_compiler compile "$modules_main" "$WORK_DIR/a4_main.bin" --fast \
+    --no-cache --emit-module-ir-dir "$WORK_DIR/a4_main-ir" \
+    >"$WORK_DIR/a4_main.log" 2>&1; then
+    tail -n 30 "$WORK_DIR/a4_main.log" >&2
+    fail "a4_main: does not compile"
+fi
+actual="$(timeout --foreground --kill-after=5s 30s "$WORK_DIR/a4_main.bin" 2>&1 |
+    tail -n 1)"
+[ "$actual" = "$expected" ] ||
+    fail "a4_main: printed '$actual', expected '$expected'"
+found="$(cat "$WORK_DIR/a4_main-ir"/*.ll | grep -c 'call void @seen_borrow_panic_overlap' || true)"
+[ "$found" = "$expected_checks" ] ||
+    fail "a4_main: $found disjointness checks in the IR, expected $expected_checks"
 
 # When the compiler under test applies the rules to user modules, the same
 # verdicts must come out of `seen check`.

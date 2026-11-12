@@ -1,0 +1,28 @@
+// EXPECT-PANIC: link.borrowed
+import collections.pool.{Pool}
+
+class Registry {
+    var nodes: Pool<Node>
+}
+
+@linkable
+class Node {
+    var value: Int
+
+    // Called through a link, so the object is borrowed for the whole call.
+    // Destroying it from inside the call must stop the program: `this`
+    // would otherwise dangle for the rest of the method.
+    fun selfDestruct(registry: Registry, me: Link<Node>) r: Int {
+        registry.nodes.destroy(me)
+        return this.value
+    }
+}
+
+fun main() r: Int {
+    let registry = Registry{ nodes: Pool<Node>.new() }
+    let a = registry.nodes.add(Node{ value: 1 })
+    println("before {a.value}")
+    let done = a.selfDestruct(registry, a)
+    println("after {done}")
+    return 0
+}

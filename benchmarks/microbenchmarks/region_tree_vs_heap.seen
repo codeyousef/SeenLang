@@ -1,0 +1,158 @@
+// Region vs heap (FEL-3120): build and discard a binary tree of 2^20 - 1
+// nodes (about one million) either inside a region, which releases the whole
+// tree in one step, or on the heap, where every node is freed one by one.
+//
+// The mode is the constant returned by benchUsesRegion(): the runner
+// (run_region_tree_vs_heap.sh) builds this file once as written and once with
+// the constant flipped, so each mode gets its own process and peak RSS.
+// Prints the best and mean wall time per round, nanoseconds per node, and the
+// runtime's peak used bytes.
+
+@nondeterministic
+extern fun seen_time_monotonic_nanos() r: Int
+@nondeterministic
+extern fun seen_memory_peak_bytes() r: Int
+@nondeterministic
+extern fun seen_memory_used_bytes() r: Int
+@nondeterministic
+extern fun seen_region_scope_depth() r: Int
+
+// Extern calls need unsafe (design 3.10); these wrappers keep the test
+// bodies readable until the standard library exposes safe accessors.
+fun usedBytes() r: Int {
+    var value = 0
+    unsafe {
+        value = seen_memory_used_bytes()
+    }
+    return value
+}
+fun regionDepth() r: Int {
+    var value = 0
+    unsafe {
+        value = seen_region_scope_depth()
+    }
+    return value
+}
+fun monotonicNanos() r: Int {
+    var value = 0
+    unsafe {
+        value = seen_time_monotonic_nanos()
+    }
+    return value
+}
+fun peakBytes() r: Int {
+    var value = 0
+    unsafe {
+        value = seen_memory_peak_bytes()
+    }
+    return value
+}
+
+class TreeNode {
+    var left: TreeNode
+    var right: TreeNode
+    var leaf: Int
+    var value: Int
+}
+
+fun buildTree(depth: Int, seed: Int) r: TreeNode {
+    let node = TreeNode()
+    node.value = seed
+    if depth > 0 {
+        node.left = buildTree(depth - 1, seed * 2 + 1)
+        node.right = buildTree(depth - 1, seed * 2 + 2)
+        node.leaf = 0
+    } else {
+        node.leaf = 1
+    }
+    return node
+}
+
+fun checkTree(node: TreeNode) r: Int {
+    if node.leaf != 0 {
+        return node.value % 7 + 1
+    }
+    return node.value % 7 + 1 + checkTree(node.left) + checkTree(node.right)
+}
+
+fun freeTree(node: TreeNode) r: Void {
+    if node.leaf == 0 {
+        freeTree(node.left)
+        freeTree(node.right)
+    }
+    node.free()
+}
+
+fun roundInRegion(depth: Int) r: Int {
+    var check = 0
+    region {
+        let tree = buildTree(depth, 0)
+        check = checkTree(tree)
+    }
+    return check
+}
+
+fun roundOnHeap(depth: Int) r: Int {
+    let tree = buildTree(depth, 0)
+    let check = checkTree(tree)
+    freeTree(tree)
+    return check
+}
+
+// BENCH-MODE: 1 builds the tree in a region, 0 on the heap.
+fun benchUsesRegion() r: Int {
+    return 1
+}
+
+fun main() r: Int {
+    var mode = "heap"
+    if benchUsesRegion() == 1 {
+        mode = "region"
+    }
+    let rounds = 10
+    let depth = 19
+    let nodes = 1048575
+
+    var routed = 0
+    region {
+        routed = regionDepth()
+    }
+    if mode == "region" and routed == 0 {
+        println("UNROUTED: region blocks do not route allocation in this build")
+        return 2
+    }
+
+    var best = 0
+    var total = 0
+    var checksum = 0
+    var round = 0
+    let baseline = usedBytes()
+    while round < rounds {
+        let start = monotonicNanos()
+        var check = 0
+        if mode == "region" {
+            check = roundInRegion(depth)
+        } else {
+            check = roundOnHeap(depth)
+        }
+        let elapsed = monotonicNanos() - start
+        if round == 0 or elapsed < best {
+            best = elapsed
+        }
+        total = total + elapsed
+        if round > 0 and check != checksum {
+            println("FAIL: checksum changed between rounds")
+            return 1
+        }
+        checksum = check
+        round = round + 1
+    }
+    let leaked = usedBytes() - baseline
+    println("mode=" + mode + " nodes=" + nodes.toString() + " rounds=" + rounds.toString())
+    println("checksum=" + checksum.toString())
+    println("best_ms=" + (best / 1000000).toString() + " mean_ms=" + (total / rounds / 1000000).toString())
+    println("best_ns_per_node=" + (best / nodes).toString())
+    println("peak_used_bytes=" + peakBytes().toString())
+    println("retained_bytes=" + leaked.toString())
+    return 0
+}

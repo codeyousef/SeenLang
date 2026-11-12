@@ -414,7 +414,7 @@ class Window {
     Initializes SDL3 with video, events, and gamepad subsystems.
     Returns an error if SDL initialization or window creation fails.
     ///
-    static fun create(config: WindowConfig) r: Result<Window, SeenError> {
+    static fun create(config: WindowConfig) r: Result<Window, SeenError> { unsafe {
         // Initialize SDL with video and events
         let initFlags = (SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_GAMEPAD) as UInt32
         let initResult = SDL_Init(initFlags)
@@ -436,7 +436,7 @@ class Window {
             title: config.title,
             shouldCloseFlag: false
         })
-    }
+    } }
 
     ///
     Create a basic resizable window with default settings.
@@ -459,7 +459,7 @@ class Window {
 
     Returns a typed transient error if no events are pending.
     ///
-    fun pollEvent() r: Result<Event, SeenError> {
+    fun pollEvent() r: Result<Event, SeenError> { unsafe {
         // SDL_Event is 128 bytes, use raw memory for it
         let eventPtr = getEventBuffer().data() as *Void
         let hasEvent = SDL_PollEvent(eventPtr)
@@ -471,7 +471,7 @@ class Window {
         let eventType = *(eventPtr as *UInt32) as Int
 
         return Ok(this.parseEvent(eventType, eventPtr))
-    }
+    } }
 
     ///
     Poll and return all pending events.
@@ -479,7 +479,7 @@ class Window {
     Automatically sets shouldCloseFlag when quit/close events
     are received. Call this once per frame in your game loop.
     ///
-    fun pollEvents() r: Array<Event> {
+    fun pollEvents() r: Array<Event> { unsafe {
         var events = Array<Event>()
         let eventPtr = getEventBuffer().data() as *Void
 
@@ -494,10 +494,10 @@ class Window {
         }
 
         return events
-    }
+    } }
 
     // Parse raw SDL event into Event structure
-    fun parseEvent(eventType: Int, eventPtr: *Void) r: Event {
+    fun parseEvent(eventType: Int, eventPtr: *Void) r: Event { unsafe {
         if eventType == SDL_EVENT_QUIT or eventType == SDL_EVENT_WINDOW_CLOSE_REQUESTED {
             return Event.quit()
         }
@@ -555,7 +555,7 @@ class Window {
         }
 
         return Event.unknown()
-    }
+    } }
 
     // Check if window should close
     fun shouldClose() r: Bool {
@@ -571,14 +571,14 @@ class Window {
     fun getSize() r: ResizeEvent {
         var w: Int = 0
         var h: Int = 0
-        SDL_GetWindowSize(this.nativeHandle, &w, &h)
+        unsafe { SDL_GetWindowSize(this.nativeHandle, &w, &h) }
         this.width = w
         this.height = h
         return ResizeEvent.new(w, h)
     }
 
     // Set window size
-    fun setSize(width: Int, height: Int) r: Result<Unit, SeenError> {
+    fun setSize(width: Int, height: Int) r: Result<Unit, SeenError> { unsafe {
         let result = SDL_SetWindowSize(this.nativeHandle, width, height)
         if result < 0 {
             return windowFailure<Unit>("set-size", cstr_to_string(SDL_GetError()), RetryClass.Never)
@@ -586,63 +586,63 @@ class Window {
         this.width = width
         this.height = height
         return Ok(Unit{})
-    }
+    } }
 
     // Set window title
-    fun setTitle(title: String) r: Result<Unit, SeenError> {
+    fun setTitle(title: String) r: Result<Unit, SeenError> { unsafe {
         let result = SDL_SetWindowTitle(this.nativeHandle, title.toCString())
         if result < 0 {
             return windowFailure<Unit>("set-title", cstr_to_string(SDL_GetError()), RetryClass.Never)
         }
         this.title = title
         return Ok(Unit{})
-    }
+    } }
 
     // Show the window
-    fun show() r: Result<Unit, SeenError> {
+    fun show() r: Result<Unit, SeenError> { unsafe {
         let result = SDL_ShowWindow(this.nativeHandle)
         if result < 0 {
             return windowFailure<Unit>("show", cstr_to_string(SDL_GetError()), RetryClass.Never)
         }
         return Ok(Unit{})
-    }
+    } }
 
     // Hide the window
-    fun hide() r: Result<Unit, SeenError> {
+    fun hide() r: Result<Unit, SeenError> { unsafe {
         let result = SDL_HideWindow(this.nativeHandle)
         if result < 0 {
             return windowFailure<Unit>("hide", cstr_to_string(SDL_GetError()), RetryClass.Never)
         }
         return Ok(Unit{})
-    }
+    } }
 
     // Maximize the window
-    fun maximize() r: Result<Unit, SeenError> {
+    fun maximize() r: Result<Unit, SeenError> { unsafe {
         let result = SDL_MaximizeWindow(this.nativeHandle)
         if result < 0 {
             return windowFailure<Unit>("maximize", cstr_to_string(SDL_GetError()), RetryClass.Never)
         }
         return Ok(Unit{})
-    }
+    } }
 
     // Minimize the window
-    fun minimize() r: Result<Unit, SeenError> {
+    fun minimize() r: Result<Unit, SeenError> { unsafe {
         let result = SDL_MinimizeWindow(this.nativeHandle)
         if result < 0 {
             return windowFailure<Unit>("minimize", cstr_to_string(SDL_GetError()), RetryClass.Never)
         }
         return Ok(Unit{})
-    }
+    } }
 
     // Set fullscreen mode
-    fun setFullscreen(fullscreen: Bool) r: Result<Unit, SeenError> {
+    fun setFullscreen(fullscreen: Bool) r: Result<Unit, SeenError> { unsafe {
         let fullscreenFlag = if fullscreen { 1 } else { 0 }
         let result = SDL_SetWindowFullscreen(this.nativeHandle, fullscreenFlag)
         if result < 0 {
             return windowFailure<Unit>("set-fullscreen", cstr_to_string(SDL_GetError()), RetryClass.Never)
         }
         return Ok(Unit{})
-    }
+    } }
 
     ///
     Create a Vulkan surface for this window.
@@ -650,7 +650,7 @@ class Window {
     Requires the window to be created with withVulkan().
     The surface must be destroyed before the Vulkan instance.
     ///
-    fun getVulkanSurface(vkInstance: *Void) r: Result<UInt64, SeenError> {
+    fun getVulkanSurface(vkInstance: *Void) r: Result<UInt64, SeenError> { unsafe {
         var surface: UInt64 = 0
         let result = SDL_Vulkan_CreateSurface(this.nativeHandle, vkInstance, null, &surface)
         if result == 0 {
@@ -658,7 +658,7 @@ class Window {
                 cstr_to_string(SDL_GetError()), RetryClass.Never)
         }
         return Ok(surface)
-    }
+    } }
 
     ///
     Get the Vulkan drawable size in pixels.
@@ -669,7 +669,7 @@ class Window {
     fun getVulkanDrawableSize() r: ResizeEvent {
         var w: Int = 0
         var h: Int = 0
-        SDL_Vulkan_GetDrawableSize(this.nativeHandle, &w, &h)
+        unsafe { SDL_Vulkan_GetDrawableSize(this.nativeHandle, &w, &h) }
         return ResizeEvent.new(w, h)
     }
 
@@ -680,7 +680,7 @@ class Window {
     the Window object should not be used.
     ///
     fun destroy() r: Void {
-        SDL_DestroyWindow(this.nativeHandle)
+        unsafe { SDL_DestroyWindow(this.nativeHandle) }
         SDL_Quit()
     }
 }

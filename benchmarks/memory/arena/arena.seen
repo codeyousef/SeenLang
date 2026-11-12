@@ -1,0 +1,121 @@
+///
+arena (Seen) - arena / region (bump) allocation with bulk reset.
+
+Workload (identical in the Seen, Rust, C++ and Zig versions):
+  * ROUNDS = 200 rounds; in each round allocate PER_ROUND = 250,000 nodes of
+    32 bytes (id, val, w: f64, prev pointer) from one arena, linking every
+    node to the previously allocated one;
+  * walk the list from the last node back to the first, folding the fields
+    into the checksum;
+  * reset the arena (bulk free) and start the next round.
+50,000,000 arena allocations in total; 8 MB live per round.
+
+Seen facilities used: the runtime arena API (seen_arena_new / seen_arena_alloc
+/ seen_arena_get / seen_arena_reset / seen_arena_free, docs/memory-model.md
+"Runtime Arena API"), a fixed-capacity bump arena (8 MiB here) that hands out
+32-bit offsets; fields are written and read with the ptr_store_* / ptr_deref_*
+builtins inside an `unsafe` block. The language-level `region` / `arena` blocks were NOT used because
+they do not compile with Seen 0.23.0-dev (`region bump { ... }` fails to
+link: "undefined symbol: bump"; this also affects tests/test_region_lifetime_ok.seen).
+RSS is read from /proc/self/statm through libc open/read/close FFI.
+///
+
+extern fun open(path: Int, flags: Int) r: Int
+extern fun read(fd: Int, buf: Int, n: Int) r: Int
+extern fun close(fd: Int) r: Int
+extern fun calloc(n: Int, sz: Int) r: Int
+extern fun seen_arena_new(capacity: Int) r: Int
+extern fun seen_arena_alloc(arena: Int, size: Int) r: Int
+extern fun seen_arena_get(arena: Int, index: Int) r: Int
+extern fun seen_arena_reset(arena: Int)
+extern fun seen_arena_free(arena: Int)
+
+class Prime {
+    var v: Int
+}
+
+// Resident set size in kB: second field of /proc/self/statm times 4 (4 kB pages).
+fun rssKb(path: Int, buf: Int) r: Int {
+    let fd = open(path, 0)
+    if fd < 0 {
+        return 0 - 1
+    }
+    let n = read(fd, buf, 255)
+    close(fd)
+    var pages = 0
+    unsafe {
+        var i = 0
+        while i < n and (ptr_deref_i8(buf + i) as Int) != 32 {
+            i = i + 1
+        }
+        i = i + 1
+        while i < n {
+            let ch = ptr_deref_i8(buf + i) as Int
+            if ch < 48 or ch > 57 {
+                i = n
+            } else {
+                pages = pages * 10 + (ch - 48)
+                i = i + 1
+            }
+        }
+    }
+    return pages * 4
+}
+
+fun main() {
+    let statmPath = str_to_cstr("/proc/self/statm")
+    let statmBuf = calloc(1, 256)
+    let rounds = 200
+    let perRound = 250000
+    let arenaBytes = 8388608
+    let modulus = 1000000007
+
+    // Prime the allocator: allocate and free one small heap object before
+    // anything is measured. glibc 2.44 malloc does not trim the heap after a
+    // mass free when the process had never called free() before the structure
+    // was built; every real program has, so all four versions do this
+    // (README.md, "Allocator priming").
+    let prime = Prime { v: 0 }
+    prime.free()
+
+    println("Metric rss_before_kb: " + rssKb(statmPath, statmBuf).toString())
+
+    // Node layout: +0 id: Int, +8 val: Int, +16 w: Float, +24 prev: pointer
+    let arena = seen_arena_new(arenaBytes)
+    var rng = 42
+    var checksum = 0
+    var round = 0
+    while round < rounds {
+        unsafe {
+            var prev = 0
+            var k = 0
+            while k < perRound {
+                rng = (rng * 48271) % 2147483647
+                let node = seen_arena_get(arena, seen_arena_alloc(arena, 32))
+                ptr_store_i64(node, k)
+                ptr_store_i64(node + 8, rng)
+                ptr_store_f64(node + 16, (rng % 1000).toFloat() * 0.5)
+                ptr_store_i64(node + 24, prev)
+                prev = node
+                k = k + 1
+            }
+            var cur = prev
+            while cur != 0 {
+                // The Float field is read as raw bits + transmute because
+                // ptr_deref_f64 is mistyped as Int by Seen 0.23.0-dev (the
+                // compiler emits invalid IR for any Float use of its result).
+                let w: Float = transmute<Float>(ptr_deref_i64(cur + 16))
+                checksum = (checksum * 31 + ptr_deref_i64(cur) + ptr_deref_i64(cur + 8) % 1000 + (w * 2.0).toInt()) % modulus
+                cur = ptr_deref_i64(cur + 24)
+            }
+        }
+        if round == rounds - 1 {
+            println("Metric rss_arena_kb: " + rssKb(statmPath, statmBuf).toString())
+        }
+        seen_arena_reset(arena)
+        round = round + 1
+    }
+    seen_arena_free(arena)
+    println("Metric rss_after_free_kb: " + rssKb(statmPath, statmBuf).toString())
+    println("Checksum: " + checksum.toString())
+}

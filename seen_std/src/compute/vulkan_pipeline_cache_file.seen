@@ -24,14 +24,14 @@ fun gpuVkCacheFsFailure(source: FsError, operation: String) r: GpuError {
     error.retryable = source.retryable; source.free(); return error
 }
 fun gpuVkCachePathDrop(path: Path) r: Void { path.raw.free(); path.free() }
-fun gpuVkCacheSync(borrow file: File, operation: OperationContext) r: Result<Bool, GpuError> {
+fun gpuVkCacheSync(borrow file: File, operation: OperationContext) r: Result<Bool, GpuError> { unsafe {
     let checked = gpuCheckOperation(operation, "gpu.vulkan.cache.sync")
     if checked.isErr() { return checked }; checked.releaseContainer()
     let status = seen_fs_sync(file.handle, 0 as Int32)
     if status != (0 as Int32) { return Err<Bool, GpuError>(gpuVkCacheFsFailure(fsFailure(status, "sync"), "gpu.vulkan.cache.sync")) }
     return Ok<Bool, GpuError>(true)
-}
-fun gpuVkCacheStage(borrow file: File, bytes: Array<Int>, operation: OperationContext) r: Result<Bool, GpuError> {
+} }
+fun gpuVkCacheStage(borrow file: File, bytes: Array<Int>, operation: OperationContext) r: Result<Bool, GpuError> { unsafe {
     var written = 0
     while written < bytes.length() {
         let checked = gpuCheckOperation(operation, "gpu.vulkan.cache.write")
@@ -44,7 +44,7 @@ fun gpuVkCacheStage(borrow file: File, bytes: Array<Int>, operation: OperationCo
         written = written + (count as Int)
     }
     return gpuVkCacheSync(file, operation)
-}
+} }
 fun gpuVkCacheFinishFile(file: File, result: Result<Bool, GpuError>) r: Result<Bool, GpuError> {
     // close consumes the handle even on failure; it must never be retried.
     let closed = file.close(); file.directIo.free(); file.free()
@@ -55,7 +55,7 @@ fun gpuVkCacheFinishFile(file: File, result: Result<Bool, GpuError>) r: Result<B
     }
     closed.releaseContainer(); return result
 }
-fun gpuVkCacheDiscard(temporary: Path, text: String, error: GpuError) r: Result<Bool, GpuError> {
+fun gpuVkCacheDiscard(temporary: Path, text: String, error: GpuError) r: Result<Bool, GpuError> { unsafe {
     // Called only after our exclusive create succeeded, never for foreign staging.
     let source = text.toCString()
     let status = seen_fs_remove_path(text.length() as Int64, source as *const Char, 0 as Int32)
@@ -63,8 +63,8 @@ fun gpuVkCacheDiscard(temporary: Path, text: String, error: GpuError) r: Result<
     if status != (0 as Int32) { error.causes.push(gpuVkCacheFsFailure(fsFailure(status, "remove"), "gpu.vulkan.cache.cleanup")) }
     gpuVkCachePathDrop(temporary); seen_string_release_owned(text)
     return Err<Bool, GpuError>(error)
-}
-fun gpuVkCacheSyncDirectory(destination: Path, operation: OperationContext) r: Result<Bool, GpuError> {
+} }
+fun gpuVkCacheSyncDirectory(destination: Path, operation: OperationContext) r: Result<Bool, GpuError> { unsafe {
     let checked = gpuCheckOperation(operation, "gpu.vulkan.cache.directory")
     if checked.isErr() { return checked }; checked.releaseContainer()
     let text = destination.asString(); var slash = text.length() - 1
@@ -90,8 +90,8 @@ fun gpuVkCacheSyncDirectory(destination: Path, operation: OperationContext) r: R
     let synced = gpuVkCacheSync(directory, operation)
     let result = gpuVkCacheFinishFile(directory, synced)
     gpuVkCachePathDrop(parent); seen_string_release_owned(parentText); return result
-}
-fun gpuVkAtomicCacheWrite(destination: Path, bytes: Array<Int>, operation: OperationContext) r: Result<Bool, GpuError> {
+} }
+fun gpuVkAtomicCacheWrite(destination: Path, bytes: Array<Int>, operation: OperationContext) r: Result<Bool, GpuError> { unsafe {
     let checked = gpuCheckOperation(operation, "gpu.vulkan.cache.write")
     if checked.isErr() { return checked }; checked.releaseContainer()
     if destination.asString().endsWith(".pending") {
@@ -130,4 +130,4 @@ fun gpuVkAtomicCacheWrite(destination: Path, bytes: Array<Int>, operation: Opera
     let completed = gpuCheckOperation(operation, "gpu.vulkan.cache.commit")
     if completed.isErr() { completed.unwrapErr().progress = 1 as UInt64 }
     return completed
-}
+} }

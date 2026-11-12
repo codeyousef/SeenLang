@@ -61,8 +61,10 @@ Common options:
 | `--emit-llvm` | Preserve per-module LLVM IR beside the requested output |
 | `--emit-module-ir-dir <dir>` | Emit raw per-module LLVM IR into `<dir>` for packaging/cross-build tools |
 | `--stop-after-ir` | Stop after `--emit-module-ir-dir`; requires an IR output directory |
-| `--bounds-check` | Enable bounds checks in supported lowering paths |
-| `--null-safety` | Enable null-safety checks in supported lowering paths |
+| `--bounds-check` | Accepted for compatibility. Bounds checks are always on and cannot be switched off for a build. Still enables `debug_assert` |
+| `--null-safety` | Accepted and ignored: null-dereference checks are always on |
+| `--panic-on-overflow` | Stop the program on `+`, `-` and `*` integer overflow instead of wrapping |
+| `--fast-math` | Relax floating point for the whole program (reassociation, fused multiply-add, no NaN/infinity/signed-zero guarantees). Off by default; prefer `@fast_math` on individual functions |
 | `--no-fork` | Disable parallel IR/optimization steps |
 | `--jobs <n>` | Bound parallel IR-generation workers |
 | `--opt-jobs <n>` | Bound parallel optimizer workers |

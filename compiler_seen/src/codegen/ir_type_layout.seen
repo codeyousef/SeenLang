@@ -17,6 +17,35 @@ fun alignUpImpl(value: Int, align: Int) r: Int {
     return value + (align - rem)
 }
 
+// Allocation size of an LLVM vector type `<N x T>` with the default data
+// layout: N times the element size, rounded up to a power of two; its
+// natural alignment is the same value. 0 when the spelling is not a vector.
+fun llvmVectorTypeSizeImpl(compact: String) r: Int {
+    if not compact.startsWith("<") or not compact.endsWith(">") {
+        return 0
+    }
+    let xPos = compact.indexOf("x", 0)
+    if xPos <= 1 {
+        return 0
+    }
+    let count = compact.substring(1, xPos).toInt()
+    let element = compact.substring(xPos + 1, compact.length() - 1)
+    var elementSize = 0
+    if element == "i1" or element == "i8" { elementSize = 1 }
+    if element == "i16" or element == "half" or element == "bfloat" { elementSize = 2 }
+    if element == "i32" or element == "float" { elementSize = 4 }
+    if element == "i64" or element == "double" or element == "ptr" { elementSize = 8 }
+    if count <= 0 or elementSize == 0 {
+        return 0
+    }
+    let raw = count * elementSize
+    var size = 1
+    while size < raw {
+        size = size * 2
+    }
+    return size
+}
+
 fun getLlvmTypeAlignImpl(typeName: String, structNames: Array<String>,
     structLayouts: Array<String>, structSizes: Array<Int>) r: Int {
 
@@ -33,6 +62,10 @@ fun getLlvmTypeAlignImpl(typeName: String, structNames: Array<String>,
     }
     if compact == "i64" or compact == "double" or compact == "ptr" {
         return 8
+    }
+    let vectorAlign = llvmVectorTypeSizeImpl(compact)
+    if vectorAlign > 0 {
+        return vectorAlign
     }
     if compact == "%SeenString" or compact == "{{i64,ptr}}" {
         return 8
@@ -160,6 +193,10 @@ fun getLlvmTypeSizeImpl(typeName: String, structNames: Array<String>,
     }
     if compact == "ptr" {
         return 8
+    }
+    let vectorSize = llvmVectorTypeSizeImpl(compact)
+    if vectorSize > 0 {
+        return vectorSize
     }
     if compact == "%SeenString" or compact == "{{i64,ptr}}" {
         return 16

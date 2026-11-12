@@ -12,6 +12,34 @@ Foundations**.
 
 ### Added
 
+- Class headers (primary constructors), as in Kotlin:
+  `class Point(let x: Float, var y: Float)` declares the fields in one line,
+  and the class body is optional. `struct` and `data struct` take the same
+  header. Fields in the header or the body can have default values of any
+  expression: `class Config(let name: String, let retries: Int = 3)`,
+  `var hits: Int = 0`. A default is evaluated in the declaring module, each
+  time an object is built without that field. Construction stays
+  `Point{x: 1.0, y: 2.0}`; positional `Point(1.0, 2.0)` fills fields in order
+  and leaves trailing fields to their defaults (`Config("svc")`), and named
+  arguments may follow (`Rect(4, area: 1)`, `Rect(h: 6, w: 2)`). A default
+  may read earlier fields (`class Rect(let w: Int, let h: Int = w)`; a later
+  field is `E_DEFAULT_FIELD_ORDER`). Inherited fields are constructed and
+  checked too, with the parent's defaults.
+  Leaving out a field that has no default and is not nullable is
+  `E_MISSING_FIELD`; unknown, repeated or misplaced constructor arguments are
+  `E_UNKNOWN_FIELD`, `E_DUPLICATE_ARGUMENT` and `E_CONSTRUCTOR_ARGUMENT`.
+  Declaring a field in both header and body is `E_DUPLICATE_FIELD`.
+- Sized array builder `Array<T>(n) { i -> element }`, like Kotlin's
+  `List(n) { ... }`: allocates the array once with capacity `n` and fills it in
+  a loop, evaluating `n` once. The block may hold statements before the
+  element value, and builders nest. It is accepted as a `let`/`var`
+  initializer (the element type may come from the binding's type), a
+  `return` value, an assignment's right side, a field default and a
+  single-expression body; elsewhere it is `E_ARRAY_BUILDER_POSITION`. Other
+  mistakes report `E_ARRAY_BUILDER_TYPE`, `E_ARRAY_BUILDER_SIZE`,
+  `E_ARRAY_BUILDER_INDEX` or `E_ARRAY_BUILDER_VALUE` with the fix.
+- Single-expression functions with `=`: `fun area() r: Int = this.w * this.h`.
+  `=` and the existing `=>` now also work for methods and static methods.
 - Required CI now executes the Windows IOCP backend on a native `windows-2025`
   runner. `native-windows-inputs` cross-builds the native and contract fixtures
   for both profiles with the exact candidate, and `native-windows` runs them
@@ -631,6 +659,90 @@ Foundations**.
 
 ### Changed
 
+- **Breaking:** `unsafe` is now enforced (FEL-3116). Outside an `unsafe` block
+  or an `unsafe fun`, these are compile errors with the stable code
+  `E_UNSAFE_REQUIRED`: raw pointer dereference (`*p`), address-of (`&x`),
+  indexing and arithmetic on `*T` bindings, the `ptr_deref*`, `ptr_store*`,
+  `ptr_add` and `ptr_alloc_*` intrinsics, `transmute`, the raw memory
+  intrinsics (`stackAlloc`, `constructAt`, `cstr_to_str`, `seen_pool_free`,
+  `simd_unsafe_*`), calls to `extern` functions and calls to an `unsafe fun`.
+  Earlier compilers only wrote a comment into the generated IR and kept
+  compiling. The diagnostic names the operation, the file, line and column,
+  and how to fix it. `unsafe fun` (and `@unsafe` on methods) is new syntax; its
+  body is an unsafe context and calling it requires one. Taking a function
+  value of an extern or unsafe function, reading a mutable global of an
+  unsynchronised type and assigning a mutable global also need `unsafe`, and
+  global initializers are checked. There is no opt-out: the rule applies to
+  all code. Write `unsafe` once, at the binding: a pointer-free foreign
+  declaration marked `@safe` is called like any Seen function, and a
+  pointer-taking one gets a safe wrapper (`@safe` on a pointer signature is
+  `E_UNSAFE_SAFE_DECLARATION`). See `docs/migration/unsafe-enforcement.md`.
+- **Null dereferences stop the program by default (FEL-3121).** Reading or
+  writing a field, calling a method, or indexing through a `null` object handle
+  now prints `PANIC: null dereference: <kind> on a null object at
+  <file>:<line>` and aborts, instead of reading invalid memory. Before this
+  release the check needed `--null-safety`, and that flag emitted nothing. The
+  check is a compare and a branch to a cold block and is removed where the
+  handle is proven non-null. It has no opt-out; `--null-safety` is accepted
+  and ignored.
+- **Integer arithmetic is defined for every input (FEL-3121).** `+`, `-`, `*`,
+  unary `-` and `abs()` wrap in two's complement in every profile; the compiler
+  no longer marks user loop counters, negation, `abs()` or folded constant
+  multiplications as non-overflowing, which let the optimizer assume overflow
+  never happened. Division and remainder by zero print `PANIC: integer division
+  by zero at <file>:<line>` and abort, and the minimum integer divided by `-1`
+  wraps. `--panic-on-overflow` remains the trapping mode and now also covers
+  loop counters.
+- **Floating point is strict IEEE 754 by default.** The compiler used to mark
+  every floating-point operation `fast`, fuse `a * b + c`, and pass
+  `-fp-contract=fast` to code generation, so results could differ from Rust,
+  C++ and Zig and NaN, infinity and signed zero were not reliable. Operations
+  now carry no fast-math flags and are not fused, in every profile. `x + 0.0`,
+  `x * 0.0` and `0.0 - x` are no longer simplified. Numeric results of
+  existing programs can change in the last bits, and loops that relied on
+  reassociation to vectorize a floating-point sum run slower. Add `@fast_math`
+  to a function, or pass `--fast-math` for a whole program, to get the old
+  behaviour.
+- `--panic-on-overflow` works again: it produced IR the optimizer rejected.
+- **Null is checked at compile time.** A class type `T` no longer accepts
+  `null`; only `T?` does (`E_NULL_NOT_ALLOWED` for `null` assigned, returned,
+  passed or stored as a `T`). A `T?` must be checked before it is used as a
+  `T` (`E_NULLABLE_UNCHECKED`, for locals, parameters, fields and call
+  results). `if x != null`, `if x == null { return }` and `while x != null`
+  smart-cast a `T?` local or parameter, and `x?.field` and `x ?: fallback`
+  now work on `T?` values (they used to read the Option box as the object).
+  Passing a `T` to a `T?` parameter, assigning it to a `T?` local or storing
+  it in a `T?` field now boxes it; before, the raw handle was stored and read
+  back as a box.
+- **Definite assignment.** Reading a local of any type on a path where it may
+  not have been assigned is a compile error (`E_UNINITIALIZED_READ`). The
+  analysis covers branches, loops, early exits, `try`/`catch` and
+  short-circuit operators.
+- `--panic-on-overflow` now also traps on unary minus, `abs()`, out-of-range
+  shift counts and overflow of fixed-width integers (`Int8` ... `UInt64`).
+  Without the flag, shift counts are reduced to the operand width instead of
+  producing an undefined result.
+- **Indexing is always bounds-checked.** Indexing an array, string or buffer
+  out of range now stops the program instead of reading or writing other memory
+  or quietly returning a default value. The message gives the index, the length
+  and, for checks the compiler emits, the source file and line:
+  `PANIC: index out of bounds: index=5, length=2 at src/main.seen:7`. The exit
+  status is non-zero. This covers `values[i]` reads and writes for every
+  element type, `for` iteration over an array that the body shrinks,
+  `Array.get`/`set`/`swap`, `String.byteAt`/`charAt`/`charCodeAt`, and the
+  runtime-backed `Vec`, `SmallVec`, `ByteArray` and primitive buffers. A negative
+  index is out of range. `String.substring` and `ByteArray.slice` stop the
+  program when the range starts below 0, ends past the end, or starts after it
+  ends, instead of clamping. Code that relied on an out-of-range `get` or `byteAt`
+  returning 0, or on `values[values.length()] = x` appending, must test the
+  length or call `push`.
+  There is no flag to turn the checks off; `--bounds-check` is still accepted
+  and changes nothing about them. A `for i in 0..values.length()` loop over a
+  numeric array pays nothing for `values[i]`. A `while` loop that calls nothing
+  but math intrinsics cannot resize its arrays, so it loads each numeric array's
+  length and data pointer once and checks every access against that length. Any other measured hot loop can
+  index the raw element pointer inside `unsafe`, which has no length and is not
+  checked: `unsafe { let data: *Int = values.data(); data[i] }` (FEL-3115).
 - Queue version-branch CI behind its active run so publishing acceptance fixes
   preserves the verification already underway. Explicit `[replace-ci]` repair
   commits can replace a run with a proven obsolete configuration.
@@ -651,6 +763,23 @@ Foundations**.
 
 ### Fixed
 
+- A method written with `=> expr` returned 0 instead of the expression's
+  value, and a function written with `= expr` silently compiled to an empty
+  body; both now return the expression.
+- A field initializer in a class body (`var hits: Int = 100`) was silently
+  ignored; it is now the field's default.
+- Declaration scanning of a top-level `fun f() => expr` no longer skips every
+  declaration that follows it in the file.
+- A struct literal that leaves out fields no longer exposes stale memory in
+  them; the omitted fields start zeroed.
+- Compound assignment to a field or element (`p.y += 1`, `a[i] -= 2`,
+  `flags |= 4` on a field) silently did nothing; it now updates the target,
+  evaluating calls and indices in the target once. Where the assignment is
+  not a statement (a lambda body), a call or computed index in the target is
+  `E_COMPOUND_TARGET` instead of running twice.
+- Struct literals of types named in scripts without letter case (Arabic,
+  Chinese, Japanese, ...), such as `نقطة{x: 2, y: 3}`, are recognised.
+
 - Serial `--no-fork` builds of large graphs no longer keep every module's AST
   in the compiler (FEL-3110). The runtime does not collect ASTs, so Pass 1b and
   Pass 2 IR generation now run each module in one isolated worker at a time;
@@ -659,6 +788,12 @@ Foundations**.
   12 GB to about 5 GB. The object manifest is built in one buffer, an
   allocation failure now prints a real backtrace, and build-trace events record
   `mem_used` and `mem_peak`.
+- Generic discovery no longer parses every module in the compiler process
+  (FEL-3112). On large graphs a forked pre-scan reports which modules use
+  generic lowering and only those are reparsed. On HeartOn's 603 modules the
+  compiler reparses 5, and peak memory for a serial build drops from about
+  5.0 GB to about 4.2 GB. Build-trace events now report generic discovery and
+  instantiation separately.
 - Native ThinLTO links pass LLD the host feature set clang detects, so VMs that
   mask AVX-512 no longer receive zmm code and crash with SIGILL (FEL-748).
 - Add a regression test for Float array literals, which 0.22.12 lowered as

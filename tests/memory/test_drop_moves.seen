@@ -1,0 +1,149 @@
+// Automatic drop (FEL-3118, design 3.2 D1, D3, D5): moves empty the source
+// slot so a value is dropped exactly once; assignment drops the old value;
+// temporaries are dropped after the call that borrowed them; own parameters
+// are dropped by the callee; free() is an early drop. No other manual free.
+// Run it under AddressSanitizer as well: a double free aborts there.
+
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+// The allocator's live byte count (a foreign call, so it needs unsafe).
+fun usedBytes() r: Int64 {
+    var used: Int64 = 0
+    unsafe {
+        used = seen_memory_used_bytes()
+    }
+    return used
+}
+
+class Part {
+    var value: Int
+}
+
+class Machine {
+    var id: Int
+    var part: Part
+    var spares: Array<Part>
+}
+
+fun makeMachine(seed: Int) r: Machine {
+    let spares = Array<Part>()
+    spares.push(Part{value: seed + 1})
+    return Machine{id: seed, part: Part{value: seed}, spares: spares}
+}
+
+fun inspect(machine: Machine) r: Int {
+    return machine.id + machine.part.value + machine.spares.length()
+}
+
+fun scrap(own machine: Machine) r: Int {
+    return machine.id
+}
+
+fun forward(own machine: Machine) r: Int {
+    // The own parameter is moved on: this function must not drop it.
+    return scrap(machine)
+}
+
+fun keepSome(own machine: Machine, keep: Bool) r: Int {
+    if keep {
+        return scrap(machine)
+    }
+    // Not moved on this path: dropped here, by the callee.
+    return machine.part.value
+}
+
+fun moveRound(seed: Int) r: Int {
+    let first = makeMachine(seed)
+    let second = first
+    let third = second
+    let parts = Array<Part>()
+    let loose = Part{value: seed}
+    parts.push(loose)
+    let boxed = Machine{id: seed, part: Part{value: 1}, spares: parts}
+    return inspect(third) + inspect(boxed)
+}
+
+fun reassignRound(seed: Int) r: Int {
+    var current = makeMachine(seed)
+    current = makeMachine(seed + 1)
+    current = makeMachine(seed + 2)
+    let replacement = makeMachine(seed + 3)
+    current = replacement
+    current.part = Part{value: 9}
+    current.spares = Array<Part>()
+    current.spares.push(Part{value: 4})
+    let list = Array<Part>()
+    list.push(Part{value: 1})
+    list[0] = Part{value: 2}
+    var numbers = Array<Int>()
+    numbers.push(1)
+    numbers = Array<Int>()
+    numbers.push(2)
+    return inspect(current) + list[0].value + numbers[0]
+}
+
+fun temporaryRound(seed: Int) r: Int {
+    makeMachine(seed)
+    var total = inspect(makeMachine(seed))
+    total = total + inspect(Machine{id: 1, part: Part{value: 2},
+        spares: Array<Part>()})
+    return total
+}
+
+fun ownParameterRound(seed: Int) r: Int {
+    let direct = makeMachine(seed)
+    var total = scrap(direct)
+    total = total + scrap(makeMachine(seed))
+    total = total + forward(makeMachine(seed))
+    total = total + keepSome(makeMachine(seed), true)
+    total = total + keepSome(makeMachine(seed), false)
+    return total
+}
+
+fun earlyDropRound(seed: Int) r: Int {
+    let machine = makeMachine(seed)
+    let id = machine.id
+    machine.free()
+    let parts = Array<Part>()
+    parts.push(Part{value: id})
+    parts.free()
+    return id
+}
+
+fun main() r: Int {
+    var checksum = moveRound(1) + reassignRound(1) + temporaryRound(1) +
+        ownParameterRound(1) + earlyDropRound(1)
+    let baseline = usedBytes()
+    var iteration = 0
+    while iteration < 1000 {
+        checksum = checksum + moveRound(iteration)
+        if usedBytes() != baseline {
+            println("FAIL: a moved value was leaked")
+            return 1
+        }
+        checksum = checksum + reassignRound(iteration)
+        if usedBytes() != baseline {
+            println("FAIL: assignment did not drop the old value")
+            return 2
+        }
+        checksum = checksum + temporaryRound(iteration)
+        if usedBytes() != baseline {
+            println("FAIL: a temporary was not dropped")
+            return 3
+        }
+        checksum = checksum + ownParameterRound(iteration)
+        if usedBytes() != baseline {
+            println("FAIL: an own parameter was not dropped by its callee")
+            return 4
+        }
+        checksum = checksum + earlyDropRound(iteration)
+        if usedBytes() != baseline {
+            println("FAIL: free() as an early drop changed the baseline")
+            return 5
+        }
+        iteration = iteration + 1
+    }
+    if checksum == 0 { return 6 }
+    println("PASS: automatic drop frees moved, reassigned, temporary and own values exactly once")
+    return 0
+}

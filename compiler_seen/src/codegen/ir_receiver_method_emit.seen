@@ -4,6 +4,7 @@ Extracted from ir_type_ops.seen
 ///
 
 import str.string.{StringBuilder}
+import codegen.source_coverage_state.{boundsSiteChecksEnabled, boundsSiteLocationArgs, emitBoundsSiteStringGuard}
 import codegen.ir_optimization.{getNextRegFn, getNextBlockFn}
 import codegen.ir_type_mapping.{mapTypeImpl}
 import codegen.ir_codegen_type_state.{mapTypeState, isDataTypeState}
@@ -212,6 +213,11 @@ fun emitStringMethodImpl(output: StringBuilder, regBox: Array<Int>,
         var receiverStrReg = receiverReg
         if receiverReg == "0" { receiverStrReg = "zeroinitializer" }
         let resultReg = getNextRegFn(regBox)
+        if boundsSiteChecksEnabled() {
+            // The index counts code points, so the runtime walks and checks it.
+            output.append("  " + resultReg + " = call i64 @seen_char_at_checked(%SeenString " + receiverStrReg + ", i64 " + arg0 + boundsSiteLocationArgs() + ")\n")
+            return resultReg
+        }
         output.append("  " + resultReg + " = call i64 @seen_char_at(%SeenString " + receiverStrReg + ", i64 " + arg0 + ")\n")
         return resultReg
     }
@@ -219,12 +225,18 @@ fun emitStringMethodImpl(output: StringBuilder, regBox: Array<Int>,
         var receiverStrReg = receiverReg
         if receiverReg == "0" { receiverStrReg = "zeroinitializer" }
         let resultReg = getNextRegFn(regBox)
+        if boundsSiteChecksEnabled() {
+            // The index counts code points, so the runtime walks and checks it.
+            output.append("  " + resultReg + " = call i64 @seen_char_at_checked(%SeenString " + receiverStrReg + ", i64 " + arg0 + boundsSiteLocationArgs() + ")\n")
+            return resultReg
+        }
         output.append("  " + resultReg + " = call i64 @seen_char_at(%SeenString " + receiverStrReg + ", i64 " + arg0 + ")\n")
         return resultReg
     }
     if methodName == "byteAt" and isStringReceiver {
         var receiverStrReg = receiverReg
         if receiverReg == "0" { receiverStrReg = "zeroinitializer" }
+        emitBoundsSiteStringGuard(output, regBox, receiverStrReg, arg0)
         let resultReg = getNextRegFn(regBox)
         output.append("  " + resultReg + " = call i64 @seen_byte_at(%SeenString " + receiverStrReg + ", i64 " + arg0 + ")\n")
         return resultReg

@@ -4,7 +4,7 @@ import codegen.gpu_options.{GpuOptions}
 import tools.gpu_command.{gpuPrintValidation}
 extern "C" fun seen_memory_used_bytes() r: Int64
 fun requireCapability(value: Bool) r: Void { if not value { abort("AMDGPU capability or ownership contract failed") } }
-fun rejectCapability(source: String, target: String) r: Void {
+fun rejectCapability(source: String, target: String) r: Void { unsafe {
     let lowered = lowerGpuSource(source, "amdgpu-capability-rejection.seen")
     if lowered.isErr() { gpuPrintValidation(lowered.unwrapErr()) }
     requireCapability(lowered.isOkay()); let module = lowered.unwrap(); lowered.releaseContainer()
@@ -17,8 +17,8 @@ fun rejectCapability(source: String, target: String) r: Void {
         requireCapability(error.diagnostics[0].functionIndex >= 0); error.release()
         requireCapability(seen_memory_used_bytes() == baseline); iteration = iteration + 1
     }; options.release(); module.release()
-}
-fun main() r: Int {
+} }
+fun main() r: Int { unsafe {
     let baseline = seen_memory_used_bytes()
     let half = "@compute(64) fun unsupported(a: ReadBuffer<UInt32>) { let matrix = coopLoadA(a, 0 as UInt32, 8 as UInt32, FP16, Tile16x16x16, RowMajor) }"
     rejectCapability(half, "gfx1100"); rejectCapability(half, "gfx1101"); rejectCapability(half, "gfx1200")
@@ -35,4 +35,4 @@ fun main() r: Int {
     requireCapability(seen_memory_used_bytes() == baseline)
     println("PASS: AMDGPU native CDNA precision shape layout full-wave and immutable-fragment rejection restore ownership")
     return 0
-}
+} }

@@ -89,7 +89,7 @@ fun semanticBuiltinGenericArity(name: String) r: Int {
         name == "Optional" or name == "Vec" or name == "Set" or
         name == "HashSet" or name == "Box" or name == "Pointer" or
         name == "LinkedList" or name == "Buffer" or name == "Uniform" or
-        name == "Image" { return 1 }
+        name == "Image" or name == "Link" { return 1 }
     if name == "Result" or name == "Map" or name == "HashMap" or
         name == "BTreeMap" or name == "SmallVec" { return 2 }
     return -1
@@ -117,6 +117,24 @@ fun semanticLifecyclePropertyName(propertyIndex: Int) r: String {
     if propertyIndex == 3 { return "Send" }
     if propertyIndex == 4 { return "Share" }
     return "Unknown"
+}
+
+// Classes the linkability inference (ergonomics E7) has proved are Link
+// targets. Empty until that pass lands; isLinkableDeclaration reads it.
+var g_semanticInferredLinkable: Array<String> = Array<String>()
+
+fun registerInferredLinkable(ownerCanonical: String) r: Void {
+    if semanticIsInferredLinkable(ownerCanonical) { return }
+    g_semanticInferredLinkable.push(ownerCanonical)
+}
+
+fun semanticIsInferredLinkable(ownerCanonical: String) r: Bool {
+    var i = 0
+    while i < g_semanticInferredLinkable.length() {
+        if g_semanticInferredLinkable[i] == ownerCanonical { return true }
+        i = i + 1
+    }
+    return false
 }
 
 fun semanticIsSimdBuiltinType(name: String) r: Bool {
@@ -212,6 +230,9 @@ fun semanticFoundationThreadProperty(name: String, propertyName: String)
         if propertyName == "Send" { return 1 }
         return 0
     }
+    // Links are thread-confined: the link allocator and the header updates
+    // take no lock (design 3.6, L5).
+    if base == "Link" { return 0 }
     if base == "Array" or base == "StringBuilder" or
         base == "ptr" or base == "Any" or
         semanticFoundationCanonicalType(base,
@@ -727,6 +748,24 @@ class SemanticDeclarationRegistry {
         this.parameterOwnerships.push(ownership)
     }
 
+    // Convention recorded for parameter `parameterIndex` of a declaration,
+    // or "" when none is recorded. The semantic pass records the declared
+    // words; a later pass may record inferred ones in the same place.
+    fun parameterOwnershipFor(ownerCanonical: String, parameterIndex: Int)
+        r: String {
+
+        var i = 0
+        while i < this.parameterOwners.length() {
+            if this.parameterOwners[i] == ownerCanonical and
+                this.parameterIndices[i] == parameterIndex {
+
+                return this.parameterOwnerships[i]
+            }
+            i = i + 1
+        }
+        return ""
+    }
+
     fun lookupCallableIndex(moduleName: String, callee: String) r: Int {
         let name = typeRefEraseCallArguments(callee)
         if name == "" { return -1 }
@@ -892,6 +931,14 @@ class SemanticDeclarationRegistry {
             this.decoratorArguments.push(arguments[i])
             i = i + 1
         }
+    }
+
+    // The one linkability query (design 3.6 L1, ergonomics E7). True for an
+    // explicit @linkable class and for a class in the inferred set (classes
+    // used as a Link<T> target, fed by registerInferredLinkable).
+    fun isLinkableDeclaration(ownerCanonical: String) r: Bool {
+        if this.hasDecorator(ownerCanonical, "linkable") { return true }
+        return semanticIsInferredLinkable(ownerCanonical)
     }
 
     fun hasDecorator(ownerCanonical: String, name: String) r: Bool {
@@ -1133,6 +1180,14 @@ class SemanticDeclarationRegistry {
         if name == "Pointer" {
             return semanticBuiltinLifecycleProperty("ptr", propertyName)
         }
+        if name == "Link" {
+            // A link is a 64-bit value: copyable, comparable, nothing to
+            // drop, and never Send or Share (design 3.6, L1 and L5).
+            if propertyName == "Copy" or propertyName == "Equatable" {
+                return 1
+            }
+            return 0
+        }
         if name == "Option" or name == "Optional" or name == "Result" {
             if propertyName == "Drop" {
                 return this.lifecycleAnyTypeArgumentState(ownerIndex, typeRef,
@@ -1352,6 +1407,14 @@ class SemanticDeclarationRegistry {
         }
 
         if not this.lifecyclePropertyIsDeclared(ownerCanonical, propertyName) {
+            this.setLifecycleStoredPropertyState(declarationIndex, propertyName,
+                0)
+            return 0
+        }
+        if (propertyName == "Send" or propertyName == "Share") and
+            this.isLinkableDeclaration(ownerCanonical) {
+            // @linkable objects are thread-confined whatever the class
+            // declares (design 3.6, L5); the checker reports E_LINK_SEND.
             this.setLifecycleStoredPropertyState(declarationIndex, propertyName,
                 0)
             return 0

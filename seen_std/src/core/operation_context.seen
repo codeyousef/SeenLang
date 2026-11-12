@@ -23,7 +23,7 @@ class OperationContext {
     var traceId: AsciiString
 }
 
-fun operationContextFailure(code: String, message: String) r: SeenError {
+fun operationContextFailure(move code: String, move message: String) r: SeenError {
     return errorLiteral(code, "operation-context", "validate", message,
         RetryClass.Never, RedactionClass.Public)
 }
@@ -50,25 +50,36 @@ fun operationContextValidationStatus(context: OperationContext) r: Int {
     return 0
 }
 
-fun validateOperationContext(context: OperationContext)
+// The failure validateOperationContext reports for a non-zero status.
+fun operationContextStatusFailure(status: Int) r: SeenError {
+    if status == 1 { return operationContextFailure(
+        "err.001a.cancelled", "operation context is cancelled") }
+    if status == 2 { return operationContextFailure(
+        "err.001a.limit", "operation context limit is invalid") }
+    return operationContextFailure(
+        "err.001a.invalid", "trace identity is not canonical ASCII")
+}
+
+// Takes the context and hands it back when it is valid. Callers that only
+// need the verdict use operationContextValidationStatus, which borrows.
+fun validateOperationContext(move context: OperationContext)
     r: Result<OperationContext, SeenError> {
 
     let status = operationContextValidationStatus(context)
-    if status == 1 { return Err<OperationContext, SeenError>(operationContextFailure(
-        "err.001a.cancelled", "operation context is cancelled")) }
-    if status == 2 { return Err<OperationContext, SeenError>(operationContextFailure(
-        "err.001a.limit", "operation context limit is invalid")) }
-    if status == 3 { return Err<OperationContext, SeenError>(operationContextFailure(
-        "err.001a.invalid", "trace identity is not canonical ASCII")) }
+    if status != 0 {
+        return Err<OperationContext, SeenError>(
+            operationContextStatusFailure(status))
+    }
     return Ok<OperationContext, SeenError>(context)
 }
 
-fun validateSeenErrorInContext(value: SeenError, context: OperationContext)
-    r: Result<SeenError, SeenError> {
+fun validateSeenErrorInContext(move value: SeenError,
+    context: OperationContext) r: Result<SeenError, SeenError> {
 
-    let checkedContext = validateOperationContext(context)
-    if checkedContext.isErr() {
-        return Err<SeenError, SeenError>(checkedContext.unwrapErr())
+    let status = operationContextValidationStatus(context)
+    if status != 0 {
+        return Err<SeenError, SeenError>(
+            operationContextStatusFailure(status))
     }
     return validateSeenError(value)
 }
@@ -76,14 +87,13 @@ fun validateSeenErrorInContext(value: SeenError, context: OperationContext)
 fun typedSeenErrorInContext(spec: TypedErrorSpec, context: OperationContext)
     r: Result<SeenError, SeenError> {
 
-    let checkedContext = validateOperationContext(context)
-    if checkedContext.isErr() {
-        let contextError = checkedContext.unwrapErr()
-        if contextError.code.value == "err.001a.cancelled" {
+    let status = operationContextValidationStatus(context)
+    if status != 0 {
+        if status == 1 {
             return Err<SeenError, SeenError>(err001bFailure(
                 "err.001b.cancelled", "typed error operation is cancelled"))
         }
-        if contextError.code.value == "err.001a.limit" {
+        if status == 2 {
             return Err<SeenError, SeenError>(err001bFailure(
                 "err.001b.limit", "typed error context exceeds its bound"))
         }

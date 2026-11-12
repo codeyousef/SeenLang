@@ -1,4 +1,4 @@
-import codegen.source_coverage_state.{beginSourceCoverageModule}
+import codegen.source_coverage_state.{beginSourceCoverageModule, setBoundsSiteDebugAssertEnabled}
 import codegen.source_coverage_model.{SourceCoverageRegion, SourceCoverageFunction}
 import codegen.source_coverage_encoding.{coverageFilenames}
 import codegen.source_coverage_emit.{emitSourceCoverageRecords}
@@ -57,9 +57,11 @@ import typechecker.type_ref.{parseTypeRef as _seedParseTypeRef}
 import lsp.server.{runLspServer}
 import typechecker.determinism.{DeterminismEffectGraph, printDeterminismErrors}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticNormalizeModuleIdentity}
-import typechecker.lexical_semantic.{LexicalSemanticResult, collectLexicalSemanticModule, checkLexicalSemanticModule}
+import typechecker.lexical_semantic.{LexicalSemanticResult, collectLexicalSemanticModule, checkLexicalSemanticModule, setSemanticSafetyChecksEnabled}
+import codegen.ir_optimization.{setSafetyZeroInitImpl, setSafetyMigratedModuleImpl}
 import codegen.ir_module_function_identity.{resetModuleFunctionIdentitiesImpl,
-    prepareModuleFunctionIdentityImpl, installModuleFreeFunctionBindingsImpl}
+    prepareModuleFunctionIdentityImpl, installModuleFreeFunctionBindingsImpl,
+    setModuleSafetyLabelImpl}
 import typechecker.gpu_frontend.{gpuCheckFunction as _seedGpuCheckFunction}
 import typechecker.gpu_types.{gpuParseType as _seedGpuParseType}
 import typechecker.gpu_scope.{GpuCheckContext as _seedGpuCheckContext}
@@ -214,8 +216,9 @@ import typechecker.gpu_module_frontend.{gpuCheckModule as _seedGpuCheckModule}
 // module list predates them.
 import typechecker.safety_mode.{moduleSafetyLevel as _seedModuleSafetyLevel,
     classifyModuleSafety, setModuleSafetyLevel, setDropModeEnabled,
-    dropModeEnabled, safetyUnmigratedTestSwitchOn}
+    dropModeEnabled, safetyUnmigratedTestSwitchOn, safetyLevelLegacy, moduleSafetyIsStrict}
 import typechecker.ownership_rules.{effectiveParameterConvention as _seedEffectiveParameterConvention}
+import typechecker.ownership_rules.{ownershipIntrinsicCandidate, ownershipOperationCallKind, ownershipOperationDecorator}
 import typechecker.local_types.{resolveLocalTypes as _seedResolveLocalTypes}
 import typechecker.ownership_checker.{checkOwnershipModule as _seedCheckOwnershipModule}
 import typechecker.liveness.{computeFunctionLiveness as _seedComputeFunctionLiveness}
@@ -230,6 +233,7 @@ import typechecker.safety_mode.{moduleSafetyLevel}
 import typechecker.local_types.{resolveLocalTypes}
 import typechecker.ownership_rules.{conventionTableClear,
     conventionTableText, conventionTableLoad, conventionTableSize}
+import typechecker.region_checker.{checkRegionsModule as _seedCheckRegionsModule}
 import codegen.ir_drop_glue.{dropGlueActive as _seedDropGlueActive}
 import codegen.ir_link_gen.{isLinkTypeName as _seedIsLinkTypeName}
 import release.compatibility.{CompatibilityManifest as _seedCompatibilityManifest,
@@ -286,7 +290,7 @@ import codegen.ir_autofree_state.{emitAutoFreeLocalsState}
 import codegen.ir_field_lookup_state.{getFieldInfoState, getFieldTypeState, getMethodReturnTypeState}
 import codegen.ir_generic_type_specialize.{specializeGenericTypeImpl}
 import codegen.ir_generic_call_type.{registerGenericCallTypeImpl, specializeGenericCallReturnImpl}
-import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, genericAggregateRegistryImpl, genericAggregateDemandsImpl, registerGenericAggregateDeclarationImpl, setGenericAggregateTrustedStdlibRootImpl}
+import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, genericAggregateRegistryImpl, genericAggregateDemandsImpl, registerGenericAggregateDeclarationImpl, setGenericAggregateTrustedStdlibRootImpl, genericAggregateDiscoveryEffectsImpl}
 import codegen.ir_generic_aggregate_visit.{visitGenericAggregateProgramImpl, instantiateGenericAggregateClassImpl, appendGenericAggregateClassesImpl}
 import codegen.ir_generic_aggregate_layout.{registerGenericAggregateLayoutsImpl}
 // Older bootstrap compilers seed helper declarations from direct CLI imports.
@@ -769,6 +773,8 @@ fun runtimeSourceSignatureForCache() r: String {
     input = hashString(input + "\n" + runtimeSourceContentForCache("seen_runtime/src/arm_vector_abi.h"))
     input = hashString(input + "\n" + runtimeSourceContentForCache("seen_runtime/seen_region.c"))
     input = hashString(input + "\n" + runtimeSourceContentForCache("seen_runtime/seen_region.h"))
+    input = hashString(input + "\n" + runtimeSourceContentForCache("seen_runtime/seen_link.c"))
+    input = hashString(input + "\n" + runtimeSourceContentForCache("seen_runtime/seen_link.h"))
     input = hashString(input + "\n" + runtimeSourceContentForCache("seen_runtime/seen_gpu.c"))
     input = hashString(input + "\n" + runtimeSourceContentForCache("seen_runtime/seen_gpu.h"))
     input = hashString(input + "\n" + runtimeSourceContentForCache("seen_runtime/seen_hotreload.c"))
@@ -8169,6 +8175,173 @@ fun prepareCompilerModuleFunctionIdentity(inputFile: String,
     }
     prepareModuleFunctionIdentityImpl(
         semanticNormalizeModuleIdentity(nativeIdentity), nativeIdentity)
+    setModuleSafetyLabelImpl(safetyModuleLabel(nativeIdentity, modulePath))
+    // Definite assignment is proven in migrated modules, so their locals need
+    // no zero-initialization fallback.
+    if safetyModuleStrict(modulePath) {
+        setSafetyZeroInitImpl(0)
+        setSafetyMigratedModuleImpl(1)
+    } else {
+        setSafetyZeroInitImpl(1)
+        setSafetyMigratedModuleImpl(0)
+    }
+}
+
+// FEL-3121: the source label a runtime safety trap prints. It is the stable
+// module identity when that is project-relative and otherwise the file name,
+// so the same program produces the same binary from any checkout directory.
+fun safetyModuleLabel(nativeIdentity: String, modulePath: String) r: String {
+    if nativeIdentity != "" and not isAbsolutePath(nativeIdentity) {
+        return nativeIdentity
+    }
+    var start = 0
+    var i = 0
+    while i < modulePath.length() {
+        if modulePath.byteAt(i) == 47 or modulePath.byteAt(i) == 92 {
+            start = i + 1
+        }
+        i = i + 1
+    }
+    return modulePath.substring(start, modulePath.length())
+}
+
+// FEL-3121: CPU for the per-module optimizer, matching llc's -mcpu choice.
+// Without it the optimizer models a generic x86-64: the unroller and the
+// vectorizers pick shapes the post-link SLP pass then rejects (spectral_norm
+// stayed scalar while Rust's code divided eight lanes at a time).
+fun moduleOptCpuOption(targetCpu: String, simdPolicy: String,
+    crossTarget: String) r: String {
+
+    if crossTarget != "" { return "" }
+    if simdPolicy == "none" { return "" }
+    if targetCpu == "" or targetCpu == "native" { return " -mcpu=native" }
+    if targetCpu.startsWith("x86-64") {
+        let machine: CommandResult = runCommand("uname -m")
+        if commandWasSuccessful(machine) and
+            (machine.output.contains("arm64") or
+            machine.output.contains("aarch64")) {
+            return " -mcpu=native"
+        }
+    }
+    return " -mcpu=" + targetCpu
+}
+
+// Multiply-add fusion changes rounded results, so code generation fuses only
+// under --fast-math; `@fast_math` functions carry per-instruction flags.
+fun fpContractLlcOption() r: String {
+    if g_fastMathCli == 1 { return " -fp-contract=fast" }
+    return ""
+}
+
+fun fpContractClangOption() r: String {
+    if g_fastMathCli == 1 { return " -ffp-contract=fast" }
+    return " -ffp-contract=off"
+}
+
+///
+FEL-3121: the compile-time null, smart-cast and definite-assignment rules
+apply to every module that is not on the temporary unmigrated list
+(typechecker/safety_mode.seen); modules on the list keep the
+zero-initialization fallback. The run-time null traps and defined integer
+arithmetic apply to all code, including the compiler itself.
+///
+fun safetyModuleStrict(modulePath: String) r: Bool {
+    return moduleSafetyIsStrict(lexicalSemanticModuleIdentity(modulePath))
+}
+
+///
+Code generation policy for the whole program. There is no switch: null
+dereference traps and defined arithmetic are always on. Returns the
+object-cache signature fragment.
+///
+fun applyDefaultSafetyPolicy(generator: LLVMIRGenerator,
+    modulePaths: Array<String>) r: String {
+
+    generator.setNullSafetyEnabled(1)
+    generator.setDefinedArithmetic(1)
+    generator.setUninitCheckEnabled(1)
+    generator.setFastMath(g_fastMathCli)
+    return "|fastmath=" + g_fastMathCli.toString() + "|nullchk=1|definedint=1"
+}
+
+// How the last generic discovery chose its modules, for the build trace.
+var g_genericDiscoveryMode: String = "in-process"
+
+// Generic discovery fully parses every module, yet only generic bodies, uses
+// and demands outlive the visit, and the runtime never frees the rest of the
+// AST (FEL-3112). On large graphs, run discovery once in a forked worker that
+// reports which modules change generic lowering state; the parent reparses
+// only those. A module whose visit has no effect leaves the state unchanged,
+// so skipping it is exact. Returns one 0/1 flag per module (all 1 when the scan
+// is unavailable), or an empty array after the worker reported an error.
+fun genericAggregateDiscoveryModules(inputFile: String,
+    modulePaths: Array<String>, language: String) r: Array<Int> {
+    g_genericDiscoveryMode = "in-process"
+    let flags = Array<Int>()
+    var i = 0
+    while i < modulePaths.length() {
+        flags.push(1)
+        i = i + 1
+    }
+    if modulePaths.length() <= 48 or
+        moduleGraphContainsCompilerSources(modulePaths) { return flags }
+    let resultPath = compilerArtifactPath("seen_generic_discovery_" +
+        getPid().toString() + ".flags")
+    if resultPath == "" {
+        g_genericDiscoveryMode = "no-artifact-root"
+        return flags
+    }
+    let pid = processFork()
+    if pid < 0 {
+        g_genericDiscoveryMode = "fork-failed"
+        return flags
+    }
+    if pid == 0 {
+        let marks = StringBuilder.new()
+        var m = 0
+        while m < modulePaths.length() {
+            let path = modulePaths[m]
+            var mark = "0"
+            if not isPrebuiltPackageModulePathForInput(inputFile, path) {
+                let frontend = parseModule(path, language)
+                if not frontend.success {
+                    printFrontendDiagnostics(frontend)
+                    processExit(1)
+                }
+                let before = genericAggregateDiscoveryEffectsImpl()
+                visitGenericAggregateProgramImpl(frontend.program,
+                    lexicalSemanticModuleIdentity(path), true)
+                if genericAggregateDiscoveryEffectsImpl() != before { mark = "1" }
+            }
+            marks.append(mark)
+            m = m + 1
+        }
+        if not writeTextAtomically(resultPath, marks.toString()) { processExit(2) }
+        processExit(0)
+    }
+    let status = waitPid(pid)
+    // Exit 1 is a parse or discovery error the worker already printed.
+    if status == 1 {
+        deleteFile(resultPath)
+        return Array<Int>()
+    }
+    if status != 0 or not exists(resultPath) {
+        g_genericDiscoveryMode = "worker-status-" + status.toString()
+        return flags
+    }
+    let marks = loadFileContent(resultPath)
+    deleteFile(resultPath)
+    if marks.length() != modulePaths.length() {
+        g_genericDiscoveryMode = "worker-result-invalid"
+        return flags
+    }
+    g_genericDiscoveryMode = "worker"
+    i = 0
+    while i < modulePaths.length() {
+        if marks.substring(i, i + 1) != "1" { flags[i] = 0 }
+        i = i + 1
+    }
+    return flags
 }
 
 fun prepareGenericAggregateClasses(inputFile: String,
@@ -8179,10 +8352,17 @@ fun prepareGenericAggregateClasses(inputFile: String,
     // Semantic validation sees the original source. Only the lowering AST is
     // specialized, and every native declaration is registered after demands
     // close so no erased metadata can win by module discovery order.
+    let discoveryStart = getTraceTimeSeconds()
+    let discoveryModules = genericAggregateDiscoveryModules(inputFile,
+        modulePaths, language)
+    if discoveryModules.length() != modulePaths.length() { return false }
+    var discoveryReparsed = 0
     var i = 0
     while i < modulePaths.length() {
         let path = modulePaths[i]
-        if not isPrebuiltPackageModulePathForInput(inputFile, path) {
+        if discoveryModules[i] != 0 and
+            not isPrebuiltPackageModulePathForInput(inputFile, path) {
+            discoveryReparsed = discoveryReparsed + 1
             let frontend = parseModule(path, language)
             if not frontend.success { printFrontendDiagnostics(frontend); return false }
             visitGenericAggregateProgramImpl(frontend.program,
@@ -8190,6 +8370,11 @@ fun prepareGenericAggregateClasses(inputFile: String,
         }
         i = i + 1
     }
+    buildTraceFinish("generic aggregate discovery", discoveryStart, "ok",
+        "mode=" + g_genericDiscoveryMode + " reparsed=" +
+        discoveryReparsed.toString() + " modules=" +
+        modulePaths.length().toString())
+    let instantiationStart = getTraceTimeSeconds()
     i = 0
     while i < genericAggregateDemandsImpl().length() {
         let demand = genericAggregateDemandsImpl()[i]
@@ -8217,6 +8402,8 @@ fun prepareGenericAggregateClasses(inputFile: String,
     }
     if not validateGenericAggregateFunctionUsesImpl() { return false }
     let demands = genericAggregateDemandsImpl()
+    buildTraceFinish("generic aggregate instantiation", instantiationStart,
+        "ok", "demands=" + demands.length().toString())
     // All demands, including those reached through instantiated method bodies,
     // now exist. Register ABI markers before any enclosing concrete layout.
     i = 0
@@ -8282,6 +8469,11 @@ fun checkResolvedLexicalSemanticModule(frontend: FrontendResult,
     modulePath: String, registry: SemanticDeclarationRegistry)
     r: LexicalSemanticResult {
 
+    if safetyModuleStrict(modulePath) {
+        setSemanticSafetyChecksEnabled(1)
+    } else {
+        setSemanticSafetyChecksEnabled(0)
+    }
     return checkLexicalSemanticModule(frontend.program,
         lexicalSemanticModuleIdentity(modulePath), modulePath, registry)
 }
@@ -9098,6 +9290,20 @@ fun discoverImportsFromSourceText(paths: Array<String>, processedPaths: Array<St
     return
 }
 
+// Array, string and buffer indexing is always checked; there is no opt-out,
+// and --bounds-check is accepted without effect on the checks. The only
+// exception is the temporary internal not-yet-migrated list
+// (typechecker/safety_mode.seen, deleted before release): while the compiler's
+// own driver module is on it, a compiler self-build keeps the unchecked
+// lowering, because the frozen seed cannot emit the checks and the compiler
+// has not been audited for out-of-range reads that relied on a default value.
+fun boundsChecksEnabledForGraph(modulePaths: Array<String>) r: Bool {
+    if not moduleGraphContainsCompilerSources(modulePaths) {
+        return true
+    }
+    return _seedModuleSafetyLevel("seen_compiler.src.main_compiler") != safetyLevelLegacy()
+}
+
 fun moduleGraphContainsCompilerSources(modulePaths: Array<String>) r: Bool {
     var idx = 0
     while idx < modulePaths.length() {
@@ -9396,6 +9602,8 @@ fun programRuntimeInputIdentity() r: String {
     names.push("src/arm_vector_abi.h")
     names.push("seen_region.c")
     names.push("seen_region.h")
+    names.push("seen_link.c")
+    names.push("seen_link.h")
     names.push("seen_gpu.c")
     names.push("seen_gpu.h")
     names.push("seen_hotreload.c")
@@ -9772,6 +9980,7 @@ fun collectModulePaths(inputFile: String, quiet: Bool) r: Array<String> {
         modules.push("typechecker.borrow_checker")
         modules.push("typechecker.unsafe_checker")
         modules.push("typechecker.convention_inference")
+        modules.push("typechecker.region_checker")
         modules.push("codegen.ir_drop_glue")
         modules.push("codegen.ir_link_gen")
         modules.push("codegen.gpu_call_plan_model")
@@ -11587,7 +11796,7 @@ fun checkEnumExhaustivenessStatement(result: FrontendResult, modulePath: String,
     }
 
     if stmt.kind == "Unsafe" or stmt.kind == "Region" or
-        stmt.kind == "ComptimeBlock" {
+        stmt.kind == "Outside" or stmt.kind == "ComptimeBlock" {
         checkEnumExhaustivenessBlock(result, modulePath, moduleProgram,
             modulePaths, frontends, stmt.thenBranch, boundNames, boundTypes,
             ownerClassName, funcLine)
@@ -11691,6 +11900,15 @@ fun isKnownCompilerBuiltinCallName(callName: String) r: Bool {
     if callName == "debug_assert" or callName == "abort" or
         callName == "__default" or
         callName.startsWith("__default<") {
+        return true
+    }
+    // Links (FEL-3126): link(x) and the standard library's link intrinsics
+    // are lowered by the link driver, not resolved as functions.
+    if callName == "link" or callName.startsWith("__seen_link_") {
+        return true
+    }
+    // promote(v): copy a value out of a region (FEL-3120).
+    if callName == "promote" {
         return true
     }
     if callName == "str_to_cstr" or callName == "cstr_to_str" or
@@ -11798,6 +12016,36 @@ fun isResolvableFreeFunctionCall(modulePath: String,
         }
     }
     return false
+}
+
+// The operation a declaration is the fallback body of
+// (@ownership_operation("<operation>")), or "".
+fun functionOwnershipOperation(function: FunctionNode) r: String {
+    var i = 0
+    while i < function.decorators.length() {
+        let decorator = function.decorators[i]
+        if decorator.name == ownershipOperationDecorator() and
+            decorator.arguments.length() > 0 {
+            return decorator.arguments[0]
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+fun addOwnershipIntrinsicPlaceDiagnostic(result: FrontendResult,
+    modulePath: String, line: Int, callName: String) r: Void {
+
+    let message = encodeDiagMessage(
+        "'" + callName + "' needs a variable, field or element as its place " +
+        "argument, with names or literals as indexes",
+        "E_OWNERSHIP_TAKE_PLACE",
+        "Bind the container to a local first.",
+        "",
+        0
+    )
+    result.addDiagnostic(mainCompilerDiagnostic(modulePath, line, 0, "error",
+        message))
 }
 
 fun addUnresolvedFreeCallDiagnostic(result: FrontendResult,
@@ -12006,6 +12254,12 @@ fun normalizeCheckedCallTypeName(typeName: String) r: String {
     }
     if normalized.startsWith("borrow:") {
         normalized = normalized.substring(7, normalized.length())
+    }
+    if normalized.startsWith("own:") {
+        normalized = normalized.substring(4, normalized.length())
+    }
+    if normalized.startsWith("ref:") {
+        normalized = normalized.substring(4, normalized.length())
     }
     if normalized.startsWith("comptime:") {
         normalized = normalized.substring(9, normalized.length())
@@ -12348,8 +12602,38 @@ fun checkUnresolvedFreeCallExpression(result: FrontendResult,
         checkImportedFreeFunctionArgumentTypes(result, modulePath,
             moduleProgram, expr, boundNames, boundTypes, ownerClassName,
             funcLine)
-        if not isResolvableFreeFunctionCall(modulePath, moduleProgram,
-            expr.callee, boundNames, boundTypes, ownerClassName) {
+        var callResolvable = isResolvableFreeFunctionCall(modulePath,
+            moduleProgram, expr.callee, boundNames, boundTypes,
+            ownerClassName)
+        let declaredResolvable = callResolvable
+        var operation = expr.callee
+        if callResolvable and lookupBoundType(boundNames, boundTypes,
+            stripCallGenericArguments(expr.callee)) == "" {
+            // A declaration marked @ownership_operation("<operation>") is
+            // the fallback body of that operation, not a user callee.
+            let declared = findReferencedFunctionInModules(modulePath,
+                moduleProgram, g_validationModulePaths,
+                g_validationFrontends, stripCallGenericArguments(expr.callee))
+            operation = ""
+            if declared.name != "" {
+                operation = functionOwnershipOperation(declared)
+            }
+            if operation != "" { callResolvable = false }
+        } else if callResolvable {
+            operation = ""
+        }
+        // Compiler-known take/replace/swap (design O6): the same kernel
+        // predicate as the checker and codegen, with this check's own
+        // resolution as the visible user callee.
+        let intrinsicCandidate = ownershipIntrinsicCandidate(operation,
+            expr.arguments.length())
+        let intrinsicKind = ownershipOperationCallKind(expr, operation,
+            callResolvable)
+        if not callResolvable and intrinsicCandidate > 0 and
+            intrinsicKind == 0 {
+            addOwnershipIntrinsicPlaceDiagnostic(result, modulePath,
+                funcLine, expr.callee)
+        } else if not declaredResolvable and intrinsicKind == 0 {
             if not sourceTextImportMentionsResolvableSymbol(modulePath,
                 stripCallGenericArguments(expr.callee)) {
                 addUnresolvedFreeCallDiagnostic(result, modulePath, funcLine,
@@ -12558,7 +12842,7 @@ fun checkUnresolvedFreeCallStatement(result: FrontendResult,
     }
 
     if stmt.kind == "Unsafe" or stmt.kind == "Region" or
-        stmt.kind == "ComptimeBlock" {
+        stmt.kind == "Outside" or stmt.kind == "ComptimeBlock" {
         checkUnresolvedFreeCallBlock(result, modulePath, moduleProgram,
             stmt.thenBranch, boundNames, boundTypes, ownerClassName, funcLine)
         return
@@ -14017,6 +14301,8 @@ var g_warnUnusedResultCli = 0
 var g_emitGlsl = 0
 // Safety control CLI flags (Int, not Bool -- Stage1 limitation)
 var g_nullSafetyCli = 0
+// Floating point is strict IEEE 754 unless --fast-math asks otherwise.
+var g_fastMathCli = 0
 var g_uninitCheckCli = 0
 var g_stackCheckCli = 0
 var g_sanitizerModeCli = 0
@@ -14173,19 +14459,16 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
     if g_panicOnOverflowCli == 1 {
         generator.setPanicOnOverflow(true)
     }
-    if g_boundsCheckCli == 1 {
-        generator.setBoundsCheckEnabled(1)
-    }
+    // Index checks are decided per module graph once discovery has run; see
+    // boundsChecksEnabledForGraph. The explicit flag still arms debug_assert.
+    generator.setBoundsCheckEnabled(0)
+    setBoundsSiteDebugAssertEnabled(g_boundsCheckCli)
     if g_warnUnusedResultCli == 1 {
         generator.setWarnUnusedResult(1)
     }
-    // Safety control flags
-    if g_nullSafetyCli == 1 {
-        generator.setNullSafetyEnabled(1)
-    }
-    if g_uninitCheckCli == 1 {
-        generator.setUninitCheckEnabled(1)
-    }
+    // Safety control flags. Null checks, defined integer arithmetic and
+    // zero-initialized locals are decided by applyDefaultSafetyPolicy once the
+    // module graph is known.
     if g_stackCheckCli == 1 {
         generator.setStackCheckEnabled(1)
     }
@@ -14561,6 +14844,13 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
     println("  [Pass 0] Discovering module graph...")
     let pass0Start = getTraceTimeSeconds()
     var modulePaths = collectModulePaths(resolvedInput, false)
+    cacheSignature = cacheSignature +
+        applyDefaultSafetyPolicy(generator, modulePaths)
+    if boundsChecksEnabledForGraph(modulePaths) {
+        generator.setBoundsCheckEnabled(1)
+        // Checked and unchecked objects of one module must never share a key.
+        cacheSignature = cacheSignature + "|indexChecks=1"
+    }
     let importGraph = buildCompilerImportScanGraph(modulePaths, language)
     let importGraphIdentities = compilerImportGraphIdentities(modulePaths)
     let graphOrder = Array<Int>()
@@ -15366,6 +15656,10 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
         let pgoOptFlags = buildPgoOptFlags(pgoMode, pgoPath)
         // Bitcode handed to ThinLTO must not already contain post-link CG
         // profile flags: LLD produces those at its own post-link phase.
+        // The per-module optimizer sees the same CPU as code generation, so
+        // its unrolling and the later ThinLTO SLP pass see real vector costs.
+        let moduleOptCpuFlag = moduleOptCpuOption(targetCpu, simdPolicy,
+            normalizedCrossTarget)
         var moduleDefaultPipeline = "default"
         if pgoMode != "" and g_ltoMode == "thin" and g_fastMode == 0 and
             g_picMode == 0 and moduleInstrumentationFlags == "" {
@@ -15416,7 +15710,8 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
             let objFile = moduleTempPath(compileTempDir, midx, ".o")
 
             var moduleOptCmd = llvmOptScriptTool + " -passes='" +
-                optPasses + "'" + optInternalize + " -inline-threshold=" +
+                optPasses + "'" + optInternalize + moduleOptCpuFlag +
+                " -inline-threshold=" +
                 optThreshold + " -S " + mainCompilerShellQuote(llFile) +
                 " -o " + mainCompilerShellQuote(optFile) + pgoOptFlags
             var androidClangOptLevel = "-O3"
@@ -15980,7 +16275,7 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
                             // Compile merged optimized IR to single object file
                             let mergedObj = compileTempDir + "/seen_merged_release.o"
                             let mergedLlcCmd = llvmLlcTool +
-                                " -filetype=obj -O3 -relocation-model=pic -enable-misched -enable-post-misched -enable-shrink-wrap -fp-contract=fast -mcpu=" +
+                                " -filetype=obj -O3 -relocation-model=pic -enable-misched -enable-post-misched -enable-shrink-wrap" + fpContractLlcOption() + " -mcpu=" +
                                 llvmLlcCpu + " " +
                                 mainCompilerShellQuote(mergedOpt) + " -o " +
                                 mainCompilerShellQuote(mergedObj)
@@ -16553,7 +16848,7 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
             } else {
                 linkCmd = "clang -O3 -flto=thin " + darwinThinltoFlag +
                     " " + clangMarch +
-                    " -Wl,-dead_strip -ffp-contract=fast -Wno-unused-command-line-argument "
+                    " -Wl,-dead_strip" + fpContractClangOption() + " -Wno-unused-command-line-argument "
             }
         }
     } else {
@@ -16568,7 +16863,7 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
             } else {
                 linkCmd = "clang -O3 -flto=thin -fuse-ld=lld " +
                     lldThinltoFlag + " " + clangMarch +
-                    " -Wl,--gc-sections -ffp-contract=fast -Wno-unused-command-line-argument -mllvm -inline-threshold=1500 "
+                    " -Wl,--gc-sections" + fpContractClangOption() + " -Wno-unused-command-line-argument -mllvm -inline-threshold=1500 "
             }
             if clangMarch == "-march=native" {
                 let nativeFeatures = nativeLtoFeatureList()
@@ -17468,6 +17763,12 @@ fun jitRunCommand(inputFile: String, verbose: Bool, language: String,
         println("  [Pass 1] Scanning declarations...")
     }
     var modulePaths = collectModulePaths(jitInput, not verbose)
+    let _ = applyDefaultSafetyPolicy(generator, modulePaths)
+    if boundsChecksEnabledForGraph(modulePaths) {
+        generator.setBoundsCheckEnabled(1)
+    } else {
+        generator.setBoundsCheckEnabled(0)
+    }
     if verbose {
         println("    Found " + modulePaths.length().toString() + " modules")
     }
@@ -17954,6 +18255,7 @@ fun deterministicCliInputFailure(code: String, message: String) r: Bool {
     return false
 }
 
+@safe
 extern "C" fun seen_reexec_current_process() r: Int32
 
 /// Capture and validate process-controlled reproducibility inputs once. The
@@ -18183,6 +18485,7 @@ fun parseCompileCli(argv: Array<String>) r: CliArguments {
     addCliOptionAlias(flags, flagNames, "--warn-unused-result", "--warn-unused-result")
     addCliOptionAlias(flags, flagNames, "--emit-glsl", "--emit-glsl")
     addCliOptionAlias(flags, flagNames, "--null-safety", "--null-safety")
+    addCliOptionAlias(flags, flagNames, "--fast-math", "--fast-math")
     addCliOptionAlias(flags, flagNames, "--warn-uninit", "--warn-uninit")
     addCliOptionAlias(flags, flagNames, "--stack-check", "--stack-check")
     addCliOptionAlias(flags, flagNames, "--emit-compile-db", "--emit-compile-db")
@@ -18748,6 +19051,7 @@ fun main() r: Int {
             g_emitGlsl = 1
         }
         if parsed.hasOption("--null-safety") { g_nullSafetyCli = 1 }
+        if parsed.hasOption("--fast-math") { g_fastMathCli = 1 }
         if parsed.hasOption("--warn-uninit") { g_uninitCheckCli = 1 }
         if parsed.hasOption("--stack-check") { g_stackCheckCli = 1 }
         if parsed.hasOption("--emit-compile-db") { g_emitCompileDb = 1 }

@@ -1,0 +1,108 @@
+// Automatic drop (FEL-3118): compiler-generated class destruction restores
+// allocator accounting with no manual free, for pool-sized objects, objects
+// larger than a pool slot, and object graphs that mix both.
+
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+// The allocator's live byte count (a foreign call, so it needs unsafe).
+fun usedBytes() r: Int64 {
+    var used: Int64 = 0
+    unsafe {
+        used = seen_memory_used_bytes()
+    }
+    return used
+}
+
+class SmallValue {
+    var number: Int
+}
+
+class LargeAccountedValue {
+    var field00: Int
+    var field01: Int
+    var field02: Int
+    var field03: Int
+    var field04: Int
+    var field05: Int
+    var field06: Int
+    var field07: Int
+    var field08: Int
+    var field09: Int
+    var field10: Int
+}
+
+class Graph {
+    var label: String
+    var small: SmallValue
+    var large: LargeAccountedValue
+    var smalls: Array<SmallValue>
+    var larges: Array<LargeAccountedValue>
+    var counts: Array<Int>
+}
+
+fun makeLarge(seed: Int) r: LargeAccountedValue {
+    return LargeAccountedValue{field00: seed, field01: 1, field02: 2,
+        field03: 3, field04: 4, field05: 5, field06: 6, field07: 7,
+        field08: 8, field09: 9, field10: 10}
+}
+
+fun makeGraph(seed: Int) r: Graph {
+    let graph = Graph{label: "graph", small: SmallValue{number: seed},
+        large: makeLarge(seed), smalls: Array<SmallValue>(),
+        larges: Array<LargeAccountedValue>(), counts: Array<Int>()}
+    var i = 0
+    while i < 5 {
+        graph.smalls.push(SmallValue{number: i})
+        graph.larges.push(makeLarge(i))
+        graph.counts.push(i)
+        i = i + 1
+    }
+    return graph
+}
+
+fun weigh(graph: Graph) r: Int {
+    return graph.small.number + graph.large.field10 +
+        graph.smalls.length() + graph.larges.length() +
+        graph.counts.length()
+}
+
+fun exerciseOrdinaryClass() r: Int {
+    var total = 0
+    var iteration = 0
+    while iteration < 10 {
+        let value = makeLarge(iteration)
+        total = total + value.field00
+        iteration = iteration + 1
+    }
+    return total
+}
+
+fun exerciseGraph(seed: Int) r: Int {
+    let graph = makeGraph(seed)
+    var replaced = makeGraph(seed + 1)
+    replaced = makeGraph(seed + 2)
+    replaced.large = makeLarge(seed + 3)
+    return weigh(graph) + weigh(replaced) + weigh(makeGraph(seed + 4))
+}
+
+fun main() r: Int {
+    var checksum = exerciseOrdinaryClass() + exerciseGraph(1)
+    let baseline = usedBytes()
+    var iteration = 0
+    while iteration < 200 {
+        checksum = checksum + exerciseOrdinaryClass()
+        if usedBytes() != baseline {
+            println("FAIL: ordinary class destruction did not restore allocator baseline")
+            return 1
+        }
+        checksum = checksum + exerciseGraph(iteration)
+        if usedBytes() != baseline {
+            println("FAIL: object graph destruction did not restore allocator baseline")
+            return 2
+        }
+        iteration = iteration + 1
+    }
+    if checksum == 0 { return 3 }
+    println("PASS: automatic drop restores class destruction accounting")
+    return 0
+}

@@ -1,0 +1,32 @@
+// FEL-3116: write `unsafe` once, at the binding. A `@safe` foreign function
+// is an ordinary call.
+@safe
+extern "C" fun getpid() r: Int32
+
+@safe
+extern fun getppid() r: Int32
+
+var lastSeen: Int = 0
+
+fun processes() r: Int {
+    let current = getpid() as Int
+    let parent = getppid() as Int
+    if current > 0 and parent >= 0 { return 1 }
+    return 0
+}
+
+fun remember(value: Int) r: Void {
+    unsafe { lastSeen = value }
+}
+
+fun main() r: Int {
+    remember(processes())
+    var seen = 0
+    unsafe { seen = lastSeen }
+    if seen == 1 {
+        println("safe extern: OK")
+        return 0
+    }
+    println("safe extern: FAIL")
+    return 1
+}

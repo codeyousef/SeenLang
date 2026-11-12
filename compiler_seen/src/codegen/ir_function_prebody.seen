@@ -1,5 +1,7 @@
 // ir_function_prebody.seen - top-level function pre-body state preparation.
 
+import codegen.source_coverage_state.{boundsSiteChecksEnabled}
+import codegen.ir_drop_glue.{dropStringRcEnableCall}
 import parser.real_parser.{FunctionNode}
 import codegen.ir_codegen_state.{CodegenState, resetFunctionLoweringOptions}
 import codegen.ir_function_scratch.{resetLocalCodegenStateImpl}
@@ -131,7 +133,12 @@ fun emitMainFunctionEntrySnapshotImpl(output: StringBuilder,
     output.append(mainRetPrefix + snapshot.mainReturnType +
         " @main(i32 %argc, ptr %argv) #0 {\n")
     output.append("entry:\n")
+    output.append(dropStringRcEnableCall())
     output.append("  call void @seen_runtime_init(i32 %argc, ptr %argv)\n")
+    if boundsSiteChecksEnabled() {
+        // Runtime-backed accessors trap instead of returning a default value.
+        output.append("  call void @seen_bounds_strict_enable()\n")
+    }
     let preAllocatedLlvmTypes = Array<String>()
     var preAllocatedIdx = 0
     while preAllocatedIdx < preAllocatedTypes.length() {

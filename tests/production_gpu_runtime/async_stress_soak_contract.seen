@@ -41,11 +41,11 @@ fun soakSeconds(text: String) r: Int {
     }
     if seconds < 1 { return -2 }; return seconds
 }
-fun resetCounter(value: UInt64) r: Void {
+fun resetCounter(value: UInt64) r: Void { unsafe {
     if seen_sync_atomic_store(value, 0 as Int64, 4 as Int32) != (0 as Int32) { abort("soak counter reset failed") }
-}
+} }
 fun cpuRound(borrow pool: MultithreadExecutor<StressTask>, unique: Array<UInt64>,
-    executions: UInt64, releases: UInt64, started: UInt64, ctx: AsyncOperationContext) r: Void {
+    executions: UInt64, releases: UInt64, started: UInt64, ctx: AsyncOperationContext) r: Void { unsafe {
     let before = atomicValue(executions); let releaseBefore = atomicValue(releases)
     runBatch(pool, unique, executions, releases, started, ctx)
     resetCounter(unique[31])
@@ -81,7 +81,7 @@ fun cpuRound(borrow pool: MultithreadExecutor<StressTask>, unique: Array<UInt64>
     }
     blocked.free(); pending.free()
     if atomicValue(executions) != before + (39 as Int64) or atomicValue(releases) != releaseBefore + (47 as Int64) { abort("CPU execution/destructor conservation differs") }
-}
+} }
 
 @move
 class SoakFile {
@@ -138,7 +138,7 @@ class SoakEvidence {
     var readiness: UInt64
     var retained: Int64
     fun emit(phase: String, seconds: Int, elapsed: Int64, iterations: Int64, deviceClass: String, hardware: Bool,
-        hotMemory: Int64, hotReserved: Int64) r: Void {
+        hotMemory: Int64, hotReserved: Int64) r: Void { unsafe {
         // Capture before temporary JSON-builder admission; evidence owners are
         // independently measured and kept alive until the zero-exit assertion.
         let currentMemory = seen_memory_used_bytes()
@@ -168,13 +168,13 @@ class SoakEvidence {
             report.intProp("final_readiness_handles", seen_async_readiness_live_handles() as Int)
         }
         report.endObject(); let text = report.build(); println(text); seen_string_release_owned(text); destroyJsonBuilder(report)
-    }
-    fun release() r: Void { seen_string_release_owned(this.uuid); this.samples.free(); this.free() }
+    } }
+    fun release() r: Void { unsafe { seen_string_release_owned(this.uuid); this.samples.free(); this.free() } }
 }
 
 fun mixedRound(borrow pool: MultithreadExecutor<StressTask>, unique: Array<UInt64>, executions: UInt64,
     releases: UInt64, started: UInt64, borrow reactor: AsyncEventLoop<IoStressProbe>,
-    executedIo: UInt64, releasedIo: UInt64, borrow file: SoakFile, borrow gpu: SoakGpu, ctx: AsyncOperationContext) r: Int64 {
+    executedIo: UInt64, releasedIo: UInt64, borrow file: SoakFile, borrow gpu: SoakGpu, ctx: AsyncOperationContext) r: Int64 { unsafe {
     let before = seen_time_monotonic_nanos()
     // A successful whole round is bounded to ten seconds, keeping heartbeat
     // delivery within one minute plus one bounded round.
@@ -190,9 +190,9 @@ fun mixedRound(borrow pool: MultithreadExecutor<StressTask>, unique: Array<UInt6
     let after = seen_time_monotonic_nanos()
     if before < (0 as Int64) or after < before or after >= ctx.operation.monotonicDeadline { abort("mixed operation finite deadline exceeded") }
     return after - before
-}
+} }
 
-fun main() r: Int {
+fun main() r: Int { unsafe {
     let memory = seen_memory_used_bytes(); let threads = seen_executor_live_threads(); let mutexes = seen_sync_live_mutexes()
     let conditions = seen_sync_live_conditions(); let atomics = seen_sync_live_atomics(); let readiness = seen_async_readiness_live_handles()
     let argv = args()
@@ -262,4 +262,4 @@ fun main() r: Int {
     evidence.release()
     if seen_memory_used_bytes() != memory { abort("post-report evidence did not fully drain") }
     return 0
-}
+} }
