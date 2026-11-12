@@ -152,6 +152,28 @@ arguments (F9 family, ownership engineer) unblocks it; nothing else is
 needed. The decorator is required while `core/result.seen` is listed
 (inference does not look into listed bodies).
 
+### F20. `Result.intoOk()`/`intoErr()` miscompile as library methods
+
+With safety/ownership fb63994a the checker accepts the consuming pair
+(the 470 converted call sites resolve and pass), but the generated code is
+wrong at run time. Written either with `pop()` or as exactly the old pair
+(`let v = this.unwrap(); this.releaseContainer(); return v`), programs using
+it crash: "double free or corruption" or "free(): invalid size"
+(`seen_std/tests/async/async-002b,002d,002f.seen`,
+`tests/inference_simd/arm_dot_contract.seen`), "seen_result_release_boxed_aggregate:
+invalid payload" (`qwen_prerequisites.seen`), SIGSEGV
+(`fs_001_contract.seen`, the IO-002A completion and diagnostics contracts),
+and an optimizer IR type error (`'%19' defined with type 'i64' but expected
+'%SeenString'`, `compute/vulkan_pipeline_artifact.seen` through
+`cpu_contract.seen`). `Result` payload handling is special-cased at call
+sites (boxed aggregate payloads, the runtime release helper), and that
+lowering does not happen inside a generic method of `Result`. The inline pair
+at the call site works; the same pair moved into a method does not. Needs
+codegen support (drop/values engineer): lower `intoOk`/`intoErr` like the
+call-site pair, or make generic `Result` methods use the same payload
+convention. Until then the conversion stays uncommitted (script and
+`Result` version are in this worktree's `.seen/agent-tools/stdlib/`).
+
 ### F19. A convention word on a generic parameter breaks generic inference in codegen
 
 `fun Ok<T, E>(move value: T)` makes every inferred call `Ok(x)` fail in
