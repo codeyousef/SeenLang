@@ -137,7 +137,7 @@ static void test_builder_contents(void) {
     SeenString view = seen_sb_view(sb->parts);
     CHECK(str_is(view, expected));
     CHECK(view.data[view.len] == 0);
-    CHECK(view.data == (char*)sb->parts->data);
+    CHECK(view.data == (char*)sb->parts->data + 32);
     CHECK(StringBuilder_length(sb) == (int64_t)strlen(expected));
     CHECK(sb->totalLength == sb->parts->len);
 
@@ -178,6 +178,46 @@ static void test_builder_contents(void) {
     CHECK(str_is(seen_sb_view(sb->parts), "keep"));
 
     destroy_builder(sb);
+    CHECK(seen_memory_used_bytes() == used_before);
+}
+
+// The 8-byte word in front of the bytes a view points at holds the
+// value-string non-owning marker INT64_MIN + 2, through growth, shrinking,
+// clearing and conversion of old part arrays; the bytes stay 32-byte aligned.
+static int view_is_marked(StringBuilder* sb) {
+    SeenString view = seen_sb_view(sb->parts);
+    if (view.len == 0) return 1;
+    int64_t header;
+    memcpy(&header, view.data - 8, sizeof(header));
+    return header == INT64_MIN + 2 && ((uintptr_t)view.data & 31) == 0;
+}
+
+static void test_builder_view_marker(void) {
+    int64_t used_before = seen_memory_used_bytes();
+    StringBuilder* sb = (StringBuilder*)StringBuilder_new();
+    StringBuilder_append(sb, str("x"));
+    CHECK(view_is_marked(sb));
+    for (int i = 0; i < 5000; i++) {
+        StringBuilder_appendInt(sb, i);
+        if (i % 97 == 0) CHECK(view_is_marked(sb));
+    }
+    CHECK(view_is_marked(sb));
+    StringBuilder_clear_impl(sb);
+    StringBuilder_append(sb, str("again"));
+    CHECK(view_is_marked(sb));
+    seen_sb_shrink(sb->parts);
+    CHECK(view_is_marked(sb) && str_is(seen_sb_view(sb->parts), "again"));
+    destroy_builder(sb);
+
+    StringBuilder* literal = (StringBuilder*)seen_pool_alloc(sizeof(StringBuilder));
+    literal->parts = seen_arr_new_str_ptr();
+    literal->totalLength = 0;
+    seen_arr_push_str_fast(literal->parts, str("old"));
+    seen_arr_push_str_fast(literal->parts, str("-parts"));
+    CHECK(view_is_marked(literal) && str_is(seen_sb_view(literal->parts), "old-parts"));
+    StringBuilder_append(literal, str("!"));
+    CHECK(view_is_marked(literal));
+    destroy_builder(literal);
     CHECK(seen_memory_used_bytes() == used_before);
 }
 
@@ -697,6 +737,7 @@ int main(int argc, char** argv) {
 
     test_builder_contents();
     test_builder_growth_and_reuse();
+    test_builder_view_marker();
     test_builder_legacy_parts();
     test_builder_line_scan();
     test_builder_file(directory);
