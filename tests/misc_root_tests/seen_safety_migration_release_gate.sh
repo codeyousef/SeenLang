@@ -4,7 +4,8 @@
 # any part of the temporary internal migration mechanism remains:
 #   1. the unmigrated-module list in typechecker/safety_mode.seen is non-empty;
 #   2. any script or test still references the internal test switch;
-#   3. any removed user-facing knob exists in the compiler.
+#   3. any other SEEN_INTERNAL_* development switch remains;
+#   4. any removed user-facing knob exists in the compiler.
 # It is expected to fail during development and is deliberately not part of
 # scripts/seen_stage1_acceptance.sh or scripts/ci_required.sh. It needs no
 # compiler and only reads tracked source files.
@@ -42,6 +43,14 @@ switch_files=$(git grep -l -F "$SWITCH" -- . ":!$SELF" ':!docs' || true)
 if [ -n "$switch_files" ]; then
     report "the internal switch $SWITCH is still referenced by:"
     printf '%s\n' "$switch_files" | sed 's/^/    /' >&2
+fi
+
+# 2b. Any other internal development switch (SEEN_INTERNAL_*), in the
+# compiler, standard library, runtime, scripts or tests.
+other_switches=$(git grep -h -o -E 'SEEN_INTERNAL_[A-Z0-9_]+' -- . ":!$SELF" ':!docs' |
+    sort -u | grep -v -x -F "$SWITCH" || true)
+if [ -n "$other_switches" ]; then
+    report "internal development switches remain: $(printf '%s ' $other_switches)"
 fi
 
 # 3. Removed user-facing knobs.

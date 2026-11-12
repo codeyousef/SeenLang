@@ -216,7 +216,7 @@ import typechecker.gpu_module_frontend.{gpuCheckModule as _seedGpuCheckModule}
 // module list predates them.
 import typechecker.safety_mode.{moduleSafetyLevel as _seedModuleSafetyLevel,
     classifyModuleSafety, setModuleSafetyLevel, setDropModeEnabled,
-    dropModeEnabled, safetyUnmigratedTestSwitchOn}
+    dropModeEnabled, safetyUnmigratedTestSwitchOn, moduleSafetyIsStrict}
 import typechecker.ownership_rules.{effectiveParameterConvention as _seedEffectiveParameterConvention}
 import typechecker.local_types.{resolveLocalTypes as _seedResolveLocalTypes}
 import typechecker.ownership_checker.{checkOwnershipModule as _seedCheckOwnershipModule}
@@ -8165,15 +8165,11 @@ fun prepareCompilerModuleFunctionIdentity(inputFile: String,
     setModuleSafetyLabelImpl(safetyModuleLabel(nativeIdentity, modulePath))
     // Definite assignment is proven in migrated modules, so their locals need
     // no zero-initialization fallback.
-    let moduleMigrated = safetyModuleMigrated(modulePath)
-    if g_safetyZeroInitPolicy == 1 and not moduleMigrated {
-        setSafetyZeroInitImpl(1)
-    } else {
+    if safetyModuleStrict(modulePath) {
         setSafetyZeroInitImpl(0)
-    }
-    if g_safetyChecksPolicy == 1 and moduleMigrated {
         setSafetyMigratedModuleImpl(1)
     } else {
+        setSafetyZeroInitImpl(1)
         setSafetyMigratedModuleImpl(0)
     }
 }
@@ -8208,87 +8204,30 @@ fun fpContractClangOption() r: String {
     return " -ffp-contract=off"
 }
 
-// FEL-3121 program-level policy, refined per module by safetyModuleMigrated.
-var g_safetyChecksPolicy = 1
-var g_safetyZeroInitPolicy = 1
-var g_safetyRootLoaded = 0
-var g_safetyRoot = ""
-
 ///
-TEMPORARY INTERNAL development device (delete before release; never
-documented for users): modules that are not migrated to the 0.23 safety
-rules yet. Compile-time null and definite-assignment checks skip them and
-their locals keep the zero-initialization fallback. Covered: this
-repository's standard library and compiler sources, and its pre-0.23 test
-suites except the directories already migrated.
+FEL-3121: the compile-time null, smart-cast and definite-assignment rules
+apply to every module that is not on the temporary unmigrated list
+(typechecker/safety_mode.seen); modules on the list keep the
+zero-initialization fallback. The run-time null traps and defined integer
+arithmetic apply to all code, including the compiler itself.
 ///
-fun safetyModuleMigrated(modulePath: String) r: Bool {
-    var realPath = resolveRealInputPath(modulePath)
-    if realPath == "" { realPath = modulePath }
-    if realPath.contains("/lib/seen/std/") { return false }
-    if g_safetyRootLoaded == 0 {
-        g_safetyRootLoaded = 1
-        let compilerRoot = getCompilerRoot()
-        if compilerRoot != "" {
-            g_safetyRoot = canonicalFilesystemPath(compilerRoot)
-            if g_safetyRoot == "" { g_safetyRoot = compilerRoot }
-        }
-    }
-    let root = g_safetyRoot
-    if root == "" { return true }
-    if realPath.startsWith(root + "/seen_std/") or
-        realPath.startsWith(root + "/compiler_seen/") {
-        return false
-    }
-    if realPath.startsWith(root + "/tests/") {
-        if realPath.contains("/tests/fixtures/fel-3121/strict/") or
-            realPath.contains("/tests/fixtures/float-strict/") or
-            realPath.endsWith("/tests/p2/test_null_safety.seen") {
-            return true
-        }
-        return false
-    }
-    return true
+fun safetyModuleStrict(modulePath: String) r: Bool {
+    return moduleSafetyIsStrict(lexicalSemanticModuleIdentity(modulePath))
 }
 
 ///
-FEL-3121 safety policy. Every program traps on a null dereference, gives
-integer arithmetic defined results and starts declared-only locals at zero.
-There is no user-facing switch. Two temporary internal development devices
-remain and must be deleted before release:
-  1. compiler self-builds are not migrated yet and keep the previous lowering;
-  2. SEEN_INTERNAL_SAFETY_DEV is a bit mask used only to measure cost:
-     1 = no null checks, 2 = previous arithmetic lowering,
-     4 = apply the full policy to a compiler self-build as well.
-Returns the object-cache signature fragment for the chosen policy.
+Code generation policy for the whole program. There is no switch: null
+dereference traps and defined arithmetic are always on. Returns the
+object-cache signature fragment.
 ///
 fun applyDefaultSafetyPolicy(generator: LLVMIRGenerator,
     modulePaths: Array<String>) r: String {
 
-    let devMask = readPositiveEnvInt("SEEN_INTERNAL_SAFETY_DEV")
-    var migrated = 1
-    if moduleGraphContainsCompilerSources(modulePaths) {
-        migrated = 0
-        if devMask >= 4 { migrated = 1 }
-    }
-    var nullCheck = migrated
-    var definedArithmetic = migrated
-    let zeroInit = migrated
-    if devMask == 1 or devMask == 3 or devMask == 5 or devMask == 7 {
-        nullCheck = 0
-    }
-    if devMask == 2 or devMask == 3 or devMask == 6 or devMask == 7 {
-        definedArithmetic = 0
-    }
-    g_safetyChecksPolicy = migrated
-    g_safetyZeroInitPolicy = zeroInit
-    setSemanticSafetyChecksEnabled(migrated)
-    generator.setNullSafetyEnabled(nullCheck)
-    generator.setDefinedArithmetic(definedArithmetic)
-    generator.setUninitCheckEnabled(zeroInit)
+    generator.setNullSafetyEnabled(1)
+    generator.setDefinedArithmetic(1)
+    generator.setUninitCheckEnabled(1)
     generator.setFastMath(g_fastMathCli)
-    return "|fastmath=" + g_fastMathCli.toString() + "|nullchk=" + nullCheck.toString() + "|definedint=" +
-        definedArithmetic.toString() + "|zeroinit=" + zeroInit.toString()
+    return "|fastmath=" + g_fastMathCli.toString() + "|nullchk=1|definedint=1"
 }
 
 fun prepareGenericAggregateClasses(inputFile: String,
@@ -8402,7 +8341,7 @@ fun checkResolvedLexicalSemanticModule(frontend: FrontendResult,
     modulePath: String, registry: SemanticDeclarationRegistry)
     r: LexicalSemanticResult {
 
-    if g_safetyChecksPolicy == 1 and safetyModuleMigrated(modulePath) {
+    if safetyModuleStrict(modulePath) {
         setSemanticSafetyChecksEnabled(1)
     } else {
         setSemanticSafetyChecksEnabled(0)
@@ -17057,13 +16996,6 @@ fun checkCommandWithProfile(inputFile: String, profile: String, language: String
     let sourceCode = sourceResult.content
 
     var checkModulePaths = collectModulePaths(resolvedInput, true)
-    // FEL-3121: `check` reports the same safety diagnostics as `compile`.
-    // Compiler sources are not migrated yet (temporary, see
-    // applyDefaultSafetyPolicy).
-    g_safetyChecksPolicy = 1
-    if moduleGraphContainsCompilerSources(checkModulePaths) {
-        g_safetyChecksPolicy = 0
-    }
     let checkGraph = buildCompilerImportScanGraph(checkModulePaths, language)
     let checkGraphIdentities = compilerImportGraphIdentities(checkModulePaths)
     let checkOrder = Array<Int>()
@@ -17356,8 +17288,7 @@ fun jitRunCommand(inputFile: String, verbose: Bool, language: String,
         println("  [Pass 1] Scanning declarations...")
     }
     var modulePaths = collectModulePaths(jitInput, not verbose)
-    let jitSafetyPolicy = applyDefaultSafetyPolicy(generator, modulePaths)
-    if verbose { println("  Safety policy: " + jitSafetyPolicy) }
+    let _ = applyDefaultSafetyPolicy(generator, modulePaths)
     if verbose {
         println("    Found " + modulePaths.length().toString() + " modules")
     }

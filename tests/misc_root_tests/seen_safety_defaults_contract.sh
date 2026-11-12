@@ -48,11 +48,22 @@ fail() {
     exit 1
 }
 
+# Fixtures under strict/ and the p2 test follow all 0.23 rules; the others are
+# pre-0.23 programs that exercise the run-time traps, compiled under the
+# repository's temporary unmigrated-test switch (FEL-3125).
+migration_switch() {
+    case "$1" in
+        strict/*|../../p2/*) echo 0 ;;
+        *) echo 1 ;;
+    esac
+}
+
 # compile <name> <output-tag> [compiler flags...]
 compile() {
     local name=$1 tag=$2
     shift 2
-    if ! timeout --foreground --kill-after=10s 600s \
+    if ! SEEN_INTERNAL_UNMIGRATED_TESTS=$(migration_switch "$name") \
+        timeout --foreground --kill-after=10s 600s \
         bash "$ATTESTED_SEEN" "$COMPILER" compile "$FIXTURES/$name.seen" \
         "$WORK_DIR/$tag" --no-cache "$@" >"$WORK_DIR/$tag.compile.log" 2>&1; then
         tail -n 60 "$WORK_DIR/$tag.compile.log" >&2
@@ -94,7 +105,8 @@ expect_trap() {
 # expect_rejected <name> <diagnostic code>: the compiler refuses the program.
 expect_rejected() {
     local name=$1 code=$2
-    if timeout --foreground --kill-after=10s 600s \
+    if SEEN_INTERNAL_UNMIGRATED_TESTS=$(migration_switch "$name") \
+        timeout --foreground --kill-after=10s 600s \
         bash "$ATTESTED_SEEN" "$COMPILER" compile "$FIXTURES/$name.seen" \
         "$WORK_DIR/$name" --no-cache >"$WORK_DIR/$name.compile.log" 2>&1; then
         fail "$name compiled, expected $code"
@@ -275,6 +287,21 @@ expect_out wraps_abs "abs: -9223372036854775808"
 expect_out wraps_shl "shl: 64"
 expect_out wraps_i32 "i32: -2147483296"
 expect_out wraps_u8 "u8: 254"
+
+# --- Corpus regressions ------------------------------------------------------
+# A class field holding null, read into a local and compared with null.
+compile legacy/tree_parent_pointers tree_legacy
+run tree_legacy
+expect_out tree_legacy "checksum=130294287"
+compile strict/tree_parent_pointers tree_strict
+run tree_strict
+expect_out tree_strict "checksum=130294287"
+# A field assignment through an element of an array literal of objects.
+compile strict/array_literal_fields array_literal
+run array_literal
+expect_out array_literal "hits: 5 7 2"
+expect_out array_literal "text: off"
+expect_out array_literal "total: 25"
 
 compile ../../p2/test_null_safety p2_null_safety
 run p2_null_safety
