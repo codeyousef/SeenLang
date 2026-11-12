@@ -252,9 +252,9 @@ it.
 parser on safety/parser represents them as internal decorators
 `@receiver_convention(...)` and `@return_convention(...)`; writing those by
 hand is accepted by the seed and by today's compiler (probe `p4.seen`, both
-compile and run correctly) and is read by the ownership and borrow checkers.
+compile and run correctly) and is read by the ownership checker and the reference check.
 Not used in the committed migration (the owner requires inferred receiver
-conventions); recorded because a module that the borrow checker rejects for
+conventions); recorded because a module that the reference check rejects for
 a missing `ref this` before inference lands has no other spelling.
 
 ### F12. `own:` and `ref:` parameters still miscompile on this branch
