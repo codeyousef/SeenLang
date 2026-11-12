@@ -451,7 +451,16 @@ fun emitLoopRangePredicatesState(ctx: CodegenLoweringContext,
         if snapshot >= 0 {
             let lenReg = boundsSnapshotLen(snapshot)
             var fitsReg: String = ""
-            if plan.predHasOffset[predIndex] == 0 and plan.predHasStride[predIndex] == 0 {
+            if plan.predInvariant[predIndex] == 1 {
+                // a[e] with e fixed for the whole loop: 0 <= e < len.
+                let invariantReg = lowerExpression(ctx, plan.predOffsets[predIndex])
+                let invariantLowReg = getNextRegFn(regBox)
+                output.append("  " + invariantLowReg + " = icmp sge i64 " + invariantReg + ", 0\n")
+                let invariantHighReg = getNextRegFn(regBox)
+                output.append("  " + invariantHighReg + " = icmp slt i64 " + invariantReg + ", " + lenReg + "\n")
+                fitsReg = getNextRegFn(regBox)
+                output.append("  " + fitsReg + " = and i1 " + invariantLowReg + ", " + invariantHighReg + "\n")
+            } else if plan.predHasOffset[predIndex] == 0 and plan.predHasStride[predIndex] == 0 {
                 // a[k]: every k < end and k >= start >= 0, so end <= len suffices.
                 fitsReg = getNextRegFn(regBox)
                 output.append("  " + fitsReg + " = icmp sle i64 " + endReg + ", " + lenReg + "\n")
