@@ -90,7 +90,7 @@ once 2 102 -5"
 
 expect_output compound_positions en "positions 10 18 -3"
 
-expect_output defer_exits en "1ba|dc|2c|e3ee||fEf|fEPg|f4g rv=10 e=12 p1err=1 p2=2"
+expect_output defer_exits en "1ba|dc|2c|e3ee||fEf|fEPg|f4g rv=10 e=12 p1err=1 p2=2 ok=10 some=20 lit=30,31"
 
 expect_output arabic_defer ar "arabic-defer 22"
 

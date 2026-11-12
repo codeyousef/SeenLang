@@ -178,25 +178,6 @@ fun resolveReturnStatementValueRegState(ctx: CodegenLoweringContext,
     return ReturnValueResolutionState.new(valueReg, errdeferTempAlloca)
 }
 
-// Values a defer could change or whose evaluation order matters; literals
-// and aggregate or Option/Result constructors keep their dedicated return
-// lowering (their operands are evaluated by it before the ret).
-fun returnValueNeedsEarlyEvaluationImpl(expr: ParserExpressionNode) r: Bool {
-    if expr.kind == "None" or expr.kind == "Literal" or
-        expr.kind == "StructLiteral" or expr.kind == "ArrayLiteral" {
-        return false
-    }
-    if expr.kind == "Call" {
-        if expr.callee == "Some" or expr.callee == "None" or
-            expr.callee == "Ok" or expr.callee == "Err" or
-            expr.callee.startsWith("Some<") or expr.callee.startsWith("Ok<") or
-            expr.callee.startsWith("Err<") {
-            return false
-        }
-    }
-    return true
-}
-
 fun returnValueIsExplicitOptionConstructorImpl(expr: ParserExpressionNode)
     r: Bool {
 
@@ -217,27 +198,26 @@ fun generateReturnStatementState(ctx: CodegenLoweringContext,
     errdeferExprs: Array<ParserExpressionNode>,
     errdeferTempAlloca: String) r: String {
 
-    // The returned value is computed before any defer runs (a defer cannot
-    // change what `return x` returns); errdefers then run on an error value,
-    // then the defers, newest first.
-    var stmt = originalStmt
+    // One return lowering for every value: the whole return expression
+    // (constructors and literals included) is evaluated first, then the
+    // errdefers (only on an Err) and the defers run, newest first, then the
+    // function returns. A defer cannot change what `return e` returns.
+    let stmt = originalStmt
     let returnsResult =
         getCurrentFunctionReturnTypeWithGlobalStateImpl().startsWith("Result")
+    var precomputedReg = ""
+    var precomputedType = ""
     if deferCount > 0 and (errdeferCount == 0 or not returnsResult) and
-        returnValueNeedsEarlyEvaluationImpl(stmt.returnValue) and
+        stmt.returnValue.kind != "None" and
+        resolveCharLiteralReturnValueImpl(
+            getCurrentFunctionReturnTypeWithGlobalStateImpl(),
+            stmt.returnValue.kind, stmt.returnValue.literalType,
+            stmt.returnValue.literalValue) == "" and
         not isCurrentFunctionAsyncLoweringImpl(currentLoweringFunctionOptions(ctx)) {
         let earlyValue = resolveReturnStatementValueRegState(ctx, output, stmt,
             "")
-        let earlyNode = ParserExpressionNode.new()
-        earlyNode.kind = "__seen_reg"
-        earlyNode.literalValue = earlyValue.valueReg
-        earlyNode.literalType = inferLoweredExpressionType(ctx, stmt.returnValue)
-        let earlyStmt = StatementNode.new()
-        earlyStmt.kind = "Return"
-        earlyStmt.line = stmt.line
-        earlyStmt.column = stmt.column
-        earlyStmt.returnValue = earlyNode
-        stmt = earlyStmt
+        precomputedReg = earlyValue.valueReg
+        precomputedType = inferLoweredExpressionType(ctx, stmt.returnValue)
     }
     var newErrdeferTempAlloca = prepareErrdeferReturnStatementState(ctx,
         output, stmt, errdeferCount, errdeferExprs, deferCount, deferExprs)
@@ -286,11 +266,18 @@ fun generateReturnStatementState(ctx: CodegenLoweringContext,
     }
 
     let llvmType = mapTypeState(currentReturnType)
-    let returnValueState = resolveReturnStatementValueRegState(ctx, output,
-        stmt, newErrdeferTempAlloca)
+    var returnValueState = ReturnValueResolutionState.new(precomputedReg,
+        newErrdeferTempAlloca)
+    if precomputedReg == "" {
+        returnValueState = resolveReturnStatementValueRegState(ctx, output,
+            stmt, newErrdeferTempAlloca)
+    }
     newErrdeferTempAlloca = returnValueState.errdeferTempAlloca
-    let inferredReturnExprType =
-        inferLoweredExpressionType(ctx, stmt.returnValue)
+    var inferredReturnExprType = precomputedType
+    if inferredReturnExprType == "" {
+        inferredReturnExprType = inferLoweredExpressionType(ctx,
+            stmt.returnValue)
+    }
     var returnExprType = normalizeIfConditionTypeImpl(stmt.returnValue,
         inferredReturnExprType)
     var returnValueReg = returnValueState.valueReg
