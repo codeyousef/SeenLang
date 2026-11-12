@@ -288,6 +288,15 @@ expect_out wraps_shl "shl: 64"
 expect_out wraps_i32 "i32: -2147483296"
 expect_out wraps_u8 "u8: 254"
 
+# A `T?` result that is either a stored object or null.
+compile strict/nullable_lookup nullable_lookup
+run nullable_lookup
+expect_out nullable_lookup "found: bob 6"
+expect_out nullable_lookup "missing: null"
+expect_out nullable_lookup "chosen: guest"
+expect_out nullable_lookup "visits: 3"
+expect_out nullable_lookup "stored: 6"
+
 # --- Corpus regressions ------------------------------------------------------
 # A class field holding null, read into a local and compared with null.
 compile legacy/tree_parent_pointers tree_legacy
