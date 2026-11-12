@@ -202,6 +202,10 @@ class BorrowCheck {
     // Bindings that hold region-allocated values (region_checker.seen):
     // they alias freely (rule R2), so no loan rule applies to them.
     var regionBindings: RegionBindingTable
+    // Globals each module-local function or method may touch, transitively
+    // ("*" for all): keys "f:<name>" and "m:<Class>.<name>".
+    var footprintKeys: Array<String>
+    var footprintGlobals: Array<String>
     // Rule A4 checks code generation emits for two live `ref` bindings in
     // the current function (ownership_rules.disjointBindingChecks).
     var bindingChecks: Array<DisjointBindingCheck>
@@ -277,6 +281,8 @@ class BorrowCheck {
             creatingExclusive: false,
             expectedFunctionType: "",
             regionBindings: RegionBindingTable.new(),
+            footprintKeys: Array<String>(),
+            footprintGlobals: Array<String>(),
             bindingChecks: Array<DisjointBindingCheck>(),
             writeLog: Array<String>(),
             writeLogDepth: 0,
@@ -3523,6 +3529,449 @@ fun bcReportOverlap(bc: BorrowCheck, first: Int, second: Int,
 // argument stays borrowed while the later ones are evaluated and until the
 // call returns. The receiver's own borrow starts only after all arguments
 // (rule B5), so `v.push(v.length())` is accepted.
+// ---------------------------------------------------------------------------
+// Thread-local mutable globals (FEL-3116 with safety/unsafe): a `var` global
+// of an unsynchronised type has one copy per thread and needs no `unsafe`.
+// It is never borrowed across a call that may touch it: reads of value types
+// copy and assignments replace, so only globals of non-value types matter.
+// ---------------------------------------------------------------------------
+
+// Synchronised standard-library types stay process-shared and synchronise
+// internally. Same list as seenGlobalTypeIsSynchronised on safety/unsafe;
+// TEMP until that commit reaches integration, then call
+// seenGlobalIsThreadLocal instead.
+fun bcGlobalTypeIsSynchronised(typeSpelling: String) r: Bool {
+    var leaf = bcTypeBase(typeSpelling)
+    var i = leaf.length() - 1
+    while i > 0 {
+        if leaf.byteAt(i) == 46 or leaf.byteAt(i) == 58 {
+            leaf = leaf.substring(i + 1, leaf.length())
+            i = 0
+        }
+        i = i - 1
+    }
+    return leaf == "Atomic" or leaf == "AtomicInt" or leaf == "AtomicBool" or
+        leaf == "Mutex" or leaf == "RwLock" or leaf == "Arc" or
+        leaf == "BoundedChannel" or leaf == "AsyncQueue" or
+        leaf == "AsyncWaitGroup" or leaf == "AsyncBarrier" or
+        leaf == "AsyncIntReduction"
+}
+
+// True when a name is a thread-local mutable global of a non-value type,
+// the only globals this rule concerns.
+fun bcGlobalIsTracked(bc: BorrowCheck, name: String) r: Bool {
+    if name == "" { return false }
+    let index = bc.registry.lookupIndex(bc.moduleName, name)
+    if index < 0 or bc.registry.kinds[index] != "Global" { return false }
+    let detail = bc.registry.declarationDetails[index]
+    if detail.length() == 0 or detail.byteAt(0) != 86 { return false }
+    let typeName = bc.registry.typeIdentities[index]
+    if bcGlobalTypeIsSynchronised(typeName) { return false }
+    return bcTypeCopy(bc, typeName) != 1
+}
+
+fun bcListHas(list: String, item: String) r: Bool {
+    if list == "*" { return true }
+    return ("," + list + ",").contains("," + item + ",")
+}
+
+fun bcListAdd(list: String, item: String) r: String {
+    if list == "*" or item == "" or bcListHas(list, item) { return list }
+    if list == "" { return item }
+    return list + "," + item
+}
+
+fun bcListUnion(left: String, right: String) r: String {
+    if left == "*" or right == "*" { return "*" }
+    var result = left
+    var start = 0
+    var i = 0
+    while i <= right.length() {
+        if i == right.length() or right.byteAt(i) == 44 {
+            if i > start { result = bcListAdd(result, right.substring(start, i)) }
+            start = i + 1
+        }
+        i = i + 1
+    }
+    return result
+}
+
+// Callee keys a call may reach: "f:<name>", "m:<Class>.<name>" for every
+// local method of that name, "*" when it may run unknown code, "" for a
+// builtin or runtime function (which cannot touch a Seen global).
+fun bcCallFootprintKeys(bc: BorrowCheck, call: ParserExpressionNode,
+    insideClass: String) r: String {
+
+    let name = call.callee
+    if call.kind == "Call" {
+        if bcFindFunction(bc, name) >= 0 { return "f:" + name }
+        if insideClass != "" and bcFindMethod(bc, insideClass, name) >= 0 {
+            return bcMethodKeys(bc, name)
+        }
+        if bcFindClass(bc, bcTypeBase(name)) >= 0 { return "" }
+        let index = bc.registry.lookupIndex(bc.moduleName, name)
+        if index >= 0 {
+            let kind = bc.registry.kinds[index]
+            if kind == "Class" or kind == "Struct" or kind == "Enum" {
+                return ""
+            }
+            // A function of another module may import this one back.
+            return "*"
+        }
+        // A function value, or a runtime builtin such as println.
+        return "builtin-or-value:" + name
+    }
+    let keys = bcMethodKeys(bc, name)
+    if keys != "" { return keys }
+    if bcBuiltinMethodMutates(name) or bcMethodNameReadsOnly(name) or
+        builtinMethodReturnsBorrow(name) or name == "free" or
+        name == "toString" or name == "new" {
+        return ""
+    }
+    return "*"
+}
+
+fun bcMethodKeys(bc: BorrowCheck, method: String) r: String {
+    var keys = ""
+    var c = 0
+    while c < bc.classNodes.length() {
+        let classNode = bc.classNodes[c]
+        var m = 0
+        while m < classNode.methods.length() {
+            if classNode.methods[m].name == method {
+                keys = bcListAdd(keys, "m:" + classNode.name + "." + method)
+            }
+            m = m + 1
+        }
+        c = c + 1
+    }
+    return keys
+}
+
+fun bcFootprintIndex(bc: BorrowCheck, key: String) r: Int {
+    var i = 0
+    while i < bc.footprintKeys.length() {
+        if bc.footprintKeys[i] == key { return i }
+        i = i + 1
+    }
+    return -1
+}
+
+// Direct globals and callee keys of one body, as "globals|callees".
+fun bcScanFootprintExpression(bc: BorrowCheck,
+    expression: ParserExpressionNode, insideClass: String,
+    acc: Array<String>) r: Void {
+
+    let kind = expression.kind
+    if kind == "None" or kind == "Literal" { return }
+    var named = ""
+    if kind == "VarExpr" or kind == "Variable" { named = expression.variableName }
+    if (kind == "MemberAccess" or kind == "MethodCall" or
+        kind == "IndexAccess") and expression.literalValue != "" {
+        named = expression.literalValue
+    }
+    if kind == "Assignment" { named = expression.variableName }
+    if named != "" and bcGlobalIsTracked(bc, named) {
+        acc[0] = bcListAdd(acc[0], named)
+    }
+    if kind == "Call" or kind == "MethodCall" {
+        let keys = bcCallFootprintKeys(bc, expression, insideClass)
+        if keys.startsWith("builtin-or-value:") {
+            // A local binding called as a function may run anything.
+            acc[2] = bcListAdd(acc[2], keys.substring(17, keys.length()))
+        } else if keys == "*" {
+            acc[1] = "*"
+        } else {
+            acc[1] = bcListUnion(acc[1], keys)
+        }
+    }
+    if kind == "Closure" { acc[1] = "*" }
+    var i = 0
+    while i < expression.operands.length() {
+        bcScanFootprintExpression(bc, expression.operands[i], insideClass, acc)
+        i = i + 1
+    }
+    i = 0
+    while i < expression.arguments.length() {
+        bcScanFootprintExpression(bc, expression.arguments[i], insideClass,
+            acc)
+        i = i + 1
+    }
+}
+
+fun bcScanFootprintBlock(bc: BorrowCheck, block: BlockNode,
+    insideClass: String, acc: Array<String>, declared: Array<String>)
+    r: Void {
+
+    var i = 0
+    while i < block.statements.length() {
+        let statement = block.statements[i]
+        if statement.variableName != "" { declared.push(statement.variableName) }
+        bcScanFootprintExpression(bc, statement.initializer, insideClass, acc)
+        bcScanFootprintExpression(bc, statement.returnValue, insideClass, acc)
+        bcScanFootprintExpression(bc, statement.expression, insideClass, acc)
+        bcScanFootprintExpression(bc, statement.condition, insideClass, acc)
+        bcScanFootprintExpression(bc, statement.loopCondition, insideClass,
+            acc)
+        bcScanFootprintBlock(bc, statement.thenBranch, insideClass, acc,
+            declared)
+        bcScanFootprintBlock(bc, statement.elseBranch, insideClass, acc,
+            declared)
+        bcScanFootprintBlock(bc, statement.loopBody, insideClass, acc,
+            declared)
+        i = i + 1
+    }
+}
+
+fun bcAddFunctionFootprint(bc: BorrowCheck, key: String,
+    function: FunctionNode, insideClass: String, callees: Array<String>)
+    r: Void {
+
+    let acc = Array<String>()
+    acc.push("")
+    acc.push("")
+    acc.push("")
+    let declared = Array<String>()
+    var p = 0
+    while p < function.params.length() {
+        declared.push(function.params[p].name)
+        p = p + 1
+    }
+    bcScanFootprintBlock(bc, function.body, insideClass, acc, declared)
+    // A call through a local binding (a function value) may run anything;
+    // a name that is no local is a runtime builtin.
+    var calledNames = acc[2]
+    var start = 0
+    var i = 0
+    while i <= calledNames.length() {
+        if i == calledNames.length() or calledNames.byteAt(i) == 44 {
+            if i > start {
+                let called = calledNames.substring(start, i)
+                var k = 0
+                while k < declared.length() {
+                    if declared[k] == called { acc[1] = "*" }
+                    k = k + 1
+                }
+            }
+            start = i + 1
+        }
+        i = i + 1
+    }
+    bc.footprintKeys.push(key)
+    if acc[1] == "*" {
+        bc.footprintGlobals.push("*")
+    } else {
+        bc.footprintGlobals.push(acc[0])
+    }
+    callees.push(acc[1])
+}
+
+// Per module: the globals every local function and method may touch,
+// closed over local calls (a fixed point over the call graph).
+fun bcComputeGlobalFootprints(bc: BorrowCheck, program: ProgramNode)
+    r: Void {
+
+    let callees = Array<String>()
+    var i = 0
+    while i < program.items.length() {
+        let item = program.items[i]
+        if item.itemType == "Function" {
+            bcAddFunctionFootprint(bc, "f:" + item.function.name,
+                item.function, "", callees)
+        } else if item.itemType == "Class" {
+            var m = 0
+            while m < item.classNode.methods.length() {
+                let method = item.classNode.methods[m]
+                bcAddFunctionFootprint(bc,
+                    "m:" + item.classNode.name + "." + method.name, method,
+                    item.classNode.name, callees)
+                m = m + 1
+            }
+        }
+        i = i + 1
+    }
+    var changed = true
+    var rounds = 0
+    while changed and rounds < 64 {
+        changed = false
+        var f = 0
+        while f < bc.footprintKeys.length() {
+            let list = callees[f]
+            var start = 0
+            var c = 0
+            while c <= list.length() {
+                if c == list.length() or list.byteAt(c) == 44 {
+                    if c > start {
+                        let target = bcFootprintIndex(bc,
+                            list.substring(start, c))
+                        if target >= 0 {
+                            let merged = bcListUnion(bc.footprintGlobals[f],
+                                bc.footprintGlobals[target])
+                            if merged != bc.footprintGlobals[f] {
+                                bc.footprintGlobals[f] = merged
+                                changed = true
+                            }
+                        }
+                    }
+                    start = c + 1
+                }
+                c = c + 1
+            }
+            f = f + 1
+        }
+        rounds = rounds + 1
+    }
+}
+
+// True when the call may read or assign global `name`, directly or
+// through what it calls.
+fun bcCallMayTouchGlobal(bc: BorrowCheck, call: ParserExpressionNode,
+    name: String) r: Bool {
+
+    let keys = bcCallFootprintKeys(bc, call, bc.ownerClass)
+    if keys == "*" { return true }
+    if keys.startsWith("builtin-or-value:") {
+        // A local binding called as a function may run anything.
+        return bcLookup(bc, call.callee) >= 0
+    }
+    var start = 0
+    var i = 0
+    while i <= keys.length() {
+        if i == keys.length() or keys.byteAt(i) == 44 {
+            if i > start {
+                let index = bcFootprintIndex(bc, keys.substring(start, i))
+                if index < 0 { return true }
+                if bcListHas(bc.footprintGlobals[index], name) { return true }
+            }
+            start = i + 1
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fun bcReportGlobalAcrossCall(bc: BorrowCheck, name: String, held: String,
+    call: ParserExpressionNode) r: Void {
+
+    let message = "cannot use global " + bcQuote(name) + " across a call " +
+        "that may change it" +
+        bcNote(held) +
+        bcNote("call, " + bcPosition(bc.currentLine, bc.currentColumn) +
+            ": " + bcQuote(bcText(bc, call, 0)) + " may read or assign " +
+            bcQuote(name) + ", directly or through what it calls") +
+        bcHelp("copy what you need from " + bcQuote(name) + " into a " +
+            "local before the call, or make the call before using " +
+            bcQuote(name))
+    bcReport(bc, "E_BORROW_CONFLICT", message, bc.currentLine,
+        bc.currentColumn)
+}
+
+// Calls nested in an expression (arguments, receiver chains).
+fun bcCollectCalls(expression: ParserExpressionNode,
+    calls: Array<ParserExpressionNode>) r: Void {
+
+    let kind = expression.kind
+    if kind == "None" or kind == "Literal" or kind == "Closure" { return }
+    if kind == "Call" or kind == "MethodCall" { calls.push(expression) }
+    var i = 0
+    while i < expression.operands.length() {
+        bcCollectCalls(expression.operands[i], calls)
+        i = i + 1
+    }
+    i = 0
+    while i < expression.arguments.length() {
+        bcCollectCalls(expression.arguments[i], calls)
+        i = i + 1
+    }
+}
+
+fun bcGlobalRootName(bc: BorrowCheck, expression: ParserExpressionNode)
+    r: String {
+
+    let place = bcPlace(bc, expression)
+    if not place.startsWith("@") { return "" }
+    let root = bcRootOf(place).substring(1, bcRootOf(place).length())
+    if bcGlobalIsTracked(bc, root) { return root }
+    return ""
+}
+
+// The three cases of the rule, checked before a call is evaluated.
+fun bcCheckGlobalsAcrossCall(bc: BorrowCheck, expression: ParserExpressionNode,
+    callee: BorrowCallee) r: Void {
+
+    // 1. A method call on a global borrows it for the call: nothing in the
+    // receiver chain or the arguments, nor the method itself, may touch it
+    // (the receiver is loaded before the arguments run).
+    if expression.kind == "MethodCall" {
+        var receiverName = ""
+        if expression.literalValue != "" {
+            receiverName = bcGlobalRootName(bc,
+                bcNameExpression(bcRootName(expression)))
+        } else if expression.operands.length() > 0 {
+            receiverName = bcGlobalRootName(bc, expression.operands[0])
+        }
+        if receiverName != "" {
+            let held = "receiver, " + bcPosition(bc.currentLine,
+                bc.currentColumn) + ": " +
+                bcQuote(bcText(bc, expression, 0)) + " works on global " +
+                bcQuote(receiverName) + " for the whole call"
+            let calls = Array<ParserExpressionNode>()
+            var a = 0
+            while a < expression.arguments.length() {
+                bcCollectCalls(expression.arguments[a], calls)
+                a = a + 1
+            }
+            if expression.operands.length() > 0 {
+                bcCollectCalls(expression.operands[0], calls)
+            }
+            var c = 0
+            while c < calls.length() {
+                if bcCallMayTouchGlobal(bc, calls[c], receiverName) {
+                    bcReportGlobalAcrossCall(bc, receiverName, held, calls[c])
+                    return
+                }
+                c = c + 1
+            }
+            if bcCallMayTouchGlobal(bc, expression, receiverName) {
+                bcReportGlobalAcrossCall(bc, receiverName, held, expression)
+                return
+            }
+        }
+    }
+    // 2. A global passed as an argument to a call that may touch it.
+    var i = 0
+    while i < expression.arguments.length() {
+        let argumentName = bcGlobalRootName(bc, expression.arguments[i])
+        if argumentName != "" and
+            bcCallMayTouchGlobal(bc, expression, argumentName) {
+            bcReportGlobalAcrossCall(bc, argumentName, "argument, " +
+                bcPosition(bc.currentLine, bc.currentColumn) + ": " +
+                bcQuote(bcText(bc, expression.arguments[i], 0)) +
+                " passes global " + bcQuote(argumentName) + " to the call",
+                expression)
+            return
+        }
+        i = i + 1
+    }
+    // 3. A live borrow of a global held across a call that may touch it.
+    var loan = 0
+    while loan < bc.lPaths.length() {
+        let path = bc.lPaths[loan]
+        if bc.lKind[loan] == 0 and path.startsWith("@") and
+            bcLoanLive(bc, loan) {
+            let root = bcRootOf(path).substring(1, bcRootOf(path).length())
+            if bcGlobalIsTracked(bc, root) and
+                bcCallMayTouchGlobal(bc, expression, root) {
+                bcReportGlobalAcrossCall(bc, root, "first borrow, " +
+                    bcPosition(bc.lLines[loan], bc.lColumns[loan]) + ": " +
+                    bcLoanDescription(bc, loan), expression)
+                return
+            }
+        }
+        loan = loan + 1
+    }
+}
+
 fun bcEvalCall(bc: BorrowCheck, expression: ParserExpressionNode) r: Void {
     let callee = bcResolveCall(bc, expression)
     if expression.operator.startsWith("__ui_args:") {
@@ -3542,6 +3991,7 @@ fun bcEvalCall(bc: BorrowCheck, expression: ParserExpressionNode) r: Void {
             callee.fallbackParameter = "unresolved"
         }
     }
+    bcCheckGlobalsAcrossCall(bc, expression, callee)
     bc.callSerial = bc.callSerial + 1
     let serial = bc.callSerial
     let pendingMark = bc.pendingUses.length()
@@ -5057,6 +5507,7 @@ fun bcCheckProgram(program: ProgramNode, moduleName: String, file: String,
     let bc = BorrowCheck.new(registry, localTypes, moduleName, file)
     bc.regionBindings = resolveRegionBindings(program, moduleName, file,
         registry)
+    bcComputeGlobalFootprints(bc, program)
     var i = 0
     while i < program.items.length() {
         let item = program.items[i]
