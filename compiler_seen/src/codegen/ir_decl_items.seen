@@ -3,7 +3,7 @@ import codegen.ir_dyn_parameter_metadata.{registerDeclaredDynParametersImpl}
 // Keeps Pass 1 declaration-item plumbing out of llvm_ir_gen.seen.
 
 import codegen.ir_drop_glue.{dropGlueActive}
-import typechecker.ownership_rules.{callerViewParameterConvention, conventionTransfersOwnership}
+import typechecker.ownership_rules.{conventionForResult, conventionForParameter, callerViewParameterConvention, conventionTransfersOwnership}
 import typechecker.safety_mode.{safetyLevelStrict}
 import parser.real_parser.{ProgramNode, FunctionNode, ItemNode, ParamNode}
 import parser.real_parser.{conventionDecoratorValue}
@@ -285,6 +285,42 @@ fun registerFunctionBorrowMetadataIntoStateImpl(fn: FunctionNode,
         canonical = semanticCanonicalDeclaration(g_moduleFunctionOwner,
             semanticLocalName)
     }
+    // Drop mode: a function whose result is a borrow (written `r: borrow T`
+    // or `@return_convention`, or inferred) hands out a value its argument or
+    // receiver still owns, so a caller must never drop it. Same accessor as
+    // the checkers (conventionForResult).
+    if dropGlueActive() {
+        var declaredResult = ""
+        let returnSpelling = fn.returnType.typeName
+        if returnSpelling.startsWith("borrow:") { declaredResult = "borrow" }
+        if returnSpelling.startsWith("ref:") { declaredResult = "ref" }
+        var decoratorIdx = 0
+        while decoratorIdx < fn.decorators.length() {
+            let decorator = fn.decorators[decoratorIdx]
+            if decorator.name == "return_convention" {
+                var argIdx = 0
+                while argIdx < decorator.arguments.length() {
+                    let word = decorator.arguments[argIdx]
+                    if word == "borrow" or word == "\"borrow\"" {
+                        declaredResult = "borrow"
+                    }
+                    if word == "ref" or word == "\"ref\"" {
+                        declaredResult = "ref"
+                    }
+                    argIdx = argIdx + 1
+                }
+            }
+            decoratorIdx = decoratorIdx + 1
+        }
+        var resultConvention = declaredResult
+        if canonical != "" {
+            resultConvention = conventionForResult(canonical, declaredResult)
+        }
+        if resultConvention == "borrow" or resultConvention == "ref" {
+            state.funcBorrowParams = state.funcBorrowParams + "|rb!" +
+                implFuncName + "|"
+        }
+    }
     var paramIdx = 0
     while paramIdx < fn.params.length() {
         registerParamSeenTypeImpl(implFuncName, paramIdx,
@@ -330,9 +366,11 @@ fun registerFunctionBorrowMetadataIntoStateImpl(fn: FunctionNode,
         // without a word takes the inferred convention, the same word the
         // "|!" mark above and the checkers use.
         var dropConvention = declaredParameterConventionImpl(rawTypeName)
-        if dropConvention == "" and canonical != "" and
-            conventionTableWord(canonical, paramIdx) == "own" {
-            dropConvention = "own"
+        if canonical != "" {
+            // Written word, else the inferred one, else borrow: the same
+            // accessor every checker and the call sites use.
+            dropConvention = conventionForParameter(canonical, paramIdx,
+                dropConvention)
         }
         if dropGlueActive() and conventionTransfersOwnership(
             callerViewParameterConvention(dropConvention,

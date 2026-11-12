@@ -11498,30 +11498,17 @@ void HashMap_free_str(void* mapPtr) {
         sizeof(SeenString), sizeof(int64_t), sizeof(SeenHashMapStr));
 }
 
-/* Automatic drop of a compiler-owned HashMap<K, V> (FEL-3118). Every map
- * variant shares the SeenHashMap header layout { keys, values, states,
- * capacity, length, tombstones }. key_size/value_size are 8 or 16 (String).
- * drop_value, when given, is the value type's drop glue and is called for
- * every occupied slot of an 8-byte value column. */
-void seen_hashmap_release(void* mapPtr, int64_t key_size,
-    int64_t value_size, void (*drop_value)(int64_t)) {
+/* Automatic drop (FEL-3118): call the value type's drop glue for every
+ * occupied slot of a HashMap with 8-byte values. Every map variant shares the
+ * SeenHashMap header layout { keys, values, states, capacity, ... }. The map
+ * itself is then released by its HashMap_free* destroy function. */
+void seen_hashmap_drop_values(void* mapPtr, void (*drop_value)(int64_t)) {
     SeenHashMap* map = (SeenHashMap*)mapPtr;
-    if (!map) return;
-    if ((key_size != 8 && key_size != 16) ||
-        (value_size != 8 && value_size != 16)) {
-        fputs("seen_hashmap_release: invalid map geometry\n", stderr);
-        abort();
+    if (!map || !drop_value || !map->values || !map->states) return;
+    int64_t* values = (int64_t*)map->values;
+    for (int64_t i = 0; i < map->capacity; i++) {
+        if (map->states[i] == 1) drop_value(values[i]);
     }
-    if (drop_value && value_size == 8) {
-        int64_t* values = (int64_t*)map->values;
-        for (int64_t i = 0; i < map->capacity; i++) {
-            if (map->states[i] == 1) drop_value(values[i]);
-        }
-    }
-    /* The header is a pool owner slot (or region memory): hashmap_destroy
-     * releases slot and table together, and nothing inside a region. */
-    hashmap_destroy(map, map->keys, map->values, map->states, map->capacity,
-        (size_t)key_size, (size_t)value_size, sizeof(SeenHashMap));
 }
 
 void* HashMap_new_str(void) {
@@ -15911,73 +15898,34 @@ int main(int argc, char** argv) {
 }
 #endif
 
-/* Automatic drop (FEL-3118) of the runtime-native collections. The value
- * column is walked only for 8-byte values and only when drop_value (the
- * value type's compiler drop glue) is given; storage and header are then
- * released with the exact sizes they were reserved with. */
-void seen_vec_release(void* vecPtr, int64_t elem_size,
-    void (*drop_value)(int64_t)) {
+/* Automatic drop (FEL-3118) of the runtime-native collections: call the
+ * element type's drop glue for every stored 8-byte element. The container
+ * is then released by its Vec_free* / BTreeMap_free* / LinkedList_free*
+ * destroy function (which never frees the elements themselves). */
+void seen_vec_drop_values(void* vecPtr, void (*drop_value)(int64_t)) {
     SeenVec* vec = (SeenVec*)vecPtr;
-    if (!vec) return;
-    if (elem_size != 8 && elem_size != 16) {
-        fputs("seen_vec_release: invalid element size\n", stderr);
-        abort();
-    }
-    if (vec->data) {
-        if (drop_value && elem_size == 8) {
-            for (int64_t i = 0; i < vec->length; i++) drop_value(vec->data[i]);
-        }
-        seen_runtime_free_budgeted(vec->data,
-            Vec_checked_bytes(vec->capacity, elem_size, "seen_vec_release"));
-    }
-    seen_runtime_free_budgeted(vec, (int64_t)sizeof(SeenVec));
+    if (!vec || !drop_value || !vec->data) return;
+    for (int64_t i = 0; i < vec->length; i++) drop_value(vec->data[i]);
 }
 
-void seen_btreemap_release(void* mapPtr, int64_t entry_size,
+void seen_btreemap_drop_values(void* mapPtr, int64_t entry_size,
     int64_t value_offset, void (*drop_value)(int64_t)) {
     SeenBTreeMap* map = (SeenBTreeMap*)mapPtr;
-    if (!map) return;
-    if (entry_size != 16 && entry_size != 24 && entry_size != 32) {
-        fputs("seen_btreemap_release: invalid entry size\n", stderr);
+    if (!map || !drop_value || !map->entries) return;
+    if (entry_size <= 0 || value_offset < 0 || value_offset + 8 > entry_size) {
+        fputs("seen_btreemap_drop_values: invalid entry geometry\n", stderr);
         abort();
     }
     char* entries = (char*)map->entries;
-    if (entries) {
-        if (drop_value && value_offset >= 0 &&
-            value_offset + 8 <= entry_size) {
-            for (int64_t i = 0; i < map->length; i++) {
-                drop_value(*(int64_t*)(entries + i * entry_size + value_offset));
-            }
-        }
-        seen_runtime_free_budgeted(entries, BTreeMap_checked_bytes(
-            map->capacity, entry_size, "seen_btreemap_release"));
+    for (int64_t i = 0; i < map->length; i++) {
+        drop_value(*(int64_t*)(entries + i * entry_size + value_offset));
     }
-    seen_runtime_free_budgeted(map, (int64_t)sizeof(SeenBTreeMap));
 }
 
-void seen_linkedlist_release(void* llPtr, int64_t value_size,
-    void (*drop_value)(int64_t)) {
-    if (!llPtr) return;
-    if (value_size == 16) {
-        SeenLinkedListStr* ll = (SeenLinkedListStr*)llPtr;
-        LLNodeStr* cur = ll->head;
-        while (cur) {
-            LLNodeStr* next = cur->next;
-            seen_runtime_free_budgeted(cur, (int64_t)sizeof(LLNodeStr));
-            cur = next;
-        }
-        seen_runtime_free_budgeted(ll, (int64_t)sizeof(SeenLinkedListStr));
-        return;
-    }
+void seen_linkedlist_drop_values(void* llPtr, void (*drop_value)(int64_t)) {
     SeenLinkedList* ll = (SeenLinkedList*)llPtr;
-    LLNode* cur = ll->head;
-    while (cur) {
-        LLNode* next = cur->next;
-        if (drop_value) drop_value(cur->value);
-        seen_runtime_free_budgeted(cur, (int64_t)sizeof(LLNode));
-        cur = next;
-    }
-    seen_runtime_free_budgeted(ll, (int64_t)sizeof(SeenLinkedList));
+    if (!ll || !drop_value) return;
+    for (LLNode* cur = ll->head; cur; cur = cur->next) drop_value(cur->value);
 }
 
 // Keep allocation notification macros private to this translation unit.

@@ -23,6 +23,7 @@ import codegen.ir_string_interp_gen.{emitSeenStringConcatImpl, convertInterpolat
 import codegen.ir_path_expr.{buildChainedPathExprImpl}
 import codegen.ir_enum_lookup.{isEnumVariantImpl}
 import codegen.ir_variable_gen.{getExprVariableNameImpl}
+import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl}
 import codegen.ir_generic_aggregate.{genericAggregateClassCountImpl, genericAggregateClassParameterTableImpl}
 import typechecker.ownership_rules.{builtinMethodYieldsOwner, builtinMethodStoresArguments}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl}
@@ -379,7 +380,11 @@ fun dropMethodCallReturnsOwnerState(ctx: CodegenLoweringContext,
         receiverBase == "StringHashMap" or receiverBase == "LinkedList" {
         return false
     }
-    return findStructReg(receiverBase, getGlobalStructNamesImpl()) >= 0
+    if findStructReg(receiverBase, getGlobalStructNamesImpl()) < 0 {
+        return false
+    }
+    // A method returning a borrow of its receiver never yields an owner.
+    return not dropCalleeReturnsBorrowState(receiverBase + "_" + methodName)
 }
 
 // Design table 3.9, decided from the initialiser alone:
@@ -392,7 +397,14 @@ fun dropInitializerShapeState(ctx: CodegenLoweringContext,
 
     if not dropGlueActive() { return 0 }
     let kind = expr.kind
-    if kind == "StructLiteral" or kind == "ArrayLiteral" or kind == "Call" {
+    if kind == "Call" {
+        // A call returning a borrow (3.9) binds a borrow.
+        if dropCalleeReturnsBorrowState(dropCallBaseName(expr.callee)) {
+            return 0
+        }
+        return 1
+    }
+    if kind == "StructLiteral" or kind == "ArrayLiteral" {
         return 1
     }
     if kind == "MethodCall" {
@@ -715,6 +727,19 @@ fun dropFinishElementOverwriteState(ctx: CodegenLoweringContext,
     let elementType = dropElementPlaceTypeState(ctx, placeExpr)
     if elementType == "" { return }
     emitDropHandle(output, elementType, oldHandleReg)
+}
+
+// True when the function returns a borrow (mark "|rb!name|", recorded from
+// conventionForResult at declaration time): its result is never an owner.
+fun dropCalleeReturnsBorrowState(funcName: String) r: Bool {
+    if funcName == "" { return false }
+    let table = getFeatureFuncBorrowParamsImpl()
+    if table.contains("|rb!" + funcName + "|") { return true }
+    let resolved = resolveModuleFreeFunctionSymbolImpl(funcName)
+    if resolved != "" and resolved != funcName {
+        return table.contains("|rb!" + resolved + "|")
+    }
+    return false
 }
 
 // Parameter conventions are looked up in the borrow table, where own and

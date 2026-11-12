@@ -1,0 +1,44 @@
+// A convention word on a generic parameter (move, own, borrow, ref) is not
+// part of the parameter's type: inferred calls such as okOf(x) must infer
+// T from the argument (finding F19: `fun Ok<T, E>(move value: T)`).
+data Point { x: Int; y: Int }
+
+class Outcome<T, E> {
+    var isOk: Bool
+    var okValue: Array<T>
+    var errValue: Array<E>
+}
+
+fun okOf<T, E>(move value: T) r: Outcome<T, E> {
+    let values = Array<T>()
+    values.push(value)
+    return Outcome<T, E>{isOk: true, okValue: values, errValue: Array<E>()}
+}
+
+fun keep<T>(own value: T) r: Array<T> {
+    let values = Array<T>()
+    values.push(value)
+    return values
+}
+
+fun count<T>(borrow values: Array<T>) r: Int {
+    return values.length()
+}
+
+fun grow<T>(ref values: Array<T>, own extra: T) r: Int {
+    values.push(extra)
+    return values.length()
+}
+
+fun main() r: Int {
+    let result: Outcome<Point, Int> = okOf(Point{x: 3, y: 4})
+    let kept = keep(Point{x: 1, y: 2})
+    var grown = keep(Point{x: 5, y: 6})
+    let size = grow(grown, Point{x: 7, y: 8})
+    if result.okValue.length() != 1 or count(kept) != 1 or size != 2 {
+        println("FAIL: a generic call with a convention word lowered wrongly")
+        return 1
+    }
+    println("PASS: convention words on generic parameters are not part of the type")
+    return 0
+}

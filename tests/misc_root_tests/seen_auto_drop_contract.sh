@@ -49,8 +49,11 @@ fail() {
     exit 1
 }
 
+# The regression runner sets the internal old-style-test switch for every
+# script; new memory-safety tests never run under it (design 8.3). The
+# drop-off checks below set it explicitly.
 run_compiler() {
-    bash "$ATTESTED_SEEN" "$COMPILER" "$@"
+    env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$COMPILER" "$@"
 }
 
 COMMON_FLAGS=(--no-cache --frozen --target-cpu=x86-64 --jobs 1 --opt-jobs 1)
@@ -71,6 +74,8 @@ POSITIVE=(
     "evaluated-once|$ROOT_DIR/tests/codegen/test_argument_evaluated_once.seen|PASS: every call argument is evaluated exactly once"
     "option-literals|$ROOT_DIR/tests/codegen/test_option_literal_fields.seen|PASS: struct literals box T? fields"
     "take-replace-swap|$ROOT_DIR/tests/memory/test_drop_take_replace_swap.seen|PASS: take, replace and swap hand values on and drop each exactly once"
+    "linkable|$ROOT_DIR/tests/memory/test_drop_linkable.seen|PASS: @linkable objects drop their fields and release through the link allocator"
+    "generic-conventions|$ROOT_DIR/tests/codegen/test_generic_param_conventions.seen|PASS: convention words on generic parameters are not part of the type"
     "conventions|$ROOT_DIR/tests/codegen/test_param_convention_field_access.seen|PASS: fields are read and written correctly through own, move, borrow and ref parameters"
 )
 
@@ -117,7 +122,7 @@ for always in "evaluated-once|$ROOT_DIR/tests/codegen/test_argument_evaluated_on
     "option-literals|$ROOT_DIR/tests/codegen/test_option_literal_fields.seen|PASS: struct literals box T? fields"; do
     IFS='|' read -r name source expected <<<"$always"
     log="$WORK_DIR/$name-dropoff.log"
-    SEEN_INTERNAL_UNMIGRATED_TESTS=1 run_compiler compile "$source" \
+    SEEN_INTERNAL_UNMIGRATED_TESTS=1 bash "$ATTESTED_SEEN" "$COMPILER" compile "$source" \
         "$WORK_DIR/$name-dropoff" --fast "${COMMON_FLAGS[@]}" >"$log" 2>&1 ||
         fail "$name does not compile with drop off (see $log)"
     timeout --foreground --kill-after=5s 60s "$WORK_DIR/$name-dropoff" \
