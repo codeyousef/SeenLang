@@ -1,0 +1,98 @@
+// FEL-3121: a null test narrows a field path (`this.tail`, `q.head`) as well
+// as a local. The path stays narrowed until it, a prefix of it or its root is
+// written, or a call that may write through it runs; calls that only read
+// keep it. Nothing else can write the path meanwhile, because a writer would
+// need exclusive access to its root. A narrowed path is a non-null value as
+// well as a receiver.
+class Node {
+    var value: Int
+    var next: Node?
+
+    fun peek() r: Int {
+        return this.value
+    }
+}
+
+class Queue {
+    var head: Node?
+    var tail: Node?
+    var count: Int
+
+    fun push(value: Int) r: Void {
+        let node = Node{ value: value, next: null }
+        if this.tail != null {
+            this.tail.next = node
+        } else {
+            this.head = node
+        }
+        this.tail = node
+        this.count = this.count + 1
+    }
+
+    fun sum() r: Int {
+        var total = 0
+        var cursor = this.head
+        while cursor != null {
+            total = total + cursor.value
+            cursor = cursor.next
+        }
+        return total
+    }
+
+    fun describe() r: Int {
+        return this.count
+    }
+
+    fun lastValue() r: Int {
+        if this.tail == null {
+            return -1
+        }
+        let size = this.describe()
+        return this.tail.peek() * 100 + this.tail.value + size * 0
+    }
+}
+
+fun weight(node: Node) r: Int {
+    return node.value * 2
+}
+
+fun tailWeight(queue: Queue) r: Int {
+    if queue.tail != null {
+        // A narrowed field passed to a borrowing parameter is a borrow of
+        // the field: no copy into a local is needed.
+        return weight(queue.tail)
+    }
+    return 0
+}
+
+fun firstTwo(queue: Queue) r: Int {
+    if queue.head != null {
+        let first = queue.head.value
+        if queue.head.next != null {
+            return first * 10 + queue.head.next.value
+        }
+        return first
+    }
+    return 0
+}
+
+fun main() r: Int {
+    let queue = Queue{ head: null, tail: null, count: 0 }
+    println("empty last: " + queue.lastValue().toString())
+    queue.push(3)
+    queue.push(4)
+    queue.push(5)
+    println("sum: " + queue.sum().toString())
+    println("last: " + queue.lastValue().toString())
+    println("first two: " + firstTwo(queue).toString())
+    println("tail weight: " + tailWeight(queue).toString())
+    var walker = queue.head
+    var steps = 0
+    while walker != null {
+        steps = steps + walker.peek()
+        walker = walker.next
+    }
+    println("walked: " + steps.toString())
+    println("PASS: field path narrowing")
+    return 0
+}

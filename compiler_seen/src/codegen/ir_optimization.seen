@@ -115,11 +115,80 @@ fun narrowIsNullLiteralImpl(expr: ParserExpressionNode) r: Bool {
 }
 
 fun narrowSimpleNameImpl(expr: ParserExpressionNode) r: String {
-    if expr.kind != "VarExpr" and expr.kind != "Variable" { return "" }
-    var name = expr.variableName
-    if name == "" { name = expr.literalValue }
-    if name == "null" or name == "this" { return "" }
-    return name
+    let path = narrowPathOfImpl(expr)
+    if path == "this" { return "" }
+    return path
+}
+
+// `x`, `this.f` or `a.b.c` for a local or a field path, else "".
+fun narrowPathOfImpl(expr: ParserExpressionNode) r: String {
+    if expr.kind == "VarExpr" or expr.kind == "Variable" {
+        var name = expr.variableName
+        if name == "" { name = expr.literalValue }
+        if name == "null" { return "" }
+        return name
+    }
+    if expr.kind == "MemberAccess" and expr.variableName != "" {
+        if expr.literalValue != "" {
+            return expr.literalValue + "." + expr.variableName
+        }
+        if expr.operands.length() > 0 {
+            let inner = narrowPathOfImpl(expr.operands[0])
+            if inner != "" { return inner + "." + expr.variableName }
+        }
+    }
+    return ""
+}
+
+fun narrowRootOfImpl(path: String) r: String {
+    let dot = path.indexOf(".", 0)
+    if dot < 0 { return path }
+    return path.substring(0, dot)
+}
+
+fun narrowPathWithinImpl(path: String, prefix: String) r: Bool {
+    if prefix == "" { return false }
+    return path == prefix or path.startsWith(prefix + ".")
+}
+
+// A field path as a binding-name fragment (`this.tail` -> `this__tail`).
+fun narrowSanitizeImpl(path: String) r: String {
+    var out = ""
+    var start = 0
+    var i = 0
+    while i < path.length() {
+        if path.byteAt(i) == 46 {
+            out = out + path.substring(start, i) + "__"
+            start = i + 1
+        }
+        i = i + 1
+    }
+    return out + path.substring(start, path.length())
+}
+
+// Rebuild the member-access tree of a field path for evaluation.
+fun narrowPathExprImpl(path: String) r: ParserExpressionNode {
+    var dot = path.indexOf(".", 0)
+    let first = ParserExpressionNode.new()
+    first.kind = "MemberAccess"
+    first.literalValue = path.substring(0, dot)
+    var start = dot + 1
+    dot = path.indexOf(".", start)
+    if dot < 0 { dot = path.length() }
+    first.variableName = path.substring(start, dot)
+    var current = first
+    start = dot + 1
+    while start < path.length() {
+        dot = path.indexOf(".", start)
+        if dot < 0 { dot = path.length() }
+        let outer = ParserExpressionNode.new()
+        outer.kind = "MemberAccess"
+        outer.operands.push(current)
+        outer.variableName = path.substring(start, dot)
+        current = outer
+        start = dot + 1
+    }
+    return current
 }
 
 // Collect `x OP null` (or `null OP x`) tests joined by `joiner`. With
@@ -204,7 +273,13 @@ fun narrowNamesAfterIfImpl(stmt: StatementNode, whenTrue: Array<String>,
 }
 
 fun narrowExprAssignsImpl(expr: ParserExpressionNode, name: String) r: Bool {
-    if expr.kind == "Assignment" and expr.variableName == name { return true }
+    let root = narrowRootOfImpl(name)
+    if expr.kind == "Assignment" and expr.variableName == root { return true }
+    if root != name and expr.kind == "MemberAssignment" and
+        expr.operands.length() > 0 {
+        let target = narrowPathOfImpl(expr.operands[0])
+        if target != "" and narrowPathWithinImpl(name, target) { return true }
+    }
     var i = 0
     while i < expr.operands.length() {
         if narrowExprAssignsImpl(expr.operands[i], name) { return true }
@@ -245,6 +320,17 @@ fun narrowRewriteExprImpl(expr: ParserExpressionNode, name: String,
     newName: String, payloadMembers: Array<String>) r: Void {
 
     if expr.kind == "Closure" or expr.kind == "UiCallback" { return }
+    // A narrowed field path reads the unwrapped slot wherever it is used,
+    // as a receiver or as a value; only a write to the path itself and an
+    // Option-box member keep the original place.
+    if name.indexOf(".", 0) >= 0 {
+        if narrowPathOfImpl(expr) == name {
+            narrowPathNodeToSlotImpl(expr, newName)
+            return
+        }
+        narrowRewritePathOperandsImpl(expr, name, newName, payloadMembers)
+        return
+    }
     if (expr.kind == "MemberAccess" or expr.kind == "MethodCall") and
         expr.literalValue == name {
         var member = expr.variableName
@@ -267,6 +353,59 @@ fun narrowRewriteExprImpl(expr: ParserExpressionNode, name: String,
     i = 0
     while i < expr.arguments.length() {
         narrowRewriteExprImpl(expr.arguments[i], name, newName, payloadMembers)
+        i = i + 1
+    }
+}
+
+fun narrowPathNodeToSlotImpl(node: ParserExpressionNode, newName: String)
+    r: Void {
+    node.kind = "VarExpr"
+    node.variableName = newName
+    node.literalValue = ""
+    node.operands = Array<ParserExpressionNode>()
+}
+
+fun narrowRewritePathOperandsImpl(expr: ParserExpressionNode, name: String,
+    newName: String, payloadMembers: Array<String>) r: Void {
+
+    if expr.kind == "Closure" or expr.kind == "UiCallback" { return }
+    // `x.f.isSome()` keeps reading the Option box of `x.f`.
+    var keepFirstOperand = false
+    if (expr.kind == "MemberAccess" or expr.kind == "MethodCall") and
+        expr.literalValue == "" {
+        var member = expr.variableName
+        if expr.kind == "MethodCall" and expr.callee != "" {
+            member = expr.callee
+        }
+        if narrowOptionMemberImpl(member) and
+            not narrowListHasImpl(payloadMembers, member) {
+            keepFirstOperand = true
+        }
+    }
+    // `x.f = v` writes the place itself.
+    if expr.kind == "MemberAssignment" { keepFirstOperand = true }
+    var i = 0
+    while i < expr.operands.length() {
+        let operand = expr.operands[i]
+        if narrowPathOfImpl(operand) == name {
+            if not (i == 0 and keepFirstOperand) {
+                narrowPathNodeToSlotImpl(operand, newName)
+            }
+        } else {
+            narrowRewritePathOperandsImpl(operand, name, newName,
+                payloadMembers)
+        }
+        i = i + 1
+    }
+    i = 0
+    while i < expr.arguments.length() {
+        let argument = expr.arguments[i]
+        if narrowPathOfImpl(argument) == name {
+            narrowPathNodeToSlotImpl(argument, newName)
+        } else {
+            narrowRewritePathOperandsImpl(argument, name, newName,
+                payloadMembers)
+        }
         i = i + 1
     }
 }
@@ -296,7 +435,7 @@ fun narrowRewriteStatementsImpl(block: BlockNode, start: Int, name: String,
     while i < block.statements.length() {
         let stmt = block.statements[i]
         if (stmt.kind == "Let" or stmt.kind == "Var") and
-            stmt.variableName == name {
+            stmt.variableName == narrowRootOfImpl(name) {
             narrowRewriteExprImpl(stmt.initializer, name, newName, payloadMembers)
             return false
         }
@@ -339,12 +478,12 @@ fun narrowRewriteStatementsImpl(block: BlockNode, start: Int, name: String,
 // slots of later sites.
 fun narrowSlotNameImpl(name: String, line: Int, column: Int, tag: String)
     r: String {
-    return "__seen_narrow_" + name + "_" + line.toString() + "_" +
-        column.toString() + "_" + tag
+    return "__seen_narrow_" + narrowSanitizeImpl(name) + "_" +
+        line.toString() + "_" + column.toString() + "_" + tag
 }
 
 fun narrowReceiverNameImpl(name: String) r: String {
-    return "__seen_narrowed_" + name
+    return "__seen_narrowed_" + narrowSanitizeImpl(name)
 }
 
 // Members that belong to the Option box itself and therefore keep using it.

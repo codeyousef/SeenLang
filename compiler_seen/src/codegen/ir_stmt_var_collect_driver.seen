@@ -114,6 +114,27 @@ fun narrowScanTypeOfState(name: String, varNames: Array<String>,
     return findVarTypeState(varNames, varTypes, name)
 }
 
+// Type of a local or of a field path `a.b.c` as the pre-scan sees it.
+fun narrowScanPathTypeState(path: String, varNames: Array<String>,
+    varTypes: Array<String>) r: String {
+
+    var dot = path.indexOf(".", 0)
+    if dot < 0 { return narrowScanTypeOfState(path, varNames, varTypes) }
+    var current = narrowScanTypeOfState(path.substring(0, dot), varNames,
+        varTypes)
+    var start = dot + 1
+    while start < path.length() and current != "" {
+        dot = path.indexOf(".", start)
+        if dot < 0 { dot = path.length() }
+        var owner = current
+        let ownerPayload = narrowPayloadTypeImpl(owner)
+        if ownerPayload != "" { owner = ownerPayload }
+        current = getSeenFieldTypeState(owner, path.substring(start, dot))
+        start = dot + 1
+    }
+    return current
+}
+
 // Reserve the slot for each narrowed `T?` local whose payload is a class
 // handle, and rename its receivers in the region that the check guards.
 fun reserveNarrowedSitesState(names: Array<String>, line: Int, column: Int,
@@ -126,7 +147,7 @@ fun reserveNarrowedSitesState(names: Array<String>, line: Int, column: Int,
     var i = 0
     while i < names.length() {
         let name = names[i]
-        let payload = narrowPayloadTypeImpl(narrowScanTypeOfState(name,
+        let payload = narrowPayloadTypeImpl(narrowScanPathTypeState(name,
             varNames, varTypes))
         if payload != "" and isClassTypeState(payload) {
             appendCollectedDeclarationWithGlobalStateImpl(
