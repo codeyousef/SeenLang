@@ -88,6 +88,10 @@ opts 3 1 30 3 7
 tagged 7
 once 2 102 -5"
 
+expect_output compound_positions en "positions 6 16 -3"
+
+expect_output inherited_fields en "inherit c 4 2 d 4 7 4 3"
+
 expect_output arabic_concise ar "arabic 11 5 42 16 33 6"
 
 check_rejected() {
@@ -118,6 +122,8 @@ check_rejected unknown_named_argument E_UNKNOWN_FIELD
 check_rejected positional_after_named E_CONSTRUCTOR_ARGUMENT
 check_rejected too_many_arguments E_CONSTRUCTOR_ARGUMENT
 check_rejected duplicate_named_argument E_DUPLICATE_ARGUMENT
-check_rejected default_reads_later_field E_BINDING_UNKNOWN
+check_rejected default_reads_later_field E_DEFAULT_FIELD_ORDER
+check_rejected inherited_missing_field E_MISSING_FIELD
+check_rejected compound_in_lambda E_COMPOUND_TARGET
 
 echo "PASS: concise class headers, field defaults, expression bodies and array builders"
