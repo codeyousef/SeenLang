@@ -3,7 +3,7 @@
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
-import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalStructLayoutsImpl, getGlobalStructSizesImpl, getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl}
+import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalStructLayoutsImpl, getGlobalStructSizesImpl, getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl, narrowPayloadTypeImpl}
 import codegen.ir_codegen_type_state.{isClassHandleLikeTypeState, isClassTypeState, isDataTypeState, mapTypeState}
 import codegen.ir_expr_type_driver.{inferExpressionTypeState}
 import codegen.ir_field_lookup_state.{getFieldInfoState, getFieldTypeState}
@@ -17,6 +17,7 @@ import codegen.ir_type_info.{g_resolvedFieldIndex, g_resolvedFieldTypeCode, deco
 import codegen.ir_type_layout.{getLlvmTypeSizeImpl, computeStructSizeFromLayoutImpl}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl, eraseFloatingWordImpl}
 import codegen.ir_assignment_gen.{coerceMethodCallHandleAssignmentImpl}
+import codegen.ir_assignment_coerce.{coerceOptionStoreValueCoreImpl}
 import codegen.type_registry_core.{findStructReg}
 
 fun inferStructLiteralFieldTypeFromValueExprState(
@@ -231,24 +232,44 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
                     fieldValueExpr)
                 let rawFieldReg = fieldReg
                 let fieldValueLlvmType = mapTypeState(fieldValueSeenType)
-                let semanticFieldType = mapTypeState(
-                    getSeenFieldTypeState(structName, fieldName))
-                if fieldType == "i64" and
-                    (semanticFieldType == "double" or semanticFieldType == "float") {
-                    let scalar = coerceValueForLlvmTargetImpl(output,
-                        getFeatureRegBoxImpl(), semanticFieldType,
-                        fieldValueSeenType, fieldValueLlvmType, fieldReg)
-                    fieldReg = eraseFloatingWordImpl(output,
-                        getFeatureRegBoxImpl(), semanticFieldType, scalar)
-                } else {
-                    fieldReg = coerceValueForLlvmTargetImpl(output,
-                        getFeatureRegBoxImpl(), fieldType, fieldValueSeenType,
-                        fieldValueLlvmType, fieldReg)
+                let fieldSeenType = getSeenFieldTypeState(structName, fieldName)
+                let semanticFieldType = mapTypeState(fieldSeenType)
+                // FEL-3121: one representation rule for `T?` fields, shared
+                // with assignments, arguments and returns: a T is boxed and
+                // null becomes a None box.
+                var boxedIntoOption = false
+                if narrowPayloadTypeImpl(fieldSeenType) != "" and
+                    (rawFieldReg == "0" or rawFieldReg == "null" or
+                    (narrowPayloadTypeImpl(fieldValueSeenType) == "" and
+                    not fieldValueSeenType.startsWith("Option"))) {
+                    let boxedReg = coerceOptionStoreValueCoreImpl(output,
+                        getFeatureRegBoxImpl(), fieldSeenType,
+                        fieldValueSeenType, rawFieldReg, fieldValueExpr.kind,
+                        getGlobalStructNamesImpl())
+                    if boxedReg != rawFieldReg {
+                        fieldReg = boxedReg
+                        boxedIntoOption = true
+                    }
                 }
-                fieldReg = coerceMethodCallHandleAssignmentImpl(output,
-                    getFeatureRegBoxImpl(), fieldType, fieldValueSeenType,
-                    rawFieldReg, fieldValueExpr.kind, fieldReg,
-                    getGlobalStructNamesImpl())
+                // A boxed `T?` handle is stored as is.
+                if not boxedIntoOption {
+                    if fieldType == "i64" and
+                        (semanticFieldType == "double" or semanticFieldType == "float") {
+                        let scalar = coerceValueForLlvmTargetImpl(output,
+                            getFeatureRegBoxImpl(), semanticFieldType,
+                            fieldValueSeenType, fieldValueLlvmType, fieldReg)
+                        fieldReg = eraseFloatingWordImpl(output,
+                            getFeatureRegBoxImpl(), semanticFieldType, scalar)
+                    } else {
+                        fieldReg = coerceValueForLlvmTargetImpl(output,
+                            getFeatureRegBoxImpl(), fieldType,
+                            fieldValueSeenType, fieldValueLlvmType, fieldReg)
+                    }
+                    fieldReg = coerceMethodCallHandleAssignmentImpl(output,
+                        getFeatureRegBoxImpl(), fieldType, fieldValueSeenType,
+                        rawFieldReg, fieldValueExpr.kind, fieldReg,
+                        getGlobalStructNamesImpl())
+                }
             }
         }
         slFieldRegs.push(fieldReg)
