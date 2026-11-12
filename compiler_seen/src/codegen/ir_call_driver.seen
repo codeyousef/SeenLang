@@ -15,7 +15,7 @@ import codegen.ir_generic_call_type.{genericCallWordTypeNameImpl, findGenericCal
 import codegen.ir_value_coercion.{reifyErasedWordImpl, coerceValueForLlvmTargetImpl}
 import codegen.ir_call_runtime_driver.{tryGenerateRuntimeBuiltinCallState, tryGenerateMathBuiltinCallState, tryGenerateCommandRuntimeBridgeCallState}
 import codegen.ir_codegen_feature_state.{getFeatureAsyncFuncNamesImpl, getFeatureAsyncFuncCountImpl, getFeatureBoundsCheckEnabledImpl, getFeatureBoundsCheckLabelCountImpl, setFeatureBoundsCheckLabelCountImpl, getFeatureComptimeParamFuncNamesImpl, getFeatureComptimeParamCountImpl, getFeatureCurrentClassParentNameImpl, getFeatureEnumVariantCountImpl, getFeatureEnumVariantFieldCountsImpl, getFeatureEnumVariantNamesImpl, getFeatureInsideUnsafeImpl, getDefaultFillArgRegsImpl, getDefaultFillArgTypeStrsImpl, getFeatureRegBoxImpl}
-import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getFunctionReturnTypeWithGlobalStateImpl}
+import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getFunctionReturnTypeWithGlobalStateImpl, getGlobalFuncNamesImpl}
 import codegen.ir_codegen_state.{getSharedCodegenState}
 import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_constructor_call_driver.{tryGenerateConstructorLikeCallState}
@@ -23,6 +23,9 @@ import codegen.ir_decl_registry.{isAsyncFunctionStateImpl}
 import codegen.ir_function_state.{takeTailCallPositionImpl}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_method_gen.{emitTransmuteImpl}
+import codegen.ir_stmt_gen.{emitRegionOutsideEnterImpl, emitRegionFrameLeaveImpl, regionFrameActiveCountImpl, regionRoutingActiveForCurrentModuleImpl}
+import codegen.ir_field_lookup_state.{getMethodReturnTypeState}
+import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl, moduleSourceDeclarationOwnerImpl, g_moduleFunctionOwner}
 import codegen.ir_generic_aggregate.{rejectGenericAggregateImpl, genericAggregateMetaBuiltinAllowedImpl}
 import codegen.ir_generic_aggregate_function_body.{validateGenericAggregateInferredCallImpl}
@@ -103,6 +106,99 @@ fun tryGenerateMetaBuiltinCallState(ctx: CodegenLoweringContext,
     return ""
 }
 
+// True when the program defines its own function named promote, which then
+// wins over the builtin.
+fun promoteIsUserFunctionState() r: Bool {
+    let names = getGlobalFuncNamesImpl()
+    var i = 0
+    while i < names.length() {
+        if names[i] == "promote" { return true }
+        i = i + 1
+    }
+    return false
+}
+
+// promote(v) (FEL-3120, design 3.7 R3): clone v with allocation switched to
+// the allocator that encloses the current region, yielding a value that may
+// leave the region. Copy values pass through. A String is cloned by the
+// runtime, an array by seen_arr_clone (its elements must be Copy, which the
+// region checker enforces), a class instance by its clone() method.
+fun generatePromoteCallState(ctx: CodegenLoweringContext,
+    output: StringBuilder, expr: ParserExpressionNode) r: String {
+
+    // The copy is followed by the region exit, never by `ret`: it is not a
+    // tail call even in `return promote(v)`.
+    let promoteTailIgnored = takeTailCallPositionImpl(
+        getSharedCodegenState().functionOptions)
+    let argument = expr.arguments[0]
+    let argumentType = inferLoweredExpressionType(ctx, argument)
+    var baseType = argumentType
+    if baseType.endsWith("?") {
+        baseType = baseType.substring(0, baseType.length() - 1)
+    }
+    let routed = regionFrameActiveCountImpl() > 0 and
+        regionRoutingActiveForCurrentModuleImpl()
+    let cloneMethodType = getMethodReturnTypeState(baseType, "clone")
+    if cloneMethodType != "" {
+        let cloneCall = ParserExpressionNode.new()
+        cloneCall.kind = "MethodCall"
+        cloneCall.callee = "clone"
+        cloneCall.variableName = "clone"
+        if argument.kind == "Variable" or argument.kind == "VarExpr" {
+            cloneCall.literalValue = argument.variableName
+            if cloneCall.literalValue == "" {
+                cloneCall.literalValue = argument.literalValue
+            }
+        } else {
+            cloneCall.operands.push(argument)
+        }
+        if routed {
+            emitRegionOutsideEnterImpl(output, getFeatureRegBoxImpl(), "")
+        }
+        let clonedObject = lowerExpression(ctx, cloneCall)
+        if routed {
+            emitRegionFrameLeaveImpl(output, getFeatureRegBoxImpl(), false)
+        }
+        return clonedObject
+    }
+    let argumentReg = lowerExpression(ctx, argument)
+    let physical = mapTypeState(argumentType)
+    if baseType == "String" and physical == "%SeenString" {
+        if routed {
+            emitRegionOutsideEnterImpl(output, getFeatureRegBoxImpl(), "")
+        }
+        let clonedString = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + clonedString +
+            " = call %SeenString @seen_string_clone_owned(%SeenString " +
+            argumentReg + ")\n")
+        if routed {
+            emitRegionFrameLeaveImpl(output, getFeatureRegBoxImpl(), false)
+        }
+        return clonedString
+    }
+    if (baseType.startsWith("Array<") or baseType == "Array") and
+        physical == "ptr" {
+
+        if routed {
+            emitRegionOutsideEnterImpl(output, getFeatureRegBoxImpl(), "")
+        }
+        let sourceWord = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + sourceWord + " = ptrtoint ptr " + argumentReg +
+            " to i64\n")
+        let clonedWord = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + clonedWord +
+            " = call i64 @seen_arr_clone(i64 " + sourceWord + ")\n")
+        let clonedArray = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + clonedArray + " = inttoptr i64 " + clonedWord +
+            " to ptr\n")
+        if routed {
+            emitRegionFrameLeaveImpl(output, getFeatureRegBoxImpl(), false)
+        }
+        return clonedArray
+    }
+    return argumentReg
+}
+
 fun generateCallState(ctx: CodegenLoweringContext,
     output: StringBuilder, expr: ParserExpressionNode,
     varNames: Array<String>, varRegs: Array<String>,
@@ -115,6 +211,13 @@ fun generateCallState(ctx: CodegenLoweringContext,
     enumVariantCount: Int) r: CallDriverResult {
 
     var funcName = expr.callee
+
+    if funcName == "promote" and expr.arguments.length() == 1 and
+        not promoteIsUserFunctionState() {
+
+        return CallDriverResult.new(generatePromoteCallState(ctx, output,
+            expr), boundsCheckLabelCount)
+    }
 
     let metaBuiltinResult = tryGenerateMetaBuiltinCallState(ctx, output,
         stringConstants, expr, funcName, varNames, varTypes, insideUnsafe)

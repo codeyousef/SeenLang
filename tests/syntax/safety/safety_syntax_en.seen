@@ -1,0 +1,101 @@
+// COMPILE-ONLY
+// Safety syntax surface (FEL-3127), English. Parsed and checked by
+// tests/misc_root_tests/seen_safety_syntax_contract.sh; the AST shape it
+// asserts is described in docs/design/safety-syntax-ast.md.
+
+class Cell {
+    var value: Int
+}
+
+class Shelf {
+    var cells: Array<Cell>
+    var count: Int
+
+    fun bump(ref this) r: Int {
+        this.count = this.count + 1
+        return this.count
+    }
+
+    fun size(borrow this) r: Int {
+        return this.count
+    }
+
+    fun finish(own this) r: Int {
+        return this.count
+    }
+
+    fun first(borrow this) r: borrow Cell {
+        return this.cells[0]
+    }
+
+    fun slot(ref this, index: Int) r: ref Cell {
+        return this.cells[index]
+    }
+
+    fun find(borrow this, wanted: Int) r: borrow Cell? {
+        for cell in this.cells {
+            if cell.value == wanted {
+                return cell
+            }
+        }
+        return null
+    }
+
+    fun put(ref this, own cell: Cell) r: Void {
+        this.cells.push(cell)
+        this.count = this.count + 1
+    }
+}
+
+// Stands in for the builtin until the region work item lowers it.
+fun promote(cell: Cell) r: Cell {
+    return Cell{ value: cell.value }
+}
+
+fun refBindings(ref shelf: Shelf) r: Int {
+    ref head = shelf.cells[0]
+    head.value = head.value + 1
+    ref typed: Cell = shelf.cells[1]
+    typed.value = 7
+    let seen = shelf.cells[0]
+    return seen.value + typed.value
+}
+
+fun refLoop(ref shelf: Shelf) r: Int {
+    var total = 0
+    for ref cell in shelf.cells {
+        cell.value = cell.value * 2
+        total = total + cell.value
+    }
+    for cell in shelf.cells {
+        total = total + cell.value
+    }
+    return total
+}
+
+fun regionForms(ref shelf: Shelf) r: Int {
+    region {
+        let scratch = Cell{ value: 5 }
+        outside {
+            shelf.put(promote(scratch))
+        }
+        let kept = promote(scratch)
+        println(kept.value.toString())
+    }
+    return shelf.size()
+}
+
+fun arrowReturn(borrow shelf: Shelf) -> borrow Cell {
+    return shelf.cells[0]
+}
+
+fun main() r: Int {
+    let shelf = Shelf{ cells: Array<Cell>(), count: 0 }
+    shelf.put(Cell{ value: 1 })
+    shelf.put(Cell{ value: 2 })
+    println(refBindings(shelf).toString())
+    println(refLoop(shelf).toString())
+    println(regionForms(shelf).toString())
+    println(arrowReturn(shelf).value.toString())
+    return 0
+}

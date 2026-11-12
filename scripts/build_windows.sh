@@ -124,6 +124,8 @@ compile_runtime() {
         "$RUNTIME_DIR/src/executor_stream_abi.h" \
         "$RUNTIME_DIR/seen_region.c" \
         "$RUNTIME_DIR/seen_region.h" \
+        "$RUNTIME_DIR/seen_link.c" \
+        "$RUNTIME_DIR/seen_link.h" \
         "$RUNTIME_DIR/seen_tee_common.c" \
         "$RUNTIME_DIR/seen_tee.h" \
         "$RUNTIME_DIR/seen_compat_win32.h")
