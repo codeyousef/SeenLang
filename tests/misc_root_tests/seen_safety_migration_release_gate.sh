@@ -3,7 +3,8 @@
 # section 8.4). Seen ships one rule set for all code. This gate FAILS while
 # any part of the temporary internal migration mechanism remains:
 #   1. the unmigrated-module list in typechecker/safety_mode.seen is non-empty;
-#   2. any script or test still references the internal test switch;
+#   2. any tracked file still references an internal SEEN_INTERNAL_* switch
+#      (the test switch, or any switch that turns a safety check off);
 #   3. any removed user-facing knob exists in the compiler.
 # While the list is non-empty there is one known interim soundness gap: a
 # checked caller trusts an unmigrated, unchecked callee to treat its
@@ -17,7 +18,7 @@ set -euo pipefail
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
 SAFETY_MODE="$ROOT_DIR/compiler_seen/src/typechecker/safety_mode.seen"
 SELF="tests/misc_root_tests/seen_safety_migration_release_gate.sh"
-SWITCH=SEEN_INTERNAL_UNMIGRATED_TESTS
+SWITCH_PATTERN=SEEN_INTERNAL_[A-Z0-9_]+
 failures=0
 
 report() {
@@ -41,11 +42,12 @@ if [ -f "$SAFETY_MODE" ]; then
         report "the unmigrated-module list section still exists in safety_mode.seen"
 fi
 
-# 2. Internal test switch.
-switch_files=$(git grep -l -F "$SWITCH" -- . ":!$SELF" ':!docs' || true)
+# 2. Internal switches: the test switch and any switch that turns a check off.
+switch_files=$(git grep -l -E "$SWITCH_PATTERN" -- . ":!$SELF" ':!docs' || true)
 if [ -n "$switch_files" ]; then
-    report "the internal switch $SWITCH is still referenced by:"
-    printf '%s\n' "$switch_files" | sed 's/^/    /' >&2
+    report "internal switches ($SWITCH_PATTERN) are still referenced by:"
+    git grep -n -o -E "$SWITCH_PATTERN" -- . ":!$SELF" ':!docs' |
+        sed 's/^/    /' >&2
 fi
 
 # 3. Removed user-facing knobs.
