@@ -3,11 +3,14 @@
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
+import codegen.ir_codegen_feature_state.{getFeatureDeferCountImpl, getFeatureDeferExprsImpl, getFeatureErrdeferCountImpl, getFeatureErrdeferExprsImpl}
 import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_enum_ctor_gen.{lookupEnumVariantTagStateImpl, isEnumVariantStateImpl}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_string_builder_cast_emit.{emitCastExprImpl}
 import codegen.ir_optimization.{getNextRegFn}
+import codegen.ir_codegen_metrics_state.{cseClear}
+import codegen.ir_return_statement_driver.{emitErrorExitDefersState}
 
 fun emitCastSpecialExpressionState(ctx: CodegenLoweringContext,
     output: StringBuilder, expr: ParserExpressionNode) r: String {
@@ -61,28 +64,59 @@ fun emitTryPropagateExpressionState(ctx: CodegenLoweringContext,
     let tryInnerReg = lowerExpression(ctx, expr.operands[0])
     let tryInnerType = inferLoweredExpressionType(ctx, expr.operands[0])
     if tryInnerType.startsWith("Result") {
-        let tryIsOkReg = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + tryIsOkReg + " = icmp ne i64 " +
-            tryInnerReg + ", 0\n")
+        // `r?`: an Err leaves the function with that same Result (after the
+        // scope's errdefers and defers, newest first); an Ok yields its value.
+        let tryValueNode = ParserExpressionNode.new()
+        tryValueNode.kind = "__seen_reg"
+        tryValueNode.literalValue = tryInnerReg
+        tryValueNode.literalType = tryInnerType
+        let tryIsErrCall = ParserExpressionNode.new()
+        tryIsErrCall.kind = "MethodCall"
+        tryIsErrCall.variableName = "isErr"
+        tryIsErrCall.callee = "isErr"
+        tryIsErrCall.operands.push(tryValueNode)
+        let tryIsErrReg = lowerExpression(ctx, tryIsErrCall)
 
         let tryRegBox = getFeatureRegBoxImpl()
         let tryLabelSuffix = tryRegBox[0].toString()
         let tryOkLabel = "try.ok." + tryLabelSuffix
         let tryErrLabel = "try.err." + tryLabelSuffix
 
-        output.append("  br i1 " + tryIsOkReg + ", label %" +
-            tryOkLabel + ", label %" + tryErrLabel + "\n")
+        output.append("  br i1 " + tryIsErrReg + ", label %" +
+            tryErrLabel + ", label %" + tryOkLabel + "\n")
 
         output.append(tryErrLabel + ":\n")
+        emitErrorExitDefersState(ctx, getFeatureDeferCountImpl(),
+            getFeatureDeferExprsImpl(), getFeatureErrdeferCountImpl(),
+            getFeatureErrdeferExprsImpl())
         let tryRetType = mapTypeState(currentFunctionReturnType)
         if tryRetType == "void" {
             output.append("  ret void\n")
+        } else if currentFunctionReturnType.startsWith("Result") {
+            if tryRetType == "ptr" {
+                let tryPtrReg = getNextRegFn(getFeatureRegBoxImpl())
+                output.append("  " + tryPtrReg + " = inttoptr i64 " +
+                    tryInnerReg + " to ptr\n")
+                output.append("  ret ptr " + tryPtrReg + "\n")
+            } else {
+                output.append("  ret " + tryRetType + " " + tryInnerReg + "\n")
+            }
+        } else if tryRetType == "ptr" {
+            output.append("  ret ptr null\n")
+        } else if tryRetType == "double" or tryRetType == "float" {
+            output.append("  ret " + tryRetType + " 0.0\n")
         } else {
             output.append("  ret " + tryRetType + " 0\n")
         }
 
         output.append(tryOkLabel + ":\n")
-        return tryInnerReg
+        cseClear()
+        let tryUnwrapCall = ParserExpressionNode.new()
+        tryUnwrapCall.kind = "MethodCall"
+        tryUnwrapCall.variableName = "unwrap"
+        tryUnwrapCall.callee = "unwrap"
+        tryUnwrapCall.operands.push(tryValueNode)
+        return lowerExpression(ctx, tryUnwrapCall)
     }
     return tryInnerReg
 }

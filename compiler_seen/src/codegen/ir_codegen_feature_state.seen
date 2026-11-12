@@ -158,6 +158,36 @@ fun setFeatureDeferCountImpl(count: Int) r: Void { g_deferCount = count }
 fun getFeatureErrdeferCountImpl() r: Int { return g_errdeferCount }
 fun getFeatureErrdeferExprsImpl() r: Array<ParserExpressionNode> { return g_errdeferExprs }
 fun getFeatureErrdeferTempAllocaImpl() r: String { return g_errdeferTempAlloca }
+fun setFeatureErrdeferCountImpl(count: Int) r: Void { g_errdeferCount = count }
+
+// Defer count at the start of each loop, keyed by the loop's end label, so
+// `break`/`continue` run the defers registered inside the loop body.
+var g_loopDeferLabels: Array<String> = Array<String>()
+var g_loopDeferBases: Array<Int> = Array<Int>()
+
+fun noteLoopDeferBaseImpl(endLabel: String) r: Void {
+    var i = 0
+    while i < g_loopDeferLabels.length() {
+        if g_loopDeferLabels[i] == endLabel {
+            g_loopDeferBases[i] = g_deferCount
+            return
+        }
+        i = i + 1
+    }
+    g_loopDeferLabels.push(endLabel)
+    g_loopDeferBases.push(g_deferCount)
+}
+
+fun loopDeferBaseImpl(endLabel: String) r: Int {
+    var i = 0
+    while i < g_loopDeferLabels.length() {
+        if g_loopDeferLabels[i] == endLabel {
+            return g_loopDeferBases[i]
+        }
+        i = i + 1
+    }
+    return g_deferCount
+}
 fun getFeatureTryCatchLabelImpl() r: String { return g_tryCatchLabel }
 fun getFeatureTryCatchEndLabelImpl() r: String { return g_tryCatchEndLabel }
 fun getFeatureDistinctTypeNamesImpl() r: String { return g_distinctTypeNames }
