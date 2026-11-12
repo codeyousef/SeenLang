@@ -56,6 +56,7 @@ import typechecker.ownership_rules.{functionValueConventionFits}
 import typechecker.ownership_rules.{functionTypeDisplay}
 import typechecker.ownership_rules.{disjointnessCheckNeeded}
 import typechecker.ownership_rules.{builtinMethodReturnsBorrow}
+import typechecker.region_checker.{RegionBindingTable, resolveRegionBindings}
 import typechecker.ownership_rules.{DisjointBindingCheck, disjointBindingChecks}
 import typechecker.ownership_rules.{placePathOf, placeRoot}
 import typechecker.local_types.{localParameterSpelling}
@@ -198,6 +199,9 @@ class BorrowCheck {
     // Function type a named function used as a value must fit, or "" for
     // a context that gives none (then every parameter must borrow).
     var expectedFunctionType: String
+    // Bindings that hold region-allocated values (region_checker.seen):
+    // they alias freely (rule R2), so no loan rule applies to them.
+    var regionBindings: RegionBindingTable
     // Rule A4 checks code generation emits for two live `ref` bindings in
     // the current function (ownership_rules.disjointBindingChecks).
     var bindingChecks: Array<DisjointBindingCheck>
@@ -272,6 +276,7 @@ class BorrowCheck {
             regionDepth: 0,
             creatingExclusive: false,
             expectedFunctionType: "",
+            regionBindings: RegionBindingTable.new(),
             bindingChecks: Array<DisjointBindingCheck>(),
             writeLog: Array<String>(),
             writeLogDepth: 0,
@@ -774,7 +779,14 @@ fun bcDeclare(bc: BorrowCheck, name: String, kind: Int, mutable: Bool,
         token = name + "#" + bc.shadowSerial.toString()
     }
     var allFlags = flags
-    if bc.regionDepth > 0 and not bcFlagSet(flags, bcFlagRegion()) {
+    // Region-bound: declared inside a `region { }` block, or reported by the
+    // region checker as holding a region-allocated value.
+    var regionBound = bc.regionDepth > 0
+    if not regionBound and bc.regionBindings.isRegionBound(
+        bc.functionCanonical, name, bc.currentLine, bc.currentColumn) {
+        regionBound = true
+    }
+    if regionBound and not bcFlagSet(flags, bcFlagRegion()) {
         allFlags = allFlags + bcFlagRegion()
     }
     bc.bNames.push(name)
@@ -5043,6 +5055,8 @@ fun bcCheckProgram(program: ProgramNode, moduleName: String, file: String,
     r: BorrowCheck {
 
     let bc = BorrowCheck.new(registry, localTypes, moduleName, file)
+    bc.regionBindings = resolveRegionBindings(program, moduleName, file,
+        registry)
     var i = 0
     while i < program.items.length() {
         let item = program.items[i]
