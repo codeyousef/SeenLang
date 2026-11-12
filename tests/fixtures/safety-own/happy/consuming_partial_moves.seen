@@ -1,0 +1,54 @@
+// OUTPUT: parts=7 kept=4 slot=2
+// A consumed value may be taken apart: a consuming method moves its fields
+// out, `var x = owner.field` moves one field out of an owned local, and a
+// user-written destructor releases its own fields. Fields not moved out are
+// dropped with the value.
+class Part {
+    var size: Int
+}
+
+class Pair {
+    var left: Part
+    var right: Part
+
+    @receiver_convention(own)
+    fun total() r: Int {
+        let size = this.left.size + this.right.size
+        this.left.free()
+        this.right.free()
+        this.free()
+        return size
+    }
+}
+
+class Bundle {
+    var first: Part
+    var second: Part
+
+    @receiver_convention(own)
+    fun intoPair() r: Pair {
+        return Pair{left: this.first, right: this.second}
+    }
+}
+
+class Slot {
+    var part: Part
+    var count: Int
+
+    fun drop() r: Void {
+        this.part.free()
+    }
+}
+
+fun main() r: Int {
+    let bundle = Bundle{first: Part{size: 3}, second: Part{size: 4}}
+    let pair = bundle.intoPair()
+    let parts = pair.total()
+    let holder = Bundle{first: Part{size: 1}, second: Part{size: 4}}
+    var kept = holder.second
+    let first = holder.first
+    let slot = Slot{part: Part{size: 2}, count: 1}
+    println("parts={parts} kept={kept.size} slot={slot.part.size}")
+    kept.free()
+    return first.size - 1
+}

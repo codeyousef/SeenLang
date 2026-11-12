@@ -1,198 +1,1914 @@
-///
-Region Lifetime Checker + Thread Safety
-Validates that region-allocated references don't escape their region scope.
-Also validates @thread_bound regions are not shared across threads.
-This is a pragmatic MVP — not full Rust-style lifetimes.
-Checks:
-  1. Variables declared inside region blocks don't get assigned to outer-scope variables
-  2. Return statements don't escape region-local references
-  3. @region_bound parameter annotations are validated
-  4. @thread_bound region variables are not captured by parallel_for/async closures
-///
+// region_checker.seen - region escape analysis (FEL-3120, work item G).
+//
+// Implements rules R2-R5 of docs/design/memory-safety-model.md section 3.7:
+//
+//   R2  every owned value created lexically inside `region { }`, including
+//       the result of a call made there, is region-bound; region-bound values
+//       alias freely and are never dropped one by one.
+//   R3  a region-bound value may not leave its region: not by return or
+//       throw, not by assignment to a binding, field or element that outlives
+//       the block, not by a push into an outer collection, a store in a
+//       global, an `own` argument, an escaping closure, or a hand-over to
+//       another thread (E_REGION_ESCAPE). Copy values and `promote(v)` leave
+//       freely.
+//   R4  outer owned places are read-only inside the region; outer Copy
+//       variables stay writable; `outside { }` lifts the restriction
+//       (E_REGION_OUTER_MUTATION).
+//   R5  a type with a user `drop` or a @c_resource type cannot be created
+//       region-bound (E_REGION_DROP_TYPE): the region releases memory without
+//       running any code, so the drop body or the foreign destructor (closing
+//       a descriptor, freeing foreign memory, flushing) would never run.
+//
+// Levels. A region block nested k deep has level k; the heap is level 0. A
+// value carries the level of the allocator that may hold memory it reaches.
+// A place (a binding, or an object reached through one) has the level of
+// the scope or allocator it lives in. A store of a value of level v into a
+// place of level p is an escape when v > p. `outside { }` and `promote`
+// move allocation one level out, exactly as seen_region_outside_begin does.
+//
+// The checker is intraprocedural and signature-driven: calls are judged by
+// the parameter conventions of the callee, never by its body.
+//
+// Query for the ownership and borrow checkers: resolveRegionBindings returns
+// a RegionBindingTable; table.isRegionBound(owner, name, line, column) answers
+// "is this binding region-allocated?" with the same key LocalTypeTable uses.
 
-import parser.real_parser.{StatementNode, BlockNode, ParserExpressionNode}
+import parser.real_parser.{ProgramNode, ItemNode, FunctionNode, ClassNode, ParamNode, BlockNode, StatementNode, ParserExpressionNode}
+import typechecker.semantic_registry.{SemanticDiagnostic, SemanticDeclarationRegistry, semanticCanonicalDeclaration, semanticIsBuiltinType, semanticBuiltinGenericArity}
 
-class RegionChecker {
-    var errors: Array<String>
-    var warnings: Array<String>
-    // Track variables declared inside region blocks (pipe-delimited)
-    var regionLocalVars: String
-    // Track current region nesting depth
-    var regionDepth: Int
-    // Track thread-bound region variables
-    var threadBoundVars: String
-    // Track whether we're inside a parallel_for/async context
-    var inParallelContext: Int
+// Region level of every binding that holds a region-bound value, keyed by the
+// canonical name of its function (module::name or module::Class.method), the
+// binding name and the line and column of the declaring statement.
+class RegionBindingTable {
+    var owners: Array<String>
+    var names: Array<String>
+    var lines: Array<Int>
+    var columns: Array<Int>
+    var levels: Array<Int>
 
-    static fun new() r: RegionChecker {
-        return RegionChecker{
-            errors: Array<String>(),
-            warnings: Array<String>(),
-            regionLocalVars: "",
-            regionDepth: 0,
-            threadBoundVars: "",
-            inParallelContext: 0
+    static fun new() r: RegionBindingTable {
+        return RegionBindingTable{
+            owners: Array<String>(),
+            names: Array<String>(),
+            lines: Array<Int>(),
+            columns: Array<Int>(),
+            levels: Array<Int>()
         }
     }
 
-    // Check a block for region lifetime violations
-    fun checkBlock(block: BlockNode) r: Void {
+    fun record(ownerCanonical: String, name: String, line: Int, column: Int,
+        level: Int) r: Void {
+
         var i = 0
-        while i < block.statements.length() {
-            let stmt = block.statements[i]
-            checkStatement(stmt)
-            i = i + 1
-        }
-    }
+        while i < this.names.length() {
+            if this.names[i] == name and this.lines[i] == line and
+                this.columns[i] == column and
+                this.owners[i] == ownerCanonical {
 
-    // Check a single statement
-    fun checkStatement(stmt: StatementNode) r: Void {
-        // Region block: track variables declared inside
-        if stmt.kind == "Region" {
-            regionDepth = regionDepth + 1
-            // Check for @thread_bound annotation
-            let isThreadBound = hasAnnotation(stmt, "thread_bound")
-            if stmt.thenBranch.statements.length() > 0 {
-                if isThreadBound {
-                    // Mark all variables declared in this block as thread-bound
-                    markBlockVarsThreadBound(stmt.thenBranch)
-                }
-                checkBlock(stmt.thenBranch)
-            }
-            regionDepth = regionDepth - 1
-            return
-        }
-
-        // Variable declarations inside region blocks
-        if regionDepth > 0 {
-            if stmt.kind == "Let" or stmt.kind == "Var" {
-                // Track this variable as region-local
-                regionLocalVars = regionLocalVars + stmt.variableName + "|"
-            }
-        }
-
-        // parallel_for / async context tracking
-        if stmt.kind == "ParallelFor" or stmt.kind == "Async" {
-            inParallelContext = inParallelContext + 1
-            if stmt.thenBranch.statements.length() > 0 {
-                checkBlock(stmt.thenBranch)
-            }
-            inParallelContext = inParallelContext - 1
-            return
-        }
-
-        // Check if thread-bound vars are used inside parallel context
-        if inParallelContext > 0 {
-            checkExprForThreadBound(stmt.expression)
-            if stmt.kind == "Let" or stmt.kind == "Var" {
-                checkExprForThreadBound(stmt.initializer)
-            }
-        }
-
-        // Check assignments: don't assign region-local to outer scope
-        if stmt.kind == "Assignment" or stmt.kind == "Expression" {
-            if stmt.expression.kind == "Assignment" {
-                let target = stmt.expression.variableName
-                ///
-                Check if the source is a region-local variable being assigned to
-                a non-region-local target
-                ///
-                if regionDepth == 0 and isRegionLocal(target) {
-                    // This is fine — assigning from outer scope
-                }
-            }
-        }
-
-        // Check return statements for region-local escapes
-        if stmt.kind == "Return" {
-            if regionDepth > 0 {
-                let retExpr = stmt.returnValue
-                if retExpr.kind == "VarExpr" {
-                    let retVarName = retExpr.variableName
-                    if isRegionLocal(retVarName) {
-                        warnings.push("Region lifetime warning: returning region-local variable '" + retVarName + "' may cause use-after-free")
-                    }
-                }
-            }
-        }
-
-        // Recurse into sub-blocks
-        if stmt.thenBranch.statements.length() > 0 {
-            checkBlock(stmt.thenBranch)
-        }
-        if stmt.elseBranch.statements.length() > 0 {
-            checkBlock(stmt.elseBranch)
-        }
-    }
-
-    // Check if a variable name is in the region-local set
-    fun isRegionLocal(name: String) r: Bool {
-        let needle = name + "|"
-        return regionLocalVars.contains(needle)
-    }
-
-    // Check if a variable is thread-bound
-    fun isThreadBound(name: String) r: Bool {
-        let needle = name + "|"
-        return threadBoundVars.contains(needle)
-    }
-
-    // Mark all Let/Var declarations in a block as thread-bound
-    fun markBlockVarsThreadBound(block: BlockNode) r: Void {
-        var i = 0
-        while i < block.statements.length() {
-            let stmt = block.statements[i]
-            if stmt.kind == "Let" or stmt.kind == "Var" {
-                threadBoundVars = threadBoundVars + stmt.variableName + "|"
+                if level > this.levels[i] { this.levels[i] = level }
+                return
             }
             i = i + 1
         }
+        this.owners.push(ownerCanonical)
+        this.names.push(name)
+        this.lines.push(line)
+        this.columns.push(column)
+        this.levels.push(level)
     }
 
-    // Check if an expression references a thread-bound variable
-    fun checkExprForThreadBound(expr: ParserExpressionNode) r: Void {
-        if expr.kind == "Variable" or expr.kind == "VarExpr" {
-            let varName = expr.variableName
-            if varName == "" {
-                let varName2 = expr.literalValue
-                if isThreadBound(varName2) {
-                    errors.push("Thread safety error: @thread_bound variable '" + varName2 + "' captured in parallel/async context")
-                }
-            } else {
-                if isThreadBound(varName) {
-                    errors.push("Thread safety error: @thread_bound variable '" + varName + "' captured in parallel/async context")
-                }
+    // Region nesting level of the binding's value, 0 when it is not
+    // region-bound.
+    fun regionLevel(ownerCanonical: String, name: String, line: Int,
+        column: Int) r: Int {
+
+        var i = 0
+        while i < this.names.length() {
+            if this.names[i] == name and this.lines[i] == line and
+                this.columns[i] == column and
+                this.owners[i] == ownerCanonical {
+
+                return this.levels[i]
             }
+            i = i + 1
+        }
+        return 0
+    }
+
+    // True when the binding holds a region-allocated value: it is freed by
+    // its region, never dropped, and may be aliased without restriction.
+    fun isRegionBound(ownerCanonical: String, name: String, line: Int,
+        column: Int) r: Bool {
+
+        return this.regionLevel(ownerCanonical, name, line, column) > 0
+    }
+}
+
+class RegionCheckContext {
+    var diagnostics: Array<SemanticDiagnostic>
+    var table: RegionBindingTable
+    var program: ProgramNode
+    var registry: SemanticDeclarationRegistry
+    var moduleName: String
+    var file: String
+    var functionOwner: String
+    var ownerClassName: String
+    var names: Array<String>
+    var types: Array<String>
+    var lexLevels: Array<Int>
+    var valueLevels: Array<Int>
+    var declLines: Array<Int>
+    var declColumns: Array<Int>
+    var count: Int
+    var lexDepth: Int
+    var allocLevel: Int
+    var line: Int
+    var column: Int
+    var regionsSeen: Int
+    var returnsCopy: Int
+    var patternLevel: Int
+
+    static fun new(program: ProgramNode, moduleName: String, file: String,
+        registry: SemanticDeclarationRegistry) r: RegionCheckContext {
+
+        return RegionCheckContext{
+            diagnostics: Array<SemanticDiagnostic>(),
+            table: RegionBindingTable.new(),
+            program: program,
+            registry: registry,
+            moduleName: moduleName,
+            file: file,
+            functionOwner: "",
+            ownerClassName: "",
+            names: Array<String>(),
+            types: Array<String>(),
+            lexLevels: Array<Int>(),
+            valueLevels: Array<Int>(),
+            declLines: Array<Int>(),
+            declColumns: Array<Int>(),
+            count: 0,
+            lexDepth: 0,
+            allocLevel: 0,
+            line: 0,
+            column: 0,
+            regionsSeen: 0,
+            returnsCopy: 0,
+            patternLevel: 0
         }
     }
 
-    // Check if a statement has a specific annotation
-    fun hasAnnotation(stmt: StatementNode, name: String) r: Bool {
-        // Check the annotation string (stored as comma-separated in stmt metadata)
-        if stmt.variableName.contains(name) {
-            return true
+    fun report(code: String, message: String) r: Void {
+        // One diagnostic per code and statement keeps the output readable
+        // when several rules fire on the same expression.
+        var i = 0
+        while i < this.diagnostics.length() {
+            let existing = this.diagnostics[i]
+            if existing.code == code and
+                existing.location.line == this.line and
+                existing.location.column == this.column {
+
+                return
+            }
+            i = i + 1
+        }
+        this.diagnostics.push(SemanticDiagnostic.new(code, message,
+            this.file, this.line, this.column))
+    }
+
+    fun define(name: String, typeName: String, valueLevel: Int) r: Void {
+        if this.count < this.names.length() {
+            this.names[this.count] = name
+            this.types[this.count] = typeName
+            this.lexLevels[this.count] = this.lexDepth
+            this.valueLevels[this.count] = valueLevel
+            this.declLines[this.count] = this.line
+            this.declColumns[this.count] = this.column
+        } else {
+            this.names.push(name)
+            this.types.push(typeName)
+            this.lexLevels.push(this.lexDepth)
+            this.valueLevels.push(valueLevel)
+            this.declLines.push(this.line)
+            this.declColumns.push(this.column)
+        }
+        this.count = this.count + 1
+        if valueLevel > 0 {
+            this.table.record(this.functionOwner, name, this.line,
+                this.column, valueLevel)
+        }
+    }
+
+    fun lookup(name: String) r: Int {
+        var i = this.count - 1
+        while i >= 0 {
+            if this.names[i] == name { return i }
+            i = i - 1
+        }
+        return -1
+    }
+
+    fun raiseValueLevel(index: Int, level: Int) r: Void {
+        if level > this.valueLevels[index] {
+            this.valueLevels[index] = level
+            this.table.record(this.functionOwner, this.names[index],
+                this.declLines[index], this.declColumns[index], level)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Type spellings
+// ---------------------------------------------------------------------------
+
+fun regionStripTypeDecoration(rawType: String) r: String {
+    var normalized = rawType
+    if normalized.startsWith("move:") {
+        normalized = normalized.substring(5, normalized.length())
+    } else if normalized.startsWith("borrow:") {
+        normalized = normalized.substring(7, normalized.length())
+    } else if normalized.startsWith("ref:") {
+        normalized = normalized.substring(4, normalized.length())
+    } else if normalized.startsWith("own:") {
+        normalized = normalized.substring(4, normalized.length())
+    } else if normalized.startsWith("comptime:") {
+        normalized = normalized.substring(9, normalized.length())
+    }
+    let marker = normalized.indexOf("~default~", 0)
+    if marker >= 0 {
+        normalized = normalized.substring(0, marker)
+    }
+    if normalized.endsWith("?") {
+        normalized = normalized.substring(0, normalized.length() - 1)
+    }
+    if normalized == "Unknown" { return "" }
+    return normalized
+}
+
+fun regionParameterConvention(rawType: String) r: String {
+    if rawType.startsWith("move:") { return "move" }
+    if rawType.startsWith("own:") { return "own" }
+    if rawType.startsWith("ref:") { return "ref" }
+    if rawType.startsWith("borrow:") { return "borrow" }
+    return ""
+}
+
+fun regionTypeBase(typeName: String) r: String {
+    let openIndex = typeName.indexOf("<", 0)
+    if openIndex < 0 { return typeName }
+    return typeName.substring(0, openIndex)
+}
+
+// Type argument number `index` of a generic spelling, "" when absent.
+fun regionTypeArgument(typeName: String, index: Int) r: String {
+    let openIndex = typeName.indexOf("<", 0)
+    if openIndex < 0 { return "" }
+    var depth = 0
+    var current = 0
+    var start = openIndex + 1
+    var i = openIndex + 1
+    while i < typeName.length() {
+        let code = typeName.byteAt(i)
+        if code == 60 {
+            depth = depth + 1
+        } else if code == 62 {
+            if depth == 0 {
+                if current == index {
+                    return regionTrimSpaces(typeName.substring(start, i))
+                }
+                return ""
+            }
+            depth = depth - 1
+        } else if code == 44 and depth == 0 {
+            if current == index {
+                return regionTrimSpaces(typeName.substring(start, i))
+            }
+            current = current + 1
+            start = i + 1
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+fun regionTrimSpaces(text: String) r: String {
+    var start = 0
+    var stop = text.length()
+    while start < stop and text.byteAt(start) == 32 { start = start + 1 }
+    while stop > start and text.byteAt(stop - 1) == 32 { stop = stop - 1 }
+    return text.substring(start, stop)
+}
+
+// Runtime-native containers and the stdlib wrappers built only on them. They
+// are owned (never Copy) and their built-in methods are known. Since the
+// runtime routes them (docs/design/safety-link-abi.md, "Runtime containers":
+// the header comes from the current region and everything the container owns
+// follows the header; releasing a region container is a no-op) they may be
+// created region-bound like any other value.
+fun regionTypeIsRuntimeContainer(base: String) r: Bool {
+    if base == "Vec" or base == "Map" or base == "HashMap" or
+        base == "StringHashMap" or base == "BTreeMap" { return true }
+    if base == "HashSet" or base == "Set" or base == "BTreeSet" or
+        base == "LinkedList" or base == "SmallVec" { return true }
+    if base == "ByteArray" or base == "ByteBuffer" or
+        base == "StringBuffer" { return true }
+    if base == "Int32Buffer" or base == "Int64Buffer" or
+        base == "Float32Buffer" or base == "Float64Buffer" { return true }
+    return false
+}
+
+fun regionFindClassItem(ctx: RegionCheckContext, className: String) r: Int {
+    if className == "" { return -1 }
+    var i = 0
+    while i < ctx.program.items.length() {
+        let item = ctx.program.items[i]
+        if item.itemType == "Class" and item.classNode.name == className {
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+fun regionFindMethod(ctx: RegionCheckContext, classItem: Int,
+    methodName: String) r: Int {
+
+    if classItem < 0 { return -1 }
+    let classNode = ctx.program.items[classItem].classNode
+    var i = 0
+    while i < classNode.methods.length() {
+        if classNode.methods[i].name == methodName { return i }
+        i = i + 1
+    }
+    return -1
+}
+
+fun regionFindFunctionItem(ctx: RegionCheckContext, name: String) r: Int {
+    if name == "" { return -1 }
+    var i = 0
+    while i < ctx.program.items.length() {
+        let item = ctx.program.items[i]
+        if item.itemType == "Function" and item.function.name == name {
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+fun regionReturnTypeOf(function: FunctionNode) r: String {
+    return regionStripTypeDecoration(function.returnType.typeName)
+}
+
+fun regionCanonicalType(ctx: RegionCheckContext, base: String) r: String {
+    if base == "" { return "" }
+    return ctx.registry.resolveTypeBase(ctx.moduleName, base)
+}
+
+// 1 Copy, 0 owned, -1 unknown. Never guesses Copy.
+fun regionTypeIsCopy(ctx: RegionCheckContext, rawType: String) r: Int {
+    let typeName = regionStripTypeDecoration(rawType)
+    if typeName == "" { return -1 }
+    let base = regionTypeBase(typeName)
+    if base == "String" or base == "StringBuilder" or base == "Any" {
+        return 0
+    }
+    // `Link<T>?` is a nullable word; every other `T?` and every Option may be
+    // a heap box (Some(...) allocates, and container lookups return boxes from
+    // the current allocator), so it is owned, whatever T is.
+    if base == "Link" { return 1 }
+    if rawType.endsWith("?") or base == "Option" or base == "Optional" {
+        return 0
+    }
+    if semanticBuiltinGenericArity(base) >= 0 { return 0 }
+    if regionTypeIsRuntimeContainer(base) { return 0 }
+    if semanticIsBuiltinType(base) { return 1 }
+    if base == "Range" { return 1 }
+    let canonical = regionCanonicalType(ctx, base)
+    if canonical == "" {
+        if regionFindClassItem(ctx, base) >= 0 { return 0 }
+        return -1
+    }
+    let index = ctx.registry.findCanonical(canonical)
+    if index < 0 { return -1 }
+    let kind = ctx.registry.kinds[index]
+    if kind == "Enum" { return 1 }
+    if kind == "Class" or kind == "Struct" {
+        if ctx.registry.lifecycleIdentityPropertyState("", canonical,
+            "Copy") == 1 {
+
+            return 1
+        }
+        return 0
+    }
+    return -1
+}
+
+// Reason the type cannot be created region-bound (R5), or "".
+fun regionTypeDropReason(ctx: RegionCheckContext, rawType: String) r: String {
+    let typeName = regionStripTypeDecoration(rawType)
+    if typeName == "" { return "" }
+    let base = regionTypeBase(typeName)
+    let classItem = regionFindClassItem(ctx, base)
+    if classItem >= 0 {
+        let classNode = ctx.program.items[classItem].classNode
+        if classNode.hasDecorator("c_resource") {
+            return "it is a @c_resource type"
+        }
+        if regionFindMethod(ctx, classItem, "drop") >= 0 {
+            return "it declares drop()"
+        }
+        return ""
+    }
+    let canonical = regionCanonicalType(ctx, base)
+    if canonical == "" { return "" }
+    if ctx.registry.hasDecorator(canonical, "c_resource") {
+        return "it is a @c_resource type"
+    }
+    if ctx.registry.findCanonical(canonical + ".drop") >= 0 {
+        return "it declares drop()"
+    }
+    return ""
+}
+
+fun regionFieldType(ctx: RegionCheckContext, ownerType: String,
+    fieldName: String) r: String {
+
+    let base = regionTypeBase(regionStripTypeDecoration(ownerType))
+    if base == "" { return "" }
+    let classItem = regionFindClassItem(ctx, base)
+    if classItem >= 0 {
+        let classNode = ctx.program.items[classItem].classNode
+        var i = 0
+        while i < classNode.fields.length() {
+            if classNode.fields[i].name == fieldName {
+                return regionStripTypeDecoration(
+                    classNode.fields[i].paramType.typeName)
+            }
+            i = i + 1
+        }
+        return ""
+    }
+    let canonical = regionCanonicalType(ctx, base)
+    if canonical == "" { return "" }
+    var fieldIndex = 0
+    while fieldIndex < ctx.registry.lifecycleFieldOwners.length() {
+        if ctx.registry.lifecycleFieldOwners[fieldIndex] == canonical and
+            ctx.registry.lifecycleFieldNames[fieldIndex] == fieldName {
+
+            return regionStripTypeDecoration(
+                ctx.registry.lifecycleFieldTypeNames[fieldIndex])
+        }
+        fieldIndex = fieldIndex + 1
+    }
+    return ""
+}
+
+// ---------------------------------------------------------------------------
+// Expression shapes
+// ---------------------------------------------------------------------------
+
+fun regionExpressionName(expression: ParserExpressionNode) r: String {
+    if expression.variableName != "" { return expression.variableName }
+    return expression.literalValue
+}
+
+fun regionIsNameExpression(expression: ParserExpressionNode) r: Bool {
+    return expression.kind == "Variable" or expression.kind == "VarExpr"
+}
+
+fun regionIsComparisonOperator(op: String) r: Bool {
+    if op == "==" or op == "!=" or op == "<" or
+        op == ">" or op == "<=" or op == ">=" {
+
+        return true
+    }
+    if op == "and" or op == "or" or op == "&&" or
+        op == "||" or op == "in" or op == "is" {
+
+        return true
+    }
+    return false
+}
+
+// Built-in container and string methods that change the receiver's contents
+// or structure. A value passed to one of them is stored in the receiver.
+fun regionIsMutatingBuiltinMethod(name: String) r: Bool {
+    if name == "push" or name == "pop" or name == "insert" or
+        name == "remove" or name == "clear" or name == "append" {
+
+        return true
+    }
+    if name == "add" or name == "put" or name == "set" or
+        name == "swapRemove" or name == "removeAt" or name == "extend" {
+
+        return true
+    }
+    if name == "pushBack" or name == "pushFront" or name == "popBack" or
+        name == "popFront" or name == "enqueue" or name == "dequeue" {
+
+        return true
+    }
+    if name == "sort" or name == "reverse" or name == "resize" or
+        name == "reserve" or name == "truncate" or name == "fill" or
+        name == "swap" or name == "free" {
+
+        return true
+    }
+    return false
+}
+
+// Calls that hand their arguments to another thread or task.
+fun regionIsThreadTransferName(name: String) r: Bool {
+    if name.startsWith("spawn") or name == "send" or name == "trySend" or
+        name == "submit" {
+
+        return true
+    }
+    if name.endsWith(".spawn") or name.endsWith(".send") { return true }
+    return false
+}
+
+fun regionReceiverTypeOf(ctx: RegionCheckContext,
+    expression: ParserExpressionNode) r: String {
+
+    if expression.operands.length() > 0 and expression.literalValue == "" {
+        return regionTypeOf(ctx, expression.operands[0])
+    }
+    let name = expression.literalValue
+    if name == "" { return "" }
+    if name == "this" { return ctx.ownerClassName }
+    let index = ctx.lookup(name)
+    if index >= 0 { return ctx.types[index] }
+    if ctx.ownerClassName != "" {
+        return regionFieldType(ctx, ctx.ownerClassName, name)
+    }
+    return ""
+}
+
+// True when the receiver of a member or method expression is a value this
+// function can see: `this`, a local, or a field of the receiver. A bare name
+// that is none of these is a type or a module namespace.
+fun regionReceiverIsKnownValue(ctx: RegionCheckContext,
+    expression: ParserExpressionNode) r: Bool {
+
+    if expression.operands.length() > 0 and expression.literalValue == "" {
+        return true
+    }
+    let name = expression.literalValue
+    if name == "" { return false }
+    if name == "this" or ctx.lookup(name) >= 0 { return true }
+    if ctx.ownerClassName != "" and
+        regionFieldType(ctx, ctx.ownerClassName, name) != "" {
+
+        return true
+    }
+    return regionIsGlobalVariable(ctx, name)
+}
+
+fun regionIsGlobalVariable(ctx: RegionCheckContext, name: String) r: Bool {
+    var i = 0
+    while i < ctx.program.items.length() {
+        let item = ctx.program.items[i]
+        if item.itemType == "GlobalVar" and item.name == name { return true }
+        i = i + 1
+    }
+    let index = ctx.registry.lookupIndex(ctx.moduleName, name)
+    if index < 0 { return false }
+    return ctx.registry.kinds[index] == "Global"
+}
+
+// True when a member or method expression names a type rather than a value
+// (`Sample.new()`, `Color.Red`).
+fun regionReceiverIsTypeName(ctx: RegionCheckContext,
+    expression: ParserExpressionNode) r: Bool {
+
+    if expression.operands.length() > 0 and expression.literalValue == "" {
+        return false
+    }
+    let name = expression.literalValue
+    if name == "" or name == "this" { return false }
+    if ctx.lookup(name) >= 0 { return false }
+    let base = regionTypeBase(name)
+    if regionFindClassItem(ctx, base) >= 0 { return true }
+    if semanticIsBuiltinType(base) or semanticBuiltinGenericArity(base) >= 0 {
+        return true
+    }
+    return regionCanonicalType(ctx, base) != ""
+}
+
+fun regionMethodReturnType(ctx: RegionCheckContext, receiverType: String,
+    methodName: String) r: String {
+
+    let typeName = regionStripTypeDecoration(receiverType)
+    let base = regionTypeBase(typeName)
+    let classItem = regionFindClassItem(ctx, base)
+    if classItem >= 0 {
+        let methodIndex = regionFindMethod(ctx, classItem, methodName)
+        if methodIndex >= 0 {
+            return regionReturnTypeOf(
+                ctx.program.items[classItem].classNode.methods[methodIndex])
+        }
+        return ""
+    }
+    // The names below are trusted only on built-in receivers: a class of
+    // another module may give them any meaning, and Copy is never guessed.
+    if base == "" { return "" }
+    if not semanticIsBuiltinType(base) and
+        semanticBuiltinGenericArity(base) < 0 and
+        not regionTypeIsRuntimeContainer(base) {
+
+        return ""
+    }
+    if methodName == "length" or methodName == "size" or
+        methodName == "count" or methodName == "capacity" or
+        methodName == "indexOf" or methodName == "lastIndexOf" or
+        methodName == "byteAt" or methodName == "toInt" or
+        methodName == "hashCode" or methodName == "compareTo" {
+
+        return "Int"
+    }
+    if methodName == "isEmpty" or methodName == "contains" or
+        methodName == "containsKey" or methodName == "startsWith" or
+        methodName == "endsWith" or methodName == "equals" or
+        methodName == "isSome" or methodName == "isNone" or
+        methodName == "isOk" or methodName == "isErr" or
+        methodName == "has" {
+
+        return "Bool"
+    }
+    if methodName == "toFloat" { return "Float" }
+    if methodName == "toString" or methodName == "substring" or
+        methodName == "trim" or methodName == "toUpperCase" or
+        methodName == "toLowerCase" or methodName == "replace" or
+        methodName == "join" or methodName == "concat" {
+
+        return "String"
+    }
+    if methodName == "clone" { return typeName }
+    if methodName == "len" { return "Int" }
+    if base == "Map" or base == "HashMap" or base == "BTreeMap" or
+        base == "StringHashMap" {
+
+        if methodName == "get" or methodName == "remove" {
+            return "Option<" + regionTypeArgument(typeName, 1) + ">"
+        }
+        if methodName == "getOrDefault" or methodName == "getUnchecked" or
+            methodName == "removeOrDefault" or
+            methodName == "removeUnchecked" {
+
+            return regionTypeArgument(typeName, 1)
+        }
+    }
+    if base == "Vec" or base == "SmallVec" {
+        if methodName == "get" or methodName == "pop" or
+            methodName == "first" or methodName == "last" or
+            methodName == "remove" {
+
+            return regionTypeArgument(typeName, 0)
+        }
+    }
+    // LinkedList hands out Option boxes from the current allocator.
+    if base == "LinkedList" {
+        if methodName == "popFront" or methodName == "popBack" or
+            methodName == "peekFront" or methodName == "peekBack" {
+
+            return "Option<" + regionTypeArgument(typeName, 0) + ">"
+        }
+    }
+    if base == "Array" or base == "List" {
+        if methodName == "get" or methodName == "pop" or
+            methodName == "first" or methodName == "last" or
+            methodName == "remove" or methodName == "removeAt" or
+            methodName == "swapRemove" {
+
+            return regionTypeArgument(typeName, 0)
+        }
+    }
+    return ""
+}
+
+fun regionTypeOf(ctx: RegionCheckContext, expression: ParserExpressionNode)
+    r: String {
+
+    let kind = expression.kind
+    if kind == "Literal" { return expression.literalType }
+    if kind == "StringInterpolation" { return "String" }
+    if kind == "Variable" or kind == "VarExpr" {
+        let name = regionExpressionName(expression)
+        if name == "this" { return ctx.ownerClassName }
+        if name == "true" or name == "false" { return "Bool" }
+        let index = ctx.lookup(name)
+        if index >= 0 { return ctx.types[index] }
+        if ctx.ownerClassName != "" {
+            return regionFieldType(ctx, ctx.ownerClassName, name)
+        }
+        return ""
+    }
+    if kind == "StructLiteral" {
+        return regionStripTypeDecoration(expression.literalType)
+    }
+    if kind == "Cast" { return regionStripTypeDecoration(expression.literalValue) }
+    if kind == "IsExpression" { return "Bool" }
+    if kind == "Unary" {
+        if expression.operator == "not" or expression.operator == "!" {
+            return "Bool"
+        }
+        if expression.operands.length() > 0 {
+            return regionTypeOf(ctx, expression.operands[0])
+        }
+        return ""
+    }
+    if kind == "Binary" {
+        if regionIsComparisonOperator(expression.operator) { return "Bool" }
+        if expression.operator == ".." { return "Range" }
+        if expression.operands.length() >= 2 {
+            let left = regionTypeOf(ctx, expression.operands[0])
+            if left != "" { return left }
+            return regionTypeOf(ctx, expression.operands[1])
+        }
+        return ""
+    }
+    if kind == "Range" { return "Range" }
+    if kind == "Call" {
+        let callee = expression.callee
+        if callee == "promote" and expression.arguments.length() == 1 and
+            regionFindFunctionItem(ctx, "promote") < 0 {
+
+            return regionTypeOf(ctx, expression.arguments[0])
+        }
+        let functionItem = regionFindFunctionItem(ctx, regionTypeBase(callee))
+        if functionItem >= 0 {
+            return regionReturnTypeOf(ctx.program.items[functionItem].function)
+        }
+        let base = regionTypeBase(callee)
+        if regionFindClassItem(ctx, base) >= 0 { return callee }
+        if semanticBuiltinGenericArity(base) >= 0 or
+            regionTypeIsRuntimeContainer(base) {
+
+            return callee
+        }
+        if base == "String" or base == "StringBuilder" { return base }
+        let canonical = regionCanonicalType(ctx, base)
+        if canonical != "" {
+            let index = ctx.registry.findCanonical(canonical)
+            if index >= 0 and (ctx.registry.kinds[index] == "Class" or
+                ctx.registry.kinds[index] == "Struct") {
+
+                return callee
+            }
+        }
+        if ctx.ownerClassName != "" {
+            return regionMethodReturnType(ctx, ctx.ownerClassName, callee)
+        }
+        return ""
+    }
+    if kind == "MethodCall" {
+        if regionReceiverIsTypeName(ctx, expression) {
+            let typeName = expression.literalValue
+            let declared = regionMethodReturnType(ctx, typeName,
+                expression.callee)
+            if declared != "" { return declared }
+            if expression.callee == "new" or
+                expression.callee == "withCapacity" {
+
+                return typeName
+            }
+            return ""
+        }
+        return regionMethodReturnType(ctx,
+            regionReceiverTypeOf(ctx, expression), expression.callee)
+    }
+    if kind == "MemberAccess" {
+        if regionReceiverIsTypeName(ctx, expression) {
+            // Enum variant or static member.
+            return expression.literalValue
+        }
+        let receiverType = regionReceiverTypeOf(ctx, expression)
+        return regionFieldType(ctx, receiverType, expression.variableName)
+    }
+    if kind == "SafeNavigation" {
+        if expression.operands.length() > 0 {
+            return regionFieldType(ctx,
+                regionTypeOf(ctx, expression.operands[0]),
+                expression.variableName)
+        }
+        return ""
+    }
+    if kind == "IndexAccess" {
+        if expression.operands.length() > 0 {
+            let container = regionStripTypeDecoration(
+                regionTypeOf(ctx, expression.operands[0]))
+            let base = regionTypeBase(container)
+            if base == "Array" or base == "List" or base == "Vec" or
+                base == "SmallVec" {
+
+                return regionTypeArgument(container, 0)
+            }
+            if base == "Map" or base == "HashMap" or base == "BTreeMap" {
+                return regionTypeArgument(container, 1)
+            }
+            if base == "String" { return "Char" }
+        }
+        return ""
+    }
+    if kind == "IfExpression" {
+        if expression.operands.length() >= 2 {
+            return regionTypeOf(ctx, expression.operands[1])
+        }
+        return ""
+    }
+    if kind == "NullCoalesce" or kind == "Elvis" {
+        if expression.operands.length() > 0 {
+            return regionTypeOf(ctx, expression.operands[0])
+        }
+        return ""
+    }
+    return ""
+}
+
+// Highest region level among the bindings a closure body reads.
+fun regionCapturedLevel(ctx: RegionCheckContext,
+    expression: ParserExpressionNode, depth: Int) r: Int {
+
+    if depth > 64 { return ctx.allocLevel }
+    var level = 0
+    if regionIsNameExpression(expression) {
+        let index = ctx.lookup(regionExpressionName(expression))
+        if index >= 0 { level = ctx.valueLevels[index] }
+    } else if expression.literalValue != "" and
+        (expression.kind == "MemberAccess" or
+            expression.kind == "MethodCall") {
+
+        let index = ctx.lookup(expression.literalValue)
+        if index >= 0 { level = ctx.valueLevels[index] }
+    } else if expression.kind == "Assignment" {
+        let index = ctx.lookup(expression.variableName)
+        if index >= 0 { level = ctx.valueLevels[index] }
+    }
+    var i = 0
+    while i < expression.operands.length() {
+        let nested = regionCapturedLevel(ctx, expression.operands[i],
+            depth + 1)
+        if nested > level { level = nested }
+        i = i + 1
+    }
+    i = 0
+    while i < expression.arguments.length() {
+        let nested = regionCapturedLevel(ctx, expression.arguments[i],
+            depth + 1)
+        if nested > level { level = nested }
+        i = i + 1
+    }
+    return level
+}
+
+fun regionMaxLevelOfList(ctx: RegionCheckContext,
+    expressions: Array<ParserExpressionNode>) r: Int {
+
+    var level = 0
+    var i = 0
+    while i < expressions.length() {
+        let nested = regionLevelOf(ctx, expressions[i])
+        if nested > level { level = nested }
+        i = i + 1
+    }
+    return level
+}
+
+fun regionReceiverLevelOf(ctx: RegionCheckContext,
+    expression: ParserExpressionNode) r: Int {
+
+    if expression.operands.length() > 0 and expression.literalValue == "" {
+        return regionLevelOf(ctx, expression.operands[0])
+    }
+    let name = expression.literalValue
+    if name == "" or name == "this" { return 0 }
+    let index = ctx.lookup(name)
+    if index >= 0 { return ctx.valueLevels[index] }
+    return regionUnboundNameLevel(ctx, name)
+}
+
+// Level of a name that is not a local of this walk. Inside the arms of a
+// `when` over a region-bound subject such a name may be a pattern binding
+// (the parser does not expose them), so it carries the subject's level
+// unless it is a field of the receiver or a global.
+fun regionUnboundNameLevel(ctx: RegionCheckContext, name: String) r: Int {
+    if ctx.patternLevel == 0 { return 0 }
+    if name == "" or name == "this" or name == "null" or name == "true" or
+        name == "false" or name == "None" {
+
+        return 0
+    }
+    if ctx.ownerClassName != "" and
+        regionFieldType(ctx, ctx.ownerClassName, name) != "" {
+
+        return 0
+    }
+    if regionIsGlobalVariable(ctx, name) { return 0 }
+    return ctx.patternLevel
+}
+
+// Result level of a call to a function of this module, by its signature
+// (design B4): an owned result is new memory from the current allocator plus
+// whatever was handed to it through own/move parameters; a borrowed result
+// (`r: borrow T`, `r: ref T`) also reaches every borrowed argument. That an
+// owned result never aliases a borrowed parameter is enforced on the callee's
+// body by the ownership checker (moving out of a borrow is rejected), which is
+// why this precision is limited to functions of the module being checked.
+fun regionLocalCallLevel(ctx: RegionCheckContext,
+    expression: ParserExpressionNode, function: FunctionNode) r: Int {
+
+    let returnsBorrow = regionFunctionReturnsBorrow(function)
+    var level = ctx.allocLevel
+    var i = 0
+    while i < expression.arguments.length() {
+        var convention = ""
+        if i < function.params.length() {
+            convention = regionParameterConvention(
+                function.params[i].paramType.typeName)
+        } else {
+            convention = "own"
+        }
+        if returnsBorrow or convention == "own" or convention == "move" {
+            let nested = regionLevelOf(ctx, expression.arguments[i])
+            if nested > level { level = nested }
+        }
+        i = i + 1
+    }
+    return level
+}
+
+// Region level of the memory the value of an expression may reach (R2):
+// 0 for Copy values and for values of the heap, k for a value bound to the
+// region nested k deep.
+fun regionLevelOf(ctx: RegionCheckContext, expression: ParserExpressionNode)
+    r: Int {
+
+    let kind = expression.kind
+    if kind == "None" or kind == "" or kind == "Literal" { return 0 }
+    if kind == "Variable" or kind == "VarExpr" {
+        let name = regionExpressionName(expression)
+        let index = ctx.lookup(name)
+        if index < 0 { return regionUnboundNameLevel(ctx, name) }
+        if regionTypeIsCopy(ctx, ctx.types[index]) == 1 { return 0 }
+        return ctx.valueLevels[index]
+    }
+    if regionTypeIsCopy(ctx, regionTypeOf(ctx, expression)) == 1 {
+        return 0
+    }
+    if kind == "MemberAccess" {
+        if regionReceiverIsTypeName(ctx, expression) { return 0 }
+        return regionReceiverLevelOf(ctx, expression)
+    }
+    if kind == "IndexAccess" or kind == "SafeNavigation" {
+        if expression.operands.length() > 0 {
+            return regionLevelOf(ctx, expression.operands[0])
+        }
+        return 0
+    }
+    if kind == "Closure" {
+        return regionCapturedLevel(ctx, expression, 0)
+    }
+    if kind == "Cast" or kind == "Unary" or kind == "TryPropagate" or
+        kind == "Await" {
+
+        var innerLevel = 0
+        if expression.operands.length() > 0 {
+            innerLevel = regionLevelOf(ctx, expression.operands[0])
+        }
+        if kind == "Cast" or kind == "Unary" { return innerLevel }
+        if ctx.allocLevel > innerLevel { return ctx.allocLevel }
+        return innerLevel
+    }
+    if kind == "IfExpression" {
+        var level = 0
+        var i = 1
+        while i < expression.operands.length() {
+            let nested = regionLevelOf(ctx, expression.operands[i])
+            if nested > level { level = nested }
+            i = i + 1
+        }
+        return level
+    }
+    if kind == "NullCoalesce" or kind == "Elvis" {
+        return regionMaxLevelOfList(ctx, expression.operands)
+    }
+    if kind == "Call" {
+        if expression.callee == "promote" and
+            expression.arguments.length() == 1 and
+            regionFindFunctionItem(ctx, "promote") < 0 {
+
+            if ctx.allocLevel > 0 { return ctx.allocLevel - 1 }
+            return 0
+        }
+        let functionItem = regionFindFunctionItem(ctx,
+            regionTypeBase(expression.callee))
+        if functionItem >= 0 {
+            return regionLocalCallLevel(ctx, expression,
+                ctx.program.items[functionItem].function)
+        }
+        var level = regionMaxLevelOfList(ctx, expression.arguments)
+        if ctx.allocLevel > level { level = ctx.allocLevel }
+        return level
+    }
+    if kind == "MethodCall" {
+        var level = regionMaxLevelOfList(ctx, expression.arguments)
+        if not regionReceiverIsTypeName(ctx, expression) {
+            let receiverLevel = regionReceiverLevelOf(ctx, expression)
+            if receiverLevel > level { level = receiverLevel }
+        }
+        if ctx.allocLevel > level { level = ctx.allocLevel }
+        return level
+    }
+    if kind == "StructLiteral" or kind == "ArrayLiteral" {
+        var level = ctx.allocLevel
+        var i = 0
+        while i < expression.arguments.length() {
+            var element = expression.arguments[i]
+            if element.kind == "StructField" and
+                element.operands.length() > 0 {
+
+                element = element.operands[0]
+            }
+            let nested = regionLevelOf(ctx, element)
+            if nested > level { level = nested }
+            i = i + 1
+        }
+        return level
+    }
+    if kind == "WhenExpression" {
+        var level = regionMaxLevelOfList(ctx, expression.operands)
+        var armIndex = 0
+        while armIndex < expression.arguments.length() {
+            let nested = regionMaxLevelOfList(ctx,
+                expression.arguments[armIndex].operands)
+            if nested > level { level = nested }
+            armIndex = armIndex + 1
+        }
+        if ctx.allocLevel > level { level = ctx.allocLevel }
+        return level
+    }
+    // Binary (string concatenation), interpolation and every other
+    // value-producing form allocate with the current allocator.
+    return ctx.allocLevel
+}
+
+// ---------------------------------------------------------------------------
+// Diagnostics
+// ---------------------------------------------------------------------------
+
+fun regionDescribeValue(expression: ParserExpressionNode) r: String {
+    if regionIsNameExpression(expression) {
+        return "'" + regionExpressionName(expression) + "'"
+    }
+    if expression.kind == "Closure" {
+        return "a closure that captures a region-bound value"
+    }
+    if expression.kind == "StructLiteral" {
+        return "a new " + expression.literalType
+    }
+    return "a value allocated in the region"
+}
+
+fun regionReportEscape(ctx: RegionCheckContext,
+    expression: ParserExpressionNode, how: String) r: Void {
+
+    var hint = "; copy it out with promote(...) or keep it inside the region"
+    if regionTypeOf(ctx, expression) == "" and
+        not regionIsNameExpression(expression) {
+
+        hint = "; if its type is Copy, give it a type annotation; otherwise copy it out with promote(...)"
+    }
+    ctx.report("E_REGION_ESCAPE", "region-bound value escapes its region: " +
+        regionDescribeValue(expression) + " " + how + hint)
+}
+
+fun regionReportOuterMutation(ctx: RegionCheckContext, what: String)
+    r: Void {
+
+    ctx.report("E_REGION_OUTER_MUTATION", what +
+        " is owned outside the region and is read-only inside it; mutate it in an outside { } block")
+}
+
+// ---------------------------------------------------------------------------
+// Rules on expressions
+// ---------------------------------------------------------------------------
+
+fun regionCalleeParameterConvention(ctx: RegionCheckContext,
+    expression: ParserExpressionNode, argumentIndex: Int) r: String {
+
+    if expression.kind == "Call" {
+        let base = regionTypeBase(expression.callee)
+        let functionItem = regionFindFunctionItem(ctx, base)
+        if functionItem >= 0 {
+            let function = ctx.program.items[functionItem].function
+            if argumentIndex < function.params.length() {
+                return regionParameterConvention(
+                    function.params[argumentIndex].paramType.typeName)
+            }
+            return ""
+        }
+        if ctx.ownerClassName != "" {
+            let classItem = regionFindClassItem(ctx, ctx.ownerClassName)
+            let methodIndex = regionFindMethod(ctx, classItem, base)
+            if methodIndex >= 0 {
+                let method =
+                    ctx.program.items[classItem].classNode.methods[methodIndex]
+                if argumentIndex < method.params.length() {
+                    return regionParameterConvention(
+                        method.params[argumentIndex].paramType.typeName)
+                }
+                return ""
+            }
+        }
+        return ctx.registry.callParameterOwnership(ctx.moduleName,
+            expression.callee, argumentIndex)
+    }
+    var receiverType = ""
+    if regionReceiverIsTypeName(ctx, expression) {
+        receiverType = expression.literalValue
+    } else {
+        receiverType = regionStripTypeDecoration(
+            regionReceiverTypeOf(ctx, expression))
+    }
+    let base = regionTypeBase(receiverType)
+    if base == "" { return "" }
+    let classItem = regionFindClassItem(ctx, base)
+    if classItem >= 0 {
+        let methodIndex = regionFindMethod(ctx, classItem, expression.callee)
+        if methodIndex >= 0 {
+            let method =
+                ctx.program.items[classItem].classNode.methods[methodIndex]
+            if argumentIndex < method.params.length() {
+                return regionParameterConvention(
+                    method.params[argumentIndex].paramType.typeName)
+            }
+        }
+        return ""
+    }
+    return ctx.registry.callParameterOwnership(ctx.moduleName,
+        base + "." + expression.callee, argumentIndex)
+}
+
+// Declared receiver convention of a method of a class of this module:
+// "ref", "own", "move", "borrow" or "".
+fun regionReceiverConvention(ctx: RegionCheckContext,
+    expression: ParserExpressionNode) r: String {
+
+    let receiverType = regionStripTypeDecoration(
+        regionReceiverTypeOf(ctx, expression))
+    let classItem = regionFindClassItem(ctx, regionTypeBase(receiverType))
+    if classItem < 0 { return "" }
+    let methodIndex = regionFindMethod(ctx, classItem, expression.callee)
+    if methodIndex < 0 { return "" }
+    let method = ctx.program.items[classItem].classNode.methods[methodIndex]
+    var i = 0
+    while i < method.decorators.length() {
+        let decorator = method.decorators[i]
+        if decorator.name == "receiver_convention" and
+            decorator.arguments.length() > 0 {
+
+            return decorator.arguments[0]
+        }
+        i = i + 1
+    }
+    if method.params.length() > 0 and (method.params[0].name == "this" or
+        method.params[0].name == "self") {
+
+        return regionParameterConvention(method.params[0].paramType.typeName)
+    }
+    return ""
+}
+
+// True when an argument expression names an outer owned place: a place the
+// current allocator does not own and whose type is not Copy.
+fun regionIsOuterOwnedPlace(ctx: RegionCheckContext,
+    expression: ParserExpressionNode) r: Bool {
+
+    if ctx.allocLevel == 0 { return false }
+    if regionIsNameExpression(expression) {
+        let index = ctx.lookup(regionExpressionName(expression))
+        if index < 0 { return false }
+        if regionTypeIsCopy(ctx, ctx.types[index]) == 1 { return false }
+        return ctx.valueLevels[index] < ctx.allocLevel and
+            ctx.lexLevels[index] < ctx.allocLevel
+    }
+    if expression.kind == "MemberAccess" or expression.kind == "IndexAccess" {
+        var receiverLevel = 0
+        if expression.kind == "MemberAccess" {
+            if regionReceiverIsTypeName(ctx, expression) { return false }
+            receiverLevel = regionReceiverLevelOf(ctx, expression)
+        } else if expression.operands.length() > 0 {
+            receiverLevel = regionLevelOf(ctx, expression.operands[0])
+        }
+        return receiverLevel < ctx.allocLevel
+    }
+    return false
+}
+
+fun regionFunctionReturnsBorrow(function: FunctionNode) r: Bool {
+    var i = 0
+    while i < function.decorators.length() {
+        if function.decorators[i].name == "return_convention" { return true }
+        i = i + 1
+    }
+    return false
+}
+
+// True when the callee is declared in this module with `r: borrow T` or
+// `r: ref T`: its result is a borrow of an existing object, not a new value.
+fun regionCallReturnsBorrow(ctx: RegionCheckContext,
+    expression: ParserExpressionNode) r: Bool {
+
+    if expression.kind == "Call" {
+        let functionItem = regionFindFunctionItem(ctx,
+            regionTypeBase(expression.callee))
+        if functionItem >= 0 {
+            return regionFunctionReturnsBorrow(
+                ctx.program.items[functionItem].function)
         }
         return false
     }
-
-    fun hasErrors() r: Bool {
-        return errors.length() > 0
+    if expression.kind != "MethodCall" { return false }
+    var receiverType = ""
+    if regionReceiverIsTypeName(ctx, expression) {
+        receiverType = expression.literalValue
+    } else {
+        receiverType = regionStripTypeDecoration(
+            regionReceiverTypeOf(ctx, expression))
     }
+    let classItem = regionFindClassItem(ctx, regionTypeBase(receiverType))
+    let methodIndex = regionFindMethod(ctx, classItem, expression.callee)
+    if methodIndex < 0 { return false }
+    return regionFunctionReturnsBorrow(
+        ctx.program.items[classItem].classNode.methods[methodIndex])
+}
 
-    fun hasWarnings() r: Bool {
-        return warnings.length() > 0
+fun regionClassDerivesClone(classNode: ClassNode) r: Bool {
+    var i = 0
+    while i < classNode.decorators.length() {
+        let decorator = classNode.decorators[i]
+        if decorator.name == "derive" {
+            var argumentIndex = 0
+            while argumentIndex < decorator.arguments.length() {
+                if decorator.arguments[argumentIndex] == "Clone" {
+                    return true
+                }
+                argumentIndex = argumentIndex + 1
+            }
+        }
+        i = i + 1
     }
+    return false
+}
 
-    fun printDiagnostics() r: Void {
+fun regionCheckConstruction(ctx: RegionCheckContext,
+    expression: ParserExpressionNode) r: Void {
+
+    if ctx.allocLevel == 0 { return }
+    var typeName = ""
+    if expression.kind == "StructLiteral" {
+        typeName = expression.literalType
+    } else {
+        if regionCallReturnsBorrow(ctx, expression) { return }
+        typeName = regionTypeOf(ctx, expression)
+    }
+    if typeName == "" { return }
+    let reason = regionTypeDropReason(ctx, typeName)
+    if reason != "" {
+        ctx.report("E_REGION_DROP_TYPE", "a value of type '" +
+            regionStripTypeDecoration(typeName) +
+            "' cannot be created inside a region: " + reason +
+            "; create it in an outside { } block")
+    }
+}
+
+fun regionCheckPromote(ctx: RegionCheckContext,
+    expression: ParserExpressionNode) r: Void {
+
+    let argument = expression.arguments[0]
+    let typeName = regionStripTypeDecoration(regionTypeOf(ctx, argument))
+    if typeName == "" {
+        ctx.report("E_REGION_ESCAPE",
+            "promote cannot copy this value out of the region: its type is not known here; bind it to an annotated variable first")
+        return
+    }
+    if regionTypeIsCopy(ctx, typeName) == 1 { return }
+    let base = regionTypeBase(typeName)
+    if base == "String" { return }
+    if base == "Array" {
+        if regionTypeIsCopy(ctx, regionTypeArgument(typeName, 0)) == 1 {
+            return
+        }
+        ctx.report("E_REGION_ESCAPE", "promote cannot copy '" + typeName +
+            "' out of the region: its elements are not Copy and would still point into the region")
+        return
+    }
+    let classItem = regionFindClassItem(ctx, base)
+    var hasClone = false
+    if classItem >= 0 {
+        hasClone = regionFindMethod(ctx, classItem, "clone") >= 0 or
+            regionClassDerivesClone(ctx.program.items[classItem].classNode)
+    } else {
+        let canonical = regionCanonicalType(ctx, base)
+        if canonical != "" {
+            hasClone = ctx.registry.findCanonical(canonical + ".clone") >= 0
+        }
+    }
+    if not hasClone {
+        ctx.report("E_REGION_ESCAPE", "promote cannot copy '" + typeName +
+            "' out of the region: the type has no clone() method")
+        return
+    }
+    // A derived clone copies the fields word by word, so every field must be
+    // Copy or the copy would still point into the region.
+    if classItem >= 0 and
+        regionFindMethod(ctx, classItem, "clone") < 0 {
+
+        let classNode = ctx.program.items[classItem].classNode
         var i = 0
-        while i < errors.length() {
-            println("  [region] ERROR: " + errors[i])
-            i = i + 1
-        }
-        i = 0
-        while i < warnings.length() {
-            println("  [region] WARNING: " + warnings[i])
+        while i < classNode.fields.length() {
+            if regionTypeIsCopy(ctx,
+                classNode.fields[i].paramType.typeName) != 1 {
+
+                ctx.report("E_REGION_ESCAPE", "promote cannot copy '" +
+                    typeName + "' out of the region: its derived clone is shallow and field '" +
+                    classNode.fields[i].name +
+                    "' is not Copy; declare a clone() that copies it")
+                return
+            }
             i = i + 1
         }
     }
+}
+
+fun regionCheckCall(ctx: RegionCheckContext,
+    expression: ParserExpressionNode) r: Void {
+
+    let isMethod = expression.kind == "MethodCall"
+    if not isMethod and expression.callee == "promote" and
+        expression.arguments.length() == 1 and
+        regionFindFunctionItem(ctx, "promote") < 0 {
+
+        regionCheckPromote(ctx, expression)
+        return
+    }
+    regionCheckConstruction(ctx, expression)
+
+    let staticCall = isMethod and regionReceiverIsTypeName(ctx, expression)
+    let receiverKnown = isMethod and not staticCall and
+        regionReceiverIsKnownValue(ctx, expression)
+    var receiverLevel = 0
+    var receiverType = ""
+    if receiverKnown {
+        receiverLevel = regionReceiverLevelOf(ctx, expression)
+        receiverType = regionStripTypeDecoration(
+            regionReceiverTypeOf(ctx, expression))
+    }
+    let receiverClass = regionFindClassItem(ctx, regionTypeBase(receiverType))
+    let builtinMutation = receiverKnown and receiverClass < 0 and
+        regionIsMutatingBuiltinMethod(expression.callee)
+    let threadTransfer = regionIsThreadTransferName(expression.callee)
+    let elementsAreCopy = builtinMutation and
+        regionTypeIsCopy(ctx, regionElementType(receiverType)) == 1
+    let isConstructor = isMethod and staticCall and expression.callee == "new"
+
+    var escaped = false
+    var argumentIndex = 0
+    while argumentIndex < expression.arguments.length() {
+        let argument = expression.arguments[argumentIndex]
+        let argumentLevel = regionLevelOf(ctx, argument)
+        if threadTransfer and argumentLevel > 0 {
+            regionReportEscape(ctx, argument,
+                "is handed to another thread by '" + expression.callee + "'")
+            escaped = true
+        } else if builtinMutation {
+            if argumentLevel > receiverLevel and not elementsAreCopy {
+                regionReportEscape(ctx, argument,
+                    "is stored in a collection that outlives the region by '" +
+                    expression.callee + "'")
+                escaped = true
+            }
+        } else if not isConstructor {
+            let convention = regionCalleeParameterConvention(ctx, expression,
+                argumentIndex)
+            if (convention == "own" or convention == "move") and
+                argumentLevel > 0 {
+
+                regionReportEscape(ctx, argument,
+                    "is passed to an own parameter of '" + expression.callee +
+                    "', which may keep it")
+                escaped = true
+            } else if convention == "ref" and
+                regionIsOuterOwnedPlace(ctx, argument) {
+
+                regionReportOuterMutation(ctx, "the argument passed by ref to '" +
+                    expression.callee + "'")
+            } else if (convention == "own" or convention == "move") and
+                regionIsOuterOwnedPlace(ctx, argument) {
+
+                regionReportOuterMutation(ctx, "the argument moved into '" +
+                    expression.callee + "'")
+            }
+        }
+        argumentIndex = argumentIndex + 1
+    }
+
+    if receiverKnown and not escaped and receiverLevel < ctx.allocLevel {
+        var mutates = builtinMutation
+        if not mutates and receiverClass >= 0 {
+            let convention = regionReceiverConvention(ctx, expression)
+            mutates = convention == "ref" or convention == "own" or
+                convention == "move"
+        }
+        if mutates {
+            if expression.literalValue == "this" {
+                regionReportOuterMutation(ctx, "'this'")
+            } else {
+                regionReportOuterMutation(ctx, "the receiver of '" +
+                    expression.callee + "'")
+            }
+        }
+    }
+}
+
+fun regionCheckExpression(ctx: RegionCheckContext,
+    expression: ParserExpressionNode, depth: Int) r: Void {
+
+    let kind = expression.kind
+    if kind == "None" or kind == "" or kind == "Literal" { return }
+    if depth > 200 { return }
+    if ctx.lexDepth == 0 {
+        // Nothing is region-bound outside every region; only nested closure
+        // bodies could open one, and closures cannot contain statements.
+        return
+    }
+    if kind == "Closure" {
+        // Parameters shadow outer names inside the body.
+        let saved = ctx.count
+        var parameterIndex = 0
+        while parameterIndex < expression.arguments.length() {
+            let parameterName = expression.arguments[parameterIndex].literalValue
+            if parameterName != "" { ctx.define(parameterName, "", 0) }
+            parameterIndex = parameterIndex + 1
+        }
+        var bodyIndex = 0
+        while bodyIndex < expression.operands.length() {
+            regionCheckExpression(ctx, expression.operands[bodyIndex],
+                depth + 1)
+            bodyIndex = bodyIndex + 1
+        }
+        ctx.count = saved
+        return
+    }
+    if kind == "Assignment" or kind == "MemberAssignment" or
+        kind == "IndexAssignment" {
+
+        regionCheckAssignment(ctx, expression, depth)
+        return
+    }
+    if kind == "ReturnExpr" {
+        if expression.operands.length() > 0 {
+            regionCheckExpression(ctx, expression.operands[0], depth + 1)
+            if ctx.returnsCopy == 0 and
+                regionLevelOf(ctx, expression.operands[0]) > 0 {
+                regionReportEscape(ctx, expression.operands[0],
+                    "is returned from the function")
+            }
+        }
+        return
+    }
+    if kind == "WhenExpression" {
+        let savedPattern = ctx.patternLevel
+        if expression.operands.length() > 0 {
+            regionCheckExpression(ctx, expression.operands[0], depth + 1)
+            let subjectLevel = regionLevelOf(ctx, expression.operands[0])
+            if subjectLevel > ctx.patternLevel {
+                ctx.patternLevel = subjectLevel
+            }
+        }
+        var armIndex = 0
+        while armIndex < expression.arguments.length() {
+            regionCheckExpression(ctx, expression.arguments[armIndex],
+                depth + 1)
+            armIndex = armIndex + 1
+        }
+        ctx.patternLevel = savedPattern
+        return
+    }
+    if kind == "Await" and ctx.allocLevel > 0 {
+        ctx.report("E_REGION_ESCAPE",
+            "await inside a region: other tasks would run with this region as their allocator and their values would be freed with it; await in an outside { } block or before the region")
+    }
+    var i = 0
+    while i < expression.operands.length() {
+        regionCheckExpression(ctx, expression.operands[i], depth + 1)
+        i = i + 1
+    }
+    i = 0
+    while i < expression.arguments.length() {
+        regionCheckExpression(ctx, expression.arguments[i], depth + 1)
+        i = i + 1
+    }
+    if kind == "Call" or kind == "MethodCall" {
+        regionCheckCall(ctx, expression)
+    } else if kind == "StructLiteral" {
+        regionCheckConstruction(ctx, expression)
+    }
+}
+
+fun regionCheckAssignment(ctx: RegionCheckContext,
+    expression: ParserExpressionNode, depth: Int) r: Void {
+
+    if expression.kind == "Assignment" {
+        if expression.operands.length() == 0 { return }
+        let value = expression.operands[0]
+        regionCheckExpression(ctx, value, depth + 1)
+        let valueLevel = regionLevelOf(ctx, value)
+        let name = expression.variableName
+        let index = ctx.lookup(name)
+        if index >= 0 {
+            if regionTypeIsCopy(ctx, ctx.types[index]) == 1 { return }
+            if valueLevel > ctx.lexLevels[index] {
+                regionReportEscape(ctx, value, "is assigned to '" + name +
+                    "', which outlives the region")
+                return
+            }
+            if ctx.lexLevels[index] < ctx.allocLevel {
+                var copyState = regionTypeIsCopy(ctx, ctx.types[index])
+                if copyState != 1 and ctx.types[index] == "" {
+                    copyState = regionTypeIsCopy(ctx, regionTypeOf(ctx, value))
+                }
+                if copyState != 1 {
+                    regionReportOuterMutation(ctx, "'" + name + "'")
+                    return
+                }
+            }
+            ctx.raiseValueLevel(index, valueLevel)
+            return
+        }
+        // Not a local: a field of the receiver or a global.
+        if valueLevel > 0 {
+            regionReportEscape(ctx, value, "is stored in '" + name +
+                "', a global or a field of the receiver, which outlives the region")
+            return
+        }
+        if ctx.allocLevel > 0 {
+            var isField = false
+            if ctx.ownerClassName != "" {
+                isField = regionFieldType(ctx, ctx.ownerClassName, name) != ""
+            }
+            if isField {
+                regionReportOuterMutation(ctx, "'this'")
+            } else if regionTypeIsCopy(ctx, regionTypeOf(ctx, value)) != 1 {
+                regionReportOuterMutation(ctx, "the global '" + name + "'")
+            }
+        }
+        return
+    }
+    if expression.operands.length() < 2 { return }
+    let target = expression.operands[0]
+    let value = expression.operands[1]
+    regionCheckExpression(ctx, value, depth + 1)
+    var placeLevel = 0
+    if target.kind == "MemberAccess" {
+        if target.operands.length() > 0 and target.literalValue == "" {
+            regionCheckExpression(ctx, target.operands[0], depth + 1)
+        }
+        placeLevel = regionReceiverLevelOf(ctx, target)
+    } else if target.operands.length() > 0 {
+        regionCheckExpression(ctx, target.operands[0], depth + 1)
+        if target.operands.length() > 1 {
+            regionCheckExpression(ctx, target.operands[1], depth + 1)
+        }
+        placeLevel = regionLevelOf(ctx, target.operands[0])
+    }
+    let valueLevel = regionLevelOf(ctx, value)
+    if valueLevel > placeLevel {
+        var how = "is stored in a field of an object that outlives the region"
+        if expression.kind == "IndexAssignment" {
+            how = "is stored in an element of a collection that outlives the region"
+        }
+        regionReportEscape(ctx, value, how)
+        return
+    }
+    if placeLevel < ctx.allocLevel {
+        if expression.kind == "IndexAssignment" {
+            regionReportOuterMutation(ctx, "the collection being written")
+        } else {
+            regionReportOuterMutation(ctx, "the object being written")
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Statements
+// ---------------------------------------------------------------------------
+
+fun regionDeclaredType(ctx: RegionCheckContext, statement: StatementNode,
+    initializer: ParserExpressionNode) r: String {
+
+    let declared = regionStripTypeDecoration(statement.variableType.typeName)
+    if declared != "" { return declared }
+    return regionStripTypeDecoration(regionTypeOf(ctx, initializer))
+}
+
+fun regionElementType(typeName: String) r: String {
+    let stripped = regionStripTypeDecoration(typeName)
+    let base = regionTypeBase(stripped)
+    if base == "Array" or base == "List" or base == "Vec" or
+        base == "SmallVec" or base == "Set" or base == "HashSet" {
+
+        return regionTypeArgument(stripped, 0)
+    }
+    if base == "Range" { return "Int" }
+    if base == "String" { return "Char" }
+    return ""
+}
+
+// A parallel_for body runs on other threads: a region-bound value read
+// there is handed to another thread.
+fun regionCheckParallelCaptures(ctx: RegionCheckContext, block: BlockNode,
+    depth: Int) r: Void {
+
+    if depth > 64 { return }
+    var i = 0
+    while i < block.statements.length() {
+        let statement = block.statements[i]
+        var level = regionCapturedLevel(ctx, statement.initializer, 0)
+        var nested = regionCapturedLevel(ctx, statement.expression, 0)
+        if nested > level { level = nested }
+        nested = regionCapturedLevel(ctx, statement.returnValue, 0)
+        if nested > level { level = nested }
+        nested = regionCapturedLevel(ctx, statement.condition, 0)
+        if nested > level { level = nested }
+        nested = regionCapturedLevel(ctx, statement.loopCondition, 0)
+        if nested > level { level = nested }
+        if level > 0 {
+            let savedLine = ctx.line
+            let savedColumn = ctx.column
+            if statement.line > 0 {
+                ctx.line = statement.line
+                ctx.column = statement.column
+            }
+            ctx.report("E_REGION_ESCAPE",
+                "region-bound value escapes its region: it is used inside a parallel_for body, which runs on other threads; copy it out with promote(...) in an outside { } block first")
+            ctx.line = savedLine
+            ctx.column = savedColumn
+        }
+        regionCheckParallelCaptures(ctx, statement.thenBranch, depth + 1)
+        regionCheckParallelCaptures(ctx, statement.elseBranch, depth + 1)
+        regionCheckParallelCaptures(ctx, statement.loopBody, depth + 1)
+        i = i + 1
+    }
+}
+
+fun regionCheckBlock(ctx: RegionCheckContext, block: BlockNode) r: Void {
+    let saved = ctx.count
+    var i = 0
+    while i < block.statements.length() {
+        regionCheckStatement(ctx, block.statements[i])
+        i = i + 1
+    }
+    ctx.count = saved
+}
+
+fun regionCheckStatement(ctx: RegionCheckContext, statement: StatementNode)
+    r: Void {
+
+    let kind = statement.kind
+    if statement.line > 0 {
+        ctx.line = statement.line
+        ctx.column = statement.column
+    }
+    if kind == "Region" {
+        ctx.regionsSeen = ctx.regionsSeen + 1
+        let savedAlloc = ctx.allocLevel
+        ctx.lexDepth = ctx.lexDepth + 1
+        ctx.allocLevel = ctx.lexDepth
+        regionCheckBlock(ctx, statement.thenBranch)
+        ctx.lexDepth = ctx.lexDepth - 1
+        ctx.allocLevel = savedAlloc
+        return
+    }
+    if kind == "Outside" {
+        let savedAlloc = ctx.allocLevel
+        if ctx.allocLevel > 0 { ctx.allocLevel = ctx.allocLevel - 1 }
+        regionCheckBlock(ctx, statement.thenBranch)
+        ctx.allocLevel = savedAlloc
+        return
+    }
+    if kind == "Let" or kind == "Var" or kind == "UiState" or
+        kind == "UiComputed" {
+
+        regionCheckExpression(ctx, statement.initializer, 0)
+        let typeName = regionDeclaredType(ctx, statement,
+            statement.initializer)
+        var level = 0
+        if regionTypeIsCopy(ctx, typeName) != 1 {
+            level = regionLevelOf(ctx, statement.initializer)
+        }
+        if statement.variableName != "_" {
+            ctx.define(statement.variableName, typeName, level)
+        }
+        return
+    }
+    if kind == "Return" {
+        regionCheckExpression(ctx, statement.returnValue, 0)
+        if ctx.lexDepth > 0 and ctx.returnsCopy == 0 and
+            regionLevelOf(ctx, statement.returnValue) > 0 {
+
+            regionReportEscape(ctx, statement.returnValue,
+                "is returned from the function")
+        }
+        return
+    }
+    if kind == "Throw" {
+        regionCheckExpression(ctx, statement.expression, 0)
+        if ctx.lexDepth > 0 and
+            regionLevelOf(ctx, statement.expression) > 0 {
+
+            regionReportEscape(ctx, statement.expression, "is thrown")
+        }
+        return
+    }
+    if kind == "If" {
+        regionCheckExpression(ctx, statement.condition, 0)
+        regionCheckBlock(ctx, statement.thenBranch)
+        regionCheckBlock(ctx, statement.elseBranch)
+        return
+    }
+    if kind == "IfLet" {
+        regionCheckExpression(ctx, statement.condition, 0)
+        let saved = ctx.count
+        let typeName = regionStripTypeDecoration(
+            regionTypeOf(ctx, statement.condition))
+        var level = 0
+        if regionTypeIsCopy(ctx, typeName) != 1 {
+            level = regionLevelOf(ctx, statement.condition)
+        }
+        ctx.define(statement.variableName, typeName, level)
+        regionCheckBlock(ctx, statement.thenBranch)
+        ctx.count = saved
+        regionCheckBlock(ctx, statement.elseBranch)
+        return
+    }
+    if kind == "While" {
+        // Two passes: a level raised late in the body is seen by an earlier
+        // use on the next iteration.
+        regionCheckExpression(ctx, statement.loopCondition, 0)
+        regionCheckBlock(ctx, statement.loopBody)
+        if ctx.lexDepth > 0 {
+            regionCheckExpression(ctx, statement.loopCondition, 0)
+            regionCheckBlock(ctx, statement.loopBody)
+        }
+        return
+    }
+    if kind == "ForIn" or kind == "ParallelFor" {
+        regionCheckExpression(ctx, statement.expression, 0)
+        let saved = ctx.count
+        let elementType = regionElementType(
+            regionTypeOf(ctx, statement.expression))
+        var level = 0
+        if kind == "ForIn" and regionTypeIsCopy(ctx, elementType) != 1 and
+            statement.expression.kind != "Range" {
+
+            level = regionLevelOf(ctx, statement.expression)
+        }
+        if kind == "ParallelFor" and ctx.lexDepth > 0 {
+            regionCheckParallelCaptures(ctx, statement.loopBody, 0)
+        }
+        var loopType = elementType
+        if kind == "ParallelFor" { loopType = "Int" }
+        ctx.define(statement.variableName, loopType, level)
+        let savedLexDepth = ctx.lexDepth
+        let savedAlloc = ctx.allocLevel
+        if kind == "ParallelFor" {
+            // The body is a separate function on another thread: it starts
+            // outside every region.
+            ctx.lexDepth = 0
+            ctx.allocLevel = 0
+        }
+        regionCheckBlock(ctx, statement.loopBody)
+        if kind == "ForIn" and ctx.lexDepth > 0 {
+            regionCheckBlock(ctx, statement.loopBody)
+        }
+        ctx.lexDepth = savedLexDepth
+        ctx.allocLevel = savedAlloc
+        ctx.count = saved
+        return
+    }
+    if kind == "TryCatch" {
+        regionCheckBlock(ctx, statement.thenBranch)
+        let saved = ctx.count
+        if statement.variableName != "" {
+            ctx.define(statement.variableName, "", 0)
+        }
+        regionCheckBlock(ctx, statement.elseBranch)
+        ctx.count = saved
+        return
+    }
+    if kind == "Assignment" {
+        // Top-level global initialiser, synthesised by the parser.
+        regionCheckExpression(ctx, statement.initializer, 0)
+        return
+    }
+    regionCheckExpression(ctx, statement.expression, 0)
+    regionCheckExpression(ctx, statement.condition, 0)
+    regionCheckBlock(ctx, statement.thenBranch)
+    regionCheckBlock(ctx, statement.elseBranch)
+    regionCheckBlock(ctx, statement.loopBody)
+}
+
+fun regionBlockHasRegion(block: BlockNode, depth: Int) r: Bool {
+    if depth > 200 { return true }
+    var i = 0
+    while i < block.statements.length() {
+        let statement = block.statements[i]
+        if statement.kind == "Region" { return true }
+        if regionBlockHasRegion(statement.thenBranch, depth + 1) {
+            return true
+        }
+        if regionBlockHasRegion(statement.elseBranch, depth + 1) {
+            return true
+        }
+        if regionBlockHasRegion(statement.loopBody, depth + 1) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fun regionCheckFunction(ctx: RegionCheckContext, function: FunctionNode,
+    ownerClassName: String) r: Void {
+
+    if function.isExtern { return }
+    // A function without a region block has nothing region-bound in it.
+    if not regionBlockHasRegion(function.body, 0) { return }
+    ctx.count = 0
+    ctx.lexDepth = 0
+    ctx.allocLevel = 0
+    ctx.ownerClassName = ""
+    if not function.isStatic { ctx.ownerClassName = ownerClassName }
+    var localName = function.name
+    if ownerClassName != "" { localName = ownerClassName + "." + function.name }
+    ctx.functionOwner = semanticCanonicalDeclaration(ctx.moduleName, localName)
+    ctx.line = function.line
+    ctx.column = function.column
+    ctx.patternLevel = 0
+    ctx.returnsCopy = 0
+    if regionTypeIsCopy(ctx, function.returnType.typeName) == 1 {
+        ctx.returnsCopy = 1
+    }
+    let returnBase = regionStripTypeDecoration(function.returnType.typeName)
+    if returnBase == "Void" or returnBase == "Unit" or returnBase == "()" {
+        ctx.returnsCopy = 1
+    }
+    var i = 0
+    while i < function.params.length() {
+        let paramNode = function.params[i]
+        ctx.define(paramNode.name,
+            regionStripTypeDecoration(paramNode.paramType.typeName), 0)
+        i = i + 1
+    }
+    regionCheckBlock(ctx, function.body)
+}
+
+fun regionCheckProgram(ctx: RegionCheckContext) r: Void {
+    var i = 0
+    while i < ctx.program.items.length() {
+        let item = ctx.program.items[i]
+        if item.itemType == "Function" {
+            regionCheckFunction(ctx, item.function, "")
+        } else if item.itemType == "Class" {
+            var methodIndex = 0
+            while methodIndex < item.classNode.methods.length() {
+                regionCheckFunction(ctx, item.classNode.methods[methodIndex],
+                    item.classNode.name)
+                methodIndex = methodIndex + 1
+            }
+        }
+        i = i + 1
+    }
+}
+
+// Entry point called from checkLexicalSemanticModule for every module that
+// is not on the temporary unmigrated list.
+fun checkRegionsModule(program: ProgramNode, moduleName: String, file: String,
+    registry: SemanticDeclarationRegistry) r: Array<SemanticDiagnostic> {
+
+    let ctx = RegionCheckContext.new(program, moduleName, file, registry)
+    regionCheckProgram(ctx)
+    return ctx.diagnostics
+}
+
+// Query for the ownership and borrow checkers: which bindings of this module
+// are region-allocated. Region-bound bindings are exempt from move, drop and
+// aliasing rules (design R2); every other binding follows them.
+fun resolveRegionBindings(program: ProgramNode, moduleName: String,
+    file: String, registry: SemanticDeclarationRegistry)
+    r: RegionBindingTable {
+
+    let ctx = RegionCheckContext.new(program, moduleName, file, registry)
+    regionCheckProgram(ctx)
+    return ctx.table
 }

@@ -181,12 +181,14 @@ bash -n \
     tests/misc_root_tests/seen_transitive_repr_c_aggregate_layout_contract.sh \
     tests/misc_root_tests/seen_repr_c_aggregate_array_push_contract.sh \
     tests/misc_root_tests/seen_class_destruction_accounting_contract.sh \
+    tests/misc_root_tests/seen_safety_region_contract.sh \
     tests/misc_root_tests/seen_option_free_layout_contract.sh \
     tests/misc_root_tests/seen_safety_mode_contract.sh \
     tests/misc_root_tests/seen_option_payload_width_contract.sh \
     tests/misc_root_tests/seen_result_string_unwrap_contract.sh \
     tests/misc_root_tests/seen_result_payload_pool_live_contract.sh \
     tests/misc_root_tests/seen_runtime_cstring_accounting.sh \
+    tests/misc_root_tests/seen_safety_syntax_contract.sh \
     tests/misc_root_tests/seen_unsigned_right_shift_contract.sh \
     tests/misc_root_tests/seen_negative_default_arguments_contract.sh \
     tests/misc_root_tests/seen_bundled_cuda_link.sh \
@@ -417,6 +419,7 @@ tests/misc_root_tests/seen_native_boundaries_ledger.sh
 tests/misc_root_tests/seen_native_inventory_gate.sh
 tests/misc_root_tests/seen_sync_contract.sh
 tests/misc_root_tests/seen_sync_native_abi.sh
+tests/misc_root_tests/seen_link_runtime_abi.sh
 tests/misc_root_tests/seen_executor_native_abi.sh
 tests/misc_root_tests/seen_ci_workflow_contract.sh
 tests/misc_root_tests/seen_ci_containment_contract.sh
