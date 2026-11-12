@@ -364,6 +364,8 @@ python3 -m py_compile \
     scripts/measure_release_artifact_manifest_coverage.py \
     tests/runner/test_release_artifact_manifest_unit.py
 python3 scripts/check_ci_workflows.py >/dev/null
+# FEL-3116: every @safe foreign declaration matches its C definition.
+python3 scripts/check_safe_foreign_declarations.py
 python3 tests/misc_root_tests/verification_log_retention_contract.py
 python3 tests/misc_root_tests/core_004e_crash_witness_contract.py
 python3 scripts/check_ci_containment.py \

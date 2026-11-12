@@ -12036,8 +12036,32 @@ typedef struct {
     int64_t arg;
 } SeenThreadArg;
 
+// FEL-3116: thread-local globals. Each module with unsynchronised mutable
+// globals registers one initializer from a process constructor; every thread
+// the runtime starts runs them before user code, so its copies start from the
+// globals' initializers. Registration happens before main, single-threaded.
+#define SEEN_THREAD_INITIALIZERS_MAX 4096
+static void (*seen_thread_initializers[SEEN_THREAD_INITIALIZERS_MAX])(void);
+static int64_t seen_thread_initializer_count = 0;
+
+void seen_register_thread_initializer(void (*initializer)(void)) {
+    if (!initializer) return;
+    if (seen_thread_initializer_count >= SEEN_THREAD_INITIALIZERS_MAX) {
+        fprintf(stderr, "seen: too many thread-local global initializers\n");
+        abort();
+    }
+    seen_thread_initializers[seen_thread_initializer_count++] = initializer;
+}
+
+void seen_run_thread_initializers(void) {
+    for (int64_t i = 0; i < seen_thread_initializer_count; i++) {
+        seen_thread_initializers[i]();
+    }
+}
+
 static void* seen_thread_runner(void* raw) {
     SeenThreadArg* a = (SeenThreadArg*)raw;
+    seen_run_thread_initializers();
     a->fn(a->arg);
     seen_runtime_free_budgeted(a, sizeof(SeenThreadArg));
     return NULL;
@@ -13584,6 +13608,7 @@ static void seen_pfor_run_chunk_v2(SeenPForArgsV2 *a) {
 }
 
 static void* seen_pfor_worker(void* arg) {
+    seen_run_thread_initializers();
     seen_pfor_run_chunk_v2((SeenPForArgsV2 *)arg);
     return NULL;
 }

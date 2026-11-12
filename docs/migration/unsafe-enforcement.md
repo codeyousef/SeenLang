@@ -62,10 +62,38 @@ Runtime counters (`memoryUsedBytes()`, `memoryPeakBytes()`,
 way in `memory.introspection`; import them instead of declaring the runtime
 symbols yourself.
 
+`scripts/check_safe_foreign_declarations.py` compares every `@safe`
+declaration bound to the Seen runtime with its C definition and fails when a
+pointer, or an integer the C side uses as an address or handle, hides behind a
+Seen integer.
+
 Do not mark a foreign function `@safe` if a wrong argument can break memory:
 functions that free or destroy a resource (a second call is a double free),
 take an address as an `Int`, or write through an argument. Give those a
 safe owner instead, such as a class whose `release()` frees exactly once.
+
+The owner pattern for a foreign resource:
+
+```seen
+extern "C" fun vkDestroyPipeline(device: Int, pipeline: Int, allocator: Int) r: Void
+
+class Pipeline {
+    var device: Int
+    var handle: Int
+    var live: Bool
+
+    // The only place the destroy function is called, and only once.
+    fun release() r: Void {
+        if not this.live { return }
+        this.live = false
+        unsafe { vkDestroyPipeline(this.device, this.handle, 0) }
+    }
+}
+```
+
+Keep the raw handle private to the binding module, give the class a
+`release()` (or, once drop elaboration lands, a drop) that destroys exactly
+once, and let game code hold the class instead of the handle.
 
 ## What needs `unsafe`
 
@@ -80,17 +108,39 @@ safe owner instead, such as a class whose `release()` frees exactly once.
 | Calling a foreign function that is not `@safe` | any `extern fun`, `extern "C" fun` or `@extern` declaration, including imported ones and `@cImport` bindings |
 | Calling an `unsafe fun` | `readRaw(p)` where `unsafe fun readRaw(...)` |
 | Taking a function value of either | `let f = getpid` for a plain `extern`; Seen function types carry no unsafe bit, so the value could otherwise be called from safe code |
-| Reading a mutable global of an unsynchronised type | `return counter` where `var counter: Int` |
-| Assigning a mutable global | `counter = 5` |
+| Using a shared mutable global whose resolved type is not a synchronised standard-library type | a `var` of a user class named `Mutex` |
+| Assigning a shared (synchronised-type) mutable global | `counter = AtomicInt.create(...)` |
 
-Global initializers are checked like any other code. They run once before
-`main`, so reading another mutable global inside one is allowed.
+Global initializers are checked like any other code.
 
-A mutable global of a synchronised type (`AtomicInt`, `AtomicBool`,
-`Atomic`, `Mutex`, `RwLock`, `Arc`, `BoundedChannel`, `AsyncQueue` and the
-other standard-library types whose sharing comes from internal
-synchronisation) can be read and used without `unsafe`; assigning the global
-itself still needs it. Prefer an immutable `let` global holding such a type.
+### Mutable globals are thread-local
+
+A `var` global of an ordinary type (numbers, strings, arrays, your classes)
+has one copy per thread. Reading and assigning it needs no `unsafe`, and no
+data race is possible: the main thread's copy starts from the initializer at
+program start, and every thread the runtime starts (workers, `parallel_for`,
+executors) runs the initializer for its own copy before your code. Changes a
+worker makes are invisible to other threads.
+
+```seen
+var requests: Int = 0              // per thread
+var scratch: Array<Int> = Array<Int>()
+
+fun handle() r: Void {
+    requests = requests + 1        // no unsafe: this thread's copy
+    scratch.push(requests)
+}
+```
+
+A `var` global of a synchronised standard-library type (`AtomicInt`,
+`AtomicBool`, `Atomic`, `Mutex`, `RwLock`, `Arc`, `BoundedChannel`,
+`AsyncQueue`, `AsyncWaitGroup`, `AsyncBarrier`, `AsyncIntReduction`) is shared
+by the whole process; use it for state threads must see together. Using it
+needs no `unsafe`, but replacing it (`counter = ...`) does, because other
+threads may hold the old value. Prefer a `let` global for shared state.
+
+Rust makes every access to a `static mut` unsafe; Seen gives each thread its
+own copy instead, so ordinary code never writes `unsafe` for a global.
 
 These stay safe, because they only inspect or produce a value: `ptr_is_null`,
 `sizeof`, `alignof`, `offsetof`, `str_to_cstr`, casts between integers and
@@ -158,10 +208,12 @@ with file, line and column. Work from the bindings outwards:
 
 ## Not enforced yet
 
-- Raw addresses carried as `Int` into foreign or standard-library functions
-  that dereference them. A `@safe` declaration whose `Int` parameter is
-  really an address is a false promise the compiler cannot detect; review
-  `@safe` declarations like `unsafe` blocks.
+- Raw addresses carried as `Int` into foreign functions whose C source is not
+  in this repository: the contract script can only compare declarations
+  bound to the Seen runtime; review other `@safe` declarations like `unsafe`
+  blocks.
+- A method call on a class-typed thread-local global borrows it; the borrow
+  checker must treat any call that may touch the same global as a conflict.
 - Indirect calls through a function value obtained inside an `unsafe` block
   and passed on: the value itself carries no unsafe bit.
 - There is no `unsafe` expression form, `unsafe trait` or `unsafe impl`

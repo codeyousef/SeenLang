@@ -12,6 +12,7 @@ import parser.real_parser.{ProgramNode, FunctionNode, ClassNode, BlockNode,
     StatementNode}
 import parser.real_parser.{ParserExpressionNode, TypeNode, AnnotationNode}
 import parser.real_parser.{ParamNode}
+import parser.real_parser.{seenGlobalIsThreadLocal}
 import simd.ir_types.{simdBuiltinLanes, simdMaskLanes,
     simdComparisonMaskName, simdIsComparisonOperator, simdConstructorLaneSupported,
     simdX86DotType, simdKnownTarget, simdArmBlockArity}
@@ -972,23 +973,38 @@ fun semanticCheckUnsafeValueUse(result: LexicalSemanticResult, name: String,
         }
         return
     }
+    // A mutable global of an unsynchronised type is thread-local (one copy
+    // per thread), so reading it cannot race. A shared global must really
+    // be one of the library's synchronised types.
     if kind == "Global" and detail.startsWith("V") and
         g_semanticGlobalInitializer == 0 and
+        semanticMutableGlobalIsShared(detail) and
         not semanticIsSynchronisedType(result.registry.typeIdentities[index]) {
-        semanticReportUnsafeOperation(result, "reading mutable global '" +
-            name + "', which is not a synchronised type,", file, line,
-            column)
+        semanticReportUnsafeOperation(result, "reading shared mutable global '" +
+            name + "', whose type is not a synchronised standard-library type,",
+            file, line, column)
     }
 }
 
+// The global is process-shared (its declared type is synchronised) rather
+// than thread-local.
+fun semanticMutableGlobalIsShared(detail: String) r: Bool {
+    return not seenGlobalIsThreadLocal(true, semanticGlobalEncodedType(detail))
+}
+
+// Replacing a shared global's handle races with every thread using it;
+// assigning a thread-local global only changes this thread's copy.
 fun semanticCheckMutableGlobalWrite(result: LexicalSemanticResult,
     name: String, bindings: ScopedBindings, moduleName: String,
     ownerType: String, file: String, line: Int, column: Int) r: Void {
 
-    if semanticMutableGlobalIndex(result, name, bindings, moduleName,
-        ownerType) >= 0 {
-        semanticReportUnsafeOperation(result, "assigning mutable global '" +
-            name + "'", file, line, column)
+    let index = semanticMutableGlobalIndex(result, name, bindings, moduleName,
+        ownerType)
+    if index >= 0 and semanticMutableGlobalIsShared(
+        result.registry.declarationDetails[index]) {
+        semanticReportUnsafeOperation(result,
+            "assigning shared mutable global '" + name + "'", file, line,
+            column)
     }
 }
 
