@@ -1260,8 +1260,17 @@ fun semNullBoxMember(result: LexicalSemanticResult, moduleName: String,
     return true
 }
 
-// `Node?` instead of the internal Option spelling.
+// `Node?` instead of the internal Option spelling or a module-qualified name.
 fun semNullShow(spelled: String) r: String {
+    let qualified = spelled.lastIndexOf("::")
+    if qualified >= 0 and spelled.indexOf("<", 0) < 0 {
+        return semNullShowPlain(spelled.substring(qualified + 2,
+            spelled.length()))
+    }
+    return semNullShowPlain(spelled)
+}
+
+fun semNullShowPlain(spelled: String) r: String {
     if semNullIsNullable(spelled) {
         var payload = semNullPayload(spelled)
         let dot = payload.lastIndexOf(".")
@@ -1976,8 +1985,11 @@ fun semNullAfterStatement(result: LexicalSemanticResult,
             r = r + 1
         }
         kept = rooted
-        // Binding the narrowed path itself moves it out of its place.
-        kept = semNullRemove(kept, semNullPathOf(statement.initializer))
+        // Binding a narrowed field path itself moves it out of its place.
+        let boundPath = semNullPathOf(statement.initializer)
+        if boundPath.indexOf(".", 0) >= 0 {
+            kept = semNullRemove(kept, boundPath)
+        }
         // A local's initializer can still end a field path (a mutating call).
         return semNullWithoutAssigned(result, moduleName, bindings, kept,
             statement)
