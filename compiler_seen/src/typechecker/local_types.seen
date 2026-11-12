@@ -1171,7 +1171,13 @@ fun localBuiltinMethodTypeUncached(env: LocalTypeEnv,
         return ""
     }
     if base == "StringBuilder" {
-        if methodName == "length" { return "Int" }
+        if methodName == "length" or methodName == "capacity" {
+            return "Int"
+        }
+        if methodName == "view" or methodName == "build" or
+            methodName == "toString" { return "String" }
+        if methodName == "isEmpty" { return "Bool" }
+        if methodName == "appendLine" { return "Void" }
         if methodName == "append" or methodName == "appendChar" or
             methodName == "appendInt" or methodName == "appendFloat" or
             methodName == "clear" { return "Void" }
@@ -2150,8 +2156,9 @@ fun localBeginFunction(env: LocalTypeEnv, function: FunctionNode,
         // names a type, as the lexical check does.
         let separator = function.name.indexOf("_", 0)
         if separator > 0 {
+            let receiverName = function.name.substring(0, separator)
             let receiver = env.registry.resolveTypeBase(env.moduleName,
-                function.name.substring(0, separator))
+                receiverName)
             if receiver != "" {
                 if semanticIsBuiltinType(receiver) or
                     semanticBuiltinGenericArity(receiver) >= 0 {
@@ -2159,6 +2166,34 @@ fun localBeginFunction(env: LocalTypeEnv, function: FunctionNode,
                 } else {
                     thisType = localThisType(env, receiver)
                     classOwner = receiver
+                }
+                // The receiver's written type arguments (`fun Box<User>.f()`,
+                // `fun Box<T>.f()`), recorded by the parser as
+                // receiver_type_argument decorators: concrete names are
+                // those types, the others the function's own parameters.
+                var arguments = ""
+                var count = 0
+                var d = 0
+                while d < function.decorators.length() {
+                    let decorator = function.decorators[d]
+                    if decorator.name == "receiver_type_argument" and
+                        decorator.arguments.length() > 0 {
+                        if count > 0 { arguments = arguments + "," }
+                        arguments = arguments + decorator.arguments[0]
+                        count = count + 1
+                    }
+                    d = d + 1
+                }
+                let expected = semanticBuiltinGenericArity(receiverName)
+                var arity = expected
+                if arity < 0 {
+                    arity = localGenericNames(env, receiver).length()
+                }
+                if count > 0 and count == arity {
+                    let written = localResolveSpelling(env,
+                        receiverName + "<" + arguments + ">", false,
+                        env.moduleName, functionOwner, "")
+                    if written != "" { thisType = written }
                 }
             }
         }
