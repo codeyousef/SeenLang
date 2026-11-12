@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# FEL-3123: StringBuilder.view() over the contiguous builder buffer. The view
+# reads the bytes in place, and the reference check rejects mutating the
+# builder while a view of it is live (E_BORROW_CONFLICT; the check comes from
+# safety/borrow and safety/values, so the negative case needs a compiler that
+# includes them).
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
+CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
+SCOPE=seen-builder-view-contract
+
+if [ "${SEEN_CAPPED_REGRESSION_ACTIVE:-0}" != "1" ]; then
+    exec bash "$CAPPED_ENTRY" "$SCOPE" --compiler "$COMPILER" -- \
+        bash "$0" "$@"
+fi
+
+COMPILER="${SEEN_CAPPED_REGRESSION_COMPILER:-$COMPILER}"
+bash "$CAPPED_ENTRY" --verify-active "$SCOPE" --compiler "$COMPILER"
+ATTESTED_SEEN="${SEEN_ATTESTED_COMPILER_RUNNER:?}"
+FIXTURES="$ROOT_DIR/tests/fixtures/fel-3123-builder-view"
+WORK_DIR="$(mktemp -d "$SEEN_ARTIFACT_ROOT/builder-view.XXXXXX")"
+cleanup() {
+    local status=$?
+    if [ "$status" -eq 0 ] && [ -z "${SEEN_KEEP_TMP:-}" ]; then
+        case "$WORK_DIR" in
+            "$SEEN_ARTIFACT_ROOT"/builder-view.*)
+                [ -d "$WORK_DIR" ] && [ ! -L "$WORK_DIR" ] && rm -rf -- "$WORK_DIR" ;;
+            *) status=1 ;;
+        esac
+    else
+        echo "Preserved builder view artifacts: $WORK_DIR" >&2
+    fi
+    exit "$status"
+}
+trap cleanup EXIT
+fail() { echo "FAIL: FEL-3123 builder view: $*" >&2; exit 1; }
+
+seen() {
+    timeout --foreground --kill-after=10s 600s \
+        bash "$ATTESTED_SEEN" "$COMPILER" "$@"
+}
+
+# 1. A view reads the bytes in place, before and after growth and reuse,
+#    in the fast build and under ASan/UBSan.
+for flags in "--fast" "--fast --sanitize address" "--fast --sanitize undefined"; do
+    label=$(printf '%s' "$flags" | tr -c 'a-z' '_')
+    binary="$WORK_DIR/view_reads$label"
+    # shellcheck disable=SC2086
+    seen compile "$FIXTURES/happy/view_reads.seen" "$binary" $flags --no-cache \
+        >"$WORK_DIR/compile$label.log" 2>&1 ||
+        { tail -n 30 "$WORK_DIR/compile$label.log" >&2; fail "view_reads did not compile ($flags)"; }
+    ASAN_OPTIONS=detect_leaks=0 timeout --foreground --kill-after=5s 120s "$binary" \
+        >"$WORK_DIR/run$label.log" 2>&1 ||
+        { tail -n 30 "$WORK_DIR/run$label.log" >&2; fail "view_reads failed at run time ($flags)"; }
+    grep -Fxq "PASS: StringBuilder.view() reads the builder's bytes in place" \
+        "$WORK_DIR/run$label.log" || fail "view_reads did not pass ($flags)"
+done
+
+# 2. Mutating the builder while a view is live is rejected.
+log="$WORK_DIR/mutate_while_view_live.log"
+if seen check "$FIXTURES/invalid/mutate_while_view_live.seen" >"$log" 2>&1; then
+    fail "mutate_while_view_live was accepted"
+fi
+grep -Fq E_BORROW_CONFLICT "$log" ||
+    { tail -n 30 "$log" >&2; fail "mutate_while_view_live was rejected without E_BORROW_CONFLICT"; }
+
+echo "PASS: StringBuilder.view() reads in place; mutation under a live view is rejected"
