@@ -5314,6 +5314,16 @@ int64_t StringBuilder_append(void* s, SeenString str) {
     return 0;
 }
 
+// StringBuilder.view(): the builder's text without keeping it. This
+// parts-based builder has no contiguous buffer to point into, so a view is
+// a new string (a counted heap string in rc mode, released like any other
+// temporary). The contiguous builder (branch safety/perf) returns a real
+// non-owning view marked SEEN_STRING_VIEW_HEADER instead.
+SeenString StringBuilder_toString(void* s);
+SeenString StringBuilder_view(void* s) {
+    return StringBuilder_toString(s);
+}
+
 // Convert StringBuilder to string
 SeenString StringBuilder_toString(void* s) {
     StringBuilder* sb = (StringBuilder*)s;
