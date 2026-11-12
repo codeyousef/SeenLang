@@ -79,6 +79,7 @@ POSITIVE=(
     "self-assignment|$ROOT_DIR/tests/memory/test_self_assignment.seen|PASS: writing a place back into itself keeps the object"
     "owned-receiver|$ROOT_DIR/tests/memory/test_owned_receiver_drop.seen|PASS: methods that consume their receiver own it; callers give it up"
     "link-tree|$ROOT_DIR/tests/memory/test_link_tree.seen|PASS"
+    "explicit-free|$ROOT_DIR/tests/memory/test_explicit_free_consumes.seen|PASS: explicit frees consume the owner; drop frees what is left"
     "borrowed-result|$ROOT_DIR/tests/memory/test_borrowed_result_rooted.seen|PASS: borrowed results are never dropped by the caller"
     "array-relocation|$ROOT_DIR/tests/memory/test_array_relocation.seen|PASS: Array insert, remove, swap, truncate, reserve, clear and drain keep every element exactly once"
     "generic-conventions|$ROOT_DIR/tests/codegen/test_generic_param_conventions.seen|PASS: convention words on generic parameters are not part of the type"
@@ -224,5 +225,16 @@ for fixture in free_borrow_parameter free_field free_borrow_binding; do
     [ "$count" -eq 1 ] ||
         fail "$fixture reported E_DROP_NOT_OWNER $count times (see $log)"
 done
+
+# An explicit free (x.free(), or a method that frees its receiver) consumes
+# the owner: a later use is E_OWNERSHIP_USE_AFTER_MOVE.
+uaf_log="$WORK_DIR/invalid-use_after_free.log"
+if run_compiler compile "$FIXTURES/invalid/use_after_free.seen" \
+    "$WORK_DIR/invalid-use_after_free" --fast "${COMMON_FLAGS[@]}" \
+    >"$uaf_log" 2>&1; then
+    fail "use_after_free was accepted"
+fi
+[ "$(grep -c 'E_OWNERSHIP_USE_AFTER_MOVE' "$uaf_log" || true)" -eq 2 ] ||
+    fail "use_after_free did not report both uses after free (see $uaf_log)"
 
 echo "PASS: automatic drop contract (locals, fields, arrays, exits, moves, temporaries, own parameters, order, E_DROP_NOT_OWNER)"
