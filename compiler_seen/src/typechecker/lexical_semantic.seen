@@ -12,6 +12,7 @@ import parser.real_parser.{ProgramNode, FunctionNode, ClassNode, BlockNode,
     StatementNode}
 import parser.real_parser.{ParserExpressionNode, TypeNode, AnnotationNode}
 import parser.real_parser.{ParamNode}
+import parser.real_parser.{getUiCallArgName}
 import simd.ir_types.{simdBuiltinLanes, simdMaskLanes,
     simdComparisonMaskName, simdIsComparisonOperator, simdConstructorLaneSupported,
     simdX86DotType, simdKnownTarget, simdArmBlockArity}
@@ -2491,6 +2492,126 @@ fun semanticScanUnsafeSubtree(result: LexicalSemanticResult,
     }
 }
 
+fun semanticConstructionFieldIsOptional(registry: SemanticDeclarationRegistry,
+    classCanonical: String, fieldName: String, typeSpelling: String) r: Bool {
+
+    if typeSpelling.endsWith("?") or typeSpelling.startsWith("Option<") {
+        return true
+    }
+    return registry.findCanonical(classCanonical + ".__seen_default_" +
+        fieldName) >= 0
+}
+
+fun semanticNameListContains(names: Array<String>, name: String) r: Bool {
+    var i = 0
+    while i < names.length() {
+        if names[i] == name { return true }
+        i = i + 1
+    }
+    return false
+}
+
+// Construction of a class or struct, `Point{x: 1.0}` or `Point(1.0, y: 2.0)`:
+// named arguments must name fields, positional ones come first and fit, and
+// every field that is neither nullable nor defaulted must be given. The
+// missing-field rule applies to every class in a migrated module and to
+// every class declared with a header (new syntax, no legacy users).
+fun semanticCheckConstruction(result: LexicalSemanticResult,
+    expression: ParserExpressionNode, moduleName: String, file: String,
+    line: Int, column: Int) r: Void {
+
+    var typeName = expression.callee
+    let isLiteral = expression.kind == "StructLiteral"
+    if isLiteral {
+        typeName = expression.literalType
+    }
+    if typeName == "" or typeName.startsWith("__") { return }
+    let genericStart = typeName.indexOf("<", 0)
+    if genericStart > 0 {
+        typeName = typeName.substring(0, genericStart)
+    }
+    let classIndex = result.registry.lookupIndex(moduleName, typeName)
+    if classIndex < 0 or classIndex >= result.registry.kinds.length() { return }
+    let classKind = result.registry.kinds[classIndex]
+    if classKind != "Class" and classKind != "Struct" { return }
+    let classCanonical = result.registry.canonicalNames[classIndex]
+
+    let fieldNames = Array<String>()
+    let fieldTypes = Array<String>()
+    var fi = 0
+    while fi < result.registry.lifecycleFieldOwners.length() {
+        if result.registry.lifecycleFieldOwners[fi] == classCanonical {
+            // Inherited fields are laid out by the parent; not checked here.
+            if result.registry.lifecycleFieldNames[fi] == "@parent" { return }
+            fieldNames.push(result.registry.lifecycleFieldNames[fi])
+            fieldTypes.push(result.registry.lifecycleFieldTypeNames[fi])
+        }
+        fi = fi + 1
+    }
+    let strictFields = moduleSafetyLevel(moduleName) == safetyLevelStrict() or
+        result.registry.hasDecorator(classCanonical, "primary_constructor")
+
+    let given = Array<String>()
+    var sawNamed = false
+    var ai = 0
+    while ai < expression.arguments.length() {
+        var argName = ""
+        if isLiteral {
+            argName = expression.arguments[ai].variableName
+        } else {
+            argName = getUiCallArgName(expression, ai)
+        }
+        if argName == "" {
+            if sawNamed {
+                result.addError("E_CONSTRUCTOR_ARGUMENT",
+                    "positional argument after a named one in '" + typeName +
+                    "(...)'; put positional arguments first", file, line, column)
+                return
+            }
+            if ai >= fieldNames.length() {
+                result.addError("E_CONSTRUCTOR_ARGUMENT", "'" + typeName +
+                    "' has " + fieldNames.length().toString() +
+                    " fields but the call passes more arguments; remove the extra ones",
+                    file, line, column)
+                return
+            }
+            given.push(fieldNames[ai])
+        } else {
+            sawNamed = not isLiteral
+            if not semanticNameListContains(fieldNames, argName) {
+                if strictFields or not isLiteral {
+                    result.addError("E_UNKNOWN_FIELD", "'" + typeName +
+                        "' has no field '" + argName + "'", file, line, column)
+                }
+            } else if semanticNameListContains(given, argName) {
+                result.addError("E_DUPLICATE_ARGUMENT", "field '" + argName +
+                    "' of '" + typeName + "' is given twice", file, line,
+                    column)
+            } else {
+                given.push(argName)
+            }
+        }
+        ai = ai + 1
+    }
+    if not strictFields { return }
+    fi = 0
+    while fi < fieldNames.length() {
+        let fieldName = fieldNames[fi]
+        if not semanticNameListContains(given, fieldName) and
+            not semanticConstructionFieldIsOptional(result.registry,
+                classCanonical, fieldName, fieldTypes[fi]) {
+            let lb = "{"
+            result.addError("E_MISSING_FIELD", "'" + typeName +
+                "' needs a value for field '" + fieldName +
+                "', which has no default; pass it (" + typeName + "(..., " +
+                fieldName + ": value) or " + typeName + lb + fieldName +
+                ": value}) or give the field a default in the class",
+                file, line, column)
+        }
+        fi = fi + 1
+    }
+}
+
 fun semanticCheckExpression(result: LexicalSemanticResult,
     expression: ParserExpressionNode, bindings: ScopedBindings,
     moduleName: String, file: String, line: Int, column: Int,
@@ -2519,6 +2640,10 @@ fun semanticCheckExpression(result: LexicalSemanticResult,
     if g_semanticSafetyChecks == 1 {
         semNullCheckExpression(result, expression, bindings, moduleName, file,
             line, column)
+    }
+    if expression.kind == "Call" or expression.kind == "StructLiteral" {
+        semanticCheckConstruction(result, expression, moduleName, file, line,
+            column)
     }
     // A static factory receiver is a type application even when its result
     // binding has no explicit annotation. Reuse declaration-bound validation.

@@ -4278,6 +4278,24 @@ class RealParser {
         defaultType.typeName = field.paramType.typeName
         defaultType.isNullable = field.paramType.isNullable
         this.lastFunction.returnType = defaultType
+        // Every earlier field is a parameter, so a default may read them:
+        // class R(let w: Int, let area: Int = w * w)
+        var earlierIndex = 0
+        while earlierIndex < classNode.fields.length() - 1 {
+            let earlier = classNode.fields[earlierIndex]
+            if not earlier.name.startsWith("@") {
+                let earlierParam = ParamNode.new()
+                earlierParam.name = earlier.name
+                let earlierType = TypeNode.new()
+                earlierType.typeName = earlier.paramType.typeName
+                earlierType.isNullable = earlier.paramType.isNullable
+                earlierParam.paramType = earlierType
+                earlierParam.line = earlier.line
+                earlierParam.column = earlier.column
+                this.lastFunction.params.push(earlierParam)
+            }
+            earlierIndex = earlierIndex + 1
+        }
         if declarationOnly {
             let defaultStmt = StatementNode.new()
             defaultStmt.line = field.line
@@ -4338,6 +4356,7 @@ class RealParser {
             }
         }
         consume(SeenTokenType.RightParen, "Expected ')' after class header")
+        classNode.decorators.push(AnnotationNode.new("primary_constructor"))
         return true
     }
 
@@ -5708,6 +5727,7 @@ class RealParser {
         }
         // Expression statement
         parseExpressionStatementField()
+        hoistCompoundAssignmentTemps()
         if expandStatementArrayBuilder() { return }
         this.currentBlock.statements.push(this.lastStatement)
     }
@@ -6678,6 +6698,7 @@ class RealParser {
         binaryExpr.operands.push(target)
         binaryExpr.operands.push(value)
         let assign = ParserExpressionNode.new()
+        assign.operator = "compound"
         if target.kind == "MemberAccess" {
             assign.kind = "MemberAssignment"
             assign.operands.push(target)
@@ -6691,9 +6712,83 @@ class RealParser {
             return assign
         }
         assign.kind = "Assignment"
+        assign.operator = ""
         assign.variableName = getVariableExprName(target)
         assign.operands.push(binaryExpr)
         return assign
+    }
+
+    // Evaluate side effects in a compound-assignment target once: a call in
+    // the receiver chain and a non-trivial index are bound to `let`
+    // temporaries before the statement. The target node is shared by the
+    // read and the write, so rewriting it in place updates both. Field
+    // reads and element places themselves are not copied.
+    fun stabilizeCompoundTargetInto(node: ParserExpressionNode, line: Int,
+        column: Int) r: Void {
+
+        if node.kind == "MemberAccess" {
+            if node.literalValue == "" and node.operands.length() > 0 {
+                stabilizeCompoundTargetInto(node.operands[0], line, column)
+            }
+            return
+        }
+        if node.kind == "IndexAccess" {
+            if node.operands.length() > 1 {
+                stabilizeCompoundTargetInto(node.operands[0], line, column)
+                let indexNode = node.operands[1]
+                if indexNode.kind != "VarExpr" and indexNode.kind != "Literal" {
+                    hoistCompoundOperandInto(indexNode, line, column)
+                }
+            }
+            return
+        }
+        if node.kind == "VarExpr" or node.kind == "Literal" {
+            return
+        }
+        hoistCompoundOperandInto(node, line, column)
+    }
+
+    fun hoistCompoundOperandInto(node: ParserExpressionNode, line: Int,
+        column: Int) r: Void {
+
+        g_arrayBuilderTempId = g_arrayBuilderTempId + 1
+        let tempName = "__seen_target_" + g_arrayBuilderTempId.toString()
+        let original = ParserExpressionNode.new()
+        original.kind = node.kind
+        original.operator = node.operator
+        original.literalValue = node.literalValue
+        original.literalType = node.literalType
+        original.variableName = node.variableName
+        original.callee = node.callee
+        original.operands = node.operands
+        original.arguments = node.arguments
+        let tempStmt = StatementNode.new()
+        tempStmt.kind = "Let"
+        tempStmt.variableName = tempName
+        tempStmt.initializer = original
+        tempStmt.line = line
+        tempStmt.column = column
+        this.currentBlock.statements.push(tempStmt)
+        node.kind = "VarExpr"
+        node.operator = ""
+        node.literalValue = ""
+        node.literalType = ""
+        node.variableName = tempName
+        node.callee = ""
+        node.operands = Array<ParserExpressionNode>()
+        node.arguments = Array<ParserExpressionNode>()
+    }
+
+    fun hoistCompoundAssignmentTemps() r: Void {
+        let assignExpr = this.lastStatement.expression
+        if assignExpr.operator != "compound" {
+            return
+        }
+        assignExpr.operator = ""
+        if assignExpr.operands.length() > 0 {
+            stabilizeCompoundTargetInto(assignExpr.operands[0],
+                this.lastStatement.line, this.lastStatement.column)
+        }
     }
 
     fun parseAssignment() r: ParserExpressionNode {

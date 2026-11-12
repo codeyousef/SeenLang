@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Concise syntax: primary-constructor class headers with field defaults,
-# single-expression functions, and the sized Array<T>(n) { i -> ... } builder.
+# single-expression functions, the sized Array<T>(n) { i -> ... } builder,
+# named constructor arguments and required-field checks.
 set -euo pipefail
 
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
@@ -82,7 +83,12 @@ methods 12 14 25"
 
 expect_output cross_module en "cross local 5 6 remote 1 6"
 
-expect_output arabic_concise ar "arabic 11 5 42 16 33"
+expect_output named_and_derived en "rect 3 9 r3x3 10 4 1 r4x4 12 r2x6 25
+opts 3 1 30 3 7
+tagged 7
+once 2 102 -5"
+
+expect_output arabic_concise ar "arabic 11 5 42 16 33 6"
 
 check_rejected() {
     local fixture=$1 code=$2
@@ -105,5 +111,13 @@ check_rejected builder_no_index E_ARRAY_BUILDER_INDEX
 check_rejected builder_no_value E_ARRAY_BUILDER_VALUE
 check_rejected builder_two_sizes E_ARRAY_BUILDER_SIZE
 check_rejected duplicate_field E_DUPLICATE_FIELD
+check_rejected missing_field_literal E_MISSING_FIELD
+check_rejected missing_field_positional E_MISSING_FIELD
+check_rejected missing_field_cross_module E_MISSING_FIELD
+check_rejected unknown_named_argument E_UNKNOWN_FIELD
+check_rejected positional_after_named E_CONSTRUCTOR_ARGUMENT
+check_rejected too_many_arguments E_CONSTRUCTOR_ARGUMENT
+check_rejected duplicate_named_argument E_DUPLICATE_ARGUMENT
+check_rejected default_reads_later_field E_BINDING_UNKNOWN
 
 echo "PASS: concise class headers, field defaults, expression bodies and array builders"

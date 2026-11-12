@@ -20,8 +20,13 @@ Foundations**.
   `var hits: Int = 0`. A default is evaluated in the declaring module, each
   time an object is built without that field. Construction stays
   `Point{x: 1.0, y: 2.0}`; positional `Point(1.0, 2.0)` fills fields in order
-  and leaves trailing fields to their defaults (`Config("svc")`). Declaring a
-  field in both header and body is `E_DUPLICATE_FIELD`.
+  and leaves trailing fields to their defaults (`Config("svc")`), and named
+  arguments may follow (`Rect(4, area: 1)`, `Rect(h: 6, w: 2)`). A default
+  may read earlier fields (`class Rect(let w: Int, let h: Int = w)`).
+  Leaving out a field that has no default and is not nullable is
+  `E_MISSING_FIELD`; unknown, repeated or misplaced constructor arguments are
+  `E_UNKNOWN_FIELD`, `E_DUPLICATE_ARGUMENT` and `E_CONSTRUCTOR_ARGUMENT`.
+  Declaring a field in both header and body is `E_DUPLICATE_FIELD`.
 - Sized array builder `Array<T>(n) { i -> element }`, like Kotlin's
   `List(n) { ... }`: allocates the array once with capacity `n` and fills it in
   a loop, evaluating `n` once. The block may hold statements before the
@@ -766,7 +771,8 @@ Foundations**.
 - A struct literal that leaves out fields no longer exposes stale memory in
   them; the omitted fields start zeroed.
 - Compound assignment to a field or element (`p.y += 1`, `a[i] -= 2`,
-  `flags |= 4` on a field) silently did nothing; it now updates the target.
+  `flags |= 4` on a field) silently did nothing; it now updates the target,
+  evaluating calls and indices in the target once.
 - Struct literals of types named in scripts without letter case (Arabic,
   Chinese, Japanese, ...), such as `نقطة{x: 2, y: 3}`, are recognised.
 
