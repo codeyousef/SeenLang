@@ -147,6 +147,49 @@ TEST_NEW(_str_str, SeenHashMapStrStr, SeenString, SeenString)
 TEST_NEW(_int_str, SeenHashMapIntStr, int64_t, SeenString)
 #undef TEST_NEW
 
+/* Region rollback keeps speculative bump storage alive until the scope exits.
+ * It must never publish a partial map, or leak that storage past the scope. */
+#define TEST_REGION_NEW(SUFFIX, TYPE, KEY, VALUE)                            \
+static void test_region_new##SUFFIX(void) {                                 \
+    int64_t before = seen_memory_used_bytes();                              \
+    int64_t previous_limit = seen_memory_limit_bytes();                      \
+    void* region = seen_region_scope_enter(4096, 0);                         \
+    TYPE* map = take_map_result(HashMap_tryWithCapacity##SUFFIX(33));         \
+    assert(seen_region_owns(map) && seen_region_owns(map->keys));             \
+    assert(seen_region_owns(map->values) && seen_region_owns(map->states));   \
+    assert(map->capacity == 64 && map->length == 0);                         \
+    HashMap_free##SUFFIX(map);                                              \
+    seen_region_scope_exit(region);                                         \
+    assert(seen_memory_used_bytes() == before);                             \
+    for (int stage = 0; stage < 3; ++stage) {                              \
+        region = seen_region_scope_enter(4096, 0);                          \
+        int64_t used = seen_region_scope_used(region);                       \
+        int64_t room = 8192;                                               \
+        if (stage > 0) room += 262144 * (int64_t)sizeof(KEY);               \
+        if (stage > 1) room += 262144 * (int64_t)sizeof(VALUE);             \
+        seen_memory_set_limit_bytes(committed() + room);                    \
+        int64_t failed = HashMap_tryWithCapacity##SUFFIX(262144);            \
+        seen_memory_set_limit_bytes(previous_limit);                        \
+        release_result(failed, false);                                     \
+        /* Header and any successful speculative buffers remain regional. */ \
+        assert(seen_region_scope_used(region) > used);                      \
+        seen_region_scope_exit(region);                                    \
+        assert(seen_memory_used_bytes() == before);                         \
+    }                                                                       \
+    region = seen_region_scope_enter(4096, 0);                              \
+    map = take_map_result(HashMap_tryWithCapacity##SUFFIX(4096));             \
+    assert(map->capacity == 4096 && map->length == 0);                       \
+    assert(seen_region_owns(map->states));                                  \
+    HashMap_free##SUFFIX(map);                                              \
+    seen_region_scope_exit(region);                                         \
+    assert(seen_memory_used_bytes() == before);                             \
+}
+TEST_REGION_NEW(, SeenHashMap, int64_t, int64_t)
+TEST_REGION_NEW(_str, SeenHashMapStr, SeenString, int64_t)
+TEST_REGION_NEW(_str_str, SeenHashMapStrStr, SeenString, SeenString)
+TEST_REGION_NEW(_int_str, SeenHashMapIntStr, int64_t, SeenString)
+#undef TEST_REGION_NEW
+
 static int64_t dropped_sum;
 static void drop_value(int64_t value) { dropped_sum += value; }
 static void test_owned_values(void) {
@@ -258,6 +301,8 @@ int main(void) {
     seen_string_rc_enable();
     test(); test_str(); test_str_str(); test_int_str();
     test_new(); test_new_str(); test_new_str_str(); test_new_int_str();
+    test_region_new(); test_region_new_str();
+    test_region_new_str_str(); test_region_new_int_str();
     test_owned_values(); test_vec_owned_failure(); test_vec_strings(); test_regions_and_views();
     puts("PASS: native Map four-layout allocation rollback and Map/Vec String ownership");
     return 0;
