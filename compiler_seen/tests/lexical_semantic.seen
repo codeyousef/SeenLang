@@ -1676,6 +1676,17 @@ fun testDeclaredOptionLiteralNullIdentity() r: Void {
         "an explicit declared Option literal retains its nominal identity")
     semanticExpect(not semNullIsNullable(identity),
         "constructing a declared Option does not produce a possibly-null object")
+    // A function preceding its Option declaration starts with an unresolved
+    // spelling; late call reads must still produce the declared wrapper.
+    let lateRegistry = SemanticDeclarationRegistry.new()
+    let early = semanticFunctionProgram("snapshot", "Int", "Option<Int>")
+    early.items.push(program.items[0])
+    let late = collectLexicalSemanticModule(early, "late", "late.seen", lateRegistry)
+    let call = ParserExpressionNode.new()
+    call.kind = "Call"
+    call.callee = "snapshot"
+    semanticExpect(semNullTypeOf(late, call, bindings, "late") == "late::Option<Int>",
+        "a signature collected before its wrapper must resolve in its declaring module")
     let defined = bindings.define("optional", "Int?", false, "wrapper.seen", 1, 1)
     semanticExpect(defined and semNullIsNullable(semNullTypeOf(collected,
         semanticVariable("optional"), bindings, "wrapper")),

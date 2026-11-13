@@ -1090,6 +1090,7 @@ var g_semInferredNames: Array<String> = Array<String>()
 var g_semInferredTypes: Array<String> = Array<String>()
 var g_semReturnSpelled: String = ""
 var g_semSigNames: Array<String> = Array<String>()
+var g_semSigModules: Array<String> = Array<String>()
 var g_semSigParams: Array<String> = Array<String>()
 var g_semSigReturns: Array<String> = Array<String>()
 var g_semSigRawParams: Array<String> = Array<String>()
@@ -1219,6 +1220,7 @@ fun semNullRecordSignature(registry: SemanticDeclarationRegistry,
     g_semSigRawParams.push(rawParams)
     g_semSigReceiverMutates.push(mutates)
     g_semSigNames.push(canonical)
+    g_semSigModules.push(moduleName)
     g_semSigParams.push(params)
     g_semSigReturns.push(semNullDeclaredWrapperSpelling(registry, moduleName,
         semanticLifecycleTypeNodeSpelling(function.returnType)))
@@ -1543,6 +1545,16 @@ fun semNullMethodSignature(result: LexicalSemanticResult, moduleName: String,
         result.registry.findCanonical(owner + "." + method))
 }
 
+// Signatures are collected before later declarations/imports may exist.
+// Resolve wrapper identity in its declaring module when the signature is read.
+fun semNullSignatureReturnSpelled(result: LexicalSemanticResult,
+    signature: Int) r: String {
+    if signature < 0 or signature >= g_semSigReturns.length() or
+        signature >= g_semSigModules.length() { return "" }
+    return semNullDeclaredWrapperSpelling(result.registry,
+        g_semSigModules[signature], g_semSigReturns[signature])
+}
+
 // Static type of an expression as far as null safety needs it: "null" for
 // the literal, "" when unknown.
 fun semNullTypeOf(result: LexicalSemanticResult,
@@ -1580,20 +1592,20 @@ fun semNullTypeOf(result: LexicalSemanticResult,
             }
             let signature = semNullMethodSignature(result, moduleName,
                 receiver, method)
-            if signature >= 0 { return g_semSigReturns[signature] }
+            if signature >= 0 { return semNullSignatureReturnSpelled(result, signature) }
             return ""
         }
         if expression.literalValue != "" {
             let staticSignature = semNullMethodSignature(result, moduleName,
                 expression.literalValue, method)
-            if staticSignature >= 0 { return g_semSigReturns[staticSignature] }
+            if staticSignature >= 0 { return semNullSignatureReturnSpelled(result, staticSignature) }
         }
         return ""
     }
     if kind == "Call" {
         let signature = semNullCallSignature(result, moduleName,
             expression.callee)
-        if signature >= 0 { return g_semSigReturns[signature] }
+        if signature >= 0 { return semNullSignatureReturnSpelled(result, signature) }
         return ""
     }
     if kind == "StructLiteral" {
