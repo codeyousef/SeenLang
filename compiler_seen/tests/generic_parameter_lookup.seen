@@ -1,6 +1,8 @@
 import bootstrap.frontend.{run_frontend_declarations}
 import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, registerGenericAggregateDeclarationImpl, genericAggregateClassParameterNameImpl, recordGenericFunctionItemDemandImpl}
 import typechecker.type_ref.{TypeRef, parseTypeRef}
+import typechecker.ownership_rules.{conventionTableClear, conventionTableSet, conventionTableWord}
+import codegen.ir_generic_aggregate_visit.{copyGenericInstantiationConventionsImpl}
 import codegen.ir_generic_type_specialize.{specializeGenericTypeImpl}
 import codegen.ir_module_function_identity.{prepareModuleFunctionIdentityImpl}
 extern "C" fun seen_memory_used_bytes() r: Int64
@@ -23,6 +25,17 @@ fun callbackDemandSchema() r: Bool {
 
 fun main() r: Int {
     if not callbackDemandSchema() { return 15 }
+    conventionTableClear()
+    conventionTableSet("source::generic", -8, "global-only", "proved roots")
+    conventionTableSet("source::generic", -7, ",T,", "layout")
+    conventionTableSet("source::generic", -4, "source::global", "roots")
+    conventionTableSet("source::generic", 0, "ref", "writes")
+    copyGenericInstantiationConventionsImpl("source::generic", "source::concrete", 1)
+    if conventionTableWord("source::concrete", -8) != "global-only" or
+        conventionTableWord("source::concrete", -4) != "source::global" or
+        conventionTableWord("source::concrete", 0) != "ref" or
+        conventionTableWord("source::concrete", -7) != "" { return 16 }
+    conventionTableClear()
     resetGenericAggregateSpecializationImpl()
     let alpha = run_frontend_declarations("class Pair<Left, Right> { var first: Left; var second: Right }", "compiler_seen/src/lookup_alpha.seen")
     let beta = run_frontend_declarations("class Pair<One, Two> { var first: One; var second: Two }", "compiler_seen/src/lookup_beta.seen")
