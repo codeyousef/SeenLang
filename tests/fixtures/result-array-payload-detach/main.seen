@@ -1,0 +1,93 @@
+// A migrated Result-shaped container gives releaseContainer recursive drops.
+// Both storages deliberately own an element: only the selected one moves.
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+fun usedBytes() r: Int64 {
+    unsafe { return seen_memory_used_bytes() }
+}
+
+class Payload {
+    var value: Int
+}
+
+class Result<T, E> {
+    var isOk: Bool
+    var okStorage: Array<Array<Payload>>
+    var errStorage: Array<Array<Payload>>
+
+    fun isErr(borrow this) r: Bool { return not this.isOk }
+    fun unwrap(borrow this) r: borrow Array<Payload> { return this.okStorage[0] }
+    fun unwrapErr(borrow this) r: borrow Array<Payload> { return this.errStorage[0] }
+
+    fun intoOk(own this) r: Array<Payload> { return this.okStorage.pop() }
+    fun intoErr(own this) r: Array<Payload> { return this.errStorage.pop() }
+
+    fun releaseContainer(own this) r: Void {
+        this.okStorage.free()
+        this.errStorage.free()
+        this.free()
+    }
+}
+
+fun makeResult(ok: Bool) r: Result<Array<Payload>, Array<Payload>> {
+    let successes = Array<Array<Payload>>()
+    let successPayload = Array<Payload>()
+    successPayload.push(Payload{value: 23})
+    successes.push(successPayload)
+    let failures = Array<Array<Payload>>()
+    let failurePayload = Array<Payload>()
+    failurePayload.push(Payload{value: 17})
+    failures.push(failurePayload)
+    return Result<Array<Payload>, Array<Payload>>{isOk: ok, okStorage: successes,
+        errStorage: failures}
+}
+
+fun consume(own payload: Array<Payload>) r: Int {
+    let value = payload[0].value
+    payload.free()
+    return value
+}
+
+fun success() r: Int {
+    let result = makeResult(true)
+    let payload = result.intoOk()
+    return consume(payload)
+}
+
+fun failure() r: Int {
+    let result = makeResult(false)
+    let payload = result.intoErr()
+    return consume(payload)
+}
+
+fun propagated() r: Int {
+    let payload = makeResult(true)?
+    return consume(payload)
+}
+
+fun scopeDropProbe() r: Int {
+    let probe = Payload{value: 5}
+    return probe.value
+}
+
+fun round() r: Void {
+    if success() != 23 { abort("moved success was destroyed") }
+    if failure() != 17 { abort("moved failure was destroyed") }
+    if propagated() != 23 { abort("propagated success was destroyed") }
+}
+
+fun main() r: Int {
+    scopeDropProbe()
+    round()
+    let baseline = usedBytes()
+    var i = 0
+    while i < 250 {
+        if scopeDropProbe() != 5 { abort("scope drop probe") }
+        if usedBytes() != baseline { abort("this regression requires automatic drop") }
+        round()
+        if usedBytes() != baseline { abort("selected or opposite storage leaked") }
+        i = i + 1
+    }
+    println("PASS: migrated Result storage transfers only its selected array payload")
+    return 0
+}

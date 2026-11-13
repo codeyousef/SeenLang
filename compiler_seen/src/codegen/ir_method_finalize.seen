@@ -14,6 +14,7 @@ import codegen.ir_string_collect.{getBaseTypeNameImpl}
 import codegen.ir_codegen_type_state.{mapTypeState, isClassTypeState, isDataTypeState, isClassHandleLikeTypeState, getDataTypeSizeState}
 import codegen.ir_decl_registry.{LateUserDeclareState, recordLateUserDeclareIntoStateImpl}
 import codegen.ir_infer_type.{extractResultInnerType, extractResultErrorType}
+import codegen.ir_drop_glue.{dropTypeKind}
 import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
 import codegen.ir_type_dispatch.{emitHashMapMethodImpl, emitMapMethodImpl, emitStringHashMapMethodImpl}
 import str.string.{StringBuilder}
@@ -376,10 +377,11 @@ fun tryGenerateSpecializedInstanceMethodCallImpl(output: StringBuilder,
             selectedName = "err"
         }
         if selectedType != "String" and not isDataTypeState(selectedType) and
-            (isClassTypeState(selectedType) or
+            (dropTypeKind(selectedType) > 0 or
+                isClassTypeState(selectedType) or
                 isClassHandleLikeTypeState(selectedType)) {
             // Once releaseContainer is migrated its array drops destroy
-            // elements recursively. Only the selected class handle moved;
+            // elements recursively. Only the selected owning handle moved;
             // leave the other storage intact so its elements still drop.
             // Boxed String/data payloads keep their existing release path,
             // which frees the box and clears its storage slot itself.

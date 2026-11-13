@@ -35,4 +35,15 @@ for profile in fast release undefined address; do
         }
     done
 done
+source="$ROOT_DIR/tests/fixtures/result-array-payload-detach/main.seen"
+run_compiler check "$source" > "$TMP_DIR/array-detach-check.log" 2>&1
+for profile in fast release undefined address; do
+    compile_case "$profile" array-detach "$source"
+    for selected in ok err; do
+        rg -q -F "moved Result payload: $selected" "$TMP_DIR/array-detach-$profile-ir" || {
+            echo "FAIL: $profile does not detach the selected $selected array payload" >&2
+            exit 1
+        }
+    done
+done
 echo 'PASS: deferred return snapshots and propagated owners'
