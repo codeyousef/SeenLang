@@ -5,59 +5,70 @@ every memory-safety work branch into one tree so integration problems
 surface early. It is updated each integration round. Nothing here is
 user-facing.
 
-## Current verification boundary (2026-11-13, 15:51 UTC)
+## Current verification boundary (2026-11-13)
 
 The migration list remains 368 entries: 264 compiler modules and 104 stdlib
 modules. Complete acceptance, full bootstrap, the approved seed refresh,
-benchmarks/corpus and three-platform certification are still pending. No issue
-closures or migration removals follow from the partial evidence below.
+benchmarks/corpus and three-platform certification remain pending. The evidence
+below does not authorize issue closures or migration removals.
 
-- Verify19 (`3a2220ff`) built in 985 seconds and passed hello, allocator OOM,
-  compiled-fixture harness and qualified project imports. Its keep-going core
-  run completed with failures, including repeated downstream failures after
-  generic compilation stopped; it is not an acceptance pass.
-- Verify20 (`c9919c9a`) built in 997 seconds. Acceptance stopped at
-  `json.strict:194`: generic argument checking bound an arithmetic `Int` before
-  respecting explicit `Int64`. The later fix selects explicit/contextual type
-  arguments first and accepts only equivalent scalar representations, retaining
-  generic container invariance and callback/nominal distinctions.
-- Verify21 (`84a21bd0`) built in 1069 seconds. Acceptance stopped on generic
-  `ownershipTake` in `core.option:60`; it predates that inference fix. Verify22
-  (`f601dd08`) includes the fix and consuming conditional-result lowering and
-  is still building. Neither candidate certifies the release.
+- Verify22 (`f601dd08`) compiled in 1044 seconds and passed hello, then failed
+  acceptance at `core.option:60`. Declared Option storage fields were being
+  resolved after nullable payload stripping; the subsequent field lookup fix
+  preserves the declared wrapper's own storage before following its payload.
+- Verify23 (`fb3034fb`) compiled in 1047 seconds and passed hello. Acceptance
+  advanced to `core.error:190`, where a canonical Option query supplied an
+  unresolved argument to `Some<Int64>`. Canonical Option query recognition and
+  wrapper method identity are repaired in the next snapshot, with the exact
+  call pattern and a signedness mismatch control added as regressions.
+- Verify24 (`b693229c`) is rebuilding through the capped verify queue. It
+  includes the canonical Option fix, 49 further Result transfers/disposals,
+  context admission checks that preserve caller ownership, complete JSON
+  parser/stdio construction, and consuming-context propagation through `?`,
+  `await` and casts. Static ABI checks pass; executable evidence is pending.
 - Native C runtime contracts at `33e5b87d` passed plain, UBSan and ASan: Value
   layout/reference counts and coroutine routing, Map/Vec fallibility, and
-  String lifetime contracts in both bootstrap (4 checks) and counted (964
-  checks) layouts. Counted Copy class/String storage has independent heap
-  lifetimes; explicit regional capabilities retain regional cleanup. These
-  results do not establish generated Seen behavior.
-- A strict 34-module compiler batch at old snapshot `c6fa26a8` stopped137
-  after33 results. No entries were removed from that incomplete run. Its
-  resource stop remains preserved, without an unchanged retry.
+  String lifetimes in bootstrap and counted layouts. These results do not
+  establish generated Seen behavior for later snapshots.
+- The earlier strict 34-module compiler batch at `c6fa26a8` stopped137 after33
+  results. Its resource stop remains preserved; no entries were removed and
+  no unchanged retry was used.
 
-Migration now proceeds as a full shared-root audit: all104 remaining stdlib
-modules, their19 families and a combined import graph force the complete
-stdlib dependency closure through strict checks. All264 remaining compiler
-modules have an ownership inventory. Fresh receipts will bind source and
-compiler hashes; historical passes do not authorize new removals.
+The complete baseline stdlib audit at `f601dd08`, using compiler SHA-256
+`f557a2923ea860f1371ad261a1323101d223468caaa960db325315185b625da4`,
+ran 104 individual, 19 family and one combined probes. One (`collections.vec`)
+passed; 123 reported semantic failures. Each probe forced the whole imported
+stdlib closure through strict checks with the old test override unset.
+A separate candidate23 audit is running to measure the earlier bulk batch.
 
-Coordinated source batches replace370 immediate Result query/destroy pairs,
-170 borrowed error forwards and4 owning factory-result projections with
-consuming payload transfers. Compiler metadata snapshots replace unnecessary
-AST ownership aliases; substituted type descriptors own independent children.
-These later changes require the next fresh snapshot and native contracts.
+The full compiler audit collected all eight matching part receipts and all
+273 planned probes: 264 individual, eight family and one combined. All failed;
+257 reached coded source/strict diagnostics, while16 stopped on import or
+wrapper-cycle reachability. These are complete probe records, not273
+independent defects. The next runner must correct wrapper routing while
+preserving actual source import failures as failures.
+
+Coordinated source batches have replaced 595 Result ownership-transfer sites.
+Candidate23 contains the first546 sites across70 stdlib modules; candidate24
+contains49 more. Compiler metadata plans no longer retain selected AST owners,
+and substituted type descriptors own their children. A later source batch
+removes11 long-lived read aliases from five GPU scalar plan modules while
+preserving numeric operations and call order. These changes require fresh
+strict and native verification; diagnostic span counts are not pass counts.
 
 Value/coroutine/physical inline-owner lowering is integrated but not yet
-certified by fresh native Seen runs. Inline Data with user-defined destructors
-still needs complete live-state handling. Some remaining checked Link views
-require the approved seed refresh because the pinned builder cannot compile
-inferred Link targets and implicit Link-to-reference adaptation. Full bootstrap
-and the final migration release gate are distinct checks.
+certified by complete native Seen runs. Inline Data with user-defined
+destructors still needs complete live-state handling. Borrowed nullable
+payloads need distinct wrapper-header ownership and retained payload roots;
+ordinary owning Options must continue to destroy their payloads. Remaining
+checked Link views also need the approved seed refresh because the pinned
+builder cannot compile inferred Link targets and implicit Link adaptation.
+Full bootstrap and the final migration release gate remain distinct checks.
 
 The corpus retains concise inferred sources. Benchmarks require a fresh
 compiler, CPU2, at least five samples, strict floating point and Zig ReleaseSafe;
 there are no new integrated measurements. Strace installation and native Metal
-checks remain owner-dependent. The Arch SPIR-V pin mismatch remains recorded
+checks remain owner-dependent. The Arch SPIR-V pin mismatch stays recorded
 without changing the pin.
 
 ## Resumed integration (2026-11-13)
