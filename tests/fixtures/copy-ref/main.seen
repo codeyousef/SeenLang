@@ -1,0 +1,88 @@
+extern "C" fun seen_memory_used_bytes() r: Int
+data struct RefPacket(text: String, number: Int)
+fun writeInt(ref value: Int) { value = 43 }
+fun writeNarrow(ref value: Int8) { value = -17 as Int8 }
+fun writeUnsigned(ref value: UInt16) { value = 65001 as UInt16 }
+fun writeFloat(ref value: Float32) { value = 1.5 as Float32 }
+fun replaceText(ref value: String) r: String { return replace(value, "new-" + value) }
+fun replacePacket(ref value: RefPacket) r: RefPacket {
+    return replace(value, RefPacket("packet-" + value.text, value.number + 1))
+}
+fun directText(ref value: String) { value = "direct-" + value }
+fun genericWrite<T>(ref value: T, replacement: T) { value = replacement }
+fun forwardWrite<T>(ref value: T, replacement: T) { genericWrite(value, replacement) }
+class RefGeneric<T> { static fun write(ref value: T, replacement: T) { value = replacement } }
+class RefMethods {
+    fun write(ref this: RefMethods, ref value: Int8) { value = -11 as Int8 }
+}
+fun callbackText(ref value: String, action: (ref String) -> String) r: String { return action(value) }
+fun borrowedText(ref value: String) r: borrow String { return value }
+fun callbackBorrowed(ref value: String, action: (ref String) -> borrow String) r: String {
+    let copied = action(value)
+    return copied
+}
+fun callbackPacket(ref value: RefPacket, action: (ref RefPacket) -> RefPacket) r: RefPacket { return action(value) }
+fun privateText(value: String) r: String {
+    let action: (ref String) -> String = replaceText
+    let previous = action(value)
+    if value != "new-" + previous { abort("callback failed to update private Copy parameter") }
+    return previous
+}
+fun copyDefaultText(value: String) r: String {
+    directText(value)
+    return value
+}
+data struct RefDefault(first: String, second: String = copyDefaultText(first))
+fun refBytes() r: Int { unsafe { return seen_memory_used_bytes() } }
+fun refRound(number: Int) {
+    var integer = 42
+    writeInt(integer)
+    var narrow = 5 as Int8
+    var unsigned = 6 as UInt16
+    var floating = 0.5 as Float32
+    writeNarrow(narrow); writeUnsigned(unsigned); writeFloat(floating)
+    if integer != 43 or narrow != -17 as Int8 or unsigned != 65001 as UInt16 or floating != 1.5 as Float32 {
+        abort("Copy ref did not write the actual scalar width")
+    }
+    var text = "source-" + number.toString()
+    let original = text
+    let previous = replaceText(text)
+    if text != "new-" + original or previous != original { abort("String ref lost old or replacement count") }
+    let previousAgain = callbackText(text, replaceText)
+    if text != "new-new-" + original or previousAgain != "new-" + original { abort("String ref callback ABI disagrees") }
+    let borrowedCopy = callbackBorrowed(text, borrowedText)
+    if borrowedCopy != text { abort("borrowed callback result lost a String count") }
+    let privatePrevious = privateText(original)
+    if original != "source-" + number.toString() or privatePrevious != original { abort("by-value String callback changed its caller") }
+    ref alias = text
+    directText(alias)
+    if text != "direct-new-new-" + original { abort("Copy ref binding did not alias its slot") }
+    var packet = RefPacket(original, number)
+    let oldPacket = callbackPacket(packet, replacePacket)
+    if oldPacket.text != original or oldPacket.number != number or packet.text != "packet-" + original or packet.number != number + 1 {
+        abort("inline Copy ref callback lost member counts")
+    }
+    forwardWrite(narrow, 7 as Int8)
+    let methods = RefMethods{}
+    methods.write(narrow)
+    if narrow != -11 as Int8 { abort("typed receiver lost the explicit-ref parameter offset") }
+    let narrowAction: (ref Int8, Int8) -> Void = genericWrite
+    narrowAction(narrow, 8 as Int8)
+    RefGeneric<UInt16>.write(unsigned, 64001 as UInt16)
+    if narrow != 8 as Int8 or unsigned != 64001 as UInt16 { abort("generic ref slot used an erased width") }
+    let defaults = RefDefault(original)
+    if defaults.first != original or defaults.second != "direct-" + original { abort("default helper mutated an already acquired Copy field") }
+}
+fun main() r: Int {
+    refRound(42)
+    let baseline = refBytes()
+    var i = 0
+    while i < 100 {
+        refRound(i)
+        if refBytes() != baseline { abort("Copy ref acquisition or cleanup lost a count") }
+        i += 1
+    }
+    println("PASS: explicit Copy ref preserves caller slots concrete widths and exact counts")
+    return 0
+}
+main()

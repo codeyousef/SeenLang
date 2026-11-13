@@ -1,3 +1,4 @@
+import typechecker.ownership_rules.{ownershipTypeIsCopy}
 // Consumes the complete mutable builder through the native class-handle ABI.
 extern "C" fun seen_sb_free_owned(own builder: StringBuilder) r: Void
 // Native identities are codegen state, never source annotations or AST names.
@@ -214,6 +215,49 @@ fun registerModuleFreeFunctionDeclarationImpl(fn: FunctionNode) r: Void {
         registerModuleFreeFunctionNativeSymbolImpl(fn.name,
             moduleOwnedGeneratedFunctionSymbolImpl(fn.name))
     }
+}
+
+// Declaration discovery updates this existing graph reference before any
+// ABI query; lexical free-function lookup remains disabled until its normal
+// install step. No extra registry/AST owner is retained.
+fun installModuleCopyParameterRegistryImpl(registry: SemanticDeclarationRegistry) r: Void {
+    g_moduleFunctionBindingRegistry = registry
+}
+
+fun moduleWrittenParameterConventionImpl(callee: String, slot: Int) r: String {
+    var canonical = callee
+    var i = 0
+    while i < g_moduleFunctionCanonicalNames.length() {
+        if g_moduleFunctionNativeNames[i] == callee { canonical = g_moduleFunctionCanonicalNames[i] }
+        i = i + 1
+    }
+    var index = g_moduleFunctionBindingRegistry.findCanonical(canonical)
+    if index < 0 { index = g_moduleFunctionBindingRegistry.lookupCallableIndex(g_moduleFunctionOwner, callee) }
+    if index < 0 { return "" }
+    canonical = g_moduleFunctionBindingRegistry.canonicalNames[index]
+    let declaredSlot = slot + g_moduleFunctionBindingRegistry.callableReceiverOffset(index)
+    i = 0
+    while i < g_moduleFunctionBindingRegistry.parameterOwners.length() {
+        if g_moduleFunctionBindingRegistry.parameterOwners[i] == canonical and
+            g_moduleFunctionBindingRegistry.parameterIndices[i] == declaredSlot {
+            return g_moduleFunctionBindingRegistry.parameterOwnerships[i]
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+// A written Copy ref denotes the actual caller slot. Inferred ref of an
+// ordinary owner still passes its handle, preserving the existing ABI.
+fun moduleCopyParameterUsesInoutSlotImpl(word: String, spelling: String) r: Bool {
+    if word != "ref" { return false }
+    let reference = parseTypeRef(spelling, 0, 0, "")
+    if not reference.valid { return false }
+    reference.ownership = ""
+    let identity = semanticClosedTypeIdentity(g_moduleFunctionBindingRegistry,
+        g_moduleFunctionOwner, reference.canonicalIdentity())
+    if identity == "" { return false }
+    return ownershipTypeIsCopy(g_moduleFunctionBindingRegistry, g_moduleFunctionOwner, identity) == 1
 }
 
 fun installModuleFreeFunctionBindingsImpl(registry: SemanticDeclarationRegistry)

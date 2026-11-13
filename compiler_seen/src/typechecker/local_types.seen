@@ -2666,6 +2666,56 @@ fun localHierarchyResultType(env: LocalTypeEnv, reference: TypeRef,
     return false
 }
 
+// A generic written-ref value slot has a concrete pointee width. The
+// ordinary word-erased template cannot describe that ABI, even for Int8.
+fun localOpenRefSlot(reference: TypeRef, names: Array<String>, depth: Int) r: Bool {
+    if depth > 128 { return true }
+    if reference.ownership == "ref" and reference.isOpen(names) { return true }
+    var i = 0
+    while i < reference.arguments.length() {
+        if localOpenRefSlot(reference.arguments[i], names, depth + 1) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fun localDeclarationNeedsConcreteRefAbi(registry: SemanticDeclarationRegistry,
+    index: Int) r: Bool {
+    if index < 0 or index >= registry.canonicalNames.length() { return false }
+    let owner = registry.canonicalNames[index]
+    let names = Array<String>()
+    var g = 0
+    while g < registry.genericOwners.length() {
+        if registry.genericOwners[g] == owner { names.push(registry.genericNames[g]) }
+        g = g + 1
+    }
+    if names.length() == 0 { names.free(); return false }
+    var declaration = index
+    var scan = 0
+    while scan < registry.canonicalNames.length() {
+        if registry.kinds[index] != "Class" or
+            (registry.kinds[scan] == "Method" and registry.canonicalNames[scan].startsWith(owner + ".")) {
+            if registry.kinds[index] == "Class" { declaration = scan }
+            let canonical = registry.canonicalNames[declaration]
+            let list = registry.callableParameterTypeList(declaration)
+            var slot = 0
+            var spelling = localParameterSpelling(list, slot)
+            while spelling != "" {
+                let formal = parseTypeRef(spelling, 0, 0, "")
+                if (registry.parameterOwnershipFor(canonical, slot) == "ref" and formal.isOpen(names)) or
+                    localOpenRefSlot(formal, names, 0) {
+                    names.free(); return true
+                }
+                slot = slot + 1
+                spelling = localParameterSpelling(list, slot)
+            }
+            if registry.kinds[index] != "Class" { names.free(); return false }
+        }
+        scan = scan + 1
+    }
+    names.free(); return false
+}
+
 fun localCheckCallConstraints(resolver: LocalTypeResolver,
     expression: ParserExpressionNode, line: Int, column: Int) r: Void {
     let env = resolver.env
@@ -2794,7 +2844,8 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
         let declaredResult = localResolveSpelling(env,
             registry.callableReturnTypeName(index), false,
             registry.modules[index], canonical, classOwner)
-        let forced = registry.hasDecorator(env.functionOwner, "seen_concrete_callback") or
+        let forced = localDeclarationNeedsConcreteRefAbi(registry, index) or
+            registry.hasDecorator(env.functionOwner, "seen_concrete_callback") or
             registry.hasDecorator(canonical, "async") or
             semanticFuturePayload(declaredResult) != "" or
             localHierarchyResultType(env, parseTypeRef(declaredResult, 0, 0, ""), 0)
@@ -3402,6 +3453,11 @@ fun localWalkFunction(resolver: LocalTypeResolver, function: FunctionNode,
             p = p + 1
         }
         let budget = [0]
+        if localDeclarationNeedsConcreteRefAbi(env.registry, declaration) {
+            resolver.table.diagnostics.push(SemanticDiagnostic.new("E_GENERIC_METHOD_SPECIALIZATION",
+                "this method's own generic ref slots require method specialization; use a generic free function with a concrete ref slot",
+                env.file, function.line, function.column))
+        }
         if localHierarchyBodyBlockImpl(function.body, env, ownNames, budget, 0) {
             resolver.table.diagnostics.push(SemanticDiagnostic.new("E_GENERIC_METHOD_SPECIALIZATION",
                 "this generic method needs a concrete hierarchy body; use a generic free function until method specialization is supported",

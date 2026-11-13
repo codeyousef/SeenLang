@@ -1,4 +1,9 @@
-import codegen.ir_expr_type_driver.{codegenOwnershipIntrinsicKind}
+import typechecker.type_ref.{parseTypeRef}
+import codegen.ir_module_function_identity.{moduleWrittenParameterConventionImpl}
+import typechecker.ownership_rules.{functionTypeParameterConvention}
+import codegen.ir_drop_glue.{dropBorrowedCountSlot, dropRegisterBorrowedCountSlot}
+import codegen.ir_module_function_identity.{moduleCopyParameterUsesInoutSlotImpl}
+import codegen.ir_expr_type_driver.{codegenOwnershipIntrinsicKind, inferExpressionTypeState}
 import codegen.ir_drop_glue.{emitDropScopedClassPlace}
 import codegen.ir_struct_layout_state.{structLayoutGenerationState}
 import codegen.ir_drop_glue.{dropBindHierarchyDescriptors, dropHierarchyType, dropHierarchyDescriptorName, dropHierarchyConcreteName, dropHierarchyStorageDefinitionsFor}
@@ -1643,6 +1648,20 @@ fun dropTakeNullableHeaderBindingState(output: StringBuilder,
     return dropSnapshotNullableHeaderState(output, descriptor, value)
 }
 
+// A function-valued binding carries its own result convention. It cannot
+// inherit a same-named free function's result ownership metadata.
+fun dropFunctionValueReturnsBorrowState(expr: ParserExpressionNode,
+    varNames: Array<String>, varTypes: Array<String>) r: Bool {
+    if expr.kind != "Call" { return false }
+    let binding = findActiveVariableIndexWithGlobalStateImpl(varNames, expr.callee)
+    if binding < 0 or binding >= varTypes.length() { return false }
+    let signature = parseTypeRef(varTypes[binding], 0, 0, "")
+    if not signature.valid or signature.kind != "function" or
+        signature.arguments.length() == 0 { return false }
+    let result = signature.arguments[signature.arguments.length() - 1]
+    return result.ownership == "borrow" or result.ownership == "ref"
+}
+
 fun dropInitializerShapeState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode, varNames: Array<String>,
     varTypes: Array<String>) r: Int {
@@ -1664,6 +1683,7 @@ fun dropInitializerShapeState(ctx: CodegenLoweringContext,
         }
     }
     if kind == "Call" {
+        if dropFunctionValueReturnsBorrowState(expr, varNames, varTypes) { return 0 }
         // A call returning a borrow (3.9) binds a borrow.
         if dropCalleeReturnsBorrowState(dropCallBaseName(expr.callee)) {
             return 0
@@ -1866,7 +1886,7 @@ fun dropCopyParameterNoteRepointState(name: String, candidates: Array<String>,
 
 fun dropCopyParameterExprEffectsState(expr: ParserExpressionNode,
     candidates: Array<String>, shadowed: Array<String>, repointed: Array<String>,
-    varNames: Array<String>, depth: Int, remaining: Array<Int>) r: Void {
+    varNames: Array<String>, varTypes: Array<String>, depth: Int, remaining: Array<Int>) r: Void {
     if depth > 256 or remaining[0] <= 0 { abort("error[E_DROP_ANALYSIS_LIMIT]: Copy parameter effect limit") }
     remaining[0] = remaining[0] - 1
     if expr.kind == "Closure" { return }
@@ -1880,40 +1900,85 @@ fun dropCopyParameterExprEffectsState(expr: ParserExpressionNode,
             dropCopyParameterNoteRepointState(dropExprVariableName(expr.arguments[1]), candidates, shadowed, repointed)
         }
     }
+    if intrinsic == 0 and (expr.kind == "Call" or expr.kind == "MethodCall") {
+        var target = resolveModuleFreeFunctionSymbolImpl(expr.callee)
+        var callbackType = ""
+        if expr.kind == "Call" {
+            let binding = findActiveVariableIndexWithGlobalStateImpl(varNames, expr.callee)
+            if binding >= 0 and binding < varTypes.length() { callbackType = varTypes[binding] }
+        } else {
+            var receiverType = ""
+            if expr.operands.length() > 0 {
+                receiverType = inferExpressionTypeState(expr.operands[0], varNames, varTypes, Array<String>())
+            } else if expr.literalValue != "" {
+                let binding = findActiveVariableIndexWithGlobalStateImpl(varNames, expr.literalValue)
+                if binding >= 0 and binding < varTypes.length() { receiverType = varTypes[binding] }
+                else { receiverType = expr.literalValue }
+            }
+            if receiverType.startsWith("dyn ") { receiverType = receiverType.substring(4, receiverType.length()) }
+            target = moduleReceiverMethodIdentityImpl(receiverType, expr.callee)
+        }
+        var argument = 0
+        while argument < expr.arguments.length() {
+            var word = moduleWrittenParameterConventionImpl(target, argument)
+            if hasConventionMarkImpl("writtenref!" + target + ":" + argument.toString()) { word = "ref" }
+            if callbackType != "" { word = functionTypeParameterConvention(callbackType, argument) }
+            if word == "" and expr.kind == "Call" {
+                // Locally typed callback bindings are not active at function
+                // entry yet. Their preplanned concrete signatures are enough
+                // to conservatively acquire a private by-value count.
+                var planned = 0
+                while planned < getPreAllocatedVarCountWithGlobalStateImpl() {
+                    if getPreAllocatedVarNameWithGlobalStateImpl(planned) == expr.callee and
+                        functionTypeParameterConvention(getPreAllocatedVarTypeWithGlobalStateImpl(planned), argument) == "ref" {
+                        word = "ref"
+                    }
+                    planned = planned + 1
+                }
+            }
+            if word == "ref" {
+                dropCopyParameterNoteRepointState(dropExprVariableName(expr.arguments[argument]), candidates, shadowed, repointed)
+            }
+            argument = argument + 1
+        }
+    }
     var i = 0
     while i < expr.operands.length() {
-        dropCopyParameterExprEffectsState(expr.operands[i], candidates, shadowed, repointed, varNames, depth + 1, remaining)
+        dropCopyParameterExprEffectsState(expr.operands[i], candidates, shadowed, repointed, varNames, varTypes, depth + 1, remaining)
         i = i + 1
     }
     i = 0
     while i < expr.arguments.length() {
-        dropCopyParameterExprEffectsState(expr.arguments[i], candidates, shadowed, repointed, varNames, depth + 1, remaining)
+        dropCopyParameterExprEffectsState(expr.arguments[i], candidates, shadowed, repointed, varNames, varTypes, depth + 1, remaining)
         i = i + 1
     }
 }
 
 fun dropCopyParameterBlockEffectsState(block: BlockNode,
     candidates: Array<String>, shadowed: Array<String>, repointed: Array<String>,
-    varNames: Array<String>, depth: Int, remaining: Array<Int>) r: Void {
+    varNames: Array<String>, varTypes: Array<String>, depth: Int, remaining: Array<Int>) r: Void {
     if depth > 256 or remaining[0] <= 0 { abort("error[E_DROP_ANALYSIS_LIMIT]: Copy parameter block limit") }
     remaining[0] = remaining[0] - 1
     let scope = shadowed.length()
     var i = 0
     while i < block.statements.length() {
         let stmt = block.statements[i]
-        dropCopyParameterExprEffectsState(stmt.initializer, candidates, shadowed, repointed, varNames, depth + 1, remaining)
-        dropCopyParameterExprEffectsState(stmt.expression, candidates, shadowed, repointed, varNames, depth + 1, remaining)
-        dropCopyParameterExprEffectsState(stmt.condition, candidates, shadowed, repointed, varNames, depth + 1, remaining)
-        dropCopyParameterExprEffectsState(stmt.returnValue, candidates, shadowed, repointed, varNames, depth + 1, remaining)
-        dropCopyParameterExprEffectsState(stmt.loopCondition, candidates, shadowed, repointed, varNames, depth + 1, remaining)
+        dropCopyParameterExprEffectsState(stmt.initializer, candidates, shadowed, repointed, varNames, varTypes, depth + 1, remaining)
+        dropCopyParameterExprEffectsState(stmt.expression, candidates, shadowed, repointed, varNames, varTypes, depth + 1, remaining)
+        dropCopyParameterExprEffectsState(stmt.condition, candidates, shadowed, repointed, varNames, varTypes, depth + 1, remaining)
+        dropCopyParameterExprEffectsState(stmt.returnValue, candidates, shadowed, repointed, varNames, varTypes, depth + 1, remaining)
+        dropCopyParameterExprEffectsState(stmt.loopCondition, candidates, shadowed, repointed, varNames, varTypes, depth + 1, remaining)
+        if stmt.bindingKind == "ref" {
+            dropCopyParameterNoteRepointState(dropExprVariableName(stmt.initializer), candidates, shadowed, repointed)
+        }
         if (stmt.kind == "Let" or stmt.kind == "Var") and stmt.variableName != "" { shadowed.push(stmt.variableName) }
         let armScope = shadowed.length()
         let shadowsArm = (stmt.kind == "ForIn" or stmt.kind == "IfLet") and stmt.variableName != ""
         if shadowsArm { shadowed.push(stmt.variableName) }
-        dropCopyParameterBlockEffectsState(stmt.thenBranch, candidates, shadowed, repointed, varNames, depth + 1, remaining)
-        dropCopyParameterBlockEffectsState(stmt.loopBody, candidates, shadowed, repointed, varNames, depth + 1, remaining)
+        dropCopyParameterBlockEffectsState(stmt.thenBranch, candidates, shadowed, repointed, varNames, varTypes, depth + 1, remaining)
+        dropCopyParameterBlockEffectsState(stmt.loopBody, candidates, shadowed, repointed, varNames, varTypes, depth + 1, remaining)
         while shadowed.length() > armScope { shadowed.pop() }
-        dropCopyParameterBlockEffectsState(stmt.elseBranch, candidates, shadowed, repointed, varNames, depth + 1, remaining)
+        dropCopyParameterBlockEffectsState(stmt.elseBranch, candidates, shadowed, repointed, varNames, varTypes, depth + 1, remaining)
         i = i + 1
     }
     while shadowed.length() > scope { shadowed.pop() }
@@ -2000,7 +2065,7 @@ fun dropRegisterOwnParamsState(output: StringBuilder,
     let repointed = Array<String>()
     let shadowed = Array<String>()
     if copyCandidates.length() > 0 {
-        dropCopyParameterBlockEffectsState(fn.body, copyCandidates, shadowed, repointed, varNames, 0, copyEffectWork)
+        dropCopyParameterBlockEffectsState(fn.body, copyCandidates, shadowed, repointed, varNames, varTypes, 0, copyEffectWork)
     }
     var paramIdx = 0
     while paramIdx < fn.params.length() {
@@ -2024,6 +2089,11 @@ fun dropRegisterOwnParamsState(output: StringBuilder,
                         idx, true, true)
                 }
             }
+        }
+        let copySlotIndex = findActiveVariableIndexWithGlobalStateImpl(varNames, param.name)
+        if copySlotIndex >= 0 and copySlotIndex < varRegs.length() and copySlotIndex < varTypes.length() and
+            moduleCopyParameterUsesInoutSlotImpl(parameterConvention(param), varTypes[copySlotIndex]) {
+            dropRegisterBorrowedCountSlot(varRegs[copySlotIndex])
         }
         dropAcquireRepointedCopyParameterState(output, fn, paramIdx, varNames, varRegs, varTypes, repointed)
         paramIdx = paramIdx + 1
@@ -3315,10 +3385,11 @@ fun dropStringClassHasSeenMethods(typeName: String) r: Bool {
 // until its statement ends.
 fun dropStringNoteProducedState(ctx: CodegenLoweringContext,
     output: StringBuilder, expr: ParserExpressionNode, valueReg: String,
-    varNames: Array<String>) r: Void {
+    varNames: Array<String>, varTypes: Array<String>) r: Void {
 
     if not dropStringSlotsReady() { return }
     if not valueReg.startsWith("%") { return }
+    if dropFunctionValueReturnsBorrowState(expr, varNames, varTypes) { return }
     let kind = expr.kind
     var candidate = false
     if kind == "Binary" and expr.operator == "+" { candidate = true }
@@ -3456,7 +3527,7 @@ fun dropStringBeginLocalAssignState(output: StringBuilder, slotReg: String,
     varType: String) r: String {
 
     if not dropGlueActive() or varType != "String" { return "" }
-    if dropFindOwnerBySlot(slotReg) < 0 { return "" }
+    if dropFindOwnerBySlot(slotReg) < 0 and not dropBorrowedCountSlot(slotReg) { return "" }
     let oldReg = getNextRegFn(getFeatureRegBoxImpl())
     output.append("  " + oldReg + " = load %SeenString, ptr " + slotReg +
         "\n")

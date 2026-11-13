@@ -68,6 +68,23 @@ var g_dropGenericParams: Array<String> = Array<String>()
 var g_dropDestructors: Array<String> = Array<String>()
 var g_dropDestructorCount: Int = 0
 
+// Referenced Copy slots keep a caller-owned count, but the callee must
+// release overwritten contents without dropping the final slot on exit.
+var g_dropBorrowedCountSlots: Array<String> = Array<String>()
+var g_dropBorrowedCountBase: Int = 0
+var g_dropSavedBorrowedCountBases: Array<Int> = Array<Int>()
+fun dropRegisterBorrowedCountSlot(slot: String) r: Void {
+    if not dropBorrowedCountSlot(slot) { g_dropBorrowedCountSlots.push(slot) }
+}
+fun dropBorrowedCountSlot(slot: String) r: Bool {
+    var i = g_dropBorrowedCountBase
+    while i < g_dropBorrowedCountSlots.length() {
+        if g_dropBorrowedCountSlots[i] == slot { return true }
+        i = i + 1
+    }
+    return false
+}
+
 var g_dropOwnerNames: Array<String> = Array<String>()
 var g_dropOwnerRegs: Array<String> = Array<String>()
 var g_dropOwnerTypes: Array<String> = Array<String>()
@@ -3980,6 +3997,7 @@ fun dropTempDiscardSince(mark: Int) r: Void {
 
 // A function or method body starts: no owners, loops or temporaries.
 fun dropResetFunctionState() r: Void {
+    while g_dropBorrowedCountSlots.length() > g_dropBorrowedCountBase { g_dropBorrowedCountSlots.pop() }
     g_dropExternalDestructorSlot = ""
     g_dropExternalDestructorType = ""
     g_dropDrainCount = g_dropDrainBase
@@ -4081,6 +4099,8 @@ fun dropEndCleanupEdge(saved: Array<String>) r: Void {
 // A nested function (closure, parallel body, trait shim) is lowered while
 // the enclosing one is still open: hide the enclosing function's state.
 fun dropEnterNestedFunction() r: Void {
+    dropPushSavedInt(g_dropSavedBorrowedCountBases, g_dropSavedDepth, g_dropBorrowedCountBase)
+    g_dropBorrowedCountBase = g_dropBorrowedCountSlots.length()
     dropPushSavedInt(g_dropSavedDrainBases, g_dropSavedDepth, g_dropDrainBase)
     g_dropDrainBase = g_dropDrainCount
     dropPushSavedInt(g_dropSavedInDestructor, g_dropSavedDepth, g_dropInDestructor)
@@ -4151,7 +4171,9 @@ fun dropLeaveNestedFunction() r: Void {
     g_dropOwnerCount = g_dropOwnerBase
     g_dropLoopDepth = g_dropLoopFloor
     g_dropTempCount = g_dropTempFloor
+    while g_dropBorrowedCountSlots.length() > g_dropBorrowedCountBase { g_dropBorrowedCountSlots.pop() }
     g_dropSavedDepth = g_dropSavedDepth - 1
+    g_dropBorrowedCountBase = g_dropSavedBorrowedCountBases[g_dropSavedDepth]
     g_dropPlaceBase = g_dropSavedPlaceBases[g_dropSavedDepth]
     g_dropDrainBase = g_dropSavedDrainBases[g_dropSavedDepth]
     g_dropInlineReceiverSlot = g_dropSavedInlineReceiverSlots[g_dropSavedDepth]

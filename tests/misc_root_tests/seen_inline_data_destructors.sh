@@ -40,7 +40,22 @@ for fixture in default-own-invalid default-class-own-invalid default-borrow-inva
     fi
     grep -Fq 'error[E_BORROW_ESCAPES]' "$TMP_DIR/$fixture.log"
 done
+for fixture in temporary immutable type overlap; do
+    if run_compiler check "$ROOT/tests/fixtures/copy-ref/$fixture-invalid.seen" >"$TMP_DIR/copy-ref-$fixture-invalid.log" 2>&1; then
+        echo "FAIL: Copy ref accepted an invalid caller slot: $fixture" >&2
+        exit 1
+    fi
+    case "$fixture" in
+        temporary) diagnostic=E_BORROW_REF_PLACE ;;
+        immutable) diagnostic=E_BORROW_IMMUTABLE ;;
+        type) diagnostic=E_BORROW_REF_TYPE ;;
+        overlap) diagnostic=E_BORROW_EXCLUSIVE_OVERLAP ;;
+    esac
+    grep -Fq "error[$diagnostic]" "$TMP_DIR/copy-ref-$fixture-invalid.log"
+done
 for profile in fast release undefined address; do
+    compile_case "$profile" copy-ref "$ROOT/tests/fixtures/copy-ref/main.seen"
+    grep -Fxq 'PASS: explicit Copy ref preserves caller slots concrete widths and exact counts' "$TMP_DIR/copy-ref-$profile.log"
     for fixture in lifecycle overwrite heap-paths destructor-heap-order closure drain positional copy-intrinsics; do
         compile_case "$profile" "$fixture" "$ROOT/tests/fixtures/inline-data-destructors/$fixture.seen"
         case "$fixture" in

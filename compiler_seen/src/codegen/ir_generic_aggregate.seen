@@ -1,3 +1,4 @@
+import codegen.ir_module_function_identity.{installModuleCopyParameterRegistryImpl}
 /// Concrete aggregate arguments cannot use the word-erased class ABI. This
 /// lowering-only pass gives such source classes ordinary concrete identities;
 /// constructors, fields, methods and cleanup then use the existing class path.
@@ -5,7 +6,7 @@
 import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode, AnnotationNode, genericParameterCount, genericParameterNameAt, genericParameterModifierAt, BlockNode, ParserExpressionNode, getUiSlotCount, getUiSlotBlock}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticCanonicalDeclaration, semanticBuiltinGenericArity, semanticIsBuiltinType, semanticClassHasInheritance, semanticIsSimdBuiltinType, SemanticDiagnostic}
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute}
-import typechecker.local_types.{resolveLocalTypes, rewriteLocalFunctionItems, localParameterSpelling}
+import typechecker.local_types.{resolveLocalTypes, rewriteLocalFunctionItems, localParameterSpelling, localDeclarationNeedsConcreteRefAbi}
 import typechecker.lexical_semantic.{collectSemanticDeclarationsInto}
 import codegen.ir_module_function_identity.{moduleFunctionNamespaceImpl, moduleSourceDeclarationOwnerImpl, g_moduleFunctionOwner, moduleCanonicalNativeFunctionSymbolImpl}
 import process.process.{processExit}
@@ -89,6 +90,7 @@ fun setGenericAggregateTrustedStdlibRootImpl(root: String) r: Void {
 
 fun resetGenericAggregateSpecializationImpl() r: Void {
     g_genericAggregateRegistry = SemanticDeclarationRegistry.new()
+    installModuleCopyParameterRegistryImpl(g_genericAggregateRegistry)
     g_genericAggregateDemands = Array<GenericAggregateDemand>()
     g_genericAggregateOpenParameters = Array<String>()
     g_genericAggregateFunctions = Array<GenericAggregateFunctionDefinition>()
@@ -1115,7 +1117,8 @@ fun rewriteGenericAggregateRefImpl(typeRef: TypeRef, moduleName: String,
         (semanticClassHasInheritance(g_genericAggregateRegistry,
             g_genericAggregateRegistry.canonicalNames[declarationIndex]) or
          genericHierarchyClassBodyRequiredImpl(
-            g_genericAggregateRegistry.canonicalNames[declarationIndex])) {
+            g_genericAggregateRegistry.canonicalNames[declarationIndex]) or
+         localDeclarationNeedsConcreteRefAbi(g_genericAggregateRegistry, declarationIndex)) {
         aggregateArgument = true
     }
     let existingTypedResult = genericAggregateTypedResultNameImpl(
@@ -1748,6 +1751,12 @@ fun collectGenericFunctionItemsImpl(program: ProgramNode, moduleName: String,
     var i = 0
     while i < table.functionItems.length() {
         let use = table.functionItems[i]
+        if discover and localDeclarationNeedsConcreteRefAbi(registry,
+            registry.findCanonical(use.canonical)) {
+            // Reuse the existing finite body-demand worklist so generic
+            // forwarding callers are specialized transitively as well.
+            markGenericHierarchyCallerImpl(use.canonical)
+        }
         var closed = true
         var sensitive = false
         var key = use.canonical + "<"

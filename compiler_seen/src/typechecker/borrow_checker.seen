@@ -4133,6 +4133,44 @@ fun bcEvalInlineClosure(bc: BorrowCheck, closure: ParserExpressionNode,
     }
 }
 
+// A Copy ref writes the caller's value slot, rather than a handle's target.
+// Its place must support ordinary reassignment and cannot be a conversion.
+fun bcCheckCopyRefPlace(bc: BorrowCheck, argument: ParserExpressionNode,
+    expected: String, description: String) r: Void {
+    let actual = bcTypeOf(bc, argument)
+    if bcTypeCopy(bc, actual) != 1 { return }
+    let place = bcPlace(bc, argument)
+    if not bcExpressionIsPlaceKind(argument) or place == "" {
+        bcReport(bc, "E_BORROW_REF_PLACE", "Copy `ref` requires a writable value slot for " + description,
+            bc.currentLine, bc.currentColumn)
+        return
+    }
+    if argument.kind == "IndexAccess" and argument.operands.length() > 0 {
+        let container = bcTypeOf(bc, argument.operands[0])
+        let reference = parseTypeRef(container, 0, 0, "")
+        if not container.startsWith("Array<") and reference.kind != "pointer" {
+            bcReport(bc, "E_BORROW_REF_PLACE", "Copy `ref` indexing requires actual mutable Array or pointer storage",
+                bc.currentLine, bc.currentColumn)
+        }
+    }
+    if expected != "" and expected != "Any" {
+        let actualIdentity = semanticClosedTypeIdentity(bc.registry, bc.moduleName, actual)
+        let expectedIdentity = semanticClosedTypeIdentity(bc.registry, bc.moduleName, expected)
+        if actualIdentity != "" and expectedIdentity != "" and actualIdentity != expectedIdentity {
+            bcReport(bc, "E_BORROW_REF_TYPE", "Copy `ref` requires the exact value-slot type of " + description,
+                bc.currentLine, bc.currentColumn)
+        }
+    }
+    let binding = bcPlaceBinding(bc, place)
+    if binding >= 0 and place == bc.bTokens[binding] and
+        bc.bKinds[binding] != 3 and bc.bMutable[binding] == 0 and
+        not bcFlagSet(bc.bFlags[binding], bcFlagParameter()) and
+        not bcFlagSet(bc.bFlags[binding], bcFlagLoopVariable()) {
+        bcReport(bc, "E_BORROW_IMMUTABLE", "cannot write an immutable Copy value through `ref` " +
+            bcQuote(bc.bNames[binding]), bc.currentLine, bc.currentColumn)
+    }
+}
+
 // Evaluate one call argument under the callee's convention and record what
 // the call holds while it runs.
 fun bcEvalArgument(bc: BorrowCheck, argument: ParserExpressionNode,
@@ -4183,6 +4221,9 @@ fun bcEvalArgument(bc: BorrowCheck, argument: ParserExpressionNode,
             bcEval(bc, argument, 0)
             return
         }
+    }
+    if convention == "ref" {
+        bcCheckCopyRefPlace(bc, argument, parameterType, bcQuote(calleeDisplay))
     }
     let savedExpected = bc.expectedFunctionType
     bc.expectedFunctionType = ""
@@ -4247,13 +4288,10 @@ fun bcEvalArgumentWithExpectation(bc: BorrowCheck,
     if bcExpressionIsPlaceKind(argument) and bcPlace(bc, argument) != "" {
         let place = bcPlace(bc, argument)
         let argumentType = bcTypeOf(bc, argument)
-        if (not exclusive and bcTypeCopy(bc, argumentType) == 1) or
-            bcTypeIsLink(argumentType) {
-            // A Copy value is passed by value: nothing stays borrowed. A
-            // `Link<T>` is a Copy value too, and a write through it is
-            // checked when the program runs (L3), so even a `ref` link
-            // parameter holds no static borrow: passing one link twice is
-            // not an overlap.
+        if not exclusive and bcTypeCopy(bc, argumentType) == 1 {
+            // Shared Copy arguments pass independent values. An explicit
+            // Copy ref instead holds the caller slot, including Link slots;
+            // borrowing a Link target was handled separately above.
             bcEvalPlace(bc, argument, 0, "", text, false, 0)
             return
         }
@@ -6907,6 +6945,7 @@ fun bcBindInner(bc: BorrowCheck, statement: StatementNode,
         }
     }
     if isRef {
+        bcCheckCopyRefPlace(bc, initializer, typeName, "binding " + bcQuote(name))
         // Exclusive borrow of a place (or of a `ref` result).
         if bcExpressionIsPlaceKind(initializer) and
             bcPlace(bc, initializer) != "" {

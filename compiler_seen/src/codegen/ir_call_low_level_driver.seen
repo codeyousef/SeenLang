@@ -1,10 +1,13 @@
+import codegen.ir_module_function_identity.{moduleCopyParameterUsesInoutSlotImpl}
+import codegen.ir_type_mapping.{normalizeSeenTypeNameImpl}
+import codegen.ir_call_low_level.{emitIndirectTypedValueCallImpl}
 import codegen.ir_call_args_driver.{prepareCallArgumentsWithDefaultsState}
 import typechecker.type_ref.{parseTypeRef}
 import typechecker.ownership_rules.{functionTypeParameterConvention}
 import codegen.ir_module_function_identity.{moduleClosedTypeIdentityImpl, g_moduleFunctionOwner}
 import codegen.ir_generic_aggregate.{genericAggregateOwnedOptionPayloadImpl}
 import codegen.ir_optimization.{getNextRegFn, registerParamSeenTypeImpl, registerParamClosedTypeImpl, paramSeenTypeImpl}
-import codegen.ir_decl_registry.{addConventionMarkImpl}
+import codegen.ir_decl_registry.{addConventionMarkImpl, hasConventionMarkImpl}
 import codegen.ir_codegen_feature_state.{getDefaultFillArgRegsImpl, getDefaultFillArgTypeStrsImpl}
 import codegen.ir_call_low_level.{emitIndirectWordValueCallImpl}
 // ir_call_low_level_driver.seen - prepared low-level builtin call emission.
@@ -163,12 +166,13 @@ fun indirectPreparedSignatureState(ctx: CodegenLoweringContext,
         abort("error[E_FUNCTION_VALUE_ABI]: callback argument count disagrees with its checked signature")
     }
     var wordAbi = true
+    var copyInout = false
     var nullableConversion = false
     var index = 0
     while index < signature.arguments.length() {
         let type = signature.arguments[index]
-        type.ownership = ""
-        let identity = type.canonicalIdentity()
+        let identity = normalizeSeenTypeNameImpl(type.canonicalIdentity())
+        if index < count and moduleCopyParameterUsesInoutSlotImpl(type.ownership, identity) { copyInout = true }
         if mapTypeState(identity) != "i64" { wordAbi = false }
         if index < count and
             genericAggregateOwnedOptionPayloadImpl(identity, g_moduleFunctionOwner) != "" {
@@ -179,13 +183,14 @@ fun indirectPreparedSignatureState(ctx: CodegenLoweringContext,
         }
         index = index + 1
     }
-    if not wordAbi {
+    if not wordAbi and not copyInout {
         if nullableConversion {
             abort("error[E_FUNCTION_VALUE_ABI]: nullable callback conversion requires a supported concrete calling ABI")
         }
         return ""
     }
     let key = "__seen_indirect_arguments:" + g_moduleFunctionOwner + ":" + closed
+    if copyInout { addConventionMarkImpl("typedcopy!" + key) }
     if count > 0 and paramSeenTypeImpl(key, 0) == "" {
         index = 0
         while index < count {
@@ -199,6 +204,7 @@ fun indirectPreparedSignatureState(ctx: CodegenLoweringContext,
                 addConventionMarkImpl("own!" + slot)
             } else if convention == "ref" {
                 addConventionMarkImpl("&" + slot)
+                addConventionMarkImpl("writtenref!" + slot)
             } else {
                 addConventionMarkImpl(slot)
             }
@@ -327,6 +333,14 @@ fun tryGenerateLowLevelBuiltinCallState(ctx: CodegenLoweringContext,
                 varRegs, varTypes, stringConstants)
             let prepared = getDefaultFillArgRegsImpl()
             let preparedTypes = getDefaultFillArgTypeStrsImpl()
+            if hasConventionMarkImpl("typedcopy!" + signatureKey) {
+                var closed = moduleClosedTypeIdentityImpl(varTypes[lowPlan.indirectVarIndex], g_moduleFunctionOwner)
+                if closed == "" { closed = varTypes[lowPlan.indirectVarIndex] }
+                let signature = parseTypeRef(closed, 0, 0, "")
+                let resultType = normalizeSeenTypeNameImpl(signature.arguments[signature.arguments.length() - 1].canonicalIdentity())
+                return LowLevelBuiltinEmitResult.new(emitIndirectTypedValueCallImpl(output,
+                    getFeatureRegBoxImpl(), target, mapTypeState(resultType), prepared, preparedTypes), boundsCheckLabelCount)
+            }
             var index = 0
             while index < preparedTypes.length() {
                 if preparedTypes[index] != "i64" {

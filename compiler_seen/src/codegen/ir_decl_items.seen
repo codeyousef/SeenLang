@@ -1,3 +1,4 @@
+import codegen.ir_module_function_identity.{moduleCopyParameterUsesInoutSlotImpl}
 import typechecker.ownership_rules.{functionResultHasBorrowedNullablePayload}
 import typechecker.semantic_registry.{semanticFuturePayload}
 import process.process.{processExit}
@@ -8,7 +9,7 @@ import codegen.ir_dyn_parameter_metadata.{registerDeclaredDynParametersImpl}
 import codegen.ir_drop_glue.{dropGlueActive}
 import typechecker.ownership_rules.{conventionForResult, conventionForParameter, conventionForReceiver, callerViewParameterConvention, conventionTransfersOwnership}
 import parser.real_parser.{ProgramNode, FunctionNode, ItemNode, ParamNode}
-import parser.real_parser.{conventionDecoratorValue}
+import parser.real_parser.{conventionDecoratorValue, parameterConvention}
 import codegen.ir_generic_call_type.{registerGenericCallTypeImpl}
 import codegen.ir_codegen_target_state.{registerForeignScalarAbiImpl, foreignScalarReturnPrefixImpl, foreignScalarParameterSuffixImpl}
 import codegen.ir_string_collect.{getBaseTypeNameImpl}
@@ -403,6 +404,9 @@ fun registerFunctionBorrowMetadataIntoStateImpl(fn: FunctionNode,
                 normalizeDeclaredTypeNodeImpl(fn.params[paramIdx].paramType),
                 g_moduleFunctionOwner))
         let rawTypeName = fn.params[paramIdx].paramType.typeName
+        if parameterConvention(fn.params[paramIdx]) == "ref" {
+            addConventionMarkImpl("writtenref!" + implFuncName + ":" + paramIdx.toString())
+        }
         if rawTypeName.startsWith("borrow:") or
             rawTypeName.startsWith("ref:") {
 
@@ -472,9 +476,12 @@ fun collectDeclaredParamTypeInfoImpl(params: Array<ParamNode>,
     while paramIdx < params.length() {
         let paramTypeName = normalizeDeclaredTypeNodeImpl(params[paramIdx].paramType)
         paramSeenTypes.push(paramTypeName)
-        paramLlvmTypes.push(mapDeclaredTypeImpl(paramTypeName, structNames,
-            typeAliasNames, typeAliasTargets, typeAliasCount, enumTypeNames,
-            reprCClassNames))
+        if moduleCopyParameterUsesInoutSlotImpl(parameterConvention(params[paramIdx]), paramTypeName) {
+            paramLlvmTypes.push("ptr")
+        } else {
+            paramLlvmTypes.push(mapDeclaredTypeImpl(paramTypeName, structNames,
+                typeAliasNames, typeAliasTargets, typeAliasCount, enumTypeNames, reprCClassNames))
+        }
         paramIdx = paramIdx + 1
     }
 }

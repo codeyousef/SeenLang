@@ -134,6 +134,29 @@ fun emitIndirectBuiltinCallImpl(output: StringBuilder, regBox: Array<Int>,
 
 // The target is captured before argument evaluation by the prepared path.
 // This helper deliberately implements only the existing all-word ABI.
+// Concrete Copy-inout callbacks retain their actual pointer/scalar/aggregate
+// signature; this is independent of the legacy erased-word adapter.
+fun emitIndirectTypedValueCallImpl(output: StringBuilder, regBox: Array<Int>,
+    functionReg: String, returnType: String, args: Array<String>, types: Array<String>) r: String {
+    if args.length() != types.length() or returnType == "" { abort("error[E_FUNCTION_VALUE_ABI]: incomplete concrete callback signature") }
+    let target = getNextRegFn(regBox)
+    output.append("  " + target + " = inttoptr i64 " + functionReg + " to ptr\n")
+    var arguments = ""
+    var i = 0
+    while i < args.length() {
+        if i > 0 { arguments = arguments + ", " }
+        arguments = arguments + types[i] + " " + args[i]
+        i = i + 1
+    }
+    if returnType == "void" {
+        output.append("  call void " + target + "(" + arguments + ")\n")
+        return "0"
+    }
+    let result = getNextRegFn(regBox)
+    output.append("  " + result + " = call " + returnType + " " + target + "(" + arguments + ")\n")
+    return result
+}
+
 fun emitIndirectWordValueCallImpl(output: StringBuilder, regBox: Array<Int>,
     fnPtrReg: String, argRegs: Array<String>) r: String {
 

@@ -1,3 +1,6 @@
+import codegen.ir_assignment_driver.{resolveMemberwiseValuePlaceState}
+import codegen.ir_module_function_identity.{moduleCopyParameterUsesInoutSlotImpl}
+import codegen.ir_link_gen.{linkMarkReceiverSpine}
 import codegen.ir_generic_aggregate.{genericAggregateOwnedOptionPayloadImpl}
 import codegen.ir_assignment_coerce.{prepareBorrowedNullablePayloadCoreImpl, coerceBorrowedNullablePayloadCoreImpl}
 import typechecker.ownership_rules.{ownershipNullableHeaderTypeFor}
@@ -247,11 +250,33 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
         // FEL-3121: a narrowed `T?` local passed to a T parameter passes the
         // unwrapped handle; a T passed to a `T?` parameter is boxed.
         var parameterSlot = argIdx
-        if moveContext == "dyn-call" and hasConventionMarkImpl("typedrecv!" + funcName) {
+        if (moveContext == "dyn-call" or moveContext == "method-call") and
+            hasConventionMarkImpl("typedrecv!" + funcName) {
             parameterSlot = parameterSlot + 1
         }
         let paramSeenType = paramSeenTypeImpl(funcName, parameterSlot)
         let closedParameter = paramClosedTypeImpl(funcName, parameterSlot)
+        if hasConventionMarkImpl("writtenref!" + funcName + ":" + parameterSlot.toString()) {
+            var expected = closedParameter
+            if expected == "" { expected = paramSeenType }
+            if moduleCopyParameterUsesInoutSlotImpl("ref", expected) {
+                let actual = inferLoweredExpressionType(ctx, argExpr)
+                if not moduleCopyParameterUsesInoutSlotImpl("ref", actual) {
+                    abort("error[E_BORROW_REF_TYPE]: a Copy ref requires the checked Copy value slot")
+                }
+                // Decide from the parameter, not a Copy Link argument that
+                // adapts to a non-Copy target through the existing pin ABI.
+                // A Copy ref passes storage, never a converted/copied value.
+                // Link-derived field addresses stay exclusively pinned until
+                // the enclosing call releases all of its argument pins.
+                if linkLoweringActive() { linkMarkReceiverSpine(argExpr, "refpin") }
+                let slot = resolveMemberwiseValuePlaceState(ctx, output, argExpr, actual, varNames, varRegs, varTypes)
+                argRegs.push(slot)
+                argTypeStrs.push("ptr")
+                argIdx = argIdx + 1
+                continue
+            }
+        }
         var nullableParameterIdentity = closedParameter
         if nullableParameterIdentity == "" and paramSeenType.endsWith("?") {
             nullableParameterIdentity = paramSeenType

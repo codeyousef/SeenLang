@@ -1,3 +1,4 @@
+import codegen.ir_module_function_identity.{moduleCopyParameterUsesInoutSlotImpl}
 import codegen.ir_link_gen.{isLinkTypeName, isLinkableClassName}
 import codegen.ir_decl_registry.{registerFunctionParamDefaultImpl}
 import codegen.ir_dyn_parameter_metadata.{recordPreRegisteredDynParameterImpl}
@@ -6,7 +7,7 @@ ir_function_param_meta.seen — parameter metadata helpers extracted from
 llvm_ir_gen.seen to keep function pre-registration bookkeeping localized.
 ///
 
-import parser.real_parser.{FunctionNode}
+import parser.real_parser.{FunctionNode, parameterConvention}
 import str.string.{StringBuilder}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_type_mapping.{isDataTypeImpl, mapTypeImpl,
@@ -185,9 +186,10 @@ fun buildFunctionParameterDeclsImpl(fn: FunctionNode, noAliasEnabled: Bool,
         let param = fn.params[paramIdx]
         var sigTypeName = normalizeDeclaredTypeNodeImpl(param.paramType)
         sigTypeName = stripFunctionSignatureParameterTypeImpl(sigTypeName)
-        let paramType = mapFunctionParameterTypeImpl(sigTypeName, structNames,
+        var paramType = mapFunctionParameterTypeImpl(sigTypeName, structNames,
             typeAliasNames, typeAliasTargets, typeAliasCount, enumTypeNames,
             reprCClassNames)
+        if moduleCopyParameterUsesInoutSlotImpl(parameterConvention(param), sigTypeName) { paramType = "ptr" }
         let quotedParamArgName = quoteIdentIfNeededImpl(param.name + ".arg")
         // A @linkable object or a link may be reached through any number
         // of links: never promise the optimizer it is unaliased (L4).
@@ -340,8 +342,13 @@ fun emitFunctionParameterAllocasImpl(output: StringBuilder, regBox: Array<Int>,
                 seenTypeName, structNames, typeAliasNames, typeAliasTargets,
                 typeAliasCount, enumTypeNames, reprCClassNames)
         }
-        let paramStorageReg = prepareFunctionParameterStorageImpl(output,
-            regBox, isParamDataType, paramStorageType, quotedParamArgName)
+        var paramStorageReg = ""
+        if moduleCopyParameterUsesInoutSlotImpl(parameterConvention(param), semanticSeenTypeName) {
+            paramStorageReg = "%" + quotedParamArgName
+        } else {
+            paramStorageReg = prepareFunctionParameterStorageImpl(output,
+                regBox, isParamDataType, paramStorageType, quotedParamArgName)
+        }
         storeFunctionBindingImpl(varNames, varRegs, varTypes,
             activeVarCountBox, param.name, paramStorageReg,
             semanticSeenTypeName)

@@ -1,3 +1,7 @@
+import codegen.ir_module_function_identity.{moduleCopyParameterUsesInoutSlotImpl}
+import codegen.ir_assignment_driver.{resolveMemberwiseValuePlaceState}
+import codegen.ir_drop_glue.{dropRegisterBorrowedCountSlot}
+import codegen.ir_link_gen.{linkMarkReceiverSpine, linkLoweringActive}
 import codegen.ir_autofree_state.{dropOwnsNullableViewHeaderState, dropNullableHeaderDescriptorState, dropTakeNullableHeaderBindingState}
 // ir_let_statement_driver.seen - let/var statement lowering.
 
@@ -153,6 +157,14 @@ fun generateLetStatementState(ctx: CodegenLoweringContext,
         declaredType, initializerType)
     let varType = letPlan.varType
     let llvmType = mapTypeState(varType)
+    if stmt.bindingKind == "ref" and moduleCopyParameterUsesInoutSlotImpl("ref", varType) {
+        if linkLoweringActive() { linkMarkReceiverSpine(stmt.initializer, "refpin") }
+        let address = resolveMemberwiseValuePlaceState(ctx, output, stmt.initializer, varType, varNames, varRegs, varTypes)
+        setActiveVarCountWithGlobalStateImpl(storeActiveVariableBindingImpl(varNames, varRegs, varTypes,
+            getBoundedActiveVarCountWithGlobalStateImpl(varNames), stmt.variableName, address, varType))
+        dropRegisterBorrowedCountSlot(address)
+        return
+    }
     let preAllocatedReg = resolveLetPreAllocatedRegWithGlobalStateImpl(
         letPlan.preIdx)
     var preAllocatedLlvmType: String = ""
