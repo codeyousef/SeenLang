@@ -721,9 +721,11 @@ memory-safety work is complete.
   compiling. The diagnostic names the operation, the file, line and column,
   and how to fix it. `unsafe fun` (and `@unsafe` on methods) is new syntax; its
   body is an unsafe context and calling it requires one. Taking a function
-  value of an extern or unsafe function, reading a mutable global of an
-  unsynchronised type and assigning a mutable global also need `unsafe`, and
-  global initializers are checked. There is no opt-out: the rule applies to
+  value of an extern or unsafe function also needs `unsafe`, and global
+  initializers are checked. A mutable global of an ordinary type is now
+  thread-local (one copy per thread, initialized at thread start), so using it
+  needs no `unsafe` and cannot race; globals of synchronised types stay
+  process-shared, and only replacing one needs `unsafe`. There is no opt-out: the rule applies to
   all code. Write `unsafe` once, at the binding: a pointer-free foreign
   declaration marked `@safe` is called like any Seen function, and a
   pointer-taking one gets a safe wrapper (`@safe` on a pointer signature is

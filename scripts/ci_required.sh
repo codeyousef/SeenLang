@@ -166,6 +166,7 @@ bash -n \
     tests/misc_root_tests/seen_fs_file_ownership.sh \
     tests/misc_root_tests/seen_json_float_serialization.sh \
     tests/misc_root_tests/seen_generic_reprc_abi.sh \
+    tests/misc_root_tests/seen_return_snapshot.sh \
     tests/misc_root_tests/seen_prebuilt_generic_reprc_abi.sh \
     tests/misc_root_tests/seen_compiled_fixture_harness_linux_x86_64.sh \
     tests/misc_root_tests/seen_language_regression_corpus.sh \
@@ -329,6 +330,8 @@ python3 -m py_compile \
     tests/runner/test_release_artifact_manifest_unit.py
 python3 tests/misc_root_tests/verification_log_retention_contract.py
 python3 tests/misc_root_tests/core_004e_crash_witness_contract.py
+# FEL-3116: every @safe foreign declaration matches its C definition.
+python3 scripts/check_safe_foreign_declarations.py
 python3 scripts/check_compatibility_manifest.py \
     releases/compatibility-manifest.json >/dev/null
 tests/misc_root_tests/seen_compatibility_manifest_contract.sh
