@@ -1,7 +1,7 @@
 import bootstrap.frontend.{run_frontend}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 import typechecker.lexical_semantic.{collectLexicalSemanticModule}
-import typechecker.local_types.{resolveLocalTypes}
+import typechecker.local_types.{resolveLocalTypes, LocalTypeEnv, localArgumentIsReadOnly}
 import typechecker.convention_inference.{inferConventionsForModule, inferredConvention, solveConventions}
 import typechecker.ownership_rules.{ownershipValueNeedsCount}
 fun requireCountInference(condition: Bool, message: String) r: Void {
@@ -10,6 +10,7 @@ fun requireCountInference(condition: Bool, message: String) r: Void {
 fun main() r: Int {
     var source = "class Label {\nlet text: String\nfun dispose() r: Void { this.free() }\n}\ndata struct Packet(text: String, tag: Int)\ndata struct Bits(number: Int)\nfun release(value: Label) r: Void { value.free() }\nfun releasePacket(value: Packet) r: Void { value.free() }\nfun read(value: Label) r: Int { return value.text.length() }\nfun bits(value: Bits) r: Int { return value.number }\n"
     source = source + "class Resource { var number: Int; fun drop() r: Void { let read = this.number } }\nfun disposeResource(value: Resource) r: Void { value.drop() }\nfun drop(value: Resource) r: Int { return value.number }\n"
+    source = source + "fun mutateResource(value: Resource) r: Void { value.number = 7 }\n"
     source = source + "class Derived extends Resource { var extra: Int }\nfun disposeDerived(value: Derived) r: Void { value.drop() }\nclass InvalidDerived extends Resource { static fun drop() r: Void {} }\n"
     let frontend = run_frontend(source, "value-counts.seen", "en")
     requireCountInference(frontend.success, "count inference source must parse")
@@ -47,6 +48,12 @@ fun main() r: Int {
         not registry.isLifecycleDestructor(registry.canonicalNames[invalidShadow]) and
         inferredConvention("m::disposeDerived", 0) == "own",
         "inherited destructor calls consume by actual parent declaration; an invalid shadow cannot inherit its proof")
+    let argumentEnv = LocalTypeEnv.new(registry, "m", "value-counts.seen")
+    requireCountInference(localArgumentIsReadOnly(argumentEnv,
+        registry.findCanonical("m::read"), 0) and
+        not localArgumentIsReadOnly(argumentEnv, registry.findCanonical("m::release"), 0) and
+        not localArgumentIsReadOnly(argumentEnv, registry.findCanonical("m::mutateResource"), 0),
+        "cached call signatures preserve borrow/ref/own for nullable payload ownership")
     let edges = Array<String>()
     edges.push("S\tm::copyPass\t0\t0\t\t2\n" +
         "S\tm::ownSink\t0\t2\tfree\t2\n" +

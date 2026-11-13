@@ -1,0 +1,89 @@
+// EXPECT-OUTPUT: nullable-call=250 owners=150
+import core.option.{Some}
+extern "C" fun seen_memory_used_bytes() r: Int64
+var callOwnerDrops: Int = 0
+class NullableCallOwner {
+    var number: Int
+    fun drop() r: Void { callOwnerDrops = callOwnerDrops + 1 }
+}
+data struct NullableCallPacket(items: Array<Int>)
+fun ownerNumber(value: NullableCallOwner?) r: Int {
+    return value.unwrap().number
+}
+fun itemCount(value: Array<Int>?) r: Int {
+    return value.unwrap().length()
+}
+fun packetCount(value: NullableCallPacket?) r: Int {
+    return value.unwrap().items.length()
+}
+fun textCount(value: String?) r: Int {
+    return value.unwrap().length()
+}
+fun offsetOwnerNumber(value: NullableCallOwner?) r: Int {
+    return value.unwrap().number + 1
+}
+fun invokeNullableReader(reader: (NullableCallOwner?) -> Int,
+    value: NullableCallOwner) r: Int {
+    return reader(value)
+}
+fun invokePacketReader(reader: (NullableCallPacket?) -> Int,
+    value: NullableCallPacket) r: Int {
+    return reader(value)
+}
+fun nullableCallUsed() r: Int64 { unsafe { return seen_memory_used_bytes() } }
+fun nullableCallRound() r: Int {
+    let owner = NullableCallOwner { number: 23 }
+    if ownerNumber(owner) != 23 or owner.number != 23 {
+        abort("read-only nullable call consumed its original owner")
+    }
+    if ownerNumber(NullableCallOwner { number: 29 }) != 29 {
+        abort("fresh nullable payload changed")
+    }
+    if invokeNullableReader(ownerNumber, owner) != 23 or
+        invokeNullableReader(offsetOwnerNumber, owner) != 24 or owner.number != 23 {
+        abort("indirect nullable call consumed its named payload")
+    }
+    if invokeNullableReader(ownerNumber, NullableCallOwner { number: 31 }) != 31 {
+        abort("indirect nullable call changed its fresh payload")
+    }
+    let items = Array<Int>()
+    items.push(7)
+    if itemCount(items) != 1 or items[0] != 7 {
+        abort("read-only nullable call consumed its original Array")
+    }
+    let packetItems = Array<Int>()
+    packetItems.push(11)
+    let packet = NullableCallPacket { items: packetItems }
+    if packetCount(packet) != 1 or packet.items[0] != 11 {
+        abort("read-only nullable call consumed Data member ownership")
+    }
+    if invokePacketReader(packetCount, packet) != 1 or packet.items[0] != 11 {
+        abort("indirect nullable Data call consumed member ownership")
+    }
+    let freshItems = Array<Int>()
+    freshItems.push(13)
+    if packetCount(NullableCallPacket { items: freshItems }) != 1 {
+        abort("fresh Data nullable payload changed")
+    }
+    let text = "nullable-" + "call"
+    if textCount(text) != 13 or text != "nullable-call" {
+        abort("borrowed nullable String count changed")
+    }
+    return 5
+}
+fun main() r: Int {
+    nullableCallRound()
+    let baseline = nullableCallUsed()
+    callOwnerDrops = 0
+    var rounds = 0
+    var total = 0
+    while rounds < 50 {
+        total = total + nullableCallRound()
+        if callOwnerDrops != (rounds + 1) * 3 or nullableCallUsed() != baseline {
+            abort("nullable call header/payload lifetime changed")
+        }
+        rounds = rounds + 1
+    }
+    println("nullable-call=" + total.toString() + " owners=" + callOwnerDrops.toString())
+    return 0
+}

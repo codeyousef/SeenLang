@@ -1,3 +1,4 @@
+import codegen.ir_call_low_level.{emitIndirectWordValueCallImpl}
 import typechecker.ownership_rules.{ownershipNullableHeaderTypeFor, ownershipNullableHeaderPayload}
 import codegen.ir_option_aggregate.{emitOptionIntoSomeImpl, emitOptionBorrowedHeaderSnapshotImpl, emitOptionBorrowedPayloadHeaderImpl}
 import codegen.ir_class_method_gen.{emitClassDestructorPublicBridgeImpl}
@@ -114,7 +115,23 @@ fun optionExtractionStorageIR() r: Bool {
         not linkText.contains("load i64")
 }
 
+fun capturedIndirectWordCallIR() r: Bool {
+    let output = StringBuilder.new()
+    let registers = [0]
+    let arguments = ["%nullableHeader", "%ordinaryWord"]
+    emitIndirectWordValueCallImpl(output, registers, "%capturedTarget", arguments)
+    let ir = output.toString()
+    let valid = ir.contains("inttoptr i64 %capturedTarget to ptr") and
+        ir.contains("(i64 %nullableHeader, i64 %ordinaryWord)") and
+        not ir.contains("load i64")
+    arguments.free()
+    registers.free()
+    output.free()
+    return valid
+}
+
 fun main() r: Int {
+    expectValueFields(capturedIndirectWordCallIR(), "captured callback target/word arguments changed")
     if not optionExtractionStorageIR() { return 120 }
     setDropModeEnabled(true)
     dropResetFunctionState()

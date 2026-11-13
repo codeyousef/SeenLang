@@ -1,3 +1,12 @@
+import codegen.ir_call_args_driver.{prepareCallArgumentsWithDefaultsState}
+import typechecker.type_ref.{parseTypeRef}
+import typechecker.ownership_rules.{functionTypeParameterConvention}
+import codegen.ir_module_function_identity.{moduleClosedTypeIdentityImpl, g_moduleFunctionOwner}
+import codegen.ir_generic_aggregate.{genericAggregateOwnedOptionPayloadImpl}
+import codegen.ir_optimization.{getNextRegFn, registerParamSeenTypeImpl, registerParamClosedTypeImpl, paramSeenTypeImpl}
+import codegen.ir_decl_registry.{addConventionMarkImpl}
+import codegen.ir_codegen_feature_state.{getDefaultFillArgRegsImpl, getDefaultFillArgTypeStrsImpl}
+import codegen.ir_call_low_level.{emitIndirectWordValueCallImpl}
 // ir_call_low_level_driver.seen - prepared low-level builtin call emission.
 
 import parser.real_parser.{ParserExpressionNode}
@@ -137,9 +146,72 @@ fun emitPreparedIndirectLowLevelBuiltinCallState(output: StringBuilder,
         boundsCheckLabelCount)
 }
 
+// A typed indirect call uses the same argument preparation as a declaration.
+// The cache key is the closed signature, never a shadowable local variable.
+// Nonword callback ABIs are outside this adapter; nullable conversion must
+// not silently enter the legacy erased-word path in those signatures.
+fun indirectPreparedSignatureState(ctx: CodegenLoweringContext,
+    expression: ParserExpressionNode, spelling: String) r: String {
+
+    var closed = moduleClosedTypeIdentityImpl(spelling, g_moduleFunctionOwner)
+    if closed == "" { closed = spelling }
+    let signature = parseTypeRef(closed, 0, 0, "")
+    if not signature.valid or signature.kind != "function" or
+        signature.arguments.length() == 0 { return "" }
+    let count = signature.arguments.length() - 1
+    if count != expression.arguments.length() {
+        abort("error[E_FUNCTION_VALUE_ABI]: callback argument count disagrees with its checked signature")
+    }
+    var wordAbi = true
+    var nullableConversion = false
+    var index = 0
+    while index < signature.arguments.length() {
+        let type = signature.arguments[index]
+        type.ownership = ""
+        let identity = type.canonicalIdentity()
+        if mapTypeState(identity) != "i64" { wordAbi = false }
+        if index < count and
+            genericAggregateOwnedOptionPayloadImpl(identity, g_moduleFunctionOwner) != "" {
+            let actual = inferLoweredExpressionType(ctx, expression.arguments[index])
+            if genericAggregateOwnedOptionPayloadImpl(actual, g_moduleFunctionOwner) == "" {
+                nullableConversion = true
+            }
+        }
+        index = index + 1
+    }
+    if not wordAbi {
+        if nullableConversion {
+            abort("error[E_FUNCTION_VALUE_ABI]: nullable callback conversion requires a supported concrete calling ABI")
+        }
+        return ""
+    }
+    let key = "__seen_indirect_arguments:" + g_moduleFunctionOwner + ":" + closed
+    if count > 0 and paramSeenTypeImpl(key, 0) == "" {
+        index = 0
+        while index < count {
+            let parameter = signature.arguments[index].canonicalIdentity()
+            registerParamSeenTypeImpl(key, index, parameter)
+            registerParamClosedTypeImpl(key, index, parameter)
+            let slot = key + ":" + index.toString()
+            let convention = functionTypeParameterConvention(closed, index)
+            if convention == "own" {
+                addConventionMarkImpl("!" + slot)
+                addConventionMarkImpl("own!" + slot)
+            } else if convention == "ref" {
+                addConventionMarkImpl("&" + slot)
+            } else {
+                addConventionMarkImpl(slot)
+            }
+            index = index + 1
+        }
+    }
+    return key
+}
+
 fun tryGenerateLowLevelBuiltinCallState(ctx: CodegenLoweringContext,
     output: StringBuilder, expr: ParserExpressionNode, funcName: String,
-    varNames: Array<String>, varRegs: Array<String>, activeVarCount: Int,
+    varNames: Array<String>, varRegs: Array<String>, varTypes: Array<String>,
+    stringConstants: Array<String>, activeVarCount: Int,
     insideUnsafe: Int, boundsCheckEnabled: Int,
     boundsCheckLabelCount: Int, enumVariantNames: String,
     enumVariantFieldCounts: String, enumVariantCount: Int)
@@ -244,16 +316,37 @@ fun tryGenerateLowLevelBuiltinCallState(ctx: CodegenLoweringContext,
     }
 
     if lowArgPlan.shouldPrepareIndirectArgs {
+        let target = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + target + " = load i64, ptr " +
+            varRegs[lowPlan.indirectVarIndex] + "\n")
+        let signatureKey = indirectPreparedSignatureState(ctx, expr,
+            varTypes[lowPlan.indirectVarIndex])
+        if signatureKey != "" {
+            prepareCallArgumentsWithDefaultsState(ctx, output, signatureKey,
+                expr.arguments, true, false, true, "indirect call", varNames,
+                varRegs, varTypes, stringConstants)
+            let prepared = getDefaultFillArgRegsImpl()
+            let preparedTypes = getDefaultFillArgTypeStrsImpl()
+            var index = 0
+            while index < preparedTypes.length() {
+                if preparedTypes[index] != "i64" {
+                    abort("error[E_FUNCTION_VALUE_ABI]: prepared callback argument disagrees with its word ABI")
+                }
+                index = index + 1
+            }
+            return LowLevelBuiltinEmitResult.new(
+                emitIndirectWordValueCallImpl(output, getFeatureRegBoxImpl(),
+                    target, prepared), boundsCheckLabelCount)
+        }
         var icArgRegs = Array<String>()
         var icArgIdx = 0
         while icArgIdx < expr.arguments.length() {
             icArgRegs.push(lowerExpression(ctx, expr.arguments[icArgIdx]))
             icArgIdx = icArgIdx + 1
         }
-        return emitPreparedIndirectLowLevelBuiltinCallState(output,
-            lowPlan.action, funcName, insideUnsafe, boundsCheckEnabled,
-            lowArg0, lowArg1, lowArg2, varRegs[lowPlan.indirectVarIndex],
-            icArgRegs, boundsCheckLabelCount)
+        return LowLevelBuiltinEmitResult.new(
+            emitIndirectWordValueCallImpl(output, getFeatureRegBoxImpl(),
+                target, icArgRegs), boundsCheckLabelCount)
     }
 
     if lowArgPlan.shouldGenerateEnumConstructor {

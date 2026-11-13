@@ -1,3 +1,6 @@
+import codegen.ir_generic_aggregate.{genericAggregateOwnedOptionPayloadImpl}
+import codegen.ir_assignment_coerce.{prepareBorrowedNullablePayloadCoreImpl, coerceBorrowedNullablePayloadCoreImpl}
+import typechecker.ownership_rules.{ownershipNullableHeaderTypeFor}
 // ir_call_args_driver.seen - recursive call argument preparation.
 
 import codegen.ir_decl_registry.{hasConventionMarkImpl}
@@ -248,7 +251,19 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
             parameterSlot = parameterSlot + 1
         }
         let paramSeenType = paramSeenTypeImpl(funcName, parameterSlot)
-        let paramIsOption = narrowPayloadTypeImpl(paramSeenType) != ""
+        let closedParameter = paramClosedTypeImpl(funcName, parameterSlot)
+        var nullableParameterIdentity = closedParameter
+        if nullableParameterIdentity == "" and paramSeenType.endsWith("?") {
+            nullableParameterIdentity = paramSeenType
+        }
+        let parameterPayload = genericAggregateOwnedOptionPayloadImpl(
+            nullableParameterIdentity, g_moduleFunctionOwner)
+        let paramIsOption = parameterPayload != "" and
+            not isLinkTypeName(nullableParameterIdentity)
+        let readOnlyNullableParameter = not dropCalleeIsConstructorState(funcName) and
+            not dropCalleeOwnsArgumentState(funcName, parameterSlot) and
+            not hasConventionMarkImpl("!" + funcName + ":" + parameterSlot.toString()) and
+            not hasConventionMarkImpl("&" + funcName + ":" + parameterSlot.toString())
         var argReg: String = ""
         var argType: String = ""
         if paramSeenType != "" and not paramIsOption {
@@ -261,9 +276,11 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
         }
         if argReg == "" {
             argType = inferLoweredExpressionType(ctx, argExpr)
-            let sourceIsOption = narrowPayloadTypeImpl(argType) != ""
+            let sourceIsOption = genericAggregateOwnedOptionPayloadImpl(
+                argType, g_moduleFunctionOwner) != "" and not isLinkTypeName(argType)
             let implicitOwningBox = paramIsOption and not sourceIsOption and
-                paramSeenType != argType
+                paramSeenType != argType and (not readOnlyNullableParameter or
+                dropInitializerShapeState(ctx, argExpr, varNames, varTypes) == 1)
             if dropCalleeOwnsArgumentState(funcName, argIdx) or
                 dropCalleeIsConstructorState(funcName) or implicitOwningBox {
                 argReg = lowerOwningExpression(ctx, argExpr)
@@ -274,7 +291,7 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
         // enclosing call releases its argument pins (including return/?
         // exits from a later argument). A Link never supplies an owner.
         if linkLoweringActive() and isLinkTypeName(argType) and
-            not isLinkTypeName(paramSeenType) and paramSeenType != "" and
+            not paramIsOption and not isLinkTypeName(paramSeenType) and paramSeenType != "" and
             paramSeenType != "Any" {
             let expectedIdentity = paramClosedTypeImpl(funcName, parameterSlot)
             let targetIdentity = moduleClosedTypeIdentityImpl(
@@ -306,23 +323,41 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
             }
         }
         var implicitOption = false
+        var nullableViewType: String = ""
         let argIsNullLiteral = argReg == "0" or argReg == "null"
+        let sourceHasNullableHeader = genericAggregateOwnedOptionPayloadImpl(
+            argType, g_moduleFunctionOwner) != "" and not isLinkTypeName(argType)
         if paramIsOption and (argIsNullLiteral or
-            (narrowPayloadTypeImpl(argType) == "" and
-            argType != "" and argType != "Unknown" and
-            not argType.startsWith("Option"))) {
-            // This is a constructor sink even when the callee borrows:
-            // the new box owns its payload until the statement ends.
-            if dropGlueActive() and not argIsNullLiteral {
-                if argType == "String" {
-                    argReg = dropStringTakeValueState(output, argExpr, argReg)
-                } else if not dropUsesMemberwiseCopyState(argType) {
-                    dropMoveOutOfExprCtxState(ctx, output, argExpr, varNames)
+            (not sourceHasNullableHeader and argType != "" and argType != "Unknown")) {
+            let payloadShape = dropInitializerShapeState(ctx, argExpr, varNames, varTypes)
+            let borrowPayload = readOnlyNullableParameter and payloadShape != 1 and
+                not argIsNullLiteral and argType != "Any" and (mapTypeState(argType) == "i64" or
+                mapTypeState(argType) == "ptr" or argType == "String" or
+                isReprCDataTypeState(argType))
+            var boxedReg: String = ""
+            if borrowPayload {
+                let payloadType = argType
+                argReg = prepareBorrowedNullablePayloadCoreImpl(output, payloadType,
+                    argReg, argExpr.kind == "StructLiteral")
+                // Fresh payloads take the ordinary owning-box path below;
+                // existing owner/borrow places need only this private header.
+                boxedReg = coerceBorrowedNullablePayloadCoreImpl(output, payloadType, argReg)
+                nullableViewType = ownershipNullableHeaderTypeFor(payloadType)
+            } else {
+                // Fresh values and mutable/owning callees receive an
+                // ordinary owner box; a fresh source transfers its one
+                // existing count rather than requiring two temporary owners.
+                if dropGlueActive() and not argIsNullLiteral {
+                    if argType == "String" {
+                        argReg = dropStringTakeValueState(output, argExpr, argReg)
+                    } else if not dropUsesMemberwiseCopyState(argType) {
+                        dropMoveOutOfExprCtxState(ctx, output, argExpr, varNames)
+                    }
                 }
+                boxedReg = coerceOptionStoreValueCoreImpl(output,
+                    getFeatureRegBoxImpl(), "Option<" + parameterPayload + ">", argType, argReg,
+                    argExpr.kind, getGlobalStructNamesImpl())
             }
-            let boxedReg = coerceOptionStoreValueCoreImpl(output,
-                getFeatureRegBoxImpl(), paramSeenType, argType, argReg,
-                argExpr.kind, getGlobalStructNamesImpl())
             if boxedReg != argReg {
                 implicitOption = true
                 argReg = boxedReg
@@ -358,7 +393,10 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
         let actualArgumentOwns = dropCalleeOwnsArgumentState(funcName, argIdx) or
             dropCalleeIsConstructorState(funcName)
         if dropGlueActive() and not activeValue {
-            if argType == "String" and actualArgumentOwns {
+            if nullableViewType != "" {
+                argReg = parkOrdinaryCallArgumentCoreImpl(output, nullableViewType, argReg)
+                ordinaryPrepared = true
+            } else if argType == "String" and actualArgumentOwns {
                 // Preserve the existing String acquisition/view rule, then
                 // repark that same count until every later argument succeeds.
                 argReg = dropStringTakeValueState(output, argExpr, argReg)

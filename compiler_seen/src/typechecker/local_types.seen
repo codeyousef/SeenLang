@@ -445,9 +445,11 @@ class LocalTypeEnv {
                 }
                 find = find + 1
             }
-            if conventionTransfersOwnership(
-                conventionForParameter(canonical, parameterIndex, declared)) {
+            let convention = conventionForParameter(canonical, parameterIndex, declared)
+            if conventionTransfersOwnership(convention) {
                 letters = letters + "o"
+            } else if convention == "ref" {
+                letters = letters + "r"
             } else {
                 letters = letters + "b"
             }
@@ -1246,6 +1248,20 @@ fun localArgumentTransfers(env: LocalTypeEnv, declarationIndex: Int,
         return letters.byteAt(slot) == 111
     }
     return (env.signatureCache.numbers[entry] / 4) % 2 == 1
+}
+
+// Keep the cached ref/borrow distinction for implicit nullable boxes:
+// a mutable callee may destroy payload storage, so only borrow permits a
+// temporary header whose payload remains owned by the original argument.
+fun localArgumentIsReadOnly(env: LocalTypeEnv, declarationIndex: Int,
+    parameterIndex: Int) r: Bool {
+    if declarationIndex < 0 { return false }
+    let kind = env.registry.kinds[declarationIndex]
+    if kind != "Function" and kind != "Method" { return false }
+    let entry = env.signatureEntry(declarationIndex)
+    let letters = env.signatureCache.texts[entry]
+    let slot = parameterIndex + env.registry.callableReceiverOffset(declarationIndex)
+    return slot >= 0 and slot < letters.length() and letters.byteAt(slot) == 98
 }
 
 // Infer all occurrences of a callable's type parameters from the complete

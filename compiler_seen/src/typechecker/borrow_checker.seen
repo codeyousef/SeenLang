@@ -4120,7 +4120,14 @@ fun bcEvalArgument(bc: BorrowCheck, argument: ParserExpressionNode,
     let text = bcText(bc, argument, 0)
     let actualType = bcTypeOf(bc, argument)
     if localImplicitNullableConstruction(parameterType, actualType) {
-        bcEvalArgumentWithExpectation(bc, argument, "own", serial,
+        if convention == "borrow" and bcIsProjectionOfOwnedTemporary(bc, argument) {
+            bcReport(bc, "E_BORROW_ESCAPES", "nullable argument " + bcQuote(text) +
+                " borrows a computed owner whose cleanup is not rooted; bind the owner to a local first",
+                bc.currentLine, bc.currentColumn)
+        }
+        var payloadConvention = "own"
+        if convention == "borrow" { payloadConvention = "borrow" }
+        bcEvalArgumentWithExpectation(bc, argument, payloadConvention, serial,
             calleeDisplay, text)
         return
     }

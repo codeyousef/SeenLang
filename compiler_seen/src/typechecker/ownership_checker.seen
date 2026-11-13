@@ -1,3 +1,4 @@
+import typechecker.local_types.{localArgumentIsReadOnly}
 import typechecker.ownership_rules.{initializerArmCount, initializerArmAt, initializerArmDiverges}
 import typechecker.ownership_rules.{ownershipConsumingNullablePayload}
 import typechecker.ownership_rules.{functionResultHasBorrowedNullablePayload, ownershipIsNullableConstructor, ownershipNativeNullableLookupIn}
@@ -1305,7 +1306,15 @@ fun ownArgumentsTyped(c: OwnChecker, call: ParserExpressionNode,
                     c.env.registry.canonicalNames[declarationIndex], "")
             }
             if localImplicitNullableConstruction(expectedIdentity,
-                localTypeOfExpression(c.env, argument)) { transfers = true }
+                localTypeOfExpression(c.env, argument)) {
+                var readOnly = false
+                if declarationIndex >= 0 {
+                    readOnly = localArgumentIsReadOnly(c.env, declarationIndex, i)
+                } else if functionType != "" {
+                    readOnly = functionTypeParameterConvention(functionType, i) == "borrow"
+                }
+                transfers = not readOnly
+            }
             if transfers {
                 // An inferred `own`: say which line of the callee keeps it.
                 if declarationIndex >= 0 {
