@@ -103,11 +103,22 @@ fun emitTryPropagateExpressionState(ctx: CodegenLoweringContext,
         // A non-Result return does not hand the wrapper to its caller.
         // Dispose of its error payload and storage, including a fresh source
         // that never had a local owner slot.
-        if not currentFunctionReturnType.startsWith("Result") and
-            dropGlueActive() {
-            dropEnsureGlueState(tryInnerType)
-            emitDropValue(output, getFeatureRegBoxImpl(), tryInnerType,
-                tryInnerReg)
+        if not currentFunctionReturnType.startsWith("Result") {
+            if dropGlueActive() {
+                dropEnsureGlueState(tryInnerType)
+                emitDropValue(output, getFeatureRegBoxImpl(), tryInnerType,
+                    tryInnerReg)
+            } else {
+                // Releasing the explicitly consumed container is intrinsic
+                // to ?, including while automatic scope drops are pending
+                // migration. No local slot exists for a fresh Err wrapper.
+                let releaseCall = ParserExpressionNode.new()
+                releaseCall.kind = "MethodCall"
+                releaseCall.variableName = "releaseContainer"
+                releaseCall.callee = "releaseContainer"
+                releaseCall.operands.push(tryValueNode)
+                lowerExpression(ctx, releaseCall)
+            }
         }
         // Error propagation leaves every scope of the function (D1).
         dropReturnEdgeState(output, "")
