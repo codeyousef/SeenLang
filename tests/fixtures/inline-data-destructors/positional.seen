@@ -12,6 +12,11 @@ data struct ConstructorText(text: String, suffix: String = "-default")
 data struct ConstructorCopiedDefault(text: String, copied: String = text)
 data struct ConstructorGenericDefault<T>(first: T, second: T = first)
 data struct ConstructorReadDefault(items: Array<Int>, count: Int = items.length())
+fun mutateConstructorDefault(items: Array<Int>) r: Int {
+    items.push(99)
+    return items.length()
+}
+data struct ConstructorMutatingDefault(items: Array<Int>, count: Int = mutateConstructorDefault(items))
 class ConstructorResource {
     var number: Int
     fun drop() { constructorDrops += 1; constructorWeight += this.number }
@@ -87,6 +92,10 @@ fun constructorRound() r: Void {
         items.push(42)
         let read = ConstructorReadDefault(items)
         if read.count != 1 or read.items[0] != 42 { abort("default may borrow an initialized field") }
+        let mutableItems = Array<Int>()
+        mutableItems.push(42)
+        let mutated = ConstructorMutatingDefault(mutableItems)
+        if mutated.count != 2 or mutated.items[1] != 99 { abort("default may exclusively mutate its initialized container") }
         // An unsafe default declaration does not prohibit an explicit value.
         let explicit = ConstructorGenericDefault<Array<Int>>(Array<Int>(), Array<Int>())
         if explicit.first.length() != 0 or explicit.second.length() != 0 { abort("explicit fields must bypass omitted-default effects") }
