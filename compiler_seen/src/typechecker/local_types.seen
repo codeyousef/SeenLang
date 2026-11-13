@@ -38,7 +38,7 @@ import typechecker.ownership_rules.{ownershipIntrinsicCandidate, ownershipOperat
 import typechecker.ownership_rules.{ownershipDeclarationOperation, ownershipOperationCallKind}
 import typechecker.ownership_rules.{conventionForParameter}
 import typechecker.ownership_rules.{conventionForReceiver}
-import typechecker.ownership_rules.{conventionForResult, ownershipTypeIsCopy, builtinMethodCopyTypeArgument}
+import typechecker.ownership_rules.{conventionForResult, ownershipTypeIsCopy, builtinMethodCopyTypeArgument, functionNativeSnapshotParameters}
 
 
 class LocalTypeTable {
@@ -49,6 +49,7 @@ class LocalTypeTable {
     var typeIdentities: Array<String>
     var diagnostics: Array<SemanticDiagnostic>
     var cursor: Int
+    var constraintSummary: Array<String>
 
     static fun new() r: LocalTypeTable {
         return LocalTypeTable{
@@ -58,7 +59,8 @@ class LocalTypeTable {
             columns: Array<Int>(),
             typeIdentities: Array<String>(),
             diagnostics: Array<SemanticDiagnostic>(),
-            cursor: 0
+            cursor: 0,
+            constraintSummary: Array<String>()
         }
     }
 
@@ -2164,11 +2166,12 @@ fun localClosureParameterType(env: LocalTypeEnv, call: ParserExpressionNode,
 class LocalTypeResolver {
     var env: LocalTypeEnv
     var table: LocalTypeTable
+    var expectedType: String
 
     static fun new(env: LocalTypeEnv, table: LocalTypeTable)
         r: LocalTypeResolver {
 
-        return LocalTypeResolver{ env: env, table: table }
+        return LocalTypeResolver{ env: env, table: table, expectedType: "" }
     }
 }
 
@@ -2228,12 +2231,46 @@ fun localWalkClosure(resolver: LocalTypeResolver,
     env.endScope()
 }
 
+// Only an exact current generic identity can forward a layout obligation.
+// Nested aggregates and unknown identities must prove their own layout.
+fun localCurrentGeneric(env: LocalTypeEnv, identity: String) r: String {
+    if not identity.startsWith("generic:") { return "" }
+    let names = localGenericNames(env, env.functionOwner)
+    var i = 0
+    while i < names.length() {
+        if localResolveLocalSpelling(env, names[i], false) == identity { return names[i] }
+        i = i + 1
+    }
+    let classNames = localGenericNames(env, env.classOwner)
+    i = 0
+    while i < classNames.length() {
+        if localResolveLocalSpelling(env, classNames[i], false) == identity { return classNames[i] }
+        i = i + 1
+    }
+    return ""
+}
+
+fun localForwardSnapshotRequirement(resolver: LocalTypeResolver,
+    identity: String, callee: String, parameter: String) r: Void {
+    resolver.table.constraintSummary.push("D\t" + callee + "\t" + parameter)
+    let name = localCurrentGeneric(resolver.env, identity)
+    if name != "" {
+        resolver.table.constraintSummary.push("H\t" + resolver.env.functionOwner +
+            "\t" + name + "\t" + callee + "\t" + parameter)
+    }
+}
+
 fun localRequireCopyType(resolver: LocalTypeResolver, identity: String,
     callable: String, parameter: String, nativeSnapshot: Bool,
     line: Int, column: Int) r: Void {
     let env = resolver.env
     var valid = ownershipTypeIsCopy(env.registry, env.functionOwner, identity) == 1
     if valid and nativeSnapshot {
+        let genericName = localCurrentGeneric(env, identity)
+        if genericName != "" {
+            resolver.table.constraintSummary.push("Q\t" + env.functionOwner + "\t" + genericName)
+            return
+        }
         // The erased native ABI has word scalar/enum/link storage and an
         // audited String copy path. Copy alone does not prove that a data
         // aggregate fits there, or that a Value class is retained.
@@ -2282,13 +2319,8 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
     if index < 0 { return }
     let canonical = registry.canonicalNames[index]
     let names = localGenericNames(env, canonical)
-    var hasCopy = false
     var i = 0
-    while i < names.length() {
-        if registry.genericParameterHasLifecycleBound(canonical, names[i], "Copy") { hasCopy = true }
-        i = i + 1
-    }
-    if not hasCopy { return }
+    if names.length() == 0 { return }
     var bindingsValid = true
     let boundNames = Array<String>()
     let boundValues = Array<TypeRef>()
@@ -2354,19 +2386,21 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
     }
     i = 0
     while i < names.length() {
-        if registry.genericParameterHasLifecycleBound(canonical, names[i], "Copy") {
-            var actual: String = ""
-            var b = 0
-            while b < boundNames.length() {
-                if boundNames[b] == names[i] { actual = boundValues[b].canonicalIdentity() }
-                b = b + 1
-            }
+        var actual: String = ""
+        var b = 0
+        while b < boundNames.length() {
+            if boundNames[b] == names[i] { actual = boundValues[b].canonicalIdentity() }
+            b = b + 1
+        }
+        let nativeRequired = functionNativeSnapshotParameters(canonical).contains("," + names[i] + ",")
+        if registry.genericParameterHasLifecycleBound(canonical, names[i], "Copy") or nativeRequired {
+            localForwardSnapshotRequirement(resolver, actual, canonical, names[i])
             var checkedNative = false
             if nativeArgument >= 0 and nativeArgument < classNames.length() {
                 checkedNative = names[i] == classNames[nativeArgument]
             }
             if not checkedNative {
-                localRequireCopyType(resolver, actual, canonical, names[i], false, line, column)
+                localRequireCopyType(resolver, actual, canonical, names[i], nativeRequired, line, column)
             }
         }
         i = i + 1
@@ -2382,6 +2416,87 @@ fun localGenericNameNotInClass(name: String, classNames: Array<String>) r: Bool 
     return true
 }
 
+// Instantiate an item against the complete expected signature, including
+// its result. No unconstrained type variable can escape into a callback.
+fun localCheckFunctionItem(resolver: LocalTypeResolver, declaration: Int,
+    line: Int, column: Int) r: Void {
+    let env = resolver.env
+    let registry = env.registry
+    let canonical = registry.canonicalNames[declaration]
+    let names = localGenericNames(env, canonical)
+    var constrained = functionNativeSnapshotParameters(canonical) != ""
+    var i = 0
+    while i < names.length() {
+        if registry.genericParameterHasLifecycleBound(canonical, names[i], "Copy") {
+            constrained = true
+        }
+        i = i + 1
+    }
+    if not constrained { return }
+    let expected = parseTypeRef(resolver.expectedType, 0, 0, "")
+    var spelling = "("
+    let parameters = registry.callableParameterTypeList(declaration)
+    i = 0
+    var parameter = localParameterSpelling(parameters, i)
+    while parameter != "" {
+        if i > 0 { spelling = spelling + "," }
+        spelling = spelling + parameter
+        i = i + 1
+        parameter = localParameterSpelling(parameters, i)
+    }
+    spelling = spelling + ") -> " + registry.callableReturnTypeName(declaration)
+    let formal = parseTypeRef(spelling, 0, 0, "")
+    let boundNames = Array<String>()
+    let boundValues = Array<TypeRef>()
+    var valid = expected.valid and expected.kind == "function" and
+        localResolveTypeRef(env, formal, registry.modules[declaration], canonical,
+            localMethodOwner(canonical))
+    if valid {
+        valid = localUnifyGenericArgument(formal, expected, names,
+            boundNames, boundValues, 0)
+    }
+    if not valid {
+        resolver.table.diagnostics.push(SemanticDiagnostic.new("E_TYPE_BOUND",
+            "constrained function item '" + canonical +
+            "' requires a compatible concrete function signature", env.file, line, column))
+        return
+    }
+    i = 0
+    while i < names.length() {
+        var actual: String = ""
+        var b = 0
+        while b < boundNames.length() {
+            if boundNames[b] == names[i] { actual = boundValues[b].canonicalIdentity() }
+            b = b + 1
+        }
+        let nativeRequired = functionNativeSnapshotParameters(canonical).contains("," + names[i] + ",")
+        if registry.genericParameterHasLifecycleBound(canonical, names[i], "Copy") or nativeRequired {
+            localForwardSnapshotRequirement(resolver, actual, canonical, names[i])
+            localRequireCopyType(resolver, actual, canonical, names[i], nativeRequired, line, column)
+            // Function items currently point directly at the erased symbol:
+            // unlike direct calls, they have no scalar boundary adapter.
+            // Keep this boundary closed until concrete item lowering exists.
+            if actual != "" and actual != "Int" and actual != "Int64" and
+                actual != "UInt" and actual != "UInt64" and actual != "i64" and
+                actual != "u64" and not actual.startsWith("Link<") {
+                resolver.table.diagnostics.push(SemanticDiagnostic.new("E_GENERIC_AGGREGATE",
+                    "function item '" + canonical +
+                    "' requires concrete callback specialization for '" + actual + "'",
+                    env.file, line, column))
+            }
+        }
+        i = i + 1
+    }
+}
+
+fun localWalkExpected(resolver: LocalTypeResolver, expression: ParserExpressionNode,
+    expected: String, line: Int, column: Int) r: Void {
+    let saved = resolver.expectedType
+    resolver.expectedType = expected
+    localWalkExpression(resolver, expression, line, column)
+    resolver.expectedType = saved
+}
+
 // Visit an expression to record the bindings it introduces.
 fun localWalkExpression(resolver: LocalTypeResolver,
     expression: ParserExpressionNode, line: Int, column: Int) r: Void {
@@ -2394,21 +2509,7 @@ fun localWalkExpression(resolver: LocalTypeResolver,
         if name != "" and env.lookupIndex(name) < 0 {
             let declaration = env.lookupCallable(name)
             if declaration >= 0 {
-                let canonical = env.registry.canonicalNames[declaration]
-                let parameters = localGenericNames(env, canonical)
-                var p = 0
-                var constrained = false
-                while p < parameters.length() {
-                    if env.registry.genericParameterHasLifecycleBound(canonical, parameters[p], "Copy") {
-                        constrained = true
-                    }
-                    p = p + 1
-                }
-                if constrained {
-                    resolver.table.diagnostics.push(SemanticDiagnostic.new("E_TYPE_BOUND",
-                        "a generic Copy requirement cannot be erased into a function value; " +
-                        "use a closure that makes a concrete checked call", env.file, line, column))
-                }
+                localCheckFunctionItem(resolver, declaration, line, column)
             }
         }
     }
@@ -2497,7 +2598,14 @@ fun localWalkExpression(resolver: LocalTypeResolver,
     }
     var i = 0
     while i < expression.operands.length() {
-        localWalkExpression(resolver, expression.operands[i], line, column)
+        var expected = ""
+        if kind == "Assignment" and i == 0 {
+            let binding = env.lookupIndex(expression.variableName)
+            if binding >= 0 { expected = env.types[binding] }
+        } else if (kind == "MemberAssignment" or kind == "IndexAssignment") and i == 1 {
+            expected = localTypeOfExpression(env, expression.operands[0])
+        }
+        localWalkExpected(resolver, expression.operands[i], expected, line, column)
         i = i + 1
     }
     if kind == "StringInterpolation" { return }
@@ -2509,7 +2617,11 @@ fun localWalkExpression(resolver: LocalTypeResolver,
 
             localWalkClosure(resolver, argument, expression, i, line, column)
         } else {
-            localWalkExpression(resolver, argument, line, column)
+            var expected = ""
+            if kind == "Call" or kind == "MethodCall" {
+                expected = localExpectedArgumentType(env, expression, i)
+            }
+            localWalkExpected(resolver, argument, expected, line, column)
         }
         i = i + 1
     }
@@ -2527,20 +2639,27 @@ fun localWalkBlock(resolver: LocalTypeResolver, block: BlockNode) r: Void {
         if kind == "Let" or kind == "Var" or kind == "UiState" or
             kind == "UiComputed" {
 
-            localWalkExpression(resolver, statement.initializer, line, column)
             let typeName = statement.variableType.typeName
             let annotated = typeName != "" and typeName != "Unknown"
             var identity = ""
             if annotated {
                 identity = localResolveLocalSpelling(env, typeName,
                     statement.variableType.isNullable)
+                localWalkExpected(resolver, statement.initializer, identity, line, column)
             } else {
+                localWalkExpected(resolver, statement.initializer, "", line, column)
                 identity = localTypeOfExpression(env, statement.initializer)
             }
             localBind(resolver, statement.variableName, identity, annotated,
                 "add a type annotation", line, column)
         } else if kind == "Return" {
-            localWalkExpression(resolver, statement.returnValue, line, column)
+            let declaration = env.registry.findCanonical(env.functionOwner)
+            var expected = ""
+            if declaration >= 0 {
+                expected = localResolveLocalSpelling(env,
+                    env.registry.callableReturnTypeName(declaration), false)
+            }
+            localWalkExpected(resolver, statement.returnValue, expected, line, column)
         } else if kind == "If" {
             localWalkExpression(resolver, statement.condition, line, column)
             localWalkBlock(resolver, statement.thenBranch)
@@ -2685,6 +2804,26 @@ fun localWalkFunction(resolver: LocalTypeResolver, function: FunctionNode,
     if gpuFunctionStage(function) != 0 { return }
     let env = resolver.env
     let functionOwner = localBeginFunction(env, function, classCanonical)
+    let declaration = env.registry.findCanonical(functionOwner)
+    var hasBody = true
+    if declaration >= 0 {
+        let detail = env.registry.declarationDetails[declaration]
+        if detail.contains("#extern") or detail.contains("#safe_extern") { hasBody = false }
+    }
+    if hasBody {
+        let genericNames = localGenericNames(env, functionOwner)
+        var g = 0
+        while g < genericNames.length() {
+            resolver.table.constraintSummary.push("J\t" + functionOwner + "\t" + genericNames[g])
+            g = g + 1
+        }
+        let classNames = localGenericNames(env, env.classOwner)
+        g = 0
+        while g < classNames.length() {
+            resolver.table.constraintSummary.push("J\t" + functionOwner + "\t" + classNames[g])
+            g = g + 1
+        }
+    }
     env.beginScope()
     var i = 0
     while i < function.params.length() {

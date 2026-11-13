@@ -1886,6 +1886,12 @@ fun conventionSummaryOfModule(program: ProgramNode, moduleName: String,
         text.append("\n")
         r = r + 1
     }
+    r = 0
+    while r < localTypes.constraintSummary.length() {
+        text.append(localTypes.constraintSummary[r])
+        text.append("\n")
+        r = r + 1
+    }
     return text.toString()
 }
 
@@ -2031,6 +2037,70 @@ fun terminalEdge(graph: ConventionSolve, source: Int, target: Int) r: Void {
     graph.eFrom.push(target)
     graph.nextIn.push(graph.firstIn[source])
     graph.firstIn[source] = graph.eFrom.length() - 1
+}
+
+// A layout requirement flows backwards from a callee generic to the
+// caller generic substituted for it. Nodes become required once; recursive
+// edges cannot grow the worklist without a concrete requirement seed.
+fun solveSnapshotRequirements(records: Array<String>) r: Void {
+    let graph = ConventionSolve.new()
+    let queue = Array<Int>()
+    var r = 0
+    while r < records.length() {
+        let fields = conventionRecordFields(records[r])
+        if fields.length() >= 3 and (fields[0] == "Q" or fields[0] == "J") {
+            let node = graph.slot(fields[1] + "#" + fields[2])
+            graph.values[node] = 1
+            if fields[0] == "Q" and graph.demands[node] == 0 {
+                graph.demands[node] = 1
+                queue.push(node)
+            }
+        } else if fields.length() >= 3 and fields[0] == "D" {
+            let _ = graph.slot(fields[1] + "#" + fields[2])
+        } else if fields.length() >= 5 and fields[0] == "H" {
+            let caller = graph.slot(fields[1] + "#" + fields[2])
+            let callee = graph.slot(fields[3] + "#" + fields[4])
+            terminalEdge(graph, callee, caller)
+        }
+        r = r + 1
+    }
+    // A dependency with no body summary is not evidence of absence.
+    // Seed it conservatively; known recursive bodies without a native use
+    // remain unrestricted. Every node is still queued at most once.
+    r = 0
+    while r < graph.keys.length() {
+        if graph.values[r] == 0 and graph.demands[r] == 0 {
+            graph.demands[r] = 1
+            queue.push(r)
+        }
+        r = r + 1
+    }
+    var q = 0
+    while q < queue.length() {
+        var edge = graph.firstIn[queue[q]]
+        while edge >= 0 {
+            let target = graph.eFrom[edge]
+            if graph.demands[target] == 0 {
+                graph.demands[target] = 1
+                queue.push(target)
+            }
+            edge = graph.nextIn[edge]
+        }
+        q = q + 1
+    }
+    r = 0
+    while r < queue.length() {
+        let key = graph.keys[queue[r]]
+        let split = conventionKeySplit(key)
+        let canonical = key.substring(0, split)
+        let name = key.substring(split + 1, key.length())
+        var word = conventionTableWord(canonical, -7)
+        if word == "" { word = "," }
+        if not word.contains("," + name + ",") {
+            conventionTableSet(canonical, -7, word + name + ",", "native snapshot layout")
+        }
+        r = r + 1
+    }
 }
 
 fun solveTerminalConventions(records: Array<String>) r: Void {
@@ -2378,6 +2448,7 @@ fun solveConventions(summaries: Array<String>) r: Void {
     let overrideRecords = Array<String>()
     let terminalRecords = Array<String>()
     let globalEffectRecords = Array<String>()
+    let snapshotRecords = Array<String>()
     // Pass 1: slots and local demands, linkable classes, result rows.
     var s = 0
     while s < summaries.length() {
@@ -2422,6 +2493,8 @@ fun solveConventions(summaries: Array<String>) r: Void {
                         footprintRecords.push(record)
                     } else if tag == "G" {
                         overrideRecords.push(record)
+                    } else if tag == "Q" or tag == "H" or tag == "J" or tag == "D" {
+                        snapshotRecords.push(record)
                     } else if tag == "N" {
                         terminalRecords.push(record)
                     } else if tag == "W" {
@@ -2506,6 +2579,7 @@ fun solveConventions(summaries: Array<String>) r: Void {
     }
     solveFootprints(footprintRecords, overrideRecords)
     solveTerminalConventions(terminalRecords)
+    solveSnapshotRequirements(snapshotRecords)
     // Return provenance is a monotone graph: a forwarded getter becomes
     // borrowed only after its callee has a proved global root. Cycles with
     // no concrete root never acquire a borrowed-result promise.
@@ -2770,7 +2844,7 @@ fun inferredSnapshotText(moduleName: String) r: String {
         let key = conventionTableKeyAt(i)
         if key.startsWith(prefix) and not key.endsWith("#-3") and
             not key.endsWith("#-4") and not key.endsWith("#-5") and
-            not key.endsWith("#-6") {
+            not key.endsWith("#-6") and not key.endsWith("#-7") {
             text.append(key)
             text.append("=")
             text.append(conventionTableWordAt(i))

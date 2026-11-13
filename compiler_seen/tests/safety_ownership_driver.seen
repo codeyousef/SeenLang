@@ -18,6 +18,7 @@ import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 import typechecker.semantic_registry.{SemanticDiagnostic}
 import typechecker.local_types.{LocalTypeTable, resolveLocalTypes}
 import typechecker.ownership_checker.{checkOwnershipModule}
+import typechecker.ownership_rules.{conventionTableClear}
 import typechecker.convention_inference.{inferConventionsForModule}
 
 fun driverPrintDiagnostics(diagnostics: Array<SemanticDiagnostic>) r: Int {
@@ -51,8 +52,12 @@ fun driverCheckFile(path: String, showTypes: Bool, repeats: Int,
     let checked = runLexicalSemanticPass(frontend.program, moduleName, path,
         registry)
     var count = driverPrintDiagnostics(checked.diagnostics)
-    let table = resolveLocalTypes(frontend.program, moduleName, path,
+    conventionTableClear()
+    let initialTable = resolveLocalTypes(frontend.program, moduleName, path,
         registry)
+    let _ = inferConventionsForModule(frontend.program, moduleName,
+        registry, initialTable)
+    let table = resolveLocalTypes(frontend.program, moduleName, path, registry)
     if showTypes {
         var i = 0
         while i < table.names.length() {
@@ -63,9 +68,6 @@ fun driverCheckFile(path: String, showTypes: Bool, repeats: Int,
         }
     }
     count = count + driverPrintDiagnostics(table.diagnostics)
-    // Conventions are inferred before any checker runs (I2).
-    let _ = inferConventionsForModule(frontend.program, moduleName,
-        registry, table)
     count = count + driverPrintDiagnostics(checkOwnershipModule(
         frontend.program, moduleName, path, registry, table))
     var repeat = 0

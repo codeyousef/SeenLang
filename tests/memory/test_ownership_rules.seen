@@ -16,7 +16,7 @@ import typechecker.ownership_rules.{placePathOf, placeRoot, placeIsRoot,
     bindingKindMixed, conventionForParameter, conventionForReceiver,
     conventionForResult, auditedPayloadQueryContract, conventionTableSet,
     conventionTableClear, conventionTableText, conventionTableLoad,
-    functionNeverReturns, conventionTableWord}
+    functionNeverReturns, conventionTableWord, functionNativeSnapshotParameters}
 import typechecker.convention_inference.{solveConventions}
 
 var g_failures: Int = 0
@@ -154,6 +154,33 @@ fun checkTerminalSummaries() r: Void {
     expectTrue("terminal table roundtrip", functionNeverReturns(registry, "app::outer"))
     expectText("terminal leaves footprint intact",
         conventionTableWord("app::outer", -3), "r=value;w=")
+    conventionTableClear()
+}
+
+fun checkSnapshotRequirementSummaries() r: Void {
+    let summaries = Array<String>()
+    // Reversed source order, a seeded cycle, and an unseeded known cycle.
+    summaries.push("J\tapp::outer\tT\nH\tapp::outer\tT\tdep::middle\tK\n" +
+        "J\tdep::middle\tK\nH\tdep::middle\tK\tdep::leaf\tV\n" +
+        "H\tdep::leaf\tV\tapp::outer\tT\n" +
+        "J\tapp::cycleA\tT\nJ\tapp::cycleB\tT\n" +
+        "H\tapp::cycleA\tT\tapp::cycleB\tT\n" +
+        "H\tapp::cycleB\tT\tapp::cycleA\tT\n" +
+        "J\tapp::unknown\tT\nH\tapp::unknown\tT\tmissing::external\tK\n" +
+        "D\tmissing::concrete\tV\n")
+    summaries.push("Q\tdep::leaf\tV\nJ\tapp::ordinary\tT\n")
+    solveConventions(summaries)
+    expectText("transitive layout requirement", functionNativeSnapshotParameters("app::outer"), ",T,")
+    expectText("layout cycle with seed", functionNativeSnapshotParameters("dep::middle"), ",K,")
+    expectText("known recursion has no invented native use", functionNativeSnapshotParameters("app::cycleA"), "")
+    expectText("missing dependency fails closed", functionNativeSnapshotParameters("app::unknown"), ",T,")
+    expectText("missing concrete dependency fails closed", functionNativeSnapshotParameters("missing::concrete"), ",V,")
+    expectText("ordinary Copy function unrestricted", functionNativeSnapshotParameters("app::ordinary"), "")
+    let text = conventionTableText()
+    conventionTableClear()
+    conventionTableLoad(text)
+    expectText("layout requirement worker transport", functionNativeSnapshotParameters("app::outer"), ",T,")
+    expectText("layout slot does not change result words", conventionTableWord("app::outer", -2), "")
     conventionTableClear()
 }
 
@@ -295,6 +322,7 @@ fun main() r: Int {
     checkConventions()
     checkAuditedQueryConventions()
     checkTerminalSummaries()
+    checkSnapshotRequirementSummaries()
     checkParsedShapes()
     if g_failures == 0 {
         println("PASS: ownership rules kernel")

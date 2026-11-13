@@ -90,7 +90,7 @@ trap cleanup EXIT
 
 run_compiler() {
     timeout --foreground --kill-after=10s 900s \
-        env SEEN_INTERNAL_UNMIGRATED_TESTS=0 \
+        env -u SEEN_INTERNAL_UNMIGRATED_TESTS \
         bash "$ATTESTED_SEEN" "$COMPILER" "$@"
 }
 
@@ -264,6 +264,37 @@ if run_compiler check "$COPY_BOUNDS/owned_key.seen" >"$WORK_DIR/copy-bounds.inva
 fi
 grep -Fq 'error[E_TYPE_BOUND]' "$WORK_DIR/copy-bounds.invalid" || {
     cat "$WORK_DIR/copy-bounds.invalid" >&2; fail "wrong imported Copy diagnostic"; }
+
+# Generic native snapshot obligations survive call chains, module ordering,
+# check option ordering and the compile coordinator's table export/load.
+COPY_LAYOUT="$FIXTURES/copy_layout"
+for name in main btree_set; do
+    run_compiler check "$COPY_LAYOUT/$name.seen" >"$WORK_DIR/layout-$name.check" 2>&1 || {
+        cat "$WORK_DIR/layout-$name.check" >&2; fail "generic Copy snapshot $name rejected"; }
+    run_compiler compile "$COPY_LAYOUT/$name.seen" "$WORK_DIR/layout-$name.bin" --fast --no-cache \
+        >"$WORK_DIR/layout-$name.compile" 2>&1 || {
+        tail -n 30 "$WORK_DIR/layout-$name.compile" >&2; fail "generic snapshot $name compile"; }
+    [ "$(timeout 30s "$WORK_DIR/layout-$name.bin" | tail -n 1)" = "$(header EXPECT-OUTPUT "$COPY_LAYOUT/$name.seen")" ] ||
+        fail "generic snapshot $name output"
+done
+for order in plain flag-first file-first; do
+    case "$order" in
+        plain) set -- check "$COPY_LAYOUT/aggregate.seen" ;;
+        flag-first) set -- check --explain-conventions "$COPY_LAYOUT/aggregate.seen" ;;
+        file-first) set -- check "$COPY_LAYOUT/aggregate.seen" --explain-conventions ;;
+    esac
+    if run_compiler "$@" >"$WORK_DIR/layout-$order.invalid" 2>&1; then
+        fail "generic native snapshot accepted unsupported aggregate ($order)"
+    fi
+    grep -Fq 'error[E_TYPE_BOUND]' "$WORK_DIR/layout-$order.invalid" || {
+        cat "$WORK_DIR/layout-$order.invalid" >&2; fail "wrong generic layout diagnostic ($order)"; }
+done
+if run_compiler compile "$COPY_LAYOUT/aggregate.seen" "$WORK_DIR/layout-invalid.bin" --fast --no-cache \
+    >"$WORK_DIR/layout-compile.invalid" 2>&1; then
+    fail "compile accepted unsupported generic snapshot aggregate"
+fi
+grep -Fq 'error[E_TYPE_BOUND]' "$WORK_DIR/layout-compile.invalid" || {
+    cat "$WORK_DIR/layout-compile.invalid" >&2; fail "compile lost generic layout obligation"; }
 
 # Across modules, end to end.
 CROSS="$FIXTURES/cross_module"

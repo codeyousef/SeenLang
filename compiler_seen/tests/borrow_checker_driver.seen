@@ -9,6 +9,7 @@ import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 import typechecker.semantic_registry.{SemanticDiagnostic}
 import typechecker.local_types.{LocalTypeTable, resolveLocalTypes}
 import typechecker.borrow_checker.{checkBorrowsModule}
+import typechecker.ownership_rules.{conventionTableClear}
 import typechecker.convention_inference.{inferConventionsForModule}
 import typechecker.convention_inference.{explainConventionsOfModule}
 import typechecker.convention_inference.{writeConventionsIntoSource}
@@ -114,14 +115,15 @@ fun main() r: Int {
             let registry = SemanticDeclarationRegistry.new()
             let collected = collectLexicalSemanticModule(frontend.program,
                 "m", path, registry)
-            let localTypes = resolveLocalTypes(frontend.program, "m", path,
+            conventionTableClear()
+            let initialTypes = resolveLocalTypes(frontend.program, "m", path,
                 registry)
             if benchWhat != "" {
                 var round = 0
                 while round < benchCount {
                     if benchWhat == "infer" {
                         let _ = inferConventionsForModule(frontend.program,
-                            "m", registry, localTypes)
+                            "m", registry, initialTypes)
                     } else if benchWhat == "check" {
                         let again = resolveLocalTypes(frontend.program, "m",
                             path, registry)
@@ -139,7 +141,8 @@ fun main() r: Int {
             }
             // Conventions are inferred before any checker runs (I2).
             let summaryText = inferConventionsForModule(frontend.program,
-                "m", registry, localTypes)
+                "m", registry, initialTypes)
+            let localTypes = resolveLocalTypes(frontend.program, "m", path, registry)
             if summary { print(summaryText) }
             if writeWords {
                 println(writeConventionsIntoSource(frontend.program, "m",
