@@ -55,6 +55,8 @@ import parser.real_parser.{functionReturnConvention}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 import typechecker.semantic_registry.{semanticCanonicalDeclaration}
 import typechecker.local_types.{LocalTypeTable, localImplicitNullableConstruction}
+import typechecker.liveness.{FunctionLiveness, computeFunctionParameterLiveness, livenessParameterId}
+import typechecker.ownership_rules.{ownershipStatementSuspends}
 import typechecker.ownership_rules.{conventionTableClear, conventionTableWord}
 import typechecker.ownership_rules.{nativeFunctionNeverReturns}
 import typechecker.ownership_rules.{unresolvedBuiltinNeverReturns}
@@ -1303,7 +1305,7 @@ fun cwBind(w: ConventionWalk, statement: StatementNode,
     }
     if name == "" or name == "_" { return }
     let binding = bcDeclare(bc, name, 2, statement.kind == "Var", typeName,
-        -1, bcFlagInitialised(), "local")
+        bc.liveness.declaredAt(bc.currentOrdinal), bcFlagInitialised(), "local")
     let token = bc.bTokens[binding]
     if bcTypeCopy(bc, typeName) != 1 { cwHoldGlobalInputs(w, binding, initializer) }
     if (shape == 2 or shape == 3) and bcTypeCopy(bc, typeName) != 1 {
@@ -1365,11 +1367,37 @@ fun cwBlock(w: ConventionWalk, block: BlockNode) r: Void {
     cwEndScope(w)
 }
 
+// A suspended frame must own every parameter root still reachable from a
+// live local. Copy resources acquire a count without moving the caller.
+fun cwSuspendCaptures(w: ConventionWalk) r: Void {
+    let bc = w.bc
+    var i = 0
+    while i < w.dTokens.length() {
+        let binding = bcPlaceBinding(bc, w.dTokens[i])
+        if binding >= 0 {
+            let id = bc.bLive[binding]
+            if id >= 0 and (bc.liveness.isLiveAfterHead(bc.currentOrdinal, id) or
+                bc.liveness.headUseCount(bc.currentOrdinal, id) > 0) {
+                let reason = cwAt(w, "retained by the async frame across async_yield")
+                let slot = w.dSlots[i]
+                if w.slotValues[slot] == 2 { cwRaiseValueCount(w, slot, reason) }
+                else { cwRaise(w, slot, 2, reason) }
+            }
+        }
+        i = i + 1
+    }
+}
+
 fun cwStatement(w: ConventionWalk, statement: StatementNode) r: Void {
     let kind = statement.kind
     w.line = statement.line
     w.bc.currentLine = statement.line
     w.bc.currentColumn = statement.column
+    w.bc.ordinal = w.bc.ordinal + 1
+    w.bc.currentOrdinal = w.bc.ordinal
+    if w.bc.liveness.width > 0 and ownershipStatementSuspends(statement) {
+        cwSuspendCaptures(w)
+    }
     if kind == "Let" or kind == "Var" or kind == "UiState" or
         kind == "UiComputed" {
         cwBind(w, statement, statement.initializer)
@@ -1582,6 +1610,9 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
     }
     bc.hasReceiver = className != "" and not function.isStatic
     bc.returnConvention = functionReturnConvention(function)
+    // The coroutine promise owns the returned payload. A source result
+    // projection must not publish a borrowed future or suppress its move.
+    if function.isAsync { bc.returnConvention = "" }
     bc.returnType = bcDeclaredValueType(bc, function.returnType.typeName,
         function.returnType.isNullable)
     w.functionCanonical = bc.functionCanonical
@@ -1622,6 +1653,14 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
     bc.currentLine = function.line
     bc.currentColumn = function.column
 
+    bc.ordinal = 0
+    bc.currentOrdinal = 0
+    bc.liveness = FunctionLiveness.new()
+    if function.isAsync {
+        bc.liveness = computeFunctionParameterLiveness(function,
+            bc.hasReceiver or (function.params.length() > 0 and
+                function.params[0].name == "this"))
+    }
     let inherited = cwInheritedFrom(w, function, classNode, hasClass)
     cwBeginScope(w)
     var typedReceiver = false
@@ -1649,7 +1688,8 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
                 receiverType = className + "<" + arguments + ">"
             }
         }
-        let receiver = bcDeclare(bc, "this", 2, false, receiverType, -1,
+        let receiver = bcDeclare(bc, "this", 2, false, receiverType,
+            livenessParameterId(bc.liveness, "this"),
             bcFlagParameter() + bcFlagReceiver() + bcFlagInitialised(),
             "the receiver")
         w.receiverToken = bc.bTokens[receiver]
@@ -1675,7 +1715,8 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
             bc.currentLine = parameter.line
             bc.currentColumn = parameter.column
             let binding = bcDeclare(bc, parameter.name, 2,
-                parameter.isMutable, typeName, -1,
+                parameter.isMutable, typeName,
+                livenessParameterId(bc.liveness, parameter.name),
                 bcFlagParameter() + bcFlagInitialised(),
                 "parameter " + parameter.name)
             // Trivial Copy parameters need no ownership slot. Resource-bearing
@@ -1718,7 +1759,7 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
         cwHasDecorator(classNode.decorators, "trait")) {
         return
     }
-    let resultBorrowCandidate = bc.returnConvention == "" and
+    let resultBorrowCandidate = not function.isAsync and bc.returnConvention == "" and
         w.resultCandidate and w.returnCount > 0 and w.returnsProjection > 0 and
         w.returnRoots != "" and bcTypeCopy(bc, bc.returnType) == 0
     if not resultBorrowCandidate and bc.returnConvention == "" {

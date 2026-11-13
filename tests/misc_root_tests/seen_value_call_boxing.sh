@@ -24,6 +24,8 @@ compile_case fast inference "$ROOT/compiler_seen/tests/value_count_inference.see
 grep -Fxq 'PASS: explicit Value free infers one owned count without moving caller copies' "$TMP_DIR/inference-fast.log"
 compile_case fast nullable-identity "$ROOT/compiler_seen/tests/nullable_call_construction.seen"
 grep -Fxq 'PASS: nullable argument construction uses resolved wrapper identity' "$TMP_DIR/nullable-identity-fast.log"
+compile_case fast async-captures "$ROOT/compiler_seen/tests/async_capture_inference.seen"
+grep -Fxq 'PASS: async suspension capture inference follows live parameter roots' "$TMP_DIR/async-captures-fast.log"
 for collection in map vec; do
     invalid="$ROOT/tests/fixtures/value-count-inference/native_inline_$collection.seen"
     if run_compiler compile "$invalid" "$TMP_DIR/native-inline-$collection" --fast --no-cache \

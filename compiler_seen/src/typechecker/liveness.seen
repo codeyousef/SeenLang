@@ -617,6 +617,28 @@ fun livenessStatement(live: FunctionLiveness, statement: StatementNode,
 
 // Compute liveness for one function body.
 fun computeFunctionLiveness(function: FunctionNode) r: FunctionLiveness {
+    return computeFunctionLivenessCore(function, false, false)
+}
+
+// Parameter IDs are seeded outside the body's lexical scopes. The normal
+// borrow-loan query remains unchanged; suspension checking opts into these
+// extra roots and uses the same branch/back-edge/defer fixed point.
+fun computeFunctionParameterLiveness(function: FunctionNode,
+    hasReceiver: Bool) r: FunctionLiveness {
+    return computeFunctionLivenessCore(function, true, hasReceiver)
+}
+
+fun livenessParameterId(live: FunctionLiveness, name: String) r: Int {
+    var i = 0
+    while i < live.names.length() {
+        if live.declarationOrdinals[i] == 0 and live.names[i] == name { return i }
+        i = i + 1
+    }
+    return -1
+}
+
+fun computeFunctionLivenessCore(function: FunctionNode,
+    parameters: Bool, hasReceiver: Bool) r: FunctionLiveness {
     let live = FunctionLiveness.new()
     // Ordinal 0 is a placeholder so ordinals start at 1.
     live.statementLines.push(0)
@@ -627,6 +649,17 @@ fun computeFunctionLiveness(function: FunctionNode) r: FunctionLiveness {
     live.subtreeEnds.push(0)
     live.headUseStarts.push(0)
     live.headUseCounts.push(0)
+    if parameters {
+        if hasReceiver { livenessDeclare(live, "this", true, 0) }
+        var parameter = 0
+        while parameter < function.params.length() {
+            let name = function.params[parameter].name
+            if name != "this" or not hasReceiver {
+                livenessDeclare(live, name, true, 0)
+            }
+            parameter = parameter + 1
+        }
+    }
     livenessCollectBlock(live, function.body)
 
     live.width = live.names.length()

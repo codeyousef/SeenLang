@@ -26,6 +26,38 @@ import parser.real_parser.{StatementNode}
 import typechecker.liveness.{FunctionLiveness, computeFunctionLiveness}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 
+// Only this builtin suspends the current coroutine. Await synchronously
+// polls a child; calls inside a closure body run in that closure instead.
+fun ownershipIsAsyncYieldName(name: String) r: Bool {
+    return name == "async_yield"
+}
+
+fun ownershipExpressionSuspends(expression: ParserExpressionNode) r: Bool {
+    if expression.kind == "Closure" { return false }
+    if expression.kind == "Call" and ownershipIsAsyncYieldName(expression.callee) {
+        return true
+    }
+    var i = 0
+    while i < expression.operands.length() {
+        if ownershipExpressionSuspends(expression.operands[i]) { return true }
+        i = i + 1
+    }
+    i = 0
+    while i < expression.arguments.length() {
+        if ownershipExpressionSuspends(expression.arguments[i]) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fun ownershipStatementSuspends(statement: StatementNode) r: Bool {
+    return ownershipExpressionSuspends(statement.initializer) or
+        ownershipExpressionSuspends(statement.returnValue) or
+        ownershipExpressionSuspends(statement.expression) or
+        ownershipExpressionSuspends(statement.condition) or
+        ownershipExpressionSuspends(statement.loopCondition)
+}
+
 fun bindingKindUnknown() r: Int {
     return 0
 }

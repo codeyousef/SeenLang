@@ -40,7 +40,8 @@ import typechecker.semantic_registry.{semanticBuiltinLifecycleProperty}
 import typechecker.semantic_registry.{semanticCanonicalDeclaration}
 import typechecker.type_ref.{parseTypeRef, typeRefSubstitute}
 import typechecker.local_types.{LocalTypeTable}
-import typechecker.liveness.{FunctionLiveness, computeFunctionLiveness}
+import typechecker.liveness.{FunctionLiveness, computeFunctionLiveness, computeFunctionParameterLiveness, livenessParameterId}
+import typechecker.ownership_rules.{ownershipStatementSuspends, ownershipValueNeedsCount}
 import typechecker.ownership_rules.{conventionGlobalResultRoots, conventionGlobalEffects, conventionResultOnlyGlobals}
 import typechecker.ownership_rules.{conventionForParameter}
 import typechecker.ownership_rules.{ownershipDeclarationOperation, ownershipIntrinsicCandidate}
@@ -1865,6 +1866,7 @@ fun bcCalleeFromFunction(bc: BorrowCheck, function: FunctionNode,
     callee.fallbackParameter = "borrow"
     callee.declaredResult = functionReturnConvention(function)
     callee.result = conventionForResult(canonical, callee.declaredResult)
+    if function.isAsync { callee.result = "own" }
     callee.returnType = bcDeclaredValueType(bc, function.returnType.typeName,
         function.returnType.isNullable)
     return callee
@@ -2016,6 +2018,7 @@ fun bcCalleeFromRegistryUncached(bc: BorrowCheck, qualified: String,
         "return_convention")
     let result = conventionForResult(canonical, callee.declaredResult)
     if result == "borrow" or result == "ref" { callee.result = result }
+    if bc.registry.hasDecorator(canonical, "async") { callee.result = "own" }
     return callee
 }
 
@@ -6419,10 +6422,57 @@ fun bcEnterForLoop(bc: BorrowCheck, statement: StatementNode) r: Void {
     }
 }
 
+// Capturing a borrowed parameter in a returned suspended frame would
+// outlive the synchronous call. Owned frame roots and copied scalars remain
+// valid; a written borrow cannot silently turn into an owning capture.
+fun bcCheckSuspendCaptures(bc: BorrowCheck) r: Void {
+    var binding = 0
+    while binding < bc.bNames.length() {
+        let id = bc.bLive[binding]
+        if bcFlagSet(bc.bFlags[binding], bcFlagParameter()) and id >= 0 and
+            livenessParameterId(bc.liveness, bc.bNames[binding]) == id {
+            var external = bc.bKinds[binding] == 2 or bc.bKinds[binding] == 3
+            if bc.bKinds[binding] == 4 and ownershipValueNeedsCount(bc.registry,
+                bc.functionCanonical, bc.bTypes[binding], 0) {
+                var written = 0
+                while written < bc.writtenBorrows.length() {
+                    if bc.writtenBorrows[written] == bc.bNames[binding] { external = true }
+                    written = written + 1
+                }
+            }
+            if external and (bc.bKinds[binding] == 3 or
+                bcTypeCopy(bc, bc.bTypes[binding]) != 1 or
+                ownershipValueNeedsCount(bc.registry, bc.functionCanonical,
+                    bc.bTypes[binding], 0)) {
+                var captured = bc.liveness.isLiveAfterHead(bc.currentOrdinal, id) or
+                    bc.liveness.headUseCount(bc.currentOrdinal, id) > 0
+                var loan = 0
+                while loan < bc.lPaths.length() {
+                    if bc.lKind[loan] == 0 and bcLoanLive(bc, loan) and
+                        bcRootOf(bc.lPaths[loan]) == bc.bTokens[binding] {
+                        captured = true
+                    }
+                    loan = loan + 1
+                }
+                if captured {
+                    bcReport(bc, "E_BORROW_ESCAPES", "parameter " +
+                        bcQuote(bc.bNames[binding]) +
+                        " is borrowed by the async frame across async_yield" +
+                        bcNote("the future can outlive the call that lends this parameter") +
+                        bcHelp("pass an owned value or a Link; a written borrow/ref cannot be captured"),
+                        bc.currentLine, bc.currentColumn)
+                }
+            }
+        }
+        binding = binding + 1
+    }
+}
+
 fun bcStatement(bc: BorrowCheck, statement: StatementNode) r: Void {
     bc.ordinal = bc.ordinal + 1
     let ordinal = bc.ordinal
     bcEnterStatement(bc, statement, ordinal)
+    if ownershipStatementSuspends(statement) { bcCheckSuspendCaptures(bc) }
     let kind = statement.kind
     let loanMark = bc.lPaths.length()
     var enteredRegion = false
@@ -6536,6 +6586,17 @@ fun bcCheckFunction(bc: BorrowCheck, function: FunctionNode,
         functionReturnConvention(function))
     bc.returnType = bcDeclaredValueType(bc, function.returnType.typeName,
         function.returnType.isNullable)
+    if function.isAsync {
+        let declaredResult = functionReturnConvention(function)
+        if (declaredResult == "borrow" or declaredResult == "ref") and
+            (declaredResult == "ref" or bcTypeCopy(bc, bc.returnType) != 1 or
+                ownershipValueNeedsCount(bc.registry, bc.functionCanonical, bc.returnType, 0)) {
+            bcReport(bc, "E_BORROW_ESCAPES", "an async promise must own its returned payload; " +
+                "a borrowed/ref result cannot outlive its source",
+                function.line, function.column)
+        }
+        bc.returnConvention = "own"
+    }
     bc.receiverConvention = "borrow"
     let declaredReceiver = conventionForReceiver(bc.functionCanonical,
         functionReceiverConvention(function))
@@ -6544,6 +6605,9 @@ fun bcCheckFunction(bc: BorrowCheck, function: FunctionNode,
         bc.receiverConvention = "own"
     }
     bc.liveness = computeFunctionLiveness(function)
+    if function.isAsync {
+        bc.liveness = computeFunctionParameterLiveness(function, bc.hasReceiver)
+    }
     bc.bindingChecks = disjointBindingChecks(function)
     bc.ordinal = 0
     bc.currentOrdinal = 0
@@ -6577,8 +6641,8 @@ fun bcCheckFunction(bc: BorrowCheck, function: FunctionNode,
         var receiverKind = 2
         if bc.receiverConvention == "ref" { receiverKind = 3 }
         if bc.receiverConvention == "own" { receiverKind = 1 }
-        bcDeclare(bc, "this", receiverKind, false, receiverType, -1,
-            bcFlagParameter() + bcFlagReceiver() + bcFlagInitialised(),
+        bcDeclare(bc, "this", receiverKind, false, receiverType,
+            livenessParameterId(bc.liveness, "this"), bcFlagParameter() + bcFlagReceiver() + bcFlagInitialised(),
             "the receiver")
     }
     var i = 0
@@ -6595,8 +6659,8 @@ fun bcCheckFunction(bc: BorrowCheck, function: FunctionNode,
             bc.currentColumn = parameter.column
             bcDeclare(bc, parameter.name,
                 bcParameterKind(bc, convention, typeName),
-                parameter.isMutable or convention == "own", typeName, -1,
-                bcFlagParameter() + bcFlagInitialised(),
+                parameter.isMutable or convention == "own", typeName,
+                livenessParameterId(bc.liveness, parameter.name), bcFlagParameter() + bcFlagInitialised(),
                 "parameter " + parameter.name)
         }
         i = i + 1
