@@ -16,6 +16,11 @@ TMP_DIR="$(mktemp -d "$SEEN_ARTIFACT_ROOT/seen-stdlib-string-io.XXXXXX")"
 
 cleanup() {
     local status=$?
+    if [ "$status" -ne 0 ] || [ -n "${SEEN_KEEP_TMP:-}" ]; then
+        echo "Preserved stdlib string/IO artifacts: $TMP_DIR" >&2
+        trap - EXIT
+        exit "$status"
+    fi
     case "$TMP_DIR" in
         "$SEEN_ARTIFACT_ROOT"/seen-stdlib-string-io.*)
             if [ -d "$TMP_DIR" ] && [ ! -L "$TMP_DIR" ] &&
@@ -127,7 +132,7 @@ SEEN
     run_logged "external seen_std compile" "$TMP_DIR/compile.log" \
         timeout --foreground --kill-after=10s 600s \
         bash "$ATTESTED_SEEN" "$COMPILER" compile src/main.seen \
-        target/string-io --fast --no-cache
+        target/string-io --fast --no-cache --emit-module-ir-dir "$TMP_DIR/module-ir"
 )
 if rg -n 'cyclic import|error\[E094\]' \
     "$TMP_DIR/check.log" "$TMP_DIR/compile.log"; then

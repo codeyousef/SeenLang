@@ -1010,6 +1010,7 @@ fun dropOwnerPlaceAddressState(ctx: CodegenLoweringContext,
     }
     if expression.literalValue == "" { return "" }
     let receiver = buildChainedPathExprImpl(expression.literalValue)
+    defer { receiver.free() }
     return dropOwnerFieldAddressState(ctx, output, receiver,
         expression.variableName, varNames, depth + 1)
 }
@@ -2597,6 +2598,48 @@ fun dropTryInheritedStorageFreeState(ctx: CodegenLoweringContext,
     }
     output.append("  call void @\"" + dropCanonicalType(typeName) + ".__drop\"(i64 " + value + ")\n")
     return 1
+}
+
+// Explicit native destruction still consumes its original field while an
+// imported development module disables automatic cleanup. Clear the actual
+// slot before releasing storage, so complete parent cleanup sees no owner.
+// This runs before the ordinary receiver lowering and evaluates its parent
+// exactly once. The strict path keeps its normal owner/field flag protocol.
+fun dropTryExplicitArrayFieldFreeState(ctx: CodegenLoweringContext,
+    output: StringBuilder, expression: ParserExpressionNode,
+    varNames: Array<String>) r: Bool {
+    if dropGlueActive() or expression.callee != "free" or
+        expression.arguments.length() != 0 { return false }
+    if expression.operands.length() > 0 {
+        return dropExplicitArrayFieldFreeReceiverState(ctx, output,
+            expression.operands[0], varNames)
+    }
+    if expression.literalValue == "" { return false }
+    let receiver = buildChainedPathExprImpl(expression.literalValue)
+    defer { receiver.free() }
+    return dropExplicitArrayFieldFreeReceiverState(ctx, output, receiver, varNames)
+}
+fun dropExplicitArrayFieldFreeReceiverState(ctx: CodegenLoweringContext,
+    output: StringBuilder, receiver: ParserExpressionNode,
+    varNames: Array<String>) r: Bool {
+    if receiver.kind != "MemberAccess" { return false }
+    let typeName = inferLoweredExpressionType(ctx, receiver)
+    let element = dropArrayElementType(typeName)
+    if element == "" { return false }
+    let address = dropOwnerPlaceAddressState(ctx, output, receiver, varNames, 0)
+    if address == "" {
+        abort("error[E_VALUE_REFERENCE_TRACKING]: cannot consume original array field storage")
+    }
+    let array = getNextRegFn(getFeatureRegBoxImpl())
+    output.append("  " + array + " = load ptr, ptr " + address + "\n")
+    output.append("  store ptr null, ptr " + address + " ; explicitly consumed array field\n")
+    if isDataTypeState(element) {
+        let alignment = emitLlvmTypeAlignmentImpl(output, getFeatureRegBoxImpl(), mapTypeState(element))
+        output.append("  call void @seen_arr_free_typed(ptr " + array + ", i64 " + alignment + ")\n")
+    } else {
+        output.append("  call void @seen_arr_free(ptr " + array + ")\n")
+    }
+    return true
 }
 
 fun dropTryManualFreeState(ctx: CodegenLoweringContext,
