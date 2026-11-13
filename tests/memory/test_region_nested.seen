@@ -34,6 +34,18 @@ class Branch {
     var extra: Array<Int>
 }
 
+var g_heapDrops: Int = 0
+
+// Unlike regional Leaf aliases, outside allocations remain unique owners
+// even while the surrounding source is lexically inside two regions.
+class HeapLeaf {
+    var weight: Int
+    fun drop() r: Void {
+        unsafe { g_heapDrops = g_heapDrops + 1 }
+    }
+}
+class HeapBranch { var leaf: HeapLeaf }
+
 class Report {
     var outerDepth: Int
     var innerDepth: Int
@@ -66,6 +78,18 @@ fun run(rounds: Int, report: Report) r: Int {
                 while k < 200 {
                     branch.extra.push(k)
                     k = k + 1
+                }
+                // A field projection of a regional alias must remain live
+                // in both containers after the owning field store.
+                let reused = Branch{leaf: branch.leaf, extra: Array<Int>()}
+                if reused.leaf.weight != 1000 or branch.leaf.weight != 1000 {
+                    abort("regional field alias was cleared")
+                }
+                outside {
+                    let heap = HeapLeaf{weight: round}
+                    let holder = HeapBranch{leaf: heap}
+                    let moved = holder.leaf
+                    if moved.weight != round { abort("heap field move failed") }
                 }
                 total = total + branch.leaf.weight + branch.extra.length()
                 innerDepth = regionDepth()
@@ -120,6 +144,10 @@ fun main() r: Int {
     if innerReleased != 10 {
         println("FAIL: inner region released its memory in " +
             innerReleased.toString() + " of 10 rounds")
+        return 1
+    }
+    if g_heapDrops != 12 {
+        println("FAIL: outside heap owners dropped " + g_heapDrops.toString() + " times")
         return 1
     }
     if after != before {

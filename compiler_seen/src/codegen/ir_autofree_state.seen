@@ -520,8 +520,42 @@ fun dropOwnerEntryOfExprState(expr: ParserExpressionNode,
     return dropFindOwner(name, idx)
 }
 
+// Regional handles are aliases governed by the region lifetime (R2), even
+// at owning stores. Query the stored payload, not lexical routing or the
+// enclosing object: a regional object can contain a unique heap owner.
+// Inline Data and Future slots retain their ordinary linear move semantics.
+fun dropMoveOwnerSlotState(output: StringBuilder, kind: Int,
+    slotReg: String, typeName: String) r: Void {
+
+    if kind < 1 or kind > 8 {
+        emitDropZeroSlot(output, kind, slotReg, typeName)
+        return
+    }
+    let llvmType = dropSlotLlvmType(kind, typeName)
+    let regBox = getFeatureRegBoxImpl()
+    let value = getNextRegFn(regBox)
+    output.append("  " + value + " = load " + llvmType + ", ptr " + slotReg + "\n")
+    var pointer = value
+    var zero = "null"
+    if llvmType == "i64" {
+        pointer = getNextRegFn(regBox)
+        zero = "0"
+        output.append("  " + pointer + " = inttoptr i64 " + value + " to ptr\n")
+    }
+    let owns = getNextRegFn(regBox)
+    let regional = getNextRegFn(regBox)
+    let moved = getNextRegFn(regBox)
+    output.append("  " + owns + " = call i64 @seen_region_owns(ptr " + pointer + ")\n")
+    output.append("  " + regional + " = icmp ne i64 " + owns + ", 0\n")
+    output.append("  " + moved + " = select i1 " + regional + ", " +
+        llvmType + " " + value + ", " + llvmType + " " + zero + "\n")
+    output.append("  store " + llvmType + " " + moved + ", ptr " +
+        slotReg + " ; moved heap owner, preserved regional alias\n")
+}
+
 // O2: the expression is used where ownership is required. When it names an
-// owner local the value moves: zero the source slot, which is its drop flag.
+// heap owner local the value moves: zero its drop flag. Regional aliases
+// remain usable until their owning region exits.
 fun dropMoveOutOfExprState(output: StringBuilder, expr: ParserExpressionNode,
     varNames: Array<String>) r: Void {
 
@@ -530,7 +564,7 @@ fun dropMoveOutOfExprState(output: StringBuilder, expr: ParserExpressionNode,
     if entry < 0 { return }
     if dropUsesMemberwiseCopyState(dropOwnerType(entry)) { return }
     dropBindCurrentModuleState()
-    emitDropZeroSlot(output, dropTypeKind(dropOwnerType(entry)),
+    dropMoveOwnerSlotState(output, dropTypeKind(dropOwnerType(entry)),
         dropOwnerReg(entry), dropOwnerType(entry))
 }
 
@@ -651,7 +685,7 @@ fun dropDetachFieldOfReceiverState(ctx: CodegenLoweringContext,
     if address == "" {
         abort("error[E_VALUE_REFERENCE_TRACKING]: cannot detach original owned field storage")
     }
-    emitDropZeroSlot(output, dropKindOfTypeState(fieldType), address, fieldType)
+    dropMoveOwnerSlotState(output, dropKindOfTypeState(fieldType), address, fieldType)
 }
 
 // O7 partial move: the field named by an owner-rooted path leaves its
@@ -678,7 +712,7 @@ fun dropDetachOwnerFieldState(ctx: CodegenLoweringContext,
 }
 
 // A use that requires ownership: a named owner moves (slot zeroed), an
-// owner-rooted field moves out of its object (field zeroed).
+// heap owner-rooted field moves out of its object (field zeroed).
 fun dropMoveOutOfExprCtxState(ctx: CodegenLoweringContext,
     output: StringBuilder, expr: ParserExpressionNode,
     varNames: Array<String>) r: Void {
