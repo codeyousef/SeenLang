@@ -47,7 +47,7 @@ class MacPositionalQueue {
         }
         let created = WorkerCompletionQueue<MacPositionalJob>.create(limits, workers, stackBytes, context)
         if created.isErr() { let error = created.intoErr(); return Err<MacPositionalQueue, AsyncError>(error) }
-        let worker: WorkerCompletionQueue<MacPositionalJob> = created.unwrap(); created.releaseContainer()
+        let worker: WorkerCompletionQueue<MacPositionalJob> = created.intoOk()
         return Ok<MacPositionalQueue, AsyncError>(MacPositionalQueue{worker: worker, lastNativeResult: 0 as Int64})
     }
     fun reserveFile(path: String, borrow options: OpenOptions, buffer: OwnedBuffer<UInt8>,
@@ -66,18 +66,18 @@ class MacPositionalQueue {
         }
         preflight.releaseContainer(); let opened = macosOpenHandle(path, options, operation, policy)
         if opened.isErr() {
-            let failure: MacOpenFailure = opened.unwrapErr(); opened.releaseContainer()
+            let failure: MacOpenFailure = opened.intoErr()
             this.lastNativeResult = failure.nativeResult
             let descriptor = failure.descriptor; let failureError = failure.error; failure.free()
             return this.worker.core.reject(IoRequest.create(descriptor, buffer, operation, offset, bytes, context), failureError)
         }
-        let descriptor: OwnedHandle = opened.unwrap(); opened.releaseContainer()
+        let descriptor: OwnedHandle = opened.intoOk()
         return this.worker.reserve(IoRequest.create(descriptor, buffer, operation, offset, bytes, context))
     }
     fun submit(token: UInt64) r: Result<Bool, AsyncError> {
         let prepared = this.worker.prepare(token)
         if prepared.isErr() { let error = prepared.intoErr(); return Err<Bool, AsyncError>(error) }
-        let submission: WorkerIoSubmission = prepared.unwrap(); prepared.releaseContainer(); var write = 0 as UInt32
+        let submission: WorkerIoSubmission = prepared.intoOk(); var write = 0 as UInt32
         if submission.view.operation == IoOperation.Write { write = 1 as UInt32 }
         let job = MacPositionalJob{descriptor: submission.view.descriptor, bufferAddress: submission.view.buffer as UInt64,
             bytes: submission.view.bytes, offset: submission.view.fileOffset, write: write, outcome: submission.outcome}

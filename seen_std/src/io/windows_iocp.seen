@@ -38,13 +38,13 @@ class WindowsIocpQueue {
         }
         let created = IoQueue.create(limits)
         if created.isErr() { let error = created.intoErr(); return iocpCreateRejected(error, 0 as UInt32) }
-        let core: IoQueue = created.unwrap(); created.releaseContainer()
+        let core: IoQueue = created.intoOk()
         let allocation = OwnedBuffer<UInt8>.allocate((limits.depth as UInt64) * (32 as UInt64), 1 as UInt64, 16 as UInt64)
         if allocation.isErr() {
             allocation.intoErr().free(); let released = core.release(); released.releaseContainer()
             return iocpCreateRejected(ioQueueFailure(2 as Int32, "io.iocp.create.records", 0 as UInt64), 8 as UInt32)
         }
-        let records: OwnedBuffer<UInt8> = allocation.unwrap(); allocation.releaseContainer()
+        let records: OwnedBuffer<UInt8> = allocation.intoOk()
         var port = -1 as Int64; let status = seen_iocp_create(1 as UInt32, &port)
         if status != (0 as UInt32) {
             records.close(); records.free(); let released = core.release(); released.releaseContainer()
@@ -90,18 +90,18 @@ class WindowsIocpQueue {
         validation.releaseContainer()
         let opened = iocpOpenHandle(path, options, operation)
         if opened.isErr() {
-            let failure: IocpOpenFailure = opened.unwrapErr(); opened.releaseContainer()
+            let failure: IocpOpenFailure = opened.intoErr()
             let error = failure.error; this.lastNativeResult = failure.nativeResult; failure.free()
             return this.rejectBuffer(buffer, operation, offset, bytes, context, error)
         }
-        let descriptor: OwnedHandle = opened.unwrap(); opened.releaseContainer()
+        let descriptor: OwnedHandle = opened.intoOk()
         return this.core.reserve(IoRequest.create(descriptor, buffer, operation, offset, bytes, context))
     }
     fun submit(token: UInt64) r: Result<Bool, AsyncError> { unsafe {
         if not this.available() { return Err<Bool, AsyncError>(ioQueueFailure(3 as Int32, "io.iocp.submit", 0 as UInt64)) }
         let result = this.core.submission(token)
         if result.isErr() { let error = result.intoErr(); return Err<Bool, AsyncError>(error) }
-        let view: IoSubmissionView = result.unwrap(); result.releaseContainer()
+        let view: IoSubmissionView = result.intoOk()
         let slot = this.core.slot(token); let record = this.record(slot)
         iocpEncodeOverlapped(record, view.fileOffset)
         let associated = seen_iocp_associate(this.port.native, view.descriptor, token); this.lastNativeResult = associated

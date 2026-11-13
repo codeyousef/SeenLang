@@ -47,6 +47,24 @@ fun round(seed: Int, fail: Bool) r: Void {
         else { relayedString.intoOk() }
     if selectedString != text { abort("String payload count was not transferred") }
 
+    // Typed bindings and immediate container stores must transfer the selected
+    // owned payload rather than keep a view into a released Result wrapper.
+    let words = Array<String>()
+    words.push("typed-array-" + seed.toString())
+    let boxedWords = Ok<Array<String>, Int>(words)
+    let selectedWords: Array<String> = boxedWords.intoOk()
+    if selectedWords[0] != "typed-array-" + seed.toString() {
+        abort("typed Result Array payload did not survive extraction")
+    }
+    selectedWords.free()
+    let textResult = Ok<String, Int>("stored-text-" + seed.toString())
+    let stored = Array<String>()
+    stored.push(textResult.intoOk())
+    if stored[0] != "stored-text-" + seed.toString() {
+        abort("Result String payload was not owned by its destination")
+    }
+    stored.free()
+
     let packet = Packet{owner: payload(seed), message: "packet-" + seed.toString(), seed: seed}
     let packets: Result<Packet, Packet> = if fail {
         Err<Packet, Packet>(packet)

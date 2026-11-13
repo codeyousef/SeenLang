@@ -37,7 +37,7 @@ fun uringCreateNoOwner(error: AsyncError) r: Result<LinuxUringQueue, UringCreate
 fun uringConfigureWorkers(ring: Int64, maximum: Int) r: Int64 { unsafe {
     let allocated = OwnedBuffer<UInt8>.allocate(8 as UInt64, 1 as UInt64, 16 as UInt64)
     if allocated.isErr() { allocated.intoErr().free(); return -12 as Int64 }
-    let buffer: OwnedBuffer<UInt8> = allocated.unwrap(); allocated.releaseContainer()
+    let buffer: OwnedBuffer<UInt8> = allocated.intoOk()
     completionWrite32(buffer.data, 0, maximum as UInt64); completionWrite32(buffer.data, 4, maximum as UInt64)
     let result = seen_uring_register(ring, 19 as UInt32, buffer.data as *Void, 2 as UInt32)
     buffer.close(); buffer.free(); return result
@@ -70,7 +70,7 @@ class LinuxUringQueue {
         }
         let created = IoQueue.create(limits)
         if created.isErr() { let error = created.intoErr(); return uringCreateNoOwner(error) }
-        let core: IoQueue = created.unwrap(); created.releaseContainer()
+        let core: IoQueue = created.intoOk()
         let leaseResult = AsyncIoLeaseCounter.create(limits.depth)
         if leaseResult.isErr() {
             let error = leaseResult.intoErr()
@@ -89,7 +89,7 @@ class LinuxUringQueue {
             allocated.intoErr().free()
             return uringCreateRejected(queue, ioQueueFailure(2 as Int32, "io.uring.parameters.allocate", 0 as UInt64))
         }
-        let parameters: OwnedBuffer<UInt8> = allocated.unwrap(); allocated.releaseContainer(); var index = 0
+        let parameters: OwnedBuffer<UInt8> = allocated.intoOk(); var index = 0
         while index < 120 { parameters.data[index] = 0 as UInt8; index = index + 1 }
         let native = seen_uring_setup(limits.depth as UInt32, parameters.data, parameters.byteLength)
         queue.lastNativeResult = native
@@ -181,7 +181,7 @@ class LinuxUringQueue {
         if not this.submissionSpace() { return Err<Bool, AsyncError>(ioQueueFailure(2 as Int32, "io.uring.sq.full", 0 as UInt64)) }
         let obtained = this.core.submission(token)
         if obtained.isErr() { let error = obtained.intoErr(); return Err<Bool, AsyncError>(error) }
-        let view: IoSubmissionView = obtained.unwrap(); obtained.releaseContainer()
+        let view: IoSubmissionView = obtained.intoOk()
         if view.descriptor < (0 as Int64) or view.descriptor > (2147483647 as Int64) {
             view.free(); let rejected = this.core.rejectSubmission(token, 1 as Int32, -9 as Int64); rejected.releaseContainer()
             return Err<Bool, AsyncError>(ioQueueFailure(1 as Int32, "io.uring.descriptor", 0 as UInt64))
