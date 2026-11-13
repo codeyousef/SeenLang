@@ -63,6 +63,17 @@ fun emitIsExpressionTestState(ctx: CodegenLoweringContext,
     return "0"
 }
 
+// Each synthetic call owns its expression node; only the lowered register is
+// shared. Reusing one AST owner in several operand arrays would double-drop it.
+fun resultRegisterExpressionState(value: String, typeName: String)
+    r: ParserExpressionNode {
+    let expression = ParserExpressionNode.new()
+    expression.kind = "__seen_reg"
+    expression.literalValue = value
+    expression.literalType = typeName
+    return expression
+}
+
 fun emitTryPropagateExpressionState(ctx: CodegenLoweringContext,
     output: StringBuilder, expr: ParserExpressionNode,
     currentFunctionReturnType: String, varNames: Array<String>) r: String {
@@ -78,15 +89,12 @@ fun emitTryPropagateExpressionState(ctx: CodegenLoweringContext,
     if tryInnerType.startsWith("Result") or concreteResult != "" {
         // `r?`: an Err leaves the function with that same Result (after the
         // scope's errdefers and defers, newest first); an Ok yields its value.
-        let tryValueNode = ParserExpressionNode.new()
-        tryValueNode.kind = "__seen_reg"
-        tryValueNode.literalValue = tryInnerReg
-        tryValueNode.literalType = tryInnerType
         let tryIsErrCall = ParserExpressionNode.new()
         tryIsErrCall.kind = "MethodCall"
         tryIsErrCall.variableName = "isErr"
         tryIsErrCall.callee = "isErr"
-        tryIsErrCall.operands.push(tryValueNode)
+        tryIsErrCall.operands.push(resultRegisterExpressionState(tryInnerReg,
+            tryInnerType))
         let tryIsErrReg = lowerExpression(ctx, tryIsErrCall)
 
         let tryRegBox = getFeatureRegBoxImpl()
@@ -112,7 +120,8 @@ fun emitTryPropagateExpressionState(ctx: CodegenLoweringContext,
             errorCall.kind = "MethodCall"
             errorCall.variableName = "intoErr"
             errorCall.callee = "intoErr"
-            errorCall.operands.push(tryValueNode)
+            errorCall.operands.push(resultRegisterExpressionState(tryInnerReg,
+                tryInnerType))
             let errorReg = lowerExpression(ctx, errorCall)
             let targetTypeNode = ParserExpressionNode.new()
             targetTypeNode.kind = "Variable"
@@ -162,7 +171,8 @@ fun emitTryPropagateExpressionState(ctx: CodegenLoweringContext,
                 releaseCall.kind = "MethodCall"
                 releaseCall.variableName = "releaseContainer"
                 releaseCall.callee = "releaseContainer"
-                releaseCall.operands.push(tryValueNode)
+                releaseCall.operands.push(resultRegisterExpressionState(tryInnerReg,
+                    tryInnerType))
                 lowerExpression(ctx, releaseCall)
             }
         }
@@ -199,7 +209,8 @@ fun emitTryPropagateExpressionState(ctx: CodegenLoweringContext,
         dropMoveOutOfExprCtxState(ctx, output, expr.operands[0], varNames)
         tryUnwrapCall.variableName = "intoOk"
         tryUnwrapCall.callee = "intoOk"
-        tryUnwrapCall.operands.push(tryValueNode)
+        tryUnwrapCall.operands.push(resultRegisterExpressionState(tryInnerReg,
+            tryInnerType))
         let payloadReg = lowerExpression(ctx, tryUnwrapCall)
         if inferLoweredExpressionType(ctx, expr) == "String" {
             // The count moved out of storage belongs to this expression.
