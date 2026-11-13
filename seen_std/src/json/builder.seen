@@ -3,7 +3,6 @@ JSON Builder
 Builds JSON strings from JsonValue objects or incrementally
 ///
 
-import core.option.{ownershipReplace}
 import json.value.{JsonValue}
 import json.float_format.{formatJsonFloat}
 import str.string.{StringBuilder}
@@ -299,8 +298,9 @@ class JsonBuilder {
 
     fun reset() r: Void {
         jsonReleaseOwnedParts(this.buffer, this.partOwnership)
-        let previousOwnership = ownershipReplace(this.partOwnership, Array<Bool>())
-        previousOwnership.free()
+        // Flags contain no owners. Clear their logical contents and reuse
+        // storage until final destruction, just like the output buffer.
+        this.partOwnership.clear()
         this.buffer.clear()
         this.needsComma = 0
         this.depth = 0
@@ -319,8 +319,10 @@ fun JsonBuilder_new() r: JsonBuilder {
 fun destroyJsonBuilder(builder: JsonBuilder) r: Void {
     jsonReleaseOwnedParts(builder.buffer, builder.partOwnership)
     builder.partOwnership.free()
-    // Destroy through the actual owning root. A shared local projection is
-    // not a second owner; D5 empties the field before parent destruction.
+    // Destroy through the actual owning root. Keep the explicit parts
+    // release for bootstrap compilers whose native free releases only the
+    // builder header. D5 empties the parts field before full native cleanup.
+    builder.buffer.parts.free()
     builder.buffer.free()
     builder.free()
 }
