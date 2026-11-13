@@ -20,6 +20,14 @@ class OrderedHeapParent {
         destructorHeapBodies += 1
     }
 }
+data struct OrderedDataParent(before: OrderedHeapMark, child: OrderedHeapChild, after: OrderedHeapMark) {
+    fun drop() {
+        this.child.first.free()
+        if destructorHeapSequence != 3 { abort("Data field free must not destroy its remaining heap child early") }
+        destructorHeapSequence = destructorHeapSequence * 10 + 1
+        destructorHeapBodies += 1
+    }
+}
 fun destructorHeapBytes() r: Int {
     var bytes = 0
     unsafe { bytes = seen_memory_used_bytes() }
@@ -39,6 +47,18 @@ fun destructorHeapRound() {
     if destructorHeapSequence != 31245 or destructorHeapDrops != drops + 4 or
         destructorHeapBodies != bodies + 1 {
         abort("destructor caller must preserve field order and skip only the explicitly destroyed child")
+    }
+    destructorHeapSequence = 0
+    if true {
+        let owner = OrderedDataParent{
+            before: OrderedHeapMark{number: 2},
+            child: OrderedHeapChild{first: OrderedHeapMark{number: 3}, second: OrderedHeapMark{number: 4}},
+            after: OrderedHeapMark{number: 5}
+        }
+    }
+    if destructorHeapSequence != 31245 or destructorHeapDrops != drops + 8 or
+        destructorHeapBodies != bodies + 2 {
+        abort("Data destructor field teardown must use the same finite heap validity as its body")
     }
 }
 fun main() r: Int {
