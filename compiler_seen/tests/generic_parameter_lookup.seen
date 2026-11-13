@@ -1,7 +1,7 @@
 import parser.real_parser.{FunctionNode, AnnotationNode, ItemNode, ParamNode, ProgramNode}
 import bootstrap.frontend.{run_frontend_declarations, run_frontend, FrontendResult}
 import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, newGenericAggregateDemandImpl, genericAggregateDemandAtImpl, genericAggregateDemandsImpl, registerGenericAggregateDeclarationImpl, genericAggregateClassParameterNameImpl, recordGenericFunctionItemDemandImpl, genericAggregateRegistryImpl, setGenericAggregateTrustedStdlibRootImpl, rewriteGenericAggregateSpellingImpl, genericAggregateTypedResultNameImpl, genericAggregateTypedResultSourceImpl, genericAggregateTypedResultArgumentImpl, discoverTypedResultPropagationImpl, genericAggregateIsTrustedResultImpl, configureGenericAggregateReparseImpl, recordGenericAggregateFunctionBodyImpl, recordGenericAggregateFunctionUseImpl, genericAggregateResolveTypeImpl}
-import typechecker.local_types.{resolveLocalTypes, rewriteLocalFunctionItems, localStripNullable}
+import typechecker.local_types.{resolveLocalTypes, rewriteLocalFunctionItems, LocalTypeEnv, localFieldType, localThisType, localStripNullable}
 import codegen.ir_generic_aggregate_layout.{snapshotGenericAggregateLayoutImpl, materializeGenericAggregateLayoutImpl}
 import codegen.ir_generic_aggregate_function_body.{validateGenericAggregateFunctionUsesImpl}
 import typechecker.type_ref.{TypeRef, parseTypeRef}
@@ -327,12 +327,44 @@ fun genericScalarCallContext() r: Bool {
     return foundContext
 }
 
+// Canonical core Option owns storage fields; nullable payload projections
+// must not hide them while checking the class's generic method bodies.
+fun canonicalOptionStorageFields() r: Bool {
+    resetGenericAggregateSpecializationImpl()
+    let source = "class Option<T> { var hasValue: Bool; var value: T?; " +
+        "fun Replace(value: T) r: Option<T> { let previous = ownershipTake(this.value); return this } } " +
+        "fun ownershipTake<T>(move slot: T?) r: T? { return slot }"
+    let parsed = run_frontend(source, "seen_std/src/core/option.seen")
+    if not parsed.success { return false }
+    let moduleName = "seen_std.src.core.option"
+    registerGenericAggregateDeclarationImpl(parsed.program, moduleName, "seen_std/src/core/option.seen")
+    let registry = genericAggregateRegistryImpl()
+    let env = LocalTypeEnv.new(registry, moduleName, "seen_std/src/core/option.seen")
+    let owner = moduleName + "::Option"
+    let genericThis = localThisType(env, owner, owner + ".Replace")
+    if localFieldType(env, genericThis, "hasValue") != "Bool" { return false }
+    if localFieldType(env, genericThis, "value") != "Option<generic:" + owner + "::T>" { return false }
+    if localFieldType(env, owner + "<Int>", "value") != "Option<Int>" { return false }
+    if localFieldType(env, owner + "<Link<Int>>", "value") != "Option<Link<Int>>" { return false }
+    if localFieldType(env, "Link<" + owner + "<Int>>", "hasValue") != "Bool" { return false }
+    let checked = resolveLocalTypes(parsed.program, moduleName, "seen_std/src/core/option.seen", registry)
+    if checked.diagnostics.length() != 0 { return false }
+    // A user class with the same leaf keeps its exact nominal storage types.
+    let user = run_frontend("class Payload { var value: Int } class Option<T> { var hasValue: Int; var value: T }", "compiler_seen/src/user_option.seen")
+    if not user.success { return false }
+    registerGenericAggregateDeclarationImpl(user.program, "user_option", "user_option.seen")
+    let userEnv = LocalTypeEnv.new(registry, "user_option", "user_option.seen")
+    return localFieldType(userEnv, "user_option::Option<user_option::Payload>", "value") == "user_option::Payload" and
+        localFieldType(userEnv, "user_option::Option<Int>", "hasValue") == "Int"
+}
+
 fun main() r: Int {
     if localStripNullable("seen_std.src.core.option::Option<Int64>") != "Int64" or
         localStripNullable("seen_std.src.core.option::Option<Array<String>>") != "Array<String>" or
         localStripNullable("other::Option<Int64>") != "other::Option<Int64>" {
         abort("qualified standard Option payloads must retain exact nominal authority")
     }
+    if not canonicalOptionStorageFields() { return 25 }
     if not genericScalarCallContext() { return 24 }
     if not concreteCallSemanticIdentity() { return 23 }
     if not callbackDemandSchema() { return 15 }

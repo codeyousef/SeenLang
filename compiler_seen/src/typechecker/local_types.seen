@@ -949,18 +949,13 @@ fun localLinkDeref(identity: String) r: String {
     return identity
 }
 
-fun localFieldTypeUncached(env: LocalTypeEnv, receiverIdentity: String,
+// A declared class owns its storage fields even when its name also has
+// nullable-query semantics. Resolve that exact closed declaration before
+// considering a payload projection; never recover it from a nominal leaf.
+fun localDeclaredFieldType(env: LocalTypeEnv, receiverRef: TypeRef,
     fieldName: String) r: String {
 
-    let receiver = localStripNullable(localLinkDeref(receiverIdentity))
-    let receiverRef = parseTypeRef(receiver, 0, 0, "")
     if not receiverRef.valid or receiverRef.kind != "named" { return "" }
-    if receiverRef.base == "String" or localIsSequenceBase(receiverRef.base) or
-        localIsMapBase(receiverRef.base) {
-
-        if fieldName == "length" or fieldName == "size" { return "Int" }
-        return ""
-    }
     var owner = receiverRef.base
     var depth = 0
     while owner != "" and depth < 32 {
@@ -985,6 +980,37 @@ fun localFieldTypeUncached(env: LocalTypeEnv, receiverIdentity: String,
         owner = localParentOwner(env, owner)
         depth = depth + 1
     }
+    return ""
+}
+
+fun localFieldTypeUncached(env: LocalTypeEnv, receiverIdentity: String,
+    fieldName: String) r: String {
+
+    // Inspect the receiver itself before nullable projection. In particular,
+    // Option<Link<T>> is storage owned by Option, not a direct Link<T>.
+    let original = parseTypeRef(receiverIdentity, 0, 0, "")
+    var declarationIdentity = receiverIdentity
+    if original.valid and original.kind == "named" and original.base == "Link" and
+        original.arguments.length() == 1 {
+        declarationIdentity = original.arguments[0].canonicalIdentity()
+    }
+    let closed = parseTypeRef(declarationIdentity, 0, 0, "")
+    if closed.valid and closed.kind == "named" and not closed.nullable and
+        env.findCanonical(closed.base) >= 0 {
+        let declared = localDeclaredFieldType(env, closed, fieldName)
+        if declared != "" { return declared }
+    }
+    let receiver = localStripNullable(localLinkDeref(receiverIdentity))
+    let receiverRef = parseTypeRef(receiver, 0, 0, "")
+    if not receiverRef.valid or receiverRef.kind != "named" { return "" }
+    if receiverRef.base == "String" or localIsSequenceBase(receiverRef.base) or
+        localIsMapBase(receiverRef.base) {
+
+        if fieldName == "length" or fieldName == "size" { return "Int" }
+        return ""
+    }
+    let projected = localDeclaredFieldType(env, receiverRef, fieldName)
+    if projected != "" { return projected }
     // Nullable payload fields keep their usual smart-cast lookup. If the
     // payload has no such field, explicit Option storage (value/hasValue)
     // still belongs to the real declared wrapper, including generic types.
