@@ -9,6 +9,9 @@ var constructorEmptyDrops = 0
 data struct ConstructorEmpty() { fun drop() { constructorEmptyDrops += 1 } }
 data struct Color(r: Int, g: Int, b: Int = 255)
 data struct ConstructorText(text: String, suffix: String = "-default")
+data struct ConstructorCopiedDefault(text: String, copied: String = text)
+data struct ConstructorGenericDefault<T>(first: T, second: T = first)
+data struct ConstructorReadDefault(items: Array<Int>, count: Int = items.length())
 class ConstructorResource {
     var number: Int
     fun drop() { constructorDrops += 1; constructorWeight += this.number }
@@ -72,6 +75,21 @@ fun constructorRound() r: Void {
         items.push(23)
         let array = ConstructorArray(items, 23)
         if array.items[0] != array.number { abort("Data constructor must move an Array into inline storage") }
+    }
+    if true {
+        let text = "copied-default-" + constructorTick(4).toString()
+        let pair = ConstructorCopiedDefault(text)
+        let generic = ConstructorGenericDefault<String>(text)
+        if pair.copied != text or generic.second != text or pair.text != text {
+            abort("Copy defaults must acquire independent String counts")
+        }
+        let items = Array<Int>()
+        items.push(42)
+        let read = ConstructorReadDefault(items)
+        if read.count != 1 or read.items[0] != 42 { abort("default may borrow an initialized field") }
+        // An unsafe default declaration does not prohibit an explicit value.
+        let explicit = ConstructorGenericDefault<Array<Int>>(Array<Int>(), Array<Int>())
+        if explicit.first.length() != 0 or explicit.second.length() != 0 { abort("explicit fields must bypass omitted-default effects") }
     }
     let beforeDrops = constructorDrops
     let beforeBodies = constructorBodies

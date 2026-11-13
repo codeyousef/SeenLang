@@ -33,6 +33,13 @@ if run_compiler check "$invalid" >"$TMP_DIR/positional-reuse-invalid.log" 2>&1; 
     exit 1
 fi
 grep -Fq 'error[E_OWNERSHIP_USE_AFTER_MOVE]' "$TMP_DIR/positional-reuse-invalid.log"
+for fixture in default-own-invalid default-class-own-invalid default-borrow-invalid; do
+    if run_compiler check "$ROOT/tests/fixtures/inline-data-destructors/$fixture.seen" >"$TMP_DIR/$fixture.log" 2>&1; then
+        echo "FAIL: owning construction accepted invalid omitted default: $fixture" >&2
+        exit 1
+    fi
+    grep -Fq 'error[E_BORROW_ESCAPES]' "$TMP_DIR/$fixture.log"
+done
 for profile in fast release undefined address; do
     for fixture in lifecycle overwrite heap-paths destructor-heap-order closure drain positional; do
         compile_case "$profile" "$fixture" "$ROOT/tests/fixtures/inline-data-destructors/$fixture.seen"

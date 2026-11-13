@@ -42,7 +42,7 @@ import typechecker.semantic_registry.{semanticBuiltinGenericArity}
 import typechecker.semantic_registry.{semanticBuiltinLifecycleProperty}
 import typechecker.semantic_registry.{semanticCanonicalDeclaration}
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute}
-import typechecker.local_types.{LocalTypeTable}
+import typechecker.local_types.{LocalTypeTable, localUnifyGenericArgument}
 import typechecker.liveness.{FunctionLiveness, computeFunctionLiveness, computeFunctionParameterLiveness, livenessParameterId}
 import typechecker.ownership_rules.{ownershipStatementSuspends, ownershipValueNeedsCount}
 import typechecker.ownership_rules.{conventionGlobalResultRoots, conventionGlobalEffects, conventionResultOnlyGlobals}
@@ -5619,7 +5619,151 @@ fun bcEvalKnownReceiver(bc: BorrowCheck, receiverExpression: ParserExpressionNod
     }
 }
 
+// Default helpers receive earlier fields after those fields have already
+// acquired their final aggregate counts. The generated SSA field references
+// are projections, not a second owner that an owning parameter may consume.
+fun bcConstructionDefaultFields(bc: BorrowCheck, canonical: String,
+    names: Array<String>, owners: Array<String>, depth: Int) r: Void {
+    if depth >= 64 { return }
+    var row = 0
+    while row < bc.registry.lifecycleFieldOwners.length() {
+        if bc.registry.lifecycleFieldOwners[row] == canonical and
+            bc.registry.lifecycleFieldNames[row] == "@parent" {
+            let parent = parseTypeRef(bc.registry.lifecycleFieldTypeNames[row], 0, 0, "")
+            let index = bc.registry.lookupIndex(bc.registry.lifecycleFieldModules[row], parent.base)
+            if index >= 0 {
+                bcConstructionDefaultFields(bc, bc.registry.canonicalNames[index], names, owners, depth + 1)
+            }
+        }
+        row = row + 1
+    }
+    row = 0
+    while row < bc.registry.lifecycleFieldOwners.length() {
+        if bc.registry.lifecycleFieldOwners[row] == canonical and
+            not bc.registry.lifecycleFieldNames[row].startsWith("@") {
+            names.push(bc.registry.lifecycleFieldNames[row])
+            owners.push(canonical)
+        }
+        row = row + 1
+    }
+}
+
+// Recover constructor substitutions from its explicit source fields, using
+// the same structural unifier as ordinary calls (never textual replacement).
+fun bcConstructionDefaultIdentity(bc: BorrowCheck,
+    expression: ParserExpressionNode, identity: String, names: Array<String>,
+    canonical: String) r: String {
+    let reference = parseTypeRef(identity, 0, 0, "")
+    if reference.arguments.length() > 0 { return identity }
+    let generics = Array<String>()
+    var g = 0
+    while g < bc.registry.genericOwners.length() {
+        if bc.registry.genericOwners[g] == canonical { generics.push(bc.registry.genericNames[g]) }
+        g = g + 1
+    }
+    if generics.length() == 0 { return identity }
+    let foundNames = Array<String>()
+    let foundValues = Array<TypeRef>()
+    var arg = 0
+    while arg < expression.arguments.length() {
+        var field = arg
+        var name = getUiCallArgName(expression, arg)
+        if expression.kind == "StructLiteral" { name = expression.arguments[arg].variableName }
+        if name != "" {
+            field = 0
+            while field < names.length() and names[field] != name { field = field + 1 }
+        }
+        if field < names.length() {
+            var declaredText = ""
+            var row = 0
+            while row < bc.registry.lifecycleFieldOwners.length() {
+                if bc.registry.lifecycleFieldOwners[row] == canonical and
+                    bc.registry.lifecycleFieldNames[row] == names[field] {
+                    declaredText = bc.registry.lifecycleFieldTypeNames[row]
+                }
+                row = row + 1
+            }
+            let declared = parseTypeRef(declaredText, 0, 0, "")
+            var actual = ""
+            if expression.kind == "StructLiteral" {
+                if expression.arguments[arg].operands.length() > 0 {
+                    actual = bcTypeOf(bc, expression.arguments[arg].operands[0])
+                }
+            } else { actual = bcTypeOf(bc, expression.arguments[arg]) }
+            if not localUnifyGenericArgument(declared, parseTypeRef(actual, 0, 0, ""),
+                generics, foundNames, foundValues, 0) { return identity }
+        }
+        arg = arg + 1
+    }
+    var closed = canonical + "<"
+    g = 0
+    while g < generics.length() {
+        var found = 0
+        while found < foundNames.length() and foundNames[found] != generics[g] { found = found + 1 }
+        if found >= foundNames.length() { return identity }
+        if g > 0 { closed = closed + "," }
+        closed = closed + foundValues[found].canonicalIdentity()
+        g = g + 1
+    }
+    return closed + ">"
+}
+
+fun bcCheckConstructionDefaults(bc: BorrowCheck,
+    expression: ParserExpressionNode) r: Void {
+    var identity = expression.callee
+    let literal = expression.kind == "StructLiteral"
+    if literal { identity = expression.literalType }
+    else if bcLookup(bc, identity) >= 0 { return }
+    let reference = parseTypeRef(identity, 0, 0, "")
+    if not reference.valid { return }
+    let index = bc.registry.lookupIndex(bc.moduleName, reference.base)
+    if index < 0 { return }
+    if bc.registry.kinds[index] != "Class" and bc.registry.kinds[index] != "Struct" { return }
+    let names = Array<String>()
+    let owners = Array<String>()
+    bcConstructionDefaultFields(bc, bc.registry.canonicalNames[index], names, owners, 0)
+    identity = bcConstructionDefaultIdentity(bc, expression, identity, names, bc.registry.canonicalNames[index])
+    var field = 0
+    while field < names.length() {
+        var given = false
+        var arg = 0
+        while arg < expression.arguments.length() {
+            var name = getUiCallArgName(expression, arg)
+            if literal { name = expression.arguments[arg].variableName }
+            if name == names[field] or (not literal and name == "" and arg == field) { given = true }
+            arg = arg + 1
+        }
+        let helper = owners[field] + ".__seen_default_" + names[field]
+        if not given and bc.registry.findCanonical(helper) >= 0 {
+            let callee = bcCalleeFromRegistry(bc, helper, field, false, helper)
+            var earlier = 0
+            while earlier < field {
+                let actual = bcDeclaredFieldIdentity(bc, identity, names[earlier])
+                let word = callee.conventionAt(earlier)
+                if bcTypeCopy(bc, actual) != 1 and
+                    (word == "own" or word == "own!" or word == "move") {
+                    bcReport(bc, "E_BORROW_ESCAPES", "default for field " + bcQuote(names[field]) +
+                        " consumes already initialized field " + bcQuote(names[earlier]) +
+                        "; borrow it or replace its contents while preserving its initialized owner",
+                        bc.currentLine, bc.currentColumn)
+                }
+                earlier = earlier + 1
+            }
+            let actual = bcDeclaredFieldIdentity(bc, identity, names[field])
+            if bcTypeCopy(bc, actual) != 1 and
+                (callee.result == "borrow" or callee.result == "ref" or
+                    functionResultHasBorrowedNullablePayload(helper)) {
+                bcReport(bc, "E_BORROW_ESCAPES", "default for owning field " + bcQuote(names[field]) +
+                    " returns a borrowed value; construct an independent owner",
+                    bc.currentLine, bc.currentColumn)
+            }
+        }
+        field = field + 1
+    }
+}
+
 fun bcEvalCall(bc: BorrowCheck, expression: ParserExpressionNode) r: Void {
+    if expression.kind == "Call" { bcCheckConstructionDefaults(bc, expression) }
     let callee = bcResolveCall(bc, expression)
     if ownershipIsNullableConstructor(callee.canonical) and
         bcOwnsNullableViewHeader(bc, expression) {
@@ -6187,6 +6331,7 @@ fun bcEval(bc: BorrowCheck, expression: ParserExpressionNode, mode: Int)
         return
     }
     if kind == "StructLiteral" {
+        bcCheckConstructionDefaults(bc, expression)
         var i = 0
         while i < expression.arguments.length() {
             let field = expression.arguments[i]
