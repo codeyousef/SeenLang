@@ -30,7 +30,7 @@ import codegen.ir_codegen_type_state.{isDataTypeState, isInlineDataStructState, 
 import codegen.ir_codegen_metrics_state.{cseClear}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl}
 import codegen.ir_string_collect.{extractStructFieldTypesImpl}
-import codegen.ir_drop_glue.{dropGlueActive, dropActiveImmutableValueClass, dropBindValueLayouts, dropValueFieldsDefinitionsFor, dropValueFieldsSymbol, dropValueClassReleaseDefinitionsFor, dropSplitList, dropValueRegisterHandleTemp, dropValueClaimHandleTemp, dropValueGroupTempsSince, dropValueHasGroupTemp, dropValueClaimGroupTemp, dropCanonicalType, dropInsideUnsafe, dropInDestructor, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
+import codegen.ir_drop_glue.{dropGlueActive, dropSetCurrentResultBorrowed, dropCurrentResultBorrowed, dropActiveImmutableValueClass, dropBindValueLayouts, dropValueFieldsDefinitionsFor, dropValueFieldsSymbol, dropValueClassReleaseDefinitionsFor, dropSplitList, dropValueRegisterHandleTemp, dropValueClaimHandleTemp, dropValueGroupTempsSince, dropValueHasGroupTemp, dropValueClaimGroupTemp, dropCanonicalType, dropInsideUnsafe, dropInDestructor, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
 
 var g_dropExcludedCache: String = ""
 var g_dropExcludedCacheStamp: Int = -1
@@ -737,6 +737,10 @@ fun dropNoteLetBindingState(ctx: CodegenLoweringContext,
     dropRegisterOwner(stmt.variableName, slotReg, varType, activeIndex)
 }
 
+fun dropCurrentFunctionReturnsBorrowState() r: Bool {
+    return dropCurrentResultBorrowed()
+}
+
 // own parameters are owners of the callee: dropped at its exits unless
 // moved on (D6). Whether a parameter owns is read from the same table the
 // call sites use (dropCalleeOwnsArgumentState), so the caller that empties
@@ -745,6 +749,9 @@ fun dropRegisterOwnParamsState(fn: FunctionNode, implFuncName: String,
     varNames: Array<String>, varRegs: Array<String>,
     varTypes: Array<String>) r: Void {
 
+    // Set even for no-parameter and unmigrated functions, before any early
+    // return. Nested function entry/exit saves this with owner/temp state.
+    dropSetCurrentResultBorrowed(hasConventionMarkImpl("rb!" + implFuncName))
     if not dropGlueActive() { return }
     dropRegisterOwnedReceiverState(implFuncName, varNames, varRegs, varTypes)
     if fn.params.length() == 0 { return }

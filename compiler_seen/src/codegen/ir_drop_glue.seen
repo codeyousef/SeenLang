@@ -82,6 +82,17 @@ var g_dropSavedOwnerBases: Array<Int> = Array<Int>()
 var g_dropSavedLoopFloors: Array<Int> = Array<Int>()
 var g_dropSavedTempFloors: Array<Int> = Array<Int>()
 var g_dropSavedDepth: Int = 0
+var g_dropCurrentResultBorrowed: Int = 0
+var g_dropSavedResultBorrowed: Array<Int> = Array<Int>()
+
+fun dropSetCurrentResultBorrowed(borrowed: Bool) r: Void {
+    g_dropCurrentResultBorrowed = 0
+    if borrowed { g_dropCurrentResultBorrowed = 1 }
+}
+
+fun dropCurrentResultBorrowed() r: Bool {
+    return g_dropCurrentResultBorrowed == 1
+}
 
 var g_dropGlueEmitted: Array<String> = Array<String>()
 var g_dropGlueEmittedCount: Int = 0
@@ -1998,6 +2009,7 @@ fun dropTempDiscardSince(mark: Int) r: Void {
 
 // A function or method body starts: no owners, loops or temporaries.
 fun dropResetFunctionState() r: Void {
+    g_dropCurrentResultBorrowed = 0
     g_dropOwnerCount = g_dropOwnerBase
     g_dropLoopDepth = g_dropLoopFloor
     g_dropTempCount = g_dropTempFloor
@@ -2016,6 +2028,9 @@ fun dropPushSavedInt(values: Array<Int>, depth: Int, value: Int) r: Void {
 // A nested function (closure, parallel body, trait shim) is lowered while
 // the enclosing one is still open: hide the enclosing function's state.
 fun dropEnterNestedFunction() r: Void {
+    dropPushSavedInt(g_dropSavedResultBorrowed, g_dropSavedDepth,
+        g_dropCurrentResultBorrowed)
+    g_dropCurrentResultBorrowed = 0
     dropPushSavedInt(g_dropSavedOwnerBases, g_dropSavedDepth,
         g_dropOwnerBase)
     dropPushSavedInt(g_dropSavedLoopFloors, g_dropSavedDepth,
@@ -2040,6 +2055,7 @@ fun dropLeaveNestedFunction() r: Void {
     g_dropLoopDepth = g_dropLoopFloor
     g_dropTempCount = g_dropTempFloor
     g_dropSavedDepth = g_dropSavedDepth - 1
+    g_dropCurrentResultBorrowed = g_dropSavedResultBorrowed[g_dropSavedDepth]
     g_dropOwnerBase = g_dropSavedOwnerBases[g_dropSavedDepth]
     g_dropLoopFloor = g_dropSavedLoopFloors[g_dropSavedDepth]
     g_dropTempFloor = g_dropSavedTempFloors[g_dropSavedDepth]

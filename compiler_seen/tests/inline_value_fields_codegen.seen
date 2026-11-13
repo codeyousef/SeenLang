@@ -7,7 +7,7 @@ import codegen.ir_drop_glue.{dropBindRegistry, dropBindValueLayouts,
     dropValueRegisterHandleTemp, dropValueClaimHandleTemp,
     dropStringNewestTempSince, emitDropStringReleaseTempsFrom,
     dropStringTempMark, dropValueGroupTempsSince, dropValueAliasGroupTemp,
-    dropValueClaimGroupTemp, dropActiveImmutableValueClass, dropActiveInlineValueType, dropSlotLlvmType, emitDropZeroSlot, emitDropLoadSlot}
+    dropValueClaimGroupTemp, dropSetCurrentResultBorrowed, dropCurrentResultBorrowed, dropEnterNestedFunction, dropLeaveNestedFunction, dropResetFunctionState, dropActiveImmutableValueClass, dropActiveInlineValueType, dropSlotLlvmType, emitDropZeroSlot, emitDropLoadSlot}
 
 fun expectValueFields(condition: Bool, message: String) r: Void {
     if not condition { abort(message) }
@@ -147,6 +147,22 @@ fun main() r: Int {
         "regional Value payload must register member cleanup")
     expectValueFields(not allocationIr.contains("@seen_pool_alloc"),
         "Value allocation must not bypass the reference-count header")
+    dropSetCurrentResultBorrowed(true)
+    dropEnterNestedFunction()
+    expectValueFields(not dropCurrentResultBorrowed(),
+        "nested body must not inherit the enclosing borrowed-result flag")
+    dropSetCurrentResultBorrowed(false)
+    dropLeaveNestedFunction()
+    expectValueFields(dropCurrentResultBorrowed(),
+        "nested scratch restore must restore the enclosing result convention")
+    dropResetFunctionState()
+    expectValueFields(not dropCurrentResultBorrowed(),
+        "a new function must reset a previous borrowed-result convention")
+    dropEnterNestedFunction()
+    dropSetCurrentResultBorrowed(true)
+    dropLeaveNestedFunction()
+    expectValueFields(not dropCurrentResultBorrowed(),
+        "nested borrowed return must not leak into an owned enclosing result")
     println("PASS: inline value member callbacks")
     return 0
 }
