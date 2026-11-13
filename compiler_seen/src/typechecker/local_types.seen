@@ -1121,6 +1121,23 @@ fun localCallableReturnType(env: LocalTypeEnv, declarationIndex: Int,
     if functionNames.length() > 0 {
         let foundNames = Array<String>()
         let foundValues = Array<TypeRef>()
+        let list = registry.callableParameterTypeList(declarationIndex)
+        var argumentOffset = 0
+        if registry.kinds[declarationIndex] == "Function" and
+            receiverIdentity != "" and expression.kind == "MethodCall" {
+            // Extension declarations carry a typed first `this` parameter;
+            // it supplies type arguments before the ordinary call arguments.
+            let receiverParameter = parseTypeRef(
+                localParameterSpelling(list, 0), 0, 0, "")
+            let actualReceiver = parseTypeRef(receiverIdentity, 0, 0, "")
+            if not localResolveTypeRef(env, receiverParameter,
+                registry.modules[declarationIndex], canonical, classOwner) {
+                return ""
+            }
+            if not localUnifyGenericArgument(receiverParameter, actualReceiver,
+                functionNames, foundNames, foundValues, 0) { return "" }
+            argumentOffset = 1
+        }
         if expression.callee.contains("<") {
             let explicit = parseTypeRef(expression.callee, 0, 0, "")
             if explicit.valid and
@@ -1135,19 +1152,23 @@ fun localCallableReturnType(env: LocalTypeEnv, declarationIndex: Int,
                         let resolved = parseTypeRef(
                             argument.canonicalIdentity(), 0, 0, "")
                         if resolved.valid {
-                            foundNames.push(functionNames[explicitIndex])
-                            foundValues.push(resolved)
+                            let parameter = parseTypeRef(functionNames[explicitIndex],
+                                0, 0, "")
+                            if not localUnifyGenericArgument(parameter, resolved,
+                                functionNames, foundNames, foundValues, 0) {
+                                return ""
+                            }
                         }
                     }
                     explicitIndex = explicitIndex + 1
                 }
             }
         } else {
-            let list = registry.callableParameterTypeList(declarationIndex)
             var argumentIndex = 0
             while argumentIndex < expression.arguments.length() {
                 let parameterRef = parseTypeRef(
-                    localParameterSpelling(list, argumentIndex), 0, 0, "")
+                    localParameterSpelling(list, argumentIndex + argumentOffset),
+                    0, 0, "")
                 if parameterRef.valid and parameterRef.isOpen(functionNames) {
                     if not localResolveTypeRef(env, parameterRef,
                         registry.modules[declarationIndex], canonical,
@@ -1651,7 +1672,7 @@ fun localTypeOfCall(env: LocalTypeEnv, expression: ParserExpressionNode)
     }
     let extensionIndex = localExtensionIndex(env, base, methodName)
     if extensionIndex >= 0 {
-        return localCallableReturnType(env, extensionIndex, "", expression)
+        return localCallableReturnType(env, extensionIndex, receiver, expression)
     }
     // A builtin generic name with a declared class behind it: the declared
     // signature, with the receiver's type arguments substituted, decides
