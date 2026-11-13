@@ -220,6 +220,7 @@ bash -n \
     tests/misc_root_tests/seen_native_vec_drain_codegen_contract.sh \
     tests/misc_root_tests/seen_where_constraints_contract.sh \
     tests/misc_root_tests/seen_value_call_boxing.sh \
+    tests/misc_root_tests/seen_inline_data_destructors.sh \
     tests/misc_root_tests/seen_value_layout_contract.sh \
     tests/misc_root_tests/seen_option_free_layout_contract.sh \
     tests/misc_root_tests/seen_safety_mode_contract.sh \

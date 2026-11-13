@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+CAP="$ROOT/scripts/run_capped_regression.sh"
+SCOPE=seen-inline-data-destructors
+COMPILER="${COMPILER:-$ROOT/compiler_seen/target/seen}"
+if [ "${SEEN_CAPPED_REGRESSION_ACTIVE:-0}" != 1 ]; then
+    exec bash "$CAP" "$SCOPE" --compiler "$COMPILER" -- bash "$0"
+fi
+bash "$CAP" --verify-active "$SCOPE" --compiler "$COMPILER"
+COMPILER="${SEEN_CAPPED_REGRESSION_COMPILER:-$COMPILER}"
+ATTESTED="${SEEN_ATTESTED_COMPILER_RUNNER:?}"
+ROOT_DIR="$ROOT"
+TMP_DIR="$(mktemp -d "$SEEN_ARTIFACT_ROOT/inline-data-destructors.XXXXXX")"
+FIXTURE_ARTIFACT_PREFIX=inline-data-destructors
+ATTESTED_SEEN="$ATTESTED"
+run_compiler() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
+export SEEN_COMPILER_SOURCE_ROOT="$ROOT" SEEN_DATA_PATH="$ROOT/languages"
+export SEEN_PACKAGE_CLIENT="$ROOT/.seen/agent-tools/seen-pkg" GOPROXY=off GOSUMDB=off
+unset SEEN_INTERNAL_UNMIGRATED_TESTS
+source "$ROOT/scripts/compiled_fixture_support.sh"
+compile_case fast lowering "$ROOT/compiler_seen/tests/inline_value_fields_codegen.seen"
+grep -Fxq 'PASS: inline value member callbacks' "$TMP_DIR/lowering-fast.log"
+for profile in fast release undefined address; do
+    for fixture in lifecycle overwrite heap-paths destructor-heap-order closure drain; do
+        compile_case "$profile" "$fixture" "$ROOT/tests/fixtures/inline-data-destructors/$fixture.seen"
+        case "$fixture" in
+            lifecycle) expected='PASS: inline Data lifecycle preserves zero moves returns regions and exact counts' ;;
+            overwrite) expected='PASS: inline overwrites preserve path flags and initialized zero values' ;;
+            heap-paths) expected='PASS: finite heap-place flags preserve in-place destruction timing' ;;
+            destructor-heap-order) expected='PASS: destructor heap paths preserve exact cleanup order' ;;
+            closure) expected='PASS: closure entry spills and exit cleanup preserve inline destructors' ;;
+            drain) expected='PASS: inline destructor drains clean suffixes on break return continue cancel resume' ;;
+        esac
+        grep -Fxq "$expected" "$TMP_DIR/$fixture-$profile.log"
+    done
+done
+echo 'PASS: inline Data destructor ownership contract'

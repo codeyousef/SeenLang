@@ -1,0 +1,61 @@
+extern "C" fun seen_memory_used_bytes() r: Int
+var lifecycleDrops = 0
+var lifecycleWeight = 0
+data struct LifecycleMark(number: Int) {
+    fun drop() { lifecycleDrops += 1; lifecycleWeight += this.number }
+}
+data struct LifecyclePair(first: LifecycleMark, second: LifecycleMark)
+class LifecycleHolder { var pair: LifecyclePair }
+fun lifecycleConsume(mark: LifecycleMark) { mark.free() }
+fun lifecycleBytes() r: Int {
+    var result = 0
+    unsafe { result = seen_memory_used_bytes() }
+    return result
+}
+fun lifecycleFrozen() r: LifecycleMark {
+    var result = LifecycleMark{number: 50}
+    defer { result = LifecycleMark{number: 51} }
+    return result
+}
+fun lifecycleDiscarded() r: LifecycleMark { return LifecycleMark{number: 60} }
+fun lifecycleRound(first: Bool) {
+    let count = lifecycleDrops
+    let weight = lifecycleWeight
+    if true {
+        var zero = LifecycleMark{number: 0}
+        var moved = zero
+        let values = Array<LifecycleMark>()
+        values.push(moved)
+    }
+    if true {
+        var pair = LifecyclePair{first: LifecycleMark{number: 10}, second: LifecycleMark{number: 11}}
+        if first { lifecycleConsume(pair.first) }
+    }
+    if true {
+        let holder = LifecycleHolder{pair: LifecyclePair{first: LifecycleMark{number: 40}, second: LifecycleMark{number: 41}}}
+        lifecycleConsume(holder.pair.first)
+    }
+    lifecycleConsume(lifecycleFrozen())
+    lifecycleDiscarded()
+    let beforeRegion = lifecycleDrops
+    region {
+        let holder = LifecycleHolder{pair: LifecyclePair{first: LifecycleMark{number: 70}, second: LifecycleMark{number: 71}}}
+        lifecycleConsume(holder.pair.first)
+        if lifecycleDrops != beforeRegion + 2 { abort("regional O7 must drop remaining fields at consumption") }
+    }
+    if lifecycleDrops != count + 10 or lifecycleWeight != weight + 404 {
+        abort("inline Data ownership must drop each initialized value exactly once")
+    }
+}
+fun main() r: Int {
+    lifecycleRound(true)
+    let baseline = lifecycleBytes()
+    var round = 0
+    while round < 100 {
+        lifecycleRound(round % 2 == 0)
+        if lifecycleBytes() != baseline { abort("inline Data lifecycle leaked storage") }
+        round += 1
+    }
+    println("PASS: inline Data lifecycle preserves zero moves returns regions and exact counts")
+    return 0
+}

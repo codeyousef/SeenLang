@@ -99,8 +99,7 @@ fun dropEnsureValueFieldsState(typeName: String, retaining: Bool) r: Void {
 }
 
 // User destructors require separate live-state even for valid zero values.
-// Automatic member teardown is enabled first, without half-activating a user
-// destructor nested directly in another physical inline owner.
+// This physical ownership classification is independent of semantic Copy.
 fun dropInlineHasUserCleanupState(typeName: String, depth: Int) r: Bool {
     return inlineDataHasUserCleanupState(dropCanonicalType(typeName), depth)
 }
@@ -163,8 +162,7 @@ fun dropBindValueLayoutMetadataState() r: Void {
                 userCleanupTypes = userCleanupTypes + "|" + names[i]
             }
             if isInlineDataStructState(names[i]) and
-                not isImmutableValueTypeState(names[i]) and
-                not dropInlineHasUserCleanupState(names[i], 0) {
+                not isImmutableValueTypeState(names[i]) {
                 ownedInlineTypes = ownedInlineTypes + "|" + names[i]
             }
         }
@@ -1785,8 +1783,8 @@ fun dropRegisterInlineOwnerPlacesState(output: StringBuilder,
 
 // A physical Data user destructor owns only the receiver's fields. Its
 // caller invokes user code once; this body automatically releases whatever
-// fields remain on every normal/return/cancellation exit. The current layout
-// binder excludes these types until all move/store/temp paths are integrated.
+// fields remain on every normal/return/cancellation exit. Per-place flags
+// distinguish destroyed fields from initialized values whose bytes are zero.
 fun dropRegisterInlineDestructorReceiverState(output: StringBuilder,
     fn: FunctionNode, typeName: String, varNames: Array<String>,
     varRegs: Array<String>, varTypes: Array<String>) r: Void {
