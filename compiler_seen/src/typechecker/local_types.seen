@@ -1003,6 +1003,67 @@ fun localArgumentTransfers(env: LocalTypeEnv, declarationIndex: Int,
     return (env.signatureCache.numbers[entry] / 4) % 2 == 1
 }
 
+// Infer all occurrences of a callable's type parameters from the complete
+// TypeRef shape. Distinct nominal containers and inconsistent occurrences
+// never supply a guessed return type.
+fun localUnifyGenericArgument(parameter: TypeRef, actual: TypeRef,
+    genericNames: Array<String>, foundNames: Array<String>,
+    foundValues: Array<TypeRef>, depth: Int) r: Bool {
+
+    if depth > 128 or not parameter.valid or not actual.valid { return false }
+    if parameter.kind == "named" and parameter.arguments.length() == 0 {
+        var genericIndex = 0
+        while genericIndex < genericNames.length() {
+            if parameter.base == genericNames[genericIndex] {
+                if actual.base == "Null" or actual.base == "Unknown" {
+                    return true
+                }
+                var candidate = actual
+                if parameter.nullable {
+                    if not actual.nullable { return false }
+                    candidate = parseTypeRef(actual.canonicalIdentity(),
+                        0, 0, "")
+                    candidate.nullable = false
+                }
+                var foundIndex = 0
+                while foundIndex < foundNames.length() {
+                    if foundNames[foundIndex] == parameter.base {
+                        return foundValues[foundIndex].canonicalIdentity() ==
+                            candidate.canonicalIdentity()
+                    }
+                    foundIndex = foundIndex + 1
+                }
+                foundNames.push(parameter.base)
+                foundValues.push(candidate)
+                return true
+            }
+            genericIndex = genericIndex + 1
+        }
+    }
+    if parameter.kind != actual.kind or
+        parameter.nullable != actual.nullable or
+        parameter.arguments.length() != actual.arguments.length() or
+        parameter.hasBitWidth != actual.hasBitWidth {
+        return false
+    }
+    if parameter.hasBitWidth and parameter.bitWidth != actual.bitWidth {
+        return false
+    }
+    var parameterBase = parameter.base
+    if parameter.identityBase != "" { parameterBase = parameter.identityBase }
+    var actualBase = actual.base
+    if actual.identityBase != "" { actualBase = actual.identityBase }
+    if parameterBase != actualBase { return false }
+    var i = 0
+    while i < parameter.arguments.length() {
+        if not localUnifyGenericArgument(parameter.arguments[i],
+            actual.arguments[i], genericNames, foundNames, foundValues,
+            depth + 1) { return false }
+        i = i + 1
+    }
+    return true
+}
+
 // Return type of a resolved function or method call. receiverIdentity is
 // the receiver (or static owner) identity whose type arguments instantiate
 // the class generics, or "".
@@ -1068,57 +1129,25 @@ fun localCallableReturnType(env: LocalTypeEnv, declarationIndex: Int,
             }
         } else {
             let list = registry.callableParameterTypeList(declarationIndex)
-            var nameIndex = 0
-            while nameIndex < functionNames.length() {
-                let genericName = functionNames[nameIndex]
-                var argumentIndex = 0
-                var inferred = false
-                while not inferred and
-                    argumentIndex < expression.arguments.length() {
-
-                    let parameterRef = parseTypeRef(
-                        localParameterSpelling(list, argumentIndex), 0, 0, "")
-                    if parameterRef.valid and parameterRef.kind == "named" {
-                        var argumentIdentity = ""
-                        if parameterRef.base == genericName and
-                            parameterRef.arguments.length() == 0 {
-
-                            argumentIdentity = localTypeOfExpression(env,
-                                expression.arguments[argumentIndex])
-                            if parameterRef.nullable {
-                                argumentIdentity = localStripNullable(
-                                    argumentIdentity)
-                            }
-                        } else if parameterRef.arguments.length() == 1 and
-                            parameterRef.arguments[0].base == genericName and
-                            parameterRef.arguments[0].arguments.length() == 0 {
-
-                            let actual = parseTypeRef(localStripNullable(
-                                localTypeOfExpression(env,
-                                    expression.arguments[argumentIndex])),
-                                0, 0, "")
-                            if actual.valid and actual.kind == "named" and
-                                actual.arguments.length() == 1 {
-
-                                argumentIdentity =
-                                    actual.arguments[0].canonical()
-                            }
-                        }
-                        if argumentIdentity != "" and
-                            argumentIdentity != "Null" {
-
-                            let value = parseTypeRef(argumentIdentity, 0, 0,
-                                "")
-                            if value.valid {
-                                foundNames.push(genericName)
-                                foundValues.push(value)
-                                inferred = true
-                            }
+            var argumentIndex = 0
+            while argumentIndex < expression.arguments.length() {
+                let parameterRef = parseTypeRef(
+                    localParameterSpelling(list, argumentIndex), 0, 0, "")
+                if parameterRef.valid and parameterRef.isOpen(functionNames) {
+                    if not localResolveTypeRef(env, parameterRef,
+                        registry.modules[declarationIndex], canonical,
+                        classOwner) { return "" }
+                    let argumentIdentity = localTypeOfExpression(env,
+                        expression.arguments[argumentIndex])
+                    if argumentIdentity != "" and argumentIdentity != "Null" {
+                        let actual = parseTypeRef(argumentIdentity, 0, 0, "")
+                        if not localUnifyGenericArgument(parameterRef, actual,
+                            functionNames, foundNames, foundValues, 0) {
+                            return ""
                         }
                     }
-                    argumentIndex = argumentIndex + 1
                 }
-                nameIndex = nameIndex + 1
+                argumentIndex = argumentIndex + 1
             }
         }
         if foundNames.length() > 0 {
