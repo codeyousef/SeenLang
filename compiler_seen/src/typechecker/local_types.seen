@@ -1258,13 +1258,14 @@ fun localUnifyGenericArgument(parameter: TypeRef, actual: TypeRef,
 // with physical class names. Unify against the registered source identity,
 // while leaving the expression and its physical result type unchanged.
 fun localCallUnificationType(env: LocalTypeEnv, reference: TypeRef,
-    depth: Int) r: TypeRef {
-    if depth > 128 { return parseTypeRef("") }
+    depth: Int, remaining: Array<Int>) r: TypeRef {
+    if depth > 128 or remaining[0] <= 0 { return parseTypeRef("") }
+    remaining[0] = remaining[0] - 1
     let result = reference
     if result.kind == "named" and result.arguments.length() == 0 {
         var canonical = result.identityBase
         if canonical == "" { canonical = result.base }
-        var index = env.registry.findCanonical(canonical)
+        var index = env.findCanonical(canonical)
         if index < 0 { index = env.lookupName(canonical) }
         if index >= 0 {
             let source = env.registry.concreteTypeSourceIdentity(
@@ -1274,14 +1275,14 @@ fun localCallUnificationType(env: LocalTypeEnv, reference: TypeRef,
                 if not expanded.valid { return parseTypeRef("") }
                 expanded.nullable = result.nullable
                 expanded.ownership = result.ownership
-                return localCallUnificationType(env, expanded, depth + 1)
+                return localCallUnificationType(env, expanded, depth + 1, remaining)
             }
         }
     }
     var i = 0
     while i < result.arguments.length() {
         result.arguments[i] = localCallUnificationType(env,
-            result.arguments[i], depth + 1)
+            result.arguments[i], depth + 1, remaining)
         i = i + 1
     }
     return result
@@ -1294,8 +1295,9 @@ fun localUnifyCallArgument(env: LocalTypeEnv, parameter: TypeRef,
     let emptyValues = Array<TypeRef>()
     let parameterCopy = typeRefSubstitute(parameter, emptyNames, emptyValues)
     let actualCopy = typeRefSubstitute(actual, emptyNames, emptyValues)
-    let semanticParameter = localCallUnificationType(env, parameterCopy, 0)
-    let semanticActual = localCallUnificationType(env, actualCopy, 0)
+    let remaining = [1048576]
+    let semanticParameter = localCallUnificationType(env, parameterCopy, 0, remaining)
+    let semanticActual = localCallUnificationType(env, actualCopy, 0, remaining)
     return localUnifyGenericArgument(semanticParameter, semanticActual,
         genericNames, foundNames, foundValues, depth)
 }

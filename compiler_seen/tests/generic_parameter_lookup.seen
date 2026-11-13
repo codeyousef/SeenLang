@@ -291,7 +291,12 @@ fun concreteCallSemanticIdentity() r: Bool {
     let rejected = resolveLocalTypes(parsed.program, "identity", "identity.seen", registry)
     if rejected.diagnostics.length() == 0 or
         rejected.diagnostics[0].code != "E_TYPE_BOUND" { return false }
-    return registry.concreteTypeSourceIdentity("identity::Payload") == ""
+    if registry.concreteTypeSourceIdentity("identity::Payload") != "" { return false }
+    parsed.program.items[7].function.returnType.typeName = "Closed"
+    registry.setConcreteTypeSourceIdentity("identity::Closed", "identity::Closed")
+    let cyclic = resolveLocalTypes(parsed.program, "identity", "identity.seen", registry)
+    return cyclic.diagnostics.length() > 0 and
+        cyclic.diagnostics[0].code == "E_TYPE_BOUND"
 }
 
 fun main() r: Int {
