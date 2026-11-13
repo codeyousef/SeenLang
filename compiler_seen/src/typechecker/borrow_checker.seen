@@ -38,6 +38,7 @@ import typechecker.semantic_registry.{semanticIsBuiltinType}
 import typechecker.semantic_registry.{semanticBuiltinGenericArity}
 import typechecker.semantic_registry.{semanticBuiltinLifecycleProperty}
 import typechecker.semantic_registry.{semanticCanonicalDeclaration}
+import typechecker.type_ref.{parseTypeRef, typeRefSubstitute}
 import typechecker.local_types.{LocalTypeTable}
 import typechecker.liveness.{FunctionLiveness, computeFunctionLiveness}
 import typechecker.ownership_rules.{conventionGlobalResultRoots, conventionGlobalEffects}
@@ -4136,8 +4137,12 @@ fun bcCachedDropEffects(bc: BorrowCheck, typeName: String,
 fun bcDropEffectKeys(bc: BorrowCheck, typeName: String, moduleName: String,
     seen: String, depth: Int) r: String {
     if depth > 32 { return "*" }
-    let base = bcTypeBase(typeName)
-    if base == "Link" or base == "Pointer" or typeName.startsWith("*") { return "" }
+    let reference = parseTypeRef(typeName, 0, 0, "")
+    if not reference.valid { return "*" }
+    if reference.kind == "pointer" or reference.kind == "const_pointer" { return "" }
+    if reference.kind == "dynamic" or reference.kind == "function" { return "*" }
+    let base = reference.base
+    if base == "Link" or base == "Pointer" { return "" }
     if base == "Any" { return "*" }
     var generic = 0
     while generic < bc.registry.genericNames.length() {
@@ -4151,19 +4156,19 @@ fun bcDropEffectKeys(bc: BorrowCheck, typeName: String, moduleName: String,
     if semanticIsBuiltinType(base) { return "" }
     var result = ""
     var argument = 0
-    var actual = bcTypeArgument(typeName, argument)
-    while actual != "" {
-        result = bcListUnion(result,
-            bcDropEffectKeys(bc, actual, moduleName, seen, depth + 1))
+    while argument < reference.arguments.length() {
+        result = bcListUnion(result, bcDropEffectKeys(bc,
+            reference.arguments[argument].canonical(), moduleName, seen, depth + 1))
         argument = argument + 1
-        actual = bcTypeArgument(typeName, argument)
     }
-    if semanticBuiltinGenericArity(base) >= 0 { return result }
     var canonical = base
     if bc.registry.findCanonical(canonical) < 0 {
         canonical = bc.registry.resolveTypeBase(moduleName, base)
     }
-    if canonical == "" { return "*" }
+    if canonical == "" {
+        if semanticBuiltinGenericArity(base) >= 0 { return result }
+        return "*"
+    }
     if bcListHas(seen, canonical) { return result }
     let visited = bcListAdd(seen, canonical)
     let separator = canonical.indexOf("::", 0)
@@ -4173,12 +4178,24 @@ fun bcDropEffectKeys(bc: BorrowCheck, typeName: String, moduleName: String,
         result = bcListAdd(result, "c:" + canonical + ".drop")
     }
     if bc.registry.hasDecorator(canonical, "c_resource") { return "*" }
+    let parameters = Array<String>()
+    generic = 0
+    while generic < bc.registry.genericOwners.length() {
+        if bc.registry.genericOwners[generic] == canonical {
+            parameters.push(bc.registry.genericNames[generic])
+        }
+        generic = generic + 1
+    }
     var field = 0
     while field < bc.registry.lifecycleFieldOwners.length() {
         if bc.registry.lifecycleFieldOwners[field] == canonical {
+            var declared = parseTypeRef(bc.registry.lifecycleFieldTypeNames[field],
+                0, 0, "")
+            if parameters.length() == reference.arguments.length() {
+                declared = typeRefSubstitute(declared, parameters, reference.arguments)
+            }
             result = bcListUnion(result, bcDropEffectKeys(bc,
-                bc.registry.lifecycleFieldTypeNames[field], ownerModule,
-                visited, depth + 1))
+                declared.canonical(), ownerModule, visited, depth + 1))
         }
         field = field + 1
     }
