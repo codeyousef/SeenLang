@@ -85,11 +85,15 @@ fun run(rounds: Int, report: Report) r: Int {
                 if reused.leaf.weight != 1000 or branch.leaf.weight != 1000 {
                     abort("regional field alias was cleared")
                 }
+                // Each outside block leaves one allocator: inner -> outer
+                // -> heap. User-drop HeapLeaf must be allocated on the heap.
                 outside {
-                    let heap = HeapLeaf{weight: round}
-                    let holder = HeapBranch{leaf: heap}
-                    let moved = holder.leaf
-                    if moved.weight != round { abort("heap field move failed") }
+                    outside {
+                        let heap = HeapLeaf{weight: round}
+                        let holder = HeapBranch{leaf: heap}
+                        let moved = holder.leaf
+                        if moved.weight != round { abort("heap field move failed") }
+                    }
                 }
                 total = total + branch.leaf.weight + branch.extra.length()
                 innerDepth = regionDepth()

@@ -1,0 +1,28 @@
+import lexer.lexer.{newSeenLexerCompat}
+import parser.real_parser.{newRealParserCompat}
+
+fun main() r: Int {
+    let lexer = newSeenLexerCompat("fun main() { region outer { region inner { outside { outside { let heap = 1 } let outer = 2 } let inner = 3 } outside { let heap = 4 } } }", 1, "en")
+    let parser = newRealParserCompat(lexer.tokenize())
+    let program = parser.parse()
+    let outer = program.items[0].function.body.statements[0]
+    if outer.kind != "Region" or outer.thenBranch.statements.length() != 2 {
+        abort("nested outside parsing must retain its enclosing region")
+    }
+    let inner = outer.thenBranch.statements[0]
+    let first = inner.thenBranch.statements[0]
+    if inner.kind != "Region" or inner.thenBranch.statements.length() != 2 or
+        first.kind != "Outside" or first.thenBranch.statements.length() != 2 {
+        abort("one outside block must preserve remaining region nesting")
+    }
+    let second = first.thenBranch.statements[0]
+    if second.kind != "Outside" or second.thenBranch.statements.length() != 1 or
+        second.thenBranch.statements[0].variableName != "heap" {
+        abort("a second outside block must reach the heap as a structured statement")
+    }
+    if outer.thenBranch.statements[1].kind != "Outside" {
+        abort("nested outside parsing must restore the outer region context")
+    }
+    println("PASS: nested outside blocks retain one enclosing allocator per block")
+    return 0
+}
