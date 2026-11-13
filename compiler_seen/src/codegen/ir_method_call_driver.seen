@@ -5,9 +5,14 @@ import str.string.{StringBuilder}
 import codegen.ir_call_args_driver.{prepareCallArgumentsWithDefaultsState}
 import codegen.ir_call_fixups.{isStandaloneParserWorkaroundImpl, emitStandaloneParserWorkaroundCallImpl}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl, getFeatureReprCClassNamesImpl, getDefaultFillArgRegsImpl, getDefaultFillArgTypeStrsImpl}
-import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getGlobalCurrentClassNameImpl, getGlobalStructNamesImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, getGlobalFuncNamesImpl, getGlobalFuncRetTypesImpl, getFunctionReturnTypeStateImpl, findActiveVariableIndexWithGlobalStateImpl}
+import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getGlobalCurrentClassNameImpl, getGlobalStructNamesImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, getGlobalFuncNamesImpl, getGlobalFuncRetTypesImpl, findActiveVariableIndexWithGlobalStateImpl}
 import codegen.ir_codegen_module_state.{findModuleConstantWithModuleStateImpl, getModuleConstantTypeWithModuleStateImpl, moduleConstantInvariantLoadSuffixWithModuleStateImpl}
-import codegen.ir_codegen_type_state.{mapTypeState}
+import codegen.ir_codegen_type_state.{mapTypeState, isInlineDataStructState}
+import codegen.ir_autofree_state.{dropUsesMemberwiseCopyState}
+import codegen.ir_assignment_coerce.{prepareValueReferenceCoreImpl,
+    parkOwnedValueArgumentCoreImpl, commitOwnedValueArgumentCoreImpl}
+import codegen.ir_decl_registry.{hasConventionMarkImpl, getFunctionReturnTypeStateImpl}
+import codegen.ir_method_finalize.{resolveMethodCallInstanceTypeNameImpl}
 import codegen.ir_field_lookup_state.{getMethodReturnTypeState}
 import codegen.ir_expr_type_driver.{resolveChainedPathTypeState}
 import codegen.ir_local_type_leaf_driver.{findVarTypeState}
@@ -243,6 +248,36 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
                     }
                 }
             }
+        }
+    }
+
+    // A user method with an owning Value receiver consumes an independent
+    // count, not the caller's copy. Acquire it before later arguments run,
+    // then keep it parked for any argument's early-return path.
+    var pendingValueReceiver: String = ""
+    var pendingValueReceiverType: String = ""
+    if receiverReg != "" and dropUsesMemberwiseCopyState(receiverType) {
+        let owner = resolveMethodCallInstanceTypeNameImpl(expr, methodName,
+            receiverType, "")
+        let receiverOwns = hasConventionMarkImpl("ownrecv!" + owner + "_" + methodName)
+        let literalAddress = expr.literalValue == "" and
+            expr.operands.length() > 0 and expr.operands[0].kind == "StructLiteral"
+        if receiverOwns or (literalAddress and isInlineDataStructState(receiverType)) {
+            receiverReg = prepareValueReferenceCoreImpl(output, receiverType,
+                receiverReg, literalAddress, receiverOwns)
+        }
+        if receiverOwns {
+            receiverReg = parkOwnedValueArgumentCoreImpl(output, receiverType, receiverReg)
+            pendingValueReceiver = receiverReg
+            pendingValueReceiverType = receiverType
+        }
+    }
+    defer {
+        // Every successful dispatch below transfers this same parked count.
+        // A terminated caller path already emitted its ordinary temp cleanup.
+        if pendingValueReceiver != "" and not isLoweringBlockTerminated(ctx) {
+            commitOwnedValueArgumentCoreImpl(output, pendingValueReceiverType,
+                pendingValueReceiver)
         }
     }
 
