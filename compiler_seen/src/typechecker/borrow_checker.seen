@@ -3887,6 +3887,26 @@ fun bcFootprintIndex(bc: BorrowCheck, key: String) r: Int {
 fun bcFootprintRoots(bc: BorrowCheck, expression: ParserExpressionNode,
     names: Array<String>, roots: Array<String>) r: String {
 
+    if expression.kind == "MethodCall" {
+        var possible = ""
+        if expression.literalValue != "" {
+            possible = bcFootprintRoots(bc,
+                bcNameExpression(expression.literalValue), names, roots)
+        }
+        var input = 0
+        while input < expression.operands.length() {
+            possible = bcListUnion(possible,
+                bcFootprintRoots(bc, expression.operands[input], names, roots))
+            input = input + 1
+        }
+        input = 0
+        while input < expression.arguments.length() {
+            possible = bcListUnion(possible,
+                bcFootprintRoots(bc, expression.arguments[input], names, roots))
+            input = input + 1
+        }
+        return possible
+    }
     var named = ""
     if expression.kind == "VarExpr" or expression.kind == "Variable" or
         expression.kind == "Assignment" { named = expression.variableName }
@@ -3997,6 +4017,12 @@ fun bcScanFootprintExpression(bc: BorrowCheck,
         }
     }
     if kind == "Closure" { acc[1] = "*" }
+    // Pattern-bound aliases need their own provenance walk. Until that
+    // exists, a match involving a global cannot prove read-only effects.
+    if kind == "WhenExpression" and
+        bcFootprintRoots(bc, expression, names, roots) != "" {
+        acc[1] = "*"
+    }
     var i = 0
     while i < expression.operands.length() {
         bcScanFootprintExpression(bc, expression.operands[i], insideClass, acc,
@@ -4021,7 +4047,13 @@ fun bcScanFootprintBlock(bc: BorrowCheck, block: BlockNode,
         let statement = block.statements[i]
         bcScanFootprintExpression(bc, statement.initializer, insideClass, acc,
             declared, roots, false)
-        let aliasRoots = bcFootprintRoots(bc, statement.initializer, declared, roots)
+        var aliasRoots = bcFootprintRoots(bc, statement.initializer, declared, roots)
+        if statement.kind == "ForIn" {
+            aliasRoots = bcFootprintRoots(bc, statement.expression, declared, roots)
+        }
+        if statement.kind == "IfLet" {
+            aliasRoots = bcFootprintRoots(bc, statement.condition, declared, roots)
+        }
         if statement.variableName != "" and
             (statement.kind == "Let" or statement.kind == "Var" or
              statement.kind == "ForIn" or statement.kind == "IfLet") {
