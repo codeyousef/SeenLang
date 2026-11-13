@@ -5,7 +5,9 @@ import codegen.ir_drop_glue.{dropBindRegistry, dropBindValueLayouts,
     dropGlueSyncModule, dropValueFieldsDefinitionsFor, dropTypeKind,
     emitDropStringFunctionSlots, dropStringRegisterTemp, dropStringClaimTemp,
     dropValueRegisterHandleTemp, dropValueClaimHandleTemp,
-    dropStringNewestTempSince, emitDropStringReleaseTempsFrom}
+    dropStringNewestTempSince, emitDropStringReleaseTempsFrom,
+    dropStringTempMark, dropValueGroupTempsSince, dropValueAliasGroupTemp,
+    dropValueClaimGroupTemp}
 
 fun expectValueFields(condition: Bool, message: String) r: Void {
     if not condition { abort(message) }
@@ -100,6 +102,19 @@ fun main() r: Int {
         temps.toString().length())
     expectValueFields(unclaimedFlush.contains("@\"Child.__value_release\"(i64"),
         "an unclaimed class temporary must release through its own glue")
+    let groupStart = dropStringTempMark()
+    expectValueFields(dropStringRegisterTemp(temps, registers, "%memberText"),
+        "inline String member must park its fresh reference")
+    expectValueFields(dropValueRegisterHandleTemp(temps, "%memberChild", "Child"),
+        "inline class member must park its fresh reference")
+    dropValueGroupTempsSince(groupStart, "%literalStorage", "Envelope")
+    dropValueAliasGroupTemp("%literalStorage", "%loadedLiteral", "Envelope")
+    expectValueFields(not dropValueClaimGroupTemp(temps, "%literalStorage", "Envelope"),
+        "old materialization address must not claim the retagged result")
+    expectValueFields(dropValueClaimGroupTemp(temps, "%loadedLiteral", "Envelope"),
+        "consuming fresh inline result must claim all member references")
+    expectValueFields(not dropValueClaimGroupTemp(temps, "%loadedLiteral", "Envelope"),
+        "a fresh inline result's member counts may only be claimed once")
     let allocation = StringBuilder.new()
     let allocated = emitImmutableValueAllocationImpl(allocation, registers,
         "{ <4 x i64>, i8 }", "@\"Envelope.__value_fields_release\"")

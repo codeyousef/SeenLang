@@ -588,6 +588,8 @@ var g_strTempRegs: Array<String> = Array<String>()
 // handle uses its first word; both share statement, branch and nested-body
 // lifetimes so cleanup cannot drift between separate temporary stacks.
 var g_strTempTypes: Array<String> = Array<String>()
+var g_valueTempGroupRegs: Array<String> = Array<String>()
+var g_valueTempGroupTypes: Array<String> = Array<String>()
 var g_strTempDepth: Int = 0
 var g_strTempFloor: Int = 0
 var g_strLoopTempBases: Array<Int> = Array<Int>()
@@ -775,6 +777,69 @@ fun dropStringFindTemp(valueReg: String) r: Int {
     return -1
 }
 
+// An inline result owns its reference-bearing members collectively. Group
+// metadata follows the same nested-function floor as its member entries;
+// claiming the aggregate transfers all counts without retaining or freeing
+// its transient materialization storage.
+fun dropSetValueTempGroup(entry: Int, valueReg: String, typeName: String)
+    r: Void {
+
+    if entry < g_valueTempGroupRegs.length() {
+        g_valueTempGroupRegs[entry] = valueReg
+        g_valueTempGroupTypes[entry] = typeName
+    } else {
+        g_valueTempGroupRegs.push(valueReg)
+        g_valueTempGroupTypes.push(typeName)
+    }
+}
+
+fun dropValueGroupTempsSince(mark: Int, valueReg: String, typeName: String)
+    r: Void {
+
+    var i = mark
+    if i < g_strTempFloor { i = g_strTempFloor }
+    while i < g_strTempDepth {
+        if g_strTempRegs[i] != "" {
+            dropSetValueTempGroup(i, valueReg, typeName)
+        }
+        i = i + 1
+    }
+}
+
+// Loading a materialized inline literal changes only its SSA spelling, not
+// which counts it owns. Retagging avoids mistaking this fresh result for a
+// borrowed copy at the enclosing consumer.
+fun dropValueAliasGroupTemp(oldReg: String, newReg: String, typeName: String)
+    r: Void {
+
+    var i = g_strTempFloor
+    while i < g_strTempDepth {
+        if g_valueTempGroupRegs[i] == oldReg and
+            g_valueTempGroupTypes[i] == typeName {
+            g_valueTempGroupRegs[i] = newReg
+        }
+        i = i + 1
+    }
+}
+
+fun dropValueClaimGroupTemp(output: StringBuilder, valueReg: String,
+    typeName: String) r: Bool {
+
+    var claimed = false
+    var i = g_strTempFloor
+    while i < g_strTempDepth {
+        if g_valueTempGroupRegs[i] == valueReg and
+            g_valueTempGroupTypes[i] == typeName and g_strTempRegs[i] != "" {
+            output.append("  store %SeenString zeroinitializer, ptr " +
+                dropStringSlotName(i - g_strTempFloor) + "\n")
+            g_strTempRegs[i] = ""
+            claimed = true
+        }
+        i = i + 1
+    }
+    return claimed
+}
+
 // Park a +1 String value until the end of its statement. Returns false
 // when it could not be registered (no slots, no free slot, a constant).
 fun dropStringRegisterTemp(output: StringBuilder, regBox: Array<Int>,
@@ -798,6 +863,7 @@ fun dropStringRegisterTemp(output: StringBuilder, regBox: Array<Int>,
     } else {
         g_strTempTypes.push("String")
     }
+    dropSetValueTempGroup(g_strTempDepth, "", "")
     g_strTempDepth = g_strTempDepth + 1
     return true
 }
@@ -832,6 +898,7 @@ fun dropValueRegisterHandleTemp(output: StringBuilder, valueReg: String,
     } else {
         g_strTempTypes.push(typeName)
     }
+    dropSetValueTempGroup(g_strTempDepth, "", "")
     g_strTempDepth = g_strTempDepth + 1
     return true
 }
