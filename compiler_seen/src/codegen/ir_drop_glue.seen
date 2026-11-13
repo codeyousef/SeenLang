@@ -1023,6 +1023,7 @@ fun emitDropStringAt(output: StringBuilder, tag: String, fieldAddrReg: String)
 
     output.append("  %sv" + tag + " = load %SeenString, ptr " +
         fieldAddrReg + "\n")
+    output.append("  store %SeenString zeroinitializer, ptr " + fieldAddrReg + "\n")
     output.append("  call void @__seen_str_release(%SeenString %sv" + tag +
         ")\n")
 }
@@ -1427,8 +1428,15 @@ fun dropAppendFieldDrop(output: StringBuilder, fieldType: String,
         output.append("  %fv" + tag + " = load i64, ptr %fa" + tag + "\n")
     }
     }
+    if kind != 9 {
+        if layoutType == "ptr" { output.append("  store ptr null, ptr %fa" + tag + "\n") }
+        else { output.append("  store i64 0, ptr %fa" + tag + "\n") }
+    }
     output.append("  call void @\"" + canonical + ".__drop\"(i64 %fv" + tag +
         ")\n")
+    // Inline bodies require the real address until they return. Clear the
+    // completed aggregate before any later field can observe this prefix.
+    if kind == 9 { output.append("  store " + layoutType + " zeroinitializer, ptr %fa" + tag + "\n") }
     pending.push(canonical)
 }
 
@@ -2027,6 +2035,9 @@ fun dropAppendObjectFieldsRange(output: StringBuilder, typeName: String,
                         offset.toString() + "\n")
                     dropAppendFrameInlineCleanup(output, fieldType, fieldIdx.toString(),
                         address, framePaths, pending, 0)
+                    if dropInlineValueType(fieldType) {
+                        output.append("  store " + layoutFields[fieldIdx] + " zeroinitializer, ptr " + address + "\n")
+                    }
                 } else {
                     dropAppendFieldDrop(output, fieldType, layoutFields[fieldIdx],
                         offset, fieldIdx.toString(), pending)

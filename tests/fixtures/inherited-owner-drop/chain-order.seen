@@ -18,8 +18,40 @@ class ClearingBase {
     fun drop() { this.next.free(); record(this.body) }
 }
 class ClearingLeaf extends ClearingBase { var suffix: OrderMark }
+var parentObservations: Int = 0
+class ObservedBase {
+    var prefix: String
+    var next: ObservedBase?
+    var suffix: String
+    var parent: Link<ObservedBase>?
+    var serial: Int
+    fun drop() {
+        if this.parent.isSome() {
+            let observer = this.parent.unwrap()
+            if not observer.isAlive() or observer.prefix.length() != 0 or
+                observer.suffix != "later-owned-41" or observer.serial != 41 {
+                abort("child observed a stale prefix or destroyed parent suffix")
+            }
+            parentObservations += 1
+        }
+    }
+}
+class ObservedLeaf extends ObservedBase { var trailing: Array<Int> }
+fun observeParentPrefix() {
+    let root = ObservedLeaf{prefix: "earlier-owned-" + (40 + 1).toString(), next: null,
+        suffix: "later-owned-" + (40 + 1).toString(), parent: null, serial: 41,
+        trailing: Array<Int>()} as ObservedBase
+    let child = ObservedLeaf{prefix: "child-prefix-" + (40 + 2).toString(), next: null,
+        suffix: "child-suffix-" + (40 + 2).toString(), parent: Some(link(root)), serial: 42,
+        trailing: Array<Int>()} as ObservedBase
+    root.next = Some(child)
+    let before = parentObservations
+    root.free()
+    if parentObservations != before + 1 { abort("child did not observe its still-live parent") }
+}
 fun bytes() r: Int { unsafe { return seen_memory_used_bytes() } }
 fun round() {
+    observeParentPrefix()
     sequence = 0
     let child = OrderedLeaf{prefix: OrderMark{number: 4}, next: null,
         body: 3, suffix: OrderMark{number: 5}} as OrderedBase
