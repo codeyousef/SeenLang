@@ -393,10 +393,46 @@ static void regional_inline_places(void) {
     assert(inline_marks_dropped == before + 3);
 }
 
+static void release_regional_inline_drain(SeenArray* array) {
+    // Snapshot one consumed element; this frame is gone before region teardown.
+    int64_t consumed = 1;
+    seen_arr_drop_drained_typed(array, consumed, sizeof(InlineMark), 8,
+        inline_mark_drop);
+    consumed = 0;
+    (void)consumed;
+}
+static void drained_inline_places(void) {
+    int64_t baseline = seen_memory_used_bytes();
+    for (int consumed = 0; consumed <= 3; ++consumed) {
+        int before = inline_marks_dropped;
+        SeenArray* array = seen_arr_new_typed_zero(sizeof(InlineMark), 8, 3);
+        for (int i = 0; i < consumed; ++i) {
+            InlineMark value = ((InlineMark*)array->data)[i];
+            seen_arr_forget_at(array, i);
+            inline_mark_drop((int64_t)(intptr_t)&value);
+        }
+        seen_arr_drop_drained_typed(array, consumed, sizeof(InlineMark), 8,
+            inline_mark_drop);
+        // Initialized zeros drop; consumed zeros do not drop a second time.
+        assert(inline_marks_dropped == before + 3);
+        assert(seen_memory_used_bytes() == baseline);
+    }
+    int before = inline_marks_dropped;
+    void* region = seen_region_scope_enter(4096, 0);
+    SeenArray* array = seen_arr_new_typed_zero(sizeof(InlineMark), 8, 3);
+    seen_arr_forget_at(array, 0);
+    release_regional_inline_drain(array);
+    assert(inline_marks_dropped == before);
+    seen_region_scope_exit(region);
+    assert(inline_marks_dropped == before + 2);
+    assert(seen_memory_used_bytes() == baseline);
+}
+
 int main(void) {
     seen_string_rc_enable();
     inline_storage_alignment();
     regional_inline_places();
+    drained_inline_places();
     async_region_context();
     check_value_globals();
     region_field_counts();

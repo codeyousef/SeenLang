@@ -457,6 +457,7 @@ void seen_arr_reserve(SeenArray* arr, int64_t additional);
 int64_t seen_arr_try_reserve(SeenArray* arr, int64_t additional);
 void seen_arr_drop_range(SeenArray* arr, int64_t from, void (*drop_value)(int64_t));
 void seen_arr_drop_range_typed(SeenArray* arr, int64_t from, int64_t element_size, void (*drop_element)(int64_t));
+void seen_arr_drop_drained_typed(SeenArray* arr, int64_t from, int64_t element_size, int64_t alignment, void (*drop_element)(int64_t));
 SeenArray* seen_arr_take(SeenArray* arr);
 void seen_arr_forget_at(SeenArray* arr, int64_t idx);
 

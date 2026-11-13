@@ -4820,6 +4820,42 @@ void seen_arr_drop_range_typed(SeenArray* arr, int64_t from,
     }
 }
 
+/* The compiler's hidden drain owner retains a consumed-prefix count in its
+ * entry frame. On a regional cleanup edge capture its VALUE in region storage;
+ * neither the callback nor its arguments may point into a returned frame. */
+typedef struct SeenArrayDrainCleanup {
+    SeenArray* array;
+    int64_t from;
+    int64_t element_size;
+    int64_t alignment;
+    void (*drop_element)(int64_t);
+} SeenArrayDrainCleanup;
+
+static void seen_arr_drain_cleanup_body(int64_t word) {
+    SeenArrayDrainCleanup* cleanup = (SeenArrayDrainCleanup*)(intptr_t)word;
+    seen_arr_drop_range_typed(cleanup->array, cleanup->from,
+        cleanup->element_size, cleanup->drop_element);
+    seen_arr_free_typed(cleanup->array, cleanup->alignment);
+}
+
+void seen_arr_drop_drained_typed(SeenArray* array, int64_t from,
+    int64_t element_size, int64_t alignment, void (*drop_element)(int64_t)) {
+    if (!array) return;
+    if (!drop_element || element_size <= 0 || array->element_size != element_size ||
+        from < 0 || from > array->len) abort();
+    (void)seen_arr_type_alignment(element_size, alignment);
+    SeenRouteRegion* region = seen_route_owner(array);
+    if (region) {
+        SeenArrayDrainCleanup* cleanup = seen_route_alloc(region, sizeof(*cleanup), 8);
+        if (!cleanup) seen_link_raw_oom("regional drain cleanup", sizeof(*cleanup));
+        *cleanup = (SeenArrayDrainCleanup){array, from, element_size, alignment, drop_element};
+        seen_route_value_finalizer(region, cleanup, seen_arr_drain_cleanup_body);
+    } else {
+        SeenArrayDrainCleanup cleanup = {array, from, element_size, alignment, drop_element};
+        seen_arr_drain_cleanup_body((int64_t)(intptr_t)&cleanup);
+    }
+}
+
 // Array.drain(): a new array takes the elements and the buffer; the
 // receiver is left empty with a new buffer.
 SeenArray* seen_arr_take(SeenArray* arr) {
