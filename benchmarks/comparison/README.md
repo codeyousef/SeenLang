@@ -3,7 +3,7 @@
 One runner builds and measures everything:
 
 ```bash
-benchmarks/run_language_comparison.sh            # 5 runs per binary
+SEEN=/absolute/fresh/seen taskset -c 2 benchmarks/run_language_comparison.sh # 5 runs per binary
 benchmarks/run_language_comparison.sh --runs 9 --only '^(03|08)_'
 ```
 
@@ -31,10 +31,9 @@ parameters, are not built by the runner, and must not be mixed with its results.
 | Column | Command |
 |---|---|
 | Seen | `seen compile <src> <out> --bounds-check` |
-| Seen (before safety work) | `seen compile <src> <out>` |
 | Rust | `rustc -C opt-level=3 -C lto=fat -C target-cpu=native` |
 | C++ | `g++ -O3 -flto -march=native -std=c++17` |
-| Zig | `zig build-exe -OReleaseFast -lc` (targets the host CPU by default) |
+| Zig | `zig build-exe -OReleaseSafe -lc` (targets the host CPU by default) |
 | C++ -ffast-math | C++ flags plus `-ffast-math`, reference only |
 
 Flags are defined in `params.sh`.
@@ -44,14 +43,17 @@ Flags are defined in `params.sh`.
 - Every program performs its workload exactly once and prints one
   `Checksum: <value>` line. There are no warm-ups, internal timers or repeated
   iterations inside the programs.
+- The runner requires an explicit fresh Seen compiler and at least five samples.
+  It pins every measured child to CPU 2 and records affinity, source commit,
+  compiler hash and start/end load averages.
 - The runner starts each binary N times (default 5), interleaving the builds
   within each round, and records process wall time and peak RSS
   (`/usr/bin/time -v` when installed, otherwise the same `wait4` `ru_maxrss`
   counter through `benchmarks/harness/measure_child.c`). It reports minimum and
   median.
 - Checksums must agree across all builds: integers exactly, floating-point
-  sums within 1e-9 relative (Seen and the `-ffast-math` column may reassociate
-  sums, so the last digits can differ).
+  sums within 1e-9 relative. Only the supplementary `-ffast-math` column may
+  reassociate sums; all four primary columns use strict floating point.
 
 ## Parity rules
 
@@ -96,9 +98,9 @@ The memory suite is described in `benchmarks/memory/README.md`.
 
 These are stated in the report as well.
 
-1. Seen emits LLVM `fast` floating-point flags by default; Rust, C++ and Zig
-   use strict IEEE semantics. The `C++ -ffast-math` column shows what the same
-   licence is worth to another compiler.
+1. Seen, Rust, C++ and Zig use strict floating point in the primary comparison.
+   The supplementary `C++ -ffast-math` column has different numerical permissions
+   and cannot support a like-for-like performance claim. Zig uses `ReleaseSafe`.
 2. JSON and HTTP echo use each language's idiomatic zero-copy access: Seen
    reads its `StringBuilder` buffer through `view()` and `byteAt()`, as Rust,
    C++ and Zig read their reused buffers. (Before FEL-3123 Seen's builder was

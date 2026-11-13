@@ -16,15 +16,14 @@
 #   --provisional     mark the report as provisional (machine was not quiet)
 #   --no-fastmath     skip the supplementary "C++ -ffast-math" reference column
 # Environment:
-#   SEEN   Seen compiler (default: the 0.23.0-dev build used for FEL-3123)
+#   SEEN   Seen compiler (required: explicit fresh integrated compiler)
 #
 # Variants (columns):
 #   seen       `seen compile --bounds-check`  safety checks on: the Seen result
-#   seen-nochk `seen compile`                 0.23.0-dev before safety work
 #   rust       rustc -C opt-level=3 -C lto=fat -C target-cpu=native
 #   cpp        g++ -O3 -march=native -flto -std=c++17
-#   zig        zig build-exe -OReleaseFast -lc
-#   cpp-fm     cpp flags + -ffast-math (reference only: Seen emits fast-math FP)
+#   zig        zig build-exe -OReleaseSafe -lc
+#   cpp-fm     cpp flags + -ffast-math (supplementary relaxed-FP reference only)
 #
 # Seen compiles run inside the hard memory scope required by this repository;
 # benchmark runs happen outside it so the cgroup does not distort timing.
@@ -53,7 +52,12 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
-SEEN="${SEEN:-/home/yousef/.codex/worktrees/seen-fel3111/.seen/agent-tools/seen-fel3110-dev}"
+SEEN="${SEEN:?set SEEN to the fresh integrated compiler}"
+[ -x "$SEEN" ] || { echo "compiler is not executable: $SEEN" >&2; exit 2; }
+case "$RUNS" in
+    ''|*[!0-9]*) echo "--runs requires an integer >= 5" >&2; exit 2 ;;
+esac
+[ "$RUNS" -ge 5 ] || { echo "at least five samples are required" >&2; exit 2; }
 # shellcheck source=comparison/params.sh
 source "$ROOT/benchmarks/comparison/params.sh"
 
@@ -65,7 +69,7 @@ RESULTS="$ROOT/benchmarks/results"
 mkdir -p "$BIN" "$RESULTS" "$WORK/zig-cache" "$WORK/zig-gcache" "$WORK/cargo-target"
 
 MEMORY_PROGRAMS="alloc_churn footprint rss_return arena steady_state"
-VARIANTS="seen seen-nochk rust cpp zig"
+VARIANTS="seen rust cpp zig"
 [ "$FASTMATH" = "1" ] && VARIANTS="$VARIANTS cpp-fm"
 
 selected() { [ -z "$ONLY" ] || [[ "$1" =~ $ONLY ]]; }
@@ -98,8 +102,6 @@ build_all() {
         selected "$id" || continue
         build_one "$id seen" "$BIN/${id}.seen" \
             seen_compile "benchmarks/production/${id}.seen" "$WORK_REL/bin/${id}.seen" --bounds-check
-        build_one "$id seen-nochk" "$BIN/${id}.seen-nochk" \
-            seen_compile "benchmarks/production/${id}.seen" "$WORK_REL/bin/${id}.seen-nochk"
         # shellcheck disable=SC2086
         build_one "$id rust" "$BIN/${id}.rust" \
             rustc $RUST_FLAGS -o "$BIN/${id}.rust" "benchmarks/rust_production/src/bin/${id}.rs"
@@ -123,7 +125,7 @@ build_all() {
         # The memory suite's Rust programs are a Cargo project (the arena test
         # uses the bumpalo crate); profile: opt-level 3, fat LTO.
         if RUSTFLAGS="-C target-cpu=native" CARGO_TARGET_DIR="$WORK/cargo-target" \
-            cargo build --release --manifest-path benchmarks/memory/Cargo.toml >>"$LOG" 2>&1; then
+            cargo build --offline --release --manifest-path benchmarks/memory/Cargo.toml >>"$LOG" 2>&1; then
             echo "  ok    memory suite cargo build"
         else
             echo "  FAIL  memory suite cargo build (see $LOG)"
@@ -135,8 +137,6 @@ build_all() {
         local dir="benchmarks/memory/${name}"
         build_one "$id seen" "$BIN/${id}.seen" \
             seen_compile "$dir/${name}.seen" "$WORK_REL/bin/${id}.seen" --bounds-check
-        build_one "$id seen-nochk" "$BIN/${id}.seen-nochk" \
-            seen_compile "$dir/${name}.seen" "$WORK_REL/bin/${id}.seen-nochk"
         build_one "$id rust" "$BIN/${id}.rust" \
             cp "$WORK/cargo-target/release/${name}" "$BIN/${id}.rust"
         # shellcheck disable=SC2086

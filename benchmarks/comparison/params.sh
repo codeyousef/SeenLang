@@ -9,7 +9,7 @@ BENCHMARKS="01:matrix_mult 02:sieve 03:binary_trees 04:fasta 05:nbody 06:revcomp
 C_FLAGS="-O3 -flto -march=native -lm"
 CPP_FLAGS="-O3 -flto -march=native -std=c++17 -lm"
 RUST_FLAGS="-C opt-level=3 -C lto=fat -C target-cpu=native"
-ZIG_FLAGS="-OReleaseFast -lc"
+ZIG_FLAGS="-OReleaseSafe -lc"
 
 # Seen compiler
 SEEN_COMPILER="../../compiler_seen/target/seen"

@@ -29,7 +29,6 @@ MEASURE = os.environ.get("LC_MEASURE", "")
 
 LABEL = {
     "seen": "Seen",
-    "seen-nochk": "Seen (before safety work)",
     "rust": "Rust",
     "cpp": "C++",
     "zig": "Zig",
@@ -199,7 +198,7 @@ def machine_info():
                 mem_kb = int(line.split()[1])
     governor = "unknown"
     try:
-        with open("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor") as fh:
+        with open("/sys/devices/system/cpu/cpu2/cpufreq/scaling_governor") as fh:
             governor = fh.read().strip()
     except OSError:
         pass
@@ -209,6 +208,8 @@ def machine_info():
         ("Kernel", platform.release()),
         ("libc", " ".join(platform.libc_ver())),
         ("CPU governor", governor),
+        ("CPU affinity", ",".join(map(str, sorted(os.sched_getaffinity(0))))),
+        ("Source commit", tool_version(["git", "rev-parse", "HEAD"])),
         ("Load average at start (1/5/15 min)", LOAD_START),
         ("Load average at end (1/5/15 min)", "%.2f %.2f %.2f" % os.getloadavg()),
         ("Date (UTC)", datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M")),
@@ -336,15 +337,13 @@ def write_reports(progs, data):
     add("| Column | Build command |")
     add("|---|---|")
     add("| Seen | `seen compile <src> <out> --bounds-check` (safety checks on; this is the Seen result) |")
-    add("| Seen (before safety work) | `seen compile <src> <out>` (0.23.0-dev default, no bounds checks; "
-        "shown only to expose the cost of the checks) |")
     add(f"| Rust | `rustc {os.environ['LC_RUST_FLAGS']}`; memory suite: `cargo build --release` with "
         "`RUSTFLAGS=\"-C target-cpu=native\"`, profile opt-level 3, fat LTO, codegen-units 1, panic=abort |")
     add(f"| C++ | `g++ {os.environ['LC_CPP_FLAGS']}` |")
     add(f"| Zig | `zig build-exe {os.environ['LC_ZIG_FLAGS']}` |")
     if "cpp-fm" in VARIANTS:
-        add("| C++ -ffast-math | C++ flags plus `-ffast-math`. Reference only: Seen emits LLVM `fast` "
-            "floating-point flags by default, the other columns use strict IEEE semantics. |")
+        add("| C++ -ffast-math | C++ flags plus `-ffast-math`. Supplementary relaxed-FP reference; "
+            "the four primary columns use strict floating point. |")
     add("")
     add(f"Each binary ran {RUNS} times; variants are interleaved inside each round. Wall time is the whole "
         "process (start-up, set-up, workload, exit). Every program performs its workload exactly once.")
@@ -353,8 +352,8 @@ def write_reports(progs, data):
     def timing_table(suite):
         cols = variants_for(suite)
         add("| Benchmark | " + " | ".join(f"{LABEL[v]} min / median (s)" for v in cols) + " | " +
-            " | ".join(f"Seen / {LABEL[v]}" for v in RIVALS) + " | Check cost |")
-        add("|---|" + "---:|" * (len(cols) + len(RIVALS) + 1))
+            " | ".join(f"Seen / {LABEL[v]}" for v in RIVALS) + " |")
+        add("|---|" + "---:|" * (len(cols) + len(RIVALS)))
         for s, name, _, _ in progs:
             if s != suite:
                 continue
@@ -367,8 +366,7 @@ def write_reports(progs, data):
                     cells.append(f"{fmt_s(stat(rec, 'wall', min))} / {fmt_s(stat(rec, 'wall', statistics.median))}")
             seen = stat(data[(name, "seen")], "wall", min)
             ratios = [fmt_ratio(seen, stat(data[(name, v)], "wall", min)) for v in RIVALS]
-            nochk = stat(data[(name, "seen-nochk")], "wall", min) if "seen-nochk" in VARIANTS else None
-            add(f"| {name} | " + " | ".join(cells) + " | " + " | ".join(ratios) + f" | {fmt_ratio(seen, nochk)} |")
+            add(f"| {name} | " + " | ".join(cells) + " | " + " | ".join(ratios) + " |")
         add("")
 
     def rss_table(suite):
@@ -390,7 +388,7 @@ def write_reports(progs, data):
     def summary(suite, key, fn, what):
         add(f"| Seen vs | Seen wins | Ties (within 5%) | Seen loses | Geometric mean of Seen / other ({what}) |")
         add("|---|---:|---:|---:|---:|")
-        for rival in RIVALS + (["seen-nochk"] if "seen-nochk" in VARIANTS else []):
+        for rival in RIVALS:
             ratios = []
             for s, name, _, _ in progs:
                 if s != suite:
@@ -478,6 +476,13 @@ LOAD_START = "%.2f %.2f %.2f" % os.getloadavg()
 
 
 def main():
+    if RUNS < 5:
+        raise ValueError("at least five samples are required")
+    # Every measured child inherits the same V-cache CCD core. Fail if CPU 2
+    # is unavailable instead of silently recording incomparable timings.
+    os.sched_setaffinity(0, {2})
+    if os.sched_getaffinity(0) != {2}:
+        raise RuntimeError("benchmark affinity must be exactly CPU 2")
     progs = programs()
     if not progs:
         print("no benchmarks selected", file=sys.stderr)
