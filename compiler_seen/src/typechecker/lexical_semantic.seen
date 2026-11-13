@@ -28,6 +28,8 @@ import typechecker.semantic_registry.{semanticIsBuiltinType}
 import typechecker.semantic_registry.{semanticBuiltinGenericArity}
 import typechecker.semantic_registry.{semanticFoundationThreadProperty}
 import typechecker.semantic_registry.{semanticFoundationTypeBase}
+import typechecker.semantic_registry.{registerInferredLinkable}
+import typechecker.ownership_rules.{conventionTableLinkableCount, conventionTableLinkableAt}
 import typechecker.semantic_registry.{semanticNormalizeModuleIdentity}
 import typechecker.gpu_annotations.{gpuFunctionStage}
 import typechecker.gpu_module_frontend.{gpuCheckModule}
@@ -83,8 +85,42 @@ fun semanticIdentityIsLinkOrLinkable(result: LexicalSemanticResult,
         semanticFoundationTypeBase(typeIdentity))
 }
 
-// L1: a link target is a @linkable class, or a generic parameter declared
-// `T: Linkable`, which is checked again where the generic is instantiated.
+// Why `identity` can never be a link target, or "" when it can. A link
+// names a heap object of a class; linkability itself is inferred (E7): any
+// class used as Link<T>, with link(x) or as a Linkable type argument is
+// allocated by the link allocator. Values without heap identity cannot be.
+fun semanticLinkTargetObstacle(result: LexicalSemanticResult,
+    identity: String) r: String {
+
+    if result.registry.isLinkableDeclaration(identity) { return "" }
+    let index = result.registry.findCanonical(identity)
+    if index < 0 {
+        return "it is a builtin value type with no heap identity"
+    }
+    let kind = result.registry.kinds[index]
+    if kind == "Enum" { return "it is an enum, a value with no heap identity" }
+    if kind == "Trait" {
+        return "it is a trait; link to a class that implements it"
+    }
+    if kind != "Class" {
+        return "it is a value type (" + kind + ") with no heap identity"
+    }
+    if result.registry.hasDecorator(identity, "data") or
+        result.registry.hasDecorator(identity, "struct") or
+        result.registry.hasDecorator(identity, "repr") or
+        result.registry.hasDecorator(identity, "trivially_copyable") {
+        return "it is a value class, copied by value with no heap identity"
+    }
+    if result.registry.hasDecorator(identity, "type_alias") or
+        result.registry.hasDecorator(identity, "distinct") {
+        return "it is a type alias; link to the class it names"
+    }
+    return ""
+}
+
+// L1: a link target is a class with heap identity, or a generic parameter
+// declared `T: Linkable`, which is checked again where the generic is
+// instantiated.
 fun semanticTypeArgumentIsLinkable(result: LexicalSemanticResult,
     argument: TypeRef) r: Bool {
 
@@ -95,7 +131,7 @@ fun semanticTypeArgumentIsLinkable(result: LexicalSemanticResult,
             identity.contains("+Linkable:") or
             identity.contains("+Linkable+")
     }
-    return result.registry.isLinkableDeclaration(identity)
+    return semanticLinkTargetObstacle(result, identity) == ""
 }
 
 // Base type name of an identity or source spelling: no Option<...> or Link<...>
@@ -395,9 +431,9 @@ fun resolveSemanticTypeRef(result: LexicalSemanticResult, typeRef: TypeRef,
                     linkTarget.base + ": Linkable'", typeRef.file,
                     typeRef.line, typeRef.column)
             } else {
-                result.addError("E_LINK_TARGET", "Link target '" +
-                    linkTarget.base + "' is not linkable: a link refers " +
-                    "to an object of a linkable class", typeRef.file,
+                result.addError("E_LINK_TARGET", "'" + linkTarget.base +
+                    "' cannot be a Link target: " + semanticLinkTargetObstacle(
+                        result, linkTarget.identityBase), typeRef.file,
                     typeRef.line, typeRef.column)
             }
             valid = false
@@ -414,7 +450,8 @@ fun resolveSemanticTypeRef(result: LexicalSemanticResult, typeRef: TypeRef,
 
                 result.addError("E_LINK_TARGET", "type argument '" +
                     argumentIdentity + "' cannot be linked to, which '" +
-                    typeRef.base + "' requires", typeRef.arguments[i].file,
+                    typeRef.base + "' requires: " + semanticLinkTargetObstacle(
+                        result, typeRef.arguments[i].identityBase), typeRef.arguments[i].file,
                     typeRef.arguments[i].line, typeRef.arguments[i].column)
                 valid = false
             }
@@ -4232,6 +4269,12 @@ fun checkLexicalSemanticModule(program: ProgramNode, moduleName: String,
     r: LexicalSemanticResult {
 
     let result = LexicalSemanticResult.new(registry)
+    // Classes inferred linkable (E7) count as linkable for every rule.
+    var inferredLinkable = 0
+    while inferredLinkable < conventionTableLinkableCount() {
+        registerInferredLinkable(conventionTableLinkableAt(inferredLinkable))
+        inferredLinkable = inferredLinkable + 1
+    }
     g_semanticUnsafePolicy = 1
     if not moduleOnUnmigratedList(moduleName) {
         g_semanticUnsafePolicy = 0

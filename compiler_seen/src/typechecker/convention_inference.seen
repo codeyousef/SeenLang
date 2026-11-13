@@ -75,6 +75,7 @@ import typechecker.borrow_checker.{bcExpressionIsPlaceKind, bcNamePlace}
 import typechecker.borrow_checker.{bcFlagParameter, bcFlagInitialised}
 import typechecker.borrow_checker.{bcFlagReceiver, bcFlagLoopVariable}
 import typechecker.borrow_checker.{bcDisplay}
+import typechecker.borrow_checker.{bcFindFunction}
 import str.string.{StringBuilder}
 
 // ---------------------------------------------------------------------------
@@ -752,17 +753,20 @@ fun cwConsumesReceiver(w: ConventionWalk, expression: ParserExpressionNode)
 
 fun cwCall(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
     let bc = w.bc
+    // link(x) makes the class of x a link target (E7); it only reads x.
     if expression.kind == "Call" and expression.callee == "link" and
-        expression.arguments.length() == 1 {
-        // The argument of link(x) is a link target (E7, design 3.1).
-        let targetBase = bcTypeBase(bcTypeOf(bc, expression.arguments[0]))
-        if targetBase != "" {
-            let targetCanonical = bc.registry.resolveTypeBase(bc.moduleName,
-                targetBase)
-            if targetCanonical != "" {
-                w.out.push("L\t" + targetCanonical)
-            }
-        }
+        expression.arguments.length() == 1 and
+        bcFindFunction(bc, "link") < 0 {
+        cwNoteLinkableSpelling(w, bcTypeOf(bc, expression.arguments[0]))
+        cwEval(w, expression.arguments[0])
+        return
+    }
+    // A generic instantiation written in an expression (`Pool<Item>.new()`).
+    if expression.literalValue.contains("<") {
+        cwNoteLinkableArguments(w, expression.literalValue)
+    }
+    if expression.callee.contains("<") {
+        cwNoteLinkableArguments(w, expression.callee)
     }
     let callee = bcResolveCall(bc, expression)
     let hasReceiver = bcCallHasReceiver(bc, expression)
@@ -898,6 +902,11 @@ fun cwStore(w: ConventionWalk, target: ParserExpressionNode,
 }
 
 fun cwEval(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
+    // A generic struct literal (`Pool<Item>{...}`) instantiates its bounds.
+    if expression.kind == "StructLiteral" and
+        expression.literalType.contains("<") {
+        cwNoteLinkableArguments(w, expression.literalType)
+    }
     let kind = expression.kind
     if kind == "None" or kind == "Literal" or kind == "Sentinel" or
         kind == "Pattern" or kind == "PatternField" {
@@ -1429,8 +1438,74 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
     }
 }
 
+// Record one linkable class from a type spelling's base name.
+fun cwNoteLinkableSpelling(w: ConventionWalk, spelling: String) r: Void {
+    let base = bcTypeBase(spelling)
+    if base == "" { return }
+    // Types computed by the checker are already canonical; source spellings
+    // are resolved from this module.
+    var canonical = base
+    if w.bc.registry.findCanonical(base) < 0 {
+        canonical = w.bc.registry.resolveTypeBase(w.bc.moduleName, base)
+    }
+    if canonical == "" { return }
+    let index = w.bc.registry.findCanonical(canonical)
+    if index < 0 or w.bc.registry.kinds[index] != "Class" { return }
+    w.out.push("L\t" + canonical)
+}
+
+// Type arguments given to generic parameters bounded `Linkable`
+// (`Pool<Item>`): those classes are link targets too (E7).
+fun cwNoteLinkableArguments(w: ConventionWalk, spelling: String) r: Void {
+    var i = 0
+    while i < spelling.length() {
+        if spelling.byteAt(i) == 60 {
+            var nameStart = i
+            while nameStart > 0 and
+                (cwIdentifierByte(spelling.byteAt(nameStart - 1))) {
+                nameStart = nameStart - 1
+            }
+            let name = spelling.substring(nameStart, i)
+            let owner = w.bc.registry.resolveTypeBase(w.bc.moduleName, name)
+            if name != "" and name != "Link" and owner != "" {
+                // Walk the top-level arguments of this instantiation.
+                var depth = 0
+                var argStart = i + 1
+                var argIndex = 0
+                var j = i + 1
+                while j < spelling.length() and depth >= 0 {
+                    let c = spelling.byteAt(j)
+                    if c == 60 { depth = depth + 1 }
+                    if c == 62 or (c == 44 and depth == 0) {
+                        if depth == 0 {
+                            if w.bc.registry.genericParameterHasLifecycleBoundAtForOwner(
+                                owner, argIndex, "Linkable") {
+                                cwNoteLinkableSpelling(w,
+                                    spelling.substring(argStart, j))
+                            }
+                            argIndex = argIndex + 1
+                            argStart = j + 1
+                        }
+                        if c == 62 { depth = depth - 1 }
+                    }
+                    j = j + 1
+                }
+            }
+        }
+        i = i + 1
+    }
+}
+
+fun cwIdentifierByte(c: Int) r: Bool {
+    return (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or
+        (c >= 97 and c <= 122) or c == 95 or c == 46 or c >= 128
+}
+
 // Every class used as a link target in a type spelling (E7).
 fun cwNoteLinkTargets(w: ConventionWalk, spelling: String) r: Void {
+    if spelling.contains("<") {
+        cwNoteLinkableArguments(w, spelling)
+    }
     var start = spelling.indexOf("Link<", 0)
     while start >= 0 {
         // The argument runs to the matching '>'.
