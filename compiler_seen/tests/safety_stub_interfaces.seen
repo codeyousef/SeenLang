@@ -12,9 +12,11 @@ import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 import typechecker.local_types.{LocalTypeTable}
 import typechecker.ownership_rules.{conventionForParameter,
     conventionForReceiver, conventionForResult, conventionTableSet,
-    conventionTableClear}
+    conventionTableClear, conventionTableText, conventionTableLoad,
+    conventionGlobalResultRoots, conventionGlobalEffects}
 import typechecker.convention_inference.{inferredConvention,
     inferredConventionReason, classIsInferredLinkable, solveConventions}
+import typechecker.borrow_checker.{bcRootOf, bcOverlap}
 import codegen.ir_drop_glue.{dropGlueActive, dropGlueSymbol}
 import codegen.ir_link_gen.{isLinkTypeName, linkTargetTypeName}
 
@@ -127,6 +129,47 @@ fun main() r: Int {
         not classIsInferredLinkable("m::C"))
     solveConventions(Array<String>())
     failures = failures + expect("empty solve", conventionForParameter("m::f", 0, "") == "borrow")
+    let globalSummaries = Array<String>()
+    globalSummaries.push("R\tproducer::items\t@producer::cache\treturns global\t\t1\n" +
+        "R\tconsumer::relay\tc:producer::items\tforwards getter\t\t1\n" +
+        "R\tconsumer::freshRelay\tc:producer::fresh\towned call\t\t1\n" +
+        "S\tconsumer::mutate\t0\t1\twrites parameter\t0\n" +
+        "W\tproducer::items\tr:producer::cache\t\n" +
+        "W\tproducer::fresh\t\t\n" +
+        "W\tconsumer::relay\t\tproducer::items\n" +
+        "W\tconsumer::mutate\t\t\n" +
+        "W\tconsumer::writer\tw:c:producer::items\tproducer::items\n" +
+        "W\tconsumer::viaParam\ta:consumer::mutate#0=c:producer::items\tconsumer::mutate\n" +
+        "S\tconsumer::finish\t0\t2\tfrees parameter\t0\n" +
+        "W\tconsumer::finish\t\td:consumer::finish#0=c:producer::Trigger.drop\n" +
+        "W\tproducer::Trigger.drop\tw:producer::cache\t\n")
+    solveConventions(globalSummaries)
+    failures = failures + expect("global getter result inferred",
+        conventionForResult("producer::items", "") == "borrow" and
+        conventionForResult("consumer::relay", "") == "borrow" and
+        conventionForResult("consumer::freshRelay", "") == "")
+    failures = failures + expect("forwarded canonical global root",
+        conventionGlobalResultRoots("consumer::relay") == "@producer::cache")
+    failures = failures + expect("canonical global effects",
+        conventionGlobalEffects("consumer::relay") == "=r:producer::cache" and
+        conventionGlobalEffects("consumer::writer").contains("w:producer::cache") and
+        conventionGlobalEffects("consumer::viaParam").contains("w:producer::cache") and
+        conventionGlobalEffects("consumer::finish").contains("w:producer::cache"))
+    failures = failures + expect("canonical module dots stay inside root",
+        bcRootOf("@package.producer::cache[?].weight") == "@package.producer::cache" and
+        bcOverlap("@package.producer::cache", "@package.producer::cache[?]") == 1 and
+        bcOverlap("@package.producer::cache", "@package.other::cache") == 0)
+    let transported = conventionTableText()
+    conventionTableClear()
+    failures = failures + expect("global metadata clears",
+        conventionGlobalResultRoots("consumer::relay") == "" and
+        conventionGlobalEffects("consumer::relay") == "")
+    conventionTableLoad(transported)
+    failures = failures + expect("global metadata transport roundtrip",
+        conventionGlobalResultRoots("consumer::relay") == "@producer::cache" and
+        conventionGlobalEffects("consumer::relay") == "=r:producer::cache" and
+        conventionGlobalEffects("consumer::writer").contains("w:producer::cache"))
+    conventionTableClear()
     // Stubs that other work items fill in.
     failures = failures + expect("drop glue stub", dropGlueSymbol("Int") == "")
     failures = failures + expect("link stub", not isLinkTypeName("Int") and

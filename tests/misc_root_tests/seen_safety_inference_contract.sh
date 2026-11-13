@@ -275,6 +275,27 @@ for fixture in "$CROSS"/use_after_move.seen "$CROSS"/footprint_conflict.seen; do
         fail "cross_module/$name: expected $code"; }
 done
 
+# Imported no-argument getter roots survive the isolated table transport.
+# A same-spelled global in another module remains independent.
+GETTERS="$FIXTURES/global_getters"
+run_compiler check "$GETTERS/main.seen" --explain-conventions \
+    >"$WORK_DIR/getters.check" 2>&1 || {
+    cat "$WORK_DIR/getters.check" >&2; fail "imported global getter rejected"; }
+run_compiler compile "$GETTERS/main.seen" "$WORK_DIR/getters.bin" --fast \
+    --no-cache >"$WORK_DIR/getters.compile" 2>&1 || {
+    cat "$WORK_DIR/getters.compile" >&2; fail "imported global getter compile"; }
+[ "$(timeout 30s "$WORK_DIR/getters.bin" | tail -n 1)" = \
+    "$(header EXPECT-OUTPUT "$GETTERS/main.seen")" ] ||
+    fail "imported global getter output"
+for fixture in "$GETTERS/writer.seen" "$GETTERS/free.seen"; do
+    name="$(basename "$fixture" .seen)"
+    if run_compiler check "$fixture" >"$WORK_DIR/getters.$name" 2>&1; then
+        fail "global getter $name accepted"
+    fi
+    grep -Fq 'error[E_BORROW_CONFLICT]' "$WORK_DIR/getters.$name" || {
+        cat "$WORK_DIR/getters.$name" >&2; fail "global getter $name diagnostic"; }
+done
+
 # The flag's position does not matter: before or after the file.
 for order in after before; do
     if [ "$order" = after ]; then

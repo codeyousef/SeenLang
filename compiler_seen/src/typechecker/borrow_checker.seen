@@ -40,6 +40,7 @@ import typechecker.semantic_registry.{semanticBuiltinLifecycleProperty}
 import typechecker.semantic_registry.{semanticCanonicalDeclaration}
 import typechecker.local_types.{LocalTypeTable}
 import typechecker.liveness.{FunctionLiveness, computeFunctionLiveness}
+import typechecker.ownership_rules.{conventionGlobalResultRoots, conventionGlobalEffects}
 import typechecker.ownership_rules.{conventionForParameter}
 import typechecker.ownership_rules.{ownershipDeclarationOperation, ownershipIntrinsicCandidate}
 import typechecker.ownership_rules.{conventionForReceiver}
@@ -208,6 +209,9 @@ class BorrowCheck {
     // ("*" for all): keys "f:<name>" and "m:<Class>.<name>".
     var footprintKeys: Array<String>
     var footprintGlobals: Array<String>
+    // Module-walk cache of transitive user destructor call sets.
+    var dropEffectKeys: Array<String>
+    var dropEffectValues: Array<String>
     // Rule A4 checks code generation emits for two live `ref` bindings in
     // the current function (ownership_rules.disjointBindingChecks).
     var bindingChecks: Array<DisjointBindingCheck>
@@ -287,6 +291,8 @@ class BorrowCheck {
             regionBindings: RegionBindingTable.new(),
             footprintKeys: Array<String>(),
             footprintGlobals: Array<String>(),
+            dropEffectKeys: Array<String>(),
+            dropEffectValues: Array<String>(),
             bindingChecks: Array<DisjointBindingCheck>(),
             writeLog: Array<String>(),
             writeLogDepth: 0,
@@ -376,6 +382,10 @@ fun bcSegments(path: String) r: Array<String> {
     let segments = Array<String>()
     var start = 0
     var i = 0
+    if path.startsWith("@") {
+        let separator = path.indexOf("::", 0)
+        if separator >= 0 { i = separator + 2 }
+    }
     while i < path.length() {
         let ch = path.byteAt(i)
         if (ch == 46 or ch == 91) and i > start {
@@ -392,6 +402,10 @@ fun bcSegments(path: String) r: Array<String> {
 
 fun bcRootOf(path: String) r: String {
     var i = 0
+    if path.startsWith("@") {
+        let separator = path.indexOf("::", 0)
+        if separator >= 0 { i = separator + 2 }
+    }
     while i < path.length() {
         let ch = path.byteAt(i)
         if ch == 46 or ch == 91 { return path.substring(0, i) }
@@ -1262,7 +1276,7 @@ fun bcNamePlace(bc: BorrowCheck, name: String) r: String {
     }
     let index = bc.registry.lookupIndex(bc.moduleName, name)
     if index >= 0 and bc.registry.kinds[index] == "Global" {
-        return "@" + name
+        return "@" + bc.registry.canonicalNames[index]
     }
     return ""
 }
@@ -2534,6 +2548,20 @@ fun bcCollectHolds(bc: BorrowCheck, expression: ParserExpressionNode,
         if callee.result != "borrow" and callee.result != "ref" { return }
         if bcCallResultIsCopy(bc, expression, callee) { return }
         let resultExclusive = callee.result == "ref"
+        let globals = conventionGlobalResultRoots(callee.canonical)
+        var globalStart = 0
+        var globalEnd = 0
+        while globalEnd <= globals.length() {
+            if globalEnd == globals.length() or globals.byteAt(globalEnd) == 44 {
+                if globalEnd > globalStart {
+                    paths.push(globals.substring(globalStart, globalEnd))
+                    if resultExclusive { flags.push(1) } else { flags.push(0) }
+                }
+                globalStart = globalEnd + 1
+            }
+            globalEnd = globalEnd + 1
+        }
+
         // The result may borrow from the receiver and from every
         // `borrow`/`ref` argument (rule B4 widened by F6): all are loaned.
         if bcCallHasReceiver(bc, expression) {
@@ -3810,16 +3838,26 @@ fun bcGlobalTypeIsSynchronised(typeSpelling: String) r: Bool {
         leaf == "AsyncIntReduction"
 }
 
-// True when a name is a thread-local mutable global of a non-value type,
-// the only globals this rule concerns.
+// Non-Copy global storage can be mutated through a receiver even when its
+// binding is a let. Such storage participates in returned-global loans.
+fun bcGlobalIndex(bc: BorrowCheck, name: String) r: Int {
+    if name.indexOf("::", 0) >= 0 { return bc.registry.findCanonical(name) }
+    return bc.registry.lookupIndex(bc.moduleName, name)
+}
+
+fun bcGlobalCanonical(bc: BorrowCheck, name: String) r: String {
+    let index = bcGlobalIndex(bc, name)
+    if index < 0 or bc.registry.kinds[index] != "Global" { return "" }
+    return bc.registry.canonicalNames[index]
+}
+
 fun bcGlobalIsTracked(bc: BorrowCheck, name: String) r: Bool {
     if name == "" { return false }
-    let index = bc.registry.lookupIndex(bc.moduleName, name)
+    let index = bcGlobalIndex(bc, name)
     if index < 0 or bc.registry.kinds[index] != "Global" { return false }
-    let detail = bc.registry.declarationDetails[index]
-    if detail.length() == 0 or detail.byteAt(0) != 86 { return false }
     let typeName = bc.registry.typeIdentities[index]
-    if bcGlobalTypeIsSynchronised(typeName) { return false }
+    // Synchronisation can permit shared methods, but it does not permit
+    // destroying global storage while a returned reference still uses it.
     return bcTypeCopy(bc, typeName) != 1
 }
 
@@ -3868,11 +3906,16 @@ fun bcCallFootprintKeys(bc: BorrowCheck, call: ParserExpressionNode,
             if kind == "Class" or kind == "Struct" or kind == "Enum" {
                 return ""
             }
-            // A function of another module may import this one back.
-            return "*"
+            // Preserve imported declaration identity for the graph-wide
+            // effect solve. Missing summaries still mean opaque at checks.
+            return "c:" + bc.registry.canonicalNames[index]
         }
         // A function value, or a runtime builtin such as println.
         return "builtin-or-value:" + name
+    }
+    let resolved = bcResolveCall(bc, call)
+    if resolved.known == 1 and resolved.canonical != "" {
+        return "c:" + resolved.canonical
     }
     let keys = bcMethodKeys(bc, name)
     if keys != "" { return keys }
@@ -3918,9 +3961,11 @@ fun bcFootprintRoots(bc: BorrowCheck, expression: ParserExpressionNode,
 
     if expression.kind == "MethodCall" {
         var possible = ""
+        let callee = bcResolveCall(bc, expression)
+        if callee.canonical != "" { possible = "c:" + callee.canonical }
         if expression.literalValue != "" {
-            possible = bcFootprintRoots(bc,
-                bcNameExpression(expression.literalValue), names, roots)
+            possible = bcListUnion(possible, bcFootprintRoots(bc,
+                bcNameExpression(expression.literalValue), names, roots))
         }
         var input = 0
         while input < expression.operands.length() {
@@ -3947,7 +3992,7 @@ fun bcFootprintRoots(bc: BorrowCheck, expression: ParserExpressionNode,
             if names[i] == named { return roots[i] }
             i = i - 1
         }
-        if bcGlobalIsTracked(bc, named) { return named }
+        if bcGlobalIsTracked(bc, named) { return bcGlobalCanonical(bc, named) }
     }
     if expression.operands.length() > 0 and
         (expression.kind == "MemberAccess" or expression.kind == "IndexAccess" or
@@ -3958,6 +4003,10 @@ fun bcFootprintRoots(bc: BorrowCheck, expression: ParserExpressionNode,
     // input. Conservatively retain all such roots, including identity
     // helpers, rather than guessing that a temporary has fresh ownership.
     var result = ""
+    if expression.kind == "Call" {
+        let callee = bcResolveCall(bc, expression)
+        if callee.canonical != "" { result = "c:" + callee.canonical }
+    }
     var child = 0
     while child < expression.operands.length() {
         result = bcListUnion(result,
@@ -3990,6 +4039,121 @@ fun bcFootprintAddEffects(acc: Array<String>, roots: String, write: Bool)
     }
 }
 
+// A receiver or argument whose convention is inferred must wait for the
+// graph demand solve before it can be classified as a write.
+// User destructor bodies can access globals even when the enclosing
+// function only constructs or consumes a value. Include nested owners;
+// unknown generic field/drop behaviour stays opaque rather than read-only.
+fun bcCachedDropEffects(bc: BorrowCheck, typeName: String,
+    moduleName: String) r: String {
+    var genericScope = ""
+    var parameter = 0
+    while parameter < bc.registry.genericOwners.length() {
+        if bc.registry.genericOwners[parameter] == bc.functionCanonical {
+            genericScope = bc.functionCanonical
+        }
+        parameter = parameter + 1
+    }
+    let key = moduleName + ":" + genericScope + ":" + typeName
+    var index = 0
+    while index < bc.dropEffectKeys.length() {
+        if bc.dropEffectKeys[index] == key { return bc.dropEffectValues[index] }
+        index = index + 1
+    }
+    let effects = bcDropEffectKeys(bc, typeName, moduleName, "", 0)
+    bc.dropEffectKeys.push(key)
+    bc.dropEffectValues.push(effects)
+    return effects
+}
+
+fun bcDropEffectKeys(bc: BorrowCheck, typeName: String, moduleName: String,
+    seen: String, depth: Int) r: String {
+    if depth > 32 { return "*" }
+    let base = bcTypeBase(typeName)
+    if base == "Link" or base == "Pointer" or typeName.startsWith("*") { return "" }
+    if base == "Any" { return "*" }
+    var generic = 0
+    while generic < bc.registry.genericNames.length() {
+        if bc.registry.genericNames[generic] == base and
+            (bc.registry.genericOwners[generic] == bc.functionCanonical or
+             bcListHas(seen, bc.registry.genericOwners[generic])) {
+            return "*"
+        }
+        generic = generic + 1
+    }
+    if semanticIsBuiltinType(base) { return "" }
+    var result = ""
+    var argument = 0
+    var actual = bcTypeArgument(typeName, argument)
+    while actual != "" {
+        result = bcListUnion(result,
+            bcDropEffectKeys(bc, actual, moduleName, seen, depth + 1))
+        argument = argument + 1
+        actual = bcTypeArgument(typeName, argument)
+    }
+    if semanticBuiltinGenericArity(base) >= 0 { return result }
+    var canonical = base
+    if bc.registry.findCanonical(canonical) < 0 {
+        canonical = bc.registry.resolveTypeBase(moduleName, base)
+    }
+    if canonical == "" { return "*" }
+    if bcListHas(seen, canonical) { return result }
+    let visited = bcListAdd(seen, canonical)
+    let separator = canonical.indexOf("::", 0)
+    var ownerModule = moduleName
+    if separator >= 0 { ownerModule = canonical.substring(0, separator) }
+    if bc.registry.findCanonical(canonical + ".drop") >= 0 {
+        result = bcListAdd(result, "c:" + canonical + ".drop")
+    }
+    if bc.registry.hasDecorator(canonical, "c_resource") { return "*" }
+    var field = 0
+    while field < bc.registry.lifecycleFieldOwners.length() {
+        if bc.registry.lifecycleFieldOwners[field] == canonical {
+            result = bcListUnion(result, bcDropEffectKeys(bc,
+                bc.registry.lifecycleFieldTypeNames[field], ownerModule,
+                visited, depth + 1))
+        }
+        field = field + 1
+    }
+    return result
+}
+
+fun bcFootprintDropEdges(acc: Array<String>, canonical: String, slot: Int,
+    written: String, drops: String) r: Void {
+    if written != "" and written != "own" and written != "move" { return }
+    var begin = 0
+    var end = 0
+    while end <= drops.length() {
+        if end == drops.length() or drops.byteAt(end) == 44 {
+            if end > begin {
+                let target = drops.substring(begin, end)
+                if written == "" {
+                    acc[1] = bcListAdd(acc[1], "d:" + canonical + "#" +
+                        slot.toString() + "=" + target)
+                } else { acc[1] = bcListUnion(acc[1], target) }
+            }
+            begin = end + 1
+        }
+        end = end + 1
+    }
+}
+
+fun bcFootprintDeferredEffects(acc: Array<String>, canonical: String,
+    slot: Int, inputs: String) r: Void {
+    var begin = 0
+    var end = 0
+    while end <= inputs.length() {
+        if end == inputs.length() or inputs.byteAt(end) == 44 {
+            if end > begin {
+                acc[0] = bcListAdd(acc[0], "a:" + canonical + "#" +
+                    slot.toString() + "=" + inputs.substring(begin, end))
+            }
+            begin = end + 1
+        }
+        end = end + 1
+    }
+}
+
 // A local function's authoritative parameter convention decides whether a
 // global argument may be modified. Other calls remain conservative; their
 // opaque footprint already prevents proving shared access safe.
@@ -4000,8 +4164,10 @@ fun bcFootprintArgumentWrites(bc: BorrowCheck, call: ParserExpressionNode,
         if index >= 0 {
             let function = bc.functionNodes[index]
             if argument < function.params.length() {
-                return bcEffective(bc, bcLocalCanonical(bc, "", function.name),
-                    argument, parameterConvention(function.params[argument])) != "borrow"
+                let written = parameterConvention(function.params[argument])
+                // An unwritten slot is emitted as a deferred 'a:' effect
+                // and resolved after the graph's parameter demand solve.
+                return written != "" and written != "borrow"
             }
         }
     }
@@ -4019,9 +4185,24 @@ fun bcScanFootprintExpression(bc: BorrowCheck,
         kind == "IndexAssignment"
     var receiverWrites = false
     if kind == "MethodCall" {
+        let callee = bcResolveCall(bc, expression)
         receiverWrites = bcLocalMethodNameMayMutate(bc, expression.callee) or
             bcBuiltinMethodMutates(expression.callee) or
             not bcMethodNameReadsOnly(expression.callee)
+        if callee.known == 1 and callee.canonical != "" {
+            receiverWrites = callee.declaredReceiver != "" and
+                callee.declaredReceiver != "borrow"
+            if callee.declaredReceiver == "" {
+                var receiverRoots = ""
+                if expression.literalValue != "" {
+                    receiverRoots = bcFootprintRoots(bc,
+                        bcNameExpression(expression.literalValue), names, roots)
+                } else if expression.operands.length() > 0 {
+                    receiverRoots = bcFootprintRoots(bc, expression.operands[0], names, roots)
+                }
+                bcFootprintDeferredEffects(acc, callee.canonical, -1, receiverRoots)
+            }
+        }
     }
     if kind == "Assignment" and expression.operands.length() > 0 {
         let incoming = bcFootprintRoots(bc, expression.operands[0], names, roots)
@@ -4036,6 +4217,7 @@ fun bcScanFootprintExpression(bc: BorrowCheck,
     bcFootprintAddEffects(acc, bcFootprintRoots(bc, expression, names, roots),
         write or assigned or receiverWrites)
     if kind == "Call" or kind == "MethodCall" {
+        if kind == "Call" { acc[2] = bcListAdd(acc[2], expression.callee) }
         let keys = bcCallFootprintKeys(bc, expression, insideClass)
         if keys.startsWith("builtin-or-value:") {
             acc[2] = bcListAdd(acc[2], keys.substring(17, keys.length()))
@@ -4044,6 +4226,41 @@ fun bcScanFootprintExpression(bc: BorrowCheck,
         } else {
             acc[1] = bcListUnion(acc[1], keys)
         }
+    }
+    if kind == "Call" {
+        let callee = bcResolveCall(bc, expression)
+        var operation = ownershipDeclarationOperation(bc.registry, callee.canonical)
+        if operation == "" and callee.known == 0 and
+            bc.registry.lookupIndex(bc.moduleName, expression.callee) < 0 {
+            operation = ownershipIntrinsicCandidate(expression.callee)
+        }
+        if operation != "" {
+            acc[1] = bcListUnion(acc[1], bcCachedDropEffects(bc,
+                bcTypeOf(bc, expression), bc.moduleName))
+        }
+    }
+    if kind == "Call" or kind == "MethodCall" {
+        let callee = bcResolveCall(bc, expression)
+        if callee.known == 2 and callee.result != "borrow" and callee.result != "ref" {
+            let produced = bcTypeOf(bc, expression)
+            if bcTypeCopy(bc, produced) == 0 {
+                acc[1] = bcListUnion(acc[1], bcCachedDropEffects(bc, produced, bc.moduleName))
+            }
+        }
+    }
+    if assigned {
+        var replaced = ""
+        if kind == "Assignment" { replaced = bcNameType(bc, expression.variableName) }
+        else if expression.operands.length() > 0 {
+            replaced = bcTypeOf(bc, expression.operands[0])
+        }
+        if replaced == "" { acc[1] = "*" } else {
+            acc[1] = bcListUnion(acc[1], bcCachedDropEffects(bc, replaced, bc.moduleName))
+        }
+    }
+    if kind == "StructLiteral" {
+        acc[1] = bcListUnion(acc[1], bcCachedDropEffects(bc,
+            expression.literalType, bc.moduleName))
     }
     if kind == "Closure" { acc[1] = "*" }
     // Pattern-bound aliases need their own provenance walk. Until that
@@ -4061,6 +4278,18 @@ fun bcScanFootprintExpression(bc: BorrowCheck,
     }
     i = 0
     while i < expression.arguments.length() {
+        if kind == "Call" {
+            let functionIndex = bcFindFunction(bc, expression.callee)
+            if functionIndex >= 0 {
+                let function = bc.functionNodes[functionIndex]
+                if i < function.params.length() and
+                    parameterConvention(function.params[i]) == "" {
+                    let inputs = bcFootprintRoots(bc, expression.arguments[i], names, roots)
+                    bcFootprintDeferredEffects(acc,
+                        bcLocalCanonical(bc, "", function.name), i, inputs)
+                }
+            }
+        }
         bcScanFootprintExpression(bc, expression.arguments[i], insideClass,
             acc, names, roots, bcFootprintArgumentWrites(bc, expression, i))
         i = i + 1
@@ -4071,6 +4300,7 @@ fun bcScanFootprintBlock(bc: BorrowCheck, block: BlockNode,
     insideClass: String, acc: Array<String>, declared: Array<String>,
     roots: Array<String>) r: Void {
 
+    bcBeginScope(bc)
     var i = 0
     while i < block.statements.length() {
         let statement = block.statements[i]
@@ -4101,10 +4331,21 @@ fun bcScanFootprintBlock(bc: BorrowCheck, block: BlockNode,
                 // Out-of-scope shadow names must not hide a global from
                 // another branch during this conservative whole-body scan.
                 if bcGlobalIsTracked(bc, statement.variableName) {
-                    possible = bcListAdd(possible, statement.variableName)
+                    possible = bcListAdd(possible,
+                        bcGlobalCanonical(bc, statement.variableName))
                 }
                 roots.push(possible)
             }
+        }
+        if statement.variableName != "" and
+            (statement.kind == "Let" or statement.kind == "Var" or
+             statement.kind == "ForIn" or statement.kind == "IfLet") {
+            var identity = bcBindingType(bc, statement, statement.initializer)
+            if statement.kind == "ForIn" {
+                identity = bcElementType(bcTypeOf(bc, statement.expression))
+            }
+            bcDeclare(bc, statement.variableName, 2, statement.kind == "Var",
+                identity, -1, 0, "effect binding")
         }
         bcScanFootprintExpression(bc, statement.returnValue, insideClass, acc,
             declared, roots, false)
@@ -4122,12 +4363,43 @@ fun bcScanFootprintBlock(bc: BorrowCheck, block: BlockNode,
             declared, roots)
         i = i + 1
     }
+    bcEndScope(bc)
 }
 
 fun bcAddFunctionFootprint(bc: BorrowCheck, key: String,
-    function: FunctionNode, insideClass: String, callees: Array<String>)
-    r: Void {
+    function: FunctionNode, insideClass: String, callees: Array<String>,
+    useSolved: Bool) r: Void {
 
+    let canonical = semanticCanonicalDeclaration(bc.moduleName,
+        key.substring(2, key.length()))
+    let solved = conventionGlobalEffects(canonical)
+    if useSolved and solved.startsWith("=") {
+        bc.footprintKeys.push(key)
+        bc.footprintGlobals.push(solved.substring(1, solved.length()))
+        callees.push("")
+        return
+    }
+    bc.functionCanonical = canonical
+    bc.functionName = function.name
+    bc.ownerClass = insideClass
+    bc.ownerCanonical = ""
+    bc.hasReceiver = insideClass != "" and not function.isStatic
+    bcBeginScope(bc)
+    if bc.hasReceiver {
+        bc.ownerCanonical = bcTypeDeclarationCanonical(bc, insideClass)
+        bcDeclare(bc, "this", 2, false, insideClass, -1,
+            bcFlagParameter() + bcFlagReceiver(), "effect receiver")
+    }
+    var parameterIndex = 0
+    while parameterIndex < function.params.length() {
+        let parameter = function.params[parameterIndex]
+        var identity = bc.localTypes.lookup(canonical, parameter.name,
+            parameter.line, parameter.column)
+        if identity == "" { identity = bcTypeCore(parameter.paramType.typeName) }
+        bcDeclare(bc, parameter.name, 2, parameter.isMutable, identity, -1,
+            bcFlagParameter(), "effect parameter")
+        parameterIndex = parameterIndex + 1
+    }
     let acc = Array<String>()
     acc.push("")
     acc.push("")
@@ -4138,7 +4410,23 @@ fun bcAddFunctionFootprint(bc: BorrowCheck, key: String,
     while p < function.params.length() {
         declared.push(function.params[p].name)
         roots.push("")
+        let parameter = function.params[p]
+        let written = parameterConvention(parameter)
+        var slot = p
+        if p == 0 and parameter.name == "this" { slot = -1 }
+        if written == "own" or written == "move" or written == "" {
+            bcFootprintDropEdges(acc, canonical, slot, written,
+                bcCachedDropEffects(bc, parameter.paramType.typeName,
+                    bc.moduleName))
+        }
         p = p + 1
+    }
+    if insideClass != "" and not function.isStatic {
+        let written = functionReceiverConvention(function)
+        if written == "own" or written == "move" or written == "" {
+            bcFootprintDropEdges(acc, canonical, -1, written,
+                bcCachedDropEffects(bc, insideClass, bc.moduleName))
+        }
     }
     // Discover aliases to a fixed point before publishing effects. This
     // also covers loop backedges and aliases assigned after a use in the
@@ -4179,13 +4467,73 @@ fun bcAddFunctionFootprint(bc: BorrowCheck, key: String,
         }
         i = i + 1
     }
+    bcEndScope(bc)
     bc.footprintKeys.push(key)
-    if acc[1] == "*" {
+    if acc[1] == "*" or function.isExtern or
+        (useSolved and acc[0].contains("a:")) {
         bc.footprintGlobals.push("*")
     } else {
         bc.footprintGlobals.push(acc[0])
     }
     callees.push(acc[1])
+}
+
+// Pure direct effect records for the graph-wide convention coordinator.
+// Local callee keys are canonicalised before leaving their source module.
+fun bcGlobalEffectRecords(bc: BorrowCheck, program: ProgramNode,
+    out: Array<String>) r: Void {
+    let callees = Array<String>()
+    var itemIndex = 0
+    while itemIndex < program.items.length() {
+        let item = program.items[itemIndex]
+        if item.itemType == "Function" {
+            bcAddFunctionFootprint(bc, "f:" + item.function.name,
+                item.function, "", callees, false)
+        } else if item.itemType == "Class" {
+            var method = 0
+            while method < item.classNode.methods.length() {
+                let function = item.classNode.methods[method]
+                bcAddFunctionFootprint(bc,
+                    "m:" + item.classNode.name + "." + function.name,
+                    function, item.classNode.name, callees, false)
+                method = method + 1
+            }
+        }
+        itemIndex = itemIndex + 1
+    }
+    var index = 0
+    while index < bc.footprintKeys.length() {
+        let key = bc.footprintKeys[index]
+        let canonical = semanticCanonicalDeclaration(bc.moduleName,
+            key.substring(2, key.length()))
+        let calls = callees[index]
+        var canonicalCalls = ""
+        if calls == "*" { canonicalCalls = "*" }
+        var begin = 0
+        var end = 0
+        while calls != "*" and end <= calls.length() {
+            if end == calls.length() or calls.byteAt(end) == 44 {
+                if end > begin {
+                    let called = calls.substring(begin, end)
+                    if called.startsWith("d:") {
+                        canonicalCalls = bcListAdd(canonicalCalls, called)
+                    } else if called.startsWith("c:") {
+                        canonicalCalls = bcListAdd(canonicalCalls,
+                            called.substring(2, called.length()))
+                    } else {
+                        canonicalCalls = bcListAdd(canonicalCalls,
+                            semanticCanonicalDeclaration(bc.moduleName,
+                                called.substring(2, called.length())))
+                    }
+                }
+                begin = end + 1
+            }
+            end = end + 1
+        }
+        out.push("W\t" + canonical + "\t" + bc.footprintGlobals[index] +
+            "\t" + canonicalCalls)
+        index = index + 1
+    }
 }
 
 // Per module: the globals every local function and method may touch,
@@ -4199,14 +4547,14 @@ fun bcComputeGlobalFootprints(bc: BorrowCheck, program: ProgramNode)
         let item = program.items[i]
         if item.itemType == "Function" {
             bcAddFunctionFootprint(bc, "f:" + item.function.name,
-                item.function, "", callees)
+                item.function, "", callees, true)
         } else if item.itemType == "Class" {
             var m = 0
             while m < item.classNode.methods.length() {
                 let method = item.classNode.methods[m]
                 bcAddFunctionFootprint(bc,
                     "m:" + item.classNode.name + "." + method.name, method,
-                    item.classNode.name, callees)
+                    item.classNode.name, callees, true)
                 m = m + 1
             }
         }
@@ -4225,9 +4573,18 @@ fun bcComputeGlobalFootprints(bc: BorrowCheck, program: ProgramNode)
                     if c > start {
                         let target = bcFootprintIndex(bc,
                             list.substring(start, c))
+                        let key = list.substring(start, c)
+                        var effects = "*"
                         if target >= 0 {
-                            let merged = bcListUnion(bc.footprintGlobals[f],
-                                bc.footprintGlobals[target])
+                            effects = bc.footprintGlobals[target]
+                        } else if key.startsWith("c:") {
+                            let known = conventionGlobalEffects(key.substring(2, key.length()))
+                            if known.startsWith("=") {
+                                effects = known.substring(1, known.length())
+                            }
+                        }
+                        if target >= 0 or key.startsWith("c:") {
+                            let merged = bcListUnion(bc.footprintGlobals[f], effects)
                             if merged != bc.footprintGlobals[f] {
                                 bc.footprintGlobals[f] = merged
                                 changed = true
@@ -4250,6 +4607,13 @@ fun bcCallMayTouchGlobal(bc: BorrowCheck, call: ParserExpressionNode,
 
     let keys = bcCallFootprintKeys(bc, call, bc.ownerClass)
     if keys == "*" { return true }
+    if keys.startsWith("c:") {
+        let known = conventionGlobalEffects(keys.substring(2, keys.length()))
+        if not known.startsWith("=") { return true }
+        let effects = known.substring(1, known.length())
+        return bcListHas(effects, "w:" + name) or
+            (exclusive and bcListHas(effects, "r:" + name))
+    }
     if keys.startsWith("builtin-or-value:") {
         // A local binding called as a function may run anything.
         return bcLookup(bc, call.callee) >= 0
@@ -4277,7 +4641,7 @@ fun bcReportGlobalAcrossCall(bc: BorrowCheck, name: String, held: String,
     call: ParserExpressionNode) r: Void {
 
     let message = "cannot use global " + bcQuote(name) + " across a call " +
-        "that may change it" +
+        "that may access it" +
         bcNote(held) +
         bcNote("call, " + bcPosition(bc.currentLine, bc.currentColumn) +
             ": " + bcQuote(bcText(bc, call, 0)) + " may read or assign " +
@@ -5008,7 +5372,10 @@ fun bcEval(bc: BorrowCheck, expression: ParserExpressionNode, mode: Int)
 // parameter. A local borrow binding is followed to what it borrows from.
 fun bcReturnRootAllowed(bc: BorrowCheck, place: String, depth: Int) r: Bool {
     if place == "" or depth > 8 { return false }
-    if place.startsWith("@") { return false }
+    if place.startsWith("@") {
+        let root = bcRootOf(place)
+        return bcGlobalCanonical(bc, root.substring(1, root.length())) != ""
+    }
     let binding = bcPlaceBinding(bc, place)
     if binding < 0 { return false }
     let flags = bc.bFlags[binding]

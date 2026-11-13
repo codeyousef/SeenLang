@@ -70,6 +70,9 @@ import typechecker.ownership_rules.{resultMayBorrowParametersWithReceiver}
 import typechecker.ownership_rules.{builtinMethodReturnsBorrow}
 import typechecker.ownership_rules.{auditedPayloadQueryContract}
 import typechecker.ownership_rules.{ownershipDeclarationOperation, ownershipIntrinsicCandidate}
+import typechecker.borrow_checker.{bcGlobalEffectRecords, bcListAdd, bcListUnion}
+import typechecker.borrow_checker.{bcPushLoan}
+import typechecker.ownership_rules.{conventionGlobalResultRoots}
 import typechecker.borrow_checker.{BorrowCheck, BorrowCallee}
 import typechecker.borrow_checker.{bcDeclare, bcBeginScope, bcEndScope}
 import typechecker.borrow_checker.{bcLookup, bcPlace, bcPlaceBinding}
@@ -1032,6 +1035,45 @@ fun cwEval(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
     }
 }
 
+// Symbolic global provenance for locals uses the borrow checker's scoped
+// loan storage. 'c:' is a proof obligation resolved by the return graph;
+// it is never published to a caller as an actual place.
+fun cwGlobalReturnInputs(w: ConventionWalk, value: ParserExpressionNode)
+    r: String {
+    let place = bcPlace(w.bc, value)
+    if place.startsWith("@") { return bcRootOf(place) }
+    if place != "" {
+        let binding = bcPlaceBinding(w.bc, place)
+        var result = ""
+        var loan = 0
+        while loan < w.bc.lPaths.length() {
+            if w.bc.lKind[loan] == 0 and w.bc.lHolder[loan] == binding {
+                result = bcListAdd(result, w.bc.lPaths[loan])
+            }
+            loan = loan + 1
+        }
+        return result
+    }
+    if value.kind == "Call" or value.kind == "MethodCall" {
+        let callee = bcResolveCall(w.bc, value)
+        if callee.canonical != "" { return "c:" + callee.canonical }
+    }
+    if bcExpressionIsPlaceKind(value) and value.operands.length() > 0 {
+        return cwGlobalReturnInputs(w, value.operands[0])
+    }
+    return ""
+}
+
+fun cwHoldGlobalInputs(w: ConventionWalk, binding: Int,
+    value: ParserExpressionNode) r: Void {
+    let inputs = conventionRecordRoots(cwGlobalReturnInputs(w, value))
+    var i = 0
+    while i < inputs.length() {
+        bcPushLoan(w.bc, inputs[i], false, binding, 0, 0, "global result provenance")
+        i = i + 1
+    }
+}
+
 // Record one return path for result inference.
 fun cwNoteReturn(w: ConventionWalk, value: ParserExpressionNode) r: Void {
     w.returnCount = w.returnCount + 1
@@ -1063,6 +1105,20 @@ fun cwNoteReturn(w: ConventionWalk, value: ParserExpressionNode) r: Void {
         }
         return
     }
+    var returned = value
+    while bcExpressionIsPlaceKind(returned) and
+        bcPlace(w.bc, returned) == "" and returned.operands.length() > 0 {
+        returned = returned.operands[0]
+    }
+    if returned.kind == "Call" or returned.kind == "MethodCall" {
+        let resolved = bcResolveCall(w.bc, returned)
+        if resolved.canonical != "" {
+            w.resultCandidate = true
+            w.returnRoots = bcListAdd(w.returnRoots, "c:" + resolved.canonical)
+            if w.returnReason == "" { w.returnReason = cwAt(w, "returns a global getter result") }
+            return
+        }
+    }
     if not bcExpressionIsPlaceKind(value) {
         w.returnsProjection = 0
         return
@@ -1079,14 +1135,36 @@ fun cwNoteReturnedPlace(w: ConventionWalk, place: String,
     // Kotlin; a parameter returned whole is moved through instead.
     let wholeReceiver = place == root and place == w.receiverToken and
         w.receiverToken != ""
-    if place == "" or place.startsWith("@") {
+    if place.startsWith("@") {
+        w.resultCandidate = true
+        w.returnRoots = bcListAdd(w.returnRoots, bcRootOf(place))
+        if w.returnReason == "" { w.returnReason = reason }
+        return
+    }
+    if place == "" {
         w.returnsProjection = 0
         return
     }
     let entry = cwDerivedEntry(w, root)
     let binding = bcPlaceBinding(w.bc, place)
     if entry < 0 or binding < 0 {
-        w.returnsProjection = 0
+        var foundGlobal = false
+        var loan = 0
+        while loan < w.bc.lPaths.length() {
+            if binding >= 0 and w.bc.lKind[loan] == 0 and
+                w.bc.lHolder[loan] == binding {
+                let held = w.bc.lPaths[loan]
+                if held.startsWith("@") or held.startsWith("c:") {
+                    w.returnRoots = bcListAdd(w.returnRoots, held)
+                    foundGlobal = true
+                }
+            }
+            loan = loan + 1
+        }
+        if foundGlobal {
+            w.resultCandidate = true
+            if w.returnReason == "" { w.returnReason = reason }
+        } else { w.returnsProjection = 0 }
         return
     }
     if payloadProjection or wholeReceiver or place != root or
@@ -1189,6 +1267,7 @@ fun cwBind(w: ConventionWalk, statement: StatementNode,
     let binding = bcDeclare(bc, name, 2, statement.kind == "Var", typeName,
         -1, bcFlagInitialised(), "local")
     let token = bc.bTokens[binding]
+    if bcTypeCopy(bc, typeName) != 1 { cwHoldGlobalInputs(w, binding, initializer) }
     if (shape == 2 or shape == 3) and bcTypeCopy(bc, typeName) != 1 {
         cwNoteReceiverBinding(w, token, bcPlace(bc, initializer))
     }
@@ -1626,7 +1705,8 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
     }
     // Result inference (design 1.6): every return path returns a place
     // rooted in the receiver (or, without one, a parameter) of an owned type.
-    if bc.returnConvention == "" and w.resultCandidate and w.returnCount > 0 and
+    if bc.returnConvention != "own" and bc.returnConvention != "move" and
+        w.resultCandidate and w.returnCount > 0 and
         w.returnsProjection > 0 and w.returnRoots != "" and
         bcTypeCopy(bc, bc.returnType) == 0 {
         w.out.push("R\t" + w.functionCanonical + "\t" + w.returnRoots +
@@ -1795,6 +1875,7 @@ fun conventionSummaryOfModule(program: ProgramNode, moduleName: String,
         }
         i = i + 1
     }
+    bcGlobalEffectRecords(bc, program, w.out)
     let text = StringBuilder.new()
     var r = 0
     while r < w.out.length() {
@@ -2156,6 +2237,127 @@ fun conventionEdgeDemand(solve: ConventionSolve, edge: Int) r: Int {
     return target
 }
 
+// Global effects share canonical identities across imported modules. A
+// missing body/summary is opaque; no empty summary is guessed for a callee.
+fun solveGlobalEffects(records: Array<String>) r: Void {
+    let index = ConventionSolve.new()
+    let names = Array<String>()
+    let effects = Array<String>()
+    let calls = Array<String>()
+    var i = 0
+    while i < records.length() {
+        let fields = conventionRecordFields(records[i])
+        if fields.length() >= 4 {
+            var direct = ""
+            let entries = conventionRecordRoots(fields[2])
+            var e = 0
+            while e < entries.length() {
+                let entry = entries[e]
+                var resolved = entry
+                if entry.startsWith("a:") {
+                    resolved = ""
+                    let equal = entry.indexOf("=", 0)
+                    let hash = entry.indexOf("#", 0)
+                    if equal > hash and hash > 2 {
+                        let canonical = entry.substring(2, hash)
+                        let slot = conventionParseInt(entry.substring(hash + 1, equal))
+                        let word = conventionTableWord(canonical, slot)
+                        if word == "ref" or word == "own" or word == "move" {
+                            resolved = "w:" + entry.substring(equal + 1, entry.length())
+                        }
+                    } else { direct = "*" }
+                }
+                if resolved.startsWith("r:c:") or resolved.startsWith("w:c:") {
+                    let globals = conventionRecordRoots(conventionGlobalResultRoots(
+                        resolved.substring(4, resolved.length())))
+                    var globalIndex = 0
+                    while globalIndex < globals.length() {
+                        let root = bcRootOf(globals[globalIndex])
+                        direct = bcListAdd(direct, resolved.substring(0, 2) +
+                            root.substring(1, root.length()))
+                        globalIndex = globalIndex + 1
+                    }
+                } else { direct = bcListAdd(direct, resolved) }
+                e = e + 1
+            }
+            if fields[2] == "*" or fields[3] == "*" { direct = "*" }
+            let existing = index.find(fields[1])
+            if existing >= 0 {
+                effects[existing] = bcListUnion(effects[existing], direct)
+                calls[existing] = bcListUnion(calls[existing], fields[3])
+            } else {
+                index.slot(fields[1])
+                names.push(fields[1])
+                effects.push(direct)
+                calls.push(fields[3])
+            }
+        }
+        i = i + 1
+    }
+    // Reverse adjacency: each callee knows the callers to revisit when
+    // its effect set grows. Name resolution is hashed, not a graph scan.
+    let first = Array<Int>()
+    let from = Array<Int>()
+    let next = Array<Int>()
+    let work = Array<Int>()
+    i = 0
+    while i < names.length() {
+        first.push(-1)
+        i = i + 1
+    }
+    i = 0
+    while i < names.length() {
+        let targets = conventionRecordRoots(calls[i])
+        var t = 0
+        while t < targets.length() {
+            var called = targets[t]
+            if called.startsWith("d:") {
+                let hash = called.indexOf("#", 0)
+                let equal = called.indexOf("=", 0)
+                if hash > 2 and equal > hash {
+                    let owner = called.substring(2, hash)
+                    let slot = conventionParseInt(called.substring(hash + 1, equal))
+                    let word = conventionTableWord(owner, slot)
+                    if word == "own" or word == "move" {
+                        called = called.substring(equal + 1, called.length())
+                    } else { called = "" }
+                } else { called = "*" }
+            }
+            if called.startsWith("c:") { called = called.substring(2, called.length()) }
+            if called != "" {
+                let target = index.find(called)
+                if target < 0 { effects[i] = "*" } else {
+                    from.push(i)
+                    next.push(first[target])
+                    first[target] = from.length() - 1
+                }
+            }
+            t = t + 1
+        }
+        work.push(i)
+        i = i + 1
+    }
+    while work.length() > 0 {
+        let target = work[work.length() - 1]
+        work.pop()
+        var edge = first[target]
+        while edge >= 0 {
+            let caller = from[edge]
+            let merged = bcListUnion(effects[caller], effects[target])
+            if merged != effects[caller] {
+                effects[caller] = merged
+                work.push(caller)
+            }
+            edge = next[edge]
+        }
+    }
+    i = 0
+    while i < names.length() {
+        conventionTableSet(names[i], -5, "=" + effects[i], "canonical global effects")
+        i = i + 1
+    }
+}
+
 // Solve every summary and fill the table (I2). The least fixed point of
 // slot = join(local demand, edges) on the chain borrow < ref < own; each
 // slot rises at most twice, so the worklist runs in O(slots + edges) and
@@ -2172,6 +2374,7 @@ fun solveConventions(summaries: Array<String>) r: Void {
     let footprintRecords = Array<String>()
     let overrideRecords = Array<String>()
     let terminalRecords = Array<String>()
+    let globalEffectRecords = Array<String>()
     // Pass 1: slots and local demands, linkable classes, result rows.
     var s = 0
     while s < summaries.length() {
@@ -2218,6 +2421,8 @@ fun solveConventions(summaries: Array<String>) r: Void {
                         overrideRecords.push(record)
                     } else if tag == "N" {
                         terminalRecords.push(record)
+                    } else if tag == "W" {
+                        globalEffectRecords.push(record)
                     }
                 }
                 start = i + 1
@@ -2298,34 +2503,65 @@ fun solveConventions(summaries: Array<String>) r: Void {
     }
     solveFootprints(footprintRecords, overrideRecords)
     solveTerminalConventions(terminalRecords)
-    // Results that borrow from slots which all stayed borrow or ref.
-    var r = 0
-    while r < resultFunctions.length() {
-        let roots = conventionRecordRoots(resultRoots[r])
-        // The result has the exclusivity of its roots (rule B4): `ref`
-        // when one is `ref` (a builder on a `ref` receiver), else borrow.
-        var allBorrow = true
-        var anyRef = false
-        var q = 0
-        while q < roots.length() {
-            let index = solve.find(resultFunctions[r] + "#" + roots[q])
-            if index >= 0 and solve.demands[index] >= 2 { allBorrow = false }
-            if index >= 0 and solve.demands[index] == 1 { anyRef = true }
-            if index < 0 and roots[q] == "-1" {
-                let written = resultReceiverWords[r]
-                if written == "own" or written == "move" { allBorrow = false }
-                if written == "ref" { anyRef = true }
+    // Return provenance is a monotone graph: a forwarded getter becomes
+    // borrowed only after its callee has a proved global root. Cycles with
+    // no concrete root never acquire a borrowed-result promise.
+    var resultsChanged = true
+    while resultsChanged {
+        resultsChanged = false
+        var r = 0
+        while r < resultFunctions.length() {
+            let roots = conventionRecordRoots(resultRoots[r])
+            var allBorrow = true
+            var anyRef = false
+            var globals = ""
+            var q = 0
+            while q < roots.length() {
+                let root = roots[q]
+                if root.startsWith("@") {
+                    globals = bcListAdd(globals, root)
+                } else if root.startsWith("c:") {
+                    let callee = root.substring(2, root.length())
+                    let returnedGlobals = conventionGlobalResultRoots(callee)
+                    let word = conventionTableWord(callee, -2)
+                    if returnedGlobals == "" or (word != "borrow" and word != "ref") {
+                        allBorrow = false
+                    } else {
+                        globals = bcListUnion(globals, returnedGlobals)
+                        if word == "ref" { anyRef = true }
+                    }
+                } else {
+                    let index = solve.find(resultFunctions[r] + "#" + root)
+                    if index >= 0 and solve.demands[index] >= 2 { allBorrow = false }
+                    if index >= 0 and solve.demands[index] == 1 { anyRef = true }
+                    if index < 0 and root == "-1" {
+                        let written = resultReceiverWords[r]
+                        if written == "own" or written == "move" { allBorrow = false }
+                        if written == "ref" { anyRef = true }
+                    }
+                }
+                q = q + 1
             }
-            q = q + 1
+            if allBorrow {
+                globals = bcListUnion(conventionGlobalResultRoots(resultFunctions[r]), globals)
+                var resultWord = "borrow"
+                if conventionTableWord(resultFunctions[r], -2) == "ref" { anyRef = true }
+                if anyRef and resultReadOnly[r] == 0 { resultWord = "ref" }
+                if conventionTableWord(resultFunctions[r], -2) != resultWord or
+                    conventionGlobalResultRoots(resultFunctions[r]) != globals {
+                    resultsChanged = true
+                }
+                conventionTableSet(resultFunctions[r], -2, resultWord, resultReasons[r])
+                if globals != "" {
+                    conventionTableSet(resultFunctions[r], -4, globals,
+                        "canonical global result roots")
+                }
+            }
+            r = r + 1
         }
-        if allBorrow {
-            var resultWord = "borrow"
-            if anyRef and resultReadOnly[r] == 0 { resultWord = "ref" }
-            conventionTableSet(resultFunctions[r], -2, resultWord,
-                resultReasons[r])
-        }
-        r = r + 1
     }
+    solveGlobalEffects(globalEffectRecords)
+
 }
 
 
@@ -2530,6 +2766,7 @@ fun inferredSnapshotText(moduleName: String) r: String {
     while i < conventionTableSize() {
         let key = conventionTableKeyAt(i)
         if key.startsWith(prefix) and not key.endsWith("#-3") and
+            not key.endsWith("#-4") and not key.endsWith("#-5") and
             not key.endsWith("#-6") {
             text.append(key)
             text.append("=")
