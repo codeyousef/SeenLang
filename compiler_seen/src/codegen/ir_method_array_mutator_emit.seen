@@ -13,7 +13,7 @@ import codegen.ir_string_collect.{getBaseTypeNameImpl}
 import codegen.ir_codegen_type_state.{isClassHandleLikeTypeState,
     isClassTypeState, isDataTypeState, getDataTypeSizeState, mapTypeState}
 import codegen.ir_assignment_coerce.{optionStoreInnerTypeCoreImpl}
-import codegen.ir_value_coercion.{reifyErasedWordImpl, coerceValueForLlvmTargetImpl}
+import codegen.ir_value_coercion.{reifyErasedWordImpl, coerceValueForLlvmTargetImpl, loadOwnedLiteralValueImpl, releaseLiteralStorageImpl}
 import codegen.ir_option_aggregate.{emitOptionAggregateDropImpl}
 import codegen.ir_type_mapping.{isClassTypeImpl, isFixedWidthScalarTypeImpl,
     getFixedWidthScalarLlvmTypeImpl}
@@ -244,6 +244,10 @@ fun emitArrayPushMutationImpl(output: StringBuilder, regBox: Array<Int>,
             let resultReg = getNextRegFn(regBox)
             output.append("  " + resultReg + " = call i64 @Array_push(ptr " +
                 arrayPtrReg + ", ptr " + ptrArgReg + ")\n")
+            if argIsStructLiteral {
+                releaseLiteralStorageImpl(output, argReg,
+                    getDataTypeSizeState(pushElemType))
+            }
             output.append("  call void @llvm.stackrestore(ptr " +
                 stackMarkerReg + ")\n")
             return resultReg
@@ -643,7 +647,7 @@ fun emitPreparedArraySwapMutatorMethodStateImpl(output: StringBuilder,
 fun emitPreparedArrayRelocationMutatorMethodStateImpl(output: StringBuilder,
     regBox: Array<Int>, arrayPtr: String, receiverReg: String,
     receiverType: String, methodName: String, index: String, value: String,
-    valueType: String) r: String {
+    valueType: String, valueIsLiteral: Bool) r: String {
     var array = arrayPtr
     if array == "" { array = receiverReg }
     if array == "" { return "" }
@@ -663,8 +667,13 @@ fun emitPreparedArrayRelocationMutatorMethodStateImpl(output: StringBuilder,
         output.append("  call void @seen_arr_insert_str(ptr " + array +
             ", i64 " + index + ", %SeenString " + value + ")\n")
     } else {
+        var storedValue = value
+        if valueIsLiteral and isDataTypeState(valueType) {
+            storedValue = loadOwnedLiteralValueImpl(output, regBox,
+                mapTypeState(valueType), value, getDataTypeSizeState(valueType))
+        }
         let coerced = coerceValueForLlvmTargetImpl(output, regBox,
-            storageType, valueType, mapTypeState(valueType), value)
+            storageType, valueType, mapTypeState(valueType), storedValue)
         emitArrayTypedInsertImpl(output, regBox, array, index,
             storageType, coerced)
     }
