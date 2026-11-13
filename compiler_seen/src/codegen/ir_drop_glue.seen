@@ -1145,6 +1145,26 @@ fun dropImmutableValueClass(typeName: String) r: Bool {
         dropCanonicalType(typeName) + "|")
 }
 
+// A physical inline layout needs copying callbacks only when some field
+// owns a reference. Unknown metadata is conservative; a fill must never turn
+// an unresolved field into a bitwise Copy claim.
+fun dropInlineStorageHasReferences(typeName: String, depth: Int) r: Bool {
+    if depth > 64 { abort("error[E_VALUE_LAYOUT]: inline reference layout nesting limit") }
+    let index = findStructReg(dropCanonicalType(typeName), g_dropStructNames)
+    if index < 0 or index >= g_dropStructFieldTypes.length() { return true }
+    let types = dropSplitList(g_dropStructFieldTypes[index], "|")
+    var i = 0
+    while i < types.length() {
+        let fieldType = dropCanonicalType(types[i])
+        if fieldType == "String" or dropImmutableValueClass(fieldType) or
+            dropTypeKind(fieldType) != 0 { return true }
+        if dropInlineValueType(fieldType) and
+            dropInlineStorageHasReferences(fieldType, depth + 1) { return true }
+        i = i + 1
+    }
+    return false
+}
+
 fun dropValueFieldsSymbol(typeName: String, retaining: Bool) r: String {
     var suffix = ".__value_fields_release"
     if retaining { suffix = ".__value_fields_retain" }

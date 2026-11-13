@@ -59,3 +59,17 @@ for profile in fast release undefined address; do
     compile_case "$profile" pop-layout "$source"
 done
 echo 'PASS: deferred return snapshots and propagated owners'
+
+source="$ROOT_DIR/tests/fixtures/inline-storage-alignment/main.seen"
+run_compiler check "$source" > "$TMP_DIR/inline-alignment-check.log" 2>&1
+for profile in fast release undefined address; do
+    compile_case "$profile" inline-alignment "$source"
+    rg -q -F '@seen_arr_new_typed_ptr' "$TMP_DIR/inline-alignment-$profile-ir" || {
+        echo "FAIL: $profile omitted typed Array layout allocation" >&2
+        exit 1
+    }
+    rg -q -F 'getelementptr { i8, %WideValue }' "$TMP_DIR/inline-alignment-$profile-ir" || {
+        echo "FAIL: $profile did not derive wide inline alignment from LLVM" >&2
+        exit 1
+    }
+done

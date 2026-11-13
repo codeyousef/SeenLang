@@ -140,8 +140,49 @@ static void check_overaligned(int64_t alignment) {
     assert(seen_memory_used_bytes() == baseline);
 }
 
+typedef struct {
+    _Alignas(64) SeenString text;
+    int64_t tag;
+} AlignedText;
+static void retain_aligned_text(int64_t address) {
+    AlignedText* value = (AlignedText*)(intptr_t)address;
+    seen_str_retain(value->text);
+}
+static void release_aligned_text(int64_t address) {
+    AlignedText* value = (AlignedText*)(intptr_t)address;
+    seen_str_release(value->text);
+}
+static void check_aligned_fill(void) {
+    int64_t baseline = seen_memory_used_bytes();
+    SeenString text = seen_int_to_string(8675309);
+    AlignedText value = {text, 917};
+    SeenArray* zero = seen_arr_new_typed_filled(sizeof(value), _Alignof(AlignedText),
+        0, &value, retain_aligned_text);
+    assert(zero->len == 0 && seen_str_header(text) == 1);
+    seen_arr_free_typed(zero, _Alignof(AlignedText));
+    SeenArray* array = seen_arr_new_typed_filled(sizeof(value), _Alignof(AlignedText),
+        17, &value, retain_aligned_text);
+    assert(array->len == 17 && seen_str_header(text) == 18);
+    assert((uintptr_t)array->data % _Alignof(AlignedText) == 0);
+    for (int i = 0; i < 17; ++i) {
+        AlignedText* entry = (AlignedText*)array->data + i;
+        assert(entry->tag == 917 && entry->text.data == text.data);
+    }
+    SeenArray* clone = seen_arr_clone_typed(array, _Alignof(AlignedText), retain_aligned_text);
+    assert(seen_str_header(text) == 35);
+    seen_arr_drop_range_typed(array, 0, sizeof(value), release_aligned_text);
+    seen_arr_free_typed(array, _Alignof(AlignedText));
+    assert(seen_str_header(text) == 18);
+    seen_arr_drop_range_typed(clone, 0, sizeof(value), release_aligned_text);
+    seen_arr_free_typed(clone, _Alignof(AlignedText));
+    assert(seen_str_header(text) == 1);
+    seen_str_release(text);
+    assert(seen_memory_used_bytes() == baseline);
+}
+
 int main(void) {
     seen_string_rc_enable();
+    check_aligned_fill();
     check_overaligned(64); check_overaligned(128); check_overaligned(256);
     check_inline_members();
     check_inline_drain();

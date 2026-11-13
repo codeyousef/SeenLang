@@ -1,0 +1,76 @@
+// OUTPUT: PASS: wide inline values preserve aligned storage and ownership
+
+data struct WideValue(lanes: i32x16, tag: Int)
+class WideBox(var selected: WideValue, var records: Array<WideValue>)
+extern "C" fun seen_memory_used_bytes() r: Int64
+fun alignedBytes() r: Int64 {
+    unsafe { return seen_memory_used_bytes() }
+}
+fun makeWide(tag: Int) r: WideValue {
+    return WideValue{lanes: i32x16(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16), tag: tag}
+}
+fun expectWide(value: WideValue, tag: Int) r: Void {
+    let lanes = value.lanes
+    if value.tag != tag or lanes.reduce_add() != 136 {
+        abort("wide inline fields or trailing padding were corrupted")
+    }
+}
+fun exerciseAlignedStorage() r: Void {
+    let values = Array<WideValue>()
+    var index = 0
+    while index < 33 {
+        values.push(makeWide(index))
+        index = index + 1
+    }
+    values.reserve(100)
+    if not values.tryReserve(3) { abort("wide typed reserve") }
+    values.insert(7, makeWide(707))
+    let removed = values.remove(7)
+    expectWide(removed, 707)
+    let drained = values.drain()
+    if values.length() != 0 or drained.length() != 33 { abort("wide drain lengths") }
+    values.push(makeWide(909))
+    expectWide(values[0], 909)
+    index = 0
+    while index < drained.length() {
+        expectWide(drained[index], index)
+        index = index + 1
+    }
+    let preallocated = Array<WideValue>(19)
+    preallocated.push(makeWide(1919))
+    expectWide(preallocated[0], 1919)
+    let literal = [makeWide(11), makeWide(22)]
+    expectWide(literal[0], 11)
+    expectWide(literal[1], 22)
+    let zeros = Array<WideValue>.withLength(9)
+    let zero = zeros[8]
+    let zeroLanes = zero.lanes
+    if zero.tag != 0 or zeroLanes.reduce_add() != 0 { abort("wide zero initialization") }
+    let fillSource = makeWide(515)
+    let filled = Array<WideValue>(17, fillSource)
+    if filled.length() != 17 { abort("wide fill length") }
+    expectWide(filled[0], 515)
+    expectWide(filled[16], 515)
+    expectWide(fillSource, 515)
+    let emptyFill = Array<WideValue>(0, makeWide(616))
+    if emptyFill.length() != 0 { abort("zero-count filled array") }
+    let box = WideBox{selected: makeWide(717), records: Array<WideValue>()}
+    expectWide(box.selected, 717)
+    box.records.push(makeWide(818))
+    expectWide(box.records[0], 818)
+    let some: WideValue? = Some(makeWide(919))
+    let none: WideValue? = null
+    if some == null or none != null { abort("wide Option tags") }
+    if some != null { expectWide(some, 919) }
+}
+fun main() r: Int {
+    let baseline = alignedBytes()
+    var iteration = 0
+    while iteration < 20 {
+        exerciseAlignedStorage()
+        if alignedBytes() != baseline { abort("aligned inline storage leaked an allocation") }
+        iteration = iteration + 1
+    }
+    println("PASS: wide inline values preserve aligned storage and ownership")
+    return 0
+}

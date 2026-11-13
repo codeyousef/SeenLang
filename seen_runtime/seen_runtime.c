@@ -4525,6 +4525,21 @@ SeenArray* seen_arr_new_typed_zero(int64_t size, int64_t alignment, int64_t coun
     arr->len = count;
     return arr;
 }
+SeenArray* seen_arr_new_typed_filled(int64_t size, int64_t alignment,
+    int64_t count, const void* value, void (*retain_element)(int64_t)) {
+    if (count < 0 || size <= 0 || count > INT64_MAX / size || !value)
+        seen_oom_abort("typed Array fill layout", count);
+    SeenArray* arr = seen_arr_new_typed_ptr(size, alignment);
+    /* Finish all fallible storage operations before acquiring payload counts. */
+    seen_arr_reserve_typed(arr, count, alignment);
+    for (int64_t i = 0; i < count; ++i) {
+        unsigned char* slot = (unsigned char*)arr->data + i * size;
+        memcpy(slot, value, (size_t)size);
+        if (retain_element) retain_element((int64_t)(intptr_t)slot);
+    }
+    arr->len = count;
+    return arr;
+}
 void seen_arr_insert_typed(SeenArray* arr, int64_t index, const void* value,
     int64_t size, int64_t alignment) {
     if (!arr || !value || size != arr->element_size) abort();

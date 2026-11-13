@@ -396,6 +396,8 @@ SeenArray* seen_arr_new_ptr_ptr(void);
 SeenArray* seen_arr_new_with_size_ptr(int64_t element_size);
 SeenArray* seen_arr_new_typed_ptr(int64_t element_size, int64_t alignment);
 SeenArray* seen_arr_new_typed_zero(int64_t size, int64_t alignment, int64_t count);
+SeenArray* seen_arr_new_typed_filled(int64_t size, int64_t alignment,
+    int64_t count, const void* value, void (*retain_element)(int64_t));
 int64_t seen_arr_try_reserve_typed(SeenArray* arr, int64_t additional, int64_t alignment);
 void seen_arr_reserve_typed(SeenArray* arr, int64_t additional, int64_t alignment);
 void seen_arr_insert_typed(SeenArray* arr, int64_t index, const void* value,
