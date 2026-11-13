@@ -1,12 +1,7 @@
-/// Pure generic spelling substitution shared by field and method lookup.
+/// Structural generic substitution shared by field and method lookup.
 import codegen.ir_string_collect.{trimSpacesImpl}
 import codegen.ir_generic_aggregate.{genericAggregateClassParameterNameImpl}
-
-fun genericTypeIdentifierByteImpl(value: Int) r: Bool {
-    return (value >= 48 and value <= 57) or
-        (value >= 65 and value <= 90) or
-        (value >= 97 and value <= 122) or value == 95
-}
+import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute}
 
 fun genericTypeArgumentsImpl(receiverType: String) r: Array<String> {
     let arguments = Array<String>()
@@ -41,36 +36,6 @@ fun genericTypeArgumentsImpl(receiverType: String) r: Array<String> {
     return arguments
 }
 
-fun replaceGenericTypeIdentifierImpl(source: String, identifier: String,
-    replacement: String) r: String {
-
-    if source == "" or identifier == "" or replacement == "" {
-        return source
-    }
-    var output = ""
-    var copied = 0
-    var i = 0
-    while i + identifier.length() <= source.length() {
-        var matched = source.substring(i, i + identifier.length()) ==
-            identifier
-        if matched and i > 0 {
-            matched = not genericTypeIdentifierByteImpl(source.byteAt(i - 1))
-        }
-        if matched and i + identifier.length() < source.length() {
-            matched = not genericTypeIdentifierByteImpl(
-                source.byteAt(i + identifier.length()))
-        }
-        if matched {
-            output = output + source.substring(copied, i) + replacement
-            i = i + identifier.length()
-            copied = i
-        } else {
-            i = i + 1
-        }
-    }
-    return output + source.substring(copied, source.length())
-}
-
 fun genericParameterNameImpl(baseType: String, index: Int,
     count: Int) r: String {
 
@@ -99,23 +64,27 @@ fun genericParameterNameImpl(baseType: String, index: Int,
 fun specializeGenericTypeImpl(receiverType: String,
     baseType: String, declaredReturnType: String) r: String {
 
-    let arguments = genericTypeArgumentsImpl(receiverType)
-    if arguments.length() == 0 { return declaredReturnType }
-    var result = declaredReturnType
-    // Keep a qualified receiver or an import alias intact until the
-    // declaration registry has resolved it in the current module's scope.
-    var declaration = baseType
-    let opening = receiverType.indexOf("<", 0)
-    if opening >= 0 {
-        declaration = trimSpacesImpl(receiverType.substring(0, opening))
+    let receiver = parseTypeRef(receiverType, 0, 0, "")
+    if not receiver.valid or receiver.arguments.length() == 0 {
+        return declaredReturnType
     }
+    let declared = parseTypeRef(declaredReturnType, 0, 0, "")
+    if not declared.valid { return declaredReturnType }
+    let names = Array<String>()
+    let values = Array<TypeRef>()
     var i = 0
-    while i < arguments.length() {
-        result = replaceGenericTypeIdentifierImpl(result,
-            genericParameterNameImpl(declaration, i, arguments.length()),
-            arguments[i])
+    while i < receiver.arguments.length() {
+        // Resolve the original receiver spelling in its lexical scope; an
+        // alias or qualified declaration must keep the right parameter names.
+        let name = genericParameterNameImpl(receiver.base, i,
+            receiver.arguments.length())
+        if name != "" {
+            names.push(name)
+            values.push(receiver.arguments[i])
+        }
         i = i + 1
     }
-    return result
+    // Substitute the original tree once. Qualified nominal names are whole
+    // bases, and inserted arguments are never revisited as parameter names.
+    return typeRefSubstitute(declared, names, values).canonicalIdentity()
 }
-
