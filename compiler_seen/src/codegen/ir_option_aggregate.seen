@@ -128,7 +128,12 @@ fun emitOptionIntoSomeImpl(output: StringBuilder, regBox: Array<Int>,
     let invalid = getNextRegFn(regBox)
     output.append("  " + invalid + " = call i64 @Option_unwrap(ptr " + header + ")\n  unreachable\n" + live + ":\n")
     let slot = getNextRegFn(regBox)
-    output.append("  " + slot + " = getelementptr i8, ptr " + header + ", i64 8\n")
+    // The direct Bool constructor uses { i1, i1 }, whose payload starts
+    // at byte one. All wider scalar/handle payloads start at byte eight.
+    var payloadOffset = 8
+    if not boxedPayload and payloadLlvmType == "i1" { payloadOffset = 1 }
+    output.append("  " + slot + " = getelementptr i8, ptr " + header +
+        ", i64 " + payloadOffset.toString() + "\n")
     var value: String = ""
     if boxedPayload {
         let word = getNextRegFn(regBox)
@@ -153,6 +158,8 @@ fun emitOptionIntoSomeImpl(output: StringBuilder, regBox: Array<Int>,
     output.append("  store i1 false, ptr " + header + "\n")
     if payloadLlvmType == "%SeenString" {
         output.append("  store %SeenString zeroinitializer, ptr " + slot + "\n")
+    } else if not boxedPayload and payloadLlvmType == "i1" {
+        output.append("  store i1 false, ptr " + slot + "\n")
     } else {
         output.append("  store i64 0, ptr " + slot + "\n")
     }
