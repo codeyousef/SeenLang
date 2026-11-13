@@ -1,3 +1,5 @@
+import typechecker.type_ref.{parseTypeRef}
+import typechecker.semantic_registry.{semanticClassHasInheritance}
 import typechecker.local_types.{localArgumentIsReadOnly}
 import typechecker.ownership_rules.{initializerArmCount, initializerArmAt, initializerArmDiverges}
 import typechecker.ownership_rules.{ownershipConsumingNullablePayload}
@@ -66,6 +68,7 @@ import typechecker.local_types.{localPatternBindingName}
 
 // Move states of every binding at one program point.
 class OwnSnapshot {
+    var actualTypes: Array<String>
     var states: Array<Int>
     var lines: Array<Int>
     var columns: Array<Int>
@@ -75,6 +78,7 @@ class OwnSnapshot {
 
     static fun new() r: OwnSnapshot {
         return OwnSnapshot{
+            actualTypes: Array<String>(),
             states: Array<Int>(),
             lines: Array<Int>(),
             columns: Array<Int>(),
@@ -111,6 +115,9 @@ class OwnChecker {
     // For a `var` bound to a place (`var values = this.values`): the place it
     // borrows, written as a normalised path; "" for any other binding.
     var borrowSources: Array<String>
+    // Exact allocation type when proved; empty for erased call/parameter
+    // results or a control-flow join of distinct possible concrete objects.
+    var actualTypes: Array<String>
     // Set by ownInitializer for the binding being declared.
     var pendingSource: String
     // 1 while evaluating the receiver of a field read or of a method that
@@ -165,6 +172,7 @@ class OwnChecker {
             moveReasons: Array<Int>(),
             movedFields: Array<String>(),
             borrowSources: Array<String>(),
+            actualTypes: Array<String>(),
             pendingSource: "",
             projecting: 0,
             dead: 0,
@@ -396,8 +404,80 @@ fun ownTypeHasUserDrop(c: OwnChecker, identity: String) r: Bool {
     if semanticIsBuiltinType(base) or semanticBuiltinGenericArity(base) >= 0 {
         return false
     }
-    if c.env.findCanonical(base + ".drop") >= 0 { return true }
+    if c.env.registry.instanceMethodIndex(base, "drop") >= 0 { return true }
     return c.env.registry.hasDecorator(base, "c_resource")
+}
+
+// Casts and local owner moves preserve physical allocation provenance. A
+// function's nominal return type alone is never an exact-allocation proof.
+fun ownActualAllocationType(c: OwnChecker, expression: ParserExpressionNode,
+    depth: Int) r: String {
+    if depth > 64 { return "" }
+    if expression.kind == "Cast" and expression.operands.length() > 0 {
+        return ownActualAllocationType(c, expression.operands[0], depth + 1)
+    }
+    if expression.kind == "VarExpr" or expression.kind == "Variable" {
+        let index = c.env.lookupIndex(ownExpressionName(expression))
+        if index >= 0 and index < c.actualTypes.length() { return c.actualTypes[index] }
+        return ""
+    }
+    if expression.kind == "StructLiteral" { return localTypeOfExpression(c.env, expression) }
+    if expression.kind == "Call" and c.env.lookupIndex(expression.callee) < 0 {
+        let declaration = c.env.lookupName(expression.callee)
+        if declaration >= 0 and c.env.registry.kinds[declaration] == "Class" {
+            return localTypeOfExpression(c.env, expression)
+        }
+    }
+    return ""
+}
+
+// An erased base owner may dispatch a descendant's user destructor. Follow
+// exact declared parent edges; same-name classes in another module cannot
+// contribute a destructor to this hierarchy.
+fun ownUnknownAllocationHasUserDrop(c: OwnChecker, identity: String) r: Bool {
+    let base = localTypeBaseName(localStripNullable(identity))
+    if ownTypeHasUserDrop(c, base) { return true }
+    let registry = c.env.registry
+    if not semanticClassHasInheritance(registry, base) { return false }
+    var candidate = 0
+    while candidate < registry.canonicalNames.length() {
+        if registry.kinds[candidate] == "Class" and ownTypeHasUserDrop(c, registry.canonicalNames[candidate]) {
+            var owner = registry.canonicalNames[candidate]
+            var depth = 0
+            while owner != "" and depth <= registry.canonicalNames.length() {
+                if owner == base { return true }
+                var parent = ""
+                var field = 0
+                while field < registry.lifecycleFieldOwners.length() {
+                    if registry.lifecycleFieldOwners[field] == owner and registry.lifecycleFieldNames[field] == "@parent" {
+                        let reference = parseTypeRef(registry.lifecycleFieldTypeNames[field], 0, 0, "")
+                        if reference.valid and reference.kind == "named" {
+                            var index = registry.findCanonical(reference.base)
+                            if index < 0 { index = registry.lookupIndex(registry.lifecycleFieldModules[field], reference.base) }
+                            if index >= 0 and registry.kinds[index] == "Class" { parent = registry.canonicalNames[index] }
+                        }
+                        break
+                    }
+                    field = field + 1
+                }
+                owner = parent
+                depth = depth + 1
+            }
+        }
+        candidate = candidate + 1
+    }
+    return false
+}
+fun ownReceiverHasUserDrop(c: OwnChecker, node: ParserExpressionNode,
+    receiverIdentity: String) r: Bool {
+    var actual = ""
+    if node.operands.length() > 0 { actual = ownActualAllocationType(c, node.operands[0], 0) }
+    else {
+        let index = c.env.lookupIndex(node.literalValue)
+        if index >= 0 and index < c.actualTypes.length() { actual = c.actualTypes[index] }
+    }
+    if actual != "" { return ownTypeHasUserDrop(c, actual) }
+    return ownUnknownAllocationHasUserDrop(c, receiverIdentity)
 }
 
 // ---- Binding scopes and states ----
@@ -414,6 +494,7 @@ fun ownDefine(c: OwnChecker, name: String, identity: String, kind: Int,
     c.moveReasons.push(0)
     c.movedFields.push("")
     c.borrowSources.push("")
+    c.actualTypes.push("")
 }
 
 fun ownBeginScope(c: OwnChecker) r: Void {
@@ -434,6 +515,7 @@ fun ownEndScope(c: OwnChecker) r: Void {
         c.moveReasons.pop()
         c.movedFields.pop()
         c.borrowSources.pop()
+        c.actualTypes.pop()
     }
 }
 
@@ -446,6 +528,7 @@ fun ownSnapshot(c: OwnChecker) r: OwnSnapshot {
         snapshot.columns.push(c.moveColumns[i])
         snapshot.reasons.push(c.moveReasons[i])
         snapshot.fields.push(c.movedFields[i])
+        snapshot.actualTypes.push(c.actualTypes[i])
         i = i + 1
     }
     snapshot.dead = c.dead
@@ -460,6 +543,7 @@ fun ownRestore(c: OwnChecker, snapshot: OwnSnapshot) r: Void {
         c.moveColumns[i] = snapshot.columns[i]
         c.moveReasons[i] = snapshot.reasons[i]
         c.movedFields[i] = snapshot.fields[i]
+        c.actualTypes[i] = snapshot.actualTypes[i]
         i = i + 1
     }
     c.dead = snapshot.dead
@@ -474,6 +558,7 @@ fun ownJoin(c: OwnChecker, other: OwnSnapshot) r: Void {
     }
     var i = 0
     while i < c.states.length() and i < other.states.length() {
+        if c.actualTypes[i] != other.actualTypes[i] { c.actualTypes[i] = "" }
         let mine = c.states[i]
         let theirs = other.states[i]
         if (mine == 0 or mine == 4) and (theirs == 0 or theirs == 4) {
@@ -532,6 +617,9 @@ fun ownLoopHead(entry: OwnSnapshot, back: OwnSnapshot) r: OwnSnapshot {
         head.columns.push(column)
         head.reasons.push(reason)
         head.fields.push(fields)
+        var actual = entry.actualTypes[i]
+        if back.dead == 0 and i < back.actualTypes.length() and back.actualTypes[i] != actual { actual = "" }
+        head.actualTypes.push(actual)
         i = i + 1
     }
     return head
@@ -544,6 +632,7 @@ fun ownSnapshotsEqual(left: OwnSnapshot, right: OwnSnapshot) r: Bool {
     while i < left.states.length() {
         if left.states[i] != right.states[i] { return false }
         if left.fields[i] != right.fields[i] { return false }
+        if left.actualTypes[i] != right.actualTypes[i] { return false }
         i = i + 1
     }
     return true
@@ -797,7 +886,7 @@ fun ownPathHasUserDrop(c: OwnChecker, expression: ParserExpressionNode)
         // it releases them. Anywhere else a partial move out of a class
         // with a user-written destructor would leave the destructor running
         // on a value with missing fields.
-        if ownTypeHasUserDrop(c, receiverIdentity) and
+        if ownReceiverHasUserDrop(c, node, receiverIdentity) and
             not (ownInsideDestructorOf(c, receiverIdentity) and
                 ownFieldReceiverIsThis(node)) { return true }
         if node.literalValue == "" and node.operands.length() > 0 {
@@ -1918,6 +2007,8 @@ fun ownRead(c: OwnChecker, expression: ParserExpressionNode) r: Void {
     if kind == "Assignment" {
         let target = expression.variableName
         let targetIndex = c.env.lookupIndex(target)
+        var assignedActual = ""
+        if expression.operands.length() > 0 { assignedActual = ownActualAllocationType(c, expression.operands[0], 0) }
         if expression.operands.length() > 0 and targetIndex < 0 {
             var targetPath = target
             if ownRootClass(c, target) == 2 { targetPath = "this." + target }
@@ -1955,6 +2046,7 @@ fun ownRead(c: OwnChecker, expression: ParserExpressionNode) r: Void {
             // Assignment gives the owner a new value.
             c.states[targetIndex] = 0
             c.movedFields[targetIndex] = ""
+            c.actualTypes[targetIndex] = assignedActual
         }
         return
     }
@@ -2405,6 +2497,7 @@ fun ownLetStatementBody(c: OwnChecker, statement: StatementNode,
         ownDefine(c, name, identity, 0, 5)
         return
     }
+    let actualType = if hasInitializer { ownActualAllocationType(c, initializer, 0) } else { "" }
     var kind = 0
     c.pendingSource = ""
     let headerView = hasInitializer and ownOwnsNullableViewHeader(c, initializer)
@@ -2423,6 +2516,7 @@ fun ownLetStatementBody(c: OwnChecker, statement: StatementNode,
     }
     ownDefine(c, name, identity, kind, 0)
     if headerView { c.borrowSources[c.borrowSources.length() - 1] = "@nullable_header" }
+    c.actualTypes[c.actualTypes.length() - 1] = actualType
     // `var x = place` binds a rebindable borrow of the place (design O5
     // refined): it may be read, mutated through and written back.
     if kind == 2 and c.pendingSource != "" {
@@ -2643,6 +2737,7 @@ fun ownFunction(c: OwnChecker, function: FunctionNode,
         c.moveReasons.pop()
         c.movedFields.pop()
         c.borrowSources.pop()
+        c.actualTypes.pop()
     }
     while c.breakDepths.length() > 0 {
         c.breakDepths.pop()
