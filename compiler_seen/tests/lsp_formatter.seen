@@ -1,3 +1,5 @@
+import lsp.types.{LspPosition_new, Range_new, Diagnostic_new,
+    CompletionItem_new, InitializeResult_new}
 import lsp.formatter.{formatSeenText, formatSeenTextWithLanguage,
     formatSeenTextWithLanguageOptions, formatSeenDocumentEdits,
     formatSeenDocumentEditsWithLanguageOptions, formatterIndentFromToml,
@@ -67,6 +69,26 @@ fun formatterSerializedEditValid(text: String) r: Bool {
 }
 
 fun main() r: Int {
+    // Complete factories must preserve nested owned fields and protocol defaults.
+    let positionStart = LspPosition_new(3, 4)
+    let positionEnd = LspPosition_new(5, 9)
+    let diagnostic = Diagnostic_new(Range_new(positionStart, positionEnd), 2, "construction")
+    if diagnostic.range.start.line != 3 or diagnostic.range.start.character != 4 or
+        diagnostic.range.end.line != 5 or diagnostic.range.end.character != 9 or
+        diagnostic.severity != 2 or diagnostic.message != "construction" or
+        diagnostic.code != "" or diagnostic.source != "seen" {
+        abort("complete protocol construction lost owned fields or scalar defaults")
+    }
+    let completion = CompletionItem_new("symbol", 6)
+    if completion.label != "symbol" or completion.kind != 6 or completion.detail != "" or
+        completion.documentation != "" or completion.insertText != "" or completion.insertTextFormat != 1 {
+        abort("complete completion-item construction changed protocol defaults")
+    }
+    let initialized = InitializeResult_new()
+    if initialized.serverInfo.name != "Seen Language Server" or initialized.serverInfo.version != "0.23.0" {
+        abort("nested server-info construction lost identity")
+    }
+
     let source = "import zeta.mod\r\n" +
         "import alpha.mod\r\n" +
         "fun main()r:Int{\r\n" +
