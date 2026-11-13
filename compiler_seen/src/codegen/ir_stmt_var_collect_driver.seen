@@ -14,7 +14,7 @@ import codegen.ir_local_type_leaf_driver.{findVarTypeState}
 import codegen.ir_autofree_state.{dropBindCurrentModuleState, dropFieldPathRoot, dropCollectPlaceFieldNamesState}
 import codegen.ir_path_expr.{buildChainedPathExprImpl}
 import codegen.ir_drop_glue.{dropOwnedInlineType, dropScopedClassOwnerType, dropScopedClassInlineType, dropInlineUserCleanupType, dropInlineUserCleanupLayoutsPresent, dropInlineValueType, dropInlinePlaceFieldTypes, dropGlueActive, dropStringSlotLimit}
-import codegen.ir_stmt_decl.{reserveInlinePlaceFlagKeyImpl, reserveInlinePlaceFlagSlotImpl, reserveInlineOwnedTempTypeImpl, shouldInferDeclarationInitializerTypeImpl, resolveDeclarationBaseTypeImpl, resolveLetStatementTypeImpl, classifyCollectedStatementKindImpl, shouldTraceCollectedDeclarationTypeImpl, resolveCollectedForInElementTypeImpl, buildForInPrivateSlotNameImpl}
+import codegen.ir_stmt_decl.{inlineOwnedTempSlotNameImpl, reserveInlinePlaceFlagKeyImpl, reserveInlinePlaceFlagSlotImpl, reserveInlineOwnedTempTypeImpl, shouldInferDeclarationInitializerTypeImpl, resolveDeclarationBaseTypeImpl, resolveLetStatementTypeImpl, classifyCollectedStatementKindImpl, shouldTraceCollectedDeclarationTypeImpl, resolveCollectedForInElementTypeImpl, buildForInPrivateSlotNameImpl}
 import codegen.ir_string_collect.{getBaseTypeNameImpl}
 
 fun inferDeclarationInitializerTypeState(expr: ParserExpressionNode,
@@ -344,10 +344,29 @@ fun reserveInlineOwnedExprTempsWithRowsState(expr: ParserExpressionNode,
         expr.kind != "IfExpression" { return }
     let typeName = inferExpressionTypeState(expr, varNames, varTypes,
         stringConstants)
-    if not isInlineDataStructState(typeName) { return }
-    if not dropInlineUserCleanupType(typeName) { return }
+    reserveInlineOwnedTypeTempsState(typeName, 0)
+}
+
+// Generated field-default calls are not children of the source expression.
+// Their concrete inline results still need entry/frame storage in this caller.
+// Dedup before traversal bounds repeated fields to one reservation per type.
+fun reserveInlineOwnedTypeTempsState(typeName: String, depth: Int) r: Void {
+    if not isInlineDataStructState(typeName) or not dropInlineUserCleanupType(typeName) { return }
+    if depth >= 64 { abort("error[E_VALUE_LAYOUT]: inline constructor field nesting limit") }
+    let key = inlineOwnedTempSlotNameImpl(typeName, 0)
+    var index = 0
+    while index < getPreAllocatedVarsWithGlobalStateImpl().length() {
+        if getPreAllocatedVarsWithGlobalStateImpl()[index] == key { return }
+        index = index + 1
+    }
     reserveInlineOwnedTempTypeImpl(getPreAllocatedVarsWithGlobalStateImpl(),
         getPreAllocatedTypesWithGlobalStateImpl(), typeName, dropStringSlotLimit())
+    let fields = dropInlinePlaceFieldTypes(typeName)
+    index = 0
+    while index < fields.length() {
+        reserveInlineOwnedTypeTempsState(fields[index], depth + 1)
+        index = index + 1
+    }
 }
 
 // Only an explicit field-free site opens heap edges in the flag schema.

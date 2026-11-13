@@ -6,25 +6,25 @@ import parser.real_parser.{getUiCallArgName, clearUiCallArgNames}
 import str.string.{StringBuilder}
 import codegen.ir_call_constructors.{emitArrayBulkInitImpl, emitArrayPreallocImpl, emitArrayInlineImpl, emitSmallVecConstructorImpl, isArrayConstructorNameImpl, resolveArrayConstructorElementTypeImpl, resolveArrayConstructorElementSizeImpl, isSmallVecConstructorNameImpl, isCollectionConstructorNameImpl, emitCollectionConstructorImpl}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl, isReprCConstructorTypeWithFeatureStateImpl}
-import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalStructSizesImpl, getGlobalStructLayoutsImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, narrowPayloadTypeImpl}
+import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalStructSizesImpl, getGlobalStructLayoutsImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, narrowPayloadTypeImpl, getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl}
 import codegen.ir_codegen_state.{getSharedCodegenState}
-import codegen.ir_codegen_type_state.{isImmutableValueTypeState, closedInlineDataNamesState, mapTypeState, isClassTypeState, isDataTypeState, getDataTypeSizeState}
+import codegen.ir_codegen_type_state.{isImmutableValueTypeState, closedInlineDataNamesState, mapTypeState, isClassTypeState, isInlineDataStructState, isDataTypeState, getDataTypeSizeState}
 import codegen.ir_constructor_call_plan.{planArrayConstructorCallImpl, shouldEmitSmallVecConstructorImpl, shouldEmitCollectionConstructorImpl, shouldReadFirstConstructorArgImpl}
 import codegen.ir_constructor_call_plan.{shouldEmitReprCZeroInitializerImpl, shouldEmitHeapClassConstructorImpl}
 import codegen.ir_constructor_field_plan.{planNextConstructorFieldTypeImpl, planConstructorFieldStoreImpl}
 import codegen.ir_constructor_field_emit.{emitPreparedReprCConstructorImpl, emitPreparedClassConstructorFieldStoreImpl}
-import codegen.ir_autofree_state.{dropBindCurrentModuleState, dropUsesMemberwiseCopyState, dropEnsureValueFieldsState}
-import codegen.ir_drop_glue.{dropInlineStorageHasReferences, dropValueFieldsSymbol}
+import codegen.ir_autofree_state.{dropOwnsInlineDataState, dropStringTakeValueState, dropMoveOutOfExprCtxState, dropBindCurrentModuleState, dropUsesMemberwiseCopyState, dropEnsureValueFieldsState}
+import codegen.ir_drop_glue.{dropGlueActive, dropStringClaimTemp, dropValueAliasGroupTemp, dropInlineStorageHasReferences, dropValueFieldsSymbol}
 import codegen.ir_class_constructor_gen.{emitClassHeapAllocationImpl, emitClassArrayFieldInitializersImpl, emitClassArrayFieldInitializersFromImpl, resolveClassConstructorFieldOffsetImpl}
 import codegen.ir_function_state.{currentFunctionAlignToImpl}
-import codegen.ir_assignment_coerce.{coerceOptionStoreValueCoreImpl}
-import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
+import codegen.ir_assignment_coerce.{coerceOptionStoreValueCoreImpl, prepareOwnedValueStoreCoreImpl, parkOwnedValueArgumentCoreImpl, commitOwnedValueArgumentCoreImpl, parkOrdinaryCallArgumentCoreImpl, commitOrdinaryCallArgumentCoreImpl, parkStringCallArgumentCoreImpl}
+import codegen.ir_lowering_context.{CodegenLoweringContext, lowerOwningExpression, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl, emitTypedArrayAllocationImpl, emitLlvmTypeAlignmentImpl, emitLlvmTypeSizeImpl, releaseTypedLiteralStorageImpl}
 import codegen.type_registry_core.{findStructReg, getTypeSizeReg}
-import codegen.ir_field_lookup_state.{classFieldDefaultMethodState}
+import codegen.ir_field_lookup_state.{classFieldDefaultMethodState, getSeenFieldTypeState}
 import codegen.ir_field_lookup_state.{beginConstructionFieldRefsState, endConstructionFieldRefsState, recordConstructionFieldRefState}
-import codegen.ir_struct_literal_driver.{makeFieldDefaultCallState}
+import codegen.ir_struct_literal_driver.{makeFieldDefaultCallState, optionFieldBoxTypeState}
 
 fun resolveArrayConstructorElementSizeState(funcName: String,
     elementType: String) r: Int {
@@ -498,15 +498,192 @@ fun tryGenerateHeapClassConstructorCallState(
     return intReg
 }
 
+// Actual Data primary constructors are value producers. Evaluate and park
+// each field before later defaults/arguments can exit, then construct the SSA
+// aggregate. No class allocation or pointer-handle conversion is involved.
+fun tryGenerateInlineDataConstructorCallState(ctx: CodegenLoweringContext,
+    output: StringBuilder, expr: ParserExpressionNode, typeName: String,
+    structIdx: Int) r: String {
+    if not isInlineDataStructState(typeName) { return "" }
+    if structIdx < 0 { abort("error[E_VALUE_LAYOUT]: Data constructor has no registered layout") }
+    dropBindCurrentModuleState()
+    let names = classConstructorUserNamesState(getGlobalStructFieldNamesImpl()[structIdx])
+    let fieldNames = Array<String>()
+    var at = 0
+    while at < names.length() {
+        var end = names.indexOf(",", at)
+        if end < 0 { end = names.length() }
+        fieldNames.push(names.substring(at, end))
+        at = end + 1
+    }
+    // Named source arguments still execute in their written order. Defaults
+    // run afterwards in declaration order and can read already prepared fields.
+    let evaluationFields = Array<Int>()
+    var given = 0
+    while given < expr.arguments.length() {
+        let named = getUiCallArgName(expr, given)
+        var field = given
+        if named != "" {
+            field = 0
+            while field < fieldNames.length() and fieldNames[field] != named { field = field + 1 }
+        }
+        if field >= fieldNames.length() { abort("error[E_VALUE_LAYOUT]: unknown Data constructor field") }
+        evaluationFields.push(field)
+        given = given + 1
+    }
+    appendPositionalFieldDefaultsState(expr, typeName, structIdx)
+    if expr.arguments.length() != fieldNames.length() {
+        abort("error[E_MISSING_FIELD]: Data construction requires every field or its declared default")
+    }
+    var omitted = 0
+    while omitted < expr.arguments.length() {
+        var present = false
+        var row = 0
+        while row < evaluationFields.length() {
+            if evaluationFields[row] == omitted { present = true }
+            row = row + 1
+        }
+        if not present { evaluationFields.push(omitted) }
+        omitted = omitted + 1
+    }
+    let regs = Array<String>()
+    let llvmTypes = Array<String>()
+    let pendingTypes = Array<String>()
+    let pendingRegs = Array<String>()
+    let pendingKinds = Array<Int>()
+    var index = 0
+    while index < expr.arguments.length() {
+        if index >= fieldNames.length() { abort("error[E_VALUE_LAYOUT]: Data constructor exceeds its field layout") }
+        regs.push("zeroinitializer")
+        llvmTypes.push(mapTypeState(getSeenFieldTypeState(typeName, fieldNames[index])))
+        index = index + 1
+    }
+    beginConstructionFieldRefsState()
+    index = 0
+    while index < evaluationFields.length() {
+        let position = evaluationFields[index]
+        let valueExpr = expr.arguments[position]
+        let fieldName = fieldNames[position]
+        let fieldType = getSeenFieldTypeState(typeName, fieldName)
+        let llvmType = mapTypeState(fieldType)
+        if valueExpr.kind == "__seen_skip_field" {
+            abort("error[E_MISSING_FIELD]: Data construction requires an explicit field value or declared default")
+        }
+        var valueType = inferLoweredExpressionType(ctx, valueExpr)
+        let savedArrayType = getPendingArrayLiteralTypeWithGlobalStateImpl()
+        if valueExpr.kind == "ArrayLiteral" and
+            (fieldType.startsWith("Array<") or fieldType.startsWith("List<")) {
+            setPendingArrayLiteralTypeWithGlobalStateImpl(fieldType)
+            valueType = fieldType
+        }
+        var value = lowerOwningExpression(ctx, valueExpr)
+        setPendingArrayLiteralTypeWithGlobalStateImpl(savedArrayType)
+        if isLoweringBlockTerminated(ctx) {
+            endConstructionFieldRefsState()
+            return "0"
+        }
+        var valueKind = valueExpr.kind
+        if isDataTypeState(valueType) and valueExpr.kind == "StructLiteral" {
+            let loaded = getNextRegFn(getFeatureRegBoxImpl())
+            output.append("  " + loaded + " = load " + mapTypeState(valueType) +
+                ", ptr " + value + "\n")
+            dropValueAliasGroupTemp(value, loaded, valueType)
+            releaseTypedLiteralStorageImpl(output, getFeatureRegBoxImpl(), value,
+                getDataTypeSizeState(valueType), mapTypeState(valueType))
+            value = loaded
+            valueKind = "__seen_inline_ssa"
+        }
+        var ownedType = valueType
+        if narrowPayloadTypeImpl(fieldType) != "" and
+            (value == "0" or value == "null" or
+            (narrowPayloadTypeImpl(valueType) == "" and not valueType.startsWith("Option"))) {
+            let boxType = optionFieldBoxTypeState(fieldType, valueType)
+            value = coerceOptionStoreValueCoreImpl(output, getFeatureRegBoxImpl(),
+                boxType, valueType, value, valueKind, getGlobalStructNamesImpl())
+            ownedType = boxType
+        } else {
+            value = coerceConstructorArgForLlvmTargetState(output, llvmType, valueType, value)
+        }
+        var pendingKind = 0
+        var pendingReg: String = ""
+        if dropGlueActive() {
+            if ownedType == "String" and llvmType == "%SeenString" {
+                value = dropStringTakeValueState(output, valueExpr, value)
+                value = parkStringCallArgumentCoreImpl(output, value)
+                pendingReg = value
+                pendingKind = 1
+            } else {
+                if dropUsesMemberwiseCopyState(ownedType) {
+                    value = prepareOwnedValueStoreCoreImpl(output, ownedType, value, false)
+                    value = parkOwnedValueArgumentCoreImpl(output, ownedType, value)
+                    pendingReg = value
+                    pendingKind = 2
+                } else {
+                    if dropOwnsInlineDataState(ownedType) {
+                        value = prepareOwnedValueStoreCoreImpl(output, ownedType, value, false)
+                    }
+                    pendingReg = parkOrdinaryCallArgumentCoreImpl(output, ownedType, value)
+                    if pendingReg != "" {
+                        pendingKind = 3
+                        if dropOwnsInlineDataState(ownedType) { value = pendingReg }
+                        dropMoveOutOfExprCtxState(ctx, output, valueExpr, getSharedCodegenState().varNames)
+                    }
+                }
+            }
+        }
+        recordConstructionFieldRefState(fieldName, value, fieldType)
+        regs[position] = value
+        llvmTypes[position] = llvmType
+        pendingTypes.push(ownedType)
+        pendingRegs.push(pendingReg)
+        pendingKinds.push(pendingKind)
+        index = index + 1
+    }
+    endConstructionFieldRefsState()
+    let llvmType = mapTypeState(typeName)
+    var aggregate: String = "zeroinitializer"
+    index = 0
+    while index < regs.length() {
+        let next = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + next + " = insertvalue " + llvmType + " " +
+            aggregate + ", " + llvmTypes[index] + " " + regs[index] + ", " + index.toString() + "\n")
+        aggregate = next
+        index = index + 1
+    }
+    if not aggregate.startsWith("%") {
+        aggregate = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + aggregate + " = select i1 true, " + llvmType +
+            " zeroinitializer, " + llvmType + " zeroinitializer\n")
+    }
+    index = 0
+    while index < pendingRegs.length() {
+        if pendingKinds[index] == 1 {
+            if pendingRegs[index] != "0" and pendingRegs[index] != "zeroinitializer" and
+                not dropStringClaimTemp(output, pendingRegs[index]) {
+                abort("error[E_VALUE_REFERENCE_TRACKING]: missing Data constructor String field")
+            }
+        }
+        if pendingKinds[index] == 2 {
+            commitOwnedValueArgumentCoreImpl(output, pendingTypes[index], pendingRegs[index])
+        }
+        if pendingKinds[index] == 3 {
+            commitOrdinaryCallArgumentCoreImpl(output, pendingTypes[index], pendingRegs[index])
+        }
+        index = index + 1
+    }
+    return aggregate
+}
+
 fun tryGenerateClassConstructorCallState(
     ctx: CodegenLoweringContext, output: StringBuilder,
     expr: ParserExpressionNode, funcName: String) r: String {
 
-    if not isClassTypeState(funcName) {
-        return ""
-    }
-
     let structIdx = findStructReg(funcName, getGlobalStructNamesImpl())
+    let dataResult = tryGenerateInlineDataConstructorCallState(ctx, output,
+        expr, funcName, structIdx)
+    if dataResult != "" { return dataResult }
+    if not isClassTypeState(funcName) { return "" }
+
     let reprCResult = tryGenerateReprCClassConstructorCallState(ctx,
         output, expr, funcName, structIdx)
     if reprCResult != "" {

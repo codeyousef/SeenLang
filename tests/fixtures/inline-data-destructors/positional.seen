@@ -1,0 +1,100 @@
+extern "C" fun seen_memory_used_bytes() r: Int
+var constructorOrder = 0
+var constructorDrops = 0
+var constructorBodies = 0
+var constructorWeight = 0
+var constructorDefaults = 0
+
+data struct Color(r: Int, g: Int, b: Int = 255)
+data struct ConstructorText(text: String, suffix: String = "-default")
+class ConstructorResource {
+    var number: Int
+    fun drop() { constructorDrops += 1; constructorWeight += this.number }
+}
+data struct ConstructorOwned(item: ConstructorResource, number: Int) {
+    fun drop() { constructorBodies += 1 }
+}
+data struct ConstructorMark(number: Int) {
+    fun drop() { constructorDrops += 1; constructorWeight += this.number }
+}
+fun defaultConstructorMark() r: ConstructorMark {
+    constructorDefaults += 1
+    return ConstructorMark{number: 11}
+}
+data struct ConstructorNested(mark: ConstructorMark = defaultConstructorMark())
+data struct ConstructorPair(mark: ConstructorMark, number: Int)
+data struct ConstructorArray(items: Array<Int>, number: Int)
+fun constructorTick(value: Int) r: Int {
+    constructorOrder = constructorOrder * 10 + value
+    return value
+}
+fun constructorBytes() r: Int {
+    unsafe { return seen_memory_used_bytes() }
+}
+fun interruptedConstructor(fail: Bool) r: Int {
+    let item = ConstructorResource{number: 5}
+    let value = ConstructorOwned(item, if fail { return 7 } else { 42 })
+    return value.number
+}
+fun interruptedInlineConstructor(fail: Bool) r: Int {
+    let value = ConstructorPair(ConstructorMark(0), if fail { return 9 } else { 2 })
+    return value.number
+}
+fun constructorRound() r: Void {
+    constructorOrder = 0
+    let color = Color(constructorTick(1), constructorTick(2))
+    if color.r != 1 or color.g != 2 or color.b != 255 or constructorOrder != 12 {
+        abort("Data positional constructor must preserve defaults and argument order")
+    }
+    constructorOrder = 0
+    let named = Color(g: constructorTick(2), r: constructorTick(1))
+    if named.r != 1 or named.g != 2 or named.b != 255 or constructorOrder != 21 {
+        abort("Data named constructor must evaluate arguments in source order")
+    }
+    let source = "ctor-" + constructorTick(3).toString()
+    if true {
+        let text = ConstructorText(source)
+        let copied = ConstructorText(text.text, text.suffix)
+        if source != "ctor-3" or copied.text != source or copied.suffix != "-default" {
+            abort("Data constructor must acquire String fields without moving Copy sources")
+        }
+    }
+    if true {
+        let items = Array<Int>()
+        items.push(23)
+        let array = ConstructorArray(items, 23)
+        if array.items[0] != array.number { abort("Data constructor must move an Array into inline storage") }
+    }
+    let beforeDrops = constructorDrops
+    let beforeBodies = constructorBodies
+    let beforeWeight = constructorWeight
+    let beforeDefaults = constructorDefaults
+    if interruptedConstructor(true) != 7 or interruptedConstructor(false) != 42 {
+        abort("Data constructor argument return changed control flow")
+    }
+    if constructorDrops != beforeDrops + 2 or constructorWeight != beforeWeight + 10 or
+        constructorBodies != beforeBodies + 1 {
+        abort("partial Data construction must release acquired fields without invoking its destructor")
+    }
+    if interruptedInlineConstructor(true) != 9 or interruptedInlineConstructor(false) != 2 {
+        abort("nested all-zero Data argument lost its initialized lifetime")
+    }
+    if true {
+        let nested = ConstructorNested()
+        if nested.mark.number != 11 { abort("nested default Data payload was lost") }
+    }
+    if constructorDrops != beforeDrops + 5 or constructorWeight != beforeWeight + 21 or
+        constructorDefaults != beforeDefaults + 1 {
+        abort("generated Data defaults require initialized typed cleanup storage")
+    }
+}
+fun main() r: Int {
+    constructorRound()
+    let baseline = constructorBytes()
+    var round = 0
+    while round < 50 { constructorRound(); round += 1 }
+    if constructorBytes() != baseline { abort("positional Data constructor leaked a field or materialization") }
+    println("PASS: positional Data constructors preserve defaults ownership rollback and exact counts")
+    return 0
+}
+main()

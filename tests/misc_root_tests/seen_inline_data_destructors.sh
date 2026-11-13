@@ -27,8 +27,14 @@ if run_compiler check "$invalid" >"$TMP_DIR/region-invalid.log" 2>&1; then
     exit 1
 fi
 grep -Fq 'error[E_REGION_DROP_TYPE]' "$TMP_DIR/region-invalid.log"
+invalid="$ROOT/tests/fixtures/inline-data-destructors/positional-reuse-invalid.seen"
+if run_compiler check "$invalid" >"$TMP_DIR/positional-reuse-invalid.log" 2>&1; then
+    echo 'FAIL: positional Data construction copied a move-only Array owner' >&2
+    exit 1
+fi
+grep -Fq 'error[E_OWNERSHIP_USE_AFTER_MOVE]' "$TMP_DIR/positional-reuse-invalid.log"
 for profile in fast release undefined address; do
-    for fixture in lifecycle overwrite heap-paths destructor-heap-order closure drain; do
+    for fixture in lifecycle overwrite heap-paths destructor-heap-order closure drain positional; do
         compile_case "$profile" "$fixture" "$ROOT/tests/fixtures/inline-data-destructors/$fixture.seen"
         case "$fixture" in
             lifecycle) expected='PASS: inline Data lifecycle preserves zero moves returns and exact counts' ;;
@@ -37,8 +43,16 @@ for profile in fast release undefined address; do
             destructor-heap-order) expected='PASS: destructor heap paths preserve exact cleanup order' ;;
             closure) expected='PASS: closure entry spills and exit cleanup preserve inline destructors' ;;
             drain) expected='PASS: inline destructor drains clean suffixes on break return continue cancel resume' ;;
+            positional) expected='PASS: positional Data constructors preserve defaults ownership rollback and exact counts' ;;
         esac
         grep -Fxq "$expected" "$TMP_DIR/$fixture-$profile.log"
+        if [ "$fixture" = positional ]; then
+            rg -q 'insertvalue %"?Color"? ' "$TMP_DIR/$fixture-$profile-ir"
+            if rg -n '(call|declare)[^\n]*@"?Color"?\(' "$TMP_DIR/$fixture-$profile-ir"; then
+                echo 'FAIL: Data constructor escaped to an undefined external Color function' >&2
+                exit 1
+            fi
+        fi
     done
 done
 echo 'PASS: inline Data destructor ownership contract'
