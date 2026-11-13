@@ -812,6 +812,18 @@ fun localFieldTypeUncached(env: LocalTypeEnv, receiverIdentity: String,
         owner = localParentOwner(env, owner)
         depth = depth + 1
     }
+    // Nullable payload fields keep their usual smart-cast lookup. If the
+    // payload has no such field, explicit Option storage (value/hasValue)
+    // still belongs to the real declared wrapper, including generic types.
+    let wrapper = parseTypeRef(localLinkDeref(receiverIdentity), 0, 0, "")
+    if wrapper.valid and (wrapper.base == "Option" or
+        wrapper.base == "Optional") and wrapper.arguments.length() == 1 {
+        let declared = localDeclaredClassFor(env, wrapper.base)
+        if declared != "" and declared != wrapper.base {
+            return localFieldTypeUncached(env, declared + "<" +
+                wrapper.arguments[0].canonicalIdentity() + ">", fieldName)
+        }
+    }
     return ""
 }
 
@@ -1206,10 +1218,10 @@ fun localBuiltinMethodTypeUncached(env: LocalTypeEnv,
         if methodName == "isOk" or methodName == "isOkay" or
             methodName == "isErr" { return "Bool" }
         if methodName == "unwrap" or methodName == "expect" or
-            methodName == "unwrapOr" {
+            methodName == "unwrapOr" or methodName == "intoOk" {
             return typeRef.arguments[0].canonical()
         }
-        if methodName == "unwrapErr" {
+        if methodName == "unwrapErr" or methodName == "intoErr" {
             return typeRef.arguments[1].canonical()
         }
         return ""
