@@ -23,6 +23,8 @@ import typechecker.borrow_checker.{bcDeclaredExpressionIdentity}
 //       the slot: moving out of a place is the checker's error); fallback
 //       is the callee convention used when the callee has no summary
 //   R <function> <root slots, comma separated> <reason>
+//       f:<callee>|<written result>|<caller slots separated by ;> is a
+//       conditional returned-call proof; ? marks an unrooted temporary.
 //       every return path returns a projection rooted in these slots: the
 //       result is inferred `borrow` when they all stay borrow or ref (E5)
 //   A <function> <slot> <callee result chain> <reason>
@@ -1249,6 +1251,37 @@ fun cwNullablePayloadPlace(w: ConventionWalk,
     return ""
 }
 
+// Conditional returned-call provenance. The final word is solved after every
+// module contributes its result rows. Keep canonical callee identity and map
+// actual resource inputs to this callable's slots; do not call them globals.
+// Packet separators are not valid declaration/slot characters, and commas
+// remain reserved for independent R roots.
+fun cwForwardedReturnPlace(w: ConventionWalk, place: String) r: String {
+    if place.startsWith("@") { return bcRootOf(place) }
+    if place == "" { return "?" }
+    let entry = cwDerivedEntry(w, bcRootOf(place))
+    if entry < 0 { return "?" }
+    return w.slotIndices[w.dSlots[entry]].toString()
+}
+
+fun cwForwardedReturnInputs(w: ConventionWalk, value: ParserExpressionNode,
+    callee: BorrowCallee) r: String {
+    var roots = ""
+    if bcCallHasReceiver(w.bc, value) {
+        roots = cwForwardedReturnPlace(w, bcReceiverPlace(w.bc, value))
+    }
+    var a = 0
+    while a < value.arguments.length() {
+        let argument = value.arguments[a]
+        if bcTypeCopy(w.bc, bcTypeOf(w.bc, argument)) != 1 {
+            if roots != "" { roots = roots + ";" }
+            roots = roots + cwForwardedReturnPlace(w, bcPlace(w.bc, argument))
+        }
+        a = a + 1
+    }
+    return "f:" + callee.canonical + "|" + callee.declaredResult + "|" + roots
+}
+
 // Record one return path for result inference.
 fun cwNoteReturn(w: ConventionWalk, value: ParserExpressionNode) r: Void {
     w.returnCount = w.returnCount + 1
@@ -1308,8 +1341,8 @@ fun cwNoteReturn(w: ConventionWalk, value: ParserExpressionNode) r: Void {
         let resolved = bcResolveCall(w.bc, returned)
         if resolved.canonical != "" {
             w.resultCandidate = true
-            w.returnRoots = bcListAdd(w.returnRoots, "c:" + resolved.canonical)
-            if w.returnReason == "" { w.returnReason = cwAt(w, "returns a global getter result") }
+            w.returnRoots = bcListAdd(w.returnRoots, cwForwardedReturnInputs(w, returned, resolved))
+            if w.returnReason == "" { w.returnReason = cwAt(w, "forwards a call result") }
             return
         }
     }
@@ -3041,9 +3074,9 @@ fun solveConventionsOnce(summaries: Array<String>, captures: Array<String>) r: V
     solveFootprints(footprintRecords, overrideRecords)
     solveTerminalConventions(terminalRecords)
     solveSnapshotRequirements(snapshotRecords)
-    // Return provenance is a monotone graph: a forwarded getter becomes
-    // borrowed only after its callee has a proved global root. Cycles with
-    // no concrete root never acquire a borrowed-result promise.
+    // Return provenance is a monotone graph: forwarded calls require a
+    // proved borrowed result plus mapped caller roots (or a global-only
+    // callee). Cycles without a concrete root never gain a borrow promise.
     var resultsChanged = true
     while resultsChanged {
         resultsChanged = false
@@ -3053,12 +3086,53 @@ fun solveConventionsOnce(summaries: Array<String>, captures: Array<String>) r: V
             var allBorrow = true
             var onlyGlobals = resultWritten[r] == "" and resultReadOnly[r] == 0
             var anyRef = false
+            var forwardedBorrow = false
             var globals = ""
             var q = 0
             while q < roots.length() {
                 let root = roots[q]
                 if root.startsWith("@") {
                     globals = bcListAdd(globals, root)
+                } else if root.startsWith("f:") {
+                    let split = root.indexOf("|", 2)
+                    var second = -1
+                    if split >= 0 { second = root.indexOf("|", split + 1) }
+                    if split < 0 or second < 0 {
+                        allBorrow = false
+                        onlyGlobals = false
+                    } else {
+                        let callee = root.substring(2, split)
+                        var word = root.substring(split + 1, second)
+                        if word == "" { word = conventionTableWord(callee, -2) }
+                        if word != "borrow" and word != "ref" { allBorrow = false }
+                        if word == "borrow" { forwardedBorrow = true }
+                        if word == "ref" { anyRef = true }
+                        globals = bcListUnion(globals, conventionGlobalResultRoots(callee))
+                        if not conventionResultOnlyGlobals(callee) {
+                            // A global-root subset cannot prove that a callee
+                            // ignores its receiver/parameters. Every mapped
+                            // input must remain borrowable on this path.
+                            onlyGlobals = false
+                            let mapped = root.substring(second + 1, root.length())
+                            if mapped == "" { allBorrow = false }
+                            var start = 0
+                            var end = 0
+                            while end <= mapped.length() {
+                                if end == mapped.length() or mapped.byteAt(end) == 59 {
+                                    let input = mapped.substring(start, end)
+                                    if input == "?" or input == "" { allBorrow = false }
+                                    else if input.startsWith("@") { globals = bcListAdd(globals, input) }
+                                    else {
+                                        let index = solve.find(resultFunctions[r] + "#" + input)
+                                        if index < 0 or solve.demands[index] >= 2 { allBorrow = false }
+                                        else if solve.demands[index] == 1 { anyRef = true }
+                                    }
+                                    start = end + 1
+                                }
+                                end = end + 1
+                            }
+                        }
+                    }
                 } else if root.startsWith("c:") {
                     let callee = root.substring(2, root.length())
                     let returnedGlobals = conventionGlobalResultRoots(callee)
@@ -3087,7 +3161,7 @@ fun solveConventionsOnce(summaries: Array<String>, captures: Array<String>) r: V
                 globals = bcListUnion(conventionGlobalResultRoots(resultFunctions[r]), globals)
                 var resultWord = "borrow"
                 if conventionTableWord(resultFunctions[r], -2) == "ref" { anyRef = true }
-                if anyRef and resultReadOnly[r] == 0 { resultWord = "ref" }
+                if anyRef and resultReadOnly[r] == 0 and not forwardedBorrow { resultWord = "ref" }
                 if conventionTableWord(resultFunctions[r], -2) != resultWord or
                     conventionGlobalResultRoots(resultFunctions[r]) != globals {
                     resultsChanged = true

@@ -1,0 +1,21 @@
+// EXPECT-OUTPUT: forwarded=4
+class FluentCounter {
+    var number: Int
+    fun step() r: FluentCounter { this.number = this.number + 1; return this }
+    fun twice() r: FluentCounter { this.step(); return this.step() }
+    fun forward() r: FluentCounter { return this.twice() }
+    fun fresh() r: FluentCounter { return FluentCounter{number: 0} }
+}
+fun forwardedCounter(value: FluentCounter) r: FluentCounter { return value.forward() }
+fun main() r: Int {
+    let owner = FluentCounter{number: 0}
+    let alias = forwardedCounter(owner)
+    alias.number = alias.number + 1
+    if owner.number != 3 { abort("forwarded result lost its receiver") }
+    let independent = owner.fresh()
+    independent.number = 99
+    if owner.number != 3 { abort("fresh result became a receiver alias") }
+    owner.step()
+    println("forwarded=" + owner.number.toString())
+    return 0
+}
