@@ -302,6 +302,18 @@ for source in "$INVALID"/*.seen; do
     fi
     negatives=$((negatives + 1))
 done
-[ "$negatives" -ge 12 ] || fail "expected at least 12 negative fixtures"
+[ "$negatives" -ge 16 ] || fail "expected at least 16 negative fixtures"
+
+# A keyword used as a binding name is one error at the keyword, naming it,
+# with no cascade (before: silently accepted, later declarations mis-nested
+# and surfaced as unrelated E009 unknown-function errors).
+match_log="$WORK_DIR/invalid-reserved_name_match.log"
+[ "$(grep -c 'error\[' "$match_log")" -eq 1 ] ||
+    { cat "$match_log" >&2; fail "reserved name: expected exactly one error"; }
+grep -Fq 'error[E009]' "$match_log" && fail "reserved name cascaded into E009"
+grep -Fq '`match` is a reserved keyword and cannot name a binding; rename the binding, for example `matchValue`' \
+    "$match_log" || fail "reserved name: message"
+grep -Fq '`إذا` is a reserved keyword' "$WORK_DIR/invalid-reserved_name_ar.log" ||
+    fail "reserved name: Arabic message must name the keyword as written"
 
 echo "PASS: safety syntax parses in six languages with the documented AST"
