@@ -3,7 +3,7 @@ import json.{parseJson, parseJsonWithLimits, destroyJsonParseResult,
     toJsonPretty, releaseJsonText}
 import json.value.{JsonValue, JsonValue_destroy, JsonValue_string,
     JsonValue_stringCopy, JsonValue_number, JsonValue_array,
-    JsonValue_object, JsonValue_emptyArray, JsonValue_emptyObject}
+    JsonValue_object, JsonValue_emptyArray, JsonValue_emptyObject, JsonValue_destroyArray}
 
 fun parseRoot(source: String) r: JsonValue? {
     let parsed = parseJson(source)
@@ -328,12 +328,12 @@ fun main() r: Int {
     if arrayOwner.length() != 1 { return 116 }
     JsonValue_destroy(arrayOwner)
 
-    // Constructors retain their own array containers. The caller can release
-    // its scratch arrays immediately without invalidating the JSON tree.
+    // Public constructors clone their input trees. Release the original child
+    // owners and scratch arrays without invalidating the independent result.
     let constructorElements = Array<JsonValue>()
     constructorElements.push(JsonValue_stringCopy("constructor-child"))
     let constructorArray = JsonValue_array(constructorElements)
-    constructorElements.free()
+    JsonValue_destroyArray(constructorElements)
     let constructorChildOptional = constructorArray.getAt(0)
     if constructorChildOptional.isNone() {
         constructorChildOptional.free()
@@ -351,7 +351,7 @@ fun main() r: Int {
     let constructorObject = JsonValue_object(
         constructorKeys, constructorValues)
     constructorKeys.free()
-    constructorValues.free()
+    JsonValue_destroyArray(constructorValues)
     let constructorNumberOptional = constructorObject.get("answer")
     if constructorNumberOptional.isNone() {
         constructorNumberOptional.free()
