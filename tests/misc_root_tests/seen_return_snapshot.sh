@@ -388,3 +388,9 @@ for profile in fast release undefined address; do
     SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_case "$profile" inherited-chain-order "$source"
     grep -Fxq 'PASS: ordinary and inherited chains preserve body and field order' "$TMP_DIR/inherited-chain-order-$profile.log"
 done
+
+source="$ROOT_DIR/tests/fixtures/member-slot-address/main.seen"
+run_compiler check "$source" > "$TMP_DIR/member-slot-check.log" 2>&1
+for profile in fast release undefined address; do
+    compile_case "$profile" member-slot "$source"
+done

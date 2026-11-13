@@ -5,7 +5,7 @@ import codegen.ir_module_function_identity.{prepareModuleFunctionIdentityImpl}
 import codegen.ir_seen_field_type_lookup.{getSeenFieldTypeImpl}
 import codegen.ir_method_receiver.{getSemanticFieldTypeImpl, resolveMethodFieldPathTypeImpl}
 import codegen.ir_member_access.{inferMemberFieldTypeImpl}
-import codegen.ir_field_layout.{emitResolvedFieldAccessLoadImpl, isNativePointerFieldTypeImpl}
+import codegen.ir_field_layout.{emitResolvedFieldAccessLoadImpl, isNativePointerFieldTypeImpl, walkMemberAccessChainFieldSlotImpl}
 import str.string.{StringBuilder}
 import codegen.ir_assignment_coerce.{mapAssignmentSourceValueTypeCoreImpl}
 
@@ -30,7 +30,35 @@ fun requireFieldType(actual: String, expected: String, location: String) r: Void
         abort("generic field type lookup disagrees")
     }
 }
+fun requireMemberSlotAddress(path: String, receiver: String, expectedLoads: Int) {
+    let output = StringBuilder.new()
+    let registers = [0]
+    let names = ["SlotHolder", "SlotOuter", "SlotPayload"]
+    let layouts = ["{ i64, i64, i64 }", "{ i64, i64 }", "{ i64 }"]
+    let fields = ["leading,value,trailing", "holder,sentinel", "number"]
+    let types = ["Int|SlotPayload?|Int", "SlotHolder|Int", "Int"]
+    let address = walkMemberAccessChainFieldSlotImpl(output, registers,
+        "%root", receiver, path, names, layouts, fields, types,
+        "", "", "", "", 0, "", 0, "", "")
+    let ir = output.toString()
+    var loads = 0
+    var start = 0
+    while start < ir.length() {
+        let found = ir.indexOf("load i64", start)
+        if found < 0 { break }
+        loads += 1
+        start = found + 8
+    }
+    if address == "" or loads != expectedLoads or
+        not ir.endsWith(", i32 0, i32 1\n") or
+        (expectedLoads == 0 and ir.contains("nullchk")) {
+        println(ir)
+        abort("address-of member must return its final storage slot without reading its value")
+    }
+}
 fun main() r: Int {
+    requireMemberSlotAddress("value", "SlotHolder", 0)
+    requireMemberSlotAddress("holder.value", "SlotOuter", 1)
     // Field tables describe storage. Parameter names come from the actual
     // declaration registry, as in production lowering, never a T/U guess.
     let lexer = newSeenLexerCompat("class OwnedBuffer<T> { var data: *T; var byteLength: UInt64 } class Owner<T> { var value: T }", 1, "en")

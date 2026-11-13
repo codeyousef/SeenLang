@@ -542,3 +542,41 @@ fun walkMemberAccessChainPointerImpl(output: StringBuilder, regBox: Array<Int>,
     }
     return chainPtr
 }
+
+// An address-of expression needs the final field's storage slot, including
+// when that field currently holds a class/nullable handle. Only intermediate
+// fields are receiver values that must be loaded before following the path.
+fun walkMemberAccessChainFieldSlotImpl(output: StringBuilder, regBox: Array<Int>,
+    startPtrReg: String, startType: String, path: String,
+    structNames: Array<String>, structLayouts: Array<String>,
+    structFieldNames: Array<String>, structFieldTypes: Array<String>,
+    reprCClassNames: String, unionTypes: String, typeAliasNames: String,
+    typeAliasTargets: String, typeAliasCount: Int, enumTypeNames: String,
+    bitfieldCount: Int, bitfieldKeys: String, bitfieldWidths: String)
+    r: String {
+
+    if path == "" { return startPtrReg }
+    var chainPtr = startPtrReg
+    var chainType = startType
+    let segments = splitChainedPathImpl(path)
+    var i = 0
+    while i < segments.length() {
+        let field = segments[i]
+        if i == segments.length() - 1 {
+            return generateFieldAccessPtrImpl(output, regBox, chainPtr,
+                chainType, field, structNames, structLayouts, structFieldNames,
+                unionTypes)
+        }
+        let fieldType = getSeenFieldTypeOrSlotDefaultImpl(chainType, field,
+            structNames, structFieldNames, structFieldTypes)
+        chainPtr = resolveMemberAccessFieldReceiverPtrImpl(output, regBox,
+            chainPtr, chainType, field, fieldType, structNames,
+            structLayouts, structFieldNames, structFieldTypes,
+            reprCClassNames, unionTypes, typeAliasNames, typeAliasTargets,
+            typeAliasCount, enumTypeNames, bitfieldCount, bitfieldKeys,
+            bitfieldWidths)
+        chainType = fieldType
+        i = i + 1
+    }
+    return chainPtr
+}
