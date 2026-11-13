@@ -110,3 +110,13 @@ run_compiler check "$source" > "$TMP_DIR/typed-branches-check.log" 2>&1
 for profile in fast release undefined address; do
     compile_case "$profile" typed-branches "$source"
 done
+
+source="$ROOT_DIR/tests/fixtures/async-value-lifetimes/main.seen"
+run_compiler check "$source" > "$TMP_DIR/async-values-check.log" 2>&1
+for profile in fast release undefined address; do
+    compile_case "$profile" async-values "$source"
+    rg -q -F '@seen_async_context_suspend' "$TMP_DIR/async-values-$profile-ir" || {
+        echo "FAIL: $profile omitted coroutine allocator context switching" >&2
+        exit 1
+    }
+done

@@ -1,0 +1,99 @@
+extern "C" fun seen_memory_used_bytes() r: Int
+extern "C" fun seen_region_scope_depth() r: Int
+var drops: Int = 0
+var defers: Int = 0
+class Resource {
+    let text: String
+    fun drop() r: Void { drops = drops + 1 }
+}
+class ImmutableText { let text: String }
+data struct TextPair(first: String, second: String)
+fun bytes() r: Int { unsafe { return seen_memory_used_bytes() } }
+fun depth() r: Int { unsafe { return seen_region_scope_depth() } }
+
+@async
+fun textTask(seed: Int) r: String {
+    let resource = Resource{text: "task-" + seed.toString()}
+    defer { defers = defers + 1 }
+    region {
+        let values = Array<Int>()
+        values.push(seed)
+        async_yield()
+        if depth() != 1 or values[0] != seed { abort("task region was lost across suspension") }
+    }
+    return resource.text
+}
+@async
+fun valueTask(seed: Int) r: ImmutableText {
+    let value = ImmutableText{text: "value-" + seed.toString()}
+    async_yield()
+    return value
+}
+@async
+fun dataTask(seed: Int) r: TextPair {
+    let pair = TextPair{first: "first-" + seed.toString(), second: "second-" + seed.toString()}
+    async_yield()
+    return pair
+}
+@async
+fun completed(seed: Int) r: String { return "unread-" + seed.toString() }
+@async
+fun frozenReturn(seed: Int) r: String {
+    var source = "frozen-" + seed.toString()
+    defer {
+        async_yield()
+        source = "replacement-" + seed.toString()
+    }
+    return source
+}
+@async
+fun captured(resource: Resource) r: String {
+    async_yield()
+    return resource.text
+}
+fun round(seed: Int) r: Void {
+    let before = drops
+    let deferred = defers
+    let task = textTask(seed)
+    if depth() != 0 or drops != before { abort("suspension failed to restore the caller context") }
+    let text = await task
+    if text != "task-" + seed.toString() or drops != before + 1 or defers != deferred + 1 {
+        abort("await failed to transfer promise and clean coroutine locals")
+    }
+    if true {
+        let cancelled = textTask(seed)
+        if depth() != 0 { abort("suspended task left its region installed") }
+    }
+    if drops != before + 2 or defers != deferred + 2 { abort("cancellation must run each destructor and defer once") }
+    if true { let unread = completed(seed) }
+    if true { let cancelledReturn = frozenReturn(seed) }
+    let frozen = await frozenReturn(seed)
+    if frozen != "frozen-" + seed.toString() { abort("yielding defer invalidated frozen return") }
+    let value = await valueTask(seed)
+    let copy = value
+    if copy.text != "value-" + seed.toString() { abort("Value promise lost its reference count") }
+    let pair = await dataTask(seed)
+    if pair.first != "first-" + seed.toString() or pair.second != "second-" + seed.toString() {
+        abort("inline promise lost a String field")
+    }
+    region {
+        let regional = Resource{text: "captured-" + seed.toString()}
+        let future = captured(regional)
+        if depth() != 1 { abort("nested call replaced the caller region") }
+        let projected = await future
+        if projected != "captured-" + seed.toString() { abort("regional captured owner was treated as heap storage") }
+    }
+    if drops != before + 3 { abort("captured regional owner must finalize once") }
+}
+fun main() r: Int {
+    round(0)
+    let baseline = bytes()
+    var index = 0
+    while index < 50 {
+        round(index)
+        if bytes() != baseline { abort("async owner, cancellation, or unread promise leaked") }
+        index = index + 1
+    }
+    println("PASS: typed async promises, suspension, cancellation, frozen returns and regional captures")
+    return 0
+}
