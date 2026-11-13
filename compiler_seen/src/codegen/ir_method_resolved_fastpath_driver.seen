@@ -7,6 +7,9 @@ import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inf
 import codegen.ir_method_call_plan.{planResolvedReceiverFastPathImpl, shouldReadOptionDefaultFastPathArgImpl, shouldReadSmallVecFastPathArgImpl, shouldReadReceiverFastPathArgImpl}
 import codegen.ir_method_fastpath_emit.{emitResolvedReceiverFastPathActionImpl}
 import codegen.ir_autofree_state.{dropArrayTailState}
+import codegen.ir_collection_dispatch.{nativeCollectionStoresArgumentImpl}
+import codegen.ir_assignment_coerce.{prepareOwnedValueStoreCoreImpl,
+    parkOwnedValueArgumentCoreImpl, commitOwnedValueArgumentCoreImpl}
 import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_method_receiver_predicates.{isOptionReceiverTypeImpl, isSmallVecReceiverTypeImpl, isCollectionReceiverTypeImpl, isArrayReceiverTypeImpl}
 
@@ -27,6 +30,8 @@ fun tryGenerateResolvedReceiverFastPathMethodCallState(
     var collArg1s: String = "0"
     var collArg0Llvm: String = ""
     var collArg1Llvm: String = ""
+    var collArg0Type: String = ""
+    var collArg1Type: String = ""
     var arrArg0: String = ""
     var arrArg1: String = ""
     var arrArg0Type: String = ""
@@ -44,13 +49,25 @@ fun tryGenerateResolvedReceiverFastPathMethodCallState(
         shouldReadReceiverFastPathArgImpl(fastPathPlan.action,
         expr.arguments.length(), 0) {
         collArg0s = lowerExpression(ctx, expr.arguments[0])
-        collArg0Llvm = mapTypeState(inferLoweredExpressionType(ctx, expr.arguments[0]))
+        collArg0Type = inferLoweredExpressionType(ctx, expr.arguments[0])
+        collArg0Llvm = mapTypeState(collArg0Type)
+        if nativeCollectionStoresArgumentImpl(receiverType, methodName, 0) {
+            collArg0s = prepareOwnedValueStoreCoreImpl(output, collArg0Type,
+                collArg0s, expr.arguments[0].kind == "StructLiteral")
+            collArg0s = parkOwnedValueArgumentCoreImpl(output, collArg0Type, collArg0s)
+        }
     }
     if fastPathPlan.action == 3 and
         shouldReadReceiverFastPathArgImpl(fastPathPlan.action,
         expr.arguments.length(), 1) {
         collArg1s = lowerExpression(ctx, expr.arguments[1])
-        collArg1Llvm = mapTypeState(inferLoweredExpressionType(ctx, expr.arguments[1]))
+        collArg1Type = inferLoweredExpressionType(ctx, expr.arguments[1])
+        collArg1Llvm = mapTypeState(collArg1Type)
+        if nativeCollectionStoresArgumentImpl(receiverType, methodName, 1) {
+            collArg1s = prepareOwnedValueStoreCoreImpl(output, collArg1Type,
+                collArg1s, expr.arguments[1].kind == "StructLiteral")
+            collArg1s = parkOwnedValueArgumentCoreImpl(output, collArg1Type, collArg1s)
+        }
     }
     if fastPathPlan.action == 4 and
         shouldReadReceiverFastPathArgImpl(fastPathPlan.action,
@@ -74,9 +91,22 @@ fun tryGenerateResolvedReceiverFastPathMethodCallState(
             dropArrayTailState(output, receiverReg, receiverType, arrArg0)
         }
     }
-    return emitResolvedReceiverFastPathActionImpl(output,
+    let result = emitResolvedReceiverFastPathActionImpl(output,
         getFeatureRegBoxImpl(), getFeatureBlockBoxImpl(),
         fastPathPlan.action, methodName, receiverReg, receiverType,
         optDefaultRegS, svArgReg, collArg0s, collArg1s, arrArg0, arrArg1,
         arrArg0Type, arrArg1Type, collArg0Llvm, collArg1Llvm)
+    if result != "" and fastPathPlan.action == 3 {
+        // The runtime call consumed these counts. An unsupported fast path
+        // leaves them parked for statement cleanup while normal lowering runs.
+        if nativeCollectionStoresArgumentImpl(receiverType, methodName, 0) and
+            expr.arguments.length() > 0 {
+            commitOwnedValueArgumentCoreImpl(output, collArg0Type, collArg0s)
+        }
+        if nativeCollectionStoresArgumentImpl(receiverType, methodName, 1) and
+            expr.arguments.length() > 1 {
+            commitOwnedValueArgumentCoreImpl(output, collArg1Type, collArg1s)
+        }
+    }
+    return result
 }

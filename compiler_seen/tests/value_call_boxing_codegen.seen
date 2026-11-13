@@ -13,6 +13,7 @@ import codegen.ir_assignment_coerce.{prepareOwnedValueStoreCoreImpl,
     prepareValueReferenceCoreImpl, parkOwnedValueArgumentCoreImpl,
     commitOwnedValueArgumentCoreImpl}
 import codegen.ir_call_args.{appendPreparedCallArgImpl}
+import codegen.ir_collection_dispatch.{nativeCollectionStoresArgumentImpl}
 import codegen.ir_option_aggregate.{emitOptionAggregateConstructorImpl,
     emitOptionAggregateUnwrapImpl, emitOptionAggregateDropImpl}
 import codegen.ir_call_runtime.{emitResultRuntimeBuiltinCallImpl}
@@ -41,6 +42,16 @@ fun main() r: Int {
         "prepared repr(C) Value argument lost its concrete aggregate ABI")
     requireCallBoxing(prepared.toString() == "",
         "prepared literal was loaded or freed twice")
+    requireCallBoxing(nativeCollectionStoresArgumentImpl("Vec<Packet>", "push", 0) and
+        nativeCollectionStoresArgumentImpl("Vec<Packet>", "set", 1) and
+        not nativeCollectionStoresArgumentImpl("Vec<Packet>", "set", 0),
+        "Vec call ownership must distinguish stored values from index operands")
+    requireCallBoxing(nativeCollectionStoresArgumentImpl("Map<Int,Packet>", "tryPut", 1) and
+        nativeCollectionStoresArgumentImpl("HashMap<Int,Packet>", "tryInsert", 1) and
+        nativeCollectionStoresArgumentImpl("BTreeMap<Int,Packet>", "insert", 1) and
+        not nativeCollectionStoresArgumentImpl("Map<Int,Packet>", "getUnchecked", 0) and
+        not nativeCollectionStoresArgumentImpl("Vec<Packet>", "append", 0),
+        "only implemented native storing methods may transfer argument counts")
     let boxed = StringBuilder.new()
     let option = emitOptionAggregateConstructorImpl(boxed, registers,
         "%value", "%Packet", 24, false)

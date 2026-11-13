@@ -5,6 +5,34 @@ import str.string.{StringBuilder}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_type_dispatch.{emitVecMethodImpl, emitBTreeMapMethodImpl, emitMapMethodImpl, emitHashMapMethodImpl, emitStringHashMapMethodImpl}
 import codegen.ir_linked_list_dispatch.{emitLinkedListMethodImpl}
+import typechecker.ownership_rules.{builtinMethodStoresArguments}
+
+// Raw fast-path arguments bypass ordinary call preparation. Only methods
+// actually implemented by this dispatch can consume a stored argument here;
+// source-only methods must keep their references pending for the fallback.
+fun nativeCollectionStoresArgumentImpl(receiverType: String,
+    methodName: String, argument: Int) r: Bool {
+    if not builtinMethodStoresArguments(methodName) { return false }
+    if receiverType == "Vec" or receiverType.startsWith("Vec<") {
+        if methodName == "push" or methodName == "tryPush" { return argument == 0 }
+        return (methodName == "set" or methodName == "insert") and argument == 1
+    }
+    if receiverType == "Map" or receiverType.startsWith("Map<") {
+        return (methodName == "put" or methodName == "set" or
+            methodName == "tryPut") and (argument == 0 or argument == 1)
+    }
+    if receiverType == "HashMap" or receiverType.startsWith("HashMap<") {
+        return (methodName == "insert" or methodName == "tryInsert") and
+            (argument == 0 or argument == 1)
+    }
+    if receiverType == "BTreeMap" or receiverType.startsWith("BTreeMap<") {
+        return methodName == "insert" and (argument == 0 or argument == 1)
+    }
+    if receiverType == "LinkedList" or receiverType.startsWith("LinkedList<") {
+        return (methodName == "pushFront" or methodName == "pushBack") and argument == 0
+    }
+    return false
+}
 
 ///
 Collection method dispatch: Vec, BTreeMap, HashMap, StringHashMap, LinkedList
