@@ -21,11 +21,17 @@ unset SEEN_INTERNAL_UNMIGRATED_TESTS
 source "$ROOT/scripts/compiled_fixture_support.sh"
 compile_case fast lowering "$ROOT/compiler_seen/tests/inline_value_fields_codegen.seen"
 grep -Fxq 'PASS: inline value member callbacks' "$TMP_DIR/lowering-fast.log"
+invalid="$ROOT/tests/fixtures/inline-data-destructors/region-invalid.seen"
+if run_compiler check "$invalid" >"$TMP_DIR/region-invalid.log" 2>&1; then
+    echo 'FAIL: region accepted a directly created Data value with user cleanup' >&2
+    exit 1
+fi
+grep -Fq 'error[E_REGION_DROP_TYPE]' "$TMP_DIR/region-invalid.log"
 for profile in fast release undefined address; do
     for fixture in lifecycle overwrite heap-paths destructor-heap-order closure drain; do
         compile_case "$profile" "$fixture" "$ROOT/tests/fixtures/inline-data-destructors/$fixture.seen"
         case "$fixture" in
-            lifecycle) expected='PASS: inline Data lifecycle preserves zero moves returns regions and exact counts' ;;
+            lifecycle) expected='PASS: inline Data lifecycle preserves zero moves returns and exact counts' ;;
             overwrite) expected='PASS: inline overwrites preserve path flags and initialized zero values' ;;
             heap-paths) expected='PASS: finite heap-place flags preserve in-place destruction timing' ;;
             destructor-heap-order) expected='PASS: destructor heap paths preserve exact cleanup order' ;;
