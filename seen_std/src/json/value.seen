@@ -2,6 +2,9 @@ import core.option.{ownershipReplace}
 
 @safe
 extern "C" fun seen_string_clone_owned(value: String) r: String
+// Foreign destructor: consumes one String count, never the caller's other
+// Copy counts. The owning parameter is its C ownership contract.
+extern "C" fun seen_string_release_owned(own value: String) r: Void
 
 class JsonValue {
     var kind: Int          // One of JSON_* constants
@@ -264,12 +267,40 @@ fun jsonValuePreflightDestroyTree(value: JsonValue,
     }
 }
 
-// The owning root's generated drop glue releases its String counts, array
-// containers and owned descendants exactly once, in declaration/index order.
-// The preflight above still validates the complete tree before any release.
-// Releasing borrowed child/field projections separately would double-drop
-// those same resources when this owning root is destroyed.
+// Explicit cleanup also serves mixed programs before the whole-program drop
+// transition. Extract real child owners with pop, release them recursively,
+// then free the empty field containers and owning node. Active field-free
+// lowering empties each slot, so later generated root glue cannot repeat it.
 fun jsonValueReleaseTree(value: JsonValue) r: Void {
+    if value.kind == 3 and value.ownsString {
+        // The foreign call consumes its independently supplied Copy count.
+        // In automatic-drop programs the field keeps its own count until the
+        // root drops; compatibility programs release the explicit owner here.
+        unsafe { seen_string_release_owned(value.stringValue) }
+    }
+    while value.arrayValue.length() > 0 {
+        let child = value.arrayValue.pop()
+        jsonValueReleaseTree(child)
+    }
+    while value.objectKeys.length() > 0 {
+        let index = value.objectKeys.length() - 1
+        if index < value.objectKeyOwnership.length() and
+            value.objectKeyOwnership[index] {
+            unsafe { seen_string_release_owned(value.objectKeys.pop()) }
+        } else {
+            // A stored Copy count is discarded normally in active programs;
+            // legacy borrowed keys have no release obligation here.
+            value.objectKeys.pop()
+        }
+    }
+    while value.objectValues.length() > 0 {
+        let child = value.objectValues.pop()
+        jsonValueReleaseTree(child)
+    }
+    value.arrayValue.free()
+    value.objectKeys.free()
+    value.objectKeyOwnership.free()
+    value.objectValues.free()
     value.free()
 }
 
@@ -374,7 +405,7 @@ fun JsonValue_stringCopy(value: String) r: JsonValue {
 
 // String is Copy: storing either a borrowed value or an owned parser result
 // acquires an independent count for the field. The compatibility flag records
-// which public factory was used; it is not a second release obligation.
+// which public factory was used for explicit compatibility cleanup.
 fun jsonValue_stringOwned(value: String) r: JsonValue {
     let v = JsonValue_string(value)
     v.ownsString = true
@@ -421,6 +452,18 @@ fun jsonValue_arrayOwned(values: Array<JsonValue>) r: JsonValue {
 }
 
 fun JsonValue_array(values: Array<JsonValue>) r: JsonValue {
+    var preflightIndex = 0
+    while preflightIndex < values.length() {
+        if values[preflightIndex].isContainerOwned { abort("JsonValue_array: aliased child") }
+        var priorIndex = 0
+        while priorIndex < preflightIndex {
+            if values[priorIndex] == values[preflightIndex] {
+                abort("JsonValue_array: aliased child")
+            }
+            priorIndex = priorIndex + 1
+        }
+        preflightIndex = preflightIndex + 1
+    }
     let ownedValues = Array<JsonValue>()
     var valueIndex = 0
     while valueIndex < values.length() {
@@ -485,20 +528,32 @@ fun JsonValue_object(keys: Array<String>, values: Array<JsonValue>) r: JsonValue
     if keys.length() != values.length() {
         abort("JsonValue_object: key/value length mismatch")
     }
+    var preflightIndex = 0
+    while preflightIndex < values.length() {
+        if values[preflightIndex].isContainerOwned { abort("JsonValue_object: aliased child") }
+        var priorIndex = 0
+        while priorIndex < preflightIndex {
+            if values[priorIndex] == values[preflightIndex] {
+                abort("JsonValue_object: aliased child")
+            }
+            priorIndex = priorIndex + 1
+        }
+        preflightIndex = preflightIndex + 1
+    }
     let ownedKeys = Array<String>()
     let ownedValues = Array<JsonValue>()
     var itemIndex = 0
     while itemIndex < keys.length() {
-        ownedKeys.push(keys[itemIndex])
+        ownedKeys.push(seen_string_clone_owned(keys[itemIndex]))
         ownedValues.push(jsonValueCloneTree(values[itemIndex]))
         itemIndex = itemIndex + 1
     }
-    return jsonValue_objectWithKeyOwnership(ownedKeys, ownedValues, false)
+    return jsonValue_objectWithKeyOwnership(ownedKeys, ownedValues, true)
 }
 
 // The parser transfers both arrays. Stored String keys have independent
 // counts regardless of whether the source was a literal, view or owned value;
-// per-key compatibility metadata does not replace generated String cleanup.
+// per-key metadata also preserves explicit cleanup in compatibility programs.
 fun jsonValue_objectOwned(keys: Array<String>,
     values: Array<JsonValue>) r: JsonValue {
 
@@ -510,21 +565,89 @@ fun JsonValue_emptyObject() r: JsonValue {
         Array<String>(), Array<JsonValue>(), false)
 }
 
-// Public constructors read valid JSON trees. Clone every mutable node so the
-// source arrays and descendants remain usable after the result is destroyed.
-// Additional nodes and String bytes cover the complete copied tree, rather
-// than just the outer array. Existing sibling-alias validation in the owning
-// constructors still costs O(n*n) for a container with n children.
+// Clone source nodes without retaining an owning alias to any of them. The
+// ancestry stack stores object addresses solely for equality: no pointer is
+// dereferenced, returned, or kept after the corresponding recursive call.
+// Source owners remain alive throughout this synchronous read-only traversal.
 fun jsonValueCloneTree(value: JsonValue) r: JsonValue {
+    let ancestors = Array<*Int>()
+    let cloned = jsonValueCloneTreeWithPath(value, ancestors)
+    ancestors.free()
+    return cloned
+}
+
+fun jsonValueCloneTreeWithPath(value: JsonValue,
+    ancestors: Array<*Int>) r: JsonValue {
     if value.destroyState != 0 { abort("JsonValue clone: destroyed value") }
-    if value.kind == 0 { return JsonValue_nullValue() }
-    if value.kind == 1 { return JsonValue_fromBool(value.boolValue) }
-    if value.kind == 2 { return JsonValue_numberFloat(value.numberValue) }
-    if value.kind == 3 { return JsonValue_stringCopy(value.stringValue) }
-    if value.kind == 4 { return JsonValue_array(value.arrayValue) }
-    if value.kind == 5 {
-        return JsonValue_object(value.objectKeys, value.objectValues)
+    if value.kind < 0 or value.kind > 5 { abort("JsonValue clone: invalid value kind") }
+    if value.kind != 3 and value.ownsString {
+        abort("JsonValue clone: invalid string ownership state")
     }
-    abort("JsonValue clone: invalid value kind")
-    return JsonValue_nullValue()
+    if value.kind != 4 and value.arrayValue.length() != 0 {
+        abort("JsonValue clone: invalid array storage state")
+    }
+    if value.kind != 5 and (value.objectKeys.length() != 0 or
+        value.objectKeyOwnership.length() != 0 or value.objectValues.length() != 0) {
+        abort("JsonValue clone: invalid object storage state")
+    }
+    var identity: *Int
+    unsafe { identity = value as *Int }
+    var ancestorIndex = 0
+    while ancestorIndex < ancestors.length() {
+        if ancestors[ancestorIndex] == identity { abort("JsonValue clone: cyclic value") }
+        ancestorIndex = ancestorIndex + 1
+    }
+    ancestors.push(identity)
+    if value.kind == 0 {
+        let cloned = JsonValue_nullValue()
+        ancestors.pop()
+        return cloned
+    }
+    if value.kind == 1 {
+        let cloned = JsonValue_fromBool(value.boolValue)
+        ancestors.pop()
+        return cloned
+    }
+    if value.kind == 2 {
+        let cloned = JsonValue_numberFloat(value.numberValue)
+        ancestors.pop()
+        return cloned
+    }
+    if value.kind == 3 {
+        let cloned = JsonValue_stringCopy(value.stringValue)
+        ancestors.pop()
+        return cloned
+    }
+    if value.kind == 4 {
+        let children = Array<JsonValue>()
+        var index = 0
+        while index < value.arrayValue.length() {
+            if not value.arrayValue[index].isContainerOwned {
+                abort("JsonValue clone: detached array child")
+            }
+            children.push(jsonValueCloneTreeWithPath(value.arrayValue[index], ancestors))
+            index = index + 1
+        }
+        let cloned = jsonValue_arrayOwned(children)
+        ancestors.pop()
+        return cloned
+    }
+    if value.objectKeys.length() != value.objectValues.length() or
+        value.objectKeys.length() != value.objectKeyOwnership.length() {
+        abort("JsonValue clone: invalid object storage geometry")
+    }
+    let keys = Array<String>()
+    let children = Array<JsonValue>()
+    var index = 0
+    while index < value.objectValues.length() {
+        if not value.objectValues[index].isContainerOwned {
+            abort("JsonValue clone: detached object child")
+        }
+        keys.push(seen_string_clone_owned(value.objectKeys[index]))
+        children.push(jsonValueCloneTreeWithPath(value.objectValues[index], ancestors))
+        index = index + 1
+    }
+    let cloned = jsonValue_objectOwned(keys, children)
+    ancestors.pop()
+    return cloned
 }

@@ -1,10 +1,18 @@
 import json.value.{JsonValue, JsonValue_stringCopy, JsonValue_array,
-    JsonValue_object, jsonValue_arrayOwned, JsonValue_destroy}
+    JsonValue_object, jsonValue_arrayOwned, JsonValue_destroy, jsonValueCloneTree}
 extern "C" fun seen_memory_used_bytes() r: Int
 fun bytesInUse() r: Int {
     var count = 0
     unsafe { count = seen_memory_used_bytes() }
     return count
+}
+fun verifyDeep(node: JsonValue, depth: Int, text: String) r: Void {
+    if depth == 0 {
+        if node.kind != 3 or node.stringValue != text { abort("deep cloned leaf changed") }
+        return
+    }
+    if node.kind != 4 or node.arrayValue.length() != 1 { abort("deep cloned path changed") }
+    verifyDeep(node.arrayValue[0], depth - 1, text)
 }
 fun cloneRound(seed: Int) r: Void {
     let text = "child-" + seed.toString()
@@ -62,6 +70,19 @@ fun cloneRound(seed: Int) r: Void {
         abort("internal consuming constructor lost its child")
     }
     JsonValue_destroy(transferred)
+
+    var deep = JsonValue_stringCopy(text)
+    var depth = 0
+    while depth < 64 {
+        let children = Array<JsonValue>()
+        children.push(deep)
+        deep = jsonValue_arrayOwned(children)
+        depth = depth + 1
+    }
+    let copiedDeep = jsonValueCloneTree(deep)
+    JsonValue_destroy(deep)
+    verifyDeep(copiedDeep, 64, text)
+    JsonValue_destroy(copiedDeep)
 }
 fun main() r: Int {
     cloneRound(-1)

@@ -175,3 +175,24 @@ for profile in fast release undefined address; do
     grep -Fxq 'PASS: JSON tree copies preserve scratch and independently own nested payloads' \
         "$TMP_DIR/json-tree-copies-$profile.log"
 done
+source="$ROOT_DIR/tests/fixtures/json-tree-owned-copies/cycle.seen"
+SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_fixture fast json-tree-cycle "$source"
+cycle_status=0
+run_fixture fast json-tree-cycle || cycle_status=$?
+case "$cycle_status" in
+    0) echo 'FAIL: cyclic JSON tree clone succeeded' >&2; exit 1 ;;
+    124|125|126|127|137|143) exit "$cycle_status" ;;
+esac
+grep -Fq 'JsonValue clone: cyclic value' "$TMP_DIR/json-tree-cycle-fast.log"
+
+# Also exercise the actual default closure during the migration transition.
+# Keep the strict all-stdlib gate above; this independent control preserves the
+# same baseline assertion when production imports still disable generated glue.
+unset SEEN_INTERNAL_MIGRATION_CHECK
+source="$ROOT_DIR/tests/fixtures/json-tree-owned-copies/default-closure.seen"
+run_compiler check "$source" > "$TMP_DIR/json-default-closure-check.log" 2>&1
+for profile in fast release undefined address; do
+    compile_case "$profile" json-default-closure "$source"
+    grep -Fxq 'PASS: default JSON closure releases explicit nested owners exactly once' \
+        "$TMP_DIR/json-default-closure-$profile.log"
+done
