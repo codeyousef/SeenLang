@@ -3,9 +3,9 @@
 /// constructors, fields, methods and cleanup then use the existing class path.
 /// Runtime-owned containers keep their existing, explicitly implemented ABI.
 import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode, AnnotationNode, genericParameterCount, genericParameterNameAt, genericParameterModifierAt}
-import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticCanonicalDeclaration, semanticBuiltinGenericArity, semanticIsBuiltinType, semanticIsSimdBuiltinType}
+import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticCanonicalDeclaration, semanticBuiltinGenericArity, semanticIsBuiltinType, semanticIsSimdBuiltinType, SemanticDiagnostic}
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute}
-import typechecker.lexical_semantic.{registerSemanticImports, semanticClassDeclarationKind, semanticLifecycleTypeNodeSpelling}
+import typechecker.lexical_semantic.{collectSemanticDeclarationsInto}
 import codegen.ir_module_function_identity.{moduleFunctionNamespaceImpl, moduleSourceDeclarationOwnerImpl, g_moduleFunctionOwner}
 import process.process.{processExit}
 
@@ -281,81 +281,42 @@ fun recordGenericAggregateFunctionUseImpl(reference: TypeRef,
 
 fun registerGenericAggregateDeclarationImpl(program: ProgramNode,
     moduleName: String, file: String) r: Void {
-    registerSemanticImports(g_genericAggregateRegistry, program, moduleName)
+    let diagnostics = Array<SemanticDiagnostic>()
+    collectSemanticDeclarationsInto(g_genericAggregateRegistry, diagnostics,
+        program, moduleName, file)
+    if diagnostics.length() > 0 {
+        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] declaration collection: " +
+            diagnostics[0].code + ": " + diagnostics[0].message)
+    }
     var i = 0
     while i < program.items.length() {
         let item = program.items[i]
-        var name = ""
-        var kind = ""
-        var decorators = Array<AnnotationNode>()
         if item.itemType == "Class" {
-            name = item.classNode.name
-            kind = semanticClassDeclarationKind(item.classNode)
-            decorators = item.classNode.decorators
-            if item.classNode.hasDecorator("type_alias") and
-                not item.classNode.hasDecorator("distinct") { kind = "Alias" }
-        } else if item.itemType == "Function" {
-            name = item.function.name
-            kind = "Function"
-            decorators = item.function.decorators
-        }
-        if name != "" {
-            let canonical = semanticCanonicalDeclaration(moduleName, name)
-            let registered = g_genericAggregateRegistry.registerDeclaration(
-                moduleName, name, kind, canonical, file, item.line, item.column)
-            if not registered {
-                rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] duplicate generic lowering declaration: " + canonical)
-            }
-            if item.itemType == "Class" {
-                g_genericAggregateClassDefinitions.push(item.classNode)
-                g_genericAggregateClassOwners.push(canonical)
-                if item.classNode.parentName != "" {
-                    g_genericAggregateRegistry.registerLifecycleField(canonical,
-                        moduleName, "@parent", item.classNode.parentName, file,
-                        item.line, item.column)
+            let canonical = semanticCanonicalDeclaration(moduleName, item.classNode.name)
+            g_genericAggregateClassDefinitions.push(item.classNode)
+            g_genericAggregateClassOwners.push(canonical)
+            // Alias lowering also needs the raw target, while semantic type
+            // resolution keeps declaration identities and lifecycle metadata.
+            var methodIndex = 0
+            while methodIndex < item.classNode.methods.length() {
+                if item.classNode.methods[methodIndex].name == "drop" {
+                    g_genericAggregateRegistry.registerDecorator(canonical,
+                        "value_ineligible", Array<String>())
                 }
-                var fieldIndex = 0
-                while fieldIndex < item.classNode.fields.length() {
-                    let field = item.classNode.fields[fieldIndex]
-                    if not field.name.startsWith("@type_alias:") {
-                        g_genericAggregateRegistry.registerLifecycleField(canonical,
-                            moduleName, field.name,
-                            semanticLifecycleTypeNodeSpelling(field.paramType),
-                            file, field.line, field.column)
-                    }
-                    fieldIndex = fieldIndex + 1
-                }
-                var methodIndex = 0
-                while methodIndex < item.classNode.methods.length() {
-                    if item.classNode.methods[methodIndex].name == "drop" {
-                        g_genericAggregateRegistry.registerDecorator(canonical,
-                            "value_ineligible", Array<String>())
-                    }
-                    methodIndex = methodIndex + 1
-                }
-            } else if kind == "Function" {
-                g_genericAggregateFunctions.push(GenericAggregateFunctionDefinition{
-                    owner: canonical, moduleName: moduleName,
-                    declaration: item.function, hasBody: false})
+                methodIndex = methodIndex + 1
             }
             var d = 0
-            while d < decorators.length() {
-                let decorator = decorators[d]
-                g_genericAggregateRegistry.registerDecorator(canonical,
-                    decorator.name, decorator.arguments)
+            while d < item.classNode.decorators.length() {
+                let decorator = item.classNode.decorators[d]
                 if decorator.name == "type_alias" and decorator.arguments.length() > 0 {
-                    let index = g_genericAggregateRegistry.findCanonical(canonical)
-                    g_genericAggregateRegistry.declarationDetails[index] = decorator.arguments[0]
+                    g_genericAggregateRegistry.setDeclarationDetail(canonical, decorator.arguments[0])
                 }
                 d = d + 1
             }
-            var p = 0
-            while p < genericParameterCount(decorators) {
-                g_genericAggregateRegistry.registerGenericParameter(canonical,
-                    genericParameterNameAt(decorators, p),
-                    genericParameterModifierAt(decorators, p))
-                p = p + 1
-            }
+        } else if item.itemType == "Function" {
+            g_genericAggregateFunctions.push(GenericAggregateFunctionDefinition{
+                owner: semanticCanonicalDeclaration(moduleName, item.function.name),
+                moduleName: moduleName, declaration: item.function, hasBody: false})
         }
         i = i + 1
     }
@@ -382,7 +343,11 @@ fun genericAggregateResolveTypeImpl(typeRef: TypeRef, moduleName: String,
         not semanticIsBuiltinType(typeRef.base) and
         semanticBuiltinGenericArity(typeRef.base) < 0 {
         if typeRef.identityBase == "" {
-            index = g_genericAggregateRegistry.lookupIndex(moduleName, typeRef.base)
+            if typeRef.base.contains("::") {
+                index = g_genericAggregateRegistry.findCanonical(typeRef.base)
+            } else {
+                index = g_genericAggregateRegistry.lookupIndex(moduleName, typeRef.base)
+            }
         } else {
             index = g_genericAggregateRegistry.findCanonical(typeRef.identityBase)
         }

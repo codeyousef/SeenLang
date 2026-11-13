@@ -1,9 +1,12 @@
 /// Walk type-bearing AST slots only. Concrete classes come from a fresh parse,
 /// so substituting one shape never mutates another shape or its erased template.
 import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode, BlockNode, ParserExpressionNode, AnnotationNode, genericParameterCount, genericParameterNameAt, getUiSlotCount, getUiSlotBlock}
-import typechecker.lexical_semantic.{semanticGlobalEncodedType}
-import codegen.ir_generic_aggregate.{GenericAggregateDemand, g_genericAggregateDemands, g_genericAggregateOpenParameters, rewriteGenericAggregateSpellingImpl, substituteGenericAggregateSpellingImpl, genericAggregateResolveTypeImpl, genericAggregateValueTypeImpl, recordGenericAggregateFunctionBodyImpl, rejectGenericAggregateImpl}
+import typechecker.lexical_semantic.{semanticGlobalEncodedType, registerSemanticFunctionInto, collectSemanticDeclarationsInto}
+import codegen.ir_generic_aggregate.{GenericAggregateDemand, g_genericAggregateDemands, g_genericAggregateOpenParameters, genericAggregateRegistryImpl, rewriteGenericAggregateSpellingImpl, substituteGenericAggregateSpellingImpl, genericAggregateResolveTypeImpl, genericAggregateValueTypeImpl, recordGenericAggregateFunctionBodyImpl, rejectGenericAggregateImpl}
 import typechecker.type_ref.{TypeRef, parseTypeRef}
+import typechecker.semantic_registry.{SemanticDiagnostic, semanticCanonicalDeclaration}
+import typechecker.ownership_rules.{conventionTableWord, conventionTableReason, conventionTableSet}
+import codegen.ir_generic_function_items.{GenericFunctionItemDemand, collectGenericFunctionItemsImpl}
 
 // Value bindings shadow type parameters in call roots, but not in type slots.
 // Each function owns its list; nested/callback blocks restore lexical scope.
@@ -282,6 +285,7 @@ fun visitGenericAggregateClassImpl(classNode: ClassNode, moduleName: String,
 
 fun visitGenericAggregateProgramImpl(program: ProgramNode, moduleName: String,
     discover: Bool) r: Void {
+    collectGenericFunctionItemsImpl(program, moduleName, discover)
     let empty = Array<String>()
     let emptyArguments = Array<TypeRef>()
     var i = 0
@@ -320,6 +324,70 @@ fun visitGenericAggregateProgramImpl(program: ProgramNode, moduleName: String,
     emptyArguments.free()
 }
 
+fun copyGenericInstantiationConventionsImpl(sourceCanonical: String,
+    concreteCanonical: String, parameterCount: Int) r: Void {
+    // Ownership words, terminality and global read/write/result roots retain
+    // their meaning after substitution. Generic layout obligations (-7)
+    // have already been checked at the original concrete source use.
+    var slot = -6
+    while slot < parameterCount {
+        let word = conventionTableWord(sourceCanonical, slot)
+        if word != "" {
+            conventionTableSet(concreteCanonical, slot, word,
+                conventionTableReason(sourceCanonical, slot))
+        }
+        slot = slot + 1
+    }
+}
+
+// Class arguments have already been checked at source call sites. A
+// concrete lowering body must not retain a where clause naming a removed
+// class parameter; method-local generic requirements remain intact.
+fun stripInstantiatedWhereBoundsImpl(function: FunctionNode,
+    parameters: Array<String>) r: Void {
+    let decorators = Array<AnnotationNode>()
+    var d = 0
+    while d < function.decorators.length() {
+        let decorator = function.decorators[d]
+        if decorator.name != "where_constraint" or decorator.arguments.length() != 1 {
+            decorators.push(decorator)
+        } else {
+            let text = decorator.arguments[0]
+            var retained = ""
+            var start = 0
+            var end = 0
+            while end <= text.length() {
+                if end == text.length() or text.byteAt(end) == 44 {
+                    let clause = text.substring(start, end)
+                    let colon = clause.indexOf(":", 0)
+                    var concrete = false
+                    if colon > 0 {
+                        let name = clause.substring(0, colon)
+                        var p = 0
+                        while p < parameters.length() {
+                            if parameters[p] == name { concrete = true }
+                            p = p + 1
+                        }
+                    }
+                    if not concrete {
+                        if retained != "" { retained = retained + "," }
+                        retained = retained + clause
+                    }
+                    start = end + 1
+                }
+                end = end + 1
+            }
+            if retained != "" {
+                let kept = AnnotationNode.new("where_constraint")
+                kept.arguments.push(retained)
+                decorators.push(kept)
+            }
+        }
+        d = d + 1
+    }
+    function.decorators = decorators
+}
+
 fun instantiateGenericAggregateClassImpl(item: ItemNode,
     demand: GenericAggregateDemand) r: Void {
     // The caller reparses the defining module. Never shallow-copy AST nodes:
@@ -344,6 +412,11 @@ fun instantiateGenericAggregateClassImpl(item: ItemNode,
     }
     visitGenericAggregateClassImpl(classNode, demand.owner, parameters,
         demand.arguments, true, true)
+    methodIndex = 0
+    while methodIndex < classNode.methods.length() {
+        stripInstantiatedWhereBoundsImpl(classNode.methods[methodIndex], parameters)
+        methodIndex = methodIndex + 1
+    }
     parameters.free()
     let decorators = Array<AnnotationNode>()
     i = 0
@@ -355,6 +428,24 @@ fun instantiateGenericAggregateClassImpl(item: ItemNode,
     classNode.decorators = decorators
     classNode.name = demand.name
     item.name = demand.name
+    let concrete = ProgramNode.new()
+    concrete.items.push(item)
+    let diagnostics = Array<SemanticDiagnostic>()
+    collectSemanticDeclarationsInto(genericAggregateRegistryImpl(), diagnostics,
+        concrete, demand.owner, demand.file)
+    if diagnostics.length() > 0 {
+        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] concrete class declarations: " + diagnostics[0].message)
+    }
+    methodIndex = 0
+    while methodIndex < classNode.methods.length() {
+        let method = classNode.methods[methodIndex]
+        copyGenericInstantiationConventionsImpl(
+            semanticCanonicalDeclaration(demand.owner, demand.declaration + "." + method.name),
+            semanticCanonicalDeclaration(demand.owner, demand.name + "." + method.name),
+            method.params.length())
+        methodIndex = methodIndex + 1
+    }
+    collectGenericFunctionItemsImpl(concrete, demand.owner, true)
     demand.item = item
 }
 
@@ -366,4 +457,58 @@ fun appendGenericAggregateClassesImpl(program: ProgramNode,
         if demand.owner == moduleName { program.items.push(demand.item) }
         i = i + 1
     }
+}
+
+// A fresh defining-module parse is supplied by the driver, exactly as for
+// concrete aggregate classes. Generic markers must be removed before the
+// visitor, otherwise they would shadow the concrete substitution scope.
+fun instantiateGenericFunctionItemImpl(item: ItemNode,
+    demand: GenericFunctionItemDemand) r: Void {
+    let function = item.function
+    if function.isExtern or function.hasDecorator("export") {
+        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] cannot specialize an extern/exported function item: " + demand.declaration)
+    }
+    let parameters = Array<String>()
+    var i = 0
+    while i < genericParameterCount(function.decorators) {
+        parameters.push(genericParameterNameAt(function.decorators, i))
+        i = i + 1
+    }
+    if parameters.length() != demand.arguments.length() {
+        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] callback type argument count mismatch")
+    }
+    let decorators = Array<AnnotationNode>()
+    i = 0
+    while i < function.decorators.length() {
+        let decorator = function.decorators[i]
+        if decorator.name != "generic_parameter" and decorator.name != "where_constraint" {
+            decorators.push(decorator)
+        }
+        i = i + 1
+    }
+    decorators.push(AnnotationNode.new("seen_concrete_callback"))
+    function.decorators = decorators
+    let firstInstantiation = not demand.instantiated
+    visitGenericAggregateFunctionImpl(function, demand.owner, parameters,
+        demand.arguments, firstInstantiation, true)
+    function.name = demand.name
+    item.name = demand.name
+    let diagnostics = Array<SemanticDiagnostic>()
+    if firstInstantiation {
+        registerSemanticFunctionInto(genericAggregateRegistryImpl(), diagnostics,
+            demand.owner, demand.file, "", function, "Function")
+    }
+    if diagnostics.length() > 0 {
+        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] concrete callback declaration: " + diagnostics[0].message)
+    }
+    let sourceCanonical = semanticCanonicalDeclaration(demand.owner, demand.declaration)
+    let concreteCanonical = semanticCanonicalDeclaration(demand.owner, demand.name)
+    copyGenericInstantiationConventionsImpl(sourceCanonical, concreteCanonical,
+        function.params.length())
+    let concrete = ProgramNode.new()
+    concrete.items.push(item)
+    collectGenericFunctionItemsImpl(concrete, demand.owner, firstInstantiation)
+    demand.item = ownershipTake(concrete.items[0])
+    demand.instantiated = true
+    demand.itemReady = true
 }

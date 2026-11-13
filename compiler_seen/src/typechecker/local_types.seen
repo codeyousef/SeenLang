@@ -41,6 +41,15 @@ import typechecker.ownership_rules.{conventionForReceiver}
 import typechecker.ownership_rules.{conventionForResult, ownershipTypeIsCopy, builtinMethodCopyTypeArgument, functionNativeSnapshotParameters}
 
 
+// Lowering consumes checked substitutions while their source AST owner is
+// alive. The checked handle does not acquire ownership of the expression.
+class LocalFunctionItem {
+    var expression: Link<ParserExpressionNode>
+    var isCall: Bool
+    var canonical: String
+    var arguments: Array<TypeRef>
+}
+
 class LocalTypeTable {
     var owners: Array<String>
     var names: Array<String>
@@ -50,6 +59,7 @@ class LocalTypeTable {
     var diagnostics: Array<SemanticDiagnostic>
     var cursor: Int
     var constraintSummary: Array<String>
+    var functionItems: Array<LocalFunctionItem>
 
     static fun new() r: LocalTypeTable {
         return LocalTypeTable{
@@ -60,7 +70,8 @@ class LocalTypeTable {
             typeIdentities: Array<String>(),
             diagnostics: Array<SemanticDiagnostic>(),
             cursor: 0,
-            constraintSummary: Array<String>()
+            constraintSummary: Array<String>(),
+            functionItems: Array<LocalFunctionItem>()
         }
     }
 
@@ -2371,6 +2382,16 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
         }
         i = i + 1
     }
+    if resolver.expectedType != "" and registry.hasDecorator(env.functionOwner, "seen_concrete_callback") {
+        let formalResult = parseTypeRef(registry.callableReturnTypeName(index), 0, 0, "")
+        if formalResult.valid and formalResult.isOpen(names) and
+            localResolveTypeRef(env, formalResult, registry.modules[index], canonical, classOwner) {
+            let actualResult = parseTypeRef(resolver.expectedType, 0, 0, "")
+            if not localUnifyGenericArgument(formalResult, actualResult, names, boundNames, boundValues, 0) {
+                bindingsValid = false
+            }
+        }
+    }
     if expression.callee.contains("<") {
         let explicit = parseTypeRef(expression.callee, 0, 0, "")
         var explicitIndex = 0
@@ -2416,6 +2437,31 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
         }
         i = i + 1
     }
+    if expression.kind == "Call" and registry.kinds[index] == "Function" and
+        registry.hasDecorator(env.functionOwner, "seen_concrete_callback") {
+        let arguments = Array<TypeRef>()
+        i = 0
+        while i < names.length() {
+            var binding = -1
+            var b = 0
+            while b < boundNames.length() {
+                if boundNames[b] == names[i] { binding = b }
+                b = b + 1
+            }
+            if binding < 0 {
+                resolver.table.diagnostics.push(SemanticDiagnostic.new("E_GENERIC_AGGREGATE",
+                    "cannot infer concrete generic call inside callback '" + canonical + "'",
+                    env.file, line, column))
+                return
+            }
+            let emptyNames = Array<String>()
+            let emptyTypes = Array<TypeRef>()
+            arguments.push(typeRefSubstitute(boundValues[binding], emptyNames, emptyTypes))
+            i = i + 1
+        }
+        resolver.table.functionItems.push(LocalFunctionItem{
+            expression: link(expression), isCall: true, canonical: canonical, arguments: arguments})
+    }
 }
 
 fun localGenericNameNotInClass(name: String, classNames: Array<String>) r: Bool {
@@ -2430,20 +2476,13 @@ fun localGenericNameNotInClass(name: String, classNames: Array<String>) r: Bool 
 // Instantiate an item against the complete expected signature, including
 // its result. No unconstrained type variable can escape into a callback.
 fun localCheckFunctionItem(resolver: LocalTypeResolver, declaration: Int,
-    line: Int, column: Int) r: Void {
+    expression: ParserExpressionNode, line: Int, column: Int) r: Void {
     let env = resolver.env
     let registry = env.registry
     let canonical = registry.canonicalNames[declaration]
     let names = localGenericNames(env, canonical)
-    var constrained = functionNativeSnapshotParameters(canonical) != ""
     var i = 0
-    while i < names.length() {
-        if registry.genericParameterHasLifecycleBound(canonical, names[i], "Copy") {
-            constrained = true
-        }
-        i = i + 1
-    }
-    if not constrained { return }
+    if names.length() == 0 { return }
     let expected = parseTypeRef(resolver.expectedType, 0, 0, "")
     var spelling = "("
     let parameters = registry.callableParameterTypeList(declaration)
@@ -2484,20 +2523,31 @@ fun localCheckFunctionItem(resolver: LocalTypeResolver, declaration: Int,
         if registry.genericParameterHasLifecycleBound(canonical, names[i], "Copy") or nativeRequired {
             localForwardSnapshotRequirement(resolver, actual, canonical, names[i])
             localRequireCopyType(resolver, actual, canonical, names[i], nativeRequired, line, column)
-            // Function items currently point directly at the erased symbol:
-            // unlike direct calls, they have no scalar boundary adapter.
-            // Keep this boundary closed until concrete item lowering exists.
-            if actual != "" and actual != "Int" and actual != "Int64" and
-                actual != "UInt" and actual != "UInt64" and actual != "i64" and
-                actual != "u64" and not actual.startsWith("Link<") {
-                resolver.table.diagnostics.push(SemanticDiagnostic.new("E_GENERIC_AGGREGATE",
-                    "function item '" + canonical +
-                    "' requires concrete callback specialization for '" + actual + "'",
-                    env.file, line, column))
-            }
         }
         i = i + 1
     }
+    let arguments = Array<TypeRef>()
+    i = 0
+    while i < names.length() {
+        var binding = -1
+        var b = 0
+        while b < boundNames.length() {
+            if boundNames[b] == names[i] { binding = b }
+            b = b + 1
+        }
+        if binding < 0 {
+            resolver.table.diagnostics.push(SemanticDiagnostic.new("E_TYPE_BOUND",
+                "cannot infer type argument '" + names[i] + "' of function item '" +
+                    canonical + "' from its expected signature", env.file, line, column))
+            return
+        }
+        let emptyNames = Array<String>()
+        let emptyTypes = Array<TypeRef>()
+        arguments.push(typeRefSubstitute(boundValues[binding], emptyNames, emptyTypes))
+        i = i + 1
+    }
+    resolver.table.functionItems.push(LocalFunctionItem{
+        expression: link(expression), isCall: false, canonical: canonical, arguments: arguments})
 }
 
 fun localWalkExpected(resolver: LocalTypeResolver, expression: ParserExpressionNode,
@@ -2520,7 +2570,7 @@ fun localWalkExpression(resolver: LocalTypeResolver,
         if name != "" and env.lookupIndex(name) < 0 {
             let declaration = env.lookupCallable(name)
             if declaration >= 0 {
-                localCheckFunctionItem(resolver, declaration, line, column)
+                localCheckFunctionItem(resolver, declaration, expression, line, column)
             }
         }
     }
@@ -2615,6 +2665,9 @@ fun localWalkExpression(resolver: LocalTypeResolver,
             if binding >= 0 { expected = env.types[binding] }
         } else if (kind == "MemberAssignment" or kind == "IndexAssignment") and i == 1 {
             expected = localTypeOfExpression(env, expression.operands[0])
+        } else if (kind == "IfExpression" and i > 0) or kind == "ReturnExpr" or
+            kind == "Elvis" or kind == "NullCoalesce" {
+            expected = resolver.expectedType
         }
         localWalkExpected(resolver, expression.operands[i], expected, line, column)
         i = i + 1

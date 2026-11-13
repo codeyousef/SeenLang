@@ -294,7 +294,8 @@ import codegen.ir_field_lookup_state.{getFieldInfoState, getFieldTypeState, getM
 import codegen.ir_generic_type_specialize.{specializeGenericTypeImpl}
 import codegen.ir_generic_call_type.{registerGenericCallTypeImpl, specializeGenericCallReturnImpl}
 import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, genericAggregateRegistryImpl, genericAggregateDemandsImpl, registerGenericAggregateDeclarationImpl, setGenericAggregateTrustedStdlibRootImpl, genericAggregateDiscoveryEffectsImpl}
-import codegen.ir_generic_aggregate_visit.{visitGenericAggregateProgramImpl, instantiateGenericAggregateClassImpl, appendGenericAggregateClassesImpl}
+import codegen.ir_generic_aggregate_visit.{visitGenericAggregateProgramImpl, instantiateGenericAggregateClassImpl, appendGenericAggregateClassesImpl, instantiateGenericFunctionItemImpl}
+import codegen.ir_generic_function_items.{resetGenericFunctionItemsImpl, genericFunctionItemDemandsImpl, appendGenericFunctionItemsImpl, collectGenericFunctionItemsImpl, enableGenericFunctionItemReferencesImpl}
 import codegen.ir_generic_aggregate_layout.{registerGenericAggregateLayoutsImpl}
 // Older bootstrap compilers seed helper declarations from direct CLI imports.
 import codegen.ir_generic_aggregate_function_abi.{genericAggregateFunctionValueAbiImpl}
@@ -8228,7 +8229,35 @@ fun prepareGenericAggregateClasses(inputFile: String,
         modulePaths.length().toString())
     let instantiationStart = getTraceTimeSeconds()
     i = 0
-    while i < genericAggregateDemandsImpl().length() {
+    var callbackIndex = 0
+    while i < genericAggregateDemandsImpl().length() or
+        callbackIndex < genericFunctionItemDemandsImpl().length() {
+        if i >= genericAggregateDemandsImpl().length() {
+            let callback = genericFunctionItemDemandsImpl()[callbackIndex]
+            if isPrebuiltPackageModulePathForInput(inputFile, callback.file) {
+                println("Error: [E_GENERIC_AGGREGATE] callback specialization requires source: " + callback.declaration)
+                return false
+            }
+            let source = parseModule(callback.file, language)
+            if not source.success { printFrontendDiagnostics(source); return false }
+            var foundCallback = false
+            var c = 0
+            while c < source.program.items.length() {
+                let item = source.program.items[c]
+                if item.itemType == "Function" and item.function.name == callback.declaration {
+                    let ownedItem = ownershipTake(source.program.items[c])
+                    instantiateGenericFunctionItemImpl(ownedItem, callback)
+                    foundCallback = true
+                }
+                c = c + 1
+            }
+            if not foundCallback {
+                println("Error: [E_GENERIC_AGGREGATE] callback source definition unavailable: " + callback.declaration)
+                return false
+            }
+            callbackIndex = callbackIndex + 1
+            continue
+        }
         let demand = genericAggregateDemandsImpl()[i]
         if isPrebuiltPackageModulePathForInput(inputFile, demand.file) {
             println("Error: [E_GENERIC_AGGREGATE] concrete class specialization requires source definitions, not a prebuilt interface: " + demand.declaration)
@@ -8272,10 +8301,13 @@ fun prepareGenericAggregateClasses(inputFile: String,
         let path = modulePaths[i]
         let frontend = parseModuleDeclarations(path, language)
         if not frontend.success { printFrontendDiagnostics(frontend); return false }
-        if demands.length() > 0 {
+        if demands.length() > 0 or genericFunctionItemDemandsImpl().length() > 0 {
             visitGenericAggregateProgramImpl(frontend.program,
                 lexicalSemanticModuleIdentity(path), false)
             appendGenericAggregateClassesImpl(frontend.program,
+                lexicalSemanticModuleIdentity(path))
+            if not materializeGenericFunctionItemsForModule(lexicalSemanticModuleIdentity(path), language) { return false }
+            appendGenericFunctionItemsImpl(frontend.program,
                 lexicalSemanticModuleIdentity(path))
             var itemIndex = 0
             while itemIndex < frontend.program.items.length() {
@@ -8292,17 +8324,70 @@ fun prepareGenericAggregateClasses(inputFile: String,
         generator.registerDeclarations(frontend.program)
         i = i + 1
     }
+    enableGenericFunctionItemReferencesImpl()
+    var callback = 0
+    while callback < genericFunctionItemDemandsImpl().length() {
+        let demand = genericFunctionItemDemandsImpl()[callback]
+        let concrete = mainCompilerEmptyProgramNode()
+        concrete.items.push(ownershipTake(demand.item))
+        collectGenericFunctionItemsImpl(concrete, demand.owner, false)
+        demand.item = ownershipTake(concrete.items[0])
+        callback = callback + 1
+    }
+    i = 0
+    while i < demands.length() {
+        let concrete = mainCompilerEmptyProgramNode()
+        concrete.items.push(demands[i].item)
+        collectGenericFunctionItemsImpl(concrete, demands[i].owner, false)
+        i = i + 1
+    }
     if demands.length() > 0 { registerGenericAggregateLayoutsImpl(classes) }
     classes.free()
     return true
 }
 
+// Callback bodies are consumed by each output AST. Reparse on the next
+// phase so declaration scanning and emission never own the same Item twice.
+fun materializeGenericFunctionItemsForModule(moduleName: String,
+    language: String) r: Bool {
+    var i = 0
+    while i < genericFunctionItemDemandsImpl().length() {
+        let demand = genericFunctionItemDemandsImpl()[i]
+        if demand.owner == moduleName and not demand.itemReady {
+            let source = parseModule(demand.file, language)
+            if not source.success { printFrontendDiagnostics(source); return false }
+            var found = false
+            var c = 0
+            while c < source.program.items.length() {
+                let item = source.program.items[c]
+                if item.itemType == "Function" and item.function.name == demand.declaration {
+                    let ownedItem = ownershipTake(source.program.items[c])
+                    instantiateGenericFunctionItemImpl(ownedItem, demand)
+                    found = true
+                }
+                c = c + 1
+            }
+            if not found {
+                println("Error: [E_GENERIC_AGGREGATE] callback template unavailable: " + demand.key)
+                return false
+            }
+        }
+        i = i + 1
+    }
+    return true
+}
+
 fun prepareGenericAggregateModuleForLowering(program: ProgramNode,
-    modulePath: String) r: Void {
-    if genericAggregateDemandsImpl().length() == 0 { return }
+    modulePath: String, language: String) r: Void {
+    if genericAggregateDemandsImpl().length() == 0 and
+        genericFunctionItemDemandsImpl().length() == 0 { return }
     let moduleName = lexicalSemanticModuleIdentity(modulePath)
     visitGenericAggregateProgramImpl(program, moduleName, false)
     appendGenericAggregateClassesImpl(program, moduleName)
+    if not materializeGenericFunctionItemsForModule(moduleName, language) {
+        processExit(1)
+    }
+    appendGenericFunctionItemsImpl(program, moduleName)
 }
 
 
@@ -14853,6 +14938,7 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
     registerLexicalSemanticAggregateDomains(resolvedInput, modulePaths,
         semanticRegistry)
     resetGenericAggregateSpecializationImpl()
+    resetGenericFunctionItemsImpl()
     registerLexicalSemanticAggregateDomains(resolvedInput, modulePaths,
         genericAggregateRegistryImpl())
     if dropModeEnabled() {
@@ -15030,6 +15116,12 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
             let gdeclHash = moduleDeclarationFingerprint(gpath, language)
             registryHashInput = hashString(registryHashInput + "\n" +
                 stableModuleCacheIdentity(gpath) + ":" + gdeclHash)
+            gi = gi + 1
+        }
+        let callbackDemands = genericFunctionItemDemandsImpl()
+        gi = 0
+        while gi < callbackDemands.length() {
+            registryHashInput = hashString(registryHashInput + "\ncallback:" + callbackDemands[gi].key)
             gi = gi + 1
         }
         let aggregateDemands = genericAggregateDemandsImpl()
@@ -15246,7 +15338,7 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
             // Lowering's declaration registry is populated even when the
             // large-graph semantic gate runs in its isolated coordinator.
             installModuleFreeFunctionBindingsImpl(genericAggregateRegistryImpl())
-            prepareGenericAggregateModuleForLowering(frontend.program, path)
+            prepareGenericAggregateModuleForLowering(frontend.program, path, language)
             let irWritten =
                 generator.generateSingleToFileWithInitializationIndex(
                     frontend.program, moduleIndex,
@@ -15328,7 +15420,7 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
                     beginSourceCoverageModule(path, g_coverageCli == 1)
                     prepareCompilerModuleFunctionIdentity(resolvedInput, path)
                     installModuleFreeFunctionBindingsImpl(genericAggregateRegistryImpl())
-                    prepareGenericAggregateModuleForLowering(frontend.program, path)
+                    prepareGenericAggregateModuleForLowering(frontend.program, path, language)
                     let irWritten =
                         generator.generateSingleToFileWithInitializationIndex(
                             frontend.program, moduleIndex,
@@ -17716,6 +17808,7 @@ fun jitRunCommand(inputFile: String, verbose: Bool, language: String,
         jitInput, language, true, 0)
     if jitSemanticStatus != 0 { return jitSemanticStatus }
     resetGenericAggregateSpecializationImpl()
+    resetGenericFunctionItemsImpl()
     registerLexicalSemanticAggregateDomains(jitInput, modulePaths,
         genericAggregateRegistryImpl())
 
@@ -17779,7 +17872,7 @@ fun jitRunCommand(inputFile: String, verbose: Bool, language: String,
         beginSourceCoverageModule(path, false)
         prepareCompilerModuleFunctionIdentity(jitInput, path)
         installModuleFreeFunctionBindingsImpl(genericAggregateRegistryImpl())
-        prepareGenericAggregateModuleForLowering(frontend.program, path)
+        prepareGenericAggregateModuleForLowering(frontend.program, path, language)
         if not generator.generateSingleToFileWithInitializationIndex(
             frontend.program, moduleIndex,
             jitGlobalInitializationRanks[moduleIndex], llFile) {

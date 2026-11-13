@@ -1,0 +1,60 @@
+// EXPECT-OUTPUT: 42 typed-callbacks
+extern "C" fun seen_memory_used_bytes() r: Int64
+fun callbackBytes() r: Int64 {
+    var bytes: Int64 = 0
+    unsafe { bytes = seen_memory_used_bytes() }
+    return bytes
+}
+data CallbackPair {
+    let left: Int
+    let right: Int
+}
+fun copied<T>(value: T) r: T where T: Copy { return value }
+fun repeated<T: Copy>(value: T, count: Int) r: T {
+    if count > 0 { return repeated(value, count - 1) }
+    return copied(value)
+}
+fun duplicated<T: Copy>(value: T) r: Array<T> {
+    let values = Array<T>()
+    values.push(value)
+    values.push(value)
+    return values
+}
+fun applyWord(callback: (String) -> String, word: String) r: String {
+    return callback(word)
+}
+fun callbackRound(seed: Int) r: Int {
+    let word = "value-" + seed.toString()
+    var copyWord: (String) -> String = copied
+    copyWord = copied
+    let result = applyWord(copied, word)
+    assert(copyWord(word) == word and result == word)
+    let repeatWord: (String, Int) -> String = repeated
+    assert(repeatWord(word, 3) == word)
+    let duplicateWord: (String) -> Array<String> = duplicated
+    let words = duplicateWord(word)
+    assert(words.length() == 2 and words[0] == word and words[1] == word)
+    let copyFlag: (Bool) -> Bool = copied
+    assert(copyFlag(true) and not copyFlag(false))
+    let copyNarrow: (Int8) -> Int8 = copied
+    assert(copyNarrow(-7 as Int8) == (-7 as Int8))
+    let copyFloat: (Float32) -> Float32 = copied
+    assert(copyFloat(1.25 as Float32) == (1.25 as Float32))
+    let pair = CallbackPair{left: 20, right: 22}
+    let copyPair: (CallbackPair) -> CallbackPair = copied
+    let pairResult = copyPair(pair)
+    assert(pair.left == 20 and pairResult.right == 22)
+    return pairResult.left + pairResult.right
+}
+fun main() r: Int {
+    assert(callbackRound(1) == 42)
+    let baseline = callbackBytes()
+    var i = 0
+    while i < 100 {
+        assert(callbackRound(i) == 42)
+        assert(callbackBytes() == baseline)
+        i = i + 1
+    }
+    println("42 typed-callbacks")
+    return 0
+}

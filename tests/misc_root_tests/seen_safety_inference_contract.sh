@@ -209,7 +209,7 @@ cmp "$WORK_DIR/cli_conventions.input-first.lines" \
 # and a generic value stored by an inferred-own parameter is freed once:
 # no double free or use after free under AddressSanitizer. Leak detection is
 # off: without automatic drop (safety/drop) owned values are not freed yet.
-for asan_name in accessor_results generic_stores; do
+for asan_name in accessor_results generic_stores copy_function_items_typed; do
     if ! run_compiler compile "$FIXTURES/happy/$asan_name.seen" \
         "$WORK_DIR/$asan_name.asan" --sanitize=address --no-cache \
         >"$WORK_DIR/$asan_name.asan.compile" 2>&1; then
@@ -264,6 +264,22 @@ if run_compiler check "$COPY_BOUNDS/owned_key.seen" >"$WORK_DIR/copy-bounds.inva
 fi
 grep -Fq 'error[E_TYPE_BOUND]' "$WORK_DIR/copy-bounds.invalid" || {
     cat "$WORK_DIR/copy-bounds.invalid" >&2; fail "wrong imported Copy diagnostic"; }
+
+# Concrete callbacks use typed bodies across imports and source aliases,
+# including recursive/forwarded generic calls and aggregate results.
+COPY_CALLBACKS="$FIXTURES/copy_callbacks"
+run_compiler check "$COPY_CALLBACKS/main.seen" >"$WORK_DIR/callback.check" 2>&1 || {
+    cat "$WORK_DIR/callback.check" >&2; fail "imported callback Copy proof rejected"; }
+run_compiler compile "$COPY_CALLBACKS/main.seen" "$WORK_DIR/callback.bin" --fast --no-cache \
+    >"$WORK_DIR/callback.compile" 2>&1 || {
+    tail -n 30 "$WORK_DIR/callback.compile" >&2; fail "imported typed callback compile"; }
+[ "$(timeout 30s "$WORK_DIR/callback.bin" | tail -n 1)" = "42 imported-callback" ] ||
+    fail "imported typed callback result"
+if run_compiler check "$COPY_CALLBACKS/owned.seen" >"$WORK_DIR/callback-owned.invalid" 2>&1; then
+    fail "concrete callback accepted an owned Copy argument"
+fi
+grep -Fq 'error[E_TYPE_BOUND]' "$WORK_DIR/callback-owned.invalid" || {
+    cat "$WORK_DIR/callback-owned.invalid" >&2; fail "wrong imported callback constraint diagnostic"; }
 
 # Generic native snapshot obligations survive call chains, module ordering,
 # check option ordering and the compile coordinator's table export/load.
