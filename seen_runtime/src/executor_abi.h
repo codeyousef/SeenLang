@@ -18,6 +18,10 @@ int32_t seen_executor_thread_join(uint64_t *handle);
 typedef void (*SeenExecutorCoreCleanup)(int64_t payload);
 int32_t seen_executor_core_register(int64_t payload, int64_t cleanup,
     uint64_t *out_lease);
+/* Always consumes one actual unique payload, including normal budget failure.
+ * Invalid/aliased ownership is a fatal contract violation, never cleaned twice. */
+int32_t seen_executor_core_adopt(int64_t payload, int64_t cleanup,
+    uint64_t *out_lease);
 int32_t seen_executor_core_retain(uint64_t lease, uint64_t *out_lease);
 int32_t seen_executor_core_release(uint64_t *lease);
 int32_t seen_executor_core_view(uint64_t lease, int64_t *out_payload);
@@ -35,6 +39,9 @@ int32_t seen_executor_core_validate_bound(uint64_t bound, int64_t wrapper,
 int32_t seen_executor_core_release_bound(uint64_t *bound, int64_t wrapper,
     int64_t payload);
 uint64_t seen_executor_live_core_leases(void);
+#ifdef SEEN_EXECUTOR_LEASE_TEST_METRICS
+uint64_t seen_executor_core_test_binding_probes(void);
+#endif
 
 /* Retains a worker count before starting; rolls back on failure and releases
  * only after entry returns. TLS owner remains the actual payload address. */

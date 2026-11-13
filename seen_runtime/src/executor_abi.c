@@ -10,6 +10,7 @@
 #endif
 #include "executor_abi.h"
 #include "../sync_abi.h"
+#include <stdlib.h>
 
 #if ((defined(__linux__) && defined(__x86_64__)) || \
      (defined(__APPLE__) && (defined(__x86_64__) || defined(__aarch64__)))) && \
@@ -197,6 +198,19 @@ int32_t seen_executor_core_register(int64_t payload, int64_t cleanup,
     return SEEN_SYNC_OK;
 }
 
+int32_t seen_executor_core_adopt(int64_t payload, int64_t cleanup,
+    uint64_t *out_lease) {
+    if (!payload || !cleanup || !out_lease || *out_lease) abort();
+    int32_t status = seen_executor_core_register(payload, cleanup, out_lease);
+    if (status == SEEN_SYNC_OK) return status;
+    /* INVALID includes an already-registered owner, so invoking cleanup could
+     * free another live control's payload. This violates consuming adoption's
+     * unique-owner precondition: fail closed without touching that owner. */
+    if (status == SEEN_SYNC_INVALID) abort();
+    ((SeenExecutorCoreCleanup)(uintptr_t)cleanup)(payload);
+    return status;
+}
+
 int32_t seen_executor_core_retain(uint64_t lease, uint64_t *out_lease) {
     if (!out_lease || *out_lease) return SEEN_SYNC_INVALID;
     if (pthread_mutex_lock(&seen_executor_core_registry) != 0)
@@ -280,25 +294,56 @@ static uint32_t seen_executor_core_lease_free; /* index + 1, zero is empty */
  * No complete lease-table scan on normal construction or destruction. */
 #define SEEN_EXECUTOR_LEASE_BINDINGS (SEEN_EXECUTOR_CORE_LEASE_SLOTS * 2U + 1U)
 typedef struct SeenExecutorLeaseBinding {
-    int64_t wrapper; /* zero empty; -1 tombstone (not an object address) */
+    int64_t wrapper; /* zero empty; every live wrapper is a nonzero address */
     uint32_t slot;
 } SeenExecutorLeaseBinding;
 static SeenExecutorLeaseBinding
     seen_executor_lease_bindings[SEEN_EXECUTOR_LEASE_BINDINGS];
-static uint32_t seen_executor_binding_index(int64_t wrapper, int inserting) {
+#ifdef SEEN_EXECUTOR_LEASE_TEST_METRICS
+static uint64_t seen_executor_binding_probes;
+uint64_t seen_executor_core_test_binding_probes(void) {
+    return seen_executor_binding_probes;
+}
+#endif
+static uint32_t seen_executor_binding_home(int64_t wrapper) {
     uint64_t hash = ((uint64_t)wrapper >> 3) * UINT64_C(11400714819323198485);
-    uint32_t start = (uint32_t)(hash % SEEN_EXECUTOR_LEASE_BINDINGS);
-    uint32_t tombstone = SEEN_EXECUTOR_LEASE_BINDINGS;
+    return (uint32_t)(hash % SEEN_EXECUTOR_LEASE_BINDINGS);
+}
+static uint32_t seen_executor_binding_index(int64_t wrapper) {
+    uint32_t start = seen_executor_binding_home(wrapper);
     for (uint32_t step = 0; step < SEEN_EXECUTOR_LEASE_BINDINGS; ++step) {
+#ifdef SEEN_EXECUTOR_LEASE_TEST_METRICS
+        ++seen_executor_binding_probes;
+#endif
         uint32_t index = (start + step) % SEEN_EXECUTOR_LEASE_BINDINGS;
         int64_t value = seen_executor_lease_bindings[index].wrapper;
-        if (value == wrapper) return index;
-        if (value == -1 && tombstone == SEEN_EXECUTOR_LEASE_BINDINGS)
-            tombstone = index;
-        if (value == 0) return inserting &&
-            tombstone != SEEN_EXECUTOR_LEASE_BINDINGS ? tombstone : index;
+        if (value == wrapper || value == 0) return index;
     }
-    return inserting ? tombstone : SEEN_EXECUTOR_LEASE_BINDINGS;
+    return SEEN_EXECUTOR_LEASE_BINDINGS;
+}
+/* Back-shift deletion preserves probe chains without tombstones. A long
+ * history of distinct wrapper addresses cannot fill the table with dead
+ * entries or turn otherwise empty-table lookups into complete scans. */
+static void seen_executor_binding_remove(uint32_t hole) {
+    uint32_t next = (hole + 1) % SEEN_EXECUTOR_LEASE_BINDINGS;
+    for (uint32_t step = 0; step < SEEN_EXECUTOR_LEASE_BINDINGS; ++step) {
+        if (!seen_executor_lease_bindings[next].wrapper) {
+            seen_executor_lease_bindings[hole] = (SeenExecutorLeaseBinding){0};
+            return;
+        }
+        uint32_t home = seen_executor_binding_home(
+            seen_executor_lease_bindings[next].wrapper);
+        uint32_t to_hole = (hole + SEEN_EXECUTOR_LEASE_BINDINGS - home) %
+                            SEEN_EXECUTOR_LEASE_BINDINGS;
+        uint32_t to_next = (next + SEEN_EXECUTOR_LEASE_BINDINGS - home) %
+                            SEEN_EXECUTOR_LEASE_BINDINGS;
+        if (to_hole < to_next) {
+            seen_executor_lease_bindings[hole] = seen_executor_lease_bindings[next];
+            hole = next;
+        }
+        next = (next + 1) % SEEN_EXECUTOR_LEASE_BINDINGS;
+    }
+    abort(); /* registry cannot be full: at most half its entries are live */
 }
 
 static SeenExecutorCoreLeaseSlot *seen_executor_core_bound_slot(uint64_t bound,
@@ -320,7 +365,7 @@ static SeenExecutorCoreLeaseSlot *seen_executor_core_bound_slot(uint64_t bound,
 static int32_t seen_executor_core_bind_locked(uint64_t core, int64_t wrapper,
     uint64_t *out_bound) {
     if (wrapper == -1) return SEEN_SYNC_INVALID;
-    uint32_t binding = seen_executor_binding_index(wrapper, 1);
+    uint32_t binding = seen_executor_binding_index(wrapper);
     if (binding == SEEN_EXECUTOR_LEASE_BINDINGS) return SEEN_SYNC_LIMIT;
     if (seen_executor_lease_bindings[binding].wrapper == wrapper)
         return SEEN_SYNC_INVALID;
@@ -407,12 +452,12 @@ int32_t seen_executor_core_release_bound(uint64_t *bound, int64_t wrapper,
         return SEEN_SYNC_INVALID;
     }
     uint64_t core = lease->core;
-    uint32_t binding = seen_executor_binding_index(wrapper, 0);
+    uint32_t binding = seen_executor_binding_index(wrapper);
     if (binding == SEEN_EXECUTOR_LEASE_BINDINGS ||
         seen_executor_lease_bindings[binding].wrapper != wrapper ||
         &seen_executor_core_leases[seen_executor_lease_bindings[binding].slot] != lease)
         abort();
-    seen_executor_lease_bindings[binding].wrapper = -1;
+    seen_executor_binding_remove(binding);
     if (lease->generation != UINT32_MAX) {
         lease->next_free = seen_executor_core_lease_free;
         seen_executor_core_lease_free = (uint32_t)(lease - seen_executor_core_leases) + 1;
@@ -588,6 +633,12 @@ int32_t seen_executor_thread_join(uint64_t *handle) {
 int32_t seen_executor_core_register(int64_t payload, int64_t cleanup,
     uint64_t *out_lease) {
     (void)payload; (void)cleanup; (void)out_lease; return SEEN_SYNC_UNSUPPORTED;
+}
+int32_t seen_executor_core_adopt(int64_t payload, int64_t cleanup,
+    uint64_t *out_lease) {
+    if (!payload || !cleanup || !out_lease || *out_lease) abort();
+    ((SeenExecutorCoreCleanup)(uintptr_t)cleanup)(payload);
+    return SEEN_SYNC_UNSUPPORTED;
 }
 int32_t seen_executor_core_retain(uint64_t lease, uint64_t *out_lease) {
     (void)lease; (void)out_lease; return SEEN_SYNC_UNSUPPORTED;

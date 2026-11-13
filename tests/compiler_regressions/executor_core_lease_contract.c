@@ -9,6 +9,9 @@
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 void *seen_pool_alloc(int64_t);
 void seen_pool_free(void *, int64_t);
@@ -28,6 +31,33 @@ typedef struct CoreProbe {
 } CoreProbe;
 static _Atomic int cleanups;
 static _Atomic int thread_cleanups;
+static int alias_cleanup_fd = -1;
+static void forbidden_alias_cleanup(int64_t payload) {
+    (void)payload;
+    const char marker = 'x';
+    assert(write(alias_cleanup_fd, &marker, 1) == 1);
+}
+static void reject_alias_adoption(int64_t payload) {
+    int channel[2];
+    assert(pipe(channel) == 0);
+    pid_t child = fork();
+    assert(child >= 0);
+    if (!child) {
+        close(channel[0]);
+        alias_cleanup_fd = channel[1];
+        uint64_t rejected = 0;
+        (void)seen_executor_core_adopt(payload,
+            (int64_t)(uintptr_t)forbidden_alias_cleanup, &rejected);
+        _exit(99);
+    }
+    close(channel[1]);
+    int status = 0;
+    assert(waitpid(child, &status, 0) == child);
+    assert(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
+    char marker;
+    assert(read(channel[0], &marker, 1) == 0); /* never cleaned aliased owner */
+    close(channel[0]);
+}
 static void cleanup_core(int64_t payload) {
     CoreProbe *probe = (CoreProbe *)(uintptr_t)payload;
     assert(atomic_load(&probe->completed));
@@ -95,6 +125,7 @@ int main(int argc, char **argv) {
     uint64_t duplicate = 0;
     assert(seen_executor_core_register((int64_t)(uintptr_t)probe,
         (int64_t)(uintptr_t)cleanup_core, &duplicate) == SEEN_SYNC_INVALID);
+    reject_alias_adoption((int64_t)(uintptr_t)probe);
     /* Harness sets MAX_CORE_REFS=8: no overflow and failure preserves count. */
     uint64_t references[7] = {0};
     for (int i = 0; i < 7; ++i)
@@ -137,6 +168,10 @@ int main(int argc, char **argv) {
         (int64_t)(uintptr_t)cleanup_core, &rejected) == SEEN_SYNC_LIMIT);
     assert(!rejected);
     cleanup_core((int64_t)(uintptr_t)probe); /* caller still owns failure */
+    probe = new_core();
+    assert(seen_executor_core_adopt((int64_t)(uintptr_t)probe,
+        (int64_t)(uintptr_t)cleanup_core, &rejected) == SEEN_SYNC_LIMIT);
+    assert(!rejected); /* consuming adoption already cleaned this payload */
     for (int i = 0; i < 4; ++i)
         assert(seen_executor_core_release(&slots[i]) == SEEN_SYNC_OK);
     assert(seen_executor_live_cores() == 0);
@@ -148,7 +183,7 @@ int main(int argc, char **argv) {
     assert(pthread_create(&finalizer, NULL, last_release_on_thread, &root) == 0);
     assert(pthread_join(finalizer, NULL) == 0);
     assert(!root && atomic_load(&thread_cleanups) == 1);
-    assert(atomic_load(&cleanups) == 7);
+    assert(atomic_load(&cleanups) == 8);
     /* Source wrappers have public primitive fields. Another literal copying
      * both token and payload must not dereference or release the real owner. */
     probe = new_core();
@@ -166,6 +201,20 @@ int main(int argc, char **argv) {
     assert(forged == bound[0]);
     assert(seen_executor_core_validate_bound(bound[0],
         (int64_t)(uintptr_t)&wrappers[0], address + 8) == SEEN_SYNC_INVALID);
+    int churn_wrappers[4096];
+    uint64_t probes_before = seen_executor_core_test_binding_probes();
+    for (int i = 0; i < 4096; ++i) {
+        uint64_t temporary = 0;
+        int64_t identity = (int64_t)(uintptr_t)&churn_wrappers[i];
+        assert(seen_executor_core_clone_bound(bound[0],
+            (int64_t)(uintptr_t)&wrappers[0], address, identity,
+            &temporary) == SEEN_SYNC_OK);
+        assert(seen_executor_core_release_bound(&temporary, identity,
+            address) == SEEN_SYNC_OK);
+    }
+    /* Two simultaneously live bindings in a nine-cell test table: insert
+     * and lookup each examine at most two entries. Dead history costs zero. */
+    assert(seen_executor_core_test_binding_probes() - probes_before <= 4 * 4096);
     for (int i = 1; i < 4; ++i)
         assert(seen_executor_core_clone_bound(bound[0],
             (int64_t)(uintptr_t)&wrappers[0], address,
@@ -183,7 +232,7 @@ int main(int argc, char **argv) {
     assert(seen_executor_core_validate_bound(stale,
         (int64_t)(uintptr_t)&wrappers[0], address) == SEEN_SYNC_INVALID);
     assert(seen_executor_live_core_leases() == 0);
-    assert(atomic_load(&cleanups) == 8);
+    assert(atomic_load(&cleanups) == 9);
     assert(seen_executor_live_cores() == 0);
     assert(seen_memory_used_bytes() == baseline);
     puts("PASS: bounded core ownership, concurrency, rollback, join ordering, region rejection");
