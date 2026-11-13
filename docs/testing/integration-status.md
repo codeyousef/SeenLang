@@ -28,6 +28,15 @@ Followup fixes include Result collection payload detachment, structural generic
 type substitution, and consuming filesystem/compute wrapper transfers. They
 require a compiler built from their later fixed snapshot before verification.
 
+The next detached compiler, `0d2a25ce` (SHA-256
+`d0f1b5e998f22cdf90b63f6677f43d7bfe847b3ebe15a164e5efb55e8fb264f8`),
+built successfully and passed smoke. Repeating the 24 strict checks gave 14
+passes and 10 failures. Ten additional unchanged modules now leave the list:
+`fs.types`, `compute.device_info`, `compute.limits`, `compute.error`, `compute.resource_ranges`, `simd.dot_contract`, `io.buffered`, `json.strict`, `collections.linked_list`, `core.result`. The remaining count is 713.
+Native ownership checks and full acceptance are still pending. Failed checks
+include unresolved consuming Result operations and reference roots, which must
+be fixed in the compiler rather than annotated away in these modules.
+
 ## Procedure
 
 - One merge commit per branch, in dependency order. After every merge that
