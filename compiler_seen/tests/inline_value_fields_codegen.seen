@@ -10,7 +10,7 @@ import codegen.ir_drop_glue.{dropBindRegistry, dropBindValueLayouts,
     dropValueRegisterHandleTemp, dropValueClaimHandleTemp,
     dropStringNewestTempSince, emitDropStringReleaseTempsFrom,
     dropStringTempMark, dropValueGroupTempsSince, dropValueAliasGroupTemp,
-    dropValueClaimGroupTemp, dropSetCurrentResultBorrowed, dropCurrentResultBorrowed, dropEnterNestedFunction, dropLeaveNestedFunction, dropResetFunctionState, dropActiveImmutableValueClass, dropActiveInlineValueType, dropBindActiveValueLayouts, dropResetValueLayouts, dropInlineValueType, dropImmutableValueClass, dropValueGlobalSlotDefinitionsFor, dropSlotLlvmType, emitDropZeroSlot, emitDropLoadSlot, emitDropGlueDefinition, dropBindGenericParameters, dropRegisterOwnedHandleTemp, dropClaimOwnedHandleTemp}
+    dropValueClaimGroupTemp, dropSetCurrentResultBorrowed, dropCurrentResultBorrowed, dropEnterNestedFunction, dropLeaveNestedFunction, dropResetFunctionState, dropActiveImmutableValueClass, dropActiveInlineValueType, dropBindActiveValueLayouts, dropResetValueLayouts, dropInlineValueType, dropImmutableValueClass, dropValueGlobalSlotDefinitionsFor, dropSlotLlvmType, emitDropZeroSlot, emitDropLoadSlot, emitDropGlueDefinition, emitDropValue, dropBindGenericParameters, dropRegisterOwnedHandleTemp, dropClaimOwnedHandleTemp}
 
 fun expectValueFields(condition: Bool, message: String) r: Void {
     if not condition { abort(message) }
@@ -310,6 +310,21 @@ fun main() r: Int {
     expectValueFields(chainGlue.contains("[ %nextv, %chaincontinue ]") and
         chainGlue.contains("chaincontinue:\n  br label %loop"),
         "nonregional tail chains must retain their constant-stack loop")
+    let futureType = "__seen_async::Future<Int>"
+    expectValueFields(dropTypeKind(futureType) == 10 and
+        dropTypeKind("user::Future<Int>") != 10,
+        "only intrinsic Future identity owns a coroutine frame")
+    expectValueFields(dropSlotLlvmType(10, futureType) == "ptr",
+        "Future frame owner uses its real pointer ABI")
+    let futureOutput = StringBuilder.new()
+    emitDropGlueDefinition(futureOutput, futureType)
+    emitDropZeroSlot(futureOutput, 10, "%future.slot", futureType)
+    emitDropValue(futureOutput, registers, futureType, "%future.value")
+    let futureGlue = futureOutput.toString()
+    expectValueFields(futureGlue.contains("@llvm.coro.destroy(ptr %frame)") and
+        futureGlue.contains("store ptr null, ptr %future.slot") and
+        futureGlue.contains("ptrtoint ptr %future.value to i64"),
+        "Future scope cleanup destroys exactly its transferred frame owner")
     println("PASS: inline value member callbacks")
     return 0
 }
