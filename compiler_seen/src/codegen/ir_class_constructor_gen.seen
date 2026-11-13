@@ -4,6 +4,7 @@ import str.string.{StringBuilder}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.type_registry_core.{findStructReg, isDataTypeReg, getDataTypeSizeReg, getTypeSizeReg}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl, computeStructSizeFromLayoutImpl}
+import codegen.ir_drop_glue.{dropActiveImmutableValueClass, dropValueFieldsSymbol}
 import codegen.ir_link_gen.{isLinkableClassName, emitLinkableAllocation}
 
 fun resolveClassConstructorStructSizeImpl(structIdx: Int,
@@ -66,6 +67,11 @@ fun emitClassHeapAllocationImpl(output: StringBuilder, regBox: Array<Int>,
 
     let structSize = resolveClassConstructorStructSizeImpl(structIdx,
         structNames, structSizes, structLayouts)
+    if structIdx >= 0 and dropActiveImmutableValueClass(structNames[structIdx]) {
+        return emitImmutableValueAllocationImpl(output, regBox,
+            structLayouts[structIdx],
+            dropValueFieldsSymbol(structNames[structIdx], false))
+    }
     if structIdx >= 0 and isLinkableClassName(structNames[structIdx]) {
         // @linkable objects live in the link allocator: type-stable slots
         // with the generation header in front (design 3.6, L2).

@@ -2,8 +2,10 @@
 
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
-import codegen.ir_drop_glue.{dropGlueActive}
-import codegen.ir_autofree_state.{dropStringTakeValueState}
+import codegen.ir_drop_glue.{dropGlueActive, dropActiveImmutableValueClass, dropValueFieldsSymbol, dropValueAliasGroupTemp}
+import codegen.ir_autofree_state.{dropStringTakeValueState, dropUsesMemberwiseCopyState, dropTakeValueReferenceState, dropEnsureValueLifetimeState}
+import codegen.ir_class_constructor_gen.{emitImmutableValueAllocationImpl}
+import process.process.{processExit}
 import codegen.ir_method_array_mutator_emit.{releaseLiteralStorageImpl}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
 import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalStructLayoutsImpl, getGlobalStructSizesImpl, getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl, narrowPayloadTypeImpl}
@@ -371,12 +373,18 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
     let structSize = layoutInfo[0].toInt()
     let structLayout = layoutInfo[1]
     var mallocReg: String = ""
+    if dropActiveImmutableValueClass(structName) {
+        dropEnsureValueLifetimeState(structName)
+        mallocReg = emitImmutableValueAllocationImpl(output, getFeatureRegBoxImpl(),
+            structLayout, dropValueFieldsSymbol(structName, false))
+    } else {
     if isLinkableClassName(structName) {
         // @linkable objects live in the link allocator (design 3.6, L2).
         mallocReg = emitLinkableAllocation(output, getFeatureRegBoxImpl(),
             structSize, structLayout)
     } else {
         mallocReg = allocateStructLiteralStorageState(output, structSize)
+    }
     }
     // Pool memory is recycled; a literal that leaves fields out must not
     // expose stale bytes in them.
@@ -412,6 +420,14 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
                 output.append("  " + loadedFieldReg + " = load " +
                     fieldType + ", ptr " + fieldReg + "\n")
                 let nestedType = inferLoweredExpressionType(ctx, fieldValueExpr)
+                if dropUsesMemberwiseCopyState(nestedType) {
+                    dropValueAliasGroupTemp(fieldReg, loadedFieldReg, nestedType)
+                    if not dropTakeValueReferenceState(output, nestedType,
+                        loadedFieldReg, false) {
+                        println("error[E_VALUE_REFERENCE_TRACKING]: cannot keep inline literal field")
+                        processExit(1)
+                    }
+                }
                 if isDataTypeState(nestedType) {
                     // Its members move into the containing literal's inline
                     // field; only the temporary materialization header ends.
@@ -471,6 +487,15 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
                     // The new object keeps the String (E6).
                     fieldReg = dropStringTakeValueState(output,
                         fieldValueExpr, fieldReg)
+                }
+                if not boxedIntoOption and
+                    dropUsesMemberwiseCopyState(fieldValueSeenType) {
+                    if fieldType != mapTypeState(fieldValueSeenType) or
+                        not dropTakeValueReferenceState(output, fieldValueSeenType,
+                            fieldReg, false) {
+                        println("error[E_VALUE_REFERENCE_TRACKING]: cannot keep literal field")
+                        processExit(1)
+                    }
                 }
             }
         }
