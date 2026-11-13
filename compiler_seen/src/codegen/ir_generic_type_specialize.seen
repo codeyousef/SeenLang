@@ -1,5 +1,6 @@
 /// Pure generic spelling substitution shared by field and method lookup.
 import codegen.ir_string_collect.{trimSpacesImpl}
+import codegen.ir_generic_aggregate.{genericAggregateClassParameterTableImpl}
 
 fun genericTypeIdentifierByteImpl(value: Int) r: Bool {
     return (value >= 48 and value <= 57) or
@@ -73,6 +74,27 @@ fun replaceGenericTypeIdentifierImpl(source: String, identifier: String,
 fun genericParameterNameImpl(baseType: String, index: Int,
     count: Int) r: String {
 
+    // Source classes declare their own parameter names. Their positions are
+    // metadata, not the conventional spellings used by runtime containers.
+    let names = Array<String>()
+    let parameters = Array<String>()
+    genericAggregateClassParameterTableImpl(names, parameters)
+    var declaration = 0
+    var parameterName = ""
+    while declaration < names.length() {
+        if names[declaration] == baseType {
+            let declared = parameters[declaration].split(",")
+            if declared.length() == count and index >= 0 and index < count {
+                parameterName = declared[index]
+            }
+            declared.free()
+        }
+        declaration = declaration + 1
+    }
+    names.free()
+    parameters.free()
+    if parameterName != "" { return parameterName }
+
     if baseType == "Result" {
         if index == 0 { return "T" }
         if index == 1 { return "E" }
@@ -83,11 +105,12 @@ fun genericParameterNameImpl(baseType: String, index: Int,
         if index == 1 { return "V" }
     }
     if baseType == "StringHashMap" { return "V" }
-    if index == 0 { return "T" }
-    if index == 1 { return "U" }
-    if index == 2 { return "V" }
-    if index == 3 { return "W" }
-    return "T" + index.toString()
+    if index == 0 and (baseType == "Array" or baseType == "Option" or
+        baseType == "Span" or baseType == "MutableSpan" or
+        baseType == "Slice" or baseType == "Link" or baseType == "Pool") {
+        return "T"
+    }
+    return ""
 }
 
 fun specializeGenericTypeImpl(receiverType: String,
