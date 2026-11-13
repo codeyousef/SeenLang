@@ -43,8 +43,27 @@ while IFS= read -r source; do
     program="$WORK_DIR/check_$label.seen"
     printf 'import %s\n\nfun main() r: Int {\n    return 0\n}\n' "$module" > "$program"
     log="$WORK_DIR/check_$label.log"
-    if ! timeout --foreground --kill-after=5s 300s \
-        bash "$ATTESTED_SEEN" "$COMPILER" check "$program" >"$log" 2>&1; then
+    # The module migration list still applies, but the old-suite switch
+    # must not make already migrated modules skip their reference rules.
+    status=0
+    timeout --foreground --kill-after=5s 300s \
+        env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$COMPILER" check "$program" >"$log" 2>&1 || status=$?
+    printf '%s\n' "$status" > "$WORK_DIR/check_$label.status"
+    if [ "$status" -ne 0 ]; then
+        # Stop the queue on containment, timeout, launch or resource failure.
+        # Preserve the real status; `if ! timeout` would replace it with 0.
+        case "$status" in
+            124|125|126|127|137|143)
+                cat "$log" >&2
+                echo "RESOURCE STOP: stdlib sweep stopped at $module (status $status)" >&2
+                exit "$status"
+                ;;
+        esac
+        if grep -qiE 'resource stop:|out of memory|cannot allocate memory|resource temporarily unavailable|cannot fork|fork: retry|failed to create (a )?thread' "$log"; then
+            cat "$log" >&2
+            echo "RESOURCE STOP: stdlib sweep stopped at $module (status $status)" >&2
+            exit "$status"
+        fi
         failed=$((failed + 1))
         first="$(sed -E 's/\x1b\[[0-9;]*m//g' "$log" | grep -m1 -E 'error\[|Error' || true)"
         printf '%s: %s\n' "$module" "$first" >> "$failures"
