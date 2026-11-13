@@ -1,4 +1,5 @@
-import crypto.sha256.{sha256, sha256File, releaseSha256DigestResult}
+import io.file.{FsFile}
+import crypto.sha256.{sha256, sha256File, releaseSha256DigestResult, releaseSha256FileError}
 import env.env.{args, releaseArgs}
 import memory.allocation.{memoryStats}
 
@@ -16,6 +17,16 @@ fun rejectFile(path: String, chunkBytes: Int) r: Void {
     let rejected = sha256File(path, chunkBytes)
     if not rejected.isErr() { abort("SHA-256 file rejection is missing") }
     rejected.intoErr().free()
+}
+
+// Zero is the runtime's explicit null FILE* sentinel; arbitrary integer
+// descriptors are not valid FILE* values and must never be dereferenced.
+fun rejectNullFileRead() r: Void {
+    let file = FsFile{fd: 0, path: ""}
+    let rejected = file.read_bytes(1)
+    if not rejected.isErr() { abort("null file read was accepted") }
+    releaseSha256FileError(rejected.intoErr())
+    file.free()
 }
 
 fun hashText() r: Void {
@@ -36,6 +47,7 @@ fun main() r: Int {
     rejectFile(path, 0)
     rejectFile(path, 16777217)
     hashText()
+    rejectNullFileRead()
     let baseline = memoryStats().usedBytes
     var iteration = 0
     while iteration < 100 {
@@ -46,6 +58,7 @@ fun main() r: Int {
         rejectFile(path, 0)
         rejectFile(path, 16777217)
         hashText()
+        rejectNullFileRead()
         iteration = iteration + 1
     }
     let after = memoryStats().usedBytes

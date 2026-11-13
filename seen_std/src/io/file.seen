@@ -65,12 +65,11 @@ class FsFile {
         let bytes: Array<Int> = __ReadFileBytes(this.fd, size)
         let errMsg: String = __FileError(this.fd)
         let hadError = errMsg != ""
-        if hadError { seen_string_release_owned(errMsg) }
+        if hadError { unsafe { seen_string_release_owned(errMsg) } }
         if bytes.len() == 0 and hadError {
             bytes.free()
             let failed = fileFailure<Int>("read", "failed to read file", None<Int64>())
-            let error = failed.unwrapErr()
-            failed.releaseContainer()
+            let error = failed.intoErr()
             return Err<Array<Int>, SeenError>(error)
         }
         return Ok(bytes)
@@ -133,7 +132,7 @@ class CheckedTextRead {
     static fun err(operation: String, message: String) r: CheckedTextRead {
         let failed = fileFailure<SeenError>(operation, message, None<Int64>())
         return CheckedTextRead{
-            success: false, content: "", error: Some<SeenError>(failed.unwrapErr())
+            success: false, content: "", error: Some<SeenError>(failed.intoErr())
         }
     }
 }
@@ -199,7 +198,7 @@ fun writeText(path: String, content: String) r: Bool {
 /// Existing symlink destinations are rejected rather than followed.
 ///
 fun writeTextAtomically(path: String, content: String) r: Bool {
-    return seen_write_text_atomic(path, content)
+    unsafe { return seen_write_text_atomic(path, content) }
 }
 
 fun appendText(path: String, content: String) r: Bool {
@@ -221,7 +220,7 @@ fun deleteFile(path: String) r: Bool {
 }
 
 fun replaceFile(source: String, destination: String) r: Bool {
-    return seen_replace_file(source, destination)
+    unsafe { return seen_replace_file(source, destination) }
 }
 
 fun createDirectory(path: String) r: Bool {
@@ -265,7 +264,9 @@ fun readBytesRange(path: String, offset: Int, byteCount: Int) r: Array<Int> {
     if fd < 0 {
         return Array<Int>()
     }
-    if not seen_file_seek(fd, offset) {
+    var positioned = false
+    unsafe { positioned = seen_file_seek(fd, offset) }
+    if not positioned {
         let _ = __CloseFile(fd)
         return Array<Int>()
     }
@@ -293,7 +294,9 @@ fun writeBytesAt(path: String, offset: Int, bytes: Array<Int>) r: Bool {
     if fd < 0 {
         return false
     }
-    if not seen_file_seek(fd, offset) {
+    var positioned = false
+    unsafe { positioned = seen_file_seek(fd, offset) }
+    if not positioned {
         let _ = __CloseFile(fd)
         return false
     }
