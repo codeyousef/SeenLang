@@ -120,6 +120,12 @@ static void *guard_other_thread(void *raw) {
     assert(!pending); /* timeout releases the pending count and binding */
     return NULL;
 }
+static void *lease_unlock_other_thread(void *raw) {
+    GuardProbe *probe = raw;
+    assert(seen_executor_core_lease_unlock(probe->wrapper, probe->root,
+        probe->payload) == SEEN_SYNC_INVALID);
+    return NULL;
+}
 static void *last_release_on_thread(void *raw) {
     uint64_t *lease = raw;
     assert(seen_executor_core_release(lease) == SEEN_SYNC_OK);
@@ -322,6 +328,33 @@ int main(int argc, char **argv) {
     assert(pthread_join(contender, NULL) == 0);
     assert(seen_executor_core_guard_release(&guard,
         (int64_t)(uintptr_t)&guard_wrapper, address) == SEEN_SYNC_OK && !guard);
+    /* The scheduler's existing lease can scope a lock without issuing a
+       second wrapper/count. A wait reacquires the mutex; release stays busy. */
+    uint64_t lock_leases = seen_executor_live_core_leases();
+    int64_t root_wrapper = (int64_t)(uintptr_t)&wrappers[0];
+    assert(seen_executor_core_lease_lock(root_wrapper, bound[0], address,
+        INT64_MAX) == SEEN_SYNC_OK);
+    assert(seen_executor_live_core_leases() == lock_leases);
+    assert(seen_executor_core_lease_locked_view(root_wrapper, bound[0],
+        address) == address);
+    assert(seen_executor_core_lease_lock(root_wrapper, bound[0], address,
+        0) == SEEN_SYNC_BUSY);
+    assert(seen_executor_core_release_bound(&bound[0], root_wrapper,
+        address) == SEEN_SYNC_BUSY && bound[0]);
+    assert(seen_executor_core_lease_wait(root_wrapper, bound[0], address,
+        0) == SEEN_SYNC_TIMEOUT);
+    assert(seen_executor_core_lease_locked_view(root_wrapper, bound[0],
+        address) == address);
+    assert(seen_executor_core_lease_notify(root_wrapper, bound[0], address)
+        == SEEN_SYNC_OK);
+    assert(pthread_create(&contender, NULL, lease_unlock_other_thread,
+        &guard_probe) == 0);
+    assert(pthread_join(contender, NULL) == 0);
+    assert(seen_executor_core_lease_unlock(root_wrapper, bound[0], address)
+        == SEEN_SYNC_OK);
+    assert(seen_executor_core_lease_unlock(root_wrapper, bound[0], address)
+        == SEEN_SYNC_INVALID);
+    assert(seen_executor_live_core_leases() == lock_leases);
     assert(seen_sync_condition_destroy(&condition) == SEEN_SYNC_OK && !condition);
     assert(seen_sync_mutex_destroy(&mutex) == SEEN_SYNC_OK && !mutex);
     assert(seen_executor_live_core_leases() == 1);

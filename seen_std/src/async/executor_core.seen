@@ -47,6 +47,18 @@ extern "C" fun seen_executor_core_guard_view(root: ExecutorCoreGuard,
 extern "C" fun seen_executor_core_guard_release(bound: *UInt64, wrapper: Int,
     payload: Int) r: Int32
 
+// These synchronization operations mutate the lease's scoped lock state.
+extern "C" fun seen_executor_core_lease_lock(ref root: ExecutorCoreLease,
+    token: UInt64, payload: Int, deadline: Int64) r: Int32
+extern "C" fun seen_executor_core_lease_unlock(ref root: ExecutorCoreLease,
+    token: UInt64, payload: Int) r: Int32
+extern "C" fun seen_executor_core_lease_locked_view(root: ExecutorCoreLease,
+    token: UInt64, payload: Int) r: ref ExecutorCore
+extern "C" fun seen_executor_core_lease_wait(ref root: ExecutorCoreLease,
+    token: UInt64, payload: Int, deadline: Int64) r: Int32
+extern "C" fun seen_executor_core_lease_notify(root: ExecutorCoreLease,
+    token: UInt64, payload: Int) r: Int32
+
 // Fields are not trusted as authority: another literal can copy them, but
 // native validation also requires this exact wrapper address and generation.
 // No safe operation exposes mutable scheduling state outside core.mutex.
@@ -88,6 +100,102 @@ class ExecutorCoreLease {
         }
         return Ok<ExecutorCoreLease, AsyncError>(lease)
     } }
+
+    // Immutable limits and worker identity do not borrow scheduling state.
+    fun taskLimit() r: Int { unsafe {
+        let core = this.view()
+        return core.limits.tasks
+    } }
+
+    fun ownsWorker() r: Bool { unsafe {
+        let core = this.view()
+        return core.ownsWorker()
+    } }
+
+    fun taskProgress(slot: Int, id: Int) r: UInt64 { unsafe {
+        if this.beginState(EXECUTOR_FOREVER) != (0 as Int32) { return 0 as UInt64 }
+        var progress = 0 as UInt64
+        if true {
+            let state = this.lockedView()
+            if state.matches(slot, id) { progress = state.tickets[slot].unwrap().progress }
+        }
+        this.endState()
+        return progress
+    } }
+
+    fun isCancelled(slot: Int, id: Int) r: Bool { unsafe {
+        if this.beginState(EXECUTOR_FOREVER) != (0 as Int32) { return true }
+        var cancelled = true
+        if true {
+            let state = this.lockedView()
+            if state.matches(slot, id) { cancelled = state.tickets[slot].unwrap().cancelled }
+        }
+        this.endState()
+        return cancelled
+    } }
+
+    fun isTerminal(slot: Int, id: Int) r: Result<Bool, AsyncError> { unsafe {
+        let status = this.beginState(EXECUTOR_FOREVER)
+        if status != (0 as Int32) {
+            return Err<Bool, AsyncError>(executorFailure(status, "executor.ready", 0 as UInt64))
+        }
+        var valid = false
+        var ready = false
+        if true {
+            let state = this.lockedView()
+            valid = state.matches(slot, id)
+            if valid { ready = state.tickets[slot].unwrap().state >= EXECUTOR_READY }
+        }
+        this.endState()
+        if not valid {
+            return Err<Bool, AsyncError>(executorFailure(1 as Int32,
+                "executor.ready", 0 as UInt64))
+        }
+        return Ok<Bool, AsyncError>(ready)
+    } }
+
+    fun cancel(slot: Int, id: Int) r: Int32 { unsafe {
+        let locked = this.beginState(EXECUTOR_FOREVER)
+        if locked != (0 as Int32) { return locked }
+        var status = 1 as Int32
+        if true {
+            let state = this.lockedView()
+            status = state.cancelLocked(slot, id)
+        }
+        this.endState()
+        return status
+    } }
+
+    // Internal scoped protocol: lockedView loans must end before endState,
+    // waitState, helping, or user callbacks. No wrapper/count is allocated.
+    @unsafe
+    fun beginState(deadline: Int64) r: Int32 {
+        return seen_executor_core_lease_lock(this, this.token,
+            this.payloadAddress, deadline)
+    }
+    @unsafe
+    fun endState() r: Void {
+        if seen_executor_core_lease_unlock(this, this.token,
+            this.payloadAddress) != (0 as Int32) {
+            abort("executor lease unlock failed")
+        }
+    }
+    @unsafe
+    fun lockedView() r: ExecutorCore {
+        return seen_executor_core_lease_locked_view(this, this.token, this.payloadAddress)
+    }
+    @unsafe
+    fun waitState(deadline: Int64) r: Int32 {
+        return seen_executor_core_lease_wait(this, this.token,
+            this.payloadAddress, deadline)
+    }
+    @unsafe
+    fun notifyState() r: Void {
+        if seen_executor_core_lease_notify(this, this.token,
+            this.payloadAddress) != (0 as Int32) {
+            abort("executor lease notification failed")
+        }
+    }
 
     // Construction installs the actual mutex once before workers are
     // published. This does not expose a mutable view of scheduling state.
@@ -662,13 +770,17 @@ class ExecutorCore {
         if this.closed { return 1 as Int32 }
         let status = this.lock(EXECUTOR_FOREVER)
         if status != (0 as Int32) { return status }
-        if not this.matches(slot, id) {
-            this.unlock()
-            return 1 as Int32
-        }
+        let cancelled = this.cancelLocked(slot, id)
+        this.unlock()
+        return cancelled
+    }
+
+    // Caller holds the native mutex. No wait, unlock, helping or user
+    // callback may occur while this scoped exclusive Core view is live.
+    fun cancelLocked(slot: Int, id: Int) r: Int32 {
+        if this.closed or not this.matches(slot, id) { return 1 as Int32 }
         this.tickets[slot].unwrap().cancelled = true
         this.notify()
-        this.unlock()
         return 0 as Int32
     }
 

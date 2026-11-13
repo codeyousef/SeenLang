@@ -58,6 +58,18 @@ int64_t seen_executor_core_guard_view(int64_t guard, uint64_t bound,
     int64_t payload);
 int32_t seen_executor_core_guard_release(uint64_t *bound, int64_t guard,
     int64_t payload);
+/* Internal scheduler scopes reuse their existing lease record. Source must
+ * end every Core view before unlock/wait and defer unlock on all exits. */
+int32_t seen_executor_core_lease_lock(int64_t wrapper, uint64_t bound,
+    int64_t payload, int64_t deadline);
+int32_t seen_executor_core_lease_unlock(int64_t wrapper, uint64_t bound,
+    int64_t payload);
+int64_t seen_executor_core_lease_locked_view(int64_t wrapper, uint64_t bound,
+    int64_t payload);
+int32_t seen_executor_core_lease_wait(int64_t wrapper, uint64_t bound,
+    int64_t payload, int64_t deadline);
+int32_t seen_executor_core_lease_notify(int64_t wrapper, uint64_t bound,
+    int64_t payload);
 uint64_t seen_executor_live_core_leases(void);
 #ifdef SEEN_EXECUTOR_LEASE_TEST_METRICS
 uint64_t seen_executor_core_test_binding_probes(void);
