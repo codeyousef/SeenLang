@@ -34,7 +34,7 @@ fun dotLaneBytes(operation: DotOperation) r: UInt64 {
 fun dotError(target: String, code: String, capability: String, message: String) r: SimdIrError {
     return simdIrFailure(code, target, capability, "dot", "kernel", message)
 }
-fun dotContextStatus(context: OperationContext, borrow clock: DotClockHandle,
+fun dotContextStatus(context: OperationContext, clock: DotClockHandle,
     previous: *Int64) r: Int { unsafe {
     if context.cancellation { return 1 }
     if context.monotonicDeadline < (0 as Int64) { return 2 }
@@ -92,8 +92,8 @@ class DotBackendHandle {
 fun executeDotWithBackend(borrow left: OwnedBuffer<UInt8>,
     leftOffset: UInt64, borrow right: OwnedBuffer<UInt8>, rightOffset: UInt64,
     count: UInt64, operation: DotOperation, policy: String, allowScalarFallback: Bool,
-    deterministic: Bool, context: OperationContext, borrow progress: DotProgress,
-    borrow clock: DotClockHandle, borrow backend: DotBackendHandle) r: Result<Bool, SimdIrError> { unsafe {
+    deterministic: Bool, context: OperationContext, progress: DotProgress,
+    clock: DotClockHandle, backend: DotBackendHandle) r: Result<Bool, SimdIrError> { unsafe {
     let reported = backend.target()
     var target = "portable"
     if reported == "x86_64" { target = "x86_64" }
@@ -122,12 +122,7 @@ fun executeDotWithBackend(borrow left: OwnedBuffer<UInt8>,
         resetDotProgress(progress, 0)
         return Err<Bool, SimdIrError>(dotStatusError(target, status))
     }
-    let selected = backend.select(operation, policy, allowScalarFallback, deterministic)
-    if selected.isErr() {
-        let error = selected.unwrapErr(); selected.releaseContainer()
-        return Err<Bool, SimdIrError>(error)
-    }
-    let variant = selected.unwrap(); selected.releaseContainer()
+    let variant = backend.select(operation, policy, allowScalarFallback, deterministic)?
     resetDotProgress(progress, variant)
     status = dotContextStatus(context, clock, &previous)
     if status != 0 { return Err<Bool, SimdIrError>(dotStatusError(target, status)) }
