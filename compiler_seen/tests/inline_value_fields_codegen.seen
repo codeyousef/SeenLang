@@ -62,6 +62,16 @@ fun main() r: Int {
         "callback definitions must be emitted only once per module")
     expectValueFields(dropTypeKind("Nested") == 0,
         "preparing callbacks must not silently activate aggregate owner kinds")
+    let envelopeRelease = dropValueFieldsDefinitionsFor("Envelope", false)
+    expectValueFields(envelopeRelease.contains("@seen_value_release(ptr %p)"),
+        "immutable member cleanup must release its reference count")
+    expectValueFields(envelopeRelease.contains(
+        "br i1 %last, label %destroy, label %done"),
+        "shared or regional values must not destroy their members early")
+    expectValueFields(envelopeRelease.contains("@seen_value_free(ptr %p"),
+        "last heap reference must release the matching header allocation")
+    expectValueFields(not envelopeRelease.contains("@seen_pool_free"),
+        "immutable reference release must not bypass its header")
     let temps = StringBuilder.new()
     let registers = Array<Int>()
     registers.push(0)
@@ -80,7 +90,7 @@ fun main() r: Int {
     emitDropStringReleaseTempsFrom(temps, registers, 0)
     let claimedFlush = temps.toString().substring(beforeClaimedFlush,
         temps.toString().length())
-    expectValueFields(not claimedFlush.contains("Child.__drop"),
+    expectValueFields(not claimedFlush.contains("Child.__value_release"),
         "claimed class temporary must not be released again")
     expectValueFields(dropValueRegisterHandleTemp(temps, "%other", "Child"),
         "unclaimed class temporary must be tracked")
@@ -88,7 +98,7 @@ fun main() r: Int {
     emitDropStringReleaseTempsFrom(temps, registers, 0)
     let unclaimedFlush = temps.toString().substring(beforeUnclaimedFlush,
         temps.toString().length())
-    expectValueFields(unclaimedFlush.contains("@\"Child.__drop\"(i64"),
+    expectValueFields(unclaimedFlush.contains("@\"Child.__value_release\"(i64"),
         "an unclaimed class temporary must release through its own glue")
     let allocation = StringBuilder.new()
     let allocated = emitImmutableValueAllocationImpl(allocation, registers,

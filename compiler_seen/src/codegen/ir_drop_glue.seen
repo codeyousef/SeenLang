@@ -897,7 +897,8 @@ fun emitDropStringReleaseTempsFrom(output: StringBuilder,
             } else {
                 let handle = getNextRegFn(regBox)
                 output.append("  " + handle + " = load i64, ptr " + slot + "\n")
-                emitDropHandle(output, g_strTempTypes[i], handle)
+                output.append("  call void @\"" + g_strTempTypes[i] +
+                    ".__value_release\"(i64 " + handle + ")\n")
                 output.append("  store %SeenString zeroinitializer, ptr " +
                     slot + "\n")
             }
@@ -1084,10 +1085,22 @@ fun dropValueFieldsDefinitionsFor(typeName: String, retaining: Bool)
                                     output.append("  call void @seen_value_retain(ptr %vp" +
                                         tag + ")\n")
                                 }
-                                if not retaining and
-                                    dropFieldLayoutFits(dropTypeKind(fieldType), fields[i]) {
-                                    dropAppendFieldDrop(output, fieldType, fields[i],
-                                        offset, "v" + tag, ordinaryDrops)
+                                if not retaining and dropImmutableValueClass(fieldType)
+                                    and fields[i] == "i64" {
+                                    output.append("  " + address +
+                                        " = getelementptr inbounds i8, ptr %p, i64 " +
+                                        offset.toString() + "\n")
+                                    output.append("  %vh" + tag + " = load i64, ptr " +
+                                        address + "\n")
+                                    output.append("  call void @\"" + fieldType +
+                                        ".__value_release\"(i64 %vh" + tag + ")\n")
+                                    ordinaryDrops.push(fieldType)
+                                } else {
+                                    if not retaining and
+                                        dropFieldLayoutFits(dropTypeKind(fieldType), fields[i]) {
+                                        dropAppendFieldDrop(output, fieldType, fields[i],
+                                            offset, "v" + tag, ordinaryDrops)
+                                    }
                                 }
                             }
                         }
@@ -1100,9 +1113,48 @@ fun dropValueFieldsDefinitionsFor(typeName: String, retaining: Bool)
     }
     var d = 0
     while d < ordinaryDrops.length() {
-        emitDropGlueDefinition(output, ordinaryDrops[d])
+        if dropImmutableValueClass(ordinaryDrops[d]) {
+            output.append(dropValueClassReleaseDefinitionsFor(ordinaryDrops[d]))
+        } else {
+            emitDropGlueDefinition(output, ordinaryDrops[d])
+        }
         d = d + 1
     }
+    return output.toString()
+}
+
+// Separate symbol until owning consumers and allocation paths are switched
+// together. A pool-allocated owner must never accidentally enter RC glue.
+fun dropValueClassReleaseDefinitionsFor(typeName: String) r: String {
+    if not dropGlueActive() or not dropImmutableValueClass(typeName) {
+        return ""
+    }
+    let canonical = dropCanonicalType(typeName)
+    let symbol = "@\"" + canonical + ".__value_release\""
+    if dropGlueWasEmitted(symbol) { return "" }
+    let idx = findStructReg(canonical, g_dropStructNames)
+    if idx < 0 { return "" }
+    if idx >= g_dropStructLayouts.length() { return "" }
+    dropGlueMarkEmitted(symbol)
+    let output = StringBuilder.new()
+    output.append(dropValueFieldsDefinitionsFor(canonical, false))
+    let layout = g_dropStructLayouts[idx]
+    output.append("define linkonce_odr void " + symbol +
+        "(i64 %h) nounwind {\nentry:\n")
+    output.append("  %p = inttoptr i64 %h to ptr\n")
+    output.append("  %last = call i1 @seen_value_release(ptr %p)\n")
+    output.append("  br i1 %last, label %destroy, label %done\ndestroy:\n")
+    output.append("  call void " + dropValueFieldsSymbol(canonical, false) +
+        "(i64 %h)\n")
+    output.append("  %end = getelementptr " + layout + ", ptr null, i32 1\n")
+    output.append("  %rawsize = ptrtoint ptr %end to i64\n")
+    output.append("  %small = icmp ult i64 %rawsize, 8\n")
+    output.append("  %size = select i1 %small, i64 8, i64 %rawsize\n")
+    output.append("  %aligned = getelementptr { i8, " + layout +
+        " }, ptr null, i32 0, i32 1\n")
+    output.append("  %alignment = ptrtoint ptr %aligned to i64\n")
+    output.append("  call void @seen_value_free(ptr %p, i64 %size, i64 %alignment)\n")
+    output.append("  br label %done\ndone:\n  ret void\n}\n\n")
     return output.toString()
 }
 
