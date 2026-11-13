@@ -641,6 +641,7 @@ COMPILER="$REAL_COMPILER" \
 fi
 if acceptance_group_enabled core; then
 if [ "$TIER" = "verify" ]; then
+    COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_package_map_columns.sh"
     "$REPO_ROOT/tests/misc_root_tests/seen_unimported_extension_contract.sh"
     "$REPO_ROOT/tests/misc_root_tests/seen_core_004d_determinism_graph.sh"
     "$REPO_ROOT/tests/misc_root_tests/seen_time_contract.sh"
@@ -651,6 +652,7 @@ fi
 
 SEEN_EXPECTED_VERSION="$EXPECTED_VERSION" \
     "$REPO_ROOT/tests/misc_root_tests/seen_cli_surface.sh"
+COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_tee_stub_contract.sh"
 run_fixture generic-method-extension-shadow "$REPO_ROOT/tests/compiler_regressions/generic_method_extension_shadow.seen"
 run_fixture type-ref "$REPO_ROOT/compiler_seen/tests/type_ref.seen"
 run_fixture type-ref-fuzz "$REPO_ROOT/compiler_seen/tests/qualified_identity_fuzz.seen"
