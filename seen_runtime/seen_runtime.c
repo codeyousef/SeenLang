@@ -13305,7 +13305,7 @@ invalid:
  * storage. A regional rollback cannot reclaim bump bytes, so constructing Err
  * after a denied allocation can itself exceed the same budget. The prebuilt
  * envelope also becomes Ok in place without another allocation on success. */
-static int64_t hashmap_constructor_error(int64_t result_word, int64_t requested) {
+static int64_t hashmap_result_error(int64_t result_word, int64_t requested) {
     SeenResult* result = (SeenResult*)result_word;
     SeenAllocError* error = ((SeenAllocError**)result->errStorage->data)[0];
     error->requestedBytes = requested;
@@ -13313,7 +13313,7 @@ static int64_t hashmap_constructor_error(int64_t result_word, int64_t requested)
     error->usedBytes = seen_memory_used_bytes();
     return result_word;
 }
-static int64_t hashmap_constructor_success(int64_t result_word, void* map) {
+static int64_t hashmap_result_success(int64_t result_word, void* map) {
     SeenResult* result = (SeenResult*)result_word;
     SeenArray* occupied = result->errStorage;
     SeenAllocError* error = ((SeenAllocError**)occupied->data)[0];
@@ -13336,7 +13336,7 @@ int64_t HashMap_tryWithCapacity##SUFFIX(int64_t buckets) {                    \
     TYPE* map = seen_route_target_tls                                       \
         ? hashmap_try_array(NULL, 1, sizeof(TYPE), true)                      \
         : seen_pool_try_alloc_owner(KIND);                                  \
-    if (!map) return hashmap_constructor_error(envelope, requested);                       \
+    if (!map) return hashmap_result_error(envelope, requested);                       \
     memset(map, 0, sizeof(*map));                                            \
     map->capacity = capacity;                                               \
     map->keys = hashmap_try_array(map, capacity, sizeof(KEY), false);         \
@@ -13347,7 +13347,7 @@ int64_t HashMap_tryWithCapacity##SUFFIX(int64_t buckets) {                    \
         capacity + sizeof(SeenHashMapCallbacks), 1, true);                    \
     if (!states) goto rollback;                                             \
     map->states = states + sizeof(SeenHashMapCallbacks);                     \
-    return hashmap_constructor_success(envelope, map);                                 \
+    return hashmap_result_success(envelope, map);                                 \
 rollback:                                                                   \
     if (map->keys) seen_runtime_free_budgeted(map->keys,                     \
         capacity * (int64_t)sizeof(KEY));                                    \
@@ -13355,7 +13355,7 @@ rollback:                                                                   \
         capacity * (int64_t)sizeof(VALUE));                                  \
     memset(map, 0, sizeof(*map));                                            \
     seen_pool_free(map, POOL_OWNER_SLOT);                                   \
-    return hashmap_constructor_error(envelope, requested);                                \
+    return hashmap_result_error(envelope, requested);                                \
 }
 SEEN_HASHMAP_DEFINE_TRY_NEW(, SeenHashMap, int64_t, int64_t, 0)
 SEEN_HASHMAP_DEFINE_TRY_NEW(_str, SeenHashMapStr, SeenString, int64_t, 1)
@@ -13402,12 +13402,16 @@ rollback:                                                                    \
 }                                                                             \
 int64_t HashMap_tryReserve##SUFFIX(void* pointer, int64_t entries) {            \
     TYPE* map = (TYPE*)pointer;                                               \
+    int64_t envelope = seen_result_err_alloc(1);                              \
+    void* unit = seen_pool_alloc(8);                                         \
     int64_t next = 0, requested = 0;                                          \
     if (!map || !hashmap_try_geometry(entries, map->capacity,                  \
         sizeof(KEY), sizeof(VALUE), &next, &requested) ||                      \
-        !hashmap_try_resize##SUFFIX(map, next, &requested))                    \
-        return seen_result_err_alloc(requested);                              \
-    return seen_result_ok_unit();                                            \
+        !hashmap_try_resize##SUFFIX(map, next, &requested)) {                  \
+        seen_pool_free(unit, 8);                                             \
+        return hashmap_result_error(envelope, requested);                    \
+    }                                                                         \
+    return hashmap_result_success(envelope, unit);                                            \
 }                                                                             \
 static int hashmap_try_put_raw##SUFFIX(void* pointer, KEY key, VALUE value,    \
     SeenMapDrop drop_key, SeenMapDrop drop_value, int64_t* requested) {        \
@@ -13470,10 +13474,15 @@ void HashMap_putOwned##SUFFIX(void* pointer, KEY key, VALUE value,             \
 }                                                                             \
 int64_t HashMap_tryPut##SUFFIX(void* pointer, KEY key, VALUE value,             \
     SeenMapDrop drop_key, SeenMapDrop drop_value) {                            \
+    int64_t envelope = seen_result_err_alloc(1);                              \
+    void* unit = seen_pool_alloc(8);                                         \
     int64_t requested = 0;                                                    \
     if (!hashmap_try_put_raw##SUFFIX(pointer, key, value, drop_key,            \
-        drop_value, &requested)) return seen_result_err_alloc(requested);     \
-    return seen_result_ok_unit();                                            \
+        drop_value, &requested)) {                                           \
+        seen_pool_free(unit, 8);                                             \
+        return hashmap_result_error(envelope, requested);                    \
+    }                                                                         \
+    return hashmap_result_success(envelope, unit);                                            \
 }
 
 SEEN_HASHMAP_DEFINE_TRY(, SeenHashMap, int64_t, int64_t,
@@ -13550,10 +13559,14 @@ static bool hashmap_helper_resize##SUFFIX(TYPE* map, int64_t* requested) {   \
 }                                                                            \
 int64_t HashMap_tryResize##SUFFIX(void* pointer) {                            \
     TYPE* map = hashmap_helper_map##SUFFIX(pointer);                          \
+    int64_t envelope = seen_result_err_alloc(1);                             \
+    void* unit = seen_pool_alloc(8);                                        \
     int64_t requested = 0;                                                   \
-    if (!hashmap_helper_resize##SUFFIX(map, &requested))                     \
-        return seen_result_err_alloc(requested);                            \
-    return seen_result_ok_unit();                                           \
+    if (!hashmap_helper_resize##SUFFIX(map, &requested)) {                   \
+        seen_pool_free(unit, 8);                                            \
+        return hashmap_result_error(envelope, requested);                   \
+    }                                                                       \
+    return hashmap_result_success(envelope, unit);                                           \
 }                                                                            \
 void HashMap_resize##SUFFIX(void* pointer) {                                 \
     TYPE* map = hashmap_helper_map##SUFFIX(pointer);                          \

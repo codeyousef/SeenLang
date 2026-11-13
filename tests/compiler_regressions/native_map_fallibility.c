@@ -249,6 +249,66 @@ TEST_HELPERS(_str_str, SeenHashMapStrStr, SeenString, SeenString, str, str)
 TEST_HELPERS(_int_str, SeenHashMapIntStr, int64_t, SeenString, i64, str)
 #undef TEST_HELPERS
 
+/* The error envelope must already exist when routed speculative allocations
+ * consume the remaining budget. Failed bump storage dies only at scope exit. */
+#define TEST_REGION_FALLIBLE(SUFFIX, TYPE, KEY, VALUE, KOWN, VOWN)            \
+static void test_region_fallible##SUFFIX(void) {                             \
+    int64_t baseline = seen_memory_used_bytes();                            \
+    int64_t previous_limit = seen_memory_limit_bytes();                      \
+    void* region = seen_region_scope_enter(4096, 0);                         \
+    TYPE* map = HashMap_new##SUFFIX##_with_capacity(8192);                   \
+    int64_t count = hashmap_max_entries(map->capacity);                      \
+    for (int64_t i = 0; i < count; ++i) {                                  \
+        KEY key = key_##KOWN(i); VALUE value = key_##VOWN(i);              \
+        HashMap_insert##SUFFIX(map, key, value);                            \
+        lend_end_##KOWN(key); lend_end_##VOWN(value);                       \
+    }                                                                       \
+    void* keys = map->keys; void* values = map->values;                     \
+    void* states = map->states; int64_t capacity = map->capacity;           \
+    int64_t room[] = {8192, 262144 * (int64_t)sizeof(KEY) + 8192,            \
+        262144 * (int64_t)(sizeof(KEY) + sizeof(VALUE)) + 8192};             \
+    for (int stage = 0; stage < 3; ++stage) {                              \
+        seen_memory_set_limit_bytes(committed() + room[stage]);             \
+        int64_t result = HashMap_tryReserve##SUFFIX(map, 100000);            \
+        seen_memory_set_limit_bytes(previous_limit);                        \
+        release_result(result, false);                                     \
+        assert(map->keys == keys && map->values == values && map->states == states); \
+        assert(map->capacity == capacity && map->length == count);          \
+    }                                                                       \
+    seen_memory_set_limit_bytes(committed() + 8192);                        \
+    int64_t result = HashMap_tryResize##SUFFIX(map);                         \
+    seen_memory_set_limit_bytes(previous_limit);                            \
+    release_result(result, false);                                         \
+    KEY failed_key = key_##KOWN(count);                                    \
+    VALUE failed_value = key_##VOWN(count);                                \
+    seen_memory_set_limit_bytes(committed() + 8192);                        \
+    result = HashMap_tryPut##SUFFIX(map, failed_key, failed_value, NULL, NULL); \
+    seen_memory_set_limit_bytes(previous_limit);                            \
+    release_result(result, false);                                         \
+    lend_end_##KOWN(failed_key); lend_end_##VOWN(failed_value);              \
+    assert(map->keys == keys && map->values == values && map->states == states); \
+    assert(map->capacity == capacity && map->length == count);              \
+    for (int64_t i = 0; i < count; ++i) {                                  \
+        KEY key = key_##KOWN(i);                                            \
+        assert(value_equal_##VOWN(HashMap_getUnchecked##SUFFIX(map, key), i)); \
+        lend_end_##KOWN(key);                                               \
+    }                                                                       \
+    release_result(HashMap_tryResize##SUFFIX(map), true);                   \
+    assert(map->capacity == capacity * 2 && map->length == count);          \
+    KEY key = key_##KOWN(count); VALUE value = key_##VOWN(count);           \
+    release_result(HashMap_tryPut##SUFFIX(map, key, value, NULL, NULL), true); \
+    assert(map->length == count + 1);                                       \
+    lend_end_##KOWN(key); lend_end_##VOWN(value);                            \
+    HashMap_free##SUFFIX(map);                                              \
+    seen_region_scope_exit(region);                                         \
+    assert(seen_memory_used_bytes() == baseline);                           \
+}
+TEST_REGION_FALLIBLE(, SeenHashMap, int64_t, int64_t, i64, i64)
+TEST_REGION_FALLIBLE(_str, SeenHashMapStr, SeenString, int64_t, str, i64)
+TEST_REGION_FALLIBLE(_str_str, SeenHashMapStrStr, SeenString, SeenString, str, str)
+TEST_REGION_FALLIBLE(_int_str, SeenHashMapIntStr, int64_t, SeenString, i64, str)
+#undef TEST_REGION_FALLIBLE
+
 static int64_t dropped_sum;
 static void drop_value(int64_t value) { dropped_sum += value; }
 static void test_helper_owned_callbacks(void) {
@@ -378,6 +438,8 @@ int main(void) {
     test_region_new(); test_region_new_str();
     test_region_new_str_str(); test_region_new_int_str();
     test_helpers(); test_helpers_str(); test_helpers_str_str(); test_helpers_int_str();
+    test_region_fallible(); test_region_fallible_str();
+    test_region_fallible_str_str(); test_region_fallible_int_str();
     test_helper_owned_callbacks(); test_owned_values(); test_vec_owned_failure(); test_vec_strings(); test_regions_and_views();
     puts("PASS: native Map four-layout allocation rollback and Map/Vec String ownership");
     return 0;
