@@ -329,9 +329,12 @@ fun genericAggregateNativeCollectionBaseAtImpl(spelling: String,
     if index >= 0 {
         let kind = g_genericAggregateRegistry.kinds[index]
         if kind == "Alias" or kind == "TypeAlias" {
+            // Keep the two String values, not a registry-row borrow, while
+            // recursive alias resolution may access the registry again.
+            let aliasTarget: String = g_genericAggregateRegistry.declarationDetails[index]
+            let aliasModule: String = g_genericAggregateRegistry.modules[index]
             return genericAggregateNativeCollectionBaseAtImpl(
-                g_genericAggregateRegistry.declarationDetails[index],
-                g_genericAggregateRegistry.modules[index], depth + 1)
+                aliasTarget, aliasModule, depth + 1)
         }
         let name = g_genericAggregateRegistry.names[index]
         var fileName = ""
@@ -944,11 +947,15 @@ fun genericAggregateRecordClassDemandImpl(typeRef: TypeRef,
         emptyValues.free()
         found = g_genericAggregateDemands.length()
         g_genericAggregateDiscoveryEffects = g_genericAggregateDiscoveryEffects + 1
-        g_genericAggregateDemands.push(newGenericAggregateDemandImpl(key,
-            moduleFunctionNamespaceImpl("hosted/aggregate/" + key),
-            g_genericAggregateRegistry.modules[declarationIndex],
-            g_genericAggregateRegistry.files[declarationIndex],
-            g_genericAggregateRegistry.names[declarationIndex], arguments))
+        // Preserve argument evaluation order: namespace first, then the
+        // three String metadata values, then construction and append.
+        let demandNamespace = moduleFunctionNamespaceImpl("hosted/aggregate/" + key)
+        let demandModule: String = g_genericAggregateRegistry.modules[declarationIndex]
+        let demandFile: String = g_genericAggregateRegistry.files[declarationIndex]
+        let demandName: String = g_genericAggregateRegistry.names[declarationIndex]
+        let preparedDemand = newGenericAggregateDemandImpl(key,
+            demandNamespace, demandModule, demandFile, demandName, arguments)
+        g_genericAggregateDemands.push(preparedDemand)
         noteTypedResultClassDemandImpl(key)
     }
     if found < 0 {
@@ -1270,9 +1277,13 @@ fun solveTypedResultPropagationImpl() r: Void {
         }
         if not known {
             let target = parseTypeRef(targetKey, 0, 0, "")
-            genericAggregateResolveTypeImpl(target, g_genericResultPropagationModules[edge], 0)
+            let targetModule: String = g_genericResultPropagationModules[edge]
+            genericAggregateResolveTypeImpl(target, targetModule, 0)
+            // Read this row after resolving, as before: resolution may add
+            // demands and propagation edges, so do not hoist it over that call.
+            let targetDeclaration: String = g_genericResultPropagationDeclarations[edge]
             genericAggregateRecordClassDemandImpl(target,
-                g_genericResultPropagationDeclarations[edge], targetKey, true)
+                targetDeclaration, targetKey, true)
         }
     }
     g_genericResultPropagationSolving = false

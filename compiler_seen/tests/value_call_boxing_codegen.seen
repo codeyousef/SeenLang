@@ -68,10 +68,23 @@ fun main() r: Int {
     requireCallBoxing(genericAggregateNativeCollectionBaseImpl(
         "seen_std.src.collections.vec::Vec<Int>", "native_guard") == "Vec",
         "trusted source collection lost native identity")
+    requireCallBoxing(genericAggregateRegistryImpl().registerDeclaration(
+        "alias_guard", "Words", "TypeAlias", "alias_guard::Words", "aliases.seen", 1, 1),
+        "native alias declaration failed")
+    genericAggregateRegistryImpl().setDeclarationDetail("alias_guard::Words",
+        "seen_std.src.collections.vec::Vec<Int>")
+    requireCallBoxing(genericAggregateRegistryImpl().registerDeclaration(
+        "alias_guard", "NestedWords", "TypeAlias", "alias_guard::NestedWords", "aliases.seen", 2, 1),
+        "nested native alias declaration failed")
+    genericAggregateRegistryImpl().setDeclarationDetail("alias_guard::NestedWords", "Words")
+    requireCallBoxing(genericAggregateNativeCollectionBaseImpl("NestedWords", "alias_guard") == "Vec",
+        "recursive String metadata snapshots lost the alias module or concrete target")
     setGenericAggregateTrustedStdlibRootImpl("/other")
     requireCallBoxing(genericAggregateNativeCollectionBaseImpl(
         "seen_std.src.collections.vec::Vec<Int>", "native_guard") == "",
         "collection canonical name cannot override untrusted source provenance")
+    requireCallBoxing(genericAggregateNativeCollectionBaseImpl("NestedWords", "alias_guard") == "",
+        "recursive aliases must preserve source provenance after registry state changes")
     setGenericAggregateTrustedStdlibRootImpl("")
     dropResetValueLayouts()
     let unchanged = StringBuilder.new()
