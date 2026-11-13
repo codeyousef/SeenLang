@@ -35,13 +35,27 @@ import codegen.ir_method_static_driver.{tryGenerateStaticMethodCallState}
 import codegen.ir_path_expr.{splitChainedPathImpl, buildChainedPathExprImpl}
 import codegen.ir_receiver_method_emit.{emitSimdReductionImpl}
 import codegen.ir_variable_gen.{findActiveVariableIndexImpl}
+import codegen.type_registry_core.{findStructReg}
 import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl}
-import codegen.ir_call_args_driver.{emitMethodDisjointnessChecksState}
+import codegen.ir_call_args_driver.{emitMethodDisjointnessChecksState, prepareCallArgumentsState}
 
 fun prepareMethodCallArgRegsAndTypesState(ctx: CodegenLoweringContext,
-    args: Array<ParserExpressionNode>, argRegs: Array<String>,
-    argTypes: Array<String>) r: Void {
+    output: StringBuilder, args: Array<ParserExpressionNode>,
+    argRegs: Array<String>, argTypes: Array<String>, receiverType: String,
+    methodName: String, varNames: Array<String>, varRegs: Array<String>,
+    varTypes: Array<String>) r: Void {
 
+    if receiverType.startsWith("dyn ") {
+        var traitName = receiverType.substring(4, receiverType.length())
+        let traitIndex = findStructReg(traitName, getGlobalStructNamesImpl())
+        if traitIndex >= 0 { traitName = getGlobalStructNamesImpl()[traitIndex] }
+        // These are the same trait declaration and physical argument
+        // positions the vtable uses, including an explicit this offset.
+        prepareCallArgumentsState(ctx, output, traitName + "_" + methodName,
+            args, argRegs, argTypes, true, false, false, "dyn-call",
+            varNames, varRegs, varTypes)
+        return
+    }
     var argIdx = 0
     while argIdx < args.length() {
         let argReg = lowerExpression(ctx, args[argIdx])
@@ -130,8 +144,9 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
             var dynArgRegs = Array<String>()
             var dynArgTypes = Array<String>()
             if shouldPrepareEarlyMethodFastPathArgsImpl(receiverType) {
-                prepareMethodCallArgRegsAndTypesState(ctx, expr.arguments,
-                    dynArgRegs, dynArgTypes)
+                prepareMethodCallArgRegsAndTypesState(ctx, output, expr.arguments,
+                    dynArgRegs, dynArgTypes, receiverType, methodName,
+                    varNames, varRegs, varTypes)
             }
             let explicitReceiverTypeBox = Array<String>()
             explicitReceiverTypeBox.push(receiverType)
@@ -201,8 +216,9 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
                 var svDynArgTypes = Array<String>()
                 if shouldPrepareEarlyMethodFastPathArgsImpl(varType) and
                     not isCollectionReceiverTypeImpl(varType) {
-                    prepareMethodCallArgRegsAndTypesState(ctx,
-                        expr.arguments, svDynArgRegs, svDynArgTypes)
+                    prepareMethodCallArgRegsAndTypesState(ctx, output,
+                        expr.arguments, svDynArgRegs, svDynArgTypes, varType,
+                        methodName, varNames, varRegs, varTypes)
                 }
                 let localVarFastPath =
                     tryGeneratePreparedLocalVariableReceiverFastPathImpl(

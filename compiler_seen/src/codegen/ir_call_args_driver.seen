@@ -243,7 +243,11 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
         let argExpr = arguments[argIdx]
         // FEL-3121: a narrowed `T?` local passed to a T parameter passes the
         // unwrapped handle; a T passed to a `T?` parameter is boxed.
-        let paramSeenType = paramSeenTypeImpl(funcName, argIdx)
+        var parameterSlot = argIdx
+        if moveContext == "dyn-call" and hasConventionMarkImpl("typedrecv!" + funcName) {
+            parameterSlot = parameterSlot + 1
+        }
+        let paramSeenType = paramSeenTypeImpl(funcName, parameterSlot)
         let paramIsOption = narrowPayloadTypeImpl(paramSeenType) != ""
         var argReg: String = ""
         var argType: String = ""
@@ -266,7 +270,7 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
         if linkLoweringActive() and isLinkTypeName(argType) and
             not isLinkTypeName(paramSeenType) and paramSeenType != "" and
             paramSeenType != "Any" {
-            let expectedIdentity = paramClosedTypeImpl(funcName, argIdx)
+            let expectedIdentity = paramClosedTypeImpl(funcName, parameterSlot)
             let targetIdentity = moduleClosedTypeIdentityImpl(
                 linkTargetTypeName(argType), g_moduleFunctionOwner)
             if expectedIdentity != "" and expectedIdentity == targetIdentity {
@@ -308,15 +312,16 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
                 argType = paramSeenType
             }
         }
-        let borrowKey = funcName + ":" + argIdx.toString()
-        let consumeKey = "!" + funcName + ":" + argIdx.toString()
+        let borrowKey = funcName + ":" + parameterSlot.toString()
+        let consumeKey = "!" + funcName + ":" + parameterSlot.toString()
         var declaredConvention: String = ""
         if hasConventionMarkImpl(borrowKey) {
             declaredConvention = "borrow"
         } else if hasConventionMarkImpl(consumeKey) {
             declaredConvention = "own"
         }
-        let argumentBorrows = funcName != "Ok" and funcName != "Err" and
+        let argumentBorrows = not dropCalleeOwnsArgumentState(funcName, argIdx) and
+            funcName != "Ok" and funcName != "Err" and
             not conventionTransfersOwnership(
             callerViewParameterConvention(declaredConvention,
                 callerUnmigrated))

@@ -13,6 +13,26 @@ class Methods {
     fun consume(value: Owner, code: Int) r: Int { value.free(); return code }
     fun inspect(value: Owner, code: Int) r: Int { return value.number + code }
 }
+trait PendingSink {
+    fun consume(this: PendingSink, value: Owner, code: Int) r: Int
+    fun inspect(this: PendingSink, value: Owner, code: Int) r: Int
+}
+class DynamicMethods { var tag: Int }
+impl PendingSink for DynamicMethods {
+    fun consume(this: DynamicMethods, value: Owner, code: Int) r: Int {
+        value.free()
+        return code
+    }
+    fun inspect(this: DynamicMethods, value: Owner, code: Int) r: Int {
+        return value.number + code
+    }
+}
+fun attemptDynamic(methods: dyn PendingSink, index: Int, fail: Bool) r: Result<Int, Int> {
+    return Ok<Int, Int>(methods.consume(ownerFor(index), argument(fail)?))
+}
+fun attemptBorrowedDynamic(methods: dyn PendingSink, index: Int, fail: Bool) r: Result<Int, Int> {
+    return Ok<Int, Int>(methods.inspect(ownerFor(index), argument(fail)?))
+}
 fun ownerFor(index: Int) r: Owner {
     return Owner{number: index, text: "owner-" + index.toString()}
 }
@@ -101,11 +121,19 @@ fun round(index: Int) r: Void {
     let r = attemptBorrowedMethod(index, false)
     let s = attemptMoved(index, true)
     let t = attemptMoved(index, false)
+    let dynamic = DynamicMethods{tag: 1}
+    let u = attemptDynamic(dynamic, index, true)
+    let v = attemptDynamic(dynamic, index, false)
+    let w = attemptBorrowedDynamic(dynamic, index, true)
+    let x = attemptBorrowedDynamic(dynamic, index, false)
+    if u.isOk() or v.isErr() or w.isOk() or x.isErr() {
+        abort("dynamic pending arguments changed error propagation")
+    }
     if a.isOk() or b.isErr() or c.isOk() or d.isErr() or e.isOk() or f.isErr() or
         g.isOk() or h.isErr() or i.isOk() or j.isErr() or k.isOk() or l.isErr() or
         m.isOk() or n.isErr() or o.isOk() or p.isErr() or q.isOk() or r.isErr() or
         s.isOk() or t.isErr() { abort("pending arguments changed error propagation") }
-    if ownerDrops != before + 12 { abort("pending owner argument did not drop exactly once") }
+    if ownerDrops != before + 16 { abort("pending owner argument did not drop exactly once") }
 }
 fun main() r: Int {
     round(100)
