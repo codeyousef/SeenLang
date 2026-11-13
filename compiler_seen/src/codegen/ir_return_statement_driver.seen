@@ -16,8 +16,9 @@ import codegen.ir_stmt_return.{emitErrdeferTempReturnLoadImpl, emitReturnRegionA
 import codegen.ir_assignment_coerce.{coerceOptionStoreValueCoreImpl}
 import codegen.ir_string_emit.{getStringConstantIndexImpl}
 import codegen.ir_function_body.{beginFunctionBodyReturnDeferCleanupImpl, beginFunctionBodyVoidErrdeferCleanupImpl, beginFunctionBodyValueErrdeferCleanupImpl, finishFunctionBodyValueErrdeferCleanupImpl}
-import codegen.ir_autofree_state.{emitOwnedCResourceCleanupState, dropDetachReturnedFieldState, dropStringReturnValueState}
+import codegen.ir_autofree_state.{emitOwnedCResourceCleanupState, dropDetachReturnedFieldState, dropStringReturnValueState, dropStringTakeValueState, dropMoveOutOfExprState}
 import codegen.ir_link_gen.{emitLinkPinReleasesForReturn}
+import codegen.ir_drop_glue.{dropGlueActive}
 import codegen.ir_variable_gen.{getExprVariableNameImpl}
 
 class ReturnValueResolutionState {
@@ -77,7 +78,7 @@ fun prepareErrdeferReturnStatementState(
     ctx: CodegenLoweringContext, output: StringBuilder,
     stmt: StatementNode, errdeferCount: Int,
     errdeferExprs: Array<ParserExpressionNode>, deferCount: Int,
-    deferExprs: Array<ParserExpressionNode>) r: String {
+    deferExprs: Array<ParserExpressionNode>, savedReturnReg: String) r: String {
 
     if errdeferCount == 0 {
         return ""
@@ -92,7 +93,10 @@ fun prepareErrdeferReturnStatementState(
     if not errdeferReturnType.startsWith("Result") {
         return ""
     }
-    let returnValueReg = lowerExpression(ctx, stmt.returnValue)
+    var returnValueReg = savedReturnReg
+    if returnValueReg == "" {
+        returnValueReg = lowerExpression(ctx, stmt.returnValue)
+    }
     let tempAllocaReg = getNextRegFn(getFeatureRegBoxImpl())
     emitErrdeferValueSetupImpl(output, tempAllocaReg, returnValueReg)
     let returnedNode = ParserExpressionNode.new()
@@ -206,11 +210,10 @@ fun generateReturnStatementState(ctx: CodegenLoweringContext,
     // errdefers (only on an Err) and the defers run, newest first, then the
     // function returns. A defer cannot change what `return e` returns.
     let stmt = originalStmt
-    let returnsResult =
-        getCurrentFunctionReturnTypeWithGlobalStateImpl().startsWith("Result")
     var precomputedReg: String = ""
     var precomputedType: String = ""
-    if deferCount > 0 and (errdeferCount == 0 or not returnsResult) and
+    if (deferCount > 0 or (errdeferCount > 0 and
+        getCurrentFunctionReturnTypeWithGlobalStateImpl().startsWith("Result"))) and
         stmt.returnValue.kind != "None" and
         resolveCharLiteralReturnValueImpl(
             getCurrentFunctionReturnTypeWithGlobalStateImpl(),
@@ -221,9 +224,31 @@ fun generateReturnStatementState(ctx: CodegenLoweringContext,
             "")
         precomputedReg = earlyValue.valueReg
         precomputedType = inferLoweredExpressionType(ctx, stmt.returnValue)
+        // Freeze both the narrowed payload and its ownership before a defer
+        // can replace the source slot or release its current value.
+        let returnType = getCurrentFunctionReturnTypeWithGlobalStateImpl()
+        if narrowPayloadTypeImpl(returnType) == "" {
+            let narrowed = narrowedValueRegWithGlobalStateImpl(output,
+                getFeatureRegBoxImpl(), varNames, varRegs, stmt.returnValue)
+            if narrowed != "" {
+                precomputedReg = narrowed
+                precomputedType = returnType
+            }
+        }
+        if returnType == "String" {
+            // Strings copy: keep a count for this snapshot and drop whatever
+            // the source slot contains after the defers have run.
+            precomputedReg = dropStringTakeValueState(output,
+                stmt.returnValue, precomputedReg)
+        } else {
+            dropDetachReturnedFieldState(ctx, output, stmt.returnValue,
+                varNames)
+            dropMoveOutOfExprState(output, stmt.returnValue, varNames)
+        }
     }
     var newErrdeferTempAlloca = prepareErrdeferReturnStatementState(ctx,
-        output, stmt, errdeferCount, errdeferExprs, deferCount, deferExprs)
+        output, stmt, errdeferCount, errdeferExprs, deferCount, deferExprs,
+        precomputedReg)
     if newErrdeferTempAlloca == "" {
         // No error test was emitted: run the defers here.
         emitPendingReturnDefersState(ctx, output, deferCount, deferExprs)
@@ -289,7 +314,7 @@ fun generateReturnStatementState(ctx: CodegenLoweringContext,
         inferredReturnExprType)
     var returnValueReg = returnValueState.valueReg
     // FEL-3121: `return x` with x a narrowed `T?` in a function returning T.
-    if narrowPayloadTypeImpl(currentReturnType) == "" {
+    if precomputedReg == "" and narrowPayloadTypeImpl(currentReturnType) == "" {
         let narrowedReturnReg = narrowedValueRegWithGlobalStateImpl(output,
             getFeatureRegBoxImpl(), varNames, varRegs, stmt.returnValue)
         if narrowedReturnReg != "" {
@@ -309,16 +334,19 @@ fun generateReturnStatementState(ctx: CodegenLoweringContext,
     }
     let returnExprLlvmType = mapTypeState(returnExprType)
     var returnedBinding: String = ""
-    if stmt.returnValue.kind == "Variable" or
-        stmt.returnValue.kind == "VarExpr" {
+    if (precomputedReg == "" or not dropGlueActive()) and
+        (stmt.returnValue.kind == "Variable" or
+        stmt.returnValue.kind == "VarExpr") {
 
         returnedBinding = getExprVariableNameImpl(
             stmt.returnValue.variableName, stmt.returnValue.literalValue)
     }
-    dropDetachReturnedFieldState(ctx, output, stmt.returnValue, varNames)
-    // E6: the caller receives one count of a returned String.
-    returnValueReg = dropStringReturnValueState(output, stmt.returnValue,
-        returnValueReg, returnedBinding, varNames)
+    if precomputedReg == "" {
+        dropDetachReturnedFieldState(ctx, output, stmt.returnValue, varNames)
+        // E6: the caller receives one count of a returned String.
+        returnValueReg = dropStringReturnValueState(output, stmt.returnValue,
+            returnValueReg, returnedBinding, varNames)
+    }
     emitOwnedCResourceCleanupState(output, varNames, varRegs,
         returnedBinding)
     emitLinkPinReleasesForReturn(output)

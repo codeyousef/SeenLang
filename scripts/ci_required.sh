@@ -166,6 +166,7 @@ bash -n \
     tests/misc_root_tests/seen_fs_file_ownership.sh \
     tests/misc_root_tests/seen_json_float_serialization.sh \
     tests/misc_root_tests/seen_generic_reprc_abi.sh \
+    tests/misc_root_tests/seen_return_snapshot.sh \
     tests/misc_root_tests/seen_generic_field_values.sh \
     tests/misc_root_tests/seen_prebuilt_generic_reprc_abi.sh \
     tests/misc_root_tests/seen_compiled_fixture_harness_linux_x86_64.sh \
@@ -194,6 +195,7 @@ bash -n \
     tests/misc_root_tests/seen_module_discovery_explicit.sh \
     tests/misc_root_tests/seen_stdlib_module_check_sweep.sh \
     tests/misc_root_tests/seen_sysv_string_abi_contract.sh \
+    tests/misc_root_tests/seen_win64_string_abi_contract.sh \
     tests/misc_root_tests/seen_option_free_layout_contract.sh \
     tests/misc_root_tests/seen_safety_mode_contract.sh \
     tests/misc_root_tests/seen_option_payload_width_contract.sh \

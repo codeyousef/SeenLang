@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Production Seen Win64 lowering, checked against clang's Windows target C
+# signatures. This verifies LLVM IR/COFF emission; it does not run Windows code.
+set -euo pipefail
+ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
+SCOPE=seen-win64-string-abi
+COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
+if [ "${SEEN_CAPPED_REGRESSION_ACTIVE:-0}" != 1 ]; then
+    exec bash "$CAPPED_ENTRY" "$SCOPE" --compiler "$COMPILER" -- bash "$0"
+fi
+bash "$CAPPED_ENTRY" --verify-active "$SCOPE" --compiler "$COMPILER"
+COMPILER="${SEEN_CAPPED_REGRESSION_COMPILER:-$COMPILER}"
+ATTESTED_SEEN="${SEEN_ATTESTED_COMPILER_RUNNER:?}"
+FIXTURES="$ROOT_DIR/tests/fixtures/win64-string-abi"
+WORK_DIR="$(mktemp -d "$SEEN_ARTIFACT_ROOT/win64-string-abi.XXXXXX")"
+trap 'status=$?; [ $status -eq 0 ] && rm -rf -- "$WORK_DIR" || echo "Preserved: $WORK_DIR" >&2; exit $status' EXIT
+bash "$ATTESTED_SEEN" "$COMPILER" compile \
+    "$ROOT_DIR/compiler_seen/tests/win64_string_abi.seen" "$WORK_DIR/lower" \
+    --fast --no-cache --jobs 1 --opt-jobs 1 >"$WORK_DIR/driver.log" 2>&1
+"$WORK_DIR/lower" "$FIXTURES/module.ll" "$WORK_DIR/lowered.ll"
+clang --target=x86_64-pc-windows-msvc -O0 -S -emit-llvm \
+    "$FIXTURES/oracle.c" -o "$WORK_DIR/oracle.ll"
+python3 - "$WORK_DIR" <<'PY'
+from pathlib import Path
+import re
+import sys
+root = Path(sys.argv[1])
+lowered = (root / 'lowered.ll').read_text()
+oracle = (root / 'oracle.ll').read_text()
+for name, keyword, result, arity, sret in [
+    ('seen_echo', 'declare', 'void', 2, True),
+    ('seen_size', 'declare', 'i64', 2, False),
+    ('seen_user', 'define', 'void', 2, True),
+    ('seen_probe', 'define', 'i64', 1, False),
+]:
+    for text in (lowered, oracle):
+        line = next(line for line in text.splitlines()
+                    if line.startswith(keyword + ' ') and '@' + name + '(' in line)
+        prefix, params = line.split('@' + name + '(', 1)
+        assert re.search(r'\b' + result + r'\s*$', prefix), line
+        # LLVM sret(type) has parentheses; top-level parameter commas do not.
+        params = params[:params.rfind(')')]
+        parts = [part.strip() for part in params.split(',')]
+        assert len(parts) == arity, line
+        assert parts[0].startswith('ptr ' ) or parts[0] == 'ptr', line
+        assert ('sret(' in parts[0]) == sret, line
+        if arity == 2:
+            expected = 'ptr' if sret else 'i64'
+            assert parts[1].startswith(expected), line
+assert 'alloca %SeenString, align 16' in lowered
+assert not re.search(r'%w64\.p\d+ = alloca %SeenString, align 8\b', lowered)
+# A value-return readonly declaration cannot keep readonly after it gains sret.
+assert re.search(r'declare void @seen_echo\([^\n]+\) nounwind$', lowered, re.M)
+print('PASS: production Win64 String pointer/sret ABI and 16-byte argument copies')
+PY
+opt -passes=verify -disable-output "$WORK_DIR/lowered.ll"
+llc -mtriple=x86_64-pc-windows-msvc -filetype=obj \
+    "$WORK_DIR/lowered.ll" -o "$WORK_DIR/lowered.obj"
+echo 'PASS: Win64 String LLVM verification and COFF emission (no Windows execution)'

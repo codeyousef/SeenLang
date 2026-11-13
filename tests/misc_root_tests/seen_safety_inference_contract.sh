@@ -190,6 +190,21 @@ for fixture in "$FIXTURES"/happy/*.seen; do
         fail "$name: printed '$actual', expected '$expected'"
 done
 
+# Both accepted check option orders must run the same inference and report.
+# The happy loop already checked the input-first order and all EXPLAIN lines.
+run_compiler check --explain-conventions "$FIXTURES/happy/cli_conventions.seen" \
+    >"$WORK_DIR/cli_conventions.option-first" 2>&1 || {
+    cat "$WORK_DIR/cli_conventions.option-first" >&2
+    fail "check --explain-conventions input order rejected"; }
+# Timings and progress messages can vary; compare the semantic explanations.
+grep -E 'fun (change|dispose)\(' "$WORK_DIR/cli_conventions.check" \
+    >"$WORK_DIR/cli_conventions.input-first.lines"
+grep -E 'fun (change|dispose)\(' "$WORK_DIR/cli_conventions.option-first" \
+    >"$WORK_DIR/cli_conventions.option-first.lines"
+cmp "$WORK_DIR/cli_conventions.input-first.lines" \
+    "$WORK_DIR/cli_conventions.option-first.lines" ||
+    fail "check option order changed the inferred conventions"
+
 # An inferred borrowed result bound with `let` is never freed by the caller,
 # and a generic value stored by an inferred-own parameter is freed once:
 # no double free or use after free under AddressSanitizer. Leak detection is

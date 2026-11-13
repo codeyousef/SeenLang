@@ -219,6 +219,24 @@ for source in "$TYPES"/*.seen; do
 done
 [ "$types_checked" -ge 30 ] || fail "expected at least 30 resolved types"
 
+# Audit resolver fixes must also execute with their inferred ABI, rather
+# than passing only table assertions from the standalone type driver.
+for inferred_fixture in array_factory_inference nested_generic_returns; do
+    inferred_source="$TYPES/$inferred_fixture.seen"
+    run_strict compile "$inferred_source" "$WORK_DIR/$inferred_fixture" \
+        --fast --no-cache --jobs 1 --opt-jobs 1 \
+        >"$WORK_DIR/$inferred_fixture.compile.log" 2>&1 || {
+        show "$WORK_DIR/$inferred_fixture.compile.log"
+        fail "$inferred_fixture did not compile"; }
+    timeout --foreground --kill-after=5s 60s "$WORK_DIR/$inferred_fixture" \
+        >"$WORK_DIR/$inferred_fixture.out" 2>&1 || {
+        show "$WORK_DIR/$inferred_fixture.out"
+        fail "$inferred_fixture failed at run time"; }
+    expected="$(sed -n 's|^// OUTPUT: ||p' "$inferred_source" | head -n 1)"
+    grep -Fxq "$expected" "$WORK_DIR/$inferred_fixture.out" ||
+        fail "$inferred_fixture result missing"
+done
+
 # ---- Half 2: end to end through `seen check` ----
 
 for source in "$INVALID"/*.seen "$TYPES"/unresolved_*.seen; do

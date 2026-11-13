@@ -147,6 +147,8 @@ class ConventionWalk {
     // Result inference: returns seen, and whether every one returned a
     // projection of a tracked or borrow root (rootsText lists slots).
     var returnCount: Int
+    // 0: not a borrowed result; 1: place result; 2: includes a read-only
+    // payload query, so even a ref root only yields a shared result.
     var returnsProjection: Int
     var returnRoots: String
     var returnReason: String
@@ -730,9 +732,9 @@ fun cwUndeclaredCallStores(w: ConventionWalk,
         method == "pushFront"
 }
 
-// `unwrap`-style calls on a nullable or Result receiver move the payload
-// out of it (ownership_checker.seen ownBuiltinMethodConsumesReceiver).
-fun cwConsumesReceiver(w: ConventionWalk, expression: ParserExpressionNode)
+// Audited wrapper queries retain ownership of their payload. Inference must
+// not create a consuming edge into the wrapper's implementation body.
+fun cwBorrowsPayloadReceiver(w: ConventionWalk, expression: ParserExpressionNode)
     r: Bool {
 
     let method = expression.callee
@@ -769,6 +771,12 @@ fun cwCall(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
         cwNoteLinkableArguments(w, expression.callee)
     }
     let callee = bcResolveCall(bc, expression)
+    let payloadQuery = expression.kind == "MethodCall" and
+        cwBorrowsPayloadReceiver(w, expression)
+    if payloadQuery {
+        callee.receiver = "borrow"
+        callee.declaredReceiver = "borrow"
+    }
     let hasReceiver = bcCallHasReceiver(bc, expression)
     // The call's text only matters when it can become a reason: render it
     // only then (rendering every call is quadratic in nesting depth).
@@ -816,10 +824,7 @@ fun cwCall(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
             whole.push(0)
             let slot = cwPlaceSlot(w, receiverPlace, whole)
             if slot >= 0 {
-                if expression.kind == "MethodCall" and
-                    cwConsumesReceiver(w, expression) {
-                    if whole[0] == 1 { cwRaise(w, slot, 2, text) }
-                } else if callee.canonical != "" and
+                if callee.canonical != "" and
                     callee.declaredReceiver == "" {
                     cwEdge(w, slot, callee.canonical, -1, whole[0] == 1,
                         callee.receiver, text)
@@ -841,11 +846,12 @@ fun cwCall(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
     while i < expression.arguments.length() {
         let argument = expression.arguments[i]
         var convention = callee.conventionAt(i)
+        if payloadQuery { convention = "borrow" }
         if convention == "unresolved" { convention = "borrow" }
         if undeclaredStores { convention = "own" }
         var edgeCallee = ""
-        if callee.canonical != "" and callee.declaredAt(i) == "" and
-            i < callee.parameters.length() {
+        if not payloadQuery and callee.canonical != "" and
+            callee.declaredAt(i) == "" and i < callee.parameters.length() {
             edgeCallee = callee.canonical
         }
         cwPassValue(w, argument, convention, edgeCallee,
@@ -923,6 +929,19 @@ fun cwEval(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
         cwCall(w, expression)
         return
     }
+    if kind == "TryPropagate" and expression.operands.length() > 0 {
+        let operand = expression.operands[0]
+        let operandType = bcTypeOf(w.bc, operand)
+        if operandType.startsWith("Result<") {
+            // Err hands the whole wrapper to the caller; Ok takes its
+            // payload and releases the wrapper. Both paths consume it.
+            cwMoveValue(w, operand, cwAt(w, "propagates " +
+                bcText(w.bc, operand, 0)))
+        } else {
+            cwEval(w, operand)
+        }
+        return
+    }
     if kind == "Assignment" {
         cwAssignment(w, expression)
         return
@@ -991,17 +1010,42 @@ fun cwNoteReturn(w: ConventionWalk, value: ParserExpressionNode) r: Void {
             value.variableName == "null") {
         return
     }
+    if value.kind == "MethodCall" and cwBorrowsPayloadReceiver(w, value) {
+        if w.returnsProjection > 0 { w.returnsProjection = 2 }
+        let place = bcReceiverPlace(w.bc, value)
+        cwNoteReturnedPlace(w, place, true,
+            cwAt(w, "returns " + bcText(w.bc, value, 0)))
+        // Either branch may supply a payload: keep both roots in the
+        // inferred contract. A temporary fallback cannot escape as a borrow.
+        if value.callee == "unwrapOr" or value.callee == "getOrElse" {
+            if value.arguments.length() != 1 or
+                not bcExpressionIsPlaceKind(value.arguments[0]) {
+                w.returnsProjection = 0
+            } else {
+                cwNoteReturnedPlace(w, bcPlace(w.bc, value.arguments[0]),
+                    true, cwAt(w, "returns a fallback payload"))
+            }
+        }
+        return
+    }
     if not bcExpressionIsPlaceKind(value) {
         w.returnsProjection = 0
         return
     }
-    let place = bcPlace(w.bc, value)
+    cwNoteReturnedPlace(w, bcPlace(w.bc, value), false,
+        cwAt(w, "returns " + bcDisplay(bcPlace(w.bc, value))))
+}
+
+fun cwNoteReturnedPlace(w: ConventionWalk, place: String,
+    payloadProjection: Bool, reason: String) r: Void {
+
     let root = bcRootOf(place)
     // `return this` (a fluent builder) borrows the receiver itself, as in
     // Kotlin; a parameter returned whole is moved through instead.
     let wholeReceiver = place == root and place == w.receiverToken and
         w.receiverToken != ""
-    if place == "" or (place == root and not wholeReceiver) or
+    if place == "" or (place == root and not wholeReceiver and
+        not payloadProjection) or
         place.startsWith("@") {
         w.returnsProjection = 0
         return
@@ -1026,7 +1070,7 @@ fun cwNoteReturn(w: ConventionWalk, value: ParserExpressionNode) r: Void {
         w.returnRoots = w.returnRoots + slotText
     }
     if w.returnReason == "" {
-        w.returnReason = cwAt(w, "returns " + bcDisplay(place))
+        w.returnReason = reason
     }
 }
 
@@ -1398,7 +1442,7 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
         return
     }
     let resultBorrowCandidate = bc.returnConvention == "" and
-        w.returnCount > 0 and w.returnsProjection == 1 and
+        w.returnCount > 0 and w.returnsProjection > 0 and
         w.returnRoots != "" and bcTypeCopy(bc, bc.returnType) == 0
     if not resultBorrowCandidate and bc.returnConvention == "" {
         var f = 0
@@ -1431,10 +1475,11 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
     // Result inference (design 1.6): every return path returns a place
     // rooted in the receiver (or, without one, a parameter) of an owned type.
     if bc.returnConvention == "" and w.returnCount > 0 and
-        w.returnsProjection == 1 and w.returnRoots != "" and
+        w.returnsProjection > 0 and w.returnRoots != "" and
         bcTypeCopy(bc, bc.returnType) == 0 {
         w.out.push("R\t" + w.functionCanonical + "\t" + w.returnRoots +
-            "\t" + w.returnReason + "\t" + functionReceiverConvention(function))
+            "\t" + w.returnReason + "\t" + functionReceiverConvention(function) +
+            "\t" + w.returnsProjection.toString())
     }
 }
 
@@ -1892,6 +1937,7 @@ fun solveConventions(summaries: Array<String>) r: Void {
     let resultRoots = Array<String>()
     let resultReasons = Array<String>()
     let resultReceiverWords = Array<String>()
+    let resultReadOnly = Array<Int>()
     let edgeRecords = Array<String>()
     let footprintRecords = Array<String>()
     let overrideRecords = Array<String>()
@@ -1923,6 +1969,11 @@ fun solveConventions(summaries: Array<String>) r: Void {
                         resultFunctions.push(fields[1])
                         resultRoots.push(fields[2])
                         resultReasons.push(fields[3])
+                        if fields.length() >= 6 and fields[5] == "2" {
+                            resultReadOnly.push(1)
+                        } else {
+                            resultReadOnly.push(0)
+                        }
                         if fields.length() >= 5 {
                             resultReceiverWords.push(fields[4])
                         } else {
@@ -2035,7 +2086,7 @@ fun solveConventions(summaries: Array<String>) r: Void {
         }
         if allBorrow {
             var resultWord = "borrow"
-            if anyRef { resultWord = "ref" }
+            if anyRef and resultReadOnly[r] == 0 { resultWord = "ref" }
             conventionTableSet(resultFunctions[r], -2, resultWord,
                 resultReasons[r])
         }

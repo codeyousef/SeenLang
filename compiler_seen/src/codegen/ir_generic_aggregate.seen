@@ -104,6 +104,45 @@ fun genericAggregateClassParameterTableImpl(names: Array<String>,
     }
 }
 
+// Look up one declared parameter without rebuilding the whole program's
+// generic-name table. Canonical identity and lexical import bindings decide
+// which same-named class owns the metadata.
+fun genericAggregateClassParameterNameImpl(declaration: String, index: Int,
+    count: Int) r: String {
+
+    if index < 0 or index >= count { return "" }
+    var declarationIndex = g_genericAggregateRegistry.findCanonical(declaration)
+    if declarationIndex < 0 {
+        let owner = moduleSourceDeclarationOwnerImpl(declaration)
+        if owner != "" {
+            declarationIndex = g_genericAggregateRegistry.findCanonical(owner)
+        }
+    }
+    if declarationIndex < 0 {
+        declarationIndex = g_genericAggregateRegistry.lookupIndex(
+            g_moduleFunctionOwner, declaration)
+    }
+    if declarationIndex < 0 or
+        g_genericAggregateRegistry.kinds[declarationIndex] != "Class" {
+        return ""
+    }
+    let owner = g_genericAggregateRegistry.canonicalNames[declarationIndex]
+    var declaredCount = 0
+    var result = ""
+    var i = 0
+    while i < g_genericAggregateRegistry.genericOwners.length() {
+        if g_genericAggregateRegistry.genericOwners[i] == owner {
+            if declaredCount == index {
+                result = g_genericAggregateRegistry.genericNames[i]
+            }
+            declaredCount = declaredCount + 1
+        }
+        i = i + 1
+    }
+    if declaredCount != count { return "" }
+    return result
+}
+
 fun genericAggregateRegistryImpl() r: SemanticDeclarationRegistry {
     return g_genericAggregateRegistry
 }
