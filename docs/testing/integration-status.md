@@ -29,11 +29,27 @@ receipts do not authorize issue closures or migration removals.
   `8cab71fc` corrects both calls. Verify28 (`1e1a32c5`) was intentionally stopped
   because it contained the same known defect; its cancellation exit is not an
   out-of-memory claim. Neither run produced a fresh candidate.
-- Verify29 is running from detached `b2d4541b`, including those call fixes,
-  explicit wrapper-analysis recursion depths, nullable Link representation,
-  closure entry cleanup, distinct loop slots, SHA/I/O owner transfers and
-  pointer-element inference. Full nullable views and Data user-destructor
-  activation remain outside that snapshot's active behavior.
+- Verify29 (`b2d4541b`) completed all 527 IR and optimizer jobs, then failed
+  after 1074 seconds: the pinned builder emitted a word-valued generic
+  `Result.intoOk` call for the SHA digest's String payload. No candidate came
+  from this run. `b0bacdd1` uses an owned foreign bridge that consumes the
+  actual boxed or inline String representation and the complete Result.
+- The String Result bridge passed plain, UBSan and ASan runs in both String
+  modes at `af745222`, including heap, pool and regional headers, independent
+  String counts and allocation baselines. These are C contracts; generated
+  SHA behavior still requires a new compiler build.
+- Native HashMap capacity construction passed plain, UBSan and ASan at
+  `a3efa983`. Expanded regional tests then exposed error-envelope allocation
+  after speculative bump storage, followed by geometric chunk admission for
+  tiny metadata. Source fixes reserve the result envelope first and permit
+  an exact-size chunk when preferred growth is denied. The expanded suite
+  still has a Result expectation failure under investigation; no broad Map
+  pass is claimed.
+- Native Value contracts at `6de0e0bd` passed plain, UBSan and ASan for immediate
+  regional destruction, recursive remaining-field cleanup, exact typed validity
+  keys, queued-callback suppression, normal cleanup without extra validity
+  records, and allocation baselines. Generated whole-local projected transfers
+  and full Data user-destructor activation remain unverified.
 - Native C runtime container contracts at `9c391bcb` and `f68f7205` passed UBSan
   and ASan, 19,870,567 checks each. The later snapshot also exercises the new
   `seen_sb_free_owned(i64)` entry alongside pointer-based destructor glue.
@@ -83,10 +99,13 @@ the separately approved frozen-seed refresh remains outstanding.
 
 Value/coroutine/physical inline-owner lowering remains incompletely verified.
 Inline Data with user-defined destructors still needs coherent live-state,
-overwrite and full temporary cleanup. Borrowed nullable payloads need distinct
-wrapper-header ownership, retained payload and nested-header roots, and correct
-LIFO defer effects at exits. Consuming nullable extraction has source lowering and fixtures, with semantic
-integration pending; ordinary unwrap remains a read-only query. Full nullable
+overwrite and full temporary cleanup, including legal explicit destruction of
+inline fields in ordinary classes. Inherited owning upcasts also need concrete
+allocation and destructor identity. Borrowed nullable payloads need distinct
+wrapper-header ownership, retained payload and nested-header roots. LIFO defer
+effects and consuming nullable extraction now have integrated checks, lowering
+and fixtures awaiting a fresh executable compiler. Ordinary unwrap remains a
+read-only query. Full nullable
 view and user-destructor activation remain gated on their complete contracts.
 A strict fresh24 probe accepts a direct regional nested-field transfer, so
 regional cleanup validity must outlive the helper's stack frame.
