@@ -41,6 +41,7 @@ import typechecker.semantic_registry.{semanticCanonicalDeclaration}
 import typechecker.local_types.{LocalTypeTable}
 import typechecker.liveness.{FunctionLiveness, computeFunctionLiveness}
 import typechecker.ownership_rules.{conventionForParameter}
+import typechecker.ownership_rules.{ownershipDeclarationOperation, ownershipIntrinsicCandidate}
 import typechecker.ownership_rules.{conventionForReceiver}
 import typechecker.ownership_rules.{conventionForResult}
 import typechecker.ownership_rules.{conventionTableWord}
@@ -2290,6 +2291,29 @@ fun bcResolveCall(bc: BorrowCheck, expression: ParserExpressionNode)
 
     let resolved = bcResolveCallPlain(bc, expression)
     bcApplyOptionMethodRule(bc, expression, resolved)
+    if expression.kind == "Call" and bcLookup(bc, expression.callee) < 0 {
+        var operation = ownershipDeclarationOperation(bc.registry,
+            resolved.canonical)
+        if resolved.known == 0 { operation = expression.callee }
+        let intrinsic = ownershipIntrinsicCandidate(operation,
+            expression.arguments.length())
+        if intrinsic > 0 {
+            // Operations replace the contents of a place, rather than
+            // moving its owner. Normal ref argument overlap and writable
+            // checks apply; the extracted old contents are a fresh owner.
+            resolved.known = 2
+            resolved.result = ""
+            resolved.parameters = Array<String>()
+            resolved.parameters.push("ref")
+            if intrinsic == 2 { resolved.parameters.push("own") }
+            if intrinsic == 3 { resolved.parameters.push("ref") }
+            if intrinsic == 3 {
+                resolved.returnType = "Void"
+            } else {
+                resolved.returnType = bcTypeOf(bc, expression.arguments[0])
+            }
+        }
+    }
     return resolved
 }
 
