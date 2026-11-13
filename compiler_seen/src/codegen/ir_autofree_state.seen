@@ -1709,6 +1709,31 @@ fun dropValueReplacesOwnerState(ctx: CodegenLoweringContext,
     return dropInitializerShapeState(ctx, valueExpr, varNames, varTypes) != 0
 }
 
+fun dropOwnsScopedClassInlineState(typeName: String) r: Bool {
+    if not dropGlueActive() { return false }
+    dropBindCurrentModuleState()
+    return dropScopedClassInlineType(typeName)
+}
+fun dropBeginScopedClassLocalOverwriteState(output: StringBuilder,
+    slot: String, typeName: String) r: String {
+    let snapshot = dropBeginScopedClassOverwrite(output, getFeatureRegBoxImpl(), typeName, slot)
+    if snapshot != "" { return snapshot }
+    // A ref slot has no local owner row, but refers to an initialized whole
+    // caller value. The reference check rejects passing a partially dead owner.
+    return emitDropLoadSlot(output, getFeatureRegBoxImpl(), dropTypeKind(typeName), slot, typeName)
+}
+fun dropFinishScopedClassLocalOverwriteState(output: StringBuilder,
+    slot: String, typeName: String, old: String) r: Void {
+    dropSetPlaceLive(output, slot, "", true)
+    if old == "" { return }
+    if old.startsWith("@inline-overwrite\t") {
+        dropFinishInlineOverwrite(output, getFeatureRegBoxImpl(), typeName, old)
+        return
+    }
+    let current = emitDropLoadSlot(output, getFeatureRegBoxImpl(), dropTypeKind(typeName), slot, typeName)
+    emitDropIfReplacedState(output, typeName, dropSlotLlvmType(dropTypeKind(typeName), typeName), old, current)
+}
+
 fun dropOwnsInlineUserCleanupState(typeName: String) r: Bool {
     return dropOwnsInlineDataState(typeName) and dropInlineUserCleanupType(typeName)
 }

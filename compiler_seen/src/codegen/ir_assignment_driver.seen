@@ -4,7 +4,7 @@ import codegen.ir_bounds_proof_state.{consumeBoundsProof, boundsSnapshotFor, bou
 import parser.real_parser.{ParserExpressionNode, StatementNode}
 import str.string.{StringBuilder}
 import codegen.ir_drop_glue.{dropSuppressOverwriteBegin, dropSuppressOverwriteEnd, dropOverwriteSuppressed, dropValueAliasGroupTemp, emitDropValue}
-import codegen.ir_autofree_state.{dropSameInlinePlaceState, dropBeginInlinePlaceOverwriteState, dropReviveInlinePlaceState, dropTransparentVariableNameState, dropOwnsInlineUserCleanupState, dropBeginInlineLocalOverwriteState, dropReviveInlineLocalState, dropFinishInlineOverwriteState, dropExprVariableName, dropOwnsInlineDataState, dropSamePlace, dropBeginOwnerOverwriteState, dropFinishOwnerOverwriteState, dropMoveOutOfExprState, dropMoveOutOfExprCtxState, dropStringTakeValueState, dropStringBeginLocalAssignState, dropStringFinishLocalAssignState, dropStringFieldOwnedState, dropUsesMemberwiseCopyState, dropTrackValueGlobalState, dropTakeValueReferenceState, dropEmitValueReferenceState}
+import codegen.ir_autofree_state.{dropOwnsScopedClassInlineState, dropBeginScopedClassLocalOverwriteState, dropFinishScopedClassLocalOverwriteState, dropSameInlinePlaceState, dropBeginInlinePlaceOverwriteState, dropReviveInlinePlaceState, dropTransparentVariableNameState, dropOwnsInlineUserCleanupState, dropBeginInlineLocalOverwriteState, dropReviveInlineLocalState, dropFinishInlineOverwriteState, dropExprVariableName, dropOwnsInlineDataState, dropSamePlace, dropBeginOwnerOverwriteState, dropFinishOwnerOverwriteState, dropMoveOutOfExprState, dropMoveOutOfExprCtxState, dropStringTakeValueState, dropStringBeginLocalAssignState, dropStringFinishLocalAssignState, dropStringFieldOwnedState, dropUsesMemberwiseCopyState, dropTrackValueGlobalState, dropTakeValueReferenceState, dropEmitValueReferenceState}
 import codegen.ir_assignment_move_driver.{applyMoveAssignmentSemanticsState, emitTriviallyCopyableAssignmentNoteState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBoundsCheckEnabledImpl, getFeatureBoundsCheckLabelCountImpl, setFeatureBoundsCheckLabelCountImpl}
 import codegen.ir_codegen_global_state.{getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructLayoutsImpl, narrowPayloadTypeImpl}
@@ -264,6 +264,8 @@ fun emitLocalVariableAssignmentState(ctx: CodegenLoweringContext,
     // right-hand side was evaluated and stored; a named owner source moves.
     var dropOldReg: String = ""
     let copiesValue = dropUsesMemberwiseCopyState(varType)
+    let scopedClass = dropOwnsScopedClassInlineState(varType)
+    let classSelf = scopedClass and dropTransparentVariableNameState(valueExpr) == varNames[idx]
     let inlineCleanup = dropOwnsInlineUserCleanupState(varType)
     let inlineSelf = inlineCleanup and dropTransparentVariableNameState(valueExpr) == varNames[idx]
     if inlineCleanup {
@@ -274,6 +276,10 @@ fun emitLocalVariableAssignmentState(ctx: CodegenLoweringContext,
             if not dropOverwriteSuppressed() {
                 dropOldReg = dropBeginInlineLocalOverwriteState(output, varRegs[idx], varType)
             }
+        }
+    } else if scopedClass {
+        if not classSelf and not dropOverwriteSuppressed() {
+            dropOldReg = dropBeginScopedClassLocalOverwriteState(output, varRegs[idx], varType)
         }
     } else if copiesValue {
         // A ref parameter points at the caller's owning slot even though it
@@ -303,6 +309,10 @@ fun emitLocalVariableAssignmentState(ctx: CodegenLoweringContext,
             dropReviveInlineLocalState(output, varRegs[idx], varType)
             dropFinishInlineOverwriteState(output, varType, dropOldReg)
         }
+    } else if scopedClass {
+        if not classSelf {
+            dropFinishScopedClassLocalOverwriteState(output, varRegs[idx], varType, dropOldReg)
+        }
     } else if copiesValue {
         if dropOldReg != "" and not dropEmitValueReferenceState(output,
             varType, dropOldReg, false, false) {
@@ -310,7 +320,7 @@ fun emitLocalVariableAssignmentState(ctx: CodegenLoweringContext,
         }
     } else { dropFinishOwnerOverwriteState(output, varRegs[idx], dropOldReg) }
     // `x = x` moves nothing.
-    if not inlineCleanup and dropExprVariableName(valueExpr) != varNames[idx] {
+    if not inlineCleanup and not classSelf and dropExprVariableName(valueExpr) != varNames[idx] {
         dropMoveOutOfExprCtxState(ctx, output, valueExpr, varNames)
     }
     return varType
