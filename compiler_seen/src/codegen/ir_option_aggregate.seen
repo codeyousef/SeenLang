@@ -9,6 +9,40 @@ fun optionAggregateBytesImpl(bytes: Int) r: Int {
     if bytes == 0 { return 1 }; return bytes
 }
 
+// Option.expect(message): a null box or a None box panics with the message;
+// the caller then unwraps as for unwrap(). Box layout: { i1 hasValue, ..., i64 value }.
+fun emitOptionExpectCheckImpl(output: StringBuilder, regBox: Array<Int>,
+    receiverLlvmType: String, receiver: String, message: String) r: Void {
+    let suffix = regBox[0].toString()
+    let check = "option.expect.check." + suffix
+    let fail = "option.expect.fail." + suffix
+    let ok = "option.expect.ok." + suffix
+    var word = receiver
+    if receiverLlvmType != "i64" {
+        word = getNextRegFn(regBox)
+        output.append("  " + word + " = ptrtoint " + receiverLlvmType + " " +
+            receiver + " to i64\n")
+    }
+    let empty = getNextRegFn(regBox)
+    output.append("  " + empty + " = icmp eq i64 " + word + ", 0\n")
+    output.append("  br i1 " + empty + ", label %" + fail + ", label %" +
+        check + "\n" + check + ":\n")
+    let box = getNextRegFn(regBox)
+    output.append("  " + box + " = inttoptr i64 " + word + " to ptr\n")
+    let present = getNextRegFn(regBox)
+    output.append("  " + present + " = load i1, ptr " + box + "\n")
+    output.append("  br i1 " + present + ", label %" + ok + ", label %" +
+        fail + "\n" + fail + ":\n")
+    let length = getNextRegFn(regBox)
+    output.append("  " + length + " = extractvalue %SeenString " + message +
+        ", 0\n")
+    let data = getNextRegFn(regBox)
+    output.append("  " + data + " = extractvalue %SeenString " + message +
+        ", 1\n")
+    output.append("  call void @__panic(i64 " + length + ", ptr " + data +
+        ") noreturn\n  unreachable\n" + ok + ":\n")
+}
+
 fun emitOptionAggregateConstructorImpl(output: StringBuilder, regBox: Array<Int>,
     value: String, llvmType: String, payloadBytes: Int, literalAddress: Bool) r: String {
     let bytes = optionAggregateBytesImpl(payloadBytes); var pointer = value
