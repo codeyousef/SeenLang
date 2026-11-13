@@ -1,0 +1,38 @@
+import core.option.{Some, None}
+import core.result.{Result, Ok}
+fun present(value: Int) r: Result<Option<Int>, Int> {
+    return Ok<Option<Int>, Int>(Some<Int>(value))
+}
+fun absent() r: Result<Option<Int>, Int> {
+    return Ok<Option<Int>, Int>(None<Int>())
+}
+class CopyGuard<T: Copy> {
+    let value: T
+    fun borrowedValue() r: T { return this.value }
+    fun get() r: Result<T, Int> { return Ok<T, Int>(this.borrowedValue()) }
+}
+fun main() r: Int {
+    let result = present(37)
+    let value = result.intoOk()
+    if value.unwrap() != 37 { abort("nested Some generic result") }
+    value.free()
+    let emptyResult = absent()
+    let empty = emptyResult.intoOk()
+    if not empty.isNone() { abort("nested None generic result") }
+    empty.free()
+    let values = Map<Int, Int>()
+    let stored = values.tryPut(4, 19)
+    if stored.isErr() { abort("Map insertion") }
+    stored.releaseContainer()
+    let removed = values.remove(4)
+    if removed.unwrap() != 19 or values.size() != 0 { abort("Map generic remove") }
+    removed.free()
+    values.free()
+    let guard = CopyGuard<Int>{value: 23}
+    let guarded = guard.get()
+    if guarded.unwrap() != 23 or guard.borrowedValue() != 23 { abort("guarded Copy result") }
+    guarded.releaseContainer()
+    println("PASS: nested generic wrappers and method results retain actual types")
+    return 0
+}
+main()

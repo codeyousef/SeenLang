@@ -2320,6 +2320,17 @@ fun localTypeOfExpression(env: LocalTypeEnv, expression: ParserExpressionNode)
 // or "" when the callee or its parameter type is unknown.
 fun localExpectedArgumentType(env: LocalTypeEnv,
     expression: ParserExpressionNode, argumentIndex: Int) r: String {
+    return localExpectedArgumentTypeInContext(env, expression, argumentIndex, "")
+}
+
+// A nested argument receives the enclosing call's instantiated parameter,
+// never the enclosing declaration's still-open T. All bindings come from
+// the resolved declaration and mutually consistent receiver, explicit type,
+// expected result and value arguments. The normal call checker retains
+// authority over mismatches; an inconsistent context supplies no guessed type.
+fun localExpectedArgumentTypeInContext(env: LocalTypeEnv,
+    expression: ParserExpressionNode, argumentIndex: Int,
+    expectedResult: String) r: String {
 
     let registry = env.registry
     var receiverIdentity = ""
@@ -2334,25 +2345,89 @@ fun localExpectedArgumentType(env: LocalTypeEnv,
     let canonical = registry.canonicalNames[index]
     var classOwner = ""
     if kind == "Method" { classOwner = localMethodOwner(canonical) }
-    let spelling = localParameterSpelling(
-        registry.callableParameterTypeList(index), argumentIndex +
-            registry.callableReceiverOffset(index))
+    let list = registry.callableParameterTypeList(index)
+    var offset = registry.callableReceiverOffset(index)
+    // Free extension declarations store their typed receiver as parameter 0.
+    if kind == "Function" and receiverIdentity != "" { offset = 1 }
+    let spelling = localParameterSpelling(list, argumentIndex + offset)
     if spelling == "" { return "" }
-    var parameterRef = parseTypeRef(spelling, 0, 0, "")
+    let parameterRef = parseTypeRef(spelling, 0, 0, "")
     if not localResolveTypeRef(env, parameterRef, registry.modules[index],
         canonical, classOwner) { return "" }
+    let names = localGenericNames(env, canonical)
+    if names.length() == 0 and classOwner == "" { return parameterRef.canonicalIdentity() }
+    let classNames = localGenericNames(env, classOwner)
+    if not parameterRef.isOpen(names) and not parameterRef.isOpen(classNames) {
+        return parameterRef.canonicalIdentity()
+    }
+    let foundNames = Array<String>()
+    let foundValues = Array<TypeRef>()
     if classOwner != "" and receiverIdentity != "" {
-        let receiverRef = parseTypeRef(localMethodReceiverIdentity(env, receiverIdentity),
-            0, 0, "")
-        if receiverRef.valid and receiverRef.arguments.length() > 0 {
-            let classNames = localGenericNames(env, classOwner)
-            if classNames.length() == receiverRef.arguments.length() {
-                parameterRef = typeRefSubstitute(parameterRef, classNames,
-                    receiverRef.arguments)
+        let receiverRef = parseTypeRef(localMethodReceiverIdentity(env, receiverIdentity), 0, 0, "")
+        if receiverRef.valid and classNames.length() == receiverRef.arguments.length() {
+            var i = 0
+            while i < classNames.length() {
+                foundNames.push(classNames[i])
+                foundValues.push(receiverRef.arguments[i])
+                i = i + 1
             }
         }
+    } else if kind == "Function" and receiverIdentity != "" and offset > 0 {
+        let formal = parseTypeRef(localParameterSpelling(list, 0), 0, 0, "")
+        let actual = parseTypeRef(receiverIdentity, 0, 0, "")
+        if not localResolveTypeRef(env, formal, registry.modules[index], canonical, classOwner) or
+            not localUnifyCallArgument(env, formal, actual, names, foundNames, foundValues, 0) { return "" }
     }
-    return parameterRef.canonicalIdentity()
+    if expression.callee.contains("<") {
+        let explicit = parseTypeRef(expression.callee, 0, 0, "")
+        if not explicit.valid { return "" }
+        var i = 0
+        var argument = 0
+        while i < names.length() {
+            if localGenericNameNotInClass(names[i], classNames) {
+                if argument >= explicit.arguments.length() { return "" }
+                let actual = explicit.arguments[argument]
+                if not localResolveTypeRef(env, actual, env.moduleName, env.functionOwner, env.classOwner) or
+                    not localUnifyCallArgument(env, parseTypeRef(names[i]), actual,
+                        names, foundNames, foundValues, 0) { return "" }
+                argument = argument + 1
+            }
+            i = i + 1
+        }
+        if argument != explicit.arguments.length() { return "" }
+    }
+    if expectedResult != "" {
+        var resultSpelling = registry.callableReturnTypeName(index)
+        if registry.hasDecorator(canonical, "async") { resultSpelling = semanticFutureType(resultSpelling) }
+        let formal = parseTypeRef(resultSpelling, 0, 0, "")
+        let actual = parseTypeRef(expectedResult, 0, 0, "")
+        if formal.valid and formal.isOpen(names) {
+            if not localResolveTypeRef(env, formal, registry.modules[index], canonical, classOwner) or
+                not localUnifyCallArgument(env, formal, actual, names, foundNames, foundValues, 0) { return "" }
+        }
+    }
+    var i = 0
+    while i < expression.arguments.length() {
+        let formal = parseTypeRef(localParameterSpelling(list, i + offset), 0, 0, "")
+        if formal.valid and formal.isOpen(names) and
+            expression.arguments[i].kind != "Closure" {
+            let identity = localTypeOfExpression(env, expression.arguments[i])
+            if identity != "" and identity != "Unknown" and identity != "Null" {
+                if not localResolveTypeRef(env, formal, registry.modules[index], canonical, classOwner) or
+                    not localUnifyCallArgument(env, formal, parseTypeRef(identity), names,
+                        foundNames, foundValues, 0) { return "" }
+            }
+        }
+        i = i + 1
+    }
+    let instantiated = typeRefSubstitute(parameterRef, foundNames, foundValues)
+    if instantiated.isOpen(names) or instantiated.isOpen(classNames) {
+        // A callback's known parameter types remain useful even if its
+        // result is not bound yet. Closure binding rejects each foreign
+        // generic parameter independently; no value context may leak one.
+        if instantiated.kind != "function" { return "" }
+    }
+    return instantiated.canonicalIdentity()
 }
 
 // Type identity of closure parameter `parameterIndex` when the closure is
@@ -2974,7 +3049,8 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver,
         } else {
             var expected = ""
             if not resolver.replaying and (kind == "Call" or kind == "MethodCall") {
-                expected = localExpectedArgumentType(env, expression, i)
+                expected = localExpectedArgumentTypeInContext(env, expression, i,
+                    resolver.expectedType)
             }
             localWalkExpected(resolver, argument, expected, line, column)
         }

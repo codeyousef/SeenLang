@@ -63,4 +63,10 @@ for profile in fast release undefined address; do
     rg -q 'load i8, ptr .*; \*ptr dereference' "$TMP_DIR/native-pointer-loads-$profile-ir"
     rg -q 'load i32, ptr .*; \*ptr dereference' "$TMP_DIR/native-pointer-loads-$profile-ir"
 done
+compile_case fast nested-generic-context "$ROOT/compiler_seen/tests/nested_generic_argument_context.seen"
+grep -Fxq 'PASS: nested generic argument contexts preserve declared canonical instantiations' "$TMP_DIR/nested-generic-context-fast.log"
+for profile in fast release undefined address; do
+    compile_case "$profile" nested-generic-wrappers "$ROOT/tests/fixtures/nested-generic-argument-context/main.seen"
+    grep -Fxq 'PASS: nested generic wrappers and method results retain actual types' "$TMP_DIR/nested-generic-wrappers-$profile.log"
+done
 echo 'PASS: guarded Value call and box boundaries'
