@@ -404,3 +404,12 @@ were removed; `codegen.ir_decl_runtime_collections`, `codegen.ir_method_call_pla
 Evidence: `run.udpw9D/stdlib-migration-batch.w4ijLJ/receipt.json`.
 The remaining list has 376 entries: 272 compiler and 104 stdlib modules.
 These are semantic checks; execution and bootstrap certification remain separate.
+
+## Removed stale migration identities (2026-11-13)
+
+Eight list entries named source files already deleted by `981f2221`: five
+release modules (`artifact_pins`, `gate0_certification`, `program_artifacts`,
+`program_reproducibility`, `reproducibility`) and three testing modules
+(`benchmark`, `fuzz`, `leak`). No source or import references remain. Removing
+these obsolete identities leaves 368 entries: 264 compiler and 104 stdlib.
+This is list reconciliation, not eight newly passing strict checks.
