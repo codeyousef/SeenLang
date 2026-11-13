@@ -8332,11 +8332,19 @@ fun prepareGenericAggregateClasses(inputFile: String,
     enableGenericFunctionItemReferencesImpl()
     var callback = 0
     while callback < genericFunctionItemDemandsImpl().length() {
-        let demand = genericFunctionItemDemandAtImpl(callback)
+        // Declaration scanning consumed this callback's previous AST owner.
+        // Reacquire one fresh owner before replay; an empty Array.pop is null.
+        let owner = genericFunctionItemDemandAtImpl(callback).owner
+        if not materializeGenericFunctionItemsForModule(owner, language) { return false }
+        if not genericFunctionItemDemandAtImpl(callback).itemReady or
+            genericFunctionItemDemandAtImpl(callback).ownedItems.length() != 1 {
+            println("Error: [E_GENERIC_AGGREGATE] callback replay AST is not materialized")
+            return false
+        }
         let concrete = mainCompilerEmptyProgramNode()
-        concrete.items.push(demand.ownedItems.pop())
-        collectGenericFunctionItemsImpl(concrete, demand.owner, false)
-        demand.ownedItems.push(concrete.items.pop())
+        concrete.items.push(genericFunctionItemDemandAtImpl(callback).ownedItems.pop())
+        collectGenericFunctionItemsImpl(concrete, owner, false)
+        genericFunctionItemDemandAtImpl(callback).ownedItems.push(concrete.items.pop())
         callback = callback + 1
     }
     i = 0
