@@ -3,7 +3,6 @@ import codegen.ir_dyn_parameter_metadata.{registerDeclaredDynParametersImpl}
 // Keeps Pass 1 declaration-item plumbing out of llvm_ir_gen.seen.
 
 import codegen.ir_drop_glue.{dropGlueActive}
-import typechecker.ownership_checker.{ownBuiltinMethodBorrowsPayload}
 import typechecker.ownership_rules.{conventionForResult, conventionForParameter, conventionForReceiver, callerViewParameterConvention, conventionTransfersOwnership}
 import parser.real_parser.{ProgramNode, FunctionNode, ItemNode, ParamNode}
 import parser.real_parser.{conventionDecoratorValue}
@@ -211,7 +210,7 @@ fun registerMethodNameRefMarkersImpl(method: FunctionNode,
 
     // Written word, else the inferred one (as conventionForParameter).
     var canonical = ""
-    if conventionTableSize() > 0 and g_moduleFunctionOwner != "" {
+    if g_moduleFunctionOwner != "" {
         canonical = semanticCanonicalDeclaration(g_moduleFunctionOwner,
             semanticLocalName)
     }
@@ -269,41 +268,10 @@ fun declaredParameterConventionImpl(rawTypeName: String) r: String {
 // explicit `this`, receiver metadata, else the inferred word: the same
 // accessor the ownership checker uses, conventionForReceiver). The caller
 // then gives up the receiver and the method owns `this`.
-// Audited wrapper payload queries lend their receiver and fallback value.
-// Apply the same rule as the ownership/reference passes before provisional
-// summaries from the not-yet-migrated library bodies can imply a move.
-fun wrapperPayloadQueryDeclarationImpl(fn: FunctionNode,
-    localName: String) r: Bool {
-    if g_moduleFunctionOwner != "seen_std.src.core.option" and
-        g_moduleFunctionOwner != "seen_std.src.core.result" { return false }
-    if conventionDecoratorValue(fn.decorators, "receiver_convention") != "" or
-        conventionDecoratorValue(fn.decorators, "return_convention") != "" {
-        return false
-    }
-    if declaredParameterConventionImpl(fn.returnType.typeName) != "" {
-        return false
-    }
-    var parameter = 0
-    while parameter < fn.params.length() {
-        if declaredParameterConventionImpl(fn.params[parameter].paramType.typeName)
-            != "" { return false }
-        parameter = parameter + 1
-    }
-    let dot = localName.indexOf(".")
-    if dot < 0 { return false }
-    let owner: String = localName.substring(0, dot)
-    if owner != "Option" and owner != "Optional" and owner != "Result" {
-        return false
-    }
-    return ownBuiltinMethodBorrowsPayload(localName.substring(dot + 1,
-        localName.length()))
-}
-
 fun registerOwnedReceiverMarkImpl(fn: FunctionNode, implFuncName: String,
     semanticLocalName: String) r: Void {
 
     if not dropGlueActive() { return }
-    if wrapperPayloadQueryDeclarationImpl(fn, semanticLocalName) { return }
     var declared = ""
     if fn.params.length() > 0 and
         (fn.params[0].name == "this" or fn.params[0].name == "self") {
@@ -329,7 +297,7 @@ fun registerOwnedReceiverMarkImpl(fn: FunctionNode, implFuncName: String,
         decoratorIdx = decoratorIdx + 1
     }
     var convention = declared
-    if conventionTableSize() > 0 and g_moduleFunctionOwner != "" {
+    if g_moduleFunctionOwner != "" {
         let canonical = semanticCanonicalDeclaration(g_moduleFunctionOwner,
             semanticLocalName)
         if canonical != "" {
@@ -352,9 +320,8 @@ fun registerFunctionBorrowMetadataIntoStateImpl(fn: FunctionNode,
     // from a borrowing one (ir_call_args_driver.seen). Only checked callers
     // read the "|!" marks; inferred words never add a "|" mark, which
     // unmigrated callers read.
-    let wrapperQuery = wrapperPayloadQueryDeclarationImpl(fn, semanticLocalName)
     var canonical = ""
-    if conventionTableSize() > 0 and g_moduleFunctionOwner != "" {
+    if g_moduleFunctionOwner != "" {
         canonical = semanticCanonicalDeclaration(g_moduleFunctionOwner,
             semanticLocalName)
     }
@@ -389,7 +356,6 @@ fun registerFunctionBorrowMetadataIntoStateImpl(fn: FunctionNode,
         if canonical != "" {
             resultConvention = conventionForResult(canonical, declaredResult)
         }
-        if wrapperQuery { resultConvention = "borrow" }
         if resultConvention == "borrow" or resultConvention == "ref" {
             addConventionMarkImpl("rb!" + implFuncName)
         }
@@ -414,13 +380,13 @@ fun registerFunctionBorrowMetadataIntoStateImpl(fn: FunctionNode,
 
             addConventionMarkImpl("!" + implFuncName + ":" +
                 paramIdx.toString())
-        } else if not wrapperQuery and canonical != "" and
-            conventionTableWord(canonical, paramIdx) == "own" {
+        } else if canonical != "" and
+            conventionForParameter(canonical, paramIdx, "") == "own" {
 
             addConventionMarkImpl("!" + implFuncName + ":" +
                 paramIdx.toString())
-        } else if not wrapperQuery and canonical != "" and
-            conventionTableWord(canonical, paramIdx) == "ref" {
+        } else if canonical != "" and
+            conventionForParameter(canonical, paramIdx, "") == "ref" {
 
             // An inferred `ref` gets the rule A4 mark like a written one,
             // so the reference check and code generation agree
@@ -444,7 +410,6 @@ fun registerFunctionBorrowMetadataIntoStateImpl(fn: FunctionNode,
             dropConvention = conventionForParameter(canonical, paramIdx,
                 dropConvention)
         }
-        if wrapperQuery { dropConvention = "borrow" }
         if dropGlueActive() and conventionTransfersOwnership(
             callerViewParameterConvention(dropConvention, false)) {
 

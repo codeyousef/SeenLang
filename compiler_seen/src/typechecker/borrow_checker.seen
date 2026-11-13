@@ -980,6 +980,16 @@ fun bcTypeCopy(bc: BorrowCheck, typeName: String) r: Int {
     return -1
 }
 
+// Resolve a real declaration before builtin short-name compatibility. Option
+// and Result also have declared fields and generic parameters in the registry.
+fun bcTypeDeclarationCanonical(bc: BorrowCheck, base: String) r: String {
+    if bc.registry.findCanonical(base) >= 0 { return base }
+    let index = bc.registry.lookupIndex(bc.moduleName, base)
+    if index >= 0 { return bc.registry.canonicalNames[index] }
+    if index == -2 { return "" }
+    return bc.registry.resolveTypeBase(bc.moduleName, base)
+}
+
 fun bcFieldType(bc: BorrowCheck, ownerType: String, fieldName: String)
     r: String {
 
@@ -990,12 +1000,7 @@ fun bcFieldType(bc: BorrowCheck, ownerType: String, fieldName: String)
     }
     var depth = 0
     while base != "" and depth < 32 {
-        var canonical = ""
-        if bc.registry.findCanonical(base) >= 0 {
-            canonical = base
-        } else {
-            canonical = bc.registry.resolveTypeBase(bc.moduleName, base)
-        }
+        let canonical = bcTypeDeclarationCanonical(bc, base)
         if canonical == "" { return "" }
         var parent = ""
         var i = 0
@@ -2408,10 +2413,7 @@ fun bcInstantiateClassParameter(bc: BorrowCheck, receiverType: String,
     let base = bcTypeBase(receiverType)
     let name = bcTypeCore(typeName)
     if base == "" or name == "" or name.contains("<") { return "" }
-    var canonical = bc.registry.resolveTypeBase(bc.moduleName, base)
-    if canonical == "" and bc.registry.findCanonical(base) >= 0 {
-        canonical = base
-    }
+    let canonical = bcTypeDeclarationCanonical(bc, base)
     if canonical == "" { return "" }
     var position = 0
     var i = 0
@@ -5623,8 +5625,7 @@ fun bcCheckFunction(bc: BorrowCheck, function: FunctionNode,
     bc.functionCanonical = semanticCanonicalDeclaration(bc.moduleName,
         functionName)
     if className != "" {
-        bc.ownerCanonical = bc.registry.resolveTypeBase(bc.moduleName,
-            className)
+        bc.ownerCanonical = bcTypeDeclarationCanonical(bc, className)
         if bc.ownerCanonical == "" {
             bc.ownerCanonical = semanticCanonicalDeclaration(bc.moduleName,
                 className)
