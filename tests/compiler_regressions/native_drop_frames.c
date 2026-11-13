@@ -97,15 +97,21 @@ static RegionMark* region_mark(int64_t digit) {
     *mark = (RegionMark){digit, 0};
     return mark;
 }
-static void region_mark_drop(int64_t owner) {
+static void region_mark_drop(int64_t owner);
+static void region_mark_body(int64_t owner) {
     RegionMark* mark = (RegionMark*)(uintptr_t)owner;
-    if (seen_region_defer_drop(mark, region_mark_drop)) return;
     if (!seen_region_inline_begin_cleanup(mark, region_mark_drop)) return;
     assert(mark->dropped++ == 0);
     record_region(mark->digit);
     seen_checked_free(mark, sizeof(*mark));
 }
+static void region_mark_drop(int64_t owner) {
+    RegionMark* mark = (RegionMark*)(uintptr_t)owner;
+    if (seen_region_defer_drop(mark, region_mark_body)) return;
+    region_mark_body(owner);
+}
 static void region_node_drop(int64_t owner);
+static void region_node_body(int64_t owner);
 static void region_node_step(int64_t owner, void* worklist, void* opaque) {
     RegionOrderNode* node = (RegionOrderNode*)(uintptr_t)owner;
     int64_t* state = opaque;
@@ -120,7 +126,7 @@ static void region_node_step(int64_t owner, void* worklist, void* opaque) {
         RegionOrderNode* next = node->next;
         node->next = NULL;
         state[0] = 1;
-        if (next && !seen_region_defer_drop(next, region_node_drop))
+        if (next && !seen_region_defer_drop(next, region_node_body))
             seen_drop_frames_push(worklist, (int64_t)(uintptr_t)next, region_node_step, 8);
         return;
     }
@@ -128,10 +134,13 @@ static void region_node_step(int64_t owner, void* worklist, void* opaque) {
     seen_checked_free(node, sizeof(*node));
     seen_drop_frames_finish(worklist);
 }
+static void region_node_body(int64_t owner) {
+    seen_drop_frames_run(owner, region_node_step, 8);
+}
 static void region_node_drop(int64_t owner) {
     RegionOrderNode* node = (RegionOrderNode*)(uintptr_t)owner;
-    if (seen_region_defer_drop(node, region_node_drop)) return;
-    seen_drop_frames_run(owner, region_node_step, 8);
+    if (seen_region_defer_drop(node, region_node_body)) return;
+    region_node_body(owner);
 }
 static void run_regional_order(bool outside_suffix) {
     void* outer = seen_region_scope_enter(128, 0);
