@@ -97,6 +97,38 @@ fun emitBTreeMapMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName
     let keyType = mapKeyType(hasStrKey)
     let valType = mapValType(hasStrVal)
 
+    let arguments = dropGenericArguments(receiverType)
+    var keySeen = "Int"
+    var valueSeen = "Int"
+    if hasStrKey { keySeen = "String" }
+    if hasStrVal { valueSeen = "String" }
+    if arguments.length() == 2 {
+        keySeen = arguments[0]
+        valueSeen = arguments[1]
+    }
+    var nativeArg0 = arg0
+    var nativeArg1 = arg1
+    if methodName == "insert" or methodName == "get" or
+        methodName == "getOrDefault" or methodName == "getUnchecked" or
+        methodName == "containsKey" or methodName == "remove" or
+        methodName == "removeOrDefault" or methodName == "removeUnchecked" {
+        nativeArg0 = mapNativeArgumentImpl(output, regBox, arg0, keySeen,
+            arg0LlvmType)
+    }
+    if methodName == "insert" or methodName == "getOrDefault" or
+        methodName == "removeOrDefault" {
+        nativeArg1 = mapNativeArgumentImpl(output, regBox, arg1, valueSeen,
+            arg1LlvmType)
+    }
+    if methodName == "insert" or methodName == "remove" or
+        methodName == "removeOrDefault" or methodName == "removeUnchecked" or
+        methodName == "clear" or methodName == "free" {
+        let keyDrop = mapOwnedDropCallbackImpl(keySeen)
+        let valueDrop = mapOwnedDropCallbackImpl(valueSeen)
+        output.append("  call void @BTreeMap_setDropCallbacks(ptr " +
+            mapPtrReg + ", ptr " + keyDrop + ", ptr " + valueDrop + ")\n")
+    }
+
     // size/len
     if methodName == "size" or methodName == "len" {
         if hasStrKey and hasStrVal {
@@ -146,15 +178,15 @@ fun emitBTreeMapMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName
         let resultReg = getNextRegFn(regBox)
         if hasStrKey {
             if hasStrVal {
-                output.append("  " + resultReg + " = call i1 @BTreeMap_insert_str_str(ptr " + mapPtrReg + ", %SeenString " + arg0 + ", %SeenString " + arg1 + ")\n")
+                output.append("  " + resultReg + " = call i1 @BTreeMap_insert_str_str(ptr " + mapPtrReg + ", %SeenString " + nativeArg0 + ", %SeenString " + nativeArg1 + ")\n")
             } else {
-                output.append("  " + resultReg + " = call i1 @BTreeMap_insert_str(ptr " + mapPtrReg + ", %SeenString " + arg0 + ", i64 " + arg1 + ")\n")
+                output.append("  " + resultReg + " = call i1 @BTreeMap_insert_str(ptr " + mapPtrReg + ", %SeenString " + nativeArg0 + ", i64 " + nativeArg1 + ")\n")
             }
         } else {
             if hasStrVal {
-                output.append("  " + resultReg + " = call i1 @BTreeMap_insert_int_str(ptr " + mapPtrReg + ", i64 " + arg0 + ", %SeenString " + arg1 + ")\n")
+                output.append("  " + resultReg + " = call i1 @BTreeMap_insert_int_str(ptr " + mapPtrReg + ", i64 " + nativeArg0 + ", %SeenString " + nativeArg1 + ")\n")
             } else {
-                output.append("  " + resultReg + " = call i1 @BTreeMap_insert(ptr " + mapPtrReg + ", i64 " + arg0 + ", i64 " + arg1 + ")\n")
+                output.append("  " + resultReg + " = call i1 @BTreeMap_insert(ptr " + mapPtrReg + ", i64 " + nativeArg0 + ", i64 " + nativeArg1 + ")\n")
             }
         }
         return resultReg
@@ -165,15 +197,15 @@ fun emitBTreeMapMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName
         let resultReg = getNextRegFn(regBox)
         if hasStrKey {
             if hasStrVal {
-                output.append("  " + resultReg + " = call i64 @BTreeMap_get_str_str(ptr " + mapPtrReg + ", %SeenString " + arg0 + ")\n")
+                output.append("  " + resultReg + " = call i64 @BTreeMap_get_str_str(ptr " + mapPtrReg + ", %SeenString " + nativeArg0 + ")\n")
             } else {
-                output.append("  " + resultReg + " = call i64 @BTreeMap_get_str(ptr " + mapPtrReg + ", %SeenString " + arg0 + ")\n")
+                output.append("  " + resultReg + " = call i64 @BTreeMap_get_str(ptr " + mapPtrReg + ", %SeenString " + nativeArg0 + ")\n")
             }
         } else {
             if hasStrVal {
-                output.append("  " + resultReg + " = call i64 @BTreeMap_get_int_str(ptr " + mapPtrReg + ", i64 " + arg0 + ")\n")
+                output.append("  " + resultReg + " = call i64 @BTreeMap_get_int_str(ptr " + mapPtrReg + ", i64 " + nativeArg0 + ")\n")
             } else {
-                output.append("  " + resultReg + " = call i64 @BTreeMap_get(ptr " + mapPtrReg + ", i64 " + arg0 + ")\n")
+                output.append("  " + resultReg + " = call i64 @BTreeMap_get(ptr " + mapPtrReg + ", i64 " + nativeArg0 + ")\n")
             }
         }
         return resultReg
@@ -185,13 +217,13 @@ fun emitBTreeMapMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName
         if hasStrKey {
             output.append("  " + resultReg + " = call " + valType +
                 " @BTreeMap_getOrDefault" + suffix + "(ptr " + mapPtrReg +
-                ", %SeenString " + arg0 + ", " + valType + " " + arg1 + ")\n")
+                ", %SeenString " + nativeArg0 + ", " + valType + " " + nativeArg1 + ")\n")
         } else {
             output.append("  " + resultReg + " = call " + valType +
                 " @BTreeMap_getOrDefault" + suffix + "(ptr " + mapPtrReg +
-                ", i64 " + arg0 + ", " + valType + " " + arg1 + ")\n")
+                ", i64 " + nativeArg0 + ", " + valType + " " + nativeArg1 + ")\n")
         }
-        return resultReg
+        return mapNativeResultImpl(output, regBox, resultReg, valueSeen)
     }
 
     // getUnchecked: caller must establish presence with containsKey.
@@ -200,13 +232,13 @@ fun emitBTreeMapMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName
         if hasStrKey {
             output.append("  " + resultReg + " = call " + valType +
                 " @BTreeMap_getUnchecked" + suffix + "(ptr " + mapPtrReg +
-                ", %SeenString " + arg0 + ")\n")
+                ", %SeenString " + nativeArg0 + ")\n")
         } else {
             output.append("  " + resultReg + " = call " + valType +
                 " @BTreeMap_getUnchecked" + suffix + "(ptr " + mapPtrReg +
-                ", i64 " + arg0 + ")\n")
+                ", i64 " + nativeArg0 + ")\n")
         }
-        return resultReg
+        return mapNativeResultImpl(output, regBox, resultReg, valueSeen)
     }
 
     // containsKey
@@ -214,15 +246,15 @@ fun emitBTreeMapMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName
         let resultReg = getNextRegFn(regBox)
         if hasStrKey {
             if hasStrVal {
-                output.append("  " + resultReg + " = call i1 @BTreeMap_containsKey_str_str(ptr " + mapPtrReg + ", %SeenString " + arg0 + ")\n")
+                output.append("  " + resultReg + " = call i1 @BTreeMap_containsKey_str_str(ptr " + mapPtrReg + ", %SeenString " + nativeArg0 + ")\n")
             } else {
-                output.append("  " + resultReg + " = call i1 @BTreeMap_containsKey_str(ptr " + mapPtrReg + ", %SeenString " + arg0 + ")\n")
+                output.append("  " + resultReg + " = call i1 @BTreeMap_containsKey_str(ptr " + mapPtrReg + ", %SeenString " + nativeArg0 + ")\n")
             }
         } else {
             if hasStrVal {
-                output.append("  " + resultReg + " = call i1 @BTreeMap_containsKey_int_str(ptr " + mapPtrReg + ", i64 " + arg0 + ")\n")
+                output.append("  " + resultReg + " = call i1 @BTreeMap_containsKey_int_str(ptr " + mapPtrReg + ", i64 " + nativeArg0 + ")\n")
             } else {
-                output.append("  " + resultReg + " = call i1 @BTreeMap_containsKey(ptr " + mapPtrReg + ", i64 " + arg0 + ")\n")
+                output.append("  " + resultReg + " = call i1 @BTreeMap_containsKey(ptr " + mapPtrReg + ", i64 " + nativeArg0 + ")\n")
             }
         }
         return resultReg
@@ -243,15 +275,15 @@ fun emitBTreeMapMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName
         let resultReg = getNextRegFn(regBox)
         if hasStrKey {
             if hasStrVal {
-                output.append("  " + resultReg + " = call i64 @BTreeMap_remove_str_str(ptr " + mapPtrReg + ", %SeenString " + arg0 + ")\n")
+                output.append("  " + resultReg + " = call i64 @BTreeMap_remove_str_str(ptr " + mapPtrReg + ", %SeenString " + nativeArg0 + ")\n")
             } else {
-                output.append("  " + resultReg + " = call i64 @BTreeMap_remove_str(ptr " + mapPtrReg + ", %SeenString " + arg0 + ")\n")
+                output.append("  " + resultReg + " = call i64 @BTreeMap_remove_str(ptr " + mapPtrReg + ", %SeenString " + nativeArg0 + ")\n")
             }
         } else {
             if hasStrVal {
-                output.append("  " + resultReg + " = call i64 @BTreeMap_remove_int_str(ptr " + mapPtrReg + ", i64 " + arg0 + ")\n")
+                output.append("  " + resultReg + " = call i64 @BTreeMap_remove_int_str(ptr " + mapPtrReg + ", i64 " + nativeArg0 + ")\n")
             } else {
-                output.append("  " + resultReg + " = call i64 @BTreeMap_remove(ptr " + mapPtrReg + ", i64 " + arg0 + ")\n")
+                output.append("  " + resultReg + " = call i64 @BTreeMap_remove(ptr " + mapPtrReg + ", i64 " + nativeArg0 + ")\n")
             }
         }
         return resultReg
@@ -261,21 +293,26 @@ fun emitBTreeMapMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName
         let resultReg = getNextRegFn(regBox)
         output.append("  " + resultReg + " = call " + valType +
             " @BTreeMap_removeOrDefault" + suffix + "(ptr " + mapPtrReg +
-            ", " + keyType + " " + arg0 + ", " + valType + " " + arg1 + ")\n")
-        return resultReg
+            ", " + keyType + " " + nativeArg0 + ", " + valType + " " + nativeArg1 + ")\n")
+        return mapNativeResultImpl(output, regBox, resultReg, valueSeen)
     }
 
     if methodName == "removeUnchecked" {
         let resultReg = getNextRegFn(regBox)
         output.append("  " + resultReg + " = call " + valType +
             " @BTreeMap_removeUnchecked" + suffix + "(ptr " + mapPtrReg +
-            ", " + keyType + " " + arg0 + ")\n")
-        return resultReg
+            ", " + keyType + " " + nativeArg0 + ")\n")
+        return mapNativeResultImpl(output, regBox, resultReg, valueSeen)
     }
 
     // clear
     if methodName == "clear" {
         output.append("  call void @BTreeMap_clear" + suffix + "(ptr " + mapPtrReg + ")\n")
+        return "0"
+    }
+
+    if methodName == "free" {
+        output.append("  call void @BTreeMap_free" + suffix + "(ptr " + mapPtrReg + ")\n")
         return "0"
     }
 

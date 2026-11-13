@@ -623,6 +623,7 @@ COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_map_snapsh
 bash "$REPO_ROOT/tests/misc_root_tests/seen_native_value_objects.sh"
 bash "$REPO_ROOT/tests/misc_root_tests/seen_native_btreemap_ownership.sh"
 COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_native_map_codegen_contract.sh"
+COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_native_btreemap_codegen_contract.sh"
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_unsigned_right_shift_contract.sh"
 COMPILER="$REAL_COMPILER" \
