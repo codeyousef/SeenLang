@@ -24,7 +24,7 @@ Key design decisions:
     malformed input.
 ///
 
-import lexer.interfaces.{Token, Position, LexerError}
+import lexer.interfaces.{Token, Position}
 import lexer.token_type.{SeenTokenType}
 import lexer.keyword_manager.{KeywordManager}
 import str.string.{StringBuilder}
@@ -696,6 +696,7 @@ class SeenLexer {
     ///
     fun handleStringLiteral() r: Void {
         let startPos = this.position
+        let literalTokenBase = this.tokens.length()
         let startLine = this.line
         let startCol = this.column
         let traceVerbose = isLexerTraceVerboseEnabled()
@@ -791,12 +792,17 @@ class SeenLexer {
         if getCurrentChar() == '"' {
             advance() // Skip closing quote
         } else {
-            throw LexerError.new("Unterminated string literal", getCurrentPosition(), "")
+            if this.tokens.length() == literalTokenBase {
+                emitToken(SeenTokenType.Error, "Unterminated string literal", this.position - startPos)
+            }
+            return
         }
 
         let length = this.position - startPos
         let value = valueBuilder.toString()
-        emitToken(SeenTokenType.StringLiteral, value, length)
+        if this.tokens.length() == literalTokenBase {
+            emitToken(SeenTokenType.StringLiteral, value, length)
+        }
         if traceVerbose {
             traceLexVerbose("handleStringLiteral exit pos=" + this.position.toString() + " len=" + length.toString())
         }
@@ -804,6 +810,7 @@ class SeenLexer {
 
     fun handleCharLiteral() r: Void {
         let startPos = this.position
+        let literalTokenBase = this.tokens.length()
         let traceVerbose = isLexerTraceVerboseEnabled()
         if traceVerbose {
             traceLexVerbose("handleCharLiteral enter pos=" + startPos.toString() + " line=" + this.line.toString() + " col=" + this.column.toString())
@@ -827,12 +834,17 @@ class SeenLexer {
         if closingChar.toInt() == 39 {
             advance()
         } else {
-            throw LexerError.new("Unterminated character literal", getCurrentPosition(), "")
+            if this.tokens.length() == literalTokenBase {
+                emitToken(SeenTokenType.Error, "Unterminated character literal", this.position - startPos)
+            }
+            return
         }
 
         let length = this.position - startPos
         // Emit as a character literal
-        emitToken(SeenTokenType.CharLiteral, value, length)
+        if this.tokens.length() == literalTokenBase {
+            emitToken(SeenTokenType.CharLiteral, value, length)
+        }
         if traceVerbose {
             traceLexVerbose("handleCharLiteral exit pos=" + this.position.toString() + " len=" + length.toString())
         }
@@ -840,7 +852,9 @@ class SeenLexer {
 
     fun readEscapeSequence(traceVerbose: Bool, unterminatedMessage: String) r: String {
         if this.position + 1 >= this.source.length() {
-            throw LexerError.new(unterminatedMessage, getCurrentPosition(), "")
+            emitToken(SeenTokenType.Error, unterminatedMessage, 1)
+            while this.position < this.source.length() { advance() }
+            return ""
         }
 
         let escaped = peekChar(1)
@@ -850,7 +864,9 @@ class SeenLexer {
 
         if escaped == 'u' {
             if this.position + 5 >= this.source.length() {
-                throw LexerError.new("Incomplete unicode escape sequence", getCurrentPosition(), "")
+                emitToken(SeenTokenType.Error, "Incomplete unicode escape sequence", 1)
+                while this.position < this.source.length() { advance() }
+                return ""
             }
 
             let h0 = peekChar(2)
@@ -858,7 +874,13 @@ class SeenLexer {
             let h2 = peekChar(4)
             let h3 = peekChar(5)
             if not isHexDigit(h0) or not isHexDigit(h1) or not isHexDigit(h2) or not isHexDigit(h3) {
-                throw LexerError.new("Invalid unicode escape sequence", getCurrentPosition(), "")
+                emitToken(SeenTokenType.Error, "Invalid unicode escape sequence", 1)
+                var skipped = 0
+                while skipped < 6 and this.position < this.source.length() {
+                    advance()
+                    skipped = skipped + 1
+                }
+                return ""
             }
 
             let code = hexDigitToInt(h0) * 4096 +

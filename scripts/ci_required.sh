@@ -204,6 +204,7 @@ bash -n \
     tests/misc_root_tests/seen_native_map_fallibility.sh \
     tests/misc_root_tests/seen_native_btree_helpers.sh \
     tests/misc_root_tests/seen_unsupported_throw_diagnostic.sh \
+    tests/misc_root_tests/seen_lexer_literal_errors.sh \
     tests/misc_root_tests/seen_native_result_string_release.sh \
     tests/misc_root_tests/seen_native_vec_drain.sh \
     tests/misc_root_tests/seen_native_array_relocation.sh \

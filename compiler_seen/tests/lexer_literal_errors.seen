@@ -1,0 +1,43 @@
+import lexer.lexer.{newSeenLexerCompat}
+import lexer.token_type.{SeenTokenType}
+
+fun malformedLiteral(source: String, expected: String, recover: Bool) r: Void {
+    let lexer = newSeenLexerCompat(source, 1, "en")
+    lexer.setErrorRecoveryMode(recover)
+    let tokens = lexer.tokenize()
+    var errors = 0
+    var index = 0
+    while index < tokens.length() {
+        let token = tokens[index]
+        if token.tokenType == SeenTokenType.Error {
+            errors = errors + 1
+            if not token.value.contains(expected) { abort("literal error lost its diagnostic") }
+        }
+        if token.tokenType == SeenTokenType.StringLiteral or
+            token.tokenType == SeenTokenType.CharLiteral { abort("malformed literal also emitted a valid value") }
+        index = index + 1
+    }
+    if errors != 1 or tokens[tokens.length() - 1].tokenType != SeenTokenType.EndOfFile {
+        abort("malformed literal must report once and make cursor progress")
+    }
+}
+fun main() r: Int {
+    let quote = String.fromCharCode(34)
+    let single = String.fromCharCode(39)
+    let slash = String.fromCharCode(92)
+    var mode = 0
+    while mode < 2 {
+        malformedLiteral(quote + "abc", "Unterminated string literal", mode == 1)
+        malformedLiteral(single + "a", "Unterminated character literal", mode == 1)
+        malformedLiteral(quote + slash, "Unterminated string literal", mode == 1)
+        malformedLiteral(quote + slash + "u12", "Incomplete unicode escape", mode == 1)
+        malformedLiteral(quote + slash + "u12zz" + quote, "Invalid unicode escape", mode == 1)
+        mode = mode + 1
+    }
+    let valid = newSeenLexerCompat(quote + slash + "u0061" + slash + "n" + quote, 2, "en")
+    let tokens = valid.tokenize()
+    if tokens.length() != 2 or tokens[0].tokenType != SeenTokenType.StringLiteral or
+        tokens[0].value != "a" + String.fromCharCode(10) { abort("valid escapes changed") }
+    println("PASS: malformed lexer literals report Error tokens and terminate")
+    return 0
+}
