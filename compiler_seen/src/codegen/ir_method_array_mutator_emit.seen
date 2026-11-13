@@ -13,7 +13,7 @@ import codegen.ir_string_collect.{getBaseTypeNameImpl}
 import codegen.ir_codegen_type_state.{isClassHandleLikeTypeState,
     isClassTypeState, isDataTypeState, getDataTypeSizeState, mapTypeState}
 import codegen.ir_assignment_coerce.{optionStoreInnerTypeCoreImpl}
-import codegen.ir_value_coercion.{emitPoolFreeValueSlotCoreImpl, reifyErasedWordImpl, coerceValueForLlvmTargetImpl, loadOwnedLiteralValueImpl, releaseLiteralStorageImpl}
+import codegen.ir_value_coercion.{emitPoolFreeValueSlotCoreImpl, reifyErasedWordImpl, coerceValueForLlvmTargetImpl, loadOwnedLiteralValueImpl, releaseTypedLiteralStorageImpl}
 import codegen.ir_option_aggregate.{emitOptionAggregateDropImpl}
 import codegen.ir_type_mapping.{isClassTypeImpl, isFixedWidthScalarTypeImpl,
     getFixedWidthScalarLlvmTypeImpl}
@@ -245,8 +245,8 @@ fun emitArrayPushMutationImpl(output: StringBuilder, regBox: Array<Int>,
             output.append("  " + resultReg + " = call i64 @Array_push(ptr " +
                 arrayPtrReg + ", ptr " + ptrArgReg + ")\n")
             if argIsStructLiteral {
-                releaseLiteralStorageImpl(output, argReg,
-                    getDataTypeSizeState(pushElemType))
+                releaseTypedLiteralStorageImpl(output, regBox, argReg,
+                    getDataTypeSizeState(pushElemType), mapTypeState(pushElemType))
             }
             output.append("  call void @llvm.stackrestore(ptr " +
                 stackMarkerReg + ")\n")
@@ -521,7 +521,8 @@ fun emitPreparedArrayFreeMutatorMethodStateImpl(output: StringBuilder,
         }
         if word != "" {
             emitOptionAggregateDropImpl(output, regBox, word,
-                getDataTypeSizeState(optionPayload), optionPayload)
+                getDataTypeSizeState(optionPayload), optionPayload,
+                mapTypeState(optionPayload))
             return emitIndexedClassFreeMutationImpl(output, regBox, word, 24)
         }
         return ""

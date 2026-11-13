@@ -1516,10 +1516,13 @@ fun dropAppendOptionGlue(output: StringBuilder, typeName: String,
                 abort("error[E_OPTION_LAYOUT]: missing inline payload layout")
             }
             var payloadBytes = g_dropStructSizes[payloadIndex]
-            if payloadBytes < 1 { payloadBytes = 1 }
+            if payloadBytes < 8 { payloadBytes = 8 }
             output.append("  %pp = inttoptr i64 %pv to ptr\n")
-            output.append("  call void @seen_pool_free(ptr %pp, i64 " +
-                payloadBytes.toString() + ")\n")
+            output.append("  %pap = getelementptr { i8, %" + payload +
+                " }, ptr null, i32 0, i32 1\n")
+            output.append("  %palign = ptrtoint ptr %pap to i64\n")
+            output.append("  call void @seen_inline_storage_free(ptr %pp, i64 " +
+                payloadBytes.toString() + ", i64 %palign)\n")
         }
         output.append("  br label %release\nrelease:\n")
         pending.push(payload)

@@ -6,7 +6,7 @@ import codegen.ir_drop_glue.{dropGlueActive, dropActiveImmutableValueClass, drop
 import codegen.ir_autofree_state.{dropStringTakeValueState, dropUsesMemberwiseCopyState, dropTakeValueReferenceState, dropEnsureValueLifetimeState}
 import codegen.ir_class_constructor_gen.{emitImmutableValueAllocationImpl}
 import process.process.{processExit}
-import codegen.ir_value_coercion.{releaseLiteralStorageImpl}
+import codegen.ir_value_coercion.{releaseTypedLiteralStorageImpl, emitTypedInlineStorageAllocImpl}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
 import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalStructLayoutsImpl, getGlobalStructSizesImpl, getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl, narrowPayloadTypeImpl}
 import codegen.ir_codegen_type_state.{isClassHandleLikeTypeState, isClassTypeState, isDataTypeState, getDataTypeSizeState, mapTypeState}
@@ -378,12 +378,17 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
         mallocReg = emitImmutableValueAllocationImpl(output, getFeatureRegBoxImpl(),
             structLayout, dropValueFieldsSymbol(structName, false))
     } else {
+    if isDataTypeState(structName) {
+        mallocReg = emitTypedInlineStorageAllocImpl(output, getFeatureRegBoxImpl(),
+            structLayout, structSize)
+    } else {
     if isLinkableClassName(structName) {
         // @linkable objects live in the link allocator (design 3.6, L2).
         mallocReg = emitLinkableAllocation(output, getFeatureRegBoxImpl(),
             structSize, structLayout)
     } else {
         mallocReg = allocateStructLiteralStorageState(output, structSize)
+    }
     }
     }
     // Pool memory is recycled; a literal that leaves fields out must not
@@ -431,8 +436,8 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
                 if isDataTypeState(nestedType) {
                     // Its members move into the containing literal's inline
                     // field; only the temporary materialization header ends.
-                    releaseLiteralStorageImpl(output, fieldReg,
-                        getDataTypeSizeState(nestedType))
+                    releaseTypedLiteralStorageImpl(output, getFeatureRegBoxImpl(), fieldReg,
+                        getDataTypeSizeState(nestedType), mapTypeState(nestedType))
                 }
                 fieldReg = loadedFieldReg
             } else {

@@ -150,6 +150,38 @@ fun coerceValueForLlvmTargetImpl(output: StringBuilder, regBox: Array<Int>,
     return valueReg
 }
 
+// LLVM supplies target ABI alignment, including nested vectors and padding.
+fun emitLlvmTypeAlignmentImpl(output: StringBuilder, regBox: Array<Int>,
+    llvmType: String) r: String {
+    let end = getNextRegFn(regBox)
+    output.append("  " + end + " = getelementptr { i8, " + llvmType +
+        " }, ptr null, i32 0, i32 1\n")
+    let alignment = getNextRegFn(regBox)
+    output.append("  " + alignment + " = ptrtoint ptr " + end + " to i64\n")
+    return alignment
+}
+fun emitTypedInlineStorageAllocImpl(output: StringBuilder, regBox: Array<Int>,
+    llvmType: String, bytes: Int) r: String {
+    let alignment = emitLlvmTypeAlignmentImpl(output, regBox, llvmType)
+    let storage = getNextRegFn(regBox)
+    output.append("  " + storage + " = call ptr @seen_inline_storage_alloc(i64 " +
+        bytes.toString() + ", i64 " + alignment + ")\n")
+    return storage
+}
+fun emitTypedInlineStorageFreeImpl(output: StringBuilder, regBox: Array<Int>,
+    llvmType: String, storage: String, bytes: Int) r: Void {
+    let alignment = emitLlvmTypeAlignmentImpl(output, regBox, llvmType)
+    output.append("  call void @seen_inline_storage_free(ptr " + storage +
+        ", i64 " + bytes.toString() + ", i64 " + alignment + ")\n")
+}
+fun releaseTypedLiteralStorageImpl(output: StringBuilder, regBox: Array<Int>,
+    storage: String, bytes: Int, llvmType: String) r: Void {
+    var allocationBytes = bytes
+    if allocationBytes < 8 { allocationBytes = 8 }
+    emitTypedInlineStorageFreeImpl(output, regBox, llvmType, storage,
+        allocationBytes)
+}
+
 /// Literal construction owns temporary storage; aggregate value consumers keep
 /// a copy and release that storage using the allocator's minimum eight bytes.
 fun releaseLiteralStorageImpl(output: StringBuilder, storage: String, bytes: Int) r: Void {
@@ -162,7 +194,7 @@ fun loadOwnedLiteralValueImpl(output: StringBuilder, regBox: Array<Int>,
     llvmType: String, storage: String, bytes: Int) r: String {
     let value = getNextRegFn(regBox)
     output.append("  " + value + " = load " + llvmType + ", ptr " + storage + "\n")
-    releaseLiteralStorageImpl(output, storage, bytes)
+    releaseTypedLiteralStorageImpl(output, regBox, storage, bytes, llvmType)
     return value
 }
 

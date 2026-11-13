@@ -4,10 +4,11 @@ import str.string.{StringBuilder}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_declarations.{emitSomeConstructorImpl}
 import codegen.ir_autofree_state.{dropUsesMemberwiseCopyState, dropEmitValueReferenceState}
+import codegen.ir_value_coercion.{emitTypedInlineStorageAllocImpl, emitTypedInlineStorageFreeImpl}
 
 fun optionAggregateBytesImpl(bytes: Int) r: Int {
     if bytes < 0 or bytes > 16777216 { abort("Error: [E_OPTION_LAYOUT] aggregate Option payload exceeds its bounded layout") }
-    if bytes == 0 { return 1 }; return bytes
+    if bytes < 8 { return 8 }; return bytes
 }
 
 // Option.expect(message): a null box or a None box panics with the message;
@@ -48,8 +49,7 @@ fun emitOptionAggregateConstructorImpl(output: StringBuilder, regBox: Array<Int>
     value: String, llvmType: String, payloadBytes: Int, literalAddress: Bool) r: String {
     let bytes = optionAggregateBytesImpl(payloadBytes); var pointer = value
     if not literalAddress {
-        pointer = getNextRegFn(regBox)
-        output.append("  " + pointer + " = call ptr @seen_pool_alloc(i64 " + bytes.toString() + ")\n")
+        pointer = emitTypedInlineStorageAllocImpl(output, regBox, llvmType, bytes)
         output.append("  store " + llvmType + " " + value + ", ptr " + pointer + "\n")
     }
     let word = getNextRegFn(regBox)
@@ -70,7 +70,8 @@ fun emitOptionAggregateUnwrapImpl(output: StringBuilder, regBox: Array<Int>,
 }
 
 fun emitOptionAggregateDropImpl(output: StringBuilder, regBox: Array<Int>,
-    receiverWord: String, payloadBytes: Int, payloadSeenType: String) r: Void {
+    receiverWord: String, payloadBytes: Int, payloadSeenType: String,
+    payloadLlvmType: String) r: Void {
     let bytes = optionAggregateBytesImpl(payloadBytes); let suffix = regBox[0].toString()
     let check = "option.aggregate.check." + suffix; let drop = "option.aggregate.drop." + suffix
     let done = "option.aggregate.done." + suffix; let empty = getNextRegFn(regBox)
@@ -91,6 +92,6 @@ fun emitOptionAggregateDropImpl(output: StringBuilder, regBox: Array<Int>,
         not dropEmitValueReferenceState(output, payloadSeenType, pointer, false, true) {
         abort("error[E_VALUE_REFERENCE_TRACKING]: cannot release boxed Option Value references")
     }
-    output.append("  call void @seen_pool_free(ptr " + pointer + ", i64 " + bytes.toString() + ")\n")
+    emitTypedInlineStorageFreeImpl(output, regBox, payloadLlvmType, pointer, bytes)
     output.append("  store i64 0, ptr " + slot + "\n  br label %" + done + "\n" + done + ":\n")
 }

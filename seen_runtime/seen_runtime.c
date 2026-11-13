@@ -1414,6 +1414,27 @@ void seen_aligned_buffer_free(void* ptr, int64_t size, int64_t alignment) {
     seen_aligned_free(ptr);
 }
 
+/* Temporary inline aggregate storage follows its actual LLVM ABI alignment.
+ * Both directions take the same compile-time type contract; no guessed stride,
+ * hidden format bit, or allocation-header lookup is required. */
+void* seen_inline_storage_alloc(int64_t bytes, int64_t alignment) {
+    if (bytes <= 0 || alignment <= 0 || (alignment & (alignment - 1)) != 0) {
+        fprintf(stderr, "seen_inline_storage_alloc: invalid type layout\n");
+        abort();
+    }
+    if (alignment <= 16) return seen_pool_alloc(bytes);
+    return seen_checked_aligned_alloc(alignment, bytes);
+}
+
+void seen_inline_storage_free(void* storage, int64_t bytes, int64_t alignment) {
+    if (bytes <= 0 || alignment <= 0 || (alignment & (alignment - 1)) != 0) {
+        fprintf(stderr, "seen_inline_storage_free: invalid type layout\n");
+        abort();
+    }
+    if (alignment <= 16) seen_pool_free(storage, bytes);
+    else seen_aligned_buffer_free(storage, bytes, alignment);
+}
+
 /* Immutable value objects carry a reference-count word immediately before
  * their payload. Prefix padding is only the payload's ordinary alignment.
  * Region objects use the same sentinel protocol as immutable String buffers. */

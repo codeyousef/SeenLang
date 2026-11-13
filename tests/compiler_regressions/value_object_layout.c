@@ -1,6 +1,27 @@
 #include "../../seen_runtime/seen_runtime.c"
 #include <assert.h>
 
+static void inline_storage_alignment(void) {
+    const int64_t alignments[] = {8, 16, 32, 64, 128, 256};
+    int64_t baseline = seen_memory_used_bytes();
+    for (unsigned i = 0; i < sizeof(alignments) / sizeof(alignments[0]); ++i) {
+        int64_t alignment = alignments[i];
+        int64_t bytes = alignment * 3;
+        unsigned char* storage = seen_inline_storage_alloc(bytes, alignment);
+        assert((uintptr_t)storage % (uintptr_t)alignment == 0);
+        memset(storage, 67, (size_t)bytes);
+        assert(storage[bytes - 1] == 67);
+        seen_inline_storage_free(storage, bytes, alignment);
+        assert(seen_memory_used_bytes() == baseline);
+        void* region = seen_region_scope_enter(4096, 0);
+        storage = seen_inline_storage_alloc(bytes, alignment);
+        assert((uintptr_t)storage % (uintptr_t)alignment == 0);
+        memset(storage, 83, (size_t)bytes);
+        seen_inline_storage_free(storage, bytes, alignment);
+        seen_region_scope_exit(region);
+        assert(seen_memory_used_bytes() == baseline);
+    }
+}
 static void one(int64_t bytes, int64_t alignment) {
     int64_t baseline = seen_memory_used_bytes();
     unsigned char* payload = seen_value_alloc(bytes, alignment);
@@ -120,6 +141,7 @@ static void check_value_globals(void) {
 
 int main(void) {
     seen_string_rc_enable();
+    inline_storage_alignment();
     check_value_globals();
     region_field_counts();
     one(8, 8); one(24, 8); one(24, 16); one(32, 16); one(64, 32); one(128, 64);
