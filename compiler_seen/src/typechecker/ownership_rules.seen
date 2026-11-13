@@ -931,6 +931,23 @@ fun conventionTableLinkableAt(index: Int) r: String {
     return g_conventionLinkable[index]
 }
 
+// Exact audited declarations: aliases resolve to these identities. Query
+// payloads remain owned by the receiver or fallback; each written convention
+// still takes precedence over this unwritten contract.
+fun auditedPayloadQueryContract(canonical: String) r: Bool {
+    return canonical == "seen_std.src.core.option::Option.Unwrap" or
+        canonical == "seen_std.src.core.option::Option.Expect" or
+        canonical == "seen_std.src.core.option::Option.UnwrapOr" or
+        canonical == "seen_std.src.core.option::Option.unwrap" or
+        canonical == "seen_std.src.core.option::Option.expect" or
+        canonical == "seen_std.src.core.option::Option.unwrapOr" or
+        canonical == "seen_std.src.core.option::UnwrapOr" or
+        canonical == "seen_std.src.core.result::Result.unwrap" or
+        canonical == "seen_std.src.core.result::Result.expect" or
+        canonical == "seen_std.src.core.result::Result.unwrapOr" or
+        canonical == "seen_std.src.core.result::Result.unwrapErr"
+}
+
 // Convention of parameter `index` of the function `canonical`: the written
 // word if there is one, else the inferred word, else "borrow". This replaces
 // the "" -> "borrow" default of effectiveParameterConvention for every
@@ -939,6 +956,7 @@ fun conventionForParameter(canonical: String, index: Int, declared: String)
     r: String {
 
     if declared != "" { return declared }
+    if auditedPayloadQueryContract(canonical) { return "borrow" }
     let inferred = conventionTableWord(canonical, index)
     if inferred != "" { return inferred }
     return "borrow"
@@ -947,6 +965,7 @@ fun conventionForParameter(canonical: String, index: Int, declared: String)
 // Convention of the receiver of method `canonical`, same rule.
 fun conventionForReceiver(canonical: String, declared: String) r: String {
     if declared != "" { return declared }
+    if auditedPayloadQueryContract(canonical) { return "borrow" }
     let inferred = conventionTableWord(canonical, -1)
     if inferred != "" { return inferred }
     return "borrow"
@@ -956,6 +975,7 @@ fun conventionForReceiver(canonical: String, declared: String) r: String {
 // "borrow"/"ref", else "" (an owned or Copy result).
 fun conventionForResult(canonical: String, declared: String) r: String {
     if declared != "" { return declared }
+    if auditedPayloadQueryContract(canonical) { return "borrow" }
     return conventionTableWord(canonical, -2)
 }
 

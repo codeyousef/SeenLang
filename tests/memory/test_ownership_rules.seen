@@ -13,7 +13,9 @@ import typechecker.ownership_rules.{placePathOf, placeRoot, placeIsRoot,
     callerViewParameterConvention,
     conventionTransfersOwnership, ownershipTypeIsCopy, bindingKindUnknown,
     bindingKindOwner, bindingKindBorrow, bindingKindMoveFromPlace,
-    bindingKindMixed}
+    bindingKindMixed, conventionForParameter, conventionForReceiver,
+    conventionForResult, auditedPayloadQueryContract, conventionTableSet,
+    conventionTableClear}
 
 var g_failures: Int = 0
 
@@ -92,6 +94,26 @@ fun checkBindingTable() r: Void {
     expectInt("merge owner unknown", bindingKindMerge(owner, unknown), unknown)
     expectInt("merge place error", bindingKindMerge(owner, fromPlace), fromPlace)
     expectInt("merge mixed wins", bindingKindMerge(mixed, fromPlace), mixed)
+}
+
+fun checkAuditedQueryConventions() r: Void {
+    let query = "seen_std.src.core.option::Option.UnwrapOr"
+    conventionTableSet(query, 0, "own", "provisional body")
+    conventionTableSet(query, -1, "own", "provisional body")
+    conventionTableSet(query, -2, "own", "provisional body")
+    expectText("query fallback borrows", conventionForParameter(query, 0, ""), "borrow")
+    expectText("query receiver borrows", conventionForReceiver(query, ""), "borrow")
+    expectText("query result borrows", conventionForResult(query, ""), "borrow")
+    expectText("written query fallback wins", conventionForParameter(query, 0, "own"), "own")
+    expectText("written query receiver wins", conventionForReceiver(query, "ref"), "ref")
+    expectText("written query result wins", conventionForResult(query, "own"), "own")
+    expectTrue("free wrapper query", auditedPayloadQueryContract(
+        "seen_std.src.core.option::UnwrapOr"))
+    expectTrue("similarly named class is not audited", not auditedPayloadQueryContract(
+        "application::Option.UnwrapOr"))
+    expectTrue("other core class is not audited", not auditedPayloadQueryContract(
+        "seen_std.src.core.option::Other.unwrap"))
+    conventionTableClear()
 }
 
 fun checkConventions() r: Void {
@@ -230,6 +252,7 @@ fun main() r: Int {
     checkPlaceStrings()
     checkBindingTable()
     checkConventions()
+    checkAuditedQueryConventions()
     checkParsedShapes()
     if g_failures == 0 {
         println("PASS: ownership rules kernel")
