@@ -629,7 +629,20 @@ fun typeRefSubstitute(typeRef: TypeRef, names: Array<String>,
             result.kind = replacement.kind
             result.base = replacement.base
             result.identityBase = replacement.identityBase
-            result.arguments = replacement.arguments
+            // The substituted descriptor owns its child array. Actual type
+            // arguments remain caller-owned and must not be mutated or freed
+            // with this result. Clone without applying the callee's bindings
+            // inside an already-resolved actual argument (capture avoidance).
+            let noNames = Array<String>()
+            let noValues = Array<TypeRef>()
+            var child = 0
+            while child < replacement.arguments.length() {
+                result.arguments.push(typeRefSubstitute(
+                    replacement.arguments[child], noNames, noValues))
+                child = child + 1
+            }
+            noNames.free()
+            noValues.free()
             result.nullable = typeRef.nullable or replacement.nullable
             result.ownership = typeRef.ownership
             result.hasBitWidth = typeRef.hasBitWidth or
