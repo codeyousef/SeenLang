@@ -40,6 +40,10 @@ class Branch {
         return this.bank
     }
 
+    fun inferredVault() r: Bank {
+        return this.bank
+    }
+
     fun grow(ref this) r: Void {
         this.bank.accounts.push(Account{id: 4, balance: 1})
     }
@@ -57,6 +61,24 @@ fun richest(borrow accounts: Array<Account>) r: borrow Account {
     return accounts[best]
 }
 
+// The signature stays concise: the result convention follows its projection.
+fun inferredFirst(accounts: Array<Account>) r: Account {
+    return accounts[0]
+}
+
+fun maybeAccount() r: Account? {
+    return Account{id: 8, balance: 80}
+}
+
+fun unwrapRound() r: Int {
+    let optional = maybeAccount()
+    let first = optional.unwrap()
+    let second = optional.unwrap()
+    let total = first.balance + second.id
+    if not optional.isSome() { return -1 }
+    return total
+}
+
 fun round() r: Int {
     let branch = Branch{bank: makeBank()}
     let first = branch.vault().accounts[0]
@@ -65,12 +87,15 @@ fun round() r: Int {
     // The borrowed results are read after the calls that returned them.
     let bestBalance = best.balance
     let bestId = best.id
+    let inferred = inferredFirst(branch.inferredVault().accounts)
+    if inferred.id != firstId { return -1 }
     branch.grow()
     return firstId * 1000 + bestBalance + bestId +
         branch.vault().accounts.length()
 }
 
 fun main() r: Int {
+    if unwrapRound() != 88 { return 4 }
     if round() != 1307 {
         println("FAIL: a borrowed result was read wrongly: {round()}")
         return 1
@@ -79,6 +104,7 @@ fun main() r: Int {
     var i = 0
     while i < 500 {
         if round() != 1307 { return 2 }
+        if unwrapRound() != 88 { return 5 }
         if usedBytes() != baseline {
             println("FAIL: a round leaked or dropped a borrowed result")
             return 3

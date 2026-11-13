@@ -895,10 +895,10 @@ fun ownCallResultIsBorrowed(c: OwnChecker, call: ParserExpressionNode)
     }
     // Builtin or not yet migrated callee: classify by the operation.
     if ownAccessorName(call.callee) { return true }
-    if ownBuiltinMethodConsumesReceiver(call.callee) and
+    if ownBuiltinMethodBorrowsPayload(call.callee) and
         (localTypeIsNullable(receiverIdentity) or
             receiverIdentity.startsWith("Result<")) {
-        return ownReceiverIsBorrowed(c, call)
+        return true
     }
     return localCallableReturnsBorrow(env, declarationIndex)
 }
@@ -933,7 +933,7 @@ fun ownIsBorrowedValue(c: OwnChecker, expression: ParserExpressionNode)
         // leaves the optional or result intact (ownMethodCall does not
         // consume it there), so the field stays owned by it.
         if base.kind == "MethodCall" and
-            ownBuiltinMethodConsumesReceiver(base.callee) and
+            ownBuiltinMethodBorrowsPayload(base.callee) and
             c.env.lookupIndex(base.callee) < 0 and
             localCalleeIndex(c.env, base) < 0 { return true }
         return ownIsBorrowedValue(c, base)
@@ -1150,12 +1150,16 @@ fun ownBuiltinMethodStoresArguments(methodName: String) r: Bool {
         methodName == "send" or methodName == "offer"
 }
 
-// Builtin Option/Result methods that move the payload out of the receiver.
-fun ownBuiltinMethodConsumesReceiver(methodName: String) r: Bool {
+// Builtin Option/Result queries read a payload owned by the wrapper.
+// Copy results can be copied; non-Copy results remain borrowed.
+fun ownBuiltinMethodBorrowsPayload(methodName: String) r: Bool {
     return methodName == "unwrap" or methodName == "expect" or
         methodName == "unwrapOr" or methodName == "getOrElse" or
-        methodName == "unwrapErr" or methodName == "intoOk" or
-        methodName == "intoErr"
+        methodName == "unwrapErr"
+}
+
+fun ownBuiltinMethodConsumesReceiver(methodName: String) r: Bool {
+    return methodName == "intoOk" or methodName == "intoErr"
 }
 
 fun ownArguments(c: OwnChecker, call: ParserExpressionNode,
