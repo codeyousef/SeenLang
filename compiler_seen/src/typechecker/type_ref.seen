@@ -437,10 +437,19 @@ fun parseTypeRefAt(text: String, cursor: Array<Int>, line: Int, column: Int,
             if not argument.valid { return argument }
             if result.base == "ErrorUnion" and
                 argument.kind == "error_union" {
-                var unionIndex = 0
-                while unionIndex < argument.arguments.length() {
-                    result.arguments.push(argument.arguments[unionIndex])
-                    unionIndex = unionIndex + 1
+                // The nested parse owns these descriptors. Transfer each
+                // child instead of storing a second owner for an indexed
+                // reference. Reverse once so pop keeps source union order.
+                var left = 0
+                var right = argument.arguments.length() - 1
+                while left < right {
+                    argument.arguments.swap(left, right)
+                    left = left + 1
+                    right = right - 1
+                }
+                while argument.arguments.length() > 0 {
+                    let child = argument.arguments.pop()
+                    result.arguments.push(child)
                 }
             } else {
                 result.arguments.push(argument)

@@ -10,7 +10,29 @@ fun expectTypeRef(actual: String, expected: String, label: String) r: Bool {
     return true
 }
 
+fun nestedErrorUnionOwnerTransfer() r: Bool {
+    var round = 0
+    while round < 50 {
+        let union = parseTypeRef("ErrorUnion<First|ErrorUnion<Second|ErrorUnion<Third|Fourth>>|Last>")
+        if not union.valid or union.arguments.length() != 5 or
+            union.canonical() != "ErrorUnion<First|Second|Third|Fourth|Last>" {
+            return false
+        }
+        // Mutating an owned flattened child must leave its siblings intact.
+        union.arguments[2].base = "Changed"
+        if union.arguments[1].base != "Second" or
+            union.arguments[3].base != "Fourth" or
+            union.canonical() != "ErrorUnion<First|Second|Changed|Fourth|Last>" {
+            return false
+        }
+        union.free()
+        round = round + 1
+    }
+    return true
+}
+
 fun main() r: Int {
+    if not nestedErrorUnionOwnerTransfer() { return 100 }
     let qualified = "pkg.worker-pool::Wrapper<tests.async-002e::Notice>"
     let qualifiedType = parseTypeRef(qualified, 0, 0)
     if not qualifiedType.valid or qualifiedType.canonical() != qualified { return 90 }
