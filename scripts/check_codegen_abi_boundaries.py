@@ -540,6 +540,7 @@ BOOTSTRAP_DIRECT_IMPORT_REQUIRED = {
     # curated-module entries cannot make the first rebuilding compiler see them.
     "lsp.formatter",
     "typechecker.type_ref",
+    "codegen.ir_btree_helper_dispatch",
 }
 LOWERING_CONTEXT_BUILDER_RETURN = "currentLoweringOutput"
 LOWERING_CONTEXT_FORBIDDEN_CALLBACKS = {
