@@ -1,4 +1,8 @@
-import typechecker.local_types.{localImplicitNullableConstruction}
+import typechecker.local_types.{localImplicitNullableConstruction, localTypeIsNullable,
+    localMethodReceiverIdentity, localLinkDeref, LocalTypeEnv, resolveLocalTypes}
+import typechecker.semantic_registry.{SemanticDeclarationRegistry}
+import typechecker.lexical_semantic.{collectLexicalSemanticModule}
+import bootstrap.frontend.{run_frontend}
 fun requireNullableConstruction(condition: Bool, message: String) r: Void {
     if not condition { abort(message) }
 }
@@ -20,6 +24,80 @@ fun main() r: Int {
         not localImplicitNullableConstruction("Unknown", "m::Payload") and
         not localImplicitNullableConstruction("m::Payload?", "Unknown"),
         "unresolved and nonnullable types cannot invent construction")
+    let registry = SemanticDeclarationRegistry.new()
+    let env = LocalTypeEnv.new(registry, "m", "nullable-identity.seen")
+    let canonicalOption = "seen_std.src.core.option::Option<m::Payload>"
+    requireNullableConstruction(localTypeIsNullable(canonicalOption) and
+        not localTypeIsNullable("m::Option<Int>"),
+        "trusted canonical Option queries must preserve nominal shadow identity")
+    requireNullableConstruction(localMethodReceiverIdentity(env, canonicalOption) == canonicalOption and
+        localMethodReceiverIdentity(env, "m::Payload?") == "m::Payload" and
+        localMethodReceiverIdentity(env, "m::Option<Int>") == "m::Option<Int>",
+        "explicit wrapper methods resolve against their own declaration")
+    let wrappedLink = "seen_std.src.core.option::Option<Link<m::Payload>>"
+    requireNullableConstruction(localLinkDeref(wrappedLink) == wrappedLink and
+        localLinkDeref("Option<Link<m::Payload>>") == "Option<Link<m::Payload>>" and
+        localLinkDeref("Link<m::Payload>?") == "m::Payload",
+        "only a direct Link receiver can auto-dereference")
+    // Use a real declaration registry and indexed receiver expressions. The
+    // module identity is the trusted wrapper identity used after import
+    // resolution; the test does not supply hand-written expression types.
+    let source = "class Payload { var code: Int }\nclass Option<T> { var value: T; fun Store(value: T) r: Bool { return true } }\nfun inspect(entries: Array<Option<Payload>>, nested: Option<Option<Payload>>, linked: Option<Link<Payload>>) r: Int { let entry = entries[0].unwrap(); let inner = nested.unwrap(); let target = linked.unwrap(); let stored = nested.Store(inner); return entry.code }\n"
+    let frontend = run_frontend(source, "canonical-option.seen", "en")
+    requireNullableConstruction(frontend.success, "canonical Option method source must parse")
+    let canonicalRegistry = SemanticDeclarationRegistry.new()
+    let declarations = collectLexicalSemanticModule(frontend.program,
+        "seen_std.src.core.option", "canonical-option.seen", canonicalRegistry)
+    requireNullableConstruction(declarations.diagnostics.length() == 0,
+        "canonical Option declarations must collect")
+    let table = resolveLocalTypes(frontend.program, "seen_std.src.core.option",
+        "canonical-option.seen", canonicalRegistry)
+    requireNullableConstruction(table.diagnostics.length() == 0,
+        "indexed canonical Option queries and declared wrapper methods must resolve")
+    var foundEntry = false
+    var foundInner = false
+    var foundTarget = false
+    var foundStored = false
+    var i = 0
+    while i < table.names.length() {
+        if table.owners[i] == "seen_std.src.core.option::inspect" {
+            if table.names[i] == "entry" {
+                foundEntry = table.typeIdentities[i] == "seen_std.src.core.option::Payload"
+            }
+            if table.names[i] == "inner" {
+                foundInner = table.typeIdentities[i] == "seen_std.src.core.option::Option<seen_std.src.core.option::Payload>"
+            }
+            if table.names[i] == "target" {
+                foundTarget = table.typeIdentities[i] == "Link<seen_std.src.core.option::Payload>"
+            }
+            if table.names[i] == "stored" { foundStored = table.typeIdentities[i] == "Bool" }
+        }
+        i = i + 1
+    }
+    requireNullableConstruction(foundEntry and foundInner and foundTarget and foundStored,
+        "wrapper query result types and wrapper declaration methods stay distinct")
+    let nominalSource = "class Option<T> { var value: T; fun unwrap() r: Bool { return true } }\nfun inspect(value: Option<Int>) r: Bool { let result = value.unwrap(); return result }\n"
+    let nominalFrontend = run_frontend(nominalSource, "nominal-option.seen", "en")
+    requireNullableConstruction(nominalFrontend.success, "nominal Option source must parse")
+    let nominalRegistry = SemanticDeclarationRegistry.new()
+    let nominalDeclarations = collectLexicalSemanticModule(nominalFrontend.program,
+        "m", "nominal-option.seen", nominalRegistry)
+    requireNullableConstruction(nominalDeclarations.diagnostics.length() == 0,
+        "nominal Option declarations must collect")
+    let nominalTable = resolveLocalTypes(nominalFrontend.program, "m",
+        "nominal-option.seen", nominalRegistry)
+    requireNullableConstruction(nominalTable.diagnostics.length() == 0,
+        "nominal Option method result must resolve")
+    var foundNominal = false
+    i = 0
+    while i < nominalTable.names.length() {
+        if nominalTable.names[i] == "result" and nominalTable.owners[i] == "m::inspect" {
+            foundNominal = nominalTable.typeIdentities[i] == "Bool"
+        }
+        i = i + 1
+    }
+    requireNullableConstruction(foundNominal,
+        "same-name user wrapper methods retain their declared return type")
     println("PASS: nullable argument construction uses resolved wrapper identity")
     return 0
 }

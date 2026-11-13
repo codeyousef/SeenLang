@@ -484,7 +484,8 @@ class LocalTypeEnv {
 
 fun localTypeIsNullable(identity: String) r: Bool {
     return identity.endsWith("?") or identity.startsWith("Option<") or
-        identity.startsWith("Optional<")
+        identity.startsWith("Optional<") or
+        identity.startsWith("seen_std.src.core.option::Option<")
 }
 
 // An argument conversion constructs a new owning box, even when the
@@ -561,7 +562,12 @@ fun localTypeIsResult(identity: String) r: Bool {
 // method lookup alone follows the exact declared trait target.
 fun localMethodReceiverIdentity(env: LocalTypeEnv, identity: String)
     r: String {
-    let receiver = localStripNullable(identity)
+    // Explicit wrapper methods belong to the wrapper declaration. Only
+    // suffix nullability is transparent to declaration lookup.
+    var receiver = identity
+    if receiver.endsWith("?") {
+        receiver = receiver.substring(0, receiver.length() - 1)
+    }
     if not receiver.startsWith("dyn ") { return receiver }
     let typeRef = parseTypeRef(receiver, 0, 0, "")
     if not typeRef.valid or typeRef.kind != "dynamic" or
@@ -940,7 +946,12 @@ fun localFieldType(env: LocalTypeEnv, receiverIdentity: String,
 // Target of a Link<T> identity (links auto-dereference, design 3.6 L3), or
 // the identity itself.
 fun localLinkDeref(identity: String) r: String {
-    let stripped = localStripNullable(identity)
+    // An Option<Link<T>> is a wrapper, not a Link<T>. Its payload is
+    // reached only by an actual unwrap/query operation.
+    var stripped = identity
+    if stripped.endsWith("?") {
+        stripped = stripped.substring(0, stripped.length() - 1)
+    }
     let ref = parseTypeRef(stripped, 0, 0, "")
     if ref.valid and ref.kind == "named" and ref.base == "Link" and
         ref.arguments.length() == 1 {
