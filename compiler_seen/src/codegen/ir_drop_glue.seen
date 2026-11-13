@@ -3459,7 +3459,7 @@ fun emitDropRegionalInlineLive(output: StringBuilder, regBox: Array<Int>,
 // the regional authority; existing typed associations can still be revived.
 fun emitDropRegionalInlineTree(output: StringBuilder, regBox: Array<Int>,
     address: String, typeName: String, initialized: Bool, depth: Int) r: Void {
-    emitDropRegionalInlineTreeForOwner(output, regBox, "null", address,
+    emitDropRegionalInlineTreeForOwner(output, regBox, "null", "null", address,
         typeName, initialized, depth)
 }
 
@@ -3467,7 +3467,7 @@ fun emitDropRegionalInlineTree(output: StringBuilder, regBox: Array<Int>,
 // region. A heap field below a regional root keeps its validity in that root's
 // region until the actual heap allocation is released.
 fun emitDropRegionalInlineTreeForOwner(output: StringBuilder, regBox: Array<Int>,
-    owner: String, address: String, typeName: String, initialized: Bool,
+    owner: String, allocation: String, address: String, typeName: String, initialized: Bool,
     depth: Int) r: Void {
     if depth > 64 { abort("error[E_VALUE_LAYOUT]: regional inline nesting limit") }
     if not dropInlineUserCleanupType(typeName) { return }
@@ -3476,7 +3476,7 @@ fun emitDropRegionalInlineTreeForOwner(output: StringBuilder, regBox: Array<Int>
     var value = "0"
     if initialized { value = "1" }
     output.append("  call void @seen_region_inline_set_live_for_owner(ptr " + owner +
-        ", ptr " + address + ", ptr @\"" + dropCanonicalType(typeName) +
+        ", ptr " + allocation + ", ptr " + address + ", ptr @\"" + dropCanonicalType(typeName) +
         ".__drop\", i64 " + value + ")\n")
     let fields = dropInlinePlaceFieldTypes(typeName)
     let layout = g_dropStructLayouts[index]
@@ -3493,7 +3493,7 @@ fun emitDropRegionalInlineTreeForOwner(output: StringBuilder, regBox: Array<Int>
             let childAddress = getNextRegFn(regBox)
             output.append("  " + childAddress + " = getelementptr inbounds i8, ptr " +
                 address + ", i64 " + offset.toString() + "\n")
-            emitDropRegionalInlineTreeForOwner(output, regBox, owner, childAddress,
+            emitDropRegionalInlineTreeForOwner(output, regBox, owner, allocation, childAddress,
                 fields[i], initialized, depth + 1)
         }
         i = i + 1

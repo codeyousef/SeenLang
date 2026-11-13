@@ -213,12 +213,12 @@ static void run_outside_inline_places(int route) {
     *root = (OutsideRoot){child, route};
     outside_drops = 0;
     outside_inline_drop((int64_t)(uintptr_t)&child->first);
-    seen_region_inline_set_live_for_owner(root, &child->first, outside_inline_drop, 0);
+    seen_region_inline_set_live_for_owner(root, child, &child->first, outside_inline_drop, 0);
     assert(!seen_region_inline_live(&child->first, outside_inline_drop));
     assert(seen_region_inline_live(&child->second, outside_inline_drop));
-    seen_region_inline_set_live_for_owner(root, &child->first, outside_inline_drop, 1);
+    seen_region_inline_set_live_for_owner(root, child, &child->first, outside_inline_drop, 1);
     assert(seen_region_inline_live(&child->first, outside_inline_drop));
-    seen_region_inline_set_live_for_owner(root, &child->first, outside_inline_drop, 0);
+    seen_region_inline_set_live_for_owner(root, child, &child->first, outside_inline_drop, 0);
     assert(seen_region_defer_drop(root, outside_root_body));
     seen_region_scope_exit(scope);
     assert(outside_drops == 2 && seen_route_external_inline_count_tls == 0);
@@ -229,7 +229,7 @@ static void run_outside_inline_places(int route) {
     int64_t steady = 0;
     for (int i = 0; i < 100; ++i) {
         child = outside_child_alloc(route);
-        seen_region_inline_set_live_for_owner(root, &child->first, outside_inline_drop, 0);
+        seen_region_inline_set_live_for_owner(root, child, &child->first, outside_inline_drop, 0);
         assert(!seen_region_inline_live(&child->first, outside_inline_drop));
         assert(((SeenRouteRegion*)scope)->inline_place_count == 1);
         if (i == 0) steady = seen_region_scope_used(scope);
@@ -246,6 +246,40 @@ static void run_outside_inline_places(int route) {
     }
     seen_region_scope_exit(scope);
 }
+static void outside_empty_drop(int64_t value) { (void)value; }
+static void run_inline_allocation_end_identity(int route) {
+    OutsideChild* child = outside_child_alloc(route);
+    OutsideChild* adjacent = outside_child_alloc(route);
+    void* scope = seen_region_scope_enter(128, 0);
+    void* root = seen_value_try_malloc(8);
+    // A zero-sized logical field can start one past its owner's bytes.
+    void* end = (unsigned char*)child + sizeof(*child);
+    seen_region_inline_set_live_for_owner(root, child, end, outside_empty_drop, 0);
+    seen_region_inline_set_live_for_owner(root, adjacent, &adjacent->first, outside_inline_drop, 0);
+    assert(!seen_region_inline_live(end, outside_empty_drop));
+    outside_child_free(child, route);
+    assert(seen_region_inline_live(end, outside_empty_drop));
+    assert(!seen_region_inline_live(&adjacent->first, outside_inline_drop));
+    outside_child_free(adjacent, route);
+    assert(seen_route_external_inline_count_tls == 0);
+    seen_region_scope_exit(scope);
+}
+static void run_large_link_inline_identity(void) {
+    int64_t before = seen_link_live_count();
+    void* child = seen_link_alloc(65536);
+    void* scope = seen_region_scope_enter(128, 0);
+    void* root = seen_value_try_malloc(8);
+    void* end = (unsigned char*)child + 65536;
+    seen_region_inline_set_live_for_owner(root, child, end, outside_empty_drop, 0);
+    assert(!seen_region_inline_live(end, outside_empty_drop));
+    // Dedicated large segments have different geometry from small slots.
+    // Invalidation uses the actual allocation base, not a class-index size.
+    seen_link_free(child);
+    assert(seen_region_inline_live(end, outside_empty_drop));
+    assert(seen_route_external_inline_count_tls == 0);
+    seen_region_scope_exit(scope);
+    assert(seen_link_live_count() == before);
+}
 static int64_t consume_pool_release(void* context, int64_t event,
     uint64_t old, uint64_t current, int64_t bytes, int64_t kind) {
     (void)old; (void)current; (void)bytes; (void)kind;
@@ -257,7 +291,7 @@ static void run_observed_inline_release(void) {
     OutsideChild* child = outside_child_alloc(1);
     void* scope = seen_region_scope_enter(128, 0);
     void* root = seen_value_try_malloc(8);
-    seen_region_inline_set_live_for_owner(root, &child->first, outside_inline_drop, 0);
+    seen_region_inline_set_live_for_owner(root, child, &child->first, outside_inline_drop, 0);
     int consumed = 0;
     assert(seen_allocation_observer_install(&consumed,
         (uint64_t)(uintptr_t)consume_pool_release));
@@ -274,7 +308,7 @@ static void run_inline_owner_precedence(void) {
     RegionMark* mark = region_mark(1);
     void* inner = seen_region_scope_enter(128, 0);
     void* root = seen_value_try_malloc(8);
-    seen_region_inline_set_live_for_owner(root, mark, outside_inline_drop, 0);
+    seen_region_inline_set_live_for_owner(root, mark, mark, outside_inline_drop, 0);
     assert(!seen_region_inline_live(mark, outside_inline_drop));
     assert(((SeenRouteRegion*)inner)->inline_place_count == 0);
     seen_region_scope_exit(inner);
@@ -304,9 +338,13 @@ int main(int argc, char** argv) {
         warm = next;
     }
     assert(seen_link_live_count() == initial_live);
-    for (int route = 0; route < 4; ++route) run_outside_inline_places(route);
+    for (int route = 0; route < 4; ++route) {
+        run_outside_inline_places(route);
+        run_inline_allocation_end_identity(route);
+    }
     run_inline_owner_precedence();
     run_observed_inline_release();
+    run_large_link_inline_identity();
     run_regional_order(false);
     run_regional_order(true);
     int64_t region_baseline = seen_memory_used_bytes();

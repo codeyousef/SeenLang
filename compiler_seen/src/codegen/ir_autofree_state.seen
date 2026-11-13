@@ -954,19 +954,20 @@ fun dropBeginInlinePlaceOverwriteState(output: StringBuilder, typeName: String,
 // Preserve the nearest actual regional class ancestor even across outside
 // heap children; stack-inline roots lend no region authority themselves.
 // No source expression or lexical allocation target is evaluated here.
-fun dropRegionalPlaceOwnerState(output: StringBuilder, place: ParserExpressionNode,
+fun dropRegionalPlaceAuthorityState(output: StringBuilder, place: ParserExpressionNode,
     varNames: Array<String>) r: String {
     let root = dropFieldPathRoot(place)
-    if root == "" { return "null" }
+    if root == "" { return "null\tnull" }
     let activeIndex = findActiveVariableIndexWithGlobalStateImpl(varNames, root)
     let owner = dropFindOwner(root, activeIndex)
-    if owner < 0 { return "null" }
+    if owner < 0 { return "null\tnull" }
     var currentType = dropOwnerType(owner)
     let kind = dropKindOfTypeState(currentType)
-    if kind != 1 and kind != 3 and kind != 9 { return "null" }
+    if kind != 1 and kind != 3 and kind != 9 { return "null\tnull" }
     let regBox = getFeatureRegBoxImpl()
     var address = dropOwnerReg(owner)
     var regionalOwner = "null"
+    var allocation = "null"
     if kind != 9 {
         if dropExternalDestructorReceiver(address) {
             // Private destructor-frame receivers register the object address
@@ -981,18 +982,19 @@ fun dropRegionalPlaceOwnerState(output: StringBuilder, place: ParserExpressionNo
             regionalOwner = pointer
         }
     }
+    if kind != 9 { allocation = address }
     let components = Array<String>()
-    if not dropCollectPlaceFieldNamesState(place, components, 0) { return regionalOwner }
+    if not dropCollectPlaceFieldNamesState(place, components, 0) { return regionalOwner + "\t" + allocation }
     var i = 0
     while i < components.length() {
         let index = dropClassStorageIndexOfBase(dropGenericBase(currentType))
         let names = getGlobalStructFieldNamesImpl()
-        if index < 0 or index >= names.length() { return regionalOwner }
+        if index < 0 or index >= names.length() { return regionalOwner + "\t" + allocation }
         let field = resolveFieldIndexFromNamesImpl(components[i], names[index])
         let fields = dropInlinePlaceFieldTypes(currentType)
-        if field < 0 or field >= fields.length() { return regionalOwner }
+        if field < 0 or field >= fields.length() { return regionalOwner + "\t" + allocation }
         let info = dropFieldSlotInfoState(currentType, components[i])
-        if info == "" { return regionalOwner }
+        if info == "" { return regionalOwner + "\t" + allocation }
         let bar = info.indexOf("|")
         let fieldAddress = getNextRegFn(regBox)
         output.append("  " + fieldAddress + " = getelementptr inbounds i8, ptr " +
@@ -1015,10 +1017,18 @@ fun dropRegionalPlaceOwnerState(output: StringBuilder, place: ParserExpressionNo
                 pointer + ", ptr " + regionalOwner + "\n")
             regionalOwner = selected
             address = pointer
-        } else { return regionalOwner }
+            allocation = pointer
+        } else { return regionalOwner + "\t" + allocation }
         i = i + 1
     }
-    return regionalOwner
+    return regionalOwner + "\t" + allocation
+}
+
+// Compatibility query used by callers that only need the regional pointer.
+fun dropRegionalPlaceOwnerState(output: StringBuilder, place: ParserExpressionNode,
+    varNames: Array<String>) r: String {
+    let authority = dropRegionalPlaceAuthorityState(output, place, varNames)
+    return authority.substring(0, authority.indexOf("\t"))
 }
 
 fun dropReviveInlinePlaceState(output: StringBuilder, typeName: String,
@@ -1026,8 +1036,10 @@ fun dropReviveInlinePlaceState(output: StringBuilder, typeName: String,
     if not dropOwnsInlineUserCleanupState(typeName) and
         not dropScopedClassExprPlaceState(typeName, place, varNames) { return }
     dropMarkExprPlaceLiveState(output, place, varNames, true)
-    let owner = dropRegionalPlaceOwnerState(output, place, varNames)
-    emitDropRegionalInlineTreeForOwner(output, getFeatureRegBoxImpl(), owner,
+    let authority = dropRegionalPlaceAuthorityState(output, place, varNames)
+    let split = authority.indexOf("\t")
+    emitDropRegionalInlineTreeForOwner(output, getFeatureRegBoxImpl(),
+        authority.substring(0, split), authority.substring(split + 1, authority.length()),
         address, typeName, true, 0)
 }
 
@@ -1122,8 +1134,10 @@ fun dropDetachFieldOfReceiverState(ctx: CodegenLoweringContext,
     }
     if dropOwnsInlineDataState(fieldType) and dropInlineUserCleanupType(fieldType) {
         dropEnsureGlueState(fieldType)
-        let owner = dropRegionalPlaceOwnerState(output, receiver, varNames)
-        emitDropRegionalInlineTreeForOwner(output, getFeatureRegBoxImpl(), owner,
+        let authority = dropRegionalPlaceAuthorityState(output, receiver, varNames)
+        let split = authority.indexOf("\t")
+        emitDropRegionalInlineTreeForOwner(output, getFeatureRegBoxImpl(),
+            authority.substring(0, split), authority.substring(split + 1, authority.length()),
             address, fieldType, false, 0)
     }
     dropMoveOwnerSlotState(output, dropKindOfTypeState(fieldType), address, fieldType)

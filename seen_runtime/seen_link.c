@@ -667,8 +667,7 @@ void seen_link_free(void* object) {
         seen_link_panic_borrowed(object, 2);
     }
     if (SEEN_LINK_UNLIKELY(seen_route_external_inline_count_tls != 0))
-        seen_region_inline_forget_allocation(object,
-            (int64_t)(seen_link_class_stride(segment->class_index) - SEEN_LINK_HEADER_BYTES));
+        seen_region_inline_forget_allocation(object, 0);
     SeenLinkHeap* heap = seen_link_heap();
     generation += 1u;
     header->generation = (uint16_t)generation;
@@ -842,6 +841,7 @@ typedef struct SeenRouteValueFinalizer {
 typedef struct SeenRouteInlinePlace {
     struct SeenRouteInlinePlace* next;
     void* address;
+    void* allocation; // actual containing allocation, including zero-size END places
     void (*cleanup)(int64_t);
     int64_t live;
     int external; // address is outside the owning region
@@ -1371,16 +1371,17 @@ static SeenRouteInlinePlace* seen_region_inline_find(SeenRouteRegion* region,
 static SeenRouteRegion* seen_region_inline_record_owner(void* address,
     void (*cleanup)(int64_t)) {
     SeenRouteRegion* region = seen_route_owner(address);
-    if (region || !seen_route_external_inline_count_tls) return region;
-    SeenRouteRegion* found = NULL;
+    if (!seen_route_external_inline_count_tls) return region;
+    SeenRouteRegion* found = region && seen_region_inline_find(region, address, cleanup)
+        ? region : NULL;
     for (SeenRouteRegion* candidate = seen_route_all_tls; candidate;
          candidate = candidate->all_older) {
-        if (!candidate->external_inline_count) continue;
+        if (!candidate->external_inline_count || candidate == found) continue;
         if (!seen_region_inline_find(candidate, address, cleanup)) continue;
         if (found) seen_link_fatal("ambiguous regional inline owner");
         found = candidate;
     }
-    return found;
+    return found ? found : region;
 }
 
 int64_t seen_region_inline_live(void* address, void (*cleanup)(int64_t)) {
@@ -1393,13 +1394,12 @@ int64_t seen_region_inline_live(void* address, void (*cleanup)(int64_t)) {
 
 /* Called on the logical release of every outside allocation route, including
  * retained pool/Link slots. Only exceptional external partial-place records
- * need a range scan; the normal release has a single zero-count guard. Rows
+ * need an allocation-identity scan; the normal release has a single zero-count guard. Rows
  * are recycled in their actual owner's region, bounding reuse by peak live
  * partial places rather than the number of allocation/release cycles. */
 void seen_region_inline_forget_allocation(void* allocation, int64_t bytes) {
     if (!seen_route_external_inline_count_tls || !allocation) return;
-    uintptr_t begin = (uintptr_t)allocation;
-    uint64_t span = bytes > 0 ? (uint64_t)bytes : 1;
+    (void)bytes; // exact allocation identity, never an inferred extent
     for (SeenRouteRegion* region = seen_route_all_tls; region;
          region = region->all_older) {
         if (!region->external_inline_count) continue;
@@ -1407,8 +1407,7 @@ void seen_region_inline_forget_allocation(void* allocation, int64_t bytes) {
             SeenRouteInlinePlace** cursor = &region->inline_place_buckets[bucket];
             while (*cursor) {
                 SeenRouteInlinePlace* place = *cursor;
-                uintptr_t address = (uintptr_t)place->address;
-                if (!place->external || address < begin || address - begin >= span) {
+                if (!place->external || place->allocation != allocation) {
                     cursor = &place->next;
                     continue;
                 }
@@ -1457,18 +1456,32 @@ void seen_region_drop_now(int64_t payload, void (*cleanup)(int64_t)) {
     --seen_route_immediate_cleanup_depth_tls;
 }
 
-void seen_region_inline_set_live_for_owner(void* owner, void* address,
-    void (*cleanup)(int64_t), int64_t live) {
+void seen_region_inline_set_live_for_owner(void* owner, void* allocation,
+    void* address, void (*cleanup)(int64_t), int64_t live) {
     if (!address || !cleanup || (live != 0 && live != 1))
         seen_link_fatal("invalid regional inline place validity");
-    SeenRouteRegion* region = seen_region_inline_record_owner(address, cleanup);
     SeenRouteRegion* owner_region = seen_route_owner(owner);
-    if (!region) region = owner_region;
+    SeenRouteRegion* storage_region = allocation ? seen_route_owner(allocation)
+        : seen_route_owner(address);
+    SeenRouteRegion* region = storage_region;
+    if (!region) {
+        SeenRouteRegion* previous = seen_region_inline_record_owner(address, cleanup);
+        SeenRouteInlinePlace* old = previous ? seen_region_inline_find(previous, address, cleanup) : NULL;
+        if (old && (!allocation || old->allocation == allocation)) region = previous;
+        else region = owner_region;
+    }
     if (!region) return;
-    if (!seen_route_owner(address) && owner_region && region != owner_region)
+    if (!storage_region && owner_region && region != owner_region)
         seen_link_fatal("regional inline owner changed without allocation release");
     SeenRouteInlinePlace* found = seen_region_inline_find(region, address, cleanup);
-    if (found) { found->live = live; return; }
+    if (found) {
+        if (allocation && found->external && found->allocation != allocation)
+            seen_link_fatal("ambiguous regional inline allocation identity");
+        found->live = live;
+        return;
+    }
+    if (!storage_region && !allocation)
+        seen_link_fatal("outside inline place requires actual allocation identity");
     // Fresh/reinitialized storage is valid by default; do not allocate records
     // for objects that never have fields moved out of them.
     if (live) return;
@@ -1502,9 +1515,10 @@ void seen_region_inline_set_live_for_owner(void* owner, void* address,
     if (!place) seen_link_raw_oom("regional inline place", sizeof(*place));
     size_t bucket = seen_route_cleanup_hash(address, region->inline_place_bucket_count);
     place->address = address;
+    place->allocation = allocation;
     place->cleanup = cleanup;
     place->live = live;
-    place->external = seen_route_owner(address) == NULL;
+    place->external = !storage_region || seen_route_owner(address) != region;
     if (place->external) {
         ++region->external_inline_count;
         ++seen_route_external_inline_count_tls;
@@ -1516,7 +1530,7 @@ void seen_region_inline_set_live_for_owner(void* owner, void* address,
 
 void seen_region_inline_set_live(void* address, void (*cleanup)(int64_t),
     int64_t live) {
-    seen_region_inline_set_live_for_owner(NULL, address, cleanup, live);
+    seen_region_inline_set_live_for_owner(NULL, NULL, address, cleanup, live);
 }
 
 int64_t seen_region_scope_depth(void) {

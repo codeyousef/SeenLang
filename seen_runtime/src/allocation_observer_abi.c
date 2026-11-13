@@ -45,6 +45,8 @@ static void seen_observed_free(void *pointer) {
     if (__builtin_expect(seen_route_live_tls != NULL, 0) &&
         seen_route_release_owned(pointer)) return;
     if (pointer) seen_allocation_observe(3, (uint64_t)(uintptr_t)pointer, NULL, 0, 0);
+    if (__builtin_expect(seen_route_external_inline_count_tls != 0, 0))
+        seen_region_inline_forget_allocation(pointer, 0);
     free(pointer);
 }
 
@@ -55,6 +57,8 @@ static void seen_observed_aligned_free(void *pointer) {
     if (__builtin_expect(seen_route_live_tls != NULL, 0) &&
         seen_route_release_owned(pointer)) return;
     if (pointer) seen_allocation_observe(3, (uint64_t)(uintptr_t)pointer, NULL, 0, 0);
+    if (__builtin_expect(seen_route_external_inline_count_tls != 0, 0))
+        seen_region_inline_forget_allocation(pointer, 0);
     _aligned_free(pointer);
 }
 #undef seen_aligned_free
