@@ -1,0 +1,49 @@
+import collections.map.{Map}
+import memory.allocation.{memoryStats, memoryReservedBytes, setMemoryLimitBytes}
+
+fun expect(condition: Bool, message: String) r: Void {
+    if not condition { abort(message) }
+}
+
+fun main() r: Int {
+    let map = Map<Int, Int>.withCapacity(8192)
+    var next = 0
+    while next < 8192 {
+        map.put(next, next * 2)
+        next = next + 1
+    }
+
+    // Allow the error Result to be constructed, but deny a large table growth.
+    // The two implementations may grow at different load factors, so advance
+    // until an insertion actually needs storage rather than assuming a threshold.
+    var rejected = false
+    while next < 32768 and not rejected {
+        let before = memoryStats()
+        let committed = before.usedBytes + memoryReservedBytes()
+        setMemoryLimitBytes(committed + 8192)
+        let inserted = map.tryPut(next, next * 2)
+        setMemoryLimitBytes(before.limitBytes)
+        if inserted.isErr() {
+            rejected = true
+            expect(map.size() == next, "rejected insertion preserves map size")
+            expect(not map.containsKey(next), "rejected insertion does not publish key")
+        } else {
+            next = next + 1
+        }
+    }
+    expect(rejected, "a table growth must report allocation failure")
+
+    var key = 0
+    while key < next {
+        expect(map.getUnchecked(key) == key * 2,
+            "rejected insertion preserves every existing key and value")
+        key = key + 1
+    }
+
+    expect(map.tryPut(1, 777).isOkay(), "existing key remains updatable after failure")
+    expect(map.getUnchecked(1) == 777, "update preserves existing-key identity")
+    expect(map.tryPut(next, 123).isOkay(), "insertion recovers after budget restoration")
+    expect(map.size() == next + 1, "recovered insertion appends exactly one entry")
+    expect(map.getUnchecked(next) == 123, "recovered insertion stores matching value")
+    return 0
+}

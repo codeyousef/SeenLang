@@ -50,39 +50,21 @@ class Map<K, V> {
     }
 
     fun tryPut(key: K, value: V) r: Result<Unit, AllocError> {
-        // Route through locals so the stage-1 type checker resolves Vec methods correctly
-        var keysVec: Vec<K> = this.keys
-        var valuesVec: Vec<V> = this.values
-        // Check if key already exists
         var i = 0
         while i < this.length {
-            if keysVec.get(i) == key {
-                // Update existing value
-                valuesVec.set(i, value)
-                this.values = valuesVec
+            if this.keys.get(i) == key {
+                this.values.set(i, value)
                 return Ok<Unit, AllocError>(Unit{})
             }
             i = i + 1
         }
-        // Add new entry
-        let keyPush = keysVec.tryPush(key)
-        if keyPush.isErr() {
-            return keyPush
-        }
-        this.keys = keysVec
 
-        let valuePush = valuesVec.tryPush(value)
-        if valuePush.isErr() {
-            return valuePush
-        }
-        this.values = valuesVec
-
-        var hashesVec: Vec<Int> = this.hashes
-        let hashPush = hashesVec.tryPush(0)
-        if hashPush.isErr() {
-            return hashPush
-        }
-        this.hashes = hashesVec
+        // Admission may grow individual capacities, but must not append any
+        // entry until all three vectors can accept it without allocation.
+        this.tryReserve(this.length + 1)?
+        this.keys.push(key)
+        this.values.push(value)
+        this.hashes.push(0)
         this.length = this.length + 1
         return Ok<Unit, AllocError>(Unit{})
     }
