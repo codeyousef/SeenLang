@@ -12,10 +12,12 @@ trap 'status=$?; [ "$status" -ne 0 ] || rm -rf -- "$WORK"; exit "$status"' EXIT
 for mode in plain undefined address; do
     flags=()
     if [ "$mode" != plain ]; then flags=(-fsanitize="$mode" -fno-sanitize-recover=all); fi
-    clang -std=gnu11 -O1 -g -pthread "${flags[@]}" \
+    (
+        set -x
+        clang -std=gnu11 -O1 -g -pthread "${flags[@]}" \
         -I "$ROOT/seen_runtime" "$ROOT/tests/compiler_regressions/native_map_fallibility.c" \
-        "$ROOT/seen_runtime/seen_region.c" -o "$WORK/$mode" -lm -ldl \
-        >"$WORK/$mode.compile.log" 2>&1
+        "$ROOT/seen_runtime/seen_region.c" -o "$WORK/$mode" -lm -ldl
+    ) >"$WORK/$mode.compile.log" 2>&1
     if [ "$mode" = address ]; then
         bash "$ROOT/scripts/run_asan_in_hard_memory_scope.sh" \
             --target-root "$WORK" --compile-log "$WORK/$mode.compile.log" -- "$WORK/$mode"
