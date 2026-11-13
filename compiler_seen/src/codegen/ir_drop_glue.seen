@@ -1936,7 +1936,7 @@ fun dropAppendFrameInlineCleanup(output: StringBuilder, typeName: String,
         if index < 0 { abort("error[E_VALUE_LAYOUT]: missing destructor frame child layout") }
         let fields = dropInlinePlaceFieldTypes(typeName)
         let layouts = extractStructFieldTypesImpl(g_dropStructLayouts[index])
-        if fields.length() != layouts.length() {
+        if not dropLogicalFieldLayoutMatches(fields, layouts) {
             abort("error[E_VALUE_LAYOUT]: destructor frame child layout mismatch")
         }
         var i = 0
@@ -2772,7 +2772,7 @@ fun dropAppendInlineOwnerGlue(output: StringBuilder, typeName: String,
     let fields = dropInlinePlaceFieldTypes(canonical)
     let layout = g_dropStructLayouts[index]
     let layouts = extractStructFieldTypesImpl(layout)
-    if fields.length() != layouts.length() {
+    if not dropLogicalFieldLayoutMatches(fields, layouts) {
         abort("error[E_VALUE_LAYOUT]: complete inline destructor field count mismatch")
     }
     let userDrop = dropInlineDestructorSymbol(canonical)
@@ -3424,6 +3424,13 @@ fun dropAttachPlaceLiveFlag(rootSlot: String, path: String, flag: String,
     return true
 }
 
+// The layout builder gives a source class with zero real fields one i8 of
+// identity storage. It is physical padding, never an owned logical field.
+fun dropLogicalFieldLayoutMatches(fields: Array<String>, layouts: Array<String>) r: Bool {
+    if fields.length() == layouts.length() { return true }
+    return fields.length() == 0 and layouts.length() == 1 and layouts[0] == "i8"
+}
+
 // Actual closed fields used by both entry planning and field-only teardown.
 fun dropInlinePlaceFieldTypes(typeName: String) r: Array<String> {
     let index = dropClassStorageIndexOfBase(dropGenericBase(typeName))
@@ -3481,7 +3488,7 @@ fun emitDropRegionalInlineTreeForOwner(output: StringBuilder, regBox: Array<Int>
     let fields = dropInlinePlaceFieldTypes(typeName)
     let layout = g_dropStructLayouts[index]
     let layoutFields = extractStructFieldTypesImpl(layout)
-    if fields.length() != layoutFields.length() {
+    if not dropLogicalFieldLayoutMatches(fields, layoutFields) {
         abort("error[E_VALUE_LAYOUT]: regional inline field count mismatch")
     }
     var i = 0
@@ -3524,7 +3531,7 @@ fun emitDropInlinePlaceFields(output: StringBuilder, regBox: Array<Int>,
     if index < 0 { abort("error[E_VALUE_LAYOUT]: unresolved inline destructor layout") }
     let fields = dropInlinePlaceFieldTypes(typeName)
     let layoutFields = extractStructFieldTypesImpl(g_dropStructLayouts[index])
-    if layoutFields.length() != fields.length() {
+    if not dropLogicalFieldLayoutMatches(fields, layoutFields) {
         abort("error[E_VALUE_LAYOUT]: inline destructor field count mismatch")
     }
     var i = 0

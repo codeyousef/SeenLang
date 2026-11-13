@@ -19,6 +19,36 @@ class CallerBase { var child: FrameChild }
 class RegionalFrameBase { var child: FrameChild }
 class RegionalFrameLeaf extends RegionalFrameBase { var extra: ScopedMark }
 class CallerLeaf extends CallerBase { var extra: ScopedMark; var words: Array<Int> }
+var emptyDrops = 0
+data struct EmptyMark() { fun drop() { emptyDrops += 1 } }
+type EmptyAlias = EmptyMark
+data struct GenericEmpty<T>() { fun drop() { emptyDrops += 1 } }
+class EmptyHolder { var number: Int; var first: EmptyMark; var second: EmptyMark }
+class EmptyRegionalOwner { var holder: EmptyHolder }
+fun emptyDataIdentity() {
+    let before = emptyDrops
+    let entries = Array<EmptyMark>()
+    entries.push(EmptyMark{})
+    entries.push(EmptyMark{})
+    let last = entries.pop()
+    last.free()
+    if emptyDrops != before + 1 { abort("empty Data pop did not transfer one owner") }
+    entries.free()
+    if emptyDrops != before + 2 { abort("empty Data Array stride conflated distinct elements") }
+    let aliases = Array<EmptyAlias>()
+    aliases.push(EmptyMark{})
+    aliases.free()
+    let generic = GenericEmpty<Int>{}
+    generic.free()
+    if emptyDrops != before + 4 { abort("empty Data alias/generic cleanup lost physical identity") }
+    let holder = EmptyHolder{number: 7, first: EmptyMark{}, second: EmptyMark{}}
+    region emptyOwners {
+        let owner = EmptyRegionalOwner{holder: holder}
+        owner.holder.first.free()
+        if emptyDrops != before + 5 { abort("empty Data field free changed timing") }
+    }
+    if emptyDrops != before + 6 { abort("empty Data padding conflated adjacent field validity") }
+}
 fun arbitraryCallerPath(value: CallerBase) {
     value.child.first.free()
     value.free()
@@ -69,6 +99,7 @@ fun regionalOutsidePartial() {
     }
 }
 fun round() {
+    emptyDataIdentity()
     regionalOutsidePartial()
     regionalProjection()
     let before = markDrops

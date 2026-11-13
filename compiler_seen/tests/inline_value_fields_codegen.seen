@@ -1,3 +1,6 @@
+import codegen.ir_struct_layout_build.{prepareStructLayoutRegistrationSnapshotImpl}
+import parser.real_parser.{ClassNode}
+import codegen.ir_drop_glue.{dropLogicalFieldLayoutMatches}
 import codegen.ir_autofree_state.{dropRegionalPlaceOwnerState, dropVariableExprNamed}
 import codegen.ir_codegen_global_state.{getActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl}
 import codegen.ir_drop_glue.{dropRegisterOwner}
@@ -656,6 +659,19 @@ fun main() r: Int {
     dropLeaveNestedFunction()
     expectValueFields(dropInlineUserCleanupType("UserPair"),
         "nested scratch restore must recover exact enclosing destructor metadata")
+    let emptyClass = ClassNode.new()
+    emptyClass.name = "UnitEmptyData"
+    let emptySnapshot = prepareStructLayoutRegistrationSnapshotImpl(emptyClass,
+        "", "", "", "", 0, "", "", 0, "", "", "", 0,
+        Array<String>(), Array<String>(), Array<String>(), Array<String>(),
+        Array<Int>(), "")
+    expectValueFields(emptySnapshot.layout == "{ i8 }" and emptySnapshot.totalSize == 1 and
+        emptySnapshot.fieldTypes == "" and emptySnapshot.fieldNames == "",
+        "empty source Data keeps one physical identity byte and no logical field")
+    expectValueFields(dropLogicalFieldLayoutMatches(Array<String>(), ["i8"]) and
+        not dropLogicalFieldLayoutMatches(Array<String>(), ["i64"]) and
+        not dropLogicalFieldLayoutMatches(Array<String>(), ["i8", "i8"]),
+        "only the actual empty-layout padding shape may differ from the logical field count")
     let regionalOutput = StringBuilder.new()
     let regionalRegs = [0]
     let regionalLive = emitDropRegionalInlineLive(regionalOutput, regionalRegs,
