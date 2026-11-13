@@ -65,9 +65,31 @@ static void check_inline_members(void) {
     assert(seen_memory_used_bytes() == baseline);
 }
 
+static void check_inline_drain(void) {
+    int64_t baseline = seen_memory_used_bytes();
+    SeenArray* array = seen_arr_new_with_size_ptr(sizeof(InlineText));
+    SeenString external = seen_int_to_string(987654);
+    InlineText entry = {external, 41};
+    seen_str_retain(external);
+    seen_arr_insert_from(array, 0, &entry, sizeof(entry));
+    InlineText moved = *(InlineText*)array->data;
+    seen_arr_forget_at(array, 0);
+    assert(moved.tag == 41 && moved.text.len == external.len);
+    const unsigned char* slot = array->data;
+    for (size_t i = 0; i < sizeof(InlineText); ++i) assert(slot[i] == 0);
+    seen_arr_drop_range_typed(array, 0, sizeof(InlineText), release_inline_text);
+    assert(seen_str_header(external) == 2);
+    seen_str_release(moved.text);
+    assert(seen_str_header(external) == 1);
+    seen_arr_free(array);
+    seen_str_release(external);
+    assert(seen_memory_used_bytes() == baseline);
+}
+
 int main(void) {
     seen_string_rc_enable();
     check_inline_members();
+    check_inline_drain();
     check_size(1); check_size(2); check_size(4); check_size(8);
     check_size(16); check_size(24); check_size(32);
     puts("PASS: typed array relocation preserves actual element widths");

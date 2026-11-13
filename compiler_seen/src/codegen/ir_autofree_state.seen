@@ -1927,6 +1927,18 @@ fun dropArrayTailState(output: StringBuilder, receiverReg: String,
             ", i64 " + fromReg + ", ptr null)\n")
         return
     }
+    if dropKindOfTypeState(elementType) == 9 {
+        dropEnsureGlueState(elementType)
+        let end = getNextRegFn(getFeatureRegBoxImpl())
+        let size = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + end + " = getelementptr " + mapTypeState(elementType) +
+            ", ptr null, i32 1\n")
+        output.append("  " + size + " = ptrtoint ptr " + end + " to i64\n")
+        output.append("  call void @seen_arr_drop_range_typed(ptr " + receiverReg +
+            ", i64 " + fromReg + ", i64 " + size + ", ptr @\"" +
+            dropCanonicalType(elementType) + ".__drop\")\n")
+        return
+    }
     if dropKindOfTypeState(elementType) == 0 { return }
     if isDataTypeState(elementType) { return }
     dropEnsureGlueState(elementType)
@@ -1941,6 +1953,10 @@ fun dropArrayTailState(output: StringBuilder, receiverReg: String,
 fun dropDrainElementOwnedState(elementType: String) r: Bool {
     if not dropGlueActive() { return false }
     if elementType == "" or elementType == "String" { return false }
+    if dropKindOfTypeState(elementType) == 9 {
+        dropEnsureGlueState(elementType)
+        return true
+    }
     if dropKindOfTypeState(elementType) == 0 { return false }
     if isDataTypeState(elementType) { return false }
     dropEnsureGlueState(elementType)

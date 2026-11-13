@@ -4519,12 +4519,13 @@ SeenArray* seen_arr_take(SeenArray* arr) {
     return out;
 }
 
-// Drain iteration: the loop variable now owns element idx, so its slot is
-// cleared (only 8-byte handle slots hold owners).
+// Drain iteration: the loop variable now owns element idx. Clear the
+// complete element storage, including inline reference-bearing aggregates.
 void seen_arr_forget_at(SeenArray* arr, int64_t idx) {
     if (!arr || !arr->data || idx < 0 || idx >= arr->len) return;
-    if (arr->element_size != (int64_t)sizeof(int64_t)) return;
-    ((int64_t*)arr->data)[idx] = 0;
+    if (arr->element_size <= 0 || idx > INT64_MAX / arr->element_size) abort();
+    memset((unsigned char*)arr->data + idx * arr->element_size,
+        0, (size_t)arr->element_size);
 }
 
 void seen_arr_release(SeenArray* arr) {
