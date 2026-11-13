@@ -1216,6 +1216,12 @@ fun localBuiltinMethodTypeUncached(env: LocalTypeEnv,
         return ""
     }
     if localIsSequenceBase(base) and typeRef.arguments.length() >= 1 {
+        // Array descriptors expose their concrete element pointer. Keep its
+        // width and nominal identity instead of guessing a machine word.
+        if base == "Array" and (methodName == "data" or
+            methodName == "dataPtr") {
+            return "*" + typeRef.arguments[0].canonical()
+        }
         if methodName == "length" or methodName == "len" or
             methodName == "size" or methodName == "indexOf" {
             return "Int"
@@ -1540,6 +1546,9 @@ fun localTypeOfCall(env: LocalTypeEnv, expression: ParserExpressionNode)
             if semanticIsBuiltinType(staticBase) and
                 (methodName == "new" or methodName == "withCapacity" or
                     methodName == "create") {
+                return receiverIdentity
+            }
+            if staticBase == "Array" and methodName == "withLength" {
                 return receiverIdentity
             }
             if semanticBuiltinGenericArity(staticBase) >= 0 and

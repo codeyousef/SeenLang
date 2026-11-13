@@ -219,6 +219,21 @@ for source in "$TYPES"/*.seen; do
 done
 [ "$types_checked" -ge 30 ] || fail "expected at least 30 resolved types"
 
+# The audit's filled-array and data-pointer gaps must also execute with the
+# inferred fixed-width ABI, rather than passing only a table assertion.
+array_factory_source="$TYPES/array_factory_inference.seen"
+run_strict compile "$array_factory_source" "$WORK_DIR/array-factory" \
+    --fast --no-cache --jobs 1 --opt-jobs 1 \
+    >"$WORK_DIR/array-factory.compile.log" 2>&1 || {
+    show "$WORK_DIR/array-factory.compile.log"
+    fail "inferred array factories did not compile"; }
+timeout --foreground --kill-after=5s 60s "$WORK_DIR/array-factory" \
+    >"$WORK_DIR/array-factory.out" 2>&1 || {
+    show "$WORK_DIR/array-factory.out"
+    fail "inferred array data pointers failed at run time"; }
+grep -Fxq 'PASS: inferred filled array factories and concrete data pointers' \
+    "$WORK_DIR/array-factory.out" || fail "array pointer result missing"
+
 # ---- Half 2: end to end through `seen check` ----
 
 for source in "$INVALID"/*.seen "$TYPES"/unresolved_*.seen; do
