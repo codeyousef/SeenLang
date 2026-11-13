@@ -29,4 +29,14 @@ for language in en es; do
         fi
     done
 done
+ROOT_DIR="$ROOT"
+TMP_DIR="$WORK"
+FIXTURE_ARTIFACT_PREFIX=unsupported-throw
+ATTESTED_SEEN="$RUNNER"
+run_compiler() { env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$RUNNER" "$COMPILER" "$@"; }
+export SEEN_COMPILER_SOURCE_ROOT="$ROOT" SEEN_DATA_PATH="$ROOT/languages"
+export SEEN_PACKAGE_CLIENT="$ROOT/.seen/agent-tools/seen-pkg" GOPROXY=off GOSUMDB=off
+source "$ROOT/scripts/compiled_fixture_support.sh"
+compile_case fast parser-try "$ROOT/compiler_seen/tests/parser_try_catch_fields.seen"
+grep -Fxq 'PASS: try/catch field parsing preserves throw children and catch bindings' "$TMP_DIR/parser-try-fast.log"
 echo 'PASS: unsupported throw fails check and compile in English and Spanish'

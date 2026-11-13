@@ -6237,6 +6237,13 @@ class RealParser {
             this.currentBlock.statements.push(this.lastStatement)
             return
         }
+        // Ordinary function blocks use this field parser directly, so try
+        // must not depend on the adapter used only for nested blocks.
+        if matchTokenStr(SeenTokenType.KeywordTry) {
+            parseTryCatchStatementInto(this.lastStatement)
+            this.currentBlock.statements.push(this.lastStatement)
+            return
+        }
         // Throw statement (treated like expression statement but with throw keyword consumed)
         if matchTokenStr(SeenTokenType.KeywordThrow) {
             this.lastStatement.kind = "Throw"
@@ -6260,16 +6267,42 @@ class RealParser {
         if matchTokenStr(SeenTokenType.Semicolon) {
             return
         }
-        if checkToken(SeenTokenType.KeywordTry) {
-            block.statements.push(parseStatement())
-            return
-        }
         let outerBlock = this.currentBlock
         let outerStatement = this.lastStatement
         this.currentBlock = block
         parseStatementInto()
         this.currentBlock = outerBlock
         this.lastStatement = outerStatement
+    }
+
+    // The keyword and source position belong to the caller; child blocks
+    // restore its scratch statement through the normal parser block stack.
+    fun parseTryCatchStatementInto(tryStmt: StatementNode) r: Void {
+        tryStmt.kind = "TryCatch"
+        if matchTokenStr(SeenTokenType.LeftBrace) {
+            parseBlockIntoField()
+            tryStmt.thenBranch = this.lastParsedBlock
+        } else {
+            tryStmt.thenBranch = BlockNode.new()
+        }
+        if matchTokenStr(SeenTokenType.KeywordCatch) {
+            // Optional catch variable binding: catch (e) { ... } or catch { ... }
+            if matchTokenStr(SeenTokenType.LeftParen) {
+                if checkToken(SeenTokenType.Identifier) {
+                    rejectReservedBindingName()
+                    tryStmt.variableName = advance().getValue()
+                }
+                consume(SeenTokenType.RightParen, "Expected ')' after catch variable")
+            }
+            if matchTokenStr(SeenTokenType.LeftBrace) {
+                parseBlockIntoField()
+                tryStmt.elseBranch = this.lastParsedBlock
+            } else {
+                tryStmt.elseBranch = BlockNode.new()
+            }
+        } else {
+            tryStmt.elseBranch = BlockNode.new()
+        }
     }
 
     fun parseStatement() r: StatementNode {
@@ -6344,30 +6377,7 @@ class RealParser {
             tryStmt.kind = "TryCatch"
             tryStmt.line = stmtTok.getLine()
             tryStmt.column = stmtTok.getColumn()
-            if matchTokenStr(SeenTokenType.LeftBrace) {
-                parseBlockIntoField()
-                tryStmt.thenBranch = this.lastParsedBlock
-            } else {
-                tryStmt.thenBranch = BlockNode.new()
-            }
-            if matchTokenStr(SeenTokenType.KeywordCatch) {
-                // Optional catch variable binding: catch (e) { ... } or catch { ... }
-                if matchTokenStr(SeenTokenType.LeftParen) {
-                    if checkToken(SeenTokenType.Identifier) {
-                        rejectReservedBindingName()
-                        tryStmt.variableName = advance().getValue()
-                    }
-                    consume(SeenTokenType.RightParen, "Expected ')' after catch variable")
-                }
-                if matchTokenStr(SeenTokenType.LeftBrace) {
-                    parseBlockIntoField()
-                    tryStmt.elseBranch = this.lastParsedBlock
-                } else {
-                    tryStmt.elseBranch = BlockNode.new()
-                }
-            } else {
-                tryStmt.elseBranch = BlockNode.new()
-            }
+            parseTryCatchStatementInto(tryStmt)
             return tryStmt
         }
         if matchTokenStr(SeenTokenType.KeywordContinue) {

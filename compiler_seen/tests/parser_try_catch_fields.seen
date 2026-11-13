@@ -1,0 +1,45 @@
+import lexer.lexer.{newSeenLexerCompat}
+import parser.real_parser.{newRealParserCompat, StatementNode}
+
+fun requireTryShape(condition: Bool, message: String) {
+    if not condition { abort(message) }
+}
+fun checkTryShape(statement: StatementNode, binding: String) {
+    requireTryShape(statement.kind == "TryCatch", "try must remain one structured statement")
+    requireTryShape(statement.variableName == binding, "catch binding must belong to its try statement")
+    requireTryShape(statement.thenBranch.statements.length() == 1 and
+        statement.thenBranch.statements[0].kind == "Throw", "try must retain its unsupported throw child")
+    requireTryShape(statement.elseBranch.statements.length() == 1 and
+        statement.elseBranch.statements[0].kind == "Return" and
+        statement.elseBranch.statements[0].returnValue.variableName == binding,
+        "catch return must refer to the bound catch name")
+}
+fun main() r: Int {
+    let lexer = newSeenLexerCompat("fun main() r: Int { try { throw 7 } catch (error) { return error } return 0 }", 1, "en")
+    let parser = newRealParserCompat(lexer.tokenize())
+    let program = parser.parse()
+    requireTryShape(program.items.length() == 1 and
+        program.items[0].function.body.statements.length() == 2,
+        "function field parser must not recover try/catch as loose expressions")
+    checkTryShape(program.items[0].function.body.statements[0], "error")
+    let nestedLexer = newSeenLexerCompat("fun main() r: Int { try { try { throw 9 } catch (inner) { return inner } } catch (outer) { return outer } return 0 }", 2, "en")
+    let nestedParser = newRealParserCompat(nestedLexer.tokenize())
+    let nested = nestedParser.parse()
+    let outer = nested.items[0].function.body.statements[0]
+    requireTryShape(outer.kind == "TryCatch" and outer.variableName == "outer" and
+        outer.elseBranch.statements[0].returnValue.variableName == "outer",
+        "nested block parsing must restore the outer try scratch statement")
+    checkTryShape(outer.thenBranch.statements[0], "inner")
+    let deferredLexer = newSeenLexerCompat("fun main() r: Int { defer { try { throw 11 } catch (problem) { return problem } } return 0 }", 3, "en")
+    let deferredParser = newRealParserCompat(deferredLexer.tokenize())
+    let deferred = deferredParser.parse()
+    let deferStatement = deferred.items[0].function.body.statements[0]
+    requireTryShape(deferStatement.kind == "Defer", "try child must not replace its enclosing defer")
+    checkTryShape(deferStatement.thenBranch.statements[0], "problem")
+    let spanishLexer = newSeenLexerCompat("función main() r: entero { intentar { lanzar_error 7 } capturar (problema) { retornar problema } retornar 0 }", 4, "es")
+    let spanishParser = newRealParserCompat(spanishLexer.tokenize())
+    let spanish = spanishParser.parse()
+    checkTryShape(spanish.items[0].function.body.statements[0], "problema")
+    println("PASS: try/catch field parsing preserves throw children and catch bindings")
+    return 0
+}
