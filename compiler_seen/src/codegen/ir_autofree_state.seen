@@ -273,7 +273,7 @@ fun dropTakeValueReferenceState(output: StringBuilder, typeName: String,
 // sufficient: pre-activation classes still have ordinary pool headers.
 // RC layout metadata and inline kind9 are enabled only with all consumers.
 fun dropUsesMemberwiseCopyState(typeName: String) r: Bool {
-    if not dropGlueActive() { return false }
+    if not dropGlueActive() or not dropValueLayoutsActive() { return false }
     if dropActiveImmutableValueClass(typeName) { return true }
     return dropKindOfTypeState(typeName) == 9 and
         isImmutableValueTypeState(typeName)
@@ -1680,7 +1680,10 @@ fun dropValueNoteProducedState(ctx: CodegenLoweringContext,
     output: StringBuilder, expr: ParserExpressionNode, valueReg: String,
     varNames: Array<String>, varTypes: Array<String>) r: Void {
 
+    if not dropValueLayoutsActive() { return }
     if not dropStringSlotsReady() or not valueReg.startsWith("%") { return }
+    if expr.kind != "StructLiteral" and expr.kind != "Call" and
+        expr.kind != "MethodCall" and expr.kind != "TryPropagate" { return }
     let typeName = inferLoweredExpressionType(ctx, expr)
     if not dropUsesMemberwiseCopyState(typeName) { return }
     let isInline = isInlineDataStructState(typeName)
