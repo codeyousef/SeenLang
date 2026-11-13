@@ -26,7 +26,7 @@ class MacOpenFailure {
     var nativeResult: Int64
     fun release() r: Result<Bool, AsyncError> {
         let closed = this.descriptor.close()
-        if closed.isErr() { closed.unwrapErr().free(); closed.releaseContainer(); return Err<Bool, AsyncError>(ioQueueFailure(3 as Int32, "io.macos.open.cleanup", 0 as UInt64)) }
+        if closed.isErr() { closed.intoErr().free(); return Err<Bool, AsyncError>(ioQueueFailure(3 as Int32, "io.macos.open.cleanup", 0 as UInt64)) }
         closed.releaseContainer(); this.descriptor.free(); this.error.free(); this.free(); return Ok<Bool, AsyncError>(true)
     }
 }
@@ -49,7 +49,7 @@ fun macosOpenHandle(path: String, borrow options: OpenOptions, operation: IoOper
         if path.byteAt(index) == 0 { return macosOpenRejected(descriptor, -22 as Int64, "io.macos.open.path") }; index = index + 1
     }
     let allocated = OwnedBuffer<UInt8>.allocate((path.length() + 1) as UInt64, 1 as UInt64, 16 as UInt64)
-    if allocated.isErr() { allocated.unwrapErr().free(); allocated.releaseContainer(); return macosOpenRejected(descriptor, -12 as Int64, "io.macos.open.allocate") }
+    if allocated.isErr() { allocated.intoErr().free(); return macosOpenRejected(descriptor, -12 as Int64, "io.macos.open.allocate") }
     let bytes: OwnedBuffer<UInt8> = allocated.unwrap(); allocated.releaseContainer(); index = 0
     while index < path.length() { bytes.data[index] = path.byteAt(index) as UInt8; index = index + 1 }; bytes.data[index] = 0 as UInt8
     // Darwin flags: CLOEXEC | NONBLOCK plus explicit access/creation policy.

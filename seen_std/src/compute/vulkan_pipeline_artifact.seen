@@ -48,7 +48,7 @@ fun gpuVkPipelineOom(operation: String) r: GpuError {
 fun gpuVkArtifactError() r: GpuError { return gpuFailure("gpu.unsupported_abi", "gpu.vulkan.artifact", "reflection and physical SPIR-V must agree on the supported v1 buffer ABI") }
 fun gpuVkDigest(text: String) r: Result<String, GpuError> {
     let hashed = sha256(text)
-    if hashed.isErr() { hashed.unwrapErr().free(); hashed.releaseContainer(); return Err<String, GpuError>(gpuVkPipelineOom("gpu.vulkan.artifact")) }
+    if hashed.isErr() { hashed.intoErr().free(); return Err<String, GpuError>(gpuVkPipelineOom("gpu.vulkan.artifact")) }
     let digest = hashed.intoOk(); return Ok<String, GpuError>(digest)
 }
 fun gpuVkPipelineIdentity(first: String, second: String, third: String) r: String {
@@ -80,7 +80,7 @@ class GpuVulkanArtifact {
         if not allocationBudgetAvailable(8388608 + binary.length() * 2 + reflection.length() * 32) { return Err<GpuVulkanArtifact, GpuError>(gpuVkPipelineOom("gpu.vulkan.artifact")) }
         let limits = StrictJsonLimits{maxInputBytes: 4194304, maxDepth: 16, maxValues: 65536, maxStringBytes: 4096}
         let parsed = parseStrictJson(reflection, limits); limits.free()
-        if parsed.isErr() { parsed.unwrapErr().free(); parsed.releaseContainer(); return Err<GpuVulkanArtifact, GpuError>(gpuVkArtifactError()) }
+        if parsed.isErr() { parsed.intoErr().free(); return Err<GpuVulkanArtifact, GpuError>(gpuVkArtifactError()) }
         let tree = parsed.intoOk()
         if tree.value == null { destroyJsonParseResult(tree, true); return Err<GpuVulkanArtifact, GpuError>(gpuVkArtifactError()) }
         let root = tree.value.unwrap(); let entries = root.get("entries")

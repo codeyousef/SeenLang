@@ -36,7 +36,7 @@ fun uringCreateNoOwner(error: AsyncError) r: Result<LinuxUringQueue, UringCreate
 // Kernel workers are explicitly bounded before any I/O is published.
 fun uringConfigureWorkers(ring: Int64, maximum: Int) r: Int64 { unsafe {
     let allocated = OwnedBuffer<UInt8>.allocate(8 as UInt64, 1 as UInt64, 16 as UInt64)
-    if allocated.isErr() { allocated.unwrapErr().free(); allocated.releaseContainer(); return -12 as Int64 }
+    if allocated.isErr() { allocated.intoErr().free(); return -12 as Int64 }
     let buffer: OwnedBuffer<UInt8> = allocated.unwrap(); allocated.releaseContainer()
     completionWrite32(buffer.data, 0, maximum as UInt64); completionWrite32(buffer.data, 4, maximum as UInt64)
     let result = seen_uring_register(ring, 19 as UInt32, buffer.data as *Void, 2 as UInt32)
@@ -86,7 +86,7 @@ class LinuxUringQueue {
             lastNativeResult: 0 as Int64, lastCancellationResult: 0 as Int64, ready: false, poisoned: false, closed: false}
         let allocated = OwnedBuffer<UInt8>.allocate(120 as UInt64, 1 as UInt64, 16 as UInt64)
         if allocated.isErr() {
-            allocated.unwrapErr().free(); allocated.releaseContainer()
+            allocated.intoErr().free()
             return uringCreateRejected(queue, ioQueueFailure(2 as Int32, "io.uring.parameters.allocate", 0 as UInt64))
         }
         let parameters: OwnedBuffer<UInt8> = allocated.unwrap(); allocated.releaseContainer(); var index = 0
@@ -251,7 +251,7 @@ class LinuxUringQueue {
                 var progress = 0 as UInt64; if result >= (0 as Int64) { progress = result as UInt64 }
                 let completed = this.core.complete(token, progress, uringStatus(result), result)
                 if completed.isErr() {
-                    completed.unwrapErr().free(); completed.releaseContainer()
+                    completed.intoErr().free()
                     return Err<UInt64, AsyncError>(this.fault("io.uring.cqe.owner"))
                 }
                 completed.releaseContainer()
@@ -281,10 +281,10 @@ class LinuxUringQueue {
             return Err<Bool, AsyncError>(ioQueueFailure(2 as Int32, "io.uring.close.busy", 0 as UInt64))
         }
         let ringClosed = this.ring.close()
-        if ringClosed.isErr() { ringClosed.unwrapErr().free(); ringClosed.releaseContainer(); return Err<Bool, AsyncError>(ioQueueFailure(3 as Int32, "io.uring.close.ring", 0 as UInt64)) }
+        if ringClosed.isErr() { ringClosed.intoErr().free(); return Err<Bool, AsyncError>(ioQueueFailure(3 as Int32, "io.uring.close.ring", 0 as UInt64)) }
         ringClosed.releaseContainer(); this.ready = false
         let notificationClosed = this.notification.close()
-        if notificationClosed.isErr() { notificationClosed.unwrapErr().free(); notificationClosed.releaseContainer(); return Err<Bool, AsyncError>(ioQueueFailure(3 as Int32, "io.uring.close.eventfd", 0 as UInt64)) }
+        if notificationClosed.isErr() { notificationClosed.intoErr().free(); return Err<Bool, AsyncError>(ioQueueFailure(3 as Int32, "io.uring.close.eventfd", 0 as UInt64)) }
         notificationClosed.releaseContainer()
         if this.sqes != (null as *UInt8) {
             let result = seen_uring_unmap(this.sqes, this.sqeMappedBytes); this.lastNativeResult = result

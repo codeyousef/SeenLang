@@ -51,7 +51,7 @@ fun decodeDnsName(borrow wire: DnsWire, offset: Int) r: Result<DnsDecodedName, A
         (wire.length as UInt64) > wire.storage.byteLength or offset < 12 or offset >= wire.length { return dnsInvalid<DnsDecodedName>("dns.name") }
     let allocated = OwnedBuffer<UInt8>.allocate(256 as UInt64, 1 as UInt64, 16 as UInt64)
     if allocated.isErr() {
-        allocated.unwrapErr().free(); allocated.releaseContainer()
+        allocated.intoErr().free()
         return Err<DnsDecodedName, AsyncError>(executorFailure(2 as Int32, "dns.name", 0 as UInt64))
     }
     let output = allocated.intoOk()
@@ -122,7 +122,7 @@ class DnsQuestion {
         }
         let allocated = OwnedBuffer<UInt8>.allocate((length + 18) as UInt64, 1 as UInt64, 16 as UInt64)
         if allocated.isErr() {
-            allocated.unwrapErr().free(); allocated.releaseContainer()
+            allocated.intoErr().free()
             return Err<DnsQuestion, AsyncError>(executorFailure(2 as Int32, "dns.question", 0 as UInt64))
         }
         let wire = DnsWire{storage: allocated.intoOk(), length: length + 18}
@@ -222,7 +222,7 @@ fun decodeDnsResponse(borrow wire: DnsWire, borrow question: DnsQuestion, maxAns
     while index < total {
         let decodedOwner = decodeDnsName(wire, at)
         if decodedOwner.isErr() {
-            decodedOwner.unwrapErr().free(); decodedOwner.releaseContainer(); return dnsRecordFailure(records, 1 as Int32)
+            decodedOwner.intoErr().free(); return dnsRecordFailure(records, 1 as Int32)
         }
         let owner = decodedOwner.intoOk(); at = owner.next
         if at > wire.length - 10 {
@@ -238,7 +238,7 @@ fun decodeDnsResponse(borrow wire: DnsWire, borrow question: DnsQuestion, maxAns
         if kind == 5 and classNumber == 1 {
             let target = decodeDnsName(wire, at)
             if target.isErr() {
-                target.unwrapErr().free(); target.releaseContainer(); seen_string_release_owned(owner.value); owner.free()
+                target.intoErr().free(); seen_string_release_owned(owner.value); owner.free()
                 canonical.free(); return dnsRecordFailure(records, 1 as Int32)
             }
             let value = target.intoOk()

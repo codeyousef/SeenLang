@@ -146,7 +146,7 @@ class GpuVulkanPipeline {
             seed = 0
         }
         let data = OwnedBuffer<UInt8>.allocate((seed + 1) as UInt64, 1 as UInt64, 16 as UInt64)
-        if data.isErr() { data.unwrapErr().free(); data.releaseContainer(); return Err<Bool, GpuError>(gpuVkPipelineOom("gpu.vulkan.pipeline.cache")) }
+        if data.isErr() { data.intoErr().free(); return Err<Bool, GpuError>(gpuVkPipelineOom("gpu.vulkan.pipeline.cache")) }
         let bytes = data.intoOk(); index = 0; while index < seed { bytes.data[index] = initialCache[index] as UInt8; index = index + 1 }
         let cacheInfo = VulkanCacheInfo{sType: 17 as UInt32, pNext: null as *Void, flags: 0 as UInt32, initialSize: seed as UInt64, initialData: bytes.data as *const UInt8}
         var cache = 0 as UInt64; var cached = vkCreatePipelineCache(core.device, (&cacheInfo) as *const VulkanCacheInfo, null as *Void, &cache)
@@ -163,7 +163,7 @@ class GpuVulkanPipeline {
         this.cacheSeedBytes = seed as UInt64
         if cache == (0 as UInt64) { return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.pipeline.cache", "native pipeline cache identity is empty")) }
         let code = OwnedBuffer<UInt8>.allocate(a.binary.length() as UInt64, 1 as UInt64, 16 as UInt64)
-        if code.isErr() { code.unwrapErr().free(); code.releaseContainer(); return Err<Bool, GpuError>(gpuVkPipelineOom("gpu.vulkan.pipeline.shader")) }
+        if code.isErr() { code.intoErr().free(); return Err<Bool, GpuError>(gpuVkPipelineOom("gpu.vulkan.pipeline.shader")) }
         let binary = code.intoOk(); index = 0; while index < a.binary.length() { binary.data[index] = a.binary.byteAt(index) as UInt8; index = index + 1 }
         let shaderInfo = VulkanShaderInfo{sType: 16 as UInt32, pNext: null as *Void, flags: 0 as UInt32, codeSize: a.binary.length() as UInt64, pCode: binary.data as *const UInt32}
         var shader = 0 as UInt64; let compiled = vkCreateShaderModule(core.device, (&shaderInfo) as *const VulkanShaderInfo, null as *Void, &shader); gpuVkDrop(binary); this.shader = shader
@@ -218,7 +218,7 @@ class GpuVulkanPipeline {
         // retain the packed native capture and typed error scratch as well.
         if not allocationBudgetAvailable((size as Int) * 25 + GPU_VULKAN_CACHE_SCRATCH_BYTES) { return Err<GpuVulkanCacheData, GpuError>(gpuVkPipelineOom("gpu.vulkan.cache.capture")) }
         let allocated = OwnedBuffer<UInt8>.allocate(size, 1 as UInt64, 16 as UInt64)
-        if allocated.isErr() { allocated.unwrapErr().free(); allocated.releaseContainer(); return Err<GpuVulkanCacheData, GpuError>(gpuVkPipelineOom("gpu.vulkan.cache")) }
+        if allocated.isErr() { allocated.intoErr().free(); return Err<GpuVulkanCacheData, GpuError>(gpuVkPipelineOom("gpu.vulkan.cache")) }
         let bytes = allocated.intoOk(); let copied = vkGetPipelineCacheData(this.stream.device, this.cache, &size, bytes.data)
         if copied != (0 as Int32) { gpuVkDrop(bytes); return Err<GpuVulkanCacheData, GpuError>(gpuVkContextFailure(this.stream.lease, copied, "gpu.vulkan.cache")) }
         if size > bytes.byteLength { gpuVkDrop(bytes); return Err<GpuVulkanCacheData, GpuError>(gpuFailure("gpu.cache_invalid", "gpu.vulkan.cache", "native pipeline cache capture exceeds its measured byte span")) }

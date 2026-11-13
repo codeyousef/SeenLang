@@ -36,7 +36,7 @@ fun gpuVkCacheDigest(payload: Array<Int>) r: Result<String, GpuError> { unsafe {
         return Err<String, GpuError>(gpuVkPipelineOom("gpu.vulkan.cache.digest"))
     }
     let allocated = OwnedBuffer<UInt8>.allocate(payload.length() as UInt64, 1 as UInt64, 16 as UInt64)
-    if allocated.isErr() { allocated.unwrapErr().free(); allocated.releaseContainer(); return Err<String, GpuError>(gpuVkPipelineOom("gpu.vulkan.cache")) }
+    if allocated.isErr() { allocated.intoErr().free(); return Err<String, GpuError>(gpuVkPipelineOom("gpu.vulkan.cache")) }
     let buffer = allocated.intoOk(); var i = 0
     while i < payload.length() {
         if payload[i] < 0 or payload[i] > 255 { gpuVkDrop(buffer); return Err<String, GpuError>(gpuFailure("gpu.cache_invalid", "gpu.vulkan.cache.digest", "cache payload contains a value outside the unsigned byte domain")) }
@@ -178,7 +178,7 @@ private fun gpuVkLoadPipelineCacheBytes(path: Path, identity: String, operation:
     observed.releaseContainer()
     let decoded = gpuVkCacheDecode(identity, bytes)
     if decoded.isErr() { let error = decoded.intoErr(); bytes.free(); return Err<Array<Int>, GpuError>(error) }
-    decoded.unwrap().free(); decoded.releaseContainer(); return Ok<Array<Int>, GpuError>(bytes)
+    decoded.intoOk().free(); return Ok<Array<Int>, GpuError>(bytes)
 }
 fun gpuVkSavePipelineCache(path: Path, identity: String, payload: Array<Int>, operation: OperationContext) r: Result<Bool, GpuError> {
     let checked = gpuCheckOperation(operation, "gpu.vulkan.cache.save")

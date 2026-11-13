@@ -41,7 +41,7 @@ class WindowsIocpQueue {
         let core: IoQueue = created.unwrap(); created.releaseContainer()
         let allocation = OwnedBuffer<UInt8>.allocate((limits.depth as UInt64) * (32 as UInt64), 1 as UInt64, 16 as UInt64)
         if allocation.isErr() {
-            allocation.unwrapErr().free(); allocation.releaseContainer(); let released = core.release(); released.releaseContainer()
+            allocation.intoErr().free(); let released = core.release(); released.releaseContainer()
             return iocpCreateRejected(ioQueueFailure(2 as Int32, "io.iocp.create.records", 0 as UInt64), 8 as UInt32)
         }
         let records: OwnedBuffer<UInt8> = allocation.unwrap(); allocation.releaseContainer()
@@ -131,7 +131,7 @@ class WindowsIocpQueue {
         }
         let completed = this.core.complete(token, bytes, iocpStatus(nativeStatus), nativeStatus as Int64)
         if completed.isErr() {
-            completed.unwrapErr().free(); completed.releaseContainer()
+            completed.intoErr().free()
             return Err<Bool, AsyncError>(this.fault("io.iocp.complete.progress"))
         }
         completed.releaseContainer(); return Ok<Bool, AsyncError>(true)
@@ -180,7 +180,7 @@ class WindowsIocpQueue {
         if this.closed { return Ok<Bool, AsyncError>(true) }; this.shutdown()
         if this.core.active != 0 { return Err<Bool, AsyncError>(ioQueueFailure(2 as Int32, "io.iocp.close.busy", 0 as UInt64)) }
         let closed = this.port.close()
-        if closed.isErr() { closed.unwrapErr().free(); closed.releaseContainer(); return Err<Bool, AsyncError>(ioQueueFailure(3 as Int32, "io.iocp.close.port", 0 as UInt64)) }
+        if closed.isErr() { closed.intoErr().free(); return Err<Bool, AsyncError>(ioQueueFailure(3 as Int32, "io.iocp.close.port", 0 as UInt64)) }
         closed.releaseContainer(); this.records.close(); this.closed = true; return Ok<Bool, AsyncError>(true)
     }
     fun release() r: Result<Bool, AsyncError> {
