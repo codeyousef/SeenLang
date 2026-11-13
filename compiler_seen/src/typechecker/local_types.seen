@@ -1307,6 +1307,47 @@ fun localUnifyCallArgument(env: LocalTypeEnv, parameter: TypeRef,
         genericNames, foundNames, foundValues, depth)
 }
 
+// Scalar call arguments can use the language's equivalent primitive
+// spellings without changing a previously selected generic instantiation.
+// This is deliberately not structural type equality: containers and
+// callback signatures remain invariant, and signedness/width never change.
+fun localScalarArgumentFamily(identity: String) r: String {
+    if identity == "Int" or identity == "Int64" or identity == "i64" { return "i64" }
+    if identity == "UInt" or identity == "UInt64" or identity == "u64" { return "u64" }
+    if identity == "Float" or identity == "Float64" or identity == "f64" { return "f64" }
+    if identity == "Int8" or identity == "i8" { return "i8" }
+    if identity == "Int16" or identity == "i16" { return "i16" }
+    if identity == "Int32" or identity == "i32" { return "i32" }
+    if identity == "UInt8" or identity == "u8" or identity == "Byte" { return "u8" }
+    if identity == "UInt16" or identity == "u16" { return "u16" }
+    if identity == "UInt32" or identity == "u32" { return "u32" }
+    if identity == "Float32" or identity == "f32" { return "f32" }
+    return ""
+}
+
+fun localUnifyCallValueArgument(env: LocalTypeEnv, parameter: TypeRef,
+    actual: TypeRef, genericNames: Array<String>, foundNames: Array<String>,
+    foundValues: Array<TypeRef>) r: Bool {
+    if parameter.kind == "named" and parameter.arguments.length() == 0 and
+        not parameter.nullable and not parameter.hasBitWidth and
+        actual.kind == "named" and actual.arguments.length() == 0 and
+        not actual.nullable and not actual.hasBitWidth {
+        let actualFamily = localScalarArgumentFamily(actual.canonicalIdentity())
+        if actualFamily != "" {
+            var i = 0
+            while i < foundNames.length() {
+                if foundNames[i] == parameter.base and
+                    localScalarArgumentFamily(foundValues[i].canonicalIdentity()) == actualFamily {
+                    return true
+                }
+                i = i + 1
+            }
+        }
+    }
+    return localUnifyCallArgument(env, parameter, actual, genericNames,
+        foundNames, foundValues, 0)
+}
+
 // Return type of a resolved function or method call. receiverIdentity is
 // the receiver (or static owner) identity whose type arguments instantiate
 // the class generics, or "".
@@ -2510,17 +2551,23 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
         }
         argumentOffset = 1
     }
-    i = 0
-    while i < expression.arguments.length() {
-        let formal = parseTypeRef(localParameterSpelling(list, i + argumentOffset), 0, 0, "")
-        if formal.valid and formal.isOpen(names) and
-            localResolveTypeRef(env, formal, registry.modules[index], canonical, classOwner) {
-            let actual = parseTypeRef(localTypeOfExpression(env, expression.arguments[i]), 0, 0, "")
-            if not localUnifyCallArgument(env, formal, actual, names, boundNames, boundValues, 0) {
-                bindingsValid = false
+    if expression.callee.contains("<") {
+        let explicit = parseTypeRef(expression.callee, 0, 0, "")
+        var explicitIndex = 0
+        i = 0
+        while i < names.length() and explicit.valid and explicitIndex < explicit.arguments.length() {
+            if localGenericNameNotInClass(names[i], classNames) {
+                let actual = explicit.arguments[explicitIndex]
+                if localResolveTypeRef(env, actual, env.moduleName, env.functionOwner, env.classOwner) {
+                    let formal = parseTypeRef(names[i], 0, 0, "")
+                    if not localUnifyCallArgument(env, formal, actual, names, boundNames, boundValues, 0) {
+                        bindingsValid = false
+                    }
+                }
+                explicitIndex = explicitIndex + 1
             }
+            i = i + 1
         }
-        i = i + 1
     }
     if resolver.expectedType != "" {
         var resultSpelling = registry.callableReturnTypeName(index)
@@ -2534,23 +2581,17 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
             }
         }
     }
-    if expression.callee.contains("<") {
-        let explicit = parseTypeRef(expression.callee, 0, 0, "")
-        var explicitIndex = 0
-        i = 0
-        while i < names.length() and explicit.valid and explicitIndex < explicit.arguments.length() {
-            if localGenericNameNotInClass(names[i], classNames) {
-                let actual = explicit.arguments[explicitIndex]
-                if localResolveTypeRef(env, actual, env.moduleName, env.functionOwner, env.classOwner) {
-                    let formal = parseTypeRef(names[i], 0, 0, "")
-                    if not localUnifyCallArgument(env, formal, actual, names, boundNames, boundValues, 0) {
+    i = 0
+    while i < expression.arguments.length() {
+        let formal = parseTypeRef(localParameterSpelling(list, i + argumentOffset), 0, 0, "")
+        if formal.valid and formal.isOpen(names) and
+            localResolveTypeRef(env, formal, registry.modules[index], canonical, classOwner) {
+            let actual = parseTypeRef(localTypeOfExpression(env, expression.arguments[i]), 0, 0, "")
+            if not localUnifyCallValueArgument(env, formal, actual, names, boundNames, boundValues) {
                 bindingsValid = false
             }
-                }
-                explicitIndex = explicitIndex + 1
-            }
-            i = i + 1
         }
+        i = i + 1
     }
     if not bindingsValid {
         resolver.table.diagnostics.push(SemanticDiagnostic.new("E_TYPE_BOUND",
