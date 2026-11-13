@@ -4,7 +4,7 @@ extern "C" fun seen_sb_free_owned(own builder: StringBuilder) r: Void
 // Only the compiler's verified hosted-source graph may select a namespace.
 import parser.real_parser.{FunctionNode}
 import typechecker.type_ref.{parseTypeRef}
-import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticCanonicalDeclaration, semanticClosedTypeIdentity}
+import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticCanonicalDeclaration, semanticClosedTypeIdentity, semanticClassHasInheritance}
 import str.string.{StringBuilder}
 import json.builder.{seen_string_clone_owned, seen_string_release_owned, seen_string_builder_flatten_owned}
 
@@ -211,6 +211,16 @@ fun moduleSourceDeclarationOwnerImpl(name: String) r: String {
         g_moduleFunctionOwner, name)
     if index < 0 { return "" }
     return g_moduleFunctionBindingRegistry.canonicalNames[index]
+}
+
+// Shared by layout, allocation and destruction. The complete graph includes
+// roots whose descendants will register their LLVM layouts later.
+fun moduleClassUsesInheritanceDescriptorImpl(className: String) r: Bool {
+    if g_moduleFunctionBindingsActive == 0 { return false }
+    let reference = parseTypeRef(className, 0, 0, "")
+    if not reference.valid or reference.kind != "named" { return false }
+    let owner = moduleSourceDeclarationOwnerImpl(reference.base)
+    return semanticClassHasInheritance(g_moduleFunctionBindingRegistry, owner)
 }
 
 fun resolveModuleFreeFunctionSymbolImpl(name: String) r: String {

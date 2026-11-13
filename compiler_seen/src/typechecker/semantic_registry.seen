@@ -16,6 +16,35 @@ fun semanticIsNativeHashMapOwner(canonical: String) r: Bool {
     return canonical == "seen_std.src.collections.hash_map::HashMap"
 }
 
+// Membership uses the complete canonical graph, independent of LLVM layout
+// registration order. Roots participate alongside descendants; ordinary owner
+// fields and same-name foreign classes cannot forge this relationship.
+fun semanticClassHasInheritance(registry: SemanticDeclarationRegistry,
+    ownerCanonical: String) r: Bool {
+
+    let ownerIndex = registry.findCanonical(ownerCanonical)
+    if ownerIndex < 0 or registry.kinds[ownerIndex] != "Class" { return false }
+    var i = 0
+    while i < registry.lifecycleFieldOwners.length() {
+        if registry.lifecycleFieldNames[i] == "@parent" {
+            let parent = parseTypeRef(registry.lifecycleFieldTypeNames[i], 0, 0, "")
+            if parent.valid and parent.kind == "named" {
+                let parentIndex = registry.lookupIndex(
+                    registry.lifecycleFieldModules[i], parent.base)
+                let childIndex = registry.findCanonical(registry.lifecycleFieldOwners[i])
+                if parentIndex >= 0 and childIndex >= 0 and
+                    registry.kinds[parentIndex] == "Class" and
+                    registry.kinds[childIndex] == "Class" {
+                    if registry.lifecycleFieldOwners[i] == ownerCanonical or
+                        registry.canonicalNames[parentIndex] == ownerCanonical { return true }
+                }
+            }
+        }
+        i = i + 1
+    }
+    return false
+}
+
 class SemanticSourceLocation {
     var file: String
     var line: Int

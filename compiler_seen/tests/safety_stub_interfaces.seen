@@ -8,7 +8,7 @@ import typechecker.safety_mode.{moduleOnUnmigratedList,
 import typechecker.ownership_rules.{effectiveParameterConvention,
     conventionTransfersOwnership, placeRoot, placesOverlap,
     bindingKindForInitializer, bindingKindMerge, ownershipTypeIsCopy}
-import typechecker.semantic_registry.{SemanticDeclarationRegistry}
+import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticClassHasInheritance}
 import typechecker.local_types.{LocalTypeTable}
 import typechecker.ownership_rules.{conventionForParameter,
     conventionForReceiver, conventionForResult, conventionTableSet,
@@ -98,6 +98,26 @@ fun main() r: Int {
     failures = failures + expect("binding table", bindingKindMerge(1, 2) == 4 and
         bindingKindForInitializer(3, true, 0, false) == 3)
     let registry = SemanticDeclarationRegistry.new()
+    failures = failures + expect("hierarchy root declared",
+        registry.registerDeclaration("hierarchy", "Root", "Class",
+            "hierarchy::Root", "root.seen", 1, 1))
+    failures = failures + expect("hierarchy child declared",
+        registry.registerDeclaration("hierarchy", "Child", "Class",
+            "hierarchy::Child", "child.seen", 1, 1))
+    failures = failures + expect("same-name class outside hierarchy declared",
+        registry.registerDeclaration("other", "Root", "Class",
+            "other::Root", "other.seen", 1, 1))
+    registry.registerLifecycleField("hierarchy::Child", "hierarchy",
+        "@parent", "Root", "child.seen", 1, 1)
+    failures = failures + expect("canonical hierarchy includes root and child",
+        semanticClassHasInheritance(registry, "hierarchy::Root") and
+        semanticClassHasInheritance(registry, "hierarchy::Child") and
+        not semanticClassHasInheritance(registry, "other::Root") and
+        not semanticClassHasInheritance(registry, "Root"))
+    registry.registerLifecycleField("other::Root", "other", "ordinary",
+        "hierarchy::Root", "other.seen", 1, 2)
+    failures = failures + expect("ordinary owner field is not inheritance",
+        not semanticClassHasInheritance(registry, "other::Root"))
     let nativeMapOwner = "seen_std.src.collections.hash_map::HashMap"
     failures = failures + expect("native map declaration registered",
         registry.registerDeclaration("seen_std.src.collections.hash_map", "HashMap",
