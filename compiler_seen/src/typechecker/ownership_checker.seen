@@ -1538,6 +1538,25 @@ fun ownIsPurePlace(c: OwnChecker, expression: ParserExpressionNode) r: Bool {
     return false
 }
 
+// A borrowed handle grants access to the object, not ownership of the
+// caller's handle slot. Ref parameters deliberately use the same handle ABI:
+// replacing their local parameter slot cannot transfer the caller's count.
+// Fields/elements remain real storage reached through that handle.
+fun ownIntrinsicPlaceOwner(c: OwnChecker, place: ParserExpressionNode,
+    operation: String) r: Bool {
+    if place.kind != "VarExpr" and place.kind != "Variable" { return true }
+    var name = place.variableName
+    if name == "" { name = place.literalValue }
+    let index = c.env.lookupIndex(name)
+    if index >= 0 and c.kinds[index] == 2 {
+        ownReportMoveFromPlace(c, name, "a borrowed handle, not its owner slot",
+            "passed as the whole place to " + operation,
+            "apply " + operation + " to an owned local or a field/element reached through the reference")
+        return false
+    }
+    return true
+}
+
 // take(place) moves the value out and leaves null behind; replace(place,
 // value) moves the old value out and stores the new one; swap(a, b)
 // exchanges two places. The places stay valid, so nothing is moved from
@@ -1563,6 +1582,15 @@ fun ownIntrinsic(c: OwnChecker, call: ParserExpressionNode, kind: Int)
             ownRead(c, call.arguments[argumentIndex])
             argumentIndex = argumentIndex + 1
         }
+        return
+    }
+    var ownsPlaces = ownIntrinsicPlaceOwner(c, place, operation)
+    if kind == 3 {
+        if not ownIntrinsicPlaceOwner(c, call.arguments[1], operation) { ownsPlaces = false }
+    }
+    if not ownsPlaces {
+        var i = 0
+        while i < call.arguments.length() { ownRead(c, call.arguments[i]); i = i + 1 }
         return
     }
     ownRead(c, place)
