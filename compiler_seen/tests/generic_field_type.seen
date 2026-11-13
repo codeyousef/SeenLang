@@ -1,3 +1,7 @@
+import lexer.lexer.{newSeenLexerCompat}
+import parser.real_parser.{newRealParserCompat}
+import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, registerGenericAggregateDeclarationImpl}
+import codegen.ir_module_function_identity.{prepareModuleFunctionIdentityImpl}
 import codegen.ir_seen_field_type_lookup.{getSeenFieldTypeImpl}
 import codegen.ir_method_receiver.{getSemanticFieldTypeImpl, resolveMethodFieldPathTypeImpl}
 import codegen.ir_member_access.{inferMemberFieldTypeImpl}
@@ -27,6 +31,15 @@ fun requireFieldType(actual: String, expected: String, location: String) r: Void
     }
 }
 fun main() r: Int {
+    // Field tables describe storage. Parameter names come from the actual
+    // declaration registry, as in production lowering, never a T/U guess.
+    let lexer = newSeenLexerCompat("class OwnedBuffer<T> { var data: *T; var byteLength: UInt64 } class Owner<T> { var value: T }", 1, "en")
+    let parser = newRealParserCompat(lexer.tokenize())
+    let declarations = parser.parse()
+    resetGenericAggregateSpecializationImpl()
+    registerGenericAggregateDeclarationImpl(declarations, "field_probe",
+        "generic_field_type.seen")
+    prepareModuleFunctionIdentityImpl("field_probe", "")
     requirePointerFieldLoad("{ ptr, i64 }", "load ptr", true)
     requirePointerFieldLoad("{ i64, i64 }", "load i64", false)
     let noClasses = Array<String>()
