@@ -341,7 +341,7 @@ Evidence is deliberately separated:
   with a changed root. Fresh compiler verification of the path fix remains.
 
 Next is the verify-tier integrated snapshot, keep-going acceptance, then full
-bootstrap fixed point. The release gate still fails on the 698-module list and
+bootstrap fixed point. The release gate still fails on the 655-module list and
 internal migration/test/audit devices. No release certification is claimed.
 strace remains an owner-installed environment prerequisite; the pinned Arch
 SPIR-V mismatch and Mac Metal checks retain their handoff classification.
@@ -349,3 +349,5 @@ SPIR-V mismatch and Mac Metal checks retain their handoff classification.
 A second strict batch with the same fresh compiler checked 50 additional stdlib modules: five passed and 45 failed. Source hashes still match for `compute.resource_provider`, `io.completion_types`, `accelerator.cuda.error`, `framework.vdom_lite`, and `graphics.shader`; those five entries were removed. The remaining list has 708 entries (592 compiler and 116 stdlib). These are semantic checks; execution and recursive cleanup of the full dependency closures remain pending.
 
 The remaining 61 previously unchecked stdlib entries were then checked with the same fixed compiler and per-module strict override: ten passed and 51 failed. Unchanged passing sources (`fs.path`, `framework.middleware`, `simd.dot_clock`, `time.time`, `process.process`, `platform.linux.evdev`, `security.enclave`, `graphics.gpu`, `framework.hotreload`, `collections.byte_buffer`) were removed. The list now has 698 entries: 592 compiler and 106 stdlib. The complete stdlib candidate inventory has strict diagnostic evidence; dependency closure execution is still pending.
+
+The first compiler-module batch checked 50 small modules with a fresh fixed compiler and strict per-module overrides: 44 passed and six failed. All 44 passing source hashes match integration and their entries were removed. The negative diagnostics in `codegen.gpu.scalar_support_plans` confirm that the override reaches compiler module bodies. The remaining list has 655 entries (549 compiler and 106 stdlib). No fixed-point or native execution claim follows from these semantic checks.
