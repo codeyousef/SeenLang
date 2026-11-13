@@ -23,14 +23,20 @@ fun main() r: Int { unsafe {
     let limits = GpuLimits.bounded(2, 4, 16, 4096 as UInt64)
     let invalid = GpuDeviceCatalog.create(GpuBackend.CpuOnly, 1 as UInt64, limits)
     if invalid.isOkay() { abort("CPU default performed accelerator discovery") }
-    invalid.unwrapErr().release(); invalid.releaseContainer()
+    invalid.intoErr().release()
     let zero = GpuDeviceCatalog.create(GpuBackend.Vulkan, 0 as UInt64, limits)
     if zero.isOkay() { abort("anonymous discovery provider accepted") }
-    zero.unwrapErr().release(); zero.releaseContainer()
+    zero.intoErr().release()
     let created = GpuDeviceCatalog.create(GpuBackend.Vulkan, 1 as UInt64, limits)
     if created.isErr() { abort("discovery construction failed") }
-    let catalog = created.unwrap(); created.releaseContainer()
-    limits.maxDevices = 0; limits.release()
+    let catalog = created.intoOk()
+    limits.maxDevices = 0
+    let rejectedLimits = GpuDeviceCatalog.create(GpuBackend.Vulkan, 1 as UInt64, limits)
+    if rejectedLimits.isOkay() { abort("discovery accepted invalid limits") }
+    let limitsError = rejectedLimits.intoErr()
+    limits.release()
+    if limitsError.code != "gpu.limit" { abort("discovery lost the owned limits error") }
+    limitsError.release()
     admitted(catalog.admit(device(0, "device-0")))
     gpuFixtureRejected(catalog.admit(device(0, "another-uuid")), "gpu.invalid")
     gpuFixtureRejected(catalog.admit(device(1, "device-0")), "gpu.invalid")
@@ -44,18 +50,18 @@ fun main() r: Int { unsafe {
     gpuFixtureRejected(catalog.admit(device(2, "device-2")), "gpu.limit")
     let negative = catalog.snapshot(-1)
     if negative.isOkay() { abort("negative discovery index accepted") }
-    negative.unwrapErr().release(); negative.releaseContainer()
+    negative.intoErr().release()
     let outside = catalog.snapshot(2)
     if outside.isOkay() { abort("discovery index beyond count accepted") }
-    outside.unwrapErr().release(); outside.releaseContainer()
+    outside.intoErr().release()
     let copied = catalog.snapshot(1)
     if copied.isErr() { abort("admitted device could not be snapshotted") }
-    let owned = copied.unwrap(); copied.releaseContainer()
+    let owned = copied.intoOk()
     if not catalog.close() or catalog.close() { abort("discovery close is not idempotent") }
     gpuFixtureRejected(catalog.admit(device(2, "closed-report")), "gpu.invalid")
     let closed = catalog.snapshot(0)
     if closed.isOkay() { abort("closed discovery report accepted snapshot") }
-    closed.unwrapErr().release(); closed.releaseContainer(); catalog.release()
+    closed.intoErr().release(); catalog.release()
     if owned.identity.uuid != "device-1" or owned.name != "Fixture Device" or
         owned.capabilities.totalBytes != (1024 as UInt64) { abort("snapshot outlived discovery storage incorrectly") }
     owned.release()

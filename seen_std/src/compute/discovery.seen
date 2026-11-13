@@ -19,9 +19,7 @@ class GpuDeviceCatalog {
         if not gpuBackendKnown(backend) or backend == GpuBackend.CpuOnly or providerId == (0 as UInt64) {
             return Err<GpuDeviceCatalog, GpuError>(gpuFailure("gpu.invalid", "gpu.discovery", "discovery requires an explicit accelerator provider"))
         }
-        let copied = limits.snapshot()
-        if copied.isErr() { let error = copied.unwrapErr(); copied.releaseContainer(); return Err<GpuDeviceCatalog, GpuError>(error) }
-        let owned = copied.unwrap(); copied.releaseContainer()
+        let owned = limits.snapshot()?
         return Ok<GpuDeviceCatalog, GpuError>(GpuDeviceCatalog{backend: backend,
             providerId: providerId, limits: owned, devices: Array<GpuDeviceInfo>(), closed: false})
     }
@@ -31,7 +29,7 @@ class GpuDeviceCatalog {
     fun admit(report: GpuDeviceInfo) r: Result<Bool, GpuError> {
         if this.closed { report.release(); return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.discovery", "discovery report is closed")) }
         let valid = report.validate(this.limits)
-        if valid.isErr() { let error = valid.unwrapErr(); valid.releaseContainer(); report.release(); return Err<Bool, GpuError>(error) }
+        if valid.isErr() { let error = valid.intoErr(); report.release(); return Err<Bool, GpuError>(error) }
         valid.releaseContainer()
         if report.identity.backend != this.backend or report.identity.providerId != this.providerId {
             report.release(); return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.discovery", "device report belongs to another provider"))
