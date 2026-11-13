@@ -3,8 +3,19 @@
 #include "../../seen_runtime/seen_runtime.c"
 #include <assert.h>
 
-static void release_result(int64_t handle, bool ok) {
+static const char* fallibility_step = "unspecified";
+static int fallibility_stage = -1;
+static void release_result_at(int64_t handle, bool ok,
+    const char* caller, int line, const char* expression) {
     SeenResult* result = (SeenResult*)handle;
+    if (!result || result->isOk != ok) {
+        fprintf(stderr, "Result mismatch %s:%d %s step=%s stage=%d expected=%d actual=%d used=%lld reserved=%lld limit=%lld\n",
+            caller, line, expression, fallibility_step, fallibility_stage,
+            (int)ok, result ? (int)result->isOk : -1,
+            (long long)seen_memory_used_bytes(),
+            (long long)seen_memory_reserved_bytes(),
+            (long long)seen_memory_limit_bytes());
+    }
     assert(result && result->isOk == ok);
     SeenArray* storage = ok ? result->okStorage : result->errStorage;
     void* payload = ((void**)storage->data)[0];
@@ -20,6 +31,8 @@ static void release_result(int64_t handle, bool ok) {
     seen_arr_free(result->errStorage);
     seen_runtime_free_budgeted(result, sizeof(*result));
 }
+#define release_result(handle, ok) \
+    release_result_at((handle), (ok), __func__, __LINE__, #handle)
 static int64_t committed(void) {
     return seen_memory_used_bytes() + seen_memory_reserved_bytes();
 }
@@ -269,6 +282,7 @@ static void test_region_fallible##SUFFIX(void) {                             \
         262144 * (int64_t)(sizeof(KEY) + sizeof(VALUE)) + 8192};             \
     for (int stage = 0; stage < 3; ++stage) {                              \
         seen_memory_set_limit_bytes(committed() + room[stage]);             \
+        fallibility_step = "regional reserve"; fallibility_stage = stage;     \
         int64_t result = HashMap_tryReserve##SUFFIX(map, 100000);            \
         seen_memory_set_limit_bytes(previous_limit);                        \
         release_result(result, false);                                     \
@@ -276,12 +290,14 @@ static void test_region_fallible##SUFFIX(void) {                             \
         assert(map->capacity == capacity && map->length == count);          \
     }                                                                       \
     seen_memory_set_limit_bytes(committed() + 8192);                        \
+    fallibility_step = "regional resize"; fallibility_stage = -1;             \
     int64_t result = seen_hashmap_native_tryResize##SUFFIX(map);                         \
     seen_memory_set_limit_bytes(previous_limit);                            \
     release_result(result, false);                                         \
     KEY failed_key = key_##KOWN(count);                                    \
     VALUE failed_value = key_##VOWN(count);                                \
     seen_memory_set_limit_bytes(committed() + 8192);                        \
+    fallibility_step = "regional growing insertion";                         \
     result = HashMap_tryPut##SUFFIX(map, failed_key, failed_value, NULL, NULL); \
     seen_memory_set_limit_bytes(previous_limit);                            \
     release_result(result, false);                                         \
@@ -293,9 +309,11 @@ static void test_region_fallible##SUFFIX(void) {                             \
         assert(value_equal_##VOWN(HashMap_getUnchecked##SUFFIX(map, key), i)); \
         lend_end_##KOWN(key);                                               \
     }                                                                       \
+    fallibility_step = "regional resize recovery";                           \
     release_result(seen_hashmap_native_tryResize##SUFFIX(map), true);                   \
     assert(map->capacity == capacity * 2 && map->length == count);          \
     KEY key = key_##KOWN(count); VALUE value = key_##VOWN(count);           \
+    fallibility_step = "regional insertion recovery";                        \
     release_result(HashMap_tryPut##SUFFIX(map, key, value, NULL, NULL), true); \
     assert(map->length == count + 1);                                       \
     lend_end_##KOWN(key); lend_end_##VOWN(value);                            \
