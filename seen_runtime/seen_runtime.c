@@ -1412,6 +1412,77 @@ void seen_aligned_buffer_free(void* ptr, int64_t size, int64_t alignment) {
     seen_aligned_free(ptr);
 }
 
+/* Immutable value objects carry a reference-count word immediately before
+ * their payload. Prefix padding is only the payload's ordinary alignment.
+ * Region objects use the same sentinel protocol as immutable String buffers. */
+void* seen_value_alloc(int64_t bytes, int64_t alignment) {
+    if (alignment < 8) alignment = 8;
+    if (bytes <= 0 || alignment <= 0 || (alignment & (alignment - 1)) != 0 ||
+        bytes > INT64_MAX - alignment) {
+        seen_oom_abort("immutable value object layout", bytes);
+    }
+    int64_t total = bytes + alignment;
+    if (total > INT64_MAX - (alignment - 1))
+        seen_oom_abort("immutable value object alignment", total);
+    total = (total + alignment - 1) & ~(alignment - 1);
+    void* raw;
+    if (seen_route_target_tls) {
+        raw = seen_route_alloc(seen_route_target_tls, total, alignment);
+        if (!raw) seen_oom_abort("immutable value object in region", total);
+    } else if (alignment <= 16) {
+        raw = seen_pool_alloc(total);
+    } else {
+        raw = seen_try_aligned_realloc(NULL, 0, total, alignment);
+        if (!raw) seen_oom_abort("immutable value object", total);
+    }
+    void* payload = (char*)raw + alignment;
+    ((int64_t*)payload)[-1] = seen_route_target_tls ? INT64_MIN + 1 : 1;
+    return payload;
+}
+
+void seen_value_retain(void* payload) {
+    if (!payload) return;
+    int64_t* count = (int64_t*)payload - 1;
+    int64_t current = __atomic_load_n(count, __ATOMIC_RELAXED);
+    if (current == INT64_MIN || current == INT64_MIN + 1) return;
+    if (current <= 0 || current == INT64_MAX) {
+        fprintf(stderr, "immutable value reference count is invalid\n");
+        abort();
+    }
+    int64_t previous = __atomic_fetch_add(count, 1, __ATOMIC_RELAXED);
+    if (previous <= 0 || previous == INT64_MAX) {
+        fprintf(stderr, "immutable value reference count overflow\n");
+        abort();
+    }
+}
+
+/* True only for the last heap reference: generated code then destroys the
+ * fields before releasing the allocation with seen_value_free. As for String,
+ * count 1 is the uncontended fast path and needs no atomic decrement. */
+bool seen_value_release(void* payload) {
+    if (!payload) return false;
+    int64_t* count = (int64_t*)payload - 1;
+    int64_t current = __atomic_load_n(count, __ATOMIC_ACQUIRE);
+    if (current == INT64_MIN || current == INT64_MIN + 1) return false;
+    if (current <= 0) {
+        fprintf(stderr, "immutable value reference count is invalid\n");
+        abort();
+    }
+    if (current == 1) { *count = 0; return true; }
+    return __atomic_fetch_sub(count, 1, __ATOMIC_ACQ_REL) == 1;
+}
+
+void seen_value_free(void* payload, int64_t bytes, int64_t alignment) {
+    if (!payload) return;
+    if (alignment < 8) alignment = 8;
+    void* raw = (char*)payload - alignment;
+    if (seen_route_owner(raw)) return;
+    int64_t total = (bytes + alignment + alignment - 1) & ~(alignment - 1);
+    if (alignment <= 16) seen_pool_free(raw, total);
+    else seen_aligned_buffer_free(raw, total, alignment);
+}
+
+
 static void seen_oom_abort(const char* context, int64_t size) {
     if (!context) context = "allocation";
     fprintf(stderr,

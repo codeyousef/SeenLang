@@ -413,6 +413,12 @@ void seen_arr_clear(SeenArray* arr);
 
 // Relocation primitives: insert/remove shift elements by memmove; truncate
 // forgets the tail; drop_range drops a tail in automatic-drop programs.
+// Reference-counted immutable value object payloads.
+void* seen_value_alloc(int64_t bytes, int64_t alignment);
+void seen_value_retain(void* payload);
+bool seen_value_release(void* payload);
+void seen_value_free(void* payload, int64_t bytes, int64_t alignment);
+
 void seen_arr_insert_from(SeenArray* arr, int64_t idx, const void* value, int64_t size);
 void seen_arr_remove_into(SeenArray* arr, int64_t idx, void* out, int64_t size);
 void seen_arr_insert_i64(SeenArray* arr, int64_t idx, int64_t val);
