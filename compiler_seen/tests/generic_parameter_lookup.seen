@@ -1,4 +1,4 @@
-import parser.real_parser.{FunctionNode, AnnotationNode}
+import parser.real_parser.{FunctionNode, AnnotationNode, ItemNode}
 import bootstrap.frontend.{run_frontend_declarations}
 import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, registerGenericAggregateDeclarationImpl, genericAggregateClassParameterNameImpl, recordGenericFunctionItemDemandImpl, genericAggregateRegistryImpl, setGenericAggregateTrustedStdlibRootImpl, rewriteGenericAggregateSpellingImpl, genericAggregateTypedResultNameImpl, genericAggregateTypedResultSourceImpl, genericAggregateTypedResultArgumentImpl, discoverTypedResultPropagationImpl, genericAggregateIsTrustedResultImpl}
 import typechecker.local_types.{resolveLocalTypes, rewriteLocalFunctionItems}
@@ -19,10 +19,15 @@ fun callbackDemandSchema() r: Bool {
         demand.declaration != "copied" { return false }
     if demand.arguments.length() != 1 or demand.arguments[0].base != "Int" { return false }
     if demand.instantiated or demand.itemReady { return false }
-    demand.item.name = "owned-item"
+    if demand.ownedItems.length() != 0 { return false }
+    let ownedItem = ItemNode.new()
+    ownedItem.name = "owned-item"
+    demand.ownedItems.push(ownedItem)
     demand.instantiated = true
     demand.itemReady = true
-    return demand.item.name == "owned-item" and demand.instantiated and demand.itemReady
+    let movedItem = demand.ownedItems.pop()
+    return movedItem.name == "owned-item" and demand.ownedItems.length() == 0 and
+        demand.instantiated and demand.itemReady
 }
 
 // Two uses on one line must retain distinct identities. Replay validates

@@ -975,7 +975,7 @@ class GenericFunctionItemDemand {
     var file: String
     var declaration: String
     var arguments: Array<TypeRef>
-    var item: ItemNode
+    var ownedItems: Array<ItemNode>
     var instantiated: Bool
     var itemReady: Bool
 }
@@ -1008,7 +1008,7 @@ fun recordGenericFunctionItemDemandImpl(key: String, name: String,
     arguments: Array<TypeRef>) r: GenericFunctionItemDemand {
     return GenericFunctionItemDemand{key: key, name: name, owner: owner,
         file: file, declaration: declaration, arguments: arguments,
-        item: ItemNode.new(), instantiated: false, itemReady: false}
+        ownedItems: Array<ItemNode>(), instantiated: false, itemReady: false}
 }
 
 // Most modules contain no generic function items. Scan names before doing
@@ -1298,12 +1298,12 @@ fun appendGenericFunctionItemsImpl(program: ProgramNode, moduleName: String) r: 
     while i < g_genericFunctionItemDemands.length() {
         let demand = genericFunctionItemDemandAtImpl(i)
         if demand.owner == moduleName {
-            if not demand.instantiated or not demand.itemReady {
+            if not demand.instantiated or not demand.itemReady or demand.ownedItems.length() != 1 {
                 rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] concrete callback definition unavailable: " + demand.key)
             }
             // Each output AST gets a real owner. Later output phases reparse
             // the template instead of sharing/dropping this stored Item twice.
-            program.items.push(ownershipTake(demand.item))
+            program.items.push(demand.ownedItems.pop())
             demand.itemReady = false
         }
         i = i + 1
