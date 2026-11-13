@@ -5,7 +5,7 @@
 import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode, AnnotationNode, genericParameterCount, genericParameterNameAt, genericParameterModifierAt}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticCanonicalDeclaration, semanticBuiltinGenericArity, semanticIsBuiltinType, semanticIsSimdBuiltinType}
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute}
-import typechecker.lexical_semantic.{registerSemanticImports}
+import typechecker.lexical_semantic.{registerSemanticImports, semanticClassDeclarationKind, semanticLifecycleTypeNodeSpelling}
 import codegen.ir_module_function_identity.{moduleFunctionNamespaceImpl, moduleSourceDeclarationOwnerImpl, g_moduleFunctionOwner}
 import process.process.{processExit}
 
@@ -131,7 +131,8 @@ fun genericAggregateClassParameterNameImpl(declaration: String, index: Int,
         var c = 0
         while c < g_genericAggregateRegistry.names.length() {
             if g_genericAggregateRegistry.names[c] == declaration and
-                g_genericAggregateRegistry.kinds[c] == "Class" {
+                (g_genericAggregateRegistry.kinds[c] == "Class" or
+                    g_genericAggregateRegistry.kinds[c] == "Struct") {
                 if candidate >= 0 { return "" }
                 candidate = c
             }
@@ -140,7 +141,8 @@ fun genericAggregateClassParameterNameImpl(declaration: String, index: Int,
         declarationIndex = candidate
     }
     if declarationIndex < 0 or
-        g_genericAggregateRegistry.kinds[declarationIndex] != "Class" {
+        (g_genericAggregateRegistry.kinds[declarationIndex] != "Class" and
+            g_genericAggregateRegistry.kinds[declarationIndex] != "Struct") {
         return ""
     }
     let owner = g_genericAggregateRegistry.canonicalNames[declarationIndex]
@@ -288,7 +290,7 @@ fun registerGenericAggregateDeclarationImpl(program: ProgramNode,
         var decorators = Array<AnnotationNode>()
         if item.itemType == "Class" {
             name = item.classNode.name
-            kind = "Class"
+            kind = semanticClassDeclarationKind(item.classNode)
             decorators = item.classNode.decorators
             if item.classNode.hasDecorator("type_alias") and
                 not item.classNode.hasDecorator("distinct") { kind = "Alias" }
@@ -307,6 +309,30 @@ fun registerGenericAggregateDeclarationImpl(program: ProgramNode,
             if item.itemType == "Class" {
                 g_genericAggregateClassDefinitions.push(item.classNode)
                 g_genericAggregateClassOwners.push(canonical)
+                if item.classNode.parentName != "" {
+                    g_genericAggregateRegistry.registerLifecycleField(canonical,
+                        moduleName, "@parent", item.classNode.parentName, file,
+                        item.line, item.column)
+                }
+                var fieldIndex = 0
+                while fieldIndex < item.classNode.fields.length() {
+                    let field = item.classNode.fields[fieldIndex]
+                    if not field.name.startsWith("@type_alias:") {
+                        g_genericAggregateRegistry.registerLifecycleField(canonical,
+                            moduleName, field.name,
+                            semanticLifecycleTypeNodeSpelling(field.paramType),
+                            file, field.line, field.column)
+                    }
+                    fieldIndex = fieldIndex + 1
+                }
+                var methodIndex = 0
+                while methodIndex < item.classNode.methods.length() {
+                    if item.classNode.methods[methodIndex].name == "drop" {
+                        g_genericAggregateRegistry.registerDecorator(canonical,
+                            "value_ineligible", Array<String>())
+                    }
+                    methodIndex = methodIndex + 1
+                }
             } else if kind == "Function" {
                 g_genericAggregateFunctions.push(GenericAggregateFunctionDefinition{
                     owner: canonical, moduleName: moduleName,
