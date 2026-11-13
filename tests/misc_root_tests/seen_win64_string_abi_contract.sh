@@ -51,11 +51,11 @@ for name, keyword, result, arity, sret in [
             expected = 'ptr' if sret else 'i64'
             assert parts[1].startswith(expected), line
 methods = (root / 'class_methods.ll').read_text()
-for name, result, arity, sret in [
-    ('Label_text', 'void', 3, True),
-    ('Label_make', 'void', 2, True),
-    ('"win64_probe::Label.__seen_static_constant_TITLE"', 'void', 1, True),
-    ('seen_method_probe', 'i64', 2, False),
+for name, result, parameter_kinds, sret in [
+    ('Label_text', 'void', ('ptr', 'ptr', 'ptr'), True),
+    ('Label_make', 'void', ('ptr', 'ptr'), True),
+    ('"win64_probe::Label.__seen_static_constant_TITLE"', 'void', ('ptr',), True),
+    ('seen_method_probe', 'i64', ('i64', 'ptr'), False),
 ]:
     for text in (methods, oracle):
         line = next(line for line in text.splitlines()
@@ -63,9 +63,12 @@ for name, result, arity, sret in [
         prefix, params = line.split('@' + name + '(', 1)
         assert re.search(r'\b' + result + r'\s*$', prefix), line
         parts = [part.strip() for part in params[:params.rfind(')')].split(',')]
-        assert len(parts) == arity, line
+        assert len(parts) == len(parameter_kinds), line
         assert ('sret(' in parts[0]) == sret, line
-        assert all(part.startswith('ptr') for part in parts), line
+        # Explicit class arguments are word handles; the implicit method
+        # receiver, String argument copies and hidden sret remain pointers.
+        assert all(re.match(r'\b' + kind + r'\b', part)
+                   for kind, part in zip(parameter_kinds, parts)), line
 # A public sret wrapper must forward the aggregate result from each unchanged
 # Seen body into the hidden result pointer. Quoted canonical symbols must be
 # rewritten at the definition, its wrapper call, and ordinary call sites.

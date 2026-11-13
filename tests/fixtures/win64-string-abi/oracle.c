@@ -21,8 +21,10 @@ SeenString constant_title(void) {
     SeenString value = {8, "constant"};
     return value;
 }
-long long seen_method_probe(void *owner, SeenString value) {
-    SeenString first = Label_text(owner, value);
+/* An explicit Seen class parameter is a managed word handle. Only the
+   implicit method receiver uses a pointer in the native method signature. */
+long long seen_method_probe(long long owner, SeenString value) {
+    SeenString first = Label_text((void *)owner, value);
     SeenString second = Label_make(first);
     return second.length + constant_title().length;
 }
