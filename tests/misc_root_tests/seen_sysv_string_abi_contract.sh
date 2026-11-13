@@ -26,6 +26,7 @@ WORK_DIR="$(mktemp -d "$SEEN_ARTIFACT_ROOT/sysv-abi.XXXXXX")"
 FIXTURES="$ROOT_DIR/tests/fixtures/sysv-string-abi"
 trap 'status=$?; [ $status -eq 0 ] && rm -rf -- "$WORK_DIR" || echo "Preserved: $WORK_DIR" >&2; exit $status' EXIT
 fail() { echo "FAIL: System V String ABI contract: $*" >&2; exit 1; }
+[ -s "$FIXTURES/module.ll" ] || fail "the LLVM input fixture is missing or empty"
 
 bash "$ATTESTED_SEEN" "$COMPILER" compile \
     "$ROOT_DIR/compiler_seen/tests/sysv_string_abi.seen" "$WORK_DIR/lower" \
@@ -57,8 +58,12 @@ for variant in plain lowered; do
         awk '/<main>:/,/^$/' | grep -cE 'call|jmp.*<seen_' \
         >"$WORK_DIR/$variant.calls" || true
 done
-cmp -s "$WORK_DIR/plain.status" "$WORK_DIR/lowered.status" ||
-    fail "the lowered program computes a different result"
+[ "$(cat "$WORK_DIR/plain.status")" = 0 ] ||
+    fail "the plain program disagrees with the independent expected value"
+[ "$(cat "$WORK_DIR/lowered.status")" = 0 ] ||
+    fail "the lowered program disagrees with the independent expected value"
+[ "$(cat "$WORK_DIR/plain.calls")" = 2 ] ||
+    fail "the plain program does not retain the two runtime String calls"
 [ "$(cat "$WORK_DIR/lowered.calls")" = 0 ] ||
     fail "runtime String calls were not inlined after ThinLTO"
 # AArch64 (Linux and Apple): clang's [2 x i64] form. Checked at the IR level
