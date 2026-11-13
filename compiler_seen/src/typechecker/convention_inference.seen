@@ -90,7 +90,7 @@ import typechecker.borrow_checker.{bcTypeBase, bcElementType}
 import typechecker.borrow_checker.{bcBindingType, bcCollectNames}
 import typechecker.borrow_checker.{bcExpressionIsPlaceKind, bcNamePlace}
 import typechecker.borrow_checker.{bcFlagParameter, bcFlagInitialised}
-import typechecker.borrow_checker.{bcFlagReceiver, bcFlagLoopVariable, bcFlagTypedReceiver}
+import typechecker.borrow_checker.{bcFlagReceiver, bcFlagLoopVariable, bcFlagTypedReceiver, bcDeclaredNullableHasHeader}
 import typechecker.borrow_checker.{bcDisplay}
 import typechecker.borrow_checker.{bcFindFunction}
 import str.string.{StringBuilder}
@@ -1794,13 +1794,19 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
             "the receiver")
         w.receiverToken = bc.bTokens[receiver]
         if typedReceiver { bc.hasReceiver = true }
+        var receiverHeader = false
+        if typedReceiver {
+            receiverHeader = bcDeclaredNullableHasHeader(bc,
+                bc.bDeclaredTypes[receiver], function.params[0].paramType.isNullable)
+        }
         if functionReceiverConvention(function) == "" and
-            (bcTypeCopy(bc, receiverType) != 1 or ownershipValueNeedsCount(
+            (receiverHeader or bcTypeCopy(bc, receiverType) != 1 or ownershipValueNeedsCount(
                 bc.registry, w.functionCanonical, receiverType, 0)) {
             w.slotIndices.push(-1)
             w.slotDemands.push(0)
             w.slotReasons.push("")
-            w.slotValues.push(cwSlotValueKind(w, receiverType))
+            if receiverHeader { w.slotValues.push(0) }
+            else { w.slotValues.push(cwSlotValueKind(w, receiverType)) }
             w.dTokens.push(bc.bTokens[receiver])
             w.dSlots.push(w.slotIndices.length() - 1)
             w.dWhole.push(1)
@@ -1821,13 +1827,16 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
                 "parameter " + parameter.name)
             // Trivial Copy parameters need no ownership slot. Resource-bearing
             // Values retain a slot so explicit free can demand an owned count.
+            let parameterHeader = bcDeclaredNullableHasHeader(bc,
+                bc.bDeclaredTypes[binding], parameter.paramType.isNullable)
             if parameterConvention(parameter) == "" and
-                (bcTypeCopy(bc, typeName) != 1 or ownershipValueNeedsCount(
+                (parameterHeader or bcTypeCopy(bc, typeName) != 1 or ownershipValueNeedsCount(
                     bc.registry, w.functionCanonical, typeName, 0)) {
                 w.slotIndices.push(i)
                 w.slotDemands.push(0)
                 w.slotReasons.push("")
-                w.slotValues.push(cwSlotValueKind(w, typeName))
+                if parameterHeader { w.slotValues.push(0) }
+                else { w.slotValues.push(cwSlotValueKind(w, typeName)) }
                 w.dTokens.push(bc.bTokens[binding])
                 w.dSlots.push(w.slotIndices.length() - 1)
                 w.dWhole.push(1)

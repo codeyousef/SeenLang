@@ -1,21 +1,31 @@
 import bootstrap.frontend.{run_frontend}
 import parser.real_parser.{ParserExpressionNode}
-import typechecker.borrow_checker.{BorrowCheck, bcResolveMethod, bcResolveCall, bcDeclare, bcOwnsNullableViewHeader, bcFlagOwnedNullableHeader, bcFlagTypedReceiver, bcFlagParameter}
-import typechecker.local_types.{LocalTypeTable}
+import typechecker.borrow_checker.{BorrowCheck, bcResolveMethod, bcResolveCall, bcDeclare, bcOwnsNullableViewHeader, bcFlagOwnedNullableHeader, bcFlagTypedReceiver, bcFlagParameter, bcDeclaredNullableHasHeader}
+import typechecker.local_types.{LocalTypeTable, resolveLocalTypes}
+import typechecker.convention_inference.{conventionSummaryOfModule, solveConventions}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 import typechecker.lexical_semantic.{collectLexicalSemanticModule}
 import typechecker.ownership_rules.{conventionTableClear, conventionTableSet,
-    conventionTableText, conventionTableLoad, functionResultHasBorrowedNullablePayload,
+    conventionTableText, conventionTableLoad, conventionTableWord, functionResultHasBorrowedNullablePayload,
     ownershipNullableHeaderType, ownershipIsNullableConstructor, ownershipNativeNullableLookup, ownershipNativeNullableLookupIn, ownershipConsumingNullablePayload}
 
 fun canonicalWrapperQueryPayloadTypes() r: Bool {
     conventionTableClear()
     let registry = SemanticDeclarationRegistry.new()
-    let option = run_frontend("class Option<T> { var value: T; fun unwrap() r: T { return this.value } fun intoSome() r: T { this.free(); abort(\"intrinsic\") } }", "seen_std/src/core/option.seen")
+    let option = run_frontend("class Option<T> { var value: T; fun unwrap() r: T { return this.value } fun intoSome() r: T { this.free(); abort(\"intrinsic\") } } fun extract(value: Int?) r: Int { return value.intoSome() }", "seen_std/src/core/option.seen")
     if not option.success { return false }
     let optionDeclarations = collectLexicalSemanticModule(option.program,
         "seen_std.src.core.option", "seen_std/src/core/option.seen", registry)
     if optionDeclarations.diagnostics.length() != 0 { return false }
+    let optionTypes = resolveLocalTypes(option.program,
+        "seen_std.src.core.option", "seen_std/src/core/option.seen", registry)
+    let summaries = Array<String>()
+    summaries.push(conventionSummaryOfModule(option.program,
+        "seen_std.src.core.option", registry, optionTypes))
+    solveConventions(summaries)
+    if conventionTableWord("seen_std.src.core.option::extract", 0) != "own" {
+        return false
+    }
     let result = run_frontend("class Result<T,E> { fun unwrap() r: T { abort(\"unused\") } fun unwrapErr() r: E { abort(\"unused\") } }", "seen_std/src/core/result.seen")
     if not result.success { return false }
     let resultDeclarations = collectLexicalSemanticModule(result.program,
@@ -31,6 +41,15 @@ fun canonicalWrapperQueryPayloadTypes() r: Bool {
     let custom = bcResolveMethod(checker, "consumer::Option<Int64>",
         "unwrap", 0, "custom.unwrap")
     if custom.returnType != "Bool" { return false }
+    if not bcDeclaredNullableHasHeader(checker,
+        "seen_std.src.core.option::Option<Int64>", false) or
+        not bcDeclaredNullableHasHeader(checker,
+            "seen_std.src.core.option::Option<Link<Int>>", false) or
+        bcDeclaredNullableHasHeader(checker, "Link<Int>?", true) or
+        bcDeclaredNullableHasHeader(checker, "Option<Link<Int>>", true) or
+        bcDeclaredNullableHasHeader(checker, "consumer::Option<Int64>", false) {
+        return false
+    }
     if ownershipConsumingNullablePayload(registry, "consumer",
         "seen_std.src.core.option::Option<Int64>", "intoSome") != "Int64" or
         ownershipConsumingNullablePayload(registry, "consumer", "Link<Int>?", "intoSome") != "Link<Int>" or

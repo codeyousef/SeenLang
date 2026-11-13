@@ -1258,6 +1258,21 @@ fun bcDeclaredFieldIdentity(bc: BorrowCheck, receiverIdentity: String,
     return ""
 }
 
+// Header ownership is independent of whether the extracted payload is
+// Copy. Only genuine nullable Link syntax is a direct Copy handle.
+fun bcDeclaredNullableHasHeader(bc: BorrowCheck, identity: String,
+    nullableSyntax: Bool) r: Bool {
+    if ownershipConsumingNullablePayload(bc.registry, bc.moduleName,
+        identity, "intoSome") == "" { return false }
+    let reference = parseTypeRef(identity, 0, 0, "")
+    if not reference.valid { return false }
+    if reference.nullable and reference.base == "Link" { return false }
+    if nullableSyntax and reference.arguments.length() == 1 and
+        (reference.base == "Option" or reference.base == "Optional") and
+        reference.arguments[0].base == "Link" { return false }
+    return true
+}
+
 fun bcDeclaredExpressionIdentity(bc: BorrowCheck,
     expression: ParserExpressionNode, depth: Int) r: String {
     if depth >= 64 { return "" }
@@ -6948,11 +6963,18 @@ fun bcCheckFunction(bc: BorrowCheck, function: FunctionNode,
                 parameter.paramType.isNullable)
             bc.currentLine = parameter.line
             bc.currentColumn = parameter.column
-            bcDeclare(bc, parameter.name,
+            let binding = bcDeclare(bc, parameter.name,
                 bcParameterKind(bc, convention, typeName),
                 parameter.isMutable or convention == "own", typeName,
                 livenessParameterId(bc.liveness, parameter.name), bcFlagParameter() + bcFlagInitialised(),
                 "parameter " + parameter.name)
+            if bcDeclaredNullableHasHeader(bc, bc.bDeclaredTypes[binding],
+                parameter.paramType.isNullable) {
+                var headerKind = 2
+                if convention == "own" { headerKind = 1 }
+                if convention == "ref" { headerKind = 3 }
+                bc.bKinds[binding] = headerKind
+            }
         }
         i = i + 1
     }
