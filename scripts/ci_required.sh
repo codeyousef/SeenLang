@@ -201,6 +201,7 @@ bash -n \
     tests/misc_root_tests/seen_sysv_string_abi_contract.sh \
     tests/misc_root_tests/seen_win64_string_abi_contract.sh \
     tests/misc_root_tests/seen_native_map_fallibility.sh \
+    tests/misc_root_tests/seen_unsupported_throw_diagnostic.sh \
     tests/misc_root_tests/seen_native_result_string_release.sh \
     tests/misc_root_tests/seen_native_vec_drain.sh \
     tests/misc_root_tests/seen_native_array_relocation.sh \

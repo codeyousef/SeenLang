@@ -711,14 +711,10 @@ outside, or call `setMemoryLimitBytes(bytes)` inside a program.
 
 ### try / catch
 
-```seen
-try {
-    let result = riskyOperation()
-    println("Success: {result}")
-} catch e {
-    println("Error: {e}")
-}
-```
+Typed exception lowering is incomplete. The compiler reports
+`E_THROW_UNSUPPORTED` for `throw` instead of silently omitting the statement.
+Use `Result`, `Err`, and `?` for checked error propagation. Parsed `try` / `catch`
+blocks do not provide exception propagation across function calls.
 
 ## String Interpolation
 
