@@ -1,5 +1,5 @@
 import typechecker.ownership_rules.{ownershipNullableHeaderTypeFor, ownershipNullableHeaderPayload}
-import codegen.ir_option_aggregate.{emitOptionIntoSomeImpl, emitOptionBorrowedHeaderSnapshotImpl}
+import codegen.ir_option_aggregate.{emitOptionIntoSomeImpl, emitOptionBorrowedHeaderSnapshotImpl, emitOptionBorrowedPayloadHeaderImpl}
 import codegen.ir_drop_glue.{dropBindInlineDestructorRows, dropInlineDestructorSymbol, dropAppendInlineOwnerGlue, dropBindOwnedInlineLayouts, emitDropSlotWithRegBox}
 import codegen.ir_stmt_decl.{buildForInPrivateSlotNameImpl, resolveForInPrivateSlotNameImpl}
 import codegen.ir_drop_glue.{dropRegisterDrainPrefix, dropDrainPrefixSlot, emitDropDrainedInlineSlot}
@@ -62,6 +62,23 @@ fun optionExtractionStorageIR() r: Bool {
         not boxText.contains("getelementptr { i8, %AlignedPayload }") or
         not boxText.contains("call void @seen_inline_storage_free") or
         not boxText.contains("store i1 false") { return false }
+    let payloadView = StringBuilder.new()
+    emitOptionBorrowedPayloadHeaderImpl(payloadView, registers, "%borrowedArray",
+        "Array<Int>", "ptr", 0, false, false)
+    let payloadViewText = payloadView.toString()
+    if not payloadViewText.contains("ptrtoint ptr %borrowedArray to i64") or
+        not payloadViewText.contains("@seen_pool_alloc(i64 24)") or
+        payloadViewText.contains("@__seen_str_retain") or
+        payloadViewText.contains("store ptr null, ptr %borrowedArray") { return false }
+    let inlineView = StringBuilder.new()
+    emitOptionBorrowedPayloadHeaderImpl(inlineView, registers, "%borrowedDataAddress",
+        "WidePayload", "%WidePayload", 64, true, true)
+    let inlineViewText = inlineView.toString()
+    if not inlineViewText.contains("load %WidePayload, ptr %borrowedDataAddress") or
+        not inlineViewText.contains("@seen_inline_storage_alloc") or
+        not inlineViewText.contains("store %WidePayload") or
+        inlineViewText.contains("__value_fields_retain") or
+        inlineViewText.contains("@seen_inline_storage_free") { return false }
     let snapshot = StringBuilder.new()
     let snapshotValue = emitOptionBorrowedHeaderSnapshotImpl(snapshot,
         registers, "%sourceHeader", "%WidePayload", 64, true)

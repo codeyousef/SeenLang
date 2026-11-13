@@ -167,6 +167,38 @@ fun emitOptionIntoSomeImpl(output: StringBuilder, regBox: Array<Int>,
     return value
 }
 
+// Construct a private header around a borrowed resource payload. Unlike
+// an owning sink, this operation acquires no member or String counts.
+// Scalars use the ordinary independent-copy constructor instead.
+fun emitOptionBorrowedPayloadHeaderImpl(output: StringBuilder,
+    regBox: Array<Int>, value: String, payloadSeenType: String,
+    payloadLlvmType: String, payloadBytes: Int, boxedPayload: Bool,
+    literalAddress: Bool) r: String {
+    if boxedPayload {
+        var payload = value
+        if literalAddress {
+            payload = getNextRegFn(regBox)
+            output.append("  " + payload + " = load " + payloadLlvmType +
+                ", ptr " + value + "\n")
+        }
+        // Always materialize a private box: a borrowed literal/field
+        // address is not storage this new header may release.
+        return emitOptionAggregateConstructorImpl(output, regBox, payload,
+            payloadLlvmType, payloadBytes, false)
+    }
+    if payloadLlvmType != "i64" and payloadLlvmType != "ptr" and
+        payloadLlvmType != "%SeenString" {
+        abort("error[E_OPTION_LAYOUT]: borrowed nullable payload has no resource layout")
+        return "0"
+    }
+    var payload = value
+    if payloadLlvmType == "ptr" {
+        payload = getNextRegFn(regBox)
+        output.append("  " + payload + " = ptrtoint ptr " + value + " to i64\n")
+    }
+    return emitSomeConstructorImpl(output, regBox, payload, payloadSeenType, 0)
+}
+
 // Snapshot an existing nullable header as a new borrowed-payload view.
 // The source must be an actual header (never the raw nullable Link word).
 // Header bytes are copied without retaining payload resources. Inline Data
