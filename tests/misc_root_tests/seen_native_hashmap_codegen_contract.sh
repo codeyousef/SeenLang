@@ -19,6 +19,8 @@ export SEEN_COMPILER_SOURCE_ROOT="$ROOT" SEEN_DATA_PATH="$ROOT/languages"
 export SEEN_INTERNAL_UNMIGRATED_TESTS=0
 source "$ROOT/scripts/compiled_fixture_support.sh"
 for profile in fast release undefined address; do
+    compile_case "$profile" nominal "$ROOT/tests/fixtures/value-count-inference/nominal_native_name.seen"
+    grep -Fxq 'PASS: nominal same-name collection keeps typed source ABI' "$TMP_DIR/nominal-$profile.log"
     compile_case "$profile" map "$ROOT/tests/fixtures/native-hashmap-ownership/main.seen"
     for suffix in '' _str _str_str _int_str; do
         rg -q "call i1 @HashMap_insert${suffix}\\(" "$TMP_DIR/map-$profile-ir"
@@ -44,4 +46,13 @@ for profile in fast release undefined address; do
     grep -Fxq 'PASS: native HashMap String and owned value lifecycle' \
         "$TMP_DIR/map-$profile.log"
 done
+status=0
+run_compiler compile "$ROOT/tests/fixtures/native-hashmap-ownership/forged_header.seen" \
+    "$TMP_DIR/forged-header" --fast --no-cache --frozen \
+    >"$TMP_DIR/forged-header.log" 2>&1 || status=$?
+case "$status" in
+    0) echo 'FAIL: raw HashMap header construction accepted' >&2; exit 1 ;;
+    1) grep -Fq 'error[E_NATIVE_COLLECTION_CONSTRUCTION]' "$TMP_DIR/forged-header.log" ;;
+    *) exit "$status" ;;
+esac
 echo 'PASS: native HashMap ownership in fast/release/UBSan/ASan'

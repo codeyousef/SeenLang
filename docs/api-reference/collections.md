@@ -89,12 +89,12 @@ exhausted.
 
 ## HashMap\<K, V\>
 
-Robin-hood hashing hash map. Iteration order is non-deterministic.
-
-Generic keys in the source fallback hash through their stable string form, so
-supported primitive and string keys no longer collapse into a single bucket.
-For string-heavy workloads, `StringHashMap<V>` still avoids generic conversion
-overhead and uses byte-wise hashing directly.
+Open-addressed hash map with backward-shift deletion. Iteration order is
+non-deterministic. The native implementation hashes word keys directly and
+String keys by their bytes; it never converts a key to text to hash it.
+The source declaration mirrors the native 48-byte header and does not provide
+an alternate bucket representation. Construct maps through their factories;
+raw header literals cannot establish buffer ownership.
 
 ```seen
 import collections.hash_map
@@ -118,7 +118,7 @@ let map = HashMap<String, Int>.withCapacity(100)
 | `getUnchecked(key: K)` | `V` | Direct lookup for hot paths after `containsKey`; missing keys are caller error |
 | `remove(key: K)` | `Option<V>` | Remove by key |
 | `removeOrDefault(key: K, defaultValue: V)` | `V` | Remove without allocating an `Option` result |
-| `keys()` / `values()` | `Vec<K>` / `Vec<V>` | Snapshot of keys or values |
+| `keys()` / `values()` | `Array<K>` / `Array<V>` | Copy snapshot of keys or values (requires Copy elements) |
 | `len()` / `size()` | `Int` | Number of entries |
 | `isEmpty()` | `Bool` | Check empty |
 | `clear()` | `Void` | Remove all entries |
