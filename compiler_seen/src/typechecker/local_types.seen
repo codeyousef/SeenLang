@@ -47,6 +47,7 @@ class LocalFunctionItem {
     var expressionOrdinal: Int
     var sourceSpelling: String
     var isCall: Bool
+    var forceSpecialization: Bool
     var canonical: String
     var arguments: Array<TypeRef>
 }
@@ -2398,7 +2399,7 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
         }
         i = i + 1
     }
-    if resolver.expectedType != "" and registry.hasDecorator(env.functionOwner, "seen_concrete_callback") {
+    if resolver.expectedType != "" {
         let formalResult = parseTypeRef(registry.callableReturnTypeName(index), 0, 0, "")
         if formalResult.valid and formalResult.isOpen(names) and
             localResolveTypeRef(env, formalResult, registry.modules[index], canonical, classOwner) {
@@ -2453,8 +2454,8 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
         }
         i = i + 1
     }
-    if expression.kind == "Call" and registry.kinds[index] == "Function" and
-        registry.hasDecorator(env.functionOwner, "seen_concrete_callback") {
+    if expression.kind == "Call" and registry.kinds[index] == "Function" {
+        let forced = registry.hasDecorator(env.functionOwner, "seen_concrete_callback")
         let arguments = Array<TypeRef>()
         i = 0
         while i < names.length() {
@@ -2465,9 +2466,11 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
                 b = b + 1
             }
             if binding < 0 {
-                resolver.table.diagnostics.push(SemanticDiagnostic.new("E_GENERIC_AGGREGATE",
-                    "cannot infer concrete generic call inside callback '" + canonical + "'",
-                    env.file, line, column))
+                if forced {
+                    resolver.table.diagnostics.push(SemanticDiagnostic.new("E_GENERIC_AGGREGATE",
+                        "cannot infer concrete generic call inside callback '" + canonical + "'",
+                        env.file, line, column))
+                }
                 return
             }
             let emptyNames = Array<String>()
@@ -2476,7 +2479,7 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
             i = i + 1
         }
         resolver.table.functionItems.push(LocalFunctionItem{
-            expressionOrdinal: resolver.expressionOrdinal, sourceSpelling: localFunctionItemSourceSpelling(expression), isCall: true, canonical: canonical, arguments: arguments})
+            expressionOrdinal: resolver.expressionOrdinal, sourceSpelling: localFunctionItemSourceSpelling(expression), isCall: true, forceSpecialization: forced, canonical: canonical, arguments: arguments})
     }
 }
 
@@ -2563,7 +2566,7 @@ fun localCheckFunctionItem(resolver: LocalTypeResolver, declaration: Int,
         i = i + 1
     }
     resolver.table.functionItems.push(LocalFunctionItem{
-        expressionOrdinal: resolver.expressionOrdinal, sourceSpelling: localFunctionItemSourceSpelling(expression), isCall: false, canonical: canonical, arguments: arguments})
+        expressionOrdinal: resolver.expressionOrdinal, sourceSpelling: localFunctionItemSourceSpelling(expression), isCall: false, forceSpecialization: true, canonical: canonical, arguments: arguments})
 }
 
 fun localWalkExpected(resolver: LocalTypeResolver, expression: ParserExpressionNode,

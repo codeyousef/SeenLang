@@ -1,5 +1,5 @@
 import bootstrap.frontend.{run_frontend_declarations}
-import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, registerGenericAggregateDeclarationImpl, genericAggregateClassParameterNameImpl, recordGenericFunctionItemDemandImpl, genericAggregateRegistryImpl}
+import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, registerGenericAggregateDeclarationImpl, genericAggregateClassParameterNameImpl, recordGenericFunctionItemDemandImpl, genericAggregateRegistryImpl, setGenericAggregateTrustedStdlibRootImpl, rewriteGenericAggregateSpellingImpl, genericAggregateTypedResultNameImpl, genericAggregateTypedResultSourceImpl, genericAggregateTypedResultArgumentImpl}
 import typechecker.local_types.{resolveLocalTypes, rewriteLocalFunctionItems}
 import typechecker.type_ref.{TypeRef, parseTypeRef}
 import typechecker.ownership_rules.{conventionTableClear, conventionTableSet, conventionTableWord}
@@ -76,9 +76,32 @@ fun callbackVisitReplay() r: Bool {
     return found
 }
 
+fun typedResultDemandIdentity() r: Bool {
+    resetGenericAggregateSpecializationImpl()
+    setGenericAggregateTrustedStdlibRootImpl("/trusted")
+    let core = run_frontend_declarations("class Result<T, E> { var isOk: Bool; var okStorage: Array<T>; var errStorage: Array<E> }", "compiler_seen/src/result_schema.seen")
+    let user = run_frontend_declarations("data Payload { let a: Int; let b: Int }\nclass Result<T, E> { var payload: T }", "compiler_seen/src/result_shadow.seen")
+    if not core.success or not user.success { return false }
+    registerGenericAggregateDeclarationImpl(core.program, "seen_std.src.core.result", "/trusted/core/result.seen")
+    registerGenericAggregateDeclarationImpl(user.program, "probe", "probe.seen")
+    rewriteGenericAggregateSpellingImpl("Result<probe::Payload,Int>", "seen_std.src.core.result", true)
+    let source = "seen_std.src.core.result::Result<probe::Payload,Int>"
+    let name = genericAggregateTypedResultNameImpl(source, "probe")
+    if name == "" or genericAggregateTypedResultSourceImpl(name, "probe") != source or
+        genericAggregateTypedResultArgumentImpl(name, "probe", 0) != "probe::Payload" or
+        genericAggregateTypedResultArgumentImpl(name, "probe", 1) != "Int" { return false }
+    rewriteGenericAggregateSpellingImpl("Result<Payload,Int>", "probe", true)
+    if genericAggregateTypedResultNameImpl("Result<Payload,Int>", "probe") != "" { return false }
+    if genericAggregateTypedResultArgumentImpl(name, "probe", 2) != "" { return false }
+    // Scalar Result keeps its ordinary runtime ABI and has no typed clone.
+    rewriteGenericAggregateSpellingImpl("Result<Int,Int>", "seen_std.src.core.result", true)
+    return genericAggregateTypedResultNameImpl("Result<Int,Int>", "seen_std.src.core.result") == ""
+}
+
 fun main() r: Int {
     if not callbackDemandSchema() { return 15 }
     if not callbackVisitReplay() { return 17 }
+    if not typedResultDemandIdentity() { return 18 }
     conventionTableClear()
     conventionTableSet("source::generic", -8, "global-only", "proved roots")
     conventionTableSet("source::generic", -7, ",T,", "layout")

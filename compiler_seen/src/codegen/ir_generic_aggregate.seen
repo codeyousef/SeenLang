@@ -342,6 +342,15 @@ fun genericAggregateResolveTypeImpl(typeRef: TypeRef, moduleName: String,
         p = p + 1
     }
     if openParameter { typeRef.identityBase = "generic:" + typeRef.base }
+    // Result is a builtin spelling, but a visible declaration still owns its
+    // identity. This distinguishes trusted core Result from a nominal shadow.
+    if not openParameter and typeRef.kind == "named" and typeRef.base == "Result" and
+        typeRef.identityBase == "" {
+        let declared = g_genericAggregateRegistry.lookupIndex(moduleName, typeRef.base)
+        if declared >= 0 and g_genericAggregateRegistry.kinds[declared] == "Class" {
+            typeRef.identityBase = g_genericAggregateRegistry.canonicalNames[declared]
+        }
+    }
     if typeRef.kind == "named" and not openParameter and
         not semanticIsBuiltinType(typeRef.base) and
         semanticBuiltinGenericArity(typeRef.base) < 0 {
@@ -439,6 +448,42 @@ fun genericAggregateValueTypeImpl(typeRef: TypeRef, moduleName: String,
     return g_genericAggregateRegistry.hasDecorator(owner, "data") or
         g_genericAggregateRegistry.hasDecorator(owner, "struct") or
         g_genericAggregateRegistry.hasDecorator(owner, "repr")
+}
+
+// A concrete ABI or ownership operation must see the actual type. Scalar,
+// enum and Link word values retain the erased ABI; aggregates, retained values
+// and types with actual drop behavior require a typed source body.
+fun genericAggregateSensitiveActualImpl(reference: TypeRef, moduleName: String,
+    depth: Int) r: Bool {
+    if depth > 128 {
+        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] specialization type nesting limit exceeded")
+    }
+    if genericAggregateValueTypeImpl(reference, moduleName, depth) { return true }
+    let identity = reference.canonicalIdentity()
+    let registry = genericAggregateRegistryImpl()
+    if registry.lifecycleIdentityPropertyState("", identity, "Value") == 1 or
+        registry.lifecycleIdentityPropertyState("", identity, "Drop") == 1 {
+        return true
+    }
+    var i = 0
+    while i < reference.arguments.length() {
+        if genericAggregateSensitiveActualImpl(reference.arguments[i], moduleName, depth + 1) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fun genericAggregateFunctionNeedsConcreteImpl(reference: TypeRef,
+    moduleName: String) r: Bool {
+    if not genericAggregateClosedTypeImpl(reference, 0) { return false }
+    var i = 0
+    while i < reference.arguments.length() {
+        if genericAggregateSensitiveActualImpl(reference.arguments[i], moduleName, 0) { return true }
+        i = i + 1
+    }
+    return false
 }
 
 // Compile-time authority for concrete Result storage. Only the actual
@@ -679,7 +724,7 @@ fun rewriteGenericAggregateRefImpl(typeRef: TypeRef, moduleName: String,
     var aggregateArgument = false
     var i = 0
     while i < typeRef.arguments.length() {
-        if genericAggregateValueTypeImpl(typeRef.arguments[i], moduleName, 0) {
+        if genericAggregateSensitiveActualImpl(typeRef.arguments[i], moduleName, 0) {
             aggregateArgument = true
         }
         i = i + 1
@@ -696,16 +741,26 @@ fun rewriteGenericAggregateRefImpl(typeRef: TypeRef, moduleName: String,
     let closed = genericAggregateClosedTypeImpl(typeRef, 0)
     let declarationIndex = g_genericAggregateRegistry.findCanonical(typeRef.identityBase)
     let trustedDefault = genericAggregateTrustedDefaultImpl(typeRef, moduleName)
+    let concreteFunction = genericAggregateFunctionNeedsConcreteImpl(typeRef, moduleName) and
+        declarationIndex >= 0 and g_genericAggregateRegistry.kinds[declarationIndex] == "Function" and
+        not trustedDefault
+    var runtimeFamily = genericAggregateRuntimeTypeImpl(typeRef.base)
+    if declarationIndex >= 0 and typeRef.base == "Result" {
+        if not genericAggregateTrustedResultDeclarationImpl(declarationIndex) or
+            (closed and genericAggregateFunctionNeedsConcreteImpl(typeRef, moduleName)) {
+            runtimeFamily = false
+        }
+    }
     var functionUse = -1
     if typeRef.kind == "named" and aggregateArgument and declarationIndex >= 0 and
-        not genericAggregateRuntimeTypeImpl(typeRef.base) and not trustedDefault {
+        not runtimeFamily and not trustedDefault and not concreteFunction {
         if g_genericAggregateRegistry.kinds[declarationIndex] == "Function" {
             functionUse = recordGenericAggregateFunctionUseImpl(typeRef, moduleName)
         }
     }
     if typeRef.kind != "named" or typeRef.arguments.length() == 0 or
         not aggregateArgument or
-        genericAggregateRuntimeTypeImpl(typeRef.base) {
+        runtimeFamily {
         rewriteGenericAggregateArgumentsImpl(typeRef, moduleName, discover, depth)
         return
     }
@@ -723,6 +778,20 @@ fun rewriteGenericAggregateRefImpl(typeRef: TypeRef, moduleName: String,
     if g_genericAggregateRegistry.kinds[index] == "Function" {
         rewriteGenericAggregateArgumentsImpl(typeRef, moduleName, discover, depth)
         if trustedDefault { return }
+        if concreteFunction {
+            if not discover {
+                var found = false
+                var demandIndex = 0
+                while demandIndex < g_genericFunctionItemDemands.length() {
+                    if g_genericFunctionItemDemands[demandIndex].key == key { found = true }
+                    demandIndex = demandIndex + 1
+                }
+                if not found {
+                    rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] concrete generic call demand was not prepared: " + key)
+                }
+            }
+            return
+        }
         if functionUse < 0 or
             (not discover and not g_genericAggregateFunctionUses[functionUse].validated) {
             rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] generic function erasure proof was not prepared: " + owner)
@@ -844,6 +913,9 @@ fun substituteGenericAggregateSpellingImpl(spelling: String,
     values.free()
     emptyNames.free()
     emptyValues.free()
+    // Discovery records dependencies, but semantic inference still needs the
+    // original declaration's generic shape until every demand is registered.
+    if discover { return result.canonical() }
     return lowered.canonical()
 }
 
@@ -958,11 +1030,11 @@ fun genericFunctionItemsMayExistImpl(program: ProgramNode, moduleName: String) r
     while i < program.items.length() {
         let item = program.items[i]
         if item.itemType == "Function" {
-            if genericFunctionItemBlockMayExistImpl(item.function.body, moduleName, budget, item.function.hasDecorator("seen_concrete_callback"), 0) { return true }
+            if genericFunctionItemBlockMayExistImpl(item.function.body, moduleName, budget, true, 0) { return true }
         } else if item.itemType == "Class" {
             var m = 0
             while m < item.classNode.methods.length() {
-                if genericFunctionItemBlockMayExistImpl(item.classNode.methods[m].body, moduleName, budget, false, 0) { return true }
+                if genericFunctionItemBlockMayExistImpl(item.classNode.methods[m].body, moduleName, budget, true, 0) { return true }
                 m = m + 1
             }
         }
@@ -996,18 +1068,24 @@ fun collectGenericFunctionItemsImpl(program: ProgramNode, moduleName: String,
     while i < table.functionItems.length() {
         let use = table.functionItems[i]
         var closed = true
+        var sensitive = false
         var key = use.canonical + "<"
         var a = 0
         while a < use.arguments.length() {
             let argument = use.arguments[a]
             genericAggregateResolveTypeImpl(argument, moduleName, 0)
             if not genericAggregateClosedTypeImpl(argument, 0) { closed = false }
+            if genericAggregateSensitiveActualImpl(argument, moduleName, 0) { sensitive = true }
             if a > 0 { key = key + "," }
             key = key + argument.canonicalIdentity()
             a = a + 1
         }
         key = key + ">"
-        if closed {
+        let reference = parseTypeRef(key, 0, 0, "")
+        genericAggregateResolveTypeImpl(reference, moduleName, 0)
+        let trustedDefault = genericAggregateTrustedDefaultImpl(reference, moduleName)
+        if closed and not trustedDefault and
+            (not use.isCall or use.forceSpecialization or sensitive) {
             var found = -1
             var d = 0
             while d < g_genericFunctionItemDemands.length() {
