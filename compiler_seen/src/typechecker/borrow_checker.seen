@@ -4839,23 +4839,35 @@ fun bcReportGlobalAcrossCall(bc: BorrowCheck, name: String, held: String,
         bc.currentColumn)
 }
 
-// Calls nested in an expression (arguments, receiver chains).
-fun bcCollectCalls(expression: ParserExpressionNode,
-    calls: Array<ParserExpressionNode>) r: Void {
-
+// Inspect nested calls while the source expression owner remains in scope.
+// Keeping borrowed nodes in an owning scratch Array would free the source AST.
+fun bcCheckNestedGlobalCalls(bc: BorrowCheck, expression: ParserExpressionNode,
+    name: String, held: String, depth: Int) r: Bool {
+    if depth > 256 {
+        bcReport(bc, "E_BORROW_ANALYSIS_LIMIT", "nested call depth exceeds analysis limit",
+            bc.currentLine, bc.currentColumn)
+        return true
+    }
     let kind = expression.kind
-    if kind == "None" or kind == "Literal" or kind == "Closure" { return }
-    if kind == "Call" or kind == "MethodCall" { calls.push(expression) }
+    if kind == "None" or kind == "Literal" or kind == "Closure" { return false }
+    if (kind == "Call" or kind == "MethodCall") and
+        bcCallMayTouchGlobal(bc, expression, name, false) {
+        bcReportGlobalAcrossCall(bc, name, held, expression)
+        return true
+    }
     var i = 0
     while i < expression.operands.length() {
-        bcCollectCalls(expression.operands[i], calls)
+        if bcCheckNestedGlobalCalls(bc, expression.operands[i], name, held,
+            depth + 1) { return true }
         i = i + 1
     }
     i = 0
     while i < expression.arguments.length() {
-        bcCollectCalls(expression.arguments[i], calls)
+        if bcCheckNestedGlobalCalls(bc, expression.arguments[i], name, held,
+            depth + 1) { return true }
         i = i + 1
     }
+    return false
 }
 
 fun bcGlobalRootName(bc: BorrowCheck, expression: ParserExpressionNode)
@@ -4888,23 +4900,15 @@ fun bcCheckGlobalsAcrossCall(bc: BorrowCheck, expression: ParserExpressionNode,
                 bc.currentColumn) + ": " +
                 bcQuote(bcText(bc, expression, 0)) + " works on global " +
                 bcQuote(receiverName) + " for the whole call"
-            let calls = Array<ParserExpressionNode>()
             var a = 0
             while a < expression.arguments.length() {
-                bcCollectCalls(expression.arguments[a], calls)
+                if bcCheckNestedGlobalCalls(bc, expression.arguments[a],
+                    receiverName, held, 0) { return }
                 a = a + 1
             }
-            if expression.operands.length() > 0 {
-                bcCollectCalls(expression.operands[0], calls)
-            }
-            var c = 0
-            while c < calls.length() {
-                if bcCallMayTouchGlobal(bc, calls[c], receiverName, false) {
-                    bcReportGlobalAcrossCall(bc, receiverName, held, calls[c])
-                    return
-                }
-                c = c + 1
-            }
+            if expression.operands.length() > 0 and
+                bcCheckNestedGlobalCalls(bc, expression.operands[0],
+                    receiverName, held, 0) { return }
             if bcCallMayTouchGlobal(bc, expression, receiverName, callee.receiver != "borrow") {
                 bcReportGlobalAcrossCall(bc, receiverName, held, expression)
                 return
