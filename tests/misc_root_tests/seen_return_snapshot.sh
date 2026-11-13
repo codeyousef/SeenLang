@@ -236,7 +236,7 @@ for case_name in main nominal link; do
         SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_case "$profile" "option-extraction-$case_name" "$source"
     done
 done
-for case_name in reuse-invalid lookup-invalid lookup-bound-invalid; do
+for case_name in reuse-invalid parameter-reuse-invalid lookup-invalid lookup-bound-invalid; do
     source="$ROOT_DIR/tests/fixtures/option-consuming-extraction/$case_name.seen"
     rejected_status=0
     SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_DIR/option-extraction-$case_name-check.log" 2>&1 || rejected_status=$?
