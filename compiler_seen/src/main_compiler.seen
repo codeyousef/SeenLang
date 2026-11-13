@@ -8575,20 +8575,25 @@ fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
                         identity, modulePath, registry)
                     if not writeText(summaryPath, conventionSummaryOfModule(
                         frontend.program, identity, registry, localTypes)) {
+                        println("    Error: could not write convention summary for: " + modulePath)
                         exitCode = 1
                     }
                 } else {
+                    printFrontendDiagnostics(frontend)
                     exitCode = 1
                 }
                 processExit(exitCode)
             }
             if waitPid(pid) != 0 {
-                // A module that does not parse is reported by the
-                // semantic gate; it contributes no summary.
-                summaries.push("")
-            } else {
-                summaries.push(loadFileContent(summaryPath))
+                println("    Error: convention worker failed for: " + modulePath)
+                return 1
             }
+            let summary = readTextChecked(summaryPath)
+            if not summary.success {
+                println("    Error: could not read convention summary for: " + modulePath)
+                return 1
+            }
+            summaries.push(summary.content)
         } else {
             let frontend = parseModule(modulePath, language)
             if frontend.success {
