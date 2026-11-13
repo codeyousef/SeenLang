@@ -1,3 +1,4 @@
+import typechecker.ownership_rules.{initializerArmCount, initializerArmAt, initializerArmDiverges}
 import typechecker.ownership_rules.{ownershipNullableHeaderType, ownershipNativeNullableLookup, ownershipIsNullableConstructor, ownershipTypeIsCopy, functionResultHasBorrowedNullablePayload}
 // ir_autofree_state.seen - local automatic cleanup emission.
 //
@@ -25,7 +26,7 @@ import codegen.ir_path_expr.{buildChainedPathExprImpl}
 import codegen.ir_enum_lookup.{isEnumVariantImpl}
 import codegen.ir_variable_gen.{getExprVariableNameImpl}
 import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl, moduleOwnedGeneratedFunctionSymbolImpl, g_moduleFunctionOwner, moduleReceiverMethodIdentityImpl}
-import codegen.ir_generic_aggregate.{genericAggregateClassCountImpl, genericAggregateClassParameterTableImpl, genericAggregateTypedResultNameImpl, genericAggregateRegistryImpl, genericAggregateNativeCollectionBaseImpl}
+import codegen.ir_generic_aggregate.{genericAggregateClassCountImpl, genericAggregateClassParameterTableImpl, genericAggregateTypedResultNameImpl, genericAggregateRegistryImpl, genericAggregateNativeCollectionBaseImpl, genericAggregateOwnedOptionPayloadImpl}
 import typechecker.ownership_rules.{builtinMethodYieldsOwner, builtinMethodStoresArguments}
 import codegen.ir_codegen_type_state.{isDataTypeState, isInlineDataStructState, isImmutableValueClassState, isImmutableValueTypeState, mapTypeState, getDataTypeSizeState}
 import codegen.ir_codegen_module_state.{isModuleConstMutableWithModuleStateImpl}
@@ -857,6 +858,10 @@ fun dropMethodCallReturnsOwnerState(ctx: CodegenLoweringContext,
             }
         }
     }
+    if methodName == "intoSome" and
+        genericAggregateOwnedOptionPayloadImpl(receiverType, g_moduleFunctionOwner) != "" {
+        return true
+    }
     let collectionBase = dropGenericBase(receiverType)
     if collectionBase == "Array" or collectionBase == "Vec" or
         collectionBase == "HashMap" or collectionBase == "Map" or
@@ -907,15 +912,53 @@ fun dropNullableViewHeaderTypeState() r: String {
 
 fun dropOwnsNullableViewHeaderState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode, varNames: Array<String>, varTypes: Array<String>) r: Bool {
+    return dropOwnsNullableViewHeaderStateImpl(ctx, expr, varNames, varTypes, 0)
+}
+
+fun dropNullableMethodViewForReceiverState(ctx: CodegenLoweringContext,
+    call: ParserExpressionNode, receiver: ParserExpressionNode) r: Bool {
+    let receiverType = inferLoweredExpressionType(ctx, receiver)
+    let nativeBase = genericAggregateNativeCollectionBaseImpl(receiverType, g_moduleFunctionOwner)
+    if nativeBase != "" and ownershipNativeNullableLookup(nativeBase, call.callee) {
+        return true
+    }
+    return functionResultHasBorrowedNullablePayload(
+        moduleReceiverMethodIdentityImpl(receiverType, call.callee))
+}
+
+fun dropOwnsNullableViewHeaderStateImpl(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode, varNames: Array<String>, varTypes: Array<String>, depth: Int) r: Bool {
+    if depth >= 256 { abort("error[E_DROP_ANALYSIS_LIMIT]: nullable view nesting limit"); return true }
+    let viewKind = expr.kind
+    if viewKind == "Cast" or viewKind == "Await" or viewKind == "TryPropagate" or
+        viewKind == "Elvis" or viewKind == "NullCoalesce" {
+        var operand = 0
+        while operand < expr.operands.length() {
+            if dropOwnsNullableViewHeaderStateImpl(ctx, expr.operands[operand], varNames, varTypes, depth + 1) { return true }
+            operand = operand + 1
+        }
+    }
+    if viewKind == "IfExpression" or viewKind == "WhenExpression" {
+        var arm = 0
+        let count = initializerArmCount(expr)
+        while arm < count {
+            let value = initializerArmAt(expr, arm)
+            if not initializerArmDiverges(value) and dropOwnsNullableViewHeaderStateImpl(ctx, value, varNames, varTypes, depth + 1) { return true }
+            arm = arm + 1
+        }
+    }
+
     let owner = dropOwnerEntryOfExprState(expr, varNames)
     if owner >= 0 { return dropOwnerType(owner) == ownershipNullableHeaderType() }
     if expr.kind == "MethodCall" {
-        let receiver = dropMethodReceiverExpr(expr)
-        let receiverType = inferLoweredExpressionType(ctx, receiver)
-        let nativeBase = genericAggregateNativeCollectionBaseImpl(receiverType, g_moduleFunctionOwner)
-        if nativeBase != "" and ownershipNativeNullableLookup(nativeBase, expr.callee) { return true }
-        return functionResultHasBorrowedNullablePayload(
-            moduleReceiverMethodIdentityImpl(receiverType, expr.callee))
+        if expr.operands.length() > 0 {
+            return dropNullableMethodViewForReceiverState(ctx, expr,
+                expr.operands[0])
+        }
+        if expr.literalValue == "" { return false }
+        let receiver = buildChainedPathExprImpl(expr.literalValue)
+        if receiver.kind == "None" { return false }
+        return dropNullableMethodViewForReceiverState(ctx, expr, receiver)
     }
     if expr.kind != "Call" and expr.kind != "MethodCall" { return false }
     let base = dropCallBaseName(expr.callee)
@@ -2048,9 +2091,19 @@ fun dropStringIsPlace(expr: ParserExpressionNode) r: Bool {
 fun dropStringMethodIsFresh(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode, varNames: Array<String>) r: Bool {
 
+    if expr.operands.length() > 0 {
+        return dropStringMethodReceiverIsFresh(ctx, expr, expr.operands[0], varNames)
+    }
+    if expr.literalValue == "" { return false }
+    let receiver = buildChainedPathExprImpl(expr.literalValue)
+    if receiver.kind == "None" { return false }
+    return dropStringMethodReceiverIsFresh(ctx, expr, receiver, varNames)
+}
+
+fun dropStringMethodReceiverIsFresh(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode, receiverExpr: ParserExpressionNode,
+    varNames: Array<String>) r: Bool {
     let methodName = expr.callee
-    let receiverExpr = dropMethodReceiverExpr(expr)
-    if receiverExpr.kind == "None" { return false }
     let receiverName = dropExprVariableName(receiverExpr)
     if receiverName != "" and
         findActiveVariableIndexWithGlobalStateImpl(varNames,
@@ -2059,6 +2112,12 @@ fun dropStringMethodIsFresh(ctx: CodegenLoweringContext,
         if dropStringClassHasSeenMethods(receiverName) { return true }
     }
     let receiverType = inferLoweredExpressionType(ctx, receiverExpr)
+    if methodName == "intoSome" and
+        genericAggregateOwnedOptionPayloadImpl(receiverType, g_moduleFunctionOwner) == "String" {
+        // Extraction transfers the existing payload count. Treat it as a
+        // fresh producer so owning sinks claim that count rather than retain.
+        return true
+    }
     if receiverType == "String" {
         return methodName == "trim" or methodName == "substring" or
             methodName == "toUpperCase" or methodName == "toLowerCase" or

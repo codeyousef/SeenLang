@@ -1,17 +1,17 @@
 import bootstrap.frontend.{run_frontend}
 import parser.real_parser.{ParserExpressionNode}
-import typechecker.borrow_checker.{BorrowCheck, bcResolveMethod, bcResolveCall}
+import typechecker.borrow_checker.{BorrowCheck, bcResolveMethod, bcResolveCall, bcDeclare, bcOwnsNullableViewHeader, bcFlagOwnedNullableHeader, bcFlagTypedReceiver, bcFlagParameter}
 import typechecker.local_types.{LocalTypeTable}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 import typechecker.lexical_semantic.{collectLexicalSemanticModule}
 import typechecker.ownership_rules.{conventionTableClear, conventionTableSet,
     conventionTableText, conventionTableLoad, functionResultHasBorrowedNullablePayload,
-    ownershipNullableHeaderType, ownershipIsNullableConstructor, ownershipNativeNullableLookup, ownershipNativeNullableLookupIn}
+    ownershipNullableHeaderType, ownershipIsNullableConstructor, ownershipNativeNullableLookup, ownershipNativeNullableLookupIn, ownershipConsumingNullablePayload}
 
 fun canonicalWrapperQueryPayloadTypes() r: Bool {
     conventionTableClear()
     let registry = SemanticDeclarationRegistry.new()
-    let option = run_frontend("class Option<T> { var value: T; fun unwrap() r: T { return this.value } }", "seen_std/src/core/option.seen")
+    let option = run_frontend("class Option<T> { var value: T; fun unwrap() r: T { return this.value } fun intoSome() r: T { this.free(); abort(\"intrinsic\") } }", "seen_std/src/core/option.seen")
     if not option.success { return false }
     let optionDeclarations = collectLexicalSemanticModule(option.program,
         "seen_std.src.core.option", "seen_std/src/core/option.seen", registry)
@@ -31,6 +31,24 @@ fun canonicalWrapperQueryPayloadTypes() r: Bool {
     let custom = bcResolveMethod(checker, "consumer::Option<Int64>",
         "unwrap", 0, "custom.unwrap")
     if custom.returnType != "Bool" { return false }
+    if ownershipConsumingNullablePayload(registry, "consumer",
+        "seen_std.src.core.option::Option<Int64>", "intoSome") != "Int64" or
+        ownershipConsumingNullablePayload(registry, "consumer", "Link<Int>?", "intoSome") != "Link<Int>" or
+        ownershipConsumingNullablePayload(registry, "consumer", "consumer::Option<Int64>", "intoSome") != "" {
+        return false
+    }
+    if not registry.registerDeclaration("consumer", "NativeMaybe", "TypeAlias",
+        "consumer::NativeMaybe", "consumer.seen", 1, 1) { return false }
+    registry.registerGenericParameter("consumer::NativeMaybe", "T")
+    registry.setDeclarationDetail("consumer::NativeMaybe",
+        "seen_std.src.core.option::Option<T>")
+    if ownershipConsumingNullablePayload(registry, "consumer",
+        "consumer::NativeMaybe<String>", "intoSome") != "String" { return false }
+    if not registry.registerDeclaration("consumer", "LoopAlias", "TypeAlias",
+        "consumer::LoopAlias", "consumer.seen", 2, 1) { return false }
+    registry.setDeclarationDetail("consumer::LoopAlias", "consumer::LoopAlias")
+    if ownershipConsumingNullablePayload(registry, "consumer",
+        "consumer::LoopAlias", "intoSome") != "" { return false }
     let scalar = bcResolveMethod(checker,
         "seen_std.src.core.option::Option<Int64>", "unwrap", 0, "code.unwrap")
     if scalar.returnType != "Int64" or scalar.result != "borrow" { return false }
@@ -41,7 +59,63 @@ fun canonicalWrapperQueryPayloadTypes() r: Bool {
         "seen_std.src.core.result::Result<Int64,String>", "unwrap", 0, "result.unwrap")
     let failure = bcResolveMethod(checker,
         "seen_std.src.core.result::Result<Int64,String>", "unwrapErr", 0, "result.unwrapErr")
-    return success.returnType == "Int64" and failure.returnType == "String"
+    if success.returnType != "Int64" or failure.returnType != "String" {
+        return false
+    }
+    let into = ParserExpressionNode.new()
+    into.kind = "MethodCall"
+    into.literalValue = "wrapped"
+    into.callee = "intoSome"
+    checker.functionCanonical = "consumer::extract"
+    checker.currentLine = 3
+    checker.currentColumn = 5
+    table.record("consumer::extract", "wrapped", 3, 5,
+        "seen_std.src.core.option::Option<Int64>")
+    let original = table.lookup("consumer::extract", "wrapped", 3, 5)
+    if original != "seen_std.src.core.option::Option<Int64>" { return false }
+    let binding = bcDeclare(checker, "wrapped", 1, false, "Int64", -1,
+        bcFlagOwnedNullableHeader(), "owned view header")
+    if binding < 0 { return false }
+    let extracted = bcResolveCall(checker, into)
+    if extracted.canonical != "seen_std.src.core.option::Option.intoSome" or
+        extracted.receiver != "own" or extracted.result != "own" or
+        extracted.returnType != "Int64" { return false }
+    checker.currentLine = 8
+    checker.currentColumn = 11
+    checker.ownerCanonical = "seen_std.src.core.option::Option"
+    table.record("consumer::extract", "this", 8, 11,
+        "seen_std.src.core.option::Option<String>")
+    let receiverBinding = bcDeclare(checker, "this", 1, false, "String", -1,
+        bcFlagTypedReceiver() + bcFlagParameter(), "typed receiver")
+    if receiverBinding < 0 { return false }
+    let receiverCall = ParserExpressionNode.new()
+    receiverCall.kind = "MethodCall"
+    receiverCall.literalValue = "this"
+    receiverCall.callee = "intoSome"
+    let receiverExtraction = bcResolveCall(checker, receiverCall)
+    if receiverExtraction.returnType != "String" or
+        receiverExtraction.receiver != "own" { return false }
+    let cast = ParserExpressionNode.new()
+    cast.kind = "Cast"
+    cast.literalValue = "Any"
+    let header = ParserExpressionNode.new()
+    header.kind = "VarExpr"
+    header.variableName = "wrapped"
+    cast.operands.push(header)
+    if not bcOwnsNullableViewHeader(checker, cast) { return false }
+    let choice = ParserExpressionNode.new()
+    choice.kind = "IfExpression"
+    let condition = ParserExpressionNode.new()
+    condition.kind = "Literal"
+    condition.literalType = "Bool"
+    condition.literalValue = "true"
+    let empty = ParserExpressionNode.new()
+    empty.kind = "Literal"
+    empty.literalValue = "null"
+    choice.operands.push(condition)
+    choice.operands.push(cast)
+    choice.operands.push(empty)
+    return bcOwnsNullableViewHeader(checker, choice)
 }
 
 fun intrinsicPlaceArgumentContract() r: Bool {

@@ -1,3 +1,4 @@
+import typechecker.ownership_rules.{ownershipConsumingNullablePayload}
 import typechecker.ownership_rules.{functionResultHasBorrowedNullablePayload, ownershipIsNullableConstructor, ownershipNativeNullableLookupIn}
 // borrow_checker.seen - loans and aliasing for migrated modules.
 // Work item B (FEL-3119), design sections 3.3, 3.4, 3.5 and 3.9.
@@ -39,7 +40,7 @@ import typechecker.semantic_registry.{semanticIsBuiltinType}
 import typechecker.semantic_registry.{semanticBuiltinGenericArity}
 import typechecker.semantic_registry.{semanticBuiltinLifecycleProperty}
 import typechecker.semantic_registry.{semanticCanonicalDeclaration}
-import typechecker.type_ref.{parseTypeRef, typeRefSubstitute}
+import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute}
 import typechecker.local_types.{LocalTypeTable}
 import typechecker.liveness.{FunctionLiveness, computeFunctionLiveness, computeFunctionParameterLiveness, livenessParameterId}
 import typechecker.ownership_rules.{ownershipStatementSuspends, ownershipValueNeedsCount}
@@ -231,6 +232,8 @@ class BorrowCheck {
     var bKinds: Array<Int>
     var bMutable: Array<Int>
     var bTypes: Array<String>
+    // Exact identities from LocalTypeTable, before nullable place projection.
+    var bDeclaredTypes: Array<String>
     var bLive: Array<Int>
     var bLines: Array<Int>
     var bColumns: Array<Int>
@@ -308,6 +311,7 @@ class BorrowCheck {
             bKinds: Array<Int>(),
             bMutable: Array<Int>(),
             bTypes: Array<String>(),
+            bDeclaredTypes: Array<String>(),
             bLive: Array<Int>(),
             bLines: Array<Int>(),
             bColumns: Array<Int>(),
@@ -338,6 +342,7 @@ fun bcFlagRegion() r: Int { return 2 }
 fun bcFlagLoopVariable() r: Int { return 4 }
 fun bcFlagReceiver() r: Int { return 8 }
 fun bcFlagInitialised() r: Int { return 16 }
+fun bcFlagTypedReceiver() r: Int { return 64 }
 
 // Rule A4 at run time. Code generation emits `if i == j { panic
 // borrow.overlap }` before a direct call to a module-local function whose
@@ -769,6 +774,7 @@ fun bcEndScope(bc: BorrowCheck) r: Void {
         bc.bKinds.pop()
         bc.bMutable.pop()
         bc.bTypes.pop()
+        bc.bDeclaredTypes.pop()
         bc.bLive.pop()
         bc.bLines.pop()
         bc.bColumns.pop()
@@ -826,6 +832,24 @@ fun bcDeclare(bc: BorrowCheck, name: String, kind: Int, mutable: Bool,
     bc.bKinds.push(kind)
     if mutable { bc.bMutable.push(1) } else { bc.bMutable.push(0) }
     bc.bTypes.push(typeName)
+    var declaredType = typeName
+    let previous = bc.localTypes.cursor - 1
+    if previous >= 0 and previous < bc.localTypes.names.length() and
+        bc.localTypes.matches(previous, bc.functionCanonical, name,
+            bc.currentLine, bc.currentColumn) {
+        // bcBindingType already queried this row; do not scan it twice.
+        declaredType = bc.localTypes.typeIdentities[previous]
+    } else if (name != "this" or bcFlagSet(flags, bcFlagTypedReceiver())) and typeName != "" and
+        bc.functionCanonical != "" and
+        (bcFlagSet(flags, bcFlagParameter()) or
+            bcFlagSet(flags, bcFlagLoopVariable())) {
+        // Parameters/loop variables have no preceding bcBindingType query.
+        // Scratch footprint/closure bindings do not scan the whole table.
+        let recorded = bc.localTypes.lookup(bc.functionCanonical, name,
+            bc.currentLine, bc.currentColumn)
+        if recorded != "" { declaredType = recorded }
+    }
+    bc.bDeclaredTypes.push(declaredType)
     bc.bLive.push(liveId)
     bc.bLines.push(bc.currentLine)
     bc.bColumns.push(bc.currentColumn)
@@ -1132,6 +1156,133 @@ fun bcNameType(bc: BorrowCheck, name: String) r: String {
     let index = bc.registry.lookupIndex(bc.moduleName, name)
     if index >= 0 and bc.registry.kinds[index] == "Global" {
         return bcTypeCore(bc.registry.typeIdentities[index])
+    }
+    return ""
+}
+
+// The ordinary place checker projects nullable types. Consuming wrapper
+// operations need the original declared identity instead; recover it from
+// value metadata captured at declaration, never from a retained AST alias.
+fun bcDeclaredNameIdentity(bc: BorrowCheck, name: String) r: String {
+    let binding = bcLookup(bc, name)
+    if binding >= 0 and (name != "this" or
+        bcFlagSet(bc.bFlags[binding], bcFlagTypedReceiver())) {
+        return bc.bDeclaredTypes[binding]
+    }
+    if name == "this" and bc.ownerCanonical != "" {
+        var identity = bc.ownerCanonical
+        var count = 0
+        var i = 0
+        while i < bc.registry.genericOwners.length() {
+            if bc.registry.genericOwners[i] == bc.ownerCanonical {
+                if count == 0 { identity = identity + "<" }
+                else { identity = identity + "," }
+                identity = identity + "generic:" + bc.ownerCanonical + "::" +
+                    bc.registry.genericNames[i]
+                count = count + 1
+            }
+            i = i + 1
+        }
+        if count > 0 { identity = identity + ">" }
+        return identity
+    }
+    return bcNameType(bc, name)
+}
+
+fun bcResolveDeclaredIdentity(bc: BorrowCheck, reference: TypeRef,
+    moduleName: String, depth: Int) r: Bool {
+    if depth >= 64 or not reference.valid { return false }
+    if reference.base.startsWith("generic:") or reference.kind == "constant" {
+        return true
+    }
+    if reference.kind == "named" {
+        var index = bc.registry.findCanonical(reference.base)
+        if index < 0 { index = bc.registry.lookupIndex(moduleName, reference.base) }
+        if index == -2 { return false }
+        if index >= 0 { reference.identityBase = bc.registry.canonicalNames[index] }
+        else if not semanticIsBuiltinType(reference.base) and
+            semanticBuiltinGenericArity(reference.base) < 0 { return false }
+    }
+    var i = 0
+    while i < reference.arguments.length() {
+        if not bcResolveDeclaredIdentity(bc, reference.arguments[i],
+            moduleName, depth + 1) { return false }
+        i = i + 1
+    }
+    return true
+}
+
+fun bcDeclaredFieldIdentity(bc: BorrowCheck, receiverIdentity: String,
+    fieldName: String) r: String {
+    var receiver = parseTypeRef(receiverIdentity, 0, 0, "")
+    var depth = 0
+    while receiver.valid and receiver.kind == "named" and depth < 32 {
+        var owner = bc.registry.findCanonical(receiver.base)
+        if owner < 0 { owner = bc.registry.lookupIndex(bc.moduleName, receiver.base) }
+        if owner < 0 { return "" }
+        let canonical = bc.registry.canonicalNames[owner]
+        let names = Array<String>()
+        var generic = 0
+        while generic < bc.registry.genericOwners.length() {
+            if bc.registry.genericOwners[generic] == canonical {
+                names.push(bc.registry.genericNames[generic])
+            }
+            generic = generic + 1
+        }
+        var parent = ""
+        var row = 0
+        while row < bc.registry.lifecycleFieldOwners.length() {
+            if bc.registry.lifecycleFieldOwners[row] == canonical and
+                (bc.registry.lifecycleFieldNames[row] == fieldName or
+                    bc.registry.lifecycleFieldNames[row] == "@parent") {
+                let declared = parseTypeRef(bc.registry.lifecycleFieldTypeNames[row],
+                    0, 0, "")
+                // TypeNode retains both the desugared Option and its sugar
+                // bit. As in localResolveTypeRef, that is one wrapper.
+                if declared.nullable and (declared.base == "Option" or
+                    declared.base == "Optional") { declared.nullable = false }
+                let actual = typeRefSubstitute(declared, names, receiver.arguments)
+                if not bcResolveDeclaredIdentity(bc, actual,
+                    bc.registry.lifecycleFieldModules[row], 0) { return "" }
+                if bc.registry.lifecycleFieldNames[row] == fieldName {
+                    return actual.canonicalIdentity()
+                }
+                parent = actual.canonicalIdentity()
+            }
+            row = row + 1
+        }
+        if parent == "" { return "" }
+        receiver = parseTypeRef(parent, 0, 0, "")
+        depth = depth + 1
+    }
+    return ""
+}
+
+fun bcDeclaredExpressionIdentity(bc: BorrowCheck,
+    expression: ParserExpressionNode, depth: Int) r: String {
+    if depth >= 64 { return "" }
+    if expression.kind == "VarExpr" or expression.kind == "Variable" {
+        var name = expression.variableName
+        if name == "" { name = expression.literalValue }
+        return bcDeclaredNameIdentity(bc, name)
+    }
+    if expression.kind == "MemberAccess" or expression.kind == "SafeNavigation" {
+        var receiver = ""
+        if expression.literalValue != "" {
+            receiver = bcDeclaredNameIdentity(bc, expression.literalValue)
+        } else if expression.operands.length() > 0 {
+            receiver = bcDeclaredExpressionIdentity(bc, expression.operands[0], depth + 1)
+        }
+        return bcDeclaredFieldIdentity(bc, receiver, expression.variableName)
+    }
+    return bcTypeOf(bc, expression)
+}
+
+fun bcDeclaredMethodReceiverIdentity(bc: BorrowCheck,
+    call: ParserExpressionNode) r: String {
+    if call.literalValue != "" { return bcDeclaredNameIdentity(bc, call.literalValue) }
+    if call.operands.length() > 0 {
+        return bcDeclaredExpressionIdentity(bc, call.operands[0], 0)
     }
     return ""
 }
@@ -2384,6 +2535,18 @@ fun bcResolveCall(bc: BorrowCheck, expression: ParserExpressionNode)
     r: BorrowCallee {
 
     let resolved = bcResolveCallPlain(bc, expression)
+    if expression.kind == "MethodCall" and expression.callee == "intoSome" {
+        let receiver = bcDeclaredMethodReceiverIdentity(bc, expression)
+        let payload = ownershipConsumingNullablePayload(bc.registry,
+            bc.moduleName, receiver, expression.callee)
+        if payload != "" {
+            resolved.known = 1
+            resolved.canonical = "seen_std.src.core.option::Option.intoSome"
+            resolved.receiver = "own"
+            resolved.result = "own"
+            resolved.returnType = payload
+        }
+    }
     bcApplyOptionMethodRule(bc, expression, resolved)
     if expression.kind == "Call" and bcLookup(bc, expression.callee) < 0 {
         var operation = ownershipDeclarationOperation(bc.registry,
@@ -2703,6 +2866,31 @@ fun bcFlagOwnedNullableHeader() r: Int { return 32 }
 
 fun bcOwnsNullableViewHeader(bc: BorrowCheck,
     expression: ParserExpressionNode) r: Bool {
+    return bcOwnsNullableViewHeaderImpl(bc, expression, 0)
+}
+
+fun bcOwnsNullableViewHeaderImpl(bc: BorrowCheck,
+    expression: ParserExpressionNode, depth: Int) r: Bool {
+    if depth >= 256 { bcReport(bc, "E_BORROW_ANALYSIS_LIMIT", "nullable view nesting exceeds the analysis limit", bc.currentLine, bc.currentColumn); return true }
+    let viewKind = expression.kind
+    if viewKind == "Cast" or viewKind == "Await" or viewKind == "TryPropagate" or
+        viewKind == "Elvis" or viewKind == "NullCoalesce" {
+        var operand = 0
+        while operand < expression.operands.length() {
+            if bcOwnsNullableViewHeaderImpl(bc, expression.operands[operand], depth + 1) { return true }
+            operand = operand + 1
+        }
+    }
+    if viewKind == "IfExpression" or viewKind == "WhenExpression" {
+        var arm = 0
+        let count = initializerArmCount(expression)
+        while arm < count {
+            let value = initializerArmAt(expression, arm)
+            if not initializerArmDiverges(value) and bcOwnsNullableViewHeaderImpl(bc, value, depth + 1) { return true }
+            arm = arm + 1
+        }
+    }
+
     let place = bcPlace(bc, expression)
     if place != "" {
         let binding = bcPlaceBinding(bc, place)
@@ -5141,6 +5329,20 @@ fun bcEvalKnownReceiver(bc: BorrowCheck, receiverExpression: ParserExpressionNod
 
 fun bcEvalCall(bc: BorrowCheck, expression: ParserExpressionNode) r: Void {
     let callee = bcResolveCall(bc, expression)
+    if callee.canonical == "seen_std.src.core.option::Option.intoSome" {
+        var view = false
+        if expression.literalValue != "" {
+            let receiver = bcNameExpression(expression.literalValue)
+            view = bcOwnsNullableViewHeader(bc, receiver)
+        } else if expression.operands.length() > 0 {
+            view = bcOwnsNullableViewHeader(bc, expression.operands[0])
+        }
+        if view {
+            bcReport(bc, "E_BORROW_ESCAPES", "cannot consume a nullable view's payload: its header owns no payload; take the value through its original owner",
+                bc.currentLine, bc.currentColumn)
+            return
+        }
+    }
     if expression.operator.startsWith("__ui_args:") {
         // Arguments passed by name that were not put in declaration order:
         // the position no longer says which parameter receives a value, so
@@ -6724,8 +6926,14 @@ fun bcCheckFunction(bc: BorrowCheck, function: FunctionNode,
         var receiverKind = 2
         if bc.receiverConvention == "ref" { receiverKind = 3 }
         if bc.receiverConvention == "own" { receiverKind = 1 }
+        var receiverFlags = bcFlagParameter() + bcFlagReceiver() + bcFlagInitialised()
+        if typedReceiver {
+            receiverFlags = receiverFlags + bcFlagTypedReceiver()
+            bc.currentLine = function.params[0].line
+            bc.currentColumn = function.params[0].column
+        }
         bcDeclare(bc, "this", receiverKind, false, receiverType,
-            livenessParameterId(bc.liveness, "this"), bcFlagParameter() + bcFlagReceiver() + bcFlagInitialised(),
+            livenessParameterId(bc.liveness, "this"), receiverFlags,
             "the receiver")
     }
     var i = 0

@@ -1,3 +1,5 @@
+import typechecker.ownership_rules.{initializerArmCount, initializerArmAt, initializerArmDiverges}
+import typechecker.ownership_rules.{ownershipConsumingNullablePayload}
 import typechecker.ownership_rules.{functionResultHasBorrowedNullablePayload, ownershipIsNullableConstructor, ownershipNativeNullableLookupIn}
 // ownership_checker.seen - ownership and move checking for migrated modules.
 // Work item O (FEL-3117), design section 3.1 rules O1-O9.
@@ -912,6 +914,31 @@ fun ownCallIsPayloadQuery(c: OwnChecker, call: ParserExpressionNode,
 // True when a method call returns a value its receiver keeps owning.
 fun ownOwnsNullableViewHeader(c: OwnChecker,
     expression: ParserExpressionNode) r: Bool {
+    return ownOwnsNullableViewHeaderImpl(c, expression, 0)
+}
+
+fun ownOwnsNullableViewHeaderImpl(c: OwnChecker,
+    expression: ParserExpressionNode, depth: Int) r: Bool {
+    if depth >= 256 { ownReport(c, "E_OWNERSHIP_ANALYSIS_LIMIT", "expression", "nullable view", "nullable view nesting exceeds the analysis limit"); return true }
+    let viewKind = expression.kind
+    if viewKind == "Cast" or viewKind == "Await" or viewKind == "TryPropagate" or
+        viewKind == "Elvis" or viewKind == "NullCoalesce" {
+        var operand = 0
+        while operand < expression.operands.length() {
+            if ownOwnsNullableViewHeaderImpl(c, expression.operands[operand], depth + 1) { return true }
+            operand = operand + 1
+        }
+    }
+    if viewKind == "IfExpression" or viewKind == "WhenExpression" {
+        var arm = 0
+        let count = initializerArmCount(expression)
+        while arm < count {
+            let value = initializerArmAt(expression, arm)
+            if not initializerArmDiverges(value) and ownOwnsNullableViewHeaderImpl(c, value, depth + 1) { return true }
+            arm = arm + 1
+        }
+    }
+
     if expression.kind == "Variable" or expression.kind == "VarExpr" {
         let index = c.env.lookupIndex(ownExpressionName(expression))
         return index >= 0 and c.kinds[index] == 1 and
@@ -1544,10 +1571,28 @@ fun ownMethodCall(c: OwnChecker, call: ParserExpressionNode) r: Void {
     let receiverKind = env.receiverKind
     let declarationIndex = localCalleeIndex(env, call)
 
-    var consumesReceiver = false
+    let consumingNullable = ownershipConsumingNullablePayload(env.registry,
+        env.moduleName, receiverIdentity, methodName) != ""
+    if consumingNullable {
+        var view = false
+        if simple {
+            let receiver = ParserExpressionNode.new()
+            receiver.kind = "VarExpr"
+            receiver.variableName = call.literalValue
+            view = ownOwnsNullableViewHeader(c, receiver)
+        } else if call.operands.length() > 0 {
+            view = ownOwnsNullableViewHeader(c, call.operands[0])
+        }
+        if view {
+            ownReport(c, "E_OWNERSHIP_MOVE_FROM_PLACE", "place", methodName,
+                "cannot consume a nullable view's payload: its header owns no payload; take the value through its original owner")
+            return
+        }
+    }
+    var consumesReceiver = consumingNullable
     let wrapperQuery = ownCallIsPayloadQuery(c, call, receiverIdentity,
         declarationIndex)
-    if receiverKind == 0 and not wrapperQuery {
+    if receiverKind == 0 and not wrapperQuery and not consumingNullable {
         if declarationIndex >= 0 {
             consumesReceiver = localCallableConsumesReceiver(env,
                 declarationIndex)

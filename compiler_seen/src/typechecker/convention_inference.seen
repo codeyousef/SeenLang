@@ -90,7 +90,7 @@ import typechecker.borrow_checker.{bcTypeBase, bcElementType}
 import typechecker.borrow_checker.{bcBindingType, bcCollectNames}
 import typechecker.borrow_checker.{bcExpressionIsPlaceKind, bcNamePlace}
 import typechecker.borrow_checker.{bcFlagParameter, bcFlagInitialised}
-import typechecker.borrow_checker.{bcFlagReceiver, bcFlagLoopVariable}
+import typechecker.borrow_checker.{bcFlagReceiver, bcFlagLoopVariable, bcFlagTypedReceiver}
 import typechecker.borrow_checker.{bcDisplay}
 import typechecker.borrow_checker.{bcFindFunction}
 import str.string.{StringBuilder}
@@ -1783,9 +1783,14 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
                 receiverType = className + "<" + arguments + ">"
             }
         }
+        var receiverFlags = bcFlagParameter() + bcFlagReceiver() + bcFlagInitialised()
+        if typedReceiver {
+            receiverFlags = receiverFlags + bcFlagTypedReceiver()
+            bc.currentLine = function.params[0].line
+            bc.currentColumn = function.params[0].column
+        }
         let receiver = bcDeclare(bc, "this", 2, false, receiverType,
-            livenessParameterId(bc.liveness, "this"),
-            bcFlagParameter() + bcFlagReceiver() + bcFlagInitialised(),
+            livenessParameterId(bc.liveness, "this"), receiverFlags,
             "the receiver")
         w.receiverToken = bc.bTokens[receiver]
         if typedReceiver { bc.hasReceiver = true }
