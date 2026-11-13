@@ -834,6 +834,8 @@ typedef struct SeenRouteValueFinalizer {
 typedef struct SeenRouteRegion {
     uint64_t magic;
     struct SeenRouteRegion* below;         // next outer live region of this thread
+    struct SeenRouteRegion* all_older;     // ownership discovery, including suspended tasks
+    struct SeenRouteRegion* all_newer;
     struct SeenRouteRegion* saved_target;  // routing target to restore on exit
     SeenRouteChunk* chunk;                 // newest chunk
     char* last_block;                      // newest block, always in `chunk`
@@ -854,6 +856,7 @@ typedef struct SeenRouteRegion {
 // allocations go to (NULL: the heap), and address bounds over every chunk of
 // every live region, for a fast "not ours" answer.
 static _Thread_local SeenRouteRegion* seen_route_live_tls;
+static _Thread_local SeenRouteRegion* seen_route_all_tls;
 static _Thread_local SeenRouteRegion* seen_route_target_tls;
 static _Thread_local uintptr_t seen_route_low_tls;
 static _Thread_local uintptr_t seen_route_high_tls;
@@ -865,7 +868,7 @@ static inline uintptr_t seen_route_align_up(uintptr_t value, uintptr_t alignment
 static void seen_route_refresh_bounds(void) {
     uintptr_t low = UINTPTR_MAX;
     uintptr_t high = 0;
-    for (SeenRouteRegion* region = seen_route_live_tls; region; region = region->below) {
+    for (SeenRouteRegion* region = seen_route_all_tls; region; region = region->all_older) {
         if (region->low < low) low = region->low;
         if (region->high > high) high = region->high;
     }
@@ -882,7 +885,6 @@ void seen_async_context_enter(void** context) {
     context[3] = NULL;
     seen_route_live_tls = NULL;
     seen_route_target_tls = NULL;
-    seen_route_refresh_bounds();
 }
 
 void seen_async_context_suspend(void** context) {
@@ -890,7 +892,6 @@ void seen_async_context_suspend(void** context) {
     context[3] = seen_route_target_tls;
     seen_route_live_tls = context[0];
     seen_route_target_tls = context[1];
-    seen_route_refresh_bounds();
 }
 
 void seen_async_context_resume(void** context) {
@@ -898,7 +899,6 @@ void seen_async_context_resume(void** context) {
     context[1] = seen_route_target_tls;
     seen_route_live_tls = context[2];
     seen_route_target_tls = context[3];
-    seen_route_refresh_bounds();
 }
 
 static void seen_route_note_chunk(SeenRouteRegion* region, SeenRouteChunk* chunk) {
@@ -918,7 +918,7 @@ __attribute__((noinline))
 static SeenRouteRegion* seen_route_owner_slow(const void* pointer) {
     uintptr_t address = (uintptr_t)pointer;
     if (address < seen_route_low_tls || address >= seen_route_high_tls) return NULL;
-    for (SeenRouteRegion* region = seen_route_live_tls; region; region = region->below) {
+    for (SeenRouteRegion* region = seen_route_all_tls; region; region = region->all_older) {
         if (address < region->low || address >= region->high) continue;
         for (SeenRouteChunk* chunk = region->chunk; chunk; chunk = chunk->older) {
             if (address >= (uintptr_t)chunk->begin && address < (uintptr_t)chunk->end) {
@@ -930,7 +930,7 @@ static SeenRouteRegion* seen_route_owner_slow(const void* pointer) {
 }
 
 static inline SeenRouteRegion* seen_route_owner(const void* pointer) {
-    if (SEEN_LINK_LIKELY(seen_route_live_tls == NULL)) return NULL;
+    if (SEEN_LINK_LIKELY(seen_route_all_tls == NULL)) return NULL;
     return seen_route_owner_slow(pointer);
 }
 
@@ -1145,10 +1145,14 @@ void* seen_region_scope_enter(int64_t initial_bytes, int64_t strategy) {
     region->first.begin = (char*)region + seen_route_align_up(sizeof(SeenRouteRegion), 16);
     region->first.cursor = region->first.begin;
     region->first.end = (char*)region + bytes;
-    if (!seen_route_live_tls) {
+    if (!seen_route_all_tls) {
         seen_route_low_tls = UINTPTR_MAX;
         seen_route_high_tls = 0;
     }
+    region->all_older = seen_route_all_tls;
+    region->all_newer = NULL;
+    if (seen_route_all_tls) seen_route_all_tls->all_newer = region;
+    seen_route_all_tls = region;
     seen_route_live_tls = region;
     seen_route_target_tls = region;
     seen_route_note_chunk(region, &region->first);
@@ -1237,6 +1241,9 @@ void seen_region_scope_exit(void* handle) {
     // Unlink first so the chunk frees below are ordinary heap frees.
     seen_route_live_tls = region->below;
     seen_route_target_tls = region->saved_target;
+    if (region->all_newer) region->all_newer->all_older = region->all_older;
+    else seen_route_all_tls = region->all_older;
+    if (region->all_older) region->all_older->all_newer = region->all_newer;
     seen_route_refresh_bounds();
     region->magic = 0;
     SeenRouteChunk* chunk = region->chunk;

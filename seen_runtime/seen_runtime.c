@@ -633,7 +633,7 @@ static inline void seen_pool_free_body(void *ptr, int64_t size) {
 __attribute__((hot))
 void seen_pool_free(void *ptr, int64_t size) {
     /* A region-owned slot is released with its region, never individually. */
-    if (__builtin_expect(seen_route_live_tls != NULL, 0) && ptr &&
+    if (__builtin_expect(seen_route_all_tls != NULL, 0) && ptr &&
         seen_route_owner_slow(ptr)) return;
     if (__builtin_expect(SEEN_PROCESS_SINGLE_THREADED() != 0, 1)) {
         seen_pool_free_body(ptr, size);
@@ -1164,7 +1164,7 @@ void* seen_try_realloc(void* old, int64_t old_size, int64_t new_size) {
     SEEN_ALLOCATOR_SCOPE();
     if (new_size <= 0) new_size = 1;
     if (old_size < 0) old_size = 0;
-    if (__builtin_expect(seen_route_live_tls != NULL, 0) && old) {
+    if (__builtin_expect(seen_route_all_tls != NULL, 0) && old) {
         /* Allocation follows the owner: a region-owned block is resized
          * inside its own region whatever the current routing target is. */
         SeenRouteRegion* region = seen_route_owner_slow(old);
@@ -1251,7 +1251,7 @@ void* seen_try_aligned_realloc(void* old, int64_t old_size, int64_t new_size,
     int64_t old_accounted = old ? seen_aligned_accounted_size(old_size, alignment) : 0;
     int64_t new_accounted = seen_aligned_accounted_size(new_size, alignment);
     size_t aligned_size = (size_t)new_accounted;
-    if (__builtin_expect(seen_route_live_tls != NULL, 0) && old) {
+    if (__builtin_expect(seen_route_all_tls != NULL, 0) && old) {
         SeenRouteRegion* region = seen_route_owner_slow(old);
         if (region) {
             return seen_route_realloc(region, old, old_size, new_size, alignment);

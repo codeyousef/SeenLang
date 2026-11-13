@@ -24,14 +24,23 @@ static void inline_storage_alignment(void) {
 }
 /* Model ramp, suspension, different resumer, nested task and cancellation.
  * No task may borrow the caller's allocator stack or leave its own installed. */
+static int async_captured_drops;
+static void async_captured_drop(int64_t word) {
+    assert(seen_region_owns((void*)(intptr_t)word));
+    ++async_captured_drops;
+}
 static void async_region_context(void) {
     int64_t baseline = seen_memory_used_bytes();
     void* caller = seen_region_scope_enter(4096, 0);
     void* frame = seen_inline_storage_alloc_owned(192, 64);
     assert(!seen_region_owns(frame) && (uintptr_t)frame % 64 == 0);
+    void* captured = seen_inline_storage_alloc(32, 8);
     void* context[4];
     seen_async_context_enter(context);
     assert(seen_region_scope_depth() == 0);
+    assert(seen_region_owns(captured));
+    assert(seen_region_defer_drop(captured, async_captured_drop));
+    seen_inline_storage_free(captured, 32, 8);
     void* task = seen_region_scope_enter(4096, 0);
     unsigned char* task_bytes = seen_inline_storage_alloc(24, 8);
     memset(task_bytes, 91, 24);
@@ -45,6 +54,8 @@ static void async_region_context(void) {
     void* child[4];
     seen_async_context_enter(child);
     assert(seen_region_scope_depth() == 0);
+    assert(seen_region_owns(captured) && seen_region_owns(task_bytes));
+    assert(seen_region_defer_drop(captured, async_captured_drop));
     void* child_region = seen_region_scope_enter(4096, 0);
     seen_async_context_suspend(child);
     assert(seen_route_live_tls == task);
@@ -58,7 +69,9 @@ static void async_region_context(void) {
     seen_async_context_suspend(context);
     assert(seen_region_scope_depth() == 2 && seen_route_live_tls == other);
     seen_region_scope_exit(other);
+    assert(async_captured_drops == 0);
     seen_region_scope_exit(caller);
+    assert(async_captured_drops == 1);
     /* Frame remains valid after the original call's complete region exit. */
     memset(frame, 79, 192);
     assert(((unsigned char*)frame)[191] == 79);
