@@ -1,0 +1,77 @@
+// Selected Result payloads outlive both their old wrapper and forwarding
+// wrapper. The same idiom applies to owned classes, String and inline Data.
+extern "C" fun seen_memory_used_bytes() r: Int
+var g_payloadDrops: Int = 0
+class Payload {
+    var seed: Int
+    var words: Array<String>
+    fun drop() r: Void { g_payloadDrops = g_payloadDrops + 1 }
+}
+data struct Packet(owner: Payload, message: String, seed: Int)
+fun usedBytes() r: Int {
+    var bytes = 0
+    unsafe { bytes = seen_memory_used_bytes() }
+    return bytes
+}
+fun payload(seed: Int) r: Payload {
+    let words = Array<String>()
+    words.push("payload-" + seed.toString())
+    return Payload{seed: seed, words: words}
+}
+fun relay<T, E>(input: Result<T, E>) r: Result<T, E> {
+    if input.isErr() {
+        let error = input.intoErr()
+        return Err<T, E>(error)
+    }
+    let value = input.intoOk()
+    return Ok<T, E>(value)
+}
+fun round(seed: Int, fail: Bool) r: Void {
+    let source: Result<Payload, Payload> = if fail {
+        Err<Payload, Payload>(payload(seed))
+    } else { Ok<Payload, Payload>(payload(seed)) }
+    let forwarded = relay(source)
+    let selected = if forwarded.isErr() { forwarded.intoErr() }
+        else { forwarded.intoOk() }
+    if selected.seed != seed or selected.words[0] != "payload-" + seed.toString() {
+        abort("class payload did not survive consumed Result wrappers")
+    }
+    selected.free()
+
+    let text = "text-" + seed.toString()
+    let strings: Result<String, String> = if fail {
+        Err<String, String>(text)
+    } else { Ok<String, String>(text) }
+    let relayedString = relay(strings)
+    let selectedString = if relayedString.isErr() { relayedString.intoErr() }
+        else { relayedString.intoOk() }
+    if selectedString != text { abort("String payload count was not transferred") }
+
+    let packet = Packet{owner: payload(seed), message: "packet-" + seed.toString(), seed: seed}
+    let packets: Result<Packet, Packet> = if fail {
+        Err<Packet, Packet>(packet)
+    } else { Ok<Packet, Packet>(packet) }
+    let relayedPacket = relay(packets)
+    let selectedPacket = if relayedPacket.isErr() { relayedPacket.intoErr() }
+        else { relayedPacket.intoOk() }
+    if selectedPacket.seed != seed or selectedPacket.owner.seed != seed or
+        selectedPacket.message != "packet-" + seed.toString() {
+        abort("inline Data payload ownership was not transferred")
+    }
+    selectedPacket.free()
+}
+fun main() r: Int {
+    round(100, true)
+    round(101, false)
+    let baseline = usedBytes()
+    var index = 0
+    while index < 50 {
+        round(index, index % 2 == 0)
+        index = index + 1
+    }
+    if usedBytes() != baseline { abort("Result transfers leaked their payload or wrapper") }
+    if g_payloadDrops != 104 { abort("Result transfers did not destroy each class exactly once") }
+    println("PASS: Result forwarding transfers class String and Data payloads exactly once")
+    return 0
+}
+main()

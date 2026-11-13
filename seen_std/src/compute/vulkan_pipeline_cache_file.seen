@@ -79,14 +79,14 @@ fun gpuVkCacheSyncDirectory(destination: Path, operation: OperationContext) r: R
         let error = gpuVkCacheFsFailure(parentPath.unwrapErr(), "gpu.vulkan.cache.directory")
         parentPath.releaseContainer(); seen_string_release_owned(parentText); return Err<Bool, GpuError>(error)
     }
-    let parent = parentPath.unwrap(); parentPath.releaseContainer()
+    let parent = parentPath.intoOk()
     let options = OpenOptions{read: true, write: false, create: false, truncate: false, append: false, exclusive: false, directory: true, noFollow: true}
     let opened = File.open(operation, parent, options, DirectIoPolicy.Off); options.free()
     if opened.isErr() {
         let error = gpuVkCacheFsFailure(opened.unwrapErr(), "gpu.vulkan.cache.directory")
         opened.releaseContainer(); gpuVkCachePathDrop(parent); seen_string_release_owned(parentText); return Err<Bool, GpuError>(error)
     }
-    let directory = opened.unwrap(); opened.releaseContainer()
+    let directory = opened.intoOk()
     let synced = gpuVkCacheSync(directory, operation)
     let result = gpuVkCacheFinishFile(directory, synced)
     gpuVkCachePathDrop(parent); seen_string_release_owned(parentText); return result
@@ -102,22 +102,22 @@ fun gpuVkAtomicCacheWrite(destination: Path, bytes: Array<Int>, operation: Opera
         let error = gpuVkCacheFsFailure(temporaryPath.unwrapErr(), "gpu.vulkan.cache.open")
         temporaryPath.releaseContainer(); seen_string_release_owned(temporaryText); return Err<Bool, GpuError>(error)
     }
-    let temporary = temporaryPath.unwrap(); temporaryPath.releaseContainer(); let options = OpenOptions.createNew()
+    let temporary = temporaryPath.intoOk(); let options = OpenOptions.createNew()
     let opened = File.open(operation, temporary, options, DirectIoPolicy.Off); options.free()
     if opened.isErr() {
         let error = gpuVkCacheFsFailure(opened.unwrapErr(), "gpu.vulkan.cache.open")
         opened.releaseContainer(); gpuVkCachePathDrop(temporary); seen_string_release_owned(temporaryText); return Err<Bool, GpuError>(error)
     }
-    let file = opened.unwrap(); opened.releaseContainer()
+    let file = opened.intoOk()
     let written = gpuVkCacheStage(file, bytes, operation)
     let staged = gpuVkCacheFinishFile(file, written)
-    if staged.isErr() { let error = staged.unwrapErr(); staged.releaseContainer(); return gpuVkCacheDiscard(temporary, temporaryText, error) }
+    if staged.isErr() { let error = staged.intoErr(); return gpuVkCacheDiscard(temporary, temporaryText, error) }
     staged.releaseContainer()
     let source = temporaryText.toCString(); let target = destination.asString().toCString()
     // This is the last precommit check, after both fsync and consuming close.
     let ready = gpuCheckOperation(operation, "gpu.vulkan.cache.commit")
     if ready.isErr() {
-        let error = ready.unwrapErr(); ready.releaseContainer(); seen_cstr_free(source as *Void); seen_cstr_free(target as *Void)
+        let error = ready.intoErr(); seen_cstr_free(source as *Void); seen_cstr_free(target as *Void)
         return gpuVkCacheDiscard(temporary, temporaryText, error)
     }
     ready.releaseContainer()

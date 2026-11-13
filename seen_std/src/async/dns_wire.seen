@@ -54,7 +54,7 @@ fun decodeDnsName(borrow wire: DnsWire, offset: Int) r: Result<DnsDecodedName, A
         allocated.unwrapErr().free(); allocated.releaseContainer()
         return Err<DnsDecodedName, AsyncError>(executorFailure(2 as Int32, "dns.name", 0 as UInt64))
     }
-    let output = allocated.unwrap(); allocated.releaseContainer()
+    let output = allocated.intoOk()
     var cursor = offset; var next = -1; var used = 0; var expanded = 1; var steps = 0
     while steps < 128 {
         if cursor < 12 or cursor >= wire.length { return dnsNameFailure(output) }
@@ -144,10 +144,10 @@ class DnsQuestion {
         wire.length = at + 4
         let decoded = decodeDnsName(wire, 12)
         if decoded.isErr() {
-            let error = decoded.unwrapErr(); decoded.releaseContainer(); wire.release()
+            let error = decoded.intoErr(); wire.release()
             return Err<DnsQuestion, AsyncError>(error)
         }
-        let canonical = decoded.unwrap(); decoded.releaseContainer()
+        let canonical = decoded.intoOk()
         let ownedName = canonical.value; canonical.free()
         return Ok<DnsQuestion, AsyncError>(DnsQuestion{wire: wire, name: ownedName, id: id, kind: kind})
     }
@@ -210,9 +210,9 @@ fun decodeDnsResponse(borrow wire: DnsWire, borrow question: DnsQuestion, maxAns
     if total > 128 { return Err<DnsResponse, AsyncError>(executorFailure(2 as Int32, "dns.records", 0 as UInt64)) }
     let decoded = decodeDnsName(wire, 12)
     if decoded.isErr() {
-        let error = decoded.unwrapErr(); decoded.releaseContainer(); return Err<DnsResponse, AsyncError>(error)
+        let error = decoded.intoErr(); return Err<DnsResponse, AsyncError>(error)
     }
-    let name = decoded.unwrap(); decoded.releaseContainer(); var at = name.next
+    let name = decoded.intoOk(); var at = name.next
     let matches = name.value == question.name
     seen_string_release_owned(name.value); name.free()
     if not matches or at > wire.length - 4 { return dnsInvalid<DnsResponse>("dns.question") }
@@ -224,7 +224,7 @@ fun decodeDnsResponse(borrow wire: DnsWire, borrow question: DnsQuestion, maxAns
         if decodedOwner.isErr() {
             decodedOwner.unwrapErr().free(); decodedOwner.releaseContainer(); return dnsRecordFailure(records, 1 as Int32)
         }
-        let owner = decodedOwner.unwrap(); decodedOwner.releaseContainer(); at = owner.next
+        let owner = decodedOwner.intoOk(); at = owner.next
         if at > wire.length - 10 {
             seen_string_release_owned(owner.value); owner.free(); return dnsRecordFailure(records, 1 as Int32)
         }
@@ -241,7 +241,7 @@ fun decodeDnsResponse(borrow wire: DnsWire, borrow question: DnsQuestion, maxAns
                 target.unwrapErr().free(); target.releaseContainer(); seen_string_release_owned(owner.value); owner.free()
                 canonical.free(); return dnsRecordFailure(records, 1 as Int32)
             }
-            let value = target.unwrap(); target.releaseContainer()
+            let value = target.intoOk()
             if value.next != at + length {
                 seen_string_release_owned(value.value); value.free(); seen_string_release_owned(owner.value); owner.free(); canonical.free()
                 return dnsRecordFailure(records, 1 as Int32)

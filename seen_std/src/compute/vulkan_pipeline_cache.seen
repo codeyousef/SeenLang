@@ -37,7 +37,7 @@ fun gpuVkCacheDigest(payload: Array<Int>) r: Result<String, GpuError> { unsafe {
     }
     let allocated = OwnedBuffer<UInt8>.allocate(payload.length() as UInt64, 1 as UInt64, 16 as UInt64)
     if allocated.isErr() { allocated.unwrapErr().free(); allocated.releaseContainer(); return Err<String, GpuError>(gpuVkPipelineOom("gpu.vulkan.cache")) }
-    let buffer = allocated.unwrap(); allocated.releaseContainer(); var i = 0
+    let buffer = allocated.intoOk(); var i = 0
     while i < payload.length() {
         if payload[i] < 0 or payload[i] > 255 { gpuVkDrop(buffer); return Err<String, GpuError>(gpuFailure("gpu.cache_invalid", "gpu.vulkan.cache.digest", "cache payload contains a value outside the unsigned byte domain")) }
         buffer.data[i] = payload[i] as UInt8; i = i + 1
@@ -81,8 +81,8 @@ fun gpuVkCacheEncode(identity: String, payload: Array<Int>) r: Result<Array<Int>
         return Err<Array<Int>, GpuError>(gpuVkPipelineOom("gpu.vulkan.cache.encode"))
     }
     let hashed = gpuVkCacheDigest(payload)
-    if hashed.isErr() { let error = hashed.unwrapErr(); hashed.releaseContainer(); return Err<Array<Int>, GpuError>(error) }
-    let digest = hashed.unwrap(); hashed.releaseContainer()
+    if hashed.isErr() { let error = hashed.intoErr(); return Err<Array<Int>, GpuError>(error) }
+    let digest = hashed.intoOk()
     let first = magic + identity; let second = first + "\n"; seen_string_release_owned(first)
     let third = second + digest; seen_string_release_owned(second); let header = third + "\n"; seen_string_release_owned(third)
     let output = Array<Int>(); var i = 0; while i < header.length() { output.push(header.byteAt(i)); i = i + 1 }
@@ -110,8 +110,8 @@ fun gpuVkCacheDecode(identity: String, bytes: Array<Int>) r: Result<Array<Int>, 
     let payload = Array<Int>(); if valid { i = offset; while i < bytes.length() { payload.push(bytes[i]); i = i + 1 } }
     if valid {
         let hashed = gpuVkCacheDigest(payload)
-        if hashed.isErr() { let error = hashed.unwrapErr(); hashed.releaseContainer(); payload.free(); seen_string_release_owned(prefix); return Err<Array<Int>, GpuError>(error) }
-        else { let digest = hashed.unwrap(); hashed.releaseContainer(); i = 0
+        if hashed.isErr() { let error = hashed.intoErr(); payload.free(); seen_string_release_owned(prefix); return Err<Array<Int>, GpuError>(error) }
+        else { let digest = hashed.intoOk(); i = 0
             while i < 64 { if bytes[prefix.length() + i] != digest.byteAt(i) { valid = false }; i = i + 1 }; seen_string_release_owned(digest)
         }
     }
@@ -138,7 +138,7 @@ private fun gpuVkReadPipelineCache(borrow file: File, operation: OperationContex
     while i < size as Int { bytes.push(0); i = i + 1 }; i = 0
     while i < bytes.length() {
         let checked = gpuCheckOperation(operation, "gpu.vulkan.cache.read")
-        if checked.isErr() { let error = checked.unwrapErr(); checked.releaseContainer(); bytes.free(); return Err<Array<Int>, GpuError>(error) }
+        if checked.isErr() { let error = checked.intoErr(); bytes.free(); return Err<Array<Int>, GpuError>(error) }
         checked.releaseContainer()
         let count = seen_fs_pread_array_result(file.handle, i as UInt64, bytes, i as Int64, (bytes.length() - i) as Int64)
         if count < (0 as Int64) { bytes.free(); return Err<Array<Int>, GpuError>(gpuVkCacheFsFailure(fsFailure((-count) as Int32, "read"), "gpu.vulkan.cache.read")) }
@@ -152,39 +152,39 @@ private fun gpuVkReadPipelineCache(borrow file: File, operation: OperationContex
 /// deadline and allocation failures stay errors.
 fun gpuVkLoadPipelineCache(path: Path, identity: String, operation: OperationContext) r: Result<GpuVulkanCacheData, GpuError> {
     let loaded = gpuVkLoadPipelineCacheBytes(path, identity, operation)
-    if loaded.isOkay() { let bytes = loaded.unwrap(); loaded.releaseContainer(); return Ok<GpuVulkanCacheData, GpuError>(gpuVkAcceptedCacheData(bytes)) }
-    let error = loaded.unwrapErr(); loaded.releaseContainer()
+    if loaded.isOkay() { let bytes = loaded.intoOk(); return Ok<GpuVulkanCacheData, GpuError>(gpuVkAcceptedCacheData(bytes)) }
+    let error = loaded.intoErr()
     if error.code != "gpu.cache_invalid" { return Err<GpuVulkanCacheData, GpuError>(error) }
     return Ok<GpuVulkanCacheData, GpuError>(gpuVkRejectedCacheData(error, "gpu.vulkan.cache.read", "persistent pipeline cache was rejected; an empty cache is rebuilt"))
 }
 private fun gpuVkLoadPipelineCacheBytes(path: Path, identity: String, operation: OperationContext) r: Result<Array<Int>, GpuError> {
     let checked = gpuCheckOperation(operation, "gpu.vulkan.cache.read")
-    if checked.isErr() { let error = checked.unwrapErr(); checked.releaseContainer(); return Err<Array<Int>, GpuError>(error) }
+    if checked.isErr() { let error = checked.intoErr(); return Err<Array<Int>, GpuError>(error) }
     checked.releaseContainer()
     let options = OpenOptions.readOnly(); let opened = File.openNonBlocking(operation, path, options, DirectIoPolicy.Off); options.free()
     if opened.isErr() { let error = gpuVkCacheFsFailure(opened.unwrapErr(), "gpu.vulkan.cache.open"); opened.releaseContainer(); return Err<Array<Int>, GpuError>(error) }
-    let file = opened.unwrap(); opened.releaseContainer()
+    let file = opened.intoOk()
     let read = gpuVkReadPipelineCache(file, operation)
     let closed = file.close(); file.directIo.free(); file.free()
     if read.isErr() {
         if closed.isErr() { read.unwrapErr().causes.push(gpuVkCacheFsFailure(closed.unwrapErr(), "gpu.vulkan.cache.close")) }
         closed.releaseContainer(); return read
     }
-    let bytes = read.unwrap(); read.releaseContainer()
+    let bytes = read.intoOk()
     if closed.isErr() { let error = gpuVkCacheFsFailure(closed.unwrapErr(), "gpu.vulkan.cache.close"); closed.releaseContainer(); bytes.free(); return Err<Array<Int>, GpuError>(error) }
     closed.releaseContainer()
     let observed = gpuCheckOperation(operation, "gpu.vulkan.cache.read")
-    if observed.isErr() { let error = observed.unwrapErr(); observed.releaseContainer(); bytes.free(); return Err<Array<Int>, GpuError>(error) }
+    if observed.isErr() { let error = observed.intoErr(); bytes.free(); return Err<Array<Int>, GpuError>(error) }
     observed.releaseContainer()
     let decoded = gpuVkCacheDecode(identity, bytes)
-    if decoded.isErr() { let error = decoded.unwrapErr(); decoded.releaseContainer(); bytes.free(); return Err<Array<Int>, GpuError>(error) }
+    if decoded.isErr() { let error = decoded.intoErr(); bytes.free(); return Err<Array<Int>, GpuError>(error) }
     decoded.unwrap().free(); decoded.releaseContainer(); return Ok<Array<Int>, GpuError>(bytes)
 }
 fun gpuVkSavePipelineCache(path: Path, identity: String, payload: Array<Int>, operation: OperationContext) r: Result<Bool, GpuError> {
     let checked = gpuCheckOperation(operation, "gpu.vulkan.cache.save")
     if checked.isErr() { return checked }; checked.releaseContainer()
     let encoded = gpuVkCacheEncode(identity, payload)
-    if encoded.isErr() { let error = encoded.unwrapErr(); encoded.releaseContainer(); return Err<Bool, GpuError>(error) }
-    let bytes = encoded.unwrap(); encoded.releaseContainer()
+    if encoded.isErr() { let error = encoded.intoErr(); return Err<Bool, GpuError>(error) }
+    let bytes = encoded.intoOk()
     let saved = gpuVkAtomicCacheWrite(path, bytes, operation); bytes.free(); return saved
 }

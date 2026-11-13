@@ -118,8 +118,8 @@ class GpuCudaStagingRing {
             return Err<GpuCudaStagingRing, GpuError>(gpuFailure("gpu.limit", "gpu.cuda.staging.prepare", "CUDA pinned/device or metadata budget exceeded"))
         }
         let partitioned = GpuStagingRing.create(slotBytes * (count as UInt64), count)
-        if partitioned.isErr() { let error = partitioned.unwrapErr(); partitioned.releaseContainer(); return Err<GpuCudaStagingRing, GpuError>(error) }
-        let metadata = partitioned.unwrap(); partitioned.releaseContainer()
+        if partitioned.isErr() { let error = partitioned.intoErr(); return Err<GpuCudaStagingRing, GpuError>(error) }
+        let metadata = partitioned.intoOk()
         let slots = Array<GpuCudaStagingSlot>(); var index = 0
         while index < count {
             slots.push(GpuCudaStagingSlot{
@@ -177,8 +177,8 @@ class GpuCudaStagingRing {
         }
         if this.core.poisoned { return Err<GpuCudaStagingTicket, GpuError>(gpuFailure("gpu.unavailable", "gpu.cuda.staging.reserve", "CUDA staging requires drain and shutdown")) }
         let reserved = this.core.metadata.reserve(this.core.stride, 1 as UInt64, operation)
-        if reserved.isErr() { let error = reserved.unwrapErr(); reserved.releaseContainer(); return Err<GpuCudaStagingTicket, GpuError>(error) }
-        let slice = reserved.unwrap(); reserved.releaseContainer(); let index = (slice.offset / this.core.stride) as Int
+        if reserved.isErr() { let error = reserved.intoErr(); return Err<GpuCudaStagingTicket, GpuError>(error) }
+        let slice = reserved.intoOk(); let index = (slice.offset / this.core.stride) as Int
         let slot = this.core.slots[index]
         slot.sequence = 0 as UInt64; slot.source = -1; slot.direction = 0
         slot.pending = false; slot.recorded = false; slot.deviceReady = false
@@ -303,8 +303,8 @@ fun gpuCudaStagingSubmit(borrow ticket: GpuCudaStagingTicket, source: Int, sourc
     let checked = gpuCheckOperation(operation, "gpu.cuda.staging.submit")
     if checked.isErr() { return checked }; checked.releaseContainer()
     let signal = ticket.slice.nextSignal()
-    if signal.isErr() { let error = signal.unwrapErr(); signal.releaseContainer(); return Err<Bool, GpuError>(error) }
-    let sequence = signal.unwrap(); signal.releaseContainer()
+    if signal.isErr() { let error = signal.intoErr(); return Err<Bool, GpuError>(error) }
+    let sequence = signal.intoOk()
     let slot = ticket.core.slots[ticket.buffer]
     let recorded = ticket.slice.submitted(sequence)
     if recorded.isErr() { return recorded }; recorded.releaseContainer()
@@ -326,7 +326,7 @@ fun gpuCudaStagingSubmit(borrow ticket: GpuCudaStagingTicket, source: Int, sourc
         return Err<Bool, GpuError>(gpuCudaStagingFailure(event, "gpu.cuda.staging.submit", sequence))
     }
     let observed = gpuCheckOperation(operation, "gpu.cuda.staging.submit")
-    if observed.isErr() { let error = observed.unwrapErr(); observed.releaseContainer(); error.progress = sequence; return Err<Bool, GpuError>(error) }
+    if observed.isErr() { let error = observed.intoErr(); error.progress = sequence; return Err<Bool, GpuError>(error) }
     observed.releaseContainer(); return Ok<Bool, GpuError>(true)
 } }
 fun gpuCudaStagingUpload(borrow ticket: GpuCudaStagingTicket, operation: OperationContext) r: Result<Bool, GpuError> {

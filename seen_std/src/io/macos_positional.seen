@@ -46,7 +46,7 @@ class MacPositionalQueue {
             return Err<MacPositionalQueue, AsyncError>(ioQueueFailure(4 as Int32, "io.macos.backend", 0 as UInt64))
         }
         let created = WorkerCompletionQueue<MacPositionalJob>.create(limits, workers, stackBytes, context)
-        if created.isErr() { let error = created.unwrapErr(); created.releaseContainer(); return Err<MacPositionalQueue, AsyncError>(error) }
+        if created.isErr() { let error = created.intoErr(); return Err<MacPositionalQueue, AsyncError>(error) }
         let worker: WorkerCompletionQueue<MacPositionalJob> = created.unwrap(); created.releaseContainer()
         return Ok<MacPositionalQueue, AsyncError>(MacPositionalQueue{worker: worker, lastNativeResult: 0 as Int64})
     }
@@ -60,7 +60,7 @@ class MacPositionalQueue {
         }
         let preflight = ioQueuePreflight(this.worker.core, buffer, operation, offset, bytes, context, -1 as Int64)
         if preflight.isErr() {
-            let failure = preflight.unwrapErr(); preflight.releaseContainer()
+            let failure = preflight.intoErr()
             let descriptor = OwnedHandle{native: -1 as Int64, owned: true, valid: false}
             return this.worker.core.reject(IoRequest.create(descriptor, buffer, operation, offset, bytes, context), failure)
         }
@@ -76,15 +76,15 @@ class MacPositionalQueue {
     }
     fun submit(token: UInt64) r: Result<Bool, AsyncError> {
         let prepared = this.worker.prepare(token)
-        if prepared.isErr() { let error = prepared.unwrapErr(); prepared.releaseContainer(); return Err<Bool, AsyncError>(error) }
+        if prepared.isErr() { let error = prepared.intoErr(); return Err<Bool, AsyncError>(error) }
         let submission: WorkerIoSubmission = prepared.unwrap(); prepared.releaseContainer(); var write = 0 as UInt32
         if submission.view.operation == IoOperation.Write { write = 1 as UInt32 }
         let job = MacPositionalJob{descriptor: submission.view.descriptor, bufferAddress: submission.view.buffer as UInt64,
             bytes: submission.view.bytes, offset: submission.view.fileOffset, write: write, outcome: submission.outcome}
         submission.release()
         let bound = ExecutorOwnedJob<MacPositionalJob>.bind(job, job)
-        if bound.isErr() { let error = bound.unwrapErr(); bound.releaseContainer(); job.release(); return Err<Bool, AsyncError>(error) }
-        let owner = bound.unwrap(); bound.releaseContainer(); return this.worker.submit(token, owner)
+        if bound.isErr() { let error = bound.intoErr(); job.release(); return Err<Bool, AsyncError>(error) }
+        let owner = bound.intoOk(); return this.worker.submit(token, owner)
     }
     fun deviceRemoved(nativeResult: Int64) r: UInt64 { return this.worker.deviceRemoved(nativeResult) }
     fun cancel(token: UInt64) r: Result<Bool, AsyncError> { return this.worker.cancel(token) }

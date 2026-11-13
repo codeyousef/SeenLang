@@ -41,10 +41,10 @@ class PoolJoinHandle<T: Send + ExecutorJob> {
     fun join(context: AsyncOperationContext) r: Result<T, AsyncError> {
         let joined = this.inner.join(context)
         if joined.isErr() {
-            let error = joined.unwrapErr(); joined.releaseContainer()
+            let error = joined.intoErr()
             return Err<T, AsyncError>(error)
         }
-        let wrapped = joined.unwrap(); joined.releaseContainer()
+        let wrapped = joined.intoOk()
         let task = wrapped.task.take()
         wrapped.free()
         return Ok<T, AsyncError>(task)
@@ -53,10 +53,10 @@ class PoolJoinHandle<T: Send + ExecutorJob> {
     fun joinDetailed(context: AsyncOperationContext) r: Result<ExecutorJoinReport<T>, AsyncError> {
         let joined = this.inner.joinDetailed(context)
         if joined.isErr() {
-            let error = joined.unwrapErr(); joined.releaseContainer()
+            let error = joined.intoErr()
             return Err<ExecutorJoinReport<T>, AsyncError>(error)
         }
-        let wrapped = joined.unwrap(); joined.releaseContainer()
+        let wrapped = joined.intoOk()
         var task = None<ExecutorOwnedJob<T>>()
         if wrapped.task.isSome() {
             let placed = wrapped.task.unwrap().take()
@@ -101,17 +101,17 @@ class TypedWorkerPool<T: Send + ExecutorJob> {
         }
         let copied = placement.snapshot(limits)
         if copied.isErr() {
-            let error = copied.unwrapErr(); copied.releaseContainer()
+            let error = copied.intoErr()
             return Err<TypedWorkerPool<T>, AsyncError>(error)
         }
-        let snapshot = copied.unwrap(); copied.releaseContainer()
+        let snapshot = copied.intoOk()
         let created = MultithreadExecutor<PlacedJob<T>>.create(limits)
         if created.isErr() {
-            let error = created.unwrapErr(); created.releaseContainer()
+            let error = created.intoErr()
             snapshot.release()
             return Err<TypedWorkerPool<T>, AsyncError>(error)
         }
-        let executor = created.unwrap(); created.releaseContainer()
+        let executor = created.intoOk()
         var ownedKind = "cpu"
         if kind == "blocking" { ownedKind = "blocking" }
         return Ok<TypedWorkerPool<T>, AsyncError>(TypedWorkerPool<T>{kind: ownedKind,
@@ -121,8 +121,8 @@ class TypedWorkerPool<T: Send + ExecutorJob> {
     fun submit(task: T, witness: dyn ExecutorJob, context: AsyncOperationContext)
         r: Result<PoolJoinHandle<T>, AsyncError> {
         let bound = ExecutorOwnedJob<T>.bind(task, witness)
-        if bound.isErr() { let error = bound.unwrapErr(); bound.releaseContainer(); return Err<PoolJoinHandle<T>, AsyncError>(error) }
-        let owner = bound.unwrap(); bound.releaseContainer()
+        if bound.isErr() { let error = bound.intoErr(); return Err<PoolJoinHandle<T>, AsyncError>(error) }
+        let owner = bound.intoOk()
         let submitted = this.submitOwned(owner, context)
         if submitted.isErr() { owner.take() }; return submitted
     }
@@ -137,11 +137,11 @@ class TypedWorkerPool<T: Send + ExecutorJob> {
         if admitted.isErr() {
             // Failed admission retains the caller's task owner. Only the
             // newly allocated wrapper is consumed here.
-            let error = admitted.unwrapErr(); admitted.releaseContainer()
+            let error = admitted.intoErr()
             wrapped.free()
             return Err<PoolJoinHandle<T>, AsyncError>(error)
         }
-        let handle = admitted.unwrap(); admitted.releaseContainer()
+        let handle = admitted.intoOk()
         if this.placement.cpus.length() > 0 {
             this.nextPlacement = (this.nextPlacement + 1) % this.placement.cpus.length()
         }
@@ -179,19 +179,19 @@ class ExecutionPools<T: Send + ExecutorJob> {
         }
         let cpuResult = TypedWorkerPool<T>.create("cpu", cpuLimits, cpuPlacement)
         if cpuResult.isErr() {
-            let error = cpuResult.unwrapErr(); cpuResult.releaseContainer()
+            let error = cpuResult.intoErr()
             return Err<ExecutionPools<T>, AsyncError>(error)
         }
-        let cpu = cpuResult.unwrap(); cpuResult.releaseContainer()
+        let cpu = cpuResult.intoOk()
         let blockingResult = TypedWorkerPool<T>.create("blocking", blockingLimits, blockingPlacement)
         if blockingResult.isErr() {
-            let error = blockingResult.unwrapErr(); blockingResult.releaseContainer()
+            let error = blockingResult.intoErr()
             let rollback = cpu.release()
             if rollback.isErr() { abort("pool construction could not release CPU workers") }
             rollback.releaseContainer()
             return Err<ExecutionPools<T>, AsyncError>(error)
         }
-        let blocking = blockingResult.unwrap(); blockingResult.releaseContainer()
+        let blocking = blockingResult.intoOk()
         return Ok<ExecutionPools<T>, AsyncError>(ExecutionPools<T>{cpu: cpu, blocking: blocking})
     }
 

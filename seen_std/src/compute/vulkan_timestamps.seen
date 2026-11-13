@@ -72,7 +72,7 @@ class GpuVulkanTimestampPool {
 
     static fun open(borrow allocator: GpuAllocator, borrow stream: GpuVulkanStream, borrow physical: GpuVulkanPipelineDevice, operation: OperationContext) r: Result<GpuVulkanTimestampPool, GpuError> { unsafe {
         let checked = gpuCheckOperation(operation, "gpu.vulkan.timestamps.open")
-        if checked.isErr() { let error = checked.unwrapErr(); checked.releaseContainer(); return Err<GpuVulkanTimestampPool, GpuError>(error) }; checked.releaseContainer()
+        if checked.isErr() { let error = checked.intoErr(); return Err<GpuVulkanTimestampPool, GpuError>(error) }; checked.releaseContainer()
         let core = stream.core
         if allocator.core.closed or core.closed or not allocator.core.lease.valid() or not core.lease.valid() or allocator.core.lease.core != core.lease.core or allocator.core.lease.slot != core.lease.slot or allocator.core.lease.generation != core.lease.generation or not physical.matches(core.lease.core.info) or physical.nativePhysical == (0 as UInt64) or allocator.core.provider.queueFamily != physical.queueFamily or allocator.core.provider.value.contextIdentity() != core.device or allocator.core.provider.nativeQueue != core.queue {
             return Err<GpuVulkanTimestampPool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.timestamps.open", "clock requires the same live physical device, allocator, queue family and stream context"))
@@ -89,8 +89,8 @@ class GpuVulkanTimestampPool {
         // One setup allocation serves bounded queue metadata capture and then
         // remains the result scratch for the entire pool lifetime.
         let allocated = gpuVkAllocate((GPU_VK_MAX_QUEUE_FAMILIES as UInt64) * GPU_VK_QUEUE_BYTES)
-        if allocated.isErr() { let error = allocated.unwrapErr(); allocated.releaseContainer(); return Err<GpuVulkanTimestampPool, GpuError>(error) }
-        let scratch = allocated.unwrap(); allocated.releaseContainer(); var count = 0 as UInt32
+        if allocated.isErr() { let error = allocated.intoErr(); return Err<GpuVulkanTimestampPool, GpuError>(error) }
+        let scratch = allocated.intoOk(); var count = 0 as UInt32
         vkGetPhysicalDeviceQueueFamilyProperties(physical.nativePhysical, &count, null as *UInt8)
         if count == (0 as UInt32) or count > GPU_VK_MAX_QUEUE_FAMILIES or physical.queueFamily >= count {
             gpuVkDrop(scratch); return Err<GpuVulkanTimestampPool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.timestamps.open", "physical queue family metadata is outside its bound"))
@@ -102,7 +102,7 @@ class GpuVulkanTimestampPool {
         if (gpuVkU32(scratch, offset) & (2 as UInt32)) == (0 as UInt32) or gpuVkU32(scratch, offset + (4 as UInt64)) == (0 as UInt32) { gpuVkDrop(scratch); return Err<GpuVulkanTimestampPool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.timestamps.open", "selected native queue cannot compute")) }
         if bits < 1 or bits > 64 { gpuVkDrop(scratch); return Err<GpuVulkanTimestampPool, GpuError>(gpuFailure("gpu.unsupported_capability", "gpu.vulkan.timestamps.open", "selected native queue has no supported timestamp width")) }
         let retained = core.retain(operation)
-        if retained.isErr() { let error = retained.unwrapErr(); retained.releaseContainer(); gpuVkDrop(scratch); return Err<GpuVulkanTimestampPool, GpuError>(error) }; retained.releaseContainer()
+        if retained.isErr() { let error = retained.intoErr(); gpuVkDrop(scratch); return Err<GpuVulkanTimestampPool, GpuError>(error) }; retained.releaseContainer()
         let periods = physical.metadata.buffers[0].data as *Float32
         let owner = GpuVulkanTimestampPool{core: core, pool: 0 as UInt64, closed: false, borrowers: 0, scratch: scratch, period: periods[184] as Float, validBits: bits, queueFamily: physical.queueFamily, sequence: 0 as UInt64, pending: false}
         let info = VulkanTimestampPoolInfo{sType: 11 as UInt32, pNext: null as *Void, flags: 0 as UInt32, queryType: 2 as UInt32, queryCount: 2 as UInt32, pipelineStatistics: 0 as UInt32}
@@ -143,7 +143,7 @@ class GpuVulkanTimestampPool {
         if this.closed or this.core.closed or not this.core.lease.valid() or this.sequence == (0 as UInt64) { return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.timestamps.poll", "clock has no live submitted sample")) }
         let observed = this.core.poll(this.sequence)
         if observed.isErr() {
-            let error = observed.unwrapErr(); observed.releaseContainer(); error.progress = this.sequence
+            let error = observed.intoErr(); error.progress = this.sequence
             if error.code == "gpu.device_lost" {
                 // A later stream slot may still be retained. Only this
                 // pool's signal determines whether its own queries are in use.
@@ -157,7 +157,7 @@ class GpuVulkanTimestampPool {
             }
             return Err<Bool, GpuError>(error)
         }
-        let retired = observed.unwrap(); observed.releaseContainer()
+        let retired = observed.intoOk()
         if not retired { return Ok<Bool, GpuError>(false) }
         this.pending = false
         let words = this.scratch.data as *UInt64

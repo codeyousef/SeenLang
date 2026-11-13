@@ -41,7 +41,7 @@ class GpuVulkanDispatch {
         }
         let owner = GpuVulkanDispatch{pipeline: pipeline, regions: regions, sets: Array<UInt64>(), descriptorPool: 0 as UInt64, commandPool: 0 as UInt64, command: 0 as UInt64, sequence: 0 as UInt64, pending: false, closed: false, retained: false, faultMappings: Array<GpuVulkanMappedRegion>(), faultIndex: -1, faultBits: 0 as UInt32}
         let built = owner.construct(operation)
-        if built.isErr() { let error = built.unwrapErr(); built.releaseContainer(); let released = owner.release(); released.releaseContainer(); return Err<GpuVulkanDispatch, GpuError>(error) }
+        if built.isErr() { let error = built.intoErr(); let released = owner.release(); released.releaseContainer(); return Err<GpuVulkanDispatch, GpuError>(error) }
         built.releaseContainer(); return Ok<GpuVulkanDispatch, GpuError>(owner)
     }
     fun construct(operation: OperationContext) r: Result<Bool, GpuError> { unsafe {
@@ -83,12 +83,12 @@ class GpuVulkanDispatch {
         if faultIndex >= 0 {
             this.faultIndex = faultIndex
             let mapped = gpuVkMapRegion(this.regions[faultIndex], operation)
-            if mapped.isErr() { let error = mapped.unwrapErr(); mapped.releaseContainer(); return Err<Bool, GpuError>(error) }
+            if mapped.isErr() { let error = mapped.intoErr(); return Err<Bool, GpuError>(error) }
             this.faultMappings.push(mapped.unwrap()); mapped.releaseContainer()
         }
         let allocated = gpuVkAllocate(4096 as UInt64)
         if allocated.isErr() { allocated.unwrapErr().release(); allocated.releaseContainer(); return Err<Bool, GpuError>(gpuVkPipelineOom("gpu.vulkan.dispatch.prepare")) }
-        let scratch = allocated.unwrap(); allocated.releaseContainer()
+        let scratch = allocated.intoOk()
         let sizes = scratch.data as *VulkanPoolSize; var sizeCount = 0
         if storageCount > 0 { sizes[sizeCount] = VulkanPoolSize{descriptorType: 7 as UInt32, count: storageCount as UInt32}; sizeCount = sizeCount + 1 }
         if uniformCount > 0 { sizes[sizeCount] = VulkanPoolSize{descriptorType: 6 as UInt32, count: uniformCount as UInt32}; sizeCount = sizeCount + 1 }
@@ -171,11 +171,11 @@ class GpuVulkanDispatch {
         return Ok<Bool, GpuError>(true)
     } }
     fun submit(x: UInt64, y: UInt64, z: UInt64, operation: OperationContext) r: Result<UInt64, GpuError> {
-        let recorded = this.record(x, y, z); if recorded.isErr() { let error = recorded.unwrapErr(); recorded.releaseContainer(); return Err<UInt64, GpuError>(error) }; recorded.releaseContainer()
+        let recorded = this.record(x, y, z); if recorded.isErr() { let error = recorded.intoErr(); return Err<UInt64, GpuError>(error) }; recorded.releaseContainer()
         let submitted = this.pipeline.stream.submit(this.command, operation); this.admitted(submitted); return submitted
     }
     fun submitAfter(x: UInt64, y: UInt64, z: UInt64, borrow event: GpuVulkanEvent, operation: OperationContext) r: Result<UInt64, GpuError> {
-        let recorded = this.record(x, y, z); if recorded.isErr() { let error = recorded.unwrapErr(); recorded.releaseContainer(); return Err<UInt64, GpuError>(error) }; recorded.releaseContainer()
+        let recorded = this.record(x, y, z); if recorded.isErr() { let error = recorded.intoErr(); return Err<UInt64, GpuError>(error) }; recorded.releaseContainer()
         let submitted = this.pipeline.stream.submitAfter(this.command, event, operation); this.admitted(submitted); return submitted
     }
     fun admitted(borrow result: Result<UInt64, GpuError>) r: Void {

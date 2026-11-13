@@ -60,7 +60,7 @@ class GpuDeviceCore {
         }
         let result = this.provider.destroyContext(slot.native)
         if result.isErr() { return result }
-        let destroyed = result.unwrap(); result.releaseContainer()
+        let destroyed = result.intoOk()
         if not destroyed { return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.context.close", "provider did not destroy its open context")) }
         slot.native = 0 as UInt64
         if slot.generation < GPU_CONTEXT_MAX_GENERATION { slot.generation = slot.generation + (1 as UInt64) }
@@ -76,7 +76,7 @@ class GpuDeviceCore {
             if slot.native != (0 as UInt64) {
                 let closed = this.destroy(slot)
                 if closed.isErr() {
-                    let error = closed.unwrapErr(); closed.releaseContainer(); error.progress = progress
+                    let error = closed.intoErr(); error.progress = progress
                     return Err<Bool, GpuError>(error)
                 }
                 closed.releaseContainer(); progress = progress + (1 as UInt64)
@@ -130,7 +130,7 @@ class GpuDevice {
     static fun open(provider: dyn GpuDeviceProvider, report: GpuDeviceInfo, borrow limits: GpuLimits) r: Result<GpuDevice, GpuError> {
         let valid = report.validate(limits)
         if valid.isErr() {
-            let error = valid.unwrapErr(); valid.releaseContainer(); gpuReleaseProvider(provider); report.release()
+            let error = valid.intoErr(); gpuReleaseProvider(provider); report.release()
             return Err<GpuDevice, GpuError>(error)
         }
         valid.releaseContainer()
@@ -140,10 +140,10 @@ class GpuDevice {
         }
         let copied = limits.snapshot()
         if copied.isErr() {
-            let error = copied.unwrapErr(); copied.releaseContainer(); gpuReleaseProvider(provider); report.release()
+            let error = copied.intoErr(); gpuReleaseProvider(provider); report.release()
             return Err<GpuDevice, GpuError>(error)
         }
-        let owned = copied.unwrap(); copied.releaseContainer()
+        let owned = copied.intoOk()
         return Ok<GpuDevice, GpuError>(GpuDevice{core: GpuDeviceCore{provider: provider,
             info: report, limits: owned, slots: Array<GpuContextSlot>(), borrowers: 0, resourceBorrowers: 0, resourceCommittedBytes: 0 as UInt64, closed: false}})
     }
@@ -151,7 +151,7 @@ class GpuDevice {
     fun createContext(context: OperationContext) r: Result<GpuContext, GpuError> {
         if this.core.closed { return Err<GpuContext, GpuError>(gpuFailure("gpu.invalid", "gpu.context", "GPU device is closed")) }
         let valid = gpuCheckOperation(context, "gpu.context")
-        if valid.isErr() { let error = valid.unwrapErr(); valid.releaseContainer(); return Err<GpuContext, GpuError>(error) }
+        if valid.isErr() { let error = valid.intoErr(); return Err<GpuContext, GpuError>(error) }
         valid.releaseContainer()
         // Admit a finite metadata budget before the driver creates a resource.
         // This owner performs no concurrent allocations.
@@ -159,11 +159,11 @@ class GpuDevice {
             return Err<GpuContext, GpuError>(gpuFailure("gpu.limit", "gpu.context", "GPU context metadata allocation budget exhausted"))
         }
         let reserved = this.core.reserve()
-        if reserved.isErr() { let error = reserved.unwrapErr(); reserved.releaseContainer(); return Err<GpuContext, GpuError>(error) }
-        let index = reserved.unwrap(); reserved.releaseContainer()
+        if reserved.isErr() { let error = reserved.intoErr(); return Err<GpuContext, GpuError>(error) }
+        let index = reserved.intoOk()
         let created = this.core.provider.createContext(this.core.info.identity.ordinal)
-        if created.isErr() { let error = created.unwrapErr(); created.releaseContainer(); return Err<GpuContext, GpuError>(error) }
-        let native = created.unwrap(); created.releaseContainer()
+        if created.isErr() { let error = created.intoErr(); return Err<GpuContext, GpuError>(error) }
+        let native = created.intoOk()
         if native == (0 as UInt64) { return Err<GpuContext, GpuError>(gpuFailure("gpu.invalid", "gpu.context", "provider returned an empty context identity")) }
         var other = 0
         while other < this.core.slots.length() {
@@ -176,7 +176,7 @@ class GpuDevice {
         slot.lost = false; slot.lostNativeCode = 0 as Int32
         let observed = gpuCheckOperation(context, "gpu.context")
         if observed.isErr() {
-            let error = observed.unwrapErr(); observed.releaseContainer()
+            let error = observed.intoErr()
             let cleanup = this.core.destroy(slot)
             if cleanup.isErr() { error.causes.push(cleanup.unwrapErr()) }
             cleanup.releaseContainer()

@@ -24,7 +24,7 @@ class TaskGroup<T: Send + ExecutorJob> {
         r: Result<TaskGroup<T>, AsyncError> {
         let valid = validateAsyncContext(context, "task_group.create", 0 as UInt64)
         if valid.isErr() {
-            let error = valid.unwrapErr(); valid.releaseContainer()
+            let error = valid.intoErr()
             return Err<TaskGroup<T>, AsyncError>(error)
         }
         valid.releaseContainer()
@@ -60,10 +60,10 @@ class TaskGroup<T: Send + ExecutorJob> {
         }
         let submitted = executorSubmitWitness<T>(this.core, task, witness, context, 0)
         if submitted.isErr() {
-            let error = submitted.unwrapErr(); submitted.releaseContainer()
+            let error = submitted.intoErr()
             return Err<Bool, AsyncError>(error)
         }
-        let handle = submitted.unwrap(); submitted.releaseContainer()
+        let handle = submitted.intoOk()
         this.handles[this.count].free()
         this.handles[this.count] = Some<ExecutorJoinHandle<T>>(handle)
         this.count = this.count + 1
@@ -86,8 +86,8 @@ class TaskGroup<T: Send + ExecutorJob> {
 
     fun barrier(context: AsyncOperationContext) r: Result<Array<T>, AsyncError> {
         let drained = this.barrierOwned(context)
-        if drained.isErr() { let error = drained.unwrapErr(); drained.releaseContainer(); return Err<Array<T>, AsyncError>(error) }
-        let owners = drained.unwrap(); drained.releaseContainer(); let values = Array<T>(); var i = 0
+        if drained.isErr() { let error = drained.intoErr(); return Err<Array<T>, AsyncError>(error) }
+        let owners = drained.intoOk(); let values = Array<T>(); var i = 0
         while i < owners.length() { values.push(owners[i].take()); i = i + 1 }; owners.free()
         return Ok<Array<T>, AsyncError>(values)
     }
@@ -135,7 +135,7 @@ class TaskGroup<T: Send + ExecutorJob> {
                     if handle.active { abort("task group could not drain an owned job") }
                 }
             } else {
-                let value = joined.unwrap(); joined.releaseContainer()
+                let value = joined.intoOk()
                 if firstError.isSome() {
                     if not value.release() { abort("task group job cleanup failed") }
                 } else { values.push(value) }

@@ -62,33 +62,33 @@ class GpuVulkanStagingRing {
             return Err<GpuVulkanStagingRing, GpuError>(gpuFailure("gpu.limit", "gpu.vulkan.staging.open", "staging byte or metadata ceiling exceeded"))
         }
         let allocated = GpuAllocator.create(context, GpuMemoryKind.HostCoherent, blockBytes, count, operation)
-        if allocated.isErr() { let error = allocated.unwrapErr(); allocated.releaseContainer(); return Err<GpuVulkanStagingRing, GpuError>(error) }
-        let allocator = allocated.unwrap(); allocated.releaseContainer()
+        if allocated.isErr() { let error = allocated.intoErr(); return Err<GpuVulkanStagingRing, GpuError>(error) }
+        let allocator = allocated.intoOk()
         let partitioned = GpuStagingRing.create(slotBytes * (count as UInt64), count)
         if partitioned.isErr() {
-            let error = partitioned.unwrapErr(); partitioned.releaseContainer()
+            let error = partitioned.intoErr()
             let dropped = allocator.release(); dropped.releaseContainer(); return Err<GpuVulkanStagingRing, GpuError>(error)
         }
-        let metadata = partitioned.unwrap(); partitioned.releaseContainer()
+        let metadata = partitioned.intoOk()
         let opened = GpuVulkanCopyQueue.open(allocator, count, operation)
         if opened.isErr() {
-            let error = opened.unwrapErr(); opened.releaseContainer()
+            let error = opened.intoErr()
             let a = metadata.release(); a.releaseContainer(); let b = allocator.release(); b.releaseContainer()
             return Err<GpuVulkanStagingRing, GpuError>(error)
         }
-        let queue = opened.unwrap(); opened.releaseContainer()
+        let queue = opened.intoOk()
         let owner = GpuVulkanStagingRing{core: GpuVulkanStagingCore{allocator: allocator, metadata: metadata,
             queue: queue, buffers: Array<GpuBuffer<UInt8>>(), stride: slotBytes, closed: false}}
         var index = 0
         while index < count {
             let buffer = GpuBuffer<UInt8>.allocate(owner.core.allocator, slotBytes, 1 as UInt64, 1 as UInt64, operation)
             if buffer.isErr() {
-                let error = buffer.unwrapErr(); buffer.releaseContainer()
+                let error = buffer.intoErr()
                 let dropped = owner.release()
                 if dropped.isErr() { abort("private Vulkan staging construction lost cleanup ownership") }
                 dropped.releaseContainer(); return Err<GpuVulkanStagingRing, GpuError>(error)
             }
-            let backing = buffer.unwrap(); buffer.releaseContainer(); owner.core.buffers.push(backing); index = index + 1
+            let backing = buffer.intoOk(); owner.core.buffers.push(backing); index = index + 1
         }
         return Ok<GpuVulkanStagingRing, GpuError>(owner)
     }
@@ -97,13 +97,13 @@ class GpuVulkanStagingRing {
             return Err<GpuVulkanStagingTicket, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.staging.reserve", "staging ticket escapes its active fixed backing"))
         }
         let ready = this.core.queue.lease.admission("gpu.vulkan.staging.reserve")
-        if ready.isErr() { let error = ready.unwrapErr(); ready.releaseContainer(); return Err<GpuVulkanStagingTicket, GpuError>(error) }; ready.releaseContainer()
+        if ready.isErr() { let error = ready.intoErr(); return Err<GpuVulkanStagingTicket, GpuError>(error) }; ready.releaseContainer()
         if this.core.queue.poisoned {
             return Err<GpuVulkanStagingTicket, GpuError>(gpuFailure("gpu.unavailable", "gpu.vulkan.staging.reserve", "staging queue requires drain and shutdown"))
         }
         let reserved = this.core.metadata.reserve(this.core.stride, 1 as UInt64, operation)
-        if reserved.isErr() { let error = reserved.unwrapErr(); reserved.releaseContainer(); return Err<GpuVulkanStagingTicket, GpuError>(error) }
-        let slice = reserved.unwrap(); reserved.releaseContainer()
+        if reserved.isErr() { let error = reserved.intoErr(); return Err<GpuVulkanStagingTicket, GpuError>(error) }
+        let slice = reserved.intoOk()
         return Ok<GpuVulkanStagingTicket, GpuError>(GpuVulkanStagingTicket{core: this.core,
             slice: slice, buffer: (slice.offset / this.core.stride) as Int, bytes: bytes,
             initialized: 0 as UInt64, direction: 0, active: true})
@@ -153,8 +153,8 @@ class GpuVulkanStagingTicket {
             return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.staging.write", "host write escapes reserved initialized staging bytes"))
         }
         let mapped = gpuVkMapBuffer(this.core.buffers[this.buffer], offset, source.length, true, operation)
-        if mapped.isErr() { let error = mapped.unwrapErr(); mapped.releaseContainer(); return Err<Bool, GpuError>(error) }
-        let view = mapped.unwrap(); mapped.releaseContainer(); let target = view.address as *UInt8
+        if mapped.isErr() { let error = mapped.intoErr(); return Err<Bool, GpuError>(error) }
+        let view = mapped.intoOk(); let target = view.address as *UInt8
         var index = 0 as UInt64
         while index < source.length { target[index] = source.data[index]; index = index + (1 as UInt64) }
         let closed = view.release()
@@ -191,8 +191,8 @@ class GpuVulkanStagingTicket {
         let ready = this.core.queue.lease.admission("gpu.vulkan.staging.read")
         if ready.isErr() { return ready }; ready.releaseContainer()
         let mapped = gpuVkMapBuffer(this.core.buffers[this.buffer], offset, destination.length, false, operation)
-        if mapped.isErr() { let error = mapped.unwrapErr(); mapped.releaseContainer(); return Err<Bool, GpuError>(error) }
-        let view = mapped.unwrap(); mapped.releaseContainer(); let source = view.address as *const UInt8
+        if mapped.isErr() { let error = mapped.intoErr(); return Err<Bool, GpuError>(error) }
+        let view = mapped.intoOk(); let source = view.address as *const UInt8
         var index = 0 as UInt64
         while index < destination.length { destination.data[index] = source[index]; index = index + (1 as UInt64) }
         let closed = view.release()
@@ -220,7 +220,7 @@ fun gpuVkStagingRecord(borrow ticket: GpuVulkanStagingTicket, result: Result<UIn
         if recorded.isErr() { abort("private staging acceptance timeline diverged") }
         recorded.releaseContainer(); ticket.direction = direction
     }
-    if result.isErr() { let error = result.unwrapErr(); result.releaseContainer(); return Err<Bool, GpuError>(error) }
+    if result.isErr() { let error = result.intoErr(); return Err<Bool, GpuError>(error) }
     result.releaseContainer(); return Ok<Bool, GpuError>(true)
 }
 fun gpuVkStagingUpload<T>(borrow ticket: GpuVulkanStagingTicket, borrow destination: GpuBuffer<T>,

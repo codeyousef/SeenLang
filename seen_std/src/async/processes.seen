@@ -194,21 +194,21 @@ class ProcessSpawnJob {
         while i < arguments.length() { command.push(arguments[i]); i = i + 1 }
         let packed = OwnedCStringVector.pack(command); command.free()
         if packed.isErr() {
-            let error = packed.unwrapErr(); packed.releaseContainer(); return Err<ProcessSpawnJob, AsyncError>(error)
+            let error = packed.intoErr(); return Err<ProcessSpawnJob, AsyncError>(error)
         }
-        let argv = packed.unwrap(); packed.releaseContainer()
+        let argv = packed.intoOk()
         let env = OwnedCStringVector.pack(environment)
         if env.isErr() {
-            let error = env.unwrapErr(); env.releaseContainer(); argv.release()
+            let error = env.intoErr(); argv.release()
             return Err<ProcessSpawnJob, AsyncError>(error)
         }
-        let envp = env.unwrap(); env.releaseContainer()
+        let envp = env.intoOk()
         let created = AsyncIoLeaseCounter.create(1)
         if created.isErr() {
-            let error = created.unwrapErr(); created.releaseContainer(); argv.release(); envp.release()
+            let error = created.intoErr(); argv.release(); envp.release()
             return Err<ProcessSpawnJob, AsyncError>(error)
         }
-        let leases = created.unwrap(); created.releaseContainer()
+        let leases = created.intoOk()
         return Ok<ProcessSpawnJob, AsyncError>(ProcessSpawnJob{arguments: argv, environment: envp,
             maxTransferBytes: maxTransferBytes, childQuota: Some<AsyncIoLease>(childQuota),
             leases: Some<AsyncIoLeaseCounter>(leases), process: None<AsyncProcess>()})
@@ -305,10 +305,10 @@ class AsyncProcessSpawner {
         }
         let created = AsyncIoLeaseCounter.create(maxChildren)
         if created.isErr() {
-            let error = created.unwrapErr(); created.releaseContainer(); asyncSyncDetach(pool.executor.core)
+            let error = created.intoErr(); asyncSyncDetach(pool.executor.core)
             return Err<AsyncProcessSpawner, AsyncError>(error)
         }
-        let quota = created.unwrap(); created.releaseContainer()
+        let quota = created.intoOk()
         return Ok<AsyncProcessSpawner, AsyncError>(AsyncProcessSpawner{pool: pool, quota: quota,
             maxTransferBytes: maxTransferBytes})
     }
@@ -316,22 +316,22 @@ class AsyncProcessSpawner {
         context: AsyncOperationContext) r: Result<PoolJoinHandle<ProcessSpawnJob>, AsyncError> {
         let valid = validateAsyncContext(context, "process.spawn", 0 as UInt64)
         if valid.isErr() {
-            let error = valid.unwrapErr(); valid.releaseContainer()
+            let error = valid.intoErr()
             return Err<PoolJoinHandle<ProcessSpawnJob>, AsyncError>(error)
         }
         valid.releaseContainer()
         let acquired = this.quota.acquire(0 as UInt64)
         if acquired.isErr() {
-            let error = acquired.unwrapErr(); acquired.releaseContainer()
+            let error = acquired.intoErr()
             return Err<PoolJoinHandle<ProcessSpawnJob>, AsyncError>(error)
         }
-        let quota = acquired.unwrap(); acquired.releaseContainer()
+        let quota = acquired.intoOk()
         let created = ProcessSpawnJob.create(program, arguments, environment, this.maxTransferBytes, quota)
         if created.isErr() {
-            let error = created.unwrapErr(); created.releaseContainer(); quota.release()
+            let error = created.intoErr(); quota.release()
             return Err<PoolJoinHandle<ProcessSpawnJob>, AsyncError>(error)
         }
-        let job = created.unwrap(); created.releaseContainer()
+        let job = created.intoOk()
         let submitted = spawnAsyncProcess(this.pool, job, context)
         if submitted.isErr() { job.release() }
         return submitted

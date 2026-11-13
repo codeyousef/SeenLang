@@ -49,7 +49,7 @@ class ExecutorJoinHandle<T: Send + ExecutorJob> {
         }
         let valid = validateAsyncContext(context, "executor.await", this.core.taskProgress(this.slot, this.id))
         if valid.isErr() {
-            let error = valid.unwrapErr(); valid.releaseContainer(); return Err<Int32, AsyncError>(error)
+            let error = valid.intoErr(); return Err<Int32, AsyncError>(error)
         }
         valid.releaseContainer()
         let status = this.core.wait(this.slot, this.id, context, this.depth)
@@ -62,16 +62,16 @@ class ExecutorJoinHandle<T: Send + ExecutorJob> {
 
     fun join(context: AsyncOperationContext) r: Result<T, AsyncError> {
         let joined = this.joinOwned(context)
-        if joined.isErr() { let error = joined.unwrapErr(); joined.releaseContainer(); return Err<T, AsyncError>(error) }
-        let owner = joined.unwrap(); joined.releaseContainer(); return Ok<T, AsyncError>(owner.take())
+        if joined.isErr() { let error = joined.intoErr(); return Err<T, AsyncError>(error) }
+        let owner = joined.intoOk(); return Ok<T, AsyncError>(owner.take())
     }
 
     fun joinOwned(context: AsyncOperationContext) r: Result<ExecutorOwnedJob<T>, AsyncError> {
         let waited = this.waitForTerminal(context)
         if waited.isErr() {
-            let error = waited.unwrapErr(); waited.releaseContainer(); return Err<ExecutorOwnedJob<T>, AsyncError>(error)
+            let error = waited.intoErr(); return Err<ExecutorOwnedJob<T>, AsyncError>(error)
         }
-        let status = waited.unwrap(); waited.releaseContainer()
+        let status = waited.intoOk()
         if status == (0 as Int32) {
             if not this.core.reap(this.slot, this.id, false) {
                 return Err<ExecutorOwnedJob<T>, AsyncError>(executorFailure(1 as Int32, "executor.await", 0 as UInt64))
@@ -80,9 +80,9 @@ class ExecutorJoinHandle<T: Send + ExecutorJob> {
         }
         let observed = this.core.observe(this.slot, this.id, false)
         if observed.isErr() {
-            let error = observed.unwrapErr(); observed.releaseContainer(); return Err<ExecutorOwnedJob<T>, AsyncError>(error)
+            let error = observed.intoErr(); return Err<ExecutorOwnedJob<T>, AsyncError>(error)
         }
-        let observation = observed.unwrap(); observed.releaseContainer()
+        let observation = observed.intoOk()
         let error = executorContextFailure(status - (100 as Int32), "executor.await", observation.progress, context)
         error.retryable = error.code == "async.unavailable" and observation.retryable
         observation.release()
@@ -93,16 +93,16 @@ class ExecutorJoinHandle<T: Send + ExecutorJob> {
     fun joinDetailed(context: AsyncOperationContext) r: Result<ExecutorJoinReport<T>, AsyncError> {
         let waited = this.waitForTerminal(context)
         if waited.isErr() {
-            let error = waited.unwrapErr(); waited.releaseContainer()
+            let error = waited.intoErr()
             return Err<ExecutorJoinReport<T>, AsyncError>(error)
         }
-        let status = waited.unwrap(); waited.releaseContainer()
+        let status = waited.intoOk()
         let observed = this.core.observe(this.slot, this.id, true)
         if observed.isErr() {
-            let error = observed.unwrapErr(); observed.releaseContainer()
+            let error = observed.intoErr()
             return Err<ExecutorJoinReport<T>, AsyncError>(error)
         }
-        let observation = observed.unwrap(); observed.releaseContainer()
+        let observation = observed.intoOk()
         if not this.core.reap(this.slot, this.id, status != (0 as Int32)) {
             observation.release()
             return Err<ExecutorJoinReport<T>, AsyncError>(executorFailure(1 as Int32, "executor.await", 0 as UInt64))
@@ -175,8 +175,8 @@ fun executorSubmitWitness<T: Send + ExecutorJob>(core: ExecutorCore, task: T,
     witness: dyn ExecutorJob, context: AsyncOperationContext, depth: Int)
     r: Result<ExecutorJoinHandle<T>, AsyncError> {
     let bound = ExecutorOwnedJob<T>.bind(task, witness)
-    if bound.isErr() { let error = bound.unwrapErr(); bound.releaseContainer(); return Err<ExecutorJoinHandle<T>, AsyncError>(error) }
-    let owner = bound.unwrap(); bound.releaseContainer()
+    if bound.isErr() { let error = bound.intoErr(); return Err<ExecutorJoinHandle<T>, AsyncError>(error) }
+    let owner = bound.intoOk()
     let submitted = executorSubmit<T>(core, owner, context, depth)
     if submitted.isErr() { owner.take() }
     return submitted

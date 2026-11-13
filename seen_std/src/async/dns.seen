@@ -40,7 +40,7 @@ class AsyncDnsQuery {
         }
         let valid = validateAsyncContext(this.context, "dns.step", 0 as UInt64)
         if valid.isErr() {
-            let error = valid.unwrapErr(); valid.releaseContainer()
+            let error = valid.intoErr()
             // Errors cannot borrow a trace string owned by a released query.
             error.traceId = "async-dns"; this.finished = true
             return Err<DnsResponse, AsyncError>(error)
@@ -122,16 +122,16 @@ class AsyncDnsResolver {
         }
         let copied = SocketAddress.fromBytes(bytes, server.port as Int); bytes.free()
         if copied.isErr() {
-            let error = copied.unwrapErr(); copied.releaseContainer()
+            let error = copied.intoErr()
             return Err<AsyncDnsResolver, AsyncError>(error)
         }
-        let snapshot = copied.unwrap(); copied.releaseContainer()
+        let snapshot = copied.intoOk()
         let allocated = AsyncIoLeaseCounter.create(maxQueries)
         if allocated.isErr() {
-            let error = allocated.unwrapErr(); allocated.releaseContainer(); snapshot.release()
+            let error = allocated.intoErr(); snapshot.release()
             return Err<AsyncDnsResolver, AsyncError>(error)
         }
-        let quota = allocated.unwrap(); allocated.releaseContainer()
+        let quota = allocated.intoOk()
         return Ok<AsyncDnsResolver, AsyncError>(AsyncDnsResolver{server: snapshot, quota: quota,
             maxAnswers: maxAnswers, maxResponseBytes: maxResponseBytes})
     } }
@@ -139,20 +139,20 @@ class AsyncDnsResolver {
     fun start(name: String, kind: Int, context: AsyncOperationContext) r: Result<AsyncDnsQuery, AsyncError> { unsafe {
         let valid = validateAsyncContext(context, "dns.start", 0 as UInt64)
         if valid.isErr() {
-            let error = valid.unwrapErr(); valid.releaseContainer(); return Err<AsyncDnsQuery, AsyncError>(error)
+            let error = valid.intoErr(); return Err<AsyncDnsQuery, AsyncError>(error)
         }
         valid.releaseContainer()
         let acquired = this.quota.acquire(0 as UInt64)
         if acquired.isErr() {
-            let error = acquired.unwrapErr(); acquired.releaseContainer(); return Err<AsyncDnsQuery, AsyncError>(error)
+            let error = acquired.intoErr(); return Err<AsyncDnsQuery, AsyncError>(error)
         }
-        let quota = acquired.unwrap(); acquired.releaseContainer()
+        let quota = acquired.intoOk()
         let created = DnsQuestion.create(name, kind, 0)
         if created.isErr() {
-            let error = created.unwrapErr(); created.releaseContainer(); quota.release()
+            let error = created.intoErr(); quota.release()
             return Err<AsyncDnsQuery, AsyncError>(error)
         }
-        let question = created.unwrap(); created.releaseContainer()
+        let question = created.intoOk()
         var nonce = 0 as UInt16
         var status = seen_async_datagram_nonce(&nonce)
         if status != (0 as Int32) {
@@ -166,14 +166,14 @@ class AsyncDnsResolver {
             allocated.unwrapErr().free(); allocated.releaseContainer(); question.release(); quota.release()
             return Err<AsyncDnsQuery, AsyncError>(executorFailure(2 as Int32, "dns.response", 0 as UInt64))
         }
-        let buffer = allocated.unwrap(); allocated.releaseContainer()
+        let buffer = allocated.intoOk()
         let notifications = AsyncIoLeaseCounter.create(1)
         if notifications.isErr() {
-            let error = notifications.unwrapErr(); notifications.releaseContainer()
+            let error = notifications.intoErr()
             buffer.close(); buffer.free(); question.release(); quota.release()
             return Err<AsyncDnsQuery, AsyncError>(error)
         }
-        let leases = notifications.unwrap(); notifications.releaseContainer()
+        let leases = notifications.intoOk()
         let query = AsyncDnsQuery{
             descriptor: OwnedHandle{native: -1 as Int64, valid: false, owned: true}, question: question,
             response: DnsWire{storage: buffer, length: this.maxResponseBytes}, context: executorCopyContext(context),

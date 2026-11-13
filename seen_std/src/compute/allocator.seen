@@ -22,8 +22,8 @@ class GpuAllocator {
         kind: GpuMemoryKind, blockBytes: UInt64, maxBlocks: Int, operation: OperationContext)
         r: Result<GpuAllocator, GpuError> {
         let acquired = GpuContextLease.acquire(context, operation)
-        if acquired.isErr() { let error = acquired.unwrapErr(); acquired.releaseContainer(); provider.release(); return Err<GpuAllocator, GpuError>(error) }
-        let lease = acquired.unwrap(); acquired.releaseContainer()
+        if acquired.isErr() { let error = acquired.intoErr(); provider.release(); return Err<GpuAllocator, GpuError>(error) }
+        let lease = acquired.intoOk()
         return GpuAllocator.fromLease(lease, provider, kind, blockBytes, maxBlocks)
     }
     /// Ask the already-selected device for a resource adapter. No backend or
@@ -31,16 +31,16 @@ class GpuAllocator {
     static fun create(borrow context: GpuContext, kind: GpuMemoryKind, blockBytes: UInt64,
         maxBlocks: Int, operation: OperationContext) r: Result<GpuAllocator, GpuError> {
         let acquired = GpuContextLease.acquire(context, operation)
-        if acquired.isErr() { let error = acquired.unwrapErr(); acquired.releaseContainer(); return Err<GpuAllocator, GpuError>(error) }
-        let lease = acquired.unwrap(); acquired.releaseContainer()
+        if acquired.isErr() { let error = acquired.intoErr(); return Err<GpuAllocator, GpuError>(error) }
+        let lease = acquired.intoOk()
         let native = lease.native()
-        if native.isErr() { let error = native.unwrapErr(); native.releaseContainer(); gpuReleaseResourceLease(lease); return Err<GpuAllocator, GpuError>(error) }
-        let identity = native.unwrap(); native.releaseContainer()
+        if native.isErr() { let error = native.intoErr(); gpuReleaseResourceLease(lease); return Err<GpuAllocator, GpuError>(error) }
+        let identity = native.intoOk()
         let provided = context.core.provider.resources(identity, context.core.info.identity.ordinal)
-        if provided.isErr() { let error = provided.unwrapErr(); provided.releaseContainer(); gpuReleaseResourceLease(lease); return Err<GpuAllocator, GpuError>(error) }
-        let provider = provided.unwrap(); provided.releaseContainer()
+        if provided.isErr() { let error = provided.intoErr(); gpuReleaseResourceLease(lease); return Err<GpuAllocator, GpuError>(error) }
+        let provider = provided.intoOk()
         let observed = gpuCheckOperation(operation, "gpu.allocator.open")
-        if observed.isErr() { let error = observed.unwrapErr(); observed.releaseContainer(); provider.release(); gpuReleaseResourceLease(lease); return Err<GpuAllocator, GpuError>(error) }
+        if observed.isErr() { let error = observed.intoErr(); provider.release(); gpuReleaseResourceLease(lease); return Err<GpuAllocator, GpuError>(error) }
         observed.releaseContainer(); return GpuAllocator.fromLease(lease, provider, kind, blockBytes, maxBlocks)
     }
     /// Internal ownership admission shared by explicit and device factories.

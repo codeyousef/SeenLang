@@ -45,7 +45,7 @@ class GpuCudaDeviceTransfer {
             }
         } else if link.isSome() { link.free(); return Err<GpuCudaDeviceTransfer, GpuError>(gpuFailure("gpu.invalid", "gpu.cuda.transfer.prepare", "same-device copies must not claim a peer route")) }
         let checked = gpuCheckOperation(operation, "gpu.cuda.transfer.prepare")
-        if checked.isErr() { let error = checked.unwrapErr(); checked.releaseContainer(); link.free(); return Err<GpuCudaDeviceTransfer, GpuError>(error) }; checked.releaseContainer()
+        if checked.isErr() { let error = checked.intoErr(); link.free(); return Err<GpuCudaDeviceTransfer, GpuError>(error) }; checked.releaseContainer()
         from.readers = from.readers + 1; to.readers = to.readers + 1
         if link.isSome() { link.unwrap().borrowers = link.unwrap().borrowers + 1 }
         return Ok<GpuCudaDeviceTransfer, GpuError>(GpuCudaDeviceTransfer{source: source, destination: destination, sourceOffset: sourceOffset, link: link, started: false, pending: false, closed: false, failed: false, failedStatus: 0 as Int32, failedNative: 0 as Int32, sequence: 0 as UInt64})
@@ -83,8 +83,8 @@ class GpuCudaDeviceTransfer {
         }
         let admitted = gpuCheckOperation(operation, "gpu.cuda.transfer.start"); if admitted.isErr() { return admitted }; admitted.releaseContainer()
         let signal = destination.slice.nextSignal()
-        if signal.isErr() { let error = signal.unwrapErr(); signal.releaseContainer(); return Err<Bool, GpuError>(error) }
-        let sequence = signal.unwrap(); signal.releaseContainer()
+        if signal.isErr() { let error = signal.intoErr(); return Err<Bool, GpuError>(error) }
+        let sequence = signal.intoOk()
         let recorded = destination.slice.submitted(sequence); if recorded.isErr() { return recorded }; recorded.releaseContainer()
         this.started = true; this.pending = true; this.sequence = sequence
         to.sequence = sequence; to.direction = 3; to.pending = true; to.source = -1
@@ -99,7 +99,7 @@ class GpuCudaDeviceTransfer {
         if not to.recorded and not this.failed { this.failed = true; this.failedStatus = event.code; this.failedNative = event.nativeCode }
         if this.failed { destination.core.poisoned = true; return Err<Bool, GpuError>(this.failure()) }
         let observed = gpuCheckOperation(operation, "gpu.cuda.transfer.start")
-        if observed.isErr() { let error = observed.unwrapErr(); observed.releaseContainer(); error.progress = sequence; return Err<Bool, GpuError>(error) }; observed.releaseContainer()
+        if observed.isErr() { let error = observed.intoErr(); error.progress = sequence; return Err<Bool, GpuError>(error) }; observed.releaseContainer()
         return Ok<Bool, GpuError>(true)
     } }
     /// Nonblocking post-admission observation ignores cancellation. Failed native

@@ -37,7 +37,7 @@ class WindowsIocpQueue {
             return iocpCreateRejected(ioQueueFailure(2 as Int32, "io.iocp.create.limit", 0 as UInt64), 0 as UInt32)
         }
         let created = IoQueue.create(limits)
-        if created.isErr() { let error = created.unwrapErr(); created.releaseContainer(); return iocpCreateRejected(error, 0 as UInt32) }
+        if created.isErr() { let error = created.intoErr(); return iocpCreateRejected(error, 0 as UInt32) }
         let core: IoQueue = created.unwrap(); created.releaseContainer()
         let allocation = OwnedBuffer<UInt8>.allocate((limits.depth as UInt64) * (32 as UInt64), 1 as UInt64, 16 as UInt64)
         if allocation.isErr() {
@@ -84,7 +84,7 @@ class WindowsIocpQueue {
         }
         let validation = ioQueuePreflight(this.core, buffer, operation, offset, bytes, context, -1 as Int64)
         if validation.isErr() {
-            let error = validation.unwrapErr(); validation.releaseContainer()
+            let error = validation.intoErr()
             return this.rejectBuffer(buffer, operation, offset, bytes, context, error)
         }
         validation.releaseContainer()
@@ -100,7 +100,7 @@ class WindowsIocpQueue {
     fun submit(token: UInt64) r: Result<Bool, AsyncError> { unsafe {
         if not this.available() { return Err<Bool, AsyncError>(ioQueueFailure(3 as Int32, "io.iocp.submit", 0 as UInt64)) }
         let result = this.core.submission(token)
-        if result.isErr() { let error = result.unwrapErr(); result.releaseContainer(); return Err<Bool, AsyncError>(error) }
+        if result.isErr() { let error = result.intoErr(); return Err<Bool, AsyncError>(error) }
         let view: IoSubmissionView = result.unwrap(); result.releaseContainer()
         let slot = this.core.slot(token); let record = this.record(slot)
         iocpEncodeOverlapped(record, view.fileOffset)
@@ -150,7 +150,7 @@ class WindowsIocpQueue {
                 return Err<UInt64, AsyncError>(ioQueueFailure(iocpStatus(status), "io.iocp.dequeue", 0 as UInt64))
             }
             let accepted = this.acceptCompletion(key, overlapped, bytes as UInt64, status)
-            if accepted.isErr() { let error = accepted.unwrapErr(); accepted.releaseContainer(); return Err<UInt64, AsyncError>(error) }
+            if accepted.isErr() { let error = accepted.intoErr(); return Err<UInt64, AsyncError>(error) }
             accepted.releaseContainer(); count = count + (1 as UInt64)
         }
         return Ok<UInt64, AsyncError>(count)

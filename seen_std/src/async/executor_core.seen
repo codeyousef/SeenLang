@@ -281,10 +281,10 @@ class ExecutorCore {
         if not this.ownsWorker() or executorCurrentSlot() != slot { return 1 as Int32 }
         let copied = diagnostic.snapshot()
         if copied.isErr() {
-            let error = copied.unwrapErr(); copied.releaseContainer()
+            let error = copied.intoErr()
             let status = executorErrorStatus(error); error.free(); return status
         }
-        let snapshot = copied.unwrap(); copied.releaseContainer()
+        let snapshot = copied.intoOk()
         let locked = this.lock(EXECUTOR_FOREVER)
         if locked != (0 as Int32) { snapshot.release(); return locked }
         if not this.matches(slot, id) {
@@ -353,7 +353,7 @@ class ExecutorCore {
             if details {
                 let copied = diagnostic.snapshot()
                 if copied.isErr() {
-                    let error = copied.unwrapErr(); copied.releaseContainer()
+                    let error = copied.intoErr()
                     this.unlock(); observation.release(); return Err<ExecutorObservation, AsyncError>(error)
                 }
                 observation.diagnostic.free(); observation.diagnostic = Some<TaskDiagnostic>(copied.unwrap())
@@ -363,7 +363,7 @@ class ExecutorCore {
         if details and ticket.fallback.isSome() {
             let copied = ticket.fallback.unwrap().snapshot()
             if copied.isErr() {
-                let error = copied.unwrapErr(); copied.releaseContainer()
+                let error = copied.intoErr()
                 this.unlock(); observation.release(); return Err<ExecutorObservation, AsyncError>(error)
             }
             observation.fallback.free(); observation.fallback = Some<TaskDiagnostic>(copied.unwrap())
@@ -689,7 +689,7 @@ class ExecutorTaskContext {
         }
         let checked = this.checkpoint()
         if checked.isErr() {
-            let error = checked.unwrapErr(); checked.releaseContainer(); return Err<TaskCapture, AsyncError>(error)
+            let error = checked.intoErr(); return Err<TaskCapture, AsyncError>(error)
         }
         checked.releaseContainer()
         return Ok<TaskCapture, AsyncError>(TaskCapture{
@@ -705,7 +705,7 @@ class ExecutorTaskContext {
         }
         let valid = validateAsyncContext(this.operation, "task.checkpoint", progress)
         if valid.isErr() {
-            let error = valid.unwrapErr(); valid.releaseContainer()
+            let error = valid.intoErr()
             error.traceId = "task"; return Err<Bool, AsyncError>(error)
         }
         valid.releaseContainer()
@@ -751,10 +751,10 @@ class ExecutorTaskContext {
             message, causes, this.core.taskProgress(this.slot, this.id), RetryClass.Never, RedactionClass.Sensitive)
         causes.free()
         if created.isErr() {
-            let error = created.unwrapErr(); created.releaseContainer()
+            let error = created.intoErr()
             this.fail(executorErrorStatus(error)); return Err<Bool, AsyncError>(error)
         }
-        let diagnostic = created.unwrap(); created.releaseContainer()
+        let diagnostic = created.intoOk()
         let recorded = this.failWith(diagnostic); diagnostic.release(); return recorded
     }
     fun recordFallback(backend: TaskBackend, reason: String) r: Result<Bool, AsyncError> {
@@ -763,10 +763,10 @@ class ExecutorTaskContext {
             reason, causes, this.core.taskProgress(this.slot, this.id), RetryClass.Never, RedactionClass.Sensitive)
         causes.free()
         if created.isErr() {
-            let error = created.unwrapErr(); created.releaseContainer()
+            let error = created.intoErr()
             this.fail(executorErrorStatus(error)); return Err<Bool, AsyncError>(error)
         }
-        let diagnostic = created.unwrap(); created.releaseContainer()
+        let diagnostic = created.intoOk()
         let recorded = this.failWith(diagnostic); diagnostic.release(); return recorded
     }
 

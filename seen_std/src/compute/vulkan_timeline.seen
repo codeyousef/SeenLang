@@ -19,11 +19,11 @@ fun gpuVkCaptureTimeline(physical: UInt64) r: Result<OwnedBuffer<UInt8>, GpuErro
         return Err<OwnedBuffer<UInt8>, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.timeline", "Vulkan timeline query requires a physical device"))
     }
     let prepared = gpuVkAllocate(24 as UInt64)
-    if prepared.isErr() { let error = prepared.unwrapErr(); prepared.releaseContainer(); return Err<OwnedBuffer<UInt8>, GpuError>(error) }
-    let enabled = prepared.unwrap(); prepared.releaseContainer()
+    if prepared.isErr() { let error = prepared.intoErr(); return Err<OwnedBuffer<UInt8>, GpuError>(error) }
+    let enabled = prepared.intoOk()
     let allocated = gpuVkAllocate(240 as UInt64)
-    if allocated.isErr() { let error = allocated.unwrapErr(); allocated.releaseContainer(); gpuVkDrop(enabled); return Err<OwnedBuffer<UInt8>, GpuError>(error) }
-    let features = allocated.unwrap(); allocated.releaseContainer()
+    if allocated.isErr() { let error = allocated.intoErr(); gpuVkDrop(enabled); return Err<OwnedBuffer<UInt8>, GpuError>(error) }
+    let features = allocated.intoOk()
     let tag = enabled.data as *UInt32; tag[0] = 1000207000 as UInt32
     let root = features.data as *UInt32; root[0] = 1000059000 as UInt32
     let chain = features.data as *UInt64; chain[1] = enabled.data as UInt64
@@ -35,6 +35,6 @@ fun gpuVkCaptureTimeline(physical: UInt64) r: Result<OwnedBuffer<UInt8>, GpuErro
         gpuVkDrop(enabled); return Err<OwnedBuffer<UInt8>, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.timeline", "Vulkan timeline query changed its root feature identity"))
     }
     let supported = gpuVkTimelineSupported(enabled)
-    if supported.isErr() { let error = supported.unwrapErr(); supported.releaseContainer(); gpuVkDrop(enabled); return Err<OwnedBuffer<UInt8>, GpuError>(error) }
+    if supported.isErr() { let error = supported.intoErr(); gpuVkDrop(enabled); return Err<OwnedBuffer<UInt8>, GpuError>(error) }
     supported.releaseContainer(); return Ok<OwnedBuffer<UInt8>, GpuError>(enabled)
 } }

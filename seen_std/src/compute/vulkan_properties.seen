@@ -27,10 +27,10 @@ class VulkanMetadata {
         while index < sizes.length() {
             let allocated = gpuVkAllocate(sizes[index])
             if allocated.isErr() {
-                let error = allocated.unwrapErr(); allocated.releaseContainer(); sizes.free(); metadata.release()
+                let error = allocated.intoErr(); sizes.free(); metadata.release()
                 return Err<VulkanMetadata, GpuError>(error)
             }
-            let buffer = allocated.unwrap(); allocated.releaseContainer(); metadata.buffers.push(buffer)
+            let buffer = allocated.intoOk(); metadata.buffers.push(buffer)
             index = index + 1
         }
         sizes.free(); metadata.reset()
@@ -62,7 +62,7 @@ class VulkanMetadata {
     fun decode(ordinal: Int, providerId: UInt64, queueFlags: UInt32, borrow limits: GpuLimits)
         r: Result<GpuDeviceInfo, GpuError> {
         let checked = limits.validate()
-        if checked.isErr() { let error = checked.unwrapErr(); checked.releaseContainer(); return Err<GpuDeviceInfo, GpuError>(error) }
+        if checked.isErr() { let error = checked.intoErr(); return Err<GpuDeviceInfo, GpuError>(error) }
         checked.releaseContainer()
         let properties = this.buffers[0]; let identity = this.buffers[1]
         let subgroup = this.buffers[2]
@@ -84,8 +84,8 @@ class VulkanMetadata {
         if nativeKind == (3 as UInt32) { kind = GpuDeviceKind.Virtual }
         if nativeKind == (4 as UInt32) { kind = GpuDeviceKind.Software }
         let decoded = this.capabilities(queueFlags)
-        if decoded.isErr() { let error = decoded.unwrapErr(); decoded.releaseContainer(); return Err<GpuDeviceInfo, GpuError>(error) }
-        let capabilities = decoded.unwrap(); decoded.releaseContainer()
+        if decoded.isErr() { let error = decoded.intoErr(); return Err<GpuDeviceInfo, GpuError>(error) }
+        let capabilities = decoded.intoOk()
         return this.report(ordinal, providerId, kind, capabilities, limits)
     }
 
@@ -96,8 +96,8 @@ class VulkanMetadata {
         let properties = this.buffers[0]; let subgroup = this.buffers[2]
         let memory = this.buffers[3]; let features = this.buffers[4]
         let decodedMemory = gpuVkDecodeMemory(memory)
-        if decodedMemory.isErr() { let error = decodedMemory.unwrapErr(); decodedMemory.releaseContainer(); return Err<GpuCapabilities, GpuError>(error) }
-        let memoryInfo = decodedMemory.unwrap(); decodedMemory.releaseContainer()
+        if decodedMemory.isErr() { let error = decodedMemory.intoErr(); return Err<GpuCapabilities, GpuError>(error) }
+        let memoryInfo = decodedMemory.intoOk()
         let total = memoryInfo.totalLocalBytes; var bits = GPU_FEATURE_COMPUTE
         if (queueFlags & (4 as UInt32)) != (0 as UInt32) { bits = bits | GPU_FEATURE_ASYNC_TRANSFER }
         if memoryInfo.hostVisible { bits = bits | GPU_FEATURE_HOST_VISIBLE }
@@ -141,8 +141,8 @@ class VulkanMetadata {
             capabilities.release(); return Err<GpuDeviceInfo, GpuError>(gpuFailure("gpu.unavailable", "gpu.vulkan.properties", "Vulkan device has no stable UUID"))
         }
         let allocated = gpuVkAllocate(32 as UInt64)
-        if allocated.isErr() { let error = allocated.unwrapErr(); allocated.releaseContainer(); capabilities.release(); return Err<GpuDeviceInfo, GpuError>(error) }
-        let encoded = allocated.unwrap(); allocated.releaseContainer(); let hex = "0123456789abcdef"; index = 0
+        if allocated.isErr() { let error = allocated.intoErr(); capabilities.release(); return Err<GpuDeviceInfo, GpuError>(error) }
+        let encoded = allocated.intoOk(); let hex = "0123456789abcdef"; index = 0
         while index < 16 {
             let byte = identity.data[16 + index] as Int
             encoded.data[2 * index] = hex.byteAt(byte / 16) as UInt8
@@ -157,7 +157,7 @@ class VulkanMetadata {
             name: seen_string_clone_owned(name), driverVersion: ownedVersion,
             capabilities: capabilities, freeBytes: None<UInt64>()}
         let valid = report.validate(limits)
-        if valid.isErr() { let error = valid.unwrapErr(); valid.releaseContainer(); report.release(); return Err<GpuDeviceInfo, GpuError>(error) }
+        if valid.isErr() { let error = valid.intoErr(); report.release(); return Err<GpuDeviceInfo, GpuError>(error) }
         valid.releaseContainer(); return Ok<GpuDeviceInfo, GpuError>(report)
     } }
     fun release() r: Void {

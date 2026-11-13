@@ -69,14 +69,14 @@ class LinuxUringQueue {
             return uringCreateNoOwner(ioQueueFailure(2 as Int32, "io.uring.create.limit", 0 as UInt64))
         }
         let created = IoQueue.create(limits)
-        if created.isErr() { let error = created.unwrapErr(); created.releaseContainer(); return uringCreateNoOwner(error) }
+        if created.isErr() { let error = created.intoErr(); return uringCreateNoOwner(error) }
         let core: IoQueue = created.unwrap(); created.releaseContainer()
         let leaseResult = AsyncIoLeaseCounter.create(limits.depth)
         if leaseResult.isErr() {
-            let error = leaseResult.unwrapErr(); leaseResult.releaseContainer()
+            let error = leaseResult.intoErr()
             let released = core.release(); released.releaseContainer(); return uringCreateNoOwner(error)
         }
-        let leases = leaseResult.unwrap(); leaseResult.releaseContainer()
+        let leases = leaseResult.intoOk()
         let queue = LinuxUringQueue{core: core,
             ring: OwnedHandle{native: -1 as Int64, owned: true, valid: false},
             notification: OwnedHandle{native: -1 as Int64, owned: true, valid: false}, leases: leases,
@@ -105,8 +105,8 @@ class LinuxUringQueue {
         }
         let geometry = UringLayout.read(parameters.data, parameters.byteLength, limits.depth, maxMappedBytes, pageBytes as UInt64)
         parameters.close(); parameters.free()
-        if geometry.isErr() { let error = geometry.unwrapErr(); geometry.releaseContainer(); return uringCreateRejected(queue, error) }
-        let layout = geometry.unwrap(); geometry.releaseContainer()
+        if geometry.isErr() { let error = geometry.intoErr(); return uringCreateRejected(queue, error) }
+        let layout = geometry.intoOk()
         queue.layout.free(); queue.layout = Some<UringLayout>(layout)
         var address = 0 as UInt64
         var result = seen_uring_map(native, 0 as UInt64, layout.sqBytes, &address)
@@ -180,7 +180,7 @@ class LinuxUringQueue {
         }
         if not this.submissionSpace() { return Err<Bool, AsyncError>(ioQueueFailure(2 as Int32, "io.uring.sq.full", 0 as UInt64)) }
         let obtained = this.core.submission(token)
-        if obtained.isErr() { let error = obtained.unwrapErr(); obtained.releaseContainer(); return Err<Bool, AsyncError>(error) }
+        if obtained.isErr() { let error = obtained.intoErr(); return Err<Bool, AsyncError>(error) }
         let view: IoSubmissionView = obtained.unwrap(); obtained.releaseContainer()
         if view.descriptor < (0 as Int64) or view.descriptor > (2147483647 as Int64) {
             view.free(); let rejected = this.core.rejectSubmission(token, 1 as Int32, -9 as Int64); rejected.releaseContainer()

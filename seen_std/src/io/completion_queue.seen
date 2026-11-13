@@ -88,7 +88,7 @@ class IoQueue {
         }
         let validation = ioQueuePreflight(this, buffer, request.operation, request.fileOffset, request.bytes, request.context, descriptor.native)
         if validation.isErr() {
-            let error = validation.unwrapErr(); validation.releaseContainer(); return this.reject(request, error)
+            let error = validation.intoErr(); return this.reject(request, error)
         }
         validation.releaseContainer()
         let metadata = (request.context.resourceId.length() as UInt64) + (request.context.operation.traceId.value.length() as UInt64)
@@ -246,7 +246,7 @@ fun ioQueuePreflight(borrow queue: IoQueue, borrow buffer: OwnedBuffer<UInt8>, o
     offset: Int64, bytes: UInt64, context: AsyncOperationContext, descriptor: Int64) r: Result<Bool, AsyncError> {
     if queue.deviceLost { return Err<Bool, AsyncError>(ioQueueFailure(IO_DEVICE_REMOVED_STATUS, "io.queue.reserve.device", 0 as UInt64)) }
     let validation = validateAsyncContext(context, "io.queue.reserve", 0 as UInt64)
-    if validation.isErr() { let error = validation.unwrapErr(); validation.releaseContainer(); return Err<Bool, AsyncError>(ioQueueStableError(error)) }
+    if validation.isErr() { let error = validation.intoErr(); return Err<Bool, AsyncError>(ioQueueStableError(error)) }
     validation.releaseContainer()
     if queue.closed or not queue.accepting or bytes == (0 as UInt64) or
         not ownedBufferByteRangeValid(buffer, 0 as UInt64, buffer.byteLength) or bytes > buffer.byteLength or

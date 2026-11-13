@@ -30,12 +30,12 @@ class GpuVulkanGraphNode {
     /// Both index arrays transfer on every return; pipeline is borrowed.
     static fun create(borrow pipeline: GpuVulkanPipeline, regions: Array<Int>, dependencies: Array<Int>, x: UInt64, y: UInt64, z: UInt64, operation: OperationContext) r: Result<GpuVulkanGraphNode, GpuError> {
         let checked = gpuCheckOperation(operation, "gpu.vulkan.graph.node")
-        if checked.isErr() { let error = checked.unwrapErr(); checked.releaseContainer(); regions.free(); dependencies.free(); return Err<GpuVulkanGraphNode, GpuError>(error) }; checked.releaseContainer()
+        if checked.isErr() { let error = checked.intoErr(); regions.free(); dependencies.free(); return Err<GpuVulkanGraphNode, GpuError>(error) }; checked.releaseContainer()
         if pipeline.closed or pipeline.stream.closed or not pipeline.stream.lease.valid() or regions.length() != pipeline.artifact.bindings.length() or regions.length() > 256 or dependencies.length() > 64 or x == (0 as UInt64) or y == (0 as UInt64) or z == (0 as UInt64) or x > pipeline.maxX or y > pipeline.maxY or z > pipeline.maxZ {
             regions.free(); dependencies.free(); return Err<GpuVulkanGraphNode, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.graph.node", "node requires live pipeline, bounded reflected indices and physical dispatch geometry"))
         }
         let ready = pipeline.stream.lease.admission("gpu.vulkan.graph.node")
-        if ready.isErr() { let error = ready.unwrapErr(); ready.releaseContainer(); regions.free(); dependencies.free(); return Err<GpuVulkanGraphNode, GpuError>(error) }; ready.releaseContainer()
+        if ready.isErr() { let error = ready.intoErr(); regions.free(); dependencies.free(); return Err<GpuVulkanGraphNode, GpuError>(error) }; ready.releaseContainer()
         if pipeline.stream.poisoned { regions.free(); dependencies.free(); return Err<GpuVulkanGraphNode, GpuError>(gpuFailure("gpu.unavailable", "gpu.vulkan.graph.node", "stream submission is uncertain")) }
         if pipeline.borrowers >= pipeline.stream.lease.core.limits.maxResources or not allocationBudgetAvailable(8192) { regions.free(); dependencies.free(); return Err<GpuVulkanGraphNode, GpuError>(gpuFailure("gpu.limit", "gpu.vulkan.graph.node", "node metadata or pipeline borrower ceiling reached")) }
         pipeline.borrowers = pipeline.borrowers + 1
@@ -93,7 +93,7 @@ class GpuVulkanCommandGraph {
         let graph = GpuVulkanCommandGraph{core: stream.core, regions: regions, nodes: nodes, order: Array<Int>(), reaches: Array<Int>(), faultRegions: Array<Int>(), faultAddresses: Array<UInt64>(), timing: timing, sample: GpuVulkanTimestampSample.empty(), timingRetained: false, retained: false, descriptorPool: 0 as UInt64, commandPool: 0 as UInt64, command: 0 as UInt64, sequence: 0 as UInt64, pending: false, terminal: false, closed: false, faultBits: 0 as UInt32}
         i = 0; while i < nodes.length() { nodes[i].graphOwned = true; i = i + 1 }
         let built = graph.construct(operation)
-        if built.isErr() { let error = built.unwrapErr(); built.releaseContainer(); let released = graph.release(); if released.isErr() { abort("unsubmitted graph constructor could not drain") }; released.releaseContainer(); return Err<GpuVulkanCommandGraph, GpuError>(error) }
+        if built.isErr() { let error = built.intoErr(); let released = graph.release(); if released.isErr() { abort("unsubmitted graph constructor could not drain") }; released.releaseContainer(); return Err<GpuVulkanCommandGraph, GpuError>(error) }
         built.releaseContainer(); return Ok<GpuVulkanCommandGraph, GpuError>(graph)
     }
     fun construct(operation: OperationContext) r: Result<Bool, GpuError> {
@@ -203,8 +203,8 @@ class GpuVulkanCommandGraph {
         let ready = this.core.lease.admission("gpu.vulkan.graph.prepare")
         if ready.isErr() { return ready }; ready.releaseContainer()
         let allocated = gpuVkAllocate(4096 as UInt64)
-        if allocated.isErr() { let error = allocated.unwrapErr(); allocated.releaseContainer(); return Err<Bool, GpuError>(error) }
-        let scratch = allocated.unwrap(); allocated.releaseContainer(); var storage = 0; var uniform = 0; var count = 0; var i = 0
+        if allocated.isErr() { let error = allocated.intoErr(); return Err<Bool, GpuError>(error) }
+        let scratch = allocated.intoOk(); var storage = 0; var uniform = 0; var count = 0; var i = 0
         while i < this.nodes.length() { let node = this.nodes[i]; count = count + node.pipeline.sets.length(); var b = 0; while b < node.regions.length() { if node.pipeline.artifact.bindings[b].descriptorType == 6 { uniform = uniform + 1 } else { storage = storage + 1 }; b = b + 1 }; i = i + 1 }
         if count > 0 {
             let sizes = scratch.data as *VulkanPoolSize; var sizeCount = 0

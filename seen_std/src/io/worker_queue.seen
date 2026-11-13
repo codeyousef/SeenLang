@@ -25,7 +25,7 @@ class WorkerCompletionQueue<T: Send + ExecutorJob> {
     static fun create(borrow limits: IoQueueLimits, workers: Int, stackBytes: UInt64,
         context: AsyncOperationContext) r: Result<WorkerCompletionQueue<T>, AsyncError> {
         let valid = validateAsyncContext(context, "io.worker.create", 0 as UInt64)
-        if valid.isErr() { let error = valid.unwrapErr(); valid.releaseContainer(); return Err<WorkerCompletionQueue<T>, AsyncError>(ioQueueStableError(error)) }
+        if valid.isErr() { let error = valid.intoErr(); return Err<WorkerCompletionQueue<T>, AsyncError>(ioQueueStableError(error)) }
         valid.releaseContainer()
         if not limits.valid() or limits.depth > 65536 or workers <= 0 or workers > 16 or workers > limits.depth or
             stackBytes < (81920 as UInt64) or stackBytes > (8388608 as UInt64) or
@@ -33,14 +33,14 @@ class WorkerCompletionQueue<T: Send + ExecutorJob> {
             return Err<WorkerCompletionQueue<T>, AsyncError>(ioQueueFailure(2 as Int32, "io.worker.create.limit", 0 as UInt64))
         }
         let created = IoQueue.create(limits)
-        if created.isErr() { let error = created.unwrapErr(); created.releaseContainer(); return Err<WorkerCompletionQueue<T>, AsyncError>(ioQueueStableError(error)) }
+        if created.isErr() { let error = created.intoErr(); return Err<WorkerCompletionQueue<T>, AsyncError>(ioQueueStableError(error)) }
         let core: IoQueue = created.unwrap(); created.releaseContainer()
         let poolLimits = ExecutorLimits{workers: workers, tasks: limits.depth, queued: limits.depth, helpDepth: 1, stackBytes: stackBytes}
         let placement = PoolPlacement.inherited()
         let started = TypedWorkerPool<T>.create("blocking", poolLimits, placement)
         placement.release(); poolLimits.free()
         if started.isErr() {
-            let error = started.unwrapErr(); started.releaseContainer(); let released = core.release(); released.releaseContainer()
+            let error = started.intoErr(); let released = core.release(); released.releaseContainer()
             return Err<WorkerCompletionQueue<T>, AsyncError>(ioQueueStableError(error))
         }
         let pool: TypedWorkerPool<T> = started.unwrap(); started.releaseContainer()
@@ -57,7 +57,7 @@ class WorkerCompletionQueue<T: Send + ExecutorJob> {
     fun prepare(token: UInt64) r: Result<WorkerIoSubmission, AsyncError> {
         if this.closed { return Err<WorkerIoSubmission, AsyncError>(ioQueueFailure(1 as Int32, "io.worker.prepare", 0 as UInt64)) }
         let result = this.core.submission(token)
-        if result.isErr() { let error = result.unwrapErr(); result.releaseContainer(); return Err<WorkerIoSubmission, AsyncError>(error) }
+        if result.isErr() { let error = result.intoErr(); return Err<WorkerIoSubmission, AsyncError>(error) }
         let view: IoSubmissionView = result.unwrap(); result.releaseContainer(); let index = this.core.slot(token)
         let outcome = WorkerIoOutcome{token: token, progress: 0 as UInt64, status: 0 as Int32, nativeCode: 0 as Int64, finished: false}
         this.outcomes[index].free(); this.outcomes[index] = Some<WorkerIoOutcome>(outcome)
@@ -76,7 +76,7 @@ class WorkerCompletionQueue<T: Send + ExecutorJob> {
         submitted.releaseContainer()
         let scheduled = this.pool.submitOwned(task, this.core.entries[index].unwrap().context)
         if scheduled.isErr() {
-            let error = scheduled.unwrapErr(); scheduled.releaseContainer()
+            let error = scheduled.intoErr()
             if not task.release() { abort("worker I/O job destructor failed") }
             let outcome = this.outcomes[index].unwrap(); outcome.status = executorErrorStatus(error); outcome.finished = true
             let completed = this.core.complete(token, 0 as UInt64, outcome.status, 0 as Int64); completed.releaseContainer()
@@ -122,12 +122,12 @@ class WorkerCompletionQueue<T: Send + ExecutorJob> {
             let index = this.scanCursor; this.scanCursor = (this.scanCursor + 1) % this.core.capacity; examined = examined + 1
             if this.joins[index].isSome() {
                 let handle = this.joins[index].unwrap(); let readiness = handle.isTerminal()
-                if readiness.isErr() { let error = readiness.unwrapErr(); readiness.releaseContainer(); return Err<UInt64, AsyncError>(ioQueueStableError(error)) }
-                let ready = readiness.unwrap(); readiness.releaseContainer()
+                if readiness.isErr() { let error = readiness.intoErr(); return Err<UInt64, AsyncError>(ioQueueStableError(error)) }
+                let ready = readiness.intoOk()
                 if ready {
                     let joined = handle.joinDetailed(this.drainContext)
-                    if joined.isErr() { let error = joined.unwrapErr(); joined.releaseContainer(); return Err<UInt64, AsyncError>(ioQueueStableError(error)) }
-                    let report = joined.unwrap(); joined.releaseContainer(); let outcome = this.outcomes[index].unwrap()
+                    if joined.isErr() { let error = joined.intoErr(); return Err<UInt64, AsyncError>(ioQueueStableError(error)) }
+                    let report = joined.intoOk(); let outcome = this.outcomes[index].unwrap()
                     var progress = outcome.progress; var status = outcome.status; var nativeCode = outcome.nativeCode
                     if not outcome.finished { progress = report.progress; status = 3 as Int32; nativeCode = 0 as Int64 }
                     if report.error.isSome() { status = executorErrorStatus(report.error.unwrap()) }
@@ -139,11 +139,11 @@ class WorkerCompletionQueue<T: Send + ExecutorJob> {
                     let acknowledged = this.core.complete(token, progress, status, nativeCode)
                     if acknowledged.isErr() {
                         report.release()
-                        let error = acknowledged.unwrapErr(); acknowledged.releaseContainer(); return Err<UInt64, AsyncError>(ioQueueStableError(error))
+                        let error = acknowledged.intoErr(); return Err<UInt64, AsyncError>(ioQueueStableError(error))
                     }
                     acknowledged.releaseContainer(); report.release()
                     let released = handle.release()
-                    if released.isErr() { let error = released.unwrapErr(); released.releaseContainer(); return Err<UInt64, AsyncError>(ioQueueStableError(error)) }; released.releaseContainer()
+                    if released.isErr() { let error = released.intoErr(); return Err<UInt64, AsyncError>(ioQueueStableError(error)) }; released.releaseContainer()
                     this.joins[index].free(); this.joins[index] = None<PoolJoinHandle<T>>(); completedCount = completedCount + (1 as UInt64)
                     if invalid { return Err<UInt64, AsyncError>(ioQueueFailure(3 as Int32, "io.worker.outcome.invalid", 0 as UInt64)) }
                 }

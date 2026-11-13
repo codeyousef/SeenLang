@@ -131,8 +131,8 @@ class GpuStagingSlice {
     /// must not skip this transition or recycle storage before completion.
     fun submitted(sequence: UInt64) r: Result<Bool, GpuError> {
         let expected = this.nextSignal()
-        if expected.isErr() { let error = expected.unwrapErr(); expected.releaseContainer(); return Err<Bool, GpuError>(error) }
-        let value = expected.unwrap(); expected.releaseContainer()
+        if expected.isErr() { let error = expected.intoErr(); return Err<Bool, GpuError>(error) }
+        let value = expected.intoOk()
         if sequence != value {
             return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.staging.submit", "staging signal must advance its private timeline exactly once"))
         }
@@ -163,10 +163,10 @@ class GpuStagingRing {
             return Err<GpuStagingRing, GpuError>(gpuFailure("gpu.limit", "gpu.staging.create", "staging ticket or metadata budget exceeds its bound"))
         }
         let created = GpuRangeSet.create(capacity, slots + 1)
-        if created.isErr() { let error = created.unwrapErr(); created.releaseContainer(); return Err<GpuStagingRing, GpuError>(error) }
-        let ranges = created.unwrap(); created.releaseContainer()
+        if created.isErr() { let error = created.intoErr(); return Err<GpuStagingRing, GpuError>(error) }
+        let ranges = created.intoOk()
         let prepared = ranges.prepare(slots + 1)
-        if prepared.isErr() { let error = prepared.unwrapErr(); prepared.releaseContainer(); let closed = ranges.release(); closed.releaseContainer(); return Err<GpuStagingRing, GpuError>(error) }
+        if prepared.isErr() { let error = prepared.intoErr(); let closed = ranges.release(); closed.releaseContainer(); return Err<GpuStagingRing, GpuError>(error) }
         prepared.releaseContainer(); let records = Array<GpuStagingSlot>(); var index = 0
         while index < slots {
             records.push(GpuStagingSlot{offset: 0 as UInt64, bytes: 0 as UInt64,
@@ -179,7 +179,7 @@ class GpuStagingRing {
     }
     fun reserve(bytes: UInt64, alignment: UInt64, operation: OperationContext) r: Result<GpuStagingSlice, GpuError> {
         let checked = gpuCheckOperation(operation, "gpu.staging.reserve")
-        if checked.isErr() { let error = checked.unwrapErr(); checked.releaseContainer(); return Err<GpuStagingSlice, GpuError>(error) }
+        if checked.isErr() { let error = checked.intoErr(); return Err<GpuStagingSlice, GpuError>(error) }
         checked.releaseContainer()
         if this.core.closed { return Err<GpuStagingSlice, GpuError>(gpuFailure("gpu.invalid", "gpu.staging.reserve", "staging owner is closed")) }
         let index = this.core.availableSlot()
@@ -187,8 +187,8 @@ class GpuStagingRing {
             return Err<GpuStagingSlice, GpuError>(gpuFailure("gpu.limit", "gpu.staging.reserve", "staging tickets or metadata budget exhausted"))
         }
         let reserved = this.core.ranges.reserve(bytes, alignment)
-        if reserved.isErr() { let error = reserved.unwrapErr(); reserved.releaseContainer(); return Err<GpuStagingSlice, GpuError>(error) }
-        let range = reserved.unwrap(); reserved.releaseContainer(); let slot = this.core.slots[index]
+        if reserved.isErr() { let error = reserved.intoErr(); return Err<GpuStagingSlice, GpuError>(error) }
+        let range = reserved.intoOk(); let slot = this.core.slots[index]
         slot.offset = range.offset; slot.bytes = range.bytes; slot.state = GPU_STAGING_RESERVED
         range.free(); this.core.occupiedBytes = this.core.occupiedBytes + bytes
         this.core.borrowers = this.core.borrowers + 1

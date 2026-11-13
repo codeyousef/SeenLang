@@ -29,10 +29,10 @@ class GpuVulkanPipelineDevice {
     static fun capture(borrow provider: GpuVulkanProvider, index: Int) r: Result<GpuVulkanPipelineDevice, GpuError> {
         if index < 0 or index >= provider.records.length() { return Err<GpuVulkanPipelineDevice, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.pipeline.device", "physical catalog index is invalid")) }
         let allocated = VulkanMetadata.create()
-        if allocated.isErr() { let error = allocated.unwrapErr(); allocated.releaseContainer(); return Err<GpuVulkanPipelineDevice, GpuError>(error) }
-        let metadata = allocated.unwrap(); allocated.releaseContainer(); let record = provider.records[index]
+        if allocated.isErr() { let error = allocated.intoErr(); return Err<GpuVulkanPipelineDevice, GpuError>(error) }
+        let metadata = allocated.intoOk(); let record = provider.records[index]
         let captured = metadata.capture(record.physical)
-        if captured.isErr() { let error = captured.unwrapErr(); captured.releaseContainer(); metadata.release(); return Err<GpuVulkanPipelineDevice, GpuError>(error) }
+        if captured.isErr() { let error = captured.intoErr(); metadata.release(); return Err<GpuVulkanPipelineDevice, GpuError>(error) }
         captured.releaseContainer()
         let apiVersion = gpuVkU32(metadata.buffers[0], 16 as UInt64)
         if not gpuVkVersionSupported(apiVersion) { metadata.release(); return Err<GpuVulkanPipelineDevice, GpuError>(gpuFailure("gpu.unsupported_capability", "gpu.vulkan.pipeline.device", "physical pipeline device requires Vulkan 1.2")) }

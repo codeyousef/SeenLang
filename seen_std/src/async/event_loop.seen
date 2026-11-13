@@ -124,21 +124,21 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
         }
         let heapResult = AsyncDeadlineHeap.create(capacity)
         if heapResult.isErr() { abort("validated I/O heap capacity rejected") }
-        let deadlines = heapResult.unwrap(); heapResult.releaseContainer()
+        let deadlines = heapResult.intoOk()
         let storageResult = OwnedBuffer<UInt8>.allocate(capacity as UInt64, 16 as UInt64, 16 as UInt64)
         if storageResult.isErr() {
             storageResult.unwrapErr().free(); storageResult.releaseContainer()
             deadlines.release(); asyncSyncDetach(executor.core)
             return Err<AsyncEventLoop<T>, AsyncError>(executorFailure(2 as Int32, "io.create", 0 as UInt64))
         }
-        let storage = storageResult.unwrap(); storageResult.releaseContainer()
+        let storage = storageResult.intoOk()
         let leaseResult = AsyncIoLeaseCounter.create(capacity)
         if leaseResult.isErr() {
-            let error = leaseResult.unwrapErr(); leaseResult.releaseContainer()
+            let error = leaseResult.intoErr()
             storage.close(); storage.free(); deadlines.release(); asyncSyncDetach(executor.core)
             return Err<AsyncEventLoop<T>, AsyncError>(error)
         }
-        let wakeLeases = leaseResult.unwrap(); leaseResult.releaseContainer()
+        let wakeLeases = leaseResult.intoOk()
         let entries = Array<Option<AsyncIoEntry<T>>>()
         let generations = Array<UInt64>(); let freeSlots = Array<Int>()
         var i = 0
@@ -175,8 +175,8 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
         timerDeadline: Int64, context: AsyncOperationContext)
         r: Result<AsyncIoRegistration, AsyncError> {
         let bound = OwnedAsyncIoJob<T>.bind(task, witness)
-        if bound.isErr() { let error = bound.unwrapErr(); bound.releaseContainer(); return Err<AsyncIoRegistration, AsyncError>(error) }
-        let owner = bound.unwrap(); bound.releaseContainer()
+        if bound.isErr() { let error = bound.intoErr(); return Err<AsyncIoRegistration, AsyncError>(error) }
+        let owner = bound.intoOk()
         let registered = this.registerOwned(owner, descriptor, interest, timerDeadline, context)
         if registered.isErr() { owner.take() }; return registered
     }
@@ -186,7 +186,7 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
         r: Result<AsyncIoRegistration, AsyncError> {
         let valid = validateAsyncContext(context, "io.register", 0 as UInt64)
         if valid.isErr() {
-            let error = valid.unwrapErr(); valid.releaseContainer()
+            let error = valid.intoErr()
             return Err<AsyncIoRegistration, AsyncError>(error)
         }
         valid.releaseContainer()
@@ -293,10 +293,10 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
         }
         let acquired = this.wakeLeases.acquire(this.wake as UInt64)
         if acquired.isErr() {
-            let error = acquired.unwrapErr(); acquired.releaseContainer()
+            let error = acquired.intoErr()
             return Err<AsyncIoWakeHandle, AsyncError>(error)
         }
-        let lease = acquired.unwrap(); acquired.releaseContainer()
+        let lease = acquired.intoOk()
         return Ok<AsyncIoWakeHandle, AsyncError>(AsyncIoWakeHandle{lease: lease})
     }
 
@@ -331,7 +331,7 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
     fun pollOnce(maxEvents: Int, context: AsyncOperationContext) r: Result<Int, AsyncError> { unsafe {
         let valid = validateAsyncContext(context, "io.poll", 0 as UInt64)
         if valid.isErr() {
-            let error = valid.unwrapErr(); valid.releaseContainer(); return Err<Int, AsyncError>(error)
+            let error = valid.intoErr(); return Err<Int, AsyncError>(error)
         }
         valid.releaseContainer()
         if this.closed or maxEvents <= 0 or maxEvents > this.capacity {
@@ -395,7 +395,7 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
         }
         let after = validateAsyncContext(context, "io.poll", count)
         if after.isErr() {
-            let error = after.unwrapErr(); after.releaseContainer(); return Err<Int, AsyncError>(error)
+            let error = after.intoErr(); return Err<Int, AsyncError>(error)
         }
         after.releaseContainer()
         return Ok<Int, AsyncError>(count as Int)

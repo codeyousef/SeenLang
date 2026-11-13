@@ -32,12 +32,12 @@ class GpuBuffer<T> {
             return Err<GpuBuffer<T>, GpuError>(gpuFailure("gpu.invalid", "gpu.buffer.allocate", "GPU buffer alignment is invalid"))
         }
         let checked = GpuBufferGeometry.checked(count, elementBytes, effective)
-        if checked.isErr() { let error = checked.unwrapErr(); checked.releaseContainer(); return Err<GpuBuffer<T>, GpuError>(error) }
-        let geometry = checked.unwrap(); checked.releaseContainer()
+        if checked.isErr() { let error = checked.intoErr(); return Err<GpuBuffer<T>, GpuError>(error) }
+        let geometry = checked.intoOk()
         let allocated = allocator.core.allocate(geometry, operation)
         geometry.release()
-        if allocated.isErr() { let error = allocated.unwrapErr(); allocated.releaseContainer(); return Err<GpuBuffer<T>, GpuError>(error) }
-        let slot = allocated.unwrap(); allocated.releaseContainer()
+        if allocated.isErr() { let error = allocated.intoErr(); return Err<GpuBuffer<T>, GpuError>(error) }
+        let slot = allocated.intoOk()
         let buffer = GpuBuffer<T>{core: allocator.core, slot: slot.index, generation: slot.generation,
             elementCount: count, elementBytes: elementBytes, byteLength: count * elementBytes, active: true}
         slot.free(); return Ok<GpuBuffer<T>, GpuError>(buffer)

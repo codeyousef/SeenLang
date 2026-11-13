@@ -151,3 +151,11 @@ for profile in fast release undefined address; do
     grep -Fxq 'PASS: native owning branches preserve caller counts and release stored copies' \
         "$TMP_DIR/native-branch-owners-$profile.log"
 done
+
+source="$ROOT_DIR/tests/fixtures/stdlib-result-transfer/main.seen"
+run_compiler check "$source" > "$TMP_DIR/stdlib-result-transfer-check.log" 2>&1
+for profile in fast release undefined address; do
+    compile_case "$profile" stdlib-result-transfer "$source"
+    grep -Fxq 'PASS: Result forwarding transfers class String and Data payloads exactly once' \
+        "$TMP_DIR/stdlib-result-transfer-$profile.log"
+done

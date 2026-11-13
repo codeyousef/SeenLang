@@ -81,7 +81,7 @@ class GpuVulkanStreamCore {
             return Err<UInt64, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.stream.submit", "stream core is closed or stale"))
         }
         let ready = this.lease.admission("gpu.vulkan.stream.submit")
-        if ready.isErr() { let error = ready.unwrapErr(); ready.releaseContainer(); return Err<UInt64, GpuError>(error) }; ready.releaseContainer()
+        if ready.isErr() { let error = ready.intoErr(); return Err<UInt64, GpuError>(error) }; ready.releaseContainer()
         if this.poisoned { return Err<UInt64, GpuError>(gpuFailure("gpu.unavailable", "gpu.vulkan.stream.submit", "uncertain submission requires shutdown")) }
         if this.inFlight >= this.slots.length() or this.lastSubmitted >= GPU_VULKAN_STREAM_MAX_SIGNAL or not allocationBudgetAvailable(16384) {
             return Err<UInt64, GpuError>(gpuFailure("gpu.limit", "gpu.vulkan.stream.submit", "stream slot, signal or result metadata ceiling reached"))
@@ -99,7 +99,7 @@ class GpuVulkanStreamCore {
             }
         }
         let checked = gpuCheckOperation(operation, "gpu.vulkan.stream.submit")
-        if checked.isErr() { let error = checked.unwrapErr(); checked.releaseContainer(); return Err<UInt64, GpuError>(error) }
+        if checked.isErr() { let error = checked.intoErr(); return Err<UInt64, GpuError>(error) }
         checked.releaseContainer()
         var index = 0
         while index < this.slots.length() and this.slots[index].pending { index = index + 1 }
@@ -219,8 +219,8 @@ class GpuVulkanStream {
             return Err<GpuVulkanStream, GpuError>(gpuFailure("gpu.unsupported_capability", "gpu.vulkan.stream.open", "native Vulkan queue and enabled timeline semaphores are required"))
         }
         let borrowed = allocator.core.lease.borrow(operation)
-        if borrowed.isErr() { let error = borrowed.unwrapErr(); borrowed.releaseContainer(); return Err<GpuVulkanStream, GpuError>(error) }
-        let lease = borrowed.unwrap(); borrowed.releaseContainer()
+        if borrowed.isErr() { let error = borrowed.intoErr(); return Err<GpuVulkanStream, GpuError>(error) }
+        let lease = borrowed.intoOk()
         let core = GpuVulkanStreamCore{lease: lease, device: allocator.core.provider.value.contextIdentity(), queue: allocator.core.provider.nativeQueue,
             semaphore: 0 as UInt64, slots: Array<GpuVulkanStreamSlot>(), lastSubmitted: 0 as UInt64, lastCompleted: 0 as UInt64,
             inFlight: 0, borrowers: 0, eventBorrowers: 0, waitBorrowers: 0, poisoned: false, lost: false, closed: false}
@@ -252,13 +252,13 @@ class GpuVulkanStream {
     fun poll(sequence: UInt64) r: Result<Bool, GpuError> { return this.core.poll(sequence) }
     fun event(sequence: UInt64, operation: OperationContext) r: Result<GpuVulkanEvent, GpuError> {
         let checked = gpuCheckOperation(operation, "gpu.vulkan.stream.event")
-        if checked.isErr() { let error = checked.unwrapErr(); checked.releaseContainer(); return Err<GpuVulkanEvent, GpuError>(error) }
+        if checked.isErr() { let error = checked.intoErr(); return Err<GpuVulkanEvent, GpuError>(error) }
         checked.releaseContainer()
         if this.core.closed or not this.core.lease.valid() or sequence == (0 as UInt64) or sequence > this.core.lastSubmitted {
             return Err<GpuVulkanEvent, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.stream.event", "event requires an already submitted live timeline sequence"))
         }
         let ready = this.core.lease.admission("gpu.vulkan.stream.event")
-        if ready.isErr() { let error = ready.unwrapErr(); ready.releaseContainer(); return Err<GpuVulkanEvent, GpuError>(error) }; ready.releaseContainer()
+        if ready.isErr() { let error = ready.intoErr(); return Err<GpuVulkanEvent, GpuError>(error) }; ready.releaseContainer()
         if this.core.poisoned { return Err<GpuVulkanEvent, GpuError>(gpuFailure("gpu.unavailable", "gpu.vulkan.stream.event", "event submission is uncertain")) }
         if not this.core.borrowAvailable() or not allocationBudgetAvailable(4096) {
             return Err<GpuVulkanEvent, GpuError>(gpuFailure("gpu.limit", "gpu.vulkan.stream.event", "event borrower or metadata ceiling reached"))
