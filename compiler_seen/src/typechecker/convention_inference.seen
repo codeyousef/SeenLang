@@ -78,7 +78,7 @@ import typechecker.borrow_checker.{bcDeclare, bcBeginScope, bcEndScope}
 import typechecker.borrow_checker.{bcLookup, bcPlace, bcPlaceBinding}
 import typechecker.borrow_checker.{bcRootOf, bcResolveCall, bcText}
 import typechecker.borrow_checker.{bcCallHasReceiver, bcReceiverPlace}
-import typechecker.borrow_checker.{bcTypeOf, bcTypeCopy, bcTypeCore}
+import typechecker.borrow_checker.{bcTypeOf, bcTypeCopy, bcTypeCore, bcDeclaredValueType}
 import typechecker.borrow_checker.{bcTypeBase, bcElementType}
 import typechecker.borrow_checker.{bcBindingType, bcCollectNames}
 import typechecker.borrow_checker.{bcExpressionIsPlaceKind, bcNamePlace}
@@ -1542,7 +1542,8 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
     }
     bc.hasReceiver = className != "" and not function.isStatic
     bc.returnConvention = functionReturnConvention(function)
-    bc.returnType = bcTypeCore(function.returnType.typeName)
+    bc.returnType = bcDeclaredValueType(bc, function.returnType.typeName,
+        function.returnType.isNullable)
     w.functionCanonical = bc.functionCanonical
     while bc.scopeStarts.length() > 0 { bcEndScope(bc) }
     while w.scopeMarks.length() > 0 { cwEndScope(w) }
@@ -1590,7 +1591,8 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
     if bc.hasReceiver or typedReceiver {
         var receiverType = className
         if typedReceiver {
-            receiverType = bcTypeCore(function.params[0].paramType.typeName)
+            receiverType = bcDeclaredValueType(bc, function.params[0].paramType.typeName,
+                function.params[0].paramType.isNullable)
         } else {
             var arguments = ""
             var d = 0
@@ -1627,7 +1629,8 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
     while i < function.params.length() {
         let parameter = function.params[i]
         if parameter.name != "this" {
-            let typeName = bcTypeCore(parameter.paramType.typeName)
+            let typeName = bcDeclaredValueType(bc, parameter.paramType.typeName,
+                parameter.paramType.isNullable)
             bc.currentLine = parameter.line
             bc.currentColumn = parameter.column
             let binding = bcDeclare(bc, parameter.name, 2,

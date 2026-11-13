@@ -1,0 +1,21 @@
+// EXPECT-OUTPUT: stored=42 nullable=7
+// EXPLAIN: fun store(code: Option<Int64>)
+// EXPLAIN: code     own
+// EXPLAIN: fun transfer(code: Option<Int64>)
+// Explicit nominal Option is owned even with a Copy payload. Nullable
+// sugar Int? still copies its payload and can be reused after a call.
+class Option<T> { var value: T }
+class Holder { var code: Option<Int64> }
+fun store(code: Option<Int64>) r: Holder { return Holder{code: code} }
+fun transfer(code: Option<Int64>) r: Option<Int64> { return code }
+fun copyNullable(number: Int?) r: Int? { return number }
+fun main() r: Int {
+    let code = Option<Int64>{value: Int64(42)}
+    let holder = store(transfer(code))
+    let number: Int? = 7
+    let copied = copyNullable(number)
+    if holder.code.value != Int64(42) { abort("nominal wrapper payload") }
+    if number.unwrap() != copied.unwrap() { abort("nullable copy") }
+    println("stored=42 nullable=7")
+    return 0
+}
