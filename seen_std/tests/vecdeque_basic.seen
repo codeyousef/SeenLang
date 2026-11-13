@@ -79,8 +79,42 @@ fun testIntVecDeque() r: Void {
     expectSomeInt(deque.front(), 7, "int pushFront after clear")
 }
 
+class DequePayload {
+    var values: Array<Int>
+}
+
+fun payload(value: Int) r: DequePayload {
+    let values = Array<Int>()
+    values.push(value)
+    return DequePayload{values: values}
+}
+
+fun testOwnedPayloadTransfers() r: Void {
+    let deque = VecDeque<DequePayload>.withCapacity(2)
+    deque.pushBack(payload(10))
+    deque.pushBack(payload(20))
+    let first = deque.popFront()
+    deque.pushBack(payload(30))
+    deque.pushFront(payload(5))
+    expect(deque.len() == 3, "owned deque grows while wrapped")
+
+    let last = deque.popBack()
+    let front = deque.popFront()
+    deque.clear()
+    deque.pushBack(payload(99))
+
+    expect(first.isSome(), "first owned pop succeeds")
+    expect(first.unwrap().values[0] == 10, "first owned pop survives growth and clear")
+    expect(last.isSome(), "last owned pop succeeds")
+    expect(last.unwrap().values[0] == 30, "last owned pop survives slot reuse")
+    expect(front.isSome(), "front owned pop succeeds")
+    expect(front.unwrap().values[0] == 5, "front owned pop survives clear")
+    expect(deque.front().unwrap().values[0] == 99, "owned deque reusable after clear")
+}
+
 fun main() r: Int {
     testGenericVecDeque()
     testIntVecDeque()
+    testOwnedPayloadTransfers()
     return 0
 }
