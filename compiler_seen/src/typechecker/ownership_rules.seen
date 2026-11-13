@@ -1000,6 +1000,40 @@ fun auditedPayloadQueryContract(canonical: String) r: Bool {
         canonical == "seen_std.src.core.result::Result.unwrapErr"
 }
 
+// One native representation owns these exact standard declarations. Source
+// bodies are bootstrap declarations, not a second storage/ownership protocol.
+// A user class named HashMap has no authority through its leaf name.
+fun nativeHashMapMethodContract(canonical: String) r: String {
+    let prefix = "seen_std.src.collections.hash_map::HashMap."
+    if not canonical.startsWith(prefix) { return "" }
+    let method = canonical.substring(prefix.length(), canonical.length())
+    let methods = "|new|withCapacity|tryWithCapacity|insert|tryInsert|reserve|tryReserve|get|getOrDefault|getUnchecked|containsKey|remove|removeOrDefault|removeUnchecked|keys|values|size|len|length|isEmpty|clear|free|initializeBuckets|writeEntry|markRemoved|resize|tryResize|insertWithHash|bucketIndex|findEntryIndex|hashKey|keysEqual|"
+    if methods.contains("|" + method + "|") { return method }
+    return ""
+}
+
+fun nativeHashMapParameterContract(method: String, index: Int) r: String {
+    if (method == "insert" or method == "tryInsert" or
+        method == "insertWithHash") and (index == 0 or index == 1) {
+        return "own"
+    }
+    if method == "writeEntry" and (index == 1 or index == 2) { return "own" }
+    if method == "removeOrDefault" and index == 1 { return "own" }
+    return "borrow"
+}
+
+fun nativeHashMapReceiverContract(method: String) r: String {
+    if method == "free" { return "own" }
+    if method == "insert" or method == "tryInsert" or method == "reserve" or
+        method == "tryReserve" or method == "remove" or
+        method == "removeOrDefault" or method == "removeUnchecked" or
+        method == "clear" or method == "initializeBuckets" or
+        method == "writeEntry" or method == "markRemoved" or
+        method == "resize" or method == "tryResize" or
+        method == "insertWithHash" { return "ref" }
+    return "borrow"
+}
+
 // Convention of parameter `index` of the function `canonical`: the written
 // word if there is one, else the inferred word, else "borrow". This replaces
 // the "" -> "borrow" default of effectiveParameterConvention for every
@@ -1040,6 +1074,8 @@ fun conventionForParameter(canonical: String, index: Int, declared: String)
 
     if declared != "" { return declared }
     if auditedPayloadQueryContract(canonical) { return "borrow" }
+    let nativeMap = nativeHashMapMethodContract(canonical)
+    if nativeMap != "" { return nativeHashMapParameterContract(nativeMap, index) }
     let inferred = conventionTableWord(canonical, index)
     if inferred != "" { return inferred }
     return "borrow"
@@ -1049,6 +1085,8 @@ fun conventionForParameter(canonical: String, index: Int, declared: String)
 fun conventionForReceiver(canonical: String, declared: String) r: String {
     if declared != "" { return declared }
     if auditedPayloadQueryContract(canonical) { return "borrow" }
+    let nativeMap = nativeHashMapMethodContract(canonical)
+    if nativeMap != "" { return nativeHashMapReceiverContract(nativeMap) }
     let inferred = conventionTableWord(canonical, -1)
     if inferred != "" { return inferred }
     return "borrow"
@@ -1065,6 +1103,10 @@ fun functionNativeSnapshotParameters(canonical: String) r: String {
 fun conventionForResult(canonical: String, declared: String) r: String {
     if declared != "" { return declared }
     if auditedPayloadQueryContract(canonical) { return "borrow" }
+    let nativeMap = nativeHashMapMethodContract(canonical)
+    if nativeMap == "getUnchecked" or nativeMap == "getOrDefault" { return "borrow" }
+    // get owns only its physical nullable header; payload-view metadata is
+    // separate and must never be replaced with an ordinary whole-result borrow.
     return conventionTableWord(canonical, -2)
 }
 

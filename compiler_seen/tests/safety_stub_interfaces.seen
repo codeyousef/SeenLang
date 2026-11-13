@@ -13,7 +13,8 @@ import typechecker.local_types.{LocalTypeTable}
 import typechecker.ownership_rules.{conventionForParameter,
     conventionForReceiver, conventionForResult, conventionTableSet,
     conventionTableClear, conventionTableText, conventionTableLoad,
-    conventionGlobalResultRoots, conventionGlobalEffects, conventionResultOnlyGlobals}
+    conventionGlobalResultRoots, conventionGlobalEffects, conventionResultOnlyGlobals,
+    nativeHashMapMethodContract}
 import typechecker.convention_inference.{inferredConvention,
     inferredConventionReason, classIsInferredLinkable, solveConventions}
 import typechecker.borrow_checker.{bcRootOf, bcOverlap}
@@ -116,6 +117,30 @@ fun main() r: Int {
     failures = failures + expect("other slot not inferred",
         conventionForParameter("m::f", 1, "") == "borrow" and
         inferredConvention("m::f", 1) == "")
+    let nativeMap = "seen_std.src.collections.hash_map::HashMap."
+    failures = failures + expect("native map exact identity",
+        nativeHashMapMethodContract(nativeMap + "get") == "get" and
+        nativeHashMapMethodContract("user::HashMap.get") == "" and
+        nativeHashMapMethodContract(nativeMap + "unknown") == "")
+    conventionTableSet(nativeMap + "insert", 0, "borrow", "bootstrap body")
+    conventionTableSet(nativeMap + "insert", -1, "own", "bootstrap body")
+    conventionTableSet(nativeMap + "getUnchecked", -2, "", "bootstrap body")
+    failures = failures + expect("native map storage counts",
+        conventionForParameter(nativeMap + "insert", 0, "") == "own" and
+        conventionForParameter(nativeMap + "writeEntry", 1, "") == "own" and
+        conventionForParameter(nativeMap + "writeEntry", 0, "") == "borrow" and
+        conventionForParameter(nativeMap + "removeOrDefault", 1, "") == "own" and
+        conventionForParameter(nativeMap + "getOrDefault", 1, "") == "borrow")
+    failures = failures + expect("native map receiver and query authority",
+        conventionForReceiver(nativeMap + "insert", "") == "ref" and
+        conventionForReceiver(nativeMap + "get", "") == "borrow" and
+        conventionForReceiver(nativeMap + "free", "") == "own" and
+        conventionForResult(nativeMap + "getUnchecked", "") == "borrow" and
+        conventionForResult(nativeMap + "getOrDefault", "") == "borrow")
+    failures = failures + expect("native map written slots win",
+        conventionForParameter(nativeMap + "insert", 0, "borrow") == "borrow" and
+        conventionForReceiver(nativeMap + "insert", "borrow") == "borrow" and
+        conventionForResult(nativeMap + "getUnchecked", "own") == "own")
     var many = 0
     while many < 300 {
         conventionTableSet("m::h" + many.toString(), 0, "ref", "")
