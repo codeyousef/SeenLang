@@ -34,6 +34,9 @@ receipts do not authorize issue closures or migration removals.
   `Result.intoOk` call for the SHA digest's String payload. No candidate came
   from this run. `b0bacdd1` uses an owned foreign bridge that consumes the
   actual boxed or inline String representation and the complete Result.
+- Verify30 is building fixed `ec3ff396` with the pinned builder at the verify
+  tier. Its offline Go archives were copied and hash-checked in that run's
+  isolated cache. No fresh candidate or acceptance result is claimed yet.
 - The String Result bridge passed plain, UBSan and ASan runs in both String
   modes at `af745222`, including heap, pool and regional headers, independent
   String counts and allocation baselines. These are C contracts; generated
@@ -43,8 +46,11 @@ receipts do not authorize issue closures or migration removals.
   after speculative bump storage, followed by geometric chunk admission for
   tiny metadata. Source fixes reserve the result envelope first and permit
   an exact-size chunk when preferred growth is denied. The expanded suite
-  still has a Result expectation failure under investigation; no broad Map
-  pass is claimed.
+  passed plain, UBSan and ASan at `ec3ff396`, including all four layouts,
+  real regional allocation failures and unchanged rollback assertions. Denial
+  controls first consume already-reserved chunk tail so the intended new
+  allocation actually faces the budget. Generated helper behavior and the
+  later coherent 48-byte source declaration still require fresh verification.
 - Native Value contracts at `6de0e0bd` passed plain, UBSan and ASan for immediate
   regional destruction, recursive remaining-field cleanup, exact typed validity
   keys, queued-callback suppression, normal cleanup without extra validity
