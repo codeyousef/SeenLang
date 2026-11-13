@@ -433,6 +433,7 @@ void seen_arr_clear(SeenArray* arr);
 // Reference-counted immutable value object payloads.
 void* seen_value_alloc(int64_t bytes, int64_t alignment);
 void seen_value_region_cleanup(void* payload, void (*destroy_fields)(int64_t));
+/* True: queued once in the owning region; false: caller destroys heap value. */
 bool seen_region_defer_drop(void* payload, void (*destroy_owned)(int64_t));
 void seen_value_retain(void* payload);
 bool seen_value_release(void* payload);

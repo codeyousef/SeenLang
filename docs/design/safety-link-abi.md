@@ -322,17 +322,39 @@ declare void @Map_free(ptr) nounwind
 declare void @seen_small_vec_free(i64) nounwind
 ```
 
-Keys and values stored in `HashMap`, `BTreeMap` and `Vec<String>` are not
-copied, so destroying the container never frees them. `Map` copies its keys
-and frees the copies. `ByteArray` and the primitive buffers keep their
-existing `release` (storage only), which is also a no-op in a region.
+Native containers keep independent String counts, copying a borrowed view
+when necessary. Generated owning-element callbacks release other owned keys
+and values. Logical element cleanup still runs for regional containers: an
+element can own a String count or resource outside the region. `ByteArray`
+and primitive buffers retain their storage-only release contract.
 
-Release: every runtime release path (`seen_pool_free`, `seen_arr_free`,
-`seen_arr_release`, string release, `seen_checked_free`, and every internal
-`free`) tests ownership first when the thread has a live region and does
-nothing for a region-owned pointer. The compiler must stop emitting libc
-`free` directly for values that can be region-bound (four `call void @free(`
-sites exist in `compiler_seen/src` today); use `seen_checked_free`.
+Physical release (`seen_pool_free`, `seen_arr_free`, `seen_arr_release`,
+`seen_checked_free`, and internal buffer frees) recognizes regional storage
+and leaves it for bulk reclamation. Generated code must use these ownership-aware
+release helpers rather than libc `free` for storage that can be regional.
+
+Ordinary generated owning glue uses this additional runtime ABI:
+
+```llvm
+declare i1 @seen_region_defer_drop(ptr, ptr) nounwind
+```
+
+The first argument is the allocation address, and the second is a
+`void (i64)` callback receiving that same address as a word. A false return
+means heap storage: the caller runs its cleanup body immediately. A true
+return means regional storage: the owning region queues the callback once
+per allocation, including across repeated calls and nested regions. The
+region drains callbacks before reclaiming any chunks. Child owning drops
+enter the same guard, making cyclic cleanup iterative and releasing heap
+children normally. Completed callbacks remain in the region's deduplication
+index until bulk reclamation, so a back edge cannot schedule an object again.
+
+Immutable RC objects register their member cleanup through
+`seen_value_region_cleanup` using the same queue and deduplication index.
+Partial construction registers allocation-only rollback separately; it must
+never register a full-object destructor for uninitialized fields. These
+runtime cleanup rules do not change the checker's restrictions on creating
+user-destructor or foreign-resource types directly in a region.
 
 Allocation follows the owner:
 
