@@ -131,7 +131,12 @@ for case in option_after_transfer result_after_transfer; do
     if run_compiler check "$source" > "$TMP_DIR/$case.log" 2>&1; then
         echo "FAIL: $case allowed reuse of transferred boxed storage" >&2
         exit 1
+    else
+        rejection_status=$?
     fi
+    case "$rejection_status" in
+        124|125|126|127|137|143) exit "$rejection_status" ;;
+    esac
     rg -q -F E_OWNERSHIP_USE_AFTER_MOVE "$TMP_DIR/$case.log" || {
         echo "FAIL: $case omitted the owner transfer diagnostic" >&2
         exit 1
@@ -207,7 +212,12 @@ source="$ROOT_DIR/tests/fixtures/string-builder-ownership/invalid/reuse.seen"
 if SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_DIR/string-builder-reuse.log" 2>&1; then
     echo 'FAIL: StringBuilder reuse after ownership transfer was accepted' >&2
     exit 1
+else
+    rejection_status=$?
 fi
+case "$rejection_status" in
+    124|125|126|127|137|143) exit "$rejection_status" ;;
+esac
 rg -q -F E_OWNERSHIP_USE_AFTER_MOVE "$TMP_DIR/string-builder-reuse.log"
 
 source="$ROOT_DIR/tests/fixtures/string-builder-ownership/nominal.seen"
@@ -260,5 +270,10 @@ source="$ROOT_DIR/tests/fixtures/string-builder-ownership/invalid/native_reuse.s
 if SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_DIR/native-string-builder-reuse.log" 2>&1; then
     echo 'FAIL: StringBuilder reuse after native destruction was accepted' >&2
     exit 1
+else
+    rejection_status=$?
 fi
+case "$rejection_status" in
+    124|125|126|127|137|143) exit "$rejection_status" ;;
+esac
 rg -q -F E_OWNERSHIP_USE_AFTER_MOVE "$TMP_DIR/native-string-builder-reuse.log"
