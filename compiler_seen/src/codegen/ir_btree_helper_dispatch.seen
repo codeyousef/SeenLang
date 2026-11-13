@@ -5,7 +5,6 @@ import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_type_dispatch.{mapSuffix4Way, mapNativeArgumentImpl, mapOwnedDropCallbackImpl}
 import codegen.ir_method_receiver_predicates.{nativeBTreeMapHelperMethodNameImpl}
 import codegen.ir_generic_aggregate.{rewriteGenericAggregateSpellingImpl}
-import codegen.ir_module_function_identity.{g_moduleFunctionOwner}
 import codegen.ir_field_lookup_state.{getMethodReturnTypeState}
 import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalStructLayoutsImpl, getGlobalStructSizesImpl, getGlobalStructFieldNamesImpl}
@@ -42,7 +41,7 @@ fun btreeEntryFieldAddressImpl(output: StringBuilder, regBox: Array<Int>,
 
 fun emitBTreeMapHelperMethodImpl(output: StringBuilder, regBox: Array<Int>,
     method: String, receiver: String, receiverType: String,
-    args: Array<String>, llvmTypes: Array<String>) r: String {
+    args: Array<String>, llvmTypes: Array<String>, moduleOwner: String) r: String {
     if not nativeBTreeMapHelperMethodNameImpl(method) { return "" }
     let types = dropGenericArguments(receiverType)
     if types.length() != 2 { abort("error[E_NATIVE_COLLECTION_LAYOUT]: ordered helper requires closed key/value types") }
@@ -81,7 +80,7 @@ fun emitBTreeMapHelperMethodImpl(output: StringBuilder, regBox: Array<Int>,
     output.append("  call void @BTreeMap_setDropCallbacks(ptr " + receiver +
         ", ptr " + mapOwnedDropCallbackImpl(key) + ", ptr " + mapOwnedDropCallbackImpl(value) + ")\n")
     let declaredEntry = getMethodReturnTypeState(receiverType, "removeEntryAt")
-    let entryType = rewriteGenericAggregateSpellingImpl(declaredEntry, g_moduleFunctionOwner, false)
+    let entryType = rewriteGenericAggregateSpellingImpl(declaredEntry, moduleOwner, false)
     let entryIndex = btreeEntryStorageIndexImpl(entryType)
     let layout = getGlobalStructLayoutsImpl()[entryIndex]
     let fields = extractStructFieldTypesImpl(layout)
