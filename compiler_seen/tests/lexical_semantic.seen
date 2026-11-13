@@ -1590,8 +1590,8 @@ fun testImmutableValueMetadata() r: Void {
         "values::Text", "Value") == 1,
         "immutable class of value fields has a structural Value proof")
     semanticExpect(registry.lifecycleIdentityPropertyState("values::Text",
-        "values::Text", "Copy") == 0,
-        "Value proof does not assert bitwise Copy before lowering")
+        "values::Text", "Copy") == 1,
+        "immutable String class copies use the production retained Value ABI")
 
     registry.registerDeclaration("values", "Owner", "Class", "values::Owner", "values.seen", 2, 1)
     registry.registerLifecycleField("values::Owner", "values", "name", "Array<Int>", "values.seen", 2, 10)
@@ -1612,6 +1612,37 @@ fun testImmutableValueMetadata() r: Void {
     semanticExpect(registry.fieldIsImmutable("values::Pair", "name") and
         registry.lifecycleIdentityPropertyState("values::Pair", "values::Pair", "Value") == 1,
         "actual data struct fields are immutable value fields")
+    semanticExpect(registry.lifecycleIdentityPropertyState("values::Pair", "values::Pair", "Copy") == 1,
+        "actual scalar data structs are implicitly Copy")
+    semanticExpect(registry.lifecycleIdentityPropertyState("values::Owner", "values::Owner", "Copy") == 0,
+        "immutable Array slots do not make owning classes Copy")
+    registry.registerDeclaration("values", "DataOwner", "Struct", "values::DataOwner", "values.seen", 5, 1)
+    registry.registerDecorator("values::DataOwner", "data", Array<String>())
+    registry.registerLifecycleField("values::DataOwner", "values", "items", "Array<Int>", "values.seen", 5, 10)
+    semanticExpect(registry.lifecycleIdentityPropertyState("values::DataOwner", "values::DataOwner", "Copy") == 0,
+        "physical inline data containing an owner remains move-only")
+    registry.registerDeclaration("values", "Resource", "Class", "values::Resource", "values.seen", 6, 1)
+    registry.registerLifecycleField("values::Resource", "values", "name", "String", "values.seen", 6, 10)
+    registry.registerDecorator("values::Resource", "immutable_field", name)
+    registry.registerDeclaration("values", "drop", "Method", "values::Resource.drop", "values.seen", 6, 20)
+    semanticExpect(registry.lifecycleIdentityPropertyState("values::Resource", "values::Resource", "Copy") == 0,
+        "a user destructor keeps an all-let resource class move-only")
+    registry.registerDeclaration("values", "Nullable", "Class", "values::Nullable", "values.seen", 7, 1)
+    registry.registerLifecycleField("values::Nullable", "values", "name", "String?", "values.seen", 7, 10)
+    registry.registerDecorator("values::Nullable", "immutable_field", name)
+    semanticExpect(registry.lifecycleIdentityPropertyState("values::Nullable", "values::Nullable", "Copy") == 0,
+        "a nullable boxed field cannot borrow its scalar payload's Copy proof")
+    registry.registerDeclaration("values", "Boxed", "Class", "values::Boxed", "values.seen", 8, 1)
+    registry.registerLifecycleField("values::Boxed", "values", "name", "Option<Int>", "values.seen", 8, 10)
+    registry.registerDecorator("values::Boxed", "immutable_field", name)
+    semanticExpect(registry.lifecycleIdentityPropertyState("values::Boxed", "values::Boxed", "Copy") == 0,
+        "nominal Option headers need a real copy protocol before enclosing Value proof")
+    registry.registerDeclaration("values", "Open", "Class", "values::Open", "values.seen", 9, 1)
+    registry.registerGenericParameter("values::Open", "T", "bound:Copy")
+    registry.registerLifecycleField("values::Open", "values", "name", "T", "values.seen", 9, 10)
+    registry.registerDecorator("values::Open", "immutable_field", name)
+    semanticExpect(registry.lifecycleIdentityPropertyState("values::Open", "values::Open", "Value") != 1,
+        "open generic Copy bounds do not establish a concrete retain layout")
 }
 
 fun testDeclaredOptionLiteralNullIdentity() r: Void {

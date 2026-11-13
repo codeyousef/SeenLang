@@ -1127,6 +1127,15 @@ class SemanticDeclarationRegistry {
         let kind = this.kinds[index]
         if kind != "Class" and kind != "Struct" { return 0 }
         let owner = this.canonicalNames[index]
+        // Only actual immutable data structs have the inline member-copy ABI.
+        if kind == "Struct" and not this.hasDecorator(owner, "data") { return 0 }
+        // An open generic declaration has no concrete field layout or retain
+        // dictionary. Closed specializations acquire their own field proof.
+        var genericIndex = 0
+        while genericIndex < this.genericOwners.length() {
+            if this.genericOwners[genericIndex] == owner { return -3 }
+            genericIndex = genericIndex + 1
+        }
         if this.hasDecorator(owner, "c_resource") or
             this.hasDecorator(owner, "value_ineligible") or
             this.hasDecorator(owner, "move") or this.isLinkableDeclaration(owner) or
@@ -1140,10 +1149,20 @@ class SemanticDeclarationRegistry {
                 if name == "@parent" { return 0 }
                 if kind == "Class" and not this.fieldIsImmutable(owner, name) { return 0 }
                 let fieldType = this.lifecycleFieldTypeNames[i]
-                if this.lifecycleIdentityPropertyState(owner, fieldType, "Copy") != 1 {
-                    let fieldValue = this.lifecycleValueIdentityState(owner,
-                        fieldType, depth + 1)
-                    if fieldValue != 1 { return fieldValue }
+                let fieldRef = parseTypeRef(fieldType, 0, 0, "")
+                // Nullable and nominal container boxes need an independent
+                // copy protocol; argument Copy does not copy their header.
+                if fieldRef.nullable { return 0 }
+                let fieldValue = this.lifecycleValueIdentityState(owner,
+                    fieldType, depth + 1)
+                if fieldValue != 1 {
+                    if fieldRef.arguments.length() > 0 {
+                        if fieldRef.base != "Link" and fieldRef.base != "Pointer" { return 0 }
+                    }
+                    if this.lifecycleIdentityPropertyState(owner, fieldType, "Copy") != 1 or
+                        this.lifecycleIdentityPropertyState(owner, fieldType, "Drop") != 0 {
+                        return fieldValue
+                    }
                 }
                 fields = fields + 1
             }
@@ -1470,6 +1489,15 @@ class SemanticDeclarationRegistry {
             this.setLifecycleStoredPropertyState(declarationIndex,
                 propertyName, dropState)
             return dropState
+        }
+
+        // Copy includes retained structural Values. Keep the in-progress
+        // cache marker while proving fields, so recursive declarations cannot
+        // manufacture a proof by restarting the same Copy query.
+        if propertyName == "Copy" and
+            this.lifecycleValueDeclarationState(declarationIndex, 0) == 1 {
+            this.setLifecycleStoredPropertyState(declarationIndex, propertyName, 1)
+            return 1
         }
 
         if not this.lifecyclePropertyIsDeclared(ownerCanonical, propertyName) {

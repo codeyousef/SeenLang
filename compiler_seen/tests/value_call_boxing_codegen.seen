@@ -1,7 +1,7 @@
 import str.string.{StringBuilder}
 import typechecker.safety_mode.{setDropModeEnabled}
-import codegen.ir_drop_glue.{dropResetValueLayouts, dropBindValueLayouts,
-    dropBindActiveValueLayouts, dropValueRegisterHandleTemp,
+import codegen.ir_drop_glue.{dropResetValueLayouts, dropActiveImmutableValueClass,
+    dropValueRegisterHandleTemp,
     emitDropStringFunctionSlots, dropResetFunctionState,
     dropStringTempMark, emitDropStringReleaseTempsFrom, dropRegisterCleanupTemp, dropClaimCleanupTemp}
 import codegen.ir_generic_aggregate.{genericAggregateRegistryImpl,
@@ -24,7 +24,7 @@ import codegen.ir_method_call_plan.{shouldPrepareEarlyMethodFastPathArgsImpl}
 import codegen.ir_method_receiver_predicates.{nativeCollectionMethodNameImpl}
 import codegen.ir_struct_literal_driver.{ensureStructLiteralStorageCleanupState}
 import codegen.ir_codegen_feature_state.{getFeatureGeneratedDefinitionsImpl}
-import codegen.ir_autofree_state.{dropPushCallPreparationState, dropPopCallPreparationState, dropMarkCallArgumentsPreparedState, dropCallArgumentsPreparedState}
+import codegen.ir_autofree_state.{dropBindCurrentModuleState, dropPushCallPreparationState, dropPopCallPreparationState, dropMarkCallArgumentsPreparedState, dropCallArgumentsPreparedState}
 
 fun requireCallBoxing(condition: Bool, message: String) r: Void {
     if not condition { abort(message) }
@@ -123,8 +123,8 @@ fun main() r: Int {
         "Result payload must use independently owned checked storage")
     requireCallBoxing(result.toString().contains("store %SeenString %text, ptr"),
         "Result boxing truncated its typed payload")
-    // Activate only this synthetic RC class in the code-emitter unit. The
-    // production pipeline still leaves every Value layout inactive.
+    // Use the production binder, rather than manually enabling the synthetic
+    // RC class. Allocation and consumers must observe the same semantic proof.
     let canonical = "call_boxing_test::Child"
     requireCallBoxing(genericAggregateRegistryImpl().registerDeclaration(
         "call_boxing_test", "Child", "Class", canonical, "unit.seen", 1, 1),
@@ -142,8 +142,9 @@ fun main() r: Int {
     getGlobalStructMethodNamesImpl().push("")
     getGlobalStructMethodRetTypesImpl().push("")
     getGlobalStructFieldNamesImpl().push("text")
-    dropBindValueLayouts("", canonical)
-    dropBindActiveValueLayouts("", canonical)
+    dropBindCurrentModuleState()
+    requireCallBoxing(dropActiveImmutableValueClass(canonical),
+        "production binder must activate the semantically proven immutable class")
     let tracked = StringBuilder.new()
     emitDropStringFunctionSlots(tracked, registers)
     requireCallBoxing(dropValueRegisterHandleTemp(tracked, "%fresh", canonical),

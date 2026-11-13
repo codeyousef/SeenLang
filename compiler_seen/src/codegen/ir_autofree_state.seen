@@ -32,7 +32,7 @@ import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
 import codegen.ir_codegen_metrics_state.{cseClear}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl}
 import codegen.ir_string_collect.{extractStructFieldTypesImpl}
-import codegen.ir_drop_glue.{dropGlueActive, dropClassStorageIndexOfBase, dropSetCurrentResultBorrowed, dropCurrentResultBorrowed, dropValueLayoutsActive, dropActiveImmutableValueClass, dropBindValueLayouts, dropValueFieldsDefinitionsFor, dropValueFieldsSymbol, dropValueClassReleaseDefinitionsFor, dropValueGlobalSlotDefinitionsFor, dropSplitList, dropValueRegisterHandleTemp, dropValueClaimHandleTemp, dropValueGroupTempsSince, dropValueHasGroupTemp, dropValueClaimGroupTemp, dropCanonicalType, dropInsideUnsafe, dropInDestructor, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
+import codegen.ir_drop_glue.{dropGlueActive, dropClassStorageIndexOfBase, dropSetCurrentResultBorrowed, dropCurrentResultBorrowed, dropValueLayoutsActive, dropActiveImmutableValueClass, dropBindValueLayouts, dropBindActiveValueLayouts, dropValueFieldsDefinitionsFor, dropValueFieldsSymbol, dropValueClassReleaseDefinitionsFor, dropValueGlobalSlotDefinitionsFor, dropSplitList, dropValueRegisterHandleTemp, dropValueClaimHandleTemp, dropValueGroupTempsSince, dropValueHasGroupTemp, dropValueClaimGroupTemp, dropCanonicalType, dropInsideUnsafe, dropInDestructor, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
 
 var g_dropExcludedCache: String = ""
 var g_dropExcludedCacheStamp: Int = -1
@@ -95,11 +95,16 @@ fun dropEnsureValueFieldsState(typeName: String, retaining: Bool) r: Void {
 fun dropBindValueLayoutMetadataState() r: Void {
     let names = getGlobalStructNamesImpl()
     var inlineTypes = ""
+    var activeInlineTypes = ""
     var valueClasses = ""
     var i = 0
     while i < names.length() {
         if isDataTypeState(names[i]) {
             inlineTypes = inlineTypes + "|" + names[i]
+            if isInlineDataStructState(names[i]) and
+                isImmutableValueTypeState(names[i]) {
+                activeInlineTypes = activeInlineTypes + "|" + names[i]
+            }
         }
         if isImmutableValueClassState(names[i]) {
             valueClasses = valueClasses + "|" + names[i]
@@ -107,6 +112,14 @@ fun dropBindValueLayoutMetadataState() r: Void {
         i = i + 1
     }
     dropBindValueLayouts(inlineTypes, valueClasses)
+    // Semantic Copy proof and these allocation/consumer tables ship together.
+    // Physical layouts alone (including bootstrap data aliases) never enable
+    // retained copies. Unmigrated development modules keep their existing ABI.
+    if dropGlueActive() {
+        dropBindActiveValueLayouts(activeInlineTypes, valueClasses)
+    } else {
+        dropBindActiveValueLayouts("", "")
+    }
 }
 
 // Prepare both sides before a future owning consumer registers a Value
@@ -1656,6 +1669,7 @@ fun dropStringEnsureHelpersState() r: Void {
 // A function body starts (still in its entry block): temporary slots.
 // Coroutine bodies get none; their String temporaries leak, which is safe.
 fun dropStringEnterFunctionState(output: StringBuilder) r: Void {
+    dropBindCurrentModuleState()
     if not dropGlueActive() { return }
     if getCurrentFunctionEmissionStateImpl().asyncCoroId != "" {
         dropResetStringSlotsReady()
