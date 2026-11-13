@@ -1,0 +1,37 @@
+import json.parser.{parseJson, destroyJsonParseResult, takeJsonParseResultValue}
+import json.value.{JsonValue_destroy}
+extern "C" fun seen_memory_used_bytes() r: Int
+fun bytesInUse() r: Int {
+    var count = 0
+    unsafe { count = seen_memory_used_bytes() }
+    return count
+}
+fun round() r: Void {
+    let parsed = parseJson("{\"key\":[\"independent owned text\",7]}")
+    if parsed.success != 1 { abort("owned extraction JSON parse failed") }
+    // Queries borrow until the actual transfer; they do not destroy a wrapper.
+    if not parsed.value.unwrap().isObject() { abort("borrowed query changed JSON") }
+    let root = takeJsonParseResultValue(parsed)
+    if not parsed.value.isNone() { abort("transferred parse field was not emptied") }
+    destroyJsonParseResult(parsed, false)
+    if root.objectKeys[0] != "key" or root.objectValues[0].arrayValue[0].stringValue !=
+        "independent owned text" { abort("parse-result destruction invalidated transferred tree") }
+    JsonValue_destroy(root)
+
+    let complete = parseJson("[[1,2],{\"nested\":\"owned text\"}]")
+    if complete.success != 1 { abort("complete JSON parse failed") }
+    destroyJsonParseResult(complete, true)
+    let failed = parseJson("[1,2,")
+    if failed.success != 0 { abort("malformed JSON was accepted") }
+    destroyJsonParseResult(failed, false)
+}
+fun main() r: Int {
+    round()
+    let baseline = bytesInUse()
+    var i = 0
+    while i < 50 { round(); i = i + 1 }
+    if bytesInUse() != baseline { abort("parse-result owning extraction leaked") }
+    println("PASS: parse-result transfers preserve independent tree ownership")
+    return 0
+}
+main()

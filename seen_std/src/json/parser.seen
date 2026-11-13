@@ -50,6 +50,11 @@ fun destroyJsonParserStringBuilder(builder: StringBuilder,
     unsafe { seen_sb_free_owned(builder) }
 }
 
+// Unsafe runtime boundary for the established owned nullable class-handle ABI.
+// The C function receives the generated address of this field, not the layout
+// of JsonParseResult. It clears the field and releases only the Option header.
+extern "C" fun seen_option_take_owned_handle(slot: *Int) r: JsonValue
+
 // JSON Parser result
 class JsonParseResult {
     var success: Int
@@ -58,14 +63,24 @@ class JsonParseResult {
     var errorPosition: Int
 }
 
+// Transfer the independently owned tree before destroying its result wrapper.
+// Borrowed queries keep using unwrap; only this owning boundary detaches it.
+fun takeJsonParseResultValue(result: JsonParseResult) r: JsonValue {
+    unsafe {
+        return seen_option_take_owned_handle((&result.value) as *Int)
+    }
+}
+
 fun destroyJsonParseResult(result: JsonParseResult,
     destroyValue: Bool) r: Void {
 
-    let valueOption = result.value
-    if destroyValue and result.success == 1 and not valueOption.isNone() {
-        JsonValue_destroy(valueOption.unwrap())
+    if not destroyValue and not result.value.isNone() {
+        abort("JsonParseResult cleanup requires an empty transferred payload")
     }
-    valueOption.free()
+    if destroyValue and not result.value.isNone() {
+        JsonValue_destroy(takeJsonParseResultValue(result))
+    }
+    result.value.free()
     result.free()
 }
 
@@ -668,8 +683,7 @@ class JsonParser {
                 destroyJsonParserValues(elements)
                 return elemResult
             }
-            let elemOptVal = elemResult.value
-            let elemVal = elemOptVal.unwrap()
+            let elemVal = takeJsonParseResultValue(elemResult)
             elements.push(elemVal)
             destroyJsonParseResult(elemResult, false)
 
@@ -731,8 +745,7 @@ class JsonParser {
                 destroyJsonParserObjectParts(keys, values)
                 return keyResult
             }
-            let keyOptVal = keyResult.value
-            let keyJsonVal = keyOptVal.unwrap()
+            let keyJsonVal = takeJsonParseResultValue(keyResult)
             let key = keyJsonVal.getString()
 
             // RFC 8259 permits implementations to choose duplicate handling,
@@ -779,8 +792,7 @@ class JsonParser {
                 return valueResult
             }
 
-            let valOptVal = valueResult.value
-            let valObj = valOptVal.unwrap()
+            let valObj = takeJsonParseResultValue(valueResult)
             values.push(valObj)
             destroyJsonParseResult(valueResult, false)
 

@@ -3,7 +3,7 @@ import env.env.{args, releaseArgs}
 import io.file.{readText, size}
 import memory.aligned_buffer.{OwnedBuffer}
 import json.strict.{parseStrictJson, StrictJsonLimits}
-import json.parser.{JsonParseResult, destroyJsonParseResult}
+import json.parser.{JsonParseResult, destroyJsonParseResult, takeJsonParseResultValue}
 import json.value.{JsonValue, JsonValue_number, JsonValue_bool, JsonValue_string, JsonValue_emptyArray}
 import json.builder.{jsonToString, seen_string_clone_owned, seen_string_release_owned}
 extern "C" fun seen_string_view_bytes(data: *const UInt8, length: Int64) r: String
@@ -265,7 +265,7 @@ fun adverseReflectionCases(binary: String, reflection: String) r: Void { unsafe 
 fun adverseEntryIsolation(binary: String, reflection: String) r: Void { unsafe {
     let tree = adverseJson(reflection); let root = tree.value.unwrap(); let entries = adverseField(root, "entries")
     let selected = jsonToString(adverseEntry(root, "foundation")); let duplicate = adverseJson(selected)
-    entries.push(duplicate.value.unwrap()); destroyJsonParseResult(duplicate, false); seen_string_release_owned(selected)
+    entries.push(takeJsonParseResultValue(duplicate)); destroyJsonParseResult(duplicate, false); seen_string_release_owned(selected)
     let duplicated = jsonToString(root); destroyJsonParseResult(tree, true)
     adverseReject(binary, duplicated, "foundation", "gpu.vulkan.artifact.reflection")
     adverseAccept(binary, duplicated, "increment", 2, 1, 0); seen_string_release_owned(duplicated)
@@ -274,7 +274,7 @@ fun adverseEntryIsolation(binary: String, reflection: String) r: Void { unsafe {
     // Clone each ignored value into a detached root before transferring it.
     while i < ignoredEntries.length() {
         let text = jsonToString(adverseAt(ignoredEntries, i)); let clone = adverseJson(text); seen_string_release_owned(text)
-        adverseField(nonentryRoot, "entries").push(clone.value.unwrap()); destroyJsonParseResult(clone, false); i = i + 1
+        adverseField(nonentryRoot, "entries").push(takeJsonParseResultValue(clone)); destroyJsonParseResult(clone, false); i = i + 1
     }
     let extra = jsonToString(nonentryRoot); destroyJsonParseResult(ignored, true); destroyJsonParseResult(nonentryTree, true)
     adverseAccept(binary, extra, "foundation", 4, 1, 0); seen_string_release_owned(extra)
@@ -283,7 +283,7 @@ fun adverseEntryIsolation(binary: String, reflection: String) r: Void { unsafe {
         let descriptorTree = adverseJson(reflection); let descriptorRoot = descriptorTree.value.unwrap(); let entry = adverseEntry(descriptorRoot, "foundation")
         let sample = jsonToString(adverseAt(adverseField(entry, "bindings"), 0)); let descriptors = JsonValue_emptyArray(); var j = 0
         while j < sizes[i] {
-            let copy = adverseJson(sample); let binding = copy.value.unwrap(); binding.set("binding", JsonValue_number(j))
+            let copy = adverseJson(sample); let binding = takeJsonParseResultValue(copy); binding.set("binding", JsonValue_number(j))
             descriptors.push(binding); destroyJsonParseResult(copy, false); j = j + 1
         }
         seen_string_release_owned(sample); entry.set("bindings", descriptors); entry.set("requires_fault_buffer", JsonValue_bool(false)); entry.set("fault_binding", JsonValue_number(-1))

@@ -299,6 +299,27 @@ for profile in fast release undefined address; do
     grep -Fxq 'PASS: partial JSON parser cleanup consumes nested owners exactly once' "$TMP_DIR/json-parser-partial-strict-$profile.log"
 done
 
+# Native owned-handle extraction bridge: preserve borrowed queries and
+# prove transferred trees survive their parse result in both import closures.
+for closure in mixed strict; do
+    unset SEEN_INTERNAL_MIGRATION_CHECK
+    if [ "$closure" = strict ]; then export SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src; fi
+    for profile in fast release undefined address; do
+        source="$ROOT_DIR/tests/fixtures/json-parser-owned-extraction/main.seen"
+        compile_case "$profile" "json-parser-transfer-$closure" "$source"
+        grep -Fxq 'PASS: parse-result transfers preserve independent tree ownership' "$TMP_DIR/json-parser-transfer-$closure-$profile.log"
+        source="$ROOT_DIR/tests/fixtures/json-parser-owned-extraction/populated-false.seen"
+        compile_fixture "$profile" "json-parser-populated-false-$closure" "$source"
+        cleanup_status=0
+        run_fixture "$profile" "json-parser-populated-false-$closure" || cleanup_status=$?
+        case "$cleanup_status" in
+            0) echo 'FAIL: populated false parser cleanup succeeded' >&2; exit 1 ;;
+            124|125|126|127|137|143) exit "$cleanup_status" ;;
+        esac
+        grep -Fq 'JsonParseResult cleanup requires an empty transferred payload' "$TMP_DIR/json-parser-populated-false-$closure-$profile.log"
+    done
+done
+
 # Own method generics cannot silently erase hierarchy allocation layout.
 source="$ROOT_DIR/tests/fixtures/inherited-owner-drop/generic-method-invalid.seen"
 if run_compiler check "$source" > "$TMP_DIR/generic-hierarchy-method.log" 2>&1; then
