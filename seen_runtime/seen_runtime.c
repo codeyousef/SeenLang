@@ -8576,22 +8576,22 @@ bool BTreeMap_containsKey(void* mapPtr, int64_t key) {
     return found;
 }
 
-int64_t BTreeMap_keys(void* mapPtr) {
+SeenArray* BTreeMap_keys(void* mapPtr) {
     SeenBTreeMap* map = (SeenBTreeMap*)mapPtr;
-    SeenVec* vec = Vec_new();
+    SeenArray* array = seen_arr_new_with_size_ptr(sizeof(int64_t));
     for (int64_t i = 0; i < map->length; i++) {
-        Vec_push(vec, map->entries[i].key);
+        seen_arr_push_i64(array, map->entries[i].key);
     }
-    return (int64_t)vec;
+    return array;
 }
 
-int64_t BTreeMap_values(void* mapPtr) {
+SeenArray* BTreeMap_values(void* mapPtr) {
     SeenBTreeMap* map = (SeenBTreeMap*)mapPtr;
-    SeenVec* vec = Vec_new();
+    SeenArray* array = seen_arr_new_with_size_ptr(sizeof(int64_t));
     for (int64_t i = 0; i < map->length; i++) {
-        Vec_push(vec, map->entries[i].value);
+        seen_arr_push_i64(array, map->entries[i].value);
     }
-    return (int64_t)vec;
+    return array;
 }
 
 int64_t BTreeMap_remove(void* mapPtr, int64_t key) {
@@ -9294,22 +9294,22 @@ bool BTreeMap_containsKey_str(void* mapPtr, SeenString key) {
     return found;
 }
 
-int64_t BTreeMap_keys_str(void* mapPtr) {
+SeenArray* BTreeMap_keys_str(void* mapPtr) {
     SeenBTreeMapStr* map = (SeenBTreeMapStr*)mapPtr;
-    SeenVecStr* vec = Vec_new_str();
+    SeenArray* array = seen_arr_new_str_ptr();
     for (int64_t i = 0; i < map->length; i++) {
-        Vec_push_str(vec, map->entries[i].key);
+        seen_arr_push_str(array, map->entries[i].key);
     }
-    return (int64_t)vec;
+    return array;
 }
 
-int64_t BTreeMap_values_str(void* mapPtr) {
+SeenArray* BTreeMap_values_str(void* mapPtr) {
     SeenBTreeMapStr* map = (SeenBTreeMapStr*)mapPtr;
-    SeenVec* vec = Vec_new();
+    SeenArray* array = seen_arr_new_with_size_ptr(sizeof(int64_t));
     for (int64_t i = 0; i < map->length; i++) {
-        Vec_push(vec, map->entries[i].value);
+        seen_arr_push_i64(array, map->entries[i].value);
     }
-    return (int64_t)vec;
+    return array;
 }
 
 int64_t BTreeMap_size_str(void* mapPtr) {
@@ -9479,22 +9479,22 @@ bool BTreeMap_containsKey_str_str(void* mapPtr, SeenString key) {
     return found;
 }
 
-int64_t BTreeMap_keys_str_str(void* mapPtr) {
+SeenArray* BTreeMap_keys_str_str(void* mapPtr) {
     SeenBTreeMapStrStr* map = (SeenBTreeMapStrStr*)mapPtr;
-    SeenVecStr* vec = Vec_new_str();
+    SeenArray* array = seen_arr_new_str_ptr();
     for (int64_t i = 0; i < map->length; i++) {
-        Vec_push_str(vec, map->entries[i].key);
+        seen_arr_push_str(array, map->entries[i].key);
     }
-    return (int64_t)vec;
+    return array;
 }
 
-int64_t BTreeMap_values_str_str(void* mapPtr) {
+SeenArray* BTreeMap_values_str_str(void* mapPtr) {
     SeenBTreeMapStrStr* map = (SeenBTreeMapStrStr*)mapPtr;
-    SeenVecStr* vec = Vec_new_str();
+    SeenArray* array = seen_arr_new_str_ptr();
     for (int64_t i = 0; i < map->length; i++) {
-        Vec_push_str(vec, map->entries[i].value);
+        seen_arr_push_str(array, map->entries[i].value);
     }
-    return (int64_t)vec;
+    return array;
 }
 
 int64_t BTreeMap_size_str_str(void* mapPtr) {
@@ -9647,22 +9647,22 @@ bool BTreeMap_containsKey_int_str(void* mapPtr, int64_t key) {
     return found;
 }
 
-int64_t BTreeMap_keys_int_str(void* mapPtr) {
+SeenArray* BTreeMap_keys_int_str(void* mapPtr) {
     SeenBTreeMapIntStr* map = (SeenBTreeMapIntStr*)mapPtr;
-    SeenVec* vec = Vec_new();
+    SeenArray* array = seen_arr_new_with_size_ptr(sizeof(int64_t));
     for (int64_t i = 0; i < map->length; i++) {
-        Vec_push(vec, map->entries[i].key);
+        seen_arr_push_i64(array, map->entries[i].key);
     }
-    return (int64_t)vec;
+    return array;
 }
 
-int64_t BTreeMap_values_int_str(void* mapPtr) {
+SeenArray* BTreeMap_values_int_str(void* mapPtr) {
     SeenBTreeMapIntStr* map = (SeenBTreeMapIntStr*)mapPtr;
-    SeenVecStr* vec = Vec_new_str();
+    SeenArray* array = seen_arr_new_str_ptr();
     for (int64_t i = 0; i < map->length; i++) {
-        Vec_push_str(vec, map->entries[i].value);
+        seen_arr_push_str(array, map->entries[i].value);
     }
-    return (int64_t)vec;
+    return array;
 }
 
 int64_t BTreeMap_size_int_str(void* mapPtr) {
@@ -11752,26 +11752,26 @@ int64_t HashMap_removeUnchecked(void* mapPtr, int64_t key) {
     return HashMap_removeOrDefault(mapPtr, key, 0);
 }
 
-int64_t HashMap_keys(void* mapPtr) {
+SeenArray* HashMap_keys(void* mapPtr) {
     SeenHashMap* map = (SeenHashMap*)mapPtr;
-    SeenVec* vec = Vec_new();
+    SeenArray* array = seen_arr_new_with_size_ptr(sizeof(int64_t));
     for (int64_t i = 0; i < map->capacity; i++) {
         if (map->states[i] == 1) {
-            Vec_push(vec, map->keys[i]);
+            seen_arr_push_i64(array, map->keys[i]);
         }
     }
-    return (int64_t)vec;
+    return array;
 }
 
-int64_t HashMap_values(void* mapPtr) {
+SeenArray* HashMap_values(void* mapPtr) {
     SeenHashMap* map = (SeenHashMap*)mapPtr;
-    SeenVec* vec = Vec_new();
+    SeenArray* array = seen_arr_new_with_size_ptr(sizeof(int64_t));
     for (int64_t i = 0; i < map->capacity; i++) {
         if (map->states[i] == 1) {
-            Vec_push(vec, map->values[i]);
+            seen_arr_push_i64(array, map->values[i]);
         }
     }
-    return (int64_t)vec;
+    return array;
 }
 
 int64_t HashMap_size(void* mapPtr) {
@@ -11975,26 +11975,26 @@ int64_t HashMap_removeUnchecked_str(void* mapPtr, SeenString key) {
     return HashMap_removeOrDefault_str(mapPtr, key, 0);
 }
 
-int64_t HashMap_keys_str(void* mapPtr) {
+SeenArray* HashMap_keys_str(void* mapPtr) {
     SeenHashMapStr* map = (SeenHashMapStr*)mapPtr;
-    SeenVecStr* vec = Vec_new_str();
+    SeenArray* array = seen_arr_new_str_ptr();
     for (int64_t i = 0; i < map->capacity; i++) {
         if (map->states[i] == 1) {
-            Vec_push_str(vec, map->keys[i]);
+            seen_arr_push_str(array, map->keys[i]);
         }
     }
-    return (int64_t)vec;
+    return array;
 }
 
-int64_t HashMap_values_str(void* mapPtr) {
+SeenArray* HashMap_values_str(void* mapPtr) {
     SeenHashMapStr* map = (SeenHashMapStr*)mapPtr;
-    SeenVec* vec = Vec_new();
+    SeenArray* array = seen_arr_new_with_size_ptr(sizeof(int64_t));
     for (int64_t i = 0; i < map->capacity; i++) {
         if (map->states[i] == 1) {
-            Vec_push(vec, map->values[i]);
+            seen_arr_push_i64(array, map->values[i]);
         }
     }
-    return (int64_t)vec;
+    return array;
 }
 
 int64_t HashMap_size_str(void* mapPtr) {
@@ -12170,26 +12170,26 @@ SeenString HashMap_removeUnchecked_str_str(void* mapPtr, SeenString key) {
     return HashMap_removeOrDefault_str_str(mapPtr, key, empty);
 }
 
-int64_t HashMap_keys_str_str(void* mapPtr) {
+SeenArray* HashMap_keys_str_str(void* mapPtr) {
     SeenHashMapStrStr* map = (SeenHashMapStrStr*)mapPtr;
-    SeenVecStr* vec = Vec_new_str();
+    SeenArray* array = seen_arr_new_str_ptr();
     for (int64_t i = 0; i < map->capacity; i++) {
         if (map->states[i] == 1) {
-            Vec_push_str(vec, map->keys[i]);
+            seen_arr_push_str(array, map->keys[i]);
         }
     }
-    return (int64_t)vec;
+    return array;
 }
 
-int64_t HashMap_values_str_str(void* mapPtr) {
+SeenArray* HashMap_values_str_str(void* mapPtr) {
     SeenHashMapStrStr* map = (SeenHashMapStrStr*)mapPtr;
-    SeenVecStr* vec = Vec_new_str();
+    SeenArray* array = seen_arr_new_str_ptr();
     for (int64_t i = 0; i < map->capacity; i++) {
         if (map->states[i] == 1) {
-            Vec_push_str(vec, map->values[i]);
+            seen_arr_push_str(array, map->values[i]);
         }
     }
-    return (int64_t)vec;
+    return array;
 }
 
 int64_t HashMap_size_str_str(void* mapPtr) {
@@ -12401,26 +12401,26 @@ SeenString HashMap_removeUnchecked_int_str(void* mapPtr, int64_t key) {
     return HashMap_removeOrDefault_int_str(mapPtr, key, empty);
 }
 
-int64_t HashMap_keys_int_str(void* mapPtr) {
+SeenArray* HashMap_keys_int_str(void* mapPtr) {
     SeenHashMapIntStr* map = (SeenHashMapIntStr*)mapPtr;
-    SeenVec* vec = Vec_new();
+    SeenArray* array = seen_arr_new_with_size_ptr(sizeof(int64_t));
     for (int64_t i = 0; i < map->capacity; i++) {
         if (map->states[i] == 1) {
-            Vec_push(vec, map->keys[i]);
+            seen_arr_push_i64(array, map->keys[i]);
         }
     }
-    return (int64_t)vec;
+    return array;
 }
 
-int64_t HashMap_values_int_str(void* mapPtr) {
+SeenArray* HashMap_values_int_str(void* mapPtr) {
     SeenHashMapIntStr* map = (SeenHashMapIntStr*)mapPtr;
-    SeenVecStr* vec = Vec_new_str();
+    SeenArray* array = seen_arr_new_str_ptr();
     for (int64_t i = 0; i < map->capacity; i++) {
         if (map->states[i] == 1) {
-            Vec_push_str(vec, map->values[i]);
+            seen_arr_push_str(array, map->values[i]);
         }
     }
-    return (int64_t)vec;
+    return array;
 }
 
 int64_t HashMap_size_int_str(void* mapPtr) {

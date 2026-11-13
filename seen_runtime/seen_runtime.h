@@ -40,6 +40,24 @@ typedef struct {
     void* data;
 } SeenArray;
 
+/* Native map snapshots use the Array descriptor ABI, not Vec storage. */
+SeenArray* HashMap_keys(void* map);
+SeenArray* HashMap_values(void* map);
+SeenArray* HashMap_keys_str(void* map);
+SeenArray* HashMap_values_str(void* map);
+SeenArray* HashMap_keys_str_str(void* map);
+SeenArray* HashMap_values_str_str(void* map);
+SeenArray* HashMap_keys_int_str(void* map);
+SeenArray* HashMap_values_int_str(void* map);
+SeenArray* BTreeMap_keys(void* map);
+SeenArray* BTreeMap_values(void* map);
+SeenArray* BTreeMap_keys_str(void* map);
+SeenArray* BTreeMap_values_str(void* map);
+SeenArray* BTreeMap_keys_str_str(void* map);
+SeenArray* BTreeMap_values_str_str(void* map);
+SeenArray* BTreeMap_keys_int_str(void* map);
+SeenArray* BTreeMap_values_int_str(void* map);
+
 /* Internal compiler ownership observer. Events: 1 allocate, 2 reallocate,
  * 3 native free notification, 4 pool free (nonzero callback consumes it).
  * Kinds: 0 budgeted malloc, 1 pool, 2 unbudgeted C string; a negative kind

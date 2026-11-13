@@ -202,6 +202,7 @@ bash -n \
     tests/misc_root_tests/seen_win64_string_abi_contract.sh \
     tests/misc_root_tests/seen_native_map_fallibility.sh \
     tests/misc_root_tests/seen_native_array_relocation.sh \
+    tests/misc_root_tests/seen_native_map_snapshots.sh \
     tests/misc_root_tests/seen_native_map_codegen_contract.sh \
     tests/misc_root_tests/seen_option_free_layout_contract.sh \
     tests/misc_root_tests/seen_safety_mode_contract.sh \

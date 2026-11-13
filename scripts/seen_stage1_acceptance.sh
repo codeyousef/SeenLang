@@ -618,6 +618,7 @@ COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_win64_string_abi_contract.sh"
 bash "$REPO_ROOT/tests/misc_root_tests/seen_native_map_fallibility.sh"
 bash "$REPO_ROOT/tests/misc_root_tests/seen_native_array_relocation.sh"
+bash "$REPO_ROOT/tests/misc_root_tests/seen_native_map_snapshots.sh"
 COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_native_map_codegen_contract.sh"
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_unsigned_right_shift_contract.sh"
