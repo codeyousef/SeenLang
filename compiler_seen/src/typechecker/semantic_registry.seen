@@ -84,7 +84,26 @@ fun semanticIsBuiltinType(name: String) r: Bool {
     return false
 }
 
+// Intrinsic coroutine owners have a closed identity distinct from every
+// nominal source declaration named Future. Public Future<T> spellings are
+// resolved to this identity only when no declaration shadows the builtin.
+fun semanticFutureType(payload: String) r: String {
+    if payload == "" or payload == "Unknown" { return "" }
+    return "__seen_async::Future<" + payload + ">"
+}
+
+fun semanticFuturePayload(identity: String) r: String {
+    if not identity.startsWith("__seen_async::Future<") { return "" }
+    let reference = parseTypeRef(identity, 0, 0, "")
+    if not reference.valid or reference.kind != "named" or reference.nullable or
+        reference.base != "__seen_async::Future" or reference.arguments.length() != 1 {
+        return ""
+    }
+    return reference.arguments[0].canonicalIdentity()
+}
+
 fun semanticBuiltinGenericArity(name: String) r: Int {
+    if name == "Future" or name == "__seen_async::Future" { return 1 }
     if name == "Array" or name == "List" or name == "Option" or
         name == "Optional" or name == "Vec" or name == "Set" or
         name == "HashSet" or name == "Box" or name == "Pointer" or
@@ -1262,6 +1281,12 @@ class SemanticDeclarationRegistry {
         typeRef: TypeRef, propertyName: String) r: Int {
 
         let name = typeRef.base
+        if name == "Future" or name == "__seen_async::Future" {
+            // The coroutine owns a frame even when its payload is Copy.
+            // Sharing/sending requires a separate frame-context proof.
+            if propertyName == "Drop" { return 1 }
+            return 0
+        }
         if name == "Pointer" {
             return semanticBuiltinLifecycleProperty("ptr", propertyName)
         }
@@ -1820,6 +1845,7 @@ fun semanticResolveClosedType(registry: SemanticDeclarationRegistry,
     } else if semanticIsBuiltinType(reference.base) or
         semanticBuiltinGenericArity(reference.base) >= 0 {
         reference.identityBase = reference.base
+        if reference.base == "Future" { reference.identityBase = "__seen_async::Future" }
     } else {
         return false
     }
