@@ -4,7 +4,7 @@ extern "C" fun seen_sb_free_owned(own builder: StringBuilder) r: Void
 // Only the compiler's verified hosted-source graph may select a namespace.
 import parser.real_parser.{FunctionNode}
 import typechecker.type_ref.{parseTypeRef}
-import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticCanonicalDeclaration, semanticClosedTypeIdentity, semanticClassHasInheritance}
+import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticCanonicalDeclaration, semanticClosedTypeIdentity, semanticClassHasInheritance, semanticClassInheritanceParent}
 import str.string.{StringBuilder}
 import json.builder.{seen_string_clone_owned, seen_string_release_owned, seen_string_builder_flatten_owned}
 
@@ -292,12 +292,47 @@ fun modulePhysicalClassRowImpl(canonical: String,
 
 // Shared by layout, allocation and destruction. The complete graph includes
 // roots whose descendants will register their LLVM layouts later.
-fun moduleClassUsesInheritanceDescriptorImpl(className: String) r: Bool {
-    if g_moduleFunctionBindingsActive == 0 { return false }
+fun moduleClassInheritanceOwnerImpl(className: String) r: String {
+    if g_moduleFunctionBindingsActive == 0 { return "" }
     let reference = parseTypeRef(className, 0, 0, "")
-    if not reference.valid or reference.kind != "named" { return false }
-    let owner = moduleSourceDeclarationOwnerImpl(reference.base)
-    return semanticClassHasInheritance(g_moduleFunctionBindingRegistry, owner)
+    if not reference.valid or reference.kind != "named" { return "" }
+    var index = g_moduleFunctionBindingRegistry.findCanonical(reference.base)
+    if index < 0 { index = g_moduleFunctionBindingRegistry.lookupIndex(g_moduleFunctionOwner, reference.base) }
+    if index < 0 or g_moduleFunctionBindingRegistry.kinds[index] != "Class" { return "" }
+    return g_moduleFunctionBindingRegistry.canonicalNames[index]
+}
+// Descriptor symbols describe one closed physical layout, while parent lookup
+// above deliberately resolves the declaration graph without its actual args.
+fun moduleClassInheritanceDescriptorIdentityImpl(className: String) r: String {
+    if moduleClassInheritanceOwnerImpl(className) == "" { return "" }
+    return semanticClosedTypeIdentity(g_moduleFunctionBindingRegistry,
+        g_moduleFunctionOwner, className)
+}
+fun moduleClassInheritanceDeclarationCountImpl() r: Int {
+    return g_moduleFunctionBindingRegistry.canonicalNames.length()
+}
+fun moduleClassInheritanceParentImpl(className: String) r: String {
+    return semanticClassInheritanceParent(g_moduleFunctionBindingRegistry,
+        moduleClassInheritanceOwnerImpl(className))
+}
+fun moduleClassUsesInheritanceDescriptorImpl(className: String) r: Bool {
+    let owner = moduleClassInheritanceOwnerImpl(className)
+    if not semanticClassHasInheritance(g_moduleFunctionBindingRegistry, owner) { return false }
+    // A descriptor cannot silently change an externally specified object ABI.
+    var current = owner
+    var depth = 0
+    while current != "" and depth <= g_moduleFunctionBindingRegistry.canonicalNames.length() {
+        let registry = g_moduleFunctionBindingRegistry
+        if registry.hasDecorator(current, "c_resource") or registry.hasDecorator(current, "union") or
+            registry.hasDecorator(current, "gpu_buffer") or
+            registry.decoratorHasArgument(current, "repr", "C") {
+            abort("error[E_CLASS_LAYOUT]: inherited owners require an ordinary Seen object layout")
+        }
+        current = semanticClassInheritanceParent(registry, current)
+        depth = depth + 1
+    }
+    if current != "" { abort("error[E_CLASS_LAYOUT]: cyclic inheritance descriptor graph") }
+    return true
 }
 
 // Semantic receiver identity selects the actual method declaration; its

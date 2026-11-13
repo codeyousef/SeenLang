@@ -1,3 +1,6 @@
+import codegen.ir_module_function_identity.{moduleClassUsesInheritanceDescriptorImpl}
+import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
+import codegen.type_registry_core.{findStructReg}
 // ir_class_type_driver.seen - class type emission orchestration.
 
 import parser.real_parser.{ClassNode}
@@ -19,6 +22,15 @@ fun emitClassTypeState(output: StringBuilder, classNode: ClassNode) r: Void {
 
     pushGeneratedClassWithGlobalStateImpl(className)
     registerStructLayoutState(classNode)
+    if moduleClassUsesInheritanceDescriptorImpl(className) {
+        // Use the same complete flattened layout as every field lookup and
+        // allocation, including the one descriptor at offset zero.
+        let index = findStructReg(className, getGlobalStructNamesImpl())
+        if index < 0 { abort("error[E_CLASS_LAYOUT]: missing inherited class layout") }
+        output.append("%" + quoteIdentIfNeededImpl(className) + " = type " +
+            getGlobalStructLayoutsImpl()[index] + "\n")
+        return
+    }
 
     let decoratorSnapshot = prepareClassTypeDecoratorScanWithFeatureStateImpl(
         output, classNode, getGlobalStructNamesImpl(),

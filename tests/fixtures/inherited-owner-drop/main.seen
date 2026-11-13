@@ -1,0 +1,174 @@
+import core.result.{Result, Ok, Err}
+extern "C" fun seen_memory_used_bytes() r: Int
+var inheritedBodies: Int = 0
+var overriddenBodies: Int = 0
+class OwnerRoot {
+    var serial: Int
+    var label: String
+    var next: OwnerRoot?
+    fun drop() r: Void { inheritedBodies = inheritedBodies + 1 }
+}
+class OwnerLeaf extends OwnerRoot {
+    var items: Array<Int>
+    var lanes: i32x16
+}
+class GenericLeaf<T> extends OwnerRoot { var payload: T }
+class OtherLeaf extends OwnerRoot {
+    var items: Array<Int>
+    fun drop() r: Void { overriddenBodies = overriddenBodies + 1 }
+}
+// Child-first declarations exercise the layout prepass, not merely membership.
+class LateLeaf(var payload: Int = 9) extends LateRoot
+class LateRoot(var serial: Int = 23)
+class OwnerHolder { var value: OwnerRoot }
+class LinkedRoot {
+    var serial: Int
+    var label: String
+    fun drop() r: Void { inheritedBodies = inheritedBodies + 1 }
+}
+class LinkedLeaf extends LinkedRoot { var items: Array<Int> }
+
+class ConstructedRoot {
+    var serial: Int
+    fun drop() r: Void { inheritedBodies = inheritedBodies + 1 }
+}
+class ConstructedLeaf extends ConstructedRoot {
+    var items: Array<Int>
+    fun new(serial: Int) r: ConstructedLeaf {
+        this.serial = serial
+        this.items = Array<Int>()
+        this.items.push(serial)
+    }
+}
+fun usedBytes() r: Int { unsafe { return seen_memory_used_bytes() } }
+fun makeItems(serial: Int) r: Array<Int> {
+    let items = Array<Int>()
+    items.push(serial)
+    return items
+}
+fun firstLeaf(serial: Int) r: OwnerRoot {
+    return OwnerLeaf{serial: serial, label: "leaf-" + serial.toString(), next: null,
+        items: makeItems(serial), lanes: i32x16(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16)} as OwnerRoot
+}
+fun secondLeaf(serial: Int) r: OwnerRoot {
+    return OtherLeaf{serial: serial, label: "other-" + serial.toString(), next: null,
+        items: makeItems(serial)} as OwnerRoot
+}
+fun genericFactory<T>(value: T, serial: Int) r: OwnerRoot {
+    return GenericLeaf<T>{serial: serial, label: "forwarded", next: null, payload: value} as OwnerRoot
+}
+fun genericOwners<T>(value: T, serial: Int) r: Array<OwnerRoot> {
+    let result = Array<OwnerRoot>()
+    result.push(genericFactory<T>(value, serial))
+    return result
+}
+fun finish(value: OwnerRoot) r: Void {
+    if value.label.length() == 0 { abort("inherited base fields shifted") }
+    value.free()
+}
+fun deniedItems() r: Result<Array<Int>, Int> { return Err<Array<Int>, Int>(17) }
+fun rejectedLeaf() r: Result<OwnerRoot, Int> {
+    return Ok<OwnerRoot, Int>(OwnerLeaf{serial: 29, label: "partial-owned-" + 29.toString(),
+        next: null, items: deniedItems()?, lanes: i32x16(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16)} as OwnerRoot)
+}
+fun partialRollback() r: Void {
+    let before = inheritedBodies + overriddenBodies
+    let failed = rejectedLeaf()
+    if failed.intoErr() != 17 { abort("partial constructor changed its error") }
+    if inheritedBodies + overriddenBodies != before {
+        abort("incomplete derived object ran a user destructor")
+    }
+}
+fun round(serial: Int) r: Void {
+    partialRollback()
+    let inheritedBefore = inheritedBodies
+    let overriddenBefore = overriddenBodies
+    finish(firstLeaf(serial))
+    finish(secondLeaf(serial))
+    let owners = Array<OwnerRoot>()
+    owners.push(firstLeaf(serial + 1))
+    owners.push(secondLeaf(serial + 1))
+    owners.free()
+    let holder = OwnerHolder{value: firstLeaf(serial + 2)}
+    holder.free()
+    let explicit = firstLeaf(serial + 3)
+    explicit.drop()
+    let constructed = ConstructedLeaf.new(serial) as ConstructedRoot
+    if constructed.serial != serial { abort("constructor overwrote class descriptor") }
+    constructed.free()
+    let generic = GenericLeaf<String>{serial: serial, label: "generic", next: null,
+        payload: "generic-payload-" + serial.toString()} as OwnerRoot
+    generic.free()
+    finish(genericFactory<String>("factory-" + serial.toString(), serial))
+    let genericArray = genericOwners<Int>(serial, serial)
+    genericArray.free()
+    let scalarGeneric = GenericLeaf<Int>{serial: serial, label: "scalar", next: null,
+        payload: serial} as OwnerRoot
+    scalarGeneric.free()
+    let late = LateLeaf()
+    if late.serial != 23 or late.payload != 9 { abort("hidden descriptor became a constructor argument") }
+    late.free()
+    let named = LateLeaf(serial: 31, payload: 47)
+    if named.serial != 31 or named.payload != 47 { abort("named inherited fields shifted") }
+    named.free()
+    if inheritedBodies != inheritedBefore + 9 or overriddenBodies != overriddenBefore + 2 {
+        abort("actual inherited destructor body did not run exactly once")
+    }
+}
+fun deepChain() r: Void {
+    let before = inheritedBodies + overriddenBodies
+    var head: OwnerRoot? = null
+    var index = 0
+    while index < 30000 {
+        if index % 3 == 0 {
+            head = OwnerLeaf{serial: index, label: "", next: head, items: makeItems(index),
+                lanes: i32x16(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16)} as OwnerRoot
+        } else {
+            head = OtherLeaf{serial: index, label: "", next: head, items: makeItems(index)} as OwnerRoot
+        }
+        index = index + 1
+    }
+    head.free()
+    if inheritedBodies + overriddenBodies != before + 30000 { abort("heterogeneous chain lost an owner") }
+}
+fun regionalRound() r: Void {
+    let before = inheritedBodies
+    region objects {
+        let regional = firstLeaf(71)
+        let holder = OwnerHolder{value: regional}
+        let aliases = Array<OwnerRoot>()
+        aliases.push(regional)
+        if holder.value.serial != 71 or aliases[0].serial != 71 { abort("regional upcast alias changed") }
+        holder.free()
+        aliases.free()
+        if regional.serial != 71 { abort("regional aliases were destroyed before region exit") }
+    }
+    if inheritedBodies != before + 1 { abort("regional dynamic cleanup ran more than once") }
+}
+fun linkedRound() r: Void {
+    let before = inheritedBodies
+    let owner = LinkedLeaf{serial: 83, label: "linked-owned-" + before.toString(),
+        items: makeItems(83)} as LinkedRoot
+    let observer = link(owner)
+    if observer.serial != 83 { abort("derived Link allocation lost base prefix") }
+    owner.free()
+    if inheritedBodies != before + 1 { abort("Link route lost inherited cleanup") }
+}
+fun main() r: Int {
+    round(1)
+    regionalRound()
+    linkedRound()
+    deepChain()
+    let baseline = usedBytes()
+    var index = 0
+    while index < 50 {
+        round(index)
+        regionalRound()
+        linkedRound()
+        index = index + 1
+    }
+    if usedBytes() != baseline { abort("inherited owner teardown leaked") }
+    println("PASS: inherited owners preserve concrete cleanup, regions, Link and constant-stack chains")
+    return 0
+}
+main()

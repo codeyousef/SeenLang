@@ -1,0 +1,92 @@
+extern "C" fun seen_memory_used_bytes() r: Int
+var markDrops = 0
+var markWeight = 0
+data struct ScopedMark(number: Int) {
+    fun drop() { markDrops += 1; markWeight += this.number }
+}
+class ScopedBase { var first: ScopedMark }
+class ScopedLeaf extends ScopedBase { var second: ScopedMark; var words: Array<Int> }
+class ScopedHolder { var child: ScopedBase; var tag: Int }
+class FrameChild { var first: ScopedMark; var second: ScopedMark }
+class FrameRoot {
+    var child: FrameChild
+    fun drop() { this.child.first.free() }
+}
+class FrameLeaf extends FrameRoot { var extra: ScopedMark }
+class RegionalBase { var child: Array<Int>; var tag: Int }
+class RegionalLeaf extends RegionalBase { var extra: Array<Int> }
+class CallerBase { var child: FrameChild }
+class CallerLeaf extends CallerBase { var extra: ScopedMark; var words: Array<Int> }
+fun arbitraryCallerPath(value: CallerBase) {
+    value.child.first.free()
+    value.free()
+}
+fun inheritedFrame(value: FrameRoot) { value.free() }
+fun bytes() r: Int { unsafe { return seen_memory_used_bytes() } }
+fun words() r: Array<Int> { let result = Array<Int>(); result.push(19); return result }
+fun partial(value: ScopedBase) {
+    value.first.free()
+    // A whole free is a genuine owning sink and preserves the caller frame.
+    value.free()
+}
+fun regionalProjection() {
+    let external = words()
+    region objects {
+        let owner = RegionalLeaf{child: external, tag: 99, extra: words()} as RegionalBase
+        let kept = Array<Array<Int>>()
+        kept.push(owner.child)
+        if owner.tag != 99 or kept[0][0] != 19 {
+            abort("heap payload transfer consumed its regional root")
+        }
+    }
+}
+fun round() {
+    regionalProjection()
+    let before = markDrops
+    let weight = markWeight
+    partial(ScopedLeaf{first: ScopedMark{number: 0}, second: ScopedMark{number: 7}, words: words()} as ScopedBase)
+    if markDrops != before + 2 or markWeight != weight + 7 { abort("scoped upcast lost a derived inline count") }
+    if true {
+        let value = ScopedLeaf{first: ScopedMark{number: 3}, second: ScopedMark{number: 5}, words: words()} as ScopedBase
+        value.first.free()
+        if markDrops != before + 3 { abort("inline field destruction timing changed") }
+    }
+    if markDrops != before + 4 or markWeight != weight + 15 { abort("implicit scoped callback repeated a dead base field") }
+    if true {
+        let value = ScopedLeaf{first: ScopedMark{number: 11}, second: ScopedMark{number: 13}, words: words()} as ScopedBase
+        var extracted = value.first
+        if markDrops != before + 5 { abort("projected move did not destroy derived siblings") }
+        extracted.free()
+    }
+    if markDrops != before + 6 or markWeight != weight + 39 { abort("projected transfer lost concrete cleanup authority") }
+    if true {
+        let holder = ScopedHolder{child: ScopedLeaf{first: ScopedMark{number: 17},
+            second: ScopedMark{number: 19}, words: words()} as ScopedBase, tag: 23}
+        var extracted = holder.child.first
+        extracted.free()
+    }
+    if markDrops != before + 8 or markWeight != weight + 75 { abort("nested projected transfer repeated an inline destructor") }
+    inheritedFrame(FrameLeaf{child: FrameChild{first: ScopedMark{number: 23},
+        second: ScopedMark{number: 29}}, extra: ScopedMark{number: 31}} as FrameRoot)
+    if markDrops != before + 11 or markWeight != weight + 158 {
+        abort("actual inherited private body used derived frame row numbers")
+    }
+    arbitraryCallerPath(CallerLeaf{child: FrameChild{first: ScopedMark{number: 37},
+        second: ScopedMark{number: 41}}, extra: ScopedMark{number: 43}, words: words()} as CallerBase)
+    if markDrops != before + 14 or markWeight != weight + 279 {
+        abort("caller-only heap path vanished from inherited cleanup")
+    }
+}
+fun main() r: Int {
+    round()
+    let baseline = bytes()
+    var i = 0
+    while i < 50 {
+        round()
+        if bytes() != baseline { abort("scoped inherited ownership leaked") }
+        i += 1
+    }
+    println("PASS: inherited scoped schemas preserve partial inline ownership")
+    return 0
+}
+main()

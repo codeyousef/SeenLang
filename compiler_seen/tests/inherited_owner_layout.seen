@@ -1,0 +1,68 @@
+import codegen.ir_module_function_identity.{prepareModuleFunctionIdentityImpl, installModuleFreeFunctionBindingsImpl}
+import str.string.{StringBuilder}
+import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticClassHasInheritance}
+import typechecker.safety_mode.{setDropModeEnabled}
+import codegen.ir_drop_glue.{dropBindRegistry, dropBindHierarchyDescriptors,
+    dropBindClassDestructorFrames, dropHierarchyType, dropHierarchyDescriptorName,
+    dropClassDestructorPrivateSymbol, dropGlueSyncModule, dropGlueDefinitionsFor,
+    dropHierarchyStorageDefinitionsFor}
+fun requireLayout(condition: Bool, message: String) r: Void {
+    if not condition { abort(message) }
+}
+fun main() r: Int {
+    let registry = SemanticDeclarationRegistry.new()
+    registry.registerDeclaration("unit", "Root", "Class", "unit::Root", "unit.seen", 1, 1)
+    registry.registerDeclaration("unit", "Child", "Class", "unit::Child", "unit.seen", 2, 1)
+    registry.registerLifecycleField("unit::Child", "unit", "@parent", "Root", "unit.seen", 2, 1)
+    requireLayout(semanticClassHasInheritance(registry, "unit::Root") and
+        semanticClassHasInheritance(registry, "unit::Child"), "complete hierarchy graph lost root")
+    registry.registerDeclaration("unit", "Plain", "Class", "unit::Plain", "unit.seen", 3, 1)
+    registry.registerDeclaration("unit", "PlainChild", "Class", "unit::PlainChild", "unit.seen", 4, 1)
+    registry.registerLifecycleField("unit::PlainChild", "unit", "@parent", "Plain", "unit.seen", 4, 1)
+    prepareModuleFunctionIdentityImpl("unit", "")
+    installModuleFreeFunctionBindingsImpl(registry)
+    setDropModeEnabled(true)
+    let names = ["Root", "Child", "Plain", "PlainChild"]
+    let layouts = ["{ ptr, i64 }", "{ ptr, i64, ptr, %SeenString }", "{ ptr, i64 }", "{ ptr, i64, ptr }"]
+    let fields = ["ptr|Root?", "ptr|Root?|Array<Int>|String", "ptr|Int", "ptr|Int|Array<Int>"]
+    let sizes = [16, 40, 16, 24]
+    let methods = ["drop", "", "", ""]
+    let returns = ["Void", "", "", ""]
+    dropBindRegistry(names, layouts, fields, sizes, methods, returns, "")
+    dropBindHierarchyDescriptors("Root|Child|Plain|PlainChild", "unit::Root|unit::Child|unit::Plain|unit::PlainChild",
+        "unit::Root__drop_body|unit::Root__drop_body||")
+    dropBindClassDestructorFrames("Root|Child")
+    requireLayout(dropHierarchyType("Root") and dropHierarchyType("Child") and
+        not dropHierarchyType("OtherRoot"), "hierarchy metadata matched a name fragment")
+    requireLayout(dropHierarchyDescriptorName("Child") == "unit::Child.__type_descriptor" and
+        dropClassDestructorPrivateSymbol("Child") == "unit::Root__drop_body",
+        "derived cleanup must use canonical concrete descriptor and actual parent body")
+    dropGlueSyncModule("inherited-owner-layout", 0)
+    let full = dropGlueDefinitionsFor("Child")
+    requireLayout(full.contains("unit::Child.__type_descriptor\" = linkonce_odr constant") and
+        full.contains("getelementptr ({ ptr, i64, ptr, %SeenString }, ptr null, i32 1)") and
+        full.contains("getelementptr ({ i8, { ptr, i64, ptr, %SeenString } }"),
+        "concrete descriptor must use actual LLVM size and alignment")
+    requireLayout(full.contains("call void @\"unit::Root__drop_body\"(ptr %p, ptr %drop.body.frame)") and
+        not full.contains("call void @\"Child_drop\""),
+        "inherited user destructor must not recurse through a public bridge")
+    requireLayout(full.contains("musttail call void %callback(i64 %h)") and
+        full.contains("icmp eq ptr %next.descriptor, %cur.descriptor") and
+        full.contains("musttail call void %next.callback(i64 %nextv)") and
+        full.contains("chaincontinue:\n  br label %loop"),
+        "homogeneous and heterogeneous chains must retain constant-stack cleanup")
+    let residual = dropGlueDefinitionsFor("PlainChild")
+    requireLayout(residual.contains(".__scoped_drop\"(i64 %h, ptr %schema)") and
+        residual.contains("%schema.match.1 = icmp eq ptr %schema, @\"unit::Plain.__type_descriptor\"") and
+        residual.contains("unit::PlainChild.__residual.1.__region_drop"),
+        "partial cleanup must validate the actual ancestor before destroying only its concrete suffix")
+    dropGlueSyncModule("inherited-owner-storage", 0)
+    let storage = dropHierarchyStorageDefinitionsFor("Child")
+    requireLayout(storage.contains("@seen_inline_storage_free(ptr %p, i64 %size, i64 %alignment)") and
+        not storage.contains("unit::Root__drop_body") and
+        not storage.contains("@__seen_str_release"),
+        "mixed explicit-cleanup protocol must free concrete storage without a second field cleanup")
+    println("PASS: inherited descriptors preserve canonical body and concrete cleanup authority")
+    return 0
+}
+main()

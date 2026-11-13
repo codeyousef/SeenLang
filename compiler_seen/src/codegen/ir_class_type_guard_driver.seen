@@ -1,3 +1,4 @@
+import codegen.ir_module_function_identity.{moduleClassUsesInheritanceDescriptorImpl}
 // ir_class_type_guard_driver.seen - class type emission guard helpers.
 
 import parser.real_parser.{ClassNode}
@@ -17,6 +18,14 @@ fun tryReuseHeaderLoadedClassType(classNode: ClassNode) r: Bool {
         return false
     }
     let existingLayout = getGlobalStructLayoutAtImpl(structIdx)
+    if moduleClassUsesInheritanceDescriptorImpl(classNode.name) {
+        registerStructLayoutState(classNode)
+        if getGlobalStructLayoutAtImpl(structIdx) != existingLayout {
+            abort("error[E_CLASS_LAYOUT]: imported inherited class layout lacks matching descriptor")
+        }
+        pushGeneratedClassWithGlobalStateImpl(classNode.name)
+        return true
+    }
     let usesInlineSeenString = existingLayout.contains("{ i64, ptr }")
     let usesNamedSeenString = existingLayout.contains("%SeenString")
     if existingLayout != "" and (usesInlineSeenString or not usesNamedSeenString) {

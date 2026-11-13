@@ -1,0 +1,23 @@
+// This import intentionally retains the temporary mixed closure. Its explicit
+// POD-owner frees must still use the concrete allocation geometry.
+import core.result.{Result}
+extern "C" fun seen_memory_used_bytes() r: Int
+class StorageRoot { var serial: Int }
+class StorageLeaf extends StorageRoot { var lanes: i32x16 }
+fun usedBytes() r: Int { unsafe { return seen_memory_used_bytes() } }
+fun round() r: Void {
+    let leaf = StorageLeaf{serial: 19, lanes: i32x16(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16)}
+    let base = leaf as StorageRoot
+    if base.serial != 19 { abort("mixed inherited prefix changed") }
+    base.free()
+}
+fun main() r: Int {
+    round()
+    let baseline = usedBytes()
+    var index = 0
+    while index < 50 { round(); index = index + 1 }
+    if usedBytes() != baseline { abort("mixed inherited storage used static base geometry") }
+    println("PASS: mixed inherited owners retain concrete storage geometry")
+    return 0
+}
+main()

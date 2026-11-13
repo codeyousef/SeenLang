@@ -298,3 +298,44 @@ for profile in fast release undefined address; do
     SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_case "$profile" json-parser-partial-strict "$source"
     grep -Fxq 'PASS: partial JSON parser cleanup consumes nested owners exactly once' "$TMP_DIR/json-parser-partial-strict-$profile.log"
 done
+
+# Owning upcasts retain the concrete allocator and destructor, including parent
+# user bodies, wide derived fields, heterogeneous chains, regions and Link.
+source="$ROOT_DIR/tests/fixtures/inherited-owner-drop/main.seen"
+SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_DIR/inherited-owners-check.log" 2>&1
+for profile in fast release undefined address; do
+    SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_case "$profile" inherited-owners "$source"
+    grep -Fxq 'PASS: inherited owners preserve concrete cleanup, regions, Link and constant-stack chains' "$TMP_DIR/inherited-owners-$profile.log"
+    rg -q -F 'immutable concrete class descriptor' "$TMP_DIR/inherited-owners-$profile-ir"
+    rg -q -F 'musttail call void %next.callback' "$TMP_DIR/inherited-owners-$profile-ir"
+done
+source="$ROOT_DIR/tests/fixtures/inherited-owner-drop/reuse-invalid.seen"
+rejection_status=0
+SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_DIR/inherited-owners-reuse.log" 2>&1 || rejection_status=$?
+case "$rejection_status" in
+    0) echo 'FAIL: owning base upcast was classified Copy' >&2; exit 1 ;;
+    124|125|126|127|137|143) exit "$rejection_status" ;;
+esac
+rg -q -F E_OWNERSHIP_USE_AFTER_MOVE "$TMP_DIR/inherited-owners-reuse.log"
+source="$ROOT_DIR/tests/fixtures/inherited-owner-drop/foreign-layout-invalid.seen"
+rejection_status=0
+SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_fixture fast inherited-foreign-layout "$source" || rejection_status=$?
+case "$rejection_status" in
+    0) echo 'FAIL: inherited descriptor silently changed foreign ABI' >&2; exit 1 ;;
+    124|125|126|127|137|143) exit "$rejection_status" ;;
+esac
+rg -q -F E_CLASS_LAYOUT "$TMP_DIR/inherited-foreign-layout-fast.compile.log"
+source="$ROOT_DIR/tests/fixtures/inherited-owner-drop/mixed-storage.seen"
+unset SEEN_INTERNAL_MIGRATION_CHECK
+for profile in fast release undefined address; do
+    compile_case "$profile" inherited-storage-mixed "$source"
+    grep -Fxq 'PASS: mixed inherited owners retain concrete storage geometry' "$TMP_DIR/inherited-storage-mixed-$profile.log"
+done
+
+source="$ROOT_DIR/tests/fixtures/inherited-owner-drop/scoped.seen"
+SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_DIR/inherited-scoped-check.log" 2>&1
+for profile in fast release undefined address; do
+    SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_case "$profile" inherited-scoped "$source"
+    grep -Fxq 'PASS: inherited scoped schemas preserve partial inline ownership' "$TMP_DIR/inherited-scoped-$profile.log"
+    rg -q -F '.__scoped_drop' "$TMP_DIR/inherited-scoped-$profile-ir"
+done

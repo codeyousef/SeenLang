@@ -1,3 +1,5 @@
+import codegen.ir_autofree_state.{dropInitializeInheritedObjectState}
+import codegen.ir_module_function_identity.{moduleClassUsesInheritanceDescriptorImpl}
 // ir_class_constructor_gen.seen - Class constructor allocation and return helpers.
 
 import str.string.{StringBuilder}
@@ -76,8 +78,10 @@ fun emitClassHeapAllocationImpl(output: StringBuilder, regBox: Array<Int>,
     if structIdx >= 0 and isLinkableClassName(structNames[structIdx]) {
         // @linkable objects live in the link allocator: type-stable slots
         // with the generation header in front (design 3.6, L2).
-        return emitLinkableAllocation(output, regBox, structSize,
+        let allocation = emitLinkableAllocation(output, regBox, structSize,
             structLayouts[structIdx])
+        dropInitializeInheritedObjectState(output, regBox, structNames[structIdx], allocation)
+        return allocation
     }
     if structIdx >= 0 {
         let llvmLayout = structLayouts[structIdx]
@@ -85,6 +89,7 @@ fun emitClassHeapAllocationImpl(output: StringBuilder, regBox: Array<Int>,
         let bytes = emitLlvmAllocationSizeImpl(output, regBox, llvmLayout, structSize)
         output.append("  call void @llvm.memset.p0.i64(ptr " + allocReg +
             ", i8 0, i64 " + bytes + ", i1 false)\n")
+        dropInitializeInheritedObjectState(output, regBox, structNames[structIdx], allocReg)
         return allocReg
     }
     let allocReg = getNextRegFn(regBox)
@@ -160,7 +165,11 @@ fun emitClassArrayFieldInitializersFromImpl(output: StringBuilder,
         if fieldSeenType.startsWith("List<") {
             isArrayField = 1
         }
-        if isArrayField == 1 and fieldIndex < firstField {
+        var physicalFirstField = firstField
+        if moduleClassUsesInheritanceDescriptorImpl(structNames[structIdx]) {
+            physicalFirstField = physicalFirstField + 1
+        }
+        if isArrayField == 1 and fieldIndex < physicalFirstField {
             isArrayField = 0
         }
         if isArrayField == 1 {

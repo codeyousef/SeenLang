@@ -1,3 +1,4 @@
+import typechecker.semantic_registry.{semanticClassHasInheritance}
 import typechecker.ownership_rules.{ownershipConsumingNullablePayload}
 // local_types.seen - local type resolution for migrated modules.
 // Work item T1 (FEL-3117/FEL-3127), design section 9 row T1 and rule O9.
@@ -2649,6 +2650,22 @@ fun localRequireCopyType(resolver: LocalTypeResolver, identity: String,
 
 // Check callable requirements even for a discarded/Void result. Return
 // inference's cache must never bypass a generic contract at a later call.
+// An inherited owner returned by a generic factory carries concrete drop
+// authority even when its generic arguments themselves are scalar words.
+fun localHierarchyResultType(env: LocalTypeEnv, reference: TypeRef,
+    depth: Int) r: Bool {
+    if depth > 64 or not reference.valid { return false }
+    var owner = reference.identityBase
+    if owner == "" { owner = reference.base }
+    if semanticClassHasInheritance(env.registry, owner) { return true }
+    var i = 0
+    while i < reference.arguments.length() {
+        if localHierarchyResultType(env, reference.arguments[i], depth + 1) { return true }
+        i = i + 1
+    }
+    return false
+}
+
 fun localCheckCallConstraints(resolver: LocalTypeResolver,
     expression: ParserExpressionNode, line: Int, column: Int) r: Void {
     let env = resolver.env
@@ -2779,7 +2796,8 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
             registry.modules[index], canonical, classOwner)
         let forced = registry.hasDecorator(env.functionOwner, "seen_concrete_callback") or
             registry.hasDecorator(canonical, "async") or
-            semanticFuturePayload(declaredResult) != ""
+            semanticFuturePayload(declaredResult) != "" or
+            localHierarchyResultType(env, parseTypeRef(declaredResult, 0, 0, ""), 0)
         let arguments = Array<TypeRef>()
         i = 0
         while i < names.length() {

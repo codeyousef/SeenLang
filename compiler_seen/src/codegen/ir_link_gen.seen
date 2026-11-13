@@ -1,3 +1,4 @@
+import codegen.ir_module_function_identity.{moduleClassInheritanceParentImpl, moduleClassInheritanceDeclarationCountImpl}
 // ir_link_gen.seen - Link<T> lowering.
 // Work item L (FEL-3126), design section 3.6.
 //
@@ -118,6 +119,22 @@ fun isLinkableClassName(typeName: String) r: Bool {
         }
         i = i + 1
     }
+    // An allocation of a derived class must satisfy links formed through an
+    // owning base upcast too. The parent walk uses exact semantic identity;
+    // the established linkable set remains the allocation authority.
+    var parent = moduleClassInheritanceParentImpl(typeName)
+    var depth = 0
+    while parent != "" and depth <= moduleClassInheritanceDeclarationCountImpl() {
+        let parentBase = linkBaseTypeName(parent)
+        var p = 0
+        while p < g_linkableClassNames.length() {
+            if g_linkableClassNames[p] == parentBase { return true }
+            p = p + 1
+        }
+        parent = moduleClassInheritanceParentImpl(parent)
+        depth = depth + 1
+    }
+    if parent != "" { abort("error[E_CLASS_LAYOUT]: link inheritance nesting limit") }
     return false
 }
 

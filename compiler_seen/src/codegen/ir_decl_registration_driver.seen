@@ -1,3 +1,4 @@
+import codegen.ir_module_function_identity.{moduleClassInheritanceOwnerImpl}
 // ir_decl_registration_driver.seen - public declaration scan orchestration.
 
 import codegen.ir_link_gen.{registerLinkableClass}
@@ -43,6 +44,34 @@ fun prepareDeclarationItemForRegistrationState(itemIndex: Int, item: ItemNode,
         classMethodRetTypeNames, funcRetTypeName)
 }
 
+// A child's flattened prefix requires its parent even when source orders
+// the declarations child-first. The visitation colors also fail closed if a
+// malformed graph reaches lowering after the semantic cycle check.
+fun registerClassLayoutParentFirstState(program: ProgramNode, index: Int,
+    colors: Array<Int>) r: Void {
+    if colors[index] == 2 { return }
+    if colors[index] == 1 { abort("error[E_CLASS_LAYOUT]: cyclic parent layout") }
+    colors[index] = 1
+    let item = program.items[index]
+    let parentName = item.classNode.parentName
+    if parentName != "" {
+        let parentOwner = moduleClassInheritanceOwnerImpl(parentName)
+        var parentIndex = 0
+        while parentIndex < program.items.length() {
+            let candidate = program.items[parentIndex]
+            if candidate.itemType == "Class" and
+                moduleClassInheritanceOwnerImpl(candidate.classNode.name) == parentOwner and
+                parentOwner != "" {
+                registerClassLayoutParentFirstState(program, parentIndex, colors)
+                break
+            }
+            parentIndex = parentIndex + 1
+        }
+    }
+    registerStructLayoutState(item.classNode)
+    colors[index] = 2
+}
+
 fun collectPreparedDeclarationItemsState(program: ProgramNode,
     varNames: Array<String>, varTypes: Array<String>,
     stringConstants: Array<String>) r: Array<PreparedDeclarationItem> {
@@ -50,12 +79,23 @@ fun collectPreparedDeclarationItemsState(program: ProgramNode,
     // Register layouts before declaration items are finalized. Return type
     // resolution can depend on class/data shapes that appear later in the file.
     let preparedItems = Array<PreparedDeclarationItem>()
+    let layoutColors = Array<Int>()
+    var layoutIndex = 0
+    while layoutIndex < program.items.length() {
+        layoutColors.push(0)
+        layoutIndex = layoutIndex + 1
+    }
+    layoutIndex = 0
+    while layoutIndex < program.items.length() {
+        let item = program.items[layoutIndex]
+        if item.itemType == "Class" or item.itemType == "Data" {
+            registerClassLayoutParentFirstState(program, layoutIndex, layoutColors)
+        }
+        layoutIndex = layoutIndex + 1
+    }
     var itemIdx = 0
     while itemIdx < program.items.length() {
         let item = program.items[itemIdx]
-        if item.itemType == "Class" or item.itemType == "Data" {
-            registerStructLayoutState(item.classNode)
-        }
         preparedItems.push(prepareDeclarationItemForRegistrationState(itemIdx, item,
             varNames, varTypes, stringConstants))
         itemIdx = itemIdx + 1

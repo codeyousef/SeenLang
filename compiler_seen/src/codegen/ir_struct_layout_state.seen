@@ -1,9 +1,14 @@
-import codegen.ir_module_function_identity.{registerModulePhysicalClassImpl}
+import codegen.ir_module_function_identity.{registerModulePhysicalClassImpl, moduleClassUsesInheritanceDescriptorImpl}
 // ir_struct_layout_state.seen - struct layout registry state updates.
 
 import parser.real_parser.{ClassNode}
-import codegen.ir_codegen_global_state.{ensureStructEntryWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructLayoutsImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, getGlobalStructSizesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, collectStructMethodSignaturesWithGlobalStateImpl, applyStructLayoutRegistrationWithGlobalStateImpl}
+import codegen.ir_codegen_global_state.{getGlobalTypesLoadedFromHeaderImpl, ensureStructEntryWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructLayoutsImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, getGlobalStructSizesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, collectStructMethodSignaturesWithGlobalStateImpl, applyStructLayoutRegistrationWithGlobalStateImpl}
 import codegen.ir_codegen_feature_state.{prepareStructLayoutRegistrationWithFeatureStateImpl}
+
+// Module metadata consumers can reuse immutable views until a registration
+// changes field/layout authority; no per-expression table reconstruction.
+var g_structLayoutGeneration: Int = 0
+fun structLayoutGenerationState() r: Int { return g_structLayoutGeneration }
 
 fun registerStructLayoutState(classNode: ClassNode) r: Void {
     registerStructLayoutPartsState(classNode, true)
@@ -19,6 +24,7 @@ fun registerStructLayoutPartsState(classNode: ClassNode,
     collectMethods: Bool) r: Void {
     registerModulePhysicalClassImpl(classNode.name)
     let structIdx = ensureStructEntryWithGlobalStateImpl(classNode.name)
+    let existingLayout = getGlobalStructLayoutsImpl()[structIdx]
     traceGen("registerStructLayout: " + classNode.name + " structIdx=" +
         structIdx.toString() + " namesLen=" +
         getGlobalStructNamesImpl().length().toString() +
@@ -33,6 +39,13 @@ fun registerStructLayoutPartsState(classNode: ClassNode,
         getGlobalStructSizesImpl())
 
     let layout = layoutSnapshot.layout
+    // Header metadata describes an already emitted LLVM type. Never overwrite
+    // it during the declaration prepass and then mistake the new registry row
+    // for proof that the original physical type included the descriptor.
+    if getGlobalTypesLoadedFromHeaderImpl() and existingLayout != "" and
+        moduleClassUsesInheritanceDescriptorImpl(classNode.name) and existingLayout != layout {
+        abort("error[E_CLASS_LAYOUT]: imported inherited class layout lacks matching descriptor")
+    }
     let fieldNames = layoutSnapshot.fieldNames
     let fieldTypes = layoutSnapshot.fieldTypes
     let totalSize = layoutSnapshot.totalSize
@@ -60,4 +73,5 @@ fun registerStructLayoutPartsState(classNode: ClassNode,
     applyStructLayoutRegistrationWithGlobalStateImpl(structIdx, classNode.name,
         layout, fieldNames, fieldTypes, totalSize, methodNamesBox[0],
         methodRetTypesBox[0])
+    g_structLayoutGeneration = g_structLayoutGeneration + 1
 }

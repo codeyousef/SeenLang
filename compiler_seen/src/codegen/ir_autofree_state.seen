@@ -1,3 +1,6 @@
+import codegen.ir_drop_glue.{emitDropScopedClassPlace}
+import codegen.ir_struct_layout_state.{structLayoutGenerationState}
+import codegen.ir_drop_glue.{dropBindHierarchyDescriptors, dropHierarchyType, dropHierarchyDescriptorName, dropHierarchyConcreteName, dropHierarchyStorageDefinitionsFor}
 import codegen.ir_drop_glue.{dropSetCurrentResultHeaderView, dropCurrentResultHeaderView}
 import codegen.ir_value_coercion.{emitBorrowedNullableHeaderSnapshotCoreImpl}
 import typechecker.ownership_rules.{initializerArmCount, initializerArmAt, initializerArmDiverges}
@@ -32,7 +35,7 @@ import codegen.ir_enum_lookup.{isEnumVariantImpl}
 import codegen.ir_field_registry.{resolveFieldIndexFromNamesImpl}
 import codegen.ir_stmt_decl.{inlinePlaceFlagSlotNameImpl, findInlinePlaceFlagSlotImpl, findInlineOwnedTempSlotImpl}
 import codegen.ir_variable_gen.{getExprVariableNameImpl}
-import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl, moduleOwnedGeneratedFunctionSymbolImpl, g_moduleFunctionOwner, moduleReceiverMethodIdentityImpl, moduleClosedTypeIdentityImpl}
+import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl, moduleOwnedGeneratedFunctionSymbolImpl, g_moduleFunctionOwner, moduleReceiverMethodIdentityImpl, moduleClassUsesInheritanceDescriptorImpl, moduleSourceDeclarationOwnerImpl, moduleClassInheritanceOwnerImpl, moduleClassInheritanceDescriptorIdentityImpl, moduleClosedTypeIdentityImpl}
 import codegen.ir_generic_aggregate.{genericAggregateClassCountImpl, genericAggregateClassParameterTableImpl, genericAggregateTypedResultNameImpl, genericAggregateRegistryImpl, genericAggregateNativeCollectionBaseImpl, genericAggregateOwnedOptionPayloadImpl}
 import typechecker.ownership_rules.{builtinMethodYieldsOwner, builtinMethodStoresArguments}
 import codegen.ir_codegen_type_state.{isDataTypeState, isInlineDataStructState, inlineDataHasUserCleanupState, isImmutableValueClassState, isImmutableValueTypeState, mapTypeState, getDataTypeSizeState}
@@ -47,6 +50,46 @@ var g_dropExcludedCache: String = ""
 var g_dropExcludedCacheStamp: Int = -1
 var g_dropGenericTableCount: Int = -1
 
+var g_dropHierarchyMetadataGeneration: Int = -1
+var g_dropHierarchyMetadataModule: String = ""
+var g_dropHierarchyMetadataTypes: String = ""
+var g_dropExcludedHierarchyTypes: String = ""
+var g_dropExcludedCacheModule: String = ""
+
+// Bind physical hierarchy identities only after complete field registration.
+// Actual inherited destructor bodies are selected by semantic AST authority.
+fun dropBindHierarchyMetadataState() r: Void {
+    let generation = structLayoutGenerationState()
+    let moduleKey = getStringConstantPrefixWithGlobalStateImpl()
+    if generation == g_dropHierarchyMetadataGeneration and moduleKey == g_dropHierarchyMetadataModule { return }
+    let names = getGlobalStructNamesImpl()
+    let fieldNames = getGlobalStructFieldNamesImpl()
+    var types = ""
+    var owners = ""
+    var bodies = ""
+    var i = 0
+    while i < names.length() {
+        if moduleClassUsesInheritanceDescriptorImpl(names[i]) and i < fieldNames.length() and
+            (fieldNames[i] == "@inheritance_descriptor" or
+             fieldNames[i].startsWith("@inheritance_descriptor,")) {
+            let owner = moduleClassInheritanceDescriptorIdentityImpl(names[i])
+            if owner == "" { abort("error[E_CLASS_LAYOUT]: unresolved concrete hierarchy identity") }
+            if types != "" { types = types + "|"; owners = owners + "|"; bodies = bodies + "|" }
+            types = types + names[i]
+            owners = owners + owner
+            let userDrop = dropCanonicalUserDestructorState(names[i])
+            if userDrop != "" {
+                bodies = bodies + userDrop.substring(0, userDrop.length() - 5) + "__drop_body"
+            }
+        }
+        i = i + 1
+    }
+    dropBindHierarchyDescriptors(types, owners, bodies)
+    g_dropHierarchyMetadataTypes = types
+    g_dropHierarchyMetadataGeneration = generation
+    g_dropHierarchyMetadataModule = moduleKey
+}
+
 // Point the glue builder at the current module's type registry. The list of
 // classes glue must not touch is rebuilt only when one of its sources grew.
 fun dropBindCurrentModuleState() r: Void {
@@ -56,15 +99,31 @@ fun dropBindCurrentModuleState() r: Void {
     let unions = getFeatureUnionTypesImpl()
     let children = getFeatureInheritanceChildNamesImpl()
     let parents = getFeatureInheritanceParentNamesImpl()
+    dropBindHierarchyMetadataState()
     let stamp = reprC.length() * 7 + cResources.length() * 11 +
         enums.length() * 13 + unions.length() * 17 +
         children.length() * 19 + parents.length() * 23
-    if stamp != g_dropExcludedCacheStamp {
+    let moduleKey = getStringConstantPrefixWithGlobalStateImpl()
+    if stamp != g_dropExcludedCacheStamp or moduleKey != g_dropExcludedCacheModule or
+        g_dropHierarchyMetadataTypes != g_dropExcludedHierarchyTypes {
         // @c_resource classes are owners under the general rules; their
         // glue calls the declared destructor (dropBindCResources).
-        g_dropExcludedCache = reprC + "|" + enums + "|" +
-            unions + "|" + children + "|" + parents
+        g_dropExcludedCache = "|" + reprC + "|" + enums + "|" +
+            unions + "|" + children + "|" + parents + "|"
+        let names = getGlobalStructNamesImpl()
+        var i = 0
+        while i < names.length() {
+            if dropHierarchyType(names[i]) {
+                let token = "|" + names[i] + "|"
+                while g_dropExcludedCache.contains(token) {
+                    g_dropExcludedCache = g_dropExcludedCache.replace(token, "|")
+                }
+            }
+            i = i + 1
+        }
         g_dropExcludedCacheStamp = stamp
+        g_dropExcludedCacheModule = moduleKey
+        g_dropExcludedHierarchyTypes = g_dropHierarchyMetadataTypes
     }
     dropBindValueLayoutMetadataState()
     dropBindCResources(cResources, getFeatureCResourceDestructorsImpl())
@@ -208,6 +267,9 @@ fun dropBindValueLayoutMetadataState() r: Void {
             let excluded = ("|" + g_dropExcludedCache + "|").contains("|" + names[i] + "|")
             let foreignDestructor = lookupCResourceDestructorStateImpl(names[i],
                 getFeatureCResourceClassesImpl(), getFeatureCResourceDestructorsImpl())
+            if dropHierarchyType(names[i]) and dropCanonicalUserDestructorState(names[i]) != "" {
+                frameTypes = frameTypes + "|" + names[i]
+            } else {
             if not excluded and (foreignDestructor == "" or foreignDestructor == "free") and
                 direct != "" and
                 genericAggregateRegistryImpl().isLifecycleDestructor(direct) {
@@ -228,6 +290,7 @@ fun dropBindValueLayoutMetadataState() r: Void {
                         }
                     }
                 }
+            }
             }
         }
         i = i + 1
@@ -622,6 +685,29 @@ fun dropCompleteConstructorReturnState(ctx: CodegenLoweringContext, output: Stri
     }
 }
 
+// Construction publishes immutable concrete authority before evaluating any
+// source field expression. Partial rollback remains allocation-only.
+fun dropInitializeInheritedObjectState(output: StringBuilder, regBox: Array<Int>,
+    typeName: String, pointer: String) r: Void {
+    if not moduleClassUsesInheritanceDescriptorImpl(typeName) { return }
+    dropBindCurrentModuleState()
+    if not dropHierarchyType(typeName) {
+        abort("error[E_CLASS_LAYOUT]: inherited object has no descriptor prefix")
+    }
+    if dropGlueActive() { dropEnsureGlueState(typeName) }
+    else {
+        dropGlueSyncModule(getStringConstantPrefixWithGlobalStateImpl(),
+            getFeatureGeneratedDefinitionsLengthImpl())
+        let definitions = dropHierarchyStorageDefinitionsFor(typeName)
+        if definitions != "" {
+            appendFeatureGeneratedDefinitionImpl(definitions)
+            dropGlueNoteDefinitionsLength(getFeatureGeneratedDefinitionsLengthImpl())
+        }
+    }
+    output.append("  store ptr @\"" + dropHierarchyDescriptorName(typeName) +
+        "\", ptr " + pointer + " ; immutable concrete class descriptor\n")
+}
+
 // Make sure the module being lowered defines the glue of this type.
 fun dropEnsureGlueState(typeName: String) r: Void {
     if not dropGlueActive() { return }
@@ -970,7 +1056,7 @@ fun dropDetachFieldOfReceiverState(ctx: CodegenLoweringContext,
 // extracted subtree. Runtime callbacks remain typed: zero bytes in any other
 // Data field are initialized values and must still run their destructors.
 fun dropProjectedRemainingFieldsState(output: StringBuilder, address: String,
-    typeName: String, selected: String, depth: Int) r: Void {
+    typeName: String, selected: String, rootSlot: String, rootPath: String, depth: Int) r: Void {
     if depth > 64 { abort("error[E_VALUE_LAYOUT]: projected owner nesting limit") }
     let index = dropClassStorageIndexOfBase(dropGenericBase(typeName))
     if index < 0 { abort("error[E_VALUE_LAYOUT]: unresolved projected owner layout") }
@@ -1002,8 +1088,15 @@ fun dropProjectedRemainingFieldsState(output: StringBuilder, address: String,
                     output.append("  " + handle + " = load i64, ptr " + fieldAddress + "\n")
                     output.append("  " + childAddress + " = inttoptr i64 " + handle + " to ptr\n")
                 }
+                var childRootPath = tag
+                if rootPath != "" { childRootPath = rootPath + "/" + tag }
+                if dropHierarchyType(fieldType) {
+                    dropEnsureGlueState(fieldType)
+                    emitDropScopedClassPlace(output, regBox, fieldType,
+                        rootSlot, childRootPath, fieldAddress)
+                } else {
                 dropProjectedRemainingFieldsState(output, childAddress, fieldType,
-                    childPath, depth + 1)
+                    childPath, rootSlot, childRootPath, depth + 1)
                 output.append("  call void @seen_region_inline_set_live(ptr " + childAddress +
                     ", ptr @\"" + dropCanonicalType(fieldType) + ".__drop\", i64 0)\n")
                 emitDropRegionalInlineTree(output, regBox, childAddress, fieldType, false, 0)
@@ -1011,6 +1104,7 @@ fun dropProjectedRemainingFieldsState(output: StringBuilder, address: String,
                     dropProjectedReleaseStorageState(output, fieldType, childAddress)
                 }
                 emitDropZeroSlot(output, kind, fieldAddress, fieldType)
+                }
             } else {
                 if fieldType == "String" {
                     emitDropStringSlot(output, regBox, fieldAddress)
@@ -1037,6 +1131,9 @@ fun dropProjectedRemainingFieldsState(output: StringBuilder, address: String,
 }
 fun dropProjectedReleaseStorageState(output: StringBuilder,
     typeName: String, address: String) r: Void {
+    if dropHierarchyType(typeName) {
+        abort("error[E_CLASS_LAYOUT]: dynamic inherited storage requires a scoped descriptor callback")
+    }
     let definitions = dropProjectionStorageDefinitionsFor(typeName)
     if definitions != "" {
         appendFeatureGeneratedDefinitionImpl(definitions)
@@ -1086,11 +1183,30 @@ fun dropConsumeProjectedRootState(output: StringBuilder,
         address = getNextRegFn(getFeatureRegBoxImpl())
         output.append("  " + address + " = inttoptr i64 " + word + " to ptr\n")
     }
-    dropProjectedRemainingFieldsState(output, address, rootType, selected, 0)
-    output.append("  call void @seen_region_inline_set_live(ptr " + address +
-        ", ptr @\"" + dropCanonicalType(rootType) + ".__drop\", i64 0)\n")
-    if rootKind != 9 { dropProjectedReleaseStorageState(output, rootType, address) }
-    emitDropZeroSlot(output, rootKind, slot, rootType)
+    var regionJoin = ""
+    if rootKind != 9 {
+        let label = getNextRegFn(getFeatureRegBoxImpl())
+        let id = label.substring(1, label.length())
+        regionJoin = "projected.root.done." + id
+        let owns = getNextRegFn(getFeatureRegBoxImpl())
+        let regional = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + owns + " = call i64 @seen_region_owns(ptr " + address + ")\n")
+        output.append("  " + regional + " = icmp ne i64 " + owns + ", 0\n")
+        output.append("  br i1 " + regional + ", label %" + regionJoin +
+            ", label %projected.root.heap." + id + "\nprojected.root.heap." + id + ":\n")
+    }
+    if dropHierarchyType(rootType) {
+        // The selected field is detached according to its actual payload
+        // membership. The concrete root remains independently regional/heap.
+        emitDropScopedClassPlace(output, getFeatureRegBoxImpl(), rootType, slot, "", slot)
+    } else {
+        dropProjectedRemainingFieldsState(output, address, rootType, selected, slot, "", 0)
+        output.append("  call void @seen_region_inline_set_live(ptr " + address +
+            ", ptr @\"" + dropCanonicalType(rootType) + ".__drop\", i64 0)\n")
+        if rootKind != 9 { dropProjectedReleaseStorageState(output, rootType, address) }
+        emitDropZeroSlot(output, rootKind, slot, rootType)
+    }
+    if regionJoin != "" { output.append("  br label %" + regionJoin + "\n" + regionJoin + ":\n") }
 }
 
 fun dropDetachOwnerFieldState(ctx: CodegenLoweringContext,
@@ -2451,11 +2567,43 @@ fun dropManualReceiverOwnsValueState(ctx: CodegenLoweringContext,
     return dropInitializerShapeState(ctx, receiver, varNames, varTypes) != 0
 }
 
+fun dropTryInheritedStorageFreeState(ctx: CodegenLoweringContext,
+    output: StringBuilder, receiver: ParserExpressionNode) r: Int {
+    let typeName = inferLoweredExpressionType(ctx, receiver)
+    if not moduleClassUsesInheritanceDescriptorImpl(typeName) { return 0 }
+    dropBindCurrentModuleState()
+    if dropTypeHasUserFree(typeName) { return 0 }
+    dropGlueSyncModule(getStringConstantPrefixWithGlobalStateImpl(),
+        getFeatureGeneratedDefinitionsLengthImpl())
+    let definitions = dropHierarchyStorageDefinitionsFor(typeName)
+    if definitions != "" {
+        appendFeatureGeneratedDefinitionImpl(definitions)
+        dropGlueNoteDefinitionsLength(getFeatureGeneratedDefinitionsLengthImpl())
+    }
+    var value = lowerExpression(ctx, receiver)
+    if mapTypeState(typeName) == "ptr" {
+        let word = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + word + " = ptrtoint ptr " + value + " to i64\n")
+        value = word
+    }
+    output.append("  call void @\"" + dropCanonicalType(typeName) + ".__drop\"(i64 " + value + ")\n")
+    return 1
+}
+
 fun dropTryManualFreeState(ctx: CodegenLoweringContext,
     output: StringBuilder, expr: ParserExpressionNode,
     varNames: Array<String>, varTypes: Array<String>) r: Int {
 
-    if not dropGlueActive() { return 0 }
+    if not dropGlueActive() {
+        if expr.callee != "free" or expr.arguments.length() != 0 { return 0 }
+        if expr.operands.length() > 0 {
+            return dropTryInheritedStorageFreeState(ctx, output, expr.operands[0])
+        }
+        if expr.literalValue == "" { return 0 }
+        let receiver = buildChainedPathExprImpl(expr.literalValue)
+        defer { receiver.free() }
+        return dropTryInheritedStorageFreeState(ctx, output, receiver)
+    }
     if (expr.callee != "free" and expr.callee != "drop") or
         expr.arguments.length() != 0 { return 0 }
     if expr.operands.length() > 0 {

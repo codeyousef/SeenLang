@@ -95,3 +95,5 @@ for profile in fast release undefined address; do
     grep -Fxq 'PASS: nested generic wrappers and method results retain actual types' "$TMP_DIR/nested-generic-wrappers-$profile.log"
 done
 echo 'PASS: guarded Value call and box boundaries'
+compile_case fast inherited-layout "$ROOT/compiler_seen/tests/inherited_owner_layout.seen"
+grep -Fxq 'PASS: inherited descriptors preserve canonical body and concrete cleanup authority' "$TMP_DIR/inherited-layout-fast.log"

@@ -1,3 +1,4 @@
+import codegen.ir_module_function_identity.{moduleClassUsesInheritanceDescriptorImpl, moduleClassInheritanceOwnerImpl}
 ///
 ir_struct_layout_build.seen — shared struct-layout build helpers
 Extracted from llvm_ir_gen.seen so layout assembly stays separate from
@@ -115,10 +116,26 @@ fun appendParentStructLayoutStateImpl(classNode: ClassNode,
     state.inheritanceParentNames = parentState.inheritanceParentNames
     state.inheritanceCount = parentState.inheritanceCount
 
-    let parentIdx = findStructReg(classNode.parentName, structNames)
-    if parentIdx < 0 {
-        return 0
+    var parentIdx = findStructReg(classNode.parentName, structNames)
+    let hierarchy = moduleClassUsesInheritanceDescriptorImpl(classNode.name)
+    if hierarchy {
+        let parentOwner = moduleClassInheritanceOwnerImpl(classNode.parentName)
+        parentIdx = -1
+        var candidate = 0
+        while candidate < structNames.length() {
+            if parentOwner != "" and moduleClassInheritanceOwnerImpl(structNames[candidate]) == parentOwner {
+                parentIdx = candidate
+                break
+            }
+            candidate = candidate + 1
+        }
+        if parentIdx < 0 or parentIdx >= structFieldNames.length() or
+            (structFieldNames[parentIdx] != "@inheritance_descriptor" and
+             not structFieldNames[parentIdx].startsWith("@inheritance_descriptor,")) {
+            abort("error[E_CLASS_LAYOUT]: inherited parent descriptor layout is unavailable")
+        }
     }
+    if parentIdx < 0 { return 0 }
 
     let layoutBox = Array<String>()
     layoutBox.push(state.layout)
@@ -148,10 +165,19 @@ fun buildStructLayoutStateImpl(classNode: ClassNode, ownCount: Int,
     typeAliasCount: Int, enumTypeNames: String,
     reprCClassNames: String) r: Void {
 
-    let pfcount = appendParentStructLayoutStateImpl(classNode, state,
+    var pfcount = appendParentStructLayoutStateImpl(classNode, state,
         structNames, structFieldNames, structFieldTypes, structSizes,
         typeAliasNames, typeAliasTargets, typeAliasCount, enumTypeNames,
         reprCClassNames)
+    if moduleClassUsesInheritanceDescriptorImpl(classNode.name) and pfcount == 0 {
+        // This compiler-owned field cannot be spelled by source. Descendants
+        // copy the parent's whole prefix; they never prepend a second header.
+        state.layout = state.layout + "ptr"
+        state.fieldNames = "@inheritance_descriptor"
+        state.fieldTypes = "ptr"
+        state.totalSize = 8
+        pfcount = 1
+    }
     let totalFieldCount = pfcount + ownCount
     if totalFieldCount == 0 {
         state.layout = state.layout + "i8"

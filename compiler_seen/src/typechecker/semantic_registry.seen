@@ -21,6 +21,24 @@ fun semanticIsNativeMapOwner(canonical: String) r: Bool {
         canonical == "seen_std.src.collections.btree_map::BTreeMap"
 }
 
+fun semanticClassInheritanceParent(registry: SemanticDeclarationRegistry,
+    ownerCanonical: String) r: String {
+    var i = 0
+    while i < registry.lifecycleFieldOwners.length() {
+        if registry.lifecycleFieldOwners[i] == ownerCanonical and
+            registry.lifecycleFieldNames[i] == "@parent" {
+            let parent = parseTypeRef(registry.lifecycleFieldTypeNames[i], 0, 0, "")
+            if not parent.valid or parent.kind != "named" { return "" }
+            var index = registry.findCanonical(parent.base)
+            if index < 0 { index = registry.lookupIndex(registry.lifecycleFieldModules[i], parent.base) }
+            if index >= 0 and registry.kinds[index] == "Class" { return registry.canonicalNames[index] }
+            return ""
+        }
+        i = i + 1
+    }
+    return ""
+}
+
 // Membership uses the complete canonical graph, independent of LLVM layout
 // registration order. Roots participate alongside descendants; ordinary owner
 // fields and same-name foreign classes cannot forge this relationship.
@@ -34,8 +52,9 @@ fun semanticClassHasInheritance(registry: SemanticDeclarationRegistry,
         if registry.lifecycleFieldNames[i] == "@parent" {
             let parent = parseTypeRef(registry.lifecycleFieldTypeNames[i], 0, 0, "")
             if parent.valid and parent.kind == "named" {
-                let parentIndex = registry.lookupIndex(
-                    registry.lifecycleFieldModules[i], parent.base)
+                var parentIndex = registry.findCanonical(parent.base)
+                if parentIndex < 0 { parentIndex = registry.lookupIndex(
+                    registry.lifecycleFieldModules[i], parent.base) }
                 let childIndex = registry.findCanonical(registry.lifecycleFieldOwners[i])
                 if parentIndex >= 0 and childIndex >= 0 and
                     registry.kinds[parentIndex] == "Class" and
@@ -1296,6 +1315,9 @@ class SemanticDeclarationRegistry {
         let kind = this.kinds[index]
         if kind != "Class" and kind != "Struct" { return 0 }
         let owner = this.canonicalNames[index]
+        // An owning base handle can name a mutable descendant. The root's
+        // own fields cannot justify an RC/Copy representation for that handle.
+        if kind == "Class" and semanticClassHasInheritance(this, owner) { return 0 }
         // Only actual immutable data structs have the inline member-copy ABI.
         if kind == "Struct" and not this.hasDecorator(owner, "data") { return 0 }
         // An open generic declaration has no concrete field layout or retain
@@ -1632,6 +1654,12 @@ class SemanticDeclarationRegistry {
         this.setLifecycleStoredPropertyState(declarationIndex, propertyName, 2)
         let ownerCanonical = this.canonicalNames[declarationIndex]
         let kind = this.kinds[declarationIndex]
+        if kind == "Class" and semanticClassHasInheritance(this, ownerCanonical) and
+            (propertyName == "Copy" or propertyName == "Drop") {
+            let hierarchyState = if propertyName == "Drop" { 1 } else { 0 }
+            this.setLifecycleStoredPropertyState(declarationIndex, propertyName, hierarchyState)
+            return hierarchyState
+        }
         if kind == "Class" and semanticIsNativeMapOwner(ownerCanonical) {
             var nativeState = 0
             if propertyName == "Drop" { nativeState = 1 }

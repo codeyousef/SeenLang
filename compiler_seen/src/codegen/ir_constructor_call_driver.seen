@@ -1,3 +1,4 @@
+import codegen.ir_module_function_identity.{moduleClassUsesInheritanceDescriptorImpl}
 // ir_constructor_call_driver.seen - recursive constructor-call drivers.
 
 import parser.real_parser.{ParserExpressionNode}
@@ -299,15 +300,25 @@ fun placeNamedConstructorArgumentsState(expr: ParserExpressionNode,
     expr.arguments = placed
 }
 
+// Compiler-owned prefix slots are never source constructor arguments.
+fun classConstructorUserNamesState(fieldNames: String) r: String {
+    let marker = "@inheritance_descriptor"
+    if fieldNames == marker { return "" }
+    if fieldNames.startsWith(marker + ",") {
+        return fieldNames.substring(marker.length() + 1, fieldNames.length())
+    }
+    return fieldNames
+}
+
 fun appendPositionalFieldDefaultsState(expr: ParserExpressionNode,
     className: String, structIdx: Int) r: Void {
 
     if structIdx < 0 {
         return
     }
-    placeNamedConstructorArgumentsState(expr, className,
+    let fieldNamesText = classConstructorUserNamesState(
         getGlobalStructFieldNamesImpl()[structIdx])
-    let fieldNamesText = getGlobalStructFieldNamesImpl()[structIdx]
+    placeNamedConstructorArgumentsState(expr, className, fieldNamesText)
     let defaultNames = Array<String>()
     let total = fieldNamesText.length()
     var start = 0
@@ -353,8 +364,16 @@ fun emitClassConstructorArgumentStoresState(
         return
     }
 
-    let ctorFieldTypesStr = getGlobalStructFieldTypesImpl()[structIdx]
-    let ctorFieldNamesStr = getGlobalStructFieldNamesImpl()[structIdx]
+    var ctorFieldTypesStr = getGlobalStructFieldTypesImpl()[structIdx]
+    let ctorFieldNamesStr = classConstructorUserNamesState(
+        getGlobalStructFieldNamesImpl()[structIdx])
+    var compilerPrefixFields = 0
+    if moduleClassUsesInheritanceDescriptorImpl(getGlobalStructNamesImpl()[structIdx]) {
+        compilerPrefixFields = 1
+        let end = ctorFieldTypesStr.indexOf("|", 0)
+        if end < 0 { ctorFieldTypesStr = "" }
+        else { ctorFieldTypesStr = ctorFieldTypesStr.substring(end + 1, ctorFieldTypesStr.length()) }
+    }
     var ctorNamePos = 0
     beginConstructionFieldRefsState()
     var ctorByteOffset = 0
@@ -411,7 +430,7 @@ fun emitClassConstructorArgumentStoresState(
             ctorRecordedType)
         let ctorFieldPtrReg = getNextRegFn(getFeatureRegBoxImpl())
         let ctorFieldOffset = resolveClassConstructorFieldOffsetImpl(
-            structIdx, ctorArgIdx, ctorByteOffset,
+            structIdx, ctorArgIdx + compilerPrefixFields, ctorByteOffset,
             getGlobalStructNamesImpl(), getGlobalStructLayoutsImpl(),
             getGlobalStructSizesImpl())
         let ctorFieldByteSize = getTypeSizeReg(

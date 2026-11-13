@@ -47,7 +47,7 @@ import str.string.{StringBuilder}
 import typechecker.safety_mode.{dropModeEnabled}
 import typechecker.semantic_registry.{semanticFuturePayload}
 import typechecker.ownership_rules.{ownershipNullableHeaderPayload}
-import codegen.ir_module_function_identity.{modulePhysicalClassRowImpl, moduleClosedTypeIdentityImpl, moduleSourceDeclarationOwnerImpl, g_moduleFunctionOwner}
+import codegen.ir_module_function_identity.{modulePhysicalClassRowImpl, moduleClassInheritanceParentImpl, moduleClassInheritanceDeclarationCountImpl, moduleClosedTypeIdentityImpl, moduleSourceDeclarationOwnerImpl, g_moduleFunctionOwner}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.type_registry_core.{findStructReg}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl}
@@ -150,6 +150,71 @@ var g_dropGlueModuleKey: String = ""
 var g_dropGlueDefinitionsLength: Int = 0
 var g_dropUserDropClasses: Array<String> = Array<String>()
 var g_dropUserDropCount: Int = 0
+
+// Immutable per-module lowering metadata, populated from the complete semantic
+// hierarchy. Runtime objects carry a pointer to a constant descriptor instead
+// of an address-keyed/TLS side table.
+var g_dropHierarchyTypes: String = ""
+var g_dropHierarchyOwners: String = ""
+var g_dropHierarchyBodies: String = ""
+
+fun dropBindHierarchyDescriptors(types: String, owners: String,
+    bodies: String) r: Void {
+    g_dropHierarchyTypes = types
+    g_dropHierarchyOwners = owners
+    g_dropHierarchyBodies = bodies
+}
+fun dropHierarchyMetadata(typeName: String, values: String) r: String {
+    if g_dropHierarchyTypes == "" { return "" }
+    let canonical = dropCanonicalType(typeName)
+    if canonical == "" { return "" }
+    var start = g_dropHierarchyTypes.indexOf(canonical, 0)
+    while start >= 0 {
+        let end = start + canonical.length()
+        let begins = start == 0 or g_dropHierarchyTypes.byteAt(start - 1) == 124
+        let ends = end == g_dropHierarchyTypes.length() or
+            g_dropHierarchyTypes.byteAt(end) == 124
+        if begins and ends {
+            var index = 0
+            var cursor = 0
+            while cursor < start {
+                if g_dropHierarchyTypes.byteAt(cursor) == 124 { index = index + 1 }
+                cursor = cursor + 1
+            }
+            var valueStart = 0
+            while index > 0 {
+                let next = values.indexOf("|", valueStart)
+                if next < 0 { return "" }
+                valueStart = next + 1
+                index = index - 1
+            }
+            var valueEnd = values.indexOf("|", valueStart)
+            if valueEnd < 0 { valueEnd = values.length() }
+            return values.substring(valueStart, valueEnd)
+        }
+        start = g_dropHierarchyTypes.indexOf(canonical, start + 1)
+    }
+    return ""
+}
+fun dropHierarchyOwner(typeName: String) r: String {
+    return dropHierarchyMetadata(typeName, g_dropHierarchyOwners)
+}
+fun dropHierarchyType(typeName: String) r: Bool {
+    return dropHierarchyOwner(typeName) != ""
+}
+fun dropHierarchyDescriptorName(typeName: String) r: String {
+    let owner = dropHierarchyOwner(typeName)
+    if owner == "" { return "" }
+    return owner + ".__type_descriptor"
+}
+fun dropHierarchyBodySymbol(typeName: String) r: String {
+    return dropHierarchyMetadata(typeName, g_dropHierarchyBodies)
+}
+fun dropHierarchyConcreteName(typeName: String) r: String {
+    let owner = dropHierarchyOwner(typeName)
+    if owner == "" { return dropCanonicalType(typeName) }
+    return owner
+}
 
 var g_dropSuppressOverwrite: Int = 0
 var g_dropStatementLine: Int = 0
@@ -656,7 +721,7 @@ fun dropGlueDefinitionMarker(typeName: String) r: String {
 
 // The regional body runs once from the owning region's iterative worklist.
 fun dropRegionalDefinitionMarker(typeName: String) r: String {
-    return "void @\"" + typeName + ".__region_drop\"(i64 %h)"
+    return "void @\"" + dropHierarchyConcreteName(typeName) + ".__region_drop\"(i64 %h)"
 }
 
 // A value's regional storage can outlive its owning local. Immediate O7
@@ -670,13 +735,35 @@ fun dropRegionalBodyGate(typeName: String, pointer: String) r: String {
 }
 
 fun dropAppendRegionalWrapper(output: StringBuilder, typeName: String) r: Void {
+    if dropHierarchyType(typeName) {
+        // The public base-handle destructor is independent of its static
+        // field layout. All dynamic callbacks share exactly void(i64).
+        output.append("define linkonce_odr " + dropGlueDefinitionMarker(typeName) +
+            " nounwind inlinehint {\nentry:\n")
+        output.append("  %empty = icmp eq i64 %h, 0\n")
+        output.append("  br i1 %empty, label %done, label %live\nlive:\n")
+        output.append("  %p = inttoptr i64 %h to ptr\n")
+        output.append("  %descriptor = load ptr, ptr %p\n")
+        output.append("  %callback = load ptr, ptr %descriptor\n")
+        output.append("  musttail call void %callback(i64 %h)\n  ret void\n")
+        output.append("done:\n  ret void\n}\n\n")
+        output.append("define linkonce_odr void @\"" + dropHierarchyConcreteName(typeName) +
+            ".__concrete_drop\"(i64 %h) nounwind inlinehint {\nentry:\n")
+        output.append("  %p = inttoptr i64 %h to ptr\n")
+        output.append("  %deferred = call i1 @seen_region_defer_drop(ptr %p, ptr @\"" +
+            dropHierarchyConcreteName(typeName) + ".__region_drop\")\n")
+        output.append("  br i1 %deferred, label %done, label %heap\nheap:\n")
+        output.append("  musttail call void @\"" + dropHierarchyConcreteName(typeName) +
+            ".__region_drop\"(i64 %h)\n  ret void\ndone:\n  ret void\n}\n\n")
+        return
+    }
     output.append("define linkonce_odr " + dropGlueDefinitionMarker(typeName) +
         " nounwind inlinehint {\nentry:\n")
     output.append("  %isnull = icmp eq i64 %h, 0\n")
     output.append("  br i1 %isnull, label %done, label %live\nlive:\n")
     output.append("  %p = inttoptr i64 %h to ptr\n")
     output.append("  %deferred = call i1 @seen_region_defer_drop(ptr %p, ptr @\"" +
-        typeName + ".__region_drop\")\n")
+        dropHierarchyConcreteName(typeName) + ".__region_drop\")\n")
     output.append("  br i1 %deferred, label %done, label %heap\nheap:\n")
     output.append("  call void @\"" + typeName + ".__region_drop\"(i64 %h)\n")
     output.append("  br label %done\ndone:\n  ret void\n}\n\n")
@@ -1400,6 +1487,8 @@ fun dropClassDestructorUsesFlagFrame(typeName: String) r: Bool {
     return g_dropClassDestructorFrames.contains("|" + dropCanonicalType(typeName) + "|")
 }
 fun dropClassDestructorPrivateSymbol(typeName: String) r: String {
+    let inheritedBody = dropHierarchyBodySymbol(typeName)
+    if inheritedBody != "" { return inheritedBody }
     return dropCanonicalType(typeName) + "__drop_body"
 }
 fun dropAppendDestructorFlagPaths(typeName: String, path: String,
@@ -1784,6 +1873,23 @@ fun dropAppendFrameInlineCleanup(output: StringBuilder, typeName: String,
         output.append("  call void @\"" + dropCanonicalType(typeName) + ".__drop\"(i64 %drop.handle." + tag + ")\n")
         pending.push(typeName)
         output.append("  br label %drop.done." + tag + "\ndrop.heap." + tag + ":\n")
+        if dropHierarchyType(typeName) {
+            var allLive = "true"
+            var frameFlag = 0
+            while frameFlag < paths.length() {
+                if paths[frameFlag].startsWith(path + "/") {
+                    let row = tag + "." + frameFlag.toString()
+                    output.append("  %residual.live." + row + " = load i1, ptr %drop.flag." + frameFlag.toString() + "\n")
+                    output.append("  %residual.all." + row + " = and i1 " + allLive + ", %residual.live." + row + "\n")
+                    allLive = "%residual.all." + row
+                }
+                frameFlag = frameFlag + 1
+            }
+            output.append("  br i1 " + allLive + ", label %drop.complete." + tag + ", label %drop.partial." + tag + "\ndrop.complete." + tag + ":\n")
+            output.append("  call void @\"" + dropCanonicalType(typeName) + ".__drop\"(i64 %drop.handle." + tag + ")\n")
+            output.append("  br label %drop.done." + tag + "\ndrop.partial." + tag + ":\n")
+            pending.push(typeName)
+        }
     }
     if dropInlineDestructorSymbol(typeName) != "" {
         output.append("  %drop.word." + tag + " = ptrtoint ptr " + address + " to i64\n")
@@ -1834,6 +1940,9 @@ fun dropAppendFrameInlineCleanup(output: StringBuilder, typeName: String,
             i = i + 1
         }
     }
+    if heapChild and dropHierarchyType(typeName) {
+        dropAppendHierarchyResidualCall(output, typeName, "%drop.handle." + tag, objectAddress, "frame." + tag)
+    } else {
     if heapChild {
         let storageIndex = dropClassStorageIndexOfBase(dropGenericBase(typeName))
         if storageIndex < 0 { abort("error[E_VALUE_LAYOUT]: missing destructor heap child storage") }
@@ -1850,12 +1959,32 @@ fun dropAppendFrameInlineCleanup(output: StringBuilder, typeName: String,
             output.append("  call void @seen_inline_storage_free(ptr " + objectAddress + ", i64 %drop.size." + tag + ", i64 %drop.align." + tag + ")\n")
         }
     }
+    }
     output.append("  br label %drop.done." + tag + "\ndrop.done." + tag + ":\n")
+}
+
+// Same-concrete successors stay in the loop. Different concrete successors
+// tail-dispatch only after this node has released its fields and storage, so
+// heterogeneous inherited chains retain D4's constant-stack behavior.
+fun dropAppendHierarchyChainContinue(output: StringBuilder, typeName: String,
+    successor: String) r: Void {
+    output.append("  %next.empty = icmp eq i64 " + successor + ", 0\n")
+    output.append("  br i1 %next.empty, label %done, label %next.inspect\nnext.inspect:\n")
+    output.append("  %nextp = inttoptr i64 " + successor + " to ptr\n")
+    output.append("  %next.descriptor = load ptr, ptr %nextp\n")
+    output.append("  %next.same = icmp eq ptr %next.descriptor, %cur.descriptor\n")
+    output.append("  br i1 %next.same, label %next.local, label %next.dynamic\nnext.local:\n")
+    output.append("  %nextdefer = call i1 @seen_region_defer_drop(ptr %nextp, ptr @\"" +
+        dropHierarchyConcreteName(typeName) + ".__region_drop\")\n")
+    output.append("  br i1 %nextdefer, label %done, label %chaincontinue\n")
+    output.append("chaincontinue:\n  br label %loop\nnext.dynamic:\n")
+    output.append("  %next.callback = load ptr, ptr %next.descriptor\n")
+    output.append("  musttail call void %next.callback(i64 " + successor + ")\n  ret void\n")
 }
 
 fun dropAppendObjectGlue(output: StringBuilder, typeName: String,
     classIdx: Int, fieldTypes: Array<String>, userDropSymbol: String,
-    pending: Array<String>, definitionName: String, allowChain: Bool) r: Void {
+    pending: Array<String>, definitionName: String, allowChain: Bool, firstField: Int) r: Void {
 
     let layout = g_dropStructLayouts[classIdx]
     let layoutFields = extractStructFieldTypesImpl(layout)
@@ -1863,6 +1992,7 @@ fun dropAppendObjectGlue(output: StringBuilder, typeName: String,
     if classSize < 8 { classSize = 8 }
     var chainField = -1
     var chainIsOption = false
+    let dynamicHierarchy = dropHierarchyType(typeName) and definitionName == ""
     if allowChain and layoutFields.length() == fieldTypes.length() {
         var c = 0
         while c < fieldTypes.length() and chainField < 0 {
@@ -1870,6 +2000,12 @@ fun dropAppendObjectGlue(output: StringBuilder, typeName: String,
             if layoutFields[c] == "i64" {
                 if candidate == typeName { chainField = c }
                 if candidate == "Option<" + typeName + ">" {
+                    chainField = c
+                    chainIsOption = true
+                }
+                if dynamicHierarchy and dropHierarchyType(candidate) { chainField = c }
+                if dynamicHierarchy and dropTypeKind(candidate) == 4 and
+                    dropHierarchyType(dropOptionPayloadType(candidate)) {
                     chainField = c
                     chainIsOption = true
                 }
@@ -1889,18 +2025,34 @@ fun dropAppendObjectGlue(output: StringBuilder, typeName: String,
             schemaIndex = schemaIndex + 1
         }
     }
+    var bodyPaths = Array<String>()
+    var adaptBodyFrame = false
+    if usesFrame and userDropSymbol != "" and dropHierarchyType(typeName) {
+        let bodySymbol = dropClassDestructorPrivateSymbol(typeName)
+        let suffix = "__drop_body"
+        if not bodySymbol.endsWith(suffix) { abort("error[E_CLASS_LAYOUT]: unresolved inherited private destructor") }
+        let bodyOwner = bodySymbol.substring(0, bodySymbol.length() - suffix.length())
+        let bodyType = dropHierarchyPhysicalName(bodyOwner)
+        if bodyType == "" { abort("error[E_CLASS_LAYOUT]: missing actual destructor receiver schema") }
+        bodyPaths = dropClassDestructorFlagPaths(bodyType)
+        adaptBodyFrame = bodyType != typeName
+    }
     output.append("define linkonce_odr " + dropRegionalDefinitionMarker(emittedName) +
         " nounwind {\nentry:\n")
     if usesFrame {
         output.append("  %drop.frame = alloca [" + framePaths.length().toString() + " x i1]\n")
     }
+    if adaptBodyFrame {
+        output.append("  %drop.body.frame = alloca [" + bodyPaths.length().toString() + " x i1]\n")
+    }
     output.append("  br label %loop\nloop:\n")
-    if chainField >= 0 and chainIsOption {
+    if chainField >= 0 and chainIsOption and not dynamicHierarchy {
         output.append("  %cur = phi i64 [ %h, %entry ], [ 0, %nonext ], " +
             "[ %nextv, %chaincontinue ]\n")
     } else {
         if chainField >= 0 {
-            output.append("  %cur = phi i64 [ %h, %entry ], [ %cv, %chaincontinue ]\n")
+            let nextValue = if chainIsOption { "%nextv" } else { "%cv" }
+            output.append("  %cur = phi i64 [ %h, %entry ], [ " + nextValue + ", %chaincontinue ]\n")
         } else {
             output.append("  %cur = phi i64 [ %h, %entry ]\n")
         }
@@ -1908,20 +2060,49 @@ fun dropAppendObjectGlue(output: StringBuilder, typeName: String,
     output.append("  %isnull = icmp eq i64 %cur, 0\n")
     output.append("  br i1 %isnull, label %done, label %live\nlive:\n")
     output.append("  %p = inttoptr i64 %cur to ptr\n")
+    if dynamicHierarchy and chainField >= 0 {
+        output.append("  %cur.descriptor = load ptr, ptr %p\n")
+    }
     output.append(dropRegionalBodyGate(emittedName, "%p"))
     // D4: user drop body first, then the owned fields in declaration order,
     // then the storage.
+    if usesFrame {
+        var flag = 0
+        while flag < framePaths.length() {
+            output.append("  %drop.flag." + flag.toString() +
+                " = getelementptr i1, ptr %drop.frame, i64 " + flag.toString() + "\n")
+            output.append("  store i1 true, ptr %drop.flag." + flag.toString() + "\n")
+            flag = flag + 1
+        }
+    }
     if userDropSymbol != "" {
         if usesFrame {
-            var flag = 0
-            while flag < framePaths.length() {
-                output.append("  %drop.flag." + flag.toString() +
-                    " = getelementptr i1, ptr %drop.frame, i64 " + flag.toString() + "\n")
-                output.append("  store i1 true, ptr %drop.flag." + flag.toString() + "\n")
-                flag = flag + 1
+            var bodyFrame = "%drop.frame"
+            if adaptBodyFrame {
+                var bodyFlag = 0
+                while bodyFlag < bodyPaths.length() {
+                    let actual = dropDestructorFlagIndex(framePaths, bodyPaths[bodyFlag])
+                    if actual < 0 { abort("error[E_CLASS_LAYOUT]: inherited body field path is unavailable") }
+                    let row = bodyFlag.toString()
+                    output.append("  %body.flag." + row + " = getelementptr i1, ptr %drop.body.frame, i64 " + row + "\n")
+                    output.append("  %body.initial." + row + " = load i1, ptr %drop.flag." + actual.toString() + "\n")
+                    output.append("  store i1 %body.initial." + row + ", ptr %body.flag." + row + "\n")
+                    bodyFlag = bodyFlag + 1
+                }
+                bodyFrame = "%drop.body.frame"
             }
             output.append("  call void @\"" + dropClassDestructorPrivateSymbol(typeName) +
-                "\"(ptr %p, ptr %drop.frame)\n")
+                "\"(ptr %p, ptr " + bodyFrame + ")\n")
+            if adaptBodyFrame {
+                var bodyFlag = 0
+                while bodyFlag < bodyPaths.length() {
+                    let actual = dropDestructorFlagIndex(framePaths, bodyPaths[bodyFlag])
+                    let row = bodyFlag.toString()
+                    output.append("  %body.final." + row + " = load i1, ptr %body.flag." + row + "\n")
+                    output.append("  store i1 %body.final." + row + ", ptr %drop.flag." + actual.toString() + "\n")
+                    bodyFlag = bodyFlag + 1
+                }
+            }
         } else {
             output.append("  call void @\"" + userDropSymbol + "\"(ptr %p)\n")
         }
@@ -1942,7 +2123,7 @@ fun dropAppendObjectGlue(output: StringBuilder, typeName: String,
             let offset = computeStructFieldOffsetFromLayoutImpl(layout,
                 fieldIdx, g_dropStructNames, g_dropStructLayouts,
                 g_dropStructSizes)
-            if offset >= 0 and fieldType == "String" and
+            if fieldIdx >= firstField and offset >= 0 and fieldType == "String" and
                 layoutFields[fieldIdx] == "%SeenString" {
                 let stringTag = "s" + fieldIdx.toString()
                 let stringAddr = "%fa" + stringTag
@@ -1956,7 +2137,7 @@ fun dropAppendObjectGlue(output: StringBuilder, typeName: String,
                     output.append(stringCode)
                 }
             }
-            if offset >= 0 and fieldIdx != chainField and
+            if fieldIdx >= firstField and offset >= 0 and fieldIdx != chainField and
                 dropFieldLayoutFits(dropTypeKind(fieldType), layoutFields[fieldIdx]) {
                 if usesFrame and (dropInlineValueType(fieldType) or
                     (dropScopedClassOwnerType(fieldType) and dropDestructorFlagIndex(framePaths, fieldIdx.toString()) >= 0)) {
@@ -1991,9 +2172,10 @@ fun dropAppendObjectGlue(output: StringBuilder, typeName: String,
     if chainField >= 0 and chainIsOption {
         output.append("  %cvnull = icmp eq i64 %cv, 0\n")
         output.append("  br i1 %cvnull, label %nonext, label %checkbox\n")
-        output.append("nonext:\n  br label %loop\n")
+        if dynamicHierarchy { output.append("nonext:\n  br label %done\n") }
+        else { output.append("nonext:\n  br label %loop\n") }
         output.append("checkbox:\n  %bp = inttoptr i64 %cv to ptr\n")
-        let optionType = "Option<" + typeName + ">"
+        let optionType = dropCanonicalType(fieldTypes[chainField])
         pending.push(optionType)
         output.append("  %boxdefer = call i1 @seen_region_defer_drop(ptr %bp, ptr @\"" +
             optionType + ".__region_drop\")\n")
@@ -2003,18 +2185,24 @@ fun dropAppendObjectGlue(output: StringBuilder, typeName: String,
         output.append("  %bv = load i64, ptr %bpa\n")
         output.append("  call void @seen_pool_free(ptr %bp, i64 24)\n")
         output.append("  %nextv = select i1 %tag, i64 %bv, i64 0\n")
+        if dynamicHierarchy { dropAppendHierarchyChainContinue(output, typeName, "%nextv") }
+        else {
         output.append("  %nextp = inttoptr i64 %nextv to ptr\n")
         output.append("  %nextdefer = call i1 @seen_region_defer_drop(ptr %nextp, ptr @\"" +
-            typeName + ".__region_drop\")\n")
+            dropHierarchyConcreteName(typeName) + ".__region_drop\")\n")
         output.append("  br i1 %nextdefer, label %done, label %chaincontinue\n")
         output.append("chaincontinue:\n  br label %loop\n")
+        }
     } else {
         if chainField >= 0 {
+            if dynamicHierarchy { dropAppendHierarchyChainContinue(output, typeName, "%cv") }
+            else {
             output.append("  %nextp = inttoptr i64 %cv to ptr\n")
             output.append("  %nextdefer = call i1 @seen_region_defer_drop(ptr %nextp, ptr @\"" +
-                typeName + ".__region_drop\")\n")
+                dropHierarchyConcreteName(typeName) + ".__region_drop\")\n")
             output.append("  br i1 %nextdefer, label %done, label %chaincontinue\n")
             output.append("chaincontinue:\n  br label %loop\n")
+            }
         } else {
             output.append("  br label %done\n")
         }
@@ -2023,6 +2211,10 @@ fun dropAppendObjectGlue(output: StringBuilder, typeName: String,
 }
 
 fun dropUserDropSymbol(classIdx: Int, base: String) r: String {
+    if dropHierarchyBodySymbol(base) != "" {
+        dropNoteUserDropClass(base)
+        return base + "_drop"
+    }
     if not dropClassHasMethod(classIdx, "drop") { return "" }
     let userReturn = dropClassMethodReturnType(classIdx, "drop")
     if userReturn == "" or userReturn == "Void" or userReturn == "Unit" {
@@ -2030,6 +2222,123 @@ fun dropUserDropSymbol(classIdx: Int, base: String) r: String {
         return base + "_drop"
     }
     return ""
+}
+
+// Resolve an ancestor's registered physical name from exact canonical
+// descriptor identity; no field spelling or module-local basename guesses.
+fun dropHierarchyPhysicalName(owner: String) r: String {
+    let types = dropSplitList(g_dropHierarchyTypes, "|")
+    let owners = dropSplitList(g_dropHierarchyOwners, "|")
+    var i = 0
+    while i < types.length() and i < owners.length() {
+        if owners[i] == owner { return types[i] }
+        i = i + 1
+    }
+    return ""
+}
+
+// A partial heap owner cannot dispatch a user body (semantic provenance
+// enforces that). Its caller destroys every static-prefix field using the
+// actual finite scoped flags, then this callback releases the concrete suffix.
+fun dropAppendHierarchyScopedGlue(output: StringBuilder, typeName: String,
+    classIdx: Int, fieldTypes: Array<String>, pending: Array<String>) r: Void {
+    let concrete = dropHierarchyConcreteName(typeName)
+    output.append("define linkonce_odr void @\"" + concrete +
+        ".__scoped_drop\"(i64 %h, ptr %schema) nounwind {\nentry:\n")
+    if dropHierarchyBodySymbol(typeName) != "" {
+        output.append("  call void @llvm.trap()\n  unreachable\n}\n\n")
+        return
+    }
+    output.append("  br label %schema.0\n")
+    var schemaType = typeName
+    var schemaIndex = 0
+    let schemaTypes = Array<String>()
+    while schemaType != "" and schemaIndex <= moduleClassInheritanceDeclarationCountImpl() {
+        let tag = schemaIndex.toString()
+        schemaTypes.push(schemaType)
+        output.append("schema." + tag + ":\n")
+        output.append("  %schema.match." + tag + " = icmp eq ptr %schema, @\"" +
+            dropHierarchyDescriptorName(schemaType) + "\"\n")
+        output.append("  br i1 %schema.match." + tag + ", label %cleanup." + tag +
+            ", label %schema." + (schemaIndex + 1).toString() + "\ncleanup." + tag + ":\n")
+        output.append("  call void @\"" + concrete + ".__residual." + tag +
+            ".__region_drop\"(i64 %h)\n  ret void\n")
+        let parent = moduleClassInheritanceParentImpl(schemaType)
+        schemaType = ""
+        if parent != "" {
+            schemaType = dropHierarchyPhysicalName(parent)
+            if schemaType == "" { abort("error[E_CLASS_LAYOUT]: inherited cleanup schema parent is unavailable") }
+            pending.push(schemaType)
+        }
+        schemaIndex = schemaIndex + 1
+    }
+    if schemaType != "" { abort("error[E_CLASS_LAYOUT]: cyclic inherited cleanup schema") }
+    output.append("schema." + schemaIndex.toString() + ":\n  call void @llvm.trap()\n  unreachable\n}\n\n")
+    schemaIndex = 0
+    while schemaIndex < schemaTypes.length() {
+        let schemaClass = dropClassStorageIndexOfBase(dropGenericBase(schemaTypes[schemaIndex]))
+        if schemaClass < 0 { abort("error[E_CLASS_LAYOUT]: missing inherited cleanup prefix layout") }
+        let prefix = dropInlinePlaceFieldTypes(schemaTypes[schemaIndex]).length()
+        dropAppendObjectGlue(output, typeName, classIdx, fieldTypes, "", pending,
+            concrete + ".__residual." + schemaIndex.toString(), false, prefix)
+        schemaIndex = schemaIndex + 1
+    }
+}
+
+// Residual dispatch must follow complete static-prefix destruction, never
+// ordinary full-object destruction. Geometry remains concrete and immutable.
+fun dropAppendHierarchyResidualCall(output: StringBuilder, typeName: String,
+    handle: String, pointer: String, tag: String) r: Void {
+    output.append("  %residual.descriptor." + tag + " = load ptr, ptr " + pointer + "\n")
+    output.append("  %residual.slot." + tag + " = getelementptr { ptr, ptr, i64, i64, i64 }, ptr %residual.descriptor." + tag + ", i32 0, i32 1\n")
+    output.append("  %residual.callback." + tag + " = load ptr, ptr %residual.slot." + tag + "\n")
+    output.append("  call void %residual.callback." + tag + "(i64 " + handle +
+        ", ptr @\"" + dropHierarchyDescriptorName(typeName) + "\")\n")
+}
+
+fun dropAppendHierarchyDescriptor(output: StringBuilder, typeName: String,
+    classIdx: Int) r: Void {
+    if not dropHierarchyType(typeName) { return }
+    let layout = g_dropStructLayouts[classIdx]
+    var route = "0"
+    if isLinkableClassName(dropGenericBase(typeName)) { route = "1" }
+    output.append("@\"" + dropHierarchyDescriptorName(typeName) +
+        "\" = linkonce_odr constant { ptr, ptr, i64, i64, i64 } { ptr @\"" +
+        dropHierarchyConcreteName(typeName) + ".__concrete_drop\", ptr @\"" +
+        dropHierarchyConcreteName(typeName) + ".__scoped_drop\", i64 ptrtoint (ptr getelementptr (" +
+        layout + ", ptr null, i32 1) to i64), i64 ptrtoint (ptr getelementptr ({ i8, " +
+        layout + " }, ptr null, i32 0, i32 1) to i64), i64 " + route + " }\n\n")
+}
+
+// The temporary unmigrated closure still uses explicit source teardown.
+// Its descriptor preserves concrete allocation authority without silently
+// adding automatic field destruction to that existing protocol.
+fun dropHierarchyStorageDefinitionsFor(typeName: String) r: String {
+    if not dropHierarchyType(typeName) or dropGlueWasEmitted(typeName) { return "" }
+    let index = dropClassStorageIndexOfBase(typeName)
+    if index < 0 { abort("error[E_CLASS_LAYOUT]: missing concrete storage layout") }
+    let output = StringBuilder.new()
+    dropAppendHierarchyDescriptor(output, typeName, index)
+    dropAppendRegionalWrapper(output, typeName)
+    output.append("define linkonce_odr void @\"" + dropHierarchyConcreteName(typeName) +
+        ".__scoped_drop\"(i64 %h, ptr %schema) nounwind {\nentry:\n")
+    output.append("  call void @\"" + typeName + ".__drop\"(i64 %h)\n  ret void\n}\n\n")
+    output.append(dropGlueHeader(typeName))
+    if isLinkableClassName(dropGenericBase(typeName)) {
+        output.append("  call void @seen_link_free(ptr %p)\n")
+    } else {
+        let descriptor = "@\"" + dropHierarchyDescriptorName(typeName) + "\""
+        output.append("  %size.slot = getelementptr { ptr, ptr, i64, i64, i64 }, ptr " + descriptor +
+            ", i32 0, i32 2\n")
+        output.append("  %alignment.slot = getelementptr { ptr, ptr, i64, i64, i64 }, ptr " + descriptor +
+            ", i32 0, i32 3\n")
+        output.append("  %size = load i64, ptr %size.slot\n")
+        output.append("  %alignment = load i64, ptr %alignment.slot\n")
+        output.append("  call void @seen_inline_storage_free(ptr %p, i64 %size, i64 %alignment)\n")
+    }
+    output.append("  br label %done\ndone:\n  ret void\n}\n\n")
+    dropGlueMarkEmitted(typeName)
+    return output.toString()
 }
 
 fun dropAppendClassGlue(output: StringBuilder, typeName: String,
@@ -2055,9 +2364,11 @@ fun dropAppendClassGlue(output: StringBuilder, typeName: String,
         dropNoteDestructor(destructor)
         return
     }
+    dropAppendHierarchyDescriptor(output, typeName, classIdx)
     let fieldTypes = dropInlinePlaceFieldTypes(typeName)
     dropAppendObjectGlue(output, typeName, classIdx, fieldTypes,
-        dropUserDropSymbol(classIdx, typeName), pending, "", true)
+        dropUserDropSymbol(classIdx, typeName), pending, "", true, 0)
+    if dropHierarchyType(typeName) { dropAppendHierarchyScopedGlue(output, typeName, classIdx, fieldTypes, pending) }
 }
 
 fun dropAppendGenericGlue(output: StringBuilder, typeName: String,
@@ -2074,8 +2385,10 @@ fun dropAppendGenericGlue(output: StringBuilder, typeName: String,
             params, args)))
         i = i + 1
     }
+    dropAppendHierarchyDescriptor(output, typeName, classIdx)
     dropAppendObjectGlue(output, typeName, classIdx, fieldTypes,
-        dropUserDropSymbol(classIdx, base), pending, "", true)
+        dropUserDropSymbol(classIdx, base), pending, "", true, 0)
+    if dropHierarchyType(typeName) { dropAppendHierarchyScopedGlue(output, typeName, classIdx, fieldTypes, pending) }
 }
 
 // Both owning Options and borrowed-payload views own their separately
@@ -2361,6 +2674,7 @@ fun dropScopedClassOwnerType(typeName: String) r: Bool {
     let kind = dropTypeKind(typeName)
     if (kind != 1 and kind != 3) or dropActiveImmutableValueClass(typeName) or
         dropCResourceDestructor(typeName) != "" { return false }
+    if dropHierarchyType(typeName) { return true }
     let index = dropClassStorageIndexOfBase(dropGenericBase(typeName))
     return index >= 0 and not dropClassHasMethod(index, "drop")
 }
@@ -2379,6 +2693,7 @@ fun dropScopedClassInlineType(typeName: String) r: Bool {
 // This callback only releases the concrete root allocation. It cannot call a
 // user destructor or infer a dynamic derived allocation from a base type.
 fun dropProjectionStorageDefinitionsFor(typeName: String) r: String {
+    if dropHierarchyType(typeName) { return "" }
     let canonical = dropCanonicalType(typeName)
     let name = canonical + ".__projected_storage"
     if dropGlueWasEmitted(name) { return "" }
@@ -2390,7 +2705,7 @@ fun dropProjectionStorageDefinitionsFor(typeName: String) r: String {
     let pending = Array<String>()
     let noFields = Array<String>()
     dropAppendRegionalWrapper(output, name)
-    dropAppendObjectGlue(output, canonical, index, noFields, "", pending, name, false)
+    dropAppendObjectGlue(output, canonical, index, noFields, "", pending, name, false, 0)
     dropGlueMarkEmitted(name)
     return output.toString()
 }
@@ -2428,7 +2743,7 @@ fun dropConstructionCleanupDefinitionsFor(typeName: String) r: String {
     let output = StringBuilder.new()
     let pending = Array<String>()
     dropAppendRegionalWrapper(output, name)
-    dropAppendObjectGlue(output, typeName, classIndex, fields, "", pending, name, false)
+    dropAppendObjectGlue(output, typeName, classIndex, fields, "", pending, name, false, 0)
     dropGlueMarkEmitted(name)
     index = 0
     while index < pending.length() {
@@ -2792,6 +3107,10 @@ fun emitDropScopedClassInlineSlot(output: StringBuilder, regBox: Array<Int>,
 }
 fun emitDropScopedClassPlace(output: StringBuilder, regBox: Array<Int>,
     typeName: String, rootSlot: String, path: String, slotReg: String) r: Void {
+    if dropHierarchyType(typeName) {
+        emitDropInheritedScopedPlace(output, regBox, typeName, rootSlot, path, slotReg)
+        return
+    }
     let value = emitDropLoadSlot(output, regBox, dropTypeKind(typeName), slotReg, typeName)
     let pointer = getNextRegFn(regBox)
     let nonnull = getNextRegFn(regBox)
@@ -2817,6 +3136,48 @@ fun emitDropScopedClassPlace(output: StringBuilder, regBox: Array<Int>,
         ".__projected_storage\"(i64 " + value + ")\n")
     output.append("  br label %inline.class.done." + id + "\n")
     output.append("inline.class.done." + id + ":\n")
+    emitDropZeroSlot(output, dropTypeKind(typeName), slotReg, typeName)
+}
+
+// Caller flags describe arbitrary finite paths, not merely a class's own
+// destructor schema. Keep those paths here while destroying the static prefix.
+fun emitDropInheritedScopedPlace(output: StringBuilder, regBox: Array<Int>,
+    typeName: String, rootSlot: String, path: String, slotReg: String) r: Void {
+    let value = emitDropLoadSlot(output, regBox, dropTypeKind(typeName), slotReg, typeName)
+    let label = getNextRegFn(regBox)
+    let id = label.substring(1, label.length())
+    let nonnull = getNextRegFn(regBox)
+    let pointer = getNextRegFn(regBox)
+    output.append("  " + nonnull + " = icmp ne i64 " + value + ", 0\n")
+    output.append("  br i1 " + nonnull + ", label %inherited.route." + id +
+        ", label %inherited.done." + id + "\ninherited.route." + id + ":\n")
+    output.append("  " + pointer + " = inttoptr i64 " + value + " to ptr\n")
+    let owns = getNextRegFn(regBox)
+    let regional = getNextRegFn(regBox)
+    output.append("  " + owns + " = call i64 @seen_region_owns(ptr " + pointer + ")\n")
+    output.append("  " + regional + " = icmp ne i64 " + owns + ", 0\n")
+    output.append("  br i1 " + regional + ", label %inherited.complete." + id +
+        ", label %inherited.heap." + id + "\ninherited.heap." + id + ":\n")
+    var allLive = "true"
+    var i = g_dropPlaceBase
+    while i < g_dropPlaceCount {
+        if g_dropPlaceRoots[i] == rootSlot and g_dropPlacePaths[i] != path and
+            dropPlacePathContains(path, g_dropPlacePaths[i]) {
+            let live = getNextRegFn(regBox)
+            let combined = getNextRegFn(regBox)
+            output.append("  " + live + " = load i1, ptr " + g_dropPlaceFlags[i] + "\n")
+            output.append("  " + combined + " = and i1 " + allLive + ", " + live + "\n")
+            allLive = combined
+        }
+        i = i + 1
+    }
+    output.append("  br i1 " + allLive + ", label %inherited.complete." + id +
+        ", label %inherited.partial." + id + "\ninherited.complete." + id + ":\n")
+    emitDropValue(output, regBox, typeName, value)
+    output.append("  br label %inherited.done." + id + "\ninherited.partial." + id + ":\n")
+    emitDropInlinePlaceFields(output, regBox, rootSlot, path, pointer, typeName, 0)
+    dropAppendHierarchyResidualCall(output, typeName, value, pointer, "scope." + id)
+    output.append("  br label %inherited.done." + id + "\ninherited.done." + id + ":\n")
     emitDropZeroSlot(output, dropTypeKind(typeName), slotReg, typeName)
 }
 

@@ -3,7 +3,7 @@
 /// constructors, fields, methods and cleanup then use the existing class path.
 /// Runtime-owned containers keep their existing, explicitly implemented ABI.
 import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode, AnnotationNode, genericParameterCount, genericParameterNameAt, genericParameterModifierAt, BlockNode, ParserExpressionNode, getUiSlotCount, getUiSlotBlock}
-import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticCanonicalDeclaration, semanticBuiltinGenericArity, semanticIsBuiltinType, semanticIsSimdBuiltinType, SemanticDiagnostic}
+import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticCanonicalDeclaration, semanticBuiltinGenericArity, semanticIsBuiltinType, semanticClassHasInheritance, semanticIsSimdBuiltinType, SemanticDiagnostic}
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute}
 import typechecker.local_types.{resolveLocalTypes, rewriteLocalFunctionItems, localParameterSpelling}
 import typechecker.lexical_semantic.{collectSemanticDeclarationsInto}
@@ -1039,6 +1039,14 @@ fun rewriteGenericAggregateRefImpl(typeRef: TypeRef, moduleName: String,
     typeRef.ownership = ownership
     let closed = genericAggregateClosedTypeImpl(typeRef, 0)
     let declarationIndex = g_genericAggregateRegistry.findCanonical(typeRef.identityBase)
+    // The runtime descriptor owns actual field cleanup. A word-erased
+    // template cannot describe e.g. GenericLeaf<Int> and GenericLeaf<String>
+    // with one callback even when both payloads occupy machine words.
+    if closed and declarationIndex >= 0 and
+        semanticClassHasInheritance(g_genericAggregateRegistry,
+            g_genericAggregateRegistry.canonicalNames[declarationIndex]) {
+        aggregateArgument = true
+    }
     let existingTypedResult = genericAggregateTypedResultNameImpl(
         typeRef.canonicalIdentity(), moduleName) != ""
     if existingTypedResult { aggregateArgument = true }
