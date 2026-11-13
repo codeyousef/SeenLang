@@ -2041,8 +2041,10 @@ fun localTypeOfExpression(env: LocalTypeEnv, expression: ParserExpressionNode)
     if kind == "WhenExpression" {
         var subjectIdentity = ""
         if expression.operands.length() > 0 {
-            subjectIdentity = localTypeOfExpression(env,
-                expression.operands[0])
+            if not resolver.replaying {
+                subjectIdentity = localTypeOfExpression(env,
+                    expression.operands[0])
+            }
         }
         var armIndex = 0
         while armIndex < expression.arguments.length() {
@@ -2241,8 +2243,12 @@ fun localWalkClosure(resolver: LocalTypeResolver,
     let parameterTypes = Array<String>()
     var parameterIndex = 0
     while parameterIndex < closure.arguments.length() {
-        parameterTypes.push(localClosureParameterType(env, call,
-            argumentIndex, parameterIndex))
+        var parameterType = ""
+        if not resolver.replaying {
+            parameterType = localClosureParameterType(env, call,
+                argumentIndex, parameterIndex)
+        }
+        parameterTypes.push(parameterType)
         parameterIndex = parameterIndex + 1
     }
     env.beginScope()
@@ -2669,8 +2675,10 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver,
         if expression.operands.length() > 0 {
             localWalkExpression(resolver, expression.operands[0], line,
                 column)
-            subjectIdentity = localTypeOfExpression(env,
-                expression.operands[0])
+            if not resolver.replaying {
+                subjectIdentity = localTypeOfExpression(env,
+                    expression.operands[0])
+            }
         }
         var armIndex = 0
         while armIndex < expression.arguments.length() {
@@ -2681,8 +2689,12 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver,
                 let bindingTypes = Array<String>()
                 var bindingIndex = 0
                 while bindingIndex < bindingCount {
-                    bindingTypes.push(localPatternBindingType(env, pattern,
-                        bindingIndex, subjectIdentity))
+                    var bindingType = ""
+                    if not resolver.replaying {
+                        bindingType = localPatternBindingType(env, pattern,
+                            bindingIndex, subjectIdentity)
+                    }
+                    bindingTypes.push(bindingType)
                     bindingIndex = bindingIndex + 1
                 }
                 env.beginScope()
@@ -2712,7 +2724,8 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver,
         if kind == "Assignment" and i == 0 {
             let binding = env.lookupIndex(expression.variableName)
             if binding >= 0 { expected = env.types[binding] }
-        } else if (kind == "MemberAssignment" or kind == "IndexAssignment") and i == 1 {
+        } else if not resolver.replaying and
+            (kind == "MemberAssignment" or kind == "IndexAssignment") and i == 1 {
             expected = localTypeOfExpression(env, expression.operands[0])
         } else if (kind == "IfExpression" and i > 0) or kind == "ReturnExpr" or
             kind == "Elvis" or kind == "NullCoalesce" {
@@ -2731,7 +2744,7 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver,
             localWalkClosure(resolver, argument, expression, i, line, column)
         } else {
             var expected = ""
-            if kind == "Call" or kind == "MethodCall" {
+            if not resolver.replaying and (kind == "Call" or kind == "MethodCall") {
                 expected = localExpectedArgumentType(env, expression, i)
             }
             localWalkExpected(resolver, argument, expected, line, column)
@@ -2761,7 +2774,9 @@ fun localWalkBlock(resolver: LocalTypeResolver, block: BlockNode) r: Void {
                 localWalkExpected(resolver, statement.initializer, identity, line, column)
             } else {
                 localWalkExpected(resolver, statement.initializer, "", line, column)
-                identity = localTypeOfExpression(env, statement.initializer)
+                if not resolver.replaying {
+                    identity = localTypeOfExpression(env, statement.initializer)
+                }
             }
             localBind(resolver, statement.variableName, identity, annotated,
                 "add a type annotation", line, column)
@@ -2783,8 +2798,11 @@ fun localWalkBlock(resolver: LocalTypeResolver, block: BlockNode) r: Void {
             localWalkBlock(resolver, statement.loopBody)
         } else if kind == "ForIn" or kind == "ParallelFor" {
             localWalkExpression(resolver, statement.expression, line, column)
-            let elementIdentity = localElementType(env,
-                localTypeOfExpression(env, statement.expression), true)
+            var elementIdentity = ""
+            if not resolver.replaying {
+                elementIdentity = localElementType(env,
+                    localTypeOfExpression(env, statement.expression), true)
+            }
             env.beginScope()
             localBind(resolver, statement.variableName, elementIdentity,
                 false, "bind the collection to an annotated local first",
@@ -2793,8 +2811,11 @@ fun localWalkBlock(resolver: LocalTypeResolver, block: BlockNode) r: Void {
             env.endScope()
         } else if kind == "IfLet" {
             localWalkExpression(resolver, statement.condition, line, column)
-            let conditionIdentity = localTypeOfExpression(env,
-                statement.condition)
+            var conditionIdentity = ""
+            if not resolver.replaying {
+                conditionIdentity = localTypeOfExpression(env,
+                    statement.condition)
+            }
             var boundIdentity = ""
             if conditionIdentity != "" and conditionIdentity != "Null" {
                 boundIdentity = localStripNullable(conditionIdentity)
