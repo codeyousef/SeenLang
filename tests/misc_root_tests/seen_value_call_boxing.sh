@@ -22,6 +22,8 @@ compile_case fast boxing "$ROOT/compiler_seen/tests/value_call_boxing_codegen.se
 grep -Fxq 'PASS: Value call materialization and Option/Result box ABI' "$TMP_DIR/boxing-fast.log"
 compile_case fast inference "$ROOT/compiler_seen/tests/value_count_inference.seen"
 grep -Fxq 'PASS: explicit Value free infers one owned count without moving caller copies' "$TMP_DIR/inference-fast.log"
+compile_case fast link-argument "$ROOT/compiler_seen/tests/link_argument_borrowing.seen"
+grep -Fxq 'PASS: intrinsic link borrows without overriding declared shadows' "$TMP_DIR/link-argument-fast.log"
 compile_case fast nullable-identity "$ROOT/compiler_seen/tests/nullable_call_construction.seen"
 grep -Fxq 'PASS: nullable argument construction uses resolved wrapper identity' "$TMP_DIR/nullable-identity-fast.log"
 compile_case fast async-captures "$ROOT/compiler_seen/tests/async_capture_inference.seen"

@@ -1,0 +1,55 @@
+import parser.real_parser.{ParserExpressionNode}
+import typechecker.lexical_semantic.{LexicalSemanticResult, semanticCallArgumentTransfersOwnership}
+import typechecker.semantic_registry.{SemanticDeclarationRegistry, ScopedBindings}
+import typechecker.safety_mode.{setModuleUnmigrated}
+
+fun requireLinkArgument(condition: Bool, message: String) r: Void {
+    if not condition { abort(message) }
+}
+fun linkCall() r: ParserExpressionNode {
+    let call = ParserExpressionNode.new()
+    call.kind = "Call"
+    call.callee = "link"
+    let argument = ParserExpressionNode.new()
+    argument.kind = "VarExpr"
+    argument.variableName = "target"
+    call.arguments.push(argument)
+    return call
+}
+fun main() r: Int {
+    // Exercise the exact older @move tracker used by the module sweep.
+    // The newer ownership checker already models the intrinsic as a read.
+    let moduleName = "link_argument_probe"
+    setModuleUnmigrated(moduleName, true)
+    let registry = SemanticDeclarationRegistry.new()
+    let result = LexicalSemanticResult.new(registry)
+    let bindings = ScopedBindings.new()
+    bindings.define("target", "m::Entry", false, "probe.seen", 1, 1)
+    let call = linkCall()
+    requireLinkArgument(not semanticCallArgumentTransfersOwnership(result,
+        moduleName, call, bindings, 0), "builtin link must only read its target")
+
+    bindings.beginScope()
+    bindings.define("link", "(own:m::Entry)->Int", false, "probe.seen", 2, 1)
+    requireLinkArgument(semanticCallArgumentTransfersOwnership(result,
+        moduleName, call, bindings, 0), "local function-value shadow keeps ownership")
+    bindings.endScope()
+
+    registry.registerDeclaration(moduleName, "link", "Function",
+        moduleName + "::link", "probe.seen", 3, 1)
+    registry.registerParameterOwnership(moduleName + "::link", 0, "own")
+    requireLinkArgument(semanticCallArgumentTransfersOwnership(result,
+        moduleName, call, bindings, 0), "declared same-name function keeps ownership")
+
+    let importedRegistry = SemanticDeclarationRegistry.new()
+    importedRegistry.registerDeclaration("other", "consume", "Function",
+        "other::consume", "other.seen", 1, 1)
+    importedRegistry.registerParameterOwnership("other::consume", 0, "own")
+    importedRegistry.registerImport(moduleName, "link", "other", "consume")
+    let imported = LexicalSemanticResult.new(importedRegistry)
+    requireLinkArgument(semanticCallArgumentTransfersOwnership(imported,
+        moduleName, call, bindings, 0), "imported alias keeps declared ownership")
+    println("PASS: intrinsic link borrows without overriding declared shadows")
+    return 0
+}
+main()
