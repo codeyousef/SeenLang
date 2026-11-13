@@ -655,7 +655,8 @@ fun dropStringHelperDefinition() r: String {
     dropGlueMarkEmitted("#string")
     return "declare void @seen_str_free_buffer(ptr, i64) nounwind\n" +
         "declare void @seen_string_rc_enable() nounwind\n" +
-        "declare %SeenString @seen_str_own_view(%SeenString) nounwind\n\n" +
+        "declare %SeenString @seen_str_own_view(%SeenString) nounwind\n" +
+        "declare %SeenString @seen_str_transfer_owned(%SeenString) nounwind\n\n" +
         "define internal %SeenString @__seen_str_take(%SeenString %s) nounwind alwaysinline {\n" +
         "entry:\n" +
         "  %len = extractvalue %SeenString %s, 0\n" +
@@ -672,7 +673,9 @@ fun dropStringHelperDefinition() r: String {
         "  br label %same\n" +
         "notheap:\n" +
         "  %view = icmp eq i64 %h, -9223372036854775806\n" +
-        "  br i1 %view, label %copy, label %same\n" +
+        "  %regional = icmp eq i64 %h, -9223372036854775807\n" +
+        "  %promote = or i1 %view, %regional\n" +
+        "  br i1 %promote, label %copy, label %same\n" +
         "copy:\n" +
         "  %owned = call %SeenString @seen_str_own_view(%SeenString %s)\n" +
         "  ret %SeenString %owned\n" +

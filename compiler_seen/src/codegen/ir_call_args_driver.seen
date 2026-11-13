@@ -4,7 +4,7 @@ import codegen.ir_decl_registry.{hasConventionMarkImpl}
 import codegen.ir_drop_glue.{dropGlueActive}
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
-import codegen.ir_autofree_state.{dropNoteCallArgumentState, dropUsesMemberwiseCopyState, dropCalleeOwnsArgumentState, dropCalleeIsConstructorState, dropInitializerShapeState, dropKindOfTypeState, dropMoveOutOfExprCtxState, dropStringNoteCallArgumentState, dropMarkCallArgumentsPreparedState}
+import codegen.ir_autofree_state.{dropNoteCallArgumentState, dropUsesMemberwiseCopyState, dropCalleeOwnsArgumentState, dropCalleeIsConstructorState, dropInitializerShapeState, dropKindOfTypeState, dropMoveOutOfExprCtxState, dropStringNoteCallArgumentState, dropStringTakeValueState, dropMarkCallArgumentsPreparedState}
 import codegen.ir_call_args.{fillDefaultParamsImpl, appendPreparedCallArgImpl, lookupDynParamTraitImpl, trimGenericTypeNameImpl}
 import codegen.ir_codegen_global_state.{registerBoxedTraitImplWithGlobalStateImpl, narrowedValueRegWithGlobalStateImpl, narrowedValueTypeWithGlobalStateImpl, narrowPayloadTypeImpl, getGlobalStructNamesImpl}
 import codegen.ir_optimization.{paramSeenTypeImpl, paramClosedTypeImpl}
@@ -309,7 +309,7 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
             // the new box owns its payload until the statement ends.
             if dropGlueActive() and not argIsNullLiteral {
                 if argType == "String" {
-                    dropStringNoteCallArgumentState(output, "Some", 0, argExpr, argReg)
+                    argReg = dropStringTakeValueState(output, argExpr, argReg)
                 } else if not dropUsesMemberwiseCopyState(argType) {
                     dropMoveOutOfExprCtxState(ctx, output, argExpr, varNames)
                 }
@@ -355,7 +355,7 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
             if argType == "String" and actualArgumentOwns {
                 // Preserve the existing String acquisition/view rule, then
                 // repark that same count until every later argument succeeds.
-                dropStringNoteCallArgumentState(output, funcName, argIdx, argExpr, argReg)
+                argReg = dropStringTakeValueState(output, argExpr, argReg)
                 argReg = parkStringCallArgumentCoreImpl(output, argReg)
                 pendingOrdinaryArguments = pendingOrdinaryArguments + "String\t" + argReg + "\n"
                 ordinaryPrepared = true

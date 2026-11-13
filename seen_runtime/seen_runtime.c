@@ -1463,6 +1463,17 @@ void* seen_value_alloc(int64_t bytes, int64_t alignment) {
     return payload;
 }
 
+/* A generated Copy object has a lifetime independent of a lexical region.
+ * Keep the explicit routed allocator above for region-owned C capabilities;
+ * production reference-counted values always own a real heap count. */
+void* seen_value_alloc_owned(int64_t bytes, int64_t alignment) {
+    SeenRouteRegion* saved = seen_route_target_tls;
+    seen_route_target_tls = NULL;
+    void* value = seen_value_alloc(bytes, alignment);
+    seen_route_target_tls = saved;
+    return value;
+}
+
 void seen_value_region_cleanup(void* payload, void (*destroy_fields)(int64_t)) {
     if (!payload || !destroy_fields) return;
     SeenRouteRegion* region = seen_route_owner(payload);
@@ -1643,12 +1654,16 @@ static char* seen_string_rc_alloc(int64_t len, const char* context) {
         seen_oom_abort(context, len);
     }
     if (len == 0) return seen_string_empty_storage.data;
-    int routed = seen_route_target_tls != NULL;
+    /* Strings copy implicitly and may leave a region without retaining its
+     * unique owners. Their counted buffers therefore have heap lifetimes. */
+    SeenRouteRegion* saved = seen_route_target_tls;
+    seen_route_target_tls = NULL;
     char* block = (char*)seen_pool_alloc(len + 9);
+    seen_route_target_tls = saved;
     if (!block) {
         seen_oom_abort(context, len + 9);
     }
-    *(int64_t*)block = routed ? SEEN_STRING_REGION_HEADER : 1;
+    *(int64_t*)block = 1;
     return block + 8;
 }
 
@@ -1707,26 +1722,38 @@ SeenString seen_str_take(SeenString s) {
     if (s.len <= 0 || !s.data) return s;
     int64_t header = __atomic_load_n((int64_t*)(void*)(s.data - 8),
         __ATOMIC_RELAXED);
-    if (header == SEEN_STRING_VIEW_HEADER) return seen_str_own_view(s);
+    if (header == SEEN_STRING_VIEW_HEADER || header == SEEN_STRING_REGION_HEADER)
+        return seen_str_own_view(s);
     seen_str_retain(s);
+    return s;
+}
+
+/* Transfer one existing count; promote only a borrowed view or an explicit
+ * regional String capability whose storage cannot follow that count. */
+SeenString seen_str_transfer_owned(SeenString s) {
+    if (s.len <= 0 || !s.data) return s;
+    int64_t header = __atomic_load_n((int64_t*)(void*)(s.data - 8), __ATOMIC_RELAXED);
+    if (header == SEEN_STRING_VIEW_HEADER || header == SEEN_STRING_REGION_HEADER)
+        return seen_str_own_view(s);
     return s;
 }
 
 static bool seen_container_try_keep_string(const void* owner, SeenString input,
     SeenString* output, int64_t* requested) {
+    (void)owner;
     *output = input;
     if (!seen_string_rc_active() || input.len <= 0 || !input.data) return true;
     int64_t header = __atomic_load_n((int64_t*)(void*)(input.data - 8),
         __ATOMIC_RELAXED);
-    if (header != SEEN_STRING_VIEW_HEADER) {
+    if (header != SEEN_STRING_VIEW_HEADER && header != SEEN_STRING_REGION_HEADER) {
         seen_str_retain(input);
         return true;
     }
     if (input.len > INT64_MAX - 9) { *requested = INT64_MAX; return false; }
     *requested = input.len + 9;
-    char* block = (char*)seen_owner_try_alloc(owner, *requested, 0);
+    char* block = (char*)seen_try_malloc(*requested);
     if (!block) return false;
-    *(int64_t*)block = seen_container_in_region(owner) ? SEEN_STRING_REGION_HEADER : 1;
+    *(int64_t*)block = 1;
     memcpy(block + 8, input.data, (size_t)input.len);
     block[input.len + 8] = 0;
     output->data = block + 8;
@@ -1753,7 +1780,7 @@ int32_t seen_str_rc_mode_active(void) {
 // A runtime function returns one of its inputs unchanged: in rc mode the
 // caller receives a new copy.
 static inline SeenString seen_string_return_input(SeenString s) {
-    if (seen_string_rc_active()) seen_str_retain(s);
+    if (seen_string_rc_active()) s = seen_str_take(s);
     return s;
 }
 
@@ -4285,7 +4312,7 @@ void seen_arr_push_str(SeenArray* arr, SeenString s) {
         arr->cap = new_cap;
     }
     // In rc mode the array keeps its own copy of the string.
-    if (seen_string_rc_active()) seen_str_retain(s);
+    if (seen_string_rc_active()) s = seen_str_take(s);
     ((SeenString*)arr->data)[arr->len++] = s;
 }
 
@@ -4646,7 +4673,7 @@ void seen_arr_insert_f64(SeenArray* arr, int64_t idx, double val) {
 void seen_arr_insert_str(SeenArray* arr, int64_t idx, SeenString s) {
     char* slot = seen_arr_open_gap(arr, idx, "Array.insert");
     // As seen_arr_push_str: in rc mode the array keeps its own count.
-    if (seen_string_rc_active()) seen_str_retain(s);
+    if (seen_string_rc_active()) s = seen_str_take(s);
     memcpy(slot, &s, sizeof(SeenString));
 }
 

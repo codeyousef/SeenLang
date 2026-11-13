@@ -62,6 +62,26 @@ static void region_field_counts(void) {
     seen_str_release(outside);
     assert(seen_memory_used_bytes() == baseline);
 }
+static void owned_copy_region_escape(void) {
+    int64_t baseline = seen_memory_used_bytes();
+    int before = destroyed;
+    void* region = seen_region_scope_enter(1024, 0);
+    TextValue* value = seen_value_alloc_owned(sizeof(*value), 64);
+    assert(!seen_region_owns(value) && ((uintptr_t)value % 64) == 0);
+    value->text = seen_int_to_string(192837465);
+    assert(seen_str_header(value->text) == 1);
+    seen_value_region_cleanup(value, text_fields);
+    seen_value_retain(value);
+    seen_region_scope_exit(region);
+    assert(destroyed == before && value->text.len == 9);
+    assert(memcmp(value->text.data, "192837465", 9) == 0);
+    assert(!seen_value_release(value));
+    assert(seen_value_release(value));
+    text_fields((int64_t)(intptr_t)value);
+    seen_value_free(value, sizeof(*value), 64);
+    assert(destroyed == before + 1);
+    assert(seen_memory_used_bytes() == baseline);
+}
 /* Mirrors generated ordinary __drop / __region_drop dispatch. Regional edges
  * must schedule rather than recurse, while an owned outer heap resource drops
  * normally. The repeated/cyclic edges exercise dedup after callbacks complete. */
@@ -251,6 +271,7 @@ int main(void) {
     inline_storage_alignment();
     check_value_globals();
     region_field_counts();
+    owned_copy_region_escape();
     regional_graph_cleanup();
     linked_string_counts();
     one(8, 8); one(24, 8); one(24, 16); one(32, 16); one(64, 32); one(128, 64);

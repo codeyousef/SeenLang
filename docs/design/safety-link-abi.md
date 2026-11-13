@@ -499,3 +499,22 @@ such pointers only probabilistically.
   cache-key lists in `main_compiler.seen` (`programRuntimeInputIdentity` and
   the hash chain near line 723); until then a change to those two files alone
   does not invalidate a cached runtime object.
+
+### Counted Copy storage and regions
+
+Generated immutable reference-counted class values use `seen_value_alloc_owned`:
+their allocation and owned String buffers have independent heap lifetimes.
+Implicit copies can therefore leave a lexical region without changing object
+identity or retaining an expired regional allocation. Region-owned unique
+objects and collection storage continue to use the region allocator and escape
+checks. Inline Copy Data has no allocation of its own; its reference-bearing
+fields follow the same counted lifetime rule.
+
+An owned String acquired from a view or an explicit regional C capability is
+copied to a counted heap buffer. Both acquiring a copy and transferring an
+existing temporary return the actual resulting String, so argument, field and
+return sinks preserve a replacement buffer identity. Static strings remain
+static. Native String collection slots retain/copy through that same rule.
+The low-level `seen_value_alloc` routed C capability and its regional sentinel
+protocol remain available internally; they do not confer escaping Copy storage
+on generated class instances.

@@ -170,6 +170,7 @@ int32_t seen_str_rc_mode_active(void);
 void seen_string_rc_enable(void);
 SeenString seen_str_own_view(SeenString s);
 SeenString seen_str_take(SeenString s);
+SeenString seen_str_transfer_owned(SeenString s);
 void seen_str_mark_view_buffer(char* data);
 
 // Fallible allocation and memory-budget ABI
@@ -433,6 +434,7 @@ void seen_arr_clear(SeenArray* arr);
 // forgets the tail; drop_range drops a tail in automatic-drop programs.
 // Reference-counted immutable value object payloads.
 void* seen_value_alloc(int64_t bytes, int64_t alignment);
+void* seen_value_alloc_owned(int64_t bytes, int64_t alignment);
 void seen_value_region_cleanup(void* payload, void (*destroy_fields)(int64_t));
 /* True: queued once in the owning region; false: caller destroys heap value. */
 bool seen_region_defer_drop(void* payload, void (*destroy_owned)(int64_t));

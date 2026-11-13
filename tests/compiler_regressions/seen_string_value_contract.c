@@ -21,6 +21,7 @@ int32_t seen_string_rc_mode = 1;
 
 void* seen_region_scope_enter(int64_t size, int64_t strategy);
 void seen_region_scope_exit(void* region);
+void* seen_region_scope_alloc(void* region, int64_t bytes, int64_t alignment);
 SeenString seen_float_to_string(double f);
 SeenString String_toUpperCase(SeenString s);
 SeenString String_reverse(SeenString s);
@@ -176,13 +177,42 @@ static void test_producers_return_owned_heap_strings(void) {
 
 static void test_region_strings_are_never_counted(void) {
     void* region = seen_region_scope_enter(0, 0);
-    SeenString inside = seen_string_clone_owned(text("region-owned"));
+    // Explicit regional C capability: retain/release remain physical no-ops.
+    char* block = seen_region_scope_alloc(region, 24, 8);
+    *(int64_t*)block = INT64_MIN + 1;
+    memcpy(block + 8, "region-owned", 13);
+    SeenString inside = {12, block + 8};
     CHECK(seen_str_header(inside) == INT64_MIN + 1);
     seen_str_retain(inside);
     seen_str_release(inside);
     seen_str_release(inside);
     CHECK(seen_str_header(inside) == INT64_MIN + 1);
     seen_region_scope_exit(region);
+}
+
+static void test_owned_copy_strings_outlive_region(void) {
+    int64_t base = seen_memory_used_bytes();
+    void* region = seen_region_scope_enter(0, 0);
+    SeenString owned = seen_string_clone_owned(text("heap-owned-copy"));
+    CHECK(seen_str_header(owned) == 1);
+    seen_str_retain(owned);
+    CHECK(seen_str_header(owned) == 2);
+    char* block = seen_region_scope_alloc(region, 24, 8);
+    *(int64_t*)block = INT64_MIN + 1;
+    memcpy(block + 8, "regional", 9);
+    SeenString regional = {8, block + 8};
+    SeenString promoted = seen_str_take(regional);
+    SeenString transferred = seen_str_transfer_owned(regional);
+    CHECK(promoted.data != regional.data && transferred.data != regional.data);
+    CHECK(seen_str_header(promoted) == 1 && seen_str_header(transferred) == 1);
+    seen_region_scope_exit(region);
+    CHECK(owned.len == 15 && memcmp(owned.data, "heap-owned-copy", 15) == 0);
+    CHECK(memcmp(promoted.data, "regional", 8) == 0);
+    CHECK(memcmp(transferred.data, "regional", 8) == 0);
+    CHECK(seen_str_header(owned) == 2);
+    seen_str_release(owned); seen_str_release(owned);
+    seen_str_release(promoted); seen_str_release(transferred);
+    CHECK(seen_memory_used_bytes() == base);
 }
 
 #define THREADS 8
@@ -248,6 +278,7 @@ int main(void) {
     test_returned_inputs_are_copies();
     test_producers_return_owned_heap_strings();
     test_region_strings_are_never_counted();
+    test_owned_copy_strings_outlive_region();
     test_cross_thread_copies();
     printf("PASS: string value runtime contract, rc mode (%d checks)\n",
         checks_run);
