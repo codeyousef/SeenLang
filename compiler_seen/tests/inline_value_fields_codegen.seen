@@ -1,5 +1,6 @@
 import typechecker.ownership_rules.{ownershipNullableHeaderTypeFor, ownershipNullableHeaderPayload}
 import codegen.ir_option_aggregate.{emitOptionIntoSomeImpl, emitOptionBorrowedHeaderSnapshotImpl, emitOptionBorrowedPayloadHeaderImpl}
+import codegen.ir_drop_glue.{dropBindClassDestructorFrames, dropClassDestructorUsesFlagFrame, dropClassDestructorPrivateSymbol, dropClassDestructorFlagPaths, dropBindExternalDestructorFrame, dropExternalDestructorReceiver, dropAppendObjectGlue}
 import codegen.ir_drop_glue.{dropBindInlineDestructorRows, dropInlineDestructorSymbol, dropAppendInlineOwnerGlue, dropBindOwnedInlineLayouts, emitDropSlotWithRegBox}
 import codegen.ir_stmt_decl.{buildForInPrivateSlotNameImpl, resolveForInPrivateSlotNameImpl}
 import codegen.ir_drop_glue.{dropRegisterDrainPrefix, dropDrainPrefixSlot, emitDropDrainedInlineSlot}
@@ -602,12 +603,12 @@ fun main() r: Int {
         futureGlue.contains("ptrtoint ptr %future.value to i64"),
         "Future scope cleanup destroys exactly its transferred frame owner")
     dropResetFunctionState()
-    let partialNames = ["UserMark", "UserPair"]
-    let partialLayouts = ["{ i64 }", "{ %UserMark, %UserMark }"]
-    let partialFields = ["Int", "UserMark|UserMark"]
-    let partialSizes = [8, 16]
-    let partialMethods = ["drop", ""]
-    let partialReturns = ["Void", ""]
+    let partialNames = ["UserMark", "UserPair", "FrameHolder"]
+    let partialLayouts = ["{ i64 }", "{ %UserMark, %UserMark }", "{ %UserPair, i64 }"]
+    let partialFields = ["Int", "UserMark|UserMark", "UserPair|FrameHolder"]
+    let partialSizes = [8, 16, 24]
+    let partialMethods = ["drop", "", "drop"]
+    let partialReturns = ["Void", "", "Void"]
     dropBindRegistry(partialNames, partialLayouts, partialFields, partialSizes,
         partialMethods, partialReturns, "UserMark|UserPair")
     dropBindValueLayouts("UserMark|UserPair", "")
@@ -655,6 +656,46 @@ fun main() r: Int {
     expectValueFields(dropInlineDestructorSymbol("UserMark") == "UserMark_drop",
         "nested scratch restores actual destructor symbols")
     dropBindOwnedInlineLayouts("UserMark|UserPair")
+    dropBindClassDestructorFrames("FrameHolder")
+    let framePaths = dropClassDestructorFlagPaths("FrameHolder")
+    expectValueFields(dropClassDestructorUsesFlagFrame("FrameHolder") and
+        dropClassDestructorPrivateSymbol("FrameHolder") == "FrameHolder__drop_body" and
+        framePaths.length() == 4 and framePaths[0] == "" and framePaths[1] == "0" and
+        framePaths[2] == "0/0" and framePaths[3] == "0/1",
+        "caller and private body share finite preorder paths without following heap chains")
+    dropEnterNestedFunction()
+    let frameBinding = StringBuilder.new()
+    let frameRegisters = [0]
+    dropBindExternalDestructorFrame(frameBinding, frameRegisters, "FrameHolder",
+        "%frame.this", "%caller.flags", 0)
+    expectValueFields(dropExternalDestructorReceiver("%frame.this") and
+        frameBinding.toString().contains("getelementptr i1, ptr %caller.flags, i64 3") and
+        not frameBinding.toString().contains("alloca") and
+        not frameBinding.toString().contains("store i1"),
+        "private body attaches caller flag addresses without resetting their values")
+    dropEnterNestedFunction()
+    expectValueFields(not dropExternalDestructorReceiver("%frame.this"),
+        "nested body must not borrow its enclosing destructor flag frame")
+    dropLeaveNestedFunction()
+    expectValueFields(dropExternalDestructorReceiver("%frame.this"),
+        "nested restoration recovers the enclosing destructor flag authority")
+    dropLeaveNestedFunction()
+    expectValueFields(not dropExternalDestructorReceiver("%frame.this"),
+        "leaving private body discards its caller frame receiver authority")
+    let framedGlue = StringBuilder.new()
+    let framedPending = Array<String>()
+    let framedFields = ["UserPair", "FrameHolder"]
+    dropAppendObjectGlue(framedGlue, "FrameHolder", 2, framedFields,
+        "FrameHolder_drop", framedPending, "", true)
+    let framedCode = framedGlue.toString()
+    expectValueFields(framedCode.contains("%drop.frame = alloca [4 x i1]") and
+        framedCode.indexOf("%drop.frame = alloca") < framedCode.indexOf("loop:") and
+        framedCode.contains("call void @\"FrameHolder__drop_body\"(ptr %p, ptr %drop.frame)") and
+        not framedCode.contains("call void @\"FrameHolder_drop\"") and
+        framedCode.contains("%cur = phi i64 [ %h, %entry ], [ %cv, %chaincontinue ]") and
+        framedCode.contains("load i1, ptr %drop.flag.2") and
+        framedCode.contains("load i1, ptr %drop.flag.3"),
+        "caller-owned flag scratch preserves iterative chains while dropping only live inline children")
     let completeMark = StringBuilder.new()
     let completePending = Array<String>()
     dropAppendInlineOwnerGlue(completeMark, "UserMark", completePending)

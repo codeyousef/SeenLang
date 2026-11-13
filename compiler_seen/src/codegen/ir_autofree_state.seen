@@ -38,7 +38,7 @@ import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
 import codegen.ir_codegen_metrics_state.{cseClear}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl}
 import codegen.ir_string_collect.{extractStructFieldTypesImpl}
-import codegen.ir_drop_glue.{dropBindInlineDestructorRows, dropBindInlineUserCleanupLayouts, dropRegisterTypedInlineTemp, dropTypedInlineTempSlotIndex, dropBindPlaceLiveFlag, dropHasPlaceFlags, dropFindPlaceFlag, dropSetPlaceLive, dropInlineValueType, dropInlinePlaceFieldTypes, dropDeclarePlaceLiveFlag, dropSetFieldsOnlyReceiver, dropFieldsOnlyReceiverSlot, dropGlueActive, dropConstructionCleanupDefinitionsFor, dropConstructionCleanupCallback, dropConstructionTempPending, dropAnyConstructionTempPending, dropClaimConstructionTemp, dropRegisterCleanupTemp, dropClassStorageIndexOfBase, dropSetCurrentResultBorrowed, dropCurrentResultBorrowed, dropValueLayoutsActive, dropActiveImmutableValueClass, dropBindValueLayouts, dropBindActiveValueLayouts, dropBindOwnedInlineLayouts, dropOwnedInlineType, dropRegisterOwnedHandleTemp, dropValueAliasGroupTemp, dropValueFieldsDefinitionsFor, dropValueFieldsSymbol, dropValueClassReleaseDefinitionsFor, dropValueGlobalSlotDefinitionsFor, dropSplitList, dropValueRegisterHandleTemp, dropValueClaimHandleTemp, dropValueGroupTempsSince, dropValueHasGroupTemp, dropValueClaimGroupTemp, dropCanonicalType, dropInsideUnsafe, dropInDestructor, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropGlueWasEmitted, dropGlueMarkEmitted, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropInlineReceiverSlot, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
+import codegen.ir_drop_glue.{dropBindClassDestructorFrames, dropClassDestructorUsesFlagFrame, dropClassDestructorPrivateSymbol, dropBindExternalDestructorFrame, dropExternalDestructorReceiver, dropExternalDestructorFieldsNow, dropBindInlineDestructorRows, dropBindInlineUserCleanupLayouts, dropRegisterTypedInlineTemp, dropTypedInlineTempSlotIndex, dropBindPlaceLiveFlag, dropHasPlaceFlags, dropFindPlaceFlag, dropSetPlaceLive, dropInlineValueType, dropInlinePlaceFieldTypes, dropDeclarePlaceLiveFlag, dropSetFieldsOnlyReceiver, dropFieldsOnlyReceiverSlot, dropGlueActive, dropConstructionCleanupDefinitionsFor, dropConstructionCleanupCallback, dropConstructionTempPending, dropAnyConstructionTempPending, dropClaimConstructionTemp, dropRegisterCleanupTemp, dropClassStorageIndexOfBase, dropSetCurrentResultBorrowed, dropCurrentResultBorrowed, dropValueLayoutsActive, dropActiveImmutableValueClass, dropBindValueLayouts, dropBindActiveValueLayouts, dropBindOwnedInlineLayouts, dropOwnedInlineType, dropRegisterOwnedHandleTemp, dropValueAliasGroupTemp, dropValueFieldsDefinitionsFor, dropValueFieldsSymbol, dropValueClassReleaseDefinitionsFor, dropValueGlobalSlotDefinitionsFor, dropSplitList, dropValueRegisterHandleTemp, dropValueClaimHandleTemp, dropValueGroupTempsSince, dropValueHasGroupTemp, dropValueClaimGroupTemp, dropCanonicalType, dropInsideUnsafe, dropInDestructor, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropGlueWasEmitted, dropGlueMarkEmitted, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropInlineReceiverSlot, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
 
 var g_dropExcludedCache: String = ""
 var g_dropExcludedCacheStamp: Int = -1
@@ -157,6 +157,60 @@ fun dropBindValueLayoutMetadataState() r: Void {
     }
     if dropGlueActive() { dropBindOwnedInlineLayouts(ownedInlineTypes) }
     else { dropBindOwnedInlineLayouts("") }
+    var frameTypes = ""
+    i = 0
+    while i < names.length() {
+        if dropGlueActive() and not isDataTypeState(names[i]) {
+            let direct = moduleReceiverMethodIdentityImpl(names[i], "drop")
+            let inherited = ("|" + getFeatureInheritanceChildNamesImpl() + "|" +
+                getFeatureInheritanceParentNamesImpl() + "|").contains("|" + names[i] + "|")
+            if not inherited and direct != "" and
+                genericAggregateRegistryImpl().isLifecycleDestructor(direct) {
+                let rows = getGlobalStructFieldTypesImpl()
+                if i < rows.length() {
+                    let fields = dropSplitList(rows[i], "|")
+                    var field = 0
+                    while field < fields.length() {
+                        if dropOwnedInlineType(fields[field]) and
+                            dropInlineUserCleanupType(fields[field]) {
+                            frameTypes = frameTypes + "|" + names[i]
+                            break
+                        }
+                        field = field + 1
+                    }
+                }
+            }
+        }
+        i = i + 1
+    }
+    dropBindClassDestructorFrames(frameTypes)
+}
+
+// The method emitter keeps its public callable ABI and source identity. Only
+// a validated private body receives this extra caller-owned flag frame.
+fun dropClassDestructorUsesFlagFrameState(className: String) r: Bool {
+    if not dropGlueActive() or isDataTypeState(className) { return false }
+    dropBindCurrentModuleState()
+    return dropClassDestructorUsesFlagFrame(className)
+}
+fun dropClassDestructorPrivateSymbolState(className: String) r: String {
+    return dropClassDestructorPrivateSymbol(className)
+}
+fun dropBindClassDestructorFrameState(output: StringBuilder,
+    className: String, frameReg: String, varNames: Array<String>,
+    varRegs: Array<String>, varTypes: Array<String>) r: Void {
+    if not dropClassDestructorUsesFlagFrameState(className) {
+        abort("error[E_VALUE_REFERENCE_TRACKING]: inactive private destructor frame")
+    }
+    let index = findActiveVariableIndexWithGlobalStateImpl(varNames, "this")
+    if index < 0 or index >= varRegs.length() or index >= varTypes.length() {
+        abort("error[E_VALUE_REFERENCE_TRACKING]: missing private destructor receiver")
+    }
+    let address = getNextRegFn(getFeatureRegBoxImpl())
+    output.append("  " + address + " = load ptr, ptr " + varRegs[index] + "\n")
+    dropBindExternalDestructorFrame(output, getFeatureRegBoxImpl(), className,
+        address, frameReg, index)
+    dropRegisterOwner("this", address, className, index)
 }
 
 // Physical ownership never proves Copy and never retains a borrowed member.
@@ -2109,6 +2163,10 @@ fun dropTryManualFreeReceiverState(ctx: CodegenLoweringContext,
         let entry = dropFindOwner(receiverName, idx)
         if entry >= 0 {
             if not canonicalDrop and dropTypeHasUserFree(dropOwnerType(entry)) { return 2 }
+            if dropExternalDestructorReceiver(dropOwnerReg(entry)) {
+                dropExternalDestructorFieldsNow(output, getFeatureRegBoxImpl())
+                return 1
+            }
             dropEnsureGlueState(dropOwnerType(entry))
             emitDropSlotWithRegBox(output, getFeatureRegBoxImpl(),
                 dropOwnerType(entry), dropOwnerReg(entry))
