@@ -11,7 +11,7 @@ import json.builder.{seen_string_clone_owned, seen_string_release_owned, seen_st
 var g_moduleFunctionCanonicalNames: Array<String> = Array<String>()
 var g_moduleFunctionNativeNames: Array<String> = Array<String>()
 // Exact source declaration -> registered physical class row. No AST aliases
-// are retained; only owned identity/name metadata lives for this module.
+// are retained; owned identity/name metadata spans one compilation registry.
 var g_modulePhysicalClassOwners: Array<String> = Array<String>()
 var g_modulePhysicalClassNames: Array<String> = Array<String>()
 
@@ -153,8 +153,8 @@ fun declaredModuleFreeFunctionSymbolImpl(fn: FunctionNode) r: String {
 fun prepareModuleFunctionIdentityImpl(ownerModule: String,
     nativeModuleIdentity: String) r: Void {
 
-    resetModulePhysicalClassIdentitiesImpl()
-
+    // Class layouts and their source identities span the declaration graph.
+    // Switching the module being emitted must preserve imported class rows.
     if g_moduleFunctionNamespace != "" {
         seen_string_release_owned(g_moduleFunctionNamespace)
     }
@@ -243,6 +243,15 @@ fun registerModulePhysicalClassIdentityImpl(canonical: String,
     if declaration < 0 { return }
     let kind = g_moduleFunctionBindingRegistry.kinds[declaration]
     if kind != "Class" and kind != "Struct" and kind != "Union" { return }
+    recordModulePhysicalClassIdentityImpl(canonical, physicalName)
+}
+
+// Ingress from an actual ClassNode during the whole-graph declaration pass.
+// Lexical bindings are installed only after that pass has collected every
+// module. Preserve its real owner/name pair without recovering a leaf later.
+fun recordModulePhysicalClassIdentityImpl(canonical: String,
+    physicalName: String) r: Void {
+    if canonical == "" or physicalName == "" { return }
     var i = 0
     while i < g_modulePhysicalClassOwners.length() {
         if g_modulePhysicalClassOwners[i] == canonical {
@@ -261,7 +270,7 @@ fun registerModulePhysicalClassIdentityImpl(canonical: String,
 }
 
 fun registerModulePhysicalClassImpl(className: String) r: Void {
-    registerModulePhysicalClassIdentityImpl(
+    recordModulePhysicalClassIdentityImpl(
         semanticCanonicalDeclaration(g_moduleFunctionOwner, className), className)
 }
 

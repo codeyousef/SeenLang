@@ -129,10 +129,14 @@ fun canonicalPhysicalClassRows() r: Void {
     let sizes = Array<Int>()
     let methods = Array<String>()
     let returns = Array<String>()
+    // Match the real driver: declaration scans precede lexical binding
+    // installation, and emission switches to the importing module afterward.
+    resetModuleFunctionIdentitiesImpl()
     prepareModuleFunctionIdentityImpl("first", "project/first.seen")
-    installModuleFreeFunctionBindingsImpl(registry)
     preRegisterClassTypesImpl(parsed.program, names, layouts, fields, types,
         llvmTypes, sizes, methods, returns)
+    prepareModuleFunctionIdentityImpl("consumer", "project/consumer.seen")
+    installModuleFreeFunctionBindingsImpl(registry)
     requireModuleIdentity(names.length() == 1)
     layouts[0] = "{ ptr, ptr }"
     fields[0] = "tensorNames,paths"
@@ -148,7 +152,8 @@ fun canonicalPhysicalClassRows() r: Void {
         names, layouts, fields) == "{ ptr, ptr }|1")
     requireModuleIdentity(findStructReg("second::Shard", names) < 0)
     // Same table length and row spelling must not reuse the old canonical
-    // owner's cached row after module reset.
+    // owner's cached row after a complete compilation-registry reset.
+    resetModuleFunctionIdentitiesImpl()
     prepareModuleFunctionIdentityImpl("second", "project/second.seen")
     installModuleFreeFunctionBindingsImpl(registry)
     preRegisterClassTypesImpl(second.program, names, layouts, fields, types,
@@ -161,6 +166,7 @@ fun canonicalPhysicalClassRows() r: Void {
         findStructReg("first::Shard", names) < 0)
     // Header ingress can supply a real owner and a different registered
     // physical spelling, without recovering either from the other's leaf.
+    resetModuleFunctionIdentitiesImpl()
     prepareModuleFunctionIdentityImpl("root", "project/root.seen")
     installModuleFreeFunctionBindingsImpl(registry)
     registerModulePhysicalClassIdentityImpl("first::Shard", "ImportedShard")
