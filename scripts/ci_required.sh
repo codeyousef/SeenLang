@@ -208,6 +208,7 @@ bash -n \
     tests/misc_root_tests/seen_result_string_unwrap_contract.sh \
     tests/misc_root_tests/seen_result_payload_pool_live_contract.sh \
     tests/misc_root_tests/seen_runtime_cstring_accounting.sh \
+    tests/misc_root_tests/seen_args_ownership.sh \
     tests/misc_root_tests/seen_safety_borrow_contract.sh \
     tests/misc_root_tests/seen_safety_inference_contract.sh \
     tests/misc_root_tests/seen_safety_syntax_contract.sh \
