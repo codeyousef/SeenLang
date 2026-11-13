@@ -29,6 +29,29 @@ fun emitVecMethodImpl(output: StringBuilder, regBox: Array<Int>,
 
 // --- Map method helpers ---
 
+// Repack native word slots only when the selected scalar Array has a
+// narrower representation. Strings already use retained 16-byte elements.
+fun mapSnapshotArrayImpl(output: StringBuilder, regBox: Array<Int>,
+    array: String, receiverType: String, values: Bool) r: String {
+    let arguments = dropGenericArguments(receiverType)
+    if arguments.length() != 2 { return array }
+    var element: String = arguments[0]
+    if values { element = arguments[1] }
+    let llvm = mapTypeState(element)
+    var width = 8
+    var floating = 0
+    if llvm == "i8" { width = 1 }
+    else if llvm == "i16" { width = 2 }
+    else if llvm == "i32" { width = 4 }
+    else if llvm == "float" { width = 4; floating = 1 }
+    if width == 8 { return array }
+    let converted = getNextRegFn(regBox)
+    output.append("  " + converted + " = call ptr @seen_arr_repack_words(ptr " +
+        array + ", i64 " + width.toString() + ", i32 " + floating.toString() + ")\n")
+    return converted
+}
+
+
 // 4-way suffix for BTreeMap/HashMap based on key/value string types
 fun mapSuffix4Way(hasStrKey: Bool, hasStrVal: Bool) r: String {
     if hasStrKey {
@@ -69,7 +92,7 @@ mapPtrReg must already be a ptr (inttoptr done by caller)
 arg0/arg1 are pre-generated argument registers ("0" if unused)
 For size/len and isEmpty: uses runtime calls for str variants, GEP for int/int
 ///
-fun emitBTreeMapMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName: String, mapPtrReg: String, arg0: String, arg1: String, hasStrKey: Bool, hasStrVal: Bool) r: String {
+fun emitBTreeMapMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName: String, mapPtrReg: String, arg0: String, arg1: String, hasStrKey: Bool, hasStrVal: Bool, receiverType: String, arg0LlvmType: String, arg1LlvmType: String) r: String {
     let suffix = mapSuffix4Way(hasStrKey, hasStrVal)
     let keyType = mapKeyType(hasStrKey)
     let valType = mapValType(hasStrVal)
@@ -209,8 +232,9 @@ fun emitBTreeMapMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName
     if methodName == "keys" {
         let rawReg = getNextRegFn(regBox)
         output.append("  " + rawReg + " = call ptr @BTreeMap_keys" + suffix + "(ptr " + mapPtrReg + ")\n")
+        let snapshot = mapSnapshotArrayImpl(output, regBox, rawReg, receiverType, false)
         let resultReg = getNextRegFn(regBox)
-        output.append("  " + resultReg + " = ptrtoint ptr " + rawReg + " to i64\n")
+        output.append("  " + resultReg + " = ptrtoint ptr " + snapshot + " to i64\n")
         return resultReg
     }
 
@@ -259,8 +283,9 @@ fun emitBTreeMapMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName
     if methodName == "values" {
         let rawReg = getNextRegFn(regBox)
         output.append("  " + rawReg + " = call ptr @BTreeMap_values" + suffix + "(ptr " + mapPtrReg + ")\n")
+        let snapshot = mapSnapshotArrayImpl(output, regBox, rawReg, receiverType, true)
         let resultReg = getNextRegFn(regBox)
-        output.append("  " + resultReg + " = ptrtoint ptr " + rawReg + " to i64\n")
+        output.append("  " + resultReg + " = ptrtoint ptr " + snapshot + " to i64\n")
         return resultReg
     }
 
@@ -271,7 +296,7 @@ fun emitBTreeMapMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName
 Emit LLVM IR for HashMap method calls
 mapPtrReg must already be a ptr (inttoptr done by caller)
 ///
-fun emitHashMapMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName: String, mapPtrReg: String, arg0: String, arg1: String, hasStrKey: Bool, hasStrVal: Bool) r: String {
+fun emitHashMapMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName: String, mapPtrReg: String, arg0: String, arg1: String, hasStrKey: Bool, hasStrVal: Bool, receiverType: String, arg0LlvmType: String, arg1LlvmType: String) r: String {
     let suffix = mapSuffix4Way(hasStrKey, hasStrVal)
     let keyType = mapKeyType(hasStrKey)
     let valType = mapValType(hasStrVal)
@@ -399,8 +424,9 @@ fun emitHashMapMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName:
     if methodName == "keys" {
         let rawReg = getNextRegFn(regBox)
         output.append("  " + rawReg + " = call ptr @HashMap_keys" + suffix + "(ptr " + mapPtrReg + ")\n")
+        let snapshot = mapSnapshotArrayImpl(output, regBox, rawReg, receiverType, false)
         let resultReg = getNextRegFn(regBox)
-        output.append("  " + resultReg + " = ptrtoint ptr " + rawReg + " to i64\n")
+        output.append("  " + resultReg + " = ptrtoint ptr " + snapshot + " to i64\n")
         return resultReg
     }
 
@@ -449,8 +475,9 @@ fun emitHashMapMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName:
     if methodName == "values" {
         let rawReg = getNextRegFn(regBox)
         output.append("  " + rawReg + " = call ptr @HashMap_values" + suffix + "(ptr " + mapPtrReg + ")\n")
+        let snapshot = mapSnapshotArrayImpl(output, regBox, rawReg, receiverType, true)
         let resultReg = getNextRegFn(regBox)
-        output.append("  " + resultReg + " = ptrtoint ptr " + rawReg + " to i64\n")
+        output.append("  " + resultReg + " = ptrtoint ptr " + snapshot + " to i64\n")
         return resultReg
     }
 
@@ -656,16 +683,18 @@ fun emitMapMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName: Str
     if methodName == "keys" {
         let rawReg = getNextRegFn(regBox)
         output.append("  " + rawReg + " = call ptr @HashMap_keys" + suffix + "(ptr " + mapPtrReg + ")\n")
+        let snapshot = mapSnapshotArrayImpl(output, regBox, rawReg, receiverType, false)
         let resultReg = getNextRegFn(regBox)
-        output.append("  " + resultReg + " = ptrtoint ptr " + rawReg + " to i64\n")
+        output.append("  " + resultReg + " = ptrtoint ptr " + snapshot + " to i64\n")
         return resultReg
     }
 
     if methodName == "values" {
         let rawReg = getNextRegFn(regBox)
         output.append("  " + rawReg + " = call ptr @HashMap_values" + suffix + "(ptr " + mapPtrReg + ")\n")
+        let snapshot = mapSnapshotArrayImpl(output, regBox, rawReg, receiverType, true)
         let resultReg = getNextRegFn(regBox)
-        output.append("  " + resultReg + " = ptrtoint ptr " + rawReg + " to i64\n")
+        output.append("  " + resultReg + " = ptrtoint ptr " + snapshot + " to i64\n")
         return resultReg
     }
 

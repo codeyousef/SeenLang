@@ -64,8 +64,39 @@ TEST_SNAPSHOTS(BTreeMap, _str, SeenString, int64_t, str, i64)
 TEST_SNAPSHOTS(BTreeMap, _str_str, SeenString, SeenString, str, str)
 TEST_SNAPSHOTS(BTreeMap, _int_str, int64_t, SeenString, i64, str)
 
+static void test_narrow_snapshots(void) {
+    int64_t baseline = seen_memory_used_bytes();
+    const int64_t widths[] = {1, 2, 4};
+    for (int n = 0; n < 3; n++) {
+        SeenArray* words = seen_arr_new_with_size_ptr(8);
+        for (int64_t i = 0; i < 24; i++) seen_arr_push_i64(words, 0x102030400LL + i);
+        SeenArray* narrow = seen_arr_repack_words(words, widths[n], 0);
+        assert(narrow->len == 24 && narrow->element_size == widths[n]);
+        for (int64_t i = 0; i < 24; i++) {
+            uint64_t actual = 0;
+            if (n == 0) actual = ((uint8_t*)narrow->data)[i];
+            else if (n == 1) actual = ((uint16_t*)narrow->data)[i];
+            else actual = ((uint32_t*)narrow->data)[i];
+            uint64_t mask = (1ULL << (widths[n] * 8)) - 1;
+            assert(actual == ((0x102030400ULL + (uint64_t)i) & mask));
+        }
+        seen_arr_free(narrow);
+    }
+    SeenArray* words = seen_arr_new_with_size_ptr(8);
+    for (int64_t i = 0; i < 24; i++) {
+        double number = (double)i + 0.125; int64_t word;
+        memcpy(&word, &number, 8); seen_arr_push_i64(words, word);
+    }
+    SeenArray* floats = seen_arr_repack_words(words, 4, 1);
+    assert(floats->len == 24 && floats->element_size == sizeof(float));
+    for (int64_t i = 0; i < 24; i++) assert(((float*)floats->data)[i] == (float)i + 0.125f);
+    seen_arr_free(floats);
+    assert(seen_memory_used_bytes() == baseline);
+}
+
 int main(void) {
     seen_string_rc_enable();
+    test_narrow_snapshots();
     test_HashMap(); test_HashMap_str(); test_HashMap_str_str(); test_HashMap_int_str();
     test_BTreeMap(); test_BTreeMap_str(); test_BTreeMap_str_str(); test_BTreeMap_int_str();
     puts("PASS: native map snapshot Array ABI, String retention and cleanup");

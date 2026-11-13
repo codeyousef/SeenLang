@@ -41,6 +41,7 @@ typedef struct {
 } SeenArray;
 
 /* Native map snapshots use the Array descriptor ABI, not Vec storage. */
+SeenArray* seen_arr_repack_words(SeenArray* source, int64_t width, int32_t floating);
 SeenArray* HashMap_keys(void* map);
 SeenArray* HashMap_values(void* map);
 SeenArray* HashMap_keys_str(void* map);

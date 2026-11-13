@@ -619,6 +619,7 @@ COMPILER="$REAL_COMPILER" \
 bash "$REPO_ROOT/tests/misc_root_tests/seen_native_map_fallibility.sh"
 bash "$REPO_ROOT/tests/misc_root_tests/seen_native_array_relocation.sh"
 bash "$REPO_ROOT/tests/misc_root_tests/seen_native_map_snapshots.sh"
+bash "$REPO_ROOT/tests/misc_root_tests/seen_map_snapshot_layout.sh"
 bash "$REPO_ROOT/tests/misc_root_tests/seen_native_value_objects.sh"
 COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_native_map_codegen_contract.sh"
 COMPILER="$REAL_COMPILER" \

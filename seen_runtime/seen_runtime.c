@@ -4145,6 +4145,35 @@ void seen_arr_push_str(SeenArray* arr, SeenString s) {
     ((SeenString*)arr->data)[arr->len++] = s;
 }
 
+// Native maps store non-String scalars in words. Snapshot consumers use
+// the actual Array element width; Float32 words contain erased doubles.
+SeenArray* seen_arr_repack_words(SeenArray* source, int64_t width, int32_t floating) {
+    if (!source || source->element_size != (int64_t)sizeof(uint64_t) ||
+        (width != 1 && width != 2 && width != 4 && width != 8) ||
+        (floating != 0 && (floating != 1 || width != 4))) {
+        fprintf(stderr, "invalid native map snapshot scalar layout\n");
+        abort();
+    }
+    if (width == 8) return source;
+    SeenArray* result = seen_arr_new_with_size_ptr(width);
+    for (int64_t i = 0; i < source->len; i++) {
+        uint64_t word = ((uint64_t*)source->data)[i];
+        if (floating) {
+            double wide; memcpy(&wide, &word, sizeof(wide));
+            float narrow = (float)wide;
+            seen_arr_push_ptr(result, &narrow);
+        } else if (width == 1) {
+            uint8_t value = (uint8_t)word; seen_arr_push_ptr(result, &value);
+        } else if (width == 2) {
+            uint16_t value = (uint16_t)word; seen_arr_push_ptr(result, &value);
+        } else {
+            uint32_t value = (uint32_t)word; seen_arr_push_ptr(result, &value);
+        }
+    }
+    seen_arr_free(source);
+    return result;
+}
+
 // Push i64 by value (not pointer) - for Array<Int>
 void seen_arr_push_i64(SeenArray* arr, int64_t val) {
     if (arr->element_size < (int64_t)sizeof(int64_t)) {

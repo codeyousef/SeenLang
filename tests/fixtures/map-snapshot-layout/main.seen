@@ -1,0 +1,33 @@
+extern "C" fun seen_memory_used_bytes() r: Int
+fun usedBytes() r: Int { unsafe { return seen_memory_used_bytes() } }
+fun scalarSnapshots() r: Void {
+    let map = Map<Int8,Float32>()
+    let first: Int8 = -7
+    let second: Int8 = 9
+    let a: Float32 = 1.25
+    let b: Float32 = -2.5
+    map.put(first, a); map.put(second, b)
+    let keys = map.keys()
+    let values = map.values()
+    map.free()
+    if keys.length() != 2 or values.length() != 2 { abort("snapshot length") }
+    if keys[0] + keys[1] != 2 { abort("snapshot narrow keys") }
+    if values[0] + values[1] != -1.25 { abort("snapshot Float32 values") }
+}
+fun stringSnapshots() r: Void {
+    let map = Map<String,String>()
+    map.put("key-" + (17).toString(), "value-" + (29).toString())
+    let keys = map.keys()
+    let values = map.values()
+    map.free()
+    if keys[0] != "key-17" or values[0] != "value-29" { abort("snapshot String lifetime") }
+}
+fun main() r: Int {
+    scalarSnapshots(); stringSnapshots()
+    let baseline = usedBytes()
+    var i = 0
+    while i < 50 { scalarSnapshots(); stringSnapshots(); i = i + 1 }
+    if usedBytes() != baseline { abort("snapshot allocation imbalance") }
+    println("PASS: native map snapshots preserve element layout and ownership")
+    return 0
+}
