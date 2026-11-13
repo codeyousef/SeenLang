@@ -775,6 +775,24 @@ fun genericAggregateTypedResultNameImpl(spelling: String,
     return g_genericAggregateDemands[index].name
 }
 
+// Inferred locals can still carry a closed source Result spelling after
+// their Ok/Err producer was specialized. Resolve them through the same
+// prepared descriptor as explicit types; never invent a new demand here.
+fun genericAggregateLoweredResultTypeImpl(spelling: String,
+    moduleName: String) r: String {
+    // Scalar expression inference is hot. Closed source generic spellings
+    // have arguments; an already-lowered symbol needs no normalization.
+    if not spelling.contains("<") { return spelling }
+    let concrete = genericAggregateTypedResultNameImpl(spelling, moduleName)
+    if concrete == "" { return spelling }
+    let reference = parseTypeRef(spelling, 0, 0, "")
+    if not reference.valid { return spelling }
+    reference.base = concrete
+    reference.identityBase = ""
+    reference.arguments = Array<TypeRef>()
+    return reference.canonicalIdentity()
+}
+
 fun genericAggregateTypedResultSourceImpl(spelling: String,
     moduleName: String) r: String {
     let index = genericAggregateTypedResultDemandIndexImpl(spelling, moduleName)

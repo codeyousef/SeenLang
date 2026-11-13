@@ -1,6 +1,8 @@
-import parser.real_parser.{FunctionNode, AnnotationNode, ItemNode, ParamNode, ProgramNode}
+import codegen.ir_method_finalize.{resolveMethodCallInstanceTypeNameImpl}
+import codegen.ir_expr_type_driver.{inferExpressionTypeState}
+import parser.real_parser.{ParserExpressionNode, FunctionNode, AnnotationNode, ItemNode, ParamNode, ProgramNode}
 import bootstrap.frontend.{run_frontend_declarations, run_frontend, FrontendResult}
-import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, newGenericAggregateDemandImpl, genericAggregateDemandAtImpl, genericAggregateDemandsImpl, registerGenericAggregateDeclarationImpl, genericAggregateClassParameterNameImpl, recordGenericFunctionItemDemandImpl, genericAggregateRegistryImpl, setGenericAggregateTrustedStdlibRootImpl, rewriteGenericAggregateSpellingImpl, genericAggregateTypedResultNameImpl, genericAggregateTypedResultSourceImpl, genericAggregateTypedResultArgumentImpl, discoverTypedResultPropagationImpl, genericAggregateIsTrustedResultImpl, configureGenericAggregateReparseImpl, recordGenericAggregateFunctionBodyImpl, recordGenericAggregateFunctionUseImpl, genericAggregateResolveTypeImpl, substituteGenericAggregateSpellingImpl}
+import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, newGenericAggregateDemandImpl, genericAggregateDemandAtImpl, genericAggregateDemandsImpl, registerGenericAggregateDeclarationImpl, genericAggregateClassParameterNameImpl, recordGenericFunctionItemDemandImpl, genericAggregateRegistryImpl, setGenericAggregateTrustedStdlibRootImpl, rewriteGenericAggregateSpellingImpl, genericAggregateTypedResultNameImpl, genericAggregateLoweredResultTypeImpl, genericAggregateTypedResultSourceImpl, genericAggregateTypedResultArgumentImpl, discoverTypedResultPropagationImpl, genericAggregateIsTrustedResultImpl, configureGenericAggregateReparseImpl, recordGenericAggregateFunctionBodyImpl, recordGenericAggregateFunctionUseImpl, genericAggregateResolveTypeImpl, substituteGenericAggregateSpellingImpl}
 import typechecker.local_types.{resolveLocalTypes, rewriteLocalFunctionItems, LocalTypeEnv, localFieldType, localThisType, localStripNullable}
 import codegen.ir_generic_aggregate_layout.{snapshotGenericAggregateLayoutImpl, materializeGenericAggregateLayoutImpl}
 import codegen.ir_generic_aggregate_function_body.{validateGenericAggregateFunctionUsesImpl}
@@ -153,6 +155,38 @@ fun typedResultDemandIdentity() r: Bool {
     if name == "" or genericAggregateTypedResultSourceImpl(name, "probe") != source or
         genericAggregateTypedResultArgumentImpl(name, "probe", 0) != "probe::Payload" or
         genericAggregateTypedResultArgumentImpl(name, "probe", 1) != "Int" { return false }
+    if genericAggregateLoweredResultTypeImpl(source, "probe") != name or
+        genericAggregateLoweredResultTypeImpl(source + "?", "probe") != name + "?" or
+        genericAggregateLoweredResultTypeImpl("own:" + source, "probe") != "own:" + name or
+        genericAggregateLoweredResultTypeImpl("Result<Payload,Int>", "probe") != "Result<Payload,Int>" or
+        genericAggregateLoweredResultTypeImpl("Result<Int,Int>", "seen_std.src.core.result") != "Result<Int,Int>" {
+        return false
+    }
+    prepareModuleFunctionIdentityImpl("probe", "probe")
+    let inferredProducer = ParserExpressionNode.new()
+    inferredProducer.kind = "__seen_reg"
+    inferredProducer.literalType = source
+    let localNames = ["inferredResult"]
+    let localTypes = [source]
+    let constants = Array<String>()
+    if inferExpressionTypeState(inferredProducer, localNames, localTypes, constants) != name {
+        return false
+    }
+    let inferredReceiver = ParserExpressionNode.new()
+    inferredReceiver.kind = "VarExpr"
+    inferredReceiver.variableName = "inferredResult"
+    if inferExpressionTypeState(inferredReceiver, localNames, localTypes, constants) != name {
+        return false
+    }
+    let method = ParserExpressionNode.new()
+    method.kind = "MethodCall"
+    method.literalValue = "inferredResult"
+    method.callee = "unwrap"
+    if resolveMethodCallInstanceTypeNameImpl(method, "unwrap", source, "") != name or
+        resolveMethodCallInstanceTypeNameImpl(method, "unwrap", "Result<Payload,Int>", "") != "Result" or
+        resolveMethodCallInstanceTypeNameImpl(method, "unwrap", "Result<Int,Int>", "") != "Result" {
+        return false
+    }
     rewriteGenericAggregateSpellingImpl("Result<Payload,Int>", "probe", true)
     if genericAggregateTypedResultNameImpl("Result<Payload,Int>", "probe") != "" { return false }
     if genericAggregateTypedResultArgumentImpl(name, "probe", 2) != "" { return false }
