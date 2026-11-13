@@ -1,10 +1,16 @@
+import bootstrap.frontend.{run_frontend_declarations}
+import typechecker.lexical_semantic.{collectLexicalSemanticModule}
+import codegen.ir_decl_registry.{preRegisterClassTypesImpl}
+import codegen.type_registry_core.{findStructReg}
+import codegen.ir_seen_field_type_lookup.{getSeenFieldTypeImpl}
+import codegen.ir_field_layout.{resolveFieldAccessLayoutImpl}
 import lexer.lexer.{newSeenLexerCompat}
 import parser.real_parser.{newRealParserCompat, ProgramNode}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticNormalizeModuleIdentity}
 import codegen.ir_module_function_identity.{resetModuleFunctionIdentitiesImpl,
     prepareModuleFunctionIdentityImpl, registerModuleFreeFunctionDeclarationImpl,
     installModuleFreeFunctionBindingsImpl, resolveModuleFreeFunctionSymbolImpl,
-    moduleOwnedGeneratedFunctionSymbolImpl}
+    moduleOwnedGeneratedFunctionSymbolImpl, registerModulePhysicalClassIdentityImpl, modulePhysicalClassRowImpl}
 import codegen.ir_method_receiver.{getDeclaredFunctionNameImpl}
 
 fun requireModuleIdentity(value: Bool) r: Void {
@@ -23,6 +29,62 @@ fun registerIdentityFixture(program: ProgramNode, owner: String,
             "Function", owner + "::" + fn.name + "#fn", "fixture.seen", 1, 1))
         i = i + 1
     }
+}
+
+fun canonicalPhysicalClassRows() r: Void {
+    let source = "class Shard { var tensorNames: Array<String>; var paths: Array<String> }"
+    let parsed = run_frontend_declarations(source, "physical-class.seen", "en")
+    requireModuleIdentity(parsed.success)
+    let registry = SemanticDeclarationRegistry.new()
+    let declarations = collectLexicalSemanticModule(parsed.program,
+        "first", "physical-class.seen", registry)
+    requireModuleIdentity(declarations.diagnostics.length() == 0)
+    let second = run_frontend_declarations(source, "second-class.seen", "en")
+    let secondDeclarations = collectLexicalSemanticModule(second.program,
+        "second", "second-class.seen", registry)
+    requireModuleIdentity(secondDeclarations.diagnostics.length() == 0)
+    let names = Array<String>()
+    let layouts = Array<String>()
+    let fields = Array<String>()
+    let types = Array<String>()
+    let llvmTypes = Array<String>()
+    let sizes = Array<Int>()
+    let methods = Array<String>()
+    let returns = Array<String>()
+    prepareModuleFunctionIdentityImpl("first", "project/first.seen")
+    installModuleFreeFunctionBindingsImpl(registry)
+    preRegisterClassTypesImpl(parsed.program, names, layouts, fields, types,
+        llvmTypes, sizes, methods, returns)
+    requireModuleIdentity(names.length() == 1)
+    layouts[0] = "{ ptr, ptr }"
+    fields[0] = "tensorNames,paths"
+    types[0] = "Array<String>|Array<String>"
+    requireModuleIdentity(modulePhysicalClassRowImpl("first::Shard", names) == 0)
+    requireModuleIdentity(findStructReg("first::Shard", names) == 0)
+    requireModuleIdentity(getSeenFieldTypeImpl("first::Shard", "tensorNames",
+        names, fields, types) == "Array<String>")
+    requireModuleIdentity(resolveFieldAccessLayoutImpl("first::Shard", "paths",
+        names, layouts, fields) == "{ ptr, ptr }|1")
+    requireModuleIdentity(findStructReg("second::Shard", names) < 0)
+    // Same table length and row spelling must not reuse the old canonical
+    // owner's cached row after module reset.
+    prepareModuleFunctionIdentityImpl("second", "project/second.seen")
+    installModuleFreeFunctionBindingsImpl(registry)
+    preRegisterClassTypesImpl(second.program, names, layouts, fields, types,
+        llvmTypes, sizes, methods, returns)
+    requireModuleIdentity(findStructReg("second::Shard", names) == 0 and
+        findStructReg("first::Shard", names) < 0)
+    registerModulePhysicalClassIdentityImpl("first::Shard", "Shard")
+    requireModuleIdentity(modulePhysicalClassRowImpl("first::Shard", names) < 0 and
+        modulePhysicalClassRowImpl("second::Shard", names) < 0 and
+        findStructReg("first::Shard", names) < 0)
+    // Header ingress can supply a real owner and a different registered
+    // physical spelling, without recovering either from the other's leaf.
+    prepareModuleFunctionIdentityImpl("root", "project/root.seen")
+    installModuleFreeFunctionBindingsImpl(registry)
+    registerModulePhysicalClassIdentityImpl("first::Shard", "ImportedShard")
+    requireModuleIdentity(findStructReg("first::Shard", ["ImportedShard"]) == 0 and
+        findStructReg("second::Shard", ["ImportedShard"]) < 0)
 }
 
 fun main() r: Int {
@@ -67,6 +129,7 @@ fun main() r: Int {
     requireModuleIdentity(getDeclaredFunctionNameImpl(program.items[0].function, structs) == "answer")
     requireModuleIdentity(moduleOwnedGeneratedFunctionSymbolImpl("__seen_closure_0") == "__seen_closure_0")
     requireModuleIdentity(program.items[0].function.name == "answer")
+    canonicalPhysicalClassRows()
     resetModuleFunctionIdentitiesImpl()
     requireModuleIdentity(resolveModuleFreeFunctionSymbolImpl("firstAnswer") == "firstAnswer")
     println("PASS: hosted native symbols follow lexical module ownership and preserve explicit ABI")

@@ -10,6 +10,24 @@ import json.builder.{seen_string_clone_owned, seen_string_release_owned, seen_st
 
 var g_moduleFunctionCanonicalNames: Array<String> = Array<String>()
 var g_moduleFunctionNativeNames: Array<String> = Array<String>()
+// Exact source declaration -> registered physical class row. No AST aliases
+// are retained; only owned identity/name metadata lives for this module.
+var g_modulePhysicalClassOwners: Array<String> = Array<String>()
+var g_modulePhysicalClassNames: Array<String> = Array<String>()
+
+fun resetModulePhysicalClassIdentitiesImpl() r: Void {
+    var i = 0
+    while i < g_modulePhysicalClassOwners.length() {
+        seen_string_release_owned(g_modulePhysicalClassOwners[i])
+        seen_string_release_owned(g_modulePhysicalClassNames[i])
+        i = i + 1
+    }
+    g_modulePhysicalClassOwners.free()
+    g_modulePhysicalClassNames.free()
+    g_modulePhysicalClassOwners = Array<String>()
+    g_modulePhysicalClassNames = Array<String>()
+}
+
 var g_moduleFunctionNamespace: String = ""
 var g_moduleFunctionOwner: String = ""
 var g_moduleFunctionBindingsActive = 0
@@ -18,6 +36,7 @@ var g_moduleSafetyLabel: String = ""
 var g_moduleFunctionBindingRegistry: SemanticDeclarationRegistry = SemanticDeclarationRegistry.new()
 
 fun resetModuleFunctionIdentitiesImpl() r: Void {
+    resetModulePhysicalClassIdentitiesImpl()
     var i = 0
     while i < g_moduleFunctionCanonicalNames.length() {
         seen_string_release_owned(g_moduleFunctionCanonicalNames[i])
@@ -134,6 +153,8 @@ fun declaredModuleFreeFunctionSymbolImpl(fn: FunctionNode) r: String {
 fun prepareModuleFunctionIdentityImpl(ownerModule: String,
     nativeModuleIdentity: String) r: Void {
 
+    resetModulePhysicalClassIdentitiesImpl()
+
     if g_moduleFunctionNamespace != "" {
         seen_string_release_owned(g_moduleFunctionNamespace)
     }
@@ -211,6 +232,62 @@ fun moduleSourceDeclarationOwnerImpl(name: String) r: String {
         g_moduleFunctionOwner, name)
     if index < 0 { return "" }
     return g_moduleFunctionBindingRegistry.canonicalNames[index]
+}
+
+// Called from actual class registration, with its source owner rather than
+// a leaf reconstructed from a canonical receiver spelling.
+fun registerModulePhysicalClassIdentityImpl(canonical: String,
+    physicalName: String) r: Void {
+    if g_moduleFunctionBindingsActive == 0 or physicalName == "" { return }
+    let declaration = g_moduleFunctionBindingRegistry.findCanonical(canonical)
+    if declaration < 0 { return }
+    let kind = g_moduleFunctionBindingRegistry.kinds[declaration]
+    if kind != "Class" and kind != "Struct" and kind != "Union" { return }
+    var i = 0
+    while i < g_modulePhysicalClassOwners.length() {
+        if g_modulePhysicalClassOwners[i] == canonical {
+            if g_modulePhysicalClassNames[i] != physicalName {
+                abort("error[E_TYPE_LAYOUT_IDENTITY]: one declaration has conflicting physical class rows")
+            }
+            return
+        }
+        i = i + 1
+    }
+    if g_modulePhysicalClassOwners.length() >= 4096 {
+        abort("error[E_TYPE_LAYOUT_IDENTITY]: physical class binding limit exceeded")
+    }
+    g_modulePhysicalClassOwners.push(seen_string_clone_owned(canonical))
+    g_modulePhysicalClassNames.push(seen_string_clone_owned(physicalName))
+}
+
+fun registerModulePhysicalClassImpl(className: String) r: Void {
+    registerModulePhysicalClassIdentityImpl(
+        semanticCanonicalDeclaration(g_moduleFunctionOwner, className), className)
+}
+
+fun modulePhysicalClassRowImpl(canonical: String,
+    structNames: Array<String>) r: Int {
+    if g_moduleFunctionBindingsActive == 0 { return -1 }
+    var found = -1
+    var i = 0
+    while i < g_modulePhysicalClassOwners.length() {
+        if g_modulePhysicalClassOwners[i] == canonical { found = i }
+        i = i + 1
+    }
+    if found < 0 { return -1 }
+    i = 0
+    while i < g_modulePhysicalClassOwners.length() {
+        if i != found and g_modulePhysicalClassNames[i] == g_modulePhysicalClassNames[found] {
+            return -1
+        }
+        i = i + 1
+    }
+    i = structNames.length() - 1
+    while i >= 0 {
+        if structNames[i] == g_modulePhysicalClassNames[found] { return i }
+        i = i - 1
+    }
+    return -1
 }
 
 // Shared by layout, allocation and destruction. The complete graph includes
