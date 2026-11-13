@@ -8527,8 +8527,10 @@ fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
     // unmigrated list fall back to today's trust (their written words, or
     // the name-based guesses for library collections).
     let largeGraph = modulePaths.length() > 48
-    var isolate = largeGraph and
-        (g_noFork == 0 or noForkSerialIsolationEnabled(modulePaths))
+    // Serial frontend isolation also applies to compiler-source graphs.
+    // With --no-fork, workers run one at a time; retaining every full AST
+    // in the parent otherwise exceeds the bounded compiler-check budget.
+    var isolate = largeGraph
     var summaryDir = ""
     if isolate {
         summaryDir = compilerArtifactPath("convention-summaries")
@@ -8703,8 +8705,7 @@ fun validateLexicalSemanticModulePaths(modulePaths: Array<String>,
     // Isolate one read-only semantic check at a time: fork preserves the
     // complete declaration registry through copy-on-write, waitPid keeps the
     // worker count bounded, and process exit releases the module AST.
-    var isolateLargeGraphChecks = modulePaths.length() > 48 and
-        (g_noFork == 0 or noForkSerialIsolationEnabled(modulePaths))
+    let isolateLargeGraphChecks = modulePaths.length() > 48
     var moduleIndex = 0
     while moduleIndex < modulePaths.length() {
         let modulePath = modulePaths[moduleIndex]
@@ -8715,10 +8716,6 @@ fun validateLexicalSemanticModulePaths(modulePaths: Array<String>,
         var semanticPid = -1
         if isolateLargeGraphChecks {
             semanticPid = processFork()
-            if semanticPid < 0 and g_noFork == 1 {
-                println("    Note: semantic worker fork unavailable; checking in-process")
-                isolateLargeGraphChecks = false
-            }
         }
         if isolateLargeGraphChecks {
             if semanticPid < 0 {

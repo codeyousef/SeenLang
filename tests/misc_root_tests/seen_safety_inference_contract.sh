@@ -451,7 +451,7 @@ grep -Fq 'warning[W_CONVENTION_CHANGED]: `Board.count` now takes parameter 1 as 
 PROBE_TRACE="$WORK_DIR/probe.trace"
 if ! SEEN_TRACE_BUILD="$PROBE_TRACE" timeout --foreground --kill-after=10s \
     2400s env SEEN_INTERNAL_UNMIGRATED_TESTS=0 bash "$ATTESTED_SEEN" \
-    "$COMPILER" check "$ROOT_DIR/compiler_seen/tests/convention_inference_probe.seen" \
+    "$COMPILER" check "$ROOT_DIR/compiler_seen/tests/convention_inference_probe.seen" --no-fork \
     >"$WORK_DIR/probe.log" 2>&1; then
     tail -n 30 "$WORK_DIR/probe.log" >&2
     fail "seen check of the compiler-graph probe failed"
