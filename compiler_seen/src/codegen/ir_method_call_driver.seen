@@ -1,3 +1,8 @@
+import codegen.ir_generic_aggregate.{genericAggregateOwnedOptionPayloadImpl}
+import codegen.ir_module_function_identity.{g_moduleFunctionOwner}
+import codegen.ir_option_aggregate.{emitOptionIntoSomeImpl}
+import codegen.ir_link_gen.{isLinkTypeName}
+import codegen.ir_drop_glue.{dropGlueActive, dropClaimOwnedHandleTemp}
 // ir_method_call_driver.seen - recursive method-call lowering driver.
 
 import parser.real_parser.{ParserExpressionNode}
@@ -7,8 +12,8 @@ import codegen.ir_call_fixups.{isStandaloneParserWorkaroundImpl, emitStandaloneP
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl, getFeatureReprCClassNamesImpl, getDefaultFillArgRegsImpl, getDefaultFillArgTypeStrsImpl}
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getGlobalCurrentClassNameImpl, getGlobalStructNamesImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, getGlobalFuncNamesImpl, getGlobalFuncRetTypesImpl, findActiveVariableIndexWithGlobalStateImpl}
 import codegen.ir_codegen_module_state.{findModuleConstantWithModuleStateImpl, getModuleConstantTypeWithModuleStateImpl, moduleConstantInvariantLoadSuffixWithModuleStateImpl}
-import codegen.ir_codegen_type_state.{mapTypeState, isInlineDataStructState}
-import codegen.ir_autofree_state.{dropUsesMemberwiseCopyState, dropMarkCallArgumentsPreparedState}
+import codegen.ir_codegen_type_state.{mapTypeState, isInlineDataStructState, isDataTypeState, getDataTypeSizeState}
+import codegen.ir_autofree_state.{dropUsesMemberwiseCopyState, dropMarkCallArgumentsPreparedState, dropOwnsNullableViewHeaderState, dropInitializerShapeState, dropExprIsOwnerFieldPathState, dropMoveOutOfExprCtxState}
 import codegen.ir_assignment_coerce.{prepareValueReferenceCoreImpl,
     parkOwnedValueArgumentCoreImpl, commitOwnedValueArgumentCoreImpl}
 import codegen.ir_decl_registry.{hasConventionMarkImpl, getFunctionReturnTypeStateImpl}
@@ -16,7 +21,7 @@ import codegen.ir_method_finalize.{resolveMethodCallInstanceTypeNameImpl}
 import codegen.ir_field_lookup_state.{getMethodReturnTypeState}
 import codegen.ir_expr_type_driver.{resolveChainedPathTypeState}
 import codegen.ir_local_type_leaf_driver.{findVarTypeState}
-import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
+import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, lowerOwningExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_member_access_driver.{tryGenerateImplicitThisFieldVariableState}
 import codegen.ir_method_array_mutator_driver.{tryGenerateArrayMutatorMethodCallWithContextState}
 import codegen.ir_method_call_plan.{shouldPrepareEarlyMethodFastPathArgsImpl}
@@ -88,12 +93,63 @@ fun resolveLiteralMethodReceiverTypeWithState(literalValue: String,
         getGlobalStructMethodNamesImpl(), getGlobalStructMethodRetTypesImpl())
 }
 
+fun tryGenerateOwnedOptionExtractionState(ctx: CodegenLoweringContext,
+    output: StringBuilder, source: ParserExpressionNode,
+    varNames: Array<String>, varTypes: Array<String>) r: String {
+    let sourceType = inferLoweredExpressionType(ctx, source)
+    let payloadType = genericAggregateOwnedOptionPayloadImpl(sourceType,
+        g_moduleFunctionOwner)
+    if payloadType != "" {
+        let directLink = sourceType.endsWith("?") and isLinkTypeName(payloadType)
+        if dropOwnsNullableViewHeaderState(ctx, source, varNames, varTypes) {
+            abort("error[E_BORROW_ESCAPES]: intoSome requires ownership of the nullable payload")
+        }
+        if dropGlueActive() and not directLink and
+            dropInitializerShapeState(ctx, source, varNames, varTypes) == 0 and
+            not dropExprIsOwnerFieldPathState(source, varNames) {
+            abort("error[E_OWNERSHIP_MOVE_FROM_PLACE]: intoSome requires an owned nullable value")
+        }
+        if payloadType == "Unknown" or payloadType.startsWith("generic:") {
+            abort("error[E_OPTION_LAYOUT]: intoSome requires a concrete payload type")
+        }
+        let boxedPayload = isDataTypeState(payloadType)
+        var payloadBytes = 0
+        if boxedPayload { payloadBytes = getDataTypeSizeState(payloadType) }
+        let sourceWord = lowerOwningExpression(ctx, source)
+        if not directLink {
+            // Capture the handle before detaching its old owner. The header is
+            // released below, so neither a place nor a parked temporary may
+            // retain responsibility for it.
+            dropMoveOutOfExprCtxState(ctx, output, source, varNames)
+            dropClaimOwnedHandleTemp(output, sourceWord, sourceType)
+        }
+        return emitOptionIntoSomeImpl(output, getFeatureRegBoxImpl(),
+            sourceWord, mapTypeState(payloadType), payloadBytes,
+            boxedPayload, directLink)
+    }
+    return ""
+}
+
 fun generateMethodCallState(ctx: CodegenLoweringContext,
     output: StringBuilder, expr: ParserExpressionNode,
     varNames: Array<String>, varRegs: Array<String>,
     varTypes: Array<String>, stringConstants: Array<String>) r: String {
 
     let methodName = expr.callee
+    if methodName == "intoSome" and expr.arguments.length() == 0 {
+        if expr.operands.length() > 0 {
+            let extraction = tryGenerateOwnedOptionExtractionState(ctx, output,
+                expr.operands[0], varNames, varTypes)
+            if extraction != "" { return extraction }
+        } else if expr.literalValue != "" {
+            let source = buildChainedPathExprImpl(expr.literalValue)
+            if source.kind != "None" {
+                let extraction = tryGenerateOwnedOptionExtractionState(ctx,
+                    output, source, varNames, varTypes)
+                if extraction != "" { return extraction }
+            }
+        }
+    }
     emitMethodDisjointnessChecksState(ctx, output, expr)
     if expr.literalValue == "" and expr.operands.length() == 0 and
         findActiveVariableIndexWithGlobalStateImpl(varNames, methodName) >= 0 {

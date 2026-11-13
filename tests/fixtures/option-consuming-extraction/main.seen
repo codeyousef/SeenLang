@@ -1,0 +1,67 @@
+import core.option.{Some, None, ownershipTake}
+extern "C" fun seen_memory_used_bytes() r: Int64
+fun requireExtraction(condition: Bool) r: Void {
+    if not condition { abort("consuming nullable extraction assertion failed") }
+}
+var payloadDrops: Int = 0
+class ExtractionPayload {
+    var id: Int
+    fun drop() r: Void { payloadDrops = payloadDrops + 1 }
+}
+class NullableHolder { var value: ExtractionPayload? }
+fun memoryBytes() r: Int64 { unsafe { return seen_memory_used_bytes() } }
+data struct WideExtraction(label: String, values: Array<Int>)
+fun extractionRound() r: Void {
+    let wrapper = Some<ExtractionPayload>(ExtractionPayload{id: 7})
+    let payload = wrapper.intoSome()
+    requireExtraction(payload.id == 7)
+    payload.free()
+    let temporary = Some<ExtractionPayload>(ExtractionPayload{id: 11}).intoSome()
+    requireExtraction(temporary.id == 11)
+    temporary.free()
+    let holder = NullableHolder{value: ExtractionPayload{id: 13}}
+    let taken = ownershipTake(holder.value)
+    let selected = taken.intoSome()
+    requireExtraction(holder.value == null and selected.id == 13)
+    selected.free()
+    let text = "original-" + "payload"
+    let boxed = Some<String>(text)
+    let moved = boxed.intoSome()
+    requireExtraction(moved == "original-payload" and text == moved)
+    let number = Some<Int64>(41).intoSome()
+    requireExtraction(number == 41)
+    let selectedNumber = if number == 41 {
+        Some<Int64>(7).intoSome()
+    } else {
+        Some<Int64>(8).intoSome()
+    }
+    requireExtraction(selectedNumber == 7)
+    requireExtraction(Some<Bool>(true).intoSome())
+    requireExtraction(Some<Float>(1.25).intoSome() == 1.25)
+    requireExtraction(Some<Int8>(-7 as Int8).intoSome() == (-7 as Int8))
+    let nested = Some<Option<ExtractionPayload>>(
+        Some<ExtractionPayload>(ExtractionPayload{id: 17}))
+    let inner = nested.intoSome()
+    let last = inner.intoSome()
+    requireExtraction(last.id == 17)
+    last.free()
+    let items = Array<Int>()
+    items.push(31)
+    let aggregate = Some<WideExtraction>(WideExtraction{
+        label: "wide-owned-payload-" + number.toString(), values: items}).intoSome()
+    requireExtraction(aggregate.label == "wide-owned-payload-41" and aggregate.values[0] == 31)
+}
+fun main() r: Int {
+    extractionRound()
+    requireExtraction(payloadDrops == 4)
+    let baseline = memoryBytes()
+    var i = 0
+    while i < 50 {
+        let drops = payloadDrops
+        extractionRound()
+        requireExtraction(payloadDrops == drops + 4 and memoryBytes() == baseline)
+        i = i + 1
+    }
+    println("PASS: consuming Option extraction transfers owners and releases wrappers")
+    return 0
+}

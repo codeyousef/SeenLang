@@ -1,0 +1,28 @@
+import collections.pool.{Pool}
+extern "C" fun seen_memory_used_bytes() r: Int
+class ExtractionNode {
+    var value: Int
+    var next: Link<ExtractionNode>?
+}
+fun usedBytes() r: Int { unsafe { return seen_memory_used_bytes() } }
+fun round() r: Void {
+    let pool = Pool<ExtractionNode>.new()
+    let node = pool.add(ExtractionNode{value: 23, next: null})
+    let optional: Link<ExtractionNode>? = node
+    let extracted = optional.intoSome()
+    if extracted.value != 23 or node.value != 23 {
+        abort("nullable Link extraction changed handle")
+    }
+}
+fun main() r: Int {
+    round()
+    let baseline = usedBytes()
+    var i = 0
+    while i < 50 {
+        round()
+        if usedBytes() != baseline { abort("nullable Link extraction allocated a wrapper") }
+        i = i + 1
+    }
+    println("PASS: nullable Link extraction preserves the direct word")
+    return 0
+}

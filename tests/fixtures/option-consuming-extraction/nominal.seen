@@ -1,0 +1,29 @@
+// This ordinary source layout must not enter native nullable extraction.
+extern "C" fun seen_memory_used_bytes() r: Int
+fun usedBytes() r: Int { unsafe { return seen_memory_used_bytes() } }
+class Option<T> {
+    var first: Int
+    var second: Int
+    var third: Int
+    fun intoSome() r: Int {
+        let result = this.first + this.second + this.third
+        this.free()
+        return result
+    }
+}
+fun round() r: Void {
+    let value = Option<Int>{first: 3, second: 5, third: 7}
+    if value.intoSome() != 15 { abort("nominal Option method changed") }
+}
+fun main() r: Int {
+    round()
+    let baseline = usedBytes()
+    var i = 0
+    while i < 50 {
+        round()
+        if usedBytes() != baseline { abort("nominal Option layout leaked") }
+        i = i + 1
+    }
+    println("PASS: nominal Option keeps its source method and layout")
+    return 0
+}

@@ -216,3 +216,33 @@ for profile in fast release undefined address; do
     compile_case "$profile" nominal-string-builder "$source"
     grep -Fxq 'PASS: nominal StringBuilder preserves source ownership and layout' "$TMP_DIR/nominal-string-builder-$profile.log"
 done
+
+# Consuming nullable extraction must preserve each payload representation and
+# release only the header and optional aggregate box, never moved members.
+for case_name in main nominal link; do
+    source="$ROOT_DIR/tests/fixtures/option-consuming-extraction/$case_name.seen"
+    SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_DIR/option-extraction-$case_name-check.log" 2>&1
+    for profile in fast release undefined address; do
+        SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_case "$profile" "option-extraction-$case_name" "$source"
+    done
+done
+for case_name in reuse-invalid lookup-invalid lookup-bound-invalid; do
+    source="$ROOT_DIR/tests/fixtures/option-consuming-extraction/$case_name.seen"
+    rejected_status=0
+    SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_DIR/option-extraction-$case_name-check.log" 2>&1 || rejected_status=$?
+    case "$rejected_status" in
+        0) echo "FAIL: invalid nullable extraction accepted: $case_name" >&2; exit 1 ;;
+        124|125|126|127|137|143) exit "$rejected_status" ;;
+    esac
+    rg -q 'E_OWNERSHIP_USE_AFTER_MOVE|E_BORROW_ESCAPES|E_OWNERSHIP_MOVE_FROM_PLACE' "$TMP_DIR/option-extraction-$case_name-check.log"
+done
+source="$ROOT_DIR/tests/fixtures/option-consuming-extraction/none.seen"
+SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_DIR/option-extraction-none-check.log" 2>&1
+SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_fixture fast option-extraction-none "$source"
+none_status=0
+run_fixture fast option-extraction-none || none_status=$?
+case "$none_status" in
+    0) echo 'FAIL: intoSome on None succeeded' >&2; exit 1 ;;
+    124|125|126|127|137|143) exit "$none_status" ;;
+esac
+rg -q 'Option_unwrap: called on (null|None)' "$TMP_DIR/option-extraction-none-fast.log"
