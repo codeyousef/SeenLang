@@ -1123,6 +1123,7 @@ void* seen_region_scope_enter(int64_t initial_bytes, int64_t strategy) {
 /* Regional immutable objects do not release individual aliases. Their field
  * counts, including references to heap objects outside the region, are still
  * released exactly once when the owning region ends. */
+#ifdef SEEN_LINK_IN_RUNTIME
 static void seen_route_value_finalizer(SeenRouteRegion* region, void* payload,
     void (*destroy_fields)(int64_t)) {
     SeenRouteValueFinalizer* finalizer = (SeenRouteValueFinalizer*)
@@ -1133,6 +1134,7 @@ static void seen_route_value_finalizer(SeenRouteRegion* region, void* payload,
     finalizer->older = region->value_finalizers;
     region->value_finalizers = finalizer;
 }
+#endif
 
 void seen_region_scope_exit(void* handle) {
     SeenRouteRegion* region = (SeenRouteRegion*)handle;
