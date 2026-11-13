@@ -46,7 +46,7 @@ import typechecker.ownership_rules.{functionTypeIsFunction}
 import typechecker.ownership_rules.{functionTypeParameterConvention}
 import typechecker.ownership_rules.{functionTypeParameterAt}
 import typechecker.ownership_rules.{functionTypeDisplay}
-import typechecker.local_types.{LocalTypeTable, LocalTypeEnv}
+import typechecker.local_types.{LocalTypeTable, LocalTypeEnv, localTypeIsResult}
 import typechecker.region_checker.{RegionBindingTable, resolveRegionBindings}
 import typechecker.local_types.{localTypeOfExpression, localReceiverType}
 import typechecker.local_types.{localCalleeIndex, localBeginFunction}
@@ -881,7 +881,7 @@ fun ownCallIsPayloadQuery(c: OwnChecker, call: ParserExpressionNode,
     receiverIdentity: String, declarationIndex: Int) r: Bool {
     if not ownBuiltinMethodBorrowsPayload(call.callee) { return false }
     if not localTypeIsNullable(receiverIdentity) and
-        not receiverIdentity.startsWith("Result<") { return false }
+        not localTypeIsResult(receiverIdentity) { return false }
     if declarationIndex < 0 { return true }
     let registry = c.env.registry
     let moduleName = registry.modules[declarationIndex]
@@ -947,7 +947,7 @@ fun ownIsBorrowedValue(c: OwnChecker, expression: ParserExpressionNode)
 
     let kind = expression.kind
     if kind == "TryPropagate" and expression.operands.length() > 0 and
-        localTypeOfExpression(c.env, expression.operands[0]).startsWith("Result<") {
+        localTypeIsResult(localTypeOfExpression(c.env, expression.operands[0])) {
         return false
     }
     if kind == "VarExpr" or kind == "Variable" {
@@ -1522,7 +1522,7 @@ fun ownMethodCall(c: OwnChecker, call: ParserExpressionNode) r: Void {
             consumesReceiver = localCallableConsumesReceiver(env,
                 declarationIndex)
         } else if (localTypeIsNullable(receiverIdentity) or
-            receiverIdentity.startsWith("Result<")) and
+            localTypeIsResult(receiverIdentity)) and
             ownBuiltinMethodConsumesReceiver(methodName) and
             not ownReceiverIsBorrowed(c, call) and projected == 0 and
             ownCopyState(c, localTypeOfExpression(env, call)) != 1 {
@@ -1742,7 +1742,7 @@ fun ownWhenExpression(c: OwnChecker, expression: ParserExpressionNode,
 fun ownRead(c: OwnChecker, expression: ParserExpressionNode) r: Void {
     let kind = expression.kind
     if kind == "TryPropagate" and expression.operands.length() > 0 and
-        localTypeOfExpression(c.env, expression.operands[0]).startsWith("Result<") {
+        localTypeIsResult(localTypeOfExpression(c.env, expression.operands[0])) {
         // Either edge consumes the wrapper: Err transfers it to the caller,
         // while Ok moves its payload out and releases the container.
         ownConsume(c, expression.operands[0], "propagated with '?'")
@@ -2026,7 +2026,7 @@ fun ownInitializer(c: OwnChecker, initializer: ParserExpressionNode,
 
     let kind = initializer.kind
     if kind == "TryPropagate" and initializer.operands.length() > 0 and
-        localTypeOfExpression(c.env, initializer.operands[0]).startsWith("Result<") {
+        localTypeIsResult(localTypeOfExpression(c.env, initializer.operands[0])) {
         ownConsume(c, initializer.operands[0], "propagated with '?'")
         return 1
     }

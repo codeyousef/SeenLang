@@ -516,6 +516,14 @@ fun localTypeBaseName(identity: String) r: String {
     return text
 }
 
+// Type identities are canonical after resolution, including imported aliases.
+// Match the complete declaration leaf rather than a source spelling prefix.
+fun localTypeIsResult(identity: String) r: Bool {
+    if not identity.contains("<") or identity.endsWith("?") { return false }
+    let base = localTypeBaseName(identity)
+    return base == "Result" or base.endsWith("::Result")
+}
+
 // Erased values keep their dynamic identity for ownership and layout;
 // method lookup alone follows the exact declared trait target.
 fun localMethodReceiverIdentity(env: LocalTypeEnv, identity: String)
@@ -2089,7 +2097,7 @@ fun localTypeOfExpression(env: LocalTypeEnv, expression: ParserExpressionNode)
         if expression.operands.length() == 0 { return "" }
         let inner = localTypeOfExpression(env, expression.operands[0])
         if inner == "" or inner == "Null" { return "" }
-        if inner.startsWith("Result<") {
+        if localTypeIsResult(inner) {
             let resultRef = parseTypeRef(inner, 0, 0, "")
             if resultRef.valid and resultRef.arguments.length() == 2 {
                 return resultRef.arguments[0].canonical()
