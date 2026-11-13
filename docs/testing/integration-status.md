@@ -341,7 +341,7 @@ Evidence is deliberately separated:
   with a changed root. Fresh compiler verification of the path fix remains.
 
 Next is the verify-tier integrated snapshot, keep-going acceptance, then full
-bootstrap fixed point. The release gate still fails on the 536-module list and
+bootstrap fixed point. The release gate still fails on the 480-module list and
 internal migration/test/audit devices. No release certification is claimed.
 strace remains an owner-installed environment prerequisite; the pinned Arch
 SPIR-V mismatch and Mac Metal checks retain their handoff classification.
@@ -376,3 +376,14 @@ hashes still matched integration and their entries were removed;
 536 entries: 432 compiler modules and 104 stdlib modules. This is semantic
 check evidence; native execution, full dependency cleanup and bootstrap
 certification remain separate requirements.
+
+The fourth compiler batch checked 100 previously unchecked modules from the
+same fixed `c6fa26a8` source and compiler, again with the global test exemption
+unset and only the target strict prefix forced. Sixty passed and forty failed.
+Fifty-six passing source hashes still matched integration and were removed;
+`codegen.ir_codegen_type_state`, `codegen.ir_method_builtin_type_infer`,
+`codegen.ir_decl_runtime_memory` and `codegen.ir_collection_dispatch` changed
+and remain listed. Evidence is
+`run.39s9sz/stdlib-migration-batch.LFOmLI/receipt.json`. The remaining list has
+480 entries: 376 compiler modules and 104 stdlib modules. The result remains
+semantic check evidence, without native or bootstrap certification.
