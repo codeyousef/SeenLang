@@ -1055,6 +1055,68 @@ class SemanticDeclarationRegistry {
         return false
     }
 
+    // Source `let` fields and every actual data-struct field are immutable.
+    // Legacy bare fields are deliberately not inferred immutable: old compiler
+    // records use them as mutable fields despite ParamNode's false default.
+    fun fieldIsImmutable(ownerCanonical: String, fieldName: String) r: Bool {
+        if not this.hasDeclaredField(ownerCanonical, fieldName) { return false }
+        if this.hasDecorator(ownerCanonical, "data") { return true }
+        return this.decoratorHasArgument(ownerCanonical, "immutable_field", fieldName)
+    }
+
+    // Value is a structural proof separate from bitwise Copy. Its users may
+    // copy only after lowering supplies memberwise or object retain/release.
+    fun lifecycleValueIdentityState(ownerCanonical: String,
+        typeIdentity: String, depth: Int) r: Int {
+        if typeIdentity == "String" { return 1 }
+        if depth > 64 { return -2 }
+        let typeRef = parseTypeRef(typeIdentity, 0, 0, "")
+        if typeRef.ownership != "" or typeRef.nullable { return 0 }
+        if semanticIsBuiltinType(typeRef.base) or
+            semanticBuiltinGenericArity(typeRef.base) >= 0 { return 0 }
+        var index = this.findCanonical(typeRef.base)
+        if index < 0 {
+            let ownerIndex = this.findCanonical(ownerCanonical)
+            if ownerIndex >= 0 {
+                index = this.lookupIndex(this.modules[ownerIndex], typeRef.base)
+            }
+        }
+        if index < 0 { return -3 }
+        // Generic fields need substitution before they provide a proof.
+        if typeRef.arguments.length() > 0 { return -3 }
+        return this.lifecycleValueDeclarationState(index, depth + 1)
+    }
+
+    fun lifecycleValueDeclarationState(index: Int, depth: Int) r: Int {
+        if depth > 64 { return -2 }
+        if index < 0 or index >= this.canonicalNames.length() { return -3 }
+        let kind = this.kinds[index]
+        if kind != "Class" and kind != "Struct" { return 0 }
+        let owner = this.canonicalNames[index]
+        if this.hasDecorator(owner, "c_resource") or
+            this.hasDecorator(owner, "move") or this.isLinkableDeclaration(owner) or
+            this.findCanonical(owner + ".drop") >= 0 { return 0 }
+        var fields = 0
+        var i = 0
+        while i < this.lifecycleFieldOwners.length() {
+            if this.lifecycleFieldOwners[i] == owner {
+                let name = this.lifecycleFieldNames[i]
+                if name == "@parent" { return 0 }
+                if kind == "Class" and not this.fieldIsImmutable(owner, name) { return 0 }
+                let fieldType = this.lifecycleFieldTypeNames[i]
+                if this.lifecycleIdentityPropertyState(owner, fieldType, "Copy") != 1 {
+                    let fieldValue = this.lifecycleValueIdentityState(owner,
+                        fieldType, depth + 1)
+                    if fieldValue != 1 { return fieldValue }
+                }
+                fields = fields + 1
+            }
+            i = i + 1
+        }
+        if kind == "Class" and fields == 0 { return 0 }
+        return 1
+    }
+
     fun lifecyclePropertyIsDeclared(ownerCanonical: String,
         propertyName: String) r: Bool {
 
@@ -1429,6 +1491,9 @@ class SemanticDeclarationRegistry {
     fun lifecyclePropertyState(ownerCanonical: String, propertyName: String)
         r: Int {
 
+        if propertyName == "Value" {
+            return this.lifecycleValueIdentityState(ownerCanonical, ownerCanonical, 0)
+        }
         let declarationIndex = this.findCanonical(ownerCanonical)
         if declarationIndex < 0 { return -3 }
         return this.deriveLifecycleDeclarationProperty(declarationIndex,
@@ -1443,6 +1508,10 @@ class SemanticDeclarationRegistry {
 
     fun lifecycleIdentityPropertyState(ownerCanonical: String,
         typeIdentity: String, propertyName: String) r: Int {
+        if propertyName == "Value" {
+            return this.lifecycleValueIdentityState(ownerCanonical, typeIdentity, 0)
+        }
+
 
         if typeIdentity == "" or typeIdentity == "Unknown" { return -3 }
         if propertyName == "Send" or propertyName == "Share" {

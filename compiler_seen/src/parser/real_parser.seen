@@ -4293,6 +4293,11 @@ class RealParser {
                         field.line = fieldName.getLine()
                         field.column = fieldName.getColumn()
                         classNode.fields.push(field)
+                        if not mutableFieldInto {
+                            let immutableField = AnnotationNode.new("immutable_field")
+                            immutableField.addArgument(field.name)
+                            classNode.decorators.push(immutableField)
+                        }
                         if matchTokenStr(SeenTokenType.Equal) {
                             parseFieldDefaultInto(classNode, field, false)
                         }
@@ -4572,7 +4577,7 @@ class RealParser {
     }
 
     fun parseClassFieldDeclarationInto(classNode: ClassNode,
-        isMutableField: Bool) r: Void {
+        isMutableField: Bool, explicitField: Bool = false) r: Void {
         let fieldName = consume(SeenTokenType.Identifier, "Expected field name")
         consume(SeenTokenType.Colon, "Expected ':' after field name")
         let fieldType = parseTypeNode()
@@ -4590,6 +4595,11 @@ class RealParser {
         field.line = fieldName.getLine()
         field.column = fieldName.getColumn()
         classNode.fields.push(field)
+        if explicitField and not isMutableField {
+            let immutableField = AnnotationNode.new("immutable_field")
+            immutableField.addArgument(field.name)
+            classNode.decorators.push(immutableField)
+        }
         if matchTokenStr(SeenTokenType.Equal) {
             parseFieldDefaultInto(classNode, field, true)
         }
@@ -4672,10 +4682,12 @@ class RealParser {
         while not checkToken(SeenTokenType.RightParen) and not isAtEnd() {
             if matchTokenStr(SeenTokenType.KeywordPub) { }
             var headerMutable = false
+            var headerExplicitLet = false
             if matchTokenStr(SeenTokenType.KeywordVar) {
                 headerMutable = true
             } else if matchTokenStr(SeenTokenType.KeywordLet) {
                 headerMutable = false
+                headerExplicitLet = true
             }
             if matchTokenStr(SeenTokenType.KeywordMut) {
                 headerMutable = true
@@ -4691,6 +4703,11 @@ class RealParser {
             headerField.line = headerName.getLine()
             headerField.column = headerName.getColumn()
             classNode.fields.push(headerField)
+            if headerExplicitLet and not headerMutable {
+                let immutableField = AnnotationNode.new("immutable_field")
+                immutableField.addArgument(headerField.name)
+                classNode.decorators.push(immutableField)
+            }
             if matchTokenStr(SeenTokenType.Equal) {
                 parseFieldDefaultInto(classNode, headerField, declarationOnly)
             }
@@ -5061,7 +5078,7 @@ class RealParser {
                             declarationMutableField = true
                         }
                         parseClassFieldDeclarationInto(classNode,
-                            declarationMutableField)
+                            declarationMutableField, true)
                         handled = true
                     }
                 }

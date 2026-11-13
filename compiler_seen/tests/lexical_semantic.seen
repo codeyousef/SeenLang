@@ -1577,7 +1577,45 @@ fun testAmbientParallelCaptures() r: Void {
         "explicit this.field capture is checked through the Share owner")
 }
 
+fun testImmutableValueMetadata() r: Void {
+    let registry = SemanticDeclarationRegistry.new()
+    registry.registerDeclaration("values", "Text", "Class", "values::Text", "values.seen", 1, 1)
+    registry.registerLifecycleField("values::Text", "values", "name", "String", "values.seen", 1, 10)
+    let name = Array<String>()
+    name.push("name")
+    registry.registerDecorator("values::Text", "immutable_field", name)
+    semanticExpect(registry.fieldIsImmutable("values::Text", "name"),
+        "explicit let records immutable field-slot identity")
+    semanticExpect(registry.lifecycleIdentityPropertyState("values::Text",
+        "values::Text", "Value") == 1,
+        "immutable class of value fields has a structural Value proof")
+    semanticExpect(registry.lifecycleIdentityPropertyState("values::Text",
+        "values::Text", "Copy") == 0,
+        "Value proof does not assert bitwise Copy before lowering")
+
+    registry.registerDeclaration("values", "Owner", "Class", "values::Owner", "values.seen", 2, 1)
+    registry.registerLifecycleField("values::Owner", "values", "name", "Array<Int>", "values.seen", 2, 10)
+    registry.registerDecorator("values::Owner", "immutable_field", name)
+    semanticExpect(registry.fieldIsImmutable("values::Owner", "name") and
+        registry.lifecycleIdentityPropertyState("values::Owner", "values::Owner", "Value") == 0,
+        "a let Array field has an immutable slot but keeps the class owning")
+
+    registry.registerDeclaration("values", "Legacy", "Class", "values::Legacy", "values.seen", 3, 1)
+    registry.registerLifecycleField("values::Legacy", "values", "name", "Int", "values.seen", 3, 10)
+    semanticExpect(not registry.fieldIsImmutable("values::Legacy", "name") and
+        registry.lifecycleIdentityPropertyState("values::Legacy", "values::Legacy", "Value") == 0,
+        "legacy bare class fields do not acquire value-class semantics")
+
+    registry.registerDeclaration("values", "Pair", "Struct", "values::Pair", "values.seen", 4, 1)
+    registry.registerLifecycleField("values::Pair", "values", "name", "Int", "values.seen", 4, 10)
+    registry.registerDecorator("values::Pair", "data", Array<String>())
+    semanticExpect(registry.fieldIsImmutable("values::Pair", "name") and
+        registry.lifecycleIdentityPropertyState("values::Pair", "values::Pair", "Value") == 1,
+        "actual data struct fields are immutable value fields")
+}
+
 fun main() r: Int {
+    testImmutableValueMetadata()
     testRegistryAndScopes()
     testMoveOnlyOwnedBindings()
     testCrossModulePass()
