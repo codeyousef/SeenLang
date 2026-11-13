@@ -127,6 +127,48 @@ static void regional_graph_cleanup(void) {
     assert(seen_memory_used_bytes() == baseline);
 }
 
+static void linked_string_counts(void) {
+    int64_t baseline = seen_memory_used_bytes();
+    SeenString outside = seen_int_to_string(246813579);
+    SeenLinkedListStr* list = LinkedList_new_str();
+    LinkedList_pushBack_str(list, outside);
+    LinkedList_pushFront_str(list, outside);
+    assert(seen_str_header(outside) == 3);
+    /* Peek is a borrowed projection; only its materialization header is owned. */
+    int64_t peek = LinkedList_peekFront_str(list);
+    assert(seen_str_header(outside) == 3);
+    assert(((SeenString*)((char*)(intptr_t)peek + 8))->data == outside.data);
+    seen_pool_free((void*)(intptr_t)peek, 24);
+    /* Pop transfers a list count into the owning Option without another retain. */
+    int64_t popped = LinkedList_popBack_str(list);
+    assert(seen_str_header(outside) == 3 && list->length == 1);
+    seen_str_release(*(SeenString*)((char*)(intptr_t)popped + 8));
+    seen_pool_free((void*)(intptr_t)popped, 24);
+    assert(seen_str_header(outside) == 2);
+    LinkedList_clear_str(list);
+    LinkedList_clear_str(list);
+    assert(seen_str_header(outside) == 1);
+    LinkedList_free_str(list);
+    void* region = seen_region_scope_enter(1024, 0);
+    list = LinkedList_new_str();
+    LinkedList_pushBack_str(list, outside);
+    assert(seen_str_header(outside) == 2);
+    LinkedList_free_str(list);
+    assert(seen_str_header(outside) == 1);
+    seen_region_scope_exit(region);
+    /* A view must be copied, never retained as stack storage. */
+    struct { int64_t header; char bytes[5]; } view = {SEEN_STRING_VIEW_HEADER, "view"};
+    SeenString borrowed = {4, view.bytes};
+    list = LinkedList_new_str();
+    LinkedList_pushBack_str(list, borrowed);
+    view.bytes[0] = 'x';
+    assert(list->head->value.data[0] == 'v');
+    assert(seen_str_header(list->head->value) == 1);
+    LinkedList_free_str(list);
+    seen_str_release(outside);
+    assert(seen_memory_used_bytes() == baseline);
+}
+
 static TextValue* process_value;
 static _Thread_local TextValue* thread_value;
 static int process_slots_dropped, thread_slots_dropped, replaced_values_dropped;
@@ -210,6 +252,7 @@ int main(void) {
     check_value_globals();
     region_field_counts();
     regional_graph_cleanup();
+    linked_string_counts();
     one(8, 8); one(24, 8); one(24, 16); one(32, 16); one(64, 32); one(128, 64);
     assert(!seen_value_release(NULL));
     seen_value_retain(NULL);

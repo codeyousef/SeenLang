@@ -13381,7 +13381,11 @@ void LinkedList_pushFront_str(void* llPtr, SeenString value) {
     SeenLinkedListStr* ll = (SeenLinkedListStr*)llPtr;
     LLNodeStr* node = (LLNodeStr*)seen_container_try_alloc(ll, sizeof(LLNodeStr));
     if (!node) seen_oom_abort("LinkedList<String> node", sizeof(LLNodeStr));
-    node->value = value;
+    SeenString kept;
+    int64_t requested = 0;
+    if (!seen_container_try_keep_string(ll, value, &kept, &requested))
+        seen_oom_abort("LinkedList String copy", requested);
+    node->value = kept;
     node->prev = NULL;
     node->next = ll->head;
     if (ll->head) ll->head->prev = node;
@@ -13394,7 +13398,11 @@ void LinkedList_pushBack_str(void* llPtr, SeenString value) {
     SeenLinkedListStr* ll = (SeenLinkedListStr*)llPtr;
     LLNodeStr* node = (LLNodeStr*)seen_container_try_alloc(ll, sizeof(LLNodeStr));
     if (!node) seen_oom_abort("LinkedList<String> node", sizeof(LLNodeStr));
-    node->value = value;
+    SeenString kept;
+    int64_t requested = 0;
+    if (!seen_container_try_keep_string(ll, value, &kept, &requested))
+        seen_oom_abort("LinkedList String copy", requested);
+    node->value = kept;
     node->prev = ll->tail;
     node->next = NULL;
     if (ll->tail) ll->tail->next = node;
@@ -13455,16 +13463,24 @@ void LinkedList_clear_str(void* llPtr);
 
 void LinkedList_free_str(void* llPtr) {
     SeenLinkedListStr* ll = (SeenLinkedListStr*)llPtr;
-    if (!ll || seen_container_in_region(ll)) return;
+    if (!ll) return;
     LinkedList_clear_str(ll);
-    seen_runtime_free_budgeted(ll, (int64_t)sizeof(SeenLinkedListStr));
+    if (!seen_container_in_region(ll))
+        seen_runtime_free_budgeted(ll, (int64_t)sizeof(SeenLinkedListStr));
 }
 
 void LinkedList_clear_str(void* llPtr) {
     SeenLinkedListStr* ll = (SeenLinkedListStr*)llPtr;
+    if (!ll) return;
     LLNodeStr* cur = ll->head;
+    ll->head = NULL;
+    ll->tail = NULL;
+    ll->length = 0;
     while (cur) {
         LLNodeStr* next = cur->next;
+        if (seen_string_rc_active()) seen_str_release(cur->value);
+        cur->value.len = 0;
+        cur->value.data = NULL;
         seen_runtime_free_budgeted(cur, sizeof(LLNodeStr));
         cur = next;
     }
