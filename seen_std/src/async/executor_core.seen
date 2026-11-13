@@ -166,6 +166,36 @@ class ExecutorCoreLease {
         return status
     } }
 
+    fun advanceProgress(slot: Int, id: Int, amount: UInt64)
+        r: Result<UInt64, AsyncError> { unsafe {
+        let status = this.beginState(EXECUTOR_FOREVER)
+        if status != (0 as Int32) {
+            return Err<UInt64, AsyncError>(executorFailure(status, "task.progress", 0 as UInt64))
+        }
+        var update = ExecutorProgressUpdate(1 as Int32, 0 as UInt64)
+        if true {
+            let state = this.lockedView()
+            update = state.advanceProgressLocked(slot, id, amount)
+        }
+        this.endState()
+        if update.status != (0 as Int32) {
+            return Err<UInt64, AsyncError>(executorFailure(update.status,
+                "task.progress", update.progress))
+        }
+        return Ok<UInt64, AsyncError>(update.progress)
+    } }
+
+    fun fail(slot: Int, id: Int, status: Int32) r: Bool { unsafe {
+        if this.beginState(EXECUTOR_FOREVER) != (0 as Int32) { return false }
+        var recorded = false
+        if true {
+            let state = this.lockedView()
+            recorded = state.failLocked(slot, id, status)
+        }
+        this.endState()
+        return recorded
+    } }
+
     // Internal scoped protocol: lockedView loans must end before endState,
     // waitState, helping, or user callbacks. No wrapper/count is allocated.
     @unsafe
@@ -461,6 +491,9 @@ fun executorReleaseTicket(ticket: ExecutorTicket, releaseJob: Bool) r: Void {
     ticket.free()
 }
 
+// Scalar result stays inline while the scheduling mutex is held.
+data struct ExecutorProgressUpdate(status: Int32, progress: UInt64)
+
 /// Internal core. Callers use MultithreadExecutor<T: Send + ExecutorJob> or
 /// spawnExecutorTask; erased admission is not a public submission boundary.
 class ExecutorCore {
@@ -526,7 +559,11 @@ class ExecutorCore {
         let slot = this.queue[this.head]
         this.head = (this.head + 1) % this.limits.queued
         this.queued = this.queued - 1
-        this.tickets[slot].unwrap().state = EXECUTOR_RUNNING
+        let pending = replace(this.tickets[slot], None<ExecutorTicket>())
+        let ticket = pending.intoSome()
+        ticket.state = EXECUTOR_RUNNING
+        let empty = replace(this.tickets[slot], Some<ExecutorTicket>(ticket))
+        empty.free()
         this.running = this.running + 1
         return slot
     }
@@ -536,6 +573,59 @@ class ExecutorCore {
         var progress = 0 as UInt64
         if this.matches(slot, id) { progress = this.tickets[slot].unwrap().progress }
         this.unlock(); return progress
+    }
+
+    // Scalar scheduling updates own the ticket only inside the locked
+    // transaction. No shared unwrap result is treated as an exclusive view.
+    @unsafe
+    fun advanceProgressLocked(slot: Int, id: Int, amount: UInt64)
+        r: ExecutorProgressUpdate {
+        if not this.matches(slot, id) { return ExecutorProgressUpdate(1 as Int32, 0 as UInt64) }
+        let pending = replace(this.tickets[slot], None<ExecutorTicket>())
+        let ticket = pending.intoSome()
+        var status = 0 as Int32
+        if amount > (9223372036854775807 as UInt64) - ticket.progress {
+            status = 2 as Int32
+        } else { ticket.progress = ticket.progress + amount }
+        let progress = ticket.progress
+        let empty = replace(this.tickets[slot], Some<ExecutorTicket>(ticket))
+        empty.free()
+        return ExecutorProgressUpdate(status, progress)
+    }
+
+    fun advanceProgress(slot: Int, id: Int, amount: UInt64)
+        r: Result<UInt64, AsyncError> {
+        let status = this.lock(EXECUTOR_FOREVER)
+        if status != (0 as Int32) {
+            return Err<UInt64, AsyncError>(executorFailure(status, "task.progress", 0 as UInt64))
+        }
+        var advanced = ExecutorProgressUpdate(1 as Int32, 0 as UInt64)
+        unsafe { advanced = this.advanceProgressLocked(slot, id, amount) }
+        this.unlock()
+        if advanced.status != (0 as Int32) {
+            return Err<UInt64, AsyncError>(executorFailure(advanced.status,
+                "task.progress", advanced.progress))
+        }
+        return Ok<UInt64, AsyncError>(advanced.progress)
+    }
+
+    @unsafe
+    fun failLocked(slot: Int, id: Int, status: Int32) r: Bool {
+        if not this.matches(slot, id) { return false }
+        let pending = replace(this.tickets[slot], None<ExecutorTicket>())
+        let ticket = pending.intoSome()
+        if ticket.failure == (0 as Int32) { ticket.failure = status }
+        let empty = replace(this.tickets[slot], Some<ExecutorTicket>(ticket))
+        empty.free()
+        return true
+    }
+
+    fun fail(slot: Int, id: Int, status: Int32) r: Bool {
+        if this.lock(EXECUTOR_FOREVER) != (0 as Int32) { return false }
+        var recorded = false
+        unsafe { recorded = this.failLocked(slot, id, status) }
+        this.unlock()
+        return recorded
     }
 
     fun recordDiagnostic(slot: Int, id: Int, diagnostic: TaskDiagnostic) r: Int32 {
@@ -770,13 +860,15 @@ class ExecutorCore {
         if this.closed { return 1 as Int32 }
         let status = this.lock(EXECUTOR_FOREVER)
         if status != (0 as Int32) { return status }
-        let cancelled = this.cancelLocked(slot, id)
+        var cancelled = 1 as Int32
+        unsafe { cancelled = this.cancelLocked(slot, id) }
         this.unlock()
         return cancelled
     }
 
     // Caller holds the native mutex. No wait, unlock, helping or user
     // callback may occur while this scoped exclusive Core view is live.
+    @unsafe
     fun cancelLocked(slot: Int, id: Int) r: Int32 {
         if this.closed or not this.matches(slot, id) { return 1 as Int32 }
         // unwrap is a shared read. Transfer the actual owner out while
@@ -989,22 +1081,7 @@ class ExecutorTaskContext {
         if not this.isCurrent() {
             return Err<UInt64, AsyncError>(executorFailure(1 as Int32, "task.progress", 0 as UInt64))
         }
-        let locked = this.core.lock(EXECUTOR_FOREVER)
-        if locked != (0 as Int32) {
-            return Err<UInt64, AsyncError>(executorFailure(locked, "task.progress", 0 as UInt64))
-        }
-        if not this.core.matches(this.slot, this.id) {
-            this.core.unlock()
-            return Err<UInt64, AsyncError>(executorFailure(1 as Int32, "task.progress", 0 as UInt64))
-        }
-        let ticket = this.core.tickets[this.slot].unwrap()
-        if amount > (9223372036854775807 as UInt64) - ticket.progress {
-            let progress = ticket.progress; this.core.unlock()
-            return Err<UInt64, AsyncError>(executorFailure(2 as Int32, "task.progress", progress))
-        }
-        ticket.progress = ticket.progress + amount
-        let progress = ticket.progress; this.core.unlock()
-        return Ok<UInt64, AsyncError>(progress)
+        return this.core.advanceProgress(this.slot, this.id, amount)
     }
     fun failWith(diagnostic: TaskDiagnostic) r: Result<Bool, AsyncError> {
         if not this.isCurrent() {
@@ -1048,14 +1125,7 @@ class ExecutorTaskContext {
         if status != (1 as Int32) and status != (2 as Int32) and
             status != (3 as Int32) and status != (4 as Int32) and
             status != (7 as Int32) and status != (9 as Int32) { return false }
-        if this.core.lock(EXECUTOR_FOREVER) != (0 as Int32) { return false }
-        if not this.core.matches(this.slot, this.id) {
-            this.core.unlock(); return false
-        }
-        let ticket = this.core.tickets[this.slot].unwrap()
-        if ticket.failure == (0 as Int32) { ticket.failure = status }
-        this.core.unlock()
-        return true
+        return this.core.fail(this.slot, this.id, status)
     }
 
     fun isCancelled() r: Bool {
