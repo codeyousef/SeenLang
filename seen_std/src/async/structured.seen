@@ -6,7 +6,7 @@
 
 import core.option.{Option, Some, None}
 import core.result.{Result, Ok, Err}
-import core.operation_context.{OperationContext, validateOperationContext}
+import core.operation_context.{OperationContext, operationContextValidationStatus}
 
 @safe
 extern "C" fun seen_time_monotonic_nanos() r: Int64
@@ -87,27 +87,16 @@ fun asyncDeadlineStatus(context: AsyncOperationContext) r: Int32 {
 fun validateAsyncContext(context: AsyncOperationContext, operation: String,
     progress: UInt64) r: Result<Bool, AsyncError> {
 
-    let base = validateOperationContext(context.operation)
+    // Admission observes the context; the owning validator returns its
+    // input and is reserved for callers transferring that owner.
+    let baseStatus = operationContextValidationStatus(context.operation)
     let trace = context.operation.traceId.value
-    if base.isErr() {
-        // validateOperationContext creates a fresh literal error with empty
-        // causes. Consume that validation error and its container after
-        // borrowing the literal code; neither is a task-owned payload.
-        let baseError = base.unwrapErr()
-        let code = baseError.code.value
-        baseError.code.free()
-        baseError.subsystem.free()
-        baseError.operation.free()
-        baseError.causes.data.free()
-        baseError.causes.free()
-        baseError.nativeCode.free()
-        baseError.free()
-        base.releaseContainer()
-        if code == "err.001a.cancelled" {
+    if baseStatus != 0 {
+        if baseStatus == 1 {
             return Err<Bool, AsyncError>(asyncFailure("async.cancelled",
                 operation, "operation is cancelled", false, progress, trace))
         }
-        if code == "err.001a.limit" {
+        if baseStatus == 2 {
             return Err<Bool, AsyncError>(asyncFailure("async.limit",
                 operation, "operation context exceeds a bound", false,
                 progress, trace))
@@ -115,7 +104,6 @@ fun validateAsyncContext(context: AsyncOperationContext, operation: String,
         return Err<Bool, AsyncError>(asyncFailure("async.invalid", operation,
             "operation context is invalid", false, progress, trace))
     }
-    base.releaseContainer()
     let limits = context.limits
     if limits.maxTasks <= 0 or limits.maxTasks > ASYNC_MAX_TASKS or
         limits.maxReady <= 0 or limits.maxReady > ASYNC_MAX_QUEUE or

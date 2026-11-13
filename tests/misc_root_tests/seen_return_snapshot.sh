@@ -159,3 +159,11 @@ for profile in fast release undefined address; do
     grep -Fxq 'PASS: Result forwarding transfers class String and Data payloads exactly once' \
         "$TMP_DIR/stdlib-result-transfer-$profile.log"
 done
+
+source="$ROOT_DIR/tests/fixtures/context-verdict-borrows/main.seen"
+SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_DIR/context-verdict-check.log" 2>&1
+for profile in fast release undefined address; do
+    SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_case "$profile" context-verdict "$source"
+    grep -Fxq 'PASS: context verdicts borrow inputs and preserve validation mappings' \
+        "$TMP_DIR/context-verdict-$profile.log"
+done
