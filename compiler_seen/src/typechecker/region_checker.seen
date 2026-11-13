@@ -1,3 +1,5 @@
+import typechecker.semantic_registry.{semanticFutureType, semanticFuturePayload}
+import typechecker.ownership_rules.{conventionForParameter, conventionForReceiver}
 // region_checker.seen - region escape analysis (FEL-3120, work item G).
 //
 // Implements rules R2-R5 of docs/design/memory-safety-model.md section 3.7:
@@ -356,7 +358,9 @@ fun regionFindFunctionItem(ctx: RegionCheckContext, name: String) r: Int {
 }
 
 fun regionReturnTypeOf(function: FunctionNode) r: String {
-    return regionStripTypeDecoration(function.returnType.typeName)
+    let payload = regionStripTypeDecoration(function.returnType.typeName)
+    if function.isAsync { return semanticFutureType(payload) }
+    return payload
 }
 
 fun regionCanonicalType(ctx: RegionCheckContext, base: String) r: String {
@@ -729,6 +733,9 @@ fun regionTypeOf(ctx: RegionCheckContext, expression: ParserExpressionNode)
         return ""
     }
     if kind == "Range" { return "Range" }
+    if kind == "Await" and expression.operands.length() > 0 {
+        return semanticFuturePayload(regionTypeOf(ctx, expression.operands[0]))
+    }
     if kind == "Call" {
         let callee = expression.callee
         if callee == "promote" and expression.arguments.length() == 1 and
@@ -739,6 +746,11 @@ fun regionTypeOf(ctx: RegionCheckContext, expression: ParserExpressionNode)
         let functionItem = regionFindFunctionItem(ctx, regionTypeBase(callee))
         if functionItem >= 0 {
             return regionReturnTypeOf(ctx.program.items[functionItem].function)
+        }
+        let callable = ctx.registry.lookupCallableIndex(ctx.moduleName, callee)
+        if callable >= 0 and ctx.registry.hasDecorator(
+            ctx.registry.canonicalNames[callable], "async") {
+            return semanticFutureType(ctx.registry.callableReturnTypeName(callable))
         }
         let base = regionTypeBase(callee)
         if regionFindClassItem(ctx, base) >= 0 { return callee }
@@ -924,8 +936,9 @@ fun regionLocalCallLevel(ctx: RegionCheckContext,
     while i < expression.arguments.length() {
         var convention = ""
         if i < function.params.length() {
-            convention = regionParameterConvention(
-                function.params[i].paramType.typeName)
+            convention = conventionForParameter(semanticCanonicalDeclaration(
+                ctx.moduleName, function.name), i, regionParameterConvention(
+                    function.params[i].paramType.typeName))
         } else {
             convention = "own"
         }
@@ -938,6 +951,34 @@ fun regionLocalCallLevel(ctx: RegionCheckContext,
     return level
 }
 
+// Coroutine frames and their task-local region stacks are independent
+// heap owners. Captured regional arguments still constrain their lifetime.
+// This rule requires the async routing isolation protocol in codegen.
+fun regionAsyncCallLevel(ctx: RegionCheckContext,
+    expression: ParserExpressionNode) r: Int {
+    if expression.kind != "Call" and expression.kind != "MethodCall" { return -1 }
+    let canonical = regionCallCanonical(ctx, expression)
+    if canonical == "" or not ctx.registry.hasDecorator(canonical, "async") { return -1 }
+    var level = 0
+    var i = 0
+    while i < expression.arguments.length() {
+        let word = regionCalleeParameterConvention(ctx, expression, i)
+        if word == "own" or word == "move" {
+            let nested = regionLevelOf(ctx, expression.arguments[i])
+            if nested > level { level = nested }
+        }
+        i = i + 1
+    }
+    if expression.kind == "MethodCall" and not regionReceiverIsTypeName(ctx, expression) {
+        let word = regionReceiverConvention(ctx, expression)
+        if word == "own" or word == "move" {
+            let receiver = regionReceiverLevelOf(ctx, expression)
+            if receiver > level { level = receiver }
+        }
+    }
+    return level
+}
+
 // Region level of the memory the value of an expression may reach (R2):
 // 0 for Copy values and for values of the heap, k for a value bound to the
 // region nested k deep.
@@ -946,6 +987,8 @@ fun regionLevelOf(ctx: RegionCheckContext, expression: ParserExpressionNode)
 
     let kind = expression.kind
     if kind == "None" or kind == "" or kind == "Literal" { return 0 }
+    let asyncLevel = regionAsyncCallLevel(ctx, expression)
+    if asyncLevel >= 0 { return asyncLevel }
     if kind == "Variable" or kind == "VarExpr" {
         let name = regionExpressionName(expression)
         let index = ctx.lookup(name)
@@ -1094,7 +1137,41 @@ fun regionReportOuterMutation(ctx: RegionCheckContext, what: String)
 // Rules on expressions
 // ---------------------------------------------------------------------------
 
+// Resolve declaration identity before assigning intrinsic coroutine or
+// inferred convention behavior; a nominal same-name method stays nominal.
+fun regionCallCanonical(ctx: RegionCheckContext,
+    expression: ParserExpressionNode) r: String {
+    var name = expression.callee
+    if expression.kind == "MethodCall" {
+        var receiver = regionReceiverTypeOf(ctx, expression)
+        if regionReceiverIsTypeName(ctx, expression) { receiver = expression.literalValue }
+        let base = regionTypeBase(receiver)
+        var owner = ctx.registry.resolveTypeBase(ctx.moduleName, base)
+        if owner == "" { owner = base }
+        name = owner + "." + expression.callee
+    }
+    var index = ctx.registry.lookupCallableIndex(ctx.moduleName, name)
+    if index < 0 and expression.kind == "Call" and ctx.ownerClassName != "" {
+        index = ctx.registry.lookupCallableIndex(ctx.moduleName,
+            ctx.ownerClassName + "." + name)
+    }
+    if index < 0 { return "" }
+    return ctx.registry.canonicalNames[index]
+}
+
 fun regionCalleeParameterConvention(ctx: RegionCheckContext,
+    expression: ParserExpressionNode, argumentIndex: Int) r: String {
+    let canonical = regionCallCanonical(ctx, expression)
+    if canonical != "" {
+        let index = ctx.registry.findCanonical(canonical)
+        let slot = argumentIndex + ctx.registry.callableReceiverOffset(index)
+        return conventionForParameter(canonical, slot,
+            ctx.registry.parameterOwnershipFor(canonical, slot))
+    }
+    return regionWrittenParameterConvention(ctx, expression, argumentIndex)
+}
+
+fun regionWrittenParameterConvention(ctx: RegionCheckContext,
     expression: ParserExpressionNode, argumentIndex: Int) r: String {
 
     if expression.kind == "Call" {
@@ -1154,6 +1231,14 @@ fun regionCalleeParameterConvention(ctx: RegionCheckContext,
 // "ref", "own", "move", "borrow" or "".
 fun regionReceiverConvention(ctx: RegionCheckContext,
     expression: ParserExpressionNode) r: String {
+    let declared = regionWrittenReceiverConvention(ctx, expression)
+    let canonical = regionCallCanonical(ctx, expression)
+    if canonical != "" { return conventionForReceiver(canonical, declared) }
+    return declared
+}
+
+fun regionWrittenReceiverConvention(ctx: RegionCheckContext,
+    expression: ParserExpressionNode) r: String {
 
     let receiverType = regionStripTypeDecoration(
         regionReceiverTypeOf(ctx, expression))
@@ -1207,6 +1292,7 @@ fun regionIsOuterOwnedPlace(ctx: RegionCheckContext,
 }
 
 fun regionFunctionReturnsBorrow(function: FunctionNode) r: Bool {
+    if function.isAsync { return false }
     var i = 0
     while i < function.decorators.length() {
         if function.decorators[i].name == "return_convention" { return true }

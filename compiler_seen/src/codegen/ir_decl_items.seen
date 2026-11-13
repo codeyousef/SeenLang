@@ -1,3 +1,4 @@
+import typechecker.semantic_registry.{semanticFuturePayload}
 import codegen.ir_dyn_parameter_metadata.{registerDeclaredDynParametersImpl}
 // Declaration-item registration helpers.
 // Keeps Pass 1 declaration-item plumbing out of llvm_ir_gen.seen.
@@ -492,6 +493,13 @@ fun recordCrossModuleDeclareIntoStateImpl(symbolName: String,
 }
 
 
+fun declarationFutureIdentityImpl(spelling: String) r: String {
+    if not spelling.startsWith("Future<") { return spelling }
+    let closed = moduleClosedTypeIdentityImpl(spelling, g_moduleFunctionOwner)
+    if semanticFuturePayload(closed) != "" { return closed }
+    return spelling
+}
+
 fun registerClassMethodDeclarationsIntoStateImpl(className: String,
     methods: Array<FunctionNode>, methodRetTypeNames: Array<String>,
     visibility: String, ctx: DeclarationItemContext) r: Void {
@@ -522,7 +530,7 @@ fun registerClassMethodDeclarationsIntoStateImpl(className: String,
             if (first.name == "this" or first.name == "self") and first.paramType.typeName == className { receiverOffset = 1 }
         }
         registerDeclaredDynParametersImpl(method, mangledName, receiverOffset)
-        let methodRetTypeName = methodRetTypeNames[methodIdx]
+        let methodRetTypeName = declarationFutureIdentityImpl(methodRetTypeNames[methodIdx])
         registerFloatParamMetadataImpl(mangledName, method.params,
             ctx.floatParamFuncNames, ctx.floatParamParamIdxs)
         registerFunctionParamDefaultMetadataIntoStateImpl(method, mangledName,
@@ -570,8 +578,9 @@ fun registerClassMethodDeclarationsIntoStateImpl(className: String,
 }
 
 fun registerTopLevelFunctionDeclarationIntoStateImpl(funcObj: FunctionNode,
-    visibility: String, funcRetTypeName: String, ctx: DeclarationItemContext)
+    visibility: String, declaredReturnType: String, ctx: DeclarationItemContext)
     r: Void {
+    let funcRetTypeName = declarationFutureIdentityImpl(declaredReturnType)
     // This verified declaration is a compiler operation, not a native extern
     // ABI. In particular it must not overwrite a real user's __default entry.
     if genericAggregateTrustedDefaultDeclarationImpl(funcObj, g_moduleFunctionOwner) {

@@ -33,7 +33,7 @@ import parser.real_parser.{functionReturnConvention, seenGlobalIsThreadLocal}
 import parser.real_parser.{getUiSlotCount, getUiSlotBlock}
 import parser.real_parser.{getUiCallArgName}
 import typechecker.semantic_registry.{SemanticDiagnostic}
-import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticClosedTypeIdentity}
+import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticClosedTypeIdentity, semanticFutureType, semanticFuturePayload}
 import typechecker.semantic_registry.{semanticIsBuiltinType}
 import typechecker.semantic_registry.{semanticBuiltinGenericArity}
 import typechecker.semantic_registry.{semanticBuiltinLifecycleProperty}
@@ -813,6 +813,10 @@ fun bcDeclare(bc: BorrowCheck, name: String, kind: Int, mutable: Bool,
         bc.functionCanonical, name, bc.currentLine, bc.currentColumn) {
         regionBound = true
     }
+    // This flag exempts arena allocations from unique-owner checks. A
+    // Future frame is always heap-owned, even when captured payload origin
+    // keeps its RegionBindingTable escape level above zero.
+    if semanticFuturePayload(typeName) != "" { regionBound = false }
     if regionBound and not bcFlagSet(flags, bcFlagRegion()) {
         allFlags = allFlags + bcFlagRegion()
     }
@@ -1869,6 +1873,7 @@ fun bcCalleeFromFunction(bc: BorrowCheck, function: FunctionNode,
     if function.isAsync { callee.result = "own" }
     callee.returnType = bcDeclaredValueType(bc, function.returnType.typeName,
         function.returnType.isNullable)
+    if function.isAsync { callee.returnType = semanticFutureType(callee.returnType) }
     return callee
 }
 
@@ -1961,6 +1966,9 @@ fun bcCalleeFromRegistryUncached(bc: BorrowCheck, qualified: String,
     callee.canonical = canonical
     callee.returnType = semanticClosedTypeIdentity(bc.registry, calleeModule,
         bc.registry.callableReturnTypeName(index))
+    if bc.registry.hasDecorator(canonical, "async") {
+        callee.returnType = semanticFutureType(callee.returnType)
+    }
     let typeList = bc.registry.callableParameterTypeList(index)
     if isMethod { callee.slotOffset = bc.registry.callableReceiverOffset(index) }
     var i = 0
@@ -2634,7 +2642,7 @@ fun bcCollectHolds(bc: BorrowCheck, expression: ParserExpressionNode,
         return
     }
     if kind == "NullCoalesce" or kind == "Elvis" or kind == "Cast" or
-        kind == "TryPropagate" or kind == "Await" {
+        kind == "TryPropagate" {
 
         var i = 0
         while i < expression.operands.length() {
@@ -2711,7 +2719,7 @@ fun bcBorrowSource(bc: BorrowCheck, expression: ParserExpressionNode)
         return ""
     }
     if kind == "NullCoalesce" or kind == "Elvis" or kind == "Cast" or
-        kind == "TryPropagate" or kind == "Await" {
+        kind == "TryPropagate" {
 
         var i = 0
         while i < expression.operands.length() {
@@ -5498,6 +5506,12 @@ fun bcEval(bc: BorrowCheck, expression: ParserExpressionNode, mode: Int)
 
         return
     }
+    if kind == "Await" and expression.operands.length() > 0 {
+        let future = expression.operands[0]
+        bcCheckEscape(bc, future, "consumed by await", "await requires the Future owner")
+        bcEvalValue(bc, future, "consume by await")
+        return
+    }
     if expression.literalType.startsWith("__ui_slots:") {
         bcCheckTrailingBlocks(bc, expression)
     }
@@ -5878,7 +5892,7 @@ fun bcInitializerKind(bc: BorrowCheck, expression: ParserExpressionNode)
         return bcMergeKinds(bcInitializerKind(bc, expression.operands[0]),
             bcInitializerKind(bc, expression.operands[1]))
     }
-    if kind == "Cast" or kind == "TryPropagate" or kind == "Await" {
+    if kind == "Cast" or kind == "TryPropagate" {
         var i = 0
         while i < expression.operands.length() {
             if bcInitializerKind(bc, expression.operands[i]) == 2 {

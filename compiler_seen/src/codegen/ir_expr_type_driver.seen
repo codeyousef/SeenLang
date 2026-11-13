@@ -1,5 +1,6 @@
 import codegen.ir_generic_aggregate.{genericAggregateTypedResultArgumentImpl}
-import codegen.ir_module_function_identity.{g_moduleFunctionOwner}
+import codegen.ir_module_function_identity.{g_moduleFunctionOwner, moduleClosedTypeIdentityImpl}
+import typechecker.semantic_registry.{semanticFuturePayload}
 import simd.ir_types.{simdComparisonMaskName, simdIsComparisonOperator}
 import codegen.ir_field_lookup_state.{lookupConstructionFieldRefTypeState}
 import parser.real_parser.{ParserExpressionNode}
@@ -655,6 +656,17 @@ fun codegenOwnershipIntrinsicKind(expr: ParserExpressionNode,
 }
 
 fun inferExpressionTypeState(expr: ParserExpressionNode,
+    varNames: Array<String>, varTypes: Array<String>,
+    stringConstants: Array<String>) r: String {
+    let inferred = inferExpressionTypeCoreState(expr, varNames, varTypes, stringConstants)
+    if inferred.startsWith("Future<") {
+        let closed = moduleClosedTypeIdentityImpl(inferred, g_moduleFunctionOwner)
+        if semanticFuturePayload(closed) != "" { return closed }
+    }
+    return inferred
+}
+
+fun inferExpressionTypeCoreState(expr: ParserExpressionNode,
     varNames: Array<String>, varTypes: Array<String>,
     stringConstants: Array<String>) r: String {
     if expr.kind == "__seen_reg" { return expr.literalType }

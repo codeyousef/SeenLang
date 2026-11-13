@@ -1,0 +1,26 @@
+// Heap frame/task region isolation is required; captured regional owners have separate negatives.
+extern "C" fun seen_memory_used_bytes() r: Int
+@async
+fun number() r: Int { return 7 }
+fun escaped() r: Future<Int> {
+    region { return number() }
+    return number()
+}
+fun round() r: Void {
+    let task = escaped()
+    let answer = await task
+    if answer != 7 { abort("heap Future lost scalar promise") }
+    let unused = number()
+}
+fun main() r: Int {
+    round()
+    let baseline = seen_memory_used_bytes()
+    var index = 0
+    while index < 50 {
+        round()
+        index = index + 1
+    }
+    if seen_memory_used_bytes() != baseline { abort("Future frame ownership leaked") }
+    println("PASS: Future frames escape lexical regions and drop exactly once")
+    return 0
+}

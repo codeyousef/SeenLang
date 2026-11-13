@@ -30,7 +30,7 @@ import typechecker.semantic_registry.{SemanticDiagnostic}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 import typechecker.semantic_registry.{semanticCanonicalDeclaration}
 import typechecker.semantic_registry.{semanticIsBuiltinType}
-import typechecker.semantic_registry.{semanticBuiltinGenericArity}
+import typechecker.semantic_registry.{semanticBuiltinGenericArity, semanticFutureType, semanticFuturePayload}
 import typechecker.gpu_annotations.{gpuFunctionStage}
 import simd.ir_types.{simdBuiltinLanes, simdMaskLanes}
 import typechecker.ownership_rules.{conventionTransfersOwnership}
@@ -775,6 +775,7 @@ fun localResolveTypeRef(env: LocalTypeEnv, typeRef: TypeRef,
         semanticBuiltinGenericArity(typeRef.base) >= 0 {
 
         typeRef.identityBase = typeRef.base
+        if typeRef.base == "Future" { typeRef.identityBase = "__seen_async::Future" }
     } else {
         return false
     }
@@ -1144,6 +1145,9 @@ fun localFunctionValueType(env: LocalTypeEnv, declarationIndex: Int)
     var result = localResolveSpelling(env,
         registry.callableReturnTypeName(declarationIndex), false, declModule,
         canonical, classOwner)
+    if result != "" and registry.hasDecorator(canonical, "async") {
+        result = semanticFutureType(result)
+    }
     if result == "" { result = "Unknown" }
     return text + ") -> " + result
 }
@@ -1306,6 +1310,16 @@ fun localUnifyCallArgument(env: LocalTypeEnv, parameter: TypeRef,
 // the receiver (or static owner) identity whose type arguments instantiate
 // the class generics, or "".
 fun localCallableReturnType(env: LocalTypeEnv, declarationIndex: Int,
+    receiverIdentity: String, expression: ParserExpressionNode) r: String {
+    let payload = localCallablePayloadType(env, declarationIndex, receiverIdentity, expression)
+    if payload != "" and env.registry.hasDecorator(
+        env.registry.canonicalNames[declarationIndex], "async") {
+        return semanticFutureType(payload)
+    }
+    return payload
+}
+
+fun localCallablePayloadType(env: LocalTypeEnv, declarationIndex: Int,
     receiverIdentity: String, expression: ParserExpressionNode) r: String {
 
     let registry = env.registry
@@ -2193,8 +2207,7 @@ fun localTypeOfExpression(env: LocalTypeEnv, expression: ParserExpressionNode)
     if kind == "Await" {
         if expression.operands.length() == 0 { return "" }
         let awaited = localTypeOfExpression(env, expression.operands[0])
-        if awaited == "Null" { return "" }
-        return awaited
+        return semanticFuturePayload(awaited)
     }
     if kind == "Closure" { return "() -> Unknown" }
     if kind == "Assignment" or kind == "MemberAssignment" or
@@ -2495,7 +2508,9 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
         i = i + 1
     }
     if resolver.expectedType != "" {
-        let formalResult = parseTypeRef(registry.callableReturnTypeName(index), 0, 0, "")
+        var resultSpelling = registry.callableReturnTypeName(index)
+        if registry.hasDecorator(canonical, "async") { resultSpelling = semanticFutureType(resultSpelling) }
+        let formalResult = parseTypeRef(resultSpelling, 0, 0, "")
         if formalResult.valid and formalResult.isOpen(names) and
             localResolveTypeRef(env, formalResult, registry.modules[index], canonical, classOwner) {
             let actualResult = parseTypeRef(resolver.expectedType, 0, 0, "")
@@ -2550,7 +2565,12 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
         i = i + 1
     }
     if expression.kind == "Call" and registry.kinds[index] == "Function" {
-        let forced = registry.hasDecorator(env.functionOwner, "seen_concrete_callback")
+        let declaredResult = localResolveSpelling(env,
+            registry.callableReturnTypeName(index), false,
+            registry.modules[index], canonical, classOwner)
+        let forced = registry.hasDecorator(env.functionOwner, "seen_concrete_callback") or
+            registry.hasDecorator(canonical, "async") or
+            semanticFuturePayload(declaredResult) != ""
         let arguments = Array<TypeRef>()
         i = 0
         while i < names.length() {
@@ -2563,7 +2583,7 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
             if binding < 0 {
                 if forced {
                     resolver.table.diagnostics.push(SemanticDiagnostic.new("E_GENERIC_AGGREGATE",
-                        "cannot infer concrete generic call inside callback '" + canonical + "'",
+                        "cannot infer concrete generic call '" + canonical + "'",
                         env.file, line, column))
                 }
                 return
@@ -2608,7 +2628,9 @@ fun localCheckFunctionItem(resolver: LocalTypeResolver, declaration: Int,
         i = i + 1
         parameter = localParameterSpelling(parameters, i)
     }
-    spelling = spelling + ") -> " + registry.callableReturnTypeName(declaration)
+    var resultSpelling = registry.callableReturnTypeName(declaration)
+    if registry.hasDecorator(canonical, "async") { resultSpelling = semanticFutureType(resultSpelling) }
+    spelling = spelling + ") -> " + resultSpelling
     let formal = parseTypeRef(spelling, 0, 0, "")
     let boundNames = Array<String>()
     let boundValues = Array<TypeRef>()
@@ -2733,6 +2755,14 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver,
     if not resolver.replaying and (kind == "Call" or kind == "MethodCall") {
         localCheckCallConstraints(resolver, expression, line, column)
     }
+    if not resolver.replaying and kind == "Await" and expression.operands.length() > 0 {
+        let operand = localTypeOfExpression(env, expression.operands[0])
+        if operand != "" and semanticFuturePayload(operand) == "" {
+            resolver.table.diagnostics.push(SemanticDiagnostic.new("E_AWAIT_TYPE",
+                "await requires an intrinsic Future<T>, found '" + operand + "'",
+                env.file, line, column))
+        }
+    }
     if not resolver.replaying and kind == "MemberAccess" {
         let receiver = localReceiverType(env, expression)
         if env.receiverKind == 1 and
@@ -2825,6 +2855,8 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver,
         } else if not resolver.replaying and
             (kind == "MemberAssignment" or kind == "IndexAssignment") and i == 1 {
             expected = localTypeOfExpression(env, expression.operands[0])
+        } else if kind == "Await" and i == 0 and resolver.expectedType != "" {
+            expected = semanticFutureType(resolver.expectedType)
         } else if (kind == "IfExpression" and i > 0) or kind == "ReturnExpr" or
             kind == "Elvis" or kind == "NullCoalesce" {
             expected = resolver.expectedType

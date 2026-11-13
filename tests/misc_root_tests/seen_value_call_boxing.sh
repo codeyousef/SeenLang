@@ -26,6 +26,8 @@ compile_case fast nullable-identity "$ROOT/compiler_seen/tests/nullable_call_con
 grep -Fxq 'PASS: nullable argument construction uses resolved wrapper identity' "$TMP_DIR/nullable-identity-fast.log"
 compile_case fast async-captures "$ROOT/compiler_seen/tests/async_capture_inference.seen"
 grep -Fxq 'PASS: async suspension capture inference follows live parameter roots' "$TMP_DIR/async-captures-fast.log"
+compile_case fast future-identity "$ROOT/compiler_seen/tests/future_type_identity.seen"
+grep -Fxq 'PASS: intrinsic Future ownership and await types preserve nominal identity' "$TMP_DIR/future-identity-fast.log"
 for collection in map vec; do
     invalid="$ROOT/tests/fixtures/value-count-inference/native_inline_$collection.seen"
     if run_compiler compile "$invalid" "$TMP_DIR/native-inline-$collection" --fast --no-cache \
@@ -38,6 +40,8 @@ done
 compile_case fast nominal "$ROOT/tests/fixtures/value-count-inference/nominal_native_name.seen"
 grep -Fxq 'PASS: nominal same-name collection keeps typed source ABI' "$TMP_DIR/nominal-fast.log"
 for profile in fast release undefined address; do
+    compile_case "$profile" future-owner "$ROOT/tests/fixtures/safety-region/happy/async_future_heap_frame.seen"
+    grep -Fxq 'PASS: Future frames escape lexical regions and drop exactly once' "$TMP_DIR/future-owner-$profile.log"
     compile_case "$profile" nullable "$ROOT/tests/fixtures/implicit-nullable-call-owners/main.seen"
     grep -Fxq 'PASS: implicit nullable arguments own payload and bound temporary lifetime' "$TMP_DIR/nullable-$profile.log"
     compile_case "$profile" pending "$ROOT/tests/fixtures/pending-call-owners/main.seen"

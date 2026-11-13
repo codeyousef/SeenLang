@@ -1,3 +1,6 @@
+import typechecker.semantic_registry.{semanticFutureType, semanticFuturePayload}
+import codegen.ir_codegen_global_state.{getFunctionReturnTypeWithGlobalStateImpl}
+import codegen.ir_codegen_feature_state.{isAsyncFunctionWithFeatureStateImpl, getAsyncDeclaredRetTypeWithFeatureStateImpl}
 // ir_field_lookup_state.seen - field and method lookup helpers over codegen state.
 
 import codegen.ir_field_registry.{resolveFieldIndexImpl, resolveStructFieldLlvmTypeImpl}
@@ -196,6 +199,15 @@ fun getMethodReturnTypeState(structName: String, methodName: String)
     // rather than part of the registered trait identity.
     var receiverType = structName
     if receiverType.startsWith("dyn ") { receiverType = receiverType.substring(4, receiverType.length()) }
+    let receiverIndex = findStructReg(receiverType, getGlobalStructNamesImpl())
+    if receiverIndex >= 0 {
+        let symbol = getGlobalStructNamesImpl()[receiverIndex] + "_" + methodName
+        if isAsyncFunctionWithFeatureStateImpl(symbol) {
+            return semanticFutureType(getAsyncDeclaredRetTypeWithFeatureStateImpl(symbol))
+        }
+        let declared = getFunctionReturnTypeWithGlobalStateImpl(symbol)
+        if semanticFuturePayload(declared) != "" { return declared }
+    }
     return getReceiverMethodReturnTypeImpl(receiverType, methodName,
         getGlobalStructNamesImpl(), getGlobalStructMethodNamesImpl(),
         getGlobalStructMethodRetTypesImpl())

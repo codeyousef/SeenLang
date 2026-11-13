@@ -29,7 +29,7 @@ import typechecker.semantic_registry.{SemanticDiagnostic}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 import typechecker.semantic_registry.{semanticCanonicalDeclaration}
 import typechecker.semantic_registry.{semanticIsBuiltinType}
-import typechecker.semantic_registry.{semanticBuiltinGenericArity}
+import typechecker.semantic_registry.{semanticBuiltinGenericArity, semanticFuturePayload}
 import typechecker.gpu_annotations.{gpuFunctionStage}
 import typechecker.ownership_rules.{conventionTransfersOwnership}
 import typechecker.safety_mode.{moduleOnUnmigratedList}
@@ -983,7 +983,8 @@ fun ownIsBorrowedValue(c: OwnChecker, expression: ParserExpressionNode)
         return localCallableReturnsBorrow(c.env,
             localCalleeIndex(c.env, expression))
     }
-    if (kind == "Cast" or kind == "TryPropagate" or kind == "Await") and
+    if kind == "Await" { return false }
+    if (kind == "Cast" or kind == "TryPropagate") and
         expression.operands.length() > 0 {
         return ownIsBorrowedValue(c, expression.operands[0])
     }
@@ -1749,6 +1750,10 @@ fun ownWhenExpression(c: OwnChecker, expression: ParserExpressionNode,
 // Evaluate an expression whose value is read, not moved.
 fun ownRead(c: OwnChecker, expression: ParserExpressionNode) r: Void {
     let kind = expression.kind
+    if kind == "Await" and expression.operands.length() > 0 {
+        ownConsume(c, expression.operands[0], "consumed by await")
+        return
+    }
     if kind == "TryPropagate" and expression.operands.length() > 0 and
         localTypeIsResult(localTypeOfExpression(c.env, expression.operands[0])) {
         // Either edge consumes the wrapper: Err transfers it to the caller,
@@ -2033,6 +2038,10 @@ fun ownInitializer(c: OwnChecker, initializer: ParserExpressionNode,
     declaredWithVar: Bool) r: Int {
 
     let kind = initializer.kind
+    if kind == "Await" and initializer.operands.length() > 0 {
+        ownConsume(c, initializer.operands[0], "consumed by await")
+        return 1
+    }
     if kind == "TryPropagate" and initializer.operands.length() > 0 and
         localTypeIsResult(localTypeOfExpression(c.env, initializer.operands[0])) {
         ownConsume(c, initializer.operands[0], "propagated with '?'")
@@ -2230,7 +2239,8 @@ fun ownLoop(c: OwnChecker, statement: StatementNode, isFor: Bool) r: Void {
                     statement.variableName, statement.line, statement.column)
                 var kind = 0
                 var origin = 2
-                if c.regions.isRegionBound(c.functionOwner,
+                if semanticFuturePayload(identity) == "" and
+                    c.regions.isRegionBound(c.functionOwner,
                     statement.variableName, statement.line,
                     statement.column) {
                     origin = 5
@@ -2292,8 +2302,9 @@ fun ownLetStatement(c: OwnChecker, statement: StatementNode) r: Void {
 fun ownLetStatementBody(c: OwnChecker, statement: StatementNode,
     name: String, identity: String, initializer: ParserExpressionNode,
     hasInitializer: Bool) r: Void {
-    if c.regions.isRegionBound(c.functionOwner, name, statement.line,
-        statement.column) {
+    if semanticFuturePayload(identity) == "" and
+        c.regions.isRegionBound(c.functionOwner, name, statement.line,
+            statement.column) {
         ownRead(c, initializer)
         ownDefine(c, name, identity, 0, 5)
         return
@@ -2361,8 +2372,9 @@ fun ownStatement(c: OwnChecker, statement: StatementNode) r: Void {
             statement.variableName, statement.line, statement.column)
         var bindingKind = 0
         var bindingOrigin = 4
-        if c.regions.isRegionBound(c.functionOwner, statement.variableName,
-            statement.line, statement.column) {
+        if semanticFuturePayload(identity) == "" and
+            c.regions.isRegionBound(c.functionOwner, statement.variableName,
+                statement.line, statement.column) {
             ownRead(c, statement.condition)
             bindingOrigin = 5
         } else if ownCopyState(c, identity) == 0 {

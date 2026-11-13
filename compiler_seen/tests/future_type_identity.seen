@@ -1,0 +1,57 @@
+import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticFutureType, semanticFuturePayload, semanticClosedTypeIdentity}
+import typechecker.lexical_semantic.{collectLexicalSemanticModule}
+import typechecker.local_types.{resolveLocalTypes}
+import bootstrap.frontend.{run_frontend}
+import codegen.ir_type_mapping.{mapTypeImpl}
+import codegen.ir_infer_type.{inferResolvedCallExprTypeImpl, inferBareMethodOrFunctionCallTypeImpl}
+import codegen.ir_special_expr_infer.{inferAwaitExprTypeImpl}
+fun requireFutureIdentity(condition: Bool, message: String) r: Void {
+    if not condition { abort(message) }
+}
+fun main() r: Int {
+    let future = semanticFutureType("Int")
+    requireFutureIdentity(future == "__seen_async::Future<Int>" and
+        semanticFuturePayload(future) == "Int" and
+        semanticFuturePayload("m::Future<Int>") == "" and
+        semanticFuturePayload("Future<Int>") == "",
+        "only intrinsic Future identity grants coroutine ownership")
+    let classes = Array<String>()
+    classes.push("Future")
+    requireFutureIdentity(mapTypeImpl(future, classes, "", "", 0, "") == "ptr" and
+        mapTypeImpl("Future<Int>", classes, "", "", 0, "") == "i64",
+        "intrinsic handle ABI must not change a same-name nominal class")
+    requireFutureIdentity(inferResolvedCallExprTypeImpl("number", "Int", 1, "", 0, "") == future and
+        inferBareMethodOrFunctionCallTypeImpl("", 0, "", "Int", 1) == future and
+        inferAwaitExprTypeImpl(1, "Variable", "", "", future) == "Int",
+        "async result inference and variable await preserve actual payload")
+    let source = "class Future<T> { var value: T }\n@async fun number() r: Int { return 7 }\nfun main() r: Int { let task = number(); let value = await task; let nominal = Future<Int>{value: 9}; return value }\n"
+    let frontend = run_frontend(source, "future-identity.seen", "en")
+    requireFutureIdentity(frontend.success, "Future identity source must parse")
+    let registry = SemanticDeclarationRegistry.new()
+    let declarations = collectLexicalSemanticModule(frontend.program, "m", "future-identity.seen", registry)
+    requireFutureIdentity(declarations.diagnostics.length() == 0, "nominal Future declarations must collect")
+    let table = resolveLocalTypes(frontend.program, "m", "future-identity.seen", registry)
+    requireFutureIdentity(table.diagnostics.length() == 0, "async call and await types must resolve")
+    var foundTask = false
+    var foundValue = false
+    var foundNominal = false
+    var i = 0
+    while i < table.names.length() {
+        if table.owners[i] == "m::main" {
+            if table.names[i] == "task" { foundTask = table.typeIdentities[i] == future }
+            if table.names[i] == "value" { foundValue = table.typeIdentities[i] == "Int" }
+            if table.names[i] == "nominal" { foundNominal = table.typeIdentities[i] == "m::Future<Int>" }
+        }
+        i = i + 1
+    }
+    requireFutureIdentity(foundTask and foundValue and foundNominal,
+        "async ownership identity must survive a same-name source class")
+    requireFutureIdentity(registry.lifecycleIdentityPropertyState("m::main", future, "Copy") == 0 and
+        registry.lifecycleIdentityPropertyState("m::main", future, "Drop") == 1,
+        "a scalar promise still owns one coroutine frame")
+    requireFutureIdentity(semanticClosedTypeIdentity(registry, "m", "Future<Int>") == "m::Future<Int>",
+        "source declarations take precedence over public builtin spelling")
+    println("PASS: intrinsic Future ownership and await types preserve nominal identity")
+    return 0
+}
+main()

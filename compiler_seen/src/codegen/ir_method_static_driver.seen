@@ -1,3 +1,4 @@
+import codegen.ir_codegen_feature_state.{isAsyncFunctionWithFeatureStateImpl}
 // ir_method_static_driver.seen - prepared static method dispatch driver.
 
 import parser.real_parser.{ParserExpressionNode}
@@ -64,7 +65,11 @@ fun tryGenerateStaticMethodCallState(ctx: CodegenLoweringContext,
     }
 
     let isUppercase = isPascalStaticReceiverNameImpl(potentialClassName)
-    if shouldTryNoArgStaticFactoryImpl(isUppercase, methodName) {
+    let resolvedStaticClassName = resolveStaticCallClassNameImpl(expr.literalValue,
+        potentialClassName, isUppercase)
+    let asyncFactory = isAsyncFunctionWithFeatureStateImpl(
+        staticMethodFunctionNameImpl(resolvedStaticClassName, methodName))
+    if not asyncFactory and shouldTryNoArgStaticFactoryImpl(isUppercase, methodName) {
         let staticFactoryResult: String = tryGenerateStaticFactoryMethodCallImpl(
             output, getFeatureRegBoxImpl(), methodName, potentialClassName,
             fullClassName, "", 0)
@@ -72,7 +77,7 @@ fun tryGenerateStaticMethodCallState(ctx: CodegenLoweringContext,
             return staticFactoryResult
         }
     }
-    if shouldTryArgStaticFactoryImpl(isUppercase, expr.arguments.length()) {
+    if not asyncFactory and shouldTryArgStaticFactoryImpl(isUppercase, expr.arguments.length()) {
         if needsStaticFactoryArgumentImpl(methodName, potentialClassName) {
             let staticFactoryArg0 = lowerExpression(ctx, expr.arguments[0])
             let staticFactoryResult: String =
