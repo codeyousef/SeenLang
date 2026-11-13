@@ -1,10 +1,21 @@
 // ir_struct_layout_state.seen - struct layout registry state updates.
 
 import parser.real_parser.{ClassNode}
-import codegen.ir_codegen_global_state.{ensureStructEntryWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructLayoutsImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, getGlobalStructSizesImpl, collectStructMethodSignaturesWithGlobalStateImpl, applyStructLayoutRegistrationWithGlobalStateImpl}
+import codegen.ir_codegen_global_state.{ensureStructEntryWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructLayoutsImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, getGlobalStructSizesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, collectStructMethodSignaturesWithGlobalStateImpl, applyStructLayoutRegistrationWithGlobalStateImpl}
 import codegen.ir_codegen_feature_state.{prepareStructLayoutRegistrationWithFeatureStateImpl}
 
 fun registerStructLayoutState(classNode: ClassNode) r: Void {
+    registerStructLayoutPartsState(classNode, true)
+}
+
+// Refreshing concrete field ordering happens after declaration registration.
+// Its metadata view has no method bodies; retain the authoritative signatures.
+fun refreshStructFieldLayoutState(classNode: ClassNode) r: Void {
+    registerStructLayoutPartsState(classNode, false)
+}
+
+fun registerStructLayoutPartsState(classNode: ClassNode,
+    collectMethods: Bool) r: Void {
     let structIdx = ensureStructEntryWithGlobalStateImpl(classNode.name)
     traceGen("registerStructLayout: " + classNode.name + " structIdx=" +
         structIdx.toString() + " namesLen=" +
@@ -31,8 +42,13 @@ fun registerStructLayoutState(classNode: ClassNode) r: Void {
     methodRetTypesBox.push("")
     traceGen("registerStructLayout: " + classNode.name + " methods len=" +
         classNode.methods.length().toString())
-    collectStructMethodSignaturesWithGlobalStateImpl(classNode,
-        methodNamesBox, methodRetTypesBox)
+    if collectMethods {
+        collectStructMethodSignaturesWithGlobalStateImpl(classNode,
+            methodNamesBox, methodRetTypesBox)
+    } else {
+        methodNamesBox[0] = getGlobalStructMethodNamesImpl()[structIdx]
+        methodRetTypesBox[0] = getGlobalStructMethodRetTypesImpl()[structIdx]
+    }
 
     traceGen("registerStructLayout: " + classNode.name + " updating registry")
     traceGen("registerStructLayout: " + classNode.name + " updating field types")

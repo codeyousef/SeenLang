@@ -1,7 +1,8 @@
-import parser.real_parser.{FunctionNode, AnnotationNode, ItemNode}
+import parser.real_parser.{FunctionNode, AnnotationNode, ItemNode, ParamNode}
 import bootstrap.frontend.{run_frontend_declarations, run_frontend, FrontendResult}
 import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, registerGenericAggregateDeclarationImpl, genericAggregateClassParameterNameImpl, recordGenericFunctionItemDemandImpl, genericAggregateRegistryImpl, setGenericAggregateTrustedStdlibRootImpl, rewriteGenericAggregateSpellingImpl, genericAggregateTypedResultNameImpl, genericAggregateTypedResultSourceImpl, genericAggregateTypedResultArgumentImpl, discoverTypedResultPropagationImpl, genericAggregateIsTrustedResultImpl, configureGenericAggregateReparseImpl, recordGenericAggregateFunctionBodyImpl, recordGenericAggregateFunctionUseImpl, genericAggregateResolveTypeImpl}
 import typechecker.local_types.{resolveLocalTypes, rewriteLocalFunctionItems}
+import codegen.ir_generic_aggregate_layout.{snapshotGenericAggregateLayoutImpl, materializeGenericAggregateLayoutImpl}
 import codegen.ir_generic_aggregate_function_body.{validateGenericAggregateFunctionUsesImpl}
 import typechecker.type_ref.{TypeRef, parseTypeRef}
 import typechecker.ownership_rules.{conventionTableClear, conventionTableSet, conventionTableWord}
@@ -172,12 +173,45 @@ fun scopedProofBodyOwner() r: Bool {
     return proofReparseCalls == 1
 }
 
+// Layout metadata owns values, never the declaration's field/type nodes.
+fun scopedLayoutMetadata() r: Bool {
+    let parsed = run_frontend_declarations("class Layout { var number: Int; var maybe: String? }", "compiler_seen/src/layout_owner.seen")
+    if not parsed.success or parsed.program.items.length() != 1 { return false }
+    parsed.program.items[0].classNode.parentName = "Base"
+    let alias = ParamNode.new()
+    alias.name = "@type_alias:Element"
+    alias.paramType.typeName = "Array<Int>"
+    parsed.program.items[0].classNode.fields.push(alias)
+    let metadata = snapshotGenericAggregateLayoutImpl("layout::Layout",
+        parsed.program.items[0].classNode)
+    parsed.free()
+    if metadata.canonical != "layout::Layout" or metadata.name != "Layout" or
+        metadata.parent != "Base" or metadata.fieldNames.length() != 3 { return false }
+    var i = 0
+    while i < 100 {
+        let view = materializeGenericAggregateLayoutImpl(metadata)
+        if view.name != "Layout" or view.parentName != "Base" or
+            view.fields.length() != 3 or view.fields[0].name != "number" or
+            view.fields[0].paramType.typeName != "Int" or
+            view.fields[0].paramType.isNullable or
+            view.fields[1].name != "maybe" or
+            not view.fields[1].paramType.isNullable or
+            view.fields[2].name != "@type_alias:Element" or
+            view.fields[2].paramType.typeName != "Array<Int>" or
+            view.methods.length() != 0 { return false }
+        view.free()
+        i = i + 1
+    }
+    return true
+}
+
 fun main() r: Int {
     if not callbackDemandSchema() { return 15 }
     if not callbackVisitReplay() { return 17 }
     if not typedResultDemandIdentity() { return 18 }
     if not concreteCopyResultWords() { return 19 }
     if not scopedProofBodyOwner() { return 20 }
+    if not scopedLayoutMetadata() { return 21 }
     conventionTableClear()
     conventionTableSet("source::generic", -8, "global-only", "proved roots")
     conventionTableSet("source::generic", -7, ",T,", "layout")

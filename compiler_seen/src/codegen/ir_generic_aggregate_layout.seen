@@ -1,21 +1,74 @@
 /// Refresh concrete layouts after every declaration exists. Only inline
 /// aggregate fields and inherited prefixes constrain ordering; class handles
 /// may recurse freely. Reuse the ordinary class layout and ABI authorities.
-import parser.real_parser.{ClassNode}
+import parser.real_parser.{ClassNode, ParamNode, FunctionNode, AnnotationNode}
 import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_type_mapping.{normalizeDeclaredTypeNodeImpl}
-import codegen.ir_struct_layout_state.{registerStructLayoutState}
+import codegen.ir_struct_layout_state.{refreshStructFieldLayoutState}
 import codegen.ir_string_collect.{parseArrayElementTypeImpl}
 import codegen.ir_generic_aggregate.{rejectGenericAggregateImpl}
 
-fun registerGenericAggregateLayoutAtImpl(classes: Array<ClassNode>,
+// A layout dependency survives its declaration parser, so retain values only.
+// Nullable is separate from typeName exactly as in the source TypeNode; this
+// also preserves associated type aliases and bitfield spelling unchanged.
+class GenericAggregateLayoutDefinition {
+    var canonical: String
+    var name: String
+    var parent: String
+    var fieldNames: Array<String>
+    var fieldTypes: Array<String>
+    var fieldNullable: Array<Int>
+}
+
+fun snapshotGenericAggregateLayoutImpl(canonical: String,
+    classNode: ClassNode) r: GenericAggregateLayoutDefinition {
+    let names = Array<String>()
+    let types = Array<String>()
+    let nullable = Array<Int>()
+    var i = 0
+    while i < classNode.fields.length() {
+        names.push(classNode.fields[i].name)
+        types.push(classNode.fields[i].paramType.typeName)
+        if classNode.fields[i].paramType.isNullable { nullable.push(1) }
+        else { nullable.push(0) }
+        i = i + 1
+    }
+    return GenericAggregateLayoutDefinition{canonical: canonical,
+        name: classNode.name, parent: classNode.parentName, fieldNames: names,
+        fieldTypes: types, fieldNullable: nullable}
+}
+
+fun materializeGenericAggregateLayoutImpl(definition: GenericAggregateLayoutDefinition)
+    r: ClassNode {
+    if definition.fieldNames.length() != definition.fieldTypes.length() or
+        definition.fieldNames.length() != definition.fieldNullable.length() {
+        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] inconsistent field metadata: " + definition.canonical)
+    }
+    let fields = Array<ParamNode>()
+    var i = 0
+    while i < definition.fieldNames.length() {
+        let field = ParamNode.new()
+        field.name = definition.fieldNames[i]
+        field.paramType.typeName = definition.fieldTypes[i]
+        field.paramType.isNullable = definition.fieldNullable[i] != 0
+        fields.push(field)
+        i = i + 1
+    }
+    return ClassNode{name: definition.name, fields: fields,
+        methods: Array<FunctionNode>(), decorators: Array<AnnotationNode>(),
+        isNondeterministic: false, parentName: definition.parent}
+}
+
+fun registerGenericAggregateLayoutAtImpl(classes: Array<GenericAggregateLayoutDefinition>,
     states: Array<Int>, index: Int, depth: Int) r: Void {
     if states[index] == 2 { return }
     if states[index] == 1 or depth > 256 {
         rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] cyclic or excessively nested inline class layout")
     }
     states[index] = 1
-    let classNode = classes[index]
+    // A fresh, fields-only owner is scoped to this DFS frame. No parser AST
+    // or whole source file remains live in the dependency table.
+    let classNode = materializeGenericAggregateLayoutImpl(classes[index])
     var fieldIndex = -1
     while fieldIndex < classNode.fields.length() {
         var dependency = classNode.parentName
@@ -54,11 +107,11 @@ fun registerGenericAggregateLayoutAtImpl(classes: Array<ClassNode>,
         }
         fieldIndex = fieldIndex + 1
     }
-    registerStructLayoutState(classNode)
+    refreshStructFieldLayoutState(classNode)
     states[index] = 2
 }
 
-fun registerGenericAggregateLayoutsImpl(classes: Array<ClassNode>) r: Void {
+fun registerGenericAggregateLayoutsImpl(classes: Array<GenericAggregateLayoutDefinition>) r: Void {
     let states = Array<Int>()
     var i = 0
     while i < classes.length() { states.push(0); i = i + 1 }

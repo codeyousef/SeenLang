@@ -296,7 +296,7 @@ import codegen.ir_generic_call_type.{registerGenericCallTypeImpl, specializeGene
 import codegen.ir_generic_aggregate.{configureGenericAggregateReparseImpl}
 import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, genericAggregateRegistryImpl, genericAggregateDemandsImpl, registerGenericAggregateDeclarationImpl, setGenericAggregateTrustedStdlibRootImpl, genericAggregateDiscoveryEffectsImpl, genericFunctionItemDemandsImpl, genericFunctionItemDemandAtImpl, appendGenericFunctionItemsImpl, collectGenericFunctionItemsImpl, enableGenericFunctionItemReferencesImpl}
 import codegen.ir_generic_aggregate_visit.{visitGenericAggregateProgramImpl, instantiateGenericAggregateClassImpl, appendGenericAggregateClassesImpl, instantiateGenericFunctionItemImpl}
-import codegen.ir_generic_aggregate_layout.{registerGenericAggregateLayoutsImpl}
+import codegen.ir_generic_aggregate_layout.{GenericAggregateLayoutDefinition, snapshotGenericAggregateLayoutImpl, registerGenericAggregateLayoutsImpl}
 // Older bootstrap compilers seed helper declarations from direct CLI imports.
 import codegen.ir_generic_aggregate_function_abi.{genericAggregateFunctionValueAbiImpl}
 import codegen.ir_generic_aggregate_function_body.{validateGenericAggregateFunctionUsesImpl, validateGenericAggregateInferredCallImpl}
@@ -8298,7 +8298,7 @@ fun prepareGenericAggregateClasses(inputFile: String,
         preRegisterProgramAbiDecoratorsState(concrete)
         i = i + 1
     }
-    let classes = Array<ClassNode>()
+    let classes = Array<GenericAggregateLayoutDefinition>()
     i = 0
     while i < modulePaths.length() {
         let path = modulePaths[i]
@@ -8318,7 +8318,9 @@ fun prepareGenericAggregateClasses(inputFile: String,
                 if item.itemType == "Class" and
                     not item.classNode.hasDecorator("type_alias") and
                     not item.classNode.hasDecorator("trait") {
-                    classes.push(item.classNode)
+                    classes.push(snapshotGenericAggregateLayoutImpl(
+                        lexicalSemanticModuleIdentity(path) + "::" + item.classNode.name,
+                        item.classNode))
                 }
                 itemIndex = itemIndex + 1
             }
