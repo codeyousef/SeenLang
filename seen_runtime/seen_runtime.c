@@ -1478,6 +1478,10 @@ void seen_drop_frames_run(int64_t owner, SeenDropFrameStep step,
     if (!owner) return;
     _Alignas(8) unsigned char initial[4096];
     SeenDropFrames frames = {initial, 0, sizeof(initial), SIZE_MAX, initial};
+    SeenRouteRegion* saved_cleanup = seen_route_chain_cleanup_tls;
+    SeenRouteRegion* owner_region = seen_route_owner((void*)(uintptr_t)owner);
+    if (owner_region && owner_region == seen_route_finalizing_tls)
+        seen_route_chain_cleanup_tls = owner_region;
     seen_drop_frames_push(&frames, owner, step, state_bytes);
     while (frames.used) {
         SeenDropFrame* frame = (SeenDropFrame*)(frames.data + frames.top);
@@ -1490,6 +1494,7 @@ void seen_drop_frames_run(int64_t owner, SeenDropFrameStep step,
     }
     if (frames.data != initial)
         seen_checked_free(frames.data, (int64_t)frames.capacity);
+    seen_route_chain_cleanup_tls = saved_cleanup;
 }
 
 /* Runtime containers (Vec, HashMap, BTreeMap, LinkedList, Map, SmallVec,
@@ -1618,7 +1623,7 @@ bool seen_region_defer_drop(void* payload, void (*destroy_owned)(int64_t)) {
     if (!payload || !destroy_owned) return false;
     if (seen_route_immediate_cleanup_depth_tls) return false;
     SeenRouteRegion* region = seen_route_owner(payload);
-    if (!region) return false;
+    if (!region || region == seen_route_chain_cleanup_tls) return false;
     seen_route_value_finalizer(region, payload, destroy_owned);
     return true;
 }

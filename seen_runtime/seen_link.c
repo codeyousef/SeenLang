@@ -871,6 +871,11 @@ typedef struct SeenRouteRegion {
 // every live region, for a fast "not ours" answer.
 static _Thread_local SeenRouteRegion* seen_route_live_tls;
 static _Thread_local uint32_t seen_route_immediate_cleanup_depth_tls;
+// Scoped tokens, never object-address metadata. A continuation entered from
+// this region's finalizer may finish that region's fields synchronously; an
+// unrelated live/outer region retains ordinary deferred alias semantics.
+static _Thread_local SeenRouteRegion* seen_route_finalizing_tls;
+static _Thread_local SeenRouteRegion* seen_route_chain_cleanup_tls;
 static _Thread_local SeenRouteRegion* seen_route_all_tls;
 static _Thread_local SeenRouteRegion* seen_route_target_tls;
 static _Thread_local uintptr_t seen_route_low_tls;
@@ -1263,11 +1268,15 @@ void seen_region_scope_exit(void* handle) {
     // Keep the region live while fields release regional aliases, but route
     // any incidental allocation to the outer target rather than this dying one.
     seen_route_target_tls = region->saved_target;
+    SeenRouteRegion* saved_finalizing = seen_route_finalizing_tls;
+    seen_route_finalizing_tls = region;
     while (region->value_finalizers) {
         SeenRouteValueFinalizer* finalizer = region->value_finalizers;
         region->value_finalizers = finalizer->older;
-        finalizer->destroy_fields((int64_t)(intptr_t)finalizer->payload);
+        if (finalizer->destroy_fields)
+            finalizer->destroy_fields((int64_t)(intptr_t)finalizer->payload);
     }
+    seen_route_finalizing_tls = saved_finalizing;
     // Unlink first so the chunk frees below are ordinary heap frees.
     seen_route_live_tls = region->below;
     seen_route_target_tls = region->saved_target;
@@ -1360,8 +1369,22 @@ int64_t seen_region_inline_live(void* address, void (*cleanup)(int64_t)) {
 int64_t seen_region_inline_begin_cleanup(void* address,
     void (*cleanup)(int64_t)) {
     if (!seen_region_inline_live(address, cleanup)) return 0;
-    if (seen_route_immediate_cleanup_depth_tls)
+    SeenRouteRegion* region = seen_route_owner(address);
+    if (seen_route_immediate_cleanup_depth_tls ||
+        (region && region == seen_route_chain_cleanup_tls)) {
         seen_region_inline_set_live(address, cleanup, 0);
+#ifdef SEEN_LINK_IN_RUNTIME
+        /* A child may already have an R2 queue entry. Consuming it here
+         * prevents its later callback from entering the same body twice. */
+        if (region && region->cleanup_bucket_count) {
+            size_t bucket = seen_route_cleanup_hash(address, region->cleanup_bucket_count);
+            for (SeenRouteValueFinalizer* entry = region->cleanup_buckets[bucket];
+                 entry; entry = entry->next_hash) {
+                if (entry->payload == address) { entry->destroy_fields = NULL; break; }
+            }
+        }
+#endif
+    }
     return 1;
 }
 

@@ -82,6 +82,84 @@ static void run_ordered(int64_t count, bool links, bool region) {
             (long long)seen_memory_used_bytes());
     assert(seen_memory_used_bytes() == baseline);
 }
+typedef struct { int64_t digit, dropped; } RegionMark;
+typedef struct RegionOrderNode {
+    struct RegionOrderNode* next;
+    RegionMark* prefix;
+    RegionMark* suffix;
+    int64_t body;
+} RegionOrderNode;
+static int64_t region_sequence;
+static void record_region(int64_t digit) { region_sequence = region_sequence * 10 + digit; }
+static RegionMark* region_mark(int64_t digit) {
+    RegionMark* mark = seen_value_try_malloc(sizeof(*mark));
+    assert(mark);
+    *mark = (RegionMark){digit, 0};
+    return mark;
+}
+static void region_mark_drop(int64_t owner) {
+    RegionMark* mark = (RegionMark*)(uintptr_t)owner;
+    if (seen_region_defer_drop(mark, region_mark_drop)) return;
+    if (!seen_region_inline_begin_cleanup(mark, region_mark_drop)) return;
+    assert(mark->dropped++ == 0);
+    record_region(mark->digit);
+    seen_checked_free(mark, sizeof(*mark));
+}
+static void region_node_drop(int64_t owner);
+static void region_node_step(int64_t owner, void* worklist, void* opaque) {
+    RegionOrderNode* node = (RegionOrderNode*)(uintptr_t)owner;
+    int64_t* state = opaque;
+    assert(seen_region_owns(state) == 0);
+    if (!state[0]) {
+        if (!seen_region_inline_begin_cleanup(node, region_node_drop)) {
+            seen_drop_frames_finish(worklist);
+            return;
+        }
+        record_region(node->body);
+        region_mark_drop((int64_t)(uintptr_t)node->prefix);
+        RegionOrderNode* next = node->next;
+        node->next = NULL;
+        state[0] = 1;
+        if (next && !seen_region_defer_drop(next, region_node_drop))
+            seen_drop_frames_push(worklist, (int64_t)(uintptr_t)next, region_node_step, 8);
+        return;
+    }
+    region_mark_drop((int64_t)(uintptr_t)node->suffix);
+    seen_checked_free(node, sizeof(*node));
+    seen_drop_frames_finish(worklist);
+}
+static void region_node_drop(int64_t owner) {
+    RegionOrderNode* node = (RegionOrderNode*)(uintptr_t)owner;
+    if (seen_region_defer_drop(node, region_node_drop)) return;
+    seen_drop_frames_run(owner, region_node_step, 8);
+}
+static void run_regional_order(bool outside_suffix) {
+    void* outer = seen_region_scope_enter(128, 0);
+    RegionMark* suffix = outside_suffix ? region_mark(6) : NULL;
+    void* inner = seen_region_scope_enter(128, 0);
+    RegionMark* unrelated = region_mark(7);
+    RegionOrderNode* root = seen_value_try_malloc(sizeof(*root));
+    RegionOrderNode* child = seen_value_try_malloc(sizeof(*child));
+    assert(root && child);
+    *root = (RegionOrderNode){child, region_mark(2),
+        suffix ? suffix : region_mark(6), 1};
+    *child = (RegionOrderNode){root, region_mark(4), region_mark(5), 3};
+    region_sequence = 0;
+    region_mark_drop((int64_t)(uintptr_t)unrelated);
+    region_mark_drop((int64_t)(uintptr_t)root->prefix);
+    region_node_drop((int64_t)(uintptr_t)child);
+    region_node_drop((int64_t)(uintptr_t)root);
+    region_node_drop((int64_t)(uintptr_t)root); /* repeated queued alias */
+    assert(region_sequence == 0 && root->next == child && suffix == (outside_suffix ? root->suffix : NULL));
+    seen_region_scope_exit(inner);
+    if (outside_suffix) {
+        assert(region_sequence == 123457 && suffix->dropped == 0);
+    } else {
+        assert(region_sequence == 1234567);
+    }
+    seen_region_scope_exit(outer);
+    assert(region_sequence == (outside_suffix ? 1234576 : 1234567));
+}
 int main(int argc, char** argv) {
     if (argc > 1 && strcmp(argv[1], "--overflow") == 0) {
         seen_drop_frames_run(1, ordered_step, INT64_MAX);
@@ -104,6 +182,14 @@ int main(int argc, char** argv) {
         warm = next;
     }
     assert(seen_link_live_count() == initial_live);
+    run_regional_order(false);
+    run_regional_order(true);
+    int64_t region_baseline = seen_memory_used_bytes();
+    for (int i = 0; i < 50; ++i) {
+        run_regional_order(false);
+        run_regional_order(true);
+        assert(seen_memory_used_bytes() == region_baseline);
+    }
     run_ordered(1, false, false);
     run_ordered(128, true, false);
     run_ordered(30000, false, false);
