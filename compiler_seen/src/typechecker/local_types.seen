@@ -45,6 +45,7 @@ import typechecker.ownership_rules.{conventionForResult, ownershipTypeIsCopy, bu
 // of this same module walk. No expression owner or persistent handle escapes.
 class LocalFunctionItem {
     var expressionOrdinal: Int
+    var sourceSpelling: String
     var isCall: Bool
     var canonical: String
     var arguments: Array<TypeRef>
@@ -2193,15 +2194,15 @@ class LocalTypeResolver {
     var expectedType: String
     var expressionOrdinal: Int
     var rewriteSymbols: Array<String>
-    var rewriteCanonicals: Array<String>
-    var rewriteVerified: Array<Int>
+    var rewriteSources: Array<String>
+    var replaying: Bool
 
     static fun new(env: LocalTypeEnv, table: LocalTypeTable)
         r: LocalTypeResolver {
 
         return LocalTypeResolver{ env: env, table: table, expectedType: "",
             expressionOrdinal: -1, rewriteSymbols: Array<String>(),
-            rewriteCanonicals: Array<String>(), rewriteVerified: Array<Int>() }
+            rewriteSources: Array<String>(), replaying: false }
     }
 }
 
@@ -2219,6 +2220,7 @@ fun localReportUnresolved(resolver: LocalTypeResolver, name: String,
 fun localBind(resolver: LocalTypeResolver, name: String, identity: String,
     annotated: Bool, hint: String, line: Int, column: Int) r: Void {
 
+    if resolver.replaying { return }
     if name == "" or name == "_" { return }
     var resolved = identity
     if resolved == "Null" or resolved == "Unknown" { resolved = "" }
@@ -2467,9 +2469,8 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
             arguments.push(typeRefSubstitute(boundValues[binding], emptyNames, emptyTypes))
             i = i + 1
         }
-        localVerifyFunctionItemRewrite(resolver, canonical)
         resolver.table.functionItems.push(LocalFunctionItem{
-            expressionOrdinal: resolver.expressionOrdinal, isCall: true, canonical: canonical, arguments: arguments})
+            expressionOrdinal: resolver.expressionOrdinal, sourceSpelling: localFunctionItemSourceSpelling(expression), isCall: true, canonical: canonical, arguments: arguments})
     }
 }
 
@@ -2555,9 +2556,8 @@ fun localCheckFunctionItem(resolver: LocalTypeResolver, declaration: Int,
         arguments.push(typeRefSubstitute(boundValues[binding], emptyNames, emptyTypes))
         i = i + 1
     }
-    localVerifyFunctionItemRewrite(resolver, canonical)
     resolver.table.functionItems.push(LocalFunctionItem{
-        expressionOrdinal: resolver.expressionOrdinal, isCall: false, canonical: canonical, arguments: arguments})
+        expressionOrdinal: resolver.expressionOrdinal, sourceSpelling: localFunctionItemSourceSpelling(expression), isCall: false, canonical: canonical, arguments: arguments})
 }
 
 fun localWalkExpected(resolver: LocalTypeResolver, expression: ParserExpressionNode,
@@ -2568,19 +2568,16 @@ fun localWalkExpected(resolver: LocalTypeResolver, expression: ParserExpressionN
     resolver.expectedType = saved
 }
 
-// A rewrite is valid only when replay resolves the same original declaration.
-fun localVerifyFunctionItemRewrite(resolver: LocalTypeResolver,
-    canonical: String) r: Void {
-    let ordinal = resolver.expressionOrdinal
-    if ordinal >= 0 and ordinal < resolver.rewriteSymbols.length() and
-        resolver.rewriteSymbols[ordinal] != "" and
-        resolver.rewriteCanonicals[ordinal] == canonical {
-        resolver.rewriteVerified[ordinal] = 1
-    }
+fun localFunctionItemSourceSpelling(expression: ParserExpressionNode) r: String {
+    if expression.kind == "Call" { return "C:" + expression.callee }
+    if expression.variableName != "" { return "V:" + expression.variableName }
+    return "V:" + expression.literalValue
 }
 
 // All recursive expression visits pass through this wrapper. Replaying the
-// unchanged AST uses these same ordinals, including closures and match arms.
+// unchanged tree uses these same ordinals, including closures and match arms.
+// Rewrite replay visits shape only: it must not resolve already rewritten
+// child symbols while deriving a later source binding's expected type.
 fun localWalkExpression(resolver: LocalTypeResolver,
     expression: ParserExpressionNode, line: Int, column: Int) r: Void {
     let saved = resolver.expressionOrdinal
@@ -2590,9 +2587,9 @@ fun localWalkExpression(resolver: LocalTypeResolver,
     localWalkExpressionBody(resolver, expression, line, column)
     if ordinal < resolver.rewriteSymbols.length() and
         resolver.rewriteSymbols[ordinal] != "" {
-        if resolver.rewriteVerified[ordinal] != 1 {
+        if localFunctionItemSourceSpelling(expression) != resolver.rewriteSources[ordinal] {
             resolver.table.diagnostics.push(SemanticDiagnostic.new(
-                "E_GENERIC_AGGREGATE", "function item replay no longer resolves its original declaration",
+                "E_GENERIC_AGGREGATE", "function item replay no longer matches its validated source use",
                 resolver.env.file, line, column))
         } else if expression.kind == "Call" {
             expression.callee = resolver.rewriteSymbols[ordinal]
@@ -2614,7 +2611,7 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver,
 
     let kind = expression.kind
     let env = resolver.env
-    if kind == "VarExpr" or kind == "Variable" {
+    if not resolver.replaying and (kind == "VarExpr" or kind == "Variable") {
         var name = expression.variableName
         if name == "" { name = expression.literalValue }
         if name != "" and env.lookupIndex(name) < 0 {
@@ -2626,11 +2623,13 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver,
     }
     if kind == "None" or kind == "" or kind == "Literal" or
         kind == "VarExpr" or kind == "Sentinel" { return }
-    localCheckImmutableFieldStore(resolver, expression, line, column)
-    if kind == "Call" or kind == "MethodCall" {
+    if not resolver.replaying {
+        localCheckImmutableFieldStore(resolver, expression, line, column)
+    }
+    if not resolver.replaying and (kind == "Call" or kind == "MethodCall") {
         localCheckCallConstraints(resolver, expression, line, column)
     }
-    if kind == "MemberAccess" {
+    if not resolver.replaying and kind == "MemberAccess" {
         let receiver = localReceiverType(env, expression)
         if env.receiverKind == 1 and
             localFieldType(env, receiver, expression.variableName) != "" {
@@ -2641,7 +2640,7 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver,
                 env.file, line, column))
         }
     }
-    if kind == "MemberAssignment" and expression.operands.length() > 0 {
+    if not resolver.replaying and kind == "MemberAssignment" and expression.operands.length() > 0 {
         let target = expression.operands[0]
         if target.kind == "MemberAccess" {
             let receiver = localReceiverType(env, target)
@@ -2989,17 +2988,18 @@ fun localWalkModule(resolver: LocalTypeResolver, program: ProgramNode,
 // ordinal arrays keep replay linear rather than searching every use per node.
 fun rewriteLocalFunctionItems(program: ProgramNode, moduleName: String,
     registry: SemanticDeclarationRegistry, symbols: Array<String>,
-    canonicals: Array<String>) r: LocalTypeTable {
+    sources: Array<String>) r: LocalTypeTable {
     let table = LocalTypeTable.new()
+    if symbols.length() != sources.length() {
+        table.diagnostics.push(SemanticDiagnostic.new("E_GENERIC_AGGREGATE",
+            "function item replay mapping sizes disagree", "", 0, 0))
+        return table
+    }
     let env = LocalTypeEnv.new(registry, moduleName, "")
     let resolver = LocalTypeResolver.new(env, table)
     resolver.rewriteSymbols = symbols
-    resolver.rewriteCanonicals = canonicals
-    var i = 0
-    while i < resolver.rewriteSymbols.length() {
-        resolver.rewriteVerified.push(0)
-        i = i + 1
-    }
+    resolver.rewriteSources = sources
+    resolver.replaying = true
     localWalkModule(resolver, program, moduleName)
     if table.expressionCount != resolver.rewriteSymbols.length() {
         table.diagnostics.push(SemanticDiagnostic.new("E_GENERIC_AGGREGATE",
