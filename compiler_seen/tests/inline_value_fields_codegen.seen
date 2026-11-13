@@ -1,5 +1,6 @@
 import str.string.{StringBuilder}
 import codegen.ir_value_coercion.{emitTypedInlineStorageAllocImpl, emitTypedInlineStorageFreeImpl, emitTypedArrayAllocationImpl}
+import codegen.ir_type_layout.{llvmVectorTypeSizeImpl, computeStructFieldOffsetFromLayoutImpl}
 import codegen.ir_class_constructor_gen.{emitImmutableValueAllocationImpl}
 import typechecker.safety_mode.{setDropModeEnabled}
 import codegen.ir_drop_glue.{dropBindRegistry, dropBindValueLayouts,
@@ -55,6 +56,14 @@ fun main() r: Int {
     sizes.push(24)
     sizes.push(16)
     sizes.push(32)
+    expectValueFields(llvmVectorTypeSizeImpl("<64xi1>") == 8 and
+        llvmVectorTypeSizeImpl("<16xi1>") == 2,
+        "LLVM masks store packed bits rather than byte-sized lanes")
+    expectValueFields(llvmVectorTypeSizeImpl("<16xi32>") == 64,
+        "wide ordinary vector lanes preserve their full ABI size")
+    expectValueFields(computeStructFieldOffsetFromLayoutImpl(
+        "{ <64 x i1>, %SeenString }", 1, names, layouts, sizes) == 8,
+        "owned fields following packed masks must retain their actual LLVM address")
     let noMethods = Array<String>()
     dropBindRegistry(names, layouts, fieldTypes, sizes, noMethods,
         noMethods, "Leaf|Nested")

@@ -38,7 +38,11 @@ fun llvmVectorTypeSizeImpl(compact: String) r: Int {
     if count <= 0 or elementSize == 0 {
         return 0
     }
-    let raw = count * elementSize
+    var raw = count * elementSize
+    // LLVM predicate vectors pack i1 lanes into bits. Treating mask64 as
+    // sixty-four bytes moves every following aggregate field to the wrong
+    // offset, including owned String fields visited by drop callbacks.
+    if element == "i1" { raw = count / 8; if count % 8 != 0 { raw = raw + 1 } }
     var size = 1
     while size < raw {
         size = size * 2
