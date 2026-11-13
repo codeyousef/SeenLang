@@ -14,7 +14,7 @@
 #include "src/executor_abi.h"
 #include <inttypes.h>
 
-int64_t __seen_fork_available(void);
+int64_t seen_process_fork_available(void);
 
 // ============================================================================
 // Aligned memory free — must use _aligned_free on Windows (mingw-w64)

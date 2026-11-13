@@ -3945,7 +3945,7 @@ SeenCommandResult* __ExecuteCommand(SeenString cmd) {
 // Seen-generated wrapper symbols.
 // On iOS, fork() returns -1 with errno=ENOSYS at runtime — callers handle this.
 // On Windows, fork() is not available — always returns -1.
-int64_t __seen_fork_available(void) {
+int64_t seen_process_fork_available(void) {
 #if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_IPHONE)
     return 0;
 #else

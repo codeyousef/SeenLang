@@ -94,7 +94,11 @@ receipts do not authorize issue closures or release certification.
   live-parent, Link and exact baseline controls. The run peaked at 211420 KiB
   in its verified 16 GiB cgroup. Compiler phase lowering still needs a fresh
   compiler run.
-- Verify35 is building detached `b0bada90` at the verify tier in a read-back
+- Verify35 (`b0bada90`) was intentionally stopped with status 137 before
+  compiler construction: the pinned builder skips new reserved-prefix extern
+  declarations. This is cancellation, not an OOM result. The runtime capability
+  now uses an ordinary C export so the pinned declaration path can emit it.
+  The canceled run used a read-back
   verified 16 GiB cgroup with zero swap, 24 tasks and serial workers. It
   includes imported class identity lifetime, native JSON owning extraction,
   ordered cleanup continuations, finite selected-child guards, completed
