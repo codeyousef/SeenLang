@@ -162,6 +162,7 @@ bash -n \
     tests/misc_root_tests/seen_fs_file_ownership.sh \
     tests/misc_root_tests/seen_json_float_serialization.sh \
     tests/misc_root_tests/seen_generic_reprc_abi.sh \
+    tests/misc_root_tests/seen_generic_field_values.sh \
     tests/misc_root_tests/seen_prebuilt_generic_reprc_abi.sh \
     tests/misc_root_tests/seen_compiled_fixture_status.sh \
     tests/misc_root_tests/seen_compiled_fixture_metadata_linux_x86_64.sh \
