@@ -1,3 +1,4 @@
+import codegen.ir_option_aggregate.{emitOptionIntoSomeImpl}
 import codegen.ir_drop_glue.{dropPlacePathContains, dropFindPlaceFlag,
     dropDeclarePlaceLiveFlag, dropSetPlaceLive, dropLoadPlaceLive,
     dropForgetOwnersFrom, dropBeginCleanupEdge, dropEndCleanupEdge}
@@ -19,7 +20,37 @@ fun expectValueFields(condition: Bool, message: String) r: Void {
     if not condition { abort(message) }
 }
 
+fun optionExtractionStorageIR() r: Bool {
+    let output = StringBuilder.new()
+    let registers = [0]
+    let value = emitOptionIntoSomeImpl(output, registers, "%owner",
+        "%SeenString", 0, false, false)
+    let text = output.toString()
+    if not text.contains(value + " = load %SeenString") or
+        not text.contains("store %SeenString zeroinitializer") or
+        not text.contains("call void @seen_pool_free") or
+        text.contains("@__seen_str_release") or text.contains("@__seen_str_retain") {
+        return false
+    }
+    let boxed = StringBuilder.new()
+    emitOptionIntoSomeImpl(boxed, registers, "%owner", "%AlignedPayload",
+        32, true, false)
+    let boxText = boxed.toString()
+    if not boxText.contains("load %AlignedPayload") or
+        not boxText.contains("getelementptr { i8, %AlignedPayload }") or
+        not boxText.contains("call void @seen_inline_storage_free") or
+        not boxText.contains("store i1 false") { return false }
+    let link = StringBuilder.new()
+    if emitOptionIntoSomeImpl(link, registers, "%link", "i64", 0,
+        false, true) != "%link" { return false }
+    let linkText = link.toString()
+    return linkText.contains("icmp ne i64 %link, 0") and
+        not linkText.contains("@seen_pool_free") and
+        not linkText.contains("load i64")
+}
+
 fun main() r: Int {
+    if not optionExtractionStorageIR() { return 120 }
     setDropModeEnabled(true)
     dropResetFunctionState()
     let places = StringBuilder.new()

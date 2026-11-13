@@ -95,3 +95,67 @@ fun emitOptionAggregateDropImpl(output: StringBuilder, regBox: Array<Int>,
     emitTypedInlineStorageFreeImpl(output, regBox, payloadLlvmType, pointer, bytes)
     output.append("  store i64 0, ptr " + slot + "\n  br label %" + done + "\n" + done + ":\n")
 }
+
+// The validated header owns its payload. Move the bits before clearing the
+// tag and release storage only: the caller now owns every transferred count.
+fun emitOptionIntoSomeImpl(output: StringBuilder, regBox: Array<Int>,
+    receiverWord: String, payloadLlvmType: String, payloadBytes: Int,
+    boxedPayload: Bool, directNullableLink: Bool) r: String {
+    if directNullableLink {
+        let suffix = regBox[0].toString()
+        let fail = "option.take.link.none." + suffix
+        let live = "option.take.link.some." + suffix
+        let present = getNextRegFn(regBox)
+        output.append("  " + present + " = icmp ne i64 " + receiverWord + ", 0\n")
+        output.append("  br i1 " + present + ", label %" + live + ", label %" + fail + "\n" + fail + ":\n")
+        let invalid = getNextRegFn(regBox)
+        // The established None trap has no payload access on this edge.
+        output.append("  " + invalid + " = call i64 @Option_unwrap(ptr null)\n  unreachable\n" + live + ":\n")
+        return receiverWord
+    }
+    let suffix = regBox[0].toString()
+    let check = "option.take.check." + suffix
+    let fail = "option.take.none." + suffix
+    let live = "option.take.some." + suffix
+    let header = getNextRegFn(regBox)
+    output.append("  " + header + " = inttoptr i64 " + receiverWord + " to ptr\n")
+    let empty = getNextRegFn(regBox)
+    output.append("  " + empty + " = icmp eq i64 " + receiverWord + ", 0\n")
+    output.append("  br i1 " + empty + ", label %" + fail + ", label %" + check + "\n" + check + ":\n")
+    let present = getNextRegFn(regBox)
+    output.append("  " + present + " = load i1, ptr " + header + "\n")
+    output.append("  br i1 " + present + ", label %" + live + ", label %" + fail + "\n" + fail + ":\n")
+    let invalid = getNextRegFn(regBox)
+    output.append("  " + invalid + " = call i64 @Option_unwrap(ptr " + header + ")\n  unreachable\n" + live + ":\n")
+    let slot = getNextRegFn(regBox)
+    output.append("  " + slot + " = getelementptr i8, ptr " + header + ", i64 8\n")
+    var value: String = ""
+    if boxedPayload {
+        let word = getNextRegFn(regBox)
+        output.append("  " + word + " = load i64, ptr " + slot + "\n")
+        let storage = getNextRegFn(regBox)
+        output.append("  " + storage + " = inttoptr i64 " + word + " to ptr\n")
+        value = getNextRegFn(regBox)
+        output.append("  " + value + " = load " + payloadLlvmType + ", ptr " + storage + "\n")
+        emitTypedInlineStorageFreeImpl(output, regBox, payloadLlvmType,
+            storage, optionAggregateBytesImpl(payloadBytes))
+    } else {
+        if payloadLlvmType == "%SeenString" {
+            value = getNextRegFn(regBox)
+            output.append("  " + value + " = load %SeenString, ptr " + slot + "\n")
+        } else {
+            // All non-aggregate Option storage occupies one erased word;
+            // use the concrete scalar width rather than a guessed Int.
+            value = getNextRegFn(regBox)
+            output.append("  " + value + " = load " + payloadLlvmType + ", ptr " + slot + "\n")
+        }
+    }
+    output.append("  store i1 false, ptr " + header + "\n")
+    if payloadLlvmType == "%SeenString" {
+        output.append("  store %SeenString zeroinitializer, ptr " + slot + "\n")
+    } else {
+        output.append("  store i64 0, ptr " + slot + "\n")
+    }
+    output.append("  call void @seen_pool_free(ptr " + header + ", i64 24)\n")
+    return value
+}
