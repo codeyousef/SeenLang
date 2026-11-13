@@ -1,11 +1,50 @@
 import bootstrap.frontend.{run_frontend}
+import typechecker.borrow_checker.{BorrowCheck, bcResolveMethod}
+import typechecker.local_types.{LocalTypeTable}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 import typechecker.lexical_semantic.{collectLexicalSemanticModule}
 import typechecker.ownership_rules.{conventionTableClear, conventionTableSet,
     conventionTableText, conventionTableLoad, functionResultHasBorrowedNullablePayload,
     ownershipNullableHeaderType, ownershipIsNullableConstructor, ownershipNativeNullableLookup, ownershipNativeNullableLookupIn}
 
+fun canonicalWrapperQueryPayloadTypes() r: Bool {
+    conventionTableClear()
+    let registry = SemanticDeclarationRegistry.new()
+    let option = run_frontend("class Option<T> { var value: T; fun unwrap() r: T { return this.value } }", "seen_std/src/core/option.seen")
+    if not option.success { return false }
+    let optionDeclarations = collectLexicalSemanticModule(option.program,
+        "seen_std.src.core.option", "seen_std/src/core/option.seen", registry)
+    if optionDeclarations.diagnostics.length() != 0 { return false }
+    let result = run_frontend("class Result<T,E> { fun unwrap() r: T { abort(\"unused\") } fun unwrapErr() r: E { abort(\"unused\") } }", "seen_std/src/core/result.seen")
+    if not result.success { return false }
+    let resultDeclarations = collectLexicalSemanticModule(result.program,
+        "seen_std.src.core.result", "seen_std/src/core/result.seen", registry)
+    if resultDeclarations.diagnostics.length() != 0 { return false }
+    let nominal = run_frontend("class Option<T> { fun unwrap() r: Bool { return true } }", "consumer.seen")
+    if not nominal.success { return false }
+    let nominalDeclarations = collectLexicalSemanticModule(nominal.program,
+        "consumer", "consumer.seen", registry)
+    if nominalDeclarations.diagnostics.length() != 0 { return false }
+    let table = LocalTypeTable.new()
+    let checker = BorrowCheck.new(registry, table, "consumer", "consumer.seen")
+    let custom = bcResolveMethod(checker, "consumer::Option<Int64>",
+        "unwrap", 0, "custom.unwrap")
+    if custom.returnType != "Bool" { return false }
+    let scalar = bcResolveMethod(checker,
+        "seen_std.src.core.option::Option<Int64>", "unwrap", 0, "code.unwrap")
+    if scalar.returnType != "Int64" or scalar.result != "borrow" { return false }
+    let owned = bcResolveMethod(checker,
+        "seen_std.src.core.option::Option<consumer::Owner>", "unwrap", 0, "item.unwrap")
+    if owned.returnType != "consumer::Owner" or owned.result != "borrow" { return false }
+    let success = bcResolveMethod(checker,
+        "seen_std.src.core.result::Result<Int64,String>", "unwrap", 0, "result.unwrap")
+    let failure = bcResolveMethod(checker,
+        "seen_std.src.core.result::Result<Int64,String>", "unwrapErr", 0, "result.unwrapErr")
+    return success.returnType == "Int64" and failure.returnType == "String"
+}
+
 fun main() r: Int {
+    if not canonicalWrapperQueryPayloadTypes() { return 13 }
     conventionTableClear()
     if functionResultHasBorrowedNullablePayload("m::get") { return 1 }
     conventionTableSet("m::get", -9, "nullable-header", "physical header ownership")
