@@ -166,6 +166,7 @@ bash -n \
     tests/misc_root_tests/seen_fs_file_ownership.sh \
     tests/misc_root_tests/seen_json_float_serialization.sh \
     tests/misc_root_tests/seen_generic_reprc_abi.sh \
+    tests/misc_root_tests/seen_return_snapshot.sh \
     tests/misc_root_tests/seen_prebuilt_generic_reprc_abi.sh \
     tests/misc_root_tests/seen_compiled_fixture_harness_linux_x86_64.sh \
     tests/misc_root_tests/seen_language_regression_corpus.sh \

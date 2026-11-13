@@ -1,0 +1,57 @@
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+fun stringSnapshot(suffix: String) r: String {
+    var source = "original-" + suffix
+    defer {
+        source = "replacement-" + suffix
+    }
+    return source
+}
+
+fun arraySnapshot() r: Array<Int> {
+    var source = Array<Int>()
+    source.push(17)
+    source.push(25)
+    defer {
+        source = Array<Int>()
+        source.push(99)
+    }
+    return source
+}
+
+fun narrowedSnapshot() r: Int {
+    var source: Int? = 42
+    if source != null {
+        defer { source = 99 }
+        return source
+    }
+    return -1
+}
+
+fun propagatedSnapshot(suffix: String) r: Result<Int, String> {
+    let source: Result<Int, String> = Err("failure-" + suffix)
+    let answer = source?
+    return Ok(answer)
+}
+
+fun main() r: Int {
+    let baseline = seen_memory_used_bytes()
+    var i = 0
+    while i < 20 {
+        let text = stringSnapshot("payload")
+        if text != "original-payload" { abort("defer changed String return snapshot") }
+        let array = arraySnapshot()
+        if array.length() != 2 or array[0] + array[1] != 42 {
+            abort("defer destroyed owned return snapshot")
+        }
+        if narrowedSnapshot() != 42 { abort("defer reloaded narrowed return source") }
+        let failure = propagatedSnapshot("payload")
+        if not failure.isErr() or failure.unwrapErr() != "failure-payload" {
+            abort("propagation destroyed the returned Result owner")
+        }
+        i = i + 1
+    }
+    if seen_memory_used_bytes() != baseline { abort("return snapshot leaked a replaced source") }
+    println("PASS: deferred return snapshots and propagated owners")
+    return 0
+}
