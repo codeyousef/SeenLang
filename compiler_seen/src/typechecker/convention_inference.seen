@@ -72,7 +72,7 @@ import typechecker.ownership_rules.{auditedPayloadQueryContract}
 import typechecker.ownership_rules.{ownershipDeclarationOperation, ownershipIntrinsicCandidate}
 import typechecker.borrow_checker.{bcGlobalEffectRecords, bcListAdd, bcListUnion}
 import typechecker.borrow_checker.{bcPushLoan}
-import typechecker.ownership_rules.{conventionGlobalResultRoots}
+import typechecker.ownership_rules.{conventionGlobalResultRoots, conventionResultOnlyGlobals}
 import typechecker.borrow_checker.{BorrowCheck, BorrowCallee}
 import typechecker.borrow_checker.{bcDeclare, bcBeginScope, bcEndScope}
 import typechecker.borrow_checker.{bcLookup, bcPlace, bcPlaceBinding}
@@ -1716,7 +1716,8 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
         bcTypeCopy(bc, bc.returnType) == 0 {
         w.out.push("R\t" + w.functionCanonical + "\t" + w.returnRoots +
             "\t" + w.returnReason + "\t" + functionReceiverConvention(function) +
-            "\t" + w.returnsProjection.toString())
+            "\t" + w.returnsProjection.toString() + "\t" +
+            functionReturnConvention(function))
     }
 }
 
@@ -2442,6 +2443,7 @@ fun solveConventions(summaries: Array<String>) r: Void {
     let solve = ConventionSolve.new()
     let resultFunctions = Array<String>()
     let resultRoots = Array<String>()
+    let resultWritten = Array<String>()
     let resultReasons = Array<String>()
     let resultReceiverWords = Array<String>()
     let resultReadOnly = Array<Int>()
@@ -2478,6 +2480,8 @@ fun solveConventions(summaries: Array<String>) r: Void {
                     } else if tag == "R" and fields.length() >= 4 {
                         resultFunctions.push(fields[1])
                         resultRoots.push(fields[2])
+                        if fields.length() >= 7 { resultWritten.push(fields[6]) }
+                        else { resultWritten.push("") }
                         resultReasons.push(fields[3])
                         if fields.length() >= 6 and fields[5] == "2" {
                             resultReadOnly.push(1)
@@ -2592,6 +2596,7 @@ fun solveConventions(summaries: Array<String>) r: Void {
         while r < resultFunctions.length() {
             let roots = conventionRecordRoots(resultRoots[r])
             var allBorrow = true
+            var onlyGlobals = resultWritten[r] == "" and resultReadOnly[r] == 0
             var anyRef = false
             var globals = ""
             var q = 0
@@ -2602,6 +2607,7 @@ fun solveConventions(summaries: Array<String>) r: Void {
                 } else if root.startsWith("c:") {
                     let callee = root.substring(2, root.length())
                     let returnedGlobals = conventionGlobalResultRoots(callee)
+                    if not conventionResultOnlyGlobals(callee) { onlyGlobals = false }
                     let word = conventionTableWord(callee, -2)
                     if returnedGlobals == "" or (word != "borrow" and word != "ref") {
                         allBorrow = false
@@ -2610,6 +2616,7 @@ fun solveConventions(summaries: Array<String>) r: Void {
                         if word == "ref" { anyRef = true }
                     }
                 } else {
+                    onlyGlobals = false
                     let index = solve.find(resultFunctions[r] + "#" + root)
                     if index >= 0 and solve.demands[index] >= 2 { allBorrow = false }
                     if index >= 0 and solve.demands[index] == 1 { anyRef = true }
@@ -2631,6 +2638,12 @@ fun solveConventions(summaries: Array<String>) r: Void {
                     resultsChanged = true
                 }
                 conventionTableSet(resultFunctions[r], -2, resultWord, resultReasons[r])
+                if onlyGlobals and globals != "" and
+                    not conventionResultOnlyGlobals(resultFunctions[r]) {
+                    conventionTableSet(resultFunctions[r], -8, "global-only",
+                        "every returned borrow source is a canonical global")
+                    resultsChanged = true
+                }
                 if globals != "" {
                     conventionTableSet(resultFunctions[r], -4, globals,
                         "canonical global result roots")
@@ -2846,7 +2859,8 @@ fun inferredSnapshotText(moduleName: String) r: String {
         let key = conventionTableKeyAt(i)
         if key.startsWith(prefix) and not key.endsWith("#-3") and
             not key.endsWith("#-4") and not key.endsWith("#-5") and
-            not key.endsWith("#-6") and not key.endsWith("#-7") {
+            not key.endsWith("#-6") and not key.endsWith("#-7") and
+            not key.endsWith("#-8") {
             text.append(key)
             text.append("=")
             text.append(conventionTableWordAt(i))

@@ -29,7 +29,7 @@
 import parser.real_parser.{ProgramNode, FunctionNode, ClassNode, BlockNode}
 import parser.real_parser.{StatementNode, ParserExpressionNode, ParamNode}
 import parser.real_parser.{parameterConvention, functionReceiverConvention}
-import parser.real_parser.{functionReturnConvention}
+import parser.real_parser.{functionReturnConvention, seenGlobalIsThreadLocal}
 import parser.real_parser.{getUiSlotCount, getUiSlotBlock}
 import parser.real_parser.{getUiCallArgName}
 import typechecker.semantic_registry.{SemanticDiagnostic}
@@ -41,7 +41,7 @@ import typechecker.semantic_registry.{semanticCanonicalDeclaration}
 import typechecker.type_ref.{parseTypeRef, typeRefSubstitute}
 import typechecker.local_types.{LocalTypeTable}
 import typechecker.liveness.{FunctionLiveness, computeFunctionLiveness}
-import typechecker.ownership_rules.{conventionGlobalResultRoots, conventionGlobalEffects}
+import typechecker.ownership_rules.{conventionGlobalResultRoots, conventionGlobalEffects, conventionResultOnlyGlobals}
 import typechecker.ownership_rules.{conventionForParameter}
 import typechecker.ownership_rules.{ownershipDeclarationOperation, ownershipIntrinsicCandidate}
 import typechecker.ownership_rules.{conventionForReceiver}
@@ -2562,7 +2562,8 @@ fun bcCollectHolds(bc: BorrowCheck, expression: ParserExpressionNode,
         let callee = bcResolveCall(bc, expression)
         if callee.result != "borrow" and callee.result != "ref" { return }
         if bcCallResultIsCopy(bc, expression, callee) { return }
-        let resultExclusive = callee.result == "ref"
+        let resultExclusive = callee.result == "ref" or
+            (exclusive and bcGlobalModePolymorphicCall(bc, expression))
         let globals = conventionGlobalResultRoots(callee.canonical)
         var globalStart = 0
         var globalEnd = 0
@@ -3162,6 +3163,40 @@ fun bcInnerCall(expression: ParserExpressionNode) r: ParserExpressionNode {
     return ParserExpressionNode.new()
 }
 
+// A fresh inferred getter may lend canonical TLS storage exclusively in
+// the caller's context. Stored shared aliases and written borrow results do
+// not pass this path. The global-only proof excludes hidden parameter roots.
+fun bcGlobalModePolymorphicCall(bc: BorrowCheck,
+    call: ParserExpressionNode) r: Bool {
+    if call.kind != "Call" and call.kind != "MethodCall" { return false }
+    if bcCallHasReceiver(bc, call) { return false }
+    let callee = bcResolveCall(bc, call)
+    if callee.result != "borrow" or callee.declaredResult != "" or
+        not conventionResultOnlyGlobals(callee.canonical) { return false }
+    let globals = conventionGlobalResultRoots(callee.canonical)
+    if globals == "" { return false }
+    var begin = 0
+    var end = 0
+    while end <= globals.length() {
+        if end == globals.length() or globals.byteAt(end) == 44 {
+            let path = globals.substring(begin, end)
+            if not path.startsWith("@") { return false }
+            let root = bcRootOf(path)
+            let index = bcGlobalIndex(bc, root.substring(1, root.length()))
+            if index < 0 or bc.registry.kinds[index] != "Global" or
+                not bc.registry.declarationDetails[index].startsWith("V") {
+                return false
+            }
+            if not seenGlobalIsThreadLocal(true, bc.registry.typeIdentities[index]) {
+                return false
+            }
+            begin = end + 1
+        }
+        end = end + 1
+    }
+    return true
+}
+
 // E5: a method whose result is an inferred borrow of its receiver and whose
 // body only reads the receiver serves exclusive callers too: writing through
 // its result is an exclusive borrow of the receiver for the result's live
@@ -3171,6 +3206,7 @@ fun bcModePolymorphicCall(bc: BorrowCheck, call: ParserExpressionNode)
     r: Bool {
 
     if call.kind != "MethodCall" and call.kind != "Call" { return false }
+    if bcGlobalModePolymorphicCall(bc, call) { return true }
     if not bcCallHasReceiver(bc, call) { return false }
     let callee = bcResolveCall(bc, call)
     return callee.result == "borrow" and callee.declaredResult == "" and
@@ -3181,6 +3217,21 @@ fun bcModePolymorphicCall(bc: BorrowCheck, call: ParserExpressionNode)
 fun bcTakeReceiverExclusively(bc: BorrowCheck, call: ParserExpressionNode,
     useText: String) r: Void {
 
+    if bcGlobalModePolymorphicCall(bc, call) {
+        let callee = bcResolveCall(bc, call)
+        let globals = conventionGlobalResultRoots(callee.canonical)
+        var begin = 0
+        var end = 0
+        while end <= globals.length() {
+            if end == globals.length() or globals.byteAt(end) == 44 {
+                bcAccess(bc, globals.substring(begin, end), 2,
+                    "borrow getter result as exclusive (`ref`)", useText, 0)
+                begin = end + 1
+            }
+            end = end + 1
+        }
+        return
+    }
     var receiver = bcNameExpression("this")
     if call.kind == "MethodCall" {
         receiver = bcNameExpression(call.literalValue)

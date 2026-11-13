@@ -13,7 +13,7 @@ import typechecker.local_types.{LocalTypeTable}
 import typechecker.ownership_rules.{conventionForParameter,
     conventionForReceiver, conventionForResult, conventionTableSet,
     conventionTableClear, conventionTableText, conventionTableLoad,
-    conventionGlobalResultRoots, conventionGlobalEffects}
+    conventionGlobalResultRoots, conventionGlobalEffects, conventionResultOnlyGlobals}
 import typechecker.convention_inference.{inferredConvention,
     inferredConventionReason, classIsInferredLinkable, solveConventions}
 import typechecker.borrow_checker.{bcRootOf, bcOverlap}
@@ -132,6 +132,9 @@ fun main() r: Int {
     let globalSummaries = Array<String>()
     globalSummaries.push("R\tproducer::items\t@producer::cache\treturns global\t\t1\n" +
         "R\tconsumer::relay\tc:producer::items\tforwards getter\t\t1\n" +
+        "R\tproducer::shared\t@producer::cache\texplicit shared\t\t1\tborrow\n" +
+        "R\tconsumer::sharedRelay\tc:producer::shared\tforwards explicit shared\t\t1\n" +
+        "R\tconsumer::mixed\t@producer::cache,0\tmixed roots\t\t1\n" +
         "R\tconsumer::freshRelay\tc:producer::fresh\towned call\t\t1\n" +
         "S\tconsumer::mutate\t0\t1\twrites parameter\t0\n" +
         "W\tproducer::items\tr:producer::cache\t\n" +
@@ -144,6 +147,12 @@ fun main() r: Int {
         "W\tconsumer::finish\t\td:consumer::finish#0=c:producer::Trigger.drop\n" +
         "W\tproducer::Trigger.drop\tw:producer::cache\t\n")
     solveConventions(globalSummaries)
+    failures = failures + expect("exclusive global result provenance is complete",
+        conventionResultOnlyGlobals("producer::items") and
+        conventionResultOnlyGlobals("consumer::relay") and
+        not conventionResultOnlyGlobals("producer::shared") and
+        not conventionResultOnlyGlobals("consumer::sharedRelay") and
+        not conventionResultOnlyGlobals("consumer::mixed"))
     failures = failures + expect("global getter result inferred",
         conventionForResult("producer::items", "") == "borrow" and
         conventionForResult("consumer::relay", "") == "borrow" and
@@ -168,7 +177,9 @@ fun main() r: Int {
     failures = failures + expect("global metadata transport roundtrip",
         conventionGlobalResultRoots("consumer::relay") == "@producer::cache" and
         conventionGlobalEffects("consumer::relay") == "=r:producer::cache" and
-        conventionGlobalEffects("consumer::writer").contains("w:producer::cache"))
+        conventionGlobalEffects("consumer::writer").contains("w:producer::cache") and
+        conventionResultOnlyGlobals("consumer::relay") and
+        not conventionResultOnlyGlobals("consumer::mixed"))
     conventionTableClear()
     // Stubs that other work items fill in.
     failures = failures + expect("drop glue stub", dropGlueSymbol("Int") == "")
