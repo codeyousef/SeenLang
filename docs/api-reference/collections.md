@@ -130,6 +130,22 @@ instead of stopping when the allocation budget is exhausted.
 The compiler lowers `HashMap` method calls on common key/value types to
 runtime functions. Those functions are internal; call the methods.
 
+The native helper contract uses the table's actual key hash and physical slots:
+`hashKey(key)` returns the native hash, `bucketIndex(hash)` masks it by the
+current capacity, and `findEntryIndex(key)` returns the current occupied slot
+or `-1`. Hashes and slots are implementation details, not persistent identifiers;
+mutation or reservation can change slots. The former source fallback's hash of
+`key.toString()` is not the native hash contract.
+
+Native `insertWithHash` requires the native hash of its key. `writeEntry`
+requires that hash and the existing key's slot or first available native probe
+slot. Both perform normal owned insertion/replacement, update length themselves,
+and may grow the table; callers must not separately adjust occupancy.
+`markRemoved` requires an occupied slot and destroys both stored payloads.
+`initializeBuckets` requires an empty map. Violating these helper preconditions
+stops execution. `resize`/`tryResize` double bucket capacity while preserving
+entries; the fallible form keeps all existing buffers and contents on failure.
+
 ### Example
 
 ```seen

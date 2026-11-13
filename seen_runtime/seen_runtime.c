@@ -13422,6 +13422,120 @@ SEEN_HASHMAP_DEFINE_TRY(_int_str, SeenHashMapIntStr, int64_t, SeenString,
     hashmap_hash_int, hashmap_int_eq, i64, str)
 #undef SEEN_HASHMAP_DEFINE_TRY
 
+/* Public HashMap helper methods share the native table's hash/slot authority.
+ * Slot arguments are validated hints, not permission to forge occupancy or
+ * bypass owned replacement. A mutation can grow/rehash after validation. */
+static _Noreturn void hashmap_helper_fail(const char* message) {
+    fprintf(stderr, "PANIC: %s\n", message);
+    abort();
+}
+#define SEEN_HASHMAP_DEFINE_HELPERS(SUFFIX, TYPE, KEY, VALUE, HASH, EQUAL, ERASE, KOWN, VOWN) \
+static TYPE* hashmap_helper_map##SUFFIX(void* pointer) {                      \
+    TYPE* map = (TYPE*)pointer;                                              \
+    if (!map || !map->states || map->capacity < 16 ||                         \
+        (map->capacity & (map->capacity - 1)))                               \
+        hashmap_helper_fail("HashMap helper requires a live native map");              \
+    return map;                                                              \
+}                                                                            \
+int64_t HashMap_hashKey##SUFFIX(void* pointer, KEY key) {                     \
+    (void)hashmap_helper_map##SUFFIX(pointer);                                \
+    return (int64_t)HASH(key);                                               \
+}                                                                            \
+int64_t HashMap_bucketIndex##SUFFIX(void* pointer, int64_t hash) {             \
+    TYPE* map = hashmap_helper_map##SUFFIX(pointer);                          \
+    return (int64_t)((uint64_t)hash & (uint64_t)(map->capacity - 1));          \
+}                                                                            \
+bool HashMap_keysEqual##SUFFIX(void* pointer, KEY left, KEY right) {          \
+    (void)hashmap_helper_map##SUFFIX(pointer);                                \
+    return EQUAL(left, right);                                               \
+}                                                                            \
+int64_t HashMap_findEntryIndex##SUFFIX(void* pointer, KEY key) {               \
+    TYPE* map = hashmap_helper_map##SUFFIX(pointer);                          \
+    int64_t mask = map->capacity - 1;                                        \
+    int64_t index = (int64_t)(HASH(key) & (uint64_t)mask);                    \
+    for (int64_t probe = 0; probe < map->capacity; ++probe) {                 \
+        if (!map->states[index]) return -1;                                 \
+        if (EQUAL(map->keys[index], key)) return index;                      \
+        index = (index + 1) & mask;                                         \
+    }                                                                        \
+    hashmap_helper_fail("HashMap helper found invalid full occupancy");                \
+    return -1;                                                               \
+}                                                                            \
+void HashMap_initializeBuckets##SUFFIX(void* pointer) {                       \
+    TYPE* map = hashmap_helper_map##SUFFIX(pointer);                          \
+    if (map->length) hashmap_helper_fail("HashMap.initializeBuckets requires empty map"); \
+    memset(map->states, 0, (size_t)map->capacity);                            \
+    map->tombstones = 0;                                                     \
+}                                                                            \
+void HashMap_markRemoved##SUFFIX(void* pointer, int64_t index) {              \
+    TYPE* map = hashmap_helper_map##SUFFIX(pointer);                          \
+    if (index < 0 || index >= map->capacity || map->states[index] != 1)       \
+        hashmap_helper_fail("HashMap.markRemoved requires an occupied native slot");   \
+    KEY key = map->keys[index]; VALUE value = map->values[index];            \
+    SeenHashMapCallbacks callbacks = *hashmap_callbacks(map);                \
+    ERASE(map, index);                                                       \
+    /* Occupancy is committed before invoking arbitrary payload cleanup. */  \
+    hashmap_drop_##KOWN(key, callbacks.drop_key);                            \
+    hashmap_drop_##VOWN(value, callbacks.drop_value);                        \
+}                                                                            \
+static bool hashmap_helper_resize##SUFFIX(TYPE* map, int64_t* requested) {   \
+    int64_t next = 0;                                                        \
+    return hashmap_try_geometry(map->capacity, map->capacity, sizeof(KEY),   \
+        sizeof(VALUE), &next, requested) &&                                  \
+        hashmap_try_resize##SUFFIX(map, next, requested);                    \
+}                                                                            \
+int64_t HashMap_tryResize##SUFFIX(void* pointer) {                            \
+    TYPE* map = hashmap_helper_map##SUFFIX(pointer);                          \
+    int64_t requested = 0;                                                   \
+    if (!hashmap_helper_resize##SUFFIX(map, &requested))                     \
+        return seen_result_err_alloc(requested);                            \
+    return seen_result_ok_unit();                                           \
+}                                                                            \
+void HashMap_resize##SUFFIX(void* pointer) {                                 \
+    TYPE* map = hashmap_helper_map##SUFFIX(pointer);                          \
+    int64_t requested = 0;                                                   \
+    if (!hashmap_helper_resize##SUFFIX(map, &requested))                     \
+        seen_oom_abort("HashMap.resize", requested);                         \
+}                                                                            \
+void HashMap_reserve##SUFFIX(void* pointer, int64_t entries) {                \
+    TYPE* map = hashmap_helper_map##SUFFIX(pointer);                          \
+    int64_t next = 0, requested = 0;                                         \
+    if (!hashmap_try_geometry(entries, map->capacity, sizeof(KEY),           \
+        sizeof(VALUE), &next, &requested) ||                                 \
+        !hashmap_try_resize##SUFFIX(map, next, &requested))                   \
+        seen_oom_abort("HashMap.reserve", requested);                        \
+}                                                                            \
+void HashMap_insertWithHash##SUFFIX(void* pointer, KEY key, VALUE value,      \
+    int64_t hash) {                                                          \
+    (void)hashmap_helper_map##SUFFIX(pointer);                                \
+    if ((uint64_t)hash != HASH(key))                                         \
+        hashmap_helper_fail("HashMap.insertWithHash requires the native key hash");    \
+    HashMap_putOwned##SUFFIX(pointer, key, value, NULL, NULL);                \
+}                                                                            \
+void HashMap_writeEntry##SUFFIX(void* pointer, int64_t index, KEY key,        \
+    VALUE value, int64_t hash) {                                             \
+    TYPE* map = hashmap_helper_map##SUFFIX(pointer);                          \
+    if ((uint64_t)hash != HASH(key))                                         \
+        hashmap_helper_fail("HashMap.writeEntry requires the native key hash");        \
+    int64_t expected = (int64_t)(HASH(key) & (uint64_t)(map->capacity - 1));   \
+    for (int64_t probe = 0; probe < map->capacity; ++probe) {                 \
+        if (!map->states[expected] || EQUAL(map->keys[expected], key)) break; \
+        expected = (expected + 1) & (map->capacity - 1);                      \
+    }                                                                        \
+    if (index != expected)                                                  \
+        hashmap_helper_fail("HashMap.writeEntry requires the native insertion slot"); \
+    HashMap_putOwned##SUFFIX(pointer, key, value, NULL, NULL);                \
+}
+SEEN_HASHMAP_DEFINE_HELPERS(, SeenHashMap, int64_t, int64_t,
+    hashmap_hash_int, hashmap_int_eq, hashmap_erase_int_int, i64, i64)
+SEEN_HASHMAP_DEFINE_HELPERS(_str, SeenHashMapStr, SeenString, int64_t,
+    hashmap_hash_str, hashmap_str_eq, hashmap_erase_str_int, str, i64)
+SEEN_HASHMAP_DEFINE_HELPERS(_str_str, SeenHashMapStrStr, SeenString, SeenString,
+    hashmap_hash_str, hashmap_str_eq, hashmap_erase_str_str, str, str)
+SEEN_HASHMAP_DEFINE_HELPERS(_int_str, SeenHashMapIntStr, int64_t, SeenString,
+    hashmap_hash_int, hashmap_int_eq, hashmap_erase_int_str, i64, str)
+#undef SEEN_HASHMAP_DEFINE_HELPERS
+
 // ============================================================================
 // LinkedList<Int> Runtime - Doubly linked list
 // Layout: { LLNode* head, LLNode* tail, int64_t length }

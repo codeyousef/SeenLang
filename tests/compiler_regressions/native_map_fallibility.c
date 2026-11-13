@@ -190,8 +190,82 @@ TEST_REGION_NEW(_str_str, SeenHashMapStrStr, SeenString, SeenString)
 TEST_REGION_NEW(_int_str, SeenHashMapIntStr, int64_t, SeenString)
 #undef TEST_REGION_NEW
 
+#define TEST_HELPERS(SUFFIX, TYPE, KEY, VALUE, KOWN, VOWN)                    \
+static void test_helpers##SUFFIX(void) {                                    \
+    int64_t baseline = seen_memory_used_bytes();                            \
+    TYPE* map = HashMap_new##SUFFIX##_with_capacity(8192);                   \
+    HashMap_initializeBuckets##SUFFIX(map);                                 \
+    KEY key = key_##KOWN(7); VALUE value = key_##VOWN(11);                  \
+    int64_t hash = HashMap_hashKey##SUFFIX(map, key);                        \
+    int64_t slot = HashMap_bucketIndex##SUFFIX(map, hash);                   \
+    assert(slot >= 0 && slot < map->capacity);                              \
+    assert(HashMap_keysEqual##SUFFIX(map, key, key));                        \
+    assert(HashMap_findEntryIndex##SUFFIX(map, key) == -1);                  \
+    HashMap_writeEntry##SUFFIX(map, slot, key, value, hash);                 \
+    lend_end_##VOWN(value);                                                 \
+    assert(map->length == 1);                                               \
+    assert(HashMap_findEntryIndex##SUFFIX(map, key) == slot);                \
+    value = key_##VOWN(12);                                                 \
+    HashMap_writeEntry##SUFFIX(map, slot, key, value, hash);                 \
+    lend_end_##VOWN(value);                                                 \
+    assert(map->length == 1);                                               \
+    assert(value_equal_##VOWN(HashMap_getUnchecked##SUFFIX(map, key), 12));  \
+    int64_t old_capacity = map->capacity;                                   \
+    void* old_keys = map->keys; void* old_values = map->values;             \
+    void* old_states = map->states;                                         \
+    int64_t old_limit = seen_memory_limit_bytes();                           \
+    seen_memory_set_limit_bytes(committed() + 8192);                        \
+    int64_t failed = HashMap_tryResize##SUFFIX(map);                         \
+    seen_memory_set_limit_bytes(old_limit);                                 \
+    release_result(failed, false);                                         \
+    assert(map->capacity == old_capacity && map->length == 1);              \
+    assert(map->keys == old_keys && map->values == old_values &&             \
+        map->states == old_states);                                        \
+    release_result(HashMap_tryResize##SUFFIX(map), true);                   \
+    assert(map->capacity == old_capacity * 2 && map->length == 1);           \
+    HashMap_resize##SUFFIX(map);                                           \
+    assert(map->capacity == old_capacity * 4 && map->length == 1);           \
+    HashMap_reserve##SUFFIX(map, old_capacity * 4);                          \
+    assert(hashmap_max_entries(map->capacity) >= old_capacity * 4);          \
+    assert(value_equal_##VOWN(HashMap_getUnchecked##SUFFIX(map, key), 12));  \
+    slot = HashMap_findEntryIndex##SUFFIX(map, key);                          \
+    HashMap_markRemoved##SUFFIX(map, slot);                                 \
+    assert(map->length == 0 && map->tombstones == 0);                        \
+    assert(HashMap_findEntryIndex##SUFFIX(map, key) == -1);                  \
+    value = key_##VOWN(13);                                                 \
+    HashMap_insertWithHash##SUFFIX(map, key, value, hash);                   \
+    lend_end_##VOWN(value);                                                 \
+    assert(map->length == 1);                                               \
+    assert(value_equal_##VOWN(HashMap_getUnchecked##SUFFIX(map, key), 13));  \
+    lend_end_##KOWN(key);                                                   \
+    HashMap_clear##SUFFIX(map);                                             \
+    HashMap_initializeBuckets##SUFFIX(map);                                 \
+    HashMap_free##SUFFIX(map);                                              \
+    assert(seen_memory_used_bytes() == baseline);                           \
+}
+TEST_HELPERS(, SeenHashMap, int64_t, int64_t, i64, i64)
+TEST_HELPERS(_str, SeenHashMapStr, SeenString, int64_t, str, i64)
+TEST_HELPERS(_str_str, SeenHashMapStrStr, SeenString, SeenString, str, str)
+TEST_HELPERS(_int_str, SeenHashMapIntStr, int64_t, SeenString, i64, str)
+#undef TEST_HELPERS
+
 static int64_t dropped_sum;
 static void drop_value(int64_t value) { dropped_sum += value; }
+static void test_helper_owned_callbacks(void) {
+    SeenHashMap* map = HashMap_new();
+    dropped_sum = 0;
+    HashMap_setDropCallbacks(map, drop_value, drop_value);
+    int64_t hash = HashMap_hashKey(map, 5);
+    HashMap_writeEntry(map, HashMap_bucketIndex(map, hash), 5, 10, hash);
+    assert(dropped_sum == 0 && map->length == 1);
+    HashMap_insertWithHash(map, 5, 20, hash);
+    assert(dropped_sum == 15 && map->length == 1);
+    HashMap_resize(map);
+    HashMap_markRemoved(map, HashMap_findEntryIndex(map, 5));
+    assert(dropped_sum == 40 && map->length == 0);
+    HashMap_free(map);
+    dropped_sum = 0;
+}
 static void test_owned_values(void) {
     SeenHashMap* map = HashMap_new();
     release_result(HashMap_tryPut(map, 1, 10, NULL, drop_value), true);
@@ -303,7 +377,8 @@ int main(void) {
     test_new(); test_new_str(); test_new_str_str(); test_new_int_str();
     test_region_new(); test_region_new_str();
     test_region_new_str_str(); test_region_new_int_str();
-    test_owned_values(); test_vec_owned_failure(); test_vec_strings(); test_regions_and_views();
+    test_helpers(); test_helpers_str(); test_helpers_str_str(); test_helpers_int_str();
+    test_helper_owned_callbacks(); test_owned_values(); test_vec_owned_failure(); test_vec_strings(); test_regions_and_views();
     puts("PASS: native Map four-layout allocation rollback and Map/Vec String ownership");
     return 0;
 }
