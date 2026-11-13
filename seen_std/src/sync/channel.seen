@@ -45,7 +45,7 @@ class BoundedChannel<T: Send> {
 
         let checked = syncValidateCapacity(capacity, "channel.create")
         if checked.isErr() {
-            return Err<BoundedChannel<T>, SyncError>(checked.unwrapErr())
+            return Err<BoundedChannel<T>, SyncError>(checked.intoErr())
         }
         // Materialize the complete bounded ring before acquiring any native
         // resource. Allocation failure therefore cannot strand mutex or
@@ -98,7 +98,7 @@ class BoundedChannel<T: Send> {
         r: Result<Bool, SyncError> {
         let checked = syncValidateContext(context, "channel.send",
             0 as UInt64)
-        if checked.isErr() { return Err<Bool, SyncError>(checked.unwrapErr()) }
+        if checked.isErr() { return Err<Bool, SyncError>(checked.intoErr()) }
         if not this.active or this.destroying {
             return Err<Bool, SyncError>(syncFailure("sync.invalid",
                 "channel.send", "channel is destroyed or being destroyed",
@@ -116,7 +116,7 @@ class BoundedChannel<T: Send> {
                 0 as UInt64)
             if valid.isErr() {
                 let _ = this.unlockFailure("channel.send", 0 as UInt64)
-                return Err<Bool, SyncError>(valid.unwrapErr())
+                return Err<Bool, SyncError>(valid.intoErr())
             }
             this.waiters = this.waiters + 1
             status = seen_sync_condition_wait_until(this.notFull, this.mutex,
@@ -140,7 +140,7 @@ class BoundedChannel<T: Send> {
             0 as UInt64)
         if valid.isErr() {
             let _ = this.unlockFailure("channel.send", 0 as UInt64)
-            return Err<Bool, SyncError>(valid.unwrapErr())
+            return Err<Bool, SyncError>(valid.intoErr())
         }
         if this.closed {
             let unlocked = this.unlockFailure("channel.send", 0 as UInt64)
@@ -166,7 +166,7 @@ class BoundedChannel<T: Send> {
     fun receive(context: OperationContext) r: Result<T, SyncError> {
         let checked = syncValidateContext(context, "channel.receive",
             0 as UInt64)
-        if checked.isErr() { return Err<T, SyncError>(checked.unwrapErr()) }
+        if checked.isErr() { return Err<T, SyncError>(checked.intoErr()) }
         if not this.active or this.destroying {
             return Err<T, SyncError>(syncFailure("sync.invalid",
                 "channel.receive", "channel is destroyed or being destroyed",
@@ -184,7 +184,7 @@ class BoundedChannel<T: Send> {
                 0 as UInt64)
             if valid.isErr() {
                 let _ = this.unlockFailure("channel.receive", 0 as UInt64)
-                return Err<T, SyncError>(valid.unwrapErr())
+                return Err<T, SyncError>(valid.intoErr())
             }
             this.waiters = this.waiters + 1
             status = seen_sync_condition_wait_until(this.notEmpty, this.mutex,
@@ -194,7 +194,7 @@ class BoundedChannel<T: Send> {
                 let unlocked = this.unlockFailure("channel.receive",
                     0 as UInt64)
                 if unlocked.isErr() {
-                    return Err<T, SyncError>(unlocked.unwrapErr())
+                    return Err<T, SyncError>(unlocked.intoErr())
                 }
                 return Err<T, SyncError>(syncNativeFailure(status,
                     "channel.receive", 0 as UInt64))
@@ -203,7 +203,7 @@ class BoundedChannel<T: Send> {
         if not this.active or this.destroying {
             let unlocked = this.unlockFailure("channel.receive", 0 as UInt64)
             if unlocked.isErr() {
-                return Err<T, SyncError>(unlocked.unwrapErr())
+                return Err<T, SyncError>(unlocked.intoErr())
             }
             return Err<T, SyncError>(syncFailure("sync.invalid",
                 "channel.receive", "channel is destroyed or being destroyed",
@@ -213,12 +213,12 @@ class BoundedChannel<T: Send> {
             0 as UInt64)
         if valid.isErr() {
             let _ = this.unlockFailure("channel.receive", 0 as UInt64)
-            return Err<T, SyncError>(valid.unwrapErr())
+            return Err<T, SyncError>(valid.intoErr())
         }
         if this.count == 0 {
             let unlocked = this.unlockFailure("channel.receive", 0 as UInt64)
             if unlocked.isErr() {
-                return Err<T, SyncError>(unlocked.unwrapErr())
+                return Err<T, SyncError>(unlocked.intoErr())
             }
             return Err<T, SyncError>(syncFailure("sync.invalid",
                 "channel.receive", "channel is closed and empty", false,
@@ -243,7 +243,7 @@ class BoundedChannel<T: Send> {
         let value = slot.unwrap()
         let unlocked = this.unlockFailure("channel.receive", 1 as UInt64)
         if unlocked.isErr() {
-            return Err<T, SyncError>(unlocked.unwrapErr())
+            return Err<T, SyncError>(unlocked.intoErr())
         }
         return Ok<T, SyncError>(value)
     }

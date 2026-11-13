@@ -141,7 +141,7 @@ class ByteBuffer {
         }
         let checked = validateByteCapacity(requiredCapacity, this.owner.alignment)
         if checked.isErr() {
-            return Err<Bool, IoError>(checked.unwrapErr())
+            return Err<Bool, IoError>(checked.intoErr())
         }
         if requiredCapacity <= this.owner.capacity {
             return Ok<Bool, IoError>(false)
@@ -176,7 +176,7 @@ class ByteBuffer {
                 nextCapacity = this.owner.data.length() + 1
             }
             let grown = this.reserve(nextCapacity)
-            if grown.isErr() { return Err<Bool, IoError>(grown.unwrapErr()) }
+            if grown.isErr() { return Err<Bool, IoError>(grown.intoErr()) }
         }
         this.owner.data.push(value)
         return Ok<Bool, IoError>(true)
@@ -202,7 +202,7 @@ class ByteBuffer {
         let required = this.owner.data.length() + source.count
         if required > this.owner.capacity {
             let grown = this.reserve(required)
-            if grown.isErr() { return Err<Int, IoError>(grown.unwrapErr()) }
+            if grown.isErr() { return Err<Int, IoError>(grown.intoErr()) }
         }
         var index = 0
         while index < source.count {
@@ -237,7 +237,7 @@ class ByteBuffer {
         }
         let checked = validateByteRange(this.owner.data.length(), offset, count)
         if checked.isErr() {
-            return Err<ByteSlice, IoError>(checked.unwrapErr())
+            return Err<ByteSlice, IoError>(checked.intoErr())
         }
         this.owner.sharedBorrows = this.owner.sharedBorrows + 1
         return Ok<ByteSlice, IoError>(ByteSlice{
@@ -252,7 +252,7 @@ class ByteBuffer {
         let checked = validateByteRangeInContext(context,
             this.owner.data.length(), offset, count)
         if checked.isErr() {
-            return Err<ByteSlice, IoError>(checked.unwrapErr())
+            return Err<ByteSlice, IoError>(checked.intoErr())
         }
         return this.slice(offset, count)
     }
@@ -271,7 +271,7 @@ class ByteBuffer {
         }
         let checked = validateByteRange(this.owner.data.length(), offset, count)
         if checked.isErr() {
-            return Err<MutableByteSlice, IoError>(checked.unwrapErr())
+            return Err<MutableByteSlice, IoError>(checked.intoErr())
         }
         this.owner.mutableBorrowed = true
         return Ok<MutableByteSlice, IoError>(MutableByteSlice{
@@ -286,7 +286,7 @@ class ByteBuffer {
         let checked = validateByteRangeInContext(context,
             this.owner.data.length(), offset, count)
         if checked.isErr() {
-            return Err<MutableByteSlice, IoError>(checked.unwrapErr())
+            return Err<MutableByteSlice, IoError>(checked.intoErr())
         }
         return this.mutableSlice(offset, count)
     }
@@ -308,7 +308,7 @@ fun tryByteBufferWithCapacity(capacity: Int,
 
     let checked = validateByteCapacity(capacity, alignment)
     if checked.isErr() {
-        return Err<ByteBuffer, IoError>(checked.unwrapErr())
+        return Err<ByteBuffer, IoError>(checked.intoErr())
     }
     return Ok<ByteBuffer, IoError>(ByteBuffer{
         owner: ByteOwner{
@@ -324,7 +324,7 @@ fun tryZeroedByteBuffer(length: Int,
 
     let allocated = tryByteBufferWithCapacity(length, alignment)
     if allocated.isErr() {
-        return Err<ByteBuffer, IoError>(allocated.unwrapErr())
+        return Err<ByteBuffer, IoError>(allocated.intoErr())
     }
     let buffer = allocated.unwrap()
     var index = 0
@@ -353,7 +353,7 @@ class ByteSlice {
         }
         let checked = validateByteRange(this.count, index, 1)
         if checked.isErr() {
-            return Err<Int, IoError>(checked.unwrapErr())
+            return Err<Int, IoError>(checked.intoErr())
         }
         return Ok<Int, IoError>(this.owner.data[this.offset + index])
     }
@@ -389,7 +389,7 @@ class MutableByteSlice {
         }
         let checked = validateByteRange(this.count, index, 1)
         if checked.isErr() {
-            return Err<Int, IoError>(checked.unwrapErr())
+            return Err<Int, IoError>(checked.intoErr())
         }
         return Ok<Int, IoError>(this.owner.data[this.offset + index])
     }
@@ -407,7 +407,7 @@ class MutableByteSlice {
         }
         let checked = validateByteRange(this.count, index, 1)
         if checked.isErr() {
-            return Err<Bool, IoError>(checked.unwrapErr())
+            return Err<Bool, IoError>(checked.intoErr())
         }
         this.owner.data[this.offset + index] = value
         return Ok<Bool, IoError>(true)
@@ -488,7 +488,7 @@ class ByteReader {
         destination: MutableByteSlice) r: Result<Int, IoError> {
 
         let allowed = validateByteOperation(context, "read")
-        if allowed.isErr() { return Err<Int, IoError>(allowed.unwrapErr()) }
+        if allowed.isErr() { return Err<Int, IoError>(allowed.intoErr()) }
         if not this.active or not destination.active or
             not destination.owner.active or
             destination.generation != destination.owner.generation {
@@ -513,7 +513,7 @@ class ByteReader {
         origin: Int) r: Result<Int, IoError> {
 
         let allowed = validateByteOperation(context, "seek")
-        if allowed.isErr() { return Err<Int, IoError>(allowed.unwrapErr()) }
+        if allowed.isErr() { return Err<Int, IoError>(allowed.intoErr()) }
         if not this.active {
             return Err<Int, IoError>(byteFailure(BYTE_ERROR_INVALID, "seek",
                 "reader is closed"))
@@ -545,7 +545,7 @@ class ByteReader {
 
         let allowed = validateByteOperation(context, "fill-buffer")
         if allowed.isErr() {
-            return Err<ByteSlice, IoError>(allowed.unwrapErr())
+            return Err<ByteSlice, IoError>(allowed.intoErr())
         }
         if not this.active {
             return Err<ByteSlice, IoError>(byteFailure(BYTE_ERROR_INVALID,
@@ -559,7 +559,7 @@ class ByteReader {
         r: Result<Int, IoError> {
 
         let allowed = validateByteOperation(context, "consume")
-        if allowed.isErr() { return Err<Int, IoError>(allowed.unwrapErr()) }
+        if allowed.isErr() { return Err<Int, IoError>(allowed.intoErr()) }
         if not this.active or count < 0 {
             return Err<Int, IoError>(byteFailure(BYTE_ERROR_INVALID, "consume",
                 "reader is closed or count is negative"))
@@ -576,7 +576,7 @@ class ByteReader {
         if not this.active { return Ok<Bool, IoError>(false) }
         this.active = false
         let released = this.storage.release()
-        if released.isErr() { return Err<Bool, IoError>(released.unwrapErr()) }
+        if released.isErr() { return Err<Bool, IoError>(released.intoErr()) }
         return Ok<Bool, IoError>(true)
     }
 }
@@ -604,7 +604,7 @@ class ByteWriter {
         r: Result<Int, IoError> {
 
         let allowed = validateByteOperation(context, "write")
-        if allowed.isErr() { return Err<Int, IoError>(allowed.unwrapErr()) }
+        if allowed.isErr() { return Err<Int, IoError>(allowed.intoErr()) }
         if not this.active or not source.active or not source.owner.active or
             source.generation != source.owner.generation {
 
@@ -622,7 +622,7 @@ class ByteWriter {
         while index < count {
             let pushed = this.storage.push(
                 source.owner.data[source.offset + index])
-            if pushed.isErr() { return Err<Int, IoError>(pushed.unwrapErr()) }
+            if pushed.isErr() { return Err<Int, IoError>(pushed.intoErr()) }
             index = index + 1
         }
         return Ok<Int, IoError>(count)
@@ -630,7 +630,7 @@ class ByteWriter {
 
     fun flush(context: OperationContext) r: Result<Bool, IoError> {
         let allowed = validateByteOperation(context, "flush")
-        if allowed.isErr() { return Err<Bool, IoError>(allowed.unwrapErr()) }
+        if allowed.isErr() { return Err<Bool, IoError>(allowed.intoErr()) }
         if not this.active {
             return Err<Bool, IoError>(byteFailure(BYTE_ERROR_INVALID, "flush",
                 "writer is closed"))
@@ -642,7 +642,7 @@ class ByteWriter {
         if not this.active { return Ok<Bool, IoError>(false) }
         this.active = false
         let released = this.storage.release()
-        if released.isErr() { return Err<Bool, IoError>(released.unwrapErr()) }
+        if released.isErr() { return Err<Bool, IoError>(released.intoErr()) }
         return Ok<Bool, IoError>(true)
     }
 }
@@ -658,7 +658,7 @@ fun tryByteWriterWithLimit(maxBytes: Int) r: Result<ByteWriter, IoError> {
     }
     let allocated = tryByteBufferWithCapacity(0, 32)
     if allocated.isErr() {
-        return Err<ByteWriter, IoError>(allocated.unwrapErr())
+        return Err<ByteWriter, IoError>(allocated.intoErr())
     }
     return Ok<ByteWriter, IoError>(ByteWriter{
         storage: allocated.unwrap(), maxBytes: maxBytes, active: true
@@ -691,7 +691,7 @@ class LimitedReader {
         r: Result<Int, IoError> {
 
         let allowed = validateByteOperation(context, "limited-read")
-        if allowed.isErr() { return Err<Int, IoError>(allowed.unwrapErr()) }
+        if allowed.isErr() { return Err<Int, IoError>(allowed.intoErr()) }
         if not this.active or not destination.active or
             not destination.owner.active or
             destination.generation != destination.owner.generation {
@@ -741,7 +741,7 @@ class CountingReader {
                 "counting-read", "counting reader is closed"))
         }
         let progress = this.reader.read(context, destination)
-        if progress.isErr() { return Err<Int, IoError>(progress.unwrapErr()) }
+        if progress.isErr() { return Err<Int, IoError>(progress.intoErr()) }
         this.bytesRead = this.bytesRead + progress.unwrap()
         return progress
     }
@@ -767,7 +767,7 @@ class TeeReader {
         r: Result<Int, IoError> {
 
         let allowed = validateByteOperation(context, "tee-read")
-        if allowed.isErr() { return Err<Int, IoError>(allowed.unwrapErr()) }
+        if allowed.isErr() { return Err<Int, IoError>(allowed.intoErr()) }
         if not this.active or not destination.active or
             not destination.owner.active or
             destination.generation != destination.owner.generation {
@@ -790,7 +790,7 @@ class TeeReader {
                 this.reader.position + index]
             destination.owner.data[destination.offset + index] = value
             let pushed = this.sink.storage.push(value)
-            if pushed.isErr() { return Err<Int, IoError>(pushed.unwrapErr()) }
+            if pushed.isErr() { return Err<Int, IoError>(pushed.intoErr()) }
             index = index + 1
         }
         this.reader.position = this.reader.position + count
@@ -804,8 +804,8 @@ class TeeReader {
         this.active = false
         let readerClosed = this.reader.close()
         let sinkClosed = this.sink.close()
-        if readerClosed.isErr() { return Err<Bool, IoError>(readerClosed.unwrapErr()) }
-        if sinkClosed.isErr() { return Err<Bool, IoError>(sinkClosed.unwrapErr()) }
+        if readerClosed.isErr() { return Err<Bool, IoError>(readerClosed.intoErr()) }
+        if sinkClosed.isErr() { return Err<Bool, IoError>(sinkClosed.intoErr()) }
         return Ok<Bool, IoError>(true)
     }
 }
@@ -814,7 +814,7 @@ fun tryTeeReader(source: Array<Int>, sinkLimit: Int)
     r: Result<TeeReader, IoError> {
 
     let sink = tryByteWriterWithLimit(sinkLimit)
-    if sink.isErr() { return Err<TeeReader, IoError>(sink.unwrapErr()) }
+    if sink.isErr() { return Err<TeeReader, IoError>(sink.intoErr()) }
     return Ok<TeeReader, IoError>(TeeReader{
         reader: ByteReader.fromArray(source), sink: sink.unwrap(),
         bytesRead: 0, bytesTeeWritten: 0, active: true
@@ -836,7 +836,7 @@ class HashingWriter {
                 "hash-write", "hashing writer is closed"))
         }
         let progress = this.writer.write(context, source)
-        if progress.isErr() { return Err<Int, IoError>(progress.unwrapErr()) }
+        if progress.isErr() { return Err<Int, IoError>(progress.intoErr()) }
         let count = progress.unwrap()
         var index = 0
         while index < count {
@@ -860,7 +860,7 @@ class HashingWriter {
 fun tryHashingWriter(limit: Int) r: Result<HashingWriter, IoError> {
     let writer = tryByteWriterWithLimit(limit)
     if writer.isErr() {
-        return Err<HashingWriter, IoError>(writer.unwrapErr())
+        return Err<HashingWriter, IoError>(writer.intoErr())
     }
     return Ok<HashingWriter, IoError>(HashingWriter{
         writer: writer.unwrap(), hashValue: 0, bytesWritten: 0, active: true
@@ -888,7 +888,7 @@ class BufferedReader {
         r: Result<Int, IoError> {
 
         let allowed = validateByteOperation(context, "buffered-read")
-        if allowed.isErr() { return Err<Int, IoError>(allowed.unwrapErr()) }
+        if allowed.isErr() { return Err<Int, IoError>(allowed.intoErr()) }
         if not this.active or not destination.active or
             not destination.owner.active {
 
@@ -926,7 +926,7 @@ class BufferedWriter {
         r: Result<Int, IoError> {
 
         let allowed = validateByteOperation(context, "buffered-write")
-        if allowed.isErr() { return Err<Int, IoError>(allowed.unwrapErr()) }
+        if allowed.isErr() { return Err<Int, IoError>(allowed.intoErr()) }
         if not this.active or not source.active or not source.owner.active {
             return Err<Int, IoError>(byteFailure(BYTE_ERROR_INVALID,
                 "buffered-write", "buffered writer or source is closed"))
@@ -943,7 +943,7 @@ class BufferedWriter {
         while index < count {
             let pushed = this.writer.storage.push(
                 source.owner.data[source.offset + index])
-            if pushed.isErr() { return Err<Int, IoError>(pushed.unwrapErr()) }
+            if pushed.isErr() { return Err<Int, IoError>(pushed.intoErr()) }
             index = index + 1
         }
         return Ok<Int, IoError>(count)
@@ -973,7 +973,7 @@ fun tryBufferedWriter(limit: Int, chunkLimit: Int)
     }
     let writer = tryByteWriterWithLimit(limit)
     if writer.isErr() {
-        return Err<BufferedWriter, IoError>(writer.unwrapErr())
+        return Err<BufferedWriter, IoError>(writer.intoErr())
     }
     return Ok<BufferedWriter, IoError>(BufferedWriter{
         writer: writer.unwrap(), chunkLimit: chunkLimit, active: true
@@ -986,7 +986,7 @@ fun copyLimited(context: OperationContext, source: ByteReader,
 
     let allowed = validateByteOperation(context, "copy-limited")
     if allowed.isErr() {
-        return Err<CopyResult, IoError>(allowed.unwrapErr())
+        return Err<CopyResult, IoError>(allowed.intoErr())
     }
     if limit < 0 or scratchCapacity <= 0 or
         scratchCapacity > BYTE_MAX_CAPACITY {
@@ -1003,31 +1003,31 @@ fun copyLimited(context: OperationContext, source: ByteReader,
         if chunk > source.remaining() { chunk = source.remaining() }
         let scratchResult = tryZeroedByteBuffer(chunk, 32)
         if scratchResult.isErr() {
-            return Err<CopyResult, IoError>(scratchResult.unwrapErr())
+            return Err<CopyResult, IoError>(scratchResult.intoErr())
         }
         let scratch = scratchResult.unwrap()
         let mutableResult = scratch.mutableSlice(0, chunk)
         if mutableResult.isErr() {
             let ignoredRelease = scratch.release()
-            return Err<CopyResult, IoError>(mutableResult.unwrapErr())
+            return Err<CopyResult, IoError>(mutableResult.intoErr())
         }
         let mutable = mutableResult.unwrap()
         let readProgress = source.read(context, mutable)
         let mutableClosed = mutable.close()
         if mutableClosed.isErr() {
             let ignoredRelease = scratch.release()
-            return Err<CopyResult, IoError>(mutableClosed.unwrapErr())
+            return Err<CopyResult, IoError>(mutableClosed.intoErr())
         }
         if readProgress.isErr() {
             let ignoredRelease = scratch.release()
-            return Err<CopyResult, IoError>(readProgress.unwrapErr())
+            return Err<CopyResult, IoError>(readProgress.intoErr())
         }
         let readCount = readProgress.unwrap()
         readTotal = readTotal + readCount
         let immutableResult = scratch.slice(0, readCount)
         if immutableResult.isErr() {
             let ignoredRelease = scratch.release()
-            return Err<CopyResult, IoError>(immutableResult.unwrapErr())
+            return Err<CopyResult, IoError>(immutableResult.intoErr())
         }
         let immutable = immutableResult.unwrap()
         let writeProgress = destination.write(context, immutable)
@@ -1041,7 +1041,7 @@ fun copyLimited(context: OperationContext, source: ByteReader,
             if writeProgress.unwrapErr().code.value == BYTE_ERROR_LIMIT {
                 stopped = true
             } else {
-                return Err<CopyResult, IoError>(writeProgress.unwrapErr())
+                return Err<CopyResult, IoError>(writeProgress.intoErr())
             }
         } else {
             let wrote = writeProgress.unwrap()
@@ -1065,7 +1065,7 @@ fun decodeUtf8Strict(context: OperationContext, source: ByteSlice,
     maxOutputBytes: Int) r: Result<String, IoError> {
 
     let allowed = validateByteOperation(context, "utf8-decode")
-    if allowed.isErr() { return Err<String, IoError>(allowed.unwrapErr()) }
+    if allowed.isErr() { return Err<String, IoError>(allowed.intoErr()) }
     if not source.active or not source.owner.active or
         source.generation != source.owner.generation or maxOutputBytes < 0 {
 
@@ -1147,7 +1147,7 @@ fun decodeUtf8Lossy(context: OperationContext, source: ByteSlice,
     maxOutputBytes: Int) r: Result<String, IoError> {
 
     let allowed = validateByteOperation(context, "utf8-decode-lossy")
-    if allowed.isErr() { return Err<String, IoError>(allowed.unwrapErr()) }
+    if allowed.isErr() { return Err<String, IoError>(allowed.intoErr()) }
     if not source.active or not source.owner.active or
         source.generation != source.owner.generation or maxOutputBytes < 0 {
 
@@ -1220,7 +1220,7 @@ fun encodeUtf8(context: OperationContext, text: String, maxBytes: Int)
     r: Result<ByteBuffer, IoError> {
 
     let allowed = validateByteOperation(context, "utf8-encode")
-    if allowed.isErr() { return Err<ByteBuffer, IoError>(allowed.unwrapErr()) }
+    if allowed.isErr() { return Err<ByteBuffer, IoError>(allowed.intoErr()) }
     if maxBytes < 0 {
         return Err<ByteBuffer, IoError>(byteFailure(BYTE_ERROR_INVALID,
             "utf8-encode", "UTF-8 output bound is negative"))
@@ -1230,14 +1230,14 @@ fun encodeUtf8(context: OperationContext, text: String, maxBytes: Int)
             "utf8-encode", "UTF-8 bytes exceed the caller bound"))
     }
     let result = tryByteBufferWithCapacity(text.length(), 32)
-    if result.isErr() { return Err<ByteBuffer, IoError>(result.unwrapErr()) }
+    if result.isErr() { return Err<ByteBuffer, IoError>(result.intoErr()) }
     let output = result.unwrap()
     var index = 0
     while index < text.length() {
         let pushed = output.push(text.byteAt(index))
         if pushed.isErr() {
             let ignoredRelease = output.release()
-            return Err<ByteBuffer, IoError>(pushed.unwrapErr())
+            return Err<ByteBuffer, IoError>(pushed.intoErr())
         }
         index = index + 1
     }
@@ -1252,7 +1252,7 @@ fun readEndianBits(source: ByteSlice, offset: Int, width: Int,
             "decode-endian", "codec width must be 2, 4, or 8 bytes"))
     }
     let checked = validateByteRange(source.count, offset, width)
-    if checked.isErr() { return Err<Int, IoError>(checked.unwrapErr()) }
+    if checked.isErr() { return Err<Int, IoError>(checked.intoErr()) }
     if not source.active or not source.owner.active or
         source.generation != source.owner.generation {
 
@@ -1278,7 +1278,7 @@ fun writeEndianBits(destination: MutableByteSlice, offset: Int, width: Int,
             "encode-endian", "codec width must be 2, 4, or 8 bytes"))
     }
     let checked = validateByteRange(destination.count, offset, width)
-    if checked.isErr() { return Err<Int, IoError>(checked.unwrapErr()) }
+    if checked.isErr() { return Err<Int, IoError>(checked.intoErr()) }
     if not destination.active or not destination.owner.active or
         destination.generation != destination.owner.generation {
 
@@ -1546,7 +1546,7 @@ fun tryAsyncByteWriterWithLimit(maxBytes: Int)
 
     let created = tryByteWriterWithLimit(maxBytes)
     if created.isErr() {
-        return Err<AsyncByteWriter, IoError>(created.unwrapErr())
+        return Err<AsyncByteWriter, IoError>(created.intoErr())
     }
     return Ok<AsyncByteWriter, IoError>(AsyncByteWriter{
         writer: created.unwrap(), active: true

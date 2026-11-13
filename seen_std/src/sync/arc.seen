@@ -39,7 +39,7 @@ class Arc<T: Share> {
     static fun create(value: T) r: Result<Arc<T>, SyncError> {
         let count = AtomicInt.create(1 as Int64)
         if count.isErr() {
-            return Err<Arc<T>, SyncError>(count.unwrapErr())
+            return Err<Arc<T>, SyncError>(count.intoErr())
         }
         let state = ArcState<T>{value: value, strong: count.unwrap()}
         return Ok<Arc<T>, SyncError>(Arc<T>{state: state, active: true,
@@ -55,7 +55,7 @@ class Arc<T: Share> {
         while attempts < SYNC_MAX_ATOMIC_RETRIES {
             let loaded = this.state.loadStrong(MemoryOrder.Acquire)
             if loaded.isErr() {
-                return Err<Arc<T>, SyncError>(loaded.unwrapErr())
+                return Err<Arc<T>, SyncError>(loaded.intoErr())
             }
             let observed = loaded.unwrap()
             if observed < (1 as Int64) {
@@ -72,7 +72,7 @@ class Arc<T: Share> {
                 observed + (1 as Int64), MemoryOrder.AcqRel,
                 MemoryOrder.Acquire)
             if exchanged.isErr() {
-                return Err<Arc<T>, SyncError>(exchanged.unwrapErr())
+                return Err<Arc<T>, SyncError>(exchanged.intoErr())
             }
             if exchanged.unwrap().exchanged {
                 return Ok<Arc<T>, SyncError>(Arc<T>{state: this.state,
@@ -93,7 +93,7 @@ class Arc<T: Share> {
         }
         let retained = this.cloneShared()
         if retained.isErr() {
-            return Err<ArcBorrow<T>, SyncError>(retained.unwrapErr())
+            return Err<ArcBorrow<T>, SyncError>(retained.intoErr())
         }
         return Ok<ArcBorrow<T>, SyncError>(ArcBorrow<T>{owner:
             retained.unwrap(), active: true})
@@ -115,7 +115,7 @@ class Arc<T: Share> {
             while attempts < SYNC_MAX_ATOMIC_RETRIES {
                 let loaded = this.state.loadStrong(MemoryOrder.Acquire)
                 if loaded.isErr() {
-                    return Err<Bool, SyncError>(loaded.unwrapErr())
+                    return Err<Bool, SyncError>(loaded.intoErr())
                 }
                 let observed = loaded.unwrap()
                 if observed <= (0 as Int64) {
@@ -127,7 +127,7 @@ class Arc<T: Share> {
                     observed - (1 as Int64), MemoryOrder.AcqRel,
                     MemoryOrder.Acquire)
                 if exchanged.isErr() {
-                    return Err<Bool, SyncError>(exchanged.unwrapErr())
+                    return Err<Bool, SyncError>(exchanged.intoErr())
                 }
                 if exchanged.unwrap().exchanged {
                     if observed == (1 as Int64) { this.finalizing = true }

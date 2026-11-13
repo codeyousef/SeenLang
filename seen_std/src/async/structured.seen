@@ -298,7 +298,7 @@ class DeterministicExecutor<T> {
 
         let queue = ReadyQueue.create(limits.maxReady)
         if queue.isErr() {
-            return Err<DeterministicExecutor<T>, AsyncError>(queue.unwrapErr())
+            return Err<DeterministicExecutor<T>, AsyncError>(queue.intoErr())
         }
         if limits.maxTasks <= 0 or limits.maxTasks > ASYNC_MAX_TASKS or
             limits.maxPolls <= 0 {
@@ -336,7 +336,7 @@ class DeterministicExecutor<T> {
         let handle = JoinHandle<T>{taskId: taskId}
         let queued = this.ready.wake(taskId)
         if queued.isErr() {
-            return Err<JoinHandle<T>, AsyncError>(queued.unwrapErr())
+            return Err<JoinHandle<T>, AsyncError>(queued.intoErr())
         }
         this.values.push(value)
         this.remainingPolls.push(pollsUntilReady)
@@ -386,7 +386,7 @@ class DeterministicExecutor<T> {
         let rewake = this.ready.wake(taskId)
         if rewake.isErr() {
             this.states[taskIndex] = ASYNC_TASK_FAILED
-            return Err<Bool, AsyncError>(rewake.unwrapErr())
+            return Err<Bool, AsyncError>(rewake.intoErr())
         }
         return Ok<Bool, AsyncError>(true)
     }
@@ -416,7 +416,7 @@ class DeterministicExecutor<T> {
         let progress = this.joinCounts[taskIndex]
         let checked = validateAsyncContext(context, "join.await", progress)
         if checked.isErr() {
-            return Err<T, AsyncError>(checked.unwrapErr())
+            return Err<T, AsyncError>(checked.intoErr())
         }
         let state = this.states[taskIndex]
         if state == ASYNC_TASK_JOINED {
@@ -450,7 +450,7 @@ class DeterministicExecutor<T> {
         while this.ready.length() > 0 {
             let progressed = this.tick()
             if progressed.isErr() {
-                return Err<UInt64, AsyncError>(progressed.unwrapErr())
+                return Err<UInt64, AsyncError>(progressed.intoErr())
             }
         }
         return Ok<UInt64, AsyncError>(this.polls - start)
@@ -472,7 +472,7 @@ class DeterministicExecutor<T> {
             let handle = this.spawn(values[i], pollsUntilReady, cancellation)
             if handle.isErr() {
                 cancellation.cancel()
-                return Err<Int, AsyncError>(handle.unwrapErr())
+                return Err<Int, AsyncError>(handle.intoErr())
             }
             i = i + 1
         }
@@ -566,7 +566,7 @@ class Scope<T> {
         if this.closed { return Ok<UInt64, AsyncError>(0 as UInt64) }
         let cancelled = this.executor.shutdown(true)
         if cancelled.isErr() {
-            return Err<UInt64, AsyncError>(cancelled.unwrapErr())
+            return Err<UInt64, AsyncError>(cancelled.intoErr())
         }
         this.closed = true
         return cancelled

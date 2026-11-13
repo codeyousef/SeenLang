@@ -52,7 +52,7 @@ class Directory {
     static fun open(context: OperationContext, path: Path)
         r: Result<Directory, FsError> { unsafe {
         let checked = validateFsContext(context, "directory-open")
-        if checked.isErr() { return Err<Directory, FsError>(checked.unwrapErr()) }
+        if checked.isErr() { return Err<Directory, FsError>(checked.intoErr()) }
         var handle: UInt64 = 0 as UInt64
         let value = path.asString()
         let status = seen_fs_directory_open(value.length() as Int64,
@@ -66,7 +66,7 @@ class Directory {
     fun next(context: OperationContext) r: Result<DirectoryNext, FsError> { unsafe {
         let checked = validateFsContext(context, "directory-next")
         if checked.isErr() {
-            return Err<DirectoryNext, FsError>(checked.unwrapErr())
+            return Err<DirectoryNext, FsError>(checked.intoErr())
         }
         let code = seen_fs_directory_advance(this.handle)
         if code == 0 {
@@ -108,7 +108,7 @@ fun pathStatus(path: Path, operation: String) r: Result<Int, FsError> { unsafe {
 fun createDirectoryPath(context: OperationContext, path: Path, mode: UInt64)
     r: Result<Bool, FsError> { unsafe {
     let checked = validateFsContext(context, "create-directory")
-    if checked.isErr() { return Err<Bool, FsError>(checked.unwrapErr()) }
+    if checked.isErr() { return Err<Bool, FsError>(checked.intoErr()) }
     let value = path.asString()
     let status = seen_fs_create_directory(value.length() as Int64,
         value.toCString(), mode)
@@ -121,7 +121,7 @@ fun createDirectoryPath(context: OperationContext, path: Path, mode: UInt64)
 fun createSymbolicLink(context: OperationContext, target: Path, linkPath: Path)
     r: Result<Bool, FsError> { unsafe {
     let checked = validateFsContext(context, "symlink")
-    if checked.isErr() { return Err<Bool, FsError>(checked.unwrapErr()) }
+    if checked.isErr() { return Err<Bool, FsError>(checked.intoErr()) }
     let targetValue = target.asString()
     let linkValue = linkPath.asString()
     let status = seen_fs_symlink(targetValue.length() as Int64,
@@ -134,14 +134,14 @@ fun createSymbolicLink(context: OperationContext, target: Path, linkPath: Path)
 fun readSymbolicLink(context: OperationContext, path: Path)
     r: Result<OsString, FsError> { unsafe {
     let checked = validateFsContext(context, "readlink")
-    if checked.isErr() { return Err<OsString, FsError>(checked.unwrapErr()) }
+    if checked.isErr() { return Err<OsString, FsError>(checked.intoErr()) }
     var status: Int32 = 0 as Int32
     let value = path.asString()
     let target = seen_fs_readlink(value.length() as Int64, value.toCString(),
         &status)
     if status != FS_OK { return Err<OsString, FsError>(fsFailure(status, "readlink")) }
     let raw = OsString.fromString(target)
-    if raw.isErr() { return Err<OsString, FsError>(raw.unwrapErr()) }
+    if raw.isErr() { return Err<OsString, FsError>(raw.intoErr()) }
     return Ok<OsString, FsError>(raw.unwrap())
 } }
 
@@ -153,7 +153,7 @@ class TemporaryFile {
 fun createTemporaryBeside(context: OperationContext, destination: Path)
     r: Result<TemporaryFile, FsError> { unsafe {
     let checked = validateFsContext(context, "temporary-file")
-    if checked.isErr() { return Err<TemporaryFile, FsError>(checked.unwrapErr()) }
+    if checked.isErr() { return Err<TemporaryFile, FsError>(checked.intoErr()) }
     var attempt = 0
     while attempt < 16 {
         var random: UInt64 = 0 as UInt64
@@ -166,7 +166,7 @@ fun createTemporaryBeside(context: OperationContext, destination: Path)
             seen_int_to_string((random & (0x7FFFFFFFFFFFFFFF as UInt64)) as Int64)
         let candidateResult = Path.fromString(candidateText)
         if candidateResult.isErr() {
-            return Err<TemporaryFile, FsError>(candidateResult.unwrapErr())
+            return Err<TemporaryFile, FsError>(candidateResult.intoErr())
         }
         let candidate = candidateResult.unwrap()
         let opened = File.open(context, candidate, OpenOptions.createNew(),
@@ -177,7 +177,7 @@ fun createTemporaryBeside(context: OperationContext, destination: Path)
             })
         }
         if opened.unwrapErr().code != "fs.exists" {
-            return Err<TemporaryFile, FsError>(opened.unwrapErr())
+            return Err<TemporaryFile, FsError>(opened.intoErr())
         }
         attempt = attempt + 1
     }
@@ -222,46 +222,46 @@ fun atomicReplace(context: OperationContext, destination: Path,
     r: Result<Bool, FsError> {
     let temporaryResult = createTemporaryBeside(context, destination)
     if temporaryResult.isErr() {
-        return Err<Bool, FsError>(temporaryResult.unwrapErr())
+        return Err<Bool, FsError>(temporaryResult.intoErr())
     }
     let temporary = temporaryResult.unwrap()
     let written = temporary.file.writeAllAt(context, 0 as UInt64, bytes)
     if written.isErr() {
         let closeAfterWriteFailure = temporary.file.close()
         let removeAfterWriteFailure = removeSingle(temporary.path, false)
-        return Err<Bool, FsError>(written.unwrapErr())
+        return Err<Bool, FsError>(written.intoErr())
     }
     let synced = temporary.file.sync(context, false)
     if synced.isErr() {
         let closeAfterSyncFailure = temporary.file.close()
         let removeAfterSyncFailure = removeSingle(temporary.path, false)
-        return Err<Bool, FsError>(synced.unwrapErr())
+        return Err<Bool, FsError>(synced.intoErr())
     }
     let closed = temporary.file.close()
     if closed.isErr() {
         let removeAfterCloseFailure = removeSingle(temporary.path, false)
-        return Err<Bool, FsError>(closed.unwrapErr())
+        return Err<Bool, FsError>(closed.intoErr())
     }
     let renamed = renamePath(temporary.path, destination,
         not options.replaceExisting)
     if renamed.isErr() {
         let removeAfterRenameFailure = removeSingle(temporary.path, false)
-        return Err<Bool, FsError>(renamed.unwrapErr())
+        return Err<Bool, FsError>(renamed.intoErr())
     }
     if options.syncDirectory {
         let parentResult = Path.fromString(dirname(destination.asString()))
-        if parentResult.isErr() { return Err<Bool, FsError>(parentResult.unwrapErr()) }
+        if parentResult.isErr() { return Err<Bool, FsError>(parentResult.intoErr()) }
         let directoryOptions = OpenOptions{
             read: true, write: false, create: false, truncate: false,
             append: false, exclusive: false, directory: true, noFollow: true
         }
         let parent = File.open(context, parentResult.unwrap(), directoryOptions,
             DirectIoPolicy.Off)
-        if parent.isErr() { return Err<Bool, FsError>(parent.unwrapErr()) }
+        if parent.isErr() { return Err<Bool, FsError>(parent.intoErr()) }
         let directorySync = parent.unwrap().sync(context, false)
         let directoryClose = parent.unwrap().close()
-        if directorySync.isErr() { return Err<Bool, FsError>(directorySync.unwrapErr()) }
-        if directoryClose.isErr() { return Err<Bool, FsError>(directoryClose.unwrapErr()) }
+        if directorySync.isErr() { return Err<Bool, FsError>(directorySync.intoErr()) }
+        if directoryClose.isErr() { return Err<Bool, FsError>(directoryClose.intoErr()) }
     }
     return Ok<Bool, FsError>(true)
 }
@@ -295,21 +295,21 @@ fun confinedChild(base: Path, relative: String) r: Result<Path, FsError> {
 fun removeRecursively(context: OperationContext, path: Path)
     r: Result<Bool, FsError> {
     let checked = validateFsContext(context, "remove-recursively")
-    if checked.isErr() { return Err<Bool, FsError>(checked.unwrapErr()) }
+    if checked.isErr() { return Err<Bool, FsError>(checked.intoErr()) }
     let kindResult = pathStatus(path, "remove-recursively")
-    if kindResult.isErr() { return Err<Bool, FsError>(kindResult.unwrapErr()) }
+    if kindResult.isErr() { return Err<Bool, FsError>(kindResult.intoErr()) }
     if kindResult.unwrap() != 2 {
         return removeSingle(path, false)
     }
     let opened = Directory.open(context, path)
-    if opened.isErr() { return Err<Bool, FsError>(opened.unwrapErr()) }
+    if opened.isErr() { return Err<Bool, FsError>(opened.intoErr()) }
     let directory = opened.unwrap()
     var done = false
     while not done {
         let next = directory.next(context)
         if next.isErr() {
             let closeAfterNextFailure = directory.close()
-            return Err<Bool, FsError>(next.unwrapErr())
+            return Err<Bool, FsError>(next.intoErr())
         }
         let entry = next.unwrap()
         if entry.end {
@@ -318,17 +318,17 @@ fun removeRecursively(context: OperationContext, path: Path)
             let child = childPath(path, entry.entry.name)
             if child.isErr() {
                 let closeAfterChildFailure = directory.close()
-                return Err<Bool, FsError>(child.unwrapErr())
+                return Err<Bool, FsError>(child.intoErr())
             }
             let removed = removeRecursively(context, child.unwrap())
             if removed.isErr() {
                 let closeAfterRemoveFailure = directory.close()
-                return Err<Bool, FsError>(removed.unwrapErr())
+                return Err<Bool, FsError>(removed.intoErr())
             }
         }
     }
     let closed = directory.close()
-    if closed.isErr() { return Err<Bool, FsError>(closed.unwrapErr()) }
+    if closed.isErr() { return Err<Bool, FsError>(closed.intoErr()) }
     return removeSingle(path, true)
 }
 
@@ -336,12 +336,12 @@ fun copyRegularFile(context: OperationContext, source: Path, destination: Path)
     r: Result<Bool, FsError> {
     let sourceFile = File.open(context, source, OpenOptions.readOnly(),
         DirectIoPolicy.Off)
-    if sourceFile.isErr() { return Err<Bool, FsError>(sourceFile.unwrapErr()) }
+    if sourceFile.isErr() { return Err<Bool, FsError>(sourceFile.intoErr()) }
     let destinationFile = File.open(context, destination,
         OpenOptions.createNew(), DirectIoPolicy.Off)
     if destinationFile.isErr() {
         let closeSourceAfterOpenFailure = sourceFile.unwrap().close()
-        return Err<Bool, FsError>(destinationFile.unwrapErr())
+        return Err<Bool, FsError>(destinationFile.intoErr())
     }
     let buffer = Array<Int>()
     var fill = 0
@@ -355,7 +355,7 @@ fun copyRegularFile(context: OperationContext, source: Path, destination: Path)
             let closeSourceAfterReadFailure = sourceFile.unwrap().close()
             let closeDestinationAfterReadFailure = destinationFile.unwrap().close()
             let removeAfterReadFailure = removeSingle(destination, false)
-            return Err<Bool, FsError>(read.unwrapErr())
+            return Err<Bool, FsError>(read.intoErr())
         }
         let count = read.unwrap()
         if count == 0 {
@@ -367,7 +367,7 @@ fun copyRegularFile(context: OperationContext, source: Path, destination: Path)
                 let closeSourceAfterWriteFailure = sourceFile.unwrap().close()
                 let closeDestinationAfterWriteFailure = destinationFile.unwrap().close()
                 let removeAfterCopyWriteFailure = removeSingle(destination, false)
-                if written.isErr() { return Err<Bool, FsError>(written.unwrapErr()) }
+                if written.isErr() { return Err<Bool, FsError>(written.intoErr()) }
                 return Err<Bool, FsError>(fsFailure(4 as Int32, "copy"))
             }
             offset = offset + (count as UInt64)
@@ -376,25 +376,25 @@ fun copyRegularFile(context: OperationContext, source: Path, destination: Path)
     let synced = destinationFile.unwrap().sync(context, false)
     let sourceClosed = sourceFile.unwrap().close()
     let destinationClosed = destinationFile.unwrap().close()
-    if synced.isErr() { return Err<Bool, FsError>(synced.unwrapErr()) }
-    if sourceClosed.isErr() { return Err<Bool, FsError>(sourceClosed.unwrapErr()) }
-    if destinationClosed.isErr() { return Err<Bool, FsError>(destinationClosed.unwrapErr()) }
+    if synced.isErr() { return Err<Bool, FsError>(synced.intoErr()) }
+    if sourceClosed.isErr() { return Err<Bool, FsError>(sourceClosed.intoErr()) }
+    if destinationClosed.isErr() { return Err<Bool, FsError>(destinationClosed.intoErr()) }
     return Ok<Bool, FsError>(true)
 }
 
 fun copyTreeAcrossFilesystems(context: OperationContext, source: Path,
     destination: Path) r: Result<Bool, FsError> {
     let kind = pathStatus(source, "copy-tree")
-    if kind.isErr() { return Err<Bool, FsError>(kind.unwrapErr()) }
+    if kind.isErr() { return Err<Bool, FsError>(kind.intoErr()) }
     if kind.unwrap() == (1 as Int32) {
         return copyRegularFile(context, source, destination)
     }
     if kind.unwrap() == (3 as Int32) {
         let target = readSymbolicLink(context, source)
-        if target.isErr() { return Err<Bool, FsError>(target.unwrapErr()) }
+        if target.isErr() { return Err<Bool, FsError>(target.intoErr()) }
         let targetPath = Path.fromString(target.unwrap().asString())
         if targetPath.isErr() {
-            return Err<Bool, FsError>(targetPath.unwrapErr())
+            return Err<Bool, FsError>(targetPath.intoErr())
         }
         return createSymbolicLink(context, targetPath.unwrap(), destination)
     }
@@ -403,11 +403,11 @@ fun copyTreeAcrossFilesystems(context: OperationContext, source: Path,
     }
     // Seen integer literals are decimal; 448 is POSIX mode 0700.
     let created = createDirectoryPath(context, destination, 448 as UInt64)
-    if created.isErr() { return Err<Bool, FsError>(created.unwrapErr()) }
+    if created.isErr() { return Err<Bool, FsError>(created.intoErr()) }
     let opened = Directory.open(context, source)
     if opened.isErr() {
         let removeEmptyDestination = removeSingle(destination, true)
-        return Err<Bool, FsError>(opened.unwrapErr())
+        return Err<Bool, FsError>(opened.intoErr())
     }
     let directory = opened.unwrap()
     var done = false
@@ -417,7 +417,7 @@ fun copyTreeAcrossFilesystems(context: OperationContext, source: Path,
             let closeAfterCopyNextFailure = directory.close()
             let cleanupAfterCopyNextFailure = removeRecursively(context,
                 destination)
-            return Err<Bool, FsError>(next.unwrapErr())
+            return Err<Bool, FsError>(next.intoErr())
         }
         let entry = next.unwrap()
         if entry.end {
@@ -430,9 +430,9 @@ fun copyTreeAcrossFilesystems(context: OperationContext, source: Path,
                 let cleanupAfterCopyPathFailure = removeRecursively(context,
                     destination)
                 if sourceChild.isErr() {
-                    return Err<Bool, FsError>(sourceChild.unwrapErr())
+                    return Err<Bool, FsError>(sourceChild.intoErr())
                 }
-                return Err<Bool, FsError>(destinationChild.unwrapErr())
+                return Err<Bool, FsError>(destinationChild.intoErr())
             }
             let copied = copyTreeAcrossFilesystems(context, sourceChild.unwrap(),
                 destinationChild.unwrap())
@@ -440,14 +440,14 @@ fun copyTreeAcrossFilesystems(context: OperationContext, source: Path,
                 let closeAfterCopyFailure = directory.close()
                 let cleanupAfterCopyFailure = removeRecursively(context,
                     destination)
-                return Err<Bool, FsError>(copied.unwrapErr())
+                return Err<Bool, FsError>(copied.intoErr())
             }
         }
     }
     let closed = directory.close()
     if closed.isErr() {
         let cleanupAfterCopyCloseFailure = removeRecursively(context, destination)
-        return Err<Bool, FsError>(closed.unwrapErr())
+        return Err<Bool, FsError>(closed.intoErr())
     }
     return Ok<Bool, FsError>(true)
 }
@@ -457,14 +457,14 @@ fun moveAcrossFilesystems(context: OperationContext, source: Path,
     let direct = renamePath(source, destination, true)
     if not direct.isErr() { return direct }
     if direct.unwrapErr().code != "fs.cross_device" {
-        return Err<Bool, FsError>(direct.unwrapErr())
+        return Err<Bool, FsError>(direct.intoErr())
     }
     let kind = pathStatus(source, "move")
-    if kind.isErr() { return Err<Bool, FsError>(kind.unwrapErr()) }
+    if kind.isErr() { return Err<Bool, FsError>(kind.intoErr()) }
     let copied = copyTreeAcrossFilesystems(context, source, destination)
     if copied.isErr() { return copied }
     let removed = removeRecursively(context, source)
-    if removed.isErr() { return Err<Bool, FsError>(removed.unwrapErr()) }
+    if removed.isErr() { return Err<Bool, FsError>(removed.intoErr()) }
     return Ok<Bool, FsError>(true)
 }
 

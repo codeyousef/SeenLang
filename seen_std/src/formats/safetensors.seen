@@ -184,7 +184,7 @@ class SafeTensorFile {
     fun tensorWindow(name: String) r: Result<MappedWindow, SafeTensorError> {
         let tensor = this.metadata.tensor(name)
         if tensor.isErr() {
-            return Err<MappedWindow, SafeTensorError>(tensor.unwrapErr())
+            return Err<MappedWindow, SafeTensorError>(tensor.intoErr())
         }
         let geometry = tensor.unwrap()
         let mapped = this.file.window(geometry.dataOffset, geometry.dataLength)
@@ -362,11 +362,11 @@ fun openIndexedSafeTensor(index: SafeTensorShardIndex, root: String,
     r: Result<SafeTensorFile, SafeTensorError> {
     let shard = index.shardFor(tensor)
     if shard.isErr() {
-        return Err<SafeTensorFile, SafeTensorError>(shard.unwrapErr())
+        return Err<SafeTensorFile, SafeTensorError>(shard.intoErr())
     }
     let opened = SafeTensorFile.open(root + "/" + shard.unwrap(), policy)
     if opened.isErr() {
-        return Err<SafeTensorFile, SafeTensorError>(opened.unwrapErr())
+        return Err<SafeTensorFile, SafeTensorError>(opened.intoErr())
     }
     let indexedFile = opened.unwrap()
     let geometry = indexedFile.metadata.tensor(tensor)
@@ -451,13 +451,13 @@ class SafeTensorSet {
             let parsed = parseSafeTensorShardIndex(text.content,
                 policy.maxHeaderBytes, policy.maxTensors)
             if parsed.isErr() {
-                return Err<SafeTensorSet, SafeTensorError>(parsed.unwrapErr())
+                return Err<SafeTensorSet, SafeTensorError>(parsed.intoErr())
             }
             parsed.unwrap().close()
         } else {
             let opened = SafeTensorFile.open(indexOrShard, policy)
             if opened.isErr() {
-                return Err<SafeTensorSet, SafeTensorError>(opened.unwrapErr())
+                return Err<SafeTensorSet, SafeTensorError>(opened.intoErr())
             }
             let closeValidatedShard = opened.unwrap().close()
         }
@@ -481,20 +481,20 @@ class SafeTensorSet {
             let parsed = parseSafeTensorShardIndex(text.content,
                 this.policy.maxHeaderBytes, this.policy.maxTensors)
             if parsed.isErr() {
-                return Err<TensorBytes, SafeTensorError>(parsed.unwrapErr())
+                return Err<TensorBytes, SafeTensorError>(parsed.intoErr())
             }
             let index = parsed.unwrap()
             let opened = openIndexedSafeTensor(index, dirname(this.sourcePath),
                 name, this.policy)
             index.close()
             if opened.isErr() {
-                return Err<TensorBytes, SafeTensorError>(opened.unwrapErr())
+                return Err<TensorBytes, SafeTensorError>(opened.intoErr())
             }
             let file = opened.unwrap()
             let found = file.metadata.tensor(name)
             if found.isErr() {
                 let closeMissingFile = file.close()
-                return Err<TensorBytes, SafeTensorError>(found.unwrapErr())
+                return Err<TensorBytes, SafeTensorError>(found.intoErr())
             }
             let result = cloneTensorBytes(found.unwrap())
             let closeTensorFile = file.close()
@@ -502,13 +502,13 @@ class SafeTensorSet {
         }
         let opened = SafeTensorFile.open(this.sourcePath, this.policy)
         if opened.isErr() {
-            return Err<TensorBytes, SafeTensorError>(opened.unwrapErr())
+            return Err<TensorBytes, SafeTensorError>(opened.intoErr())
         }
         let file = opened.unwrap()
         let found = file.metadata.tensor(name)
         if found.isErr() {
             let closeMissingFile = file.close()
-            return Err<TensorBytes, SafeTensorError>(found.unwrapErr())
+            return Err<TensorBytes, SafeTensorError>(found.intoErr())
         }
         let result = cloneTensorBytes(found.unwrap())
         let closeTensorFile = file.close()
