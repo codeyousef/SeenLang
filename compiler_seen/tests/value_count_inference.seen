@@ -12,6 +12,7 @@ fun main() r: Int {
     source = source + "class Resource { var number: Int; fun drop() r: Void { let read = this.number } }\nfun disposeResource(value: Resource) r: Void { value.drop() }\nfun drop(value: Resource) r: Int { return value.number }\n"
     source = source + "fun mutateResource(value: Resource) r: Void { value.number = 7 }\n"
     source = source + "class Derived extends Resource { var extra: Int }\nfun disposeDerived(value: Derived) r: Void { value.drop() }\nclass InvalidDerived extends Resource { static fun drop() r: Void {} }\n"
+    source = source + "fun refExistingBox(ref value: Resource?) r: Void {}\nfun forwardExistingBox(value: Resource?) r: Void { refExistingBox(value) }\n"
     let frontend = run_frontend(source, "value-counts.seen", "en")
     requireCountInference(frontend.success, "count inference source must parse")
     let registry = SemanticDeclarationRegistry.new()
@@ -48,6 +49,8 @@ fun main() r: Int {
         not registry.isLifecycleDestructor(registry.canonicalNames[invalidShadow]) and
         inferredConvention("m::disposeDerived", 0) == "own",
         "inherited destructor calls consume by actual parent declaration; an invalid shadow cannot inherit its proof")
+    requireCountInference(inferredConvention("m::forwardExistingBox", 0) == "ref",
+        "an existing nullable wrapper passed ref is not a freshly owning payload box")
     let argumentEnv = LocalTypeEnv.new(registry, "m", "value-counts.seen")
     requireCountInference(localArgumentIsReadOnly(argumentEnv,
         registry.findCanonical("m::read"), 0) and
