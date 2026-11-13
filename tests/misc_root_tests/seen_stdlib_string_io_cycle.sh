@@ -158,5 +158,14 @@ cp "$ROOT_DIR/tests/fixtures/string-builder-ownership/nominal-array-field.seen" 
         timeout --foreground --kill-after=5s 30s ./target/nominal-array
 )
 grep -Fxq 'PASS: nominal Array field free preserves user method dispatch' "$TMP_DIR/nominal-array-run.log"
+sed -n '/^define .*@main(/,/^}/p' "$TMP_DIR/nominal-array-ir/seen_module_0.ll" >"$TMP_DIR/nominal-array-main.ll"
+if ! rg -q 'call void @"?Array_free"?\(ptr ' "$TMP_DIR/nominal-array-main.ll"; then
+    echo 'FAIL: nominal Array field free did not dispatch to the declared user method' >&2
+    exit 1
+fi
+if rg -q 'call void @seen_arr_free(_typed)?\(' "$TMP_DIR/nominal-array-main.ll"; then
+    echo 'FAIL: native Array cleanup intercepted the nominal user Array field' >&2
+    exit 1
+fi
 
 echo "PASS: str.string and io.file resolve without a dependency cycle"
