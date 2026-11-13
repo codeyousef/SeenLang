@@ -5,6 +5,26 @@ every memory-safety work branch into one tree so integration problems
 surface early. It is updated each integration round. Nothing here is
 user-facing.
 
+## Resumed integration (2026-11-13)
+
+All previously ahead safety branches are integrated. The detached `9f95134f`
+compiler built all 527 modules and passed its native hello smoke test. Its
+SHA-256 is `3854be762a58a8d506a1f2d450f78508511746aaa193f351cd145abad05b306f`.
+Verify-tier acceptance remains in progress; this is not a release certification.
+
+A separate detached snapshot at that same source commit ran 24 strict stdlib
+import checks with the global test override unset and only each candidate's
+migration prefix enabled. Three modules passed: `platform.darwin.window`,
+`ffi.cinterop`, and `simd.dispatch_plan`. Their unchanged sources now leave the
+list, reducing it to 724 entries. The other 21 checks failed and their diagnostics
+are retained for migration. These checks establish semantic acceptance only;
+whole-program automatic drop and native regressions still need verification
+after the remaining imported modules are migrated.
+
+Followup fixes include Result collection payload detachment, structural generic
+type substitution, and consuming filesystem/compute wrapper transfers. They
+require a compiler built from their later fixed snapshot before verification.
+
 ## Procedure
 
 - One merge commit per branch, in dependency order. After every merge that
