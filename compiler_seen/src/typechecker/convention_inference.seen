@@ -1064,6 +1064,11 @@ fun cwEval(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
         return
     }
     if kind == "StructLiteral" {
+        // Stored elements belong to the new container even when that
+        // container occurs inside a returned call. Only the returned
+        // place itself can defer its move until result-root solving.
+        let enclosingReturn = w.inReturn
+        w.inReturn = 0
         var i = 0
         while i < expression.arguments.length() {
             let field = expression.arguments[i]
@@ -1074,15 +1079,22 @@ fun cwEval(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
             }
             i = i + 1
         }
+        w.inReturn = enclosingReturn
         return
     }
     if kind == "ArrayLiteral" {
+        // Stored elements belong to the new container even when that
+        // container occurs inside a returned call. Only the returned
+        // place itself can defer its move until result-root solving.
+        let enclosingReturn = w.inReturn
+        w.inReturn = 0
         var i = 0
         while i < expression.arguments.length() {
             cwMoveValue(w, expression.arguments[i],
                 cwAt(w, "stored in an array literal"))
             i = i + 1
         }
+        w.inReturn = enclosingReturn
         return
     }
     if kind == "Closure" {

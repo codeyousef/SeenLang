@@ -13,6 +13,7 @@ fun main() r: Int {
     source = source + "fun mutateResource(value: Resource) r: Void { value.number = 7 }\n"
     source = source + "class Derived extends Resource { var extra: Int }\nfun disposeDerived(value: Derived) r: Void { value.drop() }\nclass InvalidDerived extends Resource { static fun drop() r: Void {} }\n"
     source = source + "fun refExistingBox(ref value: Resource?) r: Void {}\nfun forwardExistingBox(value: Resource?) r: Void { refExistingBox(value) }\n"
+    source = source + "class Failure { var nativeCode: Option<Int64> }\nfun relayFailure(value: Failure) r: Failure { return value }\nfun constructFailure(nativeCode: Option<Int64>) r: Failure { return relayFailure(Failure{nativeCode: nativeCode}) }\nfun relayFailures(values: Array<Failure>) r: Array<Failure> { return values }\nfun constructFailures(value: Failure) r: Array<Failure> { return relayFailures([value]) }\nfun readFailure(value: Failure) r: Option<Int64> { return value.nativeCode }\n"
     let frontend = run_frontend(source, "value-counts.seen", "en")
     requireCountInference(frontend.success, "count inference source must parse")
     let registry = SemanticDeclarationRegistry.new()
@@ -58,6 +59,10 @@ fun main() r: Int {
         "inherited destructor calls consume by actual parent declaration; an invalid shadow cannot inherit its proof")
     requireCountInference(inferredConvention("m::forwardExistingBox", 0) == "ref",
         "an existing nullable wrapper passed ref is not a freshly owning payload box")
+    requireCountInference(inferredConvention("m::constructFailure", 0) == "own" and
+        inferredConvention("m::constructFailures", 0) == "own" and
+        inferredConvention("m::readFailure", 0) == "borrow",
+        "constructor and array stores own their elements inside returned calls; direct field queries remain borrowed")
     let argumentEnv = LocalTypeEnv.new(registry, "m", "value-counts.seen")
     requireCountInference(localArgumentIsReadOnly(argumentEnv,
         registry.findCanonical("m::read"), 0) and
