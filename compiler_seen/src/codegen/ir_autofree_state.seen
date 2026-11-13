@@ -30,7 +30,7 @@ import codegen.ir_codegen_type_state.{isDataTypeState, isInlineDataStructState, 
 import codegen.ir_codegen_metrics_state.{cseClear}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl}
 import codegen.ir_string_collect.{extractStructFieldTypesImpl}
-import codegen.ir_drop_glue.{dropGlueActive, dropBindValueLayouts, dropValueFieldsDefinitionsFor, dropValueFieldsSymbol, dropValueClassReleaseDefinitionsFor, dropSplitList, dropValueRegisterHandleTemp, dropValueClaimHandleTemp, dropValueGroupTempsSince, dropValueClaimGroupTemp, dropCanonicalType, dropInsideUnsafe, dropInDestructor, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
+import codegen.ir_drop_glue.{dropGlueActive, dropBindValueLayouts, dropValueFieldsDefinitionsFor, dropValueFieldsSymbol, dropValueClassReleaseDefinitionsFor, dropSplitList, dropValueRegisterHandleTemp, dropValueClaimHandleTemp, dropValueGroupTempsSince, dropValueHasGroupTemp, dropValueClaimGroupTemp, dropCanonicalType, dropInsideUnsafe, dropInDestructor, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
 
 var g_dropExcludedCache: String = ""
 var g_dropExcludedCacheStamp: Int = -1
@@ -223,6 +223,7 @@ fun dropRegisterInlineValueTempState(output: StringBuilder,
     }
     if not isInlineDataStructState(typeName) or
         not isImmutableValueTypeState(typeName) { return false }
+    if dropValueHasGroupTemp(valueReg, typeName) { return true }
     dropEnsureValueLifetimeState(typeName)
     let mark = dropStringTempMark()
     var address = valueReg
@@ -1597,6 +1598,34 @@ fun dropStringNoteProducedState(ctx: CodegenLoweringContext,
         if not dropStringMethodIsFresh(ctx, expr, varNames) { return }
     }
     dropStringRegisterTemp(output, getFeatureRegBoxImpl(), valueReg)
+}
+
+// Whole-result producer hook, prepared for activation with every owning
+// sink. Reuse declaration-derived borrowed-result metadata and the shared
+// native collection ownership table rather than treating every call as fresh.
+fun dropValueNoteProducedState(ctx: CodegenLoweringContext,
+    output: StringBuilder, expr: ParserExpressionNode, valueReg: String,
+    varNames: Array<String>, varTypes: Array<String>) r: Void {
+
+    if not dropStringSlotsReady() or not valueReg.startsWith("%") { return }
+    let typeName = inferLoweredExpressionType(ctx, expr)
+    let isInline = isInlineDataStructState(typeName)
+    let isClass = isImmutableValueClassState(typeName)
+    if not isInline and not isClass { return }
+    if not isImmutableValueTypeState(typeName) { return }
+    if dropInitializerShapeState(ctx, expr, varNames, varTypes) != 1 { return }
+    dropEnsureValueLifetimeState(typeName)
+    var registered = false
+    if isInline {
+        registered = dropRegisterInlineValueTempState(output, typeName,
+            valueReg, expr.kind == "StructLiteral")
+    } else {
+        registered = dropValueRegisterHandleTemp(output, valueReg, typeName)
+    }
+    if not registered {
+        println("error: cannot track fresh Value result references for " + typeName)
+        processExit(1)
+    }
 }
 
 // A fresh piece of a concatenation or interpolation (a conversion or an
