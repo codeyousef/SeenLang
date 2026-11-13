@@ -28,6 +28,7 @@ fun regionDepth() r: Int {
 class Room {
     var id: Int
     var visited: Int
+    var label: String
     var exits: Array<Room>
 }
 
@@ -36,11 +37,14 @@ class Room {
 // three times and the graph is full of cycles.
 fun ringReach(size: Int) r: Int {
     var reached = 0
+    // Heap String storage is shared into every regional node. Its retained
+    // counts must be released even though regional object storage is bulk freed.
+    let label = "heap-room-" + size.toString()
     region {
         let rooms = Array<Room>()
         var i = 0
         while i < size {
-            rooms.push(Room{id: i, visited: 0, exits: Array<Room>()})
+            rooms.push(Room{id: i, visited: 0, label: label, exits: Array<Room>()})
             i = i + 1
         }
         i = 0
@@ -62,6 +66,7 @@ fun ringReach(size: Int) r: Int {
         work.push(first)
         while work.length() > 0 {
             let room = work.pop()
+            if room.label != label { abort("regional cleanup changed a live shared String") }
             if room.visited == 0 {
                 room.visited = 1
                 reached = reached + 1

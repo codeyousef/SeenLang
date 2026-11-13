@@ -79,3 +79,16 @@ for profile in fast release undefined address; do
     compile_case "$profile" array-partial "$source"
 done
 echo 'PASS: deferred return snapshots, propagated owners, and inline storage'
+
+# Preserve the original cyclic region oracle in every generated-code profile.
+# Its heap String fields also require actual ownership cleanup at region exit.
+source="$ROOT_DIR/tests/memory/test_region_cycle.seen"
+run_compiler check "$source" > "$TMP_DIR/region-cycle-check.log" 2>&1
+for profile in fast release undefined address; do
+    compile_case "$profile" region-cycle "$source"
+    rg -q -F 'ROUTED: cyclic graph of 5000 rooms released with its region' \
+        "$TMP_DIR/region-cycle-$profile.log" || {
+        echo "FAIL: $profile did not route the cyclic region regression" >&2
+        exit 1
+    }
+done
