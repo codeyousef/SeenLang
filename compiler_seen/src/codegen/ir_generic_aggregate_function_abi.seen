@@ -50,18 +50,10 @@ fun genericAggregateFunctionAfterTypeImpl(
     if parameters.length() != use.arguments.length() {
         rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] generic function argument arity disagrees with declaration: " + definition.owner)
     }
-    // Substitution shares a replacement's child descriptor. Snapshot actual
-    // references first so alias resolution cannot mutate the recorded use.
+    // Substitution now owns every replacement child descriptor. Resolve
+    // aliases on that independent result without copying actuals twice.
     let emptyNames = Array<String>()
-    let emptyArguments = Array<TypeRef>()
-    let arguments = Array<TypeRef>()
-    i = 0
-    while i < use.arguments.length() {
-        arguments.push(typeRefSubstitute(use.arguments[i], emptyNames,
-            emptyArguments))
-        i = i + 1
-    }
-    let after = typeRefSubstitute(declared, parameters, arguments)
+    let after = typeRefSubstitute(declared, parameters, use.arguments)
     // Alias bodies resolve in their own lexical scopes. Actual arguments carry
     // caller identities and must not acquire the callee's generic scope.
     let previousParameters = g_genericAggregateOpenParameters
@@ -69,9 +61,7 @@ fun genericAggregateFunctionAfterTypeImpl(
     genericAggregateResolveTypeImpl(after, definition.moduleName, 0)
     g_genericAggregateOpenParameters = previousParameters
     parameters.free()
-    arguments.free()
     emptyNames.free()
-    emptyArguments.free()
     return after
 }
 
