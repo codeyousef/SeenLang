@@ -1,0 +1,78 @@
+import json.value.{JsonValue, JsonValue_stringCopy, JsonValue_array,
+    JsonValue_object, jsonValue_arrayOwned, JsonValue_destroy}
+extern "C" fun seen_memory_used_bytes() r: Int
+fun bytesInUse() r: Int {
+    var count = 0
+    unsafe { count = seen_memory_used_bytes() }
+    return count
+}
+fun cloneRound(seed: Int) r: Void {
+    let text = "child-" + seed.toString()
+    let source = Array<JsonValue>()
+    source.push(JsonValue_stringCopy(text))
+    let first = JsonValue_array(source)
+    let second = JsonValue_array(source)
+    if source.length() != 1 or source[0].stringValue != text or
+        source[0].isContainerOwned {
+        abort("array constructor changed caller scratch contents")
+    }
+    first.arrayValue[0].stringValue = "changed-" + seed.toString()
+    if source[0].stringValue != text or second.arrayValue[0].stringValue != text {
+        abort("array clone shared a mutable child")
+    }
+    JsonValue_destroy(first)
+    if source[0].stringValue != text or second.arrayValue[0].stringValue != text {
+        abort("destroyed clone invalidated a source or sibling tree")
+    }
+
+    let keys = Array<String>()
+    keys.push("key-" + seed.toString())
+    let values = Array<JsonValue>()
+    values.push(JsonValue_array(source))
+    let object = JsonValue_object(keys, values)
+    let other = JsonValue_object(keys, values)
+    if keys.length() != 1 or values.length() != 1 or
+        values[0].arrayValue[0].stringValue != text or values[0].isContainerOwned {
+        abort("object constructor changed caller scratch contents")
+    }
+    object.objectValues[0].arrayValue[0].stringValue = "object-changed"
+    if values[0].arrayValue[0].stringValue != text or
+        other.objectValues[0].arrayValue[0].stringValue != text {
+        abort("nested object clone shared a mutable descendant")
+    }
+    JsonValue_destroy(object)
+    keys.free()
+    values.free()
+    source.free()
+    if second.arrayValue[0].stringValue != text or
+        other.objectValues[0].arrayValue[0].stringValue != text or
+        other.objectKeys[0] != "key-" + seed.toString() {
+        abort("caller scratch disposal invalidated cloned nodes or String keys")
+    }
+    JsonValue_destroy(second)
+    JsonValue_destroy(other)
+
+    // Internal owner-transfer path keeps the freshly built array without
+    // cloning children, and normal root teardown owns every nested count.
+    let owned = Array<JsonValue>()
+    owned.push(JsonValue_stringCopy(text))
+    let transferred = jsonValue_arrayOwned(owned)
+    if transferred.arrayValue.length() != 1 or
+        transferred.arrayValue[0].stringValue != text {
+        abort("internal consuming constructor lost its child")
+    }
+    JsonValue_destroy(transferred)
+}
+fun main() r: Int {
+    cloneRound(-1)
+    let baseline = bytesInUse()
+    var i = 0
+    while i < 50 {
+        cloneRound(i)
+        i = i + 1
+    }
+    if bytesInUse() != baseline { abort("JSON copied trees leaked an owner or String count") }
+    println("PASS: JSON tree copies preserve scratch and independently own nested payloads")
+    return 0
+}
+main()
