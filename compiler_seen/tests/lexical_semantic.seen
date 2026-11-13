@@ -5,7 +5,7 @@ import typechecker.lexical_semantic.{runLexicalSemanticPass}
 import typechecker.lexical_semantic.{collectLexicalSemanticModule}
 import typechecker.lexical_semantic.{checkLexicalSemanticModule}
 import typechecker.lexical_semantic.{resolveSemanticType, LexicalSemanticResult}
-import typechecker.lexical_semantic.{requireConcreteSemanticType}
+import typechecker.lexical_semantic.{requireConcreteSemanticType, semNullTypeOf, semNullIsNullable}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 import typechecker.semantic_registry.{ScopedBindings}
 import typechecker.semantic_registry.{semanticNormalizeModuleIdentity}
@@ -1614,8 +1614,28 @@ fun testImmutableValueMetadata() r: Void {
         "actual data struct fields are immutable value fields")
 }
 
+fun testDeclaredOptionLiteralNullIdentity() r: Void {
+    let registry = SemanticDeclarationRegistry.new()
+    let program = semanticClassProgram("Option", "value", "Int?", "")
+    let collected = collectLexicalSemanticModule(program, "wrapper", "wrapper.seen", registry)
+    let bindings = ScopedBindings.new()
+    let literal = ParserExpressionNode.new()
+    literal.kind = "StructLiteral"
+    literal.literalType = "Option<Int>"
+    let identity = semNullTypeOf(collected, literal, bindings, "wrapper")
+    semanticExpect(identity == "wrapper::Option<Int>",
+        "an explicit declared Option literal retains its nominal identity")
+    semanticExpect(not semNullIsNullable(identity),
+        "constructing a declared Option does not produce a possibly-null object")
+    let defined = bindings.define("optional", "Int?", false, "wrapper.seen", 1, 1)
+    semanticExpect(defined and semNullIsNullable(semNullTypeOf(collected,
+        semanticVariable("optional"), bindings, "wrapper")),
+        "genuine nullable sugar remains nullable beside a declared Option")
+}
+
 fun main() r: Int {
     testImmutableValueMetadata()
+    testDeclaredOptionLiteralNullIdentity()
     testRegistryAndScopes()
     testMoveOnlyOwnedBindings()
     testCrossModulePass()
