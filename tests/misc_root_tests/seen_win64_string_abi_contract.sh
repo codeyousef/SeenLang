@@ -12,6 +12,7 @@ fi
 bash "$CAPPED_ENTRY" --verify-active "$SCOPE" --compiler "$COMPILER"
 COMPILER="${SEEN_CAPPED_REGRESSION_COMPILER:-$COMPILER}"
 ATTESTED_SEEN="${SEEN_ATTESTED_COMPILER_RUNNER:?}"
+export SEEN_DATA_PATH="$ROOT_DIR/languages"
 FIXTURES="$ROOT_DIR/tests/fixtures/win64-string-abi"
 WORK_DIR="$(mktemp -d "$SEEN_ARTIFACT_ROOT/win64-string-abi.XXXXXX")"
 trap 'status=$?; [ $status -eq 0 ] && rm -rf -- "$WORK_DIR" || echo "Preserved: $WORK_DIR" >&2; exit $status' EXIT
@@ -19,6 +20,7 @@ bash "$ATTESTED_SEEN" "$COMPILER" compile \
     "$ROOT_DIR/compiler_seen/tests/win64_string_abi.seen" "$WORK_DIR/lower" \
     --fast --no-cache --jobs 1 --opt-jobs 1 >"$WORK_DIR/driver.log" 2>&1
 "$WORK_DIR/lower" "$FIXTURES/module.ll" "$WORK_DIR/lowered.ll"
+"$WORK_DIR/lower" --source "$FIXTURES/class_methods.seen" "$WORK_DIR/class_methods.ll"
 clang --target=x86_64-pc-windows-msvc -O0 -S -emit-llvm \
     "$FIXTURES/oracle.c" -o "$WORK_DIR/oracle.ll"
 python3 - "$WORK_DIR" <<'PY'
@@ -48,12 +50,40 @@ for name, keyword, result, arity, sret in [
         if arity == 2:
             expected = 'ptr' if sret else 'i64'
             assert parts[1].startswith(expected), line
+methods = (root / 'class_methods.ll').read_text()
+for name, result, arity, sret in [
+    ('Label_text', 'void', 3, True),
+    ('Label_make', 'void', 2, True),
+    ('"win64_probe::Label.__seen_static_constant_TITLE"', 'void', 1, True),
+    ('seen_method_probe', 'i64', 2, False),
+]:
+    for text in (methods, oracle):
+        line = next(line for line in text.splitlines()
+                    if line.startswith('define ') and '@' + name + '(' in line)
+        prefix, params = line.split('@' + name + '(', 1)
+        assert re.search(r'\b' + result + r'\s*$', prefix), line
+        parts = [part.strip() for part in params[:params.rfind(')')].split(',')]
+        assert len(parts) == arity, line
+        assert ('sret(' in parts[0]) == sret, line
+        assert all(part.startswith('ptr') for part in parts), line
+# A public sret wrapper must forward the aggregate result from each unchanged
+# Seen body into the hidden result pointer. Quoted canonical symbols must be
+# rewritten at the definition, its wrapper call, and ordinary call sites.
+for symbol in ('Label_text', 'Label_make',
+               'win64_probe::Label.__seen_static_constant_TITLE'):
+    assert '__seen_w64n.' + symbol in methods, symbol
+assert methods.count('ptr %w64.sret, align 8') >= 3
+assert 'call %SeenString @Label_make(' not in methods
+assert 'call %SeenString @"win64_probe::Label.__seen_static_constant_TITLE"(' not in methods
 assert 'alloca %SeenString, align 16' in lowered
 assert not re.search(r'%w64\.p\d+ = alloca %SeenString, align 8\b', lowered)
 # A value-return readonly declaration cannot keep readonly after it gains sret.
 assert re.search(r'declare void @seen_echo\([^\n]+\) nounwind$', lowered, re.M)
 print('PASS: production Win64 String pointer/sret ABI and 16-byte argument copies')
 PY
+opt -passes=verify -disable-output "$WORK_DIR/class_methods.ll"
+llc -mtriple=x86_64-pc-windows-msvc -filetype=obj \
+    "$WORK_DIR/class_methods.ll" -o "$WORK_DIR/class_methods.obj"
 opt -passes=verify -disable-output "$WORK_DIR/lowered.ll"
 llc -mtriple=x86_64-pc-windows-msvc -filetype=obj \
     "$WORK_DIR/lowered.ll" -o "$WORK_DIR/lowered.obj"
