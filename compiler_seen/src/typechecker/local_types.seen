@@ -750,8 +750,8 @@ fun localResolveTypeRef(env: LocalTypeEnv, typeRef: TypeRef,
     var declared = -1
     let declaredWrapper = not nullableWrapper and
         (typeRef.base == "Option" or typeRef.base == "Optional" or
-            typeRef.base == "Map" or typeRef.base == "HashMap" or
-            typeRef.base == "BTreeMap")
+            typeRef.base == "Result" or typeRef.base == "Map" or
+            typeRef.base == "HashMap" or typeRef.base == "BTreeMap")
     if not semanticIsBuiltinType(typeRef.base) and
         (not localIsIntrinsicGeneric(typeRef.base) or declaredWrapper) {
 
@@ -1254,6 +1254,52 @@ fun localUnifyGenericArgument(parameter: TypeRef, actual: TypeRef,
     return true
 }
 
+// Lowering can revisit a body after replacing closed aggregate spellings
+// with physical class names. Unify against the registered source identity,
+// while leaving the expression and its physical result type unchanged.
+fun localCallUnificationType(env: LocalTypeEnv, reference: TypeRef,
+    depth: Int) r: TypeRef {
+    if depth > 128 { return parseTypeRef("") }
+    let result = reference
+    if result.kind == "named" and result.arguments.length() == 0 {
+        var canonical = result.identityBase
+        if canonical == "" { canonical = result.base }
+        var index = env.registry.findCanonical(canonical)
+        if index < 0 { index = env.lookupName(canonical) }
+        if index >= 0 {
+            let source = env.registry.concreteTypeSourceIdentity(
+                env.registry.canonicalNames[index])
+            if source != "" {
+                let expanded = parseTypeRef(source, 0, 0, "")
+                if not expanded.valid { return parseTypeRef("") }
+                expanded.nullable = result.nullable
+                expanded.ownership = result.ownership
+                return localCallUnificationType(env, expanded, depth + 1)
+            }
+        }
+    }
+    var i = 0
+    while i < result.arguments.length() {
+        result.arguments[i] = localCallUnificationType(env,
+            result.arguments[i], depth + 1)
+        i = i + 1
+    }
+    return result
+}
+
+fun localUnifyCallArgument(env: LocalTypeEnv, parameter: TypeRef,
+    actual: TypeRef, genericNames: Array<String>, foundNames: Array<String>,
+    foundValues: Array<TypeRef>, depth: Int) r: Bool {
+    let emptyNames = Array<String>()
+    let emptyValues = Array<TypeRef>()
+    let parameterCopy = typeRefSubstitute(parameter, emptyNames, emptyValues)
+    let actualCopy = typeRefSubstitute(actual, emptyNames, emptyValues)
+    let semanticParameter = localCallUnificationType(env, parameterCopy, 0)
+    let semanticActual = localCallUnificationType(env, actualCopy, 0)
+    return localUnifyGenericArgument(semanticParameter, semanticActual,
+        genericNames, foundNames, foundValues, depth)
+}
+
 // Return type of a resolved function or method call. receiverIdentity is
 // the receiver (or static owner) identity whose type arguments instantiate
 // the class generics, or "".
@@ -1309,7 +1355,7 @@ fun localCallableReturnType(env: LocalTypeEnv, declarationIndex: Int,
                 registry.modules[declarationIndex], canonical, classOwner) {
                 return ""
             }
-            if not localUnifyGenericArgument(receiverParameter, actualReceiver,
+            if not localUnifyCallArgument(env, receiverParameter, actualReceiver,
                 functionNames, foundNames, foundValues, 0) { return "" }
             argumentOffset = 1
         }
@@ -1329,7 +1375,7 @@ fun localCallableReturnType(env: LocalTypeEnv, declarationIndex: Int,
                         if resolved.valid {
                             let parameter = parseTypeRef(functionNames[explicitIndex],
                                 0, 0, "")
-                            if not localUnifyGenericArgument(parameter, resolved,
+                            if not localUnifyCallArgument(env, parameter, resolved,
                                 functionNames, foundNames, foundValues, 0) {
                                 return ""
                             }
@@ -1352,7 +1398,7 @@ fun localCallableReturnType(env: LocalTypeEnv, declarationIndex: Int,
                         expression.arguments[argumentIndex])
                     if argumentIdentity != "" and argumentIdentity != "Null" {
                         let actual = parseTypeRef(argumentIdentity, 0, 0, "")
-                        if not localUnifyGenericArgument(parameterRef, actual,
+                        if not localUnifyCallArgument(env, parameterRef, actual,
                             functionNames, foundNames, foundValues, 0) {
                             return ""
                         }
@@ -2428,7 +2474,7 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
     if registry.kinds[index] == "Function" and receiver != "" {
         let formal = parseTypeRef(localParameterSpelling(list, 0), 0, 0, "")
         if localResolveTypeRef(env, formal, registry.modules[index], canonical, classOwner) {
-            if not localUnifyGenericArgument(formal, receiverRef, names, boundNames, boundValues, 0) {
+            if not localUnifyCallArgument(env, formal, receiverRef, names, boundNames, boundValues, 0) {
                 bindingsValid = false
             }
         }
@@ -2440,7 +2486,7 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
         if formal.valid and formal.isOpen(names) and
             localResolveTypeRef(env, formal, registry.modules[index], canonical, classOwner) {
             let actual = parseTypeRef(localTypeOfExpression(env, expression.arguments[i]), 0, 0, "")
-            if not localUnifyGenericArgument(formal, actual, names, boundNames, boundValues, 0) {
+            if not localUnifyCallArgument(env, formal, actual, names, boundNames, boundValues, 0) {
                 bindingsValid = false
             }
         }
@@ -2451,7 +2497,7 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
         if formalResult.valid and formalResult.isOpen(names) and
             localResolveTypeRef(env, formalResult, registry.modules[index], canonical, classOwner) {
             let actualResult = parseTypeRef(resolver.expectedType, 0, 0, "")
-            if not localUnifyGenericArgument(formalResult, actualResult, names, boundNames, boundValues, 0) {
+            if not localUnifyCallArgument(env, formalResult, actualResult, names, boundNames, boundValues, 0) {
                 bindingsValid = false
             }
         }
@@ -2465,7 +2511,7 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
                 let actual = explicit.arguments[explicitIndex]
                 if localResolveTypeRef(env, actual, env.moduleName, env.functionOwner, env.classOwner) {
                     let formal = parseTypeRef(names[i], 0, 0, "")
-                    if not localUnifyGenericArgument(formal, actual, names, boundNames, boundValues, 0) {
+                    if not localUnifyCallArgument(env, formal, actual, names, boundNames, boundValues, 0) {
                 bindingsValid = false
             }
                 }
@@ -2476,7 +2522,7 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
     }
     if not bindingsValid {
         resolver.table.diagnostics.push(SemanticDiagnostic.new("E_TYPE_BOUND",
-            "type arguments disagree with the Copy-constrained call '" + canonical + "'",
+            "type arguments disagree with the generic call '" + canonical + "'",
             env.file, line, column))
         return
     }
@@ -2568,7 +2614,7 @@ fun localCheckFunctionItem(resolver: LocalTypeResolver, declaration: Int,
         localResolveTypeRef(env, formal, registry.modules[declaration], canonical,
             localMethodOwner(canonical))
     if valid {
-        valid = localUnifyGenericArgument(formal, expected, names,
+        valid = localUnifyCallArgument(env, formal, expected, names,
             boundNames, boundValues, 0)
     }
     if not valid {

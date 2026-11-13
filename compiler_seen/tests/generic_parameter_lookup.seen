@@ -52,6 +52,8 @@ fun aggregateDemandOwnerTransfers() r: Bool {
     let selected = parsed.program.items.pop()
     parsed.free()
     instantiateGenericAggregateClassImpl(selected, 0)
+    if genericAggregateRegistryImpl().concreteTypeSourceIdentity(
+        "class_owner::" + generated) != "class_owner::Box<Array<Int>>" { return false }
     var round = 0
     while round < 2 {
         if not genericAggregateDemandAtImpl(0).instantiated or
@@ -259,7 +261,41 @@ fun scopedLayoutMetadata() r: Bool {
     return true
 }
 
+// A replayed physical class is still the same source nominal type when
+// checking generic calls. Both the result and nested arguments participate.
+fun concreteCallSemanticIdentity() r: Bool {
+    resetGenericAggregateSpecializationImpl()
+    let source = "class Result<T,E> { var value: T } " +
+        "class OtherResult<T,E> { var value: T } " +
+        "class Payload { var value: Int } " +
+        "class Closed { var value: Payload } " +
+        "class OtherClosed { var value: Payload } " +
+        "fun Ok<T,E>(value: T) r: Result<T,E> { abort(\"unused\") } " +
+        "fun wrap<T>(value: T) r: Array<T> { abort(\"unused\") } " +
+        "fun replay(value: Payload) r: Closed { return Ok<Payload,Int>(value) } " +
+        "fun nested(value: Closed) r: Array<Result<Payload,Int>> { return wrap(value) }"
+    let parsed = run_frontend(source, "compiler_seen/src/concrete_identity.seen")
+    if not parsed.success { return false }
+    registerGenericAggregateDeclarationImpl(parsed.program, "identity", "identity.seen")
+    let registry = genericAggregateRegistryImpl()
+    registry.setConcreteTypeSourceIdentity("identity::Closed",
+        "identity::Result<identity::Payload,Int>")
+    registry.setConcreteTypeSourceIdentity("identity::OtherClosed",
+        "identity::OtherResult<identity::Payload,Int>")
+    let table = resolveLocalTypes(parsed.program, "identity", "identity.seen", registry)
+    if table.diagnostics.length() != 0 { return false }
+    // Unification may inspect the source identity, but cannot change the
+    // physical signature or accept a different nominal declaration.
+    if parsed.program.items[7].function.returnType.typeName != "Closed" { return false }
+    parsed.program.items[7].function.returnType.typeName = "OtherClosed"
+    let rejected = resolveLocalTypes(parsed.program, "identity", "identity.seen", registry)
+    if rejected.diagnostics.length() == 0 or
+        rejected.diagnostics[0].code != "E_TYPE_BOUND" { return false }
+    return registry.concreteTypeSourceIdentity("identity::Payload") == ""
+}
+
 fun main() r: Int {
+    if not concreteCallSemanticIdentity() { return 23 }
     if not callbackDemandSchema() { return 15 }
     if not aggregateDemandOwnerTransfers() { return 22 }
     if not callbackVisitReplay() { return 17 }
