@@ -1,5 +1,5 @@
 import typechecker.ownership_rules.{ownershipNullableHeaderTypeFor, ownershipNullableHeaderPayload}
-import codegen.ir_option_aggregate.{emitOptionIntoSomeImpl}
+import codegen.ir_option_aggregate.{emitOptionIntoSomeImpl, emitOptionBorrowedHeaderSnapshotImpl}
 import codegen.ir_stmt_decl.{buildForInPrivateSlotNameImpl, resolveForInPrivateSlotNameImpl}
 import codegen.ir_drop_glue.{dropRegisterDrainPrefix, dropDrainPrefixSlot, emitDropDrainedInlineSlot}
 import codegen.ir_drop_glue.{emitDropRegionalInlineLive, emitDropRegionalInlineTree}
@@ -61,6 +61,29 @@ fun optionExtractionStorageIR() r: Bool {
         not boxText.contains("getelementptr { i8, %AlignedPayload }") or
         not boxText.contains("call void @seen_inline_storage_free") or
         not boxText.contains("store i1 false") { return false }
+    let snapshot = StringBuilder.new()
+    let snapshotValue = emitOptionBorrowedHeaderSnapshotImpl(snapshot,
+        registers, "%sourceHeader", "%WidePayload", 64, true)
+    let snapshotText = snapshot.toString()
+    if not snapshotText.contains("icmp eq i64 %sourceHeader, 0") or
+        not snapshotText.contains("@llvm.memcpy.p0.p0.i64") or
+        not snapshotText.contains("load %WidePayload") or
+        not snapshotText.contains("store %WidePayload") or
+        not snapshotText.contains("getelementptr { i8, %WidePayload }") or
+        not snapshotText.contains("@seen_inline_storage_alloc") or
+        not snapshotText.contains(snapshotValue + " = ptrtoint ptr ") or
+        snapshotText.contains("@seen_inline_storage_free") or
+        snapshotText.contains("@seen_pool_free") or
+        snapshotText.contains("@__seen_str_retain") or
+        snapshotText.contains("@__seen_str_release") { return false }
+    let stringSnapshot = StringBuilder.new()
+    emitOptionBorrowedHeaderSnapshotImpl(stringSnapshot, registers,
+        "%sourceStringHeader", "%SeenString", 0, false)
+    let stringSnapshotText = stringSnapshot.toString()
+    if not stringSnapshotText.contains(", i64 24, i1 false)") or
+        stringSnapshotText.contains("load %SeenString") or
+        stringSnapshotText.contains("@seen_inline_storage_alloc") or
+        stringSnapshotText.contains("@__seen_str_retain") { return false }
     let link = StringBuilder.new()
     if emitOptionIntoSomeImpl(link, registers, "%link", "i64", 0,
         false, true) != "%link" { return false }
