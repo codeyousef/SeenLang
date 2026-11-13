@@ -341,7 +341,7 @@ Evidence is deliberately separated:
   with a changed root. Fresh compiler verification of the path fix remains.
 
 Next is the verify-tier integrated snapshot, keep-going acceptance, then full
-bootstrap fixed point. The release gate still fails on the 586-module list and
+bootstrap fixed point. The release gate still fails on the 536-module list and
 internal migration/test/audit devices. No release certification is claimed.
 strace remains an owner-installed environment prerequisite; the pinned Arch
 SPIR-V mismatch and Mac Metal checks retain their handoff classification.
@@ -364,3 +364,15 @@ hashes still matched integration, so their entries were removed. Evidence is
 586 entries: 482 compiler modules and 104 stdlib modules. The failures remain
 listed. These checks establish semantic coverage, not native dependency
 closure, a passing integration verify, or a bootstrap fixed point.
+
+The third compiler batch checked 100 additional modules from detached
+`c6fa26a8` with its freshly built compiler (SHA-256
+`d7fe8d6694aebe6e22a83e141b854c11bed0d0d3b22b0440e19e969d48774441`).
+The global test exemption was unset and each target used only its strict
+migration prefix. There were 51 passes and 49 failures. Fifty passing source
+hashes still matched integration and their entries were removed;
+`codegen.ir_method_fastpath_emit` changed and stays listed. Evidence is
+`run.vlZVHH/stdlib-migration-batch.ofJInK/receipt.json`. The remaining list has
+536 entries: 432 compiler modules and 104 stdlib modules. This is semantic
+check evidence; native execution, full dependency cleanup and bootstrap
+certification remain separate requirements.
