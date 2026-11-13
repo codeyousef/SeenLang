@@ -35,7 +35,7 @@ import codegen.ir_enum_lookup.{isEnumVariantImpl}
 import codegen.ir_field_registry.{resolveFieldIndexFromNamesImpl}
 import codegen.ir_stmt_decl.{inlinePlaceFlagSlotNameImpl, findInlinePlaceFlagSlotImpl, findInlineOwnedTempSlotImpl}
 import codegen.ir_variable_gen.{getExprVariableNameImpl}
-import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl, moduleOwnedGeneratedFunctionSymbolImpl, g_moduleFunctionOwner, moduleReceiverMethodIdentityImpl, moduleClassUsesInheritanceDescriptorImpl, moduleSourceDeclarationOwnerImpl, moduleClassInheritanceOwnerImpl, moduleClassInheritanceDescriptorIdentityImpl, moduleClosedTypeIdentityImpl}
+import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl, moduleOwnedGeneratedFunctionSymbolImpl, g_moduleFunctionOwner, moduleReceiverMethodIdentityImpl, moduleClassUsesInheritanceDescriptorImpl, moduleSourceDeclarationOwnerImpl, moduleClassInheritanceOwnerImpl, moduleClassInheritanceDescriptorIdentityImpl, moduleClassInheritanceSourceSpellingImpl, moduleClosedTypeIdentityImpl}
 import codegen.ir_generic_aggregate.{genericAggregateClassCountImpl, genericAggregateClassParameterTableImpl, genericAggregateTypedResultNameImpl, genericAggregateRegistryImpl, genericAggregateNativeCollectionBaseImpl, genericAggregateOwnedOptionPayloadImpl}
 import typechecker.ownership_rules.{builtinMethodYieldsOwner, builtinMethodStoresArguments}
 import codegen.ir_codegen_type_state.{isDataTypeState, isInlineDataStructState, inlineDataHasUserCleanupState, isImmutableValueClassState, isImmutableValueTypeState, mapTypeState, getDataTypeSizeState}
@@ -246,7 +246,12 @@ fun dropBindValueLayoutMetadataState() r: Void {
     var destructorFieldRows: String = ""
     i = 0
     while i < names.length() {
-        let destructor = moduleReceiverMethodIdentityImpl(names[i], "drop")
+        var destructor = moduleReceiverMethodIdentityImpl(names[i], "drop")
+        if dropHierarchyType(names[i]) {
+            // A descendant's prefix executes the actual inherited body; its
+            // finite field paths must use that body's validated AST metadata.
+            destructor = dropCanonicalUserDestructorState(names[i])
+        }
         if destructor != "" {
             let bodyPaths = dropSplitList(genericAggregateRegistryImpl().lifecycleDestructorFieldPaths(destructor), "\n")
             var bodyPath = 0
@@ -2542,7 +2547,11 @@ fun dropRejectNotOwner(receiverText: String, reason: String) r: Void {
 // 2 when the class declares its own free(): the caller lowers the call and
 // then calls dropAfterUserFreeState.
 fun dropCanonicalUserDestructorState(typeName: String) r: String {
-    let directIdentity = moduleReceiverMethodIdentityImpl(typeName, "drop")
+    var receiverType = typeName
+    if moduleClassUsesInheritanceDescriptorImpl(typeName) {
+        receiverType = moduleClassInheritanceSourceSpellingImpl(typeName)
+    }
+    let directIdentity = moduleReceiverMethodIdentityImpl(receiverType, "drop")
     if directIdentity == "" { return "" }
     let owner = directIdentity.substring(0, directIdentity.length() - 5)
     let registry = genericAggregateRegistryImpl()
