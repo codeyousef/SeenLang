@@ -418,7 +418,8 @@ static void test_map_steady_state(void) {
     CHECK(seen_memory_used_bytes() == used_steady);
     // The table was sized once for CAP live entries (two 8-byte arrays and a
     // state byte per slot, at most 2 * CAP / 0.7 slots rounded up to 16384).
-    CHECK(used_steady - used_before <= 48 + 16384 * 17);
+    // The states allocation also includes two private 8-byte drop callbacks.
+    CHECK(used_steady - used_before <= 48 + 16 + 16384 * 17);
     for (int64_t i = 0; i < CAP; i++) {
         CHECK(HashMap_removeOrDefault(map, ring[i], -1) == ring[i] * 3);
     }

@@ -47,6 +47,7 @@ static void test##SUFFIX(void) {                                              \
     }                                                                         \
     void* old_keys = map->keys; void* old_values = map->values;               \
     void* old_states = map->states; int64_t old_capacity = map->capacity;      \
+    SeenHashMapCallbacks old_callbacks = *hashmap_callbacks(map);              \
     /* Force normal tryPut to fail its first real growth. */                  \
     KEY failed_key = key_##KOWN(count); VALUE failed_value = key_##VOWN(count); \
     seen_memory_set_limit_bytes(committed() + 8192);                          \
@@ -69,6 +70,8 @@ static void test##SUFFIX(void) {                                              \
         assert(seen_memory_used_bytes() == before);                           \
         assert(map->keys == old_keys && map->values == old_values && map->states == old_states); \
         assert(map->capacity == old_capacity && map->length == count);        \
+        assert(memcmp(hashmap_callbacks(map), &old_callbacks,                 \
+            sizeof(old_callbacks)) == 0);                                    \
     }                                                                         \
     for (int64_t i = 0; i < count; i++) {                                    \
         KEY key = key_##KOWN(i);                                              \

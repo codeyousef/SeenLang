@@ -1,0 +1,136 @@
+extern "C" fun seen_memory_used_bytes() r: Int
+var drops: Int = 0
+class Entry {
+    let text: String
+    fun drop() r: Void { drops = drops + 1 }
+}
+fun dynamicStrings() r: Void {
+    let ii = HashMap<Int,Int>()
+    let si = HashMap<String,Int>()
+    let ss = HashMap<String,String>()
+    let intStrings = HashMap<Int,String>()
+    var i = 0
+    while i < 80 {
+        let key = "key-" + i.toString()
+        let value = "value-" + i.toString()
+        ii.insert(i, i); si.insert(key, i)
+        ss.insert(key, value); intStrings.insert(i, value)
+        i = i + 1
+    }
+    let key = "key-" + (20).toString()
+    let replacement = "changed-" + (20).toString()
+    ii.insert(20, 120); si.insert(key, 120)
+    ss.insert(key, replacement); intStrings.insert(20, replacement)
+    if ii.getUnchecked(20) != 120 or si.getUnchecked(key) != 120 {
+        abort("HashMap replacement lost a value")
+    }
+    if ss.getUnchecked(key) != replacement or intStrings.getUnchecked(20) != replacement {
+        abort("HashMap lost a retained String")
+    }
+    let moved = ss.removeUnchecked(key)
+    let movedOther = intStrings.removeUnchecked(20)
+    ss.free(); intStrings.free()
+    if moved != replacement or movedOther != replacement {
+        abort("HashMap removal did not transfer its String")
+    }
+    ii.clear(); si.clear()
+    ii.insert(99, 100); si.insert("again-" + (99).toString(), 100)
+}
+fun ownedValues() r: Void {
+    let before = drops
+    let entries = HashMap<Int,Entry>()
+    entries.insert(1, Entry{text: "old-" + (1).toString()})
+    entries.insert(1, Entry{text: "new-" + (2).toString()})
+    if drops != before + 1 { abort("HashMap replacement did not drop old owner") }
+    let moved = entries.removeUnchecked(1)
+    entries.free()
+    if moved.text != "new-2" { abort("HashMap removal destroyed transferred owner") }
+    moved.free()
+    if drops != before + 2 { abort("HashMap removal owner drop count") }
+    let names = HashMap<String,Entry>()
+    names.insert("key-" + (3).toString(), Entry{text: "clear-" + (3).toString()})
+    names.clear()
+    if drops != before + 3 { abort("HashMap clear did not drop owner") }
+    names.insert("key-" + (4).toString(), Entry{text: "free-" + (4).toString()})
+}
+fun nestedValues() r: Void {
+    let entries = HashMap<Int,Array<String>>()
+    let first = Array<String>()
+    first.push("first-" + (1).toString())
+    entries.insert(1, first)
+    let second = Array<String>()
+    second.push("second-" + (2).toString())
+    entries.insert(1, second)
+    let view = entries.getUnchecked(1)
+    if view[0] != "second-2" { abort("HashMap nested pointer representation") }
+}
+fun scalarSnapshots() r: Void {
+    let entries = HashMap<Int8,Float32>()
+    let first: Int8 = -7
+    let second: Int8 = 9
+    let firstValue: Float32 = 1.25
+    let secondValue: Float32 = -2.5
+    entries.insert(first, firstValue)
+    if entries.tryInsert(second, secondValue).isErr() { abort("HashMap tryInsert failed") }
+    if entries.getUnchecked(first) != firstValue or entries.getUnchecked(second) != secondValue {
+        abort("HashMap narrow or Float32 argument representation")
+    }
+    let fallback: Float32 = 7.5
+    if entries.getOrDefault(first, fallback) != firstValue {
+        abort("HashMap direct Float32 result representation")
+    }
+    let keys = entries.keys()
+    let values = entries.values()
+    entries.free()
+    if keys.length() != 2 or values.length() != 2 { abort("HashMap snapshot length") }
+    if keys[0] + keys[1] != 2 or values[0] + values[1] != -1.25 {
+        abort("HashMap narrow Float32 snapshot representation")
+    }
+}
+fun stringSnapshots() r: Void {
+    let entries = HashMap<String,String>()
+    entries.insert("key-" + (17).toString(), "value-" + (29).toString())
+    let keys = entries.keys()
+    let values = entries.values()
+    entries.free()
+    if keys[0] != "key-17" or values[0] != "value-29" {
+        abort("HashMap String snapshots lost owned counts")
+    }
+}
+fun fallibleControls() r: Void {
+    let ii = HashMap<Int,Int>()
+    let si = HashMap<String,Int>()
+    let ss = HashMap<String,String>()
+    let intStrings = HashMap<Int,String>()
+    let key = "key-" + (6).toString()
+    let value = "value-" + (7).toString()
+    if ii.tryInsert(1, 2).isErr() or si.tryInsert(key, 2).isErr() or
+        ss.tryInsert(key, value).isErr() or intStrings.tryInsert(1, value).isErr() {
+        abort("HashMap normal tryInsert failed")
+    }
+    // Invalid geometry deterministically produces an allocation error without
+    // publishing storage. This used to return a fabricated Ok unconditionally.
+    if not ii.tryReserve(-1).isErr() or not si.tryReserve(-1).isErr() or
+        not ss.tryReserve(-1).isErr() or not intStrings.tryReserve(-1).isErr() {
+        abort("HashMap tryReserve fabricated success")
+    }
+    if ii.size() != 1 or si.size() != 1 or ss.size() != 1 or intStrings.size() != 1 {
+        abort("HashMap failed reserve changed contents")
+    }
+}
+fun main() r: Int {
+    dynamicStrings(); ownedValues(); nestedValues()
+    scalarSnapshots(); stringSnapshots(); fallibleControls()
+    let baseline = seen_memory_used_bytes()
+    var i = 0
+    while i < 50 {
+        let before = drops
+        dynamicStrings(); ownedValues(); nestedValues()
+        scalarSnapshots(); stringSnapshots(); fallibleControls()
+        if drops != before + 4 { abort("HashMap owned free did not drop last value") }
+        i = i + 1
+    }
+    if seen_memory_used_bytes() != baseline { abort("HashMap native ownership allocation imbalance") }
+    println("PASS: native HashMap String and owned value lifecycle")
+    return 0
+}

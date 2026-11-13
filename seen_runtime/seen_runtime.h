@@ -1088,6 +1088,7 @@ void seen_probe_free(void* probe);
 void Vec_free(void* vec);
 void Vec_free_str(void* vec);
 void Vec_free_float(void* vec);
+void HashMap_setDropCallbacks(void* map, void (*drop_key)(int64_t), void (*drop_value)(int64_t));
 void HashMap_free(void* map);
 void HashMap_free_str(void* map);
 void HashMap_free_str_str(void* map);
