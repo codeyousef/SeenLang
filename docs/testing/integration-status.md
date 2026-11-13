@@ -56,7 +56,11 @@ receipts do not authorize issue closures or release certification.
   the complete main-module closure under strict rules, reached the 16 GiB
   cgroup limit and was killed with status 137. The system journal confirms
   an OOM kill and 16 GiB peak. Part 6 is incomplete and part 7 did not run;
-  no entries are removed from that incomplete audit.
+  no entries are removed from that incomplete audit. Serial frontend isolation
+  had excluded compiler-source graphs, retaining their full ASTs. `222a3f54`
+  now isolates those parses too, with actual runtime fork availability checked
+  by `e67de97c`; the memory regression explicitly requests serial execution.
+  Static checks pass; peak-memory confirmation needs the next compiler.
 - Verify32 (`4d19592d`) emitted all 527 modules, then failed LLVM validation
   after 1116 seconds. The new ordered-map helper had not been seeded through
   the entrypoint's direct bootstrap imports or curated schedule. The pinned
