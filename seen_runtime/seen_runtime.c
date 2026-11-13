@@ -1601,6 +1601,27 @@ SeenString seen_str_take(SeenString s) {
     return s;
 }
 
+static bool seen_container_try_keep_string(const void* owner, SeenString input,
+    SeenString* output, int64_t* requested) {
+    *output = input;
+    if (!seen_string_rc_active() || input.len <= 0 || !input.data) return true;
+    int64_t header = __atomic_load_n((int64_t*)(void*)(input.data - 8),
+        __ATOMIC_RELAXED);
+    if (header != SEEN_STRING_VIEW_HEADER) {
+        seen_str_retain(input);
+        return true;
+    }
+    if (input.len > INT64_MAX - 9) { *requested = INT64_MAX; return false; }
+    *requested = input.len + 9;
+    char* block = (char*)seen_owner_try_alloc(owner, *requested, 0);
+    if (!block) return false;
+    *(int64_t*)block = seen_container_in_region(owner) ? SEEN_STRING_REGION_HEADER : 1;
+    memcpy(block + 8, input.data, (size_t)input.len);
+    block[input.len + 8] = 0;
+    output->data = block + 8;
+    return true;
+}
+
 // Header word of a string, for tests: 0 for an empty string. A sequentially
 // consistent atomic read, so an optimizer can never reuse an earlier read
 // across a retain or release.
@@ -8599,7 +8620,12 @@ typedef struct {
 
 void Vec_free_str(void* vecPtr) {
     SeenVecStr* vec = (SeenVecStr*)vecPtr;
-    if (!vec || seen_container_in_region(vec)) return;
+    if (!vec) return;
+    if (seen_string_rc_active()) {
+        for (int64_t i = 0; i < vec->length; i++) seen_str_release(vec->data[i]);
+    }
+    vec->length = 0;
+    if (seen_container_in_region(vec)) return;
     if (vec->data) {
         seen_runtime_free_budgeted(vec->data,
             Vec_checked_bytes(vec->capacity, (int64_t)sizeof(SeenString), "Vec_free_str"));
@@ -8625,7 +8651,11 @@ void Vec_push_str(void* vecPtr, SeenString value) {
         vec->data = (SeenString*)Vec_realloc_data(vec, vec->data, oldCap,
             vec->capacity, (int64_t)sizeof(SeenString), "Vec_push_str data");
     }
-    vec->data[vec->length++] = value;
+    SeenString kept;
+    int64_t requested = 0;
+    if (!seen_container_try_keep_string(vec, value, &kept, &requested))
+        seen_oom_abort("Vec String copy", requested);
+    vec->data[vec->length++] = kept;
 }
 
 int64_t Vec_tryEnsureCapacity_str(void* vecPtr, int64_t capacity) {
@@ -8643,11 +8673,16 @@ int64_t Vec_tryPush_str(void* vecPtr, SeenString value) {
     SeenVecStr* vec = (SeenVecStr*)vecPtr;
     if (!vec) return seen_result_err_alloc((int64_t)sizeof(SeenString));
     int64_t requested = 0;
-    if (!Vec_try_reserve_raw(vec, (void**)&vec->data, &vec->capacity,
+    SeenString kept;
+    if (!seen_container_try_keep_string(vec, value, &kept, &requested))
+        return seen_result_err_alloc(requested);
+    if (vec->length == INT64_MAX ||
+        !Vec_try_reserve_raw(vec, (void**)&vec->data, &vec->capacity,
         vec->length + 1, (int64_t)sizeof(SeenString), &requested)) {
+        if (seen_string_rc_active()) seen_str_release(kept);
         return seen_result_err_alloc(requested);
     }
-    vec->data[vec->length++] = value;
+    vec->data[vec->length++] = kept;
     return seen_result_ok_unit();
 }
 
@@ -8687,7 +8722,12 @@ void Vec_set_str(void* vecPtr, int64_t index, SeenString value) {
     SeenVecStr* vec = (SeenVecStr*)vecPtr;
     SEEN_BOUNDS_STRICT_CHECK("Vec", index, vec->length);
     if (index < 0 || index >= vec->length) return;
-    vec->data[index] = value;
+    SeenString kept;
+    int64_t requested = 0;
+    if (!seen_container_try_keep_string(vec, value, &kept, &requested))
+        seen_oom_abort("Vec String copy", requested);
+    if (seen_string_rc_active()) seen_str_release(vec->data[index]);
+    vec->data[index] = kept;
 }
 
 SeenString Vec_pop_str(void* vecPtr) {
@@ -8702,6 +8742,9 @@ SeenString Vec_pop_str(void* vecPtr) {
 
 void Vec_clear_str(void* vecPtr) {
     SeenVecStr* vec = (SeenVecStr*)vecPtr;
+    if (seen_string_rc_active()) {
+        for (int64_t i = 0; i < vec->length; i++) seen_str_release(vec->data[i]);
+    }
     vec->length = 0;
 }
 
@@ -8763,7 +8806,11 @@ void Vec_insert_str(void* vecPtr, int64_t index, SeenString value) {
     for (int64_t i = vec->length; i > index; i--) {
         vec->data[i] = vec->data[i - 1];
     }
-    vec->data[index] = value;
+    SeenString kept;
+    int64_t requested = 0;
+    if (!seen_container_try_keep_string(vec, value, &kept, &requested))
+        seen_oom_abort("Vec String copy", requested);
+    vec->data[index] = kept;
     vec->length++;
 }
 
@@ -11395,6 +11442,12 @@ typedef struct {
     int64_t tombstones;
 } SeenHashMap;
 
+typedef void (*SeenMapDrop)(int64_t);
+static int hashmap_try_put_raw(void*, int64_t, int64_t, SeenMapDrop, SeenMapDrop, int64_t*);
+static int hashmap_try_put_raw_str(void*, SeenString, int64_t, SeenMapDrop, SeenMapDrop, int64_t*);
+static int hashmap_try_put_raw_str_str(void*, SeenString, SeenString, SeenMapDrop, SeenMapDrop, int64_t*);
+static int hashmap_try_put_raw_int_str(void*, int64_t, SeenString, SeenMapDrop, SeenMapDrop, int64_t*);
+
 static uint64_t hashmap_hash_int(int64_t key) {
     uint64_t h = (uint64_t)key;
     h ^= h >> 33;
@@ -11467,39 +11520,6 @@ static void hashmap_release_storage(void *keys, void *values, void *states,
     seen_runtime_free_budgeted(states, capacity);
 }
 
-static void hashmap_grow(SeenHashMap* map) {
-    int64_t old_cap = map->capacity;
-    int64_t* old_keys = map->keys;
-    int64_t* old_values = map->values;
-    uint8_t* old_states = map->states;
-    int64_t new_cap = old_cap * 2;
-    int64_t mask = new_cap - 1;
-    int64_t* new_keys = (int64_t*)hashmap_alloc_array(map, new_cap,
-        sizeof(int64_t), false, "HashMap_grow keys");
-    int64_t* new_values = (int64_t*)hashmap_alloc_array(map, new_cap,
-        sizeof(int64_t), false, "HashMap_grow values");
-    uint8_t* new_states = (uint8_t*)hashmap_alloc_array(map, new_cap,
-        sizeof(uint8_t), true, "HashMap_grow states");
-    for (int64_t i = 0; i < old_cap; i++) {
-        if (old_states[i] == 1) {
-            uint64_t h = hashmap_hash_int(old_keys[i]);
-            int64_t idx = (int64_t)(h & (uint64_t)mask);
-            while (new_states[idx] == 1) {
-                idx = (idx + 1) & mask;
-            }
-            new_keys[idx] = old_keys[i];
-            new_values[idx] = old_values[i];
-            new_states[idx] = 1;
-        }
-    }
-    hashmap_release_storage(old_keys, old_values, old_states, old_cap,
-        sizeof(int64_t), sizeof(int64_t));
-    map->keys = new_keys;
-    map->values = new_values;
-    map->states = new_states;
-    map->capacity = new_cap;
-    map->tombstones = 0;
-}
 
 /* A HashMap header of owner kind `kind` (0 int/int, 1 str/int, 2 str/str,
  * 3 int/str). Outside a region it is a pool owner slot, whose release
@@ -11521,7 +11541,22 @@ static void hashmap_destroy(void* mapPtr, void* keys, void* values, void* states
     int64_t capacity, size_t key_size, size_t value_size, size_t header_size) {
     (void)keys; (void)values; (void)states; (void)capacity;
     (void)key_size; (void)value_size;
-    if (!mapPtr || seen_container_in_region(mapPtr)) return;
+    if (!mapPtr) return;
+    if (seen_container_in_region(mapPtr)) {
+        SeenHashMap* map = (SeenHashMap*)mapPtr;
+        if (seen_string_rc_active()) {
+            for (int64_t i = 0; i < map->capacity; i++) {
+                if (map->states[i] != 1) continue;
+                if (key_size == sizeof(SeenString))
+                    seen_str_release(((SeenString*)keys)[i]);
+                if (value_size == sizeof(SeenString))
+                    seen_str_release(((SeenString*)values)[i]);
+            }
+        }
+        memset(states, 0, (size_t)capacity);
+        map->length = 0;
+        return;
+    }
     if (header_size != POOL_OWNER_SLOT)
         seen_oom_abort("HashMap header geometry", (int64_t)header_size);
     seen_pool_free(mapPtr, POOL_OWNER_SLOT);
@@ -11567,33 +11602,10 @@ void* HashMap_new_with_capacity(int64_t capacity) {
 }
 
 bool HashMap_insert(void* mapPtr, int64_t key, int64_t value) {
-    SeenHashMap* map = (SeenHashMap*)mapPtr;
-    if ((map->length + map->tombstones) * 10 >= map->capacity * 7) {
-        hashmap_grow(map);
-    }
-    uint64_t h = hashmap_hash_int(key);
-    int64_t mask = map->capacity - 1;
-    int64_t idx = (int64_t)(h & (uint64_t)mask);
-    int64_t first_tombstone = -1;
-    while (1) {
-        if (map->states[idx] == 0) {
-            int64_t ins = (first_tombstone >= 0) ? first_tombstone : idx;
-            map->keys[ins] = key;
-            map->values[ins] = value;
-            map->states[ins] = 1;
-            map->length++;
-            if (first_tombstone >= 0) map->tombstones--;
-            return true;
-        }
-        if (map->states[idx] == 2 && first_tombstone < 0) {
-            first_tombstone = idx;
-        }
-        if (map->states[idx] == 1 && map->keys[idx] == key) {
-            map->values[idx] = value;
-            return false;
-        }
-        idx = (idx + 1) & mask;
-    }
+    int64_t requested = 0;
+    int status = hashmap_try_put_raw(mapPtr, key, value, NULL, NULL, &requested);
+    if (!status) seen_oom_abort("HashMap insert", requested);
+    return status == 1;
 }
 
 int64_t HashMap_get(void* mapPtr, int64_t key) {
@@ -11755,39 +11767,6 @@ static bool hashmap_str_eq(SeenString a, SeenString b) {
 
 SEEN_HASHMAP_DEFINE_ERASE(hashmap_erase_str_int, SeenHashMapStr, hashmap_hash_str)
 
-static void hashmap_grow_str(SeenHashMapStr* map) {
-    int64_t old_cap = map->capacity;
-    SeenString* old_keys = map->keys;
-    int64_t* old_values = map->values;
-    uint8_t* old_states = map->states;
-    int64_t new_cap = old_cap * 2;
-    int64_t mask = new_cap - 1;
-    SeenString* new_keys = (SeenString*)hashmap_alloc_array(map, new_cap,
-        sizeof(SeenString), false, "HashMap_grow_str keys");
-    int64_t* new_values = (int64_t*)hashmap_alloc_array(map, new_cap,
-        sizeof(int64_t), false, "HashMap_grow_str values");
-    uint8_t* new_states = (uint8_t*)hashmap_alloc_array(map, new_cap,
-        sizeof(uint8_t), true, "HashMap_grow_str states");
-    for (int64_t i = 0; i < old_cap; i++) {
-        if (old_states[i] == 1) {
-            uint64_t h = hashmap_hash_str(old_keys[i]);
-            int64_t idx = (int64_t)(h & (uint64_t)mask);
-            while (new_states[idx] == 1) {
-                idx = (idx + 1) & mask;
-            }
-            new_keys[idx] = old_keys[i];
-            new_values[idx] = old_values[i];
-            new_states[idx] = 1;
-        }
-    }
-    hashmap_release_storage(old_keys, old_values, old_states, old_cap,
-        sizeof(SeenString), sizeof(int64_t));
-    map->keys = new_keys;
-    map->values = new_values;
-    map->states = new_states;
-    map->capacity = new_cap;
-    map->tombstones = 0;
-}
 
 void HashMap_free_str(void* mapPtr) {
     SeenHashMapStr* map = (SeenHashMapStr*)mapPtr;
@@ -11806,6 +11785,14 @@ void seen_hashmap_drop_values(void* mapPtr, void (*drop_value)(int64_t)) {
     int64_t* values = (int64_t*)map->values;
     for (int64_t i = 0; i < map->capacity; i++) {
         if (map->states[i] == 1) drop_value(values[i]);
+    }
+}
+
+void seen_hashmap_drop_keys(void* mapPtr, void (*drop_key)(int64_t)) {
+    SeenHashMap* map = (SeenHashMap*)mapPtr;
+    if (!map || !drop_key || !map->keys || !map->states) return;
+    for (int64_t i = 0; i < map->capacity; i++) {
+        if (map->states[i] == 1) drop_key(map->keys[i]);
     }
 }
 
@@ -11842,36 +11829,10 @@ void* HashMap_new_str_with_capacity(int64_t capacity) {
 }
 
 bool HashMap_insert_str(void* mapPtr, SeenString key, int64_t value) {
-    SeenHashMapStr* map = (SeenHashMapStr*)mapPtr;
-    // In rc mode the map keeps its own copy of a new key.
-    int rc_copy = seen_string_rc_active();
-    if ((map->length + map->tombstones) * 10 >= map->capacity * 7) {
-        hashmap_grow_str(map);
-    }
-    uint64_t h = hashmap_hash_str(key);
-    int64_t mask = map->capacity - 1;
-    int64_t idx = (int64_t)(h & (uint64_t)mask);
-    int64_t first_tombstone = -1;
-    while (1) {
-        if (map->states[idx] == 0) {
-            int64_t ins = (first_tombstone >= 0) ? first_tombstone : idx;
-            if (rc_copy) seen_str_retain(key);
-            map->keys[ins] = key;
-            map->values[ins] = value;
-            map->states[ins] = 1;
-            map->length++;
-            if (first_tombstone >= 0) map->tombstones--;
-            return true;
-        }
-        if (map->states[idx] == 2 && first_tombstone < 0) {
-            first_tombstone = idx;
-        }
-        if (map->states[idx] == 1 && hashmap_str_eq(map->keys[idx], key)) {
-            map->values[idx] = value;
-            return false;
-        }
-        idx = (idx + 1) & mask;
-    }
+    int64_t requested = 0;
+    int status = hashmap_try_put_raw_str(mapPtr, key, value, NULL, NULL, &requested);
+    if (!status) seen_oom_abort("HashMap insert", requested);
+    return status == 1;
 }
 
 int64_t HashMap_get_str(void* mapPtr, SeenString key) {
@@ -11936,6 +11897,7 @@ int64_t HashMap_remove_str(void* mapPtr, SeenString key) {
         if (map->states[idx] == 0) return BTreeMap_make_none();
         if (map->states[idx] == 1 && hashmap_str_eq(map->keys[idx], key)) {
             int64_t val = map->values[idx];
+            if (seen_string_rc_active()) seen_str_release(map->keys[idx]);
             hashmap_erase_str_int(map, idx);
             return BTreeMap_make_some(val);
         }
@@ -11952,6 +11914,7 @@ int64_t HashMap_removeOrDefault_str(void* mapPtr, SeenString key, int64_t defaul
         if (map->states[idx] == 0) return defaultValue;
         if (map->states[idx] == 1 && hashmap_str_eq(map->keys[idx], key)) {
             int64_t val = map->values[idx];
+            if (seen_string_rc_active()) seen_str_release(map->keys[idx]);
             hashmap_erase_str_int(map, idx);
             return val;
         }
@@ -11992,6 +11955,12 @@ int64_t HashMap_size_str(void* mapPtr) {
 
 void HashMap_clear_str(void* mapPtr) {
     SeenHashMapStr* map = (SeenHashMapStr*)mapPtr;
+    if (seen_string_rc_active()) {
+        for (int64_t i = 0; i < map->capacity; i++) {
+            if (map->states[i] != 1) continue;
+            seen_str_release(map->keys[i]);
+        }
+    }
     memset(map->states, 0, map->capacity * sizeof(uint8_t));
     map->length = 0;
     map->tombstones = 0;
@@ -12012,39 +11981,6 @@ typedef struct {
 
 SEEN_HASHMAP_DEFINE_ERASE(hashmap_erase_str_str, SeenHashMapStrStr, hashmap_hash_str)
 
-static void hashmap_grow_str_str(SeenHashMapStrStr* map) {
-    int64_t old_cap = map->capacity;
-    SeenString* old_keys = map->keys;
-    SeenString* old_values = map->values;
-    uint8_t* old_states = map->states;
-    int64_t new_cap = old_cap * 2;
-    int64_t mask = new_cap - 1;
-    SeenString* new_keys = (SeenString*)hashmap_alloc_array(map, new_cap,
-        sizeof(SeenString), false, "HashMap_grow_str_str keys");
-    SeenString* new_values = (SeenString*)hashmap_alloc_array(map, new_cap,
-        sizeof(SeenString), false, "HashMap_grow_str_str values");
-    uint8_t* new_states = (uint8_t*)hashmap_alloc_array(map, new_cap,
-        sizeof(uint8_t), true, "HashMap_grow_str_str states");
-    for (int64_t i = 0; i < old_cap; i++) {
-        if (old_states[i] == 1) {
-            uint64_t h = hashmap_hash_str(old_keys[i]);
-            int64_t idx = (int64_t)(h & (uint64_t)mask);
-            while (new_states[idx] == 1) {
-                idx = (idx + 1) & mask;
-            }
-            new_keys[idx] = old_keys[i];
-            new_values[idx] = old_values[i];
-            new_states[idx] = 1;
-        }
-    }
-    hashmap_release_storage(old_keys, old_values, old_states, old_cap,
-        sizeof(SeenString), sizeof(SeenString));
-    map->keys = new_keys;
-    map->values = new_values;
-    map->states = new_states;
-    map->capacity = new_cap;
-    map->tombstones = 0;
-}
 
 void HashMap_free_str_str(void* mapPtr) {
     SeenHashMapStrStr* map = (SeenHashMapStrStr*)mapPtr;
@@ -12086,39 +12022,10 @@ void* HashMap_new_str_str_with_capacity(int64_t capacity) {
 }
 
 bool HashMap_insert_str_str(void* mapPtr, SeenString key, SeenString value) {
-    SeenHashMapStrStr* map = (SeenHashMapStrStr*)mapPtr;
-    // In rc mode the map keeps its own copies; an overwritten value is
-    // dropped after the new one was copied.
-    int rc_copy = seen_string_rc_active();
-    if (rc_copy) seen_str_retain(value);
-    if ((map->length + map->tombstones) * 10 >= map->capacity * 7) {
-        hashmap_grow_str_str(map);
-    }
-    uint64_t h = hashmap_hash_str(key);
-    int64_t mask = map->capacity - 1;
-    int64_t idx = (int64_t)(h & (uint64_t)mask);
-    int64_t first_tombstone = -1;
-    while (1) {
-        if (map->states[idx] == 0) {
-            int64_t ins = (first_tombstone >= 0) ? first_tombstone : idx;
-            if (rc_copy) seen_str_retain(key);
-            map->keys[ins] = key;
-            map->values[ins] = value;
-            map->states[ins] = 1;
-            map->length++;
-            if (first_tombstone >= 0) map->tombstones--;
-            return true;
-        }
-        if (map->states[idx] == 2 && first_tombstone < 0) {
-            first_tombstone = idx;
-        }
-        if (map->states[idx] == 1 && hashmap_str_eq(map->keys[idx], key)) {
-            if (rc_copy) seen_str_release(map->values[idx]);
-            map->values[idx] = value;
-            return false;
-        }
-        idx = (idx + 1) & mask;
-    }
+    int64_t requested = 0;
+    int status = hashmap_try_put_raw_str_str(mapPtr, key, value, NULL, NULL, &requested);
+    if (!status) seen_oom_abort("HashMap insert", requested);
+    return status == 1;
 }
 
 int64_t HashMap_get_str_str(void* mapPtr, SeenString key) {
@@ -12184,6 +12091,7 @@ int64_t HashMap_remove_str_str(void* mapPtr, SeenString key) {
         if (map->states[idx] == 0) return BTreeMap_make_none_str();
         if (map->states[idx] == 1 && hashmap_str_eq(map->keys[idx], key)) {
             SeenString val = map->values[idx];
+            if (seen_string_rc_active()) seen_str_release(map->keys[idx]);
             hashmap_erase_str_str(map, idx);
             return BTreeMap_make_some_str(val);
         }
@@ -12200,6 +12108,7 @@ SeenString HashMap_removeOrDefault_str_str(void* mapPtr, SeenString key, SeenStr
         if (map->states[idx] == 0) return defaultValue;
         if (map->states[idx] == 1 && hashmap_str_eq(map->keys[idx], key)) {
             SeenString val = map->values[idx];
+            if (seen_string_rc_active()) seen_str_release(map->keys[idx]);
             hashmap_erase_str_str(map, idx);
             return val;
         }
@@ -12241,6 +12150,13 @@ int64_t HashMap_size_str_str(void* mapPtr) {
 
 void HashMap_clear_str_str(void* mapPtr) {
     SeenHashMapStrStr* map = (SeenHashMapStrStr*)mapPtr;
+    if (seen_string_rc_active()) {
+        for (int64_t i = 0; i < map->capacity; i++) {
+            if (map->states[i] != 1) continue;
+            seen_str_release(map->keys[i]);
+            seen_str_release(map->values[i]);
+        }
+    }
     memset(map->states, 0, map->capacity * sizeof(uint8_t));
     map->length = 0;
     map->tombstones = 0;
@@ -12280,6 +12196,15 @@ static void seen_pool_release_owner(void *object, unsigned kind) {
     /* The four header types share their first three fields and capacity. */
     SeenHashMap *map = (SeenHashMap *)object;
     if (kind >= POOL_OWNER_CLASSES || !map->states) return;
+    if (seen_string_rc_active()) {
+        for (int64_t i = 0; i < map->capacity; i++) {
+            if (map->states[i] != 1) continue;
+            if (kind == 1 || kind == 2)
+                seen_str_release(((SeenString*)map->keys)[i]);
+            if (kind == 2 || kind == 3)
+                seen_str_release(((SeenString*)map->values)[i]);
+        }
+    }
     hashmap_release_storage(map->keys, map->values, map->states,
         map->capacity, key_sizes[kind], value_sizes[kind]);
     map->keys = NULL;
@@ -12289,39 +12214,6 @@ static void seen_pool_release_owner(void *object, unsigned kind) {
     map->length = 0;
 }
 
-static void hashmap_grow_int_str(SeenHashMapIntStr* map) {
-    int64_t old_cap = map->capacity;
-    int64_t* old_keys = map->keys;
-    SeenString* old_values = map->values;
-    uint8_t* old_states = map->states;
-    int64_t new_cap = old_cap * 2;
-    int64_t mask = new_cap - 1;
-    int64_t* new_keys = (int64_t*)hashmap_alloc_array(map, new_cap,
-        sizeof(int64_t), false, "HashMap_grow_int_str keys");
-    SeenString* new_values = (SeenString*)hashmap_alloc_array(map, new_cap,
-        sizeof(SeenString), false, "HashMap_grow_int_str values");
-    uint8_t* new_states = (uint8_t*)hashmap_alloc_array(map, new_cap,
-        sizeof(uint8_t), true, "HashMap_grow_int_str states");
-    for (int64_t i = 0; i < old_cap; i++) {
-        if (old_states[i] == 1) {
-            uint64_t h = hashmap_hash_int(old_keys[i]);
-            int64_t idx = (int64_t)(h & (uint64_t)mask);
-            while (new_states[idx] == 1) {
-                idx = (idx + 1) & mask;
-            }
-            new_keys[idx] = old_keys[i];
-            new_values[idx] = old_values[i];
-            new_states[idx] = 1;
-        }
-    }
-    hashmap_release_storage(old_keys, old_values, old_states, old_cap,
-        sizeof(int64_t), sizeof(SeenString));
-    map->keys = new_keys;
-    map->values = new_values;
-    map->states = new_states;
-    map->capacity = new_cap;
-    map->tombstones = 0;
-}
 
 void HashMap_free_int_str(void* mapPtr) {
     SeenHashMapIntStr* map = (SeenHashMapIntStr*)mapPtr;
@@ -12363,33 +12255,10 @@ void* HashMap_new_int_str_with_capacity(int64_t capacity) {
 }
 
 bool HashMap_insert_int_str(void* mapPtr, int64_t key, SeenString value) {
-    SeenHashMapIntStr* map = (SeenHashMapIntStr*)mapPtr;
-    if ((map->length + map->tombstones) * 10 >= map->capacity * 7) {
-        hashmap_grow_int_str(map);
-    }
-    uint64_t h = hashmap_hash_int(key);
-    int64_t mask = map->capacity - 1;
-    int64_t idx = (int64_t)(h & (uint64_t)mask);
-    int64_t first_tombstone = -1;
-    while (1) {
-        if (map->states[idx] == 0) {
-            int64_t ins = (first_tombstone >= 0) ? first_tombstone : idx;
-            map->keys[ins] = key;
-            map->values[ins] = value;
-            map->states[ins] = 1;
-            map->length++;
-            if (first_tombstone >= 0) map->tombstones--;
-            return true;
-        }
-        if (map->states[idx] == 2 && first_tombstone < 0) {
-            first_tombstone = idx;
-        }
-        if (map->states[idx] == 1 && map->keys[idx] == key) {
-            map->values[idx] = value;
-            return false;
-        }
-        idx = (idx + 1) & mask;
-    }
+    int64_t requested = 0;
+    int status = hashmap_try_put_raw_int_str(mapPtr, key, value, NULL, NULL, &requested);
+    if (!status) seen_oom_abort("HashMap insert", requested);
+    return status == 1;
 }
 
 int64_t HashMap_get_int_str(void* mapPtr, int64_t key) {
@@ -12512,10 +12381,190 @@ int64_t HashMap_size_int_str(void* mapPtr) {
 
 void HashMap_clear_int_str(void* mapPtr) {
     SeenHashMapIntStr* map = (SeenHashMapIntStr*)mapPtr;
+    if (seen_string_rc_active()) {
+        for (int64_t i = 0; i < map->capacity; i++) {
+            if (map->states[i] != 1) continue;
+            seen_str_release(map->values[i]);
+        }
+    }
     memset(map->states, 0, map->capacity * sizeof(uint8_t));
     map->length = 0;
     map->tombstones = 0;
 }
+
+
+/* Map fallibility: keep all old buffers until all three replacements exist.
+ * No entry, header field, retained String count or length is published on an
+ * allocation failure. Storage follows the header's region and is invisible
+ * to allocation observers, exactly like ordinary HashMap storage. */
+static bool hashmap_int_eq(int64_t left, int64_t right) { return left == right; }
+static int64_t hashmap_max_entries(int64_t capacity) {
+    return (capacity / 10) * 7 + ((capacity % 10) * 7) / 10;
+}
+static bool hashmap_try_geometry(int64_t entries, int64_t capacity,
+    size_t key_size, size_t value_size, int64_t* next, int64_t* requested) {
+    SEEN_ALLOCATOR_SCOPE();
+    if (entries < 0 || capacity < 0) goto invalid;
+    int64_t n = capacity < 16 ? 16 : capacity;
+    while (entries > hashmap_max_entries(n)) {
+        if (n > INT64_MAX / 2) goto invalid;
+        n *= 2;
+    }
+    size_t per_entry = key_size + value_size + sizeof(uint8_t);
+    if (n > INT64_MAX / (int64_t)per_entry) goto invalid;
+    *next = n;
+    *requested = n * (int64_t)per_entry;
+    return true;
+invalid:
+    g_seen_memory_allocation_failures++;
+    *requested = INT64_MAX;
+    return false;
+}
+static void* hashmap_try_array(const void* owner, int64_t count,
+    int64_t element_size, bool zero) {
+    seen_allocation_observer_nested++;
+    void* result = zero ? seen_container_try_calloc(owner, count, element_size)
+                        : seen_container_try_alloc(owner, count * element_size);
+    seen_allocation_observer_nested--;
+    return result;
+}
+static bool hashmap_keep_i64(const void* owner, int64_t input,
+    int64_t* output, int64_t* requested) {
+    (void)owner; (void)requested;
+    *output = input;
+    return true;
+}
+static void hashmap_drop_i64(int64_t value, SeenMapDrop drop) {
+    if (drop) drop(value);
+}
+static bool hashmap_keep_str(const void* owner, SeenString input,
+    SeenString* output, int64_t* requested) {
+    return seen_container_try_keep_string(owner, input, output, requested);
+}
+static void hashmap_drop_str(SeenString value, SeenMapDrop drop) {
+    (void)drop;
+    if (seen_string_rc_active()) seen_str_release(value);
+}
+
+static void hashmap_discard_i64(int64_t value, SeenMapDrop drop) {
+    if (drop) drop(value);
+}
+static void hashmap_discard_str(SeenString value, SeenMapDrop drop) {
+    (void)value; (void)drop;
+}
+
+#define SEEN_HASHMAP_DEFINE_TRY(SUFFIX, TYPE, KEY, VALUE, HASH, EQUAL, KOWN, VOWN) \
+static bool hashmap_try_resize##SUFFIX(TYPE* map, int64_t capacity,             \
+    int64_t* requested) {                                                     \
+    if (capacity <= map->capacity) return true;                                \
+    *requested = capacity * (int64_t)(sizeof(KEY) + sizeof(VALUE) + 1);        \
+    KEY* keys = (KEY*)hashmap_try_array(map, capacity, sizeof(KEY), false);     \
+    VALUE* values = NULL;                                                     \
+    uint8_t* states = NULL;                                                   \
+    if (!keys) return false;                                                  \
+    values = (VALUE*)hashmap_try_array(map, capacity, sizeof(VALUE), false);    \
+    if (!values) goto rollback;                                               \
+    states = (uint8_t*)hashmap_try_array(map, capacity, 1, true);               \
+    if (!states) goto rollback;                                               \
+    for (int64_t i = 0; i < map->capacity; i++) {                              \
+        if (map->states[i] != 1) continue;                                    \
+        int64_t j = (int64_t)(HASH(map->keys[i]) & (uint64_t)(capacity - 1));  \
+        while (states[j]) j = (j + 1) & (capacity - 1);                       \
+        keys[j] = map->keys[i];                                               \
+        values[j] = map->values[i];                                           \
+        states[j] = 1;                                                       \
+    }                                                                         \
+    hashmap_release_storage(map->keys, map->values, map->states,               \
+        map->capacity, sizeof(KEY), sizeof(VALUE));                           \
+    map->keys = keys; map->values = values; map->states = states;              \
+    map->capacity = capacity; map->tombstones = 0;                            \
+    return true;                                                             \
+rollback:                                                                    \
+    seen_runtime_free_budgeted(keys, capacity * (int64_t)sizeof(KEY));         \
+    if (values) seen_runtime_free_budgeted(values,                            \
+        capacity * (int64_t)sizeof(VALUE));                                   \
+    (void)requested;                                                         \
+    return false;                                                            \
+}                                                                             \
+int64_t HashMap_tryReserve##SUFFIX(void* pointer, int64_t entries) {            \
+    TYPE* map = (TYPE*)pointer;                                               \
+    int64_t next = 0, requested = 0;                                          \
+    if (!map || !hashmap_try_geometry(entries, map->capacity,                  \
+        sizeof(KEY), sizeof(VALUE), &next, &requested) ||                      \
+        !hashmap_try_resize##SUFFIX(map, next, &requested))                    \
+        return seen_result_err_alloc(requested);                              \
+    return seen_result_ok_unit();                                            \
+}                                                                             \
+static int hashmap_try_put_raw##SUFFIX(void* pointer, KEY key, VALUE value,    \
+    SeenMapDrop drop_key, SeenMapDrop drop_value, int64_t* requested) {        \
+    TYPE* map = (TYPE*)pointer;                                               \
+    if (!map) goto failed_inputs;                                            \
+    int64_t index = (int64_t)(HASH(key) & (uint64_t)(map->capacity - 1));      \
+    while (map->states[index]) {                                             \
+        if (map->states[index] == 1 && EQUAL(map->keys[index], key)) {         \
+            VALUE kept;                                                      \
+            if (!hashmap_keep_##VOWN(map, value, &kept, requested))            \
+                goto failed_inputs;                                         \
+            hashmap_drop_##VOWN(map->values[index], drop_value);              \
+            map->values[index] = kept;                                       \
+            /* A redundant owned key was consumed, not stored. */            \
+            hashmap_discard_##KOWN(key, drop_key);                               \
+            return 2;                                                        \
+        }                                                                     \
+        index = (index + 1) & (map->capacity - 1);                            \
+    }                                                                         \
+    int64_t next = 0;                                                        \
+    if (map->length == INT64_MAX || !hashmap_try_geometry(map->length + 1,     \
+        map->capacity, sizeof(KEY), sizeof(VALUE), &next, requested))           \
+        goto failed_inputs;                                                  \
+    KEY kept_key; VALUE kept_value;                                         \
+    if (!hashmap_keep_##KOWN(map, key, &kept_key, requested))                  \
+        goto failed_inputs;                                                  \
+    if (!hashmap_keep_##VOWN(map, value, &kept_value, requested)) {             \
+        /* i64 values merely transferred; no extra owner was acquired. */    \
+        hashmap_drop_##KOWN(kept_key, NULL);                                  \
+        goto failed_inputs;                                                  \
+    }                                                                         \
+    if (!hashmap_try_resize##SUFFIX(map, next, requested)) {                   \
+        hashmap_drop_##KOWN(kept_key, NULL);                                  \
+        hashmap_drop_##VOWN(kept_value, NULL);                                \
+        goto failed_inputs;                                                  \
+    }                                                                         \
+    index = (int64_t)(HASH(key) & (uint64_t)(map->capacity - 1));              \
+    while (map->states[index]) index = (index + 1) & (map->capacity - 1);      \
+    map->keys[index] = kept_key; map->values[index] = kept_value;             \
+    map->states[index] = 1; map->length++;                                    \
+    return 1;                                                                \
+failed_inputs:                                                               \
+    /* Only opaque owned values have callbacks. Strings were lent by value; \
+     * any speculative retained copies were released above. */               \
+    hashmap_discard_##VOWN(value, drop_value);                                   \
+    hashmap_discard_##KOWN(key, drop_key);                                       \
+    return 0;                                                                \
+}                                                                             \
+void HashMap_putOwned##SUFFIX(void* pointer, KEY key, VALUE value,             \
+    SeenMapDrop drop_key, SeenMapDrop drop_value) {                            \
+    int64_t requested = 0;                                                    \
+    if (!hashmap_try_put_raw##SUFFIX(pointer, key, value, drop_key,            \
+        drop_value, &requested)) seen_oom_abort("Map.put", requested);          \
+}                                                                             \
+int64_t HashMap_tryPut##SUFFIX(void* pointer, KEY key, VALUE value,             \
+    SeenMapDrop drop_key, SeenMapDrop drop_value) {                            \
+    int64_t requested = 0;                                                    \
+    if (!hashmap_try_put_raw##SUFFIX(pointer, key, value, drop_key,            \
+        drop_value, &requested)) return seen_result_err_alloc(requested);     \
+    return seen_result_ok_unit();                                            \
+}
+
+SEEN_HASHMAP_DEFINE_TRY(, SeenHashMap, int64_t, int64_t,
+    hashmap_hash_int, hashmap_int_eq, i64, i64)
+SEEN_HASHMAP_DEFINE_TRY(_str, SeenHashMapStr, SeenString, int64_t,
+    hashmap_hash_str, hashmap_str_eq, str, i64)
+SEEN_HASHMAP_DEFINE_TRY(_str_str, SeenHashMapStrStr, SeenString, SeenString,
+    hashmap_hash_str, hashmap_str_eq, str, str)
+SEEN_HASHMAP_DEFINE_TRY(_int_str, SeenHashMapIntStr, int64_t, SeenString,
+    hashmap_hash_int, hashmap_int_eq, i64, str)
+#undef SEEN_HASHMAP_DEFINE_TRY
 
 // ============================================================================
 // LinkedList<Int> Runtime - Doubly linked list

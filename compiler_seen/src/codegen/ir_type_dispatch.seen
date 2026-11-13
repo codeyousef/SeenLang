@@ -7,6 +7,8 @@ import str.string.{StringBuilder}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_vec_dispatch.{emitVecMethodCoreImpl}
 import codegen.ir_linked_list_dispatch.{emitLinkedListMethodImpl}
+import codegen.ir_autofree_state.{dropKindOfTypeState, dropEnsureGlueState}
+import codegen.ir_drop_glue.{dropCanonicalType, dropGenericArguments}
 
 // --- Collection method helpers ---
 
@@ -458,7 +460,15 @@ Emit LLVM IR for legacy Map<K,V> method calls using the same indexed
 runtime tables as HashMap<K,V>. Map keeps its source-level put/set Void API,
 but compiled lookup/update/remove paths should not fall back to linear arrays.
 ///
-fun emitMapMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName: String, mapPtrReg: String, arg0: String, arg1: String, hasStrKey: Bool, hasStrVal: Bool) r: String {
+fun mapOwnedDropCallbackImpl(typeName: String) r: String {
+    if typeName == "String" or dropKindOfTypeState(typeName) == 0 {
+        return "null"
+    }
+    dropEnsureGlueState(typeName)
+    return "@\"" + dropCanonicalType(typeName) + ".__drop\""
+}
+
+fun emitMapMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName: String, mapPtrReg: String, arg0: String, arg1: String, hasStrKey: Bool, hasStrVal: Bool, receiverType: String) r: String {
     let suffix = mapSuffix4Way(hasStrKey, hasStrVal)
     let keyType = mapKeyType(hasStrKey)
     let valType = mapValType(hasStrVal)
@@ -477,29 +487,32 @@ fun emitMapMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName: Str
         return resultReg
     }
 
-    if methodName == "put" or methodName == "set" or methodName == "tryPut" {
-        let ignoredReg = getNextRegFn(regBox)
-        if hasStrKey {
-            if hasStrVal {
-                output.append("  " + ignoredReg + " = call i1 @HashMap_insert_str_str(ptr " + mapPtrReg + ", %SeenString " + arg0 + ", %SeenString " + arg1 + ")\n")
-            } else {
-                output.append("  " + ignoredReg + " = call i1 @HashMap_insert_str(ptr " + mapPtrReg + ", %SeenString " + arg0 + ", i64 " + arg1 + ")\n")
-            }
-        } else {
-            if hasStrVal {
-                output.append("  " + ignoredReg + " = call i1 @HashMap_insert_int_str(ptr " + mapPtrReg + ", i64 " + arg0 + ", %SeenString " + arg1 + ")\n")
-            } else {
-                output.append("  " + ignoredReg + " = call i1 @HashMap_insert(ptr " + mapPtrReg + ", i64 " + arg0 + ", i64 " + arg1 + ")\n")
-            }
+    if methodName == "tryPut" or methodName == "put" or methodName == "set" {
+        let arguments = dropGenericArguments(receiverType)
+        var keyDrop = "null"
+        var valueDrop = "null"
+        if arguments.length() == 2 {
+            keyDrop = mapOwnedDropCallbackImpl(arguments[0])
+            valueDrop = mapOwnedDropCallbackImpl(arguments[1])
         }
-        if methodName == "tryPut" {
-            return emitResultOkUnitForCollectionImpl(output, regBox)
+        if methodName != "tryPut" {
+            output.append("  call void @HashMap_putOwned" + suffix +
+                "(ptr " + mapPtrReg + ", " + keyType + " " + arg0 + ", " +
+                valType + " " + arg1 + ", ptr " + keyDrop + ", ptr " + valueDrop + ")\n")
+            return "0"
         }
-        return "0"
+        let result = getNextRegFn(regBox)
+        output.append("  " + result + " = call i64 @HashMap_tryPut" + suffix +
+            "(ptr " + mapPtrReg + ", " + keyType + " " + arg0 + ", " +
+            valType + " " + arg1 + ", ptr " + keyDrop + ", ptr " + valueDrop + ")\n")
+        return result
     }
 
     if methodName == "tryReserve" {
-        return emitResultOkUnitForCollectionImpl(output, regBox)
+        let result = getNextRegFn(regBox)
+        output.append("  " + result + " = call i64 @HashMap_tryReserve" + suffix +
+            "(ptr " + mapPtrReg + ", i64 " + arg0 + ")\n")
+        return result
     }
 
     if methodName == "get" {

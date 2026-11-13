@@ -1,0 +1,179 @@
+/* Test the exact runtime implementation, including its private buffer layout,
+ * so rollback can assert pointer identity as well as public map contents. */
+#include "../../seen_runtime/seen_runtime.c"
+#include <assert.h>
+
+static void release_result(int64_t handle, bool ok) {
+    SeenResult* result = (SeenResult*)handle;
+    assert(result && result->isOk == ok);
+    SeenArray* storage = ok ? result->okStorage : result->errStorage;
+    void* payload = ((void**)storage->data)[0];
+    if (ok) {
+        seen_pool_free(payload, 8);
+    } else {
+        SeenAllocError* error = (SeenAllocError*)payload;
+        assert(error->requestedBytes > 0);
+        seen_str_release(error->message);
+        seen_runtime_free_budgeted(error, sizeof(*error));
+    }
+    seen_arr_free(result->okStorage);
+    seen_arr_free(result->errStorage);
+    seen_runtime_free_budgeted(result, sizeof(*result));
+}
+static int64_t committed(void) {
+    return seen_memory_used_bytes() + seen_memory_reserved_bytes();
+}
+static int64_t key_i64(int64_t i) { return i; }
+static SeenString key_str(int64_t i) { return seen_int_to_string(i); }
+static void lend_end_i64(int64_t value) { (void)value; }
+static void lend_end_str(SeenString value) { seen_str_release(value); }
+static bool value_equal_i64(int64_t value, int64_t i) { return value == i; }
+static bool value_equal_str(SeenString value, int64_t i) {
+    SeenString expected = seen_int_to_string(i);
+    bool equal = hashmap_str_eq(value, expected);
+    seen_str_release(expected);
+    return equal;
+}
+
+#define TEST_LAYOUT(SUFFIX, TYPE, KEY, VALUE, KOWN, VOWN)                       \
+static void test##SUFFIX(void) {                                              \
+    int64_t baseline = seen_memory_used_bytes();                              \
+    TYPE* map = HashMap_new##SUFFIX##_with_capacity(8192);                     \
+    int64_t count = hashmap_max_entries(map->capacity);                       \
+    for (int64_t i = 0; i < count; i++) {                                    \
+        KEY key = key_##KOWN(i); VALUE value = key_##VOWN(i);                \
+        assert(HashMap_insert##SUFFIX(map, key, value));                     \
+        lend_end_##KOWN(key); lend_end_##VOWN(value);                         \
+    }                                                                         \
+    void* old_keys = map->keys; void* old_values = map->values;               \
+    void* old_states = map->states; int64_t old_capacity = map->capacity;      \
+    /* Force normal tryPut to fail its first real growth. */                  \
+    KEY failed_key = key_##KOWN(count); VALUE failed_value = key_##VOWN(count); \
+    seen_memory_set_limit_bytes(committed() + 8192);                          \
+    int64_t result = HashMap_tryPut##SUFFIX(map, failed_key, failed_value, NULL, NULL); \
+    seen_memory_set_limit_bytes(0); release_result(result, false);            \
+    lend_end_##KOWN(failed_key); lend_end_##VOWN(failed_value);                \
+    assert(map->length == count && map->capacity == old_capacity);            \
+    assert(map->keys == old_keys && map->values == old_values && map->states == old_states); \
+    /* Fail each one of keys, values, and states; all speculative storage     \
+     * must roll back without retaining String counts or table reservations. */ \
+    const int64_t capacity = 262144;                                          \
+    int64_t bytes[] = { capacity * (int64_t)sizeof(KEY),                       \
+        capacity * (int64_t)(sizeof(KEY) + sizeof(VALUE)),                     \
+        capacity * (int64_t)(sizeof(KEY) + sizeof(VALUE) + 1) };               \
+    for (int stage = 0; stage < 3; stage++) {                                \
+        int64_t before = seen_memory_used_bytes();                            \
+        seen_memory_set_limit_bytes(committed() + bytes[stage] - 1024);       \
+        result = HashMap_tryReserve##SUFFIX(map, 100000);                     \
+        seen_memory_set_limit_bytes(0); release_result(result, false);        \
+        assert(seen_memory_used_bytes() == before);                           \
+        assert(map->keys == old_keys && map->values == old_values && map->states == old_states); \
+        assert(map->capacity == old_capacity && map->length == count);        \
+    }                                                                         \
+    for (int64_t i = 0; i < count; i++) {                                    \
+        KEY key = key_##KOWN(i);                                              \
+        assert(value_equal_##VOWN(HashMap_getUnchecked##SUFFIX(map, key), i)); \
+        lend_end_##KOWN(key);                                                 \
+    }                                                                         \
+    release_result(HashMap_tryReserve##SUFFIX(map, INT64_MAX), false);         \
+    release_result(HashMap_tryReserve##SUFFIX(map, -1), false);                \
+    /* An update at the growth boundary needs no table allocation. */        \
+    KEY key = key_##KOWN(0); VALUE value = key_##VOWN(42);                    \
+    seen_memory_set_limit_bytes(committed() + 8192);                          \
+    result = HashMap_tryPut##SUFFIX(map, key, value, NULL, NULL);              \
+    seen_memory_set_limit_bytes(0); release_result(result, true);             \
+    assert(map->capacity == old_capacity && map->length == count);            \
+    assert(value_equal_##VOWN(HashMap_getUnchecked##SUFFIX(map, key), 42));    \
+    lend_end_##KOWN(key); lend_end_##VOWN(value);                              \
+    /* A different-key retry must be visible, not a ghost duplicate. */       \
+    key = key_##KOWN(count + 1); value = key_##VOWN(77);                     \
+    release_result(HashMap_tryPut##SUFFIX(map, key, value, NULL, NULL), true);  \
+    assert(map->length == count + 1);                                        \
+    assert(value_equal_##VOWN(HashMap_getUnchecked##SUFFIX(map, key), 77));    \
+    lend_end_##KOWN(key); lend_end_##VOWN(value);                              \
+    HashMap_free##SUFFIX(map);                                                \
+    assert(seen_memory_used_bytes() == baseline);                             \
+}
+TEST_LAYOUT(, SeenHashMap, int64_t, int64_t, i64, i64)
+TEST_LAYOUT(_str, SeenHashMapStr, SeenString, int64_t, str, i64)
+TEST_LAYOUT(_str_str, SeenHashMapStrStr, SeenString, SeenString, str, str)
+TEST_LAYOUT(_int_str, SeenHashMapIntStr, int64_t, SeenString, i64, str)
+
+static int64_t dropped_sum;
+static void drop_value(int64_t value) { dropped_sum += value; }
+static void test_owned_values(void) {
+    SeenHashMap* map = HashMap_new();
+    release_result(HashMap_tryPut(map, 1, 10, NULL, drop_value), true);
+    release_result(HashMap_tryPut(map, 1, 20, NULL, drop_value), true);
+    assert(dropped_sum == 10);
+    while (map->length < hashmap_max_entries(map->capacity))
+        HashMap_insert(map, map->length + 2, 0);
+    seen_memory_set_limit_bytes(committed());
+    int64_t requested = 0;
+    assert(!hashmap_try_put_raw(map, 100, 30, NULL, drop_value, &requested));
+    seen_memory_set_limit_bytes(0);
+    assert(dropped_sum == 40 && map->length == 11);
+    seen_hashmap_drop_values(map, drop_value);
+    assert(dropped_sum == 60);
+    HashMap_free(map);
+}
+static void test_vec_strings(void) {
+    int64_t baseline = seen_memory_used_bytes();
+    SeenVecStr* vec = Vec_new_str();
+    SeenString first = seen_cstr_to_str("dynamic-first");
+    SeenString second = seen_cstr_to_str("dynamic-second");
+    Vec_push_str(vec, first);
+    assert(seen_str_header(first) == 2);
+    Vec_set_str(vec, 0, second);
+    assert(seen_str_header(first) == 1 && seen_str_header(second) == 2);
+    Vec_set_str(vec, 0, Vec_get_str(vec, 0));
+    assert(seen_str_header(second) == 2);
+    Vec_insert_str(vec, 0, first);
+    release_result(Vec_tryPush_str(vec, second), true);
+    seen_str_release(first); seen_str_release(second);
+    SeenString popped = Vec_pop_str(vec);
+    seen_str_release(popped);
+    SeenString removed = Vec_remove_str(vec, 0);
+    seen_str_release(removed);
+    Vec_clear_str(vec);
+    assert(vec->length == 0);
+    SeenString last = seen_cstr_to_str("dynamic-last");
+    Vec_push_str(vec, last); seen_str_release(last);
+    Vec_free_str(vec);
+    assert(seen_memory_used_bytes() == baseline);
+}
+static void test_regions_and_views(void) {
+    int64_t baseline = seen_memory_used_bytes();
+    SeenHashMapIntStr* heap = HashMap_new_int_str();
+    SeenString text = seen_cstr_to_str("heap-string");
+    void* region = seen_region_scope_enter(0, 0);
+    SeenHashMapStrStr* inner = HashMap_new_str_str();
+    SeenVecStr* vec = Vec_new_str();
+    HashMap_insert_str_str(inner, text, text);
+    Vec_push_str(vec, text);
+    assert(seen_str_header(text) == 4);
+    HashMap_free_str_str(inner); Vec_free_str(vec);
+    assert(seen_str_header(text) == 1);
+    release_result(HashMap_tryReserve_int_str(heap, 1000), true);
+    assert(!seen_region_owns(heap->keys) && !seen_region_owns(heap->values));
+    /* The input is a marked view. A heap destination must copy its bytes
+       onto the heap even while a different region is the routing target. */
+    char* block = (char*)seen_region_scope_alloc(region, 32, 8);
+    memcpy(block + 8, "borrowed-view", 14);
+    seen_str_mark_view_buffer(block + 8);
+    SeenString view = {13, block + 8};
+    release_result(HashMap_tryPut_int_str(heap, 1, view, NULL, NULL), true);
+    SeenString saved = HashMap_getUnchecked_int_str(heap, 1);
+    assert(saved.data != view.data && !seen_region_owns(saved.data));
+    seen_region_scope_exit(region);
+    assert(memcmp(saved.data, "borrowed-view", 13) == 0);
+    seen_str_release(text); HashMap_free_int_str(heap);
+    assert(seen_memory_used_bytes() == baseline);
+}
+int main(void) {
+    seen_string_rc_enable();
+    test(); test_str(); test_str_str(); test_int_str();
+    test_owned_values(); test_vec_strings(); test_regions_and_views();
+    puts("PASS: native Map four-layout allocation rollback and Map/Vec String ownership");
+    return 0;
+}
