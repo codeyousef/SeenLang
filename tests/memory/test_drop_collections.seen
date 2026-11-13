@@ -49,6 +49,9 @@ fun readVecEntry(entries: Vec<Entry>) r: Int {
 
 fun vecMutationRound(seed: Int) r: Int {
     let entries = Vec<Entry>()
+    // clear keeps its reusable capacity; include that storage in the baseline.
+    entries.reserve(1)
+    let entryCapacity = entries.capacity()
     let emptyEntries = usedBytes()
     entries.push(makeEntry(seed))
     let oneEntry = usedBytes()
@@ -58,13 +61,16 @@ fun vecMutationRound(seed: Int) r: Int {
     let result = readVecEntry(entries)
     if result != seed + 1 { abort("Vec.set destroyed its incoming class") }
     entries.clear()
-    if entries.len() != 0 or usedBytes() != emptyEntries {
+    if entries.len() != 0 or entries.capacity() != entryCapacity or
+        usedBytes() != emptyEntries {
         abort("Vec.clear leaked an owned class")
     }
     entries.clear()
     entries.push(makeEntry(seed + 2))
 
     let arrays = Vec<Array<Int>>()
+    arrays.reserve(1)
+    let arrayCapacity = arrays.capacity()
     let emptyArrays = usedBytes()
     let first = Array<Int>()
     first.push(seed)
@@ -77,7 +83,9 @@ fun vecMutationRound(seed: Int) r: Int {
     let borrowedArray = arrays.get(0)
     if borrowedArray[0] != seed + 3 { abort("Vec.set destroyed its incoming array") }
     arrays.clear()
-    if usedBytes() != emptyArrays { abort("Vec.clear leaked an owned array") }
+    if arrays.capacity() != arrayCapacity or usedBytes() != emptyArrays {
+        abort("Vec.clear leaked an owned array or changed reusable capacity")
+    }
     let third = Array<Int>()
     third.push(seed + 4)
     arrays.push(third)
@@ -85,6 +93,8 @@ fun vecMutationRound(seed: Int) r: Int {
     if movedArray[0] != seed + 4 { abort("Vec.pop pointer result") }
 
     let nestedWords = Vec<Array<String>>()
+    nestedWords.reserve(1)
+    let wordCapacity = nestedWords.capacity()
     let noNestedWords = usedBytes()
     let oldWords = Array<String>()
     oldWords.push("old")
@@ -95,7 +105,9 @@ fun vecMutationRound(seed: Int) r: Int {
     let borrowedWords = nestedWords.get(0)
     if borrowedWords[0] != "new" { abort("Vec nested String pointer ABI") }
     nestedWords.clear()
-    if usedBytes() != noNestedWords { abort("Vec nested String cleanup") }
+    if nestedWords.capacity() != wordCapacity or usedBytes() != noNestedWords {
+        abort("Vec nested String cleanup or reusable capacity")
+    }
 
     let copied = Vec<Int>()
     copied.push(seed)
