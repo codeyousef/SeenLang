@@ -91,9 +91,12 @@ fun emitAsyncCoroutinePreambleImpl(output: StringBuilder, regBox: Array<Int>, bl
     let coroAlign64Reg = getNextRegFn(regBox)
     output.append("  " + coroAlignReg + " = call i32 @llvm.coro.align.i32()\n")
     output.append("  " + coroAlign64Reg + " = zext i32 " + coroAlignReg + " to i64\n")
-    output.append("  " + coroAllocReg + " = call ptr @seen_inline_storage_alloc(i64 " +
+    output.append("  " + coroAllocReg + " = call ptr @seen_inline_storage_alloc_owned(i64 " +
         coroSize64Reg + ", i64 " + coroAlign64Reg + ")\n")
     output.append("  " + coroBeginReg + " = call ptr @llvm.coro.begin(token " + coroIdReg + ", ptr " + coroAllocReg + ")\n")
+
+    output.append("  %seen.async.context = alloca { ptr, ptr, ptr, ptr }, align 8\n")
+    output.append("  call void @seen_async_context_enter(ptr %seen.async.context)\n")
 
     coroIdBox[0] = coroIdReg
     coroHdlBox[0] = coroBeginReg
@@ -107,6 +110,7 @@ fun emitAsyncCoroutineEpilogueImpl(output: StringBuilder, regBox: Array<Int>, bl
     promise: String = "", promiseDrop: String = "") r: Void {
 
     output.append("\n" + finalLabel + ":\n")
+    output.append("  call void @seen_async_context_suspend(ptr %seen.async.context)\n")
     let finalSuspendReg = getNextRegFn(regBox)
     output.append("  " + finalSuspendReg + " = call i8 @llvm.coro.suspend(token none, i1 true)\n")
 
@@ -117,11 +121,13 @@ fun emitAsyncCoroutineEpilogueImpl(output: StringBuilder, regBox: Array<Int>, bl
     output.append("  ]\n")
 
     output.append("\n" + cleanupLabel + ":\n")
+    output.append("  call void @seen_async_context_resume(ptr %seen.async.context)\n")
     if promiseDrop != "" {
         let promiseWord = getNextRegFn(regBox)
         output.append("  " + promiseWord + " = ptrtoint ptr " + promise + " to i64\n")
         output.append("  call void " + promiseDrop + "(i64 " + promiseWord + ")\n")
     }
+    output.append("  call void @seen_async_context_suspend(ptr %seen.async.context)\n")
     let coroMemReg = getNextRegFn(regBox)
     output.append("  " + coroMemReg + " = call ptr @llvm.coro.free(token " + coroId + ", ptr " + coroHdl + ")\n")
     // The frame came from seen_checked_malloc(llvm.coro.size): release it

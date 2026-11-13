@@ -330,6 +330,11 @@ int64_t seen_link_reclaimed_bytes(void); // retired bytes returned to the OS, ca
 // Cost: one heap allocation.
 void* seen_region_scope_enter(int64_t initial_bytes, int64_t strategy);
 
+// Internal coroutine frame context: four pointer slots, independent task regions.
+void seen_async_context_enter(void** context);
+void seen_async_context_suspend(void** context);
+void seen_async_context_resume(void** context);
+
 // End a routed region: release every allocation made in it in one step and
 // restore the routing target that was current when it was entered. `region`
 // must be the innermost live routed region of the calling thread; anything

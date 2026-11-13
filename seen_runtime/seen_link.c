@@ -873,6 +873,34 @@ static void seen_route_refresh_bounds(void) {
     seen_route_high_tls = high;
 }
 
+/* Four pointer slots belong to the coroutine frame, not thread-local storage.
+ * Each task has an independent region stack; a resume may have a new caller. */
+void seen_async_context_enter(void** context) {
+    context[0] = seen_route_live_tls;
+    context[1] = seen_route_target_tls;
+    context[2] = NULL;
+    context[3] = NULL;
+    seen_route_live_tls = NULL;
+    seen_route_target_tls = NULL;
+    seen_route_refresh_bounds();
+}
+
+void seen_async_context_suspend(void** context) {
+    context[2] = seen_route_live_tls;
+    context[3] = seen_route_target_tls;
+    seen_route_live_tls = context[0];
+    seen_route_target_tls = context[1];
+    seen_route_refresh_bounds();
+}
+
+void seen_async_context_resume(void** context) {
+    context[0] = seen_route_live_tls;
+    context[1] = seen_route_target_tls;
+    seen_route_live_tls = context[2];
+    seen_route_target_tls = context[3];
+    seen_route_refresh_bounds();
+}
+
 static void seen_route_note_chunk(SeenRouteRegion* region, SeenRouteChunk* chunk) {
     uintptr_t begin = (uintptr_t)chunk->begin;
     uintptr_t end = (uintptr_t)chunk->end;

@@ -26,6 +26,7 @@ import codegen.ir_struct_literal_driver.{ensureStructLiteralStorageCleanupState}
 import codegen.ir_codegen_feature_state.{getFeatureGeneratedDefinitionsImpl}
 import codegen.ir_autofree_state.{dropAsyncPromiseCleanupSymbolState, dropBindCurrentModuleState, dropPushCallPreparationState, dropPopCallPreparationState, dropMarkCallArgumentsPreparedState, dropCallArgumentsPreparedState}
 
+import codegen.ir_call_dispatch.{emitAsyncYieldCallImpl}
 import codegen.ir_function_signature_emit.{emitAsyncCoroutinePreambleImpl, emitAsyncCoroutineEpilogueImpl}
 import codegen.ir_async_await.{emitAwaitResultValueImpl}
 
@@ -279,11 +280,24 @@ fun main() r: Int {
         coroutineText.contains("store i64 zeroinitializer"),
         "class-handle promise must start with an empty owner")
     requireCallBoxing(coroutineText.contains("@llvm.coro.align.i32()") and
-        coroutineText.contains("@seen_inline_storage_alloc") and
+        coroutineText.contains("@seen_inline_storage_alloc_owned") and
         coroutineText.contains("@seen_inline_storage_free"),
         "coroutine frame allocation and release must use LLVM's actual frame alignment")
     requireCallBoxing(coroutineText.contains("call void " + promiseDrop),
         "destroy path must release a completed unread promise")
+    requireCallBoxing(coroutineText.contains("%seen.async.context = alloca { ptr, ptr, ptr, ptr }") and
+        coroutineText.contains("@seen_async_context_enter") and
+        coroutineText.contains("@seen_async_context_suspend") and
+        coroutineText.contains("@seen_async_context_resume"),
+        "coroutine region routing must belong to its frame across suspension and destruction")
+    let yieldIR = StringBuilder.new()
+    let yieldCount = Array<Int>(); yieldCount.push(0)
+    emitAsyncYieldCallImpl(yieldIR, registers, yieldCount, "cancel", "%frame")
+    let yieldText = yieldIR.toString()
+    requireCallBoxing(yieldText.contains("@llvm.coro.save(ptr %frame)") and
+        yieldText.contains("@llvm.coro.end(ptr %frame") and
+        yieldText.contains("ret ptr %frame") and not yieldText.contains("  unreachable\n"),
+        "actual suspension must publish its coroutine handle rather than execute unreachable")
     let aggregatePromise = StringBuilder.new()
     emitAsyncCoroutinePreambleImpl(aggregatePromise, registers, labels, "%Packet",
         promise, coroId, coroHandle, finalLabel, cleanupLabel)

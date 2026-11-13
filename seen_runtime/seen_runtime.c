@@ -1426,6 +1426,15 @@ void* seen_inline_storage_alloc(int64_t bytes, int64_t alignment) {
     return seen_checked_aligned_alloc(alignment, bytes);
 }
 
+/* Coroutine frames outlive the call which creates them, including its region. */
+void* seen_inline_storage_alloc_owned(int64_t bytes, int64_t alignment) {
+    SeenRouteRegion* saved = seen_route_target_tls;
+    seen_route_target_tls = NULL;
+    void* storage = seen_inline_storage_alloc(bytes, alignment);
+    seen_route_target_tls = saved;
+    return storage;
+}
+
 void seen_inline_storage_free(void* storage, int64_t bytes, int64_t alignment) {
     if (bytes <= 0 || alignment <= 0 || (alignment & (alignment - 1)) != 0) {
         fprintf(stderr, "seen_inline_storage_free: invalid type layout\n");

@@ -12,6 +12,7 @@ import codegen.ir_simd_type_helpers.{simdScalarTypeImpl, simdLlvmSuffixImpl, isS
 import codegen.ir_type_mapping.{getFixedWidthScalarLlvmTypeImpl}
 import codegen.ir_value_coercion.{reifyErasedWordImpl}
 import str.string.{StringBuilder}
+import codegen.ir_codegen_target_state.{llvmCoroutineEndReturnsVoid}
 
 // Simple LLVM type mapping for common Seen types (no struct registry needed)
 fun simpleMapType(seenType: String) r: String {
@@ -411,9 +412,9 @@ fun emitDebugAssertCallImpl(output: StringBuilder, regBox: Array<Int>, boundsCou
 emitAsyncYieldCallImpl — async_yield() cooperative suspend point
 yieldCounterBox: [0] = current yield counter, incremented on use
 ///
-fun emitAsyncYieldCallImpl(output: StringBuilder, regBox: Array<Int>, yieldCounterBox: Array<Int>, asyncCleanupLabel: String) r: String {
+fun emitAsyncYieldCallImpl(output: StringBuilder, regBox: Array<Int>, yieldCounterBox: Array<Int>, asyncCleanupLabel: String, coroHandle: String) r: String {
     let saveTok = getNextRegFn(regBox)
-    output.append("  " + saveTok + " = call token @llvm.coro.save(ptr null)\n")
+    output.append("  " + saveTok + " = call token @llvm.coro.save(ptr " + coroHandle + ")\n")
     let spVal = getNextRegFn(regBox)
     output.append("  " + spVal + " = call i8 @llvm.coro.suspend(token " + saveTok + ", i1 false)\n")
     let count = yieldCounterBox[0]
@@ -425,7 +426,13 @@ fun emitAsyncYieldCallImpl(output: StringBuilder, regBox: Array<Int>, yieldCount
     output.append("    i8 1, label %" + asyncCleanupLabel + "\n")
     output.append("  ]\n")
     output.append(unreachLabel + ":\n")
-    output.append("  unreachable\n")
+    if llvmCoroutineEndReturnsVoid() {
+        output.append("  call void @llvm.coro.end(ptr " + coroHandle + ", i1 false, token none)\n")
+    } else {
+        let endReg = getNextRegFn(regBox)
+        output.append("  " + endReg + " = call i1 @llvm.coro.end(ptr " + coroHandle + ", i1 false, token none)\n")
+    }
+    output.append("  ret ptr " + coroHandle + "\n")
     output.append(resumeLabel + ":\n")
     return "0"
 }

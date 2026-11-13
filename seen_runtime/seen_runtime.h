@@ -188,6 +188,7 @@ SeenMemorySnapshot seen_memory_snapshot(void);
 void seen_result_release_boxed_aggregate(void* result, int64_t ok_size,
     int64_t err_size);
 void* seen_inline_storage_alloc(int64_t bytes, int64_t alignment);
+void* seen_inline_storage_alloc_owned(int64_t bytes, int64_t alignment);
 void seen_inline_storage_free(void* storage, int64_t bytes, int64_t alignment);
 void* seen_try_malloc(int64_t size);
 // seen_try_malloc for a value the program will own: served from the innermost

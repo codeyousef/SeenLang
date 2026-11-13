@@ -74,15 +74,18 @@ fun emitPreparedAsyncYieldBuiltinCallState(ctx: CodegenLoweringContext,
     let afterLabel = "yield.after.cancel." + count.toString()
     var yieldCounterBox = Array<Int>()
     yieldCounterBox.push(functionEmission.yieldCounter)
+    output.append("  call void @seen_async_context_suspend(ptr %seen.async.context)\n")
     let yieldResult = emitPreparedLowLevelBuiltinActionImpl(output,
         getFeatureRegBoxImpl(), 10, funcName, insideUnsafe,
         boundsCheckEnabled, lowArg0, lowArg1, lowArg2,
         functionEmission.asyncCoroHdl,
         cancelLabel, yieldCounterBox, Array<String>(),
         Array<String>(), Array<Int>(), "", Array<String>(), Array<Int>())
+    output.append("  call void @seen_async_context_resume(ptr %seen.async.context)\n")
     functionEmission.yieldCounter = yieldCounterBox[0]
     output.append("  br label %" + afterLabel + "\n")
     output.append(cancelLabel + ":\n")
+    output.append("  call void @seen_async_context_resume(ptr %seen.async.context)\n")
     let saved = dropBeginCleanupEdge()
     let movedNames = functionEmission.movedVarNames
     let movedCount = functionEmission.movedVarCount
@@ -92,6 +95,7 @@ fun emitPreparedAsyncYieldBuiltinCallState(ctx: CodegenLoweringContext,
     dropReturnEdgeState(output, "")
     emitLinkPinReleasesForReturn(output)
     emitRegionFramesExitAllImpl(output, getFeatureRegBoxImpl())
+    output.append("  call void @seen_async_context_suspend(ptr %seen.async.context)\n")
     output.append("  br label %" + functionEmission.asyncCleanupLabel + "\n")
     dropEndCleanupEdge(saved)
     saved.free()
