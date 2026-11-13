@@ -5,42 +5,60 @@ every memory-safety work branch into one tree so integration problems
 surface early. It is updated each integration round. Nothing here is
 user-facing.
 
-## Current verification boundary (2026-11-13, 14:28 UTC)
+## Current verification boundary (2026-11-13, 15:51 UTC)
 
-The migration list has 368 entries: 264 compiler modules and 104 stdlib modules.
-The release gate, complete Stage-1 acceptance, full bootstrap, seed refresh and
-three-platform certification are still pending. No issues are closed on the
-strength of the partial runs below.
+The migration list remains 368 entries: 264 compiler modules and 104 stdlib
+modules. Complete acceptance, full bootstrap, the approved seed refresh,
+benchmarks/corpus and three-platform certification are still pending. No issue
+closures or migration removals follow from the partial evidence below.
 
-- Verify17 (`505aeb93`) built in 1070 seconds and passed native hello-world.
-  Acceptance then failed in the allocator fixture on a null generic callback
-  owner. Callback replay now rematerializes consumed owners with occupancy
-  guards; registry metadata no longer retains destroyed source AST owners.
-- Verify18 (`36e5ab4b`) stopped during compilation after 966 seconds. The pinned
-  builder inferred a frontend returned through the new parser hook as `Int`,
-  yielding unresolved fields and invalid LLVM `ptr 0`. There is no verify18
-  compiler or acceptance verdict. The callback boundary needs a bootstrap-safe
-  owner transfer before another fresh verify.
-- Native runtime contracts at `6ceead9a` passed plain, UBSan and ASan: regional
-  iterative/deduplicated cleanup, nested-region heap owners, String LinkedList
-  retention/clear, and 904330 Link checks per mode including wide alignment.
-  These are C runtime results, not generated Seen program results.
-- Native Map/Vec fallibility at `4ca4bb03` passed all three modes. Denied Vec
-  growth now drops the transferred opaque owner exactly once; successful
-  insertion and null destination controls preserve ownership and exact budget.
-- A strict batch of 34 compiler modules at the older `c6fa26a8` snapshot stopped
-  with exit 137 during its final `main_compiler` check after recording 33
-  results. Five completed checks passed, but no list removals were made from
-  this incomplete batch. The logs are preserved and that run is not retried.
+- Verify19 (`3a2220ff`) built in 985 seconds and passed hello, allocator OOM,
+  compiled-fixture harness and qualified project imports. Its keep-going core
+  run completed with failures, including repeated downstream failures after
+  generic compilation stopped; it is not an acceptance pass.
+- Verify20 (`c9919c9a`) built in 997 seconds. Acceptance stopped at
+  `json.strict:194`: generic argument checking bound an arithmetic `Int` before
+  respecting explicit `Int64`. The later fix selects explicit/contextual type
+  arguments first and accepts only equivalent scalar representations, retaining
+  generic container invariance and callback/nominal distinctions.
+- Verify21 (`84a21bd0`) built in 1069 seconds. Acceptance stopped on generic
+  `ownershipTake` in `core.option:60`; it predates that inference fix. Verify22
+  (`f601dd08`) includes the fix and consuming conditional-result lowering and
+  is still building. Neither candidate certifies the release.
+- Native C runtime contracts at `33e5b87d` passed plain, UBSan and ASan: Value
+  layout/reference counts and coroutine routing, Map/Vec fallibility, and
+  String lifetime contracts in both bootstrap (4 checks) and counted (964
+  checks) layouts. Counted Copy class/String storage has independent heap
+  lifetimes; explicit regional capabilities retain regional cleanup. These
+  results do not establish generated Seen behavior.
+- A strict 34-module compiler batch at old snapshot `c6fa26a8` stopped137
+  after33 results. No entries were removed from that incomplete run. Its
+  resource stop remains preserved, without an unchanged retry.
 
-Production Value activation remains held for coroutine result/cancellation
-cleanup, owned inline Data cleanup, and boxed optional copy/lifetime repair.
-The integrated corpus has returned to its concise inferred sources; the
-benchmark harness now requires a fresh compiler, CPU 2, at least five samples,
-strict floating point and Zig ReleaseSafe. Neither has new integrated results.
-Full acceptance still requires the owner's strace installation; native Metal
-certification remains on the owner's Mac. The Arch SPIR-V pin mismatch remains
-an environment finding with the pin unchanged.
+Migration now proceeds as a full shared-root audit: all104 remaining stdlib
+modules, their19 families and a combined import graph force the complete
+stdlib dependency closure through strict checks. All264 remaining compiler
+modules have an ownership inventory. Fresh receipts will bind source and
+compiler hashes; historical passes do not authorize new removals.
+
+Coordinated source batches replace370 immediate Result query/destroy pairs,
+170 borrowed error forwards and4 owning factory-result projections with
+consuming payload transfers. Compiler metadata snapshots replace unnecessary
+AST ownership aliases; substituted type descriptors own independent children.
+These later changes require the next fresh snapshot and native contracts.
+
+Value/coroutine/physical inline-owner lowering is integrated but not yet
+certified by fresh native Seen runs. Inline Data with user-defined destructors
+still needs complete live-state handling. Some remaining checked Link views
+require the approved seed refresh because the pinned builder cannot compile
+inferred Link targets and implicit Link-to-reference adaptation. Full bootstrap
+and the final migration release gate are distinct checks.
+
+The corpus retains concise inferred sources. Benchmarks require a fresh
+compiler, CPU2, at least five samples, strict floating point and Zig ReleaseSafe;
+there are no new integrated measurements. Strace installation and native Metal
+checks remain owner-dependent. The Arch SPIR-V pin mismatch remains recorded
+without changing the pin.
 
 ## Resumed integration (2026-11-13)
 
