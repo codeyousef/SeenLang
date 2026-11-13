@@ -349,6 +349,7 @@ fun dropMoveOutOfExprState(output: StringBuilder, expr: ParserExpressionNode,
     if not dropGlueActive() { return }
     let entry = dropOwnerEntryOfExprState(expr, varNames)
     if entry < 0 { return }
+    if dropUsesMemberwiseCopyState(dropOwnerType(entry)) { return }
     dropBindCurrentModuleState()
     emitDropZeroSlot(output, dropTypeKind(dropOwnerType(entry)),
         dropOwnerReg(entry), dropOwnerType(entry))
@@ -426,6 +427,7 @@ fun dropDetachOwnerFieldState(ctx: CodegenLoweringContext,
     if not dropGlueActive() { return }
     if not dropExprIsOwnerFieldPathState(expr, varNames) { return }
     let fieldType = inferLoweredExpressionType(ctx, expr)
+    if dropUsesMemberwiseCopyState(fieldType) { return }
     if dropKindOfTypeState(fieldType) == 0 { return }
     var receiverExpr = ParserExpressionNode.new()
     if expr.operands.length() > 0 {
@@ -685,6 +687,23 @@ fun dropNoteLetBindingState(ctx: CodegenLoweringContext,
         }
         return
     }
+    if dropUsesMemberwiseCopyState(varType) {
+        let valueKind = dropKindOfTypeState(varType)
+        if llvmType == dropSlotLlvmType(valueKind, varType) and
+            slotReg.startsWith("%") {
+            let valueIndex = findActiveVariableIndexWithGlobalStateImpl(
+                varNames, stmt.variableName)
+            if valueIndex >= 0 {
+                // The sink has already claimed or retained the incoming
+                // counts. Every binding owns its copy, including field and
+                // index projections, and no original binding moves out.
+                dropEnsureValueLifetimeState(varType)
+                dropEnsureGlueState(varType)
+                dropRegisterOwner(stmt.variableName, slotReg, varType, valueIndex)
+            }
+        }
+        return
+    }
     let shape = dropInitializerShapeState(ctx, stmt.initializer, varNames,
         varTypes)
     let kind = dropKindOfTypeState(varType)
@@ -849,8 +868,10 @@ fun dropBeginOwnerOverwriteState(ctx: CodegenLoweringContext,
     let entry = dropFindOwnerBySlot(slotReg)
     if entry < 0 { return "" }
     let sourceEntry = dropOwnerEntryOfExprState(valueExpr, varNames)
-    if sourceEntry == entry { return "" }
-    if not dropValueReplacesOwnerState(ctx, valueExpr, varNames, varTypes) {
+    let copiesValue = dropUsesMemberwiseCopyState(dropOwnerType(entry))
+    if sourceEntry == entry and not copiesValue { return "" }
+    if not copiesValue and
+        not dropValueReplacesOwnerState(ctx, valueExpr, varNames, varTypes) {
         return ""
     }
     dropBindCurrentModuleState()
@@ -900,10 +921,11 @@ fun dropBeginPlaceOverwriteState(ctx: CodegenLoweringContext,
         dropStringEnsureHelpersState()
         return lowerExpression(ctx, placeExpr)
     }
-    if not dropValueReplacesOwnerState(ctx, valueExpr, varNames, varTypes) {
+    let placeType = inferLoweredExpressionType(ctx, placeExpr)
+    if not dropUsesMemberwiseCopyState(placeType) and
+        not dropValueReplacesOwnerState(ctx, valueExpr, varNames, varTypes) {
         return ""
     }
-    let placeType = inferLoweredExpressionType(ctx, placeExpr)
     if dropKindOfTypeState(placeType) == 0 { return "" }
     dropEnsureGlueState(placeType)
     return lowerExpression(ctx, placeExpr)
@@ -939,7 +961,7 @@ fun dropFinishPlaceOverwriteState(ctx: CodegenLoweringContext,
 fun emitDropIfReplacedState(output: StringBuilder, typeName: String,
     llvmType: String, oldReg: String, newReg: String) r: Void {
 
-    if dropKindOfTypeState(typeName) == 9 {
+    if dropUsesMemberwiseCopyState(typeName) {
         // The incoming Value has already retained or claimed its members.
         // Releasing the old counts is required even for self-assignment;
         // LLVM also has no aggregate icmp operation.
