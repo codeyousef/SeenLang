@@ -2551,6 +2551,16 @@ fun bcCollectHolds(bc: BorrowCheck, expression: ParserExpressionNode,
     let kind = expression.kind
     if bcExpressionIsPlaceKind(expression) {
         let place = bcPlace(bc, expression)
+        // A computed projection of a Copy value owns its independent copy
+        // just like a named projection. Check before recursing into an
+        // accessor's receiver/global roots; those roots own the container,
+        // not the scalar/String copied out. Bare view bindings and explicit
+        // StringBuilder.view calls do not enter this projection-only case.
+        if place == "" and not exclusive and
+            (kind == "IndexAccess" or kind == "MemberAccess" or kind == "SafeNavigation") and
+            bcTypeCopy(bc, bcTypeOf(bc, expression)) == 1 {
+            return
+        }
         if place == "" and expression.operands.length() > 0 {
             // A projection of a payload extraction borrows the receiver,
             // where the payload lives (a value-typed one is copied out).
