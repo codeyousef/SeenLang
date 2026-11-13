@@ -20,4 +20,12 @@ export SEEN_PACKAGE_CLIENT="$ROOT/.seen/agent-tools/seen-pkg" GOPROXY=off GOSUMD
 source "$ROOT/scripts/compiled_fixture_support.sh"
 compile_case fast boxing "$ROOT/compiler_seen/tests/value_call_boxing_codegen.seen"
 grep -Fxq 'PASS: Value call materialization and Option/Result box ABI' "$TMP_DIR/boxing-fast.log"
+compile_case fast inference "$ROOT/compiler_seen/tests/value_count_inference.seen"
+grep -Fxq 'PASS: explicit Value free infers one owned count without moving caller copies' "$TMP_DIR/inference-fast.log"
+source="$ROOT/tests/fixtures/value-count-inference/main.seen"
+run_compiler check "$source" --explain-conventions >"$TMP_DIR/value-counts.check" 2>&1
+for profile in fast release undefined address; do
+    compile_case "$profile" value-counts "$source"
+    grep -Fxq 'PASS: annotation-free Value count sinks preserve caller copies' "$TMP_DIR/value-counts-$profile.log"
+done
 echo 'PASS: guarded Value call and box boundaries'

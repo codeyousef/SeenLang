@@ -1,0 +1,46 @@
+extern "C" fun seen_memory_used_bytes() r: Int
+class Label {
+    let text: String
+    fun dispose() r: Void { this.free() }
+}
+data struct Packet(label: Label, text: String, tag: Int)
+fun releaseLabel(value: Label) r: Void { value.free() }
+fun releasePacket(value: Packet) r: Void { value.free() }
+fun labelFor(index: Int) r: Label {
+    return Label{text: "label-" + index.toString()}
+}
+fun round(index: Int) r: Void {
+    let label = labelFor(index)
+    let packet = Packet{label: label, text: "packet-" + index.toString(), tag: index}
+    releaseLabel(label)
+    if label.text != "label-" + index.toString() {
+        abort("freeing a copied parameter destroyed the caller's Value")
+    }
+    label.dispose()
+    if label.text != "label-" + index.toString() {
+        abort("owning receiver destroyed the caller's independent count")
+    }
+    releasePacket(packet)
+    if packet.text != "packet-" + index.toString() or packet.label.text != label.text {
+        abort("freeing an inline parameter destroyed the caller's member counts")
+    }
+    let alias = packet
+    releasePacket(alias)
+    if alias.tag != index or alias.label.text != label.text {
+        abort("inline Value alias lost its independent ownership")
+    }
+}
+fun main() r: Int {
+    round(100)
+    let baseline = seen_memory_used_bytes()
+    var index = 0
+    while index < 50 {
+        round(index)
+        index = index + 1
+    }
+    if seen_memory_used_bytes() != baseline {
+        abort("inferred owning Value counts did not return to allocation baseline")
+    }
+    println("PASS: annotation-free Value count sinks preserve caller copies")
+    return 0
+}

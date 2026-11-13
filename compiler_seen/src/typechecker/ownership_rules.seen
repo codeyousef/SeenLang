@@ -1239,6 +1239,37 @@ fun builtinMethodStoresArguments(methodName: String) r: Bool {
         methodName == "tryPush"
 }
 
+// Copy values can still carry owned references. Explicitly destroying such
+// a parameter needs one count supplied by the caller; scalars need none.
+// This is semantic declaration evidence, independent of emitted RC layouts.
+fun ownershipValueNeedsCount(registry: SemanticDeclarationRegistry,
+    ownerCanonical: String, typeIdentity: String, depth: Int) r: Bool {
+    if typeIdentity == "String" { return true }
+    if depth > 64 or typeIdentity == "" { return false }
+    if registry.lifecycleIdentityPropertyState(ownerCanonical,
+        typeIdentity, "Value") != 1 { return false }
+    var index = registry.findCanonical(typeIdentity)
+    if index < 0 {
+        let owner = registry.findCanonical(ownerCanonical)
+        if owner >= 0 {
+            index = registry.lookupIndex(registry.modules[owner], typeIdentity)
+        }
+    }
+    if index < 0 { return false }
+    let canonical = registry.canonicalNames[index]
+    if registry.kinds[index] == "Class" { return true }
+    if registry.kinds[index] != "Struct" or
+        not registry.hasDecorator(canonical, "data") { return false }
+    var field = 0
+    while field < registry.lifecycleFieldOwners.length() {
+        if registry.lifecycleFieldOwners[field] == canonical and
+            ownershipValueNeedsCount(registry, canonical,
+                registry.lifecycleFieldTypeNames[field], depth + 1) { return true }
+        field = field + 1
+    }
+    return false
+}
+
 // Value types (E6, items I6/I7): String, and a data struct whose fields
 // are all Copy or value types and which has no drop, @c_resource or @move.
 // Copying one is implicit and never E_OWNERSHIP_USE_AFTER_MOVE.

@@ -1,0 +1,48 @@
+import bootstrap.frontend.{run_frontend}
+import typechecker.semantic_registry.{SemanticDeclarationRegistry}
+import typechecker.lexical_semantic.{collectLexicalSemanticModule}
+import typechecker.local_types.{resolveLocalTypes}
+import typechecker.convention_inference.{inferConventionsForModule, inferredConvention, solveConventions}
+import typechecker.ownership_rules.{ownershipValueNeedsCount}
+fun requireCountInference(condition: Bool, message: String) r: Void {
+    if not condition { abort(message) }
+}
+fun main() r: Int {
+    let source = "class Label {\nlet text: String\nfun dispose() r: Void { this.free() }\n}\ndata struct Packet(text: String, tag: Int)\ndata struct Bits(number: Int)\nfun release(value: Label) r: Void { value.free() }\nfun releasePacket(value: Packet) r: Void { value.free() }\nfun read(value: Label) r: Int { return value.text.length() }\nfun bits(value: Bits) r: Int { return value.number }\n"
+    let frontend = run_frontend(source, "value-counts.seen", "en")
+    requireCountInference(frontend.success, "count inference source must parse")
+    let registry = SemanticDeclarationRegistry.new()
+    let collected = collectLexicalSemanticModule(frontend.program, "m", "value-counts.seen", registry)
+    requireCountInference(collected.diagnostics.length() == 0, "count declarations must collect")
+    let types = resolveLocalTypes(frontend.program, "m", "value-counts.seen", registry)
+    let summary = inferConventionsForModule(frontend.program, "m", registry, types)
+    requireCountInference(ownershipValueNeedsCount(registry, "m::release", "m::Label", 0),
+        "immutable class uses a reference-counted object header")
+    requireCountInference(ownershipValueNeedsCount(registry, "m::releasePacket", "m::Packet", 0),
+        "inline String member carries an owned count")
+    requireCountInference(not ownershipValueNeedsCount(registry, "m::bits", "m::Bits", 0) and
+        not ownershipValueNeedsCount(registry, "m::bits", "Int", 0),
+        "trivial Copy values need no ownership count")
+    requireCountInference(inferredConvention("m::release", 0) == "own" and
+        inferredConvention("m::releasePacket", 0) == "own" and
+        inferredConvention("m::Label.dispose", -1) == "own",
+        "unannotated explicit free must infer ownership of one count")
+    requireCountInference(inferredConvention("m::read", 0) == "borrow" and
+        inferredConvention("m::bits", 0) != "own",
+        "read-only Value and trivial Copy uses must not become owning")
+    let edges = Array<String>()
+    edges.push("S\tm::copyPass\t0\t0\t\t2\n" +
+        "S\tm::ownSink\t0\t2\tfree\t2\n" +
+        "S\tm::refPass\t0\t0\t\t2\n" +
+        "S\tm::refSink\t0\t1\twrites\t0\n" +
+        "E\tm::copyPass\t0\tm::ownSink\t0\tw\town\tcopy at owning call\n" +
+        "E\tm::refPass\t0\tm::refSink\t0\tw\tref\twritten inout required\n")
+    solveConventions(edges)
+    requireCountInference(inferredConvention("m::ownSink", 0) == "own" and
+        inferredConvention("m::copyPass", 0) == "borrow" and
+        inferredConvention("m::refPass", 0) == "borrow",
+        "count demand must not propagate as a caller move or inferred inout")
+    println("PASS: explicit Value free infers one owned count without moving caller copies")
+    return 0
+}
+main()

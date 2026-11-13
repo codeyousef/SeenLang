@@ -42,7 +42,9 @@
 // it to a ref parameter; own when it moves it (returns it with an owned
 // result, stores it in a field, element, literal or collection, passes it to
 // an own parameter, captures it in an escaping closure, frees it, or moves a
-// local bound to it). Copy-typed parameters are never inferred. Assigning to
+// local bound to it). Trivial Copy parameters are never inferred; a Value
+// explicit-free sink may demand one owned count while callers still copy.
+// Assigning to
 // the parameter name itself is not a demand.
 
 import parser.real_parser.{ProgramNode, FunctionNode, ClassNode, BlockNode}
@@ -65,7 +67,7 @@ import typechecker.ownership_rules.{conventionTableReasonAt}
 import typechecker.ownership_rules.{conventionTableLinkableCount}
 import typechecker.ownership_rules.{conventionTableLinkableAt}
 import typechecker.ownership_rules.{initializerShape}
-import typechecker.ownership_rules.{ownershipTypeIsValue}
+import typechecker.ownership_rules.{ownershipTypeIsValue, ownershipValueNeedsCount}
 import typechecker.ownership_rules.{resultMayBorrowParametersWithReceiver}
 import typechecker.ownership_rules.{builtinMethodReturnsBorrow}
 import typechecker.ownership_rules.{auditedPayloadQueryContract}
@@ -230,6 +232,14 @@ fun cwTypeIsValue(w: ConventionWalk, typeName: String) r: Int {
     return 0
 }
 
+// 0 ordinary owner, 1 implicitly copied Value, 2 resource-bearing Copy.
+// Kind 2 also prevents inferred ref from changing by-value source semantics.
+fun cwSlotValueKind(w: ConventionWalk, typeName: String) r: Int {
+    if bcTypeCopy(w.bc, typeName) == 1 and ownershipValueNeedsCount(
+        w.bc.registry, w.functionCanonical, typeName, 0) { return 2 }
+    return cwTypeIsValue(w, typeName)
+}
+
 fun cwBeginScope(w: ConventionWalk) r: Void {
     bcBeginScope(w.bc)
     w.scopeMarks.push(w.dTokens.length())
@@ -371,9 +381,26 @@ fun cwRaise(w: ConventionWalk, slot: Int, demand: Int, reason: String)
     r: Void {
 
     if slot < 0 or slot >= w.slotDemands.length() { return }
-    if demand >= 2 and w.slotValues[slot] == 1 { return }
+    if demand >= 2 and w.slotValues[slot] >= 1 { return }
+    if demand == 1 and w.slotValues[slot] == 2 { return }
     if demand > w.slotDemands[slot] {
         w.slotDemands[slot] = demand
+        w.slotReasons[slot] = reason
+    }
+}
+
+fun cwReceiverExpression(expression: ParserExpressionNode) r: ParserExpressionNode {
+    if expression.literalValue != "" { return bcNameExpressionLocal(expression.literalValue) }
+    if expression.operands.length() > 0 { return expression.operands[0] }
+    return bcNameExpressionLocal("this")
+}
+
+// Explicit free consumes a count even when copying the underlying Value is
+// legal. Ordinary storing/passing still copies and does not raise this demand.
+fun cwRaiseValueCount(w: ConventionWalk, slot: Int, reason: String) r: Void {
+    if slot < 0 or slot >= w.slotDemands.length() { return }
+    if w.slotDemands[slot] < 2 {
+        w.slotDemands[slot] = 2
         w.slotReasons[slot] = reason
     }
 }
@@ -865,7 +892,12 @@ fun cwCall(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
                     callee.receiver == "legacy" {
                     cwRaise(w, slot, 1, text)
                 } else if callee.receiver == "own" and whole[0] == 1 {
-                    cwRaise(w, slot, 2, text)
+                    if expression.callee == "free" and callee.known == 2 and
+                        callee.canonical == "" and ownershipValueNeedsCount(
+                            bc.registry, w.functionCanonical,
+                            bcTypeOf(bc, cwReceiverExpression(expression)), 0) {
+                        cwRaiseValueCount(w, slot, text)
+                    } else { cwRaise(w, slot, 2, text) }
                 }
             }
         }
@@ -1617,11 +1649,12 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
         w.receiverToken = bc.bTokens[receiver]
         if typedReceiver { bc.hasReceiver = true }
         if functionReceiverConvention(function) == "" and
-            bcTypeCopy(bc, receiverType) != 1 {
+            (bcTypeCopy(bc, receiverType) != 1 or ownershipValueNeedsCount(
+                bc.registry, w.functionCanonical, receiverType, 0)) {
             w.slotIndices.push(-1)
             w.slotDemands.push(0)
             w.slotReasons.push("")
-            w.slotValues.push(cwTypeIsValue(w, receiverType))
+            w.slotValues.push(cwSlotValueKind(w, receiverType))
             w.dTokens.push(bc.bTokens[receiver])
             w.dSlots.push(w.slotIndices.length() - 1)
             w.dWhole.push(1)
@@ -1639,13 +1672,15 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
                 parameter.isMutable, typeName, -1,
                 bcFlagParameter() + bcFlagInitialised(),
                 "parameter " + parameter.name)
-            // Copy-typed parameters are never inferred (design 1.1).
+            // Trivial Copy parameters need no ownership slot. Resource-bearing
+            // Values retain a slot so explicit free can demand an owned count.
             if parameterConvention(parameter) == "" and
-                bcTypeCopy(bc, typeName) != 1 {
+                (bcTypeCopy(bc, typeName) != 1 or ownershipValueNeedsCount(
+                    bc.registry, w.functionCanonical, typeName, 0)) {
                 w.slotIndices.push(i)
                 w.slotDemands.push(0)
                 w.slotReasons.push("")
-                w.slotValues.push(cwTypeIsValue(w, typeName))
+                w.slotValues.push(cwSlotValueKind(w, typeName))
                 w.dTokens.push(bc.bTokens[binding])
                 w.dSlots.push(w.slotIndices.length() - 1)
                 w.dWhole.push(1)
@@ -2468,8 +2503,11 @@ fun solveConventions(summaries: Array<String>) r: Void {
                     if tag == "S" and fields.length() >= 5 {
                         let index = solve.slot(fields[1] + "#" + fields[2])
                         let demand = conventionParseInt(fields[3])
-                        if fields.length() >= 6 and fields[5] == "1" {
-                            solve.values[index] = 1
+                        if fields.length() >= 6 {
+                            let valueKind = conventionParseInt(fields[5])
+                            if valueKind == 1 or valueKind == 2 {
+                                solve.values[index] = valueKind
+                            }
                         }
                         if demand > solve.demands[index] {
                             solve.demands[index] = demand
@@ -2555,7 +2593,8 @@ fun solveConventions(summaries: Array<String>) r: Void {
         let from = solve.eFrom[edge]
         var demand = conventionEdgeDemand(solve, edge)
         // A value type is copied where the callee keeps it (E6).
-        if demand >= 2 and solve.values[from] == 1 { demand = 0 }
+        if demand >= 2 and solve.values[from] >= 1 { demand = 0 }
+        if demand == 1 and solve.values[from] == 2 { demand = 0 }
         if demand > solve.demands[from] {
             solve.demands[from] = demand
             var reason = solve.eReason[edge]
