@@ -638,31 +638,45 @@ class ExecutorCore {
         let snapshot = copied.intoOk()
         let locked = this.lock(EXECUTOR_FOREVER)
         if locked != (0 as Int32) { snapshot.release(); return locked }
-        if not this.matches(slot, id) {
-            this.unlock(); snapshot.release(); return 1 as Int32
-        }
-        let ticket = this.tickets[slot].unwrap()
-        if ticket.state != EXECUTOR_RUNNING {
-            this.unlock(); snapshot.release(); return 1 as Int32
-        }
-        if snapshot.kind == TaskDiagnosticKind.Fallback {
-            if ticket.operation.fallbackPolicy != 1 {
-                if ticket.failure == (0 as Int32) { ticket.failure = 4 as Int32 }
-                this.unlock(); snapshot.release(); return 4 as Int32
+        var status = 0 as Int32
+        if not this.matches(slot, id) { status = 1 as Int32 }
+        else {
+            // This shared projection ends before the owning extraction.
+            let ticket = this.tickets[slot].unwrap()
+            if ticket.state != EXECUTOR_RUNNING { status = 1 as Int32 }
+            else {
+                if snapshot.kind == TaskDiagnosticKind.Fallback {
+                    if ticket.operation.fallbackPolicy != 1 { status = 4 as Int32 }
+                    else { if ticket.fallback.isSome() { status = 2 as Int32 } }
+                } else {
+                    if ticket.failure != (0 as Int32) { status = 6 as Int32 }
+                }
             }
-            if ticket.fallback.isSome() {
-                this.unlock(); snapshot.release(); return 2 as Int32
-            }
-            ticket.fallback.free(); ticket.fallback = Some<TaskDiagnostic>(snapshot)
+        }
+        if status != (0 as Int32) {
+            if status == (4 as Int32) { unsafe { this.failLocked(slot, id, status) } }
+            this.unlock()
+            snapshot.release()
+            return status
+        }
+        let progress = snapshot.progress
+        let diagnosticStatus = snapshot.status
+        let fallback = snapshot.kind == TaskDiagnosticKind.Fallback
+        let pending = replace(this.tickets[slot], None<ExecutorTicket>())
+        let ticket = pending.intoSome()
+        var displaced = None<TaskDiagnostic>()
+        if fallback {
+            displaced = replace(ticket.fallback, Some<TaskDiagnostic>(snapshot))
         } else {
-            if ticket.failure != (0 as Int32) {
-                this.unlock(); snapshot.release(); return 6 as Int32
-            }
-            ticket.failure = snapshot.status
-            ticket.diagnostic.free(); ticket.diagnostic = Some<TaskDiagnostic>(snapshot)
+            ticket.failure = diagnosticStatus
+            displaced = replace(ticket.diagnostic, Some<TaskDiagnostic>(snapshot))
         }
-        if snapshot.progress > ticket.progress { ticket.progress = snapshot.progress }
-        this.unlock(); return 0 as Int32
+        if progress > ticket.progress { ticket.progress = progress }
+        let empty = replace(this.tickets[slot], Some<ExecutorTicket>(ticket))
+        empty.free()
+        this.unlock()
+        displaced.free()
+        return 0 as Int32
     }
 
     /// A readiness snapshot never waits for user work to finish. The short
@@ -707,8 +721,8 @@ class ExecutorCore {
                     let error = copied.intoErr()
                     this.unlock(); observation.release(); return Err<ExecutorObservation, AsyncError>(error)
                 }
-                observation.diagnostic.free(); observation.diagnostic = Some<TaskDiagnostic>(copied.unwrap())
-                copied.releaseContainer()
+                let empty = replace(observation.diagnostic, Some<TaskDiagnostic>(copied.intoOk()))
+                empty.free()
             }
         }
         if details and ticket.fallback.isSome() {
@@ -717,8 +731,8 @@ class ExecutorCore {
                 let error = copied.intoErr()
                 this.unlock(); observation.release(); return Err<ExecutorObservation, AsyncError>(error)
             }
-            observation.fallback.free(); observation.fallback = Some<TaskDiagnostic>(copied.unwrap())
-            copied.releaseContainer()
+            let empty = replace(observation.fallback, Some<TaskDiagnostic>(copied.intoOk()))
+            empty.free()
         }
         this.unlock(); return Ok<ExecutorObservation, AsyncError>(observation)
     }
@@ -937,13 +951,12 @@ class ExecutorCore {
             this.unlock()
             return false
         }
-        let ticket = this.tickets[slot].unwrap()
-        if ticket.state < EXECUTOR_READY {
+        if this.tickets[slot].unwrap().state < EXECUTOR_READY {
             this.unlock()
             return false
         }
-        this.tickets[slot].free()
-        this.tickets[slot] = None<ExecutorTicket>()
+        let pending = replace(this.tickets[slot], None<ExecutorTicket>())
+        let ticket = pending.intoSome()
         this.outstanding = this.outstanding - 1
         this.freeSlots[this.freeCount] = slot
         this.freeCount = this.freeCount + 1
