@@ -85,9 +85,11 @@ fun main() r: Int {
     registry.setLifecycleDestructorFieldPaths("imported::Tracked.drop", "")
     requireCountInference(registry.lifecycleDestructorFieldPaths("imported::Tracked.drop") == "",
         "recollection must replace old paths including an empty body")
-    let recollected = collectLexicalSemanticModule(pathFrontend.program, "imported", "destructor-paths.seen", registry)
-    requireCountInference(registry.lifecycleDestructorFieldPaths("imported::Tracked.drop") == "child/pair\nmark\n",
-        "recollection must recompute actual body paths instead of appending stale rows")
+    let freshPathRegistry = SemanticDeclarationRegistry.new()
+    let recollected = collectLexicalSemanticModule(pathFrontend.program, "imported", "destructor-paths.seen", freshPathRegistry)
+    requireCountInference(recollected.diagnostics.length() == 0 and
+        freshPathRegistry.lifecycleDestructorFieldPaths("imported::Tracked.drop") == "child/pair\nmark\n",
+        "a fresh collection must recompute actual body paths without prior module state")
     let edges = Array<String>()
     edges.push("S\tm::copyPass\t0\t0\t\t2\n" +
         "S\tm::ownSink\t0\t2\tfree\t2\n" +

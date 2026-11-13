@@ -1,6 +1,7 @@
 import codegen.ir_call_low_level.{emitIndirectWordValueCallImpl}
 import typechecker.ownership_rules.{ownershipNullableHeaderTypeFor, ownershipNullableHeaderPayload}
 import codegen.ir_option_aggregate.{emitOptionIntoSomeImpl, emitOptionBorrowedHeaderSnapshotImpl, emitOptionBorrowedPayloadHeaderImpl}
+import codegen.ir_drop_glue.{dropBindClassDestructorFieldPaths}
 import codegen.ir_class_method_gen.{emitClassDestructorPublicBridgeImpl}
 import codegen.ir_drop_glue.{dropScopedClassOwnerType, dropBeginScopedClassPlaceOverwrite, dropBeginScopedClassOverwrite, dropScopedClassInlineType, dropBeginInlineOverwrite, dropFinishInlineOverwrite}
 import codegen.ir_drop_glue.{dropBindClassDestructorFrames, dropClassDestructorUsesFlagFrame, dropClassDestructorPrivateSymbol, dropClassDestructorFlagPaths, dropBindExternalDestructorFrame, dropExternalDestructorReceiver, dropAppendObjectGlue}
@@ -632,12 +633,12 @@ fun main() r: Int {
         futureGlue.contains("ptrtoint ptr %future.value to i64"),
         "Future scope cleanup destroys exactly its transferred frame owner")
     dropResetFunctionState()
-    let partialNames = ["UserMark", "UserPair", "FrameHolder", "PlainHolder", "HeapChild", "HeapRoot"]
-    let partialLayouts = ["{ i64 }", "{ %UserMark, %UserMark }", "{ %UserPair, i64 }", "{ %UserPair, i64 }", "{ %UserMark, %UserMark }", "{ i64, i64 }"]
-    let partialFields = ["Int", "UserMark|UserMark", "UserPair|FrameHolder", "UserPair|Int", "UserMark|UserMark", "HeapChild|Int"]
-    let partialSizes = [8, 16, 24, 24, 16, 16]
-    let partialMethods = ["drop", "", "drop", "", "", ""]
-    let partialReturns = ["Void", "", "Void", "", "", ""]
+    let partialNames = ["UserMark", "UserPair", "FrameHolder", "PlainHolder", "HeapChild", "HeapRoot", "HeapFrame"]
+    let partialLayouts = ["{ i64 }", "{ %UserMark, %UserMark }", "{ %UserPair, i64 }", "{ %UserPair, i64 }", "{ %UserMark, %UserMark }", "{ i64, i64 }", "{ %UserMark, i64, %UserMark }"]
+    let partialFields = ["Int", "UserMark|UserMark", "UserPair|FrameHolder", "UserPair|Int", "UserMark|UserMark", "HeapChild|Int", "UserMark|HeapChild|UserMark"]
+    let partialSizes = [8, 16, 24, 24, 16, 16, 24]
+    let partialMethods = ["drop", "", "drop", "", "", "", "drop"]
+    let partialReturns = ["Void", "", "Void", "", "", "", "Void"]
     dropBindRegistry(partialNames, partialLayouts, partialFields, partialSizes,
         partialMethods, partialReturns, "UserMark|UserPair")
     dropBindValueLayouts("UserMark|UserPair", "")
@@ -735,6 +736,36 @@ fun main() r: Int {
         framedCode.contains("load i1, ptr %drop.flag.2") and
         framedCode.contains("load i1, ptr %drop.flag.3"),
         "caller-owned flag scratch preserves iterative chains while dropping only live inline children")
+    dropBindClassDestructorFieldPaths("HeapFrame\t1/0\n")
+    dropBindClassDestructorFrames("FrameHolder|HeapFrame")
+    let heapFramePaths = dropClassDestructorFlagPaths("HeapFrame")
+    expectValueFields(heapFramePaths.length() == 6 and heapFramePaths[0] == "" and
+        heapFramePaths[1] == "0" and heapFramePaths[2] == "2" and
+        heapFramePaths[3] == "1" and heapFramePaths[4] == "1/0" and heapFramePaths[5] == "1/1",
+        "finite actual heap paths append after the stable physical inline prefix")
+    dropEnterNestedFunction()
+    dropResetValueLayouts()
+    expectValueFields(dropClassDestructorFlagPaths("HeapFrame").length() == 1,
+        "reset must remove previous module's finite destructor body paths")
+    dropLeaveNestedFunction()
+    expectValueFields(dropClassDestructorFlagPaths("HeapFrame").length() == 6,
+        "nested restore must recover finite destructor paths together with physical types")
+    let heapFramedGlue = StringBuilder.new()
+    let heapFramedPending = Array<String>()
+    let heapFramedFields = ["UserMark", "HeapChild", "UserMark"]
+    dropAppendObjectGlue(heapFramedGlue, "HeapFrame", 6, heapFramedFields,
+        "HeapFrame_drop", heapFramedPending, "", true)
+    let heapFramedCode = heapFramedGlue.toString()
+    expectValueFields(heapFramedCode.contains("%drop.frame = alloca [6 x i1]") and
+        heapFramedCode.indexOf("call void @\"HeapFrame__drop_body\"") < heapFramedCode.indexOf("%drop.word.0 =") and
+        heapFramedCode.indexOf("%drop.word.0 =") < heapFramedCode.indexOf("%drop.handle.1 =") and
+        heapFramedCode.indexOf("%drop.handle.1 =") < heapFramedCode.indexOf("%drop.word.2 =") and
+        heapFramedCode.contains("load i1, ptr %drop.flag.4") and
+        heapFramedCode.contains("load i1, ptr %drop.flag.5") and
+        heapFramedCode.contains("store i64 0, ptr %drop.address.1") and
+        heapFramedCode.contains("@seen_inline_storage_free(ptr %drop.object.1") and
+        heapFramedCode.contains("call void @\"HeapChild.__drop\"(i64 %drop.handle.1)"),
+        "caller must preserve declaration cleanup order, skip dead heap descendants, and route regions without stack flags")
     let completeMark = StringBuilder.new()
     let completePending = Array<String>()
     dropAppendInlineOwnerGlue(completeMark, "UserMark", completePending)

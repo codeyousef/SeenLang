@@ -1,0 +1,55 @@
+extern "C" fun seen_memory_used_bytes() r: Int
+var destructorHeapSequence = 0
+var destructorHeapDrops = 0
+var destructorHeapBodies = 0
+data struct OrderedHeapMark(number: Int) {
+    fun drop() {
+        destructorHeapSequence = destructorHeapSequence * 10 + this.number
+        destructorHeapDrops += 1
+    }
+}
+class OrderedHeapChild { var first: OrderedHeapMark; var second: OrderedHeapMark }
+class OrderedHeapParent {
+    var before: OrderedHeapMark
+    var child: OrderedHeapChild
+    var after: OrderedHeapMark
+    fun drop() {
+        this.child.first.free()
+        if destructorHeapSequence != 3 { abort("field free must not destroy the remaining heap child early") }
+        destructorHeapSequence = destructorHeapSequence * 10 + 1
+        destructorHeapBodies += 1
+    }
+}
+fun destructorHeapBytes() r: Int {
+    var bytes = 0
+    unsafe { bytes = seen_memory_used_bytes() }
+    return bytes
+}
+fun destructorHeapRound() {
+    destructorHeapSequence = 0
+    let drops = destructorHeapDrops
+    let bodies = destructorHeapBodies
+    if true {
+        let owner = OrderedHeapParent{
+            before: OrderedHeapMark{number: 2},
+            child: OrderedHeapChild{first: OrderedHeapMark{number: 3}, second: OrderedHeapMark{number: 4}},
+            after: OrderedHeapMark{number: 5}
+        }
+    }
+    if destructorHeapSequence != 31245 or destructorHeapDrops != drops + 4 or
+        destructorHeapBodies != bodies + 1 {
+        abort("destructor caller must preserve field order and skip only the explicitly destroyed child")
+    }
+}
+fun main() r: Int {
+    destructorHeapRound()
+    let baseline = destructorHeapBytes()
+    var round = 0
+    while round < 100 {
+        destructorHeapRound()
+        if destructorHeapBytes() != baseline { abort("destructor heap path cleanup leaked storage") }
+        round += 1
+    }
+    println("PASS: destructor heap paths preserve exact cleanup order")
+    return 0
+}

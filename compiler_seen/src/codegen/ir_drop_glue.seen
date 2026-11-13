@@ -1292,6 +1292,8 @@ var g_dropExternalDestructorSlot: String = ""
 var g_dropExternalDestructorType: String = ""
 var g_dropSavedExternalDestructorSlots: Array<String> = Array<String>()
 var g_dropSavedExternalDestructorTypes: Array<String> = Array<String>()
+var g_dropClassDestructorFieldRows: String = ""
+var g_dropSavedClassDestructorFieldRows: Array<String> = Array<String>()
 var g_dropInlineDestructorRows: String = ""
 var g_dropSavedInlineDestructorRows: Array<String> = Array<String>()
 var g_dropInlineUserCleanupTypes: String = "|"
@@ -1319,6 +1321,7 @@ fun dropResetValueLayouts() r: Void {
     g_dropInlineUserCleanupTypes = "|"
     g_dropInlineDestructorRows = ""
     g_dropClassDestructorFrames = "|"
+    g_dropClassDestructorFieldRows = ""
 }
 
 fun dropBindActiveValueLayouts(inlineTypes: String, valueClasses: String)
@@ -1357,7 +1360,7 @@ fun dropClassDestructorPrivateSymbol(typeName: String) r: String {
 fun dropAppendDestructorFlagPaths(typeName: String, path: String,
     paths: Array<String>, depth: Int) r: Void {
     if depth > 64 { abort("error[E_VALUE_LAYOUT]: destructor frame nesting limit") }
-    paths.push(path)
+    if dropDestructorFlagIndex(paths, path) < 0 { paths.push(path) }
     let fields = dropInlinePlaceFieldTypes(typeName)
     var i = 0
     while i < fields.length() {
@@ -1369,9 +1372,38 @@ fun dropAppendDestructorFlagPaths(typeName: String, path: String,
         i = i + 1
     }
 }
+// Rows are closed numeric paths computed from the registry's actual body
+// metadata. Appending finite heap edges preserves the physical-inline prefix.
+fun dropBindClassDestructorFieldPaths(rows: String) r: Void {
+    g_dropClassDestructorFieldRows = rows
+}
 fun dropClassDestructorFlagPaths(typeName: String) r: Array<String> {
     let paths = Array<String>()
     dropAppendDestructorFlagPaths(typeName, "", paths, 0)
+    let rows = dropSplitList(g_dropClassDestructorFieldRows, "\n")
+    var row = 0
+    while row < rows.length() {
+        let separator = rows[row].indexOf("\t", 0)
+        if separator >= 0 and rows[row].substring(0, separator) == dropCanonicalType(typeName) {
+            let components = dropSplitList(rows[row].substring(separator + 1, rows[row].length()), "/")
+            var current = typeName
+            var path: String = ""
+            var part = 0
+            while part < components.length() {
+                let fields = dropInlinePlaceFieldTypes(current)
+                let field = components[part].toInt()
+                if field < 0 or field >= fields.length() {
+                    abort("error[E_VALUE_LAYOUT]: invalid destructor body field path")
+                }
+                current = fields[field]
+                if path != "" { path = path + "/" }
+                path = path + components[part]
+                dropAppendDestructorFlagPaths(current, path, paths, 0)
+                part = part + 1
+            }
+        }
+        row = row + 1
+    }
     return paths
 }
 fun dropExternalDestructorReceiver(slot: String) r: Bool {
@@ -1690,6 +1722,24 @@ fun dropAppendFrameInlineCleanup(output: StringBuilder, typeName: String,
     output.append("  br i1 %drop.live." + tag + ", label %drop.fields." + tag +
         ", label %drop.done." + tag + "\ndrop.fields." + tag + ":\n")
     output.append("  store i1 false, ptr %drop.flag." + flag.toString() + "\n")
+    let heapChild = not dropInlineValueType(typeName) and dropScopedClassOwnerType(typeName)
+    var objectAddress = address
+    if heapChild {
+        objectAddress = "%drop.object." + tag
+        output.append("  %drop.handle." + tag + " = load i64, ptr " + address + "\n")
+        output.append("  store i64 0, ptr " + address + "\n")
+        output.append("  " + objectAddress + " = inttoptr i64 %drop.handle." + tag + " to ptr\n")
+        output.append("  %drop.null." + tag + " = icmp eq i64 %drop.handle." + tag + ", 0\n")
+        output.append("  br i1 %drop.null." + tag + ", label %drop.done." + tag +
+            ", label %drop.route." + tag + "\ndrop.route." + tag + ":\n")
+        output.append("  %drop.region." + tag + " = call i64 @seen_region_owns(ptr " + objectAddress + ")\n")
+        output.append("  %drop.regional." + tag + " = icmp ne i64 %drop.region." + tag + ", 0\n")
+        output.append("  br i1 %drop.regional." + tag + ", label %drop.defer." + tag +
+            ", label %drop.heap." + tag + "\ndrop.defer." + tag + ":\n")
+        output.append("  call void @\"" + dropCanonicalType(typeName) + ".__drop\"(i64 %drop.handle." + tag + ")\n")
+        pending.push(typeName)
+        output.append("  br label %drop.done." + tag + "\ndrop.heap." + tag + ":\n")
+    }
     if dropInlineDestructorSymbol(typeName) != "" {
         output.append("  %drop.word." + tag + " = ptrtoint ptr " + address + " to i64\n")
         output.append("  call void @\"" + dropCanonicalType(typeName) +
@@ -1715,8 +1765,9 @@ fun dropAppendFrameInlineCleanup(output: StringBuilder, typeName: String,
             if dropInlineValueType(fieldType) or fieldType == "String" or
                 dropFieldLayoutFits(dropTypeKind(fieldType), layouts[i]) {
                 output.append("  " + fieldAddress + " = getelementptr inbounds i8, ptr " +
-                    address + ", i64 " + offset.toString() + "\n")
-                if dropInlineValueType(fieldType) {
+                    objectAddress + ", i64 " + offset.toString() + "\n")
+                if dropInlineValueType(fieldType) or
+                    (dropScopedClassOwnerType(fieldType) and dropDestructorFlagIndex(paths, nextPath) >= 0) {
                     dropAppendFrameInlineCleanup(output, fieldType, nextPath,
                         fieldAddress, paths, pending, depth + 1)
                 } else if fieldType == "String" and layouts[i] == "%SeenString" {
@@ -1736,6 +1787,22 @@ fun dropAppendFrameInlineCleanup(output: StringBuilder, typeName: String,
                 }
             }
             i = i + 1
+        }
+    }
+    if heapChild {
+        let storageIndex = dropClassStorageIndexOfBase(dropGenericBase(typeName))
+        if storageIndex < 0 { abort("error[E_VALUE_LAYOUT]: missing destructor heap child storage") }
+        if isLinkableClassName(dropGenericBase(typeName)) {
+            output.append("  call void @seen_link_free(ptr " + objectAddress + ")\n")
+        } else {
+            let layout = g_dropStructLayouts[storageIndex]
+            output.append("  %drop.end." + tag + " = getelementptr " + layout + ", ptr null, i32 1\n")
+            output.append("  %drop.rawsize." + tag + " = ptrtoint ptr %drop.end." + tag + " to i64\n")
+            output.append("  %drop.small." + tag + " = icmp ult i64 %drop.rawsize." + tag + ", " + g_dropStructSizes[storageIndex].toString() + "\n")
+            output.append("  %drop.size." + tag + " = select i1 %drop.small." + tag + ", i64 " + g_dropStructSizes[storageIndex].toString() + ", i64 %drop.rawsize." + tag + "\n")
+            output.append("  %drop.ap." + tag + " = getelementptr { i8, " + layout + " }, ptr null, i32 0, i32 1\n")
+            output.append("  %drop.align." + tag + " = ptrtoint ptr %drop.ap." + tag + " to i64\n")
+            output.append("  call void @seen_inline_storage_free(ptr " + objectAddress + ", i64 %drop.size." + tag + ", i64 %drop.align." + tag + ")\n")
         }
     }
     output.append("  br label %drop.done." + tag + "\ndrop.done." + tag + ":\n")
@@ -1769,7 +1836,14 @@ fun dropAppendObjectGlue(output: StringBuilder, typeName: String,
     if definitionName != "" { emittedName = definitionName }
     let usesFrame = userDropSymbol != "" and dropClassDestructorUsesFlagFrame(typeName)
     let framePaths = Array<String>()
-    if usesFrame { dropAppendDestructorFlagPaths(typeName, "", framePaths, 0) }
+    if usesFrame {
+        let schema = dropClassDestructorFlagPaths(typeName)
+        var schemaIndex = 0
+        while schemaIndex < schema.length() {
+            framePaths.push(schema[schemaIndex])
+            schemaIndex = schemaIndex + 1
+        }
+    }
     output.append("define linkonce_odr " + dropRegionalDefinitionMarker(emittedName) +
         " nounwind {\nentry:\n")
     if usesFrame {
@@ -1839,7 +1913,8 @@ fun dropAppendObjectGlue(output: StringBuilder, typeName: String,
             }
             if offset >= 0 and fieldIdx != chainField and
                 dropFieldLayoutFits(dropTypeKind(fieldType), layoutFields[fieldIdx]) {
-                if usesFrame and dropInlineValueType(fieldType) {
+                if usesFrame and (dropInlineValueType(fieldType) or
+                    (dropScopedClassOwnerType(fieldType) and dropDestructorFlagIndex(framePaths, fieldIdx.toString()) >= 0)) {
                     let address = "%drop.address." + fieldIdx.toString()
                     output.append("  " + address + " = getelementptr inbounds i8, ptr %p, i64 " +
                         offset.toString() + "\n")
@@ -3439,6 +3514,8 @@ fun dropEnterNestedFunction() r: Void {
         g_dropExternalDestructorType)
     g_dropExternalDestructorSlot = ""
     g_dropExternalDestructorType = ""
+    dropPushSavedString(g_dropSavedClassDestructorFieldRows, g_dropSavedDepth,
+        g_dropClassDestructorFieldRows)
     dropPushSavedString(g_dropSavedInlineDestructorRows, g_dropSavedDepth,
         g_dropInlineDestructorRows)
     dropPushSavedString(g_dropSavedInlineUserCleanupTypes, g_dropSavedDepth,
@@ -3493,6 +3570,7 @@ fun dropLeaveNestedFunction() r: Void {
     g_dropInDestructor = g_dropSavedInDestructor[g_dropSavedDepth]
     g_dropOwnedInlineTypes = g_dropSavedOwnedInlineTypes[g_dropSavedDepth]
     g_dropInlineUserCleanupTypes = g_dropSavedInlineUserCleanupTypes[g_dropSavedDepth]
+    g_dropClassDestructorFieldRows = g_dropSavedClassDestructorFieldRows[g_dropSavedDepth]
     g_dropInlineDestructorRows = g_dropSavedInlineDestructorRows[g_dropSavedDepth]
     g_dropClassDestructorFrames = g_dropSavedClassDestructorFrames[g_dropSavedDepth]
     g_dropExternalDestructorSlot = g_dropSavedExternalDestructorSlots[g_dropSavedDepth]

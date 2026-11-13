@@ -1,6 +1,7 @@
 import codegen.ir_drop_glue.{dropSetCurrentResultHeaderView, dropCurrentResultHeaderView}
 import codegen.ir_value_coercion.{emitBorrowedNullableHeaderSnapshotCoreImpl}
 import typechecker.ownership_rules.{initializerArmCount, initializerArmAt, initializerArmDiverges}
+import codegen.ir_drop_glue.{dropBindClassDestructorFieldPaths, dropClassDestructorFlagPaths}
 import codegen.ir_drop_glue.{dropBeginScopedClassPlaceOverwrite, dropScopedClassOwnerType, dropBeginScopedClassOverwrite, dropScopedClassInlineType, dropBeginInlineOverwrite, dropFinishInlineOverwrite, dropClaimOwnedHandleTemp}
 import codegen.ir_drop_glue.{dropProjectionStorageDefinitionsFor, emitDropRegionalInlineTree, dropInlineUserCleanupType}
 import typechecker.ownership_rules.{ownershipNullableHeaderTypeFor, ownershipNullableHeaderPayload, ownershipNullableHeaderType, ownershipNativeNullableLookup, ownershipIsNullableConstructor, ownershipTypeIsCopy, functionResultHasBorrowedNullablePayload}
@@ -107,6 +108,32 @@ fun dropInlineHasUserCleanupState(typeName: String, depth: Int) r: Bool {
 // Physical inline storage metadata is available independently of Copy
 // activation. In particular, Array<Data> teardown needs its real alignment
 // even for a plain scalar-only struct and while member-copy activation is off.
+// Imported bodies supply field-name paths; only the actual closed layouts
+// establish numeric offsets. A local name or unsupported heap edge cannot
+// open a frame. Whole-object free needs no descendant flags.
+fun dropResolveDestructorFieldPathState(typeName: String, encoded: String) r: String {
+    let parts = dropSplitList(encoded, "/")
+    if parts.length() == 0 { return "" }
+    var current = typeName
+    var path: String = ""
+    var part = 0
+    while part < parts.length() {
+        if part > 0 and not dropInlineValueType(current) and
+            not dropScopedClassOwnerType(current) { return "" }
+        let index = findStructWithGlobalStateImpl(current)
+        if index < 0 { return "" }
+        let field = resolveFieldIndexFromNamesImpl(parts[part], getGlobalStructFieldNamesImpl()[index])
+        let fields = dropInlinePlaceFieldTypes(current)
+        if field < 0 or field >= fields.length() { return "" }
+        current = fields[field]
+        if path != "" { path = path + "/" }
+        path = path + field.toString()
+        part = part + 1
+    }
+    if not dropOwnedInlineType(current) or not dropInlineUserCleanupType(current) { return "" }
+    return path
+}
+
 fun dropBindValueLayoutMetadataState() r: Void {
     let names = getGlobalStructNamesImpl()
     var inlineTypes = ""
@@ -159,6 +186,22 @@ fun dropBindValueLayoutMetadataState() r: Void {
     }
     if dropGlueActive() { dropBindOwnedInlineLayouts(ownedInlineTypes) }
     else { dropBindOwnedInlineLayouts("") }
+    var destructorFieldRows: String = ""
+    i = 0
+    while i < names.length() {
+        let destructor = moduleReceiverMethodIdentityImpl(names[i], "drop")
+        if destructor != "" {
+            let bodyPaths = dropSplitList(genericAggregateRegistryImpl().lifecycleDestructorFieldPaths(destructor), "\n")
+            var bodyPath = 0
+            while bodyPath < bodyPaths.length() {
+                let numeric = dropResolveDestructorFieldPathState(names[i], bodyPaths[bodyPath])
+                if numeric != "" { destructorFieldRows = destructorFieldRows + names[i] + "\t" + numeric + "\n" }
+                bodyPath = bodyPath + 1
+            }
+        }
+        i = i + 1
+    }
+    dropBindClassDestructorFieldPaths(destructorFieldRows)
     var frameTypes = ""
     i = 0
     while i < names.length() {
@@ -170,17 +213,21 @@ fun dropBindValueLayoutMetadataState() r: Void {
             if not excluded and (foreignDestructor == "" or foreignDestructor == "free") and
                 direct != "" and
                 genericAggregateRegistryImpl().isLifecycleDestructor(direct) {
-                let rows = getGlobalStructFieldTypesImpl()
-                if i < rows.length() {
-                    let fields = dropSplitList(rows[i], "|")
-                    var field = 0
-                    while field < fields.length() {
-                        if dropOwnedInlineType(fields[field]) and
-                            dropInlineUserCleanupType(fields[field]) {
-                            frameTypes = frameTypes + "|" + names[i]
-                            break
+                if ("\n" + destructorFieldRows).contains("\n" + names[i] + "\t") {
+                    frameTypes = frameTypes + "|" + names[i]
+                } else {
+                    let rows = getGlobalStructFieldTypesImpl()
+                    if i < rows.length() {
+                        let fields = dropSplitList(rows[i], "|")
+                        var field = 0
+                        while field < fields.length() {
+                            if dropOwnedInlineType(fields[field]) and
+                                dropInlineUserCleanupType(fields[field]) {
+                                frameTypes = frameTypes + "|" + names[i]
+                                break
+                            }
+                            field = field + 1
                         }
-                        field = field + 1
                     }
                 }
             }
@@ -215,6 +262,12 @@ fun dropBindClassDestructorFrameState(output: StringBuilder,
     dropBindExternalDestructorFrame(output, getFeatureRegBoxImpl(), className,
         address, frameReg, index)
     dropRegisterOwner("this", address, className, index)
+    let paths = dropClassDestructorFlagPaths(className)
+    var path = 0
+    while path < paths.length() {
+        dropEnsurePlannedPlaceStorageState(className, paths[path])
+        path = path + 1
+    }
 }
 
 // Physical ownership never proves Copy and never retains a borrowed member.
