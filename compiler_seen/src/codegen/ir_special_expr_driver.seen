@@ -8,6 +8,8 @@ import codegen.ir_autofree_state.{dropReturnEdgeState, dropMoveOutOfExprCtxState
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
 import codegen.ir_codegen_feature_state.{getFeatureDeferCountImpl, getFeatureDeferExprsImpl, getFeatureErrdeferCountImpl, getFeatureErrdeferExprsImpl}
 import codegen.ir_codegen_type_state.{mapTypeState}
+import codegen.ir_generic_aggregate.{genericAggregateTypedResultNameImpl, genericAggregateTypedResultArgumentImpl}
+import codegen.ir_module_function_identity.{g_moduleFunctionOwner}
 import codegen.ir_enum_ctor_gen.{lookupEnumVariantTagStateImpl, isEnumVariantStateImpl}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_string_builder_cast_emit.{emitCastExprImpl}
@@ -67,7 +69,13 @@ fun emitTryPropagateExpressionState(ctx: CodegenLoweringContext,
 
     let tryInnerReg = lowerExpression(ctx, expr.operands[0])
     let tryInnerType = inferLoweredExpressionType(ctx, expr.operands[0])
-    if tryInnerType.startsWith("Result") {
+    let concreteResult = genericAggregateTypedResultNameImpl(tryInnerType,
+        g_moduleFunctionOwner)
+    let targetConcreteResult = genericAggregateTypedResultNameImpl(
+        currentFunctionReturnType, g_moduleFunctionOwner)
+    let returningResult = currentFunctionReturnType.startsWith("Result") or
+        targetConcreteResult != ""
+    if tryInnerType.startsWith("Result") or concreteResult != "" {
         // `r?`: an Err leaves the function with that same Result (after the
         // scope's errdefers and defers, newest first); an Ok yields its value.
         let tryValueNode = ParserExpressionNode.new()
@@ -94,6 +102,44 @@ fun emitTryPropagateExpressionState(ctx: CodegenLoweringContext,
         // return. In both cases take the original before defers can replace
         // the source slot, just as on an ordinary return edge.
         dropMoveOutOfExprCtxState(ctx, output, expr.operands[0], varNames)
+        var propagatedReg: String = tryInnerReg
+        if concreteResult != "" and targetConcreteResult != "" and
+            concreteResult != targetConcreteResult {
+            // Even the empty success array belongs to its concrete layout.
+            // Move E into a freshly constructed destination Result so later
+            // cleanup uses the allocation alignment of the target T.
+            let errorCall = ParserExpressionNode.new()
+            errorCall.kind = "MethodCall"
+            errorCall.variableName = "intoErr"
+            errorCall.callee = "intoErr"
+            errorCall.operands.push(tryValueNode)
+            let errorReg = lowerExpression(ctx, errorCall)
+            let targetTypeNode = ParserExpressionNode.new()
+            targetTypeNode.kind = "Variable"
+            targetTypeNode.variableName = targetConcreteResult
+            let targetNew = ParserExpressionNode.new()
+            targetNew.kind = "MethodCall"
+            targetNew.variableName = "new"
+            targetNew.callee = "new"
+            targetNew.operands.push(targetTypeNode)
+            propagatedReg = lowerExpression(ctx, targetNew)
+            let targetValueNode = ParserExpressionNode.new()
+            targetValueNode.kind = "__seen_reg"
+            targetValueNode.literalValue = propagatedReg
+            targetValueNode.literalType = targetConcreteResult
+            let errorNode = ParserExpressionNode.new()
+            errorNode.kind = "__seen_reg"
+            errorNode.literalValue = errorReg
+            errorNode.literalType = genericAggregateTypedResultArgumentImpl(
+                tryInnerType, g_moduleFunctionOwner, 1)
+            let storeError = ParserExpressionNode.new()
+            storeError.kind = "MethodCall"
+            storeError.variableName = "storeErr"
+            storeError.callee = "storeErr"
+            storeError.operands.push(targetValueNode)
+            storeError.arguments.push(errorNode)
+            lowerExpression(ctx, storeError)
+        }
         emitErrorExitDefersState(ctx, getFeatureDeferCountImpl(),
             getFeatureDeferExprsImpl(), getFeatureErrdeferCountImpl(),
             getFeatureErrdeferExprsImpl())
@@ -103,7 +149,7 @@ fun emitTryPropagateExpressionState(ctx: CodegenLoweringContext,
         // A non-Result return does not hand the wrapper to its caller.
         // Dispose of its error payload and storage, including a fresh source
         // that never had a local owner slot.
-        if not currentFunctionReturnType.startsWith("Result") {
+        if not returningResult {
             if dropGlueActive() {
                 dropEnsureGlueState(tryInnerType)
                 emitDropValue(output, getFeatureRegBoxImpl(), tryInnerType,
@@ -126,14 +172,14 @@ fun emitTryPropagateExpressionState(ctx: CodegenLoweringContext,
         emitRegionFramesExitAllImpl(output, getFeatureRegBoxImpl())
         if tryRetType == "void" {
             output.append("  ret void\n")
-        } else if currentFunctionReturnType.startsWith("Result") {
+        } else if returningResult {
             if tryRetType == "ptr" {
                 let tryPtrReg = getNextRegFn(getFeatureRegBoxImpl())
                 output.append("  " + tryPtrReg + " = inttoptr i64 " +
-                    tryInnerReg + " to ptr\n")
+                    propagatedReg + " to ptr\n")
                 output.append("  ret ptr " + tryPtrReg + "\n")
             } else {
-                output.append("  ret " + tryRetType + " " + tryInnerReg + "\n")
+                output.append("  ret " + tryRetType + " " + propagatedReg + "\n")
             }
         } else if tryRetType == "ptr" {
             output.append("  ret ptr null\n")
