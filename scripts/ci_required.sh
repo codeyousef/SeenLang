@@ -194,6 +194,7 @@ bash -n \
     tests/misc_root_tests/seen_module_discovery_explicit.sh \
     tests/misc_root_tests/seen_stdlib_module_check_sweep.sh \
     tests/misc_root_tests/seen_sysv_string_abi_contract.sh \
+    tests/misc_root_tests/seen_win64_string_abi_contract.sh \
     tests/misc_root_tests/seen_option_free_layout_contract.sh \
     tests/misc_root_tests/seen_safety_mode_contract.sh \
     tests/misc_root_tests/seen_option_payload_width_contract.sh \
