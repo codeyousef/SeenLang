@@ -13,7 +13,7 @@ import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticNorma
 import codegen.ir_module_function_identity.{resetModuleFunctionIdentitiesImpl,
     prepareModuleFunctionIdentityImpl, registerModuleFreeFunctionDeclarationImpl,
     installModuleFreeFunctionBindingsImpl, resolveModuleFreeFunctionSymbolImpl,
-    moduleOwnedGeneratedFunctionSymbolImpl, registerModulePhysicalClassIdentityImpl, modulePhysicalClassRowImpl, modulePhysicalInstanceMethodSymbolImpl}
+    moduleOwnedGeneratedFunctionSymbolImpl, registerModulePhysicalClassIdentityImpl, modulePhysicalClassRowImpl, modulePhysicalInstanceMethodSymbolImpl, moduleNativeArrayElementImpl}
 import codegen.ir_method_receiver.{getDeclaredFunctionNameImpl}
 
 fun requireModuleIdentity(value: Bool) r: Void {
@@ -32,6 +32,27 @@ fun registerIdentityFixture(program: ProgramNode, owner: String,
             "Function", owner + "::" + fn.name + "#fn", "fixture.seen", 1, 1))
         i = i + 1
     }
+}
+
+fun nativeArrayIdentity() r: Void {
+    let registry = SemanticDeclarationRegistry.new()
+    prepareModuleFunctionIdentityImpl("native_arrays", "native-arrays.seen")
+    installModuleFreeFunctionBindingsImpl(registry)
+    requireModuleIdentity(moduleNativeArrayElementImpl("Array<Int>") == "Int")
+    requireModuleIdentity(moduleNativeArrayElementImpl("Array<Unknown>") == "")
+    requireModuleIdentity(moduleNativeArrayElementImpl("Array<Int>?") == "")
+    requireModuleIdentity(registry.registerDeclaration("shadow_arrays", "Array",
+        "Class", "shadow_arrays::Array", "shadow-array.seen", 1, 1))
+    prepareModuleFunctionIdentityImpl("shadow_arrays", "shadow-array.seen")
+    installModuleFreeFunctionBindingsImpl(registry)
+    registerModulePhysicalClassIdentityImpl("shadow_arrays::Array", "Array")
+    requireModuleIdentity(moduleNativeArrayElementImpl("Array<Int>") == "" and
+        moduleNativeArrayElementImpl("shadow_arrays::Array<Int>") == "")
+    registry.registerImport("import_arrays", "ImportedArray", "shadow_arrays", "Array")
+    prepareModuleFunctionIdentityImpl("import_arrays", "import-array.seen")
+    installModuleFreeFunctionBindingsImpl(registry)
+    requireModuleIdentity(moduleNativeArrayElementImpl("ImportedArray<Int>") == "")
+    resetModuleFunctionIdentitiesImpl()
 }
 
 fun canonicalPhysicalClassRows() r: Void {
@@ -182,6 +203,7 @@ fun main() r: Int {
     requireModuleIdentity(getDeclaredFunctionNameImpl(program.items[0].function, structs) == "answer")
     requireModuleIdentity(moduleOwnedGeneratedFunctionSymbolImpl("__seen_closure_0") == "__seen_closure_0")
     requireModuleIdentity(program.items[0].function.name == "answer")
+    nativeArrayIdentity()
     canonicalPhysicalClassRows()
     resetModuleFunctionIdentitiesImpl()
     requireModuleIdentity(resolveModuleFreeFunctionSymbolImpl("firstAnswer") == "firstAnswer")

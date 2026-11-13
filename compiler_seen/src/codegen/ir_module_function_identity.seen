@@ -410,6 +410,19 @@ fun moduleClosedTypeIdentityImpl(spelling: String, moduleName: String)
         moduleName, spelling)
 }
 
+// Native Array operations require the semantic builtin, before any physical
+// row renaming. A local or imported class called Array is ordinary user code.
+fun moduleNativeArrayElementImpl(spelling: String) r: String {
+    let closed = moduleClosedTypeIdentityImpl(spelling, g_moduleFunctionOwner)
+    if closed == "" { return "" }
+    let reference = parseTypeRef(closed, 0, 0, "")
+    defer { reference.free() }
+    if not reference.valid or reference.kind != "named" or
+        reference.base != "Array" or reference.nullable or
+        reference.arguments.length() != 1 { return "" }
+    return reference.arguments[0].canonicalIdentity()
+}
+
 fun moduleReceiverMethodIdentityImpl(receiverType: String, method: String)
     r: String {
     let closed = moduleClosedTypeIdentityImpl(receiverType, g_moduleFunctionOwner)
