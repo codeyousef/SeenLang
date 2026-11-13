@@ -25,5 +25,6 @@ source="$ROOT_DIR/tests/fixtures/generic-field-values/main.seen"
 run_compiler check "$source" > "$TMP_DIR/values-check.log" 2>&1
 for profile in fast release undefined address; do
     compile_case "$profile" values "$source"
+    compile_case "$profile" transitive "$ROOT_DIR/tests/fixtures/generic-field-values/transitive/main.seen"
 done
 echo 'PASS: declared generic parameter field and method values'

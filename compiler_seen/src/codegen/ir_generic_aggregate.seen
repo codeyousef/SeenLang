@@ -122,6 +122,23 @@ fun genericAggregateClassParameterNameImpl(declaration: String, index: Int,
         declarationIndex = g_genericAggregateRegistry.lookupIndex(
             g_moduleFunctionOwner, declaration)
     }
+    if declarationIndex < 0 {
+        // An imported callable or a nested field can expose its declared
+        // type without importing that type into the consumer's lexical scope.
+        // Recover only a unique declaration with this exact source name;
+        // same-named classes remain unresolved rather than borrowing metadata.
+        var candidate = -1
+        var c = 0
+        while c < g_genericAggregateRegistry.names.length() {
+            if g_genericAggregateRegistry.names[c] == declaration and
+                g_genericAggregateRegistry.kinds[c] == "Class" {
+                if candidate >= 0 { return "" }
+                candidate = c
+            }
+            c = c + 1
+        }
+        declarationIndex = candidate
+    }
     if declarationIndex < 0 or
         g_genericAggregateRegistry.kinds[declarationIndex] != "Class" {
         return ""
