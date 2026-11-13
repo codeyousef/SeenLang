@@ -1,0 +1,29 @@
+// EXPECT-OUTPUT: propagate=3 error=7 child=9
+import core.result.{Result, Ok, Err}
+
+class ErrorEdgePayload { var number: Int }
+class ErrorEdgeBox { var child: ErrorEdgePayload }
+
+fun fallible(fail: Bool) r: Result<Int, Int> {
+    if fail { return Err<Int, Int>(7) }
+    return Ok<Int, Int>(2)
+}
+
+fun calculate(box: ErrorEdgeBox, fail: Bool) r: Result<Int, Int> {
+    let alias = box.child
+    errdefer { box.child = ErrorEdgePayload { number: 9 } }
+    let number = fallible(fail)?
+    // This borrow is needed by the success continuation. The error exit
+    // discards that continuation before running the errdefer.
+    return Ok<Int, Int>(alias.number + number)
+}
+
+fun main() r: Int {
+    let box = ErrorEdgeBox { child: ErrorEdgePayload { number: 1 } }
+    let success = calculate(box, false).intoOk()
+    if success != 3 or box.child.number != 1 { return 1 }
+    let error = calculate(box, true).intoErr()
+    if error != 7 or box.child.number != 9 { return 2 }
+    println("propagate={success} error={error} child={box.child.number}")
+    return 0
+}

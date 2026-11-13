@@ -226,7 +226,7 @@ fun intrinsicPlaceArgumentContract() r: Bool {
 
 fun deferredReturnedRootContract() r: Bool {
     var caseIndex = 0
-    while caseIndex < 3 {
+    while caseIndex < 7 {
         conventionTableClear()
         var deferred = "defer { box.other = Payload { number: 8 } }"
         if caseIndex == 1 {
@@ -238,11 +238,29 @@ fun deferredReturnedRootContract() r: Bool {
             deferred = "let selected = box.child; defer { box.child = Payload { number: 9 } }; " +
                 "let box = Box { child: Payload { number: 3 }, other: Payload { number: 4 } }"
         }
+        if caseIndex == 3 {
+            deferred = "var alias = box.child; defer { alias = box.other }; " +
+                "if condition { return alias }"
+        }
+        if caseIndex == 4 {
+            deferred = "if condition { defer { box.other = Payload { number: 5 } }; return box.child }; " +
+                "defer { box.other = Payload { number: 6 } }"
+        }
+        if caseIndex == 5 or caseIndex == 6 {
+            deferred = "let disposable = Box { child: Payload { number: 7 }, other: Payload { number: 8 } }; " +
+                "let loan = disposable.child; "
+            if caseIndex == 5 {
+                deferred = deferred + "defer disposable.free(); defer { let count = loan.number }"
+            } else {
+                deferred = deferred + "defer { let count = loan.number }; defer disposable.free()"
+            }
+        }
         var returned = "box.child"
         if caseIndex == 2 { returned = "selected" }
+        if caseIndex == 3 { returned = "alias" }
         let source = "class Payload { var number: Int } " +
             "class Box { var child: Payload; var other: Payload } " +
-            "fun selected(box: Box) r: Payload { " + deferred +
+            "fun selected(box: Box, condition: Bool) r: Payload { " + deferred +
             "; return " + returned + " }"
         let parsed = run_frontend(source, "deferred-root.seen")
         if not parsed.success { return false }
@@ -265,8 +283,9 @@ fun deferredReturnedRootContract() r: Bool {
             else { return false }
             i = i + 1
         }
-        if caseIndex == 0 and conflict { return false }
-        if caseIndex > 0 and not conflict { return false }
+        let rejected = caseIndex == 1 or caseIndex == 2 or caseIndex == 6
+        if not rejected and conflict { return false }
+        if rejected and not conflict { return false }
         caseIndex = caseIndex + 1
     }
     return true

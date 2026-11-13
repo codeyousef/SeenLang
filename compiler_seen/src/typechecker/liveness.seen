@@ -34,6 +34,9 @@ class FunctionLiveness {
     var lastUseColumns: Array<Int>
     var declarationOrdinals: Array<Int>
     var lastUseOrdinals: Array<Int>
+    // Deferred replay needs ordinary continuation uses separately from
+    // capture pinning; an already-run defer is no longer a future use.
+    var ordinaryLastUseOrdinals: Array<Int>
     var pinned: Array<Int>
     // Indexed by statement ordinal; slot 0 is unused.
     var statementLines: Array<Int>
@@ -53,6 +56,7 @@ class FunctionLiveness {
     var scopeIds: Array<Int>
     var scopeStarts: Array<Int>
     var deferDepth: Int
+    var hasDeferredBodies: Bool
     // Scratch state of the backward walk.
     var ambient: Array<Int>
     // Stacks of sets, flattened: each entry is `width` cells.
@@ -68,6 +72,7 @@ class FunctionLiveness {
             lastUseColumns: Array<Int>(),
             declarationOrdinals: Array<Int>(),
             lastUseOrdinals: Array<Int>(),
+            ordinaryLastUseOrdinals: Array<Int>(),
             pinned: Array<Int>(),
             statementLines: Array<Int>(),
             statementColumns: Array<Int>(),
@@ -84,6 +89,7 @@ class FunctionLiveness {
             scopeIds: Array<Int>(),
             scopeStarts: Array<Int>(),
             deferDepth: 0,
+            hasDeferredBodies: false,
             ambient: Array<Int>(),
             breakTargets: Array<Int>(),
             continueTargets: Array<Int>()
@@ -189,6 +195,7 @@ fun livenessRecordUse(live: FunctionLiveness, name: String, ordinal: Int)
         live.lastUseColumns[id] = live.statementColumns[ordinal]
     }
     if live.deferDepth > 0 { live.pinned[id] = 1 }
+    else { live.ordinaryLastUseOrdinals[id] = ordinal }
 }
 
 // Uses inside the trailing blocks of a call. They are not numbered as
@@ -300,6 +307,7 @@ fun livenessDeclare(live: FunctionLiveness, name: String, tracked: Bool,
     live.lastUseColumns.push(live.statementColumns[ordinal])
     live.declarationOrdinals.push(ordinal)
     live.lastUseOrdinals.push(ordinal)
+    live.ordinaryLastUseOrdinals.push(0)
     live.pinned.push(0)
     live.declaredBinding[ordinal] = id
     live.scopeNames.push(name)
@@ -331,7 +339,7 @@ fun livenessCollectStatement(live: FunctionLiveness,
 
     let kind = statement.kind
     let isDefer = kind == "Defer" or kind == "Errdefer"
-    if isDefer { live.deferDepth = live.deferDepth + 1 }
+    if isDefer { live.deferDepth = live.deferDepth + 1; live.hasDeferredBodies = true }
     livenessCollectExpression(live, statement.initializer, ordinal)
     livenessCollectExpression(live, statement.returnValue, ordinal)
     livenessCollectExpression(live, statement.expression, ordinal)

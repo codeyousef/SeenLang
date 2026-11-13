@@ -1,0 +1,60 @@
+// EXPECT-OUTPUT: defer=300 order=21 borrowed=1
+extern "C" fun seen_memory_used_bytes() r: Int64
+var destroyed = 0
+var order = 0
+
+fun liveBytes() r: Int64 {
+    var bytes: Int64 = 0
+    unsafe { bytes = seen_memory_used_bytes() }
+    return bytes
+}
+
+class DeferredToken {
+    var number: Int
+    fun drop() r: Void {
+        destroyed = destroyed + 1
+        order = order * 10 + this.number
+    }
+}
+
+class DeferredPayload { var number: Int }
+class DeferredBox { var child: DeferredPayload }
+class DeferredTokenOwner { var value: DeferredToken }
+
+fun finalDeferredBorrow() r: Void {
+    let owner = DeferredTokenOwner { value: DeferredToken { number: 3 } }
+    let alias = owner.value
+    defer owner.free()
+    defer { if alias.number != 3 { abort("last deferred borrow changed") } }
+}
+
+fun selected(box: DeferredBox, first: DeferredToken,
+    second: DeferredToken, early: Bool) r: DeferredPayload {
+    defer first.free()
+    defer second.free()
+    if early { return box.child }
+    return box.child
+}
+
+fun main() r: Int {
+    let box = DeferredBox { child: DeferredPayload { number: 1 } }
+    finalDeferredBorrow()
+    if destroyed != 1 or order != 3 { return 4 }
+    destroyed = 0
+    order = 0
+    let warm = selected(box, DeferredToken { number: 1 },
+        DeferredToken { number: 2 }, true)
+    if warm.number != 1 or destroyed != 2 or order != 21 { return 1 }
+    let baseline = liveBytes()
+    var i = 0
+    while i < 149 {
+        order = 0
+        let value = selected(box, DeferredToken { number: 1 },
+            DeferredToken { number: 2 }, i % 2 == 0)
+        if value.number != 1 or order != 21 { return 2 }
+        i = i + 1
+    }
+    if destroyed != 300 or liveBytes() != baseline { return 3 }
+    println("defer={destroyed} order={order} borrowed={box.child.number}")
+    return 0
+}
