@@ -32,7 +32,7 @@ The next detached compiler, `0d2a25ce` (SHA-256
 `d0f1b5e998f22cdf90b63f6677f43d7bfe847b3ebe15a164e5efb55e8fb264f8`),
 built successfully and passed smoke. Repeating the 24 strict checks gave 14
 passes and 10 failures. Ten additional unchanged modules now leave the list:
-`fs.types`, `compute.device_info`, `compute.limits`, `compute.error`, `compute.resource_ranges`, `simd.dot_contract`, `io.buffered`, `json.strict`, `collections.linked_list`, `core.result`. The remaining count is 713.
+`fs.types`, `compute.device_info`, `compute.limits`, `compute.error`, `compute.resource_ranges`, `simd.dot_contract`, `io.buffered`, `json.strict`, `collections.linked_list`, `core.result`. The remaining count after that batch was 713.
 Native ownership checks and full acceptance are still pending. Failed checks
 include unresolved consuming Result operations and reference roots, which must
 be fixed in the compiler rather than annotated away in these modules.
@@ -341,7 +341,9 @@ Evidence is deliberately separated:
   with a changed root. Fresh compiler verification of the path fix remains.
 
 Next is the verify-tier integrated snapshot, keep-going acceptance, then full
-bootstrap fixed point. The release gate still fails on the 727-module list and
+bootstrap fixed point. The release gate still fails on the 708-module list and
 internal migration/test/audit devices. No release certification is claimed.
 strace remains an owner-installed environment prerequisite; the pinned Arch
 SPIR-V mismatch and Mac Metal checks retain their handoff classification.
+
+A second strict batch with the same fresh compiler checked 50 additional stdlib modules: five passed and 45 failed. Source hashes still match for `compute.resource_provider`, `io.completion_types`, `accelerator.cuda.error`, `framework.vdom_lite`, and `graphics.shader`; those five entries were removed. The remaining list has 708 entries (592 compiler and 116 stdlib). These are semantic checks; execution and recursive cleanup of the full dependency closures remain pending.
