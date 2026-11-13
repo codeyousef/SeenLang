@@ -9,6 +9,8 @@ if [ "${SEEN_CAPPED_REGRESSION_ACTIVE:-0}" != 1 ]; then
 fi
 bash "$CAPPED_ENTRY" --verify-active "$SCOPE" --compiler "$COMPILER"
 COMPILER="${SEEN_CAPPED_REGRESSION_COMPILER:-$COMPILER}"
+# These allocation baselines require automatic drop and the full reference rules.
+unset SEEN_INTERNAL_UNMIGRATED_TESTS
 ATTESTED_SEEN="${SEEN_ATTESTED_COMPILER_RUNNER:?}"
 run_compiler() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
 TMP_DIR="$(mktemp -d "$SEEN_ARTIFACT_ROOT/return-snapshot.XXXXXX")"
