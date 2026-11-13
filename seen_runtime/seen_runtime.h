@@ -416,6 +416,7 @@ void seen_arr_clear(SeenArray* arr);
 // forgets the tail; drop_range drops a tail in automatic-drop programs.
 // Reference-counted immutable value object payloads.
 void* seen_value_alloc(int64_t bytes, int64_t alignment);
+void seen_value_region_cleanup(void* payload, void (*destroy_fields)(int64_t));
 void seen_value_retain(void* payload);
 bool seen_value_release(void* payload);
 void seen_value_free(void* payload, int64_t bytes, int64_t alignment);

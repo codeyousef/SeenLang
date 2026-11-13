@@ -1440,6 +1440,12 @@ void* seen_value_alloc(int64_t bytes, int64_t alignment) {
     return payload;
 }
 
+void seen_value_region_cleanup(void* payload, void (*destroy_fields)(int64_t)) {
+    if (!payload || !destroy_fields) return;
+    SeenRouteRegion* region = seen_route_owner(payload);
+    if (region) seen_route_value_finalizer(region, payload, destroy_fields);
+}
+
 void seen_value_retain(void* payload) {
     if (!payload) return;
     int64_t* count = (int64_t*)payload - 1;

@@ -811,6 +811,12 @@ typedef struct SeenRouteChunk {
     char* end;                      // one past the allocation
 } SeenRouteChunk;
 
+typedef struct SeenRouteValueFinalizer {
+    struct SeenRouteValueFinalizer* older;
+    void* payload;
+    void (*destroy_fields)(int64_t);
+} SeenRouteValueFinalizer;
+
 typedef struct SeenRouteRegion {
     uint64_t magic;
     struct SeenRouteRegion* below;         // next outer live region of this thread
@@ -823,6 +829,7 @@ typedef struct SeenRouteRegion {
     int64_t used;
     int64_t reserved;
     int64_t strategy;
+    SeenRouteValueFinalizer* value_finalizers;
     SeenRouteChunk first;                  // header of the first chunk
 } SeenRouteRegion;
 
@@ -1084,6 +1091,7 @@ void* seen_region_scope_enter(int64_t initial_bytes, int64_t strategy) {
     region->used = 0;
     region->reserved = 0;
     region->strategy = strategy;
+    region->value_finalizers = NULL;
     region->first.older = NULL;
     region->first.bytes = bytes;
     region->first.begin = (char*)region + seen_route_align_up(sizeof(SeenRouteRegion), 16);
@@ -1099,6 +1107,20 @@ void* seen_region_scope_enter(int64_t initial_bytes, int64_t strategy) {
     return region;
 }
 
+/* Regional immutable objects do not release individual aliases. Their field
+ * counts, including references to heap objects outside the region, are still
+ * released exactly once when the owning region ends. */
+static void seen_route_value_finalizer(SeenRouteRegion* region, void* payload,
+    void (*destroy_fields)(int64_t)) {
+    SeenRouteValueFinalizer* finalizer = (SeenRouteValueFinalizer*)
+        seen_route_alloc(region, sizeof(SeenRouteValueFinalizer), 8);
+    if (!finalizer) seen_link_raw_oom("region value finalizer", sizeof(*finalizer));
+    finalizer->payload = payload;
+    finalizer->destroy_fields = destroy_fields;
+    finalizer->older = region->value_finalizers;
+    region->value_finalizers = finalizer;
+}
+
 void seen_region_scope_exit(void* handle) {
     SeenRouteRegion* region = (SeenRouteRegion*)handle;
     if (SEEN_LINK_UNLIKELY(!region || region != seen_route_live_tls ||
@@ -1108,6 +1130,14 @@ void seen_region_scope_exit(void* handle) {
             handle);
         fflush(stderr);
         abort();
+    }
+    // Keep the region live while fields release regional aliases, but route
+    // any incidental allocation to the outer target rather than this dying one.
+    seen_route_target_tls = region->saved_target;
+    while (region->value_finalizers) {
+        SeenRouteValueFinalizer* finalizer = region->value_finalizers;
+        region->value_finalizers = finalizer->older;
+        finalizer->destroy_fields((int64_t)(intptr_t)finalizer->payload);
     }
     // Unlink first so the chunk frees below are ordinary heap frees.
     seen_route_live_tls = region->below;
