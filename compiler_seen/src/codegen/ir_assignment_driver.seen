@@ -53,11 +53,13 @@ fun prepareOwnedValueStoreState(output: StringBuilder, typeName: String,
         output.append("  " + storedReg + " = load " + mapTypeState(typeName) +
             ", ptr " + valueReg + "\n")
         dropValueAliasGroupTemp(valueReg, storedReg, typeName)
-        releaseLiteralStorageImpl(output, valueReg, getDataTypeSizeState(typeName))
     }
     if not dropOverwriteSuppressed() and
         not dropTakeValueReferenceState(output, typeName, storedReg, false) {
         abort("error[E_VALUE_REFERENCE_TRACKING]: cannot preserve stored Value references")
+    }
+    if literalAddress and isInlineDataStructState(typeName) {
+        releaseLiteralStorageImpl(output, valueReg, getDataTypeSizeState(typeName))
     }
     return storedReg
 }
@@ -480,6 +482,107 @@ fun emitOwnershipIntrinsicStoreState(ctx: CodegenLoweringContext,
     setFeatureBoundsCheckLabelCountImpl(indexResult.boundsCheckLabelCount)
 }
 
+// Resolve a Value place once. The same pointer supplies both its old value
+// and the replacement store, so receiver/index side effects cannot redirect
+// one half of take/replace/swap to a different slot.
+fun resolveMemberwiseValuePlaceState(ctx: CodegenLoweringContext,
+    output: StringBuilder, place: ParserExpressionNode, typeName: String,
+    varNames: Array<String>, varRegs: Array<String>, varTypes: Array<String>)
+    r: String {
+
+    if place.kind == "Variable" or place.kind == "VarExpr" {
+        var name = place.variableName
+        if name == "" { name = place.literalValue }
+        let idx = findActiveVariableIndexImpl(varNames,
+            getBoundedActiveVarCountWithGlobalStateImpl(varNames), name)
+        if idx >= 0 { return varRegs[idx] }
+        if findModuleConstant(name) >= 0 { return "@" + name }
+        let thisExpr = buildChainedPathExprImpl("this")
+        let thisType = inferLoweredExpressionType(ctx, thisExpr)
+        let thisAddress = assignmentReceiverAddressState(ctx, output, thisExpr,
+            varNames, varRegs, varTypes, 0)
+        if thisAddress != "" {
+            return generateFieldAccessPtrState(output, thisAddress, thisType, name)
+        }
+    }
+    if place.kind == "MemberAccess" {
+        var receiver = ParserExpressionNode.new()
+        if place.operands.length() > 0 { receiver = place.operands[0] }
+        else {
+            var name = place.literalValue
+            if name == "" { name = "this" }
+            receiver = buildChainedPathExprImpl(name)
+        }
+        let receiverType = inferLoweredExpressionType(ctx, receiver)
+        let receiverPtr = assignmentReceiverAddressState(ctx, output, receiver,
+            varNames, varRegs, varTypes, 0)
+        if receiverPtr != "" {
+            return generateFieldAccessPtrState(output, receiverPtr, receiverType,
+                place.variableName)
+        }
+    }
+    if place.kind == "IndexAccess" and place.operands.length() == 2 {
+        let baseExpr = place.operands[0]
+        let baseType = inferLoweredExpressionType(ctx, baseExpr)
+        let base = lowerExpression(ctx, baseExpr)
+        let index = lowerExpression(ctx, place.operands[1])
+        let llvmType = mapTypeState(typeName)
+        var data: String = ""
+        if baseType.startsWith("Array<") {
+            let labels = emitIndexBoundsCheckState(output, base, index,
+                getFeatureBoundsCheckEnabledImpl(), getFeatureBoundsCheckLabelCountImpl())
+            setFeatureBoundsCheckLabelCountImpl(labels)
+            let dataSlot = getNextRegFn(getFeatureRegBoxImpl())
+            data = getNextRegFn(getFeatureRegBoxImpl())
+            output.append("  " + dataSlot + " = getelementptr inbounds %SeenArray, ptr " +
+                base + ", i32 0, i32 3\n")
+            output.append("  " + data + " = load ptr, ptr " + dataSlot + "\n")
+        } else if baseType.startsWith("*") {
+            data = getNextRegFn(getFeatureRegBoxImpl())
+            output.append("  " + data + " = inttoptr i64 " + base + " to ptr\n")
+        }
+        if data != "" {
+            let address = getNextRegFn(getFeatureRegBoxImpl())
+            output.append("  " + address + " = getelementptr " + llvmType +
+                ", ptr " + data + ", i64 " + index + "\n")
+            return address
+        }
+    }
+    abort("error[E_VALUE_REFERENCE_TRACKING]: cannot resolve Value transfer storage")
+    return ""
+}
+
+fun generateMemberwiseOwnershipIntrinsicState(ctx: CodegenLoweringContext,
+    output: StringBuilder, expr: ParserExpressionNode, kind: Int,
+    typeName: String, varNames: Array<String>, varRegs: Array<String>,
+    varTypes: Array<String>) r: String {
+
+    let address = resolveMemberwiseValuePlaceState(ctx, output, expr.arguments[0],
+        typeName, varNames, varRegs, varTypes)
+    let llvmType = mapTypeState(typeName)
+    let old = getNextRegFn(getFeatureRegBoxImpl())
+    output.append("  " + old + " = load " + llvmType + ", ptr " + address + "\n")
+    if kind == 1 {
+        emitStoreValueToPtrImpl(output, llvmType, "zeroinitializer", address)
+        return old
+    }
+    if kind == 2 {
+        let value = expr.arguments[1]
+        let raw = lowerExpression(ctx, value)
+        let stored = prepareOwnedValueStoreState(output, typeName, raw,
+            value.kind == "StructLiteral")
+        emitStoreValueToPtrImpl(output, llvmType, stored, address)
+        return old
+    }
+    let otherAddress = resolveMemberwiseValuePlaceState(ctx, output,
+        expr.arguments[1], typeName, varNames, varRegs, varTypes)
+    let other = getNextRegFn(getFeatureRegBoxImpl())
+    output.append("  " + other + " = load " + llvmType + ", ptr " + otherAddress + "\n")
+    emitStoreValueToPtrImpl(output, llvmType, other, address)
+    emitStoreValueToPtrImpl(output, llvmType, old, otherAddress)
+    return "0"
+}
+
 // Lower take(place), replace(place, value) and swap(a, b) (design O6).
 // take reads the place and stores null; replace reads the place and stores
 // the new value; swap reads `a`, stores `b` into `a` and the old `a` into
@@ -492,6 +595,10 @@ fun generateOwnershipIntrinsicState(ctx: CodegenLoweringContext,
 
     let place = expr.arguments[0]
     let oldType = inferLoweredExpressionType(ctx, place)
+    if dropUsesMemberwiseCopyState(oldType) {
+        return generateMemberwiseOwnershipIntrinsicState(ctx, output, expr,
+            kind, oldType, varNames, varRegs, varTypes)
+    }
     let oldReg = lowerExpression(ctx, place)
     // Automatic drop: the old value is the result (take, replace) or goes to
     // the other place (swap), so these stores never drop it; a value stored
@@ -507,22 +614,8 @@ fun generateOwnershipIntrinsicState(ctx: CodegenLoweringContext,
         return oldReg
     }
     if kind == 2 {
-        var incoming = expr.arguments[1]
-        if dropUsesMemberwiseCopyState(oldType) {
-            // Evaluate and claim before entering the transfer-only store.
-            dropSuppressOverwriteEnd()
-            let rawIncoming = lowerExpression(ctx, incoming)
-            let keptIncoming = prepareOwnedValueStoreState(output, oldType,
-                rawIncoming, incoming.kind == "StructLiteral")
-            let prepared = ParserExpressionNode.new()
-            prepared.kind = "PrecomputedValue"
-            prepared.literalValue = keptIncoming
-            prepared.literalType = oldType
-            incoming = prepared
-            dropSuppressOverwriteBegin()
-        }
         emitOwnershipIntrinsicStoreState(ctx, output, place,
-            incoming, varNames, varRegs, varTypes)
+            expr.arguments[1], varNames, varRegs, varTypes)
         if place.kind != "VarExpr" and place.kind != "Variable" {
             dropMoveOutOfExprCtxState(ctx, output, expr.arguments[1],
                 varNames)
