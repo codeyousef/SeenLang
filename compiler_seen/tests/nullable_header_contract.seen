@@ -53,7 +53,8 @@ fun intrinsicPlaceArgumentContract() r: Bool {
     let declarations = collectLexicalSemanticModule(parsed.program,
         "seen_std.src.core.option", "seen_std/src/core/option.seen", registry)
     if declarations.diagnostics.length() != 0 { return false }
-    let shadow = run_frontend("fun ownershipTake<T>(move slot: T?) r: T? { return slot }", "user.seen")
+    let shadow = run_frontend("fun ownershipTake<T>(move slot: T?) r: T? { return slot } " +
+        "fun inspect<T>(slot: T) r: Int { return 0 } class Slot<T> { var value: T }", "user.seen")
     if not shadow.success { return false }
     let shadowDeclarations = collectLexicalSemanticModule(shadow.program,
         "user", "user.seen", registry)
@@ -80,9 +81,17 @@ fun intrinsicPlaceArgumentContract() r: Bool {
     }
     call.callee = "user::ownershipTake<Int>"
     let ordinary = bcResolveCall(checker, call)
-    return ordinary.conventionAt(0) == "own" and
-        ordinary.parameterTypeAt(0) != "" and
-        ordinary.canonical == "user::ownershipTake"
+    if ordinary.conventionAt(0) != "own" or
+        ordinary.parameterTypeAt(0) == "" or
+        ordinary.canonical != "user::ownershipTake" { return false }
+    call.callee = "user::inspect<Int>"
+    let query = bcResolveCall(checker, call)
+    if query.canonical != "user::inspect" or
+        query.conventionAt(0) != "borrow" { return false }
+    call.callee = "user::Slot<Int>"
+    let constructor = bcResolveCall(checker, call)
+    return constructor.known == 1 and constructor.conventionAt(0) == "own" and
+        constructor.returnType == "user::Slot<Int>"
 }
 
 fun main() r: Int {
