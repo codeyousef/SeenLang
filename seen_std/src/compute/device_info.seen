@@ -51,9 +51,7 @@ class GpuDeviceInfo {
     var freeBytes: Option<UInt64>
 
     fun validate(borrow limits: GpuLimits) r: Result<Bool, GpuError> {
-        let valid = limits.validate()
-        if valid.isErr() { return valid }
-        valid.releaseContainer()
+        limits.validate()?
         if not gpuDeviceKindKnown(this.kind) or not this.identity.valid(limits.maxIdentityBytes) or
             not gpuDeviceTextValid(this.name, limits.maxNameBytes) or
             not gpuDeviceTextValid(this.driverVersion, limits.maxVersionBytes) or
@@ -66,12 +64,8 @@ class GpuDeviceInfo {
         return Ok<Bool, GpuError>(true)
     }
     fun snapshot(borrow limits: GpuLimits) r: Result<GpuDeviceInfo, GpuError> {
-        let valid = this.validate(limits)
-        if valid.isErr() { let error = valid.unwrapErr(); valid.releaseContainer(); return Err<GpuDeviceInfo, GpuError>(error) }
-        valid.releaseContainer()
-        let copied = this.capabilities.snapshot()
-        if copied.isErr() { let error = copied.unwrapErr(); copied.releaseContainer(); return Err<GpuDeviceInfo, GpuError>(error) }
-        let capabilities = copied.unwrap(); copied.releaseContainer()
+        this.validate(limits)?
+        let capabilities = this.capabilities.snapshot()?
         var freeBytes = None<UInt64>()
         if this.freeBytes.isSome() { freeBytes.free(); freeBytes = Some<UInt64>(this.freeBytes.unwrap()) }
         return Ok<GpuDeviceInfo, GpuError>(GpuDeviceInfo{

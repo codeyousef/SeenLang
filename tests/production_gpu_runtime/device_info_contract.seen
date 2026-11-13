@@ -10,7 +10,7 @@ fun main() r: Int { unsafe {
     let memory = seen_memory_used_bytes(); let limits = GpuLimits.bounded(4, 4, 16, 4096 as UInt64)
     let original = report(); let copied = original.snapshot(limits)
     if copied.isErr() { abort("valid GPU report rejected") }
-    let owned = copied.unwrap(); copied.releaseContainer()
+    let owned = copied.intoOk()
     original.capabilities.totalBytes = 2048 as UInt64
     seen_string_release_owned(original.name); original.name = seen_string_clone_owned("Changed")
     original.release()
@@ -22,7 +22,7 @@ fun main() r: Int { unsafe {
     let unknown = report(); unknown.freeBytes.free(); unknown.freeBytes = None<UInt64>()
     let unknownCopy = unknown.snapshot(limits)
     if unknownCopy.isErr() { abort("unavailable free-memory measurement rejected") }
-    let unknownOwned = unknownCopy.unwrap(); unknownCopy.releaseContainer(); unknown.release()
+    let unknownOwned = unknownCopy.intoOk(); unknown.release()
     if unknownOwned.freeBytes.isSome() { abort("unknown free memory became a fabricated measurement") }
     unknownOwned.release()
     let kinds = [GpuDeviceKind.Discrete, GpuDeviceKind.Integrated, GpuDeviceKind.Virtual, GpuDeviceKind.Software, GpuDeviceKind.Other]
@@ -58,11 +58,22 @@ fun main() r: Int { unsafe {
         gpuFixtureRejected(value.validate(limits), "gpu.invalid")
         let snapshot = value.snapshot(limits)
         if snapshot.isOkay() { abort("invalid driver report was snapshotted") }
-        snapshot.unwrapErr().release(); snapshot.releaseContainer(); value.release()
+        snapshot.intoErr().release(); value.release()
         field = field + 1
     }
     let value = report(); limits.maxDevices = 0
-    gpuFixtureRejected(value.validate(limits), "gpu.limit"); value.release(); limits.release()
+    gpuFixtureRejected(value.validate(limits), "gpu.limit")
+    let rejectedSnapshot = value.snapshot(limits)
+    if rejectedSnapshot.isOkay() { abort("invalid limits permitted a device snapshot") }
+    let snapshotError = rejectedSnapshot.intoErr()
+    let rejectedLimits = limits.snapshot()
+    if rejectedLimits.isOkay() { abort("invalid limits were snapshotted") }
+    let limitsError = rejectedLimits.intoErr()
+    value.release(); limits.release()
+    if snapshotError.code != "gpu.limit" or limitsError.code != "gpu.limit" {
+        abort("snapshot propagation lost the owned validation error")
+    }
+    snapshotError.release(); limitsError.release()
     if gpuDeviceTextValid("", 1) or gpuDeviceTextValid("too long", 2) or
         not gpuDeviceTextValid("Device 1", 8) { abort("GPU text bound changed") }
     if seen_memory_used_bytes() != memory { abort("GPU report paths leaked allocations") }
