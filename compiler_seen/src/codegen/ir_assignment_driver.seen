@@ -619,7 +619,11 @@ fun generateMemberwiseOwnershipIntrinsicState(ctx: CodegenLoweringContext,
         let raw = lowerOwningExpression(ctx, value)
         let stored = prepareOwnedValueStoreState(output, typeName, raw,
             value.kind == "StructLiteral")
+        if dropOwnsInlineUserCleanupState(typeName) {
+            dropMoveOutOfExprCtxState(ctx, output, value, varNames)
+        }
         emitStoreValueToPtrImpl(output, llvmType, stored, address)
+        dropReviveInlinePlaceState(output, typeName, address, expr.arguments[0], varNames)
         return old
     }
     let otherAddress = resolveMemberwiseValuePlaceState(ctx, output,
@@ -628,6 +632,8 @@ fun generateMemberwiseOwnershipIntrinsicState(ctx: CodegenLoweringContext,
     output.append("  " + other + " = load " + llvmType + ", ptr " + otherAddress + "\n")
     emitStoreValueToPtrImpl(output, llvmType, other, address)
     emitStoreValueToPtrImpl(output, llvmType, old, otherAddress)
+    dropReviveInlinePlaceState(output, typeName, address, expr.arguments[0], varNames)
+    dropReviveInlinePlaceState(output, typeName, otherAddress, expr.arguments[1], varNames)
     return "0"
 }
 
@@ -643,7 +649,7 @@ fun generateOwnershipIntrinsicState(ctx: CodegenLoweringContext,
 
     let place = expr.arguments[0]
     let oldType = inferLoweredExpressionType(ctx, place)
-    if dropUsesMemberwiseCopyState(oldType) {
+    if dropUsesMemberwiseCopyState(oldType) or dropOwnsInlineUserCleanupState(oldType) {
         return generateMemberwiseOwnershipIntrinsicState(ctx, output, expr,
             kind, oldType, varNames, varRegs, varTypes)
     }
