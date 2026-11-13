@@ -2276,6 +2276,12 @@ fun bcResolveFunction(bc: BorrowCheck, name: String, argumentCount: Int)
         }
         return functionValue
     }
+    // Explicit type arguments do not make a function a constructor.
+    // Registry lookup erases those arguments and preserves the declaration's
+    // real conventions and intrinsic provenance (Some<T>, take helpers).
+    let fromRegistry = bcCalleeFromRegistry(bc, name, argumentCount, false,
+        name)
+    if fromRegistry.known != 0 { return fromRegistry }
     let classIndex = bcFindClass(bc, bcTypeBase(name))
     if classIndex >= 0 or name.contains("<") {
         let constructor = BorrowCallee.new(name)
@@ -2284,9 +2290,6 @@ fun bcResolveFunction(bc: BorrowCheck, name: String, argumentCount: Int)
         constructor.returnType = bcTypeCore(name)
         return constructor
     }
-    let fromRegistry = bcCalleeFromRegistry(bc, name, argumentCount, false,
-        name)
-    if fromRegistry.known != 0 { return fromRegistry }
     let builtin = BorrowCallee.new(name)
     if name == "swap" {
         builtin.known = 2
