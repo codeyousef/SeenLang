@@ -26,11 +26,11 @@ import codegen.ir_variable_gen.{getExprVariableNameImpl}
 import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl}
 import codegen.ir_generic_aggregate.{genericAggregateClassCountImpl, genericAggregateClassParameterTableImpl}
 import typechecker.ownership_rules.{builtinMethodYieldsOwner, builtinMethodStoresArguments}
-import codegen.ir_codegen_type_state.{isDataTypeState, isInlineDataStructState, isImmutableValueClassState}
+import codegen.ir_codegen_type_state.{isDataTypeState, isInlineDataStructState, isImmutableValueClassState, mapTypeState}
 import codegen.ir_codegen_metrics_state.{cseClear}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl}
 import codegen.ir_string_collect.{extractStructFieldTypesImpl}
-import codegen.ir_drop_glue.{dropGlueActive, dropBindValueLayouts, dropValueFieldsDefinitionsFor, dropCanonicalType, dropInsideUnsafe, dropInDestructor, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
+import codegen.ir_drop_glue.{dropGlueActive, dropBindValueLayouts, dropValueFieldsDefinitionsFor, dropValueFieldsSymbol, dropValueClassReleaseDefinitionsFor, dropCanonicalType, dropInsideUnsafe, dropInDestructor, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
 
 var g_dropExcludedCache: String = ""
 var g_dropExcludedCacheStamp: Int = -1
@@ -97,6 +97,66 @@ fun dropEnsureValueFieldsState(typeName: String, retaining: Bool) r: Void {
         appendFeatureGeneratedDefinitionImpl(definitions)
         dropGlueNoteDefinitionsLength(getFeatureGeneratedDefinitionsLengthImpl())
     }
+}
+
+// Prepare both sides before a future owning consumer registers a Value
+// temporary. Normal pool owners continue to use their original drop glue.
+fun dropEnsureValueLifetimeState(typeName: String) r: Void {
+    if not dropGlueActive() { return }
+    dropEnsureValueFieldsState(typeName, true)
+    dropEnsureValueFieldsState(typeName, false)
+    if isImmutableValueClassState(typeName) {
+        let definitions = dropValueClassReleaseDefinitionsFor(typeName)
+        if definitions != "" {
+            appendFeatureGeneratedDefinitionImpl(definitions)
+            dropGlueNoteDefinitionsLength(getFeatureGeneratedDefinitionsLengthImpl())
+        }
+    }
+}
+
+// Mechanical reference operation for a proven Value. The caller decides
+// whether the source is a fresh temporary to claim or a borrowed value to
+// copy. An inline SSA value is spilled only for this synchronous callback;
+// stackrestore bounds scratch even when the consumer executes in a loop.
+fun dropEmitValueReferenceState(output: StringBuilder, typeName: String,
+    valueReg: String, retaining: Bool, inlineAddress: Bool) r: Bool {
+
+    if not dropGlueActive() or not valueReg.startsWith("%") { return false }
+    if isImmutableValueClassState(typeName) {
+        dropEnsureValueLifetimeState(typeName)
+        if retaining {
+            let pointer = getNextRegFn(getFeatureRegBoxImpl())
+            output.append("  " + pointer + " = inttoptr i64 " + valueReg +
+                " to ptr\n")
+            output.append("  call void @seen_value_retain(ptr " + pointer + ")\n")
+        } else {
+            output.append("  call void @\"" + dropCanonicalType(typeName) +
+                ".__value_release\"(i64 " + valueReg + ")\n")
+        }
+        return true
+    }
+    if not isInlineDataStructState(typeName) { return false }
+    dropEnsureValueFieldsState(typeName, retaining)
+    let regBox = getFeatureRegBoxImpl()
+    var address = valueReg
+    var stack = ""
+    if not inlineAddress {
+        stack = getNextRegFn(regBox)
+        address = getNextRegFn(regBox)
+        output.append("  " + stack + " = call ptr @llvm.stacksave()\n")
+        let llvmType = mapTypeState(typeName)
+        output.append("  " + address + " = alloca " + llvmType + "\n")
+        output.append("  store " + llvmType + " " + valueReg +
+            ", ptr " + address + "\n")
+    }
+    let handle = getNextRegFn(regBox)
+    output.append("  " + handle + " = ptrtoint ptr " + address + " to i64\n")
+    output.append("  call void " + dropValueFieldsSymbol(typeName, retaining) +
+        "(i64 " + handle + ")\n")
+    if stack != "" {
+        output.append("  call void @llvm.stackrestore(ptr " + stack + ")\n")
+    }
+    return true
 }
 
 // 0 not droppable, 1 class handle, 2 array, for the current module.
