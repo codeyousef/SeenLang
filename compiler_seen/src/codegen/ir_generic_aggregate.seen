@@ -223,6 +223,47 @@ fun genericAggregateStaticConstantDeclarationSymbolImpl(className: String,
         "." + methodName
 }
 
+// Parser-generated field-default helpers take earlier fields declared by
+// their own class, never the flattened inherited layout prefix. Resolve the
+// actual source declaration before selecting those metadata rows.
+fun genericAggregateFieldDefaultInputsImpl(declaration: String,
+    fieldName: String) r: Array<String> {
+    let inputs = Array<String>()
+    var index = g_genericAggregateRegistry.findCanonical(declaration)
+    if index < 0 {
+        let source = moduleSourceDeclarationOwnerImpl(declaration)
+        if source != "" { index = g_genericAggregateRegistry.findCanonical(source) }
+    }
+    if index < 0 { index = g_genericAggregateRegistry.lookupIndex(g_moduleFunctionOwner, declaration) }
+    if index < 0 {
+        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] field default declaration metadata is missing: " + declaration)
+        return inputs
+    }
+    let owner = g_genericAggregateRegistry.canonicalNames[index]
+    let helper = g_genericAggregateRegistry.findCanonical(owner + ".__seen_default_" + fieldName)
+    if helper < 0 {
+        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] field default signature is missing: " + owner + "." + fieldName)
+        return inputs
+    }
+    var found = false
+    var row = 0
+    while row < g_genericAggregateRegistry.lifecycleFieldOwners.length() and not found {
+        if g_genericAggregateRegistry.lifecycleFieldOwners[row] == owner {
+            let name = g_genericAggregateRegistry.lifecycleFieldNames[row]
+            if name == fieldName { found = true }
+            else if not name.startsWith("@") { inputs.push(name) }
+        }
+        row = row + 1
+    }
+    let types = g_genericAggregateRegistry.callableParameterTypeList(helper)
+    var count = 0
+    while localParameterSpelling(types, count) != "" { count = count + 1 }
+    if not found or count != inputs.length() {
+        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] field default inputs disagree with its declared signature: " + owner + "." + fieldName)
+    }
+    return inputs
+}
+
 // Return only a parser-marked immutable static declaration. An ordinary
 // instance field or a user method with a similar spelling is not a constant.
 fun genericAggregateStaticConstantSymbolImpl(declaration: String,

@@ -5624,7 +5624,11 @@ fun bcEvalKnownReceiver(bc: BorrowCheck, receiverExpression: ParserExpressionNod
 // are projections, not a second owner that an owning parameter may consume.
 fun bcConstructionDefaultFields(bc: BorrowCheck, canonical: String,
     names: Array<String>, owners: Array<String>, depth: Int) r: Void {
-    if depth >= 64 { return }
+    if depth >= 64 {
+        bcReport(bc, "E_BORROW_ANALYSIS_LIMIT", "constructor default inheritance exceeds the analysis limit",
+            bc.currentLine, bc.currentColumn)
+        return
+    }
     var row = 0
     while row < bc.registry.lifecycleFieldOwners.length() {
         if bc.registry.lifecycleFieldOwners[row] == canonical and
@@ -5735,19 +5739,37 @@ fun bcCheckConstructionDefaults(bc: BorrowCheck,
         }
         let helper = owners[field] + ".__seen_default_" + names[field]
         if not given and bc.registry.findCanonical(helper) >= 0 {
-            let callee = bcCalleeFromRegistry(bc, helper, field, false, helper)
+            let helperIndex = bc.registry.findCanonical(helper)
+            let parameterTypes = bc.registry.callableParameterTypeList(helperIndex)
+            var parameterCount = 0
+            while localParameterSpelling(parameterTypes, parameterCount) != "" {
+                parameterCount = parameterCount + 1
+            }
+            let callee = bcCalleeFromRegistry(bc, helper, parameterCount, false, helper)
             var earlier = 0
+            var parameter = 0
             while earlier < field {
-                let actual = bcDeclaredFieldIdentity(bc, identity, names[earlier])
-                let word = callee.conventionAt(earlier)
-                if bcTypeCopy(bc, actual) != 1 and
-                    (word == "own" or word == "own!" or word == "move") {
-                    bcReport(bc, "E_BORROW_ESCAPES", "default for field " + bcQuote(names[field]) +
-                        " consumes already initialized field " + bcQuote(names[earlier]) +
-                        "; borrow it or replace its contents while preserving its initialized owner",
-                        bc.currentLine, bc.currentColumn)
+                if owners[earlier] == owners[field] {
+                    let actual = bcDeclaredFieldIdentity(bc, identity, names[earlier])
+                    let word = callee.conventionAt(parameter)
+                    if parameter >= parameterCount {
+                        bcReport(bc, "E_BORROW_DEFAULT_SIGNATURE", "generated field default has inconsistent declaring-class inputs",
+                            bc.currentLine, bc.currentColumn)
+                    }
+                    if bcTypeCopy(bc, actual) != 1 and
+                        (word == "own" or word == "own!" or word == "move") {
+                        bcReport(bc, "E_BORROW_ESCAPES", "default for field " + bcQuote(names[field]) +
+                            " consumes already initialized field " + bcQuote(names[earlier]) +
+                            "; borrow it or replace its contents while preserving its initialized owner",
+                            bc.currentLine, bc.currentColumn)
+                    }
+                    parameter = parameter + 1
                 }
                 earlier = earlier + 1
+            }
+            if parameter != parameterCount {
+                bcReport(bc, "E_BORROW_DEFAULT_SIGNATURE", "generated field default has inconsistent declaring-class inputs",
+                    bc.currentLine, bc.currentColumn)
             }
             let actual = bcDeclaredFieldIdentity(bc, identity, names[field])
             if bcTypeCopy(bc, actual) != 1 and

@@ -33,7 +33,7 @@ if run_compiler check "$invalid" >"$TMP_DIR/positional-reuse-invalid.log" 2>&1; 
     exit 1
 fi
 grep -Fq 'error[E_OWNERSHIP_USE_AFTER_MOVE]' "$TMP_DIR/positional-reuse-invalid.log"
-for fixture in default-own-invalid default-class-own-invalid default-borrow-invalid; do
+for fixture in default-own-invalid default-class-own-invalid default-borrow-invalid default-inherited-own-invalid; do
     if run_compiler check "$ROOT/tests/fixtures/inline-data-destructors/$fixture.seen" >"$TMP_DIR/$fixture.log" 2>&1; then
         echo "FAIL: owning construction accepted invalid omitted default: $fixture" >&2
         exit 1

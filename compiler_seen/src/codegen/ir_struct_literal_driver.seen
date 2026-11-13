@@ -1,5 +1,5 @@
 import codegen.ir_autofree_state.{dropInitializeInheritedObjectState}
-import codegen.ir_generic_aggregate.{genericAggregateNativeCollectionBaseImpl}
+import codegen.ir_generic_aggregate.{genericAggregateNativeCollectionBaseImpl, genericAggregateFieldDefaultInputsImpl}
 import codegen.ir_module_function_identity.{g_moduleFunctionOwner}
 // ir_struct_literal_driver.seen - struct literal layout and field planning.
 
@@ -303,24 +303,17 @@ fun makeFieldDefaultCallState(className: String, methodName: String,
     defaultCall.literalValue = ownerClass
     defaultCall.variableName = methodName
     defaultCall.callee = methodName
-    let total = fieldNamesText.length()
-    var start = 0
+    let inputs = genericAggregateFieldDefaultInputsImpl(ownerClass,
+        methodName.substring(15, methodName.length()))
     var position = 0
-    while start < total and position < fieldIndex {
-        var stop = fieldNamesText.indexOf(",", start)
-        if stop < 0 {
-            stop = total
-        }
-        let earlierName = fieldNamesText.substring(start, stop)
-        if earlierName != "" and not earlierName.startsWith("@") {
-            let fieldRef = ParserExpressionNode.new()
-            fieldRef.kind = "__seen_field_ref"
-            fieldRef.variableName = earlierName
-            fieldRef.literalType = getSeenFieldTypeOrSlotDefaultState(className, earlierName)
-            defaultCall.arguments.push(fieldRef)
-        }
+    while position < inputs.length() {
+        let earlierName = inputs[position]
+        let fieldRef = ParserExpressionNode.new()
+        fieldRef.kind = "__seen_field_ref"
+        fieldRef.variableName = earlierName
+        fieldRef.literalType = getSeenFieldTypeOrSlotDefaultState(className, earlierName)
+        defaultCall.arguments.push(fieldRef)
         position = position + 1
-        start = stop + 1
     }
     return defaultCall
 }
