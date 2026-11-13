@@ -34,9 +34,34 @@ receipts do not authorize issue closures or migration removals.
   `Result.intoOk` call for the SHA digest's String payload. No candidate came
   from this run. `b0bacdd1` uses an owned foreign bridge that consumes the
   actual boxed or inline String representation and the complete Result.
-- Verify30 is building fixed `ec3ff396` with the pinned builder at the verify
-  tier. Its offline Go archives were copied and hash-checked in that run's
-  isolated cache. No fresh candidate or acceptance result is claimed yet.
+- Verify30 (`ec3ff396`) completed all 527 IR/optimizer jobs but failed linking
+  after 1130 seconds: eight modules referenced the source-only
+  `destroyStringBuilder` wrapper excluded from the compiler import graph.
+  `7ebac7e4` binds those consuming sites directly to the real owned C bridge.
+- Verify31 (`8fd876ae`) compiled and linked in 1081 seconds and passed hello.
+  Its diagnostic compiler SHA256 is
+  `9f4212f977c55e9363aa75722754b49ee38304d21272bb772b2c30054ab3bb66`.
+  Acceptance first stopped because the function-body parser lost a try/catch
+  node and reported an unknown catch binding. `aeace9c0` repairs that path.
+  The all-group diagnostic run recorded 31 failures before stopping with status
+  126 at accelerator Gate A's missing strace observer. Its retained prerequisite
+  evidence identifies an environment failure; no isolation or acceptance pass
+  is claimed. The remaining groups require independent runs.
+- The complete strict stdlib audit against Verify31 ran all 124 probes:
+  7 passed and 117 failed. Five individual modules passed (HashMap, HashSet,
+  Vec, env and inference span), plus two family probes. These checks alone do
+  not remove migration entries. The qualified compiler audit is still running
+  all 273 individual/family/combined probes across eight serial parts.
+- Verify32 is building fixed `4d19592d` with the pinned builder at the verify
+  tier, a 16 GiB hard limit, zero swap, 24 tasks and serial workers. It includes
+  ordered-map source/helper layout repair, the try/catch parser correction and
+  independent constructor/array owning-sink inference. Its offline archives
+  were copied and hash-checked in its isolated cache. No fresh result is yet
+  claimed. Later nullable-view and aggregate-array fixes need a newer build.
+- The full nullable-view header cohort is integrated for verification: the
+  private header owns its storage while payload roots remain protected through
+  binding and frozen returns. Data user-cleanup and inherited dynamic cleanup
+  remain held until their complete flag/frame routes are coherent.
 - The String Result bridge passed plain, UBSan and ASan runs in both String
   modes at `af745222`, including heap, pool and regional headers, independent
   String counts and allocation baselines. These are C contracts; generated
