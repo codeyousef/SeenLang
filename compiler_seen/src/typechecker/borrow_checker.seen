@@ -3756,7 +3756,7 @@ fun bcReportOverlap(bc: BorrowCheck, first: Int, second: Int,
 // ---------------------------------------------------------------------------
 // Thread-local mutable globals (FEL-3116 with safety/unsafe): a `var` global
 // of an unsynchronised type has one copy per thread and needs no `unsafe`.
-// It is never borrowed across a call that may touch it: reads of value types
+// Shared borrows may cross reads; exclusive borrows also exclude reads. Value types
 // copy and assignments replace, so only globals of non-value types matter.
 // ---------------------------------------------------------------------------
 
@@ -3881,27 +3881,114 @@ fun bcFootprintIndex(bc: BorrowCheck, key: String) r: Int {
     return -1
 }
 
-// Direct globals and callee keys of one body, as "globals|callees".
+// Effect entries distinguish shared reads from writes. Alias roots are a
+// conservative union across branches: rebinding never forgets a possible
+// global alias. The scratch arrays belong to one summary, not checker state.
+fun bcFootprintRoots(bc: BorrowCheck, expression: ParserExpressionNode,
+    names: Array<String>, roots: Array<String>) r: String {
+
+    var named = ""
+    if expression.kind == "VarExpr" or expression.kind == "Variable" or
+        expression.kind == "Assignment" { named = expression.variableName }
+    if expression.kind == "MemberAccess" or expression.kind == "MethodCall" or
+        expression.kind == "IndexAccess" { named = expression.literalValue }
+    if named != "" {
+        var i = names.length() - 1
+        while i >= 0 {
+            if names[i] == named { return roots[i] }
+            i = i - 1
+        }
+        if bcGlobalIsTracked(bc, named) { return named }
+    }
+    if expression.operands.length() > 0 and
+        (expression.kind == "MemberAccess" or expression.kind == "IndexAccess" or
+         expression.kind == "MethodCall") {
+        return bcFootprintRoots(bc, expression.operands[0], names, roots)
+    }
+    // Calls, casts and compound values may preserve a reference to any
+    // input. Conservatively retain all such roots, including identity
+    // helpers, rather than guessing that a temporary has fresh ownership.
+    var result = ""
+    var child = 0
+    while child < expression.operands.length() {
+        result = bcListUnion(result,
+            bcFootprintRoots(bc, expression.operands[child], names, roots))
+        child = child + 1
+    }
+    child = 0
+    while child < expression.arguments.length() {
+        result = bcListUnion(result,
+            bcFootprintRoots(bc, expression.arguments[child], names, roots))
+        child = child + 1
+    }
+    return result
+}
+
+fun bcFootprintAddEffects(acc: Array<String>, roots: String, write: Bool)
+    r: Void {
+    var start = 0
+    var i = 0
+    while i <= roots.length() {
+        if i == roots.length() or roots.byteAt(i) == 44 {
+            if i > start {
+                let root = roots.substring(start, i)
+                acc[0] = bcListAdd(acc[0], "r:" + root)
+                if write { acc[0] = bcListAdd(acc[0], "w:" + root) }
+            }
+            start = i + 1
+        }
+        i = i + 1
+    }
+}
+
+// A local function's authoritative parameter convention decides whether a
+// global argument may be modified. Other calls remain conservative; their
+// opaque footprint already prevents proving shared access safe.
+fun bcFootprintArgumentWrites(bc: BorrowCheck, call: ParserExpressionNode,
+    argument: Int) r: Bool {
+    if call.kind == "Call" {
+        let index = bcFindFunction(bc, call.callee)
+        if index >= 0 {
+            let function = bc.functionNodes[index]
+            if argument < function.params.length() {
+                return bcEffective(bc, bcLocalCanonical(bc, "", function.name),
+                    argument, parameterConvention(function.params[argument])) != "borrow"
+            }
+        }
+    }
+    return true
+}
+
 fun bcScanFootprintExpression(bc: BorrowCheck,
     expression: ParserExpressionNode, insideClass: String,
-    acc: Array<String>) r: Void {
+    acc: Array<String>, names: Array<String>, roots: Array<String>,
+    write: Bool) r: Void {
 
     let kind = expression.kind
     if kind == "None" or kind == "Literal" { return }
-    var named = ""
-    if kind == "VarExpr" or kind == "Variable" { named = expression.variableName }
-    if (kind == "MemberAccess" or kind == "MethodCall" or
-        kind == "IndexAccess") and expression.literalValue != "" {
-        named = expression.literalValue
+    let assigned = kind == "Assignment" or kind == "MemberAssignment" or
+        kind == "IndexAssignment"
+    var receiverWrites = false
+    if kind == "MethodCall" {
+        receiverWrites = bcLocalMethodNameMayMutate(bc, expression.callee) or
+            bcBuiltinMethodMutates(expression.callee) or
+            not bcMethodNameReadsOnly(expression.callee)
     }
-    if kind == "Assignment" { named = expression.variableName }
-    if named != "" and bcGlobalIsTracked(bc, named) {
-        acc[0] = bcListAdd(acc[0], named)
+    if kind == "Assignment" and expression.operands.length() > 0 {
+        let incoming = bcFootprintRoots(bc, expression.operands[0], names, roots)
+        var alias = 0
+        while alias < names.length() {
+            if names[alias] == expression.variableName {
+                roots[alias] = bcListUnion(roots[alias], incoming)
+            }
+            alias = alias + 1
+        }
     }
+    bcFootprintAddEffects(acc, bcFootprintRoots(bc, expression, names, roots),
+        write or assigned or receiverWrites)
     if kind == "Call" or kind == "MethodCall" {
         let keys = bcCallFootprintKeys(bc, expression, insideClass)
         if keys.startsWith("builtin-or-value:") {
-            // A local binding called as a function may run anything.
             acc[2] = bcListAdd(acc[2], keys.substring(17, keys.length()))
         } else if keys == "*" {
             acc[1] = "*"
@@ -3912,37 +3999,66 @@ fun bcScanFootprintExpression(bc: BorrowCheck,
     if kind == "Closure" { acc[1] = "*" }
     var i = 0
     while i < expression.operands.length() {
-        bcScanFootprintExpression(bc, expression.operands[i], insideClass, acc)
+        bcScanFootprintExpression(bc, expression.operands[i], insideClass, acc,
+            names, roots, (assigned and i == 0) or
+                (kind == "MethodCall" and i == 0 and receiverWrites))
         i = i + 1
     }
     i = 0
     while i < expression.arguments.length() {
         bcScanFootprintExpression(bc, expression.arguments[i], insideClass,
-            acc)
+            acc, names, roots, bcFootprintArgumentWrites(bc, expression, i))
         i = i + 1
     }
 }
 
 fun bcScanFootprintBlock(bc: BorrowCheck, block: BlockNode,
-    insideClass: String, acc: Array<String>, declared: Array<String>)
-    r: Void {
+    insideClass: String, acc: Array<String>, declared: Array<String>,
+    roots: Array<String>) r: Void {
 
     var i = 0
     while i < block.statements.length() {
         let statement = block.statements[i]
-        if statement.variableName != "" { declared.push(statement.variableName) }
-        bcScanFootprintExpression(bc, statement.initializer, insideClass, acc)
-        bcScanFootprintExpression(bc, statement.returnValue, insideClass, acc)
-        bcScanFootprintExpression(bc, statement.expression, insideClass, acc)
-        bcScanFootprintExpression(bc, statement.condition, insideClass, acc)
+        bcScanFootprintExpression(bc, statement.initializer, insideClass, acc,
+            declared, roots, false)
+        let aliasRoots = bcFootprintRoots(bc, statement.initializer, declared, roots)
+        if statement.variableName != "" and
+            (statement.kind == "Let" or statement.kind == "Var" or
+             statement.kind == "ForIn" or statement.kind == "IfLet") {
+            var found = false
+            var n = 0
+            while n < declared.length() {
+                if declared[n] == statement.variableName {
+                    roots[n] = bcListUnion(roots[n], aliasRoots)
+                    found = true
+                }
+                n = n + 1
+            }
+            if not found {
+                declared.push(statement.variableName)
+                var possible = aliasRoots
+                // Out-of-scope shadow names must not hide a global from
+                // another branch during this conservative whole-body scan.
+                if bcGlobalIsTracked(bc, statement.variableName) {
+                    possible = bcListAdd(possible, statement.variableName)
+                }
+                roots.push(possible)
+            }
+        }
+        bcScanFootprintExpression(bc, statement.returnValue, insideClass, acc,
+            declared, roots, false)
+        bcScanFootprintExpression(bc, statement.expression, insideClass, acc,
+            declared, roots, false)
+        bcScanFootprintExpression(bc, statement.condition, insideClass, acc,
+            declared, roots, false)
         bcScanFootprintExpression(bc, statement.loopCondition, insideClass,
-            acc)
+            acc, declared, roots, false)
         bcScanFootprintBlock(bc, statement.thenBranch, insideClass, acc,
-            declared)
+            declared, roots)
         bcScanFootprintBlock(bc, statement.elseBranch, insideClass, acc,
-            declared)
+            declared, roots)
         bcScanFootprintBlock(bc, statement.loopBody, insideClass, acc,
-            declared)
+            declared, roots)
         i = i + 1
     }
 }
@@ -3956,12 +4072,33 @@ fun bcAddFunctionFootprint(bc: BorrowCheck, key: String,
     acc.push("")
     acc.push("")
     let declared = Array<String>()
+    let roots = Array<String>()
     var p = 0
     while p < function.params.length() {
         declared.push(function.params[p].name)
+        roots.push("")
         p = p + 1
     }
-    bcScanFootprintBlock(bc, function.body, insideClass, acc, declared)
+    // Discover aliases to a fixed point before publishing effects. This
+    // also covers loop backedges and aliases assigned after a use in the
+    // source order. Every step only adds roots from the finite global set.
+    var aliasesChanged = true
+    while aliasesChanged {
+        var before = ""
+        var alias = 0
+        while alias < roots.length() {
+            before = before + "|" + roots[alias]
+            alias = alias + 1
+        }
+        bcScanFootprintBlock(bc, function.body, insideClass, acc, declared, roots)
+        var after = ""
+        alias = 0
+        while alias < roots.length() {
+            after = after + "|" + roots[alias]
+            alias = alias + 1
+        }
+        aliasesChanged = before != after
+    }
     // A call through a local binding (a function value) may run anything;
     // a name that is no local is a runtime builtin.
     var calledNames = acc[2]
@@ -4015,8 +4152,7 @@ fun bcComputeGlobalFootprints(bc: BorrowCheck, program: ProgramNode)
         i = i + 1
     }
     var changed = true
-    var rounds = 0
-    while changed and rounds < 64 {
+    while changed {
         changed = false
         var f = 0
         while f < bc.footprintKeys.length() {
@@ -4043,14 +4179,13 @@ fun bcComputeGlobalFootprints(bc: BorrowCheck, program: ProgramNode)
             }
             f = f + 1
         }
-        rounds = rounds + 1
     }
 }
 
-// True when the call may read or assign global `name`, directly or
-// through what it calls.
+// A shared loan conflicts with writes; an exclusive loan conflicts with
+// both reads and writes, including transitive effects and opaque calls.
 fun bcCallMayTouchGlobal(bc: BorrowCheck, call: ParserExpressionNode,
-    name: String) r: Bool {
+    name: String, exclusive: Bool) r: Bool {
 
     let keys = bcCallFootprintKeys(bc, call, bc.ownerClass)
     if keys == "*" { return true }
@@ -4065,7 +4200,10 @@ fun bcCallMayTouchGlobal(bc: BorrowCheck, call: ParserExpressionNode,
             if i > start {
                 let index = bcFootprintIndex(bc, keys.substring(start, i))
                 if index < 0 { return true }
-                if bcListHas(bc.footprintGlobals[index], name) { return true }
+                if bcListHas(bc.footprintGlobals[index], "w:" + name) or
+                    (exclusive and bcListHas(bc.footprintGlobals[index], "r:" + name)) {
+                    return true
+                }
             }
             start = i + 1
         }
@@ -4150,13 +4288,13 @@ fun bcCheckGlobalsAcrossCall(bc: BorrowCheck, expression: ParserExpressionNode,
             }
             var c = 0
             while c < calls.length() {
-                if bcCallMayTouchGlobal(bc, calls[c], receiverName) {
+                if bcCallMayTouchGlobal(bc, calls[c], receiverName, false) {
                     bcReportGlobalAcrossCall(bc, receiverName, held, calls[c])
                     return
                 }
                 c = c + 1
             }
-            if bcCallMayTouchGlobal(bc, expression, receiverName) {
+            if bcCallMayTouchGlobal(bc, expression, receiverName, callee.receiver != "borrow") {
                 bcReportGlobalAcrossCall(bc, receiverName, held, expression)
                 return
             }
@@ -4167,7 +4305,7 @@ fun bcCheckGlobalsAcrossCall(bc: BorrowCheck, expression: ParserExpressionNode,
     while i < expression.arguments.length() {
         let argumentName = bcGlobalRootName(bc, expression.arguments[i])
         if argumentName != "" and
-            bcCallMayTouchGlobal(bc, expression, argumentName) {
+            bcCallMayTouchGlobal(bc, expression, argumentName, callee.conventionAt(i) != "borrow") {
             bcReportGlobalAcrossCall(bc, argumentName, "argument, " +
                 bcPosition(bc.currentLine, bc.currentColumn) + ": " +
                 bcQuote(bcText(bc, expression.arguments[i], 0)) +
@@ -4185,7 +4323,7 @@ fun bcCheckGlobalsAcrossCall(bc: BorrowCheck, expression: ParserExpressionNode,
             bcLoanLive(bc, loan) {
             let root = bcRootOf(path).substring(1, bcRootOf(path).length())
             if bcGlobalIsTracked(bc, root) and
-                bcCallMayTouchGlobal(bc, expression, root) {
+                bcCallMayTouchGlobal(bc, expression, root, bc.lExclusive[loan] != 0) {
                 bcReportGlobalAcrossCall(bc, root, "first borrow, " +
                     bcPosition(bc.lLines[loan], bc.lColumns[loan]) + ": " +
                     bcLoanDescription(bc, loan), expression)
