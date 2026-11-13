@@ -309,6 +309,45 @@ TEST_REGION_FALLIBLE(_str_str, SeenHashMapStrStr, SeenString, SeenString, str, s
 TEST_REGION_FALLIBLE(_int_str, SeenHashMapIntStr, int64_t, SeenString, i64, str)
 #undef TEST_REGION_FALLIBLE
 
+static void fill_route_tail(SeenRouteRegion* region) {
+    uintptr_t cursor = seen_route_align_up((uintptr_t)region->chunk->cursor, 16);
+    if (cursor < (uintptr_t)region->chunk->end) {
+        int64_t tail = (int64_t)((uintptr_t)region->chunk->end - cursor);
+        assert(seen_route_alloc(region, tail, 16));
+    }
+}
+static void test_region_small_metadata_admission(void) {
+    int64_t before = seen_memory_used_bytes();
+    int64_t previous_limit = seen_memory_limit_bytes();
+    SeenRouteRegion* region = seen_region_scope_enter(4096, 0);
+    assert(seen_route_alloc(region, 262144, 32));
+    fill_route_tail(region);
+    size_t preferred = region->next_chunk_bytes;
+    assert(preferred > 8192);
+    seen_memory_set_limit_bytes(committed() + 8192);
+    void* metadata = seen_route_alloc(region, 32, 16);
+    assert(metadata && ((uintptr_t)metadata & 15) == 0);
+    assert(seen_route_owner(metadata) == region);
+    assert(region->chunk->bytes == sizeof(SeenRouteChunk) + 16 + 32);
+    assert(region->next_chunk_bytes == preferred);
+    fill_route_tail(region);
+    SeenRouteChunk* chunk = region->chunk;
+    char* cursor = chunk->cursor;
+    int64_t used = region->used;
+    int64_t reserved = region->reserved;
+    seen_memory_set_limit_bytes(committed() + 1);
+    assert(!seen_route_alloc(region, 32, 16));
+    assert(!seen_route_alloc(region, 32, 3));
+    assert(!seen_route_alloc(region, 32, INT64_MAX));
+    assert(!seen_route_alloc(region, 32, INT64_C(1) << 62));
+    assert(!seen_route_alloc(region, INT64_MAX, 16));
+    assert(region->chunk == chunk && chunk->cursor == cursor);
+    assert(region->used == used && region->reserved == reserved);
+    seen_memory_set_limit_bytes(previous_limit);
+    seen_region_scope_exit(region);
+    assert(seen_memory_used_bytes() == before);
+}
+
 static int64_t dropped_sum;
 static void drop_value(int64_t value) { dropped_sum += value; }
 static void test_helper_preconditions(void) {
@@ -462,6 +501,7 @@ int main(void) {
     test_region_new(); test_region_new_str();
     test_region_new_str_str(); test_region_new_int_str();
     test_helpers(); test_helpers_str(); test_helpers_str_str(); test_helpers_int_str();
+    test_region_small_metadata_admission();
     test_region_fallible(); test_region_fallible_str();
     test_region_fallible_str_str(); test_region_fallible_int_str();
     test_helper_preconditions(); test_helper_owned_callbacks(); test_owned_values(); test_vec_owned_failure(); test_vec_strings(); test_regions_and_views();

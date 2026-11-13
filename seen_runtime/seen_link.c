@@ -1040,6 +1040,13 @@ static int seen_route_add_chunk(SeenRouteRegion* region, size_t need) {
         bytes = chunk->bytes;
     } else {
         chunk = (SeenRouteChunk*)seen_link_raw_alloc(bytes);
+        // Geometric growth is a performance preference, not the minimum
+        // admission size. A small metadata request can still fit its budget
+        // after large speculative buffers have exhausted the newest chunk.
+        if (!chunk && bytes > need) {
+            bytes = need;
+            chunk = (SeenRouteChunk*)seen_link_raw_alloc(bytes);
+        }
     }
     if (!chunk) return 0;
     chunk->older = region->chunk;
@@ -1049,7 +1056,8 @@ static int seen_route_add_chunk(SeenRouteRegion* region, size_t need) {
     chunk->end = (char*)chunk + bytes;
     region->chunk = chunk;
     region->last_block = NULL;
-    if (region->next_chunk_bytes < SEEN_ROUTE_MAX_CHUNK) region->next_chunk_bytes *= 2;
+    if (bytes >= region->next_chunk_bytes &&
+        region->next_chunk_bytes < SEEN_ROUTE_MAX_CHUNK) region->next_chunk_bytes *= 2;
     seen_route_note_chunk(region, chunk);
     return 1;
 }
@@ -1061,12 +1069,16 @@ static int seen_route_add_chunk(SeenRouteRegion* region, size_t need) {
 static void* seen_route_alloc(SeenRouteRegion* region, int64_t size, int64_t alignment) {
     if (size <= 0) size = 1;
     if (SEEN_LINK_UNLIKELY(size > SEEN_ROUTE_MAX_REQUEST)) return NULL;
+    if (alignment <= 0) alignment = 8;
+    if (SEEN_LINK_UNLIKELY(!seen_route_valid_alignment(alignment))) return NULL;
     if (alignment < 8) alignment = 8;
-    if (SEEN_LINK_UNLIKELY((alignment & (alignment - 1)) != 0)) return NULL;
     for (;;) {
         SeenRouteChunk* chunk = region->chunk;
-        uintptr_t block = seen_route_align_up((uintptr_t)chunk->cursor, (uintptr_t)alignment);
-        if (SEEN_LINK_LIKELY(block + (uintptr_t)size <= (uintptr_t)chunk->end)) {
+        uintptr_t cursor = (uintptr_t)chunk->cursor;
+        if (SEEN_LINK_UNLIKELY(cursor > UINTPTR_MAX - (uintptr_t)(alignment - 1))) return NULL;
+        uintptr_t block = seen_route_align_up(cursor, (uintptr_t)alignment);
+        if (SEEN_LINK_LIKELY(block <= (uintptr_t)chunk->end &&
+            (uintptr_t)size <= (uintptr_t)chunk->end - block)) {
             chunk->cursor = (char*)block + size;
             region->last_block = (char*)block;
             region->used += size;
