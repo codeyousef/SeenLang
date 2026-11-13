@@ -372,6 +372,15 @@ void* seen_region_scope_alloc(void* region, int64_t size, int64_t alignment);
 // Cost: one thread-local load when no region is live; otherwise a range
 // compare per chunk of each live region.
 int64_t seen_region_owns(void* pointer);
+/* Private validity of a typed inline owning place inside a routed allocation.
+ * Missing records mean initialized, including an all-zero value. Heap places
+ * always report live and ignore updates; their validity remains frame-local.
+ * Both operations use the owning region (also in suspended task contexts).
+ * A move updates every affected inline descendant with its own callback key;
+ * a store revives the same subtree. No object/Array layout is changed. */
+int64_t seen_region_inline_live(void* address, void (*cleanup)(int64_t));
+void seen_region_inline_set_live(void* address, void (*cleanup)(int64_t), int64_t live);
+
 
 // Number of live routed regions on the calling thread.
 int64_t seen_region_scope_depth(void);

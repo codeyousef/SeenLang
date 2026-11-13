@@ -322,9 +322,81 @@ static void check_value_globals(void) {
     assert(process_slots_dropped == 0 && process_value && thread_value);
 }
 
+/* A direct owning field projection may outlive the moving function's stack.
+ * Model generated typed callbacks: validity is keyed by address AND callback,
+ * so offset-zero parent/child places do not consume one another's state. */
+typedef struct InlineMark { int64_t number; } InlineMark;
+typedef struct InlinePair { InlineMark first, second; } InlinePair;
+static int inline_marks_dropped;
+static int64_t inline_marks_weight;
+static void inline_mark_drop(int64_t word) {
+    InlineMark* mark = (InlineMark*)(intptr_t)word;
+    if (!seen_region_inline_live(mark, inline_mark_drop)) return;
+    ++inline_marks_dropped;
+    inline_marks_weight += mark->number;
+}
+static void inline_pair_fields(int64_t word) {
+    InlinePair* pair = (InlinePair*)(intptr_t)word;
+    if (!seen_region_inline_live(pair, inline_pair_fields)) return;
+    inline_mark_drop((int64_t)(intptr_t)&pair->first);
+    inline_mark_drop((int64_t)(intptr_t)&pair->second);
+}
+static void move_regional_inline_field(InlinePair* pair) {
+    InlineMark moved = pair->first;
+    seen_region_inline_set_live(&pair->first, inline_mark_drop, 0);
+    memset(&pair->first, 0, sizeof(pair->first));
+    inline_mark_drop((int64_t)(intptr_t)&moved);
+    assert(seen_region_defer_drop(pair, inline_pair_fields));
+}
+static void regional_inline_places(void) {
+    int64_t baseline = seen_memory_used_bytes();
+    int before = inline_marks_dropped;
+    int64_t weight = inline_marks_weight;
+    void* region = seen_region_scope_enter(4096, 0);
+    InlinePair* pair = seen_region_scope_alloc(region, sizeof(*pair), 8);
+    pair->first.number = 0;  // a genuine initialized zero value must drop
+    pair->second.number = 11;
+    move_regional_inline_field(pair);
+    assert(inline_marks_dropped == before + 1);
+    assert(!seen_region_inline_live(&pair->first, inline_mark_drop));
+    assert(seen_region_inline_live(pair, inline_pair_fields));
+    assert(seen_region_inline_live(&pair->second, inline_mark_drop));
+    void* task[4];
+    seen_async_context_enter(task);
+    // Ownership lookup remains authoritative while task allocations are isolated.
+    assert(!seen_region_inline_live(&pair->first, inline_mark_drop));
+    seen_region_inline_set_live(&pair->second, inline_mark_drop, 0);
+    seen_async_context_suspend(task);
+    assert(!seen_region_inline_live(&pair->second, inline_mark_drop));
+    pair->second.number = 23;
+    seen_region_inline_set_live(&pair->second, inline_mark_drop, 1);
+    // Grow the index without invalidating records or creating per-place heap
+    // allocations. Parent and first-field keys deliberately share addresses.
+    InlineMark* many = seen_region_scope_alloc(region, 1000 * sizeof(*many), 8);
+    for (int i = 0; i < 1000; ++i) {
+        many[i].number = i;
+        seen_region_inline_set_live(&many[i], inline_mark_drop, 0);
+    }
+    for (int i = 0; i < 1000; ++i) {
+        assert(!seen_region_inline_live(&many[i], inline_mark_drop));
+        assert(seen_region_inline_live(&many[i], inline_pair_fields));
+    }
+    assert(!seen_region_inline_live(&pair->first, inline_mark_drop));
+    seen_region_scope_exit(region);  // moving helper's stack has long returned
+    assert(inline_marks_dropped == before + 2);
+    assert(inline_marks_weight == weight + 23);
+    assert(seen_memory_used_bytes() == baseline);
+    InlineMark heap = {0};
+    seen_region_inline_set_live(&heap, inline_mark_drop, 0);
+    assert(seen_region_inline_live(&heap, inline_mark_drop));
+    inline_mark_drop((int64_t)(intptr_t)&heap);
+    assert(inline_marks_dropped == before + 3);
+}
+
 int main(void) {
     seen_string_rc_enable();
     inline_storage_alignment();
+    regional_inline_places();
     async_region_context();
     check_value_globals();
     region_field_counts();

@@ -831,6 +831,17 @@ typedef struct SeenRouteValueFinalizer {
     void (*destroy_fields)(int64_t);
 } SeenRouteValueFinalizer;
 
+/* Only partially moved inline fields need validity metadata. It belongs to
+ * the region, never to a function frame: deferred teardown may run after the
+ * function that moved a field has returned. The typed cleanup identity is
+ * part of the key because a first field can share its parent's address. */
+typedef struct SeenRouteInlinePlace {
+    struct SeenRouteInlinePlace* next;
+    void* address;
+    void (*cleanup)(int64_t);
+    int64_t live;
+} SeenRouteInlinePlace;
+
 typedef struct SeenRouteRegion {
     uint64_t magic;
     struct SeenRouteRegion* below;         // next outer live region of this thread
@@ -849,6 +860,9 @@ typedef struct SeenRouteRegion {
     SeenRouteValueFinalizer** cleanup_buckets;
     size_t cleanup_bucket_count;
     size_t cleanup_count;
+    SeenRouteInlinePlace** inline_place_buckets;
+    size_t inline_place_bucket_count;
+    size_t inline_place_count;
     SeenRouteChunk first;                  // header of the first chunk
 } SeenRouteRegion;
 
@@ -1140,6 +1154,9 @@ void* seen_region_scope_enter(int64_t initial_bytes, int64_t strategy) {
     region->cleanup_buckets = NULL;
     region->cleanup_bucket_count = 0;
     region->cleanup_count = 0;
+    region->inline_place_buckets = NULL;
+    region->inline_place_bucket_count = 0;
+    region->inline_place_count = 0;
     region->first.older = NULL;
     region->first.bytes = bytes;
     region->first.begin = (char*)region + seen_route_align_up(sizeof(SeenRouteRegion), 16);
@@ -1162,7 +1179,6 @@ void* seen_region_scope_enter(int64_t initial_bytes, int64_t strategy) {
 /* Regional aliases do not destroy individual objects. Their owned fields,
  * including heap resources outside the region, are released exactly once
  * when the owning region ends. */
-#ifdef SEEN_LINK_IN_RUNTIME
 static size_t seen_route_cleanup_hash(const void* payload, size_t capacity) {
     uint64_t hash = (uint64_t)(uintptr_t)payload;
     hash ^= hash >> 33;
@@ -1171,6 +1187,7 @@ static size_t seen_route_cleanup_hash(const void* payload, size_t capacity) {
     return (size_t)hash & (capacity - 1);
 }
 
+#ifdef SEEN_LINK_IN_RUNTIME
 /* Queue each allocation only once, including while the queue is draining.
  * Keeping completed entries in the index turns regional graph destruction
  * into an iterative traversal: cycles and repeated aliases never recurse. */
@@ -1303,6 +1320,71 @@ void* seen_region_scope_alloc(void* handle, int64_t size, int64_t alignment) {
 
 int64_t seen_region_owns(void* pointer) {
     return seen_route_owner(pointer) != NULL ? 1 : 0;
+}
+
+static SeenRouteInlinePlace* seen_region_inline_find(SeenRouteRegion* region,
+    const void* address, void (*cleanup)(int64_t)) {
+    if (!region->inline_place_bucket_count) return NULL;
+    size_t bucket = seen_route_cleanup_hash(address, region->inline_place_bucket_count);
+    for (SeenRouteInlinePlace* place = region->inline_place_buckets[bucket];
+         place; place = place->next) {
+        if (place->address == address && place->cleanup == cleanup) return place;
+    }
+    return NULL;
+}
+
+int64_t seen_region_inline_live(void* address, void (*cleanup)(int64_t)) {
+    if (!address || !cleanup) seen_link_fatal("invalid regional inline place identity");
+    SeenRouteRegion* region = seen_route_owner(address);
+    if (!region) return 1;
+    SeenRouteInlinePlace* place = seen_region_inline_find(region, address, cleanup);
+    return place ? place->live : 1;
+}
+
+void seen_region_inline_set_live(void* address, void (*cleanup)(int64_t),
+    int64_t live) {
+    if (!address || !cleanup || (live != 0 && live != 1))
+        seen_link_fatal("invalid regional inline place validity");
+    SeenRouteRegion* region = seen_route_owner(address);
+    if (!region) return;
+    SeenRouteInlinePlace* found = seen_region_inline_find(region, address, cleanup);
+    if (found) { found->live = live; return; }
+    // Fresh/reinitialized storage is valid by default; do not allocate records
+    // for objects that never have fields moved out of them.
+    if (live) return;
+    if (!region->inline_place_bucket_count || region->inline_place_count >=
+        region->inline_place_bucket_count - region->inline_place_bucket_count / 4) {
+        size_t capacity = region->inline_place_bucket_count ?
+            region->inline_place_bucket_count * 2 : 64;
+        if (capacity < region->inline_place_bucket_count ||
+            capacity > (size_t)INT64_MAX / sizeof(SeenRouteInlinePlace*))
+            seen_link_fatal("regional inline place index overflow");
+        SeenRouteInlinePlace** buckets = seen_route_alloc(region,
+            (int64_t)(capacity * sizeof(*buckets)), 8);
+        if (!buckets) seen_link_raw_oom("regional inline place index", capacity * sizeof(*buckets));
+        memset(buckets, 0, capacity * sizeof(*buckets));
+        for (size_t old = 0; old < region->inline_place_bucket_count; ++old) {
+            SeenRouteInlinePlace* place = region->inline_place_buckets[old];
+            while (place) {
+                SeenRouteInlinePlace* next = place->next;
+                size_t bucket = seen_route_cleanup_hash(place->address, capacity);
+                place->next = buckets[bucket];
+                buckets[bucket] = place;
+                place = next;
+            }
+        }
+        region->inline_place_buckets = buckets;
+        region->inline_place_bucket_count = capacity;
+    }
+    SeenRouteInlinePlace* place = seen_route_alloc(region, sizeof(*place), 8);
+    if (!place) seen_link_raw_oom("regional inline place", sizeof(*place));
+    size_t bucket = seen_route_cleanup_hash(address, region->inline_place_bucket_count);
+    place->address = address;
+    place->cleanup = cleanup;
+    place->live = live;
+    place->next = region->inline_place_buckets[bucket];
+    region->inline_place_buckets[bucket] = place;
+    ++region->inline_place_count;
 }
 
 int64_t seen_region_scope_depth(void) {
