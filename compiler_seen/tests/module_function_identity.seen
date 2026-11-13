@@ -10,7 +10,7 @@ import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticNorma
 import codegen.ir_module_function_identity.{resetModuleFunctionIdentitiesImpl,
     prepareModuleFunctionIdentityImpl, registerModuleFreeFunctionDeclarationImpl,
     installModuleFreeFunctionBindingsImpl, resolveModuleFreeFunctionSymbolImpl,
-    moduleOwnedGeneratedFunctionSymbolImpl, registerModulePhysicalClassIdentityImpl, modulePhysicalClassRowImpl}
+    moduleOwnedGeneratedFunctionSymbolImpl, registerModulePhysicalClassIdentityImpl, modulePhysicalClassRowImpl, modulePhysicalInstanceMethodSymbolImpl}
 import codegen.ir_method_receiver.{getDeclaredFunctionNameImpl}
 
 fun requireModuleIdentity(value: Bool) r: Void {
@@ -32,7 +32,7 @@ fun registerIdentityFixture(program: ProgramNode, owner: String,
 }
 
 fun canonicalPhysicalClassRows() r: Void {
-    let source = "class Shard { var tensorNames: Array<String>; var paths: Array<String> }"
+    let source = "class Shard { var tensorNames: Array<String>; var paths: Array<String>; fun count() r: Int { return 3 }; static fun create() r: Int { return 7 } }"
     let parsed = run_frontend_declarations(source, "physical-class.seen", "en")
     requireModuleIdentity(parsed.success)
     let registry = SemanticDeclarationRegistry.new()
@@ -60,6 +60,9 @@ fun canonicalPhysicalClassRows() r: Void {
     fields[0] = "tensorNames,paths"
     types[0] = "Array<String>|Array<String>"
     requireModuleIdentity(modulePhysicalClassRowImpl("first::Shard", names) == 0)
+    requireModuleIdentity(modulePhysicalInstanceMethodSymbolImpl("first::Shard", "count", names) == "Shard_count" and
+        modulePhysicalInstanceMethodSymbolImpl("second::Shard", "count", names) == "" and
+        modulePhysicalInstanceMethodSymbolImpl("first::Shard", "missing", names) == "")
     requireModuleIdentity(findStructReg("first::Shard", names) == 0)
     requireModuleIdentity(getSeenFieldTypeImpl("first::Shard", "tensorNames",
         names, fields, types) == "Array<String>")
@@ -85,6 +88,8 @@ fun canonicalPhysicalClassRows() r: Void {
     registerModulePhysicalClassIdentityImpl("first::Shard", "ImportedShard")
     requireModuleIdentity(findStructReg("first::Shard", ["ImportedShard"]) == 0 and
         findStructReg("second::Shard", ["ImportedShard"]) < 0)
+    requireModuleIdentity(modulePhysicalInstanceMethodSymbolImpl("first::Shard", "count", ["ImportedShard"]) == "ImportedShard_count" and
+        modulePhysicalInstanceMethodSymbolImpl("second::Shard", "count", ["ImportedShard"]) == "")
 }
 
 fun main() r: Int {

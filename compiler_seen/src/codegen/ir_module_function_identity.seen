@@ -300,6 +300,27 @@ fun moduleClassUsesInheritanceDescriptorImpl(className: String) r: Bool {
     return semanticClassHasInheritance(g_moduleFunctionBindingRegistry, owner)
 }
 
+// Semantic receiver identity selects the actual method declaration; its
+// registered physical owner selects the already emitted native symbol. A
+// canonical type spelling is never itself proof of a native symbol spelling.
+fun modulePhysicalInstanceMethodSymbolImpl(receiverType: String, method: String,
+    structNames: Array<String>) r: String {
+    if g_moduleFunctionBindingsActive == 0 { return "" }
+    let closed = moduleClosedTypeIdentityImpl(receiverType, g_moduleFunctionOwner)
+    if closed == "" { return "" }
+    let reference = parseTypeRef(closed, 0, 0, "")
+    if not reference.valid or reference.kind != "named" { return "" }
+    let declaration = g_moduleFunctionBindingRegistry.instanceMethodIndex(reference.base, method)
+    if declaration < 0 { return "" }
+    let canonical = g_moduleFunctionBindingRegistry.canonicalNames[declaration]
+    let suffix = "." + method
+    if not canonical.endsWith(suffix) { return "" }
+    let owner = canonical.substring(0, canonical.length() - suffix.length())
+    let row = modulePhysicalClassRowImpl(owner, structNames)
+    if row < 0 { return "" }
+    return structNames[row] + "_" + method
+}
+
 fun resolveModuleFreeFunctionSymbolImpl(name: String) r: String {
     if g_moduleFunctionBindingsActive == 0 { return name }
     let index = g_moduleFunctionBindingRegistry.lookupIndex(
