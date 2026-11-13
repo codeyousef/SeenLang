@@ -16,7 +16,16 @@ fun checkTryShape(statement: StatementNode, binding: String) {
 }
 fun main() r: Int {
     let lexer = newSeenLexerCompat("fun main() r: Int { try { throw 7 } catch (error) { return error } return 0 }", 1, "en")
-    let parser = newRealParserCompat(lexer.tokenize())
+    let tokens = lexer.tokenize()
+    let tokenCount = tokens.length()
+    requireTryShape(lexer.tokens.length() == 0,
+        "tokenize must leave the lexer with an empty owning slot")
+    let repeatedTokens = lexer.tokenize()
+    requireTryShape(tokens.length() == tokenCount and
+        repeatedTokens.length() == tokenCount and lexer.tokens.length() == 0,
+        "re-lexing must not mutate or reclaim an already returned token owner")
+    repeatedTokens.free()
+    let parser = newRealParserCompat(tokens)
     let program = parser.parse()
     requireTryShape(program.items.length() == 1 and
         program.items[0].function.body.statements.length() == 2,
