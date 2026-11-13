@@ -8,6 +8,7 @@ Implicit locals may retain the explicit `Unknown` identity until a later
 inference pass; this module never invents an Int fallback for them.
 ///
 
+import parser.real_parser.{functionReceiverConvention}
 import parser.real_parser.{ProgramNode, FunctionNode, ClassNode, BlockNode,
     StatementNode}
 import parser.real_parser.{ParserExpressionNode, TypeNode, AnnotationNode}
@@ -720,6 +721,21 @@ fun registerSemanticFunction(result: LexicalSemanticResult,
     }
     registerSemanticDecorators(result.registry, canonical,
         function.decorators)
+    // A typed receiver remains in the declared parameter list, unlike
+    // `fun m(ref this)`. Preserve that exact syntax fact for imported
+    // call sites; argument zero must not be mistaken for the receiver.
+    if kind == "Method" and not function.isStatic and
+        function.params.length() > 0 and function.params[0].name == "this" {
+        result.registry.registerDecorator(canonical,
+            "typed_receiver_parameter", Array<String>())
+        let convention = functionReceiverConvention(function)
+        if convention != "" {
+            let words = Array<String>()
+            words.push(convention)
+            result.registry.registerDecorator(canonical,
+                "receiver_convention", words)
+        }
+    }
     registerSemanticDecoratorGenerics(result.registry, canonical,
         function.decorators)
     // FEL-3116: O(1) call-site classification for the unsafe gate.

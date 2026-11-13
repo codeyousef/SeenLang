@@ -1952,14 +1952,17 @@ fun bcCalleeFromRegistryUncached(bc: BorrowCheck, qualified: String,
     if kind != "Function" and kind != "Method" { return callee }
     callee.known = 1
     callee.canonical = canonical
+    callee.returnType = semanticClosedTypeIdentity(bc.registry, calleeModule,
+        bc.registry.callableReturnTypeName(index))
     let typeList = bc.registry.callableParameterTypeList(index)
+    if isMethod { callee.slotOffset = bc.registry.callableReceiverOffset(index) }
     var i = 0
     while i < argumentCount {
         let declared = bc.registry.callParameterOwnership(bc.moduleName,
-            qualified, i)
+            qualified, i + callee.slotOffset)
         callee.declaredParameters.push(declared)
-        callee.parameters.push(bcEffective(bc, canonical, i, declared))
-        let rawType = localParameterSpelling(typeList, i)
+        callee.parameters.push(bcEffective(bc, canonical, i + callee.slotOffset, declared))
+        let rawType = localParameterSpelling(typeList, i + callee.slotOffset)
         let closedType = semanticClosedTypeIdentity(bc.registry, calleeModule, rawType)
         if closedType != "" { callee.parameterTypes.push(closedType) }
         else { callee.parameterTypes.push(rawType) }
@@ -2168,7 +2171,18 @@ fun bcResolveMethod(bc: BorrowCheck, receiverType: String, method: String,
 fun bcResolveMethodPlain(bc: BorrowCheck, receiverType: String,
     method: String, argumentCount: Int, display: String) r: BorrowCallee {
 
-    let base = bcTypeBase(receiverType)
+    var methodType = receiverType
+    if methodType.startsWith("dyn ") {
+        methodType = methodType.substring(4, methodType.length())
+        let target = bcTypeDeclarationCanonical(bc, bcTypeBase(methodType))
+        let index = bc.registry.findCanonical(target)
+        if index < 0 or bc.registry.kinds[index] != "Trait" {
+            return BorrowCallee.new(display)
+        }
+        methodType = target + methodType.substring(bcTypeBase(methodType).length(),
+            methodType.length())
+    }
+    let base = bcTypeBase(methodType)
     if method == "free" and base != "" and bcFindMethod(bc, base, method) < 0 {
         return bcBuiltinCallee(bc, receiverType, method, display)
     }

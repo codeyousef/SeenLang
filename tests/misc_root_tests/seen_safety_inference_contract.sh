@@ -296,6 +296,27 @@ for fixture in "$GETTERS/writer.seen" "$GETTERS/free.seen"; do
         cat "$WORK_DIR/getters.$name" >&2; fail "global getter $name diagnostic"; }
 done
 
+# Dynamic method lookup follows the imported trait declaration, including
+# its typed receiver slot and explicit mutating contract.
+DYNAMIC="$FIXTURES/dynamic_traits"
+run_compiler check "$DYNAMIC/main.seen" --explain-conventions \
+    >"$WORK_DIR/dynamic.check" 2>&1 || {
+    cat "$WORK_DIR/dynamic.check" >&2; fail "dynamic reader rejected"; }
+run_compiler compile "$DYNAMIC/main.seen" "$WORK_DIR/dynamic.bin" --fast \
+    --no-cache >"$WORK_DIR/dynamic.compile" 2>&1 || {
+    cat "$WORK_DIR/dynamic.compile" >&2; fail "dynamic reader compile"; }
+[ "$(timeout 30s "$WORK_DIR/dynamic.bin" | tail -n 1)" = \
+    "$(header EXPECT-OUTPUT "$DYNAMIC/main.seen")" ] || fail "dynamic reader output"
+for fixture in "$DYNAMIC/mutating.seen" "$DYNAMIC/owned_argument.seen"; do
+    name="$(basename "$fixture" .seen)"
+    code="$(header EXPECT "$fixture")"
+    if run_compiler check "$fixture" >"$WORK_DIR/dynamic.$name" 2>&1; then
+        fail "dynamic $name accepted"
+    fi
+    grep -Fq "error[$code]" "$WORK_DIR/dynamic.$name" || {
+        cat "$WORK_DIR/dynamic.$name" >&2; fail "dynamic $name diagnostic"; }
+done
+
 # The flag's position does not matter: before or after the file.
 for order in after before; do
     if [ "$order" = after ]; then
