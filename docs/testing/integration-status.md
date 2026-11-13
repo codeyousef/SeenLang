@@ -9,67 +9,69 @@ user-facing.
 
 The migration list remains 368 entries: 264 compiler modules and 104 stdlib
 modules. Complete acceptance, full bootstrap, the approved seed refresh,
-benchmarks/corpus and three-platform certification remain pending. The evidence
-below does not authorize issue closures or migration removals.
+benchmarks/corpus and three-platform certification remain pending. These
+receipts do not authorize issue closures or migration removals.
 
-- Verify22 (`f601dd08`) compiled in 1044 seconds and passed hello, then failed
-  acceptance at `core.option:60`. Declared Option storage fields were being
-  resolved after nullable payload stripping; the subsequent field lookup fix
-  preserves the declared wrapper's own storage before following its payload.
-- Verify23 (`fb3034fb`) compiled in 1047 seconds and passed hello. Acceptance
-  advanced to `core.error:190`, where a canonical Option query supplied an
-  unresolved argument to `Some<Int64>`. Canonical Option query recognition and
-  wrapper method identity are repaired in the next snapshot, with the exact
-  call pattern and a signedness mismatch control added as regressions.
-- Verify24 (`b693229c`) is rebuilding through the capped verify queue. It
-  includes the canonical Option fix, 49 further Result transfers/disposals,
-  context admission checks that preserve caller ownership, complete JSON
-  parser/stdio construction, and consuming-context propagation through `?`,
-  `await` and casts. Static ABI checks pass; executable evidence is pending.
-- Native C runtime contracts at `33e5b87d` passed plain, UBSan and ASan: Value
-  layout/reference counts and coroutine routing, Map/Vec fallibility, and
-  String lifetimes in bootstrap and counted layouts. These results do not
-  establish generated Seen behavior for later snapshots.
-- The earlier strict 34-module compiler batch at `c6fa26a8` stopped137 after33
-  results. Its resource stop remains preserved; no entries were removed and
-  no unchanged retry was used.
+- Verify24 (`b693229c`) compiled in 1070 seconds and passed hello, then failed
+  acceptance because native `Vec_drain` also received a source definition.
+  Dispatch, source-body filtering and declaration scanning now share the same
+  Vec method authority; fresh executable confirmation remains necessary.
+- Verify25 (`6bb42349`) failed during compiler construction after 1057 seconds.
+  A metadata hoist typed an integer declaration index as String, producing
+  invalid LLVM. The index is corrected in `7ac5b4d0`. No candidate or acceptance
+  certification came from this run.
+- Verify26 is running from detached `9c391bcb`, through the pinned builder and
+  capped verify queue. It includes the JSON tree and String count repairs,
+  complete JsonBuilder construction, native StringBuilder ownership/destruction,
+  foreign Result payload identity preservation, canonical wrapper query and
+  intrinsic-place corrections, and empty/imported String default argument
+  lowering. Changes after that snapshot are not covered by this run.
+- Native C runtime container contracts at `9c391bcb` passed UBSan and ASan,
+  19,870,567 checks each, including StringBuilder count, buffer, regional and
+  detached-field destruction. The foreign declaration prototype check passed
+  in that same fixed source snapshot. Its older Seen candidate supplied
+  containment provenance only; this is not generated Seen verification.
+- Native C contracts at `33e5b87d` passed plain, UBSan and ASan for Value layouts,
+  coroutine routing, Map/Vec fallibility and String lifetimes. These receipts
+  do not establish generated behavior for later snapshots.
 
-The complete baseline stdlib audit at `f601dd08`, using compiler SHA-256
-`f557a2923ea860f1371ad261a1323101d223468caaa960db325315185b625da4`,
-ran 104 individual, 19 family and one combined probes. One (`collections.vec`)
-passed; 123 reported semantic failures. Each probe forced the whole imported
-stdlib closure through strict checks with the old test override unset.
-A separate candidate23 audit is running to measure the earlier bulk batch.
+All 124 full-closure strict stdlib probes completed for candidates22,23 and24
+(104 individual,19 family,one combined), with the old test override unset.
+Each run had one passing probe (`collections.vec`) and123 semantic failures,
+with no resource failures. Unique positioned diagnostics fell3008→1404→1209.
+These reductions expose shared causes; they do not establish successful
+migration of additional modules. The24 snapshot predates the JSON tree,
+StringBuilder and JsonBuilder repairs listed above.
 
-The full compiler audit collected all eight matching part receipts and all
-273 planned probes: 264 individual, eight family and one combined. All failed;
+The full compiler baseline collected all eight matching part receipts and all
+273 planned probes:264 individual,eight family,one combined. All failed;
 257 reached coded source/strict diagnostics, while16 stopped on import or
 wrapper-cycle reachability. These are complete probe records, not273
-independent defects. The next runner must correct wrapper routing while
-preserving actual source import failures as failures.
+independent defects. A separate V2 runner uses project-qualified imports and
+non-shadowing wrapper names. It has not run on a fresh matching candidate yet.
+The earlier34-module batch stopped137 after33 results and remains incomplete;
+no entries were removed or unchanged retries made from that resource stop.
 
-Coordinated source batches have replaced 595 Result ownership-transfer sites.
-Candidate23 contains the first546 sites across70 stdlib modules; candidate24
-contains49 more. Compiler metadata plans no longer retain selected AST owners,
-and substituted type descriptors own their children. A later source batch
-removes11 long-lived read aliases from five GPU scalar plan modules while
-preserving numeric operations and call order. These changes require fresh
-strict and native verification; diagnostic span counts are not pass counts.
+Fresh24 keep-going acceptance exposed additional concrete roots: missing empty
+String default arguments shifted a following Bool into the wrong ABI position,
+corrupting two regional callback names; concrete Result specialization lost a
+caller-defined payload's module identity. Both have source fixes and controls.
+A pinned-builder executable control confirmed that its `unsafe` body executes;
+the separately approved frozen-seed refresh remains outstanding.
 
-Value/coroutine/physical inline-owner lowering is integrated but not yet
-certified by complete native Seen runs. Inline Data with user-defined
-destructors still needs complete live-state handling. Borrowed nullable
-payloads need distinct wrapper-header ownership and retained payload roots;
-ordinary owning Options must continue to destroy their payloads. Remaining
-checked Link views also need the approved seed refresh because the pinned
-builder cannot compile inferred Link targets and implicit Link adaptation.
-Full bootstrap and the final migration release gate remain distinct checks.
+Value/coroutine/physical inline-owner lowering remains incompletely verified.
+Inline Data with user-defined destructors still needs coherent live-state,
+overwrite and full temporary cleanup. Borrowed nullable payloads need distinct
+wrapper-header ownership, retained payload and nested-header roots, and correct
+LIFO defer effects at exits. Consuming nullable extraction is being prepared;
+ordinary unwrap remains a read-only query. These contracts are not activated
+by the current helper-only preparations.
 
 The corpus retains concise inferred sources. Benchmarks require a fresh
-compiler, CPU2, at least five samples, strict floating point and Zig ReleaseSafe;
+compiler,CPU2,at least five samples,strict floating point and Zig ReleaseSafe;
 there are no new integrated measurements. Strace installation and native Metal
 checks remain owner-dependent. The Arch SPIR-V pin mismatch stays recorded
-without changing the pin.
+without changing the pin. Nothing has been pushed, merged to main or published.
 
 ## Resumed integration (2026-11-13)
 
