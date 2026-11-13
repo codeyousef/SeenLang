@@ -1,0 +1,48 @@
+// EXPECT-OUTPUT: 10
+// Moving a field out of a receiver or parameter consumes it (rule O7), so
+// the slot is inferred `own`; a returned field still makes an accessor when
+// every path returns a place (design 1.6), and elements never leave this way.
+// EXPLAIN: fun Holder.peek()                receiver borrow
+// EXPLAIN: receiver own    (returns this.part, line
+// EXPLAIN: receiver own    (other.parts.push(this.part), line
+// EXPLAIN: h        own    (keep.parts.push(h.part), line
+class Part {
+    var size: Int
+}
+class Holder {
+    var part: Part
+    var parts: Array<Part>
+
+    // An accessor: every return is a place of this, so the result borrows.
+    fun peek() r: Part {
+        return this.part
+    }
+
+    // Moves the field out on a mixed path: consumes the receiver.
+    fun takeOr(fresh: Bool) r: Part {
+        if fresh { return Part{size: 0} }
+        return this.part
+    }
+
+    // Moves the field into another object: consumes the receiver.
+    fun giveTo(other: Holder) r: Void {
+        other.parts.push(this.part)
+    }
+}
+fun unpack(h: Holder) r: Part {
+    let keep = Holder{part: Part{size: 1}, parts: Array<Part>()}
+    keep.parts.push(h.part)
+    return Part{size: 2}
+}
+fun main() r: Int {
+    let a = Holder{part: Part{size: 3}, parts: Array<Part>()}
+    let b = Holder{part: Part{size: 4}, parts: Array<Part>()}
+    let p = a.peek()
+    a.giveTo(b)
+    let c = Holder{part: Part{size: 5}, parts: Array<Part>()}
+    let q = c.takeOr(false)
+    let d = Holder{part: Part{size: 6}, parts: Array<Part>()}
+    let r = unpack(d)
+    println((b.parts[0].size + q.size + r.size).toString())
+    return 0
+}

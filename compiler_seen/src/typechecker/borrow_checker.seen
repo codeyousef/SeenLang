@@ -237,6 +237,8 @@ class BorrowCheck {
     // for the E2 scan of what follows a binding.
     var curBlock: BlockNode
     var curIndex: Int
+    // Parameters of the current function whose `borrow` was written.
+    var writtenBorrows: Array<String>
 
     static fun new(registry: SemanticDeclarationRegistry,
         localTypes: LocalTypeTable, moduleName: String, file: String)
@@ -302,7 +304,8 @@ class BorrowCheck {
             hExclusive: Array<Int>(),
             hTexts: Array<String>(),
             curBlock: BlockNode.new(),
-            curIndex: 0
+            curIndex: 0,
+            writtenBorrows: Array<String>()
         }
     }
 }
@@ -1428,8 +1431,13 @@ fun bcBindingDescription(bc: BorrowCheck, binding: Int) r: String {
     }
     if bcFlagSet(flags, bcFlagParameter()) {
         if bc.bKinds[binding] == 2 {
-            return name + " is declared `borrow`, so this function may " +
-                "only read it"
+            if bcNameListContains(bc.writtenBorrows, bc.bNames[binding],
+                bc.writtenBorrows.length()) {
+                return name + " is declared `borrow`, so this function " +
+                    "may only read it"
+            }
+            return name + " is a borrowed parameter: this function only " +
+                "reads it"
         }
         if bc.bKinds[binding] == 3 { return name + " is a `ref` parameter" }
         return name + " is a parameter"
@@ -1454,9 +1462,13 @@ fun bcImmutableHelp(bc: BorrowCheck, binding: Int) r: String {
             "method changes its receiver, or change a copy instead"
     }
     if bcFlagSet(flags, bcFlagParameter()) {
-        if bc.bKinds[binding] == 2 {
+        if bc.bKinds[binding] == 2 and bcNameListContains(bc.writtenBorrows,
+            name, bc.writtenBorrows.length()) {
             return "remove `borrow` from `" + name + "` so Seen infers " +
                 "that the function changes it, or change a copy instead"
+        }
+        if bc.bKinds[binding] == 2 {
+            return "change a copy instead"
         }
         return "write `ref " + name + "` to change the caller's value"
     }
@@ -1947,7 +1959,10 @@ fun bcMethodNameReadsOnly(method: String) r: Bool {
         method == "trim" or method == "split" or method == "isAlive" or
         method == "count" or method == "capacity" or method == "has" or
         method == "peek" or method == "join" or method == "compareTo" or
-        method == "toUpperCase" or method == "toLowerCase"
+        method == "toUpperCase" or method == "toLowerCase" or
+        method == "unwrap" or method == "expect" or method == "unwrapOr" or
+        method == "isSome" or method == "isNone" or method == "isOk" or
+        method == "isErr" or method == "getOrElse"
 }
 
 // True when some class of this module declares a method of that name whose
@@ -2462,6 +2477,10 @@ fun bcEscapeHelp(bc: BorrowCheck, value: ParserExpressionNode) r: String {
         place == bc.bTokens[binding] and
         not bcFlagSet(bc.bFlags[binding], bcFlagReceiver()) {
 
+        if not bcNameListContains(bc.writtenBorrows, bc.bNames[binding],
+            bc.writtenBorrows.length()) {
+            return "store a copy with `" + bc.bNames[binding] + ".clone()`"
+        }
         return "remove `borrow` from `" + bc.bNames[binding] +
             "` so Seen infers that the function keeps it, or store a copy with `" +
             bc.bNames[binding] + ".clone()`"
@@ -4983,6 +5002,14 @@ fun bcCheckFunction(bc: BorrowCheck, function: FunctionNode,
     bcFlushPending(bc, 0)
     while bc.scopeStarts.length() > 0 { bcEndScope(bc) }
 
+    while bc.writtenBorrows.length() > 0 { bc.writtenBorrows.pop() }
+    var written = 0
+    while written < function.params.length() {
+        if parameterConvention(function.params[written]) == "borrow" {
+            bc.writtenBorrows.push(function.params[written].name)
+        }
+        written = written + 1
+    }
     bcBeginScope(bc)
     if bc.hasReceiver {
         var receiverKind = 2

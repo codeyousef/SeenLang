@@ -8360,13 +8360,29 @@ fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
     }
     if strictModules == 0 { return 0 }
     let startTime = getTraceTimeSeconds()
-    let isolate = modulePaths.length() > 48 and g_noFork == 0
+    // Large graphs: one forked worker per module, as the semantic gate does,
+    // so this process keeps only the compact summary texts. Without fork
+    // isolation the bootstrap runtime would retain every module's AST, so
+    // only modules under all rules are summarised then; callees on the
+    // unmigrated list fall back to today's trust (their written words, or
+    // the name-based guesses for library collections).
+    let largeGraph = modulePaths.length() > 48
+    var isolate = largeGraph and
+        (g_noFork == 0 or noForkSerialIsolationEnabled(modulePaths))
     var summaryDir = ""
     if isolate {
         summaryDir = compilerArtifactPath("convention-summaries")
+        if summaryDir == "" {
+            // `seen check` and other paths without an artifact root.
+            let scratch = runCommand("mktemp -d")
+            if commandWasSuccessful(scratch) {
+                summaryDir = scratch.output.trim()
+            }
+        }
         if summaryDir == "" or not ensureDirectory(summaryDir) {
-            println("    Error: no directory for convention summaries")
-            return 1
+            println("    Note: no scratch directory for convention summaries; summarising only modules under all rules")
+            isolate = false
+            summaryDir = ""
         }
     }
     let summaries = Array<String>()
@@ -8374,7 +8390,8 @@ fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
     while i < modulePaths.length() {
         let modulePath = modulePaths[i]
         let identity = lexicalSemanticModuleIdentity(modulePath)
-        if isPrebuiltPackageModulePathForInput(inputFile, modulePath) {
+        if isPrebuiltPackageModulePathForInput(inputFile, modulePath) or
+            (largeGraph and not isolate and moduleOnUnmigratedList(identity)) {
             i = i + 1
             continue
         }
@@ -8382,7 +8399,8 @@ fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
             let summaryPath = summaryDir + "/" + i.toString() + ".summary"
             let pid = processFork()
             if pid < 0 {
-                println("    Error: convention worker fork failed")
+                println("    Error: convention worker fork failed for: " +
+                    modulePath)
                 return 1
             }
             if pid == 0 {
@@ -8419,10 +8437,21 @@ fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
         i = i + 1
     }
     solveConventions(summaries)
+    // Both the mktemp directory and the artifact-root one
+    // (convention-summaries) exist only for this solve.
     if summaryDir != "" { removePathIfExists(summaryDir) }
     buildTraceFinish("convention inference", startTime, "ok",
         "modules=" + modulePaths.length().toString() + " slots=" +
         conventionTableSize().toString())
+    if buildTracePath() != "" {
+        // Exercise the export the isolated coordinator performs, so a
+        // traced `seen check` measures it too (memory regression check in
+        // seen_safety_inference_contract.sh).
+        let exportStart = getTraceTimeSeconds()
+        let exported = conventionTableText()
+        buildTraceFinish("convention table export", exportStart, "ok",
+            "bytes=" + exported.length().toString())
+    }
     return 0
 }
 
@@ -8479,15 +8508,16 @@ fun checkConventionDrift(inputFile: String, modulePaths: Array<String>)
     let snapshotDir = getSourceDir(resolveRealInputPath(manifest)) +
         "/.seen/interface"
     let snapshotPath = snapshotDir + "/" + packageName + ".conventions"
-    var current = ""
+    let currentText = StringBuilder.new()
     var i = 0
     while i < modulePaths.length() {
         let identity = lexicalSemanticModuleIdentity(modulePaths[i])
         if not moduleOnUnmigratedList(identity) {
-            current = current + inferredSnapshotText(identity)
+            currentText.append(inferredSnapshotText(identity))
         }
         i = i + 1
     }
+    let current = currentText.toString()
     // Applications are never affected: only a package without a build
     // entry is a library.
     if extractTomlBuildEntry(manifestContent) == "" and exists(snapshotPath) {

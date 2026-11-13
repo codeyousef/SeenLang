@@ -190,22 +190,25 @@ for fixture in "$FIXTURES"/happy/*.seen; do
         fail "$name: printed '$actual', expected '$expected'"
 done
 
-# An inferred borrowed result bound with `let` is never freed by the caller:
+# An inferred borrowed result bound with `let` is never freed by the caller,
+# and a generic value stored by an inferred-own parameter is freed once:
 # no double free or use after free under AddressSanitizer. Leak detection is
 # off: without automatic drop (safety/drop) owned values are not freed yet.
-if ! run_compiler compile "$FIXTURES/happy/accessor_results.seen" \
-    "$WORK_DIR/accessor_asan.bin" --sanitize=address --no-cache \
-    >"$WORK_DIR/accessor_asan.compile" 2>&1; then
-    tail -n 30 "$WORK_DIR/accessor_asan.compile" >&2
-    fail "accessor_results does not compile with --sanitize=address"
-fi
-status=0
-ASAN_OPTIONS=detect_leaks=0 timeout 60s "$WORK_DIR/accessor_asan.bin" \
-    >"$WORK_DIR/accessor_asan.run" 2>&1 ||
-    status=$?
-[ "$status" -eq 0 ] && ! grep -q 'AddressSanitizer' "$WORK_DIR/accessor_asan.run" ||
-    { cat "$WORK_DIR/accessor_asan.run" >&2
-    fail "accessor_results is not clean under AddressSanitizer"; }
+for asan_name in accessor_results generic_stores; do
+    if ! run_compiler compile "$FIXTURES/happy/$asan_name.seen" \
+        "$WORK_DIR/$asan_name.asan" --sanitize=address --no-cache \
+        >"$WORK_DIR/$asan_name.asan.compile" 2>&1; then
+        tail -n 30 "$WORK_DIR/$asan_name.asan.compile" >&2
+        fail "$asan_name does not compile with --sanitize=address"
+    fi
+    status=0
+    ASAN_OPTIONS=detect_leaks=0 timeout 60s "$WORK_DIR/$asan_name.asan" \
+        >"$WORK_DIR/$asan_name.asan.run" 2>&1 || status=$?
+    [ "$status" -eq 0 ] && ! grep -q 'AddressSanitizer' \
+        "$WORK_DIR/$asan_name.asan.run" || {
+        cat "$WORK_DIR/$asan_name.asan.run" >&2
+        fail "$asan_name is not clean under AddressSanitizer"; }
+done
 
 # The inferred linkable set (E7).
 timeout 60 "$BORROW_DRIVER" --summary "$FIXTURES/linkable/link_targets.seen" \
@@ -242,6 +245,21 @@ for fixture in "$CROSS"/use_after_move.seen "$CROSS"/footprint_conflict.seen; do
     grep -Fq "error[$code]" "$WORK_DIR/cross.$name" || {
         cat "$WORK_DIR/cross.$name" >&2
         fail "cross_module/$name: expected $code"; }
+done
+
+# The flag's position does not matter: before or after the file.
+for order in after before; do
+    if [ "$order" = after ]; then
+        run_compiler check "$FIXTURES/happy/explicit_wins.seen" \
+            --explain-conventions >"$WORK_DIR/order.$order" 2>&1 ||
+            fail "--explain-conventions after the file was rejected"
+    else
+        run_compiler check --explain-conventions \
+            "$FIXTURES/happy/explicit_wins.seen" >"$WORK_DIR/order.$order" 2>&1 ||
+            fail "--explain-conventions before the file was rejected"
+    fi
+    grep -Fq 'fun touch(counter: Counter)' "$WORK_DIR/order.$order" ||
+        fail "--explain-conventions $order the file printed no explanation"
 done
 
 # --write-conventions writes the inferred words, and the result still checks.
@@ -292,5 +310,24 @@ run_compiler check "$LIB/src/lib.seen" >"$WORK_DIR/drift2.log" 2>&1 ||
 grep -Fq 'warning[W_CONVENTION_CHANGED]: `Board.count` now takes parameter 1 as `own`' \
     "$WORK_DIR/drift2.log" || { cat "$WORK_DIR/drift2.log" >&2
     fail "no W_CONVENTION_CHANGED"; }
+
+# Memory: inference and the table export over the whole compiler graph
+# (527 modules, reached from a probe module under all rules) stay well
+# under 4 GiB. Each string is built once; a quadratic `text = text + ...`
+# accumulator once grew past 16 GiB here.
+PROBE_TRACE="$WORK_DIR/probe.trace"
+if ! SEEN_TRACE_BUILD="$PROBE_TRACE" timeout --foreground --kill-after=10s \
+    2400s env SEEN_INTERNAL_UNMIGRATED_TESTS=0 bash "$ATTESTED_SEEN" \
+    "$COMPILER" check "$ROOT_DIR/compiler_seen/tests/convention_inference_probe.seen" \
+    >"$WORK_DIR/probe.log" 2>&1; then
+    tail -n 30 "$WORK_DIR/probe.log" >&2
+    fail "seen check of the compiler-graph probe failed"
+fi
+probe_line="$(grep '"phase":"convention table export"' "$PROBE_TRACE" | tail -n 1)"
+[ -n "$probe_line" ] || fail "no convention table export trace on the compiler graph"
+probe_peak="$(printf '%s\n' "$probe_line" | sed -n 's/.*mem_peak=\([0-9]*\).*/\1/p')"
+[ -n "$probe_peak" ] && [ "$probe_peak" -lt 4294967296 ] ||
+    fail "inference on the compiler graph peaked at ${probe_peak:-?} bytes (limit 4 GiB)"
+echo "note: compiler-graph inference peak $probe_peak bytes"
 
 echo "PASS: safety inference contract ($invalid_count rejected, $happy_count accepted, cross-module, tooling)"
