@@ -7,7 +7,7 @@ fun requireAsyncCapture(condition: Bool, message: String) r: Void {
     if not condition { abort(message) }
 }
 fun main() r: Int {
-    let source = "class Payload { var number: Int }\nclass Holder { var child: Payload }\n@async fun promised(holder: Holder) r: Payload { return holder.child }\n@async fun retained(payload: Payload) r: Int { async_yield(); return payload.number }\n@async fun beforeOnly(payload: Payload) r: Int { let number = payload.number; async_yield(); return number }\n@async fun aliased(payload: Payload) r: Int { let alias = payload; async_yield(); return alias.number }\n@async fun shadowed(payload: Payload) r: Int { if true { let payload = Payload{number: 7}; async_yield(); return payload.number }; return 0 }\n@async fun looped(payload: Payload, again: Bool) r: Int { while again { println(payload.number); async_yield() }; return 0 }\n@async fun deferred(payload: Payload) r: Int { defer { println(payload.number) }; async_yield(); return 0 }\n@async fun text(value: String) r: Int { async_yield(); return value.length() }\n@async fun child() r: Int { return 1 }\n@async fun polled(payload: Payload) r: Int { await child(); return payload.number }\nfun synchronous(payload: Payload) r: Int { async_yield(); return payload.number }\n"
+    let source = "class Payload { var number: Int }\nclass Holder { var child: Payload }\n@async fun promised(holder: Holder) r: Payload { return holder.child }\nfun getter(holder: Holder) r: Payload { return holder.child }\nfun independent(holder: Holder) r: Payload { return Payload{number: holder.child.number} }\n@async fun getterCapture(holder: Holder) r: Int { let first = getter(holder); let alias = first; async_yield(); return alias.number }\n@async fun independentCapture(holder: Holder) r: Int { let fresh = independent(holder); async_yield(); return fresh.number }\n@async fun retained(payload: Payload) r: Int { async_yield(); return payload.number }\n@async fun beforeOnly(payload: Payload) r: Int { let number = payload.number; async_yield(); return number }\n@async fun aliased(payload: Payload) r: Int { let alias = payload; async_yield(); return alias.number }\n@async fun shadowed(payload: Payload) r: Int { if true { let payload = Payload{number: 7}; async_yield(); return payload.number }; return 0 }\n@async fun looped(payload: Payload, again: Bool) r: Int { while again { println(payload.number); async_yield() }; return 0 }\n@async fun deferred(payload: Payload) r: Int { defer { println(payload.number) }; async_yield(); return 0 }\n@async fun text(value: String) r: Int { async_yield(); return value.length() }\n@async fun child() r: Int { return 1 }\n@async fun polled(payload: Payload) r: Int { await child(); return payload.number }\nfun synchronous(payload: Payload) r: Int { async_yield(); return payload.number }\n"
     let frontend = run_frontend(source, "async-captures.seen", "en")
     requireAsyncCapture(frontend.success, "async capture source must parse")
     let registry = SemanticDeclarationRegistry.new()
@@ -19,6 +19,7 @@ fun main() r: Int {
         inferredConvention("m::aliased", 0) == "own" and
         inferredConvention("m::looped", 0) == "own" and
         inferredConvention("m::deferred", 0) == "own" and
+        inferredConvention("m::getterCapture", 0) == "own" and
         inferredConvention("m::promised", 0) == "own" and
         inferredConvention("m::promised", -2) != "borrow",
         "live ordinary parameter roots must move into a suspended frame")
@@ -27,7 +28,8 @@ fun main() r: Int {
     requireAsyncCapture(inferredConvention("m::beforeOnly", 0) == "borrow" and
         inferredConvention("m::shadowed", 0) == "borrow" and
         inferredConvention("m::polled", 0) == "borrow" and
-        inferredConvention("m::synchronous", 0) == "borrow",
+        inferredConvention("m::synchronous", 0) == "borrow" and
+        inferredConvention("m::independentCapture", 0) == "borrow",
         "dead parameters, lexical shadows, synchronous await and non-async calls do not capture")
     println("PASS: async suspension capture inference follows live parameter roots")
     return 0

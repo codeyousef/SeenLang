@@ -24,6 +24,9 @@
 //   R <function> <root slots, comma separated> <reason>
 //       every return path returns a projection rooted in these slots: the
 //       result is inferred `borrow` when they all stay borrow or ref (E5)
+//   A <function> <slot> <callee result chain> <reason>
+//       an async frame retains a call-derived root; demand own only after
+//       every call in the chain is proved to return a borrow
 //   N <function> <postfix terminal formula tokens>
 //       proven non-returning calls; unknown/recursive-only graphs stay returning
 //   L <class canonical>
@@ -1256,6 +1259,70 @@ fun cwReturn(w: ConventionWalk, value: ParserExpressionNode) r: Void {
 }
 
 
+// A call result's borrowedness may be solved only after every worker has
+// contributed its R rows. Preserve its source roots as conditional capture
+// dependencies, rather than guessing that every call returns a borrow.
+fun cwAsyncCaptureSources(w: ConventionWalk, holder: Int,
+    value: ParserExpressionNode, chain: String, depth: Int) r: Void {
+    if depth > 64 or w.bc.liveness.width == 0 or
+        bcTypeCopy(w.bc, bcTypeOf(w.bc, value)) == 1 { return }
+    let whole = Array<Int>()
+    whole.push(0)
+    let slot = cwExpressionSlot(w, value, whole)
+    if slot >= 0 {
+        bcPushLoan(w.bc, chain + "\t" + slot.toString(), false, holder, 8, 0,
+            "async result source")
+        return
+    }
+    let place = bcPlace(w.bc, value)
+    if place != "" {
+        let source = bcPlaceBinding(w.bc, place)
+        let end = w.bc.lPaths.length()
+        var loan = 0
+        while loan < end {
+            if w.bc.lKind[loan] == 8 and w.bc.lHolder[loan] == source {
+                let row = w.bc.lPaths[loan]
+                let separator = row.indexOf("\t", 0)
+                if separator >= 0 {
+                    var joined = row.substring(0, separator)
+                    if chain != "" {
+                        if joined != "" { joined = joined + "," }
+                        joined = joined + chain
+                    }
+                    bcPushLoan(w.bc, joined + row.substring(separator, row.length()),
+                        false, holder, 8, 0, "async result source")
+                }
+            }
+            loan = loan + 1
+        }
+        return
+    }
+    if value.kind == "Call" or value.kind == "MethodCall" {
+        let callee = bcResolveCall(w.bc, value)
+        if callee.canonical == "" or callee.result == "own" { return }
+        var joined = chain
+        if callee.declaredResult != "borrow" and callee.declaredResult != "ref" {
+            if joined != "" { joined = joined + "," }
+            joined = joined + callee.canonical
+        }
+        if bcCallHasReceiver(w.bc, value) {
+            cwAsyncCaptureSources(w, holder, cwReceiverExpression(value), joined, depth + 1)
+        }
+        var i = 0
+        while i < value.arguments.length() {
+            let word = callee.conventionAt(i)
+            if word == "borrow" or word == "ref" {
+                cwAsyncCaptureSources(w, holder, value.arguments[i], joined, depth + 1)
+            }
+            i = i + 1
+        }
+        return
+    }
+    if bcExpressionIsPlaceKind(value) and value.operands.length() > 0 {
+        cwAsyncCaptureSources(w, holder, value.operands[0], chain, depth + 1)
+    }
+}
+
 // Declare a local binding with its derivation from the initialiser.
 fun cwBind(w: ConventionWalk, statement: StatementNode,
     initializer: ParserExpressionNode) r: Void {
@@ -1304,6 +1371,8 @@ fun cwBind(w: ConventionWalk, statement: StatementNode,
         }
     }
     if name == "" or name == "_" { return }
+    // Resolve initializer roots before a same-name declaration shadows them.
+    cwAsyncCaptureSources(w, bc.bNames.length(), initializer, "", 0)
     let binding = bcDeclare(bc, name, 2, statement.kind == "Var", typeName,
         bc.liveness.declaredAt(bc.currentOrdinal), bcFlagInitialised(), "local")
     let token = bc.bTokens[binding]
@@ -1371,6 +1440,28 @@ fun cwBlock(w: ConventionWalk, block: BlockNode) r: Void {
 // live local. Copy resources acquire a count without moving the caller.
 fun cwSuspendCaptures(w: ConventionWalk) r: Void {
     let bc = w.bc
+    var loan = 0
+    while loan < bc.lPaths.length() {
+        if bc.lKind[loan] == 8 {
+            let holder = bc.lHolder[loan]
+            if holder >= 0 and holder < bc.bLive.length() {
+                let id = bc.bLive[holder]
+                if id >= 0 and (bc.liveness.isLiveAfterHead(bc.currentOrdinal, id) or
+                    bc.liveness.headUseCount(bc.currentOrdinal, id) > 0) {
+                    let row = bc.lPaths[loan]
+                    let separator = row.indexOf("\t", 0)
+                    if separator >= 0 {
+                        let slot = conventionParseInt(row.substring(separator + 1, row.length()))
+                        w.out.push("A\t" + w.functionCanonical + "\t" +
+                            w.slotIndices[slot].toString() + "\t" +
+                            row.substring(0, separator) + "\t" +
+                            cwAt(w, "borrowed call result retained across async_yield"))
+                    }
+                }
+            }
+        }
+        loan = loan + 1
+    }
     var i = 0
     while i < w.dTokens.length() {
         let binding = bcPlaceBinding(bc, w.dTokens[i])
@@ -2521,6 +2612,48 @@ fun solveGlobalEffects(records: Array<String>) r: Void {
 // slot rises at most twice, so the worklist runs in O(slots + edges) and
 // the result does not depend on the order of the summaries.
 fun solveConventions(summaries: Array<String>) r: Void {
+    let captures = Array<String>()
+    var current = summaries
+    var copied = false
+    while true {
+        while captures.length() > 0 { captures.pop() }
+        solveConventionsOnce(current, captures)
+        var seeds = ""
+        var i = 0
+        while i < captures.length() {
+            let fields = conventionRecordFields(captures[i])
+            if fields.length() >= 5 and conventionTableWord(fields[1],
+                conventionParseInt(fields[2])) != "own" {
+                let calls = conventionRecordRoots(fields[3])
+                var allBorrow = true
+                var c = 0
+                while c < calls.length() {
+                    let word = conventionTableWord(calls[c], -2)
+                    if word != "borrow" and word != "ref" { allBorrow = false }
+                    c = c + 1
+                }
+                if allBorrow {
+                    seeds = seeds + "S\t" + fields[1] + "\t" + fields[2] +
+                        "\t2\t" + fields[4] + "\t0\n"
+                }
+            }
+            i = i + 1
+        }
+        if seeds == "" { return }
+        if not copied {
+            current = Array<String>()
+            i = 0
+            while i < summaries.length() { current.push(summaries[i]); i = i + 1 }
+            copied = true
+        }
+        // Demands only rise, so each retry owns at least one more source
+        // slot. Re-solving also retracts borrowed-result proofs invalidated
+        // by that demand; no stale root metadata survives the retry.
+        current.push(seeds)
+    }
+}
+
+fun solveConventionsOnce(summaries: Array<String>, captures: Array<String>) r: Void {
     conventionTableClear()
     let solve = ConventionSolve.new()
     let resultFunctions = Array<String>()
@@ -2560,6 +2693,8 @@ fun solveConventions(summaries: Array<String>) r: Void {
                             solve.demands[index] = demand
                             solve.reasons[index] = fields[4]
                         }
+                    } else if tag == "A" {
+                        captures.push(record)
                     } else if tag == "E" {
                         edgeRecords.push(record)
                     } else if tag == "R" and fields.length() >= 4 {
