@@ -5,10 +5,8 @@
 
 import str.string.{StringBuilder, destroyStringBuilder}
 import io.file.{FsFile}
-import core.error.{SeenError, AsciiString}
-import core.option.{Option}
+import core.error.{SeenError}
 import core.unit.{Unit}
-import collections.vec.{Vec}
 import core.result.{Result, Ok, Err}
 
 @safe
@@ -188,16 +186,22 @@ class Sha256 {
         }
         let digest = seen_string_builder_flatten_owned(builder.parts, 64)
         destroyStringBuilder(builder); digits.free()
-        this.state.free()
-        this.block.free()
         return Ok<String, Sha256Error>(digest)
     }
 }
 
+// Finalization keeps the state valid (and finalized) until its owner releases
+// both work arrays and the container. This protocol also works without glue.
+fun releaseSha256(state: Sha256) r: Void {
+    state.state.free()
+    state.block.free()
+    state.free()
+}
+
 fun releaseSha256DigestResult(result: Result<String, Sha256Error>) r: Void {
     if result.isErr() { abort("releaseSha256DigestResult requires a digest") }
-    seen_string_release_owned(result.unwrap())
-    result.releaseContainer()
+    let digest = result.intoOk()
+    unsafe { seen_string_release_owned(digest) }
 }
 
 // Keep arithmetic in a bootstrap-native word and reduce explicitly modulo
@@ -250,29 +254,25 @@ fun sha256(text: String) r: Result<String, Sha256Error> {
     let state = Sha256.new()
     let updated = state.updateString(text)
     if updated.isErr() {
-        let error = updated.unwrapErr()
-        updated.releaseContainer()
-        state.state.free()
-        state.block.free()
-        state.free()
+        let error = updated.intoErr()
+        releaseSha256(state)
         return Err<String, Sha256Error>(error)
     }
     updated.releaseContainer()
     let digest = state.finalizeHex()
-    state.free()
+    releaseSha256(state)
     return digest
 }
 
 // FsFile errors are created by fileFailure with an owned code and empty causes.
 // Their other strings refer to static literals and must not be released.
 fun releaseSha256FileError(error: SeenError) r: Void {
-    seen_string_release_owned(error.code.value)
-    let code: AsciiString = error.code
-    let subsystem: AsciiString = error.subsystem
-    let operation: AsciiString = error.operation
-    let causes: Vec<SeenError> = error.causes
-    let nativeCode: Option<Int64> = error.nativeCode
-    code.free(); subsystem.free(); operation.free(); causes.free(); nativeCode.free()
+    unsafe { seen_string_release_owned(error.code.value) }
+    error.code.free()
+    error.subsystem.free()
+    error.operation.free()
+    error.causes.free()
+    error.nativeCode.free()
     error.free()
 }
 
@@ -284,80 +284,68 @@ fun sha256File(path: String, chunkBytes: Int = 1048576)
     }
     let opened = FsFile.open(path)
     if opened.isErr() {
-        releaseSha256FileError(opened.unwrapErr())
-        opened.releaseContainer()
+        releaseSha256FileError(opened.intoErr())
         return Err<String, Sha256Error>(sha256Error("sha256.open",
             "failed to open digest input"))
     }
-    let file = opened.unwrap()
-    opened.releaseContainer()
+    let file = opened.intoOk()
     let state = Sha256.new()
     var failed = false
     let measuredSize = file.size()
     if measuredSize.isErr() {
-        releaseSha256FileError(measuredSize.unwrapErr())
-        measuredSize.releaseContainer()
+        releaseSha256FileError(measuredSize.intoErr())
         let closedAfterSizeFailure = file.closeFile()
         if closedAfterSizeFailure.isErr() {
-            releaseSha256FileError(closedAfterSizeFailure.unwrapErr())
+            releaseSha256FileError(closedAfterSizeFailure.intoErr())
         } else {
-            let closedUnit: Unit = closedAfterSizeFailure.unwrap(); closedUnit.free()
+            let closedUnit: Unit = closedAfterSizeFailure.intoOk(); closedUnit.free()
         }
-        closedAfterSizeFailure.releaseContainer()
         file.free()
-        state.state.free()
-        state.block.free()
-        state.free()
+        releaseSha256(state)
         return Err<String, Sha256Error>(sha256Error("sha256.size",
             "failed to determine digest input size"))
     }
-    var remaining = measuredSize.unwrap()
-    measuredSize.releaseContainer()
+    var remaining = measuredSize.intoOk()
     while remaining > 0 and not failed {
         var wanted = chunkBytes
         if remaining < wanted { wanted = remaining }
         let chunk = file.read_bytes(wanted)
         if chunk.isErr() {
-            releaseSha256FileError(chunk.unwrapErr())
-            chunk.releaseContainer()
+            releaseSha256FileError(chunk.intoErr())
             failed = true
         } else {
-            let chunkBytesValue = chunk.unwrap()
+            let chunkBytesValue = chunk.intoOk()
             if chunkBytesValue.length() != wanted {
                 chunkBytesValue.free()
-                chunk.releaseContainer()
                 failed = true
             } else {
                 let updated = state.updateBytes(chunkBytesValue)
                 chunkBytesValue.free()
-                chunk.releaseContainer()
                 if updated.isErr() {
-                    let updateError: Sha256Error = updated.unwrapErr(); updateError.free()
+                    let updateError: Sha256Error = updated.intoErr(); updateError.free()
                     failed = true
+                } else {
+                    updated.releaseContainer()
                 }
-                updated.releaseContainer()
             }
         }
         remaining = remaining - wanted
     }
     let closed = file.closeFile()
-    if closed.isErr() {
-        releaseSha256FileError(closed.unwrapErr())
-    } else {
-        let closedUnit: Unit = closed.unwrap(); closedUnit.free()
-    }
     let closeFailed = closed.isErr()
-    closed.releaseContainer()
+    if closeFailed {
+        releaseSha256FileError(closed.intoErr())
+    } else {
+        let closedUnit: Unit = closed.intoOk(); closedUnit.free()
+    }
     file.free()
     if failed or closeFailed {
-        state.state.free()
-        state.block.free()
-        state.free()
+        releaseSha256(state)
         return Err<String, Sha256Error>(sha256Error("sha256.read",
             "failed while streaming digest input"))
     }
     let digest = state.finalizeHex()
-    state.free()
+    releaseSha256(state)
     return digest
 }
 

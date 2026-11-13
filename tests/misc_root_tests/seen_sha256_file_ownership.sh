@@ -27,13 +27,13 @@ fi
 compile_and_run() {
     local profile=$1
     shift
-    local binary="$WORK/bin/$profile"
-    local compile_log="$WORK/logs/$profile.compile.log"
-    local run_log="$WORK/logs/$profile.run.log"
+    local binary="$WORK/bin/$closure-$profile"
+    local compile_log="$WORK/logs/$closure-$profile.compile.log"
+    local run_log="$WORK/logs/$closure-$profile.run.log"
     local status=0
 
     timeout --foreground --kill-after=10s 900s \
-        bash "$ATTESTED_SEEN" "$COMPILER" compile "$SOURCE" "$binary" \
+        env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$COMPILER" compile "$SOURCE" "$binary" \
             --no-cache --jobs 1 --opt-jobs 1 "$@" \
             >"$compile_log" 2>&1 || status=$?
     if [ "$status" -ne 0 ]; then
@@ -52,17 +52,24 @@ compile_and_run() {
                 "$binary" "$INPUT" "$WORK/missing-file" \
                 >"$run_log" 2>&1 || status=$?
     fi
-    if [ "$status" -ne 0 ] || \
-        grep -Eiq 'ERROR: (AddressSanitizer|LeakSanitizer)|SUMMARY: (AddressSanitizer|UndefinedBehaviorSanitizer)|runtime error:' "$run_log"; then
+    if [ "$status" -ne 0 ]; then
+        tail -c 32768 -- "$run_log" >&2 || true
+        return "$status"
+    fi
+    if grep -Eiq 'ERROR: (AddressSanitizer|LeakSanitizer)|SUMMARY: (AddressSanitizer|UndefinedBehaviorSanitizer)|runtime error:' "$run_log"; then
         tail -c 32768 -- "$run_log" >&2 || true
         return 1
     fi
     grep -Fxq 'PASS: FEL-2378 SHA-256 file allocator baseline' "$run_log"
 }
 
-compile_and_run fast --fast
-compile_and_run release --release --lto=thin --target-cpu=x86-64
-compile_and_run undefined --fast --sanitize undefined
-compile_and_run address --fast --sanitize address
+for closure in mixed strict; do
+    unset SEEN_INTERNAL_MIGRATION_CHECK
+    if [ "$closure" = strict ]; then export SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src; fi
+    compile_and_run fast --fast
+    compile_and_run release --release --lto=thin --target-cpu=x86-64
+    compile_and_run undefined --fast --sanitize undefined
+    compile_and_run address --fast --sanitize address
+done
 
-echo 'PASS: FEL-2378 fast, release/ThinLTO, UBSan, and ASan ownership'
+echo 'PASS: FEL-2378 mixed and strict four-profile ownership'

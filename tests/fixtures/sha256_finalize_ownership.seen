@@ -1,4 +1,4 @@
-import crypto.sha256.{Sha256, sha256, releaseSha256DigestResult, parseSha256Digest, sha256DigestEqual}
+import crypto.sha256.{Sha256, sha256, releaseSha256, releaseSha256DigestResult, parseSha256Digest, sha256DigestEqual}
 import memory.allocation.{memoryStats}
 
 fun digestOnce() r: Void {
@@ -15,8 +15,18 @@ fun digestOnce() r: Void {
         "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd" {
         abort("SHA-256 digest changed")
     }
+    let repeated = state.finalizeHex()
+    if not repeated.isErr() { abort("repeated SHA-256 finalization was accepted") }
+    let repeatedError = repeated.intoErr()
+    if repeatedError.code != "sha256.finalized" { abort("repeat-finalize diagnostic changed") }
+    repeatedError.free()
+    let lateUpdate = state.updateString("late")
+    if not lateUpdate.isErr() { abort("update after SHA-256 finalization was accepted") }
+    let updateError = lateUpdate.intoErr()
+    if updateError.code != "sha256.finalized" { abort("finalized-update diagnostic changed") }
+    updateError.free()
     releaseSha256DigestResult(digest)
-    state.free()
+    releaseSha256(state)
 }
 
 fun oneShotOnce() r: Void {
@@ -46,7 +56,7 @@ fun byteDigest(count: Int, chunkSize: Int, expected: String) r: Void {
     }
     bytes.free(); let digest = state.finalizeHex()
     if digest.isErr() or digest.unwrap() != expected { abort("SHA-256 byte vector changed") }
-    releaseSha256DigestResult(digest); state.free()
+    releaseSha256DigestResult(digest); releaseSha256(state)
 }
 fun digestRepresentations() r: Void {
     let state = Sha256.new()
@@ -55,12 +65,11 @@ fun digestRepresentations() r: Void {
         state.rotateRight(2147483649 as UInt32, 32 as UInt32) != (2147483649 as UInt32) {
         abort("SHA-256 word rotation changed")
     }
-    state.state.free(); state.block.free(); state.free()
+    releaseSha256(state)
     let first = parseSha256Digest("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
     let second = parseSha256Digest("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
     if first.isErr() or second.isErr() { abort("SHA-256 canonical digest parse failed") }
-    let left = first.unwrap(); let right = second.unwrap()
-    first.releaseContainer(); second.releaseContainer()
+    let left = first.intoOk(); let right = second.intoOk()
     if not sha256DigestEqual(left, right) { abort("equal SHA-256 bytes differ") }
     var index = 0
     while index < 32 {

@@ -16,30 +16,20 @@ ATTESTED_SEEN="${SEEN_ATTESTED_COMPILER_RUNNER:?}"
 SOURCE="$ROOT_DIR/tests/fixtures/sha256_finalize_ownership.seen"
 WORK="$(mktemp -d "$SEEN_ARTIFACT_ROOT/sha256-ownership.XXXXXX")"
 
-for profile in fast release; do
-    args=(compile "$SOURCE" "$WORK/$profile" --no-cache --jobs 1 --opt-jobs 1)
-    if [ "$profile" = fast ]; then
-        args+=(--fast)
-    else
-        args+=(--release --lto=thin --target-cpu=x86-64)
-    fi
-    if ! timeout --foreground --kill-after=10s 900s \
-        bash "$ATTESTED_SEEN" "$COMPILER" "${args[@]}" \
-        >"$WORK/$profile.compile.log" 2>&1; then
-        tail -c 32768 "$WORK/$profile.compile.log" >&2
-        echo "FAIL: $profile SHA-256 ownership compilation" >&2
-        exit 1
-    fi
-    if ! timeout --foreground --kill-after=5s 60s \
-        "$WORK/$profile" >"$WORK/$profile.run.log" 2>&1; then
-        tail -c 32768 "$WORK/$profile.run.log" >&2
-        echo "FAIL: $profile SHA-256 allocator baseline" >&2
-        exit 1
-    fi
-    grep -Fxq 'PASS: SHA-256 allocator baseline' "$WORK/$profile.run.log" || {
-        echo "FAIL: $profile SHA-256 ownership result is missing" >&2
-        exit 1
-    }
+TMP_DIR="$WORK"
+FIXTURE_ARTIFACT_PREFIX=sha256-ownership
+run_compiler() { env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
+source "$ROOT_DIR/scripts/compiled_fixture_support.sh"
+for closure in mixed strict; do
+    unset SEEN_INTERNAL_MIGRATION_CHECK
+    if [ "$closure" = strict ]; then export SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src; fi
+    for profile in fast release undefined address; do
+        compile_case "$profile" "finalize-$closure" "$SOURCE"
+        grep -Fxq 'PASS: SHA-256 allocator baseline' "$TMP_DIR/finalize-$closure-$profile.log" || {
+            echo "FAIL: $closure $profile SHA-256 ownership result is missing" >&2
+            exit 1
+        }
+    done
 done
 
-echo 'PASS: fast and release/ThinLTO SHA-256 ownership'
+echo 'PASS: mixed and strict four-profile SHA-256 ownership'
