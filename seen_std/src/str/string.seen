@@ -15,6 +15,9 @@ import memory.allocation.{AllocError, ensureAllocationBudget}
 @safe
 extern "C" fun seen_string_builder_flatten(parts: Array<UInt8>, totalLength: Int) r: String
 extern "C" fun seen_arr_free(parts: Array<String>) r: Void
+// Real foreign ownership contract: consumes the complete mutable builder,
+// including its buffer, using the source i64 class-handle ABI.
+extern "C" fun seen_sb_free_owned(own builder: StringBuilder) r: Void
 // Not @safe: the result aliases the builder's buffer and dangles after the
 // builder grows, shrinks, clears or is freed (FEL-3116).
 extern "C" fun seen_sb_view(bytes: Array<UInt8>) r: String
@@ -56,7 +59,8 @@ extern "C" fun seen_string_last_index_of_fast(text: String, needle: String) r: I
 //
 // `parts` is the buffer itself and `totalLength` its length in bytes. Change
 // the contents through the methods; the fields are public so that a builder
-// can be released with `builder.parts.free(); builder.free()`.
+// can be released with destroyStringBuilder(builder) in every compilation
+// closure, or with builder.free() when automatic lifecycle glue is active.
 class StringBuilder {
     var parts: Array<UInt8>
     var totalLength: Int
@@ -223,6 +227,12 @@ class StringBuilder {
         }
         return merged
     }
+}
+
+// Explicit complete destruction is available during the bootstrap transition
+// too. The foreign call consumes the owner, so automatic glue never repeats it.
+fun destroyStringBuilder(builder: StringBuilder) r: Void {
+    unsafe { seen_sb_free_owned(builder) }
 }
 
 fun split(text: String, delimiter: String) r: Array<String> {

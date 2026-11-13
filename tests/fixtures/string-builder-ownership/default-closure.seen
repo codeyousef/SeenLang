@@ -1,0 +1,33 @@
+import str.string.{StringBuilder, destroyStringBuilder}
+extern "C" fun seen_memory_used_bytes() r: Int
+extern "C" fun seen_string_release_owned(own text: String) r: Void
+class BuilderParent { let builder: StringBuilder }
+fun usedBytes() r: Int { unsafe { return seen_memory_used_bytes() } }
+fun round(seed: Int) r: Void {
+    let builder = StringBuilder.new()
+    builder.append("dynamic-")
+    builder.appendInt(seed)
+    let text = builder.toString()
+    let expectedLength = if seed == 100 { 11 } else { 10 }
+    if text.length() != expectedLength or text.byteAt(text.length() - 1) != 48 + seed % 10 {
+        abort("builder snapshot contents")
+    }
+    destroyStringBuilder(builder)
+    // This is a distinct owning String snapshot, valid after buffer cleanup.
+    if not text.startsWith("dynamic-") { abort("builder snapshot lifetime") }
+    unsafe { seen_string_release_owned(text) }
+    let parent = BuilderParent{builder: StringBuilder.new()}
+    parent.builder.appendInt(seed)
+    destroyStringBuilder(parent.builder)
+    parent.free()
+}
+fun main() r: Int {
+    round(100)
+    let baseline = usedBytes()
+    var index = 10
+    while index < 60 { round(index); index = index + 1 }
+    if usedBytes() != baseline { abort("explicit whole builder cleanup baseline") }
+    println("PASS: complete StringBuilder teardown works in mixed and strict closures")
+    return 0
+}
+main()

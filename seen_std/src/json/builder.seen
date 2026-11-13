@@ -5,7 +5,7 @@ Builds JSON strings from JsonValue objects or incrementally
 
 import json.value.{JsonValue}
 import json.float_format.{formatJsonFloat}
-import str.string.{StringBuilder}
+import str.string.{StringBuilder, destroyStringBuilder}
 
 @safe
 extern "C" fun seen_string_builder_flatten_owned(parts: Array<UInt8>,
@@ -53,8 +53,7 @@ fun jsonDiscardOwned(builder: StringBuilder,
     partOwnership: Array<Bool>) r: Void {
     jsonReleaseOwnedParts(builder, partOwnership)
     partOwnership.free()
-    builder.parts.free()
-    builder.free()
+    destroyStringBuilder(builder)
 }
 
 fun jsonFinishOwned(builder: StringBuilder,
@@ -319,11 +318,9 @@ fun JsonBuilder_new() r: JsonBuilder {
 fun destroyJsonBuilder(builder: JsonBuilder) r: Void {
     jsonReleaseOwnedParts(builder.buffer, builder.partOwnership)
     builder.partOwnership.free()
-    // Destroy through the actual owning root. Keep the explicit parts
-    // release for bootstrap compilers whose native free releases only the
-    // builder header. D5 empties the parts field before full native cleanup.
-    builder.buffer.parts.free()
-    builder.buffer.free()
+    // Consume through the actual owning root. The native bridge releases
+    // both buffer and header in mixed and strict compilation closures.
+    destroyStringBuilder(builder.buffer)
     builder.free()
 }
 

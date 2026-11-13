@@ -354,7 +354,8 @@ static void test_builder_owner_lifetime(void) {
                 StringBuilder_append(sb, str("!"));
                 CHECK(str_is(seen_sb_view(sb->parts), "dynamic legacy part!"));
             }
-            seen_sb_free(sb);
+            if (round & 2) seen_sb_free_owned((int64_t)(intptr_t)sb);
+            else seen_sb_free(sb);
             CHECK(str_is(original, "dynamic legacy part"));
             seen_string_release_owned(original);
             sb = (StringBuilder*)StringBuilder_new();

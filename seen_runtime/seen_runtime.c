@@ -6799,6 +6799,10 @@ void seen_sb_free(void* handle) {
     seen_sb_free_body((int64_t)(intptr_t)handle);
 }
 
+void seen_sb_free_owned(int64_t handle) {
+    seen_sb_free((void*)(intptr_t)handle);
+}
+
 // Allocate a StringBuilder on the heap and return pointer
 void* StringBuilder_new(void) {
     return seen_sb_new(0);

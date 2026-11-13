@@ -246,3 +246,19 @@ case "$none_status" in
     124|125|126|127|137|143) exit "$none_status" ;;
 esac
 rg -q 'Option_unwrap: called on (null|None)' "$TMP_DIR/option-extraction-none-fast.log"
+
+# One explicit whole-owner protocol must work before and after stdlib migration.
+source="$ROOT_DIR/tests/fixtures/string-builder-ownership/default-closure.seen"
+unset SEEN_INTERNAL_MIGRATION_CHECK
+for profile in fast release undefined address; do
+    compile_case "$profile" explicit-string-builder-mixed "$source"
+    grep -Fxq 'PASS: complete StringBuilder teardown works in mixed and strict closures' "$TMP_DIR/explicit-string-builder-mixed-$profile.log"
+    SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_case "$profile" explicit-string-builder-strict "$source"
+    grep -Fxq 'PASS: complete StringBuilder teardown works in mixed and strict closures' "$TMP_DIR/explicit-string-builder-strict-$profile.log"
+done
+source="$ROOT_DIR/tests/fixtures/string-builder-ownership/invalid/native_reuse.seen"
+if SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_DIR/native-string-builder-reuse.log" 2>&1; then
+    echo 'FAIL: StringBuilder reuse after native destruction was accepted' >&2
+    exit 1
+fi
+rg -q -F E_OWNERSHIP_USE_AFTER_MOVE "$TMP_DIR/native-string-builder-reuse.log"

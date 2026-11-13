@@ -711,6 +711,9 @@ void* StringBuilder_new(void);
 // region exit, preserving aliases; NULL and an already-detached parts field
 // need no storage cleanup. The public 16-byte header shape is unchanged.
 void seen_sb_free(void* sb);
+// Source foreign calls use the established i64 class-handle ABI; generated
+// glue uses the pointer entry above. Keep the two LLVM declarations distinct.
+void seen_sb_free_owned(int64_t sb);
 void* StringBuilder_new_with_capacity(int64_t cap);
 int64_t StringBuilder_append(void* sb, SeenString text);
 SeenString StringBuilder_toString(void* sb);
