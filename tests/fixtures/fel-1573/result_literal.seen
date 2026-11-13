@@ -2,11 +2,44 @@ import core.result.{Result, Ok}
 import inference.scalars.{BFloat16}
 import result_literal_support.{validateCrossModuleBits}
 
+// High unsigned bits and negative signed values distinguish zext from sext.
+// Float32 fields share the same terminal storage/expression boundary.
+type Counter16 = UInt16
+@repr(C)
+@trivially_copyable
+class ScalarFields {
+    var u8: UInt8
+    var u16: Counter16
+    var u32: UInt32
+    var s8: Int8
+    var s16: Int16
+    var s32: Int32
+    var fraction: Float32
+    var enabled: Bool
+}
+fun scalarFieldChecks() r: Int {
+    let fields = ScalarFields{u8: 255 as UInt8, u16: 65535 as Counter16,
+        u32: 4294967295 as UInt32, s8: -7 as Int8, s16: -301 as Int16,
+        s32: -70001 as Int32, fraction: 1.5 as Float32, enabled: true}
+    if fields.u8 != (255 as UInt8) { return 11 }
+    if fields.u16 != (65535 as UInt16) { return 12 }
+    if fields.u32 != (4294967295 as UInt32) { return 13 }
+    if fields.s8 != (-7 as Int8) { return 14 }
+    if fields.s16 != (-301 as Int16) { return 15 }
+    if fields.s32 != (-70001 as Int32) { return 16 }
+    if fields.s8 >= (0 as Int8) { return 17 }
+    if fields.fraction != (1.5 as Float32) { return 18 }
+    if not fields.enabled { return 19 }
+    return 0
+}
+
 fun sameModuleBits() r: Result<BFloat16, Int> {
     return Ok<BFloat16, Int>(BFloat16{ bits: 17 as UInt16 })
 }
 
 fun main() r: Int {
+    let scalarStatus = scalarFieldChecks()
+    if scalarStatus != 0 { return scalarStatus }
     let local = sameModuleBits()
     if local.isErr() { return 1 }
     if local.unwrap().bits != (17 as UInt16) { return 2 }
