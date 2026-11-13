@@ -8325,20 +8325,36 @@ fun prepareGenericAggregateClasses(inputFile: String,
             if not materializeGenericFunctionItemsForModule(lexicalSemanticModuleIdentity(path), language) { return false }
             appendGenericFunctionItemsImpl(frontend.program,
                 lexicalSemanticModuleIdentity(path))
-            var itemIndex = 0
-            while itemIndex < frontend.program.items.length() {
-                let item = frontend.program.items[itemIndex]
-                if item.itemType == "Class" and
-                    not item.classNode.hasDecorator("type_alias") and
-                    not item.classNode.hasDecorator("trait") {
-                    classes.push(snapshotGenericAggregateLayoutImpl(
-                        lexicalSemanticModuleIdentity(path) + "::" + item.classNode.name,
-                        item.classNode))
-                }
-                itemIndex = itemIndex + 1
-            }
         }
+        var itemIndex = 0
+        while itemIndex < frontend.program.items.length() {
+            let item = frontend.program.items[itemIndex]
+            if item.itemType == "Class" and
+                not item.classNode.hasDecorator("type_alias") and
+                not item.classNode.hasDecorator("trait") {
+                classes.push(snapshotGenericAggregateLayoutImpl(
+                    lexicalSemanticModuleIdentity(path) + "::" + item.classNode.name,
+                    item.classNode))
+            }
+            itemIndex = itemIndex + 1
+        }
+        i = i + 1
+    }
+    // Discovery is root-first, while inherited and inline field layouts need
+    // their dependencies first. Retain only fields-only snapshots, install the
+    // complete declaration graph, and finish those layouts before registering
+    // any module's full methods/signatures. A child cannot observe an imported
+    // parent's provisional layout without its inheritance descriptor.
+    installModuleFreeFunctionBindingsImpl(genericAggregateRegistryImpl())
+    registerGenericAggregateLayoutsImpl(classes)
+    i = 0
+    while i < modulePaths.length() {
+        let path = modulePaths[i]
+        let frontend = parseModuleDeclarations(path, language)
+        if not frontend.success { printFrontendDiagnostics(frontend); return false }
+        prepareGenericAggregateModuleForLowering(frontend.program, path, language)
         prepareCompilerModuleFunctionIdentity(inputFile, path)
+        installModuleFreeFunctionBindingsImpl(genericAggregateRegistryImpl())
         generator.registerDeclarations(frontend.program)
         i = i + 1
     }

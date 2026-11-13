@@ -1,6 +1,6 @@
 import bootstrap.frontend.{run_frontend_declarations}
 import codegen.ir_codegen_bootstrap_state.{initBootstrapFragileGlobalArrays}
-import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalStructLayoutsImpl, getGlobalStructFieldNamesImpl}
+import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalStructLayoutsImpl, getGlobalStructFieldNamesImpl, getGlobalStructSizesImpl}
 import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, registerGenericAggregateDeclarationImpl, genericAggregateRegistryImpl}
 import codegen.ir_generic_aggregate_layout.{GenericAggregateLayoutDefinition, snapshotGenericAggregateLayoutImpl, registerGenericAggregateLayoutsImpl}
 import codegen.ir_struct_layout_state.{registerStructLayoutState}
@@ -9,6 +9,44 @@ import codegen.ir_field_layout.{resolveFieldAccessLayoutImpl}
 
 fun requireLayoutIdentity(ok: Bool) r: Void {
     if not ok { abort("graph layout refresh changed declaration identity") }
+}
+
+fun importedParentLayoutOrder() r: Void {
+    initBootstrapFragileGlobalArrays()
+    resetModuleFunctionIdentitiesImpl()
+    resetGenericAggregateSpecializationImpl()
+    let child = run_frontend_declarations(
+        "import base.{Parent}; class Child extends Parent { var extra: Int }",
+        "graph/child.seen", "en")
+    let base = run_frontend_declarations("class Parent { var inherited: Int }",
+        "graph/base.seen", "en")
+    requireLayoutIdentity(child.success and base.success)
+    let registry = genericAggregateRegistryImpl()
+    registry.registerResolvedImportModule("graph.child", "base", "graph.base")
+    registerGenericAggregateDeclarationImpl(child.program,
+        "graph.child", "graph/child.seen")
+    registerGenericAggregateDeclarationImpl(base.program,
+        "graph.base", "graph/base.seen")
+    let layouts = Array<GenericAggregateLayoutDefinition>()
+    // Discovery puts the importing module first. The parent is resolved from
+    // Child's exact import binding, even while the ambient module is unrelated.
+    layouts.push(snapshotGenericAggregateLayoutImpl("graph.child::Child",
+        child.program.items[1].classNode))
+    layouts.push(snapshotGenericAggregateLayoutImpl("graph.base::Parent",
+        base.program.items[0].classNode))
+    prepareModuleFunctionIdentityImpl("graph.tail", "graph/tail.seen")
+    installModuleFreeFunctionBindingsImpl(registry)
+    registerGenericAggregateLayoutsImpl(layouts)
+    let names = getGlobalStructNamesImpl()
+    let parentRow = modulePhysicalClassRowImpl("graph.base::Parent", names)
+    let childRow = modulePhysicalClassRowImpl("graph.child::Child", names)
+    requireLayoutIdentity(parentRow >= 0 and childRow >= 0)
+    requireLayoutIdentity(getGlobalStructFieldNamesImpl()[parentRow] ==
+        "@inheritance_descriptor,inherited")
+    requireLayoutIdentity(getGlobalStructFieldNamesImpl()[childRow] ==
+        "@inheritance_descriptor,inherited,extra")
+    requireLayoutIdentity(getGlobalStructSizesImpl()[parentRow] == 16 and
+        getGlobalStructSizesImpl()[childRow] == 24)
 }
 
 fun main() r: Int {
@@ -41,6 +79,7 @@ fun main() r: Int {
     let field = resolveFieldAccessLayoutImpl("graph.allocation::BudgetError",
         "message", names, getGlobalStructLayoutsImpl(), getGlobalStructFieldNamesImpl())
     requireLayoutIdentity(field.contains("%SeenString") and field.endsWith("|1"))
+    importedParentLayoutOrder()
     println("PASS: graph layout refresh preserves exact declaration owner")
     return 0
 }

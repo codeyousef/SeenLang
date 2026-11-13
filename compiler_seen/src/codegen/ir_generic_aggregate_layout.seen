@@ -6,7 +6,9 @@ import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_type_mapping.{normalizeDeclaredTypeNodeImpl}
 import codegen.ir_struct_layout_state.{refreshStructFieldLayoutState}
 import codegen.ir_string_collect.{parseArrayElementTypeImpl}
-import codegen.ir_generic_aggregate.{rejectGenericAggregateImpl}
+import codegen.ir_generic_aggregate.{rejectGenericAggregateImpl, genericAggregateRegistryImpl}
+import codegen.ir_module_function_identity.{recordModulePhysicalClassIdentityImpl}
+import typechecker.type_ref.{parseTypeRef}
 
 // A layout dependency survives its declaration parser, so retain values only.
 // Nullable is separate from typeName exactly as in the source TypeNode; this
@@ -69,9 +71,31 @@ fun registerGenericAggregateLayoutAtImpl(classes: Array<GenericAggregateLayoutDe
     // A fresh, fields-only owner is scoped to this DFS frame. No parser AST
     // or whole source file remains live in the dependency table.
     let classNode = materializeGenericAggregateLayoutImpl(classes[index])
+    var parentCanonical = ""
+    if classNode.parentName != "" {
+        let separator = classes[index].canonical.indexOf("::", 0)
+        if separator < 0 {
+            rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] layout snapshot has no declaration owner")
+        }
+        let sourceModule = classes[index].canonical.substring(0, separator)
+        let parent = parseTypeRef(classNode.parentName, 0, 0, "")
+        let registry = genericAggregateRegistryImpl()
+        var declaration = -1
+        if parent.valid and parent.kind == "named" {
+            declaration = registry.findCanonical(parent.base)
+            if declaration < 0 { declaration = registry.lookupIndex(sourceModule, parent.base) }
+        }
+        if declaration < 0 or registry.kinds[declaration] != "Class" {
+            rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] parent layout declaration is unavailable: " + classes[index].canonical)
+        }
+        parentCanonical = registry.canonicalNames[declaration]
+        parent.base = parentCanonical
+        parent.identityBase = ""
+        classNode.parentName = parent.canonical()
+    }
     var fieldIndex = -1
     while fieldIndex < classNode.fields.length() {
-        var dependency = classNode.parentName
+        var dependency = parentCanonical
         if fieldIndex >= 0 {
             if classNode.fields[fieldIndex].name.startsWith("@type_alias:") {
                 fieldIndex = fieldIndex + 1
@@ -98,7 +122,8 @@ fun registerGenericAggregateLayoutAtImpl(classes: Array<GenericAggregateLayoutDe
         if dependency != "" {
             var candidate = 0
             while candidate < classes.length() {
-                if classes[candidate].name == dependency {
+                if (fieldIndex < 0 and classes[candidate].canonical == dependency) or
+                    (fieldIndex >= 0 and classes[candidate].name == dependency) {
                     registerGenericAggregateLayoutAtImpl(classes, states,
                         candidate, depth + 1)
                 }
@@ -114,7 +139,13 @@ fun registerGenericAggregateLayoutAtImpl(classes: Array<GenericAggregateLayoutDe
 fun registerGenericAggregateLayoutsImpl(classes: Array<GenericAggregateLayoutDefinition>) r: Void {
     let states = Array<Int>()
     var i = 0
-    while i < classes.length() { states.push(0); i = i + 1 }
+    while i < classes.length() {
+        // Bind every actual source declaration before dependency traversal:
+        // physical row order is not declaration or inheritance authority.
+        recordModulePhysicalClassIdentityImpl(classes[i].canonical, classes[i].name)
+        states.push(0)
+        i = i + 1
+    }
     i = 0
     while i < classes.length() {
         registerGenericAggregateLayoutAtImpl(classes, states, i, 0)
