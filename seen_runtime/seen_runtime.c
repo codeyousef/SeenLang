@@ -558,9 +558,15 @@ __attribute__((cold, noinline))
 static void seen_pool_free_general(void *ptr, int64_t size) {
     if (__builtin_expect(!ptr, 0)) return;
     if (__builtin_expect(seen_allocation_observer != NULL, 0) &&
-        seen_allocation_observe(4, (uint64_t)(uintptr_t)ptr, NULL, size, 1)) return;
+        seen_allocation_observe(4, (uint64_t)(uintptr_t)ptr, NULL, size, 1)) {
+        if (__builtin_expect(seen_route_external_inline_count_tls != 0, 0))
+            seen_region_inline_forget_allocation(ptr, size);
+        return;
+    }
     PoolSlab *slab = pool_slab_of(ptr);
     if (__builtin_expect(slab == NULL, 0)) {
+        if (__builtin_expect(seen_route_external_inline_count_tls != 0, 0))
+            seen_region_inline_forget_allocation(ptr, size);
         seen_memory_release_bytes(size > 0 ? size : 1);
         free(ptr); return;
     }
@@ -587,6 +593,8 @@ static void seen_pool_free_general(void *ptr, int64_t size) {
         /* Payload drops may release nested owners from this same slab. */
         live = slab->live;
     }
+    if (__builtin_expect(seen_route_external_inline_count_tls != 0, 0))
+        seen_region_inline_forget_allocation(ptr, size);
     pool_live_bytes -= (int64_t)slot;
     *(void **)ptr = slab->free;
     slab->free = ptr;
@@ -627,6 +635,8 @@ static inline void seen_pool_free_body(void *ptr, int64_t size) {
         seen_pool_free_general(ptr, size);
         return;
     }
+    if (__builtin_expect(seen_route_external_inline_count_tls != 0, 0))
+        seen_region_inline_forget_allocation(ptr, size);
     pool_live_bytes -= (int64_t)slot;
     *(void **)ptr = slab->free;
     slab->free = ptr;
@@ -1399,6 +1409,8 @@ static void* seen_array_buffer_try_realloc(SeenArray* arr, int64_t old_bytes,
 void seen_checked_free(void* pointer, int64_t size) {
     if (!pointer) return;
     if (seen_route_owner(pointer)) return;
+    if (__builtin_expect(seen_route_external_inline_count_tls != 0, 0))
+        seen_region_inline_forget_allocation(pointer, size);
     seen_memory_release_reservation(size > 0 ? size : 1);
     free(pointer);
 }
@@ -1537,6 +1549,8 @@ static int seen_container_in_region(const void* container) {
 
 void seen_aligned_buffer_free(void* ptr, int64_t size, int64_t alignment) {
     if (!ptr || seen_route_owner(ptr)) return;
+    if (__builtin_expect(seen_route_external_inline_count_tls != 0, 0))
+        seen_region_inline_forget_allocation(ptr, size);
     seen_memory_release_reservation(seen_aligned_accounted_size(size, alignment));
     seen_aligned_free(ptr);
 }
@@ -1937,6 +1951,8 @@ static char* seen_runtime_alloc_pool_chars(int64_t len, const char* context) {
  * region releases them, and their chunk's charge, when it ends. */
 static void seen_runtime_free_budgeted(void* ptr, int64_t size) {
     if (!ptr || seen_route_owner(ptr)) return;
+    if (__builtin_expect(seen_route_external_inline_count_tls != 0, 0))
+        seen_region_inline_forget_allocation(ptr, size);
     seen_memory_release_reservation(size);
     free(ptr);
 }
@@ -1944,6 +1960,8 @@ static void seen_runtime_free_budgeted(void* ptr, int64_t size) {
 static void seen_runtime_free_aligned_budgeted(void* ptr, int64_t size,
     int64_t alignment) {
     if (!ptr || seen_route_owner(ptr)) return;
+    if (__builtin_expect(seen_route_external_inline_count_tls != 0, 0))
+        seen_region_inline_forget_allocation(ptr, size);
     seen_memory_release_reservation(seen_aligned_accounted_size(size, alignment));
     seen_aligned_free(ptr);
 }

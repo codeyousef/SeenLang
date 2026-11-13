@@ -3455,17 +3455,29 @@ fun emitDropRegionalInlineLive(output: StringBuilder, regBox: Array<Int>,
 
 // Update the actual typed subtree when a complete value leaves or replaces a
 // place. No source expression is evaluated here; callers pass its one already
-// computed address. Heap places are ignored by the runtime authority.
+// computed address. Without an actual owner, new heap places remain outside
+// the regional authority; existing typed associations can still be revived.
 fun emitDropRegionalInlineTree(output: StringBuilder, regBox: Array<Int>,
     address: String, typeName: String, initialized: Bool, depth: Int) r: Void {
+    emitDropRegionalInlineTreeForOwner(output, regBox, "null", address,
+        typeName, initialized, depth)
+}
+
+// The owner is an already validated root handle, not the current allocation
+// region. A heap field below a regional root keeps its validity in that root's
+// region until the actual heap allocation is released.
+fun emitDropRegionalInlineTreeForOwner(output: StringBuilder, regBox: Array<Int>,
+    owner: String, address: String, typeName: String, initialized: Bool,
+    depth: Int) r: Void {
     if depth > 64 { abort("error[E_VALUE_LAYOUT]: regional inline nesting limit") }
     if not dropInlineUserCleanupType(typeName) { return }
     let index = dropClassStorageIndexOfBase(dropGenericBase(typeName))
     if index < 0 { abort("error[E_VALUE_LAYOUT]: unresolved regional inline layout") }
     var value = "0"
     if initialized { value = "1" }
-    output.append("  call void @seen_region_inline_set_live(ptr " + address +
-        ", ptr @\"" + dropCanonicalType(typeName) + ".__drop\", i64 " + value + ")\n")
+    output.append("  call void @seen_region_inline_set_live_for_owner(ptr " + owner +
+        ", ptr " + address + ", ptr @\"" + dropCanonicalType(typeName) +
+        ".__drop\", i64 " + value + ")\n")
     let fields = dropInlinePlaceFieldTypes(typeName)
     let layout = g_dropStructLayouts[index]
     let layoutFields = extractStructFieldTypesImpl(layout)
@@ -3481,8 +3493,8 @@ fun emitDropRegionalInlineTree(output: StringBuilder, regBox: Array<Int>,
             let childAddress = getNextRegFn(regBox)
             output.append("  " + childAddress + " = getelementptr inbounds i8, ptr " +
                 address + ", i64 " + offset.toString() + "\n")
-            emitDropRegionalInlineTree(output, regBox, childAddress, fields[i],
-                initialized, depth + 1)
+            emitDropRegionalInlineTreeForOwner(output, regBox, owner, childAddress,
+                fields[i], initialized, depth + 1)
         }
         i = i + 1
     }

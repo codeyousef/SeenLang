@@ -518,3 +518,32 @@ static. Native String collection slots retain/copy through that same rule.
 The low-level `seen_value_alloc` routed C capability and its regional sentinel
 protocol remain available internally; they do not confer escaping Copy storage
 on generated class instances.
+
+### Regional roots with outside inline fields
+
+A regional owner can contain an outside heap child whose inline Data fields are
+partially destroyed. The field address alone cannot identify the regional owner.
+The compiler follows the validated owned field path from its tracked root slot,
+using authoritative closed field layouts. At each class ancestor it preserves
+the actual regional pointer; it never uses the current allocation target as
+ownership evidence. The nearest real regional ancestor supplies the fallback
+owner to `seen_region_inline_set_live_for_owner`. A field physically owned by a
+region always uses that actual region in preference to the fallback.
+
+The existing region-owned `(address, exact cleanup callback)` validity records
+also hold these outside places. Lookup checks active region records only when
+external records exist. Releasing an outside allocation invalidates its interior
+records before storage can be reused, including checked heap, sized pool,
+aligned inline-storage and retained Link-slot releases. Consumed pool-observer
+releases also end the logical allocation lifetime. Forgotten rows are recycled
+within their owning region; repeated allocate/free cycles use metadata bounded
+by the peak number of concurrently recorded places. The ordinary release path
+has a zero-external-record guard. The exceptional release scans the existing
+active region record buckets, so its cost is linear in those bucket capacities
+and records; no new allocation-address map or per-object flags are introduced.
+
+These are compiler-managed sized release contracts. An unsafe unsized libc
+`free` of a managed class skips its destructor and does not carry the allocation
+extent needed to invalidate interior records; it is not a supported managed
+owner teardown. This protocol does not infer an allocation size from allocator
+padding or reinterpret zeroed Data bytes as an absent value.

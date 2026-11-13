@@ -6,7 +6,7 @@ import codegen.ir_value_coercion.{emitBorrowedNullableHeaderSnapshotCoreImpl}
 import typechecker.ownership_rules.{initializerArmCount, initializerArmAt, initializerArmDiverges}
 import codegen.ir_drop_glue.{dropBindClassDestructorFieldPaths, dropClassDestructorFlagPaths}
 import codegen.ir_drop_glue.{dropBeginScopedClassPlaceOverwrite, dropScopedClassOwnerType, dropBeginScopedClassOverwrite, dropScopedClassInlineType, dropBeginInlineOverwrite, dropFinishInlineOverwrite, dropClaimOwnedHandleTemp}
-import codegen.ir_drop_glue.{dropProjectionStorageDefinitionsFor, emitDropRegionalInlineTree, dropInlineUserCleanupType}
+import codegen.ir_drop_glue.{dropProjectionStorageDefinitionsFor, emitDropRegionalInlineTreeForOwner, emitDropRegionalInlineTree, dropInlineUserCleanupType}
 import typechecker.ownership_rules.{ownershipNullableHeaderTypeFor, ownershipNullableHeaderPayload, ownershipNullableHeaderType, ownershipNativeNullableLookup, ownershipIsNullableConstructor, ownershipTypeIsCopy, functionResultHasBorrowedNullablePayload}
 // ir_autofree_state.seen - local automatic cleanup emission.
 //
@@ -950,12 +950,79 @@ fun dropBeginInlinePlaceOverwriteState(output: StringBuilder, typeName: String,
     return dropBeginInlineOverwrite(output, getFeatureRegBoxImpl(), typeName,
         address, address, "")
 }
+// Follow only the validated owned field path, using its tracked root slot.
+// Preserve the nearest actual regional class ancestor even across outside
+// heap children; stack-inline roots lend no region authority themselves.
+// No source expression or lexical allocation target is evaluated here.
+fun dropRegionalPlaceOwnerState(output: StringBuilder, place: ParserExpressionNode,
+    varNames: Array<String>) r: String {
+    let root = dropFieldPathRoot(place)
+    if root == "" { return "null" }
+    let activeIndex = findActiveVariableIndexWithGlobalStateImpl(varNames, root)
+    let owner = dropFindOwner(root, activeIndex)
+    if owner < 0 { return "null" }
+    var currentType = dropOwnerType(owner)
+    let kind = dropKindOfTypeState(currentType)
+    if kind != 1 and kind != 3 and kind != 9 { return "null" }
+    let regBox = getFeatureRegBoxImpl()
+    var address = dropOwnerReg(owner)
+    var regionalOwner = "null"
+    if kind != 9 {
+        let handle = getNextRegFn(regBox)
+        let pointer = getNextRegFn(regBox)
+        output.append("  " + handle + " = load i64, ptr " + address + "\n")
+        output.append("  " + pointer + " = inttoptr i64 " + handle + " to ptr\n")
+        address = pointer
+        regionalOwner = pointer
+    }
+    let components = Array<String>()
+    if not dropCollectPlaceFieldNamesState(place, components, 0) { return regionalOwner }
+    var i = 0
+    while i < components.length() {
+        let index = dropClassStorageIndexOfBase(dropGenericBase(currentType))
+        let names = getGlobalStructFieldNamesImpl()
+        if index < 0 or index >= names.length() { return regionalOwner }
+        let field = resolveFieldIndexFromNamesImpl(components[i], names[index])
+        let fields = dropInlinePlaceFieldTypes(currentType)
+        if field < 0 or field >= fields.length() { return regionalOwner }
+        let info = dropFieldSlotInfoState(currentType, components[i])
+        if info == "" { return regionalOwner }
+        let bar = info.indexOf("|")
+        let fieldAddress = getNextRegFn(regBox)
+        output.append("  " + fieldAddress + " = getelementptr inbounds i8, ptr " +
+            address + ", i64 " + info.substring(0, bar) + "\n")
+        currentType = fields[field]
+        let childKind = dropKindOfTypeState(currentType)
+        if childKind == 9 {
+            address = fieldAddress
+        } else if childKind == 1 or childKind == 3 {
+            let handle = getNextRegFn(regBox)
+            let pointer = getNextRegFn(regBox)
+            let owns = getNextRegFn(regBox)
+            let regional = getNextRegFn(regBox)
+            let selected = getNextRegFn(regBox)
+            output.append("  " + handle + " = load i64, ptr " + fieldAddress + "\n")
+            output.append("  " + pointer + " = inttoptr i64 " + handle + " to ptr\n")
+            output.append("  " + owns + " = call i64 @seen_region_owns(ptr " + pointer + ")\n")
+            output.append("  " + regional + " = icmp ne i64 " + owns + ", 0\n")
+            output.append("  " + selected + " = select i1 " + regional + ", ptr " +
+                pointer + ", ptr " + regionalOwner + "\n")
+            regionalOwner = selected
+            address = pointer
+        } else { return regionalOwner }
+        i = i + 1
+    }
+    return regionalOwner
+}
+
 fun dropReviveInlinePlaceState(output: StringBuilder, typeName: String,
     address: String, place: ParserExpressionNode, varNames: Array<String>) r: Void {
     if not dropOwnsInlineUserCleanupState(typeName) and
         not dropScopedClassExprPlaceState(typeName, place, varNames) { return }
     dropMarkExprPlaceLiveState(output, place, varNames, true)
-    emitDropRegionalInlineTree(output, getFeatureRegBoxImpl(), address, typeName, true, 0)
+    let owner = dropRegionalPlaceOwnerState(output, place, varNames)
+    emitDropRegionalInlineTreeForOwner(output, getFeatureRegBoxImpl(), owner,
+        address, typeName, true, 0)
 }
 
 // Byte offset and LLVM type ("offset|type") of a field of a class or
@@ -1049,8 +1116,9 @@ fun dropDetachFieldOfReceiverState(ctx: CodegenLoweringContext,
     }
     if dropOwnsInlineDataState(fieldType) and dropInlineUserCleanupType(fieldType) {
         dropEnsureGlueState(fieldType)
-        emitDropRegionalInlineTree(output, getFeatureRegBoxImpl(), address,
-            fieldType, false, 0)
+        let owner = dropRegionalPlaceOwnerState(output, receiver, varNames)
+        emitDropRegionalInlineTreeForOwner(output, getFeatureRegBoxImpl(), owner,
+            address, fieldType, false, 0)
     }
     dropMoveOwnerSlotState(output, dropKindOfTypeState(fieldType), address, fieldType)
 }

@@ -16,6 +16,8 @@ class FrameLeaf extends FrameRoot { var extra: ScopedMark }
 class RegionalBase { var child: Array<Int>; var tag: Int }
 class RegionalLeaf extends RegionalBase { var extra: Array<Int> }
 class CallerBase { var child: FrameChild }
+class RegionalFrameBase { var child: FrameChild }
+class RegionalFrameLeaf extends RegionalFrameBase { var extra: ScopedMark }
 class CallerLeaf extends CallerBase { var extra: ScopedMark; var words: Array<Int> }
 fun arbitraryCallerPath(value: CallerBase) {
     value.child.first.free()
@@ -40,7 +42,34 @@ fun regionalProjection() {
         }
     }
 }
+// The root is regional; its child and inline fields are physically on the
+// outside heap. No stack-scoped validity flag survives this function's region.
+fun regionalOutsidePartial() {
+    let before = markDrops
+    let weight = markWeight
+    let child = FrameChild{first: ScopedMark{number: 0}, second: ScopedMark{number: 47}}
+    region objects {
+        let value = RegionalFrameLeaf{child: child,
+            extra: ScopedMark{number: 53}} as RegionalFrameBase
+        value.child.first.free()
+        if markDrops != before + 1 { abort("outside partial field was not destroyed immediately") }
+    }
+    if markDrops != before + 3 or markWeight != weight + 100 {
+        abort("regional root repeated its outside heap child's dead inline destructor")
+    }
+    let replaced = FrameChild{first: ScopedMark{number: 0}, second: ScopedMark{number: 47}}
+    region replacement {
+        let value = RegionalFrameLeaf{child: replaced,
+            extra: ScopedMark{number: 53}} as RegionalFrameBase
+        value.child.first.free()
+        value.child.first = ScopedMark{number: 59}
+    }
+    if markDrops != before + 7 or markWeight != weight + 259 {
+        abort("replacement failed to revive the outside heap child's regional field")
+    }
+}
 fun round() {
+    regionalOutsidePartial()
     regionalProjection()
     let before = markDrops
     let weight = markWeight

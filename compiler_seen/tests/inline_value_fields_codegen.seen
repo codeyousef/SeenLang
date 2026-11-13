@@ -8,7 +8,7 @@ import codegen.ir_drop_glue.{dropBindClassDestructorFrames, dropClassDestructorU
 import codegen.ir_drop_glue.{dropBindInlineDestructorRows, dropInlineDestructorSymbol, dropAppendInlineOwnerGlue, dropBindOwnedInlineLayouts, emitDropSlotWithRegBox}
 import codegen.ir_stmt_decl.{buildForInPrivateSlotNameImpl, resolveForInPrivateSlotNameImpl}
 import codegen.ir_drop_glue.{dropRegisterDrainPrefix, dropDrainPrefixSlot, emitDropDrainedInlineSlot}
-import codegen.ir_drop_glue.{emitDropRegionalInlineLive, emitDropRegionalInlineTree}
+import codegen.ir_drop_glue.{emitDropRegionalInlineLive, emitDropRegionalInlineTree, emitDropRegionalInlineTreeForOwner}
 import codegen.ir_stmt_decl.{reserveInlinePlaceFlagSlotImpl, findInlinePlaceFlagSlotImpl}
 import codegen.ir_drop_glue.{dropBindInlineUserCleanupLayouts,
     dropInlineUserCleanupType, dropInlineUserCleanupLayoutsPresent}
@@ -674,6 +674,15 @@ fun main() r: Int {
     expectValueFields(regionalRevive.toString().contains("ptr @\"UserMark.__drop\", i64 1") and
         not regionalRevive.toString().contains("i64 0)"),
         "replacement must revive every typed descendant by the same stable key")
+    let outsideRegional = StringBuilder.new()
+    emitDropRegionalInlineTreeForOwner(outsideRegional, regionalRegs,
+        "%actual.root", "%outside.pair", "UserPair", false, 0)
+    let outsideCode = outsideRegional.toString()
+    expectValueFields(outsideCode.contains("@seen_region_inline_set_live_for_owner(ptr %actual.root, ptr %outside.pair, ptr @\"UserPair.__drop\", i64 0)") and
+        outsideCode.contains("@seen_region_inline_set_live_for_owner(ptr %actual.root, ptr %") and
+        outsideCode.contains("ptr @\"UserMark.__drop\", i64 0") and
+        not outsideCode.contains("ptr null"),
+        "outside heap descendants must retain the same actual root owner authority")
     dropBindInlineDestructorRows("UserMark\tUserMark_drop\n")
     expectValueFields(dropInlineDestructorSymbol("UserMark") == "UserMark_drop" and
         dropInlineDestructorSymbol("UserPair") == "",

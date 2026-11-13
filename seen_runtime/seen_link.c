@@ -247,6 +247,7 @@ typedef struct SeenLinkHeap {
 } SeenLinkHeap;
 
 static _Thread_local SeenLinkHeap* seen_link_heap_tls;
+static _Thread_local size_t seen_route_external_inline_count_tls;
 
 // ---------------------------------------------------------------------------
 // Operating-system memory
@@ -665,6 +666,9 @@ void seen_link_free(void* object) {
         }
         seen_link_panic_borrowed(object, 2);
     }
+    if (SEEN_LINK_UNLIKELY(seen_route_external_inline_count_tls != 0))
+        seen_region_inline_forget_allocation(object,
+            (int64_t)(seen_link_class_stride(segment->class_index) - SEEN_LINK_HEADER_BYTES));
     SeenLinkHeap* heap = seen_link_heap();
     generation += 1u;
     header->generation = (uint16_t)generation;
@@ -840,6 +844,7 @@ typedef struct SeenRouteInlinePlace {
     void* address;
     void (*cleanup)(int64_t);
     int64_t live;
+    int external; // address is outside the owning region
 } SeenRouteInlinePlace;
 
 typedef struct SeenRouteRegion {
@@ -863,6 +868,8 @@ typedef struct SeenRouteRegion {
     SeenRouteInlinePlace** inline_place_buckets;
     size_t inline_place_bucket_count;
     size_t inline_place_count;
+    size_t external_inline_count;
+    SeenRouteInlinePlace* inline_place_free;
     SeenRouteChunk first;                  // header of the first chunk
 } SeenRouteRegion;
 
@@ -1175,6 +1182,8 @@ void* seen_region_scope_enter(int64_t initial_bytes, int64_t strategy) {
     region->inline_place_buckets = NULL;
     region->inline_place_bucket_count = 0;
     region->inline_place_count = 0;
+    region->external_inline_count = 0;
+    region->inline_place_free = NULL;
     region->first.older = NULL;
     region->first.bytes = bytes;
     region->first.begin = (char*)region + seen_route_align_up(sizeof(SeenRouteRegion), 16);
@@ -1277,6 +1286,7 @@ void seen_region_scope_exit(void* handle) {
             finalizer->destroy_fields((int64_t)(intptr_t)finalizer->payload);
     }
     seen_route_finalizing_tls = saved_finalizing;
+    seen_route_external_inline_count_tls -= region->external_inline_count;
     // Unlink first so the chunk frees below are ordinary heap frees.
     seen_route_live_tls = region->below;
     seen_route_target_tls = region->saved_target;
@@ -1355,12 +1365,62 @@ static SeenRouteInlinePlace* seen_region_inline_find(SeenRouteRegion* region,
     return NULL;
 }
 
+/* Outside allocations can carry a partially destroyed field owned by a
+ * regional root. Reuse the same typed records, never the lexical allocation
+ * target. Ordinary regional places keep the direct region lookup. */
+static SeenRouteRegion* seen_region_inline_record_owner(void* address,
+    void (*cleanup)(int64_t)) {
+    SeenRouteRegion* region = seen_route_owner(address);
+    if (region || !seen_route_external_inline_count_tls) return region;
+    SeenRouteRegion* found = NULL;
+    for (SeenRouteRegion* candidate = seen_route_all_tls; candidate;
+         candidate = candidate->all_older) {
+        if (!candidate->external_inline_count) continue;
+        if (!seen_region_inline_find(candidate, address, cleanup)) continue;
+        if (found) seen_link_fatal("ambiguous regional inline owner");
+        found = candidate;
+    }
+    return found;
+}
+
 int64_t seen_region_inline_live(void* address, void (*cleanup)(int64_t)) {
     if (!address || !cleanup) seen_link_fatal("invalid regional inline place identity");
-    SeenRouteRegion* region = seen_route_owner(address);
+    SeenRouteRegion* region = seen_region_inline_record_owner(address, cleanup);
     if (!region) return 1;
     SeenRouteInlinePlace* place = seen_region_inline_find(region, address, cleanup);
     return place ? place->live : 1;
+}
+
+/* Called on the logical release of every outside allocation route, including
+ * retained pool/Link slots. Only exceptional external partial-place records
+ * need a range scan; the normal release has a single zero-count guard. Rows
+ * are recycled in their actual owner's region, bounding reuse by peak live
+ * partial places rather than the number of allocation/release cycles. */
+void seen_region_inline_forget_allocation(void* allocation, int64_t bytes) {
+    if (!seen_route_external_inline_count_tls || !allocation) return;
+    uintptr_t begin = (uintptr_t)allocation;
+    uint64_t span = bytes > 0 ? (uint64_t)bytes : 1;
+    for (SeenRouteRegion* region = seen_route_all_tls; region;
+         region = region->all_older) {
+        if (!region->external_inline_count) continue;
+        for (size_t bucket = 0; bucket < region->inline_place_bucket_count; ++bucket) {
+            SeenRouteInlinePlace** cursor = &region->inline_place_buckets[bucket];
+            while (*cursor) {
+                SeenRouteInlinePlace* place = *cursor;
+                uintptr_t address = (uintptr_t)place->address;
+                if (!place->external || address < begin || address - begin >= span) {
+                    cursor = &place->next;
+                    continue;
+                }
+                *cursor = place->next;
+                place->next = region->inline_place_free;
+                region->inline_place_free = place;
+                --region->inline_place_count;
+                --region->external_inline_count;
+                --seen_route_external_inline_count_tls;
+            }
+        }
+    }
 }
 
 /* Immediate ownership transfers destroy remaining values now, while their
@@ -1369,7 +1429,7 @@ int64_t seen_region_inline_live(void* address, void (*cleanup)(int64_t)) {
 int64_t seen_region_inline_begin_cleanup(void* address,
     void (*cleanup)(int64_t)) {
     if (!seen_region_inline_live(address, cleanup)) return 0;
-    SeenRouteRegion* region = seen_route_owner(address);
+    SeenRouteRegion* region = seen_region_inline_record_owner(address, cleanup);
     if (seen_route_immediate_cleanup_depth_tls ||
         (region && region == seen_route_chain_cleanup_tls)) {
         seen_region_inline_set_live(address, cleanup, 0);
@@ -1397,12 +1457,16 @@ void seen_region_drop_now(int64_t payload, void (*cleanup)(int64_t)) {
     --seen_route_immediate_cleanup_depth_tls;
 }
 
-void seen_region_inline_set_live(void* address, void (*cleanup)(int64_t),
-    int64_t live) {
+void seen_region_inline_set_live_for_owner(void* owner, void* address,
+    void (*cleanup)(int64_t), int64_t live) {
     if (!address || !cleanup || (live != 0 && live != 1))
         seen_link_fatal("invalid regional inline place validity");
-    SeenRouteRegion* region = seen_route_owner(address);
+    SeenRouteRegion* region = seen_region_inline_record_owner(address, cleanup);
+    SeenRouteRegion* owner_region = seen_route_owner(owner);
+    if (!region) region = owner_region;
     if (!region) return;
+    if (!seen_route_owner(address) && owner_region && region != owner_region)
+        seen_link_fatal("regional inline owner changed without allocation release");
     SeenRouteInlinePlace* found = seen_region_inline_find(region, address, cleanup);
     if (found) { found->live = live; return; }
     // Fresh/reinitialized storage is valid by default; do not allocate records
@@ -1432,15 +1496,27 @@ void seen_region_inline_set_live(void* address, void (*cleanup)(int64_t),
         region->inline_place_buckets = buckets;
         region->inline_place_bucket_count = capacity;
     }
-    SeenRouteInlinePlace* place = seen_route_alloc(region, sizeof(*place), 8);
+    SeenRouteInlinePlace* place = region->inline_place_free;
+    if (place) region->inline_place_free = place->next;
+    else place = seen_route_alloc(region, sizeof(*place), 8);
     if (!place) seen_link_raw_oom("regional inline place", sizeof(*place));
     size_t bucket = seen_route_cleanup_hash(address, region->inline_place_bucket_count);
     place->address = address;
     place->cleanup = cleanup;
     place->live = live;
+    place->external = seen_route_owner(address) == NULL;
+    if (place->external) {
+        ++region->external_inline_count;
+        ++seen_route_external_inline_count_tls;
+    }
     place->next = region->inline_place_buckets[bucket];
     region->inline_place_buckets[bucket] = place;
     ++region->inline_place_count;
+}
+
+void seen_region_inline_set_live(void* address, void (*cleanup)(int64_t),
+    int64_t live) {
+    seen_region_inline_set_live_for_owner(NULL, address, cleanup, live);
 }
 
 int64_t seen_region_scope_depth(void) {
@@ -1463,6 +1539,7 @@ int64_t seen_region_scope_reserved(void* handle) {
 void seen_checked_free(void* pointer, int64_t size) {
     (void)size;
     if (!pointer || seen_route_owner(pointer)) return;
+    seen_region_inline_forget_allocation(pointer, size);
     free(pointer);
 }
 #endif
