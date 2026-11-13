@@ -21,7 +21,7 @@ static bool text_matches(SeenString value, int64_t expected) {
 static bool word_matches(int64_t value, int64_t expected) { return value == expected + 1; }
 static void text_drop(SeenString value) { seen_str_release(value); }
 
-#define TEST_BTREE_HELPERS(SUFFIX, MAP, ENTRY, KEY_MAKE, VALUE_MAKE, KEY_DROP, VALUE_DROP, KEY_MATCH, VALUE_MATCH) \
+#define TEST_BTREE_HELPERS(SUFFIX, MAP, ENTRY, KEY_MAKE, VALUE_MAKE, KEY_DROP, VALUE_DROP, KEY_MATCH, VALUE_MATCH, KEY_WORD, VALUE_WORD) \
 static void entry_drop##SUFFIX(int64_t handle) {                                         \
     ENTRY* entry = (ENTRY*)(intptr_t)handle;                                              \
     KEY_DROP(entry->key); VALUE_DROP(entry->value);                                      \
@@ -36,7 +36,10 @@ static void btree_round##SUFFIX(void) {                                         
     for (int64_t i = 19; i >= 0; --i) {                                                  \
         ENTRY* entry = seen_inline_storage_alloc(sizeof(*entry), _Alignof(ENTRY));       \
         entry->key = KEY_MAKE(i); entry->value = VALUE_MAKE(i + 40);                      \
-        seen_btree_native_insertEntryAt##SUFFIX(map, 0, entry, entry_drop##SUFFIX);       \
+        seen_btree_native_insertEntryAt##SUFFIX(map, 0, entry->key, entry->value);         \
+        if (KEY_WORD) memset(&entry->key, 0, sizeof(entry->key));                         \
+        if (VALUE_WORD) memset(&entry->value, 0, sizeof(entry->value));                   \
+        entry_drop##SUFFIX((int64_t)(intptr_t)entry);                                    \
     }                                                                                   \
     assert(map->length == 20 && entry_drops == 20);                                      \
     assert(key_drops == 0 && value_drops == 0);                                          \
@@ -63,13 +66,13 @@ static void btree_round##SUFFIX(void) {                                         
     assert(entry_drops == 21);                                                           \
 }
 TEST_BTREE_HELPERS(, SeenBTreeMap, BTreeMapEntry, word_value, word_value,
-    key_drop, value_drop, word_matches, word_matches)
+    key_drop, value_drop, word_matches, word_matches, 1, 1)
 TEST_BTREE_HELPERS(_str, SeenBTreeMapStr, BTreeEntryStr, text_value, word_value,
-    text_drop, value_drop, text_matches, word_matches)
+    text_drop, value_drop, text_matches, word_matches, 0, 1)
 TEST_BTREE_HELPERS(_str_str, SeenBTreeMapStrStr, BTreeEntryStrStr, text_value, text_value,
-    text_drop, text_drop, text_matches, text_matches)
+    text_drop, text_drop, text_matches, text_matches, 0, 0)
 TEST_BTREE_HELPERS(_int_str, SeenBTreeMapIntStr, BTreeEntryIntStr, word_value, text_value,
-    key_drop, text_drop, word_matches, text_matches)
+    key_drop, text_drop, word_matches, text_matches, 1, 0)
 #undef TEST_BTREE_HELPERS
 
 int main(int argc, char** argv) {
@@ -81,10 +84,10 @@ int main(int argc, char** argv) {
         BTreeMapEntry* entry = seen_inline_storage_alloc(sizeof(*entry), _Alignof(BTreeMapEntry));
         *entry = (BTreeMapEntry){ 5, 30 };
         if (!strcmp(argv[1], "remove")) seen_btree_native_removeEntryAt(map, 1, entry);
-        if (!strcmp(argv[1], "position")) seen_btree_native_insertEntryAt(map, 1, entry, entry_drop);
+        if (!strcmp(argv[1], "position")) seen_btree_native_insertEntryAt(map, 1, entry->key, entry->value);
         if (!strcmp(argv[1], "duplicate")) {
             entry->key = 10;
-            seen_btree_native_insertEntryAt(map, 0, entry, entry_drop);
+            seen_btree_native_insertEntryAt(map, 0, entry->key, entry->value);
         }
         abort(); /* The invalid operation must already have trapped. */
     }
