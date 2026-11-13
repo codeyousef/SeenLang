@@ -14,6 +14,34 @@ fun expect(condition: Bool, name: String) r: Int {
     return 1
 }
 
+class BTreePayload {
+    var values: Array<Int>
+}
+
+fun makePayload(value: Int) r: BTreePayload {
+    let values = Array<Int>()
+    values.push(value)
+    return BTreePayload{values: values}
+}
+
+fun testOwnedRemoval() r: Int {
+    let map = BTreeMap<Int, BTreePayload>.new()
+    map.insert(2, makePayload(20))
+    map.insert(1, makePayload(10))
+    map.insert(3, makePayload(30))
+    let first = map.remove(1)
+    let middle = map.removeUnchecked(2)
+    let last = map.removeOrDefault(3, makePayload(-1))
+    map.clear()
+    map.insert(4, makePayload(40))
+    var failed = 0
+    failed = failed + expect(first.isSome() and first.unwrap().values[0] == 10,
+        "removed optional owner survives entry release and map reuse")
+    failed = failed + expect(middle.values[0] == 20 and last.values[0] == 30,
+        "remove fast paths transfer owned payloads")
+    return failed
+}
+
 fun main() r: Int {
     var failed = 0
 
@@ -92,5 +120,6 @@ fun main() r: Int {
         labels.removeUnchecked("b") == "bee",
         "string-string removeUnchecked returns existing string")
 
+    failed = failed + testOwnedRemoval()
     return failed
 }
