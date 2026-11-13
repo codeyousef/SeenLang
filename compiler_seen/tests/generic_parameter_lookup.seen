@@ -1,7 +1,7 @@
 import parser.real_parser.{FunctionNode, AnnotationNode, ItemNode, ParamNode, ProgramNode}
 import bootstrap.frontend.{run_frontend_declarations, run_frontend, FrontendResult}
 import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, newGenericAggregateDemandImpl, genericAggregateDemandAtImpl, genericAggregateDemandsImpl, registerGenericAggregateDeclarationImpl, genericAggregateClassParameterNameImpl, recordGenericFunctionItemDemandImpl, genericAggregateRegistryImpl, setGenericAggregateTrustedStdlibRootImpl, rewriteGenericAggregateSpellingImpl, genericAggregateTypedResultNameImpl, genericAggregateTypedResultSourceImpl, genericAggregateTypedResultArgumentImpl, discoverTypedResultPropagationImpl, genericAggregateIsTrustedResultImpl, configureGenericAggregateReparseImpl, recordGenericAggregateFunctionBodyImpl, recordGenericAggregateFunctionUseImpl, genericAggregateResolveTypeImpl}
-import typechecker.local_types.{resolveLocalTypes, rewriteLocalFunctionItems}
+import typechecker.local_types.{resolveLocalTypes, rewriteLocalFunctionItems, localStripNullable}
 import codegen.ir_generic_aggregate_layout.{snapshotGenericAggregateLayoutImpl, materializeGenericAggregateLayoutImpl}
 import codegen.ir_generic_aggregate_function_body.{validateGenericAggregateFunctionUsesImpl}
 import typechecker.type_ref.{TypeRef, parseTypeRef}
@@ -300,6 +300,11 @@ fun concreteCallSemanticIdentity() r: Bool {
 }
 
 fun main() r: Int {
+    if localStripNullable("seen_std.src.core.option::Option<Int64>") != "Int64" or
+        localStripNullable("seen_std.src.core.option::Option<Array<String>>") != "Array<String>" or
+        localStripNullable("other::Option<Int64>") != "other::Option<Int64>" {
+        abort("qualified standard Option payloads must retain exact nominal authority")
+    }
     if not concreteCallSemanticIdentity() { return 23 }
     if not callbackDemandSchema() { return 15 }
     if not aggregateDemandOwnerTransfers() { return 22 }
