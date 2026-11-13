@@ -4116,10 +4116,33 @@ fun semanticValidateSafeForeignDeclaration(result: LexicalSemanticResult,
     }
 }
 
+// A lifecycle method has one fixed synchronous receiver-only ABI. Reject a
+// malformed declaration before either lifecycle derivation or drop lowering can
+// treat its name as proof that an automatic destructor exists. A free function
+// named drop remains an ordinary function.
+fun semanticValidateDropDeclaration(result: LexicalSemanticResult,
+    function: FunctionNode, ownerType: String, file: String) r: Void {
+
+    if ownerType == "" or function.name != "drop" { return }
+    let returned = function.returnType.typeName
+    let returnsVoid = (returned == "" or returned == "Void" or
+        returned == "Unit") and not function.returnType.isNullable
+    if function.isStatic or function.isAsync or function.isExtern or
+        function.params.length() != 0 or not returnsVoid or
+        function.hasDecorator("generic_parameter") or
+        function.hasDecorator("where_constraint") or gpuFunctionStage(function) != 0 {
+        result.addError("E_DROP_SIGNATURE", "destructor '" + ownerType +
+            ".drop' must be a synchronous, non-generic instance method " +
+            "with no declared parameters, a body, and a Void return type",
+            file, function.line, function.column)
+    }
+}
+
 fun semanticCheckFunction(result: LexicalSemanticResult,
     function: FunctionNode, moduleName: String, file: String,
     ownerType: String, genericNames: Array<String>) r: Void {
 
+    semanticValidateDropDeclaration(result, function, ownerType, file)
     if gpuFunctionStage(function) != 0 { return }
     if function.hasDecorator("safe") {
         semanticValidateSafeForeignDeclaration(result, function, file)

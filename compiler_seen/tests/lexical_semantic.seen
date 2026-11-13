@@ -1694,7 +1694,60 @@ fun testDeclaredOptionLiteralNullIdentity() r: Void {
         "genuine nullable sugar remains nullable beside a declared Option")
 }
 
+fun testDestructorSignatureValidation() r: Void {
+    var variant = 0
+    while variant < 10 {
+        let registry = SemanticDeclarationRegistry.new()
+        let program = semanticClassProgram("Resource", "number", "Int", "")
+        let destructor = FunctionNode.new()
+        destructor.name = "drop"
+        destructor.line = 7
+        destructor.column = 9
+        destructor.returnType = semanticType("Void")
+        if variant == 1 {
+            let argument = ParamNode.new()
+            argument.name = "unexpected"
+            argument.paramType = semanticType("Int")
+            destructor.params.push(argument)
+        }
+        if variant == 2 { destructor.isStatic = true }
+        if variant == 3 { destructor.isAsync = true }
+        if variant == 4 { destructor.returnType = semanticType("Int") }
+        if variant == 5 { destructor.returnType.isNullable = true }
+        if variant == 6 { destructor.isExtern = true }
+        if variant == 7 {
+            let parameter = AnnotationNode.new("generic_parameter")
+            parameter.arguments.push("T")
+            parameter.arguments.push("")
+            destructor.decorators.push(parameter)
+        }
+        if variant == 8 { destructor.returnType = semanticType("Unit") }
+        if variant == 9 { destructor.returnType = semanticType("") }
+        program.items[0].classNode.methods.push(destructor)
+        let checked = runLexicalSemanticPass(program, "drop_signature",
+            "drop-signature.seen", registry)
+        if variant == 0 or variant == 8 or variant == 9 {
+            semanticExpect(checked.success,
+                "receiver-only synchronous Void/Unit/implicit drop remains valid")
+        } else {
+            semanticExpect(not checked.success and
+                checked.diagnostics[0].code == "E_DROP_SIGNATURE" and
+                checked.diagnostics[0].location.line == 7 and
+                checked.diagnostics[0].location.column == 9,
+                "malformed destructor is rejected at its declaration")
+        }
+        variant = variant + 1
+    }
+    let freeRegistry = SemanticDeclarationRegistry.new()
+    let freeProgram = semanticFunctionProgram("drop", "Int", "Void")
+    let freeChecked = runLexicalSemanticPass(freeProgram, "ordinary_drop",
+        "ordinary-drop.seen", freeRegistry)
+    semanticExpect(freeChecked.success,
+        "ordinary free function named drop is not a lifecycle declaration")
+}
+
 fun main() r: Int {
+    testDestructorSignatureValidation()
     testImmutableValueMetadata()
     testDeclaredOptionLiteralNullIdentity()
     testRegistryAndScopes()
