@@ -24,6 +24,16 @@ receipts do not authorize issue closures or migration removals.
   linking after 1044 seconds: `JsonValue_set` referenced `ownershipReplace`,
   which the pinned builder had not lowered. No fresh candidate came from this
   run. `7f34436b` replaces that call with constant-time Array owner transfers.
+- Verify27 (`1ad39f37`) failed after 1090 seconds: LLVM rejected two new
+  cleanup helpers' calls to `substring` without the required end argument.
+  `8cab71fc` corrects both calls. Verify28 (`1e1a32c5`) was intentionally stopped
+  because it contained the same known defect; its cancellation exit is not an
+  out-of-memory claim. Neither run produced a fresh candidate.
+- Verify29 is running from detached `b2d4541b`, including those call fixes,
+  explicit wrapper-analysis recursion depths, nullable Link representation,
+  closure entry cleanup, distinct loop slots, SHA/I/O owner transfers and
+  pointer-element inference. Full nullable views and Data user-destructor
+  activation remain outside that snapshot's active behavior.
 - Native C runtime container contracts at `9c391bcb` and `f68f7205` passed UBSan
   and ASan, 19,870,567 checks each. The later snapshot also exercises the new
   `seen_sb_free_owned(i64)` entry alongside pointer-based destructor glue.
@@ -32,6 +42,11 @@ receipts do not authorize issue closures or migration removals.
 - A separate pinned-builder compatibility probe at `f68f7205` stopped on newer
   Vec `Copy` constraint syntax during lexical validation. It did not reach the
   changed StringBuilder or JSON lowering and provides no executable proof.
+- Native Value contracts at `1ad39f37` and `2d1d9c63` passed plain execution,
+  UBSan and ASan. They exercise region-lived validity with distinct typed
+  callback identities and dropped drain suffixes after helper frames return,
+  including initialized zero values, consumed prefixes, and allocation counts.
+  Generated Data user-destructor activation remains unverified and disabled.
 - Native C contracts at `33e5b87d` passed plain, UBSan and ASan for Value layouts,
   coroutine routing, Map/Vec fallibility and String lifetimes. These receipts
   do not establish generated behavior for later snapshots.
@@ -58,8 +73,10 @@ concrete roots: missing empty
 String default arguments shifted a following Bool into the wrong ABI position,
 corrupting two regional callback names; concrete Result specialization lost a
 caller-defined payload's module identity. Both have source fixes and controls.
-The Go package tests stopped because their isolated module cache was empty;
-the exact dependency archives are available locally for an offline rerun.
+The Go package tests initially stopped because their isolated module cache was
+empty. An offline rerun at `f68f7205` passed module verification and every package
+client test using copies of the exact existing dependency archives. Later
+builds receive the same archives in their own isolated artifact directories.
 The Arabic control fixture used a reserved binding and is corrected without
 changing its expected output. A pinned-builder executable control confirmed that its `unsafe` body executes;
 the separately approved frozen-seed refresh remains outstanding.
