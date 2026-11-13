@@ -1,5 +1,8 @@
 extern "C" fun seen_memory_used_bytes() r: Int
 data struct RefPacket(text: String, number: Int)
+class RefBox(var text: String)
+var refIndexEvaluations = 0
+fun nextRefIndex() r: Int { refIndexEvaluations += 1; return 1 }
 fun writeInt(ref value: Int) { value = 43 }
 fun writeNarrow(ref value: Int8) { value = -17 as Int8 }
 fun writeUnsigned(ref value: UInt16) { value = 65001 as UInt16 }
@@ -44,8 +47,25 @@ fun refRound(number: Int) {
     if integer != 43 or narrow != -17 as Int8 or unsigned != 65001 as UInt16 or floating != 1.5 as Float32 {
         abort("Copy ref did not write the actual scalar width")
     }
+    let bytes = Array<Int8>()
+    bytes.push(91 as Int8); bytes.push(5 as Int8); bytes.push(92 as Int8)
+    refIndexEvaluations = 0
+    writeNarrow(bytes[nextRefIndex()])
+    if refIndexEvaluations != 1 or bytes[0] != 91 as Int8 or
+        bytes[1] != -17 as Int8 or bytes[2] != 92 as Int8 {
+        abort("Copy ref element address repeated effects or used the wrong stride")
+    }
     var text = "source-" + number.toString()
     let original = text
+    let box = RefBox{text: original}
+    let oldField = replaceText(box.text)
+    if oldField != original or box.text != "new-" + original { abort("String ref field did not replace its owned count") }
+    let texts = Array<String>()
+    texts.push(original); texts.push("sentinel-" + original)
+    let oldElement = replaceText(texts[0])
+    if oldElement != original or texts[0] != "new-" + original or texts[1] != "sentinel-" + original {
+        abort("String ref element did not replace exactly one owned count")
+    }
     let previous = replaceText(text)
     if text != "new-" + original or previous != original { abort("String ref lost old or replacement count") }
     let previousAgain = callbackText(text, replaceText)
