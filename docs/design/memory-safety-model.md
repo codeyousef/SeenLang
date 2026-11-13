@@ -145,13 +145,13 @@ fields are all `Copy`. Everything else, including class instances, `String`,
   is unusable until reassigned (`E_OWNERSHIP_USE_AFTER_MOVE`); if only some
   paths moved it, `E_OWNERSHIP_POSSIBLY_MOVED`. These are the existing codes
   and states, now applied to every owned type.
-- **O3. What copies.** `Copy` values copy. Nothing else copies implicitly;
-  duplication is an explicit `.clone()`.
+- **O3. What copies.** `Copy` values copy. Strings copy implicitly using their
+  reference counts. Other owned values require an explicit `.clone()`.
 - **O4. Parameter conventions.** `borrow` (shared, read-only), `ref`
-  (exclusive, mutable), `own` (callee takes ownership). In strict modules the
-  default is `borrow`. The receiver follows the same rule: a method that
-  mutates declares `ref this`, one that consumes declares `own this`.
-  Conventions are part of the signature and never inferred across functions.
+  (exclusive, mutable), `own` (callee takes ownership). Parameter and receiver
+  conventions are inferred from actual use and propagated across calls.
+  A method that mutates infers a mutable receiver; one that consumes infers an
+  owning receiver. Code does not need convention annotations to pass.
 - **O5. Binding a place borrows it.** `let x = a.b[i]` binds a shared borrow
   (3.3); it does not move. `ref x = a.b[i]` binds an exclusive borrow.
   `var x = a.b[i]` asks for an independent owner and is `E_OWNERSHIP_MOVE_FROM_PLACE`
@@ -170,6 +170,14 @@ fields are all `Copy`. Everything else, including class instances, `String`,
 - **O9. Unresolved types.** In a strict module a binding whose type the checker
   cannot resolve is `E_OWNERSHIP_TYPE_UNRESOLVED` ("add a type annotation").
   The checker never guesses `Copy`.
+
+Owned nullable extraction uses `.intoSome()`: it consumes the owning wrapper,
+transfers the payload and releases only wrapper storage. Calling it on None
+traps. Ordinary `.unwrap()` remains a read-only query. A lookup result that
+borrows its payload cannot be consumed this way; move through the original
+owner, such as `ownershipTake(holder.value).intoSome()`. Owning wrapper headers
+remain non-Copy even for scalar or String payloads. A raw nullable `Link<T>`
+uses its direct generational word and retains its Copy behavior.
 
 ### 3.2 Automatic drop (FEL-3118)
 
