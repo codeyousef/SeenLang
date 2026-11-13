@@ -1,6 +1,6 @@
 /// Pure generic spelling substitution shared by field and method lookup.
 import codegen.ir_string_collect.{trimSpacesImpl}
-import codegen.ir_generic_aggregate.{genericAggregateClassParameterTableImpl}
+import codegen.ir_generic_aggregate.{genericAggregateClassParameterNameImpl}
 
 fun genericTypeIdentifierByteImpl(value: Int) r: Bool {
     return (value >= 48 and value <= 57) or
@@ -74,26 +74,9 @@ fun replaceGenericTypeIdentifierImpl(source: String, identifier: String,
 fun genericParameterNameImpl(baseType: String, index: Int,
     count: Int) r: String {
 
-    // Source classes declare their own parameter names. Their positions are
-    // metadata, not the conventional spellings used by runtime containers.
-    let names = Array<String>()
-    let parameters = Array<String>()
-    genericAggregateClassParameterTableImpl(names, parameters)
-    var declaration = 0
-    var parameterName = ""
-    while declaration < names.length() {
-        if names[declaration] == baseType {
-            let declared = parameters[declaration].split(",")
-            if declared.length() == count and index >= 0 and index < count {
-                parameterName = declared[index]
-            }
-            declared.free()
-        }
-        declaration = declaration + 1
-    }
-    names.free()
-    parameters.free()
-    if parameterName != "" { return parameterName }
+    let declaredName = genericAggregateClassParameterNameImpl(baseType,
+        index, count)
+    if declaredName != "" { return declaredName }
 
     if baseType == "Result" {
         if index == 0 { return "T" }
@@ -119,10 +102,17 @@ fun specializeGenericTypeImpl(receiverType: String,
     let arguments = genericTypeArgumentsImpl(receiverType)
     if arguments.length() == 0 { return declaredReturnType }
     var result = declaredReturnType
+    // Keep a qualified receiver or an import alias intact until the
+    // declaration registry has resolved it in the current module's scope.
+    var declaration = baseType
+    let opening = receiverType.indexOf("<", 0)
+    if opening >= 0 {
+        declaration = trimSpacesImpl(receiverType.substring(0, opening))
+    }
     var i = 0
     while i < arguments.length() {
         result = replaceGenericTypeIdentifierImpl(result,
-            genericParameterNameImpl(baseType, i, arguments.length()),
+            genericParameterNameImpl(declaration, i, arguments.length()),
             arguments[i])
         i = i + 1
     }

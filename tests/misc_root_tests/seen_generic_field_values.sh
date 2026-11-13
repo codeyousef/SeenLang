@@ -14,6 +14,13 @@ run_compiler() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
 TMP_DIR="$(mktemp -d "$SEEN_ARTIFACT_ROOT/generic-field-values.XXXXXX")"
 FIXTURE_ARTIFACT_PREFIX=generic-field-values
 source "$ROOT_DIR/scripts/compiled_fixture_support.sh"
+run_compiler compile "$ROOT_DIR/compiler_seen/tests/generic_parameter_lookup.seen" \
+    "$TMP_DIR/metadata-lookup" --fast --no-cache --jobs 1 --opt-jobs 1 \
+    >"$TMP_DIR/metadata-lookup.compile.log" 2>&1
+timeout --foreground --kill-after=5s 60s "$TMP_DIR/metadata-lookup" \
+    >"$TMP_DIR/metadata-lookup.run.log" 2>&1
+grep -Fxq 'PASS: scoped generic metadata lookup without whole-table allocations' \
+    "$TMP_DIR/metadata-lookup.run.log"
 source="$ROOT_DIR/tests/fixtures/generic-field-values/main.seen"
 run_compiler check "$source" > "$TMP_DIR/values-check.log" 2>&1
 for profile in fast release undefined address; do
