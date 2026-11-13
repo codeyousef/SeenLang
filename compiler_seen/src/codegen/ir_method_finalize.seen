@@ -1,3 +1,5 @@
+import codegen.ir_generic_aggregate.{genericAggregateIsTrustedResultImpl}
+import codegen.ir_module_function_identity.{g_moduleFunctionOwner}
 import codegen.ir_drop_glue.{dropSpellingHasStringKey, dropSpellingHasStringValue}
 ///
 ir_method_finalize.seen — final instance-method call helpers
@@ -404,6 +406,12 @@ fun tryGenerateSpecializedInstanceMethodWithTypesImpl(output: StringBuilder,
     if methodName == "unwrap" and instanceTypeName == "String" {
         return receiverReg
     }
+    if instanceTypeName == "Result" and
+        not genericAggregateIsTrustedResultImpl(receiverType,
+            g_moduleFunctionOwner) {
+        // A user class owns both its methods and its physical layout.
+        return ""
+    }
 
     if instanceTypeName == "Result" and
         (methodName == "intoOk" or methodName == "intoErr") and
@@ -700,6 +708,8 @@ fun emitPreparedFinalMethodDispatchState(output: StringBuilder,
             argTypeStrs, 1, lateState)
     }
     if shouldTrySpecialized and instanceTypeName == "Result" and
+        genericAggregateIsTrustedResultImpl(receiverType,
+            g_moduleFunctionOwner) and
         receiverLlvmType == "ptr" and
         (methodName == "intoOk" or methodName == "intoErr") {
         // The call site expands into unwrap/unwrapErr + releaseContainer.
