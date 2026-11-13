@@ -326,7 +326,7 @@ fun dropSubstituteType(text: String, params: Array<String>,
 
 // Class registry index of a plain class name, or -1 when glue must not
 // touch the class.
-fun dropClassIndexOfBase(typeName: String) r: Int {
+fun dropClassStorageIndexOfBase(typeName: String) r: Int {
     if typeName == "" or typeName.contains("<") or typeName.contains(">") or
         typeName.contains(" ") or typeName.contains(",") or
         not dropSpellingIsSafe(typeName) {
@@ -346,7 +346,6 @@ fun dropClassIndexOfBase(typeName: String) r: Int {
         typeName == "Link" or typeName == "Pool" {
         return -1
     }
-    if g_dropExcludedTypes.contains("|" + typeName + "|") { return -1 }
     let idx = findStructReg(typeName, g_dropStructNames)
     if idx < 0 { return -1 }
     if idx >= g_dropStructLayouts.length() or
@@ -357,6 +356,14 @@ fun dropClassIndexOfBase(typeName: String) r: Int {
     if g_dropStructLayouts[idx].length() == 0 { return -1 }
     if g_dropStructSizes[idx] <= 0 { return -1 }
     return idx
+}
+
+// Storage remains a regular class allocation even when inheritance or another
+// rule excludes it from automatic field traversal. Keep native handles outside
+// this query through the shared authoritative storage classification above.
+fun dropClassIndexOfBase(typeName: String) r: Int {
+    if g_dropExcludedTypes.contains("|" + typeName + "|") { return -1 }
+    return dropClassStorageIndexOfBase(typeName)
 }
 
 // A plain (non-generic) droppable class: generic classes are only dropped
@@ -1415,8 +1422,14 @@ fun dropAppendObjectGlue(output: StringBuilder, typeName: String,
         // link.borrowed when the object is still pinned.
         output.append("  call void @seen_link_free(ptr %p)\n")
     } else {
-        output.append("  call void @seen_pool_free(ptr %p, i64 " +
-            classSize.toString() + ")\n")
+        output.append("  %storage.end = getelementptr " + layout + ", ptr null, i32 1\n")
+        output.append("  %storage.rawsize = ptrtoint ptr %storage.end to i64\n")
+        output.append("  %storage.small = icmp ult i64 %storage.rawsize, " + classSize.toString() + "\n")
+        output.append("  %storage.size = select i1 %storage.small, i64 " +
+            classSize.toString() + ", i64 %storage.rawsize\n")
+        output.append("  %storage.ap = getelementptr { i8, " + layout + " }, ptr null, i32 0, i32 1\n")
+        output.append("  %storage.align = ptrtoint ptr %storage.ap to i64\n")
+        output.append("  call void @seen_inline_storage_free(ptr %p, i64 %storage.size, i64 %storage.align)\n")
     }
     if chainField >= 0 and chainIsOption {
         output.append("  %cvnull = icmp eq i64 %cv, 0\n")
@@ -1500,14 +1513,17 @@ fun dropAppendOptionGlue(output: StringBuilder, typeName: String,
     payloadType: String, pending: Array<String>) r: Void {
 
     output.append(dropGlueHeader(typeName))
-    if dropTypeKind(payloadType) != 0 {
+    if dropTypeKind(payloadType) != 0 or dropInlineValueType(payloadType) {
         let payload = dropCanonicalType(payloadType)
         output.append("  %tag = load i1, ptr %p\n")
         output.append("  br i1 %tag, label %some, label %release\nsome:\n")
         output.append("  %pa = getelementptr inbounds i8, ptr %p, i64 8\n")
         output.append("  %pv = load i64, ptr %pa\n")
-        output.append("  call void @\"" + payload + ".__drop\"(i64 %pv)\n")
-        if dropTypeKind(payloadType) == 9 {
+        if dropTypeKind(payloadType) != 0 {
+            output.append("  call void @\"" + payload + ".__drop\"(i64 %pv)\n")
+            pending.push(payload)
+        }
+        if dropInlineValueType(payloadType) {
             // Aggregate Options preserve their word ABI: the word points
             // to a separately materialized inline payload. Its drop only
             // destroys members; this container also owns that storage.
@@ -1518,14 +1534,17 @@ fun dropAppendOptionGlue(output: StringBuilder, typeName: String,
             var payloadBytes = g_dropStructSizes[payloadIndex]
             if payloadBytes < 8 { payloadBytes = 8 }
             output.append("  %pp = inttoptr i64 %pv to ptr\n")
+            output.append("  %p.end = getelementptr %" + payload + ", ptr null, i32 1\n")
+            output.append("  %p.rawbytes = ptrtoint ptr %p.end to i64\n")
+            output.append("  %p.small = icmp ult i64 %p.rawbytes, " + payloadBytes.toString() + "\n")
+            output.append("  %p.bytes = select i1 %p.small, i64 " + payloadBytes.toString() + ", i64 %p.rawbytes\n")
             output.append("  %pap = getelementptr { i8, %" + payload +
                 " }, ptr null, i32 0, i32 1\n")
             output.append("  %palign = ptrtoint ptr %pap to i64\n")
             output.append("  call void @seen_inline_storage_free(ptr %pp, i64 " +
-                payloadBytes.toString() + ", i64 %palign)\n")
+                "%p.bytes, i64 %palign)\n")
         }
         output.append("  br label %release\nrelease:\n")
-        pending.push(payload)
     }
     output.append("  call void @seen_pool_free(ptr %p, i64 24)\n")
     output.append("  br label %done\ndone:\n  ret void\n}\n\n")

@@ -179,19 +179,31 @@ fun emitTypedArrayAllocationImpl(output: StringBuilder, regBox: Array<Int>,
     return array
 }
 
+fun emitLlvmAllocationSizeImpl(output: StringBuilder, regBox: Array<Int>,
+    llvmType: String, minimumBytes: Int) r: String {
+    let rawSize = emitLlvmTypeSizeImpl(output, regBox, llvmType)
+    let small = getNextRegFn(regBox)
+    output.append("  " + small + " = icmp ult i64 " + rawSize + ", " + minimumBytes.toString() + "\n")
+    let size = getNextRegFn(regBox)
+    output.append("  " + size + " = select i1 " + small + ", i64 " +
+        minimumBytes.toString() + ", i64 " + rawSize + "\n")
+    return size
+}
 fun emitTypedInlineStorageAllocImpl(output: StringBuilder, regBox: Array<Int>,
     llvmType: String, bytes: Int) r: String {
+    let size = emitLlvmAllocationSizeImpl(output, regBox, llvmType, bytes)
     let alignment = emitLlvmTypeAlignmentImpl(output, regBox, llvmType)
     let storage = getNextRegFn(regBox)
     output.append("  " + storage + " = call ptr @seen_inline_storage_alloc(i64 " +
-        bytes.toString() + ", i64 " + alignment + ")\n")
+        size + ", i64 " + alignment + ")\n")
     return storage
 }
 fun emitTypedInlineStorageFreeImpl(output: StringBuilder, regBox: Array<Int>,
     llvmType: String, storage: String, bytes: Int) r: Void {
+    let size = emitLlvmAllocationSizeImpl(output, regBox, llvmType, bytes)
     let alignment = emitLlvmTypeAlignmentImpl(output, regBox, llvmType)
     output.append("  call void @seen_inline_storage_free(ptr " + storage +
-        ", i64 " + bytes.toString() + ", i64 " + alignment + ")\n")
+        ", i64 " + size + ", i64 " + alignment + ")\n")
 }
 fun releaseTypedLiteralStorageImpl(output: StringBuilder, regBox: Array<Int>,
     storage: String, bytes: Int, llvmType: String) r: Void {

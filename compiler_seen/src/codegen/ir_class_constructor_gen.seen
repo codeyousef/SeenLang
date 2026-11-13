@@ -5,7 +5,7 @@ import codegen.ir_optimization.{getNextRegFn}
 import codegen.type_registry_core.{findStructReg, isDataTypeReg, getDataTypeSizeReg, getTypeSizeReg}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl, computeStructSizeFromLayoutImpl}
 import codegen.ir_drop_glue.{dropActiveImmutableValueClass, dropValueFieldsSymbol}
-import codegen.ir_value_coercion.{emitTypedArrayAllocationImpl}
+import codegen.ir_value_coercion.{emitTypedArrayAllocationImpl, emitTypedInlineStorageAllocImpl, emitLlvmAllocationSizeImpl}
 import codegen.ir_link_gen.{isLinkableClassName, emitLinkableAllocation}
 
 fun resolveClassConstructorStructSizeImpl(structIdx: Int,
@@ -79,15 +79,16 @@ fun emitClassHeapAllocationImpl(output: StringBuilder, regBox: Array<Int>,
         return emitLinkableAllocation(output, regBox, structSize,
             structLayouts[structIdx])
     }
+    if structIdx >= 0 {
+        let llvmLayout = structLayouts[structIdx]
+        let allocReg = emitTypedInlineStorageAllocImpl(output, regBox, llvmLayout, structSize)
+        let bytes = emitLlvmAllocationSizeImpl(output, regBox, llvmLayout, structSize)
+        output.append("  call void @llvm.memset.p0.i64(ptr " + allocReg +
+            ", i8 0, i64 " + bytes + ", i1 false)\n")
+        return allocReg
+    }
     let allocReg = getNextRegFn(regBox)
-    if structSize <= 80 {
-        output.append("  " + allocReg + " = call ptr @seen_pool_alloc(i64 " +
-            structSize.toString() + ")\n")
-    }
-    if structSize > 80 {
-        output.append("  " + allocReg + " = call ptr @seen_checked_malloc(i64 " +
-            structSize.toString() + ")\n")
-    }
+    output.append("  " + allocReg + " = call ptr @seen_pool_alloc(i64 " + structSize.toString() + ")\n")
     output.append("  call void @llvm.memset.p0.i64(ptr " + allocReg +
         ", i8 0, i64 " + structSize.toString() + ", i1 false)\n")
     return allocReg

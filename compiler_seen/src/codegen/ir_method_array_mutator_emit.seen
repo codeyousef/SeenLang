@@ -4,7 +4,8 @@ import str.string.{StringBuilder}
 import codegen.source_coverage_state.{boundsSiteChecksEnabled, emitBoundsSiteArrayGuard, emitBoundsSiteFailBranch}
 import codegen.ir_optimization.{getNextRegFn, getNextBlockFn}
 import codegen.ir_array_scalar_emit.{emitArrayBooleanPushImpl, emitArrayTypedPopImpl, emitArrayTypedRemoveImpl, emitArrayTypedInsertImpl}
-import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl}
+import codegen.ir_drop_glue.{dropClassStorageIndexOfBase}
+import codegen.ir_codegen_global_state.{getGlobalStructLayoutsImpl, getBoundedActiveVarCountWithGlobalStateImpl}
 import codegen.ir_member_access.{extractLastMemberFieldSegmentImpl}
 import codegen.ir_member_access_driver.{tryGenerateChainedReceiverMemberAccessState, tryGenerateImplicitThisFieldVariableState, tryGenerateImplicitThisReceiverMemberAccessState, tryGenerateModuleConstReceiverMemberAccessState, tryGenerateVariableReceiverMemberAccessState}
 import codegen.ir_method_call_plan.{isDottedArrayMutatorLiteralImpl, planArrayMutatorFreeTypeImpl, planArrayMutatorFreeEmitImpl, planArrayMutatorPushPointerImpl, planArrayMutatorFallbackPointerImpl, resolveArrayMutatorVariableNameImpl, resolveArrayReceiverElementTypeImpl, resolveArrayPushElementTypeImpl, shouldLoadLocalArrayMutatorPointerImpl, shouldResolveChainedArrayMutatorReceiverImpl, shouldUseImplicitThisArrayMutatorPointerImpl}
@@ -13,7 +14,7 @@ import codegen.ir_string_collect.{getBaseTypeNameImpl}
 import codegen.ir_codegen_type_state.{isClassHandleLikeTypeState,
     isClassTypeState, isDataTypeState, getDataTypeSizeState, mapTypeState}
 import codegen.ir_assignment_coerce.{optionStoreInnerTypeCoreImpl}
-import codegen.ir_value_coercion.{emitPoolFreeValueSlotCoreImpl, reifyErasedWordImpl, coerceValueForLlvmTargetImpl, loadOwnedLiteralValueImpl, releaseTypedLiteralStorageImpl, emitLlvmTypeAlignmentImpl}
+import codegen.ir_value_coercion.{emitPoolFreeValueSlotCoreImpl, reifyErasedWordImpl, coerceValueForLlvmTargetImpl, loadOwnedLiteralValueImpl, releaseTypedLiteralStorageImpl, emitLlvmTypeAlignmentImpl, emitTypedInlineStorageFreeImpl}
 import codegen.ir_option_aggregate.{emitOptionAggregateDropImpl}
 import codegen.ir_type_mapping.{isClassTypeImpl, isFixedWidthScalarTypeImpl,
     getFixedWidthScalarLlvmTypeImpl}
@@ -577,6 +578,20 @@ fun emitPreparedArrayFreeMutatorMethodStateImpl(output: StringBuilder,
             variableName)
         let freeVarIdx = findActiveVariableIndexImpl(varNames,
             activeVarCount, freeVarName)
+        if sIdx >= 0 and dropClassStorageIndexOfBase(baseType) >= 0 {
+            var handle = freePtrReg
+            if freeVarIdx >= 0 {
+                handle = emitLocalVariableLoadImpl(output, regBox, "i64", varRegs[freeVarIdx])
+            }
+            if handle != "" {
+                let pointer = getNextRegFn(regBox)
+                output.append("  " + pointer + " = inttoptr i64 " + handle + " to ptr\n")
+                var bytes = sSize
+                if bytes < 8 { bytes = 8 }
+                emitTypedInlineStorageFreeImpl(output, regBox, getGlobalStructLayoutsImpl()[sIdx], pointer, bytes)
+                return "0"
+            }
+        }
         if freeVarIdx >= 0 {
             return emitPreparedClassFreeMutatorImpl(output, regBox,
                 varRegs[freeVarIdx], sSize)
