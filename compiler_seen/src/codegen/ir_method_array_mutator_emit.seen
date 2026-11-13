@@ -11,8 +11,9 @@ import codegen.ir_method_call_plan.{isDottedArrayMutatorLiteralImpl, planArrayMu
 import codegen.ir_method_receiver_predicates.{isArrayReceiverTypeImpl}
 import codegen.ir_string_collect.{getBaseTypeNameImpl}
 import codegen.ir_codegen_type_state.{isClassHandleLikeTypeState,
-    isClassTypeState, isDataTypeState, getDataTypeSizeState}
+    isClassTypeState, isDataTypeState, getDataTypeSizeState, mapTypeState}
 import codegen.ir_assignment_coerce.{optionStoreInnerTypeCoreImpl}
+import codegen.ir_value_coercion.{reifyErasedWordImpl}
 import codegen.ir_option_aggregate.{emitOptionAggregateDropImpl}
 import codegen.ir_type_mapping.{isClassTypeImpl, isFixedWidthScalarTypeImpl,
     getFixedWidthScalarLlvmTypeImpl}
@@ -324,7 +325,10 @@ fun emitArrayPopMutationImpl(output: StringBuilder, regBox: Array<Int>,
     }
     output.append("  " + popResultReg + " = call i64 @seen_arr_pop_i64(ptr "
         + arrayPtrReg + ")\n")
-    return popResultReg
+    // The runtime returns an erased word, including nested array pointers.
+    // Restore the expression representation before a store or return uses it.
+    return reifyErasedWordImpl(output, regBox, mapTypeState(elemType),
+        popResultReg)
 }
 
 // Element storage type for swap: elements are swapped at their own stride.
