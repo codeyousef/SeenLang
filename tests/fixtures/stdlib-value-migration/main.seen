@@ -1,0 +1,41 @@
+import ffi.cinterop.{toCString, fromCString}
+import fs.types.{Path, OsString, OpenOptions}
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+fun detachedCString(suffix: String) r: String {
+    var original = "ffi-" + suffix
+    let wrapped = toCString(original)
+    original = "changed-" + suffix
+    return fromCString(wrapped)
+}
+
+fun checkPaths() r: Void {
+    let valid = Path.fromString("folder/file")
+    if valid.isErr() { abort("valid path rejected during strict migration") }
+    let path = valid.unwrap()
+    if path.asString() != "folder/file" or path.byteLength() != 11 {
+        abort("Path lost the OsString owner transferred by propagation")
+    }
+    let empty = Path.fromString("")
+    if not empty.isErr() or empty.unwrapErr().code != "fs.invalid" {
+        abort("Path did not propagate the original FsError owner")
+    }
+    let embedded = OsString.fromString("folder" + String.fromCharCode(0) + "file")
+    if not embedded.isErr() { abort("OsString accepted an embedded NUL") }
+    let options = OpenOptions.createNew()
+    if options.nativeFlags() != (167 as Int32) { abort("open option flags changed") }
+}
+
+fun main() r: Int {
+    let baseline = seen_memory_used_bytes()
+    var i = 0
+    while i < 20 {
+        let text = detachedCString("value")
+        if text != "ffi-value" { abort("CString String value did not survive its holder") }
+        checkPaths()
+        i = i + 1
+    }
+    if seen_memory_used_bytes() != baseline { abort("strict String/path values leaked") }
+    println("PASS: strict CString and filesystem value ownership")
+    return 0
+}
