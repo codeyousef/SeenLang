@@ -2,7 +2,7 @@ import codegen.ir_method_finalize.{resolveMethodCallInstanceTypeNameImpl}
 import codegen.ir_expr_type_driver.{inferExpressionTypeState}
 import parser.real_parser.{ParserExpressionNode, FunctionNode, AnnotationNode, ItemNode, ParamNode, ProgramNode}
 import bootstrap.frontend.{run_frontend_declarations, run_frontend, FrontendResult}
-import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, newGenericAggregateDemandImpl, genericAggregateDemandAtImpl, genericAggregateDemandsImpl, registerGenericAggregateDeclarationImpl, genericAggregateClassParameterNameImpl, recordGenericFunctionItemDemandImpl, genericAggregateRegistryImpl, setGenericAggregateTrustedStdlibRootImpl, rewriteGenericAggregateSpellingImpl, genericAggregateTypedResultNameImpl, genericAggregateLoweredResultTypeImpl, genericAggregateTypedResultSourceImpl, genericAggregateTypedResultArgumentImpl, discoverTypedResultPropagationImpl, genericAggregateIsTrustedResultImpl, configureGenericAggregateReparseImpl, recordGenericAggregateFunctionBodyImpl, recordGenericAggregateFunctionUseImpl, genericAggregateResolveTypeImpl, substituteGenericAggregateSpellingImpl}
+import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, newGenericAggregateDemandImpl, genericAggregateDemandAtImpl, genericAggregateDemandsImpl, registerGenericAggregateDeclarationImpl, genericAggregateClassParameterNameImpl, recordGenericFunctionItemDemandImpl, genericAggregateRegistryImpl, setGenericAggregateTrustedStdlibRootImpl, rewriteGenericAggregateSpellingImpl, genericAggregateTypedResultNameImpl, genericAggregateLoweredResultTypeImpl, genericAggregateOwnedOptionPayloadImpl, genericAggregateTypedResultSourceImpl, genericAggregateTypedResultArgumentImpl, discoverTypedResultPropagationImpl, genericAggregateIsTrustedResultImpl, configureGenericAggregateReparseImpl, recordGenericAggregateFunctionBodyImpl, recordGenericAggregateFunctionUseImpl, genericAggregateResolveTypeImpl, substituteGenericAggregateSpellingImpl}
 import typechecker.local_types.{resolveLocalTypes, rewriteLocalFunctionItems, LocalTypeEnv, localFieldType, localThisType, localStripNullable}
 import codegen.ir_generic_aggregate_layout.{snapshotGenericAggregateLayoutImpl, materializeGenericAggregateLayoutImpl}
 import codegen.ir_generic_aggregate_function_body.{validateGenericAggregateFunctionUsesImpl}
@@ -147,6 +147,17 @@ fun typedResultDemandIdentity() r: Bool {
     registerGenericAggregateDeclarationImpl(core.program, "seen_std.src.core.result", "/trusted/core/result.seen")
     registerGenericAggregateDeclarationImpl(user.program, "probe", "probe.seen")
     rewriteGenericAggregateSpellingImpl("Result<probe::Payload,Int>", "seen_std.src.core.result", true)
+    if genericAggregateOwnedOptionPayloadImpl("Option<Payload>", "probe") != "probe::Payload" or
+        genericAggregateOwnedOptionPayloadImpl("Payload?", "probe") != "probe::Payload" {
+        return false
+    }
+    let optionShadow = run_frontend_declarations("class Option<T> { var payload: T }", "compiler_seen/src/option_shadow.seen")
+    if not optionShadow.success { return false }
+    registerGenericAggregateDeclarationImpl(optionShadow.program, "optionShadow", "option-shadow.seen")
+    if genericAggregateOwnedOptionPayloadImpl("Option<probe::Payload>", "optionShadow") != "" or
+        genericAggregateOwnedOptionPayloadImpl("optionShadow::Option<probe::Payload>", "probe") != "" {
+        return false
+    }
     let source = "seen_std.src.core.result::Result<probe::Payload,Int>"
     let name = genericAggregateTypedResultNameImpl(source, "probe")
     if not genericAggregateIsTrustedResultImpl("Result<Int,Int>", "seen_std.src.core.result") or

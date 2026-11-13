@@ -755,7 +755,15 @@ fun genericAggregateOwnedOptionPayloadImpl(spelling: String,
         return reference.canonicalIdentity()
     }
     let registry = genericAggregateRegistryImpl()
-    let index = registry.findCanonical(reference.identityBase)
+    var index = registry.findCanonical(reference.identityBase)
+    if reference.arguments.length() == 1 and reference.base == "Option" and
+        (reference.identityBase == "" or reference.identityBase == "Option") {
+        // T? normalizes to builtin Option<T> even in modules which need no
+        // core.option import. Only an unresolved builtin gets that ABI:
+        // a visible declaration must pass the same nominal provenance proof.
+        index = registry.lookupIndex(moduleName, "Option")
+        if index < 0 { return reference.arguments[0].canonicalIdentity() }
+    }
     if index < 0 or g_genericAggregateTrustedStdlibRoot == "" or
         reference.arguments.length() != 1 { return "" }
     if registry.canonicalNames[index] != "seen_std.src.core.option::Option" or
