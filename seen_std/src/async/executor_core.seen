@@ -779,7 +779,13 @@ class ExecutorCore {
     // callback may occur while this scoped exclusive Core view is live.
     fun cancelLocked(slot: Int, id: Int) r: Int32 {
         if this.closed or not this.matches(slot, id) { return 1 as Int32 }
-        this.tickets[slot].unwrap().cancelled = true
+        // unwrap is a shared read. Transfer the actual owner out while
+        // holding the mutex, then restore the ticket before notification.
+        let pending = replace(this.tickets[slot], None<ExecutorTicket>())
+        let ticket = pending.intoSome()
+        ticket.cancelled = true
+        let empty = replace(this.tickets[slot], Some<ExecutorTicket>(ticket))
+        empty.free()
         this.notify()
         return 0 as Int32
     }
