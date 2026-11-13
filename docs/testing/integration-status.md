@@ -341,7 +341,7 @@ Evidence is deliberately separated:
   with a changed root. Fresh compiler verification of the path fix remains.
 
 Next is the verify-tier integrated snapshot, keep-going acceptance, then full
-bootstrap fixed point. The release gate still fails on the 423-module list and
+bootstrap fixed point. The release gate still fails on the 376-module list and
 internal migration/test/audit devices. No release certification is claimed.
 strace remains an owner-installed environment prerequisite; the pinned Arch
 SPIR-V mismatch and Mac Metal checks retain their handoff classification.
@@ -396,3 +396,11 @@ Evidence is `run.b5klpJ/stdlib-migration-batch.9pzDu5/receipt.json`.
 The remaining list has 423 entries: 319 compiler modules and 104 stdlib
 modules. This is semantic check evidence; native execution and bootstrap
 certification remain pending.
+
+The sixth compiler batch checked 100 previously unchecked modules from fixed
+`c6fa26a8` source and compiler with only each target strict prefix forced.
+Fifty-six passed and forty-four failed. 47 unchanged passing source hashes
+were removed; `codegen.ir_decl_runtime_collections`, `codegen.ir_method_call_plan`, `codegen.ir_class_method_gen`, `codegen.ir_method_return_type_collections`, `codegen.ir_method_fastpath`, `codegen.ir_module_emit`, `codegen.ir_method_gen`, `codegen.ir_method_array_mutator_emit`, `codegen.ir_method_finalize` changed and remain listed.
+Evidence: `run.udpw9D/stdlib-migration-batch.w4ijLJ/receipt.json`.
+The remaining list has 376 entries: 272 compiler and 104 stdlib modules.
+These are semantic checks; execution and bootstrap certification remain separate.
