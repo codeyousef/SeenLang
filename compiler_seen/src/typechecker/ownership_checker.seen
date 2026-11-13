@@ -873,6 +873,39 @@ fun ownReceiverIsBorrowed(c: OwnChecker, call: ParserExpressionNode)
     return ownIsBorrowedValue(c, base)
 }
 
+// Builtin queries have no source declaration. A declared query is audited
+// only in the two core modules, and written conventions always take priority.
+fun ownCallIsPayloadQuery(c: OwnChecker, call: ParserExpressionNode,
+    receiverIdentity: String, declarationIndex: Int) r: Bool {
+    if not ownBuiltinMethodBorrowsPayload(call.callee) { return false }
+    if not localTypeIsNullable(receiverIdentity) and
+        not receiverIdentity.startsWith("Result<") { return false }
+    if declarationIndex < 0 { return true }
+    let registry = c.env.registry
+    let moduleName = registry.modules[declarationIndex]
+    if moduleName != "seen_std.src.core.option" and
+        moduleName != "seen_std.src.core.result" { return false }
+    let canonical = registry.canonicalNames[declarationIndex]
+    let words = ["borrow", "ref", "own", "move"]
+    var i = 0
+    while i < words.length() {
+        if registry.decoratorHasArgument(canonical, "receiver_convention",
+            words[i]) or registry.decoratorHasArgument(canonical,
+                "return_convention", words[i]) { return false }
+        i = i + 1
+    }
+    i = 0
+    while i < registry.parameterOwners.length() {
+        if registry.parameterOwners[i] == canonical and
+            registry.parameterOwnerships[i] != "" { return false }
+        i = i + 1
+    }
+    let result = registry.callableReturnTypeName(declarationIndex)
+    return not result.startsWith("borrow:") and
+        not result.startsWith("ref:") and not result.startsWith("own:") and
+        not result.startsWith("move:")
+}
+
 // True when a method call returns a value its receiver keeps owning.
 fun ownCallResultIsBorrowed(c: OwnChecker, call: ParserExpressionNode)
     r: Bool {
@@ -883,9 +916,9 @@ fun ownCallResultIsBorrowed(c: OwnChecker, call: ParserExpressionNode)
     let declarationIndex = localCalleeIndex(env, call)
     // Audited wrapper queries keep their payload even when an unmigrated
     // library body has a provisional consuming convention.
-    if ownBuiltinMethodBorrowsPayload(call.callee) and
-        (localTypeIsNullable(receiverIdentity) or
-            receiverIdentity.startsWith("Result<")) { return true }
+    if ownCallIsPayloadQuery(c, call, receiverIdentity, declarationIndex) {
+        return true
+    }
     if receiverKind != 0 {
         return localCallableReturnsBorrow(env, declarationIndex)
     }
@@ -900,11 +933,6 @@ fun ownCallResultIsBorrowed(c: OwnChecker, call: ParserExpressionNode)
     }
     // Builtin or not yet migrated callee: classify by the operation.
     if ownAccessorName(call.callee) { return true }
-    if ownBuiltinMethodBorrowsPayload(call.callee) and
-        (localTypeIsNullable(receiverIdentity) or
-            receiverIdentity.startsWith("Result<")) {
-        return true
-    }
     return localCallableReturnsBorrow(env, declarationIndex)
 }
 
@@ -1478,9 +1506,8 @@ fun ownMethodCall(c: OwnChecker, call: ParserExpressionNode) r: Void {
     let declarationIndex = localCalleeIndex(env, call)
 
     var consumesReceiver = false
-    let wrapperQuery = ownBuiltinMethodBorrowsPayload(methodName) and
-        (localTypeIsNullable(receiverIdentity) or
-            receiverIdentity.startsWith("Result<"))
+    let wrapperQuery = ownCallIsPayloadQuery(c, call, receiverIdentity,
+        declarationIndex)
     if receiverKind == 0 and not wrapperQuery {
         if declarationIndex >= 0 {
             consumesReceiver = localCallableConsumesReceiver(env,

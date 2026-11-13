@@ -2067,9 +2067,20 @@ fun bcResolveMethod(bc: BorrowCheck, receiverType: String, method: String,
     let resolved = bcResolveMethodPlain(bc, receiverType, method,
         argumentCount, display)
     let base = bcTypeBase(receiverType)
-    if ownBuiltinMethodBorrowsPayload(method) and
-        (base == "Result" or base == "Option" or base == "Optional" or
-            resolved.known != 1) {
+    var auditedQuery = resolved.known != 1
+    if resolved.canonical.startsWith("seen_std.src.core.option::Option.") or
+        resolved.canonical.startsWith("seen_std.src.core.result::Result.") {
+        auditedQuery = resolved.declaredReceiver == "" and
+            resolved.declaredResult == ""
+        var parameter = 0
+        while parameter < resolved.declaredParameters.length() {
+            if resolved.declaredParameters[parameter] != "" {
+                auditedQuery = false
+            }
+            parameter = parameter + 1
+        }
+    }
+    if ownBuiltinMethodBorrowsPayload(method) and auditedQuery {
         // Nullable receivers lose their wrapper in bcTypeCore. A resolved
         // user method keeps its own signature; builtin queries borrow both
         // the wrapper and a fallback value, even on an owned wrapper.
