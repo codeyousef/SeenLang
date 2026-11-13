@@ -247,3 +247,39 @@ fun emitDeclarationInitializerStoreImpl(output: StringBuilder, llvmType: String,
     output.append("  store " + llvmType + " " + storeValueReg + ", ptr " + reg +
         "\n")
 }
+
+// Internal preallocation keys cannot collide with a source identifier. Keep
+// these rows in the existing declaration snapshot rather than a second global
+// table with independent nested-function/reset behavior.
+fun inlineOwnedTempSlotNameImpl(typeName: String, slotIndex: Int) r: String {
+    return "@inline-owned-temp:" + typeName + ":" + slotIndex.toString()
+}
+
+fun reserveInlineOwnedTempTypeImpl(names: Array<String>, types: Array<String>,
+    typeName: String, slotCount: Int) r: Void {
+    if typeName == "" or slotCount <= 0 { return }
+    let firstName = inlineOwnedTempSlotNameImpl(typeName, 0)
+    var i = 0
+    while i < names.length() {
+        if names[i] == firstName { return }
+        i = i + 1
+    }
+    i = 0
+    while i < slotCount {
+        appendCollectedDeclarationImpl(names, types,
+            inlineOwnedTempSlotNameImpl(typeName, i), typeName)
+        i = i + 1
+    }
+}
+
+fun findInlineOwnedTempSlotImpl(names: Array<String>, regs: Array<String>,
+    typeName: String, slotIndex: Int) r: String {
+    if slotIndex < 0 { return "" }
+    let name = inlineOwnedTempSlotNameImpl(typeName, slotIndex)
+    var i = 0
+    while i < names.length() and i < regs.length() {
+        if names[i] == name { return regs[i] }
+        i = i + 1
+    }
+    return ""
+}

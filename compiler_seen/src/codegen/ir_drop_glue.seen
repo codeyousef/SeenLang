@@ -1020,6 +1020,39 @@ fun dropRegisterTaggedHandleTemp(output: StringBuilder, valueReg: String,
     return true
 }
 
+// Park one complete initialized inline value in a typed entry spill. The
+// ledger carries its address, not its bytes: all-zero values remain live,
+// callbacks run the whole destructor, and claiming only clears ownership.
+// spillSlot must be a preallocated function-entry alloca of llvmType. This
+// helper never allocates a heap block or stack storage at the producer site.
+fun dropRegisterTypedInlineTemp(output: StringBuilder, regBox: Array<Int>,
+    typeName: String, llvmType: String, valueReg: String,
+    spillSlot: String, inlineAddress: Bool) r: Bool {
+    if not dropStringSlotsReady() or not valueReg.startsWith("%") or
+        not spillSlot.startsWith("%") or llvmType == "" { return false }
+    if dropValueHasGroupTemp(valueReg, typeName) { return true }
+    if g_strTempDepth - g_strTempFloor >= dropStringSlotLimit() { return false }
+    var value = valueReg
+    if inlineAddress {
+        value = getNextRegFn(regBox)
+        output.append("  " + value + " = load " + llvmType + ", ptr " + valueReg + "\n")
+    }
+    output.append("  store " + llvmType + " " + value + ", ptr " + spillSlot + "\n")
+    let word = getNextRegFn(regBox)
+    output.append("  " + word + " = ptrtoint ptr " + spillSlot + " to i64\n")
+    let mark = dropStringTempMark()
+    if not dropRegisterTaggedHandleTemp(output, word, "@owner:" + typeName) { return false }
+    dropValueGroupTempsSince(mark, valueReg, typeName)
+    return true
+}
+
+fun dropTypedInlineTempSlotIndex() r: Int {
+    if not dropStringSlotsReady() { return -1 }
+    let index = g_strTempDepth - g_strTempFloor
+    if index >= dropStringSlotLimit() { return -1 }
+    return index
+}
+
 fun dropRegisterOwnedHandleTemp(output: StringBuilder, valueReg: String,
     typeName: String) r: Bool {
     if dropTypeKind(typeName) == 0 { return false }

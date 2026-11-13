@@ -1,4 +1,7 @@
 import codegen.ir_option_aggregate.{emitOptionIntoSomeImpl}
+import codegen.ir_stmt_decl.{reserveInlineOwnedTempTypeImpl, findInlineOwnedTempSlotImpl}
+import codegen.ir_function_entry_exit.{emitPreAllocatedAllocasImpl}
+import codegen.ir_drop_glue.{dropRegisterTypedInlineTemp, dropTypedInlineTempSlotIndex}
 import codegen.ir_drop_glue.{dropPlacePathContains, dropFindPlaceFlag,
     dropDeclarePlaceLiveFlag, dropSetPlaceLive, dropLoadPlaceLive,
     dropForgetOwnersFrom, dropBeginCleanupEdge, dropEndCleanupEdge}
@@ -88,6 +91,58 @@ fun main() r: Int {
     expectValueFields(restored.toString().contains("load i1, ptr " + rootLive) and
         dropFindPlaceFlag("%cancel.data", "") < 0,
         "cancellation emission must restore overwritten place metadata for the resume edge")
+    dropResetFunctionState()
+    // A complete destructor temporary has stable entry storage. The shared
+    // ledger contains only its address and remains the source of liveness.
+    let typedNames = Array<String>()
+    let typedTypes = Array<String>()
+    reserveInlineOwnedTempTypeImpl(typedNames, typedTypes, "ZeroMark", 16)
+    reserveInlineOwnedTempTypeImpl(typedNames, typedTypes, "ZeroMark", 16)
+    expectValueFields(typedNames.length() == 16 and typedTypes.length() == 16,
+        "entry spill planning must deduplicate concrete types")
+    let typedLlvmTypes = Array<String>()
+    var typedIndex = 0
+    while typedIndex < typedTypes.length() {
+        typedLlvmTypes.push("{ <16 x i32>, i64 }")
+        typedIndex = typedIndex + 1
+    }
+    let typedEntry = StringBuilder.new()
+    let typedRegs = [0]
+    let typedSlots = emitPreAllocatedAllocasImpl(typedEntry, typedRegs, typedLlvmTypes)
+    let typedSpill = findInlineOwnedTempSlotImpl(typedNames, typedSlots, "ZeroMark", 0)
+    expectValueFields(typedSpill == typedSlots[0] and
+        findInlineOwnedTempSlotImpl(typedNames, typedSlots, "Missing", 0) == "",
+        "producer spills require an actual reserved type and ledger position")
+    expectValueFields(typedEntry.toString().contains("alloca { <16 x i32>, i64 }\n") and
+        not typedEntry.toString().contains("align 8") and
+        not typedEntry.toString().contains("call"),
+        "typed entry storage uses LLVM ABI alignment without per-value heap allocation")
+    let typedProduce = StringBuilder.new()
+    emitDropStringFunctionSlots(typedProduce)
+    expectValueFields(dropTypedInlineTempSlotIndex() == 0,
+        "typed spills share the established bounded ledger position")
+    expectValueFields(dropRegisterTypedInlineTemp(typedProduce, typedRegs,
+        "ZeroMark", "{ <16 x i32>, i64 }", "%zero.value", typedSpill, false),
+        "whole scalar Data temporary must be tracked even without owned members")
+    let typedCleanup = StringBuilder.new()
+    emitDropStringReleaseTempsFrom(typedCleanup, typedRegs, 0)
+    expectValueFields(typedCleanup.toString().contains("call void @\"ZeroMark.__drop\"") and
+        not typedCleanup.toString().contains("__value_fields_release"),
+        "cancellation/statement cleanup runs the complete user destructor")
+    let typedClaim = StringBuilder.new()
+    expectValueFields(dropValueClaimGroupTemp(typedClaim, "%zero.value", "ZeroMark"),
+        "an owning sink claims the whole typed temporary")
+    expectValueFields(typedClaim.toString().contains("store %SeenString zeroinitializer") and
+        not typedClaim.toString().contains("ptr " + typedSpill + "\n"),
+        "claiming a zero-valued temporary clears ownership without destroying payload bytes")
+    let typedAfterClaim = StringBuilder.new()
+    emitDropStringReleaseTempsFrom(typedAfterClaim, typedRegs, 0)
+    expectValueFields(typedAfterClaim.toString() == "",
+        "a claimed typed temporary must not be destroyed by a later cleanup edge")
+    expectValueFields(not typedProduce.toString().contains("alloca { i64 }") and
+        not typedProduce.toString().contains("@seen_inline_storage_alloc") and
+        not typedProduce.toString().contains("@llvm.stacksave"),
+        "producer tracking must only store into its dominating entry spill")
     dropResetFunctionState()
     let alignedOutput = StringBuilder.new()
     let alignedRegisters = [0]

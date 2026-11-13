@@ -1,11 +1,12 @@
 // ir_codegen_type_state.seen - state-aware type mapping helpers for LLVM IR.
 
+import codegen.ir_drop_glue.{dropSplitList, dropCanonicalType}
 import codegen.ir_string_collect.{getBaseTypeNameImpl}
 import codegen.ir_type_mapping.{mapTypeImpl, isDataTypeImpl,
     isClassHandleLikeTypeImpl, normalizeSeenTypeNameImpl}
-import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalStructSizesImpl}
+import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalStructSizesImpl, getGlobalStructMethodNamesImpl, getGlobalStructFieldTypesImpl}
 import codegen.ir_codegen_feature_state.{getFeatureReprCClassNamesImpl, getFeatureTypeAliasNamesImpl, getFeatureTypeAliasTargetsImpl, getFeatureTypeAliasCountImpl, getFeatureEnumTypeNamesImpl}
-import codegen.type_registry_core.{isClassTypeReg, getDataTypeSizeReg}
+import codegen.type_registry_core.{isClassTypeReg, getDataTypeSizeReg, findStructReg}
 import codegen.ir_generic_aggregate.{genericAggregateRegistryImpl}
 import codegen.ir_module_function_identity.{g_moduleFunctionOwner, moduleSourceDeclarationOwnerImpl}
 
@@ -149,4 +150,25 @@ fun isImmutableValueClassState(typeName: String) r: Bool {
     let registry = genericAggregateRegistryImpl()
     return registry.kinds[index] == "Class" and
         isImmutableValueTypeState(typeName)
+}
+
+// A physical Data value can need a destructor even when every byte is zero
+// and it has no reference-bearing fields. This query does not grant Copy.
+fun inlineDataHasUserCleanupState(typeName: String, depth: Int) r: Bool {
+    if depth > 64 { return true }
+    let index = findStructReg(dropCanonicalType(typeName), getGlobalStructNamesImpl())
+    let methods = getGlobalStructMethodNamesImpl()
+    let fields = getGlobalStructFieldTypesImpl()
+    if index < 0 or index >= methods.length() or index >= fields.length() { return true }
+    let methodNames = "," + methods[index] + ","
+    if methodNames.contains(",drop,") or methodNames.contains(",free,") { return true }
+    let types = dropSplitList(fields[index], "|")
+    var i = 0
+    while i < types.length() {
+        let fieldType = dropCanonicalType(types[i])
+        if isInlineDataStructState(fieldType) and
+            inlineDataHasUserCleanupState(fieldType, depth + 1) { return true }
+        i = i + 1
+    }
+    return false
 }

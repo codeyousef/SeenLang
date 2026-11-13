@@ -28,7 +28,7 @@ import codegen.ir_variable_gen.{getExprVariableNameImpl}
 import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl, moduleOwnedGeneratedFunctionSymbolImpl, g_moduleFunctionOwner, moduleReceiverMethodIdentityImpl}
 import codegen.ir_generic_aggregate.{genericAggregateClassCountImpl, genericAggregateClassParameterTableImpl, genericAggregateTypedResultNameImpl, genericAggregateRegistryImpl, genericAggregateNativeCollectionBaseImpl, genericAggregateOwnedOptionPayloadImpl}
 import typechecker.ownership_rules.{builtinMethodYieldsOwner, builtinMethodStoresArguments}
-import codegen.ir_codegen_type_state.{isDataTypeState, isInlineDataStructState, isImmutableValueClassState, isImmutableValueTypeState, mapTypeState, getDataTypeSizeState}
+import codegen.ir_codegen_type_state.{isDataTypeState, isInlineDataStructState, inlineDataHasUserCleanupState, isImmutableValueClassState, isImmutableValueTypeState, mapTypeState, getDataTypeSizeState}
 import codegen.ir_codegen_module_state.{isModuleConstMutableWithModuleStateImpl}
 import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
 import codegen.ir_codegen_metrics_state.{cseClear}
@@ -95,22 +95,7 @@ fun dropEnsureValueFieldsState(typeName: String, retaining: Bool) r: Void {
 // Automatic member teardown is enabled first, without half-activating a user
 // destructor nested directly in another physical inline owner.
 fun dropInlineHasUserCleanupState(typeName: String, depth: Int) r: Bool {
-    if depth > 64 { return true }
-    let index = findStructReg(dropCanonicalType(typeName), getGlobalStructNamesImpl())
-    let methods = getGlobalStructMethodNamesImpl()
-    let fields = getGlobalStructFieldTypesImpl()
-    if index < 0 or index >= methods.length() or index >= fields.length() { return true }
-    let methodNames = "," + methods[index] + ","
-    if methodNames.contains(",drop,") or methodNames.contains(",free,") { return true }
-    let types = dropSplitList(fields[index], "|")
-    var i = 0
-    while i < types.length() {
-        let fieldType = dropCanonicalType(types[i])
-        if isInlineDataStructState(fieldType) and
-            dropInlineHasUserCleanupState(fieldType, depth + 1) { return true }
-        i = i + 1
-    }
-    return false
+    return inlineDataHasUserCleanupState(dropCanonicalType(typeName), depth)
 }
 
 // Physical inline storage metadata is available independently of Copy

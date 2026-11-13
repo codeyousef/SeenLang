@@ -3,7 +3,7 @@
 import parser.real_parser.{BlockNode, StatementNode, ParserExpressionNode}
 import trace.{traceGen}
 import codegen.ir_codegen_global_state.{findStructWithGlobalStateImpl, getGlobalStructFieldNamesImpl, appendCollectedDeclarationWithGlobalStateImpl, getPreAllocatedVarsWithGlobalStateImpl, getPreAllocatedTypesWithGlobalStateImpl, narrowPayloadTypeImpl}
-import codegen.ir_codegen_type_state.{isClassTypeState}
+import codegen.ir_codegen_type_state.{isClassTypeState, isInlineDataStructState, inlineDataHasUserCleanupState}
 import codegen.ir_optimization.{narrowNamesWhenTrueImpl, narrowNamesWhenFalseImpl, narrowNamesAfterIfImpl, narrowSlotNameImpl, narrowReceiverNameImpl, narrowRewriteStatementsImpl, safetyMigratedModuleImpl}
 import codegen.ir_type_mapping.{normalizeDeclaredTypeNodeImpl}
 import codegen.ir_expr_type_driver.{inferExpressionTypeState, resolveLiteralMethodReceiverTypeState}
@@ -11,8 +11,8 @@ import codegen.ir_field_lookup_state.{getMethodReturnTypeState, getSeenFieldType
 import codegen.ir_field_registry.{resolveFieldIndexFromNamesImpl}
 import codegen.ir_infer_type.{inferStaticFactoryMethodTypeImpl}
 import codegen.ir_local_type_leaf_driver.{findVarTypeState}
-import codegen.ir_drop_glue.{dropGlueActive}
-import codegen.ir_stmt_decl.{shouldInferDeclarationInitializerTypeImpl, resolveDeclarationBaseTypeImpl, resolveLetStatementTypeImpl, classifyCollectedStatementKindImpl, shouldTraceCollectedDeclarationTypeImpl, resolveCollectedForInElementTypeImpl, buildForInIndexNameImpl}
+import codegen.ir_drop_glue.{dropGlueActive, dropStringSlotLimit}
+import codegen.ir_stmt_decl.{reserveInlineOwnedTempTypeImpl, shouldInferDeclarationInitializerTypeImpl, resolveDeclarationBaseTypeImpl, resolveLetStatementTypeImpl, classifyCollectedStatementKindImpl, shouldTraceCollectedDeclarationTypeImpl, resolveCollectedForInElementTypeImpl, buildForInIndexNameImpl}
 import codegen.ir_string_collect.{getBaseTypeNameImpl}
 
 fun inferDeclarationInitializerTypeState(expr: ParserExpressionNode,
@@ -277,4 +277,47 @@ fun collectStmtVarsState(stmt: StatementNode, varNames: Array<String>,
         collectVariableDeclarationsState(stmt.loopBody, varNames, varTypes,
             stringConstants)
     }
+}
+
+// Preparation for full typed destructor temporaries. The declaration pass
+// invokes this only once whole-value ownership is enabled; it uses the same
+// type inference as lowering and stores no borrowed AST node in global state.
+fun reserveInlineOwnedExprTempsState(expr: ParserExpressionNode,
+    varNames: Array<String>, varTypes: Array<String>,
+    stringConstants: Array<String>) r: Void {
+    if not dropGlueActive() or expr.kind == "None" or expr.kind == "" { return }
+    // Closure bodies have a separate function/frame and declaration pass.
+    if expr.kind == "Closure" or expr.kind == "UiCallback" { return }
+    var i = 0
+    while i < expr.operands.length() {
+        reserveInlineOwnedExprTempsState(expr.operands[i], varNames, varTypes,
+            stringConstants)
+        i = i + 1
+    }
+    i = 0
+    while i < expr.arguments.length() {
+        reserveInlineOwnedExprTempsState(expr.arguments[i], varNames, varTypes,
+            stringConstants)
+        i = i + 1
+    }
+    if expr.kind != "Call" and expr.kind != "MethodCall" and
+        expr.kind != "StructLiteral" and expr.kind != "TryPropagate" and
+        expr.kind != "Await" and expr.kind != "WhenExpression" and
+        expr.kind != "IfExpression" { return }
+    let typeName = inferExpressionTypeState(expr, varNames, varTypes,
+        stringConstants)
+    if not isInlineDataStructState(typeName) { return }
+    if not inlineDataHasUserCleanupState(typeName, 0) { return }
+    reserveInlineOwnedTempTypeImpl(getPreAllocatedVarsWithGlobalStateImpl(),
+        getPreAllocatedTypesWithGlobalStateImpl(), typeName, dropStringSlotLimit())
+}
+
+fun reserveInlineOwnedStatementTempsState(stmt: StatementNode,
+    varNames: Array<String>, varTypes: Array<String>,
+    stringConstants: Array<String>) r: Void {
+    reserveInlineOwnedExprTempsState(stmt.initializer, varNames, varTypes, stringConstants)
+    reserveInlineOwnedExprTempsState(stmt.returnValue, varNames, varTypes, stringConstants)
+    reserveInlineOwnedExprTempsState(stmt.expression, varNames, varTypes, stringConstants)
+    reserveInlineOwnedExprTempsState(stmt.condition, varNames, varTypes, stringConstants)
+    reserveInlineOwnedExprTempsState(stmt.loopCondition, varNames, varTypes, stringConstants)
 }
