@@ -196,3 +196,16 @@ for profile in fast release undefined address; do
     grep -Fxq 'PASS: default JSON closure releases explicit nested owners exactly once' \
         "$TMP_DIR/json-default-closure-$profile.log"
 done
+
+source="$ROOT_DIR/tests/fixtures/string-builder-ownership/main.seen"
+SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_DIR/string-builder-check.log" 2>&1
+for profile in fast release undefined address; do
+    SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_case "$profile" string-builder "$source"
+    grep -Fxq 'PASS: StringBuilder owns buffer storage and releases exactly once' "$TMP_DIR/string-builder-$profile.log"
+done
+source="$ROOT_DIR/tests/fixtures/string-builder-ownership/invalid/reuse.seen"
+if SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_DIR/string-builder-reuse.log" 2>&1; then
+    echo 'FAIL: StringBuilder reuse after ownership transfer was accepted' >&2
+    exit 1
+fi
+rg -q -F E_OWNERSHIP_USE_AFTER_MOVE "$TMP_DIR/string-builder-reuse.log"

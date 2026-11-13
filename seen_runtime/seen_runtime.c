@@ -6663,6 +6663,12 @@ static SeenArray* seen_sb_adopt_parts(SeenArray* buf) {
             write += parts[i].len;
         }
     }
+    // An old String parts array owns its stored counts in RC programs.
+    // They have been copied into bytes and must be released before discarding
+    // the old array buffer. Compatibility parts remain borrowed headers.
+    if (buf->element_size == (int64_t)sizeof(SeenString) && seen_string_rc_active()) {
+        for (int64_t i = 0; i < count; ++i) seen_str_release(parts[i]);
+    }
     seen_sb_release_data(buf->data, old_bytes);
     buf->data = data;
     buf->len = total;
@@ -6762,6 +6768,35 @@ static void* seen_sb_new(int64_t capacity) {
     if (capacity < SEEN_SB_MIN_CAPACITY - 1) capacity = SEEN_SB_MIN_CAPACITY - 1;
     (void)seen_sb_grow(buf, capacity, NULL);
     return sb;
+}
+
+// Direct body registered once with the owning region. It is deliberately
+// separate from the public entry so a regional cleanup never defers itself.
+static void seen_sb_free_body(int64_t handle) {
+    StringBuilder* sb = (StringBuilder*)(intptr_t)handle;
+    SeenArray* parts = sb->parts;
+    sb->parts = NULL;
+    sb->totalLength = 0;
+    if (parts) {
+        if (parts->element_size == (int64_t)sizeof(SeenString) &&
+            seen_string_rc_active()) {
+            SeenString* strings = (SeenString*)parts->data;
+            while (parts->len > 0) {
+                SeenString item = strings[--parts->len];
+                strings[parts->len].len = 0;
+                strings[parts->len].data = NULL;
+                seen_str_release(item);
+            }
+        }
+        seen_arr_free(parts);
+    }
+    seen_pool_free(sb, (int64_t)sizeof(StringBuilder));
+}
+
+void seen_sb_free(void* handle) {
+    if (!handle) return;
+    if (seen_region_defer_drop(handle, seen_sb_free_body)) return;
+    seen_sb_free_body((int64_t)(intptr_t)handle);
 }
 
 // Allocate a StringBuilder on the heap and return pointer

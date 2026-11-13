@@ -707,6 +707,10 @@ typedef struct {
 // LLVM backend uses pointer-based calling convention - these are declared
 // as external functions implemented in seen_runtime.c
 void* StringBuilder_new(void);
+// Consumes the mutable builder and its storage. Regional owners defer until
+// region exit, preserving aliases; NULL and an already-detached parts field
+// need no storage cleanup. The public 16-byte header shape is unchanged.
+void seen_sb_free(void* sb);
 void* StringBuilder_new_with_capacity(int64_t cap);
 int64_t StringBuilder_append(void* sb, SeenString text);
 SeenString StringBuilder_toString(void* sb);

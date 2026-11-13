@@ -5,6 +5,7 @@
 // tests/misc_root_tests/seen_runtime_containers_contract.sh.
 
 #include "seen_runtime.h"
+#include "seen_link.h"
 
 #include <signal.h>
 #include <stdio.h>
@@ -106,8 +107,7 @@ static uint64_t rng(void) {
 }
 
 static void destroy_builder(StringBuilder* sb) {
-    seen_arr_free(sb->parts);
-    seen_pool_free(sb, sizeof(StringBuilder));
+    seen_sb_free(sb);
 }
 
 // --- StringBuilder ---------------------------------------------------------
@@ -333,6 +333,48 @@ static void test_builder_legacy_parts(void) {
     seen_string_release_owned(nothing);
     destroy_builder(cleared);
     CHECK(seen_memory_used_bytes() == used_before);
+}
+
+// Real dynamic String counts and detached fields, in both runtime modes.
+static void test_builder_owner_lifetime(void) {
+    int32_t saved_mode = seen_string_rc_mode;
+    seen_sb_free(NULL);
+    for (int mode = 0; mode != 2; ++mode) {
+        seen_string_rc_mode = mode;
+        int64_t baseline = seen_memory_used_bytes();
+        for (int round = 0; round != 50; ++round) {
+            SeenString original = seen_string_clone_owned(str("dynamic legacy part"));
+            StringBuilder* sb = (StringBuilder*)seen_pool_alloc(sizeof(StringBuilder));
+            sb->parts = seen_arr_new_str_ptr();
+            sb->totalLength = 0;
+            seen_arr_push_str_fast(sb->parts, original);
+            if (round & 1) {
+                // Adoption releases the old stored String count, but not the
+                // caller's original count, before switching to byte storage.
+                StringBuilder_append(sb, str("!"));
+                CHECK(str_is(seen_sb_view(sb->parts), "dynamic legacy part!"));
+            }
+            seen_sb_free(sb);
+            CHECK(str_is(original, "dynamic legacy part"));
+            seen_string_release_owned(original);
+            sb = (StringBuilder*)StringBuilder_new();
+            seen_arr_free(sb->parts);
+            sb->parts = NULL; // D5 explicit field destruction already detached it.
+            seen_sb_free(sb);
+            CHECK(seen_memory_used_bytes() == baseline);
+        }
+        void* region = seen_region_scope_enter(0, 0);
+        StringBuilder* regional = (StringBuilder*)StringBuilder_new();
+        StringBuilder_append(regional, str("regional"));
+        seen_sb_free(regional);
+        // Regional aliases remain valid until region exit; cleanup is deferred.
+        CHECK(str_is(seen_sb_view(regional->parts), "regional"));
+        StringBuilder_append(regional, str(" alias"));
+        seen_sb_free(regional); // One region callback for both aliases.
+        seen_region_scope_exit(region);
+        CHECK(seen_memory_used_bytes() == baseline);
+    }
+    seen_string_rc_mode = saved_mode;
 }
 
 static void test_builder_line_scan(void) {
@@ -881,6 +923,7 @@ int main(int argc, char** argv) {
     test_builder_growth_and_reuse();
     test_builder_view_marker();
     test_builder_legacy_parts();
+    test_builder_owner_lifetime();
     test_builder_line_scan();
     test_builder_file(directory);
     CHECK(child_panics(builder_index_out_of_bounds, "index 3 out of bounds for length 3"));

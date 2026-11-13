@@ -1,0 +1,42 @@
+import str.string.{StringBuilder}
+extern "C" fun seen_memory_used_bytes() r: Int
+class BuilderOwner { let builder: StringBuilder }
+fun usedBytes() r: Int { unsafe { return seen_memory_used_bytes() } }
+fun consume(builder: StringBuilder) r: Void { builder.free() }
+fun make(seed: Int) r: StringBuilder {
+    let builder = StringBuilder.new()
+    builder.append("dynamic-" + seed.toString())
+    return builder
+}
+fun round(seed: Int) r: Void {
+    let automatic = make(seed)
+    if automatic.toString() != "dynamic-" + seed.toString() { abort("builder contents") }
+    consume(make(seed))
+    let manual = make(seed)
+    manual.parts.free()
+    manual.free()
+    let nested = BuilderOwner{builder: make(seed)}
+    let array = Array<StringBuilder>()
+    array.push(make(seed))
+    array.free()
+    let wrapped = Some(make(seed))
+    wrapped.free()
+    region {
+        let first = make(seed)
+        let aliases = Array<StringBuilder>()
+        aliases.push(first)
+        first.append("-alias")
+        if first.length() == 0 { abort("regional builder alias") }
+        aliases.free()
+    }
+}
+fun main() r: Int {
+    round(100)
+    let baseline = usedBytes()
+    var index = 0
+    while index < 50 { round(index); index = index + 1 }
+    if usedBytes() != baseline { abort("StringBuilder ownership baseline") }
+    println("PASS: StringBuilder owns buffer storage and releases exactly once")
+    return 0
+}
+main()

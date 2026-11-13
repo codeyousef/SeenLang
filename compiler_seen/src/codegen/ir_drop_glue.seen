@@ -28,6 +28,7 @@
 //   kind 4: Option<T> / T? (i64 handle to the 24-byte pool box
 //           { i1 present, payload at offset 8 }; 0 means no box)
 //   kind 10: intrinsic Future<T> (ptr slot; owns its coroutine frame)
+//   kind 11: native StringBuilder (i64 source handle; 16-byte C header)
 //   kind 5: HashMap<K, V> / Map<K, V> (i64 handle to the runtime map)
 //   kind 6: Vec<T>, kind 7: BTreeMap<K, V>, kind 8: LinkedList<T> (i64
 //           handles to runtime-native collections)
@@ -44,7 +45,7 @@ import parser.real_parser.{AnnotationNode}
 import str.string.{StringBuilder}
 import typechecker.safety_mode.{dropModeEnabled}
 import typechecker.semantic_registry.{semanticFuturePayload}
-import codegen.ir_module_function_identity.{moduleClosedTypeIdentityImpl, g_moduleFunctionOwner}
+import codegen.ir_module_function_identity.{moduleClosedTypeIdentityImpl, moduleSourceDeclarationOwnerImpl, g_moduleFunctionOwner}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.type_registry_core.{findStructReg}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl}
@@ -345,6 +346,15 @@ fun dropSubstituteType(text: String, params: Array<String>,
     return result
 }
 
+// Runtime ownership applies only to the builtin or its trusted standard
+// declaration. A user nominal class named StringBuilder keeps its own layout.
+fun dropNativeStringBuilderType(typeName: String) r: Bool {
+    if typeName == "seen_std.src.str.string::StringBuilder" { return true }
+    if typeName != "StringBuilder" { return false }
+    let sourceOwner = moduleSourceDeclarationOwnerImpl(typeName)
+    return sourceOwner == "" or sourceOwner == "seen_std.src.str.string::StringBuilder"
+}
+
 // Class registry index of a plain class name, or -1 when glue must not
 // touch the class.
 fun dropClassStorageIndexOfBase(typeName: String) r: Int {
@@ -360,7 +370,7 @@ fun dropClassStorageIndexOfBase(typeName: String) r: Int {
     }
     // Runtime-native containers and handles are registered like classes but
     // their storage belongs to the C runtime, not to a Seen constructor.
-    if typeName == "StringBuilder" or typeName == "Vec" or
+    if dropNativeStringBuilderType(typeName) or typeName == "Vec" or
         typeName == "HashMap" or typeName == "BTreeMap" or
         typeName == "LinkedList" or typeName == "Option" or
         typeName == "Unit" or typeName == "Map" or
@@ -459,6 +469,7 @@ fun dropHashMapArguments(typeName: String) r: Array<String> {
 // 0 not droppable, 1 class, 2 array, 3 generic instance, 4 option, 5 map.
 fun dropTypeKind(typeName: String) r: Int {
     if not dropGlueActive() { return 0 }
+    if dropNativeStringBuilderType(typeName) { return 11 }
     if semanticFuturePayload(dropCanonicalType(typeName)) != "" { return 10 }
     // Public spelling is intrinsic only after nominal resolution: a user
     // declaration called Future must retain its ordinary class lifecycle.
@@ -1189,7 +1200,7 @@ fun dropAppendFieldDrop(output: StringBuilder, fieldType: String,
 fun dropFieldLayoutFits(kind: Int, layoutType: String) r: Bool {
     if kind == 0 { return false }
     if kind == 9 { return layoutType.startsWith("%") }
-    if kind == 2 or kind == 10 { return layoutType == "ptr" or layoutType == "i64" }
+    if kind == 2 or kind == 10 or kind == 11 { return layoutType == "ptr" or layoutType == "i64" }
     return layoutType == "i64"
 }
 
@@ -1968,6 +1979,16 @@ fun emitDropGlueDefinition(output: StringBuilder, typeName: String) r: Void {
                 dropGlueMarkEmitted(current)
                 dropAppendRuntimeCollectionGlue(output, current,
                     dropRuntimeCollectionBase(current), pending)
+            }
+            if kind == 11 {
+                // The runtime owns both buffers and regional deferral. The
+                // Seen ABI is an i64 handle; only the C boundary takes ptr.
+                dropGlueMarkEmitted(current)
+                output.append("define linkonce_odr " + dropGlueDefinitionMarker(current) +
+                    " nounwind {\nentry:\n")
+                output.append("  %builder = inttoptr i64 %h to ptr\n")
+                output.append("  call void @seen_sb_free(ptr %builder)\n")
+                output.append("  ret void\n}\n\n")
             }
             if kind == 10 {
                 // A Future owns one execution, including its unread promise.
