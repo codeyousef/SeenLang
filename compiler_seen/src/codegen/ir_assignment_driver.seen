@@ -262,8 +262,20 @@ fun emitLocalVariableAssignmentState(ctx: CodegenLoweringContext,
         llvmType, valueSeenType, assignedReg)
     // D1(b): the old value of an owning local is dropped after the
     // right-hand side was evaluated and stored; a named owner source moves.
-    let dropOldReg = dropBeginOwnerOverwriteState(ctx, output, varRegs[idx],
-        valueExpr, varNames, varTypes)
+    var dropOldReg: String = ""
+    let copiesValue = dropUsesMemberwiseCopyState(varType)
+    if copiesValue {
+        // A ref parameter points at the caller's owning slot even though it
+        // is not itself registered as an owner in this function.
+        if not dropOverwriteSuppressed() {
+            dropOldReg = getNextRegFn(getFeatureRegBoxImpl())
+            output.append("  " + dropOldReg + " = load " + llvmType +
+                ", ptr " + varRegs[idx] + "\n")
+        }
+    } else {
+        dropOldReg = dropBeginOwnerOverwriteState(ctx, output, varRegs[idx],
+            valueExpr, varNames, varTypes)
+    }
     // E6: an owning String local releases its old value after the new one
     // was claimed or copied (so "s = s" is safe).
     let stringOldReg = dropStringBeginLocalAssignState(output, varRegs[idx],
@@ -275,7 +287,12 @@ fun emitLocalVariableAssignmentState(ctx: CodegenLoweringContext,
     }
     emitStoreValueToPtrImpl(output, llvmType, localStoredReg, varRegs[idx])
     dropStringFinishLocalAssignState(output, stringOldReg)
-    dropFinishOwnerOverwriteState(output, varRegs[idx], dropOldReg)
+    if copiesValue {
+        if dropOldReg != "" and not dropEmitValueReferenceState(output,
+            varType, dropOldReg, false, false) {
+            abort("error[E_VALUE_REFERENCE_TRACKING]: cannot release overwritten Value slot")
+        }
+    } else { dropFinishOwnerOverwriteState(output, varRegs[idx], dropOldReg) }
     // `x = x` moves nothing.
     if dropExprVariableName(valueExpr) != varNames[idx] {
         dropMoveOutOfExprCtxState(ctx, output, valueExpr, varNames)
