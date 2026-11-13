@@ -71,6 +71,16 @@ var g_dropOwnerTypes: Array<String> = Array<String>()
 var g_dropOwnerIndexes: Array<Int> = Array<Int>()
 var g_dropOwnerCount: Int = 0
 var g_dropOwnerBase: Int = 0
+
+// Destructor validity is state of an owning place, never a test of payload
+// bytes. These dormant tables are independent of physical/Copy activation.
+var g_dropPlaceRoots: Array<String> = Array<String>()
+var g_dropPlacePaths: Array<String> = Array<String>()
+var g_dropPlaceFlags: Array<String> = Array<String>()
+var g_dropPlaceIndexes: Array<Int> = Array<Int>()
+var g_dropPlaceCount: Int = 0
+var g_dropPlaceBase: Int = 0
+var g_dropSavedPlaceBases: Array<Int> = Array<Int>()
 // The implicit inline Data receiver binding stores its address in a ptr
 // slot. Other Data bindings store the aggregate value directly.
 var g_dropInlineReceiverSlot: String = ""
@@ -2121,6 +2131,75 @@ fun emitDropSlotWithRegBox(output: StringBuilder, regBox: Array<Int>,
     emitDropZeroSlot(output, kind, slotReg, typeName)
 }
 
+// Numeric path components have delimiters: field1 must not match field10.
+// Empty path denotes the entire root, including every nested owned field.
+fun dropPlacePathContains(parent: String, child: String) r: Bool {
+    return parent == "" or parent == child or child.startsWith(parent + "/")
+}
+
+fun dropFindPlaceFlag(rootSlot: String, path: String) r: Int {
+    var i = g_dropPlaceCount - 1
+    while i >= g_dropPlaceBase {
+        if g_dropPlaceRoots[i] == rootSlot and g_dropPlacePaths[i] == path { return i }
+        i = i - 1
+    }
+    return -1
+}
+
+// Called where the owner becomes initialized, before conditional transfers.
+// This allocation/store must dominate all cleanup and mutation of the place.
+fun dropDeclarePlaceLiveFlag(output: StringBuilder, regBox: Array<Int>,
+    rootSlot: String, path: String, activeIndex: Int, initialized: Bool) r: String {
+    if not dropGlueActive() or not rootSlot.startsWith("%") { return "" }
+    let found = dropFindPlaceFlag(rootSlot, path)
+    if found >= 0 { return g_dropPlaceFlags[found] }
+    let flag = getNextRegFn(regBox)
+    output.append("  " + flag + " = alloca i1, align 1\n")
+    var live = "false"
+    if initialized { live = "true" }
+    output.append("  store i1 " + live + ", ptr " + flag + " ; owned place live\n")
+    if g_dropPlaceCount < g_dropPlaceRoots.length() {
+        g_dropPlaceRoots[g_dropPlaceCount] = rootSlot
+        g_dropPlacePaths[g_dropPlaceCount] = path
+        g_dropPlaceFlags[g_dropPlaceCount] = flag
+        g_dropPlaceIndexes[g_dropPlaceCount] = activeIndex
+    } else {
+        g_dropPlaceRoots.push(rootSlot)
+        g_dropPlacePaths.push(path)
+        g_dropPlaceFlags.push(flag)
+        g_dropPlaceIndexes.push(activeIndex)
+    }
+    g_dropPlaceCount = g_dropPlaceCount + 1
+    return flag
+}
+
+// Moving/reinitializing a subtree changes its own flag and every descendant;
+// sibling flags remain independent, including on only one runtime branch.
+fun dropSetPlaceLive(output: StringBuilder, rootSlot: String, path: String,
+    initialized: Bool) r: Void {
+    var live = "false"
+    if initialized { live = "true" }
+    var i = g_dropPlaceBase
+    while i < g_dropPlaceCount {
+        if g_dropPlaceRoots[i] == rootSlot and
+            dropPlacePathContains(path, g_dropPlacePaths[i]) {
+            output.append("  store i1 " + live + ", ptr " +
+                g_dropPlaceFlags[i] + " ; owned place live\n")
+        }
+        i = i + 1
+    }
+}
+
+// Missing metadata is reported to the caller; never substitute a byte test.
+fun dropLoadPlaceLive(output: StringBuilder, regBox: Array<Int>,
+    rootSlot: String, path: String) r: String {
+    let found = dropFindPlaceFlag(rootSlot, path)
+    if found < 0 { return "" }
+    let live = getNextRegFn(regBox)
+    output.append("  " + live + " = load i1, ptr " + g_dropPlaceFlags[found] + "\n")
+    return live
+}
+
 // ---- owner table ----------------------------------------------------------
 
 fun dropOwnerCount() r: Int {
@@ -2203,6 +2282,10 @@ fun dropSlotIsOwner(slotReg: String) r: Bool {
 
 // Forget the owners bound at or after firstActiveIndex (block exit).
 fun dropForgetOwnersFrom(firstActiveIndex: Int) r: Void {
+    while g_dropPlaceCount > g_dropPlaceBase and
+        g_dropPlaceIndexes[g_dropPlaceCount - 1] >= firstActiveIndex {
+        g_dropPlaceCount = g_dropPlaceCount - 1
+    }
     while g_dropOwnerCount > g_dropOwnerBase and
         g_dropOwnerIndexes[g_dropOwnerCount - 1] >= firstActiveIndex {
         g_dropOwnerCount = g_dropOwnerCount - 1
@@ -2354,6 +2437,7 @@ fun dropTempDiscardSince(mark: Int) r: Void {
 
 // A function or method body starts: no owners, loops or temporaries.
 fun dropResetFunctionState() r: Void {
+    g_dropPlaceCount = g_dropPlaceBase
     g_dropInlineReceiverSlot = ""
     g_dropCurrentResultBorrowed = 0
     g_dropOwnerCount = g_dropOwnerBase
@@ -2391,6 +2475,7 @@ fun dropBeginCleanupEdge() r: Array<String> {
     saved.push(g_dropTempCount.toString())
     saved.push(g_dropLoopDepth.toString())
     saved.push(g_dropCleanupEdgeDepth.toString())
+    saved.push(g_dropPlaceCount.toString())
     var i = g_strTempFloor
     while i < g_strTempDepth {
         saved.push(g_strTempRegs[i])
@@ -2403,17 +2488,34 @@ fun dropBeginCleanupEdge() r: Array<String> {
         saved.push(groupType)
         i = i + 1
     }
+    i = g_dropPlaceBase
+    while i < g_dropPlaceCount {
+        saved.push(g_dropPlaceRoots[i])
+        saved.push(g_dropPlacePaths[i])
+        saved.push(g_dropPlaceFlags[i])
+        saved.push(g_dropPlaceIndexes[i].toString())
+        i = i + 1
+    }
     g_dropCleanupEdgeDepth = g_dropCleanupEdgeDepth + 1
     return saved
 }
 fun dropEndCleanupEdge(saved: Array<String>) r: Void {
     let depth = saved[0].toInt()
     var i = g_strTempFloor
-    var at = 5
+    var at = 6
     while i < depth {
         g_strTempRegs[i] = saved[at]
         g_strTempTypes[i] = saved[at + 1]
         dropSetValueTempGroup(i, saved[at + 2], saved[at + 3])
+        at = at + 4
+        i = i + 1
+    }
+    i = g_dropPlaceBase
+    while i < saved[5].toInt() {
+        g_dropPlaceRoots[i] = saved[at]
+        g_dropPlacePaths[i] = saved[at + 1]
+        g_dropPlaceFlags[i] = saved[at + 2]
+        g_dropPlaceIndexes[i] = saved[at + 3].toInt()
         at = at + 4
         i = i + 1
     }
@@ -2422,11 +2524,14 @@ fun dropEndCleanupEdge(saved: Array<String>) r: Void {
     g_dropTempCount = saved[2].toInt()
     g_dropLoopDepth = saved[3].toInt()
     g_dropCleanupEdgeDepth = saved[4].toInt()
+    g_dropPlaceCount = saved[5].toInt()
 }
 
 // A nested function (closure, parallel body, trait shim) is lowered while
 // the enclosing one is still open: hide the enclosing function's state.
 fun dropEnterNestedFunction() r: Void {
+    dropPushSavedInt(g_dropSavedPlaceBases, g_dropSavedDepth, g_dropPlaceBase)
+    g_dropPlaceBase = g_dropPlaceCount
     dropPushSavedString(g_dropSavedInlineReceiverSlots, g_dropSavedDepth,
         g_dropInlineReceiverSlot)
     g_dropInlineReceiverSlot = ""
@@ -2466,10 +2571,12 @@ fun dropEnterNestedFunction() r: Void {
 
 fun dropLeaveNestedFunction() r: Void {
     if g_dropSavedDepth <= 0 { return }
+    g_dropPlaceCount = g_dropPlaceBase
     g_dropOwnerCount = g_dropOwnerBase
     g_dropLoopDepth = g_dropLoopFloor
     g_dropTempCount = g_dropTempFloor
     g_dropSavedDepth = g_dropSavedDepth - 1
+    g_dropPlaceBase = g_dropSavedPlaceBases[g_dropSavedDepth]
     g_dropInlineReceiverSlot = g_dropSavedInlineReceiverSlots[g_dropSavedDepth]
     g_dropOwnedInlineTypes = g_dropSavedOwnedInlineTypes[g_dropSavedDepth]
     g_dropCleanupEdgeDepth = g_dropSavedCleanupEdgeDepths[g_dropSavedDepth]

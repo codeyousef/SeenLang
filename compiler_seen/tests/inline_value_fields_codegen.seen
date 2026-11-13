@@ -1,3 +1,6 @@
+import codegen.ir_drop_glue.{dropPlacePathContains, dropFindPlaceFlag,
+    dropDeclarePlaceLiveFlag, dropSetPlaceLive, dropLoadPlaceLive,
+    dropForgetOwnersFrom, dropBeginCleanupEdge, dropEndCleanupEdge}
 import codegen.ir_link_gen.{emitLinkableAllocation}
 import str.string.{StringBuilder}
 import codegen.ir_value_coercion.{emitTypedInlineStorageAllocImpl, emitTypedInlineStorageFreeImpl, emitTypedArrayAllocationImpl}
@@ -18,6 +21,43 @@ fun expectValueFields(condition: Bool, message: String) r: Void {
 
 fun main() r: Int {
     setDropModeEnabled(true)
+    dropResetFunctionState()
+    let places = StringBuilder.new()
+    let placeRegisters = [0]
+    let rootLive = dropDeclarePlaceLiveFlag(places, placeRegisters, "%zero.data", "", 0, true)
+    let firstLive = dropDeclarePlaceLiveFlag(places, placeRegisters, "%zero.data", "1", 0, true)
+    let tenthLive = dropDeclarePlaceLiveFlag(places, placeRegisters, "%zero.data", "10", 0, true)
+    let nestedLive = dropDeclarePlaceLiveFlag(places, placeRegisters, "%zero.data", "1/0", 0, true)
+    expectValueFields(places.toString().contains("store i1 true, ptr " + rootLive),
+        "initialized zero Data requires explicit live-state independent of its bytes")
+    expectValueFields(dropPlacePathContains("1", "1/0") and
+        not dropPlacePathContains("1", "10"), "field paths require complete numeric components")
+    let moveCode = StringBuilder.new()
+    dropSetPlaceLive(moveCode, "%zero.data", "1", false)
+    expectValueFields(moveCode.toString().contains("store i1 false, ptr " + firstLive) and
+        moveCode.toString().contains("store i1 false, ptr " + nestedLive) and
+        not moveCode.toString().contains("ptr " + tenthLive + " ;") and
+        not moveCode.toString().contains("ptr " + rootLive + " ;"),
+        "a partial move must clear only its own subtree on that runtime edge")
+    let outerPlace = dropFindPlaceFlag("%zero.data", "")
+    dropEnterNestedFunction()
+    dropResetFunctionState()
+    expectValueFields(dropFindPlaceFlag("%zero.data", "") < 0,
+        "nested function must not reuse an enclosing function's place flag")
+    dropDeclarePlaceLiveFlag(places, placeRegisters, "%zero.data", "", 0, false)
+    dropLeaveNestedFunction()
+    expectValueFields(dropFindPlaceFlag("%zero.data", "") == outerPlace,
+        "nested exit must restore both parent place floor and count")
+    let cleanupPlaces = dropBeginCleanupEdge()
+    dropForgetOwnersFrom(0)
+    dropDeclarePlaceLiveFlag(places, placeRegisters, "%cancel.data", "", 0, true)
+    dropEndCleanupEdge(cleanupPlaces)
+    let restored = StringBuilder.new()
+    dropLoadPlaceLive(restored, placeRegisters, "%zero.data", "")
+    expectValueFields(restored.toString().contains("load i1, ptr " + rootLive) and
+        dropFindPlaceFlag("%cancel.data", "") < 0,
+        "cancellation emission must restore overwritten place metadata for the resume edge")
+    dropResetFunctionState()
     let alignedOutput = StringBuilder.new()
     let alignedRegisters = [0]
     let alignedStorage = emitTypedInlineStorageAllocImpl(alignedOutput,
