@@ -37,6 +37,8 @@ import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_expr_type_driver.{normalizeLinkReceiverState, isLinkBuiltinCallState}
 import codegen.ir_link_gen.{linkFieldTypeIsCopy, linkLoweringActive, isLinkTypeName, isLinkableClassName, isLinkDerefNode, makeLinkVariableNode, linkIsSimpleReceiverName, linkBaseTypeName, linkBuiltinMethodMutates, linkMarkReceiverSpine, linkPinDepth, emitLinkPinReleasesDownTo, emitLinkCheckedAccess, emitLinkMakeInline, emitLinkMakeChecked, emitLinkIsAlive, emitLinkableFree}
 import codegen.ir_optimization.{getNextRegFn}
+import codegen.ir_decl_registry.{hasConventionMarkImpl}
+import codegen.ir_module_function_identity.{moduleReceiverMethodIdentityImpl}
 import codegen.type_registry_core.{findStructReg}
 
 class ExpressionDriverState {
@@ -511,7 +513,19 @@ fun generateLinkAwareMethodCallState(ctx: CodegenLoweringContext,
     pinLinkFieldArgumentsState(ctx, expr.arguments)
     if expr.operands.length() > 0 {
         if linkTypeIsUserClassState(receiverType) {
-            linkMarkReceiverSpine(receiverExpr, "pin")
+            let receiverIdentity = moduleReceiverMethodIdentityImpl(receiverType, expr.callee)
+            var receiverMode: String = "refpin"
+            if receiverIdentity != "" and
+                hasConventionMarkImpl("borrowrecv!" + receiverIdentity) {
+                receiverMode = "pin"
+            }
+            if receiverIdentity != "" and
+                hasConventionMarkImpl("ownedrecv!" + receiverIdentity) and
+                isLinkDerefNode(receiverExpr) {
+                output.append("  call void @seen_error_link_receiver_cannot_supply_owner()\n")
+                return "0"
+            }
+            linkMarkReceiverSpine(receiverExpr, receiverMode)
         } else if linkTypeIsMutableCollectionState(receiverType) and
             linkBuiltinMethodMutates(expr.callee) {
             linkMarkReceiverSpine(receiverExpr, "excl")
