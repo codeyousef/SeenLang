@@ -226,7 +226,7 @@ fun intrinsicPlaceArgumentContract() r: Bool {
 
 fun deferredReturnedRootContract() r: Bool {
     var caseIndex = 0
-    while caseIndex < 7 {
+    while caseIndex < 10 {
         conventionTableClear()
         var deferred = "defer { box.other = Payload { number: 8 } }"
         if caseIndex == 1 {
@@ -254,6 +254,22 @@ fun deferredReturnedRootContract() r: Bool {
             } else {
                 deferred = deferred + "defer { let count = loan.number }; defer disposable.free()"
             }
+        }
+        if caseIndex == 7 or caseIndex == 9 {
+            // A locally caught throw does not execute the outer defer.
+            // That defer must still conflict with the eventual return.
+            deferred = "defer { box.child = Payload { number: 9 } }; " +
+                "try { throw 1 } catch { let observed = box.other.number }"
+            if caseIndex == 7 {
+                deferred = "defer { box.child = Payload { number: 9 } }; " +
+                    "try { throw 1 } catch { return box.child }"
+            }
+        }
+        if caseIndex == 8 {
+            // Only the try's inner defer runs before entering the catch.
+            deferred = "defer { box.other = Payload { number: 9 } }; " +
+                "try { defer { box.child = Payload { number: 8 } }; throw 1 } " +
+                "catch { return box.child }"
         }
         var returned = "box.child"
         if caseIndex == 2 { returned = "selected" }
@@ -283,7 +299,8 @@ fun deferredReturnedRootContract() r: Bool {
             else { return false }
             i = i + 1
         }
-        let rejected = caseIndex == 1 or caseIndex == 2 or caseIndex == 6
+        let rejected = caseIndex == 1 or caseIndex == 2 or caseIndex == 6 or
+            caseIndex == 7 or caseIndex == 9
         if not rejected and conflict { return false }
         if rejected and not conflict { return false }
         caseIndex = caseIndex + 1
