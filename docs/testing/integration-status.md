@@ -5,6 +5,43 @@ every memory-safety work branch into one tree so integration problems
 surface early. It is updated each integration round. Nothing here is
 user-facing.
 
+## Current verification boundary (2026-11-13, 14:28 UTC)
+
+The migration list has 368 entries: 264 compiler modules and 104 stdlib modules.
+The release gate, complete Stage-1 acceptance, full bootstrap, seed refresh and
+three-platform certification are still pending. No issues are closed on the
+strength of the partial runs below.
+
+- Verify17 (`505aeb93`) built in 1070 seconds and passed native hello-world.
+  Acceptance then failed in the allocator fixture on a null generic callback
+  owner. Callback replay now rematerializes consumed owners with occupancy
+  guards; registry metadata no longer retains destroyed source AST owners.
+- Verify18 (`36e5ab4b`) stopped during compilation after 966 seconds. The pinned
+  builder inferred a frontend returned through the new parser hook as `Int`,
+  yielding unresolved fields and invalid LLVM `ptr 0`. There is no verify18
+  compiler or acceptance verdict. The callback boundary needs a bootstrap-safe
+  owner transfer before another fresh verify.
+- Native runtime contracts at `6ceead9a` passed plain, UBSan and ASan: regional
+  iterative/deduplicated cleanup, nested-region heap owners, String LinkedList
+  retention/clear, and 904330 Link checks per mode including wide alignment.
+  These are C runtime results, not generated Seen program results.
+- Native Map/Vec fallibility at `4ca4bb03` passed all three modes. Denied Vec
+  growth now drops the transferred opaque owner exactly once; successful
+  insertion and null destination controls preserve ownership and exact budget.
+- A strict batch of 34 compiler modules at the older `c6fa26a8` snapshot stopped
+  with exit 137 during its final `main_compiler` check after recording 33
+  results. Five completed checks passed, but no list removals were made from
+  this incomplete batch. The logs are preserved and that run is not retried.
+
+Production Value activation remains held for coroutine result/cancellation
+cleanup, owned inline Data cleanup, and boxed optional copy/lifetime repair.
+The integrated corpus has returned to its concise inferred sources; the
+benchmark harness now requires a fresh compiler, CPU 2, at least five samples,
+strict floating point and Zig ReleaseSafe. Neither has new integrated results.
+Full acceptance still requires the owner's strace installation; native Metal
+certification remains on the owner's Mac. The Arch SPIR-V pin mismatch remains
+an environment finding with the pin unchanged.
+
 ## Resumed integration (2026-11-13)
 
 All previously ahead safety branches are integrated. The detached `9f95134f`
