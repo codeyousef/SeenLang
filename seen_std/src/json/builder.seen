@@ -1,3 +1,5 @@
+// Consumes the complete mutable builder through the native class-handle ABI.
+extern "C" fun seen_sb_free_owned(own builder: StringBuilder) r: Void
 ///
 JSON Builder
 Builds JSON strings from JsonValue objects or incrementally
@@ -5,7 +7,7 @@ Builds JSON strings from JsonValue objects or incrementally
 
 import json.value.{JsonValue}
 import json.float_format.{formatJsonFloat}
-import str.string.{StringBuilder, destroyStringBuilder}
+import str.string.{StringBuilder}
 
 @safe
 extern "C" fun seen_string_builder_flatten_owned(parts: Array<UInt8>,
@@ -53,7 +55,7 @@ fun jsonDiscardOwned(builder: StringBuilder,
     partOwnership: Array<Bool>) r: Void {
     jsonReleaseOwnedParts(builder, partOwnership)
     partOwnership.free()
-    destroyStringBuilder(builder)
+    unsafe { seen_sb_free_owned(builder) }
 }
 
 fun jsonFinishOwned(builder: StringBuilder,
@@ -320,7 +322,7 @@ fun destroyJsonBuilder(builder: JsonBuilder) r: Void {
     builder.partOwnership.free()
     // Consume through the actual owning root. The native bridge releases
     // both buffer and header in mixed and strict compilation closures.
-    destroyStringBuilder(builder.buffer)
+    unsafe { seen_sb_free_owned(builder.buffer) }
     builder.free()
 }
 
