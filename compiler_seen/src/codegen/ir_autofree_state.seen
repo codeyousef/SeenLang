@@ -968,12 +968,18 @@ fun dropRegionalPlaceOwnerState(output: StringBuilder, place: ParserExpressionNo
     var address = dropOwnerReg(owner)
     var regionalOwner = "null"
     if kind != 9 {
-        let handle = getNextRegFn(regBox)
-        let pointer = getNextRegFn(regBox)
-        output.append("  " + handle + " = load i64, ptr " + address + "\n")
-        output.append("  " + pointer + " = inttoptr i64 " + handle + " to ptr\n")
-        address = pointer
-        regionalOwner = pointer
+        if dropExternalDestructorReceiver(address) {
+            // Private destructor-frame receivers register the object address
+            // itself, unlike ordinary owners whose entry is a handle slot.
+            regionalOwner = address
+        } else {
+            let handle = getNextRegFn(regBox)
+            let pointer = getNextRegFn(regBox)
+            output.append("  " + handle + " = load i64, ptr " + address + "\n")
+            output.append("  " + pointer + " = inttoptr i64 " + handle + " to ptr\n")
+            address = pointer
+            regionalOwner = pointer
+        }
     }
     let components = Array<String>()
     if not dropCollectPlaceFieldNamesState(place, components, 0) { return regionalOwner }
