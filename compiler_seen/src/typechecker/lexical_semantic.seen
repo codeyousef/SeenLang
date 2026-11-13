@@ -1148,6 +1148,21 @@ fun semNullPayload(spelled: String) r: String {
     return current
 }
 
+// A successful conditional binding removes exactly its outer optional layer.
+// Keep a nested optional payload nullable and retain its qualified identity.
+fun semNullConditionalPayload(spelled: String) r: String {
+    let parsed = parseTypeRef(spelled)
+    if parsed.nullable {
+        parsed.nullable = false
+        return parsed.canonical()
+    }
+    if (parsed.base == "Option" or parsed.base.endsWith(".Option") or
+        parsed.base.endsWith("::Option")) and parsed.arguments.length() == 1 {
+        return parsed.arguments[0].canonical()
+    }
+    return spelled
+}
+
 fun semNullBase(spelled: String) r: String {
     let genericAt = spelled.indexOf("<", 0)
     if genericAt > 0 { return spelled.substring(0, genericAt) }
@@ -3673,6 +3688,7 @@ fun semanticCheckBlock(result: LexicalSemanticResult, block: BlockNode,
                 var boundIdentity = semanticExpressionBindingIdentity(result,
                     statement.condition, bindings, moduleName)
                 if boundIdentity == "" { boundIdentity = "Unknown" }
+                boundIdentity = semNullConditionalPayload(boundIdentity)
                 bindings.define(statement.variableName, boundIdentity, false,
                     file, statement.line, statement.column)
             }
