@@ -1090,6 +1090,7 @@ void HashMap_free(void* map);
 void HashMap_free_str(void* map);
 void HashMap_free_str_str(void* map);
 void HashMap_free_int_str(void* map);
+void BTreeMap_setDropCallbacks(void* map, void (*drop_key)(int64_t), void (*drop_value)(int64_t));
 void BTreeMap_free(void* map);
 void BTreeMap_free_str(void* map);
 void BTreeMap_free_str_str(void* map);

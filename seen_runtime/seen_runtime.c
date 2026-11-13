@@ -8533,6 +8533,8 @@ typedef struct {
     BTreeMapEntry* entries;
     int64_t capacity;
     int64_t length;
+    void (*drop_key)(int64_t);
+    void (*drop_value)(int64_t);
 } SeenBTreeMap;
 
 static int64_t BTreeMap_checked_bytes(int64_t count, int64_t elem_size, const char* context) {
@@ -8610,6 +8612,23 @@ static int64_t BTreeMap_make_none(void) {
     return (int64_t)opt;
 }
 
+void BTreeMap_clear(void* mapPtr);
+void BTreeMap_clear_str(void* mapPtr);
+void BTreeMap_clear_str_str(void* mapPtr);
+void BTreeMap_clear_int_str(void* mapPtr);
+
+static SeenString BTreeMap_keep_string(const void* owner, SeenString value) {
+    SeenString kept;
+    int64_t requested = 0;
+    if (!seen_container_try_keep_string(owner, value, &kept, &requested))
+        seen_oom_abort("BTreeMap string copy", requested);
+    return kept;
+}
+
+static void BTreeMap_release_string(SeenString value) {
+    if (seen_string_rc_active()) seen_str_release(value);
+}
+
 void* BTreeMap_new(void) {
     SeenBTreeMap* map = (SeenBTreeMap*)seen_container_try_alloc(NULL, sizeof(SeenBTreeMap));
     if (!map) seen_oom_abort("BTreeMap_new header", sizeof(SeenBTreeMap));
@@ -8617,6 +8636,8 @@ void* BTreeMap_new(void) {
     map->entries = (BTreeMapEntry*)BTreeMap_alloc_entries(map,
         map->capacity, (int64_t)sizeof(BTreeMapEntry), "BTreeMap_new entries");
     map->length = 0;
+    map->drop_key = NULL;
+    map->drop_value = NULL;
     return map;
 }
 
@@ -8625,24 +8646,30 @@ bool BTreeMap_insert(void* mapPtr, int64_t key, int64_t value) {
     bool found = false;
     int64_t index = BTreeMap_find_i64(map->entries, map->length, key, &found);
     if (found) {
-        map->entries[index].value = value;
-        return false;  // Updated existing
+        int64_t kept = value;
+        int64_t previous = map->entries[index].value;
+        map->entries[index].value = kept;
+        if (map->drop_value) map->drop_value(previous);
+        if (map->drop_key) map->drop_key(key);
+        return false;
     }
     if (map->length >= map->capacity) {
-        int64_t old_capacity = map->capacity;
-        map->capacity = BTreeMap_next_capacity(map->capacity, "BTreeMap_insert grow");
-        map->entries = (BTreeMapEntry*)BTreeMap_grow_entries(map,
-            map->entries, old_capacity, map->capacity,
-            (int64_t)sizeof(BTreeMapEntry), "BTreeMap_insert entries");
+        int64_t capacity = BTreeMap_next_capacity(map->capacity, "BTreeMap_insert grow");
+        BTreeMapEntry* entries = (BTreeMapEntry*)BTreeMap_grow_entries(map,
+            map->entries, map->capacity, capacity, sizeof(BTreeMapEntry), "BTreeMap_insert entries");
+        map->entries = entries;
+        map->capacity = capacity;
     }
+    int64_t kept_key = key;
+    int64_t kept_value = value;
     if (index < map->length) {
         memmove(&map->entries[index + 1], &map->entries[index],
             (size_t)(map->length - index) * sizeof(BTreeMapEntry));
     }
-    map->entries[index].key = key;
-    map->entries[index].value = value;
+    map->entries[index].key = kept_key;
+    map->entries[index].value = kept_value;
     map->length++;
-    return true;  // New entry
+    return true;
 }
 
 int64_t BTreeMap_get(void* mapPtr, int64_t key) {
@@ -8699,12 +8726,15 @@ int64_t BTreeMap_remove(void* mapPtr, int64_t key) {
     bool found = false;
     int64_t index = BTreeMap_find_i64(map->entries, map->length, key, &found);
     if (found) {
+        int64_t stored_key = map->entries[index].key;
         int64_t value = map->entries[index].value;
         if (index < map->length - 1) {
             memmove(&map->entries[index], &map->entries[index + 1],
                 (size_t)(map->length - index - 1) * sizeof(BTreeMapEntry));
         }
         map->length--;
+        memset(&map->entries[map->length], 0, sizeof(BTreeMapEntry));
+        if (map->drop_key) map->drop_key(stored_key);
         return BTreeMap_make_some(value);
     }
     return BTreeMap_make_none();
@@ -8715,12 +8745,16 @@ int64_t BTreeMap_removeOrDefault(void* mapPtr, int64_t key, int64_t defaultValue
     bool found = false;
     int64_t index = BTreeMap_find_i64(map->entries, map->length, key, &found);
     if (found) {
+        int64_t stored_key = map->entries[index].key;
         int64_t value = map->entries[index].value;
         if (index < map->length - 1) {
             memmove(&map->entries[index], &map->entries[index + 1],
                 (size_t)(map->length - index - 1) * sizeof(BTreeMapEntry));
         }
         map->length--;
+        memset(&map->entries[map->length], 0, sizeof(BTreeMapEntry));
+        if (map->drop_key) map->drop_key(stored_key);
+        if (defaultValue && map->drop_value) map->drop_value(defaultValue);
         return value;
     }
     return defaultValue;
@@ -8730,14 +8764,26 @@ int64_t BTreeMap_removeUnchecked(void* mapPtr, int64_t key) {
     return BTreeMap_removeOrDefault(mapPtr, key, 0);
 }
 
-/* All four BTreeMap layouts are { entries, capacity, length } and own only
- * their entry array (string keys and values are not copied). Destroying a
- * map that lives in a routed region is a no-op. */
+/* All four BTreeMap layouts retain the public {entries,capacity,length}
+ * prefix and store the owning word callbacks after it. String ownership is
+ * intrinsic to the selected layout. Arena headers/buffers remain routed;
+ * clearing/freeing still releases any heap-backed entry payloads. */
 typedef struct {
     void* entries;
     int64_t capacity;
     int64_t length;
+    void (*drop_key)(int64_t);
+    void (*drop_value)(int64_t);
 } SeenBTreeMapLayout;
+
+void BTreeMap_setDropCallbacks(void* mapPtr, void (*drop_key)(int64_t),
+    void (*drop_value)(int64_t)) {
+    SeenBTreeMapLayout* map = (SeenBTreeMapLayout*)mapPtr;
+    if (!map) return;
+    /* An erased call cannot discard a previously established owner type. */
+    if (drop_key) map->drop_key = drop_key;
+    if (drop_value) map->drop_value = drop_value;
+}
 
 static void BTreeMap_destroy(void* mapPtr, int64_t entry_size) {
     SeenBTreeMapLayout* map = (SeenBTreeMapLayout*)mapPtr;
@@ -8748,12 +8794,22 @@ static void BTreeMap_destroy(void* mapPtr, int64_t entry_size) {
 }
 
 void BTreeMap_free(void* mapPtr) {
+    BTreeMap_clear(mapPtr);
     BTreeMap_destroy(mapPtr, (int64_t)sizeof(BTreeMapEntry));
 }
 
 void BTreeMap_clear(void* mapPtr) {
     SeenBTreeMap* map = (SeenBTreeMap*)mapPtr;
+    if (!map) return;
+    int64_t length = map->length;
     map->length = 0;
+    for (int64_t i = 0; i < length; i++) {
+        int64_t key = map->entries[i].key;
+        int64_t value = map->entries[i].value;
+        memset(&map->entries[i], 0, sizeof(BTreeMapEntry));
+        if (map->drop_key) map->drop_key(key);
+        if (map->drop_value) map->drop_value(value);
+    }
 }
 
 // ============================================================================
@@ -9305,6 +9361,8 @@ typedef struct {
     BTreeEntryStr* entries;
     int64_t capacity;
     int64_t length;
+    void (*drop_key)(int64_t);
+    void (*drop_value)(int64_t);
 } SeenBTreeMapStr;
 
 static int64_t BTreeMap_find_str(BTreeEntryStr* entries, int64_t length,
@@ -9325,6 +9383,7 @@ static int64_t BTreeMap_find_str(BTreeEntryStr* entries, int64_t length,
 }
 
 void BTreeMap_free_str(void* mapPtr) {
+    BTreeMap_clear_str(mapPtr);
     BTreeMap_destroy(mapPtr, (int64_t)sizeof(BTreeEntryStr));
 }
 
@@ -9335,6 +9394,8 @@ void* BTreeMap_new_str(void) {
     map->entries = (BTreeEntryStr*)BTreeMap_alloc_entries(map,
         map->capacity, (int64_t)sizeof(BTreeEntryStr), "BTreeMap_new_str entries");
     map->length = 0;
+    map->drop_key = NULL;
+    map->drop_value = NULL;
     return map;
 }
 
@@ -9343,24 +9404,29 @@ bool BTreeMap_insert_str(void* mapPtr, SeenString key, int64_t value) {
     bool found = false;
     int64_t index = BTreeMap_find_str(map->entries, map->length, key, &found);
     if (found) {
-        map->entries[index].value = value;
-        return false;  // Updated existing
+        int64_t kept = value;
+        int64_t previous = map->entries[index].value;
+        map->entries[index].value = kept;
+        if (map->drop_value) map->drop_value(previous);
+        return false;
     }
     if (map->length >= map->capacity) {
-        int64_t old_capacity = map->capacity;
-        map->capacity = BTreeMap_next_capacity(map->capacity, "BTreeMap_insert_str grow");
-        map->entries = (BTreeEntryStr*)BTreeMap_grow_entries(map,
-            map->entries, old_capacity, map->capacity,
-            (int64_t)sizeof(BTreeEntryStr), "BTreeMap_insert_str entries");
+        int64_t capacity = BTreeMap_next_capacity(map->capacity, "BTreeMap_insert grow");
+        BTreeEntryStr* entries = (BTreeEntryStr*)BTreeMap_grow_entries(map,
+            map->entries, map->capacity, capacity, sizeof(BTreeEntryStr), "BTreeMap_insert entries");
+        map->entries = entries;
+        map->capacity = capacity;
     }
+    SeenString kept_key = BTreeMap_keep_string(map, key);
+    int64_t kept_value = value;
     if (index < map->length) {
         memmove(&map->entries[index + 1], &map->entries[index],
             (size_t)(map->length - index) * sizeof(BTreeEntryStr));
     }
-    map->entries[index].key = key;
-    map->entries[index].value = value;
+    map->entries[index].key = kept_key;
+    map->entries[index].value = kept_value;
     map->length++;
-    return true;  // New entry
+    return true;
 }
 
 int64_t BTreeMap_get_str(void* mapPtr, SeenString key) {
@@ -9422,12 +9488,15 @@ int64_t BTreeMap_remove_str(void* mapPtr, SeenString key) {
     bool found = false;
     int64_t index = BTreeMap_find_str(map->entries, map->length, key, &found);
     if (found) {
+        SeenString stored_key = map->entries[index].key;
         int64_t value = map->entries[index].value;
         if (index < map->length - 1) {
             memmove(&map->entries[index], &map->entries[index + 1],
                 (size_t)(map->length - index - 1) * sizeof(BTreeEntryStr));
         }
         map->length--;
+        memset(&map->entries[map->length], 0, sizeof(BTreeEntryStr));
+        BTreeMap_release_string(stored_key);
         return BTreeMap_make_some(value);
     }
     return BTreeMap_make_none();
@@ -9438,12 +9507,16 @@ int64_t BTreeMap_removeOrDefault_str(void* mapPtr, SeenString key, int64_t defau
     bool found = false;
     int64_t index = BTreeMap_find_str(map->entries, map->length, key, &found);
     if (found) {
+        SeenString stored_key = map->entries[index].key;
         int64_t value = map->entries[index].value;
         if (index < map->length - 1) {
             memmove(&map->entries[index], &map->entries[index + 1],
                 (size_t)(map->length - index - 1) * sizeof(BTreeEntryStr));
         }
         map->length--;
+        memset(&map->entries[map->length], 0, sizeof(BTreeEntryStr));
+        BTreeMap_release_string(stored_key);
+        if (defaultValue && map->drop_value) map->drop_value(defaultValue);
         return value;
     }
     return defaultValue;
@@ -9455,7 +9528,16 @@ int64_t BTreeMap_removeUnchecked_str(void* mapPtr, SeenString key) {
 
 void BTreeMap_clear_str(void* mapPtr) {
     SeenBTreeMapStr* map = (SeenBTreeMapStr*)mapPtr;
+    if (!map) return;
+    int64_t length = map->length;
     map->length = 0;
+    for (int64_t i = 0; i < length; i++) {
+        SeenString key = map->entries[i].key;
+        int64_t value = map->entries[i].value;
+        memset(&map->entries[i], 0, sizeof(BTreeEntryStr));
+        BTreeMap_release_string(key);
+        if (map->drop_value) map->drop_value(value);
+    }
 }
 
 // ============================================================================
@@ -9472,6 +9554,8 @@ typedef struct {
     BTreeEntryStrStr* entries;
     int64_t capacity;
     int64_t length;
+    void (*drop_key)(int64_t);
+    void (*drop_value)(int64_t);
 } SeenBTreeMapStrStr;
 
 static int64_t BTreeMap_find_str_str(BTreeEntryStrStr* entries, int64_t length,
@@ -9492,6 +9576,7 @@ static int64_t BTreeMap_find_str_str(BTreeEntryStrStr* entries, int64_t length,
 }
 
 void BTreeMap_free_str_str(void* mapPtr) {
+    BTreeMap_clear_str_str(mapPtr);
     BTreeMap_destroy(mapPtr, (int64_t)sizeof(BTreeEntryStrStr));
 }
 
@@ -9502,6 +9587,8 @@ void* BTreeMap_new_str_str(void) {
     map->entries = (BTreeEntryStrStr*)BTreeMap_alloc_entries(map,
         map->capacity, (int64_t)sizeof(BTreeEntryStrStr), "BTreeMap_new_str_str entries");
     map->length = 0;
+    map->drop_key = NULL;
+    map->drop_value = NULL;
     return map;
 }
 
@@ -9510,24 +9597,29 @@ bool BTreeMap_insert_str_str(void* mapPtr, SeenString key, SeenString value) {
     bool found = false;
     int64_t index = BTreeMap_find_str_str(map->entries, map->length, key, &found);
     if (found) {
-        map->entries[index].value = value;
-        return false;  // Updated existing
+        SeenString kept = BTreeMap_keep_string(map, value);
+        SeenString previous = map->entries[index].value;
+        map->entries[index].value = kept;
+        BTreeMap_release_string(previous);
+        return false;
     }
     if (map->length >= map->capacity) {
-        int64_t old_capacity = map->capacity;
-        map->capacity = BTreeMap_next_capacity(map->capacity, "BTreeMap_insert_str_str grow");
-        map->entries = (BTreeEntryStrStr*)BTreeMap_grow_entries(map,
-            map->entries, old_capacity, map->capacity,
-            (int64_t)sizeof(BTreeEntryStrStr), "BTreeMap_insert_str_str entries");
+        int64_t capacity = BTreeMap_next_capacity(map->capacity, "BTreeMap_insert grow");
+        BTreeEntryStrStr* entries = (BTreeEntryStrStr*)BTreeMap_grow_entries(map,
+            map->entries, map->capacity, capacity, sizeof(BTreeEntryStrStr), "BTreeMap_insert entries");
+        map->entries = entries;
+        map->capacity = capacity;
     }
+    SeenString kept_key = BTreeMap_keep_string(map, key);
+    SeenString kept_value = BTreeMap_keep_string(map, value);
     if (index < map->length) {
         memmove(&map->entries[index + 1], &map->entries[index],
             (size_t)(map->length - index) * sizeof(BTreeEntryStrStr));
     }
-    map->entries[index].key = key;
-    map->entries[index].value = value;
+    map->entries[index].key = kept_key;
+    map->entries[index].value = kept_value;
     map->length++;
-    return true;  // New entry
+    return true;
 }
 
 // Helper: create Option<String> as Some(value)
@@ -9608,12 +9700,15 @@ int64_t BTreeMap_remove_str_str(void* mapPtr, SeenString key) {
     bool found = false;
     int64_t index = BTreeMap_find_str_str(map->entries, map->length, key, &found);
     if (found) {
+        SeenString stored_key = map->entries[index].key;
         SeenString value = map->entries[index].value;
         if (index < map->length - 1) {
             memmove(&map->entries[index], &map->entries[index + 1],
                 (size_t)(map->length - index - 1) * sizeof(BTreeEntryStrStr));
         }
         map->length--;
+        memset(&map->entries[map->length], 0, sizeof(BTreeEntryStrStr));
+        BTreeMap_release_string(stored_key);
         return BTreeMap_make_some_str(value);
     }
     return BTreeMap_make_none_str();
@@ -9624,15 +9719,18 @@ SeenString BTreeMap_removeOrDefault_str_str(void* mapPtr, SeenString key, SeenSt
     bool found = false;
     int64_t index = BTreeMap_find_str_str(map->entries, map->length, key, &found);
     if (found) {
+        SeenString stored_key = map->entries[index].key;
         SeenString value = map->entries[index].value;
         if (index < map->length - 1) {
             memmove(&map->entries[index], &map->entries[index + 1],
                 (size_t)(map->length - index - 1) * sizeof(BTreeEntryStrStr));
         }
         map->length--;
+        memset(&map->entries[map->length], 0, sizeof(BTreeEntryStrStr));
+        BTreeMap_release_string(stored_key);
         return value;
     }
-    return defaultValue;
+    return seen_string_rc_active() ? seen_str_take(defaultValue) : defaultValue;
 }
 
 SeenString BTreeMap_removeUnchecked_str_str(void* mapPtr, SeenString key) {
@@ -9642,7 +9740,16 @@ SeenString BTreeMap_removeUnchecked_str_str(void* mapPtr, SeenString key) {
 
 void BTreeMap_clear_str_str(void* mapPtr) {
     SeenBTreeMapStrStr* map = (SeenBTreeMapStrStr*)mapPtr;
+    if (!map) return;
+    int64_t length = map->length;
     map->length = 0;
+    for (int64_t i = 0; i < length; i++) {
+        SeenString key = map->entries[i].key;
+        SeenString value = map->entries[i].value;
+        memset(&map->entries[i], 0, sizeof(BTreeEntryStrStr));
+        BTreeMap_release_string(key);
+        BTreeMap_release_string(value);
+    }
 }
 
 // ============================================================================
@@ -9658,6 +9765,8 @@ typedef struct {
     BTreeEntryIntStr* entries;
     int64_t capacity;
     int64_t length;
+    void (*drop_key)(int64_t);
+    void (*drop_value)(int64_t);
 } SeenBTreeMapIntStr;
 
 static int64_t BTreeMap_find_int_str(BTreeEntryIntStr* entries, int64_t length,
@@ -9677,6 +9786,7 @@ static int64_t BTreeMap_find_int_str(BTreeEntryIntStr* entries, int64_t length,
 }
 
 void BTreeMap_free_int_str(void* mapPtr) {
+    BTreeMap_clear_int_str(mapPtr);
     BTreeMap_destroy(mapPtr, (int64_t)sizeof(BTreeEntryIntStr));
 }
 
@@ -9687,6 +9797,8 @@ void* BTreeMap_new_int_str(void) {
     map->entries = (BTreeEntryIntStr*)BTreeMap_alloc_entries(map,
         map->capacity, (int64_t)sizeof(BTreeEntryIntStr), "BTreeMap_new_int_str entries");
     map->length = 0;
+    map->drop_key = NULL;
+    map->drop_value = NULL;
     return map;
 }
 
@@ -9695,22 +9807,28 @@ bool BTreeMap_insert_int_str(void* mapPtr, int64_t key, SeenString value) {
     bool found = false;
     int64_t index = BTreeMap_find_int_str(map->entries, map->length, key, &found);
     if (found) {
-        map->entries[index].value = value;
+        SeenString kept = BTreeMap_keep_string(map, value);
+        SeenString previous = map->entries[index].value;
+        map->entries[index].value = kept;
+        BTreeMap_release_string(previous);
+        if (map->drop_key) map->drop_key(key);
         return false;
     }
     if (map->length >= map->capacity) {
-        int64_t old_capacity = map->capacity;
-        map->capacity = BTreeMap_next_capacity(map->capacity, "BTreeMap_insert_int_str grow");
-        map->entries = (BTreeEntryIntStr*)BTreeMap_grow_entries(map,
-            map->entries, old_capacity, map->capacity,
-            (int64_t)sizeof(BTreeEntryIntStr), "BTreeMap_insert_int_str entries");
+        int64_t capacity = BTreeMap_next_capacity(map->capacity, "BTreeMap_insert grow");
+        BTreeEntryIntStr* entries = (BTreeEntryIntStr*)BTreeMap_grow_entries(map,
+            map->entries, map->capacity, capacity, sizeof(BTreeEntryIntStr), "BTreeMap_insert entries");
+        map->entries = entries;
+        map->capacity = capacity;
     }
+    int64_t kept_key = key;
+    SeenString kept_value = BTreeMap_keep_string(map, value);
     if (index < map->length) {
         memmove(&map->entries[index + 1], &map->entries[index],
             (size_t)(map->length - index) * sizeof(BTreeEntryIntStr));
     }
-    map->entries[index].key = key;
-    map->entries[index].value = value;
+    map->entries[index].key = kept_key;
+    map->entries[index].value = kept_value;
     map->length++;
     return true;
 }
@@ -9775,12 +9893,15 @@ int64_t BTreeMap_remove_int_str(void* mapPtr, int64_t key) {
     bool found = false;
     int64_t index = BTreeMap_find_int_str(map->entries, map->length, key, &found);
     if (found) {
+        int64_t stored_key = map->entries[index].key;
         SeenString value = map->entries[index].value;
         if (index < map->length - 1) {
             memmove(&map->entries[index], &map->entries[index + 1],
                 (size_t)(map->length - index - 1) * sizeof(BTreeEntryIntStr));
         }
         map->length--;
+        memset(&map->entries[map->length], 0, sizeof(BTreeEntryIntStr));
+        if (map->drop_key) map->drop_key(stored_key);
         return BTreeMap_make_some_str(value);
     }
     return BTreeMap_make_none_str();
@@ -9791,15 +9912,18 @@ SeenString BTreeMap_removeOrDefault_int_str(void* mapPtr, int64_t key, SeenStrin
     bool found = false;
     int64_t index = BTreeMap_find_int_str(map->entries, map->length, key, &found);
     if (found) {
+        int64_t stored_key = map->entries[index].key;
         SeenString value = map->entries[index].value;
         if (index < map->length - 1) {
             memmove(&map->entries[index], &map->entries[index + 1],
                 (size_t)(map->length - index - 1) * sizeof(BTreeEntryIntStr));
         }
         map->length--;
+        memset(&map->entries[map->length], 0, sizeof(BTreeEntryIntStr));
+        if (map->drop_key) map->drop_key(stored_key);
         return value;
     }
-    return defaultValue;
+    return seen_string_rc_active() ? seen_str_take(defaultValue) : defaultValue;
 }
 
 SeenString BTreeMap_removeUnchecked_int_str(void* mapPtr, int64_t key) {
@@ -9809,7 +9933,16 @@ SeenString BTreeMap_removeUnchecked_int_str(void* mapPtr, int64_t key) {
 
 void BTreeMap_clear_int_str(void* mapPtr) {
     SeenBTreeMapIntStr* map = (SeenBTreeMapIntStr*)mapPtr;
+    if (!map) return;
+    int64_t length = map->length;
     map->length = 0;
+    for (int64_t i = 0; i < length; i++) {
+        int64_t key = map->entries[i].key;
+        SeenString value = map->entries[i].value;
+        memset(&map->entries[i], 0, sizeof(BTreeEntryIntStr));
+        if (map->drop_key) map->drop_key(key);
+        BTreeMap_release_string(value);
+    }
 }
 
 // ============================================================================
@@ -16439,7 +16572,10 @@ void seen_btreemap_drop_values(void* mapPtr, int64_t entry_size,
     }
     char* entries = (char*)map->entries;
     for (int64_t i = 0; i < map->length; i++) {
-        drop_value(*(int64_t*)(entries + i * entry_size + value_offset));
+        int64_t* slot = (int64_t*)(entries + i * entry_size + value_offset);
+        int64_t value = *slot;
+        *slot = 0;
+        if (value) drop_value(value);
     }
 }
 
