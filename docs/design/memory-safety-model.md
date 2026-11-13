@@ -201,7 +201,12 @@ uses its direct generational word and retains its Copy behavior.
   defining module: user `drop` method if declared, then owned fields, then
   release of the storage. Generic instantiations are `linkonce_odr`. A field
   that owns the same class recursively (`next: Node?`) is released iteratively
-  so long chains cannot overflow the stack.
+  so long chains cannot overflow the stack. A scoped continuation vector keeps
+  the parent alive until the recursive field and then its remaining fields
+  finish in D2 order. It uses constant call-stack space and O(chain depth)
+  temporary metadata, charged to the memory budget after a fixed inline buffer.
+  This metadata always lives outside user regions and is released when cleanup
+  completes; object pointers are never reversed to encode a continuation.
 - **D5. Manual `.free()`.** On an owner local, `.free()` (alias `drop(x)`) is
   an explicit early drop: it moves the binding, so there is no second drop.
   On anything that is not an owner (a borrow, a field path, a `Link`) it is

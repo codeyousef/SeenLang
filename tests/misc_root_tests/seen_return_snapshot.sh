@@ -350,7 +350,7 @@ for profile in fast release undefined address; do
     SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_case "$profile" inherited-owners "$source"
     grep -Fxq 'PASS: inherited owners preserve concrete cleanup, regions, Link and constant-stack chains' "$TMP_DIR/inherited-owners-$profile.log"
     rg -q -F 'immutable concrete class descriptor' "$TMP_DIR/inherited-owners-$profile-ir"
-    rg -q -F 'musttail call void %next.callback' "$TMP_DIR/inherited-owners-$profile-ir"
+    rg -q -F 'call void @seen_drop_frames_push' "$TMP_DIR/inherited-owners-$profile-ir"
 done
 source="$ROOT_DIR/tests/fixtures/inherited-owner-drop/reuse-invalid.seen"
 rejection_status=0
@@ -381,4 +381,10 @@ for profile in fast release undefined address; do
     SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_case "$profile" inherited-scoped "$source"
     grep -Fxq 'PASS: inherited scoped schemas preserve partial inline ownership' "$TMP_DIR/inherited-scoped-$profile.log"
     rg -q -F '.__scoped_drop' "$TMP_DIR/inherited-scoped-$profile-ir"
+done
+
+source="$ROOT_DIR/tests/fixtures/inherited-owner-drop/chain-order.seen"
+for profile in fast release undefined address; do
+    SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_case "$profile" inherited-chain-order "$source"
+    grep -Fxq 'PASS: ordinary and inherited chains preserve body and field order' "$TMP_DIR/inherited-chain-order-$profile.log"
 done

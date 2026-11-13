@@ -47,10 +47,12 @@ fun main() r: Int {
         not full.contains("call void @\"Child_drop\""),
         "inherited user destructor must not recurse through a public bridge")
     requireLayout(full.contains("musttail call void %callback(i64 %h)") and
-        full.contains("icmp eq ptr %next.descriptor, %cur.descriptor") and
-        full.contains("musttail call void %next.callback(i64 %nextv)") and
-        full.contains("chaincontinue:\n  br label %loop"),
-        "homogeneous and heterogeneous chains must retain constant-stack cleanup")
+        full.contains("call void @seen_drop_frames_run(i64 %h") and
+        full.contains("unit::Child.__chain_step") and
+        full.contains("call void @seen_drop_frames_push(ptr %work") and
+        full.contains("store i64 1, ptr %state") and
+        not full.contains("musttail call void %next.callback"),
+        "recursive successors must preserve order with constant-stack continuations")
     let residual = dropGlueDefinitionsFor("PlainChild")
     requireLayout(residual.contains(".__scoped_drop\"(i64 %h, ptr %schema)") and
         residual.contains("%schema.match.1 = icmp eq ptr %schema, @\"unit::Plain.__type_descriptor\"") and

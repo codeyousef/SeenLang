@@ -1,0 +1,43 @@
+import core.option.{Some}
+extern "C" fun seen_memory_used_bytes() r: Int
+var sequence: Int = 0
+fun record(number: Int) { sequence = sequence * 10 + number }
+data struct OrderMark(var number: Int) { fun drop() { record(this.number) } }
+class OrderedBase {
+    var prefix: OrderMark
+    var next: OrderedBase?
+    var body: Int
+    fun drop() { record(this.body) }
+}
+class OrderedLeaf extends OrderedBase { var suffix: OrderMark }
+class PlainChain { var prefix: OrderMark; var next: PlainChain?; var suffix: OrderMark }
+fun bytes() r: Int { unsafe { return seen_memory_used_bytes() } }
+fun round() {
+    sequence = 0
+    let child = OrderedLeaf{prefix: OrderMark{number: 4}, next: null,
+        body: 3, suffix: OrderMark{number: 5}} as OrderedBase
+    let parent = OrderedLeaf{prefix: OrderMark{number: 2}, next: Some(child),
+        body: 1, suffix: OrderMark{number: 6}} as OrderedBase
+    parent.free()
+    if sequence != 123456 { abort("inherited recursive fields destroyed after their suffix") }
+    sequence = 0
+    let tail = PlainChain{prefix: OrderMark{number: 2}, next: null,
+        suffix: OrderMark{number: 3}}
+    let head = PlainChain{prefix: OrderMark{number: 1}, next: Some(tail),
+        suffix: OrderMark{number: 4}}
+    head.free()
+    if sequence != 1234 { abort("ordinary self-chain violated declaration order") }
+}
+fun main() r: Int {
+    round()
+    let baseline = bytes()
+    var i = 0
+    while i < 50 {
+        round()
+        if bytes() != baseline { abort("destruction continuation storage leaked") }
+        i += 1
+    }
+    println("PASS: ordinary and inherited chains preserve body and field order")
+    return 0
+}
+main()
