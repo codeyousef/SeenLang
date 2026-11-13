@@ -7,10 +7,10 @@ user-facing.
 
 ## Current verification boundary (2026-11-13)
 
-The migration list remains 368 entries: 264 compiler modules and 104 stdlib
+The migration list has 363 entries: 264 compiler modules and 99 stdlib
 modules. Complete acceptance, full bootstrap, the approved seed refresh,
 benchmarks/corpus and three-platform certification remain pending. These
-receipts do not authorize issue closures or migration removals.
+receipts do not authorize issue closures or release certification.
 
 - Verify24 (`b693229c`) compiled in 1070 seconds and passed hello, then failed
   acceptance because native `Vec_drain` also received a source definition.
@@ -49,8 +49,9 @@ receipts do not authorize issue closures or migration removals.
   is claimed. The remaining groups require independent runs.
 - The complete strict stdlib audit against Verify31 ran all 124 probes:
   7 passed and 117 failed. Five individual modules passed (HashMap, HashSet,
-  Vec, env and inference span), plus two family probes. These checks alone do
-  not remove migration entries. The qualified compiler audit is still running
+  Vec, env and inference span), plus two family probes. The five individual
+  source hashes still match and their entries have been removed together;
+  execution and bootstrap certification remain separate. The qualified compiler audit is still running
   all 273 individual/family/combined probes across eight serial parts.
 - Verify32 (`4d19592d`) emitted all 527 modules, then failed LLVM validation
   after 1116 seconds. The new ordered-map helper had not been seeded through
@@ -575,3 +576,15 @@ release modules (`artifact_pins`, `gate0_certification`, `program_artifacts`,
 (`benchmark`, `fuzz`, `leak`). No source or import references remain. Removing
 these obsolete identities leaves 368 entries: 264 compiler and 104 stdlib.
 This is list reconciliation, not eight newly passing strict checks.
+
+## Strict stdlib audit removals (2026-11-13)
+
+Verify31's diagnostic compiler checked all 124 probes from fixed `8fd876ae`
+with the global test exemption unset and the complete `seen_std.src` prefix
+forced strict. Five individual modules passed: HashMap, HashSet, Vec, env and
+inference span. All five current source hashes match their receipt, so their
+entries are removed. Evidence is
+`run.oM3xhh/stdlib-migration-full.QXkR2s/receipt.json`. This leaves 363 entries:
+264 compiler and 99 stdlib. The two family passes duplicate env/span and do
+not count as additional modules. This is semantic migration evidence; complete
+acceptance, native behavior and bootstrap certification remain pending.
