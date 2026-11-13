@@ -560,6 +560,38 @@ class SemanticDeclarationRegistry {
         if this.isLifecycleDestructor(canonical) { return }
         this.lifecycleDestructorOwners.push(canonical)
     }
+    // Resolve an actual method declaration through recorded parent edges.
+    // Callers still inspect the returned declaration's lifecycle proof; an
+    // invalid/shadowing declaration never falls through to a parent method.
+    fun instanceMethodIndex(ownerCanonical: String, method: String) r: Int {
+        var owner = ownerCanonical
+        var depth = 0
+        while owner != "" and depth < this.canonicalNames.length() {
+            let direct = this.findCanonical(owner + "." + method)
+            if direct >= 0 {
+                if this.kinds[direct] == "Method" { return direct }
+                return -1
+            }
+            var parent = -1
+            var i = 0
+            while i < this.lifecycleFieldOwners.length() {
+                if this.lifecycleFieldOwners[i] == owner and
+                    this.lifecycleFieldNames[i] == "@parent" { parent = i; break }
+                i = i + 1
+            }
+            if parent < 0 { return -1 }
+            let reference = parseTypeRef(this.lifecycleFieldTypeNames[parent], 0, 0, "")
+            if not reference.valid { return -1 }
+            let index = this.lookupIndex(this.lifecycleFieldModules[parent], reference.base)
+            if index < 0 or (this.kinds[index] != "Class" and this.kinds[index] != "Struct") {
+                return -1
+            }
+            owner = this.canonicalNames[index]
+            depth = depth + 1
+        }
+        return -1
+    }
+
     fun isLifecycleDestructor(canonical: String) r: Bool {
         var i = 0
         while i < this.lifecycleDestructorOwners.length() {

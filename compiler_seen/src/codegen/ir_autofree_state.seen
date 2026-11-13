@@ -1906,12 +1906,20 @@ fun dropRejectNotOwner(receiverText: String, reason: String) r: Void {
 // Returns 0 when today's lowering applies, 1 when the drop was emitted,
 // 2 when the class declares its own free(): the caller lowers the call and
 // then calls dropAfterUserFreeState.
-fun dropHasCanonicalUserDestructorState(typeName: String) r: Bool {
-    let canonical = moduleReceiverMethodIdentityImpl(typeName, "drop")
-    if canonical == "" { return false }
-    return genericAggregateRegistryImpl().isLifecycleDestructor(canonical)
+fun dropCanonicalUserDestructorState(typeName: String) r: String {
+    let directIdentity = moduleReceiverMethodIdentityImpl(typeName, "drop")
+    if directIdentity == "" { return "" }
+    let owner = directIdentity.substring(0, directIdentity.length() - 5)
+    let registry = genericAggregateRegistryImpl()
+    let method = registry.instanceMethodIndex(owner, "drop")
+    if method < 0 { return "" }
+    let canonical = registry.canonicalNames[method]
+    if registry.isLifecycleDestructor(canonical) { return canonical }
+    return ""
 }
-
+fun dropHasCanonicalUserDestructorState(typeName: String) r: Bool {
+    return dropCanonicalUserDestructorState(typeName) != ""
+}
 fun dropManualReceiverOwnsValueState(ctx: CodegenLoweringContext,
     receiver: ParserExpressionNode, varNames: Array<String>,
     varTypes: Array<String>, depth: Int) r: Bool {
