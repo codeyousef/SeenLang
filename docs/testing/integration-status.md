@@ -684,5 +684,34 @@ including thread identity, busy release and timeout rollback. Native48 at
 `ea887cf3` also passed actual Link-allocation rejection, including dedicated
 segments and other-thread/retired storage, under all three native profiles.
 These changes remain separate from the pending executor source migration.
-Verify37 is building fixed `cdcf43b5` with the same 16 GiB/24-task containment;
-its 528-module semantic phase passed. Full acceptance remains pending.
+Verify37 at `cdcf43b5` compiled and linked all 528 modules and passed hello,
+then failed acceptance on the small-budget allocator fixture with
+`E_TYPE_LAYOUT_IDENTITY` for `AllocError`. Its compiler SHA256 is
+`3d61becadbaca3798773f19d3113c0bc4978bc3b70937a8809fa513d365f94fe`.
+A serial debugger run confirmed that graph layout replay created duplicate
+canonical owners under the last scanned module. Layout replay now retains
+its snapshot's exact canonical identity; graph layouts are prepared before
+root-first module declarations so imported parent descriptors exist first.
+Verify38 is running fixed `0eb0fc1e` with the same 16 GiB/24-task containment.
+
+The complete strict stdlib audit with Verify37 ran 98 probes from that fixed
+snapshot: 85 individual modules, twelve families and the combined closure.
+All 98 failed. No entries were removed; 349 remain (264 compiler, 85 stdlib).
+The full compiler audit and keep-going core acceptance are still running.
+The remaining failures include source owner transfers and shared compiler
+causes; probe counts are not counts of independent defects.
+
+Native49 at `1b2e5fc5` passed the existing-lease lock/view/unlock/wait protocol
+under plain execution, UBSan and ASan, including wrong-thread and busy-release
+checks. Its verified aggregate scope used 16 GiB, zero swap and 24 tasks.
+Scheduler ticket transfer and diagnostic cleanup changes are integrated;
+Context, Join and synchronization wrapper migration remains incomplete.
+
+New source fixes after the Verify38 snapshot preserve I/O counter ownership
+across a busy close, detach process/JSON payloads before consuming calls,
+respect declared methods on nominal user `Array` classes, and retain normalized
+`Option<T>` parameter spelling before closed identity publication. The nominal
+Array defect was confirmed in Verify37 IR: an eight-byte user class was passed
+to the native array deallocator. These later changes have static preflight
+coverage and existing executable regressions, but await a compiler rebuilt
+from their source. No full acceptance or bootstrap fixed point is certified.
