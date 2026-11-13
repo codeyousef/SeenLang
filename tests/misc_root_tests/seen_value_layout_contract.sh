@@ -19,9 +19,11 @@ source "$ROOT_DIR/scripts/compiled_fixture_support.sh"
 # fixture without execution cannot establish callback/state restoration rules.
 source="$ROOT_DIR/compiler_seen/tests/inline_value_fields_codegen.seen"
 run_compiler check "$source" > "$TMP_DIR/helpers-check.log" 2>&1
-compile_case fast helpers "$source"
+compile_fixture fast helpers "$source"
+run_fixture fast helpers
 source="$ROOT_DIR/tests/fixtures/value-copy-lifecycle/main.seen"
 run_compiler check "$source" > "$TMP_DIR/lifecycle-check.log" 2>&1
 for profile in fast release undefined address; do
-    compile_case "$profile" lifecycle "$source"
+    compile_fixture "$profile" lifecycle "$source"
+    run_fixture "$profile" lifecycle
 done
