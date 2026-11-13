@@ -1,7 +1,26 @@
 // OUTPUT: PASS: Array.pop preserves inline layout and ownership
 data struct PairValue(first: Int, second: Int)
+data struct NestedPairValue(pair: PairValue, tag: Int)
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+fun nestedLiteralScore() r: Int {
+    let nested = NestedPairValue{
+        pair: PairValue{first: 101, second: 102}, tag: 103
+    }
+    return nested.pair.first + nested.pair.second + nested.tag
+}
+
+fun currentLayoutBytes() r: Int64 {
+    unsafe { return seen_memory_used_bytes() }
+}
 
 fun main() r: Int {
+    if nestedLiteralScore() != 306 { abort("nested data literal fields") }
+    let nestedBaseline = currentLayoutBytes()
+    if nestedLiteralScore() != 306 { abort("nested data literal reuse") }
+    if currentLayoutBytes() != nestedBaseline {
+        abort("nested inline literal leaked materialization storage")
+    }
     let signed8 = Array<Int8>()
     signed8.push(-7 as Int8)
     signed8.push(-19 as Int8)
