@@ -1206,6 +1206,16 @@ fun bcTypeOf(bc: BorrowCheck, expression: ParserExpressionNode) r: String {
             receiverType = bcTypeOf(bc, expression.operands[0])
         }
         if receiverType == "" { return "" }
+        // The standard Option declaration's generic T is instantiated by
+        // this receiver. Returning its raw declaration spelling loses scalar
+        // Copy proof (for example Option<Int64>.unwrap() passed to Some).
+        if bcTypeBase(receiverType) == "seen_std.src.core.option::Option" and
+            (expression.callee == "unwrap" or expression.callee == "Unwrap" or
+             expression.callee == "expect" or expression.callee == "Expect" or
+             expression.callee == "unwrapOr" or expression.callee == "UnwrapOr") {
+            let payload = bcTypeArgument(receiverType, 0)
+            if payload != "" { return payload }
+        }
         let methodIndex = bcFindMethod(bc, bcTypeBase(receiverType),
             expression.callee)
         // Option/Result payload extraction: the receiver's type is already
