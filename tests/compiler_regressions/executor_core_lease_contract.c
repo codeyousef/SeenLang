@@ -92,9 +92,59 @@ static void *race_retain(void *raw) {
     }
     return NULL;
 }
+typedef struct ContextThreadProbe { int64_t context, payload; } ContextThreadProbe;
+static void *context_other_thread(void *raw) {
+    ContextThreadProbe *probe = raw;
+    assert(!seen_executor_context_current(probe->context, probe->payload, 2, 17, 0));
+    assert(seen_executor_context_leave(probe->context) == SEEN_SYNC_INVALID);
+    return NULL;
+}
 static int64_t worker_entry(int64_t payload) {
     CoreProbe *probe = (CoreProbe *)(uintptr_t)payload;
     assert(seen_executor_current_owner() == (uint64_t)payload);
+    int wrapper = 0, context = 0, nested = 0, operation = 0, job = 0;
+    uint64_t bound = 0;
+    assert(seen_executor_core_bind_worker((int64_t)(uintptr_t)&wrapper,
+        payload + 1, &bound) == SEEN_SYNC_INVALID && !bound);
+    assert(seen_executor_core_bind_worker((int64_t)(uintptr_t)&wrapper,
+        payload, &bound) == SEEN_SYNC_OK);
+    assert(seen_executor_context_enter((int64_t)(uintptr_t)&wrapper, bound,
+        payload, (int64_t)(uintptr_t)&context, (int64_t)(uintptr_t)&operation,
+        (int64_t)(uintptr_t)&job, 2, 17, 0) == SEEN_SYNC_OK);
+    assert(seen_executor_current_task() == 3 * 128);
+    assert(seen_executor_context_current((int64_t)(uintptr_t)&context,
+        payload, 2, 17, 0));
+    assert(!seen_executor_context_current((int64_t)(uintptr_t)&nested,
+        payload, 2, 17, 0));
+    assert(!seen_executor_context_current((int64_t)(uintptr_t)&context,
+        payload, 2, 18, 0));
+    ContextThreadProbe isolated = {(int64_t)(uintptr_t)&context, payload};
+    pthread_t other;
+    assert(pthread_create(&other, NULL, context_other_thread, &isolated) == 0);
+    assert(pthread_join(other, NULL) == 0);
+    assert(seen_executor_context_operation((int64_t)(uintptr_t)&context) ==
+        (int64_t)(uintptr_t)&operation);
+    assert(seen_executor_context_job((int64_t)(uintptr_t)&wrapper, bound,
+        payload) == (int64_t)(uintptr_t)&job);
+    assert(seen_executor_context_enter((int64_t)(uintptr_t)&wrapper, bound,
+        payload, (int64_t)(uintptr_t)&nested, (int64_t)(uintptr_t)&job,
+        (int64_t)(uintptr_t)&operation, 4, 19, 1) == SEEN_SYNC_OK);
+    assert(!seen_executor_context_current((int64_t)(uintptr_t)&context,
+        payload, 2, 17, 0));
+    assert(seen_executor_context_leave((int64_t)(uintptr_t)&context) ==
+        SEEN_SYNC_INVALID); /* cannot pop another frame */
+    assert(seen_executor_context_leave((int64_t)(uintptr_t)&nested) == SEEN_SYNC_OK);
+    assert(seen_executor_current_task() == 3 * 128);
+    assert(seen_executor_context_current((int64_t)(uintptr_t)&context,
+        payload, 2, 17, 0));
+    assert(seen_executor_context_operation((int64_t)(uintptr_t)&context) ==
+        (int64_t)(uintptr_t)&operation);
+    assert(seen_executor_context_leave((int64_t)(uintptr_t)&context) == SEEN_SYNC_OK);
+    assert(!seen_executor_current_task());
+    assert(!seen_executor_context_current((int64_t)(uintptr_t)&context,
+        payload, 2, 17, 0));
+    assert(seen_executor_core_release_bound(&bound,
+        (int64_t)(uintptr_t)&wrapper, payload) == SEEN_SYNC_OK && !bound);
     while (!atomic_load(&probe->cancelled)) { }
     atomic_store(&probe->completed, 1);
     return 0;
@@ -208,6 +258,10 @@ int main(int argc, char **argv) {
     assert(!rejected && !atomic_load(&cleanups));
     seen_region_scope_exit(region);
 
+    int not_worker = 0;
+    uint64_t denied_worker = 0;
+    assert(seen_executor_core_bind_worker((int64_t)(uintptr_t)&not_worker,
+        1, &denied_worker) == SEEN_SYNC_INVALID && !denied_worker);
     CoreProbe *probe = new_core();
     uint64_t root = register_core(probe), stale = root;
     uint64_t duplicate = 0;
@@ -355,6 +409,26 @@ int main(int argc, char **argv) {
     assert(seen_executor_core_lease_unlock(root_wrapper, bound[0], address)
         == SEEN_SYNC_INVALID);
     assert(seen_executor_live_core_leases() == lock_leases);
+    uint64_t bound_worker = 0;
+    assert(seen_executor_thread_create_bound((int64_t)(uintptr_t)worker_entry,
+        (int64_t)(uintptr_t)&wrappers[1], bound[0], address,
+        UINT64_C(1048576), &bound_worker) == SEEN_SYNC_INVALID && !bound_worker);
+    atomic_store(&fail_create, 1);
+    assert(seen_executor_thread_create_bound((int64_t)(uintptr_t)worker_entry,
+        root_wrapper, bound[0], address, UINT64_C(1048576),
+        &bound_worker) == SEEN_SYNC_LIMIT && !bound_worker);
+    atomic_store(&fail_create, 0);
+    assert(seen_executor_live_core_leases() == lock_leases);
+    atomic_store(&probe->cancelled, 1);
+    atomic_store(&probe->completed, 0);
+    probe->expected_join = 1;
+    assert(seen_executor_thread_create_bound((int64_t)(uintptr_t)worker_entry,
+        root_wrapper, bound[0], address, UINT64_C(1048576),
+        &bound_worker) == SEEN_SYNC_OK);
+    assert(seen_executor_thread_join(&bound_worker) == SEEN_SYNC_OK && !bound_worker);
+    assert(atomic_load(&probe->completed));
+    assert(seen_executor_live_core_leases() == lock_leases);
+    assert(atomic_load(&cleanups) == 8);
     assert(seen_sync_condition_destroy(&condition) == SEEN_SYNC_OK && !condition);
     assert(seen_sync_mutex_destroy(&mutex) == SEEN_SYNC_OK && !mutex);
     assert(seen_executor_live_core_leases() == 1);

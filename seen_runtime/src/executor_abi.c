@@ -51,6 +51,7 @@ static pthread_mutex_t seen_executor_registry = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic uint64_t seen_executor_thread_count;
 static _Thread_local uint64_t seen_executor_owner;
 static _Thread_local int64_t seen_executor_task;
+static _Thread_local uint64_t seen_executor_worker_core;
 
 /* Defined by seen_runtime.c (FEL-3116 thread-local globals); weak so this
  * file still links on its own in native ABI tests. */
@@ -61,7 +62,9 @@ static void *seen_executor_os_entry(void *raw) {
     if (seen_run_thread_initializers) seen_run_thread_initializers();
     /* The slot is immutable between successful create and successful join. */
     seen_executor_owner = (uint64_t)slot->argument;
+    seen_executor_worker_core = slot->core_lease;
     (void)slot->entry(slot->argument);
+    seen_executor_worker_core = 0;
     seen_executor_owner = 0;
     if (slot->core_lease != 0 &&
         seen_executor_core_release(&slot->core_lease) != SEEN_SYNC_OK)
@@ -685,6 +688,126 @@ int32_t seen_executor_core_lease_notify(int64_t wrapper, uint64_t bound,
     int64_t payload) {
     return seen_executor_core_guard_notify(wrapper, bound, payload);
 }
+int32_t seen_executor_thread_create_bound(int64_t entry, int64_t wrapper,
+    uint64_t bound, int64_t payload, uint64_t stack_bytes, uint64_t *out_handle) {
+    if (!out_handle || *out_handle) return SEEN_SYNC_INVALID;
+    if (pthread_mutex_lock(&seen_executor_core_registry) != 0)
+        return SEEN_SYNC_UNAVAILABLE;
+    SeenExecutorCoreLeaseSlot *lease =
+        seen_executor_core_bound_slot(bound, wrapper, payload);
+    uint64_t owned = 0;
+    int32_t status = SEEN_SYNC_INVALID;
+    if (lease) {
+        SeenExecutorCoreSlot *core = seen_executor_core_slot(lease->core);
+        status = SEEN_SYNC_LIMIT;
+        if (atomic_load_explicit(&core->strong, memory_order_relaxed) <
+            SEEN_EXECUTOR_MAX_CORE_REFS) {
+            owned = lease->core;
+            atomic_fetch_add_explicit(&core->strong, 1, memory_order_relaxed);
+            status = SEEN_SYNC_OK;
+        }
+    }
+    pthread_mutex_unlock(&seen_executor_core_registry);
+    if (status != SEEN_SYNC_OK) return status;
+    status = seen_executor_thread_create_impl(entry, payload, owned,
+        stack_bytes, out_handle);
+    if (status != SEEN_SYNC_OK && seen_executor_core_release(&owned) != SEEN_SYNC_OK)
+        abort();
+    return status;
+}
+int32_t seen_executor_core_bind_worker(int64_t wrapper, int64_t payload,
+    uint64_t *out_bound) {
+    if (!wrapper || !out_bound || *out_bound ||
+        !seen_executor_worker_core || seen_executor_owner != (uint64_t)payload)
+        return SEEN_SYNC_INVALID;
+    if (!seen_region_owns || !seen_link_owns_storage) return SEEN_SYNC_UNSUPPORTED;
+    if (seen_region_owns((void *)(uintptr_t)wrapper) ||
+        seen_link_owns_storage((void *)(uintptr_t)wrapper)) return SEEN_SYNC_INVALID;
+    if (pthread_mutex_lock(&seen_executor_core_registry) != 0)
+        return SEEN_SYNC_UNAVAILABLE;
+    SeenExecutorCoreSlot *core = seen_executor_core_slot(seen_executor_worker_core);
+    int32_t status = SEEN_SYNC_INVALID;
+    if (core && core->payload == payload) {
+        status = SEEN_SYNC_LIMIT;
+        if (atomic_load_explicit(&core->strong, memory_order_relaxed) <
+            SEEN_EXECUTOR_MAX_CORE_REFS) {
+            status = seen_executor_core_bind_locked(seen_executor_worker_core,
+                wrapper, out_bound);
+            if (status == SEEN_SYNC_OK)
+                atomic_fetch_add_explicit(&core->strong, 1, memory_order_relaxed);
+        }
+    }
+    pthread_mutex_unlock(&seen_executor_core_registry);
+    return status;
+}
+/* Source helpDepth is validated <=64, with the initial depth-zero frame. */
+#define SEEN_EXECUTOR_CONTEXT_DEPTH 65U
+typedef struct SeenExecutorContextFrame {
+    int64_t wrapper, payload, context, operation, job, slot, id, depth;
+    int64_t previous_task;
+    uint64_t bound;
+} SeenExecutorContextFrame;
+static _Thread_local SeenExecutorContextFrame
+    seen_executor_contexts[SEEN_EXECUTOR_CONTEXT_DEPTH];
+static _Thread_local uint32_t seen_executor_context_depth;
+int32_t seen_executor_context_enter(int64_t wrapper, uint64_t bound,
+    int64_t payload, int64_t context, int64_t operation, int64_t job,
+    int64_t slot, int64_t id, int64_t depth) {
+    if (!context || !operation || !job || slot < 0 || id <= 0 || depth < 0 ||
+        depth >= SEEN_EXECUTOR_CONTEXT_DEPTH ||
+        seen_executor_context_depth == SEEN_EXECUTOR_CONTEXT_DEPTH ||
+        seen_executor_owner != (uint64_t)payload) return SEEN_SYNC_INVALID;
+    if (slot > INT64_MAX / 128 - 1) return SEEN_SYNC_INVALID;
+    if (pthread_mutex_lock(&seen_executor_core_registry) != 0)
+        return SEEN_SYNC_UNAVAILABLE;
+    SeenExecutorCoreLeaseSlot *lease =
+        seen_executor_core_bound_slot(bound, wrapper, payload);
+    int valid = lease && lease->guard_held == 0;
+    pthread_mutex_unlock(&seen_executor_core_registry);
+    if (!valid) return SEEN_SYNC_INVALID;
+    SeenExecutorContextFrame *frame =
+        &seen_executor_contexts[seen_executor_context_depth++];
+    *frame = (SeenExecutorContextFrame){wrapper, payload, context, operation,
+        job, slot, id, depth, seen_executor_task, bound};
+    seen_executor_task = (slot + 1) * 128 + depth;
+    return SEEN_SYNC_OK;
+}
+int32_t seen_executor_context_leave(int64_t context) {
+    if (!seen_executor_context_depth) return SEEN_SYNC_INVALID;
+    SeenExecutorContextFrame *frame =
+        &seen_executor_contexts[seen_executor_context_depth - 1];
+    if (frame->context != context) return SEEN_SYNC_INVALID;
+    seen_executor_task = frame->previous_task;
+    *frame = (SeenExecutorContextFrame){0};
+    --seen_executor_context_depth;
+    return SEEN_SYNC_OK;
+}
+int32_t seen_executor_context_current(int64_t context, int64_t payload,
+    int64_t slot, int64_t id, int64_t depth) {
+    if (!seen_executor_context_depth) return 0;
+    SeenExecutorContextFrame *frame =
+        &seen_executor_contexts[seen_executor_context_depth - 1];
+    return frame->context == context && frame->payload == payload &&
+        frame->slot == slot && frame->id == id && frame->depth == depth;
+}
+int64_t seen_executor_context_operation(int64_t context) {
+    if (!seen_executor_context_depth) abort();
+    SeenExecutorContextFrame *frame =
+        &seen_executor_contexts[seen_executor_context_depth - 1];
+    if (frame->context != context) abort();
+    return frame->operation;
+}
+int64_t seen_executor_context_job(int64_t wrapper, uint64_t bound,
+    int64_t payload) {
+    if (!seen_executor_context_depth) abort();
+    SeenExecutorContextFrame *frame =
+        &seen_executor_contexts[seen_executor_context_depth - 1];
+    if (frame->wrapper != wrapper || frame->bound != bound ||
+        frame->payload != payload) abort();
+    if (seen_executor_core_validate_bound(bound, wrapper, payload) != SEEN_SYNC_OK)
+        abort();
+    return frame->job;
+}
 uint64_t seen_executor_live_core_leases(void) {
     return atomic_load_explicit(&seen_executor_core_lease_count,
                                 memory_order_relaxed);
@@ -945,6 +1068,30 @@ int32_t seen_executor_core_lease_notify(int64_t wrapper, uint64_t bound,
     int64_t payload) {
     (void)wrapper; (void)bound; (void)payload; return SEEN_SYNC_UNSUPPORTED;
 }
+int32_t seen_executor_thread_create_bound(int64_t entry, int64_t wrapper,
+    uint64_t bound, int64_t payload, uint64_t stack_bytes, uint64_t *out_handle) {
+    (void)entry; (void)wrapper; (void)bound; (void)payload; (void)stack_bytes;
+    (void)out_handle; return SEEN_SYNC_UNSUPPORTED;
+}
+int32_t seen_executor_core_bind_worker(int64_t wrapper, int64_t payload,
+    uint64_t *out_bound) { (void)wrapper; (void)payload; (void)out_bound;
+    return SEEN_SYNC_UNSUPPORTED; }
+int32_t seen_executor_context_enter(int64_t wrapper, uint64_t bound,
+    int64_t payload, int64_t context, int64_t operation, int64_t job,
+    int64_t slot, int64_t id, int64_t depth) {
+    (void)wrapper; (void)bound; (void)payload; (void)context; (void)operation;
+    (void)job; (void)slot; (void)id; (void)depth; return SEEN_SYNC_UNSUPPORTED;
+}
+int32_t seen_executor_context_leave(int64_t context) {
+    (void)context; return SEEN_SYNC_UNSUPPORTED;
+}
+int32_t seen_executor_context_current(int64_t context, int64_t payload,
+    int64_t slot, int64_t id, int64_t depth) {
+    (void)context; (void)payload; (void)slot; (void)id; (void)depth; return 0;
+}
+int64_t seen_executor_context_operation(int64_t context) { (void)context; abort(); }
+int64_t seen_executor_context_job(int64_t wrapper, uint64_t bound,
+    int64_t payload) { (void)wrapper; (void)bound; (void)payload; abort(); }
 uint64_t seen_executor_live_core_leases(void) { return 0; }
 uint64_t seen_executor_current_owner(void) { return 0; }
 int64_t seen_executor_current_task(void) { return 0; }

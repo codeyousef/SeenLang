@@ -70,6 +70,24 @@ int32_t seen_executor_core_lease_wait(int64_t wrapper, uint64_t bound,
     int64_t payload, int64_t deadline);
 int32_t seen_executor_core_lease_notify(int64_t wrapper, uint64_t bound,
     int64_t payload);
+/* A leased native worker can bind its retained core to one actual Seen
+ * wrapper. A raw thread or another payload cannot manufacture that root. */
+int32_t seen_executor_thread_create_bound(int64_t entry, int64_t wrapper,
+    uint64_t bound, int64_t payload, uint64_t stack_bytes, uint64_t *out_handle);
+int32_t seen_executor_core_bind_worker(int64_t wrapper, int64_t payload,
+    uint64_t *out_bound);
+/* Short callback capability. Only the exact active context may read the
+ * operation; only the original execution lease may borrow the running job.
+ * Nested helping preserves/restores the complete previous context. */
+int32_t seen_executor_context_enter(int64_t wrapper, uint64_t bound,
+    int64_t payload, int64_t context, int64_t operation, int64_t job,
+    int64_t slot, int64_t id, int64_t depth);
+int32_t seen_executor_context_leave(int64_t context);
+int32_t seen_executor_context_current(int64_t context, int64_t payload,
+    int64_t slot, int64_t id, int64_t depth);
+int64_t seen_executor_context_operation(int64_t context);
+int64_t seen_executor_context_job(int64_t wrapper, uint64_t bound,
+    int64_t payload);
 uint64_t seen_executor_live_core_leases(void);
 #ifdef SEEN_EXECUTOR_LEASE_TEST_METRICS
 uint64_t seen_executor_core_test_binding_probes(void);
