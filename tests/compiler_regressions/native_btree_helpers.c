@@ -73,6 +73,7 @@ TEST_BTREE_HELPERS(_int_str, SeenBTreeMapIntStr, BTreeEntryIntStr, word_value, t
 #undef TEST_BTREE_HELPERS
 
 int main(int argc, char** argv) {
+    seen_string_rc_mode = 1;
     assert(seen_string_rc_active());
     if (argc > 1) {
         SeenBTreeMap* map = BTreeMap_new();

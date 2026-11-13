@@ -9,7 +9,6 @@ fi
 bash "$CAP" --verify-platform-active "$SCOPE"
 WORK="$(mktemp -d "$SEEN_ARTIFACT_ROOT/native-btree.XXXXXX")"
 echo "Ordered-map helper evidence: $WORK"
-export SEEN_STRING_RC=1
 for mode in plain undefined address; do
     flags=()
     if [ "$mode" != plain ]; then flags=(-fsanitize="$mode" -fno-sanitize-recover=all); fi
