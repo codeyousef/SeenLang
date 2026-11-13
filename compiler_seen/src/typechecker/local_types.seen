@@ -37,7 +37,7 @@ import typechecker.ownership_rules.{conventionTransfersOwnership}
 import typechecker.ownership_rules.{ownershipIntrinsicCandidate, ownershipOperationDecorator}
 import typechecker.ownership_rules.{conventionForParameter}
 import typechecker.ownership_rules.{conventionForReceiver}
-import typechecker.ownership_rules.{conventionForResult}
+import typechecker.ownership_rules.{conventionForResult, ownershipTypeIsCopy, builtinMethodCopyTypeArgument}
 
 
 class LocalTypeTable {
@@ -620,6 +620,21 @@ fun localMethodOwner(canonicalName: String) r: String {
 
 // Resolve a parsed type spelling in the module that wrote it. Sets the
 // identity of every component; returns false when a name is unknown.
+// A method may strengthen a class parameter only inside its own body.
+// Keep the parameter's declaring identity so structural substitution still
+// binds it, while carrying the proof required by the callable contract.
+fun localGenericProofIdentity(env: LocalTypeEnv, owner: String, name: String,
+    proofOwner: String) r: String {
+    var modifier = env.registry.genericParameterModifier(owner, name)
+    if proofOwner.startsWith(owner + ".") and
+        env.registry.isGenericParameter(proofOwner, name) {
+        modifier = env.registry.genericParameterModifier(proofOwner, name)
+    }
+    var prefix: String = ""
+    if modifier != "" { prefix = modifier + ":" }
+    return "generic:" + prefix + owner + "::" + name
+}
+
 fun localResolveTypeRef(env: LocalTypeEnv, typeRef: TypeRef,
     declModule: String, genericOwner: String, classOwner: String) r: Bool {
 
@@ -658,21 +673,23 @@ fun localResolveTypeRef(env: LocalTypeEnv, typeRef: TypeRef,
         if classOwner != "" and
             env.registry.isGenericParameter(classOwner, typeRef.base) {
 
-            typeRef.identityBase = "generic:" + classOwner + "::" +
-                typeRef.base
+            typeRef.identityBase = localGenericProofIdentity(env, classOwner,
+                typeRef.base, genericOwner)
             return true
         }
         if genericOwner != "" and
             env.registry.isGenericParameter(genericOwner, typeRef.base) {
 
-            typeRef.identityBase = "generic:" + genericOwner + "::" +
-                typeRef.base
+            typeRef.identityBase = localGenericProofIdentity(env, genericOwner,
+                typeRef.base, genericOwner)
             return true
         }
     }
     var declared = -1
     let declaredWrapper = not nullableWrapper and
-        (typeRef.base == "Option" or typeRef.base == "Optional")
+        (typeRef.base == "Option" or typeRef.base == "Optional" or
+            typeRef.base == "Map" or typeRef.base == "HashMap" or
+            typeRef.base == "BTreeMap")
     if not semanticIsBuiltinType(typeRef.base) and
         (not localIsIntrinsicGeneric(typeRef.base) or declaredWrapper) {
 
@@ -2179,15 +2196,196 @@ fun localWalkClosure(resolver: LocalTypeResolver,
     env.endScope()
 }
 
+fun localRequireCopyType(resolver: LocalTypeResolver, identity: String,
+    callable: String, parameter: String, nativeSnapshot: Bool,
+    line: Int, column: Int) r: Void {
+    let env = resolver.env
+    var valid = ownershipTypeIsCopy(env.registry, env.functionOwner, identity) == 1
+    if valid and nativeSnapshot {
+        // The erased native ABI has word scalar/enum/link storage and an
+        // audited String copy path. Copy alone does not prove that a data
+        // aggregate fits there, or that a Value class is retained.
+        let reference = parseTypeRef(identity, 0, 0, "")
+        var representable = reference.valid and reference.kind == "named" and
+            (reference.base == "Link" or (semanticIsBuiltinType(reference.base) and
+                reference.base != "Any" and reference.base != "StringBuilder"))
+        let index = env.registry.findCanonical(reference.base)
+        if index >= 0 and env.registry.kinds[index] == "Enum" { representable = true }
+        valid = representable and not reference.nullable
+    }
+    if not valid {
+        var requirement: String = "Copy"
+        if nativeSnapshot { requirement = "Copy with a supported native snapshot layout" }
+        resolver.table.diagnostics.push(SemanticDiagnostic.new("E_TYPE_BOUND",
+            "type argument for '" + parameter + "' must satisfy " + requirement +
+                " to call '" + callable + "'", env.file, line, column))
+    }
+}
+
+// Check callable requirements even for a discarded/Void result. Return
+// inference's cache must never bypass a generic contract at a later call.
+fun localCheckCallConstraints(resolver: LocalTypeResolver,
+    expression: ParserExpressionNode, line: Int, column: Int) r: Void {
+    let env = resolver.env
+    let registry = env.registry
+    var index = localCalleeIndex(env, expression)
+    var receiver: String = ""
+    if expression.kind == "MethodCall" {
+        receiver = localLinkDeref(localReceiverType(env, expression))
+        if index < 0 {
+            let declared = localDeclaredClassFor(env, localLeafName(localTypeBaseName(receiver)))
+            if declared != "" { index = localFindMethodIndex(env, declared, expression.callee) }
+        }
+    }
+    let nativeArgument = builtinMethodCopyTypeArgument(localTypeBaseName(receiver), expression.callee)
+    if nativeArgument >= 0 {
+        let receiverType = parseTypeRef(receiver, 0, 0, "")
+        var actual: String = ""
+        if receiverType.valid and nativeArgument < receiverType.arguments.length() {
+            actual = receiverType.arguments[nativeArgument].canonicalIdentity()
+        }
+        localRequireCopyType(resolver, actual, receiver + "." + expression.callee,
+            nativeArgument.toString(), true, line, column)
+    }
+    if index < 0 { return }
+    let canonical = registry.canonicalNames[index]
+    let names = localGenericNames(env, canonical)
+    var hasCopy = false
+    var i = 0
+    while i < names.length() {
+        if registry.genericParameterHasLifecycleBound(canonical, names[i], "Copy") { hasCopy = true }
+        i = i + 1
+    }
+    if not hasCopy { return }
+    var bindingsValid = true
+    let boundNames = Array<String>()
+    let boundValues = Array<TypeRef>()
+    var classOwner: String = ""
+    if registry.kinds[index] == "Method" { classOwner = localMethodOwner(canonical) }
+    let classNames = localGenericNames(env, classOwner)
+    let receiverRef = parseTypeRef(localStripNullable(receiver), 0, 0, "")
+    if classOwner != "" and receiverRef.valid and
+        classNames.length() == receiverRef.arguments.length() {
+        i = 0
+        while i < classNames.length() {
+            boundNames.push(classNames[i])
+            boundValues.push(receiverRef.arguments[i])
+            i = i + 1
+        }
+    }
+    let list = registry.callableParameterTypeList(index)
+    var argumentOffset = 0
+    if registry.kinds[index] == "Function" and receiver != "" {
+        let formal = parseTypeRef(localParameterSpelling(list, 0), 0, 0, "")
+        if localResolveTypeRef(env, formal, registry.modules[index], canonical, classOwner) {
+            if not localUnifyGenericArgument(formal, receiverRef, names, boundNames, boundValues, 0) {
+                bindingsValid = false
+            }
+        }
+        argumentOffset = 1
+    }
+    i = 0
+    while i < expression.arguments.length() {
+        let formal = parseTypeRef(localParameterSpelling(list, i + argumentOffset), 0, 0, "")
+        if formal.valid and formal.isOpen(names) and
+            localResolveTypeRef(env, formal, registry.modules[index], canonical, classOwner) {
+            let actual = parseTypeRef(localTypeOfExpression(env, expression.arguments[i]), 0, 0, "")
+            if not localUnifyGenericArgument(formal, actual, names, boundNames, boundValues, 0) {
+                bindingsValid = false
+            }
+        }
+        i = i + 1
+    }
+    if expression.callee.contains("<") {
+        let explicit = parseTypeRef(expression.callee, 0, 0, "")
+        var explicitIndex = 0
+        i = 0
+        while i < names.length() and explicit.valid and explicitIndex < explicit.arguments.length() {
+            if localGenericNameNotInClass(names[i], classNames) {
+                let actual = explicit.arguments[explicitIndex]
+                if localResolveTypeRef(env, actual, env.moduleName, env.functionOwner, env.classOwner) {
+                    let formal = parseTypeRef(names[i], 0, 0, "")
+                    if not localUnifyGenericArgument(formal, actual, names, boundNames, boundValues, 0) {
+                bindingsValid = false
+            }
+                }
+                explicitIndex = explicitIndex + 1
+            }
+            i = i + 1
+        }
+    }
+    if not bindingsValid {
+        resolver.table.diagnostics.push(SemanticDiagnostic.new("E_TYPE_BOUND",
+            "type arguments disagree with the Copy-constrained call '" + canonical + "'",
+            env.file, line, column))
+        return
+    }
+    i = 0
+    while i < names.length() {
+        if registry.genericParameterHasLifecycleBound(canonical, names[i], "Copy") {
+            var actual: String = ""
+            var b = 0
+            while b < boundNames.length() {
+                if boundNames[b] == names[i] { actual = boundValues[b].canonicalIdentity() }
+                b = b + 1
+            }
+            var checkedNative = false
+            if nativeArgument >= 0 and nativeArgument < classNames.length() {
+                checkedNative = names[i] == classNames[nativeArgument]
+            }
+            if not checkedNative {
+                localRequireCopyType(resolver, actual, canonical, names[i], false, line, column)
+            }
+        }
+        i = i + 1
+    }
+}
+
+fun localGenericNameNotInClass(name: String, classNames: Array<String>) r: Bool {
+    var i = 0
+    while i < classNames.length() {
+        if classNames[i] == name { return false }
+        i = i + 1
+    }
+    return true
+}
+
 // Visit an expression to record the bindings it introduces.
 fun localWalkExpression(resolver: LocalTypeResolver,
     expression: ParserExpressionNode, line: Int, column: Int) r: Void {
 
     let kind = expression.kind
+    let env = resolver.env
+    if kind == "VarExpr" or kind == "Variable" {
+        var name = expression.variableName
+        if name == "" { name = expression.literalValue }
+        if name != "" and env.lookupIndex(name) < 0 {
+            let declaration = env.lookupCallable(name)
+            if declaration >= 0 {
+                let canonical = env.registry.canonicalNames[declaration]
+                let parameters = localGenericNames(env, canonical)
+                var p = 0
+                var constrained = false
+                while p < parameters.length() {
+                    if env.registry.genericParameterHasLifecycleBound(canonical, parameters[p], "Copy") {
+                        constrained = true
+                    }
+                    p = p + 1
+                }
+                if constrained {
+                    resolver.table.diagnostics.push(SemanticDiagnostic.new("E_TYPE_BOUND",
+                        "a generic Copy requirement cannot be erased into a function value; " +
+                        "use a closure that makes a concrete checked call", env.file, line, column))
+                }
+            }
+        }
+    }
     if kind == "None" or kind == "" or kind == "Literal" or
         kind == "VarExpr" or kind == "Sentinel" { return }
-    let env = resolver.env
     localCheckImmutableFieldStore(resolver, expression, line, column)
+    if kind == "Call" or kind == "MethodCall" {
+        localCheckCallConstraints(resolver, expression, line, column)
+    }
     if kind == "MemberAccess" {
         let receiver = localReceiverType(env, expression)
         if env.receiverKind == 1 and
@@ -2369,14 +2567,14 @@ fun localWalkBlock(resolver: LocalTypeResolver, block: BlockNode) r: Void {
 
 // Identity of `this` inside a class: the class applied to its own generic
 // parameters.
-fun localThisType(env: LocalTypeEnv, classCanonical: String) r: String {
+fun localThisType(env: LocalTypeEnv, classCanonical: String, proofOwner: String) r: String {
     let names = localGenericNames(env, classCanonical)
     if names.length() == 0 { return classCanonical }
     var text = classCanonical + "<"
     var i = 0
     while i < names.length() {
         if i > 0 { text = text + "," }
-        text = text + "generic:" + classCanonical + "::" + names[i]
+        text = text + localGenericProofIdentity(env, classCanonical, names[i], proofOwner)
         i = i + 1
     }
     return text + ">"
@@ -2395,7 +2593,7 @@ fun localBeginFunction(env: LocalTypeEnv, function: FunctionNode,
     var thisType = ""
     var classOwner = classCanonical
     if classCanonical != "" and not function.isStatic {
-        thisType = localThisType(env, classCanonical)
+        thisType = localThisType(env, classCanonical, functionOwner)
     }
     if classCanonical == "" and not function.isStatic {
         // The parser spells `fun Type.method(...)` as `Type_method` and
@@ -2411,7 +2609,7 @@ fun localBeginFunction(env: LocalTypeEnv, function: FunctionNode,
                     semanticBuiltinGenericArity(receiver) >= 0 {
                     thisType = receiver
                 } else {
-                    thisType = localThisType(env, receiver)
+                    thisType = localThisType(env, receiver, functionOwner)
                     classOwner = receiver
                 }
                 // The receiver's written type arguments (`fun Box<User>.f()`,

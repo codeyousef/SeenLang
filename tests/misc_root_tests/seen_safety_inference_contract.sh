@@ -249,6 +249,22 @@ run_compiler compile "$TERMINAL" "$WORK_DIR/terminal.bin" --fast --no-cache \
 [ "$(timeout 30s "$WORK_DIR/terminal.bin" | tail -n 1)" = "42" ] ||
     fail "cross-module terminal wrapper printed the wrong result"
 
+# Method requirements belong to the declaring callable, survive import,
+# and bind the receiver's actual generics independently at every call.
+COPY_BOUNDS="$FIXTURES/copy_bounds"
+run_compiler check "$COPY_BOUNDS/main.seen" >"$WORK_DIR/copy-bounds.check" 2>&1 || {
+    cat "$WORK_DIR/copy-bounds.check" >&2; fail "imported Copy requirement rejected"; }
+run_compiler compile "$COPY_BOUNDS/main.seen" "$WORK_DIR/copy-bounds.bin" --fast --no-cache \
+    >"$WORK_DIR/copy-bounds.compile" 2>&1 || {
+    tail -n 30 "$WORK_DIR/copy-bounds.compile" >&2; fail "imported Copy requirement did not compile"; }
+[ "$(timeout 30s "$WORK_DIR/copy-bounds.bin" | tail -n 1)" = "42" ] ||
+    fail "imported Copy requirement printed the wrong result"
+if run_compiler check "$COPY_BOUNDS/owned_key.seen" >"$WORK_DIR/copy-bounds.invalid" 2>&1; then
+    fail "imported Copy requirement accepted an owner"
+fi
+grep -Fq 'error[E_TYPE_BOUND]' "$WORK_DIR/copy-bounds.invalid" || {
+    cat "$WORK_DIR/copy-bounds.invalid" >&2; fail "wrong imported Copy diagnostic"; }
+
 # Across modules, end to end.
 CROSS="$FIXTURES/cross_module"
 run_compiler check "$CROSS/main.seen" --explain-conventions \

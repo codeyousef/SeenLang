@@ -1780,3 +1780,24 @@ fun semanticResolveClosedType(registry: SemanticDeclarationRegistry,
     }
     return true
 }
+
+// Add a proved requirement to one callable's type parameter only. Inherited
+// class parameters get a callable-local entry; the class contract is unchanged.
+fun semanticAddGenericCopyBound(registry: SemanticDeclarationRegistry,
+    owner: String, name: String) r: Bool {
+    var i = 0
+    while i < registry.genericOwners.length() {
+        if registry.genericOwners[i] == owner and registry.genericNames[i] == name {
+            let modifier = registry.genericModifiers[i]
+            if registry.genericModifierHasLifecycleBound(modifier, "Copy") { return true }
+            if modifier == "" { registry.genericModifiers[i] = "bound:Copy" }
+            else if modifier.startsWith("bound:") {
+                registry.genericModifiers[i] = modifier + "+Copy"
+            } else { return false }
+            registry.invalidateLifecycleProperties()
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}

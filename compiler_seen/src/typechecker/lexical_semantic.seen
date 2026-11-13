@@ -22,7 +22,7 @@ import parser.real_parser.{genericParameterCount, genericParameterNameAt}
 import parser.real_parser.{genericParameterModifierAt}
 import typechecker.type_ref.{TypeRef, parseTypeRef}
 import typechecker.semantic_registry.{SemanticDiagnostic}
-import typechecker.semantic_registry.{SemanticDeclarationRegistry}
+import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticAddGenericCopyBound}
 import typechecker.semantic_registry.{ScopedBindings}
 import typechecker.semantic_registry.{semanticCanonicalDeclaration}
 import typechecker.semantic_registry.{semanticIsBuiltinType}
@@ -36,6 +36,7 @@ import typechecker.gpu_annotations.{gpuFunctionStage}
 import typechecker.gpu_module_frontend.{gpuCheckModule}
 import typechecker.safety_mode.{moduleOnUnmigratedList}
 import env.env.{getOrDefault}
+import typechecker.ownership_rules.{ownershipTypeIsCopy}
 import typechecker.ownership_rules.{callerViewConventionFor,
     conventionTransfersOwnership}
 import typechecker.local_types.{LocalTypeTable, resolveLocalTypes}
@@ -341,7 +342,8 @@ fun resolveSemanticTypeRef(result: LexicalSemanticResult, typeRef: TypeRef,
 
     var wrapperDeclaration = -1
     if not nullableWrapper and (typeRef.base == "Option" or
-        typeRef.base == "Optional") {
+        typeRef.base == "Optional" or typeRef.base == "Map" or
+        typeRef.base == "HashMap" or typeRef.base == "BTreeMap") {
         let found = result.registry.lookupIndex(moduleName, typeRef.base)
         if found >= 0 and result.registry.kinds[found] == "Class" {
             wrapperDeclaration = found
@@ -469,6 +471,15 @@ fun resolveSemanticTypeRef(result: LexicalSemanticResult, typeRef: TypeRef,
                     typeRef.base + "' requires: " + semanticLinkTargetObstacle(
                         result, typeRef.arguments[i].identityBase), typeRef.arguments[i].file,
                     typeRef.arguments[i].line, typeRef.arguments[i].column)
+                valid = false
+            }
+            if result.registry.genericParameterHasLifecycleBoundAtForOwner(
+                resolvedBase, i, "Copy") and
+                ownershipTypeIsCopy(result.registry, genericOwner, argumentIdentity) != 1 {
+                result.addError("E_TYPE_BOUND", "type argument '" + argumentIdentity +
+                    "' does not satisfy Copy for '" + typeRef.base + "'",
+                    typeRef.arguments[i].file, typeRef.arguments[i].line,
+                    typeRef.arguments[i].column)
                 valid = false
             }
             if result.registry.genericParameterHasLifecycleBoundAtForOwner(
@@ -705,6 +716,56 @@ fun registerSemanticImports(registry: SemanticDeclarationRegistry,
     }
 }
 
+// where clauses are declaration contracts, available before any body or
+// worker is checked. This first supported requirement is Copy; unsupported
+// clauses are diagnosed instead of being silently treated as proofs.
+fun semanticRegisterFunctionWhereBounds(result: LexicalSemanticResult,
+    function: FunctionNode, owner: String, classOwner: String, file: String) r: Void {
+    var d = 0
+    while d < function.decorators.length() {
+        let decorator = function.decorators[d]
+        if decorator.name == "where_constraint" {
+            if decorator.arguments.length() != 1 {
+                result.addError("E_GENERIC_CONSTRAINT", "where needs a type parameter and Copy bound",
+                    file, function.line, function.column)
+            } else {
+                let text = decorator.arguments[0]
+                var start = 0
+                var end = 0
+                while end <= text.length() {
+                    if end == text.length() or text.byteAt(end) == 44 {
+                        let clause = text.substring(start, end)
+                        let colon = clause.indexOf(":", 0)
+                        var valid = colon > 0
+                        var name: String = ""
+                        var property: String = ""
+                        if valid {
+                            name = clause.substring(0, colon)
+                            property = clause.substring(colon + 1, clause.length())
+                            valid = property == "Copy"
+                        }
+                        if valid and not result.registry.isGenericParameter(owner, name) {
+                            if classOwner != "" and result.registry.isGenericParameter(classOwner, name) {
+                                result.registry.registerGenericParameter(owner, name,
+                                    result.registry.genericParameterModifier(classOwner, name))
+                            } else { valid = false }
+                        }
+                        if valid { valid = semanticAddGenericCopyBound(result.registry, owner, name) }
+                        if not valid {
+                            result.addError("E_GENERIC_CONSTRAINT", "unsupported where clause '" + clause +
+                                "'; require an in-scope type parameter with T: Copy",
+                                file, function.line, function.column)
+                        }
+                        start = end + 1
+                    }
+                    end = end + 1
+                }
+            }
+        }
+        d = d + 1
+    }
+}
+
 fun registerSemanticFunction(result: LexicalSemanticResult,
     moduleName: String, file: String, ownerPrefix: String,
     function: FunctionNode, kind: String) r: Void {
@@ -795,6 +856,9 @@ fun registerSemanticFunction(result: LexicalSemanticResult,
     }
     result.registry.setCallableSignature(canonical, returnSpelling,
         parameterSpellings)
+    var classOwner = ""
+    if ownerPrefix != "" { classOwner = semanticCanonicalDeclaration(moduleName, ownerPrefix) }
+    semanticRegisterFunctionWhereBounds(result, function, canonical, classOwner, file)
 }
 
 fun semanticGlobalEncodedType(encoded: String) r: String {
