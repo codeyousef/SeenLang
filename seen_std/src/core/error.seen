@@ -1,7 +1,7 @@
 /// Stable structured error contract shared by the standard library, compiler,
 /// runtime-facing packages, and applications.
 
-import core.option.{Option}
+import core.option.{Option, Some, None}
 import core.result.{Result, Ok, Err}
 import collections.vec.{Vec}
 
@@ -184,6 +184,13 @@ fun seenErrorKindName(kind: SeenErrorKind) r: String {
     return "resource"
 }
 
+// The specification stays readable after construction. Its Option is an
+// owned wrapper, so snapshot the scalar payload into an independent wrapper.
+fun errorNativeCodeCopy(code: Option<Int64>) r: Option<Int64> {
+    if code.isSome() { return Some<Int64>(code.unwrap()) }
+    return None<Int64>()
+}
+
 fun typedSeenError(spec: TypedErrorSpec) r: Result<SeenError, SeenError> {
     if not errorIdentityValid(spec.operation.value) {
         return Err<SeenError, SeenError>(err001bFailure(
@@ -206,7 +213,7 @@ fun typedSeenError(spec: TypedErrorSpec) r: Result<SeenError, SeenError> {
         subsystem: AsciiString{ value: category },
         operation: AsciiString{ value: errorStringCopy(spec.operation.value) },
         message: errorStringCopy(spec.message),
-        causes: Vec<SeenError>.new(), nativeCode: spec.nativeCode,
+        causes: Vec<SeenError>.new(), nativeCode: errorNativeCodeCopy(spec.nativeCode),
         retry: spec.retry, redaction: spec.redaction
     })
 }

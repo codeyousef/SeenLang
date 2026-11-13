@@ -204,6 +204,7 @@ bash -n \
     tests/misc_root_tests/seen_native_array_relocation.sh \
     tests/misc_root_tests/seen_native_map_snapshots.sh \
     tests/misc_root_tests/seen_map_snapshot_layout.sh \
+    tests/misc_root_tests/seen_typed_error_snapshot.sh \
     tests/misc_root_tests/seen_native_value_objects.sh \
     tests/misc_root_tests/seen_native_btreemap_ownership.sh \
     tests/misc_root_tests/seen_native_map_codegen_contract.sh \

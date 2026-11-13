@@ -1,0 +1,31 @@
+import core.option.{Some, None}
+import core.error.{AsciiString, TypedErrorSpec, SeenErrorKind, RetryClass,
+    RedactionClass, typedSeenError}
+extern "C" fun seen_memory_used_bytes() r: Int
+fun usedBytes() r: Int { unsafe { return seen_memory_used_bytes() } }
+fun snapshot(present: Bool) r: Void {
+    var code = None<Int64>()
+    if present { code = Some<Int64>(11 as Int64) }
+    let spec = TypedErrorSpec{
+        kind: SeenErrorKind.Io, operation: AsciiString{value: "file.read"},
+        message: "snapshot detail", nativeCode: code,
+        retry: RetryClass.Never, redaction: RedactionClass.Public
+    }
+    let result = typedSeenError(spec)
+    if not result.isOk() { abort("typed error rejected valid specification") }
+    let value = result.intoOk()
+    if value.nativeCode.isSome() != present { abort("native code presence changed") }
+    if present and value.nativeCode.unwrap() != (11 as Int64) { abort("native code payload changed") }
+    value.free()
+    if spec.nativeCode.isSome() != present { abort("typed error consumed specification field") }
+    if present and spec.nativeCode.unwrap() != (11 as Int64) { abort("typed error snapshot shared a freed wrapper") }
+}
+fun main() r: Int {
+    snapshot(true); snapshot(false)
+    let baseline = usedBytes()
+    var i = 0
+    while i < 100 { snapshot(true); snapshot(false); i = i + 1 }
+    if usedBytes() != baseline { abort("typed error snapshot leaked") }
+    println("PASS: typed errors snapshot owned native-code wrappers")
+    return 0
+}
