@@ -12,6 +12,9 @@ import codegen.ir_field_lookup_state.{getFieldTypeState}
 import codegen.ir_codegen_global_state.{narrowPayloadTypeImpl}
 import codegen.ir_nullish_gen.{emitNullishCheckComparisonImpl, defaultValueForLlvmTypeImpl, emitNullishBranchingImpl, emitNullishBranchToEndImpl, enterNullishElseBranchImpl, finalizeNullishMergeImpl, buildSafeNavigationMemberExprImpl}
 import codegen.ir_optimization.{splitPipe, getNextRegFn}
+import codegen.ir_codegen_state.{getSharedCodegenState}
+import codegen.ir_autofree_state.{dropInitializerShapeState, dropUsesMemberwiseCopyState}
+import codegen.ir_when_arm_gen.{prepareBranchResultValueState}
 import codegen.ir_stmt_gen.{emitConditionToI1Impl, normalizeIfConditionTypeImpl, emitIfExpressionBranchValueImpl, emitPhiMergeValueImpl}
 
 fun emitIfExpressionSideEffectsState(ctx: CodegenLoweringContext,
@@ -32,9 +35,12 @@ fun emitIfExpressionSideEffectsState(ctx: CodegenLoweringContext,
 
 fun emitIfExpressionBranchValueState(ctx: CodegenLoweringContext,
     output: StringBuilder, branchExpr: ParserExpressionNode,
-    branchLabelPrefix: String, mergeLabel: String) r: String {
+    branchLabelPrefix: String, mergeLabel: String, owning: Bool) r: String {
 
-    let branchReg = lowerExpression(ctx, branchExpr)
+    let rawBranch = lowerExpression(ctx, branchExpr)
+    let branchReg = prepareBranchResultValueState(ctx, output, branchExpr,
+        rawBranch, inferLoweredExpressionType(ctx, branchExpr), owning,
+        getSharedCodegenState().varNames)
     let ifExprRegBox = getFeatureRegBoxImpl()
     return emitIfExpressionBranchValueImpl(output, branchReg,
         branchLabelPrefix, mergeLabel, ifExprRegBox[0].toString())
@@ -70,22 +76,25 @@ fun generateIfExpressionState(ctx: CodegenLoweringContext,
     output.append("  br i1 " + condBool + ", label %" + thenLabel +
         ", label %" + elseLabel + "\n")
 
+    let resultType = inferLoweredExpressionType(ctx, thenExpr)
+    let owning = resultType == "String" or dropUsesMemberwiseCopyState(resultType) or
+        dropInitializerShapeState(ctx, expr, getSharedCodegenState().varNames,
+            getSharedCodegenState().varTypes) > 0
     output.append(thenLabel + ":\n")
     var ifSideIdx = emitIfExpressionSideEffectsState(ctx, expr, 0, true)
     let thenInfo = splitPipe(emitIfExpressionBranchValueState(ctx, output,
-        thenExpr, "if.expr.then", mergeLabel))
+        thenExpr, "if.expr.then", mergeLabel, owning))
     let thenReg = thenInfo[0]
     let thenPhiLabel = thenInfo[1]
 
     output.append(elseLabel + ":\n")
     emitIfExpressionSideEffectsState(ctx, expr, ifSideIdx, false)
     let elseInfo = splitPipe(emitIfExpressionBranchValueState(ctx, output,
-        elseExpr, "if.expr.else", mergeLabel))
+        elseExpr, "if.expr.else", mergeLabel, owning))
     let elseReg = elseInfo[0]
     let elsePhiLabel = elseInfo[1]
 
     output.append(mergeLabel + ":\n")
-    let resultType = inferLoweredExpressionType(ctx, thenExpr)
     let irType = mapTypeState(resultType)
     return emitPhiMergeValueState(output, irType, thenReg, thenPhiLabel,
         elseReg, elsePhiLabel)

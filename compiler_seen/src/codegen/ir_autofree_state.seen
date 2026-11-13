@@ -656,6 +656,11 @@ fun dropInitializerShapeState(ctx: CodegenLoweringContext,
 
     if not dropGlueActive() { return 0 }
     let kind = expr.kind
+    if kind == "WhenExpression" or kind == "IfExpression" {
+        let branchType = inferLoweredExpressionType(ctx, expr)
+        if branchType == "String" or dropUsesMemberwiseCopyState(branchType) { return 1 }
+        return dropBranchInitializerShapeState(ctx, expr, varNames, varTypes, 0)
+    }
     if kind == "TryPropagate" and expr.operands.length() > 0 {
         let sourceType = inferLoweredExpressionType(ctx, expr.operands[0])
         if sourceType.startsWith("Result<") or
@@ -683,6 +688,39 @@ fun dropInitializerShapeState(ctx: CodegenLoweringContext,
     }
     if dropOwnerEntryOfExprState(expr, varNames) >= 0 { return 2 }
     return 0
+}
+
+// A non-Copy branch result owns only when every value-producing arm
+// transfers an owner. The selected arm performs the move, so the merged
+// result is fresh rather than another named-source move.
+fun dropBranchInitializerShapeState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode, varNames: Array<String>, varTypes: Array<String>,
+    depth: Int) r: Int {
+    if depth > 256 { abort("error[E_DROP_ANALYSIS_LIMIT]: branch result nesting limit") }
+    if expr.kind == "IfExpression" {
+        if expr.operands.length() < 3 { return 0 }
+        if dropBranchInitializerShapeState(ctx, expr.operands[1], varNames,
+            varTypes, depth + 1) == 0 { return 0 }
+        if dropBranchInitializerShapeState(ctx, expr.operands[2], varNames,
+            varTypes, depth + 1) == 0 { return 0 }
+        return 1
+    }
+    if expr.kind == "WhenExpression" {
+        var index = 0
+        var hasValue = false
+        while index < expr.arguments.length() {
+            let arm = expr.arguments[index]
+            if arm.operands.length() > 1 and arm.operands[1].kind != "ReturnExpr" {
+                if dropBranchInitializerShapeState(ctx, arm.operands[1], varNames,
+                    varTypes, depth + 1) == 0 { return 0 }
+                hasValue = true
+            }
+            index = index + 1
+        }
+        if hasValue { return 1 }
+        return 0
+    }
+    return dropInitializerShapeState(ctx, expr, varNames, varTypes)
 }
 
 // A let/var of a droppable type starts with an empty slot when it has no
@@ -1714,7 +1752,7 @@ fun dropStringNoteProducedState(ctx: CodegenLoweringContext,
     var candidate = false
     if kind == "Binary" and expr.operator == "+" { candidate = true }
     if kind == "StringInterpolation" or kind == "Call" { candidate = true }
-    if kind == "MethodCall" { candidate = true }
+    if kind == "MethodCall" or kind == "WhenExpression" or kind == "IfExpression" { candidate = true }
     if not candidate { return }
     if inferLoweredExpressionType(ctx, expr) != "String" { return }
     if kind == "MethodCall" {
@@ -1733,7 +1771,8 @@ fun dropValueNoteProducedState(ctx: CodegenLoweringContext,
     if not dropValueLayoutsActive() { return }
     if not dropStringSlotsReady() or not valueReg.startsWith("%") { return }
     if expr.kind != "StructLiteral" and expr.kind != "Call" and
-        expr.kind != "MethodCall" and expr.kind != "TryPropagate" { return }
+        expr.kind != "MethodCall" and expr.kind != "TryPropagate" and
+        expr.kind != "WhenExpression" and expr.kind != "IfExpression" { return }
     let typeName = inferLoweredExpressionType(ctx, expr)
     if not dropUsesMemberwiseCopyState(typeName) { return }
     let isInline = isInlineDataStructState(typeName)

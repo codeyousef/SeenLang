@@ -2,19 +2,20 @@
 
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
-import codegen.ir_autofree_state.{dropReturnEdgeState, dropStringReturnValueState}
+import codegen.ir_autofree_state.{dropInitializerShapeState, dropUsesMemberwiseCopyState}
 import codegen.ir_codegen_state.{getSharedCodegenState}
-import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl}
-import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getBlockTerminatedWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl, getCurrentFunctionReturnTypeWithGlobalStateImpl}
+import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl, getFeatureDeferCountImpl, getFeatureDeferExprsImpl, getFeatureErrdeferCountImpl, getFeatureErrdeferExprsImpl, getFeatureErrdeferTempAllocaImpl}
+import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getBlockTerminatedWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl}
 import codegen.ir_codegen_metrics_state.{cseClear}
 import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_optimization.{getNextBlockFn}
-import codegen.ir_stmt_gen.{emitRegionFramesExitAllImpl}
-import codegen.ir_when_arm_gen.{emitWhenArmGuardImpl, emitWhenPatternBindingsState, normalizeWhenArmStoreValueImpl}
-import codegen.ir_when_expr_plan.{planWhenSubjectImpl, shouldEmitWhenArmGuardImpl, planWhenArmResultImpl, shouldStoreWhenArmResultImpl, shouldBranchWhenArmToEndImpl, shouldEmitWhenFinalFallthroughImpl}
+import codegen.ir_when_arm_gen.{emitWhenArmGuardImpl, emitWhenPatternBindingsState, prepareBranchResultValueState}
+import codegen.ir_when_expr_plan.{planWhenSubjectImpl, shouldEmitWhenArmGuardImpl, planWhenArmResultImpl, shouldStoreWhenArmResultImpl, shouldBranchWhenArmToEndImpl}
 import codegen.ir_when_pattern_gen.{emitWhenPatternBranchState}
-import codegen.ir_when_result_gen.{allocateWhenResultSlotImpl, emitWhenArmReturnImpl, emitWhenArmStoreImpl, finalizeWhenResultImpl}
+import codegen.ir_return_statement_driver.{generateReturnExpressionState}
+import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl}
+import codegen.ir_when_result_gen.{finalizeWhenResultImpl}
 
 fun emitWhenArmGuardState(ctx: CodegenLoweringContext,
     output: StringBuilder, arm: ParserExpressionNode, armBodyLabel: String,
@@ -44,52 +45,48 @@ fun emitWhenPatternBindingsWithState(output: StringBuilder,
 
 fun emitWhenArmResultState(ctx: CodegenLoweringContext,
     output: StringBuilder, arm: ParserExpressionNode,
-    resultAlloca: String) r: Void {
+    resultLlvm: String, owning: Bool) r: String {
 
     let resultPlanSeed = planWhenArmResultImpl(arm.operands.length(), "", 0)
     if resultPlanSeed.resultAction == 0 {
-        return
+        return ""
     }
     let armResult = arm.operands[1]
     let resultPlan = planWhenArmResultImpl(arm.operands.length(),
         armResult.kind, armResult.operands.length())
     if resultPlan.resultAction == 1 {
-        let retType = mapTypeState(
-            getCurrentFunctionReturnTypeWithGlobalStateImpl())
         if resultPlan.shouldReadReturnValue {
-            let retValReg = lowerExpression(ctx, armResult.operands[0])
-            var returnedBinding: String = ""
-            if armResult.operands[0].kind == "Variable" or
-                armResult.operands[0].kind == "VarExpr" {
-                returnedBinding = armResult.operands[0].variableName
-                if returnedBinding == "" {
-                    returnedBinding = armResult.operands[0].literalValue
-                }
-            }
-            let ownedRetReg = dropStringReturnValueState(output,
-                armResult.operands[0], retValReg, returnedBinding,
-                getSharedCodegenState().varNames)
-            dropReturnEdgeState(output, returnedBinding)
-            emitRegionFramesExitAllImpl(output, getFeatureRegBoxImpl())
-            emitWhenArmReturnImpl(output, retType, ownedRetReg, true)
+            generateReturnExpressionState(ctx, output, armResult.operands[0],
+                getSharedCodegenState().varNames, getSharedCodegenState().varRegs,
+                getSharedCodegenState().stringConstants,
+                getFeatureDeferCountImpl(), getFeatureDeferExprsImpl(),
+                getFeatureErrdeferCountImpl(), getFeatureErrdeferExprsImpl(),
+                getFeatureErrdeferTempAllocaImpl())
         } else {
-            dropReturnEdgeState(output, "")
-            emitRegionFramesExitAllImpl(output, getFeatureRegBoxImpl())
-            emitWhenArmReturnImpl(output, retType, "", false)
+            let emptyReturn = ParserExpressionNode.new()
+            generateReturnExpressionState(ctx, output, emptyReturn,
+                getSharedCodegenState().varNames, getSharedCodegenState().varRegs,
+                getSharedCodegenState().stringConstants,
+                getFeatureDeferCountImpl(), getFeatureDeferExprsImpl(),
+                getFeatureErrdeferCountImpl(), getFeatureErrdeferExprsImpl(),
+                getFeatureErrdeferTempAllocaImpl())
         }
         setBlockTerminatedWithGlobalStateImpl(true)
-        return
+        return ""
     }
     if not resultPlan.shouldGenerateValueExpression {
-        return
+        return ""
     }
     let armResultReg = lowerExpression(ctx, armResult)
     if shouldStoreWhenArmResultImpl(getBlockTerminatedWithGlobalStateImpl()) {
         let armResultType = inferLoweredExpressionType(ctx, armResult)
-        let armStoreReg = normalizeWhenArmStoreValueImpl(output,
-            getFeatureRegBoxImpl(), armResultReg, armResultType)
-        emitWhenArmStoreImpl(output, resultAlloca, armStoreReg)
+        let prepared = prepareBranchResultValueState(ctx, output, armResult,
+            armResultReg, armResultType, owning, getSharedCodegenState().varNames)
+        let armStoreReg = coerceValueForLlvmTargetImpl(output, getFeatureRegBoxImpl(),
+            resultLlvm, armResultType, mapTypeState(armResultType), prepared)
+        return armStoreReg
     }
+    return ""
 }
 
 fun generateWhenExpressionState(ctx: CodegenLoweringContext,
@@ -109,8 +106,12 @@ fun generateWhenExpressionState(ctx: CodegenLoweringContext,
     let subjectLlvm = mapTypeState(subjectType)
 
     let endLabel = getNextBlockFn(getFeatureBlockBoxImpl())
-    let resultAlloca = allocateWhenResultSlotImpl(output,
-        getFeatureRegBoxImpl())
+    let resultType = inferLoweredExpressionType(ctx, expr)
+    var resultLlvm = mapTypeState(resultType)
+    if resultLlvm == "void" { resultLlvm = "i64" }
+    let owning = resultType == "String" or dropUsesMemberwiseCopyState(resultType) or
+        dropInitializerShapeState(ctx, expr, varNames, getSharedCodegenState().varTypes) > 0
+    var incoming: String = ""
 
     var armIdx = 0
     while armIdx < expr.arguments.length() {
@@ -131,10 +132,18 @@ fun generateWhenExpressionState(ctx: CodegenLoweringContext,
         emitWhenPatternBindingsWithState(output, subjectReg, subjectLlvm,
             patternExpr, varNames, varRegs, enumVariantNames,
             enumVariantFieldTypes, enumVariantCount)
-        emitWhenArmResultState(ctx, output, arm, resultAlloca)
-        if shouldBranchWhenArmToEndImpl(
-            getBlockTerminatedWithGlobalStateImpl()) {
+        let armValue = emitWhenArmResultState(ctx, output, arm, resultLlvm, owning)
+        if shouldBranchWhenArmToEndImpl(getBlockTerminatedWithGlobalStateImpl()) {
+            // Nested expressions may end in a different basic block. Give
+            // every live incoming edge one explicit, known predecessor.
+            let incomingLabel = getNextBlockFn(getFeatureBlockBoxImpl())
+            output.append("  br label %" + incomingLabel + "\n")
+            output.append(incomingLabel + ":\n")
             output.append("  br label %" + endLabel + "\n")
+            var value = armValue
+            if value == "" { value = "zeroinitializer" }
+            if incoming != "" { incoming = incoming + ", " }
+            incoming = incoming + "[ " + value + ", %" + incomingLabel + " ]"
         }
         setBlockTerminatedWithGlobalStateImpl(false)
 
@@ -143,11 +152,15 @@ fun generateWhenExpressionState(ctx: CodegenLoweringContext,
         armIdx = armIdx + 1
     }
 
-    if shouldEmitWhenFinalFallthroughImpl(expr.arguments.length()) {
-        output.append("  br label %" + endLabel + "\n")
-    }
-
+    // The final unmatched path carries the language's zero default. Even
+    // exhaustive arms leave this unreachable predecessor in the emitted CFG.
+    let fallthrough = getNextBlockFn(getFeatureBlockBoxImpl())
+    output.append("  br label %" + fallthrough + "\n")
+    output.append(fallthrough + ":\n")
+    output.append("  br label %" + endLabel + "\n")
+    if incoming != "" { incoming = incoming + ", " }
+    incoming = incoming + "[ zeroinitializer, %" + fallthrough + " ]"
     cseClear()
     return finalizeWhenResultImpl(output, getFeatureRegBoxImpl(), endLabel,
-        resultAlloca)
+        incoming, resultLlvm)
 }

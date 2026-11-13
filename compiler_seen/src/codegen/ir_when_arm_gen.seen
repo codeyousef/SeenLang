@@ -5,9 +5,14 @@ Extracted from llvm_ir_gen.seen to keep when-arm lowering thin.
 ///
 
 import str.string.{StringBuilder}
+import codegen.ir_lowering_context.{CodegenLoweringContext}
+import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
+import codegen.ir_autofree_state.{dropStringTakeValueState, dropUsesMemberwiseCopyState, dropMoveOutOfExprCtxState}
+import codegen.ir_assignment_coerce.{prepareValueReferenceCoreImpl}
+import codegen.ir_value_coercion.{releaseTypedLiteralStorageImpl}
 import parser.real_parser.{ParserExpressionNode}
 import codegen.ir_optimization.{getNextRegFn}
-import codegen.ir_codegen_type_state.{mapTypeState}
+import codegen.ir_codegen_type_state.{mapTypeState, isInlineDataStructState, getDataTypeSizeState}
 import codegen.ir_enum_ctor_gen.{lookupEnumFieldTypeStateImpl}
 import codegen.ir_variable_gen.{findActiveVariableIndexImpl}
 import codegen.ir_when_expr_plan.{shouldEmitWhenPatternBindingsImpl, shouldBindWhenPatternFieldImpl}
@@ -103,4 +108,31 @@ fun normalizeWhenArmStoreValueImpl(output: StringBuilder, regBox: Array<Int>,
         return widenedReg
     }
     return valueReg
+}
+
+// A branch keeps exactly the selected value. Copy sinks acquire one count;
+// move-only sinks detach their source before another edge can clean it up.
+// Physical Data literals must become aggregate SSA even before Copy activation.
+fun prepareBranchResultValueState(ctx: CodegenLoweringContext,
+    output: StringBuilder, expression: ParserExpressionNode, valueReg: String,
+    typeName: String, owning: Bool, varNames: Array<String>) r: String {
+    var value = valueReg
+    if typeName == "String" and owning {
+        value = dropStringTakeValueState(output, expression, value)
+    } else if dropUsesMemberwiseCopyState(typeName) or isInlineDataStructState(typeName) {
+        value = prepareValueReferenceCoreImpl(output, typeName, value,
+            expression.kind == "StructLiteral", owning)
+        if expression.kind == "StructLiteral" and value == valueReg and
+            isInlineDataStructState(typeName) {
+            value = getNextRegFn(getFeatureRegBoxImpl())
+            output.append("  " + value + " = load " + mapTypeState(typeName) +
+                ", ptr " + valueReg + "\n")
+            releaseTypedLiteralStorageImpl(output, getFeatureRegBoxImpl(), valueReg,
+                getDataTypeSizeState(typeName), mapTypeState(typeName))
+        }
+    }
+    if owning and typeName != "String" and not dropUsesMemberwiseCopyState(typeName) {
+        dropMoveOutOfExprCtxState(ctx, output, expression, varNames)
+    }
+    return value
 }

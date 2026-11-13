@@ -104,3 +104,9 @@ run_compiler check "$source" > "$TMP_DIR/regional-owners-check.log" 2>&1
 for profile in fast release undefined address; do
     compile_case "$profile" regional-owners "$source"
 done
+
+source="$ROOT_DIR/tests/fixtures/typed-branch-results/main.seen"
+run_compiler check "$source" > "$TMP_DIR/typed-branches-check.log" 2>&1
+for profile in fast release undefined address; do
+    compile_case "$profile" typed-branches "$source"
+done

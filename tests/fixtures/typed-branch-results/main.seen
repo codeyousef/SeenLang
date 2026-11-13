@@ -1,0 +1,71 @@
+extern "C" fun seen_memory_used_bytes() r: Int
+var branchDefers: Int = 0
+data struct BranchOwner(text: String, items: Array<Int>, serial: Int)
+data struct WideBranch(lanes: i32x16, serial: Int)
+fun branchBytes() r: Int { unsafe { return seen_memory_used_bytes() } }
+fun branchOwner(serial: Int) r: BranchOwner {
+    let items = Array<Int>()
+    items.push(serial + 40)
+    return BranchOwner{text: "owner-" + serial.toString(), items: items, serial: serial}
+}
+fun wideBranch(serial: Int) r: WideBranch {
+    return WideBranch{lanes: i32x16(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16), serial: serial}
+}
+fun returnArm(serial: Int) r: BranchOwner {
+    defer { branchDefers = branchDefers + 1 }
+    let value = when serial % 2 {
+        0 -> return branchOwner(serial)
+        else -> branchOwner(serial)
+    }
+    return value
+}
+fun exerciseBranches(serial: Int) r: Void {
+    let expected = serial % 2 == 0
+    let condition = when serial % 2 { 0 -> true else -> false }
+    let scalar = when serial % 2 { 0 -> 1.25 else -> 2.5 }
+    if condition != expected { abort("when Bool result lost its type") }
+    if (condition and scalar != 1.25) or (not condition and scalar != 2.5) {
+        abort("when Float result lost its type")
+    }
+    let text = when serial % 2 {
+        0 -> "branch-" + serial.toString()
+        else -> "branch-" + serial.toString()
+    }
+    let conditionalText = if condition { "if-" + serial.toString() } else { "if-" + serial.toString() }
+    if text != "branch-" + serial.toString() or conditionalText != "if-" + serial.toString() {
+        abort("selected String result did not preserve exactly one owner")
+    }
+    let selected = when serial % 2 {
+        0 -> branchOwner(serial)
+        else -> branchOwner(serial + 1)
+    }
+    let expectedSerial = if condition { serial } else { serial + 1 }
+    if selected.serial != expectedSerial or selected.items[0] != expectedSerial + 40 or
+        selected.text != "owner-" + expectedSerial.toString() { abort("when inline owner corrupted") }
+    let left = branchOwner(serial)
+    let right = branchOwner(serial + 1)
+    let moved = if condition { left } else { right }
+    if moved.serial != expectedSerial or moved.items[0] != expectedSerial + 40 {
+        abort("if inline move lost aggregate fields")
+    }
+    let wide = when serial % 2 { 0 -> wideBranch(serial) else -> wideBranch(serial) }
+    let lanes = wide.lanes
+    if wide.serial != serial or lanes.reduce_add() != 136 { abort("wide when alignment or payload") }
+    let before = branchDefers
+    let returned = returnArm(serial)
+    if branchDefers != before + 1 or returned.serial != serial or returned.items[0] != serial + 40 {
+        abort("when return arm skipped owned return or defer")
+    }
+}
+fun main() r: Int {
+    exerciseBranches(0)
+    let baseline = branchBytes()
+    var round = 0
+    while round < 50 {
+        exerciseBranches(round)
+        if branchBytes() != baseline { abort("selected branch owner cleanup leaked") }
+        round = round + 1
+    }
+    println("PASS: typed branch results preserve selected owners and return defers")
+    return 0
+}
