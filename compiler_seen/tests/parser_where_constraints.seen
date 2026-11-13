@@ -1,0 +1,36 @@
+import bootstrap.frontend.{run_frontend, run_frontend_declarations}
+import parser.real_parser.{ProgramNode, FunctionNode}
+fun constrained(function: FunctionNode) r: Bool {
+    var i = 0
+    while i < function.decorators.length() {
+        let annotation = function.decorators[i]
+        if annotation.name == "where_constraint" and annotation.arguments.length() == 1 {
+            return annotation.arguments[0] == "T:Copy"
+        }
+        i = i + 1
+    }
+    return false
+}
+fun shape(program: ProgramNode) r: Bool {
+    if program.items.length() != 2 { return false }
+    let type = program.items[0]
+    let function = program.items[1]
+    if type.itemType != "Class" or type.classNode.methods.length() != 3 { return false }
+    if function.itemType != "Function" or not constrained(function.function) { return false }
+    let first = type.classNode.methods[0]
+    let second = type.classNode.methods[1]
+    let third = type.classNode.methods[2]
+    return first.name == "read" and constrained(first) and not first.isStatic and
+        second.name == "identity" and constrained(second) and second.isStatic and
+        third.name == "count" and not constrained(third)
+}
+fun main() r: Int {
+    let source = "class Box<T> {\nfun read() r: T where T: Copy { return this.item }\nstatic fun identity(value: T) r: T where T: Copy { return value }\nfun count() r: Int { return 1 }\n}\nfun copied<T>(value: T) r: T where T: Copy = value\n"
+    let full = run_frontend(source, "where-full.seen", "en")
+    if not full.success or not shape(full.program) { return 1 }
+    let declarations = run_frontend_declarations(source, "where-declarations.seen", "en")
+    if not declarations.success or not shape(declarations.program) { return 2 }
+    println("PASS: where constraints stay on functions and methods in full and declaration parsing")
+    return 0
+}
+main()

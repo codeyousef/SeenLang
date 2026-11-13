@@ -3497,6 +3497,28 @@ class RealParser {
         }
     }
 
+    // One contextual where-clause reader for full bodies, declaration-only
+    // scans, instance/static methods and the older value-returning parser.
+    // Constraints stay declaration metadata; they are not parsed as globals.
+    fun parseWhereConstraintsInto(decorators: Array<AnnotationNode>) r: Void {
+        if not checkToken(SeenTokenType.Identifier) { return }
+        if peek().getValue() != "where" { return }
+        advance()
+        var text = ""
+        while not checkToken(SeenTokenType.LeftBrace) and
+            not checkToken(SeenTokenType.Semicolon) and
+            not checkToken(SeenTokenType.Equal) and
+            not checkToken(SeenTokenType.RightBrace) and not isAtEnd() {
+            let token = advance()
+            text = text + token.getValue()
+        }
+        if text != "" {
+            let constraint = AnnotationNode.new("where_constraint")
+            constraint.addArgument(text)
+            decorators.push(constraint)
+        }
+    }
+
     fun parseFunctionItem() r: ItemNode {
         // trace
         if isAtEnd() {
@@ -3530,21 +3552,7 @@ class RealParser {
             func.returnType = parsedScratchTypeNode()
         }
 
-        // Parse optional `where` clause: where T: Trait1 + Trait2, U: Trait3
-        if checkToken(SeenTokenType.Identifier) and peek().getValue() == "where" {
-            advance()  // consume "where"
-            // Collect constraint text until '{' or end of line
-            var whereText = ""
-            while not checkToken(SeenTokenType.LeftBrace) and not checkToken(SeenTokenType.Semicolon) and not isAtEnd() {
-                let wTok = advance()
-                whereText = whereText + wTok.getValue()
-            }
-            if whereText != "" {
-                let whereAnn = AnnotationNode.new("where_constraint")
-                whereAnn.addArgument(whereText)
-                func.decorators.push(whereAnn)
-            }
-        }
+        parseWhereConstraintsInto(func.decorators)
 
         var funcBodyParsed = false
         if matchTokenStr(SeenTokenType.LeftBrace) {
@@ -3633,6 +3641,8 @@ class RealParser {
             resolvedReturnTypeName = this.lastParsedTypeName
             resolvedReturnTypeNullable = this.lastParsedTypeNullable
         }
+
+        parseWhereConstraintsInto(this.lastFunction.decorators)
 
         // Single-expression body: `= expr` (Kotlin) or `=> expr`
         var fatArrowBody = false
@@ -4043,6 +4053,7 @@ class RealParser {
                                 resolvedReturnTypeName = this.lastParsedTypeName
                                 resolvedReturnTypeNullable = this.lastParsedTypeNullable
                             }
+                            parseWhereConstraintsInto(this.lastFunction.decorators)
                             if matchTokenStr(SeenTokenType.LeftBrace) {
                                 parseBlockIntoField()
                                 adoptFunctionBody(this.lastFunction, this.lastParsedBlock)
@@ -4117,6 +4128,7 @@ class RealParser {
                             resolvedReturnTypeName2 = this.lastParsedTypeName
                             resolvedReturnTypeNullable2 = this.lastParsedTypeNullable
                         }
+                        parseWhereConstraintsInto(this.lastFunction.decorators)
                         if matchTokenStr(SeenTokenType.LeftBrace) {
                             parseBlockIntoField()
                             adoptFunctionBody(this.lastFunction, this.lastParsedBlock)
@@ -4934,6 +4946,7 @@ class RealParser {
     `=> expr`, or none (declaration).
     ///
     fun parseFunctionBodyIntoLastFunction() r: Void {
+        parseWhereConstraintsInto(this.lastFunction.decorators)
         if checkToken(SeenTokenType.Equal) {
             parseExpressionBodyIntoLastFunction()
             return
@@ -4951,6 +4964,7 @@ class RealParser {
     body and mark the function as having a body.
     ///
     fun skipAnyFunctionBodyAndMarkDeclaration() r: Bool {
+        parseWhereConstraintsInto(this.lastFunction.decorators)
         if checkToken(SeenTokenType.Equal) {
             advance()
             if checkToken(SeenTokenType.GreaterThan) {

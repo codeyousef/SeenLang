@@ -629,6 +629,7 @@ COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_native_map
 COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_native_btreemap_codegen_contract.sh"
 COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_native_hashmap_codegen_contract.sh"
 COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_native_vec_drain_codegen_contract.sh"
+COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_where_constraints_contract.sh"
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_unsigned_right_shift_contract.sh"
 COMPILER="$REAL_COMPILER" \
