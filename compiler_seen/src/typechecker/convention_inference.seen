@@ -65,6 +65,7 @@ import typechecker.ownership_rules.{ownershipTypeIsValue}
 import typechecker.ownership_rules.{resultMayBorrowParametersWithReceiver}
 import typechecker.ownership_rules.{builtinMethodReturnsBorrow}
 import typechecker.ownership_rules.{auditedPayloadQueryContract}
+import typechecker.ownership_rules.{ownershipDeclarationOperation, ownershipIntrinsicCandidate}
 import typechecker.borrow_checker.{BorrowCheck, BorrowCallee}
 import typechecker.borrow_checker.{bcDeclare, bcBeginScope, bcEndScope}
 import typechecker.borrow_checker.{bcLookup, bcPlace, bcPlaceBinding}
@@ -775,6 +776,27 @@ fun cwCall(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
         cwNoteLinkableArguments(w, expression.callee)
     }
     let callee = bcResolveCall(bc, expression)
+    if expression.kind == "Call" {
+        var operation = ownershipDeclarationOperation(bc.registry,
+            callee.canonical)
+        if callee.known == 0 and bcLookup(bc, expression.callee) < 0 {
+            operation = expression.callee
+        }
+        let intrinsic = ownershipIntrinsicCandidate(operation,
+            expression.arguments.length())
+        if intrinsic > 0 {
+            let reason = cwAt(w, bcText(bc, expression, 0))
+            cwEvalPlaceParts(w, expression.arguments[0])
+            cwWritePlace(w, bcPlace(bc, expression.arguments[0]), reason)
+            if intrinsic == 3 {
+                cwEvalPlaceParts(w, expression.arguments[1])
+                cwWritePlace(w, bcPlace(bc, expression.arguments[1]), reason)
+            } else if intrinsic == 2 {
+                cwMoveValue(w, expression.arguments[1], reason)
+            }
+            return
+        }
+    }
     let payloadQuery = expression.kind == "MethodCall" and
         cwBorrowsPayloadReceiver(w, expression, callee)
     if payloadQuery and callee.declaredReceiver == "" {
