@@ -1,4 +1,4 @@
-import codegen.ir_module_function_identity.{prepareModuleFunctionIdentityImpl, installModuleFreeFunctionBindingsImpl}
+import codegen.ir_module_function_identity.{prepareModuleFunctionIdentityImpl, installModuleFreeFunctionBindingsImpl, registerModulePhysicalClassIdentityImpl, moduleClassInheritanceOwnerImpl, moduleClassInheritanceDescriptorIdentityImpl, moduleClassInheritanceParentImpl, moduleClassUsesInheritanceDescriptorImpl}
 import str.string.{StringBuilder}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticClassHasInheritance}
 import typechecker.safety_mode.{setDropModeEnabled}
@@ -62,6 +62,26 @@ fun main() r: Int {
         not storage.contains("unit::Root__drop_body") and
         not storage.contains("@__seen_str_release"),
         "mixed explicit-cleanup protocol must free concrete storage without a second field cleanup")
+    // A physical header name can differ from every source import spelling.
+    // A same-leaf local class must not supply its descriptor or parent graph.
+    registry.registerDeclaration("foreign", "Root", "Class", "foreign::Root", "foreign.seen", 1, 1)
+    registry.registerDeclaration("foreign", "Child", "Class", "foreign::Child", "foreign.seen", 2, 1)
+    registry.registerLifecycleField("foreign::Child", "foreign", "@parent", "Root", "foreign.seen", 2, 1)
+    prepareModuleFunctionIdentityImpl("consumer", "")
+    installModuleFreeFunctionBindingsImpl(registry)
+    registerModulePhysicalClassIdentityImpl("foreign::Root", "ImportedRoot")
+    registerModulePhysicalClassIdentityImpl("foreign::Child", "ImportedChild")
+    requireLayout(moduleClassInheritanceOwnerImpl("ImportedChild") == "foreign::Child" and
+        moduleClassInheritanceDescriptorIdentityImpl("ImportedChild") == "foreign::Child" and
+        moduleClassInheritanceParentImpl("ImportedChild") == "foreign::Root" and
+        moduleClassUsesInheritanceDescriptorImpl("ImportedRoot"),
+        "physical hierarchy rows must retain their exact imported declaration")
+    registerModulePhysicalClassIdentityImpl("unit::Root", "ImportedRoot")
+    requireLayout(moduleClassInheritanceOwnerImpl("ImportedRoot") == "" and
+        moduleClassInheritanceDescriptorIdentityImpl("ImportedRoot") == "" and
+        not moduleClassUsesInheritanceDescriptorImpl("ImportedRoot") and
+        moduleClassInheritanceOwnerImpl("foreign::Root") == "foreign::Root",
+        "ambiguous physical rows must not select a same-name hierarchy")
     println("PASS: inherited descriptors preserve canonical body and concrete cleanup authority")
     return 0
 }

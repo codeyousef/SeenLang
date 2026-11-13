@@ -292,9 +292,33 @@ fun modulePhysicalClassRowImpl(canonical: String,
 
 // Shared by layout, allocation and destruction. The complete graph includes
 // roots whose descendants will register their LLVM layouts later.
+// Hierarchy metadata iterates registered physical rows, which need not be a
+// lexical import spelling. Reverse only an exact, unique registered binding;
+// an ambiguous physical basename cannot recover a declaration by guessing.
+fun moduleClassInheritanceSourceSpellingImpl(className: String) r: String {
+    let reference = parseTypeRef(className, 0, 0, "")
+    if not reference.valid or reference.kind != "named" { return "" }
+    if g_moduleFunctionBindingRegistry.findCanonical(reference.base) >= 0 { return className }
+    var owner = ""
+    var i = 0
+    while i < g_modulePhysicalClassNames.length() {
+        if g_modulePhysicalClassNames[i] == reference.base {
+            if owner != "" and owner != g_modulePhysicalClassOwners[i] { return "" }
+            owner = g_modulePhysicalClassOwners[i]
+        }
+        i = i + 1
+    }
+    if owner == "" { return className }
+    reference.base = owner
+    reference.identityBase = ""
+    return reference.canonical()
+}
+
 fun moduleClassInheritanceOwnerImpl(className: String) r: String {
     if g_moduleFunctionBindingsActive == 0 { return "" }
-    let reference = parseTypeRef(className, 0, 0, "")
+    let source = moduleClassInheritanceSourceSpellingImpl(className)
+    if source == "" { return "" }
+    let reference = parseTypeRef(source, 0, 0, "")
     if not reference.valid or reference.kind != "named" { return "" }
     var index = g_moduleFunctionBindingRegistry.findCanonical(reference.base)
     if index < 0 { index = g_moduleFunctionBindingRegistry.lookupIndex(g_moduleFunctionOwner, reference.base) }
@@ -306,7 +330,7 @@ fun moduleClassInheritanceOwnerImpl(className: String) r: String {
 fun moduleClassInheritanceDescriptorIdentityImpl(className: String) r: String {
     if moduleClassInheritanceOwnerImpl(className) == "" { return "" }
     return semanticClosedTypeIdentity(g_moduleFunctionBindingRegistry,
-        g_moduleFunctionOwner, className)
+        g_moduleFunctionOwner, moduleClassInheritanceSourceSpellingImpl(className))
 }
 fun moduleClassInheritanceDeclarationCountImpl() r: Int {
     return g_moduleFunctionBindingRegistry.canonicalNames.length()
