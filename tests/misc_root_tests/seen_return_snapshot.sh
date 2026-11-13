@@ -202,6 +202,17 @@ for profile in fast release undefined address; do
         "$TMP_DIR/json-default-closure-$profile.log"
 done
 
+source="$ROOT_DIR/tests/fixtures/simd-type-text-ownership/main.seen"
+for closure in mixed strict; do
+    unset SEEN_INTERNAL_MIGRATION_CHECK
+    if [ "$closure" = strict ]; then export SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src; fi
+    for profile in fast release undefined address; do
+        compile_case "$profile" "simd-type-text-$closure" "$source"
+        grep -Fxq 'PASS: SIMD type spelling releases intermediate and result String counts' "$TMP_DIR/simd-type-text-$closure-$profile.log"
+    done
+done
+unset SEEN_INTERNAL_MIGRATION_CHECK
+
 source="$ROOT_DIR/tests/fixtures/string-builder-ownership/main.seen"
 SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_DIR/string-builder-check.log" 2>&1
 for profile in fast release undefined address; do

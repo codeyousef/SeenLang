@@ -1,0 +1,29 @@
+import simd.ir_types.{simdVectorTypeText}
+extern "C" fun seen_string_release_owned(own value: String) r: Void
+extern "C" fun seen_memory_used_bytes() r: Int
+fun bytesInUse() r: Int {
+    var count = 0
+    unsafe { count = seen_memory_used_bytes() }
+    return count
+}
+fun round() r: Void {
+    let narrow = simdVectorTypeText(4, "i32")
+    let wide = simdVectorTypeText(128, "double")
+    if narrow != "<4 x i32>" or wide != "<128 x double>" {
+        abort("SIMD owned type spelling changed")
+    }
+    unsafe {
+        seen_string_release_owned(narrow)
+        seen_string_release_owned(wide)
+    }
+}
+fun main() r: Int {
+    round()
+    let baseline = bytesInUse()
+    var i = 0
+    while i < 50 { round(); i = i + 1 }
+    if bytesInUse() != baseline { abort("SIMD type spelling counts leaked") }
+    println("PASS: SIMD type spelling releases intermediate and result String counts")
+    return 0
+}
+main()

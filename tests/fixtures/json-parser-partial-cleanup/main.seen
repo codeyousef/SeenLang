@@ -1,4 +1,4 @@
-import json.parser.{parseJson, destroyJsonParseResult,
+import json.parser.{parseJson, parseJsonWithStrictLimits, destroyJsonParseResult,
     destroyJsonParserValues, destroyJsonParserObjectParts}
 import json.value.{JsonValue, JsonValue_stringCopy, jsonValue_arrayOwned}
 @safe
@@ -30,6 +30,14 @@ fun round() r: Void {
     members.push(JsonValue_stringCopy("owned partial member"))
     destroyJsonParserObjectParts(keys, members)
 
+    // Scalar materialization must be released on both subsequent parse failure
+    // and the output byte-budget branch before it can enter the builder.
+    reject("\"\\u0041")
+    let limited = parseJsonWithStrictLimits("\"\\u20ac\"", 32, 8, 8, 2)
+    if limited.success != 0 or limited.error != "JSON string limit exceeded" {
+        abort("escaped scalar String budget failure changed")
+    }
+    destroyJsonParseResult(limited, false)
     reject("[1,2,")
     reject("[[1,2],3 x")
     reject("{\"first\":1,\"second\":")
