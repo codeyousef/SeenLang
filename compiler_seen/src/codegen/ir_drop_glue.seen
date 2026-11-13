@@ -584,6 +584,10 @@ fun dropTakeUserDropClasses() r: Array<String> {
 
 var g_strSlotsReady: Int = 0
 var g_strTempRegs: Array<String> = Array<String>()
+// A String occupies the complete 16-byte slot. A prepared immutable-value
+// handle uses its first word; both share statement, branch and nested-body
+// lifetimes so cleanup cannot drift between separate temporary stacks.
+var g_strTempTypes: Array<String> = Array<String>()
 var g_strTempDepth: Int = 0
 var g_strTempFloor: Int = 0
 var g_strLoopTempBases: Array<Int> = Array<Int>()
@@ -765,7 +769,7 @@ fun dropStringFindTemp(valueReg: String) r: Int {
     if not valueReg.startsWith("%") { return -1 }
     var i = g_strTempDepth - 1
     while i >= g_strTempFloor {
-        if g_strTempRegs[i] == valueReg { return i }
+        if g_strTempRegs[i] == valueReg and g_strTempTypes[i] == "String" { return i }
         i = i - 1
     }
     return -1
@@ -789,8 +793,63 @@ fun dropStringRegisterTemp(output: StringBuilder, regBox: Array<Int>,
     } else {
         g_strTempRegs.push(valueReg)
     }
+    if g_strTempDepth < g_strTempTypes.length() {
+        g_strTempTypes[g_strTempDepth] = "String"
+    } else {
+        g_strTempTypes.push("String")
+    }
     g_strTempDepth = g_strTempDepth + 1
     return true
+}
+
+// Park a fresh immutable heap value's +1 count. The caller has already
+// resolved the semantic Value class and ensured its release glue. Keeping
+// this preparation separate does not activate Value class Copy semantics.
+fun dropValueRegisterHandleTemp(output: StringBuilder, valueReg: String,
+    typeName: String) r: Bool {
+
+    if not dropStringSlotsReady() or not valueReg.startsWith("%") {
+        return false
+    }
+    if not dropImmutableValueClass(typeName) { return false }
+    var i = g_strTempDepth - 1
+    while i >= g_strTempFloor {
+        if g_strTempRegs[i] == valueReg and
+            g_strTempTypes[i] == typeName { return true }
+        i = i - 1
+    }
+    let slotIndex = g_strTempDepth - g_strTempFloor
+    if slotIndex >= dropStringSlotLimit() { return false }
+    output.append("  store i64 " + valueReg + ", ptr " +
+        dropStringSlotName(slotIndex) + "\n")
+    if g_strTempDepth < g_strTempRegs.length() {
+        g_strTempRegs[g_strTempDepth] = valueReg
+    } else {
+        g_strTempRegs.push(valueReg)
+    }
+    if g_strTempDepth < g_strTempTypes.length() {
+        g_strTempTypes[g_strTempDepth] = typeName
+    } else {
+        g_strTempTypes.push(typeName)
+    }
+    g_strTempDepth = g_strTempDepth + 1
+    return true
+}
+
+fun dropValueClaimHandleTemp(output: StringBuilder, valueReg: String,
+    typeName: String) r: Bool {
+
+    var i = g_strTempDepth - 1
+    while i >= g_strTempFloor {
+        if g_strTempRegs[i] == valueReg and g_strTempTypes[i] == typeName {
+            output.append("  store %SeenString zeroinitializer, ptr " +
+                dropStringSlotName(i - g_strTempFloor) + "\n")
+            g_strTempRegs[i] = ""
+            return true
+        }
+        i = i - 1
+    }
+    return false
 }
 
 // A consumer keeps this value: take it out of its slot. False when the
@@ -811,7 +870,7 @@ fun dropStringNewestTempSince(mark: Int) r: Int {
     if floor < g_strTempFloor { floor = g_strTempFloor }
     var i = g_strTempDepth - 1
     while i >= floor {
-        if g_strTempRegs[i] != "" { return i }
+        if g_strTempRegs[i] != "" and g_strTempTypes[i] == "String" { return i }
         i = i - 1
     }
     return -1
@@ -832,8 +891,16 @@ fun emitDropStringReleaseTempsFrom(output: StringBuilder,
     var i = g_strTempDepth - 1
     while i >= floor {
         if g_strTempRegs[i] != "" {
-            emitDropStringSlot(output, regBox,
-                dropStringSlotName(i - g_strTempFloor))
+            let slot = dropStringSlotName(i - g_strTempFloor)
+            if g_strTempTypes[i] == "String" {
+                emitDropStringSlot(output, regBox, slot)
+            } else {
+                let handle = getNextRegFn(regBox)
+                output.append("  " + handle + " = load i64, ptr " + slot + "\n")
+                emitDropHandle(output, g_strTempTypes[i], handle)
+                output.append("  store %SeenString zeroinitializer, ptr " +
+                    slot + "\n")
+            }
         }
         i = i - 1
     }

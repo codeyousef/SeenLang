@@ -1,6 +1,10 @@
+import str.string.{StringBuilder}
 import typechecker.safety_mode.{setDropModeEnabled}
 import codegen.ir_drop_glue.{dropBindRegistry, dropBindValueLayouts,
-    dropGlueSyncModule, dropValueFieldsDefinitionsFor, dropTypeKind}
+    dropGlueSyncModule, dropValueFieldsDefinitionsFor, dropTypeKind,
+    emitDropStringFunctionSlots, dropStringRegisterTemp, dropStringClaimTemp,
+    dropValueRegisterHandleTemp, dropValueClaimHandleTemp,
+    dropStringNewestTempSince, emitDropStringReleaseTempsFrom}
 
 fun expectValueFields(condition: Bool, message: String) r: Void {
     if not condition { abort(message) }
@@ -57,6 +61,34 @@ fun main() r: Int {
         "callback definitions must be emitted only once per module")
     expectValueFields(dropTypeKind("Nested") == 0,
         "preparing callbacks must not silently activate aggregate owner kinds")
+    let temps = StringBuilder.new()
+    let registers = Array<Int>()
+    registers.push(0)
+    emitDropStringFunctionSlots(temps)
+    expectValueFields(dropStringRegisterTemp(temps, registers, "%text"),
+        "fresh String must use the shared temporary stack")
+    expectValueFields(dropValueRegisterHandleTemp(temps, "%child", "Child"),
+        "fresh immutable class must use the shared temporary stack")
+    expectValueFields(dropStringNewestTempSince(0) == 0,
+        "String result lookup must skip non-String temporary entries")
+    expectValueFields(not dropStringClaimTemp(temps, "%child"),
+        "a class handle must never be claimed as a String")
+    expectValueFields(dropValueClaimHandleTemp(temps, "%child", "Child"),
+        "an owning consumer must claim the fresh class reference")
+    let beforeClaimedFlush = temps.toString().length()
+    emitDropStringReleaseTempsFrom(temps, registers, 0)
+    let claimedFlush = temps.toString().substring(beforeClaimedFlush,
+        temps.toString().length())
+    expectValueFields(not claimedFlush.contains("Child.__drop"),
+        "claimed class temporary must not be released again")
+    expectValueFields(dropValueRegisterHandleTemp(temps, "%other", "Child"),
+        "unclaimed class temporary must be tracked")
+    let beforeUnclaimedFlush = temps.toString().length()
+    emitDropStringReleaseTempsFrom(temps, registers, 0)
+    let unclaimedFlush = temps.toString().substring(beforeUnclaimedFlush,
+        temps.toString().length())
+    expectValueFields(unclaimedFlush.contains("@\"Child.__drop\"(i64"),
+        "an unclaimed class temporary must release through its own glue")
     println("PASS: inline value member callbacks")
     return 0
 }
