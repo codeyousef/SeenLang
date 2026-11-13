@@ -358,7 +358,42 @@ fun nullablePayloadRootsContract() r: Bool {
     return lookupPaths.length() == 1 and lookupPaths[0] == checker.bTokens[map]
 }
 
+fun inferredNullableHeaderResultContract() r: Bool {
+    conventionTableClear()
+    let source = "class Option<T> { var value: T; fun intoSome() r: T { this.free(); abort(\"intrinsic\") } } " +
+        "fun Some<T>(value: T) r: Option<T> { return Option<T> { value: value } } " +
+        "class ViewChild { var number: Int } class ViewParent { var child: ViewChild } " +
+        "fun view(parent: ViewParent) r: ViewChild? { return Some(parent.child) } " +
+        "fun owned(child: ViewChild) r: ViewChild? { return Some(child) } " +
+        "fun explicit(parent: ViewParent) r: borrow ViewChild? { return parent.child } " +
+        "fun nativeText(map: Map<Int,String>) r: String? { return map.get(1) }"
+    let parsed = run_frontend(source, "seen_std/src/core/option.seen")
+    if not parsed.success { return false }
+    let registry = SemanticDeclarationRegistry.new()
+    let declarations = collectLexicalSemanticModule(parsed.program,
+        "seen_std.src.core.option", "seen_std/src/core/option.seen", registry)
+    if declarations.diagnostics.length() != 0 { return false }
+    let types = resolveLocalTypes(parsed.program, "seen_std.src.core.option",
+        "seen_std/src/core/option.seen", registry)
+    let summaries = Array<String>()
+    summaries.push(conventionSummaryOfModule(parsed.program,
+        "seen_std.src.core.option", registry, types))
+    solveConventions(summaries)
+    if not functionResultHasBorrowedNullablePayload("seen_std.src.core.option::view") or
+        functionResultHasBorrowedNullablePayload("seen_std.src.core.option::owned") or
+        functionResultHasBorrowedNullablePayload("seen_std.src.core.option::explicit") or
+        not functionResultHasBorrowedNullablePayload("seen_std.src.core.option::nativeText") {
+        return false
+    }
+    // A written borrowed result remains a borrow of the whole header.
+    let records = Array<String>()
+    records.push("S\tm::written\t0\t0\tread\t0\nR\tm::written\t0\troot\t\t3\tborrow\tnullable-header")
+    solveConventions(records)
+    return not functionResultHasBorrowedNullablePayload("m::written")
+}
+
 fun main() r: Int {
+    if not inferredNullableHeaderResultContract() { return 18 }
     if not nullablePayloadRootsContract() { return 17 }
     if not deferredReturnedRootContract() { return 15 }
     if not intrinsicPlaceArgumentContract() { return 14 }

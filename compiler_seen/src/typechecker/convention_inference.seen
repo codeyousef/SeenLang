@@ -78,7 +78,8 @@ import typechecker.ownership_rules.{resultMayBorrowParametersWithReceiver}
 import typechecker.ownership_rules.{builtinMethodReturnsBorrow}
 import typechecker.ownership_rules.{auditedPayloadQueryContract, nativeMapMethodContract, nativeMapParameterContract, nativeMapReceiverContract}
 import typechecker.ownership_rules.{ownershipDeclarationOperation, ownershipIntrinsicCandidate}
-import typechecker.borrow_checker.{bcGlobalEffectRecords, bcListAdd, bcListUnion}
+import typechecker.borrow_checker.{bcGlobalEffectRecords, bcListAdd, bcListUnion, bcDeclaredMethodReceiverIdentity, bcFlagOwnedNullableHeader, bcFlagSet}
+import typechecker.ownership_rules.{ownershipIsNullableConstructor, ownershipNativeNullableLookupIn}
 import typechecker.borrow_checker.{bcPushLoan}
 import typechecker.ownership_rules.{conventionGlobalResultRoots, conventionResultOnlyGlobals}
 import typechecker.borrow_checker.{BorrowCheck, BorrowCallee}
@@ -930,7 +931,9 @@ fun cwCall(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
             callee.declaredAt(i) == "" and i < callee.parameters.length() {
             edgeCallee = callee.canonical
         }
-        if not bcDeclaredNullableHasHeader(w.bc,
+        if i == 0 and cwNullableConstructorBorrows(w, expression) {
+            cwPassValue(w, argument, "borrow", "", i, text)
+        } else if not bcDeclaredNullableHasHeader(w.bc,
             bcDeclaredExpressionIdentity(w.bc, argument, 0), false) and
             localImplicitNullableConstruction(callee.parameterTypeAt(i),
             bcTypeOf(w.bc, argument)) {
@@ -1158,6 +1161,49 @@ fun cwHoldGlobalInputs(w: ConventionWalk, binding: Int,
     }
 }
 
+// Pre-solve parameters are provisionally borrowed. A whole unwritten slot
+// still transfers into Some; an existing projection/query supplies a view.
+fun cwNullableConstructorBorrows(w: ConventionWalk,
+    value: ParserExpressionNode) r: Bool {
+    if value.kind != "Call" or value.arguments.length() != 1 { return false }
+    let callee = bcResolveCall(w.bc, value)
+    if not ownershipIsNullableConstructor(callee.canonical) { return false }
+    let payload = value.arguments[0]
+    if bcTypeCopy(w.bc, bcTypeOf(w.bc, payload)) == 1 { return false }
+    let whole = [0]
+    let slot = cwExpressionSlot(w, payload, whole)
+    if slot >= 0 { return whole[0] == 0 }
+    let place = bcPlace(w.bc, payload)
+    if place != "" {
+        let binding = bcPlaceBinding(w.bc, place)
+        if binding >= 0 and bcFlagSet(w.bc.bFlags[binding], bcFlagOwnedNullableHeader()) {
+            return true
+        }
+        return place != bcRootOf(place)
+    }
+    if payload.kind == "Call" or payload.kind == "MethodCall" {
+        let query = bcResolveCall(w.bc, payload)
+        return query.result == "borrow" or query.result == "ref"
+    }
+    return false
+}
+
+fun cwNullablePayloadPlace(w: ConventionWalk,
+    value: ParserExpressionNode) r: String {
+    let place = bcPlace(w.bc, value)
+    if place != "" { return place }
+    if value.kind == "MethodCall" {
+        let callee = bcResolveCall(w.bc, value)
+        if (callee.known == 2 and callee.result == "borrow") or
+            cwBorrowsPayloadReceiver(w, value, callee) or
+            ownershipNativeNullableLookupIn(w.bc.registry, w.bc.moduleName,
+                bcDeclaredMethodReceiverIdentity(w.bc, value), value.callee) {
+            return bcReceiverPlace(w.bc, value)
+        }
+    }
+    return ""
+}
+
 // Record one return path for result inference.
 fun cwNoteReturn(w: ConventionWalk, value: ParserExpressionNode) r: Void {
     w.returnCount = w.returnCount + 1
@@ -1168,11 +1214,25 @@ fun cwNoteReturn(w: ConventionWalk, value: ParserExpressionNode) r: Void {
             value.variableName == "null") {
         return
     }
+    if cwNullableConstructorBorrows(w, value) {
+        cwNoteReturnedPlace(w, cwNullablePayloadPlace(w, value.arguments[0]),
+            true, cwAt(w, "returns a nullable payload view"))
+        if w.returnsProjection > 0 { w.returnsProjection = 3 }
+        return
+    }
+    if value.kind == "MethodCall" and
+        ownershipNativeNullableLookupIn(w.bc.registry, w.bc.moduleName,
+            bcDeclaredMethodReceiverIdentity(w.bc, value), value.callee) {
+        cwNoteReturnedPlace(w, bcReceiverPlace(w.bc, value), true,
+            cwAt(w, "returns a native nullable payload view"))
+        if w.returnsProjection > 0 { w.returnsProjection = 3 }
+        return
+    }
     var query = BorrowCallee.new("")
     if value.kind == "MethodCall" { query = bcResolveCall(w.bc, value) }
     if value.kind == "MethodCall" and query.declaredResult == "" and
         cwBorrowsPayloadReceiver(w, value, query) {
-        if w.returnsProjection > 0 { w.returnsProjection = 2 }
+        if w.returnsProjection > 0 and w.returnsProjection < 2 { w.returnsProjection = 2 }
         let place = bcReceiverPlace(w.bc, value)
         cwNoteReturnedPlace(w, place, true,
             cwAt(w, "returns " + bcText(w.bc, value, 0)))
@@ -1942,7 +2002,8 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
     }
     let resultBorrowCandidate = not function.isAsync and bc.returnConvention == "" and
         w.resultCandidate and w.returnCount > 0 and w.returnsProjection > 0 and
-        w.returnRoots != "" and bcTypeCopy(bc, bc.returnType) == 0
+        w.returnRoots != "" and (bcTypeCopy(bc, bc.returnType) == 0 or
+            (w.returnsProjection == 3 and cwNullableResultHeaderWord(w, function) != ""))
     if not resultBorrowCandidate and bc.returnConvention == "" {
         var f = 0
         while f < w.fieldReturnSlots.length() {
@@ -1976,12 +2037,21 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
     if not function.isAsync and bc.returnConvention != "own" and bc.returnConvention != "move" and
         w.resultCandidate and w.returnCount > 0 and
         w.returnsProjection > 0 and w.returnRoots != "" and
-        bcTypeCopy(bc, bc.returnType) == 0 {
+        (bcTypeCopy(bc, bc.returnType) == 0 or
+            (w.returnsProjection == 3 and cwNullableResultHeaderWord(w, function) != "")) {
         w.out.push("R\t" + w.functionCanonical + "\t" + w.returnRoots +
             "\t" + w.returnReason + "\t" + functionReceiverConvention(function) +
             "\t" + w.returnsProjection.toString() + "\t" +
-            functionReturnConvention(function))
+            functionReturnConvention(function) + "\t" +
+            cwNullableResultHeaderWord(w, function))
     }
+}
+
+fun cwNullableResultHeaderWord(w: ConventionWalk, function: FunctionNode) r: String {
+    if functionReturnConvention(function) != "" { return "" }
+    if bcDeclaredNullableHasHeader(w.bc, function.returnType.typeName,
+        function.returnType.isNullable) { return "nullable-header" }
+    return ""
 }
 
 // Record one linkable class from a type spelling's base name.
@@ -2756,6 +2826,7 @@ fun solveConventionsOnce(summaries: Array<String>, captures: Array<String>) r: V
     let resultReasons = Array<String>()
     let resultReceiverWords = Array<String>()
     let resultReadOnly = Array<Int>()
+    let resultHeaders = Array<String>()
     let edgeRecords = Array<String>()
     let footprintRecords = Array<String>()
     let overrideRecords = Array<String>()
@@ -2794,10 +2865,12 @@ fun solveConventionsOnce(summaries: Array<String>, captures: Array<String>) r: V
                     } else if tag == "R" and fields.length() >= 4 {
                         resultFunctions.push(fields[1])
                         resultRoots.push(fields[2])
+                        if fields.length() >= 8 { resultHeaders.push(fields[7]) }
+                        else { resultHeaders.push("") }
                         if fields.length() >= 7 { resultWritten.push(fields[6]) }
                         else { resultWritten.push("") }
                         resultReasons.push(fields[3])
-                        if fields.length() >= 6 and fields[5] == "2" {
+                        if fields.length() >= 6 and (fields[5] == "2" or fields[5] == "3") {
                             resultReadOnly.push(1)
                         } else {
                             resultReadOnly.push(0)
@@ -2954,6 +3027,11 @@ fun solveConventionsOnce(summaries: Array<String>, captures: Array<String>) r: V
                     resultsChanged = true
                 }
                 conventionTableSet(resultFunctions[r], -2, resultWord, resultReasons[r])
+                if resultWord == "borrow" and resultWritten[r] == "" and
+                    resultHeaders[r] == "nullable-header" {
+                    conventionTableSet(resultFunctions[r], -9, "nullable-header",
+                        "fresh nullable header with proved borrowed payload roots")
+                }
                 if onlyGlobals and globals != "" and
                     not conventionResultOnlyGlobals(resultFunctions[r]) {
                     conventionTableSet(resultFunctions[r], -8, "global-only",
