@@ -444,6 +444,93 @@ grep -Fq 'warning[W_CONVENTION_CHANGED]: `Board.count` now takes parameter 1 as 
     "$WORK_DIR/drift2.log" || { cat "$WORK_DIR/drift2.log" >&2
     fail "no W_CONVENTION_CHANGED"; }
 
+# Real filesystem faults at the summary boundary must never turn into an
+# incomplete convention table. Keep the attested artifact root unchanged.
+# Fifty tiny source modules cross the same >48 isolation threshold as the
+# compiler graph without the cost of rechecking its complete closure twice.
+case "$(uname -s)" in
+    Linux|Darwin)
+        SUMMARY_PROJECT="$WORK_DIR/summary-fault"
+        SUMMARY_DIR="$SEEN_ARTIFACT_ROOT/convention-summaries"
+        mkdir -p "$SUMMARY_PROJECT/src"
+        cat >"$SUMMARY_PROJECT/Seen.toml" <<'TOML'
+manifest-version = 1
+[project]
+name = "summary_fault"
+version = "0.1.0"
+language = "en"
+modules = ["src/main.seen"]
+TOML
+        : >"$SUMMARY_PROJECT/src/main.seen"
+        for ((summary_index=0; summary_index<49; summary_index++)); do
+            printf 'import leaf_%s.{marker_%s}\n' "$summary_index" "$summary_index" \
+                >>"$SUMMARY_PROJECT/src/main.seen"
+            printf 'fun marker_%s() r: Int { return %s }\n' "$summary_index" "$summary_index" \
+                >"$SUMMARY_PROJECT/src/leaf_$summary_index.seen"
+        done
+        printf 'fun main() r: Int { return marker_0() }\n' >>"$SUMMARY_PROJECT/src/main.seen"
+        [ ! -e "$SUMMARY_DIR" ] && [ ! -L "$SUMMARY_DIR" ] ||
+            fail "summary fault path is already in use"
+        # A regular file cannot serve as the worker directory. Setup must
+        # reject this immediately instead of retaining the graph in-process.
+        : >"$SUMMARY_DIR"
+        summary_status=0
+        run_compiler check "$SUMMARY_PROJECT/src/main.seen" --no-fork \
+            >"$WORK_DIR/summary-setup-fault.log" 2>&1 || summary_status=$?
+        printf '%s\n' "$summary_status" >"$WORK_DIR/summary-setup-fault.status"
+        [ "$summary_status" -eq 1 ] || {
+            cat "$WORK_DIR/summary-setup-fault.log" >&2
+            fail "summary setup fault must fail closed (status=$summary_status)"
+        }
+        grep -Fq 'Error: convention summary scratch directory is unavailable' \
+            "$WORK_DIR/summary-setup-fault.log" || {
+            cat "$WORK_DIR/summary-setup-fault.log" >&2
+            fail "summary setup fault did not exercise the directory boundary"
+        }
+        rm -- "$SUMMARY_DIR"
+        mkdir -p "$SUMMARY_DIR/0.summary"
+        summary_status=0
+        run_compiler check "$SUMMARY_PROJECT/src/main.seen" --no-fork \
+            >"$WORK_DIR/summary-write-fault.log" 2>&1 || summary_status=$?
+        printf '%s\n' "$summary_status" >"$WORK_DIR/summary-write-fault.status"
+        [ "$summary_status" -eq 1 ] || {
+            cat "$WORK_DIR/summary-write-fault.log" >&2
+            fail "summary write fault must fail closed (status=$summary_status)"
+        }
+        grep -Fq 'Error: could not write convention summary for:' "$WORK_DIR/summary-write-fault.log" &&
+            grep -Fq 'Error: convention worker failed for:' "$WORK_DIR/summary-write-fault.log" || {
+            cat "$WORK_DIR/summary-write-fault.log" >&2
+            fail "summary write fault did not exercise the actual worker write boundary"
+        }
+        rmdir "$SUMMARY_DIR/0.summary" "$SUMMARY_DIR" || fail "unexpected write-fault artifacts"
+        mkdir "$SUMMARY_DIR"
+        : >"$SUMMARY_DIR/0.summary"
+        chmod 0200 "$SUMMARY_DIR/0.summary"
+        if [ ! -r "$SUMMARY_DIR/0.summary" ] && [ -w "$SUMMARY_DIR/0.summary" ]; then
+            summary_status=0
+            run_compiler check "$SUMMARY_PROJECT/src/main.seen" --no-fork \
+                >"$WORK_DIR/summary-read-fault.log" 2>&1 || summary_status=$?
+            printf '%s\n' "$summary_status" >"$WORK_DIR/summary-read-fault.status"
+            [ "$summary_status" -eq 1 ] || {
+                cat "$WORK_DIR/summary-read-fault.log" >&2
+                fail "summary read fault must fail closed (status=$summary_status)"
+            }
+            grep -Fq 'Error: could not read convention summary for:' "$WORK_DIR/summary-read-fault.log" || {
+                cat "$WORK_DIR/summary-read-fault.log" >&2
+                fail "summary read fault did not exercise the checked reader"
+            }
+        else
+            echo 'note: summary read-fault permissions unavailable; no read-fault runtime evidence'
+            printf 'unsupported-permissions\n' >"$WORK_DIR/summary-read-fault.status"
+        fi
+        chmod 0600 "$SUMMARY_DIR/0.summary"
+        rm -- "$SUMMARY_DIR/0.summary"
+        rmdir "$SUMMARY_DIR" || fail "unexpected read-fault artifacts"
+        echo 'PASS: convention summary filesystem failures are rejected'
+        ;;
+    *) echo 'note: process isolation unavailable on this platform; summary fault cases not executed' ;;
+esac
+
 # Memory: inference and the table export over the whole compiler graph
 # (527 modules, reached from a probe module under all rules) stay well
 # under 4 GiB. Each string is built once; a quadratic `text = text + ...`
