@@ -354,6 +354,21 @@ fun prepareFunctionAttributesImpl(output: StringBuilder, fn: FunctionNode,
             declaredModuleFreeFunctionSymbolImpl(fn) + "|"
         initFuncCountBox[0] = initFuncCountBox[0] + 1
     }
+    if hasFunctionDecoratorGenImpl(fn, "thread_init") {
+        // FEL-3116: thread-local globals. A process constructor registers
+        // this module's per-thread initializer with the runtime, which runs
+        // it at the start of every thread the runtime creates.
+        let threadInitSymbol = declaredModuleFreeFunctionSymbolImpl(fn)
+        let registerSymbol = threadInitSymbol + "_register"
+        output.append("declare void @seen_register_thread_initializer(ptr)\n")
+        output.append("define internal void @" +
+            quoteIdentIfNeededImpl(registerSymbol) +
+            "() {\n  call void @seen_register_thread_initializer(ptr @" +
+            quoteIdentIfNeededImpl(threadInitSymbol) +
+            ")\n  ret void\n}\n")
+        initFuncNamesBox[0] = initFuncNamesBox[0] + registerSymbol + "|"
+        initFuncCountBox[0] = initFuncCountBox[0] + 1
+    }
     if hasFunctionDecoratorGenImpl(fn, "trusted") {
         trustedFuncNamesBox[0] = trustedFuncNamesBox[0] + fn.name + "|"
         output.append("; @trusted function: " + fn.name + "\n")

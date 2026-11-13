@@ -92,73 +92,45 @@ FFI Declarations - seen_wl_* functions
 ///
 
 // Display connection
-@safe
 extern fun seen_wl_display_connect(name: String) r: Int
-@safe
 extern fun seen_wl_display_disconnect(display: Int) r: Void
-@safe
 extern fun seen_wl_display_dispatch(display: Int) r: Int
-@safe
 extern fun seen_wl_display_roundtrip(display: Int) r: Int
-@safe
 extern fun seen_wl_display_get_fd(display: Int) r: Int
-@safe
 extern fun seen_wl_display_flush(display: Int) r: Int
 
 // Compositor and surface management
-@safe
 extern fun seen_wl_compositor_create_surface(compositor: Int) r: Int
 extern fun seen_wl_surface_destroy(surface: Int) r: Void
-@safe
 extern fun seen_wl_surface_commit(surface: Int) r: Void
-@safe
 extern fun seen_wl_surface_damage(surface: Int, x: Int, y: Int, w: Int, h: Int) r: Void
 extern fun seen_wl_surface_attach(surface: Int, buffer: Int, x: Int, y: Int) r: Void
 
 // XDG shell (window management)
-@safe
 extern fun seen_xdg_wm_base_get(display: Int) r: Int
-@safe
 extern fun seen_xdg_surface_create(wmBase: Int, surface: Int) r: Int
-@safe
 extern fun seen_xdg_toplevel_create(xdgSurface: Int) r: Int
-@safe
 extern fun seen_xdg_toplevel_set_title(toplevel: Int, title: String) r: Void
-@safe
 extern fun seen_xdg_toplevel_set_size(toplevel: Int, w: Int, h: Int) r: Void
-@safe
 extern fun seen_xdg_toplevel_set_min_size(toplevel: Int, w: Int, h: Int) r: Void
-@safe
 extern fun seen_xdg_toplevel_set_max_size(toplevel: Int, w: Int, h: Int) r: Void
-@safe
 extern fun seen_xdg_toplevel_set_fullscreen(toplevel: Int) r: Void
-@safe
 extern fun seen_xdg_toplevel_unset_fullscreen(toplevel: Int) r: Void
-@safe
 extern fun seen_xdg_toplevel_set_maximized(toplevel: Int) r: Void
-@safe
 extern fun seen_xdg_toplevel_unset_maximized(toplevel: Int) r: Void
 extern fun seen_xdg_toplevel_destroy(toplevel: Int) r: Void
 extern fun seen_xdg_surface_destroy(xdgSurface: Int) r: Void
 
 // Vulkan integration
-@safe
 extern fun seen_wl_vk_surface_create(display: Int, surface: Int, vkInstance: Int) r: Int
 
 // Event polling
-@safe
 extern fun seen_wl_poll_event(display: Int) r: Int
-@safe
 extern fun seen_wl_get_event_type(event: Int) r: Int
-@safe
 extern fun seen_wl_get_event_x(event: Int) r: Int
-@safe
 extern fun seen_wl_get_event_y(event: Int) r: Int
-@safe
 extern fun seen_wl_get_event_button(event: Int) r: Int
-@safe
 extern fun seen_wl_get_event_key(event: Int) r: Int
-@safe
 extern fun seen_wl_get_event_state(event: Int) r: Int
 
 ///
@@ -199,7 +171,7 @@ class WaylandWindow {
     Connects to the default Wayland display (name = "").
     Returns a window with handle=0 and running=0 on failure.
     ///
-    static fun create(title: String, w: Int, h: Int) r: WaylandWindow {
+    static fun create(title: String, w: Int, h: Int) r: WaylandWindow { unsafe {
         let disp = seen_wl_display_connect("")
         if disp == 0 {
             return WaylandWindow {
@@ -234,7 +206,7 @@ class WaylandWindow {
             height: h,
             running: 1
         }
-    }
+    } }
 
     ///
     Check if the window was created successfully.
@@ -251,21 +223,21 @@ class WaylandWindow {
     Show the window by committing the surface.
     ///
     fun show() r: Void {
-        seen_wl_surface_commit(this.surface)
-        seen_wl_display_flush(this.display)
+        unsafe { seen_wl_surface_commit(this.surface) }
+        unsafe { seen_wl_display_flush(this.display) }
     }
 
     ///
     Poll and dispatch pending Wayland events.
     Returns the number of events dispatched, or -1 on error.
     ///
-    fun pollEvents() r: Int {
+    fun pollEvents() r: Int { unsafe {
         let result = seen_wl_display_dispatch(this.display)
         if result < 0 {
             this.running = 0
         }
         return result
-    }
+    } }
 
     ///
     Check if the window is still running.
@@ -279,7 +251,7 @@ class WaylandWindow {
     Set the window title.
     ///
     fun setTitle(title: String) r: Void {
-        seen_xdg_toplevel_set_title(this.toplevel, title)
+        unsafe { seen_xdg_toplevel_set_title(this.toplevel, title) }
     }
 
     ///
@@ -288,8 +260,8 @@ class WaylandWindow {
     fun resize(w: Int, h: Int) r: Void {
         this.width = w
         this.height = h
-        seen_xdg_toplevel_set_size(this.toplevel, w, h)
-        seen_wl_surface_commit(this.surface)
+        unsafe { seen_xdg_toplevel_set_size(this.toplevel, w, h) }
+        unsafe { seen_wl_surface_commit(this.surface) }
     }
 
     ///
@@ -297,7 +269,7 @@ class WaylandWindow {
     Returns the Vulkan surface handle, or 0 on failure.
     ///
     fun createVulkanSurface(vkInstance: Int) r: Int {
-        return seen_wl_vk_surface_create(this.display, this.surface, vkInstance)
+        unsafe { return seen_wl_vk_surface_create(this.display, this.surface, vkInstance) }
     }
 
     ///
@@ -318,7 +290,7 @@ class WaylandWindow {
             this.surface = 0
         }
         if this.display != 0 {
-            seen_wl_display_disconnect(this.display)
+            unsafe { seen_wl_display_disconnect(this.display) }
             this.display = 0
         }
     }
@@ -328,6 +300,6 @@ class WaylandWindow {
     Useful for integrating with external event loops (epoll/poll).
     ///
     fun getFd() r: Int {
-        return seen_wl_display_get_fd(this.display)
+        unsafe { return seen_wl_display_get_fd(this.display) }
     }
 }

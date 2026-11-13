@@ -13,6 +13,37 @@ extern fun __PrintInt(n: Int)
 
 
 // Minimal AST scaffolding local to the parser
+// FEL-3116: a mutable global is thread-local unless its type is one of the
+// standard library's synchronised types, whose sharing is safe by internal
+// synchronisation. The leaf name decides here; the semantic pass rejects a
+// shared-looking global whose resolved type is not the library's own type.
+// Keep this list equal to the synchronised entries of
+// semanticFoundationThreadProperty in typechecker/semantic_registry.seen.
+fun seenGlobalTypeIsSynchronised(typeSpelling: String) r: Bool {
+    var leaf = typeSpelling
+    let genericStart = leaf.indexOf("<", 0)
+    if genericStart > 0 { leaf = leaf.substring(0, genericStart) }
+    var cut = leaf.lastIndexOf("::")
+    if cut >= 0 { leaf = leaf.substring(cut + 2, leaf.length()) }
+    cut = leaf.lastIndexOf(".")
+    if cut >= 0 { leaf = leaf.substring(cut + 1, leaf.length()) }
+    if leaf.endsWith("?") { leaf = leaf.substring(0, leaf.length() - 1) }
+    return leaf == "Atomic" or leaf == "AtomicInt" or leaf == "AtomicBool" or
+        leaf == "Mutex" or leaf == "RwLock" or leaf == "Arc" or
+        leaf == "BoundedChannel" or leaf == "AsyncQueue" or
+        leaf == "AsyncWaitGroup" or leaf == "AsyncBarrier" or
+        leaf == "AsyncIntReduction"
+}
+
+// A mutable global of any other type gets one copy per thread.
+fun seenGlobalIsThreadLocal(isMutable: Bool, typeSpelling: String) r: Bool {
+    return isMutable and not seenGlobalTypeIsSynchronised(typeSpelling)
+}
+
+fun seenThreadInitFunctionName() r: String {
+    return "__seen_internal_thread_init__"
+}
+
 class ProgramNode {
     var items: Array<ItemNode>
     static fun new() r: ProgramNode {
@@ -2749,6 +2780,43 @@ class RealParser {
         return this.currentProgram.items.length() - 1
     }
 
+    fun ensureThreadInitFunctionIndex() r: Int {
+        var i = 0
+        while i < this.currentProgram.items.length() {
+            let item = this.currentProgram.items[i]
+            if item.itemType == "Function" {
+                if item.function.name == seenThreadInitFunctionName() {
+                    return i
+                }
+            }
+            i = i + 1
+        }
+        let initItem = ItemNode.new()
+        initItem.itemType = "Function"
+        initItem.name = seenThreadInitFunctionName()
+        initItem.function = FunctionNode.new()
+        initItem.function.name = seenThreadInitFunctionName()
+        let initReturnType = TypeNode.new()
+        initReturnType.typeName = "Void"
+        initItem.function.returnType = initReturnType
+        initItem.function.decorators.push(AnnotationNode.new("thread_init"))
+        this.currentProgram.items.push(initItem)
+        return this.currentProgram.items.length() - 1
+    }
+
+    fun appendThreadGlobalInitializer(varName: String,
+        initExpr: ParserExpressionNode, line: Int, column: Int) r: Void {
+        let initIdx = ensureThreadInitFunctionIndex()
+        let initStmt = StatementNode.new()
+        initStmt.kind = "Assignment"
+        initStmt.variableName = varName
+        initStmt.initializer = initExpr
+        initStmt.line = line
+        initStmt.column = column
+        let initItem = this.currentProgram.items[initIdx]
+        initItem.function.body.statements.push(initStmt)
+    }
+
     fun appendTopLevelGlobalInitializer(varName: String, initExpr: ParserExpressionNode,
         line: Int, column: Int) r: Void {
         let initIdx = ensureTopLevelInitFunctionIndex()
@@ -3143,6 +3211,11 @@ class RealParser {
         if gvHasInitializer {
             appendTopLevelGlobalInitializer(gvName, gvInitExpr,
                 gvNameToken.getLine(), gvNameToken.getColumn())
+            // Every thread starts its own copy by running the initializer.
+            if seenGlobalIsThreadLocal(isMutable, gvType) {
+                appendThreadGlobalInitializer(gvName, gvInitExpr,
+                    gvNameToken.getLine(), gvNameToken.getColumn())
+            }
         }
     }
 
