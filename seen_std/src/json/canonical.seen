@@ -2,7 +2,7 @@
 
 import json.value.{JsonValue}
 import json.builder.{jsonAppendBorrowedPart, jsonAppendOwnedPart,
-    jsonAppendEscapedString, jsonFinishOwned, releaseJsonText}
+    jsonAppendEscapedString, jsonFinishOwned, jsonDiscardOwned, releaseJsonText}
 import str.string.{StringBuilder}
 import core.result.{Result, Ok, Err}
 
@@ -155,9 +155,8 @@ fun canonicalizeJson(value: JsonValue) r: Result<String, CanonicalJsonError> {
     let builder = StringBuilder.new(); let ownership = Array<Bool>()
     let appended = appendCanonicalJson(builder, ownership, value)
     if appended.isErr() {
-        let error = appended.unwrapErr()
-        appended.releaseContainer()
-        ownership.free(); builder.parts.free(); builder.free()
+        let error = appended.intoErr()
+        jsonDiscardOwned(builder, ownership)
         return Err<String, CanonicalJsonError>(error)
     }
     appended.releaseContainer()

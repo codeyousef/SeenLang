@@ -1,9 +1,56 @@
 import json.canonical.{canonicalizeJson}
 import json.parser.{parseJsonWithStrictLimits, destroyJsonParseResult}
-import json.value.{JsonValue}
+import json.value.{JsonValue, JsonValue_emptyArray, JsonValue_nullValue,
+    JsonValue_string, JsonValue_destroy}
+import json.strict.{StrictJsonLimits, parseStrictJson}
 import memory.allocation.{memoryStats}
 
 extern "C" fun seen_string_release_owned(value: String) r: Void
+extern "C" fun seen_string_view_bytes(data: *const UInt8, length: Int64) r: String
+
+fun rejectedCanonicalOnce() r: Void {
+    let root = JsonValue_emptyArray()
+    root.push(JsonValue_string("serialized before the invalid value"))
+    let invalid = JsonValue_nullValue()
+    invalid.kind = 99
+    root.push(invalid)
+    let canonical = canonicalizeJson(root)
+    if canonical.isOkay() { abort("invalid JSON kind was serialized") }
+    let error = canonical.intoErr()
+    if error.code != "json.jcs_kind" { abort("canonical error transfer changed its diagnostic") }
+    error.free()
+    // Restore the deliberately invalid metadata before the tree destructor's
+    // independent structural validation. The source tree remains caller-owned.
+    root.arrayValue[1].kind = 0
+    JsonValue_destroy(root)
+}
+
+fun rejectedUtf8Once() r: Void {
+    let bytes = Array<UInt8>()
+    bytes.push(0xC3 as UInt8); bytes.push(0x28 as UInt8)
+    let limits = StrictJsonLimits.manifests()
+    var text = ""
+    unsafe { text = seen_string_view_bytes(bytes.data(), 2 as Int64) }
+    let parsed = parseStrictJson(text, limits)
+    limits.free(); bytes.free()
+    if parsed.isOkay() { abort("invalid UTF-8 was parsed") }
+    let error = parsed.intoErr()
+    if error.code != "json.utf8" or error.position != 1 {
+        abort("UTF-8 error propagation lost its owned diagnostic")
+    }
+    error.free()
+}
+
+fun checkRejectedLifecycle() r: Void {
+    rejectedCanonicalOnce(); rejectedUtf8Once()
+    let baseline = memoryStats().usedBytes
+    var index = 0
+    while index < 100 {
+        rejectedCanonicalOnce(); rejectedUtf8Once()
+        if memoryStats().usedBytes != baseline { abort("rejected JSON retained builder or error ownership") }
+        index = index + 1
+    }
+}
 
 fun canonicalOnce(root: JsonValue, expected: String) r: Void {
     let canonical = canonicalizeJson(root)
@@ -34,6 +81,7 @@ fun checkLifecycle(input: String, expected: String) r: Void {
 }
 
 fun main() r: Int {
+    checkRejectedLifecycle()
     checkLifecycle("{}", "{}")
     checkLifecycle("{\"b\":[1,2.5,\"é\",{\"x\":null}],\"a\":0}",
         "{\"a\":0,\"b\":[1,2.5,\"é\",{\"x\":null}]}" )
