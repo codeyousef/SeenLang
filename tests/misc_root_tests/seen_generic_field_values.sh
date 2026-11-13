@@ -14,6 +14,13 @@ run_compiler() { env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$C
 TMP_DIR="$(mktemp -d "$SEEN_ARTIFACT_ROOT/generic-field-values.XXXXXX")"
 FIXTURE_ARTIFACT_PREFIX=generic-field-values
 source "$ROOT_DIR/scripts/compiled_fixture_support.sh"
+run_compiler compile "$ROOT_DIR/compiler_seen/tests/physical_layout_refresh_identity.seen" \
+    "$TMP_DIR/physical-layout-refresh" --fast --no-cache --jobs 1 --opt-jobs 1 \
+    >"$TMP_DIR/physical-layout-refresh.compile.log" 2>&1
+timeout --foreground --kill-after=5s 60s "$TMP_DIR/physical-layout-refresh" \
+    >"$TMP_DIR/physical-layout-refresh.run.log" 2>&1
+grep -Fxq 'PASS: graph layout refresh preserves exact declaration owner' \
+    "$TMP_DIR/physical-layout-refresh.run.log"
 run_compiler compile "$ROOT_DIR/compiler_seen/tests/generic_parameter_lookup.seen" \
     "$TMP_DIR/metadata-lookup" --fast --no-cache --jobs 1 --opt-jobs 1 \
     >"$TMP_DIR/metadata-lookup.compile.log" 2>&1

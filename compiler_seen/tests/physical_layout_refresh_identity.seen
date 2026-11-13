@@ -1,0 +1,46 @@
+import bootstrap.frontend.{run_frontend_declarations}
+import codegen.ir_codegen_bootstrap_state.{initBootstrapFragileGlobalArrays}
+import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalStructLayoutsImpl, getGlobalStructFieldNamesImpl}
+import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, registerGenericAggregateDeclarationImpl, genericAggregateRegistryImpl}
+import codegen.ir_generic_aggregate_layout.{GenericAggregateLayoutDefinition, snapshotGenericAggregateLayoutImpl, registerGenericAggregateLayoutsImpl}
+import codegen.ir_struct_layout_state.{registerStructLayoutState}
+import codegen.ir_module_function_identity.{resetModuleFunctionIdentitiesImpl, prepareModuleFunctionIdentityImpl, installModuleFreeFunctionBindingsImpl, modulePhysicalClassRowImpl}
+import codegen.ir_field_layout.{resolveFieldAccessLayoutImpl}
+
+fun requireLayoutIdentity(ok: Bool) r: Void {
+    if not ok { abort("graph layout refresh changed declaration identity") }
+}
+
+fun main() r: Int {
+    initBootstrapFragileGlobalArrays()
+    resetModuleFunctionIdentitiesImpl()
+    resetGenericAggregateSpecializationImpl()
+    let source = run_frontend_declarations(
+        "class BudgetError { var requestedBytes: Int; var message: String }",
+        "graph/allocation.seen", "en")
+    requireLayoutIdentity(source.success and source.program.items.length() == 1)
+    registerGenericAggregateDeclarationImpl(source.program,
+        "graph.allocation", "graph/allocation.seen")
+    prepareModuleFunctionIdentityImpl("graph.allocation", "graph/allocation.seen")
+    installModuleFreeFunctionBindingsImpl(genericAggregateRegistryImpl())
+    registerStructLayoutState(source.program.items[0].classNode)
+    let layouts = Array<GenericAggregateLayoutDefinition>()
+    layouts.push(snapshotGenericAggregateLayoutImpl("graph.allocation::BudgetError",
+        source.program.items[0].classNode))
+    // The driver's graph-wide replay happens after its final source module.
+    // Refreshing an earlier layout must not create tail::BudgetError, which
+    // would make its actual canonical-to-physical binding ambiguous.
+    prepareModuleFunctionIdentityImpl("graph.tail", "graph/tail.seen")
+    installModuleFreeFunctionBindingsImpl(genericAggregateRegistryImpl())
+    registerGenericAggregateLayoutsImpl(layouts)
+    let names = getGlobalStructNamesImpl()
+    requireLayoutIdentity(modulePhysicalClassRowImpl(
+        "graph.allocation::BudgetError", names) >= 0)
+    requireLayoutIdentity(modulePhysicalClassRowImpl(
+        "graph.tail::BudgetError", names) < 0)
+    let field = resolveFieldAccessLayoutImpl("graph.allocation::BudgetError",
+        "message", names, getGlobalStructLayoutsImpl(), getGlobalStructFieldNamesImpl())
+    requireLayoutIdentity(field.contains("%SeenString") and field.endsWith("|1"))
+    println("PASS: graph layout refresh preserves exact declaration owner")
+    return 0
+}

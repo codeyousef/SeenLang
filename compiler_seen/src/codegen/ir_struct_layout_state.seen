@@ -1,4 +1,4 @@
-import codegen.ir_module_function_identity.{registerModulePhysicalClassImpl, moduleClassUsesInheritanceDescriptorImpl}
+import codegen.ir_module_function_identity.{registerModulePhysicalClassImpl, recordModulePhysicalClassIdentityImpl, moduleClassUsesInheritanceDescriptorImpl}
 // ir_struct_layout_state.seen - struct layout registry state updates.
 
 import parser.real_parser.{ClassNode}
@@ -11,18 +11,26 @@ var g_structLayoutGeneration: Int = 0
 fun structLayoutGenerationState() r: Int { return g_structLayoutGeneration }
 
 fun registerStructLayoutState(classNode: ClassNode) r: Void {
-    registerStructLayoutPartsState(classNode, true)
+    registerStructLayoutPartsState(classNode, true, "")
 }
 
 // Refreshing concrete field ordering happens after declaration registration.
 // Its metadata view has no method bodies; retain the authoritative signatures.
-fun refreshStructFieldLayoutState(classNode: ClassNode) r: Void {
-    registerStructLayoutPartsState(classNode, false)
+fun refreshStructFieldLayoutState(classNode: ClassNode,
+    canonical: String) r: Void {
+    registerStructLayoutPartsState(classNode, false, canonical)
 }
 
 fun registerStructLayoutPartsState(classNode: ClassNode,
-    collectMethods: Bool) r: Void {
-    registerModulePhysicalClassImpl(classNode.name)
+    collectMethods: Bool, canonical: String) r: Void {
+    // Fields-only graph snapshots outlive their source module's declaration
+    // scan. The ambient module now names the last scanned module, so replay
+    // must retain the snapshot's actual declaration owner.
+    if canonical != "" {
+        recordModulePhysicalClassIdentityImpl(canonical, classNode.name)
+    } else {
+        registerModulePhysicalClassImpl(classNode.name)
+    }
     let structIdx = ensureStructEntryWithGlobalStateImpl(classNode.name)
     let existingLayout = getGlobalStructLayoutsImpl()[structIdx]
     traceGen("registerStructLayout: " + classNode.name + " structIdx=" +
