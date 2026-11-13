@@ -1,5 +1,6 @@
 import bootstrap.frontend.{run_frontend}
-import typechecker.borrow_checker.{BorrowCheck, bcResolveMethod}
+import parser.real_parser.{ParserExpressionNode}
+import typechecker.borrow_checker.{BorrowCheck, bcResolveMethod, bcResolveCall}
 import typechecker.local_types.{LocalTypeTable}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 import typechecker.lexical_semantic.{collectLexicalSemanticModule}
@@ -43,7 +44,42 @@ fun canonicalWrapperQueryPayloadTypes() r: Bool {
     return success.returnType == "Int64" and failure.returnType == "String"
 }
 
+fun intrinsicPlaceArgumentContract() r: Bool {
+    conventionTableClear()
+    let source = "@ownership_operation(\"take\") fun ownershipTake<T>(move slot: T?) r: T? { return slot }"
+    let parsed = run_frontend(source, "seen_std/src/core/option.seen")
+    if not parsed.success { return false }
+    let registry = SemanticDeclarationRegistry.new()
+    let declarations = collectLexicalSemanticModule(parsed.program,
+        "seen_std.src.core.option", "seen_std/src/core/option.seen", registry)
+    if declarations.diagnostics.length() != 0 { return false }
+    let shadow = run_frontend("fun ownershipTake<T>(move slot: T?) r: T? { return slot }", "user.seen")
+    if not shadow.success { return false }
+    let shadowDeclarations = collectLexicalSemanticModule(shadow.program,
+        "user", "user.seen", registry)
+    if shadowDeclarations.diagnostics.length() != 0 { return false }
+    let table = LocalTypeTable.new()
+    let checker = BorrowCheck.new(registry, table,
+        "seen_std.src.core.option", "seen_std/src/core/option.seen")
+    let call = ParserExpressionNode.new()
+    call.kind = "Call"
+    call.callee = "ownershipTake"
+    let place = ParserExpressionNode.new()
+    place.kind = "MemberAccess"
+    place.literalValue = "this"
+    place.variableName = "value"
+    call.arguments.push(place)
+    let operation = bcResolveCall(checker, call)
+    if operation.conventionAt(0) != "ref" or
+        operation.parameterTypeAt(0) != "" { return false }
+    call.callee = "user::ownershipTake"
+    let ordinary = bcResolveCall(checker, call)
+    return ordinary.conventionAt(0) == "own" and
+        ordinary.parameterTypeAt(0) != ""
+}
+
 fun main() r: Int {
+    if not intrinsicPlaceArgumentContract() { return 14 }
     if not canonicalWrapperQueryPayloadTypes() { return 13 }
     conventionTableClear()
     if functionResultHasBorrowedNullablePayload("m::get") { return 1 }
