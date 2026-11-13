@@ -8,7 +8,7 @@ import codegen.ir_codegen_type_state.{mapTypeState, isClassTypeState}
 import codegen.ir_codegen_feature_state.{getAsyncDeclaredRetTypeWithFeatureStateImpl, getEnumVariantCountWithFeatureStateImpl, isEnumVariantWithFeatureStateImpl, lookupEnumParentWithFeatureStateImpl, getFeatureEnumVariantNamesImpl, getFeatureEnumVariantParentImpl}
 import codegen.ir_enum_lookup.{findEnumVariantInParentImpl}
 import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, getGlobalCurrentClassNameImpl, getFunctionReturnTypeWithGlobalStateImpl, findActiveVariableIndexWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl}
-import codegen.ir_generic_aggregate.{genericAggregateMetaBuiltinAllowedImpl}
+import codegen.ir_generic_aggregate.{genericAggregateMetaBuiltinAllowedImpl, genericAggregateStaticConstantMethodImpl}
 import codegen.ir_codegen_metrics_state.{inferStringInterpolationExprTypeWithMetricsStateImpl}
 import codegen.ir_codegen_module_state.{findCachedChainedPathTypeRecord, cacheChainedPathType, getCachedChainedPathTypeValue}
 import codegen.ir_expr_infer_plan.{planExprInferenceDispatchImpl, planMethodCallInferenceImpl, planGeneratedCallInferenceImpl, planBuiltinCallInferenceImpl, planResolvedCallInferenceImpl, planMemberAccessInferenceImpl, planSpecialExprInferenceImpl}
@@ -337,6 +337,14 @@ fun inferCallExprTypeLocalState(expr: ParserExpressionNode,
 fun inferMemberAccessExprTypeLocalState(expr: ParserExpressionNode,
     varNames: Array<String>, varTypes: Array<String>,
     stringConstants: Array<String>) r: String {
+    if expr.operands.length() == 0 and expr.literalValue != "" and
+        findVarTypeState(varNames, varTypes, expr.literalValue) == "" {
+        let constant = genericAggregateStaticConstantMethodImpl(
+            expr.literalValue, expr.variableName)
+        if constant != "" {
+            return getMethodReturnTypeState(expr.literalValue, constant)
+        }
+    }
     let memberPlan = planMemberAccessInferenceImpl(expr.literalValue,
         expr.operands.length(), getEnumVariantCountWithFeatureStateImpl())
     if memberPlan.shouldTrySimdSwizzle {

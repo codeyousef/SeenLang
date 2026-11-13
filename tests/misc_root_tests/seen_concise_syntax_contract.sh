@@ -104,6 +104,10 @@ expect_output prelude_explicit_and_shadow en "explicit 1 shadow 105"
 
 expect_output arabic_prelude ar "arabic-prelude 42 1"
 
+expect_output static_constants en "static 16777216 fixed 2 4294967296 8589934592 7 3"
+
+expect_output arabic_static_constants ar "arabic-static 42"
+
 expect_output arabic_concise ar "arabic 11 5 42 16 33 6 17"
 
 check_rejected() {
@@ -121,6 +125,10 @@ check_rejected() {
     fi
 }
 
+check_rejected static_runtime_initializer E_STATIC_CONSTANT_INITIALIZER
+check_rejected static_mutable E_STATIC_MUTABLE
+check_rejected static_assignment E_STATIC_IMMUTABLE
+check_rejected static_instance_field E_STATIC_MEMBER
 check_rejected builder_argument E_ARRAY_BUILDER_POSITION
 check_rejected builder_untyped E_ARRAY_BUILDER_TYPE
 check_rejected builder_no_index E_ARRAY_BUILDER_INDEX

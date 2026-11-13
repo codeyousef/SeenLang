@@ -143,6 +143,45 @@ fun genericAggregateClassParameterNameImpl(declaration: String, index: Int,
     return result
 }
 
+// Return only a parser-marked immutable static declaration. An ordinary
+// instance field or a user method with a similar spelling is not a constant.
+fun genericAggregateStaticConstantMethodImpl(declaration: String,
+    member: String) r: String {
+
+    var index = g_genericAggregateRegistry.findCanonical(declaration)
+    if index < 0 {
+        let sourceOwner = moduleSourceDeclarationOwnerImpl(declaration)
+        if sourceOwner != "" {
+            index = g_genericAggregateRegistry.findCanonical(sourceOwner)
+        }
+    }
+    if index < 0 {
+        index = g_genericAggregateRegistry.lookupIndex(g_moduleFunctionOwner,
+            declaration)
+    }
+    if index < 0 { return "" }
+    let owner = g_genericAggregateRegistry.canonicalNames[index]
+    var c = 0
+    while c < g_genericAggregateClassOwners.length() {
+        if g_genericAggregateClassOwners[c] == owner {
+            let methods = g_genericAggregateClassDefinitions[c].methods
+            var m = 0
+            while m < methods.length() {
+                let method = methods[m]
+                if method.isStatic and method.name ==
+                    "__seen_static_constant_" + member and
+                    method.hasDecorator("static_constant") {
+                    return method.name
+                }
+                m = m + 1
+            }
+            return ""
+        }
+        c = c + 1
+    }
+    return ""
+}
+
 fun genericAggregateRegistryImpl() r: SemanticDeclarationRegistry {
     return g_genericAggregateRegistry
 }

@@ -24,6 +24,7 @@ import codegen.ir_type_info.{getLLVMIRGeneratorFieldIndexImpl}
 import codegen.type_registry_core.{findStructReg}
 import codegen.ir_variable_gen.{emitImplicitThisPointerLoadImpl}
 import codegen.ir_link_gen.{linkLoweringActive}
+import codegen.ir_generic_aggregate.{genericAggregateStaticConstantMethodImpl}
 
 fun generateFieldAccessState(output: StringBuilder, ptrReg: String,
     structType: String, fieldName: String) r: String {
@@ -427,6 +428,19 @@ fun generateMemberAccessState(ctx: CodegenLoweringContext,
     let receiverName = expr.literalValue
     let fieldName = expr.variableName
     let operandCount = expr.operands.length()
+
+    if operandCount == 0 and receiverName != "" and
+        findVarTypeState(varNames, varTypes, receiverName) == "" {
+        let constant = genericAggregateStaticConstantMethodImpl(receiverName,
+            fieldName)
+        if constant != "" {
+            let call = ParserExpressionNode.new()
+            call.kind = "MethodCall"
+            call.literalValue = receiverName
+            call.callee = constant
+            return lowerExpression(ctx, call)
+        }
+    }
 
     if operandCount == 0 and receiverName == "this" {
         let explicitThisField = tryGenerateImplicitThisFieldVariableState(

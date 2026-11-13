@@ -1813,6 +1813,14 @@ fun localTypeOfExpression(env: LocalTypeEnv, expression: ParserExpressionNode)
             if ownerIndex >= 0 and env.registry.kinds[ownerIndex] == "Enum" {
                 return receiverIdentity
             }
+            let constant = localFindMethodIndex(env, base,
+                "__seen_static_constant_" + member)
+            if constant >= 0 and env.registry.decoratorHasArgument(
+                env.registry.canonicalNames[constant], "static_constant",
+                member) {
+                return localCallableReturnType(env, constant,
+                    receiverIdentity, expression)
+            }
             return ""
         }
         if receiverKind == 2 {
@@ -2083,6 +2091,36 @@ fun localWalkExpression(resolver: LocalTypeResolver,
     if kind == "None" or kind == "" or kind == "Literal" or
         kind == "VarExpr" or kind == "Sentinel" { return }
     let env = resolver.env
+    if kind == "MemberAccess" {
+        let receiver = localReceiverType(env, expression)
+        if env.receiverKind == 1 and
+            localFieldType(env, receiver, expression.variableName) != "" {
+            resolver.table.diagnostics.push(SemanticDiagnostic.new(
+                "E_STATIC_MEMBER",
+                "'" + expression.variableName +
+                "' is an instance field; read it through an instance instead of its type",
+                env.file, line, column))
+        }
+    }
+    if kind == "MemberAssignment" and expression.operands.length() > 0 {
+        let target = expression.operands[0]
+        if target.kind == "MemberAccess" {
+            let receiver = localReceiverType(env, target)
+            if env.receiverKind == 1 {
+                let constant = localFindMethodIndex(env,
+                    localTypeBaseName(receiver),
+                    "__seen_static_constant_" + target.variableName)
+                if constant >= 0 and env.registry.decoratorHasArgument(
+                    env.registry.canonicalNames[constant], "static_constant",
+                    target.variableName) {
+                    resolver.table.diagnostics.push(SemanticDiagnostic.new(
+                        "E_STATIC_IMMUTABLE",
+                        "a static let constant cannot be assigned; remove this assignment",
+                        env.file, line, column))
+                }
+            }
+        }
+    }
     if kind == "Closure" {
         localWalkClosure(resolver, expression, ParserExpressionNode.new(), 0,
             line, column)

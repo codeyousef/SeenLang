@@ -4017,7 +4017,10 @@ class RealParser {
                 // Check for 'static' method
                 if not classTokenHandled {
                     if matchTokenStr(SeenTokenType.KeywordStatic) {
-                        if matchTokenStr(SeenTokenType.KeywordFun) {
+                        if checkToken(SeenTokenType.KeywordLet) or
+                            checkToken(SeenTokenType.KeywordVar) {
+                            parseStaticConstantInto(classNode, false)
+                        } else if matchTokenStr(SeenTokenType.KeywordFun) {
                             let methodNameTok = consume(SeenTokenType.Identifier, "Expected method name")
                             this.lastFunction = FunctionNode.new()
                             clearPendingFunctionReturnType()
@@ -4297,7 +4300,10 @@ class RealParser {
                 // Check for 'static' method prefix
                 if not classIntoTokenHandled {
                     if matchTokenStr(SeenTokenType.KeywordStatic) {
-                        if matchTokenStr(SeenTokenType.KeywordFun) {
+                        if checkToken(SeenTokenType.KeywordLet) or
+                            checkToken(SeenTokenType.KeywordVar) {
+                            parseStaticConstantInto(classNode, false)
+                        } else if matchTokenStr(SeenTokenType.KeywordFun) {
                             // Inline parse using this.lastFunction field to avoid memory corruption
                             let methodNameTokInto = consume(SeenTokenType.Identifier, "Expected method name")
                             this.lastFunction = FunctionNode.new()
@@ -4496,6 +4502,69 @@ class RealParser {
             column: nameToken.getColumn()
         })
         // trace
+    }
+
+    // Only constant expressions are accepted while static initialization
+    // is represented by an initializer call. A read must not repeat effects.
+    fun isStaticConstantExpression(value: ParserExpressionNode) r: Bool {
+        if value.kind == "Literal" { return true }
+        if value.kind != "Unary" and value.kind != "Binary" and
+            value.kind != "Cast" { return false }
+        if value.operands.length() == 0 { return false }
+        var i = 0
+        while i < value.operands.length() {
+            if not isStaticConstantExpression(value.operands[i]) {
+                return false
+            }
+            i = i + 1
+        }
+        return true
+    }
+
+    // Static constants have no instance slot. Preserve their declaration
+    // as a marked zero-argument static initializer, in both parse passes.
+    fun parseStaticConstantInto(classNode: ClassNode,
+        declarationOnly: Bool) r: Void {
+
+        let keyword = advance()
+        if keyword.getType() == SeenTokenType.KeywordVar {
+            reportSafetySyntax(keyword.getLine(), keyword.getColumn(),
+                "E_STATIC_MUTABLE",
+                "mutable static fields are not supported; use an immutable static let constant")
+        }
+        let name = consume(SeenTokenType.Identifier,
+            "Expected static constant name")
+        consume(SeenTokenType.Colon, "Expected ':' after static constant name")
+        let constantType = parseTypeNode()
+        consume(SeenTokenType.Equal, "Expected '=' and a static constant value")
+        let value = parseExpression()
+        if not isStaticConstantExpression(value) {
+            reportSafetySyntax(name.getLine(), name.getColumn(),
+                "E_STATIC_CONSTANT_INITIALIZER",
+                "a static let constant needs a literal constant expression; move runtime initialization into a function")
+        }
+        let initializer = FunctionNode.new()
+        initializer.name = "__seen_static_constant_" + name.getValue()
+        initializer.line = name.getLine()
+        initializer.column = name.getColumn()
+        initializer.isStatic = true
+        initializer.returnType = constantType
+        let marker = AnnotationNode.new("static_constant")
+        marker.addArgument(name.getValue())
+        initializer.decorators.push(marker)
+        if declarationOnly {
+            let statement = StatementNode.new()
+            statement.kind = "DeclarationBody"
+            statement.line = name.getLine()
+            statement.column = name.getColumn()
+            initializer.body.statements.push(statement)
+        } else {
+            initializer.body = makeReturnBlock(value, name.getLine(),
+                name.getColumn())
+        }
+        classNode.methods.push(initializer)
+        if matchTokenStr(SeenTokenType.Semicolon) { }
+        if matchTokenStr(SeenTokenType.Comma) { }
     }
 
     fun parseClassFieldDeclarationInto(classNode: ClassNode,
@@ -4977,7 +5046,10 @@ class RealParser {
 
                 if not handled {
                     if matchTokenStr(SeenTokenType.KeywordStatic) {
-                        if matchTokenStr(SeenTokenType.KeywordFun) {
+                        if checkToken(SeenTokenType.KeywordLet) or
+                            checkToken(SeenTokenType.KeywordVar) {
+                            parseStaticConstantInto(classNode, true)
+                        } else if matchTokenStr(SeenTokenType.KeywordFun) {
                             let methodNameTok = consume(SeenTokenType.Identifier, "Expected method name")
                             parseClassMethodDeclarationInto(classNode,
                                 methodNameTok.getValue(), true, 0, 0,
