@@ -20,7 +20,7 @@ import codegen.ir_method_receiver.{quoteIdentIfNeededImpl, getDeclaredFunctionNa
 import codegen.ir_module_emit.{isRuntimeBackedStringCompatFunctionImpl}
 import codegen.ir_module_function_identity.{registerModuleFreeFunctionDeclarationImpl,
     registerModuleFreeFunctionNativeSymbolImpl, g_moduleFunctionOwner}
-import codegen.ir_generic_aggregate.{genericAggregateTrustedDefaultDeclarationImpl}
+import codegen.ir_generic_aggregate.{genericAggregateTrustedDefaultDeclarationImpl, genericAggregateStaticConstantDeclarationSymbolImpl}
 import typechecker.ownership_rules.{conventionTableSize, conventionTableWord}
 import typechecker.semantic_registry.{semanticCanonicalDeclaration}
 
@@ -491,7 +491,11 @@ fun registerClassMethodDeclarationsIntoStateImpl(className: String,
             continue
         }
 
-        let mangledName = className + "_" + method.name
+        var mangledName = className + "_" + method.name
+        if method.isStatic and method.hasDecorator("static_constant") {
+            mangledName = genericAggregateStaticConstantDeclarationSymbolImpl(
+                className, method.name)
+        }
         var receiverOffset = 0
         if not method.isStatic and method.name != "new" and method.params.length() > 0 {
             let first = method.params[0]

@@ -104,7 +104,7 @@ expect_output prelude_explicit_and_shadow en "explicit 1 shadow 105"
 
 expect_output arabic_prelude ar "arabic-prelude 42 1"
 
-expect_output static_constants en "static 16777216 fixed 2 4294967296 8589934592 7"
+expect_output static_constants en "static 16777216 fixed 2 4294967296 8589934592 7 3"
 
 expect_output arabic_static_constants ar "arabic-static 42"
 

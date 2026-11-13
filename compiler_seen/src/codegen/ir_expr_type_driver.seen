@@ -8,7 +8,7 @@ import codegen.ir_codegen_type_state.{mapTypeState, isClassTypeState}
 import codegen.ir_codegen_feature_state.{getAsyncDeclaredRetTypeWithFeatureStateImpl, getEnumVariantCountWithFeatureStateImpl, isEnumVariantWithFeatureStateImpl, lookupEnumParentWithFeatureStateImpl, getFeatureEnumVariantNamesImpl, getFeatureEnumVariantParentImpl}
 import codegen.ir_enum_lookup.{findEnumVariantInParentImpl}
 import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, getGlobalCurrentClassNameImpl, getFunctionReturnTypeWithGlobalStateImpl, findActiveVariableIndexWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl}
-import codegen.ir_generic_aggregate.{genericAggregateMetaBuiltinAllowedImpl, genericAggregateStaticConstantReceiverImpl}
+import codegen.ir_generic_aggregate.{genericAggregateMetaBuiltinAllowedImpl, genericAggregateStaticConstantSymbolImpl}
 import codegen.ir_codegen_metrics_state.{inferStringInterpolationExprTypeWithMetricsStateImpl}
 import codegen.ir_codegen_module_state.{findCachedChainedPathTypeRecord, cacheChainedPathType, getCachedChainedPathTypeValue}
 import codegen.ir_expr_infer_plan.{planExprInferenceDispatchImpl, planMethodCallInferenceImpl, planGeneratedCallInferenceImpl, planBuiltinCallInferenceImpl, planResolvedCallInferenceImpl, planMemberAccessInferenceImpl, planSpecialExprInferenceImpl}
@@ -339,11 +339,10 @@ fun inferMemberAccessExprTypeLocalState(expr: ParserExpressionNode,
     stringConstants: Array<String>) r: String {
     if expr.operands.length() == 0 and expr.literalValue != "" and
         findVarTypeState(varNames, varTypes, expr.literalValue) == "" {
-        let constantOwner = genericAggregateStaticConstantReceiverImpl(
+        let constantSymbol = genericAggregateStaticConstantSymbolImpl(
             expr.literalValue, expr.variableName)
-        if constantOwner != "" {
-            return getMethodReturnTypeState(constantOwner,
-                "__seen_static_constant_" + expr.variableName)
+        if constantSymbol != "" {
+            return getFunctionReturnTypeWithGlobalStateImpl(constantSymbol)
         }
     }
     let memberPlan = planMemberAccessInferenceImpl(expr.literalValue,
