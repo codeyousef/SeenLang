@@ -16,8 +16,11 @@ A separate detached snapshot at that same source commit ran 24 strict stdlib
 import checks with the global test override unset and only each candidate's
 migration prefix enabled. Three modules passed: `platform.darwin.window`,
 `ffi.cinterop`, and `simd.dispatch_plan`. Their unchanged sources now leave the
-list, reducing it to 724 entries. The other 21 checks failed and their diagnostics
-are retained for migration. These checks establish semantic acceptance only;
+list. One of the other checks used a fixture named `secret.seen`, which shadowed
+its `import secret` and correctly triggered a cycle diagnostic. Repeating that
+check with an unambiguous fixture name passed; the unchanged `secret` facade
+also leaves the list. The remaining count is 723. Twenty candidate checks have
+source diagnostics retained for migration. These checks establish semantic acceptance only;
 whole-program automatic drop and native regressions still need verification
 after the remaining imported modules are migrated.
 
