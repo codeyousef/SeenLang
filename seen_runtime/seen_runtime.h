@@ -394,6 +394,17 @@ SeenArray* seen_arr_new_ptr_ptr(void);
 
 // Create array with custom element_size (for data types)
 SeenArray* seen_arr_new_with_size_ptr(int64_t element_size);
+SeenArray* seen_arr_new_typed_ptr(int64_t element_size, int64_t alignment);
+int64_t seen_arr_try_reserve_typed(SeenArray* arr, int64_t additional, int64_t alignment);
+void seen_arr_reserve_typed(SeenArray* arr, int64_t additional, int64_t alignment);
+void seen_arr_insert_typed(SeenArray* arr, int64_t index, const void* value,
+    int64_t size, int64_t alignment);
+int64_t seen_arr_push_typed(SeenArray* arr, const void* value, int64_t alignment);
+SeenArray* seen_arr_take_typed(SeenArray* arr, int64_t alignment);
+SeenArray* seen_arr_clone_typed(SeenArray* source, int64_t alignment,
+    void (*retain_element)(int64_t));
+void seen_arr_free_typed(SeenArray* arr, int64_t alignment);
+
 
 // Create numeric arrays pre-filled with a scalar value
 SeenArray* seen_arr_new_filled_i64(int64_t count, int64_t value);

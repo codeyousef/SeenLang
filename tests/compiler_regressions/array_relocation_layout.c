@@ -86,8 +86,52 @@ static void check_inline_drain(void) {
     assert(seen_memory_used_bytes() == baseline);
 }
 
+static void check_overaligned(int64_t alignment) {
+    int64_t baseline = seen_memory_used_bytes();
+    int64_t stride = alignment * 2;
+    SeenArray* array = seen_arr_new_typed_ptr(stride, alignment);
+    unsigned char element[512], removed[512];
+    assert(stride <= (int64_t)sizeof(element));
+    for (int i = 0; i < 33; ++i) {
+        memset(element, i + 1, (size_t)stride);
+        seen_arr_push_typed(array, element, alignment);
+        assert((uintptr_t)array->data % (uintptr_t)alignment == 0);
+        assert(((unsigned char*)array->data)[i * stride + stride - 1] == i + 1);
+    }
+    int64_t old_limit = seen_memory_limit_bytes();
+    int64_t before_failure = seen_memory_used_bytes();
+    void* old_data = array->data;
+    int64_t old_cap = array->cap;
+    seen_memory_set_limit_bytes(before_failure);
+    assert(!seen_arr_try_reserve_typed(array, old_cap * 4, alignment));
+    seen_memory_set_limit_bytes(old_limit);
+    assert(array->data == old_data && array->cap == old_cap && array->len == 33);
+    assert(seen_memory_used_bytes() == before_failure);
+    seen_arr_reserve_typed(array, 100, alignment);
+    assert((uintptr_t)array->data % (uintptr_t)alignment == 0);
+    memset(element, 213, (size_t)stride);
+    seen_arr_insert_typed(array, 7, element, stride, alignment);
+    seen_arr_remove_into(array, 7, removed, stride);
+    assert(memcmp(element, removed, (size_t)stride) == 0);
+    for (int i = 0; i < 33; ++i)
+        assert(((unsigned char*)array->data)[i * stride + stride - 1] == i + 1);
+    SeenArray* clone = seen_arr_clone_typed(array, alignment, NULL);
+    assert((uintptr_t)clone->data % (uintptr_t)alignment == 0);
+    assert(memcmp(array->data, clone->data, (size_t)(33 * stride)) == 0);
+    SeenArray* drained = seen_arr_take_typed(array, alignment);
+    assert(array->len == 0 && drained->len == 33);
+    assert((uintptr_t)array->data % (uintptr_t)alignment == 0);
+    assert((uintptr_t)drained->data % (uintptr_t)alignment == 0);
+    seen_arr_push_typed(array, element, alignment);
+    seen_arr_free_typed(array, alignment);
+    seen_arr_free_typed(drained, alignment);
+    seen_arr_free_typed(clone, alignment);
+    assert(seen_memory_used_bytes() == baseline);
+}
+
 int main(void) {
     seen_string_rc_enable();
+    check_overaligned(64); check_overaligned(128); check_overaligned(256);
     check_inline_members();
     check_inline_drain();
     check_size(1); check_size(2); check_size(4); check_size(8);

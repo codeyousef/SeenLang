@@ -4457,6 +4457,125 @@ static int seen_arr_grow_to(SeenArray* arr, int64_t needed, int may_fail,
     return 1;
 }
 
+/* Typed Array entry points receive the exact alignment from the concrete
+ * LLVM element type. Descriptor layout remains the ordinary 32-byte ABI. */
+static int64_t seen_arr_type_alignment(int64_t size, int64_t alignment) {
+    if (size <= 0 || alignment <= 0 || (alignment & (alignment - 1)) != 0 ||
+        size % alignment != 0) {
+        fprintf(stderr, "typed Array: invalid element ABI\n");
+        abort();
+    }
+    return alignment < 32 ? 32 : alignment;
+}
+static int seen_arr_grow_typed(SeenArray* arr, int64_t needed,
+    int64_t alignment, int may_fail) {
+    if (!arr || needed < 0 || arr->len < 0 || arr->cap < arr->len) abort();
+    alignment = seen_arr_type_alignment(arr->element_size, alignment);
+    if (arr->cap > INT64_MAX / arr->element_size) abort();
+    if (needed <= arr->cap) return 1;
+    int64_t cap = arr->cap < 8 ? 8 : arr->cap;
+    while (cap < needed) {
+        if (cap > INT64_MAX / 2) { cap = needed; break; }
+        cap *= 2;
+    }
+    if (cap > INT64_MAX / arr->element_size) {
+        if (may_fail) return 0;
+        seen_oom_abort("typed Array capacity", cap);
+    }
+    int64_t old_bytes = arr->cap * arr->element_size;
+    int64_t bytes = cap * arr->element_size;
+    void* data = arr->data ? seen_try_aligned_realloc(arr->data,
+        old_bytes, bytes, alignment) : seen_owner_try_alloc(arr, bytes, alignment);
+    if (!data) {
+        if (may_fail) return 0;
+        seen_oom_abort("typed Array growth", bytes);
+    }
+    arr->data = data;
+    arr->cap = cap;
+    return 1;
+}
+SeenArray* seen_arr_new_typed_ptr(int64_t element_size, int64_t alignment) {
+    alignment = seen_arr_type_alignment(element_size, alignment);
+    if (element_size > INT64_MAX / 8) seen_oom_abort("typed Array stride", element_size);
+    SeenArray* arr = seen_value_try_malloc(sizeof(*arr));
+    if (!arr) seen_oom_abort("typed Array header", sizeof(*arr));
+    *arr = (SeenArray){0, 8, element_size, NULL};
+    arr->data = seen_owner_try_alloc(arr, element_size * 8, alignment);
+    if (!arr->data) seen_oom_abort("typed Array buffer", element_size * 8);
+    return arr;
+}
+int64_t seen_arr_try_reserve_typed(SeenArray* arr, int64_t additional,
+    int64_t alignment) {
+    if (!arr) return 0;
+    if (additional < 0 || arr->len > INT64_MAX - additional) return 0;
+    return seen_arr_grow_typed(arr, arr->len + additional, alignment, 1);
+}
+void seen_arr_reserve_typed(SeenArray* arr, int64_t additional,
+    int64_t alignment) {
+    if (!arr || additional <= 0) return;
+    if (arr->len > INT64_MAX - additional) seen_oom_abort("typed Array.reserve", additional);
+    seen_arr_grow_typed(arr, arr->len + additional, alignment, 0);
+}
+void seen_arr_insert_typed(SeenArray* arr, int64_t index, const void* value,
+    int64_t size, int64_t alignment) {
+    if (!arr || !value || size != arr->element_size) abort();
+    if (index < 0 || index > arr->len) seen_bounds_fail(index, arr->len, "typed Array.insert", 0);
+    if (arr->len == INT64_MAX) seen_oom_abort("typed Array.insert", arr->len);
+    seen_arr_grow_typed(arr, arr->len + 1, alignment, 0);
+    unsigned char* slot = (unsigned char*)arr->data + index * size;
+    memmove(slot + size, slot, (size_t)((arr->len - index) * size));
+    memcpy(slot, value, (size_t)size);
+    ++arr->len;
+}
+int64_t seen_arr_push_typed(SeenArray* arr, const void* value,
+    int64_t alignment) {
+    if (!arr) abort();
+    seen_arr_insert_typed(arr, arr->len, value, arr->element_size, alignment);
+    return arr->len;
+}
+SeenArray* seen_arr_take_typed(SeenArray* arr, int64_t alignment) {
+    if (!arr) return NULL;
+    alignment = seen_arr_type_alignment(arr->element_size, alignment);
+    if (arr->element_size > INT64_MAX / 8) abort();
+    SeenArray* out = seen_value_try_malloc(sizeof(*out));
+    if (!out) seen_oom_abort("typed Array.drain header", sizeof(*out));
+    void* replacement = seen_owner_try_alloc(arr, 8 * arr->element_size, alignment);
+    if (!replacement) seen_oom_abort("typed Array.drain buffer", 8 * arr->element_size);
+    *out = *arr;
+    arr->len = 0;
+    arr->cap = 8;
+    arr->data = replacement;
+    return out;
+}
+SeenArray* seen_arr_clone_typed(SeenArray* source, int64_t alignment,
+    void (*retain_element)(int64_t)) {
+    if (!source || source->len < 0 || source->cap < source->len ||
+        source->element_size <= 0 || source->cap > INT64_MAX / source->element_size ||
+        (source->len && !source->data)) abort();
+    SeenArray* out = seen_arr_new_typed_ptr(source->element_size, alignment);
+    seen_arr_reserve_typed(out, source->len, alignment);
+    if (source->len) memcpy(out->data, source->data,
+        (size_t)(source->len * source->element_size));
+    out->len = source->len;
+    if (retain_element) {
+        for (int64_t i = 0; i < out->len; ++i) {
+            retain_element((int64_t)(intptr_t)((unsigned char*)out->data +
+                i * out->element_size));
+        }
+    }
+    return out;
+}
+void seen_arr_free_typed(SeenArray* arr, int64_t alignment) {
+    if (!arr) return;
+    alignment = seen_arr_type_alignment(arr->element_size, alignment);
+    if (arr->cap < 0 || arr->cap > INT64_MAX / arr->element_size) abort();
+    seen_aligned_buffer_free(arr->data, arr->cap * arr->element_size, alignment);
+    arr->data = NULL;
+    arr->len = 0;
+    arr->cap = 0;
+    seen_runtime_free_budgeted(arr, sizeof(*arr));
+}
+
 // Open a gap of one element at idx (0 <= idx <= len) and return its address.
 static char* seen_arr_open_gap(SeenArray* arr, int64_t idx,
     const char* context) {
