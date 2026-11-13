@@ -293,7 +293,7 @@ import codegen.ir_autofree_state.{emitAutoFreeLocalsState}
 import codegen.ir_field_lookup_state.{getFieldInfoState, getFieldTypeState, getMethodReturnTypeState}
 import codegen.ir_generic_type_specialize.{specializeGenericTypeImpl}
 import codegen.ir_generic_call_type.{registerGenericCallTypeImpl, specializeGenericCallReturnImpl}
-import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, genericAggregateRegistryImpl, genericAggregateDemandsImpl, registerGenericAggregateDeclarationImpl, setGenericAggregateTrustedStdlibRootImpl, genericAggregateDiscoveryEffectsImpl, genericFunctionItemDemandsImpl, appendGenericFunctionItemsImpl, collectGenericFunctionItemsImpl, enableGenericFunctionItemReferencesImpl}
+import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, genericAggregateRegistryImpl, genericAggregateDemandsImpl, registerGenericAggregateDeclarationImpl, setGenericAggregateTrustedStdlibRootImpl, genericAggregateDiscoveryEffectsImpl, genericFunctionItemDemandsImpl, genericFunctionItemDemandAtImpl, appendGenericFunctionItemsImpl, collectGenericFunctionItemsImpl, enableGenericFunctionItemReferencesImpl}
 import codegen.ir_generic_aggregate_visit.{visitGenericAggregateProgramImpl, instantiateGenericAggregateClassImpl, appendGenericAggregateClassesImpl, instantiateGenericFunctionItemImpl}
 import codegen.ir_generic_aggregate_layout.{registerGenericAggregateLayoutsImpl}
 // Older bootstrap compilers seed helper declarations from direct CLI imports.
@@ -8232,7 +8232,7 @@ fun prepareGenericAggregateClasses(inputFile: String,
     while i < genericAggregateDemandsImpl().length() or
         callbackIndex < genericFunctionItemDemandsImpl().length() {
         if i >= genericAggregateDemandsImpl().length() {
-            let callback = genericFunctionItemDemandsImpl()[callbackIndex]
+            let callback = genericFunctionItemDemandAtImpl(callbackIndex)
             if isPrebuiltPackageModulePathForInput(inputFile, callback.file) {
                 println("Error: [E_GENERIC_AGGREGATE] callback specialization requires source: " + callback.declaration)
                 return false
@@ -8326,7 +8326,7 @@ fun prepareGenericAggregateClasses(inputFile: String,
     enableGenericFunctionItemReferencesImpl()
     var callback = 0
     while callback < genericFunctionItemDemandsImpl().length() {
-        let demand = genericFunctionItemDemandsImpl()[callback]
+        let demand = genericFunctionItemDemandAtImpl(callback)
         let concrete = mainCompilerEmptyProgramNode()
         concrete.items.push(ownershipTake(demand.item))
         collectGenericFunctionItemsImpl(concrete, demand.owner, false)
@@ -8351,7 +8351,7 @@ fun materializeGenericFunctionItemsForModule(moduleName: String,
     language: String) r: Bool {
     var i = 0
     while i < genericFunctionItemDemandsImpl().length() {
-        let demand = genericFunctionItemDemandsImpl()[i]
+        let demand = genericFunctionItemDemandAtImpl(i)
         if demand.owner == moduleName and not demand.itemReady {
             let source = parseModule(demand.file, language)
             if not source.success { printFrontendDiagnostics(source); return false }
@@ -15119,7 +15119,7 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
         let callbackDemands = genericFunctionItemDemandsImpl()
         gi = 0
         while gi < callbackDemands.length() {
-            registryHashInput = hashString(registryHashInput + "\ncallback:" + callbackDemands[gi].key)
+            registryHashInput = hashString(registryHashInput + "\ncallback:" + genericFunctionItemDemandAtImpl(gi).key)
             gi = gi + 1
         }
         let aggregateDemands = genericAggregateDemandsImpl()

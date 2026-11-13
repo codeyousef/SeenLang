@@ -1,10 +1,28 @@
 import bootstrap.frontend.{run_frontend_declarations}
-import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, registerGenericAggregateDeclarationImpl, genericAggregateClassParameterNameImpl}
+import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, registerGenericAggregateDeclarationImpl, genericAggregateClassParameterNameImpl, recordGenericFunctionItemDemandImpl}
+import typechecker.type_ref.{TypeRef, parseTypeRef}
 import codegen.ir_generic_type_specialize.{specializeGenericTypeImpl}
 import codegen.ir_module_function_identity.{prepareModuleFunctionIdentityImpl}
 extern "C" fun seen_memory_used_bytes() r: Int64
 
+fun callbackDemandSchema() r: Bool {
+    let arguments = Array<TypeRef>()
+    arguments.push(parseTypeRef("Int"))
+    let demand = recordGenericFunctionItemDemandImpl("key", "symbol", "module",
+        "source.seen", "copied", arguments)
+    if demand.key != "key" or demand.name != "symbol" or
+        demand.owner != "module" or demand.file != "source.seen" or
+        demand.declaration != "copied" { return false }
+    if demand.arguments.length() != 1 or demand.arguments[0].base != "Int" { return false }
+    if demand.instantiated or demand.itemReady { return false }
+    demand.item.name = "owned-item"
+    demand.instantiated = true
+    demand.itemReady = true
+    return demand.item.name == "owned-item" and demand.instantiated and demand.itemReady
+}
+
 fun main() r: Int {
+    if not callbackDemandSchema() { return 15 }
     resetGenericAggregateSpecializationImpl()
     let alpha = run_frontend_declarations("class Pair<Left, Right> { var first: Left; var second: Right }", "compiler_seen/src/lookup_alpha.seen")
     let beta = run_frontend_declarations("class Pair<One, Two> { var first: One; var second: Two }", "compiler_seen/src/lookup_beta.seen")

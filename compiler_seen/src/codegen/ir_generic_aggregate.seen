@@ -806,6 +806,20 @@ fun genericFunctionItemDemandsImpl() r: Array<GenericFunctionItemDemand> {
     return g_genericFunctionItemDemands
 }
 
+// These concrete result types are also the bootstrap's field-layout
+// authority: callers never recover this schema from an erased Array slot.
+fun genericFunctionItemDemandAtImpl(index: Int) r: GenericFunctionItemDemand {
+    return g_genericFunctionItemDemands[index]
+}
+
+fun recordGenericFunctionItemDemandImpl(key: String, name: String,
+    owner: String, file: String, declaration: String,
+    arguments: Array<TypeRef>) r: GenericFunctionItemDemand {
+    return GenericFunctionItemDemand{key: key, name: name, owner: owner,
+        file: file, declaration: declaration, arguments: arguments,
+        item: ItemNode.new(), instantiated: false, itemReady: false}
+}
+
 // Most modules contain no generic function items. Scan names before doing
 // any contextual type resolution, with the same finite AST depth/work limits.
 fun genericFunctionItemExpressionMayExistImpl(expression: ParserExpressionNode,
@@ -928,17 +942,16 @@ fun collectGenericFunctionItemsImpl(program: ProgramNode, moduleName: String,
                 }
                 found = g_genericFunctionItemDemands.length()
                 g_genericAggregateDiscoveryEffects = g_genericAggregateDiscoveryEffects + 1
-                g_genericFunctionItemDemands.push(GenericFunctionItemDemand{
-                    key: key, name: moduleFunctionNamespaceImpl("hosted/callback/" + key),
-                    owner: registry.modules[index], file: registry.files[index],
-                    declaration: registry.names[index], arguments: arguments,
-                    item: ItemNode.new(), instantiated: false, itemReady: false})
+                g_genericFunctionItemDemands.push(recordGenericFunctionItemDemandImpl(
+                    key, moduleFunctionNamespaceImpl("hosted/callback/" + key),
+                    registry.modules[index], registry.files[index],
+                    registry.names[index], arguments))
             }
             if found < 0 {
                 rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] concrete callback was not prepared: " + key)
             }
             if not discover {
-                let demand = g_genericFunctionItemDemands[found]
+                let demand = genericFunctionItemDemandAtImpl(found)
                 let symbol = moduleCanonicalNativeFunctionSymbolImpl(
                     semanticCanonicalDeclaration(demand.owner, demand.name), demand.name)
                 if use.isCall {
@@ -956,7 +969,7 @@ fun collectGenericFunctionItemsImpl(program: ProgramNode, moduleName: String,
 fun appendGenericFunctionItemsImpl(program: ProgramNode, moduleName: String) r: Void {
     var i = 0
     while i < g_genericFunctionItemDemands.length() {
-        let demand = g_genericFunctionItemDemands[i]
+        let demand = genericFunctionItemDemandAtImpl(i)
         if demand.owner == moduleName {
             if not demand.instantiated or not demand.itemReady {
                 rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] concrete callback definition unavailable: " + demand.key)
