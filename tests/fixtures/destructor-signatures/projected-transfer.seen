@@ -1,0 +1,91 @@
+extern "C" fun seen_memory_used_bytes() r: Int
+var projectedDrops = 0
+var projectedWeight = 0
+class ProjectedPart {
+    var number: Int
+    fun drop() r: Void {
+        projectedDrops += 1
+        projectedWeight += this.number
+    }
+}
+class ProjectedPair { var first: ProjectedPart; var second: ProjectedPart }
+class ProjectedRoot { var pair: ProjectedPair; var last: ProjectedPart }
+fun projectedBytes() r: Int {
+    var count = 0
+    unsafe { count = seen_memory_used_bytes() }
+    return count
+}
+fun projectedRoot() r: ProjectedRoot {
+    return ProjectedRoot{pair: ProjectedPair{
+        first: ProjectedPart{number: 1}, second: ProjectedPart{number: 2}},
+        last: ProjectedPart{number: 4}}
+}
+fun consumeProjected(own selected: ProjectedPart, before: Int) r: Int {
+    if projectedDrops != before + 2 {
+        abort("owning projection must drop remaining fields before the callee")
+    }
+    return selected.number
+}
+fun returnProjected() r: ProjectedPart {
+    let root = projectedRoot()
+    return root.pair.first
+}
+fun projectedRound() r: Void {
+    let before = projectedDrops
+    let weight = projectedWeight
+    let root = projectedRoot()
+    if consumeProjected(root.pair.first, before) != 1 {
+        abort("owning projection lost the selected payload")
+    }
+    if projectedDrops != before + 3 or projectedWeight != weight + 7 {
+        abort("owning projection must release all three owners exactly once")
+    }
+    if true {
+        let selected = returnProjected()
+        if projectedDrops != before + 5 or selected.number != 1 {
+            abort("returning a projection must destroy the remaining fields")
+        }
+    }
+    if projectedDrops != before + 6 or projectedWeight != weight + 14 {
+        abort("returned projection must transfer its own independent count")
+    }
+    if true {
+        let holder = ProjectedPair{first: ProjectedPart{number: 8},
+            second: ProjectedPart{number: 16}}
+        holder.first.free()
+        if holder.second.number != 16 { abort("explicit in-place free invalidated sibling") }
+    }
+    if projectedDrops != before + 8 or projectedWeight != weight + 38 {
+        abort("explicit field free and automatic remaining cleanup must run once")
+    }
+}
+fun regionalProjected() r: Void {
+    let before = projectedDrops
+    let weight = projectedWeight
+    region {
+        let root = projectedRoot()
+        if consumeProjected(root.pair.first, before) != 1 {
+            abort("regional projection lost its selected payload")
+        }
+        if projectedDrops != before + 2 or projectedWeight != weight + 6 {
+            abort("remaining regional fields must drop at whole-local consumption")
+        }
+    }
+    if projectedDrops != before + 3 or projectedWeight != weight + 7 {
+        abort("region callbacks repeated remaining fields or lost selected owner")
+    }
+}
+fun main() r: Int {
+    projectedRound()
+    regionalProjected()
+    let baseline = projectedBytes()
+    var round = 0
+    while round < 100 {
+        projectedRound()
+        regionalProjected()
+        if projectedBytes() != baseline { abort("owning projection leaked storage") }
+        round += 1
+    }
+    println("PASS: owning projected transfers consume complete locals")
+    return 0
+}

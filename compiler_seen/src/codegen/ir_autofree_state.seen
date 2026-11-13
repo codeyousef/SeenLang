@@ -1,6 +1,6 @@
 import typechecker.ownership_rules.{initializerArmCount, initializerArmAt, initializerArmDiverges}
 import codegen.ir_drop_glue.{dropClaimOwnedHandleTemp}
-import codegen.ir_drop_glue.{emitDropRegionalInlineTree, dropInlineUserCleanupType}
+import codegen.ir_drop_glue.{dropProjectionStorageDefinitionsFor, emitDropRegionalInlineTree, dropInlineUserCleanupType}
 import typechecker.ownership_rules.{ownershipNullableHeaderType, ownershipNativeNullableLookup, ownershipIsNullableConstructor, ownershipTypeIsCopy, functionResultHasBorrowedNullablePayload}
 // ir_autofree_state.seen - local automatic cleanup emission.
 //
@@ -800,12 +800,139 @@ fun dropDetachFieldOfReceiverState(ctx: CodegenLoweringContext,
     dropMoveOwnerSlotState(output, dropKindOfTypeState(fieldType), address, fieldType)
 }
 
-// O7 partial move: the field named by an owner-rooted path leaves its
-// object, so empty the field slot; the object keeps its other fields and
-// is dropped with them at its scope exit.
+// O7 transfers a projected field and consumes its whole owner local. The
+// validated destructor receiver is the only transfer path that keeps sibling
+// fields available for its own teardown protocol.
+// Release the remainder directly at the original addresses, skipping the
+// extracted subtree. Runtime callbacks remain typed: zero bytes in any other
+// Data field are initialized values and must still run their destructors.
+fun dropProjectedRemainingFieldsState(output: StringBuilder, address: String,
+    typeName: String, selected: String, depth: Int) r: Void {
+    if depth > 64 { abort("error[E_VALUE_LAYOUT]: projected owner nesting limit") }
+    let index = dropClassStorageIndexOfBase(dropGenericBase(typeName))
+    if index < 0 { abort("error[E_VALUE_LAYOUT]: unresolved projected owner layout") }
+    let layout = getGlobalStructLayoutsImpl()[index]
+    let fields = dropInlinePlaceFieldTypes(typeName)
+    let layoutFields = extractStructFieldTypesImpl(layout)
+    if fields.length() != layoutFields.length() {
+        abort("error[E_VALUE_LAYOUT]: projected owner field count mismatch")
+    }
+    let regBox = getFeatureRegBoxImpl()
+    var i = 0
+    while i < fields.length() {
+        let tag = i.toString()
+        if selected != tag {
+            let fieldType = fields[i]
+            let kind = dropKindOfTypeState(fieldType)
+            let offset = computeStructFieldOffsetFromLayoutImpl(layout, i,
+                getGlobalStructNamesImpl(), getGlobalStructLayoutsImpl(), getGlobalStructSizesImpl())
+            if offset < 0 { abort("error[E_VALUE_LAYOUT]: unresolved projected field offset") }
+            let fieldAddress = getNextRegFn(regBox)
+            output.append("  " + fieldAddress + " = getelementptr inbounds i8, ptr " +
+                address + ", i64 " + offset.toString() + "\n")
+            if selected.startsWith(tag + "/") {
+                let childPath = selected.substring(tag.length() + 1, selected.length())
+                var childAddress = fieldAddress
+                if not isInlineDataStructState(fieldType) {
+                    let handle = getNextRegFn(regBox)
+                    childAddress = getNextRegFn(regBox)
+                    output.append("  " + handle + " = load i64, ptr " + fieldAddress + "\n")
+                    output.append("  " + childAddress + " = inttoptr i64 " + handle + " to ptr\n")
+                }
+                dropProjectedRemainingFieldsState(output, childAddress, fieldType,
+                    childPath, depth + 1)
+                output.append("  call void @seen_region_inline_set_live(ptr " + childAddress +
+                    ", ptr @\"" + dropCanonicalType(fieldType) + ".__drop\", i64 0)\n")
+                if kind == 1 or kind == 3 {
+                    dropProjectedReleaseStorageState(output, fieldType, childAddress)
+                }
+                emitDropRegionalInlineTree(output, regBox, childAddress, fieldType, false, 0)
+                emitDropZeroSlot(output, kind, fieldAddress, fieldType)
+            } else {
+                if fieldType == "String" {
+                    emitDropStringSlot(output, regBox, fieldAddress)
+                } else if kind != 0 {
+                    dropEnsureGlueState(fieldType)
+                    var handle = getNextRegFn(regBox)
+                    if kind == 9 {
+                        output.append("  " + handle + " = ptrtoint ptr " + fieldAddress + " to i64\n")
+                    } else {
+                        let loaded = emitDropLoadSlot(output, regBox, kind, fieldAddress, fieldType)
+                        if dropSlotLlvmType(kind, fieldType) == "ptr" {
+                            output.append("  " + handle + " = ptrtoint ptr " + loaded + " to i64\n")
+                        } else { handle = loaded }
+                    }
+                    let callback = dropCanonicalType(fieldType) + ".__drop"
+                    output.append("  call void @seen_region_drop_now(i64 " + handle +
+                        ", ptr @\"" + callback + "\")\n")
+                    emitDropZeroSlot(output, kind, fieldAddress, fieldType)
+                }
+            }
+        }
+        i = i + 1
+    }
+}
+fun dropProjectedReleaseStorageState(output: StringBuilder,
+    typeName: String, address: String) r: Void {
+    let definitions = dropProjectionStorageDefinitionsFor(typeName)
+    if definitions != "" {
+        appendFeatureGeneratedDefinitionImpl(definitions)
+        dropGlueNoteDefinitionsLength(getFeatureGeneratedDefinitionsLengthImpl())
+    }
+    let word = getNextRegFn(getFeatureRegBoxImpl())
+    output.append("  " + word + " = ptrtoint ptr " + address + " to i64\n")
+    output.append("  call void @\"" + dropCanonicalType(typeName) +
+        ".__projected_storage.__region_drop\"(i64 " + word + ")\n")
+}
+fun dropConsumeProjectedRootState(output: StringBuilder,
+    expression: ParserExpressionNode, varNames: Array<String>) r: Void {
+    let root = dropFieldPathRoot(expression)
+    if root == "this" and dropInDestructor() { return }
+    let active = findActiveVariableIndexWithGlobalStateImpl(varNames, root)
+    let owner = dropFindOwner(root, active)
+    if owner < 0 { return }
+    let rootType = dropOwnerType(owner)
+    let rootKind = dropKindOfTypeState(rootType)
+    if rootKind != 1 and rootKind != 3 and rootKind != 9 { return }
+    let components = Array<String>()
+    if not dropCollectPlaceFieldNamesState(expression, components, 0) { return }
+    var selected = ""
+    var current = rootType
+    var i = 0
+    while i < components.length() {
+        let index = findStructReg(dropGenericBase(current), getGlobalStructNamesImpl())
+        if index < 0 or index >= getGlobalStructFieldNamesImpl().length() {
+            abort("error[E_VALUE_LAYOUT]: unresolved consumed projection path")
+        }
+        let fieldNames = getGlobalStructFieldNamesImpl()[index]
+        let field = resolveFieldIndexFromNamesImpl(components[i], fieldNames)
+        let fields = dropInlinePlaceFieldTypes(current)
+        if field < 0 or field >= fields.length() {
+            abort("error[E_VALUE_LAYOUT]: unresolved consumed projection field")
+        }
+        if selected != "" { selected = selected + "/" }
+        selected = selected + field.toString()
+        current = fields[field]
+        i = i + 1
+    }
+    if selected == "" { return }
+    let slot = dropOwnerReg(owner)
+    var address = slot
+    if rootKind != 9 {
+        let word = emitDropLoadSlot(output, getFeatureRegBoxImpl(), rootKind, slot, rootType)
+        address = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + address + " = inttoptr i64 " + word + " to ptr\n")
+    }
+    dropProjectedRemainingFieldsState(output, address, rootType, selected, 0)
+    output.append("  call void @seen_region_inline_set_live(ptr " + address +
+        ", ptr @\"" + dropCanonicalType(rootType) + ".__drop\", i64 0)\n")
+    if rootKind != 9 { dropProjectedReleaseStorageState(output, rootType, address) }
+    emitDropZeroSlot(output, rootKind, slot, rootType)
+}
+
 fun dropDetachOwnerFieldState(ctx: CodegenLoweringContext,
     output: StringBuilder, expr: ParserExpressionNode,
-    varNames: Array<String>) r: Void {
+    varNames: Array<String>, consumeRoot: Bool) r: Void {
 
     if not dropGlueActive() { return }
     if not dropExprIsOwnerFieldPathState(expr, varNames) { return }
@@ -822,6 +949,7 @@ fun dropDetachOwnerFieldState(ctx: CodegenLoweringContext,
             expr.variableName, fieldType, varNames)
     }
     dropMarkExprPlaceLiveState(output, expr, varNames, false)
+    if consumeRoot { dropConsumeProjectedRootState(output, expr, varNames) }
 }
 
 // A use that requires ownership: a named owner moves (slot zeroed), an
@@ -832,7 +960,7 @@ fun dropMoveOutOfExprCtxState(ctx: CodegenLoweringContext,
 
     if not dropGlueActive() { return }
     dropMoveOutOfExprState(output, expr, varNames)
-    dropDetachOwnerFieldState(ctx, output, expr, varNames)
+    dropDetachOwnerFieldState(ctx, output, expr, varNames, true)
 }
 
 fun dropMoveExprListCtxState(ctx: CodegenLoweringContext,
@@ -1227,7 +1355,7 @@ fun dropNoteLetBindingState(ctx: CodegenLoweringContext,
         dropExprIsOwnerFieldPathState(stmt.initializer, varNames) {
         // `var x = owner.field` moves the field out of an owner (the
         // ownership checker's rule; `let x = owner.field` only borrows).
-        dropDetachOwnerFieldState(ctx, output, stmt.initializer, varNames)
+        dropDetachOwnerFieldState(ctx, output, stmt.initializer, varNames, true)
         owns = true
     }
     if not owns { return }
@@ -2002,7 +2130,7 @@ fun dropTryManualFreeReceiverState(ctx: CodegenLoweringContext,
             emitDropValue(output, getFeatureRegBoxImpl(), receiverType,
                 fieldValueReg)
         }
-        dropDetachOwnerFieldState(ctx, output, receiverExpr, varNames)
+        dropDetachOwnerFieldState(ctx, output, receiverExpr, varNames, canonicalDrop)
         return 1
     }
     if canonicalDrop and dropManualReceiverOwnsValueState(ctx, receiverExpr,
@@ -2189,7 +2317,7 @@ fun dropDetachReturnedFieldState(ctx: CodegenLoweringContext,
     output: StringBuilder, returnValue: ParserExpressionNode,
     varNames: Array<String>) r: Void {
 
-    dropDetachOwnerFieldState(ctx, output, returnValue, varNames)
+    dropDetachOwnerFieldState(ctx, output, returnValue, varNames, true)
 }
 
 fun dropGenericArgumentsState(typeName: String) r: Array<String> {

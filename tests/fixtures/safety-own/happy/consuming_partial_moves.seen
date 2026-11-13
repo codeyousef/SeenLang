@@ -1,8 +1,7 @@
 // OUTPUT: parts=7 kept=4 slot=2
-// A consumed value may be taken apart: a consuming method moves its fields
-// out, `var x = owner.field` moves one field out of an owned local, and a
-// user-written destructor releases its own fields. Fields not moved out are
-// dropped with the value.
+// A consuming method releases its complete receiver automatically. Extraction
+// that preserves a container uses replace; one direct extraction consumes its
+// whole local. A user destructor may release its own fields individually.
 class Part {
     var size: Int
 }
@@ -27,7 +26,9 @@ class Bundle {
 
     @receiver_convention(own)
     fun intoPair() r: Pair {
-        return Pair{left: this.first, right: this.second}
+        let first = replace(this.first, Part{size: 0})
+        let second = replace(this.second, Part{size: 0})
+        return Pair{left: first, right: second}
     }
 }
 
@@ -45,10 +46,10 @@ fun main() r: Int {
     let pair = bundle.intoPair()
     let parts = pair.total()
     let holder = Bundle{first: Part{size: 1}, second: Part{size: 4}}
+    let firstSize = holder.first.size
     var kept = holder.second
-    let first = holder.first
     let slot = Slot{part: Part{size: 2}, count: 1}
     println("parts={parts} kept={kept.size} slot={slot.part.size}")
     kept.free()
-    return first.size - 1
+    return firstSize - 1
 }

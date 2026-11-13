@@ -602,6 +602,16 @@ fun dropRegionalDefinitionMarker(typeName: String) r: String {
     return "void @\"" + typeName + ".__region_drop\"(i64 %h)"
 }
 
+// A value's regional storage can outlive its owning local. Immediate O7
+// teardown records the completed lifetime here so its queued callback skips
+// the same value, while heap objects retain their normal allocation ABI.
+fun dropRegionalBodyGate(typeName: String, pointer: String) r: String {
+    return "  %region.initialized = call i64 @seen_region_inline_begin_cleanup(ptr " + pointer +
+        ", ptr @\"" + typeName + ".__drop\")\n" +
+        "  %region.live = icmp ne i64 %region.initialized, 0\n" +
+        "  br i1 %region.live, label %region.body, label %done\nregion.body:\n"
+}
+
 fun dropAppendRegionalWrapper(output: StringBuilder, typeName: String) r: Void {
     output.append("define linkonce_odr " + dropGlueDefinitionMarker(typeName) +
         " nounwind inlinehint {\nentry:\n")
@@ -640,7 +650,7 @@ fun dropGlueHeader(typeName: String) r: String {
         " nounwind inlinehint {\nentry:\n" +
         "  %isnull = icmp eq i64 %h, 0\n" +
         "  br i1 %isnull, label %done, label %live\nlive:\n" +
-        "  %p = inttoptr i64 %h to ptr\n"
+        "  %p = inttoptr i64 %h to ptr\n" + dropRegionalBodyGate(typeName, "%p")
 }
 
 fun dropNoteUserDropClass(typeName: String) r: Void {
@@ -1212,7 +1222,7 @@ fun dropAppendStringElementRelease(output: StringBuilder) r: Void {
     output.append("  %swalk = and i1 %swide, %shasdata\n")
     output.append("  br i1 %swalk, label %sloop, label %release\n")
     output.append("sloop:\n")
-    output.append("  %si = phi i64 [ 0, %live ], [ %sinext, %sbody ]\n")
+    output.append("  %si = phi i64 [ 0, %region.body ], [ %sinext, %sbody ]\n")
     output.append("  %smore = icmp slt i64 %si, %slen\n")
     output.append("  br i1 %smore, label %sbody, label %release\n")
     output.append("sbody:\n")
@@ -1620,6 +1630,7 @@ fun dropAppendObjectGlue(output: StringBuilder, typeName: String,
     output.append("  %isnull = icmp eq i64 %cur, 0\n")
     output.append("  br i1 %isnull, label %done, label %live\nlive:\n")
     output.append("  %p = inttoptr i64 %cur to ptr\n")
+    output.append(dropRegionalBodyGate(emittedName, "%p"))
     // D4: user drop body first, then the owned fields in declaration order,
     // then the storage.
     if userDropSymbol != "" {
@@ -1888,7 +1899,7 @@ fun dropAppendArrayGlue(output: StringBuilder, typeName: String,
         output.append("  %walk = and i1 %wide, %hasdata\n")
         output.append("  br i1 %walk, label %loop, label %release\n")
         output.append("loop:\n")
-        output.append("  %i = phi i64 [ 0, %live ], [ %inext, %body ]\n")
+        output.append("  %i = phi i64 [ 0, %region.body ], [ %inext, %body ]\n")
         output.append("  %more = icmp slt i64 %i, %len\n")
         output.append("  br i1 %more, label %body, label %release\n")
         output.append("body:\n")
@@ -1998,12 +2009,10 @@ fun dropAppendInlineOwnerGlue(output: StringBuilder, typeName: String,
     output.append("  %null = icmp eq i64 %h, 0\n")
     output.append("  br i1 %null, label %done, label %check\ncheck:\n")
     output.append("  %p = inttoptr i64 %h to ptr\n")
-    output.append("  %initialized = call i64 @seen_region_inline_live(ptr %p, ptr @\"" +
+    output.append("  %initialized = call i64 @seen_region_inline_begin_cleanup(ptr %p, ptr @\"" +
         canonical + ".__drop\")\n")
     output.append("  %live = icmp ne i64 %initialized, 0\n")
     output.append("  br i1 %live, label %destroy, label %done\ndestroy:\n")
-    output.append("  call void @seen_region_inline_set_live(ptr %p, ptr @\"" +
-        canonical + ".__drop\", i64 0)\n")
     if userDrop != "" {
         dropNoteUserDropClass(canonical)
         // The destructor's field-only receiver cleanup handles fields left
@@ -2044,6 +2053,26 @@ fun dropAppendInlineOwnerGlue(output: StringBuilder, typeName: String,
         }
     }
     output.append("  br label %done\ndone:\n  ret void\n}\n\n")
+}
+
+// O7 has already released every remaining field at its original address.
+// This callback only releases the concrete root allocation. It cannot call a
+// user destructor or infer a dynamic derived allocation from a base type.
+fun dropProjectionStorageDefinitionsFor(typeName: String) r: String {
+    let canonical = dropCanonicalType(typeName)
+    let name = canonical + ".__projected_storage"
+    if dropGlueWasEmitted(name) { return "" }
+    let kind = dropTypeKind(canonical)
+    if kind != 1 and kind != 3 { return "" }
+    let index = dropClassStorageIndexOfBase(dropGenericBase(canonical))
+    if index < 0 { abort("error[E_VALUE_LAYOUT]: missing projected owner storage layout") }
+    let output = StringBuilder.new()
+    let pending = Array<String>()
+    let noFields = Array<String>()
+    dropAppendRegionalWrapper(output, name)
+    dropAppendObjectGlue(output, canonical, index, noFields, "", pending, name, false)
+    dropGlueMarkEmitted(name)
+    return output.toString()
 }
 
 // A zero-initialized constructor object may own initialized fields before

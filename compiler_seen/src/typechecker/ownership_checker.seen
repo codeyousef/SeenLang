@@ -571,8 +571,8 @@ fun ownMoveBinding(c: OwnChecker, index: Int, reason: Int) r: Void {
     if c.tryDepth > 0 { c.tryMoved.push(index) }
 }
 
-// Move one field out of an owner local (partial move, design O7 refined):
-// the other fields stay usable, the whole value does not.
+// Record an in-place field destruction, or dismantling of the actual
+// destructor receiver. Owning projected transfers instead consume the root.
 fun ownMoveField(c: OwnChecker, index: Int, field: String) r: Void {
     if c.dead != 0 { return }
     let state = c.states[index]
@@ -1172,6 +1172,12 @@ fun ownConsumeName(c: OwnChecker, name: String, identity: String,
     }
 }
 
+// Only a real destructor may dismantle its own receiver while keeping
+// sibling fields live for the remainder of that destructor body.
+fun ownKeepsDestructorFields(c: OwnChecker, root: String) r: Bool {
+    return root == "this" and c.env.registry.isLifecycleDestructor(c.functionOwner)
+}
+
 // Ownership of a field, element or safe-navigation path is required.
 fun ownConsumePlace(c: OwnChecker, expression: ParserExpressionNode,
     context: String) r: Void {
@@ -1204,14 +1210,13 @@ fun ownConsumePlace(c: OwnChecker, expression: ParserExpressionNode,
         if index >= 0 and c.kinds[index] == 1 and fieldOnly == 1 and
             not ownPathHasUserDrop(c, expression) {
 
-            // O7: moving a field out of an owner local leaves the local
-            // partially moved: its other fields stay usable, the whole
-            // value does not.
+            // O7 consumes the whole local. Only the destructor receiver
+            // keeps field state so its body may release the remaining fields.
             let field = ownFirstField(expression)
-            if field == "" {
-                if c.states[index] == 0 { ownMoveBinding(c, index, 0) }
-            } else {
+            if field != "" and ownKeepsDestructorFields(c, root) {
                 ownMoveField(c, index, field)
+            } else {
+                ownMoveBinding(c, index, 0)
             }
             return
         }
@@ -1497,10 +1502,6 @@ fun ownFreePlace(c: OwnChecker, receiver: ParserExpressionNode) r: Void {
         let rootIndex = c.env.lookupIndex(root)
         if rootIndex >= 0 and c.kinds[rootIndex] == 1 and
             not ownPathHasUserDrop(c, receiver) {
-            // Freeing a field of an owned value (a hand-written destructor
-            // `this.a.free()` under `own this`): the value becomes partially
-            // moved; its other fields and the value itself must still be
-            // released.
             let field = ownFirstField(receiver)
             if field != "" {
                 ownMoveField(c, rootIndex, field)

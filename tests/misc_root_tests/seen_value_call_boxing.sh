@@ -57,6 +57,7 @@ for invalid_name in borrow borrowed-result; do
 done
 for profile in fast release undefined address; do
     compile_case "$profile" destructor-class "$ROOT/tests/fixtures/destructor-signatures/class-drop.seen"
+    compile_case "$profile" projected-transfer "$ROOT/tests/fixtures/destructor-signatures/projected-transfer.seen"
     grep -Fxq 'PASS: canonical class destructors consume and release complete owners once' "$TMP_DIR/destructor-class-$profile.log"
     compile_case "$profile" future-owner "$ROOT/tests/fixtures/safety-region/happy/async_future_heap_frame.seen"
     grep -Fxq 'PASS: Future frames escape lexical regions and drop exactly once' "$TMP_DIR/future-owner-$profile.log"
