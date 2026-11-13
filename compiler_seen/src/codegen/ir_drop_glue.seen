@@ -1,3 +1,4 @@
+import typechecker.type_ref.{TypeRef, parseTypeRef}
 // ir_drop_glue.seen - drop glue and scope-exit drops.
 // Work item D (FEL-3118), design section 3.2.
 //
@@ -292,11 +293,39 @@ fun dropGenericArguments(typeName: String) r: Array<String> {
     return args
 }
 
+// Qualified closed identities are normal type spellings. Validate their
+// structure instead of discarding their owning fields because of `::`.
+fun dropQualifiedSpellingValid(reference: TypeRef, depth: Int) r: Bool {
+    if depth > 64 or not reference.valid or reference.kind != "named" or
+        reference.ownership != "" or reference.nullable or reference.hasBitWidth or
+        reference.defaultValue != "" { return false }
+    let name = reference.base
+    var i = 0
+    while i < name.length() {
+        if name.byteAt(i) == ':' {
+            if i == 0 or i + 2 >= name.length() or name.byteAt(i + 1) != ':' { return false }
+            i = i + 2
+        } else { i = i + 1 }
+    }
+    i = 0
+    while i < reference.arguments.length() {
+        if not dropQualifiedSpellingValid(reference.arguments[i], depth + 1) { return false }
+        i = i + 1
+    }
+    return true
+}
+
 fun dropSpellingIsSafe(typeName: String) r: Bool {
     if typeName == "" or typeName == "Unknown" { return false }
     if typeName.contains("\"") or typeName.contains("\\") { return false }
     if typeName.contains("*") or typeName.contains("[") { return false }
-    if typeName.contains(":") or typeName.contains("|") { return false }
+    if typeName.contains("|") { return false }
+    if typeName.contains(":") {
+        let reference = parseTypeRef(typeName, 0, 0, "")
+        let valid = dropQualifiedSpellingValid(reference, 0)
+        reference.free()
+        if not valid { return false }
+    }
     if typeName.contains("(") or typeName.contains("?") { return false }
     return true
 }

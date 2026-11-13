@@ -1,3 +1,5 @@
+import typechecker.safety_mode.{setDropModeEnabled}
+import codegen.ir_drop_glue.{dropBindRegistry, dropTypeKind, dropSpellingIsSafe, dropGlueDefinitionsFor, dropResetFunctionState}
 import bootstrap.frontend.{run_frontend_declarations}
 import typechecker.lexical_semantic.{collectLexicalSemanticModule}
 import codegen.ir_decl_registry.{preRegisterClassTypesImpl}
@@ -90,6 +92,17 @@ fun canonicalPhysicalClassRows() r: Void {
         findStructReg("second::Shard", ["ImportedShard"]) < 0)
     requireModuleIdentity(modulePhysicalInstanceMethodSymbolImpl("first::Shard", "count", ["ImportedShard"]) == "ImportedShard_count" and
         modulePhysicalInstanceMethodSymbolImpl("second::Shard", "count", ["ImportedShard"]) == "")
+    setDropModeEnabled(true)
+    dropResetFunctionState()
+    dropBindRegistry(["ImportedShard"], ["{ ptr, ptr }"],
+        ["Array<String>|Array<String>"], [16], [""], [""], "")
+    requireModuleIdentity(dropTypeKind("first::Shard") == 1 and
+        dropTypeKind("Array<first::Shard>") == 2 and dropTypeKind("Option<first::Shard>") == 4 and
+        dropTypeKind("second::Shard") == 0 and not dropSpellingIsSafe("Array<own:Shard>") and
+        not dropSpellingIsSafe("first:Shard") and not dropSpellingIsSafe("first:::Shard"))
+    let canonicalCleanup = dropGlueDefinitionsFor("Array<first::Shard>")
+    requireModuleIdentity(canonicalCleanup.contains("call void @\"first::Shard.__drop\"") and
+        canonicalCleanup.contains("call void @\"Array<String>.__drop\""))
 }
 
 fun main() r: Int {
