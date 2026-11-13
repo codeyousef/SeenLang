@@ -4161,13 +4161,13 @@ SeenArray* seen_arr_repack_words(SeenArray* source, int64_t width, int32_t float
         if (floating) {
             double wide; memcpy(&wide, &word, sizeof(wide));
             float narrow = (float)wide;
-            seen_arr_push_ptr(result, &narrow);
+            seen_arr_insert_from(result, result->len, &narrow, width);
         } else if (width == 1) {
-            uint8_t value = (uint8_t)word; seen_arr_push_ptr(result, &value);
+            uint8_t value = (uint8_t)word; seen_arr_insert_from(result, result->len, &value, width);
         } else if (width == 2) {
-            uint16_t value = (uint16_t)word; seen_arr_push_ptr(result, &value);
+            uint16_t value = (uint16_t)word; seen_arr_insert_from(result, result->len, &value, width);
         } else {
-            uint32_t value = (uint32_t)word; seen_arr_push_ptr(result, &value);
+            uint32_t value = (uint32_t)word; seen_arr_insert_from(result, result->len, &value, width);
         }
     }
     seen_arr_free(source);
