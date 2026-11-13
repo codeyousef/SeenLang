@@ -76,7 +76,7 @@ import typechecker.ownership_rules.{initializerShape}
 import typechecker.ownership_rules.{ownershipTypeIsValue, ownershipValueNeedsCount}
 import typechecker.ownership_rules.{resultMayBorrowParametersWithReceiver}
 import typechecker.ownership_rules.{builtinMethodReturnsBorrow}
-import typechecker.ownership_rules.{auditedPayloadQueryContract, nativeHashMapMethodContract, nativeHashMapParameterContract, nativeHashMapReceiverContract}
+import typechecker.ownership_rules.{auditedPayloadQueryContract, nativeMapMethodContract, nativeMapParameterContract, nativeMapReceiverContract}
 import typechecker.ownership_rules.{ownershipDeclarationOperation, ownershipIntrinsicCandidate}
 import typechecker.borrow_checker.{bcGlobalEffectRecords, bcListAdd, bcListUnion}
 import typechecker.borrow_checker.{bcPushLoan}
@@ -779,7 +779,7 @@ fun cwBorrowsPayloadReceiver(w: ConventionWalk,
     expression: ParserExpressionNode, callee: BorrowCallee) r: Bool {
 
     if callee.known == 1 {
-        let nativeMap = nativeHashMapMethodContract(callee.canonical)
+        let nativeMap = nativeMapMethodContract(callee.canonical)
         return auditedPayloadQueryContract(callee.canonical) or
             nativeMap == "getUnchecked" or nativeMap == "getOrDefault"
     }
@@ -839,7 +839,7 @@ fun cwCall(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
             return
         }
     }
-    let nativeMap = nativeHashMapMethodContract(callee.canonical)
+    let nativeMap = nativeMapMethodContract(callee.canonical)
     let payloadQuery = expression.kind == "MethodCall" and
         cwBorrowsPayloadReceiver(w, expression, callee)
     if payloadQuery and callee.declaredReceiver == "" {
@@ -1167,9 +1167,9 @@ fun cwNoteReturn(w: ConventionWalk, value: ParserExpressionNode) r: Void {
         // Either branch may supply a payload: keep both roots in the
         // inferred contract. A temporary fallback cannot escape as a borrow.
         if value.callee == "unwrapOr" or value.callee == "getOrElse" or
-            nativeHashMapMethodContract(query.canonical) == "getOrDefault" {
+            nativeMapMethodContract(query.canonical) == "getOrDefault" {
             var fallbackIndex = 0
-            if nativeHashMapMethodContract(query.canonical) == "getOrDefault" {
+            if nativeMapMethodContract(query.canonical) == "getOrDefault" {
                 fallbackIndex = 1
             }
             if value.arguments.length() != fallbackIndex + 1 or
@@ -1396,7 +1396,7 @@ fun cwBind(w: ConventionWalk, statement: StatementNode,
             builtinMethodReturnsBorrow(initializer.callee) {
             let callee = bcResolveCall(bc, initializer)
             if callee.result == "borrow" and (callee.known != 1 or
-                nativeHashMapMethodContract(callee.canonical) == "getUnchecked") {
+                nativeMapMethodContract(callee.canonical) == "getUnchecked") {
                 let wholeBox = Array<Int>()
                 wholeBox.push(0)
                 slot = cwPlaceSlot(w, bcReceiverPlace(bc, initializer),
@@ -1882,18 +1882,18 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
         i = i + 1
     }
     let hasBody = function.body.statements.length() > 0
-    let nativeMap = nativeHashMapMethodContract(w.functionCanonical)
+    let nativeMap = nativeMapMethodContract(w.functionCanonical)
     if nativeMap != "" {
         // Runtime-native declarations describe one ABI. A bootstrap fallback
         // or failclosed source body cannot supply contradictory call edges.
         var nativeSlot = 0
         while nativeSlot < w.slotIndices.length() {
             let index = w.slotIndices[nativeSlot]
-            var word = nativeHashMapParameterContract(nativeMap, index)
-            if index == -1 { word = nativeHashMapReceiverContract(nativeMap) }
+            var word = nativeMapParameterContract(nativeMap, index)
+            if index == -1 { word = nativeMapReceiverContract(nativeMap) }
             if word == "own" { w.slotDemands[nativeSlot] = 2 }
             if word == "ref" { w.slotDemands[nativeSlot] = 1 }
-            w.slotReasons[nativeSlot] = "native HashMap declaration contract"
+            w.slotReasons[nativeSlot] = "native map declaration contract"
             nativeSlot = nativeSlot + 1
         }
         if (nativeMap == "getUnchecked" or nativeMap == "getOrDefault") and
@@ -1903,7 +1903,7 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
             w.returnsProjection = 2
             w.returnRoots = "-1"
             if nativeMap == "getOrDefault" { w.returnRoots = "-1,1" }
-            w.returnReason = "native HashMap query payload roots"
+            w.returnReason = "native map query payload roots"
         }
     } else if hasBody {
         // Virtual dispatch may select a returning override; do not infer a

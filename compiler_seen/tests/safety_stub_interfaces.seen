@@ -1,3 +1,4 @@
+import typechecker.ownership_rules.{nativeMapMethodContract, nativeMapParameterContract, nativeMapReceiverContract}
 // Exercises the public surface of the memory-safety modules (FEL-3125).
 // The temporary migration state is read from the process environment, so the
 // same binary is run with and without SEEN_INTERNAL_UNMIGRATED_TESTS=1.
@@ -83,6 +84,17 @@ fun checkMigrationState() r: Int {
 }
 
 fun main() r: Int {
+    if nativeMapMethodContract("seen_std.src.collections.btree_map::BTreeMap.insertEntryAt") != "insertEntryAt" or
+        nativeMapMethodContract("user::BTreeMap.insertEntryAt") != "" or
+        nativeMapMethodContract("seen_std.src.collections.btree_map::BTreeMap.unknown") != "" or
+        nativeMapParameterContract("insertEntryAt", 1) != "own" or
+        nativeMapParameterContract("insertEntryAt", 0) != "borrow" or
+        nativeMapReceiverContract("insertEntryAt") != "ref" or
+        nativeMapReceiverContract("removeEntryAt") != "ref" or
+        nativeMapReceiverContract("findIndex") != "borrow" {
+        abort("canonical ordered-map helper ownership authority disagrees")
+    }
+
     var failures = checkMigrationState()
     let table = LocalTypeTable.new()
     table.record("m::f", "x", 3, 9, "Int")
