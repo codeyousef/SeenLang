@@ -5,7 +5,7 @@ import typechecker.lexical_semantic.{semanticGlobalEncodedType, registerSemantic
 import codegen.ir_generic_aggregate.{GenericAggregateDemand, genericAggregateDemandAtImpl, takeGenericAggregateItemImpl, restoreGenericAggregateItemImpl, g_genericAggregateDemands, g_genericAggregateOpenParameters, genericAggregateRegistryImpl, rewriteGenericAggregateSpellingImpl, substituteGenericAggregateSpellingImpl, genericAggregateResolveTypeImpl, genericAggregateValueTypeImpl, recordGenericAggregateFunctionBodyImpl, rejectGenericAggregateImpl, GenericFunctionItemDemand, collectGenericFunctionItemsImpl}
 import typechecker.type_ref.{TypeRef, parseTypeRef}
 import typechecker.semantic_registry.{SemanticDiagnostic, semanticCanonicalDeclaration}
-import typechecker.ownership_rules.{conventionTableWord, conventionTableReason, conventionTableSet, ownershipTypeIsCopy}
+import typechecker.ownership_rules.{conventionTableWord, conventionTableReason, conventionTableSet, ownershipTypeIsCopy, functionResultHasBorrowedNullablePayload}
 
 // Value bindings shadow type parameters in call roots, but not in type slots.
 // Each function owns its list; nested/callback blocks restore lexical scope.
@@ -328,6 +328,11 @@ fun copyGenericInstantiationConventionsImpl(sourceCanonical: String,
     // Ownership words, terminality and global read/write/result roots retain
     // their meaning after substitution. Generic layout obligations (-7)
     // have already been checked at the original concrete source use.
+    let nullableHeader = conventionTableWord(sourceCanonical, -9)
+    if nullableHeader != "" {
+        conventionTableSet(concreteCanonical, -9, nullableHeader,
+            conventionTableReason(sourceCanonical, -9))
+    }
     let globalOnly = conventionTableWord(sourceCanonical, -8)
     if globalOnly != "" {
         conventionTableSet(concreteCanonical, -8, globalOnly,
@@ -350,6 +355,9 @@ fun copyGenericInstantiationConventionsImpl(sourceCanonical: String,
 fun normalizeConcreteResultConventionImpl(function: FunctionNode,
     canonical: String, moduleName: String) r: Void {
     let spelling = function.returnType.typeName
+    // A borrowed-payload header carries no independently retained count,
+    // even when substitution makes its payload a Copy String/value.
+    if functionResultHasBorrowedNullablePayload(canonical) { return }
     if functionReturnConvention(function) != "" or
         spelling.startsWith("borrow:") or spelling.startsWith("ref:") {
         return
