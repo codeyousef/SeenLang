@@ -57,6 +57,7 @@ fail() {
 
 # name:line:operation text that the diagnostic must name.
 REJECTED=(
+    "raw_pointer_class_cast:3:a cast from a raw pointer to a class handle"
     "raw_address_cast:3:a cast to a raw pointer"
     "raw_address_deref:7:raw pointer dereference (*)"
     "deref:3:raw pointer dereference (*)"
@@ -141,6 +142,7 @@ if grep -Fq "[Pass 2]" "$compile_reject_log"; then
 fi
 
 ACCEPTED=(
+    "raw_pointer_class_cast:raw pointer class cast: OK"
     "inside_unsafe:unsafe block: OK"
     "unsafe_fun:unsafe fun: OK"
     "safe_operations:safe operations: OK"
