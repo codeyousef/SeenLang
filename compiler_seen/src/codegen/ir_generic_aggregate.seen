@@ -5,7 +5,7 @@
 import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode, AnnotationNode, genericParameterCount, genericParameterNameAt, genericParameterModifierAt, BlockNode, ParserExpressionNode, getUiSlotCount, getUiSlotBlock}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticCanonicalDeclaration, semanticBuiltinGenericArity, semanticIsBuiltinType, semanticIsSimdBuiltinType, SemanticDiagnostic}
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute}
-import typechecker.local_types.{resolveLocalTypes}
+import typechecker.local_types.{resolveLocalTypes, rewriteLocalFunctionItems}
 import typechecker.lexical_semantic.{collectSemanticDeclarationsInto}
 import codegen.ir_module_function_identity.{moduleFunctionNamespaceImpl, moduleSourceDeclarationOwnerImpl, g_moduleFunctionOwner, moduleCanonicalNativeFunctionSymbolImpl}
 import process.process.{processExit}
@@ -903,6 +903,17 @@ fun collectGenericFunctionItemsImpl(program: ProgramNode, moduleName: String,
     if not genericFunctionItemsMayExistImpl(program, moduleName) { return }
     let registry = genericAggregateRegistryImpl()
     let table = resolveLocalTypes(program, moduleName, "", registry)
+    let symbols = Array<String>()
+    let canonicals = Array<String>()
+    var hasRewrite = false
+    if not discover {
+        var ordinal = 0
+        while ordinal < table.expressionCount {
+            symbols.push("")
+            canonicals.push("")
+            ordinal = ordinal + 1
+        }
+    }
     var i = 0
     while i < table.functionItems.length() {
         let use = table.functionItems[i]
@@ -955,15 +966,23 @@ fun collectGenericFunctionItemsImpl(program: ProgramNode, moduleName: String,
                 let demand = genericFunctionItemDemandAtImpl(found)
                 let symbol = moduleCanonicalNativeFunctionSymbolImpl(
                     semanticCanonicalDeclaration(demand.owner, demand.name), demand.name)
-                if use.isCall {
-                    use.expression.callee = symbol
-                } else {
-                    use.expression.variableName = symbol
-                    use.expression.literalValue = symbol
+                if use.expressionOrdinal < 0 or use.expressionOrdinal >= symbols.length() {
+                    rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] function item visit is outside its live module")
                 }
+                hasRewrite = true
+                symbols[use.expressionOrdinal] = symbol
+                canonicals[use.expressionOrdinal] = use.canonical
             }
         }
         i = i + 1
+    }
+    if not discover and hasRewrite {
+        let rewritten = rewriteLocalFunctionItems(program, moduleName, registry,
+            symbols, canonicals)
+        if rewritten.diagnostics.length() > 0 {
+            rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] function item replay: " +
+                rewritten.diagnostics[0].message)
+        }
     }
 }
 

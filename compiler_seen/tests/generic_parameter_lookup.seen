@@ -1,5 +1,6 @@
 import bootstrap.frontend.{run_frontend_declarations}
-import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, registerGenericAggregateDeclarationImpl, genericAggregateClassParameterNameImpl, recordGenericFunctionItemDemandImpl}
+import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, registerGenericAggregateDeclarationImpl, genericAggregateClassParameterNameImpl, recordGenericFunctionItemDemandImpl, genericAggregateRegistryImpl}
+import typechecker.local_types.{resolveLocalTypes, rewriteLocalFunctionItems}
 import typechecker.type_ref.{TypeRef, parseTypeRef}
 import typechecker.ownership_rules.{conventionTableClear, conventionTableSet, conventionTableWord}
 import codegen.ir_generic_aggregate_visit.{copyGenericInstantiationConventionsImpl}
@@ -23,8 +24,61 @@ fun callbackDemandSchema() r: Bool {
     return demand.item.name == "owned-item" and demand.instantiated and demand.itemReady
 }
 
+// Two uses on one line must retain distinct identities. Replay validates
+// the original declaration and never retains the AST in its result table.
+fun callbackVisitReplay() r: Bool {
+    resetGenericAggregateSpecializationImpl()
+    let parsed = run_frontend_declarations("fun copied<T: Copy>(value: T) r: T { return value }\nfun concrete(value: Int) r: Int { return value }\nfun uses() r: Void { let a: (Int) -> Int = copied; let b: (Int) -> Int = copied }", "compiler_seen/src/replay.seen")
+    if not parsed.success { return false }
+    registerGenericAggregateDeclarationImpl(parsed.program, "replay", "replay.seen")
+    let table = resolveLocalTypes(parsed.program, "replay", "replay.seen",
+        genericAggregateRegistryImpl())
+    if table.functionItems.length() != 2 { return false }
+    let first = table.functionItems[0].expressionOrdinal
+    let second = table.functionItems[1].expressionOrdinal
+    if first == second or first < 0 or second >= table.expressionCount { return false }
+    let badSymbols = Array<String>()
+    let badCanonicals = Array<String>()
+    let symbols = Array<String>()
+    let canonicals = Array<String>()
+    var n = 0
+    while n < table.expressionCount {
+        if n == first or n == second {
+            badSymbols.push("concrete")
+            badCanonicals.push("replay::different")
+            symbols.push("concrete")
+            canonicals.push("replay::copied")
+        } else {
+            badSymbols.push("")
+            badCanonicals.push("")
+            symbols.push("")
+            canonicals.push("")
+        }
+        n = n + 1
+    }
+    let rejected = rewriteLocalFunctionItems(parsed.program, "replay",
+        genericAggregateRegistryImpl(), badSymbols, badCanonicals)
+    if rejected.diagnostics.length() == 0 { return false }
+    let rewritten = rewriteLocalFunctionItems(parsed.program, "replay",
+        genericAggregateRegistryImpl(), symbols, canonicals)
+    if rewritten.diagnostics.length() != 0 or
+        rewritten.expressionCount != table.expressionCount { return false }
+    var found = false
+    n = 0
+    while n < parsed.program.items.length() {
+        let item = parsed.program.items[n]
+        if item.itemType == "Function" and item.function.name == "uses" {
+            found = item.function.body.statements[0].initializer.variableName == "concrete" and
+                item.function.body.statements[1].initializer.variableName == "concrete"
+        }
+        n = n + 1
+    }
+    return found
+}
+
 fun main() r: Int {
     if not callbackDemandSchema() { return 15 }
+    if not callbackVisitReplay() { return 17 }
     conventionTableClear()
     conventionTableSet("source::generic", -8, "global-only", "proved roots")
     conventionTableSet("source::generic", -7, ",T,", "layout")
