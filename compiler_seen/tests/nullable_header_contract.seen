@@ -1,6 +1,6 @@
 import bootstrap.frontend.{run_frontend}
 import parser.real_parser.{ParserExpressionNode}
-import typechecker.borrow_checker.{BorrowCheck, bcResolveMethod, bcResolveCall, bcDeclare, bcOwnsNullableViewHeader, bcFlagOwnedNullableHeader, bcFlagTypedReceiver, bcFlagParameter, bcDeclaredNullableHasHeader}
+import typechecker.borrow_checker.{BorrowCheck, bcResolveMethod, bcResolveCall, bcDeclare, bcOwnsNullableViewHeader, bcFlagOwnedNullableHeader, bcFlagTypedReceiver, bcFlagParameter, bcDeclaredNullableHasHeader, checkBorrowsModule}
 import typechecker.local_types.{LocalTypeTable, resolveLocalTypes}
 import codegen.ir_type_mapping.{normalizeDeclaredTypePartsImpl}
 import typechecker.convention_inference.{conventionSummaryOfModule, solveConventions}
@@ -224,7 +224,56 @@ fun intrinsicPlaceArgumentContract() r: Bool {
         constructor.returnType == "user::Slot<Int>"
 }
 
+fun deferredReturnedRootContract() r: Bool {
+    var caseIndex = 0
+    while caseIndex < 3 {
+        conventionTableClear()
+        var deferred = "defer { box.other = Payload { number: 8 } }"
+        if caseIndex == 1 {
+            deferred = "defer { box.child = Payload { number: 9 } }"
+        }
+        if caseIndex == 2 {
+            // Later shadows must not redirect a deferred write away from
+            // the original binding whose child is being returned.
+            deferred = "let selected = box.child; defer { box.child = Payload { number: 9 } }; " +
+                "let box = Box { child: Payload { number: 3 }, other: Payload { number: 4 } }"
+        }
+        var returned = "box.child"
+        if caseIndex == 2 { returned = "selected" }
+        let source = "class Payload { var number: Int } " +
+            "class Box { var child: Payload; var other: Payload } " +
+            "fun selected(box: Box) r: Payload { " + deferred +
+            "; return " + returned + " }"
+        let parsed = run_frontend(source, "deferred-root.seen")
+        if not parsed.success { return false }
+        let registry = SemanticDeclarationRegistry.new()
+        let declarations = collectLexicalSemanticModule(parsed.program,
+            "deferred", "deferred-root.seen", registry)
+        if declarations.diagnostics.length() != 0 { return false }
+        let types = resolveLocalTypes(parsed.program, "deferred",
+            "deferred-root.seen", registry)
+        let summaries = Array<String>()
+        summaries.push(conventionSummaryOfModule(parsed.program, "deferred",
+            registry, types))
+        solveConventions(summaries)
+        let diagnostics = checkBorrowsModule(parsed.program, "deferred",
+            "deferred-root.seen", registry, types)
+        var conflict = false
+        var i = 0
+        while i < diagnostics.length() {
+            if diagnostics[i].code == "E_BORROW_CONFLICT" { conflict = true }
+            else { return false }
+            i = i + 1
+        }
+        if caseIndex == 0 and conflict { return false }
+        if caseIndex > 0 and not conflict { return false }
+        caseIndex = caseIndex + 1
+    }
+    return true
+}
+
 fun main() r: Int {
+    if not deferredReturnedRootContract() { return 15 }
     if not intrinsicPlaceArgumentContract() { return 14 }
     if not canonicalWrapperQueryPayloadTypes() { return 13 }
     conventionTableClear()

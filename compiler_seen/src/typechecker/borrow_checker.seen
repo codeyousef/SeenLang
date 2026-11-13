@@ -240,7 +240,7 @@ class BorrowCheck {
     var bFlags: Array<Int>
     var bWhat: Array<String>
     var scopeStarts: Array<Int>
-    // Loans. lKind: 0 held by a binding, 1 loop, 2 call argument.
+    // Loans. lKind: 0 binding, 1 loop, 2 call argument, 3 frozen return.
     var lPaths: Array<String>
     var lExclusive: Array<Int>
     var lHolder: Array<Int>
@@ -257,6 +257,23 @@ class BorrowCheck {
     // for the E2 scan of what follows a binding.
     var curBlock: BlockNode
     var curIndex: Int
+    // Deferred bodies are addressed through the live function AST. Each
+    // path alternates statement index and branch (then=0, else=1, loop=2).
+    // No deferred node becomes a second AST owner.
+    var statementPath: Array<Int>
+    var deferPathValues: Array<Int>
+    var deferPathStarts: Array<Int>
+    var deferPathCounts: Array<Int>
+    var deferOrdinals: Array<Int>
+    var deferBindingLimits: Array<Int>
+    var deferErrorOnly: Array<Int>
+    var deferRootClass: Int
+    var deferRootFunction: Int
+    var deferLookupLimit: Int
+    var deferLookupLocals: Int
+    var deferReplayIndex: Int
+    var deferReplayDepth: Int
+    var loopDeferMarks: Array<Int>
     // Parameters of the current function whose `borrow` was written.
     var writtenBorrows: Array<String>
 
@@ -331,6 +348,20 @@ class BorrowCheck {
             hTexts: Array<String>(),
             curBlock: BlockNode.new(),
             curIndex: 0,
+            statementPath: Array<Int>(),
+            deferPathValues: Array<Int>(),
+            deferPathStarts: Array<Int>(),
+            deferPathCounts: Array<Int>(),
+            deferOrdinals: Array<Int>(),
+            deferBindingLimits: Array<Int>(),
+            deferErrorOnly: Array<Int>(),
+            deferRootClass: -1,
+            deferRootFunction: -1,
+            deferLookupLimit: -1,
+            deferLookupLocals: -1,
+            deferReplayIndex: -1,
+            deferReplayDepth: 0,
+            loopDeferMarks: Array<Int>(),
             writtenBorrows: Array<String>()
         }
     }
@@ -788,7 +819,9 @@ fun bcLookup(bc: BorrowCheck, name: String) r: Int {
     if name == "" { return -1 }
     var i = bc.bNames.length() - 1
     while i >= 0 {
-        if bc.bNames[i] == name { return i }
+        let captured = bc.deferLookupLimit < 0 or
+            i < bc.deferLookupLimit or i >= bc.deferLookupLocals
+        if captured and bc.bNames[i] == name { return i }
         i = i - 1
     }
     return -1
@@ -6495,17 +6528,193 @@ fun bcEnterStatement(bc: BorrowCheck, statement: StatementNode,
     }
 }
 
+// Replay uses lexical binding identities from registration. Later local
+// shadows are invisible, while locals declared inside the deferred body
+// remain visible. Paths and recursion are bounded by the source nesting.
+fun bcRegisterDefer(bc: BorrowCheck, errorOnly: Bool) r: Void {
+    if bc.statementPath.length() > 255 or bc.deferRootFunction < 0 {
+        bcReport(bc, "E_BORROW_ANALYSIS_LIMIT", "cannot address deferred body within its live function", bc.currentLine, bc.currentColumn)
+        return
+    }
+    bc.deferPathStarts.push(bc.deferPathValues.length())
+    bc.deferPathCounts.push(bc.statementPath.length())
+    var i = 0
+    while i < bc.statementPath.length() {
+        bc.deferPathValues.push(bc.statementPath[i])
+        i = i + 1
+    }
+    bc.deferOrdinals.push(bc.currentOrdinal)
+    bc.deferBindingLimits.push(bc.bNames.length())
+    if errorOnly { bc.deferErrorOnly.push(1) }
+    else { bc.deferErrorOnly.push(0) }
+}
+
+fun bcDiscardDefers(bc: BorrowCheck, first: Int) r: Void {
+    while bc.deferOrdinals.length() > first {
+        let last = bc.deferPathStarts.length() - 1
+        let pathStart = bc.deferPathStarts[last]
+        while bc.deferPathValues.length() > pathStart { bc.deferPathValues.pop() }
+        bc.deferPathStarts.pop()
+        bc.deferPathCounts.pop()
+        bc.deferOrdinals.pop()
+        bc.deferBindingLimits.pop()
+        bc.deferErrorOnly.pop()
+    }
+}
+
+fun bcReplayDeferredStatement(bc: BorrowCheck, statement: StatementNode) r: Void {
+    bcEnterStatement(bc, statement, bc.ordinal)
+    bcEval(bc, statement.initializer, 0)
+    bcEval(bc, statement.returnValue, 0)
+    bcEval(bc, statement.expression, 0)
+    bcEval(bc, statement.condition, 0)
+    bcEval(bc, statement.loopCondition, 0)
+    bc.statementPath.push(0)
+    bcBlock(bc, statement.thenBranch)
+    bc.statementPath.pop()
+    bc.statementPath.push(1)
+    bcBlock(bc, statement.elseBranch)
+    bc.statementPath.pop()
+    bc.statementPath.push(2)
+    bcBlock(bc, statement.loopBody)
+    bc.statementPath.pop()
+}
+
+fun bcReplayDeferredPath(bc: BorrowCheck, block: BlockNode,
+    start: Int, count: Int, offset: Int) r: Void {
+    if offset >= count or offset >= 256 {
+        bcReport(bc, "E_BORROW_ANALYSIS_LIMIT", "invalid deferred statement path", bc.currentLine, bc.currentColumn)
+        return
+    }
+    let index = bc.deferPathValues[start + offset]
+    if index < 0 or index >= block.statements.length() {
+        bcReport(bc, "E_BORROW_ANALYSIS_LIMIT", "deferred body no longer belongs to its live function", bc.currentLine, bc.currentColumn)
+        return
+    }
+    if offset + 1 == count {
+        bcReplayDeferredStatement(bc, block.statements[index])
+        return
+    }
+    let branch = bc.deferPathValues[start + offset + 1]
+    if branch == 0 {
+        bcReplayDeferredPath(bc, block.statements[index].thenBranch,
+            start, count, offset + 2)
+    } else if branch == 1 {
+        bcReplayDeferredPath(bc, block.statements[index].elseBranch,
+            start, count, offset + 2)
+    } else if branch == 2 {
+        bcReplayDeferredPath(bc, block.statements[index].loopBody,
+            start, count, offset + 2)
+    } else {
+        bcReport(bc, "E_BORROW_ANALYSIS_LIMIT", "invalid deferred branch path", bc.currentLine, bc.currentColumn)
+    }
+}
+
+fun bcReplayDefers(bc: BorrowCheck, first: Int, last: Int,
+    errorExit: Bool) r: Void {
+    if first >= last { return }
+    if bc.deferReplayDepth >= 128 {
+        bcReport(bc, "E_BORROW_ANALYSIS_LIMIT", "deferred exit nesting exceeds the analysis limit", bc.currentLine, bc.currentColumn)
+        return
+    }
+    let savedOrdinal = bc.ordinal
+    let savedCurrent = bc.currentOrdinal
+    let savedLine = bc.currentLine
+    let savedColumn = bc.currentColumn
+    let savedLookupLimit = bc.deferLookupLimit
+    let savedLookupLocals = bc.deferLookupLocals
+    let savedReplayIndex = bc.deferReplayIndex
+    let savedPath = Array<Int>()
+    let savedRemaining = Array<Int>()
+    var i = 0
+    while i < bc.statementPath.length() { savedPath.push(bc.statementPath[i]); i = i + 1 }
+    i = 0
+    while i < bc.remaining.length() { savedRemaining.push(bc.remaining[i]); i = i + 1 }
+    bc.deferReplayDepth = bc.deferReplayDepth + 1
+    var deferred = last - 1
+    while deferred >= first {
+        if errorExit or bc.deferErrorOnly[deferred] == 0 {
+            bc.deferReplayIndex = deferred
+            bc.deferLookupLimit = bc.deferBindingLimits[deferred]
+            bc.deferLookupLocals = bc.bNames.length()
+            bc.ordinal = bc.deferOrdinals[deferred]
+            while bc.statementPath.length() > 0 { bc.statementPath.pop() }
+            i = 0
+            let start = bc.deferPathStarts[deferred]
+            let count = bc.deferPathCounts[deferred]
+            while i < count { bc.statementPath.push(bc.deferPathValues[start + i]); i = i + 1 }
+            if bc.deferRootClass < 0 {
+                bcReplayDeferredPath(bc, bc.functionNodes[bc.deferRootFunction].body,
+                    start, count, 0)
+            } else {
+                bcReplayDeferredPath(bc,
+                    bc.classNodes[bc.deferRootClass].methods[bc.deferRootFunction].body,
+                    start, count, 0)
+            }
+        }
+        deferred = deferred - 1
+    }
+    bc.deferReplayDepth = bc.deferReplayDepth - 1
+    bc.deferReplayIndex = savedReplayIndex
+    bc.deferLookupLimit = savedLookupLimit
+    bc.deferLookupLocals = savedLookupLocals
+    bc.ordinal = savedOrdinal
+    bc.currentOrdinal = savedCurrent
+    bc.currentLine = savedLine
+    bc.currentColumn = savedColumn
+    while bc.statementPath.length() > 0 { bc.statementPath.pop() }
+    i = 0
+    while i < savedPath.length() { bc.statementPath.push(savedPath[i]); i = i + 1 }
+    i = 0
+    while i < savedRemaining.length() { bc.remaining[i] = savedRemaining[i]; i = i + 1 }
+}
+
+fun bcReturnMayRunErrdefer(bc: BorrowCheck,
+    value: ParserExpressionNode) r: Bool {
+    let owner = bcTypeDeclarationCanonical(bc, bcTypeBase(bc.returnType))
+    if owner != "seen_std.src.core.result::Result" { return false }
+    let declaration = bc.registry.findCanonical(owner)
+    if declaration < 0 or bc.registry.kinds[declaration] != "Class" or
+        not bc.registry.files[declaration].endsWith("/core/result.seen") {
+        return false
+    }
+    if value.kind == "Call" {
+        let callee = bcResolveCall(bc, value)
+        if callee.canonical == "seen_std.src.core.result::Ok" { return false }
+    }
+    // Unknown branch of a genuine Result can be Err. Check that exit too.
+    return true
+}
+
+fun bcFreezeReturnLoans(bc: BorrowCheck, value: ParserExpressionNode) r: Void {
+    if bc.returnConvention != "borrow" and bc.returnConvention != "ref" { return }
+    let paths = Array<String>()
+    let flags = Array<Int>()
+    bcCollectHolds(bc, value, bc.returnConvention == "ref", paths, flags)
+    var i = 0
+    while i < paths.length() {
+        bcPushLoan(bc, paths[i], flags[i] == 1, -1, 3, 0,
+            "the returned value remains borrowed while deferred bodies run")
+        i = i + 1
+    }
+}
+
 fun bcBlock(bc: BorrowCheck, block: BlockNode) r: Void {
     let savedBlock = bc.curBlock
     let savedIndex = bc.curIndex
     bcBeginScope(bc)
+    let deferMark = bc.deferOrdinals.length()
     var i = 0
     while i < block.statements.length() {
         bc.curBlock = block
         bc.curIndex = i
+        bc.statementPath.push(i)
         bcStatement(bc, block.statements[i])
+        bc.statementPath.pop()
         i = i + 1
     }
+    bcReplayDefers(bc, deferMark, bc.deferOrdinals.length(), false)
+    bcDiscardDefers(bc, deferMark)
     bcEndScope(bc)
     bc.curBlock = savedBlock
     bc.curIndex = savedIndex
@@ -6789,6 +6998,15 @@ fun bcStatement(bc: BorrowCheck, statement: StatementNode) r: Void {
     let loanMark = bc.lPaths.length()
     var enteredRegion = false
     var loopLoans = false
+    if kind == "Defer" or kind == "Errdefer" {
+        bcRegisterDefer(bc, kind == "Errdefer")
+        if ordinal < bc.liveness.subtreeEnds.length() {
+            bc.ordinal = bc.liveness.subtreeEnds[ordinal]
+        } else {
+            bcReport(bc, "E_BORROW_ANALYSIS_LIMIT", "deferred liveness path is unavailable", bc.currentLine, bc.currentColumn)
+        }
+        return
+    }
 
     if kind == "Let" or kind == "Var" or kind == "UiState" or
         kind == "UiComputed" {
@@ -6802,6 +7020,24 @@ fun bcStatement(bc: BorrowCheck, statement: StatementNode) r: Void {
         bcBeginScope(bc)
     } else if kind == "Return" {
         bcCheckReturn(bc, statement.returnValue)
+        let exitLoans = bc.lPaths.length()
+        bcFreezeReturnLoans(bc, statement.returnValue)
+        var lastDefer = bc.deferOrdinals.length()
+        if bc.deferReplayIndex >= 0 { lastDefer = bc.deferReplayIndex }
+        bcReplayDefers(bc, 0, lastDefer,
+            bcReturnMayRunErrdefer(bc, statement.returnValue))
+        bcRemoveLoans(bc, exitLoans, 3, 0)
+        bcBeginScope(bc)
+    } else if kind == "Throw" or kind == "Break" or kind == "Continue" {
+        bcEval(bc, statement.expression, 0)
+        bcEval(bc, statement.returnValue, 0)
+        var firstDefer = 0
+        if kind != "Throw" and bc.loopDeferMarks.length() > 0 {
+            firstDefer = bc.loopDeferMarks[bc.loopDeferMarks.length() - 1]
+        }
+        var lastDefer = bc.deferOrdinals.length()
+        if bc.deferReplayIndex >= 0 { lastDefer = bc.deferReplayIndex }
+        bcReplayDefers(bc, firstDefer, lastDefer, kind == "Throw")
         bcBeginScope(bc)
     } else if kind == "While" {
         bcPoisonLoopKeys(bc, statement)
@@ -6833,9 +7069,18 @@ fun bcStatement(bc: BorrowCheck, statement: StatementNode) r: Void {
         bcEval(bc, statement.loopCondition, 0)
         bcBeginScope(bc)
     }
+    let loop = kind == "While" or kind == "ForIn" or kind == "ParallelFor"
+    if loop { bc.loopDeferMarks.push(bc.deferOrdinals.length()) }
+    bc.statementPath.push(0)
     bcBlock(bc, statement.thenBranch)
+    bc.statementPath.pop()
+    bc.statementPath.push(1)
     bcBlock(bc, statement.elseBranch)
+    bc.statementPath.pop()
+    bc.statementPath.push(2)
     bcBlock(bc, statement.loopBody)
+    bc.statementPath.pop()
+    if loop { bc.loopDeferMarks.pop() }
     bcEndScope(bc)
     if enteredRegion { bc.regionDepth = bc.regionDepth - 1 }
     if loopLoans { bcRemoveLoans(bc, loanMark, 1, 0) }
@@ -6875,6 +7120,22 @@ fun bcCheckFunction(bc: BorrowCheck, function: FunctionNode,
             receiverType = declaredType
             typedReceiver = true
             if className == "" { className = bcTypeBase(declaredType) }
+        }
+    }
+    bcDiscardDefers(bc, 0)
+    while bc.statementPath.length() > 0 { bc.statementPath.pop() }
+    while bc.loopDeferMarks.length() > 0 { bc.loopDeferMarks.pop() }
+    bc.deferLookupLimit = -1
+    bc.deferLookupLocals = -1
+    bc.deferReplayIndex = -1
+    bc.deferReplayDepth = 0
+    bc.deferRootClass = -1
+    bc.deferRootFunction = bcFindFunction(bc, functionName)
+    if ownerClass != "" {
+        let method = bcFindMethod(bc, ownerClass, functionName)
+        if method >= 0 {
+            bc.deferRootClass = method / 100000
+            bc.deferRootFunction = method % 100000
         }
     }
     bc.functionName = functionName
