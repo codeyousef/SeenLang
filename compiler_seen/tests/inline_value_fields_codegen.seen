@@ -1,0 +1,64 @@
+import typechecker.safety_mode.{setDropModeEnabled}
+import codegen.ir_drop_glue.{dropBindRegistry, dropBindValueLayouts,
+    dropGlueSyncModule, dropValueFieldsDefinitionsFor, dropTypeKind}
+
+fun expectValueFields(condition: Bool, message: String) r: Void {
+    if not condition { abort(message) }
+}
+
+fun main() r: Int {
+    setDropModeEnabled(true)
+    let names = Array<String>()
+    names.push("Leaf")
+    names.push("Nested")
+    names.push("Child")
+    names.push("Envelope")
+    let layouts = Array<String>()
+    layouts.push("{ %SeenString }")
+    layouts.push("{ %Leaf, i64 }")
+    layouts.push("{ %SeenString }")
+    layouts.push("{ %Nested, i64 }")
+    let fieldTypes = Array<String>()
+    fieldTypes.push("String")
+    fieldTypes.push("Leaf|Int")
+    fieldTypes.push("String")
+    fieldTypes.push("Nested|Child")
+    let sizes = Array<Int>()
+    sizes.push(16)
+    sizes.push(24)
+    sizes.push(16)
+    sizes.push(32)
+    let noMethods = Array<String>()
+    dropBindRegistry(names, layouts, fieldTypes, sizes, noMethods,
+        noMethods, "Leaf|Nested")
+    dropBindValueLayouts("Leaf|Nested", "Child|Envelope")
+    dropGlueSyncModule("value-fields-test", 0)
+    let release = dropValueFieldsDefinitionsFor("Nested", false)
+    expectValueFields(release.contains(
+        "@\"Leaf.__value_fields_release\"(i64 %vh0)"),
+        "nested inline release must use the nested field address")
+    expectValueFields(release.contains("%vh0 = ptrtoint ptr %va0 to i64"),
+        "inline field cleanup must receive its address")
+    expectValueFields(release.contains("@__seen_str_release(%SeenString %vs0)"),
+        "inline String member must be released")
+    expectValueFields(not release.contains("@seen_pool_free"),
+        "inline cleanup must never free storage supplied by its caller")
+    expectValueFields(not release.contains("%vh0 = load i64"),
+        "an aggregate's first word must not be mistaken for its address")
+    let retain = dropValueFieldsDefinitionsFor("Envelope", true)
+    expectValueFields(retain.contains(
+        "@\"Nested.__value_fields_retain\"(i64 %vh0)"),
+        "retaining a containing value must retain nested inline fields")
+    expectValueFields(retain.contains("@seen_value_retain(ptr %vp1)"),
+        "immutable heap member must gain a reference when copied")
+    expectValueFields(retain.contains("@__seen_str_retain(%SeenString %vs0)"),
+        "nested String member must gain a reference when copied")
+    expectValueFields(dropValueFieldsDefinitionsFor("Envelope", true) == "",
+        "callback definitions must be emitted only once per module")
+    expectValueFields(dropTypeKind("Nested") == 0,
+        "preparing callbacks must not silently activate aggregate owner kinds")
+    println("PASS: inline value member callbacks")
+    return 0
+}
+
+main()

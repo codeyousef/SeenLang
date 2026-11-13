@@ -26,11 +26,11 @@ import codegen.ir_variable_gen.{getExprVariableNameImpl}
 import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl}
 import codegen.ir_generic_aggregate.{genericAggregateClassCountImpl, genericAggregateClassParameterTableImpl}
 import typechecker.ownership_rules.{builtinMethodYieldsOwner, builtinMethodStoresArguments}
-import codegen.ir_codegen_type_state.{isDataTypeState}
+import codegen.ir_codegen_type_state.{isDataTypeState, isInlineDataStructState, isImmutableValueClassState}
 import codegen.ir_codegen_metrics_state.{cseClear}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl}
 import codegen.ir_string_collect.{extractStructFieldTypesImpl}
-import codegen.ir_drop_glue.{dropGlueActive, dropCanonicalType, dropInsideUnsafe, dropInDestructor, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
+import codegen.ir_drop_glue.{dropGlueActive, dropBindValueLayouts, dropValueFieldsDefinitionsFor, dropCanonicalType, dropInsideUnsafe, dropInDestructor, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
 
 var g_dropExcludedCache: String = ""
 var g_dropExcludedCacheStamp: Int = -1
@@ -68,6 +68,35 @@ fun dropBindCurrentModuleState() r: Void {
         getGlobalStructFieldTypesImpl(), getGlobalStructSizesImpl(),
         getGlobalStructMethodNamesImpl(), getGlobalStructMethodRetTypesImpl(),
         g_dropExcludedCache)
+}
+
+// Resolve semantic Value evidence at the state boundary. The leaf glue
+// builder receives canonical names, preserving its acyclic dependency.
+// This prepares callbacks only: it does not alter owner kinds or Copy proof.
+fun dropEnsureValueFieldsState(typeName: String, retaining: Bool) r: Void {
+    if not dropGlueActive() { return }
+    dropBindCurrentModuleState()
+    let names = getGlobalStructNamesImpl()
+    var inlineTypes = ""
+    var valueClasses = ""
+    var i = 0
+    while i < names.length() {
+        if isInlineDataStructState(names[i]) {
+            inlineTypes = inlineTypes + "|" + names[i]
+        }
+        if isImmutableValueClassState(names[i]) {
+            valueClasses = valueClasses + "|" + names[i]
+        }
+        i = i + 1
+    }
+    dropBindValueLayouts(inlineTypes, valueClasses)
+    dropGlueSyncModule(getStringConstantPrefixWithGlobalStateImpl(),
+        getFeatureGeneratedDefinitionsLengthImpl())
+    let definitions = dropValueFieldsDefinitionsFor(typeName, retaining)
+    if definitions != "" {
+        appendFeatureGeneratedDefinitionImpl(definitions)
+        dropGlueNoteDefinitionsLength(getFeatureGeneratedDefinitionsLengthImpl())
+    }
 }
 
 // 0 not droppable, 1 class handle, 2 array, for the current module.

@@ -914,6 +914,131 @@ fun dropFieldLayoutFits(kind: Int, layoutType: String) r: Bool {
     return layoutType == "i64"
 }
 
+// Value callbacks take the address of the payload, never its first word.
+// The same release callback serves inline array elements and regional heap
+// values; storage release remains the caller's responsibility. Metadata is
+// supplied only after semantic identity and Value proof have been resolved.
+var g_dropInlineValueTypes: String = "|"
+var g_dropImmutableValueClasses: String = "|"
+
+fun dropBindValueLayouts(inlineTypes: String, valueClasses: String) r: Void {
+    g_dropInlineValueTypes = "|" + inlineTypes + "|"
+    g_dropImmutableValueClasses = "|" + valueClasses + "|"
+}
+
+fun dropInlineValueType(typeName: String) r: Bool {
+    return g_dropInlineValueTypes.contains("|" +
+        dropCanonicalType(typeName) + "|")
+}
+
+fun dropImmutableValueClass(typeName: String) r: Bool {
+    return g_dropImmutableValueClasses.contains("|" +
+        dropCanonicalType(typeName) + "|")
+}
+
+fun dropValueFieldsSymbol(typeName: String, retaining: Bool) r: String {
+    var suffix = ".__value_fields_release"
+    if retaining { suffix = ".__value_fields_retain" }
+    return "@\"" + dropCanonicalType(typeName) + suffix + "\""
+}
+
+// Register layout metadata independently of drop kind: preparation of these
+// callbacks must not make a class Copy before its consumers retain values.
+fun dropValueFieldsDefinitionsFor(typeName: String, retaining: Bool)
+    r: String {
+
+    if not dropGlueActive() { return "" }
+    let canonical = dropCanonicalType(typeName)
+    if not dropInlineValueType(canonical) and
+        not dropImmutableValueClass(canonical) { return "" }
+    let output = StringBuilder.new()
+    output.append(dropStringHelperDefinition())
+    let pending = Array<String>()
+    let ordinaryDrops = Array<String>()
+    pending.push(canonical)
+    var next = 0
+    while next < pending.length() {
+        let current = pending[next]
+        next = next + 1
+        let symbol = dropValueFieldsSymbol(current, retaining)
+        if not dropGlueWasEmitted(symbol) {
+            let idx = findStructReg(current, g_dropStructNames)
+            if idx >= 0 and idx < g_dropStructLayouts.length() and
+                idx < g_dropStructFieldTypes.length() {
+                dropGlueMarkEmitted(symbol)
+                let layout = g_dropStructLayouts[idx]
+                let fields = extractStructFieldTypesImpl(layout)
+                let types = dropSplitList(g_dropStructFieldTypes[idx], "|")
+                output.append("define linkonce_odr void " + symbol +
+                    "(i64 %h) nounwind {\nentry:\n")
+                output.append("  %null = icmp eq i64 %h, 0\n")
+                output.append("  br i1 %null, label %done, label %live\nlive:\n")
+                output.append("  %p = inttoptr i64 %h to ptr\n")
+                var i = 0
+                while i < fields.length() and i < types.length() {
+                    let fieldType = dropCanonicalType(types[i])
+                    let offset = computeStructFieldOffsetFromLayoutImpl(layout,
+                        i, g_dropStructNames, g_dropStructLayouts,
+                        g_dropStructSizes)
+                    let tag = i.toString()
+                    let address = "%va" + tag
+                    if offset >= 0 {
+                        if fieldType == "String" and fields[i] == "%SeenString" {
+                            output.append("  " + address +
+                                " = getelementptr inbounds i8, ptr %p, i64 " +
+                                offset.toString() + "\n")
+                            output.append("  %vs" + tag +
+                                " = load %SeenString, ptr " + address + "\n")
+                            var operation = "release"
+                            if retaining { operation = "retain" }
+                            output.append("  call void @__seen_str_" + operation +
+                                "(%SeenString %vs" + tag + ")\n")
+                        } else {
+                            if dropInlineValueType(fieldType) {
+                                output.append("  " + address +
+                                    " = getelementptr inbounds i8, ptr %p, i64 " +
+                                    offset.toString() + "\n")
+                                output.append("  %vh" + tag + " = ptrtoint ptr " +
+                                    address + " to i64\n")
+                                output.append("  call void " +
+                                    dropValueFieldsSymbol(fieldType, retaining) +
+                                    "(i64 %vh" + tag + ")\n")
+                                pending.push(fieldType)
+                            } else {
+                                if retaining and dropImmutableValueClass(fieldType)
+                                    and fields[i] == "i64" {
+                                    output.append("  " + address +
+                                        " = getelementptr inbounds i8, ptr %p, i64 " +
+                                        offset.toString() + "\n")
+                                    output.append("  %vh" + tag + " = load i64, ptr " +
+                                        address + "\n")
+                                    output.append("  %vp" + tag + " = inttoptr i64 %vh" +
+                                        tag + " to ptr\n")
+                                    output.append("  call void @seen_value_retain(ptr %vp" +
+                                        tag + ")\n")
+                                }
+                                if not retaining and
+                                    dropFieldLayoutFits(dropTypeKind(fieldType), fields[i]) {
+                                    dropAppendFieldDrop(output, fieldType, fields[i],
+                                        offset, "v" + tag, ordinaryDrops)
+                                }
+                            }
+                        }
+                    }
+                    i = i + 1
+                }
+                output.append("  br label %done\ndone:\n  ret void\n}\n\n")
+            }
+        }
+    }
+    var d = 0
+    while d < ordinaryDrops.length() {
+        emitDropGlueDefinition(output, ordinaryDrops[d])
+        d = d + 1
+    }
+    return output.toString()
+}
+
 // Glue of a class or generic class instance. fieldTypes are the (already
 // substituted) field types; userDropSymbol is "" or the class's drop().
 // A field owning the same type (next: T or next: T?) is released by a loop,
