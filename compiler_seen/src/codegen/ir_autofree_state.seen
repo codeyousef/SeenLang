@@ -1,4 +1,5 @@
 import typechecker.ownership_rules.{initializerArmCount, initializerArmAt, initializerArmDiverges}
+import codegen.ir_drop_glue.{emitDropRegionalInlineTree, dropInlineUserCleanupType}
 import typechecker.ownership_rules.{ownershipNullableHeaderType, ownershipNativeNullableLookup, ownershipIsNullableConstructor, ownershipTypeIsCopy, functionResultHasBorrowedNullablePayload}
 // ir_autofree_state.seen - local automatic cleanup emission.
 //
@@ -779,6 +780,11 @@ fun dropDetachFieldOfReceiverState(ctx: CodegenLoweringContext,
     let address = dropOwnerFieldAddressState(ctx, output, receiver, field, varNames, 0)
     if address == "" {
         abort("error[E_VALUE_REFERENCE_TRACKING]: cannot detach original owned field storage")
+    }
+    if dropOwnsInlineDataState(fieldType) and dropInlineUserCleanupType(fieldType) {
+        dropEnsureGlueState(fieldType)
+        emitDropRegionalInlineTree(output, getFeatureRegBoxImpl(), address,
+            fieldType, false, 0)
     }
     dropMoveOwnerSlotState(output, dropKindOfTypeState(fieldType), address, fieldType)
 }

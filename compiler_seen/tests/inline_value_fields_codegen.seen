@@ -1,4 +1,5 @@
 import codegen.ir_option_aggregate.{emitOptionIntoSomeImpl}
+import codegen.ir_drop_glue.{emitDropRegionalInlineLive, emitDropRegionalInlineTree}
 import codegen.ir_stmt_decl.{reserveInlinePlaceFlagSlotImpl, findInlinePlaceFlagSlotImpl}
 import codegen.ir_drop_glue.{dropBindInlineUserCleanupLayouts,
     dropInlineUserCleanupType, dropInlineUserCleanupLayoutsPresent}
@@ -535,6 +536,27 @@ fun main() r: Int {
     dropLeaveNestedFunction()
     expectValueFields(dropInlineUserCleanupType("UserPair"),
         "nested scratch restore must recover exact enclosing destructor metadata")
+    let regionalOutput = StringBuilder.new()
+    let regionalRegs = [0]
+    let regionalLive = emitDropRegionalInlineLive(regionalOutput, regionalRegs,
+        "%regional.pair", "UserPair")
+    emitDropRegionalInlineTree(regionalOutput, regionalRegs, "%regional.pair",
+        "UserPair", false, 0)
+    let regionalCode = regionalOutput.toString()
+    expectValueFields(regionalCode.contains("@seen_region_inline_live(ptr %regional.pair, ptr @\"UserPair.__drop\")") and
+        regionalCode.contains(regionalLive + " = icmp ne i64") and
+        regionalCode.contains("ptr @\"UserMark.__drop\", i64 0") and
+        regionalCode.contains("ptr @\"UserPair.__drop\", i64 0") and
+        regionalCode.contains("ptr %regional.pair, i64 0") and
+        regionalCode.contains("ptr %regional.pair, i64 8") and
+        not regionalCode.contains("alloca") and not regionalCode.contains("load i1"),
+        "regional moves must mark each actual typed interior place without frame flags")
+    let regionalRevive = StringBuilder.new()
+    emitDropRegionalInlineTree(regionalRevive, regionalRegs, "%regional.pair",
+        "UserPair", true, 0)
+    expectValueFields(regionalRevive.toString().contains("ptr @\"UserMark.__drop\", i64 1") and
+        not regionalRevive.toString().contains("i64 0)"),
+        "replacement must revive every typed descendant by the same stable key")
     let partialOutput = StringBuilder.new()
     let partialRegs = [0]
     let partialRoot = dropDeclarePlaceLiveFlag(partialOutput, partialRegs,

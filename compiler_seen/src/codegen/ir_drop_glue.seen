@@ -2305,6 +2305,54 @@ fun dropInlinePlaceFieldTypes(typeName: String) r: Array<String> {
     return fields
 }
 
+// Regional validity is separate from scoped flags: an interior place can
+// remain owned by a deferred regional object after the moving frame returns.
+// The exact typed callback distinguishes a root from its offset-zero child.
+fun emitDropRegionalInlineLive(output: StringBuilder, regBox: Array<Int>,
+    address: String, typeName: String) r: String {
+    let rawLive = getNextRegFn(regBox)
+    let live = getNextRegFn(regBox)
+    output.append("  " + rawLive + " = call i64 @seen_region_inline_live(ptr " +
+        address + ", ptr @\"" + dropCanonicalType(typeName) + ".__drop\")\n")
+    output.append("  " + live + " = icmp ne i64 " + rawLive + ", 0\n")
+    return live
+}
+
+// Update the actual typed subtree when a complete value leaves or replaces a
+// place. No source expression is evaluated here; callers pass its one already
+// computed address. Heap places are ignored by the runtime authority.
+fun emitDropRegionalInlineTree(output: StringBuilder, regBox: Array<Int>,
+    address: String, typeName: String, initialized: Bool, depth: Int) r: Void {
+    if depth > 64 { abort("error[E_VALUE_LAYOUT]: regional inline nesting limit") }
+    if not dropInlineUserCleanupType(typeName) { return }
+    let index = dropClassStorageIndexOfBase(dropGenericBase(typeName))
+    if index < 0 { abort("error[E_VALUE_LAYOUT]: unresolved regional inline layout") }
+    var value = "0"
+    if initialized { value = "1" }
+    output.append("  call void @seen_region_inline_set_live(ptr " + address +
+        ", ptr @\"" + dropCanonicalType(typeName) + ".__drop\", i64 " + value + ")\n")
+    let fields = dropInlinePlaceFieldTypes(typeName)
+    let layout = g_dropStructLayouts[index]
+    let layoutFields = extractStructFieldTypesImpl(layout)
+    if fields.length() != layoutFields.length() {
+        abort("error[E_VALUE_LAYOUT]: regional inline field count mismatch")
+    }
+    var i = 0
+    while i < fields.length() {
+        if dropInlineValueType(fields[i]) and dropInlineUserCleanupType(fields[i]) {
+            let offset = computeStructFieldOffsetFromLayoutImpl(layout, i,
+                g_dropStructNames, g_dropStructLayouts, g_dropStructSizes)
+            if offset < 0 { abort("error[E_VALUE_LAYOUT]: unresolved regional inline offset") }
+            let childAddress = getNextRegFn(regBox)
+            output.append("  " + childAddress + " = getelementptr inbounds i8, ptr " +
+                address + ", i64 " + offset.toString() + "\n")
+            emitDropRegionalInlineTree(output, regBox, childAddress, fields[i],
+                initialized, depth + 1)
+        }
+        i = i + 1
+    }
+}
+
 // A destructor body tears down its remaining fields using its own live
 // flags. Data without a user destructor is visited recursively, preserving
 // partial moves of descendants; a child with a destructor is always whole.
