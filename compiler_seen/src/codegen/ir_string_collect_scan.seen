@@ -1,6 +1,7 @@
 // ir_string_collect_scan.seen - AST walks for string constants and self-calls.
 
 import parser.real_parser.{ParserExpressionNode, ProgramNode, BlockNode, StatementNode, getUiSlotCount, getUiSlotBlock}
+import parser.real_parser.{closureHasBlock, getClosureBlock}
 import codegen.ir_string_collect.{ensureStringConstCache, hasCachedStringConst, cacheStringConstUnchecked}
 
 ///
@@ -207,6 +208,7 @@ fun collectStringConstantsFromStatementImpl(stmt: StatementNode, stringConstants
         collectStringConstantsFromBlockImpl(stmt.thenBranch, stringConstants, callCountNamesBox, callCountEntriesBox)
     }
     if stmt.kind == "Defer" or stmt.kind == "Errdefer" {
+        collectStringConstantsFromBlockImpl(stmt.thenBranch, stringConstants, callCountNamesBox, callCountEntriesBox)
         collectStringConstantsFromExprImpl(stmt.expression, stringConstants, callCountNamesBox, callCountEntriesBox)
     }
     if stmt.kind == "TryCatch" {
@@ -253,6 +255,17 @@ fun collectStringConstantsFromExprImpl(expr: ParserExpressionNode, stringConstan
             collectStringConstantsFromBlockImpl(getUiSlotBlock(expr, i),
                 stringConstants, callCountNamesBox, callCountEntriesBox)
             i = i + 1
+        }
+    }
+    if expr.kind == "Closure" {
+        var clOperandIdx = 0
+        while clOperandIdx < expr.operands.length() {
+            collectStringConstantsFromExprImpl(expr.operands[clOperandIdx], stringConstants, callCountNamesBox, callCountEntriesBox)
+            clOperandIdx = clOperandIdx + 1
+        }
+        if closureHasBlock(expr) {
+            collectStringConstantsFromBlockImpl(getClosureBlock(expr),
+                stringConstants, callCountNamesBox, callCountEntriesBox)
         }
     }
     if expr.kind == "UiCallback" {

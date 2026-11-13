@@ -45,6 +45,7 @@ import process.process.{runCommand, runProgram, runProgramRequest, CommandResult
 import env.env.{args, getOrDefault, set, removeEnv, has}
 import codegen.llvm_ir_gen.{LLVMIRGenerator, newLLVMIRGenerator, overrideTargetTriple}
 import parser.real_parser.{ProgramNode, ItemNode, ImportSymbolNode, ClassNode, FunctionNode, ParamNode, TypeNode, AnnotationNode, StatementNode, ParserExpressionNode, BlockNode, EnumNode, getUiSlotCount, getUiSlotBlock}
+import parser.real_parser.{closureHasBlock, getClosureBlock}
 import lexer.language_pack.{resolveLanguagesRoot}
 ///
 Frozen bootstrap compilers only discover imports directly reachable from this
@@ -1601,6 +1602,9 @@ fun normalizeExpressionModuleAliases(expr: ParserExpressionNode,
         normalizeBlockModuleAliases(getUiSlotBlock(expr, slotIdx), aliases,
             shadows)
         slotIdx = slotIdx + 1
+    }
+    if closureHasBlock(expr) {
+        normalizeBlockModuleAliases(getClosureBlock(expr), aliases, shadows)
     }
     while shadows.length() > scopeStart { shadows.pop() }
 
@@ -9133,6 +9137,7 @@ fun discoverImportsFromSourceText(paths: Array<String>, processedPaths: Array<St
         pos = pos + 1
     }
     queueImplicitRuntimeMemoryImport(paths, processedPaths, inputFile, currentPath, sourceDir, isBootstrap, content)
+    queueImplicitPreludeImports(paths, processedPaths, inputFile, currentPath, sourceDir, isBootstrap, content)
     return
 }
 
@@ -9148,6 +9153,67 @@ fun boundsChecksEnabledForGraph(modulePaths: Array<String>) r: Bool {
         return true
     }
     return not _seedModuleOnUnmigratedList("seen_compiler.src.main_compiler")
+}
+
+// True when `name` occurs as a whole word that is not a member (`x.None`).
+fun sourceTextUsesPreludeName(content: String, name: String) r: Bool {
+    var from = 0
+    while from < content.length() {
+        let at = content.indexOf(name, from)
+        if at < 0 {
+            return false
+        }
+        var wordStart = true
+        if at > 0 {
+            let before = content.byteAt(at - 1)
+            if before == 46 or before == 95 or (before >= 48 and before <= 57) or
+                (before >= 65 and before <= 90) or (before >= 97 and before <= 122) {
+                wordStart = false
+            }
+        }
+        var wordEnd = true
+        let after = at + name.length()
+        if after < content.length() {
+            let next = content.byteAt(after)
+            if next == 95 or (next >= 48 and next <= 57) or
+                (next >= 65 and next <= 90) or (next >= 97 and next <= 122) {
+                wordEnd = false
+            }
+        }
+        if wordStart and wordEnd {
+            return true
+        }
+        from = at + 1
+    }
+    return false
+}
+
+// Implicit prelude (see the parser's injectPreludeImports): a module that
+// uses Result/Ok/Err or Option/Some/None gets core.result / core.option in
+// its graph without writing the import. Compiler sources keep their explicit
+// imports, so the frozen seed sees no change.
+fun queueImplicitPreludeImports(paths: Array<String>, processedPaths: Array<String>, inputFile: String, currentPath: String, sourceDir: String, isBootstrap: Bool, content: String) r: Void {
+    if isBootstrap or isCompilerSourceDir(sourceDir) or
+        isStdlibSourceDir(sourceDir) {
+        return
+    }
+    let lb = "{"
+    if not currentPath.endsWith("core/result.seen") {
+        if sourceTextUsesPreludeName(content, "Result") or
+            sourceTextUsesPreludeName(content, "Ok") or
+            sourceTextUsesPreludeName(content, "Err") {
+            queueImportTextPath(paths, processedPaths, inputFile, currentPath,
+                sourceDir, isBootstrap, "core.result." + lb + "Result}")
+        }
+    }
+    if not currentPath.endsWith("core/option.seen") {
+        if sourceTextUsesPreludeName(content, "Option") or
+            sourceTextUsesPreludeName(content, "Some") or
+            sourceTextUsesPreludeName(content, "None") {
+            queueImportTextPath(paths, processedPaths, inputFile, currentPath,
+                sourceDir, isBootstrap, "core.option." + lb + "Option}")
+        }
+    }
 }
 
 fun moduleGraphContainsCompilerSources(modulePaths: Array<String>) r: Bool {
@@ -12615,9 +12681,13 @@ fun checkUnresolvedFreeCallStatement(result: FrontendResult,
     if stmt.kind == "Let" or stmt.kind == "Var" {
         checkUnresolvedFreeCallExpression(result, modulePath, moduleProgram,
             stmt.initializer, boundNames, boundTypes, ownerClassName, funcLine)
-        let boundType = inferStatementBindingTypeInModules(modulePath,
+        var boundType = inferStatementBindingTypeInModules(modulePath,
             moduleProgram, g_validationModulePaths, g_validationFrontends,
             stmt, boundNames, boundTypes, ownerClassName)
+        // A lambda binding is callable (a function pointer, as in codegen).
+        if boundType == "" and stmt.initializer.kind == "Closure" {
+            boundType = "Int"
+        }
         addBoundType(boundNames, boundTypes, stmt.variableName, boundType)
         return
     }

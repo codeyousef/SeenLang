@@ -12,7 +12,7 @@ import parser.real_parser.{ProgramNode, FunctionNode, ClassNode, BlockNode,
     StatementNode}
 import parser.real_parser.{ParserExpressionNode, TypeNode, AnnotationNode}
 import parser.real_parser.{ParamNode}
-import parser.real_parser.{getUiCallArgName}
+import parser.real_parser.{getUiCallArgName, closureHasBlock, getClosureBlock}
 import simd.ir_types.{simdBuiltinLanes, simdMaskLanes,
     simdComparisonMaskName, simdIsComparisonOperator, simdConstructorLaneSupported,
     simdX86DotType, simdKnownTarget, simdArmBlockArity}
@@ -3111,6 +3111,13 @@ fun semanticCheckExpression(result: LexicalSemanticResult,
             }
             parameterIndex = parameterIndex + 1
         }
+        if closureHasBlock(expression) {
+            // Block body: the value expression is its last statement.
+            semanticCheckBlock(result, getClosureBlock(expression), bindings,
+                moduleName, file, ownerType, genericOwner, genericNames)
+            bindings.endScope()
+            return
+        }
         var bodyIndex = 0
         while bodyIndex < expression.operands.length() {
             semanticCheckExpression(result, expression.operands[bodyIndex],
@@ -3443,6 +3450,8 @@ fun semanticCheckBlock(result: LexicalSemanticResult, block: BlockNode,
             var typeName = statement.variableType.typeName
             let hasExplicitType = typeName != "" and typeName != "Unknown"
             if not hasExplicitType { typeName = statement.initializer.literalType }
+            // A slot-registry id (block lambdas, UI callbacks) is not a type.
+            if typeName.startsWith("__ui_slots:") { typeName = "" }
             var identity = ""
             if hasExplicitType {
                 identity = resolveSemanticTypeNode(result,
@@ -3602,8 +3611,21 @@ fun semanticCheckBlock(result: LexicalSemanticResult, block: BlockNode,
                 moduleName, file, statement.line, statement.column, ownerType, genericOwner, genericNames)
             semanticCheckExpression(result, statement.condition, bindings,
                 moduleName, file, statement.line, statement.column, ownerType, genericOwner, genericNames)
+            // `if let x = e { }` binds x in the then block only.
+            let bindsName = statement.kind == "IfLet" and
+                statement.variableName != "" and
+                statement.variableName != "_"
+            if bindsName {
+                bindings.beginScope()
+                var boundIdentity = semanticExpressionBindingIdentity(result,
+                    statement.condition, bindings, moduleName)
+                if boundIdentity == "" { boundIdentity = "Unknown" }
+                bindings.define(statement.variableName, boundIdentity, false,
+                    file, statement.line, statement.column)
+            }
             semanticCheckBlock(result, statement.thenBranch, bindings,
                 moduleName, file, ownerType, genericOwner, genericNames)
+            if bindsName { bindings.endScope() }
             semanticCheckBlock(result, statement.elseBranch, bindings,
                 moduleName, file, ownerType, genericOwner, genericNames)
             if entersUnsafe { g_semanticUnsafeDepth = g_semanticUnsafeDepth - 1 }

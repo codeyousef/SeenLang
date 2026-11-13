@@ -545,7 +545,18 @@ let doubled = apply(nums, |x| x * 2)
 let filtered = items.filter(|x| x > 0)
 ```
 
-Closures use `|params| expression` syntax. Currently no-capture (function pointer) semantics.
+Closures use `|params| expression` syntax, or a block body whose last
+expression is the value (Kotlin's `{ x -> stmt; value }`):
+
+```seen
+let score = |x| {
+    let base = x * x
+    base + 1
+}
+```
+
+A body that ends in a statement (an assignment, a loop) returns nothing
+useful. Closures currently have no-capture (function pointer) semantics.
 
 ## Nullable Types
 
@@ -1097,9 +1108,18 @@ fun processFile(path: String) {
 }
 ```
 
+A `defer` body (a block, or one statement: `defer file.close()`) runs on
+every exit from its scope: the end of the block, `return`, `break`,
+`continue` and `?` propagation. Several defers run newest first. A returned
+value is computed before the defers run, so `defer { x = 0 }` does not
+change what `return x` returns. Panics abort the process without running
+defers.
+
 ### errdefer
 
-Only executes if the scope exits via error:
+Only executes if the scope exits with an error: a returned `Err` or a `?`
+that propagates one. On such an exit defers and errdefers run together,
+newest first.
 
 ```seen
 fun allocateResource() r: Result<Resource, String> {
