@@ -57,7 +57,7 @@ import typechecker.ownership_rules.{functionTypeDisplay}
 import typechecker.ownership_rules.{disjointnessCheckNeeded}
 import typechecker.ownership_rules.{builtinMethodReturnsBorrow}
 import typechecker.region_checker.{RegionBindingTable, resolveRegionBindings}
-import typechecker.ownership_checker.{ownBuiltinMethodConsumesReceiver}
+import typechecker.ownership_checker.{ownBuiltinMethodConsumesReceiver, ownBuiltinMethodBorrowsPayload}
 import typechecker.ownership_rules.{DisjointBindingCheck, disjointBindingChecks}
 import typechecker.ownership_rules.{placePathOf, placeRoot}
 import typechecker.local_types.{localParameterSpelling}
@@ -1165,8 +1165,9 @@ fun bcTypeOf(bc: BorrowCheck, expression: ParserExpressionNode) r: String {
             expression.callee)
         // Option/Result payload extraction: the receiver's type is already
         // the payload type (bcTypeCore removes the Option wrapper).
-        if methodIndex < 0 and ownBuiltinMethodConsumesReceiver(
-            expression.callee) {
+        if methodIndex < 0 and (ownBuiltinMethodConsumesReceiver(
+            expression.callee) or ownBuiltinMethodBorrowsPayload(
+                expression.callee)) {
             return receiverType
         }
         if methodIndex < 0 and bcOptionQueryMethod(expression.callee) {
@@ -2077,6 +2078,39 @@ fun bcResolveMethod(bc: BorrowCheck, receiverType: String, method: String,
 
     let resolved = bcResolveMethodPlain(bc, receiverType, method,
         argumentCount, display)
+    let base = bcTypeBase(receiverType)
+    var auditedQuery = resolved.known != 1
+    if resolved.canonical.startsWith("seen_std.src.core.option::Option.") or
+        resolved.canonical.startsWith("seen_std.src.core.result::Result.") {
+        auditedQuery = resolved.declaredReceiver == "" and
+            resolved.declaredResult == ""
+        var parameter = 0
+        while parameter < resolved.declaredParameters.length() {
+            if resolved.declaredParameters[parameter] != "" {
+                auditedQuery = false
+            }
+            parameter = parameter + 1
+        }
+    }
+    if ownBuiltinMethodBorrowsPayload(method) and auditedQuery {
+        // Nullable receivers lose their wrapper in bcTypeCore. A resolved
+        // user method keeps its own signature; builtin queries borrow both
+        // the wrapper and a fallback value, even on an owned wrapper.
+        resolved.known = 2
+        resolved.receiver = "borrow"
+        resolved.result = "borrow"
+        resolved.parameters = Array<String>()
+        resolved.fallbackParameter = "borrow"
+        if base == "Result" {
+            if method == "unwrapErr" {
+                resolved.returnType = bcTypeArgument(receiverType, 1)
+            } else {
+                resolved.returnType = bcTypeArgument(receiverType, 0)
+            }
+        } else {
+            resolved.returnType = bcTypeCore(receiverType)
+        }
+    }
     if bcMethodReturnsView(receiverType, method) {
         resolved.result = "borrow"
         resolved.viewResult = true
@@ -2201,8 +2235,8 @@ fun bcOptionQueryMethod(method: String) r: Bool {
 
 // Built-in Option/Result methods (the payload type is the receiver's type
 // with its Option/nullable wrapper removed). A payload extraction
-// (ownership_checker.ownBuiltinMethodConsumesReceiver: unwrap, expect,
-// unwrapOr, getOrElse, unwrapErr, intoOk, intoErr) consumes the receiver
+// (ownership_checker.ownBuiltinMethodConsumesReceiver: intoOk, intoErr)
+// consumes the receiver
 // only when the receiver is an owner local and the payload is owned; then
 // the result is a fresh owner. Otherwise it borrows the receiver, and the
 // result borrows from it (an owned payload) or is a copy (a value payload).
@@ -2957,7 +2991,8 @@ fun bcExtractionReceiverPlace(bc: BorrowCheck,
     expression: ParserExpressionNode) r: String {
 
     if expression.kind != "MethodCall" { return "" }
-    if not ownBuiltinMethodConsumesReceiver(expression.callee) { return "" }
+    if not ownBuiltinMethodConsumesReceiver(expression.callee) and
+        not ownBuiltinMethodBorrowsPayload(expression.callee) { return "" }
     if not bcCallHasReceiver(bc, expression) { return "" }
     return bcReceiverPlace(bc, expression)
 }

@@ -1,6 +1,6 @@
 // OUTPUT: total=12 code=7 early=3
 // Reading a Result without taking its owned payload leaves it intact:
-// an early return that consumes it ends that path; a Copy payload is
+// an early return transfers the result itself; a Copy payload is
 // copied out; a field read through unwrapErr() only borrows it.
 import core.result.{Result, Ok, Err}
 
@@ -18,7 +18,7 @@ fun attempt(value: Int) r: Result<Int, Failure> {
 fun forward(value: Int) r: Result<Int, Failure> {
     let result = attempt(value)
     if result.isErr() {
-        return Err<Int, Failure>(result.unwrapErr())
+        return result
     }
     let doubled = result.unwrap()
     if doubled > 100 {
@@ -31,7 +31,10 @@ fun failureCode(value: Int) r: Int {
     let result = attempt(value)
     var code = 0
     if result.isErr() {
-        code = result.unwrapErr().code
+        let error = result.unwrapErr()
+        code = error.code
+        let repeated = result.unwrapErr()
+        if repeated.code != code { return -1 }
     }
     let again = result
     return code

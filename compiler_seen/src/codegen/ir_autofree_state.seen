@@ -407,6 +407,12 @@ fun dropInitializerShapeState(ctx: CodegenLoweringContext,
 
     if not dropGlueActive() { return 0 }
     let kind = expr.kind
+    if kind == "TryPropagate" and expr.operands.length() > 0 and
+        inferLoweredExpressionType(ctx, expr.operands[0]).startsWith("Result<") {
+        // The success edge releases the consumed Result and transfers its
+        // payload; the caller now owns that value, even for a named source.
+        return 1
+    }
     if kind == "Call" {
         // A call returning a borrow (3.9) binds a borrow.
         if dropCalleeReturnsBorrowState(dropCallBaseName(expr.callee)) {

@@ -873,6 +873,39 @@ fun ownReceiverIsBorrowed(c: OwnChecker, call: ParserExpressionNode)
     return ownIsBorrowedValue(c, base)
 }
 
+// Builtin queries have no source declaration. A declared query is audited
+// only in the two core modules, and written conventions always take priority.
+fun ownCallIsPayloadQuery(c: OwnChecker, call: ParserExpressionNode,
+    receiverIdentity: String, declarationIndex: Int) r: Bool {
+    if not ownBuiltinMethodBorrowsPayload(call.callee) { return false }
+    if not localTypeIsNullable(receiverIdentity) and
+        not receiverIdentity.startsWith("Result<") { return false }
+    if declarationIndex < 0 { return true }
+    let registry = c.env.registry
+    let moduleName = registry.modules[declarationIndex]
+    if moduleName != "seen_std.src.core.option" and
+        moduleName != "seen_std.src.core.result" { return false }
+    let canonical = registry.canonicalNames[declarationIndex]
+    let words = ["borrow", "ref", "own", "move"]
+    var i = 0
+    while i < words.length() {
+        if registry.decoratorHasArgument(canonical, "receiver_convention",
+            words[i]) or registry.decoratorHasArgument(canonical,
+                "return_convention", words[i]) { return false }
+        i = i + 1
+    }
+    i = 0
+    while i < registry.parameterOwners.length() {
+        if registry.parameterOwners[i] == canonical and
+            registry.parameterOwnerships[i] != "" { return false }
+        i = i + 1
+    }
+    let result = registry.callableReturnTypeName(declarationIndex)
+    return not result.startsWith("borrow:") and
+        not result.startsWith("ref:") and not result.startsWith("own:") and
+        not result.startsWith("move:")
+}
+
 // True when a method call returns a value its receiver keeps owning.
 fun ownCallResultIsBorrowed(c: OwnChecker, call: ParserExpressionNode)
     r: Bool {
@@ -881,6 +914,11 @@ fun ownCallResultIsBorrowed(c: OwnChecker, call: ParserExpressionNode)
     let receiverIdentity = localReceiverType(env, call)
     let receiverKind = env.receiverKind
     let declarationIndex = localCalleeIndex(env, call)
+    // Audited wrapper queries keep their payload even when an unmigrated
+    // library body has a provisional consuming convention.
+    if ownCallIsPayloadQuery(c, call, receiverIdentity, declarationIndex) {
+        return true
+    }
     if receiverKind != 0 {
         return localCallableReturnsBorrow(env, declarationIndex)
     }
@@ -895,11 +933,6 @@ fun ownCallResultIsBorrowed(c: OwnChecker, call: ParserExpressionNode)
     }
     // Builtin or not yet migrated callee: classify by the operation.
     if ownAccessorName(call.callee) { return true }
-    if ownBuiltinMethodConsumesReceiver(call.callee) and
-        (localTypeIsNullable(receiverIdentity) or
-            receiverIdentity.startsWith("Result<")) {
-        return ownReceiverIsBorrowed(c, call)
-    }
     return localCallableReturnsBorrow(env, declarationIndex)
 }
 
@@ -911,6 +944,10 @@ fun ownIsBorrowedValue(c: OwnChecker, expression: ParserExpressionNode)
     r: Bool {
 
     let kind = expression.kind
+    if kind == "TryPropagate" and expression.operands.length() > 0 and
+        localTypeOfExpression(c.env, expression.operands[0]).startsWith("Result<") {
+        return false
+    }
     if kind == "VarExpr" or kind == "Variable" {
         let name = ownExpressionName(expression)
         let index = c.env.lookupIndex(name)
@@ -933,7 +970,7 @@ fun ownIsBorrowedValue(c: OwnChecker, expression: ParserExpressionNode)
         // leaves the optional or result intact (ownMethodCall does not
         // consume it there), so the field stays owned by it.
         if base.kind == "MethodCall" and
-            ownBuiltinMethodConsumesReceiver(base.callee) and
+            ownBuiltinMethodBorrowsPayload(base.callee) and
             c.env.lookupIndex(base.callee) < 0 and
             localCalleeIndex(c.env, base) < 0 { return true }
         return ownIsBorrowedValue(c, base)
@@ -1150,12 +1187,16 @@ fun ownBuiltinMethodStoresArguments(methodName: String) r: Bool {
         methodName == "send" or methodName == "offer"
 }
 
-// Builtin Option/Result methods that move the payload out of the receiver.
-fun ownBuiltinMethodConsumesReceiver(methodName: String) r: Bool {
+// Builtin Option/Result queries read a payload owned by the wrapper.
+// Copy results can be copied; non-Copy results remain borrowed.
+fun ownBuiltinMethodBorrowsPayload(methodName: String) r: Bool {
     return methodName == "unwrap" or methodName == "expect" or
         methodName == "unwrapOr" or methodName == "getOrElse" or
-        methodName == "unwrapErr" or methodName == "intoOk" or
-        methodName == "intoErr"
+        methodName == "unwrapErr"
+}
+
+fun ownBuiltinMethodConsumesReceiver(methodName: String) r: Bool {
+    return methodName == "intoOk" or methodName == "intoErr"
 }
 
 fun ownArguments(c: OwnChecker, call: ParserExpressionNode,
@@ -1469,7 +1510,9 @@ fun ownMethodCall(c: OwnChecker, call: ParserExpressionNode) r: Void {
     let declarationIndex = localCalleeIndex(env, call)
 
     var consumesReceiver = false
-    if receiverKind == 0 {
+    let wrapperQuery = ownCallIsPayloadQuery(c, call, receiverIdentity,
+        declarationIndex)
+    if receiverKind == 0 and not wrapperQuery {
         if declarationIndex >= 0 {
             consumesReceiver = localCallableConsumesReceiver(env,
                 declarationIndex)
@@ -1503,6 +1546,12 @@ fun ownMethodCall(c: OwnChecker, call: ParserExpressionNode) r: Void {
         }
     }
 
+    if wrapperQuery {
+        // A default value may be returned as a borrow too. Queries keep
+        // neither their receiver nor their fallback argument.
+        ownArguments(c, call, -1, false, methodName)
+        return
+    }
     if declarationIndex >= 0 {
         ownArguments(c, call, declarationIndex, false, methodName)
         return
@@ -1687,6 +1736,13 @@ fun ownWhenExpression(c: OwnChecker, expression: ParserExpressionNode,
 // Evaluate an expression whose value is read, not moved.
 fun ownRead(c: OwnChecker, expression: ParserExpressionNode) r: Void {
     let kind = expression.kind
+    if kind == "TryPropagate" and expression.operands.length() > 0 and
+        localTypeOfExpression(c.env, expression.operands[0]).startsWith("Result<") {
+        // Either edge consumes the wrapper: Err transfers it to the caller,
+        // while Ok moves its payload out and releases the container.
+        ownConsume(c, expression.operands[0], "propagated with '?'")
+        return
+    }
     // Only the method call directly under a field read or a non-consuming
     // method call is projected; anything deeper is evaluated normally.
     let projected = c.projecting
@@ -1961,6 +2017,11 @@ fun ownInitializer(c: OwnChecker, initializer: ParserExpressionNode,
     declaredWithVar: Bool) r: Int {
 
     let kind = initializer.kind
+    if kind == "TryPropagate" and initializer.operands.length() > 0 and
+        localTypeOfExpression(c.env, initializer.operands[0]).startsWith("Result<") {
+        ownConsume(c, initializer.operands[0], "propagated with '?'")
+        return 1
+    }
     let shape = initializerShape(initializer)
     if shape == 2 {
         let name = ownExpressionName(initializer)
