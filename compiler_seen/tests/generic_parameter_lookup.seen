@@ -2,7 +2,7 @@ import codegen.ir_method_finalize.{resolveMethodCallInstanceTypeNameImpl}
 import codegen.ir_expr_type_driver.{inferExpressionTypeState}
 import parser.real_parser.{ParserExpressionNode, FunctionNode, AnnotationNode, ItemNode, ParamNode, ProgramNode}
 import bootstrap.frontend.{run_frontend_declarations, run_frontend, FrontendResult}
-import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, newGenericAggregateDemandImpl, genericAggregateDemandAtImpl, genericAggregateDemandsImpl, registerGenericAggregateDeclarationImpl, genericAggregateClassParameterNameImpl, recordGenericFunctionItemDemandImpl, genericAggregateRegistryImpl, setGenericAggregateTrustedStdlibRootImpl, rewriteGenericAggregateSpellingImpl, genericAggregateTypedResultNameImpl, genericAggregateLoweredResultTypeImpl, genericAggregateOwnedOptionPayloadImpl, genericAggregateTypedResultSourceImpl, genericAggregateTypedResultArgumentImpl, discoverTypedResultPropagationImpl, genericAggregateIsTrustedResultImpl, configureGenericAggregateReparseImpl, recordGenericAggregateFunctionBodyImpl, recordGenericAggregateFunctionUseImpl, genericAggregateResolveTypeImpl, substituteGenericAggregateSpellingImpl, genericHierarchyBodyRequiredImpl, genericFunctionItemDemandsImpl, collectGenericFunctionItemsImpl}
+import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, newGenericAggregateDemandImpl, genericAggregateDemandAtImpl, genericAggregateDemandsImpl, registerGenericAggregateDeclarationImpl, genericAggregateClassParameterNameImpl, recordGenericFunctionItemDemandImpl, genericAggregateRegistryImpl, setGenericAggregateTrustedStdlibRootImpl, rewriteGenericAggregateSpellingImpl, genericAggregateTypedResultNameImpl, genericAggregateLoweredResultTypeImpl, genericAggregateOwnedOptionPayloadImpl, genericAggregateTypedResultSourceImpl, genericAggregateTypedResultArgumentImpl, discoverTypedResultPropagationImpl, genericAggregateIsTrustedResultImpl, configureGenericAggregateReparseImpl, recordGenericAggregateFunctionBodyImpl, recordGenericAggregateFunctionUseImpl, genericAggregateResolveTypeImpl, substituteGenericAggregateSpellingImpl, genericHierarchyBodyRequiredImpl, genericHierarchyClassBodyRequiredImpl, genericFunctionItemDemandsImpl, collectGenericFunctionItemsImpl}
 import typechecker.local_types.{resolveLocalTypes, rewriteLocalFunctionItems, LocalTypeEnv, localFieldType, localThisType, localStripNullable}
 import codegen.ir_generic_aggregate_layout.{snapshotGenericAggregateLayoutImpl, materializeGenericAggregateLayoutImpl}
 import codegen.ir_generic_aggregate_function_body.{validateGenericAggregateFunctionUsesImpl}
@@ -566,6 +566,38 @@ fun hierarchyBodyDemandClosure() r: Bool {
     return false
 }
 
+fun hierarchyClassBodyDemand() r: Bool {
+    resetGenericAggregateSpecializationImpl()
+    let caller = run_frontend("fun runFactory() r: Void { let factory = Factory<Int> {} }", "class-caller.seen", "en")
+    let source = run_frontend("class BodyRoot {} class BodyLeaf<T> extends BodyRoot { var payload: T } class Factory<T> { fun build(value: T) r: Void { let leaf = BodyLeaf<T> { payload: value } } } class Wrong { fun build<T>(value: T) r: Void { let leaf = BodyLeaf<T> { payload: value } } }", "class-body.seen", "en")
+    if not caller.success or not source.success { return false }
+    registerGenericAggregateDeclarationImpl(caller.program, "classcaller", "class-caller.seen")
+    registerGenericAggregateDeclarationImpl(source.program, "classbody", "class-body.seen")
+    genericAggregateRegistryImpl().registerImport("classcaller", "Factory", "classbody", "Factory")
+    visitGenericAggregateProgramImpl(caller.program, "classcaller", true)
+    if genericAggregateDemandsImpl().length() != 0 { return false }
+    // Check unsupported own method parameters before codegen. Ordinary
+    // class-owned T is supported by the whole-class clone.
+    let types = resolveLocalTypes(source.program, "classbody", "class-body.seen", genericAggregateRegistryImpl())
+    var rejected = false
+    var i = 0
+    while i < types.diagnostics.length() {
+        if types.diagnostics[i].code == "E_GENERIC_METHOD_SPECIALIZATION" { rejected = true }
+        i = i + 1
+    }
+    // Discover only the supported class for this demand query.
+    let supported = run_frontend("class Factory<T> { fun build(value: T) r: Void { let leaf = BodyLeaf<T> { payload: value } } }", "class-supported.seen", "en")
+    if not supported.success { return false }
+    visitGenericAggregateProgramImpl(supported.program, "classbody", true)
+    if not rejected or not genericHierarchyClassBodyRequiredImpl("classbody::Factory") { return false }
+    i = 0
+    while i < genericAggregateDemandsImpl().length() {
+        if genericAggregateDemandsImpl()[i].key == "classbody::Factory<Int>" { return true }
+        i = i + 1
+    }
+    return false
+}
+
 fun main() r: Int {
     if localStripNullable("seen_std.src.core.option::Option<Int64>") != "Int64" or
         localStripNullable("seen_std.src.core.option::Option<Array<String>>") != "Array<String>" or
@@ -582,6 +614,7 @@ fun main() r: Int {
     if not aggregateDemandOwnerTransfers() { return 22 }
     if not callbackVisitReplay() { return 17 }
     if not hierarchyBodyDemandClosure() { return 23 }
+    if not hierarchyClassBodyDemand() { return 29 }
     if not typedResultDemandIdentity() { return 18 }
     if not concreteCopyResultWords() { return 19 }
     if not scopedProofBodyOwner() { return 20 }

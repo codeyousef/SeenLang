@@ -72,6 +72,9 @@ var g_genericAggregateTrustedStdlibRoot: String = ""
 var g_genericAggregateDiscoveryEffects: Int = 0
 // Body obligations retain only canonical value metadata, never parser owners.
 var g_genericHierarchyBodyOwners: Array<String> = Array<String>()
+var g_genericHierarchyClassOwners: Array<String> = Array<String>()
+var g_genericHierarchyPendingClasses: Array<String> = Array<String>()
+var g_genericHierarchyPendingClassOwners: Array<String> = Array<String>()
 var g_genericHierarchyBodyCallers: Array<String> = Array<String>()
 var g_genericHierarchyBodyCallees: Array<String> = Array<String>()
 var g_genericHierarchyPendingCalls: Array<String> = Array<String>()
@@ -106,6 +109,9 @@ fun resetGenericAggregateSpecializationImpl() r: Void {
     g_genericResultPropagationSolving = false
     g_genericAggregateDiscoveryEffects = 0
     g_genericHierarchyBodyOwners = Array<String>()
+    g_genericHierarchyClassOwners = Array<String>()
+    g_genericHierarchyPendingClasses = Array<String>()
+    g_genericHierarchyPendingClassOwners = Array<String>()
     g_genericHierarchyBodyCallers = Array<String>()
     g_genericHierarchyBodyCallees = Array<String>()
     g_genericHierarchyPendingCalls = Array<String>()
@@ -1056,12 +1062,19 @@ fun rewriteGenericAggregateRefImpl(typeRef: TypeRef, moduleName: String,
     typeRef.ownership = ownership
     let closed = genericAggregateClosedTypeImpl(typeRef, 0)
     let declarationIndex = g_genericAggregateRegistry.findCanonical(typeRef.identityBase)
+    if discover and closed and declarationIndex >= 0 and
+        g_genericAggregateRegistry.kinds[declarationIndex] == "Class" and
+        typeRef.arguments.length() > 0 {
+        noteGenericHierarchyClosedClassImpl(typeRef.identityBase, key)
+    }
     // The runtime descriptor owns actual field cleanup. A word-erased
     // template cannot describe e.g. GenericLeaf<Int> and GenericLeaf<String>
     // with one callback even when both payloads occupy machine words.
     if closed and declarationIndex >= 0 and
-        semanticClassHasInheritance(g_genericAggregateRegistry,
-            g_genericAggregateRegistry.canonicalNames[declarationIndex]) {
+        (semanticClassHasInheritance(g_genericAggregateRegistry,
+            g_genericAggregateRegistry.canonicalNames[declarationIndex]) or
+         genericHierarchyClassBodyRequiredImpl(
+            g_genericAggregateRegistry.canonicalNames[declarationIndex])) {
         aggregateArgument = true
     }
     let existingTypedResult = genericAggregateTypedResultNameImpl(
@@ -1274,6 +1287,51 @@ fun genericHierarchyBodyRequiredImpl(owner: String) r: Bool {
     return false
 }
 
+fun genericHierarchyClassBodyRequiredImpl(owner: String) r: Bool {
+    var i = 0
+    while i < g_genericHierarchyClassOwners.length() {
+        if g_genericHierarchyClassOwners[i] == owner { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fun markGenericHierarchyClassBodyImpl(owner: String) r: Void {
+    if genericHierarchyClassBodyRequiredImpl(owner) { return }
+    let registry = genericAggregateRegistryImpl()
+    let index = registry.findCanonical(owner)
+    if index < 0 or registry.kinds[index] != "Class" or
+        registry.genericParameterCountForOwner(owner) == 0 { return }
+    if g_genericHierarchyClassOwners.length() >= 4096 {
+        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] generic class body obligation limit exceeded")
+    }
+    g_genericHierarchyClassOwners.push(owner)
+    g_genericAggregateDiscoveryEffects = g_genericAggregateDiscoveryEffects + 1
+    var i = 0
+    while i < g_genericHierarchyPendingClasses.length() {
+        if g_genericHierarchyPendingClassOwners[i] == owner {
+            let reference = parseTypeRef(g_genericHierarchyPendingClasses[i], 0, 0, "")
+            genericAggregateRecordClassDemandImpl(reference, index,
+                g_genericHierarchyPendingClasses[i], true)
+        }
+        i = i + 1
+    }
+}
+
+fun noteGenericHierarchyClosedClassImpl(owner: String, key: String) r: Void {
+    var i = 0
+    while i < g_genericHierarchyPendingClasses.length() {
+        if g_genericHierarchyPendingClasses[i] == key { return }
+        i = i + 1
+    }
+    if g_genericHierarchyPendingClasses.length() >= 4096 or key.length() > 8192 {
+        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] pending generic class body limit exceeded")
+    }
+    g_genericHierarchyPendingClasses.push(key)
+    g_genericHierarchyPendingClassOwners.push(owner)
+    g_genericAggregateDiscoveryEffects = g_genericAggregateDiscoveryEffects + 1
+}
+
 fun markGenericHierarchyBodyImpl(owner: String) r: Void {
     if genericHierarchyBodyRequiredImpl(owner) { return }
     let registry = genericAggregateRegistryImpl()
@@ -1285,6 +1343,20 @@ fun markGenericHierarchyBodyImpl(owner: String) r: Void {
     }
     g_genericHierarchyBodyOwners.push(owner)
     g_genericAggregateDiscoveryEffects = g_genericAggregateDiscoveryEffects + 1
+}
+
+fun markGenericHierarchyCallerImpl(owner: String) r: Void {
+    let registry = genericAggregateRegistryImpl()
+    let index = registry.findCanonical(owner)
+    if index < 0 { return }
+    if registry.kinds[index] == "Class" {
+        markGenericHierarchyClassBodyImpl(owner)
+    } else if registry.kinds[index] == "Method" {
+        rejectGenericAggregateImpl("Error: [E_GENERIC_METHOD_SPECIALIZATION] generic method " + owner +
+            " needs a concrete hierarchy body; use a generic free function until method specialization is supported")
+    } else {
+        markGenericHierarchyBodyImpl(owner)
+    }
 }
 
 fun ensureGenericFunctionDemandImpl(reference: TypeRef, discover: Bool) r: Int {
@@ -1340,7 +1412,7 @@ fun solveGenericHierarchyBodyCallsImpl() r: Void {
                 rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] generic body propagation work limit exceeded")
             }
             if g_genericHierarchyBodyCallees[i] == owner {
-                markGenericHierarchyBodyImpl(g_genericHierarchyBodyCallers[i])
+                markGenericHierarchyCallerImpl(g_genericHierarchyBodyCallers[i])
             }
             i = i + 1
         }
@@ -1377,7 +1449,8 @@ fun noteGenericHierarchyCallerImpl(actual: TypeRef, callee: String,
             ":" + registry.genericOwners[g] + "::" + registry.genericNames[g]) {
             let caller = registry.genericOwners[g]
             let declaration = registry.findCanonical(caller)
-            if declaration >= 0 and registry.kinds[declaration] == "Function" {
+            if declaration >= 0 and (registry.kinds[declaration] == "Function" or
+                registry.kinds[declaration] == "Class" or registry.kinds[declaration] == "Method") {
                 var present = false
                 var e = 0
                 while e < g_genericHierarchyBodyCallers.length() {
@@ -1392,7 +1465,7 @@ fun noteGenericHierarchyCallerImpl(actual: TypeRef, callee: String,
                     g_genericHierarchyBodyCallers.push(caller)
                     g_genericHierarchyBodyCallees.push(callee)
                     g_genericAggregateDiscoveryEffects = g_genericAggregateDiscoveryEffects + 1
-                    if genericHierarchyBodyRequiredImpl(callee) { markGenericHierarchyBodyImpl(caller) }
+                    if genericHierarchyBodyRequiredImpl(callee) { markGenericHierarchyCallerImpl(caller) }
                 }
             }
         }

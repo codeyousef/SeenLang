@@ -2,7 +2,7 @@
 /// so substituting one shape never mutates another shape or its erased template.
 import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode, BlockNode, ParserExpressionNode, AnnotationNode, genericParameterCount, genericParameterNameAt, getUiSlotCount, getUiSlotBlock, functionReturnConvention}
 import typechecker.lexical_semantic.{semanticGlobalEncodedType, registerSemanticFunctionInto, collectSemanticDeclarationsInto}
-import codegen.ir_generic_aggregate.{GenericAggregateDemand, genericAggregateDemandAtImpl, takeGenericAggregateItemImpl, restoreGenericAggregateItemImpl, g_genericAggregateDemands, g_genericAggregateOpenParameters, genericAggregateRegistryImpl, rewriteGenericAggregateSpellingImpl, substituteGenericAggregateSpellingImpl, genericAggregateResolveTypeImpl, genericAggregateValueTypeImpl, recordGenericAggregateFunctionBodyImpl, rejectGenericAggregateImpl, GenericFunctionItemDemand, collectGenericFunctionItemsImpl, markGenericHierarchyBodyImpl, solveGenericHierarchyBodyCallsImpl}
+import codegen.ir_generic_aggregate.{GenericAggregateDemand, genericAggregateDemandAtImpl, takeGenericAggregateItemImpl, restoreGenericAggregateItemImpl, g_genericAggregateDemands, g_genericAggregateOpenParameters, genericAggregateRegistryImpl, rewriteGenericAggregateSpellingImpl, substituteGenericAggregateSpellingImpl, genericAggregateResolveTypeImpl, genericAggregateValueTypeImpl, recordGenericAggregateFunctionBodyImpl, rejectGenericAggregateImpl, GenericFunctionItemDemand, collectGenericFunctionItemsImpl, markGenericHierarchyBodyImpl, solveGenericHierarchyBodyCallsImpl, markGenericHierarchyClassBodyImpl}
 import typechecker.type_ref.{TypeRef, parseTypeRef}
 import typechecker.semantic_registry.{SemanticDiagnostic, semanticCanonicalDeclaration, semanticClassHasInheritance}
 import typechecker.ownership_rules.{conventionTableWord, conventionTableReason, conventionTableSet, ownershipTypeIsCopy, functionResultHasBorrowedNullablePayload}
@@ -391,6 +391,33 @@ fun discoverGenericHierarchyBodyImpl(function: FunctionNode,
     parameters.free(); budget.free()
 }
 
+// A class-owned parameter is specialized by the existing whole-class clone.
+// Own method parameters remain open in that clone and are checked separately
+// by local_types rather than silently emitted with an erased hierarchy layout.
+fun discoverGenericHierarchyClassBodyImpl(classNode: ClassNode,
+    moduleName: String) r: Void {
+    let count = genericParameterCount(classNode.decorators)
+    if count == 0 { return }
+    let parameters = Array<String>()
+    var i = 0
+    while i < count {
+        parameters.push(genericParameterNameAt(classNode.decorators, i))
+        i = i + 1
+    }
+    let budget = [0]
+    var required = false
+    i = 0
+    while i < classNode.methods.length() {
+        if genericHierarchyBodyBlockImpl(classNode.methods[i].body, moduleName,
+            parameters, budget, 0) { required = true }
+        i = i + 1
+    }
+    if required {
+        markGenericHierarchyClassBodyImpl(semanticCanonicalDeclaration(moduleName, classNode.name))
+    }
+    parameters.free(); budget.free()
+}
+
 fun visitGenericAggregateProgramImpl(program: ProgramNode, moduleName: String,
     discover: Bool) r: Void {
     if discover {
@@ -398,6 +425,8 @@ fun visitGenericAggregateProgramImpl(program: ProgramNode, moduleName: String,
         while bodyIndex < program.items.length() {
             if program.items[bodyIndex].itemType == "Function" {
                 discoverGenericHierarchyBodyImpl(program.items[bodyIndex].function, moduleName)
+            } else if program.items[bodyIndex].itemType == "Class" {
+                discoverGenericHierarchyClassBodyImpl(program.items[bodyIndex].classNode, moduleName)
             }
             bodyIndex = bodyIndex + 1
         }

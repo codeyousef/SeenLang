@@ -25,7 +25,7 @@ import typechecker.ownership_rules.{ownershipConsumingNullablePayload}
 // of places and call results. It reads the registry and never mutates it.
 
 import parser.real_parser.{ProgramNode, FunctionNode, ClassNode, BlockNode,
-    StatementNode}
+    StatementNode, genericParameterCount, genericParameterNameAt, getUiSlotCount, getUiSlotBlock}
 import parser.real_parser.{ParserExpressionNode, TypeNode, ParamNode}
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute}
 import typechecker.semantic_registry.{SemanticDiagnostic}
@@ -3298,6 +3298,90 @@ fun localBeginFunction(env: LocalTypeEnv, function: FunctionNode,
     return functionOwner
 }
 
+fun localHierarchyBodyTypeImpl(spelling: String, env: LocalTypeEnv,
+    parameters: Array<String>, depth: Int) r: Bool {
+    if spelling == "" or spelling == "Unknown" { return false }
+    if depth > 128 {
+        return true
+    }
+    let reference = parseTypeRef(spelling, 0, 0, "")
+    if not reference.valid { return false }
+    let dependent = reference.isOpen(parameters)
+    localResolveTypeRef(env, reference, env.moduleName, env.functionOwner, env.classOwner)
+    if dependent and localHierarchyResultType(env, reference, 0) { return true }
+    var i = 0
+    while i < reference.arguments.length() {
+        if localHierarchyBodyTypeImpl(reference.arguments[i].canonicalIdentity(),
+            env, parameters, depth + 1) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fun localHierarchyBodyExpressionImpl(expression: ParserExpressionNode,
+    env: LocalTypeEnv, parameters: Array<String>, budget: Array<Int>,
+    depth: Int) r: Bool {
+    if expression.kind == "None" or expression.kind == "" { return false }
+    budget[0] = budget[0] + 1
+    if depth > 256 or budget[0] > 262144 {
+        return true
+    }
+    var spelling = ""
+    if expression.kind == "StructLiteral" { spelling = expression.literalType }
+    if expression.kind == "Call" { spelling = expression.callee }
+    if expression.kind == "Cast" or expression.kind == "IsExpression" or
+        expression.kind == "MethodCall" { spelling = expression.literalValue }
+    if localHierarchyBodyTypeImpl(spelling, env, parameters, 0) { return true }
+    var i = 0
+    while i < expression.operands.length() {
+        if localHierarchyBodyExpressionImpl(expression.operands[i], env,
+            parameters, budget, depth + 1) { return true }
+        i = i + 1
+    }
+    i = 0
+    while i < expression.arguments.length() {
+        if localHierarchyBodyExpressionImpl(expression.arguments[i], env,
+            parameters, budget, depth + 1) { return true }
+        i = i + 1
+    }
+    i = 0
+    while i < getUiSlotCount(expression) {
+        if localHierarchyBodyBlockImpl(getUiSlotBlock(expression, i), env,
+            parameters, budget, depth + 1) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fun localHierarchyBodyBlockImpl(block: BlockNode, env: LocalTypeEnv,
+    parameters: Array<String>, budget: Array<Int>, depth: Int) r: Bool {
+    if depth > 256 {
+        return true
+    }
+    var i = 0
+    while i < block.statements.length() {
+        budget[0] = budget[0] + 1
+        if budget[0] > 262144 {
+            return true
+        }
+        let statement = block.statements[i]
+        if localHierarchyBodyTypeImpl(statement.variableType.typeName,
+            env, parameters, 0) or
+            localHierarchyBodyExpressionImpl(statement.initializer, env, parameters, budget, depth + 1) or
+            localHierarchyBodyExpressionImpl(statement.returnValue, env, parameters, budget, depth + 1) or
+            localHierarchyBodyExpressionImpl(statement.expression, env, parameters, budget, depth + 1) or
+            localHierarchyBodyExpressionImpl(statement.condition, env, parameters, budget, depth + 1) or
+            localHierarchyBodyExpressionImpl(statement.loopCondition, env, parameters, budget, depth + 1) or
+            localHierarchyBodyBlockImpl(statement.thenBranch, env, parameters, budget, depth + 1) or
+            localHierarchyBodyBlockImpl(statement.elseBranch, env, parameters, budget, depth + 1) or
+            localHierarchyBodyBlockImpl(statement.loopBody, env, parameters, budget, depth + 1) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
 fun localWalkFunction(resolver: LocalTypeResolver, function: FunctionNode,
     classCanonical: String) r: Void {
 
@@ -3309,6 +3393,21 @@ fun localWalkFunction(resolver: LocalTypeResolver, function: FunctionNode,
     if declaration >= 0 {
         let detail = env.registry.declarationDetails[declaration]
         if detail.contains("#extern") or detail.contains("#safe_extern") { hasBody = false }
+    }
+    if hasBody and classCanonical != "" and genericParameterCount(function.decorators) > 0 {
+        let ownNames = Array<String>()
+        var p = 0
+        while p < genericParameterCount(function.decorators) {
+            ownNames.push(genericParameterNameAt(function.decorators, p))
+            p = p + 1
+        }
+        let budget = [0]
+        if localHierarchyBodyBlockImpl(function.body, env, ownNames, budget, 0) {
+            resolver.table.diagnostics.push(SemanticDiagnostic.new("E_GENERIC_METHOD_SPECIALIZATION",
+                "this generic method needs a concrete hierarchy body; use a generic free function until method specialization is supported",
+                env.file, function.line, function.column))
+        }
+        ownNames.free(); budget.free()
     }
     if hasBody {
         let genericNames = localGenericNames(env, functionOwner)

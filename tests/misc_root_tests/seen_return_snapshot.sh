@@ -299,6 +299,28 @@ for profile in fast release undefined address; do
     grep -Fxq 'PASS: partial JSON parser cleanup consumes nested owners exactly once' "$TMP_DIR/json-parser-partial-strict-$profile.log"
 done
 
+# Own method generics cannot silently erase hierarchy allocation layout.
+source="$ROOT_DIR/tests/fixtures/inherited-owner-drop/generic-method-invalid.seen"
+if run_compiler check "$source" > "$TMP_DIR/generic-hierarchy-method.log" 2>&1; then
+    echo 'FAIL: unsupported generic hierarchy method was accepted' >&2
+    exit 1
+else
+    rejection_status=$?
+fi
+case "$rejection_status" in
+    124|125|126|127|137|143) exit "$rejection_status" ;;
+esac
+rg -q -F E_GENERIC_METHOD_SPECIALIZATION "$TMP_DIR/generic-hierarchy-method.log"
+
+source="$ROOT_DIR/tests/fixtures/inherited-owner-drop/generic-method-forward-invalid.seen"
+rejection_status=0
+compile_fixture fast generic-hierarchy-method-forward "$source" || rejection_status=$?
+case "$rejection_status" in
+    0) echo 'FAIL: forwarded generic hierarchy method was silently erased' >&2; exit 1 ;;
+    124|125|126|127|137|143) exit "$rejection_status" ;;
+esac
+rg -q -F E_GENERIC_METHOD_SPECIALIZATION "$TMP_DIR/generic-hierarchy-method-forward-fast.compile.log"
+
 # Owning upcasts retain the concrete allocator and destructor, including parent
 # user bodies, wide derived fields, heterogeneous chains, regions and Link.
 source="$ROOT_DIR/tests/fixtures/inherited-owner-drop/main.seen"

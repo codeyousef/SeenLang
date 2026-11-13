@@ -1,4 +1,4 @@
-// EXPECT-OUTPUT: generic-body=100
+// EXPECT-OUTPUT: generic-body=300
 extern "C" fun seen_memory_used_bytes() r: Int64
 var genericBodyDrops: Int = 0
 class GenericBodyRoot {
@@ -9,11 +9,27 @@ fun allocateInGenericBody<T>(value: T) r: Void {
     let leaf = GenericBodyLeaf<T> { payload: value }
 }
 fun forwardGenericBody<T>(value: T) r: Void { allocateInGenericBody(value) }
+class GenericBodyFactory<T> {
+    fun allocate(value: T) r: Void {
+        let leaf = GenericBodyLeaf<T> { payload: value }
+    }
+}
+class GenericBodyForwardFactory<T> {
+    fun allocate(value: T) r: Void { allocateInGenericBody(value) }
+}
 fun genericBodyUsed() r: Int64 { unsafe { return seen_memory_used_bytes() } }
 fun genericBodyRound(number: Int) r: Void {
     allocateInGenericBody(number)
     let text = "body-" + number.toString()
     forwardGenericBody(text)
+    let ints = GenericBodyFactory<Int> {}
+    ints.allocate(number)
+    let strings = GenericBodyFactory<String> {}
+    strings.allocate("method-" + number.toString())
+    let forwards = GenericBodyForwardFactory<Int> {}
+    forwards.allocate(number)
+    let stringForwards = GenericBodyForwardFactory<String> {}
+    stringForwards.allocate("class-forward-" + number.toString())
 }
 fun main() r: Int {
     genericBodyRound(0)
@@ -22,7 +38,7 @@ fun main() r: Int {
     var round = 0
     while round < 50 { genericBodyRound(round); round = round + 1 }
     if genericBodyUsed() != baseline { abort("generic body hierarchy owner leaked") }
-    if genericBodyDrops - before != 100 { abort("generic body hierarchy destructor count changed") }
+    if genericBodyDrops - before != 300 { abort("generic body hierarchy destructor count changed") }
     println("generic-body=" + (genericBodyDrops - before).toString())
     return 0
 }
