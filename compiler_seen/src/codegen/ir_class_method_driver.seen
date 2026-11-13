@@ -1,4 +1,4 @@
-import codegen.ir_autofree_state.{dropHasCanonicalUserDestructorState}
+import codegen.ir_autofree_state.{dropHasCanonicalUserDestructorState, dropClassDestructorUsesFlagFrameState, dropBindClassDestructorFrameState, dropEnsureGlueState}
 import codegen.source_coverage_state.{beginSourceCoverageFunction, endSourceCoverageFunction}
 // ir_class_method_driver.seen - recursive class method lowering.
 
@@ -112,6 +112,9 @@ fun generateClassMethodFromListState(ctx: CodegenLoweringContext,
     let returnType = mapTypeState(
         getCurrentFunctionReturnTypeWithGlobalStateImpl())
     let isStatic = method.isStatic or methodName == "new"
+    let privateDestructor = methodName == "drop" and not isStatic and
+        dropClassDestructorUsesFlagFrameState(className)
+    if privateDestructor { dropEnsureGlueState(className) }
     let explicitReceiverName = emitClassMethodSignatureStateImpl(output,
         methods, methodIdx, className, methodName, isStatic, returnType,
         mappedMethodParamTypes, quotedMethodArgNames,
@@ -176,6 +179,10 @@ fun generateClassMethodFromListState(ctx: CodegenLoweringContext,
     }
     dropRegisterInlineDestructorReceiverState(output, method, className,
         methodVarNames, methodVarRegs, methodVarTypes)
+    if privateDestructor {
+        dropBindClassDestructorFrameState(output, className, "%seen.drop.flags",
+            methodVarNames, methodVarRegs, methodVarTypes)
+    }
     dropRegisterOwnParamsState(output, method, className + "_" + methodName,
         methodVarNames, methodVarRegs, methodVarTypes)
     beginSourceCoverageFunction(output, className + "_" + methodName, method.line, method.column)

@@ -1,3 +1,5 @@
+import codegen.ir_autofree_state.{dropClassDestructorUsesFlagFrameState, dropClassDestructorPrivateSymbolState}
+import codegen.ir_drop_glue.{dropGlueSymbol}
 import codegen.ir_drop_glue.{dropActiveImmutableValueClass}
 import codegen.ir_autofree_state.{dropEnsureValueLifetimeState, dropBindCurrentModuleState}
 import codegen.ir_generic_aggregate.{genericAggregateStaticConstantDeclarationSymbolImpl}
@@ -160,6 +162,19 @@ fun collectClassMethodParameterInfoImpl(methods: Array<FunctionNode>,
     }
 }
 
+// Keep the source callable stable while complete glue owns the shared frame.
+fun emitClassDestructorPublicBridgeImpl(output: StringBuilder,
+    publicSymbol: String, cleanupSymbol: String) r: Void {
+    if cleanupSymbol == "" {
+        abort("error[E_VALUE_REFERENCE_TRACKING]: private destructor requires complete cleanup glue")
+    }
+    output.append("define void @" + quoteIdentIfNeededImpl(publicSymbol) +
+        "(ptr %this) #0 {\nentry:\n")
+    output.append("  %seen.drop.handle = ptrtoint ptr %this to i64\n")
+    output.append("  call void " + cleanupSymbol + "(i64 %seen.drop.handle)\n")
+    output.append("  ret void\n}\n\n")
+}
+
 fun emitClassMethodSignatureStateImpl(output: StringBuilder,
     methods: Array<FunctionNode>, methodIdx: Int, className: String,
     methodName: String, isStatic: Bool, returnType: String,
@@ -176,6 +191,12 @@ fun emitClassMethodSignatureStateImpl(output: StringBuilder,
         methodRetPrefix = "define noundef "
     }
     var symbol = className + "_" + methodName
+    let privateDestructor = methodName == "drop" and not isStatic and
+        dropClassDestructorUsesFlagFrameState(className)
+    if privateDestructor {
+        emitClassDestructorPublicBridgeImpl(output, symbol, dropGlueSymbol(className))
+        symbol = dropClassDestructorPrivateSymbolState(className)
+    }
     if isStatic and methods[methodIdx].hasDecorator("static_constant") {
         symbol = genericAggregateStaticConstantDeclarationSymbolImpl(className,
             methodName)
@@ -202,6 +223,7 @@ fun emitClassMethodSignatureStateImpl(output: StringBuilder,
     emitMethodSignatureParamsImpl(output, methods, methodIdx,
         explicitReceiverName, hasThisInt, mappedMethodParamTypes,
         quotedMethodArgNames)
+    if privateDestructor { output.append(", ptr %seen.drop.flags") }
 
     output.append(")" + methodAttrs + " #0 {\n")
     output.append("entry:\n")
