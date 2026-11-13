@@ -1,0 +1,47 @@
+import bootstrap.frontend.{run_frontend}
+import parser.real_parser.{ItemNode}
+import codegen.ir_decl_items.{prepareDeclarationItemForRegistrationImpl, preparedDeclarationItemMatchesImpl}
+import codegen.ir_stmt_select_plan.{planPairedAssignmentSelectIfImpl, planSingleArmSelectIfImpl, invalidPairedAssignmentSelectPlanImpl, invalidSingleArmSelectPlanImpl}
+import codegen.ir_loop_plan.{planMemcpyOptimizedWhileLoopImpl, invalidMemcpyOptimizedWhilePlanImpl}
+
+fun main() r: Int {
+    let source = "fun subject() r: Void { var x = 0; var i = 0; let src = Array<Int>(); let dst = Array<Int>(); if x < 1 { x = 1 } else { x = 2 }; if x > 0 { x = 3 }; while i < 64 { dst[i] = src[i]; i = i + 1 } }"
+    let parsed = run_frontend(source, "compiler_seen/src/ast_plan_subject.seen")
+    if not parsed.success or parsed.program.items.length() != 1 { return 1 }
+    if parsed.program.items[0].function.body.statements.length() != 7 { return 2 }
+    let prepared = prepareDeclarationItemForRegistrationImpl(0,
+        parsed.program.items[0], Array<String>(), "Void")
+    if not preparedDeclarationItemMatchesImpl(parsed.program, prepared) { return 3 }
+    // Appending declarations must not invalidate the original declaration index.
+    parsed.program.items.push(ItemNode.new())
+    if not preparedDeclarationItemMatchesImpl(parsed.program, prepared) { return 4 }
+    let paired = planPairedAssignmentSelectIfImpl(parsed.program.items[0].function.body.statements[4])
+    let single = planSingleArmSelectIfImpl(parsed.program.items[0].function.body.statements[5])
+    let memcpy = planMemcpyOptimizedWhileLoopImpl(parsed.program.items[0].function.body.statements[6])
+    if not paired.isValid or not single.isValid or not memcpy.isValid { return 5 }
+    prepared.itemIndex = 2
+    if preparedDeclarationItemMatchesImpl(parsed.program, prepared) { return 6 }
+    prepared.itemIndex = 0
+    prepared.itemKind = "Class"
+    if preparedDeclarationItemMatchesImpl(parsed.program, prepared) { return 7 }
+    // Plans survive destruction of the actual AST owner: they contain no AST
+    // references, including invalid-plan fallback expressions.
+    parsed.free()
+    if prepared.itemName != "subject" or prepared.funcRetTypeName != "Void" { return 8 }
+    if paired.assignName != "x" or single.assignName != "x" { return 9 }
+    if memcpy.lhsArrayName != "dst" or memcpy.rhsArrayName != "src" or
+        memcpy.incrementVarName != "i" { return 10 }
+    var round = 0
+    while round < 100 {
+        let invalidPaired = invalidPairedAssignmentSelectPlanImpl()
+        let invalidSingle = invalidSingleArmSelectPlanImpl()
+        let invalidMemcpy = invalidMemcpyOptimizedWhilePlanImpl()
+        if invalidPaired.isValid or invalidSingle.isValid or invalidMemcpy.isValid { return 11 }
+        invalidPaired.free()
+        invalidSingle.free()
+        invalidMemcpy.free()
+        round = round + 1
+    }
+    println("PASS: AST plans own metadata independently of source lifetime")
+    return 0
+}

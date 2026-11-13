@@ -3,48 +3,33 @@
 import parser.real_parser.{StatementNode, ParserExpressionNode}
 import codegen.ir_optimization.{exprCost}
 
+// Plans own only scalar metadata. Expressions remain owned by the source
+// statement and are read directly by the immediate lowering caller.
 class PairedAssignmentSelectPlan {
     var isValid: Bool
     var assignName: String
-    var thenRhs: ParserExpressionNode
-    var elseRhs: ParserExpressionNode
 
-    static fun new(isValid: Bool, assignName: String,
-        thenRhs: ParserExpressionNode, elseRhs: ParserExpressionNode)
+    static fun new(isValid: Bool, assignName: String)
         r: PairedAssignmentSelectPlan {
-
-        return PairedAssignmentSelectPlan{
-            isValid: isValid,
-            assignName: assignName,
-            thenRhs: thenRhs,
-            elseRhs: elseRhs
-        }
+        return PairedAssignmentSelectPlan{isValid: isValid, assignName: assignName}
     }
 }
 
 class SingleArmSelectPlan {
     var isValid: Bool
     var assignName: String
-    var rhsExpr: ParserExpressionNode
 
-    static fun new(isValid: Bool, assignName: String,
-        rhsExpr: ParserExpressionNode) r: SingleArmSelectPlan {
-
-        return SingleArmSelectPlan{
-            isValid: isValid,
-            assignName: assignName,
-            rhsExpr: rhsExpr
-        }
+    static fun new(isValid: Bool, assignName: String) r: SingleArmSelectPlan {
+        return SingleArmSelectPlan{isValid: isValid, assignName: assignName}
     }
 }
 
 fun invalidPairedAssignmentSelectPlanImpl() r: PairedAssignmentSelectPlan {
-    let emptyExpr = ParserExpressionNode.new()
-    return PairedAssignmentSelectPlan.new(false, "", emptyExpr, emptyExpr)
+    return PairedAssignmentSelectPlan.new(false, "")
 }
 
 fun invalidSingleArmSelectPlanImpl() r: SingleArmSelectPlan {
-    return SingleArmSelectPlan.new(false, "", ParserExpressionNode.new())
+    return SingleArmSelectPlan.new(false, "")
 }
 
 fun selectAssignmentNameImpl(stmt: StatementNode) r: String {
@@ -112,8 +97,7 @@ fun planPairedAssignmentSelectIfImpl(stmt: StatementNode)
         return invalidPairedAssignmentSelectPlanImpl()
     }
 
-    return PairedAssignmentSelectPlan.new(true, thenAssignName,
-        thenRhs, elseRhs)
+    return PairedAssignmentSelectPlan.new(true, thenAssignName)
 }
 
 fun planSingleArmSelectIfImpl(stmt: StatementNode) r: SingleArmSelectPlan {
@@ -137,5 +121,5 @@ fun planSingleArmSelectIfImpl(stmt: StatementNode) r: SingleArmSelectPlan {
     if not isSelectSpeculationSafeImpl(rhsExpr) or exprCost(rhsExpr) >= 5 {
         return invalidSingleArmSelectPlanImpl()
     }
-    return SingleArmSelectPlan.new(true, assignName, rhsExpr)
+    return SingleArmSelectPlan.new(true, assignName)
 }

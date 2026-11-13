@@ -1,4 +1,5 @@
 import typechecker.semantic_registry.{semanticFuturePayload}
+import process.process.{processExit}
 import codegen.ir_dyn_parameter_metadata.{registerDeclaredDynParametersImpl}
 // Declaration-item registration helpers.
 // Keeps Pass 1 declaration-item plumbing out of llvm_ir_gen.seen.
@@ -98,25 +99,37 @@ fun resolveRegisteredDefaultConstantImpl(value: String,
     return value
 }
 
+fun preparedDeclarationItemNameImpl(item: ItemNode) r: String {
+    if item.itemType == "Function" { return item.function.name }
+    if item.itemType == "Class" or item.itemType == "Data" {
+        return item.classNode.name
+    }
+    return item.name
+}
+
 class PreparedDeclarationItem {
-    var item: ItemNode
+    var itemIndex: Int
+    var itemKind: String
+    var itemName: String
     var classMethodRetTypeNames: Array<String>
     var funcRetTypeName: String
 
-    static fun new(item: ItemNode) r: PreparedDeclarationItem {
+    static fun new(itemIndex: Int, item: ItemNode) r: PreparedDeclarationItem {
         return PreparedDeclarationItem{
-            item: item,
+            itemIndex: itemIndex,
+            itemKind: item.itemType,
+            itemName: preparedDeclarationItemNameImpl(item),
             classMethodRetTypeNames: Array<String>(),
             funcRetTypeName: ""
         }
     }
 }
 
-fun prepareDeclarationItemForRegistrationImpl(item: ItemNode,
+fun prepareDeclarationItemForRegistrationImpl(itemIndex: Int, item: ItemNode,
     classMethodRetTypeNames: Array<String>, funcRetTypeName: String)
     r: PreparedDeclarationItem {
 
-    let preparedItem = PreparedDeclarationItem.new(item)
+    let preparedItem = PreparedDeclarationItem.new(itemIndex, item)
     if item.itemType == "Class" {
         preparedItem.classMethodRetTypeNames = classMethodRetTypeNames
     }
@@ -682,14 +695,31 @@ fun registerPreparedDeclarationItemIntoStateImpl(item: ItemNode,
     }
 }
 
-fun registerPreparedDeclarationItemsIntoStateImpl(
+fun preparedDeclarationItemMatchesImpl(program: ProgramNode,
+    prepared: PreparedDeclarationItem) r: Bool {
+
+    if prepared.itemIndex < 0 or prepared.itemIndex >= program.items.length() {
+        return false
+    }
+    return program.items[prepared.itemIndex].itemType == prepared.itemKind and
+        preparedDeclarationItemNameImpl(program.items[prepared.itemIndex]) == prepared.itemName
+}
+
+fun registerPreparedDeclarationItemsIntoStateImpl(program: ProgramNode,
     items: Array<PreparedDeclarationItem>, ctx: DeclarationItemContext)
     r: Void {
 
     var itemIdx = 0
     while itemIdx < items.length() {
         let preparedItem = items[itemIdx]
-        registerPreparedDeclarationItemIntoStateImpl(preparedItem.item,
+        // Preparation and registration share the live Program. Appending new
+        // declarations preserves indexes; incompatible replacements are rejected.
+        if not preparedDeclarationItemMatchesImpl(program, preparedItem) {
+            println("declaration changed between preparation and registration")
+            processExit(1)
+            return
+        }
+        registerPreparedDeclarationItemIntoStateImpl(program.items[preparedItem.itemIndex],
             preparedItem.classMethodRetTypeNames, preparedItem.funcRetTypeName,
             ctx)
         itemIdx = itemIdx + 1

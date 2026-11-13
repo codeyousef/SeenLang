@@ -12,7 +12,7 @@ import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inf
 import codegen.ir_ml_logging.{mlLogDecision}
 import codegen.ir_optimization.{getNextRegFn, narrowNamesWhenTrueImpl, narrowNamesWhenFalseImpl, narrowNamesAfterIfImpl, narrowSlotNameImpl, narrowReceiverNameImpl, narrowPathExprImpl}
 import codegen.ir_stmt_gen.{emitConditionToI1Impl, computeIfBranchWeightMetadataForStatementImpl, finalizeConditionalEndBlockImpl, emitIfLetBindingStateImpl}
-import codegen.ir_stmt_select_plan.{planPairedAssignmentSelectIfImpl, planSingleArmSelectIfImpl}
+import codegen.ir_stmt_select_plan.{planPairedAssignmentSelectIfImpl, planSingleArmSelectIfImpl, selectAssignmentRhsImpl}
 import codegen.ir_variable_gen.{findActiveVariableIndexImpl, storeActiveVariableBindingImpl}
 import codegen.ir_link_gen.{linkLoweringActive, isLinkTypeName}
 import codegen.ir_function_state.{getCurrentFunctionEmissionStateImpl, restoreMovedVariablesImpl, mergeMovedVariablesImpl}
@@ -83,16 +83,16 @@ fun tryEmitPairedAssignmentSelectIfStatementState(
         return IfStatementDriverResult.new(branchesEliminated)
     }
     let thenType = mapTypeState(inferLoweredExpressionType(ctx,
-        selectPlan.thenRhs))
+        selectAssignmentRhsImpl(stmt.thenBranch.statements[0])))
     let elseType = mapTypeState(inferLoweredExpressionType(ctx,
-        selectPlan.elseRhs))
+        selectAssignmentRhsImpl(stmt.elseBranch.statements[0])))
     if thenType != llvmType or elseType != llvmType {
         return IfStatementDriverResult.new(branchesEliminated)
     }
 
     let condReg = lowerExpression(ctx, stmt.condition)
-    let thenReg = lowerExpression(ctx, selectPlan.thenRhs)
-    let elseReg = lowerExpression(ctx, selectPlan.elseRhs)
+    let thenReg = lowerExpression(ctx, selectAssignmentRhsImpl(stmt.thenBranch.statements[0]))
+    let elseReg = lowerExpression(ctx, selectAssignmentRhsImpl(stmt.elseBranch.statements[0]))
     emitFunctionBodyPairedSelectStoreImpl(output, getFeatureRegBoxImpl(),
         condReg, llvmType, thenReg, elseReg, varRegs[varIdx])
     mlLogDecision("select", "if-else", selectPlan.assignName)
@@ -125,13 +125,13 @@ fun tryEmitSingleArmSelectIfStatementState(ctx: CodegenLoweringContext,
         return IfStatementDriverResult.new(branchesEliminated)
     }
     let rhsType = mapTypeState(inferLoweredExpressionType(ctx,
-        singlePlan.rhsExpr))
+        selectAssignmentRhsImpl(stmt.thenBranch.statements[0])))
     if rhsType != singleLlvmType {
         return IfStatementDriverResult.new(branchesEliminated)
     }
 
     let condReg = lowerExpression(ctx, stmt.condition)
-    let rhsReg = lowerExpression(ctx, singlePlan.rhsExpr)
+    let rhsReg = lowerExpression(ctx, selectAssignmentRhsImpl(stmt.thenBranch.statements[0]))
     emitFunctionBodySingleArmSelectStoreImpl(output, getFeatureRegBoxImpl(),
         condReg, singleLlvmType, rhsReg, varRegs[singleIdx])
     mlLogDecision("select", "max-min", singlePlan.assignName)

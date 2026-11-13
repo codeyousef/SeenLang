@@ -21,6 +21,13 @@ timeout --foreground --kill-after=5s 60s "$TMP_DIR/metadata-lookup" \
     >"$TMP_DIR/metadata-lookup.run.log" 2>&1
 grep -Fxq 'PASS: scoped generic metadata lookup without whole-table allocations' \
     "$TMP_DIR/metadata-lookup.run.log"
+run_compiler compile "$ROOT_DIR/compiler_seen/tests/ast_plan_ownership.seen" \
+    "$TMP_DIR/ast-plan-ownership" --fast --no-cache --jobs 1 --opt-jobs 1 \
+    >"$TMP_DIR/ast-plan-ownership.compile.log" 2>&1
+timeout --foreground --kill-after=5s 60s "$TMP_DIR/ast-plan-ownership" \
+    >"$TMP_DIR/ast-plan-ownership.run.log" 2>&1
+grep -Fxq 'PASS: AST plans own metadata independently of source lifetime' \
+    "$TMP_DIR/ast-plan-ownership.run.log"
 source="$ROOT_DIR/tests/fixtures/generic-field-values/main.seen"
 run_compiler check "$source" > "$TMP_DIR/values-check.log" 2>&1
 for profile in fast release undefined address; do
