@@ -311,6 +311,30 @@ TEST_REGION_FALLIBLE(_int_str, SeenHashMapIntStr, int64_t, SeenString, i64, str)
 
 static int64_t dropped_sum;
 static void drop_value(int64_t value) { dropped_sum += value; }
+static void test_helper_preconditions(void) {
+    for (int operation = 0; operation < 5; ++operation) {
+        pid_t child = fork();
+        assert(child >= 0);
+        if (child == 0) {
+            (void)freopen("/dev/null", "w", stderr);
+            SeenHashMap* map = HashMap_new();
+            int64_t hash = HashMap_hashKey(map, 7);
+            int64_t slot = HashMap_bucketIndex(map, hash);
+            if (operation == 0) HashMap_markRemoved(map, slot);
+            if (operation == 1) HashMap_insertWithHash(map, 7, 11, hash ^ 1);
+            if (operation == 2) HashMap_writeEntry(map, slot, 7, 11, hash ^ 1);
+            if (operation == 3) HashMap_writeEntry(map, (slot + 1) & 15, 7, 11, hash);
+            if (operation == 4) {
+                HashMap_insert(map, 7, 11);
+                HashMap_initializeBuckets(map);
+            }
+            _exit(0);
+        }
+        int status = 0;
+        assert(waitpid(child, &status, 0) == child);
+        assert(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
+    }
+}
 static void test_helper_owned_callbacks(void) {
     SeenHashMap* map = HashMap_new();
     dropped_sum = 0;
@@ -440,7 +464,7 @@ int main(void) {
     test_helpers(); test_helpers_str(); test_helpers_str_str(); test_helpers_int_str();
     test_region_fallible(); test_region_fallible_str();
     test_region_fallible_str_str(); test_region_fallible_int_str();
-    test_helper_owned_callbacks(); test_owned_values(); test_vec_owned_failure(); test_vec_strings(); test_regions_and_views();
+    test_helper_preconditions(); test_helper_owned_callbacks(); test_owned_values(); test_vec_owned_failure(); test_vec_strings(); test_regions_and_views();
     puts("PASS: native Map four-layout allocation rollback and Map/Vec String ownership");
     return 0;
 }
