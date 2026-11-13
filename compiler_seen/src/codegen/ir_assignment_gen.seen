@@ -12,6 +12,7 @@ import codegen.ir_seen_field_type_lookup.{getSeenFieldTypeOrSlotDefaultImpl}
 import codegen.ir_type_mapping.{isClassHandleLikeTypeImpl, isClassTypeImpl, isDataTypeImpl, mapTypeImpl, isFixedWidthScalarTypeImpl, getFixedWidthScalarLlvmTypeImpl}
 import codegen.source_coverage_state.{boundsSiteChecksEnabled}
 import codegen.ir_codegen_feature_state.{findFeatureBitfieldWidthImpl}
+import codegen.ir_codegen_type_state.{isDataTypeState}
 import codegen.ir_field_layout.{emitResolvedFieldAccessPtrImpl, emitResolvedFieldAccessLoadImpl}
 import codegen.ir_member_access.{prepareExpressionMemberReceiverImpl, prepareVariableMemberReceiverImpl}
 import codegen.ir_variable_gen.{findActiveVariableIndexImpl}
@@ -423,7 +424,7 @@ fun emitPrimitiveIndexAssignmentStoreImpl(output: StringBuilder,
 fun isDeclaredClassElementImpl(elementType: String, structNames: Array<String>) r: Bool {
     if elementType.contains("<") or elementType.startsWith("*") { return false }
     let baseType = getBaseTypeNameImpl(elementType)
-    if baseType == "" or isDataTypeImpl(baseType) == 1 { return false }
+    if baseType == "" or isDataTypeState(elementType) { return false }
     return findStructIdx(structNames, baseType) >= 0 and isClassTypeImpl(elementType, structNames) == 1
 }
 
@@ -481,13 +482,13 @@ fun emitGenericIndexAssignmentStoreImpl(output: StringBuilder, regBox: Array<Int
         " = call ptr @llvm.stacksave()\n")
     var valuePtrReg = ""
     var storageType = llvmElementType
-    let isDataElement = isDataTypeImpl(elementType) == 1
-    if isClassTypeImpl(elementType, structNames) == 1 or
-        isClassHandleLikeTypeImpl(elementType, structNames) == 1 {
+    let isDataElement = isDataTypeState(elementType)
+    if not isDataElement and (isClassTypeImpl(elementType, structNames) == 1 or
+        isClassHandleLikeTypeImpl(elementType, structNames) == 1) {
         storageType = "i64"
-    } else if isDataElement {
-        storageType = "%" + elementType
     }
+    // The resolved LLVM element type owns qualified/physical inline identity.
+    // Rebuilding '%' + source spelling can name an unregistered imported type.
     if isDataElement and valueIsStructLiteral == 1 {
         valuePtrReg = valueReg
     } else {

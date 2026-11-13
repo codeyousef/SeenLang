@@ -89,6 +89,12 @@ for name in ('sameModuleBits', 'crossModuleBits'):
     assert any(re.search(r'store %BFloat16 [^,]+, ptr ' + re.escape(ptr) + r'(?:\s|$)', store)
                for ptr in pushes), 'typed push did not read the concrete aggregate spill'
     assert not re.search(r'store i64 %value\.arg', store), 'aggregate parameter erased to i64'
+    for aggregate in re.findall(r'(%[\w.]+) = load %BFloat16, ptr', store):
+        assert not re.search(r'store i64 ' + re.escape(aggregate) + r'(?:,|\s)', store), \
+            'aggregate replacement erased to an eight-byte class slot'
+    assert re.search(r'call void @Array_set\(ptr [^,]+, i64 [^,]+, ptr (%[\w.]+)\)', store), \
+        'existing Result payload replacement did not use descriptor-sized Array storage'
+
 print('PASS: same/cross-module concrete Result constructor and typed payload storage dataflow')
 PYIR
 
