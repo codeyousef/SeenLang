@@ -15,6 +15,7 @@
 import str.string.{StringBuilder}
 import parser.real_parser.{ParserExpressionNode}
 import codegen.ir_optimization.{getNextRegFn, getNextBlockFn}
+import codegen.ir_value_coercion.{emitLlvmTypeAlignmentImpl, emitLlvmAllocationSizeImpl}
 import typechecker.ownership_rules.{conventionTableLinkableCount, conventionTableLinkableAt}
 
 var g_linkLoweringActive: Int = 0
@@ -374,37 +375,18 @@ fun emitLinkRuntimeDecls(output: StringBuilder) r: Void {
     output.append("declare i64 @seen_link_reclaimed_bytes() nounwind\n")
 }
 
-// True when an LLVM struct layout holds a field that needs 16-byte alignment
-// (vectors, 128-bit integers and long doubles). Link objects are 8-aligned by
-// default (ABI v2); such classes use seen_link_alloc_aligned(size, 16).
-fun linkLayoutNeeds16ByteAlignment(layout: String) r: Bool {
-    return layout.contains("x float>") or layout.contains("x double>") or
-        layout.contains("x i8>") or layout.contains("x i16>") or
-        layout.contains("x i32>") or layout.contains("x i64>") or
-        layout.contains("x i1>") or layout.contains("i128") or
-        layout.contains("fp128") or layout.contains("x86_fp80")
-}
-
-// Allocation of a @linkable object: link allocator, then the same zero fill
-// the pool path gets. Returns the object pointer register.
+// Link targets use the target LLVM layout, including nested data and SIMD
+// fields. The runtime chooses a compatible stride without per-object tags.
 fun emitLinkableAllocation(output: StringBuilder, regBox: Array<Int>,
     structSize: Int, layout: String) r: String {
-
-    var size = structSize
-    if size < 8 {
-        size = 8
-    }
+    let size = emitLlvmAllocationSizeImpl(output, regBox, layout, 8)
+    let alignment = emitLlvmTypeAlignmentImpl(output, regBox, layout)
     let allocReg = getNextRegFn(regBox)
-    if linkLayoutNeeds16ByteAlignment(layout) {
-        output.append("  " + allocReg +
-            " = call ptr @seen_link_alloc_aligned(i64 " + size.toString() +
-            ", i64 16)\n")
-    } else {
-        output.append("  " + allocReg + " = call ptr @seen_link_alloc(i64 " +
-            size.toString() + ")\n")
-    }
+    output.append("  " + allocReg +
+        " = call ptr @seen_link_alloc_aligned(i64 " + size +
+        ", i64 " + alignment + ")\n")
     output.append("  call void @llvm.memset.p0.i64(ptr " + allocReg +
-        ", i8 0, i64 " + size.toString() + ", i1 false)\n")
+        ", i8 0, i64 " + size + ", i1 false)\n")
     return allocReg
 }
 

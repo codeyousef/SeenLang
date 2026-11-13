@@ -54,7 +54,8 @@ Object header, 8 bytes immediately before the object:
 
 The header is the whole per-object overhead: the slot is header + object,
 the payload is rounded up to a multiple of 8, and objects are 8-byte aligned
-(`seen_link_alloc_aligned(size, 16)` gives 16). Storage is type-stable: a slot
+(`seen_link_alloc_aligned(size, alignment)` accepts powers of two through
+256; the compiler derives the actual target LLVM alignment). Storage is type-stable: a slot
 never moves or changes size class, and its address range is never unmapped,
 so loading the generation through any link that was ever valid is a defined
 read. Segments are 256 KiB, aligned to their size (the allocator finds a
@@ -164,7 +165,7 @@ may panic.
 | Function | Use | Behaviour | Cost |
 |---|---|---|---|
 | `seen_link_alloc(size)` | constructor of a `@linkable` class, instead of `seen_pool_alloc`/`seen_checked_malloc` | Returns an 8-aligned object with header set (live generation, no pins, no owner). **Not zero-filled**; zero it as after `seen_pool_alloc`. Never NULL. Never region-routed. | thread-local free-list pop; no lock |
-| `seen_link_alloc_aligned(size, align)` | constructor of a `@linkable` class whose fields need 16-byte alignment | As `seen_link_alloc`, 16-aligned when `align` is 16 (stride is a multiple of 16). | same |
+| `seen_link_alloc_aligned(size, align)` | constructor of a `@linkable` class whose fields need target-specific alignment | As `seen_link_alloc`, aligned to `align` for powers of two through 256; both the first object and the selected stride are multiples of `align`. | same |
 | `seen_link_free(obj)` | drop glue of a `@linkable` class, after field drops | Panics `link.borrowed` if pinned. Generation += 1; retires the slot at 0xFFFF. Aborts on double free or a non-link pointer. NULL is a no-op. | two header stores, one push |
 | `seen_link_make(obj)` | `link(x)` | `(generation << 48) \| obj`. Inline it. NULL gives 0. | one 16-bit load |
 | `seen_link_check(link)` | out-of-line instant check | Object, or panic `link.stale` (also for 0). | see inline form |

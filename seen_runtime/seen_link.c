@@ -563,11 +563,24 @@ void* seen_link_alloc(int64_t size) {
 }
 
 void* seen_link_alloc_aligned(int64_t size, int64_t alignment) {
-    if (alignment <= 8) return seen_link_alloc_class(seen_link_class_for(size, 0));
-    if (alignment != 16) {
-        seen_link_fatal("seen_link_alloc_aligned: alignment must be at most 16 and a power of two");
+    // Every segment's first object is 256-aligned. Selecting a stride
+    // divisible by alignment preserves that property in both carved and
+    // recycled slots, without changing the eight-byte object header.
+    if (alignment < 1 || alignment > SEEN_LINK_OBJECT_ALIGNMENT_MAX ||
+        (alignment & (alignment - 1)) != 0) {
+        seen_link_fatal("seen_link_alloc_aligned: alignment must be a power of two from 1 through 256");
     }
-    return seen_link_alloc_class(seen_link_class_for(size, 1));
+    if (alignment <= 8) return seen_link_alloc_class(seen_link_class_for(size, 0));
+    if (alignment == 16) return seen_link_alloc_class(seen_link_class_for(size, 1));
+    unsigned class_index = seen_link_class_for(size, 0);
+    while (class_index < SEEN_LINK_CLASS_COUNT) {
+        if ((seen_link_class_stride(class_index) & ((size_t)alignment - 1)) == 0) {
+            return seen_link_alloc_class(class_index);
+        }
+        ++class_index;
+    }
+    seen_link_raw_oom("link allocator (aligned object too large)", size);
+    return NULL;
 }
 
 #if defined(__GNUC__) || defined(__clang__)

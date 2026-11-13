@@ -1,0 +1,24 @@
+// Linkability is inferred through link(target), including nested wide data.
+data struct WideLinkValue(lanes: i32x16, tag: Int)
+class WideLinkTarget(var payload: WideLinkValue)
+fun main() r: Int {
+    var checksum = 0
+    var index = 0
+    while index < 1001 {
+        let target = WideLinkTarget{payload: WideLinkValue{
+            lanes: i32x16(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16),
+            tag: index}}
+        let watch = link(target)
+        let value = watch.payload
+        let lanes = value.lanes
+        if value.tag != index { abort("wide Link field layout") }
+        checksum = checksum + lanes.reduce_add()
+        target.free()
+        if watch.isAlive() { abort("wide Link stale generation") }
+        index = index + 1
+    }
+    println("checksum={checksum}")
+    if checksum != 136136 { return 1 }
+    println("PASS")
+    return 0
+}

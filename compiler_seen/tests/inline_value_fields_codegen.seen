@@ -1,3 +1,4 @@
+import codegen.ir_link_gen.{emitLinkableAllocation}
 import str.string.{StringBuilder}
 import codegen.ir_value_coercion.{emitTypedInlineStorageAllocImpl, emitTypedInlineStorageFreeImpl, emitTypedArrayAllocationImpl}
 import codegen.ir_type_layout.{llvmVectorTypeSizeImpl, computeStructFieldOffsetFromLayoutImpl}
@@ -36,6 +37,17 @@ fun main() r: Int {
     expectValueFields(not alignedCode.contains("@seen_pool_alloc") and
         not alignedCode.contains("@seen_checked_aligned_alloc(i64 32"),
         "wide inline type storage must never hardcode the old pool or Array alignment")
+    let linkOutput = StringBuilder.new()
+    let linkRegisters = Array<Int>()
+    linkRegisters.push(0)
+    emitLinkableAllocation(linkOutput, linkRegisters, 128,
+        "{ <16 x i32>, i64 }")
+    let linkCode = linkOutput.toString()
+    expectValueFields(linkCode.contains("@seen_link_alloc_aligned") and
+        linkCode.contains("getelementptr { i8, { <16 x i32>, i64 } }, ptr null"),
+        "Link target allocation must derive actual nested vector alignment")
+    expectValueFields(not linkCode.contains(", i64 16)"),
+        "Link targets must not hardcode 16-byte alignment")
     let names = Array<String>()
     names.push("Leaf")
     names.push("Nested")

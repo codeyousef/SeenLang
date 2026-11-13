@@ -318,6 +318,32 @@ static void test_size_classes(void) {
         seen_link_free(b);
         seen_link_free(a);
     }
+    // Wider target layouts share size-class free lists with ordinary
+    // objects. Both first allocation and recycled slots must stay aligned.
+    int64_t live_before_wide = seen_link_live_count();
+    for (int64_t alignment = 32; alignment <= 256; alignment *= 2) {
+        for (int64_t size = 1; size <= 70000;
+             size += (size < 1100 ? 13 : 997)) {
+            void* a = seen_link_alloc_aligned(size, alignment);
+            void* b = seen_link_alloc_aligned(size, alignment);
+            CHECK(((uintptr_t)a & (uintptr_t)(alignment - 1)) == 0);
+            CHECK(((uintptr_t)b & (uintptr_t)(alignment - 1)) == 0);
+            memset(a, 0x5A, (size_t)size);
+            memset(b, 0xC3, (size_t)size);
+            CHECK(((unsigned char*)a)[size - 1] == 0x5A);
+            int64_t old = seen_link_make(a);
+            CHECK(seen_link_check(old) == a);
+            seen_link_free(b);
+            seen_link_free(a);
+            CHECK(!seen_link_is_alive(old));
+            void* reused = seen_link_alloc_aligned(size, alignment);
+            CHECK(((uintptr_t)reused & (uintptr_t)(alignment - 1)) == 0);
+            CHECK(!seen_link_is_alive(old));
+            CHECK(seen_link_check(seen_link_make(reused)) == reused);
+            seen_link_free(reused);
+        }
+    }
+    CHECK(seen_link_live_count() == live_before_wide);
     void* small_aligned = seen_link_alloc_aligned(40, 8);
     CHECK(((uintptr_t)small_aligned & 7) == 0);
     seen_link_free(small_aligned);

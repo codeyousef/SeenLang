@@ -104,7 +104,7 @@ extern "C" {
 // little- and big-endian targets. The header is the whole per-object
 // overhead: slot = header + object, nothing before the header. Objects from
 // seen_link_alloc are 8-byte aligned (the guarantee seen_pool_alloc gives
-// class instances today); seen_link_alloc_aligned(size, 16) gives 16.
+// class instances today); seen_link_alloc_aligned accepts power-of-two alignments through 256.
 //
 // The header is not atomic. Links and linkable objects are neither `Send`
 // nor `Share` (design rule L5, E_LINK_SEND): every header read or write
@@ -126,7 +126,7 @@ typedef struct SeenLinkHeader {
 #define SEEN_LINK_PIN_FREE            0xFFFFu
 #define SEEN_LINK_NO_OWNER            0xFFFFFFFFu
 #define SEEN_LINK_OBJECT_ALIGNMENT    8         // seen_link_alloc
-#define SEEN_LINK_OBJECT_ALIGNMENT_MAX 16       // seen_link_alloc_aligned
+#define SEEN_LINK_OBJECT_ALIGNMENT_MAX 256       // seen_link_alloc_aligned
 
 // ============================================================================
 // Link allocation
@@ -153,9 +153,9 @@ typedef struct SeenLinkHeader {
 // without its global allocator guard).
 void* seen_link_alloc(int64_t size);
 
-// Same, for a type that needs 16-byte alignment (SIMD or 128-bit fields).
-// `alignment` <= 8 behaves like seen_link_alloc; 16 gives a 16-byte aligned
-// object (its slot stride is a multiple of 16); any other value aborts.
+// Same, for a type with target-specific alignment (SIMD or nested fields).
+// Power-of-two alignments from 1 through 256 are supported. Values <= 8 use
+// the ordinary allocator; wider types select a compatible size-class stride.
 void* seen_link_alloc_aligned(int64_t size, int64_t alignment);
 
 // Drop a linkable object: invalidate every link to it and recycle the slot.
