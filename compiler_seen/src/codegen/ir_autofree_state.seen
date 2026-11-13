@@ -26,11 +26,11 @@ import codegen.ir_variable_gen.{getExprVariableNameImpl}
 import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl}
 import codegen.ir_generic_aggregate.{genericAggregateClassCountImpl, genericAggregateClassParameterTableImpl}
 import typechecker.ownership_rules.{builtinMethodYieldsOwner, builtinMethodStoresArguments}
-import codegen.ir_codegen_type_state.{isDataTypeState, isInlineDataStructState, isImmutableValueClassState, mapTypeState}
+import codegen.ir_codegen_type_state.{isDataTypeState, isInlineDataStructState, isImmutableValueClassState, isImmutableValueTypeState, mapTypeState}
 import codegen.ir_codegen_metrics_state.{cseClear}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl}
 import codegen.ir_string_collect.{extractStructFieldTypesImpl}
-import codegen.ir_drop_glue.{dropGlueActive, dropBindValueLayouts, dropValueFieldsDefinitionsFor, dropValueFieldsSymbol, dropValueClassReleaseDefinitionsFor, dropCanonicalType, dropInsideUnsafe, dropInDestructor, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
+import codegen.ir_drop_glue.{dropGlueActive, dropBindValueLayouts, dropValueFieldsDefinitionsFor, dropValueFieldsSymbol, dropValueClassReleaseDefinitionsFor, dropSplitList, dropValueRegisterHandleTemp, dropValueClaimHandleTemp, dropValueGroupTempsSince, dropValueClaimGroupTemp, dropCanonicalType, dropInsideUnsafe, dropInDestructor, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
 
 var g_dropExcludedCache: String = ""
 var g_dropExcludedCacheStamp: Int = -1
@@ -157,6 +157,111 @@ fun dropEmitValueReferenceState(output: StringBuilder, typeName: String,
         output.append("  call void @llvm.stackrestore(ptr " + stack + ")\n")
     }
     return true
+}
+
+// Read only reference-bearing members of a freshly owned inline result.
+// Parking those member counts avoids heap allocation or an unbounded stack
+// spill for the aggregate itself. All paths are semantically proven Value;
+// owner-bearing/non-Value data must use move/drop handling instead.
+fun dropRegisterValueMemberTempsAtState(output: StringBuilder,
+    typeName: String, address: String, depth: Int) r: Bool {
+
+    if depth > 64 { return false }
+    let names = getGlobalStructNamesImpl()
+    let layouts = getGlobalStructLayoutsImpl()
+    let rawTypes = getGlobalStructFieldTypesImpl()
+    let idx = findStructReg(typeName, names)
+    if idx < 0 { return false }
+    if idx >= layouts.length() or idx >= rawTypes.length() { return false }
+    let fields = extractStructFieldTypesImpl(layouts[idx])
+    let types = dropSplitList(rawTypes[idx], "|")
+    if fields.length() != types.length() { return false }
+    var i = 0
+    while i < fields.length() {
+        let fieldType = dropCanonicalType(types[i])
+        let isString = fieldType == "String" and fields[i] == "%SeenString"
+        let isInline = isInlineDataStructState(fieldType)
+        let isClass = isImmutableValueClassState(fieldType) and fields[i] == "i64"
+        if isString or isInline or isClass {
+            let offset = computeStructFieldOffsetFromLayoutImpl(layouts[idx],
+                i, names, layouts, getGlobalStructSizesImpl())
+            if offset < 0 { return false }
+            let fieldAddress = getNextRegFn(getFeatureRegBoxImpl())
+            output.append("  " + fieldAddress +
+                " = getelementptr inbounds i8, ptr " + address + ", i64 " +
+                offset.toString() + "\n")
+            if isInline {
+                if not dropRegisterValueMemberTempsAtState(output,
+                    fieldType, fieldAddress, depth + 1) { return false }
+            } else {
+                let fieldValue = getNextRegFn(getFeatureRegBoxImpl())
+                output.append("  " + fieldValue + " = load " + fields[i] +
+                    ", ptr " + fieldAddress + "\n")
+                if isString {
+                    if not dropStringRegisterTemp(output, getFeatureRegBoxImpl(),
+                        fieldValue) { return false }
+                } else {
+                    dropEnsureValueLifetimeState(fieldType)
+                    if not dropValueRegisterHandleTemp(output, fieldValue,
+                        fieldType) { return false }
+                }
+            }
+        }
+        i = i + 1
+    }
+    return true
+}
+
+// Producer bridge, deliberately not enabled before every owning sink uses
+// dropTakeValueReferenceState. false requires a lowering diagnostic; silently
+// proceeding would leak a fresh result when temporary slots are exhausted.
+fun dropRegisterInlineValueTempState(output: StringBuilder,
+    typeName: String, valueReg: String, inlineAddress: Bool) r: Bool {
+
+    if not dropStringSlotsReady() or not valueReg.startsWith("%") {
+        return false
+    }
+    if not isInlineDataStructState(typeName) or
+        not isImmutableValueTypeState(typeName) { return false }
+    dropEnsureValueLifetimeState(typeName)
+    let mark = dropStringTempMark()
+    var address = valueReg
+    var stack = ""
+    if not inlineAddress {
+        stack = getNextRegFn(getFeatureRegBoxImpl())
+        address = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + stack + " = call ptr @llvm.stacksave()\n")
+        let llvmType = mapTypeState(typeName)
+        output.append("  " + address + " = alloca " + llvmType + "\n")
+        output.append("  store " + llvmType + " " + valueReg +
+            ", ptr " + address + "\n")
+    }
+    let registered = dropRegisterValueMemberTempsAtState(output, typeName,
+        address, 0)
+    if stack != "" {
+        output.append("  call void @llvm.stackrestore(ptr " + stack + ")\n")
+    }
+    if not registered { return false }
+    dropValueGroupTempsSince(mark, valueReg, typeName)
+    return true
+}
+
+// Owning sink bridge: claim a fresh result's count(s), otherwise copy the
+// proven Value. It never moves or zeros the original source binding.
+fun dropTakeValueReferenceState(output: StringBuilder, typeName: String,
+    valueReg: String, inlineAddress: Bool) r: Bool {
+
+    if not dropGlueActive() { return false }
+    if isImmutableValueClassState(typeName) {
+        if dropValueClaimHandleTemp(output, valueReg, typeName) { return true }
+        return dropEmitValueReferenceState(output, typeName, valueReg,
+            true, false)
+    }
+    if not isInlineDataStructState(typeName) or
+        not isImmutableValueTypeState(typeName) { return false }
+    if dropValueClaimGroupTemp(output, valueReg, typeName) { return true }
+    return dropEmitValueReferenceState(output, typeName, valueReg,
+        true, inlineAddress)
 }
 
 // 0 not droppable, 1 class handle, 2 array, for the current module.
