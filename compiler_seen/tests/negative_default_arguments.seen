@@ -1,5 +1,6 @@
 import bootstrap.frontend.{run_frontend}
 import codegen.ir_call_args.{fillDefaultParamsImpl}
+import codegen.ir_decl_registry.{registerFunctionParamCountImpl, registerFunctionParamDefaultImpl}
 import str.string.{StringBuilder}
 
 fun requireDefault(condition: Bool, message: String) r: Void {
@@ -35,6 +36,12 @@ fun main() r: Int {
     let moduleConstantNames = Array<String>()
     let moduleConstantValues = Array<String>()
     let moduleConstantTypes = Array<String>()
+    registerFunctionParamCountImpl("narrow", 5)
+    registerFunctionParamDefaultImpl("narrow", 0, "-1", "Int8")
+    registerFunctionParamDefaultImpl("narrow", 1, "-2", "Int16")
+    registerFunctionParamDefaultImpl("narrow", 2, "-3", "Int32")
+    registerFunctionParamDefaultImpl("narrow", 3, "-4", "Int64")
+    registerFunctionParamDefaultImpl("narrow", 4, "-5", "Int")
     fillDefaultParamsImpl(output, regBox, "narrow", argRegs, argTypes,
         "narrow:5|",
         "narrow:0:-1:Int8|narrow:1:-2:Int16|narrow:2:-3:Int32|" +
@@ -53,6 +60,22 @@ fun main() r: Int {
         "Int64 default uses i64 ABI")
     requireDefault(argRegs[4] == "-5" and argTypes[4] == "i64",
         "Int default uses i64 ABI")
+    registerFunctionParamCountImpl("stringDefaults", 3)
+    registerFunctionParamDefaultImpl("stringDefaults", 0, "", "String")
+    registerFunctionParamDefaultImpl("stringDefaults", 1, "host:port", "String")
+    registerFunctionParamDefaultImpl("stringDefaults", 2, "true", "Bool")
+    let stringArgs = Array<String>()
+    let stringTypes = Array<String>()
+    fillDefaultParamsImpl(output, regBox, "stringDefaults", stringArgs,
+        stringTypes, "", "", "negative-defaults-", strings,
+        moduleConstantNames, moduleConstantValues, moduleConstantTypes)
+    requireDefault(stringArgs.length() == 3 and stringTypes.length() == 3,
+        "String defaults must not shift following ABI arguments")
+    requireDefault(stringTypes[0] == "%SeenString" and
+        stringTypes[1] == "%SeenString" and stringTypes[2] == "i1" and
+        stringArgs[2] == "1", "String and Bool default positions")
+    requireDefault(strings.length() == 2 and strings[0] == "" and
+        strings[1] == "host:port", "defaults register exact missing literals")
     return 0
 }
 

@@ -9,6 +9,7 @@ import codegen.ir_optimization.{getNextRegFn, parseIntManual}
 import codegen.ir_type_mapping.{isDataTypeImpl,
     getFixedWidthScalarLlvmTypeImpl}
 import codegen.ir_value_coercion.{loadOwnedLiteralValueImpl}
+import codegen.ir_declarations.{addStringConstantImpl}
 import codegen.ir_char_codes.{charToCodeStrImpl}
 import str.string.{StringBuilder}
 
@@ -65,7 +66,8 @@ fun fillDefaultParamsImpl(output: StringBuilder, regBox: Array<Int>, funcName: S
         var dfEntry = functionParamDefaultImpl(funcName, dfFillIdx)
         if dfEntry != "" {
             var dfColon = dfEntry.indexOf(":", 0)
-            if dfColon > 0 {
+            if dfEntry.endsWith(":String") { dfColon = dfEntry.length() - 7 }
+            if dfColon >= 0 {
                 var dfValue = dfEntry.substring(0, dfColon)
                 var dfType = dfEntry.substring(dfColon + 1, dfEntry.length())
                 if dfType != "String" and
@@ -94,6 +96,12 @@ fun fillDefaultParamsImpl(output: StringBuilder, regBox: Array<Int>, funcName: S
                             dfSCi = stringConstants.length()
                         }
                         dfSCi = dfSCi + 1
+                    }
+                    if dfStrIdx < 0 {
+                        // Imported defaults may not occur in this module's
+                        // source literals. Module tail emission includes new
+                        // constants registered while lowering calls.
+                        dfStrIdx = addStringConstantImpl(stringConstants, dfValue)
                     }
                     if dfStrIdx >= 0 {
                         var dfStrLen = dfValue.length()
