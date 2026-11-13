@@ -1,0 +1,66 @@
+extern "C" fun seen_memory_used_bytes() r: Int
+var heapPathDrops = 0
+var heapPathWeight = 0
+data struct HeapPathMark(number: Int) {
+    fun drop() { heapPathDrops += 1; heapPathWeight += this.number }
+}
+class HeapPathChild { var first: HeapPathMark; var second: HeapPathMark }
+class HeapPathRoot { var inner: HeapPathChild; var tag: Int }
+fun heapPathChild(first: Int, second: Int) r: HeapPathChild {
+    return HeapPathChild{first: HeapPathMark{number: first}, second: HeapPathMark{number: second}}
+}
+fun heapPathBytes() r: Int {
+    var result = 0
+    unsafe { result = seen_memory_used_bytes() }
+    return result
+}
+fun heapPathParameter(own root: HeapPathRoot, before: Int) {
+    root.inner.first.free()
+    if root.tag != 29 or heapPathDrops != before + 1 {
+        abort("field free must preserve root siblings and defer remaining destruction")
+    }
+    defer {
+        if heapPathDrops != before + 1 { abort("heap child was destroyed before owner scope cleanup") }
+    }
+}
+fun heapPathRound() {
+    let before = heapPathDrops
+    let weight = heapPathWeight
+    if true {
+        let root = HeapPathRoot{inner: heapPathChild(5, 7), tag: 17}
+        root.inner.first.free()
+        if root.tag != 17 or heapPathDrops != before + 1 or heapPathWeight != weight + 5 {
+            abort("in-place field free must destroy only the selected inline value")
+        }
+    }
+    if heapPathDrops != before + 2 or heapPathWeight != weight + 12 {
+        abort("enclosing owner must release the remaining heap child exactly at scope exit")
+    }
+    if true {
+        let root = HeapPathRoot{inner: heapPathChild(5, 7), tag: 23}
+        root.inner.first.free()
+        root.inner = heapPathChild(13, 17)
+        if root.tag != 23 or heapPathDrops != before + 4 or heapPathWeight != weight + 24 {
+            abort("ancestor replacement must finish only the old initialized heap subtree")
+        }
+    }
+    if heapPathDrops != before + 6 or heapPathWeight != weight + 54 {
+        abort("ancestor replacement must reset all replacement subtree flags")
+    }
+    heapPathParameter(HeapPathRoot{inner: heapPathChild(0, 19), tag: 29}, before + 6)
+    if heapPathDrops != before + 8 or heapPathWeight != weight + 73 {
+        abort("owning parameter field flags must preserve initialized zero values")
+    }
+}
+fun main() r: Int {
+    heapPathRound()
+    let baseline = heapPathBytes()
+    var round = 0
+    while round < 100 {
+        heapPathRound()
+        if heapPathBytes() != baseline { abort("finite heap-place cleanup leaked storage") }
+        round += 1
+    }
+    println("PASS: finite heap-place flags preserve in-place destruction timing")
+    return 0
+}

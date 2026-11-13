@@ -3,8 +3,8 @@ import codegen.ir_bounds_proof_state.{consumeBoundsProof, boundsSnapshotFor, bou
 
 import parser.real_parser.{ParserExpressionNode, StatementNode}
 import str.string.{StringBuilder}
-import codegen.ir_drop_glue.{dropSuppressOverwriteBegin, dropSuppressOverwriteEnd, dropOverwriteSuppressed, dropValueAliasGroupTemp, emitDropValue}
-import codegen.ir_autofree_state.{dropOwnsScopedClassInlineState, dropBeginScopedClassLocalOverwriteState, dropFinishScopedClassLocalOverwriteState, dropSameInlinePlaceState, dropBeginInlinePlaceOverwriteState, dropReviveInlinePlaceState, dropTransparentVariableNameState, dropOwnsInlineUserCleanupState, dropBeginInlineLocalOverwriteState, dropReviveInlineLocalState, dropFinishInlineOverwriteState, dropExprVariableName, dropOwnsInlineDataState, dropSamePlace, dropBeginOwnerOverwriteState, dropFinishOwnerOverwriteState, dropMoveOutOfExprState, dropMoveOutOfExprCtxState, dropStringTakeValueState, dropStringBeginLocalAssignState, dropStringFinishLocalAssignState, dropStringFieldOwnedState, dropUsesMemberwiseCopyState, dropTrackValueGlobalState, dropTakeValueReferenceState, dropEmitValueReferenceState}
+import codegen.ir_drop_glue.{dropHasPlaceFlags, dropScopedClassOwnerType, dropSuppressOverwriteBegin, dropSuppressOverwriteEnd, dropOverwriteSuppressed, dropValueAliasGroupTemp, emitDropValue}
+import codegen.ir_autofree_state.{dropScopedClassExprPlaceState, dropOwnsScopedClassSlotState, dropOwnsScopedClassInlineState, dropBeginScopedClassLocalOverwriteState, dropFinishScopedClassLocalOverwriteState, dropSameInlinePlaceState, dropBeginInlinePlaceOverwriteState, dropReviveInlinePlaceState, dropTransparentVariableNameState, dropOwnsInlineUserCleanupState, dropBeginInlineLocalOverwriteState, dropReviveInlineLocalState, dropFinishInlineOverwriteState, dropExprVariableName, dropOwnsInlineDataState, dropSamePlace, dropBeginOwnerOverwriteState, dropFinishOwnerOverwriteState, dropMoveOutOfExprState, dropMoveOutOfExprCtxState, dropStringTakeValueState, dropStringBeginLocalAssignState, dropStringFinishLocalAssignState, dropStringFieldOwnedState, dropUsesMemberwiseCopyState, dropTrackValueGlobalState, dropTakeValueReferenceState, dropEmitValueReferenceState}
 import codegen.ir_assignment_move_driver.{applyMoveAssignmentSemanticsState, emitTriviallyCopyableAssignmentNoteState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBoundsCheckEnabledImpl, getFeatureBoundsCheckLabelCountImpl, setFeatureBoundsCheckLabelCountImpl}
 import codegen.ir_codegen_global_state.{getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructLayoutsImpl, narrowPayloadTypeImpl}
@@ -143,17 +143,28 @@ fun tryGenerateImplicitThisFieldAssignmentState(
     }
 
     let fieldSeenType = getSeenFieldTypeOrSlotDefaultState(thisType, varName)
-    if dropOwnsInlineUserCleanupState(fieldSeenType) {
+    if dropOwnsInlineUserCleanupState(fieldSeenType) or
+        (dropHasPlaceFlags() and dropScopedClassOwnerType(fieldSeenType)) {
         let fieldPlace = ParserExpressionNode.new()
+        defer { fieldPlace.free() }
         fieldPlace.kind = "MemberAccess"
         fieldPlace.literalValue = "this"
         fieldPlace.variableName = varName
-        let inlineValue = generateAssignmentValueForSeenTypeState(ctx, valueExpr, fieldSeenType)
-        if not tryAssignMemberwiseValueFieldState(ctx, output, fieldPlace, valueExpr,
-            inlineValue, varNames, varRegs, varTypes) {
-            abort("error[E_VALUE_REFERENCE_TRACKING]: missing inline field overwrite")
+        if dropOwnsInlineUserCleanupState(fieldSeenType) or
+            dropScopedClassExprPlaceState(fieldSeenType, fieldPlace, varNames) {
+            let inlineValue = generateAssignmentValueForSeenTypeState(ctx, valueExpr, fieldSeenType)
+            if not tryAssignMemberwiseValueFieldState(ctx, output, fieldPlace, valueExpr,
+                inlineValue, varNames, varRegs, varTypes) {
+                abort("error[E_VALUE_REFERENCE_TRACKING]: missing inline field overwrite")
+            }
+            if not dropOwnsInlineUserCleanupState(fieldSeenType) and
+                not dropSameInlinePlaceState(fieldPlace, valueExpr) and
+                dropTransparentVariableNameState(valueExpr) != varName {
+                dropMoveOutOfExprCtxState(ctx, output, valueExpr, varNames)
+            }
+            // The specialized sink handled source transfer (or self-store).
+            return 2
         }
-        return 1
     }
     let valueReg = generateAssignmentValueForSeenTypeState(ctx, valueExpr,
         fieldSeenType)
@@ -212,12 +223,9 @@ fun tryGenerateFallbackAssignmentTargetState(
     let implicitFieldAssigned = tryGenerateImplicitThisFieldAssignmentState(
         ctx, output, varName, valueExpr, varNames, varRegs, varTypes)
     if implicitFieldAssigned == 1 {
-        let implicitType = getSeenFieldTypeOrSlotDefaultState(varTypes[findActiveVariableIndexImpl(
-            varNames, getBoundedActiveVarCountWithGlobalStateImpl(varNames), "this")], varName)
-        if not dropOwnsInlineUserCleanupState(implicitType) {
-            dropMoveOutOfExprCtxState(ctx, output, valueExpr, varNames)
-        }
+        dropMoveOutOfExprCtxState(ctx, output, valueExpr, varNames)
     }
+    if implicitFieldAssigned == 2 { return 1 }
     return implicitFieldAssigned
 }
 
@@ -264,7 +272,7 @@ fun emitLocalVariableAssignmentState(ctx: CodegenLoweringContext,
     // right-hand side was evaluated and stored; a named owner source moves.
     var dropOldReg: String = ""
     let copiesValue = dropUsesMemberwiseCopyState(varType)
-    let scopedClass = dropOwnsScopedClassInlineState(varType)
+    let scopedClass = dropOwnsScopedClassSlotState(varType, varRegs[idx])
     let classSelf = scopedClass and dropTransparentVariableNameState(valueExpr) == varNames[idx]
     let inlineCleanup = dropOwnsInlineUserCleanupState(varType)
     let inlineSelf = inlineCleanup and dropTransparentVariableNameState(valueExpr) == varNames[idx]
@@ -377,8 +385,9 @@ fun tryAssignMemberwiseValueFieldState(ctx: CodegenLoweringContext,
 
     let fieldType = inferLoweredExpressionType(ctx, place)
     let physicalOwner = dropOwnsInlineDataState(fieldType)
-    if not dropUsesMemberwiseCopyState(fieldType) and not physicalOwner { return false }
-    if physicalOwner and dropSameInlinePlaceState(place, value) { return true }
+    let scopedClass = dropScopedClassExprPlaceState(fieldType, place, varNames)
+    if not dropUsesMemberwiseCopyState(fieldType) and not physicalOwner and not scopedClass { return false }
+    if (physicalOwner or scopedClass) and dropSameInlinePlaceState(place, value) { return true }
     var receiver = ParserExpressionNode.new()
     if place.operands.length() > 0 { receiver = place.operands[0] }
     else {
@@ -397,11 +406,11 @@ fun tryAssignMemberwiseValueFieldState(ctx: CodegenLoweringContext,
     let stored = prepareOwnedValueStoreState(output, fieldType, valueReg,
         value.kind == "StructLiteral")
     let llvmType = mapTypeState(fieldType)
-    let inlineCleanup = dropOwnsInlineUserCleanupState(fieldType)
+    let inlineCleanup = dropOwnsInlineUserCleanupState(fieldType) or scopedClass
     var oldToken: String = ""
     var oldValue: String = ""
     if inlineCleanup {
-        dropMoveOutOfExprCtxState(ctx, output, value, varNames)
+        if not scopedClass { dropMoveOutOfExprCtxState(ctx, output, value, varNames) }
         if not dropOverwriteSuppressed() {
             oldToken = dropBeginInlinePlaceOverwriteState(output, fieldType, address, place, varNames)
         }

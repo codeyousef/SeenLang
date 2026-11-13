@@ -1,5 +1,5 @@
 import typechecker.ownership_rules.{initializerArmCount, initializerArmAt, initializerArmDiverges}
-import codegen.ir_drop_glue.{dropBeginScopedClassOverwrite, dropScopedClassInlineType, dropBeginInlineOverwrite, dropFinishInlineOverwrite, dropClaimOwnedHandleTemp}
+import codegen.ir_drop_glue.{dropBeginScopedClassPlaceOverwrite, dropScopedClassOwnerType, dropBeginScopedClassOverwrite, dropScopedClassInlineType, dropBeginInlineOverwrite, dropFinishInlineOverwrite, dropClaimOwnedHandleTemp}
 import codegen.ir_drop_glue.{dropProjectionStorageDefinitionsFor, emitDropRegionalInlineTree, dropInlineUserCleanupType}
 import typechecker.ownership_rules.{ownershipNullableHeaderType, ownershipNativeNullableLookup, ownershipIsNullableConstructor, ownershipTypeIsCopy, functionResultHasBorrowedNullablePayload}
 // ir_autofree_state.seen - local automatic cleanup emission.
@@ -27,7 +27,7 @@ import codegen.ir_string_interp_gen.{emitSeenStringConcatImpl, convertInterpolat
 import codegen.ir_path_expr.{buildChainedPathExprImpl}
 import codegen.ir_enum_lookup.{isEnumVariantImpl}
 import codegen.ir_field_registry.{resolveFieldIndexFromNamesImpl}
-import codegen.ir_stmt_decl.{findInlinePlaceFlagSlotImpl, findInlineOwnedTempSlotImpl}
+import codegen.ir_stmt_decl.{inlinePlaceFlagSlotNameImpl, findInlinePlaceFlagSlotImpl, findInlineOwnedTempSlotImpl}
 import codegen.ir_variable_gen.{getExprVariableNameImpl}
 import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl, moduleOwnedGeneratedFunctionSymbolImpl, g_moduleFunctionOwner, moduleReceiverMethodIdentityImpl}
 import codegen.ir_generic_aggregate.{genericAggregateClassCountImpl, genericAggregateClassParameterTableImpl, genericAggregateTypedResultNameImpl, genericAggregateRegistryImpl, genericAggregateNativeCollectionBaseImpl, genericAggregateOwnedOptionPayloadImpl}
@@ -784,10 +784,20 @@ fun dropMarkExprPlaceLiveState(output: StringBuilder,
     dropSetPlaceLive(output, key[0], key[1], initialized)
     return true
 }
+fun dropScopedClassExprPlaceState(typeName: String,
+    place: ParserExpressionNode, varNames: Array<String>) r: Bool {
+    if not dropScopedClassOwnerType(typeName) { return false }
+    let key = dropSplitList(dropInlinePlaceKeyState(place, varNames), "\t")
+    return key.length() == 2 and dropFindPlaceFlag(key[0], key[1]) >= 0
+}
 fun dropBeginInlinePlaceOverwriteState(output: StringBuilder, typeName: String,
     address: String, place: ParserExpressionNode, varNames: Array<String>) r: String {
     let key = dropSplitList(dropInlinePlaceKeyState(place, varNames), "\t")
     if key.length() == 2 {
+        if dropScopedClassOwnerType(typeName) {
+            return dropBeginScopedClassPlaceOverwrite(output, getFeatureRegBoxImpl(),
+                typeName, address, key[0], key[1])
+        }
         return dropBeginInlineOverwrite(output, getFeatureRegBoxImpl(), typeName,
             address, key[0], key[1])
     }
@@ -798,7 +808,8 @@ fun dropBeginInlinePlaceOverwriteState(output: StringBuilder, typeName: String,
 }
 fun dropReviveInlinePlaceState(output: StringBuilder, typeName: String,
     address: String, place: ParserExpressionNode, varNames: Array<String>) r: Void {
-    if not dropOwnsInlineUserCleanupState(typeName) { return }
+    if not dropOwnsInlineUserCleanupState(typeName) and
+        not dropScopedClassExprPlaceState(typeName, place, varNames) { return }
     dropMarkExprPlaceLiveState(output, place, varNames, true)
     emitDropRegionalInlineTree(output, getFeatureRegBoxImpl(), address, typeName, true, 0)
 }
@@ -1582,9 +1593,58 @@ fun dropDeclareInlineOwnerPlacesState(output: StringBuilder,
     }
 }
 
+fun dropPlannedInlineOwnerKeyState(slot: String, activeIndex: Int) r: Int {
+    let regs = getPreAllocatedRegsWithGlobalStateImpl()
+    var i = 0
+    while i < regs.length() {
+        if regs[i] == slot { return i }
+        i = i + 1
+    }
+    return 0 - activeIndex - 1
+}
+fun dropEnsurePlannedPlaceStorageState(typeName: String, path: String) r: Void {
+    var current = typeName
+    let parts = dropSplitList(path, "/")
+    var i = 0
+    while true {
+        if dropScopedClassOwnerType(current) {
+            let definitions = dropProjectionStorageDefinitionsFor(current)
+            if definitions != "" {
+                appendFeatureGeneratedDefinitionImpl(definitions)
+                dropGlueNoteDefinitionsLength(getFeatureGeneratedDefinitionsLengthImpl())
+            }
+        }
+        if i >= parts.length() { return }
+        let fields = dropInlinePlaceFieldTypes(current)
+        let field = parts[i].toInt()
+        if field < 0 or field >= fields.length() {
+            abort("error[E_VALUE_LAYOUT]: invalid planned inline field path")
+        }
+        current = fields[field]
+        i = i + 1
+    }
+}
 fun dropRegisterInlineOwnerPlacesState(output: StringBuilder,
     slot: String, typeName: String, activeIndex: Int, initialized: Bool,
     atFunctionEntry: Bool) r: Void {
+    let names = getPreAllocatedVarsWithGlobalStateImpl()
+    let regs = getPreAllocatedRegsWithGlobalStateImpl()
+    let key = dropPlannedInlineOwnerKeyState(slot, activeIndex)
+    let prefix = inlinePlaceFlagSlotNameImpl(key, "")
+    var planned = false
+    var i = 0
+    while i < names.length() and i < regs.length() {
+        if names[i].startsWith(prefix) {
+            let path = names[i].substring(prefix.length(), names[i].length())
+            if not dropBindPlaceLiveFlag(output, slot, path, regs[i], activeIndex, initialized) {
+                abort("error[E_VALUE_REFERENCE_TRACKING]: cannot bind planned inline field validity")
+            }
+            dropEnsurePlannedPlaceStorageState(typeName, path)
+            planned = true
+        }
+        i = i + 1
+    }
+    if planned { return }
     if not dropScopedClassInlineType(typeName) and
         (not dropOwnsInlineDataState(typeName) or
         not dropInlineHasUserCleanupState(typeName, 0)) { return }
@@ -1732,6 +1792,13 @@ fun dropFinishScopedClassLocalOverwriteState(output: StringBuilder,
     }
     let current = emitDropLoadSlot(output, getFeatureRegBoxImpl(), dropTypeKind(typeName), slot, typeName)
     emitDropIfReplacedState(output, typeName, dropSlotLlvmType(dropTypeKind(typeName), typeName), old, current)
+}
+
+fun dropOwnsScopedClassSlotState(typeName: String, slot: String) r: Bool {
+    if not dropGlueActive() { return false }
+    dropBindCurrentModuleState()
+    return dropScopedClassOwnerType(typeName) and
+        (dropScopedClassInlineType(typeName) or dropFindPlaceFlag(slot, "") >= 0)
 }
 
 fun dropOwnsInlineUserCleanupState(typeName: String) r: Bool {

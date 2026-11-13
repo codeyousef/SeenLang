@@ -11,9 +11,10 @@ import codegen.ir_field_lookup_state.{getMethodReturnTypeState, getSeenFieldType
 import codegen.ir_field_registry.{resolveFieldIndexFromNamesImpl}
 import codegen.ir_infer_type.{inferStaticFactoryMethodTypeImpl}
 import codegen.ir_local_type_leaf_driver.{findVarTypeState}
-import codegen.ir_autofree_state.{dropBindCurrentModuleState}
-import codegen.ir_drop_glue.{dropScopedClassInlineType, dropInlineUserCleanupType, dropInlineUserCleanupLayoutsPresent, dropInlineValueType, dropInlinePlaceFieldTypes, dropGlueActive, dropStringSlotLimit}
-import codegen.ir_stmt_decl.{reserveInlinePlaceFlagSlotImpl, reserveInlineOwnedTempTypeImpl, shouldInferDeclarationInitializerTypeImpl, resolveDeclarationBaseTypeImpl, resolveLetStatementTypeImpl, classifyCollectedStatementKindImpl, shouldTraceCollectedDeclarationTypeImpl, resolveCollectedForInElementTypeImpl, buildForInPrivateSlotNameImpl}
+import codegen.ir_autofree_state.{dropBindCurrentModuleState, dropFieldPathRoot, dropCollectPlaceFieldNamesState}
+import codegen.ir_path_expr.{buildChainedPathExprImpl}
+import codegen.ir_drop_glue.{dropOwnedInlineType, dropScopedClassOwnerType, dropScopedClassInlineType, dropInlineUserCleanupType, dropInlineUserCleanupLayoutsPresent, dropInlineValueType, dropInlinePlaceFieldTypes, dropGlueActive, dropStringSlotLimit}
+import codegen.ir_stmt_decl.{reserveInlinePlaceFlagKeyImpl, reserveInlinePlaceFlagSlotImpl, reserveInlineOwnedTempTypeImpl, shouldInferDeclarationInitializerTypeImpl, resolveDeclarationBaseTypeImpl, resolveLetStatementTypeImpl, classifyCollectedStatementKindImpl, shouldTraceCollectedDeclarationTypeImpl, resolveCollectedForInElementTypeImpl, buildForInPrivateSlotNameImpl}
 import codegen.ir_string_collect.{getBaseTypeNameImpl}
 
 fun inferDeclarationInitializerTypeState(expr: ParserExpressionNode,
@@ -89,15 +90,17 @@ fun collectVariableDeclarationsState(block: BlockNode, varNames: Array<String>,
     let originalActive = getBoundedActiveVarCountWithGlobalStateImpl(varNames)
     let scopeNames = Array<String>()
     let scopeTypes = Array<String>()
+    let scopeRows = Array<Int>()
     i = 0
     while i < originalActive and i < varTypes.length() {
         scopeNames.push(varNames[i])
         scopeTypes.push(varTypes[i])
+        scopeRows.push(0 - i - 1)
         i = i + 1
     }
     let originalDeclarations = getPreAllocatedVarsWithGlobalStateImpl().length()
     let cursor = [0]
-    reserveInlineOwnedBlockTempsState(block, scopeNames, scopeTypes, stringConstants,
+    reserveInlineOwnedBlockTempsState(block, scopeNames, scopeTypes, scopeRows, stringConstants,
         cursor, originalDeclarations)
     setActiveVarCountWithGlobalStateImpl(originalActive)
 }
@@ -310,23 +313,31 @@ fun collectStmtVarsState(stmt: StatementNode, varNames: Array<String>,
 // invokes this only once whole-value ownership is enabled; it uses the same
 // type inference as lowering and stores no borrowed AST node in global state.
 fun reserveInlineOwnedExprTempsState(expr: ParserExpressionNode,
-    varNames: Array<String>, varTypes: Array<String>,
+    varNames: Array<String>, varTypes: Array<String>, stringConstants: Array<String>) r: Void {
+    let rows = Array<Int>()
+    var i = 0
+    while i < varNames.length() { rows.push(0 - i - 1); i = i + 1 }
+    reserveInlineOwnedExprTempsWithRowsState(expr, varNames, varTypes, rows, stringConstants)
+}
+fun reserveInlineOwnedExprTempsWithRowsState(expr: ParserExpressionNode,
+    varNames: Array<String>, varTypes: Array<String>, rows: Array<Int>,
     stringConstants: Array<String>) r: Void {
     if not dropGlueActive() or expr.kind == "None" or expr.kind == "" { return }
     // Closure bodies have a separate function/frame and declaration pass.
     if expr.kind == "Closure" or expr.kind == "UiCallback" { return }
     var i = 0
     while i < expr.operands.length() {
-        reserveInlineOwnedExprTempsState(expr.operands[i], varNames, varTypes,
+        reserveInlineOwnedExprTempsWithRowsState(expr.operands[i], varNames, varTypes, rows,
             stringConstants)
         i = i + 1
     }
     i = 0
     while i < expr.arguments.length() {
-        reserveInlineOwnedExprTempsState(expr.arguments[i], varNames, varTypes,
+        reserveInlineOwnedExprTempsWithRowsState(expr.arguments[i], varNames, varTypes, rows,
             stringConstants)
         i = i + 1
     }
+    reserveExplicitInlineFreePathsState(expr, varNames, varTypes, rows)
     if expr.kind != "Call" and expr.kind != "MethodCall" and
         expr.kind != "StructLiteral" and expr.kind != "TryPropagate" and
         expr.kind != "Await" and expr.kind != "WhenExpression" and
@@ -339,20 +350,71 @@ fun reserveInlineOwnedExprTempsState(expr: ParserExpressionNode,
         getPreAllocatedTypesWithGlobalStateImpl(), typeName, dropStringSlotLimit())
 }
 
+// Only an explicit field-free site opens heap edges in the flag schema.
+// Recursive class fields that the function never touches are never visited.
+fun reserveExplicitInlineFreePathsState(expr: ParserExpressionNode,
+    names: Array<String>, types: Array<String>, rows: Array<Int>) r: Void {
+    if expr.kind != "MethodCall" or expr.callee != "free" or expr.arguments.length() != 0 { return }
+    if expr.operands.length() > 0 {
+        reserveExplicitInlineReceiverPathsState(expr.operands[0], names, types, rows)
+    } else if expr.literalValue != "" {
+        let receiver = buildChainedPathExprImpl(expr.literalValue)
+        defer { receiver.free() }
+        reserveExplicitInlineReceiverPathsState(receiver, names, types, rows)
+    }
+}
+fun reserveExplicitInlineReceiverPathsState(receiver: ParserExpressionNode,
+    names: Array<String>, types: Array<String>, rows: Array<Int>) r: Void {
+    let root = dropFieldPathRoot(receiver)
+    if root == "" { return }
+    var binding = names.length() - 1
+    while binding >= 0 and names[binding] != root { binding = binding - 1 }
+    if binding < 0 or binding >= types.length() or binding >= rows.length() { return }
+    var current = types[binding]
+    if not dropInlineValueType(current) and not dropScopedClassOwnerType(current) { return }
+    let fields = Array<String>()
+    if not dropCollectPlaceFieldNamesState(receiver, fields, 0) or fields.length() == 0 { return }
+    let indexes = Array<Int>()
+    let pathTypes = Array<String>()
+    var i = 0
+    while i < fields.length() {
+        let index = findStructWithGlobalStateImpl(current)
+        if index < 0 { return }
+        let field = resolveFieldIndexFromNamesImpl(fields[i], getGlobalStructFieldNamesImpl()[index])
+        let members = dropInlinePlaceFieldTypes(current)
+        if field < 0 or field >= members.length() { return }
+        current = members[field]
+        indexes.push(field)
+        pathTypes.push(current)
+        i = i + 1
+    }
+    if not dropInlineValueType(current) or not dropInlineUserCleanupType(current) or
+        not dropOwnedInlineType(current) { return }
+    reserveInlinePlaceTreeState(rows[binding], types[binding], "", 0)
+    var path: String = ""
+    i = 0
+    while i < indexes.length() {
+        if path != "" { path = path + "/" }
+        path = path + indexes[i].toString()
+        reserveInlinePlaceTreeState(rows[binding], pathTypes[i], path, 0)
+        i = i + 1
+    }
+}
+
 fun reserveInlineOwnedStatementTempsState(stmt: StatementNode,
-    varNames: Array<String>, varTypes: Array<String>,
+    varNames: Array<String>, varTypes: Array<String>, rows: Array<Int>,
     stringConstants: Array<String>) r: Void {
-    reserveInlineOwnedExprTempsState(stmt.initializer, varNames, varTypes, stringConstants)
-    reserveInlineOwnedExprTempsState(stmt.returnValue, varNames, varTypes, stringConstants)
-    reserveInlineOwnedExprTempsState(stmt.expression, varNames, varTypes, stringConstants)
-    reserveInlineOwnedExprTempsState(stmt.condition, varNames, varTypes, stringConstants)
-    reserveInlineOwnedExprTempsState(stmt.loopCondition, varNames, varTypes, stringConstants)
+    reserveInlineOwnedExprTempsWithRowsState(stmt.initializer, varNames, varTypes, rows, stringConstants)
+    reserveInlineOwnedExprTempsWithRowsState(stmt.returnValue, varNames, varTypes, rows, stringConstants)
+    reserveInlineOwnedExprTempsWithRowsState(stmt.expression, varNames, varTypes, rows, stringConstants)
+    reserveInlineOwnedExprTempsWithRowsState(stmt.condition, varNames, varTypes, rows, stringConstants)
+    reserveInlineOwnedExprTempsWithRowsState(stmt.loopCondition, varNames, varTypes, rows, stringConstants)
 }
 
 fun reserveInlinePlaceTreeState(ownerIndex: Int, typeName: String,
     path: String, depth: Int) r: Void {
     if depth > 64 { abort("error[E_VALUE_LAYOUT]: inline flag planning nesting limit") }
-    reserveInlinePlaceFlagSlotImpl(getPreAllocatedVarsWithGlobalStateImpl(),
+    reserveInlinePlaceFlagKeyImpl(getPreAllocatedVarsWithGlobalStateImpl(),
         getPreAllocatedTypesWithGlobalStateImpl(), ownerIndex, path)
     let fields = dropInlinePlaceFieldTypes(typeName)
     var i = 0
@@ -367,7 +429,7 @@ fun reserveInlinePlaceTreeState(ownerIndex: Int, typeName: String,
 }
 
 fun reserveInlineOwnedBindingState(name: String, names: Array<String>,
-    types: Array<String>, cursor: Array<Int>, declarationCount: Int) r: Void {
+    types: Array<String>, rows: Array<Int>, cursor: Array<Int>, declarationCount: Int) r: Void {
     let declaredNames = getPreAllocatedVarsWithGlobalStateImpl()
     let declaredTypes = getPreAllocatedTypesWithGlobalStateImpl()
     var index = cursor[0]
@@ -383,45 +445,47 @@ fun reserveInlineOwnedBindingState(name: String, names: Array<String>,
     }
     names.push(name)
     types.push(typeName)
+    rows.push(index)
     setActiveVarCountWithGlobalStateImpl(names.length())
 }
 
 // Preserve lexical shadowing while reusing lowering's type inference. Only
 // String names/type identities are copied; AST nodes remain borrowed inputs.
 fun reserveInlineOwnedBlockTempsState(block: BlockNode, names: Array<String>,
-    types: Array<String>, stringConstants: Array<String>, cursor: Array<Int>,
+    types: Array<String>, rows: Array<Int>, stringConstants: Array<String>, cursor: Array<Int>,
     declarationCount: Int) r: Void {
     let base = names.length()
     setActiveVarCountWithGlobalStateImpl(base)
     var i = 0
     while i < block.statements.length() {
         let stmt = block.statements[i]
-        reserveInlineOwnedStatementTempsState(stmt, names, types, stringConstants)
+        reserveInlineOwnedStatementTempsState(stmt, names, types, rows, stringConstants)
         let kind = classifyCollectedStatementKindImpl(stmt.kind)
         if kind == 1 {
-            reserveInlineOwnedBindingState(stmt.variableName, names, types,
+            reserveInlineOwnedBindingState(stmt.variableName, names, types, rows,
                 cursor, declarationCount)
         }
         // For-in bindings are visible only within their loop body. Its
         // index/drain bookkeeping rows are skipped by the declaration cursor.
         let beforeLoopBinding = names.length()
         if kind == 4 and stmt.variableName != "" {
-            reserveInlineOwnedBindingState(stmt.variableName, names, types,
+            reserveInlineOwnedBindingState(stmt.variableName, names, types, rows,
                 cursor, declarationCount)
         }
         if kind == 2 {
-            reserveInlineOwnedBlockTempsState(stmt.thenBranch, names, types,
+            reserveInlineOwnedBlockTempsState(stmt.thenBranch, names, types, rows,
                 stringConstants, cursor, declarationCount)
-            reserveInlineOwnedBlockTempsState(stmt.elseBranch, names, types,
+            reserveInlineOwnedBlockTempsState(stmt.elseBranch, names, types, rows,
                 stringConstants, cursor, declarationCount)
         }
         if kind == 3 or kind == 4 {
-            reserveInlineOwnedBlockTempsState(stmt.loopBody, names, types,
+            reserveInlineOwnedBlockTempsState(stmt.loopBody, names, types, rows,
                 stringConstants, cursor, declarationCount)
         }
         while names.length() > beforeLoopBinding {
             names.pop()
             types.pop()
+            rows.pop()
         }
         setActiveVarCountWithGlobalStateImpl(names.length())
         i = i + 1
@@ -429,6 +493,7 @@ fun reserveInlineOwnedBlockTempsState(block: BlockNode, names: Array<String>,
     while names.length() > base {
         names.pop()
         types.pop()
+        rows.pop()
     }
     setActiveVarCountWithGlobalStateImpl(base)
 }

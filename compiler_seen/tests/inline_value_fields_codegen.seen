@@ -2,7 +2,7 @@ import codegen.ir_call_low_level.{emitIndirectWordValueCallImpl}
 import typechecker.ownership_rules.{ownershipNullableHeaderTypeFor, ownershipNullableHeaderPayload}
 import codegen.ir_option_aggregate.{emitOptionIntoSomeImpl, emitOptionBorrowedHeaderSnapshotImpl, emitOptionBorrowedPayloadHeaderImpl}
 import codegen.ir_class_method_gen.{emitClassDestructorPublicBridgeImpl}
-import codegen.ir_drop_glue.{dropBeginScopedClassOverwrite, dropScopedClassInlineType, dropBeginInlineOverwrite, dropFinishInlineOverwrite}
+import codegen.ir_drop_glue.{dropScopedClassOwnerType, dropBeginScopedClassPlaceOverwrite, dropBeginScopedClassOverwrite, dropScopedClassInlineType, dropBeginInlineOverwrite, dropFinishInlineOverwrite}
 import codegen.ir_drop_glue.{dropBindClassDestructorFrames, dropClassDestructorUsesFlagFrame, dropClassDestructorPrivateSymbol, dropClassDestructorFlagPaths, dropBindExternalDestructorFrame, dropExternalDestructorReceiver, dropAppendObjectGlue}
 import codegen.ir_drop_glue.{dropBindInlineDestructorRows, dropInlineDestructorSymbol, dropAppendInlineOwnerGlue, dropBindOwnedInlineLayouts, emitDropSlotWithRegBox}
 import codegen.ir_stmt_decl.{buildForInPrivateSlotNameImpl, resolveForInPrivateSlotNameImpl}
@@ -622,12 +622,12 @@ fun main() r: Int {
         futureGlue.contains("ptrtoint ptr %future.value to i64"),
         "Future scope cleanup destroys exactly its transferred frame owner")
     dropResetFunctionState()
-    let partialNames = ["UserMark", "UserPair", "FrameHolder", "PlainHolder"]
-    let partialLayouts = ["{ i64 }", "{ %UserMark, %UserMark }", "{ %UserPair, i64 }", "{ %UserPair, i64 }"]
-    let partialFields = ["Int", "UserMark|UserMark", "UserPair|FrameHolder", "UserPair|Int"]
-    let partialSizes = [8, 16, 24, 24]
-    let partialMethods = ["drop", "", "drop", ""]
-    let partialReturns = ["Void", "", "Void", ""]
+    let partialNames = ["UserMark", "UserPair", "FrameHolder", "PlainHolder", "HeapChild", "HeapRoot"]
+    let partialLayouts = ["{ i64 }", "{ %UserMark, %UserMark }", "{ %UserPair, i64 }", "{ %UserPair, i64 }", "{ %UserMark, %UserMark }", "{ i64, i64 }"]
+    let partialFields = ["Int", "UserMark|UserMark", "UserPair|FrameHolder", "UserPair|Int", "UserMark|UserMark", "HeapChild|Int"]
+    let partialSizes = [8, 16, 24, 24, 16, 16]
+    let partialMethods = ["drop", "", "drop", "", "", ""]
+    let partialReturns = ["Void", "", "Void", "", "", ""]
     dropBindRegistry(partialNames, partialLayouts, partialFields, partialSizes,
         partialMethods, partialReturns, "UserMark|UserPair")
     dropBindValueLayouts("UserMark|UserPair", "")
@@ -858,6 +858,30 @@ fun main() r: Int {
         classOverwrite.toString().contains("@llvm.stackrestore") and
         not classOverwrite.toString().contains("@seen_inline_storage_alloc"),
         "overwritten class locals retain their old finite inline flags independently of the new handle")
+    expectValueFields(dropScopedClassOwnerType("HeapRoot") and
+        not dropScopedClassInlineType("HeapRoot"),
+        "a finite touched heap path must not require recursive typegraph eligibility")
+    let heapFlags = StringBuilder.new()
+    dropDeclarePlaceLiveFlag(heapFlags, partialRegs, "%heap.root", "", 0, true)
+    dropDeclarePlaceLiveFlag(heapFlags, partialRegs, "%heap.root", "0", 0, true)
+    let deadHeapChild = dropDeclarePlaceLiveFlag(heapFlags, partialRegs, "%heap.root", "0/0", 0, false)
+    let liveHeapChild = dropDeclarePlaceLiveFlag(heapFlags, partialRegs, "%heap.root", "0/1", 0, true)
+    let heapCleanup = StringBuilder.new()
+    emitDropSlotWithRegBox(heapCleanup, partialRegs, "HeapRoot", "%heap.root")
+    let heapCode = heapCleanup.toString()
+    expectValueFields(heapCode.contains("load i1, ptr " + deadHeapChild) and
+        heapCode.contains("load i1, ptr " + liveHeapChild) and
+        heapCode.contains("call void @\"HeapChild.__projected_storage\"") and
+        heapCode.contains("call void @\"HeapRoot.__projected_storage\"") and
+        heapCode.contains("store i64 0, ptr "),
+        "owner scope must visit only planned heap edges and clear each intercepted child owner slot")
+    let heapSnapshot = StringBuilder.new()
+    let heapToken = dropBeginScopedClassOverwrite(heapSnapshot, partialRegs, "HeapRoot", "%heap.root")
+    dropFinishInlineOverwrite(heapSnapshot, partialRegs, "HeapRoot", heapToken)
+    expectValueFields(heapSnapshot.toString().contains("old heap path snapshot") and
+        heapSnapshot.toString().contains("load i1, ptr " + deadHeapChild) and
+        heapSnapshot.toString().contains("call void @\"HeapChild.__projected_storage\""),
+        "ancestor overwrite snapshots must preserve finite heap path flags beyond physical inline descendants")
     let completeZeroValue = StringBuilder.new()
     emitDropValue(completeZeroValue, partialRegs, "UserMark", "%initialized.zero")
     expectValueFields(dropTypeKind("UserMark") == 9 and

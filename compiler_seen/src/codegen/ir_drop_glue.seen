@@ -2225,12 +2225,15 @@ fun dropAppendInlineOwnerGlue(output: StringBuilder, typeName: String,
 // Their finite inline subtree follows scoped flags; heap graph children keep
 // their own complete glue. Actual user destructors and foreign routes retain
 // their separately validated cleanup protocols.
-fun dropScopedClassInlineType(typeName: String) r: Bool {
+fun dropScopedClassOwnerType(typeName: String) r: Bool {
     let kind = dropTypeKind(typeName)
     if (kind != 1 and kind != 3) or dropActiveImmutableValueClass(typeName) or
         dropCResourceDestructor(typeName) != "" { return false }
     let index = dropClassStorageIndexOfBase(dropGenericBase(typeName))
-    if index < 0 or dropClassHasMethod(index, "drop") { return false }
+    return index >= 0 and not dropClassHasMethod(index, "drop")
+}
+fun dropScopedClassInlineType(typeName: String) r: Bool {
+    if not dropScopedClassOwnerType(typeName) { return false }
     let fields = dropInlinePlaceFieldTypes(typeName)
     var i = 0
     while i < fields.length() {
@@ -2634,7 +2637,7 @@ fun emitDropSlotWithRegBox(output: StringBuilder, regBox: Array<Int>,
         emitDropZeroSlot(output, kind, slotReg, typeName)
         return
     }
-    if dropScopedClassInlineType(typeName) and dropFindPlaceFlag(slotReg, "") >= 0 {
+    if dropScopedClassOwnerType(typeName) and dropFindPlaceFlag(slotReg, "") >= 0 {
         emitDropScopedClassInlineSlot(output, regBox, typeName, slotReg)
         return
     }
@@ -2653,6 +2656,10 @@ fun emitDropSlotWithRegBox(output: StringBuilder, regBox: Array<Int>,
 // the finite inline flags before releasing only the concrete root storage.
 fun emitDropScopedClassInlineSlot(output: StringBuilder, regBox: Array<Int>,
     typeName: String, slotReg: String) r: Void {
+    emitDropScopedClassPlace(output, regBox, typeName, slotReg, "", slotReg)
+}
+fun emitDropScopedClassPlace(output: StringBuilder, regBox: Array<Int>,
+    typeName: String, rootSlot: String, path: String, slotReg: String) r: Void {
     let value = emitDropLoadSlot(output, regBox, dropTypeKind(typeName), slotReg, typeName)
     let pointer = getNextRegFn(regBox)
     let nonnull = getNextRegFn(regBox)
@@ -2673,7 +2680,7 @@ fun emitDropScopedClassInlineSlot(output: StringBuilder, regBox: Array<Int>,
     emitDropValue(output, regBox, typeName, value)
     output.append("  br label %inline.class.done." + id + "\n")
     output.append("inline.class.heap." + id + ":\n")
-    emitDropInlinePlaceFields(output, regBox, slotReg, "", pointer, typeName, 0)
+    emitDropInlinePlaceFields(output, regBox, rootSlot, path, pointer, typeName, 0)
     output.append("  call void @\"" + dropCanonicalType(typeName) +
         ".__projected_storage\"(i64 " + value + ")\n")
     output.append("  br label %inline.class.done." + id + "\n")
@@ -2874,6 +2881,9 @@ fun emitDropInlinePlaceFields(output: StringBuilder, regBox: Array<Int>,
                     emitDropInlinePlaceFields(output, regBox, rootSlot, fieldPath,
                         fieldAddress, fieldType, depth + 1)
                 }
+            } else if dropScopedClassOwnerType(fieldType) and
+                dropFindPlaceFlag(rootSlot, fieldPath) >= 0 {
+                emitDropScopedClassPlace(output, regBox, fieldType, rootSlot, fieldPath, fieldAddress)
             } else {
                 emitDropSlotWithRegBox(output, regBox, fieldType, fieldAddress)
             }
@@ -2918,6 +2928,28 @@ fun dropSnapshotInlineFlags(output: StringBuilder, regBox: Array<Int>,
         i = i + 1
     }
 }
+fun dropSnapshotScopedFlags(output: StringBuilder, regBox: Array<Int>,
+    sourceRoot: String, sourcePath: String, targetRoot: String) r: Void {
+    let end = g_dropPlaceCount
+    var i = g_dropPlaceBase
+    while i < end {
+        if g_dropPlaceRoots[i] == sourceRoot and
+            dropPlacePathContains(sourcePath, g_dropPlacePaths[i]) {
+            var path = g_dropPlacePaths[i]
+            if sourcePath != "" {
+                if path == sourcePath { path = "" }
+                else { path = path.substring(sourcePath.length() + 1, path.length()) }
+            }
+            if dropFindPlaceFlag(targetRoot, path) < 0 {
+                let live = getNextRegFn(regBox)
+                output.append("  " + live + " = load i1, ptr " + g_dropPlaceFlags[i] + "\n")
+                let flag = dropDeclarePlaceLiveFlag(output, regBox, targetRoot, path, -1, false)
+                output.append("  store i1 " + live + ", ptr " + flag + " ; old heap path snapshot\n")
+            }
+        }
+        i = i + 1
+    }
+}
 fun dropBeginInlineOverwrite(output: StringBuilder, regBox: Array<Int>,
     typeName: String, address: String, sourceRoot: String, sourcePath: String) r: String {
     if not dropOwnedInlineType(typeName) or not dropInlineUserCleanupType(typeName) { return "" }
@@ -2933,11 +2965,16 @@ fun dropBeginInlineOverwrite(output: StringBuilder, regBox: Array<Int>,
     output.append("  store " + llvmType + " " + value + ", ptr " + snapshot + "\n")
     dropSnapshotInlineFlags(output, regBox, sourceRoot, sourcePath, address,
         snapshot, "", typeName, 0)
+    dropSnapshotScopedFlags(output, regBox, sourceRoot, sourcePath, snapshot)
     return "@inline-overwrite\t" + stack + "\t" + snapshot + "\t" + saved.toString()
 }
 fun dropBeginScopedClassOverwrite(output: StringBuilder, regBox: Array<Int>,
     typeName: String, slot: String) r: String {
-    if not dropScopedClassInlineType(typeName) or dropFindPlaceFlag(slot, "") < 0 { return "" }
+    return dropBeginScopedClassPlaceOverwrite(output, regBox, typeName, slot, slot, "")
+}
+fun dropBeginScopedClassPlaceOverwrite(output: StringBuilder, regBox: Array<Int>,
+    typeName: String, slot: String, sourceRoot: String, sourcePath: String) r: String {
+    if not dropScopedClassOwnerType(typeName) or dropFindPlaceFlag(sourceRoot, sourcePath) < 0 { return "" }
     let saved = g_dropPlaceCount
     let stack = getNextRegFn(regBox)
     let snapshot = getNextRegFn(regBox)
@@ -2948,8 +2985,9 @@ fun dropBeginScopedClassOverwrite(output: StringBuilder, regBox: Array<Int>,
     output.append("  " + value + " = load i64, ptr " + slot + "\n")
     output.append("  store i64 " + value + ", ptr " + snapshot + "\n")
     output.append("  " + address + " = inttoptr i64 " + value + " to ptr\n")
-    dropSnapshotInlineFlags(output, regBox, slot, "", address,
+    dropSnapshotInlineFlags(output, regBox, sourceRoot, sourcePath, address,
         snapshot, "", typeName, 0)
+    dropSnapshotScopedFlags(output, regBox, sourceRoot, sourcePath, snapshot)
     return "@inline-overwrite\t" + stack + "\t" + snapshot + "\t" + saved.toString()
 }
 fun dropFinishInlineOverwrite(output: StringBuilder, regBox: Array<Int>,
