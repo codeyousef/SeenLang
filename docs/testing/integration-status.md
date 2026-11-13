@@ -83,9 +83,13 @@ receipts do not authorize issue closures or release certification.
   owning extraction is now wired to that bridge; source execution is pending.
 - Native continuation validation at `2a594217` exposed a cold Link arena
   baseline in its test. After warming that retained arena, the expanded run
-  at `e681dabd` reached a real regional destruction-order assertion failure
-  in plain mode. The order assertion remains intact. Region continuation
-  activation remains held while that defect is repaired.
+  at `e681dabd` reached a regional destruction-order assertion failure. Its
+  oracle incorrectly queued public wrappers rather than private finalizers.
+  `f04e7236` corrects that protocol without changing the expected order; plain,
+  UBSan and ASan then pass, including cycle, queued-alias, unrelated-region,
+  live-parent, Link and exact baseline controls. The run peaked at 211420 KiB
+  in its verified 16 GiB cgroup. Compiler phase lowering still needs a fresh
+  compiler run.
 - The nullable-view header cohort and ordinary inline Data user-destructors
   are integrated for verification. Data flag frames now include actual
   destructor heap paths, including explicit canonical `drop()` calls. Region
