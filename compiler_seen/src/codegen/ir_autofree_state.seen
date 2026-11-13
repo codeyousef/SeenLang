@@ -23,8 +23,8 @@ import codegen.ir_string_interp_gen.{emitSeenStringConcatImpl, convertInterpolat
 import codegen.ir_path_expr.{buildChainedPathExprImpl}
 import codegen.ir_enum_lookup.{isEnumVariantImpl}
 import codegen.ir_variable_gen.{getExprVariableNameImpl}
-import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl, moduleOwnedGeneratedFunctionSymbolImpl}
-import codegen.ir_generic_aggregate.{genericAggregateClassCountImpl, genericAggregateClassParameterTableImpl}
+import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl, moduleOwnedGeneratedFunctionSymbolImpl, g_moduleFunctionOwner}
+import codegen.ir_generic_aggregate.{genericAggregateClassCountImpl, genericAggregateClassParameterTableImpl, genericAggregateTypedResultNameImpl}
 import typechecker.ownership_rules.{builtinMethodYieldsOwner, builtinMethodStoresArguments}
 import codegen.ir_codegen_type_state.{isDataTypeState, isInlineDataStructState, isImmutableValueClassState, isImmutableValueTypeState, mapTypeState}
 import codegen.ir_codegen_module_state.{isModuleConstMutableWithModuleStateImpl}
@@ -648,11 +648,14 @@ fun dropInitializerShapeState(ctx: CodegenLoweringContext,
 
     if not dropGlueActive() { return 0 }
     let kind = expr.kind
-    if kind == "TryPropagate" and expr.operands.length() > 0 and
-        inferLoweredExpressionType(ctx, expr.operands[0]).startsWith("Result<") {
-        // The success edge releases the consumed Result and transfers its
-        // payload; the caller now owns that value, even for a named source.
-        return 1
+    if kind == "TryPropagate" and expr.operands.length() > 0 {
+        let sourceType = inferLoweredExpressionType(ctx, expr.operands[0])
+        if sourceType.startsWith("Result<") or
+            genericAggregateTypedResultNameImpl(sourceType,
+                g_moduleFunctionOwner) != "" {
+            // Both Result representations transfer the success payload.
+            return 1
+        }
     }
     if kind == "Call" {
         // A call returning a borrow (3.9) binds a borrow.
