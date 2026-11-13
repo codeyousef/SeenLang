@@ -47,6 +47,14 @@ if run_compiler check "$invalid" >"$TMP_DIR/destructor-reuse.log" 2>&1; then
     exit 1
 fi
 grep -Fq 'error[E_OWNERSHIP_USE_AFTER_MOVE]' "$TMP_DIR/destructor-reuse.log"
+for invalid_name in borrow borrowed-result; do
+    invalid="$ROOT/tests/fixtures/destructor-signatures/$invalid_name-invalid.seen"
+    if run_compiler check "$invalid" >"$TMP_DIR/destructor-$invalid_name.log" 2>&1; then
+        echo "FAIL: destructor consumed a borrowed receiver ($invalid_name)" >&2
+        exit 1
+    fi
+    grep -Fq 'error[E_OWNERSHIP_MOVE_FROM_PLACE]' "$TMP_DIR/destructor-$invalid_name.log"
+done
 for profile in fast release undefined address; do
     compile_case "$profile" destructor-class "$ROOT/tests/fixtures/destructor-signatures/class-drop.seen"
     grep -Fxq 'PASS: canonical class destructors consume and release complete owners once' "$TMP_DIR/destructor-class-$profile.log"
