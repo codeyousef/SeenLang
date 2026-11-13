@@ -2,12 +2,44 @@
 
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_type_mapping.{isClassTypeImpl, isDataTypeImpl, isClassHandleLikeTypeImpl, getFixedWidthScalarLlvmTypeImpl}
-import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl}
+import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl, releaseLiteralStorageImpl}
 import codegen.ir_declarations.{emitNoneConstructorImpl}
 import codegen.ir_option_constructor_state.{emitTypedSomeConstructorState}
-import codegen.ir_codegen_type_state.{isDataTypeState, mapTypeState, getDataTypeSizeState}
+import codegen.ir_autofree_state.{dropUsesMemberwiseCopyState, dropTakeValueReferenceState}
+import codegen.ir_drop_glue.{dropOverwriteSuppressed, dropValueAliasGroupTemp}
+import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
+import codegen.ir_codegen_type_state.{isInlineDataStructState, isDataTypeState, mapTypeState, getDataTypeSizeState}
 import codegen.ir_option_aggregate.{emitOptionAggregateConstructorImpl}
 import str.string.{StringBuilder}
+
+// One owning sink authority shared with stores, call arguments and boxes.
+// Borrowed arguments materialize literal storage without acquiring a count.
+fun prepareValueReferenceCoreImpl(output: StringBuilder, typeName: String,
+    valueReg: String, literalAddress: Bool, owning: Bool) r: String {
+    if not dropUsesMemberwiseCopyState(typeName) { return valueReg }
+    var storedReg = valueReg
+    if isInlineDataStructState(typeName) and
+        (storedReg == "0" or storedReg == "null") { storedReg = "zeroinitializer" }
+    if literalAddress and isInlineDataStructState(typeName) {
+        storedReg = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + storedReg + " = load " + mapTypeState(typeName) +
+            ", ptr " + valueReg + "\n")
+        dropValueAliasGroupTemp(valueReg, storedReg, typeName)
+    }
+    if owning and not dropOverwriteSuppressed() and
+        not dropTakeValueReferenceState(output, typeName, storedReg, false) {
+        abort("error[E_VALUE_REFERENCE_TRACKING]: cannot preserve stored Value references")
+    }
+    if literalAddress and isInlineDataStructState(typeName) {
+        releaseLiteralStorageImpl(output, valueReg, getDataTypeSizeState(typeName))
+    }
+    return storedReg
+}
+fun prepareOwnedValueStoreCoreImpl(output: StringBuilder, typeName: String,
+    valueReg: String, literalAddress: Bool) r: String {
+    return prepareValueReferenceCoreImpl(output, typeName, valueReg,
+        literalAddress, true)
+}
 
 fun optionStoreInnerTypeCoreImpl(targetSeenType: String) r: String {
     if targetSeenType.startsWith("Option<") and targetSeenType.endsWith(">") {
@@ -96,13 +128,16 @@ fun coerceOptionStoreValueCoreImpl(output: StringBuilder, regBox: Array<Int>,
     if sourceSeenType == "" or sourceSeenType == "Unknown" {
         return valueReg
     }
+    let activeValue = dropUsesMemberwiseCopyState(innerType)
+    let stored = prepareOwnedValueStoreCoreImpl(output, innerType, valueReg,
+        valueKind == "StructLiteral")
     if isDataTypeState(innerType) {
-        return emitOptionAggregateConstructorImpl(output, regBox, valueReg,
+        return emitOptionAggregateConstructorImpl(output, regBox, stored,
             mapTypeState(innerType), getDataTypeSizeState(innerType),
-            valueKind == "StructLiteral")
+            valueKind == "StructLiteral" and not activeValue)
     }
     let isClassArg = optionStoreInnerIsClassCoreImpl(innerType, structNames)
-    return emitTypedSomeConstructorState(output, regBox, valueReg, innerType,
+    return emitTypedSomeConstructorState(output, regBox, stored, innerType,
         isClassArg)
 }
 

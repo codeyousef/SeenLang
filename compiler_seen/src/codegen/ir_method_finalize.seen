@@ -16,6 +16,7 @@ import codegen.ir_codegen_type_state.{mapTypeState, isClassTypeState, isDataType
 import codegen.ir_decl_registry.{LateUserDeclareState, recordLateUserDeclareIntoStateImpl}
 import codegen.ir_infer_type.{extractResultInnerType, extractResultErrorType}
 import codegen.ir_drop_glue.{dropTypeKind}
+import codegen.ir_autofree_state.{dropUsesMemberwiseCopyState, dropEmitValueReferenceState}
 import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
 import codegen.ir_type_dispatch.{emitHashMapMethodImpl, emitMapMethodImpl, emitStringHashMapMethodImpl}
 import str.string.{StringBuilder}
@@ -345,6 +346,46 @@ fun emitResultAggregatePayloadLoadImpl(output: StringBuilder,
     return resultReg
 }
 
+// Native Result stores an aggregate payload pointer in an eight-byte Array
+// word. Destroy its member counts at that address before the existing
+// release_boxed_aggregate runtime frees the checked allocation header.
+fun emitResultValuePayloadReleaseImpl(output: StringBuilder,
+    regBox: Array<Int>, receiver: String, payloadType: String,
+    okPayload: Bool) r: Void {
+    if not isDataTypeState(payloadType) or
+        not dropUsesMemberwiseCopyState(payloadType) { return }
+    let suffix = regBox[0].toString()
+    let active = "result.value.drop." + suffix
+    let done = "result.value.done." + suffix
+    let tag = getNextRegFn(regBox)
+    output.append("  " + tag + " = load i1, ptr " + receiver + "\n")
+    if okPayload {
+        output.append("  br i1 " + tag + ", label %" + active +
+            ", label %" + done + "\n")
+    } else {
+        output.append("  br i1 " + tag + ", label %" + done +
+            ", label %" + active + "\n")
+    }
+    output.append(active + ":\n")
+    let slot = getNextRegFn(regBox)
+    var field = "2"
+    if okPayload { field = "1" }
+    output.append("  " + slot +
+        " = getelementptr inbounds { i1, ptr, ptr }, ptr " + receiver +
+        ", i32 0, i32 " + field + "\n")
+    let storage = getNextRegFn(regBox)
+    output.append("  " + storage + " = load ptr, ptr " + slot + "\n")
+    let element = getNextRegFn(regBox)
+    output.append("  " + element +
+        " = call ptr @seen_arr_get_element_ptr(ptr " + storage + ", i64 0)\n")
+    let pointer = getNextRegFn(regBox)
+    output.append("  " + pointer + " = load ptr, ptr " + element + "\n")
+    if not dropEmitValueReferenceState(output, payloadType, pointer, false, true) {
+        abort("error[E_VALUE_REFERENCE_TRACKING]: cannot release boxed Result Value references")
+    }
+    output.append("  br label %" + done + "\n" + done + ":\n")
+}
+
 fun tryGenerateSpecializedInstanceMethodCallImpl(output: StringBuilder,
     regBox: Array<Int>, methodName: String, instanceTypeName: String,
     receiverType: String, returnTypeStr: String, receiverLlvmType: String,
@@ -411,13 +452,18 @@ fun tryGenerateSpecializedInstanceMethodWithTypesImpl(output: StringBuilder,
             output.append("  store i64 0, ptr " + data +
                 " ; moved Result payload: " + selectedName + "\n")
         }
+        var releaseName = "releaseContainerAfterMoveOk"
+        if methodName == "intoErr" { releaseName = "releaseContainerAfterMoveErr" }
         tryGenerateSpecializedInstanceMethodCallImpl(output, regBox,
-            "releaseContainer", instanceTypeName, receiverType, "Void",
+            releaseName, instanceTypeName, receiverType, "Void",
             receiverLlvmType, receiverReg, argRegs)
         return movedPayloadReg
     }
 
-    if instanceTypeName == "Result" and methodName == "releaseContainer" {
+    if instanceTypeName == "Result" and
+        (methodName == "releaseContainer" or
+         methodName == "releaseContainerAfterMoveOk" or
+         methodName == "releaseContainerAfterMoveErr") {
         let okType = extractResultInnerType(receiverType)
         let errType = extractResultErrorType(receiverType)
         var okSize = 0
@@ -433,6 +479,14 @@ fun tryGenerateSpecializedInstanceMethodWithTypesImpl(output: StringBuilder,
             errSize = 16
         } else if isDataTypeState(errType) {
             errSize = getDataTypeSizeState(errType)
+        }
+        // Consuming intoOk/intoErr transfers the selected member counts;
+        // ordinary releaseContainer destroys them. Other arms remain owned.
+        if methodName != "releaseContainerAfterMoveOk" {
+            emitResultValuePayloadReleaseImpl(output, regBox, receiverReg, okType, true)
+        }
+        if methodName != "releaseContainerAfterMoveErr" {
+            emitResultValuePayloadReleaseImpl(output, regBox, receiverReg, errType, false)
         }
         if okSize > 0 or errSize > 0 {
             output.append("  call void @seen_result_release_boxed_aggregate(ptr " +

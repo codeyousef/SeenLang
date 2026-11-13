@@ -1,8 +1,9 @@
 /// Aggregate Options own one pool-allocated payload box and their ordinary
-/// 24-byte container. Unwrap borrows a value copy; free releases only the boxes.
+/// 24-byte container. Unwrap borrows; free releases owned fields and boxes.
 import str.string.{StringBuilder}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_declarations.{emitSomeConstructorImpl}
+import codegen.ir_autofree_state.{dropUsesMemberwiseCopyState, dropEmitValueReferenceState}
 
 fun optionAggregateBytesImpl(bytes: Int) r: Int {
     if bytes < 0 or bytes > 16777216 { abort("Error: [E_OPTION_LAYOUT] aggregate Option payload exceeds its bounded layout") }
@@ -69,7 +70,7 @@ fun emitOptionAggregateUnwrapImpl(output: StringBuilder, regBox: Array<Int>,
 }
 
 fun emitOptionAggregateDropImpl(output: StringBuilder, regBox: Array<Int>,
-    receiverWord: String, payloadBytes: Int) r: Void {
+    receiverWord: String, payloadBytes: Int, payloadSeenType: String) r: Void {
     let bytes = optionAggregateBytesImpl(payloadBytes); let suffix = regBox[0].toString()
     let check = "option.aggregate.check." + suffix; let drop = "option.aggregate.drop." + suffix
     let done = "option.aggregate.done." + suffix; let empty = getNextRegFn(regBox)
@@ -86,6 +87,10 @@ fun emitOptionAggregateDropImpl(output: StringBuilder, regBox: Array<Int>,
     output.append("  " + word + " = load i64, ptr " + slot + "\n")
     let pointer = getNextRegFn(regBox)
     output.append("  " + pointer + " = inttoptr i64 " + word + " to ptr\n")
+    if dropUsesMemberwiseCopyState(payloadSeenType) and
+        not dropEmitValueReferenceState(output, payloadSeenType, pointer, false, true) {
+        abort("error[E_VALUE_REFERENCE_TRACKING]: cannot release boxed Option Value references")
+    }
     output.append("  call void @seen_pool_free(ptr " + pointer + ", i64 " + bytes.toString() + ")\n")
     output.append("  store i64 0, ptr " + slot + "\n  br label %" + done + "\n" + done + ":\n")
 }

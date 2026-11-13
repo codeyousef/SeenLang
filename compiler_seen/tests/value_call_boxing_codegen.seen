@@ -1,0 +1,64 @@
+import str.string.{StringBuilder}
+import typechecker.safety_mode.{setDropModeEnabled}
+import codegen.ir_drop_glue.{dropResetValueLayouts}
+import codegen.ir_assignment_coerce.{prepareOwnedValueStoreCoreImpl,
+    prepareValueReferenceCoreImpl}
+import codegen.ir_call_args.{appendPreparedCallArgImpl}
+import codegen.ir_option_aggregate.{emitOptionAggregateConstructorImpl,
+    emitOptionAggregateUnwrapImpl, emitOptionAggregateDropImpl}
+import codegen.ir_call_runtime.{emitResultRuntimeBuiltinCallImpl}
+
+fun requireCallBoxing(condition: Bool, message: String) r: Void {
+    if not condition { abort(message) }
+}
+fun main() r: Int {
+    setDropModeEnabled(true)
+    dropResetValueLayouts()
+    let unchanged = StringBuilder.new()
+    requireCallBoxing(prepareOwnedValueStoreCoreImpl(unchanged, "Packet",
+        "%literal", true) == "%literal", "inactive owning sink changed representation")
+    requireCallBoxing(prepareValueReferenceCoreImpl(unchanged, "Packet",
+        "%literal", true, false) == "%literal", "inactive borrowed sink changed representation")
+    requireCallBoxing(unchanged.toString() == "", "inactive Value sinks emitted cleanup")
+    let registers = Array<Int>()
+    registers.push(1)
+    let prepared = StringBuilder.new()
+    let arguments = Array<String>()
+    let types = Array<String>()
+    appendPreparedCallArgImpl(prepared, registers, "consume", "%value",
+        "Packet", "%Packet", "ValueMaterialized", true, 24, 0,
+        arguments, types, "", false, false, Array<String>(), Array<Int>())
+    requireCallBoxing(arguments[0] == "%value" and types[0] == "%Packet",
+        "prepared repr(C) Value argument lost its concrete aggregate ABI")
+    requireCallBoxing(prepared.toString() == "",
+        "prepared literal was loaded or freed twice")
+    let boxed = StringBuilder.new()
+    let option = emitOptionAggregateConstructorImpl(boxed, registers,
+        "%value", "%Packet", 24, false)
+    requireCallBoxing(option.startsWith("%"), "aggregate Option constructor has no result")
+    requireCallBoxing(boxed.toString().contains("@seen_pool_alloc(i64 24)"),
+        "Option payload needs independent pool storage")
+    requireCallBoxing(boxed.toString().contains("store %Packet %value, ptr"),
+        "Option payload must store the whole aggregate")
+    let payload = emitOptionAggregateUnwrapImpl(boxed, registers, "%option", "%Packet")
+    requireCallBoxing(payload.startsWith("%") and
+        boxed.toString().contains("load %Packet, ptr"),
+        "aggregate Option unwrap read only its first word")
+    let released = StringBuilder.new()
+    emitOptionAggregateDropImpl(released, registers, "%optionWord", 24, "Packet")
+    requireCallBoxing(released.toString().contains("@seen_pool_free(ptr"),
+        "explicit Option cleanup did not release payload storage")
+    requireCallBoxing(not released.toString().contains("__value_fields_release"),
+        "inactive Value layout received active member cleanup")
+    let result = StringBuilder.new()
+    let resultWord = emitResultRuntimeBuiltinCallImpl(result, registers,
+        "Ok", "%text", "%SeenString")
+    requireCallBoxing(resultWord.startsWith("%") and
+        result.toString().contains("@seen_checked_malloc(i64 16)"),
+        "Result payload must use independently owned checked storage")
+    requireCallBoxing(result.toString().contains("store %SeenString %text, ptr"),
+        "Result boxing truncated its typed payload")
+    println("PASS: Value call materialization and Option/Result box ABI")
+    return 0
+}
+main()

@@ -13,7 +13,7 @@ import codegen.ir_string_collect.{getBaseTypeNameImpl}
 import codegen.ir_codegen_type_state.{isClassHandleLikeTypeState,
     isClassTypeState, isDataTypeState, getDataTypeSizeState, mapTypeState}
 import codegen.ir_assignment_coerce.{optionStoreInnerTypeCoreImpl}
-import codegen.ir_value_coercion.{reifyErasedWordImpl, coerceValueForLlvmTargetImpl, loadOwnedLiteralValueImpl, releaseLiteralStorageImpl}
+import codegen.ir_value_coercion.{emitPoolFreeValueSlotCoreImpl, reifyErasedWordImpl, coerceValueForLlvmTargetImpl, loadOwnedLiteralValueImpl, releaseLiteralStorageImpl}
 import codegen.ir_option_aggregate.{emitOptionAggregateDropImpl}
 import codegen.ir_type_mapping.{isClassTypeImpl, isFixedWidthScalarTypeImpl,
     getFixedWidthScalarLlvmTypeImpl}
@@ -398,13 +398,7 @@ fun emitArraySwapMutationImpl(output: StringBuilder, regBox: Array<Int>,
 
 fun emitPoolFreeFromValueSlotImpl(output: StringBuilder, regBox: Array<Int>,
     valueSlotReg: String, classSize: Int) r: Void {
-
-    let valReg = getNextRegFn(regBox)
-    output.append("  " + valReg + " = load i64, ptr " + valueSlotReg + "\n")
-    let ptrReg = getNextRegFn(regBox)
-    output.append("  " + ptrReg + " = inttoptr i64 " + valReg + " to ptr\n")
-    output.append("  call void @seen_pool_free(ptr " + ptrReg + ", i64 " +
-        classSize.toString() + ")\n")
+    emitPoolFreeValueSlotCoreImpl(output, regBox, valueSlotReg, classSize)
 }
 
 fun emitClassFreeMutationImpl(output: StringBuilder, regBox: Array<Int>,
@@ -527,7 +521,7 @@ fun emitPreparedArrayFreeMutatorMethodStateImpl(output: StringBuilder,
         }
         if word != "" {
             emitOptionAggregateDropImpl(output, regBox, word,
-                getDataTypeSizeState(optionPayload))
+                getDataTypeSizeState(optionPayload), optionPayload)
             return emitIndexedClassFreeMutationImpl(output, regBox, word, 24)
         }
         return ""

@@ -11,6 +11,8 @@ import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inf
 import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
 import codegen.ir_variable_gen.{findActiveVariableIndexImpl}
 import codegen.ir_option_aggregate.{emitOptionAggregateConstructorImpl}
+import codegen.ir_assignment_coerce.{prepareOwnedValueStoreCoreImpl}
+import codegen.ir_autofree_state.{dropUsesMemberwiseCopyState}
 
 fun tryGenerateOptionRuntimeBuiltinCallState(
     ctx: CodegenLoweringContext, output: StringBuilder,
@@ -24,10 +26,14 @@ fun tryGenerateOptionRuntimeBuiltinCallState(
     if shouldReadSomeRuntimeArgImpl(funcName, expr.arguments.length()) {
         argReg = lowerExpression(ctx, expr.arguments[0])
         argType = inferLoweredExpressionType(ctx, expr.arguments[0])
+        let activeValue = dropUsesMemberwiseCopyState(argType)
+        argReg = prepareOwnedValueStoreCoreImpl(output, argType, argReg,
+            expr.arguments[0].kind == "StructLiteral")
         if isDataTypeState(argType) {
             return emitOptionAggregateConstructorImpl(output,
                 getFeatureRegBoxImpl(), argReg, mapTypeState(argType),
-                getDataTypeSizeState(argType), expr.arguments[0].kind == "StructLiteral")
+                getDataTypeSizeState(argType), expr.arguments[0].kind == "StructLiteral" and
+                    not activeValue)
         }
     }
     var isClassArg = 0

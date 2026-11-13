@@ -197,6 +197,14 @@ fun appendPreparedCallArgImpl(output: StringBuilder, regBox: Array<Int>,
     // be initialized independently. A repr(C) parameter, however, has a concrete
     // aggregate ABI and must receive the value held in that storage. Other
     // repr(C) expressions (locals, calls, and Result payloads) are already values.
+    // Activated Value preparation already loads literals and transfers their
+    // member group to this SSA value. Preserve the concrete repr(C) ABI and
+    // never reload or free the original literal storage a second time.
+    if argIsReprCData and argKind == "ValueMaterialized" {
+        argRegs.push(argReg)
+        argTypeStrs.push(argLlvmType)
+        return
+    }
     if argIsReprCData and argKind == "StructLiteral" {
         let loadedReg = loadOwnedLiteralValueImpl(output, regBox,
             argLlvmType, argReg, literalBytes)
