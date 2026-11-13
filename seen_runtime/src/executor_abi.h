@@ -10,6 +10,23 @@ typedef int64_t (*SeenExecutorEntry)(int64_t argument);
 int32_t seen_executor_thread_create(int64_t entry, int64_t argument,
     uint64_t stack_bytes, uint64_t *out_handle);
 int32_t seen_executor_thread_join(uint64_t *handle);
+/* A lease owns one strong count in a bounded, generation-checked registry.
+ * Registration consumes payload only on success. Payload must be nonregional;
+ * cleanup owns the complete payload and runs once, outside registry locks.
+ * Each successful retain needs a distinct release; copying a token alone is
+ * not retention. A view is valid only while its caller owns a strong count. */
+typedef void (*SeenExecutorCoreCleanup)(int64_t payload);
+int32_t seen_executor_core_register(int64_t payload, int64_t cleanup,
+    uint64_t *out_lease);
+int32_t seen_executor_core_retain(uint64_t lease, uint64_t *out_lease);
+int32_t seen_executor_core_release(uint64_t *lease);
+int32_t seen_executor_core_view(uint64_t lease, int64_t *out_payload);
+uint64_t seen_executor_live_cores(void);
+/* Retains a worker count before starting; rolls back on failure and releases
+ * only after entry returns. TLS owner remains the actual payload address. */
+int32_t seen_executor_thread_create_leased(int64_t entry, uint64_t lease,
+    uint64_t stack_bytes, uint64_t *out_handle);
+
 uint64_t seen_executor_current_owner(void);
 int64_t seen_executor_current_task(void);
 int64_t seen_executor_swap_task(int64_t task);

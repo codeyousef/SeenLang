@@ -1,0 +1,156 @@
+#define _POSIX_C_SOURCE 200809L
+#include "seen_runtime.h"
+#include "seen_link.h"
+#include "src/executor_abi.h"
+#include "sync_abi.h"
+#include <assert.h>
+#include <errno.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+
+void *seen_pool_alloc(int64_t);
+void seen_pool_free(void *, int64_t);
+static _Atomic int fail_create;
+int __real_pthread_create(pthread_t *, const pthread_attr_t *,
+                         void *(*)(void *), void *);
+int __wrap_pthread_create(pthread_t *thread, const pthread_attr_t *attributes,
+                         void *(*entry)(void *), void *argument) {
+    if (atomic_load(&fail_create)) return EAGAIN;
+    return __real_pthread_create(thread, attributes, entry, argument);
+}
+
+typedef struct CoreProbe {
+    _Atomic int cancelled;
+    _Atomic int completed;
+    int expected_join;
+} CoreProbe;
+static _Atomic int cleanups;
+static _Atomic int thread_cleanups;
+static void cleanup_core(int64_t payload) {
+    CoreProbe *probe = (CoreProbe *)(uintptr_t)payload;
+    assert(atomic_load(&probe->completed));
+    if (probe->expected_join) assert(seen_executor_live_threads() == 0);
+    atomic_fetch_add(&cleanups, 1);
+    seen_pool_free(probe, sizeof(*probe));
+}
+static CoreProbe *new_core(void) {
+    CoreProbe *probe = seen_pool_alloc(sizeof(*probe));
+    assert(probe);
+    atomic_init(&probe->cancelled, 0);
+    atomic_init(&probe->completed, 1);
+    probe->expected_join = 0;
+    return probe;
+}
+static uint64_t register_core(CoreProbe *probe) {
+    uint64_t lease = 0;
+    assert(seen_executor_core_register((int64_t)(uintptr_t)probe,
+        (int64_t)(uintptr_t)cleanup_core, &lease) == SEEN_SYNC_OK);
+    assert(lease);
+    return lease;
+}
+static void *race_retain(void *raw) {
+    uint64_t root = *(uint64_t *)raw;
+    for (int i = 0; i < 1000; ++i) {
+        uint64_t held = 0;
+        assert(seen_executor_core_retain(root, &held) == SEEN_SYNC_OK);
+        int64_t payload = 0;
+        assert(seen_executor_core_view(held, &payload) == SEEN_SYNC_OK);
+        assert(payload);
+        assert(seen_executor_core_release(&held) == SEEN_SYNC_OK && !held);
+    }
+    return NULL;
+}
+static int64_t worker_entry(int64_t payload) {
+    CoreProbe *probe = (CoreProbe *)(uintptr_t)payload;
+    assert(seen_executor_current_owner() == (uint64_t)payload);
+    while (!atomic_load(&probe->cancelled)) { }
+    atomic_store(&probe->completed, 1);
+    return 0;
+}
+static void *last_release_on_thread(void *raw) {
+    uint64_t *lease = raw;
+    assert(seen_executor_core_release(lease) == SEEN_SYNC_OK);
+    atomic_fetch_add(&thread_cleanups, 1);
+    return NULL;
+}
+int main(int argc, char **argv) {
+    seen_runtime_init(argc, argv);
+    seen_memory_set_limit_bytes(INT64_C(67108864));
+    int64_t baseline = seen_memory_used_bytes();
+    assert(seen_executor_live_cores() == 0);
+    /* Actual routed region storage is rejected, not a mock provenance bit. */
+    void *region = seen_region_scope_enter(0, 0);
+    CoreProbe *regional = new_core();
+    uint64_t rejected = 0;
+    assert(seen_region_owns(regional));
+    assert(seen_executor_core_register((int64_t)(uintptr_t)regional,
+        (int64_t)(uintptr_t)cleanup_core, &rejected) == SEEN_SYNC_INVALID);
+    assert(!rejected && !atomic_load(&cleanups));
+    seen_region_scope_exit(region);
+
+    CoreProbe *probe = new_core();
+    uint64_t root = register_core(probe), stale = root;
+    uint64_t duplicate = 0;
+    assert(seen_executor_core_register((int64_t)(uintptr_t)probe,
+        (int64_t)(uintptr_t)cleanup_core, &duplicate) == SEEN_SYNC_INVALID);
+    /* Harness sets MAX_CORE_REFS=8: no overflow and failure preserves count. */
+    uint64_t references[7] = {0};
+    for (int i = 0; i < 7; ++i)
+        assert(seen_executor_core_retain(root, &references[i]) == SEEN_SYNC_OK);
+    assert(seen_executor_core_retain(root, &rejected) == SEEN_SYNC_LIMIT);
+    uint64_t worker = 0;
+    assert(seen_executor_thread_create_leased((int64_t)(uintptr_t)worker_entry,
+        root, UINT64_C(1048576), &worker) == SEEN_SYNC_LIMIT);
+    assert(!worker && !rejected && !atomic_load(&cleanups));
+    for (int i = 0; i < 7; ++i)
+        assert(seen_executor_core_release(&references[i]) == SEEN_SYNC_OK);
+    pthread_t racers[4];
+    for (int i = 0; i < 4; ++i)
+        assert(pthread_create(&racers[i], NULL, race_retain, &root) == 0);
+    for (int i = 0; i < 4; ++i) assert(pthread_join(racers[i], NULL) == 0);
+    assert(!atomic_load(&cleanups));
+    atomic_store(&fail_create, 1);
+    assert(seen_executor_thread_create_leased((int64_t)(uintptr_t)worker_entry,
+        root, UINT64_C(1048576), &worker) == SEEN_SYNC_LIMIT);
+    atomic_store(&fail_create, 0);
+    assert(!worker && seen_executor_live_threads() == 0);
+    atomic_store(&probe->completed, 0);
+    probe->expected_join = 1;
+    assert(seen_executor_thread_create_leased((int64_t)(uintptr_t)worker_entry,
+        root, UINT64_C(1048576), &worker) == SEEN_SYNC_OK);
+    atomic_store(&probe->cancelled, 1);
+    assert(seen_executor_thread_join(&worker) == SEEN_SYNC_OK && !worker);
+    assert(!atomic_load(&cleanups));
+    assert(seen_executor_core_release(&root) == SEEN_SYNC_OK && !root);
+    assert(atomic_load(&cleanups) == 1);
+    assert(seen_executor_core_retain(stale, &rejected) == SEEN_SYNC_INVALID);
+    int64_t payload = 0;
+    assert(seen_executor_core_view(stale, &payload) == SEEN_SYNC_INVALID);
+
+    /* Four-slot control budget and stale generation reuse, no lost payload. */
+    uint64_t slots[4];
+    for (int i = 0; i < 4; ++i) slots[i] = register_core(new_core());
+    probe = new_core();
+    assert(seen_executor_core_register((int64_t)(uintptr_t)probe,
+        (int64_t)(uintptr_t)cleanup_core, &rejected) == SEEN_SYNC_LIMIT);
+    assert(!rejected);
+    cleanup_core((int64_t)(uintptr_t)probe); /* caller still owns failure */
+    for (int i = 0; i < 4; ++i)
+        assert(seen_executor_core_release(&slots[i]) == SEEN_SYNC_OK);
+    assert(seen_executor_live_cores() == 0);
+    /* Payload allocated by the caller may be finally freed on another OS
+     * thread. Counts and allocator accounting must return to exact baseline. */
+    root = register_core(new_core());
+    assert(root != stale);
+    pthread_t finalizer;
+    assert(pthread_create(&finalizer, NULL, last_release_on_thread, &root) == 0);
+    assert(pthread_join(finalizer, NULL) == 0);
+    assert(!root && atomic_load(&thread_cleanups) == 1);
+    assert(atomic_load(&cleanups) == 7);
+    assert(seen_executor_live_cores() == 0);
+    assert(seen_memory_used_bytes() == baseline);
+    puts("PASS: bounded core ownership, concurrency, rollback, join ordering, region rejection");
+    return 0;
+}
