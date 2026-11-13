@@ -84,6 +84,7 @@ esac
 # deferred to Stage-1 acceptance, where the verified fresh compiler is explicit.
 bash -n \
     tests/misc_root_tests/seen_tee_stub_contract.sh \
+    tests/misc_root_tests/seen_pkg_prebuild_artifact_symbols.sh \
     tests/misc_root_tests/seen_package_map_columns.sh \
     tests/misc_root_tests/seen_builder_view_contract.sh \
     scripts/run_ci_acceptance_group.sh \
