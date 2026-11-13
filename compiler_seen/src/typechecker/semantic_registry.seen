@@ -1299,9 +1299,18 @@ class SemanticDeclarationRegistry {
             return 0
         }
         if name == "Option" or name == "Optional" or name == "Result" {
-            if propertyName == "Drop" {
-                return this.lifecycleAnyTypeArgumentState(ownerIndex, typeRef,
-                    propertyName)
+            // Only nullable Link has a value representation (zero or a link
+            // word). Every other Option and Result owns container storage;
+            // payload Copy does not acquire a second container owner.
+            var linkWord = false
+            if name != "Result" and typeRef.arguments.length() == 1 {
+                let payload = typeRef.arguments[0]
+                linkWord = payload.kind == "named" and payload.base == "Link" and
+                    payload.arguments.length() == 1 and not payload.nullable
+            }
+            if not linkWord {
+                if propertyName == "Copy" or propertyName == "Value" { return 0 }
+                if propertyName == "Drop" { return 1 }
             }
             return this.lifecycleAllTypeArgumentsState(ownerIndex, typeRef,
                 propertyName)
@@ -1355,6 +1364,13 @@ class SemanticDeclarationRegistry {
         }
         if typeRef.kind == "pointer" or typeRef.kind == "const_pointer" {
             return semanticBuiltinLifecycleProperty("ptr", propertyName)
+        }
+        if typeRef.nullable and typeRef.kind == "named" {
+            var linkWord = typeRef.base == "Link" and typeRef.arguments.length() == 1
+            if not linkWord {
+                if propertyName == "Copy" or propertyName == "Value" { return 0 }
+                if propertyName == "Drop" { return 1 }
+            }
         }
         if typeRef.kind == "dynamic" { return -3 }
         if typeRef.kind == "function" {

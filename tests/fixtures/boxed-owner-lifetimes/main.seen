@@ -1,0 +1,28 @@
+extern "C" fun seen_memory_used_bytes() r: Int
+fun bytes() r: Int { unsafe { return seen_memory_used_bytes() } }
+fun selected(seed: Int) r: Option<Int> { return Some(seed + 42) }
+fun selectedResult(seed: Int) r: Result<Int,Int> { return Ok(seed + 42) }
+fun round(seed: Int) r: Void {
+    let option = selected(seed)
+    let alias = option
+    if alias.unwrap() != seed + 42 or option.unwrap() != seed + 42 {
+        abort("borrowed Option projection must preserve the original owner")
+    }
+    let result = selectedResult(seed)
+    let resultAlias = result
+    if resultAlias.unwrap() != seed + 42 or result.unwrap() != seed + 42 {
+        abort("borrowed Result projection must preserve the original owner")
+    }
+}
+fun main() r: Int {
+    round(0)
+    let baseline = bytes()
+    var index = 0
+    while index < 50 {
+        round(index)
+        if bytes() != baseline { abort("boxed primitive containers must release their owned storage") }
+        index = index + 1
+    }
+    println("PASS: boxed primitive owners retain borrowed projection semantics")
+    return 0
+}

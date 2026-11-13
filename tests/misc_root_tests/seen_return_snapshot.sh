@@ -120,3 +120,20 @@ for profile in fast release undefined address; do
         exit 1
     }
 done
+
+source="$ROOT_DIR/tests/fixtures/boxed-owner-lifetimes/main.seen"
+run_compiler check "$source" > "$TMP_DIR/boxed-owners-check.log" 2>&1
+for profile in fast release undefined address; do
+    compile_case "$profile" boxed-owners "$source"
+done
+for case in option_after_transfer result_after_transfer; do
+    source="$ROOT_DIR/tests/fixtures/boxed-owner-lifetimes/invalid/$case.seen"
+    if run_compiler check "$source" > "$TMP_DIR/$case.log" 2>&1; then
+        echo "FAIL: $case allowed reuse of transferred boxed storage" >&2
+        exit 1
+    fi
+    rg -q -F E_OWNERSHIP_USE_AFTER_MOVE "$TMP_DIR/$case.log" || {
+        echo "FAIL: $case omitted the owner transfer diagnostic" >&2
+        exit 1
+    }
+done

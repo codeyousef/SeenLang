@@ -1637,6 +1637,20 @@ fun testImmutableValueMetadata() r: Void {
     registry.registerDecorator("values::Boxed", "immutable_field", name)
     semanticExpect(registry.lifecycleIdentityPropertyState("values::Boxed", "values::Boxed", "Copy") == 0,
         "nominal Option headers need a real copy protocol before enclosing Value proof")
+    let boxedNames = ["Option<Int>", "Option<String>", "Result<Int,Int>", "Int?", "String?"]
+    var boxedIndex = 0
+    while boxedIndex < boxedNames.length() {
+        let boxed = boxedNames[boxedIndex]
+        semanticExpect(registry.lifecycleIdentityPropertyState("values::Text", boxed, "Copy") == 0 and
+            registry.lifecycleIdentityPropertyState("values::Text", boxed, "Drop") == 1,
+            "boxed nullable and Result containers own storage independently of their payload")
+        boxedIndex = boxedIndex + 1
+    }
+    semanticExpect(registry.lifecycleIdentityPropertyState("values::Text", "Link<Text>?", "Copy") == 1 and
+        registry.lifecycleIdentityPropertyState("values::Text", "Link<Text>?", "Drop") == 0 and
+        registry.lifecycleIdentityPropertyState("values::Text", "Option<Link<Text>>", "Copy") == 1 and
+        registry.lifecycleIdentityPropertyState("values::Text", "Option<Link<Text>>", "Drop") == 0,
+        "nullable links preserve the actual zero-or-link word representation")
     registry.registerDeclaration("values", "Open", "Class", "values::Open", "values.seen", 9, 1)
     registry.registerGenericParameter("values::Open", "T", "bound:Copy")
     registry.registerLifecycleField("values::Open", "values", "name", "T", "values.seen", 9, 10)
