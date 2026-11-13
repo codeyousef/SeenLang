@@ -5021,9 +5021,18 @@ class RealParser {
             resolvedReturnTypeNullable = this.lastParsedTypeNullable
         }
 
-        if not skipAnyFunctionBodyAndMarkDeclaration() {
-            this.lastFunction.body = BlockNode.new()
+        // Destructor caller frames depend on finite explicit field frees in
+        // the actual body, including imported/prebuilt declarations. Preserve
+        // only this lifecycle body during the light declaration pass; source
+        // validation still decides whether it is a canonical destructor.
+        if methodName == "drop" and not isStaticMethod and sawAsyncFlag == 0 {
+            parseFunctionBodyIntoLastFunction()
             if matchTokenStr(SeenTokenType.Semicolon) { }
+        } else {
+            if not skipAnyFunctionBodyAndMarkDeclaration() {
+                this.lastFunction.body = BlockNode.new()
+                if matchTokenStr(SeenTokenType.Semicolon) { }
+            }
         }
 
         finishDeclarationFunctionReturnType(resolvedReturnTypeName,
