@@ -4476,6 +4476,22 @@ void seen_arr_drop_range(SeenArray* arr, int64_t from,
     }
 }
 
+// Inline aggregate cleanup uses an address callback: even a one-word value
+// is storage, not an erased owning handle. The generated callback releases
+// members only; it must not free or resize the array being traversed.
+void seen_arr_drop_range_typed(SeenArray* arr, int64_t from,
+    int64_t element_size, void (*drop_element)(int64_t)) {
+    if (!arr || !arr->data || !drop_element) return;
+    if (element_size <= 0 || arr->element_size != element_size ||
+        arr->len < 0 || arr->len > INT64_MAX / element_size) abort();
+    if (from < 0) from = 0;
+    for (int64_t i = from; i < arr->len; ++i) {
+        unsigned char* slot = (unsigned char*)arr->data + i * element_size;
+        drop_element((int64_t)(intptr_t)slot);
+        memset(slot, 0, (size_t)element_size);
+    }
+}
+
 // Array.drain(): a new array takes the elements and the buffer; the
 // receiver is left empty with a new buffer.
 SeenArray* seen_arr_take(SeenArray* arr) {

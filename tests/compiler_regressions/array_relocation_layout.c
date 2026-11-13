@@ -25,7 +25,49 @@ static void check_size(int64_t size) {
     seen_arr_free(array);
 }
 
+typedef struct { SeenString text; int64_t tag; } InlineText;
+static int inline_released;
+static void release_inline_text(int64_t address) {
+    InlineText* value = (InlineText*)(intptr_t)address;
+    if (value->text.len) {
+        assert(value->tag >= 40 && value->tag <= 42);
+        ++inline_released;
+    }
+    seen_str_release(value->text);
+}
+
+static void check_inline_members(void) {
+    int64_t baseline = seen_memory_used_bytes();
+    SeenArray* array = seen_arr_new_with_size_ptr(sizeof(InlineText));
+    SeenString external[3];
+    for (int i = 0; i < 3; ++i) {
+        external[i] = seen_int_to_string(12340 + i);
+        InlineText entry = {external[i], 40 + i};
+        seen_str_retain(entry.text);
+        seen_arr_insert_from(array, i, &entry, sizeof(entry));
+        assert(seen_str_header(external[i]) == 2);
+    }
+    seen_arr_drop_range_typed(array, 1, sizeof(InlineText), release_inline_text);
+    assert(array->len == 3 && inline_released == 2);
+    assert(seen_str_header(external[0]) == 2);
+    assert(seen_str_header(external[1]) == 1);
+    assert(seen_str_header(external[2]) == 1);
+    InlineText* values = array->data;
+    assert(values[0].tag == 40 && values[0].text.len == external[0].len);
+    const unsigned char* cleared = (const unsigned char*)&values[1];
+    for (size_t i = 0; i < 2 * sizeof(InlineText); ++i) assert(cleared[i] == 0);
+    seen_arr_drop_range_typed(array, 1, sizeof(InlineText), release_inline_text);
+    assert(inline_released == 2);
+    seen_arr_drop_range_typed(array, -1, sizeof(InlineText), release_inline_text);
+    assert(inline_released == 3 && seen_str_header(external[0]) == 1);
+    seen_arr_free(array);
+    for (int i = 0; i < 3; ++i) seen_str_release(external[i]);
+    assert(seen_memory_used_bytes() == baseline);
+}
+
 int main(void) {
+    seen_string_rc_enable();
+    check_inline_members();
     check_size(1); check_size(2); check_size(4); check_size(8);
     check_size(16); check_size(24); check_size(32);
     puts("PASS: typed array relocation preserves actual element widths");
