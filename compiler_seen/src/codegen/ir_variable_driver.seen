@@ -3,9 +3,9 @@
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, lookupComptimeVarWithFeatureStateImpl}
-import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getFunctionReturnTypeWithGlobalStateImpl}
+import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getFunctionReturnTypeWithGlobalStateImpl, findActiveVariableIndexWithGlobalStateImpl}
 import codegen.ir_codegen_module_state.{findModuleConstantWithModuleStateImpl, getModuleConstantTypeWithModuleStateImpl, getModuleConstSeenTypeWithModuleStateImpl, moduleConstantInvariantLoadSuffixWithModuleStateImpl}
-import codegen.ir_codegen_type_state.{mapTypeState}
+import codegen.ir_codegen_type_state.{mapTypeState, isInlineDataStructState}
 import codegen.ir_expr_leaf_driver.{getExprVariableName}
 import codegen.ir_function_state.{getCurrentFunctionEmissionStateImpl, isMovedVariableImpl}
 import codegen.ir_member_access_driver.{tryGenerateImplicitThisFieldVariableState}
@@ -69,6 +69,24 @@ fun tryGenerateFallbackVariableState(output: StringBuilder,
     return ""
 }
 
+// Method receivers use a pointer slot even when their source type is an
+// inline aggregate. Explicit receiver aliases share that slot; ordinary
+// locals of the same type have independent aggregate slots.
+fun tryGenerateInlineReceiverVariableState(output: StringBuilder,
+    varNames: Array<String>, varRegs: Array<String>, varTypes: Array<String>,
+    index: Int) r: String {
+
+    if index < 0 { return "" }
+    if not isInlineDataStructState(varTypes[index]) { return "" }
+    let receiverIndex = findActiveVariableIndexWithGlobalStateImpl(varNames, "this")
+    if receiverIndex < 0 { return "" }
+    if varRegs[index] != varRegs[receiverIndex] { return "" }
+    let pointer = emitLocalVariableLoadImpl(output, getFeatureRegBoxImpl(),
+        "ptr", varRegs[index])
+    return emitLocalVariableLoadImpl(output, getFeatureRegBoxImpl(),
+        mapTypeState(varTypes[index]), pointer)
+}
+
 fun generateVariableState(output: StringBuilder, varNames: Array<String>,
     varRegs: Array<String>, varTypes: Array<String>,
     expr: ParserExpressionNode) r: String {
@@ -90,6 +108,9 @@ fun generateVariableState(output: StringBuilder, varNames: Array<String>,
             // Keep the compatibility path for explicitly comptime parameters
             // until demand-specialization replaces that legacy registry.
             if not varTypes[idx].startsWith("comptime:") {
+                let inlineReceiver = tryGenerateInlineReceiverVariableState(output,
+                    varNames, varRegs, varTypes, idx)
+                if inlineReceiver != "" { return inlineReceiver }
                 return emitLocalVariableLoadImpl(output,
                     getFeatureRegBoxImpl(), mapTypeState(varTypes[idx]),
                     varRegs[idx])
