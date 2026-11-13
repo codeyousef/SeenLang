@@ -126,9 +126,70 @@ static void *last_release_on_thread(void *raw) {
     atomic_fetch_add(&thread_cleanups, 1);
     return NULL;
 }
+typedef struct LinkedThreadProbe {
+    void *address;
+    _Atomic int ready;
+    _Atomic int release;
+} LinkedThreadProbe;
+static void *park_link_heap(void *raw) {
+    LinkedThreadProbe *probe = raw;
+    probe->address = seen_link_alloc(64);
+    assert(probe->address && seen_link_owns_storage(probe->address));
+    atomic_store(&probe->ready, 1);
+    while (!atomic_load(&probe->release)) { }
+    seen_link_free(probe->address); /* free on its actual owning thread */
+    return NULL;
+}
+static void test_link_provenance(void) {
+    assert(!seen_link_owns_storage(NULL));
+    int ordinary_stack = 0;
+    assert(!seen_link_owns_storage(&ordinary_stack));
+    void *ordinary_heap = seen_pool_alloc(24);
+    assert(ordinary_heap && !seen_link_owns_storage(ordinary_heap));
+    seen_pool_free(ordinary_heap, 24);
+    const int sizes[] = {24, 32, 131072}; /* ordinary and dedicated Link segments */
+    for (unsigned i = 0; i < sizeof(sizes) / sizeof(sizes[0]); ++i) {
+        void *linked = seen_link_alloc(sizes[i]);
+        assert(linked && seen_link_owns_storage(linked));
+        assert(seen_link_owns_storage((char *)linked + sizes[i] - 1));
+        uint64_t rejected = 0;
+        assert(seen_executor_core_register((int64_t)(uintptr_t)linked,
+            (int64_t)(uintptr_t)cleanup_core, &rejected) == SEEN_SYNC_INVALID);
+        assert(!rejected);
+        seen_link_free(linked);
+        assert(seen_link_owns_storage(linked)); /* allocator provenance persists */
+    }
+    void *retired = seen_link_alloc(40);
+    void *first_slot = retired;
+    for (unsigned i = 0;
+         i < SEEN_LINK_GENERATION_RETIRED - SEEN_LINK_GENERATION_FIRST; ++i) {
+        seen_link_free(retired);
+        if (i + 1 < SEEN_LINK_GENERATION_RETIRED - SEEN_LINK_GENERATION_FIRST)
+            retired = seen_link_alloc(40);
+    }
+    assert(seen_link_owns_storage(first_slot)); /* true even after retirement */
+    LinkedThreadProbe other = {NULL, 0, 0};
+    pthread_t thread;
+    assert(pthread_create(&thread, NULL, park_link_heap, &other) == 0);
+    while (!atomic_load(&other.ready)) { }
+    assert(other.address && seen_link_owns_storage(other.address));
+    uint64_t rejected = 0;
+    assert(seen_executor_core_register((int64_t)(uintptr_t)other.address,
+        (int64_t)(uintptr_t)cleanup_core, &rejected) == SEEN_SYNC_INVALID);
+    assert(!rejected);
+    atomic_store(&other.release, 1);
+    assert(pthread_join(thread, NULL) == 0);
+    assert(seen_link_owns_storage(other.address)); /* parked heap + freed slot */
+    assert(seen_executor_core_register((int64_t)(uintptr_t)other.address,
+        (int64_t)(uintptr_t)cleanup_core, &rejected) == SEEN_SYNC_INVALID);
+    assert(!rejected && !atomic_load(&cleanups));
+}
 int main(int argc, char **argv) {
     seen_runtime_init(argc, argv);
     seen_memory_set_limit_bytes(INT64_C(67108864));
+    // Link slabs intentionally stay mapped. Warm/prove that allocator before
+    // the heap-only core accounting baseline so retained slabs are explicit.
+    test_link_provenance();
     int64_t baseline = seen_memory_used_bytes();
     assert(seen_executor_live_cores() == 0);
     /* Actual routed region storage is rejected, not a mock provenance bit. */
@@ -212,6 +273,12 @@ int main(int argc, char **argv) {
     root = register_core(probe);
     int wrappers[5] = {0};
     uint64_t bound[4] = {0};
+    void *linked_wrapper = seen_link_alloc(24);
+    uint64_t refused_binding = 0;
+    assert(seen_executor_core_bind(&root, (int64_t)(uintptr_t)linked_wrapper,
+        address, &refused_binding) == SEEN_SYNC_INVALID);
+    assert(root && !refused_binding);
+    seen_link_free(linked_wrapper);
     assert(seen_executor_core_bind(&root, (int64_t)(uintptr_t)&wrappers[0],
         address, &bound[0]) == SEEN_SYNC_OK && !root);
     assert(seen_executor_core_view_bound((int64_t)(uintptr_t)&wrappers[0],

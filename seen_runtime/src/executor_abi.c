@@ -142,6 +142,7 @@ int32_t seen_executor_thread_create(int64_t entry, int64_t argument,
 /* The region query is weak solely for standalone ABI consumers. Missing
  * allocator provenance cannot prove nonregional storage: registration fails. */
 extern int64_t seen_region_owns(void *) __attribute__((weak));
+extern int64_t seen_link_owns_storage(void *) __attribute__((weak));
 typedef struct SeenExecutorCoreSlot {
     int64_t payload;
     SeenExecutorCoreCleanup cleanup;
@@ -170,8 +171,9 @@ static SeenExecutorCoreSlot *seen_executor_core_slot(uint64_t lease) {
 int32_t seen_executor_core_register(int64_t payload, int64_t cleanup,
     uint64_t *out_lease) {
     if (!payload || !cleanup || !out_lease || *out_lease) return SEEN_SYNC_INVALID;
-    if (!seen_region_owns) return SEEN_SYNC_UNSUPPORTED;
-    if (seen_region_owns((void *)(uintptr_t)payload)) return SEEN_SYNC_INVALID;
+    if (!seen_region_owns || !seen_link_owns_storage) return SEEN_SYNC_UNSUPPORTED;
+    if (seen_region_owns((void *)(uintptr_t)payload) ||
+        seen_link_owns_storage((void *)(uintptr_t)payload)) return SEEN_SYNC_INVALID;
     if (pthread_mutex_lock(&seen_executor_core_registry) != 0)
         return SEEN_SYNC_UNAVAILABLE;
     uint32_t index = SEEN_EXECUTOR_CORE_SLOTS;
@@ -402,8 +404,9 @@ int32_t seen_executor_core_bind(uint64_t *lease, int64_t wrapper,
     int64_t payload, uint64_t *out_bound) {
     if (!lease || !*lease || !wrapper || !out_bound || *out_bound)
         return SEEN_SYNC_INVALID;
-    if (!seen_region_owns) return SEEN_SYNC_UNSUPPORTED;
-    if (seen_region_owns((void *)(uintptr_t)wrapper)) return SEEN_SYNC_INVALID;
+    if (!seen_region_owns || !seen_link_owns_storage) return SEEN_SYNC_UNSUPPORTED;
+    if (seen_region_owns((void *)(uintptr_t)wrapper) ||
+        seen_link_owns_storage((void *)(uintptr_t)wrapper)) return SEEN_SYNC_INVALID;
     if (pthread_mutex_lock(&seen_executor_core_registry) != 0)
         return SEEN_SYNC_UNAVAILABLE;
     SeenExecutorCoreSlot *core = seen_executor_core_slot(*lease);
@@ -419,8 +422,9 @@ int32_t seen_executor_core_bind(uint64_t *lease, int64_t wrapper,
 int32_t seen_executor_core_clone_bound(uint64_t bound, int64_t wrapper,
     int64_t payload, int64_t new_wrapper, uint64_t *out_bound) {
     if (!new_wrapper || !out_bound || *out_bound) return SEEN_SYNC_INVALID;
-    if (!seen_region_owns) return SEEN_SYNC_UNSUPPORTED;
-    if (seen_region_owns((void *)(uintptr_t)new_wrapper)) return SEEN_SYNC_INVALID;
+    if (!seen_region_owns || !seen_link_owns_storage) return SEEN_SYNC_UNSUPPORTED;
+    if (seen_region_owns((void *)(uintptr_t)new_wrapper) ||
+        seen_link_owns_storage((void *)(uintptr_t)new_wrapper)) return SEEN_SYNC_INVALID;
     if (pthread_mutex_lock(&seen_executor_core_registry) != 0)
         return SEEN_SYNC_UNAVAILABLE;
     SeenExecutorCoreLeaseSlot *lease =

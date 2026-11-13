@@ -167,6 +167,12 @@ void* seen_link_alloc_aligned(int64_t size, int64_t alignment);
 // Cost: two header stores and a free-list push.
 void seen_link_free(void* object);
 
+// Cold allocation-provenance query, safe for arbitrary/null pointers. Returns
+// 1 for storage inside any published Link segment, including dedicated,
+// parked-thread, freed and retired slots. Does not dereference the pointer or
+// assert that it names a live object. Ordinary heap pointers return 0.
+int64_t seen_link_owns_storage(void* pointer);
+
 // `link(x)`: build the link for a live object. The compiler normally inlines
 // this (load i16 at object-8, shift, or). Aborts if `object` is not a live
 // link object. `object == NULL` yields SEEN_LINK_NULL.

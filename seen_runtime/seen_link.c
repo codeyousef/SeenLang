@@ -231,6 +231,7 @@ typedef struct SeenLinkSegment {
     uint64_t stride_reciprocal;                  // floor(2^40 / stride) + 1
     size_t bytes;                                // charged to the budget
     uint16_t unretired[SEEN_LINK_MAX_UNITS];     // per reclaim unit
+    struct SeenLinkSegment* all_next;          // immutable after publication
 } SeenLinkSegment;
 
 _Static_assert(sizeof(SeenLinkSegment) <= SEEN_LINK_FIRST_SLOT,
@@ -330,6 +331,9 @@ static void seen_link_check_address_bits(const void* base, size_t bytes) {
 static atomic_flag seen_link_arena_lock = ATOMIC_FLAG_INIT;
 static char* seen_link_arena_cursor;
 static char* seen_link_arena_end;
+// All segments stay mapped, including retired/parked objects. This cold
+// provenance index never reads a guessed header near an arbitrary pointer.
+static SeenLinkSegment* seen_link_all_segments;
 
 static void seen_link_arena_enter(void) {
     while (atomic_flag_test_and_set_explicit(&seen_link_arena_lock, memory_order_acquire)) {
@@ -343,6 +347,23 @@ static void seen_link_arena_enter(void) {
 
 static void seen_link_arena_leave(void) {
     atomic_flag_clear_explicit(&seen_link_arena_lock, memory_order_release);
+}
+
+int64_t seen_link_owns_storage(void* pointer) {
+    if (!pointer) return 0;
+    uintptr_t address = (uintptr_t)pointer;
+    int64_t owned = 0;
+    seen_link_arena_enter();
+    for (SeenLinkSegment* segment = seen_link_all_segments; segment;
+         segment = segment->all_next) {
+        uintptr_t base = (uintptr_t)segment;
+        if (address >= base && address - base < segment->bytes) {
+            owned = 1;
+            break;
+        }
+    }
+    seen_link_arena_leave();
+    return owned;
 }
 
 // One ordinary segment, committed and zero-filled, or NULL.
@@ -522,6 +543,12 @@ static SeenLinkSegment* seen_link_segment_create(SeenLinkHeap* heap, unsigned cl
         }
     }
     heap->reserved_bytes += (int64_t)bytes;
+    // Header page is never reclaimed. Publish only fully initialized range
+    // metadata; allocation/free fast paths do not touch this chain.
+    seen_link_arena_enter();
+    segment->all_next = seen_link_all_segments;
+    seen_link_all_segments = segment;
+    seen_link_arena_leave();
     return segment;
 }
 
