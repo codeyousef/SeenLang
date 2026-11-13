@@ -257,3 +257,59 @@ Run outside the capped scope:
 | nulls/bounds private gates | nulls, bounds (both landed) |
 | borrow callee-cache declaredRef, shared builtin list | borrow (both landed) |
 | @safe on perf's seen_sb_* externs | unsafe |
+
+
+## Resume on 2026-11-13
+
+The owner lifted the pause. The shared queue is restored, still with three
+slots, the 23 GiB admission threshold and 90-second start spacing. Its existing
+build entry can select verify/full with `SEEN_QUEUED_REBUILD_TIER`; the default
+remains quick. No main merge or publication is authorized.
+
+All original ahead branches from the handoff are integrated through c32e6ebe.
+The unmigrated lists were reconciled by retaining every independent migration:
+727 entries remain. The ten temporary stdlib receiver decorators are removed;
+receiver conventions must come from inference.
+
+Merge resolutions preserve both reserved-name checks and block lambdas,
+implicit generic receiver parameters and prelude injection, and defer cleanup
+before link releases, value drops and region exit. The duplicate Option-member
+fix is retained once. The own-receiver and StringBuilder view fixtures run
+again. Five new driver String locals have explicit ABI types.
+
+Additional integrated fixes through 4ba31686 cover declared generic field names
+without rebuilding the entire metadata table per lookup; nested generic return
+resolution and typed array-data/fill results; read-only wrapper queries with
+trusted declaration provenance and explicit-convention precedence; early return
+snapshots and consuming Result propagation; payload detachment before recursive
+container cleanup; Win64 aggregate-copy alignment; relocated package-symbol
+fixture setup; and stable deterministic bounds diagnostic paths. The added
+contracts exercise the production paths and are registered with acceptance/CI.
+
+Evidence is deliberately separated:
+
+- ABI preflight passes after every integration merge.
+- Pinned-builder source compatibility checks pass through c32e6ebe. The first
+  strict check stopped at the older builder's missing convention-summary
+  directory; current source fixes that driver path. Compatibility checks use
+  the temporary test default and do not prove new safety behavior.
+- Subsequent merge compatibility checks run in fixed detached snapshots under
+  `seen-ms-check-*`, using the pinned memfix builder. They do not substitute
+  for a compiler rebuilt after the final source commit.
+- A fresh detached compiler from 69e64ff7 (SHA-256
+  `21f4fb13ce279da63ca608dbe3c8a99f441a4c0d628f57b9e4262c76ce75d594`)
+  passes its build, hello smoke and nine native rooted-result/repeated-query
+  tests across fast, release/ThinLTO and ASan. Its broad quick acceptance was
+  deliberately stopped incomplete. Later propagation fixes are not in it.
+- The package-symbol relocation failure is reproduced absent/present source
+  context; the fixed fixture passes both cases with the same compiler.
+- The old-builder two-builder run completes 42 measured compiles but stops
+  before tamper checks on absolute bounds-source paths in native artifacts.
+  The production certifier independently rejects authentic signed evidence
+  with a changed root. Fresh compiler verification of the path fix remains.
+
+Next is the verify-tier integrated snapshot, keep-going acceptance, then full
+bootstrap fixed point. The release gate still fails on the 727-module list and
+internal migration/test/audit devices. No release certification is claimed.
+strace remains an owner-installed environment prerequisite; the pinned Arch
+SPIR-V mismatch and Mac Metal checks retain their handoff classification.
