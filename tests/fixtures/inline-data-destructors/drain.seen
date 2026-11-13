@@ -39,16 +39,32 @@ fun suspendedDrain() r: Int {
     }
     return total
 }
+fun shadowedDrains() r: Void {
+    let outer = drainValues()
+    for mark in outer.drain() {
+        let expected = mark.number
+        let inner = drainValues()
+        for mark in inner.drain() {
+            if mark.number == 11 { break }
+        }
+        if mark.number != expected { abort("nested drain replaced outer loop owner") }
+    }
+    let first = drainValues()
+    for mark in first.drain() { continue }
+    let second = drainValues()
+    for mark in second.drain() { if mark.number == 0 { break } }
+}
 fun drainRound() r: Void {
     let before = drainDrops
     let weight = drainWeight
+    shadowedDrains()
     breakDrain()
     if returnDrain() != 0 { abort("drain owning return lost zero element") }
     continueDrain()
     if true { let cancelled = suspendedDrain() }
     let resumed = await suspendedDrain()
     if resumed != 34 { abort("drain resume lost remaining elements") }
-    if drainDrops != before + 15 or drainWeight != weight + 170 {
+    if drainDrops != before + 33 or drainWeight != weight + 374 {
         abort("drain consumed zeros must not run destructors twice on an exit edge")
     }
 }

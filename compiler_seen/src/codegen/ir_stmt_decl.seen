@@ -204,8 +204,23 @@ fun resolveCollectedForInElementTypeImpl(iterableKind: String, iterableType: Str
     return "Int"
 }
 
-fun buildForInIndexNameImpl(loopVarName: String) r: String {
-    return "__forin_idx_" + loopVarName
+// Hidden loop state belongs to one actual declaration row, never to its
+// source spelling (nested/sibling loops may shadow that spelling).
+fun buildForInPrivateSlotNameImpl(role: String, declarationIndex: Int) r: String {
+    if declarationIndex < 0 { abort("error[E_VALUE_REFERENCE_TRACKING]: missing loop declaration identity") }
+    return "@forin:" + declarationIndex.toString() + ":" + role
+}
+fun resolveForInPrivateSlotNameImpl(role: String, storageReg: String,
+    preAllocatedRegs: Array<String>) r: String {
+    var i = 0
+    while i < preAllocatedRegs.length() {
+        if preAllocatedRegs[i] == storageReg {
+            return buildForInPrivateSlotNameImpl(role, i)
+        }
+        i = i + 1
+    }
+    abort("error[E_VALUE_REFERENCE_TRACKING]: loop storage has no entry declaration")
+    return ""
 }
 
 fun shouldSeedDeclarationPendingArrayLiteralTypeImpl(initializerKind: String,

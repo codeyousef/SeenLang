@@ -1,4 +1,5 @@
 import codegen.ir_option_aggregate.{emitOptionIntoSomeImpl}
+import codegen.ir_stmt_decl.{buildForInPrivateSlotNameImpl, resolveForInPrivateSlotNameImpl}
 import codegen.ir_drop_glue.{dropRegisterDrainPrefix, dropDrainPrefixSlot, emitDropDrainedInlineSlot}
 import codegen.ir_drop_glue.{emitDropRegionalInlineLive, emitDropRegionalInlineTree}
 import codegen.ir_stmt_decl.{reserveInlinePlaceFlagSlotImpl, findInlinePlaceFlagSlotImpl}
@@ -573,6 +574,15 @@ fun main() r: Int {
     expectValueFields(dropDrainPrefixSlot("%drained.array") == "%drained.consumed" and
         dropDrainPrefixSlot("%cancel.array") == "",
         "cancel edge must not install a drain owner on its resume path")
+    let shadowLoopRegs = ["%outer.mark", "%outer.idx", "%outer.array", "%outer.prefix",
+        "%inner.mark", "%inner.idx", "%inner.array", "%inner.prefix"]
+    let outerKey = resolveForInPrivateSlotNameImpl("consumed", "%outer.mark", shadowLoopRegs)
+    let innerKey = resolveForInPrivateSlotNameImpl("consumed", "%inner.mark", shadowLoopRegs)
+    expectValueFields(outerKey == buildForInPrivateSlotNameImpl("consumed", 0) and
+        innerKey == buildForInPrivateSlotNameImpl("consumed", 4) and outerKey != innerKey and
+        resolveForInPrivateSlotNameImpl("index", "%inner.mark", shadowLoopRegs) !=
+            resolveForInPrivateSlotNameImpl("drain", "%inner.mark", shadowLoopRegs),
+        "shadowed drain loops must resolve hidden state by actual declaration identity")
     let drainOutput = StringBuilder.new()
     let drainRegs = [0]
     emitDropDrainedInlineSlot(drainOutput, drainRegs, "Array<UserMark>",

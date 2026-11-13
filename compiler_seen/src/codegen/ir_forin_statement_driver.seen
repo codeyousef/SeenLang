@@ -1,3 +1,5 @@
+import codegen.ir_stmt_decl.{resolveForInPrivateSlotNameImpl}
+import codegen.ir_codegen_global_state.{getPreAllocatedRegsWithGlobalStateImpl}
 import codegen.ir_drop_glue.{dropRegisterDrainPrefix, dropInlineUserCleanupType, dropSetPlaceLive}
 import codegen.ir_autofree_state.{dropOwnsInlineDataState, dropRegisterInlineOwnerPlacesState}
 import codegen.ir_link_gen.{linkLoweringActive, linkMarkReceiverSpine, linkPinDepth, emitLinkPinReleasesDownTo}
@@ -72,6 +74,12 @@ fun generateForInStatementState(ctx: CodegenLoweringContext,
         mapTypeState(resolvedLoopVarType))
     let loopVarType = loopVarStorage.seenType
     let loopVarReg = loopVarStorage.storageReg
+    let privateIndexName = resolveForInPrivateSlotNameImpl("index", loopVarReg,
+        getPreAllocatedRegsWithGlobalStateImpl())
+    let privateDrainName = resolveForInPrivateSlotNameImpl("drain", loopVarReg,
+        getPreAllocatedRegsWithGlobalStateImpl())
+    let privateConsumedName = resolveForInPrivateSlotNameImpl("consumed", loopVarReg,
+        getPreAllocatedRegsWithGlobalStateImpl())
     let forInIterable = stmt.expression
     // `for x in a.drain()` under automatic drop (F7b): the drained array
     // lives in a hidden owner slot dropped when the loop ends by any path.
@@ -82,7 +90,7 @@ fun generateForInStatementState(ctx: CodegenLoweringContext,
         let startReg = lowerExpression(ctx, forInIterable.operands[0])
         let endReg = lowerExpression(ctx, forInIterable.operands[1])
         let idxReg = resolveFunctionBodyForInIndexAllocaWithGlobalStateImpl(
-            output, getFeatureRegBoxImpl(), "__forin_idx_" + loopVarName)
+            output, getFeatureRegBoxImpl(), privateIndexName)
         setActiveVarCountWithGlobalStateImpl(storeActiveVariableBindingImpl(
             varNames, varRegs, varTypes,
             getBoundedActiveVarCountWithGlobalStateImpl(varNames),
@@ -146,7 +154,7 @@ fun generateForInStatementState(ctx: CodegenLoweringContext,
             forInIterable.arguments.length() == 0 and
             iterType.startsWith("Array<") and arrReg.startsWith("%") {
 
-            let drainName = "__forin_drain_" + loopVarName
+            let drainName = privateDrainName
             drainSlotReg = resolveFunctionBodyForInIndexAllocaWithGlobalStateImpl(
                 output, getFeatureRegBoxImpl(), drainName)
             drainIterType = iterType
@@ -163,7 +171,7 @@ fun generateForInStatementState(ctx: CodegenLoweringContext,
             if drainOwnsElements and dropOwnsInlineDataState(elementType) and
                 dropInlineUserCleanupType(elementType) {
                 drainConsumedSlot = resolveFunctionBodyForInIndexAllocaWithGlobalStateImpl(
-                    output, getFeatureRegBoxImpl(), "__forin_consumed_" + loopVarName)
+                    output, getFeatureRegBoxImpl(), privateConsumedName)
                 output.append("  store i64 0, ptr " + drainConsumedSlot + "\n")
                 dropRegisterDrainPrefix(drainSlotReg, drainConsumedSlot)
             }
@@ -182,7 +190,7 @@ fun generateForInStatementState(ctx: CodegenLoweringContext,
                 getFeatureRegBoxImpl(), arrReg, ", !tbaa !108")
         }
         let idxReg = resolveFunctionBodyForInIndexAllocaWithGlobalStateImpl(
-            output, getFeatureRegBoxImpl(), "__forin_idx_" + loopVarName)
+            output, getFeatureRegBoxImpl(), privateIndexName)
         setActiveVarCountWithGlobalStateImpl(storeActiveVariableBindingImpl(
             varNames, varRegs, varTypes,
             getBoundedActiveVarCountWithGlobalStateImpl(varNames),
