@@ -1,0 +1,25 @@
+// EXPECT-OUTPUT: foreign-address=42
+// EXPLAIN: value    ref
+extern "C" fun memset(destination: *Int, byte: Int32, count: UInt64) r: *Int
+extern "C" fun memcpy(destination: *Int, source: *const Int, count: UInt64) r: *Int
+class AddressNumber { var number: Int }
+fun clearAddressNumber(value: AddressNumber) r: Void {
+    unsafe { let ignored = memset((&value.number) as *Int, 0, 8) }
+}
+// A const prototype proves a read of this root. This written borrow is a
+// purposeful control: it must not become exclusive just for taking an address.
+fun snapshotAddressNumber(borrow value: AddressNumber) r: Int {
+    var number = 0
+    unsafe { let ignored = memcpy((&number) as *Int, (&value.number) as *const Int, 8) }
+    return number
+}
+fun main() r: Int {
+    let value = AddressNumber{number: 7}
+    if snapshotAddressNumber(value) != 7 { abort("const pointer read changed") }
+    clearAddressNumber(value)
+    if value.number != 0 { abort("mutable foreign pointer did not reach field storage") }
+    value.number = 42
+    if snapshotAddressNumber(value) != 42 { abort("foreign call consumed its owner") }
+    println("foreign-address=" + value.number.toString())
+    return 0
+}

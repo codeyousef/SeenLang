@@ -52,6 +52,7 @@ import typechecker.borrow_checker.{bcDeclaredExpressionIdentity}
 // the parameter name itself is not a demand.
 
 import parser.real_parser.{ProgramNode, FunctionNode, ClassNode, BlockNode}
+import typechecker.type_ref.{parseTypeRef}
 import parser.real_parser.{StatementNode, ParserExpressionNode, ParamNode}
 import parser.real_parser.{AnnotationNode}
 import parser.real_parser.{parameterConvention, functionReceiverConvention}
@@ -801,6 +802,31 @@ fun cwBorrowsPayloadReceiver(w: ConventionWalk,
         receiverType.startsWith("Option<") or receiverType.startsWith("Optional<")
 }
 
+// A raw mutable pointer passed to a resolved foreign prototype grants write
+// access to its pointee even when the pointer value itself is Copy/borrowed.
+// Recover only a direct address (through casts); stored raw pointers have the
+// caller's existing unsafe lifetime obligations. A const prototype proves a
+// read and must not upgrade a surrounding shared reference to exclusive.
+fun cwForeignAddressArgument(w: ConventionWalk, expression: ParserExpressionNode,
+    pointerKind: String, depth: Int) r: Bool {
+    if depth > 128 { return false }
+    if expression.kind == "Cast" and expression.operands.length() > 0 {
+        return cwForeignAddressArgument(w, expression.operands[0], pointerKind, depth + 1)
+    }
+    if expression.kind != "Unary" or expression.operator != "&" or
+        expression.operands.length() != 1 { return false }
+    let operand = expression.operands[0]
+    let place = bcPlace(w.bc, operand)
+    if place == "" { return false }
+    cwEvalPlaceParts(w, operand)
+    if pointerKind == "pointer" {
+        cwWritePlace(w, place, cwAt(w, "passes mutable address of " + bcDisplay(place)))
+    } else {
+        cwTouch(w, place, false)
+    }
+    return true
+}
+
 fun cwCall(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
     let bc = w.bc
     // link(x) makes the class of x a link target (E7); it only reads x.
@@ -917,6 +943,14 @@ fun cwCall(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
         cwEval(w, expression.operands[0])
     }
     let undeclaredStores = cwUndeclaredCallStores(w, expression, callee)
+    var foreignPrototype = false
+    if callee.known == 1 and callee.canonical != "" {
+        let index = bc.registry.findCanonical(callee.canonical)
+        if index >= 0 {
+            foreignPrototype = bc.registry.declarationDetails[index].contains("#extern") or
+                bc.registry.declarationDetails[index].contains("#safe_extern")
+        }
+    }
     var i = 0
     while i < expression.arguments.length() {
         let argument = expression.arguments[i]
@@ -931,7 +965,18 @@ fun cwCall(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
             callee.declaredAt(i) == "" and i < callee.parameters.length() {
             edgeCallee = callee.canonical
         }
-        if i == 0 and cwNullableConstructorBorrows(w, expression) {
+        var addressHandled = false
+        if foreignPrototype {
+            let parameter = parseTypeRef(callee.parameterTypeAt(i), 0, 0, "")
+            if parameter.valid and (parameter.kind == "pointer" or
+                parameter.kind == "const_pointer") {
+                addressHandled = cwForeignAddressArgument(w, argument, parameter.kind, 0)
+            }
+        }
+        if addressHandled {
+            // The prototype's pointee access was applied above. The address
+            // expression has no owner to move or ordinary convention edge.
+        } else if i == 0 and cwNullableConstructorBorrows(w, expression) {
             cwPassValue(w, argument, "borrow", "", i, text)
         } else if not bcDeclaredNullableHasHeader(w.bc,
             bcDeclaredExpressionIdentity(w.bc, argument, 0), false) and

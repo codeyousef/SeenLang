@@ -14,6 +14,8 @@ fun main() r: Int {
     source = source + "class Derived extends Resource { var extra: Int }\nfun disposeDerived(value: Derived) r: Void { value.drop() }\nclass InvalidDerived extends Resource { static fun drop() r: Void {} }\n"
     source = source + "fun refExistingBox(ref value: Resource?) r: Void {}\nfun forwardExistingBox(value: Resource?) r: Void { refExistingBox(value) }\n"
     source = source + "class Failure { var nativeCode: Option<Int64> }\nfun relayFailure(value: Failure) r: Failure { return value }\nfun constructFailure(nativeCode: Option<Int64>) r: Failure { return relayFailure(Failure{nativeCode: nativeCode}) }\nfun relayFailures(values: Array<Failure>) r: Array<Failure> { return values }\nfun constructFailures(value: Failure) r: Array<Failure> { return relayFailures([value]) }\nfun readFailure(value: Failure) r: Option<Int64> { return value.nativeCode }\n"
+    source = source + "extern \"C\" fun foreignWrite(slot: *Int) r: Void\nextern \"C\" fun foreignRead(slot: *const Int) r: Void\nclass AddressHolder { var number: Int }\nfun writeAddress(value: AddressHolder) r: Void { unsafe { foreignWrite((&value.number) as *Int) } }\nfun readAddress(value: AddressHolder) r: Void { unsafe { foreignRead((&value.number) as *const Int) } }\n"
+    source = source + "fun ordinaryPointer(slot: *Int) r: Void {}\nfun ordinaryAddress(value: AddressHolder) r: Void { unsafe { ordinaryPointer((&value.number) as *Int) } }\n"
     let frontend = run_frontend(source, "value-counts.seen", "en")
     requireCountInference(frontend.success, "count inference source must parse")
     let registry = SemanticDeclarationRegistry.new()
@@ -35,6 +37,10 @@ fun main() r: Int {
     requireCountInference(not ownershipValueNeedsCount(registry, "m::bits", "m::Bits", 0) and
         not ownershipValueNeedsCount(registry, "m::bits", "Int", 0),
         "trivial Copy values need no ownership count")
+    requireCountInference(inferredConvention("m::writeAddress", 0) == "ref" and
+        inferredConvention("m::readAddress", 0) == "borrow" and
+        inferredConvention("m::ordinaryAddress", 0) == "borrow",
+        "foreign mutable and const pointer prototypes must infer distinct pointee access")
     requireCountInference(inferredConvention("m::release", 0) == "own" and
         inferredConvention("m::releasePacket", 0) == "own" and
         inferredConvention("m::Label.dispose", -1) == "own",
