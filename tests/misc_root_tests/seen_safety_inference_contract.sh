@@ -209,7 +209,7 @@ cmp "$WORK_DIR/cli_conventions.input-first.lines" \
 # and a generic value stored by an inferred-own parameter is freed once:
 # no double free or use after free under AddressSanitizer. Leak detection is
 # off: without automatic drop (safety/drop) owned values are not freed yet.
-for asan_name in accessor_results generic_stores copy_function_items_typed ordinary_generic_data_results; do
+for asan_name in accessor_results generic_stores copy_function_items_typed ordinary_generic_data_results inline_owned_data_lifetime; do
     if ! run_compiler compile "$FIXTURES/happy/$asan_name.seen" \
         "$WORK_DIR/$asan_name.asan" --sanitize=address --no-cache \
         >"$WORK_DIR/$asan_name.asan.compile" 2>&1; then

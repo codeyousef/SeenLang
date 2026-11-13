@@ -11,7 +11,7 @@ import str.string.{StringBuilder}
 import process.process.{processExit}
 import codegen.ir_decl_registry.{hasConventionMarkImpl, lookupCResourceDestructorStateImpl, recordLateUserDeclareIntoStateImpl}
 import codegen.ir_decl_state_driver.{captureLateUserDeclareState, applyLateUserDeclareState}
-import codegen.ir_value_coercion.{emitPoolFreeValueSlotCoreImpl, emitLlvmTypeAlignmentImpl, emitTypedInlineStorageFreeImpl}
+import codegen.ir_value_coercion.{emitPoolFreeValueSlotCoreImpl, emitLlvmTypeAlignmentImpl, emitTypedInlineStorageFreeImpl, releaseTypedLiteralStorageImpl}
 import codegen.ir_optimization.{getNextRegFn, getNextBlockFn}
 import codegen.type_registry_core.{getPoolEligibleClassSizeReg, findStructReg}
 import codegen.ir_codegen_global_state.{getPreAllocatedVarCountWithGlobalStateImpl, getPreAllocatedVarNameWithGlobalStateImpl, getPreAllocatedVarTypeWithGlobalStateImpl, findActiveVariableIndexWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructSizesImpl, getGlobalStructLayoutsImpl, getGlobalStructFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, getGlobalStructFieldNamesImpl, getStringConstantPrefixWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl}
@@ -26,13 +26,13 @@ import codegen.ir_variable_gen.{getExprVariableNameImpl}
 import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl, moduleOwnedGeneratedFunctionSymbolImpl, g_moduleFunctionOwner}
 import codegen.ir_generic_aggregate.{genericAggregateClassCountImpl, genericAggregateClassParameterTableImpl, genericAggregateTypedResultNameImpl}
 import typechecker.ownership_rules.{builtinMethodYieldsOwner, builtinMethodStoresArguments}
-import codegen.ir_codegen_type_state.{isDataTypeState, isInlineDataStructState, isImmutableValueClassState, isImmutableValueTypeState, mapTypeState}
+import codegen.ir_codegen_type_state.{isDataTypeState, isInlineDataStructState, isImmutableValueClassState, isImmutableValueTypeState, mapTypeState, getDataTypeSizeState}
 import codegen.ir_codegen_module_state.{isModuleConstMutableWithModuleStateImpl}
 import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
 import codegen.ir_codegen_metrics_state.{cseClear}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl}
 import codegen.ir_string_collect.{extractStructFieldTypesImpl}
-import codegen.ir_drop_glue.{dropGlueActive, dropClassStorageIndexOfBase, dropSetCurrentResultBorrowed, dropCurrentResultBorrowed, dropValueLayoutsActive, dropActiveImmutableValueClass, dropBindValueLayouts, dropBindActiveValueLayouts, dropValueFieldsDefinitionsFor, dropValueFieldsSymbol, dropValueClassReleaseDefinitionsFor, dropValueGlobalSlotDefinitionsFor, dropSplitList, dropValueRegisterHandleTemp, dropValueClaimHandleTemp, dropValueGroupTempsSince, dropValueHasGroupTemp, dropValueClaimGroupTemp, dropCanonicalType, dropInsideUnsafe, dropInDestructor, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
+import codegen.ir_drop_glue.{dropGlueActive, dropClassStorageIndexOfBase, dropSetCurrentResultBorrowed, dropCurrentResultBorrowed, dropValueLayoutsActive, dropActiveImmutableValueClass, dropBindValueLayouts, dropBindActiveValueLayouts, dropBindOwnedInlineLayouts, dropOwnedInlineType, dropRegisterOwnedHandleTemp, dropValueAliasGroupTemp, dropValueFieldsDefinitionsFor, dropValueFieldsSymbol, dropValueClassReleaseDefinitionsFor, dropValueGlobalSlotDefinitionsFor, dropSplitList, dropValueRegisterHandleTemp, dropValueClaimHandleTemp, dropValueGroupTempsSince, dropValueHasGroupTemp, dropValueClaimGroupTemp, dropCanonicalType, dropInsideUnsafe, dropInDestructor, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
 
 var g_dropExcludedCache: String = ""
 var g_dropExcludedCacheStamp: Int = -1
@@ -89,6 +89,28 @@ fun dropEnsureValueFieldsState(typeName: String, retaining: Bool) r: Void {
     }
 }
 
+// User destructors require separate live-state even for valid zero values.
+// Automatic member teardown is enabled first, without half-activating a user
+// destructor nested directly in another physical inline owner.
+fun dropInlineHasUserCleanupState(typeName: String, depth: Int) r: Bool {
+    if depth > 64 { return true }
+    let index = findStructReg(dropCanonicalType(typeName), getGlobalStructNamesImpl())
+    let methods = getGlobalStructMethodNamesImpl()
+    let fields = getGlobalStructFieldTypesImpl()
+    if index < 0 or index >= methods.length() or index >= fields.length() { return true }
+    let methodNames = "," + methods[index] + ","
+    if methodNames.contains(",drop,") or methodNames.contains(",free,") { return true }
+    let types = dropSplitList(fields[index], "|")
+    var i = 0
+    while i < types.length() {
+        let fieldType = dropCanonicalType(types[i])
+        if isInlineDataStructState(fieldType) and
+            dropInlineHasUserCleanupState(fieldType, depth + 1) { return true }
+        i = i + 1
+    }
+    return false
+}
+
 // Physical inline storage metadata is available independently of Copy
 // activation. In particular, Array<Data> teardown needs its real alignment
 // even for a plain scalar-only struct and while member-copy activation is off.
@@ -96,6 +118,7 @@ fun dropBindValueLayoutMetadataState() r: Void {
     let names = getGlobalStructNamesImpl()
     var inlineTypes = ""
     var activeInlineTypes = ""
+    var ownedInlineTypes = ""
     var valueClasses = ""
     var i = 0
     while i < names.length() {
@@ -104,6 +127,11 @@ fun dropBindValueLayoutMetadataState() r: Void {
             if isInlineDataStructState(names[i]) and
                 isImmutableValueTypeState(names[i]) {
                 activeInlineTypes = activeInlineTypes + "|" + names[i]
+            }
+            if isInlineDataStructState(names[i]) and
+                not isImmutableValueTypeState(names[i]) and
+                not dropInlineHasUserCleanupState(names[i], 0) {
+                ownedInlineTypes = ownedInlineTypes + "|" + names[i]
             }
         }
         if isImmutableValueClassState(names[i]) {
@@ -120,6 +148,104 @@ fun dropBindValueLayoutMetadataState() r: Void {
     } else {
         dropBindActiveValueLayouts("", "")
     }
+    if dropGlueActive() { dropBindOwnedInlineLayouts(ownedInlineTypes) }
+    else { dropBindOwnedInlineLayouts("") }
+}
+
+// Physical ownership never proves Copy and never retains a borrowed member.
+fun dropOwnsInlineDataState(typeName: String) r: Bool {
+    if not dropGlueActive() or not isInlineDataStructState(typeName) or
+        isImmutableValueTypeState(typeName) { return false }
+    dropBindCurrentModuleState()
+    return dropOwnedInlineType(typeName) and dropTypeKind(typeName) == 9
+}
+
+fun dropClaimInlineOwnerTempState(output: StringBuilder,
+    typeName: String, valueReg: String) r: Void {
+    if not dropOwnsInlineDataState(typeName) { return }
+    if dropValueHasGroupTemp(valueReg, typeName) {
+        let claimed = dropValueClaimGroupTemp(output, valueReg, typeName)
+        if not claimed { abort("error[E_VALUE_REFERENCE_TRACKING]: inline owner transfer lost its temporary") }
+    }
+}
+
+// Park only the references actually held by this fresh move-only aggregate.
+// The fixed ledger owns members, so no aggregate address survives stackrestore.
+fun dropRegisterInlineOwnerMembersState(output: StringBuilder,
+    typeName: String, address: String, depth: Int) r: Bool {
+    if depth > 64 { return false }
+    let names = getGlobalStructNamesImpl()
+    let layouts = getGlobalStructLayoutsImpl()
+    let rawTypes = getGlobalStructFieldTypesImpl()
+    let index = findStructReg(dropCanonicalType(typeName), names)
+    if index < 0 or index >= layouts.length() or index >= rawTypes.length() { return false }
+    let fields = extractStructFieldTypesImpl(layouts[index])
+    let types = dropSplitList(rawTypes[index], "|")
+    if fields.length() != types.length() { return false }
+    var i = 0
+    while i < fields.length() {
+        let fieldType = dropCanonicalType(types[i])
+        let inlineField = isInlineDataStructState(fieldType)
+        let kind = dropKindOfTypeState(fieldType)
+        if fieldType == "String" or inlineField or kind != 0 {
+            let offset = computeStructFieldOffsetFromLayoutImpl(layouts[index],
+                i, names, layouts, getGlobalStructSizesImpl())
+            if offset < 0 { return false }
+            let fieldAddress = getNextRegFn(getFeatureRegBoxImpl())
+            output.append("  " + fieldAddress + " = getelementptr inbounds i8, ptr " + address +
+                ", i64 " + offset.toString() + "\n")
+            if inlineField {
+                if not dropRegisterInlineOwnerMembersState(output, fieldType,
+                    fieldAddress, depth + 1) { return false }
+            } else {
+                let fieldValue = getNextRegFn(getFeatureRegBoxImpl())
+                output.append("  " + fieldValue + " = load " + fields[i] + ", ptr " + fieldAddress + "\n")
+                if fieldType == "String" {
+                    if fields[i] != "%SeenString" or
+                        not dropStringRegisterTemp(output, getFeatureRegBoxImpl(), fieldValue) { return false }
+                } else {
+                    if dropUsesMemberwiseCopyState(fieldType) {
+                        dropEnsureValueLifetimeState(fieldType)
+                        if not dropValueRegisterHandleTemp(output, fieldValue, fieldType) { return false }
+                    } else {
+                        var handle = fieldValue
+                        if fields[i] == "ptr" {
+                            handle = getNextRegFn(getFeatureRegBoxImpl())
+                            output.append("  " + handle + " = ptrtoint ptr " + fieldValue + " to i64\n")
+                        } else if fields[i] != "i64" { return false }
+                        dropEnsureGlueState(fieldType)
+                        if not dropRegisterOwnedHandleTemp(output, handle, fieldType) { return false }
+                    }
+                }
+            }
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fun dropRegisterInlineOwnerTempState(output: StringBuilder,
+    typeName: String, valueReg: String, inlineAddress: Bool) r: Bool {
+    if not dropOwnsInlineDataState(typeName) or not dropStringSlotsReady() or
+        not valueReg.startsWith("%") { return false }
+    if dropValueHasGroupTemp(valueReg, typeName) { return true }
+    dropEnsureGlueState(typeName)
+    let mark = dropStringTempMark()
+    var address = valueReg
+    var stack = ""
+    if not inlineAddress {
+        stack = getNextRegFn(getFeatureRegBoxImpl())
+        address = getNextRegFn(getFeatureRegBoxImpl())
+        let llvmType = mapTypeState(typeName)
+        output.append("  " + stack + " = call ptr @llvm.stacksave()\n")
+        output.append("  " + address + " = alloca " + llvmType + "\n")
+        output.append("  store " + llvmType + " " + valueReg + ", ptr " + address + "\n")
+    }
+    let registered = dropRegisterInlineOwnerMembersState(output, typeName, address, 0)
+    if stack != "" { output.append("  call void @llvm.stackrestore(ptr " + stack + ")\n") }
+    if not registered { return false }
+    dropValueGroupTempsSince(mark, valueReg, typeName)
+    return true
 }
 
 // Prepare both sides before a future owning consumer registers a Value
@@ -470,6 +596,64 @@ fun dropFieldSlotInfoState(receiverType: String, fieldName: String)
     return offset.toString() + "|" + layoutFields[found]
 }
 
+// Address of an original owned place, not a spill of an inline value copy.
+// Only names/member paths reach this helper: ownership checking rejects moves
+// out of array elements or an unrooted temporary before lowering.
+fun dropOwnerPlaceAddressState(ctx: CodegenLoweringContext,
+    output: StringBuilder, expression: ParserExpressionNode,
+    varNames: Array<String>, depth: Int) r: String {
+    if depth >= 128 { return "" }
+    if expression.kind == "Variable" or expression.kind == "VarExpr" {
+        let entry = dropOwnerEntryOfExprState(expression, varNames)
+        if entry < 0 { return "" }
+        return dropOwnerReg(entry)
+    }
+    if expression.kind != "MemberAccess" { return "" }
+    if expression.operands.length() > 0 {
+        return dropOwnerFieldAddressState(ctx, output, expression.operands[0],
+            expression.variableName, varNames, depth + 1)
+    }
+    if expression.literalValue == "" { return "" }
+    let receiver = buildChainedPathExprImpl(expression.literalValue)
+    return dropOwnerFieldAddressState(ctx, output, receiver,
+        expression.variableName, varNames, depth + 1)
+}
+
+fun dropOwnerFieldAddressState(ctx: CodegenLoweringContext,
+    output: StringBuilder, receiver: ParserExpressionNode, field: String,
+    varNames: Array<String>, depth: Int) r: String {
+    if depth >= 128 { return "" }
+    let receiverType = inferLoweredExpressionType(ctx, receiver)
+    let info = dropFieldSlotInfoState(receiverType, field)
+    if info == "" { return "" }
+    let bar = info.indexOf("|")
+    let offset = info.substring(0, bar)
+    var object = ""
+    if isInlineDataStructState(receiverType) {
+        object = dropOwnerPlaceAddressState(ctx, output, receiver, varNames, depth + 1)
+    } else {
+        let handle = lowerExpression(ctx, receiver)
+        if not handle.startsWith("%") { return "" }
+        object = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + object + " = inttoptr i64 " + handle + " to ptr\n")
+    }
+    if object == "" { return "" }
+    let address = getNextRegFn(getFeatureRegBoxImpl())
+    output.append("  " + address + " = getelementptr inbounds i8, ptr " + object +
+        ", i64 " + offset + "\n")
+    return address
+}
+
+fun dropDetachFieldOfReceiverState(ctx: CodegenLoweringContext,
+    output: StringBuilder, receiver: ParserExpressionNode, field: String,
+    fieldType: String, varNames: Array<String>) r: Void {
+    let address = dropOwnerFieldAddressState(ctx, output, receiver, field, varNames, 0)
+    if address == "" {
+        abort("error[E_VALUE_REFERENCE_TRACKING]: cannot detach original owned field storage")
+    }
+    emitDropZeroSlot(output, dropKindOfTypeState(fieldType), address, fieldType)
+}
+
 // O7 partial move: the field named by an owner-rooted path leaves its
 // object, so empty the field slot; the object keeps its other fields and
 // is dropped with them at its scope exit.
@@ -482,32 +666,14 @@ fun dropDetachOwnerFieldState(ctx: CodegenLoweringContext,
     let fieldType = inferLoweredExpressionType(ctx, expr)
     if dropUsesMemberwiseCopyState(fieldType) { return }
     if dropKindOfTypeState(fieldType) == 0 { return }
-    var receiverExpr = ParserExpressionNode.new()
     if expr.operands.length() > 0 {
-        receiverExpr = expr.operands[0]
+        dropDetachFieldOfReceiverState(ctx, output, expr.operands[0],
+            expr.variableName, fieldType, varNames)
     } else {
-        receiverExpr = buildChainedPathExprImpl(expr.literalValue)
-    }
-    if receiverExpr.kind == "None" { return }
-    let receiverType = inferLoweredExpressionType(ctx, receiverExpr)
-    let info = dropFieldSlotInfoState(receiverType, expr.variableName)
-    if info == "" { return }
-    let bar = info.indexOf("|")
-    let offset = info.substring(0, bar)
-    let slotType = info.substring(bar + 1, info.length())
-    if slotType != "i64" and slotType != "ptr" { return }
-    let receiverReg = lowerExpression(ctx, receiverExpr)
-    if not receiverReg.startsWith("%") { return }
-    let objectReg = getNextRegFn(getFeatureRegBoxImpl())
-    output.append("  " + objectReg + " = inttoptr i64 " + receiverReg +
-        " to ptr\n")
-    let fieldReg = getNextRegFn(getFeatureRegBoxImpl())
-    output.append("  " + fieldReg + " = getelementptr inbounds i8, ptr " +
-        objectReg + ", i64 " + offset + "\n")
-    if slotType == "ptr" {
-        output.append("  store ptr null, ptr " + fieldReg + " ; moved field\n")
-    } else {
-        output.append("  store i64 0, ptr " + fieldReg + " ; moved field\n")
+        let receiver = buildChainedPathExprImpl(expr.literalValue)
+        if receiver.kind == "None" { return }
+        dropDetachFieldOfReceiverState(ctx, output, receiver,
+            expr.variableName, fieldType, varNames)
     }
 }
 
@@ -1028,6 +1194,7 @@ fun dropBeginPlaceOverwriteState(ctx: CodegenLoweringContext,
         return ""
     }
     if dropKindOfTypeState(placeType) == 0 { return "" }
+    if dropOwnsInlineDataState(placeType) and dropSamePlace(placeExpr, valueExpr) { return "" }
     dropEnsureGlueState(placeType)
     return lowerExpression(ctx, placeExpr)
 }
@@ -1062,7 +1229,9 @@ fun dropFinishPlaceOverwriteState(ctx: CodegenLoweringContext,
 fun emitDropIfReplacedState(output: StringBuilder, typeName: String,
     llvmType: String, oldReg: String, newReg: String) r: Void {
 
-    if dropUsesMemberwiseCopyState(typeName) {
+    if dropUsesMemberwiseCopyState(typeName) or dropOwnsInlineDataState(typeName) {
+        // Physical move-only inputs are distinct owners (self-place stores
+        // were excluded earlier); Copy Values already acquired their counts.
         // The incoming Value has already retained or claimed its members.
         // Releasing the old counts is required even for self-assignment;
         // LLVM also has no aggregate icmp operation.
@@ -1494,6 +1663,21 @@ fun dropDiscardedStatementValueState(ctx: CodegenLoweringContext,
     if dropInitializerShapeState(ctx, expr, varNames, varTypes) != 1 {
         return
     }
+    if dropOwnsInlineDataState(valueType) {
+        var aggregate = valueReg
+        if expr.kind == "StructLiteral" {
+            aggregate = getNextRegFn(getFeatureRegBoxImpl())
+            let llvmType = mapTypeState(valueType)
+            output.append("  " + aggregate + " = load " + llvmType + ", ptr " + valueReg + "\n")
+            dropValueAliasGroupTemp(valueReg, aggregate, valueType)
+            releaseTypedLiteralStorageImpl(output, getFeatureRegBoxImpl(), valueReg,
+                getDataTypeSizeState(valueType), llvmType)
+        }
+        dropClaimInlineOwnerTempState(output, valueType, aggregate)
+        dropEnsureGlueState(valueType)
+        emitDropValue(output, getFeatureRegBoxImpl(), valueType, aggregate)
+        return
+    }
     dropEnsureGlueState(valueType)
     emitDropValue(output, getFeatureRegBoxImpl(), valueType, valueReg)
 }
@@ -1775,6 +1959,24 @@ fun dropStringNoteProducedState(ctx: CodegenLoweringContext,
     dropStringRegisterTemp(output, getFeatureRegBoxImpl(), valueReg)
 }
 
+fun dropInlineOwnerNoteProducedState(ctx: CodegenLoweringContext,
+    output: StringBuilder, expr: ParserExpressionNode, valueReg: String,
+    varNames: Array<String>, varTypes: Array<String>) r: Void {
+    if not dropGlueActive() or not valueReg.startsWith("%") { return }
+    if expr.kind != "Call" and expr.kind != "MethodCall" and
+        expr.kind != "StructLiteral" and expr.kind != "TryPropagate" and
+        expr.kind != "Await" and expr.kind != "WhenExpression" and
+        expr.kind != "IfExpression" { return }
+    let typeName = inferLoweredExpressionType(ctx, expr)
+    if not dropOwnsInlineDataState(typeName) { return }
+    let shape = dropInitializerShapeState(ctx, expr, varNames, varTypes)
+    if shape != 1 and expr.kind != "Await" { return }
+    if not dropRegisterInlineOwnerTempState(output, typeName, valueReg,
+        expr.kind == "StructLiteral") {
+        abort("error[E_VALUE_REFERENCE_TRACKING]: cannot track fresh inline owner members")
+    }
+}
+
 // Whole-result producer hook, prepared for activation with every owning
 // sink. Reuse declaration-derived borrowed-result metadata and the shared
 // native collection ownership table rather than treating every call as fresh.
@@ -1782,6 +1984,7 @@ fun dropValueNoteProducedState(ctx: CodegenLoweringContext,
     output: StringBuilder, expr: ParserExpressionNode, valueReg: String,
     varNames: Array<String>, varTypes: Array<String>) r: Void {
 
+    dropInlineOwnerNoteProducedState(ctx, output, expr, valueReg, varNames, varTypes)
     if not dropValueLayoutsActive() { return }
     if not dropStringSlotsReady() or not valueReg.startsWith("%") { return }
     if expr.kind != "StructLiteral" and expr.kind != "Call" and

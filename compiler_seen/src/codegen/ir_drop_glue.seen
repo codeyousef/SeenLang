@@ -438,6 +438,9 @@ fun dropHashMapArguments(typeName: String) r: Array<String> {
 // 0 not droppable, 1 class, 2 array, 3 generic instance, 4 option, 5 map.
 fun dropTypeKind(typeName: String) r: Int {
     if not dropGlueActive() { return 0 }
+    if dropActiveInlineValueType(typeName) { return 9 }
+    if dropOwnedInlineType(typeName) and
+        dropInlineStorageHasReferences(typeName, 0) { return 9 }
     if dropArrayElementType(typeName) != "" { return 2 }
     if dropOptionPayloadType(typeName) != "" { return 4 }
     if dropHashMapArguments(typeName).length() == 2 { return 5 }
@@ -1166,6 +1169,8 @@ fun dropFieldLayoutFits(kind: Int, layoutType: String) r: Bool {
 // The same release callback serves inline array elements and regional heap
 // values; storage release remains the caller's responsibility. Metadata is
 // supplied only after semantic identity and Value proof have been resolved.
+var g_dropOwnedInlineTypes: String = "|"
+var g_dropSavedOwnedInlineTypes: Array<String> = Array<String>()
 var g_dropInlineValueTypes: String = "|"
 var g_dropImmutableValueClasses: String = "|"
 // Prepared callbacks do not establish that every constructor and owning
@@ -1183,6 +1188,7 @@ fun dropResetValueLayouts() r: Void {
     g_dropImmutableValueClasses = "|"
     g_dropActiveInlineValueTypes = "|"
     g_dropActiveImmutableValueClasses = "|"
+    g_dropOwnedInlineTypes = "|"
 }
 
 fun dropBindActiveValueLayouts(inlineTypes: String, valueClasses: String)
@@ -1205,6 +1211,14 @@ fun dropActiveInlineValueType(typeName: String) r: Bool {
 fun dropActiveImmutableValueClass(typeName: String) r: Bool {
     return g_dropActiveImmutableValueClasses.contains("|" +
         dropCanonicalType(typeName) + "|")
+}
+
+// Physical move-only storage is independent of semantic Copy activation.
+fun dropBindOwnedInlineLayouts(types: String) r: Void {
+    g_dropOwnedInlineTypes = "|" + types + "|"
+}
+fun dropOwnedInlineType(typeName: String) r: Bool {
+    return g_dropOwnedInlineTypes.contains("|" + dropCanonicalType(typeName) + "|")
 }
 
 fun dropBindValueLayouts(inlineTypes: String, valueClasses: String) r: Void {
@@ -1233,10 +1247,12 @@ fun dropInlineStorageHasReferences(typeName: String, depth: Int) r: Bool {
     var i = 0
     while i < types.length() {
         let fieldType = dropCanonicalType(types[i])
-        if fieldType == "String" or dropImmutableValueClass(fieldType) or
-            dropTypeKind(fieldType) != 0 { return true }
-        if dropInlineValueType(fieldType) and
-            dropInlineStorageHasReferences(fieldType, depth + 1) { return true }
+        if dropInlineValueType(fieldType) {
+            if dropInlineStorageHasReferences(fieldType, depth + 1) { return true }
+        } else {
+            if fieldType == "String" or dropImmutableValueClass(fieldType) or
+                dropTypeKind(fieldType) != 0 { return true }
+        }
         i = i + 1
     }
     return false
@@ -1311,7 +1327,7 @@ fun dropValueFieldsDefinitionsFor(typeName: String, retaining: Bool)
                                     "(i64 %vh" + tag + ")\n")
                                 pending.push(fieldType)
                             } else {
-                                if retaining and dropImmutableValueClass(fieldType)
+                                if retaining and dropActiveImmutableValueClass(fieldType)
                                     and fields[i] == "i64" {
                                     output.append("  " + address +
                                         " = getelementptr inbounds i8, ptr %p, i64 " +
@@ -1323,7 +1339,7 @@ fun dropValueFieldsDefinitionsFor(typeName: String, retaining: Bool)
                                     output.append("  call void @seen_value_retain(ptr %vp" +
                                         tag + ")\n")
                                 }
-                                if not retaining and dropImmutableValueClass(fieldType)
+                                if not retaining and dropActiveImmutableValueClass(fieldType)
                                     and fields[i] == "i64" {
                                     output.append("  " + address +
                                         " = getelementptr inbounds i8, ptr %p, i64 " +
@@ -1351,7 +1367,7 @@ fun dropValueFieldsDefinitionsFor(typeName: String, retaining: Bool)
     }
     var d = 0
     while d < ordinaryDrops.length() {
-        if dropImmutableValueClass(ordinaryDrops[d]) {
+        if dropActiveImmutableValueClass(ordinaryDrops[d]) {
             output.append(dropValueClassReleaseDefinitionsFor(ordinaryDrops[d]))
         } else {
             emitDropGlueDefinition(output, ordinaryDrops[d])
@@ -2253,6 +2269,8 @@ fun dropPushSavedString(values: Array<String>, depth: Int, value: String)
 // A nested function (closure, parallel body, trait shim) is lowered while
 // the enclosing one is still open: hide the enclosing function's state.
 fun dropEnterNestedFunction() r: Void {
+    dropPushSavedString(g_dropSavedOwnedInlineTypes, g_dropSavedDepth,
+        g_dropOwnedInlineTypes)
     dropPushSavedString(g_dropSavedInlineValueTypes, g_dropSavedDepth,
         g_dropInlineValueTypes)
     dropPushSavedString(g_dropSavedImmutableValueClasses, g_dropSavedDepth,
@@ -2288,6 +2306,7 @@ fun dropLeaveNestedFunction() r: Void {
     g_dropLoopDepth = g_dropLoopFloor
     g_dropTempCount = g_dropTempFloor
     g_dropSavedDepth = g_dropSavedDepth - 1
+    g_dropOwnedInlineTypes = g_dropSavedOwnedInlineTypes[g_dropSavedDepth]
     g_dropInlineValueTypes = g_dropSavedInlineValueTypes[g_dropSavedDepth]
     g_dropImmutableValueClasses = g_dropSavedImmutableValueClasses[g_dropSavedDepth]
     g_dropActiveInlineValueTypes = g_dropSavedActiveInlineValueTypes[g_dropSavedDepth]

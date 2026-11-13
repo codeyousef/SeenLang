@@ -5,7 +5,7 @@ import codegen.ir_type_mapping.{isClassTypeImpl, isDataTypeImpl, isClassHandleLi
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl, releaseTypedLiteralStorageImpl}
 import codegen.ir_declarations.{emitNoneConstructorImpl}
 import codegen.ir_option_constructor_state.{emitTypedSomeConstructorState}
-import codegen.ir_autofree_state.{dropUsesMemberwiseCopyState, dropTakeValueReferenceState, dropRegisterInlineValueTempState, dropKindOfTypeState, dropEnsureGlueState}
+import codegen.ir_autofree_state.{dropUsesMemberwiseCopyState, dropTakeValueReferenceState, dropRegisterInlineValueTempState, dropKindOfTypeState, dropEnsureGlueState, dropOwnsInlineDataState, dropClaimInlineOwnerTempState, dropRegisterInlineOwnerTempState}
 import codegen.ir_drop_glue.{dropOverwriteSuppressed, dropValueAliasGroupTemp, dropValueRegisterHandleTemp, dropValueClaimHandleTemp, dropValueClaimGroupTemp, dropGlueActive, dropRegisterOwnedHandleTemp, dropClaimOwnedHandleTemp, dropStringRegisterTemp, dropStringClaimTemp}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
 import codegen.ir_codegen_type_state.{isInlineDataStructState, isDataTypeState, mapTypeState, getDataTypeSizeState}
@@ -16,7 +16,8 @@ import str.string.{StringBuilder}
 // Borrowed arguments materialize literal storage without acquiring a count.
 fun prepareValueReferenceCoreImpl(output: StringBuilder, typeName: String,
     valueReg: String, literalAddress: Bool, owning: Bool) r: String {
-    if not dropUsesMemberwiseCopyState(typeName) { return valueReg }
+    let physicalOwner = dropOwnsInlineDataState(typeName)
+    if not dropUsesMemberwiseCopyState(typeName) and not physicalOwner { return valueReg }
     var storedReg = valueReg
     if isInlineDataStructState(typeName) and
         (storedReg == "0" or storedReg == "null") { storedReg = "zeroinitializer" }
@@ -26,9 +27,11 @@ fun prepareValueReferenceCoreImpl(output: StringBuilder, typeName: String,
             ", ptr " + valueReg + "\n")
         dropValueAliasGroupTemp(valueReg, storedReg, typeName)
     }
-    if owning and not dropOverwriteSuppressed() and
-        not dropTakeValueReferenceState(output, typeName, storedReg, false) {
-        abort("error[E_VALUE_REFERENCE_TRACKING]: cannot preserve stored Value references")
+    if owning and not dropOverwriteSuppressed() {
+        if physicalOwner { dropClaimInlineOwnerTempState(output, typeName, storedReg) }
+        else if not dropTakeValueReferenceState(output, typeName, storedReg, false) {
+            abort("error[E_VALUE_REFERENCE_TRACKING]: cannot preserve stored Value references")
+        }
     }
     if literalAddress and isInlineDataStructState(typeName) {
         releaseTypedLiteralStorageImpl(output, getFeatureRegBoxImpl(), valueReg,
@@ -99,6 +102,22 @@ fun parkOrdinaryCallArgumentCoreImpl(output: StringBuilder, typeName: String,
     if not dropGlueActive() or dropKindOfTypeState(typeName) == 0 { return "" }
     if valueReg == "0" or valueReg == "null" { return "0" }
     let llvmType = mapTypeState(typeName)
+    if dropOwnsInlineDataState(typeName) {
+        let regBox = getFeatureRegBoxImpl()
+        let stack = getNextRegFn(regBox)
+        let address = getNextRegFn(regBox)
+        let parked = getNextRegFn(regBox)
+        output.append("  " + stack + " = call ptr @llvm.stacksave()\n")
+        output.append("  " + address + " = alloca " + llvmType + "\n")
+        output.append("  store " + llvmType + " " + valueReg + ", ptr " + address + "\n")
+        output.append("  " + parked + " = load " + llvmType + ", ptr " + address + "\n")
+        output.append("  call void @llvm.stackrestore(ptr " + stack + ")\n")
+        dropValueAliasGroupTemp(valueReg, parked, typeName)
+        if not dropRegisterInlineOwnerTempState(output, typeName, parked, false) {
+            abort("error[E_VALUE_REFERENCE_TRACKING]: cannot park pending inline owner argument")
+        }
+        return parked
+    }
     if llvmType != "ptr" and llvmType != "i64" {
         abort("error[E_VALUE_REFERENCE_TRACKING]: owning argument needs typed aggregate storage")
     }
@@ -115,6 +134,12 @@ fun parkOrdinaryCallArgumentCoreImpl(output: StringBuilder, typeName: String,
 fun commitOrdinaryCallArgumentCoreImpl(output: StringBuilder,
     typeName: String, valueReg: String) r: Void {
     if valueReg == "" or valueReg == "0" { return }
+    if dropOwnsInlineDataState(typeName) {
+        if not dropValueClaimGroupTemp(output, valueReg, typeName) {
+            abort("error[E_VALUE_REFERENCE_TRACKING]: cannot transfer pending inline owner argument")
+        }
+        return
+    }
     if not dropClaimOwnedHandleTemp(output, valueReg, typeName) {
         abort("error[E_VALUE_REFERENCE_TRACKING]: cannot transfer pending owning argument")
     }

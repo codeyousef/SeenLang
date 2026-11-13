@@ -1,0 +1,98 @@
+// EXPECT-OUTPUT: 42 inline-owned-data
+extern "C" fun seen_memory_used_bytes() r: Int64
+fun inlineOwnerBytes() r: Int64 {
+    var bytes: Int64 = 0
+    unsafe { bytes = seen_memory_used_bytes() }
+    return bytes
+}
+class InlineToken {
+    var value: Int
+    var payload: Array<Int>
+}
+data InlineOwner {
+    let items: Array<Int>
+    let token: InlineToken
+    let label: String
+}
+data InlineEnvelope { let owner: InlineOwner; let tag: Int }
+class InlineHolder { var owner: InlineOwner }
+fun makeInlineOwner(value: Int) r: InlineOwner {
+    let items = Array<Int>()
+    items.push(value)
+    let payload = Array<Int>()
+    payload.push(value + 1)
+    return InlineOwner{items: items,
+        token: InlineToken{value: value, payload: payload},
+        label: "owner-" + value.toString()}
+}
+fun peekInlineOwner(value: InlineOwner) r: Int { return value.items[0] }
+fun consumeInlineOwner(value: InlineOwner, extra: Int) r: Int {
+    let stored = Array<InlineOwner>()
+    stored.push(value)
+    return stored[0].items[0] + extra
+}
+fun deferredInlineOwner() r: InlineOwner {
+    var value = makeInlineOwner(6)
+    defer { value = makeInlineOwner(16) }
+    return value
+}
+fun deferredInlineArray() r: Array<Int> {
+    var values = Array<Int>()
+    values.push(21)
+    defer { values = Array<Int>(); values.push(31) }
+    return values
+}
+fun deferredInlineString() r: String {
+    var value = "before-" + (6).toString()
+    defer { value = "after-" + (16).toString() }
+    return value
+}
+fun laterInlineFailure() r: Result<Int, Int> { return Err(17) }
+fun frozenInlineFailure() r: Result<InlineOwner, Int> {
+    defer { let code = laterInlineFailure()? }
+    return Ok(makeInlineOwner(12))
+}
+fun pendingInlineFailure() r: Result<Int, Int> {
+    let value = makeInlineOwner(8)
+    let total = consumeInlineOwner(value, laterInlineFailure()?)
+    return Ok(total)
+}
+fun inlineOwnerRound() r: Int {
+    let first = makeInlineOwner(1)
+    let moved = first
+    if peekInlineOwner(moved) != 1 { return 1 }
+    if peekInlineOwner(makeInlineOwner(2)) != 2 { return 2 }
+    if consumeInlineOwner(makeInlineOwner(3), 4) != 7 { return 3 }
+    makeInlineOwner(4)
+    var replaced = makeInlineOwner(5)
+    replaced = makeInlineOwner(15)
+    if peekInlineOwner(replaced) != 15 { return 4 }
+    let snapshot = deferredInlineOwner()
+    if peekInlineOwner(snapshot) != 6 { return 5 }
+    let holder = InlineHolder{owner: makeInlineOwner(9)}
+    var extracted = holder.owner
+    if extracted.items[0] != 9 { return 6 }
+    if consumeInlineOwner(extracted, 0) != 9 { return 12 }
+    let envelope = InlineEnvelope{owner: makeInlineOwner(10), tag: 11}
+    var nested = envelope.owner
+    if nested.items[0] != 10 { return 7 }
+    if consumeInlineOwner(nested, 0) != 10 { return 13 }
+    if pendingInlineFailure().intoErr() != 17 { return 8 }
+    if frozenInlineFailure().intoErr() != 17 { return 9 }
+    let arraySnapshot = deferredInlineArray()
+    if arraySnapshot.length() != 1 or arraySnapshot[0] != 21 { return 10 }
+    if deferredInlineString() != "before-6" { return 11 }
+    return 42
+}
+fun main() r: Int {
+    assert(inlineOwnerRound() == 42)
+    let baseline = inlineOwnerBytes()
+    var i = 0
+    while i < 100 {
+        assert(inlineOwnerRound() == 42)
+        assert(inlineOwnerBytes() == baseline)
+        i = i + 1
+    }
+    println("42 inline-owned-data")
+    return 0
+}
