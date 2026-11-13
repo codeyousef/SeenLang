@@ -56,6 +56,7 @@ class OverwriteHolder {
     var mark: OverwriteMark
     fun change(replacement: OverwriteMark) { mark = replacement }
 }
+class PartialOverwriteHolder { var pair: OverwritePair; var tag: Int }
 var overwriteIndexes = 0
 fun overwriteIndex() r: Int { overwriteIndexes += 1; return 0 }
 fun overwritePlaces() {
@@ -83,6 +84,20 @@ fun overwritePlaces() {
     }
     if overwriteDrops != before + 5 or overwriteWeight != weight + 15 {
         abort("element replacement must release both initialized owners once")
+    }
+    if true {
+        var holder = PartialOverwriteHolder{pair: OverwritePair{
+            first: OverwriteMark{number: 3}, second: OverwriteMark{number: 4}}, tag: 17}
+        holder.pair.first.free()
+        if holder.tag != 17 { abort("explicit inline field free invalidated class sibling") }
+        holder = PartialOverwriteHolder{pair: OverwritePair{
+            first: OverwriteMark{number: 5}, second: OverwriteMark{number: 7}}, tag: 29}
+        if overwriteDrops != before + 7 or overwriteWeight != weight + 22 or holder.tag != 29 {
+            abort("class overwrite must drop only the old initialized inline subtree")
+        }
+    }
+    if overwriteDrops != before + 9 or overwriteWeight != weight + 34 {
+        abort("class scope cleanup repeated the explicitly destroyed inline child")
     }
 }
 fun overwriteIntrinsics() {

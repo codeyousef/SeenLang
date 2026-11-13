@@ -1,5 +1,5 @@
 import typechecker.ownership_rules.{initializerArmCount, initializerArmAt, initializerArmDiverges}
-import codegen.ir_drop_glue.{dropBeginInlineOverwrite, dropFinishInlineOverwrite, dropClaimOwnedHandleTemp}
+import codegen.ir_drop_glue.{dropBeginScopedClassOverwrite, dropScopedClassInlineType, dropBeginInlineOverwrite, dropFinishInlineOverwrite, dropClaimOwnedHandleTemp}
 import codegen.ir_drop_glue.{dropProjectionStorageDefinitionsFor, emitDropRegionalInlineTree, dropInlineUserCleanupType}
 import typechecker.ownership_rules.{ownershipNullableHeaderType, ownershipNativeNullableLookup, ownershipIsNullableConstructor, ownershipTypeIsCopy, functionResultHasBorrowedNullablePayload}
 // ir_autofree_state.seen - local automatic cleanup emission.
@@ -576,7 +576,10 @@ fun dropEnsureGlueState(typeName: String) r: Void {
     dropBindCurrentModuleState()
     dropGlueSyncModule(getStringConstantPrefixWithGlobalStateImpl(),
         getFeatureGeneratedDefinitionsLengthImpl())
-    let definitions = dropGlueDefinitionsFor(typeName)
+    var definitions = dropGlueDefinitionsFor(typeName)
+    if dropScopedClassInlineType(typeName) {
+        definitions = definitions + dropProjectionStorageDefinitionsFor(typeName)
+    }
     if definitions == "" { return }
     appendFeatureGeneratedDefinitionImpl(definitions)
     dropGlueNoteDefinitionsLength(
@@ -1582,8 +1585,9 @@ fun dropDeclareInlineOwnerPlacesState(output: StringBuilder,
 fun dropRegisterInlineOwnerPlacesState(output: StringBuilder,
     slot: String, typeName: String, activeIndex: Int, initialized: Bool,
     atFunctionEntry: Bool) r: Void {
-    if not dropOwnsInlineDataState(typeName) or
-        not dropInlineHasUserCleanupState(typeName, 0) { return }
+    if not dropScopedClassInlineType(typeName) and
+        (not dropOwnsInlineDataState(typeName) or
+        not dropInlineHasUserCleanupState(typeName, 0)) { return }
     dropDeclareInlineOwnerPlacesState(output, slot, typeName, "", activeIndex,
         initialized, atFunctionEntry, 0)
 }
@@ -1744,6 +1748,14 @@ fun dropBeginOwnerOverwriteState(ctx: CodegenLoweringContext,
     dropBindCurrentModuleState()
     let kind = dropTypeKind(dropOwnerType(entry))
     if kind == 0 { return "" }
+    if dropScopedClassInlineType(dropOwnerType(entry)) {
+        if dropTransparentVariableNameState(valueExpr) != "" {
+            let sourceIndex = findActiveVariableIndexWithGlobalStateImpl(varNames,
+                dropTransparentVariableNameState(valueExpr))
+            if dropFindOwner(dropTransparentVariableNameState(valueExpr), sourceIndex) == entry { return "" }
+        }
+        return dropBeginScopedClassOverwrite(output, getFeatureRegBoxImpl(), dropOwnerType(entry), slotReg)
+    }
     return emitDropLoadSlot(output, getFeatureRegBoxImpl(), kind, slotReg, dropOwnerType(entry))
 }
 
@@ -1755,7 +1767,13 @@ fun dropFinishOwnerOverwriteState(output: StringBuilder, slotReg: String,
     if entry < 0 { return }
     dropBindCurrentModuleState()
     let kind = dropTypeKind(dropOwnerType(entry))
-    if kind == 0 or not oldValueReg.startsWith("%") { return }
+    if kind == 0 { return }
+    if oldValueReg.startsWith("@inline-overwrite\t") {
+        dropSetPlaceLive(output, slotReg, "", true)
+        dropFinishInlineOverwrite(output, getFeatureRegBoxImpl(), dropOwnerType(entry), oldValueReg)
+        return
+    }
+    if not oldValueReg.startsWith("%") { return }
     // Drop the old value only when the slot now holds another handle.
     let newValueReg = emitDropLoadSlot(output, getFeatureRegBoxImpl(), kind,
         slotReg, dropOwnerType(entry))

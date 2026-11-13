@@ -2221,6 +2221,25 @@ fun dropAppendInlineOwnerGlue(output: StringBuilder, typeName: String,
     output.append("  br label %done\ndone:\n  ret void\n}\n\n")
 }
 
+// Ordinary class locals may explicitly destroy an inline field in place.
+// Their finite inline subtree follows scoped flags; heap graph children keep
+// their own complete glue. Actual user destructors and foreign routes retain
+// their separately validated cleanup protocols.
+fun dropScopedClassInlineType(typeName: String) r: Bool {
+    let kind = dropTypeKind(typeName)
+    if (kind != 1 and kind != 3) or dropActiveImmutableValueClass(typeName) or
+        dropCResourceDestructor(typeName) != "" { return false }
+    let index = dropClassStorageIndexOfBase(dropGenericBase(typeName))
+    if index < 0 or dropClassHasMethod(index, "drop") { return false }
+    let fields = dropInlinePlaceFieldTypes(typeName)
+    var i = 0
+    while i < fields.length() {
+        if dropOwnedInlineType(fields[i]) and dropInlineUserCleanupType(fields[i]) { return true }
+        i = i + 1
+    }
+    return false
+}
+
 // O7 has already released every remaining field at its original address.
 // This callback only releases the concrete root allocation. It cannot call a
 // user destructor or infer a dynamic derived allocation from a base type.
@@ -2615,6 +2634,10 @@ fun emitDropSlotWithRegBox(output: StringBuilder, regBox: Array<Int>,
         emitDropZeroSlot(output, kind, slotReg, typeName)
         return
     }
+    if dropScopedClassInlineType(typeName) and dropFindPlaceFlag(slotReg, "") >= 0 {
+        emitDropScopedClassInlineSlot(output, regBox, typeName, slotReg)
+        return
+    }
     let drainCount = dropDrainPrefixSlot(slotReg)
     if drainCount != "" {
         emitDropDrainedInlineSlot(output, regBox, typeName, slotReg, drainCount)
@@ -2623,6 +2646,39 @@ fun emitDropSlotWithRegBox(output: StringBuilder, regBox: Array<Int>,
     let loaded = emitDropLoadSlot(output, regBox, kind, slotReg, typeName)
     emitDropValue(output, regBox, typeName, loaded)
     emitDropZeroSlot(output, kind, slotReg, typeName)
+}
+
+// Regional class destruction remains deferred against actual allocation
+// state. No callback captures these stack flags. Heap-local destruction uses
+// the finite inline flags before releasing only the concrete root storage.
+fun emitDropScopedClassInlineSlot(output: StringBuilder, regBox: Array<Int>,
+    typeName: String, slotReg: String) r: Void {
+    let value = emitDropLoadSlot(output, regBox, dropTypeKind(typeName), slotReg, typeName)
+    let pointer = getNextRegFn(regBox)
+    let nonnull = getNextRegFn(regBox)
+    let label = getNextRegFn(regBox)
+    let id = label.substring(1, label.length())
+    output.append("  " + pointer + " = inttoptr i64 " + value + " to ptr\n")
+    output.append("  " + nonnull + " = icmp ne i64 " + value + ", 0\n")
+    output.append("  br i1 " + nonnull + ", label %inline.class.route." + id +
+        ", label %inline.class.done." + id + "\n")
+    output.append("inline.class.route." + id + ":\n")
+    let owns = getNextRegFn(regBox)
+    let regional = getNextRegFn(regBox)
+    output.append("  " + owns + " = call i64 @seen_region_owns(ptr " + pointer + ")\n")
+    output.append("  " + regional + " = icmp ne i64 " + owns + ", 0\n")
+    output.append("  br i1 " + regional + ", label %inline.class.region." + id +
+        ", label %inline.class.heap." + id + "\n")
+    output.append("inline.class.region." + id + ":\n")
+    emitDropValue(output, regBox, typeName, value)
+    output.append("  br label %inline.class.done." + id + "\n")
+    output.append("inline.class.heap." + id + ":\n")
+    emitDropInlinePlaceFields(output, regBox, slotReg, "", pointer, typeName, 0)
+    output.append("  call void @\"" + dropCanonicalType(typeName) +
+        ".__projected_storage\"(i64 " + value + ")\n")
+    output.append("  br label %inline.class.done." + id + "\n")
+    output.append("inline.class.done." + id + ":\n")
+    emitDropZeroSlot(output, dropTypeKind(typeName), slotReg, typeName)
 }
 
 // Numeric path components have delimiters: field1 must not match field10.
@@ -2876,6 +2932,23 @@ fun dropBeginInlineOverwrite(output: StringBuilder, regBox: Array<Int>,
     output.append("  " + value + " = load " + llvmType + ", ptr " + address + "\n")
     output.append("  store " + llvmType + " " + value + ", ptr " + snapshot + "\n")
     dropSnapshotInlineFlags(output, regBox, sourceRoot, sourcePath, address,
+        snapshot, "", typeName, 0)
+    return "@inline-overwrite\t" + stack + "\t" + snapshot + "\t" + saved.toString()
+}
+fun dropBeginScopedClassOverwrite(output: StringBuilder, regBox: Array<Int>,
+    typeName: String, slot: String) r: String {
+    if not dropScopedClassInlineType(typeName) or dropFindPlaceFlag(slot, "") < 0 { return "" }
+    let saved = g_dropPlaceCount
+    let stack = getNextRegFn(regBox)
+    let snapshot = getNextRegFn(regBox)
+    let value = getNextRegFn(regBox)
+    let address = getNextRegFn(regBox)
+    output.append("  " + stack + " = call ptr @llvm.stacksave()\n")
+    output.append("  " + snapshot + " = alloca i64\n")
+    output.append("  " + value + " = load i64, ptr " + slot + "\n")
+    output.append("  store i64 " + value + ", ptr " + snapshot + "\n")
+    output.append("  " + address + " = inttoptr i64 " + value + " to ptr\n")
+    dropSnapshotInlineFlags(output, regBox, slot, "", address,
         snapshot, "", typeName, 0)
     return "@inline-overwrite\t" + stack + "\t" + snapshot + "\t" + saved.toString()
 }

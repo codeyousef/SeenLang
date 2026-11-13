@@ -2,7 +2,7 @@ import codegen.ir_call_low_level.{emitIndirectWordValueCallImpl}
 import typechecker.ownership_rules.{ownershipNullableHeaderTypeFor, ownershipNullableHeaderPayload}
 import codegen.ir_option_aggregate.{emitOptionIntoSomeImpl, emitOptionBorrowedHeaderSnapshotImpl, emitOptionBorrowedPayloadHeaderImpl}
 import codegen.ir_class_method_gen.{emitClassDestructorPublicBridgeImpl}
-import codegen.ir_drop_glue.{dropBeginInlineOverwrite, dropFinishInlineOverwrite}
+import codegen.ir_drop_glue.{dropBeginScopedClassOverwrite, dropScopedClassInlineType, dropBeginInlineOverwrite, dropFinishInlineOverwrite}
 import codegen.ir_drop_glue.{dropBindClassDestructorFrames, dropClassDestructorUsesFlagFrame, dropClassDestructorPrivateSymbol, dropClassDestructorFlagPaths, dropBindExternalDestructorFrame, dropExternalDestructorReceiver, dropAppendObjectGlue}
 import codegen.ir_drop_glue.{dropBindInlineDestructorRows, dropInlineDestructorSymbol, dropAppendInlineOwnerGlue, dropBindOwnedInlineLayouts, emitDropSlotWithRegBox}
 import codegen.ir_stmt_decl.{buildForInPrivateSlotNameImpl, resolveForInPrivateSlotNameImpl}
@@ -622,12 +622,12 @@ fun main() r: Int {
         futureGlue.contains("ptrtoint ptr %future.value to i64"),
         "Future scope cleanup destroys exactly its transferred frame owner")
     dropResetFunctionState()
-    let partialNames = ["UserMark", "UserPair", "FrameHolder"]
-    let partialLayouts = ["{ i64 }", "{ %UserMark, %UserMark }", "{ %UserPair, i64 }"]
-    let partialFields = ["Int", "UserMark|UserMark", "UserPair|FrameHolder"]
-    let partialSizes = [8, 16, 24]
-    let partialMethods = ["drop", "", "drop"]
-    let partialReturns = ["Void", "", "Void"]
+    let partialNames = ["UserMark", "UserPair", "FrameHolder", "PlainHolder"]
+    let partialLayouts = ["{ i64 }", "{ %UserMark, %UserMark }", "{ %UserPair, i64 }", "{ %UserPair, i64 }"]
+    let partialFields = ["Int", "UserMark|UserMark", "UserPair|FrameHolder", "UserPair|Int"]
+    let partialSizes = [8, 16, 24, 24]
+    let partialMethods = ["drop", "", "drop", ""]
+    let partialReturns = ["Void", "", "Void", ""]
     dropBindRegistry(partialNames, partialLayouts, partialFields, partialSizes,
         partialMethods, partialReturns, "UserMark|UserPair")
     dropBindValueLayouts("UserMark|UserPair", "")
@@ -827,6 +827,37 @@ fun main() r: Int {
         scopedPartial.toString().contains("load i1, ptr " + remainingChildFlag) and
         not scopedPartial.toString().contains("load %UserPair"),
         "scoped partially moved Data teardown visits live places rather than copying moved bytes")
+    expectValueFields(dropScopedClassInlineType("PlainHolder") and
+        not dropScopedClassInlineType("FrameHolder"),
+        "scoped class field cleanup must not replace the user-destructor protocol")
+    let classFlags = StringBuilder.new()
+    let classRoot = dropDeclarePlaceLiveFlag(classFlags, partialRegs, "%plain.slot", "", 0, true)
+    dropDeclarePlaceLiveFlag(classFlags, partialRegs, "%plain.slot", "0", 0, true)
+    let classMoved = dropDeclarePlaceLiveFlag(classFlags, partialRegs, "%plain.slot", "0/0", 0, false)
+    let classRemaining = dropDeclarePlaceLiveFlag(classFlags, partialRegs, "%plain.slot", "0/1", 0, true)
+    let classCleanup = StringBuilder.new()
+    emitDropSlotWithRegBox(classCleanup, partialRegs, "PlainHolder", "%plain.slot")
+    let classCleanupCode = classCleanup.toString()
+    expectValueFields(classCleanupCode.contains("@seen_region_owns(ptr ") and
+        classCleanupCode.contains("inline.class.region.") and
+        classCleanupCode.contains("call void @\"PlainHolder.__drop\"") and
+        classCleanupCode.contains("load i1, ptr " + classRoot) and
+        classCleanupCode.contains("load i1, ptr " + classMoved) and
+        classCleanupCode.contains("load i1, ptr " + classRemaining) and
+        classCleanupCode.contains("call void @\"PlainHolder.__projected_storage\"") and
+        not classCleanupCode.contains("alloca"),
+        "heap cleanup uses finite field flags while regional cleanup defers actual-address glue without capturing stack flags")
+    let classOverwrite = StringBuilder.new()
+    let classOverwriteToken = dropBeginScopedClassOverwrite(classOverwrite, partialRegs,
+        "PlainHolder", "%plain.slot")
+    dropSetPlaceLive(classOverwrite, "%plain.slot", "", true)
+    dropFinishInlineOverwrite(classOverwrite, partialRegs, "PlainHolder", classOverwriteToken)
+    expectValueFields(classOverwrite.toString().contains("load i1, ptr " + classMoved) and
+        classOverwrite.toString().contains("old place snapshot") and
+        classOverwrite.toString().contains("call void @\"PlainHolder.__projected_storage\"") and
+        classOverwrite.toString().contains("@llvm.stackrestore") and
+        not classOverwrite.toString().contains("@seen_inline_storage_alloc"),
+        "overwritten class locals retain their old finite inline flags independently of the new handle")
     let completeZeroValue = StringBuilder.new()
     emitDropValue(completeZeroValue, partialRegs, "UserMark", "%initialized.zero")
     expectValueFields(dropTypeKind("UserMark") == 9 and
