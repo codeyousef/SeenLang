@@ -38,6 +38,8 @@ import typechecker.ownership_rules.{conventionTableReason}
 import typechecker.ownership_rules.{conventionTableWord}
 import typechecker.ownership_rules.{conventionForReceiver}
 import typechecker.ownership_rules.{conventionForResult}
+import typechecker.ownership_rules.{functionNeverReturns}
+import typechecker.ownership_rules.{unresolvedBuiltinNeverReturns}
 import typechecker.ownership_rules.{initializerShape, ownershipTypeIsCopy, builtinMethodReturnsBorrow}
 import typechecker.ownership_rules.{ownershipIntrinsicCandidate}
 import typechecker.ownership_rules.{functionTypeIsFunction}
@@ -1293,13 +1295,6 @@ fun ownCall(c: OwnChecker, call: ParserExpressionNode) r: Void {
             c.env.types[localIndex])
         return
     }
-    if name == "abort" or name == "panic" or name == "exit" or
-        name == "unreachable" {
-        // The program stops here: no later statement sees this path.
-        ownArguments(c, call, -1, false, name)
-        c.dead = 1
-        return
-    }
     let intrinsic = ownershipIntrinsicCandidate(
         localCallOperation(c.env, call), call.arguments.length())
     if intrinsic > 0 {
@@ -1309,6 +1304,15 @@ fun ownCall(c: OwnChecker, call: ParserExpressionNode) r: Void {
     let declarationIndex = localCalleeIndex(c.env, call)
     if declarationIndex >= 0 {
         ownArguments(c, call, declarationIndex, false, name)
+        if functionNeverReturns(c.env.registry,
+            c.env.registry.canonicalNames[declarationIndex]) {
+            c.dead = 1
+        }
+        return
+    }
+    if unresolvedBuiltinNeverReturns(c.env.registry, c.env.moduleName, name) {
+        ownArguments(c, call, -1, false, name)
+        c.dead = 1
         return
     }
     if (name == "drop" or name == "forget") and
@@ -1775,7 +1779,10 @@ fun ownRead(c: OwnChecker, expression: ParserExpressionNode) r: Void {
     }
     if kind == "MethodCall" {
         c.projecting = projected
+        let terminalIndex = localCalleeIndex(c.env, expression)
         ownMethodCall(c, expression)
+        if terminalIndex >= 0 and functionNeverReturns(c.env.registry,
+            c.env.registry.canonicalNames[terminalIndex]) { c.dead = 1 }
         return
     }
     if kind == "Call" {

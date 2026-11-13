@@ -15,7 +15,9 @@ import typechecker.ownership_rules.{placePathOf, placeRoot, placeIsRoot,
     bindingKindOwner, bindingKindBorrow, bindingKindMoveFromPlace,
     bindingKindMixed, conventionForParameter, conventionForReceiver,
     conventionForResult, auditedPayloadQueryContract, conventionTableSet,
-    conventionTableClear}
+    conventionTableClear, conventionTableText, conventionTableLoad,
+    functionNeverReturns, conventionTableWord}
+import typechecker.convention_inference.{solveConventions}
 
 var g_failures: Int = 0
 
@@ -113,6 +115,45 @@ fun checkAuditedQueryConventions() r: Void {
         "application::Option.UnwrapOr"))
     expectTrue("other core class is not audited", not auditedPayloadQueryContract(
         "seen_std.src.core.option::Other.unwrap"))
+    conventionTableClear()
+}
+
+fun checkTerminalSummaries() r: Void {
+    let registry = SemanticDeclarationRegistry.new()
+    let native = "seen_std.src.process.process::__seen_exit"
+    let _ = registry.registerDeclaration("seen_std.src.process.process",
+        "__seen_exit", "Function", native + "#fn", "process.seen", 1, 1)
+    // Even the trusted module identity needs the native declaration marker.
+    expectTrue("returning native-module lookalike",
+        not functionNeverReturns(registry, native))
+    registry.setDeclarationDetail(native, "#extern")
+    let summaries = Array<String>()
+    // Deliberately list callers before their callees and split modules.
+    summaries.push("N\tapp::outer\tdep::stop\n" +
+        "N\tapp::both\tdep::stop\tapp::outer\t&\n" +
+        "N\tapp::oneBranch\tdep::stop\t0\t&\n" +
+        "N\tapp::unknown\tmissing::call\n" +
+        "N\tapp::cycleA\tapp::cycleB\n" +
+        "N\tapp::cycleB\tapp::cycleA\n")
+    summaries.push("N\tdep::stop\t1\n")
+    solveConventions(summaries)
+    expectTrue("cross-module terminal wrapper", functionNeverReturns(registry, "app::outer"))
+    expectTrue("both arms terminate", functionNeverReturns(registry, "app::both"))
+    expectTrue("one returning arm", not functionNeverReturns(registry, "app::oneBranch"))
+    expectTrue("unknown call may return", not functionNeverReturns(registry, "app::unknown"))
+    expectTrue("recursive cycle is no proof", not functionNeverReturns(registry, "app::cycleA"))
+    expectTrue("trusted native exit", functionNeverReturns(registry,
+        "seen_std.src.process.process::__seen_exit"))
+    expectTrue("native name lookalike", not functionNeverReturns(registry, "user::__seen_exit"))
+    // Metadata shares the worker/fork table transport without replacing a
+    // method footprint or an ownership convention.
+    conventionTableSet("app::outer", -3, "r=value;w=", "footprint")
+    let text = conventionTableText()
+    conventionTableClear()
+    conventionTableLoad(text)
+    expectTrue("terminal table roundtrip", functionNeverReturns(registry, "app::outer"))
+    expectText("terminal leaves footprint intact",
+        conventionTableWord("app::outer", -3), "r=value;w=")
     conventionTableClear()
 }
 
@@ -253,6 +294,7 @@ fun main() r: Int {
     checkBindingTable()
     checkConventions()
     checkAuditedQueryConventions()
+    checkTerminalSummaries()
     checkParsedShapes()
     if g_failures == 0 {
         println("PASS: ownership rules kernel")

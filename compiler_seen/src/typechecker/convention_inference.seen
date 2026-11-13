@@ -24,6 +24,8 @@
 //   R <function> <root slots, comma separated> <reason>
 //       every return path returns a projection rooted in these slots: the
 //       result is inferred `borrow` when they all stay borrow or ref (E5)
+//   N <function> <postfix terminal formula tokens>
+//       proven non-returning calls; unknown/recursive-only graphs stay returning
 //   L <class canonical>
 //       the class is used as a link target (E7)
 //   F <method> <opaque 0|1> <fields read> <fields written> <methods called>
@@ -52,6 +54,8 @@ import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 import typechecker.semantic_registry.{semanticCanonicalDeclaration}
 import typechecker.local_types.{LocalTypeTable}
 import typechecker.ownership_rules.{conventionTableClear, conventionTableWord}
+import typechecker.ownership_rules.{nativeFunctionNeverReturns}
+import typechecker.ownership_rules.{unresolvedBuiltinNeverReturns}
 import typechecker.ownership_rules.{conventionTableReason, conventionTableSet}
 import typechecker.ownership_rules.{conventionTableIsLinkable}
 import typechecker.ownership_rules.{conventionTableSetLinkable}
@@ -1337,6 +1341,80 @@ fun cwInheritedFrom(w: ConventionWalk, function: FunctionNode,
     return ""
 }
 
+// Terminal control-flow formulas use postfix call identities, | (a sequence
+// terminates if an evaluated statement terminates), and & (both if arms).
+// Returns/exception handling are deliberately conservative; neither unknown
+// calls nor recursive cycles are seeds of the proof. Local declarations are
+// collected first so a later/sibling local shadow cannot resolve as a global.
+fun cwTerminalLocals(block: BlockNode, names: ConventionSolve) r: Bool {
+    var returns = false
+    var i = 0
+    while i < block.statements.length() {
+        let statement = block.statements[i]
+        if statement.kind == "Return" { returns = true }
+        if statement.variableName != "" { names.slot(statement.variableName) }
+        if cwTerminalLocals(statement.thenBranch, names) { returns = true }
+        if cwTerminalLocals(statement.elseBranch, names) { returns = true }
+        if cwTerminalLocals(statement.loopBody, names) { returns = true }
+        i = i + 1
+    }
+    return returns
+}
+
+fun cwTerminalCall(w: ConventionWalk, expression: ParserExpressionNode,
+    shadows: ConventionSolve) r: String {
+    if expression.kind != "Call" { return "0" }
+    if shadows.find(expression.callee) >= 0 { return "0" }
+    if bcLookup(w.bc, expression.callee) >= 0 { return "0" }
+    let callee = bcResolveCall(w.bc, expression)
+    if callee.canonical != "" {
+        if nativeFunctionNeverReturns(w.bc.registry, callee.canonical) { return "1" }
+        return callee.canonical
+    }
+    if callee.known == 0 and unresolvedBuiltinNeverReturns(
+        w.bc.registry, w.bc.moduleName, expression.callee) {
+        return "1"
+    }
+    return "0"
+}
+
+fun cwTerminalBlock(w: ConventionWalk, block: BlockNode,
+    shadows: ConventionSolve, tokens: Array<String>) r: Void {
+    tokens.push("0")
+    var i = 0
+    while i < block.statements.length() {
+        let statement = block.statements[i]
+        if statement.kind == "If" or statement.kind == "IfLet" {
+            cwTerminalBlock(w, statement.thenBranch, shadows, tokens)
+            cwTerminalBlock(w, statement.elseBranch, shadows, tokens)
+            tokens.push("&")
+        } else if statement.kind == "Expression" or statement.kind == "Expr" {
+            tokens.push(cwTerminalCall(w, statement.expression, shadows))
+        } else {
+            // Only directly and unconditionally evaluated calls contribute.
+            tokens.push("0")
+        }
+        tokens.push("|")
+        i = i + 1
+    }
+}
+
+fun cwTerminalSummary(w: ConventionWalk, function: FunctionNode) r: Void {
+    let shadows = ConventionSolve.new()
+    if cwTerminalLocals(function.body, shadows) { return }
+    let tokens = Array<String>()
+    cwTerminalBlock(w, function.body, shadows, tokens)
+    let record = StringBuilder.new()
+    record.append("N\t" + w.functionCanonical)
+    var i = 0
+    while i < tokens.length() {
+        record.append("\t")
+        record.append(tokens[i])
+        i = i + 1
+    }
+    w.out.push(record.toString())
+}
+
 // Walk one function and append its records.
 fun cwFunction(w: ConventionWalk, function: FunctionNode,
     classNode: ClassNode, hasClass: Bool) r: Void {
@@ -1492,7 +1570,12 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
         i = i + 1
     }
     let hasBody = function.body.statements.length() > 0
-    if hasBody { cwBlock(w, function.body) }
+    if hasBody {
+        // Virtual dispatch may select a returning override; do not infer a
+        // terminal contract from one class implementation.
+        if not hasClass { cwTerminalSummary(w, function) }
+        cwBlock(w, function.body)
+    }
     cwEndScope(w)
     if w.receiverToken != "" {
         var opaque = w.fpOpaque
@@ -1857,6 +1940,84 @@ class ConventionSolve {
     }
 }
 
+// Linear worklist over a Boolean circuit. Function nodes are OR nodes;
+// an AND node waits for both true inputs. Every node becomes true once and
+// every reverse edge is visited once, including recursive wrapper graphs.
+fun terminalEdge(graph: ConventionSolve, source: Int, target: Int) r: Void {
+    graph.eFrom.push(target)
+    graph.nextIn.push(graph.firstIn[source])
+    graph.firstIn[source] = graph.eFrom.length() - 1
+}
+
+fun solveTerminalConventions(records: Array<String>) r: Void {
+    let graph = ConventionSolve.new()
+    let queue = Array<Int>()
+    let functions = Array<Int>()
+    var r = 0
+    while r < records.length() {
+        let fields = conventionRecordFields(records[r])
+        if fields.length() >= 3 {
+            let functionIndex = graph.slot(fields[1])
+            functions.push(functionIndex)
+            let stack = Array<Int>()
+            var t = 2
+            while t < fields.length() {
+                let token = fields[t]
+                var node = -1
+                if token == "&" or token == "|" {
+                    if stack.length() >= 2 {
+                        let right = stack[stack.length() - 1]
+                        stack.pop()
+                        let left = stack[stack.length() - 1]
+                        stack.pop()
+                        node = graph.slot("@terminal" + r.toString() + ":" + t.toString())
+                        if token == "&" { graph.values[node] = 2 }
+                        terminalEdge(graph, left, node)
+                        terminalEdge(graph, right, node)
+                    }
+                } else if token == "0" or token == "1" {
+                    node = graph.slot("@terminal" + token)
+                    if token == "1" and graph.demands[node] == 0 {
+                        graph.demands[node] = 1
+                        queue.push(node)
+                    }
+                } else {
+                    node = graph.slot(token)
+                }
+                if node >= 0 { stack.push(node) }
+                t = t + 1
+            }
+            if stack.length() == 1 { terminalEdge(graph, stack[0], functionIndex) }
+        }
+        r = r + 1
+    }
+    var q = 0
+    while q < queue.length() {
+        let source = queue[q]
+        var edge = graph.firstIn[source]
+        while edge >= 0 {
+            let target = graph.eFrom[edge]
+            if graph.demands[target] == 0 {
+                graph.values[target] = graph.values[target] - 1
+                if graph.values[target] <= 0 {
+                    graph.demands[target] = 1
+                    queue.push(target)
+                }
+            }
+            edge = graph.nextIn[edge]
+        }
+        q = q + 1
+    }
+    r = 0
+    while r < functions.length() {
+        let node = functions[r]
+        if graph.demands[node] == 1 {
+            conventionTableSet(graph.keys[node], -6, "noreturn", "verified terminal calls")
+        }
+        r = r + 1
+    }
+}
+
 fun conventionRecordRoots(text: String) r: Array<String> {
     let roots = Array<String>()
     var start = 0
@@ -2010,6 +2171,7 @@ fun solveConventions(summaries: Array<String>) r: Void {
     let edgeRecords = Array<String>()
     let footprintRecords = Array<String>()
     let overrideRecords = Array<String>()
+    let terminalRecords = Array<String>()
     // Pass 1: slots and local demands, linkable classes, result rows.
     var s = 0
     while s < summaries.length() {
@@ -2054,6 +2216,8 @@ fun solveConventions(summaries: Array<String>) r: Void {
                         footprintRecords.push(record)
                     } else if tag == "G" {
                         overrideRecords.push(record)
+                    } else if tag == "N" {
+                        terminalRecords.push(record)
                     }
                 }
                 start = i + 1
@@ -2133,6 +2297,7 @@ fun solveConventions(summaries: Array<String>) r: Void {
         k = k + 1
     }
     solveFootprints(footprintRecords, overrideRecords)
+    solveTerminalConventions(terminalRecords)
     // Results that borrow from slots which all stayed borrow or ref.
     var r = 0
     while r < resultFunctions.length() {
@@ -2364,7 +2529,8 @@ fun inferredSnapshotText(moduleName: String) r: String {
     var i = 0
     while i < conventionTableSize() {
         let key = conventionTableKeyAt(i)
-        if key.startsWith(prefix) and not key.endsWith("#-3") {
+        if key.startsWith(prefix) and not key.endsWith("#-3") and
+            not key.endsWith("#-6") {
             text.append(key)
             text.append("=")
             text.append(conventionTableWordAt(i))

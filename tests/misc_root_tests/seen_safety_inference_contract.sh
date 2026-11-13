@@ -236,6 +236,19 @@ if grep -q "^L	m::Unlinked$" "$WORK_DIR/linkable.log"; then
     fail "Unlinked was made linkable"
 fi
 
+# A terminal wrapper over an authoritative runtime operation propagates
+# through imported modules and the isolated semantic-table handoff.
+TERMINAL="$FIXTURES/terminal/main.seen"
+run_compiler check "$TERMINAL" >"$WORK_DIR/terminal.check" 2>&1 || {
+    cat "$WORK_DIR/terminal.check" >&2
+    fail "cross-module terminal wrapper rejected"; }
+run_compiler compile "$TERMINAL" "$WORK_DIR/terminal.bin" --fast --no-cache \
+    >"$WORK_DIR/terminal.compile" 2>&1 || {
+    tail -n 30 "$WORK_DIR/terminal.compile" >&2
+    fail "cross-module terminal wrapper does not compile"; }
+[ "$(timeout 30s "$WORK_DIR/terminal.bin" | tail -n 1)" = "42" ] ||
+    fail "cross-module terminal wrapper printed the wrong result"
+
 # Across modules, end to end.
 CROSS="$FIXTURES/cross_module"
 run_compiler check "$CROSS/main.seen" --explain-conventions \

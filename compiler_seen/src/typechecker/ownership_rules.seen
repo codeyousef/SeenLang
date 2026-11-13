@@ -970,6 +970,37 @@ fun auditedPayloadQueryContract(canonical: String) r: Bool {
 // word if there is one, else the inferred word, else "borrow". This replaces
 // the "" -> "borrow" default of effectiveParameterConvention for every
 // checker and for code generation.
+// Host-authoritative terminal runtime identities. Source spelling alone never
+// grants this property: a local or imported lookalike resolves elsewhere.
+fun nativeFunctionNeverReturns(registry: SemanticDeclarationRegistry,
+    canonical: String) r: Bool {
+    if canonical != "seen_std.src.process.process::__seen_exit" and
+        canonical != "compiler_seen.src.bootstrap.intrinsics::abort" {
+        return false
+    }
+    let index = registry.findCanonical(canonical)
+    if index < 0 or index >= registry.declarationDetails.length() { return false }
+    let detail = registry.declarationDetails[index]
+    return detail == "#extern" or detail == "#safe_extern"
+}
+
+// Slot -6 carries a proven control-flow property, not an ownership word.
+// It uses the same text/load transport as the solved convention slots.
+fun functionNeverReturns(registry: SemanticDeclarationRegistry,
+    canonical: String) r: Bool {
+    return nativeFunctionNeverReturns(registry, canonical) or
+        conventionTableWord(canonical, -6) == "noreturn"
+}
+
+// These are genuine compiler builtins only after declaration and local
+// function-value resolution have failed. Unknown callees remain returning.
+fun unresolvedBuiltinNeverReturns(registry: SemanticDeclarationRegistry,
+    moduleName: String, name: String) r: Bool {
+    if name != "abort" and name != "panic" { return false }
+    return registry.lookupIndex(moduleName, name) == -1 and
+        registry.lookupCallableIndex(moduleName, name) == -1
+}
+
 fun conventionForParameter(canonical: String, index: Int, declared: String)
     r: String {
 
