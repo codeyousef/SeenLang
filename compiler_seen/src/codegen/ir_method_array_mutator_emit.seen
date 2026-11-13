@@ -4,7 +4,8 @@ import str.string.{StringBuilder}
 import codegen.source_coverage_state.{boundsSiteChecksEnabled, emitBoundsSiteArrayGuard, emitBoundsSiteFailBranch}
 import codegen.ir_optimization.{getNextRegFn, getNextBlockFn}
 import codegen.ir_array_scalar_emit.{emitArrayBooleanPushImpl, emitArrayTypedPopImpl, emitArrayTypedRemoveImpl, emitArrayTypedInsertImpl}
-import codegen.ir_drop_glue.{dropClassStorageIndexOfBase}
+import codegen.ir_autofree_state.{dropUsesMemberwiseCopyState, dropTakeValueReferenceState, dropEmitValueReferenceState, dropEnsureGlueState}
+import codegen.ir_drop_glue.{dropClassStorageIndexOfBase, dropTypeKind}
 import codegen.ir_codegen_global_state.{getGlobalStructLayoutsImpl, getBoundedActiveVarCountWithGlobalStateImpl}
 import codegen.ir_member_access.{extractLastMemberFieldSegmentImpl}
 import codegen.ir_member_access_driver.{tryGenerateChainedReceiverMemberAccessState, tryGenerateImplicitThisFieldVariableState, tryGenerateImplicitThisReceiverMemberAccessState, tryGenerateModuleConstReceiverMemberAccessState, tryGenerateVariableReceiverMemberAccessState}
@@ -104,6 +105,12 @@ fun emitArrayPushMutationImpl(output: StringBuilder, regBox: Array<Int>,
 
     if arrayPtrReg == "" {
         return ""
+    }
+
+    if dropUsesMemberwiseCopyState(pushElemType) and
+        not dropTakeValueReferenceState(output, pushElemType, argReg,
+            argIsStructLiteral and isDataTypeState(pushElemType)) {
+        abort("error[E_VALUE_REFERENCE_TRACKING]: cannot acquire Array element copy")
     }
 
     if pushElemType == "String" {
@@ -680,6 +687,50 @@ fun emitPreparedArrayRelocationMutatorMethodStateImpl(output: StringBuilder,
             return reifyErasedWordImpl(output, regBox, resultType, removed)
         }
         return removed
+    }
+    if dropUsesMemberwiseCopyState(elementType) and
+        not dropTakeValueReferenceState(output, elementType, value,
+            valueIsLiteral and isDataTypeState(elementType)) {
+        abort("error[E_VALUE_REFERENCE_TRACKING]: cannot acquire relocated Array element copy")
+    }
+    if methodName == "set" {
+        if elementType == "String" {
+            output.append("  call void @seen_arr_set_str(ptr " + array +
+                ", i64 " + index + ", %SeenString " + value + ")\n")
+            return "0"
+        }
+        var stored = value
+        if valueIsLiteral and isDataTypeState(valueType) {
+            stored = loadOwnedLiteralValueImpl(output, regBox,
+                mapTypeState(valueType), value, getDataTypeSizeState(valueType))
+        }
+        stored = coerceValueForLlvmTargetImpl(output, regBox,
+            storageType, valueType, mapTypeState(valueType), stored)
+        let destination = getNextRegFn(regBox)
+        output.append("  " + destination + " = call ptr @seen_arr_get_element_ptr(ptr " +
+            array + ", i64 " + index + ")\n")
+        if dropUsesMemberwiseCopyState(elementType) {
+            var oldValue = destination
+            var inlineAddress = true
+            if not isDataTypeState(elementType) {
+                oldValue = getNextRegFn(regBox)
+                output.append("  " + oldValue + " = load i64, ptr " + destination + "\n")
+                inlineAddress = false
+            }
+            if not dropEmitValueReferenceState(output, elementType, oldValue,
+                false, inlineAddress) {
+                abort("error[E_VALUE_REFERENCE_TRACKING]: cannot release replaced Array element")
+            }
+        } else {
+            if dropTypeKind(elementType) != 0 {
+                dropEnsureGlueState(elementType)
+                let oldWord = getNextRegFn(regBox)
+                output.append("  " + oldWord + " = load i64, ptr " + destination + "\n")
+                output.append("  call void @\"" + elementType + ".__drop\"(i64 " + oldWord + ")\n")
+            }
+        }
+        output.append("  store " + storageType + " " + stored + ", ptr " + destination + "\n")
+        return "0"
     }
     if elementType == "String" {
         output.append("  call void @seen_arr_insert_str(ptr " + array +

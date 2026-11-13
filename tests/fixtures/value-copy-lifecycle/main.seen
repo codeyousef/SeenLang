@@ -1,0 +1,130 @@
+// OUTPUT: PASS: Value copies retain members across every ownership boundary
+import core.option.{ownershipTake, ownershipReplace, ownershipSwap}
+
+class ValueLabel(let text: String)
+data struct TextValue(label: ValueLabel, text: String, serial: Int)
+class ValueHolder(var value: ValueLabel)
+extern "C" fun seen_memory_used_bytes() r: Int64
+var receiverEvaluations: Int = 0
+var indexEvaluations: Int = 0
+
+fun lifecycleBytes() r: Int64 {
+    unsafe { return seen_memory_used_bytes() }
+}
+fun makeLabel(number: Int) r: ValueLabel {
+    return ValueLabel{text: number.toString()}
+}
+fun makeText(number: Int) r: TextValue {
+    return TextValue{label: makeLabel(number), text: number.toString(), serial: number}
+}
+fun deferredValue(number: Int) r: TextValue {
+    var original = makeText(number)
+    defer { original = makeText(number + 1) }
+    return original
+}
+fun readLabel(holder: ValueHolder) r: ValueLabel { return holder.value }
+fun writeReference(ref slot: TextValue, replacement: TextValue) r: Void {
+    slot = replacement
+    slot = slot
+}
+fun countedReceiver(holder: ValueHolder) r: ValueHolder {
+    receiverEvaluations = receiverEvaluations + 1
+    return holder
+}
+fun countedIndex() r: Int {
+    indexEvaluations = indexEvaluations + 1
+    return 0
+}
+fun expectText(value: TextValue, expected: Int) r: Void {
+    if value.serial != expected or value.text != expected.toString() or
+        value.label.text != expected.toString() {
+        abort("Value copy lost an inline or shared member")
+    }
+}
+fun exerciseValueBoundaries() r: Void {
+    var source = deferredValue(101)
+    var retainedCopy = source
+    source = makeText(202)
+    expectText(retainedCopy, 101)
+    retainedCopy = retainedCopy
+    expectText(retainedCopy, 101)
+    writeReference(source, retainedCopy)
+    expectText(source, 101)
+
+    let holder = ValueHolder{value: retainedCopy.label}
+    let fieldCopy = holder.value
+    let borrowedReturnCopy = readLabel(holder)
+    countedReceiver(holder).value = makeLabel(303)
+    if receiverEvaluations != 1 or fieldCopy.text != "101" or
+        borrowedReturnCopy.text != "101" or holder.value.text != "303" {
+        abort("field copies, borrowed returns, or receiver evaluation")
+    }
+    let labels = Array<ValueLabel>()
+    labels.push(fieldCopy)
+    let indexCopy = labels[0]
+    labels[countedIndex()] = makeLabel(404)
+    if indexEvaluations != 1 or indexCopy.text != "101" or labels[0].text != "404" {
+        abort("index copy or index evaluation")
+    }
+    labels.insert(0, fieldCopy)
+    labels.set(0, labels[0])
+    if labels[0].text != "101" or labels[1].text != "404" {
+        abort("class Array insertion or self replacement lost a count")
+    }
+    labels.clear()
+    if indexCopy.text != "101" { abort("array clear released a retained class") }
+    let values = Array<TextValue>()
+    values.push(retainedCopy)
+    let arrayValueCopy = values[0]
+    values[0] = makeText(505)
+    values.insert(0, arrayValueCopy)
+    values.set(0, values[0])
+    expectText(values[0], 101)
+    values.clear()
+    expectText(arrayValueCopy, 101)
+
+    let previous = ownershipReplace(source, makeText(606))
+    expectText(previous, 101)
+    expectText(source, 606)
+    ownershipSwap(source, retainedCopy)
+    expectText(source, 101)
+    expectText(retainedCopy, 606)
+    var optional: ValueLabel? = Some(fieldCopy)
+    let taken = ownershipTake(optional)
+    if optional != null or taken == null { abort("take must clear exactly one optional slot") }
+    if taken != null {
+        if taken.text != "101" { abort("take changed the selected Value") }
+    }
+    let dataSome: TextValue? = Some(arrayValueCopy)
+    let dataNone: TextValue? = null
+    if dataSome == null or dataNone != null { abort("Some/None tags") }
+    if dataSome != null { expectText(dataSome, 101) }
+
+    let success: Result<TextValue, ValueLabel> = Ok(arrayValueCopy)
+    let successValue = success.intoOk()
+    expectText(successValue, 101)
+    let failure: Result<TextValue, ValueLabel> = Err(fieldCopy)
+    let failureValue = failure.intoErr()
+    if failureValue.text != "101" { abort("Err transfer changed shared member") }
+    let automaticSuccess: Result<TextValue, ValueLabel> = Ok(arrayValueCopy)
+    let automaticFailure: Result<TextValue, ValueLabel> = Err(fieldCopy)
+    if not automaticSuccess.isOkay() or not automaticFailure.isErr() {
+        abort("automatic Result teardown control tags")
+    }
+    let nested: Result<Result<TextValue, ValueLabel>, String> =
+        Ok(Ok(arrayValueCopy))
+    if not nested.isOkay() { abort("nested Result control tag") }
+}
+fun main() r: Int {
+    let baseline = lifecycleBytes()
+    var iteration = 0
+    while iteration < 20 {
+        receiverEvaluations = 0
+        indexEvaluations = 0
+        exerciseValueBoundaries()
+        if lifecycleBytes() != baseline { abort("Value ownership boundary leaked a reference or header") }
+        iteration = iteration + 1
+    }
+    println("PASS: Value copies retain members across every ownership boundary")
+    return 0
+}

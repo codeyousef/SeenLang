@@ -58,7 +58,6 @@ run_compiler check "$source" > "$TMP_DIR/pop-layout-check.log" 2>&1
 for profile in fast release undefined address; do
     compile_case "$profile" pop-layout "$source"
 done
-echo 'PASS: deferred return snapshots and propagated owners'
 
 source="$ROOT_DIR/tests/fixtures/inline-storage-alignment/main.seen"
 run_compiler check "$source" > "$TMP_DIR/inline-alignment-check.log" 2>&1
@@ -73,3 +72,10 @@ for profile in fast release undefined address; do
         exit 1
     }
 done
+
+source="$ROOT_DIR/tests/fixtures/array-partial-construction/main.seen"
+run_compiler check "$source" > "$TMP_DIR/array-partial-check.log" 2>&1
+for profile in fast release undefined address; do
+    compile_case "$profile" array-partial "$source"
+done
+echo 'PASS: deferred return snapshots, propagated owners, and inline storage'

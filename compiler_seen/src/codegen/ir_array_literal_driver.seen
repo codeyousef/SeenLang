@@ -7,6 +7,8 @@ import codegen.ir_codegen_global_state.{getPendingArrayLiteralTypeWithGlobalStat
 import codegen.ir_codegen_type_state.{getDataTypeSizeState, isClassTypeState, isDataTypeState, mapTypeState}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_optimization.{getNextRegFn}
+import codegen.ir_autofree_state.{dropUsesMemberwiseCopyState, dropTakeValueReferenceState, dropEnsureGlueState, dropMoveOutOfExprCtxState}
+import codegen.ir_drop_glue.{dropGlueActive, dropRegisterOwnedHandleTemp, dropClaimOwnedHandleTemp}
 import codegen.ir_value_coercion.{emitTypedArrayAllocationImpl, emitLlvmTypeAlignmentImpl, releaseTypedLiteralStorageImpl}
 import codegen.ir_array_scalar_emit.{emitArrayBooleanPushImpl, arrayScalarStorageTypeImpl}
 import codegen.ir_string_collect.{extractArrayLiteralElementTypeImpl}
@@ -42,6 +44,11 @@ fun emitArrayLiteralAllocationState(output: StringBuilder,
 fun emitArrayLiteralElementPushState(output: StringBuilder, arrReg: String,
     argReg: String, argType: String, argIsStructLiteral: Bool) r: Void {
 
+    if dropUsesMemberwiseCopyState(argType) and
+        not dropTakeValueReferenceState(output, argType, argReg,
+            argIsStructLiteral and isDataTypeState(argType)) {
+        abort("error[E_VALUE_REFERENCE_TRACKING]: cannot acquire Array literal element")
+    }
     if argType == "Bool" {
         emitArrayBooleanPushImpl(output, getFeatureRegBoxImpl(), arrReg, argReg)
         return
@@ -59,6 +66,8 @@ fun emitArrayLiteralElementPushState(output: StringBuilder, arrReg: String,
     let scalarType = arrayScalarStorageTypeImpl(argType)
     if isFixedWidthScalarTypeImpl(scalarType) {
         let llvmElemType = getFixedWidthScalarLlvmTypeImpl(scalarType)
+        let stack = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + stack + " = call ptr @llvm.stacksave()\n")
         let tmpScalarReg = getNextRegFn(getFeatureRegBoxImpl())
         output.append("  " + tmpScalarReg + " = alloca " + llvmElemType +
             "\n")
@@ -68,6 +77,7 @@ fun emitArrayLiteralElementPushState(output: StringBuilder, arrReg: String,
         output.append("  " + scalarPushReg +
             " = call i64 @Array_push(ptr " + arrReg + ", ptr " +
             tmpScalarReg + ")\n")
+        output.append("  call void @llvm.stackrestore(ptr " + stack + ")\n")
         return
     }
     if argType == "Array" or argType.startsWith("Array<") or
@@ -82,6 +92,8 @@ fun emitArrayLiteralElementPushState(output: StringBuilder, arrReg: String,
         return
     }
 
+    let stack = getNextRegFn(getFeatureRegBoxImpl())
+    output.append("  " + stack + " = call ptr @llvm.stacksave()\n")
     var ptrArgReg = argReg
     if ptrArgReg == "0" {
         ptrArgReg = "null"
@@ -114,6 +126,7 @@ fun emitArrayLiteralElementPushState(output: StringBuilder, arrReg: String,
         output.append("  " + pushReg + " = call i64 @Array_push(ptr " + arrReg +
             ", ptr " + ptrArgReg + ")\n")
     }
+    output.append("  call void @llvm.stackrestore(ptr " + stack + ")\n")
 }
 
 fun resolveArrayLiteralElementSeenTypeState(ctx: CodegenLoweringContext,
@@ -161,24 +174,44 @@ fun generateArrayLiteralElementValueState(ctx: CodegenLoweringContext,
 }
 
 fun generateArrayLiteralState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode) r: String {
+    output: StringBuilder, expr: ParserExpressionNode, varNames: Array<String>) r: String {
 
     let savedPendingType = getPendingArrayLiteralTypeWithGlobalStateImpl()
     let elementType = resolveArrayLiteralElementTypeState(ctx, expr)
     let arrReg = emitArrayLiteralAllocationState(output, elementType)
+    var pendingOwner: String = ""
+    let ownerType = "Array<" + elementType + ">"
+    if dropGlueActive() and expr.arguments.length() > 0 {
+        dropEnsureGlueState(ownerType)
+        pendingOwner = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + pendingOwner + " = ptrtoint ptr " + arrReg + " to i64\n")
+        if not dropRegisterOwnedHandleTemp(output, pendingOwner, ownerType) {
+            abort("error[E_VALUE_REFERENCE_TRACKING]: cannot park partial Array literal")
+        }
+    }
 
     var elemIdx = 0
     while elemIdx < expr.arguments.length() {
         let elemExpr = expr.arguments[elemIdx]
         let argReg = generateArrayLiteralElementValueState(ctx, elemExpr,
             elementType)
+        if isLoweringBlockTerminated(ctx) {
+            setPendingArrayLiteralTypeWithGlobalStateImpl(savedPendingType)
+            return arrReg
+        }
         let argType = resolveArrayLiteralElementSeenTypeState(ctx, elemExpr,
             elementType)
         emitArrayLiteralElementPushState(output, arrReg, argReg, argType,
             elemExpr.kind == "StructLiteral")
+        // The initialized prefix owns each consumed element immediately;
+        // later element propagation must not drop its previous owner too.
+        dropMoveOutOfExprCtxState(ctx, output, elemExpr, varNames)
         elemIdx = elemIdx + 1
     }
 
+    if pendingOwner != "" and not dropClaimOwnedHandleTemp(output, pendingOwner, ownerType) {
+        abort("error[E_VALUE_REFERENCE_TRACKING]: cannot transfer completed Array literal")
+    }
     setPendingArrayLiteralTypeWithGlobalStateImpl(savedPendingType)
     return arrReg
 }

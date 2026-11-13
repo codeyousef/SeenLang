@@ -1,0 +1,48 @@
+// OUTPUT: PASS: partial Array construction and replacement release each owner once
+class PartialArrayOwner(var text: String)
+extern "C" fun seen_memory_used_bytes() r: Int64
+fun partialArrayBytes() r: Int64 {
+    unsafe { return seen_memory_used_bytes() }
+}
+fun partialOwner(value: Int) r: PartialArrayOwner {
+    return PartialArrayOwner{text: value.toString()}
+}
+fun nextPartialOwner(fail: Bool) r: Result<PartialArrayOwner, Int> {
+    if fail { return Err(7) }
+    return Ok(partialOwner(22))
+}
+fun partialArray(fail: Bool) r: Result<Int, Int> {
+    let first = partialOwner(11)
+    let entries = [first, nextPartialOwner(fail)?]
+    if entries[0].text != "11" or entries[1].text != "22" {
+        abort("partial Array success changed initialized owners")
+    }
+    return Ok(entries.length())
+}
+fun replaceArrayOwner() r: Void {
+    let owners = Array<PartialArrayOwner>()
+    owners.push(partialOwner(33))
+    owners.set(0, partialOwner(44))
+    if owners[0].text != "44" { abort("Array.set did not replace the owner") }
+    let bytes = Array<UInt8>()
+    bytes.push(255 as UInt8)
+    bytes.set(0, 17 as UInt8)
+    if bytes[0] != (17 as UInt8) { abort("Array.set lost narrow element layout") }
+}
+fun main() r: Int {
+    let baseline = partialArrayBytes()
+    var iteration = 0
+    while iteration < 50 {
+        let success = partialArray(false)
+        if success.intoOk() != 2 { abort("partial Array success result") }
+        let failure = partialArray(true)
+        if failure.intoErr() != 7 { abort("partial Array failure result") }
+        replaceArrayOwner()
+        if partialArrayBytes() != baseline {
+            abort("partial Array or replaced element retained a stale owner")
+        }
+        iteration = iteration + 1
+    }
+    println("PASS: partial Array construction and replacement release each owner once")
+    return 0
+}

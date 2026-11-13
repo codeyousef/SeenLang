@@ -10,7 +10,7 @@ import codegen.ir_drop_glue.{dropBindRegistry, dropBindValueLayouts,
     dropValueRegisterHandleTemp, dropValueClaimHandleTemp,
     dropStringNewestTempSince, emitDropStringReleaseTempsFrom,
     dropStringTempMark, dropValueGroupTempsSince, dropValueAliasGroupTemp,
-    dropValueClaimGroupTemp, dropSetCurrentResultBorrowed, dropCurrentResultBorrowed, dropEnterNestedFunction, dropLeaveNestedFunction, dropResetFunctionState, dropActiveImmutableValueClass, dropActiveInlineValueType, dropBindActiveValueLayouts, dropResetValueLayouts, dropInlineValueType, dropImmutableValueClass, dropValueGlobalSlotDefinitionsFor, dropSlotLlvmType, emitDropZeroSlot, emitDropLoadSlot, dropAppendResultGlue, emitDropGlueDefinition, dropBindGenericParameters}
+    dropValueClaimGroupTemp, dropSetCurrentResultBorrowed, dropCurrentResultBorrowed, dropEnterNestedFunction, dropLeaveNestedFunction, dropResetFunctionState, dropActiveImmutableValueClass, dropActiveInlineValueType, dropBindActiveValueLayouts, dropResetValueLayouts, dropInlineValueType, dropImmutableValueClass, dropValueGlobalSlotDefinitionsFor, dropSlotLlvmType, emitDropZeroSlot, emitDropLoadSlot, dropAppendResultGlue, emitDropGlueDefinition, dropBindGenericParameters, dropRegisterOwnedHandleTemp, dropClaimOwnedHandleTemp}
 
 fun expectValueFields(condition: Bool, message: String) r: Void {
     if not condition { abort(message) }
@@ -188,6 +188,44 @@ fun main() r: Int {
         "regional Value payload must register member cleanup")
     expectValueFields(not allocationIr.contains("@seen_pool_alloc"),
         "Value allocation must not bypass the reference-count header")
+    dropBindActiveValueLayouts("Leaf|Nested", "Child|Envelope")
+    let classGlobal = dropValueGlobalSlotDefinitionsFor("@drop_class_global", "Child")
+    expectValueFields(classGlobal.contains("%value = load i64, ptr %p"),
+        "class global callback must load the current handle from its slot")
+    expectValueFields(classGlobal.contains("store i64 0, ptr %p"),
+        "class global callback must clear its own slot")
+    expectValueFields(classGlobal.contains("Child.__value_release"),
+        "class global callback must release through the RC payload path")
+    let inlineGlobal = dropValueGlobalSlotDefinitionsFor("@drop_inline_global", "Nested")
+    expectValueFields(inlineGlobal.contains(
+        "@\"Nested.__value_fields_release\"(i64 %slot)"),
+        "inline global callback must release members at the slot address")
+    expectValueFields(inlineGlobal.contains("store %Nested zeroinitializer, ptr %p"),
+        "inline global callback must clear the complete aggregate")
+    expectValueFields(not inlineGlobal.contains("load i64"),
+        "inline global storage must never be mistaken for an owning word")
+    expectValueFields(dropValueGlobalSlotDefinitionsFor(
+        "@drop_class_global", "Child") == "",
+        "global slot callback must be emitted once per module")
+    let partialOwnerOutput = StringBuilder.new()
+    let partialMark = dropStringTempMark()
+    expectValueFields(dropRegisterOwnedHandleTemp(partialOwnerOutput,
+        "%partialArray", "Array<Int>"),
+        "partial initialized Array must occupy one fixed function cleanup slot")
+    emitDropStringReleaseTempsFrom(partialOwnerOutput, registers, partialMark)
+    let partialOwnerCode = partialOwnerOutput.toString()
+    expectValueFields(partialOwnerCode.contains("Array<Int>.__drop") and
+        not partialOwnerCode.contains("Array<Int>.__value_release"),
+        "partial Array cleanup must use ordinary recursive ownership rather than RC class release")
+    expectValueFields(dropClaimOwnedHandleTemp(partialOwnerOutput,
+        "%partialArray", "Array<Int>"),
+        "completed construction must transfer its exact pending allocation")
+    expectValueFields(not dropClaimOwnedHandleTemp(partialOwnerOutput,
+        "%partialArray", "Array<Int>"),
+        "completed construction may claim its pending allocation only once")
+    dropBindActiveValueLayouts("", "")
+    expectValueFields(not dropActiveImmutableValueClass("Child"),
+        "active layout registration must reset rather than append stale types")
     dropSetCurrentResultBorrowed(true)
     dropEnterNestedFunction()
     expectValueFields(not dropCurrentResultBorrowed(),
