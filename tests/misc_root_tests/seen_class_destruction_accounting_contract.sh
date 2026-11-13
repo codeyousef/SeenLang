@@ -62,8 +62,13 @@ compile_and_run release
 RELEASE_IR="$WORK_DIR/release.ll"
 find "$WORK_DIR/ir-release" -maxdepth 1 -type f -name '*.ll' -print0 |
     sort -z | xargs -0 cat >"$RELEASE_IR"
-grep -Eq 'call ptr @seen_checked_malloc\(i64 88\)' "$RELEASE_IR"
-grep -Eq 'call void @seen_pool_free\(ptr %[^,]+, i64 88\)' "$RELEASE_IR"
+# Class allocation now carries LLVM-derived size AND alignment. The native
+# fixture checks the independent eleven-Int (=88 byte) accounting contract;
+# require both directions to retain the aligned storage ABI in this function.
+ORDINARY_IR="$WORK_DIR/ordinary-class.ll"
+sed -n '/^define .*@exerciseOrdinaryClass(/,/^}/p' "$RELEASE_IR" >"$ORDINARY_IR"
+grep -Eq 'call ptr @seen_inline_storage_alloc\(i64 %[^,]+, i64 %[^)]+\)' "$ORDINARY_IR"
+grep -Eq 'call void @seen_inline_storage_free\(ptr %[^,]+, i64 %[^,]+, i64 %[^)]+\)' "$ORDINARY_IR"
 if grep -Eq 'call void @free\(ptr %[^)]+\)' "$RELEASE_IR"; then
     echo "FAIL: compiler-generated class destruction still calls libc free" >&2
     exit 1
