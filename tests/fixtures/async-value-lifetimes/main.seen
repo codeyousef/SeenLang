@@ -7,6 +7,16 @@ class Resource {
     fun drop() r: Void { drops = drops + 1 }
 }
 class ImmutableText { let text: String }
+var completedConstructors: Int = 0
+class AsyncConstructed {
+    var text: String
+    @async
+    fun new(seed: Int) r: AsyncConstructed {
+        this.text = "constructed-" + seed.toString()
+        async_yield()
+    }
+    fun drop() r: Void { completedConstructors = completedConstructors + 1 }
+}
 class AsyncWorker {
     let prefix: String
     @async
@@ -70,6 +80,14 @@ fun round(seed: Int) r: Void {
     if methodText != "method-" + seed.toString() or await AsyncWorker.sum(seed) != seed + 7 {
         abort("async methods must return and consume actual typed frames")
     }
+    let beforeConstructed = completedConstructors
+    if true { let partial = AsyncConstructed.new(seed) }
+    if completedConstructors != beforeConstructed { abort("partial constructor rollback must not run a user destructor") }
+    if true {
+        let constructed = await AsyncConstructed.new(seed)
+        if constructed.text != "constructed-" + seed.toString() { abort("implicit async constructor result was not transferred into its promise") }
+    }
+    if completedConstructors != beforeConstructed + 1 { abort("completed constructor owner must finalize once") }
     let before = drops
     let deferred = defers
     let task = textTask(seed)

@@ -32,7 +32,7 @@ import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
 import codegen.ir_codegen_metrics_state.{cseClear}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl}
 import codegen.ir_string_collect.{extractStructFieldTypesImpl}
-import codegen.ir_drop_glue.{dropGlueActive, dropClassStorageIndexOfBase, dropSetCurrentResultBorrowed, dropCurrentResultBorrowed, dropValueLayoutsActive, dropActiveImmutableValueClass, dropBindValueLayouts, dropBindActiveValueLayouts, dropBindOwnedInlineLayouts, dropOwnedInlineType, dropRegisterOwnedHandleTemp, dropValueAliasGroupTemp, dropValueFieldsDefinitionsFor, dropValueFieldsSymbol, dropValueClassReleaseDefinitionsFor, dropValueGlobalSlotDefinitionsFor, dropSplitList, dropValueRegisterHandleTemp, dropValueClaimHandleTemp, dropValueGroupTempsSince, dropValueHasGroupTemp, dropValueClaimGroupTemp, dropCanonicalType, dropInsideUnsafe, dropInDestructor, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropGlueWasEmitted, dropGlueMarkEmitted, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
+import codegen.ir_drop_glue.{dropGlueActive, dropConstructionCleanupDefinitionsFor, dropConstructionCleanupCallback, dropConstructionTempPending, dropAnyConstructionTempPending, dropClaimConstructionTemp, dropRegisterCleanupTemp, dropClassStorageIndexOfBase, dropSetCurrentResultBorrowed, dropCurrentResultBorrowed, dropValueLayoutsActive, dropActiveImmutableValueClass, dropBindValueLayouts, dropBindActiveValueLayouts, dropBindOwnedInlineLayouts, dropOwnedInlineType, dropRegisterOwnedHandleTemp, dropValueAliasGroupTemp, dropValueFieldsDefinitionsFor, dropValueFieldsSymbol, dropValueClassReleaseDefinitionsFor, dropValueGlobalSlotDefinitionsFor, dropSplitList, dropValueRegisterHandleTemp, dropValueClaimHandleTemp, dropValueGroupTempsSince, dropValueHasGroupTemp, dropValueClaimGroupTemp, dropCanonicalType, dropInsideUnsafe, dropInDestructor, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropGlueWasEmitted, dropGlueMarkEmitted, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
 
 var g_dropExcludedCache: String = ""
 var g_dropExcludedCacheStamp: Int = -1
@@ -463,6 +463,43 @@ fun dropKindOfTypeState(typeName: String) r: Int {
     return dropTypeKind(typeName)
 }
 
+// The fixed cleanup ledger lives in the coroutine frame across suspension.
+// Only successful return of this completes the object and enables userdrop.
+fun dropBeginConstructorState(output: StringBuilder, typeName: String,
+    slot: String) r: Void {
+    if not dropGlueActive() { return }
+    dropBindCurrentModuleState()
+    dropStringEnsureHelpersState()
+    dropGlueSyncModule(getStringConstantPrefixWithGlobalStateImpl(),
+        getFeatureGeneratedDefinitionsLengthImpl())
+    let definitions = dropConstructionCleanupDefinitionsFor(typeName)
+    if definitions != "" {
+        appendFeatureGeneratedDefinitionImpl(definitions)
+        dropGlueNoteDefinitionsLength(getFeatureGeneratedDefinitionsLengthImpl())
+    }
+    dropEnsureGlueState(typeName)
+    let pointer = getNextRegFn(getFeatureRegBoxImpl())
+    let word = getNextRegFn(getFeatureRegBoxImpl())
+    output.append("  " + pointer + " = load ptr, ptr " + slot + "\n")
+    output.append("  " + word + " = ptrtoint ptr " + pointer + " to i64\n")
+    if not dropRegisterCleanupTemp(output, word, dropConstructionCleanupCallback(typeName)) {
+        abort("error[E_VALUE_REFERENCE_TRACKING]: cannot track incomplete constructor storage")
+    }
+}
+fun dropCompleteConstructorReturnState(ctx: CodegenLoweringContext, output: StringBuilder,
+    expr: ParserExpressionNode, varNames: Array<String>, varRegs: Array<String>) r: Void {
+    if expr.kind != "Variable" and expr.kind != "VarExpr" { return }
+    if dropExprVariableName(expr) != "this" { return }
+    let index = findActiveVariableIndexWithGlobalStateImpl(varNames, "this")
+    if index < 0 or index >= varRegs.length() { return }
+    let typeName = inferLoweredExpressionType(ctx, expr)
+    if not dropClaimConstructionTemp(output, typeName) { return }
+    dropEnsureGlueState(typeName)
+    if dropFindOwner("this", index) < 0 {
+        dropRegisterOwner("this", varRegs[index], typeName, index)
+    }
+}
+
 // Make sure the module being lowered defines the glue of this type.
 fun dropEnsureGlueState(typeName: String) r: Void {
     if not dropGlueActive() { return }
@@ -592,7 +629,7 @@ fun dropExprIsOwnerFieldPathState(expr: ParserExpressionNode,
     // `this` is a root inside a class's own drop() (the value being
     // destroyed) and in a method that consumes its receiver (registered as
     // an owner below).
-    if root == "this" and dropInDestructor() { return true }
+    if root == "this" and (dropInDestructor() or dropAnyConstructionTempPending()) { return true }
     let idx = findActiveVariableIndexWithGlobalStateImpl(varNames, root)
     return dropFindOwner(root, idx) >= 0
 }
@@ -1092,6 +1129,7 @@ fun dropRegisterOwnedReceiverState(implFuncName: String,
     if idx < 0 or idx >= varRegs.length() or idx >= varTypes.length() {
         return
     }
+    if dropConstructionTempPending(varTypes[idx]) { return }
     let kind = dropKindOfTypeState(varTypes[idx])
     if kind == 0 or kind == 2 { return }
     if not varRegs[idx].startsWith("%") { return }

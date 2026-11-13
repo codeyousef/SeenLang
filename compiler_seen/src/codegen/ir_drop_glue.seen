@@ -1460,7 +1460,7 @@ fun dropValueGlobalSlotDefinitionsFor(symbol: String, typeName: String)
 // so chains of any length use constant stack (D4).
 fun dropAppendObjectGlue(output: StringBuilder, typeName: String,
     classIdx: Int, fieldTypes: Array<String>, userDropSymbol: String,
-    pending: Array<String>) r: Void {
+    pending: Array<String>, definitionName: String = "", allowChain: Bool = true) r: Void {
 
     let layout = g_dropStructLayouts[classIdx]
     let layoutFields = extractStructFieldTypesImpl(layout)
@@ -1468,7 +1468,7 @@ fun dropAppendObjectGlue(output: StringBuilder, typeName: String,
     if classSize < 8 { classSize = 8 }
     var chainField = -1
     var chainIsOption = false
-    if layoutFields.length() == fieldTypes.length() {
+    if allowChain and layoutFields.length() == fieldTypes.length() {
         var c = 0
         while c < fieldTypes.length() and chainField < 0 {
             let candidate = dropCanonicalType(fieldTypes[c])
@@ -1482,7 +1482,9 @@ fun dropAppendObjectGlue(output: StringBuilder, typeName: String,
             c = c + 1
         }
     }
-    output.append("define linkonce_odr " + dropRegionalDefinitionMarker(typeName) +
+    var emittedName = typeName
+    if definitionName != "" { emittedName = definitionName }
+    output.append("define linkonce_odr " + dropRegionalDefinitionMarker(emittedName) +
         " nounwind {\nentry:\n  br label %loop\nloop:\n")
     if chainField >= 0 and chainIsOption {
         output.append("  %cur = phi i64 [ %h, %entry ], [ 0, %nonext ], " +
@@ -1824,6 +1826,85 @@ fun dropAppendRuntimeCollectionGlue(output: StringBuilder, typeName: String,
         }
     }
     output.append("  br label %done\ndone:\n  ret void\n}\n\n")
+}
+
+// A zero-initialized constructor object may own initialized fields before
+// its invariants hold. Rollback drops those fields and storage, never userdrop.
+fun dropConstructionCleanupName(typeName: String) r: String {
+    return dropCanonicalType(typeName) + ".__construction"
+}
+fun dropConstructionCleanupDefinitionsFor(typeName: String) r: String {
+    let name = dropConstructionCleanupName(typeName)
+    if dropGlueWasEmitted(name) { return "" }
+    if dropActiveImmutableValueClass(typeName) {
+        // Value classes have no user destructor; their ordinary release is
+        // already field-only and preserves the reference-count storage ABI.
+        let output = StringBuilder.new()
+        output.append(dropGlueDefinitionsFor(typeName))
+        output.append("define linkonce_odr " + dropGlueDefinitionMarker(name) +
+            " nounwind {\nentry:\n  call void @\"" + dropCanonicalType(typeName) +
+            ".__drop\"(i64 %h)\n  ret void\n}\n\n")
+        dropGlueMarkEmitted(name)
+        return output.toString()
+    }
+    let classIndex = dropClassStorageIndexOfBase(dropGenericBase(typeName))
+    if classIndex < 0 { abort("error[E_CONSTRUCTION_LAYOUT]: cannot resolve constructor rollback layout") }
+    let params = dropGenericParameterList(dropGenericBase(typeName))
+    let arguments = dropGenericArguments(typeName)
+    let raw = dropSplitList(g_dropStructFieldTypes[classIndex], "|")
+    let fields = Array<String>()
+    var index = 0
+    while index < raw.length() {
+        fields.push(dropCanonicalType(dropSubstituteType(raw[index], params, arguments)))
+        index = index + 1
+    }
+    let output = StringBuilder.new()
+    let pending = Array<String>()
+    dropAppendRegionalWrapper(output, name)
+    dropAppendObjectGlue(output, typeName, classIndex, fields, "", pending, name, false)
+    dropGlueMarkEmitted(name)
+    index = 0
+    while index < pending.length() {
+        emitDropGlueDefinition(output, pending[index])
+        index = index + 1
+    }
+    return output.toString()
+}
+fun dropConstructionCleanupCallback(typeName: String) r: String {
+    return dropConstructionCleanupName(typeName) + ".__drop"
+}
+fun dropAnyConstructionTempPending() r: Bool {
+    var index = g_strTempDepth - 1
+    while index >= g_strTempFloor {
+        if g_strTempRegs[index] != "" and
+            g_strTempTypes[index].startsWith("@cleanup:") and
+            g_strTempTypes[index].endsWith(".__construction.__drop") { return true }
+        index = index - 1
+    }
+    return false
+}
+fun dropConstructionTempPending(typeName: String) r: Bool {
+    let tag = "@cleanup:" + dropConstructionCleanupCallback(typeName)
+    var index = g_strTempDepth - 1
+    while index >= g_strTempFloor {
+        if g_strTempRegs[index] != "" and g_strTempTypes[index] == tag { return true }
+        index = index - 1
+    }
+    return false
+}
+fun dropClaimConstructionTemp(output: StringBuilder, typeName: String) r: Bool {
+    let tag = "@cleanup:" + dropConstructionCleanupCallback(typeName)
+    var index = g_strTempDepth - 1
+    while index >= g_strTempFloor {
+        if g_strTempRegs[index] != "" and g_strTempTypes[index] == tag {
+            output.append("  store %SeenString zeroinitializer, ptr " +
+                dropStringSlotName(index - g_strTempFloor) + "\n")
+            g_strTempRegs[index] = ""
+            return true
+        }
+        index = index - 1
+    }
+    return false
 }
 
 // Emit the glue definition for one owned type and for every type its glue

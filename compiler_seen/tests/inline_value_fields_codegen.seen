@@ -10,7 +10,7 @@ import codegen.ir_drop_glue.{dropBindRegistry, dropBindValueLayouts,
     dropValueRegisterHandleTemp, dropValueClaimHandleTemp,
     dropStringNewestTempSince, emitDropStringReleaseTempsFrom,
     dropStringTempMark, dropValueGroupTempsSince, dropValueAliasGroupTemp,
-    dropValueClaimGroupTemp, dropSetCurrentResultBorrowed, dropCurrentResultBorrowed, dropEnterNestedFunction, dropLeaveNestedFunction, dropResetFunctionState, dropActiveImmutableValueClass, dropActiveInlineValueType, dropBindActiveValueLayouts, dropResetValueLayouts, dropInlineValueType, dropImmutableValueClass, dropValueGlobalSlotDefinitionsFor, dropSlotLlvmType, emitDropZeroSlot, emitDropLoadSlot, emitDropGlueDefinition, emitDropValue, dropBindGenericParameters, dropRegisterOwnedHandleTemp, dropClaimOwnedHandleTemp}
+    dropValueClaimGroupTemp, dropSetCurrentResultBorrowed, dropCurrentResultBorrowed, dropEnterNestedFunction, dropLeaveNestedFunction, dropResetFunctionState, dropActiveImmutableValueClass, dropActiveInlineValueType, dropBindActiveValueLayouts, dropResetValueLayouts, dropInlineValueType, dropImmutableValueClass, dropValueGlobalSlotDefinitionsFor, dropSlotLlvmType, emitDropZeroSlot, emitDropLoadSlot, emitDropGlueDefinition, emitDropValue, dropBindGenericParameters, dropRegisterOwnedHandleTemp, dropClaimOwnedHandleTemp, dropConstructionCleanupDefinitionsFor, dropConstructionCleanupCallback, dropRegisterCleanupTemp, dropConstructionTempPending, dropClaimConstructionTemp}
 
 fun expectValueFields(condition: Bool, message: String) r: Void {
     if not condition { abort(message) }
@@ -80,6 +80,25 @@ fun main() r: Int {
     dropBindRegistry(names, layouts, fieldTypes, sizes, noMethods,
         noMethods, "Leaf|Nested")
     dropBindValueLayouts("Leaf|Nested", "Child|Envelope")
+    let constructorCleanup = dropConstructionCleanupDefinitionsFor("Child")
+    expectValueFields(constructorCleanup.contains("Child.__construction.__region_drop") and
+        constructorCleanup.contains("@__seen_str_release") and
+        constructorCleanup.contains("@seen_inline_storage_free") and
+        not constructorCleanup.contains("@\"Child_drop\""),
+        "constructor rollback releases initialized fields and actual storage without a user destructor")
+    let constructorLedger = StringBuilder.new()
+    emitDropStringFunctionSlots(constructorLedger)
+    expectValueFields(dropRegisterCleanupTemp(constructorLedger, "%partialThis",
+        dropConstructionCleanupCallback("Child")) and dropConstructionTempPending("Child"),
+        "incomplete constructor allocation must stay owned across cancellation")
+    dropEnterNestedFunction()
+    expectValueFields(not dropConstructionTempPending("Child"),
+        "a nested function must not complete its enclosing constructor")
+    dropLeaveNestedFunction()
+    expectValueFields(dropClaimConstructionTemp(constructorLedger, "Child") and
+        not dropConstructionTempPending("Child"),
+        "successful constructor transfer removes its rollback owner once")
+    dropResetFunctionState()
     expectValueFields(not dropActiveImmutableValueClass("Child"),
         "preparing RC callbacks must never activate pool-class consumers")
     expectValueFields(not dropActiveInlineValueType("Nested"),

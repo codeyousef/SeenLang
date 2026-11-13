@@ -4,9 +4,9 @@ import codegen.source_coverage_state.{beginSourceCoverageFunction, endSourceCove
 import parser.real_parser.{FunctionNode}
 import str.string.{StringBuilder}
 import codegen.ir_drop_glue.{dropSetInDestructor, dropFunctionHasUnsafeBody, dropUnsafeEnter, dropUnsafeExit}
-import codegen.ir_autofree_state.{dropRegisterOwnParamsState, dropFunctionFallthroughState, dropStringEnterFunctionState, dropAsyncPromiseCleanupSymbolState}
+import codegen.ir_autofree_state.{dropRegisterOwnParamsState, dropFunctionFallthroughState, dropStringEnterFunctionState, dropAsyncPromiseCleanupSymbolState, dropVariableExprNamed, dropBeginConstructorState}
 import codegen.ir_class_method_gen.{tryEmitOptionClassMethodShimImpl, collectClassMethodParameterInfoImpl, emitClassMethodSignatureStateImpl, emitClassMethodReceiverBindingStateImpl, emitClassMethodParameterBindingsStateImpl, emitClassMethodConstructorSetupStateImpl, tryEmitClassMethodConstructorReturnStateImpl, emitClassMethodDefaultReturnStateImpl}
-import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl, setFeatureCurrentClassParentNameImpl}
+import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl, getFeatureDeferCountImpl, getFeatureDeferExprsImpl, getFeatureErrdeferCountImpl, getFeatureErrdeferExprsImpl, getFeatureErrdeferTempAllocaImpl, setFeatureCurrentClassParentNameImpl}
 import codegen.ir_codegen_global_state.{setCurrentFunctionReturnTypeWithGlobalStateImpl, setGlobalCurrentClassNameImpl, getCurrentFunctionReturnTypeWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, getPreAllocatedTypesWithGlobalStateImpl, setPreAllocatedRegsWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructSizesImpl, getGlobalStructLayoutsImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, getGlobalFuncNamesImpl, getGlobalFuncRetTypesImpl, getBlockTerminatedWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl}
 import codegen.ir_codegen_metrics_state.{cseClear, getMetricsSelfCallFuncsImpl, getMetricsSelfCallNamesImpl, getMetricsSelfCallCountImpl}
 import codegen.ir_codegen_state.{getSharedCodegenState}
@@ -16,7 +16,8 @@ import codegen.ir_function_signature_emit.{emitAsyncCoroutinePreambleImpl, emitA
 import codegen.ir_function_state.{getCurrentFunctionEmissionStateImpl, resetFunctionEmissionForFunctionImpl, resetFunctionLoweringOptionsStateImpl}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_return_type_driver.{resolveMethodReturnTypeFromListState}
-import codegen.ir_variable_gen.{storeActiveVariableBindingImpl}
+import codegen.ir_variable_gen.{storeActiveVariableBindingImpl, findActiveVariableIndexImpl}
+import codegen.ir_return_statement_driver.{generateReturnExpressionState}
 
 fun resetClassMethodGenerationStateState(ctx: CodegenLoweringContext,
     className: String, parentName: String, methods: Array<FunctionNode>,
@@ -157,6 +158,13 @@ fun generateClassMethodFromListState(ctx: CodegenLoweringContext,
         getGlobalStructFieldTypesImpl()))
 
     dropStringEnterFunctionState(output)
+    if methodName == "new" and not method.isStatic {
+        let thisIndex = findActiveVariableIndexImpl(methodVarNames,
+            getBoundedActiveVarCountWithGlobalStateImpl(methodVarNames), "this")
+        if thisIndex >= 0 {
+            dropBeginConstructorState(output, className, methodVarRegs[thisIndex])
+        }
+    }
     dropRegisterOwnParamsState(method, className + "_" + methodName,
         methodVarNames, methodVarRegs, methodVarTypes)
     beginSourceCoverageFunction(output, className + "_" + methodName, method.line, method.column)
@@ -168,6 +176,21 @@ fun generateClassMethodFromListState(ctx: CodegenLoweringContext,
     if unsafeBody { dropUnsafeExit() }
     dropSetInDestructor(false)
     endSourceCoverageFunction()
+    // A completed implicit constructor returns its allocated receiver through
+    // the same ownership, defer and promise transfer as an explicit return.
+    if methodName == "new" and not method.isStatic and
+        not getBlockTerminatedWithGlobalStateImpl() {
+        let thisIndex = findActiveVariableIndexImpl(methodVarNames,
+            getBoundedActiveVarCountWithGlobalStateImpl(methodVarNames), "this")
+        if thisIndex >= 0 {
+            let result = dropVariableExprNamed("this")
+            generateReturnExpressionState(ctx, output, result, methodVarNames,
+                methodVarRegs, stringConstants, getFeatureDeferCountImpl(),
+                getFeatureDeferExprsImpl(), getFeatureErrdeferCountImpl(),
+                getFeatureErrdeferExprsImpl(), getFeatureErrdeferTempAllocaImpl())
+            result.free()
+        }
+    }
     dropFunctionFallthroughState(output,
         getBlockTerminatedWithGlobalStateImpl())
     setBlockTerminatedWithGlobalStateImpl(
