@@ -204,8 +204,25 @@ find "$WORK_DIR" -maxdepth 2 -type f -path '*/ir-*-release/*.ll' -print0 |
     sort -z | xargs -0 cat >"$RELEASE_IR"
 grep -Fq '.__drop"(i64 %h)' "$RELEASE_IR" ||
     fail "no drop glue was emitted"
-grep -Eq 'call void @seen_pool_free\(ptr %p, i64 88\)' "$RELEASE_IR" ||
-    fail "glue does not release a large class with its accounted size"
+# Physical allocation and release now share LLVM-derived size/alignment.
+# Check the exact large-class body and its data flow, not an unrelated free.
+python3 - "$RELEASE_IR" <<'PY_IR' ||
+import re
+import sys
+text = open(sys.argv[1], encoding="utf-8").read()
+match = re.search(r'define[^\n]*@"LargeAccountedValue\.__region_drop"\(i64 %h\)[^{]*\{\n(.*?)\n\}', text, re.S)
+assert match, "large-class destruction body missing"
+body = match.group(1)
+layout = "{ " + ", ".join(["i64"] * 11) + " }"
+assert "%storage.end = getelementptr " + layout + ", ptr null, i32 1" in body
+assert "%storage.rawsize = ptrtoint ptr %storage.end to i64" in body
+assert "%storage.small = icmp ult i64 %storage.rawsize, 88" in body
+assert "%storage.size = select i1 %storage.small, i64 88, i64 %storage.rawsize" in body
+assert "%storage.ap = getelementptr { i8, " + layout + " }, ptr null, i32 0, i32 1" in body
+assert "%storage.align = ptrtoint ptr %storage.ap to i64" in body
+assert "call void @seen_inline_storage_free(ptr %p, i64 %storage.size, i64 %storage.align)" in body
+PY_IR
+    fail "large-class destruction must release its exact LLVM layout and alignment"
 if grep -Eq 'call void @free\(ptr %[^)]+\)' "$RELEASE_IR"; then
     fail "generated code still calls libc free"
 fi
