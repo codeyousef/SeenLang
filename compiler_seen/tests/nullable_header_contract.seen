@@ -1,6 +1,6 @@
 import bootstrap.frontend.{run_frontend}
 import parser.real_parser.{ParserExpressionNode}
-import typechecker.borrow_checker.{BorrowCheck, bcResolveMethod, bcResolveCall, bcDeclare, bcOwnsNullableViewHeader, bcFlagOwnedNullableHeader, bcFlagTypedReceiver, bcFlagParameter, bcDeclaredNullableHasHeader, checkBorrowsModule}
+import typechecker.borrow_checker.{BorrowCheck, bcResolveMethod, bcResolveCall, bcDeclare, bcOwnsNullableViewHeader, bcFlagOwnedNullableHeader, bcFlagTypedReceiver, bcFlagParameter, bcDeclaredNullableHasHeader, checkBorrowsModule, bcCollectNullablePayloadHolds, bcPushLoan}
 import typechecker.local_types.{LocalTypeTable, resolveLocalTypes}
 import codegen.ir_type_mapping.{normalizeDeclaredTypePartsImpl}
 import typechecker.convention_inference.{conventionSummaryOfModule, solveConventions, inferredSnapshotText}
@@ -308,7 +308,58 @@ fun deferredReturnedRootContract() r: Bool {
     return true
 }
 
+// Kernel-only roots oracle. Production binding activation is separate.
+fun nullablePayloadRootsContract() r: Bool {
+    conventionTableClear()
+    let registry = SemanticDeclarationRegistry.new()
+    let option = run_frontend("class Option<T> { var value: T } fun Some<T>(value: T) r: Option<T> { return Option<T> { value: value } }",
+        "seen_std/src/core/option.seen")
+    if not option.success { return false }
+    let declarations = collectLexicalSemanticModule(option.program,
+        "seen_std.src.core.option", "seen_std/src/core/option.seen", registry)
+    if declarations.diagnostics.length() != 0 { return false }
+    let checker = BorrowCheck.new(registry, LocalTypeTable.new(),
+        "consumer", "consumer.seen")
+    let root = bcDeclare(checker, "parent", 1, false, "consumer::Box", -1,
+        0, "parent owner")
+    let header = bcDeclare(checker, "header", 1, false,
+        "seen_std.src.core.option::Option<consumer::Owner>", -1,
+        bcFlagOwnedNullableHeader(), "view header owner")
+    let payloadRoot = checker.bTokens[root] + ".child"
+    bcPushLoan(checker, payloadRoot, false, header, 0, 0, "borrowed payload")
+    let expression = ParserExpressionNode.new()
+    expression.kind = "VarExpr"
+    expression.variableName = "header"
+    let paths = Array<String>()
+    let flags = Array<Int>()
+    bcCollectNullablePayloadHolds(checker, expression, paths, flags, 0)
+    if paths.length() != 1 or paths[0] != payloadRoot or flags[0] != 0 {
+        return false
+    }
+    let nested = ParserExpressionNode.new()
+    nested.kind = "Call"
+    nested.callee = "seen_std.src.core.option::Some"
+    nested.arguments.push(expression)
+    let nestedPaths = Array<String>()
+    let nestedFlags = Array<Int>()
+    bcCollectNullablePayloadHolds(checker, nested, nestedPaths, nestedFlags, 0)
+    if nestedPaths.length() != 1 or nestedPaths[0] != checker.bTokens[header] {
+        return false
+    }
+    let map = bcDeclare(checker, "map", 1, false,
+        "Map<String,consumer::Owner>", -1, 0, "native map owner")
+    let lookup = ParserExpressionNode.new()
+    lookup.kind = "MethodCall"
+    lookup.literalValue = "map"
+    lookup.callee = "get"
+    let lookupPaths = Array<String>()
+    let lookupFlags = Array<Int>()
+    bcCollectNullablePayloadHolds(checker, lookup, lookupPaths, lookupFlags, 0)
+    return lookupPaths.length() == 1 and lookupPaths[0] == checker.bTokens[map]
+}
+
 fun main() r: Int {
+    if not nullablePayloadRootsContract() { return 17 }
     if not deferredReturnedRootContract() { return 15 }
     if not intrinsicPlaceArgumentContract() { return 14 }
     if not canonicalWrapperQueryPayloadTypes() { return 13 }

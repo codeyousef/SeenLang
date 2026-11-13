@@ -3014,6 +3014,110 @@ fun bcCollectHolds(bc: BorrowCheck, expression: ParserExpressionNode,
 // The flag is attached only to local headers, never to borrowed parameters.
 fun bcFlagOwnedNullableHeader() r: Int { return 32 }
 
+// Collect the resource roots of a header's borrowed payload, separately
+// from the physical owner of the header. A copied view inherits payload
+// roots rather than borrowing its source header. In contrast, Some(view)
+// borrows that inner header as its payload and must keep it alive.
+fun bcCollectNullablePayloadHolds(bc: BorrowCheck,
+    expression: ParserExpressionNode, paths: Array<String>,
+    flags: Array<Int>, depth: Int) r: Void {
+    if depth >= 256 {
+        bcReport(bc, "E_BORROW_ANALYSIS_LIMIT", "nullable payload roots exceed the analysis limit",
+            bc.currentLine, bc.currentColumn)
+        return
+    }
+    let place = bcPlace(bc, expression)
+    if place != "" {
+        let binding = bcPlaceBinding(bc, place)
+        if binding >= 0 and place == bc.bTokens[binding] and
+            bcFlagSet(bc.bFlags[binding], bcFlagOwnedNullableHeader()) {
+            var loan = 0
+            while loan < bc.lPaths.length() {
+                if bc.lKind[loan] == 0 and bc.lHolder[loan] == binding {
+                    paths.push(bc.lPaths[loan]); flags.push(bc.lExclusive[loan])
+                }
+                loan = loan + 1
+            }
+            return
+        }
+        bcCollectHolds(bc, expression, false, paths, flags)
+        return
+    }
+    let kind = expression.kind
+    if kind == "IfExpression" or kind == "WhenExpression" {
+        var arm = 0
+        while arm < initializerArmCount(expression) {
+            let value = initializerArmAt(expression, arm)
+            if not initializerArmDiverges(value) {
+                bcCollectNullablePayloadHolds(bc, value, paths, flags, depth + 1)
+            }
+            arm = arm + 1
+        }
+        return
+    }
+    if kind == "Cast" or kind == "Await" or kind == "TryPropagate" or
+        kind == "Elvis" or kind == "NullCoalesce" {
+        var operand = 0
+        while operand < expression.operands.length() {
+            bcCollectNullablePayloadHolds(bc, expression.operands[operand],
+                paths, flags, depth + 1)
+            operand = operand + 1
+        }
+        return
+    }
+    if kind != "Call" and kind != "MethodCall" { return }
+    let callee = bcResolveCall(bc, expression)
+    if ownershipIsNullableConstructor(callee.canonical) and
+        expression.arguments.length() == 1 {
+        // Do not unwrap the argument's header roots: it is the payload.
+        bcCollectHolds(bc, expression.arguments[0], false, paths, flags)
+        return
+    }
+    var nativeLookup = false
+    if kind == "MethodCall" {
+        var receiverType = ""
+        if expression.literalValue != "" {
+            receiverType = bcDeclaredNameIdentity(bc, expression.literalValue)
+        } else if expression.operands.length() > 0 {
+            receiverType = bcDeclaredExpressionIdentity(bc, expression.operands[0], 0)
+        }
+        nativeLookup = ownershipNativeNullableLookupIn(bc.registry,
+            bc.moduleName, receiverType, expression.callee)
+    }
+    if not nativeLookup and not functionResultHasBorrowedNullablePayload(callee.canonical) {
+        bcCollectHolds(bc, expression, false, paths, flags)
+        return
+    }
+    if bcCallHasReceiver(bc, expression) {
+        let receiver = bcReceiverPlace(bc, expression)
+        if receiver != "" { paths.push(receiver); flags.push(0) }
+        else if expression.operands.length() > 0 {
+            bcCollectHolds(bc, expression.operands[0], false, paths, flags)
+        }
+    }
+    if nativeLookup { return }
+    let globals = conventionGlobalResultRoots(callee.canonical)
+    var globalStart = 0
+    var globalEnd = 0
+    while globalEnd <= globals.length() {
+        if globalEnd == globals.length() or globals.byteAt(globalEnd) == 44 {
+            if globalEnd > globalStart {
+                paths.push(globals.substring(globalStart, globalEnd)); flags.push(0)
+            }
+            globalStart = globalEnd + 1
+        }
+        globalEnd = globalEnd + 1
+    }
+    var argument = 0
+    while argument < expression.arguments.length() {
+        let convention = callee.conventionAt(argument)
+        if convention == "borrow" or convention == "ref" {
+            bcCollectHolds(bc, expression.arguments[argument], false, paths, flags)
+        }
+        argument = argument + 1
+    }
+}
+
 fun bcOwnsNullableViewHeader(bc: BorrowCheck,
     expression: ParserExpressionNode) r: Bool {
     return bcOwnsNullableViewHeaderImpl(bc, expression, 0)
