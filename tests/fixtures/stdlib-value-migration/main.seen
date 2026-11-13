@@ -26,6 +26,33 @@ fun checkPaths() r: Void {
     if options.nativeFlags() != (167 as Int32) { abort("open option flags changed") }
 }
 
+class WrapperPayload {
+    var value: Int
+}
+
+fun checkWrapperTransfers() r: Void {
+    let success = Ok<WrapperPayload, WrapperPayload>(WrapperPayload{value: 23})
+    let swappedSuccess = success.swap()
+    if not swappedSuccess.isErr() or swappedSuccess.unwrapErr().value != 23 {
+        abort("Result.swap lost its success owner")
+    }
+    let failure = Err<WrapperPayload, WrapperPayload>(WrapperPayload{value: 17})
+    let swappedFailure = failure.swap()
+    if swappedFailure.isErr() or swappedFailure.unwrap().value != 17 {
+        abort("Result.swap lost its error owner")
+    }
+    let option = Some<WrapperPayload>(WrapperPayload{value: 5})
+    let previous = option.Replace(WrapperPayload{value: 7})
+    if previous.unwrap().value != 5 or option.unwrap().value != 7 {
+        abort("Option.Replace lost one of its owners")
+    }
+    let empty = None<WrapperPayload>()
+    let absent = empty.Replace(WrapperPayload{value: 11})
+    if absent.isSome() or empty.unwrap().value != 11 {
+        abort("Option.Replace did not preserve the empty state")
+    }
+}
+
 fun main() r: Int {
     let baseline = seen_memory_used_bytes()
     var i = 0
@@ -33,6 +60,7 @@ fun main() r: Int {
         let text = detachedCString("value")
         if text != "ffi-value" { abort("CString String value did not survive its holder") }
         checkPaths()
+        checkWrapperTransfers()
         i = i + 1
     }
     if seen_memory_used_bytes() != baseline { abort("strict String/path values leaked") }
