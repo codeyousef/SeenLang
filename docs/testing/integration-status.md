@@ -7,7 +7,7 @@ user-facing.
 
 ## Current verification boundary (2026-11-13)
 
-The migration list has 363 entries: 264 compiler modules and 99 stdlib
+The migration list has 349 entries: 264 compiler modules and 85 stdlib
 modules. Complete acceptance, full bootstrap, the approved seed refresh,
 benchmarks/corpus and three-platform certification remain pending. These
 receipts do not authorize issue closures or release certification.
@@ -620,3 +620,17 @@ entries are removed. Evidence is
 264 compiler and 99 stdlib. The two family passes duplicate env/span and do
 not count as additional modules. This is semantic migration evidence; complete
 acceptance, native behavior and bootstrap certification remain pending.
+
+
+## Strict stdlib audit with the newer candidate (2026-11-13)
+
+The fresh Verify34 compiler checked all 124 fixed-source stdlib probes from
+`e1218bee`: 26 passed and 98 failed. Nineteen individual modules passed; five
+were already removed. The remaining fourteen current source hashes match
+exactly, so BTreeMap, Secret, SHA-256, fs.file, io.file, stdio, float_format,
+Steam, steam_wrapper, Win32, reactor, SIMD IR types, String and UWW mod are
+removed from the list. The seven family passes are duplicates. Evidence is
+`run.rT8cXd/stdlib-migration-full.vKgexb/receipt.json`, compiler SHA256
+`0d7ec11b928dc6a9c70ab819b43237d995d70799201193eca3d1f4a34468561a`.
+This leaves 349 entries: 264 compiler and 85 stdlib. These are strict semantic
+checks, without native cross-platform or bootstrap certification.
