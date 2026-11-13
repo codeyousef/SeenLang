@@ -1,11 +1,11 @@
 /// Walk type-bearing AST slots only. Concrete classes come from a fresh parse,
 /// so substituting one shape never mutates another shape or its erased template.
-import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode, BlockNode, ParserExpressionNode, AnnotationNode, genericParameterCount, genericParameterNameAt, getUiSlotCount, getUiSlotBlock}
+import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode, BlockNode, ParserExpressionNode, AnnotationNode, genericParameterCount, genericParameterNameAt, getUiSlotCount, getUiSlotBlock, functionReturnConvention}
 import typechecker.lexical_semantic.{semanticGlobalEncodedType, registerSemanticFunctionInto, collectSemanticDeclarationsInto}
 import codegen.ir_generic_aggregate.{GenericAggregateDemand, g_genericAggregateDemands, g_genericAggregateOpenParameters, genericAggregateRegistryImpl, rewriteGenericAggregateSpellingImpl, substituteGenericAggregateSpellingImpl, genericAggregateResolveTypeImpl, genericAggregateValueTypeImpl, recordGenericAggregateFunctionBodyImpl, rejectGenericAggregateImpl, GenericFunctionItemDemand, collectGenericFunctionItemsImpl}
 import typechecker.type_ref.{TypeRef, parseTypeRef}
 import typechecker.semantic_registry.{SemanticDiagnostic, semanticCanonicalDeclaration}
-import typechecker.ownership_rules.{conventionTableWord, conventionTableReason, conventionTableSet}
+import typechecker.ownership_rules.{conventionTableWord, conventionTableReason, conventionTableSet, ownershipTypeIsCopy}
 
 // Value bindings shadow type parameters in call roots, but not in type slots.
 // Each function owns its list; nested/callback blocks restore lexical scope.
@@ -344,6 +344,28 @@ fun copyGenericInstantiationConventionsImpl(sourceCanonical: String,
     }
 }
 
+// A source generic getter may borrow T, while its concrete Copy result
+// returns an independent value/count. Re-evaluate only inferred result words;
+// written borrow/ref contracts retain their exact meaning.
+fun normalizeConcreteResultConventionImpl(function: FunctionNode,
+    canonical: String, moduleName: String) r: Void {
+    let spelling = function.returnType.typeName
+    if functionReturnConvention(function) != "" or
+        spelling.startsWith("borrow:") or spelling.startsWith("ref:") {
+        return
+    }
+    let word = conventionTableWord(canonical, -2)
+    if word != "borrow" and word != "ref" { return }
+    let reference = parseTypeRef(spelling, 0, 0, "")
+    if not reference.valid { return }
+    genericAggregateResolveTypeImpl(reference, moduleName, 0)
+    if ownershipTypeIsCopy(genericAggregateRegistryImpl(), canonical,
+        reference.canonicalIdentity()) != 1 { return }
+    conventionTableSet(canonical, -2, "", "concrete Copy result returns an independent value")
+    conventionTableSet(canonical, -4, "", "concrete Copy result has no borrowed global roots")
+    conventionTableSet(canonical, -8, "", "concrete Copy result has no borrowed global-only proof")
+}
+
 // Class arguments have already been checked at source call sites. A
 // concrete lowering body must not retain a where clause naming a removed
 // class parameter; method-local generic requirements remain intact.
@@ -447,6 +469,9 @@ fun instantiateGenericAggregateClassImpl(item: ItemNode,
             semanticCanonicalDeclaration(demand.owner, demand.declaration + "." + method.name),
             semanticCanonicalDeclaration(demand.owner, demand.name + "." + method.name),
             method.params.length())
+        normalizeConcreteResultConventionImpl(method,
+            semanticCanonicalDeclaration(demand.owner, demand.name + "." + method.name),
+            demand.owner)
         methodIndex = methodIndex + 1
     }
     collectGenericFunctionItemsImpl(concrete, demand.owner, true)
@@ -509,6 +534,7 @@ fun instantiateGenericFunctionItemImpl(item: ItemNode,
     let concreteCanonical = semanticCanonicalDeclaration(demand.owner, demand.name)
     copyGenericInstantiationConventionsImpl(sourceCanonical, concreteCanonical,
         function.params.length())
+    normalizeConcreteResultConventionImpl(function, concreteCanonical, demand.owner)
     let concrete = ProgramNode.new()
     concrete.items.push(item)
     collectGenericFunctionItemsImpl(concrete, demand.owner, firstInstantiation)

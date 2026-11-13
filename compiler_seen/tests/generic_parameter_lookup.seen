@@ -1,9 +1,10 @@
+import parser.real_parser.{FunctionNode, AnnotationNode}
 import bootstrap.frontend.{run_frontend_declarations}
 import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, registerGenericAggregateDeclarationImpl, genericAggregateClassParameterNameImpl, recordGenericFunctionItemDemandImpl, genericAggregateRegistryImpl, setGenericAggregateTrustedStdlibRootImpl, rewriteGenericAggregateSpellingImpl, genericAggregateTypedResultNameImpl, genericAggregateTypedResultSourceImpl, genericAggregateTypedResultArgumentImpl}
 import typechecker.local_types.{resolveLocalTypes, rewriteLocalFunctionItems}
 import typechecker.type_ref.{TypeRef, parseTypeRef}
 import typechecker.ownership_rules.{conventionTableClear, conventionTableSet, conventionTableWord}
-import codegen.ir_generic_aggregate_visit.{copyGenericInstantiationConventionsImpl}
+import codegen.ir_generic_aggregate_visit.{copyGenericInstantiationConventionsImpl, normalizeConcreteResultConventionImpl}
 import codegen.ir_generic_type_specialize.{specializeGenericTypeImpl}
 import codegen.ir_module_function_identity.{prepareModuleFunctionIdentityImpl}
 extern "C" fun seen_memory_used_bytes() r: Int64
@@ -98,10 +99,30 @@ fun typedResultDemandIdentity() r: Bool {
     return genericAggregateTypedResultNameImpl("Result<Int,Int>", "seen_std.src.core.result") == ""
 }
 
+fun concreteCopyResultWords() r: Bool {
+    let function = FunctionNode.new()
+    function.returnType.typeName = "probe::Payload"
+    conventionTableSet("probe::copiedGetter", -2, "borrow", "generic projection")
+    conventionTableSet("probe::copiedGetter", -4, "probe::global", "generic roots")
+    conventionTableSet("probe::copiedGetter", -8, "global-only", "generic roots")
+    normalizeConcreteResultConventionImpl(function, "probe::copiedGetter", "probe")
+    if conventionTableWord("probe::copiedGetter", -2) != "" or
+        conventionTableWord("probe::copiedGetter", -4) != "" or
+        conventionTableWord("probe::copiedGetter", -8) != "" { return false }
+    let written = AnnotationNode.new("return_convention")
+    written.arguments.push("borrow")
+    function.decorators.push(written)
+    function.returnType.typeName = "String"
+    conventionTableSet("probe::explicitGetter", -2, "borrow", "written projection")
+    normalizeConcreteResultConventionImpl(function, "probe::explicitGetter", "probe")
+    return conventionTableWord("probe::explicitGetter", -2) == "borrow"
+}
+
 fun main() r: Int {
     if not callbackDemandSchema() { return 15 }
     if not callbackVisitReplay() { return 17 }
     if not typedResultDemandIdentity() { return 18 }
+    if not concreteCopyResultWords() { return 19 }
     conventionTableClear()
     conventionTableSet("source::generic", -8, "global-only", "proved roots")
     conventionTableSet("source::generic", -7, ",T,", "layout")
