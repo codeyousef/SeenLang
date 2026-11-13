@@ -991,6 +991,25 @@ fun bcTypeDeclarationCanonical(bc: BorrowCheck, base: String) r: String {
     return bc.registry.resolveTypeBase(bc.moduleName, base)
 }
 
+// Nullable sugar and an explicit Option declaration share a parser spelling,
+// but only the former auto-dereferences to its payload. Keep a declared
+// wrapper's nominal identity so its methods resolve before builtin fallback.
+fun bcDeclaredValueType(bc: BorrowCheck, spelling: String,
+    nullable: Bool) r: String {
+    var raw = spelling
+    if raw.startsWith("borrow:") { raw = raw.substring(7, raw.length()) }
+    else if raw.startsWith("ref:") { raw = raw.substring(4, raw.length()) }
+    else if raw.startsWith("own:") { raw = raw.substring(4, raw.length()) }
+    else if raw.startsWith("move:") { raw = raw.substring(5, raw.length()) }
+    if not nullable and raw.startsWith("Option<") and raw.endsWith(">") {
+        let canonical = bcTypeDeclarationCanonical(bc, "Option")
+        if canonical != "" and canonical != "Option" {
+            return canonical + raw.substring(6, raw.length())
+        }
+    }
+    return bcTypeCore(spelling)
+}
+
 fun bcFieldType(bc: BorrowCheck, ownerType: String, fieldName: String)
     r: String {
 
@@ -1824,7 +1843,8 @@ fun bcCalleeFromFunction(bc: BorrowCheck, function: FunctionNode,
     callee.fallbackParameter = "borrow"
     callee.declaredResult = functionReturnConvention(function)
     callee.result = conventionForResult(canonical, callee.declaredResult)
-    callee.returnType = bcTypeCore(function.returnType.typeName)
+    callee.returnType = bcDeclaredValueType(bc, function.returnType.typeName,
+        function.returnType.isNullable)
     return callee
 }
 
@@ -5120,7 +5140,8 @@ fun bcReportMixedInit(bc: BorrowCheck, statement: StatementNode) r: Void {
 fun bcBindingType(bc: BorrowCheck, statement: StatementNode,
     initializer: ParserExpressionNode) r: String {
 
-    let declared = bcTypeCore(statement.variableType.typeName)
+    let declared = bcDeclaredValueType(bc, statement.variableType.typeName,
+        statement.variableType.isNullable)
     if declared != "" { return declared }
     let resolved = bc.localTypes.lookup(bc.functionCanonical,
         statement.variableName, statement.line, statement.column)
@@ -5643,6 +5664,18 @@ fun bcCheckFunction(bc: BorrowCheck, function: FunctionNode,
         // Extension form: fun Type.method().
         className = functionName.substring(0, dot)
     }
+    var receiverType = className
+    var typedReceiver = false
+    if function.params.length() > 0 and function.params[0].name == "this" {
+        let first = function.params[0]
+        let declaredType = bcDeclaredValueType(bc, first.paramType.typeName,
+            first.paramType.isNullable)
+        if declaredType != "" {
+            receiverType = declaredType
+            typedReceiver = true
+            if className == "" { className = bcTypeBase(declaredType) }
+        }
+    }
     bc.functionName = functionName
     bc.ownerClass = className
     bc.ownerCanonical = ""
@@ -5659,10 +5692,11 @@ fun bcCheckFunction(bc: BorrowCheck, function: FunctionNode,
                 bc.moduleName, ownerClass + "." + functionName)
         }
     }
-    bc.hasReceiver = className != "" and not function.isStatic
+    bc.hasReceiver = typedReceiver or (className != "" and not function.isStatic)
     bc.returnConvention = conventionForResult(bc.functionCanonical,
         functionReturnConvention(function))
-    bc.returnType = bcTypeCore(function.returnType.typeName)
+    bc.returnType = bcDeclaredValueType(bc, function.returnType.typeName,
+        function.returnType.isNullable)
     bc.receiverConvention = "borrow"
     let declaredReceiver = conventionForReceiver(bc.functionCanonical,
         functionReceiverConvention(function))
@@ -5704,7 +5738,7 @@ fun bcCheckFunction(bc: BorrowCheck, function: FunctionNode,
         var receiverKind = 2
         if bc.receiverConvention == "ref" { receiverKind = 3 }
         if bc.receiverConvention == "own" { receiverKind = 1 }
-        bcDeclare(bc, "this", receiverKind, false, className, -1,
+        bcDeclare(bc, "this", receiverKind, false, receiverType, -1,
             bcFlagParameter() + bcFlagReceiver() + bcFlagInitialised(),
             "the receiver")
     }
@@ -5716,7 +5750,8 @@ fun bcCheckFunction(bc: BorrowCheck, function: FunctionNode,
                 parameterConvention(parameter))
             if convention == "" { convention = "borrow" }
             if convention == "move" { convention = "own" }
-            let typeName = bcTypeCore(parameter.paramType.typeName)
+            let typeName = bcDeclaredValueType(bc, parameter.paramType.typeName,
+                parameter.paramType.isNullable)
             bc.currentLine = parameter.line
             bc.currentColumn = parameter.column
             bcDeclare(bc, parameter.name,
