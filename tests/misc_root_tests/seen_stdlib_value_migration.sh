@@ -14,7 +14,7 @@ ATTESTED_SEEN="${SEEN_ATTESTED_COMPILER_RUNNER:?}"
 # source modules still await their fresh evidence-backed list removal.
 run_compiler() {
     env -u SEEN_INTERNAL_UNMIGRATED_TESTS \
-        SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src.ffi.cinterop,seen_std.src.fs.types \
+        SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src.ffi.cinterop,seen_std.src.fs.types,seen_std.src.io.buffered \
         bash "$ATTESTED_SEEN" "$COMPILER" "$@"
 }
 TMP_DIR="$(mktemp -d "$SEEN_ARTIFACT_ROOT/stdlib-value-migration.XXXXXX")"
@@ -25,4 +25,9 @@ run_compiler check "$source" > "$TMP_DIR/values-check.log" 2>&1
 for profile in fast release undefined address; do
     compile_case "$profile" values "$source"
 done
-echo 'PASS: strict CString and filesystem value ownership'
+source="$ROOT_DIR/tests/fixtures/stdlib-buffered-migration/main.seen"
+run_compiler check "$source" > "$TMP_DIR/buffered-check.log" 2>&1
+for profile in fast release undefined address; do
+    compile_case "$profile" buffered "$source"
+done
+echo 'PASS: strict CString, filesystem and buffered value ownership'
