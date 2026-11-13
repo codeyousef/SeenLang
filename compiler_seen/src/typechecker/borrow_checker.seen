@@ -3210,10 +3210,63 @@ fun bcCheckTemporaryWritable(bc: BorrowCheck,
         bc.currentColumn)
 }
 
+// Exclusive access to a Copy/value field can replace its stored value. An
+// owned handle in a let slot may still mutate the object it points to;
+// direct slot replacement is checked separately by local type resolution.
+fun bcCheckImmutableFieldReference(bc: BorrowCheck,
+    expression: ParserExpressionNode) r: Void {
+
+    var receiver = ""
+    var field = expression.variableName
+    if field == "" { field = expression.literalValue }
+    if expression.kind == "MemberAccess" or expression.kind == "SafeNavigation" {
+        if expression.literalValue != "" {
+            receiver = bcNameType(bc, expression.literalValue)
+        } else if expression.operands.length() > 0 {
+            receiver = bcTypeOf(bc, expression.operands[0])
+        }
+    } else if (expression.kind == "VarExpr" or expression.kind == "Variable") and
+        bcLookup(bc, field) < 0 and bc.hasReceiver {
+        receiver = bc.ownerCanonical
+    } else { return }
+    if receiver == "" { return }
+    let fieldType = bcTypeOf(bc, expression)
+    let fieldOwner = bcTypeDeclarationCanonical(bc, bcTypeBase(receiver))
+    if bcTypeCopy(bc, fieldType) != 1 and
+        bc.registry.lifecycleIdentityPropertyState(fieldOwner, fieldType, "Value") != 1 { return }
+    var base = bcTypeBase(receiver)
+    if base == "Link" { base = bcTypeBase(bcTypeArgument(receiver, 0)) }
+    var depth = 0
+    while base != "" and depth < 32 {
+        let owner = bcTypeDeclarationCanonical(bc, base)
+        if owner == "" { return }
+        if bc.registry.hasDeclaredField(owner, field) {
+            if bc.registry.fieldIsImmutable(owner, field) {
+                bcReport(bc, "E_FIELD_IMMUTABLE",
+                    "cannot take an exclusive reference to immutable value field " + bcQuote(field),
+                    bc.currentLine, bc.currentColumn)
+            }
+            return
+        }
+        var parent = ""
+        var i = 0
+        while i < bc.registry.lifecycleFieldOwners.length() {
+            if bc.registry.lifecycleFieldOwners[i] == owner and
+                bc.registry.lifecycleFieldNames[i] == "@parent" {
+                parent = bc.registry.lifecycleFieldTypeNames[i]
+            }
+            i = i + 1
+        }
+        base = bcTypeBase(parent)
+        depth = depth + 1
+    }
+}
+
 // Evaluate a place expression with one access mode.
 fun bcEvalPlace(bc: BorrowCheck, expression: ParserExpressionNode, mode: Int,
     action: String, useText: String, deferred: Bool, skipCall: Int) r: Void {
 
+    if mode == 2 { bcCheckImmutableFieldReference(bc, expression) }
     let place = bcPlace(bc, expression)
     if place == "" {
         // Not a place after all: a field or element of a temporary.

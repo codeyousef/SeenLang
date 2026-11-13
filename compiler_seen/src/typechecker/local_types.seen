@@ -754,6 +754,46 @@ fun localFieldRow(env: LocalTypeEnv, ownerCanonical: String,
     return -1
 }
 
+// Follow the declaration owning the slot, including inherited fields. The
+// receiver may be a Link or a closed generic instantiation.
+fun localFieldIsImmutable(env: LocalTypeEnv, receiverIdentity: String,
+    fieldName: String) r: Bool {
+
+    var owner = localTypeBaseName(localLinkDeref(receiverIdentity))
+    var depth = 0
+    while owner != "" and depth < 32 {
+        if localFieldRow(env, owner, fieldName) >= 0 {
+            return env.registry.fieldIsImmutable(owner, fieldName)
+        }
+        owner = localParentOwner(env, owner)
+        depth = depth + 1
+    }
+    return false
+}
+
+fun localCheckImmutableFieldStore(resolver: LocalTypeResolver,
+    expression: ParserExpressionNode, line: Int, column: Int) r: Void {
+
+    let env = resolver.env
+    var immutable = false
+    if expression.kind == "MemberAssignment" and expression.operands.length() > 0 {
+        let target = expression.operands[0]
+        if target.kind == "MemberAccess" or target.kind == "SafeNavigation" {
+            let receiver = localReceiverType(env, target)
+            immutable = localFieldIsImmutable(env, receiver, target.variableName)
+        }
+    } else if expression.kind == "Assignment" and
+        env.lookupIndex(expression.variableName) < 0 and
+        env.hasInstanceField(expression.variableName) {
+        immutable = localFieldIsImmutable(env, env.thisType, expression.variableName)
+    }
+    if immutable {
+        resolver.table.diagnostics.push(SemanticDiagnostic.new(
+            "E_FIELD_IMMUTABLE", "an immutable field cannot be reassigned; construct a new value instead",
+            env.file, line, column))
+    }
+}
+
 // Type identity of a field read through a receiver of the given identity.
 fun localFieldType(env: LocalTypeEnv, receiverIdentity: String,
     fieldName: String) r: String {
@@ -2127,6 +2167,7 @@ fun localWalkExpression(resolver: LocalTypeResolver,
     if kind == "None" or kind == "" or kind == "Literal" or
         kind == "VarExpr" or kind == "Sentinel" { return }
     let env = resolver.env
+    localCheckImmutableFieldStore(resolver, expression, line, column)
     if kind == "MemberAccess" {
         let receiver = localReceiverType(env, expression)
         if env.receiverKind == 1 and

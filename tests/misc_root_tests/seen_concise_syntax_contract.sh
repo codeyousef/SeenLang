@@ -129,6 +129,8 @@ expect_output arabic_static_constants ar "arabic-static 42"
 
 expect_output arabic_concise ar "arabic 11 5 42 16 33 6 17"
 
+expect_output immutable_field_controls en "fields 7 3 2"
+
 check_rejected() {
     local fixture=$1 code=$2
     set +e
@@ -145,6 +147,12 @@ check_rejected() {
 }
 
 check_rejected data_mutable_field E_DATA_MUTABLE_FIELD
+check_rejected immutable_data_store E_FIELD_IMMUTABLE
+check_rejected immutable_class_store E_FIELD_IMMUTABLE
+check_rejected immutable_field_reference E_FIELD_IMMUTABLE
+check_rejected immutable_nested_store E_FIELD_IMMUTABLE
+check_rejected immutable_inherited_store E_FIELD_IMMUTABLE
+check_rejected immutable_method_store E_FIELD_IMMUTABLE
 check_rejected static_runtime_initializer E_STATIC_CONSTANT_INITIALIZER
 check_rejected static_mutable E_STATIC_MUTABLE
 check_rejected static_assignment E_STATIC_IMMUTABLE
