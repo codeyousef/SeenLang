@@ -428,11 +428,96 @@ static void drained_inline_places(void) {
     assert(seen_memory_used_bytes() == baseline);
 }
 
+typedef struct ImmediateNode {
+    struct ImmediateNode* child;
+    int64_t number;
+} ImmediateNode;
+static int immediate_nodes_dropped;
+static int64_t immediate_nodes_weight;
+static void immediate_node_drop(int64_t word);
+static void immediate_node_body(int64_t word) {
+    ImmediateNode* node = (ImmediateNode*)(intptr_t)word;
+    if (!seen_region_inline_begin_cleanup(node, immediate_node_drop)) return;
+    ++immediate_nodes_dropped;
+    immediate_nodes_weight += node->number;
+    if (node->child) immediate_node_drop((int64_t)(intptr_t)node->child);
+    seen_pool_free(node, sizeof(*node));
+}
+static void immediate_node_drop(int64_t word) {
+    if (!word) return;
+    if (seen_region_defer_drop((void*)(intptr_t)word, immediate_node_body)) return;
+    immediate_node_body(word);
+}
+static int immediate_parent_drops, immediate_zero_child_drops;
+static void immediate_zero_child(int64_t word) {
+    if (seen_region_inline_begin_cleanup((void*)(intptr_t)word, immediate_zero_child))
+        ++immediate_zero_child_drops;
+}
+static void immediate_parent_drop(int64_t word);
+static void immediate_parent_body(int64_t word) {
+    if (!seen_region_inline_begin_cleanup((void*)(intptr_t)word, immediate_parent_drop)) return;
+    ++immediate_parent_drops;
+    /* Parent and its initialized-zero first field share an address, not a key. */
+    immediate_zero_child(word);
+}
+static void immediate_parent_drop(int64_t word) {
+    if (!seen_region_defer_drop((void*)(intptr_t)word, immediate_parent_body))
+        immediate_parent_body(word);
+}
+static void immediate_regional_cleanup(void) {
+    int64_t baseline = seen_memory_used_bytes();
+    void* region = seen_region_scope_enter(4096, 0);
+    ImmediateNode* nodes = seen_region_scope_alloc(region, 4 * sizeof(*nodes), 8);
+    for (int i = 0; i < 4; ++i) {
+        nodes[i].child = i < 2 ? &nodes[i + 1] : NULL;
+        nodes[i].number = i + 1;
+        immediate_node_drop((int64_t)(intptr_t)&nodes[i]);
+    }
+    assert(immediate_nodes_dropped == 0);
+    assert(((SeenRouteRegion*)region)->inline_place_count == 0);
+    seen_region_drop_now((int64_t)(intptr_t)&nodes[0], immediate_node_drop);
+    assert(immediate_nodes_dropped == 3 && immediate_nodes_weight == 6);
+    seen_region_drop_now((int64_t)(intptr_t)&nodes[0], immediate_node_drop);
+    assert(immediate_nodes_dropped == 3);
+    /* Restoration: an unrelated ordinary drop still waits for region exit. */
+    immediate_node_drop((int64_t)(intptr_t)&nodes[3]);
+    assert(immediate_nodes_dropped == 3);
+    int64_t* zero = seen_region_scope_alloc(region, 8, 8);
+    *zero = 0;
+    immediate_parent_drop((int64_t)(intptr_t)zero);
+    seen_region_drop_now((int64_t)(intptr_t)zero, immediate_parent_drop);
+    assert(immediate_parent_drops == 1 && immediate_zero_child_drops == 1);
+    assert(!seen_region_inline_live(zero, immediate_parent_drop));
+    assert(!seen_region_inline_live(zero, immediate_zero_child));
+    size_t marked = ((SeenRouteRegion*)region)->inline_place_count;
+    assert(seen_region_inline_begin_cleanup(&nodes[3], immediate_node_drop));
+    assert(((SeenRouteRegion*)region)->inline_place_count == marked);
+    seen_region_drop_now(0, immediate_node_drop);
+    seen_region_drop_now((int64_t)(intptr_t)zero, NULL);
+    seen_region_scope_exit(region);
+    assert(immediate_nodes_dropped == 4 && immediate_nodes_weight == 10);
+    assert(immediate_parent_drops == 1 && immediate_zero_child_drops == 1);
+    assert(seen_memory_used_bytes() == baseline);
+    ImmediateNode* heap = seen_pool_alloc(sizeof(*heap));
+    *heap = (ImmediateNode){NULL, 5};
+    seen_region_drop_now((int64_t)(intptr_t)heap, immediate_node_drop);
+    assert(immediate_nodes_dropped == 5 && immediate_nodes_weight == 15);
+    assert(seen_memory_used_bytes() == baseline);
+    region = seen_region_scope_enter(4096, 0);
+    int64_t* ordinary_zero = seen_region_scope_alloc(region, 8, 8);
+    *ordinary_zero = 0;
+    immediate_parent_body((int64_t)(intptr_t)ordinary_zero);
+    assert(((SeenRouteRegion*)region)->inline_place_count == 0);
+    seen_region_scope_exit(region);
+    assert(seen_memory_used_bytes() == baseline);
+}
+
 int main(void) {
     seen_string_rc_enable();
     inline_storage_alignment();
     regional_inline_places();
     drained_inline_places();
+    immediate_regional_cleanup();
     async_region_context();
     check_value_globals();
     region_field_counts();

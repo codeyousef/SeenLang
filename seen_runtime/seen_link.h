@@ -380,6 +380,12 @@ int64_t seen_region_owns(void* pointer);
  * a store revives the same subtree. No object/Array layout is changed. */
 int64_t seen_region_inline_live(void* address, void (*cleanup)(int64_t));
 void seen_region_inline_set_live(void* address, void (*cleanup)(int64_t), int64_t live);
+/* Immediate destruction suppresses recursive regional deferral. Its typed
+ * cleanup bodies call begin_cleanup with their exact public drop callback:
+ * dead records return 0; live records return 1 and become dead only during
+ * immediate cleanup. Missing records and nonregional addresses are live. */
+int64_t seen_region_inline_begin_cleanup(void* address, void (*cleanup)(int64_t));
+void seen_region_drop_now(int64_t payload, void (*cleanup)(int64_t));
 
 
 // Number of live routed regions on the calling thread.

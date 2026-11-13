@@ -1499,6 +1499,7 @@ void seen_value_region_cleanup(void* payload, void (*destroy_fields)(int64_t)) {
  * regional children through this same entry point instead of recursing. */
 bool seen_region_defer_drop(void* payload, void (*destroy_owned)(int64_t)) {
     if (!payload || !destroy_owned) return false;
+    if (seen_route_immediate_cleanup_depth_tls) return false;
     SeenRouteRegion* region = seen_route_owner(payload);
     if (!region) return false;
     seen_route_value_finalizer(region, payload, destroy_owned);

@@ -870,6 +870,7 @@ typedef struct SeenRouteRegion {
 // allocations go to (NULL: the heap), and address bounds over every chunk of
 // every live region, for a fast "not ours" answer.
 static _Thread_local SeenRouteRegion* seen_route_live_tls;
+static _Thread_local uint32_t seen_route_immediate_cleanup_depth_tls;
 static _Thread_local SeenRouteRegion* seen_route_all_tls;
 static _Thread_local SeenRouteRegion* seen_route_target_tls;
 static _Thread_local uintptr_t seen_route_low_tls;
@@ -1351,6 +1352,26 @@ int64_t seen_region_inline_live(void* address, void (*cleanup)(int64_t)) {
     if (!region) return 1;
     SeenRouteInlinePlace* place = seen_region_inline_find(region, address, cleanup);
     return place ? place->live : 1;
+}
+
+/* Immediate ownership transfers destroy remaining values now, while their
+ * region retains storage. Normal region finalizers need only query validity;
+ * they do not allocate a tombstone for every ordinary object. */
+int64_t seen_region_inline_begin_cleanup(void* address,
+    void (*cleanup)(int64_t)) {
+    if (!seen_region_inline_live(address, cleanup)) return 0;
+    if (seen_route_immediate_cleanup_depth_tls)
+        seen_region_inline_set_live(address, cleanup, 0);
+    return 1;
+}
+
+void seen_region_drop_now(int64_t payload, void (*cleanup)(int64_t)) {
+    if (!payload || !cleanup) return;
+    if (seen_route_immediate_cleanup_depth_tls == UINT32_MAX)
+        seen_link_fatal("immediate regional cleanup nesting overflow");
+    ++seen_route_immediate_cleanup_depth_tls;
+    cleanup(payload);
+    --seen_route_immediate_cleanup_depth_tls;
 }
 
 void seen_region_inline_set_live(void* address, void (*cleanup)(int64_t),
