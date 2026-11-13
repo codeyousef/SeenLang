@@ -20,7 +20,7 @@ import codegen.ir_infer_type.{extractResultInnerType, extractResultErrorType}
 import codegen.ir_drop_glue.{dropTypeKind}
 import codegen.ir_autofree_state.{dropUsesMemberwiseCopyState, dropEmitValueReferenceState}
 import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
-import codegen.ir_type_dispatch.{emitHashMapMethodImpl, emitMapMethodImpl, emitStringHashMapMethodImpl}
+import codegen.ir_type_dispatch.{emitHashMapHelperMethodImpl, emitHashMapMethodImpl, emitMapMethodImpl, emitStringHashMapMethodImpl}
 import str.string.{StringBuilder}
 import codegen.ir_generic_aggregate.{genericAggregateNativeCollectionBaseImpl}
 import codegen.ir_module_function_identity.{g_moduleFunctionOwner}
@@ -649,6 +649,13 @@ fun emitPreparedFinalMethodDispatchState(output: StringBuilder,
 
     let normalizedReceiverReg = receiverRegBox[0]
     let receiverLlvmType = receiverLlvmTypeBox[0]
+
+    if genericAggregateNativeCollectionBaseImpl(receiverType,
+        g_moduleFunctionOwner) == "HashMap" {
+        let nativeHelper = emitHashMapHelperMethodImpl(output, regBox,
+            methodName, normalizedReceiverReg, receiverType, argRegs, argTypeStrs)
+        if nativeHelper != "" { return nativeHelper }
+    }
 
     if (funcName == "HashMap_tryInsert" or funcName == "HashMap_tryReserve") and
         genericAggregateNativeCollectionBaseImpl(receiverType, g_moduleFunctionOwner) == "HashMap" {

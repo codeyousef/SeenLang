@@ -372,6 +372,77 @@ fun emitBTreeMapMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName
 Emit LLVM IR for HashMap method calls
 mapPtrReg must already be a ptr (inttoptr done by caller)
 ///
+// Native HashMap helpers run after normal argument preparation: writeEntry
+// has four arguments and cannot use the collection two-argument fast path.
+fun emitHashMapHelperMethodImpl(output: StringBuilder, regBox: Array<Int>,
+    method: String, receiver: String, receiverType: String,
+    args: Array<String>, llvmTypes: Array<String>) r: String {
+    let helpers = "|reserve|initializeBuckets|writeEntry|markRemoved|resize|tryResize|insertWithHash|bucketIndex|findEntryIndex|hashKey|keysEqual|"
+    if not helpers.contains("|" + method + "|") { return "" }
+    let types = dropGenericArguments(receiverType)
+    if types.length() != 2 {
+        abort("error[E_NATIVE_COLLECTION_LAYOUT]: native HashMap helper requires closed key/value types")
+    }
+    let key = types[0]
+    let value = types[1]
+    requireNativeCollectionWordLayoutImpl(key, mapTypeState(key))
+    requireNativeCollectionWordLayoutImpl(value, mapTypeState(value))
+    let suffix = mapSuffix4Way(key == "String", value == "String")
+    var count = 0
+    if method == "reserve" or method == "markRemoved" or
+        method == "bucketIndex" or method == "findEntryIndex" or
+        method == "hashKey" { count = 1 }
+    if method == "keysEqual" { count = 2 }
+    if method == "insertWithHash" { count = 3 }
+    if method == "writeEntry" { count = 4 }
+    if args.length() != count or llvmTypes.length() != count {
+        abort("error[E_NATIVE_COLLECTION_ARITY]: native HashMap helper argument count mismatch")
+    }
+    if method == "reserve" or method == "initializeBuckets" or
+        method == "writeEntry" or method == "markRemoved" or
+        method == "resize" or method == "tryResize" or
+        method == "insertWithHash" {
+        output.append("  call void @HashMap_setDropCallbacks(ptr " + receiver +
+            ", ptr " + mapOwnedDropCallbackImpl(key) + ", ptr " +
+            mapOwnedDropCallbackImpl(value) + ")\n")
+    }
+    var callArgs = "ptr " + receiver
+    var index = 0
+    while index < count {
+        var seenType = "Int"
+        if method == "findEntryIndex" or method == "hashKey" or
+            method == "keysEqual" { seenType = key }
+        if method == "insertWithHash" {
+            if index == 0 { seenType = key }
+            if index == 1 { seenType = value }
+        }
+        if method == "writeEntry" {
+            if index == 1 { seenType = key }
+            if index == 2 { seenType = value }
+        }
+        var nativeType = "i64"
+        if seenType == "String" { nativeType = "%SeenString" }
+        let argument = mapNativeArgumentImpl(output, regBox, args[index],
+            seenType, llvmTypes[index])
+        callArgs = callArgs + ", " + nativeType + " " + argument
+        index = index + 1
+    }
+    var resultType = "void"
+    if method == "hashKey" or method == "bucketIndex" or
+        method == "findEntryIndex" or method == "tryResize" {
+        resultType = "i64"
+    }
+    if method == "keysEqual" { resultType = "i1" }
+    if resultType == "void" {
+        output.append("  call void @HashMap_" + method + suffix + "(" + callArgs + ")\n")
+        return "0"
+    }
+    let result = getNextRegFn(regBox)
+    output.append("  " + result + " = call " + resultType + " @HashMap_" +
+        method + suffix + "(" + callArgs + ")\n")
+    return result
+}
+
 fun emitHashMapMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName: String, mapPtrReg: String, arg0: String, arg1: String, hasStrKey: Bool, hasStrVal: Bool, receiverType: String, arg0LlvmType: String, arg1LlvmType: String) r: String {
     if not nativeCollectionMethodNameImpl("HashMap", methodName) { return "" }
     let arguments = dropGenericArguments(receiverType)
@@ -421,7 +492,7 @@ fun emitHashMapMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName:
     }
 
     // size/len
-    if methodName == "size" or methodName == "len" {
+    if methodName == "size" or methodName == "len" or methodName == "length" {
         let resultReg = getNextRegFn(regBox)
         output.append("  " + resultReg + " = call i64 @HashMap_size" + suffix + "(ptr " + mapPtrReg + ")\n")
         return resultReg

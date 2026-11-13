@@ -144,16 +144,151 @@ fun fallibleControls() r: Void {
         abort("HashMap failed reserve changed contents")
     }
 }
+fun nativeHelpersWord() r: Void {
+    let map = HashMap<Int,Int>.withCapacity(16)
+    map.initializeBuckets()
+    let key = 17
+    let value = 29
+    let hash = map.hashKey(key)
+    let slot = map.bucketIndex(hash)
+    if slot < 0 or slot >= 16 or not map.keysEqual(key, key) {
+        abort("HashMap helper native hash/equality contract")
+    }
+    if map.findEntryIndex(key) != -1 { abort("HashMap helper missing key") }
+    map.writeEntry(slot, key, value, hash)
+    if map.size() != 1 or map.findEntryIndex(key) != slot {
+        abort("HashMap helper writeEntry occupancy")
+    }
+    map.insertWithHash(key, value, hash)
+    if map.len() != 1 { abort("HashMap helper replacement duplicated key") }
+    let grown = map.tryResize()
+    if grown.isErr() { abort("HashMap helper tryResize failed") }
+    map.resize()
+    map.reserve(100)
+    if map.getUnchecked(key) != value { abort("HashMap helper growth lost contents") }
+    map.markRemoved(map.findEntryIndex(key))
+    if not map.isEmpty() or map.findEntryIndex(key) != -1 {
+        abort("HashMap helper removal occupancy")
+    }
+    map.initializeBuckets()
+    map.free()
+}
+fun nativeHelpersStringKey() r: Void {
+    let map = HashMap<String,Int>.withCapacity(16)
+    map.initializeBuckets()
+    let key = "helper-key-" + (17).toString()
+    let value = 29
+    let hash = map.hashKey(key)
+    let slot = map.bucketIndex(hash)
+    if slot < 0 or slot >= 16 or not map.keysEqual(key, key) {
+        abort("HashMap helper native hash/equality contract")
+    }
+    if map.findEntryIndex(key) != -1 { abort("HashMap helper missing key") }
+    map.writeEntry(slot, key, value, hash)
+    if map.size() != 1 or map.findEntryIndex(key) != slot {
+        abort("HashMap helper writeEntry occupancy")
+    }
+    map.insertWithHash(key, value, hash)
+    if map.len() != 1 { abort("HashMap helper replacement duplicated key") }
+    let grown = map.tryResize()
+    if grown.isErr() { abort("HashMap helper tryResize failed") }
+    map.resize()
+    map.reserve(100)
+    if map.getUnchecked(key) != value { abort("HashMap helper growth lost contents") }
+    map.markRemoved(map.findEntryIndex(key))
+    if not map.isEmpty() or map.findEntryIndex(key) != -1 {
+        abort("HashMap helper removal occupancy")
+    }
+    map.initializeBuckets()
+    map.free()
+}
+fun nativeHelpersStrings() r: Void {
+    let map = HashMap<String,String>.withCapacity(16)
+    map.initializeBuckets()
+    let key = "helper-key-" + (17).toString()
+    let value = "helper-value-" + (29).toString()
+    let hash = map.hashKey(key)
+    let slot = map.bucketIndex(hash)
+    if slot < 0 or slot >= 16 or not map.keysEqual(key, key) {
+        abort("HashMap helper native hash/equality contract")
+    }
+    if map.findEntryIndex(key) != -1 { abort("HashMap helper missing key") }
+    map.writeEntry(slot, key, value, hash)
+    if map.size() != 1 or map.findEntryIndex(key) != slot {
+        abort("HashMap helper writeEntry occupancy")
+    }
+    map.insertWithHash(key, value, hash)
+    if map.len() != 1 { abort("HashMap helper replacement duplicated key") }
+    let grown = map.tryResize()
+    if grown.isErr() { abort("HashMap helper tryResize failed") }
+    map.resize()
+    map.reserve(100)
+    if map.getUnchecked(key) != value { abort("HashMap helper growth lost contents") }
+    map.markRemoved(map.findEntryIndex(key))
+    if not map.isEmpty() or map.findEntryIndex(key) != -1 {
+        abort("HashMap helper removal occupancy")
+    }
+    map.initializeBuckets()
+    map.free()
+}
+fun nativeHelpersStringValue() r: Void {
+    let map = HashMap<Int,String>.withCapacity(16)
+    map.initializeBuckets()
+    let key = 17
+    let value = "helper-value-" + (29).toString()
+    let hash = map.hashKey(key)
+    let slot = map.bucketIndex(hash)
+    if slot < 0 or slot >= 16 or not map.keysEqual(key, key) {
+        abort("HashMap helper native hash/equality contract")
+    }
+    if map.findEntryIndex(key) != -1 { abort("HashMap helper missing key") }
+    map.writeEntry(slot, key, value, hash)
+    if map.size() != 1 or map.findEntryIndex(key) != slot {
+        abort("HashMap helper writeEntry occupancy")
+    }
+    map.insertWithHash(key, value, hash)
+    if map.len() != 1 { abort("HashMap helper replacement duplicated key") }
+    let grown = map.tryResize()
+    if grown.isErr() { abort("HashMap helper tryResize failed") }
+    map.resize()
+    map.reserve(100)
+    if map.getUnchecked(key) != value { abort("HashMap helper growth lost contents") }
+    map.markRemoved(map.findEntryIndex(key))
+    if not map.isEmpty() or map.findEntryIndex(key) != -1 {
+        abort("HashMap helper removal occupancy")
+    }
+    map.initializeBuckets()
+    map.free()
+}
+fun nativeHelperOwnedValue() r: Void {
+    let before = drops
+    let map = HashMap<Int,Entry>()
+    let hash = map.hashKey(7)
+    map.writeEntry(map.bucketIndex(hash), 7,
+        Entry{text: "helper-old-" + (1).toString()}, hash)
+    map.insertWithHash(7, Entry{text: "helper-new-" + (2).toString()}, hash)
+    if drops != before + 1 { abort("HashMap helper old owner cleanup") }
+    map.resize()
+    map.markRemoved(map.findEntryIndex(7))
+    if drops != before + 2 { abort("HashMap helper removed owner cleanup") }
+    map.insertWithHash(7, Entry{text: "helper-final-" + (3).toString()}, hash)
+    map.free()
+    if drops != before + 3 { abort("HashMap helper final owner cleanup") }
+}
+fun nativeHelpers() r: Void {
+    nativeHelpersWord(); nativeHelpersStringKey()
+    nativeHelpersStrings(); nativeHelpersStringValue(); nativeHelperOwnedValue()
+}
 fun main() r: Int {
     dynamicStrings(); ownedValues(); nestedValues()
-    scalarSnapshots(); stringSnapshots(); fallibleControls()
+    scalarSnapshots(); stringSnapshots(); fallibleControls(); nativeHelpers()
     let baseline = nativeMemoryUsed()
     var i = 0
     while i < 50 {
         let before = drops
         dynamicStrings(); ownedValues(); nestedValues()
-        scalarSnapshots(); stringSnapshots(); fallibleControls()
-        if drops != before + 4 { abort("HashMap owned free did not drop last value") }
+        scalarSnapshots(); stringSnapshots(); fallibleControls(); nativeHelpers()
+        if drops != before + 7 { abort("HashMap owned free did not drop last value") }
         i = i + 1
     }
     if nativeMemoryUsed() != baseline { abort("HashMap native ownership allocation imbalance") }
