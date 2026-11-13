@@ -1,0 +1,73 @@
+// `?` transfers the payload to an owning caller and releases its wrapper.
+// Explicit cleanup at the outer boundary also exercises the runtime while
+// core.result is still on the temporary unmigrated-module list.
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+fun usedBytes() r: Int64 {
+    unsafe { return seen_memory_used_bytes() }
+}
+
+class Payload {
+    var value: Int
+}
+
+fun makePayload(fail: Bool) r: Result<Payload, Int> {
+    if fail { return Err(17) }
+    return Ok(Payload{value: 23})
+}
+
+fun consume(own payload: Payload) r: Int {
+    let value = payload.value
+    payload.free()
+    return value
+}
+
+fun named(fail: Bool) r: Result<Int, Int> {
+    let source = makePayload(fail)
+    let payload = source?
+    return Ok(consume(payload))
+}
+
+fun temporary(fail: Bool) r: Result<Int, Int> {
+    let payload = makePayload(fail)?
+    return Ok(consume(payload))
+}
+
+fun direct(fail: Bool) r: Result<Int, Int> {
+    return Ok(consume(makePayload(fail)?))
+}
+
+fun checkResult(own result: Result<Int, Int>, fail: Bool) r: Int {
+    var value = 0
+    if result.isErr() {
+        if not fail { abort("unexpected propagation") }
+        value = result.unwrapErr()
+    } else {
+        if fail { abort("missing propagation") }
+        value = result.unwrap()
+    }
+    result.releaseContainer()
+    return value
+}
+
+fun round() r: Void {
+    if checkResult(named(false), false) != 23 { abort("named payload") }
+    if checkResult(temporary(false), false) != 23 { abort("temporary payload") }
+    if checkResult(direct(false), false) != 23 { abort("direct payload") }
+    if checkResult(named(true), true) != 17 { abort("named error") }
+    if checkResult(temporary(true), true) != 17 { abort("temporary error") }
+    if checkResult(direct(true), true) != 17 { abort("direct error") }
+}
+
+fun main() r: Int {
+    round()
+    let baseline = usedBytes()
+    var i = 0
+    while i < 250 {
+        round()
+        if usedBytes() != baseline { abort("propagation leaked or double-dropped an owner") }
+        i = i + 1
+    }
+    println("PASS: propagated named and temporary owners release exactly once")
+    return 0
+}

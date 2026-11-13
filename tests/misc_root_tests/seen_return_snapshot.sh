@@ -19,4 +19,9 @@ run_compiler check "$source" > "$TMP_DIR/values-check.log" 2>&1
 for profile in fast release undefined address; do
     compile_case "$profile" values "$source"
 done
+source="$ROOT_DIR/tests/fixtures/try-propagate-ownership/main.seen"
+run_compiler check "$source" > "$TMP_DIR/propagation-check.log" 2>&1
+for profile in fast release undefined address; do
+    compile_case "$profile" propagation "$source"
+done
 echo 'PASS: deferred return snapshots and propagated owners'
