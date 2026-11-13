@@ -166,7 +166,7 @@ fun dropBindHierarchyDescriptors(types: String, owners: String,
 }
 fun dropHierarchyMetadata(typeName: String, values: String) r: String {
     if g_dropHierarchyTypes == "" { return "" }
-    let canonical = dropCanonicalType(typeName)
+    let canonical = dropPhysicalType(typeName)
     if canonical == "" { return "" }
     var start = g_dropHierarchyTypes.indexOf(canonical, 0)
     while start >= 0 {
@@ -315,6 +315,38 @@ fun dropTrim(text: String) r: String {
     return text.substring(start, stop)
 }
 
+// Cleanup identity must not collapse a nominal owner onto a runtime builtin.
+// Physical row names are a representation lookup, not semantic type evidence.
+fun dropReservedRuntimeBase(base: String) r: Bool {
+    return base == "Array" or base == "List" or base == "Option" or
+        base == "Optional" or base == "Map" or base == "HashMap" or
+        base == "BTreeMap" or base == "Vec" or base == "LinkedList" or
+        base == "Link" or base == "Pool" or base == "StringBuilder" or
+        base == "Int" or base == "Float" or base == "Bool" or
+        base == "String" or base == "Char" or base == "Void" or
+        base == "Boolean" or base == "Unit"
+}
+fun dropTrustedRuntimeOwner(owner: String, base: String) r: Bool {
+    if owner == "seen_std.src.core.option::Option" { return base == "Option" }
+    if owner == "seen_std.src.str.string::StringBuilder" { return base == "StringBuilder" }
+    if owner == "seen_std.src.collections.map::Map" { return base == "Map" }
+    if owner == "seen_std.src.collections.hash_map::HashMap" { return base == "HashMap" }
+    if owner == "seen_std.src.collections.btree_map::BTreeMap" { return base == "BTreeMap" }
+    if owner == "seen_std.src.collections.vec::Vec" { return base == "Vec" }
+    if owner == "seen_std.src.collections.linked_list::LinkedList" { return base == "LinkedList" }
+    if owner == "seen_std.src.collections.pool::Pool" { return base == "Pool" }
+    if owner == "seen_std.src.core.unit::Unit" { return base == "Unit" }
+    return false
+}
+fun dropPhysicalType(typeName: String) r: String {
+    let trimmed = dropTrim(typeName)
+    let base = dropGenericBase(trimmed)
+    if not base.contains("::") { return trimmed }
+    let row = modulePhysicalClassRowImpl(base, g_dropStructNames)
+    if row < 0 { return trimmed }
+    return g_dropStructNames[row] + trimmed.substring(base.length(), trimmed.length())
+}
+
 // "T?" is spelled "Option<T>" everywhere in glue.
 fun dropCanonicalType(typeName: String) r: String {
     let trimmed = dropTrim(typeName)
@@ -335,6 +367,8 @@ fun dropCanonicalType(typeName: String) r: String {
         let row = modulePhysicalClassRowImpl(base, g_dropStructNames)
         if row >= 0 {
             let physical = g_dropStructNames[row]
+            if dropReservedRuntimeBase(physical) and
+                not dropTrustedRuntimeOwner(base, physical) { return trimmed }
             if open >= 0 { return physical + trimmed.substring(open, trimmed.length()) }
             return physical
         }
@@ -441,7 +475,7 @@ fun dropBindGenericParameters(names: Array<String>, params: Array<String>)
 fun dropGenericParameterList(base: String) r: Array<String> {
     var i = 0
     while i < g_dropGenericNames.length() and i < g_dropGenericParams.length() {
-        if g_dropGenericNames[i] == base {
+        if g_dropGenericNames[i] == dropPhysicalType(base) {
             return dropSplitList(g_dropGenericParams[i], ",")
         }
         i = i + 1
@@ -530,7 +564,7 @@ fun dropClassStorageIndexOfBase(typeName: String) r: Int {
 // rule excludes it from automatic field traversal. Keep native handles outside
 // this query through the shared authoritative storage classification above.
 fun dropClassIndexOfBase(typeName: String) r: Int {
-    if g_dropExcludedTypes.contains("|" + typeName + "|") { return -1 }
+    if g_dropExcludedTypes.contains("|" + dropPhysicalType(typeName) + "|") { return -1 }
     return dropClassStorageIndexOfBase(typeName)
 }
 
@@ -639,7 +673,7 @@ fun dropTypeKind(typeName: String) r: Int {
 
 // LLVM type of an owner slot of the given kind.
 fun dropSlotLlvmType(kind: Int, typeName: String) r: String {
-    if kind == 9 { return "%" + dropCanonicalType(typeName) }
+    if kind == 9 { return "%" + dropPhysicalType(typeName) }
     if kind == 2 or kind == 10 { return "ptr" }
     return "i64"
 }
@@ -1470,12 +1504,12 @@ fun dropValueLayoutsActive() r: Bool {
 
 fun dropActiveInlineValueType(typeName: String) r: Bool {
     return g_dropActiveInlineValueTypes.contains("|" +
-        dropCanonicalType(typeName) + "|")
+        dropPhysicalType(typeName) + "|")
 }
 
 fun dropActiveImmutableValueClass(typeName: String) r: Bool {
     return g_dropActiveImmutableValueClasses.contains("|" +
-        dropCanonicalType(typeName) + "|")
+        dropPhysicalType(typeName) + "|")
 }
 
 // Private destructor frames are selected only for validated actual class
@@ -1484,12 +1518,12 @@ fun dropBindClassDestructorFrames(types: String) r: Void {
     g_dropClassDestructorFrames = "|" + types + "|"
 }
 fun dropClassDestructorUsesFlagFrame(typeName: String) r: Bool {
-    return g_dropClassDestructorFrames.contains("|" + dropCanonicalType(typeName) + "|")
+    return g_dropClassDestructorFrames.contains("|" + dropPhysicalType(typeName) + "|")
 }
 fun dropClassDestructorPrivateSymbol(typeName: String) r: String {
     let inheritedBody = dropHierarchyBodySymbol(typeName)
     if inheritedBody != "" { return inheritedBody }
-    return dropCanonicalType(typeName) + "__drop_body"
+    return dropPhysicalType(typeName) + "__drop_body"
 }
 fun dropAppendDestructorFlagPaths(typeName: String, path: String,
     paths: Array<String>, depth: Int) r: Void {
@@ -1518,7 +1552,7 @@ fun dropClassDestructorFlagPaths(typeName: String) r: Array<String> {
     var row = 0
     while row < rows.length() {
         let separator = rows[row].indexOf("\t", 0)
-        if separator >= 0 and rows[row].substring(0, separator) == dropCanonicalType(typeName) {
+        if separator >= 0 and rows[row].substring(0, separator) == dropPhysicalType(typeName) {
             let components = dropSplitList(rows[row].substring(separator + 1, rows[row].length()), "/")
             var current = typeName
             var path: String = ""
@@ -1577,7 +1611,7 @@ fun dropBindInlineDestructorRows(rows: String) r: Void {
     g_dropInlineDestructorRows = rows
 }
 fun dropInlineDestructorSymbol(typeName: String) r: String {
-    let canonical = dropCanonicalType(typeName)
+    let canonical = dropPhysicalType(typeName)
     let rows = dropSplitList(g_dropInlineDestructorRows, "\n")
     var i = 0
     while i < rows.length() {
@@ -1596,7 +1630,7 @@ fun dropBindInlineUserCleanupLayouts(types: String) r: Void {
     g_dropInlineUserCleanupTypes = "|" + types + "|"
 }
 fun dropInlineUserCleanupType(typeName: String) r: Bool {
-    return g_dropInlineUserCleanupTypes.contains("|" + dropCanonicalType(typeName) + "|")
+    return g_dropInlineUserCleanupTypes.contains("|" + dropPhysicalType(typeName) + "|")
 }
 fun dropInlineUserCleanupLayoutsPresent() r: Bool {
     return g_dropInlineUserCleanupTypes.length() > 2
@@ -1607,7 +1641,7 @@ fun dropBindOwnedInlineLayouts(types: String) r: Void {
     g_dropOwnedInlineTypes = "|" + types + "|"
 }
 fun dropOwnedInlineType(typeName: String) r: Bool {
-    return g_dropOwnedInlineTypes.contains("|" + dropCanonicalType(typeName) + "|")
+    return g_dropOwnedInlineTypes.contains("|" + dropPhysicalType(typeName) + "|")
 }
 
 fun dropBindValueLayouts(inlineTypes: String, valueClasses: String) r: Void {
@@ -1617,12 +1651,12 @@ fun dropBindValueLayouts(inlineTypes: String, valueClasses: String) r: Void {
 
 fun dropInlineValueType(typeName: String) r: Bool {
     return g_dropInlineValueTypes.contains("|" +
-        dropCanonicalType(typeName) + "|")
+        dropPhysicalType(typeName) + "|")
 }
 
 fun dropImmutableValueClass(typeName: String) r: Bool {
     return g_dropImmutableValueClasses.contains("|" +
-        dropCanonicalType(typeName) + "|")
+        dropPhysicalType(typeName) + "|")
 }
 
 // A physical inline layout needs copying callbacks only when some field
@@ -1946,7 +1980,7 @@ fun dropAppendFrameInlineCleanup(output: StringBuilder, typeName: String,
     if heapChild {
         let storageIndex = dropClassStorageIndexOfBase(dropGenericBase(typeName))
         if storageIndex < 0 { abort("error[E_VALUE_LAYOUT]: missing destructor heap child storage") }
-        if isLinkableClassName(dropGenericBase(typeName)) {
+        if isLinkableClassName(dropGenericBase(dropPhysicalType(typeName))) {
             output.append("  call void @seen_link_free(ptr " + objectAddress + ")\n")
         } else {
             let layout = g_dropStructLayouts[storageIndex]
@@ -2154,7 +2188,7 @@ fun dropAppendObjectGlue(output: StringBuilder, typeName: String,
             fieldIdx = fieldIdx + 1
         }
     }
-    if isLinkableClassName(dropGenericBase(typeName)) {
+    if isLinkableClassName(dropGenericBase(dropPhysicalType(typeName))) {
         // @linkable objects come from the link allocator: its release
         // bumps the generation (stale links fail their check) and panics
         // link.borrowed when the object is still pinned.
@@ -2213,13 +2247,13 @@ fun dropAppendObjectGlue(output: StringBuilder, typeName: String,
 fun dropUserDropSymbol(classIdx: Int, base: String) r: String {
     if dropHierarchyBodySymbol(base) != "" {
         dropNoteUserDropClass(base)
-        return base + "_drop"
+        return dropPhysicalType(base) + "_drop"
     }
     if not dropClassHasMethod(classIdx, "drop") { return "" }
     let userReturn = dropClassMethodReturnType(classIdx, "drop")
     if userReturn == "" or userReturn == "Void" or userReturn == "Unit" {
         dropNoteUserDropClass(base)
-        return base + "_drop"
+        return dropPhysicalType(base) + "_drop"
     }
     return ""
 }
@@ -2301,7 +2335,7 @@ fun dropAppendHierarchyDescriptor(output: StringBuilder, typeName: String,
     if not dropHierarchyType(typeName) { return }
     let layout = g_dropStructLayouts[classIdx]
     var route = "0"
-    if isLinkableClassName(dropGenericBase(typeName)) { route = "1" }
+    if isLinkableClassName(dropGenericBase(dropPhysicalType(typeName))) { route = "1" }
     output.append("@\"" + dropHierarchyDescriptorName(typeName) +
         "\" = linkonce_odr constant { ptr, ptr, i64, i64, i64 } { ptr @\"" +
         dropHierarchyConcreteName(typeName) + ".__concrete_drop\", ptr @\"" +
@@ -2324,7 +2358,7 @@ fun dropHierarchyStorageDefinitionsFor(typeName: String) r: String {
         ".__scoped_drop\"(i64 %h, ptr %schema) nounwind {\nentry:\n")
     output.append("  call void @\"" + typeName + ".__drop\"(i64 %h)\n  ret void\n}\n\n")
     output.append(dropGlueHeader(typeName))
-    if isLinkableClassName(dropGenericBase(typeName)) {
+    if isLinkableClassName(dropGenericBase(dropPhysicalType(typeName))) {
         output.append("  call void @seen_link_free(ptr %p)\n")
     } else {
         let descriptor = "@\"" + dropHierarchyDescriptorName(typeName) + "\""
@@ -2402,11 +2436,11 @@ fun dropAppendOptionStorageFree(output: StringBuilder, payloadType: String) r: V
     var payloadBytes = g_dropStructSizes[payloadIndex]
     if payloadBytes < 8 { payloadBytes = 8 }
     output.append("  %pp = inttoptr i64 %pv to ptr\n")
-    output.append("  %p.end = getelementptr %" + payload + ", ptr null, i32 1\n")
+    output.append("  %p.end = getelementptr %" + dropPhysicalType(payload) + ", ptr null, i32 1\n")
     output.append("  %p.rawbytes = ptrtoint ptr %p.end to i64\n")
     output.append("  %p.small = icmp ult i64 %p.rawbytes, " + payloadBytes.toString() + "\n")
     output.append("  %p.bytes = select i1 %p.small, i64 " + payloadBytes.toString() + ", i64 %p.rawbytes\n")
-    output.append("  %pap = getelementptr { i8, %" + payload +
+    output.append("  %pap = getelementptr { i8, %" + dropPhysicalType(payload) +
         " }, ptr null, i32 0, i32 1\n")
     output.append("  %palign = ptrtoint ptr %pap to i64\n")
     output.append("  call void @seen_inline_storage_free(ptr %pp, i64 " +
@@ -2490,7 +2524,7 @@ fun dropAppendArrayGlue(output: StringBuilder, typeName: String,
     output.append(dropGlueHeader(typeName))
     if dropTypeKind(elementType) == 9 {
         let element = dropCanonicalType(elementType)
-        output.append("  %end = getelementptr %" + element +
+        output.append("  %end = getelementptr %" + dropPhysicalType(element) +
             ", ptr null, i32 1\n")
         output.append("  %size = ptrtoint ptr %end to i64\n")
         output.append("  call void @seen_arr_drop_range_typed(ptr %p, i64 0, i64 %size, ptr @\"" +
@@ -2528,7 +2562,7 @@ fun dropAppendArrayGlue(output: StringBuilder, typeName: String,
         dropAppendStringElementRelease(output)
     }
     if dropInlineValueType(elementType) {
-        output.append("  %array.ap = getelementptr { i8, %" + dropCanonicalType(elementType) +
+        output.append("  %array.ap = getelementptr { i8, %" + dropPhysicalType(elementType) +
             " }, ptr null, i32 0, i32 1\n")
         output.append("  %array.align = ptrtoint ptr %array.ap to i64\n")
         output.append("  call void @seen_arr_free_typed(ptr %p, i64 %array.align)\n")
@@ -3029,9 +3063,9 @@ fun emitDropDrainedInlineSlot(output: StringBuilder, regBox: Array<Int>,
     let alignment = getNextRegFn(regBox)
     output.append("  " + array + " = load ptr, ptr " + slotReg + "\n")
     output.append("  " + from + " = load i64, ptr " + countSlot + "\n")
-    output.append("  " + end + " = getelementptr %" + element + ", ptr null, i32 1\n")
+    output.append("  " + end + " = getelementptr %" + dropPhysicalType(element) + ", ptr null, i32 1\n")
     output.append("  " + size + " = ptrtoint ptr " + end + " to i64\n")
-    output.append("  " + alignmentPointer + " = getelementptr { i8, %" + element +
+    output.append("  " + alignmentPointer + " = getelementptr { i8, %" + dropPhysicalType(element) +
         " }, ptr null, i32 0, i32 1\n")
     output.append("  " + alignment + " = ptrtoint ptr " + alignmentPointer + " to i64\n")
     // Clear before callbacks (including deferred regional callbacks), so every

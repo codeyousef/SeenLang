@@ -1,6 +1,6 @@
 import codegen.ir_link_gen.{registerLinkableClass}
 import typechecker.safety_mode.{setDropModeEnabled}
-import codegen.ir_drop_glue.{dropBindRegistry, dropTypeKind, dropSpellingIsSafe, dropGlueDefinitionsFor, dropResetFunctionState, dropBindActiveValueLayouts, dropBindValueLayouts, dropBindOwnedInlineLayouts, dropBindInlineUserCleanupLayouts, dropBindInlineDestructorRows, dropInlineDestructorSymbol, dropBindClassDestructorFrames, dropClassDestructorUsesFlagFrame, dropClassDestructorPrivateSymbol, dropResetValueLayouts, dropGlueSyncModule}
+import codegen.ir_drop_glue.{dropBindRegistry, dropTypeKind, dropSpellingIsSafe, dropGlueDefinitionsFor, dropResetFunctionState, dropBindActiveValueLayouts, dropBindValueLayouts, dropBindOwnedInlineLayouts, dropBindInlineUserCleanupLayouts, dropBindInlineDestructorRows, dropInlineDestructorSymbol, dropBindClassDestructorFrames, dropClassDestructorUsesFlagFrame, dropClassDestructorPrivateSymbol, dropResetValueLayouts, dropGlueSyncModule, dropCanonicalType, dropPhysicalType, dropBindGenericParameters, dropArrayElementType, dropOptionPayloadType, dropRuntimeCollectionBase, dropHashMapArguments}
 import bootstrap.frontend.{run_frontend_declarations}
 import typechecker.lexical_semantic.{collectLexicalSemanticModule}
 import codegen.ir_decl_registry.{preRegisterClassTypesImpl}
@@ -52,6 +52,60 @@ fun nativeArrayIdentity() r: Void {
     prepareModuleFunctionIdentityImpl("import_arrays", "import-array.seen")
     installModuleFreeFunctionBindingsImpl(registry)
     requireModuleIdentity(moduleNativeArrayElementImpl("ImportedArray<Int>") == "")
+    resetModuleFunctionIdentitiesImpl()
+}
+
+fun nominalBuiltinCleanupIdentities() r: Void {
+    let registry = SemanticDeclarationRegistry.new()
+    let names = ["Array", "Option", "Optional", "Map", "HashMap", "Vec", "BTreeMap", "LinkedList", "Link", "Pool"]
+    var i = 0
+    while i < names.length() {
+        requireModuleIdentity(registry.registerDeclaration("nominal", names[i],
+            "Class", "nominal::" + names[i], "nominal.seen", 1, 1))
+        i = i + 1
+    }
+    prepareModuleFunctionIdentityImpl("consumer", "nominal-consumer.seen")
+    installModuleFreeFunctionBindingsImpl(registry)
+    let layouts = Array<String>()
+    let fields = Array<String>()
+    let sizes = Array<Int>()
+    let methods = Array<String>()
+    let returns = Array<String>()
+    let parameters = Array<String>()
+    i = 0
+    while i < names.length() {
+        registerModulePhysicalClassIdentityImpl("nominal::" + names[i], names[i])
+        layouts.push("{ ptr }")
+        fields.push("Array<Int>")
+        sizes.push(8)
+        methods.push("")
+        returns.push("")
+        parameters.push("T")
+        i = i + 1
+    }
+    setDropModeEnabled(true)
+    dropBindRegistry(names, layouts, fields, sizes, methods, returns, "")
+    dropBindGenericParameters(names, parameters)
+    i = 0
+    while i < names.length() {
+        let closed = "nominal::" + names[i] + "<Int>"
+        requireModuleIdentity(dropCanonicalType(closed) == closed and
+            dropPhysicalType(closed) == names[i] + "<Int>" and dropTypeKind(closed) == 3)
+        requireModuleIdentity(dropArrayElementType(closed) == "" and
+            dropOptionPayloadType(closed) == "" and
+            dropRuntimeCollectionBase(closed) == "" and
+            dropHashMapArguments(closed).length() == 0)
+        let glue = dropGlueDefinitionsFor(closed)
+        requireModuleIdentity(glue.contains(closed + ".__drop") and
+            glue.contains("Array<Int>.__drop") and
+            not glue.contains("%tag = load i1") and
+            not glue.contains("@HashMap_free") and not glue.contains("@Vec_free"))
+        i = i + 1
+    }
+    requireModuleIdentity(dropTypeKind("Array<Int>") == 2 and
+        dropTypeKind("Option<Int>") == 4 and
+        dropTypeKind("Map<Int,Int>") == 5)
+    dropBindGenericParameters(Array<String>(), Array<String>())
     resetModuleFunctionIdentitiesImpl()
 }
 
@@ -204,6 +258,7 @@ fun main() r: Int {
     requireModuleIdentity(moduleOwnedGeneratedFunctionSymbolImpl("__seen_closure_0") == "__seen_closure_0")
     requireModuleIdentity(program.items[0].function.name == "answer")
     nativeArrayIdentity()
+    nominalBuiltinCleanupIdentities()
     canonicalPhysicalClassRows()
     resetModuleFunctionIdentitiesImpl()
     requireModuleIdentity(resolveModuleFreeFunctionSymbolImpl("firstAnswer") == "firstAnswer")

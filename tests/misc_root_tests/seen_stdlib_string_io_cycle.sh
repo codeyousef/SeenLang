@@ -145,4 +145,18 @@ fi
         timeout --foreground --kill-after=5s 30s ./target/string-io
 )
 
+# Keep this consumer on the same imported development closure as the actual
+# StringBuilder witness. Its same-name Array is user code, not native storage.
+cp "$ROOT_DIR/tests/fixtures/string-builder-ownership/nominal-array-field.seen" "$TMP_DIR/src/main.seen"
+(
+    cd "$TMP_DIR"
+    run_logged "nominal Array field compile" "$TMP_DIR/nominal-array-compile.log" \
+        timeout --foreground --kill-after=10s 600s \
+        bash "$ATTESTED_SEEN" "$COMPILER" compile src/main.seen \
+        target/nominal-array --fast --no-cache --emit-module-ir-dir "$TMP_DIR/nominal-array-ir"
+    run_logged "nominal Array field executable" "$TMP_DIR/nominal-array-run.log" \
+        timeout --foreground --kill-after=5s 30s ./target/nominal-array
+)
+grep -Fxq 'PASS: nominal Array field free preserves user method dispatch' "$TMP_DIR/nominal-array-run.log"
+
 echo "PASS: str.string and io.file resolve without a dependency cycle"
