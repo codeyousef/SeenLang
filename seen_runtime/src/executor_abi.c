@@ -262,6 +262,176 @@ uint64_t seen_executor_live_cores(void) {
     return atomic_load_explicit(&seen_executor_core_count, memory_order_relaxed);
 }
 
+#ifndef SEEN_EXECUTOR_CORE_LEASE_SLOTS
+#define SEEN_EXECUTOR_CORE_LEASE_SLOTS 65536U
+#endif
+typedef struct SeenExecutorCoreLeaseSlot {
+    uint64_t core;
+    int64_t wrapper;
+    uint32_t generation;
+    uint32_t next_free;
+} SeenExecutorCoreLeaseSlot;
+static SeenExecutorCoreLeaseSlot
+    seen_executor_core_leases[SEEN_EXECUTOR_CORE_LEASE_SLOTS];
+static _Atomic uint64_t seen_executor_core_lease_count;
+static uint32_t seen_executor_core_lease_unused;
+static uint32_t seen_executor_core_lease_free; /* index + 1, zero is empty */
+/* At most half full; actual wrapper identity prevents safe literal forgery.
+ * No complete lease-table scan on normal construction or destruction. */
+#define SEEN_EXECUTOR_LEASE_BINDINGS (SEEN_EXECUTOR_CORE_LEASE_SLOTS * 2U + 1U)
+typedef struct SeenExecutorLeaseBinding {
+    int64_t wrapper; /* zero empty; -1 tombstone (not an object address) */
+    uint32_t slot;
+} SeenExecutorLeaseBinding;
+static SeenExecutorLeaseBinding
+    seen_executor_lease_bindings[SEEN_EXECUTOR_LEASE_BINDINGS];
+static uint32_t seen_executor_binding_index(int64_t wrapper, int inserting) {
+    uint64_t hash = ((uint64_t)wrapper >> 3) * UINT64_C(11400714819323198485);
+    uint32_t start = (uint32_t)(hash % SEEN_EXECUTOR_LEASE_BINDINGS);
+    uint32_t tombstone = SEEN_EXECUTOR_LEASE_BINDINGS;
+    for (uint32_t step = 0; step < SEEN_EXECUTOR_LEASE_BINDINGS; ++step) {
+        uint32_t index = (start + step) % SEEN_EXECUTOR_LEASE_BINDINGS;
+        int64_t value = seen_executor_lease_bindings[index].wrapper;
+        if (value == wrapper) return index;
+        if (value == -1 && tombstone == SEEN_EXECUTOR_LEASE_BINDINGS)
+            tombstone = index;
+        if (value == 0) return inserting &&
+            tombstone != SEEN_EXECUTOR_LEASE_BINDINGS ? tombstone : index;
+    }
+    return inserting ? tombstone : SEEN_EXECUTOR_LEASE_BINDINGS;
+}
+
+static SeenExecutorCoreLeaseSlot *seen_executor_core_bound_slot(uint64_t bound,
+    int64_t wrapper, int64_t payload) {
+    uint32_t low = (uint32_t)bound;
+    uint32_t generation = (uint32_t)(bound >> 32);
+    if (!low || low > SEEN_EXECUTOR_CORE_LEASE_SLOTS || !generation || !wrapper)
+        return NULL;
+    SeenExecutorCoreLeaseSlot *lease = &seen_executor_core_leases[low - 1];
+    if (lease->generation != generation || lease->wrapper != wrapper ||
+        !lease->core) return NULL;
+    SeenExecutorCoreSlot *core = seen_executor_core_slot(lease->core);
+    return core && core->payload == payload ? lease : NULL;
+}
+
+/* One lock orders binding publication and final unbinding. No user callback
+ * or payload dereference occurs under it. Exact wrapper identity is needed:
+ * source class fields are public, so copying token fields is not retention. */
+static int32_t seen_executor_core_bind_locked(uint64_t core, int64_t wrapper,
+    uint64_t *out_bound) {
+    if (wrapper == -1) return SEEN_SYNC_INVALID;
+    uint32_t binding = seen_executor_binding_index(wrapper, 1);
+    if (binding == SEEN_EXECUTOR_LEASE_BINDINGS) return SEEN_SYNC_LIMIT;
+    if (seen_executor_lease_bindings[binding].wrapper == wrapper)
+        return SEEN_SYNC_INVALID;
+    uint32_t available;
+    if (seen_executor_core_lease_free) {
+        available = seen_executor_core_lease_free - 1;
+        seen_executor_core_lease_free =
+            seen_executor_core_leases[available].next_free;
+    } else {
+        if (seen_executor_core_lease_unused == SEEN_EXECUTOR_CORE_LEASE_SLOTS)
+            return SEEN_SYNC_LIMIT;
+        available = seen_executor_core_lease_unused++;
+    }
+    SeenExecutorCoreLeaseSlot *lease = &seen_executor_core_leases[available];
+    seen_executor_lease_bindings[binding].wrapper = wrapper;
+    seen_executor_lease_bindings[binding].slot = available;
+    ++lease->generation;
+    lease->core = core;
+    lease->wrapper = wrapper;
+    *out_bound = seen_executor_thread_handle(available, lease->generation);
+    atomic_fetch_add_explicit(&seen_executor_core_lease_count, 1,
+                               memory_order_relaxed);
+    return SEEN_SYNC_OK;
+}
+
+int32_t seen_executor_core_bind(uint64_t *lease, int64_t wrapper,
+    int64_t payload, uint64_t *out_bound) {
+    if (!lease || !*lease || !wrapper || !out_bound || *out_bound)
+        return SEEN_SYNC_INVALID;
+    if (pthread_mutex_lock(&seen_executor_core_registry) != 0)
+        return SEEN_SYNC_UNAVAILABLE;
+    SeenExecutorCoreSlot *core = seen_executor_core_slot(*lease);
+    int32_t status = SEEN_SYNC_INVALID;
+    if (core && core->payload == payload) {
+        status = seen_executor_core_bind_locked(*lease, wrapper, out_bound);
+        if (status == SEEN_SYNC_OK) *lease = 0;
+    }
+    pthread_mutex_unlock(&seen_executor_core_registry);
+    return status;
+}
+
+int32_t seen_executor_core_clone_bound(uint64_t bound, int64_t wrapper,
+    int64_t payload, int64_t new_wrapper, uint64_t *out_bound) {
+    if (!new_wrapper || !out_bound || *out_bound) return SEEN_SYNC_INVALID;
+    if (pthread_mutex_lock(&seen_executor_core_registry) != 0)
+        return SEEN_SYNC_UNAVAILABLE;
+    SeenExecutorCoreLeaseSlot *lease =
+        seen_executor_core_bound_slot(bound, wrapper, payload);
+    int32_t status = SEEN_SYNC_INVALID;
+    if (lease) {
+        SeenExecutorCoreSlot *core = seen_executor_core_slot(lease->core);
+        status = SEEN_SYNC_LIMIT;
+        if (atomic_load_explicit(&core->strong, memory_order_relaxed) <
+            SEEN_EXECUTOR_MAX_CORE_REFS) {
+            status = seen_executor_core_bind_locked(lease->core, new_wrapper,
+                                                     out_bound);
+            if (status == SEEN_SYNC_OK)
+                atomic_fetch_add_explicit(&core->strong, 1, memory_order_relaxed);
+        }
+    }
+    pthread_mutex_unlock(&seen_executor_core_registry);
+    return status;
+}
+
+int32_t seen_executor_core_validate_bound(uint64_t bound, int64_t wrapper,
+    int64_t payload) {
+    if (pthread_mutex_lock(&seen_executor_core_registry) != 0)
+        return SEEN_SYNC_UNAVAILABLE;
+    int valid = seen_executor_core_bound_slot(bound, wrapper, payload) != NULL;
+    pthread_mutex_unlock(&seen_executor_core_registry);
+    return valid ? SEEN_SYNC_OK : SEEN_SYNC_INVALID;
+}
+
+int32_t seen_executor_core_release_bound(uint64_t *bound, int64_t wrapper,
+    int64_t payload) {
+    if (!bound) return SEEN_SYNC_INVALID;
+    if (!*bound) return SEEN_SYNC_OK;
+    if (pthread_mutex_lock(&seen_executor_core_registry) != 0)
+        return SEEN_SYNC_UNAVAILABLE;
+    SeenExecutorCoreLeaseSlot *lease =
+        seen_executor_core_bound_slot(*bound, wrapper, payload);
+    if (!lease) {
+        pthread_mutex_unlock(&seen_executor_core_registry);
+        return SEEN_SYNC_INVALID;
+    }
+    uint64_t core = lease->core;
+    uint32_t binding = seen_executor_binding_index(wrapper, 0);
+    if (binding == SEEN_EXECUTOR_LEASE_BINDINGS ||
+        seen_executor_lease_bindings[binding].wrapper != wrapper ||
+        &seen_executor_core_leases[seen_executor_lease_bindings[binding].slot] != lease)
+        abort();
+    seen_executor_lease_bindings[binding].wrapper = -1;
+    if (lease->generation != UINT32_MAX) {
+        lease->next_free = seen_executor_core_lease_free;
+        seen_executor_core_lease_free = (uint32_t)(lease - seen_executor_core_leases) + 1;
+    }
+    lease->core = 0;
+    lease->wrapper = 0;
+    *bound = 0;
+    atomic_fetch_sub_explicit(&seen_executor_core_lease_count, 1,
+                               memory_order_relaxed);
+    pthread_mutex_unlock(&seen_executor_core_registry);
+    /* This detached record still owns exactly one count, so a concurrent
+     * release of another wrapper cannot finalize its payload before us. */
+    return seen_executor_core_release(&core);
+}
+uint64_t seen_executor_live_core_leases(void) {
+    return atomic_load_explicit(&seen_executor_core_lease_count,
+                                memory_order_relaxed);
+}
+
 int32_t seen_executor_thread_create_leased(int64_t entry, uint64_t lease,
     uint64_t stack_bytes, uint64_t *out_handle) {
     uint64_t worker = 0;
@@ -435,6 +605,27 @@ int32_t seen_executor_thread_create_leased(int64_t entry, uint64_t lease,
     (void)entry; (void)lease; (void)stack_bytes; (void)out_handle;
     return SEEN_SYNC_UNSUPPORTED;
 }
+int32_t seen_executor_core_bind(uint64_t *lease, int64_t wrapper,
+    int64_t payload, uint64_t *out_bound) {
+    (void)lease; (void)wrapper; (void)payload; (void)out_bound;
+    return SEEN_SYNC_UNSUPPORTED;
+}
+int32_t seen_executor_core_clone_bound(uint64_t bound, int64_t wrapper,
+    int64_t payload, int64_t new_wrapper, uint64_t *out_bound) {
+    (void)bound; (void)wrapper; (void)payload; (void)new_wrapper; (void)out_bound;
+    return SEEN_SYNC_UNSUPPORTED;
+}
+int32_t seen_executor_core_validate_bound(uint64_t bound, int64_t wrapper,
+    int64_t payload) {
+    (void)bound; (void)wrapper; (void)payload; return SEEN_SYNC_UNSUPPORTED;
+}
+int32_t seen_executor_core_release_bound(uint64_t *bound, int64_t wrapper,
+    int64_t payload) {
+    (void)wrapper; (void)payload;
+    if (bound && !*bound) return SEEN_SYNC_OK;
+    return SEEN_SYNC_UNSUPPORTED;
+}
+uint64_t seen_executor_live_core_leases(void) { return 0; }
 uint64_t seen_executor_current_owner(void) { return 0; }
 int64_t seen_executor_current_task(void) { return 0; }
 int64_t seen_executor_swap_task(int64_t task) { (void)task; return 0; }

@@ -22,6 +22,20 @@ int32_t seen_executor_core_retain(uint64_t lease, uint64_t *out_lease);
 int32_t seen_executor_core_release(uint64_t *lease);
 int32_t seen_executor_core_view(uint64_t lease, int64_t *out_payload);
 uint64_t seen_executor_live_cores(void);
+/* Bound Seen wrappers prevent safe literals from forging another wrapper's
+ * ownership. Every operation verifies actual wrapper address and payload.
+ * bind transfers one existing raw count only on success; clone acquires one.
+ * These are unsafe native construction primitives, never public safe FFI. */
+int32_t seen_executor_core_bind(uint64_t *lease, int64_t wrapper,
+    int64_t payload, uint64_t *out_bound);
+int32_t seen_executor_core_clone_bound(uint64_t bound, int64_t wrapper,
+    int64_t payload, int64_t new_wrapper, uint64_t *out_bound);
+int32_t seen_executor_core_validate_bound(uint64_t bound, int64_t wrapper,
+    int64_t payload);
+int32_t seen_executor_core_release_bound(uint64_t *bound, int64_t wrapper,
+    int64_t payload);
+uint64_t seen_executor_live_core_leases(void);
+
 /* Retains a worker count before starting; rolls back on failure and releases
  * only after entry returns. TLS owner remains the actual payload address. */
 int32_t seen_executor_thread_create_leased(int64_t entry, uint64_t lease,

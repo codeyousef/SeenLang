@@ -149,6 +149,41 @@ int main(int argc, char **argv) {
     assert(pthread_join(finalizer, NULL) == 0);
     assert(!root && atomic_load(&thread_cleanups) == 1);
     assert(atomic_load(&cleanups) == 7);
+    /* Source wrappers have public primitive fields. Another literal copying
+     * both token and payload must not dereference or release the real owner. */
+    probe = new_core();
+    int64_t address = (int64_t)(uintptr_t)probe;
+    root = register_core(probe);
+    int wrappers[5] = {0};
+    uint64_t bound[4] = {0};
+    assert(seen_executor_core_bind(&root, (int64_t)(uintptr_t)&wrappers[0],
+        address, &bound[0]) == SEEN_SYNC_OK && !root);
+    uint64_t forged = bound[0];
+    assert(seen_executor_core_validate_bound(forged,
+        (int64_t)(uintptr_t)&wrappers[1], address) == SEEN_SYNC_INVALID);
+    assert(seen_executor_core_release_bound(&forged,
+        (int64_t)(uintptr_t)&wrappers[1], address) == SEEN_SYNC_INVALID);
+    assert(forged == bound[0]);
+    assert(seen_executor_core_validate_bound(bound[0],
+        (int64_t)(uintptr_t)&wrappers[0], address + 8) == SEEN_SYNC_INVALID);
+    for (int i = 1; i < 4; ++i)
+        assert(seen_executor_core_clone_bound(bound[0],
+            (int64_t)(uintptr_t)&wrappers[0], address,
+            (int64_t)(uintptr_t)&wrappers[i], &bound[i]) == SEEN_SYNC_OK);
+    assert(seen_executor_live_core_leases() == 4);
+    rejected = 0;
+    assert(seen_executor_core_clone_bound(bound[0],
+        (int64_t)(uintptr_t)&wrappers[0], address,
+        (int64_t)(uintptr_t)&wrappers[4], &rejected) == SEEN_SYNC_LIMIT);
+    assert(!rejected); /* no retained count on bound-record exhaustion */
+    stale = bound[0];
+    for (int i = 0; i < 4; ++i)
+        assert(seen_executor_core_release_bound(&bound[i],
+            (int64_t)(uintptr_t)&wrappers[i], address) == SEEN_SYNC_OK);
+    assert(seen_executor_core_validate_bound(stale,
+        (int64_t)(uintptr_t)&wrappers[0], address) == SEEN_SYNC_INVALID);
+    assert(seen_executor_live_core_leases() == 0);
+    assert(atomic_load(&cleanups) == 8);
     assert(seen_executor_live_cores() == 0);
     assert(seen_memory_used_bytes() == baseline);
     puts("PASS: bounded core ownership, concurrency, rollback, join ordering, region rejection");
