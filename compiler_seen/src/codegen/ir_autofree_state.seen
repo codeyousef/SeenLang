@@ -6,7 +6,7 @@
 // moves, drops and E_DROP_NOT_OWNER for the statement and expression drivers.
 // Every entry point does nothing unless dropGlueActive() is true.
 
-import parser.real_parser.{ParserExpressionNode, StatementNode, FunctionNode}
+import parser.real_parser.{ParserExpressionNode, StatementNode, FunctionNode, seenGlobalIsThreadLocal}
 import str.string.{StringBuilder}
 import process.process.{processExit}
 import codegen.ir_decl_registry.{hasConventionMarkImpl, lookupCResourceDestructorStateImpl, recordLateUserDeclareIntoStateImpl}
@@ -23,14 +23,16 @@ import codegen.ir_string_interp_gen.{emitSeenStringConcatImpl, convertInterpolat
 import codegen.ir_path_expr.{buildChainedPathExprImpl}
 import codegen.ir_enum_lookup.{isEnumVariantImpl}
 import codegen.ir_variable_gen.{getExprVariableNameImpl}
-import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl}
+import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl, moduleOwnedGeneratedFunctionSymbolImpl}
 import codegen.ir_generic_aggregate.{genericAggregateClassCountImpl, genericAggregateClassParameterTableImpl}
 import typechecker.ownership_rules.{builtinMethodYieldsOwner, builtinMethodStoresArguments}
 import codegen.ir_codegen_type_state.{isDataTypeState, isInlineDataStructState, isImmutableValueClassState, isImmutableValueTypeState, mapTypeState}
+import codegen.ir_codegen_module_state.{isModuleConstMutableWithModuleStateImpl}
+import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
 import codegen.ir_codegen_metrics_state.{cseClear}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl}
 import codegen.ir_string_collect.{extractStructFieldTypesImpl}
-import codegen.ir_drop_glue.{dropGlueActive, dropSetCurrentResultBorrowed, dropCurrentResultBorrowed, dropActiveImmutableValueClass, dropBindValueLayouts, dropValueFieldsDefinitionsFor, dropValueFieldsSymbol, dropValueClassReleaseDefinitionsFor, dropSplitList, dropValueRegisterHandleTemp, dropValueClaimHandleTemp, dropValueGroupTempsSince, dropValueHasGroupTemp, dropValueClaimGroupTemp, dropCanonicalType, dropInsideUnsafe, dropInDestructor, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
+import codegen.ir_drop_glue.{dropGlueActive, dropSetCurrentResultBorrowed, dropCurrentResultBorrowed, dropValueLayoutsActive, dropActiveImmutableValueClass, dropBindValueLayouts, dropValueFieldsDefinitionsFor, dropValueFieldsSymbol, dropValueClassReleaseDefinitionsFor, dropValueGlobalSlotDefinitionsFor, dropSplitList, dropValueRegisterHandleTemp, dropValueClaimHandleTemp, dropValueGroupTempsSince, dropValueHasGroupTemp, dropValueClaimGroupTemp, dropCanonicalType, dropInsideUnsafe, dropInDestructor, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
 
 var g_dropExcludedCache: String = ""
 var g_dropExcludedCacheStamp: Int = -1
@@ -275,6 +277,36 @@ fun dropUsesMemberwiseCopyState(typeName: String) r: Bool {
     if dropActiveImmutableValueClass(typeName) { return true }
     return dropKindOfTypeState(typeName) == 9 and
         isImmutableValueTypeState(typeName)
+}
+
+fun dropValueGlobalIsThreadLocalState(globalIndex: Int, typeName: String)
+    r: Bool {
+
+    return seenGlobalIsThreadLocal(
+        isModuleConstMutableWithModuleStateImpl(globalIndex), typeName)
+}
+
+// Invoke after storing an activated Value global. The runtime deduplicates
+// the actual (TLS-resolved) slot address, so imported assignments and repeated
+// replacements retain exactly one finalizer for the slot's current contents.
+fun dropTrackValueGlobalState(output: StringBuilder, typeName: String,
+    globalName: String, globalIndex: Int) r: Void {
+
+    if not dropUsesMemberwiseCopyState(typeName) { return }
+    dropEnsureValueLifetimeState(typeName)
+    let callbackName = moduleOwnedGeneratedFunctionSymbolImpl(
+        "__seen_value_global_slot_" + globalName)
+    let callback = "@" + quoteIdentIfNeededImpl(callbackName)
+    let definitions = dropValueGlobalSlotDefinitionsFor(callback, typeName)
+    if definitions != "" {
+        appendFeatureGeneratedDefinitionImpl(definitions)
+        dropGlueNoteDefinitionsLength(getFeatureGeneratedDefinitionsLengthImpl())
+    }
+    var tls = "0"
+    if dropValueGlobalIsThreadLocalState(globalIndex, typeName) { tls = "1" }
+    output.append("  call void @seen_value_track_global(ptr @" +
+        quoteIdentIfNeededImpl(globalName) + ", ptr " + callback +
+        ", i64 " + tls + ")\n")
 }
 
 // 0 not droppable, 1 class handle, 2 array, for the current module.

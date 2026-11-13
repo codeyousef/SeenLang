@@ -1271,6 +1271,36 @@ fun dropValueClassReleaseDefinitionsFor(typeName: String) r: String {
     return output.toString()
 }
 
+// Slot callbacks release the value currently owned by one global address.
+// They are distinct from payload callbacks: a heap class slot contains an
+// i64 handle, while inline data lives directly at the registered address.
+fun dropValueGlobalSlotDefinitionsFor(symbol: String, typeName: String)
+    r: String {
+
+    if not dropActiveImmutableValueClass(typeName) and
+        not dropActiveInlineValueType(typeName) { return "" }
+    let marker = "#value-global-slot:" + symbol
+    if dropGlueWasEmitted(marker) { return "" }
+    dropGlueMarkEmitted(marker)
+    let output = StringBuilder.new()
+    output.append("define internal void " + symbol +
+        "(i64 %slot) nounwind {\nentry:\n")
+    output.append("  %p = inttoptr i64 %slot to ptr\n")
+    if dropActiveImmutableValueClass(typeName) {
+        output.append("  %value = load i64, ptr %p\n")
+        output.append("  store i64 0, ptr %p\n")
+        output.append("  call void @\"" + dropCanonicalType(typeName) +
+            ".__value_release\"(i64 %value)\n")
+    } else {
+        output.append("  call void " + dropValueFieldsSymbol(typeName, false) +
+            "(i64 %slot)\n")
+        output.append("  store " + dropSlotLlvmType(9, typeName) +
+            " zeroinitializer, ptr %p\n")
+    }
+    output.append("  ret void\n}\n\n")
+    return output.toString()
+}
+
 // Glue of a class or generic class instance. fieldTypes are the (already
 // substituted) field types; userDropSymbol is "" or the class's drop().
 // A field owning the same type (next: T or next: T?) is released by a loop,

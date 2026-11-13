@@ -5,6 +5,7 @@ Extracted from llvm_ir_gen.seen to deduplicate single- and multi-module paths.
 
 import parser.real_parser.{ProgramNode, FunctionNode, seenGlobalIsThreadLocal}
 import str.string.{StringBuilder}
+import codegen.ir_drop_glue.{dropActiveInlineValueType, dropCanonicalType}
 import codegen.ir_method_receiver.{getDeclaredFunctionNameImpl}
 import codegen.ir_optimization.{parseGlobalVarMutable, parseGlobalVarType, parseGlobalVarValue, pipeGet}
 import codegen.ir_decl_late_declares.{moduleBuilderAlreadyDeclaresFunctionCoreImpl}
@@ -49,6 +50,9 @@ fun quoteModuleEmitIdentIfNeeded(name: String) r: String {
 }
 
 fun mapGlobalVarLlvmTypeImpl(seenType: String) r: String {
+    if dropActiveInlineValueType(seenType) {
+        return "%" + dropCanonicalType(seenType)
+    }
     if seenType == "Float" {
         return "double"
     }
@@ -65,6 +69,7 @@ fun mapGlobalVarLlvmTypeImpl(seenType: String) r: String {
 }
 
 fun defaultGlobalVarInitializerImpl(seenType: String) r: String {
+    if dropActiveInlineValueType(seenType) { return "zeroinitializer" }
     if seenType == "Float" {
         return "0.0"
     }
