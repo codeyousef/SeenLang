@@ -8,7 +8,51 @@ fun bytesInUse() r: Int {
     unsafe { count = seen_memory_used_bytes() }
     return count
 }
+fun replacementRound() r: Void {
+    let keys = Array<String>()
+    let values = Array<JsonValue>()
+    keys.push("first")
+    keys.push("middle")
+    keys.push("last")
+    values.push(JsonValue_stringCopy("first-old"))
+    values.push(JsonValue_stringCopy("middle-old"))
+    values.push(JsonValue_stringCopy("last-old"))
+    let object = JsonValue_object(keys, values)
+    JsonValue_destroyArray(values)
+    keys.free()
+    object.set("middle", JsonValue_stringCopy("middle-new"))
+    if object.objectValues.length() != 3 or
+        object.objectValues[0].stringValue != "first-old" or
+        object.objectValues[1].stringValue != "middle-new" or
+        object.objectValues[2].stringValue != "last-old" {
+        abort("JSON middle replacement changed element ordering")
+    }
+    object.set("first", JsonValue_stringCopy("first-new"))
+    object.set("last", JsonValue_stringCopy("last-new"))
+    if object.objectKeys[0] != "first" or object.objectKeys[1] != "middle" or
+        object.objectKeys[2] != "last" or
+        object.objectValues[0].stringValue != "first-new" or
+        object.objectValues[1].stringValue != "middle-new" or
+        object.objectValues[2].stringValue != "last-new" {
+        abort("JSON replacement changed keys or independent values")
+    }
+    JsonValue_destroy(object)
+    let oneKey = Array<String>()
+    let oneValue = Array<JsonValue>()
+    oneKey.push("only")
+    oneValue.push(JsonValue_stringCopy("only-old"))
+    let single = JsonValue_object(oneKey, oneValue)
+    JsonValue_destroyArray(oneValue)
+    oneKey.free()
+    single.set("only", JsonValue_stringCopy("only-new"))
+    if single.objectValues.length() != 1 or
+        single.objectValues[0].stringValue != "only-new" {
+        abort("JSON single-element replacement changed value")
+    }
+    JsonValue_destroy(single)
+}
 fun round() r: Void {
+    replacementRound()
     let source = Array<JsonValue>()
     source.push(JsonValue_stringCopy("owned literal copy"))
     let first = JsonValue_array(source)

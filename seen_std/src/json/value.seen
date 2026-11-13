@@ -1,5 +1,3 @@
-import core.option.{ownershipReplace}
-
 @safe
 extern "C" fun seen_string_clone_owned(value: String) r: String
 // Foreign destructor: consumes one String count, never the caller's other
@@ -141,7 +139,7 @@ class JsonValue {
                     return
                 }
                 value.isContainerOwned = true
-                let removed = ownershipReplace(this.objectValues[i], value)
+                let removed = jsonValueReplaceOwnedAt(this.objectValues, i, value)
                 jsonValueDestroyTree(removed, true)
                 return
             }
@@ -184,6 +182,19 @@ class JsonValue {
 
 // JSON containers are unique-owner trees. This bounded-by-tree walk rejects
 // direct and indirect cycles before a detached value is moved into a parent.
+// Move one owned element out while preserving insertion order. Pop leaves
+// capacity unchanged, so replacing it cannot allocate or call user cleanup
+// before the array has regained its original length and ordering.
+fun jsonValueReplaceOwnedAt(values: Array<JsonValue>, index: Int,
+    replacement: JsonValue) r: JsonValue {
+    let last = values.length() - 1
+    values.swap(index, last)
+    let removed = values.pop()
+    values.push(replacement)
+    values.swap(index, last)
+    return removed
+}
+
 fun jsonValueContains(value: JsonValue, target: JsonValue) r: Bool {
     if value == target {
         return true
