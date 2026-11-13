@@ -1,3 +1,5 @@
+import codegen.ir_class_gen_support.{isRuntimeBackedVecMethodImpl}
+import codegen.ir_decl_scan.{shouldSkipVecMethodDeclImpl}
 import codegen.ir_codegen_state.{setOwningExpressionRequest, takeOwningExpressionRequest}
 import str.string.{StringBuilder}
 import typechecker.safety_mode.{setDropModeEnabled}
@@ -49,6 +51,19 @@ fun main() r: Int {
         not nativeCollectionMethodNameImpl("Vec", "append") and
         not nativeCollectionMethodNameImpl("HashMap", "custom"),
         "source-only methods must not evaluate arguments in a failed native probe")
+    let nativeVecMethods = ["drain", "tryPush", "tryReserve", "tryEnsureCapacity", "tryToArray"]
+    var nativeMethodIndex = 0
+    while nativeMethodIndex < nativeVecMethods.length() {
+        let method = nativeVecMethods[nativeMethodIndex]
+        requireCallBoxing(nativeCollectionMethodNameImpl("Vec", method) and
+            isRuntimeBackedVecMethodImpl(method) and shouldSkipVecMethodDeclImpl(method),
+            "runtime Vec methods must not emit duplicate source bodies or source declarations")
+        nativeMethodIndex = nativeMethodIndex + 1
+    }
+    requireCallBoxing(not isRuntimeBackedVecMethodImpl("withCapacity") and
+        not shouldSkipVecMethodDeclImpl("withCapacity") and
+        not nativeCollectionMethodNameImpl("Vec", "locateSlot"),
+        "source Vec factories and source-only helpers must remain available")
     requireCallBoxing(not shouldPrepareEarlyMethodFastPathArgsImpl("HashMap<Int,Int>") and
         not shouldPrepareEarlyMethodFastPathArgsImpl("Vec<Int>") and
         shouldPrepareEarlyMethodFastPathArgsImpl("dyn Reader"),

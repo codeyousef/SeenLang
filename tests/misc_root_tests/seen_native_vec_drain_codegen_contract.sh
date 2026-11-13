@@ -20,6 +20,10 @@ export SEEN_INTERNAL_UNMIGRATED_TESTS=0
 source "$ROOT/scripts/compiled_fixture_support.sh"
 for profile in fast release undefined address; do
     compile_case "$profile" map "$ROOT/tests/fixtures/native-vec-drain/main.seen"
+    if rg -q '^[[:space:]]*define[^@]*@"?Vec_drain"?\(' "$TMP_DIR/map-$profile-ir"; then
+        echo "FAIL: $profile emitted the source Vec.drain body over its runtime declaration" >&2
+        exit 1
+    fi
     rg -q 'call ptr @Vec_drain_str' "$TMP_DIR/map-$profile-ir"
     rg -q 'call ptr @Vec_drain_layout\(ptr .*, i64 8, i32 0\)' "$TMP_DIR/map-$profile-ir"
     rg -q 'call ptr @Vec_drain_layout\(ptr .*, i64 1, i32 0\)' "$TMP_DIR/map-$profile-ir"
