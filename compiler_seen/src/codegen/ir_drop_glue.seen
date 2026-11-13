@@ -47,7 +47,7 @@ import str.string.{StringBuilder}
 import typechecker.safety_mode.{dropModeEnabled}
 import typechecker.semantic_registry.{semanticFuturePayload}
 import typechecker.ownership_rules.{ownershipNullableHeaderPayload}
-import codegen.ir_module_function_identity.{moduleClosedTypeIdentityImpl, moduleSourceDeclarationOwnerImpl, g_moduleFunctionOwner}
+import codegen.ir_module_function_identity.{modulePhysicalClassRowImpl, moduleClosedTypeIdentityImpl, moduleSourceDeclarationOwnerImpl, g_moduleFunctionOwner}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.type_registry_core.{findStructReg}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl}
@@ -259,6 +259,20 @@ fun dropCanonicalType(typeName: String) r: String {
     }
     if trimmed.startsWith("Optional<") {
         return "Option<" + trimmed.substring(9, trimmed.length())
+    }
+    // Leaf metadata and callbacks describe the registered physical owner.
+    // Resolve only an exact canonical declaration binding; stripping a leaf
+    // name would confuse unrelated modules and bypass allocator exclusions.
+    var base = trimmed
+    let open = trimmed.indexOf("<", 0)
+    if open >= 0 { base = trimmed.substring(0, open) }
+    if base.contains("::") {
+        let row = modulePhysicalClassRowImpl(base, g_dropStructNames)
+        if row >= 0 {
+            let physical = g_dropStructNames[row]
+            if open >= 0 { return physical + trimmed.substring(open, trimmed.length()) }
+            return physical
+        }
     }
     return trimmed
 }
@@ -539,6 +553,8 @@ fun dropTypeKind(typeName: String) r: Int {
         let resolvedFuture = moduleClosedTypeIdentityImpl(typeName, g_moduleFunctionOwner)
         if resolvedFuture != "" and semanticFuturePayload(resolvedFuture) != "" { return 10 }
     }
+    let physicalType = dropCanonicalType(typeName)
+    if physicalType != typeName { return dropTypeKind(physicalType) }
     if dropActiveInlineValueType(typeName) { return 9 }
     if dropOwnedInlineType(typeName) and
         (dropInlineStorageHasReferences(typeName, 0) or
@@ -2039,7 +2055,7 @@ fun dropAppendClassGlue(output: StringBuilder, typeName: String,
         dropNoteDestructor(destructor)
         return
     }
-    let fieldTypes = dropSplitList(g_dropStructFieldTypes[classIdx], "|")
+    let fieldTypes = dropInlinePlaceFieldTypes(typeName)
     dropAppendObjectGlue(output, typeName, classIdx, fieldTypes,
         dropUserDropSymbol(classIdx, typeName), pending, "", true)
 }
@@ -2467,7 +2483,7 @@ fun emitDropGlueDefinition(output: StringBuilder, typeName: String) r: Void {
     pending.push(dropCanonicalType(typeName))
     var next = 0
     while next < pending.length() {
-        let current = pending[next]
+        let current = dropCanonicalType(pending[next])
         next = next + 1
         if not dropGlueWasEmitted(current) {
             let kind = dropTypeKind(current)

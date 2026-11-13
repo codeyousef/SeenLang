@@ -1,5 +1,6 @@
+import codegen.ir_link_gen.{registerLinkableClass}
 import typechecker.safety_mode.{setDropModeEnabled}
-import codegen.ir_drop_glue.{dropBindRegistry, dropTypeKind, dropSpellingIsSafe, dropGlueDefinitionsFor, dropResetFunctionState}
+import codegen.ir_drop_glue.{dropBindRegistry, dropTypeKind, dropSpellingIsSafe, dropGlueDefinitionsFor, dropResetFunctionState, dropBindActiveValueLayouts, dropBindValueLayouts, dropBindOwnedInlineLayouts, dropBindInlineUserCleanupLayouts, dropBindInlineDestructorRows, dropInlineDestructorSymbol, dropBindClassDestructorFrames, dropClassDestructorUsesFlagFrame, dropClassDestructorPrivateSymbol, dropResetValueLayouts, dropGlueSyncModule}
 import bootstrap.frontend.{run_frontend_declarations}
 import typechecker.lexical_semantic.{collectLexicalSemanticModule}
 import codegen.ir_decl_registry.{preRegisterClassTypesImpl}
@@ -34,7 +35,7 @@ fun registerIdentityFixture(program: ProgramNode, owner: String,
 }
 
 fun canonicalPhysicalClassRows() r: Void {
-    let source = "class Shard { var tensorNames: Array<String>; var paths: Array<String>; fun count() r: Int { return 3 }; static fun create() r: Int { return 7 } }"
+    let source = "class Shard { var tensorNames: Array<String>; var paths: Array<String>; fun count() r: Int { return 3 }; static fun create() r: Int { return 7 }; fun drop() {} }"
     let parsed = run_frontend_declarations(source, "physical-class.seen", "en")
     requireModuleIdentity(parsed.success)
     let registry = SemanticDeclarationRegistry.new()
@@ -100,9 +101,43 @@ fun canonicalPhysicalClassRows() r: Void {
         dropTypeKind("Array<first::Shard>") == 2 and dropTypeKind("Option<first::Shard>") == 4 and
         dropTypeKind("second::Shard") == 0 and not dropSpellingIsSafe("Array<own:Shard>") and
         not dropSpellingIsSafe("first:Shard") and not dropSpellingIsSafe("first:::Shard"))
+    dropGlueSyncModule("canonical.class", 0)
     let canonicalCleanup = dropGlueDefinitionsFor("Array<first::Shard>")
-    requireModuleIdentity(canonicalCleanup.contains("call void @\"first::Shard.__drop\"") and
+    requireModuleIdentity(canonicalCleanup.contains("call void @\"ImportedShard.__drop\"") and
         canonicalCleanup.contains("call void @\"Array<String>.__drop\""))
+    dropBindRegistry(["ImportedShard"], ["{ ptr, ptr }"],
+        ["Array<String>|Array<String>"], [16], [""], [""], "ImportedShard")
+    requireModuleIdentity(dropTypeKind("first::Shard") == 0)
+    dropBindRegistry(["ImportedShard"], ["{ ptr, ptr }"],
+        ["Array<String>|Array<String>"], [16], [""], [""], "")
+    dropBindValueLayouts("ImportedShard", "")
+    dropBindOwnedInlineLayouts("ImportedShard")
+    dropBindInlineUserCleanupLayouts("ImportedShard")
+    dropBindInlineDestructorRows("ImportedShard\tImportedShard_drop\n")
+    dropBindClassDestructorFrames("ImportedShard")
+    requireModuleIdentity(dropTypeKind("first::Shard") == 9 and
+        dropInlineDestructorSymbol("first::Shard") == "ImportedShard_drop" and
+        dropClassDestructorUsesFlagFrame("first::Shard") and
+        dropClassDestructorPrivateSymbol("first::Shard") == "ImportedShard__drop_body")
+    dropResetValueLayouts()
+    dropBindValueLayouts("", "ImportedShard")
+    dropBindActiveValueLayouts("", "ImportedShard")
+    dropGlueSyncModule("canonical.retained", 0)
+    let retainedCleanup = dropGlueDefinitionsFor("first::Shard")
+    requireModuleIdentity(retainedCleanup.contains("ImportedShard.__value_release") and
+        not retainedCleanup.contains("first::Shard.__value_release"))
+    dropResetValueLayouts()
+    dropBindRegistry(["ImportedShard"], ["{ ptr, ptr }"],
+        ["Array<String>|Array<String>"], [16], ["drop"], ["Void"], "")
+    dropGlueSyncModule("canonical.destructor", 0)
+    let destructorCleanup = dropGlueDefinitionsFor("first::Shard")
+    requireModuleIdentity(destructorCleanup.contains("call void @\"ImportedShard_drop\"") and
+        not destructorCleanup.contains("call void @\"first::Shard_drop\""))
+    registerLinkableClass("ImportedShard")
+    dropGlueSyncModule("canonical.link", 0)
+    let linkCleanup = dropGlueDefinitionsFor("first::Shard")
+    requireModuleIdentity(linkCleanup.contains("call void @seen_link_free(ptr %p)") and
+        not linkCleanup.contains("call void @seen_inline_storage_free(ptr %p"))
 }
 
 fun main() r: Int {
