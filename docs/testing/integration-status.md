@@ -60,18 +60,26 @@ receipts do not authorize issue closures or release certification.
   `602f456e` adds both graph edges and preflight requirements; mutation controls
   confirm the preflight rejects either missing edge. No candidate came from
   Verify32.
-- Verify33 is building fixed `602f456e` with the pinned builder at the verify
-  tier, a 16 GiB hard limit, zero swap, 24 tasks and serial workers. Its actual
-  discovery includes all 528 modules. The isolated offline cache contains eight
-  copied, hash-checked archives from the existing host cache. Fresh executable
-  results remain pending.
+- Verify33 (`602f456e`) discovered all 528 modules, then stopped after 174
+  seconds in semantic checking: the pinned builder required unsafe access to
+  the new helper's compiler-global owner. `e1218bee` passes the owner explicitly
+  from its caller. Current implicit thread-local source semantics and the
+  pinned builder's older behavior remain distinct; no annotation was added.
+- Verify34 is building fixed `e1218bee` at the verify tier with a 16 GiB hard
+  limit, zero swap, 24 tasks and serial workers. All 528 modules passed lexical
+  semantics and IR emission is in progress. Eight existing offline archives
+  were copied and hash-checked in its isolated cache. No candidate or
+  acceptance result is claimed yet.
 - The nullable-view header cohort and ordinary inline Data user-destructors
   are integrated for verification. Data flag frames now include actual
   destructor heap paths, including explicit canonical `drop()` calls. Region
   controls preserve the existing R5 rejection of region-created user-drop
   types and test legal `outside {}` construction. Inherited dynamic cleanup
-  remains held until its complete concrete allocation and partial-field routes
-  are coherent.
+  is joined for review, with concrete allocation, partial-field and exact
+  generic-body demands. A further build is held while the iterative chain
+  cleanup is repaired to preserve declaration-order effects through an
+  explicit continuation worklist. Nominal type classification after physical
+  layout normalization is also under review.
 - Canonical class identities now bind to actual registered physical layout
   rows, with ambiguity and missing identity diagnosed rather than lowered to
   fabricated integer fields. A later instance-method correction also selects
