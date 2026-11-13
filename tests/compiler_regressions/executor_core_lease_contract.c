@@ -193,6 +193,8 @@ int main(int argc, char **argv) {
     uint64_t bound[4] = {0};
     assert(seen_executor_core_bind(&root, (int64_t)(uintptr_t)&wrappers[0],
         address, &bound[0]) == SEEN_SYNC_OK && !root);
+    assert(seen_executor_core_view_bound((int64_t)(uintptr_t)&wrappers[0],
+        bound[0], address) == address);
     uint64_t forged = bound[0];
     assert(seen_executor_core_validate_bound(forged,
         (int64_t)(uintptr_t)&wrappers[1], address) == SEEN_SYNC_INVALID);

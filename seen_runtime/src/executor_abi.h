@@ -36,6 +36,10 @@ int32_t seen_executor_core_clone_bound(uint64_t bound, int64_t wrapper,
     int64_t payload, int64_t new_wrapper, uint64_t *out_bound);
 int32_t seen_executor_core_validate_bound(uint64_t bound, int64_t wrapper,
     int64_t payload);
+/* Foreign borrowed result is rooted in the actual wrapper argument. The
+ * caller must keep that lease alive for the entire returned-view lifetime. */
+int64_t seen_executor_core_view_bound(int64_t wrapper, uint64_t bound,
+    int64_t payload);
 int32_t seen_executor_core_release_bound(uint64_t *bound, int64_t wrapper,
     int64_t payload);
 uint64_t seen_executor_live_core_leases(void);

@@ -395,6 +395,8 @@ int32_t seen_executor_core_bind(uint64_t *lease, int64_t wrapper,
     int64_t payload, uint64_t *out_bound) {
     if (!lease || !*lease || !wrapper || !out_bound || *out_bound)
         return SEEN_SYNC_INVALID;
+    if (!seen_region_owns) return SEEN_SYNC_UNSUPPORTED;
+    if (seen_region_owns((void *)(uintptr_t)wrapper)) return SEEN_SYNC_INVALID;
     if (pthread_mutex_lock(&seen_executor_core_registry) != 0)
         return SEEN_SYNC_UNAVAILABLE;
     SeenExecutorCoreSlot *core = seen_executor_core_slot(*lease);
@@ -410,6 +412,8 @@ int32_t seen_executor_core_bind(uint64_t *lease, int64_t wrapper,
 int32_t seen_executor_core_clone_bound(uint64_t bound, int64_t wrapper,
     int64_t payload, int64_t new_wrapper, uint64_t *out_bound) {
     if (!new_wrapper || !out_bound || *out_bound) return SEEN_SYNC_INVALID;
+    if (!seen_region_owns) return SEEN_SYNC_UNSUPPORTED;
+    if (seen_region_owns((void *)(uintptr_t)new_wrapper)) return SEEN_SYNC_INVALID;
     if (pthread_mutex_lock(&seen_executor_core_registry) != 0)
         return SEEN_SYNC_UNAVAILABLE;
     SeenExecutorCoreLeaseSlot *lease =
@@ -437,6 +441,13 @@ int32_t seen_executor_core_validate_bound(uint64_t bound, int64_t wrapper,
     int valid = seen_executor_core_bound_slot(bound, wrapper, payload) != NULL;
     pthread_mutex_unlock(&seen_executor_core_registry);
     return valid ? SEEN_SYNC_OK : SEEN_SYNC_INVALID;
+}
+
+int64_t seen_executor_core_view_bound(int64_t wrapper, uint64_t bound,
+    int64_t payload) {
+    if (seen_executor_core_validate_bound(bound, wrapper, payload) != SEEN_SYNC_OK)
+        abort();
+    return payload;
 }
 
 int32_t seen_executor_core_release_bound(uint64_t *bound, int64_t wrapper,
@@ -669,6 +680,10 @@ int32_t seen_executor_core_clone_bound(uint64_t bound, int64_t wrapper,
 int32_t seen_executor_core_validate_bound(uint64_t bound, int64_t wrapper,
     int64_t payload) {
     (void)bound; (void)wrapper; (void)payload; return SEEN_SYNC_UNSUPPORTED;
+}
+int64_t seen_executor_core_view_bound(int64_t wrapper, uint64_t bound,
+    int64_t payload) {
+    (void)wrapper; (void)bound; (void)payload; abort();
 }
 int32_t seen_executor_core_release_bound(uint64_t *bound, int64_t wrapper,
     int64_t payload) {

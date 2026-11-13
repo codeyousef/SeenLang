@@ -19,6 +19,88 @@ import async.executor_native.{seen_sync_mutex_create, seen_sync_mutex_lock_until
     seen_executor_swap_task, seen_executor_live_threads, seen_pool_free,
     seen_string_clone_owned, seen_string_release_owned}
 
+// Truthful foreign ownership boundaries: adoption always consumes the
+// unique payload, while a validated view borrows only its actual lease root.
+extern "C" fun seen_executor_core_adopt(own core: ExecutorCore,
+    cleanup: Int, lease: *UInt64) r: Int32
+extern "C" fun seen_executor_core_view_bound(root: ExecutorCoreLease,
+    token: UInt64, payload: Int) r: borrow ExecutorCore
+extern "C" fun seen_executor_core_bind(lease: *UInt64, wrapper: Int,
+    payload: Int, bound: *UInt64) r: Int32
+extern "C" fun seen_executor_core_clone_bound(token: UInt64, wrapper: Int,
+    payload: Int, newWrapper: Int, bound: *UInt64) r: Int32
+extern "C" fun seen_executor_core_release(lease: *UInt64) r: Int32
+extern "C" fun seen_executor_core_release_bound(bound: *UInt64, wrapper: Int,
+    payload: Int) r: Int32
+
+// Fields are not trusted as authority: another literal can copy them, but
+// native validation also requires this exact wrapper address and generation.
+// No safe operation exposes mutable scheduling state outside core.mutex.
+class ExecutorCoreLease {
+    var token: UInt64
+    var payloadAddress: Int
+
+    static fun adopt(core: ExecutorCore) r: Result<ExecutorCoreLease, AsyncError> { unsafe {
+        let address = core as Int
+        var control = 0 as UInt64
+        let status = seen_executor_core_adopt(core, executorDisposeCore, &control)
+        if status != (0 as Int32) {
+            return Err<ExecutorCoreLease, AsyncError>(executorFailure(status,
+                "executor.core.adopt", 0 as UInt64))
+        }
+        let lease = ExecutorCoreLease{token: 0 as UInt64, payloadAddress: address}
+        let bound = seen_executor_core_bind(&control, lease as Int, address,
+            &lease.token)
+        if bound != (0 as Int32) {
+            if seen_executor_core_release(&control) != (0 as Int32) {
+                abort("executor core adoption rollback failed")
+            }
+            lease.free()
+            return Err<ExecutorCoreLease, AsyncError>(executorFailure(bound,
+                "executor.core.adopt", 0 as UInt64))
+        }
+        return Ok<ExecutorCoreLease, AsyncError>(lease)
+    } }
+
+    fun cloneShared() r: Result<ExecutorCoreLease, AsyncError> { unsafe {
+        let lease = ExecutorCoreLease{token: 0 as UInt64,
+            payloadAddress: this.payloadAddress}
+        let status = seen_executor_core_clone_bound(this.token, this as Int,
+            this.payloadAddress, lease as Int, &lease.token)
+        if status != (0 as Int32) {
+            lease.free()
+            return Err<ExecutorCoreLease, AsyncError>(executorFailure(status,
+                "executor.core.retain", 0 as UInt64))
+        }
+        return Ok<ExecutorCoreLease, AsyncError>(lease)
+    } }
+
+    // This operation exposes raw shared mutable state. Safe scheduler methods
+    // use it only inside their audited native mutex protocol.
+    @unsafe
+    fun view() r: ExecutorCore {
+        return seen_executor_core_view_bound(this, this.token, this.payloadAddress)
+    }
+
+    fun drop() r: Void { unsafe {
+        if seen_executor_core_release_bound(&this.token, this as Int,
+            this.payloadAddress) != (0 as Int32) {
+            abort("executor core lease ownership was violated")
+        }
+    } }
+}
+
+// Called only after the final strong count is gone. Coordinator destruction
+// must already have stopped/joined workers; failure cannot discard resources.
+@unsafe
+fun executorDisposeCore(address: Int) r: Void {
+    let core = address as ExecutorCore
+    if core.close() != (0 as Int32) {
+        abort("executor final core cleanup failed")
+    }
+    core.free()
+}
+
 let EXECUTOR_PENDING: Int = 0
 let EXECUTOR_RUNNING: Int = 1
 let EXECUTOR_READY: Int = 2
