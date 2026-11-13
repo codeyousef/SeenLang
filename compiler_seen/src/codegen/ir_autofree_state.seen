@@ -745,35 +745,59 @@ fun dropCollectPlaceFieldNamesState(expr: ParserExpressionNode,
     return true
 }
 
-fun dropMarkExprPlaceLiveState(output: StringBuilder,
-    expr: ParserExpressionNode, varNames: Array<String>, initialized: Bool) r: Bool {
-    if not dropHasPlaceFlags() { return false }
+fun dropInlinePlaceKeyState(expr: ParserExpressionNode,
+    varNames: Array<String>) r: String {
     let root = dropFieldPathRoot(expr)
-    if root == "" { return false }
+    if root == "" { return "" }
     let activeIndex = findActiveVariableIndexWithGlobalStateImpl(varNames, root)
     let owner = dropFindOwner(root, activeIndex)
-    if owner < 0 { return false }
+    if owner < 0 { return "" }
     let rootSlot = dropOwnerReg(owner)
     var currentType = dropOwnerType(owner)
     let components = Array<String>()
-    if not dropCollectPlaceFieldNamesState(expr, components, 0) { return false }
+    if not dropCollectPlaceFieldNamesState(expr, components, 0) { return "" }
     var path = ""
     var i = 0
     while i < components.length() {
         let index = findStructReg(dropGenericBase(currentType), getGlobalStructNamesImpl())
         let fieldNames = getGlobalStructFieldNamesImpl()
-        if index < 0 or index >= fieldNames.length() { return false }
+        if index < 0 or index >= fieldNames.length() { return "" }
         let field = resolveFieldIndexFromNamesImpl(components[i], fieldNames[index])
         let types = dropInlinePlaceFieldTypes(currentType)
-        if field < 0 or field >= types.length() { return false }
+        if field < 0 or field >= types.length() { return "" }
         if path != "" { path = path + "/" }
         path = path + field.toString()
         currentType = types[field]
         i = i + 1
     }
-    if dropFindPlaceFlag(rootSlot, path) < 0 { return false }
-    dropSetPlaceLive(output, rootSlot, path, initialized)
+    return rootSlot + "\t" + path
+}
+
+fun dropMarkExprPlaceLiveState(output: StringBuilder,
+    expr: ParserExpressionNode, varNames: Array<String>, initialized: Bool) r: Bool {
+    if not dropHasPlaceFlags() { return false }
+    let key = dropSplitList(dropInlinePlaceKeyState(expr, varNames), "\t")
+    if key.length() != 2 or dropFindPlaceFlag(key[0], key[1]) < 0 { return false }
+    dropSetPlaceLive(output, key[0], key[1], initialized)
     return true
+}
+fun dropBeginInlinePlaceOverwriteState(output: StringBuilder, typeName: String,
+    address: String, place: ParserExpressionNode, varNames: Array<String>) r: String {
+    let key = dropSplitList(dropInlinePlaceKeyState(place, varNames), "\t")
+    if key.length() == 2 {
+        return dropBeginInlineOverwrite(output, getFeatureRegBoxImpl(), typeName,
+            address, key[0], key[1])
+    }
+    // Computed receivers and array elements have no scoped local flag row;
+    // their actual address still has authoritative regional initialization.
+    return dropBeginInlineOverwrite(output, getFeatureRegBoxImpl(), typeName,
+        address, address, "")
+}
+fun dropReviveInlinePlaceState(output: StringBuilder, typeName: String,
+    address: String, place: ParserExpressionNode, varNames: Array<String>) r: Void {
+    if not dropOwnsInlineUserCleanupState(typeName) { return }
+    dropMarkExprPlaceLiveState(output, place, varNames, true)
+    emitDropRegionalInlineTree(output, getFeatureRegBoxImpl(), address, typeName, true, 0)
 }
 
 // Byte offset and LLVM type ("offset|type") of a field of a class or
@@ -1026,6 +1050,19 @@ fun dropDetachOwnerFieldState(ctx: CodegenLoweringContext,
 
 // A use that requires ownership: a named owner moves (slot zeroed), an
 // heap owner-rooted field moves out of its object (field zeroed).
+fun dropSameInlinePlaceState(place: ParserExpressionNode,
+    value: ParserExpressionNode) r: Bool {
+    return dropSameInlinePlaceDepthState(place, value, 0)
+}
+fun dropSameInlinePlaceDepthState(place: ParserExpressionNode,
+    value: ParserExpressionNode, depth: Int) r: Bool {
+    if depth > 256 { abort("error[E_DROP_ANALYSIS_LIMIT]: cast place nesting limit") }
+    if value.kind == "Cast" and value.operands.length() > 0 {
+        return dropSameInlinePlaceDepthState(place, value.operands[0], depth + 1)
+    }
+    return dropSamePlace(place, value)
+}
+
 fun dropMoveOutOfExprCtxState(ctx: CodegenLoweringContext,
     output: StringBuilder, expr: ParserExpressionNode,
     varNames: Array<String>) r: Void {

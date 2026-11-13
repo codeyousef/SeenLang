@@ -52,12 +52,47 @@ fun overwriteRound() {
         abort("overwrite revival must initialize all replacement descendants")
     }
 }
+class OverwriteHolder {
+    var mark: OverwriteMark
+    fun change(replacement: OverwriteMark) { mark = replacement }
+}
+var overwriteIndexes = 0
+fun overwriteIndex() r: Int { overwriteIndexes += 1; return 0 }
+fun overwritePlaces() {
+    let before = overwriteDrops
+    let weight = overwriteWeight
+    let indexes = overwriteIndexes
+    if true {
+        let holder = OverwriteHolder{mark: OverwriteMark{number: 1}}
+        holder.mark = OverwriteMark{number: 2}
+        holder.change(OverwriteMark{number: 3})
+        if overwriteDrops != before + 2 {
+            abort("field and implicit-this overwrites must release both old values")
+        }
+    }
+    if overwriteDrops != before + 3 or overwriteWeight != weight + 6 {
+        abort("field overwrite must preserve exactly one replacement")
+    }
+    if true {
+        let marks = Array<OverwriteMark>()
+        marks.push(OverwriteMark{number: 4})
+        marks[overwriteIndex()] = OverwriteMark{number: 5}
+        if overwriteIndexes != indexes + 1 or overwriteDrops != before + 4 {
+            abort("element overwrite must resolve its actual index exactly once")
+        }
+    }
+    if overwriteDrops != before + 5 or overwriteWeight != weight + 15 {
+        abort("element replacement must release both initialized owners once")
+    }
+}
 fun main() r: Int {
     overwriteRound()
+    overwritePlaces()
     let baseline = overwriteBytes()
     var round = 0
     while round < 100 {
         overwriteRound()
+        overwritePlaces()
         if overwriteBytes() != baseline { abort("inline overwrite leaked storage") }
         round += 1
     }

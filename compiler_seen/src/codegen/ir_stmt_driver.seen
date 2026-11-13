@@ -5,7 +5,7 @@ import codegen.ir_codegen_feature_state.{loopDeferBaseImpl}
 import parser.real_parser.{BlockNode, ParserExpressionNode, StatementNode}
 import str.string.{StringBuilder}
 import codegen.ir_drop_glue.{dropGlueActive, dropNoteStatementPosition, dropUnsafeEnter, dropUnsafeExit}
-import codegen.ir_autofree_state.{dropUsesMemberwiseCopyState, dropOwnsInlineDataState, dropSamePlace, dropLoopEdgeState, dropExprIsPurePlace, dropBeginPlaceOverwriteState, dropFinishPlaceOverwriteState, dropBeginElementOverwriteState, dropFinishElementOverwriteState, dropMoveOutOfExprCtxState, dropDiscardedStatementValueState, dropRewriteDiscardedRemoveState, dropStringStatementMarkState, dropStringStatementEndState, dropStringEnterFunctionState, dropMoveOutOfExprState}
+import codegen.ir_autofree_state.{dropOwnsInlineUserCleanupState, dropUsesMemberwiseCopyState, dropOwnsInlineDataState, dropSamePlace, dropLoopEdgeState, dropExprIsPurePlace, dropBeginPlaceOverwriteState, dropFinishPlaceOverwriteState, dropBeginElementOverwriteState, dropFinishElementOverwriteState, dropMoveOutOfExprCtxState, dropDiscardedStatementValueState, dropRewriteDiscardedRemoveState, dropStringStatementMarkState, dropStringStatementEndState, dropStringEnterFunctionState, dropMoveOutOfExprState}
 import codegen.ir_assignment_driver.{generateAssignmentExprState, generateAssignmentStatementState, generateMemberAssignmentState, generateIndexAssignmentState}
 import codegen.ir_block_driver.{generateBlockState}
 import codegen.ir_codegen_state.{getSharedCodegenState}
@@ -143,7 +143,7 @@ fun generateExpressionStatementState(ctx: CodegenLoweringContext,
         } else {
             let assignResult = generateIndexAssignmentState(ctx, output,
                 stmt.expression, boundsCheckEnabled,
-                state.boundsCheckLabelCount)
+                state.boundsCheckLabelCount, varNames)
             state.boundsCheckLabelCount = assignResult.boundsCheckLabelCount
         }
         if dropGlueActive() and stmt.expression.operands.length() > 1 {
@@ -155,7 +155,8 @@ fun generateExpressionStatementState(ctx: CodegenLoweringContext,
                     stmt.expression.operands[0], dropOldReg)
             }
             // Writing a place back into itself moves nothing.
-            if not dropSamePlace(stmt.expression.operands[0],
+            if not dropOwnsInlineUserCleanupState(inferLoweredExpressionType(ctx,
+                stmt.expression.operands[0])) and not dropSamePlace(stmt.expression.operands[0],
                 stmt.expression.operands[1]) {
                 dropMoveOutOfExprCtxState(ctx, output,
                     stmt.expression.operands[1], varNames)
