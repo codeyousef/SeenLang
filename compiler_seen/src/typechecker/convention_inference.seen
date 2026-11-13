@@ -63,6 +63,8 @@ import typechecker.ownership_rules.{conventionTableLinkableAt}
 import typechecker.ownership_rules.{initializerShape}
 import typechecker.ownership_rules.{ownershipTypeIsValue}
 import typechecker.ownership_rules.{resultMayBorrowParametersWithReceiver}
+import typechecker.ownership_rules.{builtinMethodReturnsBorrow}
+import typechecker.ownership_rules.{auditedPayloadQueryContract}
 import typechecker.borrow_checker.{BorrowCheck, BorrowCallee}
 import typechecker.borrow_checker.{bcDeclare, bcBeginScope, bcEndScope}
 import typechecker.borrow_checker.{bcLookup, bcPlace, bcPlaceBinding}
@@ -484,11 +486,9 @@ fun cwMoveValue(w: ConventionWalk, value: ParserExpressionNode,
     whole.push(0)
     let slot = cwExpressionSlot(w, value, whole)
     if slot >= 0 {
-        let isReceiverItself = whole[0] == 1 and
-            bcPlace(w.bc, value) == w.receiverToken and w.receiverToken != ""
-        if whole[0] == 1 and w.inReturn == 1 and isReceiverItself {
-            // Decided at the end of the function: a borrowed result when
-            // every path returns a place of the receiver, else own.
+        if whole[0] == 1 and w.inReturn == 1 {
+            // A whole fallback parameter may join a projected return. A
+            // function returning only whole parameters still consumes them.
             w.fieldReturnSlots.push(slot)
             w.fieldReturnReasons.push(reason)
         } else if whole[0] == 1 {
@@ -737,11 +737,15 @@ fun cwUndeclaredCallStores(w: ConventionWalk,
 fun cwBorrowsPayloadReceiver(w: ConventionWalk,
     expression: ParserExpressionNode, callee: BorrowCallee) r: Bool {
 
+    if callee.known == 1 {
+        return auditedPayloadQueryContract(callee.canonical)
+    }
     let method = expression.callee
     if method != "unwrap" and method != "expect" and method != "unwrapOr" and
-        method != "getOrElse" and method != "unwrapErr" {
-        return false
-    }
+        method != "getOrElse" and method != "unwrapErr" { return false }
+    // The reference checker retains the builtin-query contract even when a
+    // nullable receiver has already been reduced to its payload type.
+    if callee.result == "borrow" { return true }
     var receiverType = ""
     if expression.literalValue != "" {
         receiverType = bcTypeOf(w.bc, bcNameExpressionLocal(
@@ -749,26 +753,8 @@ fun cwBorrowsPayloadReceiver(w: ConventionWalk,
     } else if expression.operands.length() > 0 {
         receiverType = bcTypeOf(w.bc, expression.operands[0])
     }
-    if not receiverType.endsWith("?") and
-        not receiverType.startsWith("Result<") and
-        not receiverType.startsWith("Option<") and
-        not receiverType.startsWith("Optional<") { return false }
-    // A user declaration owns its contract, even when its class and method
-    // have builtin spellings. Only unwritten core query contracts are audited.
-    if callee.known != 1 { return true }
-    if not callee.canonical.startsWith("seen_std.src.core.option::Option.") and
-        not callee.canonical.startsWith("seen_std.src.core.result::Result.") {
-        return false
-    }
-    if callee.declaredReceiver != "" or callee.declaredResult != "" {
-        return false
-    }
-    var parameter = 0
-    while parameter < callee.declaredParameters.length() {
-        if callee.declaredParameters[parameter] != "" { return false }
-        parameter = parameter + 1
-    }
-    return true
+    return receiverType.endsWith("?") or receiverType.startsWith("Result<") or
+        receiverType.startsWith("Option<") or receiverType.startsWith("Optional<")
 }
 
 fun cwCall(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
@@ -791,7 +777,7 @@ fun cwCall(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
     let callee = bcResolveCall(bc, expression)
     let payloadQuery = expression.kind == "MethodCall" and
         cwBorrowsPayloadReceiver(w, expression, callee)
-    if payloadQuery {
+    if payloadQuery and callee.declaredReceiver == "" {
         callee.receiver = "borrow"
         callee.declaredReceiver = "borrow"
     }
@@ -864,7 +850,9 @@ fun cwCall(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
     while i < expression.arguments.length() {
         let argument = expression.arguments[i]
         var convention = callee.conventionAt(i)
-        if payloadQuery { convention = "borrow" }
+        if payloadQuery and callee.declaredAt(i) == "" {
+            convention = "borrow"
+        }
         if convention == "unresolved" { convention = "borrow" }
         if undeclaredStores { convention = "own" }
         var edgeCallee = ""
@@ -1028,8 +1016,10 @@ fun cwNoteReturn(w: ConventionWalk, value: ParserExpressionNode) r: Void {
             value.variableName == "null") {
         return
     }
-    if value.kind == "MethodCall" and cwBorrowsPayloadReceiver(w, value,
-        bcResolveCall(w.bc, value)) {
+    var query = BorrowCallee.new("")
+    if value.kind == "MethodCall" { query = bcResolveCall(w.bc, value) }
+    if value.kind == "MethodCall" and query.declaredResult == "" and
+        cwBorrowsPayloadReceiver(w, value, query) {
         if w.returnsProjection > 0 { w.returnsProjection = 2 }
         let place = bcReceiverPlace(w.bc, value)
         cwNoteReturnedPlace(w, place, true,
@@ -1063,9 +1053,7 @@ fun cwNoteReturnedPlace(w: ConventionWalk, place: String,
     // Kotlin; a parameter returned whole is moved through instead.
     let wholeReceiver = place == root and place == w.receiverToken and
         w.receiverToken != ""
-    if place == "" or (place == root and not wholeReceiver and
-        not payloadProjection) or
-        place.startsWith("@") {
+    if place == "" or place.startsWith("@") {
         w.returnsProjection = 0
         return
     }
@@ -1075,6 +1063,8 @@ fun cwNoteReturnedPlace(w: ConventionWalk, place: String,
         w.returnsProjection = 0
         return
     }
+    if payloadProjection or wholeReceiver or place != root or
+        w.dWhole[entry] == 0 { w.resultCandidate = true }
     // Rule B4 roots: the receiver, or a parameter (with a receiver only
     // once the reference check loans every root, F6a).
     let isReceiver = (w.bc.bFlags[binding] / 8) % 2 == 1
@@ -1157,6 +1147,17 @@ fun cwBind(w: ConventionWalk, statement: StatementNode,
         }
     } else {
         cwEval(w, initializer)
+        if initializer.kind == "MethodCall" and
+            builtinMethodReturnsBorrow(initializer.callee) {
+            let callee = bcResolveCall(bc, initializer)
+            if callee.known != 1 and callee.result == "borrow" {
+                let wholeBox = Array<Int>()
+                wholeBox.push(0)
+                slot = cwPlaceSlot(w, bcReceiverPlace(bc, initializer),
+                    wholeBox)
+                whole = 0
+            }
+        }
     }
     if name == "" or name == "_" { return }
     let binding = bcDeclare(bc, name, 2, statement.kind == "Var", typeName,
@@ -1327,6 +1328,17 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
     if className == "" and dot > 0 {
         className = functionName.substring(0, dot)
     }
+    if className == "" {
+        // The parser emits extension methods as Type_method, the same
+        // source identity recovered by localBeginFunction.
+        let separator = functionName.indexOf("_", 0)
+        if separator > 0 {
+            let receiverName = functionName.substring(0, separator)
+            if bc.registry.resolveTypeBase(bc.moduleName, receiverName) != "" {
+                className = receiverName
+            }
+        }
+    }
     var implTarget = ""
     if className == "" {
         implTarget = cwDecoratorArgument(function.decorators, "impl_target")
@@ -1381,6 +1393,7 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
         w.fieldReturnReasons.pop()
     }
     w.inReturn = 0
+    w.resultCandidate = false
     w.returnCount = 0
     w.returnsProjection = 1
     w.returnRoots = ""
@@ -1399,6 +1412,21 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
         var receiverType = className
         if typedReceiver {
             receiverType = bcTypeCore(function.params[0].paramType.typeName)
+        } else {
+            var arguments = ""
+            var d = 0
+            while d < function.decorators.length() {
+                let decorator = function.decorators[d]
+                if decorator.name == "receiver_type_argument" and
+                    decorator.arguments.length() > 0 {
+                    if arguments != "" { arguments = arguments + "," }
+                    arguments = arguments + decorator.arguments[0]
+                }
+                d = d + 1
+            }
+            if arguments != "" {
+                receiverType = className + "<" + arguments + ">"
+            }
         }
         let receiver = bcDeclare(bc, "this", 2, false, receiverType, -1,
             bcFlagParameter() + bcFlagReceiver() + bcFlagInitialised(),
@@ -1461,7 +1489,7 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
         return
     }
     let resultBorrowCandidate = bc.returnConvention == "" and
-        w.returnCount > 0 and w.returnsProjection > 0 and
+        w.resultCandidate and w.returnCount > 0 and w.returnsProjection > 0 and
         w.returnRoots != "" and bcTypeCopy(bc, bc.returnType) == 0
     if not resultBorrowCandidate and bc.returnConvention == "" {
         var f = 0
@@ -1493,7 +1521,7 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
     }
     // Result inference (design 1.6): every return path returns a place
     // rooted in the receiver (or, without one, a parameter) of an owned type.
-    if bc.returnConvention == "" and w.returnCount > 0 and
+    if bc.returnConvention == "" and w.resultCandidate and w.returnCount > 0 and
         w.returnsProjection > 0 and w.returnRoots != "" and
         bcTypeCopy(bc, bc.returnType) == 0 {
         w.out.push("R\t" + w.functionCanonical + "\t" + w.returnRoots +

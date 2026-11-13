@@ -1,0 +1,33 @@
+// EXPECT-OUTPUT: 42
+// EXPLAIN: result   borrow (returns this[..], line
+// EXPLAIN: result   borrow (returns option.unwrap(), line
+// Extension receiver identity and a temporary lookup must preserve the
+// returned reference's root. A whole fallback joins the projected path;
+// returning only a whole parameter still transfers ownership.
+class Item { let value: Int }
+fun <T> List<T>.firstOrNull() r: T? {
+    if this.size() == 0 { return null }
+    return this[0]
+}
+fun <K,V> Map<K,V>.getOrDefault(key: K, fallback: V) r: V {
+    let option = this.get(key)
+    if option.isSome() { return option.unwrap() }
+    return fallback
+}
+fun identity(item: Item) r: Item { return item }
+fun main() r: Int {
+    let items = List<Item>()
+    items.push(Item{value: 20})
+    let table = Map<Int,Item>()
+    table.put(1, Item{value: 22})
+    let fallback = Item{value: 100}
+    let first = items.firstOrNull()
+    var total = 0
+    if first != null { total = first.value }
+    total = total + table.getOrDefault(1, fallback).value
+    // Both roots remain usable after the query.
+    if fallback.value != 100 { return 1 }
+    let moved = identity(Item{value: 0})
+    println((total + moved.value).toString())
+    return 0
+}
