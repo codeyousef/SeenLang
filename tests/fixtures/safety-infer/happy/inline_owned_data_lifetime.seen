@@ -47,6 +47,15 @@ fun deferredInlineString() r: String {
     defer { value = "after-" + (16).toString() }
     return value
 }
+var inlineOwnerErrorDefers: Int = 0
+fun directInlineError() r: Result<InlineOwner, Int> {
+    errdefer { inlineOwnerErrorDefers = inlineOwnerErrorDefers + 1 }
+    return Err(19)
+}
+fun directInlineSuccess() r: Result<InlineOwner, Int> {
+    errdefer { inlineOwnerErrorDefers = inlineOwnerErrorDefers + 1000 }
+    return Ok(makeInlineOwner(20))
+}
 fun laterInlineFailure() r: Result<Int, Int> { return Err(17) }
 fun frozenInlineFailure() r: Result<InlineOwner, Int> {
     defer { let code = laterInlineFailure()? }
@@ -79,6 +88,12 @@ fun inlineOwnerRound() r: Int {
     if consumeInlineOwner(nested, 0) != 10 { return 13 }
     if pendingInlineFailure().intoErr() != 17 { return 8 }
     if frozenInlineFailure().intoErr() != 17 { return 9 }
+    let errorDefersBefore = inlineOwnerErrorDefers
+    if directInlineError().intoErr() != 19 { return 14 }
+    if inlineOwnerErrorDefers != errorDefersBefore + 1 { return 15 }
+    let success = directInlineSuccess().intoOk()
+    if peekInlineOwner(success) != 20 { return 16 }
+    if inlineOwnerErrorDefers != errorDefersBefore + 1 { return 17 }
     let arraySnapshot = deferredInlineArray()
     if arraySnapshot.length() != 1 or arraySnapshot[0] != 21 { return 10 }
     if deferredInlineString() != "before-6" { return 11 }

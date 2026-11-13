@@ -20,6 +20,8 @@ import codegen.ir_autofree_state.{emitOwnedCResourceCleanupState, dropDetachRetu
 import codegen.ir_link_gen.{emitLinkPinReleasesForReturn}
 import codegen.ir_drop_glue.{dropGlueActive, dropValueAliasGroupTemp}
 import codegen.ir_variable_gen.{getExprVariableNameImpl}
+import codegen.ir_generic_aggregate.{genericAggregateIsTrustedResultImpl}
+import codegen.ir_module_function_identity.{g_moduleFunctionOwner}
 
 class ReturnValueResolutionState {
     var valueReg: String
@@ -90,7 +92,8 @@ fun prepareErrdeferReturnStatementState(
 
     // Only a returned Err is an error exit.
     let errdeferReturnType = getCurrentFunctionReturnTypeWithGlobalStateImpl()
-    if not errdeferReturnType.startsWith("Result") {
+    if not genericAggregateIsTrustedResultImpl(errdeferReturnType,
+        g_moduleFunctionOwner) {
         return ""
     }
     var returnValueReg = savedReturnReg
@@ -225,7 +228,8 @@ fun generateReturnExpressionState(ctx: CodegenLoweringContext,
     var frozenLedgerReg: String = ""
     var frozenLiteralLoaded = false
     if (deferCount > 0 or (errdeferCount > 0 and
-        getCurrentFunctionReturnTypeWithGlobalStateImpl().startsWith("Result"))) and
+        genericAggregateIsTrustedResultImpl(
+            getCurrentFunctionReturnTypeWithGlobalStateImpl(), g_moduleFunctionOwner))) and
         returnValue.kind != "None" and
         resolveCharLiteralReturnValueImpl(
             getCurrentFunctionReturnTypeWithGlobalStateImpl(),
