@@ -5,7 +5,7 @@ import codegen.ir_codegen_feature_state.{loopDeferBaseImpl}
 import parser.real_parser.{BlockNode, ParserExpressionNode, StatementNode}
 import str.string.{StringBuilder}
 import codegen.ir_drop_glue.{dropGlueActive, dropNoteStatementPosition, dropUnsafeEnter, dropUnsafeExit}
-import codegen.ir_autofree_state.{dropSamePlace, dropLoopEdgeState, dropExprIsPurePlace, dropBeginPlaceOverwriteState, dropFinishPlaceOverwriteState, dropBeginElementOverwriteState, dropFinishElementOverwriteState, dropMoveOutOfExprCtxState, dropDiscardedStatementValueState, dropRewriteDiscardedRemoveState, dropStringStatementMarkState, dropStringStatementEndState, dropStringEnterFunctionState, dropMoveOutOfExprState}
+import codegen.ir_autofree_state.{dropUsesMemberwiseCopyState, dropSamePlace, dropLoopEdgeState, dropExprIsPurePlace, dropBeginPlaceOverwriteState, dropFinishPlaceOverwriteState, dropBeginElementOverwriteState, dropFinishElementOverwriteState, dropMoveOutOfExprCtxState, dropDiscardedStatementValueState, dropRewriteDiscardedRemoveState, dropStringStatementMarkState, dropStringStatementEndState, dropStringEnterFunctionState, dropMoveOutOfExprState}
 import codegen.ir_assignment_driver.{generateAssignmentExprState, generateAssignmentStatementState, generateMemberAssignmentState, generateIndexAssignmentState}
 import codegen.ir_block_driver.{generateBlockState}
 import codegen.ir_codegen_state.{getSharedCodegenState}
@@ -110,7 +110,11 @@ fun generateExpressionStatementState(ctx: CodegenLoweringContext,
         var dropPlaceIsPure = false
         if dropGlueActive() and stmt.expression.operands.length() > 1 {
             let dropPlace = stmt.expression.operands[0]
-            if exprStmtAction == 2 {
+            let placeType = inferLoweredExpressionType(ctx, dropPlace)
+            if dropUsesMemberwiseCopyState(placeType) {
+                // The Value store loads and releases through its single
+                // evaluated destination address, including impure places.
+            } else if exprStmtAction == 2 {
                 dropPlaceIsPure = dropExprIsPurePlace(dropPlace)
                 if dropPlaceIsPure {
                     dropOldReg = dropBeginPlaceOverwriteState(ctx, dropPlace,

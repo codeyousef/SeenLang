@@ -16,7 +16,7 @@ import codegen.ir_stmt_return.{emitErrdeferTempReturnLoadImpl, emitReturnRegionA
 import codegen.ir_assignment_coerce.{coerceOptionStoreValueCoreImpl}
 import codegen.ir_string_emit.{getStringConstantIndexImpl}
 import codegen.ir_function_body.{beginFunctionBodyReturnDeferCleanupImpl, beginFunctionBodyVoidErrdeferCleanupImpl, beginFunctionBodyValueErrdeferCleanupImpl, finishFunctionBodyValueErrdeferCleanupImpl}
-import codegen.ir_autofree_state.{emitOwnedCResourceCleanupState, dropDetachReturnedFieldState, dropStringReturnValueState, dropStringTakeValueState, dropMoveOutOfExprState}
+import codegen.ir_autofree_state.{emitOwnedCResourceCleanupState, dropDetachReturnedFieldState, dropStringReturnValueState, dropStringTakeValueState, dropMoveOutOfExprState, dropUsesMemberwiseCopyState, dropTakeValueReferenceState, dropCurrentFunctionReturnsBorrowState}
 import codegen.ir_link_gen.{emitLinkPinReleasesForReturn}
 import codegen.ir_drop_glue.{dropGlueActive}
 import codegen.ir_variable_gen.{getExprVariableNameImpl}
@@ -197,6 +197,19 @@ fun returnValueIsExplicitOptionConstructorImpl(expr: ParserExpressionNode)
     return false
 }
 
+// Owned Value returns carry independent counts. Borrowed result conventions
+// leave those counts with their root; the caller does not release a borrow.
+fun takeOwnedReturnValueState(output: StringBuilder, typeName: String,
+    expr: ParserExpressionNode, valueReg: String) r: Void {
+
+    if not dropUsesMemberwiseCopyState(typeName) or
+        dropCurrentFunctionReturnsBorrowState() { return }
+    let inlineAddress = isDataTypeState(typeName) and expr.kind == "StructLiteral"
+    if not dropTakeValueReferenceState(output, typeName, valueReg, inlineAddress) {
+        abort("error[E_VALUE_REFERENCE_TRACKING]: cannot preserve returned Value references")
+    }
+}
+
 fun generateReturnStatementState(ctx: CodegenLoweringContext,
     output: StringBuilder, originalStmt: StatementNode,
     varNames: Array<String>, varRegs: Array<String>,
@@ -235,7 +248,10 @@ fun generateReturnStatementState(ctx: CodegenLoweringContext,
                 precomputedType = returnType
             }
         }
-        if returnType == "String" {
+        if dropUsesMemberwiseCopyState(returnType) {
+            takeOwnedReturnValueState(output, returnType, stmt.returnValue,
+                precomputedReg)
+        } else if returnType == "String" {
             // Strings copy: keep a count for this snapshot and drop whatever
             // the source slot contains after the defers have run.
             precomputedReg = dropStringTakeValueState(output,
@@ -341,7 +357,15 @@ fun generateReturnStatementState(ctx: CodegenLoweringContext,
         returnedBinding = getExprVariableNameImpl(
             stmt.returnValue.variableName, stmt.returnValue.literalValue)
     }
+    if dropUsesMemberwiseCopyState(currentReturnType) {
+        // The source local still owns its original count and is cleaned up.
+        // Borrowed roots are not owner slots, so clearing this skip is safe
+        // for both inferred result conventions.
+        returnedBinding = ""
+    }
     if precomputedReg == "" {
+        takeOwnedReturnValueState(output, currentReturnType, stmt.returnValue,
+            returnValueReg)
         dropDetachReturnedFieldState(ctx, output, stmt.returnValue, varNames)
         // E6: the caller receives one count of a returned String.
         returnValueReg = dropStringReturnValueState(output, stmt.returnValue,

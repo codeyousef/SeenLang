@@ -3,20 +3,24 @@ import codegen.ir_bounds_proof_state.{consumeBoundsProof, boundsSnapshotFor, bou
 
 import parser.real_parser.{ParserExpressionNode, StatementNode}
 import str.string.{StringBuilder}
-import codegen.ir_drop_glue.{dropSuppressOverwriteBegin, dropSuppressOverwriteEnd}
-import codegen.ir_autofree_state.{dropExprVariableName, dropBeginOwnerOverwriteState, dropFinishOwnerOverwriteState, dropMoveOutOfExprState, dropMoveOutOfExprCtxState, dropStringTakeValueState, dropStringBeginLocalAssignState, dropStringFinishLocalAssignState, dropStringFieldOwnedState}
+import codegen.ir_drop_glue.{dropSuppressOverwriteBegin, dropSuppressOverwriteEnd, dropOverwriteSuppressed, dropValueAliasGroupTemp}
+import codegen.ir_autofree_state.{dropExprVariableName, dropBeginOwnerOverwriteState, dropFinishOwnerOverwriteState, dropMoveOutOfExprState, dropMoveOutOfExprCtxState, dropStringTakeValueState, dropStringBeginLocalAssignState, dropStringFinishLocalAssignState, dropStringFieldOwnedState, dropUsesMemberwiseCopyState, dropTakeValueReferenceState, dropEmitValueReferenceState}
 import codegen.ir_assignment_move_driver.{applyMoveAssignmentSemanticsState, emitTriviallyCopyableAssignmentNoteState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBoundsCheckEnabledImpl, getFeatureBoundsCheckLabelCountImpl, setFeatureBoundsCheckLabelCountImpl}
 import codegen.ir_codegen_global_state.{getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructLayoutsImpl, narrowPayloadTypeImpl}
-import codegen.ir_codegen_type_state.{mapTypeState}
+import codegen.ir_codegen_type_state.{mapTypeState, isInlineDataStructState, getDataTypeSizeState}
+import codegen.ir_member_access_driver.{generateFieldAccessPtrState}
+import codegen.ir_value_coercion.{releaseLiteralStorageImpl}
+import codegen.ir_optimization.{getNextRegFn}
+import codegen.ir_index_access_driver.{emitTypedIndexAccessState, emitIndexBoundsCheckState}
 import codegen.ir_field_lookup_state.{getFieldInfoState, getFieldTypeState, getSeenFieldTypeOrSlotDefaultState}
 import codegen.ir_index_access_driver.{emitPreparedIndexAssignmentState}
 import codegen.ir_assignment_coerce.{coerceOptionStoreValueCoreImpl}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_member_assignment_driver.{emitValueReceiverMemberAssignmentState, emitNamedReceiverMemberAssignmentState, emitImplicitThisMemberAssignmentState}
-import codegen.ir_assignment_receiver_driver.{tryAssignInlineReceiverFieldState}
+import codegen.ir_assignment_receiver_driver.{tryAssignInlineReceiverFieldState, assignmentReceiverAddressState}
 import codegen.ir_module_lookup_driver.{findModuleConstant}
-import codegen.ir_codegen_module_state.{getModuleConstantTypeWithModuleStateImpl}
+import codegen.ir_codegen_module_state.{getModuleConstantTypeWithModuleStateImpl, getModuleConstSeenTypeWithModuleStateImpl}
 import codegen.ir_path_expr.{buildChainedPathExprImpl}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl}
 import codegen.ir_variable_gen.{findActiveVariableIndexImpl, emitStoreValueToPtrImpl, emitImplicitThisFieldStoreImpl, emitDistinctTypeMismatchWarningImpl}
@@ -31,6 +35,31 @@ class AssignmentDriverResult {
             boundsCheckLabelCount: boundsCheckLabelCount
         }
     }
+}
+
+// An activated Value store keeps one reference to each shared member.
+// Literal headers are temporary storage; their member group follows the SSA
+// aggregate before the header is released. A transfer intrinsic suppresses
+// copying while exchanging already-owned counts between places.
+fun prepareOwnedValueStoreState(output: StringBuilder, typeName: String,
+    valueReg: String, literalAddress: Bool) r: String {
+
+    if not dropUsesMemberwiseCopyState(typeName) { return valueReg }
+    var storedReg = valueReg
+    if isInlineDataStructState(typeName) and
+        (storedReg == "0" or storedReg == "null") { storedReg = "zeroinitializer" }
+    if literalAddress and isInlineDataStructState(typeName) {
+        storedReg = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + storedReg + " = load " + mapTypeState(typeName) +
+            ", ptr " + valueReg + "\n")
+        dropValueAliasGroupTemp(valueReg, storedReg, typeName)
+        releaseLiteralStorageImpl(output, valueReg, getDataTypeSizeState(typeName))
+    }
+    if not dropOverwriteSuppressed() and
+        not dropTakeValueReferenceState(output, typeName, storedReg, false) {
+        abort("error[E_VALUE_REFERENCE_TRACKING]: cannot preserve stored Value references")
+    }
+    return storedReg
 }
 
 fun coerceAssignmentValueForLlvmTargetState(output: StringBuilder,
@@ -81,13 +110,25 @@ fun tryGenerateModuleConstantAssignmentState(
         return 0
     }
     let constType = getModuleConstantTypeWithModuleStateImpl(constIdx)
-    let valueReg = generateAssignmentValuePreservingPendingTypeState(ctx,
+    let rawValueReg = generateAssignmentValuePreservingPendingTypeState(ctx,
         valueExpr)
+    let targetType = getModuleConstSeenTypeWithModuleStateImpl(constIdx)
+    let valueReg = prepareOwnedValueStoreState(output, targetType, rawValueReg,
+        valueExpr.kind == "StructLiteral")
     let valueSeenType = inferLoweredExpressionType(ctx, valueExpr)
     let storedValueReg = coerceAssignmentValueForLlvmTargetState(output,
         constType, valueSeenType, valueReg)
+    var oldValue: String = ""
+    if dropUsesMemberwiseCopyState(targetType) and not dropOverwriteSuppressed() {
+        oldValue = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + oldValue + " = load " + constType + ", ptr @" + varName + "\n")
+    }
     emitStoreValueToPtrImpl(output, constType, storedValueReg,
         "@" + varName)
+    if oldValue != "" and not dropEmitValueReferenceState(output,
+        targetType, oldValue, false, false) {
+        abort("error[E_VALUE_REFERENCE_TRACKING]: cannot release overwritten global Value")
+    }
     return 1
 }
 
@@ -119,8 +160,18 @@ fun tryGenerateImplicitThisFieldAssignmentState(
         fieldSeenType)
     let fieldType = getFieldTypeState(thisType, varName)
     let valueSeenType = inferLoweredExpressionType(ctx, valueExpr)
+    let valueToStore = prepareOwnedValueStoreState(output, fieldSeenType,
+        valueReg, valueExpr.kind == "StructLiteral")
     let storedValueReg = coerceAssignmentValueForLlvmTargetState(output,
-        fieldType, valueSeenType, valueReg)
+        fieldType, valueSeenType, valueToStore)
+    var oldValueReg: String = ""
+    if dropUsesMemberwiseCopyState(fieldSeenType) and not dropOverwriteSuppressed() {
+        let oldField = ParserExpressionNode.new()
+        oldField.kind = "MemberAccess"
+        oldField.literalValue = "this"
+        oldField.variableName = varName
+        oldValueReg = lowerExpression(ctx, oldField)
+    }
     // E6: the field keeps the new String; a field of a droppable class
     // releases the old one after the store.
     var stringOldReg: String = ""
@@ -140,6 +191,10 @@ fun tryGenerateImplicitThisFieldAssignmentState(
         varRegs[thisIdx], getGlobalStructLayoutsImpl()[structIdx],
         fieldIdx, fieldType, thisStoredReg)
     dropStringFinishLocalAssignState(output, stringOldReg)
+    if oldValueReg != "" and not dropEmitValueReferenceState(output,
+        fieldSeenType, oldValueReg, false, false) {
+        abort("error[E_VALUE_REFERENCE_TRACKING]: cannot release overwritten Value references")
+    }
     return 1
 }
 
@@ -184,8 +239,10 @@ fun emitLocalVariableAssignmentState(ctx: CodegenLoweringContext,
     varTypes: Array<String>) r: String {
 
     let varType = varTypes[idx]
-    let valueReg = generateAssignmentValueForSeenTypeState(ctx, valueExpr,
+    let rawValueReg = generateAssignmentValueForSeenTypeState(ctx, valueExpr,
         varType)
+    let valueReg = prepareOwnedValueStoreState(output, varType, rawValueReg,
+        valueExpr.kind == "StructLiteral")
     let llvmType = mapTypeState(varType)
     var valueSeenType = inferLoweredExpressionType(ctx, valueExpr)
     // FEL-3121: assigning a T (or null) to a `T?` local stores an Option box.
@@ -267,6 +324,44 @@ fun generateAssignmentStatementState(ctx: CodegenLoweringContext,
     emitTriviallyCopyableAssignmentNoteState(output, varType)
 }
 
+fun tryAssignMemberwiseValueFieldState(ctx: CodegenLoweringContext,
+    output: StringBuilder, place: ParserExpressionNode, value: ParserExpressionNode,
+    valueReg: String, varNames: Array<String>, varRegs: Array<String>,
+    varTypes: Array<String>) r: Bool {
+
+    let fieldType = inferLoweredExpressionType(ctx, place)
+    if not dropUsesMemberwiseCopyState(fieldType) { return false }
+    var receiver = ParserExpressionNode.new()
+    if place.operands.length() > 0 { receiver = place.operands[0] }
+    else {
+        var name = place.literalValue
+        if name == "" { name = "this" }
+        receiver = buildChainedPathExprImpl(name)
+    }
+    let receiverType = inferLoweredExpressionType(ctx, receiver)
+    let receiverPtr = assignmentReceiverAddressState(ctx, output, receiver,
+        varNames, varRegs, varTypes, 0)
+    if receiverPtr == "" {
+        abort("error[E_VALUE_REFERENCE_TRACKING]: cannot resolve Value field storage")
+    }
+    let address = generateFieldAccessPtrState(output, receiverPtr, receiverType,
+        place.variableName)
+    let stored = prepareOwnedValueStoreState(output, fieldType, valueReg,
+        value.kind == "StructLiteral")
+    let llvmType = mapTypeState(fieldType)
+    var oldValue: String = ""
+    if not dropOverwriteSuppressed() {
+        oldValue = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + oldValue + " = load " + llvmType + ", ptr " + address + "\n")
+    }
+    emitStoreValueToPtrImpl(output, llvmType, stored, address)
+    if oldValue != "" and not dropEmitValueReferenceState(output,
+        fieldType, oldValue, false, false) {
+        abort("error[E_VALUE_REFERENCE_TRACKING]: cannot release overwritten Value field")
+    }
+    return true
+}
+
 fun generateMemberAssignmentState(ctx: CodegenLoweringContext,
     output: StringBuilder, expr: ParserExpressionNode,
     varNames: Array<String>, varRegs: Array<String>, varTypes: Array<String>)
@@ -293,6 +388,8 @@ fun generateMemberAssignmentState(ctx: CodegenLoweringContext,
 
     var valueReg = lowerExpression(ctx, value)
     let valueSeenType = inferLoweredExpressionType(ctx, value)
+    if tryAssignMemberwiseValueFieldState(ctx, output, memberAccess, value,
+        valueReg, varNames, varRegs, varTypes) { return }
     if valueSeenType == "String" {
         // A field keeps its String (E6): claim a temporary or copy.
         valueReg = dropStringTakeValueState(output, value, valueReg)
@@ -410,8 +507,22 @@ fun generateOwnershipIntrinsicState(ctx: CodegenLoweringContext,
         return oldReg
     }
     if kind == 2 {
+        var incoming = expr.arguments[1]
+        if dropUsesMemberwiseCopyState(oldType) {
+            // Evaluate and claim before entering the transfer-only store.
+            dropSuppressOverwriteEnd()
+            let rawIncoming = lowerExpression(ctx, incoming)
+            let keptIncoming = prepareOwnedValueStoreState(output, oldType,
+                rawIncoming, incoming.kind == "StructLiteral")
+            let prepared = ParserExpressionNode.new()
+            prepared.kind = "PrecomputedValue"
+            prepared.literalValue = keptIncoming
+            prepared.literalType = oldType
+            incoming = prepared
+            dropSuppressOverwriteBegin()
+        }
         emitOwnershipIntrinsicStoreState(ctx, output, place,
-            expr.arguments[1], varNames, varRegs, varTypes)
+            incoming, varNames, varRegs, varTypes)
         if place.kind != "VarExpr" and place.kind != "Variable" {
             dropMoveOutOfExprCtxState(ctx, output, expr.arguments[1],
                 varNames)
@@ -450,6 +561,25 @@ fun generateIndexAssignmentState(ctx: CodegenLoweringContext,
 
     let arrayType = inferLoweredExpressionType(ctx, array)
     let valueSeenType = inferLoweredExpressionType(ctx, value)
+    let elementType = inferLoweredExpressionType(ctx, indexAccess)
+    if arrayType.startsWith("Array<") and dropUsesMemberwiseCopyState(elementType) {
+        let nextBoundsCount = emitIndexBoundsCheckState(output, arrayReg, indexReg,
+            boundsCheckEnabled, boundsCheckLabelCount)
+        let stored = prepareOwnedValueStoreState(output, elementType, valueReg,
+            value.kind == "StructLiteral")
+        var oldValue: String = ""
+        if not dropOverwriteSuppressed() {
+            oldValue = emitTypedIndexAccessState(output, arrayType, arrayReg, indexReg)
+        }
+        emitPreparedIndexAssignmentState(output, arrayReg, indexReg, stored,
+            arrayType, "PrecomputedValue", elementType, 0, nextBoundsCount,
+            "", "", "")
+        if oldValue != "" and not dropEmitValueReferenceState(output,
+            elementType, oldValue, false, false) {
+            abort("error[E_VALUE_REFERENCE_TRACKING]: cannot release overwritten Value element")
+        }
+        return AssignmentDriverResult.new(nextBoundsCount)
+    }
     var checked = boundsCheckEnabled
     if checked == 1 and consumeBoundsProof(array, index) {
         output.append("  ; bounds-proof: canonical zero-to-stable-length write\n")
