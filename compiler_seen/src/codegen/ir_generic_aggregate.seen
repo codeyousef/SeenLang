@@ -49,6 +49,16 @@ var g_genericAggregateClassOwners: Array<String> = Array<String>()
 var g_genericAggregateRegistry: SemanticDeclarationRegistry = SemanticDeclarationRegistry.new()
 var g_genericAggregateDemands: Array<GenericAggregateDemand> = Array<GenericAggregateDemand>()
 var g_genericAggregateOpenParameters: Array<String> = Array<String>()
+// Compile-time ? edges. Each edge enters the queue at most once; a new
+// class demand activates edges whose source is that exact canonical Result.
+var g_genericResultPropagationSources: Array<String> = Array<String>()
+var g_genericResultPropagationTargets: Array<String> = Array<String>()
+var g_genericResultPropagationModules: Array<String> = Array<String>()
+var g_genericResultPropagationDeclarations: Array<Int> = Array<Int>()
+var g_genericResultPropagationReady: Array<Int> = Array<Int>()
+var g_genericResultPropagationQueue: Array<Int> = Array<Int>()
+var g_genericResultPropagationCursor: Int = 0
+var g_genericResultPropagationSolving: Bool = false
 var g_genericAggregateTrustedStdlibRoot: String = ""
 // Counts discovery effects: recorded generic bodies and new uses or demands.
 // A module whose discovery visit leaves this unchanged contributes nothing, so
@@ -68,6 +78,14 @@ fun resetGenericAggregateSpecializationImpl() r: Void {
     g_genericAggregateClassDefinitions = Array<ClassNode>()
     g_genericAggregateClassOwners = Array<String>()
     g_genericAggregateTrustedStdlibRoot = ""
+    g_genericResultPropagationSources = Array<String>()
+    g_genericResultPropagationTargets = Array<String>()
+    g_genericResultPropagationModules = Array<String>()
+    g_genericResultPropagationDeclarations = Array<Int>()
+    g_genericResultPropagationReady = Array<Int>()
+    g_genericResultPropagationQueue = Array<Int>()
+    g_genericResultPropagationCursor = 0
+    g_genericResultPropagationSolving = false
     g_genericAggregateDiscoveryEffects = 0
     resetGenericFunctionItemsImpl()
 }
@@ -538,6 +556,19 @@ fun genericAggregateTypedResultDemandIndexImpl(spelling: String,
     return -1
 }
 
+// Dispatch provenance is independent of whether this particular closed type
+// needs a clone. Even scalar and erased methods must honor nominal shadows.
+fun genericAggregateIsTrustedResultImpl(spelling: String,
+    moduleName: String) r: Bool {
+    if genericAggregateTypedResultDemandIndexImpl(spelling, moduleName) >= 0 { return true }
+    let reference = parseTypeRef(spelling, 0, 0, "")
+    if not reference.valid { return false }
+    genericAggregateResolveTypeImpl(reference, moduleName, 0)
+    let registry = genericAggregateRegistryImpl()
+    let index = registry.findCanonical(reference.identityBase)
+    return genericAggregateTrustedResultDeclarationImpl(index)
+}
+
 fun genericAggregateTypedResultNameImpl(spelling: String,
     moduleName: String) r: String {
     let index = genericAggregateTypedResultDemandIndexImpl(spelling, moduleName)
@@ -716,6 +747,49 @@ fun rewriteGenericAggregateArgumentsImpl(typeRef: TypeRef, moduleName: String,
     }
 }
 
+// One factory owns class-demand deduplication, limits and argument cloning.
+fun genericAggregateRecordClassDemandImpl(typeRef: TypeRef,
+    declarationIndex: Int, key: String, discover: Bool) r: Int {
+    var i = 0
+    var found = -1
+    i = 0
+    while i < g_genericAggregateDemands.length() {
+        if g_genericAggregateDemands[i].key == key { found = i }
+        i = i + 1
+    }
+    if found < 0 and discover {
+        if g_genericAggregateDemands.length() >= 256 {
+            rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] concrete class specialization limit exceeded")
+        }
+        // Keep resolved source arguments before lowering nested demands.
+        // These identities belong to the caller, not the template's module.
+        let arguments = Array<TypeRef>()
+        let emptyNames = Array<String>()
+        let emptyValues = Array<TypeRef>()
+        i = 0
+        while i < typeRef.arguments.length() {
+            arguments.push(typeRefSubstitute(typeRef.arguments[i],
+                emptyNames, emptyValues))
+            i = i + 1
+        }
+        emptyNames.free()
+        emptyValues.free()
+        found = g_genericAggregateDemands.length()
+        g_genericAggregateDiscoveryEffects = g_genericAggregateDiscoveryEffects + 1
+        g_genericAggregateDemands.push(GenericAggregateDemand{key: key,
+            name: moduleFunctionNamespaceImpl("hosted/aggregate/" + key),
+            owner: g_genericAggregateRegistry.modules[declarationIndex],
+            file: g_genericAggregateRegistry.files[declarationIndex],
+            declaration: g_genericAggregateRegistry.names[declarationIndex],
+            arguments: arguments, item: ItemNode.new()})
+        noteTypedResultClassDemandImpl(key)
+    }
+    if found < 0 {
+        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] concrete class demand was not prepared: " + key)
+    }
+    return found
+}
+
 fun rewriteGenericAggregateRefImpl(typeRef: TypeRef, moduleName: String,
     discover: Bool, depth: Int) r: Void {
     if depth > 128 {
@@ -740,6 +814,9 @@ fun rewriteGenericAggregateRefImpl(typeRef: TypeRef, moduleName: String,
     typeRef.ownership = ownership
     let closed = genericAggregateClosedTypeImpl(typeRef, 0)
     let declarationIndex = g_genericAggregateRegistry.findCanonical(typeRef.identityBase)
+    let existingTypedResult = genericAggregateTypedResultNameImpl(
+        typeRef.canonicalIdentity(), moduleName) != ""
+    if existingTypedResult { aggregateArgument = true }
     let trustedDefault = genericAggregateTrustedDefaultImpl(typeRef, moduleName)
     let concreteFunction = genericAggregateFunctionNeedsConcreteImpl(typeRef, moduleName) and
         declarationIndex >= 0 and g_genericAggregateRegistry.kinds[declarationIndex] == "Function" and
@@ -747,6 +824,7 @@ fun rewriteGenericAggregateRefImpl(typeRef: TypeRef, moduleName: String,
     var runtimeFamily = genericAggregateRuntimeTypeImpl(typeRef.base)
     if declarationIndex >= 0 and typeRef.base == "Result" {
         if not genericAggregateTrustedResultDeclarationImpl(declarationIndex) or
+            existingTypedResult or
             (closed and genericAggregateFunctionNeedsConcreteImpl(typeRef, moduleName)) {
             runtimeFamily = false
         }
@@ -807,41 +885,7 @@ fun rewriteGenericAggregateRefImpl(typeRef: TypeRef, moduleName: String,
     if parameterCount != typeRef.arguments.length() {
         rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] generic argument arity disagrees with declaration: " + owner)
     }
-    var found = -1
-    i = 0
-    while i < g_genericAggregateDemands.length() {
-        if g_genericAggregateDemands[i].key == key { found = i }
-        i = i + 1
-    }
-    if found < 0 and discover {
-        if g_genericAggregateDemands.length() >= 256 {
-            rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] concrete class specialization limit exceeded")
-        }
-        // Keep resolved source arguments before lowering nested demands.
-        // These identities belong to the caller, not the template's module.
-        let arguments = Array<TypeRef>()
-        let emptyNames = Array<String>()
-        let emptyValues = Array<TypeRef>()
-        i = 0
-        while i < typeRef.arguments.length() {
-            arguments.push(typeRefSubstitute(typeRef.arguments[i],
-                emptyNames, emptyValues))
-            i = i + 1
-        }
-        emptyNames.free()
-        emptyValues.free()
-        found = g_genericAggregateDemands.length()
-        g_genericAggregateDiscoveryEffects = g_genericAggregateDiscoveryEffects + 1
-        g_genericAggregateDemands.push(GenericAggregateDemand{key: key,
-            name: moduleFunctionNamespaceImpl("hosted/aggregate/" + key),
-            owner: g_genericAggregateRegistry.modules[index],
-            file: g_genericAggregateRegistry.files[index],
-            declaration: g_genericAggregateRegistry.names[index],
-            arguments: arguments, item: ItemNode.new()})
-    }
-    if found < 0 {
-        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] concrete class demand was not prepared: " + key)
-    }
+    let found = genericAggregateRecordClassDemandImpl(typeRef, index, key, discover)
     rewriteGenericAggregateArgumentsImpl(typeRef, moduleName, discover, depth)
     typeRef.base = g_genericAggregateDemands[found].name
     typeRef.identityBase = ""
@@ -976,6 +1020,7 @@ fun genericFunctionItemExpressionMayExistImpl(expression: ParserExpressionNode,
     if depth > 256 or budget[0] > 262144 {
         rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] callback discovery work limit exceeded")
     }
+    if expression.kind == "TryPropagate" { return true }
     if expression.kind == "VarExpr" or expression.kind == "Variable" or
         (includeCalls and expression.kind == "Call") {
         var name = expression.variableName
@@ -1043,6 +1088,108 @@ fun genericFunctionItemsMayExistImpl(program: ProgramNode, moduleName: String) r
     return false
 }
 
+fun solveTypedResultPropagationImpl() r: Void {
+    if g_genericResultPropagationSolving { return }
+    g_genericResultPropagationSolving = true
+    while g_genericResultPropagationCursor < g_genericResultPropagationQueue.length() {
+        let edge = g_genericResultPropagationQueue[g_genericResultPropagationCursor]
+        g_genericResultPropagationCursor = g_genericResultPropagationCursor + 1
+        let targetKey = g_genericResultPropagationTargets[edge]
+        var known = false
+        var d = 0
+        while d < g_genericAggregateDemands.length() {
+            if g_genericAggregateDemands[d].key == targetKey { known = true }
+            d = d + 1
+        }
+        if not known {
+            let target = parseTypeRef(targetKey, 0, 0, "")
+            genericAggregateResolveTypeImpl(target, g_genericResultPropagationModules[edge], 0)
+            genericAggregateRecordClassDemandImpl(target,
+                g_genericResultPropagationDeclarations[edge], targetKey, true)
+        }
+    }
+    g_genericResultPropagationSolving = false
+}
+
+fun noteTypedResultClassDemandImpl(key: String) r: Void {
+    var edge = 0
+    while edge < g_genericResultPropagationSources.length() {
+        if g_genericResultPropagationSources[edge] == key and
+            g_genericResultPropagationReady[edge] == 0 {
+            g_genericResultPropagationReady[edge] = 1
+            g_genericResultPropagationQueue.push(edge)
+        }
+        edge = edge + 1
+    }
+    solveTypedResultPropagationImpl()
+}
+
+fun discoverTypedResultPropagationOneWayImpl(sources: Array<String>,
+    targets: Array<String>, moduleName: String) r: Void {
+    var i = 0
+    while i < sources.length() and i < targets.length() {
+        let source = parseTypeRef(sources[i], 0, 0, "")
+        let target = parseTypeRef(targets[i], 0, 0, "")
+        if source.valid and target.valid {
+            genericAggregateResolveTypeImpl(source, moduleName, 0)
+            genericAggregateResolveTypeImpl(target, moduleName, 0)
+            let registry = genericAggregateRegistryImpl()
+            let sourceDeclaration = registry.findCanonical(source.identityBase)
+            let targetDeclaration = registry.findCanonical(target.identityBase)
+            if genericAggregateTrustedResultDeclarationImpl(sourceDeclaration) and
+                genericAggregateTrustedResultDeclarationImpl(targetDeclaration) and
+                genericAggregateClosedTypeImpl(source, 0) and
+                genericAggregateClosedTypeImpl(target, 0) {
+                source.nullable = false
+                source.ownership = ""
+                target.nullable = false
+                target.ownership = ""
+                let sourceKey = source.canonicalIdentity()
+                let targetKey = target.canonicalIdentity()
+                var exists = false
+                var edge = 0
+                while edge < g_genericResultPropagationSources.length() {
+                    if g_genericResultPropagationSources[edge] == sourceKey and
+                        g_genericResultPropagationTargets[edge] == targetKey { exists = true }
+                    edge = edge + 1
+                }
+                if not exists {
+                    if g_genericResultPropagationSources.length() >= 4096 {
+                        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] Result propagation edge limit exceeded")
+                    }
+                    let newEdge = g_genericResultPropagationSources.length()
+                    g_genericResultPropagationSources.push(sourceKey)
+                    g_genericResultPropagationTargets.push(targetKey)
+                    g_genericResultPropagationModules.push(moduleName)
+                    g_genericResultPropagationDeclarations.push(targetDeclaration)
+                    var ready = genericAggregateFunctionNeedsConcreteImpl(source, moduleName)
+                    var d = 0
+                    while d < g_genericAggregateDemands.length() {
+                        if g_genericAggregateDemands[d].key == sourceKey { ready = true }
+                        d = d + 1
+                    }
+                    if ready {
+                        g_genericResultPropagationReady.push(1)
+                        g_genericResultPropagationQueue.push(newEdge)
+                    } else {
+                        g_genericResultPropagationReady.push(0)
+                    }
+                }
+            }
+        }
+        i = i + 1
+    }
+    solveTypedResultPropagationImpl()
+}
+
+// An error edge can change the success payload in either direction. If
+// either wrapper needs typed storage, both exact descriptors must be known.
+fun discoverTypedResultPropagationImpl(sources: Array<String>,
+    targets: Array<String>, moduleName: String) r: Void {
+    discoverTypedResultPropagationOneWayImpl(sources, targets, moduleName)
+    discoverTypedResultPropagationOneWayImpl(targets, sources, moduleName)
+}
+
 fun collectGenericFunctionItemsImpl(program: ProgramNode, moduleName: String,
     discover: Bool) r: Void {
     if not discover and not g_genericFunctionItemsReady { return }
@@ -1052,6 +1199,10 @@ fun collectGenericFunctionItemsImpl(program: ProgramNode, moduleName: String,
     if table.diagnostics.length() > 0 {
         rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] callback source types: " +
             table.diagnostics[0].message)
+    }
+    if discover {
+        discoverTypedResultPropagationImpl(table.propagationSources,
+            table.propagationTargets, moduleName)
     }
     let symbols = Array<String>()
     let sources = Array<String>()

@@ -63,6 +63,8 @@ class LocalTypeTable {
     var constraintSummary: Array<String>
     var functionItems: Array<LocalFunctionItem>
     var expressionCount: Int
+    var propagationSources: Array<String>
+    var propagationTargets: Array<String>
 
     static fun new() r: LocalTypeTable {
         return LocalTypeTable{
@@ -75,7 +77,9 @@ class LocalTypeTable {
             cursor: 0,
             constraintSummary: Array<String>(),
             functionItems: Array<LocalFunctionItem>(),
-            expressionCount: 0
+            expressionCount: 0,
+            propagationSources: Array<String>(),
+            propagationTargets: Array<String>()
         }
     }
 
@@ -2753,6 +2757,14 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver,
             localWalkExpected(resolver, argument, expected, line, column)
         }
         i = i + 1
+    }
+    if not resolver.replaying and kind == "TryPropagate" and expression.operands.length() > 0 {
+        let declaration = env.registry.findCanonical(env.functionOwner)
+        if declaration >= 0 {
+            resolver.table.propagationSources.push(localTypeOfExpression(env, expression.operands[0]))
+            resolver.table.propagationTargets.push(localResolveLocalSpelling(env,
+                env.registry.callableReturnTypeName(declaration), false))
+        }
     }
 }
 

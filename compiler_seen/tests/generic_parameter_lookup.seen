@@ -1,6 +1,6 @@
 import parser.real_parser.{FunctionNode, AnnotationNode}
 import bootstrap.frontend.{run_frontend_declarations}
-import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, registerGenericAggregateDeclarationImpl, genericAggregateClassParameterNameImpl, recordGenericFunctionItemDemandImpl, genericAggregateRegistryImpl, setGenericAggregateTrustedStdlibRootImpl, rewriteGenericAggregateSpellingImpl, genericAggregateTypedResultNameImpl, genericAggregateTypedResultSourceImpl, genericAggregateTypedResultArgumentImpl}
+import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, registerGenericAggregateDeclarationImpl, genericAggregateClassParameterNameImpl, recordGenericFunctionItemDemandImpl, genericAggregateRegistryImpl, setGenericAggregateTrustedStdlibRootImpl, rewriteGenericAggregateSpellingImpl, genericAggregateTypedResultNameImpl, genericAggregateTypedResultSourceImpl, genericAggregateTypedResultArgumentImpl, discoverTypedResultPropagationImpl, genericAggregateIsTrustedResultImpl}
 import typechecker.local_types.{resolveLocalTypes, rewriteLocalFunctionItems}
 import typechecker.type_ref.{TypeRef, parseTypeRef}
 import typechecker.ownership_rules.{conventionTableClear, conventionTableSet, conventionTableWord}
@@ -88,6 +88,9 @@ fun typedResultDemandIdentity() r: Bool {
     rewriteGenericAggregateSpellingImpl("Result<probe::Payload,Int>", "seen_std.src.core.result", true)
     let source = "seen_std.src.core.result::Result<probe::Payload,Int>"
     let name = genericAggregateTypedResultNameImpl(source, "probe")
+    if not genericAggregateIsTrustedResultImpl("Result<Int,Int>", "seen_std.src.core.result") or
+        genericAggregateIsTrustedResultImpl("Result<Int,Int>", "probe") or
+        not genericAggregateIsTrustedResultImpl(name, "probe") { return false }
     if name == "" or genericAggregateTypedResultSourceImpl(name, "probe") != source or
         genericAggregateTypedResultArgumentImpl(name, "probe", 0) != "probe::Payload" or
         genericAggregateTypedResultArgumentImpl(name, "probe", 1) != "Int" { return false }
@@ -96,7 +99,18 @@ fun typedResultDemandIdentity() r: Bool {
     if genericAggregateTypedResultArgumentImpl(name, "probe", 2) != "" { return false }
     // Scalar Result keeps its ordinary runtime ABI and has no typed clone.
     rewriteGenericAggregateSpellingImpl("Result<Int,Int>", "seen_std.src.core.result", true)
-    return genericAggregateTypedResultNameImpl("Result<Int,Int>", "seen_std.src.core.result") == ""
+    if genericAggregateTypedResultNameImpl("Result<Int,Int>", "seen_std.src.core.result") != "" { return false }
+    // A typed source forces its scalar destination, then that descriptor
+    // forces a later narrower destination even when edges arrive first.
+    let laterSources = ["Result<Int,Int>"]
+    let laterTargets = ["Result<Int8,Int>"]
+    discoverTypedResultPropagationImpl(laterSources, laterTargets, "seen_std.src.core.result")
+    if genericAggregateTypedResultNameImpl("Result<Int8,Int>", "seen_std.src.core.result") != "" { return false }
+    let sources = ["Result<probe::Payload,Int>"]
+    let targets = ["Result<Int,Int>"]
+    discoverTypedResultPropagationImpl(sources, targets, "seen_std.src.core.result")
+    return genericAggregateTypedResultNameImpl("Result<Int,Int>", "seen_std.src.core.result") != "" and
+        genericAggregateTypedResultNameImpl("Result<Int8,Int>", "seen_std.src.core.result") != ""
 }
 
 fun concreteCopyResultWords() r: Bool {
