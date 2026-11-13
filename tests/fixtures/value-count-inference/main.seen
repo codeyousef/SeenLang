@@ -1,4 +1,5 @@
 extern "C" fun seen_memory_used_bytes() r: Int
+var observedArguments: Int = 0
 class Label {
     let text: String
     fun dispose() r: Void { this.free() }
@@ -10,6 +11,12 @@ fun releasePacket(value: Packet) r: Void { value.free() }
 fun labelFor(index: Int) r: Label {
     return Label{text: "label-" + index.toString()}
 }
+fun observedLabel(label: Label) r: Label {
+    observedArguments = observedArguments + 1
+    return label
+}
+fun forwardedMap(map: HashMap<Int, Label>) r: HashMap<Int, Label> { return map }
+fun packetView(packet: Packet) r: Packet { return packet }
 fun argument(fail: Bool) r: Result<Int, Int> {
     if fail { return Err<Int, Int>(7) }
     return Ok<Int, Int>(3)
@@ -40,6 +47,18 @@ fun round(index: Int) r: Void {
     if label.text != "label-" + index.toString() {
         abort("argument early exit destroyed the caller's receiver count")
     }
+    let map = HashMap<Int, Label>()
+    let beforeCalls = observedArguments
+    map.insert(1, observedLabel(label))
+    forwardedMap(map).insert(2, observedLabel(label))
+    if observedArguments != beforeCalls + 2 {
+        abort("native collection argument was evaluated more than once")
+    }
+    map.free()
+    if label.text != "label-" + index.toString() {
+        abort("native collection consumed caller Value count without copying")
+    }
+    releasePacket(packetView(packet))
     releasePacket(packet)
     if packet.text != "packet-" + index.toString() or packet.label.text != label.text {
         abort("freeing an inline parameter destroyed the caller's member counts")

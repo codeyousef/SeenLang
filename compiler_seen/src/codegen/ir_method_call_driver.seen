@@ -29,7 +29,7 @@ import codegen.ir_method_lower_plan.{planMethodLowerCallImpl, methodLowerStringB
 import codegen.ir_method_receiver.{resolveLiteralMethodReceiverTypeImpl, tryResolveEnumLiteralMethodReceiverImpl}
 import codegen.ir_method_receiver_lookup_gen.{emitLocalMethodReceiverLoadImpl, emitModuleConstantMethodReceiverLoadImpl, tryResolveImplicitThisDottedMethodReceiverWithOwnerState, tryResolveImplicitThisLiteralMethodReceiverWithOwnerState}
 import codegen.ir_method_receiver_lookup_plan.{planMethodReceiverInitialPhaseImpl, planMethodReceiverPostLookupPhaseImpl, planMethodReceiverPostResolutionPhaseImpl, planDottedReceiverStageImpl, planDottedReceiverFallbackStageImpl, planSimpleLiteralReceiverStageImpl}
-import codegen.ir_method_receiver_predicates.{isStringBuilderRuntimeMethodImpl, isNumericReceiverMethodImpl}
+import codegen.ir_method_receiver_predicates.{isStringBuilderRuntimeMethodImpl, isNumericReceiverMethodImpl, isCollectionReceiverTypeImpl}
 import codegen.ir_method_resolved_fastpath_driver.{tryGenerateResolvedReceiverFastPathMethodCallState}
 import codegen.ir_method_static_driver.{tryGenerateStaticMethodCallState}
 import codegen.ir_path_expr.{splitChainedPathImpl, buildChainedPathExprImpl}
@@ -121,24 +121,29 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
             return simdRedResult
         }
 
-        var dynArgRegs = Array<String>()
-        var dynArgTypes = Array<String>()
-        if shouldPrepareEarlyMethodFastPathArgsImpl(receiverType) {
-            prepareMethodCallArgRegsAndTypesState(ctx, expr.arguments,
-                dynArgRegs, dynArgTypes)
-        }
-        let explicitReceiverTypeBox = Array<String>()
-        explicitReceiverTypeBox.push(receiverType)
-        let explicitFastPath =
-            tryGeneratePreparedExplicitReceiverFastPathImpl(output,
-                getFeatureRegBoxImpl(), getFeatureBlockBoxImpl(),
-                methodName, receiverReg, explicitReceiverTypeBox,
-                getGlobalStructNamesImpl(), getGlobalStructMethodNamesImpl(),
-                getGlobalStructMethodRetTypesImpl(), dynArgRegs,
-                dynArgTypes, getFeatureReprCClassNamesImpl())
-        receiverType = explicitReceiverTypeBox[0]
-        if explicitFastPath != "" {
-            return explicitFastPath
+        // Collections use the shared resolved fast path below. Its argument
+        // preparation owns the per-value count ledger and evaluates each
+        // expression exactly once; this raw early probe cannot transfer it.
+        if not isCollectionReceiverTypeImpl(receiverType) {
+            var dynArgRegs = Array<String>()
+            var dynArgTypes = Array<String>()
+            if shouldPrepareEarlyMethodFastPathArgsImpl(receiverType) {
+                prepareMethodCallArgRegsAndTypesState(ctx, expr.arguments,
+                    dynArgRegs, dynArgTypes)
+            }
+            let explicitReceiverTypeBox = Array<String>()
+            explicitReceiverTypeBox.push(receiverType)
+            let explicitFastPath =
+                tryGeneratePreparedExplicitReceiverFastPathImpl(output,
+                    getFeatureRegBoxImpl(), getFeatureBlockBoxImpl(),
+                    methodName, receiverReg, explicitReceiverTypeBox,
+                    getGlobalStructNamesImpl(), getGlobalStructMethodNamesImpl(),
+                    getGlobalStructMethodRetTypesImpl(), dynArgRegs,
+                    dynArgTypes, getFeatureReprCClassNamesImpl())
+            receiverType = explicitReceiverTypeBox[0]
+            if explicitFastPath != "" {
+                return explicitFastPath
+            }
         }
     }
 
@@ -192,7 +197,8 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
 
                 var svDynArgRegs = Array<String>()
                 var svDynArgTypes = Array<String>()
-                if shouldPrepareEarlyMethodFastPathArgsImpl(varType) {
+                if shouldPrepareEarlyMethodFastPathArgsImpl(varType) and
+                    not isCollectionReceiverTypeImpl(varType) {
                     prepareMethodCallArgRegsAndTypesState(ctx,
                         expr.arguments, svDynArgRegs, svDynArgTypes)
                 }
