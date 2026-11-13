@@ -12,7 +12,7 @@ COMPILER="${SEEN_CAPPED_REGRESSION_COMPILER:-$COMPILER}"
 # These allocation baselines require automatic drop and the full reference rules.
 unset SEEN_INTERNAL_UNMIGRATED_TESTS
 ATTESTED_SEEN="${SEEN_ATTESTED_COMPILER_RUNNER:?}"
-run_compiler() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
+run_compiler() { env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
 TMP_DIR="$(mktemp -d "$SEEN_ARTIFACT_ROOT/return-snapshot.XXXXXX")"
 FIXTURE_ARTIFACT_PREFIX=return-snapshot
 source "$ROOT_DIR/scripts/compiled_fixture_support.sh"

@@ -37,14 +37,27 @@ cleanup() {
 trap cleanup EXIT
 
 run_compiler() {
-    bash "$ATTESTED_SEEN" "$COMPILER" "$@"
+    env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$COMPILER" "$@"
 }
 
 expect_output() {
     local fixture=$1 language=$2 expected=$3
     local output="$WORK_DIR/$fixture"
+    local graph_modules=${4:-}
+    local graph_flags=()
+    if [ -n "$graph_modules" ]; then
+        graph_flags=(--emit-module-ir-dir "$WORK_DIR/$fixture-ir")
+    fi
     run_compiler compile "$FIXTURES/happy/$fixture.seen" "$output" \
-        --no-cache --fast --jobs 1 --opt-jobs 1 --language "$language"
+        --no-cache --fast --jobs 1 --opt-jobs 1 --language "$language" "${graph_flags[@]}"
+    if [ -n "$graph_modules" ]; then
+        local actual_modules
+        actual_modules=$(find "$WORK_DIR/$fixture-ir" -maxdepth 1 -type f -name 'seen_module_*.ll' | wc -l)
+        [ "$actual_modules" -eq "$graph_modules" ] || {
+            echo "FAIL: $fixture graph has $actual_modules modules, expected $graph_modules" >&2
+            return 1
+        }
+    fi
     local actual
     actual="$(timeout --foreground --kill-after=5s 60s "$output")"
     if [ "$actual" != "$expected" ]; then
@@ -103,6 +116,12 @@ expect_output prelude en "prelude 6 1 2 1"
 expect_output prelude_explicit_and_shadow en "explicit 1 shadow 105"
 
 expect_output arabic_prelude ar "arabic-prelude 42 1"
+
+expect_output prelude_no_code_names en "Result
+Some" 1
+expect_output prelude_shadow_function en "shadow 105" 1
+expect_output prelude_shadow_alias en "alias 42" 2
+expect_output arabic_prelude_shadow ar "arabic-shadow 105" 1
 
 expect_output static_constants en "static 16777216 fixed 2 4294967296 8589934592 7 3"
 

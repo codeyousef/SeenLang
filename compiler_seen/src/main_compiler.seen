@@ -5736,7 +5736,7 @@ fun appendPackageInterfaceIndexDeclarations(indexText: String,
 }
 
 fun collectPackageInterfaceModules(manifestPath: String,
-    tomlContent: String, entryPath: String) r: Array<String> {
+    tomlContent: String, entryPath: String, language: String) r: Array<String> {
 
     let result = Array<String>()
     let projectRoot = getSourceDir(manifestPath)
@@ -5757,7 +5757,7 @@ fun collectPackageInterfaceModules(manifestPath: String,
         declaredIndex = declaredIndex + 1
     }
 
-    let discoveredModules = collectModulePaths(entryPath, true)
+    let discoveredModules = collectModulePaths(entryPath, true, language)
     var discoveredIndex = 0
     while discoveredIndex < discoveredModules.length() {
         let moduleReal = resolveRealInputPath(
@@ -5779,16 +5779,11 @@ fun createPackageInterfaceIndex(manifestPath: String, tomlContent: String,
 
     let projectRoot = getSourceDir(manifestPath)
     let tab = String.fromCharCode(9)
-    let modules = collectPackageInterfaceModules(manifestPath, tomlContent,
-        entryPath)
-    if modules.length() == 0 {
-        return false
-    }
-
     var language = extractTomlProjectLanguage(tomlContent)
-    if language == "" {
-        language = "en"
-    }
+    if language == "" { language = "en" }
+    let modules = collectPackageInterfaceModules(manifestPath, tomlContent,
+        entryPath, language)
+    if modules.length() == 0 { return false }
     var indexText = "schema" + tab +
         prebuiltPackageInterfaceSchemaIdentity() + "\n"
     indexText = indexText + "version" + tab + "2\n"
@@ -7229,8 +7224,8 @@ fun resolveAstImportItemPath(importItem: ItemNode, sourceDir: String) r: String 
     return resolveImportPath(importItem.importPath, sourceDir)
 }
 
-fun discoverImportsFromModule(paths: Array<String>, processedPaths: Array<String>, inputFile: String, currentPath: String, isBootstrap: Bool) r: Void {
-    discoverImportsFromSourceText(paths, processedPaths, inputFile, currentPath, isBootstrap)
+fun discoverImportsFromModule(paths: Array<String>, processedPaths: Array<String>, inputFile: String, currentPath: String, isBootstrap: Bool, language: String) r: Void {
+    discoverImportsFromSourceText(paths, processedPaths, inputFile, currentPath, isBootstrap, language)
     return
 }
 
@@ -7244,17 +7239,17 @@ fun discoverImportsFromModule(paths: Array<String>, processedPaths: Array<String
 ///
 fun discoverModuleClosureStep(paths: Array<String>,
     processedPaths: Array<String>, inputFile: String, currentPath: String,
-    isBootstrap: Bool) r: Int {
+    isBootstrap: Bool, language: String) r: Int {
 
     appendManifestCompanionModulesForPath(paths, processedPaths,
         currentPath)
     discoverImportsFromModule(paths, processedPaths, inputFile, currentPath,
-        isBootstrap)
+        isBootstrap, language)
     return paths.length()
 }
 
-fun moduleDeclaresMain(path: String) r: Bool {
-    let frontend = parseModule(path, "en")
+fun moduleDeclaresMain(path: String, language: String) r: Bool {
+    let frontend = parseModule(path, language)
     if not frontend.success {
         return false
     }
@@ -9114,13 +9109,24 @@ fun storeGeneratedTestObjectSetCache(inputFile: String, modulePaths: Array<Strin
     return
 }
 
-fun discoverImportsFromSourceText(paths: Array<String>, processedPaths: Array<String>, inputFile: String, currentPath: String, isBootstrap: Bool) r: Void {
+fun discoverImportsFromSourceText(paths: Array<String>, processedPaths: Array<String>, inputFile: String, currentPath: String, isBootstrap: Bool, language: String) r: Void {
     let rawContent = readText(currentPath)
     if rawContent == "" {
         return
     }
     let content = stripTripleSlashBlockBodiesForRawScan(rawContent)
     let sourceDir = getSourceDir(currentPath)
+    if not isBootstrap and not isCompilerSourceDir(sourceDir) and
+        not isStdlibSourceDir(sourceDir) {
+        // The declaration parser owns explicit and synthetic imports. Raw
+        // name searches cannot distinguish a shadowing declaration, alias,
+        // comment or literal from a use of a prelude identifier.
+        queueImplicitPreludeImports(paths, processedPaths, inputFile,
+            currentPath, sourceDir, isBootstrap, rawContent, language)
+        queueImplicitRuntimeMemoryImport(paths, processedPaths, inputFile,
+            currentPath, sourceDir, isBootstrap, content)
+        return
+    }
     var lineStart = 0
     var pos = 0
     while pos <= content.length() {
@@ -9144,7 +9150,6 @@ fun discoverImportsFromSourceText(paths: Array<String>, processedPaths: Array<St
         pos = pos + 1
     }
     queueImplicitRuntimeMemoryImport(paths, processedPaths, inputFile, currentPath, sourceDir, isBootstrap, content)
-    queueImplicitPreludeImports(paths, processedPaths, inputFile, currentPath, sourceDir, isBootstrap, content)
     return
 }
 
@@ -9162,64 +9167,29 @@ fun boundsChecksEnabledForGraph(modulePaths: Array<String>) r: Bool {
     return not _seedModuleOnUnmigratedList("seen_compiler.src.main_compiler")
 }
 
-// True when `name` occurs as a whole word that is not a member (`x.None`).
-fun sourceTextUsesPreludeName(content: String, name: String) r: Bool {
-    var from = 0
-    while from < content.length() {
-        let at = content.indexOf(name, from)
-        if at < 0 {
-            return false
-        }
-        var wordStart = true
-        if at > 0 {
-            let before = content.byteAt(at - 1)
-            if before == 46 or before == 95 or (before >= 48 and before <= 57) or
-                (before >= 65 and before <= 90) or (before >= 97 and before <= 122) {
-                wordStart = false
+// User module imports come from the same declaration parse that injects
+// the prelude. This preserves shadowing and the selected keyword language,
+// and also handles explicit imports written with translated keywords.
+fun queueImplicitPreludeImports(paths: Array<String>,
+    processedPaths: Array<String>, inputFile: String, currentPath: String,
+    sourceDir: String, isBootstrap: Bool, content: String,
+    language: String) r: Void {
+    let frontend = runFrontendDeclarationsCompat(content, currentPath, language)
+    var itemIndex = 0
+    while itemIndex < frontend.program.items.length() {
+        let item = frontend.program.items[itemIndex]
+        if item.itemType == "Import" and shouldResolveAstImportPath(item.importPath) {
+            var importText = ""
+            var segmentIndex = 0
+            while segmentIndex < item.importPath.length() {
+                if segmentIndex > 0 { importText = importText + "." }
+                importText = importText + item.importPath[segmentIndex]
+                segmentIndex = segmentIndex + 1
             }
-        }
-        var wordEnd = true
-        let after = at + name.length()
-        if after < content.length() {
-            let next = content.byteAt(after)
-            if next == 95 or (next >= 48 and next <= 57) or
-                (next >= 65 and next <= 90) or (next >= 97 and next <= 122) {
-                wordEnd = false
-            }
-        }
-        if wordStart and wordEnd {
-            return true
-        }
-        from = at + 1
-    }
-    return false
-}
-
-// Implicit prelude (see the parser's injectPreludeImports): a module that
-// uses Result/Ok/Err or Option/Some/None gets core.result / core.option in
-// its graph without writing the import. Compiler sources keep their explicit
-// imports, so the frozen seed sees no change.
-fun queueImplicitPreludeImports(paths: Array<String>, processedPaths: Array<String>, inputFile: String, currentPath: String, sourceDir: String, isBootstrap: Bool, content: String) r: Void {
-    if isBootstrap or isCompilerSourceDir(sourceDir) or
-        isStdlibSourceDir(sourceDir) {
-        return
-    }
-    let lb = "{"
-    if not currentPath.endsWith("core/result.seen") {
-        if sourceTextUsesPreludeName(content, "Result") or
-            sourceTextUsesPreludeName(content, "Ok") or
-            sourceTextUsesPreludeName(content, "Err") {
             queueImportTextPath(paths, processedPaths, inputFile, currentPath,
-                sourceDir, isBootstrap, "core.result." + lb + "Result}")
+                sourceDir, isBootstrap, importText)
         }
-    }
-    if not currentPath.endsWith("core/option.seen") {
-        if sourceTextUsesPreludeName(content, "Option") or
-            sourceTextUsesPreludeName(content, "Some") or
-            sourceTextUsesPreludeName(content, "None") {
-            queueImportTextPath(paths, processedPaths, inputFile, currentPath,
-                sourceDir, isBootstrap, "core.option." + lb + "Option}")
-        }
+        itemIndex = itemIndex + 1
     }
 }
 
@@ -9747,7 +9717,7 @@ behavior of parsing only the main file, then appending the curated compiler
 module list below. Returns paths in discovery order with duplicates removed.
 The AST from import discovery is released before returning to bound memory.
 ///
-fun collectModulePaths(inputFile: String, quiet: Bool) r: Array<String> {
+fun collectModulePaths(inputFile: String, quiet: Bool, language: String) r: Array<String> {
     var paths = Array<String>()
     var processedPaths = Array<String>()
 
@@ -9763,7 +9733,7 @@ fun collectModulePaths(inputFile: String, quiet: Bool) r: Array<String> {
             let projectModules = extractTomlProjectModules(tomlContent)
             let buildEntry = extractTomlBuildEntry(tomlContent)
             let inputIsProjectMember = inputBelongsToProject(projectRoot, inputFile, projectModules, buildEntry)
-            let inputDeclaresMain = moduleDeclaresMain(inputFile)
+            let inputDeclaresMain = moduleDeclaresMain(inputFile, language)
             let inputIsGeneratedRootEntry = isGeneratedRootProjectEntrypoint(
                 projectRoot, inputFile, inputDeclaresMain, inputIsProjectMember)
             if inputIsProjectMember or inputIsGeneratedRootEntry {
@@ -9796,7 +9766,7 @@ fun collectModulePaths(inputFile: String, quiet: Bool) r: Array<String> {
                     if not quiet {
                         println("    Seeding imports from Seen.toml build entry: " + buildEntry)
                     }
-                    discoverImportsFromModule(paths, processedPaths, inputFile, resolvedBuildEntry, isBootstrap)
+                    discoverImportsFromModule(paths, processedPaths, inputFile, resolvedBuildEntry, isBootstrap, language)
                 }
             }
             ///
@@ -9826,7 +9796,7 @@ fun collectModulePaths(inputFile: String, quiet: Bool) r: Array<String> {
 
         let currentPath = paths[discoverIdx]
         discoveredPathCount = discoverModuleClosureStep(paths,
-            processedPaths, inputFile, currentPath, isBootstrap)
+            processedPaths, inputFile, currentPath, isBootstrap, language)
         if discoveredPathCount < discoverIdx + 1 {
             // A shrinking or stale worklist is compiler corruption. Stop
             // discovery here; the graph resolver will issue a stable source
@@ -14763,7 +14733,7 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
     ///
     println("  [Pass 0] Discovering module graph...")
     let pass0Start = getTraceTimeSeconds()
-    var modulePaths = collectModulePaths(resolvedInput, false)
+    var modulePaths = collectModulePaths(resolvedInput, false, language)
     cacheSignature = cacheSignature +
         applyDefaultSafetyPolicy(generator, modulePaths)
     if boundsChecksEnabledForGraph(modulePaths) {
@@ -17384,7 +17354,7 @@ fun checkCommandWithProfile(inputFile: String, profile: String, language: String
     }
     let sourceCode = sourceResult.content
 
-    var checkModulePaths = collectModulePaths(resolvedInput, true)
+    var checkModulePaths = collectModulePaths(resolvedInput, true, language)
     let checkGraph = buildCompilerImportScanGraph(checkModulePaths, language)
     let checkGraphIdentities = compilerImportGraphIdentities(checkModulePaths)
     let checkOrder = Array<Int>()
@@ -17690,7 +17660,7 @@ fun jitRunCommand(inputFile: String, verbose: Bool, language: String,
     if verbose {
         println("  [Pass 1] Scanning declarations...")
     }
-    var modulePaths = collectModulePaths(jitInput, not verbose)
+    var modulePaths = collectModulePaths(jitInput, not verbose, language)
     let _ = applyDefaultSafetyPolicy(generator, modulePaths)
     if boundsChecksEnabledForGraph(modulePaths) {
         generator.setBoundsCheckEnabled(1)
