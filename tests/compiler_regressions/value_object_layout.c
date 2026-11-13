@@ -62,6 +62,71 @@ static void region_field_counts(void) {
     seen_str_release(outside);
     assert(seen_memory_used_bytes() == baseline);
 }
+/* Mirrors generated ordinary __drop / __region_drop dispatch. Regional edges
+ * must schedule rather than recurse, while an owned outer heap resource drops
+ * normally. The repeated/cyclic edges exercise dedup after callbacks complete. */
+typedef struct RegionalNode {
+    struct RegionalNode* next;
+    struct RegionalNode* other;
+    TextValue* outside;
+    SeenString text;
+} RegionalNode;
+static int regional_nodes_dropped, regional_heap_dropped;
+static void regional_node_drop(int64_t handle);
+static void regional_node_body(int64_t handle) {
+    RegionalNode* node = (RegionalNode*)(intptr_t)handle;
+    regional_nodes_dropped++;
+    regional_node_drop((int64_t)(intptr_t)node->next);
+    regional_node_drop((int64_t)(intptr_t)node->other);
+    if (node->outside) {
+        seen_str_release(node->outside->text);
+        seen_inline_storage_free(node->outside, sizeof(TextValue), 8);
+        regional_heap_dropped++;
+    }
+    seen_str_release(node->text);
+    seen_inline_storage_free(node, sizeof(*node), 8);
+}
+static void regional_node_drop(int64_t handle) {
+    if (!handle) return;
+    void* node = (void*)(intptr_t)handle;
+    if (!seen_region_defer_drop(node, regional_node_body))
+        regional_node_body(handle);
+}
+static void regional_graph_cleanup(void) {
+    int64_t baseline = seen_memory_used_bytes();
+    SeenString outside = seen_int_to_string(987654321);
+    TextValue* owned = seen_inline_storage_alloc(sizeof(*owned), 8);
+    owned->text = seen_int_to_string(123456789);
+    void* outer = seen_region_scope_enter(4096, 0);
+    RegionalNode* first = NULL;
+    RegionalNode* previous = NULL;
+    for (int i = 0; i < 5000; ++i) {
+        RegionalNode* node = seen_inline_storage_alloc(sizeof(*node), 8);
+        node->next = NULL;
+        node->other = first;
+        node->outside = i == 0 ? owned : NULL;
+        node->text = outside;
+        seen_str_retain(outside);
+        if (previous) previous->next = node;
+        else first = node;
+        previous = node;
+    }
+    previous->next = first;
+    first->other = first;
+    assert(seen_str_header(outside) == 5001);
+    void* inner = seen_region_scope_enter(256, 0);
+    regional_node_drop((int64_t)(intptr_t)first);
+    regional_node_drop((int64_t)(intptr_t)previous);
+    seen_region_scope_exit(inner);
+    assert(regional_nodes_dropped == 0 && regional_heap_dropped == 0);
+    regional_node_drop((int64_t)(intptr_t)first);
+    seen_region_scope_exit(outer);
+    assert(regional_nodes_dropped == 5000 && regional_heap_dropped == 1);
+    assert(seen_str_header(outside) == 1);
+    seen_str_release(outside);
+    assert(seen_memory_used_bytes() == baseline);
+}
+
 static TextValue* process_value;
 static _Thread_local TextValue* thread_value;
 static int process_slots_dropped, thread_slots_dropped, replaced_values_dropped;
@@ -144,6 +209,7 @@ int main(void) {
     inline_storage_alignment();
     check_value_globals();
     region_field_counts();
+    regional_graph_cleanup();
     one(8, 8); one(24, 8); one(24, 16); one(32, 16); one(64, 32); one(128, 64);
     assert(!seen_value_release(NULL));
     seen_value_retain(NULL);

@@ -280,6 +280,12 @@ fun main() r: Int {
     let typedResultOutput = StringBuilder.new()
     emitDropGlueDefinition(typedResultOutput, "Result<Int,String>")
     let typedResultGlue = typedResultOutput.toString()
+    expectValueFields(typedResultGlue.contains("@seen_region_defer_drop(ptr %p, ptr @\"Result<Int,String>.__region_drop\")"),
+        "ordinary class drop must defer regional graph cleanup")
+    expectValueFields(typedResultGlue.contains("void @\"Array<String>.__region_drop\"(i64 %h)"),
+        "regional Array cleanup must retain its full element-release body")
+    expectValueFields(typedResultGlue.contains("call void @\"Array<String>.__drop\""),
+        "regional fields must enter child guards instead of recursively running bodies")
     expectValueFields(typedResultGlue.contains("Array<Int>.__drop") and
         typedResultGlue.contains("Array<String>.__drop"),
         "Result automatic drop must substitute both exact Array payload types")

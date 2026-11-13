@@ -532,6 +532,24 @@ fun dropGlueDefinitionMarker(typeName: String) r: String {
     return "void @\"" + typeName + ".__drop\"(i64 %h)"
 }
 
+// The regional body runs once from the owning region's iterative worklist.
+fun dropRegionalDefinitionMarker(typeName: String) r: String {
+    return "void @\"" + typeName + ".__region_drop\"(i64 %h)"
+}
+
+fun dropAppendRegionalWrapper(output: StringBuilder, typeName: String) r: Void {
+    output.append("define linkonce_odr " + dropGlueDefinitionMarker(typeName) +
+        " nounwind inlinehint {\nentry:\n")
+    output.append("  %isnull = icmp eq i64 %h, 0\n")
+    output.append("  br i1 %isnull, label %done, label %live\nlive:\n")
+    output.append("  %p = inttoptr i64 %h to ptr\n")
+    output.append("  %deferred = call i1 @seen_region_defer_drop(ptr %p, ptr @\"" +
+        typeName + ".__region_drop\")\n")
+    output.append("  br i1 %deferred, label %done, label %heap\nheap:\n")
+    output.append("  call void @\"" + typeName + ".__region_drop\"(i64 %h)\n")
+    output.append("  br label %done\ndone:\n  ret void\n}\n\n")
+}
+
 // The glue of one module is emitted once. moduleKey names the module being
 // lowered and definitionsLength is the size of its pending definition text,
 // which only grows inside one module. Either one going back means a new
@@ -553,7 +571,7 @@ fun dropGlueNoteDefinitionsLength(definitionsLength: Int) r: Void {
 }
 
 fun dropGlueHeader(typeName: String) r: String {
-    return "define linkonce_odr " + dropGlueDefinitionMarker(typeName) +
+    return "define linkonce_odr " + dropRegionalDefinitionMarker(typeName) +
         " nounwind inlinehint {\nentry:\n" +
         "  %isnull = icmp eq i64 %h, 0\n" +
         "  br i1 %isnull, label %done, label %live\nlive:\n" +
@@ -1433,14 +1451,14 @@ fun dropAppendObjectGlue(output: StringBuilder, typeName: String,
             c = c + 1
         }
     }
-    output.append("define linkonce_odr " + dropGlueDefinitionMarker(typeName) +
+    output.append("define linkonce_odr " + dropRegionalDefinitionMarker(typeName) +
         " nounwind {\nentry:\n  br label %loop\nloop:\n")
     if chainField >= 0 and chainIsOption {
         output.append("  %cur = phi i64 [ %h, %entry ], [ 0, %nonext ], " +
-            "[ %nextv, %unbox ]\n")
+            "[ %nextv, %chaincontinue ]\n")
     } else {
         if chainField >= 0 {
-            output.append("  %cur = phi i64 [ %h, %entry ], [ %cv, %live ]\n")
+            output.append("  %cur = phi i64 [ %h, %entry ], [ %cv, %chaincontinue ]\n")
         } else {
             output.append("  %cur = phi i64 [ %h, %entry ]\n")
         }
@@ -1509,18 +1527,31 @@ fun dropAppendObjectGlue(output: StringBuilder, typeName: String,
     }
     if chainField >= 0 and chainIsOption {
         output.append("  %cvnull = icmp eq i64 %cv, 0\n")
-        output.append("  br i1 %cvnull, label %nonext, label %unbox\n")
+        output.append("  br i1 %cvnull, label %nonext, label %checkbox\n")
         output.append("nonext:\n  br label %loop\n")
-        output.append("unbox:\n  %bp = inttoptr i64 %cv to ptr\n")
+        output.append("checkbox:\n  %bp = inttoptr i64 %cv to ptr\n")
+        let optionType = "Option<" + typeName + ">"
+        pending.push(optionType)
+        output.append("  %boxdefer = call i1 @seen_region_defer_drop(ptr %bp, ptr @\"" +
+            optionType + ".__region_drop\")\n")
+        output.append("  br i1 %boxdefer, label %done, label %unbox\nunbox:\n")
         output.append("  %tag = load i1, ptr %bp\n")
         output.append("  %bpa = getelementptr inbounds i8, ptr %bp, i64 8\n")
         output.append("  %bv = load i64, ptr %bpa\n")
         output.append("  call void @seen_pool_free(ptr %bp, i64 24)\n")
         output.append("  %nextv = select i1 %tag, i64 %bv, i64 0\n")
-        output.append("  br label %loop\n")
+        output.append("  %nextp = inttoptr i64 %nextv to ptr\n")
+        output.append("  %nextdefer = call i1 @seen_region_defer_drop(ptr %nextp, ptr @\"" +
+            typeName + ".__region_drop\")\n")
+        output.append("  br i1 %nextdefer, label %done, label %chaincontinue\n")
+        output.append("chaincontinue:\n  br label %loop\n")
     } else {
         if chainField >= 0 {
-            output.append("  br label %loop\n")
+            output.append("  %nextp = inttoptr i64 %cv to ptr\n")
+            output.append("  %nextdefer = call i1 @seen_region_defer_drop(ptr %nextp, ptr @\"" +
+                typeName + ".__region_drop\")\n")
+            output.append("  br i1 %nextdefer, label %done, label %chaincontinue\n")
+            output.append("chaincontinue:\n  br label %loop\n")
         } else {
             output.append("  br label %done\n")
         }
@@ -1777,6 +1808,10 @@ fun emitDropGlueDefinition(output: StringBuilder, typeName: String) r: Void {
         next = next + 1
         if not dropGlueWasEmitted(current) {
             let kind = dropTypeKind(current)
+            if kind >= 1 and kind <= 8 and not
+                (kind == 1 and dropActiveImmutableValueClass(current)) {
+                dropAppendRegionalWrapper(output, current)
+            }
             if kind == 1 {
                 dropGlueMarkEmitted(current)
                 dropAppendClassGlue(output, current, dropClassIndex(current),

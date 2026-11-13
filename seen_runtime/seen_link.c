@@ -826,6 +826,7 @@ typedef struct SeenRouteChunk {
 
 typedef struct SeenRouteValueFinalizer {
     struct SeenRouteValueFinalizer* older;
+    struct SeenRouteValueFinalizer* next_hash;
     void* payload;
     void (*destroy_fields)(int64_t);
 } SeenRouteValueFinalizer;
@@ -843,6 +844,9 @@ typedef struct SeenRouteRegion {
     int64_t reserved;
     int64_t strategy;
     SeenRouteValueFinalizer* value_finalizers;
+    SeenRouteValueFinalizer** cleanup_buckets;
+    size_t cleanup_bucket_count;
+    size_t cleanup_count;
     SeenRouteChunk first;                  // header of the first chunk
 } SeenRouteRegion;
 
@@ -1105,6 +1109,9 @@ void* seen_region_scope_enter(int64_t initial_bytes, int64_t strategy) {
     region->reserved = 0;
     region->strategy = strategy;
     region->value_finalizers = NULL;
+    region->cleanup_buckets = NULL;
+    region->cleanup_bucket_count = 0;
+    region->cleanup_count = 0;
     region->first.older = NULL;
     region->first.bytes = bytes;
     region->first.begin = (char*)region + seen_route_align_up(sizeof(SeenRouteRegion), 16);
@@ -1124,13 +1131,58 @@ void* seen_region_scope_enter(int64_t initial_bytes, int64_t strategy) {
  * counts, including references to heap objects outside the region, are still
  * released exactly once when the owning region ends. */
 #ifdef SEEN_LINK_IN_RUNTIME
+static size_t seen_route_cleanup_hash(const void* payload, size_t capacity) {
+    uint64_t hash = (uint64_t)(uintptr_t)payload;
+    hash ^= hash >> 33;
+    hash *= UINT64_C(0xff51afd7ed558ccd);
+    hash ^= hash >> 33;
+    return (size_t)hash & (capacity - 1);
+}
+
+/* Queue each allocation only once, including while the queue is draining.
+ * Keeping completed entries in the index turns regional graph destruction
+ * into an iterative traversal: cycles and repeated aliases never recurse. */
 static void seen_route_value_finalizer(SeenRouteRegion* region, void* payload,
     void (*destroy_fields)(int64_t)) {
-    SeenRouteValueFinalizer* finalizer = (SeenRouteValueFinalizer*)
-        seen_route_alloc(region, sizeof(SeenRouteValueFinalizer), 8);
+    if (!payload || !destroy_fields) return;
+    if (region->cleanup_bucket_count) {
+        size_t bucket = seen_route_cleanup_hash(payload, region->cleanup_bucket_count);
+        for (SeenRouteValueFinalizer* entry = region->cleanup_buckets[bucket];
+             entry; entry = entry->next_hash) {
+            if (entry->payload == payload) return;
+        }
+    }
+    if (!region->cleanup_bucket_count ||
+        region->cleanup_count >= region->cleanup_bucket_count - region->cleanup_bucket_count / 4) {
+        size_t capacity = region->cleanup_bucket_count ? region->cleanup_bucket_count * 2 : 64;
+        if (capacity < region->cleanup_bucket_count ||
+            capacity > SIZE_MAX / sizeof(SeenRouteValueFinalizer*))
+            seen_link_fatal("regional cleanup index overflow");
+        SeenRouteValueFinalizer** buckets = seen_route_alloc(region,
+            (int64_t)(capacity * sizeof(*buckets)), 8);
+        if (!buckets) seen_link_raw_oom("regional cleanup index", capacity * sizeof(*buckets));
+        memset(buckets, 0, capacity * sizeof(*buckets));
+        for (size_t old = 0; old < region->cleanup_bucket_count; ++old) {
+            SeenRouteValueFinalizer* entry = region->cleanup_buckets[old];
+            while (entry) {
+                SeenRouteValueFinalizer* next = entry->next_hash;
+                size_t bucket = seen_route_cleanup_hash(entry->payload, capacity);
+                entry->next_hash = buckets[bucket];
+                buckets[bucket] = entry;
+                entry = next;
+            }
+        }
+        region->cleanup_buckets = buckets;
+        region->cleanup_bucket_count = capacity;
+    }
+    SeenRouteValueFinalizer* finalizer = seen_route_alloc(region, sizeof(*finalizer), 8);
     if (!finalizer) seen_link_raw_oom("region value finalizer", sizeof(*finalizer));
+    size_t bucket = seen_route_cleanup_hash(payload, region->cleanup_bucket_count);
     finalizer->payload = payload;
     finalizer->destroy_fields = destroy_fields;
+    finalizer->next_hash = region->cleanup_buckets[bucket];
+    region->cleanup_buckets[bucket] = finalizer;
+    ++region->cleanup_count;
     finalizer->older = region->value_finalizers;
     region->value_finalizers = finalizer;
 }

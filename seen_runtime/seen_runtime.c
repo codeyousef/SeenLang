@@ -1469,6 +1469,17 @@ void seen_value_region_cleanup(void* payload, void (*destroy_fields)(int64_t)) {
     if (region) seen_route_value_finalizer(region, payload, destroy_fields);
 }
 
+/* Ordinary owning drop defers regional graph nodes to their owning region.
+ * The callback performs direct field/element cleanup; its child drops queue
+ * regional children through this same entry point instead of recursing. */
+bool seen_region_defer_drop(void* payload, void (*destroy_owned)(int64_t)) {
+    if (!payload || !destroy_owned) return false;
+    SeenRouteRegion* region = seen_route_owner(payload);
+    if (!region) return false;
+    seen_route_value_finalizer(region, payload, destroy_owned);
+    return true;
+}
+
 void seen_value_retain(void* payload) {
     if (!payload) return;
     int64_t* count = (int64_t*)payload - 1;
