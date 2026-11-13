@@ -59,6 +59,21 @@ fun main() r: Int {
         inferredConvention("m::copyPass", 0) == "borrow" and
         inferredConvention("m::refPass", 0) == "borrow",
         "count demand must not propagate as a caller move or inferred inout")
+    let nullableEdges = Array<String>()
+    nullableEdges.push("S\tm::readBoxed\t0\t0\t\t0\n" +
+        "S\tm::refBoxed\t0\t0\t\t0\n" +
+        "S\tm::ownBoxed\t0\t0\t\t0\n" +
+        "S\tm::readSink\t0\t0\treads\t0\n" +
+        "S\tm::refSink\t0\t1\twrites\t0\n" +
+        "S\tm::ownSink\t0\t2\tfrees\t0\n" +
+        "E\tm::readBoxed\t0\tm::readSink\t0\tn\tborrow\theader view\n" +
+        "E\tm::refBoxed\t0\tm::refSink\t0\tn\tborrow\tmutable header\n" +
+        "E\tm::ownBoxed\t0\tm::ownSink\t0\tn\tborrow\tconsumed header\n")
+    solveConventions(nullableEdges)
+    requireCountInference(inferredConvention("m::readBoxed", 0) == "borrow" and
+        inferredConvention("m::refBoxed", 0) == "own" and
+        inferredConvention("m::ownBoxed", 0) == "own",
+        "implicit nullable boxing borrows only for read-only callees; ref/own boxes require a payload owner")
     println("PASS: explicit Value free infers one owned count without moving caller copies")
     return 0
 }

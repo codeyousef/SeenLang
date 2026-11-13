@@ -16,7 +16,7 @@
 // Summary records, one per line, fields separated by a tab:
 //   S <function> <slot> <demand> <reason>
 //       an unwritten slot (-1 receiver, 0.. parameter) and its local demand
-//   E <function> <slot> <callee> <callee slot> <w|p> <fallback> <reason>
+//   E <function> <slot> <callee> <callee slot> <w|p|n> <fallback> <reason>
 //       slot >= convention of the callee slot; "p" when only a projection
 //       of the slot reaches the callee (an `own` there is not a demand on
 //       the slot: moving out of a place is the checker's error); fallback
@@ -931,8 +931,27 @@ fun cwCall(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
         }
         if localImplicitNullableConstruction(callee.parameterTypeAt(i),
             bcTypeOf(w.bc, argument)) {
-            // Some(source) owns source independently of the callee word.
-            cwMoveValue(w, argument, text)
+            // A read-only call needs only a temporary header view. A
+            // ref/own callee may overwrite or destroy payload storage, so
+            // its implicit box must own the original resource instead.
+            cwTouchExpression(w, argument, edgeCallee != "" or convention != "borrow")
+            let whole = Array<Int>()
+            whole.push(0)
+            let slot = cwExpressionSlot(w, argument, whole)
+            if slot >= 0 {
+                cwEvalPlaceParts(w, argument)
+                let movesSlot = whole[0] == 1 or cwFieldMoveOfSlot(w, argument)
+                if movesSlot and edgeCallee != "" {
+                    w.out.push("E\t" + w.functionCanonical + "\t" +
+                        w.slotIndices[slot].toString() + "\t" + edgeCallee +
+                        "\t" + (i + callee.slotOffset).toString() +
+                        "\tn\t" + convention + "\t" + text)
+                } else if movesSlot and convention != "borrow" {
+                    cwRaise(w, slot, 2, text)
+                }
+            } else if not bcExpressionIsPlaceKind(argument) {
+                cwEval(w, argument)
+            } else { cwEvalPlaceParts(w, argument) }
         } else {
             cwPassValue(w, argument, convention, edgeCallee,
                 i + callee.slotOffset, text)
@@ -2173,7 +2192,7 @@ class ConventionSolve {
     var buckets: Array<Int>
     var next: Array<Int>
     // Edges: from slot, target key's slot (-1 when the target has no
-    // summary), whole (1) or projection (0), fallback demand, reason.
+    // summary), whole (1), projection (0), or nullable box (2), fallback demand, reason.
     var eFrom: Array<Int>
     var eTo: Array<Int>
     var eWhole: Array<Int>
@@ -2538,6 +2557,10 @@ fun solveFootprints(records: Array<String>, overrides: Array<String>)
 fun conventionEdgeDemand(solve: ConventionSolve, edge: Int) r: Int {
     var target = solve.eFallback[edge]
     if solve.eTo[edge] >= 0 { target = solve.demands[solve.eTo[edge]] }
+    if solve.eWhole[edge] == 2 {
+        if target > 0 { return 2 }
+        return 0
+    }
     if target == 2 and solve.eWhole[edge] == 0 { return 0 }
     return target
 }
@@ -2804,6 +2827,7 @@ fun solveConventionsOnce(summaries: Array<String>, captures: Array<String>) r: V
                 solve.eFrom.push(from)
                 solve.eTo.push(to)
                 if fields[5] == "w" { solve.eWhole.push(1) }
+                else if fields[5] == "n" { solve.eWhole.push(2) }
                 else { solve.eWhole.push(0) }
                 solve.eFallback.push(conventionDemandOf(fields[6]))
                 solve.eReason.push(fields[7])
