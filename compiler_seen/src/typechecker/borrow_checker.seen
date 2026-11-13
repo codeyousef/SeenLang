@@ -33,7 +33,7 @@ import parser.real_parser.{functionReturnConvention}
 import parser.real_parser.{getUiSlotCount, getUiSlotBlock}
 import parser.real_parser.{getUiCallArgName}
 import typechecker.semantic_registry.{SemanticDiagnostic}
-import typechecker.semantic_registry.{SemanticDeclarationRegistry}
+import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticClosedTypeIdentity}
 import typechecker.semantic_registry.{semanticIsBuiltinType}
 import typechecker.semantic_registry.{semanticBuiltinGenericArity}
 import typechecker.semantic_registry.{semanticBuiltinLifecycleProperty}
@@ -1824,7 +1824,10 @@ fun bcCalleeFromFunction(bc: BorrowCheck, function: FunctionNode,
             callee.declaredParameters.push(parameterConvention(parameter))
             callee.parameters.push(bcEffective(bc, canonical, i,
                 parameterConvention(parameter)))
-            callee.parameterTypes.push(parameter.paramType.typeName)
+            let closedType = semanticClosedTypeIdentity(bc.registry,
+                bc.moduleName, parameter.paramType.typeName)
+            if closedType != "" { callee.parameterTypes.push(closedType) }
+            else { callee.parameterTypes.push(parameter.paramType.typeName) }
             // `ref` written or inferred, as code generation marks it
             // (ir_decl_items.registerFunctionBorrowMetadataIntoStateImpl).
             if callee.parameters[callee.parameters.length() - 1] == "ref" {
@@ -1942,7 +1945,10 @@ fun bcCalleeFromRegistryUncached(bc: BorrowCheck, qualified: String,
             qualified, i)
         callee.declaredParameters.push(declared)
         callee.parameters.push(bcEffective(bc, canonical, i, declared))
-        callee.parameterTypes.push(localParameterSpelling(typeList, i))
+        let rawType = localParameterSpelling(typeList, i)
+        let closedType = semanticClosedTypeIdentity(bc.registry, calleeModule, rawType)
+        if closedType != "" { callee.parameterTypes.push(closedType) }
+        else { callee.parameterTypes.push(rawType) }
         // `ref` written or inferred, which code generation marks from the
         // same declaration in its module.
         if callee.parameters[callee.parameters.length() - 1] == "ref" {
@@ -3345,6 +3351,29 @@ fun bcEvalArgument(bc: BorrowCheck, argument: ParserExpressionNode,
     parameterType: String) r: Void {
 
     let text = bcText(bc, argument, 0)
+    let actualType = bcTypeOf(bc, argument)
+    if bcTypeIsLink(actualType) and parameterType != "" and
+        parameterType != "Any" and not bcTypeIsLink(parameterType) {
+        let expected = semanticClosedTypeIdentity(bc.registry, bc.moduleName,
+            parameterType)
+        if expected != "" {
+            let target = semanticClosedTypeIdentity(bc.registry, bc.moduleName,
+                bcTypeArgument(actualType, 0))
+            if target != expected {
+                bcReport(bc, "E_LINK_ARGUMENT", "link target does not match parameter type " +
+                    bcQuote(parameterType) + " of " + bcQuote(calleeDisplay),
+                    bc.currentLine, bc.currentColumn)
+            } else if convention != "borrow" and convention != "ref" {
+                bcReport(bc, "E_LINK_NOT_OWNER", "a link cannot supply ownership to " +
+                    bcQuote(calleeDisplay) + "; pass the target through its owner",
+                    bc.currentLine, bc.currentColumn)
+            }
+            // A checked runtime pin protects the target. The Copy handle
+            // itself is read, even when the target is borrowed exclusively.
+            bcEval(bc, argument, 0)
+            return
+        }
+    }
     let savedExpected = bc.expectedFunctionType
     bc.expectedFunctionType = ""
     if functionTypeIsFunction(parameterType) {
@@ -4416,6 +4445,16 @@ fun bcEvalCall(bc: BorrowCheck, expression: ParserExpressionNode) r: Void {
             // call holds, the receiver included, is borrowed.
             inlineClosures = inlineClosures + 1
         } else {
+            if (callee.result == "borrow" or callee.result == "ref") and
+                not bcCallResultIsCopy(bc, expression, callee) and
+                bcTypeIsLink(bcTypeOf(bc, expression.arguments[i])) and
+                semanticClosedTypeIdentity(bc.registry, bc.moduleName,
+                    callee.parameterTypeAt(i)) != "" and
+                not bcTypeIsLink(callee.parameterTypeAt(i)) {
+                bcReport(bc, "E_LINK_BORROW_EXTENT", "this call may return a borrow of the linked target; " +
+                    "keep the result inside a method on the target or pass its owner",
+                    bc.currentLine, bc.currentColumn)
+            }
             bcEvalArgument(bc, expression.arguments[i],
                 callee.conventionAt(i), serial, callee.display,
                 callee.parameterTypeAt(i))

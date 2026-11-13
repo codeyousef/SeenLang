@@ -12,14 +12,14 @@ import codegen.ir_string_collect.{getBaseTypeNameImpl}
 import codegen.ir_type_mapping.{mapTypeImpl, isClassTypeImpl,
     normalizeSeenTypeNameImpl, normalizeDeclaredTypeNodeImpl}
 import codegen.ir_call_args.{hasFloatParamFuncImpl}
-import codegen.ir_optimization.{registerParamSeenTypeImpl}
+import codegen.ir_optimization.{registerParamSeenTypeImpl, registerParamClosedTypeImpl}
 import codegen.ir_decl_scan.{buildDeclareParamsImpl, buildDeclareStringImpl, shouldRegisterCrossModuleFunctionImpl, shouldSkipStringBuilderMethodDeclImpl, shouldSkipVecMethodDeclImpl, shouldSkipStringHashMapMetadataDeclImpl}
 import codegen.ir_decl_registry.{addConventionMarkImpl, registerFunctionParamDefaultImpl, registerFunctionParamCountImpl, DeclarationPassState, registerFunctionStateImpl, registerEnumDeclarationStateImpl, registerOwnershipOperationSymbolImpl}
 import codegen.ir_async_registry.{registerAsyncFunctionImpl}
 import codegen.ir_method_receiver.{quoteIdentIfNeededImpl, getDeclaredFunctionNameImpl}
 import codegen.ir_module_emit.{isRuntimeBackedStringCompatFunctionImpl}
 import codegen.ir_module_function_identity.{registerModuleFreeFunctionDeclarationImpl,
-    registerModuleFreeFunctionNativeSymbolImpl, g_moduleFunctionOwner}
+    registerModuleFreeFunctionNativeSymbolImpl, g_moduleFunctionOwner, moduleClosedTypeIdentityImpl}
 import codegen.ir_generic_aggregate.{genericAggregateTrustedDefaultDeclarationImpl, genericAggregateStaticConstantDeclarationSymbolImpl}
 import typechecker.ownership_rules.{conventionTableSize, conventionTableWord}
 import typechecker.semantic_registry.{semanticCanonicalDeclaration}
@@ -364,6 +364,10 @@ fun registerFunctionBorrowMetadataIntoStateImpl(fn: FunctionNode,
     while paramIdx < fn.params.length() {
         registerParamSeenTypeImpl(implFuncName, paramIdx,
             normalizeDeclaredTypeNodeImpl(fn.params[paramIdx].paramType))
+        registerParamClosedTypeImpl(implFuncName, paramIdx,
+            moduleClosedTypeIdentityImpl(
+                normalizeDeclaredTypeNodeImpl(fn.params[paramIdx].paramType),
+                g_moduleFunctionOwner))
         let rawTypeName = fn.params[paramIdx].paramType.typeName
         if rawTypeName.startsWith("borrow:") or
             rawTypeName.startsWith("ref:") {

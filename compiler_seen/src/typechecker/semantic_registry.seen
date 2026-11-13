@@ -1657,3 +1657,44 @@ class ScopedBindings {
         }
     }
 }
+
+// Resolve a closed named type without discarding its declaring module or
+// nested nominal identities. Unknown/generic/ambiguous types fail closed.
+// Used at the checked Link argument boundary, not to guess ordinary types.
+fun semanticClosedTypeIdentity(registry: SemanticDeclarationRegistry,
+    moduleName: String, spelling: String) r: String {
+    let reference = parseTypeRef(spelling, 0, 0, "")
+    reference.ownership = ""
+    if not semanticResolveClosedType(registry, moduleName, reference, 0) {
+        return ""
+    }
+    return reference.canonicalIdentity()
+}
+
+fun semanticResolveClosedType(registry: SemanticDeclarationRegistry,
+    moduleName: String, reference: TypeRef, depth: Int) r: Bool {
+    if depth >= 64 or not reference.valid or reference.kind != "named" {
+        return false
+    }
+    var index = registry.findCanonical(reference.base)
+    if index < 0 { index = registry.lookupIndex(moduleName, reference.base) }
+    if index == -2 { return false }
+    if index >= 0 {
+        let kind = registry.kinds[index]
+        if kind != "Class" and kind != "Struct" and kind != "Enum" and
+            kind != "Union" { return false }
+        reference.identityBase = registry.canonicalNames[index]
+    } else if semanticIsBuiltinType(reference.base) or
+        semanticBuiltinGenericArity(reference.base) >= 0 {
+        reference.identityBase = reference.base
+    } else {
+        return false
+    }
+    var i = 0
+    while i < reference.arguments.length() {
+        if not semanticResolveClosedType(registry, moduleName,
+            reference.arguments[i], depth + 1) { return false }
+        i = i + 1
+    }
+    return true
+}

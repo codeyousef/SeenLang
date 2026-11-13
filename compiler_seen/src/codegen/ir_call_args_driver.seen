@@ -6,9 +6,11 @@ import str.string.{StringBuilder}
 import codegen.ir_autofree_state.{dropNoteCallArgumentState}
 import codegen.ir_call_args.{fillDefaultParamsImpl, appendPreparedCallArgImpl, lookupDynParamTraitImpl, trimGenericTypeNameImpl}
 import codegen.ir_codegen_global_state.{registerBoxedTraitImplWithGlobalStateImpl, narrowedValueRegWithGlobalStateImpl, narrowedValueTypeWithGlobalStateImpl, narrowPayloadTypeImpl, getGlobalStructNamesImpl}
-import codegen.ir_optimization.{paramSeenTypeImpl}
+import codegen.ir_optimization.{paramSeenTypeImpl, paramClosedTypeImpl}
+import codegen.ir_link_gen.{linkLoweringActive, isLinkTypeName, linkTargetTypeName, emitLinkCheckedAccess}
+import codegen.ir_module_function_identity.{moduleClosedTypeIdentityImpl}
 import codegen.ir_assignment_coerce.{coerceOptionStoreValueCoreImpl}
-import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, setDefaultFillArgsImpl, getDefaultFillArgRegsImpl, getDefaultFillArgTypeStrsImpl, getFeatureDynParamFuncsImpl, getFeatureFloatParamFuncNamesImpl, getFeatureFloatParamParamIdxsImpl, getFeatureMoveOnlyClassesImpl, getFeatureFuncParamCountArrImpl, getFeatureFuncDefaultsArrImpl}
+import codegen.ir_codegen_feature_state.{getFeatureBlockBoxImpl, getFeatureRegBoxImpl, setDefaultFillArgsImpl, getDefaultFillArgRegsImpl, getDefaultFillArgTypeStrsImpl, getFeatureDynParamFuncsImpl, getFeatureFloatParamFuncNamesImpl, getFeatureFloatParamParamIdxsImpl, getFeatureMoveOnlyClassesImpl, getFeatureFuncParamCountArrImpl, getFeatureFuncDefaultsArrImpl}
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getStringConstantPrefixWithGlobalStateImpl}
 import codegen.ir_codegen_global_state.{getModuleConstantNamesWithGlobalStateImpl, getModuleConstantValuesWithGlobalStateImpl, getModuleConstantTypesWithGlobalStateImpl}
 import codegen.ir_codegen_type_state.{isReprCDataTypeState, mapTypeState, getDataTypeSizeState}
@@ -250,6 +252,40 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
         if argReg == "" {
             argReg = lowerExpression(ctx, argExpr)
             argType = inferLoweredExpressionType(ctx, argExpr)
+        }
+        // Evaluate the handle once, then pin its checked target until the
+        // enclosing call releases its argument pins (including return/?
+        // exits from a later argument). A Link never supplies an owner.
+        if linkLoweringActive() and isLinkTypeName(argType) and
+            not isLinkTypeName(paramSeenType) and paramSeenType != "" and
+            paramSeenType != "Any" {
+            let expectedIdentity = paramClosedTypeImpl(funcName, argIdx)
+            let targetIdentity = moduleClosedTypeIdentityImpl(
+                linkTargetTypeName(argType), g_moduleFunctionOwner)
+            if expectedIdentity != "" and expectedIdentity == targetIdentity {
+                let ownKey = "!" + funcName + ":" + argIdx.toString()
+                let dropOwnKey = "own!" + funcName + ":" + argIdx.toString()
+                if hasConventionMarkImpl(ownKey) or hasConventionMarkImpl(dropOwnKey) {
+                    output.append("  call void @seen_error_link_cannot_supply_owner()\n")
+                } else {
+                    var mode: String = "pin"
+                    if hasConventionMarkImpl("&" + funcName + ":" + argIdx.toString()) {
+                        mode = "refpin"
+                    }
+                    argReg = emitLinkCheckedAccess(output, getFeatureRegBoxImpl(),
+                        getFeatureBlockBoxImpl(), argReg, mode)
+                    argType = paramSeenType
+                    if mapTypeState(argType) == "ptr" {
+                        let targetPtr = getNextRegFn(getFeatureRegBoxImpl())
+                        output.append("  " + targetPtr + " = inttoptr i64 " + argReg + " to ptr\n")
+                        argReg = targetPtr
+                    }
+                }
+            } else {
+                // Never pass a generation-tagged handle as an unchecked
+                // object address when declaration identity is unavailable.
+                output.append("  call void @seen_error_link_argument_target_unresolved()\n")
+            }
         }
         let argIsNullLiteral = argReg == "0" or argReg == "null"
         if paramIsOption and (argIsNullLiteral or

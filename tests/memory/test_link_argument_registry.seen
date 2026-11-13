@@ -1,0 +1,47 @@
+// Inferred checked references retain one owner; no convention annotations.
+class ArgumentRegistry { var value: Int }
+class ArgumentView { var registry: Link<ArgumentRegistry> }
+fun makeArgumentView(registry: ArgumentRegistry) r: ArgumentView {
+    return ArgumentView{registry: link(registry)}
+}
+fun readArgumentRegistry(registry: ArgumentRegistry) r: Int {
+    return registry.value
+}
+fun writeArgumentRegistry(registry: ArgumentRegistry, value: Int) r: Void {
+    registry.value = value
+}
+fun orderedArgumentLink(registry: ArgumentRegistry, order: Array<Int>)
+    r: Link<ArgumentRegistry> {
+    order.push(1)
+    return link(registry)
+}
+fun orderedArgumentValue(order: Array<Int>) r: Int {
+    order.push(2)
+    return 42
+}
+fun rejectArgumentValue() r: Result<Int, Int> { return Err<Int, Int>(7) }
+fun earlyArgumentExit(target: Link<ArgumentRegistry>) r: Result<Int, Int> {
+    writeArgumentRegistry(target, rejectArgumentValue()?)
+    return Ok<Int, Int>(1)
+}
+fun main() r: Int {
+    let registry = ArgumentRegistry{value: 0}
+    let view = makeArgumentView(registry)
+    let order = Array<Int>()
+    writeArgumentRegistry(orderedArgumentLink(registry, order), orderedArgumentValue(order))
+    assert(order.length() == 2 and order[0] == 1 and order[1] == 2)
+    var n = 0
+    while n < 100 {
+        assert(readArgumentRegistry(view.registry) == 42)
+        writeArgumentRegistry(view.registry, 42)
+        n = n + 1
+    }
+    let result = earlyArgumentExit(view.registry)
+    assert(result.isErr())
+    // If ? leaked the earlier argument's pin, dropping the authoritative
+    // owner would trap here instead of invalidating the stored checked link.
+    registry.free()
+    assert(not view.registry.isAlive())
+    println("checksum=42")
+    return 0
+}
