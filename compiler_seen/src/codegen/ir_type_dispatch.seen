@@ -8,7 +8,7 @@ import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_vec_dispatch.{emitVecMethodCoreImpl}
 import codegen.ir_linked_list_dispatch.{emitLinkedListMethodImpl}
 import codegen.ir_autofree_state.{dropKindOfTypeState, dropEnsureGlueState, dropUsesMemberwiseCopyState, dropEmitValueReferenceState}
-import codegen.ir_drop_glue.{dropCanonicalType, dropGenericArguments}
+import codegen.ir_drop_glue.{dropCanonicalType, dropGenericArguments, dropGlueActive, emitDropStringRelease}
 import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_method_receiver_predicates.{nativeCollectionMethodNameImpl, nativeHashMapHelperMethodNameImpl}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl, eraseFloatingWordImpl, reifyErasedWordImpl, requireNativeCollectionWordLayoutImpl}
@@ -434,6 +434,16 @@ fun emitHashMapHelperMethodImpl(output: StringBuilder, regBox: Array<Int>,
     if method == "keysEqual" { resultType = "i1" }
     if resultType == "void" {
         output.append("  call void @seen_hashmap_native_" + method + suffix + "(" + callArgs + ")\n")
+        // The native table API lends String headers and acquires its own
+        // stored count. Ordinary source-call preparation supplied a separate
+        // owning parameter count; the adapter consumes that count exactly once.
+        if dropGlueActive() and (method == "writeEntry" or
+            method == "insertWithHash") {
+            var keyIndex = 0
+            if method == "writeEntry" { keyIndex = 1 }
+            if key == "String" { emitDropStringRelease(output, args[keyIndex]) }
+            if value == "String" { emitDropStringRelease(output, args[keyIndex + 1]) }
+        }
         return "0"
     }
     let result = getNextRegFn(regBox)
