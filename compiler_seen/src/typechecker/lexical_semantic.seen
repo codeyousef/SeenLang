@@ -3602,8 +3602,21 @@ fun semanticCheckBlock(result: LexicalSemanticResult, block: BlockNode,
                 moduleName, file, statement.line, statement.column, ownerType, genericOwner, genericNames)
             semanticCheckExpression(result, statement.condition, bindings,
                 moduleName, file, statement.line, statement.column, ownerType, genericOwner, genericNames)
+            // `if let x = e { }` binds x in the then block only.
+            let bindsName = statement.kind == "IfLet" and
+                statement.variableName != "" and
+                statement.variableName != "_"
+            if bindsName {
+                bindings.beginScope()
+                var boundIdentity = semanticExpressionBindingIdentity(result,
+                    statement.condition, bindings, moduleName)
+                if boundIdentity == "" { boundIdentity = "Unknown" }
+                bindings.define(statement.variableName, boundIdentity, false,
+                    file, statement.line, statement.column)
+            }
             semanticCheckBlock(result, statement.thenBranch, bindings,
                 moduleName, file, ownerType, genericOwner, genericNames)
+            if bindsName { bindings.endScope() }
             semanticCheckBlock(result, statement.elseBranch, bindings,
                 moduleName, file, ownerType, genericOwner, genericNames)
             if entersUnsafe { g_semanticUnsafeDepth = g_semanticUnsafeDepth - 1 }
