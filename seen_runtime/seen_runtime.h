@@ -341,6 +341,7 @@ void* Vec_toArray(void* vecPtr);
 void* Vec_toArray_str(void* vecPtr);
 void* Vec_toArray_float(void* vecPtr);
 int64_t Vec_tryPush(void* vecPtr, int64_t value);
+int64_t Vec_tryPushOwned(void* vecPtr, int64_t value, void (*drop_value)(int64_t));
 int64_t Vec_tryPush_str(void* vecPtr, SeenString value);
 int64_t Vec_tryPush_float(void* vecPtr, double value);
 int64_t Vec_tryEnsureCapacity(void* vecPtr, int64_t capacity);

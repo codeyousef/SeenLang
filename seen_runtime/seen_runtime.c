@@ -8668,6 +8668,21 @@ int64_t Vec_tryPush(void* vecPtr, int64_t value) {
     return seen_result_ok_unit();
 }
 
+// Generated owning calls transfer the input on both success and failure.
+// The erased non-owning ABI above remains available for scalar callers.
+int64_t Vec_tryPushOwned(void* vecPtr, int64_t value,
+    void (*drop_value)(int64_t)) {
+    SeenVec* vec = (SeenVec*)vecPtr;
+    int64_t requested = sizeof(int64_t);
+    if (!vec || !Vec_try_reserve_raw(vec, (void**)&vec->data, &vec->capacity,
+        vec->length + 1, sizeof(int64_t), &requested)) {
+        if (drop_value && value) drop_value(value);
+        return seen_result_err_alloc(requested);
+    }
+    vec->data[vec->length++] = value;
+    return seen_result_ok_unit();
+}
+
 // Vec<Int> utility methods
 
 int64_t Vec_contains(void* vecPtr, int64_t value) {

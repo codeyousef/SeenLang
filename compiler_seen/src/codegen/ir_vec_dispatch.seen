@@ -2,10 +2,10 @@
 
 import str.string.{StringBuilder}
 import codegen.ir_optimization.{getNextRegFn}
-import codegen.ir_autofree_state.{dropVecMutationState}
+import codegen.ir_autofree_state.{dropVecMutationState, dropKindOfTypeState, dropEnsureGlueState}
 import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_value_coercion.{reifyErasedWordImpl, coerceValueForLlvmTargetImpl, eraseFloatingWordImpl, requireNativeCollectionWordLayoutImpl}
-import codegen.ir_drop_glue.{dropGenericArguments}
+import codegen.ir_drop_glue.{dropGenericArguments, dropGlueActive, dropCanonicalType}
 import codegen.ir_method_receiver_predicates.{nativeCollectionMethodNameImpl}
 
 // Vec runtime function suffix based on element type
@@ -120,7 +120,15 @@ fun emitVecMethodCoreImpl(output: StringBuilder, regBox: Array<Int>,
     // tryPush
     if methodName == "tryPush" {
         let resultReg = getNextRegFn(regBox)
+        if dropGlueActive() and not stringElement and not floatElement and
+            dropKindOfTypeState(element) > 0 {
+            dropEnsureGlueState(element)
+            output.append("  " + resultReg + " = call i64 @Vec_tryPushOwned(ptr " +
+                vecPtrReg + ", i64 " + value0 + ", ptr @\"" +
+                dropCanonicalType(element) + ".__drop\")\n")
+        } else {
         output.append("  " + resultReg + " = call i64 @Vec_tryPush" + suffix + "(ptr " + vecPtrReg + ", " + argType + " " + value0 + ")\n")
+        }
         return resultReg
     }
 

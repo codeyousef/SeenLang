@@ -24,6 +24,7 @@ for profile in fast release undefined address; do
         rg -q "call i64 @HashMap_tryPut${suffix}\\(" "$TMP_DIR/map-$profile-ir"
         rg -q "call i64 @HashMap_tryReserve${suffix}\\(" "$TMP_DIR/map-$profile-ir"
     done
+    rg -q 'call i64 @Vec_tryPushOwned' "$TMP_DIR/map-$profile-ir"
     rg -q 'ptrtoint ptr' "$TMP_DIR/map-$profile-ir"
     rg -q 'inttoptr i64' "$TMP_DIR/map-$profile-ir"
     rg -q 'Array<String>.__drop' "$TMP_DIR/map-$profile-ir"

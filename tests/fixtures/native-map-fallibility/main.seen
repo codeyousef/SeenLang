@@ -2,6 +2,10 @@ extern "C" fun seen_memory_used_bytes() r: Int
 extern "C" fun seen_memory_reserved_bytes() r: Int
 extern "C" fun seen_memory_limit_bytes() r: Int
 extern "C" fun seen_memory_set_limit_bytes(limit: Int) r: Void
+fun memoryUsed() r: Int { unsafe { return seen_memory_used_bytes() } }
+fun memoryReserved() r: Int { unsafe { return seen_memory_reserved_bytes() } }
+fun memoryLimit() r: Int { unsafe { return seen_memory_limit_bytes() } }
+fun setMemoryLimit(limit: Int) r: Void { unsafe { seen_memory_set_limit_bytes(limit) } }
 var drops: Int = 0
 class Payload {
     let text: String
@@ -15,22 +19,22 @@ fun fourLayouts() r: Void {
     let key = "key-" + (17).toString()
     let value = "value-" + (42).toString()
     ii.put(1, 42); si.put(key, 42); ss.put(key, value); intStrings.put(1, value)
-    let oldLimit = seen_memory_limit_bytes()
-    seen_memory_set_limit_bytes(seen_memory_used_bytes() + seen_memory_reserved_bytes() + 8192)
+    let oldLimit = memoryLimit()
+    setMemoryLimit(memoryUsed() + memoryReserved() + 8192)
     let a = ii.tryReserve(100000)
-    seen_memory_set_limit_bytes(oldLimit)
+    setMemoryLimit(oldLimit)
     if not a.isErr() { abort("native Int/Int reserve fabricated success") }
-    seen_memory_set_limit_bytes(seen_memory_used_bytes() + seen_memory_reserved_bytes() + 8192)
+    setMemoryLimit(memoryUsed() + memoryReserved() + 8192)
     let b = si.tryReserve(100000)
-    seen_memory_set_limit_bytes(oldLimit)
+    setMemoryLimit(oldLimit)
     if not b.isErr() { abort("native String/Int reserve fabricated success") }
-    seen_memory_set_limit_bytes(seen_memory_used_bytes() + seen_memory_reserved_bytes() + 8192)
+    setMemoryLimit(memoryUsed() + memoryReserved() + 8192)
     let c = ss.tryReserve(100000)
-    seen_memory_set_limit_bytes(oldLimit)
+    setMemoryLimit(oldLimit)
     if not c.isErr() { abort("native String/String reserve fabricated success") }
-    seen_memory_set_limit_bytes(seen_memory_used_bytes() + seen_memory_reserved_bytes() + 8192)
+    setMemoryLimit(memoryUsed() + memoryReserved() + 8192)
     let d = intStrings.tryReserve(100000)
-    seen_memory_set_limit_bytes(oldLimit)
+    setMemoryLimit(oldLimit)
     if not d.isErr() { abort("native Int/String reserve fabricated success") }
     if ii.size() != 1 or si.size() != 1 or ss.size() != 1 or intStrings.size() != 1 {
         abort("failed reserve changed native Map length")
@@ -69,13 +73,13 @@ fun failedOwnedInput() r: Int {
     table.put(-1, Payload{text: "new-" + (2).toString()})
     let before = drops
     if before != 1 { abort("replaced owner was not dropped exactly once") }
-    let oldLimit = seen_memory_limit_bytes()
+    let oldLimit = memoryLimit()
     var i = 0
     while i < 8192 {
         let value = Payload{text: "input-" + i.toString()}
-        seen_memory_set_limit_bytes(seen_memory_used_bytes() + seen_memory_reserved_bytes() + 8192)
+        setMemoryLimit(memoryUsed() + memoryReserved() + 8192)
         let result = table.tryPut(i, value)
-        seen_memory_set_limit_bytes(oldLimit)
+        setMemoryLimit(oldLimit)
         if result.isErr() {
             if drops != before + 1 { abort("failed input owner was not dropped exactly once") }
             if table.size() != i + 1 or table.containsKey(i) {
@@ -95,6 +99,35 @@ fun failedOwnedInput() r: Int {
     abort("native tryPut did not report denied growth")
     return 0
 }
+fun failedVecOwnedInput() r: Int {
+    let vector = Vec<Payload>()
+    let oldLimit = memoryLimit()
+    let initialDrops = drops
+    var count = 0
+    while count < 10000 {
+        let before = drops
+        let value = Payload{text: "vector-input-" + count.toString()}
+        setMemoryLimit(memoryUsed() + memoryReserved() + 8192)
+        let result = vector.tryPush(value)
+        setMemoryLimit(oldLimit)
+        if result.isErr() {
+            if drops != before + 1 { abort("failed Vec input owner was not dropped exactly once") }
+            if vector.len() != count { abort("failed Vec push changed length") }
+            var index = 0
+            while index < count {
+                if vector.get(index).text != "vector-input-" + index.toString() {
+                    abort("failed Vec push damaged an old owned value")
+                }
+                index = index + 1
+            }
+            if drops != initialDrops + 1 { abort("failed Vec push dropped a prior owner") }
+            return count + 1
+        }
+        count = count + 1
+    }
+    abort("Vec tryPush did not report denied growth")
+    return 0
+}
 fun stringVec() r: Void {
     let items = Vec<String>()
     let original = "first-" + (10).toString()
@@ -107,13 +140,16 @@ fun stringVec() r: Void {
     items.push("last-" + (30).toString())
 }
 fun main() r: Int {
-    let baseline = seen_memory_used_bytes()
+    let baseline = memoryUsed()
     fourLayouts()
     nestedOwners()
     let live = failedOwnedInput()
     if drops != live + 2 { abort("native Map did not drop its remaining owned values") }
+    let beforeVec = drops
+    let vecLive = failedVecOwnedInput()
+    if drops != beforeVec + vecLive { abort("native Vec did not release all transferred owners") }
     stringVec()
-    if seen_memory_used_bytes() != baseline { abort("native Map/Vec String or nested owner leaked") }
+    if memoryUsed() != baseline { abort("native Map/Vec String or nested owner leaked") }
     println("PASS: ordinary native Map failure, nested owners and String Vec values")
     return 0
 }

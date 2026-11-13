@@ -120,6 +120,42 @@ static void test_owned_values(void) {
     assert(dropped_sum == 60);
     HashMap_free(map);
 }
+static int64_t vec_owned_drops;
+static void drop_vec_owner(int64_t value) {
+    assert(value != 0);
+    ++vec_owned_drops;
+    seen_runtime_free_budgeted((void*)value, sizeof(int64_t));
+}
+static void test_vec_owned_failure(void) {
+    int64_t baseline = seen_memory_used_bytes();
+    SeenVec* vec = Vec_new();
+    Vec_ensureCapacity(vec, 8192);
+    while (vec->length < vec->capacity) Vec_push(vec, 0);
+    int64_t capacity = vec->capacity;
+    void* data = vec->data;
+    /* Warm result allocations before denying only the much larger growth. */
+    release_result(Vec_tryEnsureCapacity(vec, capacity), true);
+    int64_t owner = (int64_t)seen_try_malloc(sizeof(int64_t));
+    assert(owner);
+    seen_memory_set_limit_bytes(committed() + 8192);
+    int64_t result = Vec_tryPushOwned(vec, owner, drop_vec_owner);
+    seen_memory_set_limit_bytes(0);
+    release_result(result, false);
+    assert(vec_owned_drops == 1 && vec->length == capacity);
+    assert(vec->capacity == capacity && vec->data == data);
+    /* A successful transfer stays alive until collection cleanup. */
+    owner = (int64_t)seen_try_malloc(sizeof(int64_t));
+    release_result(Vec_tryPushOwned(vec, owner, drop_vec_owner), true);
+    assert(vec_owned_drops == 1 && Vec_get(vec, capacity) == owner);
+    drop_vec_owner(Vec_pop(vec));
+    assert(vec_owned_drops == 2);
+    Vec_clear(vec); Vec_free(vec);
+    /* A null destination still consumes its owned argument exactly once. */
+    owner = (int64_t)seen_try_malloc(sizeof(int64_t));
+    release_result(Vec_tryPushOwned(NULL, owner, drop_vec_owner), false);
+    assert(vec_owned_drops == 3);
+    assert(seen_memory_used_bytes() == baseline);
+}
 static void test_vec_strings(void) {
     int64_t baseline = seen_memory_used_bytes();
     SeenVecStr* vec = Vec_new_str();
@@ -176,7 +212,7 @@ static void test_regions_and_views(void) {
 int main(void) {
     seen_string_rc_enable();
     test(); test_str(); test_str_str(); test_int_str();
-    test_owned_values(); test_vec_strings(); test_regions_and_views();
+    test_owned_values(); test_vec_owned_failure(); test_vec_strings(); test_regions_and_views();
     puts("PASS: native Map four-layout allocation rollback and Map/Vec String ownership");
     return 0;
 }
