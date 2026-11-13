@@ -1141,7 +1141,7 @@ fun dropPrepareLetSlotState(output: StringBuilder, stmt: StatementNode,
 // that convention; ordinary let classification remains unchanged.
 fun dropOwningInitializerShapeState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode, varNames: Array<String>,
-    varTypes: Array<String>, depth: Int = 0) r: Int {
+    varTypes: Array<String>, depth: Int) r: Int {
     if depth > 256 { abort("error[E_DROP_ANALYSIS_LIMIT]: cast result nesting limit") }
     if expr.kind == "Cast" and expr.operands.length() > 0 {
         return dropOwningInitializerShapeState(ctx, expr.operands[0],
@@ -1194,7 +1194,7 @@ fun dropNoteLetBindingState(ctx: CodegenLoweringContext,
     var shape = dropInitializerShapeState(ctx, stmt.initializer, varNames,
         varTypes)
     if stmt.declaredWithVar {
-        shape = dropOwningInitializerShapeState(ctx, stmt.initializer, varNames, varTypes)
+        shape = dropOwningInitializerShapeState(ctx, stmt.initializer, varNames, varTypes, 0)
     }
     let kind = dropKindOfTypeState(varType)
     var owns = false
@@ -1428,7 +1428,7 @@ fun dropLoopEdgeState(output: StringBuilder) r: Void {
 // (field, element) leaves the old value alone.
 fun dropValueReplacesOwnerState(ctx: CodegenLoweringContext,
     valueExpr: ParserExpressionNode, varNames: Array<String>,
-    varTypes: Array<String>, depth: Int = 0) r: Bool {
+    varTypes: Array<String>, depth: Int) r: Bool {
 
     if depth > 256 { abort("error[E_DROP_ANALYSIS_LIMIT]: cast store nesting limit") }
     if valueExpr.kind == "Cast" and valueExpr.operands.length() > 0 {
@@ -1456,7 +1456,7 @@ fun dropBeginOwnerOverwriteState(ctx: CodegenLoweringContext,
     let copiesValue = dropUsesMemberwiseCopyState(dropOwnerType(entry))
     if sourceEntry == entry and not copiesValue { return "" }
     if not copiesValue and
-        not dropValueReplacesOwnerState(ctx, valueExpr, varNames, varTypes) {
+        not dropValueReplacesOwnerState(ctx, valueExpr, varNames, varTypes, 0) {
         return ""
     }
     dropBindCurrentModuleState()
@@ -1508,7 +1508,7 @@ fun dropBeginPlaceOverwriteState(ctx: CodegenLoweringContext,
     }
     let placeType = inferLoweredExpressionType(ctx, placeExpr)
     if not dropUsesMemberwiseCopyState(placeType) and
-        not dropValueReplacesOwnerState(ctx, valueExpr, varNames, varTypes) {
+        not dropValueReplacesOwnerState(ctx, valueExpr, varNames, varTypes, 0) {
         return ""
     }
     if dropKindOfTypeState(placeType) == 0 { return "" }
@@ -1605,7 +1605,7 @@ fun dropBeginElementOverwriteState(ctx: CodegenLoweringContext,
     varTypes: Array<String>) r: String {
 
     if not dropGlueActive() { return "" }
-    if not dropValueReplacesOwnerState(ctx, valueExpr, varNames, varTypes) {
+    if not dropValueReplacesOwnerState(ctx, valueExpr, varNames, varTypes, 0) {
         return ""
     }
     let elementType = dropElementPlaceTypeState(ctx, placeExpr)
