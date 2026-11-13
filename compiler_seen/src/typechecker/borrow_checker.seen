@@ -1,3 +1,4 @@
+import typechecker.ownership_rules.{conventionResultOnlyReceiver}
 import typechecker.ownership_rules.{auditedPayloadQueryContract}
 import typechecker.ownership_rules.{ownershipConsumingNullablePayload}
 import typechecker.ownership_rules.{functionResultHasBorrowedNullablePayload, ownershipIsNullableConstructor, ownershipNativeNullableLookupIn}
@@ -2981,6 +2982,7 @@ fun bcCollectHolds(bc: BorrowCheck, expression: ParserExpressionNode,
                     paths, flags)
             }
         }
+        if bcCallHasReceiver(bc, expression) and conventionResultOnlyReceiver(callee.canonical) { return }
         var i = 0
         while i < expression.arguments.length() {
             let convention = callee.conventionAt(i)
@@ -3112,7 +3114,8 @@ fun bcCollectNullablePayloadHolds(bc: BorrowCheck,
             bcCollectHolds(bc, expression.operands[0], false, paths, flags)
         }
     }
-    if nativeLookup { return }
+    if nativeLookup or (bcCallHasReceiver(bc, expression) and
+        conventionResultOnlyReceiver(callee.canonical)) { return }
     let globals = conventionGlobalResultRoots(callee.canonical)
     var globalStart = 0
     var globalEnd = 0
@@ -3739,6 +3742,7 @@ fun bcBorrowCallHasImplicitBoxSource(bc: BorrowCheck,
     if bcCallResultIsCopy(bc, expression, callee) { return false }
     if bcCallHasReceiver(bc, expression) and expression.operands.length() > 0 and
         bcBorrowCallHasImplicitBoxSource(bc, expression.operands[0]) { return true }
+    if bcCallHasReceiver(bc, expression) and conventionResultOnlyReceiver(callee.canonical) { return false }
     var i = 0
     while i < expression.arguments.length() {
         let word = callee.conventionAt(i)

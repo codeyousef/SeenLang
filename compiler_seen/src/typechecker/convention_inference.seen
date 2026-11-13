@@ -1,3 +1,4 @@
+import typechecker.ownership_rules.{conventionResultOnlyReceiver}
 import typechecker.borrow_checker.{bcDeclaredExpressionIdentity}
 // convention_inference.seen - inferred parameter, receiver and result
 // conventions (docs/design/safety-ergonomics.md E1-E5, E7; FEL-3127).
@@ -3074,6 +3075,21 @@ fun solveConventionsOnce(summaries: Array<String>, captures: Array<String>) r: V
     solveFootprints(footprintRecords, overrideRecords)
     solveTerminalConventions(terminalRecords)
     solveSnapshotRequirements(snapshotRecords)
+    // A body alone cannot narrow a virtual contract's result roots. Keep
+    // both endpoints of every known override conservative. Rebuild this
+    // index from the complete summary set on every solve.
+    let receiverOpaque = ConventionSolve.new()
+    var overrideIndex = 0
+    while overrideIndex < overrideRecords.length() {
+        let fields = conventionRecordFields(overrideRecords[overrideIndex])
+        if fields.length() >= 3 {
+            receiverOpaque.slot(fields[1])
+            receiverOpaque.slot(fields[2])
+            conventionTableSet(fields[1], -10, "", "override result roots remain conservative")
+            conventionTableSet(fields[2], -10, "", "override result roots remain conservative")
+        }
+        overrideIndex = overrideIndex + 1
+    }
     // Return provenance is a monotone graph: forwarded calls require a
     // proved borrowed result plus mapped caller roots (or a global-only
     // callee). Cycles without a concrete root never gain a borrow promise.
@@ -3084,6 +3100,7 @@ fun solveConventionsOnce(summaries: Array<String>, captures: Array<String>) r: V
         while r < resultFunctions.length() {
             let roots = conventionRecordRoots(resultRoots[r])
             var allBorrow = true
+            var onlyReceiver = roots.length() > 0 and receiverOpaque.find(resultFunctions[r]) < 0
             var onlyGlobals = resultWritten[r] == "" and resultReadOnly[r] == 0
             var anyRef = false
             var forwardedBorrow = false
@@ -3092,16 +3109,23 @@ fun solveConventionsOnce(summaries: Array<String>, captures: Array<String>) r: V
             while q < roots.length() {
                 let root = roots[q]
                 if root.startsWith("@") {
+                    onlyReceiver = false
                     globals = bcListAdd(globals, root)
                 } else if root.startsWith("f:") {
                     let split = root.indexOf("|", 2)
                     var second = -1
                     if split >= 0 { second = root.indexOf("|", split + 1) }
                     if split < 0 or second < 0 {
+                        onlyReceiver = false
                         allBorrow = false
                         onlyGlobals = false
                     } else {
                         let callee = root.substring(2, split)
+                        let mappedInputs = root.substring(second + 1, root.length())
+                        var firstEnd = mappedInputs.indexOf(";", 0)
+                        if firstEnd < 0 { firstEnd = mappedInputs.length() }
+                        if not conventionResultOnlyReceiver(callee) or
+                            mappedInputs.substring(0, firstEnd) != "-1" { onlyReceiver = false }
                         var word = root.substring(split + 1, second)
                         if word == "" { word = conventionTableWord(callee, -2) }
                         if word != "borrow" and word != "ref" { allBorrow = false }
@@ -3113,7 +3137,8 @@ fun solveConventionsOnce(summaries: Array<String>, captures: Array<String>) r: V
                             // ignores its receiver/parameters. Every mapped
                             // input must remain borrowable on this path.
                             onlyGlobals = false
-                            let mapped = root.substring(second + 1, root.length())
+                            var mapped = root.substring(second + 1, root.length())
+                            if conventionResultOnlyReceiver(callee) { mapped = mapped.substring(0, firstEnd) }
                             if mapped == "" { allBorrow = false }
                             var start = 0
                             var end = 0
@@ -3134,6 +3159,7 @@ fun solveConventionsOnce(summaries: Array<String>, captures: Array<String>) r: V
                         }
                     }
                 } else if root.startsWith("c:") {
+                    onlyReceiver = false
                     let callee = root.substring(2, root.length())
                     let returnedGlobals = conventionGlobalResultRoots(callee)
                     if not conventionResultOnlyGlobals(callee) { onlyGlobals = false }
@@ -3145,6 +3171,7 @@ fun solveConventionsOnce(summaries: Array<String>, captures: Array<String>) r: V
                         if word == "ref" { anyRef = true }
                     }
                 } else {
+                    if root != "-1" { onlyReceiver = false }
                     onlyGlobals = false
                     let index = solve.find(resultFunctions[r] + "#" + root)
                     if index >= 0 and solve.demands[index] >= 2 { allBorrow = false }
@@ -3167,6 +3194,11 @@ fun solveConventionsOnce(summaries: Array<String>, captures: Array<String>) r: V
                     resultsChanged = true
                 }
                 conventionTableSet(resultFunctions[r], -2, resultWord, resultReasons[r])
+                if onlyReceiver and not conventionResultOnlyReceiver(resultFunctions[r]) {
+                    conventionTableSet(resultFunctions[r], -10, "receiver-only",
+                        "every returned borrow source is its receiver")
+                    resultsChanged = true
+                }
                 if resultWord == "borrow" and resultWritten[r] == "" and
                     resultHeaders[r] == "nullable-header" {
                     conventionTableSet(resultFunctions[r], -9, "nullable-header",
@@ -3394,7 +3426,8 @@ fun inferredSnapshotText(moduleName: String) r: String {
         if key.startsWith(prefix) and not key.endsWith("#-3") and
             not key.endsWith("#-4") and not key.endsWith("#-5") and
             not key.endsWith("#-6") and not key.endsWith("#-7") and
-            not key.endsWith("#-8") and not key.endsWith("#-9") {
+            not key.endsWith("#-8") and not key.endsWith("#-9") and
+            not key.endsWith("#-10") {
             text.append(key)
             text.append("=")
             text.append(conventionTableWordAt(i))
