@@ -143,3 +143,11 @@ run_compiler check "$source" > "$TMP_DIR/copy-region-escape-check.log" 2>&1
 for profile in fast release undefined address; do
     compile_case "$profile" copy-region-escape "$source"
 done
+
+source="$ROOT_DIR/tests/fixtures/native-branch-owner-sinks/main.seen"
+run_compiler check "$source" > "$TMP_DIR/native-branch-owners-check.log" 2>&1
+for profile in fast release undefined address; do
+    compile_case "$profile" native-branch-owners "$source"
+    grep -Fxq 'PASS: native owning branches preserve caller counts and release stored copies' \
+        "$TMP_DIR/native-branch-owners-$profile.log"
+done

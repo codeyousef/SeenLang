@@ -1,0 +1,60 @@
+// Native word containers must evaluate stored branches in an owning
+// context, while their query arguments remain shared reads.
+extern "C" fun seen_memory_used_bytes() r: Int
+class Label { let text: String }
+fun usedBytes() r: Int {
+    var bytes = 0
+    unsafe { bytes = seen_memory_used_bytes() }
+    return bytes
+}
+fun round(index: Int) r: Void {
+    let a = "first-" + index.toString()
+    let b = "second-" + index.toString()
+    let first = Label{text: a}
+    let second = Label{text: b}
+    let even = index % 2 == 0
+    let values = Vec<Label>()
+    values.push(if even { first } else { second })
+    let words = Vec<String>()
+    words.push(when index % 2 {
+        0 -> a
+        else -> b
+    })
+    let table = HashMap<String, Label>()
+    table.insert(if even { a } else { b }, when index % 2 {
+        0 -> first
+        else -> second
+    })
+    // A read-only query must not commit or leak another owning count.
+    if not table.containsKey(if even { a } else { b }) {
+        abort("native branch key was not stored")
+    }
+    let ordered = BTreeMap<Int, Label>()
+    ordered.insert(index, if even { second } else { first })
+    values.free()
+    words.free()
+    table.free()
+    ordered.free()
+    // Every stored Copy owns an independent count, including the chosen
+    // lvalue arm. Destroying all containers must preserve their callers.
+    if first.text != "first-" + index.toString() or
+        second.text != "second-" + index.toString() or
+        a != first.text or b != second.text {
+        abort("native owning branch consumed a caller's Copy count")
+    }
+}
+fun main() r: Int {
+    round(100)
+    let baseline = usedBytes()
+    var index = 0
+    while index < 50 {
+        round(index)
+        index = index + 1
+    }
+    if usedBytes() != baseline {
+        abort("native branch ownership did not return to allocation baseline")
+    }
+    println("PASS: native owning branches preserve caller counts and release stored copies")
+    return 0
+}
+main()

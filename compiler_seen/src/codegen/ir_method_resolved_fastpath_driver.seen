@@ -3,7 +3,7 @@
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl}
-import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
+import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, lowerOwningExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_method_call_plan.{planResolvedReceiverFastPathImpl, shouldReadOptionDefaultFastPathArgImpl, shouldReadSmallVecFastPathArgImpl, shouldReadReceiverFastPathArgImpl}
 import codegen.ir_method_fastpath_emit.{emitResolvedReceiverFastPathActionImpl}
 import codegen.ir_autofree_state.{dropArrayTailState}
@@ -50,7 +50,11 @@ fun tryGenerateResolvedReceiverFastPathMethodCallState(
     if fastPathPlan.action == 3 and
         shouldReadReceiverFastPathArgImpl(fastPathPlan.action,
         expr.arguments.length(), 0) {
-        collArg0s = lowerExpression(ctx, expr.arguments[0])
+        if nativeCollectionStoresArgumentImpl(receiverType, methodName, 0) {
+            collArg0s = lowerOwningExpression(ctx, expr.arguments[0])
+        } else {
+            collArg0s = lowerExpression(ctx, expr.arguments[0])
+        }
         collArg0Type = inferLoweredExpressionType(ctx, expr.arguments[0])
         collArg0Llvm = mapTypeState(collArg0Type)
         if nativeCollectionStoresArgumentImpl(receiverType, methodName, 0) {
@@ -62,7 +66,11 @@ fun tryGenerateResolvedReceiverFastPathMethodCallState(
     if fastPathPlan.action == 3 and
         shouldReadReceiverFastPathArgImpl(fastPathPlan.action,
         expr.arguments.length(), 1) {
-        collArg1s = lowerExpression(ctx, expr.arguments[1])
+        if nativeCollectionStoresArgumentImpl(receiverType, methodName, 1) {
+            collArg1s = lowerOwningExpression(ctx, expr.arguments[1])
+        } else {
+            collArg1s = lowerExpression(ctx, expr.arguments[1])
+        }
         collArg1Type = inferLoweredExpressionType(ctx, expr.arguments[1])
         collArg1Llvm = mapTypeState(collArg1Type)
         if nativeCollectionStoresArgumentImpl(receiverType, methodName, 1) {
