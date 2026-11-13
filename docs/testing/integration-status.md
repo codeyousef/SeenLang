@@ -52,16 +52,36 @@ receipts do not authorize issue closures or migration removals.
   Vec, env and inference span), plus two family probes. These checks alone do
   not remove migration entries. The qualified compiler audit is still running
   all 273 individual/family/combined probes across eight serial parts.
-- Verify32 is building fixed `4d19592d` with the pinned builder at the verify
-  tier, a 16 GiB hard limit, zero swap, 24 tasks and serial workers. It includes
-  ordered-map source/helper layout repair, the try/catch parser correction and
-  independent constructor/array owning-sink inference. Its offline archives
-  were copied and hash-checked in its isolated cache. No fresh result is yet
-  claimed. Later nullable-view and aggregate-array fixes need a newer build.
-- The full nullable-view header cohort is integrated for verification: the
-  private header owns its storage while payload roots remain protected through
-  binding and frozen returns. Data user-cleanup and inherited dynamic cleanup
-  remain held until their complete flag/frame routes are coherent.
+- Verify32 (`4d19592d`) emitted all 527 modules, then failed LLVM validation
+  after 1116 seconds. The new ordered-map helper had not been seeded through
+  the entrypoint's direct bootstrap imports or curated schedule. The pinned
+  builder treated its String return as an external integer return.
+  `602f456e` adds both graph edges and preflight requirements; mutation controls
+  confirm the preflight rejects either missing edge. No candidate came from
+  Verify32.
+- Verify33 is building fixed `602f456e` with the pinned builder at the verify
+  tier, a 16 GiB hard limit, zero swap, 24 tasks and serial workers. Its actual
+  discovery includes all 528 modules. The isolated offline cache contains eight
+  copied, hash-checked archives from the existing host cache. Fresh executable
+  results remain pending.
+- The nullable-view header cohort and ordinary inline Data user-destructors
+  are integrated for verification. Data flag frames now include actual
+  destructor heap paths, including explicit canonical `drop()` calls. Region
+  controls preserve the existing R5 rejection of region-created user-drop
+  types and test legal `outside {}` construction. Inherited dynamic cleanup
+  remains held until its complete concrete allocation and partial-field routes
+  are coherent.
+- Canonical class identities now bind to actual registered physical layout
+  rows, with ambiguity and missing identity diagnosed rather than lowered to
+  fabricated integer fields. A later instance-method correction also selects
+  native symbols through proven physical owners. The latter requires a newer
+  snapshot than Verify33. Header-only external metadata still needs actual
+  owner identity rather than a leaf-name guess.
+- The remaining acceptance groups are running independently against Verify31.
+  Missing foreign-call unsafe blocks found by the strict stdlib audit have
+  been bounded at their Steam, Win32 and UWW wrapper call sites. These source
+  changes have static checks only; no migration removal or platform execution
+  is claimed.
 - The String Result bridge passed plain, UBSan and ASan runs in both String
   modes at `af745222`, including heap, pool and regional headers, independent
   String counts and allocation baselines. These are C contracts; generated
