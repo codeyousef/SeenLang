@@ -20,17 +20,18 @@ receipts do not authorize issue closures or migration removals.
   A metadata hoist typed an integer declaration index as String, producing
   invalid LLVM. The index is corrected in `7ac5b4d0`. No candidate or acceptance
   certification came from this run.
-- Verify26 is running from detached `9c391bcb`, through the pinned builder and
-  capped verify queue. It includes the JSON tree and String count repairs,
-  complete JsonBuilder construction, native StringBuilder ownership/destruction,
-  foreign Result payload identity preservation, canonical wrapper query and
-  intrinsic-place corrections, and empty/imported String default argument
-  lowering. Changes after that snapshot are not covered by this run.
-- Native C runtime container contracts at `9c391bcb` passed UBSan and ASan,
-  19,870,567 checks each, including StringBuilder count, buffer, regional and
-  detached-field destruction. The foreign declaration prototype check passed
-  in that same fixed source snapshot. Its older Seen candidate supplied
-  containment provenance only; this is not generated Seen verification.
+- Verify26 (`9c391bcb`) completed all 527 IR/optimization jobs, then failed
+  linking after 1044 seconds: `JsonValue_set` referenced `ownershipReplace`,
+  which the pinned builder had not lowered. No fresh candidate came from this
+  run. `7f34436b` replaces that call with constant-time Array owner transfers.
+- Native C runtime container contracts at `9c391bcb` and `f68f7205` passed UBSan
+  and ASan, 19,870,567 checks each. The later snapshot also exercises the new
+  `seen_sb_free_owned(i64)` entry alongside pointer-based destructor glue.
+  Foreign declaration checks reported zero prototype mismatches. An older Seen
+  candidate supplied containment provenance only; these are C verification.
+- A separate pinned-builder compatibility probe at `f68f7205` stopped on newer
+  Vec `Copy` constraint syntax during lexical validation. It did not reach the
+  changed StringBuilder or JSON lowering and provides no executable proof.
 - Native C contracts at `33e5b87d` passed plain, UBSan and ASan for Value layouts,
   coroutine routing, Map/Vec fallibility and String lifetimes. These receipts
   do not establish generated behavior for later snapshots.
@@ -52,20 +53,26 @@ non-shadowing wrapper names. It has not run on a fresh matching candidate yet.
 The earlier34-module batch stopped137 after33 results and remains incomplete;
 no entries were removed or unchanged retries made from that resource stop.
 
-Fresh24 keep-going acceptance exposed additional concrete roots: missing empty
+Fresh24 keep-going acceptance completed with failures and exposed additional
+concrete roots: missing empty
 String default arguments shifted a following Bool into the wrong ABI position,
 corrupting two regional callback names; concrete Result specialization lost a
 caller-defined payload's module identity. Both have source fixes and controls.
-A pinned-builder executable control confirmed that its `unsafe` body executes;
+The Go package tests stopped because their isolated module cache was empty;
+the exact dependency archives are available locally for an offline rerun.
+The Arabic control fixture used a reserved binding and is corrected without
+changing its expected output. A pinned-builder executable control confirmed that its `unsafe` body executes;
 the separately approved frozen-seed refresh remains outstanding.
 
 Value/coroutine/physical inline-owner lowering remains incompletely verified.
 Inline Data with user-defined destructors still needs coherent live-state,
 overwrite and full temporary cleanup. Borrowed nullable payloads need distinct
 wrapper-header ownership, retained payload and nested-header roots, and correct
-LIFO defer effects at exits. Consuming nullable extraction is being prepared;
-ordinary unwrap remains a read-only query. These contracts are not activated
-by the current helper-only preparations.
+LIFO defer effects at exits. Consuming nullable extraction has source lowering and fixtures, with semantic
+integration pending; ordinary unwrap remains a read-only query. Full nullable
+view and user-destructor activation remain gated on their complete contracts.
+A strict fresh24 probe accepts a direct regional nested-field transfer, so
+regional cleanup validity must outlive the helper's stack frame.
 
 The corpus retains concise inferred sources. Benchmarks require a fresh
 compiler,CPU2,at least five samples,strict floating point and Zig ReleaseSafe;
