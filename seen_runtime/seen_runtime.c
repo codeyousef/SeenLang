@@ -10457,6 +10457,80 @@ void BTreeMap_clear_int_str(void* mapPtr) {
     }
 }
 
+/* Source-visible ordered-map helpers share the runtime's binary-search and
+ * entry ownership authority. The compiler supplies a correctly laid out
+ * BTreeEntry allocation and its complete typed destructor, including Link
+ * storage when inferred; the C helper never guesses that allocation route. */
+static int64_t seen_btree_native_order_i64(int64_t left, int64_t right) {
+    return left < right ? 0 : (left == right ? 1 : 2);
+}
+static int64_t seen_btree_native_order_str(SeenString left, SeenString right) {
+    int comparison = BTreeMap_compare_string(left, right);
+    return comparison < 0 ? 0 : (comparison == 0 ? 1 : 2);
+}
+int64_t seen_btree_native_insertionIndex(void* map, int64_t found_index) {
+    (void)map;
+    /* -(INT64_MIN + 1) is representable; do not negate INT64_MIN. */
+    return found_index >= 0 ? found_index : -(found_index + 1);
+}
+#define SEEN_BTREE_SOURCE_HELPERS(SUFFIX, MAP, ENTRY, KEY, FIND, ORDER, KEY_WORD, VALUE_WORD) \
+int64_t seen_btree_native_findIndex##SUFFIX(void* pointer, KEY key) {                       \
+    MAP* map = pointer;                                                                    \
+    if (!map || map->length < 0 || map->length > map->capacity)                            \
+        seen_link_fatal("invalid native BTreeMap header");                                \
+    bool found = false;                                                                   \
+    int64_t index = FIND(map->entries, map->length, key, &found);                           \
+    return found ? index : -index - 1;                                                     \
+}                                                                                        \
+int64_t seen_btree_native_compareKeys##SUFFIX(void* pointer, KEY left, KEY right) {         \
+    (void)pointer;                                                                         \
+    return ORDER(left, right);                                                             \
+}                                                                                        \
+void seen_btree_native_insertEntryAt##SUFFIX(void* pointer, int64_t index,                  \
+    void* entry_pointer, void (*drop_entry)(int64_t)) {                                    \
+    MAP* map = pointer;                                                                    \
+    if (!map || !entry_pointer || !drop_entry || map->length < 0 ||                        \
+        map->length > map->capacity || index < 0 || index > map->length)                   \
+        seen_link_fatal("invalid native BTreeMap insertion");                             \
+    ENTRY entry;                                                                          \
+    memcpy(&entry, entry_pointer, sizeof(entry));                                          \
+    bool found = false;                                                                   \
+    int64_t actual = FIND(map->entries, map->length, entry.key, &found);                    \
+    if (found || actual != index)                                                         \
+        seen_link_fatal("BTreeMap entry position violates sorted unique keys");            \
+    if (!BTreeMap_insert##SUFFIX(map, entry.key, entry.value))                             \
+        seen_link_fatal("BTreeMap insertion unexpectedly replaced an entry");              \
+    /* Native String insertion acquires its own stored count; the entry's                 \
+     * destructor releases its source count. Word owners transfer directly. */            \
+    if (KEY_WORD) memset(entry_pointer, 0, sizeof(entry.key));                             \
+    if (VALUE_WORD) memset((char*)entry_pointer + offsetof(ENTRY, value),                   \
+        0, sizeof(entry.value));                                                          \
+    drop_entry((int64_t)(intptr_t)entry_pointer);                                          \
+}                                                                                        \
+void seen_btree_native_removeEntryAt##SUFFIX(void* pointer, int64_t index,                  \
+    void* output) {                                                                       \
+    MAP* map = pointer;                                                                    \
+    if (!map || !output || map->length < 0 || map->length > map->capacity ||                \
+        index < 0 || index >= map->length)                                                \
+        seen_link_fatal("invalid native BTreeMap removal");                                \
+    /* Transfer both actual payloads without invoking either owning callback. */           \
+    memcpy(output, &map->entries[index], sizeof(ENTRY));                                   \
+    if (index < map->length - 1)                                                          \
+        memmove(&map->entries[index], &map->entries[index + 1],                            \
+            (size_t)(map->length - index - 1) * sizeof(ENTRY));                            \
+    --map->length;                                                                        \
+    memset(&map->entries[map->length], 0, sizeof(ENTRY));                                   \
+}
+SEEN_BTREE_SOURCE_HELPERS(, SeenBTreeMap, BTreeMapEntry, int64_t,
+    BTreeMap_find_i64, seen_btree_native_order_i64, 1, 1)
+SEEN_BTREE_SOURCE_HELPERS(_str, SeenBTreeMapStr, BTreeEntryStr, SeenString,
+    BTreeMap_find_str, seen_btree_native_order_str, 0, 1)
+SEEN_BTREE_SOURCE_HELPERS(_str_str, SeenBTreeMapStrStr, BTreeEntryStrStr, SeenString,
+    BTreeMap_find_str_str, seen_btree_native_order_str, 0, 0)
+SEEN_BTREE_SOURCE_HELPERS(_int_str, SeenBTreeMapIntStr, BTreeEntryIntStr, int64_t,
+    BTreeMap_find_int_str, seen_btree_native_order_i64, 1, 0)
+#undef SEEN_BTREE_SOURCE_HELPERS
+
 // ============================================================================
 // Store Framework Runtime (for @store decorator)
 // ============================================================================

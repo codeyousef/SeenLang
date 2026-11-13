@@ -1138,6 +1138,18 @@ void BTreeMap_free(void* map);
 void BTreeMap_free_str(void* map);
 void BTreeMap_free_str_str(void* map);
 void BTreeMap_free_int_str(void* map);
+/* Ordered native helpers use a compiler-allocated, typed BTreeEntry output. */
+int64_t seen_btree_native_insertionIndex(void* map, int64_t found_index);
+#define SEEN_DECLARE_BTREE_SOURCE_HELPERS(SUFFIX, KEY) \
+int64_t seen_btree_native_findIndex##SUFFIX(void* map, KEY key); \
+int64_t seen_btree_native_compareKeys##SUFFIX(void* map, KEY left, KEY right); \
+void seen_btree_native_insertEntryAt##SUFFIX(void* map, int64_t index, void* entry, void (*drop_entry)(int64_t)); \
+void seen_btree_native_removeEntryAt##SUFFIX(void* map, int64_t index, void* output);
+SEEN_DECLARE_BTREE_SOURCE_HELPERS(, int64_t)
+SEEN_DECLARE_BTREE_SOURCE_HELPERS(_str, SeenString)
+SEEN_DECLARE_BTREE_SOURCE_HELPERS(_str_str, SeenString)
+SEEN_DECLARE_BTREE_SOURCE_HELPERS(_int_str, int64_t)
+#undef SEEN_DECLARE_BTREE_SOURCE_HELPERS
 void LinkedList_free(void* list);
 void LinkedList_free_str(void* list);
 void Map_free(void* map);
