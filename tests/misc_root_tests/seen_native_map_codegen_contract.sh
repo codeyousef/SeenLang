@@ -10,28 +10,25 @@ fi
 bash "$CAP" --verify-active "$SCOPE" --compiler "$COMPILER"
 COMPILER="${SEEN_CAPPED_REGRESSION_COMPILER:-$COMPILER}"
 ATTESTED="${SEEN_ATTESTED_COMPILER_RUNNER:?}"
-WORK="$(mktemp -d "$SEEN_ARTIFACT_ROOT/native-map-codegen.XXXXXX")"
+ROOT_DIR="$ROOT"
+TMP_DIR="$(mktemp -d "$SEEN_ARTIFACT_ROOT/native-map-codegen.XXXXXX")"
+FIXTURE_ARTIFACT_PREFIX=native-map-codegen
+ATTESTED_SEEN="$ATTESTED"
+run_compiler() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
 export SEEN_COMPILER_SOURCE_ROOT="$ROOT" SEEN_DATA_PATH="$ROOT/languages"
-trap 'status=$?; [ "$status" -ne 0 ] || rm -rf -- "$WORK"; exit "$status"' EXIT
-for profile in fast safe debug release; do
-    flags=(--fast)
-    if [ "$profile" != fast ]; then flags=(--profile "$profile"); fi
-    mkdir -p "$WORK/$profile-ir"
-    env SEEN_INTERNAL_UNMIGRATED_TESTS=0 bash "$ATTESTED" "$COMPILER" compile \
-        "$ROOT/tests/fixtures/native-map-fallibility/main.seen" "$WORK/$profile" \
-        "${flags[@]}" --no-cache --jobs 1 --opt-jobs 1 \
-        --emit-module-ir-dir "$WORK/$profile-ir" >"$WORK/$profile.compile.log" 2>&1
+export SEEN_INTERNAL_UNMIGRATED_TESTS=0
+source "$ROOT/scripts/compiled_fixture_support.sh"
+for profile in fast release undefined address; do
+    compile_case "$profile" map "$ROOT/tests/fixtures/native-map-fallibility/main.seen"
     for suffix in '' _str _str_str _int_str; do
-        rg -q "call i64 @HashMap_tryPut${suffix}\\(" "$WORK/$profile-ir"
-        rg -q "call i64 @HashMap_tryReserve${suffix}\\(" "$WORK/$profile-ir"
+        rg -q "call i64 @HashMap_tryPut${suffix}\\(" "$TMP_DIR/map-$profile-ir"
+        rg -q "call i64 @HashMap_tryReserve${suffix}\\(" "$TMP_DIR/map-$profile-ir"
     done
-    rg -q 'ptrtoint ptr' "$WORK/$profile-ir"
-    rg -q 'inttoptr i64' "$WORK/$profile-ir"
-    rg -q 'Array<String>.__drop' "$WORK/$profile-ir"
-    rg -q 'Array<Float>.__drop' "$WORK/$profile-ir"
-    output="$(timeout --foreground --kill-after=5s 120s "$WORK/$profile")"
-    [ "$output" = 'PASS: ordinary native Map failure, nested owners and String Vec values' ] || {
-        printf '%s\n' "$output" >&2; exit 1;
-    }
+    rg -q 'ptrtoint ptr' "$TMP_DIR/map-$profile-ir"
+    rg -q 'inttoptr i64' "$TMP_DIR/map-$profile-ir"
+    rg -q 'Array<String>.__drop' "$TMP_DIR/map-$profile-ir"
+    rg -q 'Array<Float>.__drop' "$TMP_DIR/map-$profile-ir"
+    grep -Fxq 'PASS: ordinary native Map failure, nested owners and String Vec values' \
+        "$TMP_DIR/map-$profile.log"
 done
-echo 'PASS: normal native Map fallibility and ownership in fast/safe/debug/release'
+echo 'PASS: normal native Map fallibility and ownership in fast/release/UBSan/ASan'
