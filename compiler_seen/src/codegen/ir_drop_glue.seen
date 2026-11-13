@@ -47,7 +47,7 @@ import str.string.{StringBuilder}
 import typechecker.safety_mode.{dropModeEnabled}
 import typechecker.semantic_registry.{semanticFuturePayload}
 import typechecker.ownership_rules.{ownershipNullableHeaderPayload}
-import codegen.ir_module_function_identity.{modulePhysicalClassRowImpl, moduleClassInheritanceParentImpl, moduleClassInheritanceDeclarationCountImpl, moduleClosedTypeIdentityImpl, moduleSourceDeclarationOwnerImpl, g_moduleFunctionOwner}
+import codegen.ir_module_function_identity.{modulePhysicalClassRowImpl, moduleClassInheritanceSourceSpellingImpl, moduleClassInheritanceParentImpl, moduleClassInheritanceDeclarationCountImpl, moduleClosedTypeIdentityImpl, moduleSourceDeclarationOwnerImpl, g_moduleFunctionOwner}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.type_registry_core.{findStructReg}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl}
@@ -534,20 +534,13 @@ fun dropClassStorageIndexOfBase(typeName: String) r: Int {
         not dropSpellingIsSafe(typeName) {
         return -1
     }
-    if typeName == "Int" or typeName == "Float" or typeName == "Bool" or
-        typeName == "String" or typeName == "Char" or typeName == "Void" or
-        typeName == "Boolean" or typeName == "Array" or typeName == "List" {
-        return -1
-    }
-    // Runtime-native containers and handles are registered like classes but
-    // their storage belongs to the C runtime, not to a Seen constructor.
-    if dropNativeStringBuilderType(typeName) or typeName == "Vec" or
-        typeName == "HashMap" or typeName == "BTreeMap" or
-        typeName == "LinkedList" or typeName == "Option" or
-        typeName == "Unit" or typeName == "Map" or
-        typeName == "Link" or typeName == "Pool" {
-        return -1
-    }
+    // This is an explicit class-layout query. Internal binders may start
+    // from a physical row rather than a lexical source spelling. Recover its
+    // exact registered owner before excluding names reserved by the runtime.
+    let source = moduleClassInheritanceSourceSpellingImpl(typeName)
+    let nominalRow = source.contains("::") and
+        not dropTrustedRuntimeOwner(source, typeName)
+    if dropReservedRuntimeBase(typeName) and not nominalRow { return -1 }
     let idx = findStructReg(typeName, g_dropStructNames)
     if idx < 0 { return -1 }
     if idx >= g_dropStructLayouts.length() or
