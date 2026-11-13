@@ -2,11 +2,12 @@
 /// lowering-only pass gives such source classes ordinary concrete identities;
 /// constructors, fields, methods and cleanup then use the existing class path.
 /// Runtime-owned containers keep their existing, explicitly implemented ABI.
-import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode, AnnotationNode, genericParameterCount, genericParameterNameAt, genericParameterModifierAt}
+import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode, AnnotationNode, genericParameterCount, genericParameterNameAt, genericParameterModifierAt, BlockNode, ParserExpressionNode, getUiSlotCount, getUiSlotBlock}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticCanonicalDeclaration, semanticBuiltinGenericArity, semanticIsBuiltinType, semanticIsSimdBuiltinType, SemanticDiagnostic}
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute}
+import typechecker.local_types.{resolveLocalTypes}
 import typechecker.lexical_semantic.{collectSemanticDeclarationsInto}
-import codegen.ir_module_function_identity.{moduleFunctionNamespaceImpl, moduleSourceDeclarationOwnerImpl, g_moduleFunctionOwner}
+import codegen.ir_module_function_identity.{moduleFunctionNamespaceImpl, moduleSourceDeclarationOwnerImpl, g_moduleFunctionOwner, moduleCanonicalNativeFunctionSymbolImpl}
 import process.process.{processExit}
 
 /// Source-facing lowering rejection uses the compiler's ordinary exit status,
@@ -68,6 +69,7 @@ fun resetGenericAggregateSpecializationImpl() r: Void {
     g_genericAggregateClassOwners = Array<String>()
     g_genericAggregateTrustedStdlibRoot = ""
     g_genericAggregateDiscoveryEffects = 0
+    resetGenericFunctionItemsImpl()
 }
 
 fun genericAggregateDiscoveryEffectsImpl() r: Int {
@@ -770,3 +772,200 @@ fun substituteGenericAggregateSpellingImpl(spelling: String,
     return lowered.canonical()
 }
 
+
+
+// Concrete function items use ordinary typed bodies. A source AST is reparsed
+// for each demand; neither callbacks nor their declarations use erased ABI
+// adapters, and every copy/drop remains the normal concrete type operation.
+class GenericFunctionItemDemand {
+    var key: String
+    var name: String
+    var owner: String
+    var file: String
+    var declaration: String
+    var arguments: Array<TypeRef>
+    var item: ItemNode
+    var instantiated: Bool
+    var itemReady: Bool
+}
+
+var g_genericFunctionItemsReady: Bool = false
+
+var g_genericFunctionItemDemands: Array<GenericFunctionItemDemand> = Array<GenericFunctionItemDemand>()
+
+fun resetGenericFunctionItemsImpl() r: Void {
+    g_genericFunctionItemsReady = false
+    g_genericFunctionItemDemands = Array<GenericFunctionItemDemand>()
+}
+
+fun enableGenericFunctionItemReferencesImpl() r: Void {
+    g_genericFunctionItemsReady = true
+}
+
+fun genericFunctionItemDemandsImpl() r: Array<GenericFunctionItemDemand> {
+    return g_genericFunctionItemDemands
+}
+
+// Most modules contain no generic function items. Scan names before doing
+// any contextual type resolution, with the same finite AST depth/work limits.
+fun genericFunctionItemExpressionMayExistImpl(expression: ParserExpressionNode,
+    moduleName: String, budget: Array<Int>, includeCalls: Bool, depth: Int) r: Bool {
+    if expression.kind == "" or expression.kind == "None" { return false }
+    budget[0] = budget[0] + 1
+    if depth > 256 or budget[0] > 262144 {
+        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] callback discovery work limit exceeded")
+    }
+    if expression.kind == "VarExpr" or expression.kind == "Variable" or
+        (includeCalls and expression.kind == "Call") {
+        var name = expression.variableName
+        if expression.kind == "Call" { name = expression.callee }
+        if name == "" { name = expression.literalValue }
+        let registry = genericAggregateRegistryImpl()
+        let index = registry.lookupCallableIndex(moduleName, name)
+        if index >= 0 and registry.genericParameterCountForOwner(registry.canonicalNames[index]) > 0 {
+            return true
+        }
+    }
+    var i = 0
+    while i < expression.operands.length() {
+        if genericFunctionItemExpressionMayExistImpl(expression.operands[i], moduleName, budget, includeCalls, depth + 1) { return true }
+        i = i + 1
+    }
+    i = 0
+    while i < expression.arguments.length() {
+        if genericFunctionItemExpressionMayExistImpl(expression.arguments[i], moduleName, budget, includeCalls, depth + 1) { return true }
+        i = i + 1
+    }
+    i = 0
+    while i < getUiSlotCount(expression) {
+        if genericFunctionItemBlockMayExistImpl(getUiSlotBlock(expression, i), moduleName, budget, includeCalls, depth + 1) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fun genericFunctionItemBlockMayExistImpl(block: BlockNode, moduleName: String,
+    budget: Array<Int>, includeCalls: Bool, depth: Int) r: Bool {
+    if depth > 256 { rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] callback block nesting limit exceeded") }
+    var i = 0
+    while i < block.statements.length() {
+        let statement = block.statements[i]
+        if genericFunctionItemExpressionMayExistImpl(statement.initializer, moduleName, budget, includeCalls, depth + 1) or
+            genericFunctionItemExpressionMayExistImpl(statement.returnValue, moduleName, budget, includeCalls, depth + 1) or
+            genericFunctionItemExpressionMayExistImpl(statement.expression, moduleName, budget, includeCalls, depth + 1) or
+            genericFunctionItemExpressionMayExistImpl(statement.condition, moduleName, budget, includeCalls, depth + 1) or
+            genericFunctionItemExpressionMayExistImpl(statement.loopCondition, moduleName, budget, includeCalls, depth + 1) or
+            genericFunctionItemBlockMayExistImpl(statement.thenBranch, moduleName, budget, includeCalls, depth + 1) or
+            genericFunctionItemBlockMayExistImpl(statement.elseBranch, moduleName, budget, includeCalls, depth + 1) or
+            genericFunctionItemBlockMayExistImpl(statement.loopBody, moduleName, budget, includeCalls, depth + 1) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fun genericFunctionItemsMayExistImpl(program: ProgramNode, moduleName: String) r: Bool {
+    let budget = [0]
+    var i = 0
+    while i < program.items.length() {
+        let item = program.items[i]
+        if item.itemType == "Function" {
+            if genericFunctionItemBlockMayExistImpl(item.function.body, moduleName, budget, item.function.hasDecorator("seen_concrete_callback"), 0) { return true }
+        } else if item.itemType == "Class" {
+            var m = 0
+            while m < item.classNode.methods.length() {
+                if genericFunctionItemBlockMayExistImpl(item.classNode.methods[m].body, moduleName, budget, false, 0) { return true }
+                m = m + 1
+            }
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fun collectGenericFunctionItemsImpl(program: ProgramNode, moduleName: String,
+    discover: Bool) r: Void {
+    if not discover and not g_genericFunctionItemsReady { return }
+    if not genericFunctionItemsMayExistImpl(program, moduleName) { return }
+    let registry = genericAggregateRegistryImpl()
+    let table = resolveLocalTypes(program, moduleName, "", registry)
+    var i = 0
+    while i < table.functionItems.length() {
+        let use = table.functionItems[i]
+        var closed = true
+        var key = use.canonical + "<"
+        var a = 0
+        while a < use.arguments.length() {
+            let argument = use.arguments[a]
+            genericAggregateResolveTypeImpl(argument, moduleName, 0)
+            if not genericAggregateClosedTypeImpl(argument, 0) { closed = false }
+            if a > 0 { key = key + "," }
+            key = key + argument.canonicalIdentity()
+            a = a + 1
+        }
+        key = key + ">"
+        if closed {
+            var found = -1
+            var d = 0
+            while d < g_genericFunctionItemDemands.length() {
+                if g_genericFunctionItemDemands[d].key == key { found = d }
+                d = d + 1
+            }
+            if found < 0 and discover {
+                let index = registry.findCanonical(use.canonical)
+                if index < 0 or registry.kinds[index] != "Function" {
+                    rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] function item declaration unavailable: " + use.canonical)
+                }
+                if g_genericFunctionItemDemands.length() >= 4096 or key.length() > 8192 {
+                    rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] concrete callback specialization limit exceeded")
+                }
+                let arguments = Array<TypeRef>()
+                let emptyNames = Array<String>()
+                let emptyTypes = Array<TypeRef>()
+                a = 0
+                while a < use.arguments.length() {
+                    arguments.push(typeRefSubstitute(use.arguments[a], emptyNames, emptyTypes))
+                    a = a + 1
+                }
+                found = g_genericFunctionItemDemands.length()
+                g_genericAggregateDiscoveryEffects = g_genericAggregateDiscoveryEffects + 1
+                g_genericFunctionItemDemands.push(GenericFunctionItemDemand{
+                    key: key, name: moduleFunctionNamespaceImpl("hosted/callback/" + key),
+                    owner: registry.modules[index], file: registry.files[index],
+                    declaration: registry.names[index], arguments: arguments,
+                    item: ItemNode.new(), instantiated: false, itemReady: false})
+            }
+            if found < 0 {
+                rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] concrete callback was not prepared: " + key)
+            }
+            if not discover {
+                let demand = g_genericFunctionItemDemands[found]
+                let symbol = moduleCanonicalNativeFunctionSymbolImpl(
+                    semanticCanonicalDeclaration(demand.owner, demand.name), demand.name)
+                if use.isCall {
+                    use.expression.callee = symbol
+                } else {
+                    use.expression.variableName = symbol
+                    use.expression.literalValue = symbol
+                }
+            }
+        }
+        i = i + 1
+    }
+}
+
+fun appendGenericFunctionItemsImpl(program: ProgramNode, moduleName: String) r: Void {
+    var i = 0
+    while i < g_genericFunctionItemDemands.length() {
+        let demand = g_genericFunctionItemDemands[i]
+        if demand.owner == moduleName {
+            if not demand.instantiated or not demand.itemReady {
+                rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] concrete callback definition unavailable: " + demand.key)
+            }
+            // Each output AST gets a real owner. Later output phases reparse
+            // the template instead of sharing/dropping this stored Item twice.
+            program.items.push(ownershipTake(demand.item))
+            demand.itemReady = false
+        }
+        i = i + 1
+    }
+}
