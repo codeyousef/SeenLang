@@ -7,6 +7,7 @@ import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inf
 import codegen.ir_method_call_plan.{planResolvedReceiverFastPathImpl, shouldReadOptionDefaultFastPathArgImpl, shouldReadSmallVecFastPathArgImpl, shouldReadReceiverFastPathArgImpl}
 import codegen.ir_method_fastpath_emit.{emitResolvedReceiverFastPathActionImpl}
 import codegen.ir_autofree_state.{dropArrayTailState}
+import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_method_receiver_predicates.{isOptionReceiverTypeImpl, isSmallVecReceiverTypeImpl, isCollectionReceiverTypeImpl, isArrayReceiverTypeImpl}
 
 fun tryGenerateResolvedReceiverFastPathMethodCallState(
@@ -24,6 +25,8 @@ fun tryGenerateResolvedReceiverFastPathMethodCallState(
     var svArgReg: String = ""
     var collArg0s: String = "0"
     var collArg1s: String = "0"
+    var collArg0Llvm: String = ""
+    var collArg1Llvm: String = ""
     var arrArg0: String = ""
     var arrArg1: String = ""
     var arrArg0Type: String = ""
@@ -41,11 +44,13 @@ fun tryGenerateResolvedReceiverFastPathMethodCallState(
         shouldReadReceiverFastPathArgImpl(fastPathPlan.action,
         expr.arguments.length(), 0) {
         collArg0s = lowerExpression(ctx, expr.arguments[0])
+        collArg0Llvm = mapTypeState(inferLoweredExpressionType(ctx, expr.arguments[0]))
     }
     if fastPathPlan.action == 3 and
         shouldReadReceiverFastPathArgImpl(fastPathPlan.action,
         expr.arguments.length(), 1) {
         collArg1s = lowerExpression(ctx, expr.arguments[1])
+        collArg1Llvm = mapTypeState(inferLoweredExpressionType(ctx, expr.arguments[1]))
     }
     if fastPathPlan.action == 4 and
         shouldReadReceiverFastPathArgImpl(fastPathPlan.action,
@@ -73,5 +78,5 @@ fun tryGenerateResolvedReceiverFastPathMethodCallState(
         getFeatureRegBoxImpl(), getFeatureBlockBoxImpl(),
         fastPathPlan.action, methodName, receiverReg, receiverType,
         optDefaultRegS, svArgReg, collArg0s, collArg1s, arrArg0, arrArg1,
-        arrArg0Type, arrArg1Type)
+        arrArg0Type, arrArg1Type, collArg0Llvm, collArg1Llvm)
 }

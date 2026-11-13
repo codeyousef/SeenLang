@@ -1085,6 +1085,12 @@ void seen_probe_free(void* probe);
 // (seen_link.h) each is a no-op: the region releases it when it ends.
 // ============================================================================
 
+void* Vec_drain(void* vec);
+void* Vec_drain_str(void* vec);
+void* Vec_drain_float(void* vec);
+void* Vec_drain_layout(void* vec, int64_t width, int32_t floating);
+void* Vec_toArray_layout(void* vec, int64_t width, int32_t floating);
+int64_t Vec_tryToArray_layout(void* vec, int64_t width, int32_t floating);
 void Vec_free(void* vec);
 void Vec_free_str(void* vec);
 void Vec_free_float(void* vec);

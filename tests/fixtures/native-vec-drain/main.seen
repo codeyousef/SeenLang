@@ -1,0 +1,103 @@
+extern "C" fun seen_memory_used_bytes() r: Int
+var drops: Int = 0
+class Entry {
+    let text: String
+    fun drop() r: Void { drops = drops + 1 }
+}
+fun strings() r: Void {
+    let values = Vec<String>()
+    values.push("first-" + (1).toString())
+    values.push("second-" + (2).toString())
+    let snapshot = values.toArray()
+    let tried = values.tryToArray()
+    if tried.isErr() { abort("String snapshot allocation failed") }
+    let other = tried.intoOk()
+    let moved = values.drain()
+    if values.len() != 0 { abort("String drain did not empty Vec") }
+    values.push("reused-" + (3).toString())
+    values.free()
+    if moved[0] != "first-1" or moved[1] != "second-2" or
+        snapshot[0] != "first-1" or other[1] != "second-2" {
+        abort("String counts did not survive Vec free and reuse")
+    }
+}
+fun owningEntries() r: Void {
+    let before = drops
+    let values = Vec<Entry>()
+    values.push(Entry{text: "first-" + (1).toString()})
+    values.push(Entry{text: "second-" + (2).toString()})
+    let moved = values.drain()
+    if values.len() != 0 { abort("owning drain did not empty Vec") }
+    values.push(Entry{text: "reused-" + (3).toString()})
+    values.free()
+    if drops != before + 1 { abort("Vec free dropped transferred owners") }
+    if moved[0].text != "first-1" or moved[1].text != "second-2" {
+        abort("drained class owners did not survive Vec free")
+    }
+}
+fun nestedArrays() r: Void {
+    let values = Vec<Array<String>>()
+    let first = Array<String>()
+    first.push("nested-" + (4).toString())
+    values.push(first)
+    let moved = values.drain()
+    let later = Array<String>()
+    later.push("reused-" + (5).toString())
+    values.push(later)
+    values.free()
+    if moved[0][0] != "nested-4" { abort("drained Array owner was lost") }
+}
+fun narrowSnapshots() r: Void {
+    let bytes = Vec<Int8>()
+    let a: Int8 = -7
+    let b: Int8 = 9
+    bytes.push(a); bytes.push(b)
+    if bytes.get(0) != a { abort("narrow Vec operand layout") }
+    let snapshot = bytes.toArray()
+    let tried = bytes.tryToArray()
+    if tried.isErr() { abort("narrow snapshot allocation failed") }
+    let other = tried.intoOk()
+    let moved = bytes.drain()
+    bytes.push(a); bytes.free()
+    if snapshot[0] != a or snapshot[1] != b or other[0] != a or
+        moved[0] != a or moved[1] != b { abort("narrow Array descriptor width") }
+    let shorts = Vec<Int16>()
+    let short: Int16 = 1234
+    shorts.push(short)
+    let shortMoved = shorts.drain()
+    if shortMoved[0] != short { abort("two-byte Array descriptor width") }
+    let words = Vec<Int32>()
+    let word: Int32 = 123456
+    words.push(word)
+    let wordCopy = words.toArray()
+    if wordCopy[0] != word { abort("four-byte Array descriptor width") }
+    let floats = Vec<Float32>()
+    let first: Float32 = 1.25
+    let second: Float32 = -2.5
+    floats.push(first); floats.push(second)
+    if floats.get(0) != first { abort("Float32 Vec operand layout") }
+    let floatCopy = floats.toArray()
+    let floatTrial = floats.tryToArray()
+    if floatTrial.isErr() { abort("Float32 snapshot allocation failed") }
+    let floatOther = floatTrial.intoOk()
+    let floatMoved = floats.drain()
+    floats.free()
+    if floatCopy[0] + floatCopy[1] != -1.25 or
+        floatOther[0] != first or floatMoved[1] != second {
+        abort("Float32 Array descriptor or raw word layout")
+    }
+}
+fun main() r: Int {
+    strings(); owningEntries(); nestedArrays(); narrowSnapshots()
+    let baseline = seen_memory_used_bytes()
+    var round = 0
+    while round < 50 {
+        let before = drops
+        strings(); owningEntries(); nestedArrays(); narrowSnapshots()
+        if drops != before + 3 { abort("Vec drain class drop count") }
+        round = round + 1
+    }
+    if seen_memory_used_bytes() != baseline { abort("Vec drain or snapshots leaked ownership") }
+    println("PASS: native Vec drain transfers owners and preserves typed snapshots")
+    return 0
+}

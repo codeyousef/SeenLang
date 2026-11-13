@@ -4153,8 +4153,27 @@ void seen_arr_push_str(SeenArray* arr, SeenString s) {
     ((SeenString*)arr->data)[arr->len++] = s;
 }
 
-// Native maps store non-String scalars in words. Snapshot consumers use
-// the actual Array element width; Float32 words contain erased doubles.
+/* Native word collections erase narrow integers and Float32 into the low
+ * bits of a word. Mode 1 converts actual native doubles to Float32 instead.
+ * memcpy keeps this helper valid for unaligned destination addresses. */
+static void seen_array_store_native_word(void* destination, int64_t width,
+    int32_t floating, uint64_t word) {
+    if (floating) {
+        double wide; memcpy(&wide, &word, sizeof(wide));
+        float value = (float)wide; memcpy(destination, &value, sizeof(value));
+    } else if (width == 1) {
+        uint8_t value = (uint8_t)word; memcpy(destination, &value, sizeof(value));
+    } else if (width == 2) {
+        uint16_t value = (uint16_t)word; memcpy(destination, &value, sizeof(value));
+    } else if (width == 4) {
+        uint32_t value = (uint32_t)word; memcpy(destination, &value, sizeof(value));
+    } else {
+        memcpy(destination, &word, sizeof(word));
+    }
+}
+
+// Native collections store non-String scalars in words. Snapshot consumers
+// use the actual Array width; floating selects double-to-Float32 conversion.
 SeenArray* seen_arr_repack_words(SeenArray* source, int64_t width, int32_t floating) {
     if (!source || source->element_size != (int64_t)sizeof(uint64_t) ||
         (width != 1 && width != 2 && width != 4 && width != 8) ||
@@ -4166,17 +4185,9 @@ SeenArray* seen_arr_repack_words(SeenArray* source, int64_t width, int32_t float
     SeenArray* result = seen_arr_new_with_size_ptr(width);
     for (int64_t i = 0; i < source->len; i++) {
         uint64_t word = ((uint64_t*)source->data)[i];
-        if (floating) {
-            double wide; memcpy(&wide, &word, sizeof(wide));
-            float narrow = (float)wide;
-            seen_arr_insert_from(result, result->len, &narrow, width);
-        } else if (width == 1) {
-            uint8_t value = (uint8_t)word; seen_arr_insert_from(result, result->len, &value, width);
-        } else if (width == 2) {
-            uint16_t value = (uint16_t)word; seen_arr_insert_from(result, result->len, &value, width);
-        } else {
-            uint32_t value = (uint32_t)word; seen_arr_insert_from(result, result->len, &value, width);
-        }
+        unsigned char value[sizeof(uint64_t)];
+        seen_array_store_native_word(value, width, floating, word);
+        seen_arr_insert_from(result, result->len, value, width);
     }
     seen_arr_free(source);
     return result;
@@ -8507,34 +8518,100 @@ void Vec_sort(void* vecPtr) {
     Vec_sort_helper(vec->data, 0, vec->length - 1);
 }
 
-void* Vec_toArray(void* vecPtr) {
-    SeenVec* vec = (SeenVec*)vecPtr;
-    SeenArray* arr = seen_arr_new_with_size_ptr((int64_t)sizeof(int64_t));
-    for (int64_t i = 0; i < vec->length; i++) {
-        seen_arr_push_i64(arr, vec->data[i]);
+/* Copy/move into a real Array descriptor and aligned buffer. Copying a
+ * String snapshot acquires counts; draining transfers existing counts and
+ * owners, then empties the Vec only after the destination is complete. */
+static SeenArray* Vec_array_copy(void* vecPtr, int64_t native_width,
+    int64_t width, int32_t floating, bool strings, bool transfer,
+    int64_t* requested) {
+    if (!vecPtr || (native_width != 8 && native_width != 16) ||
+        (width != 1 && width != 2 && width != 4 && width != 8 && width != 16) ||
+        (strings && (native_width != 16 || width != 16)) ||
+        (!strings && (native_width != 8 || width == 16)) ||
+        (floating != 0 && (floating != 1 || width != 4))) {
+        *requested = INT64_MAX; return NULL;
     }
-    return arr;
+    /* The three Vec layouts share this prefix; memcpy avoids typed pointer
+       aliasing between their int64_t*, double* and SeenString* fields. */
+    struct { void* data; int64_t length; int64_t capacity; } vec;
+    memcpy(&vec, vecPtr, sizeof(vec));
+    int64_t capacity = vec.length > 0 ? vec.length : 1;
+    int64_t bytes = 0;
+    if (vec.length < 0 || vec.length > vec.capacity ||
+        vec.length > INT64_MAX / native_width ||
+        (vec.length > 0 && !vec.data) ||
+        !Vec_try_checked_bytes(capacity, width, &bytes)) {
+        *requested = INT64_MAX; return NULL;
+    }
+    *requested = sizeof(SeenArray);
+    SeenArray* result = seen_value_try_malloc(sizeof(SeenArray));
+    if (!result) return NULL;
+    result->len = 0; result->cap = capacity; result->element_size = width;
+    *requested = bytes;
+    result->data = seen_owner_try_alloc(result, bytes, 32);
+    if (!result->data) {
+        seen_runtime_free_budgeted(result, sizeof(SeenArray));
+        return NULL;
+    }
+    if (strings) {
+        if (vec.length > 0)
+            memcpy(result->data, vec.data, (size_t)vec.length * sizeof(SeenString));
+        if (!transfer && seen_string_rc_active()) {
+            SeenString* items = result->data;
+            for (int64_t i = 0; i < vec.length; ++i) seen_str_retain(items[i]);
+        }
+    } else {
+        for (int64_t i = 0; i < vec.length; ++i) {
+            uint64_t word;
+            memcpy(&word, (char*)vec.data + i * native_width, sizeof(word));
+            seen_array_store_native_word((char*)result->data + i * width,
+                width, floating, word);
+        }
+    }
+    result->len = vec.length;
+    if (transfer) {
+        if (vec.length > 0) memset(vec.data, 0, (size_t)vec.length * native_width);
+        int64_t empty = 0;
+        memcpy((char*)vecPtr + sizeof(void*), &empty, sizeof(empty));
+    }
+    return result;
+}
+
+void* Vec_toArray_layout(void* vecPtr, int64_t width, int32_t floating) {
+    int64_t requested = 0;
+    SeenArray* result = Vec_array_copy(vecPtr, 8, width, floating, false, false, &requested);
+    if (!result) seen_oom_abort("Vec.toArray", requested);
+    return result;
+}
+
+int64_t Vec_tryToArray_layout(void* vecPtr, int64_t width, int32_t floating) {
+    int64_t requested = 0;
+    SeenArray* result = Vec_array_copy(vecPtr, 8, width, floating, false, false, &requested);
+    return result ? seen_result_ok_i64((int64_t)result) : seen_result_err_alloc(requested);
+}
+
+void* Vec_drain_layout(void* vecPtr, int64_t width, int32_t floating) {
+    int64_t requested = 0;
+    SeenArray* result = Vec_array_copy(vecPtr, 8, width, floating, false, true, &requested);
+    if (!result) seen_oom_abort("Vec.drain", requested);
+    return result;
+}
+
+void* Vec_drain(void* vecPtr) { return Vec_drain_layout(vecPtr, 8, 0); }
+void* Vec_drain_float(void* vecPtr) { return Vec_drain_layout(vecPtr, 8, 0); }
+void* Vec_drain_str(void* vecPtr) {
+    int64_t requested = 0;
+    SeenArray* result = Vec_array_copy(vecPtr, 16, 16, 0, true, true, &requested);
+    if (!result) seen_oom_abort("Vec.drain", requested);
+    return result;
+}
+
+void* Vec_toArray(void* vecPtr) {
+    return Vec_toArray_layout(vecPtr, 8, 0);
 }
 
 int64_t Vec_tryToArray(void* vecPtr) {
-    SeenVec* vec = (SeenVec*)vecPtr;
-    if (!vec) return seen_result_err_alloc((int64_t)sizeof(SeenArray));
-    int64_t data_bytes = 0;
-    if (!Vec_try_checked_bytes(vec->length, (int64_t)sizeof(int64_t),
-        &data_bytes)) {
-        return seen_result_err_alloc(data_bytes);
-    }
-    SeenArray* arr = (SeenArray*)seen_value_try_malloc((int64_t)sizeof(SeenArray));
-    if (!arr) return seen_result_err_alloc((int64_t)sizeof(SeenArray));
-    arr->len = 0;
-    arr->cap = vec->length > 0 ? vec->length : 1;
-    arr->element_size = (int64_t)sizeof(int64_t);
-    arr->data = seen_owner_try_alloc(arr, data_bytes, 0);
-    if (!arr->data) return seen_result_err_alloc(data_bytes);
-    for (int64_t i = 0; i < vec->length; i++) {
-        seen_arr_push_i64(arr, vec->data[i]);
-    }
-    return seen_result_ok_i64((int64_t)arr);
+    return Vec_tryToArray_layout(vecPtr, 8, 0);
 }
 
 int64_t Vec_len(void* vecPtr) {
@@ -9063,33 +9140,16 @@ SeenString Vec_last_str(void* vecPtr) {
 }
 
 void* Vec_toArray_str(void* vecPtr) {
-    SeenVecStr* vec = (SeenVecStr*)vecPtr;
-    SeenArray* arr = seen_arr_new_str_ptr();
-    for (int64_t i = 0; i < vec->length; i++) {
-        seen_arr_push_str(arr, vec->data[i]);
-    }
-    return arr;
+    int64_t requested = 0;
+    SeenArray* result = Vec_array_copy(vecPtr, 16, 16, 0, true, false, &requested);
+    if (!result) seen_oom_abort("Vec.toArray", requested);
+    return result;
 }
 
 int64_t Vec_tryToArray_str(void* vecPtr) {
-    SeenVecStr* vec = (SeenVecStr*)vecPtr;
-    if (!vec) return seen_result_err_alloc((int64_t)sizeof(SeenArray));
-    int64_t data_bytes = 0;
-    if (!Vec_try_checked_bytes(vec->length, (int64_t)sizeof(SeenString),
-        &data_bytes)) {
-        return seen_result_err_alloc(data_bytes);
-    }
-    SeenArray* arr = (SeenArray*)seen_value_try_malloc((int64_t)sizeof(SeenArray));
-    if (!arr) return seen_result_err_alloc((int64_t)sizeof(SeenArray));
-    arr->len = 0;
-    arr->cap = vec->length > 0 ? vec->length : 1;
-    arr->element_size = (int64_t)sizeof(SeenString);
-    arr->data = seen_owner_try_alloc(arr, data_bytes, 0);
-    if (!arr->data) return seen_result_err_alloc(data_bytes);
-    for (int64_t i = 0; i < vec->length; i++) {
-        seen_arr_push_str(arr, vec->data[i]);
-    }
-    return seen_result_ok_i64((int64_t)arr);
+    int64_t requested = 0;
+    SeenArray* result = Vec_array_copy(vecPtr, 16, 16, 0, true, false, &requested);
+    return result ? seen_result_ok_i64((int64_t)result) : seen_result_err_alloc(requested);
 }
 
 // ============================================================================
@@ -9334,12 +9394,7 @@ void Vec_sort_float(void* vecPtr) {
 }
 
 void* Vec_toArray_float(void* vecPtr) {
-    SeenVecFloat* vec = (SeenVecFloat*)vecPtr;
-    SeenArray* arr = seen_arr_new_with_size_ptr((int64_t)sizeof(double));
-    for (int64_t i = 0; i < vec->length; i++) {
-        seen_arr_push_f64(arr, vec->data[i]);
-    }
-    return arr;
+    return Vec_toArray_layout(vecPtr, 8, 0);
 }
 
 // String.split() heap-allocated wrapper
@@ -9352,24 +9407,7 @@ void* String_split(SeenString text, SeenString delimiter) {
 }
 
 int64_t Vec_tryToArray_float(void* vecPtr) {
-    SeenVecFloat* vec = (SeenVecFloat*)vecPtr;
-    if (!vec) return seen_result_err_alloc((int64_t)sizeof(SeenArray));
-    int64_t data_bytes = 0;
-    if (!Vec_try_checked_bytes(vec->length, (int64_t)sizeof(double),
-        &data_bytes)) {
-        return seen_result_err_alloc(data_bytes);
-    }
-    SeenArray* arr = (SeenArray*)seen_value_try_malloc((int64_t)sizeof(SeenArray));
-    if (!arr) return seen_result_err_alloc((int64_t)sizeof(SeenArray));
-    arr->len = 0;
-    arr->cap = vec->length > 0 ? vec->length : 1;
-    arr->element_size = (int64_t)sizeof(double);
-    arr->data = seen_owner_try_alloc(arr, data_bytes, 0);
-    if (!arr->data) return seen_result_err_alloc(data_bytes);
-    for (int64_t i = 0; i < vec->length; i++) {
-        seen_arr_push_f64(arr, vec->data[i]);
-    }
-    return seen_result_ok_i64((int64_t)arr);
+    return Vec_tryToArray_layout(vecPtr, 8, 0);
 }
 
 // ============================================================================
