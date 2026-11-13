@@ -2254,6 +2254,38 @@ fun dropLoadPlaceLive(output: StringBuilder, regBox: Array<Int>,
     return live
 }
 
+// A complete value is destroyed only when this owning place is live. The
+// callback receives the actual typed address, so initialized zero bytes do
+// not masquerade as a moved value. The caller selects a complete-value
+// callback; partial-field teardown must visit its live children separately.
+// Missing flags fail closed rather than silently treating a moved place live.
+fun emitDropLivePlaceCallback(output: StringBuilder, regBox: Array<Int>,
+    rootSlot: String, path: String, address: String, callbackName: String) r: Bool {
+    if not address.startsWith("%") or callbackName == "" { return false }
+    let index = dropFindPlaceFlag(rootSlot, path)
+    if index < 0 { return false }
+    let live = dropLoadPlaceLive(output, regBox, rootSlot, path)
+    let labelReg = getNextRegFn(regBox)
+    let labelId = labelReg.substring(1)
+    let destroyLabel = "owned.place.destroy." + labelId
+    let doneLabel = "owned.place.done." + labelId
+    output.append("  br i1 " + live + ", label %" + destroyLabel +
+        ", label %" + doneLabel + "\n")
+    output.append(destroyLabel + ":\n")
+    // Clear the root before invoking user code. A user destructor establishes
+    // its own field validity in the callee; invalidate this frame's descendants
+    // only after that complete destructor returns.
+    output.append("  store i1 false, ptr " + g_dropPlaceFlags[index] +
+        " ; destroying owned place\n")
+    let word = getNextRegFn(regBox)
+    output.append("  " + word + " = ptrtoint ptr " + address + " to i64\n")
+    output.append("  call void @\"" + callbackName + "\"(i64 " + word + ")\n")
+    dropSetPlaceLive(output, rootSlot, path, false)
+    output.append("  br label %" + doneLabel + "\n")
+    output.append(doneLabel + ":\n")
+    return true
+}
+
 // ---- owner table ----------------------------------------------------------
 
 fun dropOwnerCount() r: Int {

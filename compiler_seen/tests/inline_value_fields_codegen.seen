@@ -3,7 +3,7 @@ import codegen.ir_stmt_decl.{reserveInlineOwnedTempTypeImpl, findInlineOwnedTemp
 import codegen.ir_function_entry_exit.{emitPreAllocatedAllocasImpl}
 import codegen.ir_drop_glue.{dropRegisterTypedInlineTemp, dropTypedInlineTempSlotIndex}
 import codegen.ir_drop_glue.{dropPlacePathContains, dropFindPlaceFlag,
-    dropDeclarePlaceLiveFlag, dropSetPlaceLive, dropLoadPlaceLive,
+    dropDeclarePlaceLiveFlag, dropSetPlaceLive, dropLoadPlaceLive, emitDropLivePlaceCallback,
     dropForgetOwnersFrom, dropBeginCleanupEdge, dropEndCleanupEdge}
 import codegen.ir_link_gen.{emitLinkableAllocation}
 import str.string.{StringBuilder}
@@ -73,6 +73,22 @@ fun main() r: Int {
         not moveCode.toString().contains("ptr " + tenthLive + " ;") and
         not moveCode.toString().contains("ptr " + rootLive + " ;"),
         "a partial move must clear only its own subtree on that runtime edge")
+    let flaggedCleanup = StringBuilder.new()
+    expectValueFields(emitDropLivePlaceCallback(flaggedCleanup, placeRegisters,
+        "%zero.data", "1", "%zero.first.address", "ZeroMark.__drop"),
+        "a typed user destructor must be guarded by the owning place's live flag")
+    let flaggedCode = flaggedCleanup.toString()
+    let rootClear = flaggedCode.indexOf("store i1 false, ptr " + firstLive)
+    let callbackPosition = flaggedCode.indexOf("call void @\"ZeroMark.__drop\"")
+    expectValueFields(flaggedCode.contains("br i1 ") and rootClear >= 0 and
+        callbackPosition > rootClear and
+        not flaggedCode.contains("icmp") and not flaggedCode.contains("load i64"),
+        "all-zero Data must use path liveness, with reentrancy-safe invalidation before user code")
+    let missingPlaceCleanup = StringBuilder.new()
+    expectValueFields(not emitDropLivePlaceCallback(missingPlaceCleanup, placeRegisters,
+        "%missing", "", "%address", "ZeroMark.__drop") and
+        missingPlaceCleanup.toString() == "",
+        "an unresolved owner flag must not produce unconditional user cleanup")
     let outerPlace = dropFindPlaceFlag("%zero.data", "")
     dropEnterNestedFunction()
     dropResetFunctionState()
