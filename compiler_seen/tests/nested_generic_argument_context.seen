@@ -42,6 +42,34 @@ fun main() r: Int {
     let shadowTable = resolveLocalTypes(shadow.program, "shadow", "shadow-context.seen", registry)
     requireNestedContext(shadow.success and shadowDeclarations.diagnostics.length() == 0 and shadowTable.diagnostics.length() == 0,
         "same-name declared Some keeps its real signature")
+    let lifts = run_frontend("class Payload { let number: Int }\nclass Other { let number: Int }\nclass NullablePool<T> { let values: Array<T>; fun takeAt(index: Int) r: T { return this.values.remove(index) }; fun remove(index: Int) r: T? { return this.takeAt(index) } }\nfun relay<U>(value: U) r: U { return value }\nfun lifted(value: Int) r: Int? { return relay<Int>(value) }", "nullable-result-context.seen", "en")
+    let liftDeclarations = collectLexicalSemanticModule(lifts.program, "lift", "nullable-result-context.seen", registry)
+    let liftTable = resolveLocalTypes(lifts.program, "lift", "nullable-result-context.seen", registry)
+    requireNestedContext(lifts.success and liftDeclarations.diagnostics.length() == 0 and
+        liftTable.diagnostics.length() == 0,
+        "nullable return construction preserves receiver and explicit generic bindings")
+    let wrongLift = run_frontend("fun wrong(pool: NullablePool<Payload>) r: Other? { return pool.takeAt(0) }\nfun wrongNested(pool: NullablePool<Array<Payload>>) r: Array<Other>? { return pool.takeAt(0) }", "wrong-nullable-result.seen", "en")
+    let wrongLiftDeclarations = collectLexicalSemanticModule(wrongLift.program, "lift", "wrong-nullable-result.seen", registry)
+    let wrongLiftTable = resolveLocalTypes(wrongLift.program, "lift", "wrong-nullable-result.seen", registry)
+    var liftMismatches = 0
+    i = 0
+    while i < wrongLiftTable.diagnostics.length() {
+        if wrongLiftTable.diagnostics[i].code == "E_TYPE_BOUND" { liftMismatches = liftMismatches + 1 }
+        i = i + 1
+    }
+    requireNestedContext(wrongLift.success and wrongLiftDeclarations.diagnostics.length() == 0 and liftMismatches == 2,
+        "nullable context cannot change an established payload or invariant Array element")
+    let nominalOption = run_frontend("class Option<T> { let item: T }\nfun relay<U>(value: U) r: U { return value }\nfun wrong(value: Int) r: Option<Int> { return relay<Int>(value) }", "nominal-option-result.seen", "en")
+    let nominalDeclarations = collectLexicalSemanticModule(nominalOption.program, "nominal_option", "nominal-option-result.seen", registry)
+    let nominalTable = resolveLocalTypes(nominalOption.program, "nominal_option", "nominal-option-result.seen", registry)
+    var nominalMismatch = false
+    i = 0
+    while i < nominalTable.diagnostics.length() {
+        if nominalTable.diagnostics[i].code == "E_TYPE_BOUND" { nominalMismatch = true }
+        i = i + 1
+    }
+    requireNestedContext(nominalOption.success and nominalDeclarations.diagnostics.length() == 0 and nominalMismatch,
+        "a user Option declaration does not acquire intrinsic nullable conversion")
     let callback = run_frontend("fun apply<T,R>(value: T, mapper: (T) -> R) r: R { return mapper(value) }", "callback-context.seen", "en")
     let callbackDeclarations = collectLexicalSemanticModule(callback.program, "m", "callback-context.seen", registry)
     requireNestedContext(callback.success and callbackDeclarations.diagnostics.length() == 0,
@@ -62,6 +90,15 @@ fun main() r: Int {
     requireNestedContext(closed.valid and closed.kind == "function" and
         closed.arguments.length() == 2 and closed.arguments[0].base == "Int" and
         closed.arguments[1].base == "String", "explicit callback context is fully instantiated")
+    let liftedCallback = parseTypeRef(localExpectedArgumentTypeInContext(env,
+        call, 1, "Option<String>"), 0, 0, "")
+    requireNestedContext(liftedCallback.valid and liftedCallback.kind == "function" and
+        liftedCallback.arguments[0].base == "Int" and
+        liftedCallback.arguments[1].base == "String",
+        "nullable surrounding result does not rebind the callback result")
+    requireNestedContext(localExpectedArgumentTypeInContext(env, call, 1,
+        "nominal_option::Option<String>") == "",
+        "callback expected result preserves a user Option's nominal identity")
     call.callee = "apply"
     let partial = parseTypeRef(localExpectedArgumentTypeInContext(env, call, 1, ""), 0, 0, "")
     requireNestedContext(partial.valid and partial.kind == "function" and

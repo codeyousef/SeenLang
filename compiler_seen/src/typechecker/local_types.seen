@@ -1377,6 +1377,50 @@ fun localUnifyCallArgument(env: LocalTypeEnv, parameter: TypeRef,
         genericNames, foundNames, foundValues, depth)
 }
 
+fun localCallResultBindingsComplete(result: TypeRef, names: Array<String>,
+    boundNames: Array<String>, depth: Int) r: Bool {
+    if depth > 128 or not result.valid { return false }
+    if result.kind == "named" and result.arguments.length() == 0 {
+        var i = 0
+        while i < names.length() {
+            if result.base == names[i] {
+                var b = 0
+                while b < boundNames.length() {
+                    if boundNames[b] == names[i] { return true }
+                    b = b + 1
+                }
+                return false
+            }
+            i = i + 1
+        }
+    }
+    var child = 0
+    while child < result.arguments.length() {
+        if not localCallResultBindingsComplete(result.arguments[child], names,
+            boundNames, depth + 1) { return false }
+        child = child + 1
+    }
+    return true
+}
+
+// Receiver/explicit bindings already select this result's instantiation.
+// Returning that nonnullable value into T? constructs Some at the surrounding
+// return boundary; it must not rebind a callee T to the entire Option<T>.
+// Expected identities are already resolved, so a user m::Option keeps its
+// nominal identity. Only the existing intrinsic nullable conversion applies.
+fun localCallResultExpectation(formal: TypeRef, expectedIdentity: String,
+    names: Array<String>, boundNames: Array<String>,
+    boundValues: Array<TypeRef>) r: TypeRef {
+    if localCallResultBindingsComplete(formal, names, boundNames, 0) {
+        let selected = typeRefSubstitute(formal, boundNames, boundValues)
+        if localImplicitNullableConstruction(expectedIdentity,
+            selected.canonicalIdentity()) {
+            return parseTypeRef(localStripNullable(expectedIdentity), 0, 0, "")
+        }
+    }
+    return parseTypeRef(expectedIdentity, 0, 0, "")
+}
+
 // Scalar call arguments can use the language's equivalent primitive
 // spellings without changing a previously selected generic instantiation.
 // This is deliberately not structural type equality: containers and
@@ -2436,10 +2480,12 @@ fun localExpectedArgumentTypeInContext(env: LocalTypeEnv,
         var resultSpelling = registry.callableReturnTypeName(index)
         if registry.hasDecorator(canonical, "async") { resultSpelling = semanticFutureType(resultSpelling) }
         let formal = parseTypeRef(resultSpelling, 0, 0, "")
-        let actual = parseTypeRef(expectedResult, 0, 0, "")
         if formal.valid and formal.isOpen(names) {
-            if not localResolveTypeRef(env, formal, registry.modules[index], canonical, classOwner) or
-                not localUnifyCallArgument(env, formal, actual, names, foundNames, foundValues, 0) { return "" }
+            if not localResolveTypeRef(env, formal, registry.modules[index], canonical, classOwner) { return "" }
+            let actual = localCallResultExpectation(formal, expectedResult,
+                names, foundNames, foundValues)
+            if not localUnifyCallArgument(env, formal, actual, names,
+                foundNames, foundValues, 0) { return "" }
         }
     }
     var i = 0
@@ -2795,7 +2841,8 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
         let formalResult = parseTypeRef(resultSpelling, 0, 0, "")
         if formalResult.valid and formalResult.isOpen(names) and
             localResolveTypeRef(env, formalResult, registry.modules[index], canonical, classOwner) {
-            let actualResult = parseTypeRef(resolver.expectedType, 0, 0, "")
+            let actualResult = localCallResultExpectation(formalResult,
+                resolver.expectedType, names, boundNames, boundValues)
             if not localUnifyCallArgument(env, formalResult, actualResult, names, boundNames, boundValues, 0) {
                 bindingsValid = false
             }
