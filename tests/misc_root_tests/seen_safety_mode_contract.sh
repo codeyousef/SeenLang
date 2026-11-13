@@ -109,13 +109,19 @@ for removed in '--safety=legacy' '--safety=strict' '--safety=warn'; do
         fail "$removed was accepted"
     fi
 done
-# Only the compiler's own stdout is inspected, and only for the exact removed
-# knobs: the capped runner writes a banner naming this scope to stderr.
+# The help text is the compiler's stdout. The capped runner's own
+# memory_guard banner goes to stderr and names this scope
+# ("seen-safety-mode"), so it must not be part of what is checked.
 help_log="$WORK_DIR/help.log"
-run_compiler 0 --help >"$help_log" 2>/dev/null || true
-if grep -Eq -e '--safety' -e 'SEEN_INTERNAL_UNMIGRATED_TESTS' \
-    -e '//! *safety:' "$help_log"; then
-    fail "--help mentions a removed safety knob or the internal switch"
+run_compiler 0 --help >"$help_log" 2>"$WORK_DIR/help.stderr.log" ||
+    fail "--help failed (see $WORK_DIR/help.stderr.log)"
+grep -q '^Usage: seen ' "$help_log" || fail "--help printed no usage text"
+if grep -Eiq 'safety|UNMIGRATED' "$help_log"; then
+    fail "--help mentions a safety knob or the internal switch"
+fi
+if grep -v '^memory_guard\[' "$WORK_DIR/help.stderr.log" |
+    grep -Eiq 'safety|UNMIGRATED'; then
+    fail "--help mentions a safety knob or the internal switch on stderr"
 fi
 
 echo "PASS: safety mode contract"
