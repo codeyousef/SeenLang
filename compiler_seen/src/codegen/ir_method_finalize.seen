@@ -367,6 +367,37 @@ fun tryGenerateSpecializedInstanceMethodCallImpl(output: StringBuilder,
             output, regBox, readName, instanceTypeName, receiverType,
             returnTypeStr, receiverLlvmType, receiverReg, argRegs)
         if movedPayloadReg == "" { return "" }
+        var selectedType: String = extractResultInnerType(receiverType)
+        var selectedIndex = 1
+        var selectedName: String = "ok"
+        if methodName == "intoErr" {
+            selectedType = extractResultErrorType(receiverType)
+            selectedIndex = 2
+            selectedName = "err"
+        }
+        if selectedType != "String" and not isDataTypeState(selectedType) and
+            (isClassTypeState(selectedType) or
+                isClassHandleLikeTypeState(selectedType)) {
+            // Once releaseContainer is migrated its array drops destroy
+            // elements recursively. Only the selected class handle moved;
+            // leave the other storage intact so its elements still drop.
+            // Boxed String/data payloads keep their existing release path,
+            // which frees the box and clears its storage slot itself.
+            let storageSlot = getNextRegFn(regBox)
+            output.append("  " + storageSlot +
+                " = getelementptr inbounds { i1, ptr, ptr }, ptr " +
+                receiverReg + ", i32 0, i32 " + selectedIndex.toString() + "\n")
+            let storage = getNextRegFn(regBox)
+            output.append("  " + storage + " = load ptr, ptr " +
+                storageSlot + "\n")
+            let dataSlot = getNextRegFn(regBox)
+            output.append("  " + dataSlot +
+                " = getelementptr inbounds i8, ptr " + storage + ", i64 24\n")
+            let data = getNextRegFn(regBox)
+            output.append("  " + data + " = load ptr, ptr " + dataSlot + "\n")
+            output.append("  store i64 0, ptr " + data +
+                " ; moved Result payload: " + selectedName + "\n")
+        }
         tryGenerateSpecializedInstanceMethodCallImpl(output, regBox,
             "releaseContainer", instanceTypeName, receiverType, "Void",
             receiverLlvmType, receiverReg, argRegs)

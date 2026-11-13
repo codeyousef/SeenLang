@@ -24,4 +24,15 @@ run_compiler check "$source" > "$TMP_DIR/propagation-check.log" 2>&1
 for profile in fast release undefined address; do
     compile_case "$profile" propagation "$source"
 done
+source="$ROOT_DIR/tests/fixtures/result-payload-detach/main.seen"
+run_compiler check "$source" > "$TMP_DIR/detach-check.log" 2>&1
+for profile in fast release undefined address; do
+    compile_case "$profile" detach "$source"
+    for selected in ok err; do
+        rg -q -F "moved Result payload: $selected" "$TMP_DIR/detach-$profile-ir" || {
+            echo "FAIL: $profile does not detach the selected $selected payload" >&2
+            exit 1
+        }
+    done
+done
 echo 'PASS: deferred return snapshots and propagated owners'
