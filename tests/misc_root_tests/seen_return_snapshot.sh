@@ -98,3 +98,9 @@ run_compiler check "$source" > "$TMP_DIR/linkedlist-strings-check.log" 2>&1
 for profile in fast release undefined address; do
     compile_case "$profile" linkedlist-strings "$source"
 done
+
+source="$ROOT_DIR/tests/fixtures/regional-owner-finalization/main.seen"
+run_compiler check "$source" > "$TMP_DIR/regional-owners-check.log" 2>&1
+for profile in fast release undefined address; do
+    compile_case "$profile" regional-owners "$source"
+done

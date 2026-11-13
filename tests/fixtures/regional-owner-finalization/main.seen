@@ -1,0 +1,50 @@
+extern "C" fun seen_memory_used_bytes() r: Int
+var resourceDrops: Int = 0
+class HeapResource {
+    let text: String
+    fun drop() r: Void { resourceDrops = resourceDrops + 1 }
+}
+fun usedBytes() r: Int {
+    unsafe { return seen_memory_used_bytes() }
+}
+fun ownerRound(seed: Int) r: Void {
+    let before = resourceDrops
+    let text = "outside-resource-" + seed.toString()
+    region {
+        let array = Array<HeapResource>()
+        let vector = Vec<HeapResource>()
+        let hash = HashMap<Int,HeapResource>()
+        let ordered = BTreeMap<Int,HeapResource>()
+        let list = LinkedList<HeapResource>()
+        // These resource objects must be heap allocated. The containers keep
+        // their regional allocation identity even while outside is active.
+        outside {
+            array.push(HeapResource{text: text})
+            vector.push(HeapResource{text: text})
+            hash.insert(1, HeapResource{text: text})
+            ordered.insert(1, HeapResource{text: text})
+            list.pushBack(HeapResource{text: text})
+        }
+        if resourceDrops != before { abort("regional container prematurely dropped an owner") }
+        if array[0].text != text or vector.get(0).text != text or
+            hash.getUnchecked(1).text != text or ordered.getUnchecked(1).text != text {
+            abort("regional container lost its outer heap resource")
+        }
+    }
+    if resourceDrops != before + 5 { abort("regional finalizers must drop every heap resource exactly once") }
+    if text != "outside-resource-" + seed.toString() {
+        abort("regional finalization released the original String owner")
+    }
+}
+fun main() r: Int {
+    ownerRound(0)
+    let baseline = usedBytes()
+    var round = 0
+    while round < 50 {
+        ownerRound(round)
+        if usedBytes() != baseline { abort("regional heap resource finalization leaked") }
+        round = round + 1
+    }
+    println("PASS: regional Array, Vec, HashMap, BTreeMap and LinkedList finalize heap owners")
+    return 0
+}
