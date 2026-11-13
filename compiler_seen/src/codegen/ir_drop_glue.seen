@@ -2173,8 +2173,37 @@ fun dropAppendChainStep(output: StringBuilder, typeName: String,
     let offset = computeStructFieldOffsetFromLayoutImpl(layout, chainField,
         g_dropStructNames, g_dropStructLayouts, g_dropStructSizes)
     output.append("  %chain.slot = getelementptr i8, ptr %p, i64 " + offset.toString() + "\n")
-    output.append("  %chain.owner = load i64, ptr %chain.slot\n  store i64 0, ptr %chain.slot\n")
     let chainType = dropCanonicalType(fieldTypes[chainField])
+    let selectedPath = chainField.toString()
+    let selectedFlag = dropDestructorFlagIndex(framePaths, selectedPath)
+    if usesFrame and selectedFlag >= 0 {
+        output.append("  %chain.live = load i1, ptr %drop.flag." + selectedFlag.toString() + "\n")
+        output.append("  br i1 %chain.live, label %chain.inspect, label %suspended\nchain.inspect:\n")
+        var descendants = 0
+        var allLive = "true"
+        var flag = 0
+        while flag < framePaths.length() {
+            if framePaths[flag].startsWith(selectedPath + "/") {
+                let row = flag.toString()
+                output.append("  %chain.child.live." + row + " = load i1, ptr %drop.flag." + row + "\n")
+                output.append("  %chain.children.live." + row + " = and i1 " + allLive + ", %chain.child.live." + row + "\n")
+                allLive = "%chain.children.live." + row
+                descendants = descendants + 1
+            }
+            flag = flag + 1
+        }
+        if descendants > 0 {
+            if not dropScopedClassOwnerType(chainType) {
+                abort("error[E_VALUE_LAYOUT]: recursive field has an invalid finite child schema")
+            }
+            output.append("  br i1 " + allLive + ", label %chain.read, label %chain.partial\nchain.partial:\n")
+            dropAppendFrameInlineCleanup(output, chainType, selectedPath,
+                "%chain.slot", framePaths, pending, 0)
+            output.append("  br label %suspended\nchain.read:\n")
+        }
+        output.append("  store i1 false, ptr %drop.flag." + selectedFlag.toString() + "\n")
+    }
+    output.append("  %chain.owner = load i64, ptr %chain.slot\n  store i64 0, ptr %chain.slot\n")
     let option = dropTypeKind(chainType) == 4
     var successor = "%chain.owner"
     if option {

@@ -11,6 +11,13 @@ class OrderedBase {
 }
 class OrderedLeaf extends OrderedBase { var suffix: OrderMark }
 class PlainChain { var prefix: OrderMark; var next: PlainChain?; var suffix: OrderMark }
+class ClearingBase {
+    var prefix: OrderMark
+    var next: ClearingBase?
+    var body: Int
+    fun drop() { this.next.free(); record(this.body) }
+}
+class ClearingLeaf extends ClearingBase { var suffix: OrderMark }
 fun bytes() r: Int { unsafe { return seen_memory_used_bytes() } }
 fun round() {
     sequence = 0
@@ -27,6 +34,13 @@ fun round() {
         suffix: OrderMark{number: 4}}
     head.free()
     if sequence != 1234 { abort("ordinary self-chain violated declaration order") }
+    sequence = 0
+    let freedChild = ClearingLeaf{prefix: OrderMark{number: 2}, next: null,
+        body: 1, suffix: OrderMark{number: 3}} as ClearingBase
+    let clearing = ClearingLeaf{prefix: OrderMark{number: 5}, next: Some(freedChild),
+        body: 4, suffix: OrderMark{number: 6}} as ClearingBase
+    clearing.free()
+    if sequence != 123456 { abort("inherited body freed its selected successor twice") }
 }
 fun main() r: Int {
     round()
