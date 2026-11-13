@@ -18,7 +18,7 @@ import codegen.ir_expr_type_driver.{codegenOwnershipIntrinsicKind}
 import codegen.ir_codegen_feature_state.{getFeaturePanicOnOverflowImpl, getFeatureAsyncFuncNamesImpl, getFeatureAsyncFuncRetTypesImpl, getFeatureAsyncFuncCountImpl, getFeatureCurrentClassParentNameImpl, getFeatureComptimeParamFuncNamesImpl, getFeatureComptimeParamCountImpl, getFeatureInsideUnsafeImpl, getFeatureBoundsCheckEnabledImpl, getFeatureBoundsCheckLabelCountImpl, setFeatureBoundsCheckLabelCountImpl, getFeatureEnumVariantNamesImpl, getFeatureEnumVariantTagsImpl, getFeatureEnumVariantFieldTypesImpl, getFeatureEnumVariantFieldCountsImpl, getFeatureEnumVariantParentImpl, getFeatureEnumVariantCountImpl, getFeatureRegBoxImpl, getFeatureBlockBoxImpl}
 import codegen.ir_codegen_global_state.{getCurrentFunctionReturnTypeWithGlobalStateImpl, getGlobalStructNamesImpl}
 import codegen.ir_codegen_metrics_state.{g_branchesEliminated, g_constantsFolded, g_stringsDeduped, g_inductionVarName}
-import codegen.ir_codegen_state.{getSharedCodegenState}
+import codegen.ir_codegen_state.{getSharedCodegenState, takeOwningExpressionRequest}
 import codegen.ir_conditional_expr_driver.{generateIfExpressionState, generateElvisState, generateSafeNavigationState}
 import codegen.ir_enum_ctor_gen.{generateEnumConstructorState}
 import codegen.ir_index_access_driver.{generateIndexAccessState}
@@ -128,13 +128,15 @@ fun generateExpressionWithGlobalState(ctx: CodegenLoweringContext,
     varNames: Array<String>, varRegs: Array<String>,
     varTypes: Array<String>, stringConstants: Array<String>) r: String {
 
+    let owningResult = takeOwningExpressionRequest()
     let state = loadExpressionDriverStateFromGlobals()
     let result = generateExpressionState(ctx, output, expr, varNames,
-        varRegs, varTypes, stringConstants, state)
+        varRegs, varTypes, stringConstants, state, owningResult)
     storeExpressionDriverStateToGlobals(state)
     // A fresh String result is released when its statement ends (E6).
     dropStringNoteProducedState(ctx, output, expr, result, varNames)
-    dropValueNoteProducedState(ctx, output, expr, result, varNames, varTypes)
+    let owningBranch = owningResult and (expr.kind == "IfExpression" or expr.kind == "WhenExpression")
+    dropValueNoteProducedState(ctx, output, expr, result, varNames, varTypes, owningBranch)
     return result
 }
 
@@ -216,7 +218,7 @@ fun generateConditionalExpressionState(ctx: CodegenLoweringContext,
     output: StringBuilder, expr: ParserExpressionNode,
     varNames: Array<String>, varRegs: Array<String>,
     varTypes: Array<String>, stringConstants: Array<String>,
-    state: ExpressionDriverState) r: String {
+    state: ExpressionDriverState, owningResult: Bool = false) r: String {
 
     if expr.kind == "Elvis" or expr.kind == "NullCoalesce" {
         return generateElvisState(ctx, output, expr)
@@ -231,10 +233,10 @@ fun generateConditionalExpressionState(ctx: CodegenLoweringContext,
         return generateWhenExpressionState(ctx, output, expr, varNames,
             varRegs, stringConstants, state.enumVariantNames,
             state.enumVariantTags, state.enumVariantFieldTypes,
-            state.enumVariantCount)
+            state.enumVariantCount, owningResult)
     }
     if expr.kind == "IfExpression" {
-        return generateIfExpressionState(ctx, output, expr)
+        return generateIfExpressionState(ctx, output, expr, owningResult)
     }
     return ""
 }
@@ -544,7 +546,7 @@ fun generateExpressionState(ctx: CodegenLoweringContext,
     output: StringBuilder, expr: ParserExpressionNode,
     varNames: Array<String>, varRegs: Array<String>,
     varTypes: Array<String>, stringConstants: Array<String>,
-    state: ExpressionDriverState) r: String {
+    state: ExpressionDriverState, owningResult: Bool = false) r: String {
 
     if expr.kind == "Literal" {
         return generateLiteralExpressionState(ctx, expr, state)
@@ -637,7 +639,7 @@ fun generateExpressionState(ctx: CodegenLoweringContext,
         return constructionReg
     }
     let conditionalReg = generateConditionalExpressionState(ctx, output,
-        expr, varNames, varRegs, varTypes, stringConstants, state)
+        expr, varNames, varRegs, varTypes, stringConstants, state, owningResult)
     if conditionalReg != "" {
         return conditionalReg
     }

@@ -3,7 +3,7 @@
 import parser.real_parser.{ProgramNode, FunctionNode, ClassNode, BlockNode, StatementNode, ParserExpressionNode}
 import str.string.{StringBuilder}
 import codegen.ir_lowering_context.{CodegenLoweringContext}
-import codegen.ir_codegen_state.{FunctionLoweringOptions, getSharedCodegenState}
+import codegen.ir_codegen_state.{FunctionLoweringOptions, getSharedCodegenState, setOwningExpressionRequest}
 import codegen.ir_codegen_feature_state.{setFeatureCurrentClassParentNameImpl}
 import codegen.ir_function_snapshots.{NestedScratchStateSnapshot}
 import codegen.ir_function_scratch_bridge.{beginNestedScratchWithLoweringContext, restoreNestedScratchWithLoweringContext, resetLocalCodegenWithLoweringContext, clearActiveBindingsWithLoweringContext}
@@ -112,6 +112,15 @@ fun lowerExpression(ctxHandle: CodegenLoweringContext,
         }
     }
     return LLVMIRGenerator_generateExpression(ctxHandle, expr)
+}
+
+fun lowerOwningExpression(ctxHandle: CodegenLoweringContext,
+    expr: ParserExpressionNode) r: String {
+    // Ownership belongs to this result, never its condition or call children.
+    let saved = setOwningExpressionRequest(true)
+    let result = lowerExpression(ctxHandle, expr)
+    setOwningExpressionRequest(saved)
+    return result
 }
 
 fun lowerExpressionInto(ctxHandle: CodegenLoweringContext,

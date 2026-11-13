@@ -19,7 +19,87 @@ fun returnArm(serial: Int) r: BranchOwner {
     }
     return value
 }
+var branchConditionCalls: Int = 0
+var branchResourceDrops: Int = 0
+class BranchResource {
+    let serial: Int
+    fun drop() r: Void { branchResourceDrops = branchResourceDrops + 1 }
+}
+class BranchBox { var resource: BranchResource }
+fun branchCondition(serial: Int) r: Bool {
+    branchConditionCalls = branchConditionCalls + 1
+    return serial % 2 == 0
+}
+fun owningIfReturn(serial: Int) r: BranchOwner {
+    let left = branchOwner(serial)
+    let right = branchOwner(serial + 1)
+    return if branchCondition(serial) { left } else { right }
+}
+fun owningWhenReturn(serial: Int) r: BranchOwner {
+    let left = branchOwner(serial)
+    let right = branchOwner(serial + 1)
+    return when serial % 2 { 0 -> left else -> right }
+}
+fun consumeBranchOwner(value: BranchOwner) r: Int {
+    let serial = value.serial
+    value.items.free()
+    return serial
+}
+fun consumeBranchResource(value: BranchResource) r: Int {
+    let serial = value.serial
+    value.free()
+    return serial
+}
+fun consumingLvalueBranches(serial: Int) r: Void {
+    let expected = if serial % 2 == 0 { serial } else { serial + 1 }
+    let beforeConditions = branchConditionCalls
+    let returnedIf = owningIfReturn(serial)
+    let returnedWhen = owningWhenReturn(serial)
+    if returnedIf.serial != expected or returnedIf.items[0] != expected + 40 or
+        returnedWhen.serial != expected or returnedWhen.items[0] != expected + 40 {
+        abort("owning lvalue branch return lost the selected payload")
+    }
+    if branchConditionCalls != beforeConditions + 1 { abort("owning branch condition evaluated more than once") }
+    let left = branchOwner(serial)
+    let right = branchOwner(serial + 1)
+    let consumed = consumeBranchOwner(if branchCondition(serial) { left } else { right })
+    if consumed != expected { abort("owning argument did not consume the selected inline branch") }
+    let a = branchOwner(serial)
+    let b = branchOwner(serial + 1)
+    var selected = when serial % 2 { 0 -> a else -> b }
+    if selected.serial != expected or selected.items[0] != expected + 40 {
+        abort("var branch binding failed to own the selected value")
+    }
+    let borrowedLeft = branchOwner(serial)
+    let borrowedRight = branchOwner(serial + 1)
+    let projection = if branchCondition(serial) { borrowedLeft } else { borrowedRight }
+    if projection.serial != expected or borrowedLeft.serial != serial or borrowedRight.serial != serial + 1 {
+        abort("ordinary let branch projection must preserve both source owners")
+    }
+    let beforeDrops = branchResourceDrops
+    if true {
+        let x = BranchResource{serial: serial}
+        let y = BranchResource{serial: serial + 1}
+        if consumeBranchResource(when serial % 2 { 0 -> x else -> y }) != expected {
+            abort("owning handle argument did not detach its selected source")
+        }
+        let first = BranchResource{serial: serial}
+        let second = BranchResource{serial: serial + 1}
+        let resources = Array<BranchResource>()
+        resources.push(if branchCondition(serial) { first } else { second })
+        let old = BranchResource{serial: -1}
+        let box = BranchBox{resource: old}
+        let next = BranchResource{serial: serial}
+        let alternate = BranchResource{serial: serial + 1}
+        box.resource = when serial % 2 { 0 -> next else -> alternate }
+        if resources[0].serial != expected or box.resource.serial != expected {
+            abort("owning Array and field stores lost selected handle payloads")
+        }
+    }
+    if branchResourceDrops != beforeDrops + 7 { abort("conditional sinks must destroy all selected and unselected handles once") }
+}
 fun exerciseBranches(serial: Int) r: Void {
+    consumingLvalueBranches(serial)
     let expected = serial % 2 == 0
     let condition = when serial % 2 { 0 -> true else -> false }
     let scalar = when serial % 2 { 0 -> 1.25 else -> 2.5 }

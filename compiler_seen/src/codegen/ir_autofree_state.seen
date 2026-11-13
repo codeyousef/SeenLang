@@ -1035,8 +1035,10 @@ fun dropNoteLetBindingState(ctx: CodegenLoweringContext,
         }
         return
     }
-    let shape = dropInitializerShapeState(ctx, stmt.initializer, varNames,
+    var shape = dropInitializerShapeState(ctx, stmt.initializer, varNames,
         varTypes)
+    if stmt.declaredWithVar and (stmt.initializer.kind == "IfExpression" or
+        stmt.initializer.kind == "WhenExpression") { shape = 1 }
     let kind = dropKindOfTypeState(varType)
     var owns = false
     if kind != 0 and llvmType == dropSlotLlvmType(kind, varType) and
@@ -1198,7 +1200,8 @@ fun dropValueReplacesOwnerState(ctx: CodegenLoweringContext,
     valueExpr: ParserExpressionNode, varNames: Array<String>,
     varTypes: Array<String>) r: Bool {
 
-    if valueExpr.kind == "Literal" { return true }
+    if valueExpr.kind == "Literal" or valueExpr.kind == "IfExpression" or
+        valueExpr.kind == "WhenExpression" { return true }
     if dropExprIsOwnerFieldPathState(valueExpr, varNames) { return true }
     return dropInitializerShapeState(ctx, valueExpr, varNames, varTypes) != 0
 }
@@ -2060,7 +2063,7 @@ fun dropStringNoteProducedState(ctx: CodegenLoweringContext,
 
 fun dropInlineOwnerNoteProducedState(ctx: CodegenLoweringContext,
     output: StringBuilder, expr: ParserExpressionNode, valueReg: String,
-    varNames: Array<String>, varTypes: Array<String>) r: Void {
+    varNames: Array<String>, varTypes: Array<String>, owningResult: Bool = false) r: Void {
     if not dropGlueActive() or not valueReg.startsWith("%") { return }
     if expr.kind != "Call" and expr.kind != "MethodCall" and
         expr.kind != "StructLiteral" and expr.kind != "TryPropagate" and
@@ -2069,7 +2072,7 @@ fun dropInlineOwnerNoteProducedState(ctx: CodegenLoweringContext,
     let typeName = inferLoweredExpressionType(ctx, expr)
     if not dropOwnsInlineDataState(typeName) { return }
     let shape = dropInitializerShapeState(ctx, expr, varNames, varTypes)
-    if shape != 1 and expr.kind != "Await" { return }
+    if shape != 1 and expr.kind != "Await" and not owningResult { return }
     if not dropRegisterInlineOwnerTempState(output, typeName, valueReg,
         expr.kind == "StructLiteral") {
         abort("error[E_VALUE_REFERENCE_TRACKING]: cannot track fresh inline owner members")
@@ -2081,9 +2084,9 @@ fun dropInlineOwnerNoteProducedState(ctx: CodegenLoweringContext,
 // native collection ownership table rather than treating every call as fresh.
 fun dropValueNoteProducedState(ctx: CodegenLoweringContext,
     output: StringBuilder, expr: ParserExpressionNode, valueReg: String,
-    varNames: Array<String>, varTypes: Array<String>) r: Void {
+    varNames: Array<String>, varTypes: Array<String>, owningResult: Bool = false) r: Void {
 
-    dropInlineOwnerNoteProducedState(ctx, output, expr, valueReg, varNames, varTypes)
+    dropInlineOwnerNoteProducedState(ctx, output, expr, valueReg, varNames, varTypes, owningResult)
     if not dropValueLayoutsActive() { return }
     if not dropStringSlotsReady() or not valueReg.startsWith("%") { return }
     if expr.kind != "StructLiteral" and expr.kind != "Call" and
@@ -2095,7 +2098,9 @@ fun dropValueNoteProducedState(ctx: CodegenLoweringContext,
     let isClass = isImmutableValueClassState(typeName)
     if not isInline and not isClass { return }
     if not isImmutableValueTypeState(typeName) { return }
-    if dropInitializerShapeState(ctx, expr, varNames, varTypes) != 1 { return }
+    let valueBranch = expr.kind == "IfExpression" or expr.kind == "WhenExpression"
+    if dropInitializerShapeState(ctx, expr, varNames, varTypes) != 1 and
+        not owningResult and not valueBranch { return }
     dropEnsureValueLifetimeState(typeName)
     var registered = false
     if isInline {

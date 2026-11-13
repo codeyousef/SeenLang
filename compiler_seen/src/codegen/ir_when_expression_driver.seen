@@ -8,7 +8,7 @@ import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBo
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getBlockTerminatedWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl}
 import codegen.ir_codegen_metrics_state.{cseClear}
 import codegen.ir_codegen_type_state.{mapTypeState}
-import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
+import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, lowerOwningExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_optimization.{getNextBlockFn}
 import codegen.ir_when_arm_gen.{emitWhenArmGuardImpl, emitWhenPatternBindingsState, prepareBranchResultValueState}
 import codegen.ir_when_expr_plan.{planWhenSubjectImpl, shouldEmitWhenArmGuardImpl, planWhenArmResultImpl, shouldStoreWhenArmResultImpl, shouldBranchWhenArmToEndImpl}
@@ -77,7 +77,9 @@ fun emitWhenArmResultState(ctx: CodegenLoweringContext,
     if not resultPlan.shouldGenerateValueExpression {
         return ""
     }
-    let armResultReg = lowerExpression(ctx, armResult)
+    var armResultReg: String = ""
+    if owning { armResultReg = lowerOwningExpression(ctx, armResult) }
+    else { armResultReg = lowerExpression(ctx, armResult) }
     if shouldStoreWhenArmResultImpl(getBlockTerminatedWithGlobalStateImpl()) {
         let armResultType = inferLoweredExpressionType(ctx, armResult)
         let prepared = prepareBranchResultValueState(ctx, output, armResult,
@@ -94,7 +96,7 @@ fun generateWhenExpressionState(ctx: CodegenLoweringContext,
     varNames: Array<String>, varRegs: Array<String>,
     stringConstants: Array<String>, enumVariantNames: String,
     enumVariantTags: String, enumVariantFieldTypes: String,
-    enumVariantCount: Int) r: String {
+    enumVariantCount: Int, owningResult: Bool = false) r: String {
 
     let subjectPlan = planWhenSubjectImpl(expr.operands.length())
     var subjectReg = subjectPlan.defaultSubjectReg
@@ -109,7 +111,7 @@ fun generateWhenExpressionState(ctx: CodegenLoweringContext,
     let resultType = inferLoweredExpressionType(ctx, expr)
     var resultLlvm = mapTypeState(resultType)
     if resultLlvm == "void" { resultLlvm = "i64" }
-    let owning = resultType == "String" or dropUsesMemberwiseCopyState(resultType) or
+    let owning = owningResult or resultType == "String" or dropUsesMemberwiseCopyState(resultType) or
         dropInitializerShapeState(ctx, expr, varNames, getSharedCodegenState().varTypes) > 0
     var incoming: String = ""
 

@@ -6,7 +6,7 @@ import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl}
 import codegen.ir_codegen_type_state.{mapTypeState}
-import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
+import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, lowerOwningExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_member_access_driver.{generateMemberAccessState, generateExpressionReceiverMemberAccessState}
 import codegen.ir_field_lookup_state.{getFieldTypeState}
 import codegen.ir_codegen_global_state.{narrowPayloadTypeImpl}
@@ -37,7 +37,9 @@ fun emitIfExpressionBranchValueState(ctx: CodegenLoweringContext,
     output: StringBuilder, branchExpr: ParserExpressionNode,
     branchLabelPrefix: String, mergeLabel: String, owning: Bool) r: String {
 
-    let rawBranch = lowerExpression(ctx, branchExpr)
+    var rawBranch: String = ""
+    if owning { rawBranch = lowerOwningExpression(ctx, branchExpr) }
+    else { rawBranch = lowerExpression(ctx, branchExpr) }
     let branchReg = prepareBranchResultValueState(ctx, output, branchExpr,
         rawBranch, inferLoweredExpressionType(ctx, branchExpr), owning,
         getSharedCodegenState().varNames)
@@ -55,7 +57,8 @@ fun emitPhiMergeValueState(output: StringBuilder, llvmType: String,
 }
 
 fun generateIfExpressionState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode) r: String {
+    output: StringBuilder, expr: ParserExpressionNode,
+    owningResult: Bool = false) r: String {
 
     let condExpr = expr.operands[0]
     let thenExpr = expr.operands[1]
@@ -77,7 +80,7 @@ fun generateIfExpressionState(ctx: CodegenLoweringContext,
         ", label %" + elseLabel + "\n")
 
     let resultType = inferLoweredExpressionType(ctx, thenExpr)
-    let owning = resultType == "String" or dropUsesMemberwiseCopyState(resultType) or
+    let owning = owningResult or resultType == "String" or dropUsesMemberwiseCopyState(resultType) or
         dropInitializerShapeState(ctx, expr, getSharedCodegenState().varNames,
             getSharedCodegenState().varTypes) > 0
     output.append(thenLabel + ":\n")
