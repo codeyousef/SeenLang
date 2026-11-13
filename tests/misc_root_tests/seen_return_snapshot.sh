@@ -48,6 +48,11 @@ for profile in fast release undefined address; do
         }
     done
 done
+source="$ROOT_DIR/tests/fixtures/array-relocation-layout/main.seen"
+run_compiler check "$source" > "$TMP_DIR/relocation-layout-check.log" 2>&1
+for profile in fast release undefined address; do
+    compile_case "$profile" relocation-layout "$source"
+done
 source="$ROOT_DIR/tests/fixtures/array-pop-layout/main.seen"
 run_compiler check "$source" > "$TMP_DIR/pop-layout-check.log" 2>&1
 for profile in fast release undefined address; do

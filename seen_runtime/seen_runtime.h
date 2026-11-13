@@ -395,6 +395,8 @@ void seen_arr_clear(SeenArray* arr);
 
 // Relocation primitives: insert/remove shift elements by memmove; truncate
 // forgets the tail; drop_range drops a tail in automatic-drop programs.
+void seen_arr_insert_from(SeenArray* arr, int64_t idx, const void* value, int64_t size);
+void seen_arr_remove_into(SeenArray* arr, int64_t idx, void* out, int64_t size);
 void seen_arr_insert_i64(SeenArray* arr, int64_t idx, int64_t val);
 void seen_arr_insert_f64(SeenArray* arr, int64_t idx, double val);
 void seen_arr_insert_str(SeenArray* arr, int64_t idx, SeenString s);

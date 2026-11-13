@@ -6,7 +6,7 @@ import parser.real_parser.{ParserExpressionNode}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl}
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructSizesImpl}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
-import codegen.ir_method_array_mutator_emit.{resolveArrayFreeReceiverTypeStateImpl, shouldResolveArrayFreeMutatorPointerStateImpl, emitPreparedArrayFreeMutatorMethodStateImpl, emitPreparedArrayPushMutatorMethodStateImpl, emitPreparedArrayPopMutatorMethodStateImpl, emitPreparedArraySwapMutatorMethodStateImpl, tryResolveArrayMutatorPointerFromLiteralState}
+import codegen.ir_method_array_mutator_emit.{resolveArrayFreeReceiverTypeStateImpl, shouldResolveArrayFreeMutatorPointerStateImpl, emitPreparedArrayFreeMutatorMethodStateImpl, emitPreparedArrayPushMutatorMethodStateImpl, emitPreparedArrayPopMutatorMethodStateImpl, emitPreparedArraySwapMutatorMethodStateImpl, emitPreparedArrayRelocationMutatorMethodStateImpl, tryResolveArrayMutatorPointerFromLiteralState}
 import codegen.ir_method_call_plan.{planArrayMutatorMethodImpl}
 import codegen.ir_method_receiver_predicates.{isArrayReceiverTypeImpl}
 
@@ -131,6 +131,22 @@ fun tryGenerateArrayMutatorMethodCallWithContextState(
         if swapResult != "" {
             return swapResult
         }
+    }
+
+    if mutatorPlan.action == 5 or mutatorPlan.action == 6 {
+        let index = lowerExpression(ctx, expr.arguments[0])
+        var value: String = ""
+        var valueType: String = ""
+        if mutatorPlan.action == 6 {
+            value = lowerExpression(ctx, expr.arguments[1])
+            valueType = inferLoweredExpressionType(ctx, expr.arguments[1])
+        }
+        let arrayPtr = tryResolveArrayMutatorPointerFromLiteralState(output,
+            getFeatureRegBoxImpl(), varNames, varRegs, varTypes,
+            expr.literalValue)
+        return emitPreparedArrayRelocationMutatorMethodStateImpl(output,
+            getFeatureRegBoxImpl(), arrayPtr, receiverReg, receiverType,
+            methodName, index, value, valueType)
     }
 
     return ""

@@ -4262,6 +4262,35 @@ static void seen_arr_close_gap(SeenArray* arr, int64_t idx) {
     arr->len--;
 }
 
+/* Typed relocation never interprets an inline value as a pointer or a word.
+ * The compiler spills the value before insert, so opening a gap cannot
+ * invalidate the source. Removal transfers the selected owner before moving
+ * the tail; stale bytes outside len do not own a second copy. */
+void seen_arr_insert_from(SeenArray* arr, int64_t idx, const void* value,
+                          int64_t size) {
+    if (!arr || !value || size <= 0 || arr->element_size != size ||
+        arr->len < 0 || arr->cap < arr->len) {
+        fprintf(stderr, "seen_arr_insert_from: invalid element layout\n");
+        abort();
+    }
+    char* slot = seen_arr_open_gap(arr, idx, "Array.insert");
+    memcpy(slot, value, (size_t)size);
+}
+
+void seen_arr_remove_into(SeenArray* arr, int64_t idx, void* out,
+                          int64_t size) {
+    if (!arr || idx < 0 || idx >= arr->len) {
+        seen_bounds_fail(idx, arr ? arr->len : 0, "Array.remove", 0);
+    }
+    if (!out || !arr->data || size <= 0 || arr->element_size != size ||
+        arr->len < 0 || arr->cap < arr->len) {
+        fprintf(stderr, "seen_arr_remove_into: invalid element layout\n");
+        abort();
+    }
+    memcpy(out, (char*)arr->data + (size_t)idx * (size_t)size, (size_t)size);
+    seen_arr_close_gap(arr, idx);
+}
+
 int64_t seen_arr_remove_at_i64(SeenArray* arr, int64_t idx) {
     if (!arr || idx < 0 || idx >= arr->len) {
         seen_bounds_fail(idx, arr ? arr->len : 0, "Array.remove", 0);

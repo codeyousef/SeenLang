@@ -41,3 +41,41 @@ fun emitArrayTypedPopImpl(output: StringBuilder, regBox: Array<Int>,
     output.append("  call void @llvm.stackrestore(ptr " + stack + ")\n")
     return value
 }
+
+// Relocation uses caller storage with the actual element layout. Ownership is
+// moved without running element drops on either the removed slot or the tail.
+fun emitArrayTypedRemoveImpl(output: StringBuilder, regBox: Array<Int>,
+    array: String, index: String, llvmType: String) r: String {
+    let stack = getNextRegFn(regBox)
+    let slot = getNextRegFn(regBox)
+    let sizePointer = getNextRegFn(regBox)
+    let size = getNextRegFn(regBox)
+    let value = getNextRegFn(regBox)
+    output.append("  " + stack + " = call ptr @llvm.stacksave()\n")
+    output.append("  " + slot + " = alloca " + llvmType + "\n")
+    output.append("  " + sizePointer + " = getelementptr " + llvmType +
+        ", ptr null, i64 1\n")
+    output.append("  " + size + " = ptrtoint ptr " + sizePointer + " to i64\n")
+    output.append("  call void @seen_arr_remove_into(ptr " + array +
+        ", i64 " + index + ", ptr " + slot + ", i64 " + size + ")\n")
+    output.append("  " + value + " = load " + llvmType + ", ptr " + slot + "\n")
+    output.append("  call void @llvm.stackrestore(ptr " + stack + ")\n")
+    return value
+}
+
+fun emitArrayTypedInsertImpl(output: StringBuilder, regBox: Array<Int>,
+    array: String, index: String, llvmType: String, value: String) r: Void {
+    let stack = getNextRegFn(regBox)
+    let slot = getNextRegFn(regBox)
+    let sizePointer = getNextRegFn(regBox)
+    let size = getNextRegFn(regBox)
+    output.append("  " + stack + " = call ptr @llvm.stacksave()\n")
+    output.append("  " + slot + " = alloca " + llvmType + "\n")
+    output.append("  store " + llvmType + " " + value + ", ptr " + slot + "\n")
+    output.append("  " + sizePointer + " = getelementptr " + llvmType +
+        ", ptr null, i64 1\n")
+    output.append("  " + size + " = ptrtoint ptr " + sizePointer + " to i64\n")
+    output.append("  call void @seen_arr_insert_from(ptr " + array +
+        ", i64 " + index + ", ptr " + slot + ", i64 " + size + ")\n")
+    output.append("  call void @llvm.stackrestore(ptr " + stack + ")\n")
+}
