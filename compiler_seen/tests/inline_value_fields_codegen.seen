@@ -1,4 +1,5 @@
 import str.string.{StringBuilder}
+import codegen.ir_value_coercion.{emitTypedInlineStorageAllocImpl, emitTypedInlineStorageFreeImpl, emitTypedArrayAllocationImpl}
 import codegen.ir_class_constructor_gen.{emitImmutableValueAllocationImpl}
 import typechecker.safety_mode.{setDropModeEnabled}
 import codegen.ir_drop_glue.{dropBindRegistry, dropBindValueLayouts,
@@ -15,6 +16,25 @@ fun expectValueFields(condition: Bool, message: String) r: Void {
 
 fun main() r: Int {
     setDropModeEnabled(true)
+    let alignedOutput = StringBuilder.new()
+    let alignedRegisters = [0]
+    let alignedStorage = emitTypedInlineStorageAllocImpl(alignedOutput,
+        alignedRegisters, "{ <16 x i32>, i64 }", 128)
+    emitTypedInlineStorageFreeImpl(alignedOutput, alignedRegisters,
+        "{ <16 x i32>, i64 }", alignedStorage, 128)
+    let alignedArray = emitTypedArrayAllocationImpl(alignedOutput,
+        alignedRegisters, "{ <16 x i32>, i64 }")
+    let alignedCode = alignedOutput.toString()
+    expectValueFields(alignedCode.contains("getelementptr { i8, { <16 x i32>, i64 } }, ptr null"),
+        "nested wide vector storage must derive its alignment from LLVM")
+    expectValueFields(alignedCode.contains("@seen_inline_storage_alloc") and
+        alignedCode.contains("@seen_inline_storage_free"),
+        "literal and Option headers must pair the same typed allocation ABI")
+    expectValueFields(alignedCode.contains("@seen_arr_new_typed_ptr") and alignedArray != "",
+        "typed Array construction must retain the actual LLVM layout contract")
+    expectValueFields(not alignedCode.contains("@seen_pool_alloc") and
+        not alignedCode.contains("@seen_checked_aligned_alloc(i64 32"),
+        "wide inline type storage must never hardcode the old pool or Array alignment")
     let names = Array<String>()
     names.push("Leaf")
     names.push("Nested")

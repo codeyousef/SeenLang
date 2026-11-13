@@ -4516,6 +4516,15 @@ void seen_arr_reserve_typed(SeenArray* arr, int64_t additional,
     if (arr->len > INT64_MAX - additional) seen_oom_abort("typed Array.reserve", additional);
     seen_arr_grow_typed(arr, arr->len + additional, alignment, 0);
 }
+SeenArray* seen_arr_new_typed_zero(int64_t size, int64_t alignment, int64_t count) {
+    if (count < 0 || size <= 0 || count > INT64_MAX / size)
+        seen_oom_abort("typed Array.withLength", count);
+    SeenArray* arr = seen_arr_new_typed_ptr(size, alignment);
+    seen_arr_reserve_typed(arr, count, alignment);
+    if (count) memset(arr->data, 0, (size_t)(count * size));
+    arr->len = count;
+    return arr;
+}
 void seen_arr_insert_typed(SeenArray* arr, int64_t index, const void* value,
     int64_t size, int64_t alignment) {
     if (!arr || !value || size != arr->element_size) abort();

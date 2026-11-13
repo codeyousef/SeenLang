@@ -5,6 +5,7 @@ import codegen.ir_optimization.{getNextRegFn}
 import codegen.type_registry_core.{findStructReg, isDataTypeReg, getDataTypeSizeReg, getTypeSizeReg}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl, computeStructSizeFromLayoutImpl}
 import codegen.ir_drop_glue.{dropActiveImmutableValueClass, dropValueFieldsSymbol}
+import codegen.ir_value_coercion.{emitTypedArrayAllocationImpl}
 import codegen.ir_link_gen.{isLinkableClassName, emitLinkableAllocation}
 
 fun resolveClassConstructorStructSizeImpl(structIdx: Int,
@@ -111,11 +112,11 @@ fun emitClassArrayFieldInitializersImpl(output: StringBuilder,
     regBox: Array<Int>, ptrReg: String, structIdx: Int,
     structNames: Array<String>, structSizes: Array<Int>,
     structLayouts: Array<String>, structFieldNames: Array<String>,
-    structFieldTypes: Array<String>) r: Void {
+    structFieldTypes: Array<String>, inlineDataTypes: String) r: Void {
 
     emitClassArrayFieldInitializersFromImpl(output, regBox, ptrReg, structIdx,
         structNames, structSizes, structLayouts, structFieldNames,
-        structFieldTypes, 0)
+        structFieldTypes, 0, inlineDataTypes)
 }
 
 // Give every array field from index firstField on a fresh empty array. A
@@ -126,7 +127,7 @@ fun emitClassArrayFieldInitializersFromImpl(output: StringBuilder,
     regBox: Array<Int>, ptrReg: String, structIdx: Int,
     structNames: Array<String>, structSizes: Array<Int>,
     structLayouts: Array<String>, structFieldNames: Array<String>,
-    structFieldTypes: Array<String>, firstField: Int) r: Void {
+    structFieldTypes: Array<String>, firstField: Int, inlineDataTypes: String) r: Void {
 
     if structIdx < 0 {
         return
@@ -185,12 +186,9 @@ fun emitClassArrayFieldInitializersFromImpl(output: StringBuilder,
             }
             if elemType != "String" {
                 var usedSizeInit = 0
-                if isDataTypeReg(elemType) {
-                    let elemSize = getDataTypeSizeReg(elemType, structNames,
-                        structSizes)
-                    output.append("  " + arrInitReg +
-                        " = call ptr @seen_arr_new_with_size_ptr(i64 " +
-                        elemSize.toString() + ")\n")
+                if inlineDataTypes.contains("|" + elemType + "|") {
+                    let typedArray = emitTypedArrayAllocationImpl(output, regBox, "%" + elemType)
+                    output.append("  " + arrInitReg + " = getelementptr i8, ptr " + typedArray + ", i64 0\n")
                     usedSizeInit = 1
                 }
                 if usedSizeInit == 0 {
@@ -222,7 +220,7 @@ to store the constructor's live `this` pointer.
 fun emitConstructorAllocationImpl(output: StringBuilder, regBox: Array<Int>, className: String,
     structNames: Array<String>, structSizes: Array<Int>,
     structLayouts: Array<String>, structFieldNames: Array<String>,
-    structFieldTypes: Array<String>) r: String {
+    structFieldTypes: Array<String>, inlineDataTypes: String) r: String {
 
     let cStructIdx = findStructReg(className, structNames)
     let cAllocReg = emitClassHeapAllocationImpl(output, regBox, cStructIdx,
@@ -234,7 +232,7 @@ fun emitConstructorAllocationImpl(output: StringBuilder, regBox: Array<Int>, cla
 
     emitClassArrayFieldInitializersImpl(output, regBox, cAllocReg, cStructIdx,
         structNames, structSizes, structLayouts, structFieldNames,
-        structFieldTypes)
+        structFieldTypes, inlineDataTypes)
 
     return cThisReg
 }

@@ -6,6 +6,8 @@ prepared dispatch, static-call emission, and unresolved fallback handling.
 
 import str.string.{StringBuilder}
 import codegen.ir_optimization.{getNextRegFn}
+import codegen.ir_codegen_type_state.{isDataTypeState, mapTypeState}
+import codegen.ir_value_coercion.{emitLlvmTypeSizeImpl, emitLlvmTypeAlignmentImpl}
 import codegen.ir_receiver_method_emit.{emitOptionMethodImpl, emitJsonValueMethodImpl, emitStringMethodImpl}
 import codegen.ir_string_builder_cast_emit.{emitStringBuilderMethodImpl}
 import codegen.ir_method_gen.{emitToStringMethodImpl, emitToIntMethodImpl, emitToFloatMethodImpl, emitNumericMethodImpl, emitLengthSizeMethodImpl}
@@ -407,6 +409,18 @@ fun tryGenerateStaticFactoryMethodCallImpl(output: StringBuilder,
 
     if potentialClassName == "Array" and methodName == "withLength" and
         argCount > 0 {
+        if fullClassName.startsWith("Array<") {
+            let element = fullClassName.substring(6, fullClassName.length() - 1)
+            if isDataTypeState(element) {
+                let llvmType = mapTypeState(element)
+                let size = emitLlvmTypeSizeImpl(output, regBox, llvmType)
+                let alignment = emitLlvmTypeAlignmentImpl(output, regBox, llvmType)
+                let array = getNextRegFn(regBox)
+                output.append("  " + array + " = call ptr @seen_arr_new_typed_zero(i64 " +
+                    size + ", i64 " + alignment + ", i64 " + firstArgReg + ")\n")
+                return array
+            }
+        }
         return emitArrayWithLengthImpl(output, regBox, fullClassName,
             firstArgReg)
     }

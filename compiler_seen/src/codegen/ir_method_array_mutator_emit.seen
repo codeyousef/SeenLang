@@ -13,7 +13,7 @@ import codegen.ir_string_collect.{getBaseTypeNameImpl}
 import codegen.ir_codegen_type_state.{isClassHandleLikeTypeState,
     isClassTypeState, isDataTypeState, getDataTypeSizeState, mapTypeState}
 import codegen.ir_assignment_coerce.{optionStoreInnerTypeCoreImpl}
-import codegen.ir_value_coercion.{emitPoolFreeValueSlotCoreImpl, reifyErasedWordImpl, coerceValueForLlvmTargetImpl, loadOwnedLiteralValueImpl, releaseTypedLiteralStorageImpl}
+import codegen.ir_value_coercion.{emitPoolFreeValueSlotCoreImpl, reifyErasedWordImpl, coerceValueForLlvmTargetImpl, loadOwnedLiteralValueImpl, releaseTypedLiteralStorageImpl, emitLlvmTypeAlignmentImpl}
 import codegen.ir_option_aggregate.{emitOptionAggregateDropImpl}
 import codegen.ir_type_mapping.{isClassTypeImpl, isFixedWidthScalarTypeImpl,
     getFixedWidthScalarLlvmTypeImpl}
@@ -242,8 +242,9 @@ fun emitArrayPushMutationImpl(output: StringBuilder, regBox: Array<Int>,
                 ptrArgReg = tmpReg
             }
             let resultReg = getNextRegFn(regBox)
-            output.append("  " + resultReg + " = call i64 @Array_push(ptr " +
-                arrayPtrReg + ", ptr " + ptrArgReg + ")\n")
+            let alignment = emitLlvmTypeAlignmentImpl(output, regBox, mapTypeState(pushElemType))
+            output.append("  " + resultReg + " = call i64 @seen_arr_push_typed(ptr " +
+                arrayPtrReg + ", ptr " + ptrArgReg + ", i64 " + alignment + ")\n")
             if argIsStructLiteral {
                 releaseTypedLiteralStorageImpl(output, regBox, argReg,
                     getDataTypeSizeState(pushElemType), mapTypeState(pushElemType))
@@ -534,6 +535,13 @@ fun emitPreparedArrayFreeMutatorMethodStateImpl(output: StringBuilder,
             isArrayType, freePtrReg, literalValue,
             isClassTypeImpl(freeReceiverType, structNames) == 1)
         if resolvedFreeEmitPlan.shouldEmitArrayFree {
+            let freeElement = resolvePopElementTypeImpl(freeReceiverType)
+            if isDataTypeState(freeElement) {
+                let alignment = emitLlvmTypeAlignmentImpl(output, regBox, mapTypeState(freeElement))
+                output.append("  call void @seen_arr_free_typed(ptr " + freePtrReg +
+                    ", i64 " + alignment + ")\n")
+                return "0"
+            }
             return emitPreparedArrayFreeMutatorImpl(output, regBox,
                 freePtrReg)
         }

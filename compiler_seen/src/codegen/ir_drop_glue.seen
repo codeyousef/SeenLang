@@ -1601,7 +1601,14 @@ fun dropAppendArrayGlue(output: StringBuilder, typeName: String,
     if elementType == "String" {
         dropAppendStringElementRelease(output)
     }
-    output.append("  call void @seen_arr_free(ptr %p)\n")
+    if dropInlineValueType(elementType) {
+        output.append("  %array.ap = getelementptr { i8, %" + dropCanonicalType(elementType) +
+            " }, ptr null, i32 0, i32 1\n")
+        output.append("  %array.align = ptrtoint ptr %array.ap to i64\n")
+        output.append("  call void @seen_arr_free_typed(ptr %p, i64 %array.align)\n")
+    } else {
+        output.append("  call void @seen_arr_free(ptr %p)\n")
+    }
     output.append("  br label %done\ndone:\n  ret void\n}\n\n")
 }
 

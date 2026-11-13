@@ -127,6 +127,17 @@ static void check_overaligned(int64_t alignment) {
     seen_arr_free_typed(drained, alignment);
     seen_arr_free_typed(clone, alignment);
     assert(seen_memory_used_bytes() == baseline);
+    void* region = seen_region_scope_enter(4096, 0);
+    array = seen_arr_new_typed_ptr(stride, alignment);
+    for (int i = 0; i < 17; ++i) seen_arr_push_typed(array, element, alignment);
+    assert((uintptr_t)array->data % (uintptr_t)alignment == 0);
+    drained = seen_arr_take_typed(array, alignment);
+    assert((uintptr_t)array->data % (uintptr_t)alignment == 0);
+    assert((uintptr_t)drained->data % (uintptr_t)alignment == 0);
+    seen_arr_free_typed(array, alignment);
+    seen_arr_free_typed(drained, alignment);
+    seen_region_scope_exit(region);
+    assert(seen_memory_used_bytes() == baseline);
 }
 
 int main(void) {

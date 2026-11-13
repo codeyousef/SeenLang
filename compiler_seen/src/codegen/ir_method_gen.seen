@@ -7,7 +7,7 @@ Each impl function returns a result register string, or "" for fallthrough
 import codegen.ir_array_scalar_emit.{emitArrayTypedPopImpl}
 import codegen.ir_codegen_type_state.{mapTypeState, isDataTypeState}
 import codegen.ir_type_mapping.{isFixedWidthScalarTypeImpl}
-import codegen.ir_value_coercion.{reifyErasedWordImpl}
+import codegen.ir_value_coercion.{reifyErasedWordImpl, emitLlvmTypeAlignmentImpl}
 import codegen.source_coverage_state.{emitBoundsSiteArrayGuardCall}
 import codegen.ir_optimization.{getNextRegFn, safetyDefinedArithmeticImpl, fpFlagsImpl, safetyPanicOnOverflowImpl, emitOverflowTrapImpl}
 import str.string.{StringBuilder}
@@ -434,7 +434,7 @@ fun emitArrayBasicMethodImpl(output: StringBuilder, regBox: Array<Int>,
     }
     let relocated = emitArrayRelocationMethodImpl(output, regBox, methodName,
         receiverReg, hasStringElem, hasFloatElem, arg0Reg, arg1Reg,
-        arg1SeenType)
+        arg1SeenType, receiverType)
     return relocated
 }
 
@@ -447,8 +447,36 @@ call). Returns "" for anything else or a missing argument.
 fun emitArrayRelocationMethodImpl(output: StringBuilder, regBox: Array<Int>,
     methodName: String, receiverReg: String, hasStringElem: Bool,
     hasFloatElem: Bool, arg0Reg: String, arg1Reg: String,
-    arg1SeenType: String) r: String {
+    arg1SeenType: String, receiverType: String) r: String {
 
+    var typedAlignment = ""
+    if receiverType.startsWith("Array<") {
+        let element = receiverType.substring(6, receiverType.length() - 1)
+        if isDataTypeState(element) {
+            typedAlignment = emitLlvmTypeAlignmentImpl(output, regBox, mapTypeState(element))
+        }
+    }
+    if typedAlignment != "" {
+        if methodName == "drain" {
+            let drained = getNextRegFn(regBox)
+            output.append("  " + drained + " = call ptr @seen_arr_take_typed(ptr " +
+                receiverReg + ", i64 " + typedAlignment + ")\n")
+            return drained
+        }
+        if methodName == "reserve" and arg0Reg != "" {
+            output.append("  call void @seen_arr_reserve_typed(ptr " + receiverReg +
+                ", i64 " + arg0Reg + ", i64 " + typedAlignment + ")\n")
+            return "0"
+        }
+        if methodName == "tryReserve" and arg0Reg != "" {
+            let raw = getNextRegFn(regBox)
+            output.append("  " + raw + " = call i64 @seen_arr_try_reserve_typed(ptr " +
+                receiverReg + ", i64 " + arg0Reg + ", i64 " + typedAlignment + ")\n")
+            let ok = getNextRegFn(regBox)
+            output.append("  " + ok + " = trunc i64 " + raw + " to i1\n")
+            return ok
+        }
+    }
     if methodName == "drain" {
         let drainedReg = getNextRegFn(regBox)
         output.append("  " + drainedReg + " = call ptr @seen_arr_take(ptr " +
