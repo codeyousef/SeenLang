@@ -1,0 +1,77 @@
+extern "C" fun seen_memory_used_bytes() r: Int
+
+data struct IntrinsicCopyPacket(text: String, number: Int)
+
+// The parameter name is a local by-value slot; none of these functions
+// requests caller writeback. Inference must preserve that calling meaning.
+fun replaceStringParameter(text: String) r: String {
+    let old = replace(text, "replacement-" + text)
+    if text != "replacement-" + old { abort("replace did not update the local String parameter") }
+    return old
+}
+fun takeStringParameter(text: String) r: String {
+    let old = take(text)
+    if text.length() != 0 { abort("take did not clear the local String parameter") }
+    return old
+}
+fun swapStringParameters(left: String, right: String) r: String {
+    swap(left, right)
+    return left + "|" + right
+}
+fun reassignStringParameter(text: String) r: String {
+    text = "assigned-" + text
+    return text
+}
+fun branchStringParameter(text: String, change: Bool) r: String {
+    if change { let old = replace(text, "changed-" + text) }
+    return text
+}
+fun interruptedStringParameter(text: String) r: String {
+    let old = replace(text, if text.length() > 0 { return "early-" + text } else { "unused" })
+    return old
+}
+fun replacePacketParameter(value: IntrinsicCopyPacket) r: IntrinsicCopyPacket {
+    let old = replace(value, IntrinsicCopyPacket("new-" + value.text, value.number + 1))
+    if value.number != old.number + 1 or value.text != "new-" + old.text { abort("replace did not update private Copy packet storage") }
+    return old
+}
+fun swapPacketParameters(left: IntrinsicCopyPacket, right: IntrinsicCopyPacket) r: String {
+    swap(left, right)
+    return left.text + "|" + right.text
+}
+fun copyIntrinsicBytes() r: Int { unsafe { return seen_memory_used_bytes() } }
+fun copyIntrinsicRound(number: Int) {
+    let left = "left-" + number.toString()
+    let right = "right-" + number.toString()
+    let replaced = replaceStringParameter(left)
+    let taken = takeStringParameter(right)
+    let swapped = swapStringParameters(left, right)
+    let assigned = reassignStringParameter(left)
+    let unchanged = branchStringParameter(left, false)
+    let changed = branchStringParameter(left, true)
+    let interrupted = interruptedStringParameter(right)
+    if left != "left-" + number.toString() or right != "right-" + number.toString() or
+        replaced != left or taken != right or swapped != right + "|" + left or
+        assigned != "assigned-" + left or unchanged != left or changed != "changed-" + left or
+        interrupted != "early-" + right { abort("Copy String parameter changed its caller or lost a count") }
+    let first = IntrinsicCopyPacket(left, number)
+    let second = IntrinsicCopyPacket(right, number + 1)
+    let previous = replacePacketParameter(first)
+    let packets = swapPacketParameters(first, second)
+    if first.text != left or first.number != number or second.text != right or
+        second.number != number + 1 or previous.text != left or previous.number != number or
+        packets != right + "|" + left { abort("by-value Copy packet parameter changed caller storage") }
+}
+fun main() r: Int {
+    copyIntrinsicRound(42)
+    let baseline = copyIntrinsicBytes()
+    var i = 0
+    while i < 100 {
+        copyIntrinsicRound(i)
+        if copyIntrinsicBytes() != baseline { abort("Copy parameter intrinsic leaked or released a caller count") }
+        i += 1
+    }
+    println("PASS: Copy parameter intrinsics preserve caller values and exact counts")
+    return 0
+}
+main()

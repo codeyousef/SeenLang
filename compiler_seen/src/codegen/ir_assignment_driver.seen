@@ -573,19 +573,23 @@ fun resolveMemberwiseValuePlaceState(ctx: CodegenLoweringContext,
         }
     }
     if place.kind == "MemberAccess" {
-        var receiver = ParserExpressionNode.new()
-        if place.operands.length() > 0 { receiver = place.operands[0] }
-        else {
+        if place.operands.length() > 0 {
+            let receiverType = inferLoweredExpressionType(ctx, place.operands[0])
+            let receiverPtr = assignmentReceiverAddressState(ctx, output, place.operands[0],
+                varNames, varRegs, varTypes, 0)
+            if receiverPtr != "" {
+                return generateFieldAccessPtrState(output, receiverPtr, receiverType, place.variableName)
+            }
+        } else {
             var name = place.literalValue
             if name == "" { name = "this" }
-            receiver = buildChainedPathExprImpl(name)
-        }
-        let receiverType = inferLoweredExpressionType(ctx, receiver)
-        let receiverPtr = assignmentReceiverAddressState(ctx, output, receiver,
-            varNames, varRegs, varTypes, 0)
-        if receiverPtr != "" {
-            return generateFieldAccessPtrState(output, receiverPtr, receiverType,
-                place.variableName)
+            let receiver = buildChainedPathExprImpl(name)
+            let receiverType = inferLoweredExpressionType(ctx, receiver)
+            let receiverPtr = assignmentReceiverAddressState(ctx, output, receiver,
+                varNames, varRegs, varTypes, 0)
+            if receiverPtr != "" {
+                return generateFieldAccessPtrState(output, receiverPtr, receiverType, place.variableName)
+            }
         }
     }
     if place.kind == "IndexAccess" and place.operands.length() == 2 {
@@ -636,6 +640,7 @@ fun generateMemberwiseOwnershipIntrinsicState(ctx: CodegenLoweringContext,
     if kind == 2 {
         let value = expr.arguments[1]
         let raw = lowerOwningExpression(ctx, value)
+        if isLoweringBlockTerminated(ctx) { return "0" }
         let stored = prepareOwnedValueStoreState(output, typeName, raw,
             value.kind == "StructLiteral")
         if dropOwnsInlineUserCleanupState(typeName) {
@@ -656,6 +661,38 @@ fun generateMemberwiseOwnershipIntrinsicState(ctx: CodegenLoweringContext,
     return "0"
 }
 
+// String slots own individual counts. Transfer the old count directly;
+// ordinary assignment would release it or acquire an extra copy while
+// swapping. Resolve each place once and evaluate the replacement before
+// storing so nested expression effects keep their normal cleanup rules.
+fun generateStringOwnershipIntrinsicState(ctx: CodegenLoweringContext,
+    output: StringBuilder, expr: ParserExpressionNode, kind: Int,
+    varNames: Array<String>, varRegs: Array<String>, varTypes: Array<String>) r: String {
+    let address = resolveMemberwiseValuePlaceState(ctx, output, expr.arguments[0],
+        "String", varNames, varRegs, varTypes)
+    let old = getNextRegFn(getFeatureRegBoxImpl())
+    output.append("  " + old + " = load %SeenString, ptr " + address + "\n")
+    if kind == 1 {
+        emitStoreValueToPtrImpl(output, "%SeenString", "zeroinitializer", address)
+        return old
+    }
+    if kind == 2 {
+        let value = expr.arguments[1]
+        let raw = lowerOwningExpression(ctx, value)
+        if isLoweringBlockTerminated(ctx) { return "0" }
+        let acquired = dropStringTakeValueState(output, value, raw)
+        emitStoreValueToPtrImpl(output, "%SeenString", acquired, address)
+        return old
+    }
+    let otherAddress = resolveMemberwiseValuePlaceState(ctx, output, expr.arguments[1],
+        "String", varNames, varRegs, varTypes)
+    let other = getNextRegFn(getFeatureRegBoxImpl())
+    output.append("  " + other + " = load %SeenString, ptr " + otherAddress + "\n")
+    emitStoreValueToPtrImpl(output, "%SeenString", other, address)
+    emitStoreValueToPtrImpl(output, "%SeenString", old, otherAddress)
+    return "0"
+}
+
 // Lower take(place), replace(place, value) and swap(a, b) (design O6).
 // take reads the place and stores null; replace reads the place and stores
 // the new value; swap reads `a`, stores `b` into `a` and the old `a` into
@@ -668,6 +705,9 @@ fun generateOwnershipIntrinsicState(ctx: CodegenLoweringContext,
 
     let place = expr.arguments[0]
     let oldType = inferLoweredExpressionType(ctx, place)
+    if oldType == "String" {
+        return generateStringOwnershipIntrinsicState(ctx, output, expr, kind, varNames, varRegs, varTypes)
+    }
     if dropUsesMemberwiseCopyState(oldType) or dropOwnsInlineUserCleanupState(oldType) {
         return generateMemberwiseOwnershipIntrinsicState(ctx, output, expr,
             kind, oldType, varNames, varRegs, varTypes)

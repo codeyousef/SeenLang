@@ -1,3 +1,4 @@
+import codegen.ir_expr_type_driver.{codegenOwnershipIntrinsicKind}
 import codegen.ir_drop_glue.{emitDropScopedClassPlace}
 import codegen.ir_struct_layout_state.{structLayoutGenerationState}
 import codegen.ir_drop_glue.{dropBindHierarchyDescriptors, dropHierarchyType, dropHierarchyDescriptorName, dropHierarchyConcreteName, dropHierarchyStorageDefinitionsFor}
@@ -16,7 +17,7 @@ import typechecker.ownership_rules.{ownershipNullableHeaderTypeFor, ownershipNul
 // moves, drops and E_DROP_NOT_OWNER for the statement and expression drivers.
 // Every entry point does nothing unless dropGlueActive() is true.
 
-import parser.real_parser.{ParserExpressionNode, StatementNode, FunctionNode, seenGlobalIsThreadLocal}
+import parser.real_parser.{ParserExpressionNode, StatementNode, FunctionNode, BlockNode, parameterConvention, seenGlobalIsThreadLocal}
 import str.string.{StringBuilder}
 import process.process.{processExit}
 import codegen.ir_decl_registry.{hasConventionMarkImpl, lookupCResourceDestructorStateImpl, recordLateUserDeclareIntoStateImpl}
@@ -1846,6 +1847,88 @@ fun dropCurrentFunctionReturnsBorrowState() r: Bool {
 // moved on (D6). Whether a parameter owns is read from the same table the
 // call sites use (dropCalleeOwnsArgumentState), so the caller that empties
 // its slot and the callee that drops can never disagree.
+// A by-value Copy parameter can repoint its local slot without modifying
+// the caller. Only functions that actually repoint it need an entry count;
+// read-only parameters retain the zero-copy borrowed calling convention.
+fun dropCopyParameterExprRepointsState(expr: ParserExpressionNode,
+    name: String, varNames: Array<String>, depth: Int, remaining: Array<Int>) r: Bool {
+    if depth > 256 or remaining[0] <= 0 { abort("error[E_DROP_ANALYSIS_LIMIT]: Copy parameter effect limit") }
+    remaining[0] = remaining[0] - 1
+    if expr.kind == "Closure" { return false }
+    if expr.kind == "Assignment" and expr.variableName == name { return true }
+    let intrinsic = codegenOwnershipIntrinsicKind(expr, varNames)
+    if intrinsic > 0 {
+        if dropExprVariableName(expr.arguments[0]) == name { return true }
+        if intrinsic == 3 and dropExprVariableName(expr.arguments[1]) == name { return true }
+    }
+    var i = 0
+    while i < expr.operands.length() {
+        if dropCopyParameterExprRepointsState(expr.operands[i], name, varNames, depth + 1, remaining) { return true }
+        i = i + 1
+    }
+    i = 0
+    while i < expr.arguments.length() {
+        if dropCopyParameterExprRepointsState(expr.arguments[i], name, varNames, depth + 1, remaining) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fun dropCopyParameterBlockRepointsState(block: BlockNode, name: String,
+    varNames: Array<String>, depth: Int, remaining: Array<Int>) r: Bool {
+    if depth > 256 or remaining[0] <= 0 { abort("error[E_DROP_ANALYSIS_LIMIT]: Copy parameter block limit") }
+    remaining[0] = remaining[0] - 1
+    var i = 0
+    while i < block.statements.length() {
+        let stmt = block.statements[i]
+        if dropCopyParameterExprRepointsState(stmt.initializer, name, varNames, depth + 1, remaining) or
+            dropCopyParameterExprRepointsState(stmt.expression, name, varNames, depth + 1, remaining) or
+            dropCopyParameterExprRepointsState(stmt.condition, name, varNames, depth + 1, remaining) { return true }
+        if (stmt.kind == "Let" or stmt.kind == "Var") and stmt.variableName == name { return false }
+        let shadowsArm = (stmt.kind == "ForIn" or stmt.kind == "IfLet") and stmt.variableName == name
+        if not shadowsArm and dropCopyParameterBlockRepointsState(stmt.thenBranch, name, varNames, depth + 1, remaining) { return true }
+        if dropCopyParameterBlockRepointsState(stmt.elseBranch, name, varNames, depth + 1, remaining) { return true }
+        if not shadowsArm and dropCopyParameterBlockRepointsState(stmt.loopBody, name, varNames, depth + 1, remaining) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fun dropAcquireRepointedCopyParameterState(output: StringBuilder,
+    fn: FunctionNode, paramIndex: Int, varNames: Array<String>,
+    varRegs: Array<String>, varTypes: Array<String>, remaining: Array<Int>) r: Void {
+    let param = fn.params[paramIndex]
+    // A written ref on an inline Copy value already denotes caller storage.
+    // The true scalar/String inout ABI is handled separately from by-value.
+    if parameterConvention(param) == "ref" { return }
+    let index = findActiveVariableIndexWithGlobalStateImpl(varNames, param.name)
+    if index < 0 or index >= varRegs.length() or index >= varTypes.length() { return }
+    let typeName = varTypes[index]
+    if typeName != "String" and not dropUsesMemberwiseCopyState(typeName) { return }
+    if dropFindOwner(param.name, index) >= 0 { return }
+    if not dropCopyParameterBlockRepointsState(fn.body, param.name, varNames, 0, remaining) { return }
+    let llvmType = mapTypeState(typeName)
+    let loaded = getNextRegFn(getFeatureRegBoxImpl())
+    output.append("  " + loaded + " = load " + llvmType + ", ptr " + varRegs[index] + "\n")
+    var acquired = loaded
+    if typeName == "String" {
+        dropStringEnsureHelpersState()
+        acquired = emitDropStringTake(output, getFeatureRegBoxImpl(), loaded)
+    } else if not dropTakeValueReferenceState(output, typeName, loaded, false) {
+        abort("error[E_VALUE_REFERENCE_TRACKING]: cannot acquire by-value Copy parameter")
+    }
+    if isInlineDataStructState(typeName) {
+        // Incoming inline values use an address ABI. Repointing a by-value
+        // parameter must use private storage, preserving the caller's value.
+        let local = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + local + " = alloca " + llvmType + "\n")
+        varRegs[index] = local
+    }
+    output.append("  store " + llvmType + " " + acquired + ", ptr " + varRegs[index] + "\n")
+    if typeName != "String" { dropEnsureGlueState(typeName) }
+    dropRegisterOwner(param.name, varRegs[index], typeName, index)
+}
+
 fun dropRegisterOwnParamsState(output: StringBuilder,
     fn: FunctionNode, implFuncName: String, varNames: Array<String>, varRegs: Array<String>,
     varTypes: Array<String>) r: Void {
@@ -1871,6 +1954,7 @@ fun dropRegisterOwnParamsState(output: StringBuilder,
     if fn.params[0].name == "this" or fn.params[0].name == "self" {
         receiverOffset = 1
     }
+    let copyEffectWork = Array<Int>(); copyEffectWork.push(1000000)
     var paramIdx = 0
     while paramIdx < fn.params.length() {
         let param = fn.params[paramIdx]
@@ -1883,7 +1967,7 @@ fun dropRegisterOwnParamsState(output: StringBuilder,
                 idx < varTypes.length() {
 
                 let kind = dropKindOfTypeState(varTypes[idx])
-                if kind != 0 and varRegs[idx].startsWith("%") and
+                if (kind != 0 or varTypes[idx] == "String") and varRegs[idx].startsWith("%") and
                     dropFindOwner(param.name, idx) < 0 {
 
                     dropEnsureGlueState(varTypes[idx])
@@ -1894,6 +1978,7 @@ fun dropRegisterOwnParamsState(output: StringBuilder,
                 }
             }
         }
+        dropAcquireRepointedCopyParameterState(output, fn, paramIdx, varNames, varRegs, varTypes, copyEffectWork)
         paramIdx = paramIdx + 1
     }
 }

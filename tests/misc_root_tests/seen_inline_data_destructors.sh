@@ -41,7 +41,7 @@ for fixture in default-own-invalid default-class-own-invalid default-borrow-inva
     grep -Fq 'error[E_BORROW_ESCAPES]' "$TMP_DIR/$fixture.log"
 done
 for profile in fast release undefined address; do
-    for fixture in lifecycle overwrite heap-paths destructor-heap-order closure drain positional; do
+    for fixture in lifecycle overwrite heap-paths destructor-heap-order closure drain positional copy-intrinsics; do
         compile_case "$profile" "$fixture" "$ROOT/tests/fixtures/inline-data-destructors/$fixture.seen"
         case "$fixture" in
             lifecycle) expected='PASS: inline Data lifecycle preserves zero moves returns and exact counts' ;;
@@ -51,6 +51,7 @@ for profile in fast release undefined address; do
             closure) expected='PASS: closure entry spills and exit cleanup preserve inline destructors' ;;
             drain) expected='PASS: inline destructor drains clean suffixes on break return continue cancel resume' ;;
             positional) expected='PASS: positional Data constructors preserve defaults ownership rollback and exact counts' ;;
+            copy-intrinsics) expected='PASS: Copy parameter intrinsics preserve caller values and exact counts' ;;
         esac
         grep -Fxq "$expected" "$TMP_DIR/$fixture-$profile.log"
         if [ "$fixture" = positional ]; then
