@@ -881,6 +881,11 @@ fun ownCallResultIsBorrowed(c: OwnChecker, call: ParserExpressionNode)
     let receiverIdentity = localReceiverType(env, call)
     let receiverKind = env.receiverKind
     let declarationIndex = localCalleeIndex(env, call)
+    // Audited wrapper queries keep their payload even when an unmigrated
+    // library body has a provisional consuming convention.
+    if ownBuiltinMethodBorrowsPayload(call.callee) and
+        (localTypeIsNullable(receiverIdentity) or
+            receiverIdentity.startsWith("Result<")) { return true }
     if receiverKind != 0 {
         return localCallableReturnsBorrow(env, declarationIndex)
     }
@@ -1473,7 +1478,10 @@ fun ownMethodCall(c: OwnChecker, call: ParserExpressionNode) r: Void {
     let declarationIndex = localCalleeIndex(env, call)
 
     var consumesReceiver = false
-    if receiverKind == 0 {
+    let wrapperQuery = ownBuiltinMethodBorrowsPayload(methodName) and
+        (localTypeIsNullable(receiverIdentity) or
+            receiverIdentity.startsWith("Result<"))
+    if receiverKind == 0 and not wrapperQuery {
         if declarationIndex >= 0 {
             consumesReceiver = localCallableConsumesReceiver(env,
                 declarationIndex)
@@ -1507,6 +1515,12 @@ fun ownMethodCall(c: OwnChecker, call: ParserExpressionNode) r: Void {
         }
     }
 
+    if wrapperQuery {
+        // A default value may be returned as a borrow too. Queries keep
+        // neither their receiver nor their fallback argument.
+        ownArguments(c, call, -1, false, methodName)
+        return
+    }
     if declarationIndex >= 0 {
         ownArguments(c, call, declarationIndex, false, methodName)
         return
