@@ -1,0 +1,59 @@
+import bootstrap.frontend.{run_frontend}
+import typechecker.semantic_registry.{SemanticDeclarationRegistry}
+import typechecker.lexical_semantic.{collectLexicalSemanticModule}
+import typechecker.local_types.{LocalTypeEnv, localBuiltinMethodTypeUncached, localTypeOfExpression, resolveLocalTypes}
+fun requirePointerType(condition: Bool, message: String) r: Void {
+    if not condition { abort(message) }
+}
+fun main() r: Int {
+    let source = "fun inspect(bytes: *UInt8, words: *UInt32, signed: *Int32, text: String) r: Int { unsafe { let byte = *(bytes as *UInt8) as Int; let word = *(words as *UInt32) as Int; let negative = *(signed as *Int32) as Int; let address = text.toCString(); let chained = (*(bytes as *UInt8) as Int).toString(); let negated = -7 as Float; return byte } }\nclass Holder { let text: String; fun native() r: Int { let address = this.text.toCString(); return address } }\n"
+    let frontend = run_frontend(source, "native-pointer-types.seen", "en")
+    requirePointerType(frontend.success, "native pointer expressions must parse")
+    let statements = frontend.program.items[0].function.body.statements[0].thenBranch.statements
+    let byte = statements[0].initializer
+    requirePointerType(byte.kind == "Cast" and byte.literalValue == "Int" and
+        byte.operands.length() == 1 and byte.operands[0].kind == "Unary" and
+        byte.operands[0].operator == "*" and
+        byte.operands[0].operands[0].kind == "Cast" and
+        byte.operands[0].operands[0].literalValue == "*UInt8",
+        "load the explicitly typed pointee before the final scalar cast")
+    let negated = statements[5].initializer
+    requirePointerType(negated.kind == "Cast" and
+        negated.operands[0].kind == "Unary" and negated.operands[0].operator == "-",
+        "postfix casts bind outside prefix negation")
+    let registry = SemanticDeclarationRegistry.new()
+    let declarations = collectLexicalSemanticModule(frontend.program, "m",
+        "native-pointer-types.seen", registry)
+    requirePointerType(declarations.diagnostics.length() == 0, "declarations must collect")
+    let table = resolveLocalTypes(frontend.program, "m", "native-pointer-types.seen", registry)
+    requirePointerType(table.diagnostics.length() == 0, "pointer and native String methods must resolve")
+    var found = 0
+    var i = 0
+    while i < table.names.length() {
+        let name = table.names[i]
+        if name == "byte" or name == "word" or name == "negative" or name == "address" {
+            requirePointerType(table.typeIdentities[i] == "Int", "native expression result must be Int")
+            found = found + 1
+        }
+        if name == "chained" { requirePointerType(table.typeIdentities[i] == "String", "cast method chaining") }
+        if name == "negated" { requirePointerType(table.typeIdentities[i] == "Float", "negation then Float cast") }
+        i = i + 1
+    }
+    requirePointerType(found == 5, "all function and field-based native addresses must resolve")
+    let env = LocalTypeEnv.new(registry, "m", "native-pointer-types.seen")
+    requirePointerType(localBuiltinMethodTypeUncached(env, "String", "toCString") == "Int" and
+        localBuiltinMethodTypeUncached(env, "m::String", "toCString") == "" and
+        localBuiltinMethodTypeUncached(env, "m::CString", "toCString") == "",
+        "native bridge authority belongs only to the actual String builtin")
+    let invalid = run_frontend("fun invalid() r: Void { unsafe { let value = *(42 as Int) } }", "invalid-deref.seen", "en")
+    requirePointerType(invalid.success, "explicit integer dereference parses for semantic rejection")
+    let invalidExpression = invalid.program.items[0].function.body.statements[0].thenBranch.statements[0].initializer
+    requirePointerType(invalidExpression.kind == "Unary" and
+        invalidExpression.operands[0].kind == "Cast" and invalidExpression.operands[0].literalValue == "Int",
+        "a parenthesized integer cast must remain inside dereference and stay invalid")
+    requirePointerType(localTypeOfExpression(env, invalidExpression) == "",
+        "type resolution must not invent a pointee for an integer operand")
+    println("PASS: native CString and pointer casts preserve authoritative expression types")
+    return 0
+}
+main()

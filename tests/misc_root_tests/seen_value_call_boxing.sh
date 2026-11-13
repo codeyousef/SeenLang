@@ -56,3 +56,11 @@ for profile in fast release undefined address; do
     grep -Fxq 'PASS: annotation-free Value count sinks preserve caller copies' "$TMP_DIR/value-counts-$profile.log"
 done
 echo 'PASS: guarded Value call and box boundaries'
+compile_case fast native-pointer-types "$ROOT/compiler_seen/tests/native_pointer_expression_types.seen"
+grep -Fxq 'PASS: native CString and pointer casts preserve authoritative expression types' "$TMP_DIR/native-pointer-types-fast.log"
+for profile in fast release undefined address; do
+    compile_case "$profile" native-pointer-loads "$ROOT/tests/fixtures/native-pointer-expression-types/main.seen"
+    grep -Fxq 'PASS: native pointer loads use actual UInt8 UInt32 and Int32 widths' "$TMP_DIR/native-pointer-loads-$profile.log"
+    rg -q 'load i8, ptr .*; \*ptr dereference' "$TMP_DIR/native-pointer-loads-$profile-ir"
+    rg -q 'load i32, ptr .*; \*ptr dereference' "$TMP_DIR/native-pointer-loads-$profile-ir"
+done

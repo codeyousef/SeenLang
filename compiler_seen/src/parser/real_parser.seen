@@ -7887,7 +7887,15 @@ class RealParser {
         }
         return expr
     }
+    // Prefix operators bind more tightly than a following `as` cast. Keep
+    // parenthesized casts inside their operand, but leave an unparenthesized
+    // trailing cast outside: *(p as *UInt32) as Int loads UInt32, then casts.
     fun parseUnary() r: ParserExpressionNode {
+        let expression = parseUnaryOperand()
+        if not checkToken(SeenTokenType.KeywordAs) { return expression }
+        return parsePostfixTail(expression, true)
+    }
+    fun parseUnaryOperand() r: ParserExpressionNode {
         ///
         Handle bitwise NOT ~ using token type check (avoids "~" string literal issue
         with stage1_frozen/production compiler which miscompiles "~" string comparisons)
@@ -7895,7 +7903,7 @@ class RealParser {
         if checkToken(SeenTokenType.BitwiseNot) {
             advance()
             let operator = previous().getValue()
-            let operand = parseUnary()
+            let operand = parseUnaryOperand()
             let expr = ParserExpressionNode.new()
             expr.kind = "Unary"
             expr.operator = operator
@@ -7905,7 +7913,7 @@ class RealParser {
         // Handle unary minus/plus
         if matchTokenStr(SeenTokenType.Minus) {
             let operator = "-"
-            let operand = parseUnary()
+            let operand = parseUnaryOperand()
             let expr = ParserExpressionNode.new()
             expr.kind = "Unary"
             expr.operator = operator
@@ -7914,7 +7922,7 @@ class RealParser {
         }
         if matchTokenStr(SeenTokenType.Plus) {
             let operator = "+"
-            let operand = parseUnary()
+            let operand = parseUnaryOperand()
             let expr = ParserExpressionNode.new()
             expr.kind = "Unary"
             expr.operator = operator
@@ -7924,7 +7932,7 @@ class RealParser {
         // Handle 'not' keyword or '!' for negation
         if matchTokenStr(SeenTokenType.LogicalNot) {
             let operator = "!"
-            let operand = parseUnary()
+            let operand = parseUnaryOperand()
             let expr = ParserExpressionNode.new()
             expr.kind = "Unary"
             expr.operator = operator
@@ -7933,7 +7941,7 @@ class RealParser {
         }
         // Handle 'await' keyword as unary prefix operator
         if matchTokenStr(SeenTokenType.KeywordAwait) {
-            let operand = parseUnary()
+            let operand = parseUnaryOperand()
             let expr = ParserExpressionNode.new()
             expr.kind = "Await"
             expr.operands.push(operand)
@@ -7942,7 +7950,7 @@ class RealParser {
         // Handle address-of (&x) — prefix & creates pointer to variable
         if checkToken(SeenTokenType.BitwiseAnd) {
             advance()
-            let operand = parseUnary()
+            let operand = parseUnaryOperand()
             let expr = ParserExpressionNode.new()
             expr.kind = "Unary"
             expr.operator = "&"
@@ -7952,7 +7960,7 @@ class RealParser {
         // Handle pointer dereference (*ptr) — prefix * dereferences pointer
         if checkToken(SeenTokenType.Multiply) {
             advance()
-            let operand = parseUnary()
+            let operand = parseUnaryOperand()
             let expr = ParserExpressionNode.new()
             expr.kind = "Unary"
             expr.operator = "*"
@@ -7960,7 +7968,7 @@ class RealParser {
             return expr
         }
         // Check for 'not' keyword (would need to add this as a token type)
-        return parseCall()
+        return parsePostfixTail(parsePrimary(), false)
     }
     ///
     Parse postfix operators: function calls `(args)`, member access `.field`,
@@ -8313,7 +8321,13 @@ class RealParser {
     }
 
     fun parseCall() r: ParserExpressionNode {
-        var expr = parsePrimary()
+        return parsePostfixTail(parsePrimary(), true)
+    }
+
+    fun parsePostfixTail(initial: ParserExpressionNode, allowCast: Bool)
+        r: ParserExpressionNode {
+
+        var expr = initial
 
         // Check for function call, member access, method call, and index access
         while true {
@@ -8509,7 +8523,7 @@ class RealParser {
             // Keeping this in the postfix loop makes `value as Int == other`
             // mean `(value as Int) == other` and still permits chains such as
             // `(value as Float).toString()` without extra parser special cases.
-            if not callTokenHandled and
+            if allowCast and not callTokenHandled and
                 checkToken(SeenTokenType.KeywordAs) {
 
                 advance()
