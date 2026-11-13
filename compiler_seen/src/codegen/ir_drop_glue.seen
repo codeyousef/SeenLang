@@ -44,6 +44,7 @@ import parser.real_parser.{AnnotationNode}
 import str.string.{StringBuilder}
 import typechecker.safety_mode.{dropModeEnabled}
 import typechecker.semantic_registry.{semanticFuturePayload}
+import codegen.ir_module_function_identity.{moduleClosedTypeIdentityImpl, g_moduleFunctionOwner}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.type_registry_core.{findStructReg}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl}
@@ -441,6 +442,12 @@ fun dropHashMapArguments(typeName: String) r: Array<String> {
 fun dropTypeKind(typeName: String) r: Int {
     if not dropGlueActive() { return 0 }
     if semanticFuturePayload(dropCanonicalType(typeName)) != "" { return 10 }
+    // Public spelling is intrinsic only after nominal resolution: a user
+    // declaration called Future must retain its ordinary class lifecycle.
+    if typeName.startsWith("Future<") {
+        let resolvedFuture = moduleClosedTypeIdentityImpl(typeName, g_moduleFunctionOwner)
+        if resolvedFuture != "" and semanticFuturePayload(resolvedFuture) != "" { return 10 }
+    }
     if dropActiveInlineValueType(typeName) { return 9 }
     if dropOwnedInlineType(typeName) and
         dropInlineStorageHasReferences(typeName, 0) { return 9 }
