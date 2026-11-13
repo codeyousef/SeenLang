@@ -7,7 +7,7 @@ import codegen.ir_drop_glue.{dropBindRegistry, dropBindValueLayouts,
     dropValueRegisterHandleTemp, dropValueClaimHandleTemp,
     dropStringNewestTempSince, emitDropStringReleaseTempsFrom,
     dropStringTempMark, dropValueGroupTempsSince, dropValueAliasGroupTemp,
-    dropValueClaimGroupTemp, dropSetCurrentResultBorrowed, dropCurrentResultBorrowed, dropEnterNestedFunction, dropLeaveNestedFunction, dropResetFunctionState, dropActiveImmutableValueClass, dropActiveInlineValueType, dropSlotLlvmType, emitDropZeroSlot, emitDropLoadSlot}
+    dropValueClaimGroupTemp, dropSetCurrentResultBorrowed, dropCurrentResultBorrowed, dropEnterNestedFunction, dropLeaveNestedFunction, dropResetFunctionState, dropActiveImmutableValueClass, dropActiveInlineValueType, dropBindActiveValueLayouts, dropResetValueLayouts, dropInlineValueType, dropImmutableValueClass, dropValueGlobalSlotDefinitionsFor, dropSlotLlvmType, emitDropZeroSlot, emitDropLoadSlot}
 
 fun expectValueFields(condition: Bool, message: String) r: Void {
     if not condition { abort(message) }
@@ -163,6 +163,28 @@ fun main() r: Int {
     dropLeaveNestedFunction()
     expectValueFields(not dropCurrentResultBorrowed(),
         "nested borrowed return must not leak into an owned enclosing result")
+    dropBindValueLayouts("Leaf", "Child")
+    dropBindActiveValueLayouts("Leaf", "Child")
+    dropEnterNestedFunction()
+    dropBindValueLayouts("Nested", "Envelope")
+    dropBindActiveValueLayouts("Nested", "Envelope")
+    dropLeaveNestedFunction()
+    expectValueFields(dropInlineValueType("Leaf") and
+        not dropInlineValueType("Nested"),
+        "nested scratch must restore prepared inline layout identities")
+    expectValueFields(dropImmutableValueClass("Child") and
+        not dropImmutableValueClass("Envelope"),
+        "nested scratch must restore prepared immutable class identities")
+    expectValueFields(dropActiveInlineValueType("Leaf") and
+        not dropActiveInlineValueType("Nested"),
+        "nested scratch must restore activated inline layout identities")
+    expectValueFields(dropActiveImmutableValueClass("Child") and
+        not dropActiveImmutableValueClass("Envelope"),
+        "nested scratch must restore activated immutable class identities")
+    dropResetValueLayouts()
+    expectValueFields(not dropActiveImmutableValueClass("Child") and
+        not dropInlineValueType("Leaf"),
+        "module reset must clear active and prepared names before rebinding")
     println("PASS: inline value member callbacks")
     return 0
 }

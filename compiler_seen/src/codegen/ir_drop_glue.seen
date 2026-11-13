@@ -1084,6 +1084,17 @@ var g_dropImmutableValueClasses: String = "|"
 // layouts separately only when that complete lowering is selected.
 var g_dropActiveInlineValueTypes: String = "|"
 var g_dropActiveImmutableValueClasses: String = "|"
+var g_dropSavedInlineValueTypes: Array<String> = Array<String>()
+var g_dropSavedImmutableValueClasses: Array<String> = Array<String>()
+var g_dropSavedActiveInlineValueTypes: Array<String> = Array<String>()
+var g_dropSavedActiveImmutableValueClasses: Array<String> = Array<String>()
+
+fun dropResetValueLayouts() r: Void {
+    g_dropInlineValueTypes = "|"
+    g_dropImmutableValueClasses = "|"
+    g_dropActiveInlineValueTypes = "|"
+    g_dropActiveImmutableValueClasses = "|"
+}
 
 fun dropBindActiveValueLayouts(inlineTypes: String, valueClasses: String)
     r: Void {
@@ -2060,9 +2071,24 @@ fun dropPushSavedInt(values: Array<Int>, depth: Int, value: Int) r: Void {
     }
 }
 
+fun dropPushSavedString(values: Array<String>, depth: Int, value: String)
+    r: Void {
+
+    if depth < values.length() { values[depth] = value }
+    else { values.push(value) }
+}
+
 // A nested function (closure, parallel body, trait shim) is lowered while
 // the enclosing one is still open: hide the enclosing function's state.
 fun dropEnterNestedFunction() r: Void {
+    dropPushSavedString(g_dropSavedInlineValueTypes, g_dropSavedDepth,
+        g_dropInlineValueTypes)
+    dropPushSavedString(g_dropSavedImmutableValueClasses, g_dropSavedDepth,
+        g_dropImmutableValueClasses)
+    dropPushSavedString(g_dropSavedActiveInlineValueTypes, g_dropSavedDepth,
+        g_dropActiveInlineValueTypes)
+    dropPushSavedString(g_dropSavedActiveImmutableValueClasses, g_dropSavedDepth,
+        g_dropActiveImmutableValueClasses)
     dropPushSavedInt(g_dropSavedResultBorrowed, g_dropSavedDepth,
         g_dropCurrentResultBorrowed)
     g_dropCurrentResultBorrowed = 0
@@ -2090,6 +2116,10 @@ fun dropLeaveNestedFunction() r: Void {
     g_dropLoopDepth = g_dropLoopFloor
     g_dropTempCount = g_dropTempFloor
     g_dropSavedDepth = g_dropSavedDepth - 1
+    g_dropInlineValueTypes = g_dropSavedInlineValueTypes[g_dropSavedDepth]
+    g_dropImmutableValueClasses = g_dropSavedImmutableValueClasses[g_dropSavedDepth]
+    g_dropActiveInlineValueTypes = g_dropSavedActiveInlineValueTypes[g_dropSavedDepth]
+    g_dropActiveImmutableValueClasses = g_dropSavedActiveImmutableValueClasses[g_dropSavedDepth]
     g_dropCurrentResultBorrowed = g_dropSavedResultBorrowed[g_dropSavedDepth]
     g_dropOwnerBase = g_dropSavedOwnerBases[g_dropSavedDepth]
     g_dropLoopFloor = g_dropSavedLoopFloors[g_dropSavedDepth]
