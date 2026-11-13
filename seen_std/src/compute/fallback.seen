@@ -79,7 +79,7 @@ class GpuFallbackStats {
 
 @move
 class GpuFallbackAttempt {
-    var stats: GpuFallbackStats
+    var stats: Link<GpuFallbackStats>
     /// Owned here, BORROWED by diagnostic readers. Never release/mutate this
     /// error or its Option. Success retains it until close; CPU failure moves
     /// it into returned causes[0], followed by the owned CPU error at causes[1].
@@ -88,7 +88,7 @@ class GpuFallbackAttempt {
     var finished: Bool
     var active: Bool
 
-    static fun begin(borrow stats: GpuFallbackStats, policy: GpuFallbackPolicy,
+    static fun begin(stats: GpuFallbackStats, policy: GpuFallbackPolicy,
         gpuError: GpuError, retired: Bool, operation: OperationContext)
         r: Result<GpuFallbackAttempt, GpuError> {
         if not retired or not gpuFallbackEligible(policy, gpuError) {
@@ -96,7 +96,7 @@ class GpuFallbackAttempt {
         }
         let checked = gpuCheckOperation(operation, "gpu.fallback.begin")
         if checked.isErr() {
-            let error = checked.unwrapErr(); checked.releaseContainer()
+            let error = checked.intoErr()
             error.causes.push(gpuError); return Err<GpuFallbackAttempt, GpuError>(error)
         }
         checked.releaseContainer()
@@ -112,7 +112,7 @@ class GpuFallbackAttempt {
             error.causes.push(gpuError); return Err<GpuFallbackAttempt, GpuError>(error)
         }
         let outOfMemory = gpuError.code == "gpu.out_of_memory"
-        let attempt = GpuFallbackAttempt{stats: stats, original: Some<GpuError>(gpuError),
+        let attempt = GpuFallbackAttempt{stats: link(stats), original: Some<GpuError>(gpuError),
             outOfMemory: outOfMemory, finished: false, active: true}
         stats.admitted = stats.admitted + 1; stats.pendingAttempts = stats.pendingAttempts + 1
         stats.liveAttempts = stats.liveAttempts + 1
@@ -129,15 +129,17 @@ class GpuFallbackAttempt {
             return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.fallback.finish", "CPU error aliases borrowed original GPU diagnostics"))
         }
         if not this.active or this.finished {
-            if cpuResult.isErr() { cpuResult.unwrapErr().release() }
-            cpuResult.releaseContainer()
+            if cpuResult.isErr() { cpuResult.intoErr().release() }
+            else { cpuResult.releaseContainer() }
             return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.fallback.finish", "fallback attempt is closed or already finished"))
         }
         this.finished = true; this.stats.pendingAttempts = this.stats.pendingAttempts - 1
         if cpuResult.isErr() {
-            let cpuError = cpuResult.unwrapErr(); cpuResult.releaseContainer()
+            let cpuError = cpuResult.intoErr()
             let error = gpuFailure("gpu.fallback_failed", "gpu.fallback.finish", "explicit CPU fallback failed after the original GPU failure")
-            error.causes.push(this.original.unwrap()); this.original.hasValue = false
+            let original = take(this.original.value); this.original.hasValue = false
+            if original == null { abort("fallback attempt lost its original GPU error") }
+            error.causes.push(original)
             error.causes.push(cpuError); this.stats.failed = this.stats.failed + 1
             return Err<Bool, GpuError>(error)
         }
@@ -153,7 +155,10 @@ class GpuFallbackAttempt {
             this.stats.pendingAttempts = this.stats.pendingAttempts - 1
             this.stats.abandoned = this.stats.abandoned + 1
         }
-        if this.original.isSome() { this.original.unwrap().release(); this.original.hasValue = false }
+        if this.original.isSome() {
+            let original = take(this.original.value); this.original.hasValue = false
+            if original != null { original.release() }
+        }
         this.stats.liveAttempts = this.stats.liveAttempts - 1; this.active = false
         return Ok<Bool, GpuError>(true)
     }
