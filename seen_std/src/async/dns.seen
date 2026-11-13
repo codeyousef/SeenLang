@@ -89,10 +89,11 @@ class AsyncDnsQuery {
         let closed = this.close()
         if closed.isErr() { return closed }
         closed.releaseContainer()
-        let released = this.notifications.release()
+        let released = this.notifications.close()
         if released != (0 as Int32) {
             return Err<Bool, AsyncError>(executorFailure(released, "dns.release", 0 as UInt64))
         }
+        take(this.notifications).free()
         this.quota.release(); this.question.release(); this.response.release()
         executorReleaseSnapshot(this.context); this.descriptor.free(); this.free()
         return Ok<Bool, AsyncError>(true)
@@ -192,10 +193,11 @@ class AsyncDnsResolver {
     } }
 
     fun release() r: Result<Bool, AsyncError> {
-        let status = this.quota.release()
+        let status = this.quota.close()
         if status != (0 as Int32) {
             return Err<Bool, AsyncError>(executorFailure(status, "dns.release", 0 as UInt64))
         }
+        take(this.quota).free()
         this.server.release(); this.free(); return Ok<Bool, AsyncError>(true)
     }
 }

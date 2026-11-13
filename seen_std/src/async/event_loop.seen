@@ -443,7 +443,7 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
         if status != (0 as Int32) {
             return Err<Bool, AsyncError>(executorFailure(status, "io.close", 0 as UInt64))
         }
-        let destroyed = this.wakeLeases.release()
+        let destroyed = this.wakeLeases.close()
         if destroyed != (0 as Int32) {
             return Err<Bool, AsyncError>(executorFailure(destroyed, "io.close.wakeLeases", 0 as UInt64))
         }
@@ -457,6 +457,7 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
         var i = 0
         while i < this.capacity { this.entries[i].free(); i = i + 1 }
         this.entries.free(); this.generations.free(); this.freeSlots.free()
+        take(this.wakeLeases).free()
         this.eventStorage.close(); this.eventStorage.free()
         this.deadlines.release(); this.free()
         return Ok<Bool, AsyncError>(true)

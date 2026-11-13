@@ -106,10 +106,11 @@ class AsyncProcess {
             return Err<Bool, AsyncError>(executorFailure(3 as Int32, "process.close.pidfd", 0 as UInt64))
         }
         descriptor.releaseContainer()
-        let status = this.leases.release()
+        let status = this.leases.close()
         if status != (0 as Int32) {
             return Err<Bool, AsyncError>(executorFailure(status, "process.release", 0 as UInt64))
         }
+        take(this.leases).free()
         this.childQuota.release()
         this.input.free(); this.output.free(); this.error.free(); this.descriptor.free(); this.free()
         return Ok<Bool, AsyncError>(true)
@@ -337,10 +338,11 @@ class AsyncProcessSpawner {
         return submitted
     }
     fun release() r: Result<Bool, AsyncError> {
-        let status = this.quota.release()
+        let status = this.quota.close()
         if status != (0 as Int32) {
             return Err<Bool, AsyncError>(executorFailure(status, "process.spawner.release", 0 as UInt64))
         }
+        take(this.quota).free()
         asyncSyncDetach(this.pool.executor.core); this.free()
         return Ok<Bool, AsyncError>(true)
     }
