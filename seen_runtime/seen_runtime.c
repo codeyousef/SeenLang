@@ -3636,6 +3636,26 @@ SeenArray* __GetCommandLineArgs(void) {
     return arr;
 }
 
+// Drain only the String owners of an args() snapshot. The caller still owns
+// the now-empty Array header and buffer and releases them normally.
+void seen_args_release_strings(SeenArray* arguments) {
+    if (!arguments) return;
+    if (arguments->element_size != (int64_t)sizeof(SeenString) ||
+        arguments->len < 0 || arguments->len > arguments->cap ||
+        (arguments->len > 0 && !arguments->data)) {
+        fprintf(stderr, "seen_args_release_strings: invalid argument snapshot\n");
+        abort();
+    }
+    SeenString* values = (SeenString*)arguments->data;
+    int64_t count = arguments->len;
+    arguments->len = 0;
+    for (int64_t i = 0; i < count; i++) {
+        SeenString value = values[i];
+        values[i] = (SeenString){0, NULL};
+        seen_string_release_owned(value);
+    }
+}
+
 // Check if environment variable exists
 bool __HasEnv(SeenString name) {
     char* cname = seen_runtime_cstring(name, "__HasEnv name");

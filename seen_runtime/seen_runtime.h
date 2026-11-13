@@ -619,6 +619,8 @@ bool commandWasSuccessful(CommandResult result);
 
 // Get command line arguments
 SeenArray args(void);
+SeenArray* __GetCommandLineArgs(void);
+void seen_args_release_strings(SeenArray* arguments);
 
 // Initialize runtime with argc/argv (call from main).  When deterministic
 // execution is enabled, invalid or over-bound launch inputs fail closed with

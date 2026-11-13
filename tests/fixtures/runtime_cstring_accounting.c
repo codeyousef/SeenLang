@@ -151,6 +151,29 @@ int main(int argc, char **argv) {
     unlink(unicode_file);
     unlink(long_name);
     rmdir(unicode_directory);
+    char *sample_args[] = {"snapshot", "", "argument-longer-than-small-string-storage", "\xc3\xa9"};
+    seen_runtime_init(4, sample_args);
+    for (int mode = 0; mode < 2; mode++) {
+        if (mode) seen_string_rc_enable();
+        for (int iteration = 0; iteration < 100; iteration++) {
+            SeenArray *snapshot = __GetCommandLineArgs();
+            if (snapshot->len != 4) return 20;
+            SeenString copy = ((SeenString*)snapshot->data)[2];
+            if (mode) seen_str_retain(copy);
+            seen_args_release_strings(snapshot);
+            if (snapshot->len != 0) return 21;
+            // A second drain and ordinary Array cleanup are harmless.
+            seen_args_release_strings(snapshot);
+            seen_arr_free(snapshot);
+            if (mode) {
+                if (copy.len != (int64_t)strlen(sample_args[2]) ||
+                    memcmp(copy.data, sample_args[2], strlen(sample_args[2]))) return 22;
+                seen_str_release(copy);
+            }
+            require_balanced("argument snapshot owner cleanup", baseline_live,
+                baseline_reserve);
+        }
+    }
     printf("PASS: runtime C-string callers restore live accounting\n");
     return 0;
 }
