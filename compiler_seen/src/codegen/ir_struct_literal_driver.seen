@@ -2,12 +2,12 @@
 
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
-import codegen.ir_drop_glue.{dropGlueActive, dropActiveImmutableValueClass, dropValueFieldsSymbol, dropValueAliasGroupTemp}
-import codegen.ir_autofree_state.{dropStringTakeValueState, dropUsesMemberwiseCopyState, dropTakeValueReferenceState, dropEnsureValueLifetimeState}
+import codegen.ir_drop_glue.{dropGlueActive, dropActiveImmutableValueClass, dropValueFieldsSymbol, dropValueAliasGroupTemp, dropCanonicalType, dropGlueWasEmitted, dropGlueMarkEmitted, dropGlueNoteDefinitionsLength, dropRegisterCleanupTemp, dropClaimCleanupTemp, dropRegisterOwnedHandleTemp, dropClaimOwnedHandleTemp, dropStringRegisterTemp, dropStringClaimTemp}
+import codegen.ir_autofree_state.{dropStringTakeValueState, dropUsesMemberwiseCopyState, dropTakeValueReferenceState, dropEnsureValueLifetimeState, dropEnsureGlueState, dropKindOfTypeState, dropBindCurrentModuleState, dropMoveOutOfExprCtxState}
 import codegen.ir_class_constructor_gen.{emitImmutableValueAllocationImpl}
 import process.process.{processExit}
-import codegen.ir_value_coercion.{releaseTypedLiteralStorageImpl, emitTypedInlineStorageAllocImpl}
-import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
+import codegen.ir_value_coercion.{releaseTypedLiteralStorageImpl, emitTypedInlineStorageAllocImpl, emitTypedInlineStorageFreeImpl, emitLlvmAllocationSizeImpl, emitLlvmTypeAlignmentImpl}
+import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, appendFeatureGeneratedDefinitionImpl, getFeatureGeneratedDefinitionsLengthImpl}
 import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalStructLayoutsImpl, getGlobalStructSizesImpl, getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl, narrowPayloadTypeImpl}
 import codegen.ir_codegen_type_state.{isClassHandleLikeTypeState, isClassTypeState, isDataTypeState, getDataTypeSizeState, mapTypeState}
 import codegen.ir_expr_type_driver.{inferExpressionTypeState}
@@ -24,7 +24,7 @@ import codegen.ir_type_info.{g_resolvedFieldIndex, g_resolvedFieldTypeCode, deco
 import codegen.ir_type_layout.{getLlvmTypeSizeImpl, computeStructSizeFromLayoutImpl}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl, eraseFloatingWordImpl}
 import codegen.ir_assignment_gen.{coerceMethodCallHandleAssignmentImpl}
-import codegen.ir_assignment_coerce.{coerceOptionStoreValueCoreImpl}
+import codegen.ir_assignment_coerce.{coerceOptionStoreValueCoreImpl, parkOwnedValueArgumentCoreImpl, commitOwnedValueArgumentCoreImpl}
 import codegen.type_registry_core.{findStructReg}
 import codegen.ir_assignment_coerce.{optionStoreInnerTypeCoreImpl, coerceOptionStoreValueCoreImpl}
 import codegen.ir_declarations.{emitNoneConstructorImpl}
@@ -359,6 +359,117 @@ fun appendStructLiteralFieldDefaultsState(expr: ParserExpressionNode,
     }
 }
 
+// A literal's object storage exists before its first field expression, but
+// no fields are published until all expressions succeed. Its rollback must
+// release only this allocation, never invoke a user destructor on an object
+// whose invariants have not been established.
+fun structLiteralStorageCleanupNameState(structName: String) r: String {
+    return dropCanonicalType(structName) + ".__construction_storage_release"
+}
+fun ensureStructLiteralStorageCleanupState(structName: String,
+    layout: String, bytes: Int) r: Void {
+    dropBindCurrentModuleState()
+    let name = structLiteralStorageCleanupNameState(structName)
+    if dropGlueWasEmitted(name) { return }
+    let definition = StringBuilder.new()
+    let registers = Array<Int>()
+    registers.push(1)
+    definition.append("define linkonce_odr void @\"" + name + "\"(i64 %h) nounwind {\nentry:\n")
+    definition.append("  %null = icmp eq i64 %h, 0\n")
+    definition.append("  br i1 %null, label %done, label %live\nlive:\n")
+    definition.append("  %p = inttoptr i64 %h to ptr\n")
+    if dropActiveImmutableValueClass(structName) {
+        definition.append("  %last = call i1 @seen_value_release(ptr %p)\n")
+        definition.append("  br i1 %last, label %release, label %done\nrelease:\n")
+        let size = emitLlvmAllocationSizeImpl(definition, registers, layout, 8)
+        let alignment = emitLlvmTypeAlignmentImpl(definition, registers, layout)
+        definition.append("  call void @seen_value_free(ptr %p, i64 " + size +
+            ", i64 " + alignment + ")\n")
+    } else {
+        if not isDataTypeState(structName) and isLinkableClassName(structName) {
+            definition.append("  call void @seen_link_free(ptr %p)\n")
+        } else {
+            emitTypedInlineStorageFreeImpl(definition, registers, layout, "%p", bytes)
+        }
+    }
+    definition.append("  br label %done\ndone:\n  ret void\n}\n\n")
+    appendFeatureGeneratedDefinitionImpl(definition.toString())
+    dropGlueMarkEmitted(name)
+    dropGlueNoteDefinitionsLength(getFeatureGeneratedDefinitionsLengthImpl())
+}
+
+// Fields remain staged in SSA registers until the final stores. Keep each
+// acquired count in a separate slot so a later field's ? cleans it exactly
+// once. The source owner of a move-only field is emptied at that same point.
+fun parkStructLiteralFieldState(ctx: CodegenLoweringContext,
+    output: StringBuilder, valueExpr: ParserExpressionNode,
+    typeName: String, llvmType: String, valueReg: String,
+    varNames: Array<String>) r: String {
+    if not dropGlueActive() { return valueReg }
+    if typeName == "String" and llvmType == "%SeenString" {
+        if valueReg == "0" or valueReg == "zeroinitializer" { return valueReg }
+        let parked = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + parked + " = select i1 true, %SeenString " + valueReg +
+            ", %SeenString zeroinitializer\n")
+        if not dropStringRegisterTemp(output, getFeatureRegBoxImpl(), parked) {
+            println("error[E_VALUE_REFERENCE_TRACKING]: cannot park String construction field")
+            processExit(1)
+        }
+        return parked
+    }
+    if dropUsesMemberwiseCopyState(typeName) {
+        return parkOwnedValueArgumentCoreImpl(output, typeName, valueReg)
+    }
+    if dropKindOfTypeState(typeName) > 0 and
+        (llvmType == "ptr" or llvmType == "i64") and
+        valueReg != "0" and valueReg != "null" {
+        dropEnsureGlueState(typeName)
+        let parked = getNextRegFn(getFeatureRegBoxImpl())
+        if llvmType == "ptr" {
+            output.append("  " + parked + " = ptrtoint ptr " + valueReg + " to i64\n")
+        } else { output.append("  " + parked + " = add i64 " + valueReg + ", 0\n") }
+        if not dropRegisterOwnedHandleTemp(output, parked, typeName) {
+            println("error[E_VALUE_REFERENCE_TRACKING]: cannot park owning construction field")
+            processExit(1)
+        }
+        dropMoveOutOfExprCtxState(ctx, output, valueExpr, varNames)
+        // Pointer fields keep their actual storage representation; the
+        // rollback handle has a distinct i64 identity in the ledger.
+        if llvmType == "ptr" { return valueReg + "\t" + parked }
+        return parked
+    }
+    return valueReg
+}
+fun commitStructLiteralFieldsState(output: StringBuilder, records: String) r: Void {
+    var at = 0
+    while at < records.length() {
+        let split = records.indexOf("\t", at)
+        let end = records.indexOf("\n", split + 1)
+        if split < at or end < split {
+            println("error[E_VALUE_REFERENCE_TRACKING]: invalid construction field ledger")
+            processExit(1)
+        }
+        let typeName = records.substring(at, split)
+        let valueReg = records.substring(split + 1, end)
+        if typeName == "String" {
+            if not dropStringClaimTemp(output, valueReg) {
+                println("error[E_VALUE_REFERENCE_TRACKING]: missing String construction field")
+                processExit(1)
+            }
+        } else {
+            if dropUsesMemberwiseCopyState(typeName) {
+                commitOwnedValueArgumentCoreImpl(output, typeName, valueReg)
+            } else {
+                if not dropClaimOwnedHandleTemp(output, valueReg, typeName) {
+                    println("error[E_VALUE_REFERENCE_TRACKING]: missing owning construction field")
+                    processExit(1)
+                }
+            }
+        }
+        at = end + 1
+    }
+}
+
 fun generateStructLiteralState(ctx: CodegenLoweringContext,
     output: StringBuilder, expr: ParserExpressionNode,
     varNames: Array<String>, varTypes: Array<String>,
@@ -399,6 +510,19 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
             ", i8 0, i64 " + structSize.toString() + ", i1 false)\n")
     }
 
+    var pendingStorage: String = ""
+    var pendingFields: String = ""
+    if dropGlueActive() {
+        ensureStructLiteralStorageCleanupState(structName, structLayout, structSize)
+        pendingStorage = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + pendingStorage + " = ptrtoint ptr " + mallocReg + " to i64\n")
+        if not dropRegisterCleanupTemp(output, pendingStorage,
+            structLiteralStorageCleanupNameState(structName)) {
+            println("error[E_VALUE_REFERENCE_TRACKING]: cannot park construction allocation")
+            processExit(1)
+        }
+    }
+
     var slFieldRegs = Array<String>()
     var slFieldTypes = Array<String>()
     var slGepIndices = Array<Int>()
@@ -411,6 +535,7 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
             varNames, varTypes, stringConstants))
         let fieldType = fieldInfo[0]
         let gepIndex = fieldInfo[1].toInt()
+        var fieldOwnedType = getSeenFieldTypeOrSlotDefaultState(structName, fieldName)
         var fieldReg = resolveStructLiteralFieldValueState(ctx, structName,
             structIdx, fieldName, fieldExpr)
         if fieldExpr.operands.length() > 0 {
@@ -419,6 +544,10 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
         }
         if fieldExpr.operands.length() > 0 {
             let fieldValueExpr = fieldExpr.operands[0]
+            let actualFieldValueType = inferLoweredExpressionType(ctx, fieldValueExpr)
+            if actualFieldValueType != "" and actualFieldValueType != "Unknown" {
+                fieldOwnedType = actualFieldValueType
+            }
             if fieldValueExpr.kind == "StructLiteral" and
                 fieldType.startsWith("%") {
 
@@ -467,6 +596,7 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
                     if boxedReg != rawFieldReg {
                         fieldReg = boxedReg
                         boxedIntoOption = true
+                        fieldOwnedType = boxFieldSeenType
                     }
                 }
                 // A boxed `T?` handle is stored as is.
@@ -505,6 +635,24 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
                 }
             }
         }
+        if dropGlueActive() and fieldExpr.operands.length() > 0 {
+            let parked = parkStructLiteralFieldState(ctx, output,
+                fieldExpr.operands[0], fieldOwnedType, fieldType, fieldReg, varNames)
+            var ledgerReg = parked
+            let pointerSplit = parked.indexOf("\t")
+            if pointerSplit >= 0 {
+                fieldReg = parked.substring(0, pointerSplit)
+                ledgerReg = parked.substring(pointerSplit + 1, parked.length())
+            } else { fieldReg = parked }
+            if ledgerReg != "0" and ledgerReg != "null" and
+                ledgerReg != "zeroinitializer" and
+                ((fieldOwnedType == "String" and fieldType == "%SeenString") or
+                dropUsesMemberwiseCopyState(fieldOwnedType) or
+                (dropKindOfTypeState(fieldOwnedType) > 0 and
+                    (fieldType == "ptr" or fieldType == "i64"))) {
+                pendingFields = pendingFields + fieldOwnedType + "\t" + ledgerReg + "\n"
+            }
+        }
         slFieldRegs.push(fieldReg)
         slFieldTypes.push(fieldType)
         slGepIndices.push(gepIndex)
@@ -514,6 +662,14 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
     endConstructionFieldRefsState()
     emitStructFieldStoresImpl(output, getFeatureRegBoxImpl(), structLayout,
         mallocReg, slFieldRegs, slFieldTypes, slGepIndices)
+    if pendingStorage != "" {
+        commitStructLiteralFieldsState(output, pendingFields)
+        if not dropClaimCleanupTemp(output, pendingStorage,
+            structLiteralStorageCleanupNameState(structName)) {
+            println("error[E_VALUE_REFERENCE_TRACKING]: missing construction allocation")
+            processExit(1)
+        }
+    }
 
     if isClassTypeState(structName) or isClassHandleLikeTypeState(structName) {
         let i64Reg = getNextRegFn(getFeatureRegBoxImpl())

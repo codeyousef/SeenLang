@@ -3,7 +3,7 @@ import typechecker.safety_mode.{setDropModeEnabled}
 import codegen.ir_drop_glue.{dropResetValueLayouts, dropBindValueLayouts,
     dropBindActiveValueLayouts, dropValueRegisterHandleTemp,
     emitDropStringFunctionSlots, dropResetFunctionState,
-    dropStringTempMark, emitDropStringReleaseTempsFrom}
+    dropStringTempMark, emitDropStringReleaseTempsFrom, dropRegisterCleanupTemp, dropClaimCleanupTemp}
 import codegen.ir_generic_aggregate.{genericAggregateRegistryImpl,
     genericAggregateNativeCollectionBaseImpl, setGenericAggregateTrustedStdlibRootImpl}
 import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl,
@@ -21,6 +21,8 @@ import codegen.ir_call_runtime.{emitResultRuntimeBuiltinCallImpl}
 import codegen.ir_value_coercion.{nativeCollectionWordLayoutImpl}
 import codegen.ir_method_call_plan.{shouldPrepareEarlyMethodFastPathArgsImpl}
 import codegen.ir_method_receiver_predicates.{nativeCollectionMethodNameImpl}
+import codegen.ir_struct_literal_driver.{ensureStructLiteralStorageCleanupState}
+import codegen.ir_codegen_feature_state.{getFeatureGeneratedDefinitionsImpl}
 
 fun requireCallBoxing(condition: Bool, message: String) r: Void {
     if not condition { abort(message) }
@@ -157,6 +159,36 @@ fun main() r: Int {
     prepareOwnedValueStoreCoreImpl(copied, canonical, "%borrowed", false)
     requireCallBoxing(copied.toString().contains("@seen_value_retain(ptr"),
         "owning borrowed Value argument must acquire its independent count")
+    let beforeDefinition = getFeatureGeneratedDefinitionsImpl().length()
+    ensureStructLiteralStorageCleanupState(canonical, "{ %SeenString }", 16)
+    let classRollback = getFeatureGeneratedDefinitionsImpl().substring(beforeDefinition,
+        getFeatureGeneratedDefinitionsImpl().length())
+    requireCallBoxing(classRollback.contains("@seen_value_release(ptr %p)") and
+        classRollback.contains("@seen_value_free(ptr %p") and
+        not classRollback.contains(".__value_fields_release"),
+        "partial RC construction must free only its allocation, not uninitialized fields")
+    let beforeInlineDefinition = getFeatureGeneratedDefinitionsImpl().length()
+    ensureStructLiteralStorageCleanupState("RollbackWide", "{ <8 x i64>, %SeenString }", 80)
+    let inlineRollback = getFeatureGeneratedDefinitionsImpl().substring(beforeInlineDefinition,
+        getFeatureGeneratedDefinitionsImpl().length())
+    requireCallBoxing(inlineRollback.contains("@seen_inline_storage_free(ptr %p") and
+        inlineRollback.contains("getelementptr { i8, { <8 x i64>, %SeenString } }") and
+        not inlineRollback.contains(".__drop"),
+        "partial inline storage must preserve LLVM alignment and avoid user destructors")
+    let beforeStorage = dropStringTempMark()
+    let storage = StringBuilder.new()
+    requireCallBoxing(dropRegisterCleanupTemp(storage, "%partial", "rollback.storage"),
+        "partial allocation must enter the return-edge ledger")
+    let failedConstruction = StringBuilder.new()
+    emitDropStringReleaseTempsFrom(failedConstruction, registers, beforeStorage)
+    requireCallBoxing(failedConstruction.toString().contains("rollback.storage\"(i64"),
+        "later field early exit must run allocation-only rollback")
+    requireCallBoxing(dropClaimCleanupTemp(storage, "%partial", "rollback.storage"),
+        "emitting an error edge must preserve metadata for the success continuation")
+    let completedConstruction = StringBuilder.new()
+    emitDropStringReleaseTempsFrom(completedConstruction, registers, beforeStorage)
+    requireCallBoxing(not completedConstruction.toString().contains("rollback.storage"),
+        "completed construction must not release its transferred allocation")
     let beforePending = dropStringTempMark()
     let pending = StringBuilder.new()
     let firstPending = parkOwnedValueArgumentCoreImpl(pending, canonical, "%borrowed")

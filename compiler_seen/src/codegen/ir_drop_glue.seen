@@ -937,11 +937,9 @@ fun dropValueRegisterHandleTemp(output: StringBuilder, valueReg: String,
 // Temporary ownership of a partially built container uses the existing
 // fixed function slots. The tagged entry calls ordinary drop glue, separate
 // from the immutable heap value's RC release ABI.
-fun dropRegisterOwnedHandleTemp(output: StringBuilder, valueReg: String,
-    typeName: String) r: Bool {
-    if not dropStringSlotsReady() or not valueReg.startsWith("%") or
-        dropTypeKind(typeName) == 0 { return false }
-    let tagged = "@owner:" + typeName
+fun dropRegisterTaggedHandleTemp(output: StringBuilder, valueReg: String,
+    tagged: String) r: Bool {
+    if not dropStringSlotsReady() or not valueReg.startsWith("%") { return false }
     var i = g_strTempDepth - 1
     while i >= g_strTempFloor {
         if g_strTempRegs[i] == valueReg and g_strTempTypes[i] == tagged { return true }
@@ -957,6 +955,19 @@ fun dropRegisterOwnedHandleTemp(output: StringBuilder, valueReg: String,
     dropSetValueTempGroup(g_strTempDepth, "", "")
     g_strTempDepth = g_strTempDepth + 1
     return true
+}
+
+fun dropRegisterOwnedHandleTemp(output: StringBuilder, valueReg: String,
+    typeName: String) r: Bool {
+    if dropTypeKind(typeName) == 0 { return false }
+    return dropRegisterTaggedHandleTemp(output, valueReg, "@owner:" + typeName)
+}
+// Internal rollback callback, not a user destructor. The caller emits its
+// exact definition and parks only resources whose acquisition has completed.
+fun dropRegisterCleanupTemp(output: StringBuilder, valueReg: String,
+    callbackName: String) r: Bool {
+    if callbackName == "" { return false }
+    return dropRegisterTaggedHandleTemp(output, valueReg, "@cleanup:" + callbackName)
 }
 
 fun dropValueClaimHandleTemp(output: StringBuilder, valueReg: String,
@@ -982,6 +993,11 @@ fun dropClaimOwnedHandleTemp(output: StringBuilder, valueReg: String,
 
 // A consumer keeps this value: take it out of its slot. False when the
 // value is not a registered temporary.
+fun dropClaimCleanupTemp(output: StringBuilder, valueReg: String,
+    callbackName: String) r: Bool {
+    return dropValueClaimHandleTemp(output, valueReg, "@cleanup:" + callbackName)
+}
+
 fun dropStringClaimTemp(output: StringBuilder, valueReg: String) r: Bool {
     let entry = dropStringFindTemp(valueReg)
     if entry < 0 { return false }
@@ -1025,12 +1041,17 @@ fun emitDropStringReleaseTempsFrom(output: StringBuilder,
             } else {
                 let handle = getNextRegFn(regBox)
                 output.append("  " + handle + " = load i64, ptr " + slot + "\n")
-                if g_strTempTypes[i].startsWith("@owner:") {
-                    let ownedType = g_strTempTypes[i].substring(7, g_strTempTypes[i].length())
-                    output.append("  call void @\"" + ownedType + ".__drop\"(i64 " + handle + ")\n")
+                if g_strTempTypes[i].startsWith("@cleanup:") {
+                    let callbackName = g_strTempTypes[i].substring(9, g_strTempTypes[i].length())
+                    output.append("  call void @\"" + callbackName + "\"(i64 " + handle + ")\n")
                 } else {
-                    output.append("  call void @\"" + g_strTempTypes[i] +
-                        ".__value_release\"(i64 " + handle + ")\n")
+                    if g_strTempTypes[i].startsWith("@owner:") {
+                        let ownedType = g_strTempTypes[i].substring(7, g_strTempTypes[i].length())
+                        output.append("  call void @\"" + ownedType + ".__drop\"(i64 " + handle + ")\n")
+                    } else {
+                        output.append("  call void @\"" + g_strTempTypes[i] +
+                            ".__value_release\"(i64 " + handle + ")\n")
+                    }
                 }
                 output.append("  store %SeenString zeroinitializer, ptr " +
                     slot + "\n")

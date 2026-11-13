@@ -17,6 +17,64 @@ fun observedLabel(label: Label) r: Label {
 }
 fun forwardedMap(map: HashMap<Int, Label>) r: HashMap<Int, Label> { return map }
 fun packetView(packet: Packet) r: Packet { return packet }
+var completedConstructions: Int = 0
+var completedChildren: Int = 0
+class ConstructionChild {
+    let text: String
+    let values: Array<String>
+    let code: Int
+    fun drop() r: Void {
+        if this.text == "" or this.values.length() != 1 or this.code != 3 {
+            abort("child destructor observed incomplete construction")
+        }
+        completedChildren = completedChildren + 1
+    }
+}
+class ConstructionOwner {
+    let text: String
+    let child: ConstructionChild
+    let label: Label
+    let code: Int
+    fun drop() r: Void {
+        if this.code != 3 or this.text == "" {
+            abort("user destructor observed a partially constructed owner")
+        }
+        completedConstructions = completedConstructions + 1
+    }
+}
+fun constructionValues(index: Int) r: Array<String> {
+    let values = Array<String>()
+    values.push("values-" + index.toString())
+    return values
+}
+fun stagedOwner(label: Label, fail: Bool, index: Int) r: Result<Int, Int> {
+    let child = ConstructionChild{text: "child-" + index.toString(),
+        values: constructionValues(index), code: 3}
+    let owner = ConstructionOwner{
+        text: "owner-" + index.toString(), child: child, label: label,
+        code: argument(fail)?
+    }
+    owner.free()
+    return Ok<Int, Int>(3)
+}
+fun stagedNested(label: Label, index: Int) r: Result<Int, Int> {
+    let owner = ConstructionOwner{
+        text: "outer-" + index.toString(),
+        child: ConstructionChild{text: "nested-" + index.toString(),
+            values: constructionValues(index), code: argument(true)?},
+        label: label, code: 3
+    }
+    owner.free()
+    return Ok<Int, Int>(3)
+}
+fun stagedPacket(label: Label, fail: Bool, index: Int) r: Result<Int, Int> {
+    let packet = Packet{label: label, text: "staged-" + index.toString(), tag: argument(fail)?}
+    return Ok<Int, Int>(packet.tag)
+}
+fun stagedEmpty(label: Label) r: Result<Int, Int> {
+    let packet = Packet{tag: argument(true)?, label: label, text: "unreached"}
+    return Ok<Int, Int>(packet.tag)
+}
 fun argument(fail: Bool) r: Result<Int, Int> {
     if fail { return Err<Int, Int>(7) }
     return Ok<Int, Int>(3)
@@ -46,6 +104,25 @@ fun round(index: Int) r: Void {
     }
     if label.text != "label-" + index.toString() {
         abort("argument early exit destroyed the caller's receiver count")
+    }
+    let beforeOwners = completedConstructions
+    let beforeChildren = completedChildren
+    let failedOwner = stagedOwner(label, true, index)
+    let successfulOwner = stagedOwner(label, false, index)
+    let failedPacket = stagedPacket(label, true, index)
+    let successfulPacket = stagedPacket(label, false, index)
+    let emptyPacket = stagedEmpty(label)
+    let failedNested = stagedNested(label, index)
+    if failedNested.isOk() or failedOwner.isOk() or successfulOwner.isErr() or failedPacket.isOk() or
+        successfulPacket.isErr() or emptyPacket.isOk() {
+        abort("staged constructor lost an error or a successful value")
+    }
+    if completedConstructions != beforeOwners + 1 or
+        completedChildren != beforeChildren + 2 {
+        abort("partial construction invoked a user destructor or lost an initialized owner")
+    }
+    if label.text != "label-" + index.toString() {
+        abort("partial construction destroyed the source Value's independent count")
     }
     let map = HashMap<Int, Label>()
     let beforeCalls = observedArguments
