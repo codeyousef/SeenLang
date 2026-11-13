@@ -195,6 +195,25 @@ run overflow_panic_default
 expect_out overflow_panic_default "steps: 6"
 expect_out overflow_panic_default "after overflow"
 
+# The audited test_overflow_panic program (test audit 2026-11): it used to
+# produce IR that opt rejected under --panic-on-overflow.
+OVERFLOW_PANIC_TEST="$ROOT_DIR/tests/misc_root_tests/test_overflow_panic.seen"
+for mode in trap wrap; do
+    flags=()
+    [ "$mode" = trap ] && flags=(--panic-on-overflow)
+    SEEN_INTERNAL_UNMIGRATED_TESTS=1 timeout --foreground --kill-after=10s 600s \
+        bash "$ATTESTED_SEEN" "$COMPILER" compile "$OVERFLOW_PANIC_TEST" \
+        "$WORK_DIR/audit_overflow_$mode" --no-cache "${flags[@]}" \
+        >"$WORK_DIR/audit_overflow_$mode.compile.log" 2>&1 ||
+        { tail -n 40 "$WORK_DIR/audit_overflow_$mode.compile.log" >&2
+          fail "test_overflow_panic.seen did not compile ($mode)"; }
+    run "audit_overflow_$mode"
+done
+expect_out audit_overflow_trap "Max Int: 9223372036854775807"
+refuse_out audit_overflow_trap "Result after overflow"
+expect_trap audit_overflow_trap "PANIC: integer overflow in add: 9223372036854775807 + 1"
+expect_out audit_overflow_wrap "Result after overflow: -9223372036854775808"
+
 # --- Division by zero traps ----------------------------------------------
 compile div_zero div_zero
 run div_zero
