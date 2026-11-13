@@ -500,7 +500,8 @@ fun dropTypeKind(typeName: String) r: Int {
     }
     if dropActiveInlineValueType(typeName) { return 9 }
     if dropOwnedInlineType(typeName) and
-        dropInlineStorageHasReferences(typeName, 0) { return 9 }
+        (dropInlineStorageHasReferences(typeName, 0) or
+            dropInlineUserCleanupType(typeName)) { return 9 }
     if dropArrayElementType(typeName) != "" { return 2 }
     if ownershipNullableHeaderPayload(typeName) != "" { return 4 }
     if dropOptionPayloadType(typeName) != "" { return 4 }
@@ -1263,6 +1264,8 @@ fun dropFieldLayoutFits(kind: Int, layoutType: String) r: Bool {
 // The same release callback serves inline array elements and regional heap
 // values; storage release remains the caller's responsibility. Metadata is
 // supplied only after semantic identity and Value proof have been resolved.
+var g_dropInlineDestructorRows: String = ""
+var g_dropSavedInlineDestructorRows: Array<String> = Array<String>()
 var g_dropInlineUserCleanupTypes: String = "|"
 var g_dropSavedInlineUserCleanupTypes: Array<String> = Array<String>()
 var g_dropOwnedInlineTypes: String = "|"
@@ -1286,6 +1289,7 @@ fun dropResetValueLayouts() r: Void {
     g_dropActiveImmutableValueClasses = "|"
     g_dropOwnedInlineTypes = "|"
     g_dropInlineUserCleanupTypes = "|"
+    g_dropInlineDestructorRows = ""
 }
 
 fun dropBindActiveValueLayouts(inlineTypes: String, valueClasses: String)
@@ -1308,6 +1312,26 @@ fun dropActiveInlineValueType(typeName: String) r: Bool {
 fun dropActiveImmutableValueClass(typeName: String) r: Bool {
     return g_dropActiveImmutableValueClasses.contains("|" +
         dropCanonicalType(typeName) + "|")
+}
+
+// Only validated actual method declarations enter this table. Keeping the
+// emitted symbol with its physical type avoids treating a same-named free
+// function, invalid shadow or inherited allocation as a destructor.
+fun dropBindInlineDestructorRows(rows: String) r: Void {
+    g_dropInlineDestructorRows = rows
+}
+fun dropInlineDestructorSymbol(typeName: String) r: String {
+    let canonical = dropCanonicalType(typeName)
+    let rows = dropSplitList(g_dropInlineDestructorRows, "\n")
+    var i = 0
+    while i < rows.length() {
+        let separator = rows[i].indexOf("\t", 0)
+        if separator >= 0 and rows[i].substring(0, separator) == canonical {
+            return rows[i].substring(separator + 1, rows[i].length())
+        }
+        i = i + 1
+    }
+    return ""
 }
 
 // Physical cleanup metadata prepares entry storage only. This list does
@@ -1949,6 +1973,79 @@ fun dropAppendRuntimeCollectionGlue(output: StringBuilder, typeName: String,
     output.append("  br label %done\ndone:\n  ret void\n}\n\n")
 }
 
+// Complete physical Data destruction takes an address, including for an
+// initialized value whose entire representation is zero. The region owns
+// deferred validity records; this callback never captures a frame flag and
+// never releases the enclosing inline storage.
+fun dropAppendInlineOwnerGlue(output: StringBuilder, typeName: String,
+    pending: Array<String>) r: Void {
+    let canonical = dropCanonicalType(typeName)
+    let index = dropClassStorageIndexOfBase(dropGenericBase(canonical))
+    if index < 0 { abort("error[E_VALUE_LAYOUT]: missing complete inline destructor layout") }
+    let fields = dropInlinePlaceFieldTypes(canonical)
+    let layout = g_dropStructLayouts[index]
+    let layouts = extractStructFieldTypesImpl(layout)
+    if fields.length() != layouts.length() {
+        abort("error[E_VALUE_LAYOUT]: complete inline destructor field count mismatch")
+    }
+    let userDrop = dropInlineDestructorSymbol(canonical)
+    if userDrop == "" and dropClassHasMethod(index, "drop") {
+        abort("error[E_DROP_SIGNATURE]: inline destructor lacks validated declaration identity")
+    }
+    output.append(dropStringHelperDefinition())
+    output.append("define linkonce_odr " + dropGlueDefinitionMarker(canonical) +
+        " nounwind {\nentry:\n")
+    output.append("  %null = icmp eq i64 %h, 0\n")
+    output.append("  br i1 %null, label %done, label %check\ncheck:\n")
+    output.append("  %p = inttoptr i64 %h to ptr\n")
+    output.append("  %initialized = call i64 @seen_region_inline_live(ptr %p, ptr @\"" +
+        canonical + ".__drop\")\n")
+    output.append("  %live = icmp ne i64 %initialized, 0\n")
+    output.append("  br i1 %live, label %destroy, label %done\ndestroy:\n")
+    output.append("  call void @seen_region_inline_set_live(ptr %p, ptr @\"" +
+        canonical + ".__drop\", i64 0)\n")
+    if userDrop != "" {
+        dropNoteUserDropClass(canonical)
+        // The destructor's field-only receiver cleanup handles fields left
+        // live by its body. Calling member cleanup here would drop them twice.
+        output.append("  call void @\"" + userDrop + "\"(ptr %p)\n")
+    } else {
+        var i = 0
+        while i < fields.length() {
+            let fieldType = fields[i]
+            let offset = computeStructFieldOffsetFromLayoutImpl(layout, i,
+                g_dropStructNames, g_dropStructLayouts, g_dropStructSizes)
+            if offset < 0 { abort("error[E_VALUE_LAYOUT]: missing complete inline field offset") }
+            let tag = i.toString()
+            if dropInlineValueType(fieldType) and dropInlineUserCleanupType(fieldType) {
+                if dropTypeKind(fieldType) != 9 {
+                    abort("error[E_VALUE_REFERENCE_TRACKING]: inactive nested inline destructor")
+                }
+                output.append("  %field" + tag +
+                    " = getelementptr inbounds i8, ptr %p, i64 " + offset.toString() + "\n")
+                output.append("  %word" + tag + " = ptrtoint ptr %field" + tag + " to i64\n")
+                output.append("  call void @\"" + dropCanonicalType(fieldType) +
+                    ".__drop\"(i64 %word" + tag + ")\n")
+                pending.push(fieldType)
+            } else {
+                if fieldType == "String" and layouts[i] == "%SeenString" {
+                    let address = "%string" + tag
+                    output.append("  " + address +
+                        " = getelementptr inbounds i8, ptr %p, i64 " + offset.toString() + "\n")
+                    emitDropStringAt(output, "inline" + tag, address)
+                } else {
+                    if dropFieldLayoutFits(dropTypeKind(fieldType), layouts[i]) {
+                        dropAppendFieldDrop(output, fieldType, layouts[i], offset,
+                            "inline" + tag, pending)
+                    }
+                }
+            }
+            i = i + 1
+        }
+    }
+    output.append("  br label %done\ndone:\n  ret void\n}\n\n")
+}
+
 // A zero-initialized constructor object may own initialized fields before
 // its invariants hold. Rollback drops those fields and storage, never userdrop.
 fun dropConstructionCleanupName(typeName: String) r: String {
@@ -2103,11 +2200,15 @@ fun emitDropGlueDefinition(output: StringBuilder, typeName: String) r: Void {
             }
             if kind == 9 {
                 dropGlueMarkEmitted(current)
-                output.append(dropValueFieldsDefinitionsFor(current, false))
-                output.append("define linkonce_odr " +
-                    dropGlueDefinitionMarker(current) + " nounwind {\nentry:\n")
-                output.append("  call void " + dropValueFieldsSymbol(current, false) +
-                    "(i64 %h)\n  ret void\n}\n\n")
+                if dropOwnedInlineType(current) and dropInlineUserCleanupType(current) {
+                    dropAppendInlineOwnerGlue(output, current, pending)
+                } else {
+                    output.append(dropValueFieldsDefinitionsFor(current, false))
+                    output.append("define linkonce_odr " +
+                        dropGlueDefinitionMarker(current) + " nounwind {\nentry:\n")
+                    output.append("  call void " + dropValueFieldsSymbol(current, false) +
+                        "(i64 %h)\n  ret void\n}\n\n")
+                }
             }
         }
     }
@@ -2166,8 +2267,13 @@ fun emitDropValue(output: StringBuilder, regBox: Array<Int>,
         output.append("  " + slot + " = alloca " + llvmType + "\n")
         output.append("  store " + llvmType + " " + valueReg + ", ptr " + slot + "\n")
         output.append("  " + handle + " = ptrtoint ptr " + slot + " to i64\n")
-        output.append("  call void " + dropValueFieldsSymbol(typeName, false) +
-            "(i64 " + handle + ")\n")
+        if dropOwnedInlineType(typeName) and dropInlineUserCleanupType(typeName) {
+            output.append("  call void @\"" + dropCanonicalType(typeName) +
+                ".__drop\"(i64 " + handle + ")\n")
+        } else {
+            output.append("  call void " + dropValueFieldsSymbol(typeName, false) +
+                "(i64 " + handle + ")\n")
+        }
         output.append("  call void @llvm.stackrestore(ptr " + stack + ")\n")
         return
     }
@@ -2300,6 +2406,19 @@ fun emitDropSlotWithRegBox(output: StringBuilder, regBox: Array<Int>,
     }
     let kind = dropTypeKind(typeName)
     if kind == 0 { return }
+    if kind == 9 and dropOwnedInlineType(typeName) and
+        dropInlineUserCleanupType(typeName) {
+        if dropInlineDestructorSymbol(typeName) != "" {
+            if not emitDropLivePlaceCallback(output, regBox, slotReg, "", slotReg,
+                dropCanonicalType(typeName) + ".__drop") {
+                abort("error[E_VALUE_REFERENCE_TRACKING]: missing complete inline owner validity")
+            }
+        } else {
+            emitDropInlinePlaceFields(output, regBox, slotReg, "", slotReg, typeName, 0)
+        }
+        emitDropZeroSlot(output, kind, slotReg, typeName)
+        return
+    }
     let drainCount = dropDrainPrefixSlot(slotReg)
     if drainCount != "" {
         emitDropDrainedInlineSlot(output, regBox, typeName, slotReg, drainCount)
@@ -2487,7 +2606,7 @@ fun emitDropInlinePlaceFields(output: StringBuilder, regBox: Array<Int>,
             if dropInlineValueType(fieldType) {
                 let childIndex = dropClassStorageIndexOfBase(dropGenericBase(fieldType))
                 if childIndex < 0 { abort("error[E_VALUE_LAYOUT]: unresolved inline child destructor") }
-                if dropClassHasMethod(childIndex, "drop") {
+                if dropInlineDestructorSymbol(fieldType) != "" {
                     if not emitDropLivePlaceCallback(output, regBox, rootSlot, fieldPath,
                         fieldAddress, fieldType + ".__drop") {
                         abort("error[E_VALUE_REFERENCE_TRACKING]: missing inline child validity")
@@ -2917,6 +3036,8 @@ fun dropEnterNestedFunction() r: Void {
     dropPushSavedString(g_dropSavedInlineReceiverSlots, g_dropSavedDepth,
         g_dropInlineReceiverSlot)
     g_dropInlineReceiverSlot = ""
+    dropPushSavedString(g_dropSavedInlineDestructorRows, g_dropSavedDepth,
+        g_dropInlineDestructorRows)
     dropPushSavedString(g_dropSavedInlineUserCleanupTypes, g_dropSavedDepth,
         g_dropInlineUserCleanupTypes)
     dropPushSavedString(g_dropSavedOwnedInlineTypes, g_dropSavedDepth,
@@ -2969,6 +3090,7 @@ fun dropLeaveNestedFunction() r: Void {
     g_dropInDestructor = g_dropSavedInDestructor[g_dropSavedDepth]
     g_dropOwnedInlineTypes = g_dropSavedOwnedInlineTypes[g_dropSavedDepth]
     g_dropInlineUserCleanupTypes = g_dropSavedInlineUserCleanupTypes[g_dropSavedDepth]
+    g_dropInlineDestructorRows = g_dropSavedInlineDestructorRows[g_dropSavedDepth]
     g_dropCleanupEdgeDepth = g_dropSavedCleanupEdgeDepths[g_dropSavedDepth]
     g_dropInlineValueTypes = g_dropSavedInlineValueTypes[g_dropSavedDepth]
     g_dropImmutableValueClasses = g_dropSavedImmutableValueClasses[g_dropSavedDepth]

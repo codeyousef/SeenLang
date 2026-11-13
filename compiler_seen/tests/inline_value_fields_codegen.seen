@@ -1,5 +1,6 @@
 import typechecker.ownership_rules.{ownershipNullableHeaderTypeFor, ownershipNullableHeaderPayload}
 import codegen.ir_option_aggregate.{emitOptionIntoSomeImpl, emitOptionBorrowedHeaderSnapshotImpl}
+import codegen.ir_drop_glue.{dropBindInlineDestructorRows, dropInlineDestructorSymbol, dropAppendInlineOwnerGlue, dropBindOwnedInlineLayouts, emitDropSlotWithRegBox}
 import codegen.ir_stmt_decl.{buildForInPrivateSlotNameImpl, resolveForInPrivateSlotNameImpl}
 import codegen.ir_drop_glue.{dropRegisterDrainPrefix, dropDrainPrefixSlot, emitDropDrainedInlineSlot}
 import codegen.ir_drop_glue.{emitDropRegionalInlineLive, emitDropRegionalInlineTree}
@@ -625,6 +626,39 @@ fun main() r: Int {
     expectValueFields(regionalRevive.toString().contains("ptr @\"UserMark.__drop\", i64 1") and
         not regionalRevive.toString().contains("i64 0)"),
         "replacement must revive every typed descendant by the same stable key")
+    dropBindInlineDestructorRows("UserMark\tUserMark_drop\n")
+    expectValueFields(dropInlineDestructorSymbol("UserMark") == "UserMark_drop" and
+        dropInlineDestructorSymbol("UserPair") == "",
+        "only a validated direct declaration selects an inline destructor body")
+    dropEnterNestedFunction()
+    dropResetValueLayouts()
+    expectValueFields(dropInlineDestructorSymbol("UserMark") == "",
+        "reset clears actual destructor identities alongside layout metadata")
+    dropLeaveNestedFunction()
+    expectValueFields(dropInlineDestructorSymbol("UserMark") == "UserMark_drop",
+        "nested scratch restores actual destructor symbols")
+    dropBindOwnedInlineLayouts("UserMark|UserPair")
+    let completeMark = StringBuilder.new()
+    let completePending = Array<String>()
+    dropAppendInlineOwnerGlue(completeMark, "UserMark", completePending)
+    let completeCode = completeMark.toString()
+    expectValueFields(completeCode.contains("@seen_region_inline_live(ptr %p, ptr @\"UserMark.__drop\")") and
+        completeCode.contains("@seen_region_inline_set_live(ptr %p, ptr @\"UserMark.__drop\", i64 0)") and
+        completeCode.contains("call void @\"UserMark_drop\"(ptr %p)") and
+        not completeCode.contains("@\"UserMark.__value_fields_release\"") and
+        not completeCode.contains("load i64, ptr %p") and
+        not completeCode.contains("@seen_pool_free") and
+        not completeCode.contains("@seen_inline_storage_free"),
+        "complete zero-valued Data invokes one body through region-lived validity without duplicate fields or storage release")
+    let completePair = StringBuilder.new()
+    dropAppendInlineOwnerGlue(completePair, "UserPair", completePending)
+    let completePairCode = completePair.toString()
+    expectValueFields(completePairCode.contains("ptr %p, i64 0") and
+        completePairCode.contains("ptr %p, i64 8") and
+        completePairCode.contains("@\"UserMark.__drop\"(i64 %word0)") and
+        completePairCode.contains("@\"UserMark.__drop\"(i64 %word1)") and
+        not completePairCode.contains("UserPair_drop"),
+        "a containing Data without a destructor calls complete typed child cleanup at real offsets")
     dropRegisterDrainPrefix("%drained.array", "%drained.consumed")
     dropEnterNestedFunction()
     expectValueFields(dropDrainPrefixSlot("%drained.array") == "",
@@ -684,6 +718,18 @@ fun main() r: Int {
         not remainingCode.contains("@seen_pool_free") and
         not remainingCode.contains("@seen_inline_storage_free"),
         "field-only teardown runs remaining child destructors without root recursion or freeing inline storage")
+    let scopedPartial = StringBuilder.new()
+    emitDropSlotWithRegBox(scopedPartial, partialRegs, "UserPair", "%partial.owner")
+    expectValueFields(scopedPartial.toString().contains("load i1, ptr " + movedChildFlag) and
+        scopedPartial.toString().contains("load i1, ptr " + remainingChildFlag) and
+        not scopedPartial.toString().contains("load %UserPair"),
+        "scoped partially moved Data teardown visits live places rather than copying moved bytes")
+    let completeZeroValue = StringBuilder.new()
+    emitDropValue(completeZeroValue, partialRegs, "UserMark", "%initialized.zero")
+    expectValueFields(dropTypeKind("UserMark") == 9 and
+        completeZeroValue.toString().contains("call void @\"UserMark.__drop\"") and
+        not completeZeroValue.toString().contains("@\"UserMark.__value_fields_release\""),
+        "a complete scalar Data temporary calls its user destructor even when no field needs cleanup")
     println("PASS: inline value member callbacks")
     return 0
 }
