@@ -4,9 +4,10 @@ import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
 import codegen.ir_drop_glue.{dropGlueActive}
 import codegen.ir_autofree_state.{dropStringTakeValueState}
+import codegen.ir_method_array_mutator_emit.{releaseLiteralStorageImpl}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
 import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalStructLayoutsImpl, getGlobalStructSizesImpl, getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl, narrowPayloadTypeImpl}
-import codegen.ir_codegen_type_state.{isClassHandleLikeTypeState, isClassTypeState, isDataTypeState, mapTypeState}
+import codegen.ir_codegen_type_state.{isClassHandleLikeTypeState, isClassTypeState, isDataTypeState, getDataTypeSizeState, mapTypeState}
 import codegen.ir_expr_type_driver.{inferExpressionTypeState}
 import codegen.ir_field_lookup_state.{getFieldInfoState, getFieldTypeState}
 import codegen.ir_field_lookup_state.{getSeenFieldTypeState, getSeenFieldTypeOrSlotDefaultState, classFieldDefaultMethodState, classFieldDefaultOwnerState}
@@ -410,6 +411,13 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
                 let loadedFieldReg = getNextRegFn(getFeatureRegBoxImpl())
                 output.append("  " + loadedFieldReg + " = load " +
                     fieldType + ", ptr " + fieldReg + "\n")
+                let nestedType = inferLoweredExpressionType(ctx, fieldValueExpr)
+                if isDataTypeState(nestedType) {
+                    // Its members move into the containing literal's inline
+                    // field; only the temporary materialization header ends.
+                    releaseLiteralStorageImpl(output, fieldReg,
+                        getDataTypeSizeState(nestedType))
+                }
                 fieldReg = loadedFieldReg
             } else {
                 let fieldValueSeenType = inferLoweredExpressionType(ctx,
