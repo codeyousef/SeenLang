@@ -20,6 +20,9 @@ TMP_DIR="$WORK"
 FIXTURE_ARTIFACT_PREFIX=sha256-ownership
 run_compiler() { env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
 source "$ROOT_DIR/scripts/compiled_fixture_support.sh"
+# Preserve the original explicit release/ThinLTO x86-64 coverage.
+seen_fixture_release_flags=(--release --lto=thin)
+FIXTURE_TARGET_CPU=x86-64
 for closure in mixed strict; do
     unset SEEN_INTERNAL_MIGRATION_CHECK
     if [ "$closure" = strict ]; then export SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src; fi
