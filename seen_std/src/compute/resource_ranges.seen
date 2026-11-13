@@ -83,9 +83,13 @@ class GpuRangeSet {
         if index < 0 or not allocationBudgetAvailable(4096) {
             return Err<GpuRangeReservation, GpuError>(gpuFailure("gpu.limit", "gpu.allocator.ranges", "GPU free ranges or metadata budget cannot satisfy this allocation"))
         }
-        let range = this.ranges[index]; let mask = alignment - (1 as UInt64)
-        let start = (range.offset + mask) & ~mask; let prefix = start - range.offset
-        let suffix = range.bytes - prefix - bytes; var extra = -1
+        // Admission may grow the array. Keep only scalar geometry across it,
+        // then access the element again after metadata admission finishes.
+        let offset = this.ranges[index].offset
+        let availableBytes = this.ranges[index].bytes
+        let mask = alignment - (1 as UInt64)
+        let start = (offset + mask) & ~mask; let prefix = start - offset
+        let suffix = availableBytes - prefix - bytes; var extra = -1
         if prefix > (0 as UInt64) and suffix > (0 as UInt64) {
             extra = this.spare()
             if extra < 0 {
@@ -94,12 +98,14 @@ class GpuRangeSet {
         }
         let reservation = GpuRangeReservation{offset: start, bytes: bytes}
         if prefix > (0 as UInt64) {
-            range.bytes = prefix
+            this.ranges[index].bytes = prefix
             if suffix > (0 as UInt64) {
                 let tail = this.ranges[extra]; tail.offset = start + bytes; tail.bytes = suffix; tail.active = true
             }
         } else {
-            range.offset = start + bytes; range.bytes = suffix; range.active = suffix > (0 as UInt64)
+            this.ranges[index].offset = start + bytes
+            this.ranges[index].bytes = suffix
+            this.ranges[index].active = suffix > (0 as UInt64)
         }
         this.freeBytes = this.freeBytes - bytes
         return Ok<GpuRangeReservation, GpuError>(reservation)
@@ -122,9 +128,13 @@ class GpuRangeSet {
             index = index + 1
         }
         if left >= 0 {
-            let range = this.ranges[left]; range.bytes = range.bytes + bytes
+            let leftBytes = this.ranges[left].bytes + bytes
             if right >= 0 {
-                let tail = this.ranges[right]; range.bytes = range.bytes + tail.bytes; tail.active = false
+                let rightBytes = this.ranges[right].bytes
+                this.ranges[left].bytes = leftBytes + rightBytes
+                this.ranges[right].active = false
+            } else {
+                this.ranges[left].bytes = leftBytes
             }
         } else {
             if right >= 0 {
@@ -145,14 +155,13 @@ class GpuRangeSet {
         if this.freeBytes != this.capacity {
             return Err<Bool, GpuError>(gpuFailure("gpu.busy", "gpu.allocator.ranges", "GPU range owner still has allocations"))
         }
-        var index = 0
-        while index < this.ranges.length() { this.ranges[index].free(); index = index + 1 }
-        this.ranges.free(); this.closed = true
+        while this.ranges.length() > 0 { this.ranges.pop().free() }
+        this.closed = true
         return Ok<Bool, GpuError>(true)
     }
     fun release() r: Result<Bool, GpuError> {
         let closed = this.close()
         if closed.isErr() { return closed }
-        closed.releaseContainer(); this.free(); return Ok<Bool, GpuError>(true)
+        closed.releaseContainer(); this.ranges.free(); this.free(); return Ok<Bool, GpuError>(true)
     }
 }
