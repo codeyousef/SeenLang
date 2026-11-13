@@ -7,7 +7,7 @@ import codegen.ir_drop_glue.{dropBindRegistry, dropBindValueLayouts,
     dropValueRegisterHandleTemp, dropValueClaimHandleTemp,
     dropStringNewestTempSince, emitDropStringReleaseTempsFrom,
     dropStringTempMark, dropValueGroupTempsSince, dropValueAliasGroupTemp,
-    dropValueClaimGroupTemp, dropSlotLlvmType, emitDropZeroSlot, emitDropLoadSlot}
+    dropValueClaimGroupTemp, dropActiveImmutableValueClass, dropActiveInlineValueType, dropSlotLlvmType, emitDropZeroSlot, emitDropLoadSlot}
 
 fun expectValueFields(condition: Bool, message: String) r: Void {
     if not condition { abort(message) }
@@ -39,6 +39,10 @@ fun main() r: Int {
     dropBindRegistry(names, layouts, fieldTypes, sizes, noMethods,
         noMethods, "Leaf|Nested")
     dropBindValueLayouts("Leaf|Nested", "Child|Envelope")
+    expectValueFields(not dropActiveImmutableValueClass("Child"),
+        "preparing RC callbacks must never activate pool-class consumers")
+    expectValueFields(not dropActiveInlineValueType("Nested"),
+        "preparing member callbacks must never activate inline owner handling")
     dropGlueSyncModule("value-fields-test", 0)
     let release = dropValueFieldsDefinitionsFor("Nested", false)
     expectValueFields(release.contains(
