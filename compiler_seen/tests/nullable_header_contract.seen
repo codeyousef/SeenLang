@@ -1,0 +1,29 @@
+import typechecker.ownership_rules.{conventionTableClear, conventionTableSet,
+    conventionTableText, conventionTableLoad, functionResultHasBorrowedNullablePayload,
+    ownershipNullableHeaderType, ownershipIsNullableConstructor, ownershipNativeNullableLookup}
+
+fun main() r: Int {
+    conventionTableClear()
+    if functionResultHasBorrowedNullablePayload("m::get") { return 1 }
+    conventionTableSet("m::get", -9, "nullable-header", "physical header ownership")
+    if functionResultHasBorrowedNullablePayload("m::get") { return 2 }
+    conventionTableSet("m::get", -2, "borrow", "payload roots")
+    if not functionResultHasBorrowedNullablePayload("m::get") { return 3 }
+    let saved = conventionTableText()
+    conventionTableClear()
+    conventionTableLoad(saved)
+    if not functionResultHasBorrowedNullablePayload("m::get") { return 4 }
+    conventionTableSet("m::get", -2, "own", "whole owned result")
+    if functionResultHasBorrowedNullablePayload("m::get") { return 5 }
+    if ownershipNullableHeaderType() == "Option" { return 6 }
+    if not ownershipIsNullableConstructor("seen_std.src.core.option::Some") or
+        ownershipIsNullableConstructor("m::Some") or
+        ownershipIsNullableConstructor("Some") { return 7 }
+    if not ownershipNativeNullableLookup("Map<Int,m::Owner>", "get") or
+        not ownershipNativeNullableLookup("seen_std.src.collections.hash_map::HashMap<String,m::Owner>", "get") or
+        ownershipNativeNullableLookup("m::Map<Int,m::Owner>", "get") or
+        ownershipNativeNullableLookup("Map<Int,m::Owner>", "remove") or
+        ownershipNativeNullableLookup("Array<m::Owner>", "get") { return 8 }
+    println("PASS: nullable header ownership metadata preserves payload convention and provenance")
+    return 0
+}

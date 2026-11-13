@@ -1,3 +1,4 @@
+import typechecker.ownership_rules.{functionResultHasBorrowedNullablePayload, ownershipIsNullableConstructor, ownershipNativeNullableLookup}
 // ownership_checker.seen - ownership and move checking for migrated modules.
 // Work item O (FEL-3117), design section 3.1 rules O1-O9.
 //
@@ -909,6 +910,26 @@ fun ownCallIsPayloadQuery(c: OwnChecker, call: ParserExpressionNode,
 }
 
 // True when a method call returns a value its receiver keeps owning.
+fun ownOwnsNullableViewHeader(c: OwnChecker,
+    expression: ParserExpressionNode) r: Bool {
+    if expression.kind == "Variable" or expression.kind == "VarExpr" {
+        let index = c.env.lookupIndex(ownExpressionName(expression))
+        return index >= 0 and c.kinds[index] == 1 and
+            c.borrowSources[index] == "@nullable_header"
+    }
+    if expression.kind != "Call" and expression.kind != "MethodCall" { return false }
+    let declaration = localCalleeIndex(c.env, expression)
+    var canonical = ""
+    if declaration >= 0 { canonical = c.env.registry.canonicalNames[declaration] }
+    if functionResultHasBorrowedNullablePayload(canonical) { return true }
+    if expression.kind == "MethodCall" and ownershipNativeNullableLookup(
+        localReceiverType(c.env, expression), expression.callee) { return true }
+    return ownershipIsNullableConstructor(canonical) and
+        expression.arguments.length() == 1 and
+        ownCopyState(c, localTypeOfExpression(c.env, expression.arguments[0])) != 1 and
+        ownIsBorrowedValue(c, expression.arguments[0])
+}
+
 fun ownCallResultIsBorrowed(c: OwnChecker, call: ParserExpressionNode)
     r: Bool {
 

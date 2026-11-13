@@ -1073,6 +1073,35 @@ fun conventionGlobalResultRoots(canonical: String) r: String {
     return conventionTableWord(canonical, -4)
 }
 
+// An inferred nullable result can own its fresh box while borrowing the
+// payload. Slot -9 describes that physical ownership, never a public
+// calling convention. A stale candidate cannot override an owned result.
+fun functionResultHasBorrowedNullablePayload(canonical: String) r: Bool {
+    return canonical != "" and conventionTableWord(canonical, -9) == "nullable-header" and
+        conventionTableWord(canonical, -2) == "borrow"
+}
+
+fun ownershipNullableHeaderType() r: String {
+    return "__seen_nullable_header"
+}
+
+fun ownershipIsNullableConstructor(canonical: String) r: Bool {
+    return canonical == "seen_std.src.core.option::Some"
+}
+
+// Only the native Map families allocate nullable lookup headers. Ordinary
+// user declarations with matching leaf names retain their own contracts.
+fun ownershipNativeNullableLookup(receiverIdentity: String, method: String) r: Bool {
+    if method != "get" { return false }
+    let open = receiverIdentity.indexOf("<")
+    if open < 0 { return false }
+    let base = receiverIdentity.substring(0, open)
+    return base == "Map" or base == "HashMap" or base == "BTreeMap" or
+        base == "seen_std.src.collections.map::Map" or
+        base == "seen_std.src.collections.hash_map::HashMap" or
+        base == "seen_std.src.collections.btree_map::BTreeMap"
+}
+
 // Slot -8 proves every possible returned borrow source is a global place.
 // A nonempty global subset in slot -4 alone does not prove this.
 fun conventionResultOnlyGlobals(canonical: String) r: Bool {
