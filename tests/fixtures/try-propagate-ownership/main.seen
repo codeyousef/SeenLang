@@ -7,9 +7,12 @@ fun usedBytes() r: Int64 {
     unsafe { return seen_memory_used_bytes() }
 }
 
+var payloadDrops: Int = 0
 class Payload {
     var value: Int
+    fun drop() r: Void { payloadDrops = payloadDrops + 1 }
 }
+class ResultBox { var result: Result<Payload, Int> }
 
 fun makePayload(fail: Bool) r: Result<Payload, Int> {
     if fail { return Err(17) }
@@ -37,6 +40,21 @@ fun direct(fail: Bool) r: Result<Int, Int> {
     return Ok(consume(makePayload(fail)?))
 }
 
+// Field projections intentionally have borrowed initializer shape. The ?
+// operator must still consume the selected Result through both wrappers.
+fun conditionalIf(fail: Bool, leftSelected: Bool) r: Result<Int, Int> {
+    let left = ResultBox{result: makePayload(fail)}
+    let right = ResultBox{result: makePayload(fail)}
+    let payload = (if leftSelected { left.result } else { right.result })?
+    return Ok(consume(payload))
+}
+fun conditionalWhenCast(fail: Bool, leftSelected: Bool) r: Result<Int, Int> {
+    let left = ResultBox{result: makePayload(fail)}
+    let right = ResultBox{result: makePayload(fail)}
+    let payload = ((when leftSelected { true -> left.result else -> right.result }) as Result<Payload, Int>)?
+    return Ok(consume(payload))
+}
+
 fun checkResult(own result: Result<Int, Int>, fail: Bool) r: Int {
     var value = 0
     if result.isErr() {
@@ -61,6 +79,23 @@ fun temporaryNonResult() r: Int {
 }
 
 fun round() r: Void {
+    let beforeConditional = payloadDrops
+    if checkResult(conditionalIf(false, true), false) != 23 or
+        checkResult(conditionalIf(false, false), false) != 23 or
+        checkResult(conditionalWhenCast(false, true), false) != 23 or
+        checkResult(conditionalWhenCast(false, false), false) != 23 {
+        abort("conditional propagation lost selected payload")
+    }
+    if payloadDrops != beforeConditional + 8 {
+        abort("selected and unselected Result payloads must each drop once")
+    }
+    if checkResult(conditionalIf(true, true), true) != 17 or
+        checkResult(conditionalIf(true, false), true) != 17 or
+        checkResult(conditionalWhenCast(true, true), true) != 17 or
+        checkResult(conditionalWhenCast(true, false), true) != 17 {
+        abort("conditional propagation lost selected error")
+    }
+    if payloadDrops != beforeConditional + 8 { abort("Err wrapper dropped an absent payload") }
     if namedNonResult() != 0 { abort("named non-Result error") }
     if temporaryNonResult() != 0 { abort("temporary non-Result error") }
     if checkResult(named(false), false) != 23 { abort("named payload") }

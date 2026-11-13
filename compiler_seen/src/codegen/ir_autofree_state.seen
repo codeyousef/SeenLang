@@ -996,6 +996,21 @@ fun dropPrepareLetSlotState(output: StringBuilder, stmt: StatementNode,
     emitDropZeroSlot(output, kind, slotReg, varType)
 }
 
+// This shape is queried only for a consuming var initializer. Casts keep
+// that convention; ordinary let classification remains unchanged.
+fun dropOwningInitializerShapeState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode, varNames: Array<String>,
+    varTypes: Array<String>, depth: Int = 0) r: Int {
+    if depth > 256 { abort("error[E_DROP_ANALYSIS_LIMIT]: cast result nesting limit") }
+    if expr.kind == "Cast" and expr.operands.length() > 0 {
+        return dropOwningInitializerShapeState(ctx, expr.operands[0],
+            varNames, varTypes, depth + 1)
+    }
+    if expr.kind == "IfExpression" or expr.kind == "WhenExpression" { return 1 }
+    if dropExprIsOwnerFieldPathState(expr, varNames) { return 1 }
+    return dropInitializerShapeState(ctx, expr, varNames, varTypes)
+}
+
 // Called after a let/var was lowered. Decides whether the binding owns
 // (3.9), moves a named source and records the owner for scope exit.
 fun dropNoteLetBindingState(ctx: CodegenLoweringContext,
@@ -1037,8 +1052,9 @@ fun dropNoteLetBindingState(ctx: CodegenLoweringContext,
     }
     var shape = dropInitializerShapeState(ctx, stmt.initializer, varNames,
         varTypes)
-    if stmt.declaredWithVar and (stmt.initializer.kind == "IfExpression" or
-        stmt.initializer.kind == "WhenExpression") { shape = 1 }
+    if stmt.declaredWithVar {
+        shape = dropOwningInitializerShapeState(ctx, stmt.initializer, varNames, varTypes)
+    }
     let kind = dropKindOfTypeState(varType)
     var owns = false
     if kind != 0 and llvmType == dropSlotLlvmType(kind, varType) and
@@ -1198,8 +1214,13 @@ fun dropLoopEdgeState(output: StringBuilder) r: Void {
 // (field, element) leaves the old value alone.
 fun dropValueReplacesOwnerState(ctx: CodegenLoweringContext,
     valueExpr: ParserExpressionNode, varNames: Array<String>,
-    varTypes: Array<String>) r: Bool {
+    varTypes: Array<String>, depth: Int = 0) r: Bool {
 
+    if depth > 256 { abort("error[E_DROP_ANALYSIS_LIMIT]: cast store nesting limit") }
+    if valueExpr.kind == "Cast" and valueExpr.operands.length() > 0 {
+        return dropValueReplacesOwnerState(ctx, valueExpr.operands[0],
+            varNames, varTypes, depth + 1)
+    }
     if valueExpr.kind == "Literal" or valueExpr.kind == "IfExpression" or
         valueExpr.kind == "WhenExpression" { return true }
     if dropExprIsOwnerFieldPathState(valueExpr, varNames) { return true }

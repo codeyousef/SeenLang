@@ -50,6 +50,54 @@ fun consumeBranchResource(value: BranchResource) r: Int {
     value.free()
     return serial
 }
+fun castBranchReturn(serial: Int) r: BranchResource {
+    let left = BranchBox{resource: BranchResource{serial: serial}}
+    let right = BranchBox{resource: BranchResource{serial: serial + 1}}
+    return (if serial % 2 == 0 { left.resource } else { right.resource }) as BranchResource
+}
+fun castBranchSinks(serial: Int) r: Void {
+    let before = branchResourceDrops
+    let expected = if serial % 2 == 0 { serial } else { serial + 1 }
+    if consumeBranchResource(castBranchReturn(serial)) != expected { abort("cast owning return lost selected field") }
+    if branchResourceDrops != before + 2 { abort("cast return must transfer one field owner") }
+    if true {
+        let left = BranchBox{resource: BranchResource{serial: serial}}
+        let right = BranchBox{resource: BranchResource{serial: serial + 1}}
+        if consumeBranchResource((when serial % 2 { 0 -> left.resource else -> right.resource }) as BranchResource) != expected {
+            abort("cast owning argument lost selected field")
+        }
+    }
+    if branchResourceDrops != before + 4 { abort("cast argument must detach selected field once") }
+    if true {
+        let left = BranchBox{resource: BranchResource{serial: serial}}
+        let right = BranchBox{resource: BranchResource{serial: serial + 1}}
+        var selected = (if serial % 2 == 0 { left.resource } else { right.resource }) as BranchResource
+        if selected.serial != expected { abort("cast var must register selected owner") }
+    }
+    if branchResourceDrops != before + 6 { abort("cast var owner was lost or dropped twice") }
+    if true {
+        let left = BranchBox{resource: BranchResource{serial: serial}}
+        let right = BranchBox{resource: BranchResource{serial: serial + 1}}
+        let projected = (if serial % 2 == 0 { left.resource } else { right.resource }) as BranchResource
+        if projected.serial != expected or left.resource.serial != serial or right.resource.serial != serial + 1 {
+            abort("ordinary let cast must preserve borrowed field sources")
+        }
+    }
+    if branchResourceDrops != before + 8 { abort("borrowed cast must not acquire an owner") }
+    if true {
+        let resource = BranchResource{serial: serial}
+        if consumeBranchResource(resource as BranchResource) != serial { abort("cast named argument lost owner") }
+    }
+    if branchResourceDrops != before + 9 { abort("cast named owner must move exactly once") }
+    if true {
+        let target = BranchBox{resource: BranchResource{serial: -1}}
+        let left = BranchBox{resource: BranchResource{serial: serial}}
+        let right = BranchBox{resource: BranchResource{serial: serial + 1}}
+        target.resource = (if serial % 2 == 0 { left.resource } else { right.resource }) as BranchResource
+        if target.resource.serial != expected { abort("cast owning store lost selected field") }
+    }
+    if branchResourceDrops != before + 12 { abort("cast owning store must release old and incoming owners once") }
+}
 fun consumingLvalueBranches(serial: Int) r: Void {
     let expected = if serial % 2 == 0 { serial } else { serial + 1 }
     let beforeConditions = branchConditionCalls
@@ -100,6 +148,7 @@ fun consumingLvalueBranches(serial: Int) r: Void {
 }
 fun exerciseBranches(serial: Int) r: Void {
     consumingLvalueBranches(serial)
+    castBranchSinks(serial)
     let expected = serial % 2 == 0
     let condition = when serial % 2 { 0 -> true else -> false }
     let scalar = when serial % 2 { 0 -> 1.25 else -> 2.5 }

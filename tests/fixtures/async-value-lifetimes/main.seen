@@ -74,7 +74,52 @@ fun captured(resource: Resource) r: String {
     async_yield()
     return resource.text
 }
+var branchFrameExits: Int = 0
+class FutureBox { var task: Future<Resource> }
+@async
+fun branchTask(seed: Int) r: Resource {
+    let resource = Resource{text: "branch-" + seed.toString()}
+    defer { branchFrameExits = branchFrameExits + 1 }
+    async_yield()
+    return resource
+}
+fun conditionalFutures(seed: Int) r: Void {
+    let beforeDrops = drops
+    let beforeFrames = branchFrameExits
+    let chooseLeft = seed % 2 == 0
+    let expected = if chooseLeft { seed } else { seed + 1 }
+    if true {
+        let left = FutureBox{task: branchTask(seed)}
+        let right = FutureBox{task: branchTask(seed + 1)}
+        let selected = await (if chooseLeft { left.task } else { right.task })
+        if selected.text != "branch-" + expected.toString() { abort("conditional await lost its promise") }
+        selected.free()
+    }
+    if drops != beforeDrops + 2 or branchFrameExits != beforeFrames + 2 {
+        abort("conditional await must destroy selected and cancelled frames exactly once")
+    }
+    if true {
+        let left = FutureBox{task: branchTask(seed)}
+        let right = FutureBox{task: branchTask(seed + 1)}
+        let selected = await ((when chooseLeft { true -> left.task else -> right.task }) as Future<Resource>)
+        if selected.text != "branch-" + expected.toString() { abort("cast conditional await lost its promise") }
+        selected.free()
+    }
+    if drops != beforeDrops + 4 or branchFrameExits != beforeFrames + 4 {
+        abort("cast conditional await must transfer one payload and cancel one frame")
+    }
+    if true {
+        let task = branchTask(seed)
+        let selected = await (task as Future<Resource>)
+        if selected.text != "branch-" + seed.toString() { abort("cast named await lost its promise") }
+        selected.free()
+    }
+    if drops != beforeDrops + 5 or branchFrameExits != beforeFrames + 5 {
+        abort("cast named await must detach its source frame once")
+    }
+}
 fun round(seed: Int) r: Void {
+    conditionalFutures(seed)
     let worker = AsyncWorker{prefix: "method-"}
     let methodText = await worker.read(seed)
     if methodText != "method-" + seed.toString() or await AsyncWorker.sum(seed) != seed + 7 {

@@ -12,7 +12,7 @@ import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_generic_aggregate.{genericAggregateTypedResultNameImpl, genericAggregateTypedResultArgumentImpl}
 import codegen.ir_module_function_identity.{g_moduleFunctionOwner}
 import codegen.ir_enum_ctor_gen.{lookupEnumVariantTagStateImpl, isEnumVariantStateImpl}
-import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
+import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, lowerOwningExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_string_builder_cast_emit.{emitCastExprImpl}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_stmt_gen.{emitRegionFramesExitAllImpl}
@@ -20,9 +20,20 @@ import codegen.ir_codegen_metrics_state.{cseClear}
 import codegen.ir_return_statement_driver.{emitErrorExitDefersState}
 
 fun emitCastSpecialExpressionState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode) r: String {
+    output: StringBuilder, expr: ParserExpressionNode,
+    varNames: Array<String>, owningResult: Bool = false) r: String {
 
-    let cSrcReg = lowerExpression(ctx, expr.operands[0])
+    // Casts preserve the sink convention, but an ordinary read must not
+    // acquire ownership just because its operand is a conditional.
+    var cSrcReg: String = ""
+    if owningResult {
+        cSrcReg = lowerOwningExpression(ctx, expr.operands[0])
+        // A selected branch already detached its source. A direct named or
+        // field operand still needs its one move; the outer Cast is no place.
+        dropMoveOutOfExprCtxState(ctx, output, expr.operands[0], varNames)
+    } else {
+        cSrcReg = lowerExpression(ctx, expr.operands[0])
+    }
     let cSrcType = inferLoweredExpressionType(ctx, expr.operands[0])
     let cTgtType = expr.literalValue
     // Pointer spellings and aliases are language types; the emitter's pointer
@@ -79,7 +90,9 @@ fun emitTryPropagateExpressionState(ctx: CodegenLoweringContext,
     output: StringBuilder, expr: ParserExpressionNode,
     currentFunctionReturnType: String, varNames: Array<String>) r: String {
 
-    let tryInnerReg = lowerExpression(ctx, expr.operands[0])
+    // Propagation always consumes its Result, including a conditional or
+    // cast selecting an existing owner rather than constructing a new one.
+    let tryInnerReg = lowerOwningExpression(ctx, expr.operands[0])
     let tryInnerType = inferLoweredExpressionType(ctx, expr.operands[0])
     let concreteResult = genericAggregateTypedResultNameImpl(tryInnerType,
         g_moduleFunctionOwner)
