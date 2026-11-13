@@ -15,3 +15,29 @@ fun arrayScalarStorageTypeImpl(elementType: String) r: String {
     if elementType == "Float" { return "Float64" }
     return elementType
 }
+
+// Transfer one inline value using the actual LLVM layout. Empty arrays leave
+// the zero initialized result intact. The temporary stack slot is reclaimed
+// immediately, including when pop occurs inside a long running loop.
+fun emitArrayTypedPopImpl(output: StringBuilder, regBox: Array<Int>,
+    arrayPtrReg: String, llvmType: String) r: String {
+    let stack = getNextRegFn(regBox)
+    output.append("  " + stack + " = call ptr @llvm.stacksave()\n")
+    let slot = getNextRegFn(regBox)
+    output.append("  " + slot + " = alloca " + llvmType + "\n")
+    output.append("  store " + llvmType + " zeroinitializer, ptr " +
+        slot + "\n")
+    let sizePointer = getNextRegFn(regBox)
+    output.append("  " + sizePointer + " = getelementptr " + llvmType +
+        ", ptr null, i64 1\n")
+    let size = getNextRegFn(regBox)
+    output.append("  " + size + " = ptrtoint ptr " + sizePointer +
+        " to i64\n")
+    output.append("  call void @seen_arr_pop_into(ptr " + arrayPtrReg +
+        ", ptr " + slot + ", i64 " + size + ")\n")
+    let value = getNextRegFn(regBox)
+    output.append("  " + value + " = load " + llvmType + ", ptr " +
+        slot + "\n")
+    output.append("  call void @llvm.stackrestore(ptr " + stack + ")\n")
+    return value
+}

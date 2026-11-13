@@ -4095,6 +4095,21 @@ void seen_arr_push_f64(SeenArray* arr, double val) {
     ((double*)arr->data)[arr->len++] = val;
 }
 
+// Move one inline element into typed caller storage. Empty pop leaves the
+// caller's zero value intact; shortening len transfers ownership without a
+// drop, and stale bytes above len are never visited by array destruction.
+void seen_arr_pop_into(SeenArray* arr, void* out, int64_t size) {
+    if (!arr || arr->len == 0) return;
+    if (!out || !arr->data || size <= 0 || arr->element_size != size ||
+        arr->len < 0 || arr->cap < arr->len) {
+        fprintf(stderr, "seen_arr_pop_into: invalid element layout\n");
+        abort();
+    }
+    arr->len--;
+    memcpy(out, (char*)arr->data + (size_t)arr->len * (size_t)size,
+        (size_t)size);
+}
+
 int64_t seen_arr_pop_i64(SeenArray* arr) {
     if (!arr || arr->len == 0) return 0;
     arr->len--;

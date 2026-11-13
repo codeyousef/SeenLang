@@ -46,4 +46,9 @@ for profile in fast release undefined address; do
         }
     done
 done
+source="$ROOT_DIR/tests/fixtures/array-pop-layout/main.seen"
+run_compiler check "$source" > "$TMP_DIR/pop-layout-check.log" 2>&1
+for profile in fast release undefined address; do
+    compile_case "$profile" pop-layout "$source"
+done
 echo 'PASS: deferred return snapshots and propagated owners'
