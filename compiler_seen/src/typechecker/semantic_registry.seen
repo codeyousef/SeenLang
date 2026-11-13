@@ -16,6 +16,11 @@ fun semanticIsNativeHashMapOwner(canonical: String) r: Bool {
     return canonical == "seen_std.src.collections.hash_map::HashMap"
 }
 
+fun semanticIsNativeMapOwner(canonical: String) r: Bool {
+    return semanticIsNativeHashMapOwner(canonical) or
+        canonical == "seen_std.src.collections.btree_map::BTreeMap"
+}
+
 // Membership uses the complete canonical graph, independent of LLVM layout
 // registration order. Roots participate alongside descendants; ordinary owner
 // fields and same-name foreign classes cannot forge this relationship.
@@ -1235,7 +1240,7 @@ class SemanticDeclarationRegistry {
         if typeIdentity == "String" { return 1 }
         if depth > 64 { return -2 }
         let typeRef = parseTypeRef(typeIdentity, 0, 0, "")
-        if semanticIsNativeHashMapOwner(typeRef.base) { return 0 }
+        if semanticIsNativeMapOwner(typeRef.base) { return 0 }
         if typeRef.ownership != "" or typeRef.nullable { return 0 }
         if semanticIsBuiltinType(typeRef.base) or
             semanticBuiltinGenericArity(typeRef.base) >= 0 { return 0 }
@@ -1594,7 +1599,7 @@ class SemanticDeclarationRegistry {
         this.setLifecycleStoredPropertyState(declarationIndex, propertyName, 2)
         let ownerCanonical = this.canonicalNames[declarationIndex]
         let kind = this.kinds[declarationIndex]
-        if kind == "Class" and semanticIsNativeHashMapOwner(ownerCanonical) {
+        if kind == "Class" and semanticIsNativeMapOwner(ownerCanonical) {
             var nativeState = 0
             if propertyName == "Drop" { nativeState = 1 }
             this.setLifecycleStoredPropertyState(declarationIndex,

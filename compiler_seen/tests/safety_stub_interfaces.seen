@@ -155,6 +155,27 @@ fun main() r: Int {
     failures = failures + expect("native map lifetime identity is exact",
         registry.lifecycleIdentityPropertyState("user::HashMap",
             "user::HashMap", "Drop") == 0)
+    let orderedMapOwner = "seen_std.src.collections.btree_map::BTreeMap"
+    failures = failures + expect("native ordered declaration registered",
+        registry.registerDeclaration("seen_std.src.collections.btree_map", "BTreeMap",
+            "Class", orderedMapOwner, "btree_map.seen", 1, 1))
+    registry.registerGenericParameter(orderedMapOwner, "K", "")
+    registry.registerGenericParameter(orderedMapOwner, "V", "")
+    registry.registerLifecycleField(orderedMapOwner, "seen_std.src.collections.btree_map",
+        "nativeEntries", "*Void", "btree_map.seen", 1, 1)
+    failures = failures + expect("native ordered raw prefix retains owner lifetime",
+        registry.lifecycleIdentityPropertyState(orderedMapOwner,
+            orderedMapOwner + "<Int,String>", "Copy") == 0 and
+        registry.lifecycleIdentityPropertyState(orderedMapOwner,
+            orderedMapOwner + "<Int,String>", "Value") == 0 and
+        registry.lifecycleIdentityPropertyState(orderedMapOwner,
+            orderedMapOwner + "<Int,String>", "Drop") == 1)
+    failures = failures + expect("user ordered shadow registered",
+        registry.registerDeclaration("user", "BTreeMap", "Class",
+            "user::BTreeMap", "user.seen", 1, 1))
+    failures = failures + expect("native ordered lifetime identity is exact",
+        registry.lifecycleIdentityPropertyState("user::BTreeMap",
+            "user::BTreeMap", "Drop") == 0)
     failures = failures + expect("unresolved type is not Copy",
         ownershipTypeIsCopy(registry, "", "") == -1)
     // Convention accessors (ergonomics I0): written word, then the

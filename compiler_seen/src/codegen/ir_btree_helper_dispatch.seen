@@ -1,0 +1,160 @@
+// Native ordered-map helpers preserve the actual typed BTreeEntry allocation.
+// Only the temporary transport pair uses the runtime's erased word layout.
+import str.string.{StringBuilder}
+import codegen.ir_optimization.{getNextRegFn}
+import codegen.ir_type_dispatch.{mapSuffix4Way, mapNativeArgumentImpl, mapOwnedDropCallbackImpl}
+import codegen.ir_method_receiver_predicates.{nativeBTreeMapHelperMethodNameImpl}
+import codegen.ir_generic_aggregate.{rewriteGenericAggregateSpellingImpl}
+import codegen.ir_module_function_identity.{g_moduleFunctionOwner}
+import codegen.ir_field_lookup_state.{getMethodReturnTypeState}
+import codegen.ir_codegen_type_state.{mapTypeState}
+import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalStructLayoutsImpl, getGlobalStructSizesImpl, getGlobalStructFieldNamesImpl}
+import codegen.ir_type_info.{findStructDeclarationIdx}
+import codegen.type_registry_core.{findStructReg}
+import codegen.ir_class_constructor_gen.{emitClassHeapAllocationImpl}
+import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl}
+import codegen.ir_string_collect.{extractStructFieldTypesImpl}
+import codegen.ir_value_coercion.{requireNativeCollectionWordLayoutImpl, requireNativeOrderedMapKeyImpl, reifyErasedWordImpl, emitLlvmAllocationSizeImpl, emitLlvmTypeAlignmentImpl}
+import codegen.ir_autofree_state.{dropEnsureGlueState}
+import codegen.ir_drop_glue.{dropGenericArguments, dropGlueActive, dropGlueSymbol, emitDropStringRelease}
+import codegen.ir_link_gen.{isLinkableClassName}
+
+fun btreeEntryStorageIndexImpl(entryType: String) r: Int {
+    let names = getGlobalStructNamesImpl()
+    var index = findStructReg(entryType, names)
+    if index < 0 { index = findStructDeclarationIdx(names, entryType) }
+    if index < 0 or getGlobalStructFieldNamesImpl()[index] != "key,value" {
+        abort("error[E_NATIVE_COLLECTION_LAYOUT]: ordered entry requires its declared two-field storage")
+    }
+    return index
+}
+
+fun btreeEntryFieldAddressImpl(output: StringBuilder, regBox: Array<Int>,
+    pointer: String, layout: String, field: Int) r: String {
+    let offset = computeStructFieldOffsetFromLayoutImpl(layout, field,
+        getGlobalStructNamesImpl(), getGlobalStructLayoutsImpl(), getGlobalStructSizesImpl())
+    if offset < 0 { abort("error[E_NATIVE_COLLECTION_LAYOUT]: ordered entry field offset is unresolved") }
+    let address = getNextRegFn(regBox)
+    output.append("  " + address + " = getelementptr inbounds i8, ptr " + pointer +
+        ", i64 " + offset.toString() + "\n")
+    return address
+}
+
+fun emitBTreeMapHelperMethodImpl(output: StringBuilder, regBox: Array<Int>,
+    method: String, receiver: String, receiverType: String,
+    args: Array<String>, llvmTypes: Array<String>) r: String {
+    if not nativeBTreeMapHelperMethodNameImpl(method) { return "" }
+    let types = dropGenericArguments(receiverType)
+    if types.length() != 2 { abort("error[E_NATIVE_COLLECTION_LAYOUT]: ordered helper requires closed key/value types") }
+    let key = types[0]
+    let value = types[1]
+    requireNativeOrderedMapKeyImpl(key)
+    requireNativeCollectionWordLayoutImpl(key, mapTypeState(key))
+    requireNativeCollectionWordLayoutImpl(value, mapTypeState(value))
+    let suffix = mapSuffix4Way(key == "String", value == "String")
+    var keyLlvm: String = "i64"
+    var valueLlvm: String = "i64"
+    if key == "String" { keyLlvm = "%SeenString" }
+    if value == "String" { valueLlvm = "%SeenString" }
+    var count = 1
+    if method == "compareKeys" or method == "insertEntryAt" { count = 2 }
+    if args.length() != count or llvmTypes.length() != count {
+        abort("error[E_NATIVE_COLLECTION_ARITY]: ordered helper argument count mismatch")
+    }
+    if method == "findIndex" or method == "compareKeys" or method == "insertionIndex" {
+        var native = "ptr " + receiver
+        var index = 0
+        while index < count {
+            var seen: String = key
+            var llvm: String = keyLlvm
+            if method == "insertionIndex" { seen = "Int"; llvm = "i64" }
+            let argument = mapNativeArgumentImpl(output, regBox, args[index], seen, llvmTypes[index])
+            native = native + ", " + llvm + " " + argument
+            index = index + 1
+        }
+        var symbol = "seen_btree_native_" + method + suffix
+        if method == "insertionIndex" { symbol = "seen_btree_native_insertionIndex" }
+        let result = getNextRegFn(regBox)
+        output.append("  " + result + " = call i64 @" + symbol + "(" + native + ")\n")
+        return result
+    }
+    output.append("  call void @BTreeMap_setDropCallbacks(ptr " + receiver +
+        ", ptr " + mapOwnedDropCallbackImpl(key) + ", ptr " + mapOwnedDropCallbackImpl(value) + ")\n")
+    let declaredEntry = getMethodReturnTypeState(receiverType, "removeEntryAt")
+    let entryType = rewriteGenericAggregateSpellingImpl(declaredEntry, g_moduleFunctionOwner, false)
+    let entryIndex = btreeEntryStorageIndexImpl(entryType)
+    let layout = getGlobalStructLayoutsImpl()[entryIndex]
+    let fields = extractStructFieldTypesImpl(layout)
+    if fields.length() != 2 { abort("error[E_NATIVE_COLLECTION_LAYOUT]: ordered entry LLVM fields disagree") }
+    requireNativeCollectionWordLayoutImpl(key, fields[0])
+    requireNativeCollectionWordLayoutImpl(value, fields[1])
+    if (key == "String" and fields[0] != "%SeenString") or
+        (value == "String" and fields[1] != "%SeenString") {
+        abort("error[E_NATIVE_COLLECTION_LAYOUT]: ordered entry String field is not an aggregate")
+    }
+    if method == "insertEntryAt" {
+        var pointer: String = args[1]
+        if llvmTypes[1] != "ptr" {
+            pointer = getNextRegFn(regBox)
+            output.append("  " + pointer + " = inttoptr i64 " + args[1] + " to ptr\n")
+        }
+        let keyAddress = btreeEntryFieldAddressImpl(output, regBox, pointer, layout, 0)
+        let valueAddress = btreeEntryFieldAddressImpl(output, regBox, pointer, layout, 1)
+        let keyReg = getNextRegFn(regBox)
+        let valueReg = getNextRegFn(regBox)
+        output.append("  " + keyReg + " = load " + fields[0] + ", ptr " + keyAddress + "\n")
+        output.append("  " + valueReg + " = load " + fields[1] + ", ptr " + valueAddress + "\n")
+        let nativeKey = mapNativeArgumentImpl(output, regBox, keyReg, key, fields[0])
+        let nativeValue = mapNativeArgumentImpl(output, regBox, valueReg, value, fields[1])
+        output.append("  call void @seen_btree_native_insertEntryAt" + suffix + "(ptr " + receiver +
+            ", i64 " + args[0] + ", " + keyLlvm + " " + nativeKey + ", " + valueLlvm + " " + nativeValue + ")\n")
+        // Words moved to the table; Strings supplied an independent stored count.
+        if key != "String" { output.append("  store " + fields[0] + " zeroinitializer, ptr " + keyAddress + "\n") }
+        if value != "String" { output.append("  store " + fields[1] + " zeroinitializer, ptr " + valueAddress + "\n") }
+        if dropGlueActive() {
+            dropEnsureGlueState(entryType)
+            let handle = getNextRegFn(regBox)
+            output.append("  " + handle + " = ptrtoint ptr " + pointer + " to i64\n")
+            output.append("  call void " + dropGlueSymbol(entryType) + "(i64 " + handle + ")\n")
+        } else {
+            if key == "String" { emitDropStringRelease(output, keyReg) }
+            if value == "String" { emitDropStringRelease(output, valueReg) }
+            if isLinkableClassName(getGlobalStructNamesImpl()[entryIndex]) {
+                output.append("  call void @seen_link_free(ptr " + pointer + ")\n")
+            } else {
+                let bytes = emitLlvmAllocationSizeImpl(output, regBox, layout, getGlobalStructSizesImpl()[entryIndex])
+                let alignment = emitLlvmTypeAlignmentImpl(output, regBox, layout)
+                output.append("  call void @seen_inline_storage_free(ptr " + pointer + ", i64 " + bytes + ", i64 " + alignment + ")\n")
+            }
+        }
+        return "0"
+    }
+    let result = emitClassHeapAllocationImpl(output, regBox, entryIndex,
+        getGlobalStructNamesImpl(), getGlobalStructSizesImpl(), getGlobalStructLayoutsImpl())
+    let stack = getNextRegFn(regBox)
+    let transport = getNextRegFn(regBox)
+    let nativeLayout = "{ " + keyLlvm + ", " + valueLlvm + " }"
+    output.append("  " + stack + " = call ptr @llvm.stacksave()\n")
+    output.append("  " + transport + " = alloca " + nativeLayout + "\n")
+    output.append("  call void @seen_btree_native_removeEntryAt" + suffix + "(ptr " + receiver +
+        ", i64 " + args[0] + ", ptr " + transport + ")\n")
+    var field = 0
+    while field < 2 {
+        var nativeLlvm: String = keyLlvm
+        if field == 1 { nativeLlvm = valueLlvm }
+        let source = getNextRegFn(regBox)
+        let loaded = getNextRegFn(regBox)
+        output.append("  " + source + " = getelementptr " + nativeLayout + ", ptr " + transport +
+            ", i32 0, i32 " + field.toString() + "\n")
+        output.append("  " + loaded + " = load " + nativeLlvm + ", ptr " + source + "\n")
+        var stored: String = loaded
+        if nativeLlvm == "i64" { stored = reifyErasedWordImpl(output, regBox, fields[field], loaded) }
+        let target = btreeEntryFieldAddressImpl(output, regBox, result, layout, field)
+        output.append("  store " + fields[field] + " " + stored + ", ptr " + target + "\n")
+        field = field + 1
+    }
+    output.append("  call void @llvm.stackrestore(ptr " + stack + ")\n")
+    let handle = getNextRegFn(regBox)
+    output.append("  " + handle + " = ptrtoint ptr " + result + " to i64\n")
+    return handle
+}

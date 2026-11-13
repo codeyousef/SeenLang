@@ -1,0 +1,132 @@
+import collections.btree_map.{BTreeMap, BTreeEntry}
+import core.ord.{Ordering}
+extern "C" fun seen_memory_used_bytes() r: Int
+fun memoryUsed() r: Int { unsafe { return seen_memory_used_bytes() } }
+
+fun exercise_ii() r: Void {
+    let map = BTreeMap<Int,Int>.new()
+    let first = 2
+    let last = 10
+    let value = 73
+    if map.compareKeys(first, last) != Ordering.Less or
+        map.compareKeys(last, first) != Ordering.Greater or
+        map.compareKeys(first, first) != Ordering.Equal { abort("ordered key comparison") }
+    let missing = map.findIndex(last)
+    if missing != -1 or map.insertionIndex(missing) != 0 { abort("empty insertion position") }
+    map.insertEntryAt(0, BTreeEntry<Int,Int>.new(last, value))
+    let before = map.findIndex(first)
+    if before != -1 or map.insertionIndex(before) != 0 { abort("sorted insertion position") }
+    map.insertEntryAt(0, BTreeEntry<Int,Int>.new(first, value))
+    if map.length != 2 or map.findIndex(first) != 0 or map.findIndex(last) != 1 {
+        abort("native prefix and helpers disagree")
+    }
+    let removed = map.removeEntryAt(0)
+    if map.length != 1 or map.findIndex(last) != 0 { abort("removal did not shift entries") }
+    map.free()
+    if removed.key != first or removed.value != value { abort("transferred entry did not survive map release") }
+    removed.free()
+}
+
+fun exercise_si() r: Void {
+    let map = BTreeMap<String,Int>.new()
+    let first = "a-" + (2).toString()
+    let last = "z-" + (10).toString()
+    let value = 73
+    if map.compareKeys(first, last) != Ordering.Less or
+        map.compareKeys(last, first) != Ordering.Greater or
+        map.compareKeys(first, first) != Ordering.Equal { abort("ordered key comparison") }
+    let missing = map.findIndex(last)
+    if missing != -1 or map.insertionIndex(missing) != 0 { abort("empty insertion position") }
+    map.insertEntryAt(0, BTreeEntry<String,Int>.new(last, value))
+    let before = map.findIndex(first)
+    if before != -1 or map.insertionIndex(before) != 0 { abort("sorted insertion position") }
+    map.insertEntryAt(0, BTreeEntry<String,Int>.new(first, value))
+    if map.length != 2 or map.findIndex(first) != 0 or map.findIndex(last) != 1 {
+        abort("native prefix and helpers disagree")
+    }
+    let removed = map.removeEntryAt(0)
+    if map.length != 1 or map.findIndex(last) != 0 { abort("removal did not shift entries") }
+    map.free()
+    if removed.key != first or removed.value != value { abort("transferred entry did not survive map release") }
+    removed.free()
+}
+
+fun exercise_ss() r: Void {
+    let map = BTreeMap<String,String>.new()
+    let first = "a-" + (2).toString()
+    let last = "z-" + (10).toString()
+    let value = "value-" + (73).toString()
+    if map.compareKeys(first, last) != Ordering.Less or
+        map.compareKeys(last, first) != Ordering.Greater or
+        map.compareKeys(first, first) != Ordering.Equal { abort("ordered key comparison") }
+    let missing = map.findIndex(last)
+    if missing != -1 or map.insertionIndex(missing) != 0 { abort("empty insertion position") }
+    map.insertEntryAt(0, BTreeEntry<String,String>.new(last, value))
+    let before = map.findIndex(first)
+    if before != -1 or map.insertionIndex(before) != 0 { abort("sorted insertion position") }
+    map.insertEntryAt(0, BTreeEntry<String,String>.new(first, value))
+    if map.length != 2 or map.findIndex(first) != 0 or map.findIndex(last) != 1 {
+        abort("native prefix and helpers disagree")
+    }
+    let removed = map.removeEntryAt(0)
+    if map.length != 1 or map.findIndex(last) != 0 { abort("removal did not shift entries") }
+    map.free()
+    if removed.key != first or removed.value != value { abort("transferred entry did not survive map release") }
+    removed.free()
+}
+
+fun exercise_is() r: Void {
+    let map = BTreeMap<Int,String>.new()
+    let first = 2
+    let last = 10
+    let value = "value-" + (73).toString()
+    if map.compareKeys(first, last) != Ordering.Less or
+        map.compareKeys(last, first) != Ordering.Greater or
+        map.compareKeys(first, first) != Ordering.Equal { abort("ordered key comparison") }
+    let missing = map.findIndex(last)
+    if missing != -1 or map.insertionIndex(missing) != 0 { abort("empty insertion position") }
+    map.insertEntryAt(0, BTreeEntry<Int,String>.new(last, value))
+    let before = map.findIndex(first)
+    if before != -1 or map.insertionIndex(before) != 0 { abort("sorted insertion position") }
+    map.insertEntryAt(0, BTreeEntry<Int,String>.new(first, value))
+    if map.length != 2 or map.findIndex(first) != 0 or map.findIndex(last) != 1 {
+        abort("native prefix and helpers disagree")
+    }
+    let removed = map.removeEntryAt(0)
+    if map.length != 1 or map.findIndex(last) != 0 { abort("removal did not shift entries") }
+    map.free()
+    if removed.key != first or removed.value != value { abort("transferred entry did not survive map release") }
+    removed.free()
+}
+
+var drops: Int = 0
+class OwnedEntry {
+    let text: String
+    fun drop() r: Void { drops = drops + 1 }
+}
+fun ownedEntry() r: Void {
+    let before = drops
+    let map = BTreeMap<Int,OwnedEntry>.new()
+    map.insertEntryAt(0, BTreeEntry<Int,OwnedEntry>.new(2, OwnedEntry{text: "owned-" + (2).toString()}))
+    let removed = map.removeEntryAt(0)
+    map.free()
+    if drops != before or removed.value.text != "owned-2" { abort("entry transfer dropped payload early") }
+    removed.free()
+    if drops != before + 1 { abort("entry transfer lost payload ownership") }
+    let retained = BTreeMap<String,OwnedEntry>.new()
+    retained.insertEntryAt(0, BTreeEntry<String,OwnedEntry>.new("a", OwnedEntry{text: "retained"}))
+    retained.free()
+    if drops != before + 2 { abort("native entry callback lost owned payload") }
+}
+fun round() r: Void {
+    exercise_ii(); exercise_si(); exercise_ss(); exercise_is(); ownedEntry()
+}
+fun main() r: Int {
+    round()
+    let baseline = memoryUsed()
+    var index = 0
+    while index < 100 { round(); index = index + 1 }
+    if memoryUsed() != baseline { abort("ordered helper allocation imbalance") }
+    println("PASS: native ordered helpers preserve typed entry ownership")
+    return 0
+}
