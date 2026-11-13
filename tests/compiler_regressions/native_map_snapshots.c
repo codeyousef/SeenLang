@@ -82,6 +82,16 @@ static void test_narrow_snapshots(void) {
         }
         seen_arr_free(narrow);
     }
+    /* Actual generated Float32 insertion uses bitcast float -> i32 then
+       zext i32 -> i64. Repacking must preserve those low bits exactly. */
+    const uint32_t bits[] = {0x3fa00000, 0xc0200000, 0x80000000, 0x7fc01234};
+    SeenArray* raw_words = seen_arr_new_with_size_ptr(8);
+    for (size_t i = 0; i < sizeof(bits) / sizeof(bits[0]); ++i)
+        seen_arr_push_i64(raw_words, (int64_t)bits[i]);
+    SeenArray* raw_floats = seen_arr_repack_words(raw_words, 4, 0);
+    assert(raw_floats->len == 4 && raw_floats->element_size == sizeof(float));
+    assert(memcmp(raw_floats->data, bits, sizeof(bits)) == 0);
+    seen_arr_free(raw_floats);
     SeenArray* words = seen_arr_new_with_size_ptr(8);
     for (int64_t i = 0; i < 24; i++) {
         double number = (double)i + 0.125; int64_t word;

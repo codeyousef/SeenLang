@@ -27,8 +27,9 @@ for profile in fast release undefined address; do
     done
     rg -q 'call void @HashMap_setDropCallbacks' "$TMP_DIR/map-$profile-ir"
     rg -q 'Entry.__drop' "$TMP_DIR/map-$profile-ir"
-    rg -q 'fpext float' "$TMP_DIR/map-$profile-ir"
-    rg -q 'fptrunc double' "$TMP_DIR/map-$profile-ir"
+    rg -q 'bitcast float' "$TMP_DIR/map-$profile-ir"
+    rg -q 'bitcast i32' "$TMP_DIR/map-$profile-ir"
+    rg -q 'call ptr @seen_arr_repack_words\(ptr .*, i64 4, i32 0\)' "$TMP_DIR/map-$profile-ir"
     rg -q 'ptrtoint ptr' "$TMP_DIR/map-$profile-ir"
     rg -q 'inttoptr i64' "$TMP_DIR/map-$profile-ir"
     rg -q 'Array<String>.__drop' "$TMP_DIR/map-$profile-ir"
