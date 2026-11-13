@@ -1,6 +1,6 @@
 import parser.real_parser.{FunctionNode, AnnotationNode, ItemNode, ParamNode, ProgramNode}
 import bootstrap.frontend.{run_frontend_declarations, run_frontend, FrontendResult}
-import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, newGenericAggregateDemandImpl, genericAggregateDemandAtImpl, genericAggregateDemandsImpl, registerGenericAggregateDeclarationImpl, genericAggregateClassParameterNameImpl, recordGenericFunctionItemDemandImpl, genericAggregateRegistryImpl, setGenericAggregateTrustedStdlibRootImpl, rewriteGenericAggregateSpellingImpl, genericAggregateTypedResultNameImpl, genericAggregateTypedResultSourceImpl, genericAggregateTypedResultArgumentImpl, discoverTypedResultPropagationImpl, genericAggregateIsTrustedResultImpl, configureGenericAggregateReparseImpl, recordGenericAggregateFunctionBodyImpl, recordGenericAggregateFunctionUseImpl, genericAggregateResolveTypeImpl}
+import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, newGenericAggregateDemandImpl, genericAggregateDemandAtImpl, genericAggregateDemandsImpl, registerGenericAggregateDeclarationImpl, genericAggregateClassParameterNameImpl, recordGenericFunctionItemDemandImpl, genericAggregateRegistryImpl, setGenericAggregateTrustedStdlibRootImpl, rewriteGenericAggregateSpellingImpl, genericAggregateTypedResultNameImpl, genericAggregateTypedResultSourceImpl, genericAggregateTypedResultArgumentImpl, discoverTypedResultPropagationImpl, genericAggregateIsTrustedResultImpl, configureGenericAggregateReparseImpl, recordGenericAggregateFunctionBodyImpl, recordGenericAggregateFunctionUseImpl, genericAggregateResolveTypeImpl, substituteGenericAggregateSpellingImpl}
 import typechecker.local_types.{resolveLocalTypes, rewriteLocalFunctionItems, LocalTypeEnv, localFieldType, localThisType, localStripNullable}
 import codegen.ir_generic_aggregate_layout.{snapshotGenericAggregateLayoutImpl, materializeGenericAggregateLayoutImpl}
 import codegen.ir_generic_aggregate_function_body.{validateGenericAggregateFunctionUsesImpl}
@@ -414,12 +414,60 @@ fun canonicalResultStoragePopTypes() r: Bool {
     return table.diagnostics.length() == 0
 }
 
+// Specialization writes actual types into a foreign template module. Keep
+// the original nominal owner through both discovery and lowered replay.
+fun foreignResultStorageActualIdentity() r: Bool {
+    resetGenericAggregateSpecializationImpl()
+    let foreign = run_frontend("data Payload { let first: Int; let second: Int }",
+        "caller/payload.seen")
+    if not foreign.success { return false }
+    registerGenericAggregateDeclarationImpl(foreign.program, "caller.payload",
+        "caller/payload.seen")
+    let names = ["T", "E"]
+    let arguments = Array<TypeRef>()
+    arguments.push(parseTypeRef("Int"))
+    arguments.push(parseTypeRef("caller.payload::Payload"))
+    // Resolve deliberately: this stores the short spelling in base, with
+    // declaration provenance in identityBase, as real demand records do.
+    genericAggregateResolveTypeImpl(arguments[1], "caller.payload", 0)
+    if arguments[1].base != "Payload" or
+        arguments[1].canonicalIdentity() != "caller.payload::Payload" {
+        return false
+    }
+    let moduleName = "seen_std.src.core.result"
+    if substituteGenericAggregateSpellingImpl("Array<E>", names, arguments,
+        moduleName, true) != "Array<caller.payload::Payload>" { return false }
+    if substituteGenericAggregateSpellingImpl("Array<E>", names, arguments,
+        moduleName, false) != "Array<caller.payload::Payload>" { return false }
+    if substituteGenericAggregateSpellingImpl("T", names, arguments,
+        moduleName, false) != "Int" { return false }
+    let template = run_frontend("class Storage { var errStorage: Array<caller.payload::Payload>; " +
+        "fun intoErr() r: caller.payload::Payload { let error = this.errStorage.pop(); return error } }",
+        "seen_std/src/core/result.seen")
+    if not template.success { return false }
+    registerGenericAggregateDeclarationImpl(template.program, moduleName,
+        "seen_std/src/core/result.seen")
+    let registry = genericAggregateRegistryImpl()
+    let checked = resolveLocalTypes(template.program, moduleName,
+        "seen_std/src/core/result.seen", registry)
+    if checked.diagnostics.length() != 0 { return false }
+    let env = LocalTypeEnv.new(registry, moduleName, "seen_std/src/core/result.seen")
+    // A same-leaf type in the template module must remain a different type.
+    let shadow = run_frontend("class Payload { var value: String }", "seen_std/src/core/result.seen")
+    if not shadow.success { return false }
+    registerGenericAggregateDeclarationImpl(shadow.program, moduleName,
+        "seen_std/src/core/result.seen")
+    return localFieldType(env, moduleName + "::Storage", "errStorage") ==
+        "Array<caller.payload::Payload>"
+}
+
 fun main() r: Int {
     if localStripNullable("seen_std.src.core.option::Option<Int64>") != "Int64" or
         localStripNullable("seen_std.src.core.option::Option<Array<String>>") != "Array<String>" or
         localStripNullable("other::Option<Int64>") != "other::Option<Int64>" {
         abort("qualified standard Option payloads must retain exact nominal authority")
     }
+    if not foreignResultStorageActualIdentity() { return 28 }
     if not canonicalResultStoragePopTypes() { return 27 }
     if not canonicalOptionQueryCallTypes() { return 26 }
     if not canonicalOptionStorageFields() { return 25 }
