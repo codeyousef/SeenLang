@@ -65,6 +65,12 @@ fi
 
 mkdir -p "$TMP_DIR/local/bin"
 cp "$COMPILER" "$TMP_DIR/local/bin/seen"
+PACKAGE_CLIENT="${SEEN_PACKAGE_CLIENT:-${COMPILER%/*}/seen-pkg}"
+if [ ! -f "$PACKAGE_CLIENT" ] || [ ! -x "$PACKAGE_CLIENT" ] || [ -L "$PACKAGE_CLIENT" ]; then
+    echo "FAIL: matching package helper is unavailable for the relocated compiler"
+    exit 1
+fi
+cp "$PACKAGE_CLIENT" "$TMP_DIR/local/bin/seen-pkg"
 chmod +x "$TMP_DIR/local/bin/seen"
 CWD_COMPILER="$TMP_DIR/local/bin/seen"
 
@@ -96,7 +102,12 @@ EOF
 
 (
     cd "$TMP_DIR/cwd_export"
-    bash "$ATTESTED_SEEN" "$CWD_COMPILER" compile \
+    # This deliberately relocated executable still uses checkout runtime and
+    # standard-library sources. Supply their root instead of relying on the
+    # caller's environment or inferring an installation from local/bin/seen.
+    SEEN_COMPILER_SOURCE_ROOT="$ROOT_DIR" \
+        SEEN_PACKAGE_CLIENT="$TMP_DIR/local/bin/seen-pkg" \
+        bash "$ATTESTED_SEEN" "$CWD_COMPILER" compile \
         "$TMP_DIR/cwd_export/.entry.seen" "$TMP_DIR/cwd_export/out" \
         --pic --no-cache \
         --object-manifest "$TMP_DIR/cwd_export/objects.tsv" --emit-llvm >/dev/null
