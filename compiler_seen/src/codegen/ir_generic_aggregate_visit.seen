@@ -2,9 +2,9 @@
 /// so substituting one shape never mutates another shape or its erased template.
 import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode, BlockNode, ParserExpressionNode, AnnotationNode, genericParameterCount, genericParameterNameAt, getUiSlotCount, getUiSlotBlock, functionReturnConvention}
 import typechecker.lexical_semantic.{semanticGlobalEncodedType, registerSemanticFunctionInto, collectSemanticDeclarationsInto}
-import codegen.ir_generic_aggregate.{GenericAggregateDemand, genericAggregateDemandAtImpl, takeGenericAggregateItemImpl, restoreGenericAggregateItemImpl, g_genericAggregateDemands, g_genericAggregateOpenParameters, genericAggregateRegistryImpl, rewriteGenericAggregateSpellingImpl, substituteGenericAggregateSpellingImpl, genericAggregateResolveTypeImpl, genericAggregateValueTypeImpl, recordGenericAggregateFunctionBodyImpl, rejectGenericAggregateImpl, GenericFunctionItemDemand, collectGenericFunctionItemsImpl}
+import codegen.ir_generic_aggregate.{GenericAggregateDemand, genericAggregateDemandAtImpl, takeGenericAggregateItemImpl, restoreGenericAggregateItemImpl, g_genericAggregateDemands, g_genericAggregateOpenParameters, genericAggregateRegistryImpl, rewriteGenericAggregateSpellingImpl, substituteGenericAggregateSpellingImpl, genericAggregateResolveTypeImpl, genericAggregateValueTypeImpl, recordGenericAggregateFunctionBodyImpl, rejectGenericAggregateImpl, GenericFunctionItemDemand, collectGenericFunctionItemsImpl, markGenericHierarchyBodyImpl, solveGenericHierarchyBodyCallsImpl}
 import typechecker.type_ref.{TypeRef, parseTypeRef}
-import typechecker.semantic_registry.{SemanticDiagnostic, semanticCanonicalDeclaration}
+import typechecker.semantic_registry.{SemanticDiagnostic, semanticCanonicalDeclaration, semanticClassHasInheritance}
 import typechecker.ownership_rules.{conventionTableWord, conventionTableReason, conventionTableSet, ownershipTypeIsCopy, functionResultHasBorrowedNullablePayload}
 
 // Value bindings shadow type parameters in call roots, but not in type slots.
@@ -282,8 +282,127 @@ fun visitGenericAggregateClassImpl(classNode: ClassNode, moduleName: String,
     }
 }
 
+fun genericHierarchyBodyTypeImpl(spelling: String, moduleName: String,
+    parameters: Array<String>, depth: Int) r: Bool {
+    if spelling == "" or spelling == "Unknown" { return false }
+    if depth > 128 {
+        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] hierarchy body type nesting limit exceeded")
+    }
+    let reference = parseTypeRef(spelling, 0, 0, "")
+    if not reference.valid { return false }
+    genericAggregateResolveTypeImpl(reference, moduleName, 0)
+    if reference.isOpen(parameters) and semanticClassHasInheritance(
+        genericAggregateRegistryImpl(), reference.identityBase) { return true }
+    var i = 0
+    while i < reference.arguments.length() {
+        if genericHierarchyBodyTypeImpl(reference.arguments[i].canonicalIdentity(),
+            moduleName, parameters, depth + 1) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fun genericHierarchyBodyExpressionImpl(expression: ParserExpressionNode,
+    moduleName: String, parameters: Array<String>, budget: Array<Int>,
+    depth: Int) r: Bool {
+    if expression.kind == "None" or expression.kind == "" { return false }
+    budget[0] = budget[0] + 1
+    if depth > 256 or budget[0] > 262144 {
+        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] hierarchy body analysis limit exceeded")
+    }
+    var spelling = ""
+    if expression.kind == "StructLiteral" { spelling = expression.literalType }
+    if expression.kind == "Call" { spelling = expression.callee }
+    if expression.kind == "Cast" or expression.kind == "IsExpression" or
+        expression.kind == "MethodCall" { spelling = expression.literalValue }
+    if genericHierarchyBodyTypeImpl(spelling, moduleName, parameters, 0) { return true }
+    var i = 0
+    while i < expression.operands.length() {
+        if genericHierarchyBodyExpressionImpl(expression.operands[i], moduleName,
+            parameters, budget, depth + 1) { return true }
+        i = i + 1
+    }
+    i = 0
+    while i < expression.arguments.length() {
+        if genericHierarchyBodyExpressionImpl(expression.arguments[i], moduleName,
+            parameters, budget, depth + 1) { return true }
+        i = i + 1
+    }
+    i = 0
+    while i < getUiSlotCount(expression) {
+        if genericHierarchyBodyBlockImpl(getUiSlotBlock(expression, i), moduleName,
+            parameters, budget, depth + 1) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fun genericHierarchyBodyBlockImpl(block: BlockNode, moduleName: String,
+    parameters: Array<String>, budget: Array<Int>, depth: Int) r: Bool {
+    if depth > 256 {
+        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] hierarchy body block nesting limit exceeded")
+    }
+    var i = 0
+    while i < block.statements.length() {
+        budget[0] = budget[0] + 1
+        if budget[0] > 262144 {
+            rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] hierarchy body analysis limit exceeded")
+        }
+        let statement = block.statements[i]
+        if genericHierarchyBodyTypeImpl(statement.variableType.typeName,
+            moduleName, parameters, 0) or
+            genericHierarchyBodyExpressionImpl(statement.initializer, moduleName, parameters, budget, depth + 1) or
+            genericHierarchyBodyExpressionImpl(statement.returnValue, moduleName, parameters, budget, depth + 1) or
+            genericHierarchyBodyExpressionImpl(statement.expression, moduleName, parameters, budget, depth + 1) or
+            genericHierarchyBodyExpressionImpl(statement.condition, moduleName, parameters, budget, depth + 1) or
+            genericHierarchyBodyExpressionImpl(statement.loopCondition, moduleName, parameters, budget, depth + 1) or
+            genericHierarchyBodyBlockImpl(statement.thenBranch, moduleName, parameters, budget, depth + 1) or
+            genericHierarchyBodyBlockImpl(statement.elseBranch, moduleName, parameters, budget, depth + 1) or
+            genericHierarchyBodyBlockImpl(statement.loopBody, moduleName, parameters, budget, depth + 1) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fun discoverGenericHierarchyBodyImpl(function: FunctionNode,
+    moduleName: String) r: Void {
+    let count = genericParameterCount(function.decorators)
+    if count == 0 or function.isExtern { return }
+    let parameters = Array<String>()
+    var i = 0
+    while i < count {
+        parameters.push(genericParameterNameAt(function.decorators, i))
+        i = i + 1
+    }
+    let budget = [0]
+    var required = genericHierarchyBodyBlockImpl(function.body, moduleName,
+        parameters, budget, 0)
+    i = 0
+    while i < function.params.length() {
+        if genericHierarchyBodyTypeImpl(function.params[i].paramType.typeName,
+            moduleName, parameters, 0) { required = true }
+        i = i + 1
+    }
+    if required {
+        markGenericHierarchyBodyImpl(semanticCanonicalDeclaration(moduleName, function.name))
+    }
+    parameters.free(); budget.free()
+}
+
 fun visitGenericAggregateProgramImpl(program: ProgramNode, moduleName: String,
     discover: Bool) r: Void {
+    if discover {
+        var bodyIndex = 0
+        while bodyIndex < program.items.length() {
+            if program.items[bodyIndex].itemType == "Function" {
+                discoverGenericHierarchyBodyImpl(program.items[bodyIndex].function, moduleName)
+            }
+            bodyIndex = bodyIndex + 1
+        }
+        solveGenericHierarchyBodyCallsImpl()
+    }
     collectGenericFunctionItemsImpl(program, moduleName, discover)
     let empty = Array<String>()
     let emptyArguments = Array<TypeRef>()

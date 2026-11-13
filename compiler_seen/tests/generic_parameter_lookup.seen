@@ -2,13 +2,13 @@ import codegen.ir_method_finalize.{resolveMethodCallInstanceTypeNameImpl}
 import codegen.ir_expr_type_driver.{inferExpressionTypeState}
 import parser.real_parser.{ParserExpressionNode, FunctionNode, AnnotationNode, ItemNode, ParamNode, ProgramNode}
 import bootstrap.frontend.{run_frontend_declarations, run_frontend, FrontendResult}
-import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, newGenericAggregateDemandImpl, genericAggregateDemandAtImpl, genericAggregateDemandsImpl, registerGenericAggregateDeclarationImpl, genericAggregateClassParameterNameImpl, recordGenericFunctionItemDemandImpl, genericAggregateRegistryImpl, setGenericAggregateTrustedStdlibRootImpl, rewriteGenericAggregateSpellingImpl, genericAggregateTypedResultNameImpl, genericAggregateLoweredResultTypeImpl, genericAggregateOwnedOptionPayloadImpl, genericAggregateTypedResultSourceImpl, genericAggregateTypedResultArgumentImpl, discoverTypedResultPropagationImpl, genericAggregateIsTrustedResultImpl, configureGenericAggregateReparseImpl, recordGenericAggregateFunctionBodyImpl, recordGenericAggregateFunctionUseImpl, genericAggregateResolveTypeImpl, substituteGenericAggregateSpellingImpl}
+import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, newGenericAggregateDemandImpl, genericAggregateDemandAtImpl, genericAggregateDemandsImpl, registerGenericAggregateDeclarationImpl, genericAggregateClassParameterNameImpl, recordGenericFunctionItemDemandImpl, genericAggregateRegistryImpl, setGenericAggregateTrustedStdlibRootImpl, rewriteGenericAggregateSpellingImpl, genericAggregateTypedResultNameImpl, genericAggregateLoweredResultTypeImpl, genericAggregateOwnedOptionPayloadImpl, genericAggregateTypedResultSourceImpl, genericAggregateTypedResultArgumentImpl, discoverTypedResultPropagationImpl, genericAggregateIsTrustedResultImpl, configureGenericAggregateReparseImpl, recordGenericAggregateFunctionBodyImpl, recordGenericAggregateFunctionUseImpl, genericAggregateResolveTypeImpl, substituteGenericAggregateSpellingImpl, genericHierarchyBodyRequiredImpl, genericFunctionItemDemandsImpl, collectGenericFunctionItemsImpl}
 import typechecker.local_types.{resolveLocalTypes, rewriteLocalFunctionItems, LocalTypeEnv, localFieldType, localThisType, localStripNullable}
 import codegen.ir_generic_aggregate_layout.{snapshotGenericAggregateLayoutImpl, materializeGenericAggregateLayoutImpl}
 import codegen.ir_generic_aggregate_function_body.{validateGenericAggregateFunctionUsesImpl}
 import typechecker.type_ref.{TypeRef, parseTypeRef}
 import typechecker.ownership_rules.{conventionTableClear, conventionTableSet, conventionTableWord}
-import codegen.ir_generic_aggregate_visit.{copyGenericInstantiationConventionsImpl, normalizeConcreteResultConventionImpl, instantiateGenericAggregateClassImpl, appendGenericAggregateClassesImpl, copyGenericAggregateAnnotationImpl}
+import codegen.ir_generic_aggregate_visit.{copyGenericInstantiationConventionsImpl, normalizeConcreteResultConventionImpl, instantiateGenericAggregateClassImpl, appendGenericAggregateClassesImpl, copyGenericAggregateAnnotationImpl, visitGenericAggregateProgramImpl}
 import codegen.ir_generic_type_specialize.{specializeGenericTypeImpl}
 import codegen.ir_module_function_identity.{prepareModuleFunctionIdentityImpl}
 extern "C" fun seen_memory_used_bytes() r: Int64
@@ -527,6 +527,45 @@ fun foreignResultStorageActualIdentity() r: Bool {
         "Array<caller.payload::Payload>"
 }
 
+fun hierarchyBodyDemandClosure() r: Bool {
+    resetGenericAggregateSpecializationImpl()
+    // Calls arrive before their implementation module. Keep only resolved
+    // value identities until the exact body obligation becomes known.
+    let entry = run_frontend("fun forward<T>(value: T) r: Void { if false { forward(value) }; allocate(value) } fun run() r: Void { forward<Int>(3) } fun ordinary<T>(value: T) r: Int { return 0 } fun control() r: Int { return ordinary<Int>(3) }", "body-entry.seen", "en")
+    let library = run_frontend("class BodyRoot {} class BodyLeaf<T> extends BodyRoot { var payload: T } fun allocate<T>(value: T) r: Void { let leaf = BodyLeaf<T> { payload: value } }", "body-library.seen", "en")
+    if not entry.success or not library.success { return false }
+    registerGenericAggregateDeclarationImpl(entry.program, "entry", "body-entry.seen")
+    registerGenericAggregateDeclarationImpl(library.program, "bodylib", "body-library.seen")
+    genericAggregateRegistryImpl().registerImport("entry", "allocate", "bodylib", "allocate")
+    visitGenericAggregateProgramImpl(entry.program, "entry", true)
+    if genericHierarchyBodyRequiredImpl("entry::forward") or
+        genericFunctionItemDemandsImpl().length() != 0 { return false }
+    visitGenericAggregateProgramImpl(library.program, "bodylib", true)
+    if not genericHierarchyBodyRequiredImpl("bodylib::allocate") or
+        not genericHierarchyBodyRequiredImpl("entry::forward") or
+        genericHierarchyBodyRequiredImpl("entry::ordinary") { return false }
+    var foundForward = false
+    var foundOrdinary = false
+    var i = 0
+    while i < genericFunctionItemDemandsImpl().length() {
+        if genericFunctionItemDemandsImpl()[i].key == "entry::forward<Int>" { foundForward = true }
+        if genericFunctionItemDemandsImpl()[i].key == "entry::ordinary<Int>" { foundOrdinary = true }
+        i = i + 1
+    }
+    if not foundForward or foundOrdinary { return false }
+    let concrete = run_frontend("fun run() r: Void { allocate<Int>(4) }", "body-concrete.seen", "en")
+    if not concrete.success { return false }
+    registerGenericAggregateDeclarationImpl(concrete.program, "concrete", "body-concrete.seen")
+    genericAggregateRegistryImpl().registerImport("concrete", "allocate", "bodylib", "allocate")
+    collectGenericFunctionItemsImpl(concrete.program, "concrete", true)
+    i = 0
+    while i < genericFunctionItemDemandsImpl().length() {
+        if genericFunctionItemDemandsImpl()[i].key == "bodylib::allocate<Int>" { return true }
+        i = i + 1
+    }
+    return false
+}
+
 fun main() r: Int {
     if localStripNullable("seen_std.src.core.option::Option<Int64>") != "Int64" or
         localStripNullable("seen_std.src.core.option::Option<Array<String>>") != "Array<String>" or
@@ -542,6 +581,7 @@ fun main() r: Int {
     if not callbackDemandSchema() { return 15 }
     if not aggregateDemandOwnerTransfers() { return 22 }
     if not callbackVisitReplay() { return 17 }
+    if not hierarchyBodyDemandClosure() { return 23 }
     if not typedResultDemandIdentity() { return 18 }
     if not concreteCopyResultWords() { return 19 }
     if not scopedProofBodyOwner() { return 20 }

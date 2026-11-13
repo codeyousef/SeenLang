@@ -70,6 +70,15 @@ var g_genericAggregateTrustedStdlibRoot: String = ""
 // A module whose discovery visit leaves this unchanged contributes nothing, so
 // a forked pre-scan can let the parent skip reparsing it (FEL-3112).
 var g_genericAggregateDiscoveryEffects: Int = 0
+// Body obligations retain only canonical value metadata, never parser owners.
+var g_genericHierarchyBodyOwners: Array<String> = Array<String>()
+var g_genericHierarchyBodyCallers: Array<String> = Array<String>()
+var g_genericHierarchyBodyCallees: Array<String> = Array<String>()
+var g_genericHierarchyPendingCalls: Array<String> = Array<String>()
+var g_genericHierarchyPendingOwners: Array<String> = Array<String>()
+var g_genericHierarchyBodyCursor: Int = 0
+var g_genericHierarchyBodyWork: Int = 0
+var g_genericHierarchyBodySolving: Bool = false
 
 fun setGenericAggregateTrustedStdlibRootImpl(root: String) r: Void {
     g_genericAggregateTrustedStdlibRoot = root
@@ -96,6 +105,14 @@ fun resetGenericAggregateSpecializationImpl() r: Void {
     g_genericResultPropagationCursor = 0
     g_genericResultPropagationSolving = false
     g_genericAggregateDiscoveryEffects = 0
+    g_genericHierarchyBodyOwners = Array<String>()
+    g_genericHierarchyBodyCallers = Array<String>()
+    g_genericHierarchyBodyCallees = Array<String>()
+    g_genericHierarchyPendingCalls = Array<String>()
+    g_genericHierarchyPendingOwners = Array<String>()
+    g_genericHierarchyBodyCursor = 0
+    g_genericHierarchyBodyWork = 0
+    g_genericHierarchyBodySolving = false
     resetGenericFunctionItemsImpl()
 }
 
@@ -1248,6 +1265,162 @@ fun recordGenericFunctionItemDemandImpl(key: String, name: String,
         ownedItems: Array<ItemNode>(), instantiated: false, itemReady: false}
 }
 
+fun genericHierarchyBodyRequiredImpl(owner: String) r: Bool {
+    var i = 0
+    while i < g_genericHierarchyBodyOwners.length() {
+        if g_genericHierarchyBodyOwners[i] == owner { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fun markGenericHierarchyBodyImpl(owner: String) r: Void {
+    if genericHierarchyBodyRequiredImpl(owner) { return }
+    let registry = genericAggregateRegistryImpl()
+    let declaration = registry.findCanonical(owner)
+    if declaration < 0 or registry.kinds[declaration] != "Function" or
+        registry.genericParameterCountForOwner(owner) == 0 { return }
+    if g_genericHierarchyBodyOwners.length() >= 4096 {
+        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] generic body obligation limit exceeded")
+    }
+    g_genericHierarchyBodyOwners.push(owner)
+    g_genericAggregateDiscoveryEffects = g_genericAggregateDiscoveryEffects + 1
+}
+
+fun ensureGenericFunctionDemandImpl(reference: TypeRef, discover: Bool) r: Int {
+    let key = reference.canonicalIdentity()
+    var found = -1
+    var i = 0
+    while i < g_genericFunctionItemDemands.length() {
+        if g_genericFunctionItemDemands[i].key == key { found = i }
+        i = i + 1
+    }
+    if found < 0 and discover {
+        let registry = genericAggregateRegistryImpl()
+        var canonical = reference.identityBase
+        if canonical == "" { canonical = reference.base }
+        let index = registry.findCanonical(canonical)
+        if index < 0 or registry.kinds[index] != "Function" {
+            rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] function item declaration unavailable: " + canonical)
+        }
+        if g_genericFunctionItemDemands.length() >= 4096 or key.length() > 8192 {
+            rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] concrete callback specialization limit exceeded")
+        }
+        let arguments = Array<TypeRef>()
+        let emptyNames = Array<String>()
+        let emptyTypes = Array<TypeRef>()
+        i = 0
+        while i < reference.arguments.length() {
+            arguments.push(typeRefSubstitute(reference.arguments[i], emptyNames, emptyTypes))
+            i = i + 1
+        }
+        emptyNames.free(); emptyTypes.free()
+        found = g_genericFunctionItemDemands.length()
+        g_genericAggregateDiscoveryEffects = g_genericAggregateDiscoveryEffects + 1
+        g_genericFunctionItemDemands.push(recordGenericFunctionItemDemandImpl(
+            key, moduleFunctionNamespaceImpl("hosted/callback/" + key),
+            registry.modules[index], registry.files[index], registry.names[index], arguments))
+    }
+    if found < 0 {
+        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] concrete callback was not prepared: " + key)
+    }
+    return found
+}
+
+fun solveGenericHierarchyBodyCallsImpl() r: Void {
+    if g_genericHierarchyBodySolving { return }
+    g_genericHierarchyBodySolving = true
+    while g_genericHierarchyBodyCursor < g_genericHierarchyBodyOwners.length() {
+        let owner = g_genericHierarchyBodyOwners[g_genericHierarchyBodyCursor]
+        g_genericHierarchyBodyCursor = g_genericHierarchyBodyCursor + 1
+        var i = 0
+        while i < g_genericHierarchyBodyCallers.length() {
+            g_genericHierarchyBodyWork = g_genericHierarchyBodyWork + 1
+            if g_genericHierarchyBodyWork > 1048576 {
+                rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] generic body propagation work limit exceeded")
+            }
+            if g_genericHierarchyBodyCallees[i] == owner {
+                markGenericHierarchyBodyImpl(g_genericHierarchyBodyCallers[i])
+            }
+            i = i + 1
+        }
+        i = 0
+        while i < g_genericHierarchyPendingCalls.length() {
+            g_genericHierarchyBodyWork = g_genericHierarchyBodyWork + 1
+            if g_genericHierarchyBodyWork > 1048576 {
+                rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] generic body propagation work limit exceeded")
+            }
+            if g_genericHierarchyPendingOwners[i] == owner {
+                let reference = parseTypeRef(g_genericHierarchyPendingCalls[i], 0, 0, "")
+                ensureGenericFunctionDemandImpl(reference, true)
+            }
+            i = i + 1
+        }
+    }
+    g_genericHierarchyBodySolving = false
+}
+
+fun noteGenericHierarchyCallerImpl(actual: TypeRef, callee: String,
+    depth: Int) r: Void {
+    if depth > 128 {
+        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] generic body argument nesting limit exceeded")
+    }
+    let registry = genericAggregateRegistryImpl()
+    var identity = actual.identityBase
+    if identity == "" { identity = actual.base }
+    var g = 0
+    while identity.startsWith("generic:") and g < registry.genericOwners.length() {
+        // Local inference encodes optional lifecycle proofs between generic:
+        // and the exact declaration owner. Match the registered owner/name,
+        // never an unqualified type variable from another callable.
+        if identity.startsWith("generic:") and identity.endsWith(
+            ":" + registry.genericOwners[g] + "::" + registry.genericNames[g]) {
+            let caller = registry.genericOwners[g]
+            let declaration = registry.findCanonical(caller)
+            if declaration >= 0 and registry.kinds[declaration] == "Function" {
+                var present = false
+                var e = 0
+                while e < g_genericHierarchyBodyCallers.length() {
+                    if g_genericHierarchyBodyCallers[e] == caller and
+                        g_genericHierarchyBodyCallees[e] == callee { present = true }
+                    e = e + 1
+                }
+                if not present {
+                    if g_genericHierarchyBodyCallers.length() >= 4096 {
+                        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] generic body edge limit exceeded")
+                    }
+                    g_genericHierarchyBodyCallers.push(caller)
+                    g_genericHierarchyBodyCallees.push(callee)
+                    g_genericAggregateDiscoveryEffects = g_genericAggregateDiscoveryEffects + 1
+                    if genericHierarchyBodyRequiredImpl(callee) { markGenericHierarchyBodyImpl(caller) }
+                }
+            }
+        }
+        g = g + 1
+    }
+    var i = 0
+    while i < actual.arguments.length() {
+        noteGenericHierarchyCallerImpl(actual.arguments[i], callee, depth + 1)
+        i = i + 1
+    }
+}
+
+fun noteGenericHierarchyClosedCallImpl(canonical: String, key: String) r: Void {
+    var i = 0
+    while i < g_genericHierarchyPendingCalls.length() {
+        if g_genericHierarchyPendingCalls[i] == key { return }
+        i = i + 1
+    }
+    if g_genericHierarchyPendingCalls.length() >= 4096 or key.length() > 8192 {
+        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] pending generic body call limit exceeded")
+    }
+    g_genericHierarchyPendingCalls.push(key)
+    g_genericHierarchyPendingOwners.push(canonical)
+    // The forked module prefilter must replay callers even when their
+    // implementation's body obligation is discovered in a later module.
+    g_genericAggregateDiscoveryEffects = g_genericAggregateDiscoveryEffects + 1
+}
+
 // Most modules contain no generic function items. Scan names before doing
 // any contextual type resolution, with the same finite AST depth/work limits.
 fun genericFunctionItemExpressionMayExistImpl(expression: ParserExpressionNode,
@@ -1478,40 +1651,19 @@ fun collectGenericFunctionItemsImpl(program: ProgramNode, moduleName: String,
         let reference = parseTypeRef(key, 0, 0, "")
         genericAggregateResolveTypeImpl(reference, moduleName, 0)
         let trustedDefault = genericAggregateTrustedDefaultImpl(reference, moduleName)
+        if discover and use.isCall and not trustedDefault {
+            a = 0
+            while a < use.arguments.length() {
+                noteGenericHierarchyCallerImpl(use.arguments[a], use.canonical, 0)
+                a = a + 1
+            }
+            if closed { noteGenericHierarchyClosedCallImpl(use.canonical, key) }
+            solveGenericHierarchyBodyCallsImpl()
+        }
         if closed and not trustedDefault and
-            (not use.isCall or use.forceSpecialization or sensitive) {
-            var found = -1
-            var d = 0
-            while d < g_genericFunctionItemDemands.length() {
-                if g_genericFunctionItemDemands[d].key == key { found = d }
-                d = d + 1
-            }
-            if found < 0 and discover {
-                let index = registry.findCanonical(use.canonical)
-                if index < 0 or registry.kinds[index] != "Function" {
-                    rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] function item declaration unavailable: " + use.canonical)
-                }
-                if g_genericFunctionItemDemands.length() >= 4096 or key.length() > 8192 {
-                    rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] concrete callback specialization limit exceeded")
-                }
-                let arguments = Array<TypeRef>()
-                let emptyNames = Array<String>()
-                let emptyTypes = Array<TypeRef>()
-                a = 0
-                while a < use.arguments.length() {
-                    arguments.push(typeRefSubstitute(use.arguments[a], emptyNames, emptyTypes))
-                    a = a + 1
-                }
-                found = g_genericFunctionItemDemands.length()
-                g_genericAggregateDiscoveryEffects = g_genericAggregateDiscoveryEffects + 1
-                g_genericFunctionItemDemands.push(recordGenericFunctionItemDemandImpl(
-                    key, moduleFunctionNamespaceImpl("hosted/callback/" + key),
-                    registry.modules[index], registry.files[index],
-                    registry.names[index], arguments))
-            }
-            if found < 0 {
-                rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] concrete callback was not prepared: " + key)
-            }
+            (not use.isCall or use.forceSpecialization or sensitive or
+                genericHierarchyBodyRequiredImpl(use.canonical)) {
+            let found = ensureGenericFunctionDemandImpl(reference, discover)
             if not discover {
                 let demand = genericFunctionItemDemandAtImpl(found)
                 let symbol = moduleCanonicalNativeFunctionSymbolImpl(
