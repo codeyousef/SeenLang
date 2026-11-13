@@ -358,12 +358,39 @@ fun canonicalOptionStorageFields() r: Bool {
         localFieldType(userEnv, "user_option::Option<Int>", "hasValue") == "Int"
 }
 
+// This is the exact canonical receiver and explicit Some call shape used
+// by core.error.errorNativeCodeCopy, including the invariant result context.
+fun canonicalOptionQueryCallTypes() r: Bool {
+    resetGenericAggregateSpecializationImpl()
+    let declarations = "class Option<T> { var value: T; fun unwrap() r: T { return this.value } } " +
+        "fun Some<T>(value: T) r: Option<T> { return Option<T>{value: value} } "
+    let positive = declarations +
+        "fun errorNativeCodeCopy(code: Option<Int64>) r: Option<Int64> { return Some<Int64>(code.unwrap()) }"
+    let moduleName = "seen_std.src.core.option"
+    let parsed = run_frontend(positive, "seen_std/src/core/option.seen")
+    if not parsed.success { return false }
+    registerGenericAggregateDeclarationImpl(parsed.program, moduleName, "seen_std/src/core/option.seen")
+    let checked = resolveLocalTypes(parsed.program, moduleName,
+        "seen_std/src/core/option.seen", genericAggregateRegistryImpl())
+    if checked.diagnostics.length() != 0 { return false }
+    // Preserving the wrapper query does not erase numeric signedness.
+    let negative = declarations +
+        "fun mismatched(code: Option<Int64>) r: Option<UInt64> { return Some<UInt64>(code.unwrap()) }"
+    let rejected = run_frontend(negative, "seen_std/src/core/option.seen")
+    if not rejected.success { return false }
+    let checkedNegative = resolveLocalTypes(rejected.program, moduleName,
+        "seen_std/src/core/option.seen", genericAggregateRegistryImpl())
+    return checkedNegative.diagnostics.length() > 0 and
+        checkedNegative.diagnostics[0].code == "E_TYPE_BOUND"
+}
+
 fun main() r: Int {
     if localStripNullable("seen_std.src.core.option::Option<Int64>") != "Int64" or
         localStripNullable("seen_std.src.core.option::Option<Array<String>>") != "Array<String>" or
         localStripNullable("other::Option<Int64>") != "other::Option<Int64>" {
         abort("qualified standard Option payloads must retain exact nominal authority")
     }
+    if not canonicalOptionQueryCallTypes() { return 26 }
     if not canonicalOptionStorageFields() { return 25 }
     if not genericScalarCallContext() { return 24 }
     if not concreteCallSemanticIdentity() { return 23 }
