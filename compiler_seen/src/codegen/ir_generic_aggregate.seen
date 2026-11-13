@@ -25,7 +25,9 @@ class GenericAggregateDemand {
     var file: String
     var declaration: String
     var arguments: Array<TypeRef>
-    var item: ItemNode
+    var ownedItems: Array<ItemNode>
+    var instantiated: Bool
+    var itemReady: Bool
 }
 
 class GenericAggregateFunctionDefinition {
@@ -355,6 +357,39 @@ fun genericAggregateNativeCollectionBaseImpl(spelling: String,
 
 fun genericAggregateDemandsImpl() r: Array<GenericAggregateDemand> {
     return g_genericAggregateDemands
+}
+
+// Typed accessors and factory also ground the persistent demand field schema
+// for the pinned bootstrap; the zero/one Array slot is the sole AST owner.
+fun genericAggregateDemandAtImpl(index: Int) r: GenericAggregateDemand {
+    return g_genericAggregateDemands[index]
+}
+
+fun newGenericAggregateDemandImpl(key: String, name: String,
+    owner: String, file: String, declaration: String,
+    arguments: Array<TypeRef>) r: GenericAggregateDemand {
+    return GenericAggregateDemand{key: key, name: name, owner: owner,
+        file: file, declaration: declaration, arguments: arguments,
+        ownedItems: Array<ItemNode>(), instantiated: false, itemReady: false}
+}
+
+fun takeGenericAggregateItemImpl(index: Int) r: ItemNode {
+    if not genericAggregateDemandAtImpl(index).instantiated or
+        not genericAggregateDemandAtImpl(index).itemReady or
+        genericAggregateDemandAtImpl(index).ownedItems.length() != 1 {
+        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] concrete class AST was not materialized")
+    }
+    genericAggregateDemandAtImpl(index).itemReady = false
+    return genericAggregateDemandAtImpl(index).ownedItems.pop()
+}
+
+fun restoreGenericAggregateItemImpl(index: Int, item: ItemNode) r: Void {
+    if genericAggregateDemandAtImpl(index).itemReady or
+        genericAggregateDemandAtImpl(index).ownedItems.length() != 0 {
+        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] concrete class AST already has an owner")
+    }
+    genericAggregateDemandAtImpl(index).ownedItems.push(item)
+    genericAggregateDemandAtImpl(index).itemReady = true
 }
 
 fun recordGenericAggregateFunctionBodyImpl(function: FunctionNode,
@@ -902,12 +937,11 @@ fun genericAggregateRecordClassDemandImpl(typeRef: TypeRef,
         emptyValues.free()
         found = g_genericAggregateDemands.length()
         g_genericAggregateDiscoveryEffects = g_genericAggregateDiscoveryEffects + 1
-        g_genericAggregateDemands.push(GenericAggregateDemand{key: key,
-            name: moduleFunctionNamespaceImpl("hosted/aggregate/" + key),
-            owner: g_genericAggregateRegistry.modules[declarationIndex],
-            file: g_genericAggregateRegistry.files[declarationIndex],
-            declaration: g_genericAggregateRegistry.names[declarationIndex],
-            arguments: arguments, item: ItemNode.new()})
+        g_genericAggregateDemands.push(newGenericAggregateDemandImpl(key,
+            moduleFunctionNamespaceImpl("hosted/aggregate/" + key),
+            g_genericAggregateRegistry.modules[declarationIndex],
+            g_genericAggregateRegistry.files[declarationIndex],
+            g_genericAggregateRegistry.names[declarationIndex], arguments))
         noteTypedResultClassDemandImpl(key)
     }
     if found < 0 {

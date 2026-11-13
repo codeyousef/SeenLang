@@ -1,12 +1,12 @@
-import parser.real_parser.{FunctionNode, AnnotationNode, ItemNode, ParamNode}
+import parser.real_parser.{FunctionNode, AnnotationNode, ItemNode, ParamNode, ProgramNode}
 import bootstrap.frontend.{run_frontend_declarations, run_frontend, FrontendResult}
-import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, registerGenericAggregateDeclarationImpl, genericAggregateClassParameterNameImpl, recordGenericFunctionItemDemandImpl, genericAggregateRegistryImpl, setGenericAggregateTrustedStdlibRootImpl, rewriteGenericAggregateSpellingImpl, genericAggregateTypedResultNameImpl, genericAggregateTypedResultSourceImpl, genericAggregateTypedResultArgumentImpl, discoverTypedResultPropagationImpl, genericAggregateIsTrustedResultImpl, configureGenericAggregateReparseImpl, recordGenericAggregateFunctionBodyImpl, recordGenericAggregateFunctionUseImpl, genericAggregateResolveTypeImpl}
+import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, newGenericAggregateDemandImpl, genericAggregateDemandAtImpl, genericAggregateDemandsImpl, registerGenericAggregateDeclarationImpl, genericAggregateClassParameterNameImpl, recordGenericFunctionItemDemandImpl, genericAggregateRegistryImpl, setGenericAggregateTrustedStdlibRootImpl, rewriteGenericAggregateSpellingImpl, genericAggregateTypedResultNameImpl, genericAggregateTypedResultSourceImpl, genericAggregateTypedResultArgumentImpl, discoverTypedResultPropagationImpl, genericAggregateIsTrustedResultImpl, configureGenericAggregateReparseImpl, recordGenericAggregateFunctionBodyImpl, recordGenericAggregateFunctionUseImpl, genericAggregateResolveTypeImpl}
 import typechecker.local_types.{resolveLocalTypes, rewriteLocalFunctionItems}
 import codegen.ir_generic_aggregate_layout.{snapshotGenericAggregateLayoutImpl, materializeGenericAggregateLayoutImpl}
 import codegen.ir_generic_aggregate_function_body.{validateGenericAggregateFunctionUsesImpl}
 import typechecker.type_ref.{TypeRef, parseTypeRef}
 import typechecker.ownership_rules.{conventionTableClear, conventionTableSet, conventionTableWord}
-import codegen.ir_generic_aggregate_visit.{copyGenericInstantiationConventionsImpl, normalizeConcreteResultConventionImpl}
+import codegen.ir_generic_aggregate_visit.{copyGenericInstantiationConventionsImpl, normalizeConcreteResultConventionImpl, instantiateGenericAggregateClassImpl, appendGenericAggregateClassesImpl, copyGenericAggregateAnnotationImpl}
 import codegen.ir_generic_type_specialize.{specializeGenericTypeImpl}
 import codegen.ir_module_function_identity.{prepareModuleFunctionIdentityImpl}
 extern "C" fun seen_memory_used_bytes() r: Int64
@@ -30,6 +30,56 @@ fun callbackDemandSchema() r: Bool {
     let movedItem = demand.ownedItems.pop()
     return movedItem.name == "owned-item" and demand.ownedItems.length() == 0 and
         demand.instantiated and demand.itemReady
+}
+
+fun aggregateDemandOwnerTransfers() r: Bool {
+    resetGenericAggregateSpecializationImpl()
+    let arguments = Array<TypeRef>()
+    arguments.push(parseTypeRef("Array<Int>"))
+    let schema = newGenericAggregateDemandImpl("key", "symbol", "module",
+        "source.seen", "Box", arguments)
+    if schema.key != "key" or schema.name != "symbol" or
+        schema.owner != "module" or schema.file != "source.seen" or
+        schema.declaration != "Box" or schema.arguments.length() != 1 or
+        schema.arguments[0].canonical() != "Array<Int>" or
+        schema.ownedItems.length() != 0 or schema.instantiated or schema.itemReady { return false }
+    let sourceText = "class Box<T> { var payload: T }"
+    let parsed = run_frontend_declarations(sourceText, "compiler_seen/src/class_owner.seen")
+    if not parsed.success or parsed.program.items.length() != 1 { return false }
+    registerGenericAggregateDeclarationImpl(parsed.program, "class_owner", "class_owner.seen")
+    let generated = rewriteGenericAggregateSpellingImpl("Box<Array<Int>>", "class_owner", true)
+    if genericAggregateDemandsImpl().length() != 1 or generated == "Box<Array<Int>>" { return false }
+    let selected = parsed.program.items.pop()
+    parsed.free()
+    instantiateGenericAggregateClassImpl(selected, 0)
+    var round = 0
+    while round < 2 {
+        if not genericAggregateDemandAtImpl(0).instantiated or
+            not genericAggregateDemandAtImpl(0).itemReady or
+            genericAggregateDemandAtImpl(0).ownedItems.length() != 1 { return false }
+        let output = ProgramNode.new()
+        appendGenericAggregateClassesImpl(output, "class_owner")
+        if output.items.length() != 1 or output.items[0].classNode.name != generated or
+            output.items[0].classNode.fields.length() != 1 or
+            output.items[0].classNode.fields[0].paramType.typeName != "Array<Int>" or
+            genericAggregateDemandAtImpl(0).itemReady or
+            genericAggregateDemandAtImpl(0).ownedItems.length() != 0 { return false }
+        output.free()
+        if round == 0 {
+            let fresh = run_frontend_declarations(sourceText, "compiler_seen/src/class_owner.seen")
+            if not fresh.success or fresh.program.items.length() != 1 { return false }
+            let freshItem = fresh.program.items.pop()
+            fresh.free()
+            instantiateGenericAggregateClassImpl(freshItem, 0)
+        }
+        round = round + 1
+    }
+    let annotation = AnnotationNode.new("custom")
+    annotation.arguments.push("payload")
+    let copied = copyGenericAggregateAnnotationImpl(annotation)
+    annotation.free()
+    return copied.name == "custom" and copied.arguments.length() == 1 and
+        copied.arguments[0] == "payload"
 }
 
 // Two uses on one line must retain distinct identities. Replay validates
@@ -207,6 +257,7 @@ fun scopedLayoutMetadata() r: Bool {
 
 fun main() r: Int {
     if not callbackDemandSchema() { return 15 }
+    if not aggregateDemandOwnerTransfers() { return 22 }
     if not callbackVisitReplay() { return 17 }
     if not typedResultDemandIdentity() { return 18 }
     if not concreteCopyResultWords() { return 19 }

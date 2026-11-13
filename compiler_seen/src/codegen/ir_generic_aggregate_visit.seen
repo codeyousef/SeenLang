@@ -2,7 +2,7 @@
 /// so substituting one shape never mutates another shape or its erased template.
 import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode, BlockNode, ParserExpressionNode, AnnotationNode, genericParameterCount, genericParameterNameAt, getUiSlotCount, getUiSlotBlock, functionReturnConvention}
 import typechecker.lexical_semantic.{semanticGlobalEncodedType, registerSemanticFunctionInto, collectSemanticDeclarationsInto}
-import codegen.ir_generic_aggregate.{GenericAggregateDemand, g_genericAggregateDemands, g_genericAggregateOpenParameters, genericAggregateRegistryImpl, rewriteGenericAggregateSpellingImpl, substituteGenericAggregateSpellingImpl, genericAggregateResolveTypeImpl, genericAggregateValueTypeImpl, recordGenericAggregateFunctionBodyImpl, rejectGenericAggregateImpl, GenericFunctionItemDemand, collectGenericFunctionItemsImpl}
+import codegen.ir_generic_aggregate.{GenericAggregateDemand, genericAggregateDemandAtImpl, takeGenericAggregateItemImpl, restoreGenericAggregateItemImpl, g_genericAggregateDemands, g_genericAggregateOpenParameters, genericAggregateRegistryImpl, rewriteGenericAggregateSpellingImpl, substituteGenericAggregateSpellingImpl, genericAggregateResolveTypeImpl, genericAggregateValueTypeImpl, recordGenericAggregateFunctionBodyImpl, rejectGenericAggregateImpl, GenericFunctionItemDemand, collectGenericFunctionItemsImpl}
 import typechecker.type_ref.{TypeRef, parseTypeRef}
 import typechecker.semantic_registry.{SemanticDiagnostic, semanticCanonicalDeclaration}
 import typechecker.ownership_rules.{conventionTableWord, conventionTableReason, conventionTableSet, ownershipTypeIsCopy}
@@ -366,6 +366,18 @@ fun normalizeConcreteResultConventionImpl(function: FunctionNode,
     conventionTableSet(canonical, -8, "", "concrete Copy result has no borrowed global-only proof")
 }
 
+// Retained decorators must not alias the replaced owner Array. Annotation
+// payloads are Strings, so copy those values into a fresh annotation owner.
+fun copyGenericAggregateAnnotationImpl(source: AnnotationNode) r: AnnotationNode {
+    let annotation = AnnotationNode.new(source.name)
+    var i = 0
+    while i < source.arguments.length() {
+        annotation.arguments.push(source.arguments[i])
+        i = i + 1
+    }
+    return annotation
+}
+
 // Class arguments have already been checked at source call sites. A
 // concrete lowering body must not retain a where clause naming a removed
 // class parameter; method-local generic requirements remain intact.
@@ -376,7 +388,7 @@ fun stripInstantiatedWhereBoundsImpl(function: FunctionNode,
     while d < function.decorators.length() {
         let decorator = function.decorators[d]
         if decorator.name != "where_constraint" or decorator.arguments.length() != 1 {
-            decorators.push(decorator)
+            decorators.push(copyGenericAggregateAnnotationImpl(decorator))
         } else {
             let text = decorator.arguments[0]
             var retained = ""
@@ -415,7 +427,24 @@ fun stripInstantiatedWhereBoundsImpl(function: FunctionNode,
 }
 
 fun instantiateGenericAggregateClassImpl(item: ItemNode,
-    demand: GenericAggregateDemand) r: Void {
+    demandIndex: Int) r: Void {
+    let owner = genericAggregateDemandAtImpl(demandIndex).owner
+    let name = genericAggregateDemandAtImpl(demandIndex).name
+    let file = genericAggregateDemandAtImpl(demandIndex).file
+    let declaration = genericAggregateDemandAtImpl(demandIndex).declaration
+    let firstInstantiation = not genericAggregateDemandAtImpl(demandIndex).instantiated
+    if genericAggregateDemandAtImpl(demandIndex).ownedItems.length() != 0 or
+        genericAggregateDemandAtImpl(demandIndex).itemReady {
+        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] concrete class AST already has an owner")
+    }
+    // Substitution can append demands. Keep a deep value snapshot of arguments
+    // and scalar metadata, then reacquire the indexed owner after that visit.
+    let arguments = Array<TypeRef>()
+    var argumentIndex = 0
+    while argumentIndex < genericAggregateDemandAtImpl(demandIndex).arguments.length() {
+        arguments.push(parseTypeRef(genericAggregateDemandAtImpl(demandIndex).arguments[argumentIndex].canonicalIdentity()))
+        argumentIndex = argumentIndex + 1
+    }
     // The caller reparses the defining module. Never shallow-copy AST nodes:
     // mutating a clone's parameter or body must not alter the erased template.
     let classNode = item.classNode
@@ -433,11 +462,11 @@ fun instantiateGenericAggregateClassImpl(item: ItemNode,
         parameters.push(genericParameterNameAt(classNode.decorators, i))
         i = i + 1
     }
-    if parameters.length() != demand.arguments.length() {
+    if parameters.length() != arguments.length() {
         rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] concrete class parameter mismatch")
     }
-    visitGenericAggregateClassImpl(classNode, demand.owner, parameters,
-        demand.arguments, true, true)
+    visitGenericAggregateClassImpl(classNode, owner, parameters,
+        arguments, firstInstantiation, true)
     methodIndex = 0
     while methodIndex < classNode.methods.length() {
         stripInstantiatedWhereBoundsImpl(classNode.methods[methodIndex], parameters)
@@ -448,42 +477,51 @@ fun instantiateGenericAggregateClassImpl(item: ItemNode,
     i = 0
     while i < classNode.decorators.length() {
         let decorator = classNode.decorators[i]
-        if decorator.name != "generic_parameter" { decorators.push(decorator) }
+        if decorator.name != "generic_parameter" { decorators.push(copyGenericAggregateAnnotationImpl(decorator)) }
         i = i + 1
     }
     classNode.decorators = decorators
-    classNode.name = demand.name
-    item.name = demand.name
+    classNode.name = name
+    item.name = name
     let concrete = ProgramNode.new()
     concrete.items.push(item)
     let diagnostics = Array<SemanticDiagnostic>()
-    collectSemanticDeclarationsInto(genericAggregateRegistryImpl(), diagnostics,
-        concrete, demand.owner, demand.file)
+    if firstInstantiation {
+        collectSemanticDeclarationsInto(genericAggregateRegistryImpl(), diagnostics,
+            concrete, owner, file)
+    }
     if diagnostics.length() > 0 {
         rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] concrete class declarations: " + diagnostics[0].message)
     }
     methodIndex = 0
-    while methodIndex < classNode.methods.length() {
-        let method = classNode.methods[methodIndex]
+    while methodIndex < concrete.items[0].classNode.methods.length() {
+        let method = concrete.items[0].classNode.methods[methodIndex]
         copyGenericInstantiationConventionsImpl(
-            semanticCanonicalDeclaration(demand.owner, demand.declaration + "." + method.name),
-            semanticCanonicalDeclaration(demand.owner, demand.name + "." + method.name),
+            semanticCanonicalDeclaration(owner, declaration + "." + method.name),
+            semanticCanonicalDeclaration(owner, name + "." + method.name),
             method.params.length())
         normalizeConcreteResultConventionImpl(method,
-            semanticCanonicalDeclaration(demand.owner, demand.name + "." + method.name),
-            demand.owner)
+            semanticCanonicalDeclaration(owner, name + "." + method.name),
+            owner)
         methodIndex = methodIndex + 1
     }
-    collectGenericFunctionItemsImpl(concrete, demand.owner, true)
-    demand.item = item
+    collectGenericFunctionItemsImpl(concrete, owner, firstInstantiation)
+    arguments.free()
+    if concrete.items.length() != 1 or
+        genericAggregateDemandAtImpl(demandIndex).ownedItems.length() != 0 {
+        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] concrete class AST transfer mismatch")
+    }
+    genericAggregateDemandAtImpl(demandIndex).instantiated = true
+    restoreGenericAggregateItemImpl(demandIndex, concrete.items.pop())
 }
 
 fun appendGenericAggregateClassesImpl(program: ProgramNode,
     moduleName: String) r: Void {
     var i = 0
     while i < g_genericAggregateDemands.length() {
-        let demand = g_genericAggregateDemands[i]
-        if demand.owner == moduleName { program.items.push(demand.item) }
+        if genericAggregateDemandAtImpl(i).owner == moduleName {
+            program.items.push(takeGenericAggregateItemImpl(i))
+        }
         i = i + 1
     }
 }
@@ -511,7 +549,7 @@ fun instantiateGenericFunctionItemImpl(item: ItemNode,
     while i < function.decorators.length() {
         let decorator = function.decorators[i]
         if decorator.name != "generic_parameter" and decorator.name != "where_constraint" {
-            decorators.push(decorator)
+            decorators.push(copyGenericAggregateAnnotationImpl(decorator))
         }
         i = i + 1
     }

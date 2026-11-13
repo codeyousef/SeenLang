@@ -294,7 +294,7 @@ import codegen.ir_field_lookup_state.{getFieldInfoState, getFieldTypeState, getM
 import codegen.ir_generic_type_specialize.{specializeGenericTypeImpl}
 import codegen.ir_generic_call_type.{registerGenericCallTypeImpl, specializeGenericCallReturnImpl}
 import codegen.ir_generic_aggregate.{configureGenericAggregateReparseImpl}
-import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, genericAggregateRegistryImpl, genericAggregateDemandsImpl, registerGenericAggregateDeclarationImpl, setGenericAggregateTrustedStdlibRootImpl, genericAggregateDiscoveryEffectsImpl, genericFunctionItemDemandsImpl, genericFunctionItemDemandAtImpl, appendGenericFunctionItemsImpl, collectGenericFunctionItemsImpl, enableGenericFunctionItemReferencesImpl}
+import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, genericAggregateRegistryImpl, genericAggregateDemandsImpl, genericAggregateDemandAtImpl, takeGenericAggregateItemImpl, restoreGenericAggregateItemImpl, registerGenericAggregateDeclarationImpl, setGenericAggregateTrustedStdlibRootImpl, genericAggregateDiscoveryEffectsImpl, genericFunctionItemDemandsImpl, genericFunctionItemDemandAtImpl, appendGenericFunctionItemsImpl, collectGenericFunctionItemsImpl, enableGenericFunctionItemReferencesImpl}
 import codegen.ir_generic_aggregate_visit.{visitGenericAggregateProgramImpl, instantiateGenericAggregateClassImpl, appendGenericAggregateClassesImpl, instantiateGenericFunctionItemImpl}
 import codegen.ir_generic_aggregate_layout.{GenericAggregateLayoutDefinition, snapshotGenericAggregateLayoutImpl, registerGenericAggregateLayoutsImpl}
 // Older bootstrap compilers seed helper declarations from direct CLI imports.
@@ -8261,41 +8261,45 @@ fun prepareGenericAggregateClasses(inputFile: String,
             callbackIndex = callbackIndex + 1
             continue
         }
-        let demand = genericAggregateDemandsImpl()[i]
-        if isPrebuiltPackageModulePathForInput(inputFile, demand.file) {
-            println("Error: [E_GENERIC_AGGREGATE] concrete class specialization requires source definitions, not a prebuilt interface: " + demand.declaration)
+        let file = genericAggregateDemandAtImpl(i).file
+        let declaration = genericAggregateDemandAtImpl(i).declaration
+        if isPrebuiltPackageModulePathForInput(inputFile, file) {
+            println("Error: [E_GENERIC_AGGREGATE] concrete class specialization requires source definitions, not a prebuilt interface: " + declaration)
             return false
         }
-        let frontend = parseModule(demand.file, language)
+        let frontend = parseModule(file, language)
         if not frontend.success { printFrontendDiagnostics(frontend); return false }
         var found = false
         var itemIndex = 0
         while itemIndex < frontend.program.items.length() {
             let item = frontend.program.items[itemIndex]
-            if item.itemType == "Class" and item.classNode.name == demand.declaration {
-                instantiateGenericAggregateClassImpl(item, demand)
+            if item.itemType == "Class" and item.classNode.name == declaration {
+                frontend.program.items.swap(itemIndex, frontend.program.items.length() - 1)
+                let ownedItem = frontend.program.items.pop()
+                instantiateGenericAggregateClassImpl(ownedItem, i)
                 found = true
+                break
             }
             itemIndex = itemIndex + 1
         }
         if not found {
-            println("Error: [E_GENERIC_AGGREGATE] concrete class definition is unavailable: " + demand.declaration)
+            println("Error: [E_GENERIC_AGGREGATE] concrete class definition is unavailable: " + declaration)
             return false
         }
         i = i + 1
     }
     if not validateGenericAggregateFunctionUsesImpl() { return false }
-    let demands = genericAggregateDemandsImpl()
     buildTraceFinish("generic aggregate instantiation", instantiationStart,
-        "ok", "demands=" + demands.length().toString())
+        "ok", "demands=" + genericAggregateDemandsImpl().length().toString())
     // All demands, including those reached through instantiated method bodies,
     // now exist. Register ABI markers before any enclosing concrete layout.
     i = 0
-    while i < demands.length() {
+    while i < genericAggregateDemandsImpl().length() {
         let concrete = mainCompilerEmptyProgramNode()
-        concrete.items.push(demands[i].item)
-        visitGenericAggregateProgramImpl(concrete, demands[i].owner, false)
+        concrete.items.push(takeGenericAggregateItemImpl(i))
+        visitGenericAggregateProgramImpl(concrete, genericAggregateDemandAtImpl(i).owner, false)
         preRegisterProgramAbiDecoratorsState(concrete)
+        restoreGenericAggregateItemImpl(i, concrete.items.pop())
         i = i + 1
     }
     let classes = Array<GenericAggregateLayoutDefinition>()
@@ -8304,9 +8308,10 @@ fun prepareGenericAggregateClasses(inputFile: String,
         let path = modulePaths[i]
         let frontend = parseModuleDeclarations(path, language)
         if not frontend.success { printFrontendDiagnostics(frontend); return false }
-        if demands.length() > 0 or genericFunctionItemDemandsImpl().length() > 0 {
+        if genericAggregateDemandsImpl().length() > 0 or genericFunctionItemDemandsImpl().length() > 0 {
             visitGenericAggregateProgramImpl(frontend.program,
                 lexicalSemanticModuleIdentity(path), false)
+            if not materializeGenericAggregateClassesForModule(lexicalSemanticModuleIdentity(path), language) { return false }
             appendGenericAggregateClassesImpl(frontend.program,
                 lexicalSemanticModuleIdentity(path))
             if not materializeGenericFunctionItemsForModule(lexicalSemanticModuleIdentity(path), language) { return false }
@@ -8348,14 +8353,52 @@ fun prepareGenericAggregateClasses(inputFile: String,
         callback = callback + 1
     }
     i = 0
-    while i < demands.length() {
+    while i < genericAggregateDemandsImpl().length() {
         let concrete = mainCompilerEmptyProgramNode()
-        concrete.items.push(demands[i].item)
-        collectGenericFunctionItemsImpl(concrete, demands[i].owner, false)
+        let owner = genericAggregateDemandAtImpl(i).owner
+        if not materializeGenericAggregateClassesForModule(owner, language) { return false }
+        concrete.items.push(takeGenericAggregateItemImpl(i))
+        collectGenericFunctionItemsImpl(concrete, owner, false)
+        restoreGenericAggregateItemImpl(i, concrete.items.pop())
         i = i + 1
     }
-    if demands.length() > 0 { registerGenericAggregateLayoutsImpl(classes) }
+    if genericAggregateDemandsImpl().length() > 0 { registerGenericAggregateLayoutsImpl(classes) }
     classes.free()
+    return true
+}
+
+// Each declaration/emission Program consumes a concrete class AST. Reparse
+// only after that owner was consumed; demand metadata never aliases its node.
+fun materializeGenericAggregateClassesForModule(moduleName: String,
+    language: String) r: Bool {
+    var i = 0
+    while i < genericAggregateDemandsImpl().length() {
+        if genericAggregateDemandAtImpl(i).owner == moduleName and
+            not genericAggregateDemandAtImpl(i).itemReady {
+            let file = genericAggregateDemandAtImpl(i).file
+            let declaration = genericAggregateDemandAtImpl(i).declaration
+            let source = parseModule(file, language)
+            if not source.success { printFrontendDiagnostics(source); return false }
+            var found = false
+            var c = 0
+            while c < source.program.items.length() {
+                if source.program.items[c].itemType == "Class" and
+                    source.program.items[c].classNode.name == declaration {
+                    source.program.items.swap(c, source.program.items.length() - 1)
+                    let ownedItem = source.program.items.pop()
+                    instantiateGenericAggregateClassImpl(ownedItem, i)
+                    found = true
+                    break
+                }
+                c = c + 1
+            }
+            if not found {
+                println("Error: [E_GENERIC_AGGREGATE] concrete class template unavailable: " + declaration)
+                return false
+            }
+        }
+        i = i + 1
+    }
     return true
 }
 
@@ -8398,6 +8441,9 @@ fun prepareGenericAggregateModuleForLowering(program: ProgramNode,
         genericFunctionItemDemandsImpl().length() == 0 { return }
     let moduleName = lexicalSemanticModuleIdentity(modulePath)
     visitGenericAggregateProgramImpl(program, moduleName, false)
+    if not materializeGenericAggregateClassesForModule(moduleName, language) {
+        processExit(1)
+    }
     appendGenericAggregateClassesImpl(program, moduleName)
     if not materializeGenericFunctionItemsForModule(moduleName, language) {
         processExit(1)
