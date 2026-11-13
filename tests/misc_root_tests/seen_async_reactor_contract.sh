@@ -45,6 +45,7 @@ compile_case() {
 }
 
 for profile in fast release; do
+    compile_case "$profile" lease-close "$ROOT_DIR/seen_std/tests/async/io-lease-close.seen"
     compile_case "$profile" lifecycle "$ROOT_DIR/seen_std/tests/async/async-002d.seen"
     for name in adverse deadlines sockets; do
         compile_case "$profile" "$name" "$ROOT_DIR/seen_std/tests/async/async-002d-$name.seen"

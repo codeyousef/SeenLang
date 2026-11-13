@@ -1,0 +1,33 @@
+import async.io_lease.{AsyncIoLeaseCounter}
+extern "C" fun seen_sync_live_atomics() r: UInt64
+extern "C" fun seen_memory_used_bytes() r: Int64
+fun round() r: Void { unsafe {
+    let created = AsyncIoLeaseCounter.create(2)
+    if created.isErr() { abort("lease counter construction failed") }
+    let counter = created.intoOk()
+    let acquired = counter.acquire(7 as UInt64)
+    if acquired.isErr() { abort("lease acquisition failed") }
+    let lease = acquired.intoOk()
+    let native = counter.native
+    if counter.close() != (3 as Int32) or counter.native != native {
+        abort("busy close discarded a live counter")
+    }
+    lease.release()
+    if counter.close() != (0 as Int32) or counter.native != (0 as UInt64) {
+        abort("idle close did not empty the native counter")
+    }
+    if counter.close() != (0 as Int32) { abort("closed counter cannot close twice") }
+    counter.free()
+} }
+fun main() r: Int { unsafe {
+    round()
+    let bytes = seen_memory_used_bytes()
+    let atomics = seen_sync_live_atomics()
+    var i = 0
+    while i < 50 { round(); i = i + 1 }
+    if seen_memory_used_bytes() != bytes or seen_sync_live_atomics() != atomics {
+        abort("lease close leaked counter ownership")
+    }
+    println("PASS: busy lease close preserves owners and idle close is repeatable")
+    return 0
+} }

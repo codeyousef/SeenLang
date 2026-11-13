@@ -61,11 +61,17 @@ class AsyncIoLeaseCounter {
         }
         return Ok<AsyncIoLease, AsyncError>(AsyncIoLease{native: native, counter: this.native, active: true})
     } }
-    fun release() r: Int32 { unsafe {
+    // Failure retains the wrapper and native counter so the owner may retry.
+    // Successful close leaves an empty wrapper for its owner to release.
+    fun close() r: Int32 { unsafe {
+        if this.native == (0 as UInt64) { return 0 as Int32 }
         let idle = this.idleStatus()
         if idle != (0 as Int32) { return idle }
-        let status = seen_sync_atomic_destroy(&this.native)
+        return seen_sync_atomic_destroy(&this.native)
+    } }
+    fun release() r: Int32 {
+        let status = this.close()
         if status == (0 as Int32) { this.free() }
         return status
-    } }
+    }
 }
