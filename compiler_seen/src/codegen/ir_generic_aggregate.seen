@@ -233,6 +233,56 @@ fun genericAggregateRegistryImpl() r: SemanticDeclarationRegistry {
     return g_genericAggregateRegistry
 }
 
+// Resolve runtime collection identity in the caller's scope before any
+// native dispatch. A nominal user class or alias never acquires the native
+// word ABI merely because its source name matches a builtin collection.
+fun genericAggregateNativeCollectionBaseAtImpl(spelling: String,
+    moduleName: String, depth: Int) r: String {
+    if depth > 32 { return "" }
+    if spelling == "" or spelling.endsWith("?") or spelling.startsWith("*") or
+        spelling.startsWith("(") or spelling.startsWith("dyn ") { return "" }
+    var base = spelling
+    let genericStart = base.indexOf("<")
+    if genericStart > 0 { base = base.substring(0, genericStart) }
+    var index = g_genericAggregateRegistry.findCanonical(base)
+    if index < 0 { index = g_genericAggregateRegistry.lookupIndex(moduleName, base) }
+    if index == -2 { return "" }
+    if index >= 0 {
+        let kind = g_genericAggregateRegistry.kinds[index]
+        if kind == "Alias" or kind == "TypeAlias" {
+            return genericAggregateNativeCollectionBaseAtImpl(
+                g_genericAggregateRegistry.declarationDetails[index],
+                g_genericAggregateRegistry.modules[index], depth + 1)
+        }
+        let name = g_genericAggregateRegistry.names[index]
+        var fileName = ""
+        if name == "Vec" { fileName = "vec" }
+        else if name == "Map" { fileName = "map" }
+        else if name == "HashMap" { fileName = "hash_map" }
+        else if name == "BTreeMap" { fileName = "btree_map" }
+        else if name == "StringHashMap" { fileName = "string_hash_map" }
+        else if name == "LinkedList" { fileName = "linked_list" }
+        if fileName == "" or g_genericAggregateTrustedStdlibRoot == "" { return "" }
+        if g_genericAggregateRegistry.canonicalNames[index] ==
+            "seen_std.src.collections." + fileName + "::" + name and
+            g_genericAggregateRegistry.files[index] ==
+            g_genericAggregateTrustedStdlibRoot + "/collections/" + fileName + ".seen" {
+            return name
+        }
+        return ""
+    }
+    // Unshadowed language builtins do not need an imported source class.
+    if base == "Vec" or base == "Map" or base == "HashMap" or
+        base == "BTreeMap" or base == "StringHashMap" or base == "LinkedList" {
+        return base
+    }
+    return ""
+}
+fun genericAggregateNativeCollectionBaseImpl(spelling: String,
+    moduleName: String) r: String {
+    return genericAggregateNativeCollectionBaseAtImpl(spelling, moduleName, 0)
+}
+
 fun genericAggregateDemandsImpl() r: Array<GenericAggregateDemand> {
     return g_genericAggregateDemands
 }

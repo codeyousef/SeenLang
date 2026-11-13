@@ -3,6 +3,23 @@
 import str.string.{StringBuilder}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_literal_gen.{normalizeDoubleLiteralForLlvmImpl}
+import process.process.{processExit}
+
+// Native word containers implement scalars/handles and an explicit String
+// slot. A concrete inline aggregate cannot be truncated, cast or retained
+// through that ABI; source Array<T> remains its typed storage path.
+fun nativeCollectionWordLayoutImpl(llvmType: String) r: Bool {
+    return llvmType == "i1" or llvmType == "i8" or llvmType == "i16" or
+        llvmType == "i32" or llvmType == "i64" or llvmType == "float" or
+        llvmType == "double" or llvmType == "ptr" or llvmType == "%SeenString"
+}
+fun requireNativeCollectionWordLayoutImpl(typeName: String,
+    llvmType: String) r: Void {
+    if nativeCollectionWordLayoutImpl(llvmType) { return }
+    println("error[E_NATIVE_STORAGE_LAYOUT]: native word collection cannot store inline type '" +
+        typeName + "'; use Array<T> for typed aggregate storage")
+    processExit(1)
+}
 
 /// Preserve floating bit patterns when storing a scalar in a generic word.
 fun eraseFloatingWordImpl(output: StringBuilder, regBox: Array<Int>,

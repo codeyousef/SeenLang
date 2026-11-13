@@ -22,6 +22,8 @@ import codegen.ir_autofree_state.{dropUsesMemberwiseCopyState, dropEmitValueRefe
 import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
 import codegen.ir_type_dispatch.{emitHashMapMethodImpl, emitMapMethodImpl, emitStringHashMapMethodImpl}
 import str.string.{StringBuilder}
+import codegen.ir_generic_aggregate.{genericAggregateNativeCollectionBaseImpl}
+import codegen.ir_module_function_identity.{g_moduleFunctionOwner}
 
 fun stripMethodGenericSuffixImpl(typeName: String) r: String {
     var ltIdx = -1
@@ -507,6 +509,7 @@ fun tryGenerateSpecializedInstanceMethodWithTypesImpl(output: StringBuilder,
     }
 
     if instanceTypeName == "HashMap" and
+        genericAggregateNativeCollectionBaseImpl(receiverType, g_moduleFunctionOwner) == "HashMap" and
         (methodName == "tryInsert" or methodName == "tryReserve") {
         let hasStringKey = dropSpellingHasStringKey(receiverType)
         let hasStringValue = dropSpellingHasStringValue(receiverType)
@@ -523,6 +526,7 @@ fun tryGenerateSpecializedInstanceMethodWithTypesImpl(output: StringBuilder,
     }
 
     if instanceTypeName == "Map" and
+        genericAggregateNativeCollectionBaseImpl(receiverType, g_moduleFunctionOwner) == "Map" and
         (methodName == "tryPut" or methodName == "tryReserve") {
         let hasStringKey = dropSpellingHasStringKey(receiverType)
         let hasStringValue = dropSpellingHasStringValue(receiverType)
@@ -540,6 +544,7 @@ fun tryGenerateSpecializedInstanceMethodWithTypesImpl(output: StringBuilder,
     }
 
     if instanceTypeName == "StringHashMap" and
+        genericAggregateNativeCollectionBaseImpl(receiverType, g_moduleFunctionOwner) == "StringHashMap" and
         (methodName == "tryInsert" or methodName == "tryReserve") {
         let hasStringValue = receiverType.contains("<String>")
         var arg0 = "0"
@@ -645,7 +650,8 @@ fun emitPreparedFinalMethodDispatchState(output: StringBuilder,
     let normalizedReceiverReg = receiverRegBox[0]
     let receiverLlvmType = receiverLlvmTypeBox[0]
 
-    if funcName == "HashMap_tryInsert" or funcName == "HashMap_tryReserve" {
+    if (funcName == "HashMap_tryInsert" or funcName == "HashMap_tryReserve") and
+        genericAggregateNativeCollectionBaseImpl(receiverType, g_moduleFunctionOwner) == "HashMap" {
         var hasStringKeyFromArgs = dropSpellingHasStringKey(receiverType)
         var hasStringValueFromArgs = dropSpellingHasStringValue(receiverType)
         if argTypeStrs.length() > 0 and argTypeStrs[0] == "%SeenString" {
@@ -667,7 +673,8 @@ fun emitPreparedFinalMethodDispatchState(output: StringBuilder,
             hasStringValueFromArgs, receiverType, arg0Type, arg1Type)
     }
 
-    if funcName == "Map_tryPut" or funcName == "Map_tryReserve" {
+    if (funcName == "Map_tryPut" or funcName == "Map_tryReserve") and
+        genericAggregateNativeCollectionBaseImpl(receiverType, g_moduleFunctionOwner) == "Map" {
         var hasStringKeyFromArgs = dropSpellingHasStringKey(receiverType)
         var hasStringValueFromArgs = dropSpellingHasStringValue(receiverType)
         if argTypeStrs.length() > 0 and argTypeStrs[0] == "%SeenString" {
@@ -689,8 +696,8 @@ fun emitPreparedFinalMethodDispatchState(output: StringBuilder,
             hasStringValueFromArgs, receiverType, arg0Type, arg1Type)
     }
 
-    if funcName == "StringHashMap_tryInsert" or
-        funcName == "StringHashMap_tryReserve" {
+    if (funcName == "StringHashMap_tryInsert" or funcName == "StringHashMap_tryReserve") and
+        genericAggregateNativeCollectionBaseImpl(receiverType, g_moduleFunctionOwner) == "StringHashMap" {
         var hasStringValueFromArgs = receiverType.contains("<String>")
         if argTypeStrs.length() > 1 and argTypeStrs[1] == "%SeenString" {
             hasStringValueFromArgs = true

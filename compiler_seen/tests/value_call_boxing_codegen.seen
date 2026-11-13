@@ -4,7 +4,8 @@ import codegen.ir_drop_glue.{dropResetValueLayouts, dropBindValueLayouts,
     dropBindActiveValueLayouts, dropValueRegisterHandleTemp,
     emitDropStringFunctionSlots, dropResetFunctionState,
     dropStringTempMark, emitDropStringReleaseTempsFrom}
-import codegen.ir_generic_aggregate.{genericAggregateRegistryImpl}
+import codegen.ir_generic_aggregate.{genericAggregateRegistryImpl,
+    genericAggregateNativeCollectionBaseImpl, setGenericAggregateTrustedStdlibRootImpl}
 import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl,
     getGlobalStructLayoutsImpl, getGlobalStructFieldTypesImpl,
     getGlobalStructSizesImpl, getGlobalStructMethodNamesImpl,
@@ -17,12 +18,52 @@ import codegen.ir_collection_dispatch.{nativeCollectionStoresArgumentImpl}
 import codegen.ir_option_aggregate.{emitOptionAggregateConstructorImpl,
     emitOptionAggregateUnwrapImpl, emitOptionAggregateDropImpl}
 import codegen.ir_call_runtime.{emitResultRuntimeBuiltinCallImpl}
+import codegen.ir_value_coercion.{nativeCollectionWordLayoutImpl}
+import codegen.ir_method_call_plan.{shouldPrepareEarlyMethodFastPathArgsImpl}
+import codegen.ir_method_receiver_predicates.{nativeCollectionMethodNameImpl}
 
 fun requireCallBoxing(condition: Bool, message: String) r: Void {
     if not condition { abort(message) }
 }
 fun main() r: Int {
     setDropModeEnabled(true)
+    requireCallBoxing(nativeCollectionWordLayoutImpl("i8") and
+        nativeCollectionWordLayoutImpl("float") and
+        nativeCollectionWordLayoutImpl("%SeenString") and
+        nativeCollectionWordLayoutImpl("i64") and
+        not nativeCollectionWordLayoutImpl("%Packet") and
+        not nativeCollectionWordLayoutImpl("{ i64, i64 }") and
+        not nativeCollectionWordLayoutImpl("<4 x i32>"),
+        "native word layout must reject inline aggregates without rejecting supported handles")
+    requireCallBoxing(nativeCollectionMethodNameImpl("HashMap", "insert") and
+        nativeCollectionMethodNameImpl("Vec", "push") and
+        not nativeCollectionMethodNameImpl("Vec", "append") and
+        not nativeCollectionMethodNameImpl("HashMap", "custom"),
+        "source-only methods must not evaluate arguments in a failed native probe")
+    requireCallBoxing(not shouldPrepareEarlyMethodFastPathArgsImpl("HashMap<Int,Int>") and
+        not shouldPrepareEarlyMethodFastPathArgsImpl("Vec<Int>") and
+        shouldPrepareEarlyMethodFastPathArgsImpl("dyn Reader"),
+        "native collection arguments must reach the shared owning-sink path once")
+    requireCallBoxing(genericAggregateNativeCollectionBaseImpl("HashMap<Int,Int>",
+        "native_guard") == "HashMap", "unshadowed builtin lost native identity")
+    requireCallBoxing(genericAggregateRegistryImpl().registerDeclaration(
+        "native_guard", "HashMap", "Class", "native_guard::HashMap", "user.seen", 1, 1),
+        "nominal collection control declaration failed")
+    requireCallBoxing(genericAggregateNativeCollectionBaseImpl("HashMap", "native_guard") == "",
+        "nominal same-name user class acquired native collection layout")
+    requireCallBoxing(genericAggregateRegistryImpl().registerDeclaration(
+        "seen_std.src.collections.vec", "Vec", "Class",
+        "seen_std.src.collections.vec::Vec", "/trusted/collections/vec.seen", 1, 1),
+        "trusted collection control declaration failed")
+    setGenericAggregateTrustedStdlibRootImpl("/trusted")
+    requireCallBoxing(genericAggregateNativeCollectionBaseImpl(
+        "seen_std.src.collections.vec::Vec<Int>", "native_guard") == "Vec",
+        "trusted source collection lost native identity")
+    setGenericAggregateTrustedStdlibRootImpl("/other")
+    requireCallBoxing(genericAggregateNativeCollectionBaseImpl(
+        "seen_std.src.collections.vec::Vec<Int>", "native_guard") == "",
+        "collection canonical name cannot override untrusted source provenance")
+    setGenericAggregateTrustedStdlibRootImpl("")
     dropResetValueLayouts()
     let unchanged = StringBuilder.new()
     requireCallBoxing(prepareOwnedValueStoreCoreImpl(unchanged, "Packet",

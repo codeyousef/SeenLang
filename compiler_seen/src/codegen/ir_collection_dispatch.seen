@@ -1,11 +1,16 @@
-import codegen.ir_drop_glue.{dropSpellingHasStringKey, dropSpellingHasStringValue}
+import codegen.ir_drop_glue.{dropSpellingHasStringKey, dropSpellingHasStringValue, dropGenericArguments}
 // ir_collection_dispatch.seen - Top-level collection method dispatch.
 
 import str.string.{StringBuilder}
+import codegen.ir_generic_aggregate.{genericAggregateNativeCollectionBaseImpl}
+import codegen.ir_module_function_identity.{g_moduleFunctionOwner}
+import codegen.ir_method_receiver_predicates.{nativeCollectionMethodImpl}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_type_dispatch.{emitVecMethodImpl, emitBTreeMapMethodImpl, emitMapMethodImpl, emitHashMapMethodImpl, emitStringHashMapMethodImpl}
 import codegen.ir_linked_list_dispatch.{emitLinkedListMethodImpl}
 import typechecker.ownership_rules.{builtinMethodStoresArguments}
+import codegen.ir_codegen_type_state.{mapTypeState}
+import codegen.ir_value_coercion.{requireNativeCollectionWordLayoutImpl}
 
 // Raw fast-path arguments bypass ordinary call preparation. Only methods
 // actually implemented by this dispatch can consume a stored argument here;
@@ -42,6 +47,15 @@ fun dispatchCollectionMethodImpl(output: StringBuilder, regBox: Array<Int>,
     methodName: String, receiverReg: String, receiverType: String,
     arg0: String, arg1: String, arg0LlvmType: String,
     arg1LlvmType: String) r: String {
+
+    if not nativeCollectionMethodImpl(receiverType, methodName) { return "" }
+    let nativeArguments = dropGenericArguments(receiverType)
+    var nativeIndex = 0
+    while nativeIndex < nativeArguments.length() {
+        requireNativeCollectionWordLayoutImpl(nativeArguments[nativeIndex],
+            mapTypeState(nativeArguments[nativeIndex]))
+        nativeIndex = nativeIndex + 1
+    }
 
     // Vec dispatch
     let isVecType = receiverType == "Vec" or receiverType.startsWith("Vec<")

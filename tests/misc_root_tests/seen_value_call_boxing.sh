@@ -22,6 +22,17 @@ compile_case fast boxing "$ROOT/compiler_seen/tests/value_call_boxing_codegen.se
 grep -Fxq 'PASS: Value call materialization and Option/Result box ABI' "$TMP_DIR/boxing-fast.log"
 compile_case fast inference "$ROOT/compiler_seen/tests/value_count_inference.seen"
 grep -Fxq 'PASS: explicit Value free infers one owned count without moving caller copies' "$TMP_DIR/inference-fast.log"
+for collection in map vec; do
+    invalid="$ROOT/tests/fixtures/value-count-inference/native_inline_$collection.seen"
+    if run_compiler compile "$invalid" "$TMP_DIR/native-inline-$collection" --fast --no-cache \
+        >"$TMP_DIR/native-inline-$collection.log" 2>&1; then
+        echo "FAIL: native $collection accepted an unsupported inline slot" >&2
+        exit 1
+    fi
+    grep -Fq 'error[E_NATIVE_STORAGE_LAYOUT]' "$TMP_DIR/native-inline-$collection.log"
+done
+compile_case fast nominal "$ROOT/tests/fixtures/value-count-inference/nominal_native_name.seen"
+grep -Fxq 'PASS: nominal same-name collection keeps typed source ABI' "$TMP_DIR/nominal-fast.log"
 source="$ROOT/tests/fixtures/value-count-inference/main.seen"
 run_compiler check "$source" --explain-conventions >"$TMP_DIR/value-counts.check" 2>&1
 for profile in fast release undefined address; do

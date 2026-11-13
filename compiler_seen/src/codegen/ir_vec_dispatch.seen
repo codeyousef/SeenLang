@@ -4,8 +4,9 @@ import str.string.{StringBuilder}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_autofree_state.{dropVecMutationState}
 import codegen.ir_codegen_type_state.{mapTypeState}
-import codegen.ir_value_coercion.{reifyErasedWordImpl, coerceValueForLlvmTargetImpl, eraseFloatingWordImpl}
+import codegen.ir_value_coercion.{reifyErasedWordImpl, coerceValueForLlvmTargetImpl, eraseFloatingWordImpl, requireNativeCollectionWordLayoutImpl}
 import codegen.ir_drop_glue.{dropGenericArguments}
+import codegen.ir_method_receiver_predicates.{nativeCollectionMethodNameImpl}
 
 // Vec runtime function suffix based on element type
 fun vecSuffixImpl(hasStr: Bool, hasFloat: Bool) r: String {
@@ -27,6 +28,7 @@ fun vecNativeArgumentImpl(output: StringBuilder, regBox: Array<Int>,
     value: String, element: String, nativeType: String, actualLlvm: String)
     r: String {
     let expected = mapTypeState(element)
+    requireNativeCollectionWordLayoutImpl(element, expected)
     var actual = actualLlvm
     if actual == "" { actual = expected }
     let typed = coerceValueForLlvmTargetImpl(output, regBox, expected,
@@ -56,9 +58,11 @@ fun emitVecMethodCoreImpl(output: StringBuilder, regBox: Array<Int>,
     hasStr: Bool, hasFloat: Bool, receiverType: String, arg0LlvmType: String,
     arg1LlvmType: String) r: String {
 
+    if not nativeCollectionMethodNameImpl("Vec", methodName) { return "" }
     let arguments = dropGenericArguments(receiverType)
     var element: String = "Int"
     if arguments.length() == 1 { element = arguments[0] }
+    requireNativeCollectionWordLayoutImpl(element, mapTypeState(element))
     let stringElement = element == "String"
     let floatElement = element == "Float" or element == "Float64"
     let suffix = vecSuffixImpl(stringElement, floatElement)

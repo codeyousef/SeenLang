@@ -4,6 +4,9 @@ Keeps method-call classifier logic separate from receiver resolution,
 expression generation, and final call emission.
 ///
 
+import codegen.ir_generic_aggregate.{genericAggregateNativeCollectionBaseImpl}
+import codegen.ir_module_function_identity.{g_moduleFunctionOwner}
+
 fun isOptionReceiverTypeImpl(receiverType: String) r: Bool {
     if receiverType == "Option" {
         return true
@@ -25,27 +28,37 @@ fun isSmallVecReceiverTypeImpl(receiverType: String) r: Bool {
 }
 
 fun isCollectionReceiverTypeImpl(receiverType: String) r: Bool {
-    if receiverType == "Vec" or receiverType.startsWith("Vec<") {
-        return true
+    return genericAggregateNativeCollectionBaseImpl(receiverType,
+        g_moduleFunctionOwner) != ""
+}
+
+// Decide whether a native branch exists before lowering any arguments.
+// Source-only methods fall through with their expressions still unevaluated.
+fun nativeCollectionMethodNameImpl(base: String, methodName: String) r: Bool {
+    let method = "|" + methodName + "|"
+    if base == "Vec" {
+        return "|capacity|clear|contains|drain|ensureCapacity|first|get|indexOf|insert|isEmpty|last|len|length|pop|push|remove|reserve|reverse|set|sort|toArray|tryEnsureCapacity|tryPush|tryReserve|tryToArray|".contains(method)
     }
-    if receiverType == "BTreeMap" or receiverType.startsWith("BTreeMap<") {
-        return true
+    if base == "BTreeMap" {
+        return "|clear|containsKey|free|get|getOrDefault|getUnchecked|insert|isEmpty|keys|len|remove|removeOrDefault|removeUnchecked|size|values|".contains(method)
     }
-    if receiverType == "Map" or receiverType.startsWith("Map<") {
-        return true
+    if base == "HashMap" {
+        return "|clear|containsKey|free|get|getOrDefault|getUnchecked|insert|isEmpty|keys|len|length|remove|removeOrDefault|removeUnchecked|size|tryInsert|tryReserve|values|".contains(method)
     }
-    if receiverType == "HashMap" or receiverType.startsWith("HashMap<") {
-        return true
+    if base == "Map" {
+        return "|clear|containsKey|containsValue|get|getOrDefault|getUnchecked|isEmpty|keys|len|length|put|remove|removeOrDefault|removeUnchecked|set|size|tryPut|tryReserve|values|".contains(method)
     }
-    if receiverType == "StringHashMap" or
-        receiverType.startsWith("StringHashMap<") {
-        return true
+    if base == "StringHashMap" {
+        return "|capacity|clear|contains|get|getOrDefault|getUnchecked|insert|isEmpty|len|length|loadFactorPercent|remove|removeOrDefault|removeUnchecked|tryInsert|tryReserve|".contains(method)
     }
-    if receiverType == "LinkedList" or
-        receiverType.startsWith("LinkedList<") {
-        return true
+    if base == "LinkedList" {
+        return "|clear|isEmpty|len|peekBack|peekFront|popBack|popFront|pushBack|pushFront|size|".contains(method)
     }
     return false
+}
+fun nativeCollectionMethodImpl(receiverType: String, methodName: String) r: Bool {
+    return nativeCollectionMethodNameImpl(genericAggregateNativeCollectionBaseImpl(
+        receiverType, g_moduleFunctionOwner), methodName)
 }
 
 fun isArrayReceiverTypeImpl(receiverType: String) r: Bool {
