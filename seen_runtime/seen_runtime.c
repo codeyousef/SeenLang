@@ -13301,16 +13301,42 @@ invalid:
     return false;
 }
 
+/* Reserve the complete Result/error representation before speculative table
+ * storage. A regional rollback cannot reclaim bump bytes, so constructing Err
+ * after a denied allocation can itself exceed the same budget. The prebuilt
+ * envelope also becomes Ok in place without another allocation on success. */
+static int64_t hashmap_constructor_error(int64_t result_word, int64_t requested) {
+    SeenResult* result = (SeenResult*)result_word;
+    SeenAllocError* error = ((SeenAllocError**)result->errStorage->data)[0];
+    error->requestedBytes = requested;
+    error->limitBytes = seen_memory_limit_bytes();
+    error->usedBytes = seen_memory_used_bytes();
+    return result_word;
+}
+static int64_t hashmap_constructor_success(int64_t result_word, void* map) {
+    SeenResult* result = (SeenResult*)result_word;
+    SeenArray* occupied = result->errStorage;
+    SeenAllocError* error = ((SeenAllocError**)occupied->data)[0];
+    seen_str_release(error->message);
+    seen_runtime_free_budgeted(error, sizeof(*error));
+    ((void**)occupied->data)[0] = map;
+    result->errStorage = result->okStorage;
+    result->okStorage = occupied;
+    result->isOk = true;
+    return result_word;
+}
+
 #define SEEN_HASHMAP_DEFINE_TRY_NEW(SUFFIX, TYPE, KEY, VALUE, KIND)              \
 int64_t HashMap_tryWithCapacity##SUFFIX(int64_t buckets) {                    \
     int64_t capacity = 0, requested = 0;                                     \
     if (!hashmap_try_constructor_geometry(buckets, sizeof(KEY),              \
         sizeof(VALUE), &capacity, &requested))                               \
         return seen_result_err_alloc(requested);                            \
+    int64_t envelope = seen_result_err_alloc(requested);                    \
     TYPE* map = seen_route_target_tls                                       \
         ? hashmap_try_array(NULL, 1, sizeof(TYPE), true)                      \
         : seen_pool_try_alloc_owner(KIND);                                  \
-    if (!map) return seen_result_err_alloc(requested);                       \
+    if (!map) return hashmap_constructor_error(envelope, requested);                       \
     memset(map, 0, sizeof(*map));                                            \
     map->capacity = capacity;                                               \
     map->keys = hashmap_try_array(map, capacity, sizeof(KEY), false);         \
@@ -13321,7 +13347,7 @@ int64_t HashMap_tryWithCapacity##SUFFIX(int64_t buckets) {                    \
         capacity + sizeof(SeenHashMapCallbacks), 1, true);                    \
     if (!states) goto rollback;                                             \
     map->states = states + sizeof(SeenHashMapCallbacks);                     \
-    return seen_result_ok_i64((int64_t)map);                                 \
+    return hashmap_constructor_success(envelope, map);                                 \
 rollback:                                                                   \
     if (map->keys) seen_runtime_free_budgeted(map->keys,                     \
         capacity * (int64_t)sizeof(KEY));                                    \
@@ -13329,7 +13355,7 @@ rollback:                                                                   \
         capacity * (int64_t)sizeof(VALUE));                                  \
     memset(map, 0, sizeof(*map));                                            \
     seen_pool_free(map, POOL_OWNER_SLOT);                                   \
-    return seen_result_err_alloc(requested);                                \
+    return hashmap_constructor_error(envelope, requested);                                \
 }
 SEEN_HASHMAP_DEFINE_TRY_NEW(, SeenHashMap, int64_t, int64_t, 0)
 SEEN_HASHMAP_DEFINE_TRY_NEW(_str, SeenHashMapStr, SeenString, int64_t, 1)
