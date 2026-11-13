@@ -277,3 +277,13 @@ case "$rejection_status" in
     124|125|126|127|137|143) exit "$rejection_status" ;;
 esac
 rg -q -F E_OWNERSHIP_USE_AFTER_MOVE "$TMP_DIR/native-string-builder-reuse.log"
+
+# Parser-owned partial arrays must release true owners in both import closures.
+source="$ROOT_DIR/tests/fixtures/json-parser-partial-cleanup/main.seen"
+unset SEEN_INTERNAL_MIGRATION_CHECK
+for profile in fast release undefined address; do
+    compile_case "$profile" json-parser-partial-mixed "$source"
+    grep -Fxq 'PASS: partial JSON parser cleanup consumes nested owners exactly once' "$TMP_DIR/json-parser-partial-mixed-$profile.log"
+    SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_case "$profile" json-parser-partial-strict "$source"
+    grep -Fxq 'PASS: partial JSON parser cleanup consumes nested owners exactly once' "$TMP_DIR/json-parser-partial-strict-$profile.log"
+done

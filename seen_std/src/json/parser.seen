@@ -21,10 +21,10 @@ extern "C" fun seen_char_to_owned_string(value: Int) r: String
 extern "C" fun seen_string_release_owned(own value: String) r: Void
 
 fun destroyJsonParserValues(values: Array<JsonValue>) r: Void {
-    var index = 0
-    while index < values.length() {
-        JsonValue_destroy(values[index])
-        index = index + 1
+    // Each child must leave the array before its owner is destroyed. The
+    // emptied array is safe to free with or without generated element drops.
+    while values.length() > 0 {
+        JsonValue_destroy(values.pop())
     }
     values.free()
 }
@@ -32,10 +32,9 @@ fun destroyJsonParserValues(values: Array<JsonValue>) r: Void {
 fun destroyJsonParserObjectParts(keys: Array<String>,
     values: Array<JsonValue>) r: Void {
 
-    var keyIndex = 0
-    while keyIndex < keys.length() {
-        seen_string_release_owned(keys[keyIndex])
-        keyIndex = keyIndex + 1
+    while keys.length() > 0 {
+        let key = keys.pop()
+        unsafe { seen_string_release_owned(key) }
     }
     keys.free()
     destroyJsonParserValues(values)

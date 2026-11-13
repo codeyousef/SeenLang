@@ -1,0 +1,48 @@
+import json.parser.{parseJson, destroyJsonParseResult,
+    destroyJsonParserValues, destroyJsonParserObjectParts}
+import json.value.{JsonValue, JsonValue_stringCopy, jsonValue_arrayOwned}
+@safe
+extern "C" fun seen_string_clone_owned(value: String) r: String
+extern "C" fun seen_memory_used_bytes() r: Int
+fun bytesInUse() r: Int {
+    var count = 0
+    unsafe { count = seen_memory_used_bytes() }
+    return count
+}
+fun reject(text: String) r: Void {
+    let result = parseJson(text)
+    if result.success != 0 { abort("malformed JSON was accepted") }
+    destroyJsonParseResult(result, false)
+}
+fun round() r: Void {
+    // Exercise populated nested owners independently of nullable extraction.
+    let children = Array<JsonValue>()
+    children.push(JsonValue_stringCopy("owned partial child"))
+    let values = Array<JsonValue>()
+    values.push(jsonValue_arrayOwned(children))
+    destroyJsonParserValues(values)
+
+    // A parser can fail after the next key but before its value is published.
+    let keys = Array<String>()
+    keys.push(seen_string_clone_owned("first partial key"))
+    keys.push(seen_string_clone_owned("second partial key"))
+    let members = Array<JsonValue>()
+    members.push(JsonValue_stringCopy("owned partial member"))
+    destroyJsonParserObjectParts(keys, members)
+
+    reject("[1,2,")
+    reject("[[1,2],3 x")
+    reject("{\"first\":1,\"second\":")
+    reject("{\"first\":1,\"second\" 2}")
+    reject("{\"first\":1,\"first\":2}")
+}
+fun main() r: Int {
+    round()
+    let baseline = bytesInUse()
+    var i = 0
+    while i < 50 { round(); i = i + 1 }
+    if bytesInUse() != baseline { abort("partial JSON parser owners leaked") }
+    println("PASS: partial JSON parser cleanup consumes nested owners exactly once")
+    return 0
+}
+main()
