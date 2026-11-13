@@ -53,7 +53,7 @@ v3 compatibility validation cannot accidentally reuse the seed's v2 manifest.
 |------|---------|--------|
 | `--tier quick` | Cache-enabled developer rebuild with smoke checks only. | `compiler_seen/target/seen-dev` |
 | `--tier verify` | Cache-enabled production rebuild with prebuild gates, smoke checks, and targeted compiler checks before install. | `compiler_seen/target/seen` and `target/release/seen` |
-| `--tier full` | Cold staged bootstrap verification with the existing Stage 1/2/3 and recovery semantics. This is still the no-argument default. | `compiler_seen/target/seen`, `target/release/seen`, and a full-release stamp |
+| `--tier full` | Cold staged bootstrap verification requiring byte-identical Stage 2 and Stage 3, their smokes, and canonical acceptance. This is still the no-argument default. | `compiler_seen/target/seen`, `target/release/seen`, and a full-release stamp |
 
 ### Hard-containment contract
 
@@ -312,6 +312,15 @@ uncapped builds:
 ```bash
 ./scripts/safe_rebuild.sh --tier full
 ```
+
+Recovery output is only a bootstrap builder candidate. The full tier uses it to
+cold-build two subsequent stages from the real checkout with the same flags and
+matched package client. Both stages must pass admission and smoke checks and be
+byte-identical before canonical acceptance or installation. A successful recovery
+build and hello-world smoke alone cannot certify a full rebuild. A mismatch is a
+terminal failure on every platform; it does not authorize installing Stage 3 or
+refreshing the pinned seed. Initial frozen selection and hash verification remain
+unchanged.
 
 If a rebuild fails, inspect the first concrete failing log/artifact and fix that
 cause before retrying.

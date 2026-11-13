@@ -83,6 +83,7 @@ esac
 # or clean-checkout certification work. CORE-004E execution is deliberately
 # deferred to Stage-1 acceptance, where the verified fresh compiler is explicit.
 bash -n \
+    "$ROOT_DIR/tests/misc_root_tests/seen_rebuild_fixed_point.sh" \
     tests/misc_root_tests/seen_tee_stub_contract.sh \
     tests/misc_root_tests/seen_pkg_prebuild_artifact_symbols.sh \
     tests/misc_root_tests/seen_package_map_columns.sh \

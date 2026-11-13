@@ -2,7 +2,7 @@
 # Safe rebuild: Only updates compiler if bootstrap verifies
 #
 # This script builds a new compiler from the frozen bootstrap and only
-# installs compiler artifacts that pass smoke tests.
+# installs compiler artifacts only after a fixed point and acceptance checks.
 
 set -e
 
@@ -25,6 +25,8 @@ NC='\033[0m' # No Color
 STAGE2=""
 STAGE3=""
 STAGE3_RECOVERY=""
+VERIFIED=""
+RECOVERED_BUILDER=""
 PRESERVED_PROD_BUILDER=""
 REBUILD_ARTIFACT_SCOPE=""
 REBUILD_WORK_ROOT=""
@@ -3142,6 +3144,67 @@ run_tiered_rebuild() {
     return 0
 }
 
+# Recovery output is a builder candidate, never full-tier evidence by itself.
+# Both outputs below are cold builds of the real source with identical flags.
+require_bootstrap_fixed_point() {
+    local stage2=$1 stage3=$2
+    if [ ! -x "$stage2" ] || [ -L "$stage2" ] ||
+        [ ! -x "$stage3" ] || [ -L "$stage3" ]; then
+        echo "ERROR: bootstrap equality requires two regular executable stages" >&2
+        return 1
+    fi
+    if ! cmp -s -- "$stage2" "$stage3"; then
+        echo "ERROR: Stage2 != Stage3; full-tier certification and installation refused" >&2
+        return 1
+    fi
+    echo "Bootstrap verified: Stage2 == Stage3 (identical binaries)!"
+}
+
+certify_recovered_bootstrap() {
+    local builder=$1 output status
+    local flags=(--fast --no-cache)
+    VERIFIED=""
+    if ! compiler_reports_checkout_version "$builder" ||
+        ! compiler_serializer_applicable "$builder"; then
+        echo "ERROR: recovered bootstrap builder failed version or serializer admission" >&2
+        return 1
+    fi
+    if tier_builder_supports_jobs "$builder"; then
+        flags+=(--jobs "$SEEN_JOBS" --opt-jobs "$SEEN_OPT_JOBS")
+    elif tier_builder_supports_no_fork "$builder"; then
+        flags+=(--no-fork)
+    fi
+    if [ -n "${RELEASE_TARGET_CPU_FLAG:-}" ]; then
+        flags+=("$RELEASE_TARGET_CPU_FLAG")
+    fi
+    for output in "$STAGE2" "$STAGE3"; do
+        # Never compare stale output or reuse repaired frozen IR/cache artifacts.
+        clean_rebuild_caches "full recovered bootstrap cold stage" || return $?
+        cleanup_smoke_build_state || return $?
+        rm -f -- "$output" || return $?
+        status=0
+        run_guarded_command_to_log_with_failure_watch \
+            "recovered bootstrap $(basename "$output")" "$RECOVERY_TIMEOUT_SECS" \
+            "$MAIN_COMPILER_VMEM_KB" "${output}.log" \
+            bash -c 'cd "$1" || exit 1; shift; exec "$@"' bash "$REPO_ROOT" \
+            env -u SEEN_FROZEN_IR_COMPAT -u SEEN_FORK_SERIALIZER_ROOT_PID \
+                SEEN_PACKAGE_CLIENT="$SOURCE_PACKAGE_CLIENT" \
+                SEEN_COMPILER_SOURCE_ROOT="$REPO_ROOT" \
+                PATH="$OPT_WRAPPER_DIR:$PATH" LD_PRELOAD="$FORK_SERIALIZER_SO" \
+                SEEN_FORK_SERIALIZER_TARGET="$builder" \
+                "$builder" compile "$COMPILER_SOURCE" "$output" "${flags[@]}" || status=$?
+        [ "$status" -eq 0 ] || return "$status"
+        compiler_reports_checkout_version "$output" || return $?
+        compiler_serializer_applicable "$output" || return $?
+        smoke_test_compiler "$output" "Recovered bootstrap stage" "$(basename "$output")" || return $?
+        builder="$output"
+    done
+    require_bootstrap_fixed_point "$STAGE2" "$STAGE3" || return $?
+    CANDIDATE_STAGE2_SMOKE_OK=1
+    CANDIDATE_STAGE3_SMOKE_OK=1
+    VERIFIED="$STAGE3"
+}
+
 recover_with_preserved_production_compiler() {
     if [ ! -x "$PRESERVED_PROD_BUILDER" ]; then
         return 1
@@ -3226,7 +3289,7 @@ recover_with_preserved_production_compiler() {
         echo ""
         echo "Recovery smoke: checking hello-world..."
         if smoke_test_compiler "$STAGE3_RECOVERY" "Recovered stage3" "stage3_recovery"; then
-            VERIFIED="$STAGE3_RECOVERY"
+            RECOVERED_BUILDER="$STAGE3_RECOVERY"
             return 0
         fi
         echo -e "${YELLOW}Recovery rebuild produced a compiler that failed smoke.${NC}"
@@ -3472,7 +3535,7 @@ recover_with_existing_stage_builder() {
         echo ""
         echo "Recovery smoke: checking hello-world..."
         if smoke_test_compiler "$STAGE3_RECOVERY" "Recovered compiler from $builder_name" "recovered_${builder_slug}"; then
-            VERIFIED="$STAGE3_RECOVERY"
+            RECOVERED_BUILDER="$STAGE3_RECOVERY"
             return 0
         fi
         echo -e "${YELLOW}Recovered compiler from $builder_name failed smoke; trying next recovery builder.${NC}"
@@ -3898,7 +3961,7 @@ elif [ "$LOW_MEMORY_MODE" = "1" ] && [ "$HOST_OS" != "Darwin" ]; then
     echo -e "${YELLOW}Low-memory shortcut skipped; continuing with capped frozen bootstrap.${NC}"
 fi
 
-if [ -z "${VERIFIED:-}" ]; then
+if [ -z "${VERIFIED:-}${RECOVERED_BUILDER:-}" ]; then
 # Step 1: Build stage2 with frozen compiler (--fast)
 # NOTE: PATH override ensures our dedup opt wrapper runs instead of system opt.
 echo ""
@@ -4468,7 +4531,7 @@ POSTOPT_FIX
 fi
 fi
 
-if [ -z "${VERIFIED:-}" ]; then
+if [ -z "${VERIFIED:-}${RECOVERED_BUILDER:-}" ]; then
 echo ""
 echo "Stage2 smoke: checking hello-world..."
 if ! compiler_reports_checkout_version "$STAGE2"; then
@@ -4579,14 +4642,10 @@ if [ "$HOST_OS" = "Darwin" ]; then
     echo ""
     echo "Stage3 smoke: checking hello-world..."
     if smoke_test_compiler "$STAGE3" "Stage3" "stage3"; then
+        CANDIDATE_STAGE3_SMOKE_OK=1
         echo ""
         echo "Step 3: Verifying bootstrap..."
-        if diff "$STAGE2" "$STAGE3" > /dev/null 2>&1; then
-            echo -e "${GREEN}Bootstrap verified: Stage2 == Stage3 (identical binaries)!${NC}"
-        else
-            echo -e "${YELLOW}Note: Stage2 != Stage3 (expected if stage1_frozen is older than source).${NC}"
-            echo -e "${GREEN}Stage3 build succeeded — using Stage3 as production compiler.${NC}"
-        fi
+        require_bootstrap_fixed_point "$STAGE2" "$STAGE3" || exit $?
         VERIFIED="$STAGE3"
     else
         echo -e "${RED}ERROR: Stage3 failed hello-world smoke; repaired frozen Stage2 output is never production-eligible.${NC}" >&2
@@ -4622,12 +4681,7 @@ else
             CANDIDATE_STAGE3_SMOKE_OK=1
             echo ""
             echo "Step 3: Verifying bootstrap..."
-            if diff "$STAGE2" "$STAGE3" > /dev/null 2>&1; then
-                echo -e "${GREEN}Bootstrap verified: Stage2 == Stage3 (identical binaries)!${NC}"
-            else
-                echo -e "${YELLOW}Note: Stage2 != Stage3 (expected if stage1_frozen is older than source).${NC}"
-                echo -e "${GREEN}Stage3 build succeeded — using Stage3 as production compiler.${NC}"
-            fi
+            require_bootstrap_fixed_point "$STAGE2" "$STAGE3" || exit $?
             VERIFIED="$STAGE3"
         else
             echo -e "${YELLOW}Stage3 build completed but failed hello-world smoke; trying current-compiler recovery.${NC}"
@@ -4636,7 +4690,7 @@ else
                 exit 1
             fi
             if recover_with_preserved_production_compiler; then
-                echo -e "${GREEN}Using recovered stage3 as production compiler.${NC}"
+                echo -e "${GREEN}Recovered compiler requires cold fixed-point certification.${NC}"
             else
                 echo -e "${RED}ERROR: no unmodified current-compiler Stage3 is available; repaired frozen Stage2 output is never production-eligible.${NC}" >&2
                 exit 1
@@ -4662,8 +4716,8 @@ else
             echo ""
             echo "Stage3 recovery smoke: checking hello-world..."
             if smoke_test_compiler "$STAGE3_RECOVERY" "Recovered stage3" "stage3_recovery"; then
-                echo -e "${GREEN}Using recovered stage3 as production compiler.${NC}"
-                VERIFIED="$STAGE3_RECOVERY"
+                echo -e "${GREEN}Recovered compiler requires cold fixed-point certification.${NC}"
+                RECOVERED_BUILDER="$STAGE3_RECOVERY"
             else
                 echo -e "${YELLOW}Recovered stage3 failed hello-world smoke.${NC}"
                 if [ "${SEEN_REQUIRE_STAGE3:-0}" = "1" ]; then
@@ -4680,7 +4734,7 @@ else
                 exit "$S3_EXIT"
             fi
             if recover_with_preserved_production_compiler; then
-                echo -e "${GREEN}Using recovered stage3 as production compiler.${NC}"
+                echo -e "${GREEN}Recovered compiler requires cold fixed-point certification.${NC}"
             else
                 echo -e "${RED}ERROR: Stage3 recovery failed; repaired frozen Stage2 output is never production-eligible.${NC}" >&2
                 exit "$S3_EXIT"
@@ -4688,9 +4742,19 @@ else
         fi
     fi
 
-    rm -rf "$OPT_WRAPPER_DIR"
 fi
 fi
+
+if [ -n "${RECOVERED_BUILDER:-}" ]; then
+    certify_recovered_bootstrap "$RECOVERED_BUILDER" || exit $?
+fi
+# Final fail-closed boundary for every recovery and platform path.
+require_bootstrap_fixed_point "$STAGE2" "$STAGE3" || exit $?
+[ "${VERIFIED:-}" = "$STAGE3" ] || {
+    echo "ERROR: full tier has no certified Stage3" >&2
+    exit 1
+}
+rm -rf "$OPT_WRAPPER_DIR"
 
 if [ "$BOOTSTRAP_CANDIDATE_ONLY" = 1 ]; then
     if [ "$CANDIDATE_STAGE2_SMOKE_OK" != 1 ] ||

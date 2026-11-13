@@ -323,6 +323,7 @@ bash -n "$SCRIPT_DIR/artifact_root.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_memory_guard_fail_closed.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_low_task_helper_serialization.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_rebuild_builder_selection.sh" \
+    "$REPO_ROOT/tests/misc_root_tests/seen_rebuild_fixed_point.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_linux_installer_handshake.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_extern_runtime_declaration_dedup.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_test_reporters_contract.sh" \

@@ -198,4 +198,6 @@ for forbidden in compiler_seen/target/seen-dev stage2_head stage3_head \
     fi
 done
 
+bash "$REPO_ROOT/tests/misc_root_tests/seen_rebuild_fixed_point.sh"
+
 echo "builder-selection regression: PASS"
