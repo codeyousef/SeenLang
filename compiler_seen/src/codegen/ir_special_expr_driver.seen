@@ -3,7 +3,7 @@
 import codegen.ir_link_gen.{emitLinkPinReleasesForReturn}
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
-import codegen.ir_autofree_state.{dropReturnEdgeState, dropMoveOutOfExprCtxState}
+import codegen.ir_autofree_state.{dropReturnEdgeState, dropMoveOutOfExprCtxState, dropStringNoteFreshPieceState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
 import codegen.ir_codegen_feature_state.{getFeatureDeferCountImpl, getFeatureDeferExprsImpl, getFeatureErrdeferCountImpl, getFeatureErrdeferExprsImpl}
 import codegen.ir_codegen_type_state.{mapTypeState}
@@ -127,10 +127,19 @@ fun emitTryPropagateExpressionState(ctx: CodegenLoweringContext,
         cseClear()
         let tryUnwrapCall = ParserExpressionNode.new()
         tryUnwrapCall.kind = "MethodCall"
-        tryUnwrapCall.variableName = "unwrap"
-        tryUnwrapCall.callee = "unwrap"
+        // Success consumes the same wrapper as the error edge. intoOk
+        // moves the payload and releases the arrays/container exactly once;
+        // its specialised lowering also releases erased String/data boxes.
+        dropMoveOutOfExprCtxState(ctx, output, expr.operands[0], varNames)
+        tryUnwrapCall.variableName = "intoOk"
+        tryUnwrapCall.callee = "intoOk"
         tryUnwrapCall.operands.push(tryValueNode)
-        return lowerExpression(ctx, tryUnwrapCall)
+        let payloadReg = lowerExpression(ctx, tryUnwrapCall)
+        if inferLoweredExpressionType(ctx, expr) == "String" {
+            // The count moved out of storage belongs to this expression.
+            dropStringNoteFreshPieceState(output, payloadReg)
+        }
+        return payloadReg
     }
     return tryInnerReg
 }

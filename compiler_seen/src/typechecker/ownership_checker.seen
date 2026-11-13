@@ -944,6 +944,10 @@ fun ownIsBorrowedValue(c: OwnChecker, expression: ParserExpressionNode)
     r: Bool {
 
     let kind = expression.kind
+    if kind == "TryPropagate" and expression.operands.length() > 0 and
+        localTypeOfExpression(c.env, expression.operands[0]).startsWith("Result<") {
+        return false
+    }
     if kind == "VarExpr" or kind == "Variable" {
         let name = ownExpressionName(expression)
         let index = c.env.lookupIndex(name)
@@ -1732,6 +1736,13 @@ fun ownWhenExpression(c: OwnChecker, expression: ParserExpressionNode,
 // Evaluate an expression whose value is read, not moved.
 fun ownRead(c: OwnChecker, expression: ParserExpressionNode) r: Void {
     let kind = expression.kind
+    if kind == "TryPropagate" and expression.operands.length() > 0 and
+        localTypeOfExpression(c.env, expression.operands[0]).startsWith("Result<") {
+        // Either edge consumes the wrapper: Err transfers it to the caller,
+        // while Ok moves its payload out and releases the container.
+        ownConsume(c, expression.operands[0], "propagated with '?'")
+        return
+    }
     // Only the method call directly under a field read or a non-consuming
     // method call is projected; anything deeper is evaluated normally.
     let projected = c.projecting
@@ -2006,6 +2017,11 @@ fun ownInitializer(c: OwnChecker, initializer: ParserExpressionNode,
     declaredWithVar: Bool) r: Int {
 
     let kind = initializer.kind
+    if kind == "TryPropagate" and initializer.operands.length() > 0 and
+        localTypeOfExpression(c.env, initializer.operands[0]).startsWith("Result<") {
+        ownConsume(c, initializer.operands[0], "propagated with '?'")
+        return 1
+    }
     let shape = initializerShape(initializer)
     if shape == 2 {
         let name = ownExpressionName(initializer)
