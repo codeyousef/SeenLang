@@ -670,3 +670,19 @@ the bounded executor lease, native thread adapter, platform and concurrent
 allocator tests under the same three configurations. These are native C runtime
 checks; the executor source migration and newer compiler changes still need
 fresh Seen execution. The temporary migration list remains at 349 entries.
+
+The Verify36 crash was traced to address-of lowering: the final nullable
+class field was dereferenced instead of returning its storage slot. The
+current lowering now distinguishes intermediate receivers from the final
+field. JSON extraction uses a header-only native transfer compatible with
+the pinned builder; it leaves the emptied header valid for ordinary cleanup.
+Native46 at `5ca4871e` passed both nullable transfer forms and their invalid
+preconditions under plain execution, UBSan and ASan.
+
+Native47 at `cc6fe54d` passed executor mutex/condition guard lifetime checks,
+including thread identity, busy release and timeout rollback. Native48 at
+`ea887cf3` also passed actual Link-allocation rejection, including dedicated
+segments and other-thread/retired storage, under all three native profiles.
+These changes remain separate from the pending executor source migration.
+Verify37 is building fixed `cdcf43b5` with the same 16 GiB/24-task containment;
+its 528-module semantic phase passed. Full acceptance remains pending.
