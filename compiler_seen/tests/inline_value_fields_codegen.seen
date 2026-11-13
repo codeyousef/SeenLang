@@ -8,7 +8,7 @@ import codegen.ir_drop_glue.{dropBindRegistry, dropBindValueLayouts,
     dropValueRegisterHandleTemp, dropValueClaimHandleTemp,
     dropStringNewestTempSince, emitDropStringReleaseTempsFrom,
     dropStringTempMark, dropValueGroupTempsSince, dropValueAliasGroupTemp,
-    dropValueClaimGroupTemp, dropSetCurrentResultBorrowed, dropCurrentResultBorrowed, dropEnterNestedFunction, dropLeaveNestedFunction, dropResetFunctionState, dropActiveImmutableValueClass, dropActiveInlineValueType, dropBindActiveValueLayouts, dropResetValueLayouts, dropInlineValueType, dropImmutableValueClass, dropValueGlobalSlotDefinitionsFor, dropSlotLlvmType, emitDropZeroSlot, emitDropLoadSlot}
+    dropValueClaimGroupTemp, dropSetCurrentResultBorrowed, dropCurrentResultBorrowed, dropEnterNestedFunction, dropLeaveNestedFunction, dropResetFunctionState, dropActiveImmutableValueClass, dropActiveInlineValueType, dropBindActiveValueLayouts, dropResetValueLayouts, dropInlineValueType, dropImmutableValueClass, dropValueGlobalSlotDefinitionsFor, dropSlotLlvmType, emitDropZeroSlot, emitDropLoadSlot, dropAppendResultGlue, emitDropGlueDefinition, dropBindGenericParameters}
 
 fun expectValueFields(condition: Bool, message: String) r: Void {
     if not condition { abort(message) }
@@ -205,6 +205,31 @@ fun main() r: Int {
     expectValueFields(not dropActiveImmutableValueClass("Child") and
         not dropInlineValueType("Leaf"),
         "module reset must clear active and prepared names before rebinding")
+    // A concretely specialized Result is a normal owning generic class:
+    // both payload storage fields retain their actual Array<T> descriptors.
+    names.push("Result")
+    layouts.push("{ i1, ptr, ptr }")
+    fieldTypes.push("Bool|Array<T>|Array<E>")
+    sizes.push(24)
+    let genericNames = Array<String>()
+    let genericParams = Array<String>()
+    genericNames.push("Result")
+    genericParams.push("T,E")
+    dropBindGenericParameters(genericNames, genericParams)
+    expectValueFields(dropTypeKind("Result<Int,String>") == 3,
+        "closed Result storage must use ordinary generic class ownership")
+    let typedResultOutput = StringBuilder.new()
+    emitDropGlueDefinition(typedResultOutput, "Result<Int,String>")
+    let typedResultGlue = typedResultOutput.toString()
+    expectValueFields(typedResultGlue.contains("Array<Int>.__drop") and
+        typedResultGlue.contains("Array<String>.__drop"),
+        "Result automatic drop must substitute both exact Array payload types")
+    expectValueFields(typedResultGlue.contains("@__seen_str_release(%SeenString %se)"),
+        "typed String storage must release inline String values")
+    expectValueFields(typedResultGlue.contains("@seen_pool_free(ptr %p, i64 24)"),
+        "typed Result class storage must use its real registered 24-byte layout")
+    expectValueFields(not typedResultGlue.contains("@seen_result_drop_erased"),
+        "typed Result ownership must never enter the obsolete boxed payload ABI")
     println("PASS: inline value member callbacks")
     return 0
 }
