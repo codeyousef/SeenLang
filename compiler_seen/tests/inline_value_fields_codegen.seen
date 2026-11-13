@@ -1,4 +1,7 @@
 import codegen.ir_option_aggregate.{emitOptionIntoSomeImpl}
+import codegen.ir_drop_glue.{dropBindPlaceLiveFlag, dropSetFieldsOnlyReceiver,
+    dropFieldsOnlyReceiverSlot, dropSetInDestructor, dropInDestructor,
+    emitDropInlinePlaceFields}
 import codegen.ir_stmt_decl.{reserveInlineOwnedTempTypeImpl, findInlineOwnedTempSlotImpl}
 import codegen.ir_function_entry_exit.{emitPreAllocatedAllocasImpl}
 import codegen.ir_drop_glue.{dropRegisterTypedInlineTemp, dropTypedInlineTempSlotIndex}
@@ -89,8 +92,17 @@ fun main() r: Int {
         "%missing", "", "%address", "ZeroMark.__drop") and
         missingPlaceCleanup.toString() == "",
         "an unresolved owner flag must not produce unconditional user cleanup")
+    let entryBoundFlags = StringBuilder.new()
+    expectValueFields(dropBindPlaceLiveFlag(entryBoundFlags, "%entry.owner", "",
+        "%entry.flag", 0, true) and
+        not entryBoundFlags.toString().contains("alloca"),
+        "local validity must reuse a reserved entry Bool slot, including inside a loop")
+    dropSetFieldsOnlyReceiver("%zero.data", "ZeroMark")
+    dropSetInDestructor(true)
     let outerPlace = dropFindPlaceFlag("%zero.data", "")
     dropEnterNestedFunction()
+    expectValueFields(dropFieldsOnlyReceiverSlot() == "" and not dropInDestructor(),
+        "nested functions must not inherit destructor receiver ownership")
     dropResetFunctionState()
     expectValueFields(dropFindPlaceFlag("%zero.data", "") < 0,
         "nested function must not reuse an enclosing function's place flag")
@@ -98,6 +110,8 @@ fun main() r: Int {
     dropLeaveNestedFunction()
     expectValueFields(dropFindPlaceFlag("%zero.data", "") == outerPlace,
         "nested exit must restore both parent place floor and count")
+    expectValueFields(dropFieldsOnlyReceiverSlot() == "%zero.data" and dropInDestructor(),
+        "nested exit must restore the enclosing field-only receiver and destructor mode")
     let cleanupPlaces = dropBeginCleanupEdge()
     dropForgetOwnersFrom(0)
     dropDeclarePlaceLiveFlag(places, placeRegisters, "%cancel.data", "", 0, true)
@@ -486,6 +500,38 @@ fun main() r: Int {
         futureGlue.contains("store ptr null, ptr %future.slot") and
         futureGlue.contains("ptrtoint ptr %future.value to i64"),
         "Future scope cleanup destroys exactly its transferred frame owner")
+    dropResetFunctionState()
+    let partialNames = ["UserMark", "UserPair"]
+    let partialLayouts = ["{ i64 }", "{ %UserMark, %UserMark }"]
+    let partialFields = ["Int", "UserMark|UserMark"]
+    let partialSizes = [8, 16]
+    let partialMethods = ["drop", ""]
+    let partialReturns = ["Void", ""]
+    dropBindRegistry(partialNames, partialLayouts, partialFields, partialSizes,
+        partialMethods, partialReturns, "UserMark|UserPair")
+    dropBindValueLayouts("UserMark|UserPair", "")
+    let partialOutput = StringBuilder.new()
+    let partialRegs = [0]
+    let partialRoot = dropDeclarePlaceLiveFlag(partialOutput, partialRegs,
+        "%partial.owner", "", 0, true)
+    let movedChildFlag = dropDeclarePlaceLiveFlag(partialOutput, partialRegs,
+        "%partial.owner", "0", 0, true)
+    let remainingChildFlag = dropDeclarePlaceLiveFlag(partialOutput, partialRegs,
+        "%partial.owner", "1", 0, true)
+    dropSetPlaceLive(partialOutput, "%partial.owner", "0", false)
+    let remainingFields = StringBuilder.new()
+    emitDropInlinePlaceFields(remainingFields, partialRegs, "%partial.owner", "",
+        "%partial.owner", "UserPair", 0)
+    let remainingCode = remainingFields.toString()
+    expectValueFields(remainingCode.contains("load i1, ptr " + partialRoot) and
+        remainingCode.contains("load i1, ptr " + movedChildFlag) and
+        remainingCode.contains("load i1, ptr " + remainingChildFlag),
+        "field-only teardown must consult each child's actual runtime validity")
+    expectValueFields(remainingCode.contains("call void @\"UserMark.__drop\"") and
+        remainingCode.contains("i64 8") and not remainingCode.contains("UserPair_drop") and
+        not remainingCode.contains("@seen_pool_free") and
+        not remainingCode.contains("@seen_inline_storage_free"),
+        "field-only teardown runs remaining child destructors without root recursion or freeing inline storage")
     println("PASS: inline value member callbacks")
     return 0
 }

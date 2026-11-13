@@ -88,6 +88,18 @@ var g_dropInlineReceiverSlot: String = ""
 var g_dropSavedInlineReceiverSlots: Array<String> = Array<String>()
 fun dropSetInlineReceiverSlot(slot: String) r: Void { g_dropInlineReceiverSlot = slot }
 fun dropInlineReceiverSlot() r: String { return g_dropInlineReceiverSlot }
+// A Data user destructor owns its initialized fields, never another call to
+// itself. This receiver address follows function/nested-scratch lifetimes.
+var g_dropFieldsOnlyReceiverSlot: String = ""
+var g_dropFieldsOnlyReceiverType: String = ""
+var g_dropSavedFieldsOnlyReceiverSlots: Array<String> = Array<String>()
+var g_dropSavedFieldsOnlyReceiverTypes: Array<String> = Array<String>()
+fun dropSetFieldsOnlyReceiver(slot: String, typeName: String) r: Void {
+    g_dropFieldsOnlyReceiverSlot = slot
+    g_dropFieldsOnlyReceiverType = typeName
+}
+fun dropFieldsOnlyReceiverSlot() r: String { return g_dropFieldsOnlyReceiverSlot }
+
 
 var g_dropLoopBases: Array<Int> = Array<Int>()
 var g_dropLoopDepth: Int = 0
@@ -2068,6 +2080,7 @@ fun emitDropZeroSlot(output: StringBuilder, kind: Int, slotReg: String,
     r: Void {
 
     if kind == 9 {
+        dropSetPlaceLive(output, slotReg, "", false)
         output.append("  store " + dropSlotLlvmType(kind, typeName) +
             " zeroinitializer, ptr " + slotReg + " ; moved\n")
         return
@@ -2178,6 +2191,11 @@ fun emitDropSlotWithRegBox(output: StringBuilder, regBox: Array<Int>,
         }
         return
     }
+    if slotReg == g_dropFieldsOnlyReceiverSlot and
+        typeName == g_dropFieldsOnlyReceiverType {
+        emitDropInlinePlaceFields(output, regBox, slotReg, "", slotReg, typeName, 0)
+        return
+    }
     let kind = dropTypeKind(typeName)
     if kind == 0 { return }
     let loaded = emitDropLoadSlot(output, regBox, kind, slotReg, typeName)
@@ -2190,6 +2208,8 @@ fun emitDropSlotWithRegBox(output: StringBuilder, regBox: Array<Int>,
 fun dropPlacePathContains(parent: String, child: String) r: Bool {
     return parent == "" or parent == child or child.startsWith(parent + "/")
 }
+
+fun dropHasPlaceFlags() r: Bool { return g_dropPlaceCount > g_dropPlaceBase }
 
 fun dropFindPlaceFlag(rootSlot: String, path: String) r: Int {
     var i = g_dropPlaceCount - 1
@@ -2225,6 +2245,111 @@ fun dropDeclarePlaceLiveFlag(output: StringBuilder, regBox: Array<Int>,
     }
     g_dropPlaceCount = g_dropPlaceCount + 1
     return flag
+}
+
+// Bind a Bool alloca reserved at function entry. Initializing an owning
+// declaration in a loop reuses that entry slot instead of growing the stack.
+fun dropBindPlaceLiveFlag(output: StringBuilder, rootSlot: String,
+    path: String, flag: String, activeIndex: Int, initialized: Bool) r: Bool {
+    if not dropGlueActive() or not rootSlot.startsWith("%") or
+        not flag.startsWith("%") { return false }
+    let existing = dropFindPlaceFlag(rootSlot, path)
+    if existing >= 0 and g_dropPlaceFlags[existing] != flag { return false }
+    var live = "false"
+    if initialized { live = "true" }
+    output.append("  store i1 " + live + ", ptr " + flag + " ; owned place live\n")
+    if existing >= 0 { return true }
+    if g_dropPlaceCount < g_dropPlaceRoots.length() {
+        g_dropPlaceRoots[g_dropPlaceCount] = rootSlot
+        g_dropPlacePaths[g_dropPlaceCount] = path
+        g_dropPlaceFlags[g_dropPlaceCount] = flag
+        g_dropPlaceIndexes[g_dropPlaceCount] = activeIndex
+    } else {
+        g_dropPlaceRoots.push(rootSlot)
+        g_dropPlacePaths.push(path)
+        g_dropPlaceFlags.push(flag)
+        g_dropPlaceIndexes.push(activeIndex)
+    }
+    g_dropPlaceCount = g_dropPlaceCount + 1
+    return true
+}
+
+// Actual closed fields used by both entry planning and field-only teardown.
+fun dropInlinePlaceFieldTypes(typeName: String) r: Array<String> {
+    let index = dropClassStorageIndexOfBase(dropGenericBase(typeName))
+    if index < 0 { abort("error[E_VALUE_LAYOUT]: unresolved inline destructor layout") }
+    let params = dropGenericParameterList(dropGenericBase(typeName))
+    let args = dropGenericArguments(typeName)
+    let raw = dropSplitList(g_dropStructFieldTypes[index], "|")
+    let fields = Array<String>()
+    var i = 0
+    while i < raw.length() {
+        fields.push(dropCanonicalType(dropSubstituteType(raw[i], params, args)))
+        i = i + 1
+    }
+    return fields
+}
+
+// A destructor body tears down its remaining fields using its own live
+// flags. Data without a user destructor is visited recursively, preserving
+// partial moves of descendants; a child with a destructor is always whole.
+// This helper neither calls the root user destructor nor frees inline storage.
+fun emitDropInlinePlaceFields(output: StringBuilder, regBox: Array<Int>,
+    rootSlot: String, path: String, address: String, typeName: String,
+    depth: Int) r: Void {
+    if depth > 64 { abort("error[E_VALUE_LAYOUT]: inline destructor nesting limit") }
+    let flagIndex = dropFindPlaceFlag(rootSlot, path)
+    if flagIndex < 0 { abort("error[E_VALUE_REFERENCE_TRACKING]: missing inline field validity") }
+    let live = dropLoadPlaceLive(output, regBox, rootSlot, path)
+    let labelReg = getNextRegFn(regBox)
+    let labelId = labelReg.substring(1)
+    let destroyLabel = "owned.fields.destroy." + labelId
+    let doneLabel = "owned.fields.done." + labelId
+    output.append("  br i1 " + live + ", label %" + destroyLabel +
+        ", label %" + doneLabel + "\n")
+    output.append(destroyLabel + ":\n")
+    output.append("  store i1 false, ptr " + g_dropPlaceFlags[flagIndex] +
+        " ; destroying remaining fields\n")
+    let index = dropClassStorageIndexOfBase(dropGenericBase(typeName))
+    if index < 0 { abort("error[E_VALUE_LAYOUT]: unresolved inline destructor layout") }
+    let fields = dropInlinePlaceFieldTypes(typeName)
+    let layoutFields = extractStructFieldTypesImpl(g_dropStructLayouts[index])
+    if layoutFields.length() != fields.length() {
+        abort("error[E_VALUE_LAYOUT]: inline destructor field count mismatch")
+    }
+    var i = 0
+    while i < fields.length() {
+        let fieldType = fields[i]
+        if fieldType == "String" or dropInlineValueType(fieldType) or dropTypeKind(fieldType) != 0 {
+            let offset = computeStructFieldOffsetFromLayoutImpl(g_dropStructLayouts[index],
+                i, g_dropStructNames, g_dropStructLayouts, g_dropStructSizes)
+            if offset < 0 { abort("error[E_VALUE_LAYOUT]: unresolved inline field offset") }
+            let fieldAddress = getNextRegFn(regBox)
+            output.append("  " + fieldAddress + " = getelementptr inbounds i8, ptr " +
+                address + ", i64 " + offset.toString() + "\n")
+            var fieldPath = i.toString()
+            if path != "" { fieldPath = path + "/" + fieldPath }
+            if dropInlineValueType(fieldType) {
+                let childIndex = dropClassStorageIndexOfBase(dropGenericBase(fieldType))
+                if childIndex < 0 { abort("error[E_VALUE_LAYOUT]: unresolved inline child destructor") }
+                if dropClassHasMethod(childIndex, "drop") {
+                    if not emitDropLivePlaceCallback(output, regBox, rootSlot, fieldPath,
+                        fieldAddress, fieldType + ".__drop") {
+                        abort("error[E_VALUE_REFERENCE_TRACKING]: missing inline child validity")
+                    }
+                } else {
+                    emitDropInlinePlaceFields(output, regBox, rootSlot, fieldPath,
+                        fieldAddress, fieldType, depth + 1)
+                }
+            } else {
+                emitDropSlotWithRegBox(output, regBox, fieldType, fieldAddress)
+            }
+        }
+        i = i + 1
+    }
+    dropSetPlaceLive(output, rootSlot, path, false)
+    output.append("  br label %" + doneLabel + "\n")
+    output.append(doneLabel + ":\n")
 }
 
 // Moving/reinitializing a subtree changes its own flag and every descendant;
@@ -2525,6 +2650,9 @@ fun dropTempDiscardSince(mark: Int) r: Void {
 fun dropResetFunctionState() r: Void {
     g_dropPlaceCount = g_dropPlaceBase
     g_dropInlineReceiverSlot = ""
+    g_dropFieldsOnlyReceiverSlot = ""
+    g_dropFieldsOnlyReceiverType = ""
+    g_dropInDestructor = 0
     g_dropCurrentResultBorrowed = 0
     g_dropOwnerCount = g_dropOwnerBase
     g_dropLoopDepth = g_dropLoopFloor
@@ -2616,6 +2744,14 @@ fun dropEndCleanupEdge(saved: Array<String>) r: Void {
 // A nested function (closure, parallel body, trait shim) is lowered while
 // the enclosing one is still open: hide the enclosing function's state.
 fun dropEnterNestedFunction() r: Void {
+    dropPushSavedInt(g_dropSavedInDestructor, g_dropSavedDepth, g_dropInDestructor)
+    g_dropInDestructor = 0
+    dropPushSavedString(g_dropSavedFieldsOnlyReceiverSlots, g_dropSavedDepth,
+        g_dropFieldsOnlyReceiverSlot)
+    dropPushSavedString(g_dropSavedFieldsOnlyReceiverTypes, g_dropSavedDepth,
+        g_dropFieldsOnlyReceiverType)
+    g_dropFieldsOnlyReceiverSlot = ""
+    g_dropFieldsOnlyReceiverType = ""
     dropPushSavedInt(g_dropSavedPlaceBases, g_dropSavedDepth, g_dropPlaceBase)
     g_dropPlaceBase = g_dropPlaceCount
     dropPushSavedString(g_dropSavedInlineReceiverSlots, g_dropSavedDepth,
@@ -2664,6 +2800,9 @@ fun dropLeaveNestedFunction() r: Void {
     g_dropSavedDepth = g_dropSavedDepth - 1
     g_dropPlaceBase = g_dropSavedPlaceBases[g_dropSavedDepth]
     g_dropInlineReceiverSlot = g_dropSavedInlineReceiverSlots[g_dropSavedDepth]
+    g_dropFieldsOnlyReceiverSlot = g_dropSavedFieldsOnlyReceiverSlots[g_dropSavedDepth]
+    g_dropFieldsOnlyReceiverType = g_dropSavedFieldsOnlyReceiverTypes[g_dropSavedDepth]
+    g_dropInDestructor = g_dropSavedInDestructor[g_dropSavedDepth]
     g_dropOwnedInlineTypes = g_dropSavedOwnedInlineTypes[g_dropSavedDepth]
     g_dropCleanupEdgeDepth = g_dropSavedCleanupEdgeDepths[g_dropSavedDepth]
     g_dropInlineValueTypes = g_dropSavedInlineValueTypes[g_dropSavedDepth]
@@ -2686,6 +2825,7 @@ fun dropLeaveNestedFunction() r: Void {
 // value being destroyed, so its fields may be freed or moved out (the glue
 // then skips the emptied fields), but `this` itself is not dropped there.
 var g_dropInDestructor: Int = 0
+var g_dropSavedInDestructor: Array<Int> = Array<Int>()
 
 fun dropSetInDestructor(inside: Bool) r: Void {
     if inside { g_dropInDestructor = 1 } else { g_dropInDestructor = 0 }

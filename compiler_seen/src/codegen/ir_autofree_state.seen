@@ -24,6 +24,7 @@ import codegen.ir_codegen_global_state.{getCurrentFunctionReturnTypeWithGlobalSt
 import codegen.ir_string_interp_gen.{emitSeenStringConcatImpl, convertInterpolatedValueToStringImpl}
 import codegen.ir_path_expr.{buildChainedPathExprImpl}
 import codegen.ir_enum_lookup.{isEnumVariantImpl}
+import codegen.ir_field_registry.{resolveFieldIndexFromNamesImpl}
 import codegen.ir_variable_gen.{getExprVariableNameImpl}
 import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl, moduleOwnedGeneratedFunctionSymbolImpl, g_moduleFunctionOwner, moduleReceiverMethodIdentityImpl}
 import codegen.ir_generic_aggregate.{genericAggregateClassCountImpl, genericAggregateClassParameterTableImpl, genericAggregateTypedResultNameImpl, genericAggregateRegistryImpl, genericAggregateNativeCollectionBaseImpl, genericAggregateOwnedOptionPayloadImpl}
@@ -34,7 +35,7 @@ import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
 import codegen.ir_codegen_metrics_state.{cseClear}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl}
 import codegen.ir_string_collect.{extractStructFieldTypesImpl}
-import codegen.ir_drop_glue.{dropGlueActive, dropConstructionCleanupDefinitionsFor, dropConstructionCleanupCallback, dropConstructionTempPending, dropAnyConstructionTempPending, dropClaimConstructionTemp, dropRegisterCleanupTemp, dropClassStorageIndexOfBase, dropSetCurrentResultBorrowed, dropCurrentResultBorrowed, dropValueLayoutsActive, dropActiveImmutableValueClass, dropBindValueLayouts, dropBindActiveValueLayouts, dropBindOwnedInlineLayouts, dropOwnedInlineType, dropRegisterOwnedHandleTemp, dropValueAliasGroupTemp, dropValueFieldsDefinitionsFor, dropValueFieldsSymbol, dropValueClassReleaseDefinitionsFor, dropValueGlobalSlotDefinitionsFor, dropSplitList, dropValueRegisterHandleTemp, dropValueClaimHandleTemp, dropValueGroupTempsSince, dropValueHasGroupTemp, dropValueClaimGroupTemp, dropCanonicalType, dropInsideUnsafe, dropInDestructor, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropGlueWasEmitted, dropGlueMarkEmitted, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropInlineReceiverSlot, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
+import codegen.ir_drop_glue.{dropHasPlaceFlags, dropFindPlaceFlag, dropSetPlaceLive, dropInlineValueType, dropInlinePlaceFieldTypes, dropDeclarePlaceLiveFlag, dropSetFieldsOnlyReceiver, dropFieldsOnlyReceiverSlot, dropGlueActive, dropConstructionCleanupDefinitionsFor, dropConstructionCleanupCallback, dropConstructionTempPending, dropAnyConstructionTempPending, dropClaimConstructionTemp, dropRegisterCleanupTemp, dropClassStorageIndexOfBase, dropSetCurrentResultBorrowed, dropCurrentResultBorrowed, dropValueLayoutsActive, dropActiveImmutableValueClass, dropBindValueLayouts, dropBindActiveValueLayouts, dropBindOwnedInlineLayouts, dropOwnedInlineType, dropRegisterOwnedHandleTemp, dropValueAliasGroupTemp, dropValueFieldsDefinitionsFor, dropValueFieldsSymbol, dropValueClassReleaseDefinitionsFor, dropValueGlobalSlotDefinitionsFor, dropSplitList, dropValueRegisterHandleTemp, dropValueClaimHandleTemp, dropValueGroupTempsSince, dropValueHasGroupTemp, dropValueClaimGroupTemp, dropCanonicalType, dropInsideUnsafe, dropInDestructor, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropGlueWasEmitted, dropGlueMarkEmitted, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropInlineReceiverSlot, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
 
 var g_dropExcludedCache: String = ""
 var g_dropExcludedCacheStamp: Int = -1
@@ -621,6 +622,63 @@ fun dropExprIsOwnerFieldPathState(expr: ParserExpressionNode,
     return dropFindOwner(root, idx) >= 0
 }
 
+// Numeric field components are recovered from the authoritative closed
+// registry. Retain Strings only; no mutable owning AST is cached in state.
+fun dropCollectPlaceFieldNamesState(expr: ParserExpressionNode,
+    names: Array<String>, depth: Int) r: Bool {
+    if depth > 128 { return false }
+    if expr.kind == "Variable" or expr.kind == "VarExpr" { return true }
+    if expr.kind != "MemberAccess" { return false }
+    if expr.operands.length() > 0 {
+        if not dropCollectPlaceFieldNamesState(expr.operands[0], names, depth + 1) { return false }
+    } else {
+        let receiver = expr.literalValue
+        var start = receiver.indexOf(".") + 1
+        if start > 0 {
+            while start < receiver.length() {
+                var stop = receiver.indexOf(".", start)
+                if stop < 0 { stop = receiver.length() }
+                names.push(receiver.substring(start, stop))
+                start = stop + 1
+            }
+        }
+    }
+    if expr.variableName == "" { return false }
+    names.push(expr.variableName)
+    return true
+}
+
+fun dropMarkExprPlaceLiveState(output: StringBuilder,
+    expr: ParserExpressionNode, varNames: Array<String>, initialized: Bool) r: Bool {
+    if not dropHasPlaceFlags() { return false }
+    let root = dropFieldPathRoot(expr)
+    if root == "" { return false }
+    let activeIndex = findActiveVariableIndexWithGlobalStateImpl(varNames, root)
+    let owner = dropFindOwner(root, activeIndex)
+    if owner < 0 { return false }
+    let rootSlot = dropOwnerReg(owner)
+    var currentType = dropOwnerType(owner)
+    let components = Array<String>()
+    if not dropCollectPlaceFieldNamesState(expr, components, 0) { return false }
+    var path = ""
+    var i = 0
+    while i < components.length() {
+        let index = findStructReg(dropGenericBase(currentType), getGlobalStructNamesImpl())
+        let fieldNames = getGlobalStructFieldNamesImpl()
+        if index < 0 or index >= fieldNames.length() { return false }
+        let field = resolveFieldIndexFromNamesImpl(components[i], fieldNames[index])
+        let types = dropInlinePlaceFieldTypes(currentType)
+        if field < 0 or field >= types.length() { return false }
+        if path != "" { path = path + "/" }
+        path = path + field.toString()
+        currentType = types[field]
+        i = i + 1
+    }
+    if dropFindPlaceFlag(rootSlot, path) < 0 { return false }
+    dropSetPlaceLive(output, rootSlot, path, initialized)
+    return true
+}
+
 // Byte offset and LLVM type ("offset|type") of a field of a class or
 // generic class, or "" when unknown.
 fun dropFieldSlotInfoState(receiverType: String, fieldName: String)
@@ -733,6 +791,7 @@ fun dropDetachOwnerFieldState(ctx: CodegenLoweringContext,
         dropDetachFieldOfReceiverState(ctx, output, receiver,
             expr.variableName, fieldType, varNames)
     }
+    dropMarkExprPlaceLiveState(output, expr, varNames, false)
 }
 
 // A use that requires ownership: a named owner moves (slot zeroed), an
@@ -1199,12 +1258,59 @@ fun dropRegisterOwnParamsState(output: StringBuilder,
     }
 }
 
+// Entry-only initialization for a destructor's field owner. All nested Data
+// places are live on entry: the checker forbids partial moves from a value
+// with a user destructor outside that destructor's own body.
+fun dropDeclareInlineReceiverPlacesState(output: StringBuilder,
+    rootSlot: String, typeName: String, path: String, activeIndex: Int,
+    depth: Int) r: Void {
+    if depth > 64 { abort("error[E_VALUE_LAYOUT]: inline receiver nesting limit") }
+    dropDeclarePlaceLiveFlag(output, getFeatureRegBoxImpl(), rootSlot, path,
+        activeIndex, true)
+    let fields = dropInlinePlaceFieldTypes(typeName)
+    var i = 0
+    while i < fields.length() {
+        if dropInlineValueType(fields[i]) {
+            var childPath = i.toString()
+            if path != "" { childPath = path + "/" + childPath }
+            dropDeclareInlineReceiverPlacesState(output, rootSlot, fields[i],
+                childPath, activeIndex, depth + 1)
+        }
+        i = i + 1
+    }
+}
+
+// A physical Data user destructor owns only the receiver's fields. Its
+// caller invokes user code once; this body automatically releases whatever
+// fields remain on every normal/return/cancellation exit. The current layout
+// binder excludes these types until all move/store/temp paths are integrated.
+fun dropRegisterInlineDestructorReceiverState(output: StringBuilder,
+    fn: FunctionNode, typeName: String, varNames: Array<String>,
+    varRegs: Array<String>, varTypes: Array<String>) r: Void {
+    if not dropGlueActive() or fn.isStatic or fn.name != "drop" or
+        fn.params.length() != 0 or not isInlineDataStructState(typeName) or
+        not dropOwnedInlineType(typeName) { return }
+    let index = findActiveVariableIndexWithGlobalStateImpl(varNames, "this")
+    if index < 0 or index >= varRegs.length() or index >= varTypes.length() {
+        abort("error[E_VALUE_REFERENCE_TRACKING]: missing inline destructor receiver")
+    }
+    if varRegs[index] != dropInlineReceiverSlot() {
+        abort("error[E_VALUE_REFERENCE_TRACKING]: unresolved inline destructor receiver ABI")
+    }
+    let address = getNextRegFn(getFeatureRegBoxImpl())
+    output.append("  " + address + " = load ptr, ptr " + varRegs[index] + "\n")
+    dropSetFieldsOnlyReceiver(address, typeName)
+    dropDeclareInlineReceiverPlacesState(output, address, typeName, "", index, 0)
+    dropRegisterOwner("this", address, typeName, index)
+}
+
 // A method that consumes its receiver owns `this`: it is dropped at the
 // method's exits unless the body moved or freed it (D6, receivers).
 fun dropRegisterOwnedReceiverState(output: StringBuilder,
     implFuncName: String, varNames: Array<String>, varRegs: Array<String>,
     varTypes: Array<String>) r: Void {
 
+    if dropFieldsOnlyReceiverSlot() != "" { return }
     if not hasConventionMarkImpl("ownrecv!" + implFuncName) { return }
     let idx = findActiveVariableIndexWithGlobalStateImpl(varNames, "this")
     if idx < 0 or idx >= varRegs.length() or idx >= varTypes.length() {
