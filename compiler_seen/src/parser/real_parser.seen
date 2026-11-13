@@ -126,6 +126,25 @@ fun genericParameterModifierAt(decorators: Array<AnnotationNode>, index: Int)
     return ""
 }
 
+// Incoming annotations have one temporary owner. Reverse their slots once,
+// then pop owners into the destination without cloning or borrowing elements.
+// Both the existing destination prefix and incoming source order are retained.
+fun appendOwnedParserAnnotations(destination: Array<AnnotationNode>,
+    incoming: Array<AnnotationNode>) r: Void {
+    var left = 0
+    var right = incoming.length() - 1
+    while left < right {
+        incoming.swap(left, right)
+        left = left + 1
+        right = right - 1
+    }
+    while incoming.length() > 0 {
+        let annotation = incoming.pop()
+        destination.push(annotation)
+    }
+    incoming.free()
+}
+
 class ItemNode {
     var itemType: String
     var name: String
@@ -2324,7 +2343,19 @@ class RealParser {
     }
 
     fun skipGenericParametersIfPresent() r: Void {
-        parseGenericParametersInto(this.pendingDecorators)
+        if not checkToken(SeenTokenType.LessThan) { return }
+        let metadata = Array<AnnotationNode>()
+        parseGenericParametersInto(metadata)
+        appendOwnedParserAnnotations(this.pendingDecorators, metadata)
+    }
+
+    // Parsing mutates the cursor. Finish that exclusive parser borrow before
+    // borrowing a field of the parser as the metadata destination.
+    fun parseCurrentFunctionGenericParameters() r: Void {
+        if not checkToken(SeenTokenType.LessThan) { return }
+        let metadata = Array<AnnotationNode>()
+        parseGenericParametersInto(metadata)
+        appendOwnedParserAnnotations(this.lastFunction.decorators, metadata)
     }
 
     ///
@@ -3522,6 +3553,14 @@ class RealParser {
         }
     }
 
+    fun parseCurrentFunctionWhereConstraints() r: Void {
+        if not checkToken(SeenTokenType.Identifier) { return }
+        if peek().getValue() != "where" { return }
+        let metadata = Array<AnnotationNode>()
+        parseWhereConstraintsInto(metadata)
+        appendOwnedParserAnnotations(this.lastFunction.decorators, metadata)
+    }
+
     fun parseFunctionItem() r: ItemNode {
         // trace
         if isAtEnd() {
@@ -3614,7 +3653,7 @@ class RealParser {
         this.lastFunction = FunctionNode.new()
         clearPendingFunctionReturnType()
         clearPendingFunctionParamTypes()
-        parseGenericParametersInto(this.lastFunction.decorators)
+        parseCurrentFunctionGenericParameters()
         let nameToken = consume(SeenTokenType.Identifier, "Expected function name")
         this.lastFunction.line = nameToken.getLine()
         this.lastFunction.column = nameToken.getColumn()
@@ -3631,7 +3670,7 @@ class RealParser {
         Skip generic type parameters: fun name<T: Ord + Clone>(...)
         : Detect variadic generic ...Ts syntax
         ///
-        parseGenericParametersInto(this.lastFunction.decorators)
+        parseCurrentFunctionGenericParameters()
 
         // Apply pending decorators to this function
         applyDecoratorsToFunction()
@@ -3645,7 +3684,7 @@ class RealParser {
             resolvedReturnTypeNullable = this.lastParsedTypeNullable
         }
 
-        parseWhereConstraintsInto(this.lastFunction.decorators)
+        parseCurrentFunctionWhereConstraints()
 
         // Single-expression body: `= expr` (Kotlin) or `=> expr`
         var fatArrowBody = false
@@ -3713,7 +3752,7 @@ class RealParser {
         this.lastFunction = FunctionNode.new()
         clearPendingFunctionReturnType()
         clearPendingFunctionParamTypes()
-        parseGenericParametersInto(this.lastFunction.decorators)
+        parseCurrentFunctionGenericParameters()
         let nameToken = consume(SeenTokenType.Identifier, "Expected function name")
         this.lastFunction.line = nameToken.getLine()
         this.lastFunction.column = nameToken.getColumn()
@@ -3726,7 +3765,7 @@ class RealParser {
         }
         this.lastFunction.name = funcName
 
-        parseGenericParametersInto(this.lastFunction.decorators)
+        parseCurrentFunctionGenericParameters()
         applyDecoratorsToFunction()
         parseParameterListField()
 
@@ -4045,8 +4084,7 @@ class RealParser {
                             this.lastFunction.line = methodNameTok.getLine()
                             this.lastFunction.column = methodNameTok.getColumn()
                             // Skip generic type parameters
-                            parseGenericParametersInto(
-                                this.lastFunction.decorators)
+                            parseCurrentFunctionGenericParameters()
                             applyDecoratorsToFunction()
                             parseParameterListField()
                             var resolvedReturnTypeName = this.pendingFunctionReturnTypeName
@@ -4056,7 +4094,7 @@ class RealParser {
                                 resolvedReturnTypeName = this.lastParsedTypeName
                                 resolvedReturnTypeNullable = this.lastParsedTypeNullable
                             }
-                            parseWhereConstraintsInto(this.lastFunction.decorators)
+                            parseCurrentFunctionWhereConstraints()
                             if matchTokenStr(SeenTokenType.LeftBrace) {
                                 parseBlockIntoField()
                                 adoptFunctionBody(this.lastFunction, this.lastParsedBlock)
@@ -4120,8 +4158,7 @@ class RealParser {
                         this.lastFunction.line = methodLine2
                         this.lastFunction.column = methodColumn2
                         // Skip generic type parameters
-                        parseGenericParametersInto(
-                            this.lastFunction.decorators)
+                        parseCurrentFunctionGenericParameters()
                         applyDecoratorsToFunction()
                         parseParameterListField()
                         var resolvedReturnTypeName2 = this.pendingFunctionReturnTypeName
@@ -4131,7 +4168,7 @@ class RealParser {
                             resolvedReturnTypeName2 = this.lastParsedTypeName
                             resolvedReturnTypeNullable2 = this.lastParsedTypeNullable
                         }
-                        parseWhereConstraintsInto(this.lastFunction.decorators)
+                        parseCurrentFunctionWhereConstraints()
                         if matchTokenStr(SeenTokenType.LeftBrace) {
                             parseBlockIntoField()
                             adoptFunctionBody(this.lastFunction, this.lastParsedBlock)
@@ -4336,8 +4373,7 @@ class RealParser {
                             this.lastFunction.line = methodNameTokInto.getLine()
                             this.lastFunction.column = methodNameTokInto.getColumn()
                             // Skip generic type parameters: fun name<T: Ord>(...)
-                            parseGenericParametersInto(
-                                this.lastFunction.decorators)
+                            parseCurrentFunctionGenericParameters()
                             applyDecoratorsToFunction()
                             parseParameterListField()
                             var resolvedReturnTypeNameInto = this.pendingFunctionReturnTypeName
@@ -4417,8 +4453,7 @@ class RealParser {
                         this.lastFunction.line = methodLine
                         this.lastFunction.column = methodColumn
                         // Skip generic type parameters: fun name<T: Ord>(...)
-                        parseGenericParametersInto(
-                            this.lastFunction.decorators)
+                        parseCurrentFunctionGenericParameters()
                         applyDecoratorsToFunction()
                         parseParameterListField()
                         var resolvedReturnTypeNameInto2 = this.pendingFunctionReturnTypeName
@@ -4949,7 +4984,7 @@ class RealParser {
     `=> expr`, or none (declaration).
     ///
     fun parseFunctionBodyIntoLastFunction() r: Void {
-        parseWhereConstraintsInto(this.lastFunction.decorators)
+        parseCurrentFunctionWhereConstraints()
         if checkToken(SeenTokenType.Equal) {
             parseExpressionBodyIntoLastFunction()
             return
@@ -4967,7 +5002,7 @@ class RealParser {
     body and mark the function as having a body.
     ///
     fun skipAnyFunctionBodyAndMarkDeclaration() r: Bool {
-        parseWhereConstraintsInto(this.lastFunction.decorators)
+        parseCurrentFunctionWhereConstraints()
         if checkToken(SeenTokenType.Equal) {
             advance()
             if checkToken(SeenTokenType.GreaterThan) {
@@ -5011,7 +5046,7 @@ class RealParser {
         this.lastFunction.line = methodLine
         this.lastFunction.column = methodColumn
 
-        parseGenericParametersInto(this.lastFunction.decorators)
+        parseCurrentFunctionGenericParameters()
         applyDecoratorsToFunction()
         parseParameterListField()
 

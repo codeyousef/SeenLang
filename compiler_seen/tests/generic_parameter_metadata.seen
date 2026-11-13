@@ -2,15 +2,33 @@ import lexer.lexer.{newSeenLexerCompat}
 import parser.real_parser.{newRealParserCompat}
 import parser.real_parser.{genericParameterCount, genericParameterNameAt}
 import parser.real_parser.{genericParameterModifierAt}
+import parser.real_parser.{AnnotationNode, appendOwnedParserAnnotations}
 
 fun genericMetadataExpect(condition: Bool, message: String) r: Void {
     if not condition { abort(message) }
 }
 
+fun metadataTransferOrder() r: Void {
+    let destination = Array<AnnotationNode>()
+    destination.push(AnnotationNode.new("existing"))
+    let incoming = Array<AnnotationNode>()
+    incoming.push(AnnotationNode.new("first"))
+    incoming.push(AnnotationNode.new("second"))
+    incoming.push(AnnotationNode.new("third"))
+    appendOwnedParserAnnotations(destination, incoming)
+    appendOwnedParserAnnotations(destination, Array<AnnotationNode>())
+    genericMetadataExpect(destination.length() == 4 and
+        destination[0].name == "existing" and destination[1].name == "first" and
+        destination[2].name == "second" and destination[3].name == "third",
+        "annotation transfer preserves destination prefix and source order")
+}
+
 fun main() r: Int {
+    metadataTransferOrder()
     let source =
         "class Box<T, const N: Int> { var value: T " +
-        "fun map<U>(next: U) r: U { return next } } " +
+        "fun map<U, V: Copy>(next: U, other: V) r: U where V: Copy { return next } " +
+        "static fun build<A, B>(first: A, second: B) r: A where B: Copy { return first } } " +
         "class SharedBox<T: Send + Share> { let value: T } " +
         "fun collect<...Items>(value: Int) r: Int { return value }"
     let lexer = newSeenLexerCompat(source, 1, "en")
@@ -32,10 +50,19 @@ fun main() r: Int {
         klass.fields[0].isMutable,
         "full parser retains mutable class fields")
 
-    genericMetadataExpect(klass.methods.length() == 1,
+    genericMetadataExpect(klass.methods.length() == 2,
         "generic method parses")
     genericMetadataExpect(genericParameterNameAt(
         klass.methods[0].decorators, 0) == "U", "method generic metadata")
+    genericMetadataExpect(genericParameterNameAt(klass.methods[0].decorators, 1) == "V" and
+        genericParameterModifierAt(klass.methods[0].decorators, 1) == "bound:Copy" and
+        klass.methods[0].hasDecorator("where_constraint"),
+        "instance method parameters retain source order before where metadata")
+    genericMetadataExpect(klass.methods[1].isStatic and
+        genericParameterNameAt(klass.methods[1].decorators, 0) == "A" and
+        genericParameterNameAt(klass.methods[1].decorators, 1) == "B" and
+        klass.methods[1].hasDecorator("where_constraint"),
+        "static method generic and where metadata remain attached")
 
     let shared = program.items[1].classNode
     genericMetadataExpect(genericParameterCount(shared.decorators) == 1 and
@@ -66,6 +93,13 @@ fun main() r: Int {
         genericParameterNameAt(declarationBox.methods[0].decorators, 0) ==
             "U" and declarationBox.fields[0].isMutable,
         "declaration-only parser retains const, method, and field metadata")
+    genericMetadataExpect(declarationBox.methods.length() == 2 and
+        genericParameterNameAt(declarationBox.methods[0].decorators, 1) == "V" and
+        declarationBox.methods[0].hasDecorator("where_constraint") and
+        declarationBox.methods[1].isStatic and
+        genericParameterNameAt(declarationBox.methods[1].decorators, 1) == "B" and
+        declarationBox.methods[1].hasDecorator("where_constraint"),
+        "declaration-only instance/static metadata transfers retain order")
     let declarationShared = declarations.items[1].classNode
     genericMetadataExpect(genericParameterModifierAt(
         declarationShared.decorators, 0) == "bound:Send+Share" and
