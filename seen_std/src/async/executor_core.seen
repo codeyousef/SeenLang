@@ -34,6 +34,12 @@ extern "C" fun seen_executor_core_release_bound(bound: *UInt64, wrapper: Int,
     payload: Int) r: Int32
 extern "C" fun seen_executor_core_set_mutex(token: UInt64, wrapper: Int,
     payload: Int, mutex: UInt64) r: Int32
+extern "C" fun seen_executor_core_set_condition(token: UInt64, wrapper: Int,
+    payload: Int, condition: UInt64) r: Int32
+extern "C" fun seen_executor_core_guard_notify(root: ExecutorCoreGuard,
+    token: UInt64, payload: Int) r: Int32
+extern "C" fun seen_executor_core_guard_wait(root: ExecutorCoreGuard,
+    token: UInt64, payload: Int, deadline: Int64) r: Int32
 extern "C" fun seen_executor_core_guard_acquire(token: UInt64, wrapper: Int,
     payload: Int, guard: Int, deadline: Int64, bound: *UInt64) r: Int32
 extern "C" fun seen_executor_core_guard_view(root: ExecutorCoreGuard,
@@ -88,8 +94,11 @@ class ExecutorCoreLease {
     @unsafe
     fun prepareMutex() r: Int32 {
         let core = this.view()
-        return seen_executor_core_set_mutex(this.token, this as Int,
+        let status = seen_executor_core_set_mutex(this.token, this as Int,
             this.payloadAddress, core.mutex)
+        if status != (0 as Int32) { return status }
+        return seen_executor_core_set_condition(this.token, this as Int,
+            this.payloadAddress, core.changed)
     }
 
     fun lockState(deadline: Int64) r: Result<ExecutorCoreGuard, AsyncError> { unsafe {
@@ -131,6 +140,18 @@ class ExecutorCoreGuard {
     fun view() r: ExecutorCore {
         return seen_executor_core_guard_view(this, this.token, this.payloadAddress)
     }
+
+    fun notify() r: Void { unsafe {
+        if seen_executor_core_guard_notify(this, this.token,
+            this.payloadAddress) != (0 as Int32) {
+            abort("executor guard notification failed")
+        }
+    } }
+
+    fun wait(deadline: Int64) r: Int32 { unsafe {
+        return seen_executor_core_guard_wait(this, this.token,
+            this.payloadAddress, deadline)
+    } }
 
     fun drop() r: Void { unsafe {
         if seen_executor_core_guard_release(&this.token, this as Int,

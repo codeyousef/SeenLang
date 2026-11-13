@@ -46,6 +46,12 @@ int32_t seen_executor_core_release_bound(uint64_t *bound, int64_t wrapper,
  * unsafe construction primitive; it must be the actual payload's mutex. */
 int32_t seen_executor_core_set_mutex(uint64_t bound, int64_t wrapper,
     int64_t payload, uint64_t mutex);
+int32_t seen_executor_core_set_condition(uint64_t bound, int64_t wrapper,
+    int64_t payload, uint64_t condition);
+int32_t seen_executor_core_guard_notify(int64_t guard, uint64_t bound,
+    int64_t payload);
+int32_t seen_executor_core_guard_wait(int64_t guard, uint64_t bound,
+    int64_t payload, int64_t deadline);
 int32_t seen_executor_core_guard_acquire(uint64_t bound, int64_t wrapper,
     int64_t payload, int64_t guard, int64_t deadline, uint64_t *out_bound);
 int64_t seen_executor_core_guard_view(int64_t guard, uint64_t bound,

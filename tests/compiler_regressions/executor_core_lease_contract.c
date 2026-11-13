@@ -226,6 +226,10 @@ int main(int argc, char **argv) {
         (int64_t)(uintptr_t)&wrappers[0], address + 8) == SEEN_SYNC_INVALID);
     uint64_t mutex = 0;
     assert(seen_sync_mutex_create(&mutex) == SEEN_SYNC_OK);
+    uint64_t condition = 0;
+    assert(seen_sync_condition_create(&condition) == SEEN_SYNC_OK);
+    assert(seen_executor_core_set_condition(bound[0],
+        (int64_t)(uintptr_t)&wrappers[0], address, condition) == SEEN_SYNC_OK);
     assert(seen_executor_core_set_mutex(bound[0],
         (int64_t)(uintptr_t)&wrappers[0], address, mutex) == SEEN_SYNC_OK);
     uint64_t guard = 0;
@@ -235,6 +239,12 @@ int main(int argc, char **argv) {
         (int64_t)(uintptr_t)&guard_wrapper, INT64_MAX, &guard) == SEEN_SYNC_OK);
     assert(seen_executor_core_guard_view((int64_t)(uintptr_t)&guard_wrapper,
         guard, address) == address);
+    assert(seen_executor_core_guard_notify((int64_t)(uintptr_t)&guard_wrapper,
+        guard, address) == SEEN_SYNC_OK);
+    assert(seen_executor_core_guard_wait((int64_t)(uintptr_t)&guard_wrapper,
+        guard, address, 0) == SEEN_SYNC_TIMEOUT);
+    assert(seen_executor_core_guard_view((int64_t)(uintptr_t)&guard_wrapper,
+        guard, address) == address); /* wait reacquired the actual mutex */
     assert(seen_executor_core_release_bound(&guard,
         (int64_t)(uintptr_t)&guard_wrapper, address) == SEEN_SYNC_BUSY);
     assert(guard); /* ordinary release cannot discard a held mutex */
@@ -245,6 +255,7 @@ int main(int argc, char **argv) {
     assert(pthread_join(contender, NULL) == 0);
     assert(seen_executor_core_guard_release(&guard,
         (int64_t)(uintptr_t)&guard_wrapper, address) == SEEN_SYNC_OK && !guard);
+    assert(seen_sync_condition_destroy(&condition) == SEEN_SYNC_OK && !condition);
     assert(seen_sync_mutex_destroy(&mutex) == SEEN_SYNC_OK && !mutex);
     assert(seen_executor_live_core_leases() == 1);
     int churn_wrappers[4096];

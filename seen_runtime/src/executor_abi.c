@@ -146,6 +146,7 @@ typedef struct SeenExecutorCoreSlot {
     int64_t payload;
     SeenExecutorCoreCleanup cleanup;
     uint64_t mutex;
+    uint64_t condition;
     _Atomic uint64_t strong;
     uint32_t generation;
     int occupied;
@@ -192,6 +193,7 @@ int32_t seen_executor_core_register(int64_t payload, int64_t cleanup,
     slot->payload = payload;
     slot->cleanup = (SeenExecutorCoreCleanup)(uintptr_t)cleanup;
     slot->mutex = 0;
+    slot->condition = 0;
     atomic_store_explicit(&slot->strong, 1, memory_order_relaxed);
     slot->occupied = 1;
     *out_lease = seen_executor_thread_handle(index, slot->generation);
@@ -509,6 +511,52 @@ int32_t seen_executor_core_set_mutex(uint64_t bound, int64_t wrapper,
     return status;
 }
 
+int32_t seen_executor_core_set_condition(uint64_t bound, int64_t wrapper,
+    int64_t payload, uint64_t condition) {
+    if (!condition) return SEEN_SYNC_INVALID;
+    if (pthread_mutex_lock(&seen_executor_core_registry) != 0)
+        return SEEN_SYNC_UNAVAILABLE;
+    SeenExecutorCoreLeaseSlot *lease =
+        seen_executor_core_bound_slot(bound, wrapper, payload);
+    int32_t status = SEEN_SYNC_INVALID;
+    if (lease) {
+        SeenExecutorCoreSlot *core = seen_executor_core_slot(lease->core);
+        if (!core->condition) { core->condition = condition; status = SEEN_SYNC_OK; }
+        else if (core->condition == condition) { status = SEEN_SYNC_OK; }
+    }
+    pthread_mutex_unlock(&seen_executor_core_registry);
+    return status;
+}
+
+static int32_t seen_executor_core_guard_sync(int64_t guard, uint64_t bound,
+    int64_t payload, int waiting, int64_t deadline) {
+    if (pthread_mutex_lock(&seen_executor_core_registry) != 0)
+        return SEEN_SYNC_UNAVAILABLE;
+    SeenExecutorCoreLeaseSlot *lease =
+        seen_executor_core_bound_slot(bound, guard, payload);
+    if (!lease || !lease->guard_held ||
+        !pthread_equal(lease->guard_thread, pthread_self())) {
+        pthread_mutex_unlock(&seen_executor_core_registry);
+        return SEEN_SYNC_INVALID;
+    }
+    SeenExecutorCoreSlot *core = seen_executor_core_slot(lease->core);
+    uint64_t condition = core->condition, mutex = core->mutex;
+    pthread_mutex_unlock(&seen_executor_core_registry);
+    if (!condition) return SEEN_SYNC_INVALID;
+    /* A Source Core ref must end before this wait. It returns with the
+     * mutex reacquired; only then may the guard yield a new exclusive ref. */
+    return waiting ? seen_sync_condition_wait_until(condition, mutex, deadline)
+                   : seen_sync_condition_notify_all(condition);
+}
+int32_t seen_executor_core_guard_notify(int64_t guard, uint64_t bound,
+    int64_t payload) {
+    return seen_executor_core_guard_sync(guard, bound, payload, 0, 0);
+}
+int32_t seen_executor_core_guard_wait(int64_t guard, uint64_t bound,
+    int64_t payload, int64_t deadline) {
+    return seen_executor_core_guard_sync(guard, bound, payload, 1, deadline);
+}
+
 int32_t seen_executor_core_guard_acquire(uint64_t bound, int64_t wrapper,
     int64_t payload, int64_t guard, int64_t deadline, uint64_t *out_bound) {
     int32_t status = seen_executor_core_clone_bound(bound, wrapper, payload,
@@ -784,6 +832,20 @@ int32_t seen_executor_core_release_bound(uint64_t *bound, int64_t wrapper,
 int32_t seen_executor_core_set_mutex(uint64_t bound, int64_t wrapper,
     int64_t payload, uint64_t mutex) {
     (void)bound; (void)wrapper; (void)payload; (void)mutex;
+    return SEEN_SYNC_UNSUPPORTED;
+}
+int32_t seen_executor_core_set_condition(uint64_t bound, int64_t wrapper,
+    int64_t payload, uint64_t condition) {
+    (void)bound; (void)wrapper; (void)payload; (void)condition;
+    return SEEN_SYNC_UNSUPPORTED;
+}
+int32_t seen_executor_core_guard_notify(int64_t guard, uint64_t bound,
+    int64_t payload) {
+    (void)guard; (void)bound; (void)payload; return SEEN_SYNC_UNSUPPORTED;
+}
+int32_t seen_executor_core_guard_wait(int64_t guard, uint64_t bound,
+    int64_t payload, int64_t deadline) {
+    (void)guard; (void)bound; (void)payload; (void)deadline;
     return SEEN_SYNC_UNSUPPORTED;
 }
 int32_t seen_executor_core_guard_acquire(uint64_t bound, int64_t wrapper,
