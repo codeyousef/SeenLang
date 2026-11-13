@@ -6,6 +6,34 @@ fun expect(condition: Bool, message: String) -> Void {
     }
 }
 
+class VecPayload {
+    var values: Array<Int>
+}
+
+fun makePayload(value: Int) r: VecPayload {
+    let values = Array<Int>()
+    values.push(value)
+    return VecPayload{values: values}
+}
+
+fun testOwnedRelocation() r: Void {
+    let values = Vec<VecPayload>.withCapacity(2)
+    values.push(makePayload(10))
+    values.push(makePayload(30))
+    values.insert(1, makePayload(20))
+    values.reserve(64)
+    expect(values.get(0).values[0] == 10, "growth retains first owned element")
+    expect(values.get(1).values[0] == 20, "insert retains owned element order")
+    expect(values.get(2).values[0] == 30, "insert retains last owned element")
+    let middle = values.remove(1)
+    let last = values.pop()
+    values.clear()
+    values.push(makePayload(99))
+    expect(middle.values[0] == 20, "removed owner survives clear and slot reuse")
+    expect(last.values[0] == 30, "popped owner survives clear and slot reuse")
+    expect(values.get(0).values[0] == 99, "owned Vec remains reusable")
+}
+
 fun main() -> Int {
     let vec = Vec<Int>.new()
     expect(vec.isEmpty(), "new vec should be empty")
@@ -60,5 +88,6 @@ fun main() -> Int {
     expect(vec.get(0) == 0 and vec.get(vec.len() - 1) == 27, "remaining elements should stay intact")
     expect(vec.tryToArray().isOkay(), "tryToArray should return Ok")
 
+    testOwnedRelocation()
     return 0
 }

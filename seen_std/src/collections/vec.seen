@@ -29,16 +29,16 @@ class Vec<T> {
     }
 
     static fun withCapacity(capacity: Int) r: Vec<T> {
-        return Vec<T>.tryWithCapacity(capacity).expect(
-            "Vec.withCapacity allocation failed")
+        let created = Vec<T>.tryWithCapacity(capacity)
+        if created.isErr() {
+            panic("Vec.withCapacity allocation failed")
+        }
+        return created.intoOk()
     }
 
     static fun tryWithCapacity(capacity: Int) r: Result<Vec<T>, AllocError> {
         var vec = Vec.new()
-        let reserved = vec.tryReserve(capacity)
-        if reserved.isErr() {
-            return Err<Vec<T>, AllocError>(reserved.unwrapErr())
-        }
+        vec.tryReserve(capacity)?
         return Ok<Vec<T>, AllocError>(vec)
     }
 
@@ -86,7 +86,25 @@ class Vec<T> {
             abort("Vec.pop() called on empty Vec")
         }
         this.length = this.length - 1
-        return this.data[this.length]
+        return this.data.pop()
+    }
+
+    fun remove(index: Int) r: T {
+        if index < 0 or index >= this.length {
+            abort("Vec index out of bounds")
+        }
+        let removed = this.data.remove(index)
+        this.length = this.length - 1
+        return removed
+    }
+
+    fun insert(index: Int, value: T) r: Void {
+        if index < 0 or index > this.length {
+            abort("Vec insert index out of bounds")
+        }
+        this.reserve(this.length + 1)
+        this.data.insert(index, value)
+        this.length = this.length + 1
     }
 
     fun get(index: Int) r: T {
@@ -104,6 +122,7 @@ class Vec<T> {
     }
 
     fun clear() r: Void {
+        this.data.clear()
         this.length = 0
     }
 
@@ -129,13 +148,11 @@ class Vec<T> {
         if budget.isErr() {
             return budget
         }
-        let newData = Array<T>(target)
-        var index = 0
-        while index < this.length {
-            newData.push(this.data[index])
-            index = index + 1
+        // Array reservation relocates its owned elements without copying them
+        // into a second owning container. A rejected reservation leaves it valid.
+        if not this.data.tryReserve(target) {
+            return Err<Unit, AllocError>(AllocError.outOfMemory(target * 16))
         }
-        this.data = newData
         this.capacity = target
         return Ok<Unit, AllocError>(Unit{})
     }
