@@ -1,6 +1,9 @@
 import str.string.{StringBuilder}
 import typechecker.safety_mode.{setDropModeEnabled}
-import codegen.ir_drop_glue.{dropResetValueLayouts}
+import codegen.ir_drop_glue.{dropResetValueLayouts, dropBindValueLayouts,
+    dropBindActiveValueLayouts, dropValueRegisterHandleTemp,
+    emitDropStringFunctionSlots, dropResetFunctionState}
+import codegen.ir_generic_aggregate.{genericAggregateRegistryImpl}
 import codegen.ir_assignment_coerce.{prepareOwnedValueStoreCoreImpl,
     prepareValueReferenceCoreImpl}
 import codegen.ir_call_args.{appendPreparedCallArgImpl}
@@ -58,6 +61,39 @@ fun main() r: Int {
         "Result payload must use independently owned checked storage")
     requireCallBoxing(result.toString().contains("store %SeenString %text, ptr"),
         "Result boxing truncated its typed payload")
+    // Activate only this synthetic RC class in the code-emitter unit. The
+    // production pipeline still leaves every Value layout inactive.
+    let canonical = "call_boxing_test::Child"
+    requireCallBoxing(genericAggregateRegistryImpl().registerDeclaration(
+        "call_boxing_test", "Child", "Class", canonical, "unit.seen", 1, 1),
+        "test class declaration must be unique")
+    genericAggregateRegistryImpl().registerLifecycleField(canonical,
+        "call_boxing_test", "text", "String", "unit.seen", 1, 1)
+    let immutableFields = Array<String>()
+    immutableFields.push("text")
+    genericAggregateRegistryImpl().registerDecorator(canonical,
+        "immutable_field", immutableFields)
+    dropBindValueLayouts("", canonical)
+    dropBindActiveValueLayouts("", canonical)
+    let tracked = StringBuilder.new()
+    emitDropStringFunctionSlots(tracked, registers)
+    requireCallBoxing(dropValueRegisterHandleTemp(tracked, "%fresh", canonical),
+        "fresh RC argument must enter the temporary reference ledger")
+    let owned = StringBuilder.new()
+    requireCallBoxing(prepareOwnedValueStoreCoreImpl(owned, canonical,
+        "%fresh", false) == "%fresh", "owning argument changed the class handle")
+    requireCallBoxing(not owned.toString().contains("@seen_value_retain"),
+        "owning fresh argument must claim its existing count")
+    let borrowed = StringBuilder.new()
+    prepareValueReferenceCoreImpl(borrowed, canonical, "%borrowed", false, false)
+    requireCallBoxing(borrowed.toString() == "",
+        "borrowed argument acquired or released a class count")
+    let copied = StringBuilder.new()
+    prepareOwnedValueStoreCoreImpl(copied, canonical, "%borrowed", false)
+    requireCallBoxing(copied.toString().contains("@seen_value_retain(ptr"),
+        "owning borrowed Value argument must acquire its independent count")
+    dropResetValueLayouts()
+    dropResetFunctionState()
     println("PASS: Value call materialization and Option/Result box ABI")
     return 0
 }
