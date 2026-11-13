@@ -5711,7 +5711,17 @@ fun bcInitializerKind(bc: BorrowCheck, expression: ParserExpressionNode)
             if bcTypeCopy(bc, bcTypeOf(bc, expression)) == 1 { return 1 }
             return 2
         }
-        if place == "" { return 1 }
+        if place == "" {
+            // A computed accessor has no local place token. Its field or
+            // element still borrows from the accessor's result; otherwise
+            // binding items()[0] silently discards its global/receiver loan.
+            if shape == 3 and expression.operands.length() > 0 and
+                bcTypeCopy(bc, bcTypeOf(bc, expression)) != 1 and
+                bcInitializerKind(bc, expression.operands[0]) == 2 {
+                return 2
+            }
+            return 1
+        }
         if bcPlaceExempt(bc, place) { return 1 }
         let binding = bcPlaceBinding(bc, place)
         // Rebinding a view (a bare borrow binding of a value type) keeps it
@@ -5942,8 +5952,10 @@ fun bcBindInner(bc: BorrowCheck, statement: StatementNode,
         }
     }
     if not isRef and shapeKind == 2 and name != "" and name != "_" and
-        bcModePolymorphicCall(bc, bcInnerCall(initializer)) {
-        // E5: the result of an accessor bound and then changed through.
+        bcModePolymorphicCall(bc, bcInnerCall(initializer)) and
+        not bcGlobalModePolymorphicCall(bc, bcInnerCall(initializer)) {
+        // E5 receiver accessors may infer an exclusive binding. TLS getter
+        // reborrows are contextual at direct uses; a stored let stays shared.
         var resultWrites = false
         if statement.kind == "IfLet" {
             resultWrites = bcBlockWritesThrough(bc, name, typeName,
