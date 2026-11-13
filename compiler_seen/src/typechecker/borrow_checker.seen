@@ -4154,8 +4154,18 @@ fun bcCheckCopyRefPlace(bc: BorrowCheck, argument: ParserExpressionNode,
         }
     }
     if expected != "" and expected != "Any" {
-        let actualIdentity = semanticClosedTypeIdentity(bc.registry, bc.moduleName, actual)
-        let expectedIdentity = semanticClosedTypeIdentity(bc.registry, bc.moduleName, expected)
+        var actualIdentity = semanticClosedTypeIdentity(bc.registry, bc.moduleName, actual)
+        var expectedIdentity = semanticClosedTypeIdentity(bc.registry, bc.moduleName, expected)
+        if actualIdentity == "" {
+            let actualRef = parseTypeRef(actual, 0, 0, "")
+            actualRef.ownership = ""
+            if actualRef.valid and actualRef.kind != "named" { actualIdentity = actualRef.canonicalIdentity() }
+        }
+        if expectedIdentity == "" {
+            let expectedRef = parseTypeRef(expected, 0, 0, "")
+            expectedRef.ownership = ""
+            if expectedRef.valid and expectedRef.kind != "named" { expectedIdentity = expectedRef.canonicalIdentity() }
+        }
         if actualIdentity != "" and expectedIdentity != "" and actualIdentity != expectedIdentity {
             bcReport(bc, "E_BORROW_REF_TYPE", "Copy `ref` requires the exact value-slot type of " + description,
                 bc.currentLine, bc.currentColumn)

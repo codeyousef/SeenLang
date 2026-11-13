@@ -256,8 +256,22 @@ fun moduleCopyParameterUsesInoutSlotImpl(word: String, spelling: String) r: Bool
     reference.ownership = ""
     let identity = semanticClosedTypeIdentity(g_moduleFunctionBindingRegistry,
         g_moduleFunctionOwner, reference.canonicalIdentity())
-    if identity == "" { return false }
-    return ownershipTypeIsCopy(g_moduleFunctionBindingRegistry, g_moduleFunctionOwner, identity) == 1
+    if identity != "" {
+        return ownershipTypeIsCopy(g_moduleFunctionBindingRegistry, g_moduleFunctionOwner, identity) == 1
+    }
+    if reference.kind != "named" {
+        // Structural Copy forms (e.g. pointers and function values) have
+        // no nominal declaration identity. Ask the same registry lifecycle
+        // authority in this module's declaration context instead.
+        var index = 0
+        while index < g_moduleFunctionBindingRegistry.canonicalNames.length() {
+            if g_moduleFunctionBindingRegistry.modules[index] == g_moduleFunctionOwner {
+                return g_moduleFunctionBindingRegistry.lifecycleTypePropertyState(index, reference, "Copy") == 1
+            }
+            index = index + 1
+        }
+    }
+    return false
 }
 
 fun installModuleFreeFunctionBindingsImpl(registry: SemanticDeclarationRegistry)
