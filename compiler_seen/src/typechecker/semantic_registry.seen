@@ -397,6 +397,8 @@ class SemanticDeclarationRegistry {
     var lifecycleFieldColumns: Array<Int>
     var lifecyclePropertyStates: Array<Int>
     var lifecycleInstantiationDepth: Int
+    var lifecycleDestructorPathOwners: Array<String>
+    var lifecycleDestructorPathLists: Array<String>
 
     static fun new() r: SemanticDeclarationRegistry {
         return SemanticDeclarationRegistry{
@@ -440,7 +442,9 @@ class SemanticDeclarationRegistry {
             lifecycleFieldLines: Array<Int>(),
             lifecycleFieldColumns: Array<Int>(),
             lifecyclePropertyStates: Array<Int>(),
-            lifecycleInstantiationDepth: 0
+            lifecycleInstantiationDepth: 0,
+            lifecycleDestructorPathOwners: Array<String>(),
+            lifecycleDestructorPathLists: Array<String>()
         }
     }
 
@@ -651,6 +655,35 @@ class SemanticDeclarationRegistry {
             i = i + 1
         }
         return false
+    }
+
+    // Computed from the actual destructor AST after validating its signature.
+    // These rows are separate from user decorators and contain only field-name
+    // paths, never borrowed parser nodes. Empty bodies still record an empty
+    // row, replacing any earlier collection of the same declaration.
+    fun setLifecycleDestructorFieldPaths(canonical: String, paths: String) r: Void {
+        if not this.isLifecycleDestructor(canonical) { return }
+        var i = 0
+        while i < this.lifecycleDestructorPathOwners.length() {
+            if this.lifecycleDestructorPathOwners[i] == canonical {
+                this.lifecycleDestructorPathLists[i] = paths
+                return
+            }
+            i = i + 1
+        }
+        this.lifecycleDestructorPathOwners.push(canonical)
+        this.lifecycleDestructorPathLists.push(paths)
+    }
+    fun lifecycleDestructorFieldPaths(canonical: String) r: String {
+        if not this.isLifecycleDestructor(canonical) { return "" }
+        var i = 0
+        while i < this.lifecycleDestructorPathOwners.length() {
+            if this.lifecycleDestructorPathOwners[i] == canonical {
+                return this.lifecycleDestructorPathLists[i]
+            }
+            i = i + 1
+        }
+        return ""
     }
 
     // Declared return type spelling of a callable declaration, or "".

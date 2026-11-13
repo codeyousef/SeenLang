@@ -878,10 +878,135 @@ fun registerSemanticFunctionInto(registry: SemanticDeclarationRegistry,
     if kind == "Method" and ownerPrefix != "" and function.name == "drop" and
         semanticValidDropFunction(function) {
         registry.registerLifecycleDestructor(canonical)
+        let destructorPaths = Array<String>()
+        let destructorLocals = Array<String>()
+        var destructorParameter = 0
+        while destructorParameter < function.params.length() {
+            if function.params[destructorParameter].name != "this" {
+                destructorLocals.push(function.params[destructorParameter].name)
+            }
+            destructorParameter = destructorParameter + 1
+        }
+        semanticCollectDestructorBlockPaths(function.body, destructorLocals,
+            destructorPaths, 0)
+        var encodedPaths: String = ""
+        var destructorPath = 0
+        while destructorPath < destructorPaths.length() {
+            encodedPaths = encodedPaths + destructorPaths[destructorPath] + "\n"
+            destructorPath = destructorPath + 1
+        }
+        registry.setLifecycleDestructorFieldPaths(canonical, encodedPaths)
     }
     var classOwner = ""
     if ownerPrefix != "" { classOwner = semanticCanonicalDeclaration(moduleName, ownerPrefix) }
     semanticRegisterFunctionWhereBoundsInto(registry, diagnostics, function, canonical, classOwner, file)
+}
+
+// This finite body walk supplies caller-owned destructor flags. It never
+// follows a heap type recursively and never retains an owning parser alias.
+// Field identities are resolved against closed layouts later by codegen.
+fun semanticDestructorReceiverPath(expression: ParserExpressionNode,
+    locals: Array<String>, depth: Int) r: String {
+    if depth > 128 { abort("error[E_VALUE_LAYOUT]: destructor field path nesting limit") }
+    if expression.kind == "Variable" or expression.kind == "VarExpr" {
+        let name = semanticSimpleVariableName(expression)
+        if name == "this" { return "@this" }
+        var i = locals.length() - 1
+        while i >= 0 {
+            if locals[i] == name { return "" }
+            i = i - 1
+        }
+        return name
+    }
+    if expression.kind != "MemberAccess" { return "" }
+    var prefix: String = ""
+    if expression.operands.length() > 0 {
+        prefix = semanticDestructorReceiverPath(expression.operands[0], locals, depth + 1)
+    } else {
+        prefix = semanticDestructorTextPath(expression.literalValue, locals)
+    }
+    if prefix == "" or expression.variableName == "" { return "" }
+    if prefix == "@this" { return expression.variableName }
+    return prefix + "/" + expression.variableName
+}
+fun semanticDestructorTextPath(text: String, locals: Array<String>) r: String {
+    let dot = text.indexOf(".", 0)
+    var root = text
+    if dot >= 0 { root = text.substring(0, dot) }
+    if root == "" { return "" }
+    var i = locals.length() - 1
+    while i >= 0 {
+        if locals[i] == root { return "" }
+        i = i - 1
+    }
+    if root == "this" {
+        if dot < 0 { return "@this" }
+        return text.substring(dot + 1, text.length()).replace(".", "/")
+    }
+    return text.replace(".", "/")
+}
+fun semanticCollectDestructorExpressionPaths(expression: ParserExpressionNode,
+    locals: Array<String>, paths: Array<String>, depth: Int) r: Void {
+    if depth > 128 { abort("error[E_VALUE_LAYOUT]: destructor expression nesting limit") }
+    if expression.kind == "Closure" or expression.kind == "Lambda" { return }
+    if expression.kind == "MethodCall" and expression.callee == "free" and
+        expression.arguments.length() == 0 {
+        var path: String = ""
+        if expression.operands.length() > 0 {
+            path = semanticDestructorReceiverPath(expression.operands[0], locals, 0)
+        } else {
+            path = semanticDestructorTextPath(expression.literalValue, locals)
+        }
+        if path != "" and path != "@this" {
+            var found = false
+            var i = 0
+            while i < paths.length() {
+                if paths[i] == path { found = true }
+                i = i + 1
+            }
+            if not found { paths.push(path) }
+        }
+    }
+    var operand = 0
+    while operand < expression.operands.length() {
+        semanticCollectDestructorExpressionPaths(expression.operands[operand], locals, paths, depth + 1)
+        operand = operand + 1
+    }
+    var argument = 0
+    while argument < expression.arguments.length() {
+        semanticCollectDestructorExpressionPaths(expression.arguments[argument], locals, paths, depth + 1)
+        argument = argument + 1
+    }
+}
+fun semanticCollectDestructorBlockPaths(block: BlockNode, locals: Array<String>,
+    paths: Array<String>, depth: Int) r: Void {
+    if depth > 128 { abort("error[E_VALUE_LAYOUT]: destructor block nesting limit") }
+    let scope = locals.length()
+    var i = 0
+    while i < block.statements.length() {
+        let statement = block.statements[i]
+        semanticCollectDestructorExpressionPaths(statement.initializer, locals, paths, 0)
+        semanticCollectDestructorExpressionPaths(statement.returnValue, locals, paths, 0)
+        semanticCollectDestructorExpressionPaths(statement.expression, locals, paths, 0)
+        semanticCollectDestructorExpressionPaths(statement.condition, locals, paths, 0)
+        semanticCollectDestructorExpressionPaths(statement.loopCondition, locals, paths, 0)
+        if statement.kind == "Let" or statement.kind == "Var" or
+            statement.kind == "UiState" or statement.kind == "UiComputed" {
+            locals.push(statement.variableName)
+        }
+        let nestedScope = locals.length()
+        if statement.kind == "ForIn" or statement.kind == "ParallelFor" {
+            locals.push(statement.variableName)
+        }
+        semanticCollectDestructorBlockPaths(statement.loopBody, locals, paths, depth + 1)
+        while locals.length() > nestedScope { locals.pop() }
+        semanticCollectDestructorBlockPaths(statement.thenBranch, locals, paths, depth + 1)
+        if statement.kind == "TryCatch" { locals.push(statement.variableName) }
+        semanticCollectDestructorBlockPaths(statement.elseBranch, locals, paths, depth + 1)
+        while locals.length() > nestedScope { locals.pop() }
+        i = i + 1
+    }
+    while locals.length() > scope { locals.pop() }
 }
 
 fun semanticGlobalEncodedType(encoded: String) r: String {

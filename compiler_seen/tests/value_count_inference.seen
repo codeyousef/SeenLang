@@ -69,6 +69,25 @@ fun main() r: Int {
         not localArgumentIsReadOnly(argumentEnv, registry.findCanonical("m::release"), 0) and
         not localArgumentIsReadOnly(argumentEnv, registry.findCanonical("m::mutateResource"), 0),
         "cached call signatures preserve borrow/ref/own for nullable payload ownership")
+    let pathFrontend = run_frontend("data struct Packet(text: String, tag: Int)\nclass Part { var pair: Packet }\nclass Tracked { var child: Part; var mark: Packet; fun drop() { this.child.pair.free(); if true { let child: Part = this.child; child.pair.free() }; this.mark.free() } }\nclass Empty { fun drop() {} }\n", "destructor-paths.seen", "en")
+    requireCountInference(pathFrontend.success, "destructor path source must parse")
+    let pathCollection = collectLexicalSemanticModule(pathFrontend.program, "imported", "destructor-paths.seen", registry)
+    requireCountInference(pathCollection.diagnostics.length() == 0,
+        "imported destructor metadata must collect without retaining its AST")
+    requireCountInference(registry.lifecycleDestructorFieldPaths("imported::Tracked.drop") == "child/pair\nmark\n",
+        "actual this paths must retain source order and exclude shadowed local owners")
+    requireCountInference(registry.lifecycleDestructorFieldPaths("imported::Empty.drop") == "" and
+        registry.lifecycleDestructorPathOwners.length() >= 2,
+        "an empty actual destructor must have an explicit empty metadata row")
+    registry.setLifecycleDestructorFieldPaths("m::drop", "forged\n")
+    requireCountInference(registry.lifecycleDestructorFieldPaths("m::drop") == "",
+        "a free function named drop cannot manufacture destructor path authority")
+    registry.setLifecycleDestructorFieldPaths("imported::Tracked.drop", "")
+    requireCountInference(registry.lifecycleDestructorFieldPaths("imported::Tracked.drop") == "",
+        "recollection must replace old paths including an empty body")
+    let recollected = collectLexicalSemanticModule(pathFrontend.program, "imported", "destructor-paths.seen", registry)
+    requireCountInference(registry.lifecycleDestructorFieldPaths("imported::Tracked.drop") == "child/pair\nmark\n",
+        "recollection must recompute actual body paths instead of appending stale rows")
     let edges = Array<String>()
     edges.push("S\tm::copyPass\t0\t0\t\t2\n" +
         "S\tm::ownSink\t0\t2\tfree\t2\n" +
