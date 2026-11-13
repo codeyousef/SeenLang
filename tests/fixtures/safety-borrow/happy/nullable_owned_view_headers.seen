@@ -1,0 +1,70 @@
+// EXPECT-OUTPUT: nullable-views=150
+import core.option.{Some}
+extern "C" fun seen_memory_used_bytes() r: Int64
+var nullableViewDrops: Int = 0
+class HeaderChild {
+    var number: Int
+    fun drop() r: Void { nullableViewDrops = nullableViewDrops + 1 }
+}
+class HeaderParent { var child: HeaderChild }
+data struct HeaderPacket(items: Array<Int>)
+class HeaderPacketParent { var packet: HeaderPacket }
+fun childHeader(parent: HeaderParent) r: HeaderChild? {
+    return Some(parent.child)
+}
+fun bareChildHeader(parent: HeaderParent) r: HeaderChild? {
+    return parent.child
+}
+fun headerUsedBytes() r: Int64 { unsafe { return seen_memory_used_bytes() } }
+fun headerViewRound() r: Void {
+    let parent = HeaderParent { child: HeaderChild { number: 17 } }
+    let first = childHeader(parent)
+    let second = first
+    let child = second.unwrap()
+    first.free()
+    second.free()
+    if child.number != 17 { abort("freeing headers destroyed their borrowed child") }
+    let bare = bareChildHeader(parent)
+    let inner = Some(parent.child)
+    let outer = Some(inner)
+    if outer.unwrap().unwrap().number != 17 { abort("nested header payload changed") }
+    outer.free()
+    inner.free()
+    bare.free()
+    let packetParent = HeaderPacketParent { packet: HeaderPacket { items: [3, 5] } }
+    let packetHeader = Some(packetParent.packet)
+    let packetCopy = packetHeader
+    let packet = packetCopy.unwrap()
+    packetHeader.free()
+    packetCopy.free()
+    if packet.items[1] != 5 { abort("freeing Data header released its borrowed members") }
+    let values = Map<Int,HeaderChild>()
+    values.put(1, HeaderChild { number: 41 })
+    let lookup = values.get(1)
+    let lookupCopy = lookup
+    let mapped = lookupCopy.unwrap()
+    lookup.free()
+    lookupCopy.free()
+    if mapped.number != 41 { abort("native lookup header owned the stored child") }
+    let texts = Map<Int,String>()
+    texts.put(1, "borrowed-text")
+    let textHeader = texts.get(1)
+    let textCopy = textHeader
+    let text = textCopy.unwrap()
+    textHeader.free()
+    textCopy.free()
+    texts.free()
+    if text != "borrowed-text" { abort("String copy lost its independent count") }
+    // A constructor supplied a fresh owner still owns and drops its payload.
+    let owned = Some(HeaderChild { number: 29 })
+    owned.free()
+}
+fun main() r: Int {
+    let baseline = headerUsedBytes()
+    var round = 0
+    while round < 50 { headerViewRound(); round = round + 1 }
+    if headerUsedBytes() != baseline { abort("nullable view header or Data storage leaked") }
+    if nullableViewDrops != 150 { abort("nullable payload ownership count changed") }
+    println("nullable-views=" + nullableViewDrops.toString())
+    return 0
+}

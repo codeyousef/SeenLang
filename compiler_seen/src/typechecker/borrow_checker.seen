@@ -6036,6 +6036,13 @@ fun bcCheckFunctionValue(bc: BorrowCheck, name: String) r: Void {
 
         return
     }
+    let declaration = bc.registry.lookupIndex(bc.moduleName, name)
+    if declaration >= 0 and functionResultHasBorrowedNullablePayload(
+        bc.registry.canonicalNames[declaration]) {
+        bcReport(bc, "E_BORROW_ESCAPES", "this function value type cannot preserve the nullable header's borrowed payload roots; call the function directly",
+            bc.currentLine, bc.currentColumn)
+        return
+    }
     let local = bcFindFunction(bc, name)
     if local >= 0 {
         let function = bc.functionNodes[local]
@@ -6084,10 +6091,47 @@ fun bcCheckFunctionValue(bc: BorrowCheck, name: String) r: Void {
     }
 }
 
+fun bcNullableHeaderShapeCompatible(bc: BorrowCheck,
+    expression: ParserExpressionNode, depth: Int) r: Bool {
+    if depth >= 256 { return false }
+    let kind = expression.kind
+    if kind == "IfExpression" or kind == "WhenExpression" {
+        var arm = 0
+        while arm < initializerArmCount(expression) {
+            let value = initializerArmAt(expression, arm)
+            if not initializerArmDiverges(value) and
+                not (value.kind == "Literal" and value.literalValue == "null") {
+                if not bcOwnsNullableViewHeader(bc, value) or
+                    not bcNullableHeaderShapeCompatible(bc, value, depth + 1) { return false }
+            }
+            arm = arm + 1
+        }
+    } else if kind == "Cast" or kind == "Elvis" or kind == "NullCoalesce" {
+        if not bcDeclaredNullableHasHeader(bc,
+            bcDeclaredExpressionIdentity(bc, expression, 0), false) { return false }
+        var operand = 0
+        while operand < expression.operands.length() {
+            if bcOwnsNullableViewHeader(bc, expression.operands[operand]) and
+                not bcNullableHeaderShapeCompatible(bc, expression.operands[operand], depth + 1) {
+                return false
+            }
+            operand = operand + 1
+        }
+    }
+    return true
+}
+
 fun bcEval(bc: BorrowCheck, expression: ParserExpressionNode, mode: Int)
     r: Void {
 
     let kind = expression.kind
+    if (kind == "IfExpression" or kind == "WhenExpression" or kind == "Cast" or
+        kind == "Elvis" or kind == "NullCoalesce") and
+        bcOwnsNullableViewHeader(bc, expression) and
+        not bcNullableHeaderShapeCompatible(bc, expression, 0) {
+        bcReport(bc, "E_BORROW_MIXED_INIT", "nullable header branches require one proved payload-view ownership representation",
+            bc.currentLine, bc.currentColumn)
+    }
     if kind == "None" or kind == "Literal" or kind == "Sentinel" or
         kind == "Pattern" or kind == "PatternField" {
 

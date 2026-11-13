@@ -1,3 +1,8 @@
+import codegen.ir_drop_glue.{dropCurrentResultHeaderView}
+import typechecker.ownership_rules.{ownershipNullableHeaderTypeFor}
+import codegen.ir_generic_aggregate.{genericAggregateOwnedOptionPayloadImpl}
+import codegen.ir_autofree_state.{dropSnapshotNullableHeaderState}
+import codegen.ir_assignment_coerce.{prepareBorrowedNullablePayloadCoreImpl, coerceBorrowedNullablePayloadCoreImpl}
 // ir_return_statement_driver.seen - recursive return statement lowering.
 
 import parser.real_parser.{StatementNode, ParserExpressionNode}
@@ -214,6 +219,55 @@ fun commitFrozenReturnValueState(output: StringBuilder, typeName: String,
     }
 }
 
+// A returned view receives an independent header before any defer runs.
+// Its payload remains rooted in the caller's receiver/arguments; the
+// reference checker freezes those roots across deferred mutation.
+fun emitNullablePayloadViewReturnState(ctx: CodegenLoweringContext,
+    output: StringBuilder, returnValue: ParserExpressionNode,
+    varNames: Array<String>, varRegs: Array<String>,
+    stringConstants: Array<String>, deferCount: Int,
+    deferExprs: Array<ParserExpressionNode>, errdeferTempAlloca: String) r: String {
+    let resultType = getCurrentFunctionReturnTypeWithGlobalStateImpl()
+    let payload = genericAggregateOwnedOptionPayloadImpl(resultType, g_moduleFunctionOwner)
+    if payload == "" or mapTypeState(resultType) != "i64" {
+        abort("error[E_NULLABLE_HEADER_LAYOUT]: returned view requires its actual nullable header ABI")
+    }
+    let descriptor = ownershipNullableHeaderTypeFor(payload)
+    let actualType = inferLoweredExpressionType(ctx, returnValue)
+    let source = lowerExpression(ctx, returnValue)
+    var header: String = ""
+    let absent = (returnValue.kind == "Literal" and returnValue.literalValue == "null") or
+        ((returnValue.kind == "VarExpr" or returnValue.kind == "Variable") and
+            returnValue.variableName == "null")
+    if absent {
+        header = dropSnapshotNullableHeaderState(output, descriptor, "0")
+    } else if genericAggregateOwnedOptionPayloadImpl(actualType, g_moduleFunctionOwner) != "" {
+        header = dropSnapshotNullableHeaderState(output, descriptor, source)
+    } else {
+        let value = prepareBorrowedNullablePayloadCoreImpl(output, actualType,
+            source, returnValue.kind == "StructLiteral")
+        header = coerceBorrowedNullablePayloadCoreImpl(output, actualType, value)
+    }
+    let parked = parkOrdinaryCallArgumentCoreImpl(output, descriptor, header)
+    emitPendingReturnDefersState(ctx, output, deferCount, deferExprs)
+    if isLoweringBlockTerminated(ctx) { return errdeferTempAlloca }
+    let emission = getCurrentFunctionEmissionStateImpl()
+    var profileStringIndex = -1
+    if emission.profiledFlag {
+        profileStringIndex = getStringConstantIndexImpl(stringConstants, emission.profiledName)
+    }
+    emitReturnRegionAndProfileCleanupImpl(output, getFeatureRegBoxImpl(),
+        currentFunctionRegionSizeBytesImpl(currentLoweringFunctionOptions(ctx)),
+        emission.profiledFlag, profileStringIndex)
+    commitOrdinaryCallArgumentCoreImpl(output, descriptor, parked)
+    emitOwnedCResourceCleanupState(output, varNames, varRegs, "")
+    emitLinkPinReleasesForReturn(output)
+    emitFinalReturnStatementValueImpl(output, getFeatureRegBoxImpl(),
+        false, "NullableHeader", resultType, "i64", "i64", parked, 0)
+    setBlockTerminatedWithGlobalStateImpl(true)
+    return errdeferTempAlloca
+}
+
 fun generateReturnExpressionState(ctx: CodegenLoweringContext,
     output: StringBuilder, returnValue: ParserExpressionNode,
     varNames: Array<String>, varRegs: Array<String>,
@@ -222,6 +276,10 @@ fun generateReturnExpressionState(ctx: CodegenLoweringContext,
     errdeferExprs: Array<ParserExpressionNode>,
     errdeferTempAlloca: String) r: String {
 
+    if dropCurrentResultHeaderView() and returnValue.kind != "None" {
+        return emitNullablePayloadViewReturnState(ctx, output, returnValue,
+            varNames, varRegs, stringConstants, deferCount, deferExprs, errdeferTempAlloca)
+    }
     dropCompleteConstructorReturnState(ctx, output, returnValue, varNames, varRegs)
     // One return lowering for every value: the whole return expression
     // (constructors and literals included) is evaluated first, then the

@@ -1,7 +1,9 @@
+import codegen.ir_drop_glue.{dropSetCurrentResultHeaderView, dropCurrentResultHeaderView}
+import codegen.ir_value_coercion.{emitBorrowedNullableHeaderSnapshotCoreImpl}
 import typechecker.ownership_rules.{initializerArmCount, initializerArmAt, initializerArmDiverges}
 import codegen.ir_drop_glue.{dropBeginScopedClassPlaceOverwrite, dropScopedClassOwnerType, dropBeginScopedClassOverwrite, dropScopedClassInlineType, dropBeginInlineOverwrite, dropFinishInlineOverwrite, dropClaimOwnedHandleTemp}
 import codegen.ir_drop_glue.{dropProjectionStorageDefinitionsFor, emitDropRegionalInlineTree, dropInlineUserCleanupType}
-import typechecker.ownership_rules.{ownershipNullableHeaderType, ownershipNativeNullableLookup, ownershipIsNullableConstructor, ownershipTypeIsCopy, functionResultHasBorrowedNullablePayload}
+import typechecker.ownership_rules.{ownershipNullableHeaderTypeFor, ownershipNullableHeaderPayload, ownershipNullableHeaderType, ownershipNativeNullableLookup, ownershipIsNullableConstructor, ownershipTypeIsCopy, functionResultHasBorrowedNullablePayload}
 // ir_autofree_state.seen - local automatic cleanup emission.
 //
 // Besides the @c_resource cleanup this module holds the state-aware half of
@@ -29,7 +31,7 @@ import codegen.ir_enum_lookup.{isEnumVariantImpl}
 import codegen.ir_field_registry.{resolveFieldIndexFromNamesImpl}
 import codegen.ir_stmt_decl.{inlinePlaceFlagSlotNameImpl, findInlinePlaceFlagSlotImpl, findInlineOwnedTempSlotImpl}
 import codegen.ir_variable_gen.{getExprVariableNameImpl}
-import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl, moduleOwnedGeneratedFunctionSymbolImpl, g_moduleFunctionOwner, moduleReceiverMethodIdentityImpl}
+import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl, moduleOwnedGeneratedFunctionSymbolImpl, g_moduleFunctionOwner, moduleReceiverMethodIdentityImpl, moduleClosedTypeIdentityImpl}
 import codegen.ir_generic_aggregate.{genericAggregateClassCountImpl, genericAggregateClassParameterTableImpl, genericAggregateTypedResultNameImpl, genericAggregateRegistryImpl, genericAggregateNativeCollectionBaseImpl, genericAggregateOwnedOptionPayloadImpl}
 import typechecker.ownership_rules.{builtinMethodYieldsOwner, builtinMethodStoresArguments}
 import codegen.ir_codegen_type_state.{isDataTypeState, isInlineDataStructState, inlineDataHasUserCleanupState, isImmutableValueClassState, isImmutableValueTypeState, mapTypeState, getDataTypeSizeState}
@@ -1284,7 +1286,8 @@ fun dropOwnsNullableViewHeaderStateImpl(ctx: CodegenLoweringContext,
     }
 
     let owner = dropOwnerEntryOfExprState(expr, varNames)
-    if owner >= 0 { return dropOwnerType(owner) == ownershipNullableHeaderType() }
+    if owner >= 0 { return dropOwnerType(owner) == ownershipNullableHeaderType() or
+        ownershipNullableHeaderPayload(dropOwnerType(owner)) != "" }
     if expr.kind == "MethodCall" {
         if expr.operands.length() > 0 {
             return dropNullableMethodViewForReceiverState(ctx, expr,
@@ -1311,6 +1314,71 @@ fun dropOwnsNullableViewHeaderStateImpl(ctx: CodegenLoweringContext,
     let argumentType = inferLoweredExpressionType(ctx, argument)
     if ownershipTypeIsCopy(registry, g_moduleFunctionOwner, argumentType) == 1 { return false }
     return dropInitializerShapeState(ctx, argument, varNames, varTypes) == 0
+}
+
+fun dropCallIsNullableConstructorState(expr: ParserExpressionNode,
+    varNames: Array<String>) r: Bool {
+    if expr.kind != "Call" or expr.arguments.length() != 1 { return false }
+    let base = dropCallBaseName(expr.callee)
+    if findActiveVariableIndexWithGlobalStateImpl(varNames, base) >= 0 { return false }
+    let registry = genericAggregateRegistryImpl()
+    let declaration = registry.lookupIndex(g_moduleFunctionOwner, base)
+    return declaration >= 0 and ownershipIsNullableConstructor(registry.canonicalNames[declaration])
+}
+
+fun dropNullableHeaderDescriptorState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode, varNames: Array<String>, varTypes: Array<String>) r: String {
+    let owner = dropOwnerEntryOfExprState(expr, varNames)
+    if owner >= 0 and ownershipNullableHeaderPayload(dropOwnerType(owner)) != "" {
+        return dropOwnerType(owner)
+    }
+    var payload: String = ""
+    if dropCallIsNullableConstructorState(expr, varNames) {
+        payload = inferLoweredExpressionType(ctx, expr.arguments[0])
+    } else {
+        payload = genericAggregateOwnedOptionPayloadImpl(
+            inferLoweredExpressionType(ctx, expr), g_moduleFunctionOwner)
+    }
+    if payload == "" or payload == "Unknown" or payload == "Any" {
+        abort("error[E_NULLABLE_HEADER_LAYOUT]: nullable view requires its actual payload layout")
+    }
+    let closed = moduleClosedTypeIdentityImpl(payload, g_moduleFunctionOwner)
+    if closed != "" { payload = closed }
+    return ownershipNullableHeaderTypeFor(payload)
+}
+
+fun dropSnapshotNullableHeaderState(output: StringBuilder,
+    descriptor: String, sourceReg: String) r: String {
+    let payload = ownershipNullableHeaderPayload(descriptor)
+    if payload == "" { abort("error[E_NULLABLE_HEADER_LAYOUT]: missing payload layout") }
+    return emitBorrowedNullableHeaderSnapshotCoreImpl(output, getFeatureRegBoxImpl(),
+        sourceReg, mapTypeState(payload), getDataTypeSizeState(payload), isDataTypeState(payload))
+}
+
+// Producers own a disposable header. A branch/cast may alias a source
+// header, so snapshot it rather than registering a second owner of one box.
+fun dropNullableHeaderProducedState(ctx: CodegenLoweringContext,
+    output: StringBuilder, expr: ParserExpressionNode, value: String,
+    varNames: Array<String>, varTypes: Array<String>) r: String {
+    if not dropGlueActive() or not value.startsWith("%") or
+        not dropOwnsNullableViewHeaderState(ctx, expr, varNames, varTypes) { return value }
+    if expr.kind == "VarExpr" or expr.kind == "Variable" { return value }
+    let descriptor = dropNullableHeaderDescriptorState(ctx, expr, varNames, varTypes)
+    var fresh = value
+    if expr.kind != "Call" and expr.kind != "MethodCall" {
+        fresh = dropSnapshotNullableHeaderState(output, descriptor, value)
+    }
+    dropEnsureGlueState(descriptor)
+    if not dropRegisterOwnedHandleTemp(output, fresh, descriptor) {
+        abort("error[E_NULLABLE_HEADER_TRACKING]: cannot track nullable view header")
+    }
+    return fresh
+}
+
+fun dropTakeNullableHeaderBindingState(output: StringBuilder,
+    descriptor: String, value: String) r: String {
+    if dropClaimOwnedHandleTemp(output, value, descriptor) { return value }
+    return dropSnapshotNullableHeaderState(output, descriptor, value)
 }
 
 fun dropInitializerShapeState(ctx: CodegenLoweringContext,
@@ -1429,9 +1497,17 @@ fun dropOwningInitializerShapeState(ctx: CodegenLoweringContext,
 fun dropNoteLetBindingState(ctx: CodegenLoweringContext,
     output: StringBuilder, stmt: StatementNode, varNames: Array<String>,
     varTypes: Array<String>, slotReg: String, varType: String,
-    llvmType: String) r: Void {
+    llvmType: String, nullableHeaderDescriptor: String) r: Void {
 
     if not dropGlueActive() { return }
+    if nullableHeaderDescriptor != "" {
+        if llvmType != "i64" { abort("error[E_NULLABLE_HEADER_LAYOUT]: view header binding requires its word ABI") }
+        let index = findActiveVariableIndexWithGlobalStateImpl(varNames, stmt.variableName)
+        if index < 0 { abort("error[E_NULLABLE_HEADER_TRACKING]: view header binding is missing") }
+        dropEnsureGlueState(nullableHeaderDescriptor)
+        dropRegisterOwner(stmt.variableName, slotReg, nullableHeaderDescriptor, index)
+        return
+    }
     if varType == "String" {
         // A String binding always owns one count: its initialiser was
         // claimed or retained when it was stored (dropStringTakeValueState).
@@ -1519,6 +1595,8 @@ fun dropRegisterOwnParamsState(output: StringBuilder,
     // cannot publish a second-class borrow beyond this invocation.
     dropSetCurrentResultBorrowed(not fn.isAsync and
         hasConventionMarkImpl("rb!" + implFuncName))
+    dropSetCurrentResultHeaderView(dropGlueActive() and not fn.isAsync and
+        hasConventionMarkImpl("rh!" + implFuncName))
     if not dropGlueActive() { return }
     // A canonical destructor body is entered by complete drop glue. Its
     // caller owns the header and ordinary field teardown; inline user bodies
@@ -2082,10 +2160,12 @@ fun dropSamePlace(a: ParserExpressionNode, b: ParserExpressionNode) r: Bool {
 // conventionForResult at declaration time): its result is never an owner.
 fun dropCalleeReturnsBorrowState(funcName: String) r: Bool {
     if funcName == "" { return false }
+    if hasConventionMarkImpl("rh!" + funcName) { return false }
     if hasConventionMarkImpl("rb!" + funcName) { return true }
     let resolved = resolveModuleFreeFunctionSymbolImpl(funcName)
     if resolved != "" and resolved != funcName {
-        return hasConventionMarkImpl("rb!" + resolved)
+        return not hasConventionMarkImpl("rh!" + resolved) and
+            hasConventionMarkImpl("rb!" + resolved)
     }
     return false
 }

@@ -1,9 +1,11 @@
+import codegen.ir_autofree_state.{dropCallIsNullableConstructorState, dropOwnsNullableViewHeaderState, dropMarkCallArgumentsPreparedState}
+import codegen.ir_assignment_coerce.{prepareBorrowedNullablePayloadCoreImpl, coerceBorrowedNullablePayloadCoreImpl}
 // ir_call_driver.seen - recursive function call orchestration.
 
 import codegen.source_coverage_state.{boundsSiteDebugAssertEnabled}
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
-import codegen.ir_drop_glue.{dropTempMark}
+import codegen.ir_drop_glue.{dropTempMark, dropGlueActive}
 import codegen.ir_autofree_state.{dropAfterCallState, dropPushCallPreparationState, dropPopCallPreparationState}
 import codegen.ir_call_builtin_plan.{planMetaBuiltinCallImpl}
 import codegen.ir_call_comptime_param.{applyComptimeParamSpecializationState}
@@ -232,6 +234,20 @@ fun generateCallState(ctx: CodegenLoweringContext,
         stringConstants, expr, funcName, varNames, varTypes, insideUnsafe)
     if metaBuiltinResult != "" {
         return CallDriverResult.new(metaBuiltinResult, boundsCheckLabelCount)
+    }
+
+    if dropGlueActive() and dropCallIsNullableConstructorState(expr, varNames) and
+        dropOwnsNullableViewHeaderState(ctx, expr, varNames, varTypes) {
+        // Some(projection) owns a new header but no resource count from
+        // its payload. The expression producer parks the header afterwards.
+        dropMarkCallArgumentsPreparedState()
+        let payload = expr.arguments[0]
+        let payloadType = inferLoweredExpressionType(ctx, payload)
+        let original = lowerExpression(ctx, payload)
+        let value = prepareBorrowedNullablePayloadCoreImpl(output,
+            payloadType, original, payload.kind == "StructLiteral")
+        return CallDriverResult.new(coerceBorrowedNullablePayloadCoreImpl(output,
+            payloadType, value), boundsCheckLabelCount)
     }
 
     let lowLevelBuiltinResult = tryGenerateLowLevelBuiltinCallState(ctx,

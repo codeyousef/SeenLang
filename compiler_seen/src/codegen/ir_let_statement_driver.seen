@@ -1,3 +1,4 @@
+import codegen.ir_autofree_state.{dropOwnsNullableViewHeaderState, dropNullableHeaderDescriptorState, dropTakeNullableHeaderBindingState}
 // ir_let_statement_driver.seen - let/var statement lowering.
 
 import parser.real_parser.{StatementNode}
@@ -16,7 +17,7 @@ import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl}
 import codegen.ir_value_coercion.{releaseTypedLiteralStorageImpl}
 import codegen.ir_assignment_coerce.{coerceOptionStoreValueCoreImpl}
 import codegen.ir_assignment_driver.{prepareOwnedValueStoreState}
-import codegen.ir_drop_glue.{dropValueAliasGroupTemp}
+import codegen.ir_drop_glue.{dropValueAliasGroupTemp, dropGlueActive}
 import codegen.ir_assignment_move_driver.{applyMoveAssignmentSemanticsState}
 import codegen.ir_variable_gen.{storeActiveVariableBindingImpl}
 import codegen.ir_call_args_driver.{emitRefBindingDisjointnessChecksState}
@@ -36,8 +37,8 @@ fun coerceLetInitializerValueForLlvmTargetState(output: StringBuilder,
 fun emitLetStatementInitializerState(ctx: CodegenLoweringContext,
     output: StringBuilder, stmt: StatementNode, reg: String,
     varType: String, llvmType: String, deadStoreSkipVars: String,
-    varNames: Array<String>, varRegs: Array<String>, varTypes: Array<String>)
-    r: Void {
+    varNames: Array<String>, varRegs: Array<String>, varTypes: Array<String>,
+    nullableHeaderDescriptor: String) r: Void {
 
     if stmt.initializer.kind == "None" {
         // FEL-3121: a local declared without an initializer starts as the
@@ -72,6 +73,13 @@ fun emitLetStatementInitializerState(ctx: CodegenLoweringContext,
         if stmt.declaredWithVar { valueReg = lowerOwningExpression(ctx, stmt.initializer) }
         else { valueReg = lowerExpression(ctx, stmt.initializer) }
         initializerType = inferLoweredExpressionType(ctx, stmt.initializer)
+    }
+    if nullableHeaderDescriptor != "" {
+        if llvmType != "i64" { abort("error[E_NULLABLE_HEADER_LAYOUT]: view header binding requires its word ABI") }
+        let header = dropTakeNullableHeaderBindingState(output, nullableHeaderDescriptor, valueReg)
+        emitDeclarationInitializerStoreImpl(output, "i64", header, reg)
+        setPendingArrayLiteralTypeWithGlobalStateImpl(savedPendingType)
+        return
     }
     let literalStorageReg = valueReg
     setPendingArrayLiteralTypeWithGlobalStateImpl(savedPendingType)
@@ -153,15 +161,31 @@ fun generateLetStatementState(ctx: CodegenLoweringContext,
     }
     let reg = resolveLetStatementAllocaImpl(output, getFeatureRegBoxImpl(),
         preAllocatedReg, preAllocatedLlvmType, llvmType)
-    setActiveVarCountWithGlobalStateImpl(storeActiveVariableBindingImpl(
-        varNames, varRegs, varTypes,
-        getBoundedActiveVarCountWithGlobalStateImpl(varNames),
-        stmt.variableName, reg, varType))
+    // Resolve the initializer while the old shadowed binding is visible.
+    // Only the completed independent header becomes the new owner.
+    var nullableHeaderDescriptor: String = ""
+    if dropGlueActive() and dropOwnsNullableViewHeaderState(ctx, stmt.initializer, varNames, varTypes) {
+        nullableHeaderDescriptor = dropNullableHeaderDescriptorState(ctx,
+            stmt.initializer, varNames, varTypes)
+    }
+    if nullableHeaderDescriptor == "" {
+        setActiveVarCountWithGlobalStateImpl(storeActiveVariableBindingImpl(
+            varNames, varRegs, varTypes,
+            getBoundedActiveVarCountWithGlobalStateImpl(varNames),
+            stmt.variableName, reg, varType))
+    }
     dropPrepareLetSlotState(output, stmt, reg, varType, llvmType)
     emitLetStatementInitializerState(ctx, output, stmt, reg, varType,
-        llvmType, deadStoreSkipVars, varNames, varRegs, varTypes)
-    applyMoveAssignmentSemanticsState(output, varNames, varRegs, varTypes,
-        stmt.initializer)
+        llvmType, deadStoreSkipVars, varNames, varRegs, varTypes, nullableHeaderDescriptor)
+    if nullableHeaderDescriptor != "" {
+        setActiveVarCountWithGlobalStateImpl(storeActiveVariableBindingImpl(
+            varNames, varRegs, varTypes,
+            getBoundedActiveVarCountWithGlobalStateImpl(varNames),
+            stmt.variableName, reg, varType))
+    } else {
+        applyMoveAssignmentSemanticsState(output, varNames, varRegs, varTypes,
+            stmt.initializer)
+    }
     dropNoteLetBindingState(ctx, output, stmt, varNames, varTypes, reg,
-        varType, llvmType)
+        varType, llvmType, nullableHeaderDescriptor)
 }

@@ -1272,7 +1272,12 @@ fun cwNoteReturn(w: ConventionWalk, value: ParserExpressionNode) r: Void {
         w.returnsProjection = 0
         return
     }
-    cwNoteReturnedPlace(w, bcPlace(w.bc, value), false,
+    let returnedPlace = bcPlace(w.bc, value)
+    let returnedBinding = bcPlaceBinding(w.bc, returnedPlace)
+    if returnedBinding >= 0 and
+        bcFlagSet(w.bc.bFlags[returnedBinding], bcFlagOwnedNullableHeader()) and
+        w.returnsProjection > 0 { w.returnsProjection = 3 }
+    cwNoteReturnedPlace(w, returnedPlace, false,
         cwAt(w, "returns " + bcDisplay(bcPlace(w.bc, value))))
 }
 
@@ -1477,17 +1482,33 @@ fun cwBind(w: ConventionWalk, statement: StatementNode,
             }
         }
     }
+    var headerView = cwNullableConstructorBorrows(w, initializer)
+    var headerPlace: String = ""
+    if headerView { headerPlace = cwNullablePayloadPlace(w, initializer.arguments[0]) }
+    if initializer.kind == "MethodCall" and
+        ownershipNativeNullableLookupIn(bc.registry, bc.moduleName,
+            bcDeclaredMethodReceiverIdentity(bc, initializer), initializer.callee) {
+        headerView = true
+        headerPlace = bcReceiverPlace(bc, initializer)
+    }
+    if headerPlace != "" {
+        let wholeBox = [0]
+        slot = cwPlaceSlot(w, headerPlace, wholeBox)
+        whole = 0
+    }
     if name == "" or name == "_" { return }
     // Resolve initializer roots before a same-name declaration shadows them.
     cwAsyncCaptureSources(w, bc.bNames.length(), initializer, "", 0)
+    var bindingFlags = bcFlagInitialised()
+    if headerView { bindingFlags = bindingFlags + bcFlagOwnedNullableHeader() }
     let binding = bcDeclare(bc, name, 2, statement.kind == "Var", typeName,
-        bc.liveness.declaredAt(bc.currentOrdinal), bcFlagInitialised(), "local")
+        bc.liveness.declaredAt(bc.currentOrdinal), bindingFlags, "local")
     let token = bc.bTokens[binding]
     if bcTypeCopy(bc, typeName) != 1 { cwHoldGlobalInputs(w, binding, initializer) }
     if (shape == 2 or shape == 3) and bcTypeCopy(bc, typeName) != 1 {
         cwNoteReceiverBinding(w, token, bcPlace(bc, initializer))
     }
-    if slot >= 0 and bcTypeCopy(bc, typeName) != 1 {
+    if slot >= 0 and (headerView or bcTypeCopy(bc, typeName) != 1) {
         w.dTokens.push(token)
         w.dSlots.push(slot)
         w.dWhole.push(whole)

@@ -32,7 +32,7 @@ import codegen.ir_drop_glue.{dropBindRegistry, dropBindValueLayouts,
     dropValueRegisterHandleTemp, dropValueClaimHandleTemp,
     dropStringNewestTempSince, emitDropStringReleaseTempsFrom,
     dropStringTempMark, dropValueGroupTempsSince, dropValueAliasGroupTemp,
-    dropValueClaimGroupTemp, dropSetCurrentResultBorrowed, dropCurrentResultBorrowed, dropEnterNestedFunction, dropLeaveNestedFunction, dropResetFunctionState, dropActiveImmutableValueClass, dropActiveInlineValueType, dropBindActiveValueLayouts, dropResetValueLayouts, dropInlineValueType, dropImmutableValueClass, dropValueGlobalSlotDefinitionsFor, dropSlotLlvmType, emitDropZeroSlot, emitDropLoadSlot, emitDropGlueDefinition, emitDropValue, dropBindGenericParameters, dropRegisterOwnedHandleTemp, dropClaimOwnedHandleTemp, dropConstructionCleanupDefinitionsFor, dropConstructionCleanupCallback, dropRegisterCleanupTemp, dropConstructionTempPending, dropClaimConstructionTemp}
+    dropValueClaimGroupTemp, dropSetCurrentResultBorrowed, dropCurrentResultBorrowed, dropSetCurrentResultHeaderView, dropCurrentResultHeaderView, dropEnterNestedFunction, dropLeaveNestedFunction, dropResetFunctionState, dropActiveImmutableValueClass, dropActiveInlineValueType, dropBindActiveValueLayouts, dropResetValueLayouts, dropInlineValueType, dropImmutableValueClass, dropValueGlobalSlotDefinitionsFor, dropSlotLlvmType, emitDropZeroSlot, emitDropLoadSlot, emitDropGlueDefinition, emitDropValue, dropBindGenericParameters, dropRegisterOwnedHandleTemp, dropClaimOwnedHandleTemp, dropConstructionCleanupDefinitionsFor, dropConstructionCleanupCallback, dropRegisterCleanupTemp, dropConstructionTempPending, dropClaimConstructionTemp}
 
 fun expectValueFields(condition: Bool, message: String) r: Void {
     if not condition { abort(message) }
@@ -530,6 +530,16 @@ fun main() r: Int {
     dropLeaveNestedFunction()
     expectValueFields(dropCurrentResultBorrowed(),
         "nested scratch restore must restore the enclosing result convention")
+    dropSetCurrentResultHeaderView(true)
+    expectValueFields(dropCurrentResultHeaderView() and dropCurrentResultBorrowed(),
+        "owned header results keep their payload borrowing contract")
+    dropEnterNestedFunction()
+    expectValueFields(not dropCurrentResultHeaderView(),
+        "nested functions cannot inherit a header result descriptor")
+    dropSetCurrentResultBorrowed(true)
+    dropLeaveNestedFunction()
+    expectValueFields(dropCurrentResultHeaderView(),
+        "nested restoration preserves the enclosing owned header result")
     dropResetFunctionState()
     expectValueFields(not dropCurrentResultBorrowed(),
         "a new function must reset a previous borrowed-result convention")
