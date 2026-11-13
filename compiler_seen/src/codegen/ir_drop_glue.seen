@@ -1053,12 +1053,16 @@ fun dropAppendFieldDrop(output: StringBuilder, fieldType: String,
     let canonical = dropCanonicalType(fieldType)
     output.append("  %fa" + tag + " = getelementptr inbounds i8, ptr %p, i64 " +
         offset.toString() + "\n")
+    if kind == 9 {
+        output.append("  %fv" + tag + " = ptrtoint ptr %fa" + tag + " to i64\n")
+    } else {
     if layoutType == "ptr" {
         output.append("  %fp" + tag + " = load ptr, ptr %fa" + tag + "\n")
         output.append("  %fv" + tag + " = ptrtoint ptr %fp" + tag +
             " to i64\n")
     } else {
         output.append("  %fv" + tag + " = load i64, ptr %fa" + tag + "\n")
+    }
     }
     output.append("  call void @\"" + canonical + ".__drop\"(i64 %fv" + tag +
         ")\n")
@@ -1069,6 +1073,7 @@ fun dropAppendFieldDrop(output: StringBuilder, fieldType: String,
 // slots, or in i64 slots when the field is an erased generic parameter.
 fun dropFieldLayoutFits(kind: Int, layoutType: String) r: Bool {
     if kind == 0 { return false }
+    if kind == 9 { return layoutType.startsWith("%") }
     if kind == 2 { return layoutType == "ptr" or layoutType == "i64" }
     return layoutType == "i64"
 }
@@ -1447,6 +1452,16 @@ fun dropUserDropSymbol(classIdx: Int, base: String) r: String {
 fun dropAppendClassGlue(output: StringBuilder, typeName: String,
     classIdx: Int, pending: Array<String>) r: Void {
 
+    if dropActiveImmutableValueClass(typeName) {
+        output.append(dropValueClassReleaseDefinitionsFor(typeName))
+        // All collection and owner callbacks keep their established drop
+        // symbol; its implementation follows the active allocation ABI.
+        output.append("define linkonce_odr " + dropGlueDefinitionMarker(typeName) +
+            " nounwind {\nentry:\n")
+        output.append("  call void @\"" + dropCanonicalType(typeName) +
+            ".__value_release\"(i64 %h)\n  ret void\n}\n\n")
+        return
+    }
     let destructor = dropCResourceDestructor(typeName)
     if destructor != "" and destructor != "free" {
         // @c_resource: the named destructor owns the release (D4 for
@@ -1492,6 +1507,20 @@ fun dropAppendOptionGlue(output: StringBuilder, typeName: String,
         output.append("  %pa = getelementptr inbounds i8, ptr %p, i64 8\n")
         output.append("  %pv = load i64, ptr %pa\n")
         output.append("  call void @\"" + payload + ".__drop\"(i64 %pv)\n")
+        if dropTypeKind(payloadType) == 9 {
+            // Aggregate Options preserve their word ABI: the word points
+            // to a separately materialized inline payload. Its drop only
+            // destroys members; this container also owns that storage.
+            let payloadIndex = findStructReg(payload, g_dropStructNames)
+            if payloadIndex < 0 or payloadIndex >= g_dropStructSizes.length() {
+                abort("error[E_OPTION_LAYOUT]: missing inline payload layout")
+            }
+            var payloadBytes = g_dropStructSizes[payloadIndex]
+            if payloadBytes < 1 { payloadBytes = 1 }
+            output.append("  %pp = inttoptr i64 %pv to ptr\n")
+            output.append("  call void @seen_pool_free(ptr %pp, i64 " +
+                payloadBytes.toString() + ")\n")
+        }
         output.append("  br label %release\nrelease:\n")
         pending.push(payload)
     }
