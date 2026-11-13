@@ -1,3 +1,4 @@
+import typechecker.ownership_rules.{ownershipCastProducesRawAddress}
 import typechecker.ownership_rules.{conventionResultOnlyReceiver}
 import typechecker.ownership_rules.{auditedPayloadQueryContract}
 import typechecker.ownership_rules.{ownershipConsumingNullablePayload}
@@ -2887,6 +2888,8 @@ fun bcInstantiateClassParameter(bc: BorrowCheck, receiverType: String,
 // Only values that are not Copy are borrows.
 fun bcCollectHolds(bc: BorrowCheck, expression: ParserExpressionNode,
     exclusive: Bool, paths: Array<String>, flags: Array<Int>) r: Void {
+    if ownershipCastProducesRawAddress(expression) { return }
+
 
     let kind = expression.kind
     if bcExpressionIsPlaceKind(expression) {
@@ -3040,6 +3043,8 @@ fun bcFlagOwnedNullableHeader() r: Int { return 32 }
 fun bcCollectNullablePayloadHolds(bc: BorrowCheck,
     expression: ParserExpressionNode, paths: Array<String>,
     flags: Array<Int>, depth: Int) r: Void {
+    if ownershipCastProducesRawAddress(expression) { return }
+
     if depth >= 256 {
         bcReport(bc, "E_BORROW_ANALYSIS_LIMIT", "nullable payload roots exceed the analysis limit",
             bc.currentLine, bc.currentColumn)
@@ -3145,6 +3150,8 @@ fun bcOwnsNullableViewHeader(bc: BorrowCheck,
 
 fun bcOwnsNullableViewHeaderImpl(bc: BorrowCheck,
     expression: ParserExpressionNode, depth: Int) r: Bool {
+    if ownershipCastProducesRawAddress(expression) { return false }
+
     if depth >= 256 { bcReport(bc, "E_BORROW_ANALYSIS_LIMIT", "nullable view nesting exceeds the analysis limit", bc.currentLine, bc.currentColumn); return true }
     let viewKind = expression.kind
     if viewKind == "Cast" or viewKind == "Await" or viewKind == "TryPropagate" or
@@ -3192,6 +3199,8 @@ fun bcOwnsNullableViewHeaderImpl(bc: BorrowCheck,
 
 fun bcBorrowSource(bc: BorrowCheck, expression: ParserExpressionNode)
     r: String {
+    if ownershipCastProducesRawAddress(expression) { return "" }
+
 
     let kind = expression.kind
     if bcOwnsNullableViewHeader(bc, expression) {
@@ -3717,6 +3726,8 @@ fun bcBorrowCallHasTemporarySource(bc: BorrowCheck,
 // the current statement. No other valid result root can extend that box.
 fun bcBorrowCallHasImplicitBoxSource(bc: BorrowCheck,
     expression: ParserExpressionNode) r: Bool {
+    if ownershipCastProducesRawAddress(expression) { return false }
+
     if expression.kind == "IfExpression" and expression.operands.length() > 2 {
         return bcBorrowCallHasImplicitBoxSource(bc, expression.operands[1]) or
             bcBorrowCallHasImplicitBoxSource(bc, expression.operands[2])
@@ -6671,6 +6682,8 @@ fun bcCheckReturn(bc: BorrowCheck, value: ParserExpressionNode) r: Void {
 // reported by the ownership checker as O5) is still a borrow here.
 fun bcInitializerKind(bc: BorrowCheck, expression: ParserExpressionNode)
     r: Int {
+    if ownershipCastProducesRawAddress(expression) { return 1 }
+
 
     let kind = expression.kind
     let shape = initializerShape(expression)

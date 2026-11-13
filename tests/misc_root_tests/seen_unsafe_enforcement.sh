@@ -57,6 +57,8 @@ fail() {
 
 # name:line:operation text that the diagnostic must name.
 REJECTED=(
+    "raw_address_cast:3:a cast to a raw pointer"
+    "raw_address_deref:7:raw pointer dereference (*)"
     "deref:3:raw pointer dereference (*)"
     "address_of:4:address-of (&)"
     "ptr_store:3:low-level intrinsic 'ptr_store_i32'"

@@ -1,3 +1,5 @@
+import parser.real_parser.{ParserExpressionNode}
+import typechecker.ownership_rules.{ownershipCastProducesRawAddress}
 import typechecker.ownership_rules.{conventionResultOnlyReceiver, conventionTableText, conventionTableLoad}
 import typechecker.convention_inference.{inferredSnapshotText}
 import bootstrap.frontend.{run_frontend, run_frontend_declarations}
@@ -10,6 +12,18 @@ fun requireCountInference(condition: Bool, message: String) r: Void {
     if not condition { abort(message) }
 }
 fun main() r: Int {
+    let addressCast = ParserExpressionNode.new()
+    addressCast.kind = "Cast"
+    addressCast.literalValue = "*Int"
+    requireCountInference(ownershipCastProducesRawAddress(addressCast), "pointer cast produces an untracked address")
+    addressCast.literalValue = "*const Int"
+    requireCountInference(ownershipCastProducesRawAddress(addressCast), "const pointer cast produces an untracked address")
+    addressCast.literalValue = "Int"
+    requireCountInference(not ownershipCastProducesRawAddress(addressCast), "integer erasure must not discard source roots")
+    addressCast.literalValue = "m::CastOwner"
+    requireCountInference(not ownershipCastProducesRawAddress(addressCast), "class upcasts must preserve source roots")
+    addressCast.literalValue = "Unknown"
+    requireCountInference(not ownershipCastProducesRawAddress(addressCast), "unknown cast targets cannot erase roots")
     var source = "class Label {\nlet text: String\nfun dispose() r: Void { this.free() }\n}\ndata struct Packet(text: String, tag: Int)\ndata struct Bits(number: Int)\nfun release(value: Label) r: Void { value.free() }\nfun releasePacket(value: Packet) r: Void { value.free() }\nfun read(value: Label) r: Int { return value.text.length() }\nfun bits(value: Bits) r: Int { return value.number }\n"
     source = source + "class Resource { var number: Int; fun drop() r: Void { let read = this.number } }\nfun disposeResource(value: Resource) r: Void { value.drop() }\nfun drop(value: Resource) r: Int { return value.number }\n"
     source = source + "fun mutateResource(value: Resource) r: Void { value.number = 7 }\n"

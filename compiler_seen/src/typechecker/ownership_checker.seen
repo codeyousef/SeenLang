@@ -1,3 +1,4 @@
+import typechecker.ownership_rules.{ownershipCastProducesRawAddress}
 import typechecker.type_ref.{parseTypeRef}
 import typechecker.semantic_registry.{semanticClassHasInheritance}
 import typechecker.local_types.{localArgumentIsReadOnly}
@@ -1019,6 +1020,8 @@ fun ownOwnsNullableViewHeader(c: OwnChecker,
 
 fun ownOwnsNullableViewHeaderImpl(c: OwnChecker,
     expression: ParserExpressionNode, depth: Int) r: Bool {
+    if ownershipCastProducesRawAddress(expression) { return false }
+
     if depth >= 256 { ownReport(c, "E_OWNERSHIP_ANALYSIS_LIMIT", "expression", "nullable view", "nullable view nesting exceeds the analysis limit"); return true }
     let viewKind = expression.kind
     if viewKind == "Cast" or viewKind == "Await" or viewKind == "TryPropagate" or
@@ -1093,6 +1096,8 @@ fun ownCallResultIsBorrowed(c: OwnChecker, call: ParserExpressionNode)
 // value can be read but never moved or freed by this function.
 fun ownIsBorrowedValue(c: OwnChecker, expression: ParserExpressionNode)
     r: Bool {
+    if ownershipCastProducesRawAddress(expression) { return false }
+
 
     let kind = expression.kind
     if kind == "TryPropagate" and expression.operands.length() > 0 and

@@ -1,3 +1,4 @@
+import typechecker.ownership_rules.{ownershipCastProducesRawAddress}
 // unsafe_checker.seen - unsafe gating of typed raw-pointer use.
 // Work item U (FEL-3116), design section 3.10.
 //
@@ -71,6 +72,10 @@ fun unsafeCheckOperation(c: UnsafeChecker, expression: ParserExpressionNode,
 
     if c.depth > 0 { return }
     let kind = expression.kind
+    if ownershipCastProducesRawAddress(expression) {
+        unsafeReport(c, "a cast to a raw pointer", line, column)
+        return
+    }
     if kind == "IndexAccess" and expression.operands.length() > 0 {
         let indexed = localTypeOfExpression(c.env, expression.operands[0])
         if unsafeIsRawPointerType(indexed) {
