@@ -1,0 +1,66 @@
+extern "C" fun seen_memory_used_bytes() r: Int
+var overwriteDrops = 0
+var overwriteWeight = 0
+
+data struct OverwriteMark(number: Int) {
+    fun drop() {
+        overwriteDrops += 1
+        overwriteWeight += this.number
+    }
+}
+data struct OverwritePair(first: OverwriteMark, second: OverwriteMark)
+fun overwriteBytes() r: Int {
+    var bytes = 0
+    unsafe { bytes = seen_memory_used_bytes() }
+    return bytes
+}
+fun overwriteReference(ref slot: OverwriteMark, replacement: OverwriteMark) {
+    slot = replacement
+}
+fun overwriteRound() {
+    let before = overwriteDrops
+    let weight = overwriteWeight
+    if true {
+        var mark = OverwriteMark{number: 1}
+        mark = OverwriteMark{number: 0}
+        if overwriteDrops != before + 1 or overwriteWeight != weight + 1 {
+            abort("overwrite must destroy the old initialized value after the RHS")
+        }
+        mark = mark as OverwriteMark
+        if overwriteDrops != before + 1 {
+            abort("self-assignment through a cast must preserve the live count")
+        }
+        overwriteReference(mark, OverwriteMark{number: 2})
+        if overwriteDrops != before + 2 or mark.number != 2 {
+            abort("ref overwrite must destroy an initialized all-zero old value")
+        }
+    }
+    if overwriteDrops != before + 3 or overwriteWeight != weight + 3 {
+        abort("local and ref overwrites must preserve exactly one new owner")
+    }
+    if true {
+        var pair = OverwritePair{first: OverwriteMark{number: 3},
+            second: OverwriteMark{number: 4}}
+        pair.first.free()
+        pair = OverwritePair{first: OverwriteMark{number: 5},
+            second: OverwriteMark{number: 7}}
+        if overwriteDrops != before + 5 or overwriteWeight != weight + 10 {
+            abort("overwrite snapshot must retain the moved-child flag")
+        }
+    }
+    if overwriteDrops != before + 7 or overwriteWeight != weight + 22 {
+        abort("overwrite revival must initialize all replacement descendants")
+    }
+}
+fun main() r: Int {
+    overwriteRound()
+    let baseline = overwriteBytes()
+    var round = 0
+    while round < 100 {
+        overwriteRound()
+        if overwriteBytes() != baseline { abort("inline overwrite leaked storage") }
+        round += 1
+    }
+    println("PASS: inline overwrites preserve path flags and initialized zero values")
+    return 0
+}

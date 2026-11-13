@@ -1,5 +1,5 @@
 import typechecker.ownership_rules.{initializerArmCount, initializerArmAt, initializerArmDiverges}
-import codegen.ir_drop_glue.{dropClaimOwnedHandleTemp}
+import codegen.ir_drop_glue.{dropBeginInlineOverwrite, dropFinishInlineOverwrite, dropClaimOwnedHandleTemp}
 import codegen.ir_drop_glue.{dropProjectionStorageDefinitionsFor, emitDropRegionalInlineTree, dropInlineUserCleanupType}
 import typechecker.ownership_rules.{ownershipNullableHeaderType, ownershipNativeNullableLookup, ownershipIsNullableConstructor, ownershipTypeIsCopy, functionResultHasBorrowedNullablePayload}
 // ir_autofree_state.seen - local automatic cleanup emission.
@@ -617,6 +617,16 @@ fun dropEnsureGlueListState(typeNames: Array<String>) r: Void {
     }
 }
 
+fun dropTransparentVariableNameState(expr: ParserExpressionNode) r: String {
+    return dropTransparentVariableNameDepthState(expr, 0)
+}
+fun dropTransparentVariableNameDepthState(expr: ParserExpressionNode, depth: Int) r: String {
+    if depth > 256 { abort("error[E_DROP_ANALYSIS_LIMIT]: cast source nesting limit") }
+    if expr.kind == "Cast" and expr.operands.length() > 0 {
+        return dropTransparentVariableNameDepthState(expr.operands[0], depth + 1)
+    }
+    return dropExprVariableName(expr)
+}
 fun dropExprVariableName(expr: ParserExpressionNode) r: String {
     if expr.kind != "Variable" and expr.kind != "VarExpr" { return "" }
     return getExprVariableNameImpl(expr.variableName, expr.literalValue)
@@ -1020,7 +1030,17 @@ fun dropMoveOutOfExprCtxState(ctx: CodegenLoweringContext,
     output: StringBuilder, expr: ParserExpressionNode,
     varNames: Array<String>) r: Void {
 
+    dropMoveOutOfExprCtxDepthState(ctx, output, expr, varNames, 0)
+}
+fun dropMoveOutOfExprCtxDepthState(ctx: CodegenLoweringContext,
+    output: StringBuilder, expr: ParserExpressionNode,
+    varNames: Array<String>, depth: Int) r: Void {
     if not dropGlueActive() { return }
+    if depth > 256 { abort("error[E_DROP_ANALYSIS_LIMIT]: cast move nesting limit") }
+    if expr.kind == "Cast" and expr.operands.length() > 0 {
+        dropMoveOutOfExprCtxDepthState(ctx, output, expr.operands[0], varNames, depth + 1)
+        return
+    }
     dropMoveOutOfExprState(output, expr, varNames)
     dropDetachOwnerFieldState(ctx, output, expr, varNames, true)
 }
@@ -1646,6 +1666,24 @@ fun dropValueReplacesOwnerState(ctx: CodegenLoweringContext,
         valueExpr.kind == "WhenExpression" { return true }
     if dropExprIsOwnerFieldPathState(valueExpr, varNames) { return true }
     return dropInitializerShapeState(ctx, valueExpr, varNames, varTypes) != 0
+}
+
+fun dropOwnsInlineUserCleanupState(typeName: String) r: Bool {
+    return dropOwnsInlineDataState(typeName) and dropInlineUserCleanupType(typeName)
+}
+fun dropBeginInlineLocalOverwriteState(output: StringBuilder,
+    slot: String, typeName: String) r: String {
+    return dropBeginInlineOverwrite(output, getFeatureRegBoxImpl(), typeName, slot, slot, "")
+}
+fun dropReviveInlineLocalState(output: StringBuilder,
+    slot: String, typeName: String) r: Void {
+    if not dropOwnsInlineUserCleanupState(typeName) { return }
+    dropSetPlaceLive(output, slot, "", true)
+    emitDropRegionalInlineTree(output, getFeatureRegBoxImpl(), slot, typeName, true, 0)
+}
+fun dropFinishInlineOverwriteState(output: StringBuilder,
+    typeName: String, token: String) r: Void {
+    dropFinishInlineOverwrite(output, getFeatureRegBoxImpl(), typeName, token)
 }
 
 // D1(b): an owning local is about to be overwritten. Returns the register
