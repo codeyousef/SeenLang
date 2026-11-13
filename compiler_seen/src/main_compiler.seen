@@ -8530,7 +8530,9 @@ fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
     // Serial frontend isolation also applies to compiler-source graphs.
     // With --no-fork, workers run one at a time; retaining every full AST
     // in the parent otherwise exceeds the bounded compiler-check budget.
-    var isolate = largeGraph
+    // Windows has no process-fork primitive; preserve its serial path.
+    var isolate = largeGraph and
+        not detectHostTargetName().startsWith("windows-")
     var summaryDir = ""
     if isolate {
         summaryDir = compilerArtifactPath("convention-summaries")
@@ -8705,7 +8707,8 @@ fun validateLexicalSemanticModulePaths(modulePaths: Array<String>,
     // Isolate one read-only semantic check at a time: fork preserves the
     // complete declaration registry through copy-on-write, waitPid keeps the
     // worker count bounded, and process exit releases the module AST.
-    let isolateLargeGraphChecks = modulePaths.length() > 48
+    let isolateLargeGraphChecks = modulePaths.length() > 48 and
+        not detectHostTargetName().startsWith("windows-")
     var moduleIndex = 0
     while moduleIndex < modulePaths.length() {
         let modulePath = modulePaths[moduleIndex]
