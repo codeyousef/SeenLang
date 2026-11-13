@@ -1253,6 +1253,8 @@ fun dropFieldLayoutFits(kind: Int, layoutType: String) r: Bool {
 // The same release callback serves inline array elements and regional heap
 // values; storage release remains the caller's responsibility. Metadata is
 // supplied only after semantic identity and Value proof have been resolved.
+var g_dropInlineUserCleanupTypes: String = "|"
+var g_dropSavedInlineUserCleanupTypes: Array<String> = Array<String>()
 var g_dropOwnedInlineTypes: String = "|"
 var g_dropSavedOwnedInlineTypes: Array<String> = Array<String>()
 var g_dropInlineValueTypes: String = "|"
@@ -1273,6 +1275,7 @@ fun dropResetValueLayouts() r: Void {
     g_dropActiveInlineValueTypes = "|"
     g_dropActiveImmutableValueClasses = "|"
     g_dropOwnedInlineTypes = "|"
+    g_dropInlineUserCleanupTypes = "|"
 }
 
 fun dropBindActiveValueLayouts(inlineTypes: String, valueClasses: String)
@@ -1295,6 +1298,18 @@ fun dropActiveInlineValueType(typeName: String) r: Bool {
 fun dropActiveImmutableValueClass(typeName: String) r: Bool {
     return g_dropActiveImmutableValueClasses.contains("|" +
         dropCanonicalType(typeName) + "|")
+}
+
+// Physical cleanup metadata prepares entry storage only. This list does
+// not grant Copy or select an owning drop kind for these held types.
+fun dropBindInlineUserCleanupLayouts(types: String) r: Void {
+    g_dropInlineUserCleanupTypes = "|" + types + "|"
+}
+fun dropInlineUserCleanupType(typeName: String) r: Bool {
+    return g_dropInlineUserCleanupTypes.contains("|" + dropCanonicalType(typeName) + "|")
+}
+fun dropInlineUserCleanupLayoutsPresent() r: Bool {
+    return g_dropInlineUserCleanupTypes.length() > 2
 }
 
 // Physical move-only storage is independent of semantic Copy activation.
@@ -2757,6 +2772,8 @@ fun dropEnterNestedFunction() r: Void {
     dropPushSavedString(g_dropSavedInlineReceiverSlots, g_dropSavedDepth,
         g_dropInlineReceiverSlot)
     g_dropInlineReceiverSlot = ""
+    dropPushSavedString(g_dropSavedInlineUserCleanupTypes, g_dropSavedDepth,
+        g_dropInlineUserCleanupTypes)
     dropPushSavedString(g_dropSavedOwnedInlineTypes, g_dropSavedDepth,
         g_dropOwnedInlineTypes)
     dropPushSavedInt(g_dropSavedCleanupEdgeDepths, g_dropSavedDepth,
@@ -2804,6 +2821,7 @@ fun dropLeaveNestedFunction() r: Void {
     g_dropFieldsOnlyReceiverType = g_dropSavedFieldsOnlyReceiverTypes[g_dropSavedDepth]
     g_dropInDestructor = g_dropSavedInDestructor[g_dropSavedDepth]
     g_dropOwnedInlineTypes = g_dropSavedOwnedInlineTypes[g_dropSavedDepth]
+    g_dropInlineUserCleanupTypes = g_dropSavedInlineUserCleanupTypes[g_dropSavedDepth]
     g_dropCleanupEdgeDepth = g_dropSavedCleanupEdgeDepths[g_dropSavedDepth]
     g_dropInlineValueTypes = g_dropSavedInlineValueTypes[g_dropSavedDepth]
     g_dropImmutableValueClasses = g_dropSavedImmutableValueClasses[g_dropSavedDepth]

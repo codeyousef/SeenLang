@@ -2,8 +2,8 @@
 
 import parser.real_parser.{BlockNode, StatementNode, ParserExpressionNode}
 import trace.{traceGen}
-import codegen.ir_codegen_global_state.{findStructWithGlobalStateImpl, getGlobalStructFieldNamesImpl, appendCollectedDeclarationWithGlobalStateImpl, getPreAllocatedVarsWithGlobalStateImpl, getPreAllocatedTypesWithGlobalStateImpl, narrowPayloadTypeImpl}
-import codegen.ir_codegen_type_state.{isClassTypeState, isInlineDataStructState, inlineDataHasUserCleanupState}
+import codegen.ir_codegen_global_state.{findStructWithGlobalStateImpl, getGlobalStructFieldNamesImpl, getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, appendCollectedDeclarationWithGlobalStateImpl, getPreAllocatedVarsWithGlobalStateImpl, getPreAllocatedTypesWithGlobalStateImpl, narrowPayloadTypeImpl}
+import codegen.ir_codegen_type_state.{isClassTypeState, isInlineDataStructState}
 import codegen.ir_optimization.{narrowNamesWhenTrueImpl, narrowNamesWhenFalseImpl, narrowNamesAfterIfImpl, narrowSlotNameImpl, narrowReceiverNameImpl, narrowRewriteStatementsImpl, safetyMigratedModuleImpl}
 import codegen.ir_type_mapping.{normalizeDeclaredTypeNodeImpl}
 import codegen.ir_expr_type_driver.{inferExpressionTypeState, resolveLiteralMethodReceiverTypeState}
@@ -11,8 +11,9 @@ import codegen.ir_field_lookup_state.{getMethodReturnTypeState, getSeenFieldType
 import codegen.ir_field_registry.{resolveFieldIndexFromNamesImpl}
 import codegen.ir_infer_type.{inferStaticFactoryMethodTypeImpl}
 import codegen.ir_local_type_leaf_driver.{findVarTypeState}
-import codegen.ir_drop_glue.{dropGlueActive, dropStringSlotLimit}
-import codegen.ir_stmt_decl.{reserveInlineOwnedTempTypeImpl, shouldInferDeclarationInitializerTypeImpl, resolveDeclarationBaseTypeImpl, resolveLetStatementTypeImpl, classifyCollectedStatementKindImpl, shouldTraceCollectedDeclarationTypeImpl, resolveCollectedForInElementTypeImpl, buildForInIndexNameImpl}
+import codegen.ir_autofree_state.{dropBindCurrentModuleState}
+import codegen.ir_drop_glue.{dropInlineUserCleanupType, dropInlineUserCleanupLayoutsPresent, dropInlineValueType, dropInlinePlaceFieldTypes, dropGlueActive, dropStringSlotLimit}
+import codegen.ir_stmt_decl.{reserveInlinePlaceFlagSlotImpl, reserveInlineOwnedTempTypeImpl, shouldInferDeclarationInitializerTypeImpl, resolveDeclarationBaseTypeImpl, resolveLetStatementTypeImpl, classifyCollectedStatementKindImpl, shouldTraceCollectedDeclarationTypeImpl, resolveCollectedForInElementTypeImpl, buildForInIndexNameImpl}
 import codegen.ir_string_collect.{getBaseTypeNameImpl}
 
 fun inferDeclarationInitializerTypeState(expr: ParserExpressionNode,
@@ -79,6 +80,29 @@ fun inferDeclarationInitializerTypeState(expr: ParserExpressionNode,
 }
 
 fun collectVariableDeclarationsState(block: BlockNode, varNames: Array<String>,
+    varTypes: Array<String>, stringConstants: Array<String>) r: Void {
+    collectVariableDeclarationsCoreState(block, varNames, varTypes, stringConstants)
+    if not dropGlueActive() { return }
+    dropBindCurrentModuleState()
+    if not dropInlineUserCleanupLayoutsPresent() { return }
+    var i = 0
+    let originalActive = getBoundedActiveVarCountWithGlobalStateImpl(varNames)
+    let scopeNames = Array<String>()
+    let scopeTypes = Array<String>()
+    i = 0
+    while i < originalActive and i < varTypes.length() {
+        scopeNames.push(varNames[i])
+        scopeTypes.push(varTypes[i])
+        i = i + 1
+    }
+    let originalDeclarations = getPreAllocatedVarsWithGlobalStateImpl().length()
+    let cursor = [0]
+    reserveInlineOwnedBlockTempsState(block, scopeNames, scopeTypes, stringConstants,
+        cursor, originalDeclarations)
+    setActiveVarCountWithGlobalStateImpl(originalActive)
+}
+
+fun collectVariableDeclarationsCoreState(block: BlockNode, varNames: Array<String>,
     varTypes: Array<String>, stringConstants: Array<String>) r: Void {
 
     var i = 0
@@ -226,14 +250,14 @@ fun collectStmtVarsState(stmt: StatementNode, varNames: Array<String>,
         reserveNarrowedSitesState(narrowNamesWhenTrueImpl(stmt.condition),
             stmt.line, stmt.column, "t", stmt.thenBranch, 0, varNames,
             varTypes)
-        collectVariableDeclarationsState(stmt.thenBranch, varNames, varTypes,
+        collectVariableDeclarationsCoreState(stmt.thenBranch, varNames, varTypes,
             stringConstants)
         if stmt.elseBranch.statements.length() > 0 {
             reserveNarrowedSitesState(narrowNamesWhenFalseImpl(stmt.condition),
                 stmt.line, stmt.column, "e", stmt.elseBranch, 0, varNames,
                 varTypes)
         }
-        collectVariableDeclarationsState(stmt.elseBranch, varNames, varTypes,
+        collectVariableDeclarationsCoreState(stmt.elseBranch, varNames, varTypes,
             stringConstants)
     }
     if collectedStmtKind == 3 {
@@ -242,7 +266,7 @@ fun collectStmtVarsState(stmt: StatementNode, varNames: Array<String>,
                 stmt.loopCondition), stmt.line, stmt.column, "w",
                 stmt.loopBody, 0, varNames, varTypes)
         }
-        collectVariableDeclarationsState(stmt.loopBody, varNames, varTypes,
+        collectVariableDeclarationsCoreState(stmt.loopBody, varNames, varTypes,
             stringConstants)
     }
     if collectedStmtKind == 4 {
@@ -274,7 +298,7 @@ fun collectStmtVarsState(stmt: StatementNode, varNames: Array<String>,
                     "__forin_drain_" + stmt.variableName, "Int")
             }
         }
-        collectVariableDeclarationsState(stmt.loopBody, varNames, varTypes,
+        collectVariableDeclarationsCoreState(stmt.loopBody, varNames, varTypes,
             stringConstants)
     }
 }
@@ -307,7 +331,7 @@ fun reserveInlineOwnedExprTempsState(expr: ParserExpressionNode,
     let typeName = inferExpressionTypeState(expr, varNames, varTypes,
         stringConstants)
     if not isInlineDataStructState(typeName) { return }
-    if not inlineDataHasUserCleanupState(typeName, 0) { return }
+    if not dropInlineUserCleanupType(typeName) { return }
     reserveInlineOwnedTempTypeImpl(getPreAllocatedVarsWithGlobalStateImpl(),
         getPreAllocatedTypesWithGlobalStateImpl(), typeName, dropStringSlotLimit())
 }
@@ -320,4 +344,87 @@ fun reserveInlineOwnedStatementTempsState(stmt: StatementNode,
     reserveInlineOwnedExprTempsState(stmt.expression, varNames, varTypes, stringConstants)
     reserveInlineOwnedExprTempsState(stmt.condition, varNames, varTypes, stringConstants)
     reserveInlineOwnedExprTempsState(stmt.loopCondition, varNames, varTypes, stringConstants)
+}
+
+fun reserveInlinePlaceTreeState(ownerIndex: Int, typeName: String,
+    path: String, depth: Int) r: Void {
+    if depth > 64 { abort("error[E_VALUE_LAYOUT]: inline flag planning nesting limit") }
+    reserveInlinePlaceFlagSlotImpl(getPreAllocatedVarsWithGlobalStateImpl(),
+        getPreAllocatedTypesWithGlobalStateImpl(), ownerIndex, path)
+    let fields = dropInlinePlaceFieldTypes(typeName)
+    var i = 0
+    while i < fields.length() {
+        if dropInlineValueType(fields[i]) {
+            var childPath = i.toString()
+            if path != "" { childPath = path + "/" + childPath }
+            reserveInlinePlaceTreeState(ownerIndex, fields[i], childPath, depth + 1)
+        }
+        i = i + 1
+    }
+}
+
+fun reserveInlineOwnedBindingState(name: String, names: Array<String>,
+    types: Array<String>, cursor: Array<Int>, declarationCount: Int) r: Void {
+    let declaredNames = getPreAllocatedVarsWithGlobalStateImpl()
+    let declaredTypes = getPreAllocatedTypesWithGlobalStateImpl()
+    var index = cursor[0]
+    while index < declarationCount and declaredNames[index] != name { index = index + 1 }
+    if index >= declarationCount or index >= declaredTypes.length() {
+        abort("error[E_VALUE_REFERENCE_TRACKING]: missing declaration in inline entry plan")
+    }
+    cursor[0] = index + 1
+    let typeName = declaredTypes[index]
+    if isInlineDataStructState(typeName) and dropInlineUserCleanupType(typeName) {
+        reserveInlinePlaceTreeState(index, typeName, "", 0)
+    }
+    names.push(name)
+    types.push(typeName)
+    setActiveVarCountWithGlobalStateImpl(names.length())
+}
+
+// Preserve lexical shadowing while reusing lowering's type inference. Only
+// String names/type identities are copied; AST nodes remain borrowed inputs.
+fun reserveInlineOwnedBlockTempsState(block: BlockNode, names: Array<String>,
+    types: Array<String>, stringConstants: Array<String>, cursor: Array<Int>,
+    declarationCount: Int) r: Void {
+    let base = names.length()
+    setActiveVarCountWithGlobalStateImpl(base)
+    var i = 0
+    while i < block.statements.length() {
+        let stmt = block.statements[i]
+        reserveInlineOwnedStatementTempsState(stmt, names, types, stringConstants)
+        let kind = classifyCollectedStatementKindImpl(stmt.kind)
+        if kind == 1 {
+            reserveInlineOwnedBindingState(stmt.variableName, names, types,
+                cursor, declarationCount)
+        }
+        // For-in bindings are visible only within their loop body. Its
+        // index/drain bookkeeping rows are skipped by the declaration cursor.
+        let beforeLoopBinding = names.length()
+        if kind == 4 and stmt.variableName != "" {
+            reserveInlineOwnedBindingState(stmt.variableName, names, types,
+                cursor, declarationCount)
+        }
+        if kind == 2 {
+            reserveInlineOwnedBlockTempsState(stmt.thenBranch, names, types,
+                stringConstants, cursor, declarationCount)
+            reserveInlineOwnedBlockTempsState(stmt.elseBranch, names, types,
+                stringConstants, cursor, declarationCount)
+        }
+        if kind == 3 or kind == 4 {
+            reserveInlineOwnedBlockTempsState(stmt.loopBody, names, types,
+                stringConstants, cursor, declarationCount)
+        }
+        while names.length() > beforeLoopBinding {
+            names.pop()
+            types.pop()
+        }
+        setActiveVarCountWithGlobalStateImpl(names.length())
+        i = i + 1
+    }
+    while names.length() > base {
+        names.pop()
+        types.pop()
+    }
+    setActiveVarCountWithGlobalStateImpl(base)
 }

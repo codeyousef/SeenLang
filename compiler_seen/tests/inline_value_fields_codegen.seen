@@ -1,4 +1,7 @@
 import codegen.ir_option_aggregate.{emitOptionIntoSomeImpl}
+import codegen.ir_stmt_decl.{reserveInlinePlaceFlagSlotImpl, findInlinePlaceFlagSlotImpl}
+import codegen.ir_drop_glue.{dropBindInlineUserCleanupLayouts,
+    dropInlineUserCleanupType, dropInlineUserCleanupLayoutsPresent}
 import codegen.ir_drop_glue.{dropBindPlaceLiveFlag, dropSetFieldsOnlyReceiver,
     dropFieldsOnlyReceiverSlot, dropSetInDestructor, dropInDestructor,
     emitDropInlinePlaceFields}
@@ -136,6 +139,17 @@ fun main() r: Int {
         typedLlvmTypes.push("{ <16 x i32>, i64 }")
         typedIndex = typedIndex + 1
     }
+    let flagNames = ["shadowed", "shadowed"]
+    let flagTypes = ["LeftMark", "RightMark"]
+    reserveInlinePlaceFlagSlotImpl(flagNames, flagTypes, 0, "")
+    reserveInlinePlaceFlagSlotImpl(flagNames, flagTypes, 1, "")
+    reserveInlinePlaceFlagSlotImpl(flagNames, flagTypes, 1, "0")
+    reserveInlinePlaceFlagSlotImpl(flagNames, flagTypes, 0, "")
+    let flagRegs = ["%left.owner", "%right.owner", "%left.flag", "%right.flag", "%right.child.flag"]
+    expectValueFields(flagNames.length() == 5 and
+        findInlinePlaceFlagSlotImpl(flagNames, flagRegs, "%left.owner", "") == "%left.flag" and
+        findInlinePlaceFlagSlotImpl(flagNames, flagRegs, "%right.owner", "0") == "%right.child.flag",
+        "shadowed names require distinct entry flags keyed by actual declaration slot")
     let typedEntry = StringBuilder.new()
     let typedRegs = [0]
     let typedSlots = emitPreAllocatedAllocasImpl(typedEntry, typedRegs, typedLlvmTypes)
@@ -510,6 +524,17 @@ fun main() r: Int {
     dropBindRegistry(partialNames, partialLayouts, partialFields, partialSizes,
         partialMethods, partialReturns, "UserMark|UserPair")
     dropBindValueLayouts("UserMark|UserPair", "")
+    dropBindInlineUserCleanupLayouts("UserMark|UserPair")
+    expectValueFields(dropInlineUserCleanupLayoutsPresent() and
+        dropInlineUserCleanupType("UserMark") and dropTypeKind("UserMark") == 0,
+        "physical user cleanup planning must not activate owning kinds or Copy")
+    dropEnterNestedFunction()
+    dropResetValueLayouts()
+    expectValueFields(not dropInlineUserCleanupLayoutsPresent(),
+        "module layout reset must clear held destructor metadata")
+    dropLeaveNestedFunction()
+    expectValueFields(dropInlineUserCleanupType("UserPair"),
+        "nested scratch restore must recover exact enclosing destructor metadata")
     let partialOutput = StringBuilder.new()
     let partialRegs = [0]
     let partialRoot = dropDeclarePlaceLiveFlag(partialOutput, partialRegs,
