@@ -202,6 +202,7 @@ bash -n \
     tests/misc_root_tests/seen_sysv_string_abi_contract.sh \
     tests/misc_root_tests/seen_win64_string_abi_contract.sh \
     tests/misc_root_tests/seen_native_map_fallibility.sh \
+    tests/misc_root_tests/seen_native_drop_frames.sh \
     tests/misc_root_tests/seen_native_btree_helpers.sh \
     tests/misc_root_tests/seen_unsupported_throw_diagnostic.sh \
     tests/misc_root_tests/seen_lexer_literal_errors.sh \

@@ -1375,6 +1375,95 @@ void seen_checked_free(void* pointer, int64_t size) {
     free(pointer);
 }
 
+/* Ephemeral destruction continuations. This is one scoped vector, not an
+ * object-address map: callbacks own no persistent metadata and never recurse
+ * along the selected chain. The inline buffer bounds ordinary call-stack use;
+ * deeper chains consume the normal memory budget on the nonregional heap. */
+typedef struct {
+    int64_t owner;
+    SeenDropFrameStep step;
+    size_t previous;
+    size_t state_bytes;
+} SeenDropFrame;
+typedef struct {
+    unsigned char* data;
+    size_t used;
+    size_t capacity;
+    size_t top;
+    unsigned char* initial;
+} SeenDropFrames;
+
+void seen_drop_frames_push(void* worklist, int64_t owner,
+    SeenDropFrameStep step, int64_t state_bytes) {
+    SeenDropFrames* frames = (SeenDropFrames*)worklist;
+    if (!frames || !owner || !step || state_bytes < 8 ||
+        (uint64_t)state_bytes > (uint64_t)INT64_MAX - sizeof(SeenDropFrame) - 7)
+        seen_oom_abort("invalid drop continuation geometry", state_bytes);
+    size_t padded = ((size_t)state_bytes + 7) & ~(size_t)7;
+    size_t bytes = sizeof(SeenDropFrame) + padded;
+    if (frames->used > (size_t)INT64_MAX - bytes)
+        seen_oom_abort("drop continuation overflow", INT64_MAX);
+    size_t required = frames->used + bytes;
+    if (required > frames->capacity) {
+        size_t capacity = frames->capacity;
+        while (capacity < required) {
+            if (capacity > (size_t)INT64_MAX / 2) { capacity = required; break; }
+            capacity *= 2;
+        }
+        /* Deliberately bypass seen_value_try_malloc: a caller's active user
+         * region must never own this transient runtime control storage. */
+        unsigned char* next;
+        if (frames->data == frames->initial) {
+            next = seen_try_malloc((int64_t)capacity);
+            if (next) memcpy(next, frames->data, frames->used);
+        } else {
+            next = seen_try_realloc(frames->data,
+                (int64_t)frames->capacity, (int64_t)capacity);
+        }
+        if (!next) seen_oom_abort("drop continuation allocation", (int64_t)capacity);
+        frames->data = next;
+        frames->capacity = capacity;
+    }
+    size_t offset = frames->used;
+    SeenDropFrame* frame = (SeenDropFrame*)(frames->data + offset);
+    frame->owner = owner;
+    frame->step = step;
+    frame->previous = frames->top;
+    frame->state_bytes = padded;
+    memset(frame + 1, 0, padded);
+    frames->used = required;
+    frames->top = offset;
+}
+
+void seen_drop_frames_finish(void* worklist) {
+    SeenDropFrames* frames = (SeenDropFrames*)worklist;
+    if (!frames || frames->used == 0 || frames->top >= frames->used)
+        seen_oom_abort("invalid drop continuation completion", 0);
+    SeenDropFrame* frame = (SeenDropFrame*)(frames->data + frames->top);
+    size_t previous = frame->previous;
+    frames->used = frames->top;
+    frames->top = previous;
+}
+
+void seen_drop_frames_run(int64_t owner, SeenDropFrameStep step,
+    int64_t state_bytes) {
+    if (!owner) return;
+    _Alignas(8) unsigned char initial[4096];
+    SeenDropFrames frames = {initial, 0, sizeof(initial), SIZE_MAX, initial};
+    seen_drop_frames_push(&frames, owner, step, state_bytes);
+    while (frames.used) {
+        SeenDropFrame* frame = (SeenDropFrame*)(frames.data + frames.top);
+        /* Copy these values before entering user/compiler code. push may grow
+         * the vector; callbacks must not use their state pointer after push. */
+        int64_t current = frame->owner;
+        SeenDropFrameStep callback = frame->step;
+        void* state = frame + 1;
+        callback(current, &frames, state);
+    }
+    if (frames.data != initial)
+        seen_checked_free(frames.data, (int64_t)frames.capacity);
+}
+
 /* Runtime containers (Vec, HashMap, BTreeMap, LinkedList, Map, SmallVec,
  * ByteArray, ByteBuffer, primitive buffers). A container header is a value
  * like any other: it comes from the current routing target. Everything the

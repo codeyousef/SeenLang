@@ -100,6 +100,12 @@ typedef struct {
     int64_t allocationFailures;
 } SeenMemorySnapshot;
 
+// A step may push or finish only after its final access to state: vector
+// growth can relocate it. State starts zeroed; its first word is the phase.
+typedef void (*SeenDropFrameStep)(int64_t owner, void* worklist, void* state);
+void seen_drop_frames_run(int64_t owner, SeenDropFrameStep step, int64_t state_bytes);
+void seen_drop_frames_push(void* worklist, int64_t owner, SeenDropFrameStep step, int64_t state_bytes);
+void seen_drop_frames_finish(void* worklist);
 void* seen_checked_malloc(int64_t size);
 
 // Forward declarations for generator types
