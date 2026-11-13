@@ -1,10 +1,9 @@
 /// Generic free functions retain one erased implementation. Compare the value
 /// ABI at each signature root, not the spelling of phantom runtime payloads.
-import parser.real_parser.{genericParameterCount, genericParameterNameAt}
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute}
 import typechecker.semantic_registry.{semanticBuiltinGenericArity}
-import codegen.ir_type_mapping.{mapTypeImpl, normalizeSeenTypeNameImpl, normalizeDeclaredTypeNodeImpl}
-import codegen.ir_generic_aggregate.{GenericAggregateFunctionDefinition, GenericAggregateFunctionUse, g_genericAggregateOpenParameters, g_genericAggregateClassOwners, genericAggregateRegistryImpl, genericAggregateResolveTypeImpl, genericAggregateValueTypeImpl, genericAggregateRuntimeTypeImpl, rejectGenericAggregateImpl}
+import codegen.ir_type_mapping.{mapTypeImpl, normalizeSeenTypeNameImpl, normalizeDeclaredTypePartsImpl}
+import codegen.ir_generic_aggregate.{GenericAggregateFunctionDefinition, GenericAggregateFunctionUse, g_genericAggregateOpenParameters, g_genericAggregateClassOwners, genericAggregateRegistryImpl, genericAggregateResolveTypeImpl, genericAggregateValueTypeImpl, genericAggregateRuntimeTypeImpl, rejectGenericAggregateImpl, genericAggregateFunctionGenericCountImpl, genericAggregateParameterNameImpl, genericAggregateFunctionParameterTypeImpl, genericAggregateFunctionReturnTypeImpl}
 
 fun genericAggregateFunctionBeforeTypeImpl(
     definition: GenericAggregateFunctionDefinition, spelling: String)
@@ -18,9 +17,8 @@ fun genericAggregateFunctionBeforeTypeImpl(
     reference.base = normalizeSeenTypeNameImpl(reference.base)
     let parameters = Array<String>()
     var i = 0
-    while i < genericParameterCount(definition.declaration.decorators) {
-        parameters.push(genericParameterNameAt(
-            definition.declaration.decorators, i))
+    while i < genericAggregateFunctionGenericCountImpl(definition) {
+        parameters.push(genericAggregateParameterNameImpl(definition.owner, i))
         i = i + 1
     }
     let previousParameters = g_genericAggregateOpenParameters
@@ -45,9 +43,8 @@ fun genericAggregateFunctionAfterTypeImpl(
     declared.base = normalizeSeenTypeNameImpl(declared.base)
     let parameters = Array<String>()
     var i = 0
-    while i < genericParameterCount(definition.declaration.decorators) {
-        parameters.push(genericParameterNameAt(
-            definition.declaration.decorators, i))
+    while i < genericAggregateFunctionGenericCountImpl(definition) {
+        parameters.push(genericAggregateParameterNameImpl(definition.owner, i))
         i = i + 1
     }
     if parameters.length() != use.arguments.length() {
@@ -203,26 +200,37 @@ fun genericAggregateFunctionValueCompatibleImpl(before: TypeRef,
     return false
 }
 
+// Recover the same physical spelling formerly read from a TypeNode. The
+// registry's trailing nullable marker still distinguishes nullable sugar.
+fun genericAggregateFunctionAbiSpellingImpl(spelling: String) r: String {
+    let reference = parseTypeRef(spelling, 0, 0, "")
+    if not reference.valid { return spelling }
+    let nullable = reference.nullable
+    reference.nullable = false
+    return normalizeDeclaredTypePartsImpl(reference.canonical(), nullable)
+}
+
 fun validateGenericAggregateFunctionAbiImpl(
     definition: GenericAggregateFunctionDefinition,
     use: GenericAggregateFunctionUse) r: Bool {
 
     var i = 0
-    while i < definition.declaration.params.length() {
-        let parameter = definition.declaration.params[i]
-        let spelling = normalizeDeclaredTypeNodeImpl(parameter.paramType)
+    while i < definition.parameterNames.length() {
+        let spelling = genericAggregateFunctionAbiSpellingImpl(
+            genericAggregateFunctionParameterTypeImpl(definition, i))
         let before = genericAggregateFunctionBeforeTypeImpl(definition,
             spelling)
         let after = genericAggregateFunctionAfterTypeImpl(definition, use,
             spelling)
         if not genericAggregateFunctionValueCompatibleImpl(before, after,
             definition.moduleName) {
-            println("Error: [E_GENERIC_AGGREGATE] generic function parameter requires unsupported value ABI or concrete class specialization: " + definition.owner + " (" + parameter.name + ")")
+            println("Error: [E_GENERIC_AGGREGATE] generic function parameter requires unsupported value ABI or concrete class specialization: " + definition.owner + " (" + definition.parameterNames[i] + ")")
             return false
         }
         i = i + 1
     }
-    let spelling = normalizeDeclaredTypeNodeImpl(definition.declaration.returnType)
+    let spelling = genericAggregateFunctionAbiSpellingImpl(
+        genericAggregateFunctionReturnTypeImpl(definition))
     let before = genericAggregateFunctionBeforeTypeImpl(definition, spelling)
     let after = genericAggregateFunctionAfterTypeImpl(definition, use, spelling)
     if not genericAggregateFunctionValueCompatibleImpl(before, after,

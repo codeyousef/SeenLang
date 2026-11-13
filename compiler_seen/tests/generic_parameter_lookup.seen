@@ -1,7 +1,8 @@
 import parser.real_parser.{FunctionNode, AnnotationNode, ItemNode}
-import bootstrap.frontend.{run_frontend_declarations}
-import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, registerGenericAggregateDeclarationImpl, genericAggregateClassParameterNameImpl, recordGenericFunctionItemDemandImpl, genericAggregateRegistryImpl, setGenericAggregateTrustedStdlibRootImpl, rewriteGenericAggregateSpellingImpl, genericAggregateTypedResultNameImpl, genericAggregateTypedResultSourceImpl, genericAggregateTypedResultArgumentImpl, discoverTypedResultPropagationImpl, genericAggregateIsTrustedResultImpl}
+import bootstrap.frontend.{run_frontend_declarations, run_frontend, FrontendResult}
+import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, registerGenericAggregateDeclarationImpl, genericAggregateClassParameterNameImpl, recordGenericFunctionItemDemandImpl, genericAggregateRegistryImpl, setGenericAggregateTrustedStdlibRootImpl, rewriteGenericAggregateSpellingImpl, genericAggregateTypedResultNameImpl, genericAggregateTypedResultSourceImpl, genericAggregateTypedResultArgumentImpl, discoverTypedResultPropagationImpl, genericAggregateIsTrustedResultImpl, configureGenericAggregateReparseImpl, recordGenericAggregateFunctionBodyImpl, recordGenericAggregateFunctionUseImpl, genericAggregateResolveTypeImpl}
 import typechecker.local_types.{resolveLocalTypes, rewriteLocalFunctionItems}
+import codegen.ir_generic_aggregate_function_body.{validateGenericAggregateFunctionUsesImpl}
 import typechecker.type_ref.{TypeRef, parseTypeRef}
 import typechecker.ownership_rules.{conventionTableClear, conventionTableSet, conventionTableWord}
 import codegen.ir_generic_aggregate_visit.{copyGenericInstantiationConventionsImpl, normalizeConcreteResultConventionImpl}
@@ -137,11 +138,46 @@ fun concreteCopyResultWords() r: Bool {
     return conventionTableWord("probe::explicitGetter", -2) == "borrow"
 }
 
+var proofReparseCalls: Int = 0
+var proofReparseLanguage: String = ""
+fun proofReparseSource() r: String {
+    return "fun size<T>(values: Array<T>) r: Int { return values.length() }"
+}
+fun proofReparseModule(file: String, language: String) r: FrontendResult {
+    proofReparseCalls = proofReparseCalls + 1
+    proofReparseLanguage = language
+    if file != "compiler_seen/src/proof_owner.seen" { return FrontendResult.new() }
+    return run_frontend(proofReparseSource(), file, "en")
+}
+fun scopedProofBodyOwner() r: Bool {
+    resetGenericAggregateSpecializationImpl()
+    let parsed = run_frontend(proofReparseSource(), "compiler_seen/src/proof_owner.seen", "en")
+    if not parsed.success { return false }
+    registerGenericAggregateDeclarationImpl(parsed.program, "proof", "compiler_seen/src/proof_owner.seen")
+    var i = 0
+    while i < parsed.program.items.length() {
+        if parsed.program.items[i].itemType == "Function" {
+            recordGenericAggregateFunctionBodyImpl(parsed.program.items[i].function, "proof")
+        }
+        i = i + 1
+    }
+    parsed.program.free()
+    let reference = parseTypeRef("size<String>", 0, 0, "")
+    genericAggregateResolveTypeImpl(reference, "proof", 0)
+    recordGenericAggregateFunctionUseImpl(reference, "proof")
+    configureGenericAggregateReparseImpl(proofReparseModule, "ar")
+    if not validateGenericAggregateFunctionUsesImpl() { return false }
+    if proofReparseCalls != 1 or proofReparseLanguage != "ar" { return false }
+    if not validateGenericAggregateFunctionUsesImpl() { return false }
+    return proofReparseCalls == 1
+}
+
 fun main() r: Int {
     if not callbackDemandSchema() { return 15 }
     if not callbackVisitReplay() { return 17 }
     if not typedResultDemandIdentity() { return 18 }
     if not concreteCopyResultWords() { return 19 }
+    if not scopedProofBodyOwner() { return 20 }
     conventionTableClear()
     conventionTableSet("source::generic", -8, "global-only", "proved roots")
     conventionTableSet("source::generic", -7, ",T,", "layout")
@@ -170,6 +206,9 @@ fun main() r: Int {
     // A missing import cannot pick between unrelated declarations.
     prepareModuleFunctionIdentityImpl("unrelated", "unrelated")
     if genericAggregateClassParameterNameImpl("Pair", 0, 2) != "" { return 11 }
+    alpha.program.free()
+    beta.program.free()
+    entry.program.free()
     prepareModuleFunctionIdentityImpl("entry", "entry")
     if specializeGenericTypeImpl("alpha::Pair<Int, Float>", "Pair", "Right") != "Float" { return 2 }
     if specializeGenericTypeImpl("beta::Pair<Int, Float>", "Pair", "Two") != "Float" { return 3 }

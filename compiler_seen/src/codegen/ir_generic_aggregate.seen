@@ -5,10 +5,11 @@
 import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode, AnnotationNode, genericParameterCount, genericParameterNameAt, genericParameterModifierAt, BlockNode, ParserExpressionNode, getUiSlotCount, getUiSlotBlock}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticCanonicalDeclaration, semanticBuiltinGenericArity, semanticIsBuiltinType, semanticIsSimdBuiltinType, SemanticDiagnostic}
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute}
-import typechecker.local_types.{resolveLocalTypes, rewriteLocalFunctionItems}
+import typechecker.local_types.{resolveLocalTypes, rewriteLocalFunctionItems, localParameterSpelling}
 import typechecker.lexical_semantic.{collectSemanticDeclarationsInto}
 import codegen.ir_module_function_identity.{moduleFunctionNamespaceImpl, moduleSourceDeclarationOwnerImpl, g_moduleFunctionOwner, moduleCanonicalNativeFunctionSymbolImpl}
 import process.process.{processExit}
+import bootstrap.frontend.{FrontendResult}
 
 /// Source-facing lowering rejection uses the compiler's ordinary exit status,
 /// not the runtime panic/abort protocol used by compiled program invariants.
@@ -30,7 +31,9 @@ class GenericAggregateDemand {
 class GenericAggregateFunctionDefinition {
     var owner: String
     var moduleName: String
-    var declaration: FunctionNode
+    var name: String
+    var file: String
+    var parameterNames: Array<String>
     var hasBody: Bool
 }
 
@@ -43,8 +46,9 @@ class GenericAggregateFunctionUse {
 
 var g_genericAggregateFunctions: Array<GenericAggregateFunctionDefinition> = Array<GenericAggregateFunctionDefinition>()
 var g_genericAggregateFunctionUses: Array<GenericAggregateFunctionUse> = Array<GenericAggregateFunctionUse>()
-var g_genericAggregateClassDefinitions: Array<ClassNode> = Array<ClassNode>()
 var g_genericAggregateClassOwners: Array<String> = Array<String>()
+var g_genericAggregateStaticOwners: Array<String> = Array<String>()
+var g_genericAggregateStaticNames: Array<String> = Array<String>()
 
 var g_genericAggregateRegistry: SemanticDeclarationRegistry = SemanticDeclarationRegistry.new()
 var g_genericAggregateDemands: Array<GenericAggregateDemand> = Array<GenericAggregateDemand>()
@@ -75,9 +79,12 @@ fun resetGenericAggregateSpecializationImpl() r: Void {
     g_genericAggregateOpenParameters = Array<String>()
     g_genericAggregateFunctions = Array<GenericAggregateFunctionDefinition>()
     g_genericAggregateFunctionUses = Array<GenericAggregateFunctionUse>()
-    g_genericAggregateClassDefinitions = Array<ClassNode>()
     g_genericAggregateClassOwners = Array<String>()
+    g_genericAggregateStaticOwners = Array<String>()
+    g_genericAggregateStaticNames = Array<String>()
     g_genericAggregateTrustedStdlibRoot = ""
+    g_genericAggregateReparse = missingGenericAggregateReparseImpl
+    g_genericAggregateLanguage = "en"
     g_genericResultPropagationSources = Array<String>()
     g_genericResultPropagationTargets = Array<String>()
     g_genericResultPropagationModules = Array<String>()
@@ -97,7 +104,7 @@ fun genericAggregateDiscoveryEffectsImpl() r: Int {
 // Number of classes registered for generic lowering (all classes of the
 // program, collected in Pass 1).
 fun genericAggregateClassCountImpl() r: Int {
-    return g_genericAggregateClassDefinitions.length()
+    return g_genericAggregateClassOwners.length()
 }
 
 // Fill names/params with every generic class and its comma-separated
@@ -105,20 +112,21 @@ fun genericAggregateClassCountImpl() r: Int {
 fun genericAggregateClassParameterTableImpl(names: Array<String>,
     params: Array<String>) r: Void {
 
+    let registry = genericAggregateRegistryImpl()
     var i = 0
-    while i < g_genericAggregateClassDefinitions.length() {
-        let classNode = g_genericAggregateClassDefinitions[i]
-        let count = genericParameterCount(classNode.decorators)
+    while i < g_genericAggregateClassOwners.length() {
+        let owner = g_genericAggregateClassOwners[i]
+        let count = registry.genericParameterCountForOwner(owner)
         if count > 0 {
             var joined = ""
             var p = 0
             while p < count {
                 if p > 0 { joined = joined + "," }
-                joined = joined + genericParameterNameAt(classNode.decorators, p)
+                joined = joined + genericAggregateParameterNameImpl(owner, p)
                 p = p + 1
             }
-            names.push(classNode.name)
-            params.push(joined)
+            let index = registry.findCanonical(owner)
+            if index >= 0 { names.push(registry.names[index]); params.push(joined) }
         }
         i = i + 1
     }
@@ -209,24 +217,86 @@ fun genericAggregateStaticConstantSymbolImpl(declaration: String,
     if index < 0 { return "" }
     let owner = g_genericAggregateRegistry.canonicalNames[index]
     var c = 0
-    while c < g_genericAggregateClassOwners.length() {
-        if g_genericAggregateClassOwners[c] == owner {
-            let methods = g_genericAggregateClassDefinitions[c].methods
-            var m = 0
-            while m < methods.length() {
-                let method = methods[m]
-                if method.isStatic and method.name ==
-                    "__seen_static_constant_" + member and
-                    method.hasDecorator("static_constant") {
-                    return owner + "." + method.name
-                }
-                m = m + 1
-            }
-            return ""
+    while c < g_genericAggregateStaticOwners.length() {
+        if g_genericAggregateStaticOwners[c] == owner and
+            g_genericAggregateStaticNames[c] == "__seen_static_constant_" + member {
+            return owner + "." + g_genericAggregateStaticNames[c]
         }
         c = c + 1
     }
     return ""
+}
+
+fun genericAggregateParameterNameImpl(owner: String, index: Int) r: String {
+    let registry = genericAggregateRegistryImpl()
+    var at = 0
+    var i = 0
+    while i < registry.genericOwners.length() {
+        if registry.genericOwners[i] == owner {
+            if at == index { return registry.genericNames[i] }
+            at = at + 1
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+fun genericAggregateFunctionGenericCountImpl(definition: GenericAggregateFunctionDefinition) r: Int {
+    return genericAggregateRegistryImpl().genericParameterCountForOwner(definition.owner)
+}
+
+fun genericAggregateFunctionParameterTypeImpl(definition: GenericAggregateFunctionDefinition,
+    index: Int) r: String {
+    let registry = genericAggregateRegistryImpl()
+    return localParameterSpelling(registry.callableParameterTypeList(
+        registry.findCanonical(definition.owner)), index)
+}
+
+fun genericAggregateFunctionReturnTypeImpl(definition: GenericAggregateFunctionDefinition) r: String {
+    let registry = genericAggregateRegistryImpl()
+    return registry.callableReturnTypeName(registry.findCanonical(definition.owner))
+}
+
+fun genericAggregateFunctionDefinitionAtImpl(index: Int) r: GenericAggregateFunctionDefinition {
+    return g_genericAggregateFunctions[index]
+}
+
+fun genericAggregateFunctionUseAtImpl(index: Int) r: GenericAggregateFunctionUse {
+    return g_genericAggregateFunctionUses[index]
+}
+
+fun missingGenericAggregateReparseImpl(file: String, language: String) r: FrontendResult {
+    rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] source body parser is not configured: " + file)
+    return FrontendResult.new()
+}
+
+var g_genericAggregateReparse: (String, String) -> FrontendResult = missingGenericAggregateReparseImpl
+var g_genericAggregateLanguage: String = "en"
+
+fun configureGenericAggregateReparseImpl(parser: (String, String) -> FrontendResult,
+    language: String) r: Void {
+    g_genericAggregateReparse = parser
+    g_genericAggregateLanguage = language
+}
+
+// Reparse only a demanded body, through the driver's exact language and
+// alias-normalizing parser. This detached owner stays live through the proof.
+fun loadGenericAggregateFunctionBodyImpl(file: String, name: String, owner: String) r: ItemNode {
+    let frontend = g_genericAggregateReparse(file, g_genericAggregateLanguage)
+    if not frontend.success {
+        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] cannot reparse demanded source body: " + file)
+    }
+    var i = 0
+    while i < frontend.program.items.length() {
+        if frontend.program.items[i].itemType == "Function" and
+            frontend.program.items[i].function.name == name {
+            frontend.program.items.swap(i, frontend.program.items.length() - 1)
+            return frontend.program.items.pop()
+        }
+        i = i + 1
+    }
+    rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] demanded source body is missing: " + owner)
+    return ItemNode.new()
 }
 
 fun genericAggregateRegistryImpl() r: SemanticDeclarationRegistry {
@@ -294,7 +364,6 @@ fun recordGenericAggregateFunctionBodyImpl(function: FunctionNode,
     while i < g_genericAggregateFunctions.length() {
         let definition = g_genericAggregateFunctions[i]
         if definition.owner == owner {
-            definition.declaration = function
             definition.hasBody = not function.isExtern
             g_genericAggregateDiscoveryEffects = g_genericAggregateDiscoveryEffects + 1
             return
@@ -318,9 +387,9 @@ fun recordGenericAggregateFunctionUseImpl(reference: TypeRef,
         i = i + 1
     }
     if definition < 0 { return -1 }
-    let function = g_genericAggregateFunctions[definition].declaration
-    if genericParameterCount(function.decorators) == 0 { return -1 }
-    if reference.arguments.length() != genericParameterCount(function.decorators) {
+    let function = g_genericAggregateFunctions[definition]
+    if genericAggregateFunctionGenericCountImpl(function) == 0 { return -1 }
+    if reference.arguments.length() != genericAggregateFunctionGenericCountImpl(function) {
         rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] generic function argument arity mismatch: " + owner)
     }
     let key = reference.canonicalIdentity()
@@ -363,19 +432,22 @@ fun registerGenericAggregateDeclarationImpl(program: ProgramNode,
         let item = program.items[i]
         if item.itemType == "Class" {
             let canonical = semanticCanonicalDeclaration(moduleName, item.classNode.name)
-            g_genericAggregateClassDefinitions.push(item.classNode)
             g_genericAggregateClassOwners.push(canonical)
-            // Alias lowering also needs the raw target, while semantic type
-            // resolution keeps declaration identities and lifecycle metadata.
             var methodIndex = 0
             while methodIndex < item.classNode.methods.length() {
-                if item.classNode.methods[methodIndex].name == "drop" or
-                    item.classNode.methods[methodIndex].name == "free" {
+                let method = item.classNode.methods[methodIndex]
+                if method.isStatic and method.hasDecorator("static_constant") {
+                    g_genericAggregateStaticOwners.push(canonical)
+                    g_genericAggregateStaticNames.push(method.name)
+                }
+                if method.name == "drop" or method.name == "free" {
                     g_genericAggregateRegistry.registerDecorator(canonical,
                         "value_ineligible", Array<String>())
                 }
                 methodIndex = methodIndex + 1
             }
+            // Alias lowering also needs the raw target, while semantic type
+            // resolution keeps declaration identities and lifecycle metadata.
             var d = 0
             while d < item.classNode.decorators.length() {
                 let decorator = item.classNode.decorators[d]
@@ -385,9 +457,16 @@ fun registerGenericAggregateDeclarationImpl(program: ProgramNode,
                 d = d + 1
             }
         } else if item.itemType == "Function" {
+            let names = Array<String>()
+            var parameter = 0
+            while parameter < item.function.params.length() {
+                names.push(item.function.params[parameter].name)
+                parameter = parameter + 1
+            }
             g_genericAggregateFunctions.push(GenericAggregateFunctionDefinition{
                 owner: semanticCanonicalDeclaration(moduleName, item.function.name),
-                moduleName: moduleName, declaration: item.function, hasBody: false})
+                moduleName: moduleName, name: item.function.name, file: file,
+                parameterNames: names, hasBody: false})
         }
         i = i + 1
     }
@@ -670,11 +749,12 @@ fun genericAggregateTrustedDefaultImpl(reference: TypeRef,
     while i < g_genericAggregateFunctions.length() {
         let definition = g_genericAggregateFunctions[i]
         if definition.owner == owner {
-            let function = definition.declaration
-            return function.name == "__default" and function.isExtern and function.params.length() == 0 and
-                genericParameterCount(function.decorators) == 1 and
-                not function.returnType.isNullable and
-                function.returnType.typeName == genericParameterNameAt(function.decorators, 0)
+            return definition.name == "__default" and
+                g_genericAggregateRegistry.declarationDetails[index].contains("extern") and
+                definition.parameterNames.length() == 0 and
+                genericAggregateFunctionGenericCountImpl(definition) == 1 and
+                genericAggregateFunctionReturnTypeImpl(definition) ==
+                    genericAggregateParameterNameImpl(definition.owner, 0)
         }
         i = i + 1
     }
@@ -692,24 +772,20 @@ fun genericAggregateTrustedBoxedResultImpl(definition: GenericAggregateFunctionD
             g_genericAggregateTrustedStdlibRoot + "/core/result.seen" {
         return false
     }
-    let function = definition.declaration
-    if function.isExtern or function.params.length() != 1 or
-        genericParameterCount(function.decorators) != 2 or function.returnType.isNullable {
-        return false
-    }
+    if g_genericAggregateRegistry.declarationDetails[index].contains("extern") or
+        definition.parameterNames.length() != 1 or
+        genericAggregateFunctionGenericCountImpl(definition) != 2 { return false }
     var payload = 0
-    if function.name == "Err" { payload = 1 }
-    else if function.name != "Ok" { return false }
-    if function.params[0].paramType.isNullable or
-        function.params[0].paramType.typeName != genericParameterNameAt(function.decorators, payload) {
-        return false
-    }
-    let result = parseTypeRef(function.returnType.typeName, 0, 0, "")
-    let valid = result.valid and result.base == "Result" and result.arguments.length() == 2
-    var matches = valid
-    if valid {
-        matches = result.arguments[0].base == genericParameterNameAt(function.decorators, 0) and
-            result.arguments[1].base == genericParameterNameAt(function.decorators, 1)
+    if definition.name == "Err" { payload = 1 }
+    else if definition.name != "Ok" { return false }
+    if genericAggregateFunctionParameterTypeImpl(definition, 0) !=
+        genericAggregateParameterNameImpl(definition.owner, payload) { return false }
+    let result = parseTypeRef(genericAggregateFunctionReturnTypeImpl(definition), 0, 0, "")
+    var matches = result.valid and result.base == "Result" and
+        result.arguments.length() == 2 and not result.nullable
+    if matches {
+        matches = result.arguments[0].base == genericAggregateParameterNameImpl(definition.owner, 0) and
+            result.arguments[1].base == genericAggregateParameterNameImpl(definition.owner, 1)
     }
     result.free()
     return matches
