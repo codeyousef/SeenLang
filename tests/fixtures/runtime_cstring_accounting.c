@@ -155,6 +155,14 @@ int main(int argc, char **argv) {
     seen_runtime_init(4, sample_args);
     for (int mode = 0; mode < 2; mode++) {
         if (mode) seen_string_rc_enable();
+        // RC strings initialize pool metadata on their first allocation.
+        // Warm that path, require every live owner to be released, then
+        // measure both live bytes and retained pool capacity over 100 rounds.
+        SeenArray *warm = __GetCommandLineArgs();
+        seen_args_release_strings(warm);
+        seen_arr_free(warm);
+        if (seen_memory_used_bytes() != baseline_live) return 23;
+        int64_t argument_reserve = seen_memory_reserved_bytes();
         for (int iteration = 0; iteration < 100; iteration++) {
             SeenArray *snapshot = __GetCommandLineArgs();
             if (snapshot->len != 4) return 20;
@@ -171,7 +179,7 @@ int main(int argc, char **argv) {
                 seen_str_release(copy);
             }
             require_balanced("argument snapshot owner cleanup", baseline_live,
-                baseline_reserve);
+                argument_reserve);
         }
     }
     printf("PASS: runtime C-string callers restore live accounting\n");
