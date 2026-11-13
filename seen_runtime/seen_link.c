@@ -1127,9 +1127,9 @@ void* seen_region_scope_enter(int64_t initial_bytes, int64_t strategy) {
     return region;
 }
 
-/* Regional immutable objects do not release individual aliases. Their field
- * counts, including references to heap objects outside the region, are still
- * released exactly once when the owning region ends. */
+/* Regional aliases do not destroy individual objects. Their owned fields,
+ * including heap resources outside the region, are released exactly once
+ * when the owning region ends. */
 #ifdef SEEN_LINK_IN_RUNTIME
 static size_t seen_route_cleanup_hash(const void* payload, size_t capacity) {
     uint64_t hash = (uint64_t)(uintptr_t)payload;
@@ -1156,7 +1156,7 @@ static void seen_route_value_finalizer(SeenRouteRegion* region, void* payload,
         region->cleanup_count >= region->cleanup_bucket_count - region->cleanup_bucket_count / 4) {
         size_t capacity = region->cleanup_bucket_count ? region->cleanup_bucket_count * 2 : 64;
         if (capacity < region->cleanup_bucket_count ||
-            capacity > SIZE_MAX / sizeof(SeenRouteValueFinalizer*))
+            capacity > (size_t)INT64_MAX / sizeof(SeenRouteValueFinalizer*))
             seen_link_fatal("regional cleanup index overflow");
         SeenRouteValueFinalizer** buckets = seen_route_alloc(region,
             (int64_t)(capacity * sizeof(*buckets)), 8);

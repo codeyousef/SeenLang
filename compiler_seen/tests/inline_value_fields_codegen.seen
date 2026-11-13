@@ -296,6 +296,20 @@ fun main() r: Int {
         "typed Result class storage must use its real registered 24-byte layout")
     expectValueFields(not typedResultGlue.contains("@seen_result_drop_erased"),
         "typed Result ownership must never enter the obsolete boxed payload ABI")
+    names.push("RegionChain")
+    layouts.push("{ i64 }")
+    fieldTypes.push("Option<RegionChain>")
+    sizes.push(8)
+    let chainOutput = StringBuilder.new()
+    emitDropGlueDefinition(chainOutput, "RegionChain")
+    let chainGlue = chainOutput.toString()
+    expectValueFields(chainGlue.contains("@seen_region_defer_drop(ptr %bp, ptr @\"Option<RegionChain>.__region_drop\")"),
+        "a regional Option tail must be deferred before reading or releasing its box")
+    expectValueFields(chainGlue.contains("@seen_region_defer_drop(ptr %nextp, ptr @\"RegionChain.__region_drop\")"),
+        "a heap chain must defer its next regional node before entering the body loop")
+    expectValueFields(chainGlue.contains("[ %nextv, %chaincontinue ]") and
+        chainGlue.contains("chaincontinue:\n  br label %loop"),
+        "nonregional tail chains must retain their constant-stack loop")
     println("PASS: inline value member callbacks")
     return 0
 }
