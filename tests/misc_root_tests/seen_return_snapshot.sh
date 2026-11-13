@@ -92,3 +92,9 @@ for profile in fast release undefined address; do
         exit 1
     }
 done
+
+source="$ROOT_DIR/tests/fixtures/native-linkedlist-strings/main.seen"
+run_compiler check "$source" > "$TMP_DIR/linkedlist-strings-check.log" 2>&1
+for profile in fast release undefined address; do
+    compile_case "$profile" linkedlist-strings "$source"
+done

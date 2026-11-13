@@ -1,0 +1,46 @@
+extern "C" fun seen_memory_used_bytes() r: Int
+fun usedBytes() r: Int {
+    unsafe { return seen_memory_used_bytes() }
+}
+fun stringOwners(seed: Int) r: Void {
+    let first = "first-" + seed.toString()
+    let second = "second-" + seed.toString()
+    let values = LinkedList<String>()
+    values.pushFront(first)
+    values.pushBack(second)
+    let front = values.popFront()
+    let back = values.popBack()
+    if not values.isEmpty() { abort("String pop did not empty list") }
+    values.pushBack(first)
+    values.clear()
+    values.pushFront(second)
+    values.free()
+    if front.isNone() or back.isNone() or
+        front.unwrap() != first or back.unwrap() != second {
+        abort("String pop did not preserve transferred counts")
+    }
+    // This list owns independent counts of heap String storage. Physical
+    // regional storage reclamation cannot replace element-count cleanup.
+    region {
+        let regional = LinkedList<String>()
+        regional.pushFront(first)
+        regional.pushBack(second)
+        regional.clear()
+        regional.pushBack(first)
+    }
+    if first != "first-" + seed.toString() or second != "second-" + seed.toString() {
+        abort("regional list cleanup destroyed outside String owners")
+    }
+}
+fun main() r: Int {
+    stringOwners(0)
+    let baseline = usedBytes()
+    var i = 0
+    while i < 50 {
+        stringOwners(i)
+        if usedBytes() != baseline { abort("LinkedList String lifecycle leaked") }
+        i = i + 1
+    }
+    println("PASS: native LinkedList String copy, transfer, clear and regional cleanup")
+    return 0
+}
