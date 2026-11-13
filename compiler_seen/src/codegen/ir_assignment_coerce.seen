@@ -5,8 +5,8 @@ import codegen.ir_type_mapping.{isClassTypeImpl, isDataTypeImpl, isClassHandleLi
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl, releaseTypedLiteralStorageImpl}
 import codegen.ir_declarations.{emitNoneConstructorImpl}
 import codegen.ir_option_constructor_state.{emitTypedSomeConstructorState}
-import codegen.ir_autofree_state.{dropUsesMemberwiseCopyState, dropTakeValueReferenceState, dropRegisterInlineValueTempState}
-import codegen.ir_drop_glue.{dropOverwriteSuppressed, dropValueAliasGroupTemp, dropValueRegisterHandleTemp, dropValueClaimHandleTemp, dropValueClaimGroupTemp}
+import codegen.ir_autofree_state.{dropUsesMemberwiseCopyState, dropTakeValueReferenceState, dropRegisterInlineValueTempState, dropKindOfTypeState, dropEnsureGlueState}
+import codegen.ir_drop_glue.{dropOverwriteSuppressed, dropValueAliasGroupTemp, dropValueRegisterHandleTemp, dropValueClaimHandleTemp, dropValueClaimGroupTemp, dropGlueActive, dropRegisterOwnedHandleTemp, dropClaimOwnedHandleTemp, dropStringRegisterTemp, dropStringClaimTemp}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
 import codegen.ir_codegen_type_state.{isInlineDataStructState, isDataTypeState, mapTypeState, getDataTypeSizeState}
 import codegen.ir_option_aggregate.{emitOptionAggregateConstructorImpl}
@@ -87,6 +87,54 @@ fun commitOwnedValueArgumentCoreImpl(output: StringBuilder,
     } else { claimed = dropValueClaimHandleTemp(output, valueReg, typeName) }
     if not claimed {
         abort("error[E_VALUE_REFERENCE_TRACKING]: cannot transfer pending owning Value argument")
+    }
+}
+
+// An ordinary owner is moved before later arguments execute, but remains
+// the caller's cleanup responsibility until every argument has succeeded.
+// Return the word identity used by the fixed return-edge ledger. Pointer
+// callers reify this word for their actual argument ABI, without reevaluation.
+fun parkOrdinaryCallArgumentCoreImpl(output: StringBuilder, typeName: String,
+    valueReg: String) r: String {
+    if not dropGlueActive() or dropKindOfTypeState(typeName) == 0 { return "" }
+    if valueReg == "0" or valueReg == "null" { return "0" }
+    let llvmType = mapTypeState(typeName)
+    if llvmType != "ptr" and llvmType != "i64" {
+        abort("error[E_VALUE_REFERENCE_TRACKING]: owning argument needs typed aggregate storage")
+    }
+    dropEnsureGlueState(typeName)
+    let parked = getNextRegFn(getFeatureRegBoxImpl())
+    if llvmType == "ptr" {
+        output.append("  " + parked + " = ptrtoint ptr " + valueReg + " to i64\n")
+    } else { output.append("  " + parked + " = add i64 " + valueReg + ", 0\n") }
+    if not dropRegisterOwnedHandleTemp(output, parked, typeName) {
+        abort("error[E_VALUE_REFERENCE_TRACKING]: cannot park pending owning argument")
+    }
+    return parked
+}
+fun commitOrdinaryCallArgumentCoreImpl(output: StringBuilder,
+    typeName: String, valueReg: String) r: Void {
+    if valueReg == "" or valueReg == "0" { return }
+    if not dropClaimOwnedHandleTemp(output, valueReg, typeName) {
+        abort("error[E_VALUE_REFERENCE_TRACKING]: cannot transfer pending owning argument")
+    }
+}
+// String argument copies also need distinct ledger identities: two owning
+// arguments may copy the same source register and each carries one count.
+fun parkStringCallArgumentCoreImpl(output: StringBuilder, valueReg: String) r: String {
+    if valueReg == "0" or valueReg == "zeroinitializer" { return valueReg }
+    let parked = getNextRegFn(getFeatureRegBoxImpl())
+    output.append("  " + parked + " = select i1 true, %SeenString " + valueReg +
+        ", %SeenString zeroinitializer\n")
+    if not dropStringRegisterTemp(output, getFeatureRegBoxImpl(), parked) {
+        abort("error[E_VALUE_REFERENCE_TRACKING]: cannot park pending String argument")
+    }
+    return parked
+}
+fun commitStringCallArgumentCoreImpl(output: StringBuilder, valueReg: String) r: Void {
+    if valueReg == "0" or valueReg == "zeroinitializer" { return }
+    if not dropStringClaimTemp(output, valueReg) {
+        abort("error[E_VALUE_REFERENCE_TRACKING]: cannot transfer pending String argument")
     }
 }
 

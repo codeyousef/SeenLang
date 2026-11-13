@@ -33,6 +33,10 @@ for collection in map vec; do
 done
 compile_case fast nominal "$ROOT/tests/fixtures/value-count-inference/nominal_native_name.seen"
 grep -Fxq 'PASS: nominal same-name collection keeps typed source ABI' "$TMP_DIR/nominal-fast.log"
+for profile in fast release undefined address; do
+    compile_case "$profile" pending "$ROOT/tests/fixtures/pending-call-owners/main.seen"
+    grep -Fxq 'PASS: pending ordinary and String arguments clean all early exits' "$TMP_DIR/pending-$profile.log"
+done
 source="$ROOT/tests/fixtures/value-count-inference/main.seen"
 run_compiler check "$source" --explain-conventions >"$TMP_DIR/value-counts.check" 2>&1
 for profile in fast release undefined address; do

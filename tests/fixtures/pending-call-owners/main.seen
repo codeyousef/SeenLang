@@ -1,0 +1,121 @@
+extern "C" fun seen_memory_used_bytes() r: Int
+var ownerDrops: Int = 0
+class Owner {
+    var number: Int
+    let text: String
+    fun drop() r: Void {
+        if this.text == "" { abort("pending argument lost initialized fields") }
+        ownerDrops = ownerDrops + 1
+    }
+}
+class Methods {
+    var tag: Int
+    fun consume(value: Owner, code: Int) r: Int { value.free(); return code }
+    fun inspect(value: Owner, code: Int) r: Int { return value.number + code }
+}
+fun ownerFor(index: Int) r: Owner {
+    return Owner{number: index, text: "owner-" + index.toString()}
+}
+fun arrayFor(index: Int) r: Array<String> {
+    let items = Array<String>()
+    items.push("array-" + index.toString())
+    return items
+}
+fun resultFor(index: Int) r: Result<Array<String>, Int> {
+    return Ok<Array<String>, Int>(arrayFor(index))
+}
+fun argument(fail: Bool) r: Result<Int, Int> {
+    if fail { return Err<Int, Int>(9) }
+    return Ok<Int, Int>(3)
+}
+fun consumeOwner(value: Owner, code: Int) r: Int { value.free(); return code }
+fun inspectOwner(value: Owner, code: Int) r: Int { return value.number + code }
+fun consumeArray(value: Array<String>, code: Int) r: Int { value.free(); return code }
+fun inspectArray(value: Array<String>, code: Int) r: Int { return value.length() + code }
+fun consumeResult(value: Result<Array<String>, Int>, code: Int) r: Int {
+    let payload = value.intoOk()
+    payload.free()
+    return code
+}
+fun inspectResult(value: Result<Array<String>, Int>, code: Int) r: Int {
+    if value.isErr() { abort("fresh result unexpectedly failed") }
+    return code
+}
+fun consumeString(value: String, code: Int) r: Int { value.free(); return code }
+fun attemptOwned(index: Int, fail: Bool) r: Result<Int, Int> {
+    return Ok<Int, Int>(consumeOwner(ownerFor(index), argument(fail)?))
+}
+fun attemptBorrowed(index: Int, fail: Bool) r: Result<Int, Int> {
+    return Ok<Int, Int>(inspectOwner(ownerFor(index), argument(fail)?))
+}
+fun attemptArray(index: Int, fail: Bool) r: Result<Int, Int> {
+    return Ok<Int, Int>(consumeArray(arrayFor(index), argument(fail)?))
+}
+fun attemptBorrowedArray(index: Int, fail: Bool) r: Result<Int, Int> {
+    return Ok<Int, Int>(inspectArray(arrayFor(index), argument(fail)?))
+}
+fun attemptResult(index: Int, fail: Bool) r: Result<Int, Int> {
+    return Ok<Int, Int>(consumeResult(resultFor(index), argument(fail)?))
+}
+fun attemptBorrowedResult(index: Int, fail: Bool) r: Result<Int, Int> {
+    return Ok<Int, Int>(inspectResult(resultFor(index), argument(fail)?))
+}
+fun attemptString(index: Int, fail: Bool) r: Result<Int, Int> {
+    let original = "string-" + index.toString()
+    let code = consumeString(original, argument(fail)?)
+    if original != "string-" + index.toString() { abort("owning String argument destroyed caller copy") }
+    return Ok<Int, Int>(code)
+}
+fun attemptMethod(index: Int, fail: Bool) r: Result<Int, Int> {
+    let methods = Methods{tag: 1}
+    return Ok<Int, Int>(methods.consume(ownerFor(index), argument(fail)?))
+}
+fun attemptBorrowedMethod(index: Int, fail: Bool) r: Result<Int, Int> {
+    let methods = Methods{tag: 1}
+    return Ok<Int, Int>(methods.inspect(ownerFor(index), argument(fail)?))
+}
+fun attemptMoved(index: Int, fail: Bool) r: Result<Int, Int> {
+    var original = ownerFor(index)
+    defer { original = ownerFor(index + 1000) }
+    return Ok<Int, Int>(consumeOwner(original, argument(fail)?))
+}
+fun round(index: Int) r: Void {
+    let before = ownerDrops
+    let a = attemptOwned(index, true)
+    let b = attemptOwned(index, false)
+    let c = attemptBorrowed(index, true)
+    let d = attemptBorrowed(index, false)
+    let e = attemptArray(index, true)
+    let f = attemptArray(index, false)
+    let g = attemptBorrowedArray(index, true)
+    let h = attemptBorrowedArray(index, false)
+    let i = attemptResult(index, true)
+    let j = attemptResult(index, false)
+    let k = attemptBorrowedResult(index, true)
+    let l = attemptBorrowedResult(index, false)
+    let m = attemptString(index, true)
+    let n = attemptString(index, false)
+    let o = attemptMethod(index, true)
+    let p = attemptMethod(index, false)
+    let q = attemptBorrowedMethod(index, true)
+    let r = attemptBorrowedMethod(index, false)
+    let s = attemptMoved(index, true)
+    let t = attemptMoved(index, false)
+    if a.isOk() or b.isErr() or c.isOk() or d.isErr() or e.isOk() or f.isErr() or
+        g.isOk() or h.isErr() or i.isOk() or j.isErr() or k.isOk() or l.isErr() or
+        m.isOk() or n.isErr() or o.isOk() or p.isErr() or q.isOk() or r.isErr() or
+        s.isOk() or t.isErr() { abort("pending arguments changed error propagation") }
+    if ownerDrops != before + 12 { abort("pending owner argument did not drop exactly once") }
+}
+fun main() r: Int {
+    round(100)
+    let baseline = seen_memory_used_bytes()
+    var index = 0
+    while index < 50 {
+        round(index)
+        index = index + 1
+    }
+    if seen_memory_used_bytes() != baseline { abort("pending call arguments leaked allocations") }
+    println("PASS: pending ordinary and String arguments clean all early exits")
+    return 0
+}

@@ -8,7 +8,7 @@ import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBo
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getGlobalCurrentClassNameImpl, getGlobalStructNamesImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, getGlobalFuncNamesImpl, getGlobalFuncRetTypesImpl, findActiveVariableIndexWithGlobalStateImpl}
 import codegen.ir_codegen_module_state.{findModuleConstantWithModuleStateImpl, getModuleConstantTypeWithModuleStateImpl, moduleConstantInvariantLoadSuffixWithModuleStateImpl}
 import codegen.ir_codegen_type_state.{mapTypeState, isInlineDataStructState}
-import codegen.ir_autofree_state.{dropUsesMemberwiseCopyState}
+import codegen.ir_autofree_state.{dropUsesMemberwiseCopyState, dropMarkCallArgumentsPreparedState}
 import codegen.ir_assignment_coerce.{prepareValueReferenceCoreImpl,
     parkOwnedValueArgumentCoreImpl, commitOwnedValueArgumentCoreImpl}
 import codegen.ir_decl_registry.{hasConventionMarkImpl, getFunctionReturnTypeStateImpl}
@@ -83,7 +83,9 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
     emitMethodDisjointnessChecksState(ctx, output, expr)
     if expr.literalValue == "" and expr.operands.length() == 0 and
         findActiveVariableIndexWithGlobalStateImpl(varNames, methodName) >= 0 {
-        return lowerCallExpression(ctx, expr)
+        let delegatedCallResult = lowerCallExpression(ctx, expr)
+        dropMarkCallArgumentsPreparedState()
+        return delegatedCallResult
     }
     var receiverReg: String = ""
     var receiverType: String = "String"
@@ -337,7 +339,9 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
             unresolvedFunctionRetType,
             isStandaloneParserWorkaroundImpl(methodName))
         if unresolvedFinalPlan.shouldLowerAsCall {
-            return lowerCallExpression(ctx, expr)
+            let delegatedCallResult = lowerCallExpression(ctx, expr)
+            dropMarkCallArgumentsPreparedState()
+            return delegatedCallResult
         }
 
         if unresolvedFinalPlan.shouldUseStandaloneParserWorkaround {

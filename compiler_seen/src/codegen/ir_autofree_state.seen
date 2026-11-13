@@ -1192,6 +1192,32 @@ fun dropCalleeIsConstructorState(callee: String) r: Bool {
 // One argument of a call to funcName was evaluated into argReg. An own
 // parameter takes the value (move); any other parameter borrows it, so a
 // fresh owned value is dropped once the call has returned (D1(c)).
+// A nested lowering call owns one preparation frame. Common argument
+// lowering moves its sources exactly once, before later arguments/defers
+// can repopulate those slots. Raw builtin paths keep their post-call moves.
+var g_dropCallPreparationDepth: Int = 0
+var g_dropCallPreparationFrames: Array<Int> = Array<Int>()
+fun dropPushCallPreparationState() r: Void {
+    if not dropGlueActive() { return }
+    if g_dropCallPreparationDepth < g_dropCallPreparationFrames.length() {
+        g_dropCallPreparationFrames[g_dropCallPreparationDepth] = 0
+    } else { g_dropCallPreparationFrames.push(0) }
+    g_dropCallPreparationDepth = g_dropCallPreparationDepth + 1
+}
+fun dropPopCallPreparationState() r: Void {
+    if not dropGlueActive() { return }
+    if g_dropCallPreparationDepth > 0 { g_dropCallPreparationDepth = g_dropCallPreparationDepth - 1 }
+}
+fun dropMarkCallArgumentsPreparedState() r: Void {
+    if g_dropCallPreparationDepth > 0 {
+        g_dropCallPreparationFrames[g_dropCallPreparationDepth - 1] = 1
+    }
+}
+fun dropCallArgumentsPreparedState() r: Bool {
+    return g_dropCallPreparationDepth > 0 and
+        g_dropCallPreparationFrames[g_dropCallPreparationDepth - 1] == 1
+}
+
 fun dropNoteCallArgumentState(ctx: CodegenLoweringContext,
     output: StringBuilder, funcName: String, argIdx: Int,
     argExpr: ParserExpressionNode, argReg: String, argType: String,
@@ -1224,13 +1250,16 @@ fun dropAfterCallState(ctx: CodegenLoweringContext, output: StringBuilder,
 
     if not dropGlueActive() { return }
     if dropCalleeIsConstructorState(expr.callee) {
-        dropMoveExprListCtxState(ctx, output, expr.arguments, varNames)
+        if not dropCallArgumentsPreparedState() {
+            dropMoveExprListCtxState(ctx, output, expr.arguments, varNames)
+        }
         dropTempDiscardSince(tempMark)
         return
     }
     var argIdx = 0
     while argIdx < expr.arguments.length() {
-        if dropCalleeOwnsArgumentState(expr.callee, argIdx) {
+        if not dropCallArgumentsPreparedState() and
+            dropCalleeOwnsArgumentState(expr.callee, argIdx) {
             dropMoveOutOfExprCtxState(ctx, output, expr.arguments[argIdx],
                 varNames)
         }
@@ -1280,7 +1309,7 @@ fun dropAfterMethodCallState(ctx: CodegenLoweringContext,
         storeBase == "BTreeMap" or storeBase == "LinkedList" or
         storeBase == "Array" {
         // A builtin container keeps what it is given.
-        if builtinMethodStoresArguments(methodName) {
+        if builtinMethodStoresArguments(methodName) and not dropCallArgumentsPreparedState() {
             dropMoveExprListCtxState(ctx, output, expr.arguments, varNames)
         }
         // A built-in container may keep what it was given.
@@ -1298,8 +1327,8 @@ fun dropAfterMethodCallState(ctx: CodegenLoweringContext,
     if owner != "" {
         var argIdx = 0
         while argIdx < expr.arguments.length() {
-            if dropCalleeOwnsArgumentState(owner + "_" + methodName,
-                argIdx) {
+            if not dropCallArgumentsPreparedState() and
+                dropCalleeOwnsArgumentState(owner + "_" + methodName, argIdx) {
                 dropMoveOutOfExprCtxState(ctx, output, expr.arguments[argIdx],
                     varNames)
             }

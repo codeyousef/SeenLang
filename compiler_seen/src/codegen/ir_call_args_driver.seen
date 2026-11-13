@@ -1,15 +1,16 @@
 // ir_call_args_driver.seen - recursive call argument preparation.
 
 import codegen.ir_decl_registry.{hasConventionMarkImpl}
+import codegen.ir_drop_glue.{dropGlueActive}
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
-import codegen.ir_autofree_state.{dropNoteCallArgumentState, dropUsesMemberwiseCopyState}
+import codegen.ir_autofree_state.{dropNoteCallArgumentState, dropUsesMemberwiseCopyState, dropCalleeOwnsArgumentState, dropCalleeIsConstructorState, dropInitializerShapeState, dropKindOfTypeState, dropMoveOutOfExprCtxState, dropStringNoteCallArgumentState, dropMarkCallArgumentsPreparedState}
 import codegen.ir_call_args.{fillDefaultParamsImpl, appendPreparedCallArgImpl, lookupDynParamTraitImpl, trimGenericTypeNameImpl}
 import codegen.ir_codegen_global_state.{registerBoxedTraitImplWithGlobalStateImpl, narrowedValueRegWithGlobalStateImpl, narrowedValueTypeWithGlobalStateImpl, narrowPayloadTypeImpl, getGlobalStructNamesImpl}
 import codegen.ir_optimization.{paramSeenTypeImpl, paramClosedTypeImpl}
 import codegen.ir_link_gen.{linkLoweringActive, isLinkTypeName, linkTargetTypeName, emitLinkCheckedAccess}
 import codegen.ir_module_function_identity.{moduleClosedTypeIdentityImpl}
-import codegen.ir_assignment_coerce.{coerceOptionStoreValueCoreImpl, prepareValueReferenceCoreImpl, parkOwnedValueArgumentCoreImpl, commitOwnedValueArgumentCoreImpl}
+import codegen.ir_assignment_coerce.{coerceOptionStoreValueCoreImpl, prepareValueReferenceCoreImpl, parkOwnedValueArgumentCoreImpl, commitOwnedValueArgumentCoreImpl, parkOrdinaryCallArgumentCoreImpl, commitOrdinaryCallArgumentCoreImpl, parkStringCallArgumentCoreImpl, commitStringCallArgumentCoreImpl}
 import codegen.ir_codegen_feature_state.{getFeatureBlockBoxImpl, getFeatureRegBoxImpl, setDefaultFillArgsImpl, getDefaultFillArgRegsImpl, getDefaultFillArgTypeStrsImpl, getFeatureDynParamFuncsImpl, getFeatureFloatParamFuncNamesImpl, getFeatureFloatParamParamIdxsImpl, getFeatureMoveOnlyClassesImpl, getFeatureFuncParamCountArrImpl, getFeatureFuncDefaultsArrImpl}
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getStringConstantPrefixWithGlobalStateImpl}
 import codegen.ir_codegen_global_state.{getModuleConstantNamesWithGlobalStateImpl, getModuleConstantValuesWithGlobalStateImpl, getModuleConstantTypesWithGlobalStateImpl}
@@ -226,6 +227,7 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
     let floatParamParamIdxs = getFeatureFloatParamParamIdxsImpl()
     let moveOnlyClasses = getFeatureMoveOnlyClassesImpl()
     emitBorrowDisjointnessChecksState(ctx, output, funcName, arguments)
+    dropMarkCallArgumentsPreparedState()
     // The default convention is decided only in
     // typechecker/ownership_rules.seen; codegen passes it the declared word.
     var callerUnmigrated = true
@@ -233,8 +235,9 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
         callerUnmigrated = moduleOnUnmigratedList(g_moduleFunctionOwner)
     }
     // Empty in the inactive pipeline: do not allocate per-call scratch arrays
-    // while self-hosting. Records exist only for actual owning Value args.
+    // while self-hosting. Records exist only for actual pending owners.
     var pendingValueArguments: String = ""
+    var pendingOrdinaryArguments: String = ""
     var argIdx = 0
     while argIdx < arguments.length() {
         let argExpr = arguments[argIdx]
@@ -256,6 +259,7 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
             argReg = lowerExpression(ctx, argExpr)
             argType = inferLoweredExpressionType(ctx, argExpr)
         }
+        var adaptedLinkBorrow = false
         // Evaluate the handle once, then pin its checked target until the
         // enclosing call releases its argument pins (including return/?
         // exits from a later argument). A Link never supplies an owner.
@@ -278,6 +282,7 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
                     argReg = emitLinkCheckedAccess(output, getFeatureRegBoxImpl(),
                         getFeatureBlockBoxImpl(), argReg, mode)
                     argType = paramSeenType
+                    adaptedLinkBorrow = true
                     if mapTypeState(argType) == "ptr" {
                         let targetPtr = getNextRegFn(getFeatureRegBoxImpl())
                         output.append("  " + targetPtr + " = inttoptr i64 " + argReg + " to ptr\n")
@@ -327,6 +332,44 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
                     "\t" + argReg + "\n"
             }
         }
+        var ordinaryPrepared = false
+        let actualArgumentOwns = dropCalleeOwnsArgumentState(funcName, argIdx) or
+            dropCalleeIsConstructorState(funcName)
+        if dropGlueActive() and not activeValue {
+            if argType == "String" and actualArgumentOwns {
+                // Preserve the existing String acquisition/view rule, then
+                // repark that same count until every later argument succeeds.
+                dropStringNoteCallArgumentState(output, funcName, argIdx, argExpr, argReg)
+                argReg = parkStringCallArgumentCoreImpl(output, argReg)
+                pendingOrdinaryArguments = pendingOrdinaryArguments + "String\t" + argReg + "\n"
+                ordinaryPrepared = true
+            } else {
+                if not adaptedLinkBorrow and argType != "String" and
+                    dropKindOfTypeState(argType) > 0 and
+                    (actualArgumentOwns or
+                        dropInitializerShapeState(ctx, argExpr, varNames, varTypes) == 1) {
+                    let pendingOwner = parkOrdinaryCallArgumentCoreImpl(output, argType, argReg)
+                    if actualArgumentOwns {
+                        // Empty the old source now. A defer or later
+                        // argument may install a different owner there.
+                        dropMoveOutOfExprCtxState(ctx, output, argExpr, varNames)
+                        pendingOrdinaryArguments = pendingOrdinaryArguments + argType +
+                            "\t" + pendingOwner + "\n"
+                    }
+                    // A fresh borrowed argument remains parked until its
+                    // statement ends, including use through a borrowed result.
+                    if mapTypeState(argType) == "ptr" {
+                        if pendingOwner == "0" { argReg = "null" }
+                        else {
+                            let pointer = getNextRegFn(getFeatureRegBoxImpl())
+                            output.append("  " + pointer + " = inttoptr i64 " + pendingOwner + " to ptr\n")
+                            argReg = pointer
+                        }
+                    } else { argReg = pendingOwner }
+                    ordinaryPrepared = true
+                }
+            }
+        }
         let argLlvmType = mapTypeState(argType)
         if enableDynBoxing and not argType.startsWith("dyn ") {
             let traitName = lookupDynParamTraitImpl(funcName, argIdx, dynParamFuncs)
@@ -345,11 +388,11 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
             dynParamFuncs, enableDynBoxing, enableFloatPromotion,
             floatParamFuncNames, floatParamParamIdxs)
 
-        if not activeValue {
+        if not activeValue and not ordinaryPrepared and not adaptedLinkBorrow {
             dropNoteCallArgumentState(ctx, output, funcName, argIdx, argExpr,
                 argReg, argType, varNames, varTypes)
         }
-        if not argumentBorrows and not activeValue and shouldNullifyMovedArgumentSourceImpl(
+        if not argumentBorrows and not activeValue and not ordinaryPrepared and shouldNullifyMovedArgumentSourceImpl(
             nullifyMovedSources, moveOnlyClasses, argType) {
 
             let moveVarName = resolveMovedArgumentSourceNameImpl(
@@ -370,6 +413,19 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
             }
         }
         argIdx = argIdx + 1
+    }
+    var ordinaryAt = 0
+    while ordinaryAt < pendingOrdinaryArguments.length() {
+        let split = pendingOrdinaryArguments.indexOf("\t", ordinaryAt)
+        let end = pendingOrdinaryArguments.indexOf("\n", split + 1)
+        if split < ordinaryAt or end < split {
+            abort("error[E_VALUE_REFERENCE_TRACKING]: malformed pending owning argument")
+        }
+        let pendingType = pendingOrdinaryArguments.substring(ordinaryAt, split)
+        let pendingReg = pendingOrdinaryArguments.substring(split + 1, end)
+        if pendingType == "String" { commitStringCallArgumentCoreImpl(output, pendingReg) }
+        else { commitOrdinaryCallArgumentCoreImpl(output, pendingType, pendingReg) }
+        ordinaryAt = end + 1
     }
     var pending = 0
     while pending < pendingValueArguments.length() {

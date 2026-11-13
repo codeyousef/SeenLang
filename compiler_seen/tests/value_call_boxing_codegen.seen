@@ -12,7 +12,8 @@ import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl,
     getGlobalStructMethodRetTypesImpl, getGlobalStructFieldNamesImpl}
 import codegen.ir_assignment_coerce.{prepareOwnedValueStoreCoreImpl,
     prepareValueReferenceCoreImpl, parkOwnedValueArgumentCoreImpl,
-    commitOwnedValueArgumentCoreImpl}
+    commitOwnedValueArgumentCoreImpl, parkOrdinaryCallArgumentCoreImpl,
+    commitOrdinaryCallArgumentCoreImpl, parkStringCallArgumentCoreImpl, commitStringCallArgumentCoreImpl}
 import codegen.ir_call_args.{appendPreparedCallArgImpl}
 import codegen.ir_collection_dispatch.{nativeCollectionStoresArgumentImpl}
 import codegen.ir_option_aggregate.{emitOptionAggregateConstructorImpl,
@@ -23,6 +24,7 @@ import codegen.ir_method_call_plan.{shouldPrepareEarlyMethodFastPathArgsImpl}
 import codegen.ir_method_receiver_predicates.{nativeCollectionMethodNameImpl}
 import codegen.ir_struct_literal_driver.{ensureStructLiteralStorageCleanupState}
 import codegen.ir_codegen_feature_state.{getFeatureGeneratedDefinitionsImpl}
+import codegen.ir_autofree_state.{dropPushCallPreparationState, dropPopCallPreparationState, dropMarkCallArgumentsPreparedState, dropCallArgumentsPreparedState}
 
 fun requireCallBoxing(condition: Bool, message: String) r: Void {
     if not condition { abort(message) }
@@ -208,6 +210,39 @@ fun main() r: Int {
     emitDropStringReleaseTempsFrom(afterCall, registers, beforeCommitted)
     requireCallBoxing(not afterCall.toString().contains("Child.__value_release"),
         "committed owning argument must not also be released by the caller")
+    dropPushCallPreparationState()
+    requireCallBoxing(not dropCallArgumentsPreparedState(), "new call frame inherited source moves")
+    dropMarkCallArgumentsPreparedState()
+    dropPushCallPreparationState()
+    requireCallBoxing(not dropCallArgumentsPreparedState(), "nested argument call inherited outer source moves")
+    dropPopCallPreparationState()
+    requireCallBoxing(dropCallArgumentsPreparedState(), "nested argument call lost the outer preparation marker")
+    dropPopCallPreparationState()
+    requireCallBoxing(not dropCallArgumentsPreparedState(), "completed call leaked its preparation marker")
+    let beforeOrdinary = dropStringTempMark()
+    let ordinaryArgument = StringBuilder.new()
+    let pendingArray = parkOrdinaryCallArgumentCoreImpl(ordinaryArgument, "Array<String>", "%ownedArray")
+    let ordinaryEarly = StringBuilder.new()
+    emitDropStringReleaseTempsFrom(ordinaryEarly, registers, beforeOrdinary)
+    requireCallBoxing(ordinaryEarly.toString().contains("Array<String>.__drop"),
+        "ordinary owner was not protected against later argument early exit")
+    commitOrdinaryCallArgumentCoreImpl(ordinaryArgument, "Array<String>", pendingArray)
+    let ordinaryAfter = StringBuilder.new()
+    emitDropStringReleaseTempsFrom(ordinaryAfter, registers, beforeOrdinary)
+    requireCallBoxing(not ordinaryAfter.toString().contains("Array<String>.__drop"),
+        "transferred ordinary owner was also cleaned by its caller")
+    let beforeString = dropStringTempMark()
+    let stringArgument = StringBuilder.new()
+    let firstString = parkStringCallArgumentCoreImpl(stringArgument, "%ownedText")
+    let secondString = parkStringCallArgumentCoreImpl(stringArgument, "%ownedText")
+    requireCallBoxing(firstString != secondString,
+        "two owning String copies require independent pending counts")
+    commitStringCallArgumentCoreImpl(stringArgument, firstString)
+    let stringEarly = StringBuilder.new()
+    emitDropStringReleaseTempsFrom(stringEarly, registers, beforeString)
+    requireCallBoxing(stringEarly.toString().contains("@__seen_str_release"),
+        "untransferred owning String count was not cleaned on argument early exit")
+    commitStringCallArgumentCoreImpl(stringArgument, secondString)
     dropResetValueLayouts()
     dropResetFunctionState()
     println("PASS: Value call materialization and Option/Result box ABI")
