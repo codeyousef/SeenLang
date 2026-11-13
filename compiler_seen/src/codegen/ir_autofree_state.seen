@@ -32,7 +32,7 @@ import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
 import codegen.ir_codegen_metrics_state.{cseClear}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl}
 import codegen.ir_string_collect.{extractStructFieldTypesImpl}
-import codegen.ir_drop_glue.{dropGlueActive, dropClassStorageIndexOfBase, dropSetCurrentResultBorrowed, dropCurrentResultBorrowed, dropValueLayoutsActive, dropActiveImmutableValueClass, dropBindValueLayouts, dropBindActiveValueLayouts, dropBindOwnedInlineLayouts, dropOwnedInlineType, dropRegisterOwnedHandleTemp, dropValueAliasGroupTemp, dropValueFieldsDefinitionsFor, dropValueFieldsSymbol, dropValueClassReleaseDefinitionsFor, dropValueGlobalSlotDefinitionsFor, dropSplitList, dropValueRegisterHandleTemp, dropValueClaimHandleTemp, dropValueGroupTempsSince, dropValueHasGroupTemp, dropValueClaimGroupTemp, dropCanonicalType, dropInsideUnsafe, dropInDestructor, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
+import codegen.ir_drop_glue.{dropGlueActive, dropClassStorageIndexOfBase, dropSetCurrentResultBorrowed, dropCurrentResultBorrowed, dropValueLayoutsActive, dropActiveImmutableValueClass, dropBindValueLayouts, dropBindActiveValueLayouts, dropBindOwnedInlineLayouts, dropOwnedInlineType, dropRegisterOwnedHandleTemp, dropValueAliasGroupTemp, dropValueFieldsDefinitionsFor, dropValueFieldsSymbol, dropValueClassReleaseDefinitionsFor, dropValueGlobalSlotDefinitionsFor, dropSplitList, dropValueRegisterHandleTemp, dropValueClaimHandleTemp, dropValueGroupTempsSince, dropValueHasGroupTemp, dropValueClaimGroupTemp, dropCanonicalType, dropInsideUnsafe, dropInDestructor, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropGlueWasEmitted, dropGlueMarkEmitted, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
 
 var g_dropExcludedCache: String = ""
 var g_dropExcludedCacheStamp: Int = -1
@@ -856,7 +856,7 @@ fun dropInitializerShapeState(ctx: CodegenLoweringContext,
         }
         return 1
     }
-    if kind == "StructLiteral" or kind == "ArrayLiteral" {
+    if kind == "StructLiteral" or kind == "ArrayLiteral" or kind == "Await" {
         return 1
     }
     if kind == "MethodCall" {
@@ -1011,7 +1011,10 @@ fun dropRegisterOwnParamsState(fn: FunctionNode, implFuncName: String,
 
     // Set even for no-parameter and unmigrated functions, before any early
     // return. Nested function entry/exit saves this with owner/temp state.
-    dropSetCurrentResultBorrowed(hasConventionMarkImpl("rb!" + implFuncName))
+    // A coroutine promise always transfers an owned result to await; it
+    // cannot publish a second-class borrow beyond this invocation.
+    dropSetCurrentResultBorrowed(not fn.isAsync and
+        hasConventionMarkImpl("rb!" + implFuncName))
     if not dropGlueActive() { return }
     dropRegisterOwnedReceiverState(implFuncName, varNames, varRegs, varTypes)
     if fn.params.length() == 0 { return }
@@ -1850,15 +1853,34 @@ fun dropStringEnsureHelpersState() r: Void {
         getFeatureGeneratedDefinitionsLengthImpl())
 }
 
+// A completed coroutine owns its promise until await transfers and clears
+// it. Destroying a completed but unread coroutine releases that same owner.
+fun dropAsyncPromiseCleanupSymbolState(typeName: String) r: String {
+    if not dropGlueActive() or typeName == "Void" or typeName == "void" { return "" }
+    let kind = dropKindOfTypeState(typeName)
+    if typeName != "String" and kind == 0 { return "" }
+    dropEnsureGlueState(typeName)
+    let name = dropCanonicalType(typeName) + ".__async_promise_release"
+    if dropGlueWasEmitted(name) { return "@\"" + name + "\"" }
+    dropGlueMarkEmitted(name)
+    let definition = StringBuilder.new()
+    let registers = Array<Int>()
+    registers.push(1)
+    definition.append("define linkonce_odr void @\"" + name + "\"(i64 %word) nounwind {\nentry:\n")
+    definition.append("  %slot = inttoptr i64 %word to ptr\n")
+    emitDropSlotWithRegBox(definition, registers, typeName, "%slot")
+    definition.append("  ret void\n}\n\n")
+    appendFeatureGeneratedDefinitionImpl(definition.toString())
+    dropGlueNoteDefinitionsLength(getFeatureGeneratedDefinitionsLengthImpl())
+    return "@\"" + name + "\""
+}
+
 // A function body starts (still in its entry block): temporary slots.
-// Coroutine bodies get none; their String temporaries leak, which is safe.
+// LLVM spills fixed entry slots into a coroutine frame when their values
+// are live across suspension or referenced on a cancellation edge.
 fun dropStringEnterFunctionState(output: StringBuilder) r: Void {
     dropBindCurrentModuleState()
     if not dropGlueActive() { return }
-    if getCurrentFunctionEmissionStateImpl().asyncCoroId != "" {
-        dropResetStringSlotsReady()
-        return
-    }
     dropStringEnsureHelpersState()
     emitDropStringFunctionSlots(output)
 }
@@ -1949,7 +1971,7 @@ fun dropStringNoteProducedState(ctx: CodegenLoweringContext,
     let kind = expr.kind
     var candidate = false
     if kind == "Binary" and expr.operator == "+" { candidate = true }
-    if kind == "StringInterpolation" or kind == "Call" { candidate = true }
+    if kind == "StringInterpolation" or kind == "Call" or kind == "Await" { candidate = true }
     if kind == "MethodCall" or kind == "WhenExpression" or kind == "IfExpression" { candidate = true }
     if not candidate { return }
     if inferLoweredExpressionType(ctx, expr) != "String" { return }
@@ -1989,7 +2011,7 @@ fun dropValueNoteProducedState(ctx: CodegenLoweringContext,
     if not dropStringSlotsReady() or not valueReg.startsWith("%") { return }
     if expr.kind != "StructLiteral" and expr.kind != "Call" and
         expr.kind != "MethodCall" and expr.kind != "TryPropagate" and
-        expr.kind != "WhenExpression" and expr.kind != "IfExpression" { return }
+        expr.kind != "Await" and expr.kind != "WhenExpression" and expr.kind != "IfExpression" { return }
     let typeName = inferLoweredExpressionType(ctx, expr)
     if not dropUsesMemberwiseCopyState(typeName) { return }
     let isInline = isInlineDataStructState(typeName)

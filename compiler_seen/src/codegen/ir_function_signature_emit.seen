@@ -71,9 +71,11 @@ fun emitAsyncCoroutinePreambleImpl(output: StringBuilder, regBox: Array<Int>, bl
 
     let promiseReg = getNextRegFn(regBox)
     if promiseType != "void" {
-        output.append("  " + promiseReg + " = alloca " + promiseType + ", align 8\n")
+        output.append("  " + promiseReg + " = alloca " + promiseType + "\n")
+        output.append("  store " + promiseType + " zeroinitializer, ptr " + promiseReg + "\n")
     } else {
         output.append("  " + promiseReg + " = alloca i8, align 1\n")
+        output.append("  store i8 0, ptr " + promiseReg + "\n")
     }
     promiseBox[0] = promiseReg
 
@@ -85,7 +87,12 @@ fun emitAsyncCoroutinePreambleImpl(output: StringBuilder, regBox: Array<Int>, bl
     output.append("  " + coroIdReg + " = call token @llvm.coro.id(i32 0, ptr " + promiseReg + ", ptr null, ptr null)\n")
     output.append("  " + coroSizeReg + " = call i32 @llvm.coro.size.i32()\n")
     output.append("  " + coroSize64Reg + " = zext i32 " + coroSizeReg + " to i64\n")
-    output.append("  " + coroAllocReg + " = call noalias ptr @seen_checked_malloc(i64 " + coroSize64Reg + ")\n")
+    let coroAlignReg = getNextRegFn(regBox)
+    let coroAlign64Reg = getNextRegFn(regBox)
+    output.append("  " + coroAlignReg + " = call i32 @llvm.coro.align.i32()\n")
+    output.append("  " + coroAlign64Reg + " = zext i32 " + coroAlignReg + " to i64\n")
+    output.append("  " + coroAllocReg + " = call ptr @seen_inline_storage_alloc(i64 " +
+        coroSize64Reg + ", i64 " + coroAlign64Reg + ")\n")
     output.append("  " + coroBeginReg + " = call ptr @llvm.coro.begin(token " + coroIdReg + ", ptr " + coroAllocReg + ")\n")
 
     coroIdBox[0] = coroIdReg
@@ -96,7 +103,8 @@ fun emitAsyncCoroutinePreambleImpl(output: StringBuilder, regBox: Array<Int>, bl
 
 // emitAsyncCoroutineEpilogueImpl — emit final suspend, cleanup, and coro.end blocks
 fun emitAsyncCoroutineEpilogueImpl(output: StringBuilder, regBox: Array<Int>, blockBox: Array<Int>,
-    coroId: String, coroHdl: String, finalLabel: String, cleanupLabel: String) r: Void {
+    coroId: String, coroHdl: String, finalLabel: String, cleanupLabel: String,
+    promise: String = "", promiseDrop: String = "") r: Void {
 
     output.append("\n" + finalLabel + ":\n")
     let finalSuspendReg = getNextRegFn(regBox)
@@ -109,6 +117,11 @@ fun emitAsyncCoroutineEpilogueImpl(output: StringBuilder, regBox: Array<Int>, bl
     output.append("  ]\n")
 
     output.append("\n" + cleanupLabel + ":\n")
+    if promiseDrop != "" {
+        let promiseWord = getNextRegFn(regBox)
+        output.append("  " + promiseWord + " = ptrtoint ptr " + promise + " to i64\n")
+        output.append("  call void " + promiseDrop + "(i64 " + promiseWord + ")\n")
+    }
     let coroMemReg = getNextRegFn(regBox)
     output.append("  " + coroMemReg + " = call ptr @llvm.coro.free(token " + coroId + ", ptr " + coroHdl + ")\n")
     // The frame came from seen_checked_malloc(llvm.coro.size): release it
@@ -117,7 +130,12 @@ fun emitAsyncCoroutineEpilogueImpl(output: StringBuilder, regBox: Array<Int>, bl
     let coroFreeSize64Reg = getNextRegFn(regBox)
     output.append("  " + coroFreeSizeReg + " = call i32 @llvm.coro.size.i32()\n")
     output.append("  " + coroFreeSize64Reg + " = zext i32 " + coroFreeSizeReg + " to i64\n")
-    output.append("  call void @seen_checked_free(ptr " + coroMemReg + ", i64 " + coroFreeSize64Reg + ")\n")
+    let coroFreeAlign = getNextRegFn(regBox)
+    let coroFreeAlign64 = getNextRegFn(regBox)
+    output.append("  " + coroFreeAlign + " = call i32 @llvm.coro.align.i32()\n")
+    output.append("  " + coroFreeAlign64 + " = zext i32 " + coroFreeAlign + " to i64\n")
+    output.append("  call void @seen_inline_storage_free(ptr " + coroMemReg + ", i64 " +
+        coroFreeSize64Reg + ", i64 " + coroFreeAlign64 + ")\n")
     output.append("  br label %" + suspendLabel + "\n")
 
     output.append("\n" + suspendLabel + ":\n")

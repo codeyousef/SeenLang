@@ -2266,11 +2266,60 @@ fun dropPushSavedString(values: Array<String>, depth: Int, value: String)
     else { values.push(value) }
 }
 
+// Emitting an alternate cancellation edge must not consume the resume
+// path's compile-time ledger identities. Runtime slot clears occur only on
+// that edge; snapshot the small fixed ledger and restore its metadata.
+var g_dropCleanupEdgeDepth: Int = 0
+var g_dropSavedCleanupEdgeDepths: Array<Int> = Array<Int>()
+fun dropInCleanupEdge() r: Bool { return g_dropCleanupEdgeDepth > 0 }
+fun dropBeginCleanupEdge() r: Array<String> {
+    let saved = Array<String>()
+    saved.push(g_strTempDepth.toString())
+    saved.push(g_dropOwnerCount.toString())
+    saved.push(g_dropTempCount.toString())
+    saved.push(g_dropLoopDepth.toString())
+    saved.push(g_dropCleanupEdgeDepth.toString())
+    var i = g_strTempFloor
+    while i < g_strTempDepth {
+        saved.push(g_strTempRegs[i])
+        saved.push(g_strTempTypes[i])
+        var groupReg: String = ""
+        var groupType: String = ""
+        if i < g_valueTempGroupRegs.length() { groupReg = g_valueTempGroupRegs[i] }
+        if i < g_valueTempGroupTypes.length() { groupType = g_valueTempGroupTypes[i] }
+        saved.push(groupReg)
+        saved.push(groupType)
+        i = i + 1
+    }
+    g_dropCleanupEdgeDepth = g_dropCleanupEdgeDepth + 1
+    return saved
+}
+fun dropEndCleanupEdge(saved: Array<String>) r: Void {
+    let depth = saved[0].toInt()
+    var i = g_strTempFloor
+    var at = 5
+    while i < depth {
+        g_strTempRegs[i] = saved[at]
+        g_strTempTypes[i] = saved[at + 1]
+        dropSetValueTempGroup(i, saved[at + 2], saved[at + 3])
+        at = at + 4
+        i = i + 1
+    }
+    g_strTempDepth = depth
+    g_dropOwnerCount = saved[1].toInt()
+    g_dropTempCount = saved[2].toInt()
+    g_dropLoopDepth = saved[3].toInt()
+    g_dropCleanupEdgeDepth = saved[4].toInt()
+}
+
 // A nested function (closure, parallel body, trait shim) is lowered while
 // the enclosing one is still open: hide the enclosing function's state.
 fun dropEnterNestedFunction() r: Void {
     dropPushSavedString(g_dropSavedOwnedInlineTypes, g_dropSavedDepth,
         g_dropOwnedInlineTypes)
+    dropPushSavedInt(g_dropSavedCleanupEdgeDepths, g_dropSavedDepth,
+        g_dropCleanupEdgeDepth)
+    g_dropCleanupEdgeDepth = 0
     dropPushSavedString(g_dropSavedInlineValueTypes, g_dropSavedDepth,
         g_dropInlineValueTypes)
     dropPushSavedString(g_dropSavedImmutableValueClasses, g_dropSavedDepth,
@@ -2307,6 +2356,7 @@ fun dropLeaveNestedFunction() r: Void {
     g_dropTempCount = g_dropTempFloor
     g_dropSavedDepth = g_dropSavedDepth - 1
     g_dropOwnedInlineTypes = g_dropSavedOwnedInlineTypes[g_dropSavedDepth]
+    g_dropCleanupEdgeDepth = g_dropSavedCleanupEdgeDepths[g_dropSavedDepth]
     g_dropInlineValueTypes = g_dropSavedInlineValueTypes[g_dropSavedDepth]
     g_dropImmutableValueClasses = g_dropSavedImmutableValueClasses[g_dropSavedDepth]
     g_dropActiveInlineValueTypes = g_dropSavedActiveInlineValueTypes[g_dropSavedDepth]

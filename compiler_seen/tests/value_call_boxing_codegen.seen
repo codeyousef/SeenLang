@@ -1,9 +1,9 @@
 import str.string.{StringBuilder}
 import typechecker.safety_mode.{setDropModeEnabled}
 import codegen.ir_drop_glue.{dropResetValueLayouts, dropActiveImmutableValueClass,
-    dropValueRegisterHandleTemp,
+    dropValueRegisterHandleTemp, dropValueClaimHandleTemp,
     emitDropStringFunctionSlots, dropResetFunctionState,
-    dropStringTempMark, emitDropStringReleaseTempsFrom, dropRegisterCleanupTemp, dropClaimCleanupTemp}
+    dropStringTempMark, emitDropStringReleaseTempsFrom, dropRegisterCleanupTemp, dropClaimCleanupTemp, dropBeginCleanupEdge, dropEndCleanupEdge, dropInCleanupEdge, dropEnterNestedFunction, dropLeaveNestedFunction}
 import codegen.ir_generic_aggregate.{genericAggregateRegistryImpl,
     genericAggregateNativeCollectionBaseImpl, setGenericAggregateTrustedStdlibRootImpl}
 import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl,
@@ -24,7 +24,10 @@ import codegen.ir_method_call_plan.{shouldPrepareEarlyMethodFastPathArgsImpl}
 import codegen.ir_method_receiver_predicates.{nativeCollectionMethodNameImpl}
 import codegen.ir_struct_literal_driver.{ensureStructLiteralStorageCleanupState}
 import codegen.ir_codegen_feature_state.{getFeatureGeneratedDefinitionsImpl}
-import codegen.ir_autofree_state.{dropBindCurrentModuleState, dropPushCallPreparationState, dropPopCallPreparationState, dropMarkCallArgumentsPreparedState, dropCallArgumentsPreparedState}
+import codegen.ir_autofree_state.{dropAsyncPromiseCleanupSymbolState, dropBindCurrentModuleState, dropPushCallPreparationState, dropPopCallPreparationState, dropMarkCallArgumentsPreparedState, dropCallArgumentsPreparedState}
+
+import codegen.ir_function_signature_emit.{emitAsyncCoroutinePreambleImpl, emitAsyncCoroutineEpilogueImpl}
+import codegen.ir_async_await.{emitAwaitResultValueImpl}
 
 fun requireCallBoxing(condition: Bool, message: String) r: Void {
     if not condition { abort(message) }
@@ -244,6 +247,50 @@ fun main() r: Int {
     requireCallBoxing(stringEarly.toString().contains("@__seen_str_release"),
         "untransferred owning String count was not cleaned on argument early exit")
     commitStringCallArgumentCoreImpl(stringArgument, secondString)
+    let cancelLedger = StringBuilder.new()
+    requireCallBoxing(dropValueRegisterHandleTemp(cancelLedger, "%cancelCount", canonical),
+        "cancellation fixture needs one live owning count")
+    let cancelSnapshot = dropBeginCleanupEdge()
+    requireCallBoxing(dropInCleanupEdge(), "alternate cleanup edge must be explicit")
+    requireCallBoxing(dropValueClaimHandleTemp(cancelLedger, "%cancelCount", canonical),
+        "cancellation path must be able to transfer its live count")
+    dropEnterNestedFunction()
+    requireCallBoxing(not dropInCleanupEdge(), "nested function must not inherit cancellation mode")
+    dropLeaveNestedFunction()
+    requireCallBoxing(dropInCleanupEdge(), "nested function restores enclosing cancellation edge")
+    dropEndCleanupEdge(cancelSnapshot)
+    requireCallBoxing(not dropInCleanupEdge() and
+        dropValueClaimHandleTemp(cancelLedger, "%cancelCount", canonical),
+        "cancellation emission must preserve resume-path ledger claims")
+    let promiseDrop = dropAsyncPromiseCleanupSymbolState(canonical)
+    requireCallBoxing(promiseDrop.contains(".__async_promise_release"),
+        "unread async Value promise requires a typed owner callback")
+    let coroutine = StringBuilder.new()
+    let labels = Array<Int>(); labels.push(0)
+    let promise = Array<String>(); let coroId = Array<String>()
+    let coroHandle = Array<String>(); let finalLabel = Array<String>()
+    let cleanupLabel = Array<String>()
+    emitAsyncCoroutinePreambleImpl(coroutine, registers, labels, "%Packet",
+        promise, coroId, coroHandle, finalLabel, cleanupLabel)
+    emitAsyncCoroutineEpilogueImpl(coroutine, registers, labels, coroId[0],
+        coroHandle[0], finalLabel[0], cleanupLabel[0], promise[0], promiseDrop)
+    let coroutineText = coroutine.toString()
+    requireCallBoxing(coroutineText.contains("alloca %Packet\n") and
+        coroutineText.contains("store %Packet zeroinitializer"),
+        "promise must use actual aggregate layout and start with an empty owner")
+    requireCallBoxing(coroutineText.contains("@llvm.coro.align.i32()") and
+        coroutineText.contains("@seen_inline_storage_alloc") and
+        coroutineText.contains("@seen_inline_storage_free"),
+        "coroutine frame allocation and release must use LLVM's actual frame alignment")
+    requireCallBoxing(coroutineText.contains("call void " + promiseDrop),
+        "destroy path must release a completed unread promise")
+    let awaited = StringBuilder.new()
+    emitAwaitResultValueImpl(awaited, registers, "%handle", "%Packet")
+    let awaitedText = awaited.toString()
+    requireCallBoxing(awaitedText.contains("getelementptr ({ i8, %Packet }") and
+        awaitedText.indexOf("store %Packet zeroinitializer") <
+        awaitedText.indexOf("@llvm.coro.destroy"),
+        "await must transfer and clear actual typed promise before frame destruction")
     dropResetValueLayouts()
     dropResetFunctionState()
     println("PASS: Value call materialization and Option/Result box ABI")

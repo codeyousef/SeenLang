@@ -1,6 +1,7 @@
 // ir_special_expr_driver.seen - cast/is/try-propagate expression leaves.
 
 import codegen.ir_link_gen.{emitLinkPinReleasesForReturn}
+import codegen.ir_function_state.{getCurrentFunctionEmissionStateImpl}
 import codegen.ir_drop_glue.{dropGlueActive, emitDropValue}
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
@@ -180,7 +181,22 @@ fun emitTryPropagateExpressionState(ctx: CodegenLoweringContext,
         dropReturnEdgeState(output, "")
         // Drop values before releasing their region's storage.
         emitRegionFramesExitAllImpl(output, getFeatureRegBoxImpl())
-        if tryRetType == "void" {
+        let asyncState = getCurrentFunctionEmissionStateImpl()
+        if asyncState.asyncCoroHdl != "" {
+            if tryRetType != "void" {
+                var promised: String = "zeroinitializer"
+                if returningResult {
+                    promised = propagatedReg
+                    if tryRetType == "ptr" {
+                        promised = getNextRegFn(getFeatureRegBoxImpl())
+                        output.append("  " + promised + " = inttoptr i64 " + propagatedReg + " to ptr\n")
+                    }
+                }
+                output.append("  store " + tryRetType + " " + promised +
+                    ", ptr " + asyncState.asyncPromise + "\n")
+            }
+            output.append("  br label %" + asyncState.asyncFinalLabel + "\n")
+        } else if tryRetType == "void" {
             output.append("  ret void\n")
         } else if returningResult {
             if tryRetType == "ptr" {

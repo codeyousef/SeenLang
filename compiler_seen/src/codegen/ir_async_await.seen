@@ -58,10 +58,13 @@ fun emitAwaitResultValueImpl(output: StringBuilder, regBox: Array<Int>,
     let promisePtrReg = getNextRegFn(regBox)
     output.append("  " + promisePtrReg +
         " = call ptr @llvm.coro.promise(ptr " + hdlReg +
-        ", i32 8, i1 false)\n")
+        ", i32 ptrtoint (ptr getelementptr ({ i8, " + resultLlvmType +
+        " }, ptr null, i32 0, i32 1) to i32), i1 false)\n")
     let resultReg = getNextRegFn(regBox)
     output.append("  " + resultReg + " = load " + resultLlvmType +
         ", ptr " + promisePtrReg + "\n")
+    // Transfer the promise owner before frame destruction invokes cleanup.
+    output.append("  store " + resultLlvmType + " zeroinitializer, ptr " + promisePtrReg + "\n")
     output.append("  call void @llvm.coro.destroy(ptr " + hdlReg + ")\n")
     return resultReg
 }
