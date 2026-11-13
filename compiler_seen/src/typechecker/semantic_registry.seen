@@ -592,7 +592,19 @@ class SemanticDeclarationRegistry {
         return -1
     }
 
+    // Stored spellings are not ABI evidence: a later nominal Unit/Void
+    // declaration must never become an automatic destructor return payload.
+    fun lifecycleDestructorReturnsUnit(canonical: String) r: Bool {
+        let index = this.findCanonical(canonical)
+        if index < 0 or this.kinds[index] != "Method" { return false }
+        let returned = this.callableReturnTypeName(index)
+        if returned == "" { return true }
+        if returned != "Void" and returned != "Unit" { return false }
+        return semanticClosedTypeIdentity(this, this.modules[index], returned) == returned
+    }
+
     fun isLifecycleDestructor(canonical: String) r: Bool {
+        if not this.lifecycleDestructorReturnsUnit(canonical) { return false }
         var i = 0
         while i < this.lifecycleDestructorOwners.length() {
             if this.lifecycleDestructorOwners[i] == canonical { return true }
