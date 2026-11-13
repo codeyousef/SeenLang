@@ -1,0 +1,23 @@
+// A same-name user class is ordinary storage, not the native 16-byte owner.
+extern "C" fun seen_memory_used_bytes() r: Int
+class StringBuilder { let marker: Int; let data: Array<Int>; let tail: Int }
+fun usedBytes() r: Int { unsafe { return seen_memory_used_bytes() } }
+fun round() r: Void {
+    let entries = Array<Int>()
+    entries.push(37)
+    let value = StringBuilder{marker: 11, data: entries, tail: 29}
+    if value.marker != 11 or value.data[0] != 37 or value.tail != 29 {
+        abort("nominal StringBuilder must preserve its actual layout")
+    }
+    value.free()
+}
+fun main() r: Int {
+    round()
+    let baseline = usedBytes()
+    var index = 0
+    while index < 50 { round(); index = index + 1 }
+    if usedBytes() != baseline { abort("nominal StringBuilder owner baseline") }
+    println("PASS: nominal StringBuilder preserves source ownership and layout")
+    return 0
+}
+main()

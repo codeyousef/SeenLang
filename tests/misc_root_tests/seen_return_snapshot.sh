@@ -209,3 +209,10 @@ if SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$T
     exit 1
 fi
 rg -q -F E_OWNERSHIP_USE_AFTER_MOVE "$TMP_DIR/string-builder-reuse.log"
+
+source="$ROOT_DIR/tests/fixtures/string-builder-ownership/nominal.seen"
+run_compiler check "$source" > "$TMP_DIR/nominal-string-builder-check.log" 2>&1
+for profile in fast release undefined address; do
+    compile_case "$profile" nominal-string-builder "$source"
+    grep -Fxq 'PASS: nominal StringBuilder preserves source ownership and layout' "$TMP_DIR/nominal-string-builder-$profile.log"
+done
