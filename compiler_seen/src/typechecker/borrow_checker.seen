@@ -1,3 +1,4 @@
+import typechecker.ownership_rules.{auditedPayloadQueryContract}
 import typechecker.ownership_rules.{ownershipConsumingNullablePayload}
 import typechecker.ownership_rules.{functionResultHasBorrowedNullablePayload, ownershipIsNullableConstructor, ownershipNativeNullableLookupIn}
 // borrow_checker.seen - loans and aliasing for migrated modules.
@@ -2046,6 +2047,12 @@ fun bcAccess(bc: BorrowCheck, place: String, mode: Int, action: String,
     }
     if bcPlaceExempt(bc, place) { return }
     let binding = bcPlaceBinding(bc, place)
+    if mode >= 2 and binding >= 0 and place != bc.bTokens[binding] and
+        bcFlagSet(bc.bFlags[binding], bcFlagOwnedNullableHeader()) {
+        bcReport(bc, "E_BORROW_IMMUTABLE", "a nullable payload view cannot mutate or move its borrowed payload",
+            bc.currentLine, bc.currentColumn)
+        return
+    }
     if mode == 2 and binding >= 0 and bc.bKinds[binding] == 2 {
         var immutableHeadline = "cannot " + bcAccessVerb(mode, action) +
             " " + bcQuote(bcDisplay(place)) + " through a shared borrow"
@@ -2923,7 +2930,8 @@ fun bcCollectHolds(bc: BorrowCheck, expression: ParserExpressionNode,
         let holdBinding = bcPlaceBinding(bc, place)
         let bareBorrow = holdBinding >= 0 and
             place == bc.bTokens[holdBinding] and
-            (bc.bKinds[holdBinding] == 2 or bc.bKinds[holdBinding] == 3)
+            (bc.bKinds[holdBinding] == 2 or bc.bKinds[holdBinding] == 3 or
+                bcFlagSet(bc.bFlags[holdBinding], bcFlagOwnedNullableHeader()))
         if not bareBorrow and bcTypeCopy(bc, bcTypeOf(bc, expression)) == 1 and
             not exclusive {
             return
@@ -2956,7 +2964,16 @@ fun bcCollectHolds(bc: BorrowCheck, expression: ParserExpressionNode,
         // `borrow`/`ref` argument (rule B4 widened by F6): all are loaned.
         if bcCallHasReceiver(bc, expression) {
             let receiver = bcReceiverPlace(bc, expression)
-            if receiver != "" {
+            let receiverBinding = bcPlaceBinding(bc, receiver)
+            let queryPayloadView = receiverBinding >= 0 and
+                receiver == bc.bTokens[receiverBinding] and
+                bcFlagSet(bc.bFlags[receiverBinding], bcFlagOwnedNullableHeader()) and
+                (auditedPayloadQueryContract(callee.canonical) or
+                    (callee.known == 2 and callee.canonical == ""))
+            if queryPayloadView {
+                let receiverExpression = bcNameExpression(bc.bNames[receiverBinding])
+                bcCollectNullablePayloadHolds(bc, receiverExpression, paths, flags, 0)
+            } else if receiver != "" {
                 paths.push(receiver)
                 if resultExclusive { flags.push(1) } else { flags.push(0) }
             } else if expression.operands.length() > 0 {
@@ -3164,14 +3181,19 @@ fun bcOwnsNullableViewHeaderImpl(bc: BorrowCheck,
     }
     return ownershipIsNullableConstructor(callee.canonical) and
         expression.arguments.length() == 1 and
-        bcTypeCopy(bc, bcTypeOf(bc, expression.arguments[0])) != 1 and
-        bcBorrowSource(bc, expression.arguments[0]) != ""
+        (bcTypeCopy(bc, bcDeclaredExpressionIdentity(bc, expression.arguments[0], 0)) != 1 or
+            bcOwnsNullableViewHeaderImpl(bc, expression.arguments[0], depth + 1)) and
+        (bcInitializerKind(bc, expression.arguments[0]) == 2 or
+            bcOwnsNullableViewHeaderImpl(bc, expression.arguments[0], depth + 1))
 }
 
 fun bcBorrowSource(bc: BorrowCheck, expression: ParserExpressionNode)
     r: String {
 
     let kind = expression.kind
+    if bcOwnsNullableViewHeader(bc, expression) {
+        return "the nullable header owns no payload; its payload remains borrowed from its original root"
+    }
     if bcExpressionIsPlaceKind(expression) {
         let place = bcPlace(bc, expression)
         if place == "" {
@@ -4119,6 +4141,12 @@ fun bcEvalArgument(bc: BorrowCheck, argument: ParserExpressionNode,
 
     let text = bcText(bc, argument, 0)
     let actualType = bcTypeOf(bc, argument)
+    if convention != "borrow" and bcOwnsNullableViewHeader(bc, argument) {
+        bcReport(bc, "E_BORROW_ESCAPES", "a nullable payload view cannot supply a mutable or owning wrapper argument",
+            bc.currentLine, bc.currentColumn)
+        bcEval(bc, argument, 0)
+        return
+    }
     let existingHeader = bcOwnsNullableViewHeader(bc, argument) or
         bcDeclaredNullableHasHeader(bc,
             bcDeclaredExpressionIdentity(bc, argument, 0), false)
@@ -5593,6 +5621,17 @@ fun bcEvalKnownReceiver(bc: BorrowCheck, receiverExpression: ParserExpressionNod
 
 fun bcEvalCall(bc: BorrowCheck, expression: ParserExpressionNode) r: Void {
     let callee = bcResolveCall(bc, expression)
+    if ownershipIsNullableConstructor(callee.canonical) and
+        bcOwnsNullableViewHeader(bc, expression) {
+        callee.parameters = ["borrow"]
+        callee.fallbackParameter = "borrow"
+        if expression.arguments.length() == 1 and
+            bcOwnsNullableViewHeader(bc, expression.arguments[0]) and
+            bcPlace(bc, expression.arguments[0]) == "" {
+            bcReport(bc, "E_BORROW_ESCAPES", "a nested nullable view requires a named inner header root; bind that header first",
+                bc.currentLine, bc.currentColumn)
+        }
+    }
     if callee.canonical == "seen_std.src.core.option::Option.intoSome" {
         var view = false
         if expression.literalValue != "" {
@@ -5639,6 +5678,14 @@ fun bcEvalCall(bc: BorrowCheck, expression: ParserExpressionNode) r: Void {
     }
     if hasReceiver {
         receiverPlace = bcReceiverPlace(bc, expression)
+        let receiverBinding = bcPlaceBinding(bc, receiverPlace)
+        if receiverBinding >= 0 and receiverPlace == bc.bTokens[receiverBinding] and
+            bcFlagSet(bc.bFlags[receiverBinding], bcFlagOwnedNullableHeader()) and
+            callee.receiver != "borrow" and
+            not (expression.callee == "free" and expression.arguments.length() == 0) {
+            bcReport(bc, "E_BORROW_IMMUTABLE", "a nullable payload view cannot mutate or consume the original payload owner",
+                bc.currentLine, bc.currentColumn)
+        }
         if receiverPlace == "" and expression.kind == "MethodCall" and
             expression.operands.length() > 0 {
             // Receiver is a temporary: evaluate it first.
@@ -5860,6 +5907,11 @@ fun bcEvalAssignment(bc: BorrowCheck, expression: ParserExpressionNode)
     let name = expression.variableName
     let binding = bcLookup(bc, name)
     let text = bcText(bc, expression, 0)
+    if binding >= 0 and bcFlagSet(bc.bFlags[binding], bcFlagOwnedNullableHeader()) {
+        bcReport(bc, "E_BORROW_ESCAPES", "replacing a nullable payload-view binding requires a proved header ownership transition",
+            bc.currentLine, bc.currentColumn)
+        return
+    }
     if binding < 0 and expression.operands.length() > 0 and
         bcIsWriteBack(bc, bcNamePlace(bc, name), expression.operands[0]) {
         // `field = copy` writing a borrow back to the implicit field it
@@ -6196,7 +6248,8 @@ fun bcReturnRootAllowed(bc: BorrowCheck, place: String, depth: Int) r: Bool {
         }
         return bc.bKinds[binding] == 2 or bc.bKinds[binding] == 3
     }
-    if bc.bKinds[binding] != 2 and bc.bKinds[binding] != 3 { return false }
+    if bc.bKinds[binding] != 2 and bc.bKinds[binding] != 3 and
+        not bcFlagSet(flags, bcFlagOwnedNullableHeader()) { return false }
     // Local borrow binding: every owner-rooted loan it holds must be allowed.
     var found = false
     var loan = 0
@@ -6244,7 +6297,9 @@ fun bcCheckReturn(bc: BorrowCheck, value: ParserExpressionNode) r: Void {
         bcEval(bc, value, 0)
         let paths = Array<String>()
         let flags = Array<Int>()
-        bcCollectHolds(bc, value, bc.returnConvention == "ref", paths, flags)
+        if functionResultHasBorrowedNullablePayload(bc.functionCanonical) {
+            bcCollectNullablePayloadHolds(bc, value, paths, flags, 0)
+        } else { bcCollectHolds(bc, value, bc.returnConvention == "ref", paths, flags) }
         var allowedRoot = "one of its `borrow`/`ref` parameters"
         if bc.hasReceiver {
             allowedRoot = "its receiver `this` or one of its `borrow`/`ref` " +
@@ -6666,6 +6721,16 @@ fun bcBindInner(bc: BorrowCheck, statement: StatementNode,
         }
         bcCollectHolds(bc, initializer, true, paths, exclusives)
         if paths.length() > 0 { bindingKind = 3 }
+    } else if bcOwnsNullableViewHeader(bc, initializer) {
+        bcEval(bc, initializer, 0)
+        bcCollectNullablePayloadHolds(bc, initializer, paths, exclusives, 0)
+        if paths.length() == 0 or typeName == "Any" or typeName == "" or
+            bcIsProjectionOfOwnedTemporary(bc, initializer) {
+            bcReport(bc, "E_BORROW_ESCAPES", "nullable payload view has no live named root; bind the payload owner first",
+                statement.line, statement.column)
+        }
+        flags = flags + bcFlagOwnedNullableHeader()
+        bindingKind = 1
     } else if shapeKind == 2 {
         bcEval(bc, initializer, 1)
         bcCollectHolds(bc, initializer, false, paths, exclusives)
@@ -6694,7 +6759,8 @@ fun bcBindInner(bc: BorrowCheck, statement: StatementNode,
     }
     if name == "_" or name == "" { return }
     var liveId = -1
-    if bindingKind == 2 or bindingKind == 3 {
+    if bindingKind == 2 or bindingKind == 3 or
+        bcFlagSet(flags, bcFlagOwnedNullableHeader()) {
         liveId = bc.liveness.declaredAt(ordinal)
     }
     let binding = bcDeclare(bc, name, bindingKind, isVar, typeName, liveId,
@@ -7060,7 +7126,9 @@ fun bcFreezeReturnLoans(bc: BorrowCheck, value: ParserExpressionNode) r: Void {
     if bc.returnConvention != "borrow" and bc.returnConvention != "ref" { return }
     let paths = Array<String>()
     let flags = Array<Int>()
-    bcCollectHolds(bc, value, bc.returnConvention == "ref", paths, flags)
+    if functionResultHasBorrowedNullablePayload(bc.functionCanonical) {
+        bcCollectNullablePayloadHolds(bc, value, paths, flags, 0)
+    } else { bcCollectHolds(bc, value, bc.returnConvention == "ref", paths, flags) }
     var i = 0
     while i < paths.length() {
         bcFreezeReturnPath(bc, paths[i], flags[i] == 1, 0)

@@ -866,7 +866,7 @@ fun ownReceiverIsBorrowed(c: OwnChecker, call: ParserExpressionNode)
 
     if call.literalValue != "" {
         let index = c.env.lookupIndex(call.literalValue)
-        if index >= 0 { return c.kinds[index] == 2 }
+        if index >= 0 { return c.kinds[index] == 2 or c.borrowSources[index] == "@nullable_header" }
         let rootClass = ownRootClass(c, call.literalValue)
         return rootClass == 2 or rootClass == 3
     }
@@ -971,6 +971,7 @@ fun ownOwnsNullableViewHeaderImpl(c: OwnChecker,
 fun ownCallResultIsBorrowed(c: OwnChecker, call: ParserExpressionNode)
     r: Bool {
 
+    if ownOwnsNullableViewHeader(c, call) { return false }
     let env = c.env
     let receiverIdentity = localReceiverType(env, call)
     let receiverKind = env.receiverKind
@@ -1012,7 +1013,7 @@ fun ownIsBorrowedValue(c: OwnChecker, expression: ParserExpressionNode)
     if kind == "VarExpr" or kind == "Variable" {
         let name = ownExpressionName(expression)
         let index = c.env.lookupIndex(name)
-        if index >= 0 { return c.kinds[index] == 2 }
+        if index >= 0 { return c.kinds[index] == 2 or c.borrowSources[index] == "@nullable_header" }
         let rootClass = ownRootClass(c, name)
         return rootClass == 2 or rootClass == 3
     }
@@ -1325,6 +1326,9 @@ fun ownArgumentsTyped(c: OwnChecker, call: ParserExpressionNode,
                 }
                 transfers = not readOnly
             }
+            if i == 0 and declarationIndex >= 0 and
+                ownershipIsNullableConstructor(c.env.registry.canonicalNames[declarationIndex]) and
+                ownOwnsNullableViewHeader(c, call) { transfers = false }
             if transfers {
                 // An inferred `own`: say which line of the callee keeps it.
                 if declarationIndex >= 0 {
@@ -2047,6 +2051,12 @@ fun ownRead(c: OwnChecker, expression: ParserExpressionNode) r: Void {
 fun ownConsume(c: OwnChecker, expression: ParserExpressionNode,
     context: String) r: Void {
 
+    if ownOwnsNullableViewHeader(c, expression) {
+        ownReportMoveFromPlace(c, ownPlaceText(expression),
+            "a nullable header whose payload remains borrowed", context, ownMoveHint(0))
+        ownRead(c, expression)
+        return
+    }
     let kind = expression.kind
     if kind == "VarExpr" or kind == "Variable" {
         let name = ownExpressionName(expression)
@@ -2397,7 +2407,11 @@ fun ownLetStatementBody(c: OwnChecker, statement: StatementNode,
     }
     var kind = 0
     c.pendingSource = ""
-    if ownCopyState(c, identity) == 0 {
+    let headerView = hasInitializer and ownOwnsNullableViewHeader(c, initializer)
+    if headerView {
+        ownRead(c, initializer)
+        kind = 1
+    } else if ownCopyState(c, identity) == 0 {
         if hasInitializer {
             kind = ownInitializer(c, initializer,
                 statement.kind == "Var" or statement.kind == "UiState")
@@ -2408,6 +2422,7 @@ fun ownLetStatementBody(c: OwnChecker, statement: StatementNode,
         ownRead(c, initializer)
     }
     ownDefine(c, name, identity, kind, 0)
+    if headerView { c.borrowSources[c.borrowSources.length() - 1] = "@nullable_header" }
     // `var x = place` binds a rebindable borrow of the place (design O5
     // refined): it may be read, mutated through and written back.
     if kind == 2 and c.pendingSource != "" {

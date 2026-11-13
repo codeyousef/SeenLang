@@ -1,6 +1,6 @@
 import bootstrap.frontend.{run_frontend}
 import parser.real_parser.{ParserExpressionNode}
-import typechecker.borrow_checker.{BorrowCheck, bcResolveMethod, bcResolveCall, bcDeclare, bcOwnsNullableViewHeader, bcFlagOwnedNullableHeader, bcFlagTypedReceiver, bcFlagParameter, bcDeclaredNullableHasHeader, checkBorrowsModule, bcCollectNullablePayloadHolds, bcPushLoan}
+import typechecker.borrow_checker.{BorrowCheck, bcResolveMethod, bcResolveCall, bcDeclare, bcOwnsNullableViewHeader, bcFlagOwnedNullableHeader, bcFlagTypedReceiver, bcFlagParameter, bcDeclaredNullableHasHeader, checkBorrowsModule, bcCollectNullablePayloadHolds, bcPushLoan, bcBorrowSource}
 import typechecker.local_types.{LocalTypeTable, resolveLocalTypes}
 import codegen.ir_type_mapping.{normalizeDeclaredTypePartsImpl}
 import typechecker.convention_inference.{conventionSummaryOfModule, solveConventions, inferredSnapshotText}
@@ -333,9 +333,16 @@ fun nullablePayloadRootsContract() r: Bool {
     let paths = Array<String>()
     let flags = Array<Int>()
     bcCollectNullablePayloadHolds(checker, expression, paths, flags, 0)
-    if paths.length() != 1 or paths[0] != payloadRoot or flags[0] != 0 {
+    if paths.length() != 1 or paths[0] != payloadRoot or flags[0] != 0 or
+        bcBorrowSource(checker, expression) == "" {
         return false
     }
+    let textHeader = bcDeclare(checker, "textHeader", 1, false,
+        "String", -1, bcFlagOwnedNullableHeader(), "native String header view")
+    let textExpression = ParserExpressionNode.new()
+    textExpression.kind = "VarExpr"
+    textExpression.variableName = "textHeader"
+    if bcBorrowSource(checker, textExpression) == "" { return false }
     let nested = ParserExpressionNode.new()
     nested.kind = "Call"
     nested.callee = "seen_std.src.core.option::Some"
