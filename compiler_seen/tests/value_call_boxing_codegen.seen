@@ -270,20 +270,26 @@ fun main() r: Int {
     let promise = Array<String>(); let coroId = Array<String>()
     let coroHandle = Array<String>(); let finalLabel = Array<String>()
     let cleanupLabel = Array<String>()
-    emitAsyncCoroutinePreambleImpl(coroutine, registers, labels, "%Packet",
+    emitAsyncCoroutinePreambleImpl(coroutine, registers, labels, "i64",
         promise, coroId, coroHandle, finalLabel, cleanupLabel)
     emitAsyncCoroutineEpilogueImpl(coroutine, registers, labels, coroId[0],
         coroHandle[0], finalLabel[0], cleanupLabel[0], promise[0], promiseDrop)
     let coroutineText = coroutine.toString()
-    requireCallBoxing(coroutineText.contains("alloca %Packet\n") and
-        coroutineText.contains("store %Packet zeroinitializer"),
-        "promise must use actual aggregate layout and start with an empty owner")
+    requireCallBoxing(coroutineText.contains("alloca i64\n") and
+        coroutineText.contains("store i64 zeroinitializer"),
+        "class-handle promise must start with an empty owner")
     requireCallBoxing(coroutineText.contains("@llvm.coro.align.i32()") and
         coroutineText.contains("@seen_inline_storage_alloc") and
         coroutineText.contains("@seen_inline_storage_free"),
         "coroutine frame allocation and release must use LLVM's actual frame alignment")
     requireCallBoxing(coroutineText.contains("call void " + promiseDrop),
         "destroy path must release a completed unread promise")
+    let aggregatePromise = StringBuilder.new()
+    emitAsyncCoroutinePreambleImpl(aggregatePromise, registers, labels, "%Packet",
+        promise, coroId, coroHandle, finalLabel, cleanupLabel)
+    requireCallBoxing(aggregatePromise.toString().contains("alloca %Packet\n") and
+        aggregatePromise.toString().contains("store %Packet zeroinitializer"),
+        "inline promise must preserve its actual aggregate type and natural alignment")
     let awaited = StringBuilder.new()
     emitAwaitResultValueImpl(awaited, registers, "%handle", "%Packet")
     let awaitedText = awaited.toString()
