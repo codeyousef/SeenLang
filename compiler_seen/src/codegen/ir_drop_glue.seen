@@ -2829,6 +2829,73 @@ fun emitDropInlinePlaceFields(output: StringBuilder, regBox: Array<Int>,
     output.append(doneLabel + ":\n")
 }
 
+// An overwrite snapshot lives only between its post-RHS capture and the
+// matching store/cleanup. It contains real typed bytes and runtime flag
+// values, not an aggregate comparison or a zero-byte initialization guess.
+fun dropSnapshotInlineFlags(output: StringBuilder, regBox: Array<Int>,
+    sourceRoot: String, sourcePath: String, sourceAddress: String,
+    targetRoot: String, targetPath: String, typeName: String, depth: Int) r: Void {
+    if depth > 64 { abort("error[E_VALUE_LAYOUT]: overwrite snapshot nesting limit") }
+    var live = dropLoadPlaceLive(output, regBox, sourceRoot, sourcePath)
+    if live == "" { live = emitDropRegionalInlineLive(output, regBox, sourceAddress, typeName) }
+    let flag = dropDeclarePlaceLiveFlag(output, regBox, targetRoot, targetPath, -1, false)
+    output.append("  store i1 " + live + ", ptr " + flag + " ; old place snapshot\n")
+    let fields = dropInlinePlaceFieldTypes(typeName)
+    let index = dropClassStorageIndexOfBase(dropGenericBase(typeName))
+    if index < 0 { abort("error[E_VALUE_LAYOUT]: unresolved overwrite snapshot layout") }
+    var i = 0
+    while i < fields.length() {
+        if dropInlineValueType(fields[i]) {
+            var sourceNext = i.toString()
+            if sourcePath != "" { sourceNext = sourcePath + "/" + sourceNext }
+            var targetNext = i.toString()
+            if targetPath != "" { targetNext = targetPath + "/" + targetNext }
+            let offset = computeStructFieldOffsetFromLayoutImpl(g_dropStructLayouts[index],
+                i, g_dropStructNames, g_dropStructLayouts, g_dropStructSizes)
+            if offset < 0 { abort("error[E_VALUE_LAYOUT]: unresolved overwrite child offset") }
+            let sourceChild = getNextRegFn(regBox)
+            output.append("  " + sourceChild + " = getelementptr inbounds i8, ptr " +
+                sourceAddress + ", i64 " + offset.toString() + "\n")
+            dropSnapshotInlineFlags(output, regBox, sourceRoot, sourceNext, sourceChild,
+                targetRoot, targetNext, fields[i], depth + 1)
+        }
+        i = i + 1
+    }
+}
+fun dropBeginInlineOverwrite(output: StringBuilder, regBox: Array<Int>,
+    typeName: String, address: String, sourceRoot: String, sourcePath: String) r: String {
+    if not dropOwnedInlineType(typeName) or not dropInlineUserCleanupType(typeName) { return "" }
+    if not address.startsWith("%") { abort("error[E_VALUE_REFERENCE_TRACKING]: missing overwrite storage") }
+    let saved = g_dropPlaceCount
+    let stack = getNextRegFn(regBox)
+    let snapshot = getNextRegFn(regBox)
+    let value = getNextRegFn(regBox)
+    let llvmType = dropSlotLlvmType(9, typeName)
+    output.append("  " + stack + " = call ptr @llvm.stacksave()\n")
+    output.append("  " + snapshot + " = alloca " + llvmType + "\n")
+    output.append("  " + value + " = load " + llvmType + ", ptr " + address + "\n")
+    output.append("  store " + llvmType + " " + value + ", ptr " + snapshot + "\n")
+    dropSnapshotInlineFlags(output, regBox, sourceRoot, sourcePath, address,
+        snapshot, "", typeName, 0)
+    return "@inline-overwrite\t" + stack + "\t" + snapshot + "\t" + saved.toString()
+}
+fun dropFinishInlineOverwrite(output: StringBuilder, regBox: Array<Int>,
+    typeName: String, token: String) r: Void {
+    if token == "" { return }
+    let parts = dropSplitList(token, "\t")
+    if parts.length() != 4 or parts[0] != "@inline-overwrite" or
+        not parts[1].startsWith("%") or not parts[2].startsWith("%") {
+        abort("error[E_VALUE_REFERENCE_TRACKING]: invalid overwrite snapshot")
+    }
+    let saved = parts[3].toInt()
+    if saved < g_dropPlaceBase or saved > g_dropPlaceCount {
+        abort("error[E_VALUE_REFERENCE_TRACKING]: overwrite snapshot scope mismatch")
+    }
+    emitDropSlotWithRegBox(output, regBox, typeName, parts[2])
+    output.append("  call void @llvm.stackrestore(ptr " + parts[1] + ")\n")
+    g_dropPlaceCount = saved
+}
+
 // Moving/reinitializing a subtree changes its own flag and every descendant;
 // sibling flags remain independent, including on only one runtime branch.
 fun dropSetPlaceLive(output: StringBuilder, rootSlot: String, path: String,

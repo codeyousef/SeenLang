@@ -162,9 +162,11 @@ fun dropBindValueLayoutMetadataState() r: Void {
     while i < names.length() {
         if dropGlueActive() and not isDataTypeState(names[i]) {
             let direct = moduleReceiverMethodIdentityImpl(names[i], "drop")
-            let inherited = ("|" + getFeatureInheritanceChildNamesImpl() + "|" +
-                getFeatureInheritanceParentNamesImpl() + "|").contains("|" + names[i] + "|")
-            if not inherited and direct != "" and
+            let excluded = ("|" + g_dropExcludedCache + "|").contains("|" + names[i] + "|")
+            let foreignDestructor = lookupCResourceDestructorStateImpl(names[i],
+                getFeatureCResourceClassesImpl(), getFeatureCResourceDestructorsImpl())
+            if not excluded and (foreignDestructor == "" or foreignDestructor == "free") and
+                direct != "" and
                 genericAggregateRegistryImpl().isLifecycleDestructor(direct) {
                 let rows = getGlobalStructFieldTypesImpl()
                 if i < rows.length() {
@@ -586,8 +588,14 @@ fun dropEnsureGlueState(typeName: String) r: Void {
     let noArguments = Array<String>()
     var i = 0
     while i < userDropClasses.length() {
-        recordLateUserDeclareIntoStateImpl(userDropClasses[i] + "_drop",
-            "void", noArguments, 1, lateState)
+        if dropClassDestructorUsesFlagFrame(userDropClasses[i]) {
+            let frameArguments = ["ptr"]
+            recordLateUserDeclareIntoStateImpl(dropClassDestructorPrivateSymbol(userDropClasses[i]),
+                "void", frameArguments, 1, lateState)
+        } else {
+            recordLateUserDeclareIntoStateImpl(userDropClasses[i] + "_drop",
+                "void", noArguments, 1, lateState)
+        }
         i = i + 1
     }
     let handleArgument = Array<String>()

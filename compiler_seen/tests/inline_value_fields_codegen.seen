@@ -1,5 +1,7 @@
 import typechecker.ownership_rules.{ownershipNullableHeaderTypeFor, ownershipNullableHeaderPayload}
 import codegen.ir_option_aggregate.{emitOptionIntoSomeImpl, emitOptionBorrowedHeaderSnapshotImpl, emitOptionBorrowedPayloadHeaderImpl}
+import codegen.ir_class_method_gen.{emitClassDestructorPublicBridgeImpl}
+import codegen.ir_drop_glue.{dropBeginInlineOverwrite, dropFinishInlineOverwrite}
 import codegen.ir_drop_glue.{dropBindClassDestructorFrames, dropClassDestructorUsesFlagFrame, dropClassDestructorPrivateSymbol, dropClassDestructorFlagPaths, dropBindExternalDestructorFrame, dropExternalDestructorReceiver, dropAppendObjectGlue}
 import codegen.ir_drop_glue.{dropBindInlineDestructorRows, dropInlineDestructorSymbol, dropAppendInlineOwnerGlue, dropBindOwnedInlineLayouts, emitDropSlotWithRegBox}
 import codegen.ir_stmt_decl.{buildForInPrivateSlotNameImpl, resolveForInPrivateSlotNameImpl}
@@ -657,6 +659,16 @@ fun main() r: Int {
         "nested scratch restores actual destructor symbols")
     dropBindOwnedInlineLayouts("UserMark|UserPair")
     dropBindClassDestructorFrames("FrameHolder")
+    let publicBridge = StringBuilder.new()
+    emitClassDestructorPublicBridgeImpl(publicBridge, "FrameHolder_drop", "@\"FrameHolder.__drop\"")
+    let bridgeCode = publicBridge.toString()
+    expectValueFields(bridgeCode.contains("define void @FrameHolder_drop(ptr %this)") and
+        bridgeCode.contains("ptrtoint ptr %this to i64") and
+        bridgeCode.contains("call void @\"FrameHolder.__drop\"(i64") and
+        not bridgeCode.contains("call void @FrameHolder_drop") and
+        not bridgeCode.contains("%seen.drop.flags") and
+        not bridgeCode.contains("FrameHolder__drop_body"),
+        "public method ABI calls complete cleanup and never recursively calls its private body")
     let framePaths = dropClassDestructorFlagPaths("FrameHolder")
     expectValueFields(dropClassDestructorUsesFlagFrame("FrameHolder") and
         dropClassDestructorPrivateSymbol("FrameHolder") == "FrameHolder__drop_body" and
@@ -775,6 +787,23 @@ fun main() r: Int {
         not remainingCode.contains("@seen_pool_free") and
         not remainingCode.contains("@seen_inline_storage_free"),
         "field-only teardown runs remaining child destructors without root recursion or freeing inline storage")
+    let overwritten = StringBuilder.new()
+    let overwriteToken = dropBeginInlineOverwrite(overwritten, partialRegs,
+        "UserPair", "%partial.owner", "%partial.owner", "")
+    let captureCode = overwritten.toString()
+    expectValueFields(captureCode.contains("load %UserPair, ptr %partial.owner") and
+        captureCode.contains("load i1, ptr " + movedChildFlag) and
+        captureCode.contains("load i1, ptr " + remainingChildFlag) and
+        captureCode.contains("old place snapshot") and not captureCode.contains("icmp eq %UserPair"),
+        "post-RHS overwrite snapshots preserve actual moved and live flags alongside typed bytes")
+    dropSetPlaceLive(overwritten, "%partial.owner", "", true)
+    dropFinishInlineOverwrite(overwritten, partialRegs, "UserPair", overwriteToken)
+    let overwriteCode = overwritten.toString()
+    expectValueFields(overwriteCode.contains("call void @\"UserMark.__drop\"") and
+        overwriteCode.contains("call void @llvm.stackrestore") and
+        not overwriteCode.contains("@seen_inline_storage_alloc") and
+        dropFindPlaceFlag("%partial.owner", "0") >= 0,
+        "overwritten partial Data destroys only the saved live places and restores transient stack storage")
     let scopedPartial = StringBuilder.new()
     emitDropSlotWithRegBox(scopedPartial, partialRegs, "UserPair", "%partial.owner")
     expectValueFields(scopedPartial.toString().contains("load i1, ptr " + movedChildFlag) and
