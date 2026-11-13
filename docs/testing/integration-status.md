@@ -51,8 +51,12 @@ receipts do not authorize issue closures or release certification.
   7 passed and 117 failed. Five individual modules passed (HashMap, HashSet,
   Vec, env and inference span), plus two family probes. The five individual
   source hashes still match and their entries have been removed together;
-  execution and bootstrap certification remain separate. The qualified compiler audit is still running
-  all 273 individual/family/combined probes across eight serial parts.
+  execution and bootstrap certification remain separate. The qualified compiler audit
+  completed parts 0–5 and 25 probes in part 6, with no passes. Its next probe,
+  the complete main-module closure under strict rules, reached the 16 GiB
+  cgroup limit and was killed with status 137. The system journal confirms
+  an OOM kill and 16 GiB peak. Part 6 is incomplete and part 7 did not run;
+  no entries are removed from that incomplete audit.
 - Verify32 (`4d19592d`) emitted all 527 modules, then failed LLVM validation
   after 1116 seconds. The new ordered-map helper had not been seeded through
   the entrypoint's direct bootstrap imports or curated schedule. The pinned
@@ -65,11 +69,23 @@ receipts do not authorize issue closures or release certification.
   the new helper's compiler-global owner. `e1218bee` passes the owner explicitly
   from its caller. Current implicit thread-local source semantics and the
   pinned builder's older behavior remain distinct; no annotation was added.
-- Verify34 is building fixed `e1218bee` at the verify tier with a 16 GiB hard
-  limit, zero swap, 24 tasks and serial workers. All 528 modules passed lexical
-  semantics and IR emission is in progress. Eight existing offline archives
-  were copied and hash-checked in its isolated cache. No candidate or
-  acceptance result is claimed yet.
+- Verify34 (`e1218bee`) compiled all 528 modules and linked in 1135 seconds,
+  then passed hello. Diagnostic compiler SHA256 is
+  `0d7ec11b928dc6a9c70ab819b43237d995d70799201193eca3d1f4a34468561a`.
+  Acceptance first stopped in the allocator small-budget fixture: imported
+  `AllocError` had no exact registered physical layout. `f31761fd` preserves
+  actual ClassNode owner/layout metadata across declaration and emission
+  phases and resets it with the compilation registry. Static review and ABI
+  checks pass; this change needs a newer executable.
+- The native nullable owning-handle bridge passed plain, UBSan and ASan at
+  `ff9b0f58`, including heap, pool and regional headers, invalid preconditions,
+  independent payload survival and exact allocation baselines. JSON parser
+  owning extraction is now wired to that bridge; source execution is pending.
+- Native continuation validation at `2a594217` exposed a cold Link arena
+  baseline in its test. After warming that retained arena, the expanded run
+  at `e681dabd` reached a real regional destruction-order assertion failure
+  in plain mode. The order assertion remains intact. Region continuation
+  activation remains held while that defect is repaired.
 - The nullable-view header cohort and ordinary inline Data user-destructors
   are integrated for verification. Data flag frames now include actual
   destructor heap paths, including explicit canonical `drop()` calls. Region
