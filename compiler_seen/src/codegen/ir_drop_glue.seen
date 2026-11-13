@@ -71,6 +71,12 @@ var g_dropOwnerTypes: Array<String> = Array<String>()
 var g_dropOwnerIndexes: Array<Int> = Array<Int>()
 var g_dropOwnerCount: Int = 0
 var g_dropOwnerBase: Int = 0
+// The implicit inline Data receiver binding stores its address in a ptr
+// slot. Other Data bindings store the aggregate value directly.
+var g_dropInlineReceiverSlot: String = ""
+var g_dropSavedInlineReceiverSlots: Array<String> = Array<String>()
+fun dropSetInlineReceiverSlot(slot: String) r: Void { g_dropInlineReceiverSlot = slot }
+fun dropInlineReceiverSlot() r: String { return g_dropInlineReceiverSlot }
 
 var g_dropLoopBases: Array<Int> = Array<Int>()
 var g_dropLoopDepth: Int = 0
@@ -2348,6 +2354,7 @@ fun dropTempDiscardSince(mark: Int) r: Void {
 
 // A function or method body starts: no owners, loops or temporaries.
 fun dropResetFunctionState() r: Void {
+    g_dropInlineReceiverSlot = ""
     g_dropCurrentResultBorrowed = 0
     g_dropOwnerCount = g_dropOwnerBase
     g_dropLoopDepth = g_dropLoopFloor
@@ -2420,6 +2427,9 @@ fun dropEndCleanupEdge(saved: Array<String>) r: Void {
 // A nested function (closure, parallel body, trait shim) is lowered while
 // the enclosing one is still open: hide the enclosing function's state.
 fun dropEnterNestedFunction() r: Void {
+    dropPushSavedString(g_dropSavedInlineReceiverSlots, g_dropSavedDepth,
+        g_dropInlineReceiverSlot)
+    g_dropInlineReceiverSlot = ""
     dropPushSavedString(g_dropSavedOwnedInlineTypes, g_dropSavedDepth,
         g_dropOwnedInlineTypes)
     dropPushSavedInt(g_dropSavedCleanupEdgeDepths, g_dropSavedDepth,
@@ -2460,6 +2470,7 @@ fun dropLeaveNestedFunction() r: Void {
     g_dropLoopDepth = g_dropLoopFloor
     g_dropTempCount = g_dropTempFloor
     g_dropSavedDepth = g_dropSavedDepth - 1
+    g_dropInlineReceiverSlot = g_dropSavedInlineReceiverSlots[g_dropSavedDepth]
     g_dropOwnedInlineTypes = g_dropSavedOwnedInlineTypes[g_dropSavedDepth]
     g_dropCleanupEdgeDepth = g_dropSavedCleanupEdgeDepths[g_dropSavedDepth]
     g_dropInlineValueTypes = g_dropSavedInlineValueTypes[g_dropSavedDepth]

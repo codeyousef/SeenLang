@@ -32,7 +32,7 @@ import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
 import codegen.ir_codegen_metrics_state.{cseClear}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl}
 import codegen.ir_string_collect.{extractStructFieldTypesImpl}
-import codegen.ir_drop_glue.{dropGlueActive, dropConstructionCleanupDefinitionsFor, dropConstructionCleanupCallback, dropConstructionTempPending, dropAnyConstructionTempPending, dropClaimConstructionTemp, dropRegisterCleanupTemp, dropClassStorageIndexOfBase, dropSetCurrentResultBorrowed, dropCurrentResultBorrowed, dropValueLayoutsActive, dropActiveImmutableValueClass, dropBindValueLayouts, dropBindActiveValueLayouts, dropBindOwnedInlineLayouts, dropOwnedInlineType, dropRegisterOwnedHandleTemp, dropValueAliasGroupTemp, dropValueFieldsDefinitionsFor, dropValueFieldsSymbol, dropValueClassReleaseDefinitionsFor, dropValueGlobalSlotDefinitionsFor, dropSplitList, dropValueRegisterHandleTemp, dropValueClaimHandleTemp, dropValueGroupTempsSince, dropValueHasGroupTemp, dropValueClaimGroupTemp, dropCanonicalType, dropInsideUnsafe, dropInDestructor, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropGlueWasEmitted, dropGlueMarkEmitted, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
+import codegen.ir_drop_glue.{dropGlueActive, dropConstructionCleanupDefinitionsFor, dropConstructionCleanupCallback, dropConstructionTempPending, dropAnyConstructionTempPending, dropClaimConstructionTemp, dropRegisterCleanupTemp, dropClassStorageIndexOfBase, dropSetCurrentResultBorrowed, dropCurrentResultBorrowed, dropValueLayoutsActive, dropActiveImmutableValueClass, dropBindValueLayouts, dropBindActiveValueLayouts, dropBindOwnedInlineLayouts, dropOwnedInlineType, dropRegisterOwnedHandleTemp, dropValueAliasGroupTemp, dropValueFieldsDefinitionsFor, dropValueFieldsSymbol, dropValueClassReleaseDefinitionsFor, dropValueGlobalSlotDefinitionsFor, dropSplitList, dropValueRegisterHandleTemp, dropValueClaimHandleTemp, dropValueGroupTempsSince, dropValueHasGroupTemp, dropValueClaimGroupTemp, dropCanonicalType, dropInsideUnsafe, dropInDestructor, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropGlueWasEmitted, dropGlueMarkEmitted, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropInlineReceiverSlot, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
 
 var g_dropExcludedCache: String = ""
 var g_dropExcludedCacheStamp: Int = -1
@@ -1076,8 +1076,8 @@ fun dropCurrentFunctionReturnsBorrowState() r: Bool {
 // moved on (D6). Whether a parameter owns is read from the same table the
 // call sites use (dropCalleeOwnsArgumentState), so the caller that empties
 // its slot and the callee that drops can never disagree.
-fun dropRegisterOwnParamsState(fn: FunctionNode, implFuncName: String,
-    varNames: Array<String>, varRegs: Array<String>,
+fun dropRegisterOwnParamsState(output: StringBuilder,
+    fn: FunctionNode, implFuncName: String, varNames: Array<String>, varRegs: Array<String>,
     varTypes: Array<String>) r: Void {
 
     // Set even for no-parameter and unmigrated functions, before any early
@@ -1087,7 +1087,7 @@ fun dropRegisterOwnParamsState(fn: FunctionNode, implFuncName: String,
     dropSetCurrentResultBorrowed(not fn.isAsync and
         hasConventionMarkImpl("rb!" + implFuncName))
     if not dropGlueActive() { return }
-    dropRegisterOwnedReceiverState(implFuncName, varNames, varRegs, varTypes)
+    dropRegisterOwnedReceiverState(output, implFuncName, varNames, varRegs, varTypes)
     if fn.params.length() == 0 { return }
     var receiverOffset = 0
     if fn.params[0].name == "this" or fn.params[0].name == "self" {
@@ -1120,8 +1120,8 @@ fun dropRegisterOwnParamsState(fn: FunctionNode, implFuncName: String,
 
 // A method that consumes its receiver owns `this`: it is dropped at the
 // method's exits unless the body moved or freed it (D6, receivers).
-fun dropRegisterOwnedReceiverState(implFuncName: String,
-    varNames: Array<String>, varRegs: Array<String>,
+fun dropRegisterOwnedReceiverState(output: StringBuilder,
+    implFuncName: String, varNames: Array<String>, varRegs: Array<String>,
     varTypes: Array<String>) r: Void {
 
     if not hasConventionMarkImpl("ownrecv!" + implFuncName) { return }
@@ -1135,7 +1135,12 @@ fun dropRegisterOwnedReceiverState(implFuncName: String,
     if not varRegs[idx].startsWith("%") { return }
     if dropFindOwner("this", idx) >= 0 { return }
     dropEnsureGlueState(varTypes[idx])
-    dropRegisterOwner("this", varRegs[idx], varTypes[idx], idx)
+    var ownerSlot = varRegs[idx]
+    if ownerSlot == dropInlineReceiverSlot() {
+        ownerSlot = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + ownerSlot + " = load ptr, ptr " + varRegs[idx] + "\n")
+    }
+    dropRegisterOwner("this", ownerSlot, varTypes[idx], idx)
 }
 
 // A lexical block ends: drop its owners in reverse declaration order unless

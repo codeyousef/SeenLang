@@ -9,10 +9,11 @@ Extracted from llvm_ir_gen.seen to reduce class-method boilerplate.
 import parser.real_parser.{FunctionNode, BlockNode, StatementNode, ParserExpressionNode}
 import str.string.{StringBuilder}
 import codegen.ir_optimization.{getNextRegFn}
+import codegen.ir_drop_glue.{dropSetInlineReceiverSlot}
 import codegen.ir_inline_heuristics.{selfCallCheck}
 import codegen.ir_type_mapping.{normalizeSeenTypeNameImpl,
     normalizeDeclaredTypeNodeImpl}
-import codegen.ir_codegen_type_state.{closedInlineDataNamesState, isDataTypeState, isReprCDataTypeState, mapTypeForParameterState, mapStorageTypeForParameterState}
+import codegen.ir_codegen_type_state.{closedInlineDataNamesState, isDataTypeState, isInlineDataStructState, isReprCDataTypeState, mapTypeForParameterState, mapStorageTypeForParameterState}
 import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
 import codegen.ir_function_signature_emit.{emitDefaultReturnValueImpl}
 import codegen.ir_variable_gen.{storeActiveVariableBindingImpl, findActiveVariableIndexImpl}
@@ -218,6 +219,7 @@ fun emitClassMethodReceiverBindingStateImpl(output: StringBuilder,
     let thisReg = getNextRegFn(regBox)
     output.append("  " + thisReg + " = alloca ptr\n")
     output.append("  store ptr %this, ptr " + thisReg + "\n")
+    if isInlineDataStructState(className) { dropSetInlineReceiverSlot(thisReg) }
     var nextActiveVarCount = storeActiveVariableBindingImpl(varNames, varRegs,
         varTypes, activeVarCount, "this", thisReg, className)
     if explicitReceiverName != "this" {
