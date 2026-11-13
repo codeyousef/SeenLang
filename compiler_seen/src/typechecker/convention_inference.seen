@@ -920,6 +920,19 @@ fun cwEval(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
         cwCall(w, expression)
         return
     }
+    if kind == "TryPropagate" and expression.operands.length() > 0 {
+        let operand = expression.operands[0]
+        let operandType = bcTypeOf(w.bc, operand)
+        if operandType.startsWith("Result<") {
+            // Err hands the whole wrapper to the caller; Ok takes its
+            // payload and releases the wrapper. Both paths consume it.
+            cwMoveValue(w, operand, cwAt(w, "propagates " +
+                bcText(w.bc, operand, 0)))
+        } else {
+            cwEval(w, operand)
+        }
+        return
+    }
     if kind == "Assignment" {
         cwAssignment(w, expression)
         return
