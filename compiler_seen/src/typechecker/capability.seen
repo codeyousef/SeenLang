@@ -103,15 +103,16 @@ class CapabilityError {
 
 // Capability Checker
 class CapabilityChecker {
-    // Store functions for capability lookups
-    var functions: Array<FunctionNode>
+    // Capability propagation needs declaration tokens, not owning AST aliases.
+    // Each row is an independent snapshot valid after the source AST changes.
+    var functionCapabilities: Array<Array<String>>
     var functionNames: Array<String>
     // Results collection
     var result: CapabilityCheckResult
 
     static fun new() r: CapabilityChecker {
         return CapabilityChecker{
-            functions: Array<FunctionNode>(),
+            functionCapabilities: Array<Array<String>>(),
             functionNames: Array<String>(),
             result: CapabilityCheckResult.new()
         }
@@ -120,7 +121,7 @@ class CapabilityChecker {
     // Check a program for capability violations
     fun check(program: ProgramNode) r: CapabilityCheckResult {
         result = CapabilityCheckResult.new()
-        functions = Array<FunctionNode>()
+        functionCapabilities = Array<Array<String>>()
         functionNames = Array<String>()
 
         // First pass: collect all functions
@@ -139,7 +140,7 @@ class CapabilityChecker {
             let item = program.items[i]
             if item.itemType == "Function" {
                 let func = item.function
-                functions.push(func)
+                functionCapabilities.push(getFunctionCapabilities(func))
                 functionNames.push(func.name)
             }
             if item.itemType == "Class" {
@@ -147,7 +148,7 @@ class CapabilityChecker {
                 var mi = 0
                 while mi < cls.methods.length() {
                     let method = cls.methods[mi]
-                    functions.push(method)
+                    functionCapabilities.push(getFunctionCapabilities(method))
                     functionNames.push(cls.name + "." + method.name)
                     mi = mi + 1
                 }
@@ -156,16 +157,15 @@ class CapabilityChecker {
         }
     }
 
-    // Get function by name for propagation checking
-    fun getFunctionByName(name: String) r: FunctionNode {
+    // Return an index so lookup neither duplicates an AST owner nor creates
+    // a placeholder FunctionNode for a missing declaration.
+    fun findFunctionIndex(name: String) r: Int {
         var i = 0
         while i < functionNames.length() {
-            if functionNames[i] == name {
-                return functions[i]
-            }
+            if functionNames[i] == name { return i }
             i = i + 1
         }
-        return FunctionNode.new()
+        return -1
     }
 
     fun isCapabilityDecoratorName(name: String) r: Bool {
@@ -336,9 +336,9 @@ class CapabilityChecker {
         }
 
         // Then check propagation - called user function might require capabilities
-        let calledFunc = getFunctionByName(calledName)
-        if calledFunc.name != "" {
-            let calledCaps = getFunctionCapabilities(calledFunc)
+        let calledIndex = findFunctionIndex(calledName)
+        if calledIndex >= 0 {
+            let calledCaps = functionCapabilities[calledIndex]
             var i = 0
             while i < calledCaps.length() {
                 let cap = calledCaps[i]

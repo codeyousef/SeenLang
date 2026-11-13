@@ -61,6 +61,7 @@ for profile in fast release; do
     compile_case "$profile" generic-field-type "$ROOT_DIR/compiler_seen/tests/generic_field_type.seen"
     compile_case "$profile" generic-result-inference "$ROOT_DIR/tests/fixtures/async/generic_result_inference.seen"
     compile_case "$profile" generic-call-plan "$ROOT_DIR/compiler_seen/tests/generic_call_type.seen"
+    compile_case "$profile" capability-snapshots "$ROOT_DIR/compiler_seen/tests/capability_snapshots.seen"
     compile_case "$profile" generic-send "$ROOT_DIR/tests/fixtures/async/generic_send_registry.seen"
     compile_case "$profile" generic-call-ownership "$ROOT_DIR/tests/fixtures/async/generic_call_ownership.seen"
     compile_case "$profile" move-witness "$ROOT_DIR/tests/fixtures/async/move_job_witness.seen"

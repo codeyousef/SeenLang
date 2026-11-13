@@ -1,0 +1,46 @@
+import parser.real_parser.{ProgramNode, FunctionNode, AnnotationNode, ItemNode}
+import typechecker.capability.{CapabilityChecker}
+fun requireCapabilitySnapshot(value: Bool, message: String) r: Void {
+    if not value { abort(message) }
+}
+fun main() r: Int {
+    let program = ProgramNode.new()
+    let declaration = FunctionNode.new()
+    declaration.name = "sensitiveUserFunction"
+    let effect = AnnotationNode.new("using")
+    effect.arguments.push("NetToken")
+    declaration.decorators.push(effect)
+    let item = ItemNode.new()
+    item.itemType = "Function"
+    item.function = declaration
+    program.items.push(item)
+    let checker = CapabilityChecker.new()
+    checker.collectFunctions(program)
+    // Lookup is a declaration snapshot, independent of subsequent AST edits.
+    program.items[0].function.name = "renamedAfterCollection"
+    program.items[0].function.decorators[0].arguments[0] = "FileToken"
+    requireCapabilitySnapshot(checker.findFunctionIndex("sensitiveUserFunction") == 0 and
+        checker.findFunctionIndex("renamedAfterCollection") == -1,
+        "capability names must belong to their collected declaration snapshot")
+    let caller = FunctionNode.new()
+    caller.name = "permittedCaller"
+    let allowed = AnnotationNode.new("using")
+    allowed.arguments.push("NetToken")
+    caller.decorators.push(allowed)
+    checker.checkCalledFunction(caller, caller.name, "sensitiveUserFunction", 7)
+    requireCapabilitySnapshot(not checker.result.hasErrors(),
+        "snapshot tokens must preserve the original permitted call")
+    let missing = FunctionNode.new()
+    missing.name = "missingCapabilityCaller"
+    checker.checkCalledFunction(missing, missing.name, "sensitiveUserFunction", 11)
+    requireCapabilitySnapshot(checker.result.errors.length() == 1 and
+        checker.result.errors[0].requiredToken == "NetToken" and
+        checker.result.errors[0].line == 11,
+        "snapshot propagation must keep the exact missing capability and source location")
+    checker.checkCalledFunction(missing, missing.name, "unknownUserFunction", 13)
+    requireCapabilitySnapshot(checker.result.errors.length() == 1,
+        "missing declarations must not acquire a placeholder AST owner")
+    println("PASS: capability propagation owns declaration token snapshots")
+    return 0
+}
+main()
