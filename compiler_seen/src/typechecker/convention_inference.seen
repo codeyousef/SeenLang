@@ -734,8 +734,8 @@ fun cwUndeclaredCallStores(w: ConventionWalk,
 
 // Audited wrapper queries retain ownership of their payload. Inference must
 // not create a consuming edge into the wrapper's implementation body.
-fun cwBorrowsPayloadReceiver(w: ConventionWalk, expression: ParserExpressionNode)
-    r: Bool {
+fun cwBorrowsPayloadReceiver(w: ConventionWalk,
+    expression: ParserExpressionNode, callee: BorrowCallee) r: Bool {
 
     let method = expression.callee
     if method != "unwrap" and method != "expect" and method != "unwrapOr" and
@@ -749,8 +749,26 @@ fun cwBorrowsPayloadReceiver(w: ConventionWalk, expression: ParserExpressionNode
     } else if expression.operands.length() > 0 {
         receiverType = bcTypeOf(w.bc, expression.operands[0])
     }
-    return receiverType.endsWith("?") or receiverType.startsWith("Result<") or
-        receiverType.startsWith("Option<")
+    if not receiverType.endsWith("?") and
+        not receiverType.startsWith("Result<") and
+        not receiverType.startsWith("Option<") and
+        not receiverType.startsWith("Optional<") { return false }
+    // A user declaration owns its contract, even when its class and method
+    // have builtin spellings. Only unwritten core query contracts are audited.
+    if callee.known != 1 { return true }
+    if not callee.canonical.startsWith("seen_std.src.core.option::Option.") and
+        not callee.canonical.startsWith("seen_std.src.core.result::Result.") {
+        return false
+    }
+    if callee.declaredReceiver != "" or callee.declaredResult != "" {
+        return false
+    }
+    var parameter = 0
+    while parameter < callee.declaredParameters.length() {
+        if callee.declaredParameters[parameter] != "" { return false }
+        parameter = parameter + 1
+    }
+    return true
 }
 
 fun cwCall(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
@@ -772,7 +790,7 @@ fun cwCall(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
     }
     let callee = bcResolveCall(bc, expression)
     let payloadQuery = expression.kind == "MethodCall" and
-        cwBorrowsPayloadReceiver(w, expression)
+        cwBorrowsPayloadReceiver(w, expression, callee)
     if payloadQuery {
         callee.receiver = "borrow"
         callee.declaredReceiver = "borrow"
@@ -1010,7 +1028,8 @@ fun cwNoteReturn(w: ConventionWalk, value: ParserExpressionNode) r: Void {
             value.variableName == "null") {
         return
     }
-    if value.kind == "MethodCall" and cwBorrowsPayloadReceiver(w, value) {
+    if value.kind == "MethodCall" and cwBorrowsPayloadReceiver(w, value,
+        bcResolveCall(w.bc, value)) {
         if w.returnsProjection > 0 { w.returnsProjection = 2 }
         let place = bcReceiverPlace(w.bc, value)
         cwNoteReturnedPlace(w, place, true,
