@@ -107,6 +107,12 @@ receipts do not authorize issue closures or release certification.
   offline archives were copied and hash-checked into the admitted run cache.
   A regional outside-child partial-inline lifetime case remains under
   investigation separately; no complete partial-region claim follows.
+- Verify36 is building detached `d3f8532e` with the same verified limits and
+  pinned builder. It uses the bootstrap-discoverable runtime export and fails
+  closed on convention worker, summary I/O or scratch setup failure. Eight
+  existing archives are hash-checked in its admitted isolated cache. Source
+  constructor review also found a non-Copy earlier field consumed by a generated
+  default; that edge is being repaired separately with negative controls.
 - The nullable-view header cohort and ordinary inline Data user-destructors
   are integrated for verification. Data flag frames now include actual
   destructor heap paths, including explicit canonical `drop()` calls. Region
