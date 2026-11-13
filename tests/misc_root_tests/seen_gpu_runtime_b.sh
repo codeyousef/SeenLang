@@ -15,6 +15,21 @@ TMP_DIR="$(mktemp -d "$SEEN_ARTIFACT_ROOT/gpu-runtime-b.XXXXXX")"
 FIXTURE_ARTIFACT_PREFIX=gpu-runtime-b
 source "$ROOT_DIR/scripts/compiled_fixture_support.sh"
 source "$ROOT_DIR/scripts/source_coverage_fixture_support.sh"
+# This CPU-only owning-container contract needs the real imported closure's
+# automatic drop authority. The development override can only ADD checks;
+# dependency failures remain failures while the migration list is nonempty.
+(
+    run_compiler() {
+        env -u SEEN_INTERNAL_UNMIGRATED_TESTS \
+            SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src \
+            bash "$ATTESTED_SEEN" "$COMPILER" "$@"
+    }
+    source="$ROOT_DIR/tests/production_gpu_runtime/vulkan_memory_info_cleanup_contract.seen"
+    run_compiler check "$source" > "$TMP_DIR/memory-info-ownership-check.log" 2>&1
+    for profile in fast release undefined address; do
+        compile_case "$profile" memory-info-ownership "$source"
+    done
+)
 fixtures=(resource_foundations resource_geometry resource_ranges resource_allocator resource_adverse resource_stress resource_cleanup_budget)
 for profile in fast release undefined address; do
     for name in "${fixtures[@]}"; do

@@ -1,0 +1,48 @@
+// CPU-only ownership test of the real metadata container. No Vulkan driver,
+// physical device or GPU execution is claimed by this teardown contract.
+import compute.vulkan_memory_info.{GpuVulkanMemoryInfo, GpuVulkanMemoryType}
+extern "C" fun seen_memory_used_bytes() r: Int64
+var cleanupOrder = 0
+var parentObservations = 0
+class MemoryTypeWitness extends GpuVulkanMemoryType {
+    var ordinal: Int
+    var parent: Link<GpuVulkanMemoryInfo>
+    fun drop() {
+        if not this.parent.isAlive() or this.parent.types.length() != 3 or
+            this.parent.totalLocalBytes != (4096 as UInt64) or not this.parent.hostVisible {
+            abort("memory type cleanup outlived or reshaped its metadata parent")
+        }
+        cleanupOrder = cleanupOrder * 10 + this.ordinal
+        parentObservations += 1
+    }
+}
+fun bytes() r: Int64 { unsafe { return seen_memory_used_bytes() } }
+fun round() {
+    cleanupOrder = 0
+    parentObservations = 0
+    let info = GpuVulkanMemoryInfo{types: Array<GpuVulkanMemoryType>(),
+        totalLocalBytes: 4096 as UInt64, hostVisible: true}
+    let observer = link(info)
+    var index = 1
+    while index <= 3 {
+        info.types.push(MemoryTypeWitness{flags: index as UInt32,
+            heapBytes: 1024 as UInt64, ordinal: index, parent: observer} as GpuVulkanMemoryType)
+        index += 1
+    }
+    info.release()
+    if cleanupOrder != 123 or parentObservations != 3 or observer.isAlive() {
+        abort("memory metadata release did not detach and destroy owners once in forward order")
+    }
+}
+fun main() r: Int {
+    round()
+    let baseline = bytes()
+    var index = 0
+    while index < 50 {
+        round()
+        if bytes() != baseline { abort("memory metadata release leaked an entry or parent") }
+        index += 1
+    }
+    println("PASS: CPU Vulkan memory metadata teardown preserves forward ownership and parent lifetime")
+    return 0
+}
