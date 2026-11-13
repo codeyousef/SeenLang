@@ -1,7 +1,9 @@
 import bootstrap.frontend.{run_frontend}
+import parser.real_parser.{ParserExpressionNode}
+import typechecker.type_ref.{parseTypeRef}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 import typechecker.lexical_semantic.{collectLexicalSemanticModule}
-import typechecker.local_types.{resolveLocalTypes}
+import typechecker.local_types.{LocalTypeEnv, resolveLocalTypes, localExpectedArgumentTypeInContext}
 fun requireNestedContext(condition: Bool, message: String) r: Void {
     if not condition { abort(message) }
 }
@@ -40,6 +42,33 @@ fun main() r: Int {
     let shadowTable = resolveLocalTypes(shadow.program, "shadow", "shadow-context.seen", registry)
     requireNestedContext(shadow.success and shadowDeclarations.diagnostics.length() == 0 and shadowTable.diagnostics.length() == 0,
         "same-name declared Some keeps its real signature")
+    let callback = run_frontend("fun apply<T,R>(value: T, mapper: (T) -> R) r: R { return mapper(value) }", "callback-context.seen", "en")
+    let callbackDeclarations = collectLexicalSemanticModule(callback.program, "m", "callback-context.seen", registry)
+    requireNestedContext(callback.success and callbackDeclarations.diagnostics.length() == 0,
+        "callback context declaration collects")
+    let env = LocalTypeEnv.new(registry, "m", "callback-context.seen")
+    let call = ParserExpressionNode.new()
+    call.kind = "Call"
+    call.callee = "apply<Int,String>"
+    let valueArgument = ParserExpressionNode.new()
+    valueArgument.kind = "Literal"
+    valueArgument.literalType = "Int"
+    valueArgument.literalValue = "7"
+    call.arguments.push(valueArgument)
+    let closure = ParserExpressionNode.new()
+    closure.kind = "Closure"
+    call.arguments.push(closure)
+    let closed = parseTypeRef(localExpectedArgumentTypeInContext(env, call, 1, "String"), 0, 0, "")
+    requireNestedContext(closed.valid and closed.kind == "function" and
+        closed.arguments.length() == 2 and closed.arguments[0].base == "Int" and
+        closed.arguments[1].base == "String", "explicit callback context is fully instantiated")
+    call.callee = "apply"
+    let partial = parseTypeRef(localExpectedArgumentTypeInContext(env, call, 1, ""), 0, 0, "")
+    requireNestedContext(partial.valid and partial.kind == "function" and
+        partial.arguments[0].base == "Int", "known closure inputs survive an unbound result")
+    call.callee = "apply<String,Int>"
+    requireNestedContext(localExpectedArgumentTypeInContext(env, call, 1, "") == "",
+        "inconsistent explicit and actual bindings cannot invent a callback context")
     println("PASS: nested generic argument contexts preserve declared canonical instantiations")
     return 0
 }
