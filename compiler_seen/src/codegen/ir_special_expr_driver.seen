@@ -1,9 +1,10 @@
 // ir_special_expr_driver.seen - cast/is/try-propagate expression leaves.
 
 import codegen.ir_link_gen.{emitLinkPinReleasesForReturn}
+import codegen.ir_drop_glue.{dropGlueActive, emitDropValue}
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
-import codegen.ir_autofree_state.{dropReturnEdgeState, dropMoveOutOfExprCtxState, dropStringNoteFreshPieceState}
+import codegen.ir_autofree_state.{dropReturnEdgeState, dropMoveOutOfExprCtxState, dropStringNoteFreshPieceState, dropEnsureGlueState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
 import codegen.ir_codegen_feature_state.{getFeatureDeferCountImpl, getFeatureDeferExprsImpl, getFeatureErrdeferCountImpl, getFeatureErrdeferExprsImpl}
 import codegen.ir_codegen_type_state.{mapTypeState}
@@ -89,17 +90,25 @@ fun emitTryPropagateExpressionState(ctx: CodegenLoweringContext,
             tryErrLabel + ", label %" + tryOkLabel + "\n")
 
         output.append(tryErrLabel + ":\n")
-        if currentFunctionReturnType.startsWith("Result") {
-            // The Err wrapper itself becomes the caller's owner. Detach it
-            // before defers and scope-exit cleanup can destroy or replace it.
-            dropMoveOutOfExprCtxState(ctx, output, expr.operands[0], varNames)
-        }
+        // Either propagate the Err wrapper or drop it for a non-Result
+        // return. In both cases take the original before defers can replace
+        // the source slot, just as on an ordinary return edge.
+        dropMoveOutOfExprCtxState(ctx, output, expr.operands[0], varNames)
         emitErrorExitDefersState(ctx, getFeatureDeferCountImpl(),
             getFeatureDeferExprsImpl(), getFeatureErrdeferCountImpl(),
             getFeatureErrdeferExprsImpl())
         // The early return leaves every pinned loop of this function.
         emitLinkPinReleasesForReturn(output)
         let tryRetType = mapTypeState(currentFunctionReturnType)
+        // A non-Result return does not hand the wrapper to its caller.
+        // Dispose of its error payload and storage, including a fresh source
+        // that never had a local owner slot.
+        if not currentFunctionReturnType.startsWith("Result") and
+            dropGlueActive() {
+            dropEnsureGlueState(tryInnerType)
+            emitDropValue(output, getFeatureRegBoxImpl(), tryInnerType,
+                tryInnerReg)
+        }
         // Error propagation leaves every scope of the function (D1).
         dropReturnEdgeState(output, "")
         // Drop values before releasing their region's storage.
