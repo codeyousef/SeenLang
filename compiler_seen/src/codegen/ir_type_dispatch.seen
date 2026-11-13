@@ -7,7 +7,7 @@ import str.string.{StringBuilder}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_vec_dispatch.{emitVecMethodCoreImpl}
 import codegen.ir_linked_list_dispatch.{emitLinkedListMethodImpl}
-import codegen.ir_autofree_state.{dropKindOfTypeState, dropEnsureGlueState}
+import codegen.ir_autofree_state.{dropKindOfTypeState, dropEnsureGlueState, dropUsesMemberwiseCopyState, dropEmitValueReferenceState}
 import codegen.ir_drop_glue.{dropCanonicalType, dropGenericArguments}
 import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_method_receiver_predicates.{nativeCollectionMethodNameImpl}
@@ -40,6 +40,38 @@ fun mapSnapshotArrayImpl(output: StringBuilder, regBox: Array<Int>,
     var element: String = arguments[0]
     if values { element = arguments[1] }
     let llvm = mapTypeState(element)
+    requireNativeCollectionWordLayoutImpl(element, llvm)
+    if dropUsesMemberwiseCopyState(element) {
+        // Native word snapshots copy handles. Each immutable class element
+        // acquires its own count before the source map may be destroyed.
+        let suffix = regBox[0].toString()
+        let start = "map.snapshot.start." + suffix
+        let check = "map.snapshot.check." + suffix
+        let body = "map.snapshot.body." + suffix
+        let done = "map.snapshot.done." + suffix
+        let length = getNextRegFn(regBox)
+        let rawData = getNextRegFn(regBox)
+        let data = getNextRegFn(regBox)
+        let index = getNextRegFn(regBox)
+        let next = getNextRegFn(regBox)
+        let more = getNextRegFn(regBox)
+        let slot = getNextRegFn(regBox)
+        let value = getNextRegFn(regBox)
+        output.append("  " + length + " = call i64 @seen_arr_length_ptr(ptr " + array + ")\n")
+        output.append("  " + rawData + " = call i64 @seen_arr_data_ptr(ptr " + array + ")\n")
+        output.append("  " + data + " = inttoptr i64 " + rawData + " to ptr\n")
+        output.append("  br label %" + start + "\n" + start + ":\n  br label %" + check + "\n")
+        output.append(check + ":\n  " + index + " = phi i64 [ 0, %" + start +
+            " ], [ " + next + ", %" + body + " ]\n")
+        output.append("  " + more + " = icmp slt i64 " + index + ", " + length + "\n")
+        output.append("  br i1 " + more + ", label %" + body + ", label %" + done + "\n" + body + ":\n")
+        output.append("  " + slot + " = getelementptr inbounds i64, ptr " + data + ", i64 " + index + "\n")
+        output.append("  " + value + " = load i64, ptr " + slot + "\n")
+        if not dropEmitValueReferenceState(output, element, value, true, false) {
+            abort("error[E_VALUE_REFERENCE_TRACKING]: cannot retain native snapshot element")
+        }
+        output.append("  " + next + " = add i64 " + index + ", 1\n  br label %" + check + "\n" + done + ":\n")
+    }
     var width = 8
     var floating = 0
     if llvm == "i8" { width = 1 }

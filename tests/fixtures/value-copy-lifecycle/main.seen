@@ -115,6 +115,26 @@ fun exerciseValueBoundaries() r: Void {
         Ok(Ok(arrayValueCopy))
     if not nested.isOkay() { abort("nested Result control tag") }
 }
+fun exerciseValueSnapshots() r: Void {
+    let shared = ValueLabel{text: "snapshot-" + (37).toString()}
+    let hashed = HashMap<Int, ValueLabel>()
+    hashed.insert(1, shared)
+    let hashValues = hashed.values()
+    hashed.free()
+    if hashValues[0].text != "snapshot-37" { abort("HashMap snapshot lost its class count") }
+    let ordered = BTreeMap<Int, ValueLabel>()
+    ordered.insert(2, shared)
+    let treeValues = ordered.values()
+    ordered.free()
+    if treeValues[0].text != "snapshot-37" { abort("BTreeMap snapshot lost its class count") }
+    let mapped = Map<Int, ValueLabel>()
+    mapped.put(3, shared)
+    let mapValues = mapped.values()
+    mapped.free()
+    if mapValues[0].text != "snapshot-37" or shared.text != "snapshot-37" {
+        abort("Map snapshot or original class value lost its count")
+    }
+}
 fun main() r: Int {
     let baseline = lifecycleBytes()
     var iteration = 0
@@ -122,6 +142,7 @@ fun main() r: Int {
         receiverEvaluations = 0
         indexEvaluations = 0
         exerciseValueBoundaries()
+        exerciseValueSnapshots()
         if lifecycleBytes() != baseline { abort("Value ownership boundary leaked a reference or header") }
         iteration = iteration + 1
     }
