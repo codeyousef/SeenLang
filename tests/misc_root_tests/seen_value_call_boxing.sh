@@ -22,6 +22,8 @@ compile_case fast boxing "$ROOT/compiler_seen/tests/value_call_boxing_codegen.se
 grep -Fxq 'PASS: Value call materialization and Option/Result box ABI' "$TMP_DIR/boxing-fast.log"
 compile_case fast inference "$ROOT/compiler_seen/tests/value_count_inference.seen"
 grep -Fxq 'PASS: explicit Value free infers one owned count without moving caller copies' "$TMP_DIR/inference-fast.log"
+compile_case fast nullable-identity "$ROOT/compiler_seen/tests/nullable_call_construction.seen"
+grep -Fxq 'PASS: nullable argument construction uses resolved wrapper identity' "$TMP_DIR/nullable-identity-fast.log"
 for collection in map vec; do
     invalid="$ROOT/tests/fixtures/value-count-inference/native_inline_$collection.seen"
     if run_compiler compile "$invalid" "$TMP_DIR/native-inline-$collection" --fast --no-cache \
@@ -34,6 +36,8 @@ done
 compile_case fast nominal "$ROOT/tests/fixtures/value-count-inference/nominal_native_name.seen"
 grep -Fxq 'PASS: nominal same-name collection keeps typed source ABI' "$TMP_DIR/nominal-fast.log"
 for profile in fast release undefined address; do
+    compile_case "$profile" nullable "$ROOT/tests/fixtures/implicit-nullable-call-owners/main.seen"
+    grep -Fxq 'PASS: implicit nullable arguments own payload and bound temporary lifetime' "$TMP_DIR/nullable-$profile.log"
     compile_case "$profile" pending "$ROOT/tests/fixtures/pending-call-owners/main.seen"
     grep -Fxq 'PASS: pending ordinary and String arguments clean all early exits' "$TMP_DIR/pending-$profile.log"
 done

@@ -63,7 +63,7 @@ import typechecker.region_checker.{RegionBindingTable, resolveRegionBindings}
 import typechecker.ownership_checker.{ownBuiltinMethodConsumesReceiver, ownBuiltinMethodBorrowsPayload}
 import typechecker.ownership_rules.{DisjointBindingCheck, disjointBindingChecks}
 import typechecker.ownership_rules.{placePathOf, placeRoot}
-import typechecker.local_types.{localParameterSpelling}
+import typechecker.local_types.{localParameterSpelling, localImplicitNullableConstruction}
 import typechecker.safety_mode.{moduleOnUnmigratedList}
 
 // A request for the runtime `i != j` check of rule A4: two exclusive element
@@ -1839,10 +1839,14 @@ fun bcCalleeFromFunction(bc: BorrowCheck, function: FunctionNode,
             callee.declaredParameters.push(parameterConvention(parameter))
             callee.parameters.push(bcEffective(bc, canonical, i,
                 parameterConvention(parameter)))
+            var parameterSpelling = parameter.paramType.typeName
+            if parameter.paramType.isNullable and not parameterSpelling.endsWith("?") {
+                parameterSpelling = parameterSpelling + "?"
+            }
             let closedType = semanticClosedTypeIdentity(bc.registry,
-                bc.moduleName, parameter.paramType.typeName)
+                bc.moduleName, parameterSpelling)
             if closedType != "" { callee.parameterTypes.push(closedType) }
-            else { callee.parameterTypes.push(parameter.paramType.typeName) }
+            else { callee.parameterTypes.push(parameterSpelling) }
             // `ref` written or inferred, as code generation marks it
             // (ir_decl_items.registerFunctionBorrowMetadataIntoStateImpl).
             if callee.parameters[callee.parameters.length() - 1] == "ref" {
@@ -2599,7 +2603,9 @@ fun bcCollectHolds(bc: BorrowCheck, expression: ParserExpressionNode,
         var i = 0
         while i < expression.arguments.length() {
             let convention = callee.conventionAt(i)
-            if convention == "borrow" or convention == "ref" {
+            if (convention == "borrow" or convention == "ref") and
+                not localImplicitNullableConstruction(callee.parameterTypeAt(i),
+                    bcTypeOf(bc, expression.arguments[i])) {
                 bcCollectHolds(bc, expression.arguments[i], resultExclusive,
                     paths, flags)
             }
@@ -3160,6 +3166,50 @@ fun bcBorrowCallHasTemporarySource(bc: BorrowCheck,
     return false
 }
 
+// Unlike a named wrapper, an implicit Some argument lives only through
+// the current statement. No other valid result root can extend that box.
+fun bcBorrowCallHasImplicitBoxSource(bc: BorrowCheck,
+    expression: ParserExpressionNode) r: Bool {
+    if expression.kind == "IfExpression" and expression.operands.length() > 2 {
+        return bcBorrowCallHasImplicitBoxSource(bc, expression.operands[1]) or
+            bcBorrowCallHasImplicitBoxSource(bc, expression.operands[2])
+    }
+    if expression.kind == "WhenExpression" {
+        var arm = 0
+        while arm < expression.arguments.length() {
+            let branch = expression.arguments[arm]
+            if branch.operands.length() > 1 and
+                bcBorrowCallHasImplicitBoxSource(bc, branch.operands[1]) { return true }
+            arm = arm + 1
+        }
+        return false
+    }
+    if expression.kind != "Call" and expression.kind != "MethodCall" {
+        if expression.operands.length() > 0 {
+            return bcBorrowCallHasImplicitBoxSource(bc, expression.operands[0])
+        }
+        return false
+    }
+    let callee = bcResolveCall(bc, expression)
+    if callee.result != "borrow" and callee.result != "ref" { return false }
+    if bcCallResultIsCopy(bc, expression, callee) { return false }
+    if bcCallHasReceiver(bc, expression) and expression.operands.length() > 0 and
+        bcBorrowCallHasImplicitBoxSource(bc, expression.operands[0]) { return true }
+    var i = 0
+    while i < expression.arguments.length() {
+        let word = callee.conventionAt(i)
+        if word == "borrow" or word == "ref" {
+            if localImplicitNullableConstruction(callee.parameterTypeAt(i),
+                bcTypeOf(bc, expression.arguments[i])) or
+                bcBorrowCallHasImplicitBoxSource(bc, expression.arguments[i]) {
+                return true
+            }
+        }
+        i = i + 1
+    }
+    return false
+}
+
 // Rule A3 for a write that goes through a temporary: the result of a call
 // that returns `borrow T` is a shared borrow.
 // Inspect source operands in place. Never return an AST node that could be
@@ -3547,6 +3597,11 @@ fun bcEvalArgument(bc: BorrowCheck, argument: ParserExpressionNode,
 
     let text = bcText(bc, argument, 0)
     let actualType = bcTypeOf(bc, argument)
+    if localImplicitNullableConstruction(parameterType, actualType) {
+        bcEvalArgumentWithExpectation(bc, argument, "own", serial,
+            calleeDisplay, text)
+        return
+    }
     if bcTypeIsLink(actualType) and parameterType != "" and
         parameterType != "Any" and not bcTypeIsLink(parameterType) {
         let expected = semanticClosedTypeIdentity(bc.registry, bc.moduleName,
@@ -5636,7 +5691,7 @@ fun bcCheckReturn(bc: BorrowCheck, value: ParserExpressionNode) r: Void {
             allowedRoot = "its receiver `this` or one of its `borrow`/`ref` " +
                 "parameters"
         }
-        if paths.length() == 0 {
+        if paths.length() == 0 or bcBorrowCallHasImplicitBoxSource(bc, value) {
             let message = "cannot return " + bcQuote(text) + " as a `" +
                 bc.returnConvention + "` result: it is not a place " +
                 "rooted in " + allowedRoot +
@@ -6056,8 +6111,9 @@ fun bcBindInner(bc: BorrowCheck, statement: StatementNode,
         bcEval(bc, initializer, 1)
         bcCollectHolds(bc, initializer, false, paths, exclusives)
         bindingKind = 2
-        if paths.length() == 0 and
-            bcBorrowCallHasTemporarySource(bc, initializer) {
+        if bcBorrowCallHasImplicitBoxSource(bc, initializer) or
+            (paths.length() == 0 and
+                bcBorrowCallHasTemporarySource(bc, initializer)) {
             // A borrow with nothing to borrow from: the result of a call
             // that returns a borrow of a temporary receiver or argument.
             let message = "borrow " + bcQuote(name) + " would outlive " +

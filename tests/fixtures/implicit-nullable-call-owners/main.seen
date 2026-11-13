@@ -1,0 +1,66 @@
+extern "C" fun seen_memory_used_bytes() r: Int
+var drops: Int = 0
+class Owner {
+    var value: Int
+    let label: String
+    fun drop() r: Void {
+        if this.label == "" { abort("nullable argument lost payload") }
+        drops = drops + 1
+    }
+}
+fun makeOwner(index: Int) r: Owner {
+    return Owner{value: index, label: "nullable-" + index.toString()}
+}
+fun inspect(value: Owner?, code: Int) r: Int {
+    if value != null { return value.unwrap().value + code }
+    return code
+}
+fun inspectText(value: String?, code: Int) r: Int {
+    if value != null { return value.unwrap().length() + code }
+    return code
+}
+fun argument(fail: Bool) r: Result<Int, Int> {
+    if fail { return Err<Int, Int>(7) }
+    return Ok<Int, Int>(3)
+}
+fun attempt(index: Int, fail: Bool) r: Result<Int, Int> {
+    let source = makeOwner(index)
+    return Ok<Int, Int>(inspect(source, argument(fail)?))
+}
+fun attemptText(index: Int, fail: Bool) r: Result<Int, Int> {
+    let source = "text-" + index.toString()
+    defer {
+        if source != "text-" + index.toString() {
+            abort("nullable String construction consumed caller copy")
+        }
+    }
+    return Ok<Int, Int>(inspectText(source, argument(fail)?))
+}
+fun round(index: Int) r: Void {
+    let before = drops
+    let a = attempt(index, true)
+    let b = attempt(index, false)
+    let c = attemptText(index, true)
+    let d = attemptText(index, false)
+    if a.isOk() or b.isErr() or c.isOk() or d.isErr() {
+        abort("nullable argument changed propagation")
+    }
+    if drops != before + 2 { abort("nullable temporary payload did not drop once") }
+    let existing: Owner? = makeOwner(index)
+    if inspect(existing, 1) != index + 1 or inspect(existing, 2) != index + 2 {
+        abort("borrowing an existing nullable consumed it")
+    }
+    if inspect(null, 9) != 9 { abort("nullable None argument changed value") }
+}
+fun main() r: Int {
+    round(100)
+    let baseline = seen_memory_used_bytes()
+    var index = 0
+    while index < 50 {
+        round(index)
+        index = index + 1
+    }
+    if seen_memory_used_bytes() != baseline { abort("implicit nullable arguments leaked") }
+    println("PASS: implicit nullable arguments own payload and bound temporary lifetime")
+    return 0
+}

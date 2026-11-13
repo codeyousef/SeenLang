@@ -54,7 +54,7 @@ import parser.real_parser.{parameterConvention, functionReceiverConvention}
 import parser.real_parser.{functionReturnConvention}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 import typechecker.semantic_registry.{semanticCanonicalDeclaration}
-import typechecker.local_types.{LocalTypeTable}
+import typechecker.local_types.{LocalTypeTable, localImplicitNullableConstruction}
 import typechecker.ownership_rules.{conventionTableClear, conventionTableWord}
 import typechecker.ownership_rules.{nativeFunctionNeverReturns}
 import typechecker.ownership_rules.{unresolvedBuiltinNeverReturns}
@@ -921,8 +921,14 @@ fun cwCall(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
             callee.declaredAt(i) == "" and i < callee.parameters.length() {
             edgeCallee = callee.canonical
         }
-        cwPassValue(w, argument, convention, edgeCallee,
-            i + callee.slotOffset, text)
+        if localImplicitNullableConstruction(callee.parameterTypeAt(i),
+            bcTypeOf(w.bc, argument)) {
+            // Some(source) owns source independently of the callee word.
+            cwMoveValue(w, argument, text)
+        } else {
+            cwPassValue(w, argument, convention, edgeCallee,
+                i + callee.slotOffset, text)
+        }
         i = i + 1
     }
 }

@@ -1,0 +1,26 @@
+import typechecker.local_types.{localImplicitNullableConstruction}
+fun requireNullableConstruction(condition: Bool, message: String) r: Void {
+    if not condition { abort(message) }
+}
+fun main() r: Int {
+    requireNullableConstruction(localImplicitNullableConstruction("m::Payload?", "m::Payload"),
+        "nullable parameter constructs an owning Some from its payload")
+    requireNullableConstruction(localImplicitNullableConstruction("borrow:m::Payload?", "m::Payload"),
+        "borrowing the wrapper does not change constructor ownership")
+    requireNullableConstruction(localImplicitNullableConstruction("Option<Int>", "Int") and
+        localImplicitNullableConstruction("seen_std.src.core.option::Option<Int>", "Int"),
+        "builtin and trusted Option identities construct a box")
+    requireNullableConstruction(not localImplicitNullableConstruction("m::Option<Int>", "Int"),
+        "a nominal same-name class has no implicit wrapper semantics")
+    requireNullableConstruction(not localImplicitNullableConstruction("m::Payload?", "m::Payload?") and
+        not localImplicitNullableConstruction("Option<Int>", "Option<Int>") and
+        not localImplicitNullableConstruction("Option<Int>", "seen_std.src.core.option::Option<Int>"),
+        "existing wrapper arguments remain ordinary shared borrows")
+    requireNullableConstruction(not localImplicitNullableConstruction("Int", "Int") and
+        not localImplicitNullableConstruction("Unknown", "m::Payload") and
+        not localImplicitNullableConstruction("m::Payload?", "Unknown"),
+        "unresolved and nonnullable types cannot invent construction")
+    println("PASS: nullable argument construction uses resolved wrapper identity")
+    return 0
+}
+main()

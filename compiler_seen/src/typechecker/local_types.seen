@@ -487,6 +487,38 @@ fun localTypeIsNullable(identity: String) r: Bool {
         identity.startsWith("Optional<")
 }
 
+// An argument conversion constructs a new owning box, even when the
+// receiving parameter only borrows it. Identities are resolved before this
+// test so a user declaration named Option cannot acquire builtin semantics.
+fun localImplicitNullableConstruction(parameterType: String,
+    actualType: String) r: Bool {
+    if parameterType == "" or actualType == "" or actualType == "Unknown" {
+        return false
+    }
+    if not parameterType.endsWith("?") and
+        not parameterType.startsWith("Option<") and
+        not parameterType.startsWith("Optional<") and
+        not parameterType.startsWith("seen_std.src.core.option::Option<") and
+        not parameterType.startsWith("borrow:") and
+        not parameterType.startsWith("own:") and
+        not parameterType.startsWith("ref:") and
+        not parameterType.startsWith("move:") { return false }
+    let expected = parseTypeRef(parameterType, 0, 0, "")
+    if not expected.valid { return false }
+    let expectedBox = expected.nullable or
+        ((expected.base == "Option" or expected.base == "Optional" or
+          expected.base == "seen_std.src.core.option::Option") and
+            expected.arguments.length() == 1)
+    if not expectedBox { return false }
+    let actual = parseTypeRef(actualType, 0, 0, "")
+    if not actual.valid { return false }
+    if actual.nullable { return false }
+    if (actual.base == "Option" or actual.base == "Optional" or
+        actual.base == "seen_std.src.core.option::Option") and
+        actual.arguments.length() == 1 { return false }
+    return true
+}
+
 // Identity without its nullable wrapper: "T?" and "Option<T>" give "T".
 fun localStripNullable(identity: String) r: String {
     if identity.endsWith("?") {

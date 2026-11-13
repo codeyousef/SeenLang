@@ -54,7 +54,7 @@ import typechecker.local_types.{localCallableReturnsBorrow}
 import typechecker.local_types.{localCallableConsumesReceiver}
 import typechecker.local_types.{localArgumentTransfers, localCallOperation}
 import typechecker.local_types.{localParameterSpelling, localResolveSpelling}
-import typechecker.local_types.{localTypeIsNullable, localTypeBaseName}
+import typechecker.local_types.{localTypeIsNullable, localTypeBaseName, localImplicitNullableConstruction}
 import typechecker.local_types.{localStripNullable, localStartsUppercase}
 import typechecker.local_types.{localPatternBindingCount}
 import typechecker.local_types.{localPatternBindingName}
@@ -1244,6 +1244,14 @@ fun ownArgumentsTyped(c: OwnChecker, call: ParserExpressionNode,
                 transfers = functionTypeParameterConvention(functionType,
                     i) == "own"
             }
+            var expectedIdentity = parameterType
+            if declarationIndex >= 0 {
+                expectedIdentity = localResolveSpelling(c.env, parameterType, false,
+                    c.env.registry.modules[declarationIndex],
+                    c.env.registry.canonicalNames[declarationIndex], "")
+            }
+            if localImplicitNullableConstruction(expectedIdentity,
+                localTypeOfExpression(c.env, argument)) { transfers = true }
             if transfers {
                 // An inferred `own`: say which line of the callee keeps it.
                 if declarationIndex >= 0 {

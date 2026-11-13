@@ -274,13 +274,13 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
             let targetIdentity = moduleClosedTypeIdentityImpl(
                 linkTargetTypeName(argType), g_moduleFunctionOwner)
             if expectedIdentity != "" and expectedIdentity == targetIdentity {
-                let ownKey = "!" + funcName + ":" + argIdx.toString()
+                let ownKey = "!" + funcName + ":" + parameterSlot.toString()
                 let dropOwnKey = "own!" + funcName + ":" + argIdx.toString()
                 if hasConventionMarkImpl(ownKey) or hasConventionMarkImpl(dropOwnKey) {
                     output.append("  call void @seen_error_link_cannot_supply_owner()\n")
                 } else {
                     var mode: String = "pin"
-                    if hasConventionMarkImpl("&" + funcName + ":" + argIdx.toString()) {
+                    if hasConventionMarkImpl("&" + funcName + ":" + parameterSlot.toString()) {
                         mode = "refpin"
                     }
                     argReg = emitLinkCheckedAccess(output, getFeatureRegBoxImpl(),
@@ -299,15 +299,26 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
                 output.append("  call void @seen_error_link_argument_target_unresolved()\n")
             }
         }
+        var implicitOption = false
         let argIsNullLiteral = argReg == "0" or argReg == "null"
         if paramIsOption and (argIsNullLiteral or
             (narrowPayloadTypeImpl(argType) == "" and
             argType != "" and argType != "Unknown" and
             not argType.startsWith("Option"))) {
+            // This is a constructor sink even when the callee borrows:
+            // the new box owns its payload until the statement ends.
+            if dropGlueActive() and not argIsNullLiteral {
+                if argType == "String" {
+                    dropStringNoteCallArgumentState(output, "Some", 0, argExpr, argReg)
+                } else if not dropUsesMemberwiseCopyState(argType) {
+                    dropMoveOutOfExprCtxState(ctx, output, argExpr, varNames)
+                }
+            }
             let boxedReg = coerceOptionStoreValueCoreImpl(output,
                 getFeatureRegBoxImpl(), paramSeenType, argType, argReg,
                 argExpr.kind, getGlobalStructNamesImpl())
             if boxedReg != argReg {
+                implicitOption = true
                 argReg = boxedReg
                 argType = paramSeenType
             }
@@ -352,12 +363,15 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
                 if not adaptedLinkBorrow and argType != "String" and
                     dropKindOfTypeState(argType) > 0 and
                     (actualArgumentOwns or
+                        implicitOption or
                         dropInitializerShapeState(ctx, argExpr, varNames, varTypes) == 1) {
                     let pendingOwner = parkOrdinaryCallArgumentCoreImpl(output, argType, argReg)
                     if actualArgumentOwns {
                         // Empty the old source now. A defer or later
                         // argument may install a different owner there.
-                        dropMoveOutOfExprCtxState(ctx, output, argExpr, varNames)
+                        if not implicitOption {
+                            dropMoveOutOfExprCtxState(ctx, output, argExpr, varNames)
+                        }
                         pendingOrdinaryArguments = pendingOrdinaryArguments + argType +
                             "\t" + pendingOwner + "\n"
                     }
