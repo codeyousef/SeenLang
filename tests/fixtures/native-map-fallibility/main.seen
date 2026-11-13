@@ -1,0 +1,119 @@
+extern "C" fun seen_memory_used_bytes() r: Int
+extern "C" fun seen_memory_reserved_bytes() r: Int
+extern "C" fun seen_memory_limit_bytes() r: Int
+extern "C" fun seen_memory_set_limit_bytes(limit: Int) r: Void
+var drops: Int = 0
+class Payload {
+    let text: String
+    fun drop() r: Void { drops = drops + 1 }
+}
+fun fourLayouts() r: Void {
+    let ii = Map<Int,Int>()
+    let si = Map<String,Int>()
+    let ss = Map<String,String>()
+    let is = Map<Int,String>()
+    let key = "key-" + (17).toString()
+    let value = "value-" + (42).toString()
+    ii.put(1, 42); si.put(key, 42); ss.put(key, value); is.put(1, value)
+    let oldLimit = seen_memory_limit_bytes()
+    seen_memory_set_limit_bytes(seen_memory_used_bytes() + seen_memory_reserved_bytes() + 8192)
+    let a = ii.tryReserve(100000)
+    seen_memory_set_limit_bytes(oldLimit)
+    if not a.isErr() { abort("native Int/Int reserve fabricated success") }
+    seen_memory_set_limit_bytes(seen_memory_used_bytes() + seen_memory_reserved_bytes() + 8192)
+    let b = si.tryReserve(100000)
+    seen_memory_set_limit_bytes(oldLimit)
+    if not b.isErr() { abort("native String/Int reserve fabricated success") }
+    seen_memory_set_limit_bytes(seen_memory_used_bytes() + seen_memory_reserved_bytes() + 8192)
+    let c = ss.tryReserve(100000)
+    seen_memory_set_limit_bytes(oldLimit)
+    if not c.isErr() { abort("native String/String reserve fabricated success") }
+    seen_memory_set_limit_bytes(seen_memory_used_bytes() + seen_memory_reserved_bytes() + 8192)
+    let d = is.tryReserve(100000)
+    seen_memory_set_limit_bytes(oldLimit)
+    if not d.isErr() { abort("native Int/String reserve fabricated success") }
+    if ii.size() != 1 or si.size() != 1 or ss.size() != 1 or is.size() != 1 {
+        abort("failed reserve changed native Map length")
+    }
+    if ii.getUnchecked(1) != 42 or si.getUnchecked(key) != 42 or
+        ss.getUnchecked(key) != value or is.getUnchecked(1) != value {
+        abort("failed reserve changed native Map contents")
+    }
+    if ii.tryPut(2, 43).isErr() or si.tryPut("other", 43).isErr() or
+        ss.tryPut("other", "recovered").isErr() or is.tryPut(2, "recovered").isErr() {
+        abort("native Map could not recover after failed reserve")
+    }
+}
+fun nestedOwners() r: Void {
+    let values = Map<Int,Array<String>>()
+    let first = Array<String>()
+    first.push("first-" + (1).toString())
+    values.put(1, first)
+    let second = Array<String>()
+    second.push("second-" + (2).toString())
+    if values.tryPut(1, second).isErr() { abort("nested replacement failed") }
+    let read = values.getUnchecked(1)
+    if read[0] != "second-2" { abort("nested Array pointer was not reified") }
+    // An Array key uses identity and occupies one native word. Strings inside
+    // it do not select the String-key layout; both key and value are owned.
+    let keyed = Map<Array<String>,Array<Float>>()
+    let key = Array<String>()
+    key.push("key-" + (3).toString())
+    let payload = Array<Float>()
+    payload.push(4.5)
+    if keyed.tryPut(key, payload).isErr() { abort("nested key insertion failed") }
+}
+fun failedOwnedInput() r: Int {
+    let table = Map<Int,Payload>()
+    table.put(-1, Payload{text: "old-" + (1).toString()})
+    table.put(-1, Payload{text: "new-" + (2).toString()})
+    let before = drops
+    if before != 1 { abort("replaced owner was not dropped exactly once") }
+    let oldLimit = seen_memory_limit_bytes()
+    var i = 0
+    while i < 8192 {
+        let value = Payload{text: "input-" + i.toString()}
+        seen_memory_set_limit_bytes(seen_memory_used_bytes() + seen_memory_reserved_bytes() + 8192)
+        let result = table.tryPut(i, value)
+        seen_memory_set_limit_bytes(oldLimit)
+        if result.isErr() {
+            if drops != before + 1 { abort("failed input owner was not dropped exactly once") }
+            if table.size() != i + 1 or table.containsKey(i) {
+                abort("failed insertion published a key or length")
+            }
+            var j = 0
+            while j < i {
+                if table.getUnchecked(j).text != "input-" + j.toString() {
+                    abort("failed insertion damaged an old owned value")
+                }
+                j = j + 1
+            }
+            return i + 1
+        }
+        i = i + 1
+    }
+    abort("native tryPut did not report denied growth")
+    return 0
+}
+fun stringVec() r: Void {
+    let items = Vec<String>()
+    let original = "first-" + (10).toString()
+    items.push(original)
+    items.set(0, "second-" + (20).toString())
+    if items.get(0) != "second-20" or original != "first-10" {
+        abort("Vec String replacement changed an independent value")
+    }
+    items.clear()
+    items.push("last-" + (30).toString())
+}
+fun main() r: Int {
+    let baseline = seen_memory_used_bytes()
+    fourLayouts()
+    nestedOwners()
+    let live = failedOwnedInput()
+    if drops != live + 2 { abort("native Map did not drop its remaining owned values") }
+    stringVec()
+    if seen_memory_used_bytes() != baseline { abort("native Map/Vec String or nested owner leaked") }
+    println("PASS: ordinary native Map failure, nested owners and String Vec values")
+    return 0
+}
