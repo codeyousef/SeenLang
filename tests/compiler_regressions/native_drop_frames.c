@@ -62,6 +62,7 @@ static DropNode* make_nodes(int64_t count, bool links) {
 }
 static void run_ordered(int64_t count, bool links, bool region) {
     int64_t baseline = seen_memory_used_bytes();
+    int64_t live_before = seen_link_live_count();
     DropNode* root = make_nodes(count, links);
     void* scope = region ? seen_region_scope_enter(128, 0) : NULL;
     int64_t regional_before = region ? seen_region_scope_used(scope) : 0;
@@ -74,6 +75,11 @@ static void run_ordered(int64_t count, bool links, bool region) {
         assert(seen_region_scope_used(scope) == regional_before);
         seen_region_scope_exit(scope);
     }
+    assert(seen_link_live_count() == live_before);
+    if (seen_memory_used_bytes() != baseline)
+        fprintf(stderr, "drop frame baseline count=%lld links=%d region=%d before=%lld after=%lld\n",
+            (long long)count, links, region, (long long)baseline,
+            (long long)seen_memory_used_bytes());
     assert(seen_memory_used_bytes() == baseline);
 }
 int main(int argc, char** argv) {
@@ -88,6 +94,16 @@ int main(int argc, char** argv) {
         seen_drop_frames_run((int64_t)(uintptr_t)root, ordered_step, 24);
         return 99;
     }
+    /* Link arenas intentionally retain reusable slabs. Warm their maximum
+     * test geometry before taking exact per-operation allocation baselines. */
+    int64_t initial_live = seen_link_live_count();
+    DropNode* warm = make_nodes(30000, true);
+    while (warm) {
+        DropNode* next = warm->next;
+        seen_link_free(warm);
+        warm = next;
+    }
+    assert(seen_link_live_count() == initial_live);
     run_ordered(1, false, false);
     run_ordered(128, true, false);
     run_ordered(30000, false, false);
