@@ -69,6 +69,9 @@ SeenArray* BTreeMap_values_int_str(void* map);
  * Consumes/clears the slot and releases only its 24-byte nullable header.
  * Not valid for borrowed payload views, Strings, scalars or inline aggregates. */
 int64_t seen_option_take_owned_handle(int64_t *slot);
+/* Unsafe: exclusively owned Some class header. Transfers its payload and
+ * leaves this same header as a valid empty None for its owner to release. */
+int64_t seen_option_detach_owned_handle(int64_t address);
 
 int64_t seen_allocation_observer_install(void *context, uint64_t entry);
 int64_t seen_allocation_observer_remove(void *context);

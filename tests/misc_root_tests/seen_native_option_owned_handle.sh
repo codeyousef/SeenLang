@@ -24,7 +24,7 @@ for mode in plain undefined address; do
     else
         timeout --foreground --kill-after=5s 180s "$WORK/$mode" valid
     fi
-    for invalid in null-slot empty-slot none null-payload bad-tag; do
+    for invalid in null-slot empty-slot none null-payload bad-tag detach-empty detach-none detach-null-payload detach-bad-tag; do
         status=0
         if [ "$mode" = address ]; then
             bash "$ROOT/scripts/run_asan_in_hard_memory_scope.sh" \
@@ -38,6 +38,10 @@ for mode in plain undefined address; do
             0) echo "FAIL: owned nullable $invalid precondition was accepted" >&2; exit 1 ;;
             124|125|126|127|137|143) exit "$status" ;;
         esac
-        grep -Fq 'seen_option_take_owned_handle requires an owned Some class handle' "$WORK/$mode-$invalid.log"
+        case "$invalid" in
+            detach-*) function=seen_option_detach_owned_handle ;;
+            *) function=seen_option_take_owned_handle ;;
+        esac
+        grep -Fq "$function requires an owned Some class handle" "$WORK/$mode-$invalid.log"
     done
 done

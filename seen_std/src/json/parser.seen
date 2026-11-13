@@ -51,9 +51,10 @@ fun destroyJsonParserStringBuilder(builder: StringBuilder,
 }
 
 // Unsafe runtime boundary for the established owned nullable class-handle ABI.
-// The C function receives the generated address of this field, not the layout
-// of JsonParseResult. It clears the field and releases only the Option header.
-extern "C" fun seen_option_take_owned_handle(slot: *Int) r: JsonValue
+// The C function receives only the established nullable header handle. It
+// empties that header and transfers its payload; the result still owns and
+// later releases the valid empty header. No JsonParseResult layout is assumed.
+extern "C" fun seen_option_detach_owned_handle(ref header: JsonValue?) r: JsonValue
 
 // JSON Parser result
 class JsonParseResult {
@@ -67,7 +68,7 @@ class JsonParseResult {
 // Borrowed queries keep using unwrap; only this owning boundary detaches it.
 fun takeJsonParseResultValue(result: JsonParseResult) r: JsonValue {
     unsafe {
-        return seen_option_take_owned_handle((&result.value) as *Int)
+        return seen_option_detach_owned_handle(result.value)
     }
 }
 

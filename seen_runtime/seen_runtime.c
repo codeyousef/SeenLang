@@ -664,6 +664,28 @@ void seen_pool_free(void *ptr, int64_t size) {
  * Only the 24-byte Option header is released; its class payload is transferred.
  * Regional headers follow the same deferred release authority as generated
  * seen_pool_free(box, 24) calls. */
+/* Detach the payload through the established header ABI. The header remains
+ * a valid None owned by the caller; no containing source layout is assumed. */
+int64_t seen_option_detach_owned_handle(int64_t address) {
+    static const char invalid[] =
+        "seen_option_detach_owned_handle requires an owned Some class handle\n";
+    if (!address) {
+        fputs(invalid, stderr);
+        abort();
+    }
+    uint8_t *header = (uint8_t *)(uintptr_t)address;
+    int64_t payload;
+    memcpy(&payload, header + 8, sizeof(payload));
+    if (header[0] != 1 || !payload) {
+        fputs(invalid, stderr);
+        abort();
+    }
+    int64_t empty = 0;
+    memcpy(header + 8, &empty, sizeof(empty));
+    header[0] = 0;
+    return payload;
+}
+
 int64_t seen_option_take_owned_handle(int64_t *slot) {
     static const char invalid[] =
         "seen_option_take_owned_handle requires an owned Some class handle\n";

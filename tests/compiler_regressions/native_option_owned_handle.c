@@ -26,7 +26,7 @@ static int64_t observe_release(void *context, int64_t event, uint64_t old,
     return 0;
 }
 
-static void owned_case(int mode) {
+static void owned_case(int mode, int detach) {
     int64_t baseline = seen_memory_used_bytes();
     int64_t *payload = seen_pool_alloc(sizeof(*payload));
     *payload = INT64_C(0x123456789abcdef);
@@ -42,7 +42,19 @@ static void owned_case(int mode) {
     ReleaseProof proof = {&slot, header, expected, 0, 0};
     assert(seen_allocation_observer_install(&proof,
         (uint64_t)(uintptr_t)observe_release) == 1);
-    int64_t selected = seen_option_take_owned_handle(&slot);
+    int64_t selected;
+    if (detach) {
+        selected = seen_option_detach_owned_handle(slot);
+        int64_t remaining;
+        memcpy(&remaining, header + 8, sizeof(remaining));
+        assert(slot == (int64_t)(uintptr_t)header && header[0] == 0 && !remaining);
+        assert(proof.header_releases == 0 && proof.payload_releases == 0);
+        /* The original owner still releases its now-empty header exactly once. */
+        slot = 0;
+        seen_pool_free(header, 24);
+    } else {
+        selected = seen_option_take_owned_handle(&slot);
+    }
     assert(slot == 0 && selected == expected);
     assert(proof.header_releases == (region ? 0 : 1));
     assert(proof.payload_releases == 0);
@@ -62,6 +74,16 @@ static void owned_case(int mode) {
 
 int main(int argc, char **argv) {
     assert(argc == 2);
+    if (!strcmp(argv[1], "detach-empty")) seen_option_detach_owned_handle(0);
+    if (!strncmp(argv[1], "detach-", 7)) {
+        uint8_t *header = seen_pool_alloc(24);
+        memset(header, 0, 24);
+        header[0] = !strcmp(argv[1], "detach-none") ? 0 :
+            (!strcmp(argv[1], "detach-bad-tag") ? 2 : 1);
+        int64_t dummy = 123;
+        if (strcmp(argv[1], "detach-null-payload")) memcpy(header + 8, &dummy, 8);
+        seen_option_detach_owned_handle((int64_t)(uintptr_t)header);
+    }
     if (!strcmp(argv[1], "null-slot")) seen_option_take_owned_handle(NULL);
     if (!strcmp(argv[1], "empty-slot")) {
         int64_t empty = 0;
@@ -80,7 +102,10 @@ int main(int argc, char **argv) {
     }
     assert(!strcmp(argv[1], "valid"));
     for (int round = 0; round < 100; ++round)
-        for (int mode = 0; mode < 3; ++mode) owned_case(mode);
+        for (int mode = 0; mode < 3; ++mode) {
+            owned_case(mode, 0);
+            owned_case(mode, 1);
+        }
     puts("PASS: owned nullable handle transfers release only the header");
     return 0;
 }
