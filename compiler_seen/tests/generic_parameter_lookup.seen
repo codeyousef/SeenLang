@@ -441,10 +441,25 @@ fun foreignResultStorageActualIdentity() r: Bool {
         moduleName, false) != "Array<caller.payload::Payload>" { return false }
     if substituteGenericAggregateSpellingImpl("T", names, arguments,
         moduleName, false) != "Int" { return false }
-    let template = run_frontend("class Storage { var errStorage: Array<caller.payload::Payload>; " +
-        "fun intoErr() r: caller.payload::Payload { let error = this.errStorage.pop(); return error } }",
+    let template = run_frontend("class Storage { var errStorage: Array<Int>; " +
+        "fun intoErr() r: Int { let error = this.errStorage.pop(); return error } }",
         "seen_std/src/core/result.seen")
     if not template.success { return false }
+    // Source type names use imports/dots. Canonical '::' identities enter
+    // these slots through specialization, rather than through source syntax.
+    var item = 0
+    while item < template.program.items.length() {
+        if template.program.items[item].itemType == "Class" and
+            template.program.items[item].classNode.name == "Storage" {
+            template.program.items[item].classNode.fields[0].paramType.typeName =
+                substituteGenericAggregateSpellingImpl("Array<E>", names,
+                    arguments, moduleName, true)
+            template.program.items[item].classNode.methods[0].returnType.typeName =
+                substituteGenericAggregateSpellingImpl("E", names,
+                    arguments, moduleName, true)
+        }
+        item = item + 1
+    }
     registerGenericAggregateDeclarationImpl(template.program, moduleName,
         "seen_std/src/core/result.seen")
     let registry = genericAggregateRegistryImpl()
