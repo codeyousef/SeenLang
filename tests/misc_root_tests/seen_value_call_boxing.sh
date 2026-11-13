@@ -55,6 +55,14 @@ for invalid_name in borrow borrowed-result; do
     fi
     grep -Fq 'error[E_OWNERSHIP_MOVE_FROM_PLACE]' "$TMP_DIR/destructor-$invalid_name.log"
 done
+invalid="$ROOT/tests/fixtures/destructor-signatures/same-type-child-invalid.seen"
+if run_compiler check "$invalid" >"$TMP_DIR/destructor-child.log" 2>&1; then
+    echo "FAIL: destructor authority escaped to another owner with the same type" >&2
+    exit 1
+fi
+grep -Fq 'error[E_DROP_NOT_OWNER]' "$TMP_DIR/destructor-child.log"
+run_compiler check "$ROOT/tests/fixtures/destructor-signatures/actual-this-valid.seen" \
+    >"$TMP_DIR/destructor-this.log" 2>&1
 for profile in fast release undefined address; do
     compile_case "$profile" destructor-class "$ROOT/tests/fixtures/destructor-signatures/class-drop.seen"
     compile_case "$profile" projected-transfer "$ROOT/tests/fixtures/destructor-signatures/projected-transfer.seen"

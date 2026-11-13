@@ -798,7 +798,8 @@ fun ownPathHasUserDrop(c: OwnChecker, expression: ParserExpressionNode)
         // with a user-written destructor would leave the destructor running
         // on a value with missing fields.
         if ownTypeHasUserDrop(c, receiverIdentity) and
-            not ownInsideDestructorOf(c, receiverIdentity) { return true }
+            not (ownInsideDestructorOf(c, receiverIdentity) and
+                ownFieldReceiverIsThis(node)) { return true }
         if node.literalValue == "" and node.operands.length() > 0 {
             node = node.operands[0]
         } else {
@@ -807,6 +808,15 @@ fun ownPathHasUserDrop(c: OwnChecker, expression: ParserExpressionNode)
         depth = depth + 1
     }
     return false
+}
+
+// The destructor may dismantle its actual receiver, not another reachable
+// owner merely because it has the same type. Inline no-drop paths are checked
+// one field step at a time by ownPathHasUserDrop.
+fun ownFieldReceiverIsThis(expression: ParserExpressionNode) r: Bool {
+    if expression.literalValue != "" { return expression.literalValue == "this" }
+    return expression.operands.length() > 0 and
+        ownExpressionName(expression.operands[0]) == "this"
 }
 
 // True when the function being checked is the user-written destructor
