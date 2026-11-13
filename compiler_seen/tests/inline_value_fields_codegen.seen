@@ -1,3 +1,4 @@
+import typechecker.ownership_rules.{ownershipNullableHeaderTypeFor, ownershipNullableHeaderPayload}
 import codegen.ir_option_aggregate.{emitOptionIntoSomeImpl}
 import codegen.ir_stmt_decl.{buildForInPrivateSlotNameImpl, resolveForInPrivateSlotNameImpl}
 import codegen.ir_drop_glue.{dropRegisterDrainPrefix, dropDrainPrefixSlot, emitDropDrainedInlineSlot}
@@ -277,6 +278,40 @@ fun main() r: Int {
     expectValueFields(not dropActiveInlineValueType("Nested"),
         "preparing member callbacks must never activate inline owner handling")
     dropGlueSyncModule("value-fields-test", 0)
+    let viewStringType = ownershipNullableHeaderTypeFor("String")
+    let viewArrayType = ownershipNullableHeaderTypeFor("Array<Child>")
+    let viewDataType = ownershipNullableHeaderTypeFor("Leaf")
+    expectValueFields(ownershipNullableHeaderPayload(viewArrayType) == "Array<Child>" and
+        ownershipNullableHeaderPayload("Option<Array<Child>>") == "" and
+        ownershipNullableHeaderTypeFor("") == "",
+        "header-only metadata preserves its actual payload without changing source Option ownership")
+    let viewStringOutput = StringBuilder.new()
+    emitDropGlueDefinition(viewStringOutput, viewStringType)
+    let viewStringGlue = viewStringOutput.toString()
+    expectValueFields(dropTypeKind(viewStringType) == 4 and
+        viewStringGlue.contains("call void @seen_pool_free(ptr %p, i64 24)") and
+        not viewStringGlue.contains("@__seen_str_release") and
+        not viewStringGlue.contains("load i64, ptr %pa"),
+        "a borrowed String payload view releases its own header without releasing payload counts")
+    let viewArrayOutput = StringBuilder.new()
+    emitDropGlueDefinition(viewArrayOutput, viewArrayType)
+    expectValueFields(viewArrayOutput.toString().contains("@seen_pool_free") and
+        not viewArrayOutput.toString().contains("call void @\"Array<Child>.__drop\""),
+        "a borrowed Array payload view never destroys the original child owner")
+    let viewDataOutput = StringBuilder.new()
+    emitDropGlueDefinition(viewDataOutput, viewDataType)
+    let viewDataGlue = viewDataOutput.toString()
+    expectValueFields(viewDataGlue.contains("@seen_inline_storage_free") and
+        viewDataGlue.contains("getelementptr { i8, %Leaf }, ptr null") and
+        viewDataGlue.contains("@seen_pool_free") and
+        not viewDataGlue.contains("@__seen_str_release") and
+        not viewDataGlue.contains("Leaf.__value_fields_release"),
+        "an inline Data view frees its private typed box while borrowing every member resource")
+    let ordinaryOptionOutput = StringBuilder.new()
+    emitDropGlueDefinition(ordinaryOptionOutput, "Option<Array<Child>>")
+    expectValueFields(ordinaryOptionOutput.toString().contains(
+        "call void @\"Array<Child>.__drop\""),
+        "an ordinary owning Option still recursively destroys its owned payload")
     let release = dropValueFieldsDefinitionsFor("Nested", false)
     expectValueFields(release.contains(
         "@\"Leaf.__value_fields_release\"(i64 %vh0)"),

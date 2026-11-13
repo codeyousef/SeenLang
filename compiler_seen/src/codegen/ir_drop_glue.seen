@@ -45,6 +45,7 @@ import parser.real_parser.{AnnotationNode}
 import str.string.{StringBuilder}
 import typechecker.safety_mode.{dropModeEnabled}
 import typechecker.semantic_registry.{semanticFuturePayload}
+import typechecker.ownership_rules.{ownershipNullableHeaderPayload}
 import codegen.ir_module_function_identity.{moduleClosedTypeIdentityImpl, moduleSourceDeclarationOwnerImpl, g_moduleFunctionOwner}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.type_registry_core.{findStructReg}
@@ -501,6 +502,7 @@ fun dropTypeKind(typeName: String) r: Int {
     if dropOwnedInlineType(typeName) and
         dropInlineStorageHasReferences(typeName, 0) { return 9 }
     if dropArrayElementType(typeName) != "" { return 2 }
+    if ownershipNullableHeaderPayload(typeName) != "" { return 4 }
     if dropOptionPayloadType(typeName) != "" { return 4 }
     if dropHashMapArguments(typeName).length() == 2 { return 5 }
     let collection = dropRuntimeCollectionBase(typeName)
@@ -1743,6 +1745,45 @@ fun dropAppendGenericGlue(output: StringBuilder, typeName: String,
         dropUserDropSymbol(classIdx, base), pending, "", true)
 }
 
+// Both owning Options and borrowed-payload views own their separately
+// allocated Data storage box. Only the owning form destroys its members.
+fun dropAppendOptionStorageFree(output: StringBuilder, payloadType: String) r: Void {
+    let payload = dropCanonicalType(payloadType)
+    let payloadIndex = findStructReg(payload, g_dropStructNames)
+    if payloadIndex < 0 or payloadIndex >= g_dropStructSizes.length() {
+        abort("error[E_OPTION_LAYOUT]: missing inline payload layout")
+    }
+    var payloadBytes = g_dropStructSizes[payloadIndex]
+    if payloadBytes < 8 { payloadBytes = 8 }
+    output.append("  %pp = inttoptr i64 %pv to ptr\n")
+    output.append("  %p.end = getelementptr %" + payload + ", ptr null, i32 1\n")
+    output.append("  %p.rawbytes = ptrtoint ptr %p.end to i64\n")
+    output.append("  %p.small = icmp ult i64 %p.rawbytes, " + payloadBytes.toString() + "\n")
+    output.append("  %p.bytes = select i1 %p.small, i64 " + payloadBytes.toString() + ", i64 %p.rawbytes\n")
+    output.append("  %pap = getelementptr { i8, %" + payload +
+        " }, ptr null, i32 0, i32 1\n")
+    output.append("  %palign = ptrtoint ptr %pap to i64\n")
+    output.append("  call void @seen_inline_storage_free(ptr %pp, i64 " +
+        "%p.bytes, i64 %palign)\n")
+}
+
+// A view owns the nullable header and, for Data, its private storage box.
+// It never releases String counts, child owners, or Data members.
+fun dropAppendNullableViewGlue(output: StringBuilder, typeName: String,
+    payloadType: String) r: Void {
+    output.append(dropGlueHeader(typeName))
+    if dropInlineValueType(payloadType) {
+        output.append("  %tag = load i1, ptr %p\n")
+        output.append("  br i1 %tag, label %some, label %release\nsome:\n")
+        output.append("  %pa = getelementptr inbounds i8, ptr %p, i64 8\n")
+        output.append("  %pv = load i64, ptr %pa\n")
+        dropAppendOptionStorageFree(output, payloadType)
+        output.append("  br label %release\nrelease:\n")
+    }
+    output.append("  call void @seen_pool_free(ptr %p, i64 24)\n")
+    output.append("  br label %done\ndone:\n  ret void\n}\n\n")
+}
+
 // Option<T>: drop the payload when present, then the 24-byte box.
 fun dropAppendOptionGlue(output: StringBuilder, typeName: String,
     payloadType: String, pending: Array<String>) r: Void {
@@ -1762,22 +1803,7 @@ fun dropAppendOptionGlue(output: StringBuilder, typeName: String,
             // Aggregate Options preserve their word ABI: the word points
             // to a separately materialized inline payload. Its drop only
             // destroys members; this container also owns that storage.
-            let payloadIndex = findStructReg(payload, g_dropStructNames)
-            if payloadIndex < 0 or payloadIndex >= g_dropStructSizes.length() {
-                abort("error[E_OPTION_LAYOUT]: missing inline payload layout")
-            }
-            var payloadBytes = g_dropStructSizes[payloadIndex]
-            if payloadBytes < 8 { payloadBytes = 8 }
-            output.append("  %pp = inttoptr i64 %pv to ptr\n")
-            output.append("  %p.end = getelementptr %" + payload + ", ptr null, i32 1\n")
-            output.append("  %p.rawbytes = ptrtoint ptr %p.end to i64\n")
-            output.append("  %p.small = icmp ult i64 %p.rawbytes, " + payloadBytes.toString() + "\n")
-            output.append("  %p.bytes = select i1 %p.small, i64 " + payloadBytes.toString() + ", i64 %p.rawbytes\n")
-            output.append("  %pap = getelementptr { i8, %" + payload +
-                " }, ptr null, i32 0, i32 1\n")
-            output.append("  %palign = ptrtoint ptr %pap to i64\n")
-            output.append("  call void @seen_inline_storage_free(ptr %pp, i64 " +
-                "%p.bytes, i64 %palign)\n")
+            dropAppendOptionStorageFree(output, payloadType)
         }
         output.append("  br label %release\nrelease:\n")
     }
@@ -2036,8 +2062,13 @@ fun emitDropGlueDefinition(output: StringBuilder, typeName: String) r: Void {
             }
             if kind == 4 {
                 dropGlueMarkEmitted(current)
-                dropAppendOptionGlue(output, current,
-                    dropOptionPayloadType(current), pending)
+                let viewPayload = ownershipNullableHeaderPayload(current)
+                if viewPayload != "" {
+                    dropAppendNullableViewGlue(output, current, viewPayload)
+                } else {
+                    dropAppendOptionGlue(output, current,
+                        dropOptionPayloadType(current), pending)
+                }
             }
             if kind == 5 {
                 dropGlueMarkEmitted(current)
