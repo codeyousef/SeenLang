@@ -30,7 +30,7 @@ import codegen.ir_codegen_type_state.{isDataTypeState, isInlineDataStructState, 
 import codegen.ir_codegen_metrics_state.{cseClear}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl}
 import codegen.ir_string_collect.{extractStructFieldTypesImpl}
-import codegen.ir_drop_glue.{dropGlueActive, dropBindValueLayouts, dropValueFieldsDefinitionsFor, dropValueFieldsSymbol, dropValueClassReleaseDefinitionsFor, dropSplitList, dropValueRegisterHandleTemp, dropValueClaimHandleTemp, dropValueGroupTempsSince, dropValueHasGroupTemp, dropValueClaimGroupTemp, dropCanonicalType, dropInsideUnsafe, dropInDestructor, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
+import codegen.ir_drop_glue.{dropGlueActive, dropImmutableValueClass, dropBindValueLayouts, dropValueFieldsDefinitionsFor, dropValueFieldsSymbol, dropValueClassReleaseDefinitionsFor, dropSplitList, dropValueRegisterHandleTemp, dropValueClaimHandleTemp, dropValueGroupTempsSince, dropValueHasGroupTemp, dropValueClaimGroupTemp, dropCanonicalType, dropInsideUnsafe, dropInDestructor, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
 
 var g_dropExcludedCache: String = ""
 var g_dropExcludedCacheStamp: Int = -1
@@ -254,15 +254,27 @@ fun dropTakeValueReferenceState(output: StringBuilder, typeName: String,
 
     if not dropGlueActive() { return false }
     if isImmutableValueClassState(typeName) {
+        if valueReg == "0" or valueReg == "null" { return true }
         if dropValueClaimHandleTemp(output, valueReg, typeName) { return true }
         return dropEmitValueReferenceState(output, typeName, valueReg,
             true, false)
     }
     if not isInlineDataStructState(typeName) or
         not isImmutableValueTypeState(typeName) { return false }
+    if valueReg == "zeroinitializer" { return true }
     if dropValueClaimGroupTemp(output, valueReg, typeName) { return true }
     return dropEmitValueReferenceState(output, typeName, valueReg,
         true, inlineAddress)
+}
+
+// Activation gate for owning sinks. Semantic Value proof alone is not
+// sufficient: pre-activation classes still have ordinary pool headers.
+// RC layout metadata and inline kind9 are enabled only with all consumers.
+fun dropUsesMemberwiseCopyState(typeName: String) r: Bool {
+    if not dropGlueActive() { return false }
+    if dropImmutableValueClass(typeName) { return true }
+    return dropKindOfTypeState(typeName) == 9 and
+        isImmutableValueTypeState(typeName)
 }
 
 // 0 not droppable, 1 class handle, 2 array, for the current module.
@@ -1623,7 +1635,7 @@ fun dropValueNoteProducedState(ctx: CodegenLoweringContext,
         registered = dropValueRegisterHandleTemp(output, valueReg, typeName)
     }
     if not registered {
-        println("error: cannot track fresh Value result references for " + typeName)
+        println("error[E_VALUE_REFERENCE_TRACKING]: cannot track fresh Value result references for " + typeName)
         processExit(1)
     }
 }
