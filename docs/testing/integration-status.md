@@ -341,7 +341,7 @@ Evidence is deliberately separated:
   with a changed root. Fresh compiler verification of the path fix remains.
 
 Next is the verify-tier integrated snapshot, keep-going acceptance, then full
-bootstrap fixed point. The release gate still fails on the 653-module list and
+bootstrap fixed point. The release gate still fails on the 586-module list and
 internal migration/test/audit devices. No release certification is claimed.
 strace remains an owner-installed environment prerequisite; the pinned Arch
 SPIR-V mismatch and Mac Metal checks retain their handoff classification.
@@ -352,4 +352,15 @@ The remaining 61 previously unchecked stdlib entries were then checked with the 
 
 The first compiler-module batch checked 50 small modules with a fresh fixed compiler and strict per-module overrides: 44 passed and six failed. Of the 44 passing sources, 43 hashes still match integration and their entries were removed. `codegen.ir_array_scalar_emit` changed after the snapshot, so its entry is retained for a fresh check. The negative diagnostics in `codegen.gpu.scalar_support_plans` confirm that the override reaches compiler module bodies. The remaining list has 655 entries (549 compiler and 106 stdlib). No fixed-point or native execution claim follows from these semantic checks.
 
-The fresh compiler from `2fc2c0e6` checked eleven targeted stdlib modules: `uww.fixed` and `core.option` passed with unchanged source hashes and were removed. Nine checks failed; several stop in the strict `core.error` dependency because its stored nominal Option argument has not inferred ownership. The list is now 653 entries (549 compiler and 104 stdlib).
+The fresh compiler from `2fc2c0e6` checked eleven targeted stdlib modules: `uww.fixed` and `core.option` passed with unchanged source hashes and were removed. Nine checks failed; several stop in the strict `core.error` dependency because its stored nominal Option argument has not inferred ownership. That batch left 653 entries (549 compiler and 104 stdlib).
+
+The second compiler-module batch checked 100 remaining modules from detached
+`e87a2d19` using the compiler built after that snapshot (SHA-256
+`47a8830825d2fe5f8a31536ee90a5ca073b772167619973f79f6719dc4f5f429`).
+The global test exemption was unset; each target had the strict migration
+prefix override. There were 67 passes and 33 failures. All 67 passing source
+hashes still matched integration, so their entries were removed. Evidence is
+`run.hF5nt4/stdlib-migration-batch.GmBJ45/receipt.json`. The remaining list has
+586 entries: 482 compiler modules and 104 stdlib modules. The failures remain
+listed. These checks establish semantic coverage, not native dependency
+closure, a passing integration verify, or a bootstrap fixed point.
