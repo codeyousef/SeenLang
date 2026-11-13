@@ -257,12 +257,13 @@ fun moduleCopyParameterUsesInoutSlotImpl(word: String, spelling: String) r: Bool
     let identity = semanticClosedTypeIdentity(g_moduleFunctionBindingRegistry,
         g_moduleFunctionOwner, reference.canonicalIdentity())
     if identity != "" {
-        return ownershipTypeIsCopy(g_moduleFunctionBindingRegistry, g_moduleFunctionOwner, identity) == 1
+        let state = ownershipTypeIsCopy(g_moduleFunctionBindingRegistry, g_moduleFunctionOwner, identity)
+        if state >= 0 { return state == 1 }
     }
-    if reference.kind != "named" {
-        // Structural Copy forms (e.g. pointers and function values) have
-        // no nominal declaration identity. Ask the same registry lifecycle
-        // authority in this module's declaration context instead.
+    if reference.kind != "named" or identity != "" {
+        // Structural forms and generic named identities (e.g. Link<T>)
+        // need an actual declaration context for lifecycle derivation.
+        // The module string itself is not a declaration owner.
         var index = 0
         while index < g_moduleFunctionBindingRegistry.canonicalNames.length() {
             if g_moduleFunctionBindingRegistry.modules[index] == g_moduleFunctionOwner {
