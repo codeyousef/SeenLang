@@ -165,14 +165,18 @@ class Vec<T> {
         return this.tryReserve(capacity)
     }
 
-    fun toArray() r: Array<T> {
-        return this.tryToArray().expect("Vec.toArray allocation failed")
+    fun toArray() r: Array<T> where T: Copy {
+        let snapshot = this.tryToArray()
+        if snapshot.isErr() {
+            panic("Vec.toArray allocation failed")
+        }
+        return snapshot.intoOk()
     }
 
-    fun tryToArray() r: Result<Array<T>, AllocError> {
+    fun tryToArray() r: Result<Array<T>, AllocError> where T: Copy {
         let budget = ensureAllocationBudget(this.length * 16)
         if budget.isErr() {
-            return Err<Array<T>, AllocError>(budget.unwrapErr())
+            return Err<Array<T>, AllocError>(budget.intoErr())
         }
         let arr = Array<T>(this.length)
         var i = 0

@@ -78,7 +78,7 @@ import typechecker.borrow_checker.{bcDeclare, bcBeginScope, bcEndScope}
 import typechecker.borrow_checker.{bcLookup, bcPlace, bcPlaceBinding}
 import typechecker.borrow_checker.{bcRootOf, bcResolveCall, bcText}
 import typechecker.borrow_checker.{bcCallHasReceiver, bcReceiverPlace}
-import typechecker.borrow_checker.{bcTypeOf, bcTypeCopy, bcTypeCore, bcDeclaredValueType}
+import typechecker.borrow_checker.{bcTypeOf, bcTypeCopy, bcTypeCore, bcDeclaredValueType, bcTypeDeclarationCanonical}
 import typechecker.borrow_checker.{bcTypeBase, bcElementType}
 import typechecker.borrow_checker.{bcBindingType, bcCollectNames}
 import typechecker.borrow_checker.{bcExpressionIsPlaceKind, bcNamePlace}
@@ -1528,8 +1528,10 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
     bc.functionCanonical = semanticCanonicalDeclaration(bc.moduleName,
         functionName)
     if className != "" {
-        bc.ownerCanonical = bc.registry.resolveTypeBase(bc.moduleName,
-            className)
+        // A runtime-native short name (Vec, Option, Result) may also have
+        // a real source declaration. Its generic parameters belong to that
+        // canonical declaration, not the builtin compatibility spelling.
+        bc.ownerCanonical = bcTypeDeclarationCanonical(bc, className)
         if bc.ownerCanonical == "" {
             bc.ownerCanonical = semanticCanonicalDeclaration(bc.moduleName,
                 className)
