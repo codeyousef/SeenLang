@@ -611,8 +611,9 @@ fun localResolveTypeRef(env: LocalTypeEnv, typeRef: TypeRef,
     if typeRef.kind == "constant" { return true }
     // The parser spells `T?` as Option<T> and also keeps the nullable flag;
     // one wrapper is the identity.
-    if typeRef.nullable and (typeRef.base == "Option" or
-        typeRef.base == "Optional") { typeRef.nullable = false }
+    let nullableWrapper = typeRef.nullable and
+        (typeRef.base == "Option" or typeRef.base == "Optional")
+    if nullableWrapper { typeRef.nullable = false }
     var valid = true
     var i = 0
     if typeRef.kind != "named" {
@@ -652,8 +653,10 @@ fun localResolveTypeRef(env: LocalTypeEnv, typeRef: TypeRef,
         }
     }
     var declared = -1
+    let declaredWrapper = not nullableWrapper and
+        (typeRef.base == "Option" or typeRef.base == "Optional")
     if not semanticIsBuiltinType(typeRef.base) and
-        not localIsIntrinsicGeneric(typeRef.base) {
+        (not localIsIntrinsicGeneric(typeRef.base) or declaredWrapper) {
 
         if typeRef.base.contains("::") {
             declared = env.findCanonical(typeRef.base)
@@ -697,7 +700,7 @@ fun localResolveSpelling(env: LocalTypeEnv, spelling: String,
     if defaultMarker >= 0 { text = text.substring(0, defaultMarker) }
     let typeRef = parseTypeRef(text, 0, 0, "")
     if not typeRef.valid { return "" }
-    if nullable and typeRef.base != "Option" { typeRef.nullable = true }
+    if nullable { typeRef.nullable = true }
     if not localResolveTypeRef(env, typeRef, declModule, genericOwner,
         classOwner) { return "" }
     return typeRef.canonicalIdentity()

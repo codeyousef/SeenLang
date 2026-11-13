@@ -238,6 +238,7 @@ expect_rejections nullable_unchecked E_NULLABLE_UNCHECKED 1
 grep -Fq "'found' has type" "$WORK_DIR/strict/nullable_unchecked.compile.log" ||
     fail "nullable diagnostic does not name the binding"
 expect_rejections null_not_allowed E_NULL_NOT_ALLOWED 6
+expect_rejections null_declared_option E_NULL_NOT_ALLOWED 1
 expect_rejections nullable_misuse E_NULLABLE_UNCHECKED 7
 grep -Fq "copy it to a local" "$WORK_DIR/strict/nullable_misuse.compile.log" ||
     fail "nullable field-chain diagnostic lacks its hint"

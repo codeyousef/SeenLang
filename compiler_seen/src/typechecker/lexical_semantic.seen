@@ -278,6 +278,11 @@ fun resolveSemanticTypeRef(result: LexicalSemanticResult, typeRef: TypeRef,
             typeRef.line, typeRef.column)
         return false
     }
+    // The nullable parser sugar carries a flag as well as an Option layer.
+    // Only that layer is intrinsic; explicit Option<T> may name a class.
+    let nullableWrapper = typeRef.nullable and
+        (typeRef.base == "Option" or typeRef.base == "Optional")
+    if nullableWrapper { typeRef.nullable = false }
     if typeRef.base == "" or typeRef.base == "Unknown" {
         result.addError("E_TYPE_UNKNOWN",
             "type could not be resolved; add an explicit type annotation",
@@ -333,8 +338,17 @@ fun resolveSemanticTypeRef(result: LexicalSemanticResult, typeRef: TypeRef,
         return unionValid
     }
 
+    var wrapperDeclaration = -1
+    if not nullableWrapper and (typeRef.base == "Option" or
+        typeRef.base == "Optional") {
+        let found = result.registry.lookupIndex(moduleName, typeRef.base)
+        if found >= 0 and result.registry.kinds[found] == "Class" {
+            wrapperDeclaration = found
+        }
+    }
     let builtinArity = semanticBuiltinGenericArity(typeRef.base)
-    if builtinArity >= 0 and typeRef.arguments.length() != builtinArity {
+    if wrapperDeclaration < 0 and builtinArity >= 0 and
+        typeRef.arguments.length() != builtinArity {
         result.addError("E_TYPE_ARITY", "type '" + typeRef.base +
             "' expects " + builtinArity.toString() + " argument(s), found " +
             typeRef.arguments.length().toString(), typeRef.file, typeRef.line,
@@ -352,12 +366,13 @@ fun resolveSemanticTypeRef(result: LexicalSemanticResult, typeRef: TypeRef,
 
     var resolvedBase = ""
     var resolvedUserDeclarationIndex = -1
-    ///
-    Builtin names intentionally retain precedence over user declarations for
-    the bootstrap-compatible 0.11 foundation. Only the registry-resolved user
-    branch below participates in declaration-owned arity validation.
-    ///
-    if semanticIsBuiltinType(typeRef.base) or builtinArity >= 0 {
+    // Intrinsic containers keep their bootstrap identity. An explicit
+    // declared Option class keeps its nominal identity and declared arity;
+    // nullable sugar above continues to use the intrinsic wrapper.
+    if wrapperDeclaration >= 0 {
+        resolvedUserDeclarationIndex = wrapperDeclaration
+        resolvedBase = result.registry.canonicalNames[wrapperDeclaration]
+    } else if semanticIsBuiltinType(typeRef.base) or builtinArity >= 0 {
         resolvedBase = typeRef.base
     } else {
         let declarationIndex = result.registry.lookupIndex(moduleName,
@@ -530,7 +545,7 @@ fun resolveSemanticTypeNode(result: LexicalSemanticResult, typeNode: TypeNode,
     genericOwner: String, genericNames: Array<String>) r: String {
 
     let typeRef = parseTypeRef(typeNode.typeName, line, column, file)
-    if typeNode.isNullable and typeRef.base != "Option" {
+    if typeNode.isNullable {
         typeRef.nullable = true
     }
     if not resolveSemanticTypeRef(result, typeRef, moduleName, genericOwner,
@@ -723,7 +738,8 @@ fun registerSemanticFunction(result: LexicalSemanticResult,
         result.registry.canonicalNames[declarationIndex] != canonical {
         declarationIndex = -1
     }
-    semNullRecordSignature(canonical, declarationIndex, function)
+    semNullRecordSignature(result.registry, moduleName, canonical,
+        declarationIndex, function)
     var parameterIndex = 0
     while parameterIndex < function.params.length() {
         let rawType = function.params[parameterIndex].paramType.typeName
@@ -1034,15 +1050,36 @@ fun semNullStripOwnership(spelled: String) r: String {
     return spelled
 }
 
-fun semNullRecordSignature(canonical: String, declarationIndex: Int,
+// Null checking retains declared wrapper identity too. The lifecycle
+// spelling's trailing ? records nullable sugar; a plain declared Option
+// object is not its nullable payload.
+fun semNullDeclaredWrapperSpelling(registry: SemanticDeclarationRegistry,
+    moduleName: String, spelling: String) r: String {
+    if spelling.endsWith("?") { return spelling }
+    let angle = spelling.indexOf("<", 0)
+    if angle < 0 { return spelling }
+    let base = spelling.substring(0, angle)
+    if base != "Option" and base != "Optional" and
+        not base.endsWith(".Option") and not base.endsWith(".Optional") {
+        return spelling
+    }
+    let index = registry.lookupIndex(moduleName, base)
+    if index < 0 or registry.kinds[index] != "Class" { return spelling }
+    return registry.canonicalNames[index] +
+        spelling.substring(angle, spelling.length())
+}
+
+fun semNullRecordSignature(registry: SemanticDeclarationRegistry,
+    moduleName: String, canonical: String, declarationIndex: Int,
     function: FunctionNode) r: Void {
 
     var params = ""
     var i = 0
     while i < function.params.length() {
         if i > 0 { params = params + "|#|" }
-        params = params + semNullStripOwnership(
-            semanticLifecycleTypeNodeSpelling(function.params[i].paramType))
+        params = params + semNullDeclaredWrapperSpelling(registry,
+            moduleName, semNullStripOwnership(
+                semanticLifecycleTypeNodeSpelling(function.params[i].paramType)))
         i = i + 1
     }
     var rawParams = ""
@@ -1075,7 +1112,8 @@ fun semNullRecordSignature(canonical: String, declarationIndex: Int,
     g_semSigReceiverMutates.push(mutates)
     g_semSigNames.push(canonical)
     g_semSigParams.push(params)
-    g_semSigReturns.push(semanticLifecycleTypeNodeSpelling(function.returnType))
+    g_semSigReturns.push(semNullDeclaredWrapperSpelling(registry, moduleName,
+        semanticLifecycleTypeNodeSpelling(function.returnType)))
     if declarationIndex >= 0 {
         while g_semSigByDeclaration.length() <= declarationIndex {
             g_semSigByDeclaration.push(-1)
@@ -1220,7 +1258,9 @@ fun semNullFieldSpelled(result: LexicalSemanticResult, moduleName: String,
         while i < result.registry.lifecycleFieldOwners.length() {
             if result.registry.lifecycleFieldOwners[i] == owner {
                 if result.registry.lifecycleFieldNames[i] == field {
-                    return result.registry.lifecycleFieldTypeNames[i]
+                    return semNullDeclaredWrapperSpelling(result.registry,
+                        result.registry.lifecycleFieldModules[i],
+                        result.registry.lifecycleFieldTypeNames[i])
                 }
                 if result.registry.lifecycleFieldNames[i] == "@parent" {
                     parent = result.registry.lifecycleFieldTypeNames[i]
@@ -1681,7 +1721,8 @@ fun semNullCheckDeclaration(result: LexicalSemanticResult,
     statement: StatementNode, bindings: ScopedBindings, moduleName: String,
     file: String) r: Void {
 
-    let declared = semNullTypeNodeSpelled(statement.variableType)
+    let declared = semNullDeclaredWrapperSpelling(result.registry, moduleName,
+        semNullTypeNodeSpelled(statement.variableType))
     if declared != "" {
         // Record the declared type so it shadows an outer inferred entry.
         g_semInferredNames.push(statement.variableName)
@@ -4028,7 +4069,8 @@ fun semanticCheckFunction(result: LexicalSemanticResult,
     if unsafeFunction { g_semanticUnsafeDepth = g_semanticUnsafeDepth + 1 }
     g_semNarrowed = Array<String>()
     semNullTruncateInferred(0)
-    g_semReturnSpelled = semNullTypeNodeSpelled(function.returnType)
+    g_semReturnSpelled = semNullDeclaredWrapperSpelling(result.registry,
+        moduleName, semNullTypeNodeSpelled(function.returnType))
     if g_semanticSafetyChecks == 1 {
         semDACheckFunction(result, function, file)
     }
