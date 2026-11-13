@@ -170,52 +170,39 @@ class Map<K, V> {
         return result
     }
 
-    fun remove(key: K) r: Option<V> {
-        var keysVec: Vec<K> = this.keys
-        var valuesVec: Vec<V> = this.values
-        var hashesVec: Vec<Int> = this.hashes
+    fun keyIndex(key: K) r: Int {
         var i = 0
         while i < this.length {
-            if keysVec.get(i) == key {
-                // Swap with last element and pop
-                let lastIdx = this.length - 1
-                // Create result from current value before modifying
-                let result: Option<V> = Some(valuesVec.get(i))
-                if i != lastIdx {
-                    keysVec.set(i, keysVec.get(lastIdx))
-                    valuesVec.set(i, valuesVec.get(lastIdx))
-                    hashesVec.set(i, hashesVec.get(lastIdx))
-                }
-                keysVec.pop()
-                this.keys = keysVec
-
-                valuesVec.pop()
-                this.values = valuesVec
-
-                hashesVec.pop()
-                this.hashes = hashesVec
-                this.length = this.length - 1
-                return result
-            }
+            if this.keys.get(i) == key { return i }
             i = i + 1
         }
-        return None()
+        return -1
+    }
+
+    fun removeValueAt(index: Int) r: V {
+        let value = this.values.remove(index)
+        this.keys.remove(index)
+        this.hashes.remove(index)
+        this.length = this.length - 1
+        return value
+    }
+
+    fun remove(key: K) r: Option<V> {
+        let index = this.keyIndex(key)
+        if index < 0 { return None<V>() }
+        return Some<V>(this.removeValueAt(index))
     }
 
     fun removeOrDefault(key: K, defaultValue: V) r: V {
-        let removed = this.remove(key)
-        if removed.isSome() {
-            return removed.unwrap()
-        }
-        return defaultValue
+        let index = this.keyIndex(key)
+        if index < 0 { return defaultValue }
+        return this.removeValueAt(index)
     }
 
     fun removeUnchecked(key: K) r: V {
-        let removed = this.remove(key)
-        if removed.isNone() {
-            panic("Map.removeUnchecked missing key")
-        }
-        return removed.unwrap()
+        let index = this.keyIndex(key)
+        if index < 0 { panic("Map.removeUnchecked missing key") }
+        return this.removeValueAt(index)
     }
 
     fun size() r: Int {

@@ -13,6 +13,33 @@ fun expect(condition: Bool, message: String) r: Void {
     }
 }
 
+class MapPayload {
+    var values: Array<Int>
+}
+
+fun payload(value: Int) r: MapPayload {
+    let values = Array<Int>()
+    values.push(value)
+    return MapPayload{values: values}
+}
+
+fun testOwnedRemoval() r: Void {
+    let values = Map<Int, MapPayload>.new()
+    values.put(1, payload(10))
+    values.put(2, payload(20))
+    values.put(3, payload(30))
+    let first = values.remove(1)
+    let middle = values.removeUnchecked(2)
+    let last = values.removeOrDefault(3, payload(-1))
+    expect(values.size() == 0, "owned removal updates map length")
+    values.put(4, payload(40))
+    values.clear()
+    expect(first.isSome() and first.unwrap().values[0] == 10,
+        "optional removed owner survives map reuse")
+    expect(middle.values[0] == 20 and last.values[0] == 30,
+        "remove fast paths transfer owners rather than duplicate slots")
+}
+
 fun main() r: Int {
     let created = Map<String, Int>.tryWithCapacity(4)
     expect(created.isOkay(), "fallible Map constructor succeeds")
@@ -104,6 +131,7 @@ fun main() r: Int {
     names.clear()
     expect(names.isEmpty(), "Map clear empties map")
 
+    testOwnedRemoval()
     println("PASS: Map compatibility tests passed")
     return 0
 }
