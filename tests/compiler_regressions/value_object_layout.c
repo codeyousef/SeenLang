@@ -41,8 +41,86 @@ static void region_field_counts(void) {
     seen_str_release(outside);
     assert(seen_memory_used_bytes() == baseline);
 }
+static TextValue* process_value;
+static _Thread_local TextValue* thread_value;
+static int process_slots_dropped, thread_slots_dropped, replaced_values_dropped;
+static int alias_callbacks_run;
+static int64_t globals_baseline;
+
+static TextValue* global_text_value(int64_t number) {
+    TextValue* value = seen_value_alloc(sizeof(*value), 8);
+    value->text = seen_int_to_string(number);
+    return value;
+}
+static void release_global_text(TextValue* value) {
+    if (seen_value_release(value)) {
+        seen_str_release(value->text);
+        seen_value_free(value, sizeof(*value), 8);
+    }
+}
+static void drop_process_slot(int64_t address) {
+    TextValue** slot = (TextValue**)(intptr_t)address;
+    assert(slot == &process_value && *slot);
+    TextValue* owned = *slot;
+    *slot = NULL;
+    release_global_text(owned);
+    ++process_slots_dropped;
+}
+static void drop_thread_slot(int64_t address) {
+    TextValue** slot = (TextValue**)(intptr_t)address;
+    assert(slot == &thread_value && *slot);
+    TextValue* owned = *slot;
+    *slot = NULL;
+    release_global_text(owned);
+    __atomic_fetch_add(&thread_slots_dropped, 1, __ATOMIC_RELAXED);
+}
+static void equivalent_import_callback(int64_t address) {
+    ++alias_callbacks_run;
+    drop_thread_slot(address);
+}
+static int64_t global_worker(int64_t number) {
+    assert(!thread_value);
+    thread_value = global_text_value(number);
+    seen_value_track_global(&thread_value, drop_thread_slot, 1);
+    seen_value_track_global(&thread_value, equivalent_import_callback, 1);
+    TextValue* old = thread_value;
+    thread_value = global_text_value(number + 1);
+    release_global_text(old);
+    __atomic_fetch_add(&replaced_values_dropped, 1, __ATOMIC_RELAXED);
+    seen_value_track_global(&thread_value, drop_thread_slot, 1);
+    assert(seen_str_header(thread_value->text) == 1);
+    return 0;
+}
+static void check_value_globals_at_exit(void) {
+    assert(!process_value && !thread_value);
+    assert(process_slots_dropped == 1);
+    assert(thread_slots_dropped == 3 && replaced_values_dropped == 2);
+    assert(alias_callbacks_run == 0);
+    assert(seen_memory_used_bytes() == globals_baseline);
+    puts("PASS: Value globals finalize current slots once on worker and process exit");
+}
+static void check_value_globals(void) {
+    globals_baseline = seen_memory_used_bytes();
+    assert(atexit(check_value_globals_at_exit) == 0);
+    process_value = global_text_value(100001);
+    seen_value_track_global(&process_value, drop_process_slot, 0);
+    seen_value_track_global(&process_value, drop_process_slot, 0);
+    thread_value = global_text_value(200001);
+    seen_value_track_global(&thread_value, drop_thread_slot, 1);
+    int64_t before_workers = seen_memory_used_bytes();
+    int64_t first = __RawThreadCreate((int64_t)(intptr_t)global_worker, 300001);
+    int64_t second = __RawThreadCreate((int64_t)(intptr_t)global_worker, 400001);
+    assert(first && second);
+    __RawThreadJoin(first);
+    __RawThreadJoin(second);
+    assert(thread_slots_dropped == 2 && replaced_values_dropped == 2);
+    assert(seen_memory_used_bytes() == before_workers);
+    assert(process_slots_dropped == 0 && process_value && thread_value);
+}
+
 int main(void) {
     seen_string_rc_enable();
+    check_value_globals();
     region_field_counts();
     one(8, 8); one(24, 8); one(24, 16); one(32, 16); one(64, 32); one(128, 64);
     assert(!seen_value_release(NULL));

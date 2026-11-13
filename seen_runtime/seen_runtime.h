@@ -420,6 +420,7 @@ void seen_value_region_cleanup(void* payload, void (*destroy_fields)(int64_t));
 void seen_value_retain(void* payload);
 bool seen_value_release(void* payload);
 void seen_value_free(void* payload, int64_t bytes, int64_t alignment);
+void seen_value_track_global(void* slot, void (*drop_slot)(int64_t), int64_t thread_local_slot);
 
 void seen_arr_insert_from(SeenArray* arr, int64_t idx, const void* value, int64_t size);
 void seen_arr_remove_into(SeenArray* arr, int64_t idx, void* out, int64_t size);

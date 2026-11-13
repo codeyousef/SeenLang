@@ -1752,6 +1752,110 @@ static void seen_runtime_free_aligned_budgeted(void* ptr, int64_t size,
     seen_aligned_free(ptr);
 }
 
+/* A tracked slot owns its current Value, not the value present when it was
+ * registered. Replacements release their old count at the store boundary.
+ * One node per actual slot prevents repeated assignments or imported aliases
+ * from scheduling duplicate releases. Nodes never follow regional routing. */
+typedef struct SeenValueGlobalSlot {
+    struct SeenValueGlobalSlot* next;
+    void* slot;
+    void (*drop_slot)(int64_t);
+} SeenValueGlobalSlot;
+
+static SeenValueGlobalSlot* seen_value_process_globals;
+static _Thread_local SeenValueGlobalSlot* seen_value_thread_globals;
+static int seen_value_global_exit_ready;
+#ifdef _WIN32
+static DWORD seen_value_global_exit_key = FLS_OUT_OF_INDEXES;
+#else
+static pthread_key_t seen_value_global_exit_key;
+#endif
+
+static void seen_value_drop_global_slots(SeenValueGlobalSlot* nodes) {
+    while (nodes) {
+        SeenValueGlobalSlot* next = nodes->next;
+        nodes->drop_slot((int64_t)(intptr_t)nodes->slot);
+        seen_runtime_free_budgeted(nodes, (int64_t)sizeof(*nodes));
+        nodes = next;
+    }
+}
+
+static void seen_value_drop_thread_globals(void) {
+    SeenValueGlobalSlot* nodes = seen_value_thread_globals;
+    seen_value_thread_globals = NULL;
+    seen_value_drop_global_slots(nodes);
+}
+
+#ifdef _WIN32
+static VOID CALLBACK seen_value_global_thread_exit(PVOID ignored) {
+#else
+static void seen_value_global_thread_exit(void* ignored) {
+#endif
+    (void)ignored;
+    seen_value_drop_thread_globals();
+}
+
+static void seen_value_global_process_exit(void) {
+    /* C exit does not run the main thread's POSIX key destructors. */
+    seen_value_drop_thread_globals();
+    SeenValueGlobalSlot* nodes;
+    {
+        SEEN_ALLOCATOR_SCOPE();
+        nodes = seen_value_process_globals;
+        seen_value_process_globals = NULL;
+    }
+    seen_value_drop_global_slots(nodes);
+}
+
+/* The allocator guard serializes registration/initialization on every
+ * platform; it is recursive when the budgeted node allocation enters it. */
+void seen_value_track_global(void* slot, void (*drop_slot)(int64_t),
+    int64_t thread_local_slot) {
+    if (!slot || !drop_slot) return;
+    SEEN_ALLOCATOR_SCOPE();
+    if (!seen_value_global_exit_ready) {
+#ifdef _WIN32
+        seen_value_global_exit_key = FlsAlloc(seen_value_global_thread_exit);
+        if (seen_value_global_exit_key == FLS_OUT_OF_INDEXES) {
+#else
+        if (pthread_key_create(&seen_value_global_exit_key,
+                seen_value_global_thread_exit) != 0) {
+#endif
+            fputs("Seen cannot register Value thread-global finalization\n", stderr);
+            abort();
+        }
+        if (atexit(seen_value_global_process_exit) != 0) {
+            fputs("Seen cannot register Value process-global finalization\n", stderr);
+            abort();
+        }
+        seen_value_global_exit_ready = 1;
+    }
+    SeenValueGlobalSlot** head = thread_local_slot
+        ? &seen_value_thread_globals : &seen_value_process_globals;
+    for (SeenValueGlobalSlot* node = *head; node; node = node->next) {
+        /* The slot's source type is invariant. Its first callback remains
+         * valid even if an importing module supplies an equivalent symbol. */
+        if (node->slot == slot) return;
+    }
+    SeenValueGlobalSlot* node = seen_try_malloc((int64_t)sizeof(*node));
+    if (!node) seen_oom_abort("Value global finalizer", (int64_t)sizeof(*node));
+    node->slot = slot;
+    node->drop_slot = drop_slot;
+    node->next = *head;
+    *head = node;
+    if (thread_local_slot) {
+#ifdef _WIN32
+        if (!FlsSetValue(seen_value_global_exit_key, (void*)(uintptr_t)1)) {
+#else
+        if (pthread_setspecific(seen_value_global_exit_key,
+                (void*)(uintptr_t)1) != 0) {
+#endif
+            fputs("Seen cannot track Value thread-global finalization\n", stderr);
+            abort();
+        }
+    }
+}
+
 static char* seen_runtime_cstring(SeenString s, const char* context) {
     /* Short-lived native adapter: always on the heap, never region-routed. */
     if (s.len < 0 || s.len >= INT64_MAX) seen_oom_abort(context, s.len);
