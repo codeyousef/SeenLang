@@ -5,6 +5,7 @@
 
 static const char* fallibility_step = "unspecified";
 static int fallibility_stage = -1;
+static int64_t fallibility_limit;
 static void release_result_at(int64_t handle, bool ok,
     const char* caller, int line, const char* expression) {
     SeenResult* result = (SeenResult*)handle;
@@ -14,7 +15,7 @@ static void release_result_at(int64_t handle, bool ok,
             (int)ok, result ? (int)result->isOk : -1,
             (long long)seen_memory_used_bytes(),
             (long long)seen_memory_reserved_bytes(),
-            (long long)seen_memory_limit_bytes());
+            (long long)(fallibility_limit ? fallibility_limit : seen_memory_limit_bytes()));
     }
     assert(result && result->isOk == ok);
     SeenArray* storage = ok ? result->okStorage : result->errStorage;
@@ -264,6 +265,7 @@ TEST_HELPERS(_int_str, SeenHashMapIntStr, int64_t, SeenString, i64, str)
 
 /* The error envelope must already exist when routed speculative allocations
  * consume the remaining budget. Failed bump storage dies only at scope exit. */
+static void fill_route_tail(SeenRouteRegion* region);
 #define TEST_REGION_FALLIBLE(SUFFIX, TYPE, KEY, VALUE, KOWN, VOWN)            \
 static void test_region_fallible##SUFFIX(void) {                             \
     int64_t baseline = seen_memory_used_bytes();                            \
@@ -281,7 +283,9 @@ static void test_region_fallible##SUFFIX(void) {                             \
     int64_t room[] = {8192, 262144 * (int64_t)sizeof(KEY) + 8192,            \
         262144 * (int64_t)(sizeof(KEY) + sizeof(VALUE)) + 8192};             \
     for (int stage = 0; stage < 3; ++stage) {                              \
+        fill_route_tail(region);                                            \
         seen_memory_set_limit_bytes(committed() + room[stage]);             \
+        fallibility_limit = seen_memory_limit_bytes();             \
         fallibility_step = "regional reserve"; fallibility_stage = stage;     \
         int64_t result = HashMap_tryReserve##SUFFIX(map, 100000);            \
         seen_memory_set_limit_bytes(previous_limit);                        \
@@ -289,14 +293,20 @@ static void test_region_fallible##SUFFIX(void) {                             \
         assert(map->keys == keys && map->values == values && map->states == states); \
         assert(map->capacity == capacity && map->length == count);          \
     }                                                                       \
+    /* Exhaust already-reserved tail before requiring fresh growth. */        \
+    fill_route_tail(region);                                                \
     seen_memory_set_limit_bytes(committed() + 8192);                        \
+    fallibility_limit = seen_memory_limit_bytes();                        \
     fallibility_step = "regional resize"; fallibility_stage = -1;             \
     int64_t result = seen_hashmap_native_tryResize##SUFFIX(map);                         \
     seen_memory_set_limit_bytes(previous_limit);                            \
     release_result(result, false);                                         \
     KEY failed_key = key_##KOWN(count);                                    \
     VALUE failed_value = key_##VOWN(count);                                \
+    /* Exhaust already-reserved tail before requiring fresh growth. */        \
+    fill_route_tail(region);                                                \
     seen_memory_set_limit_bytes(committed() + 8192);                        \
+    fallibility_limit = seen_memory_limit_bytes();                        \
     fallibility_step = "regional growing insertion";                         \
     result = HashMap_tryPut##SUFFIX(map, failed_key, failed_value, NULL, NULL); \
     seen_memory_set_limit_bytes(previous_limit);                            \
@@ -309,6 +319,7 @@ static void test_region_fallible##SUFFIX(void) {                             \
         assert(value_equal_##VOWN(HashMap_getUnchecked##SUFFIX(map, key), i)); \
         lend_end_##KOWN(key);                                               \
     }                                                                       \
+    fallibility_limit = 0;                                                  \
     fallibility_step = "regional resize recovery";                           \
     release_result(seen_hashmap_native_tryResize##SUFFIX(map), true);                   \
     assert(map->capacity == capacity * 2 && map->length == count);          \
@@ -333,6 +344,8 @@ static void fill_route_tail(SeenRouteRegion* region) {
         int64_t tail = (int64_t)((uintptr_t)region->chunk->end - cursor);
         assert(seen_route_alloc(region, tail, 16));
     }
+    assert(seen_route_align_up((uintptr_t)region->chunk->cursor, 16) >=
+        (uintptr_t)region->chunk->end);
 }
 static void test_region_small_metadata_admission(void) {
     int64_t before = seen_memory_used_bytes();
