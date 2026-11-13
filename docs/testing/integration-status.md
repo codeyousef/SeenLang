@@ -653,3 +653,20 @@ removed from the list. The seven family passes are duplicates. Evidence is
 `0d7ec11b928dc6a9c70ab819b43237d995d70799201193eca3d1f4a34468561a`.
 This leaves 349 entries: 264 compiler and 85 stdlib. These are strict semantic
 checks, without native cross-platform or bootstrap certification.
+
+
+## Integrated compiler and native runtime checks (2026-11-14)
+
+Verify36 at `d3f8532e` compiled all 528 modules, linked, and passed hello-world.
+Stage-1 acceptance then stopped because the compiler segfaulted while compiling
+the checked allocator OOM fixture. This remains a failed integration gate. The
+candidate SHA256 is
+`df0810a319e4743a7a564edee8000b57a5ce1d5f651c7d4ecb3d6109d7963575`.
+The run used a verified 16 GiB aggregate memory limit, zero swap and 24 tasks.
+
+Native44 at `afedf0bc` passed the expanded regional partial-field and destructor
+frame tests under plain execution, UBSan and ASan. Native45 at `94b474ab` passed
+the bounded executor lease, native thread adapter, platform and concurrent
+allocator tests under the same three configurations. These are native C runtime
+checks; the executor source migration and newer compiler changes still need
+fresh Seen execution. The temporary migration list remains at 349 entries.
