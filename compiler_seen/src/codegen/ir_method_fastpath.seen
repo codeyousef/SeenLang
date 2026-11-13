@@ -6,6 +6,7 @@ prepared dispatch, static-call emission, and unresolved fallback handling.
 
 import str.string.{StringBuilder}
 import codegen.ir_optimization.{getNextRegFn}
+import codegen.ir_drop_glue.{dropGenericArguments, dropSpellingHasStringKey, dropSpellingHasStringValue}
 import codegen.ir_codegen_type_state.{isDataTypeState, mapTypeState}
 import codegen.ir_value_coercion.{emitLlvmTypeSizeImpl, emitLlvmTypeAlignmentImpl}
 import codegen.ir_receiver_method_emit.{emitOptionMethodImpl, emitJsonValueMethodImpl, emitStringMethodImpl}
@@ -338,12 +339,12 @@ fun emitStaticHashMapWithCapacityCallImpl(output: StringBuilder,
     regBox: Array<Int>, potentialClassName: String, fullClassName: String,
     capArg: String) r: String {
 
-    var hasStringKey = fullClassName.contains("<String")
-    let hasStringValue = fullClassName.contains(", String>") or
-        fullClassName.contains(",String>") or
-        fullClassName.contains("<String>")
+    var hasStringKey = dropSpellingHasStringKey(fullClassName)
+    var hasStringValue = dropSpellingHasStringValue(fullClassName)
     if potentialClassName == "StringHashMap" {
         hasStringKey = true
+        let arguments = dropGenericArguments(fullClassName)
+        hasStringValue = arguments.length() == 1 and arguments[0] == "String"
     }
 
     let rawReg = getNextRegFn(regBox)
@@ -397,14 +398,22 @@ fun tryGenerateStaticFactoryMethodCallImpl(output: StringBuilder,
     if methodName == "tryWithCapacity" and argCount > 0 and
         (potentialClassName == "Map" or potentialClassName == "HashMap" or
             potentialClassName == "StringHashMap") {
-        let mapReg = emitStaticHashMapWithCapacityCallImpl(output, regBox,
-            potentialClassName, fullClassName, firstArgReg)
-        if mapReg != "" {
-            let resultReg = getNextRegFn(regBox)
-            output.append("  " + resultReg + " = call i64 @Ok(i64 " +
-                mapReg + ")\n")
-            return resultReg
+        var stringKey = dropSpellingHasStringKey(fullClassName)
+        var stringValue = dropSpellingHasStringValue(fullClassName)
+        if potentialClassName == "StringHashMap" {
+            stringKey = true
+            let arguments = dropGenericArguments(fullClassName)
+            stringValue = arguments.length() == 1 and arguments[0] == "String"
         }
+        var suffix = ""
+        if stringKey {
+            suffix = "_str"
+            if stringValue { suffix = "_str_str" }
+        } else if stringValue { suffix = "_int_str" }
+        let resultReg = getNextRegFn(regBox)
+        output.append("  " + resultReg + " = call i64 @HashMap_tryWithCapacity" +
+            suffix + "(i64 " + firstArgReg + ")\n")
+        return resultReg
     }
 
     if potentialClassName == "Array" and methodName == "withLength" and

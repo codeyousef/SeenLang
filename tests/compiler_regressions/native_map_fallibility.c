@@ -102,6 +102,51 @@ TEST_LAYOUT(_str, SeenHashMapStr, SeenString, int64_t, str, i64)
 TEST_LAYOUT(_str_str, SeenHashMapStrStr, SeenString, SeenString, str, str)
 TEST_LAYOUT(_int_str, SeenHashMapIntStr, int64_t, SeenString, i64, str)
 
+static void* take_map_result(int64_t handle) {
+    SeenResult* result = (SeenResult*)handle;
+    assert(result && result->isOk && result->okStorage->len == 1);
+    void* map = ((void**)result->okStorage->data)[0];
+    ((void**)result->okStorage->data)[0] = NULL;
+    seen_arr_free(result->okStorage);
+    seen_arr_free(result->errStorage);
+    seen_runtime_free_budgeted(result, sizeof(*result));
+    return map;
+}
+#define TEST_NEW(SUFFIX, TYPE, KEY, VALUE)                                    \
+static void test_new##SUFFIX(void) {                                          \
+    TYPE* warm = take_map_result(HashMap_tryWithCapacity##SUFFIX(16));         \
+    HashMap_free##SUFFIX(warm);                                               \
+    release_result(HashMap_tryWithCapacity##SUFFIX(INT64_MAX), false);         \
+    int64_t before = seen_memory_used_bytes();                                \
+    TYPE* map = take_map_result(HashMap_tryWithCapacity##SUFFIX(33));          \
+    assert(map->capacity == 64 && map->length == 0);                           \
+    assert(hashmap_callbacks(map)->drop_key == NULL);                         \
+    assert(hashmap_callbacks(map)->drop_value == NULL);                       \
+    HashMap_free##SUFFIX(map);                                                \
+    assert(seen_memory_used_bytes() == before);                               \
+    int64_t old_limit = seen_memory_limit_bytes();                            \
+    for (int stage = 0; stage < 3; ++stage) {                                \
+        int64_t room = 8192;                                                 \
+        if (stage > 0) room += 4096 * (int64_t)sizeof(KEY);                  \
+        if (stage > 1) room = 4096 * (int64_t)(sizeof(KEY) + sizeof(VALUE))  \
+            + 2048;                                                         \
+        seen_memory_set_limit_bytes(committed() + room);                           \
+        int64_t failed = HashMap_tryWithCapacity##SUFFIX(4096);              \
+        seen_memory_set_limit_bytes(old_limit);                                    \
+        release_result(failed, false);                                       \
+        assert(seen_memory_used_bytes() == before);                           \
+    }                                                                         \
+    map = take_map_result(HashMap_tryWithCapacity##SUFFIX(4096));             \
+    assert(map->capacity == 4096 && map->length == 0);                         \
+    HashMap_free##SUFFIX(map);                                                \
+    assert(seen_memory_used_bytes() == before);                               \
+}
+TEST_NEW(, SeenHashMap, int64_t, int64_t)
+TEST_NEW(_str, SeenHashMapStr, SeenString, int64_t)
+TEST_NEW(_str_str, SeenHashMapStrStr, SeenString, SeenString)
+TEST_NEW(_int_str, SeenHashMapIntStr, int64_t, SeenString)
+#undef TEST_NEW
+
 static int64_t dropped_sum;
 static void drop_value(int64_t value) { dropped_sum += value; }
 static void test_owned_values(void) {
@@ -212,6 +257,7 @@ static void test_regions_and_views(void) {
 int main(void) {
     seen_string_rc_enable();
     test(); test_str(); test_str_str(); test_int_str();
+    test_new(); test_new_str(); test_new_str_str(); test_new_int_str();
     test_owned_values(); test_vec_owned_failure(); test_vec_strings(); test_regions_and_views();
     puts("PASS: native Map four-layout allocation rollback and Map/Vec String ownership");
     return 0;

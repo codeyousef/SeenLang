@@ -55,7 +55,7 @@ fun ownedValues() r: Void {
     names.insert("key-" + (4).toString(), Entry{text: "free-" + (4).toString()})
 }
 fun nestedValues() r: Void {
-    let entries = HashMap<Int,Array<String>>()
+    let entries = HashMap<Int,Array<String>>.withCapacity(8)
     let first = Array<String>()
     first.push("first-" + (1).toString())
     entries.insert(1, first)
@@ -64,6 +64,17 @@ fun nestedValues() r: Void {
     entries.insert(1, second)
     let view = entries.getUnchecked(1)
     if view[0] != "second-2" { abort("HashMap nested pointer representation") }
+    let constructed = HashMap<Array<String>,Array<String>>.tryWithCapacity(8)
+    if constructed.isErr() { abort("nested owning HashMap constructor failed") }
+    let owned = constructed.intoOk()
+    let key = Array<String>()
+    key.push("owned nested key")
+    let value = Array<String>()
+    value.push("owned nested value")
+    owned.insert(key, value)
+    if owned.size() != 1 { abort("nested owning HashMap insertion failed") }
+    owned.clear()
+    if not owned.isEmpty() { abort("nested owning HashMap clear failed") }
 }
 fun scalarSnapshots() r: Void {
     let entries = HashMap<Int8,Float32>()
@@ -99,6 +110,20 @@ fun stringSnapshots() r: Void {
     }
 }
 fun fallibleControls() r: Void {
+    let created = HashMap<Int, Int>.tryWithCapacity(33)
+    if created.isErr() { abort("HashMap fallible constructor rejected valid capacity") }
+    let constructed = created.intoOk()
+    constructed.insert(7, 11)
+    if constructed.getUnchecked(7) != 11 { abort("constructed HashMap lost inserted value") }
+    constructed.free()
+    let maximum = 9223372036854775807
+    if not HashMap<Int, Int>.tryWithCapacity(maximum).isErr() or
+        not HashMap<String, Int>.tryWithCapacity(maximum).isErr() or
+        not HashMap<String, String>.tryWithCapacity(maximum).isErr() or
+        not HashMap<Int, String>.tryWithCapacity(maximum).isErr() {
+        abort("HashMap fallible constructor fabricated success for invalid geometry")
+    }
+
     let ii = HashMap<Int,Int>()
     let si = HashMap<String,Int>()
     let ss = HashMap<String,String>()

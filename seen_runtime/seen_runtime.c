@@ -498,14 +498,19 @@ static inline void *seen_pool_alloc_inner(int64_t size) {
 
 /* A 48-byte header for a runtime object of owner kind `kind`. Releasing it
  * with seen_pool_free(header, 48) also releases what it owns. */
-static void *seen_pool_alloc_owner(unsigned kind, const char *context) {
+static void *seen_pool_try_alloc_owner(unsigned kind) {
     void *pointer;
     {
         SEEN_ALLOCATOR_SCOPE();
         pointer = seen_pool_take(POOL_NUM_CLASSES + kind, POOL_OWNER_SLOT);
     }
+    if (pointer) seen_allocation_observe(1, 0, pointer, POOL_OWNER_SLOT, 1);
+    return pointer;
+}
+
+static void *seen_pool_alloc_owner(unsigned kind, const char *context) {
+    void *pointer = seen_pool_try_alloc_owner(kind);
     if (!pointer) seen_oom_abort(context, POOL_OWNER_SLOT);
-    seen_allocation_observe(1, 0, pointer, POOL_OWNER_SLOT, 1);
     return pointer;
 }
 
@@ -12244,6 +12249,8 @@ static void hashmap_clear_owned(void* pointer, size_t key_size,
         }
     }
 }
+static bool hashmap_try_constructor_geometry(int64_t, size_t, size_t,
+    int64_t*, int64_t*);
 static int hashmap_try_put_raw(void*, int64_t, int64_t, SeenMapDrop, SeenMapDrop, int64_t*);
 static int hashmap_try_put_raw_str(void*, SeenString, int64_t, SeenMapDrop, SeenMapDrop, int64_t*);
 static int hashmap_try_put_raw_str_str(void*, SeenString, SeenString, SeenMapDrop, SeenMapDrop, int64_t*);
@@ -12383,8 +12390,10 @@ void* HashMap_new(void) {
 }
 
 void* HashMap_new_with_capacity(int64_t capacity) {
-    int64_t cap = 16;
-    while (cap < capacity) cap *= 2;
+    int64_t cap = 0, requested = 0;
+    if (!hashmap_try_constructor_geometry(capacity, sizeof(int64_t),
+        sizeof(int64_t), &cap, &requested))
+        seen_oom_abort("HashMap capacity geometry", requested);
     SeenHashMap* map = (SeenHashMap*)hashmap_alloc_header(0, sizeof(SeenHashMap),
         "HashMap_new_with_capacity header");
     map->capacity = cap;
@@ -12619,8 +12628,10 @@ void* HashMap_new_str(void) {
 }
 
 void* HashMap_new_str_with_capacity(int64_t capacity) {
-    int64_t cap = 16;
-    while (cap < capacity) cap *= 2;
+    int64_t cap = 0, requested = 0;
+    if (!hashmap_try_constructor_geometry(capacity, sizeof(SeenString),
+        sizeof(int64_t), &cap, &requested))
+        seen_oom_abort("HashMap capacity geometry", requested);
     SeenHashMapStr* map = (SeenHashMapStr*)hashmap_alloc_header(1, sizeof(SeenHashMapStr),
         "HashMap_new_str_with_capacity header");
     map->capacity = cap;
@@ -12803,8 +12814,10 @@ void* HashMap_new_str_str(void) {
 }
 
 void* HashMap_new_str_str_with_capacity(int64_t capacity) {
-    int64_t cap = 16;
-    while (cap < capacity) cap *= 2;
+    int64_t cap = 0, requested = 0;
+    if (!hashmap_try_constructor_geometry(capacity, sizeof(SeenString),
+        sizeof(SeenString), &cap, &requested))
+        seen_oom_abort("HashMap capacity geometry", requested);
     SeenHashMapStrStr* map = (SeenHashMapStrStr*)hashmap_alloc_header(2, sizeof(SeenHashMapStrStr),
         "HashMap_new_str_str_with_capacity header");
     map->capacity = cap;
@@ -13015,8 +13028,10 @@ void* HashMap_new_int_str(void) {
 }
 
 void* HashMap_new_int_str_with_capacity(int64_t capacity) {
-    int64_t cap = 16;
-    while (cap < capacity) cap *= 2;
+    int64_t cap = 0, requested = 0;
+    if (!hashmap_try_constructor_geometry(capacity, sizeof(int64_t),
+        sizeof(SeenString), &cap, &requested))
+        seen_oom_abort("HashMap capacity geometry", requested);
     SeenHashMapIntStr* map = (SeenHashMapIntStr*)hashmap_alloc_header(3, sizeof(SeenHashMapIntStr),
         "HashMap_new_int_str_with_capacity header");
     map->capacity = cap;
@@ -13226,6 +13241,63 @@ static void hashmap_discard_i64(int64_t value, SeenMapDrop drop) {
 static void hashmap_discard_str(SeenString value, SeenMapDrop drop) {
     (void)value; (void)drop;
 }
+
+/* Capacity constructors reserve buckets, not the later entry-count budget.
+ * Validate the complete geometry before touching pool or routed storage. */
+static bool hashmap_try_constructor_geometry(int64_t buckets, size_t key_size,
+    size_t value_size, int64_t* capacity, int64_t* requested) {
+    int64_t next = 16;
+    while (next < buckets) {
+        if (next > INT64_MAX / 2) goto invalid;
+        next *= 2;
+    }
+    int64_t per_bucket = (int64_t)(key_size + value_size + 1);
+    int64_t overhead = POOL_OWNER_SLOT + sizeof(SeenHashMapCallbacks);
+    if (next > (INT64_MAX - overhead) / per_bucket) goto invalid;
+    *capacity = next;
+    *requested = next * per_bucket + overhead;
+    return true;
+invalid:
+    g_seen_memory_allocation_failures++;
+    *requested = INT64_MAX;
+    return false;
+}
+
+#define SEEN_HASHMAP_DEFINE_TRY_NEW(SUFFIX, TYPE, KEY, VALUE, KIND)              \
+int64_t HashMap_tryWithCapacity##SUFFIX(int64_t buckets) {                    \
+    int64_t capacity = 0, requested = 0;                                     \
+    if (!hashmap_try_constructor_geometry(buckets, sizeof(KEY),              \
+        sizeof(VALUE), &capacity, &requested))                               \
+        return seen_result_err_alloc(requested);                            \
+    TYPE* map = seen_route_target_tls                                       \
+        ? hashmap_try_array(NULL, 1, sizeof(TYPE), true)                      \
+        : seen_pool_try_alloc_owner(KIND);                                  \
+    if (!map) return seen_result_err_alloc(requested);                       \
+    memset(map, 0, sizeof(*map));                                            \
+    map->capacity = capacity;                                               \
+    map->keys = hashmap_try_array(map, capacity, sizeof(KEY), false);         \
+    if (!map->keys) goto rollback;                                           \
+    map->values = hashmap_try_array(map, capacity, sizeof(VALUE), false);     \
+    if (!map->values) goto rollback;                                         \
+    uint8_t* states = hashmap_try_array(map,                                 \
+        capacity + sizeof(SeenHashMapCallbacks), 1, true);                    \
+    if (!states) goto rollback;                                             \
+    map->states = states + sizeof(SeenHashMapCallbacks);                     \
+    return seen_result_ok_i64((int64_t)map);                                 \
+rollback:                                                                   \
+    if (map->keys) seen_runtime_free_budgeted(map->keys,                     \
+        capacity * (int64_t)sizeof(KEY));                                    \
+    if (map->values) seen_runtime_free_budgeted(map->values,                 \
+        capacity * (int64_t)sizeof(VALUE));                                  \
+    memset(map, 0, sizeof(*map));                                            \
+    seen_pool_free(map, POOL_OWNER_SLOT);                                   \
+    return seen_result_err_alloc(requested);                                \
+}
+SEEN_HASHMAP_DEFINE_TRY_NEW(, SeenHashMap, int64_t, int64_t, 0)
+SEEN_HASHMAP_DEFINE_TRY_NEW(_str, SeenHashMapStr, SeenString, int64_t, 1)
+SEEN_HASHMAP_DEFINE_TRY_NEW(_str_str, SeenHashMapStrStr, SeenString, SeenString, 2)
+SEEN_HASHMAP_DEFINE_TRY_NEW(_int_str, SeenHashMapIntStr, int64_t, SeenString, 3)
+#undef SEEN_HASHMAP_DEFINE_TRY_NEW
 
 #define SEEN_HASHMAP_DEFINE_TRY(SUFFIX, TYPE, KEY, VALUE, HASH, EQUAL, KOWN, VOWN) \
 static bool hashmap_try_resize##SUFFIX(TYPE* map, int64_t capacity,             \

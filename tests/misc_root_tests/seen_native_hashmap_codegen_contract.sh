@@ -24,6 +24,7 @@ for profile in fast release undefined address; do
         rg -q "call i1 @HashMap_insert${suffix}\\(" "$TMP_DIR/map-$profile-ir"
         rg -q "call i64 @HashMap_tryPut${suffix}\\(" "$TMP_DIR/map-$profile-ir"
         rg -q "call i64 @HashMap_tryReserve${suffix}\\(" "$TMP_DIR/map-$profile-ir"
+        rg -q "call i64 @HashMap_tryWithCapacity${suffix}\\(" "$TMP_DIR/map-$profile-ir"
     done
     rg -q 'call void @HashMap_setDropCallbacks' "$TMP_DIR/map-$profile-ir"
     rg -q 'Entry.__drop' "$TMP_DIR/map-$profile-ir"
