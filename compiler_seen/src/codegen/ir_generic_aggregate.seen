@@ -441,6 +441,80 @@ fun genericAggregateValueTypeImpl(typeRef: TypeRef, moduleName: String,
         g_genericAggregateRegistry.hasDecorator(owner, "repr")
 }
 
+// Compile-time authority for concrete Result storage. Only the actual
+// trusted declaration can use the runtime's Bool + two Array descriptors.
+fun genericAggregateTrustedResultDeclarationImpl(index: Int) r: Bool {
+    if index < 0 or g_genericAggregateTrustedStdlibRoot == "" { return false }
+    let registry = genericAggregateRegistryImpl()
+    return registry.canonicalNames[index] == "seen_std.src.core.result::Result" and
+        registry.modules[index] == "seen_std.src.core.result" and
+        registry.files[index] == g_genericAggregateTrustedStdlibRoot + "/core/result.seen" and
+        registry.kinds[index] == "Class" and
+        registry.genericParameterCountForOwner(registry.canonicalNames[index]) == 2
+}
+
+// Existing demands are the mapping authority; a synthetic spelling alone is
+// never evidence of a Result. Source aliases are resolved in the caller's module.
+fun genericAggregateTypedResultDemandIndexImpl(spelling: String,
+    moduleName: String) r: Int {
+    let registry = genericAggregateRegistryImpl()
+    var wanted = spelling
+    let reference = parseTypeRef(spelling, 0, 0, "")
+    if not reference.valid { return -1 }
+    var generated = false
+    var i = 0
+    while i < g_genericAggregateDemands.length() {
+        if g_genericAggregateDemands[i].name == reference.base {
+            generated = true
+        }
+        i = i + 1
+    }
+    if not generated {
+        genericAggregateResolveTypeImpl(reference, moduleName, 0)
+        reference.nullable = false
+        reference.ownership = ""
+        wanted = reference.canonicalIdentity()
+    }
+    i = 0
+    while i < g_genericAggregateDemands.length() {
+        let demand = g_genericAggregateDemands[i]
+        if demand.name == reference.base or demand.key == wanted {
+            let declaration = registry.findCanonical(
+                semanticCanonicalDeclaration(demand.owner, demand.declaration))
+            if genericAggregateTrustedResultDeclarationImpl(declaration) and
+                demand.arguments.length() == 2 and
+                genericAggregateClosedTypeImpl(demand.arguments[0], 0) and
+                genericAggregateClosedTypeImpl(demand.arguments[1], 0) {
+                return i
+            }
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+fun genericAggregateTypedResultNameImpl(spelling: String,
+    moduleName: String) r: String {
+    let index = genericAggregateTypedResultDemandIndexImpl(spelling, moduleName)
+    if index < 0 { return "" }
+    return g_genericAggregateDemands[index].name
+}
+
+fun genericAggregateTypedResultSourceImpl(spelling: String,
+    moduleName: String) r: String {
+    let index = genericAggregateTypedResultDemandIndexImpl(spelling, moduleName)
+    if index < 0 { return "" }
+    return g_genericAggregateDemands[index].key
+}
+
+fun genericAggregateTypedResultArgumentImpl(spelling: String,
+    moduleName: String, argument: Int) r: String {
+    if argument < 0 or argument > 1 { return "" }
+    let index = genericAggregateTypedResultDemandIndexImpl(spelling, moduleName)
+    if index < 0 { return "" }
+    return g_genericAggregateDemands[index].arguments[argument].canonicalIdentity()
+}
+
 /// __default is a compiler intrinsic only for its actual standard-library
 /// declarations. A user declaration with that spelling keeps its source ABI.
 fun genericAggregateTrustedDefaultImpl(reference: TypeRef,
