@@ -1718,6 +1718,7 @@ class RealParser {
                 if dataStructPeek.getType() == SeenTokenType.KeywordStruct {
                     advance()   // consume 'data'
                     advance()   // consume 'struct'
+                    this.pendingDecorators.push(AnnotationNode.new("data"))
                     parseClassItemInto()
                     continue
                 }
@@ -2117,6 +2118,7 @@ class RealParser {
                 if dataStructPeek.getType() == SeenTokenType.KeywordStruct {
                     advance()
                     advance()
+                    this.pendingDecorators.push(AnnotationNode.new("data"))
                     parseClassDeclarationItemInto()
                     continue
                 }
@@ -4488,6 +4490,7 @@ class RealParser {
             checkPrimaryConstructorFieldsInto(classNode)
         }
         checkFieldDefaultOrderInto(classNode)
+        checkDataStructFieldsInto(classNode)
 
         // Push directly to this.currentProgram instead of returning
         this.currentProgram.items.push(ItemNode{
@@ -4825,6 +4828,24 @@ class RealParser {
     A header field declared again in the body is reported by the lexical
     semantic pass through the `seen_parse_error` class decorator.
     ///
+    fun checkDataStructFieldsInto(classNode: ClassNode) r: Void {
+        if not classNode.hasDecorator("data") { return }
+        var i = 0
+        while i < classNode.fields.length() {
+            let field = classNode.fields[i]
+            if field.isMutable {
+                let diagnostic = AnnotationNode.new("seen_parse_error")
+                diagnostic.addArgument("E_DATA_MUTABLE_FIELD")
+                diagnostic.addArgument("data struct fields are immutable; remove var from '" +
+                    field.name + "'")
+                diagnostic.addArgument(field.line.toString())
+                diagnostic.addArgument(field.column.toString())
+                classNode.decorators.push(diagnostic)
+            }
+            i = i + 1
+        }
+    }
+
     fun checkPrimaryConstructorFieldsInto(classNode: ClassNode) r: Void {
         var outer = 0
         while outer < classNode.fields.length() {

@@ -144,6 +144,7 @@ check_rejected() {
     fi
 }
 
+check_rejected data_mutable_field E_DATA_MUTABLE_FIELD
 check_rejected static_runtime_initializer E_STATIC_CONSTANT_INITIALIZER
 check_rejected static_mutable E_STATIC_MUTABLE
 check_rejected static_assignment E_STATIC_IMMUTABLE
