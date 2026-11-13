@@ -8553,6 +8553,44 @@ void seen_result_release_boxed_string_ok(void* value) {
     slot[0] = NULL;
 }
 
+/* Consume a complete successful String Result. Bootstrap generic Results
+ * store a pointer to a String box; concrete Results store the String inline.
+ * Relocate its one existing count before releasing either representation. */
+void seen_result_free_string_ok_owned(int64_t word) {
+    SeenResult* result = (SeenResult*)(intptr_t)word;
+    if (!result || !result->isOk || !result->okStorage ||
+        !result->errStorage || result->okStorage == result->errStorage ||
+        result->okStorage->len != 1 || result->errStorage->len != 0 ||
+        !result->okStorage->data) {
+        fputs("seen_result_free_string_ok_owned: invalid successful result\n", stderr);
+        abort();
+    }
+    SeenArray* storage = result->okStorage;
+    SeenString value;
+    if (storage->element_size == (int64_t)sizeof(SeenString)) {
+        memcpy(&value, storage->data, sizeof(value));
+        memset(storage->data, 0, sizeof(value));
+    } else if (storage->element_size == (int64_t)sizeof(void*)) {
+        void* box;
+        memcpy(&box, storage->data, sizeof(box));
+        if (!box) {
+            fputs("seen_result_free_string_ok_owned: missing String box\n", stderr);
+            abort();
+        }
+        memcpy(&value, box, sizeof(value));
+        memset(storage->data, 0, sizeof(box));
+        seen_inline_storage_free(box, sizeof(value), _Alignof(SeenString));
+    } else {
+        fputs("seen_result_free_string_ok_owned: invalid String layout\n", stderr);
+        abort();
+    }
+    storage->len = 0;
+    seen_string_release_owned(value);
+    seen_arr_free(result->okStorage);
+    seen_arr_free(result->errStorage);
+    seen_pool_free(result, sizeof(*result));
+}
+
 typedef struct {
     int64_t requestedBytes;
     int64_t limitBytes;
