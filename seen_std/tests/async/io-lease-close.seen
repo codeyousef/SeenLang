@@ -6,6 +6,19 @@ class CounterOwner(var counter: AsyncIoLeaseCounter) {
     fun close() r: Int32 { return this.counter.close() }
     fun release() r: Void { take(this.counter).free(); this.free() }
 }
+fun implicitLeaseScope(counter: AsyncIoLeaseCounter) r: Void {
+    let acquired = counter.acquire(11 as UInt64)
+    if acquired.isErr() { abort("implicit lease acquisition failed") }
+    let lease = acquired.intoOk()
+    if not lease.active { abort("implicit lease was not active") }
+}
+fun implicitCounterScope() r: Void {
+    let created = AsyncIoLeaseCounter.create(2)
+    if created.isErr() { abort("implicit counter construction failed") }
+    let counter = created.intoOk()
+    implicitLeaseScope(counter)
+    if counter.idleStatus() != (0 as Int32) { abort("automatic lease drop retained its count") }
+}
 fun round() r: Void { unsafe {
     let created = AsyncIoLeaseCounter.create(2)
     if created.isErr() { abort("lease counter construction failed") }
@@ -23,6 +36,7 @@ fun round() r: Void { unsafe {
     }
     if owner.close() != (0 as Int32) { abort("closed counter cannot close twice") }
     owner.release()
+    implicitCounterScope()
 } }
 fun main() r: Int { unsafe {
     round()

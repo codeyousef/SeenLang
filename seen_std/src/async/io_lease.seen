@@ -11,7 +11,8 @@ class AsyncIoLease {
     var counter: UInt64
     var active: Bool
 
-    fun release() r: Bool { unsafe {
+    // Ending a lease retires its native count even on automatic scope exit.
+    fun close() r: Bool { unsafe {
         if not this.active { return true }
         this.active = false
         var previous = 0 as Int64
@@ -19,8 +20,14 @@ class AsyncIoLease {
         if status != (0 as Int32) or previous <= (0 as Int64) {
             abort("I/O lease released after its owner")
         }
-        this.free(); return true
+        return true
     } }
+    fun drop() r: Void { this.close() }
+    fun release() r: Bool {
+        this.close()
+        this.free()
+        return true
+    }
 }
 
 @send
@@ -69,6 +76,11 @@ class AsyncIoLeaseCounter {
         if idle != (0 as Int32) { return idle }
         return seen_sync_atomic_destroy(&this.native)
     } }
+    fun drop() r: Void {
+        if this.close() != (0 as Int32) {
+            abort("I/O lease counter dropped with outstanding leases")
+        }
+    }
     fun release() r: Int32 {
         let status = this.close()
         if status == (0 as Int32) { this.free() }
