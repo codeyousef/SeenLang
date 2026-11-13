@@ -875,6 +875,10 @@ fun registerSemanticFunctionInto(registry: SemanticDeclarationRegistry,
     }
     registry.setCallableSignature(canonical, returnSpelling,
         parameterSpellings)
+    if kind == "Method" and ownerPrefix != "" and function.name == "drop" and
+        semanticValidDropFunction(function) {
+        registry.registerLifecycleDestructor(canonical)
+    }
     var classOwner = ""
     if ownerPrefix != "" { classOwner = semanticCanonicalDeclaration(moduleName, ownerPrefix) }
     semanticRegisterFunctionWhereBoundsInto(registry, diagnostics, function, canonical, classOwner, file)
@@ -4120,20 +4124,28 @@ fun semanticValidateSafeForeignDeclaration(result: LexicalSemanticResult,
 // malformed declaration before either lifecycle derivation or drop lowering can
 // treat its name as proof that an automatic destructor exists. A free function
 // named drop remains an ordinary function.
+fun semanticValidDropFunction(function: FunctionNode) r: Bool {
+    let returned = function.returnType.typeName
+    let receiver = functionReceiverConvention(function)
+    let receiverOnly = function.params.length() == 0 or
+        (function.params.length() == 1 and function.params[0].name == "this")
+    return not function.isStatic and not function.isAsync and not function.isExtern and
+        not function.hasDecorator("extern") and not function.hasDecorator("async") and
+        receiverOnly and not function.returnType.isNullable and
+        (returned == "" or returned == "Void" or returned == "Unit") and
+        (receiver == "" or receiver == "own" or receiver == "move") and
+        not function.hasDecorator("generic_parameter") and
+        not function.hasDecorator("where_constraint") and gpuFunctionStage(function) == 0
+}
+
 fun semanticValidateDropDeclaration(result: LexicalSemanticResult,
     function: FunctionNode, ownerType: String, file: String) r: Void {
 
     if ownerType == "" or function.name != "drop" { return }
-    let returned = function.returnType.typeName
-    let returnsVoid = (returned == "" or returned == "Void" or
-        returned == "Unit") and not function.returnType.isNullable
-    if function.isStatic or function.isAsync or function.isExtern or
-        function.params.length() != 0 or not returnsVoid or
-        function.hasDecorator("generic_parameter") or
-        function.hasDecorator("where_constraint") or gpuFunctionStage(function) != 0 {
+    if not semanticValidDropFunction(function) {
         result.addError("E_DROP_SIGNATURE", "destructor '" + ownerType +
             ".drop' must be a synchronous, non-generic instance method " +
-            "with no declared parameters, a body, and a Void return type",
+            "with an owning receiver, no declared parameters, a body, and a Void return type",
             file, function.line, function.column)
     }
 }

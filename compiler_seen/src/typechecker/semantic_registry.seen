@@ -347,6 +347,7 @@ class SemanticDeclarationRegistry {
     var parameterOwners: Array<String>
     var parameterIndices: Array<Int>
     var parameterOwnerships: Array<String>
+    var lifecycleDestructorOwners: Array<String>
     var lifecycleFieldOwners: Array<String>
     var lifecycleFieldModules: Array<String>
     var lifecycleFieldNames: Array<String>
@@ -390,6 +391,7 @@ class SemanticDeclarationRegistry {
             parameterOwners: Array<String>(),
             parameterIndices: Array<Int>(),
             parameterOwnerships: Array<String>(),
+            lifecycleDestructorOwners: Array<String>(),
             lifecycleFieldOwners: Array<String>(),
             lifecycleFieldModules: Array<String>(),
             lifecycleFieldNames: Array<String>(),
@@ -541,6 +543,30 @@ class SemanticDeclarationRegistry {
             index >= this.parameterTypeLists.length() { return }
         this.returnTypeNames[index] = returnTypeName
         this.parameterTypeLists[index] = parameterTypeList
+    }
+
+    // Registered only from a validated actual instance-method AST. Source
+    // decorators cannot manufacture this proof, and a free function named
+    // drop (including an extension spelling) never becomes a destructor.
+    fun registerLifecycleDestructor(canonical: String) r: Void {
+        let index = this.findCanonical(canonical)
+        if index < 0 or this.kinds[index] != "Method" or
+            not canonical.endsWith(".drop") { return }
+        let parameters = this.callableParameterTypeList(index)
+        if parameters != "" and (this.callableReceiverOffset(index) != 1 or
+            parameters.contains(";")) { return }
+        let returned = this.callableReturnTypeName(index)
+        if returned != "" and returned != "Void" and returned != "Unit" { return }
+        if this.isLifecycleDestructor(canonical) { return }
+        this.lifecycleDestructorOwners.push(canonical)
+    }
+    fun isLifecycleDestructor(canonical: String) r: Bool {
+        var i = 0
+        while i < this.lifecycleDestructorOwners.length() {
+            if this.lifecycleDestructorOwners[i] == canonical { return true }
+            i = i + 1
+        }
+        return false
     }
 
     // Declared return type spelling of a callable declaration, or "".

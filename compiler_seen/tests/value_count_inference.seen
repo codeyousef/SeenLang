@@ -8,7 +8,8 @@ fun requireCountInference(condition: Bool, message: String) r: Void {
     if not condition { abort(message) }
 }
 fun main() r: Int {
-    let source = "class Label {\nlet text: String\nfun dispose() r: Void { this.free() }\n}\ndata struct Packet(text: String, tag: Int)\ndata struct Bits(number: Int)\nfun release(value: Label) r: Void { value.free() }\nfun releasePacket(value: Packet) r: Void { value.free() }\nfun read(value: Label) r: Int { return value.text.length() }\nfun bits(value: Bits) r: Int { return value.number }\n"
+    var source = "class Label {\nlet text: String\nfun dispose() r: Void { this.free() }\n}\ndata struct Packet(text: String, tag: Int)\ndata struct Bits(number: Int)\nfun release(value: Label) r: Void { value.free() }\nfun releasePacket(value: Packet) r: Void { value.free() }\nfun read(value: Label) r: Int { return value.text.length() }\nfun bits(value: Bits) r: Int { return value.number }\n"
+    source = source + "class Resource { var number: Int; fun drop() r: Void { let read = this.number } }\nfun disposeResource(value: Resource) r: Void { value.drop() }\nfun drop(value: Resource) r: Int { return value.number }\n"
     let frontend = run_frontend(source, "value-counts.seen", "en")
     requireCountInference(frontend.success, "count inference source must parse")
     let registry = SemanticDeclarationRegistry.new()
@@ -30,6 +31,12 @@ fun main() r: Int {
     requireCountInference(inferredConvention("m::read", 0) == "borrow" and
         inferredConvention("m::bits", 0) != "own",
         "read-only Value and trivial Copy uses must not become owning")
+    requireCountInference(registry.isLifecycleDestructor("m::Resource.drop") and
+        not registry.isLifecycleDestructor("m::drop") and
+        inferredConvention("m::Resource.drop", -1) == "own" and
+        inferredConvention("m::disposeResource", 0) == "own" and
+        inferredConvention("m::drop", 0) != "own",
+        "only a validated actual destructor owns its receiver and propagates that demand")
     let edges = Array<String>()
     edges.push("S\tm::copyPass\t0\t0\t\t2\n" +
         "S\tm::ownSink\t0\t2\tfree\t2\n" +

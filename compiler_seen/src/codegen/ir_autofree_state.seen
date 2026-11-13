@@ -1,4 +1,5 @@
 import typechecker.ownership_rules.{initializerArmCount, initializerArmAt, initializerArmDiverges}
+import codegen.ir_drop_glue.{dropClaimOwnedHandleTemp}
 import codegen.ir_drop_glue.{emitDropRegionalInlineTree, dropInlineUserCleanupType}
 import typechecker.ownership_rules.{ownershipNullableHeaderType, ownershipNativeNullableLookup, ownershipIsNullableConstructor, ownershipTypeIsCopy, functionResultHasBorrowedNullablePayload}
 // ir_autofree_state.seen - local automatic cleanup emission.
@@ -1248,6 +1249,12 @@ fun dropRegisterOwnParamsState(output: StringBuilder,
     dropSetCurrentResultBorrowed(not fn.isAsync and
         hasConventionMarkImpl("rb!" + implFuncName))
     if not dropGlueActive() { return }
+    // A canonical destructor body is entered by complete drop glue. Its
+    // caller owns the header and ordinary field teardown; inline user bodies
+    // already installed their separate field-only receiver owner above.
+    let thisIndex = findActiveVariableIndexWithGlobalStateImpl(varNames, "this")
+    if fn.name == "drop" and thisIndex >= 0 and thisIndex < varTypes.length() and
+        dropHasCanonicalUserDestructorState(varTypes[thisIndex]) { return }
     dropRegisterOwnedReceiverState(output, implFuncName, varNames, varRegs, varTypes)
     if fn.params.length() == 0 { return }
     var receiverOffset = 0
@@ -1332,7 +1339,7 @@ fun dropRegisterInlineDestructorReceiverState(output: StringBuilder,
     fn: FunctionNode, typeName: String, varNames: Array<String>,
     varRegs: Array<String>, varTypes: Array<String>) r: Void {
     if not dropGlueActive() or fn.isStatic or fn.name != "drop" or
-        fn.params.length() != 0 or not isInlineDataStructState(typeName) or
+        not dropHasCanonicalUserDestructorState(typeName) or not isInlineDataStructState(typeName) or
         not dropOwnedInlineType(typeName) { return }
     let index = findActiveVariableIndexWithGlobalStateImpl(varNames, "this")
     if index < 0 or index >= varRegs.length() or index >= varTypes.length() {
@@ -1899,15 +1906,25 @@ fun dropRejectNotOwner(receiverText: String, reason: String) r: Void {
 // Returns 0 when today's lowering applies, 1 when the drop was emitted,
 // 2 when the class declares its own free(): the caller lowers the call and
 // then calls dropAfterUserFreeState.
+fun dropHasCanonicalUserDestructorState(typeName: String) r: Bool {
+    let canonical = moduleReceiverMethodIdentityImpl(typeName, "drop")
+    if canonical == "" { return false }
+    return genericAggregateRegistryImpl().isLifecycleDestructor(canonical)
+}
+
 fun dropTryManualFreeState(ctx: CodegenLoweringContext,
     output: StringBuilder, expr: ParserExpressionNode,
     varNames: Array<String>) r: Int {
 
     if not dropGlueActive() { return 0 }
-    if expr.callee != "free" or expr.arguments.length() != 0 { return 0 }
+    if (expr.callee != "free" and expr.callee != "drop") or
+        expr.arguments.length() != 0 { return 0 }
     let receiverExpr = dropMethodReceiverExpr(expr)
     if receiverExpr.kind == "None" { return 0 }
     let receiverType = inferLoweredExpressionType(ctx, receiverExpr)
+    let canonicalDrop = expr.callee == "drop" and
+        dropHasCanonicalUserDestructorState(receiverType)
+    if expr.callee == "drop" and not canonicalDrop { return 0 }
     if dropKindOfTypeState(receiverType) == 0 { return 0 }
     let receiverName = dropExprVariableName(receiverExpr)
     if receiverName != "" {
@@ -1916,7 +1933,7 @@ fun dropTryManualFreeState(ctx: CodegenLoweringContext,
         if idx < 0 { return 0 }
         let entry = dropFindOwner(receiverName, idx)
         if entry >= 0 {
-            if dropTypeHasUserFree(dropOwnerType(entry)) { return 2 }
+            if not canonicalDrop and dropTypeHasUserFree(dropOwnerType(entry)) { return 2 }
             dropEnsureGlueState(dropOwnerType(entry))
             emitDropSlotWithRegBox(output, getFeatureRegBoxImpl(),
                 dropOwnerType(entry), dropOwnerReg(entry))
@@ -1939,6 +1956,29 @@ fun dropTryManualFreeState(ctx: CodegenLoweringContext,
                 fieldValueReg)
         }
         dropDetachOwnerFieldState(ctx, output, receiverExpr, varNames)
+        return 1
+    }
+    if canonicalDrop and receiverExpr.kind != "MemberAccess" and
+        receiverExpr.kind != "IndexAccess" {
+        let value = lowerExpression(ctx, receiverExpr)
+        if not value.startsWith("%") { return 0 }
+        dropEnsureGlueState(receiverType)
+        if dropOwnsInlineDataState(receiverType) {
+            var aggregate = value
+            if receiverExpr.kind == "StructLiteral" {
+                let llvmType = mapTypeState(receiverType)
+                aggregate = getNextRegFn(getFeatureRegBoxImpl())
+                output.append("  " + aggregate + " = load " + llvmType + ", ptr " + value + "\n")
+                dropValueAliasGroupTemp(value, aggregate, receiverType)
+                releaseTypedLiteralStorageImpl(output, getFeatureRegBoxImpl(), value,
+                    getDataTypeSizeState(receiverType), llvmType)
+            }
+            dropClaimInlineOwnerTempState(output, receiverType, aggregate)
+            emitDropValue(output, getFeatureRegBoxImpl(), receiverType, aggregate)
+        } else {
+            let claimed = dropClaimOwnedHandleTemp(output, value, receiverType)
+            emitDropValue(output, getFeatureRegBoxImpl(), receiverType, value)
+        }
         return 1
     }
     if getFeatureInsideUnsafeImpl() > 0 or dropInsideUnsafe() { return 0 }

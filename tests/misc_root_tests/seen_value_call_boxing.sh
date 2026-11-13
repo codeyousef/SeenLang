@@ -41,7 +41,15 @@ for collection in map vec; do
 done
 compile_case fast nominal "$ROOT/tests/fixtures/value-count-inference/nominal_native_name.seen"
 grep -Fxq 'PASS: nominal same-name collection keeps typed source ABI' "$TMP_DIR/nominal-fast.log"
+invalid="$ROOT/tests/fixtures/destructor-signatures/reuse-invalid.seen"
+if run_compiler check "$invalid" >"$TMP_DIR/destructor-reuse.log" 2>&1; then
+    echo "FAIL: destructor receiver remained usable after consumption" >&2
+    exit 1
+fi
+grep -Fq 'error[E_OWNERSHIP_USE_AFTER_MOVE]' "$TMP_DIR/destructor-reuse.log"
 for profile in fast release undefined address; do
+    compile_case "$profile" destructor-class "$ROOT/tests/fixtures/destructor-signatures/class-drop.seen"
+    grep -Fxq 'PASS: canonical class destructors consume and release complete owners once' "$TMP_DIR/destructor-class-$profile.log"
     compile_case "$profile" future-owner "$ROOT/tests/fixtures/safety-region/happy/async_future_heap_frame.seen"
     grep -Fxq 'PASS: Future frames escape lexical regions and drop exactly once' "$TMP_DIR/future-owner-$profile.log"
     compile_case "$profile" nullable "$ROOT/tests/fixtures/implicit-nullable-call-owners/main.seen"
