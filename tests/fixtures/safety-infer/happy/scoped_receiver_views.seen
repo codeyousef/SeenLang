@@ -1,0 +1,38 @@
+// EXPECT-OUTPUT: 42 scoped-receiver-views
+// Name, implicit, indexed and Link receivers share no temporary AST owners.
+class ReceiverIndex {
+    var calls: Int
+    fun next() r: Int {
+        this.calls = this.calls + 1
+        return 0
+    }
+}
+class ReceiverRow {
+    var values: Array<Int>
+    var stamps: Array<Int>
+    fun record(value: Int) r: Void {
+        this.values.push(value)
+        this.stamps.push(value + 1)
+    }
+    fun seed() r: Void { record(2) }
+    fun valuesView() r: Array<Int> { return this.values }
+}
+fun main() r: Int {
+    let row = ReceiverRow{values: Array<Int>(), stamps: Array<Int>()}
+    row.record(1)
+    row.seed()
+    let rows = Array<ReceiverRow>()
+    rows.push(row)
+    let index = ReceiverIndex{calls: 0}
+    rows[index.next()].record(4)
+    let view = rows[0].valuesView()
+    view.push(9)
+    if view.length() != 4 { return 1 }
+    if rows[0].stamps.length() != 3 or index.calls != 1 { return 2 }
+    let linked = ReceiverRow{values: Array<Int>(), stamps: Array<Int>()}
+    let handle = link(linked)
+    handle.record(7)
+    if linked.values.length() != 1 or linked.stamps.length() != 1 { return 3 }
+    println("42 scoped-receiver-views")
+    return 0
+}

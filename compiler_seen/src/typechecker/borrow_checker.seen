@@ -2317,10 +2317,16 @@ fun bcApplyOptionMethodRule(bc: BorrowCheck, expression: ParserExpressionNode,
     if not bcCallHasReceiver(bc, expression) { return }
     // A user class that defines its own method of that name keeps it.
     if callee.known == 1 and callee.canonical != "" { return }
-    var receiverExpression = bcNameExpression(expression.literalValue)
     if expression.literalValue == "" and expression.operands.length() > 0 {
-        receiverExpression = expression.operands[0]
+        bcApplyOptionReceiverRule(bc, expression.operands[0], callee)
+    } else {
+        let receiver = bcNameExpression(expression.literalValue)
+        bcApplyOptionReceiverRule(bc, receiver, callee)
     }
+}
+
+fun bcApplyOptionReceiverRule(bc: BorrowCheck,
+    receiverExpression: ParserExpressionNode, callee: BorrowCallee) r: Void {
     let payloadType = bcTypeOf(bc, receiverExpression)
     let payloadIsCopy = bcTypeCopy(bc, payloadType) == 1
     let place = bcPlace(bc, receiverExpression)
@@ -3009,16 +3015,23 @@ fun bcCollectNames(expression: ParserExpressionNode, names: Array<String>)
 // Expression evaluation
 // ---------------------------------------------------------------------------
 
-// `base.field` as an expression, for checking a place the source does not
-// spell out (the fields of a footprint).
-fun bcFieldExpression(base: ParserExpressionNode, field: String)
-    r: ParserExpressionNode {
-
-    let expression = ParserExpressionNode.new()
-    expression.kind = "MemberAccess"
-    expression.operands.push(base)
-    expression.variableName = field
-    return expression
+// Read/check a projected field without creating an AST owner for its base.
+// Links intentionally have no tracked field place; evaluate their base with
+// the same runtime-checked boundary as the ordinary MemberAccess path.
+fun bcEvalFieldPlace(bc: BorrowCheck, base: ParserExpressionNode,
+    field: String, mode: Int, action: String, useText: String,
+    deferred: Bool, skipCall: Int) r: Void {
+    let basePlace = bcPlace(bc, base)
+    if basePlace == "" or bcTypeBase(bcTypeOf(bc, base)) == "Link" {
+        if mode == 2 {
+            bcCheckTemporaryWritableText(bc, base, action, useText,
+                bcText(bc, base, 0) + "." + field)
+        }
+        bcEval(bc, base, 0)
+        return
+    }
+    bcEvalPlaceParts(bc, base, deferred)
+    bcAccess(bc, basePlace + "." + field, mode, action, useText, skipCall)
 }
 
 fun bcNameExpression(name: String) r: ParserExpressionNode {
@@ -3149,18 +3162,45 @@ fun bcBorrowCallHasTemporarySource(bc: BorrowCheck,
 
 // Rule A3 for a write that goes through a temporary: the result of a call
 // that returns `borrow T` is a shared borrow.
-// The call at the bottom of a temporary chain (`m.get(k)` in
-// `m.get(k)?.visits`), or a node of kind "None".
-fun bcInnerCall(expression: ParserExpressionNode) r: ParserExpressionNode {
+// Inspect source operands in place. Never return an AST node that could be
+// either a borrowed source call or a newly owned fallback expression.
+// Stored bindings allow receiver accessors here, while TLS getter reborrows
+// remain contextual at direct calls.
+fun bcReceiverModePolymorphicInnerCall(bc: BorrowCheck,
+    expression: ParserExpressionNode, depth: Int) r: Bool {
+    if depth > 256 {
+        bcReport(bc, "E_BORROW_ANALYSIS_LIMIT", "receiver projection nesting exceeds analysis limit",
+            bc.currentLine, bc.currentColumn)
+        return false
+    }
     if expression.kind == "Call" or expression.kind == "MethodCall" {
-        return expression
+        return bcModePolymorphicCall(bc, expression) and
+            not bcGlobalModePolymorphicCall(bc, expression)
     }
-    if bcExpressionIsPlaceKind(expression) and
-        expression.operands.length() > 0 and
+    if bcExpressionIsPlaceKind(expression) and expression.operands.length() > 0 and
         (expression.kind != "MemberAccess" or expression.literalValue == "") {
-        return bcInnerCall(expression.operands[0])
+        return bcReceiverModePolymorphicInnerCall(bc, expression.operands[0], depth + 1)
     }
-    return ParserExpressionNode.new()
+    return false
+}
+
+fun bcTakeInnerReceiverExclusively(bc: BorrowCheck,
+    expression: ParserExpressionNode, useText: String, depth: Int) r: Bool {
+    if depth > 256 {
+        bcReport(bc, "E_BORROW_ANALYSIS_LIMIT", "receiver projection nesting exceeds analysis limit",
+            bc.currentLine, bc.currentColumn)
+        return false
+    }
+    if expression.kind == "Call" or expression.kind == "MethodCall" {
+        if not bcModePolymorphicCall(bc, expression) { return false }
+        bcTakeReceiverExclusively(bc, expression, useText)
+        return true
+    }
+    if bcExpressionIsPlaceKind(expression) and expression.operands.length() > 0 and
+        (expression.kind != "MemberAccess" or expression.literalValue == "") {
+        return bcTakeInnerReceiverExclusively(bc, expression.operands[0], useText, depth + 1)
+    }
+    return false
 }
 
 // A fresh inferred getter may lend canonical TLS storage exclusively in
@@ -3232,16 +3272,21 @@ fun bcTakeReceiverExclusively(bc: BorrowCheck, call: ParserExpressionNode,
         }
         return
     }
-    var receiver = bcNameExpression("this")
-    if call.kind == "MethodCall" {
-        receiver = bcNameExpression(call.literalValue)
-        if call.literalValue == "" and call.operands.length() > 0 {
-            receiver = call.operands[0]
-        }
+    if call.kind == "MethodCall" and call.literalValue == "" and call.operands.length() > 0 {
+        bcTakeReceiverPlaceExclusively(bc, call.operands[0], call.callee, useText)
+    } else {
+        var name = "this"
+        if call.kind == "MethodCall" { name = call.literalValue }
+        let receiver = bcNameExpression(name)
+        bcTakeReceiverPlaceExclusively(bc, receiver, call.callee, useText)
     }
+}
+
+fun bcTakeReceiverPlaceExclusively(bc: BorrowCheck,
+    receiver: ParserExpressionNode, callee: String, useText: String) r: Void {
     if bcPlace(bc, receiver) != "" {
         bcEvalPlace(bc, receiver, 2, "change through the result of " +
-            bcQuote(call.callee) + ", which needs exclusive access to",
+            bcQuote(callee) + ", which needs exclusive access to",
             useText, false, 0)
     }
 }
@@ -3250,22 +3295,25 @@ fun bcCheckTemporaryWritable(bc: BorrowCheck,
     expression: ParserExpressionNode, action: String, useText: String)
     r: Void {
 
+    bcCheckTemporaryWritableText(bc, expression, action, useText,
+        bcText(bc, expression, 0))
+}
+
+fun bcCheckTemporaryWritableText(bc: BorrowCheck,
+    expression: ParserExpressionNode, action: String, useText: String,
+    display: String) r: Void {
     if bcTemporaryBorrowResult(bc, expression) != "borrow" { return }
-    let innerCall = bcInnerCall(expression)
-    if bcModePolymorphicCall(bc, innerCall) {
-        bcTakeReceiverExclusively(bc, innerCall, useText)
-        return
-    }
+    if bcTakeInnerReceiverExclusively(bc, expression, useText, 0) { return }
     var verb = action
     if verb == "" { verb = "modify" }
     var headline = "cannot " + verb + " " +
-        bcQuote(bcText(bc, expression, 0)) + " through a shared borrow"
+        bcQuote(display) + " through a shared borrow"
     if action.startsWith("borrow as") {
-        headline = "cannot borrow " + bcQuote(bcText(bc, expression, 0)) +
+        headline = "cannot borrow " + bcQuote(display) +
             " as exclusive (`ref`) through a shared borrow"
     }
     let message = headline +
-        bcNote(bcQuote(bcText(bc, expression, 0)) + " is reached through " +
+        bcNote(bcQuote(display) + " is reached through " +
             "the result of a call that returns `borrow` (shared, " +
             "read-only)") +
         bcNote("write, " + bcPosition(bc.currentLine, bc.currentColumn) +
@@ -4897,6 +4945,61 @@ fun bcCheckGlobalsAcrossCall(bc: BorrowCheck, expression: ParserExpressionNode,
     }
 }
 
+// Receiver analysis receives either a borrowed source operand or a scoped
+// freshly constructed name. Neither is stored as a second AST owner.
+fun bcEvalKnownReceiver(bc: BorrowCheck, receiverExpression: ParserExpressionNode,
+    receiverPlace: String, footprint: String, calleeName: String,
+    mode: Int, action: String, text: String, serial: Int,
+    receiverExclusive: Bool) r: Void {
+    let footprintText = bcText(bc, receiverExpression, 0)
+    if footprint != "" {
+        let written = footprintFields(footprint, true)
+        let readFields = footprintFields(footprint, false)
+        var f = 0
+        while f < written.length() {
+            bcEvalFieldPlace(bc, receiverExpression, written[f],
+                mode, "call " + bcQuote(calleeName) +
+                ", which changes",
+                text, true, serial)
+            bcPushHold(bc, receiverPlace + "." + written[f], mode == 2,
+                "receiver " + footprintText + "." + written[f])
+            f = f + 1
+        }
+        f = 0
+        while f < readFields.length() {
+            var alsoWritten = false
+            var g = 0
+            while g < written.length() {
+                if written[g] == readFields[f] { alsoWritten = true }
+                g = g + 1
+            }
+            if not alsoWritten {
+                bcEvalFieldPlace(bc, receiverExpression,
+                    readFields[f], 1, "call " +
+                    bcQuote(calleeName) + ", which reads", text,
+                    true, serial)
+                bcPushHold(bc, receiverPlace + "." + readFields[f], false,
+                    "receiver " + footprintText + "." + readFields[f])
+            }
+            f = f + 1
+        }
+    } else if receiverPlace != "" {
+        if mode == 1 and bcTypeCopy(bc,
+            bcTypeOf(bc, receiverExpression)) == 1 {
+
+            bcEvalPlace(bc, receiverExpression, 0, action, text, false,
+                0)
+        } else {
+            bcEvalPlace(bc, receiverExpression, mode, action, text, true,
+                serial)
+            if not bcPlaceExempt(bc, receiverPlace) {
+                bcPushHold(bc, receiverPlace, receiverExclusive,
+                    "receiver " + bcText(bc, receiverExpression, 0))
+            }
+        }
+    }
+}
+
 fun bcEvalCall(bc: BorrowCheck, expression: ParserExpressionNode) r: Void {
     let callee = bcResolveCall(bc, expression)
     if expression.operator.startsWith("__ui_args:") {
@@ -4996,67 +5099,18 @@ fun bcEvalCall(bc: BorrowCheck, expression: ParserExpressionNode) r: Void {
             footprint = footprintOfMethod(callee.canonical)
             if footprint == "*" { footprint = "" }
         }
-        var footprintBase = bcNameExpression("this")
-        if expression.kind == "MethodCall" {
-            footprintBase = bcNameExpression(expression.literalValue)
-            if expression.literalValue == "" and
+        if receiverPlace != "" {
+            if expression.kind == "MethodCall" and expression.literalValue == "" and
                 expression.operands.length() > 0 {
-                footprintBase = expression.operands[0]
-            }
-        }
-        let footprintText = bcText(bc, footprintBase, 0)
-        if footprint != "" {
-            let written = footprintFields(footprint, true)
-            let readFields = footprintFields(footprint, false)
-            var f = 0
-            while f < written.length() {
-                bcEvalPlace(bc, bcFieldExpression(footprintBase, written[f]),
-                    mode, "call " + bcQuote(expression.callee) +
-                    ", which changes",
-                    text, true, serial)
-                bcPushHold(bc, receiverPlace + "." + written[f], mode == 2,
-                    "receiver " + footprintText + "." + written[f])
-                f = f + 1
-            }
-            f = 0
-            while f < readFields.length() {
-                var alsoWritten = false
-                var g = 0
-                while g < written.length() {
-                    if written[g] == readFields[f] { alsoWritten = true }
-                    g = g + 1
-                }
-                if not alsoWritten {
-                    bcEvalPlace(bc, bcFieldExpression(footprintBase,
-                        readFields[f]), 1, "call " +
-                        bcQuote(expression.callee) + ", which reads", text,
-                        true, serial)
-                    bcPushHold(bc, receiverPlace + "." + readFields[f], false,
-                        "receiver " + footprintText + "." + readFields[f])
-                }
-                f = f + 1
-            }
-        } else if receiverPlace != "" {
-            var receiverExpression = bcNameExpression("this")
-            if expression.kind == "MethodCall" {
-                receiverExpression = bcNameExpression(
-                    expression.literalValue)
-                if expression.literalValue == "" {
-                    receiverExpression = expression.operands[0]
-                }
-            }
-            if mode == 1 and bcTypeCopy(bc,
-                bcTypeOf(bc, receiverExpression)) == 1 {
-
-                bcEvalPlace(bc, receiverExpression, 0, action, text, false,
-                    0)
+                bcEvalKnownReceiver(bc, expression.operands[0], receiverPlace,
+                    footprint, expression.callee, mode, action, text, serial,
+                    receiverExclusive)
             } else {
-                bcEvalPlace(bc, receiverExpression, mode, action, text, true,
-                    serial)
-                if not bcPlaceExempt(bc, receiverPlace) {
-                    bcPushHold(bc, receiverPlace, receiverExclusive,
-                        "receiver " + bcText(bc, receiverExpression, 0))
-                }
+                var name = "this"
+                if expression.kind == "MethodCall" { name = expression.literalValue }
+                let receiver = bcNameExpression(name)
+                bcEvalKnownReceiver(bc, receiver, receiverPlace, footprint,
+                    expression.callee, mode, action, text, serial, receiverExclusive)
             }
         } else if expression.kind == "MethodCall" and
             expression.operands.length() > 0 {
@@ -5952,8 +6006,7 @@ fun bcBindInner(bc: BorrowCheck, statement: StatementNode,
         }
     }
     if not isRef and shapeKind == 2 and name != "" and name != "_" and
-        bcModePolymorphicCall(bc, bcInnerCall(initializer)) and
-        not bcGlobalModePolymorphicCall(bc, bcInnerCall(initializer)) {
+        bcReceiverModePolymorphicInnerCall(bc, initializer, 0) {
         // E5 receiver accessors may infer an exclusive binding. TLS getter
         // reborrows are contextual at direct uses; a stored let stays shared.
         var resultWrites = false
