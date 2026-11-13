@@ -46,8 +46,10 @@ var g_genericCallNames: Array<String> = Array<String>()
 var g_genericCallDeclarations: Array<GenericCallSignature> = Array<GenericCallSignature>()
 var g_genericCallMetadataBytes = 0
 fun resetGenericCallTypesImpl() r: Void {
-    var i = 0
-    while i < g_genericCallDeclarations.length() { g_genericCallDeclarations[i].release(); i = i + 1 }
+    while g_genericCallDeclarations.length() > 0 {
+        let declaration = g_genericCallDeclarations.pop()
+        declaration.release()
+    }
     g_genericCallNames.free(); g_genericCallDeclarations.free()
     g_genericCallNames = Array<String>(); g_genericCallDeclarations = Array<GenericCallSignature>()
     g_genericCallMetadataBytes = 0
@@ -82,10 +84,18 @@ fun registerGenericCallTypeImpl(borrow function: FunctionNode,
         signature.release(); abort("Error: [E_GENERIC_LIMIT] generic signature metadata ceiling exceeded")
     }
     g_genericCallMetadataBytes = g_genericCallMetadataBytes - oldBytes + signature.ownedBytes
+    // The name is a Copy value acquired before signature enters its owning
+    // array. Removing the previous entry transfers its ownership to release.
+    let signatureName = signature.name
     if index >= 0 {
-        g_genericCallDeclarations[index].release()
-        g_genericCallDeclarations[index] = signature; g_genericCallNames[index] = signature.name
-    } else { g_genericCallNames.push(signature.name); g_genericCallDeclarations.push(signature) }
+        let previous = g_genericCallDeclarations.remove(index)
+        g_genericCallDeclarations.insert(index, signature)
+        g_genericCallNames[index] = signatureName
+        previous.release()
+    } else {
+        g_genericCallNames.push(signatureName)
+        g_genericCallDeclarations.push(signature)
+    }
 }
 fun genericCallDeclarationImpl(index: Int) r: GenericCallSignature { return g_genericCallDeclarations[index] }
 // The frozen bootstrap compiler does not retain an empty String default in
