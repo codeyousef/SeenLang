@@ -1,6 +1,9 @@
+import bootstrap.frontend.{run_frontend}
+import typechecker.semantic_registry.{SemanticDeclarationRegistry}
+import typechecker.lexical_semantic.{collectLexicalSemanticModule}
 import typechecker.ownership_rules.{conventionTableClear, conventionTableSet,
     conventionTableText, conventionTableLoad, functionResultHasBorrowedNullablePayload,
-    ownershipNullableHeaderType, ownershipIsNullableConstructor, ownershipNativeNullableLookup}
+    ownershipNullableHeaderType, ownershipIsNullableConstructor, ownershipNativeNullableLookup, ownershipNativeNullableLookupIn}
 
 fun main() r: Int {
     conventionTableClear()
@@ -24,6 +27,14 @@ fun main() r: Int {
         ownershipNativeNullableLookup("m::Map<Int,m::Owner>", "get") or
         ownershipNativeNullableLookup("Map<Int,m::Owner>", "remove") or
         ownershipNativeNullableLookup("Array<m::Owner>", "get") { return 8 }
+    let parsed = run_frontend("class Map<K,V> { var payload: V; fun get(key: K) r: V { return this.payload } }", "nominal-map.seen")
+    if not parsed.success { return 9 }
+    let registry = SemanticDeclarationRegistry.new()
+    let declarations = collectLexicalSemanticModule(parsed.program, "m", "nominal-map.seen", registry)
+    if declarations.diagnostics.length() != 0 { return 10 }
+    if ownershipNativeNullableLookupIn(registry, "m", "Map<Int,Int>", "get") or
+        ownershipNativeNullableLookupIn(registry, "m", "m::Map<Int,Int>", "get") { return 11 }
+    if not ownershipNativeNullableLookupIn(registry, "other", "HashMap<Int,Int>", "get") { return 12 }
     println("PASS: nullable header ownership metadata preserves payload convention and provenance")
     return 0
 }

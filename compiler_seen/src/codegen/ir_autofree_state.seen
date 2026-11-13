@@ -1,4 +1,4 @@
-import typechecker.ownership_rules.{ownershipNullableHeaderType, ownershipNativeNullableLookup, ownershipIsNullableConstructor, ownershipTypeIsCopy}
+import typechecker.ownership_rules.{ownershipNullableHeaderType, ownershipNativeNullableLookup, ownershipIsNullableConstructor, ownershipTypeIsCopy, functionResultHasBorrowedNullablePayload}
 // ir_autofree_state.seen - local automatic cleanup emission.
 //
 // Besides the @c_resource cleanup this module holds the state-aware half of
@@ -24,8 +24,8 @@ import codegen.ir_string_interp_gen.{emitSeenStringConcatImpl, convertInterpolat
 import codegen.ir_path_expr.{buildChainedPathExprImpl}
 import codegen.ir_enum_lookup.{isEnumVariantImpl}
 import codegen.ir_variable_gen.{getExprVariableNameImpl}
-import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl, moduleOwnedGeneratedFunctionSymbolImpl, g_moduleFunctionOwner}
-import codegen.ir_generic_aggregate.{genericAggregateClassCountImpl, genericAggregateClassParameterTableImpl, genericAggregateTypedResultNameImpl, genericAggregateRegistryImpl}
+import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl, moduleOwnedGeneratedFunctionSymbolImpl, g_moduleFunctionOwner, moduleReceiverMethodIdentityImpl}
+import codegen.ir_generic_aggregate.{genericAggregateClassCountImpl, genericAggregateClassParameterTableImpl, genericAggregateTypedResultNameImpl, genericAggregateRegistryImpl, genericAggregateNativeCollectionBaseImpl}
 import typechecker.ownership_rules.{builtinMethodYieldsOwner, builtinMethodStoresArguments}
 import codegen.ir_codegen_type_state.{isDataTypeState, isInlineDataStructState, isImmutableValueClassState, isImmutableValueTypeState, mapTypeState, getDataTypeSizeState}
 import codegen.ir_codegen_module_state.{isModuleConstMutableWithModuleStateImpl}
@@ -911,16 +911,19 @@ fun dropOwnsNullableViewHeaderState(ctx: CodegenLoweringContext,
     if owner >= 0 { return dropOwnerType(owner) == ownershipNullableHeaderType() }
     if expr.kind == "MethodCall" {
         let receiver = dropMethodReceiverExpr(expr)
-        if ownershipNativeNullableLookup(inferLoweredExpressionType(ctx, receiver), expr.callee) {
-            return true
-        }
+        let receiverType = inferLoweredExpressionType(ctx, receiver)
+        let nativeBase = genericAggregateNativeCollectionBaseImpl(receiverType, g_moduleFunctionOwner)
+        if nativeBase != "" and ownershipNativeNullableLookup(nativeBase, expr.callee) { return true }
+        return functionResultHasBorrowedNullablePayload(
+            moduleReceiverMethodIdentityImpl(receiverType, expr.callee))
     }
     if expr.kind != "Call" and expr.kind != "MethodCall" { return false }
     let base = dropCallBaseName(expr.callee)
     if hasConventionMarkImpl("rh!" + base) { return true }
     let resolved = resolveModuleFreeFunctionSymbolImpl(base)
     if resolved != "" and hasConventionMarkImpl("rh!" + resolved) { return true }
-    if expr.kind != "Call" or expr.arguments.length() != 1 { return false }
+    if expr.kind != "Call" or expr.arguments.length() != 1 or
+        findActiveVariableIndexWithGlobalStateImpl(varNames, base) >= 0 { return false }
     let registry = genericAggregateRegistryImpl()
     let declaration = registry.lookupIndex(g_moduleFunctionOwner, base)
     if declaration < 0 or not ownershipIsNullableConstructor(registry.canonicalNames[declaration]) {

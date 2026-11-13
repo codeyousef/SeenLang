@@ -1094,12 +1094,28 @@ fun ownershipIsNullableConstructor(canonical: String) r: Bool {
 fun ownershipNativeNullableLookup(receiverIdentity: String, method: String) r: Bool {
     if method != "get" { return false }
     let open = receiverIdentity.indexOf("<")
-    if open < 0 { return false }
-    let base = receiverIdentity.substring(0, open)
+    var base = receiverIdentity
+    if open >= 0 { base = receiverIdentity.substring(0, open) }
     return base == "Map" or base == "HashMap" or base == "BTreeMap" or
         base == "seen_std.src.collections.map::Map" or
         base == "seen_std.src.collections.hash_map::HashMap" or
         base == "seen_std.src.collections.btree_map::BTreeMap"
+}
+
+// Raw source spellings are valid native identities only when unshadowed.
+// Resolve in the actual caller module before accepting a short name.
+fun ownershipNativeNullableLookupIn(registry: SemanticDeclarationRegistry,
+    moduleName: String, receiverIdentity: String, method: String) r: Bool {
+    var base = receiverIdentity
+    let open = base.indexOf("<")
+    if open >= 0 { base = base.substring(0, open) }
+    var index = registry.findCanonical(base)
+    if index < 0 { index = registry.lookupIndex(moduleName, base) }
+    if index == -2 { return false }
+    if index >= 0 {
+        return ownershipNativeNullableLookup(registry.canonicalNames[index], method)
+    }
+    return ownershipNativeNullableLookup(base, method)
 }
 
 // Slot -8 proves every possible returned borrow source is a global place.
