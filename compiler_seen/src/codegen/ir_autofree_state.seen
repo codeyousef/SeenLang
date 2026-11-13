@@ -1850,53 +1850,76 @@ fun dropCurrentFunctionReturnsBorrowState() r: Bool {
 // A by-value Copy parameter can repoint its local slot without modifying
 // the caller. Only functions that actually repoint it need an entry count;
 // read-only parameters retain the zero-copy borrowed calling convention.
-fun dropCopyParameterExprRepointsState(expr: ParserExpressionNode,
-    name: String, varNames: Array<String>, depth: Int, remaining: Array<Int>) r: Bool {
+fun dropCopyParameterNoteRepointState(name: String, candidates: Array<String>,
+    shadowed: Array<String>, repointed: Array<String>) r: Void {
+    if name == "" { return }
+    var i = shadowed.length() - 1
+    while i >= 0 { if shadowed[i] == name { return }; i = i - 1 }
+    i = 0
+    while i < repointed.length() { if repointed[i] == name { return }; i = i + 1 }
+    i = 0
+    while i < candidates.length() {
+        if candidates[i] == name { repointed.push(name); return }
+        i = i + 1
+    }
+}
+
+fun dropCopyParameterExprEffectsState(expr: ParserExpressionNode,
+    candidates: Array<String>, shadowed: Array<String>, repointed: Array<String>,
+    varNames: Array<String>, depth: Int, remaining: Array<Int>) r: Void {
     if depth > 256 or remaining[0] <= 0 { abort("error[E_DROP_ANALYSIS_LIMIT]: Copy parameter effect limit") }
     remaining[0] = remaining[0] - 1
-    if expr.kind == "Closure" { return false }
-    if expr.kind == "Assignment" and expr.variableName == name { return true }
+    if expr.kind == "Closure" { return }
+    if expr.kind == "Assignment" {
+        dropCopyParameterNoteRepointState(expr.variableName, candidates, shadowed, repointed)
+    }
     let intrinsic = codegenOwnershipIntrinsicKind(expr, varNames)
     if intrinsic > 0 {
-        if dropExprVariableName(expr.arguments[0]) == name { return true }
-        if intrinsic == 3 and dropExprVariableName(expr.arguments[1]) == name { return true }
+        dropCopyParameterNoteRepointState(dropExprVariableName(expr.arguments[0]), candidates, shadowed, repointed)
+        if intrinsic == 3 {
+            dropCopyParameterNoteRepointState(dropExprVariableName(expr.arguments[1]), candidates, shadowed, repointed)
+        }
     }
     var i = 0
     while i < expr.operands.length() {
-        if dropCopyParameterExprRepointsState(expr.operands[i], name, varNames, depth + 1, remaining) { return true }
+        dropCopyParameterExprEffectsState(expr.operands[i], candidates, shadowed, repointed, varNames, depth + 1, remaining)
         i = i + 1
     }
     i = 0
     while i < expr.arguments.length() {
-        if dropCopyParameterExprRepointsState(expr.arguments[i], name, varNames, depth + 1, remaining) { return true }
+        dropCopyParameterExprEffectsState(expr.arguments[i], candidates, shadowed, repointed, varNames, depth + 1, remaining)
         i = i + 1
     }
-    return false
 }
 
-fun dropCopyParameterBlockRepointsState(block: BlockNode, name: String,
-    varNames: Array<String>, depth: Int, remaining: Array<Int>) r: Bool {
+fun dropCopyParameterBlockEffectsState(block: BlockNode,
+    candidates: Array<String>, shadowed: Array<String>, repointed: Array<String>,
+    varNames: Array<String>, depth: Int, remaining: Array<Int>) r: Void {
     if depth > 256 or remaining[0] <= 0 { abort("error[E_DROP_ANALYSIS_LIMIT]: Copy parameter block limit") }
     remaining[0] = remaining[0] - 1
+    let scope = shadowed.length()
     var i = 0
     while i < block.statements.length() {
         let stmt = block.statements[i]
-        if dropCopyParameterExprRepointsState(stmt.initializer, name, varNames, depth + 1, remaining) or
-            dropCopyParameterExprRepointsState(stmt.expression, name, varNames, depth + 1, remaining) or
-            dropCopyParameterExprRepointsState(stmt.condition, name, varNames, depth + 1, remaining) { return true }
-        if (stmt.kind == "Let" or stmt.kind == "Var") and stmt.variableName == name { return false }
-        let shadowsArm = (stmt.kind == "ForIn" or stmt.kind == "IfLet") and stmt.variableName == name
-        if not shadowsArm and dropCopyParameterBlockRepointsState(stmt.thenBranch, name, varNames, depth + 1, remaining) { return true }
-        if dropCopyParameterBlockRepointsState(stmt.elseBranch, name, varNames, depth + 1, remaining) { return true }
-        if not shadowsArm and dropCopyParameterBlockRepointsState(stmt.loopBody, name, varNames, depth + 1, remaining) { return true }
+        dropCopyParameterExprEffectsState(stmt.initializer, candidates, shadowed, repointed, varNames, depth + 1, remaining)
+        dropCopyParameterExprEffectsState(stmt.expression, candidates, shadowed, repointed, varNames, depth + 1, remaining)
+        dropCopyParameterExprEffectsState(stmt.condition, candidates, shadowed, repointed, varNames, depth + 1, remaining)
+        if (stmt.kind == "Let" or stmt.kind == "Var") and stmt.variableName != "" { shadowed.push(stmt.variableName) }
+        let armScope = shadowed.length()
+        let shadowsArm = (stmt.kind == "ForIn" or stmt.kind == "IfLet") and stmt.variableName != ""
+        if shadowsArm { shadowed.push(stmt.variableName) }
+        dropCopyParameterBlockEffectsState(stmt.thenBranch, candidates, shadowed, repointed, varNames, depth + 1, remaining)
+        dropCopyParameterBlockEffectsState(stmt.loopBody, candidates, shadowed, repointed, varNames, depth + 1, remaining)
+        while shadowed.length() > armScope { shadowed.pop() }
+        dropCopyParameterBlockEffectsState(stmt.elseBranch, candidates, shadowed, repointed, varNames, depth + 1, remaining)
         i = i + 1
     }
-    return false
+    while shadowed.length() > scope { shadowed.pop() }
 }
 
 fun dropAcquireRepointedCopyParameterState(output: StringBuilder,
     fn: FunctionNode, paramIndex: Int, varNames: Array<String>,
-    varRegs: Array<String>, varTypes: Array<String>, remaining: Array<Int>) r: Void {
+    varRegs: Array<String>, varTypes: Array<String>, repointed: Array<String>) r: Void {
     let param = fn.params[paramIndex]
     // A written ref on an inline Copy value already denotes caller storage.
     // The true scalar/String inout ABI is handled separately from by-value.
@@ -1906,7 +1929,13 @@ fun dropAcquireRepointedCopyParameterState(output: StringBuilder,
     let typeName = varTypes[index]
     if typeName != "String" and not dropUsesMemberwiseCopyState(typeName) { return }
     if dropFindOwner(param.name, index) >= 0 { return }
-    if not dropCopyParameterBlockRepointsState(fn.body, param.name, varNames, 0, remaining) { return }
+    var changed = false
+    var effect = 0
+    while effect < repointed.length() {
+        if repointed[effect] == param.name { changed = true }
+        effect = effect + 1
+    }
+    if not changed { return }
     let llvmType = mapTypeState(typeName)
     let loaded = getNextRegFn(getFeatureRegBoxImpl())
     output.append("  " + loaded + " = load " + llvmType + ", ptr " + varRegs[index] + "\n")
@@ -1955,6 +1984,22 @@ fun dropRegisterOwnParamsState(output: StringBuilder,
         receiverOffset = 1
     }
     let copyEffectWork = Array<Int>(); copyEffectWork.push(1000000)
+    let copyCandidates = Array<String>()
+    var candidate = 0
+    while candidate < fn.params.length() {
+        let param = fn.params[candidate]
+        let index = findActiveVariableIndexWithGlobalStateImpl(varNames, param.name)
+        if index >= 0 and index < varTypes.length() and parameterConvention(param) != "ref" and
+            (varTypes[index] == "String" or dropUsesMemberwiseCopyState(varTypes[index])) {
+            copyCandidates.push(param.name)
+        }
+        candidate = candidate + 1
+    }
+    let repointed = Array<String>()
+    let shadowed = Array<String>()
+    if copyCandidates.length() > 0 {
+        dropCopyParameterBlockEffectsState(fn.body, copyCandidates, shadowed, repointed, varNames, 0, copyEffectWork)
+    }
     var paramIdx = 0
     while paramIdx < fn.params.length() {
         let param = fn.params[paramIdx]
@@ -1978,7 +2023,7 @@ fun dropRegisterOwnParamsState(output: StringBuilder,
                 }
             }
         }
-        dropAcquireRepointedCopyParameterState(output, fn, paramIdx, varNames, varRegs, varTypes, copyEffectWork)
+        dropAcquireRepointedCopyParameterState(output, fn, paramIdx, varNames, varRegs, varTypes, repointed)
         paramIdx = paramIdx + 1
     }
 }
