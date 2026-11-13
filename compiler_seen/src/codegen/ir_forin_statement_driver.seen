@@ -1,3 +1,5 @@
+import codegen.ir_drop_glue.{dropRegisterDrainPrefix, dropInlineUserCleanupType, dropSetPlaceLive}
+import codegen.ir_autofree_state.{dropOwnsInlineDataState, dropRegisterInlineOwnerPlacesState}
 import codegen.ir_link_gen.{linkLoweringActive, linkMarkReceiverSpine, linkPinDepth, emitLinkPinReleasesDownTo}
 import codegen.ir_index_access_driver.{emitIndexBoundsCheckState}
 import codegen.ir_codegen_feature_state.{noteLoopDeferBaseImpl}
@@ -138,6 +140,7 @@ fun generateForInStatementState(ctx: CodegenLoweringContext,
             elementType = iterType.substring(6, iterType.length() - 1)
         }
         var drainOwnsElements = false
+        var drainConsumedSlot: String = ""
         if dropGlueActive() and forInIterable.kind == "MethodCall" and
             forInIterable.callee == "drain" and
             forInIterable.arguments.length() == 0 and
@@ -157,6 +160,13 @@ fun generateForInStatementState(ctx: CodegenLoweringContext,
             dropEnsureGlueState(iterType)
             dropRegisterOwner(drainName, drainSlotReg, iterType, drainIndex)
             drainOwnsElements = dropDrainElementOwnedState(elementType)
+            if drainOwnsElements and dropOwnsInlineDataState(elementType) and
+                dropInlineUserCleanupType(elementType) {
+                drainConsumedSlot = resolveFunctionBodyForInIndexAllocaWithGlobalStateImpl(
+                    output, getFeatureRegBoxImpl(), "__forin_consumed_" + loopVarName)
+                output.append("  store i64 0, ptr " + drainConsumedSlot + "\n")
+                dropRegisterDrainPrefix(drainSlotReg, drainConsumedSlot)
+            }
         }
         var lenReg: String = ""
         if iterType == "String" {
@@ -185,6 +195,8 @@ fun generateForInStatementState(ctx: CodegenLoweringContext,
             emitDropZeroSlot(output, dropTypeKind(elementType), loopVarReg, elementType)
             dropRegisterOwner(loopVarName, loopVarReg, elementType,
                 arrayLoopBase)
+            dropRegisterInlineOwnerPlacesState(output, loopVarReg, elementType,
+                arrayLoopBase, false, false)
         }
         cseClear()
         let loadIdx = emitIndexedForLoopHeaderImpl(output,
@@ -210,6 +222,12 @@ fun generateForInStatementState(ctx: CodegenLoweringContext,
                 // The element moved into the loop variable.
                 output.append("  call void @seen_arr_forget_at(ptr " +
                     arrReg + ", i64 " + loadIdx + ")\n")
+                if drainConsumedSlot != "" {
+                    let consumed = getNextRegFn(getFeatureRegBoxImpl())
+                    output.append("  " + consumed + " = add i64 " + loadIdx + ", 1\n")
+                    output.append("  store i64 " + consumed + ", ptr " + drainConsumedSlot + "\n")
+                    dropSetPlaceLive(output, loopVarReg, "", true)
+                }
             }
             if getFeatureBoundsCheckEnabledImpl() == 0 {
                 emitForInPrefetchImpl(output, getFeatureRegBoxImpl(),

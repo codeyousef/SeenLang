@@ -1,0 +1,66 @@
+extern "C" fun seen_memory_used_bytes() r: Int
+var drainDrops = 0
+var drainWeight = 0
+data struct DrainMark(number: Int) {
+    fun drop() { drainDrops += 1; drainWeight += this.number }
+}
+fun drainBytes() r: Int {
+    var bytes = 0
+    unsafe { bytes = seen_memory_used_bytes() }
+    return bytes
+}
+fun drainValues() r: Array<DrainMark> {
+    let values = Array<DrainMark>()
+    values.push(DrainMark{number: 0})
+    values.push(DrainMark{number: 11})
+    values.push(DrainMark{number: 23})
+    return values
+}
+fun breakDrain() r: Void {
+    let values = drainValues()
+    for mark in values.drain() { break }
+}
+fun returnDrain() r: Int {
+    let values = drainValues()
+    for mark in values.drain() { return mark.number }
+    return -1
+}
+fun continueDrain() r: Void {
+    let values = drainValues()
+    for mark in values.drain() { continue }
+}
+@async
+fun suspendedDrain() r: Int {
+    let values = drainValues()
+    var total = 0
+    for mark in values.drain() {
+        async_yield()
+        total += mark.number
+    }
+    return total
+}
+fun drainRound() r: Void {
+    let before = drainDrops
+    let weight = drainWeight
+    breakDrain()
+    if returnDrain() != 0 { abort("drain owning return lost zero element") }
+    continueDrain()
+    if true { let cancelled = suspendedDrain() }
+    let resumed = await suspendedDrain()
+    if resumed != 34 { abort("drain resume lost remaining elements") }
+    if drainDrops != before + 15 or drainWeight != weight + 170 {
+        abort("drain consumed zeros must not run destructors twice on an exit edge")
+    }
+}
+fun main() r: Int {
+    drainRound()
+    let baseline = drainBytes()
+    var round = 0
+    while round < 100 {
+        drainRound()
+        if drainBytes() != baseline { abort("drain cleanup leaked frame or array storage") }
+        round += 1
+    }
+    println("PASS: inline destructor drains clean suffixes on break return continue cancel resume")
+    return 0
+}

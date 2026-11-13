@@ -1,4 +1,5 @@
 import codegen.ir_option_aggregate.{emitOptionIntoSomeImpl}
+import codegen.ir_drop_glue.{dropRegisterDrainPrefix, dropDrainPrefixSlot, emitDropDrainedInlineSlot}
 import codegen.ir_drop_glue.{emitDropRegionalInlineLive, emitDropRegionalInlineTree}
 import codegen.ir_stmt_decl.{reserveInlinePlaceFlagSlotImpl, findInlinePlaceFlagSlotImpl}
 import codegen.ir_drop_glue.{dropBindInlineUserCleanupLayouts,
@@ -557,6 +558,34 @@ fun main() r: Int {
     expectValueFields(regionalRevive.toString().contains("ptr @\"UserMark.__drop\", i64 1") and
         not regionalRevive.toString().contains("i64 0)"),
         "replacement must revive every typed descendant by the same stable key")
+    dropRegisterDrainPrefix("%drained.array", "%drained.consumed")
+    dropEnterNestedFunction()
+    expectValueFields(dropDrainPrefixSlot("%drained.array") == "",
+        "nested function cannot see an enclosing drain count slot")
+    dropRegisterDrainPrefix("%child.array", "%child.consumed")
+    dropLeaveNestedFunction()
+    expectValueFields(dropDrainPrefixSlot("%drained.array") == "%drained.consumed" and
+        dropDrainPrefixSlot("%child.array") == "",
+        "nested restore preserves only enclosing drain owner metadata")
+    let drainEdge = dropBeginCleanupEdge()
+    dropRegisterDrainPrefix("%cancel.array", "%cancel.consumed")
+    dropEndCleanupEdge(drainEdge)
+    expectValueFields(dropDrainPrefixSlot("%drained.array") == "%drained.consumed" and
+        dropDrainPrefixSlot("%cancel.array") == "",
+        "cancel edge must not install a drain owner on its resume path")
+    let drainOutput = StringBuilder.new()
+    let drainRegs = [0]
+    emitDropDrainedInlineSlot(drainOutput, drainRegs, "Array<UserMark>",
+        "%drained.array", "%drained.consumed")
+    let drainCode = drainOutput.toString()
+    expectValueFields(drainCode.contains("load i64, ptr %drained.consumed") and
+        drainCode.contains("getelementptr %UserMark, ptr null, i32 1") and
+        drainCode.contains("getelementptr { i8, %UserMark }") and
+        drainCode.contains("@seen_arr_drop_drained_typed") and
+        drainCode.contains("ptr @\"UserMark.__drop\"") and
+        drainCode.indexOf("store ptr null, ptr %drained.array") <
+            drainCode.indexOf("call void @seen_arr_drop_drained_typed"),
+        "all drain exit edges must release only the unconsumed typed suffix once")
     let partialOutput = StringBuilder.new()
     let partialRegs = [0]
     let partialRoot = dropDeclarePlaceLiveFlag(partialOutput, partialRegs,

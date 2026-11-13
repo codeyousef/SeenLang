@@ -70,6 +70,14 @@ var g_dropOwnerNames: Array<String> = Array<String>()
 var g_dropOwnerRegs: Array<String> = Array<String>()
 var g_dropOwnerTypes: Array<String> = Array<String>()
 var g_dropOwnerIndexes: Array<Int> = Array<Int>()
+// Append-only within a function: alternate cleanup-edge lowering may append
+// rows but never rewrites an existing prefix owner. Counts are entry allocas.
+var g_dropDrainSlots: Array<String> = Array<String>()
+var g_dropDrainCounts: Array<String> = Array<String>()
+var g_dropDrainCount: Int = 0
+var g_dropDrainBase: Int = 0
+var g_dropSavedDrainBases: Array<Int> = Array<Int>()
+
 var g_dropOwnerCount: Int = 0
 var g_dropOwnerBase: Int = 0
 
@@ -2185,6 +2193,54 @@ fun dropElementHelperDefinition() r: String {
         "}\n\n"
 }
 
+fun dropRegisterDrainPrefix(slotReg: String, consumedSlot: String) r: Void {
+    if not slotReg.startsWith("%") or not consumedSlot.startsWith("%") {
+        abort("error[E_VALUE_REFERENCE_TRACKING]: missing drain entry storage")
+    }
+    if g_dropDrainCount < g_dropDrainSlots.length() {
+        g_dropDrainSlots[g_dropDrainCount] = slotReg
+        g_dropDrainCounts[g_dropDrainCount] = consumedSlot
+    } else {
+        g_dropDrainSlots.push(slotReg)
+        g_dropDrainCounts.push(consumedSlot)
+    }
+    g_dropDrainCount = g_dropDrainCount + 1
+}
+fun dropDrainPrefixSlot(slotReg: String) r: String {
+    var i = g_dropDrainCount - 1
+    while i >= g_dropDrainBase {
+        if g_dropDrainSlots[i] == slotReg { return g_dropDrainCounts[i] }
+        i = i - 1
+    }
+    return ""
+}
+fun emitDropDrainedInlineSlot(output: StringBuilder, regBox: Array<Int>,
+    typeName: String, slotReg: String, countSlot: String) r: Void {
+    let element = dropCanonicalType(dropArrayElementType(typeName))
+    if element == "" or not dropInlineUserCleanupType(element) {
+        abort("error[E_VALUE_LAYOUT]: invalid typed drain owner")
+    }
+    let array = getNextRegFn(regBox)
+    let from = getNextRegFn(regBox)
+    let end = getNextRegFn(regBox)
+    let size = getNextRegFn(regBox)
+    let alignmentPointer = getNextRegFn(regBox)
+    let alignment = getNextRegFn(regBox)
+    output.append("  " + array + " = load ptr, ptr " + slotReg + "\n")
+    output.append("  " + from + " = load i64, ptr " + countSlot + "\n")
+    output.append("  " + end + " = getelementptr %" + element + ", ptr null, i32 1\n")
+    output.append("  " + size + " = ptrtoint ptr " + end + " to i64\n")
+    output.append("  " + alignmentPointer + " = getelementptr { i8, %" + element +
+        " }, ptr null, i32 0, i32 1\n")
+    output.append("  " + alignment + " = ptrtoint ptr " + alignmentPointer + " to i64\n")
+    // Clear before callbacks (including deferred regional callbacks), so every
+    // return/continue/break/cancel edge shares the same single owner.
+    output.append("  store ptr null, ptr " + slotReg + "\n")
+    output.append("  call void @seen_arr_drop_drained_typed(ptr " + array +
+        ", i64 " + from + ", i64 " + size + ", i64 " + alignment +
+        ", ptr @\"" + element + ".__drop\")\n")
+}
+
 // Load the current value of an owner slot.
 fun emitDropLoadSlot(output: StringBuilder, regBox: Array<Int>, kind: Int,
     slotReg: String, typeName: String) r: String {
@@ -2213,6 +2269,11 @@ fun emitDropSlotWithRegBox(output: StringBuilder, regBox: Array<Int>,
     }
     let kind = dropTypeKind(typeName)
     if kind == 0 { return }
+    let drainCount = dropDrainPrefixSlot(slotReg)
+    if drainCount != "" {
+        emitDropDrainedInlineSlot(output, regBox, typeName, slotReg, drainCount)
+        return
+    }
     let loaded = emitDropLoadSlot(output, regBox, kind, slotReg, typeName)
     emitDropValue(output, regBox, typeName, loaded)
     emitDropZeroSlot(output, kind, slotReg, typeName)
@@ -2711,6 +2772,7 @@ fun dropTempDiscardSince(mark: Int) r: Void {
 
 // A function or method body starts: no owners, loops or temporaries.
 fun dropResetFunctionState() r: Void {
+    g_dropDrainCount = g_dropDrainBase
     g_dropPlaceCount = g_dropPlaceBase
     g_dropInlineReceiverSlot = ""
     g_dropFieldsOnlyReceiverSlot = ""
@@ -2753,6 +2815,7 @@ fun dropBeginCleanupEdge() r: Array<String> {
     saved.push(g_dropLoopDepth.toString())
     saved.push(g_dropCleanupEdgeDepth.toString())
     saved.push(g_dropPlaceCount.toString())
+    saved.push(g_dropDrainCount.toString())
     var i = g_strTempFloor
     while i < g_strTempDepth {
         saved.push(g_strTempRegs[i])
@@ -2779,7 +2842,7 @@ fun dropBeginCleanupEdge() r: Array<String> {
 fun dropEndCleanupEdge(saved: Array<String>) r: Void {
     let depth = saved[0].toInt()
     var i = g_strTempFloor
-    var at = 6
+    var at = 7
     while i < depth {
         g_strTempRegs[i] = saved[at]
         g_strTempTypes[i] = saved[at + 1]
@@ -2802,11 +2865,14 @@ fun dropEndCleanupEdge(saved: Array<String>) r: Void {
     g_dropLoopDepth = saved[3].toInt()
     g_dropCleanupEdgeDepth = saved[4].toInt()
     g_dropPlaceCount = saved[5].toInt()
+    g_dropDrainCount = saved[6].toInt()
 }
 
 // A nested function (closure, parallel body, trait shim) is lowered while
 // the enclosing one is still open: hide the enclosing function's state.
 fun dropEnterNestedFunction() r: Void {
+    dropPushSavedInt(g_dropSavedDrainBases, g_dropSavedDepth, g_dropDrainBase)
+    g_dropDrainBase = g_dropDrainCount
     dropPushSavedInt(g_dropSavedInDestructor, g_dropSavedDepth, g_dropInDestructor)
     g_dropInDestructor = 0
     dropPushSavedString(g_dropSavedFieldsOnlyReceiverSlots, g_dropSavedDepth,
@@ -2858,12 +2924,14 @@ fun dropEnterNestedFunction() r: Void {
 
 fun dropLeaveNestedFunction() r: Void {
     if g_dropSavedDepth <= 0 { return }
+    g_dropDrainCount = g_dropDrainBase
     g_dropPlaceCount = g_dropPlaceBase
     g_dropOwnerCount = g_dropOwnerBase
     g_dropLoopDepth = g_dropLoopFloor
     g_dropTempCount = g_dropTempFloor
     g_dropSavedDepth = g_dropSavedDepth - 1
     g_dropPlaceBase = g_dropSavedPlaceBases[g_dropSavedDepth]
+    g_dropDrainBase = g_dropSavedDrainBases[g_dropSavedDepth]
     g_dropInlineReceiverSlot = g_dropSavedInlineReceiverSlots[g_dropSavedDepth]
     g_dropFieldsOnlyReceiverSlot = g_dropSavedFieldsOnlyReceiverSlots[g_dropSavedDepth]
     g_dropFieldsOnlyReceiverType = g_dropSavedFieldsOnlyReceiverTypes[g_dropSavedDepth]
