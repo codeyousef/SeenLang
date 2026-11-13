@@ -1,3 +1,4 @@
+import codegen.ir_drop_glue.{dropSpellingHasStringKey, dropSpellingHasStringValue}
 ///
 ir_method_finalize.seen — final instance-method call helpers
 Extracted from llvm_ir_gen.seen to keep generateMethodCall() focused on
@@ -348,6 +349,16 @@ fun tryGenerateSpecializedInstanceMethodCallImpl(output: StringBuilder,
     regBox: Array<Int>, methodName: String, instanceTypeName: String,
     receiverType: String, returnTypeStr: String, receiverLlvmType: String,
     receiverReg: String, argRegs: Array<String>) r: String {
+    return tryGenerateSpecializedInstanceMethodWithTypesImpl(output, regBox,
+        methodName, instanceTypeName, receiverType, returnTypeStr,
+        receiverLlvmType, receiverReg, argRegs, Array<String>())
+}
+
+fun tryGenerateSpecializedInstanceMethodWithTypesImpl(output: StringBuilder,
+    regBox: Array<Int>, methodName: String, instanceTypeName: String,
+    receiverType: String, returnTypeStr: String, receiverLlvmType: String,
+    receiverReg: String, argRegs: Array<String>, argTypeStrs: Array<String>)
+    r: String {
 
     if methodName == "unwrap" and instanceTypeName == "String" {
         return receiverReg
@@ -435,9 +446,8 @@ fun tryGenerateSpecializedInstanceMethodCallImpl(output: StringBuilder,
 
     if instanceTypeName == "HashMap" and
         (methodName == "tryInsert" or methodName == "tryReserve") {
-        let hasStringKey = receiverType.contains("<String")
-        let hasStringValue = receiverType.contains(", String>") or
-            receiverType.contains(",String>")
+        let hasStringKey = dropSpellingHasStringKey(receiverType)
+        let hasStringValue = dropSpellingHasStringValue(receiverType)
         var arg0 = "0"
         var arg1 = "0"
         if argRegs.length() > 0 { arg0 = argRegs[0] }
@@ -448,15 +458,19 @@ fun tryGenerateSpecializedInstanceMethodCallImpl(output: StringBuilder,
 
     if instanceTypeName == "Map" and
         (methodName == "tryPut" or methodName == "tryReserve") {
-        let hasStringKey = receiverType.contains("<String")
-        let hasStringValue = receiverType.contains(", String>") or
-            receiverType.contains(",String>")
+        let hasStringKey = dropSpellingHasStringKey(receiverType)
+        let hasStringValue = dropSpellingHasStringValue(receiverType)
         var arg0 = "0"
         var arg1 = "0"
         if argRegs.length() > 0 { arg0 = argRegs[0] }
         if argRegs.length() > 1 { arg1 = argRegs[1] }
+        var arg0Type = ""
+        var arg1Type = ""
+        if argTypeStrs.length() > 0 { arg0Type = argTypeStrs[0] }
+        if argTypeStrs.length() > 1 { arg1Type = argTypeStrs[1] }
         return emitMapMethodImpl(output, regBox, methodName, receiverReg,
-            arg0, arg1, hasStringKey, hasStringValue, receiverType)
+            arg0, arg1, hasStringKey, hasStringValue, receiverType, arg0Type,
+            arg1Type)
     }
 
     if instanceTypeName == "StringHashMap" and
@@ -566,9 +580,8 @@ fun emitPreparedFinalMethodDispatchState(output: StringBuilder,
     let receiverLlvmType = receiverLlvmTypeBox[0]
 
     if funcName == "HashMap_tryInsert" or funcName == "HashMap_tryReserve" {
-        var hasStringKeyFromArgs = receiverType.contains("<String")
-        var hasStringValueFromArgs = receiverType.contains(", String>") or
-            receiverType.contains(",String>")
+        var hasStringKeyFromArgs = dropSpellingHasStringKey(receiverType)
+        var hasStringValueFromArgs = dropSpellingHasStringValue(receiverType)
         if argTypeStrs.length() > 0 and argTypeStrs[0] == "%SeenString" {
             hasStringKeyFromArgs = true
         }
@@ -585,9 +598,8 @@ fun emitPreparedFinalMethodDispatchState(output: StringBuilder,
     }
 
     if funcName == "Map_tryPut" or funcName == "Map_tryReserve" {
-        var hasStringKeyFromArgs = receiverType.contains("<String")
-        var hasStringValueFromArgs = receiverType.contains(", String>") or
-            receiverType.contains(",String>")
+        var hasStringKeyFromArgs = dropSpellingHasStringKey(receiverType)
+        var hasStringValueFromArgs = dropSpellingHasStringValue(receiverType)
         if argTypeStrs.length() > 0 and argTypeStrs[0] == "%SeenString" {
             hasStringKeyFromArgs = true
         }
@@ -598,9 +610,13 @@ fun emitPreparedFinalMethodDispatchState(output: StringBuilder,
         var arg1 = "0"
         if argRegs.length() > 0 { arg0 = argRegs[0] }
         if argRegs.length() > 1 { arg1 = argRegs[1] }
+        var arg0Type = ""
+        var arg1Type = ""
+        if argTypeStrs.length() > 0 { arg0Type = argTypeStrs[0] }
+        if argTypeStrs.length() > 1 { arg1Type = argTypeStrs[1] }
         return emitMapMethodImpl(output, regBox, methodName,
             normalizedReceiverReg, arg0, arg1, hasStringKeyFromArgs,
-            hasStringValueFromArgs, receiverType)
+            hasStringValueFromArgs, receiverType, arg0Type, arg1Type)
     }
 
     if funcName == "StringHashMap_tryInsert" or
@@ -644,9 +660,10 @@ fun emitPreparedFinalMethodDispatchState(output: StringBuilder,
         (methodName == "tryPut" or methodName == "tryReserve"))
 
     if shouldTrySpecialized or shouldForceSpecializedMapResult {
-        let specializedResult = tryGenerateSpecializedInstanceMethodCallImpl(
+        let specializedResult = tryGenerateSpecializedInstanceMethodWithTypesImpl(
             output, regBox, methodName, instanceTypeName, receiverType,
-            returnTypeStr, receiverLlvmType, normalizedReceiverReg, argRegs)
+            returnTypeStr, receiverLlvmType, normalizedReceiverReg, argRegs,
+            argTypeStrs)
         if specializedResult != "" {
             return specializedResult
         }

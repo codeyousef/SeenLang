@@ -1,3 +1,4 @@
+import codegen.ir_drop_glue.{dropSpellingHasStringKey, dropSpellingHasStringValue}
 // ir_collection_dispatch.seen - Top-level collection method dispatch.
 
 import str.string.{StringBuilder}
@@ -47,8 +48,8 @@ fun dispatchCollectionMethodImpl(output: StringBuilder, regBox: Array<Int>,
             output.append("  " + resultReg + " = icmp eq i64 " + lenReg + ", 0\n")
             return resultReg
         }
-        let hasStringKey = receiverType.contains("<String")
-        let hasStringValue = receiverType.contains(", String>") or receiverType.contains(",String>")
+        let hasStringKey = dropSpellingHasStringKey(receiverType)
+        let hasStringValue = dropSpellingHasStringValue(receiverType)
         let btResult = emitBTreeMapMethodImpl(output, regBox, methodName, mapPtrReg, arg0, arg1, hasStringKey, hasStringValue)
         if btResult != "" {
             return btResult
@@ -60,9 +61,9 @@ fun dispatchCollectionMethodImpl(output: StringBuilder, regBox: Array<Int>,
     if isMapType {
         let mapPtrReg = getNextRegFn(regBox)
         output.append("  " + mapPtrReg + " = inttoptr i64 " + receiverReg + " to ptr\n")
-        let hasStringKey = receiverType.contains("<String")
-        let hasStringValue = receiverType.contains(", String>") or receiverType.contains(",String>")
-        let mapResult = emitMapMethodImpl(output, regBox, methodName, mapPtrReg, arg0, arg1, hasStringKey, hasStringValue, receiverType)
+        let hasStringKey = dropSpellingHasStringKey(receiverType)
+        let hasStringValue = dropSpellingHasStringValue(receiverType)
+        let mapResult = emitMapMethodImpl(output, regBox, methodName, mapPtrReg, arg0, arg1, hasStringKey, hasStringValue, receiverType, "", "")
         if mapResult != "" {
             return mapResult
         }
@@ -73,8 +74,8 @@ fun dispatchCollectionMethodImpl(output: StringBuilder, regBox: Array<Int>,
     if isHashMapType {
         let mapPtrReg = getNextRegFn(regBox)
         output.append("  " + mapPtrReg + " = inttoptr i64 " + receiverReg + " to ptr\n")
-        let hasStringKey = receiverType.contains("<String")
-        let hasStringValue = receiverType.contains(", String>") or receiverType.contains(",String>")
+        let hasStringKey = dropSpellingHasStringKey(receiverType)
+        let hasStringValue = dropSpellingHasStringValue(receiverType)
         if methodName == "size" or methodName == "len" or methodName == "length" {
             let resultReg = getNextRegFn(regBox)
             if hasStringKey and hasStringValue {
@@ -111,7 +112,7 @@ fun dispatchCollectionMethodImpl(output: StringBuilder, regBox: Array<Int>,
     if isLinkedListType {
         let llPtrReg = getNextRegFn(regBox)
         output.append("  " + llPtrReg + " = inttoptr i64 " + receiverReg + " to ptr\n")
-        let hasStringElement = receiverType.contains("<String")
+        let hasStringElement = dropSpellingHasStringKey(receiverType)
         if methodName == "size" or methodName == "len" or methodName == "length" {
             let resultReg = getNextRegFn(regBox)
             if hasStringElement {

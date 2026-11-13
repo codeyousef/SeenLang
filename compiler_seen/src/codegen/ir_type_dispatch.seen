@@ -9,6 +9,8 @@ import codegen.ir_vec_dispatch.{emitVecMethodCoreImpl}
 import codegen.ir_linked_list_dispatch.{emitLinkedListMethodImpl}
 import codegen.ir_autofree_state.{dropKindOfTypeState, dropEnsureGlueState}
 import codegen.ir_drop_glue.{dropCanonicalType, dropGenericArguments}
+import codegen.ir_codegen_type_state.{mapTypeState}
+import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl, eraseFloatingWordImpl, reifyErasedWordImpl}
 
 // --- Collection method helpers ---
 
@@ -460,6 +462,23 @@ Emit LLVM IR for legacy Map<K,V> method calls using the same indexed
 runtime tables as HashMap<K,V>. Map keeps its source-level put/set Void API,
 but compiled lookup/update/remove paths should not fall back to linear arrays.
 ///
+fun mapNativeArgumentImpl(output: StringBuilder, regBox: Array<Int>,
+    value: String, typeName: String, actualLlvm: String) r: String {
+    if typeName == "String" { return value }
+    var source = actualLlvm
+    if source == "" { source = mapTypeState(typeName) }
+    if source == "double" or source == "float" {
+        return eraseFloatingWordImpl(output, regBox, source, value)
+    }
+    return coerceValueForLlvmTargetImpl(output, regBox, "i64", typeName,
+        source, value)
+}
+fun mapNativeResultImpl(output: StringBuilder, regBox: Array<Int>,
+    value: String, typeName: String) r: String {
+    if typeName == "" or typeName == "String" { return value }
+    return reifyErasedWordImpl(output, regBox, mapTypeState(typeName), value)
+}
+
 fun mapOwnedDropCallbackImpl(typeName: String) r: String {
     if typeName == "String" or dropKindOfTypeState(typeName) == 0 {
         return "null"
@@ -468,10 +487,40 @@ fun mapOwnedDropCallbackImpl(typeName: String) r: String {
     return "@\"" + dropCanonicalType(typeName) + ".__drop\""
 }
 
-fun emitMapMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName: String, mapPtrReg: String, arg0: String, arg1: String, hasStrKey: Bool, hasStrVal: Bool, receiverType: String) r: String {
-    let suffix = mapSuffix4Way(hasStrKey, hasStrVal)
-    let keyType = mapKeyType(hasStrKey)
-    let valType = mapValType(hasStrVal)
+fun emitMapMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName: String, mapPtrReg: String, arg0: String, arg1: String, hasStrKey: Bool, hasStrVal: Bool, receiverType: String, arg0LlvmType: String,
+    arg1LlvmType: String) r: String {
+    let arguments = dropGenericArguments(receiverType)
+    var stringKey = hasStrKey
+    var stringValue = hasStrVal
+    var keySeen = "Int"
+    var valueSeen = "Int"
+    if arguments.length() == 2 {
+        keySeen = arguments[0]
+        valueSeen = arguments[1]
+        stringKey = keySeen == "String"
+        stringValue = valueSeen == "String"
+    }
+    let suffix = mapSuffix4Way(stringKey, stringValue)
+    let keyType = mapKeyType(stringKey)
+    let valType = mapValType(stringValue)
+    var nativeArg0 = arg0
+    var nativeArg1 = arg1
+    if methodName == "put" or methodName == "set" or methodName == "tryPut" or
+        methodName == "get" or methodName == "getOrDefault" or
+        methodName == "getUnchecked" or methodName == "containsKey" or
+        methodName == "remove" or methodName == "removeOrDefault" or
+        methodName == "removeUnchecked" {
+        nativeArg0 = mapNativeArgumentImpl(output, regBox, arg0, keySeen,
+            arg0LlvmType)
+    } else if methodName == "containsValue" {
+        nativeArg0 = mapNativeArgumentImpl(output, regBox, arg0, valueSeen,
+            arg0LlvmType)
+    }
+    if methodName == "put" or methodName == "set" or methodName == "tryPut" or
+        methodName == "getOrDefault" or methodName == "removeOrDefault" {
+        nativeArg1 = mapNativeArgumentImpl(output, regBox, arg1, valueSeen,
+            arg1LlvmType)
+    }
 
     if methodName == "size" or methodName == "len" or methodName == "length" {
         let resultReg = getNextRegFn(regBox)
@@ -488,7 +537,6 @@ fun emitMapMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName: Str
     }
 
     if methodName == "tryPut" or methodName == "put" or methodName == "set" {
-        let arguments = dropGenericArguments(receiverType)
         var keyDrop = "null"
         var valueDrop = "null"
         if arguments.length() == 2 {
@@ -497,37 +545,37 @@ fun emitMapMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName: Str
         }
         if methodName != "tryPut" {
             output.append("  call void @HashMap_putOwned" + suffix +
-                "(ptr " + mapPtrReg + ", " + keyType + " " + arg0 + ", " +
-                valType + " " + arg1 + ", ptr " + keyDrop + ", ptr " + valueDrop + ")\n")
+                "(ptr " + mapPtrReg + ", " + keyType + " " + nativeArg0 + ", " +
+                valType + " " + nativeArg1 + ", ptr " + keyDrop + ", ptr " + valueDrop + ")\n")
             return "0"
         }
         let result = getNextRegFn(regBox)
         output.append("  " + result + " = call i64 @HashMap_tryPut" + suffix +
-            "(ptr " + mapPtrReg + ", " + keyType + " " + arg0 + ", " +
-            valType + " " + arg1 + ", ptr " + keyDrop + ", ptr " + valueDrop + ")\n")
+            "(ptr " + mapPtrReg + ", " + keyType + " " + nativeArg0 + ", " +
+            valType + " " + nativeArg1 + ", ptr " + keyDrop + ", ptr " + valueDrop + ")\n")
         return result
     }
 
     if methodName == "tryReserve" {
         let result = getNextRegFn(regBox)
         output.append("  " + result + " = call i64 @HashMap_tryReserve" + suffix +
-            "(ptr " + mapPtrReg + ", i64 " + arg0 + ")\n")
+            "(ptr " + mapPtrReg + ", i64 " + nativeArg0 + ")\n")
         return result
     }
 
     if methodName == "get" {
         let resultReg = getNextRegFn(regBox)
-        if hasStrKey {
-            if hasStrVal {
-                output.append("  " + resultReg + " = call i64 @HashMap_get_str_str(ptr " + mapPtrReg + ", %SeenString " + arg0 + ")\n")
+        if stringKey {
+            if stringValue {
+                output.append("  " + resultReg + " = call i64 @HashMap_get_str_str(ptr " + mapPtrReg + ", %SeenString " + nativeArg0 + ")\n")
             } else {
-                output.append("  " + resultReg + " = call i64 @HashMap_get_str(ptr " + mapPtrReg + ", %SeenString " + arg0 + ")\n")
+                output.append("  " + resultReg + " = call i64 @HashMap_get_str(ptr " + mapPtrReg + ", %SeenString " + nativeArg0 + ")\n")
             }
         } else {
-            if hasStrVal {
-                output.append("  " + resultReg + " = call i64 @HashMap_get_int_str(ptr " + mapPtrReg + ", i64 " + arg0 + ")\n")
+            if stringValue {
+                output.append("  " + resultReg + " = call i64 @HashMap_get_int_str(ptr " + mapPtrReg + ", i64 " + nativeArg0 + ")\n")
             } else {
-                output.append("  " + resultReg + " = call i64 @HashMap_get(ptr " + mapPtrReg + ", i64 " + arg0 + ")\n")
+                output.append("  " + resultReg + " = call i64 @HashMap_get(ptr " + mapPtrReg + ", i64 " + nativeArg0 + ")\n")
             }
         }
         return resultReg
@@ -535,53 +583,53 @@ fun emitMapMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName: Str
 
     if methodName == "getOrDefault" {
         let resultReg = getNextRegFn(regBox)
-        if hasStrKey {
-            if hasStrVal {
-                output.append("  " + resultReg + " = call %SeenString @HashMap_getOrDefault_str_str(ptr " + mapPtrReg + ", %SeenString " + arg0 + ", %SeenString " + arg1 + ")\n")
+        if stringKey {
+            if stringValue {
+                output.append("  " + resultReg + " = call %SeenString @HashMap_getOrDefault_str_str(ptr " + mapPtrReg + ", %SeenString " + nativeArg0 + ", %SeenString " + nativeArg1 + ")\n")
             } else {
-                output.append("  " + resultReg + " = call i64 @HashMap_getOrDefault_str(ptr " + mapPtrReg + ", %SeenString " + arg0 + ", i64 " + arg1 + ")\n")
+                output.append("  " + resultReg + " = call i64 @HashMap_getOrDefault_str(ptr " + mapPtrReg + ", %SeenString " + nativeArg0 + ", i64 " + nativeArg1 + ")\n")
             }
         } else {
-            if hasStrVal {
-                output.append("  " + resultReg + " = call %SeenString @HashMap_getOrDefault_int_str(ptr " + mapPtrReg + ", i64 " + arg0 + ", %SeenString " + arg1 + ")\n")
+            if stringValue {
+                output.append("  " + resultReg + " = call %SeenString @HashMap_getOrDefault_int_str(ptr " + mapPtrReg + ", i64 " + nativeArg0 + ", %SeenString " + nativeArg1 + ")\n")
             } else {
-                output.append("  " + resultReg + " = call i64 @HashMap_getOrDefault(ptr " + mapPtrReg + ", i64 " + arg0 + ", i64 " + arg1 + ")\n")
+                output.append("  " + resultReg + " = call i64 @HashMap_getOrDefault(ptr " + mapPtrReg + ", i64 " + nativeArg0 + ", i64 " + nativeArg1 + ")\n")
             }
         }
-        return resultReg
+        return mapNativeResultImpl(output, regBox, resultReg, valueSeen)
     }
 
     if methodName == "getUnchecked" {
         let resultReg = getNextRegFn(regBox)
-        if hasStrKey {
-            if hasStrVal {
-                output.append("  " + resultReg + " = call %SeenString @HashMap_getUnchecked_str_str(ptr " + mapPtrReg + ", %SeenString " + arg0 + ")\n")
+        if stringKey {
+            if stringValue {
+                output.append("  " + resultReg + " = call %SeenString @HashMap_getUnchecked_str_str(ptr " + mapPtrReg + ", %SeenString " + nativeArg0 + ")\n")
             } else {
-                output.append("  " + resultReg + " = call i64 @HashMap_getUnchecked_str(ptr " + mapPtrReg + ", %SeenString " + arg0 + ")\n")
+                output.append("  " + resultReg + " = call i64 @HashMap_getUnchecked_str(ptr " + mapPtrReg + ", %SeenString " + nativeArg0 + ")\n")
             }
         } else {
-            if hasStrVal {
-                output.append("  " + resultReg + " = call %SeenString @HashMap_getUnchecked_int_str(ptr " + mapPtrReg + ", i64 " + arg0 + ")\n")
+            if stringValue {
+                output.append("  " + resultReg + " = call %SeenString @HashMap_getUnchecked_int_str(ptr " + mapPtrReg + ", i64 " + nativeArg0 + ")\n")
             } else {
-                output.append("  " + resultReg + " = call i64 @HashMap_getUnchecked(ptr " + mapPtrReg + ", i64 " + arg0 + ")\n")
+                output.append("  " + resultReg + " = call i64 @HashMap_getUnchecked(ptr " + mapPtrReg + ", i64 " + nativeArg0 + ")\n")
             }
         }
-        return resultReg
+        return mapNativeResultImpl(output, regBox, resultReg, valueSeen)
     }
 
     if methodName == "containsKey" {
         let resultReg = getNextRegFn(regBox)
-        if hasStrKey {
-            if hasStrVal {
-                output.append("  " + resultReg + " = call i1 @HashMap_containsKey_str_str(ptr " + mapPtrReg + ", %SeenString " + arg0 + ")\n")
+        if stringKey {
+            if stringValue {
+                output.append("  " + resultReg + " = call i1 @HashMap_containsKey_str_str(ptr " + mapPtrReg + ", %SeenString " + nativeArg0 + ")\n")
             } else {
-                output.append("  " + resultReg + " = call i1 @HashMap_containsKey_str(ptr " + mapPtrReg + ", %SeenString " + arg0 + ")\n")
+                output.append("  " + resultReg + " = call i1 @HashMap_containsKey_str(ptr " + mapPtrReg + ", %SeenString " + nativeArg0 + ")\n")
             }
         } else {
-            if hasStrVal {
-                output.append("  " + resultReg + " = call i1 @HashMap_containsKey_int_str(ptr " + mapPtrReg + ", i64 " + arg0 + ")\n")
+            if stringValue {
+                output.append("  " + resultReg + " = call i1 @HashMap_containsKey_int_str(ptr " + mapPtrReg + ", i64 " + nativeArg0 + ")\n")
             } else {
-                output.append("  " + resultReg + " = call i1 @HashMap_containsKey(ptr " + mapPtrReg + ", i64 " + arg0 + ")\n")
+                output.append("  " + resultReg + " = call i1 @HashMap_containsKey(ptr " + mapPtrReg + ", i64 " + nativeArg0 + ")\n")
             }
         }
         return resultReg
@@ -589,17 +637,17 @@ fun emitMapMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName: Str
 
     if methodName == "containsValue" {
         let resultReg = getNextRegFn(regBox)
-        if hasStrKey {
-            if hasStrVal {
-                output.append("  " + resultReg + " = call i1 @HashMap_containsValue_str_str(ptr " + mapPtrReg + ", %SeenString " + arg0 + ")\n")
+        if stringKey {
+            if stringValue {
+                output.append("  " + resultReg + " = call i1 @HashMap_containsValue_str_str(ptr " + mapPtrReg + ", %SeenString " + nativeArg0 + ")\n")
             } else {
-                output.append("  " + resultReg + " = call i1 @HashMap_containsValue_str(ptr " + mapPtrReg + ", i64 " + arg0 + ")\n")
+                output.append("  " + resultReg + " = call i1 @HashMap_containsValue_str(ptr " + mapPtrReg + ", i64 " + nativeArg0 + ")\n")
             }
         } else {
-            if hasStrVal {
-                output.append("  " + resultReg + " = call i1 @HashMap_containsValue_int_str(ptr " + mapPtrReg + ", %SeenString " + arg0 + ")\n")
+            if stringValue {
+                output.append("  " + resultReg + " = call i1 @HashMap_containsValue_int_str(ptr " + mapPtrReg + ", %SeenString " + nativeArg0 + ")\n")
             } else {
-                output.append("  " + resultReg + " = call i1 @HashMap_containsValue(ptr " + mapPtrReg + ", i64 " + arg0 + ")\n")
+                output.append("  " + resultReg + " = call i1 @HashMap_containsValue(ptr " + mapPtrReg + ", i64 " + nativeArg0 + ")\n")
             }
         }
         return resultReg
@@ -623,17 +671,17 @@ fun emitMapMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName: Str
 
     if methodName == "remove" {
         let resultReg = getNextRegFn(regBox)
-        if hasStrKey {
-            if hasStrVal {
-                output.append("  " + resultReg + " = call i64 @HashMap_remove_str_str(ptr " + mapPtrReg + ", %SeenString " + arg0 + ")\n")
+        if stringKey {
+            if stringValue {
+                output.append("  " + resultReg + " = call i64 @HashMap_remove_str_str(ptr " + mapPtrReg + ", %SeenString " + nativeArg0 + ")\n")
             } else {
-                output.append("  " + resultReg + " = call i64 @HashMap_remove_str(ptr " + mapPtrReg + ", %SeenString " + arg0 + ")\n")
+                output.append("  " + resultReg + " = call i64 @HashMap_remove_str(ptr " + mapPtrReg + ", %SeenString " + nativeArg0 + ")\n")
             }
         } else {
-            if hasStrVal {
-                output.append("  " + resultReg + " = call i64 @HashMap_remove_int_str(ptr " + mapPtrReg + ", i64 " + arg0 + ")\n")
+            if stringValue {
+                output.append("  " + resultReg + " = call i64 @HashMap_remove_int_str(ptr " + mapPtrReg + ", i64 " + nativeArg0 + ")\n")
             } else {
-                output.append("  " + resultReg + " = call i64 @HashMap_remove(ptr " + mapPtrReg + ", i64 " + arg0 + ")\n")
+                output.append("  " + resultReg + " = call i64 @HashMap_remove(ptr " + mapPtrReg + ", i64 " + nativeArg0 + ")\n")
             }
         }
         return resultReg
@@ -643,16 +691,16 @@ fun emitMapMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName: Str
         let resultReg = getNextRegFn(regBox)
         output.append("  " + resultReg + " = call " + valType +
             " @HashMap_removeOrDefault" + suffix + "(ptr " + mapPtrReg +
-            ", " + keyType + " " + arg0 + ", " + valType + " " + arg1 + ")\n")
-        return resultReg
+            ", " + keyType + " " + nativeArg0 + ", " + valType + " " + nativeArg1 + ")\n")
+        return mapNativeResultImpl(output, regBox, resultReg, valueSeen)
     }
 
     if methodName == "removeUnchecked" {
         let resultReg = getNextRegFn(regBox)
         output.append("  " + resultReg + " = call " + valType +
             " @HashMap_removeUnchecked" + suffix + "(ptr " + mapPtrReg +
-            ", " + keyType + " " + arg0 + ")\n")
-        return resultReg
+            ", " + keyType + " " + nativeArg0 + ")\n")
+        return mapNativeResultImpl(output, regBox, resultReg, valueSeen)
     }
 
     if methodName == "clear" {
