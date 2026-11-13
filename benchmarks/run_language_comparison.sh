@@ -83,12 +83,18 @@ seen_compile() { # src out [flags...]
 }
 
 build_one() { # label out command...
-    local label=$1 out=$2
+    local label=$1 out=$2 status
     shift 2
     rm -f "$out"
     if "$@" >>"$LOG" 2>&1 && [ -x "$out" ]; then
         printf '  ok    %s\n' "$label"
     else
+        status=$?
+        case "$status" in
+            124|125|126|137|143)
+                echo "STOP: benchmark build resource/containment status $status; preserved $LOG" >&2
+                exit "$status" ;;
+        esac
         printf '  FAIL  %s (see %s)\n' "$label" "$LOG"
     fi
 }
