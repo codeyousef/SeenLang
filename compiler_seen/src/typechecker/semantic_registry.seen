@@ -10,6 +10,12 @@ registry without depending on LLVM generator state.
 
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute}
 
+// This exact standard declaration owns native keys/values/state buffers.
+// Its readonly raw ABI prefix is not a structural Value or lifetime proof.
+fun semanticIsNativeHashMapOwner(canonical: String) r: Bool {
+    return canonical == "seen_std.src.collections.hash_map::HashMap"
+}
+
 class SemanticSourceLocation {
     var file: String
     var line: Int
@@ -1200,6 +1206,7 @@ class SemanticDeclarationRegistry {
         if typeIdentity == "String" { return 1 }
         if depth > 64 { return -2 }
         let typeRef = parseTypeRef(typeIdentity, 0, 0, "")
+        if semanticIsNativeHashMapOwner(typeRef.base) { return 0 }
         if typeRef.ownership != "" or typeRef.nullable { return 0 }
         if semanticIsBuiltinType(typeRef.base) or
             semanticBuiltinGenericArity(typeRef.base) >= 0 { return 0 }
@@ -1558,6 +1565,13 @@ class SemanticDeclarationRegistry {
         this.setLifecycleStoredPropertyState(declarationIndex, propertyName, 2)
         let ownerCanonical = this.canonicalNames[declarationIndex]
         let kind = this.kinds[declarationIndex]
+        if kind == "Class" and semanticIsNativeHashMapOwner(ownerCanonical) {
+            var nativeState = 0
+            if propertyName == "Drop" { nativeState = 1 }
+            this.setLifecycleStoredPropertyState(declarationIndex,
+                propertyName, nativeState)
+            return nativeState
+        }
 
         if kind == "Enum" {
             let enumState = if propertyName == "Drop" { 0 } else { 1 }

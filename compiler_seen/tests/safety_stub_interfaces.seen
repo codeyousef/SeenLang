@@ -98,6 +98,31 @@ fun main() r: Int {
     failures = failures + expect("binding table", bindingKindMerge(1, 2) == 4 and
         bindingKindForInitializer(3, true, 0, false) == 3)
     let registry = SemanticDeclarationRegistry.new()
+    let nativeMapOwner = "seen_std.src.collections.hash_map::HashMap"
+    failures = failures + expect("native map declaration registered",
+        registry.registerDeclaration("seen_std.src.collections.hash_map", "HashMap",
+            "Class", nativeMapOwner, "hash_map.seen", 1, 1))
+    registry.registerGenericParameter(nativeMapOwner, "K", "")
+    registry.registerGenericParameter(nativeMapOwner, "V", "")
+    registry.registerLifecycleField(nativeMapOwner, "seen_std.src.collections.hash_map",
+        "nativeKeys", "*Void", "hash_map.seen", 1, 1)
+    registry.registerLifecycleField(nativeMapOwner, "seen_std.src.collections.hash_map",
+        "nativeValues", "*Void", "hash_map.seen", 1, 1)
+    registry.registerLifecycleField(nativeMapOwner, "seen_std.src.collections.hash_map",
+        "nativeStates", "*UInt8", "hash_map.seen", 1, 1)
+    failures = failures + expect("native map raw prefix retains owner lifetime",
+        registry.lifecycleIdentityPropertyState(nativeMapOwner,
+            nativeMapOwner, "Copy") == 0 and
+        registry.lifecycleIdentityPropertyState(nativeMapOwner,
+            nativeMapOwner + "<Int,String>", "Drop") == 1 and
+        registry.lifecycleIdentityPropertyState(nativeMapOwner,
+            nativeMapOwner + "<Int,String>", "Value") == 0)
+    failures = failures + expect("user map shadow registered",
+        registry.registerDeclaration("user", "HashMap", "Class",
+            "user::HashMap", "user.seen", 1, 1))
+    failures = failures + expect("native map lifetime identity is exact",
+        registry.lifecycleIdentityPropertyState("user::HashMap",
+            "user::HashMap", "Drop") == 0)
     failures = failures + expect("unresolved type is not Copy",
         ownershipTypeIsCopy(registry, "", "") == -1)
     // Convention accessors (ergonomics I0): written word, then the
