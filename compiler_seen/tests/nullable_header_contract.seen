@@ -2,6 +2,7 @@ import bootstrap.frontend.{run_frontend}
 import parser.real_parser.{ParserExpressionNode}
 import typechecker.borrow_checker.{BorrowCheck, bcResolveMethod, bcResolveCall, bcDeclare, bcOwnsNullableViewHeader, bcFlagOwnedNullableHeader, bcFlagTypedReceiver, bcFlagParameter, bcDeclaredNullableHasHeader}
 import typechecker.local_types.{LocalTypeTable, resolveLocalTypes}
+import codegen.ir_type_mapping.{normalizeDeclaredTypePartsImpl}
 import typechecker.convention_inference.{conventionSummaryOfModule, solveConventions}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 import typechecker.lexical_semantic.{collectLexicalSemanticModule}
@@ -12,13 +13,49 @@ import typechecker.ownership_rules.{conventionTableClear, conventionTableSet,
 fun canonicalWrapperQueryPayloadTypes() r: Bool {
     conventionTableClear()
     let registry = SemanticDeclarationRegistry.new()
-    let option = run_frontend("class Option<T> { var value: T; fun unwrap() r: T { return this.value } fun intoSome() r: T { this.free(); abort(\"intrinsic\") } } fun extract(value: Int?) r: Int { return value.intoSome() }", "seen_std/src/core/option.seen")
+    let option = run_frontend("class Option<T> { var value: T; fun unwrap() r: T { return this.value } fun intoSome() r: T { this.free(); abort(\"intrinsic\") } } fun extract(value: Int?) r: Int { return value.intoSome() } fun links(raw: Link<Int>?, boxed: Option<Link<Int>>, nested: Array<Link<Int>?>) r: Void {}", "seen_std/src/core/option.seen")
     if not option.success { return false }
     let optionDeclarations = collectLexicalSemanticModule(option.program,
         "seen_std.src.core.option", "seen_std/src/core/option.seen", registry)
     if optionDeclarations.diagnostics.length() != 0 { return false }
     let optionTypes = resolveLocalTypes(option.program,
         "seen_std.src.core.option", "seen_std/src/core/option.seen", registry)
+    var rawIdentity = ""
+    var boxedIdentity = ""
+    var nestedIdentity = ""
+    var row = 0
+    while row < optionTypes.names.length() {
+        if optionTypes.owners[row] == "seen_std.src.core.option::links" {
+            if optionTypes.names[row] == "raw" { rawIdentity = optionTypes.typeIdentities[row] }
+            if optionTypes.names[row] == "boxed" { boxedIdentity = optionTypes.typeIdentities[row] }
+            if optionTypes.names[row] == "nested" { nestedIdentity = optionTypes.typeIdentities[row] }
+        }
+        row = row + 1
+    }
+    if rawIdentity != "Link<Int>?" or
+        boxedIdentity != "seen_std.src.core.option::Option<Link<Int>>" or
+        nestedIdentity != "Array<Link<Int>?>" { return false }
+    if registry.lifecycleIdentityPropertyState("seen_std.src.core.option::links",
+        rawIdentity, "Copy") != 1 or
+        registry.lifecycleIdentityPropertyState("seen_std.src.core.option::links",
+            rawIdentity, "Drop") != 0 or
+        registry.lifecycleIdentityPropertyState("seen_std.src.core.option::links",
+            boxedIdentity, "Copy") != 0 { return false }
+    if registry.lifecycleIdentityPropertyState("seen_std.src.core.option::links",
+        "Option<Int>", "Copy") != 0 or
+        registry.lifecycleIdentityPropertyState("seen_std.src.core.option::links",
+            "Option<Int>", "Drop") != 1 or
+        registry.lifecycleIdentityPropertyState("seen_std.src.core.option::links",
+            "Option<Link<Int>>", "Copy") != 0 or
+        registry.lifecycleIdentityPropertyState("seen_std.src.core.option::links",
+            "Option<Link<Int>>", "Drop") != 1 { return false }
+    if normalizeDeclaredTypePartsImpl("Option<Link<Int>>", false) !=
+        "Option<Link<Int>>" or
+        normalizeDeclaredTypePartsImpl("Option<Link<Int>>", true) != "Link<Int>?" or
+        normalizeDeclaredTypePartsImpl("Link<Int>", true) != "Link<Int>?" or
+        normalizeDeclaredTypePartsImpl("Link<Int>?", true) != "Link<Int>?" {
+        return false
+    }
     let summaries = Array<String>()
     summaries.push(conventionSummaryOfModule(option.program,
         "seen_std.src.core.option", registry, optionTypes))

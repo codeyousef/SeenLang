@@ -792,6 +792,20 @@ fun localResolveTypeRef(env: LocalTypeEnv, typeRef: TypeRef,
             genericOwner, classOwner) { valid = false }
         i = i + 1
     }
+    if nullableWrapper and typeRef.arguments.length() == 1 and
+        typeRef.arguments[0].kind == "named" and
+        typeRef.arguments[0].base == "Link" and
+        not typeRef.arguments[0].nullable and
+        typeRef.arguments[0].arguments.length() == 1 {
+        // Preserve the physical distinction: Link<T>? is a direct Copy
+        // word; an explicitly named Option<Link<T>> owns a box. Transfer
+        // the freshly resolved child instead of aliasing its argument array.
+        let link = typeRef.arguments.pop()
+        typeRef.base = "Link"
+        typeRef.identityBase = "Link"
+        typeRef.nullable = true
+        typeRef.arguments.push(link.arguments.pop())
+    }
     return valid
 }
 
