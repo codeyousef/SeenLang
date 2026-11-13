@@ -42,6 +42,16 @@ int64_t seen_executor_core_view_bound(int64_t wrapper, uint64_t bound,
     int64_t payload);
 int32_t seen_executor_core_release_bound(uint64_t *bound, int64_t wrapper,
     int64_t payload);
+/* Bind the immutable synchronization handle before guarded use. This is an
+ * unsafe construction primitive; it must be the actual payload's mutex. */
+int32_t seen_executor_core_set_mutex(uint64_t bound, int64_t wrapper,
+    int64_t payload, uint64_t mutex);
+int32_t seen_executor_core_guard_acquire(uint64_t bound, int64_t wrapper,
+    int64_t payload, int64_t guard, int64_t deadline, uint64_t *out_bound);
+int64_t seen_executor_core_guard_view(int64_t guard, uint64_t bound,
+    int64_t payload);
+int32_t seen_executor_core_guard_release(uint64_t *bound, int64_t guard,
+    int64_t payload);
 uint64_t seen_executor_live_core_leases(void);
 #ifdef SEEN_EXECUTOR_LEASE_TEST_METRICS
 uint64_t seen_executor_core_test_binding_probes(void);

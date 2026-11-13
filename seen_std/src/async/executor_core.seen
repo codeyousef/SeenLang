@@ -32,6 +32,14 @@ extern "C" fun seen_executor_core_clone_bound(token: UInt64, wrapper: Int,
 extern "C" fun seen_executor_core_release(lease: *UInt64) r: Int32
 extern "C" fun seen_executor_core_release_bound(bound: *UInt64, wrapper: Int,
     payload: Int) r: Int32
+extern "C" fun seen_executor_core_set_mutex(token: UInt64, wrapper: Int,
+    payload: Int, mutex: UInt64) r: Int32
+extern "C" fun seen_executor_core_guard_acquire(token: UInt64, wrapper: Int,
+    payload: Int, guard: Int, deadline: Int64, bound: *UInt64) r: Int32
+extern "C" fun seen_executor_core_guard_view(root: ExecutorCoreGuard,
+    token: UInt64, payload: Int) r: ref ExecutorCore
+extern "C" fun seen_executor_core_guard_release(bound: *UInt64, wrapper: Int,
+    payload: Int) r: Int32
 
 // Fields are not trusted as authority: another literal can copy them, but
 // native validation also requires this exact wrapper address and generation.
@@ -75,6 +83,28 @@ class ExecutorCoreLease {
         return Ok<ExecutorCoreLease, AsyncError>(lease)
     } }
 
+    // Construction installs the actual mutex once before workers are
+    // published. This does not expose a mutable view of scheduling state.
+    @unsafe
+    fun prepareMutex() r: Int32 {
+        let core = this.view()
+        return seen_executor_core_set_mutex(this.token, this as Int,
+            this.payloadAddress, core.mutex)
+    }
+
+    fun lockState(deadline: Int64) r: Result<ExecutorCoreGuard, AsyncError> { unsafe {
+        let guard = ExecutorCoreGuard{token: 0 as UInt64,
+            payloadAddress: this.payloadAddress}
+        let status = seen_executor_core_guard_acquire(this.token, this as Int,
+            this.payloadAddress, guard as Int, deadline, &guard.token)
+        if status != (0 as Int32) {
+            guard.free()
+            return Err<ExecutorCoreGuard, AsyncError>(executorFailure(status,
+                "executor.core.lock", 0 as UInt64))
+        }
+        return Ok<ExecutorCoreGuard, AsyncError>(guard)
+    } }
+
     // This operation exposes raw shared mutable state. Safe scheduler methods
     // use it only inside their audited native mutex protocol.
     @unsafe
@@ -86,6 +116,26 @@ class ExecutorCoreLease {
         if seen_executor_core_release_bound(&this.token, this as Int,
             this.payloadAddress) != (0 as Int32) {
             abort("executor core lease ownership was violated")
+        }
+    } }
+}
+
+// A guard owns a separate count and the actual native mutex. It is bound
+// to its address and acquiring OS thread. The exclusive view cannot survive
+// guard destruction; scheduler code must drop it before helping/user calls.
+class ExecutorCoreGuard {
+    var token: UInt64
+    var payloadAddress: Int
+
+    @unsafe
+    fun view() r: ExecutorCore {
+        return seen_executor_core_guard_view(this, this.token, this.payloadAddress)
+    }
+
+    fun drop() r: Void { unsafe {
+        if seen_executor_core_guard_release(&this.token, this as Int,
+            this.payloadAddress) != (0 as Int32) {
+            abort("executor core lock ownership was violated")
         }
     } }
 }

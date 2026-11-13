@@ -99,6 +99,27 @@ static int64_t worker_entry(int64_t payload) {
     atomic_store(&probe->completed, 1);
     return 0;
 }
+typedef struct GuardProbe {
+    uint64_t root;
+    int64_t wrapper;
+    int64_t payload;
+    uint64_t held_guard;
+    int64_t held_wrapper;
+    int new_wrapper;
+} GuardProbe;
+static void *guard_other_thread(void *raw) {
+    GuardProbe *probe = raw;
+    uint64_t held = probe->held_guard;
+    assert(seen_executor_core_guard_release(&held, probe->held_wrapper,
+        probe->payload) == SEEN_SYNC_INVALID);
+    assert(held == probe->held_guard);
+    uint64_t pending = 0;
+    assert(seen_executor_core_guard_acquire(probe->root, probe->wrapper,
+        probe->payload, (int64_t)(uintptr_t)&probe->new_wrapper, 0,
+        &pending) == SEEN_SYNC_TIMEOUT);
+    assert(!pending); /* timeout releases the pending count and binding */
+    return NULL;
+}
 static void *last_release_on_thread(void *raw) {
     uint64_t *lease = raw;
     assert(seen_executor_core_release(lease) == SEEN_SYNC_OK);
@@ -203,6 +224,29 @@ int main(int argc, char **argv) {
     assert(forged == bound[0]);
     assert(seen_executor_core_validate_bound(bound[0],
         (int64_t)(uintptr_t)&wrappers[0], address + 8) == SEEN_SYNC_INVALID);
+    uint64_t mutex = 0;
+    assert(seen_sync_mutex_create(&mutex) == SEEN_SYNC_OK);
+    assert(seen_executor_core_set_mutex(bound[0],
+        (int64_t)(uintptr_t)&wrappers[0], address, mutex) == SEEN_SYNC_OK);
+    uint64_t guard = 0;
+    int guard_wrapper = 0;
+    assert(seen_executor_core_guard_acquire(bound[0],
+        (int64_t)(uintptr_t)&wrappers[0], address,
+        (int64_t)(uintptr_t)&guard_wrapper, INT64_MAX, &guard) == SEEN_SYNC_OK);
+    assert(seen_executor_core_guard_view((int64_t)(uintptr_t)&guard_wrapper,
+        guard, address) == address);
+    assert(seen_executor_core_release_bound(&guard,
+        (int64_t)(uintptr_t)&guard_wrapper, address) == SEEN_SYNC_BUSY);
+    assert(guard); /* ordinary release cannot discard a held mutex */
+    GuardProbe guard_probe = {bound[0], (int64_t)(uintptr_t)&wrappers[0],
+        address, guard, (int64_t)(uintptr_t)&guard_wrapper, 0};
+    pthread_t contender;
+    assert(pthread_create(&contender, NULL, guard_other_thread, &guard_probe) == 0);
+    assert(pthread_join(contender, NULL) == 0);
+    assert(seen_executor_core_guard_release(&guard,
+        (int64_t)(uintptr_t)&guard_wrapper, address) == SEEN_SYNC_OK && !guard);
+    assert(seen_sync_mutex_destroy(&mutex) == SEEN_SYNC_OK && !mutex);
+    assert(seen_executor_live_core_leases() == 1);
     int churn_wrappers[4096];
     uint64_t probes_before = seen_executor_core_test_binding_probes();
     for (int i = 0; i < 4096; ++i) {

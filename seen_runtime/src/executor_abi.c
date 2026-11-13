@@ -145,6 +145,7 @@ extern int64_t seen_region_owns(void *) __attribute__((weak));
 typedef struct SeenExecutorCoreSlot {
     int64_t payload;
     SeenExecutorCoreCleanup cleanup;
+    uint64_t mutex;
     _Atomic uint64_t strong;
     uint32_t generation;
     int occupied;
@@ -190,6 +191,7 @@ int32_t seen_executor_core_register(int64_t payload, int64_t cleanup,
     ++slot->generation;
     slot->payload = payload;
     slot->cleanup = (SeenExecutorCoreCleanup)(uintptr_t)cleanup;
+    slot->mutex = 0;
     atomic_store_explicit(&slot->strong, 1, memory_order_relaxed);
     slot->occupied = 1;
     *out_lease = seen_executor_thread_handle(index, slot->generation);
@@ -284,6 +286,8 @@ typedef struct SeenExecutorCoreLeaseSlot {
     int64_t wrapper;
     uint32_t generation;
     uint32_t next_free;
+    int guard_held;
+    pthread_t guard_thread;
 } SeenExecutorCoreLeaseSlot;
 static SeenExecutorCoreLeaseSlot
     seen_executor_core_leases[SEEN_EXECUTOR_CORE_LEASE_SLOTS];
@@ -385,6 +389,7 @@ static int32_t seen_executor_core_bind_locked(uint64_t core, int64_t wrapper,
     ++lease->generation;
     lease->core = core;
     lease->wrapper = wrapper;
+    lease->guard_held = 0;
     *out_bound = seen_executor_thread_handle(available, lease->generation);
     atomic_fetch_add_explicit(&seen_executor_core_lease_count, 1,
                                memory_order_relaxed);
@@ -462,6 +467,10 @@ int32_t seen_executor_core_release_bound(uint64_t *bound, int64_t wrapper,
         pthread_mutex_unlock(&seen_executor_core_registry);
         return SEEN_SYNC_INVALID;
     }
+    if (lease->guard_held) {
+        pthread_mutex_unlock(&seen_executor_core_registry);
+        return SEEN_SYNC_BUSY;
+    }
     uint64_t core = lease->core;
     uint32_t binding = seen_executor_binding_index(wrapper);
     if (binding == SEEN_EXECUTOR_LEASE_BINDINGS ||
@@ -483,6 +492,87 @@ int32_t seen_executor_core_release_bound(uint64_t *bound, int64_t wrapper,
      * release of another wrapper cannot finalize its payload before us. */
     return seen_executor_core_release(&core);
 }
+int32_t seen_executor_core_set_mutex(uint64_t bound, int64_t wrapper,
+    int64_t payload, uint64_t mutex) {
+    if (!mutex) return SEEN_SYNC_INVALID;
+    if (pthread_mutex_lock(&seen_executor_core_registry) != 0)
+        return SEEN_SYNC_UNAVAILABLE;
+    SeenExecutorCoreLeaseSlot *lease =
+        seen_executor_core_bound_slot(bound, wrapper, payload);
+    int32_t status = SEEN_SYNC_INVALID;
+    if (lease) {
+        SeenExecutorCoreSlot *core = seen_executor_core_slot(lease->core);
+        if (!core->mutex) { core->mutex = mutex; status = SEEN_SYNC_OK; }
+        else if (core->mutex == mutex) { status = SEEN_SYNC_OK; }
+    }
+    pthread_mutex_unlock(&seen_executor_core_registry);
+    return status;
+}
+
+int32_t seen_executor_core_guard_acquire(uint64_t bound, int64_t wrapper,
+    int64_t payload, int64_t guard, int64_t deadline, uint64_t *out_bound) {
+    int32_t status = seen_executor_core_clone_bound(bound, wrapper, payload,
+                                                    guard, out_bound);
+    if (status != SEEN_SYNC_OK) return status;
+    if (pthread_mutex_lock(&seen_executor_core_registry) != 0) abort();
+    SeenExecutorCoreLeaseSlot *lease =
+        seen_executor_core_bound_slot(*out_bound, guard, payload);
+    SeenExecutorCoreSlot *core = lease ? seen_executor_core_slot(lease->core) : NULL;
+    uint64_t mutex = core ? core->mutex : 0;
+    pthread_mutex_unlock(&seen_executor_core_registry);
+    status = mutex ? seen_sync_mutex_lock_until(mutex, deadline) : SEEN_SYNC_INVALID;
+    if (status == SEEN_SYNC_OK) {
+        if (pthread_mutex_lock(&seen_executor_core_registry) != 0) abort();
+        lease = seen_executor_core_bound_slot(*out_bound, guard, payload);
+        if (!lease) abort();
+        lease->guard_thread = pthread_self();
+        lease->guard_held = 1;
+        pthread_mutex_unlock(&seen_executor_core_registry);
+    } else if (seen_executor_core_release_bound(out_bound, guard, payload) !=
+                 SEEN_SYNC_OK) abort();
+    return status;
+}
+
+int64_t seen_executor_core_guard_view(int64_t guard, uint64_t bound,
+    int64_t payload) {
+    if (pthread_mutex_lock(&seen_executor_core_registry) != 0) abort();
+    SeenExecutorCoreLeaseSlot *lease =
+        seen_executor_core_bound_slot(bound, guard, payload);
+    int valid = lease && lease->guard_held &&
+        pthread_equal(lease->guard_thread, pthread_self());
+    pthread_mutex_unlock(&seen_executor_core_registry);
+    if (!valid) abort();
+    return payload;
+}
+
+int32_t seen_executor_core_guard_release(uint64_t *bound, int64_t guard,
+    int64_t payload) {
+    if (!bound) return SEEN_SYNC_INVALID;
+    if (!*bound) return SEEN_SYNC_OK;
+    if (pthread_mutex_lock(&seen_executor_core_registry) != 0)
+        return SEEN_SYNC_UNAVAILABLE;
+    SeenExecutorCoreLeaseSlot *lease =
+        seen_executor_core_bound_slot(*bound, guard, payload);
+    if (!lease || !lease->guard_held ||
+        !pthread_equal(lease->guard_thread, pthread_self())) {
+        pthread_mutex_unlock(&seen_executor_core_registry);
+        return SEEN_SYNC_INVALID;
+    }
+    SeenExecutorCoreSlot *core = seen_executor_core_slot(lease->core);
+    uint64_t mutex = core->mutex;
+    /* No payload access can outlive this caller-owned guard. It remains an
+     * owning strong count throughout unlock and until unbinding completes. */
+    pthread_mutex_unlock(&seen_executor_core_registry);
+    int32_t status = seen_sync_mutex_unlock(mutex);
+    if (status != SEEN_SYNC_OK) return status;
+    if (pthread_mutex_lock(&seen_executor_core_registry) != 0) abort();
+    lease = seen_executor_core_bound_slot(*bound, guard, payload);
+    if (!lease) abort();
+    lease->guard_held = 0;
+    pthread_mutex_unlock(&seen_executor_core_registry);
+    return seen_executor_core_release_bound(bound, guard, payload);
+}
+
 uint64_t seen_executor_live_core_leases(void) {
     return atomic_load_explicit(&seen_executor_core_lease_count,
                                 memory_order_relaxed);
@@ -688,6 +778,24 @@ int64_t seen_executor_core_view_bound(int64_t wrapper, uint64_t bound,
 int32_t seen_executor_core_release_bound(uint64_t *bound, int64_t wrapper,
     int64_t payload) {
     (void)wrapper; (void)payload;
+    if (bound && !*bound) return SEEN_SYNC_OK;
+    return SEEN_SYNC_UNSUPPORTED;
+}
+int32_t seen_executor_core_set_mutex(uint64_t bound, int64_t wrapper,
+    int64_t payload, uint64_t mutex) {
+    (void)bound; (void)wrapper; (void)payload; (void)mutex;
+    return SEEN_SYNC_UNSUPPORTED;
+}
+int32_t seen_executor_core_guard_acquire(uint64_t bound, int64_t wrapper,
+    int64_t payload, int64_t guard, int64_t deadline, uint64_t *out_bound) {
+    (void)bound; (void)wrapper; (void)payload; (void)guard; (void)deadline;
+    (void)out_bound; return SEEN_SYNC_UNSUPPORTED;
+}
+int64_t seen_executor_core_guard_view(int64_t guard, uint64_t bound,
+    int64_t payload) { (void)guard; (void)bound; (void)payload; abort(); }
+int32_t seen_executor_core_guard_release(uint64_t *bound, int64_t guard,
+    int64_t payload) {
+    (void)guard; (void)payload;
     if (bound && !*bound) return SEEN_SYNC_OK;
     return SEEN_SYNC_UNSUPPORTED;
 }
