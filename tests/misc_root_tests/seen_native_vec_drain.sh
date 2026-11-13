@@ -8,7 +8,7 @@ if [ "${SEEN_CAPPED_PLATFORM_REGRESSION_ACTIVE:-0}" != 1 ]; then
 fi
 bash "$CAP" --verify-platform-active "$SCOPE"
 WORK="$(mktemp -d "$SEEN_ARTIFACT_ROOT/native-vec-drain.XXXXXX")"
-trap 'status=$?; [ "$status" -ne 0 ] || rm -rf -- "$WORK"; exit "$status"' EXIT
+echo "Vec transfer evidence: $WORK"
 for mode in plain undefined address; do
     flags=()
     if [ "$mode" != plain ]; then flags=(-fsanitize="$mode" -fno-sanitize-recover=all); fi
