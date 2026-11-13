@@ -5,8 +5,8 @@ import codegen.ir_type_mapping.{isClassTypeImpl, isDataTypeImpl, isClassHandleLi
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl, releaseLiteralStorageImpl}
 import codegen.ir_declarations.{emitNoneConstructorImpl}
 import codegen.ir_option_constructor_state.{emitTypedSomeConstructorState}
-import codegen.ir_autofree_state.{dropUsesMemberwiseCopyState, dropTakeValueReferenceState}
-import codegen.ir_drop_glue.{dropOverwriteSuppressed, dropValueAliasGroupTemp}
+import codegen.ir_autofree_state.{dropUsesMemberwiseCopyState, dropTakeValueReferenceState, dropRegisterInlineValueTempState}
+import codegen.ir_drop_glue.{dropOverwriteSuppressed, dropValueAliasGroupTemp, dropValueRegisterHandleTemp, dropValueClaimHandleTemp, dropValueClaimGroupTemp}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
 import codegen.ir_codegen_type_state.{isInlineDataStructState, isDataTypeState, mapTypeState, getDataTypeSizeState}
 import codegen.ir_option_aggregate.{emitOptionAggregateConstructorImpl}
@@ -39,6 +39,54 @@ fun prepareOwnedValueStoreCoreImpl(output: StringBuilder, typeName: String,
     valueReg: String, literalAddress: Bool) r: String {
     return prepareValueReferenceCoreImpl(output, typeName, valueReg,
         literalAddress, true)
+}
+
+// An owning argument is evaluated before later arguments, but the callee
+// has not received it yet. Park the acquired count so a later `?`/return
+// still cleans it. Committing claims this same count, never a second retain.
+fun parkOwnedValueArgumentCoreImpl(output: StringBuilder, typeName: String,
+    valueReg: String) r: String {
+    if not dropUsesMemberwiseCopyState(typeName) { return valueReg }
+    if valueReg == "0" or valueReg == "null" or
+        valueReg == "zeroinitializer" { return valueReg }
+    // Different argument copies may reuse one source SSA register. Give each
+    // acquired reference a distinct ledger identity rather than deduplicating
+    // two counts under that register.
+    let regBox = getFeatureRegBoxImpl()
+    let parked = getNextRegFn(regBox)
+    var registered = false
+    if isInlineDataStructState(typeName) {
+        let stack = getNextRegFn(regBox)
+        let slot = getNextRegFn(regBox)
+        let llvmType = mapTypeState(typeName)
+        output.append("  " + stack + " = call ptr @llvm.stacksave()\n")
+        output.append("  " + slot + " = alloca " + llvmType + "\n")
+        output.append("  store " + llvmType + " " + valueReg + ", ptr " + slot + "\n")
+        output.append("  " + parked + " = load " + llvmType + ", ptr " + slot + "\n")
+        output.append("  call void @llvm.stackrestore(ptr " + stack + ")\n")
+        registered = dropRegisterInlineValueTempState(output, typeName,
+            parked, false)
+    } else {
+        output.append("  " + parked + " = add i64 " + valueReg + ", 0\n")
+        registered = dropValueRegisterHandleTemp(output, parked, typeName)
+    }
+    if not registered {
+        abort("error[E_VALUE_REFERENCE_TRACKING]: cannot park pending owning Value argument")
+    }
+    return parked
+}
+fun commitOwnedValueArgumentCoreImpl(output: StringBuilder,
+    typeName: String, valueReg: String) r: Void {
+    if not dropUsesMemberwiseCopyState(typeName) { return }
+    if valueReg == "0" or valueReg == "null" or
+        valueReg == "zeroinitializer" { return }
+    var claimed = false
+    if isInlineDataStructState(typeName) {
+        claimed = dropValueClaimGroupTemp(output, valueReg, typeName)
+    } else { claimed = dropValueClaimHandleTemp(output, valueReg, typeName) }
+    if not claimed {
+        abort("error[E_VALUE_REFERENCE_TRACKING]: cannot transfer pending owning Value argument")
+    }
 }
 
 fun optionStoreInnerTypeCoreImpl(targetSeenType: String) r: String {

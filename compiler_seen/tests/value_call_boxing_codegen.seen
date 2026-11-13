@@ -2,10 +2,16 @@ import str.string.{StringBuilder}
 import typechecker.safety_mode.{setDropModeEnabled}
 import codegen.ir_drop_glue.{dropResetValueLayouts, dropBindValueLayouts,
     dropBindActiveValueLayouts, dropValueRegisterHandleTemp,
-    emitDropStringFunctionSlots, dropResetFunctionState}
+    emitDropStringFunctionSlots, dropResetFunctionState,
+    dropStringTempMark, emitDropStringReleaseTempsFrom}
 import codegen.ir_generic_aggregate.{genericAggregateRegistryImpl}
+import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl,
+    getGlobalStructLayoutsImpl, getGlobalStructFieldTypesImpl,
+    getGlobalStructSizesImpl, getGlobalStructMethodNamesImpl,
+    getGlobalStructMethodRetTypesImpl, getGlobalStructFieldNamesImpl}
 import codegen.ir_assignment_coerce.{prepareOwnedValueStoreCoreImpl,
-    prepareValueReferenceCoreImpl}
+    prepareValueReferenceCoreImpl, parkOwnedValueArgumentCoreImpl,
+    commitOwnedValueArgumentCoreImpl}
 import codegen.ir_call_args.{appendPreparedCallArgImpl}
 import codegen.ir_option_aggregate.{emitOptionAggregateConstructorImpl,
     emitOptionAggregateUnwrapImpl, emitOptionAggregateDropImpl}
@@ -73,6 +79,13 @@ fun main() r: Int {
     immutableFields.push("text")
     genericAggregateRegistryImpl().registerDecorator(canonical,
         "immutable_field", immutableFields)
+    getGlobalStructNamesImpl().push(canonical)
+    getGlobalStructLayoutsImpl().push("{ %SeenString }")
+    getGlobalStructFieldTypesImpl().push("String")
+    getGlobalStructSizesImpl().push(16)
+    getGlobalStructMethodNamesImpl().push("")
+    getGlobalStructMethodRetTypesImpl().push("")
+    getGlobalStructFieldNamesImpl().push("text")
     dropBindValueLayouts("", canonical)
     dropBindActiveValueLayouts("", canonical)
     let tracked = StringBuilder.new()
@@ -92,6 +105,25 @@ fun main() r: Int {
     prepareOwnedValueStoreCoreImpl(copied, canonical, "%borrowed", false)
     requireCallBoxing(copied.toString().contains("@seen_value_retain(ptr"),
         "owning borrowed Value argument must acquire its independent count")
+    let beforePending = dropStringTempMark()
+    let pending = StringBuilder.new()
+    let firstPending = parkOwnedValueArgumentCoreImpl(pending, canonical, "%borrowed")
+    let secondPending = parkOwnedValueArgumentCoreImpl(pending, canonical, "%borrowed")
+    requireCallBoxing(firstPending != secondPending,
+        "two acquired argument counts sharing one SSA source need distinct ledger entries")
+    commitOwnedValueArgumentCoreImpl(pending, canonical, firstPending)
+    let earlyExit = StringBuilder.new()
+    emitDropStringReleaseTempsFrom(earlyExit, registers, beforePending)
+    requireCallBoxing(earlyExit.toString().contains("Child.__value_release"),
+        "later argument early exit must release the still-pending owning count")
+    let beforeCommitted = dropStringTempMark()
+    let committed = StringBuilder.new()
+    let callArgument = parkOwnedValueArgumentCoreImpl(committed, canonical, "%borrowed")
+    commitOwnedValueArgumentCoreImpl(committed, canonical, callArgument)
+    let afterCall = StringBuilder.new()
+    emitDropStringReleaseTempsFrom(afterCall, registers, beforeCommitted)
+    requireCallBoxing(not afterCall.toString().contains("Child.__value_release"),
+        "committed owning argument must not also be released by the caller")
     dropResetValueLayouts()
     dropResetFunctionState()
     println("PASS: Value call materialization and Option/Result box ABI")

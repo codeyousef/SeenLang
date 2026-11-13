@@ -9,7 +9,7 @@ import codegen.ir_codegen_global_state.{registerBoxedTraitImplWithGlobalStateImp
 import codegen.ir_optimization.{paramSeenTypeImpl, paramClosedTypeImpl}
 import codegen.ir_link_gen.{linkLoweringActive, isLinkTypeName, linkTargetTypeName, emitLinkCheckedAccess}
 import codegen.ir_module_function_identity.{moduleClosedTypeIdentityImpl}
-import codegen.ir_assignment_coerce.{coerceOptionStoreValueCoreImpl, prepareValueReferenceCoreImpl}
+import codegen.ir_assignment_coerce.{coerceOptionStoreValueCoreImpl, prepareValueReferenceCoreImpl, parkOwnedValueArgumentCoreImpl, commitOwnedValueArgumentCoreImpl}
 import codegen.ir_codegen_feature_state.{getFeatureBlockBoxImpl, getFeatureRegBoxImpl, setDefaultFillArgsImpl, getDefaultFillArgRegsImpl, getDefaultFillArgTypeStrsImpl, getFeatureDynParamFuncsImpl, getFeatureFloatParamFuncNamesImpl, getFeatureFloatParamParamIdxsImpl, getFeatureMoveOnlyClassesImpl, getFeatureFuncParamCountArrImpl, getFeatureFuncDefaultsArrImpl}
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getStringConstantPrefixWithGlobalStateImpl}
 import codegen.ir_codegen_global_state.{getModuleConstantNamesWithGlobalStateImpl, getModuleConstantValuesWithGlobalStateImpl, getModuleConstantTypesWithGlobalStateImpl}
@@ -232,6 +232,9 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
     if g_moduleFunctionOwner != "" {
         callerUnmigrated = moduleOnUnmigratedList(g_moduleFunctionOwner)
     }
+    // Empty in the inactive pipeline: do not allocate per-call scratch arrays
+    // while self-hosting. Records exist only for actual owning Value args.
+    var pendingValueArguments: String = ""
     var argIdx = 0
     while argIdx < arguments.length() {
         let argExpr = arguments[argIdx]
@@ -318,6 +321,11 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
             argReg = prepareValueReferenceCoreImpl(output, argType, argReg,
                 argExpr.kind == "StructLiteral", not argumentBorrows)
             if isInlineDataStructState(argType) { preparedKind = "ValueMaterialized" }
+            if not argumentBorrows {
+                argReg = parkOwnedValueArgumentCoreImpl(output, argType, argReg)
+                pendingValueArguments = pendingValueArguments + argType +
+                    "\t" + argReg + "\n"
+            }
         }
         let argLlvmType = mapTypeState(argType)
         if enableDynBoxing and not argType.startsWith("dyn ") {
@@ -362,6 +370,18 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
             }
         }
         argIdx = argIdx + 1
+    }
+    var pending = 0
+    while pending < pendingValueArguments.length() {
+        let split = pendingValueArguments.indexOf("\t", pending)
+        let end = pendingValueArguments.indexOf("\n", split + 1)
+        if split < pending or end < split {
+            abort("error[E_VALUE_REFERENCE_TRACKING]: malformed pending Value argument")
+        }
+        commitOwnedValueArgumentCoreImpl(output,
+            pendingValueArguments.substring(pending, split),
+            pendingValueArguments.substring(split + 1, end))
+        pending = end + 1
     }
 }
 
