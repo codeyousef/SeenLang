@@ -137,3 +137,9 @@ for case in option_after_transfer result_after_transfer; do
         exit 1
     }
 done
+
+source="$ROOT_DIR/tests/fixtures/copy-region-escape/main.seen"
+run_compiler check "$source" > "$TMP_DIR/copy-region-escape-check.log" 2>&1
+for profile in fast release undefined address; do
+    compile_case "$profile" copy-region-escape "$source"
+done

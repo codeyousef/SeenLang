@@ -1,0 +1,50 @@
+import str.string.{StringBuilder}
+extern "C" fun seen_memory_used_bytes() r: Int
+class TextValue { let text: String }
+fun bytes() r: Int { unsafe { return seen_memory_used_bytes() } }
+fun regionalString(seed: Int) r: String {
+    region {
+        let text = "regional-string-" + seed.toString()
+        return text
+    }
+}
+fun regionalValue(seed: Int) r: TextValue {
+    region {
+        let text = "regional-value-" + seed.toString()
+        let value = TextValue{text: text}
+        return value
+    }
+}
+// The result stores an independent owning String count. A transient builder
+// view must be acquired at this sink while its source buffer is still alive.
+fun keep(text: String) r: TextValue { return TextValue{text: text} }
+fun round(seed: Int) r: Void {
+    let text = regionalString(seed)
+    let value = regionalValue(seed)
+    let copy = value
+    if text != "regional-string-" + seed.toString() or
+        copy.text != "regional-value-" + seed.toString() {
+        abort("Copy values must keep independent heap lifetimes outside their region")
+    }
+    let builder = StringBuilder.new()
+    builder.append("builder-view-")
+    builder.append(seed.toString())
+    let retained = keep(builder.view())
+    builder.parts.free()
+    builder.free()
+    if retained.text != "builder-view-" + seed.toString() {
+        abort("owning String acquisition must preserve a builder view after buffer release")
+    }
+}
+fun main() r: Int {
+    round(0)
+    let baseline = bytes()
+    var seed = 0
+    while seed < 50 {
+        round(seed)
+        if bytes() != baseline { abort("escaping region Copy or acquired builder view leaked") }
+        seed = seed + 1
+    }
+    println("PASS: region Copy escapes and owning builder views preserve independent lifetimes")
+    return 0
+}
