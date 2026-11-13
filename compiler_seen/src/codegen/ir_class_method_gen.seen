@@ -70,6 +70,7 @@ fun buildMethodAttrsImpl(methods: Array<FunctionNode>, methodIdx: Int,
         }
     }
 
+    if method.isAsync { methodAttrs = methodAttrs + " presplitcoroutine" }
     return methodAttrs
 }
 
@@ -167,8 +168,10 @@ fun emitClassMethodSignatureStateImpl(output: StringBuilder,
 
     let methodAttrs = buildMethodAttrsImpl(methods, methodIdx, className,
         methodName, selfCallFuncs, selfCallNames, selfCallCount)
+    var actualReturnType = returnType
+    if methods[methodIdx].isAsync { actualReturnType = "ptr" }
     var methodRetPrefix = "define "
-    if returnType == "i64" or returnType == "double" or returnType == "i1" {
+    if actualReturnType == "i64" or actualReturnType == "double" or actualReturnType == "i1" {
         methodRetPrefix = "define noundef "
     }
     var symbol = className + "_" + methodName
@@ -176,7 +179,7 @@ fun emitClassMethodSignatureStateImpl(output: StringBuilder,
         symbol = genericAggregateStaticConstantDeclarationSymbolImpl(className,
             methodName)
     }
-    output.append(methodRetPrefix + returnType + " @" +
+    output.append(methodRetPrefix + actualReturnType + " @" +
         quoteIdentIfNeededImpl(symbol) + "(")
 
     var hasThis = false

@@ -4,14 +4,15 @@ import codegen.source_coverage_state.{beginSourceCoverageFunction, endSourceCove
 import parser.real_parser.{FunctionNode}
 import str.string.{StringBuilder}
 import codegen.ir_drop_glue.{dropSetInDestructor, dropFunctionHasUnsafeBody, dropUnsafeEnter, dropUnsafeExit}
-import codegen.ir_autofree_state.{dropRegisterOwnParamsState, dropFunctionFallthroughState, dropStringEnterFunctionState}
+import codegen.ir_autofree_state.{dropRegisterOwnParamsState, dropFunctionFallthroughState, dropStringEnterFunctionState, dropAsyncPromiseCleanupSymbolState}
 import codegen.ir_class_method_gen.{tryEmitOptionClassMethodShimImpl, collectClassMethodParameterInfoImpl, emitClassMethodSignatureStateImpl, emitClassMethodReceiverBindingStateImpl, emitClassMethodParameterBindingsStateImpl, emitClassMethodConstructorSetupStateImpl, tryEmitClassMethodConstructorReturnStateImpl, emitClassMethodDefaultReturnStateImpl}
-import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, setFeatureCurrentClassParentNameImpl}
+import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl, setFeatureCurrentClassParentNameImpl}
 import codegen.ir_codegen_global_state.{setCurrentFunctionReturnTypeWithGlobalStateImpl, setGlobalCurrentClassNameImpl, getCurrentFunctionReturnTypeWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, getPreAllocatedTypesWithGlobalStateImpl, setPreAllocatedRegsWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructSizesImpl, getGlobalStructLayoutsImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, getGlobalFuncNamesImpl, getGlobalFuncRetTypesImpl, getBlockTerminatedWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl}
 import codegen.ir_codegen_metrics_state.{cseClear, getMetricsSelfCallFuncsImpl, getMetricsSelfCallNamesImpl, getMetricsSelfCallCountImpl}
 import codegen.ir_codegen_state.{getSharedCodegenState}
 import codegen.ir_codegen_type_state.{mapTypeState}
-import codegen.ir_function_entry_exit.{emitPreAllocatedAllocasImpl}
+import codegen.ir_function_entry_exit.{emitPreAllocatedAllocasImpl, functionPromiseLlvmTypeImpl}
+import codegen.ir_function_signature_emit.{emitAsyncCoroutinePreambleImpl, emitAsyncCoroutineEpilogueImpl}
 import codegen.ir_function_state.{getCurrentFunctionEmissionStateImpl, resetFunctionEmissionForFunctionImpl, resetFunctionLoweringOptionsStateImpl}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_return_type_driver.{resolveMethodReturnTypeFromListState}
@@ -30,6 +31,8 @@ fun resetClassMethodGenerationStateState(ctx: CodegenLoweringContext,
     setFeatureCurrentClassParentNameImpl(parentName)
     resetFunctionLoweringOptionsStateImpl(
         currentLoweringFunctionOptions(ctx))
+    let methodOptions = currentLoweringFunctionOptions(ctx)
+    methodOptions.isAsync = methods[methodIdx].isAsync
     resetFunctionEmissionForFunctionImpl(
         getCurrentFunctionEmissionStateImpl())
     cseClear()
@@ -104,6 +107,22 @@ fun generateClassMethodFromListState(ctx: CodegenLoweringContext,
         mappedMethodParamTypes, quotedMethodArgNames,
         getMetricsSelfCallFuncsImpl(), getMetricsSelfCallNamesImpl(),
         getMetricsSelfCallCountImpl())
+    let methodEmission = getCurrentFunctionEmissionStateImpl()
+    var methodPromiseType: String = ""
+    if method.isAsync {
+        methodPromiseType = functionPromiseLlvmTypeImpl(getSharedCodegenState())
+        let promiseBox = Array<String>(); let idBox = Array<String>()
+        let handleBox = Array<String>(); let finalBox = Array<String>()
+        let cleanupBox = Array<String>()
+        emitAsyncCoroutinePreambleImpl(output, getFeatureRegBoxImpl(),
+            getFeatureBlockBoxImpl(), methodPromiseType, promiseBox, idBox,
+            handleBox, finalBox, cleanupBox)
+        methodEmission.asyncPromise = promiseBox[0]
+        methodEmission.asyncCoroId = idBox[0]
+        methodEmission.asyncCoroHdl = handleBox[0]
+        methodEmission.asyncFinalLabel = finalBox[0]
+        methodEmission.asyncCleanupLabel = cleanupBox[0]
+    }
     setActiveVarCountWithGlobalStateImpl(
         emitClassMethodReceiverBindingStateImpl(output, getFeatureRegBoxImpl(),
         methodVarNames, methodVarRegs, methodVarTypes,
@@ -156,7 +175,24 @@ fun generateClassMethodFromListState(ctx: CodegenLoweringContext,
         getFeatureRegBoxImpl(), methodVarNames, methodVarRegs,
         getBoundedActiveVarCountWithGlobalStateImpl(methodVarNames),
         methodName, getBlockTerminatedWithGlobalStateImpl()))
-    emitClassMethodDefaultReturnStateImpl(output, returnType,
-        getBlockTerminatedWithGlobalStateImpl())
+    if method.isAsync {
+        if not getBlockTerminatedWithGlobalStateImpl() {
+            if methodPromiseType != "void" {
+                output.append("  store " + methodPromiseType + " zeroinitializer, ptr " +
+                    methodEmission.asyncPromise + "\n")
+            }
+            output.append("  br label %" + methodEmission.asyncFinalLabel + "\n")
+        }
+        let promiseDrop = dropAsyncPromiseCleanupSymbolState(
+            getCurrentFunctionReturnTypeWithGlobalStateImpl())
+        emitAsyncCoroutineEpilogueImpl(output, getFeatureRegBoxImpl(),
+            getFeatureBlockBoxImpl(), methodEmission.asyncCoroId,
+            methodEmission.asyncCoroHdl, methodEmission.asyncFinalLabel,
+            methodEmission.asyncCleanupLabel, methodEmission.asyncPromise,
+            promiseDrop)
+    } else {
+        emitClassMethodDefaultReturnStateImpl(output, returnType,
+            getBlockTerminatedWithGlobalStateImpl())
+    }
     output.append("}\n\n")
 }

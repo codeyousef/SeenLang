@@ -7,6 +7,19 @@ class Resource {
     fun drop() r: Void { drops = drops + 1 }
 }
 class ImmutableText { let text: String }
+class AsyncWorker {
+    let prefix: String
+    @async
+    fun read(seed: Int) r: String {
+        async_yield()
+        return this.prefix + seed.toString()
+    }
+    @async
+    static fun sum(seed: Int) r: Int {
+        async_yield()
+        return seed + 7
+    }
+}
 data struct TextPair(first: String, second: String)
 fun bytes() r: Int { unsafe { return seen_memory_used_bytes() } }
 fun depth() r: Int { unsafe { return seen_region_scope_depth() } }
@@ -52,6 +65,11 @@ fun captured(resource: Resource) r: String {
     return resource.text
 }
 fun round(seed: Int) r: Void {
+    let worker = AsyncWorker{prefix: "method-"}
+    let methodText = await worker.read(seed)
+    if methodText != "method-" + seed.toString() or await AsyncWorker.sum(seed) != seed + 7 {
+        abort("async methods must return and consume actual typed frames")
+    }
     let before = drops
     let deferred = defers
     let task = textTask(seed)
