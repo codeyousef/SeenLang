@@ -1,0 +1,54 @@
+// OUTPUT: total=12 code=7 early=3
+// Reading a Result without taking its owned payload leaves it intact:
+// an early return that consumes it ends that path; a Copy payload is
+// copied out; a field read through unwrapErr() only borrows it.
+import core.result.{Result, Ok, Err}
+
+class Failure {
+    var code: Int
+}
+
+fun attempt(value: Int) r: Result<Int, Failure> {
+    if value < 0 {
+        return Err<Int, Failure>(Failure{code: 7})
+    }
+    return Ok<Int, Failure>(value * 2)
+}
+
+fun forward(value: Int) r: Result<Int, Failure> {
+    let result = attempt(value)
+    if result.isErr() {
+        return Err<Int, Failure>(result.unwrapErr())
+    }
+    let doubled = result.unwrap()
+    if doubled > 100 {
+        abort("too large")
+    }
+    return result
+}
+
+fun failureCode(value: Int) r: Int {
+    let result = attempt(value)
+    var code = 0
+    if result.isErr() {
+        code = result.unwrapErr().code
+    }
+    let again = result
+    return code
+}
+
+fun main() r: Int {
+    let first = forward(6)
+    var total = 0
+    if first.isOkay() {
+        total = first.unwrap()
+    }
+    let code = failureCode(-1)
+    var early = 0
+    let failed = forward(-4)
+    if failed.isErr() {
+        early = 3
+    }
+    println("total={total} code={code} early={early}")
+    return 0
+}

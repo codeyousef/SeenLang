@@ -4,13 +4,13 @@ import codegen.source_coverage_state.{sourceCoverageActive, coverSourceBranch}
 import parser.real_parser.{StatementNode}
 import str.string.{StringBuilder}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl}
-import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, getBlockTerminatedWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl, bindNarrowedNamesWithGlobalStateImpl}
+import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, getBlockTerminatedWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl, bindNarrowedNamesWithGlobalStateImpl, resolveNarrowSlotWithGlobalStateImpl, getPreAllocatedVarsWithGlobalStateImpl, getPreAllocatedTypesWithGlobalStateImpl}
 import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_function_body.{planFunctionBodyConstantIfImpl, emitFunctionBodyConstantIfNoteImpl, emitFunctionBodyPairedSelectStoreImpl, emitFunctionBodySingleArmSelectStoreImpl, emitFunctionBodyIfBranchingImpl}
 import codegen.ir_drop_glue.{dropSlotIsOwner, dropGlueActive, dropOwnerCount, dropOwnerBase}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_ml_logging.{mlLogDecision}
-import codegen.ir_optimization.{getNextRegFn, narrowNamesWhenTrueImpl, narrowNamesWhenFalseImpl, narrowNamesAfterIfImpl}
+import codegen.ir_optimization.{getNextRegFn, narrowNamesWhenTrueImpl, narrowNamesWhenFalseImpl, narrowNamesAfterIfImpl, narrowSlotNameImpl, narrowReceiverNameImpl, narrowPathExprImpl}
 import codegen.ir_stmt_gen.{emitConditionToI1Impl, computeIfBranchWeightMetadataForStatementImpl, finalizeConditionalEndBlockImpl, emitIfLetBindingStateImpl}
 import codegen.ir_stmt_select_plan.{planPairedAssignmentSelectIfImpl, planSingleArmSelectIfImpl}
 import codegen.ir_variable_gen.{findActiveVariableIndexImpl, storeActiveVariableBindingImpl}
@@ -196,6 +196,8 @@ fun generateIfStatementState(ctx: CodegenLoweringContext,
     let savedNarrowCount = getBoundedActiveVarCountWithGlobalStateImpl(varNames)
     let _ = bindNarrowedNamesWithGlobalStateImpl(output, getFeatureRegBoxImpl(),
         varNames, varRegs, varTypes, narrowTrue, stmt.line, stmt.column, "t")
+    bindNarrowedPathsState(ctx, output, varNames, varRegs, varTypes,
+        narrowTrue, stmt.line, stmt.column, "t")
     lowerBlock(ctx, stmt.thenBranch)
     setActiveVarCountWithGlobalStateImpl(savedNarrowCount)
     let thenTerminated = getBlockTerminatedWithGlobalStateImpl()
@@ -210,6 +212,8 @@ fun generateIfStatementState(ctx: CodegenLoweringContext,
         let _ = bindNarrowedNamesWithGlobalStateImpl(output,
             getFeatureRegBoxImpl(), varNames, varRegs, varTypes, narrowFalse,
             stmt.line, stmt.column, "e")
+        bindNarrowedPathsState(ctx, output, varNames, varRegs, varTypes,
+            narrowFalse, stmt.line, stmt.column, "e")
         lowerBlock(ctx, stmt.elseBranch)
         setActiveVarCountWithGlobalStateImpl(savedNarrowCount)
     }
@@ -238,6 +242,8 @@ fun generateIfStatementState(ctx: CodegenLoweringContext,
         let _ = bindNarrowedNamesWithGlobalStateImpl(output,
             getFeatureRegBoxImpl(), varNames, varRegs, varTypes, afterNames,
             stmt.line, stmt.column, "a")
+        bindNarrowedPathsState(ctx, output, varNames, varRegs, varTypes,
+            afterNames, stmt.line, stmt.column, "a")
     }
     setBlockTerminatedWithGlobalStateImpl(allBranchesTerminated)
     return IfStatementDriverResult.new(branchesEliminated)
@@ -333,4 +339,46 @@ fun generateIfLetStatementState(ctx: CodegenLoweringContext,
         output.append(branching.endLabel + ":\n")
     }
     setBlockTerminatedWithGlobalStateImpl(allBranchesTerminated)
+}
+
+// FEL-3121: bind narrowed field paths (`if this.tail != null`). The path is
+// evaluated once on entry and its unwrapped handle kept in the reserved slot;
+// the pre-scan renamed the path's receivers in the region to that binding.
+fun bindNarrowedPathsState(ctx: CodegenLoweringContext, output: StringBuilder,
+    varNames: Array<String>, varRegs: Array<String>, varTypes: Array<String>,
+    names: Array<String>, line: Int, column: Int, tag: String) r: Void {
+
+    var i = 0
+    while i < names.length() {
+        let path = names[i]
+        if path.indexOf(".", 0) >= 0 {
+            let slotReg = resolveNarrowSlotWithGlobalStateImpl(
+                narrowSlotNameImpl(path, line, column, tag))
+            if slotReg != "" {
+                let receiverName = narrowReceiverNameImpl(path)
+                var payload: String = ""
+                let collectedNames = getPreAllocatedVarsWithGlobalStateImpl()
+                let collectedTypes = getPreAllocatedTypesWithGlobalStateImpl()
+                var c = collectedNames.length() - 1
+                while c >= 0 and payload == "" {
+                    if collectedNames[c] == receiverName and c < collectedTypes.length() {
+                        payload = collectedTypes[c]
+                    }
+                    c = c - 1
+                }
+                let boxReg = lowerExpression(ctx, narrowPathExprImpl(path))
+                let valueReg = getNextRegFn(getFeatureRegBoxImpl())
+                output.append("  " + valueReg +
+                    " = call i64 @__seen_opt_val(i64 " + boxReg + ")\n")
+                output.append("  store i64 " + valueReg + ", ptr " + slotReg +
+                    "\n")
+                let activeCount = getBoundedActiveVarCountWithGlobalStateImpl(
+                    varNames)
+                setActiveVarCountWithGlobalStateImpl(
+                    storeActiveVariableBindingImpl(varNames, varRegs, varTypes,
+                        activeCount, receiverName, slotReg, payload))
+            }
+        }
+        i = i + 1
+    }
 }

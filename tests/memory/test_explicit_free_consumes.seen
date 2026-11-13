@@ -1,0 +1,115 @@
+// Automatic drop (FEL-3118): an explicit free of an owned local consumes it.
+// `x.free()`, a method that frees its receiver (`x.release()`, inferred
+// `own this`) and a written `own this` destructor all empty x's slot, so the
+// scope exit does not free x again. A free on one branch only leaves the
+// automatic drop to free x on the other branch, and a free inside a loop
+// body consumes that iteration's value. Clean under ASan; every round
+// returns to the allocation baseline. (Using x after such a free is
+// E_OWNERSHIP_USE_AFTER_MOVE: see invalid/use_after_free.seen.)
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+fun usedBytes() r: Int64 {
+    var used: Int64 = 0
+    unsafe {
+        used = seen_memory_used_bytes()
+    }
+    return used
+}
+
+class Chunk {
+    var data: Array<Int>
+
+    // Inferred `own this`: frees the receiver.
+    fun release() r: Void {
+        this.free()
+    }
+
+    // Written `own this` destructor-style method.
+    @receiver_convention(own)
+    fun close() r: Int {
+        let n = this.data.length()
+        this.free()
+        return n
+    }
+}
+
+fun makeChunk(n: Int) r: Chunk {
+    let buffer = Chunk{data: Array<Int>()}
+    var i = 0
+    while i < n {
+        buffer.data.push(i)
+        i = i + 1
+    }
+    return buffer
+}
+
+fun freeDirect(seed: Int) r: Int {
+    let x = makeChunk(seed % 5 + 1)
+    let n = x.data.length()
+    x.free()
+    return n
+}
+
+fun freeByMethod(seed: Int) r: Int {
+    let x = makeChunk(2)
+    let n = x.data.length()
+    x.release()
+    return n
+}
+
+fun freeByOwnThis(seed: Int) r: Int {
+    let x = makeChunk(3)
+    return x.close()
+}
+
+fun freeOnOneBranch(seed: Int, early: Bool) r: Int {
+    let x = makeChunk(4)
+    let n = x.data.length()
+    if early {
+        x.free()
+    }
+    return n
+}
+
+fun freeInLoop(seed: Int) r: Int {
+    var total = 0
+    var i = 0
+    while i < 3 {
+        let x = makeChunk(i + 1)
+        total = total + x.data.length()
+        if i == 1 {
+            x.release()
+        } else {
+            x.free()
+        }
+        i = i + 1
+    }
+    return total
+}
+
+fun round(seed: Int) r: Int {
+    return freeDirect(seed) + freeByMethod(seed) + freeByOwnThis(seed) +
+        freeOnOneBranch(seed, true) + freeOnOneBranch(seed, false) +
+        freeInLoop(seed)
+}
+
+fun main() r: Int {
+    if round(4) != 5 + 2 + 3 + 4 + 4 + 6 {
+        println("FAIL: an explicitly freed value was read wrongly: {round(4)}")
+        return 1
+    }
+    var checksum = round(1)
+    let baseline = usedBytes()
+    var k = 0
+    while k < 1000 {
+        checksum = checksum + round(k)
+        if usedBytes() != baseline {
+            println("FAIL: an explicit free was freed again or leaked")
+            return 2
+        }
+        k = k + 1
+    }
+    if checksum == 0 { return 3 }
+    println("PASS: explicit frees consume the owner; drop frees what is left")
+    return 0
+}

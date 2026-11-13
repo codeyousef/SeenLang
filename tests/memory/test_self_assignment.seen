@@ -1,0 +1,81 @@
+// Automatic drop (FEL-3118): writing a place back into itself keeps the
+// object. The old value is read before the new one is evaluated and dropped
+// only when the place ends up holding a different handle, so `x.f = x.f`
+// and `x = x` free nothing, while `a.f = make(a)` (whose
+// right-hand side reads the place) frees exactly the old value. Clean under
+// ASan, and every round returns to the allocation baseline.
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+fun usedBytes() r: Int64 {
+    var used: Int64 = 0
+    unsafe {
+        used = seen_memory_used_bytes()
+    }
+    return used
+}
+
+class Leaf {
+    var value: Int
+    var tags: Array<Int>
+}
+
+class Holder {
+    var leaf: Leaf
+    var count: Int
+}
+
+fun makeLeaf(value: Int) r: Leaf {
+    let tags = Array<Int>()
+    tags.push(value)
+    return Leaf{value: value, tags: tags}
+}
+
+// Builds the replacement from the holder's current leaf.
+fun grown(holder: Holder) r: Leaf {
+    return makeLeaf(holder.leaf.value + 1)
+}
+
+fun round(seed: Int) r: Int {
+    var holder = Holder{leaf: makeLeaf(seed), count: 1}
+    holder.leaf = holder.leaf
+    var total = holder.leaf.value + holder.leaf.tags.length()
+
+    // `arr[i] = arr[i]` is rejected by the ownership checker (a move out of
+    // a container element, even in unsafe code), so no program reaches it;
+    // codegen still guards element overwrites the same way.
+    let leaves = Array<Leaf>()
+    leaves.push(makeLeaf(seed + 1))
+    leaves.push(makeLeaf(seed + 2))
+    leaves[1] = makeLeaf(seed + 2)
+    total = total + leaves[0].value + leaves[1].value
+
+    var single = makeLeaf(seed + 3)
+    single = single
+    total = total + single.value
+
+    holder.leaf = grown(holder)
+    total = total + holder.leaf.value
+    return total
+}
+
+fun main() r: Int {
+    let expected = 5 + 1 + 6 + 7 + 8 + 6
+    if round(5) != expected {
+        println("FAIL: a self-assigned value was freed or lost: {round(5)}")
+        return 1
+    }
+    var checksum = round(1)
+    let baseline = usedBytes()
+    var k = 0
+    while k < 1000 {
+        checksum = checksum + round(k)
+        if usedBytes() != baseline {
+            println("FAIL: a self-assignment freed or leaked a value")
+            return 2
+        }
+        k = k + 1
+    }
+    if checksum == 0 { return 3 }
+    println("PASS: writing a place back into itself keeps the object")
+    return 0
+}

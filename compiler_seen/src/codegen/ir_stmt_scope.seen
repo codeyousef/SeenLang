@@ -1,6 +1,6 @@
 // ir_stmt_scope.seen — scoped statement and dispatcher helpers
 
-import parser.real_parser.{StatementNode, ParserExpressionNode}
+import parser.real_parser.{StatementNode, ParserExpressionNode, BlockNode}
 import str.string.{StringBuilder}
 
 fun ensureStmtScopeIntBoxValue(box: Array<Int>) r: Void {
@@ -133,6 +133,53 @@ fun beginBlockDeferredCleanupImpl(output: StringBuilder, savedDeferCount: Int,
     return currentDeferCount - 1
 }
 
+// Bodies of `defer`/`errdefer`, lowered again at every exit edge of their
+// scope through a "__seen_defer_block" node naming an entry here.
+var g_deferredBlocks: Array<BlockNode> = Array<BlockNode>()
+var g_deferredSequence: Int = 0
+
+fun deferredBlockAtImpl(index: Int) r: BlockNode {
+    if index < 0 or index >= g_deferredBlocks.length() {
+        return BlockNode.new()
+    }
+    return g_deferredBlocks[index]
+}
+
+fun makeDeferredBlockNodeImpl(stmt: StatementNode) r: ParserExpressionNode {
+    var body = stmt.thenBranch
+    if body.statements.length() == 0 and stmt.expression.kind != "" and
+        stmt.expression.kind != "None" {
+        body = BlockNode.new()
+        let exprStmt = StatementNode.new()
+        exprStmt.kind = "Expression"
+        exprStmt.expression = stmt.expression
+        exprStmt.line = stmt.line
+        exprStmt.column = stmt.column
+        body.statements.push(exprStmt)
+    }
+    let node = ParserExpressionNode.new()
+    node.kind = "__seen_defer_block"
+    node.literalValue = g_deferredBlocks.length().toString()
+    // Registration order, so error exits can run defers and errdefers
+    // together newest first.
+    g_deferredSequence = g_deferredSequence + 1
+    node.literalType = g_deferredSequence.toString()
+    g_deferredBlocks.push(body)
+    return node
+}
+
+// The arrays are indexed by the live count: a scope that ended lowered the
+// count back, so the next defer overwrites its slot.
+fun storeDeferredNodeImpl(exprs: Array<ParserExpressionNode>, index: Int,
+    node: ParserExpressionNode) r: Void {
+
+    if index < exprs.length() {
+        exprs[index] = node
+    } else {
+        exprs.push(node)
+    }
+}
+
 fun recordDeferredStatementImpl(stmt: StatementNode, isErrdefer: Bool,
     deferExprs: Array<ParserExpressionNode>, deferCountBox: Array<Int>,
     errdeferExprs: Array<ParserExpressionNode>, errdeferCountBox: Array<Int>)
@@ -141,15 +188,17 @@ fun recordDeferredStatementImpl(stmt: StatementNode, isErrdefer: Bool,
     ensureStmtScopeIntBoxValue(deferCountBox)
     ensureStmtScopeIntBoxValue(errdeferCountBox)
 
-    if stmt.expression.kind == "" {
+    if stmt.thenBranch.statements.length() == 0 and
+        (stmt.expression.kind == "" or stmt.expression.kind == "None") {
         return
     }
+    let node = makeDeferredBlockNodeImpl(stmt)
     if isErrdefer {
-        errdeferExprs.push(stmt.expression)
+        storeDeferredNodeImpl(errdeferExprs, errdeferCountBox[0], node)
         errdeferCountBox[0] = errdeferCountBox[0] + 1
         return
     }
-    deferExprs.push(stmt.expression)
+    storeDeferredNodeImpl(deferExprs, deferCountBox[0], node)
     deferCountBox[0] = deferCountBox[0] + 1
 }
 

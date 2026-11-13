@@ -49,8 +49,13 @@ static _Atomic uint64_t seen_executor_thread_count;
 static _Thread_local uint64_t seen_executor_owner;
 static _Thread_local int64_t seen_executor_task;
 
+/* Defined by seen_runtime.c (FEL-3116 thread-local globals); weak so this
+ * file still links on its own in native ABI tests. */
+extern void seen_run_thread_initializers(void) __attribute__((weak));
+
 static void *seen_executor_os_entry(void *raw) {
     SeenExecutorThreadSlot *slot = raw;
+    if (seen_run_thread_initializers) seen_run_thread_initializers();
     /* The slot is immutable between successful create and successful join. */
     seen_executor_owner = (uint64_t)slot->argument;
     (void)slot->entry(slot->argument);

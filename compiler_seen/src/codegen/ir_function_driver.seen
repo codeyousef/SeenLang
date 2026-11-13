@@ -3,6 +3,7 @@ import codegen.source_coverage_state.{beginSourceCoverageFunction, endSourceCove
 
 import parser.real_parser.{FunctionNode}
 import str.string.{StringBuilder}
+import codegen.ir_drop_glue.{dropFunctionHasUnsafeBody, dropUnsafeEnter, dropUnsafeExit}
 import codegen.ir_autofree_state.{dropRegisterOwnParamsState, dropFunctionFallthroughState, dropStringEnterFunctionState, dropStringNoteMainState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, prepareFunctionPreBodyWithFeatureStateImpl, setFeatureCurrentClassParentNameImpl}
 import codegen.ir_codegen_global_state.{emitMainFunctionEntryWithGlobalStateImpl, getBlockTerminatedWithGlobalStateImpl}
@@ -129,7 +130,10 @@ fun generateFunctionState(ctx: CodegenLoweringContext,
     dropRegisterOwnParamsState(fn, fnName, state.varNames, state.varRegs,
         state.varTypes)
     beginSourceCoverageFunction(output, fnName, fn.line, fn.column)
+    let unsafeBody = dropFunctionHasUnsafeBody(fn.decorators)
+    if unsafeBody { dropUnsafeEnter() }
     lowerBlock(ctx, fn.body)
+    if unsafeBody { dropUnsafeExit() }
     endSourceCoverageFunction()
     // own parameters still held when the body falls off its end.
     dropFunctionFallthroughState(output,

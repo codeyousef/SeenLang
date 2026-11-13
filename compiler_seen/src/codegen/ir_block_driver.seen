@@ -4,6 +4,7 @@ import parser.real_parser.{BlockNode, ParserExpressionNode}
 import str.string.{StringBuilder}
 import codegen.ir_autofree_state.{dropScopeExitState}
 import codegen.ir_codegen_feature_state.{getFeatureDeferCountImpl, getFeatureDeferExprsImpl, setFeatureDeferCountImpl}
+import codegen.ir_codegen_feature_state.{getFeatureErrdeferCountImpl, setFeatureErrdeferCountImpl}
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl}
 import codegen.ir_codegen_metrics_state.{g_deadStatementsEliminated, g_deadStoresEliminated, g_deadStoreSkipVars}
 import codegen.ir_function_body.{captureFunctionBodyBlockScopeImpl, scanFunctionBodyDeadStorePatternsSnapshotImpl, emitFunctionBodyTrailingDeadCodeNoticeSnapshotImpl, beginFunctionBodyBlockDeferredCleanupImpl}
@@ -47,6 +48,7 @@ fun generateBlockState(ctx: CodegenLoweringContext,
     deadStoreSkipVars: String, deadStoresEliminated: Int,
     deadStatementsEliminated: Int) r: BlockDriverResult {
 
+    let savedErrdeferCount = getFeatureErrdeferCountImpl()
     let blockScope = captureFunctionBodyBlockScopeImpl(deferCount,
         deadStoreSkipVars, getBoundedActiveVarCountWithGlobalStateImpl(
         varNames))
@@ -80,13 +82,16 @@ fun generateBlockState(ctx: CodegenLoweringContext,
         i = i + 1
     }
 
+    // Defers registered in this block run at its normal end, newest first.
+    // (Under drop mode they run before the drops of this block's locals.)
     var deferCleanupIdx = beginFunctionBodyBlockDeferredCleanupImpl(output,
-        blockScope.savedDeferCount, deferCount,
+        blockScope.savedDeferCount, getFeatureDeferCountImpl(),
         isLoweringBlockTerminated(ctx))
     while deferCleanupIdx >= blockScope.savedDeferCount {
         lowerExpression(ctx, deferExprs[deferCleanupIdx])
         deferCleanupIdx = deferCleanupIdx - 1
     }
+    setFeatureErrdeferCountImpl(savedErrdeferCount)
 
     // D1: defer blocks run before the drops of the same scope.
     dropScopeExitState(output, blockScope.savedActiveVarCount,

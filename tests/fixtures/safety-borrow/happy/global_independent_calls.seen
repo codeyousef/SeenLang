@@ -1,0 +1,35 @@
+// EXPECT-OUTPUT: total=13 count=2
+// Thread-local mutable globals: a method call on a global whose arguments
+// call code that never touches it, a borrow of a global element held across
+// such a call, and value-typed globals read and assigned around any call,
+// are all accepted. (The unsafe blocks go away once mutable globals are
+// thread-local on this branch.)
+class Item {
+    var weight: Int
+}
+
+var g_list = Array<Int>()
+var g_items = Array<Item>()
+var g_total = 0
+
+fun double(n: Int) r: Int {
+    return n * 2
+}
+
+fun record(n: Int) r: Int {
+    unsafe { g_total = g_total + n }
+    return n
+}
+
+fun main() r: Int {
+    unsafe {
+        g_list.push(double(3))
+        g_list.push(record(4))
+        g_items.push(Item{weight: 3})
+        let first = g_items[0]
+        let doubled = double(first.weight)
+        g_total = g_total + doubled
+        println("total={g_total + g_list[0] - 1 - 3} count={g_list.length()}")
+    }
+    return 0
+}

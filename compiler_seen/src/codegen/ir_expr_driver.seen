@@ -1,6 +1,7 @@
 // ir_expr_driver.seen - recursive expression lowering dispatch.
 
 import codegen.ir_field_lookup_state.{lookupConstructionFieldRefState}
+import codegen.ir_stmt_scope.{deferredBlockAtImpl}
 import codegen.ir_codegen_type_state.{mapTypeState}
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
@@ -530,6 +531,15 @@ fun generateExpressionState(ctx: CodegenLoweringContext,
 
     if expr.kind == "Literal" {
         return generateLiteralExpressionState(ctx, expr, state)
+    }
+    // A defer/errdefer body, run at a scope exit edge.
+    if expr.kind == "__seen_defer_block" {
+        lowerBlock(ctx, deferredBlockAtImpl(expr.literalValue.toInt()))
+        return ""
+    }
+    // A value already lowered (return value computed before defers run).
+    if expr.kind == "__seen_reg" {
+        return expr.literalValue
     }
     // An earlier field of the object under construction (field defaults).
     if expr.kind == "__seen_field_ref" {

@@ -1,0 +1,39 @@
+// FEL-3116: an unsynchronised mutable global has one copy per thread, so it
+// needs no `unsafe`: each worker starts from the initializer, and the main
+// thread's copy is untouched by the workers. parallel_for over 0..4 always
+// starts four runtime worker threads, and each iteration checks it is not on
+// the main thread, so the fixture cannot pass by running sequentially.
+extern fun __ThreadCurrent() r: Int
+
+var perThread: Int = 0
+var perThreadLog: Array<Int> = Array<Int>()
+
+fun visit(index: Int) r: Int {
+    perThread = perThread + 1
+    perThreadLog.push(index)
+    if perThread >= 100 {
+        println("SHARED: worker saw the main thread's copy")
+    }
+    return perThreadLog.length()
+}
+
+fun main() r: Int {
+    let mainThread = __ThreadCurrent()
+    perThread = 100
+    perThreadLog.push(-1)
+    parallel_for index in 0..4 {
+        if __ThreadCurrent() == mainThread {
+            println("SHARED: iteration ran on the main thread")
+        }
+        let seen = visit(index)
+        if seen < 1 {
+            println("SHARED: worker log was not initialized")
+        }
+    }
+    if perThread == 100 and perThreadLog.length() == 1 {
+        println("thread-local globals: OK")
+        return 0
+    }
+    println("thread-local globals: FAIL")
+    return 1
+}

@@ -5,7 +5,7 @@ import compute.vulkan_provider.{GpuVulkanProvider, openVulkanDevice}
 import compute.vulkan_pipeline_device.{GpuVulkanPipelineDevice}
 import compute.vulkan_pipeline_artifact.{GpuVulkanArtifact}
 import compute.vulkan_pipeline.{GpuVulkanPipeline}
-import compute.vulkan_pipeline_cache.{gpuVkCacheEncode}
+import compute.vulkan_pipeline_cache.{gpuVkCacheEncode, GpuVulkanCacheData}
 import compute.vulkan_graph.{GpuVulkanGraphNode, GpuVulkanCommandGraph}
 import compute.vulkan_timestamps.{GpuVulkanTimestampPool}
 import compute.vulkan_stream.{GpuVulkanStream}
@@ -137,13 +137,24 @@ fun main() r: Int { unsafe {
     let pipeline1 = hTake<GpuVulkanPipeline>(GpuVulkanPipeline.open(allocator, stream, physical, artifact1, empty, op)); empty.free()
     let graph1 = hGraph(stream, pipeline1, clock, input, output, scale, fault, op)
     hCycle(graph1, op)
-    let payload = hCacheTake(pipeline1.cacheBytes()); let payloadBytes = payload.length()
+    // Mesa lavapipe 26.2.5 writes a truncated 20-byte header, which cacheBytes
+    // rejects; restore the device's own valid header-only cache there instead,
+    // so the SDK still receives a nonempty initial cache. Hardware must
+    // produce a complete capture.
+    let captured = hTake<GpuVulkanCacheData>(pipeline1.cacheBytes()); var payloadSource = "driver"; var payload = Array<Int>()
+    if captured.rejected() {
+        if hardware or captured.rejection[0].code != "gpu.cache_rejected" { abort("native pipeline cache capture was rejected") }
+        payloadSource = "device-header"; captured.release()
+        i = 0; while i < pipeline1.cacheHeader.length() { payload.push(pipeline1.cacheHeader[i]); i = i + 1 }
+    } else { payload.free(); payload = captured.take() }
+    let payloadBytes = payload.length()
     if payloadBytes < 32 { abort("native pipeline cache payload is empty") }
     let envelope = hCacheTake(gpuVkCacheEncode(pipeline1.cacheIdentity, payload)); let envelopeBytes = envelope.length(); payload.free()
     completed(graph1.release(), true); completed(pipeline1.release(), true)
     // Fresh artifact/pipeline from the actual encoded cache, same live queue and clock.
     let artifact2 = hTake<GpuVulkanArtifact>(GpuVulkanArtifact.parse(binary, reflection, "foundation"))
     let pipeline2 = hTake<GpuVulkanPipeline>(GpuVulkanPipeline.open(allocator, stream, physical, artifact2, envelope, op)); envelope.free()
+    if pipeline2.cacheRejections.length() != 0 or pipeline2.cacheSeedBytes != payloadBytes as UInt64 { abort("encoded native cache was not handed to the SDK") }
     let graph = hGraph(stream, pipeline2, clock, input, output, scale, fault, op)
     i = 0; while i < 5 { hCycle(graph, op); i = i + 1 }
     if mode != "reference" { hProbe(mode, stream.core.device); _Exit(91 as Int32) }
@@ -173,7 +184,7 @@ fun main() r: Int { unsafe {
     if hardware { report.stringProp("target", "rtx4090"); report.stringProp("platform_classification", "physical-device-requested-not-platform-qualified") } else { report.stringProp("target", "software-reference"); report.stringProp("platform_classification", "software-reference-not-physical-qualification") }
     report.stringProp("backend", "vulkan"); report.boolProp("native_execution", 1); report.stringProp("device_name", deviceName); report.stringProp("device_uuid", deviceUuid); report.stringProp("driver_version", driverVersion)
     report.nullProp("physical_vram_bytes"); report.stringProp("physical_vram_measurement", "not-measured")
-    report.intProp("cache_payload_bytes", payloadBytes); report.intProp("cache_envelope_bytes", envelopeBytes); report.boolProp("cache_restored", 1)
+    report.intProp("cache_payload_bytes", payloadBytes); report.intProp("cache_envelope_bytes", envelopeBytes); report.boolProp("cache_restored", 1); report.stringProp("cache_payload_source", payloadSource)
     report.intProp("warmup_count", 5); report.intProp("measured_count", 30); report.intProp("soak_count", 1024); report.intProp("successful_hot_cycles", 1054)
     report.key("gpu_nanoseconds"); report.startArray(); i = 0; while i < 30 { report.numberFloat(gpuSamples[i]); i = i + 1 }; report.endArray()
     report.key("cpu_nanoseconds"); report.startArray(); i = 0; while i < 30 { report.number(cpuSamples[i] as Int); i = i + 1 }; report.endArray()

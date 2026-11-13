@@ -205,6 +205,9 @@ These were reviewed and kept:
 
 ## UNSURE (left in place)
 
+These questions were decided by the owner on 2026-11-12; see
+"Follow-up: owner decisions" below for what was done with each.
+
 | Path | Question |
 |---|---|
 | `compiler_seen/src/release/{reproducibility,artifact_pins,gate0_certification}.seen`, `compiler_seen/src/testing/{instrumentation,fuzz,benchmark,leak}.seen`, `validateUnmodifiedProduction{Ir,Sources}`, `validateMachineDiagnostic`, plus their tests and examples (about 14 acceptance run_fixture entries and `tests/fixtures/soak/core_004{a,b}*`) | Nothing in the compiler imports these modules, and their tests validate fake evidence. Should the dead compiler code and its tests be deleted together? That is a compiler change needing a bootstrap. |
@@ -222,6 +225,9 @@ These were reviewed and kept:
 | `seen_compiled_fixture_status.sh` and `seen_compiled_fixture_metadata_linux_x86_64.sh` | Both test the shared fixture harness, in the gpu-runtime group. Merge them into one script in core? |
 
 ## Coverage gaps found
+
+Most of these are now covered by the `regressions` acceptance group; the
+follow-up section lists what is still failing or untested.
 
 Each of these is important behaviour with no test that runs in CI.
 
@@ -251,6 +257,182 @@ Each of these is important behaviour with no test that runs in CI.
   compiler block for the p0-own-001 ownership diagnostics, but it only runs
   when `SEEN_OWNERSHIP_COMPILER` is set, and nothing sets it.
 - **WASM.** No runnable target test exists.
+
+## Follow-up: owner decisions (2026-11-12)
+
+The owner's rule was to keep only what is really needed, and to test real
+behaviour in CI. The decisions were applied in 16 more commits. Together with
+the first pass, the totals against `9f64d18a` are now:
+
+- **Files removed:** 627.
+- **Lines:** 42,221 removed, 813 added (the new runners and wiring).
+- **Scripts removed:** 159.
+
+### What was removed or merged
+
+| Decision | Result |
+|---|---|
+| Unimported compiler modules | Deleted `release/{reproducibility,artifact_pins,gate0_certification,program_artifacts,program_reproducibility}.seen`, `testing/{fuzz,benchmark,leak}.seen`, `validateUnmodifiedProduction{Ir,Sources}`, and `validateMachineDiagnostic` with its types. Their fake-evidence tests, examples and soak fixtures went with them. `testing/instrumentation.seen` is kept as the payload of the real verify-tier `seen test --profile` coverage and sanitizer runs; its fuzz and benchmark block was removed. `certify_gate0_clean_checkout.sh` now runs its canonical `seen test` with `--filter TEST-001B`. A quick build of the trimmed source compiled in 824 s and passed the smoke test. |
+| Program reproducibility | Dropped the two oracle contracts (which ran in `ci_required.sh`, the prebuild gates and release preparation), their unit tests, and the contract fixtures (`core-004g`, the non-corpus parts of `core-004f`). The real two-builder runtime test, `seen_program_reproducibility_runtime.sh`, builds and certifies the corpus, but then fails a later tamper check (root-mutation step), so it is not wired in yet; see "New issues". The determinism test `scripts/validate_determinism.sh` is wired into CI. |
+| `release_bootstrap_matrix.sh` | Removed, together with `package_seen_std.sh`, both bootstrap reproducibility checkers, the contract, the unit test and the `core-004a` fixture. |
+| Legacy `run_all_tests.sh` | Removed, with `discover_seen_tests.py`, `check_test_migration.py`, their contracts, unit tests and the `test-001a`/`test-001f` fixtures. |
+| `package_registry_contracts.py` | Deleted. It never ran the real client. The two fixtures that shipped code reads are verified by the Go tests (`TestFrozenContractFixtureVerifies`, `TestFrozenClientConformanceCases`, `TestFrozenGraphContract`). The two helpers used by the loopback registry fixture moved into `tests/package_registry_fixture.py`. |
+| `tests/fixtures/sync` negatives | `seen_sync_capture_fixtures.sh` expects `E_PROPERTY_MUTABLE_FIELD`, `E_PROPERTY_FIELD` (twice) and `E_CAPTURE_FIELD`/`E_CAPTURE_MUTABLE`. The two other files are accepted controls: they compile, run and are checked. |
+| `p0-arch-002` | Kept. Its fake source trees are inputs to a unit test of `check_native_inventory.py`, which also scans the real source in CI. They are not fake evidence. |
+| `test_egraph.seen` | Deleted. It does not compile. |
+| ML heuristics pipeline | Deleted. The compiler still reads the tracked `.seen_ml_heuristics`. |
+| `pgo_build.sh`, `publish_registry.sh` | Deleted. `build_perf_gate.sh` is kept because `docs/bootstrap.md` documents it. |
+| `seen_ir_verify.sh` | Now runs llvm-as only. `seen_ir_lint.c` is deleted. |
+| Fixture-harness guards | Merged into `seen_compiled_fixture_harness_linux_x86_64.sh` and moved to the core group. |
+| `seen_production_source_policy_contract.sh` | Reduced to its real part as `seen_bootstrap_source_view.sh` (prebuild gates). |
+
+### New CI coverage: the `regressions` acceptance group
+
+A sixth hosted acceptance job runs only at the verify tier, so the quick tier
+and the core leg are unchanged. It runs:
+
+- `seen_fix_regressions.sh` and `seen_trainer_blocker_regressions.sh`.
+- `seen_language_regression_corpus.sh`. This covers 35 self-checking programs:
+  - 17 codegen regressions;
+  - else-if and short-circuit evaluation;
+  - llvm-coroutine async;
+  - UTF-8 chars;
+  - multi-module imports;
+  - the `seen_region.c` runtime;
+  - OOP;
+  - `@derive(Json)`;
+  - `constructAt` and SmallVec.
+
+  It also checks Int overflow wrapping and `@syscall` rejection in the
+  deterministic profile.
+- `seen_sync_capture_fixtures.sh`.
+- Eight compile+run regressions and `seen_native_runtime_flags.sh`.
+- All 9 import-c tests.
+- 7 package-system tests.
+- `test_pgo.sh`, `test_incremental.sh`, `test_sanitizers.sh`, the two SIMD
+  flag tests and SIMD benchmark metadata.
+- Toolchain, GPU-wrapper, Vulkan-shim, artifact-root, installer, package-client
+  and release-stamp tests.
+- `validate_determinism.sh`.
+- The owned-resource contract with `SEEN_OWNERSHIP_COMPILER` set.
+- A multi-test `seen test` run, and a deliberately failing ignored test that
+  must make `seen test` exit 1.
+
+The CI plumbing was updated in `ci.yml`, `run_ci_required.sh`,
+`run_ci_acceptance_group.sh`, `ci_bootstrap_candidate.py`,
+`check_release_ci_run.py` and the docs.
+
+The whole group passed end to end at the verify tier against a compiler built
+from this branch: `PASS: verify Stage-1 acceptance group regressions`, in
+1,003 s on a heavily loaded machine. It runs as its own hosted job, in parallel
+with the other groups.
+
+`compiled_fixture_support.sh` now makes read-only package caches removable.
+Before this change, the package tests printed PASS and then failed in cleanup.
+
+### New issues (real behaviour that fails or has no test)
+
+Failing tests, kept in the tree but not wired into CI:
+
+- **`--panic-on-overflow` emits invalid IR.** opt reports "instruction expected
+  to be numbered '%14' or greater" at the checked add.
+  `tests/misc_root_tests/test_overflow_panic.seen` reproduces it.
+- **The `?` try operator gives the wrong result.**
+  `tests/syntax/test_result_try.seen` compiles but exits 1.
+- **Generic class fields go wrong.** `tests/oop/test_generic_classes.seen`
+  passes 8/10; the Pair second value and Pair swap are wrong.
+- **The TEE stub round trip aborts at run time.**
+  `tests/codegen/test_tee_stub_roundtrip.seen` exits 134.
+- **`seen_package_map_columns.sh` crashes** (core dump) after its fuzz phase.
+- **`seen_pkg_prebuild_artifact_symbols.sh` behaves differently by
+  environment.** It passes standalone but fails inside the stage-1
+  acceptance environment.
+- **`seen_program_reproducibility_runtime.sh` fails a tamper check.** Its
+  two-builder build and certification succeed, then the root-mutation
+  negative check fails.
+- **FEL-3133:** the coverage plus UBSan instrumented binary crashes
+  (CORE-REL-002).
+
+Gaps with no real test at all:
+
+- No test checks that decorators (unroll, prefetch, vectorize, align,
+  noinline/cold, tail call) take effect in IR.
+- No runnable WASM target test.
+- Android packaging (`bundle_android.sh`, `package_android_apk.sh`) is never
+  run, although Android is a listed target.
+- Byte-identical deterministic native output (compile twice and compare
+  binaries) has no test outside the failing two-builder runtime test.
+  `validate_determinism.sh` only compares diagnostics.
+- Nothing checks the archive limits in the Go client (`DefaultLimits()`)
+  against `contracts/package-registry/v1/fixtures/archive-policy-v1.json`.
+- `seen test --jobs N>1` is rejected by design (exit 2), so it has no
+  happy-path test.
+
+## Tests that rely on the unmigrated-test switch (measured 2026-11-12)
+
+The release gate forbids `SEEN_INTERNAL_UNMIGRATED_TESTS`, but the integration
+runners default it to `1`. This section measures which tests fail with the
+switch forced to `0`.
+
+**Setup:**
+
+- **Compiler:** integration build `builders/seen-integ-oomfix` (sha256
+  `6825389b…`, built from `ef9ec606`).
+- **Source:** `ef9ec606`.
+
+**What was run:**
+
+- **(A)** `seen check` on all 1,542 test, example and fixture sources, with
+  the switch off. Each failure was re-checked with the switch on.
+- **(B)** Every stage-1 acceptance script (112) and every run_fixture
+  program (65), with the switch off. Failures were re-run with it on.
+- The multilingual e2e suite, with the switch off.
+
+The per-test list, with error codes, is
+`docs/testing/unmigrated-switch-failures-2026-11.tsv`. Only failures that
+appear when the switch is turned off are listed. Failures that also happen with
+the switch on are pre-existing and are not counted.
+
+| Surface | Fail only with switch off | Pass | Fail either way |
+|---|---|---|---|
+| Sources, `seen check` | 620 (+1 that exceeded the 16 GiB job cap) | 546 | 375 |
+| Acceptance scripts | 42 | 37 | 33 |
+| run_fixture programs | 30 | 29 | 6 |
+| e2e | 11 tests (`test_keywords_types` in all 6 languages, `test_keywords_parse` in 5), all `E_MISSING_FIELD` | | |
+
+Classification of the 693 switch-dependent items. The rules are applied per
+error message; the `primary` column in the TSV holds the result:
+
+| Group | Items | Meaning |
+|---|---|---|
+| Slop to delete | 0 | Everything the audit rules mark as slop was already removed. Integration merged the first audit pass, and nothing else here is hollow. |
+| Checker gap (route to owners; do not rewrite tests) | 394 | Correct code rejected. The main causes are listed after this table. |
+| Test code must migrate (genuine rule violations) | 240 | The test itself breaks a rule. Needs per-test review, because some Copy-type and return-convention cases are still mixed in. |
+| Legitimately needs `unsafe` | 49 | The only errors are `E_UNSAFE_REQUIRED`: raw-pointer indexing, reading or assigning a mutable non-synchronised global, or calling an extern function. A shared mutable test global could instead become an immutable or synchronised global. |
+| Runtime behaviour change, no compile error | 10 | Scripts and one fixture that compile but fail with drop mode on: IR-shape assertions, aborts (134), sanitizer runs. They need individual review. |
+
+The checker gaps, by cause:
+
+- **`unwrap()`, `unwrapErr()`, `isErr()`, `isOkay()` and `isSome()`** are
+  treated as consuming the Result or Option. This accounts for about 450 of
+  the use-after-move errors.
+- **Fluent builder methods** (JSON builder `key`, `intProp`, `startObject`,
+  and so on) consume their receiver.
+- **`E_OWNERSHIP_TYPE_UNRESOLVED`** fires on code that compiles, about 300
+  errors.
+- **"no directory for convention summaries"** is a driver failure that occurs
+  whenever a test imports compiler modules (81 files).
+- **Unannotated parameters that are mutated** (`E_BORROW_IMMUTABLE`). The
+  planned convention inference should infer `ref` for these.
+- **Copy scalars treated as borrows.** Returning or storing a Copy scalar that
+  was read through a borrow raises `E_BORROW_ESCAPES`.
+- **Fresh call results.** Moving a call result such as `lexer.tokenize()` is
+  treated as moving out of a container.
+- **Memory blow-up.** The strict check of
+  `tests/compiler_regressions/fel_1538_safetensors_reader.seen` exceeded
+  16 GiB.
+
+The defaults stay in the runners because this list is not empty.
 
 ## Verification
 

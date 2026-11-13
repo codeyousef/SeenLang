@@ -102,6 +102,15 @@ class OwnChecker {
     // Fields moved out of a partially moved owner (state 4), see
     // ownFieldsAdd.
     var movedFields: Array<String>
+    // For a `var` bound to a place (`var values = this.values`): the place it
+    // borrows, written as a normalised path; "" for any other binding.
+    var borrowSources: Array<String>
+    // Set by ownInitializer for the binding being declared.
+    var pendingSource: String
+    // 1 while evaluating the receiver of a field read or of a method that
+    // does not consume it: a payload extraction there (`r.unwrapErr().code`)
+    // only borrows the optional or result.
+    var projecting: Int
     // 1 when the current point is unreachable (after return, break, ...).
     var dead: Int
     var line: Int
@@ -149,6 +158,9 @@ class OwnChecker {
             moveColumns: Array<Int>(),
             moveReasons: Array<Int>(),
             movedFields: Array<String>(),
+            borrowSources: Array<String>(),
+            pendingSource: "",
+            projecting: 0,
             dead: 0,
             line: 0,
             column: 0,
@@ -395,6 +407,7 @@ fun ownDefine(c: OwnChecker, name: String, identity: String, kind: Int,
     c.moveColumns.push(0)
     c.moveReasons.push(0)
     c.movedFields.push("")
+    c.borrowSources.push("")
 }
 
 fun ownBeginScope(c: OwnChecker) r: Void {
@@ -414,6 +427,7 @@ fun ownEndScope(c: OwnChecker) r: Void {
         c.moveColumns.pop()
         c.moveReasons.pop()
         c.movedFields.pop()
+        c.borrowSources.pop()
     }
 }
 
@@ -915,6 +929,13 @@ fun ownIsBorrowedValue(c: OwnChecker, expression: ParserExpressionNode)
         if expression.operands.length() == 0 { return false }
         let base = expression.operands[0]
         if ownExpressionIsPlace(c, base) { return true }
+        // A field read through a payload extraction (`r.unwrapErr().code`)
+        // leaves the optional or result intact (ownMethodCall does not
+        // consume it there), so the field stays owned by it.
+        if base.kind == "MethodCall" and
+            ownBuiltinMethodConsumesReceiver(base.callee) and
+            c.env.lookupIndex(base.callee) < 0 and
+            localCalleeIndex(c.env, base) < 0 { return true }
         return ownIsBorrowedValue(c, base)
     }
     if kind == "IndexAccess" { return true }
@@ -1231,6 +1252,13 @@ fun ownCall(c: OwnChecker, call: ParserExpressionNode) r: Void {
             c.env.types[localIndex])
         return
     }
+    if name == "abort" or name == "panic" or name == "exit" or
+        name == "unreachable" {
+        // The program stops here: no later statement sees this path.
+        ownArguments(c, call, -1, false, name)
+        c.dead = 1
+        return
+    }
     let intrinsic = ownershipIntrinsicCandidate(
         localCallOperation(c.env, call), call.arguments.length())
     if intrinsic > 0 {
@@ -1402,6 +1430,8 @@ fun ownFreePlace(c: OwnChecker, receiver: ParserExpressionNode) r: Void {
 fun ownMethodCall(c: OwnChecker, call: ParserExpressionNode) r: Void {
     let env = c.env
     let methodName = call.callee
+    let projected = c.projecting
+    c.projecting = 0
     let simple = call.literalValue != ""
     var receiverIndex = -1
     if simple { receiverIndex = env.lookupIndex(call.literalValue) }
@@ -1446,9 +1476,12 @@ fun ownMethodCall(c: OwnChecker, call: ParserExpressionNode) r: Void {
         } else if (localTypeIsNullable(receiverIdentity) or
             receiverIdentity.startsWith("Result<")) and
             ownBuiltinMethodConsumesReceiver(methodName) and
-            not ownReceiverIsBorrowed(c, call) {
-            // Unwrapping a borrowed optional yields a borrow of its
-            // payload; only an owned optional is consumed.
+            not ownReceiverIsBorrowed(c, call) and projected == 0 and
+            ownCopyState(c, localTypeOfExpression(env, call)) != 1 {
+            // Taking an owned payload out consumes the optional or result.
+            // Unwrapping a borrowed one yields a borrow of its payload; a
+            // Copy payload is copied out and leaves it intact; and a
+            // payload only read through (`r.unwrapErr().code`) is borrowed.
             consumesReceiver = true
         }
     }
@@ -1464,7 +1497,9 @@ fun ownMethodCall(c: OwnChecker, call: ParserExpressionNode) r: Void {
             ownConsume(c, call.operands[0], "consumed by '." + methodName +
                 "()'")
         } else {
+            c.projecting = 1
             ownRead(c, call.operands[0])
+            c.projecting = 0
         }
     }
 
@@ -1652,6 +1687,10 @@ fun ownWhenExpression(c: OwnChecker, expression: ParserExpressionNode,
 // Evaluate an expression whose value is read, not moved.
 fun ownRead(c: OwnChecker, expression: ParserExpressionNode) r: Void {
     let kind = expression.kind
+    // Only the method call directly under a field read or a non-consuming
+    // method call is projected; anything deeper is evaluated normally.
+    let projected = c.projecting
+    c.projecting = 0
     if kind == "None" or kind == "" or kind == "Literal" or
         kind == "Sentinel" { return }
     if kind == "VarExpr" or kind == "Variable" {
@@ -1672,11 +1711,14 @@ fun ownRead(c: OwnChecker, expression: ParserExpressionNode) r: Void {
                     expression.variableName)
             }
         } else if expression.operands.length() > 0 {
+            c.projecting = 1
             ownRead(c, expression.operands[0])
+            c.projecting = 0
         }
         return
     }
     if kind == "MethodCall" {
+        c.projecting = projected
         ownMethodCall(c, expression)
         return
     }
@@ -1709,6 +1751,30 @@ fun ownRead(c: OwnChecker, expression: ParserExpressionNode) r: Void {
     if kind == "Assignment" {
         let target = expression.variableName
         let targetIndex = c.env.lookupIndex(target)
+        if expression.operands.length() > 0 and targetIndex < 0 {
+            var targetPath = target
+            if ownRootClass(c, target) == 2 { targetPath = "this." + target }
+            if ownIsWriteBack(c, targetPath, expression.operands[0]) {
+                return
+            }
+        }
+        if expression.operands.length() > 0 and targetIndex >= 0 and
+            c.borrowSources[targetIndex] != "" {
+            // Rebinding a `var` that borrows a place: to another place it
+            // keeps borrowing; a new owner would have nobody to drop it.
+            let value = expression.operands[0]
+            ownRead(c, value)
+            if ownExpressionIsPlace(c, value) {
+                c.borrowSources[targetIndex] = ownSourcePath(c, value)
+            } else if ownCopyState(c, localTypeOfExpression(c.env, value)) ==
+                0 and not ownIsBorrowedValue(c, value) {
+                ownReportMoveFromPlace(c, target,
+                    "a 'var' bound to '" + c.borrowSources[targetIndex] +
+                    "', which borrows it", "given a new owner",
+                    "declare a separate binding for the new value")
+            }
+            return
+        }
         if expression.operands.length() > 0 {
             if targetIndex >= 0 and c.kinds[targetIndex] != 1 {
                 // Rebinding a borrow or writing a Copy value moves nothing.
@@ -1728,6 +1794,16 @@ fun ownRead(c: OwnChecker, expression: ParserExpressionNode) r: Void {
     if kind == "MemberAssignment" or kind == "IndexAssignment" {
         if expression.operands.length() < 2 { return }
         let target = expression.operands[0]
+        if ownIsWriteBack(c, ownSourcePath(c, target), expression.operands[1]) {
+            // Writing a `var` borrow back to the place it borrows stores
+            // the same value: nothing moves.
+            var targetOperand = 0
+            while targetOperand < target.operands.length() {
+                ownRead(c, target.operands[targetOperand])
+                targetOperand = targetOperand + 1
+            }
+            return
+        }
         ownConsume(c, expression.operands[1], "stored in '" +
             ownPlaceText(target) + "'")
         if target.kind == "MemberAccess" and target.literalValue != "" {
@@ -1854,14 +1930,30 @@ fun ownConsume(c: OwnChecker, expression: ParserExpressionNode,
     }
 }
 
-fun ownReportVarFromPlace(c: OwnChecker, initializer: ParserExpressionNode)
-    r: Void {
+// True when `value` is a `var` borrow written back to the very place it
+// borrows (`this.values = values` after `var values = this.values`).
+fun ownIsWriteBack(c: OwnChecker, targetPath: String,
+    value: ParserExpressionNode) r: Bool {
 
-    ownReportMoveFromPlace(c, ownPlaceText(initializer),
-        "owned by its container, and 'var' asks for an independent owner",
-        "bound with 'var'", "bind it with 'let' to borrow it, or move it " +
-        "out with take(...) or replace(...)")
+    let name = ownExpressionName(value)
+    if name == "" { return false }
+    let index = c.env.lookupIndex(name)
+    if index < 0 { return false }
+    let source = c.borrowSources[index]
+    return source != "" and source == targetPath
 }
+
+// Normalised path of a place for comparing a `var` borrow with the place
+// it is written back to: a receiver field written without `this` gets it.
+fun ownSourcePath(c: OwnChecker, place: ParserExpressionNode) r: String {
+    let text = ownPlaceText(place)
+    let saved = c.placeFieldOnly
+    let root = ownPlaceRootName(c, place)
+    c.placeFieldOnly = saved
+    if root != "" and ownRootClass(c, root) == 2 { return "this." + text }
+    return text
+}
+
 
 // Evaluate a let/var initialiser of an owned type and return the kind of
 // the new binding from design table 3.9: 1 owner, 2 borrow, 0 untracked.
@@ -1885,11 +1977,7 @@ fun ownInitializer(c: OwnChecker, initializer: ParserExpressionNode,
         let rootClass = ownRootClass(c, name)
         if rootClass == 2 or rootClass == 3 {
             if declaredWithVar {
-                ownReportMoveFromPlace(c, name,
-                    "owned by its container, and 'var' asks for an " +
-                    "independent owner", "bound with 'var'",
-                    "bind it with 'let' to borrow it, or move it out with " +
-                    "take(...) or replace(...)")
+                c.pendingSource = ownSourcePath(c, initializer)
             }
             return 2
         }
@@ -1924,7 +2012,7 @@ fun ownInitializer(c: OwnChecker, initializer: ParserExpressionNode,
         }
         if not borrowed { return 1 }
         if declaredWithVar {
-            ownReportVarFromPlace(c, initializer)
+            c.pendingSource = ownSourcePath(c, initializer)
         }
         return 2
     }
@@ -1940,7 +2028,6 @@ fun ownInitializer(c: OwnChecker, initializer: ParserExpressionNode,
             // An accessor (`items.get(0)`) or a borrowed result binds a
             // borrow of what the container keeps owning (design 3.9).
             if ownIsBorrowedValue(c, initializer) {
-                if declaredWithVar { ownReportVarFromPlace(c, initializer) }
                 return 2
             }
         }
@@ -2128,7 +2215,6 @@ fun ownLetStatement(c: OwnChecker, statement: StatementNode) r: Void {
 fun ownLetStatementBody(c: OwnChecker, statement: StatementNode,
     name: String, identity: String, initializer: ParserExpressionNode,
     hasInitializer: Bool) r: Void {
-
     if c.regions.isRegionBound(c.functionOwner, name, statement.line,
         statement.column) {
         ownRead(c, initializer)
@@ -2136,6 +2222,7 @@ fun ownLetStatementBody(c: OwnChecker, statement: StatementNode,
         return
     }
     var kind = 0
+    c.pendingSource = ""
     if ownCopyState(c, identity) == 0 {
         if hasInitializer {
             kind = ownInitializer(c, initializer,
@@ -2147,6 +2234,12 @@ fun ownLetStatementBody(c: OwnChecker, statement: StatementNode,
         ownRead(c, initializer)
     }
     ownDefine(c, name, identity, kind, 0)
+    // `var x = place` binds a rebindable borrow of the place (design O5
+    // refined): it may be read, mutated through and written back.
+    if kind == 2 and c.pendingSource != "" {
+        c.borrowSources[c.borrowSources.length() - 1] = c.pendingSource
+    }
+    c.pendingSource = ""
 }
 
 fun ownStatement(c: OwnChecker, statement: StatementNode) r: Void {
@@ -2359,6 +2452,7 @@ fun ownFunction(c: OwnChecker, function: FunctionNode,
         c.moveColumns.pop()
         c.moveReasons.pop()
         c.movedFields.pop()
+        c.borrowSources.pop()
     }
     while c.breakDepths.length() > 0 {
         c.breakDepths.pop()

@@ -117,7 +117,7 @@ Checked with `check` on both the seed and the current 0.23.0 compiler:
 | `//` comments | accepted | accepted |
 | `unsafe { }` | parsed, then **silently dropped**: no code is emitted for the block (seed IR for `fun f(x: Int) r: Int { var v = x; unsafe { v = v + 40 }; return v }` returns `x`; a body that is one block returns `0`) | accepted |
 | `unsafe fun f()` | rejected | accepted |
-| `@unsafe fun f()`, `@safe extern fun f()` (decorators) | accepted, decorator ignored | accepted |
+| `@unsafe fun f()`, `@safe extern fun f()` (decorators) | accepted and lowered normally, decorator ignored (verified: seed IR keeps the body) | accepted |
 
 The convention is a prefix of the parameter name. The design text writes some
 examples as `x: borrow T`; that spelling does not exist. Receiver conventions

@@ -1,8 +1,25 @@
-/// Emit ELF LLVM 20 profile and source-mapping records from Seen-owned plans.
+/// Emit ELF LLVM profile and source-mapping records from Seen-owned plans.
 import str.string.{StringBuilder}
 import codegen.source_coverage_model.{SourceCoverageRegion, SourceCoverageFunction}
 import codegen.source_coverage_encoding.{coverageAppendUleb, coverageHash,
     coverageRawText, coverageLlvmBytes, coverageFilenames}
+
+// The per-function __llvm_prf_data record must match the raw profile version
+// of the libclang_rt.profile that clang links. Raw version 10 (LLVM 20-22) is
+// { NameRef, FuncHash, CounterPtr, BitmapPtr, FunctionPointer, Values,
+// NumCounters, NumValueSites[3], NumBitmapBytes }. Raw version 11 (LLVM 23+)
+// adds UniformCounterPtr after CounterPtr and OffloadDeviceWaveSize after
+// NumValueSites. A mismatched record makes the runtime read garbage value-site
+// counts and crash while writing the profile at exit.
+var g_sourceCoverageProfileRawVersion: Int = 10
+
+fun configureSourceCoverageProfileLayout(llvmMajor: Int) r: Void {
+    if llvmMajor >= 23 {
+        g_sourceCoverageProfileRawVersion = 11
+    } else {
+        g_sourceCoverageProfileRawVersion = 10
+    }
+}
 
 fun coverageRegionBefore(a: SourceCoverageRegion, b: SourceCoverageRegion) r: Bool {
     if a.line != b.line { return a.line < b.line }
@@ -100,12 +117,20 @@ fun emitSourceCoverageRecords(output: StringBuilder, path: String,
         output.append("$__seen_cov_group_" + suffix + " = comdat nodeduplicate\n")
         output.append("@__seen_cov_counts_" + suffix + " = private global [" + count +
             " x i64] zeroinitializer, section \"__llvm_prf_cnts\", comdat($__seen_cov_group_" + suffix + "), align 8\n")
+        var dataType = "{ i64, i64, i64, i64, ptr, ptr, i32, [3 x i16], i32 }"
+        var uniformCounters = ""
+        var waveSize = ""
+        if g_sourceCoverageProfileRawVersion >= 11 {
+            dataType = "{ i64, i64, i64, i64, i64, ptr, ptr, i32, [3 x i16], i16, i32 }"
+            uniformCounters = ", i64 0"
+            waveSize = ", i16 0"
+        }
         output.append("@__seen_cov_data_" + suffix +
-            " = private global { i64, i64, i64, i64, ptr, ptr, i32, [3 x i16], i32 } { i64 " +
+            " = private global " + dataType + " { i64 " +
             nameHash + ", i64 " + functionHash + ", i64 sub (i64 ptrtoint (ptr @__seen_cov_counts_" + suffix +
             " to i64), i64 ptrtoint (ptr @__seen_cov_data_" + suffix +
-            " to i64)), i64 0, ptr null, ptr null, i32 " + count +
-            ", [3 x i16] zeroinitializer, i32 0 }, section \"__llvm_prf_data\", comdat($__seen_cov_group_" + suffix + "), align 8\n")
+            " to i64))" + uniformCounters + ", i64 0, ptr null, ptr null, i32 " + count +
+            ", [3 x i16] zeroinitializer" + waveSize + ", i32 0 }, section \"__llvm_prf_data\", comdat($__seen_cov_group_" + suffix + "), align 8\n")
         output.append("@__seen_cov_names_" + suffix + " = private constant [" + namesLength +
             " x i8] c\"" + coverageLlvmBytes(names) +
             "\", section \"__llvm_prf_names\", align 1\n")

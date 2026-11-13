@@ -3,6 +3,7 @@ import compute.vulkan_provider.{GpuVulkanProvider, openVulkanDevice}
 import compute.vulkan_pipeline_device.{GpuVulkanPipelineDevice}
 import compute.vulkan_pipeline_artifact.{GpuVulkanArtifact}
 import compute.vulkan_pipeline.{GpuVulkanPipeline}
+import compute.vulkan_pipeline_cache.{GpuVulkanCacheData, gpuVkCacheEncode}
 import compute.vulkan_pipeline_dispatch.{GpuVulkanDispatch}
 import compute.vulkan_stream.{GpuVulkanStream}
 import compute.buffer.{GpuBuffer}
@@ -26,9 +27,25 @@ fun pipelineFaultTake<T>(result: Result<T, GpuError>) r: T {
     if result.isErr() { println(result.unwrapErr().code); println(result.unwrapErr().operation); abort("native pipeline fault setup failed") }
     let value = result.unwrap(); result.releaseContainer(); return value
 }
-private fun pipelineFaultCacheTake(result: Result<Array<Int>, GpuError>) r: Array<Int> {
+private fun pipelineFaultCacheTake(result: Result<GpuVulkanCacheData, GpuError>) r: GpuVulkanCacheData {
     if result.isErr() { println(result.unwrapErr().code); abort("genuine pipeline cache capture failed") }
     let value = result.unwrap(); result.releaseContainer(); return value
+}
+/// One gpu.cache_rejected diagnostic at operation, caused by exactly one
+/// failure with the given code.
+fun pipelineCacheRejection(borrow diagnostics: Array<GpuError>, operation: String, causeCode: String) r: Void {
+    if diagnostics.length() != 1 { abort("cache rejection was not reported exactly once") }
+    let rejection = diagnostics[0]
+    if rejection.code != "gpu.cache_rejected" or rejection.operation != operation or rejection.progress != (0 as UInt64) or rejection.causes.length() != 1 {
+        println(rejection.code); println(rejection.operation); abort("cache rejection diagnostic lost its identity")
+    }
+    if rejection.causes[0].code != causeCode { println(rejection.causes[0].code); abort("cache rejection lost its typed cause") }
+}
+/// Short driver headers are not persistable: no bytes, one diagnostic.
+fun pipelineCaptureRejected(result: Result<GpuVulkanCacheData, GpuError>) r: Void {
+    let data = pipelineFaultCacheTake(result)
+    if data.bytes.length() != 0 { abort("short native cache header became persistable bytes") }
+    pipelineCacheRejection(data.rejection, "gpu.vulkan.cache", "gpu.cache_invalid"); data.release()
 }
 fun pipelineFaultRejected<T>(result: Result<T, GpuError>, mode: String, expectedOperation: String) r: Void {
     if result.isOkay() { abort("native constructor or cache fault was admitted") }
@@ -36,8 +53,8 @@ fun pipelineFaultRejected<T>(result: Result<T, GpuError>, mode: String, expected
     var code = "gpu.invalid"; var native = 0 as Int64
     if mode.contains("status") or mode == "pipeline-create-partial" { code = "gpu.out_of_memory"; native = -1 as Int64 }
     if mode.contains("incomplete") { code = "gpu.invalid"; native = 5 as Int64 }
-    if mode.contains("measure-short") or mode.contains("measure-oversized") { code = "gpu.limit" }
-    if mode.contains("capture-short") or mode.contains("capture-oversized") { code = "gpu.cache_invalid" }
+    if mode.contains("measure-oversized") { code = "gpu.limit" }
+    if mode.contains("capture-oversized") { code = "gpu.cache_invalid" }
     if error.code != code or error.operation != expectedOperation or error.progress != (0 as UInt64) {
         println(error.code); println(error.operation); abort("native fault lost typed code operation or zero progress")
     }
@@ -83,7 +100,8 @@ fun main() r: Int { unsafe {
     if mode == "copy-commands-status" { dispatchOperation = "gpu.vulkan.dispatch.command" }
     if mode == "copy-command-empty" { dispatchOperation = "gpu.vulkan.dispatch.prepare" }
     let cacheFault = mode == "pipeline-cache-measure-status" or mode == "pipeline-cache-measure-incomplete" or mode == "pipeline-cache-measure-short" or mode == "pipeline-cache-measure-oversized" or mode == "pipeline-cache-capture-status" or mode == "pipeline-cache-capture-incomplete" or mode == "pipeline-cache-capture-short" or mode == "pipeline-cache-capture-oversized"
-    if pipelineOperation == "" and dispatchOperation == "" and not cacheFault and mode != "pipeline-ok" { abort("unknown pipeline fault fixture mode") }
+    let seedFault = mode == "pipeline-cache-seed-status"
+    if pipelineOperation == "" and dispatchOperation == "" and not cacheFault and not seedFault and mode != "pipeline-ok" { abort("unknown pipeline fault fixture mode") }
     if not set("SEEN_VULKAN_FIXTURE_PIPELINE_TRACE", mode) { abort("cannot enable native ownership drain assertion") }
     if not set("SEEN_VULKAN_FIXTURE_FAULT", "") { abort("cannot clear native fault before setup") }
     let op = operation(); let limits = GpuLimits.bounded(8, 4, 128, 1048576 as UInt64)
@@ -106,10 +124,25 @@ fun main() r: Int { unsafe {
         let artifact = pipelineFaultTake<GpuVulkanArtifact>(GpuVulkanArtifact.parse(binary, reflection, "foundation")); let empty = Array<Int>()
         if artifact.bindings.length() != 4 or artifact.x != 8 { abort("fault fixture did not receive actual foundation reflection") }
         let pipeline = pipelineFaultTake<GpuVulkanPipeline>(GpuVulkanPipeline.open(allocator, stream, physical, artifact, empty, op)); empty.free()
-        if cacheFault {
+        if seedFault {
+            // The driver refuses seeded data that passed every Seen check: the
+            // pipeline still opens, on an empty cache, and says why.
+            let header = Array<Int>(); i = 0; while i < pipeline.cacheHeader.length() { header.push(pipeline.cacheHeader[i]); i = i + 1 }
+            let encoded = pipelineFaultTake<Array<Int>>(gpuVkCacheEncode(pipeline.cacheIdentity, header)); header.free()
+            let seededArtifact = pipelineFaultTake<GpuVulkanArtifact>(GpuVulkanArtifact.parse(binary, reflection, "foundation"))
+            if not set("SEEN_VULKAN_FIXTURE_FAULT", mode) { abort("cannot enable seed fault") }
+            let seeded = pipelineFaultTake<GpuVulkanPipeline>(GpuVulkanPipeline.open(allocator, stream, physical, seededArtifact, encoded, op)); encoded.free()
+            if not set("SEEN_VULKAN_FIXTURE_FAULT", "") { abort("cannot clear seed fault") }
+            pipelineCacheRejection(seeded.cacheRejections, "gpu.vulkan.pipeline.open", "gpu.out_of_memory")
+            if seeded.cacheRejections[0].causes[0].operation != "gpu.vulkan.pipeline.cache" or seeded.cacheRejections[0].causes[0].nativeCode.isNone() { abort("driver cache refusal lost its native status") }
+            if seeded.cacheSeedBytes != (0 as UInt64) or seeded.cache == (0 as UInt64) { abort("refused cache data was retried or no empty cache was rebuilt") }
+            completed(seeded.release(), true)
+        } else if cacheFault {
             let before = seen_memory_used_bytes()
             if not set("SEEN_VULKAN_FIXTURE_FAULT", mode) { abort("cannot enable cache fault") }
-            pipelineFaultRejected<Array<Int>>(pipeline.cacheBytes(), mode, "gpu.vulkan.cache"); restored(before)
+            if mode == "pipeline-cache-measure-short" or mode == "pipeline-cache-capture-short" { pipelineCaptureRejected(pipeline.cacheBytes()) }
+            else { pipelineFaultRejected<GpuVulkanCacheData>(pipeline.cacheBytes(), mode, "gpu.vulkan.cache") }
+            restored(before)
         } else {
             let input = pipelineFaultTake<GpuBuffer<UInt32>>(GpuBuffer<UInt32>.allocate(allocator, 37 as UInt64, 4 as UInt64, 256 as UInt64, op))
             let output = pipelineFaultTake<GpuBuffer<UInt32>>(GpuBuffer<UInt32>.allocate(allocator, 37 as UInt64, 4 as UInt64, 256 as UInt64, op))
@@ -123,7 +156,12 @@ fun main() r: Int { unsafe {
                 pipelineFaultRejected<GpuVulkanDispatch>(GpuVulkanDispatch.prepare(pipeline, regions(input, output, scale, fault, op), op), mode, dispatchOperation)
             } else {
                 let prepared = pipelineFaultTake<GpuVulkanDispatch>(GpuVulkanDispatch.prepare(pipeline, regions(input, output, scale, fault, op), op)); completed(prepared.release(), true)
-                let cache = pipelineFaultCacheTake(pipeline.cacheBytes()); if cache.length() < 32 { abort("genuine native cache capture is empty") }; cache.free()
+                // Either a complete header-led capture, or (Mesa lavapipe 26.2.5,
+                // which writes a 20-byte header) a rejection; never empty bytes alone.
+                let cache = pipelineFaultCacheTake(pipeline.cacheBytes())
+                if cache.rejected() { if cache.bytes.length() != 0 { abort("rejected native cache kept bytes") }; pipelineCacheRejection(cache.rejection, "gpu.vulkan.cache", "gpu.cache_invalid") }
+                else if cache.bytes.length() < 32 { abort("genuine native cache capture is empty") }
+                cache.release()
             }
             if pipeline.borrowers != borrowers { abort("prepared constructor retained its pipeline borrower") }
             bufferUnborrowed(input); bufferUnborrowed(output); bufferUnborrowed(scale); bufferUnborrowed(fault)

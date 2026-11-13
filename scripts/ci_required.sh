@@ -168,6 +168,9 @@ bash -n \
     tests/misc_root_tests/seen_generic_reprc_abi.sh \
     tests/misc_root_tests/seen_prebuilt_generic_reprc_abi.sh \
     tests/misc_root_tests/seen_compiled_fixture_harness_linux_x86_64.sh \
+    tests/misc_root_tests/seen_language_regression_corpus.sh \
+    tests/misc_root_tests/seen_sync_capture_fixtures.sh \
+    tests/misc_root_tests/seen_bootstrap_source_view.sh \
     tests/misc_root_tests/seen_ir_only_phase_linux_x86_64.sh \
     tests/misc_root_tests/seen_select_guard_safety.sh \
     tests/misc_root_tests/seen_safety_ownership_contract.sh \
@@ -187,6 +190,8 @@ bash -n \
     tests/misc_root_tests/seen_auto_drop_contract.sh \
     tests/misc_root_tests/seen_string_value_contract.sh \
     tests/misc_root_tests/seen_safety_region_contract.sh \
+    tests/misc_root_tests/seen_module_discovery_explicit.sh \
+    tests/misc_root_tests/seen_stdlib_module_check_sweep.sh \
     tests/misc_root_tests/seen_sysv_string_abi_contract.sh \
     tests/misc_root_tests/seen_option_free_layout_contract.sh \
     tests/misc_root_tests/seen_safety_mode_contract.sh \
@@ -198,6 +203,7 @@ bash -n \
     tests/misc_root_tests/seen_safety_inference_contract.sh \
     tests/misc_root_tests/seen_safety_syntax_contract.sh \
     tests/misc_root_tests/seen_unsigned_right_shift_contract.sh \
+    tests/misc_root_tests/seen_coverage_profile_runtime_contract.sh \
     tests/misc_root_tests/seen_negative_default_arguments_contract.sh \
     tests/misc_root_tests/seen_bundled_cuda_link.sh \
     tests/misc_root_tests/seen_cuda_after_bounded_array_release.sh \
@@ -323,6 +329,8 @@ python3 -m py_compile \
     tests/runner/test_release_artifact_manifest_unit.py
 python3 tests/misc_root_tests/verification_log_retention_contract.py
 python3 tests/misc_root_tests/core_004e_crash_witness_contract.py
+# FEL-3116: every @safe foreign declaration matches its C definition.
+python3 scripts/check_safe_foreign_declarations.py
 python3 scripts/check_compatibility_manifest.py \
     releases/compatibility-manifest.json >/dev/null
 tests/misc_root_tests/seen_compatibility_manifest_contract.sh

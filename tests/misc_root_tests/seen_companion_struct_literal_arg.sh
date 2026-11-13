@@ -46,6 +46,8 @@ entry = "main.seen"
 EOF
 
 cat >"$TMP_DIR/greedy.seen" <<'EOF'
+import greedy_data.{MeshData}
+
 fun makeMesh() r: MeshData {
     return MeshData.new()
 }
@@ -71,6 +73,7 @@ EOF
 
 cat >"$TMP_DIR/main.seen" <<'EOF'
 import greedy
+import greedy_data.{MeshVertex}
 
 fun main() r: Int {
     let mesh = makeMesh()

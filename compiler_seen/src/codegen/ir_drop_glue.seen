@@ -39,6 +39,7 @@
 // (dropSpellingHasStringKey/Value) so sizes always agree.
 // Type spellings are canonicalised first: "T?" is "Option<T>".
 
+import parser.real_parser.{AnnotationNode}
 import str.string.{StringBuilder}
 import typechecker.safety_mode.{dropModeEnabled}
 import codegen.ir_optimization.{getNextRegFn}
@@ -1678,6 +1679,45 @@ fun dropLeaveNestedFunction() r: Void {
 // take/replace/swap write a place whose old value is handed on (to the
 // caller or to the other place): while they store, an overwrite must not
 // drop the old value.
+// The body of a class's own `fun drop()` is being lowered: `this` is the
+// value being destroyed, so its fields may be freed or moved out (the glue
+// then skips the emptied fields), but `this` itself is not dropped there.
+var g_dropInDestructor: Int = 0
+
+fun dropSetInDestructor(inside: Bool) r: Void {
+    if inside { g_dropInDestructor = 1 } else { g_dropInDestructor = 0 }
+}
+
+fun dropInDestructor() r: Bool {
+    return g_dropInDestructor == 1
+}
+
+// unsafe { } blocks being lowered (E_DROP_NOT_OWNER does not apply inside).
+var g_dropUnsafeDepth: Int = 0
+
+fun dropUnsafeEnter() r: Void {
+    g_dropUnsafeDepth = g_dropUnsafeDepth + 1
+}
+
+fun dropUnsafeExit() r: Void {
+    if g_dropUnsafeDepth > 0 { g_dropUnsafeDepth = g_dropUnsafeDepth - 1 }
+}
+
+fun dropInsideUnsafe() r: Bool {
+    return g_dropUnsafeDepth > 0
+}
+
+// A function whose whole body was one `unsafe { }` block: the parser keeps
+// the statements and marks the function with @unsafe_body instead.
+fun dropFunctionHasUnsafeBody(decorators: Array<AnnotationNode>) r: Bool {
+    var i = 0
+    while i < decorators.length() {
+        if decorators[i].name == "unsafe_body" { return true }
+        i = i + 1
+    }
+    return false
+}
+
 fun dropSuppressOverwriteBegin() r: Void {
     g_dropSuppressOverwrite = g_dropSuppressOverwrite + 1
 }

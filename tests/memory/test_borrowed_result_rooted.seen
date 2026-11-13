@@ -1,0 +1,90 @@
+// Automatic drop (FEL-3118) never drops a borrowed function result. Both
+// `vault` (declared `r: borrow Bank`) and `richest` (declared
+// `r: borrow Account`) return a borrow rooted in an argument: the caller
+// uses it after the call and must not free it. The program then exits
+// cleanly (no "Seen pool release size class mismatch", clean under ASan),
+// and repeated rounds return to the allocation baseline.
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+fun usedBytes() r: Int64 {
+    var used: Int64 = 0
+    unsafe {
+        used = seen_memory_used_bytes()
+    }
+    return used
+}
+
+class Account {
+    var id: Int
+    var balance: Int
+}
+
+class Bank {
+    var name: String
+    var accounts: Array<Account>
+    var audit: Array<Int>
+}
+
+fun makeBank() r: Bank {
+    let accounts = Array<Account>()
+    accounts.push(Account{id: 1, balance: 100})
+    accounts.push(Account{id: 2, balance: 200})
+    accounts.push(Account{id: 3, balance: 300})
+    return Bank{name: "main", accounts: accounts, audit: Array<Int>()}
+}
+
+class Branch {
+    var bank: Bank
+
+    fun vault(borrow this) r: borrow Bank {
+        return this.bank
+    }
+
+    fun grow(ref this) r: Void {
+        this.bank.accounts.push(Account{id: 4, balance: 1})
+    }
+}
+
+fun richest(borrow accounts: Array<Account>) r: borrow Account {
+    var best = 0
+    var i = 1
+    while i < accounts.length() {
+        if accounts[i].balance > accounts[best].balance {
+            best = i
+        }
+        i = i + 1
+    }
+    return accounts[best]
+}
+
+fun round() r: Int {
+    let branch = Branch{bank: makeBank()}
+    let first = branch.vault().accounts[0]
+    let firstId = first.id
+    let best = richest(branch.vault().accounts)
+    // The borrowed results are read after the calls that returned them.
+    let bestBalance = best.balance
+    let bestId = best.id
+    branch.grow()
+    return firstId * 1000 + bestBalance + bestId +
+        branch.vault().accounts.length()
+}
+
+fun main() r: Int {
+    if round() != 1307 {
+        println("FAIL: a borrowed result was read wrongly: {round()}")
+        return 1
+    }
+    let baseline = usedBytes()
+    var i = 0
+    while i < 500 {
+        if round() != 1307 { return 2 }
+        if usedBytes() != baseline {
+            println("FAIL: a round leaked or dropped a borrowed result")
+            return 3
+        }
+        i = i + 1
+    }
+    println("PASS: borrowed results are never dropped by the caller")
+    return 0
+}

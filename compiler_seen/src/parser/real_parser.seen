@@ -13,6 +13,37 @@ extern fun __PrintInt(n: Int)
 
 
 // Minimal AST scaffolding local to the parser
+// FEL-3116: a mutable global is thread-local unless its type is one of the
+// standard library's synchronised types, whose sharing is safe by internal
+// synchronisation. The leaf name decides here; the semantic pass rejects a
+// shared-looking global whose resolved type is not the library's own type.
+// Keep this list equal to the synchronised entries of
+// semanticFoundationThreadProperty in typechecker/semantic_registry.seen.
+fun seenGlobalTypeIsSynchronised(typeSpelling: String) r: Bool {
+    var leaf = typeSpelling
+    let genericStart = leaf.indexOf("<", 0)
+    if genericStart > 0 { leaf = leaf.substring(0, genericStart) }
+    var cut = leaf.lastIndexOf("::")
+    if cut >= 0 { leaf = leaf.substring(cut + 2, leaf.length()) }
+    cut = leaf.lastIndexOf(".")
+    if cut >= 0 { leaf = leaf.substring(cut + 1, leaf.length()) }
+    if leaf.endsWith("?") { leaf = leaf.substring(0, leaf.length() - 1) }
+    return leaf == "Atomic" or leaf == "AtomicInt" or leaf == "AtomicBool" or
+        leaf == "Mutex" or leaf == "RwLock" or leaf == "Arc" or
+        leaf == "BoundedChannel" or leaf == "AsyncQueue" or
+        leaf == "AsyncWaitGroup" or leaf == "AsyncBarrier" or
+        leaf == "AsyncIntReduction"
+}
+
+// A mutable global of any other type gets one copy per thread.
+fun seenGlobalIsThreadLocal(isMutable: Bool, typeSpelling: String) r: Bool {
+    return isMutable and not seenGlobalTypeIsSynchronised(typeSpelling)
+}
+
+fun seenThreadInitFunctionName() r: String {
+    return "__seen_internal_thread_init__"
+}
+
 class ProgramNode {
     var items: Array<ItemNode>
     static fun new() r: ProgramNode {
@@ -300,6 +331,18 @@ var g_uiSlotBlocks: Array<BlockNode> = Array<BlockNode>()
 var g_uiTrailingBlockSuppressionDepth: Int = 0
 var g_parserRecoveryErrorCount: Int = 0
 var g_arrayBuilderTempId: Int = 0
+// The implicit prelude applies to user modules; compiler and standard
+// library sources keep explicit imports (the frontend sets this per file).
+var g_parserPreludeEnabled: Int = 1
+
+fun setParserPreludeForFile(fileLabel: String) r: Void {
+    g_parserPreludeEnabled = 1
+    if fileLabel.contains("compiler_seen/src/") or
+        fileLabel.contains("seen_std/src/") or
+        fileLabel.contains("/lib/seen/std/") {
+        g_parserPreludeEnabled = 0
+    }
+}
 
 /// An exclusive session swaps the parser's UI scratch registries. The caller
 /// restores the previous views after lowering, before releasing its AST owner.
@@ -632,6 +675,38 @@ fun getUiSlotBlock(expr: ParserExpressionNode, index: Int) r: BlockNode {
         i = i + 1
     }
     return BlockNode.new()
+}
+
+// Block bodies of lambdas (|x| { ... }). A Closure node with a block keeps
+// a marker literal in operands[1] (operands[0] is the value) naming the
+// entry here; no string field is reused, so type inference is unaffected.
+var g_closureBlocks: Array<BlockNode> = Array<BlockNode>()
+
+fun registerClosureBlock(expr: ParserExpressionNode, block: BlockNode) r: Void {
+    let marker = ParserExpressionNode.new()
+    marker.kind = "Literal"
+    marker.literalType = "__closure_block"
+    marker.literalValue = g_closureBlocks.length().toString()
+    g_closureBlocks.push(block)
+    expr.operands.push(marker)
+}
+
+fun closureHasBlock(expr: ParserExpressionNode) r: Bool {
+    if expr.kind != "Closure" or expr.operands.length() < 2 {
+        return false
+    }
+    return expr.operands[1].literalType == "__closure_block"
+}
+
+fun getClosureBlock(expr: ParserExpressionNode) r: BlockNode {
+    if not closureHasBlock(expr) {
+        return BlockNode.new()
+    }
+    let index = expr.operands[1].literalValue.toInt()
+    if index < 0 or index >= g_closureBlocks.length() {
+        return BlockNode.new()
+    }
+    return g_closureBlocks[index]
 }
 
 fun getUiCallbackBlock(expr: ParserExpressionNode) r: BlockNode {
@@ -1756,9 +1831,109 @@ class RealParser {
         }
 
         refineTopLevelGlobalTypes()
+        injectPreludeImports()
         // trace.toString())
         resolveImplicitReceiverTypeParameters()
         return this.currentProgram
+    }
+
+    // Implicit prelude: Result, Ok, Err (core.result) and Option, Some, None
+    // (core.option) need no import, as in Rust's prelude and Kotlin's
+    // built-ins. A synthetic import is added for each name the module uses
+    // unqualified, unless the module declares that name itself (a local
+    // declaration shadows the prelude) or already imports it (an explicit
+    // import stays valid and the prelude adds nothing).
+    fun injectPreludeImports() r: Void {
+        if g_parserPreludeEnabled == 0 {
+            return
+        }
+        let resultNames = Array<String>()
+        resultNames.push("Result")
+        resultNames.push("Ok")
+        resultNames.push("Err")
+        injectPreludeModuleImport("result", resultNames)
+        let optionNames = Array<String>()
+        optionNames.push("Option")
+        optionNames.push("Some")
+        optionNames.push("None")
+        injectPreludeModuleImport("option", optionNames)
+    }
+
+    fun injectPreludeModuleImport(moduleLeaf: String, names: Array<String>)
+        r: Void {
+
+        let symbols = Array<ImportSymbolNode>()
+        var ni = 0
+        while ni < names.length() {
+            let name = names[ni]
+            if preludeNameIsUsed(name) and not programBindsName(name) {
+                let symbol = ImportSymbolNode.new()
+                symbol.name = name
+                symbols.push(symbol)
+            }
+            ni = ni + 1
+        }
+        if symbols.length() == 0 {
+            return
+        }
+        let segments = Array<String>()
+        segments.push("core")
+        segments.push(moduleLeaf)
+        let item = ItemNode.new()
+        item.itemType = "Import"
+        item.name = "core." + moduleLeaf
+        item.visibility = "prelude"
+        item.importPath = segments
+        item.importSymbols = symbols
+        item.line = 0
+        item.column = 0
+        this.currentProgram.items.push(item)
+    }
+
+    // The name appears as an identifier that is not a member (`x.None`).
+    fun preludeNameIsUsed(name: String) r: Bool {
+        var ti = 0
+        while ti < this.tokens.length() {
+            if this.tokens[ti].getValue() == name {
+                var qualified = false
+                if ti > 0 {
+                    if this.tokens[ti - 1].getValue() == "." {
+                        qualified = true
+                    }
+                }
+                if not qualified {
+                    return true
+                }
+            }
+            ti = ti + 1
+        }
+        return false
+    }
+
+    // A top-level declaration or an import (or alias) of this name.
+    fun programBindsName(name: String) r: Bool {
+        var ii = 0
+        while ii < this.currentProgram.items.length() {
+            let item = this.currentProgram.items[ii]
+            if item.itemType == "Import" {
+                var si = 0
+                while si < item.importSymbols.length() {
+                    let symbol = item.importSymbols[si]
+                    var bound = symbol.name
+                    if symbol.alias != "" {
+                        bound = symbol.alias
+                    }
+                    if bound == name {
+                        return true
+                    }
+                    si = si + 1
+                }
+            } else if item.name == name {
+                return true
+            }
+            ii = ii + 1
+        }
+        return false
     }
 
     ///
@@ -1958,6 +2133,7 @@ class RealParser {
         }
 
         resolveImplicitReceiverTypeParameters()
+        injectPreludeImports()
         return this.currentProgram
     }
 
@@ -2604,6 +2780,43 @@ class RealParser {
         return this.currentProgram.items.length() - 1
     }
 
+    fun ensureThreadInitFunctionIndex() r: Int {
+        var i = 0
+        while i < this.currentProgram.items.length() {
+            let item = this.currentProgram.items[i]
+            if item.itemType == "Function" {
+                if item.function.name == seenThreadInitFunctionName() {
+                    return i
+                }
+            }
+            i = i + 1
+        }
+        let initItem = ItemNode.new()
+        initItem.itemType = "Function"
+        initItem.name = seenThreadInitFunctionName()
+        initItem.function = FunctionNode.new()
+        initItem.function.name = seenThreadInitFunctionName()
+        let initReturnType = TypeNode.new()
+        initReturnType.typeName = "Void"
+        initItem.function.returnType = initReturnType
+        initItem.function.decorators.push(AnnotationNode.new("thread_init"))
+        this.currentProgram.items.push(initItem)
+        return this.currentProgram.items.length() - 1
+    }
+
+    fun appendThreadGlobalInitializer(varName: String,
+        initExpr: ParserExpressionNode, line: Int, column: Int) r: Void {
+        let initIdx = ensureThreadInitFunctionIndex()
+        let initStmt = StatementNode.new()
+        initStmt.kind = "Assignment"
+        initStmt.variableName = varName
+        initStmt.initializer = initExpr
+        initStmt.line = line
+        initStmt.column = column
+        let initItem = this.currentProgram.items[initIdx]
+        initItem.function.body.statements.push(initStmt)
+    }
+
     fun appendTopLevelGlobalInitializer(varName: String, initExpr: ParserExpressionNode,
         line: Int, column: Int) r: Void {
         let initIdx = ensureTopLevelInitFunctionIndex()
@@ -2998,6 +3211,11 @@ class RealParser {
         if gvHasInitializer {
             appendTopLevelGlobalInitializer(gvName, gvInitExpr,
                 gvNameToken.getLine(), gvNameToken.getColumn())
+            // Every thread starts its own copy by running the initializer.
+            if seenGlobalIsThreadLocal(isMutable, gvType) {
+                appendThreadGlobalInitializer(gvName, gvInitExpr,
+                    gvNameToken.getLine(), gvNameToken.getColumn())
+            }
         }
     }
 
@@ -4428,6 +4646,30 @@ class RealParser {
             var fi = ownIndex
             while fi < classNode.fields.length() {
                 if classNode.fields[fi].name == usedName {
+                    // One report per default, even if it names several later fields.
+                    var alreadyReported = false
+                    var di = 0
+                    while di < classNode.decorators.length() {
+                        let existing = classNode.decorators[di]
+                        if existing.name == "seen_parse_error" and
+                            existing.arguments.length() > 1 {
+                            if existing.arguments[0] == "E_DEFAULT_FIELD_ORDER" and
+                                existing.arguments[1].startsWith("the default of '" +
+                                    ownField + "'") {
+                                alreadyReported = true
+                            }
+                        }
+                        di = di + 1
+                    }
+                    if alreadyReported {
+                        if expr.kind == "VarExpr" {
+                            expr.kind = "Literal"
+                            expr.literalValue = "0"
+                            expr.literalType = "Int"
+                            expr.variableName = ""
+                        }
+                        return
+                    }
                     let orderError = AnnotationNode.new("seen_parse_error")
                     orderError.addArgument("E_DEFAULT_FIELD_ORDER")
                     orderError.addArgument("the default of '" + ownField +
@@ -5792,7 +6034,10 @@ class RealParser {
                 consume(SeenTokenType.RightBrace, "Expected '}' after defer block")
                 this.lastStatement.thenBranch = deferBlock
             } else {
-                parseExpressionInto(this.lastStatement.expression)
+                // `defer stmt`: one statement, lowered like a block body
+                let deferSingle = BlockNode.new()
+                parseStatementIntoBlock(deferSingle)
+                this.lastStatement.thenBranch = deferSingle
             }
             if matchTokenStr(SeenTokenType.Semicolon) { }
             this.currentBlock.statements.push(this.lastStatement)
@@ -5810,7 +6055,9 @@ class RealParser {
                 consume(SeenTokenType.RightBrace, "Expected '}' after errdefer block")
                 this.lastStatement.thenBranch = errdeferBlock
             } else {
-                parseExpressionInto(this.lastStatement.expression)
+                let errdeferSingle = BlockNode.new()
+                parseStatementIntoBlock(errdeferSingle)
+                this.lastStatement.thenBranch = errdeferSingle
             }
             if matchTokenStr(SeenTokenType.Semicolon) { }
             this.currentBlock.statements.push(this.lastStatement)
@@ -6002,7 +6249,9 @@ class RealParser {
                 consume(SeenTokenType.RightBrace, "Expected '}' after defer block")
                 deferStmt.thenBranch = deferBlock
             } else {
-                deferStmt.expression = parseExpression()
+                let deferSingle2 = BlockNode.new()
+                parseStatementIntoBlock(deferSingle2)
+                deferStmt.thenBranch = deferSingle2
             }
             if matchTokenStr(SeenTokenType.Semicolon) { }
             return deferStmt
@@ -6022,7 +6271,9 @@ class RealParser {
                 consume(SeenTokenType.RightBrace, "Expected '}' after errdefer block")
                 errdeferStmt.thenBranch = errdeferBlock2
             } else {
-                errdeferStmt.expression = parseExpression()
+                let errdeferSingle2 = BlockNode.new()
+                parseStatementIntoBlock(errdeferSingle2)
+                errdeferStmt.thenBranch = errdeferSingle2
             }
             if matchTokenStr(SeenTokenType.Semicolon) { }
             return errdeferStmt
@@ -8167,6 +8418,11 @@ class RealParser {
             advance()
             return makeLiteral("false", "Bool")
         }
+        // The null literal in every keyword language reads as `null`.
+        if checkToken(SeenTokenType.KeywordNull) {
+            advance()
+            return makeVariable("null")
+        }
 
         ///
         `data` is a contextual declaration keyword, but in expression
@@ -8291,7 +8547,31 @@ class RealParser {
                 }
             }
             if closureValid {
+                // Block body, as Kotlin's { x -> stmt; stmt; value }:
+                // |x| { stmt; stmt; value }
+                if checkToken(SeenTokenType.LeftBrace) {
+                    advance()
+                    parseBlockIntoField()
+                    return makeBlockClosure(this.lastParsedBlock, closureParams)
+                }
                 let closureBody = parseExpression()
+                // A compound assignment as the whole body is a statement:
+                // lower it like one so its target is evaluated once.
+                if closureBody.operator == "compound" {
+                    let wrapBlock = BlockNode.new()
+                    let wrapStmt = StatementNode.new()
+                    wrapStmt.kind = "Expression"
+                    wrapStmt.expression = closureBody
+                    let outerClosureBlock = this.currentBlock
+                    let outerClosureStmt = this.lastStatement
+                    this.currentBlock = wrapBlock
+                    this.lastStatement = wrapStmt
+                    hoistCompoundAssignmentTemps()
+                    wrapBlock.statements.push(wrapStmt)
+                    this.currentBlock = outerClosureBlock
+                    this.lastStatement = outerClosureStmt
+                    return makeBlockClosure(wrapBlock, closureParams)
+                }
                 let closureExpr = ParserExpressionNode.new()
                 closureExpr.kind = "Closure"
                 closureExpr.operands.push(closureBody)
@@ -8487,6 +8767,37 @@ class RealParser {
             advance()
         }
         return ParserExpressionNode.new()
+    }
+
+    // Closure with a block body. The block is kept in the slot registry;
+    // operands[0] is the value: the last statement's expression (operator
+    // "block_value", the same node) or 0 when the block ends in a statement.
+    fun makeBlockClosure(body: BlockNode,
+        params: Array<ParserExpressionNode>) r: ParserExpressionNode {
+
+        let closureExpr = ParserExpressionNode.new()
+        closureExpr.kind = "Closure"
+        closureExpr.arguments = params
+        let count = body.statements.length()
+        var hasValue = false
+        if count > 0 {
+            let last = body.statements[count - 1]
+            if last.kind == "Expression" {
+                let lastKind = last.expression.kind
+                if lastKind != "Assignment" and lastKind != "MemberAssignment" and
+                    lastKind != "IndexAssignment" {
+                    hasValue = true
+                }
+            }
+        }
+        if hasValue {
+            closureExpr.operator = "block_value"
+            closureExpr.operands.push(body.statements[count - 1].expression)
+        } else {
+            closureExpr.operands.push(makeLiteral("0", "Int"))
+        }
+        registerClosureBlock(closureExpr, body)
+        return closureExpr
     }
 
     fun makeLiteral(value: String, typeName: String) r: ParserExpressionNode {

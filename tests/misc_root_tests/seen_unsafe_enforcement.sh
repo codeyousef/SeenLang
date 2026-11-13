@@ -71,8 +71,8 @@ REJECTED=(
     "extern_function_value:5:a function value of extern function 'getpid'"
     "unsafe_function_value:7:a function value of unsafe function 'readSlot'"
     "global_initializer:4:call to extern function 'getpid'"
-    "mutable_global_read:5:reading mutable global 'counter'"
-    "mutable_global_write:5:assigning mutable global 'counter'"
+    "mutable_global_read:11:reading shared mutable global 'shared'"
+    "mutable_global_write:7:assigning shared mutable global 'counter'"
     "transmute:4:low-level intrinsic 'transmute<Float>'"
     "stack_alloc:3:low-level intrinsic 'stackAlloc'"
     "extern_c_call:5:call to extern function 'getpid'"
@@ -144,6 +144,7 @@ ACCEPTED=(
     "safe_operations:safe operations: OK"
     "safe_extern:safe extern: OK"
     "introspection:introspection: OK"
+    "thread_local_globals:thread-local globals: OK"
 )
 
 for entry in "${ACCEPTED[@]}"; do
@@ -162,6 +163,9 @@ for entry in "${ACCEPTED[@]}"; do
     "$binary" >"$run_log" 2>&1 || fail "valid/$name.seen exited nonzero" "$run_log"
     grep -Fq "$expected" "$run_log" ||
         fail "valid/$name.seen did not print: $expected" "$run_log"
+    if grep -Fq "SHARED:" "$run_log"; then
+        fail "valid/$name.seen shared a thread-local global" "$run_log"
+    fi
 done
 
 # No opt-out exists: the removed migration spellings are rejected outright.
@@ -186,7 +190,7 @@ cat >"$WORK_DIR/stdlib_user.seen" <<'SEEN'
 import str.string.{StringBuilder}
 
 fun main() r: Int {
-    let builder = StringBuilder.new()
+    let builder: StringBuilder = StringBuilder.new()
     builder.append("stdlib ")
     builder.append("user")
     println(builder.toString())

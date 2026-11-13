@@ -3,7 +3,7 @@ import compute.vulkan_pipeline_device.{GpuVulkanPipelineDevice}
 import compute.vulkan_pipeline_artifact.{GpuVulkanArtifact}
 import compute.vulkan_pipeline.{GpuVulkanPipeline}
 import compute.vulkan_pipeline_dispatch.{GpuVulkanDispatch}
-import compute.vulkan_pipeline_cache.{gpuVkLoadPipelineCache, gpuVkCacheDecode}
+import compute.vulkan_pipeline_cache.{gpuVkLoadPipelineCache, gpuVkCacheDecode, gpuVkCacheEncode, gpuVkSavePipelineCache, GpuVulkanCacheData}
 import compute.vulkan_pipeline_cache_file.{gpuVkAtomicCacheWrite}
 import compute.vulkan_stream.{GpuVulkanStream}
 import compute.buffer.{GpuBuffer}
@@ -29,12 +29,14 @@ fun pipelineTake<T>(result: Result<T, GpuError>) r: T {
     if result.isErr() { println(result.unwrapErr().code); println(result.unwrapErr().message); abort("native pipeline contract operation failed") }
     let value = result.unwrap(); result.releaseContainer(); return value
 }
-private fun pipelineCacheTaken(result: Result<Array<Int>, GpuError>) r: Array<Int> {
+private fun pipelineCacheTaken(result: Result<GpuVulkanCacheData, GpuError>) r: Array<Int> {
     if result.isErr() { println(result.unwrapErr().code); abort("pipeline cache could not be loaded") }
-    let value = result.unwrap(); result.releaseContainer(); return value
+    let data = result.unwrap(); result.releaseContainer()
+    if data.rejected() { println(data.rejection[0].causes[0].message); abort("valid persisted pipeline cache was rejected") }
+    return data.take()
 }
-private fun pipelineCacheLoadRejected(result: Result<Array<Int>, GpuError>, code: String) r: Void {
-    if result.isOkay() { result.unwrap().free(); abort("cancelled or expired cache read succeeded") }
+private fun pipelineCacheLoadRejected(result: Result<GpuVulkanCacheData, GpuError>, code: String) r: Void {
+    if result.isOkay() { result.unwrap().release(); abort("cancelled or expired cache read succeeded") }
     let error = result.unwrapErr(); result.releaseContainer()
     if error.code != code or error.progress != (0 as UInt64) { abort("cache read lost its typed failure") }
     error.release()
@@ -55,6 +57,27 @@ fun pipelineCacheRejected(result: Result<Bool, GpuError>, code: String) r: Void 
     let error = result.unwrapErr(); result.releaseContainer()
     if error.code != code or error.progress != (0 as UInt64) { println(error.code); abort("precommit cache failure lost its typed diagnostic or reported a commit") }
     error.release()
+}
+/// One gpu.cache_rejected diagnostic at operation whose single cause is a
+/// gpu.cache_invalid failure.
+fun pipelineCacheRejection(borrow diagnostics: Array<GpuError>, operation: String) r: Void {
+    if diagnostics.length() != 1 { abort("cache rejection was not reported exactly once") }
+    let rejection = diagnostics[0]
+    if rejection.code != "gpu.cache_rejected" or rejection.operation != operation or rejection.causes.length() != 1 or rejection.causes[0].code != "gpu.cache_invalid" {
+        println(rejection.code); println(rejection.operation); abort("cache rejection diagnostic lost its identity or cause")
+    }
+}
+/// Rejected, stale, foreign or corrupt data never reaches the driver: the
+/// pipeline opens on an empty cache and reports the rejection.
+fun pipelineOpenedWithoutCache(borrow pipeline: GpuVulkanPipeline) r: Void {
+    pipelineCacheRejection(pipeline.cacheRejections, "gpu.vulkan.pipeline.open")
+    if pipeline.cacheSeedBytes != (0 as UInt64) or pipeline.cache == (0 as UInt64) { abort("rejected cache data reached the driver or no empty cache was rebuilt") }
+}
+/// Persists the driver's capture when it is complete; otherwise the device's
+/// own valid header-only cache, so the persistence path stays exercised.
+fun pipelineCachePersist(borrow pipeline: GpuVulkanPipeline, path: Path, fromDriver: Bool, operation: OperationContext) r: Result<Bool, GpuError> {
+    if fromDriver { return pipeline.saveCache(path, operation) }
+    return gpuVkSavePipelineCache(path, pipeline.cacheIdentity, pipeline.cacheHeader, operation)
 }
 fun pipelineCacheUnchanged(path: Path, expected: String) r: Void {
     let actual = readText(path.asString())
@@ -174,7 +197,18 @@ fun main() r: Int { unsafe {
     if pipelineWord(faultMap, 0) != (0 as UInt32) { abort("guarded modern kernel published a checked fault") }
     completed(outputMap.release(), true); completed(faultMap.release(), true)
     let cachePathResult = Path.fromString(arguments[3]); if cachePathResult.isErr() { abort("cache path invalid") }; let cachePath = cachePathResult.unwrap(); cachePathResult.releaseContainer()
-    completed(pipeline.saveCache(cachePath, op), true)
+    // Mesa lavapipe 26.2.5 writes a truncated 20-byte header (see
+    // GpuVulkanPipeline.cacheBytes): Ok(false), nothing written, a diagnostic.
+    // A driver whose data is complete (the RTX 4090) must round-trip it.
+    let driverSaved = pipelineTake<Bool>(pipeline.saveCache(cachePath, op))
+    if driverSaved {
+        if pipeline.saveRejection.length() != 0 { abort("persisted driver cache also reported a rejection") }
+    } else {
+        if hardware { abort("designated hardware returned an unpersistable pipeline cache") }
+        pipelineCacheRejection(pipeline.saveRejection, "gpu.vulkan.cache")
+        if exists(arguments[3]) { abort("unpersistable driver cache wrote a file") }
+        completed(pipelineCachePersist(pipeline, cachePath, false, op), true)
+    }
     let oldCache = readText(arguments[3]); if oldCache.length() < 32 { abort("saved cache is empty") }
     let pendingText = arguments[3] + ".pending"; let nestedPendingText = pendingText + ".pending"
     if exists(pendingText) or exists(nestedPendingText) { abort("cache fixture staging namespace is not clean") }
@@ -192,7 +226,7 @@ fun main() r: Int { unsafe {
     let foreignStaging = pipelineCacheFsTake<File>(File.open(op, pending, stagingOptions, DirectIoPolicy.Off)); stagingOptions.free()
     if seen_fs_pwrite_array_result(foreignStaging.handle, 0 as UInt64, sentinel, 0 as Int64, sentinel.length() as Int64) != sentinel.length() as Int64 { abort("foreign cache staging fixture is incomplete") }
     pipelineCacheFsTake<Bool>(foreignStaging.close()); foreignStaging.directIo.free(); foreignStaging.free()
-    pipelineCacheRejected(pipeline.saveCache(cachePath, op), "gpu.busy")
+    pipelineCacheRejected(pipelineCachePersist(pipeline, cachePath, driverSaved, op), "gpu.busy")
     op.cancellation = true; pipelineCacheRejected(pipeline.saveCache(cachePath, op), "gpu.cancelled"); op.cancellation = false
     op.monotonicDeadline = 1 as Int64; pipelineCacheRejected(pipeline.saveCache(cachePath, op), "gpu.timeout")
     op.monotonicDeadline = 9223372036854775807 as Int64
@@ -201,10 +235,12 @@ fun main() r: Int { unsafe {
     if exists(nestedPendingText) { abort("reserved staging destination admitted a nested staging file") }
     if not deleteFile(pendingText) { abort("cache fixture could not remove its own staging file") }
     sentinel.free(); pending.raw.free(); pending.free(); seen_string_release_owned(nestedPendingText); seen_string_release_owned(oldCache)
-    completed(pipeline.saveCache(cachePath, op), true)
+    completed(pipelineCachePersist(pipeline, cachePath, driverSaved, op), true)
     if exists(pendingText) { abort("successful cache replacement retained staging") }
     seen_string_release_owned(pendingText)
-    let identity = seen_string_clone_owned(pipeline.cacheIdentity); completed(pipeline.release(), true)
+    let identity = seen_string_clone_owned(pipeline.cacheIdentity)
+    let foreignHeader = Array<Int>(); i = 0; while i < pipeline.cacheHeader.length() { foreignHeader.push(pipeline.cacheHeader[i]); i = i + 1 }
+    completed(pipeline.release(), true)
     op.cancellation = true
     pipelineCacheLoadRejected(gpuVkLoadPipelineCache(cachePath, identity, op), "gpu.cancelled")
     op.cancellation = false; op.monotonicDeadline = -1 as Int64
@@ -212,11 +248,28 @@ fun main() r: Int { unsafe {
     op.monotonicDeadline = 9223372036854775807 as Int64
     let envelope = pipelineCacheTaken(gpuVkLoadPipelineCache(cachePath, identity, op))
     let cachedArtifact = pipelineTake<GpuVulkanArtifact>(GpuVulkanArtifact.parse(binary, reflection, "foundation"))
-    let cached = pipelineTake<GpuVulkanPipeline>(GpuVulkanPipeline.open(allocator, stream, physical, cachedArtifact, envelope, op)); completed(cached.release(), true)
+    let cached = pipelineTake<GpuVulkanPipeline>(GpuVulkanPipeline.open(allocator, stream, physical, cachedArtifact, envelope, op))
+    if cached.cacheRejections.length() != 0 or cached.cacheSeedBytes < (32 as UInt64) { abort("valid persisted cache was not handed to the driver") }
+    completed(cached.release(), true)
+    // Stale: the envelope names another artifact entry.
     let foreignEntryArtifact = pipelineTake<GpuVulkanArtifact>(GpuVulkanArtifact.parse(binary, reflection, "increment"))
-    pipelineRejected<GpuVulkanPipeline>(GpuVulkanPipeline.open(allocator, stream, physical, foreignEntryArtifact, envelope, op), "gpu.cache_invalid")
+    let foreignEntry = pipelineTake<GpuVulkanPipeline>(GpuVulkanPipeline.open(allocator, stream, physical, foreignEntryArtifact, envelope, op))
+    pipelineOpenedWithoutCache(foreignEntry); completed(foreignEntry.release(), true)
+    // Corrupt: one flipped payload bit fails the integrity digest.
     envelope[envelope.length() - 1] = envelope[envelope.length() - 1] ^ 1; let corrupt = gpuVkCacheDecode(identity, envelope)
-    if corrupt.isOkay() { abort("corrupt persistent cache accepted") }; corrupt.unwrapErr().release(); corrupt.releaseContainer(); envelope.free(); seen_string_release_owned(identity)
+    if corrupt.isOkay() { abort("corrupt persistent cache accepted") }; corrupt.unwrapErr().release(); corrupt.releaseContainer()
+    let corruptArtifact = pipelineTake<GpuVulkanArtifact>(GpuVulkanArtifact.parse(binary, reflection, "foundation"))
+    let corruptOpened = pipelineTake<GpuVulkanPipeline>(GpuVulkanPipeline.open(allocator, stream, physical, corruptArtifact, envelope, op))
+    pipelineOpenedWithoutCache(corruptOpened); completed(corruptOpened.release(), true); envelope.free()
+    // Foreign: a correctly sealed envelope whose native header names another
+    // device UUID passes the envelope checks and fails the header check.
+    foreignHeader[31] = foreignHeader[31] ^ 1
+    let foreignEnvelope = pipelineTake<Array<Int>>(gpuVkCacheEncode(identity, foreignHeader)); foreignHeader.free()
+    let foreignArtifact = pipelineTake<GpuVulkanArtifact>(GpuVulkanArtifact.parse(binary, reflection, "foundation"))
+    let foreignDevice = pipelineTake<GpuVulkanPipeline>(GpuVulkanPipeline.open(allocator, stream, physical, foreignArtifact, foreignEnvelope, op))
+    pipelineOpenedWithoutCache(foreignDevice)
+    if foreignDevice.cacheRejections[0].causes[0].message != "pipeline cache device, vendor or UUID mismatch" { abort("foreign device cache rejected for the wrong reason") }
+    completed(foreignDevice.release(), true); foreignEnvelope.free(); seen_string_release_owned(identity)
     let incrementArtifact = pipelineTake<GpuVulkanArtifact>(GpuVulkanArtifact.parse(binary, reflection, "increment")); let fresh = Array<Int>()
     let increment = pipelineTake<GpuVulkanPipeline>(GpuVulkanPipeline.open(allocator, stream, physical, incrementArtifact, fresh, op)); fresh.free()
     let incrementRegions = Array<GpuBufferRegion>(); incrementRegions.push(pipelineTake<GpuBufferRegion>(output.region(0 as UInt64, 148 as UInt64, true, op))); incrementRegions.push(pipelineTake<GpuBufferRegion>(fault.region(0 as UInt64, 4 as UInt64, true, op)))

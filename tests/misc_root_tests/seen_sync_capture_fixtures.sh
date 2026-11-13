@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Share/parallel_for capture rules: four programs the compiler must reject with
+# a specific error code, and two accepted controls that must compile and run.
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
+FIXTURES="$ROOT_DIR/tests/fixtures/sync"
+CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
+SCOPE=seen-sync-capture-fixtures
+if [ "${SEEN_CAPPED_REGRESSION_ACTIVE:-0}" != "1" ]; then
+    exec bash "$CAPPED_ENTRY" "$SCOPE" --compiler "$COMPILER" -- \
+        bash "$0" "$@"
+fi
+COMPILER="${SEEN_CAPPED_REGRESSION_COMPILER:-$COMPILER}"
+bash "$CAPPED_ENTRY" --verify-active "$SCOPE" --compiler "$COMPILER"
+ATTESTED_SEEN="${SEEN_ATTESTED_COMPILER_RUNNER:?}"
+ARTIFACT_ROOT="$SEEN_ARTIFACT_ROOT"
+TMP_DIR="$(mktemp -d "$ARTIFACT_ROOT/seen-sync-capture.XXXXXX")"
+cleanup() {
+    case "$TMP_DIR" in
+        "$ARTIFACT_ROOT"/seen-sync-capture.*)
+            [ -d "$TMP_DIR" ] && [ ! -L "$TMP_DIR" ] || return 1
+            rm -rf -- "$TMP_DIR"
+            ;;
+        *) echo "refusing to remove unexpected test path: $TMP_DIR" >&2; return 1 ;;
+    esac
+}
+trap cleanup EXIT
+
+run_compiler() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
+
+expect_rejection() {
+    local name="$1" code="$2"
+    if run_compiler check "$FIXTURES/$name.seen" >"$TMP_DIR/$name.log" 2>&1; then
+        echo "FAIL: $name.seen was accepted; expected $code" >&2
+        exit 1
+    fi
+    grep -Fq "$code" "$TMP_DIR/$name.log" || {
+        echo "FAIL: $name.seen was rejected without $code" >&2
+        cat "$TMP_DIR/$name.log" >&2
+        exit 1
+    }
+}
+
+expect_rejection send-share-invalid E_PROPERTY_MUTABLE_FIELD
+expect_rejection foundation-name-spoof-invalid E_PROPERTY_FIELD
+expect_rejection parallel-capture-bare-field E_CAPTURE_FIELD
+expect_rejection parallel-capture-mutable-global E_CAPTURE_MUTABLE
+
+run_compiler compile "$FIXTURES/parallel-capture-explicit-field.seen" \
+    "$TMP_DIR/explicit-field" --fast --no-cache >"$TMP_DIR/explicit-field.log" 2>&1
+"$TMP_DIR/explicit-field"
+run_compiler compile "$FIXTURES/parallel-capture-immutable-global.seen" \
+    "$TMP_DIR/immutable-global" --fast --no-cache >"$TMP_DIR/immutable-global.log" 2>&1
+"$TMP_DIR/immutable-global" | LC_ALL=C sort -n >"$TMP_DIR/immutable-global.out"
+printf '7\n8\n9\n10\n' | cmp -s - "$TMP_DIR/immutable-global.out" || {
+    echo "FAIL: immutable-global capture printed the wrong values" >&2
+    exit 1
+}
+echo "PASS: Share and parallel_for capture rules reject four programs by code and accept two controls"

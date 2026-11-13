@@ -1,4 +1,4 @@
-import compute.vulkan_pipeline_cache.{gpuVkCacheEncode, gpuVkCacheDecode, gpuVkCacheDigest, gpuVkLoadPipelineCache, GPU_VULKAN_CACHE_MAX_BYTES}
+import compute.vulkan_pipeline_cache.{gpuVkCacheEncode, gpuVkCacheDecode, gpuVkCacheDigest, gpuVkLoadPipelineCache, GPU_VULKAN_CACHE_MAX_BYTES, GpuVulkanCacheData}
 import compute.vulkan_pipeline_cache_file.{gpuVkAtomicCacheWrite}
 import compute.error.{GpuError}
 import core.result.{Result}
@@ -42,6 +42,15 @@ fun rejected(value: Result<Array<Int>, GpuError>, operationName: String) r: Void
     }
     error.release()
 }
+fun rejectedLoad(value: Result<GpuVulkanCacheData, GpuError>, operationName: String) r: Void {
+    if value.isOkay() { value.unwrap().release(); value.releaseContainer(); abort("cache load exceeded the admitted tracked allocation budget") }
+    let error = value.unwrapErr(); value.releaseContainer()
+    if error.code != "gpu.out_of_memory" or error.operation != operationName or not error.retryable or
+        error.progress != (0 as UInt64) or error.causes.length() != 0 or not error.nativeCode.isNone() {
+        abort("cache load allocation rejection lost its typed pre-admission diagnostic")
+    }
+    error.release()
+}
 fun equalBytes(actual: Array<Int>, expected: Array<Int>) r: Void {
     if actual.length() != expected.length() { abort("cache roundtrip changed its byte count") }
     var i = 0; while i < actual.length() {
@@ -71,7 +80,9 @@ fun main() r: Int { unsafe {
     let decodedBytes = decoded.unwrap(); decoded.releaseContainer(); equalBytes(decodedBytes, payload); decodedBytes.free()
     let loaded = gpuVkLoadPipelineCache(cachePath, identity, op)
     if loaded.isErr() { abort("valid cache budget fixture could not load") }
-    let loadedBytes = loaded.unwrap(); loaded.releaseContainer(); equalBytes(loadedBytes, bytes); loadedBytes.free()
+    let loadedData = loaded.unwrap(); loaded.releaseContainer()
+    if loadedData.rejected() { abort("valid cache budget fixture was rejected") }
+    let loadedBytes = loadedData.take(); equalBytes(loadedBytes, bytes); loadedBytes.free()
     let descriptors = descriptorCount(); let steady = seen_memory_used_bytes(); let original = seen_memory_limit_bytes()
     var cycle = 0
     while cycle < 16 {
@@ -100,7 +111,7 @@ fun main() r: Int { unsafe {
         if seen_memory_used_bytes() != steady { abort("cache digest OOM retained ownership") }
         reducedBudget(original, headroom)
         let deniedLoad = gpuVkLoadPipelineCache(cachePath, identity, op)
-        seen_memory_set_limit_bytes(original); rejected(deniedLoad, "gpu.vulkan.cache.read")
+        seen_memory_set_limit_bytes(original); rejectedLoad(deniedLoad, "gpu.vulkan.cache.read")
         if descriptorCount() != descriptors or seen_memory_used_bytes() != steady { abort("cache file OOM retained a descriptor or allocation") }
         cycle = cycle + 1
     }
@@ -113,12 +124,15 @@ fun main() r: Int { unsafe {
         // O_RDONLY open cannot reach metadata or observe this finite deadline.
         let fifo = gpuVkLoadPipelineCache(fifoPath, identity, op)
         let finished = seen_time_monotonic_nanos()
-        if fifo.isOkay() { abort("cache accepted a nonregular opened descriptor") }
-        let error = fifo.unwrapErr(); fifo.releaseContainer()
-        if error.code != "gpu.cache_invalid" or finished < started or finished >= op.monotonicDeadline {
-            abort("no-writer FIFO did not reject within the finite deadline")
+        // A nonregular file is never read as cache data: rejected, rebuilt empty.
+        if fifo.isErr() { let error = fifo.unwrapErr(); fifo.releaseContainer(); println(error.code); abort("no-writer FIFO failed instead of being rejected") }
+        let data = fifo.unwrap(); fifo.releaseContainer()
+        if not data.rejected() or data.bytes.length() != 0 or data.rejection[0].code != "gpu.cache_rejected" or
+            data.rejection[0].causes.length() != 1 or data.rejection[0].causes[0].code != "gpu.cache_invalid" or
+            finished < started or finished >= op.monotonicDeadline {
+            abort("no-writer FIFO was not rejected within the finite deadline")
         }
-        error.release()
+        data.release()
         if descriptorCount() != descriptors or seen_memory_used_bytes() != steady { abort("FIFO rejection retained a descriptor or allocation") }
         cycle = cycle + 1
     }

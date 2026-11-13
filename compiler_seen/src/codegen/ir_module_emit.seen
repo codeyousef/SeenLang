@@ -3,7 +3,7 @@ Shared LLVM IR module-emission helpers.
 Extracted from llvm_ir_gen.seen to deduplicate single- and multi-module paths.
 ///
 
-import parser.real_parser.{ProgramNode, FunctionNode}
+import parser.real_parser.{ProgramNode, FunctionNode, seenGlobalIsThreadLocal}
 import str.string.{StringBuilder}
 import codegen.ir_method_receiver.{getDeclaredFunctionNameImpl}
 import codegen.ir_optimization.{parseGlobalVarMutable, parseGlobalVarType, parseGlobalVarValue, pipeGet}
@@ -165,6 +165,12 @@ fun emitGlobalVariablesImpl(output: StringBuilder, program: ProgramNode,
 	                if not parseGlobalVarMutable(encoded) {
 	                    linkage = "weak "
 	                }
+	                // FEL-3116: an unsynchronised mutable global has one copy
+	                // per thread, so it cannot race.
+	                if seenGlobalIsThreadLocal(parseGlobalVarMutable(encoded),
+	                    seenType) {
+	                    linkage = linkage + "thread_local "
+	                }
 	                output.append("@" + quoteModuleEmitIdentIfNeeded(item.name) + " = " + linkage + "global " + llvmType + " " + actualInit + "\n")
 	                moduleConstantNames.push(item.name)
 	                moduleConstantTypes.push(llvmType)
@@ -229,7 +235,8 @@ fun emitCrossModuleConstantDeclaresImpl(output: StringBuilder, moduleConstantNam
 
 fun emitCrossModuleConstantDeclaresIndexedImpl(output: StringBuilder,
     moduleConstantNames: Array<String>, xmConstNamesArr: Array<String>,
-    xmConstTypesArr: Array<String>, xmConstCount: Int) r: Void {
+    xmConstTypesArr: Array<String>, xmConstCount: Int,
+    xmConstMutableArr: Array<String>, xmConstSeenTypesArr: Array<String>) r: Void {
 
     let moduleNames = newSymbolIdSet(moduleConstantNames.length() +
         xmConstCount + 16)
@@ -252,8 +259,15 @@ fun emitCrossModuleConstantDeclaresIndexedImpl(output: StringBuilder,
             not moduleEmitSetContainsName(moduleNames, name) and
             not moduleEmitSetContainsName(emittedNames, name) {
 
+            var tlsMode = ""
+            if i < xmConstMutableArr.length() and
+                i < xmConstSeenTypesArr.length() and
+                seenGlobalIsThreadLocal(xmConstMutableArr[i] == "1",
+                    xmConstSeenTypesArr[i]) {
+                tlsMode = "thread_local "
+            }
             output.append("@" + quoteModuleEmitIdentIfNeeded(name) +
-                " = external global " + llvmType + "\n")
+                " = external " + tlsMode + "global " + llvmType + "\n")
             symbolIdSetAdd(emittedNames, internSymbol(name))
         }
         i = i + 1

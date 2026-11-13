@@ -1,5 +1,8 @@
-/// Bounded, integrity-checked persistent cache envelopes. A missing or invalid
-/// requested cache is an error, never an implicit temporary-cache success.
+/// Bounded, integrity-checked persistent cache envelopes. A missing cache file or
+/// an I/O failure is an error. Cache data that fails its identity, integrity or
+/// bounds checks is rejected: it is never passed to the driver, the caller gets
+/// an empty envelope (the pipeline rebuilds its cache) and a gpu.cache_rejected
+/// diagnostic whose single cause is the original gpu.cache_invalid failure.
 import core.result.{Result, Ok, Err}
 import core.operation_context.{OperationContext}
 import compute.error.{GpuError, gpuFailure}
@@ -41,6 +44,32 @@ fun gpuVkCacheDigest(payload: Array<Int>) r: Result<String, GpuError> { unsafe {
     }
     let digest = gpuVkDigest(seen_string_view_bytes(buffer.data as *const UInt8, payload.length() as Int64)); gpuVkDrop(buffer); return digest
 } }
+/// Cache bytes plus the rejection that replaced them, if any. Owns both;
+/// rejection holds at most one gpu.cache_rejected diagnostic, and bytes is
+/// empty exactly when it does.
+@move
+class GpuVulkanCacheData {
+    var bytes: Array<Int>
+    var rejection: Array<GpuError>
+
+    fun rejected() r: Bool { return this.rejection.length() != 0 }
+    /// Consumes this owner and returns its bytes; any rejection is released.
+    fun take() r: Array<Int> {
+        let bytes = this.bytes; var i = 0
+        while i < this.rejection.length() { this.rejection[i].release(); i = i + 1 }
+        this.rejection.free(); this.free(); return bytes
+    }
+    fun release() r: Void { let bytes = this.take(); bytes.free() }
+}
+/// A gpu.cache_rejected diagnostic that takes ownership of its cause.
+fun gpuVkCacheRejection(cause: GpuError, operation: String, message: String) r: GpuError {
+    let rejection = gpuFailure("gpu.cache_rejected", operation, message); rejection.causes.push(cause); return rejection
+}
+fun gpuVkAcceptedCacheData(bytes: Array<Int>) r: GpuVulkanCacheData { return GpuVulkanCacheData{bytes: bytes, rejection: Array<GpuError>()} }
+fun gpuVkRejectedCacheData(cause: GpuError, operation: String, message: String) r: GpuVulkanCacheData {
+    let rejection = Array<GpuError>(); rejection.push(gpuVkCacheRejection(cause, operation, message))
+    return GpuVulkanCacheData{bytes: Array<Int>(), rejection: rejection}
+}
 fun gpuVkCacheFailure() r: GpuError { return gpuFailure("gpu.cache_invalid", "gpu.vulkan.cache", "cache identity, integrity, bounds or persistent I/O failed") }
 fun gpuVkCacheEncode(identity: String, payload: Array<Int>) r: Result<Array<Int>, GpuError> { unsafe {
     if identity.length() < 1 or identity.length() > 4096 { return Err<Array<Int>, GpuError>(gpuFailure("gpu.cache_invalid", "gpu.vulkan.cache.encode", "cache identity exceeds envelope bounds")) }
@@ -118,7 +147,17 @@ private fun gpuVkReadPipelineCache(borrow file: File, operation: OperationContex
     }
     return Ok<Array<Int>, GpuError>(bytes)
 } }
-fun gpuVkLoadPipelineCache(path: Path, identity: String, operation: OperationContext) r: Result<Array<Int>, GpuError> {
+/// Loads a persistent envelope. Stale, foreign, corrupt or out-of-bounds data
+/// becomes a rejected, empty GpuVulkanCacheData; open, I/O, cancellation,
+/// deadline and allocation failures stay errors.
+fun gpuVkLoadPipelineCache(path: Path, identity: String, operation: OperationContext) r: Result<GpuVulkanCacheData, GpuError> {
+    let loaded = gpuVkLoadPipelineCacheBytes(path, identity, operation)
+    if loaded.isOkay() { let bytes = loaded.unwrap(); loaded.releaseContainer(); return Ok<GpuVulkanCacheData, GpuError>(gpuVkAcceptedCacheData(bytes)) }
+    let error = loaded.unwrapErr(); loaded.releaseContainer()
+    if error.code != "gpu.cache_invalid" { return Err<GpuVulkanCacheData, GpuError>(error) }
+    return Ok<GpuVulkanCacheData, GpuError>(gpuVkRejectedCacheData(error, "gpu.vulkan.cache.read", "persistent pipeline cache was rejected; an empty cache is rebuilt"))
+}
+private fun gpuVkLoadPipelineCacheBytes(path: Path, identity: String, operation: OperationContext) r: Result<Array<Int>, GpuError> {
     let checked = gpuCheckOperation(operation, "gpu.vulkan.cache.read")
     if checked.isErr() { let error = checked.unwrapErr(); checked.releaseContainer(); return Err<Array<Int>, GpuError>(error) }
     checked.releaseContainer()

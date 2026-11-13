@@ -4191,6 +4191,8 @@ void seen_arr_insert_f64(SeenArray* arr, int64_t idx, double val) {
 
 void seen_arr_insert_str(SeenArray* arr, int64_t idx, SeenString s) {
     char* slot = seen_arr_open_gap(arr, idx, "Array.insert");
+    // As seen_arr_push_str: in rc mode the array keeps its own count.
+    if (seen_string_rc_active()) seen_str_retain(s);
     memcpy(slot, &s, sizeof(SeenString));
 }
 
@@ -4284,7 +4286,7 @@ void seen_arr_drop_range(SeenArray* arr, int64_t from,
 }
 
 // Array.drain(): a new array takes the elements and the buffer; the
-// receiver is left empty and usable (its next push allocates afresh).
+// receiver is left empty with a new buffer.
 SeenArray* seen_arr_take(SeenArray* arr) {
     SeenArray* out = (SeenArray*)seen_value_try_malloc(sizeof(SeenArray));
     if (!out) seen_oom_abort("Array.drain header", sizeof(SeenArray));
@@ -4296,9 +4298,15 @@ SeenArray* seen_arr_take(SeenArray* arr) {
         return out;
     }
     *out = *arr;
+    // The receiver stays usable with a fresh 8-element buffer: the inlined
+    // push grows by doubling the capacity, so it must never see capacity 0.
+    int64_t element_size = arr->element_size > 0 ? arr->element_size
+        : (int64_t)sizeof(int64_t);
     arr->len = 0;
-    arr->cap = 0;
-    arr->data = NULL;
+    arr->cap = 8;
+    arr->element_size = element_size;
+    arr->data = seen_owner_try_alloc(arr, 8 * element_size, 32);
+    if (!arr->data) seen_oom_abort("Array.drain buffer", 8 * element_size);
     return out;
 }
 
@@ -12800,8 +12808,32 @@ typedef struct {
     int64_t arg;
 } SeenThreadArg;
 
+// FEL-3116: thread-local globals. Each module with unsynchronised mutable
+// globals registers one initializer from a process constructor; every thread
+// the runtime starts runs them before user code, so its copies start from the
+// globals' initializers. Registration happens before main, single-threaded.
+#define SEEN_THREAD_INITIALIZERS_MAX 4096
+static void (*seen_thread_initializers[SEEN_THREAD_INITIALIZERS_MAX])(void);
+static int64_t seen_thread_initializer_count = 0;
+
+void seen_register_thread_initializer(void (*initializer)(void)) {
+    if (!initializer) return;
+    if (seen_thread_initializer_count >= SEEN_THREAD_INITIALIZERS_MAX) {
+        fprintf(stderr, "seen: too many thread-local global initializers\n");
+        abort();
+    }
+    seen_thread_initializers[seen_thread_initializer_count++] = initializer;
+}
+
+void seen_run_thread_initializers(void) {
+    for (int64_t i = 0; i < seen_thread_initializer_count; i++) {
+        seen_thread_initializers[i]();
+    }
+}
+
 static void* seen_thread_runner(void* raw) {
     SeenThreadArg* a = (SeenThreadArg*)raw;
+    seen_run_thread_initializers();
     a->fn(a->arg);
     seen_runtime_free_budgeted(a, sizeof(SeenThreadArg));
     return NULL;
@@ -14348,6 +14380,7 @@ static void seen_pfor_run_chunk_v2(SeenPForArgsV2 *a) {
 }
 
 static void* seen_pfor_worker(void* arg) {
+    seen_run_thread_initializers();
     seen_pfor_run_chunk_v2((SeenPForArgsV2 *)arg);
     return NULL;
 }
