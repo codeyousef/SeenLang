@@ -109,4 +109,19 @@ check_rejection generic-move "$ROOT_DIR/tests/fixtures/async/generic_move_reject
 check_rejection move-witness "$ROOT_DIR/tests/fixtures/async/move_job_after_move.seen" E_OWNERSHIP_USE_AFTER_MOVE
 check_rejection unsafe-owned "$ROOT_DIR/tests/fixtures/async/unsafe_owned_job.seen" E_TYPE_BOUND
 
+# A condition wait releases the mutex. Both shared and exclusive views must
+# end before that call; the foreign wait contract grants exclusive guard use.
+for name in shared exclusive; do
+    log="$TMP_DIR/core-guard-$name-view-wait.log"
+    status=0
+    env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$COMPILER" \
+        check "$ROOT_DIR/tests/fixtures/async/core_guard_${name}_view_wait.seen" \
+        >"$log" 2>&1 || status=$?
+    [ "$status" -eq 1 ] && rg -Fq 'E_BORROW_CONFLICT' "$log" || {
+        cat "$log" >&2
+        echo "FAIL: core guard $name view survived a condition wait" >&2
+        exit 1
+    }
+done
+
 echo "PASS: fixed-worker typed execution in fast and release/ThinLTO"
