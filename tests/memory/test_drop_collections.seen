@@ -42,6 +42,58 @@ fun vecRound(seed: Int) r: Int {
     return entries.len() + popped.value + numbers.len() + words.len()
 }
 
+fun readVecEntry(entries: Vec<Entry>) r: Int {
+    let borrowed = entries.get(0)
+    return borrowed.value
+}
+
+fun vecMutationRound(seed: Int) r: Int {
+    let entries = Vec<Entry>()
+    let emptyEntries = usedBytes()
+    entries.push(makeEntry(seed))
+    let oneEntry = usedBytes()
+    // The incoming owner is evaluated while the old entry is still live.
+    entries.set(0, makeEntry(entries.get(0).value + 1))
+    if usedBytes() != oneEntry { abort("Vec.set leaked the replaced class") }
+    let result = readVecEntry(entries)
+    if result != seed + 1 { abort("Vec.set destroyed its incoming class") }
+    entries.clear()
+    if entries.len() != 0 or usedBytes() != emptyEntries {
+        abort("Vec.clear leaked an owned class")
+    }
+    entries.clear()
+    entries.push(makeEntry(seed + 2))
+
+    let arrays = Vec<Array<Int>>()
+    let emptyArrays = usedBytes()
+    let first = Array<Int>()
+    first.push(seed)
+    arrays.push(first)
+    let oneArray = usedBytes()
+    let second = Array<Int>()
+    second.push(seed + 3)
+    arrays.set(0, second)
+    if usedBytes() != oneArray { abort("Vec.set leaked the replaced array") }
+    let borrowedArray = arrays.get(0)
+    if borrowedArray[0] != seed + 3 { abort("Vec.set destroyed its incoming array") }
+    arrays.clear()
+    if usedBytes() != emptyArrays { abort("Vec.clear leaked an owned array") }
+    let third = Array<Int>()
+    third.push(seed + 4)
+    arrays.push(third)
+    let movedArray = arrays.pop()
+    if movedArray[0] != seed + 4 { abort("Vec.pop pointer result") }
+
+    let copied = Vec<Int>()
+    copied.push(seed)
+    copied.set(0, seed + 5)
+    if copied.get(0) != seed + 5 { abort("Vec Copy replacement") }
+    copied.clear()
+    copied.clear()
+    copied.push(seed + 6)
+    return result + copied.get(0)
+}
+
 fun treeRound(seed: Int) r: Int {
     let byId = BTreeMap<Int, Entry>()
     var i = 0
@@ -104,7 +156,7 @@ fun mapRound(seed: Int) r: Int {
 }
 
 fun main() r: Int {
-    var checksum = vecRound(1) + treeRound(1) + listRound(1) + mapRound(1)
+    var checksum = vecRound(1) + vecMutationRound(1) + treeRound(1) + listRound(1) + mapRound(1)
     let baseline = usedBytes()
     var iteration = 0
     while iteration < 500 {
@@ -112,6 +164,11 @@ fun main() r: Int {
         if usedBytes() != baseline {
             println("FAIL: a Vec or its elements were not dropped")
             return 1
+        }
+        checksum = checksum + vecMutationRound(iteration)
+        if usedBytes() != baseline {
+            println("FAIL: Vec clear/set replacement or pointer transfer leaked")
+            return 6
         }
         checksum = checksum + treeRound(iteration)
         if usedBytes() != baseline {

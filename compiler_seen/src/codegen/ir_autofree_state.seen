@@ -1676,3 +1676,32 @@ fun dropDrainElementOwnedState(elementType: String) r: Bool {
     return true
 }
 
+
+// Vec's native clear/set primitives only edit storage; element ownership is
+// known here, after every call argument has already been evaluated once.
+fun dropVecMutationState(output: StringBuilder, receiver: String,
+    element: String, method: String, index: String, incoming: String) r: Void {
+    if not dropGlueActive() { return }
+    if method != "clear" and method != "set" { return }
+    if dropKindOfTypeState(element) == 0 or isDataTypeState(element) { return }
+    dropEnsureGlueState(element)
+    if method == "clear" {
+        output.append("  call void @seen_vec_drop_values(ptr " + receiver +
+            ", ptr @\"" + dropCanonicalType(element) + ".__drop\")\n")
+        return
+    }
+    let old = getNextRegFn(getFeatureRegBoxImpl())
+    output.append("  " + old + " = call i64 @Vec_get(ptr " + receiver +
+        ", i64 " + index + ")\n")
+    let same = getNextRegFn(getFeatureRegBoxImpl())
+    output.append("  " + same + " = icmp eq i64 " + old + ", " + incoming + "\n")
+    let dropLabel = getNextBlockFn(getFeatureBlockBoxImpl())
+    let doneLabel = getNextBlockFn(getFeatureBlockBoxImpl())
+    output.append("  br i1 " + same + ", label %" + doneLabel +
+        ", label %" + dropLabel + "\n")
+    output.append(dropLabel + ":\n")
+    emitDropHandle(output, element, old)
+    output.append("  br label %" + doneLabel + "\n")
+    output.append(doneLabel + ":\n")
+    cseClear()
+}
