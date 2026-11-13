@@ -1,6 +1,7 @@
 // ir_method_builtin_type_infer.seen - builtin receiver method type inference.
 
 import codegen.ir_infer_type.{inferReceiverMethodTypeImpl}
+import codegen.ir_method_return_type_collections.{getCollectionMethodReturnTypeImpl}
 import codegen.ir_type_tables.{resolveCollectionGetTypeImpl, resolvePopElementTypeImpl, resolveUnwrapTypeImpl}
 
 fun tryInferSimpleBuiltinReceiverMethodTypeState(methodName: String,
@@ -78,6 +79,14 @@ fun tryInferUnwrapMethodTypeState(methodName: String, receiverType: String,
 fun tryInferBuiltinReceiverMethodCallTypeState(methodName: String,
     receiverType: String, isClassInner: Int) r: String {
 
+    // The same authoritative Array table serves lowering and extension
+    // visibility checks. An unrelated free function must not hide a builtin
+    // Array operation such as consuming remove or typed insert.
+    if receiverType == "Array" or receiverType.startsWith("Array<") {
+        let collectionType = getCollectionMethodReturnTypeImpl(receiverType,
+            methodName)
+        if collectionType != "" { return collectionType }
+    }
     if receiverType.endsWith("?") {
         if methodName == "isSome" or methodName == "IsSome" or
             methodName == "isNone" or methodName == "IsNone" {

@@ -74,4 +74,18 @@ if rg -q '(^|[[:space:]])(int3|llvm\.trap)([[:space:](]|$)' "$WORK_DIR"; then
     exit 1
 fi
 
+# A same-named free function in the graph cannot turn real Array methods
+# into unimported extensions. Keep the rejected String.lines control above.
+COLLISION="$ROOT_DIR/tests/fixtures/fel-1535/array_collision.seen"
+run_seen check "$COLLISION" >"$WORK_DIR/collision-check.log" 2>&1
+for profile in fast release; do
+    flags=(--fast)
+    if [ "$profile" = release ]; then flags=(--release --lto thin); fi
+    run_seen compile "$COLLISION" "$WORK_DIR/collision-$profile" "${flags[@]}" \
+        --no-cache --no-fork --target-cpu "$RELEASE_TARGET_CPU" \
+        >"$WORK_DIR/collision-$profile.compile.log" 2>&1
+    bash "$BASELINE_CHECKER" "$RELEASE_TARGET_CPU" "$WORK_DIR/collision-$profile"
+    timeout --kill-after=5s 120s "$WORK_DIR/collision-$profile"
+done
+
 echo "PASS: FEL-1535 extension-style import contract"
