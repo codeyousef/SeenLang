@@ -1,6 +1,7 @@
 import codegen.source_coverage_state.{coverSourceStatement}
 // ir_stmt_driver.seen - recursive statement lowering dispatch.
 
+import codegen.ir_codegen_feature_state.{loopDeferBaseImpl}
 import parser.real_parser.{BlockNode, ParserExpressionNode, StatementNode}
 import str.string.{StringBuilder}
 import codegen.ir_drop_glue.{dropGlueActive, dropNoteStatementPosition, dropUnsafeEnter, dropUnsafeExit}
@@ -567,6 +568,18 @@ fun generateStatementDispatchState(ctx: CodegenLoweringContext,
     }
     if dispatchAction == 9 {
         generateRegionStatementState(ctx, output, stmt)
+    }
+    if dispatchAction == 10 or dispatchAction == 11 {
+        // Leaving the loop body runs the defers registered inside it.
+        if not isLoweringBlockTerminated(ctx) {
+            let loopDeferBase = loopDeferBaseImpl(
+                getCurrentLoopEndLabelWithGlobalStateImpl())
+            var loopDeferIdx = getFeatureDeferCountImpl() - 1
+            while loopDeferIdx >= loopDeferBase {
+                lowerExpression(ctx, getFeatureDeferExprsImpl()[loopDeferIdx])
+                loopDeferIdx = loopDeferIdx - 1
+            }
+        }
     }
     if dispatchAction == 10 {
         dropLoopEdgeState(output)

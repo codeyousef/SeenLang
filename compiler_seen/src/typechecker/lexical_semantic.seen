@@ -12,7 +12,7 @@ import parser.real_parser.{ProgramNode, FunctionNode, ClassNode, BlockNode,
     StatementNode}
 import parser.real_parser.{ParserExpressionNode, TypeNode, AnnotationNode}
 import parser.real_parser.{ParamNode}
-import parser.real_parser.{getUiCallArgName}
+import parser.real_parser.{getUiCallArgName, closureHasBlock, getClosureBlock}
 import simd.ir_types.{simdBuiltinLanes, simdMaskLanes,
     simdComparisonMaskName, simdIsComparisonOperator, simdConstructorLaneSupported,
     simdX86DotType, simdKnownTarget, simdArmBlockArity}
@@ -3111,6 +3111,13 @@ fun semanticCheckExpression(result: LexicalSemanticResult,
             }
             parameterIndex = parameterIndex + 1
         }
+        if closureHasBlock(expression) {
+            // Block body: the value expression is its last statement.
+            semanticCheckBlock(result, getClosureBlock(expression), bindings,
+                moduleName, file, ownerType, genericOwner, genericNames)
+            bindings.endScope()
+            return
+        }
         var bodyIndex = 0
         while bodyIndex < expression.operands.length() {
             semanticCheckExpression(result, expression.operands[bodyIndex],
@@ -3443,6 +3450,8 @@ fun semanticCheckBlock(result: LexicalSemanticResult, block: BlockNode,
             var typeName = statement.variableType.typeName
             let hasExplicitType = typeName != "" and typeName != "Unknown"
             if not hasExplicitType { typeName = statement.initializer.literalType }
+            // A slot-registry id (block lambdas, UI callbacks) is not a type.
+            if typeName.startsWith("__ui_slots:") { typeName = "" }
             var identity = ""
             if hasExplicitType {
                 identity = resolveSemanticTypeNode(result,

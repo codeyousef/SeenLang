@@ -8,8 +8,10 @@ import codegen.ir_codegen_global_state.{getPendingArrayLiteralTypeWithGlobalStat
 import codegen.ir_codegen_type_state.{mapTypeState, isDataTypeState, getDataTypeSizeState}
 import codegen.ir_function_state.{getCurrentFunctionEmissionStateImpl, currentFunctionRegionSizeBytesImpl, isCurrentFunctionAsyncLoweringImpl, markTailCallPositionImpl}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
-import codegen.ir_optimization.{getNextRegFn}
+import codegen.ir_optimization.{getNextRegFn, getNextBlockFn}
 import codegen.ir_stmt_gen.{normalizeIfConditionTypeImpl, emitRegionFramesExitAllImpl}
+import codegen.ir_codegen_metrics_state.{cseClear}
+import codegen.ir_stmt_return.{emitErrdeferValueSetupImpl}
 import codegen.ir_stmt_return.{emitErrdeferTempReturnLoadImpl, emitReturnRegionAndProfileCleanupImpl, emitDefaultEmptyReturnStatementImpl, emitCharLiteralReturnImpl, shouldSeedReturnPendingArrayLiteralTypeImpl, shouldMarkReturnTailCallImpl, resolveCharLiteralReturnValueImpl, emitFinalReturnStatementValueImpl}
 import codegen.ir_assignment_coerce.{coerceOptionStoreValueCoreImpl}
 import codegen.ir_string_emit.{getStringConstantIndexImpl}
@@ -44,35 +46,85 @@ fun emitPendingReturnDefersState(ctx: CodegenLoweringContext,
     }
 }
 
+// Error exit: defers and errdefers of every open scope, newest first.
+fun emitErrorExitDefersState(ctx: CodegenLoweringContext,
+    deferCount: Int, deferExprs: Array<ParserExpressionNode>,
+    errdeferCount: Int, errdeferExprs: Array<ParserExpressionNode>) r: Void {
+
+    var di = deferCount - 1
+    var ei = errdeferCount - 1
+    while di >= 0 or ei >= 0 {
+        var takeErrdefer = false
+        if di < 0 {
+            takeErrdefer = true
+        } else if ei >= 0 {
+            if errdeferExprs[ei].literalType.toInt() >
+                deferExprs[di].literalType.toInt() {
+                takeErrdefer = true
+            }
+        }
+        if takeErrdefer {
+            lowerExpression(ctx, errdeferExprs[ei])
+            ei = ei - 1
+        } else {
+            lowerExpression(ctx, deferExprs[di])
+            di = di - 1
+        }
+    }
+}
+
 fun prepareErrdeferReturnStatementState(
     ctx: CodegenLoweringContext, output: StringBuilder,
     stmt: StatementNode, errdeferCount: Int,
-    errdeferExprs: Array<ParserExpressionNode>) r: String {
+    errdeferExprs: Array<ParserExpressionNode>, deferCount: Int,
+    deferExprs: Array<ParserExpressionNode>) r: String {
 
     if errdeferCount == 0 {
         return ""
     }
     if stmt.returnValue.kind == "None" {
-        var voidErrdeferIdx = beginFunctionBodyVoidErrdeferCleanupImpl(
-            output, errdeferCount)
-        while voidErrdeferIdx >= 0 {
-            lowerExpression(ctx, errdeferExprs[voidErrdeferIdx])
-            voidErrdeferIdx = voidErrdeferIdx - 1
-        }
+        // A plain `return` is not an error exit: errdefers do not run.
         return ""
     }
 
-    let returnValueReg = lowerExpression(ctx, stmt.returnValue)
-    let errdeferPlan = beginFunctionBodyValueErrdeferCleanupImpl(output,
-        getFeatureRegBoxImpl(), getFeatureBlockBoxImpl(), returnValueReg,
-        errdeferCount)
-    var errdeferIdx = errdeferPlan.cleanupStartIndex
-    while errdeferIdx >= 0 {
-        lowerExpression(ctx, errdeferExprs[errdeferIdx])
-        errdeferIdx = errdeferIdx - 1
+    // Only a returned Err is an error exit.
+    let errdeferReturnType = getCurrentFunctionReturnTypeWithGlobalStateImpl()
+    if not errdeferReturnType.startsWith("Result") {
+        return ""
     }
-    finishFunctionBodyValueErrdeferCleanupImpl(output, errdeferPlan.okLabel)
-    return errdeferPlan.tempAllocaReg
+    let returnValueReg = lowerExpression(ctx, stmt.returnValue)
+    let tempAllocaReg = getNextRegFn(getFeatureRegBoxImpl())
+    emitErrdeferValueSetupImpl(output, tempAllocaReg, returnValueReg)
+    let returnedNode = ParserExpressionNode.new()
+    returnedNode.kind = "__seen_reg"
+    returnedNode.literalValue = returnValueReg
+    returnedNode.literalType = errdeferReturnType
+    let isErrCall = ParserExpressionNode.new()
+    isErrCall.kind = "MethodCall"
+    isErrCall.variableName = "isErr"
+    isErrCall.callee = "isErr"
+    isErrCall.operands.push(returnedNode)
+    let isErrReg = lowerExpression(ctx, isErrCall)
+    let errLabel = getNextBlockFn(getFeatureBlockBoxImpl())
+    let okLabel = getNextBlockFn(getFeatureBlockBoxImpl())
+    output.append("  br i1 " + isErrReg + ", label %" + errLabel +
+        ", label %" + okLabel + "\n")
+    let joinLabel = getNextBlockFn(getFeatureBlockBoxImpl())
+    output.append(errLabel + ":\n")
+    emitErrorExitDefersState(ctx, deferCount, deferExprs, errdeferCount,
+        errdeferExprs)
+    output.append("  br label %" + joinLabel + "\n")
+    output.append(okLabel + ":\n")
+    cseClear()
+    var okDeferIdx = deferCount - 1
+    while okDeferIdx >= 0 {
+        lowerExpression(ctx, deferExprs[okDeferIdx])
+        okDeferIdx = okDeferIdx - 1
+    }
+    output.append("  br label %" + joinLabel + "\n")
+    output.append(joinLabel + ":\n")
+    cseClear()
+    return tempAllocaReg
 }
 
 fun tryEmitAsyncReturnStatementState(ctx: CodegenLoweringContext,
@@ -142,17 +194,39 @@ fun returnValueIsExplicitOptionConstructorImpl(expr: ParserExpressionNode)
 }
 
 fun generateReturnStatementState(ctx: CodegenLoweringContext,
-    output: StringBuilder, stmt: StatementNode,
+    output: StringBuilder, originalStmt: StatementNode,
     varNames: Array<String>, varRegs: Array<String>,
     stringConstants: Array<String>, deferCount: Int,
     deferExprs: Array<ParserExpressionNode>, errdeferCount: Int,
     errdeferExprs: Array<ParserExpressionNode>,
     errdeferTempAlloca: String) r: String {
 
-    emitPendingReturnDefersState(ctx, output, deferCount, deferExprs)
+    // One return lowering for every value: the whole return expression
+    // (constructors and literals included) is evaluated first, then the
+    // errdefers (only on an Err) and the defers run, newest first, then the
+    // function returns. A defer cannot change what `return e` returns.
+    let stmt = originalStmt
+    let returnsResult =
+        getCurrentFunctionReturnTypeWithGlobalStateImpl().startsWith("Result")
+    var precomputedReg = ""
+    var precomputedType = ""
+    if deferCount > 0 and (errdeferCount == 0 or not returnsResult) and
+        stmt.returnValue.kind != "None" and
+        resolveCharLiteralReturnValueImpl(
+            getCurrentFunctionReturnTypeWithGlobalStateImpl(),
+            stmt.returnValue.kind, stmt.returnValue.literalType,
+            stmt.returnValue.literalValue) == "" and
+        not isCurrentFunctionAsyncLoweringImpl(currentLoweringFunctionOptions(ctx)) {
+        let earlyValue = resolveReturnStatementValueRegState(ctx, output, stmt,
+            "")
+        precomputedReg = earlyValue.valueReg
+        precomputedType = inferLoweredExpressionType(ctx, stmt.returnValue)
+    }
     var newErrdeferTempAlloca = prepareErrdeferReturnStatementState(ctx,
-        output, stmt, errdeferCount, errdeferExprs)
+        output, stmt, errdeferCount, errdeferExprs, deferCount, deferExprs)
     if newErrdeferTempAlloca == "" {
+        // No error test was emitted: run the defers here.
+        emitPendingReturnDefersState(ctx, output, deferCount, deferExprs)
         newErrdeferTempAlloca = errdeferTempAlloca
     }
 
@@ -199,11 +273,18 @@ fun generateReturnStatementState(ctx: CodegenLoweringContext,
     }
 
     let llvmType = mapTypeState(currentReturnType)
-    let returnValueState = resolveReturnStatementValueRegState(ctx, output,
-        stmt, newErrdeferTempAlloca)
+    var returnValueState = ReturnValueResolutionState.new(precomputedReg,
+        newErrdeferTempAlloca)
+    if precomputedReg == "" {
+        returnValueState = resolveReturnStatementValueRegState(ctx, output,
+            stmt, newErrdeferTempAlloca)
+    }
     newErrdeferTempAlloca = returnValueState.errdeferTempAlloca
-    let inferredReturnExprType =
-        inferLoweredExpressionType(ctx, stmt.returnValue)
+    var inferredReturnExprType = precomputedType
+    if inferredReturnExprType == "" {
+        inferredReturnExprType = inferLoweredExpressionType(ctx,
+            stmt.returnValue)
+    }
     var returnExprType = normalizeIfConditionTypeImpl(stmt.returnValue,
         inferredReturnExprType)
     var returnValueReg = returnValueState.valueReg

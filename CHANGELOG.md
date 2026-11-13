@@ -79,6 +79,9 @@ memory-safety work is complete.
   single-expression body; elsewhere it is `E_ARRAY_BUILDER_POSITION`. Other
   mistakes report `E_ARRAY_BUILDER_TYPE`, `E_ARRAY_BUILDER_SIZE`,
   `E_ARRAY_BUILDER_INDEX` or `E_ARRAY_BUILDER_VALUE` with the fix.
+- Block lambda bodies: `|x| { let y = x * x; y + 1 }`; the last expression is
+  the value. A lambda whose body is a compound assignment evaluates its
+  target once like a statement.
 - Single-expression functions with `=`: `fun area() r: Int = this.w * this.h`.
   `=` and the existing `=>` now also work for methods and static methods.
 - Required CI now executes the Windows IOCP backend on a native `windows-2025`
@@ -820,6 +823,13 @@ memory-safety work is complete.
   declaration that follows it in the file.
 - A struct literal that leaves out fields no longer exposes stale memory in
   them; the omitted fields start zeroed.
+- `defer` and `errdefer` bodies never ran. They now run on every exit of
+  their scope (end of block, `return`, `break`, `continue`, `?`), newest
+  first, with `errdefer` only on error exits (a returned `Err` or a
+  propagating `?`); a returned value is computed before the defers run.
+- `r?` on a `Result` never propagated the error (it tested the object
+  pointer, which is never 0) and yielded the pointer instead of the value; an
+  `Err` now returns from the function and an `Ok` yields its value.
 - Compound assignment to a field or element (`p.y += 1`, `a[i] -= 2`,
   `flags |= 4` on a field) silently did nothing; it now updates the target,
   evaluating calls and indices in the target once. Where the assignment is

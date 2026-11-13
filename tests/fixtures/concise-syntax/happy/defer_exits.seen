@@ -1,0 +1,134 @@
+// defer and errdefer bodies run on every exit of their scope, newest first:
+// normal end, return, break, continue and `?` propagation; errdefer only on
+// error exits. A returned value is computed before the defers run.
+import core.result.{Result, Ok, Err}
+import core.option.{Option, Some}
+
+var g_log = ""
+
+fun note(text: String) {
+    g_log = g_log + text
+}
+
+fun normalEnd() {
+    defer note("a")
+    defer {
+        note("b")
+    }
+    note("1")
+}
+
+fun early(flag: Bool) r: Int {
+    defer note("c")
+    if flag {
+        defer note("d")
+        return 1
+    }
+    note("2")
+    return 2
+}
+
+fun loops() {
+    var i = 0
+    while i < 3 {
+        defer note("e")
+        i += 1
+        if i == 1 {
+            continue
+        }
+        if i == 3 {
+            break
+        }
+        note("3")
+    }
+}
+
+fun returnValue() r: Int {
+    var x = 10
+    defer {
+        x = 99
+    }
+    return x
+}
+
+class Pair(let a: Int, let b: Int)
+
+fun okValue() r: Result<Int, String> {
+    var x = 10
+    defer {
+        x = 99
+    }
+    return Ok(x)
+}
+
+fun someValue() r: Option<Int> {
+    var x = 20
+    defer {
+        x = 99
+    }
+    return Some(x)
+}
+
+fun literalValue() r: Pair {
+    var x = 30
+    defer {
+        x = 99
+    }
+    return Pair{a: x, b: x + 1}
+}
+
+fun fallible(fail: Bool) r: Result<Int, String> {
+    errdefer note("E")
+    defer note("f")
+    if fail {
+        return Err("x")
+    }
+    return Ok(1)
+}
+
+fun propagate(fail: Bool) r: Result<Int, String> {
+    defer note("g")
+    errdefer note("P")
+    let v = fallible(fail)?
+    note("4")
+    return Ok(v + 1)
+}
+
+fun main() {
+    normalEnd()
+    note("|")
+    let e1 = early(true)
+    note("|")
+    let e2 = early(false)
+    note("|")
+    loops()
+    note("|")
+    let rv = returnValue()
+    note("|")
+    let f1 = fallible(true)
+    let f2 = fallible(false)
+    note("|")
+    let p1 = propagate(true)
+    note("|")
+    let p2 = propagate(false)
+    var p2value = 0
+    if p2.isOkay() {
+        p2value = p2.unwrap()
+    }
+    var p1err = 0
+    if p1.isErr() {
+        p1err = 1
+    }
+    let okv = okValue()
+    let somev = someValue()
+    let litv = literalValue()
+    var okNumber = 0
+    if okv.isOkay() {
+        okNumber = okv.unwrap()
+    }
+    var someNumber = 0
+    if somev.isSome() {
+        someNumber = somev.unwrap()
+    }
+    println("{g_log} rv={rv} e={e1}{e2} p1err={p1err} p2={p2value} ok={okNumber} some={someNumber} lit={litv.a},{litv.b}")
+}
