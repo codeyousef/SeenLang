@@ -433,7 +433,8 @@ fun dropTypeKind(typeName: String) r: Int {
 }
 
 // LLVM type of an owner slot of the given kind.
-fun dropSlotLlvmType(kind: Int) r: String {
+fun dropSlotLlvmType(kind: Int, typeName: String) r: String {
+    if kind == 9 { return "%" + dropCanonicalType(typeName) }
     if kind == 2 { return "ptr" }
     return "i64"
 }
@@ -1438,6 +1439,15 @@ fun dropAppendArrayGlue(output: StringBuilder, typeName: String,
     elementType: String, pending: Array<String>) r: Void {
 
     output.append(dropGlueHeader(typeName))
+    if dropTypeKind(elementType) == 9 {
+        let element = dropCanonicalType(elementType)
+        output.append("  %end = getelementptr %" + element +
+            ", ptr null, i32 1\n")
+        output.append("  %size = ptrtoint ptr %end to i64\n")
+        output.append("  call void @seen_arr_drop_range_typed(ptr %p, i64 0, i64 %size, ptr @\"" +
+            element + ".__drop\")\n")
+        pending.push(element)
+    } else {
     if dropTypeKind(elementType) != 0 {
         // D2: elements by ascending index. Handles are 8-byte elements;
         // any other element width is left to the buffer release.
@@ -1463,6 +1473,7 @@ fun dropAppendArrayGlue(output: StringBuilder, typeName: String,
         output.append("  br label %loop\n")
         output.append("release:\n")
         pending.push(dropCanonicalType(elementType))
+    }
     }
     if elementType == "String" {
         dropAppendStringElementRelease(output)
@@ -1570,6 +1581,14 @@ fun emitDropGlueDefinition(output: StringBuilder, typeName: String) r: Void {
                 dropAppendRuntimeCollectionGlue(output, current,
                     dropRuntimeCollectionBase(current), pending)
             }
+            if kind == 9 {
+                dropGlueMarkEmitted(current)
+                output.append(dropValueFieldsDefinitionsFor(current, false))
+                output.append("define linkonce_odr " +
+                    dropGlueDefinitionMarker(current) + " nounwind {\nentry:\n")
+                output.append("  call void " + dropValueFieldsSymbol(current, false) +
+                    "(i64 %h)\n  ret void\n}\n\n")
+            }
         }
     }
 }
@@ -1590,9 +1609,15 @@ fun emitMoveOutOfSlot(output: StringBuilder, slotReg: String) r: Void {
     output.append("  store i64 0, ptr " + slotReg + " ; moved\n")
 }
 
-fun emitDropZeroSlot(output: StringBuilder, kind: Int, slotReg: String)
+fun emitDropZeroSlot(output: StringBuilder, kind: Int, slotReg: String,
+    typeName: String)
     r: Void {
 
+    if kind == 9 {
+        output.append("  store " + dropSlotLlvmType(kind, typeName) +
+            " zeroinitializer, ptr " + slotReg + " ; moved\n")
+        return
+    }
     if kind == 2 {
         output.append("  store ptr null, ptr " + slotReg + " ; moved\n")
         return
@@ -1611,6 +1636,20 @@ fun emitDropValue(output: StringBuilder, regBox: Array<Int>,
     let kind = dropTypeKind(typeName)
     if kind == 0 { return }
     if not valueReg.startsWith("%") { return }
+    if kind == 9 {
+        let stack = getNextRegFn(regBox)
+        let slot = getNextRegFn(regBox)
+        let handle = getNextRegFn(regBox)
+        let llvmType = dropSlotLlvmType(kind, typeName)
+        output.append("  " + stack + " = call ptr @llvm.stacksave()\n")
+        output.append("  " + slot + " = alloca " + llvmType + "\n")
+        output.append("  store " + llvmType + " " + valueReg + ", ptr " + slot + "\n")
+        output.append("  " + handle + " = ptrtoint ptr " + slot + " to i64\n")
+        output.append("  call void " + dropValueFieldsSymbol(typeName, false) +
+            "(i64 " + handle + ")\n")
+        output.append("  call void @llvm.stackrestore(ptr " + stack + ")\n")
+        return
+    }
     if kind == 2 {
         let handleReg = getNextRegFn(regBox)
         output.append("  " + handleReg + " = ptrtoint ptr " + valueReg +
@@ -1666,10 +1705,10 @@ fun dropElementHelperDefinition() r: String {
 
 // Load the current value of an owner slot.
 fun emitDropLoadSlot(output: StringBuilder, regBox: Array<Int>, kind: Int,
-    slotReg: String) r: String {
+    slotReg: String, typeName: String) r: String {
 
     let loadReg = getNextRegFn(regBox)
-    output.append("  " + loadReg + " = load " + dropSlotLlvmType(kind) +
+    output.append("  " + loadReg + " = load " + dropSlotLlvmType(kind, typeName) +
         ", ptr " + slotReg + "\n")
     return loadReg
 }
@@ -1687,9 +1726,9 @@ fun emitDropSlotWithRegBox(output: StringBuilder, regBox: Array<Int>,
     }
     let kind = dropTypeKind(typeName)
     if kind == 0 { return }
-    let loaded = emitDropLoadSlot(output, regBox, kind, slotReg)
+    let loaded = emitDropLoadSlot(output, regBox, kind, slotReg, typeName)
     emitDropValue(output, regBox, typeName, loaded)
-    emitDropZeroSlot(output, kind, slotReg)
+    emitDropZeroSlot(output, kind, slotReg, typeName)
 }
 
 // ---- owner table ----------------------------------------------------------

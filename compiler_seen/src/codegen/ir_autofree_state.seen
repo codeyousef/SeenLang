@@ -338,7 +338,7 @@ fun dropMoveOutOfExprState(output: StringBuilder, expr: ParserExpressionNode,
     if entry < 0 { return }
     dropBindCurrentModuleState()
     emitDropZeroSlot(output, dropTypeKind(dropOwnerType(entry)),
-        dropOwnerReg(entry))
+        dropOwnerReg(entry), dropOwnerType(entry))
 }
 
 // Root binding of a field path ("a" for a.b.c), or "".
@@ -645,9 +645,9 @@ fun dropPrepareLetSlotState(output: StringBuilder, stmt: StatementNode,
         return
     }
     let kind = dropKindOfTypeState(varType)
-    if kind == 0 or llvmType != dropSlotLlvmType(kind) { return }
+    if kind == 0 or llvmType != dropSlotLlvmType(kind, varType) { return }
     if not slotReg.startsWith("%") { return }
-    emitDropZeroSlot(output, kind, slotReg)
+    emitDropZeroSlot(output, kind, slotReg, varType)
 }
 
 // Called after a let/var was lowered. Decides whether the binding owns
@@ -676,7 +676,7 @@ fun dropNoteLetBindingState(ctx: CodegenLoweringContext,
         varTypes)
     let kind = dropKindOfTypeState(varType)
     var owns = false
-    if kind != 0 and llvmType == dropSlotLlvmType(kind) and
+    if kind != 0 and llvmType == dropSlotLlvmType(kind, varType) and
         slotReg.startsWith("%") {
 
         if stmt.initializer.kind == "None" or
@@ -690,7 +690,7 @@ fun dropNoteLetBindingState(ctx: CodegenLoweringContext,
         dropMoveOutOfExprState(output, stmt.initializer, varNames)
     }
     if stmt.kind == "Var" and kind != 0 and
-        llvmType == dropSlotLlvmType(kind) and slotReg.startsWith("%") and
+        llvmType == dropSlotLlvmType(kind, varType) and slotReg.startsWith("%") and
         dropExprIsOwnerFieldPathState(stmt.initializer, varNames) {
         // `var x = owner.field` moves the field out of an owner (the
         // ownership checker's rule; `let x = owner.field` only borrows).
@@ -843,7 +843,7 @@ fun dropBeginOwnerOverwriteState(ctx: CodegenLoweringContext,
     dropBindCurrentModuleState()
     let kind = dropTypeKind(dropOwnerType(entry))
     if kind == 0 { return "" }
-    return emitDropLoadSlot(output, getFeatureRegBoxImpl(), kind, slotReg)
+    return emitDropLoadSlot(output, getFeatureRegBoxImpl(), kind, slotReg, dropOwnerType(entry))
 }
 
 fun dropFinishOwnerOverwriteState(output: StringBuilder, slotReg: String,
@@ -857,9 +857,9 @@ fun dropFinishOwnerOverwriteState(output: StringBuilder, slotReg: String,
     if kind == 0 or not oldValueReg.startsWith("%") { return }
     // Drop the old value only when the slot now holds another handle.
     let newValueReg = emitDropLoadSlot(output, getFeatureRegBoxImpl(), kind,
-        slotReg)
+        slotReg, dropOwnerType(entry))
     emitDropIfReplacedState(output, dropOwnerType(entry),
-        dropSlotLlvmType(kind), oldValueReg, newValueReg)
+        dropSlotLlvmType(kind, dropOwnerType(entry)), oldValueReg, newValueReg)
 }
 
 // True for a place whose evaluation has no side effect: a name or a chain
@@ -918,7 +918,7 @@ fun dropFinishPlaceOverwriteState(ctx: CodegenLoweringContext,
         emitDropValue(output, getFeatureRegBoxImpl(), placeType, oldValueReg)
         return
     }
-    emitDropIfReplacedState(output, placeType, dropSlotLlvmType(kind),
+    emitDropIfReplacedState(output, placeType, dropSlotLlvmType(kind, placeType),
         oldValueReg, newValueReg)
 }
 
@@ -926,6 +926,13 @@ fun dropFinishPlaceOverwriteState(ctx: CodegenLoweringContext,
 fun emitDropIfReplacedState(output: StringBuilder, typeName: String,
     llvmType: String, oldReg: String, newReg: String) r: Void {
 
+    if dropKindOfTypeState(typeName) == 9 {
+        // The incoming Value has already retained or claimed its members.
+        // Releasing the old counts is required even for self-assignment;
+        // LLVM also has no aggregate icmp operation.
+        emitDropValue(output, getFeatureRegBoxImpl(), typeName, oldReg)
+        return
+    }
     let sameReg = getNextRegFn(getFeatureRegBoxImpl())
     output.append("  " + sameReg + " = icmp eq " + llvmType + " " + oldReg +
         ", " + newReg + "\n")

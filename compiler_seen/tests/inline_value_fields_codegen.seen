@@ -7,7 +7,7 @@ import codegen.ir_drop_glue.{dropBindRegistry, dropBindValueLayouts,
     dropValueRegisterHandleTemp, dropValueClaimHandleTemp,
     dropStringNewestTempSince, emitDropStringReleaseTempsFrom,
     dropStringTempMark, dropValueGroupTempsSince, dropValueAliasGroupTemp,
-    dropValueClaimGroupTemp}
+    dropValueClaimGroupTemp, dropSlotLlvmType, emitDropZeroSlot, emitDropLoadSlot}
 
 fun expectValueFields(condition: Bool, message: String) r: Void {
     if not condition { abort(message) }
@@ -102,6 +102,19 @@ fun main() r: Int {
         temps.toString().length())
     expectValueFields(unclaimedFlush.contains("@\"Child.__value_release\"(i64"),
         "an unclaimed class temporary must release through its own glue")
+    expectValueFields(dropSlotLlvmType(9, "Nested") == "%Nested",
+        "inline owner slot must use its actual aggregate type")
+    let inlineSlot = StringBuilder.new()
+    emitDropZeroSlot(inlineSlot, 9, "%inlineOwner", "Nested")
+    let loadedInline = emitDropLoadSlot(inlineSlot, registers, 9,
+        "%inlineOwner", "Nested")
+    expectValueFields(loadedInline.startsWith("%"),
+        "inline owner load must produce an SSA aggregate")
+    expectValueFields(inlineSlot.toString().contains(
+        "store %Nested zeroinitializer, ptr %inlineOwner"),
+        "inline move flag must clear the complete aggregate")
+    expectValueFields(inlineSlot.toString().contains("load %Nested, ptr %inlineOwner"),
+        "inline owner load must never read only its first word")
     let groupStart = dropStringTempMark()
     expectValueFields(dropStringRegisterTemp(temps, registers, "%memberText"),
         "inline String member must park its fresh reference")
