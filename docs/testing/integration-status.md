@@ -18,17 +18,32 @@ receipts do not authorize issue closures or release certification.
   Unsupported-throw acceptance passes English and Spanish after the Option
   graph correction. Acceptance then stopped at malformed lexer literals:
   AddressSanitizer reports 239,921 bytes leaked in 542 allocations. This is
-  a failed verification run; the owning cleanup is under investigation.
-  The footprint check's first launch stopped before compiler execution because
-  this host lacks `/usr/bin/time`. A Python `wait4` recorder now preserves
-  actual child-tree peak RSS and exit status; fresh calibration is pending.
-- The next source cohort includes concrete generic method specialization,
-  raw nullable Link stores, Source Join/Spawn rejection ownership, EventLoop
-  task ownership, and block-closure validation across compiler consumers.
-  Static review found forbidden non-nullable `take` operations and cleanup
-  that depended on automatic drop during migration. These require coherent
-  repairs before a fresh snapshot can validate the cohort. No migration-list
-  entries have been removed on the strength of static integration alone.
+  a failed verification run. A complete strict check of its 21-module lexer
+  graph reported 36 ownership errors, all in release compatibility. The other
+  four excluded modules had no diagnostics in that check. Compatibility owner
+  transfers are repaired in source; the five graph exclusions remain until
+  a fresh strict check and sanitizer run establish actual cleanup.
+- Verify40's unchanged synthetic footprint check passed with a peak RSS of
+  13,177,796 KiB. Memory is not fixed. A bounded sample of the first global
+  footprint scan stopped after 20,000 allocation calls: 70,266,178 of
+  87,779,364 requested bytes came from tracked footprint unions. Requested
+  bytes are not retained memory. Lazy union construction now avoids repeated
+  prefix copies and substring allocations; fresh peak measurement is required.
+  The first measurement launch failed before compiler execution because this
+  host lacks `/usr/bin/time`; subsequent valid measurements use Python `wait4`.
+- Verify41 is building fixed commit `5aa9459a` in the verify tier, with an
+  actual 16 GiB aggregate cap, zero swap, 24 tasks and serial workers. All 528
+  modules passed lexical semantics. This snapshot includes closure-frame,
+  compatibility and footprint fixes. It does not certify the subsequent
+  runtime source cohort. No migration entries have been removed on static
+  evidence.
+- The subsequent source cohort replaces duplicate executor owners with actual
+  nullable owner slots and checked Link observers. Coordinator arrays live
+  in stable storage, and submission/wait callbacks execute outside storage
+  pins. Spawner destruction now retires its executor attachment through the
+  same idempotent cleanup used by explicit release. Repeated lifecycle tests
+  retain exact warmed allocation, live-Link and native-resource baselines.
+  These changes have static checks only; executable verification is pending.
 - Verify39 (`78173d5a`) compiled and linked all 528 modules in 1193 seconds
   and passed hello. Its diagnostic compiler SHA256 is
   `ed43369f9b9dfd48ddfbdfea5f15b5d28e62421b9d06c82ca781523655428132`.
