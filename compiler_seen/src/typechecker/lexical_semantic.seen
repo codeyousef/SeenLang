@@ -1205,6 +1205,13 @@ fun setSemanticSafetyChecksEnabled(enabled: Int) r: Void {
     g_semanticSafetyChecks = enabled
 }
 
+// Set by the driver from its resolved standard-library source root before
+// semantic workers fork. Package identities alone cannot grant native ABI.
+var g_semanticTrustedStdlibRoot: String = ""
+fun setSemanticTrustedStdlibRoot(root: String) r: Void {
+    g_semanticTrustedStdlibRoot = root
+}
+
 // Members that are meaningful on the Option box behind a `T?` value.
 // ---------------------------------------------------------------------------
 // FEL-3121 null safety at compile time.
@@ -3224,7 +3231,11 @@ fun semanticCheckConstruction(result: LexicalSemanticResult,
     // source fields describe the library API, not constructor arguments.
     // A struct literal or a same-named user class still initializes fields.
     if not isLiteral and expression.arguments.length() == 0 and
-        classCanonical == "seen_std.src.collections.vec::Vec" { return }
+        classCanonical == "seen_std.src.collections.vec::Vec" and
+        g_semanticTrustedStdlibRoot != "" and
+        classIndex < result.registry.files.length() and
+        result.registry.files[classIndex] ==
+            g_semanticTrustedStdlibRoot + "/collections/vec.seen" { return }
 
     let fieldNames = Array<String>()
     let fieldTypes = Array<String>()
