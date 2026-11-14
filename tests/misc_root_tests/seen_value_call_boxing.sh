@@ -109,4 +109,13 @@ grep -Fxq 'PASS: generic methods resolve exact definition-scoped trait bounds' "
 for profile in fast release undefined address; do
     compile_case "$profile" construction-entry "$ROOT/tests/fixtures/construction-temp-entry/main.seen"
     grep -Fxq 'PASS: construction entry spills scale and preserve early-exit cleanup' "$TMP_DIR/construction-entry-$profile.log"
+    sed -n '/^define .*@build(/,/^}/p' "$TMP_DIR/construction-entry-$profile-ir/seen_module_0.ll" > "$TMP_DIR/construction-build-$profile.ll"
+    if ! rg -q 'call i64 @.*__new\(\)' "$TMP_DIR/construction-build-$profile.ll"; then
+        echo 'FAIL: Result error propagation did not construct its concrete destination' >&2
+        exit 1
+    fi
+    if rg -q "scalar receiver method not resolved.*methodName='new'|@__seen_nullchk\(i64 0," "$TMP_DIR/construction-build-$profile.ll"; then
+        echo 'FAIL: Result error propagation used a null value receiver as its destination type' >&2
+        exit 1
+    fi
 done
