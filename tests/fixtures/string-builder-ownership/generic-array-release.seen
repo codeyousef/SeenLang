@@ -39,8 +39,39 @@ fun releaseRegionalOptionRound() r: Void {
     }
     if heapNullable != null { abort("outside nullable ownership was not transferred") }
 }
+// Named child projections own fresh nullable headers while borrowing their
+// payloads. Explicit mixed-mode storage cleanup must not free either payload.
+class NullableStorageChild { var value: Int }
+class NullableStorageOwner {
+    var text: String
+    var child: NullableStorageChild
+    fun textView() r: String? { return this.text }
+    fun childView() r: NullableStorageChild? { return this.child }
+}
+fun releaseRawNullableRound() r: Void {
+    let owner = NullableStorageOwner{
+        text: "borrowed nullable String storage survives explicit header cleanup",
+        child: NullableStorageChild{value: 41}
+    }
+    let text = owner.textView()
+    if text.unwrap().length() != owner.text.length() { abort("nullable String projection changed") }
+    text.free()
+    if owner.text.length() != 65 { abort("String payload was destroyed with its header") }
+    let child = owner.childView()
+    if child.unwrap().value != 41 { abort("nullable class projection changed") }
+    child.free()
+    if owner.child.value != 41 { abort("class payload was destroyed with its header") }
+    var absent: String? = null
+    absent.free()
+    var record: ReleaseMarker? = ReleaseMarker{value: 43}
+    if record.unwrap().value != 43 { abort("raw Data nullable projection changed") }
+    record.free()
+    owner.child.free()
+    owner.free()
+}
 fun releaseArrayRound() r: Void {
     releaseRegionalOptionRound()
+    releaseRawNullableRound()
     let marker = ReleaseMarker{value: 19}
     if marker.value != 19 { abort("release marker lost its physical layout") }
     let boxedFlag = Some<Bool>(true)

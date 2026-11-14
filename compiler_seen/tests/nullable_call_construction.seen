@@ -1,3 +1,9 @@
+import codegen.ir_codegen_bootstrap_state.{initBootstrapFragileGlobalArrays}
+import codegen.ir_method_array_mutator_driver.{tryGenerateArrayFreeMutatorMethodCallState}
+import codegen.ir_module_function_identity.{prepareModuleFunctionIdentityImpl, installModuleFreeFunctionBindingsImpl, resetModuleFunctionIdentitiesImpl}
+import codegen.ir_codegen_feature_state.{getFeatureGeneratedDefinitionsImpl}
+import typechecker.lexical_semantic.{collectSemanticDeclarationsInto}
+import typechecker.semantic_registry.{SemanticDiagnostic}
 import typechecker.type_ref.{parseTypeRef}
 import codegen.ir_generic_type_specialize.{genericTypeArgumentsImpl}
 import codegen.ir_type_mapping.{mapTypeImpl, isTopLevelNullableTypeImpl, isDataTypeImpl, normalizeDeclaredTypePartsImpl}
@@ -230,6 +236,45 @@ fun nullableSyntaxIdentityForms() r: Void {
         "canonical resolution must preserve raw, Source, nested nullable and Link identities")
 }
 
+fun rawNullableExplicitStorageFree() r: Void {
+    initBootstrapFragileGlobalArrays()
+    resetModuleFunctionIdentitiesImpl()
+    let parsed = run_frontend("class Custom { fun free() r: Void {} }",
+        "nullable-free.seen", "en")
+    requireNullableConstruction(parsed.success, "custom payload free control parses")
+    let registry = SemanticDeclarationRegistry.new()
+    let diagnostics = Array<SemanticDiagnostic>()
+    collectSemanticDeclarationsInto(registry, diagnostics, parsed.program,
+        "nullable_free", "nullable-free.seen")
+    requireNullableConstruction(diagnostics.length() == 0, "custom payload free declaration collects")
+    diagnostics.free()
+    prepareModuleFunctionIdentityImpl("nullable_free", "nullable-free.seen")
+    installModuleFreeFunctionBindingsImpl(registry)
+    let output = StringBuilder.new()
+    let names = Array<String>(); let registers = Array<String>(); let types = Array<String>()
+    requireNullableConstruction(tryGenerateArrayFreeMutatorMethodCallState(output,
+        "%string.header", "String?", "free", "", "", 0, names, registers, types) == "0",
+        "raw String nullable free must not dispatch String_free")
+    requireNullableConstruction(tryGenerateArrayFreeMutatorMethodCallState(output,
+        "%custom.header", "nullable_free::Custom?", "free", "", "", 0, names, registers, types) == "0",
+        "raw nullable header never calls the payload custom free")
+    requireNullableConstruction(tryGenerateArrayFreeMutatorMethodCallState(output,
+        "%custom", "nullable_free::Custom", "free", "", "", 0, names, registers, types) == "",
+        "a nonnullable custom free remains an ordinary declared call")
+    requireNullableConstruction(tryGenerateArrayFreeMutatorMethodCallState(output,
+        "0", "Int?", "free", "", "", 0, names, registers, types) == "0",
+        "absent nullable storage is safe to release")
+    let ir = output.toString()
+    let definitions = getFeatureGeneratedDefinitionsImpl()
+    requireNullableConstruction(ir.contains("@seen_region_defer_drop") and
+        definitions.contains("@seen_pool_free") and definitions.contains(", i64 24)"),
+        "raw nullable storage uses its actual header allocator and regional lifetime")
+    requireNullableConstruction(not definitions.contains("%SeenString") and
+        not definitions.contains("String_free") and not definitions.contains("Custom_free"),
+        "mixed nullable cleanup does not load or drop borrowed payloads")
+    resetModuleFunctionIdentitiesImpl()
+}
+
 fun main() r: Int {
     closedNamedStructuralArguments()
     nullablePhysicalAbiForms()
@@ -355,6 +400,7 @@ fun main() r: Int {
     }
     requireNullableConstruction(foundNominal,
         "same-name user wrapper methods retain their declared return type")
+    rawNullableExplicitStorageFree()
     println("PASS: nullable argument construction uses resolved wrapper identity")
     return 0
 }

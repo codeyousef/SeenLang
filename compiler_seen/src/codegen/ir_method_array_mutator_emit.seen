@@ -585,6 +585,11 @@ fun emitManualSourceOptionStorageFreeImpl(output: StringBuilder,
     callbackRegs.free()
     unsafe { seen_sb_free_owned(definition) }
 
+    emitDeferredNullableStorageFreeImpl(output, regBox, word, callback)
+}
+
+fun emitDeferredNullableStorageFreeImpl(output: StringBuilder,
+    regBox: Array<Int>, word: String, callback: String) r: Void {
     let suffix = regBox[0].toString()
     let check = "source.option.defer.check." + suffix
     let release = "source.option.defer.release." + suffix
@@ -600,6 +605,31 @@ fun emitManualSourceOptionStorageFreeImpl(output: StringBuilder,
     output.append("  br i1 " + deferred + ", label %" + done + ", label %" + release + "\n" + release + ":\n")
     output.append("  call void @" + callback + "(i64 " + word + ")\n")
     output.append("  br label %" + done + "\n" + done + ":\n")
+}
+
+// Mixed graphs free only storage at an explicit nullable .free(): payload
+// owners remain governed by their existing manual lifetime. Strict graphs
+// intercept owners earlier and use their owned or header-view drop descriptor.
+fun emitManualRawNullableStorageFreeImpl(output: StringBuilder,
+    regBox: Array<Int>, word: String, payloadType: String) r: Void {
+    let callback = "__seen_raw_nullable_storage_" +
+        getFeatureGeneratedDefinitionsLengthImpl().toString()
+    let definition = StringBuilder.new()
+    let callbackRegs = Array<Int>()
+    callbackRegs.push(0)
+    definition.append("define internal void @" + callback + "(i64 %owner) {\nentry:\n")
+    // Inline Data has a private aligned box. This releases that box only;
+    // String counts and heap child owners are never read or consumed here.
+    if isDataTypeState(payloadType) {
+        emitOptionAggregateDropImpl(definition, callbackRegs, "%owner",
+            getDataTypeSizeState(payloadType), payloadType, mapTypeState(payloadType))
+    }
+    emitIndexedClassFreeMutationImpl(definition, callbackRegs, "%owner", 24)
+    definition.append("  ret void\n}\n")
+    appendFeatureGeneratedDefinitionImpl(definition.toString())
+    callbackRegs.free()
+    unsafe { seen_sb_free_owned(definition) }
+    emitDeferredNullableStorageFreeImpl(output, regBox, word, callback)
 }
 
 fun emitPreparedArrayFreeMutatorMethodStateImpl(output: StringBuilder,
@@ -641,6 +671,28 @@ fun emitPreparedArrayFreeMutatorMethodStateImpl(output: StringBuilder,
         return ""
     }
 
+    if not dropGlueActive() and isTopLevelNullableTypeImpl(freeReceiverType) {
+        let reference = parseTypeRef(freeReceiverType, 0, 0, "")
+        defer { reference.free() }
+        reference.nullable = false
+        let optionPayload = reference.canonical()
+        // Genuine raw Link? has no header and never owns its target.
+        if isLinkTypeName(optionPayload) { return "0" }
+        let name = resolveArrayMutatorVariableNameImpl(literalValue, variableName)
+        let index = findActiveVariableIndexImpl(varNames, activeVarCount, name)
+        var word = freePtrReg
+        if index >= 0 {
+            word = emitLocalVariableLoadImpl(output, regBox, "i64", varRegs[index])
+        }
+        if word != "" {
+            emitManualRawNullableStorageFreeImpl(output, regBox, word, optionPayload)
+            return "0"
+        }
+        return ""
+    }
+
+    // The automatic owner path is resolved before method lowering. Keep its
+    // existing explicit inline-storage fallback separate from mixed cleanup.
     let optionPayload = optionStoreInnerTypeCoreImpl(freeReceiverType)
     if freeReceiverType.endsWith("?") and optionPayload != "" and isDataTypeState(optionPayload) {
         let name = resolveArrayMutatorVariableNameImpl(literalValue, variableName)
