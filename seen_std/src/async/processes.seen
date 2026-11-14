@@ -327,8 +327,10 @@ fun spawnAsyncProcess(pool: TypedWorkerPool<ProcessSpawnJob>, job: ProcessSpawnJ
 class AsyncProcessSpawner {
     var pool: Link<TypedWorkerPool<ProcessSpawnJob>>
     var core: Option<ExecutorCoreLease>
-    var quota: AsyncIoLeaseCounter
+    var quotaOwner: Option<AsyncIoLeaseCounter>
+    var quota: Link<AsyncIoLeaseCounter>
     var maxTransferBytes: UInt64
+    var disposed: Bool
 
     static fun create(pool: TypedWorkerPool<ProcessSpawnJob>, maxChildren: Int,
         maxTransferBytes: UInt64) r: Result<AsyncProcessSpawner, AsyncError> {
@@ -354,11 +356,17 @@ class AsyncProcessSpawner {
         }
         let quota = created.intoOk()
         let observed = link(pool)
+        let observedQuota = link(quota)
         return Ok<AsyncProcessSpawner, AsyncError>(AsyncProcessSpawner{pool: observed,
-            core: Some<ExecutorCoreLease>(core), quota: quota, maxTransferBytes: maxTransferBytes})
+            core: Some<ExecutorCoreLease>(core), quotaOwner: Some<AsyncIoLeaseCounter>(quota),
+            quota: observedQuota, maxTransferBytes: maxTransferBytes, disposed: false})
     }
     fun spawn(program: String, arguments: Array<String>, environment: Array<String>,
         context: AsyncOperationContext) r: Result<PoolJoinHandle<ProcessSpawnJob>, AsyncError> {
+        if this.disposed {
+            return Err<PoolJoinHandle<ProcessSpawnJob>, AsyncError>(executorFailure(
+                1 as Int32, "process.spawn", 0 as UInt64))
+        }
         let valid = validateAsyncContext(context, "process.spawn", 0 as UInt64)
         if valid.isErr() {
             let error = valid.intoErr()
@@ -391,7 +399,7 @@ class AsyncProcessSpawner {
     // The independently retained core is used only to retire our attachment.
     fun submitObserved(job: ProcessSpawnJob, context: AsyncOperationContext)
         r: Result<PoolJoinHandle<ProcessSpawnJob>, SpawnFailure<ProcessSpawnJob>> {
-        if this.pool.kind != "blocking" {
+        if this.disposed or this.pool.kind != "blocking" {
             return Err<PoolJoinHandle<ProcessSpawnJob>, SpawnFailure<ProcessSpawnJob>>(SpawnFailure<ProcessSpawnJob>{
                 error: Some<AsyncError>(executorFailure(1 as Int32, "process.spawn", 0 as UInt64)),
                 task: Some<ProcessSpawnJob>(job)})
@@ -399,14 +407,34 @@ class AsyncProcessSpawner {
         let witness = executorCaptureWitness(job)
         return this.pool.submit(job, witness, context)
     }
-    fun release() r: Result<Bool, AsyncError> {
+    // This ref cleanup retires native resources through sole nullable owners.
+    // No child field is consumed through a borrowed projection, and a failed
+    // quota preflight leaves both owners available for the caller to retry.
+    fun cleanup() r: Int32 {
+        if this.disposed { return 0 as Int32 }
         let status = this.quota.close()
+        if status != (0 as Int32) { return status }
+        this.disposed = true
+        let quota = take(this.quotaOwner).intoSome()
+        if quota.release() != (0 as Int32) {
+            abort("closed process quota changed during cleanup")
+        }
+        let core = take(this.core).intoSome()
+        asyncSyncDetach(core)
+        core.release()
+        return 0 as Int32
+    }
+    fun release() r: Result<Bool, AsyncError> {
+        let status = this.cleanup()
         if status != (0 as Int32) {
             return Err<Bool, AsyncError>(executorFailure(status, "process.spawner.release", 0 as UInt64))
         }
-        this.quota.free()
-        let core = take(this.core).intoSome()
-        asyncSyncDetach(core); core.release(); this.free()
+        this.free()
         return Ok<Bool, AsyncError>(true)
+    }
+    fun drop() r: Void {
+        if this.cleanup() != (0 as Int32) {
+            abort("process spawner dropped with outstanding children")
+        }
     }
 }
