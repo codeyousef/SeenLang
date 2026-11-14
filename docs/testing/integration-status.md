@@ -69,7 +69,7 @@ receipts do not authorize issue closures or release certification.
   debugger probe of the exact Verify42 fixture confirms its first JSON key is
   falsely rejected as exceeding 67,108,864 bytes. Retained IR reads both native
   StringBuilder fields through a one-word unknown layout; a provenance-checked
-  native layout correction is integrated and awaits Verify44. The exact-entry construction
+  native layout correction is integrated; Verify44 stopped earlier in acceptance, so its runtime result remains unverified. The exact-entry construction
   regression compiles with Verify43 but fails at runtime with a null method
   receiver; its 2450-drop and exact-byte assertions remain unverified.
   The actual aggregate cap is 16 GiB, zero swap, 24 tasks and serial workers.
@@ -91,25 +91,32 @@ receipts do not authorize issue closures or release certification.
   600 increments; only that new counter's initial value changed to 0, preserving
   exact 600 and the original Core controls. Generic Queue source now uses typed owning state and independently counted
   Core leases; its complete cleanup and Source execution remain unverified.
-- Verify44 is building detached `24c5bee2` under a read-back 16 GiB aggregate
-  cap, zero swap and 24 tasks with serial workers. It includes the native builder
-  layout and trusted-source authority fixes, actual static Result construction
-  for propagated errors, generic callback body demand and Queue/Sync source.
-  No fresh candidate or acceptance result exists yet. Later Array element-width
-  corrections are outside this snapshot and need a newer compiler.
+- Verify44 at detached `24c5bee2` compiled and linked all 528 modules in
+  1170 seconds and passed hello under an actual 16 GiB aggregate cap, zero swap,
+  24 tasks and serial workers. Its diagnostic compiler SHA256 is
+  `312927f23f79c5216d9f674c4de5b8b5030e24e7d69865d07094a1bbe2644258`.
+  Acceptance failed in its first allocator OOM compilation: erased Array cleanup
+  emitted an invalid empty LLVM type inside `Result_releaseContainer`. Exact
+  physical-name membership and an erased descriptor cleanup guard are corrected
+  in source. This failed run supplies no later acceptance result.
+- Native56 at `b4ccc49b` passed the complete native executor suite in plain,
+  UBSan and ASan configurations under an actual 8 GiB cap, zero swap and 24 tasks.
+  A separate translation unit defines strong nominal Option query symbols beside
+  the reserved nullable helpers and verifies both families. This proves the
+  native symbol isolation on Linux; changed Source code still needs execution.
 - The strict Verify43 lexer fixture compiles its 21-module graph but exits 139
   before tokenization. An exact-binary debugger trace and retained constructor
   IR show a Source `Option<SeenError>` containing a nullable header, while its
   generated cleanup interprets that header as the direct SeenError payload.
   Constructor allocation also differs from the cleanup allocator. Source Option
-  and raw nullable types need consistent, type-specific construction, queries,
-  extraction and cleanup before this graph can migrate. None, String, physical
+  and raw nullable identities, declared construction, queries, extraction and
+  cleanup are now corrected together in source and await a fresh compiler. None, String, physical
   Data, borrowed views and explicit Option<Link> remain required controls.
 - Array descriptor recognition exposed element operations that still guessed an
   erased word's width. Source corrections now demand concrete generic bodies
   for swap, get, push, pop, set, insert and remove, and emit typed element loads.
-  Static ABI checks pass; runtime profiles and an adjacent inline Data replacement
-  cleanup correction remain pending. The release gate still fails with 349
+  Static ABI checks pass. Inline Data replacement and producer ownership transfer
+  are also corrected in source; all changed Source runtime profiles remain pending. The release gate still fails with 349
   exclusions and the temporary migration mechanisms; no exclusions were removed.
 - Verify39 (`78173d5a`) compiled and linked all 528 modules in 1193 seconds
   and passed hello. Its diagnostic compiler SHA256 is
@@ -120,7 +127,11 @@ receipts do not authorize issue closures or release certification.
   function/method collision and transitive-memory controls. It also found
   layout fixture ownership errors and native nullable-return failures; the
   fixture transfers and native word extraction are corrected in source and
-  require a newer compiler. Broader diagnostic acceptance is running.
+  require a newer compiler. The keep-going diagnostic audit is complete with exit 1:
+  it recorded 97 failure events across 33 phase labels, including a broad setup
+  label and repeated wrapper failures. These are not counts of distinct failing
+  tests. Its multilingual runtime suite passed 66 tests with none failed or skipped.
+  Many failures share defects repaired in later source; no unchanged rerun is warranted.
 - The strict Verify37 compiler audit completed 230 probes, all failing, then
   the main-module convention worker hit the 16 GiB cap. Parts 6 and 7 are
   incomplete. Bounded debugger evidence locates growth in global footprint
