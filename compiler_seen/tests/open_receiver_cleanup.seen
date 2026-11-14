@@ -1,0 +1,69 @@
+import codegen.ir_codegen_bootstrap_state.{initBootstrapFragileGlobalArrays}
+import codegen.ir_struct_layout_state.{registerStructLayoutState}
+import bootstrap.frontend.{run_frontend}
+import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, registerGenericAggregateDeclarationImpl, genericAggregateRegistryImpl}
+import codegen.ir_module_function_identity.{resetModuleFunctionIdentitiesImpl, prepareModuleFunctionIdentityImpl, installModuleFreeFunctionBindingsImpl, registerModulePhysicalClassIdentityImpl, moduleReceiverMethodIdentityImpl}
+import codegen.ir_autofree_state.{dropOpenReceiverFunctionState}
+import codegen.ir_drop_glue.{dropBindRegistry, dropBindGenericParameters, dropOpenGenericReceiverStorage, dropTypeKind, dropGlueDefinitionsFor}
+import typechecker.ownership_rules.{conventionTableSet, conventionTableClear}
+import typechecker.safety_mode.{setDropModeEnabled}
+fun requireReceiverProof(ok: Bool) r: Void {
+    if not ok { abort("erased generic receiver cleanup proof changed") }
+}
+fun main() r: Int {
+    initBootstrapFragileGlobalArrays()
+    setDropModeEnabled(true)
+    resetGenericAggregateSpecializationImpl()
+    resetModuleFunctionIdentitiesImpl()
+    conventionTableClear()
+    let source = "class Bucket<T> { var values: Array<T>; " +
+        "fun release() r: Void { this.values.free(); this.free() } " +
+        "fun forward() r: Void { this.release() } " +
+        "fun conditional(flag: Bool) r: Void { if flag { this.release() } } " +
+        "fun complete(flag: Bool) r: Void { if flag { this.release() } else { this.release() } } " +
+        "fun early(flag: Bool) r: Void { if flag { return }; this.release() } " +
+        "fun propagate(input: Int?) r: Void { let value = input?; this.release() } " +
+        "fun other(value: Bucket<T>) r: Void { value.free() } " +
+        "fun stops() r: Void { abort(\"stop\") } " +
+        "fun shadow(abort: (String) -> Void) r: Void { abort(\"returning\") } " +
+        "fun returnsThis() r: Bucket<T> { return this } " +
+        "fun rawHeaderOnly() r: Void { this.free() } " +
+        "fun bypass(flag: Bool) r: Void { if flag { this.free(); return }; this.values.free(); this.free() } }"
+    let parsed = run_frontend(source, "open-receiver.seen", "en")
+    requireReceiverProof(parsed.success)
+    registerGenericAggregateDeclarationImpl(parsed.program, "receiver", "open-receiver.seen")
+    prepareModuleFunctionIdentityImpl("receiver", "open-receiver.seen")
+    installModuleFreeFunctionBindingsImpl(genericAggregateRegistryImpl())
+    registerModulePhysicalClassIdentityImpl("receiver::Bucket", "Bucket")
+    conventionTableSet("receiver::Bucket.release", -1, "own", "actual consuming method")
+    requireReceiverProof(moduleReceiverMethodIdentityImpl("Bucket", "free") == "receiver::Bucket.free")
+    registerStructLayoutState(parsed.program.items[0].classNode)
+    let methods = parsed.program.items[0].classNode.methods
+    requireReceiverProof(dropOpenReceiverFunctionState(methods[0], "Bucket") == 1)
+    requireReceiverProof(dropOpenReceiverFunctionState(methods[1], "Bucket") == 1)
+    requireReceiverProof(dropOpenReceiverFunctionState(methods[2], "Bucket") == -1)
+    requireReceiverProof(dropOpenReceiverFunctionState(methods[3], "Bucket") == 1)
+    requireReceiverProof(dropOpenReceiverFunctionState(methods[4], "Bucket") == -1)
+    requireReceiverProof(dropOpenReceiverFunctionState(methods[5], "Bucket") == -1)
+    requireReceiverProof(dropOpenReceiverFunctionState(methods[6], "Bucket") == 0)
+    requireReceiverProof(dropOpenReceiverFunctionState(methods[7], "Bucket") == 2)
+    requireReceiverProof(dropOpenReceiverFunctionState(methods[8], "Bucket") == 0)
+    requireReceiverProof(dropOpenReceiverFunctionState(methods[9], "Bucket") == 2)
+    requireReceiverProof(dropOpenReceiverFunctionState(methods[10], "Bucket") == 0)
+    requireReceiverProof(dropOpenReceiverFunctionState(methods[11], "Bucket") == -1)
+    // Written borrow overrides an inferred/provisional own callee row.
+    let words = Array<String>(); words.push("borrow")
+    genericAggregateRegistryImpl().registerDecorator("receiver::Bucket.release", "receiver_convention", words)
+    requireReceiverProof(dropOpenReceiverFunctionState(methods[1], "Bucket") == 0)
+    setDropModeEnabled(true)
+    dropBindRegistry(["Bucket"], ["{ ptr }"], ["Array<T>"], [8], [""], [""], "")
+    dropBindGenericParameters(["Bucket"], ["T"])
+    requireReceiverProof(dropOpenGenericReceiverStorage("Bucket"))
+    requireReceiverProof(dropTypeKind("Bucket") == 0 and dropGlueDefinitionsFor("Bucket") == "")
+    requireReceiverProof(not dropOpenGenericReceiverStorage("ptr") and not dropOpenGenericReceiverStorage("Unknown"))
+    dropBindRegistry(["Bucket"], ["{ ptr }"], ["Array<T>"], [8], [""], [""], "Bucket")
+    requireReceiverProof(not dropOpenGenericReceiverStorage("Bucket"))
+    println("PASS: open generic receiver ownership requires complete terminal consumption")
+    return 0
+}
+main()

@@ -1,3 +1,5 @@
+import codegen.ir_drop_glue.{dropOpenGenericReceiverStorage}
+import typechecker.ownership_rules.{conventionForReceiver, functionNeverReturns, unresolvedBuiltinNeverReturns}
 import typechecker.type_ref.{parseTypeRef}
 import codegen.ir_module_function_identity.{moduleWrittenParameterConventionImpl}
 import typechecker.ownership_rules.{functionTypeParameterConvention}
@@ -2044,7 +2046,7 @@ fun dropRegisterOwnParamsState(output: StringBuilder,
     let thisIndex = findActiveVariableIndexWithGlobalStateImpl(varNames, "this")
     if fn.name == "drop" and thisIndex >= 0 and thisIndex < varTypes.length() and
         dropHasCanonicalUserDestructorState(varTypes[thisIndex]) { return }
-    dropRegisterOwnedReceiverState(output, implFuncName, varNames, varRegs, varTypes)
+    dropRegisterOwnedReceiverState(output, implFuncName, varNames, varRegs, varTypes, fn)
     if fn.params.length() == 0 { return }
     var receiverOffset = 0
     if fn.params[0].name == "this" or fn.params[0].name == "self" {
@@ -2220,11 +2222,241 @@ fun dropRegisterInlineDestructorReceiverState(output: StringBuilder,
     dropRegisterOwner("this", address, typeName, index)
 }
 
+// Erased generic receiver bodies cannot synthesize a destructor for unknown T.
+// Prove terminal consumption instead; never turn that missing glue into a no-op.
+// States: 0 live, 1 consumed, 2 no continuation, -1 needs concrete lowering.
+fun dropOpenReceiverIsThisState(expr: ParserExpressionNode) r: Bool {
+    return (expr.kind == "VarExpr" or expr.kind == "Variable") and
+        expr.variableName == "this"
+}
+fun dropOpenReceiverMayExitState(expr: ParserExpressionNode, depth: Int) r: Bool {
+    if depth > 128 or expr.kind == "TryPropagate" { return true }
+    var i = 0
+    while i < expr.operands.length() {
+        if dropOpenReceiverMayExitState(expr.operands[i], depth + 1) { return true }
+        i = i + 1
+    }
+    i = 0
+    while i < expr.arguments.length() {
+        if dropOpenReceiverMayExitState(expr.arguments[i], depth + 1) { return true }
+        i = i + 1
+    }
+    return false
+}
+fun dropOpenReceiverCanonicalOwnsState(canonical: String) r: Bool {
+    let registry = genericAggregateRegistryImpl()
+    let declaration = registry.findCanonical(canonical)
+    var written = ""
+    if registry.decoratorHasArgument(canonical, "receiver_convention", "ref") { written = "ref" }
+    else if registry.decoratorHasArgument(canonical, "receiver_convention", "borrow") { written = "borrow" }
+    else if registry.decoratorHasArgument(canonical, "receiver_convention", "own") or
+        registry.decoratorHasArgument(canonical, "receiver_convention", "move") { written = "own" }
+    let word = conventionForReceiver(canonical, written)
+    return declaration >= 0 and (word == "own" or word == "move")
+}
+fun dropOpenReceiverConsumesState(expr: ParserExpressionNode,
+    receiverType: String, headerFree: Bool) r: Bool {
+    if expr.kind != "MethodCall" or expr.arguments.length() != 0 { return false }
+    var receiver = expr.literalValue == "this" and expr.operands.length() == 0
+    if expr.operands.length() == 1 { receiver = dropOpenReceiverIsThisState(expr.operands[0]) }
+    if not receiver { return false }
+    let canonical = moduleReceiverMethodIdentityImpl(receiverType, expr.callee)
+    if canonical == "" { return false }
+    let registry = genericAggregateRegistryImpl()
+    let declaration = registry.findCanonical(canonical)
+    // Only an absent source method denotes the intrinsic complete header free.
+    if expr.callee == "free" and declaration < 0 { return headerFree }
+    return dropOpenReceiverCanonicalOwnsState(canonical)
+}
+fun dropOpenReceiverStopsState(expr: ParserExpressionNode, shadowed: String) r: Bool {
+    if expr.kind != "Call" or shadowed.contains("|" + expr.callee + "|") { return false }
+    let registry = genericAggregateRegistryImpl()
+    let declaration = registry.lookupCallableIndex(g_moduleFunctionOwner, expr.callee)
+    if declaration >= 0 { return functionNeverReturns(registry, registry.canonicalNames[declaration]) }
+    return unresolvedBuiltinNeverReturns(registry, g_moduleFunctionOwner, expr.callee)
+}
+fun dropOpenReceiverBlockState(block: BlockNode, receiverType: String,
+    initial: Int, depth: Int, shadowed: String, headerFree: Bool) r: Int {
+    if depth > 128 { return -1 }
+    var state = initial
+    var i = 0
+    while i < block.statements.length() and state != 2 {
+        let statement = block.statements[i]
+        if dropOpenReceiverMayExitState(statement.initializer, 0) or
+            dropOpenReceiverMayExitState(statement.expression, 0) or
+            dropOpenReceiverMayExitState(statement.returnValue, 0) or
+            dropOpenReceiverMayExitState(statement.condition, 0) or
+            dropOpenReceiverMayExitState(statement.loopCondition, 0) { return -1 }
+        if statement.kind == "Return" {
+            if state == 0 and not dropOpenReceiverIsThisState(statement.returnValue) { return -1 }
+            state = 2
+        } else if statement.kind == "Expression" {
+            if dropOpenReceiverConsumesState(statement.expression, receiverType, headerFree) { state = 1 }
+            else if dropOpenReceiverStopsState(statement.expression, shadowed) { state = 2 }
+        } else if statement.kind == "If" {
+            let yes = dropOpenReceiverBlockState(statement.thenBranch, receiverType, state, depth + 1, shadowed, headerFree)
+            let no = dropOpenReceiverBlockState(statement.elseBranch, receiverType, state, depth + 1, shadowed, headerFree)
+            if yes < 0 or no < 0 { return -1 }
+            if yes == 2 { state = no }
+            else if no == 2 { state = yes }
+            else if yes == no { state = yes }
+            else { return -1 }
+        } else if statement.kind == "While" or statement.kind == "ForIn" {
+            // A loop may execute zero times; it cannot establish consumption.
+            let body = dropOpenReceiverBlockState(statement.loopBody, receiverType, state, depth + 1, shadowed, headerFree)
+            if body < 0 or (body != state and body != 2) { return -1 }
+        } else if statement.kind == "Unsafe" or statement.kind == "Block" {
+            state = dropOpenReceiverBlockState(statement.thenBranch, receiverType, state, depth + 1, shadowed, headerFree)
+            if state < 0 { return -1 }
+        } else if statement.kind != "Let" and statement.kind != "Var" {
+            // Defer, coroutine suspension and other control forms need a
+            // concrete owner cleanup route rather than an erased-body proof.
+            return -1
+        }
+        i = i + 1
+    }
+    return state
+}
+
+fun dropOpenReceiverBindingNamesState(block: BlockNode, depth: Int) r: String {
+    if depth > 128 { return "|abort|panic|" }
+    var names = "|"
+    var i = 0
+    while i < block.statements.length() {
+        let statement = block.statements[i]
+        if statement.variableName != "" { names = names + statement.variableName + "|" }
+        names = names + dropOpenReceiverBindingNamesState(statement.thenBranch, depth + 1) +
+            dropOpenReceiverBindingNamesState(statement.elseBranch, depth + 1) +
+            dropOpenReceiverBindingNamesState(statement.loopBody, depth + 1)
+        i = i + 1
+    }
+    return names
+}
+fun dropOpenReceiverHeaderCallsState(expr: ParserExpressionNode,
+    receiverType: String, depth: Int) r: Int {
+    if depth > 128 { return 2 }
+    var count = 0
+    if expr.callee == "free" and dropOpenReceiverConsumesState(expr, receiverType, true) { count = 1 }
+    var i = 0
+    while i < expr.operands.length() and count < 2 {
+        count = count + dropOpenReceiverHeaderCallsState(expr.operands[i], receiverType, depth + 1)
+        i = i + 1
+    }
+    i = 0
+    while i < expr.arguments.length() and count < 2 {
+        count = count + dropOpenReceiverHeaderCallsState(expr.arguments[i], receiverType, depth + 1)
+        i = i + 1
+    }
+    return count
+}
+fun dropOpenReceiverBlockHeaderCallsState(block: BlockNode,
+    receiverType: String, depth: Int) r: Int {
+    if depth > 128 { return 2 }
+    var count = 0
+    var i = 0
+    while i < block.statements.length() and count < 2 {
+        let statement = block.statements[i]
+        count = count + dropOpenReceiverHeaderCallsState(statement.initializer, receiverType, 0) +
+            dropOpenReceiverHeaderCallsState(statement.expression, receiverType, 0) +
+            dropOpenReceiverHeaderCallsState(statement.returnValue, receiverType, 0) +
+            dropOpenReceiverHeaderCallsState(statement.condition, receiverType, 0) +
+            dropOpenReceiverHeaderCallsState(statement.loopCondition, receiverType, 0) +
+            dropOpenReceiverBlockHeaderCallsState(statement.thenBranch, receiverType, depth + 1) +
+            dropOpenReceiverBlockHeaderCallsState(statement.elseBranch, receiverType, depth + 1) +
+            dropOpenReceiverBlockHeaderCallsState(statement.loopBody, receiverType, depth + 1)
+        i = i + 1
+    }
+    return count
+}
+// Header-only intrinsic free is complete only after the actual nontrivial
+// fields have been explicitly disposed. This narrow erased-body protocol is a
+// contiguous prefix of field frees; arbitrary rewrites require concrete glue.
+fun dropOpenReceiverHeaderFreeState(fn: FunctionNode, receiverType: String) r: Bool {
+    let index = findStructReg(dropPhysicalType(receiverType), getGlobalStructNamesImpl())
+    if index < 0 { return false }
+    let types = dropSplitList(getGlobalStructFieldTypesImpl()[index], "|")
+    let names = dropSplitList(getGlobalStructFieldNamesImpl()[index], ",")
+    if types.length() != names.length() { return false }
+    var required = "|"
+    var f = 0
+    let registry = genericAggregateRegistryImpl()
+    while f < types.length() {
+        if not names[f].startsWith("@") {
+            let kind = dropKindOfTypeState(types[f])
+            if kind != 0 or types[f] == "String" { required = required + names[f] + "|" }
+            else if ownershipTypeIsCopy(registry, g_moduleFunctionOwner, types[f]) != 1 {
+                return false
+            }
+        }
+        f = f + 1
+    }
+    if required == "|" { return true }
+    if dropOpenReceiverBlockHeaderCallsState(fn.body, receiverType, 0) != 1 { return false }
+    var freed = "|"
+    var i = 0
+    while i < fn.body.statements.length() {
+        let statement = fn.body.statements[i]
+        if statement.kind != "Expression" { freed = "|" }
+        else {
+            let expr = statement.expression
+            if dropOpenReceiverConsumesState(expr, receiverType, true) {
+                var complete = true
+                f = 0
+                while f < names.length() {
+                    if required.contains("|" + names[f] + "|") and
+                        not freed.contains("|" + names[f] + "|") { complete = false }
+                    f = f + 1
+                }
+                if complete { return true }
+                return false
+            } else if expr.kind == "MethodCall" and expr.callee == "free" and
+                expr.arguments.length() == 0 and expr.operands.length() == 1 {
+                let field = expr.operands[0]
+                var direct = field.kind == "MemberAccess" and field.literalValue == "this" and
+                    field.operands.length() == 0
+                if field.kind == "MemberAccess" and field.operands.length() == 1 {
+                    direct = dropOpenReceiverIsThisState(field.operands[0])
+                }
+                var owningFree = false
+                f = 0
+                while f < names.length() {
+                    if direct and names[f] == field.variableName {
+                        let canonical = moduleReceiverMethodIdentityImpl(types[f], "free")
+                        if canonical != "" {
+                            owningFree = registry.findCanonical(canonical) < 0 or
+                                dropOpenReceiverCanonicalOwnsState(canonical)
+                        } else {
+                            // Open Array<T> still has the builtin array header
+                            // protocol; a user nominal Array has a canonical class.
+                            owningFree = dropArrayElementType(types[f]) != ""
+                        }
+                    }
+                    f = f + 1
+                }
+                if owningFree { freed = freed + field.variableName + "|" }
+                else { freed = "|" }
+            } else { freed = "|" }
+        }
+        i = i + 1
+    }
+    return false
+}
+fun dropOpenReceiverFunctionState(fn: FunctionNode, receiverType: String) r: Int {
+    var shadowed = dropOpenReceiverBindingNamesState(fn.body, 0)
+    var i = 0
+    while i < fn.params.length() {
+        shadowed = shadowed + "|" + fn.params[i].name + "|"
+        i = i + 1
+    }
+    return dropOpenReceiverBlockState(fn.body, receiverType, 0, 0, shadowed,
+        dropOpenReceiverHeaderFreeState(fn, receiverType))
+}
+
 // A method that consumes its receiver owns `this`: it is dropped at the
 // method's exits unless the body moved or freed it (D6, receivers).
 fun dropRegisterOwnedReceiverState(output: StringBuilder,
     implFuncName: String, varNames: Array<String>, varRegs: Array<String>,
-    varTypes: Array<String>) r: Void {
+    varTypes: Array<String>, fn: FunctionNode) r: Void {
 
     if dropFieldsOnlyReceiverSlot() != "" { return }
     if not hasConventionMarkImpl("ownrecv!" + implFuncName) { return }
@@ -2234,17 +2466,26 @@ fun dropRegisterOwnedReceiverState(output: StringBuilder,
     }
     if dropConstructionTempPending(varTypes[idx]) { return }
     let kind = dropKindOfTypeState(varTypes[idx])
-    if kind == 0 or kind == 2 { return }
+    if kind == 2 { return }
+    if kind == 0 {
+        if not dropOpenGenericReceiverStorage(varTypes[idx]) { return }
+        let completion = dropOpenReceiverFunctionState(fn, varTypes[idx])
+        if completion != 1 and completion != 2 {
+            println("error[E_GENERIC_RECEIVER_CLEANUP]: consuming method '" + implFuncName +
+                "' needs concrete receiver cleanup on an exit")
+            processExit(1)
+        }
+    }
     if not varRegs[idx].startsWith("%") { return }
     if dropFindOwner("this", idx) >= 0 { return }
-    dropEnsureGlueState(varTypes[idx])
+    if kind != 0 { dropEnsureGlueState(varTypes[idx]) }
     var ownerSlot = varRegs[idx]
     if ownerSlot == dropInlineReceiverSlot() {
         ownerSlot = getNextRegFn(getFeatureRegBoxImpl())
         output.append("  " + ownerSlot + " = load ptr, ptr " + varRegs[idx] + "\n")
     }
     dropRegisterOwner("this", ownerSlot, varTypes[idx], idx)
-    dropRegisterInlineOwnerPlacesState(output, ownerSlot, varTypes[idx], idx, true, true)
+    if kind != 0 { dropRegisterInlineOwnerPlacesState(output, ownerSlot, varTypes[idx], idx, true, true) }
 }
 
 // A lexical block ends: drop its owners in reverse declaration order unless

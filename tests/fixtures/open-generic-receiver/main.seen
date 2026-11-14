@@ -1,0 +1,33 @@
+extern "C" fun seen_memory_used_bytes() r: Int64
+fun usedBytes() r: Int64 { unsafe { return seen_memory_used_bytes() } }
+class Finalizer<T> {
+    var values: Array<T>
+    fun release() r: Void {
+        this.values.free()
+        this.free()
+    }
+}
+fun roundTrip(number: Int) r: Int {
+    let child = Array<Int>()
+    child.push(number)
+    let values = Array<Array<Int>>()
+    values.push(child)
+    let shell = Finalizer<Array<Int>>{values: values}
+    let recovered = shell.values.pop()
+    shell.release()
+    let observed = recovered[0]
+    recovered.free()
+    return observed
+}
+fun main() r: Int {
+    if roundTrip(7) != 7 { return 1 }
+    let baseline = usedBytes()
+    var round = 0
+    while round < 50 {
+        if roundTrip(round) != round { return 2 }
+        round = round + 1
+    }
+    if usedBytes() != baseline { return 3 }
+    return 0
+}
+main()

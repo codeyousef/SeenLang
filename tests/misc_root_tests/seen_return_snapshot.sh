@@ -21,6 +21,21 @@ run_compiler check "$source" > "$TMP_DIR/values-check.log" 2>&1
 for profile in fast release undefined address; do
     compile_case "$profile" values "$source"
 done
+source="$ROOT_DIR/tests/fixtures/open-generic-receiver/main.seen"
+for profile in fast release undefined address; do
+    compile_case "$profile" open-receiver "$source"
+done
+for invalid in conditional early; do
+    status=0
+    run_compiler compile "$ROOT_DIR/tests/fixtures/open-generic-receiver/$invalid.seen" \
+        "$TMP_DIR/open-receiver-$invalid" --fast --no-cache --jobs 1 --opt-jobs 1 \
+        >"$TMP_DIR/open-receiver-$invalid.log" 2>&1 || status=$?
+    case "$status" in
+        0) echo "FAIL: unproved open generic receiver exit accepted: $invalid" >&2; exit 1 ;;
+        124|137|143) exit "$status" ;;
+    esac
+    grep -Fq 'error[E_GENERIC_RECEIVER_CLEANUP]' "$TMP_DIR/open-receiver-$invalid.log"
+done
 source="$ROOT_DIR/tests/fixtures/try-propagate-ownership/main.seen"
 run_compiler check "$source" > "$TMP_DIR/propagation-check.log" 2>&1
 for profile in fast release undefined address; do
