@@ -81,6 +81,9 @@ fun validateByteCapacity(capacity: Int, alignment: Int)
     return Ok<Bool, IoError>(true)
 }
 
+// Slices refer to their buffer's owner through a checked link, so a slice
+// that outlives its buffer reports itself stale instead of reading freed data.
+@linkable
 class ByteOwner {
     var data: Array<Int>
     var capacity: Int
@@ -102,9 +105,10 @@ class ByteBuffer {
             copied.push(source[index] & 255)
             index = index + 1
         }
+        let capacity = copied.length()
         return ByteBuffer{
             owner: ByteOwner{
-                data: copied, capacity: copied.length(),
+                data: copied, capacity: capacity,
                 alignment: BYTE_DEFAULT_ALIGNMENT, generation: 1, active: true,
                 sharedBorrows: 0, mutableBorrowed: false
             }
@@ -183,7 +187,7 @@ class ByteBuffer {
     }
 
     fun append(source: ByteSlice) r: Result<Int, IoError> {
-        if not source.active or not source.owner.active or
+        if not source.active or not source.owner.isAlive() or not source.owner.active or
             source.generation != source.owner.generation {
 
             return Err<Int, IoError>(byteFailure(BYTE_ERROR_INVALID, "append",
@@ -241,7 +245,7 @@ class ByteBuffer {
         }
         this.owner.sharedBorrows = this.owner.sharedBorrows + 1
         return Ok<ByteSlice, IoError>(ByteSlice{
-            owner: this.owner, offset: offset, count: count,
+            owner: link(this.owner), offset: offset, count: count,
             generation: this.owner.generation, active: true
         })
     }
@@ -275,7 +279,7 @@ class ByteBuffer {
         }
         this.owner.mutableBorrowed = true
         return Ok<MutableByteSlice, IoError>(MutableByteSlice{
-            owner: this.owner, offset: offset, count: count,
+            owner: link(this.owner), offset: offset, count: count,
             generation: this.owner.generation, active: true
         })
     }
@@ -326,7 +330,7 @@ fun tryZeroedByteBuffer(length: Int,
     if allocated.isErr() {
         return Err<ByteBuffer, IoError>(allocated.intoErr())
     }
-    let buffer = allocated.unwrap()
+    let buffer = allocated.intoOk()
     var index = 0
     while index < length {
         buffer.owner.data.push(0)
@@ -336,7 +340,7 @@ fun tryZeroedByteBuffer(length: Int,
 }
 
 class ByteSlice {
-    var owner: ByteOwner
+    var owner: Link<ByteOwner>
     var offset: Int
     var count: Int
     var generation: Int
@@ -345,7 +349,7 @@ class ByteSlice {
     fun length() r: Int { return this.count }
 
     fun get(index: Int) r: Result<Int, IoError> {
-        if not this.active or not this.owner.active or
+        if not this.active or not this.owner.isAlive() or not this.owner.active or
             this.generation != this.owner.generation {
 
             return Err<Int, IoError>(byteFailure(BYTE_ERROR_INVALID, "read",
@@ -361,7 +365,7 @@ class ByteSlice {
     fun close() r: Result<Bool, IoError> {
         if not this.active { return Ok<Bool, IoError>(false) }
         this.active = false
-        if this.owner.active and this.generation == this.owner.generation and
+        if this.owner.isAlive() and this.owner.active and this.generation == this.owner.generation and
             this.owner.sharedBorrows > 0 {
 
             this.owner.sharedBorrows = this.owner.sharedBorrows - 1
@@ -372,7 +376,7 @@ class ByteSlice {
 
 @move
 class MutableByteSlice {
-    var owner: ByteOwner
+    var owner: Link<ByteOwner>
     var offset: Int
     var count: Int
     var generation: Int
@@ -381,7 +385,7 @@ class MutableByteSlice {
     fun length() r: Int { return this.count }
 
     fun get(index: Int) r: Result<Int, IoError> {
-        if not this.active or not this.owner.active or
+        if not this.active or not this.owner.isAlive() or not this.owner.active or
             this.generation != this.owner.generation {
 
             return Err<Int, IoError>(byteFailure(BYTE_ERROR_INVALID, "read",
@@ -399,7 +403,7 @@ class MutableByteSlice {
             return Err<Bool, IoError>(byteFailure(BYTE_ERROR_INVALID, "write",
                 "byte value is outside 0 through 255"))
         }
-        if not this.active or not this.owner.active or
+        if not this.active or not this.owner.isAlive() or not this.owner.active or
             this.generation != this.owner.generation {
 
             return Err<Bool, IoError>(byteFailure(BYTE_ERROR_INVALID, "write",
@@ -416,7 +420,7 @@ class MutableByteSlice {
     fun close() r: Result<Bool, IoError> {
         if not this.active { return Ok<Bool, IoError>(false) }
         this.active = false
-        if this.owner.active and this.generation == this.owner.generation {
+        if this.owner.isAlive() and this.owner.active and this.generation == this.owner.generation {
             this.owner.mutableBorrowed = false
         }
         return Ok<Bool, IoError>(true)
@@ -490,7 +494,7 @@ class ByteReader {
         let allowed = validateByteOperation(context, "read")
         if allowed.isErr() { return Err<Int, IoError>(allowed.intoErr()) }
         if not this.active or not destination.active or
-            not destination.owner.active or
+            not destination.owner.isAlive() or not destination.owner.active or
             destination.generation != destination.owner.generation {
 
             return Err<Int, IoError>(byteFailure(BYTE_ERROR_INVALID, "read",
@@ -605,7 +609,7 @@ class ByteWriter {
 
         let allowed = validateByteOperation(context, "write")
         if allowed.isErr() { return Err<Int, IoError>(allowed.intoErr()) }
-        if not this.active or not source.active or not source.owner.active or
+        if not this.active or not source.active or not source.owner.isAlive() or not source.owner.active or
             source.generation != source.owner.generation {
 
             return Err<Int, IoError>(byteFailure(BYTE_ERROR_INVALID, "write",
@@ -693,7 +697,7 @@ class LimitedReader {
         let allowed = validateByteOperation(context, "limited-read")
         if allowed.isErr() { return Err<Int, IoError>(allowed.intoErr()) }
         if not this.active or not destination.active or
-            not destination.owner.active or
+            not destination.owner.isAlive() or not destination.owner.active or
             destination.generation != destination.owner.generation {
 
             return Err<Int, IoError>(byteFailure(BYTE_ERROR_INVALID,
@@ -769,7 +773,7 @@ class TeeReader {
         let allowed = validateByteOperation(context, "tee-read")
         if allowed.isErr() { return Err<Int, IoError>(allowed.intoErr()) }
         if not this.active or not destination.active or
-            not destination.owner.active or
+            not destination.owner.isAlive() or not destination.owner.active or
             destination.generation != destination.owner.generation {
 
             return Err<Int, IoError>(byteFailure(BYTE_ERROR_INVALID,
@@ -890,7 +894,7 @@ class BufferedReader {
         let allowed = validateByteOperation(context, "buffered-read")
         if allowed.isErr() { return Err<Int, IoError>(allowed.intoErr()) }
         if not this.active or not destination.active or
-            not destination.owner.active {
+            not destination.owner.isAlive() or not destination.owner.active {
 
             return Err<Int, IoError>(byteFailure(BYTE_ERROR_INVALID,
                 "buffered-read", "buffered reader or destination is closed"))
@@ -927,7 +931,7 @@ class BufferedWriter {
 
         let allowed = validateByteOperation(context, "buffered-write")
         if allowed.isErr() { return Err<Int, IoError>(allowed.intoErr()) }
-        if not this.active or not source.active or not source.owner.active {
+        if not this.active or not source.active or not source.owner.isAlive() or not source.owner.active {
             return Err<Int, IoError>(byteFailure(BYTE_ERROR_INVALID,
                 "buffered-write", "buffered writer or source is closed"))
         }
@@ -1066,7 +1070,7 @@ fun decodeUtf8Strict(context: OperationContext, source: ByteSlice,
 
     let allowed = validateByteOperation(context, "utf8-decode")
     if allowed.isErr() { return Err<String, IoError>(allowed.intoErr()) }
-    if not source.active or not source.owner.active or
+    if not source.active or not source.owner.isAlive() or not source.owner.active or
         source.generation != source.owner.generation or maxOutputBytes < 0 {
 
         return Err<String, IoError>(byteFailure(BYTE_ERROR_INVALID,
@@ -1148,7 +1152,7 @@ fun decodeUtf8Lossy(context: OperationContext, source: ByteSlice,
 
     let allowed = validateByteOperation(context, "utf8-decode-lossy")
     if allowed.isErr() { return Err<String, IoError>(allowed.intoErr()) }
-    if not source.active or not source.owner.active or
+    if not source.active or not source.owner.isAlive() or not source.owner.active or
         source.generation != source.owner.generation or maxOutputBytes < 0 {
 
         return Err<String, IoError>(byteFailure(BYTE_ERROR_INVALID,
@@ -1231,7 +1235,7 @@ fun encodeUtf8(context: OperationContext, text: String, maxBytes: Int)
     }
     let result = tryByteBufferWithCapacity(text.length(), 32)
     if result.isErr() { return Err<ByteBuffer, IoError>(result.intoErr()) }
-    let output = result.unwrap()
+    let output = result.intoOk()
     var index = 0
     while index < text.length() {
         let pushed = output.push(text.byteAt(index))
@@ -1253,7 +1257,7 @@ fun readEndianBits(source: ByteSlice, offset: Int, width: Int,
     }
     let checked = validateByteRange(source.count, offset, width)
     if checked.isErr() { return Err<Int, IoError>(checked.intoErr()) }
-    if not source.active or not source.owner.active or
+    if not source.active or not source.owner.isAlive() or not source.owner.active or
         source.generation != source.owner.generation {
 
         return Err<Int, IoError>(byteFailure(BYTE_ERROR_INVALID,
@@ -1279,7 +1283,7 @@ fun writeEndianBits(destination: MutableByteSlice, offset: Int, width: Int,
     }
     let checked = validateByteRange(destination.count, offset, width)
     if checked.isErr() { return Err<Int, IoError>(checked.intoErr()) }
-    if not destination.active or not destination.owner.active or
+    if not destination.active or not destination.owner.isAlive() or not destination.owner.active or
         destination.generation != destination.owner.generation {
 
         return Err<Int, IoError>(byteFailure(BYTE_ERROR_INVALID,
