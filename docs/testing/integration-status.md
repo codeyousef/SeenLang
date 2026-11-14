@@ -31,12 +31,18 @@ receipts do not authorize issue closures or release certification.
   prefix copies and substring allocations; fresh peak measurement is required.
   The first measurement launch failed before compiler execution because this
   host lacks `/usr/bin/time`; subsequent valid measurements use Python `wait4`.
-- Verify41 is building fixed commit `5aa9459a` in the verify tier, with an
-  actual 16 GiB aggregate cap, zero swap, 24 tasks and serial workers. All 528
-  modules passed lexical semantics. This snapshot includes closure-frame,
-  compatibility and footprint fixes. It does not certify the subsequent
-  runtime source cohort. No migration entries have been removed on static
-  evidence.
+- Verify41 (`5aa9459a`) passed semantic checking and generated/optimized all
+  528 modules, then failed linking: the footprint union called the source-only
+  `StringBuilder_appendSlice`, excluded from the compiler import graph. No
+  fresh candidate or memory improvement was established. The caller now uses
+  the checked runtime slice bridge already used by the JSON parser.
+  Verify42 is queued at fixed `8894d010` with the same 16 GiB aggregate cap,
+  zero swap, 24 tasks and serial workers. No migration entries were removed.
+- A bounded debugger probe using Verify40 reproduced construction failure
+  in `core/error.seen`: temporary registration was active at depth 16/floor 0
+  when staging `Vec<SeenError>`. Claimed records still occupied several slots.
+  The fixed cleanup-ledger ceiling needs an entry-storage solution; increasing
+  an arbitrary limit would not establish correct partial-construction cleanup.
 - The subsequent source cohort replaces duplicate executor owners with actual
   nullable owner slots and checked Link observers. Coordinator arrays live
   in stable storage, and submission/wait callbacks execute outside storage
