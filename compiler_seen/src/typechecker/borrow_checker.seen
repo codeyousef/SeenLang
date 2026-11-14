@@ -60,7 +60,7 @@ import typechecker.ownership_rules.{conventionForParameter}
 import typechecker.ownership_rules.{ownershipDeclarationOperation, ownershipIntrinsicCandidate}
 import typechecker.ownership_rules.{conventionForReceiver}
 import typechecker.ownership_rules.{conventionForResult}
-import typechecker.ownership_rules.{conventionTableWord}
+import typechecker.ownership_rules.{conventionTableWord, functionNeverReturns}
 import typechecker.ownership_rules.{footprintOfMethod, footprintFields}
 import typechecker.ownership_rules.{resultMayBorrowParametersWithReceiver}
 import typechecker.ownership_rules.{ownershipTypeIsCopy, bindingKindMerge}
@@ -5607,7 +5607,11 @@ fun bcDropEffectKeys(bc: BorrowCheck, typeName: String, moduleName: String,
         if bc.registry.genericNames[generic] == base and
             (bc.registry.genericOwners[generic] == bc.functionCanonical or
              bcListHas(seen, bc.registry.genericOwners[generic])) {
-            return "*"
+            // A type parameter's destructor is the instantiation's: every
+            // call of a generic callee adds the destructors of the concrete
+            // types it supplies (bcCallInstantiationDrops), so the generic
+            // body itself summarises the parameter as dropping nothing.
+            return ""
         }
         generic = generic + 1
     }
@@ -5762,8 +5766,10 @@ fun bcScanFootprintExpression(bc: BorrowCheck,
     }
     bcFootprintAddEffects(acc, bcFootprintRoots(bc, expression, names, roots),
         write or assigned or receiverWrites)
-    if kind == "Call" or kind == "MethodCall" {
+    if (kind == "Call" or kind == "MethodCall") and
+        not bcCallNeverReturns(bc, expression) {
         if kind == "Call" { acc[2] = bcListAdd(acc[2], expression.callee) }
+        acc[1] = bcListUnion(acc[1], bcCallInstantiationDrops(bc, expression))
         let keys = bcCallFootprintKeys(bc, expression, insideClass)
         if keys.startsWith("builtin-or-value:") {
             acc[2] = bcListAdd(acc[2], keys.substring(17, keys.length()))
@@ -6146,11 +6152,117 @@ fun bcComputeGlobalFootprints(bc: BorrowCheck, program: ProgramNode)
     }
 }
 
+// True when a declaration, or the class that declares a method, has type
+// parameters.
+fun bcCalleeIsGeneric(bc: BorrowCheck, canonical: String) r: Bool {
+    var owner = ""
+    let separator = canonical.indexOf("::", 0)
+    if separator >= 0 {
+        let dot = canonical.lastIndexOf(".")
+        if dot > separator { owner = canonical.substring(0, dot) }
+    }
+    var i = 0
+    while i < bc.registry.genericOwners.length() {
+        let declared = bc.registry.genericOwners[i]
+        if declared == canonical or (owner != "" and declared == owner) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// Destructors a call of a generic callee may run for its instantiation: the
+// concrete argument, receiver, result and written type-argument types. The
+// generic body summarises its type parameters as dropping nothing.
+fun bcCallInstantiationDrops(bc: BorrowCheck, call: ParserExpressionNode)
+    r: String {
+
+    let callee = bcResolveCall(bc, call)
+    if callee.known != 1 or callee.canonical == "" { return "" }
+    if not bcCalleeIsGeneric(bc, callee.canonical) { return "" }
+    var result = ""
+    var i = 0
+    while i < call.arguments.length() {
+        result = bcListUnion(result, bcCachedDropEffects(bc,
+            bcTypeOf(bc, call.arguments[i]), bc.moduleName))
+        i = i + 1
+    }
+    if call.kind == "MethodCall" {
+        if call.literalValue != "" {
+            result = bcListUnion(result, bcCachedDropEffects(bc,
+                bcTypeOf(bc, bcNameExpression(call.literalValue)), bc.moduleName))
+        } else if call.operands.length() > 0 {
+            result = bcListUnion(result, bcCachedDropEffects(bc,
+                bcTypeOf(bc, call.operands[0]), bc.moduleName))
+        }
+    }
+    let produced = bcTypeOf(bc, call)
+    if produced != "" and produced != "Void" and produced != "Unit" {
+        result = bcListUnion(result, bcCachedDropEffects(bc, produced,
+            bc.moduleName))
+    }
+    let written = parseTypeRef(call.callee, 0, 0, "")
+    if written.valid {
+        var a = 0
+        while a < written.arguments.length() {
+            result = bcListUnion(result, bcCachedDropEffects(bc,
+                written.arguments[a].canonical(), bc.moduleName))
+            a = a + 1
+        }
+    }
+    return result
+}
+
+// A call that never returns cannot be followed by the use it would
+// conflict with, so its effects never matter at the call site.
+fun bcCallNeverReturns(bc: BorrowCheck, call: ParserExpressionNode) r: Bool {
+    let callee = bcResolveCall(bc, call)
+    if callee.known != 1 or callee.canonical == "" { return false }
+    if functionNeverReturns(bc.registry, callee.canonical) { return true }
+    let index = bc.registry.findCanonical(callee.canonical)
+    return index >= 0 and bc.registry.callableReturnTypeName(index) == "Never"
+}
+
+// One footprint key may touch global `name`: "*", a canonical "c:" key
+// solved graph-wide, or a key local to this module.
+fun bcFootprintKeyMayTouchGlobal(bc: BorrowCheck, key: String, name: String,
+    exclusive: Bool) r: Bool {
+
+    if key == "*" { return true }
+    if key.startsWith("d:") { return true }
+    if key.startsWith("c:") {
+        let known = conventionGlobalEffects(key.substring(2, key.length()))
+        if not known.startsWith("=") { return true }
+        let effects = known.substring(1, known.length())
+        return bcListHas(effects, "w:" + name) or
+            (exclusive and bcListHas(effects, "r:" + name))
+    }
+    let index = bcFootprintIndex(bc, key)
+    if index < 0 { return true }
+    return bcListHas(bc.footprintGlobals[index], "w:" + name) or
+        (exclusive and bcListHas(bc.footprintGlobals[index], "r:" + name))
+}
+
 // A shared loan conflicts with writes; an exclusive loan conflicts with
 // both reads and writes, including transitive effects and opaque calls.
 fun bcCallMayTouchGlobal(bc: BorrowCheck, call: ParserExpressionNode,
     name: String, exclusive: Bool) r: Bool {
 
+    if bcCallNeverReturns(bc, call) { return false }
+    let drops = bcCallInstantiationDrops(bc, call)
+    var dropStart = 0
+    var dropIndex = 0
+    while dropIndex <= drops.length() {
+        if dropIndex == drops.length() or drops.byteAt(dropIndex) == 44 {
+            if dropIndex > dropStart and bcFootprintKeyMayTouchGlobal(bc,
+                drops.substring(dropStart, dropIndex), name, exclusive) {
+                return true
+            }
+            dropStart = dropIndex + 1
+        }
+        dropIndex = dropIndex + 1
+    }
     let keys = bcCallFootprintKeys(bc, call, bc.ownerClass)
     if keys == "*" { return true }
     if keys.startsWith("c:") {
