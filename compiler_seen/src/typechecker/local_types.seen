@@ -3034,6 +3034,39 @@ fun localGenericNameNotInClass(name: String, classNames: Array<String>) r: Bool 
     return true
 }
 
+// Taking a generic function item requires a concrete callback body even
+// when every ABI slot is a word. Preserve its declaring generic dependency:
+// a class factory must clone before its open T can become a closed callback.
+fun localNoteFunctionItemBodyDependency(resolver: LocalTypeResolver,
+    reference: TypeRef, line: Int, column: Int, depth: Int) r: Void {
+    if depth > 128 {
+        resolver.table.diagnostics.push(SemanticDiagnostic.new("E_GENERIC_AGGREGATE",
+            "generic callback dependency nesting limit exceeded",
+            resolver.env.file, line, column))
+        return
+    }
+    let env = resolver.env
+    let owner = semanticBoundGenericOwner(env.registry,
+        reference.canonicalIdentity(), env.functionOwner)
+    if owner != "" {
+        let declaration = env.registry.findCanonical(owner)
+        if declaration >= 0 and (env.registry.kinds[declaration] == "Class" or
+            env.registry.kinds[declaration] == "Function") {
+            resolver.table.constraintSummary.push("B\t" + owner)
+        } else {
+            resolver.table.diagnostics.push(SemanticDiagnostic.new("E_GENERIC_METHOD_SPECIALIZATION",
+                "this generic callback item requires unsupported method/trait specialization",
+                env.file, line, column))
+        }
+    }
+    var i = 0
+    while i < reference.arguments.length() {
+        localNoteFunctionItemBodyDependency(resolver, reference.arguments[i],
+            line, column, depth + 1)
+        i = i + 1
+    }
+}
+
 // Instantiate an item against the complete expected signature, including
 // its result. No unconstrained type variable can escape into a callback.
 fun localCheckFunctionItem(resolver: LocalTypeResolver, declaration: Int,
@@ -3107,6 +3140,11 @@ fun localCheckFunctionItem(resolver: LocalTypeResolver, declaration: Int,
         let emptyNames = Array<String>()
         let emptyTypes = Array<TypeRef>()
         arguments.push(typeRefSubstitute(boundValues[binding], emptyNames, emptyTypes))
+        i = i + 1
+    }
+    i = 0
+    while i < arguments.length() {
+        localNoteFunctionItemBodyDependency(resolver, arguments[i], line, column, 0)
         i = i + 1
     }
     resolver.table.functionItems.push(LocalFunctionItem{

@@ -1,0 +1,78 @@
+// A typed function item must retain the closed payload destructor even when
+// a generic state owns the payload through Array<Option<T>>.
+extern "C" fun seen_memory_used_bytes() r: Int64
+var cleanupPayloadDrops: Int = 0
+class CleanupPayload {
+    var bytes: Array<Int>
+    var label: String
+    fun drop() r: Void { cleanupPayloadDrops = cleanupPayloadDrops + 1 }
+}
+class CleanupState<T> {
+    var values: Array<Option<T>>
+    fun dispose() r: Void {
+        this.values.free()
+        this.free()
+    }
+}
+data CleanupInline { let payload: CleanupPayload; let name: String }
+class CleanupFactory<T> {
+    fun dispose(value: T) r: Void {
+        let callback: (own CleanupState<T>) -> Void = disposeCleanupState
+        callback(makeCleanupState(value))
+    }
+}
+fun cleanupBytes() r: Int64 {
+    var count: Int64 = 0
+    unsafe { count = seen_memory_used_bytes() }
+    return count
+}
+fun disposeCleanupState<T>(state: CleanupState<T>) r: Void {
+    // The Array destructor must see actual T. An erased T body would lose
+    // nested owner and String cleanup while still freeing the outer headers.
+    state.dispose()
+}
+fun makeCleanupState<T>(value: T) r: CleanupState<T> {
+    let values = Array<Option<T>>()
+    values.push(None<T>())
+    values.push(Some(value))
+    return CleanupState<T>{values: values}
+}
+fun cleanupPayload(seed: Int) r: CleanupPayload {
+    let bytes = Array<Int>()
+    bytes.push(seed)
+    return CleanupPayload{bytes: bytes, label: "payload-" + seed.toString()}
+}
+fun cleanupRound(seed: Int) r: Void {
+    let ordinary: (own CleanupState<CleanupPayload>) -> Void = disposeCleanupState
+    ordinary(makeCleanupState(cleanupPayload(seed)))
+    let nestedValues = Array<CleanupPayload>()
+    nestedValues.push(cleanupPayload(seed + 1))
+    nestedValues.push(cleanupPayload(seed + 2))
+    let nested: (own CleanupState<Array<CleanupPayload>>) -> Void = disposeCleanupState
+    nested(makeCleanupState(nestedValues))
+    let strings: (own CleanupState<String>) -> Void = disposeCleanupState
+    strings(makeCleanupState("dynamic-" + seed.toString()))
+    let inlineOwner: (own CleanupState<CleanupInline>) -> Void = disposeCleanupState
+    inlineOwner(makeCleanupState(CleanupInline{payload: cleanupPayload(seed + 3),
+        name: "inline-" + seed.toString()}))
+    // Int8 does not itself require a retained/drop representation. The
+    // callback use in Factory<T> must still force the exact scalar clone.
+    let scalarFactory = CleanupFactory<Int8>{}
+    scalarFactory.dispose(seed as Int8)
+    let ownerFactory = CleanupFactory<CleanupPayload>{}
+    ownerFactory.dispose(cleanupPayload(seed + 4))
+}
+fun main() r: Int {
+    cleanupRound(0)
+    assert(cleanupPayloadDrops == 5)
+    let baseline = cleanupBytes()
+    var round = 0
+    while round < 50 {
+        cleanupRound(round)
+        assert(cleanupPayloadDrops == 5 + (round + 1) * 5)
+        assert(cleanupBytes() == baseline)
+        round = round + 1
+    }
+    println("PASS: typed generic owner cleanup")
+    return 0
+}
