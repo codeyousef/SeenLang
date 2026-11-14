@@ -2,7 +2,7 @@
 // driver. The generated Windows IR is verified, never executed on Linux.
 import codegen.ir_win64_abi.{lowerWin64AggregateAbi}
 import codegen.llvm_ir_gen.{LLVMIRGenerator}
-import codegen.ir_codegen_target_state.{overrideTargetTripleImpl}
+import codegen.ir_codegen_target_state.{overrideTargetTripleImpl, configureLlvmCoroutineEndAbi, llvmMajorVersionFromText}
 import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, registerGenericAggregateDeclarationImpl, genericAggregateRegistryImpl}
 import codegen.ir_module_function_identity.{prepareModuleFunctionIdentityImpl, installModuleFreeFunctionBindingsImpl}
 import lexer.lexer.{newSeenLexerCompat}
@@ -12,11 +12,16 @@ import env.env.{args}
 
 fun main() r: Int {
     let argv = args()
-    if argv.length() == 4 and argv[1] == "--source" {
+    if argv.length() == 5 and argv[1] == "--source" {
+        // The standalone generator bypasses main_compiler's tool discovery.
+        // Use the same ABI authority with the actual verifier's version.
+        let llvmVersion = readText(argv[4])
+        if llvmMajorVersionFromText(llvmVersion) == 0 { return 3 }
         let lexer = newSeenLexerCompat(readText(argv[2]), 1, "en")
         let parser = newRealParserCompat(lexer.tokenize())
         let program = parser.parse()
         let generator = LLVMIRGenerator.new()
+        configureLlvmCoroutineEndAbi(llvmVersion)
         resetGenericAggregateSpecializationImpl()
         registerGenericAggregateDeclarationImpl(program, "win64_probe",
             argv[2])

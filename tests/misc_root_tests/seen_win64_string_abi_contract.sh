@@ -20,7 +20,23 @@ bash "$ATTESTED_SEEN" "$COMPILER" compile \
     "$ROOT_DIR/compiler_seen/tests/win64_string_abi.seen" "$WORK_DIR/lower" \
     --fast --no-cache --jobs 1 --opt-jobs 1 >"$WORK_DIR/driver.log" 2>&1
 "$WORK_DIR/lower" "$FIXTURES/module.ll" "$WORK_DIR/lowered.ll"
-"$WORK_DIR/lower" --source "$FIXTURES/class_methods.seen" "$WORK_DIR/class_methods.ll"
+# This helper invokes LLVMIRGenerator directly, outside production tool
+# discovery. Configure it from the same opt that verifies its generated IR.
+opt --version > "$WORK_DIR/opt-version.txt"
+printf '%s\n' 'unrecognized verifier version' > "$WORK_DIR/invalid-version.txt"
+version_status=0
+"$WORK_DIR/lower" --source "$FIXTURES/class_methods.seen" \
+    "$WORK_DIR/invalid-version.ll" "$WORK_DIR/invalid-version.txt" \
+    > "$WORK_DIR/invalid-version.log" 2>&1 || version_status=$?
+case "$version_status" in
+    124|125|126|127|137|143) exit "$version_status" ;;
+esac
+if [ "$version_status" -ne 3 ] || [ -e "$WORK_DIR/invalid-version.ll" ]; then
+    echo 'FAIL: standalone ABI helper accepted an unknown LLVM coroutine ABI' >&2
+    exit 1
+fi
+"$WORK_DIR/lower" --source "$FIXTURES/class_methods.seen" \
+    "$WORK_DIR/class_methods.ll" "$WORK_DIR/opt-version.txt"
 clang --target=x86_64-pc-windows-msvc -O0 -S -emit-llvm \
     "$FIXTURES/oracle.c" -o "$WORK_DIR/oracle.ll"
 python3 - "$WORK_DIR" <<'PY'
