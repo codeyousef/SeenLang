@@ -11528,16 +11528,86 @@ fun findClassMethodReturnType(classNode: ClassNode, methodName: String) r: Strin
 }
 
 fun findReferencedClassMethodReturnTypeInModules(modulePath: String, moduleProgram: ProgramNode, modulePaths: Array<String>, frontends: Array<FrontendResult>, className: String, methodName: String) r: String {
-    // Dynamic receivers declare their methods on the underlying trait.
+    // Dynamic receivers declare their methods on the underlying trait, and a
+    // type alias (`type View = dyn Job`) declares none of its own: follow the
+    // alias to its target, resolved in the module that declares the alias,
+    // which may be imported (also under another name).
     var receiverClassName = className
-    if receiverClassName.startsWith("dyn ") {
-        receiverClassName = receiverClassName.substring(4, receiverClassName.length())
+    var scopePath = modulePath
+    var scopeProgram = moduleProgram
+    var depth = 0
+    while depth < 16 {
+        if receiverClassName.startsWith("dyn ") {
+            receiverClassName = receiverClassName.substring(4, receiverClassName.length())
+        }
+        let referencedClass = findReferencedClassInModules(scopePath, scopeProgram, modulePaths, frontends, receiverClassName)
+        if referencedClass.name == "" {
+            return ""
+        }
+        let aliasTarget = checkedCallClassAliasTarget(referencedClass)
+        if aliasTarget == "" or aliasTarget == receiverClassName {
+            return findClassMethodReturnType(referencedClass, methodName)
+        }
+        let definingIndex = findReferencedClassDefiningModuleIndex(scopePath,
+            scopeProgram, modulePaths, frontends, receiverClassName,
+            referencedClass.name)
+        if definingIndex >= 0 {
+            scopePath = modulePaths[definingIndex]
+            scopeProgram = frontends[definingIndex].program
+        }
+        receiverClassName = stripCallGenericArguments(aliasTarget)
+        depth = depth + 1
     }
-    let referencedClass = findReferencedClassInModules(modulePath, moduleProgram, modulePaths, frontends, receiverClassName)
-    if referencedClass.name == "" {
-        return ""
+    return ""
+}
+
+// Index in `modulePaths` of the parsed module that declares the class
+// `className` names from `modulePath` (declared there or imported, possibly
+// renamed to `className`), or -1 when it is not a parsed module.
+fun findReferencedClassDefiningModuleIndex(modulePath: String,
+    moduleProgram: ProgramNode, modulePaths: Array<String>,
+    frontends: Array<FrontendResult>, className: String,
+    declaredName: String) r: Int {
+
+    var definingPath = ""
+    if findProgramClass(moduleProgram, className).name != "" {
+        definingPath = modulePath
+    } else {
+        let sourceDir = getSourceDir(modulePath)
+        var i = 0
+        while i < moduleProgram.items.length() and definingPath == "" {
+            let item = moduleProgram.items[i]
+            let importedSymbolName = resolveImportedQualifiedSymbolName(item,
+                className)
+            if importedSymbolName != "" {
+                let importedPath = resolveAstImportItemPath(item, sourceDir)
+                if importedPath != "" and findParsedModuleClass(modulePaths,
+                    frontends, importedPath, importedSymbolName).name != "" {
+                    definingPath = resolveRealInputPath(importedPath)
+                }
+            }
+            i = i + 1
+        }
     }
-    return findClassMethodReturnType(referencedClass, methodName)
+    var index = 0
+    while index < modulePaths.length() {
+        if definingPath != "" and modulePaths[index] == definingPath {
+            return index
+        }
+        index = index + 1
+    }
+    if definingPath != "" {
+        return 0 - 1
+    }
+    // Found through another module's import: the parsed module declaring it.
+    index = 0
+    while index < modulePaths.length() {
+        if findProgramClass(frontends[index].program, declaredName).name != "" {
+            return index
+        }
+        index = index + 1
+    }
+    return 0 - 1
 }
 
 fun findReferencedFunctionInModules(modulePath: String, moduleProgram: ProgramNode, modulePaths: Array<String>, frontends: Array<FrontendResult>, functionName: String) r: FunctionNode {

@@ -593,13 +593,21 @@ fun localTypeIsResult(identity: String) r: Bool {
 // method lookup alone follows the exact declared trait target.
 fun localMethodReceiverIdentity(env: LocalTypeEnv, identity: String)
     r: String {
+    return localMethodReceiverIdentityAt(env, identity, 0)
+}
+
+fun localMethodReceiverIdentityAt(env: LocalTypeEnv, identity: String,
+    depth: Int) r: String {
+    if depth > 32 { return "" }
     // Explicit wrapper methods belong to the wrapper declaration. Only
     // suffix nullability is transparent to declaration lookup.
     var receiver = identity
     if localTypeIsRawNullable(receiver) {
         receiver = localRawNullablePayload(receiver)
     }
-    if not receiver.startsWith("dyn ") { return receiver }
+    if not receiver.startsWith("dyn ") {
+        return localAliasReceiverIdentity(env, receiver, depth)
+    }
     let typeRef = parseTypeRef(receiver, 0, 0, "")
     if not typeRef.valid or typeRef.kind != "dynamic" or
         typeRef.arguments.length() != 1 { return "" }
@@ -610,6 +618,30 @@ fun localMethodReceiverIdentity(env: LocalTypeEnv, identity: String)
     if declaration < 0 or env.registry.kinds[declaration] != "Trait" { return "" }
     return env.registry.canonicalNames[declaration] +
         target.substring(base.length(), target.length())
+}
+
+// A type alias declares no methods of its own (`type View = dyn Job`):
+// method lookup follows its target, resolved in the module that declares
+// the alias. Distinct types and generic aliases keep their own identity.
+fun localAliasReceiverIdentity(env: LocalTypeEnv, receiver: String,
+    depth: Int) r: String {
+    let base = localTypeBaseName(receiver)
+    if base == "" or base != receiver { return receiver }
+    let declaration = env.findCanonical(base)
+    if declaration < 0 or env.registry.kinds[declaration] != "TypeAlias" {
+        return receiver
+    }
+    let canonical = env.registry.canonicalNames[declaration]
+    if env.registry.decoratorFirstArgument(canonical, "distinct") != "" {
+        return receiver
+    }
+    if localGenericNames(env, canonical).length() > 0 { return receiver }
+    let target = env.registry.decoratorFirstArgument(canonical, "type_alias")
+    if target == "" { return receiver }
+    let resolved = localResolveSpelling(env, target, false,
+        env.registry.modules[declaration], "", "")
+    if resolved == "" or resolved == receiver { return receiver }
+    return localMethodReceiverIdentityAt(env, resolved, depth + 1)
 }
 
 // Last segment of a canonical declaration name: "m::Vec" gives "Vec".
