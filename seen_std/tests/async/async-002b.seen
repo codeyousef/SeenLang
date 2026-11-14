@@ -21,23 +21,23 @@ extern "C" fun seen_memory_used_bytes() r: Int64
 
 fun must<T, E>(result: Result<T, E>) r: T {
     if result.isErr() { abort("async synchronization fixture failed") }
-    let value = result.unwrap(); result.releaseContainer()
+    let value = result.intoOk()
     return value
 }
 
 // Preserve the concrete Array return ABI instead of erasing it through must<T, E>.
 fun mustJobs(result: Result<Array<SyncProbe>, AsyncError>) r: Array<SyncProbe> {
     if result.isErr() {
-        let error = result.unwrapErr(); result.releaseContainer(); error.free()
+        let error = result.intoErr(); error.free()
         abort("async synchronization fixture failed")
     }
-    let values = result.unwrap(); result.releaseContainer()
+    let values = result.intoOk()
     return values
 }
 
 fun errorIs<T>(result: Result<T, AsyncError>, code: String) r: Bool {
     if result.isOkay() { result.releaseContainer(); return false }
-    let error = result.unwrapErr(); result.releaseContainer()
+    let error = result.intoErr()
     let matches = error.code == code
     error.free()
     return matches
@@ -45,7 +45,7 @@ fun errorIs<T>(result: Result<T, AsyncError>, code: String) r: Bool {
 
 fun asyncBool(result: Result<Bool, AsyncError>) r: Bool {
     if result.isErr() {
-        result.unwrapErr().free(); result.releaseContainer()
+        result.intoErr().free()
         return false
     }
     result.releaseContainer()
