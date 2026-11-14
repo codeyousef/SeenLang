@@ -109,7 +109,7 @@ class ExecutorCoreLease {
             if seen_executor_core_release(&control) != (0 as Int32) {
                 abort("executor core adoption rollback failed")
             }
-            lease.free()
+            lease.release()
             return Err<ExecutorCoreLease, AsyncError>(executorFailure(bound,
                 "executor.core.adopt", 0 as UInt64))
         }
@@ -121,7 +121,7 @@ class ExecutorCoreLease {
         let status = seen_executor_core_clone_bound(this.token, this as Int,
             this.payloadAddress, lease as Int, &lease.token)
         if status != (0 as Int32) {
-            lease.free()
+            lease.release()
             return Err<ExecutorCoreLease, AsyncError>(executorFailure(status,
                 "executor.core.retain", 0 as UInt64))
         }
@@ -135,7 +135,7 @@ class ExecutorCoreLease {
         let lease = executorEmptyCoreLease(address)
         let status = seen_executor_core_bind_worker(lease as Int, address, &lease.token)
         if status != (0 as Int32) {
-            lease.free()
+            lease.release()
             abort("executor worker could not bind its retained core")
         }
         return lease
@@ -208,7 +208,7 @@ class ExecutorCoreLease {
             if seen_executor_context_leave(context as Int) != (0 as Int32) {
                 abort("executor task context exit was not balanced")
             }
-            context.free()
+            context.release()
         }
         if this.beginState(EXECUTOR_FOREVER) != (0 as Int32) {
             abort("executor could not publish task completion")
@@ -670,7 +670,7 @@ class ExecutorCoreLease {
         let status = seen_executor_core_guard_acquire(this.token, this as Int,
             this.payloadAddress, guard as Int, deadline, &guard.token)
         if status != (0 as Int32) {
-            guard.free()
+            guard.release()
             return Err<ExecutorCoreGuard, AsyncError>(executorFailure(status,
                 "executor.core.lock", 0 as UInt64))
         }
@@ -690,6 +690,8 @@ class ExecutorCoreLease {
             abort("executor core lease ownership was violated")
         }
     } }
+    // Explicit cleanup also runs while a dependency is still migrating.
+    fun release() r: Void { this.drop(); this.free() }
 }
 
 // Wrappers have independent heap lifetimes even if a callback is currently
@@ -752,6 +754,8 @@ class ExecutorCoreGuard {
             abort("executor core lock ownership was violated")
         }
     } }
+    // Explicit cleanup also runs while a dependency is still migrating.
+    fun release() r: Void { this.drop(); this.free() }
 }
 
 // Called only after the final strong count is gone. Coordinator destruction
@@ -1433,7 +1437,7 @@ class ExecutorCore {
 fun executorWorkerEntry(argument: Int) r: Int { unsafe {
     let lease = ExecutorCoreLease.worker(argument)
     let status = lease.workerLoop()
-    lease.free()
+    lease.release()
     return status
 } }
 
@@ -1442,6 +1446,11 @@ class ExecutorTaskContext {
     var slot: Int
     var id: Int
     var depth: Int
+
+    fun release() r: Void {
+        let core = take(this.core); core.release()
+        this.free()
+    }
 
     fun isCurrent() r: Bool {
         unsafe {

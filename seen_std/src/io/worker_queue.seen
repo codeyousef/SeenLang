@@ -76,8 +76,11 @@ class WorkerCompletionQueue<T: Send + ExecutorJob> {
         submitted.releaseContainer()
         let scheduled = this.pool.submitOwned(task, this.core.entries[index].unwrap().context)
         if scheduled.isErr() {
-            let error = scheduled.intoErr()
-            if not task.release() { abort("worker I/O job destructor failed") }
+            let failure = scheduled.intoErr()
+            let rejected = take(failure.task)
+            let error = take(failure.error)
+            failure.free()
+            if not rejected.release() { abort("worker I/O job destructor failed") }
             let outcome = this.outcomes[index].unwrap(); outcome.status = executorErrorStatus(error); outcome.finished = true
             let completed = this.core.complete(token, 0 as UInt64, outcome.status, 0 as Int64); completed.releaseContainer()
             return Err<Bool, AsyncError>(ioQueueStableError(error))

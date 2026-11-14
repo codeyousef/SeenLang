@@ -1,7 +1,7 @@
 import core.result.{Result, Ok, Err}
 import core.option.{Option, Some, None}
 import async.structured.{AsyncError, AsyncOperationContext, validateAsyncContext}
-import async.executor_core.{ExecutorTaskContext, executorFailure, executorCaptureWitness}
+import async.executor_core.{ExecutorTaskContext, SpawnFailure, executorFailure, executorCaptureWitness}
 import async.pools.{TypedWorkerPool, PoolJoinHandle}
 import async.process_arguments.{validProcessProgram, validProcessEnvironment}
 import async.owned_strings.{OwnedCStringVector}
@@ -181,12 +181,15 @@ class ProcessSpawnJob {
     static fun create(program: String, arguments: Array<String>, environment: Array<String>,
         maxTransferBytes: UInt64, childQuota: AsyncIoLease) r: Result<ProcessSpawnJob, AsyncError> {
         if not childQuota.active {
+            childQuota.release()
             return Err<ProcessSpawnJob, AsyncError>(executorFailure(1 as Int32, "process.quota", 0 as UInt64))
         }
         if not validProcessProgram(program) or not validProcessEnvironment(environment) {
+            childQuota.release()
             return Err<ProcessSpawnJob, AsyncError>(executorFailure(1 as Int32, "process.create", 0 as UInt64))
         }
         if arguments.length() > 255 or maxTransferBytes == (0 as UInt64) or maxTransferBytes > (16777216 as UInt64) {
+            childQuota.release()
             return Err<ProcessSpawnJob, AsyncError>(executorFailure(2 as Int32, "process.create", 0 as UInt64))
         }
         let command = Array<String>(); command.push(program)
@@ -194,18 +197,21 @@ class ProcessSpawnJob {
         while i < arguments.length() { command.push(arguments[i]); i = i + 1 }
         let packed = OwnedCStringVector.pack(command); command.free()
         if packed.isErr() {
-            let error = packed.intoErr(); return Err<ProcessSpawnJob, AsyncError>(error)
+            let error = packed.intoErr(); childQuota.release()
+            return Err<ProcessSpawnJob, AsyncError>(error)
         }
         let argv = packed.intoOk()
         let env = OwnedCStringVector.pack(environment)
         if env.isErr() {
             let error = env.intoErr(); argv.release()
+            childQuota.release()
             return Err<ProcessSpawnJob, AsyncError>(error)
         }
         let envp = env.intoOk()
         let created = AsyncIoLeaseCounter.create(1)
         if created.isErr() {
             let error = created.intoErr(); argv.release(); envp.release()
+            childQuota.release()
             return Err<ProcessSpawnJob, AsyncError>(error)
         }
         let leases = created.intoOk()
@@ -283,9 +289,10 @@ class ProcessSpawnJob {
 }
 
 fun spawnAsyncProcess(pool: TypedWorkerPool<ProcessSpawnJob>, job: ProcessSpawnJob,
-    context: AsyncOperationContext) r: Result<PoolJoinHandle<ProcessSpawnJob>, AsyncError> {
+    context: AsyncOperationContext) r: Result<PoolJoinHandle<ProcessSpawnJob>, SpawnFailure<ProcessSpawnJob>> {
     if pool.kind != "blocking" {
-        return Err<PoolJoinHandle<ProcessSpawnJob>, AsyncError>(executorFailure(1 as Int32, "process.spawn", 0 as UInt64))
+        return Err<PoolJoinHandle<ProcessSpawnJob>, SpawnFailure<ProcessSpawnJob>>(SpawnFailure<ProcessSpawnJob>{
+            error: executorFailure(1 as Int32, "process.spawn", 0 as UInt64), task: job})
     }
     let witness = executorCaptureWitness(job)
     return pool.submit(job, witness, context)
@@ -336,13 +343,19 @@ class AsyncProcessSpawner {
         let quota = acquired.intoOk()
         let created = ProcessSpawnJob.create(program, arguments, environment, this.maxTransferBytes, quota)
         if created.isErr() {
-            let error = created.intoErr(); quota.release()
+            let error = created.intoErr()
             return Err<PoolJoinHandle<ProcessSpawnJob>, AsyncError>(error)
         }
         let job = created.intoOk()
         let submitted = spawnAsyncProcess(this.pool, job, context)
-        if submitted.isErr() { job.release() }
-        return submitted
+        if submitted.isErr() {
+            let failure = submitted.intoErr()
+            take(failure.task).release()
+            let error = take(failure.error)
+            failure.free()
+            return Err<PoolJoinHandle<ProcessSpawnJob>, AsyncError>(error)
+        }
+        return Ok<PoolJoinHandle<ProcessSpawnJob>, AsyncError>(submitted.intoOk())
     }
     fun release() r: Result<Bool, AsyncError> {
         let status = this.quota.close()

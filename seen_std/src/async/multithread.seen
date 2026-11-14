@@ -24,6 +24,10 @@ class ExecutorJoinSelection {
     var slot: Int
     var id: Int
     var target: Int
+    fun release() r: Void {
+        let core = take(this.core); core.release()
+        this.free()
+    }
 }
 
 @unsafe
@@ -40,7 +44,7 @@ fun executorSelectJoin(address: Int, consume: Bool)
             &core.payloadAddress, &slot, &id, &target)
     }
     if status != (0 as Int32) {
-        core.free()
+        core.release()
         return Err<ExecutorJoinSelection, AsyncError>(executorFailure(status,
             "executor.join.owner", 0 as UInt64))
     }
@@ -63,7 +67,7 @@ class ExecutorJoinHandle<T: Send + ExecutorJob> {
         let owner = selected.intoOk()
         var status = 1 as Int32
         if owner.target != 0 { status = owner.core.cancel(owner.slot, owner.id) }
-        owner.free()
+        owner.release()
         if status != (0 as Int32) {
             return Err<Bool, AsyncError>(executorFailure(status, "executor.cancel", 0 as UInt64))
         }
@@ -75,11 +79,11 @@ class ExecutorJoinHandle<T: Send + ExecutorJob> {
         if selected.isErr() { return Err<Bool, AsyncError>(selected.intoErr()) }
         let owner = selected.intoOk()
         if owner.target == 0 {
-            owner.free()
+            owner.release()
             return Err<Bool, AsyncError>(executorFailure(1 as Int32, "executor.ready", 0 as UInt64))
         }
         let ready = owner.core.isTerminal(owner.slot, owner.id)
-        owner.free()
+        owner.release()
         return ready
     } }
 
@@ -95,7 +99,7 @@ class ExecutorJoinHandle<T: Send + ExecutorJob> {
         }
         let owner = selected.intoOk()
         let active = owner.target != 0
-        owner.free()
+        owner.release()
         return active
     } }
 
@@ -104,7 +108,7 @@ class ExecutorJoinHandle<T: Send + ExecutorJob> {
         if selected.isErr() { return Err<Bool, AsyncError>(selected.intoErr()) }
         let owner = selected.intoOk()
         let closed = owner.core.isClosed()
-        owner.free()
+        owner.release()
         return Ok<Bool, AsyncError>(closed)
     } }
 
@@ -113,18 +117,18 @@ class ExecutorJoinHandle<T: Send + ExecutorJob> {
         if selected.isErr() { return Err<Int32, AsyncError>(selected.intoErr()) }
         let owner = selected.intoOk()
         if owner.target == 0 {
-            owner.free()
+            owner.release()
             return Err<Int32, AsyncError>(executorFailure(1 as Int32, "executor.await", 0 as UInt64))
         }
         let valid = validateAsyncContext(context, "executor.await",
             owner.core.taskProgress(owner.slot, owner.id))
         if valid.isErr() {
-            let error = valid.intoErr(); owner.free(); return Err<Int32, AsyncError>(error)
+            let error = valid.intoErr(); owner.release(); return Err<Int32, AsyncError>(error)
         }
         valid.releaseContainer()
         let status = owner.core.wait(owner.slot, owner.id, context, this.depth)
         let progress = owner.core.taskProgress(owner.slot, owner.id)
-        owner.free()
+        owner.release()
         if status != (0 as Int32) and status < (100 as Int32) {
             return Err<Int32, AsyncError>(executorContextFailure(status,
                 "executor.await", progress, context))
@@ -149,7 +153,7 @@ class ExecutorJoinHandle<T: Send + ExecutorJob> {
         if status != (0 as Int32) {
             let observed = owner.core.observe(owner.slot, owner.id, false)
             if observed.isErr() {
-                let error = observed.intoErr(); owner.free()
+                let error = observed.intoErr(); owner.release()
                 return Err<ExecutorOwnedJob<T>, AsyncError>(error)
             }
             let observation = observed.intoOk()
@@ -161,12 +165,12 @@ class ExecutorJoinHandle<T: Send + ExecutorJob> {
                 abort("executor failed to finish a rejected join")
             }
             this.active = false
-            owner.free()
+            owner.release()
             return Err<ExecutorOwnedJob<T>, AsyncError>(error)
         }
         let pending = owner.core.detach(owner.slot, owner.id)
         if pending.isNone() {
-            pending.free(); owner.free()
+            pending.free(); owner.release()
             return Err<ExecutorOwnedJob<T>, AsyncError>(executorFailure(1 as Int32, "executor.await", 0 as UInt64))
         }
         let ticket = pending.intoSome()
@@ -179,7 +183,7 @@ class ExecutorJoinHandle<T: Send + ExecutorJob> {
         var task = owner.target as ExecutorOwnedJob<T>
         executorReleaseTicket(ticket, false)
         this.active = false
-        owner.free()
+        owner.release()
         return Ok<ExecutorOwnedJob<T>, AsyncError>(task)
     } }
 
@@ -192,13 +196,13 @@ class ExecutorJoinHandle<T: Send + ExecutorJob> {
         let owner = selected.intoOk()
         let observed = owner.core.observe(owner.slot, owner.id, true)
         if observed.isErr() {
-            let error = observed.intoErr(); owner.free()
+            let error = observed.intoErr(); owner.release()
             return Err<ExecutorJoinReport<T>, AsyncError>(error)
         }
         let observation = observed.intoOk()
         let pending = owner.core.detach(owner.slot, owner.id)
         if pending.isNone() {
-            pending.free(); observation.release(); owner.free()
+            pending.free(); observation.release(); owner.release()
             return Err<ExecutorJoinReport<T>, AsyncError>(executorFailure(1 as Int32, "executor.await", 0 as UInt64))
         }
         let ticket = pending.intoSome()
@@ -220,13 +224,15 @@ class ExecutorJoinHandle<T: Send + ExecutorJob> {
             let empty = replace(error, Some<AsyncError>(failure)); empty.free()
         }
         executorReleaseTicket(ticket, status != (0 as Int32))
-        owner.free()
+        owner.release()
         let report = ExecutorJoinReport<T>{task: task, error: error,
             diagnostic: take(observation.diagnostic), fallback: take(observation.fallback),
             progress: observation.progress}
         observation.free()
         return Ok<ExecutorJoinReport<T>, AsyncError>(report)
     } }
+
+    fun release() r: Void { this.drop(); this.free() }
 
     fun drop() r: Void { unsafe {
         // Take moves the EXISTING native count/record into an empty lease.
@@ -242,7 +248,7 @@ class ExecutorJoinHandle<T: Send + ExecutorJob> {
         }
         let owner = selected.intoOk()
         if owner.target != 0 { owner.core.abandon(owner.slot, owner.id) }
-        owner.free()
+        owner.release()
     } }
 }
 
@@ -282,14 +288,14 @@ fun executorSubmit<T: Send + ExecutorJob>(core: ExecutorCoreLease, task: Executo
         var original = target as ExecutorOwnedJob<T>
         executorReleaseSnapshot(take(rejected.operation))
         let error = take(rejected.error)
-        rejected.free(); joined.free(); lease.free()
+        rejected.free(); joined.free(); lease.release()
         return Err<ExecutorJoinHandle<T>, SpawnFailure<ExecutorOwnedJob<T>>>(
             SpawnFailure<ExecutorOwnedJob<T>>{error: error, task: original})
     }
     let admission = admitted.intoOk()
     joined.slot = admission.slot
     joined.id = admission.id
-    lease.free()
+    lease.release()
     return Ok<ExecutorJoinHandle<T>, SpawnFailure<ExecutorOwnedJob<T>>>(joined)
 } }
 
@@ -307,7 +313,7 @@ fun spawnExecutorTask<T: Send + ExecutorJob>(context: ExecutorTaskContext,
     }
     let core = retained.intoOk()
     let submitted = executorSubmit<T>(core, task, context.operation(), context.depth)
-    core.free()
+    core.release()
     return submitted
 }
 
@@ -326,7 +332,7 @@ fun spawnExecutorTaskWitness<T: Send + ExecutorJob>(context: ExecutorTaskContext
     }
     let core = retained.intoOk()
     let submitted = executorSubmitWitness<T>(core, task, witness, context.operation(), context.depth)
-    core.free()
+    core.release()
     return submitted
 }
 
@@ -350,6 +356,7 @@ fun executorSubmitWitness<T: Send + ExecutorJob>(core: ExecutorCoreLease, task: 
 @move
 class MultithreadExecutor<T: Send + ExecutorJob> {
     var core: ExecutorCoreLease
+    var disposed: Bool
 
     static fun create(limits: ExecutorLimits)
         r: Result<MultithreadExecutor<T>, AsyncError> { unsafe {
@@ -406,7 +413,7 @@ class MultithreadExecutor<T: Send + ExecutorJob> {
         let lease = adopted.intoOk()
         status = lease.prepareMutex()
         if status != (0 as Int32) {
-            lease.free()
+            lease.release()
             return Err<MultithreadExecutor<T>, AsyncError>(executorFailure(
                 status, "executor.create", 0 as UInt64))
         }
@@ -415,11 +422,11 @@ class MultithreadExecutor<T: Send + ExecutorJob> {
             if lease.shutdown(true) != (0 as Int32) {
                 abort("executor partial workers could not be joined")
             }
-            lease.free()
+            lease.release()
             return Err<MultithreadExecutor<T>, AsyncError>(executorFailure(
                 status, "executor.create", 0 as UInt64))
         }
-        return Ok<MultithreadExecutor<T>, AsyncError>(MultithreadExecutor<T>{core: lease})
+        return Ok<MultithreadExecutor<T>, AsyncError>(MultithreadExecutor<T>{core: lease, disposed: false})
     } }
 
     fun spawn(task: T, witness: dyn ExecutorJob, context: AsyncOperationContext)
@@ -458,15 +465,19 @@ class MultithreadExecutor<T: Send + ExecutorJob> {
             return Err<Bool, AsyncError>(executorFailure(status,
                 "executor.release", 0 as UInt64))
         }
-        this.free()
+        this.cleanup(); this.free()
         return Ok<Bool, AsyncError>(true)
     }
-    fun drop() r: Void {
+    fun cleanup() r: Void {
+        if this.disposed { return }
         // The coordinator joins before releasing its lease, so the final
         // native worker count can never initiate a self-join destructor.
         if this.core.shutdown(true) != (0 as Int32) {
             abort("executor coordinator could not join its workers")
         }
+        this.disposed = true
+        let core = take(this.core); core.release()
     }
+    fun drop() r: Void { this.cleanup() }
 
 }
