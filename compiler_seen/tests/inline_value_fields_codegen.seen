@@ -177,8 +177,8 @@ fun capturedIndirectTypedCallIR() r: Bool {
     emitIndirectTypedValueCallImpl(output, registers, "%floatTarget",
         "float", ["2"], ["float"])
     let ir = output.toString()
-    let valid = ir.contains("inttoptr i64 %capturedTarget to ptr") and
-        ir.contains("call %SeenString") and
+    let valid = ir.contains("call %SeenString %capturedTarget") and
+        not ir.contains("inttoptr") and not ir.contains("ptrtoint") and
         ir.contains("(%SeenString %text, float %number, ptr %values)") and
         ir.contains("call ptr") and ir.contains("call float") and
         ir.contains("(float 2.0)") and not ir.contains("(i64 %text")
@@ -190,11 +190,14 @@ fun capturedIndirectTypedCallIR() r: Bool {
 }
 
 fun indirectStringPlatformAddressIR() r: Bool {
-    let source = "%SeenString = type { i64, ptr }\ndefine %SeenString @callbackText(%SeenString %text, float %number) {\nentry:\n  ret %SeenString %text\n}\ndefine i64 @callbackAddress() {\nentry:\n  %target = ptrtoint ptr @callbackText to i64\n  ret i64 %target\n}\n"
+    let source = "%SeenString = type { i64, ptr }\ndefine %SeenString @callbackText(%SeenString %text, float %number) {\nentry:\n  ret %SeenString %text\n}\ndefine i64 @callbackAddress() {\nentry:\n  %target = ptrtoint ptr @callbackText to i64\n  ret i64 %target\n}\ndefine ptr @typedCallbackAddress() {\nentry:\n  ret ptr @callbackText\n}\n"
     let windows = lowerWin64AggregateAbi(source)
     let sysv = lowerSysVStringAbi(source)
     let arm = lowerAArch64StringAbi(source)
-    return windows.contains("ptrtoint ptr @__seen_w64n.callbackText to i64") and
+    return windows.contains("ret ptr @__seen_w64n.callbackText") and
+        sysv.contains("ret ptr @__seen_w64n.callbackText") and
+        arm.contains("ret ptr @__seen_w64n.callbackText") and
+        windows.contains("ptrtoint ptr @__seen_w64n.callbackText to i64") and
         windows.contains("sret(%SeenString)") and
         windows.contains("define internal %SeenString @__seen_w64n.callbackText(%SeenString %text, float %number)") and
         sysv.contains("ptrtoint ptr @__seen_w64n.callbackText to i64") and
