@@ -1,5 +1,7 @@
 import typechecker.ownership_rules.{conventionResultOnlyReceiver}
 import typechecker.borrow_checker.{bcDeclaredExpressionIdentity}
+import parser.real_parser.{closureHasBlock, getClosureBlock, parserClosureCaptureNames}
+import typechecker.liveness.{computeClosureLiveness}
 // convention_inference.seen - inferred parameter, receiver and result
 // conventions (docs/design/safety-ergonomics.md E1-E5, E7; FEL-3127).
 //
@@ -180,6 +182,8 @@ class ConventionWalk {
     var fieldReturnSlots: Array<Int>
     var fieldReturnReasons: Array<String>
     var inReturn: Int
+    // Empty outside a callback; otherwise its actual result convention.
+    var closureResult: String
     var resultCandidate: Bool
     var line: Int
     // Footprint of the current method on its receiver (E9).
@@ -214,6 +218,7 @@ class ConventionWalk {
             fieldReturnSlots: Array<Int>(),
             fieldReturnReasons: Array<String>(),
             inReturn: 0,
+            closureResult: "",
             resultCandidate: false,
             line: 0,
             receiverToken: "",
@@ -583,11 +588,7 @@ fun cwEscapingClosure(w: ConventionWalk, closure: ParserExpressionNode,
     reason: String) r: Void {
 
     let names = Array<String>()
-    var body = 0
-    while body < closure.operands.length() {
-        bcCollectNames(closure.operands[body], names)
-        body = body + 1
-    }
+    parserClosureCaptureNames(closure, names)
     var i = 0
     while i < names.length() {
         var isParameter = false
@@ -621,25 +622,80 @@ fun cwEscapingClosure(w: ConventionWalk, closure: ParserExpressionNode,
 
 // A closure passed to a borrowing parameter runs during the call: its body
 // is walked like the enclosing function, its parameters shadow outer names.
-fun cwInlineClosure(w: ConventionWalk, closure: ParserExpressionNode)
-    r: Void {
+fun cwInlineClosure(w: ConventionWalk, closure: ParserExpressionNode,
+    expected: String) r: Void {
 
+    let bc = w.bc
+    let captures = Array<String>()
+    parserClosureCaptureNames(closure, captures)
+    let savedLiveness = replace(bc.liveness, computeClosureLiveness(closure,
+        captures, bc.currentLine, bc.currentColumn))
+    let savedLiveIds = Array<Int>()
+    var binding = 0
+    while binding < bc.bLive.length() {
+        savedLiveIds.push(bc.bLive[binding])
+        bc.bLive[binding] = livenessParameterId(bc.liveness, bc.bNames[binding])
+        binding = binding + 1
+    }
+    let ordinal = bc.ordinal
+    let currentOrdinal = bc.currentOrdinal
+    let line = w.line
+    let currentLine = bc.currentLine
+    let currentColumn = bc.currentColumn
+    let enclosingReturn = w.inReturn
+    let enclosingResult = w.closureResult
+    w.inReturn = 0
+    w.closureResult = "own"
+    let signature = parseTypeRef(expected, 0, 0, "")
+    if signature.valid and signature.kind == "function" and
+        signature.arguments.length() > 0 {
+        let result = signature.arguments[signature.arguments.length() - 1]
+        if result.ownership == "borrow" or result.ownership == "ref" {
+            w.closureResult = result.ownership
+        }
+    }
+    bc.ordinal = 0
+    bc.currentOrdinal = 0
     cwBeginScope(w)
     var parameter = 0
     while parameter < closure.arguments.length() {
         let parameterName = closure.arguments[parameter].literalValue
         if parameterName != "" {
-            bcDeclare(w.bc, parameterName, 2, false, "", -1,
+            let identity = bc.localTypes.lookup(bc.functionCanonical,
+                parameterName, currentLine, currentColumn)
+            bcDeclare(bc, parameterName, 2, false, identity,
+                livenessParameterId(bc.liveness, parameterName),
                 bcFlagParameter() + bcFlagInitialised(), "closure parameter")
         }
         parameter = parameter + 1
     }
-    var body = 0
-    while body < closure.operands.length() {
-        cwEval(w, closure.operands[body])
-        body = body + 1
+    cwBeginScope(w)
+    if closureHasBlock(closure) {
+        let block = getClosureBlock(closure)
+        var statement = 0
+        while statement < block.statements.length() {
+            cwStatement(w, block.statements[statement])
+            statement = statement + 1
+        }
     }
+    bc.ordinal = bc.liveness.statementLines.length() - 1
+    bc.currentOrdinal = bc.ordinal
+    if closure.operands.length() > 0 { cwReturn(w, closure.operands[0]) }
     cwEndScope(w)
+    cwEndScope(w)
+    binding = 0
+    while binding < savedLiveIds.length() {
+        bc.bLive[binding] = savedLiveIds[binding]
+        binding = binding + 1
+    }
+    bc.liveness = savedLiveness
+    bc.ordinal = ordinal
+    bc.currentOrdinal = currentOrdinal
+    bc.currentLine = currentLine
+    bc.currentColumn = currentColumn
+    w.line = line
+    w.inReturn = enclosingReturn
+    w.closureResult = enclosingResult
 }
 
 // Emit an edge from a tracked slot to a callee slot.
@@ -657,23 +713,23 @@ fun cwEdge(w: ConventionWalk, slot: Int, callee: String, calleeSlot: Int,
 // One value reaching a callee slot whose convention is `convention`
 // (constant) or, when `edgeCallee` is not "", the callee's inferred word.
 fun cwPassValue(w: ConventionWalk, value: ParserExpressionNode,
-    convention: String, edgeCallee: String, edgeSlot: Int, reason: String)
-    r: Void {
+    convention: String, edgeCallee: String, edgeSlot: Int, reason: String,
+    expected: String) r: Void {
 
     if (value.kind == "Cast" or value.kind == "TryPropagate" or
         value.kind == "Await") and value.operands.length() > 0 {
         cwPassValue(w, value.operands[0], convention, edgeCallee, edgeSlot,
-            reason)
+            reason, expected)
         return
     }
     if value.kind == "Closure" {
         if convention == "borrow" and edgeCallee == "" {
-            cwInlineClosure(w, value)
+            cwInlineClosure(w, value, expected)
         } else if edgeCallee != "" and convention == "borrow" {
             // A closure passed to an unwritten parameter: it is inferred
             // from the callee's body, which only calls it during the call
             // unless it keeps it, in which case the callee's slot is own.
-            cwInlineClosure(w, value)
+            cwInlineClosure(w, value, expected)
         } else {
             cwEscapingClosure(w, value, reason)
         }
@@ -682,9 +738,9 @@ fun cwPassValue(w: ConventionWalk, value: ParserExpressionNode,
     if value.kind == "IfExpression" and value.operands.length() > 2 {
         cwEval(w, value.operands[0])
         cwPassValue(w, value.operands[1], convention, edgeCallee, edgeSlot,
-            reason)
+            reason, expected)
         cwPassValue(w, value.operands[2], convention, edgeCallee, edgeSlot,
-            reason)
+            reason, expected)
         return
     }
     if bcExpressionIsPlaceKind(value) {
@@ -980,7 +1036,8 @@ fun cwCall(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
             // The prototype's pointee access was applied above. The address
             // expression has no owner to move or ordinary convention edge.
         } else if i == 0 and cwNullableConstructorBorrows(w, expression) {
-            cwPassValue(w, argument, "borrow", "", i, text)
+            cwPassValue(w, argument, "borrow", "", i, text,
+                callee.parameterTypeAt(i))
         } else if not bcDeclaredNullableHasHeader(w.bc,
             bcDeclaredExpressionIdentity(w.bc, argument, 0), false) and
             localImplicitNullableConstruction(callee.parameterTypeAt(i),
@@ -1008,7 +1065,7 @@ fun cwCall(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
             } else { cwEvalPlaceParts(w, argument) }
         } else {
             cwPassValue(w, argument, convention, edgeCallee,
-                i + callee.slotOffset, text)
+                i + callee.slotOffset, text, callee.parameterTypeAt(i))
         }
         i = i + 1
     }
@@ -1426,6 +1483,14 @@ fun functionResultDeclared(w: ConventionWalk) r: String {
 
 fun cwReturn(w: ConventionWalk, value: ParserExpressionNode) r: Void {
     if value.kind == "None" { return }
+    if w.closureResult != "" {
+        // Closure returns are callback effects, never an R proof about the
+        // enclosing function. Owned callback results still demand captures.
+        if w.closureResult == "borrow" or w.closureResult == "ref" {
+            cwEval(w, value)
+        } else { cwMoveValue(w, value, cwAt(w, "returned by a closure")) }
+        return
+    }
     if value.kind == "IfExpression" and value.operands.length() > 2 {
         cwEval(w, value.operands[0])
         cwReturn(w, value.operands[1])

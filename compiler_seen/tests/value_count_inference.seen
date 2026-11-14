@@ -93,7 +93,37 @@ fun checkFootprintGeneration() r: Void {
     requireCountInference(footprintRow(summary, "effects::empty") == "W\teffects::empty\t\t",
         "empty-root declaration discovery must terminate without inventing effects")
 }
+fun checkBlockClosureDemands() r: Void {
+    let source = "class Box { var value: Int }\n" +
+        "fun consume(own box: Box) r: Int { return box.value }\n" +
+        "fun execute(action: (Int) -> Int) r: Int { return action(1) }\n" +
+        "fun captured(box: Box) r: Int { return execute(|input| { let answer = consume(box); answer + input }) }\n" +
+        "fun shadowed(box: Box) r: Int { return execute(|input| { let box = input + 1; box }) }\n" +
+        "fun escaped(box: Box) r: Void { let action = |input| { let answer = box.value; input + answer } }\n" +
+        "fun returnFrame(box: Box) r: Int { let answer = execute(|input| { return input }); return box.value + answer }\n"
+    let frontend = run_frontend(source, "block-closure-inference.seen", "en")
+    requireCountInference(frontend.success, "block closure inference fixture must parse")
+    let registry = SemanticDeclarationRegistry.new()
+    let collected = collectLexicalSemanticModule(frontend.program,
+        "closure_inference", "block-closure-inference.seen", registry)
+    requireCountInference(collected.diagnostics.length() == 0,
+        "block closure inference declarations must collect")
+    let types = resolveLocalTypes(frontend.program, "closure_inference",
+        "block-closure-inference.seen", registry)
+    let _ = inferConventionsForModule(frontend.program, "closure_inference",
+        registry, types)
+    requireCountInference(inferredConvention("closure_inference::captured", 0) == "own",
+        "consumption in a callback's preceding block statement must demand ownership")
+    requireCountInference(inferredConvention("closure_inference::shadowed", 0) == "borrow",
+        "closure block locals must shadow outer slots during inference")
+    requireCountInference(inferredConvention("closure_inference::escaped", 0) == "own",
+        "escaping closure must capture roots used only by a preceding block statement")
+    requireCountInference(inferredConvention("closure_inference::returnFrame", 0) == "borrow" and
+        inferredConvention("closure_inference::returnFrame", -2) != "borrow",
+        "callback Return must not become the enclosing function's result-root proof")
+}
 fun main() r: Int {
+    checkBlockClosureDemands()
     checkFootprintGeneration()
     checkFootprintMembership()
     let addressCast = ParserExpressionNode.new()
