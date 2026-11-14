@@ -1,3 +1,4 @@
+import typechecker.type_ref.{parseTypeRef}
 import codegen.ir_generic_type_specialize.{genericTypeArgumentsImpl}
 import codegen.ir_type_mapping.{mapTypeImpl, isTopLevelNullableTypeImpl, isDataTypeImpl, normalizeDeclaredTypePartsImpl}
 import codegen.ir_function_param_meta.{mapFunctionParameterTypeImpl}
@@ -5,7 +6,7 @@ import codegen.ir_function_prebody.{mapFunctionPreBodyReturnTypeImpl}
 import codegen.ir_class_type_layout.{resolveClassTypeFieldLlvmTypeImpl}
 import typechecker.local_types.{localImplicitNullableConstruction, localTypeIsNullable, localStripNullable,
     localMethodReceiverIdentity, localLinkDeref, LocalTypeEnv, resolveLocalTypes, localResolveSpelling}
-import typechecker.semantic_registry.{SemanticDeclarationRegistry}
+import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticClosedTypeIdentity, semanticResolveClosedTypeArgument}
 import typechecker.lexical_semantic.{collectLexicalSemanticModule}
 import bootstrap.frontend.{run_frontend}
 import codegen.ir_assignment_coerce.{optionStoreInnerTypeCoreImpl, coerceOptionStoreValueCoreImpl}
@@ -13,6 +14,46 @@ import str.string.{StringBuilder}
 fun requireNullableConstruction(condition: Bool, message: String) r: Void {
     if not condition { abort(message) }
 }
+fun closedNamedStructuralArguments() r: Void {
+    let registry = SemanticDeclarationRegistry.new()
+    registry.registerDeclaration("types", "Payload", "Class", "types::Payload", "types.seen", 1, 1)
+    registry.registerDeclaration("types", "Worker", "Trait", "types::Worker", "types.seen", 2, 1)
+    registry.registerImport("entry", "Payload", "types", "Payload")
+    registry.registerImport("entry", "Worker", "types", "Worker")
+    requireNullableConstruction(semanticClosedTypeIdentity(registry, "entry",
+        "Array<(Int,String) -> Payload?>") == "Array<(Int,String) -> types::Payload?>" and
+        semanticClosedTypeIdentity(registry, "entry", "Array<*const Payload?>") == "Array<*const types::Payload?>" and
+        semanticClosedTypeIdentity(registry, "entry", "Array<Payload[4]>") == "Array<types::Payload[4]>" and
+        semanticClosedTypeIdentity(registry, "entry", "Array<dyn Worker>") == "Array<dyn types::Worker>" and
+        semanticClosedTypeIdentity(registry, "entry", "Array<((Int) -> Payload?)?>") == "Array<((Int) -> types::Payload?)?>",
+        "named containers resolve structured child identities without erasing their actual payloads")
+    requireNullableConstruction(semanticClosedTypeIdentity(registry, "entry",
+        "Array<(own:Payload) -> Payload?>") == "Array<(own:types::Payload) -> types::Payload?>",
+        "child callback parameter conventions survive closed identity resolution")
+    requireNullableConstruction(semanticClosedTypeIdentity(registry, "entry", "() -> Int") == "" and
+        semanticClosedTypeIdentity(registry, "entry", "*Int") == "" and
+        semanticClosedTypeIdentity(registry, "entry", "Int[4]") == "" and
+        semanticClosedTypeIdentity(registry, "entry", "dyn Worker") == "",
+        "the public closed named identity boundary still rejects structured roots")
+    requireNullableConstruction(semanticClosedTypeIdentity(registry, "entry", "Array<() -> Unknown>") == "" and
+        semanticClosedTypeIdentity(registry, "entry", "Array<() -> T>") == "" and
+        semanticClosedTypeIdentity(registry, "entry", "Array<() -> generic:entry::T>") == "" and
+        semanticClosedTypeIdentity(registry, "entry", "Array<*Missing>") == "" and
+        semanticClosedTypeIdentity(registry, "entry", "Array<dyn Payload>") == "",
+        "structured children do not grant unknown generic or nontrait target authority")
+    registry.registerDeclaration("other", "Payload", "Class", "other::Payload", "other.seen", 1, 1)
+    registry.registerImport("ambiguous", "Payload", "types", "Payload")
+    registry.registerImport("ambiguous", "Payload", "other", "Payload")
+    requireNullableConstruction(semanticClosedTypeIdentity(registry, "ambiguous", "Array<() -> Payload>") == "" and
+        semanticClosedTypeIdentity(registry, "ambiguous", "Array<() -> types::Payload>") == "Array<() -> types::Payload>",
+        "structured child names respect ambiguity and exact declared canonical identities")
+    let primitive = parseTypeRef("Int", 0, 0, "")
+    requireNullableConstruction(not semanticResolveClosedTypeArgument(registry, "entry", primitive, 64) and
+        semanticResolveClosedTypeArgument(registry, "entry", primitive, 63),
+        "structured argument resolution retains the existing depth limit")
+    primitive.free()
+}
+
 fun nullablePhysicalAbiForms() r: Void {
     let names = Array<String>()
     let nullableTypes = Array<String>()
@@ -155,6 +196,7 @@ fun nullableSyntaxIdentityForms() r: Void {
 }
 
 fun main() r: Int {
+    closedNamedStructuralArguments()
     nullablePhysicalAbiForms()
     nullableSyntaxIdentityForms()
     nullableCompositeSyntaxForms()

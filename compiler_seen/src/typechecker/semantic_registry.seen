@@ -8,7 +8,7 @@ stages lower these predictably, and later enum/pfor passes can query the same
 registry without depending on LLVM generator state.
 ///
 
-import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute}
+import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute, typeRefIsDigits}
 
 // This exact standard declaration owns native keys/values/state buffers.
 // Its readonly raw ABI prefix is not a structural Value or lifetime proof.
@@ -2047,11 +2047,65 @@ fun semanticResolveClosedType(registry: SemanticDeclarationRegistry,
     }
     var i = 0
     while i < reference.arguments.length() {
-        if not semanticResolveClosedType(registry, moduleName,
+        if not semanticResolveClosedTypeArgument(registry, moduleName,
             reference.arguments[i], depth + 1) { return false }
         i = i + 1
     }
     return true
+}
+
+// Generic arguments may be structured values even though the public
+// closed-identity boundary above deliberately requires a named root. This
+// establishes concrete child identities only; it grants no lifecycle trait,
+// Link eligibility or calling-convention proof.
+fun semanticResolveClosedTypeArgument(registry: SemanticDeclarationRegistry,
+    moduleName: String, reference: TypeRef, depth: Int) r: Bool {
+    if depth >= 64 or not reference.valid { return false }
+    if reference.kind == "named" {
+        return semanticResolveClosedType(registry, moduleName, reference, depth)
+    }
+    if reference.kind == "function" {
+        if reference.arguments.length() == 0 { return false }
+        var i = 0
+        while i < reference.arguments.length() {
+            if not semanticResolveClosedTypeArgument(registry, moduleName,
+                reference.arguments[i], depth + 1) { return false }
+            i = i + 1
+        }
+        return true
+    }
+    if reference.kind == "pointer" or reference.kind == "const_pointer" {
+        return reference.arguments.length() == 1 and
+            semanticResolveClosedTypeArgument(registry, moduleName,
+                reference.arguments[0], depth + 1)
+    }
+    if reference.kind == "fixed_array" {
+        if reference.arguments.length() != 2 or
+            reference.arguments[1].kind != "constant" or
+            not typeRefIsDigits(reference.arguments[1].base) {
+            return false
+        }
+        return semanticResolveClosedTypeArgument(registry, moduleName,
+            reference.arguments[0], depth + 1)
+    }
+    if reference.kind == "dynamic" {
+        if reference.arguments.length() != 1 or depth + 1 >= 64 { return false }
+        if not reference.arguments[0].valid or
+            reference.arguments[0].kind != "named" { return false }
+        let targetBase = reference.arguments[0].base
+        var index = registry.findCanonical(targetBase)
+        if index < 0 { index = registry.lookupIndex(moduleName, targetBase) }
+        if index < 0 or registry.kinds[index] != "Trait" { return false }
+        reference.arguments[0].identityBase = registry.canonicalNames[index]
+        var i = 0
+        while i < reference.arguments[0].arguments.length() {
+            if not semanticResolveClosedTypeArgument(registry, moduleName,
+                reference.arguments[0].arguments[i], depth + 2) { return false }
+            i = i + 1
+        }
+        return true
+    }
+    return false
 }
 
 // Add a proved requirement to one callable's type parameter only. Inherited
