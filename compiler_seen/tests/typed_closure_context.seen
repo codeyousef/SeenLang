@@ -1,3 +1,10 @@
+import bootstrap.frontend.{run_frontend_declarations}
+import codegen.ir_autofree_state.{dropFunctionValueReturnsBorrowState}
+import codegen.ir_codegen_bootstrap_state.{initBootstrapFragileGlobalArrays}
+import codegen.ir_codegen_global_state.{getActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl}
+import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, registerGenericAggregateDeclarationImpl, genericAggregateRegistryImpl}
+import codegen.ir_module_function_identity.{resetModuleFunctionIdentitiesImpl, prepareModuleFunctionIdentityImpl, installModuleFreeFunctionBindingsImpl}
+import parser.real_parser.{ParserExpressionNode}
 import bootstrap.frontend.{run_frontend}
 import codegen.ir_module_function_identity.{prepareModuleFunctionValueExpressionImpl, moduleFunctionValueExpressionSignatureImpl}
 import codegen.ir_expr_type_driver.{inferExpressionTypeState}
@@ -5,7 +12,37 @@ import codegen.ir_function_param_meta.{prepareFunctionParameterStorageImpl}
 import typechecker.type_ref.{parseTypeRef}
 import str.string.{StringBuilder}
 fun requireClosureContext(value: Bool, message: String) r: Void { if not value { abort(message) } }
+fun functionAliasBorrowedResults() r: Void {
+    let declarations = run_frontend_declarations("type BorrowedCallback = () -> borrow String; type RefCallback = () -> ref String; type OwnedCallback = () -> String; fun callback() r: String { return \"owned\" }", "closure-result-alias.seen", "en")
+    requireClosureContext(declarations.success, "function result aliases must parse")
+    registerGenericAggregateDeclarationImpl(declarations.program, "closure_alias", "closure-result-alias.seen")
+    prepareModuleFunctionIdentityImpl("closure_alias", "closure-result-alias.seen")
+    installModuleFreeFunctionBindingsImpl(genericAggregateRegistryImpl())
+    let previousActive = getActiveVarCountWithGlobalStateImpl()
+    let names = ["callback"]
+    let types = ["BorrowedCallback"]
+    let call = ParserExpressionNode.new()
+    call.kind = "Call"; call.callee = "callback"
+    setActiveVarCountWithGlobalStateImpl(1)
+    requireClosureContext(dropFunctionValueReturnsBorrowState(call, names, types),
+        "aliased lexical callback must preserve its borrowed result over the same-named free function")
+    types[0] = "RefCallback"
+    requireClosureContext(dropFunctionValueReturnsBorrowState(call, names, types),
+        "aliased lexical callback must preserve its ref result")
+    types[0] = "OwnedCallback"
+    requireClosureContext(not dropFunctionValueReturnsBorrowState(call, names, types),
+        "owned callback alias must not acquire borrowed-result authority")
+    setActiveVarCountWithGlobalStateImpl(0)
+    requireClosureContext(not dropFunctionValueReturnsBorrowState(call, names, types),
+        "a same-named free function is not a lexical function-value binding")
+    setActiveVarCountWithGlobalStateImpl(previousActive)
+    call.free(); names.free(); types.free()
+}
 fun main() r: Int {
+    initBootstrapFragileGlobalArrays()
+    resetModuleFunctionIdentitiesImpl()
+    resetGenericAggregateSpecializationImpl()
+    functionAliasBorrowedResults()
     let parsed = run_frontend("fun sample() { let text: (String) -> String = |word| word; let scalar: (Float32) -> Float32 = |number| number; let inferred = |number| number + 1 }", "typed-closure-context.seen", "en")
     requireClosureContext(parsed.success, "typed closure context source must parse")
     let statements = parsed.program.items[0].function.body.statements
