@@ -1,0 +1,29 @@
+import function_borrow_support.{BorrowView, BorrowRefView, makeBorrowRoot, rootView, updateRoot}
+extern "C" fun seen_memory_used_bytes() r: Int64
+// The alias target's BorrowRoot belongs to its definition module.
+class BorrowRoot { var different: String }
+// A real lexical function binding must shadow this incompatible declaration.
+fun inspect(value: Int) r: Int { return value + 1 }
+fun borrowedFunctionBytes() r: Int64 { unsafe { return seen_memory_used_bytes() } }
+fun borrowedFunctionRound() r: Void {
+    let owner = makeBorrowRoot()
+    let inspect: BorrowView = rootView
+    let view = inspect(owner)
+    if view.value != 73 { abort("borrowed function result lost its actual argument root") }
+    let update: BorrowRefView = updateRoot
+    let refView = update(owner)
+    if refView.value != 74 { abort("function ref argument lost its surviving owner root") }
+    owner.free()
+}
+fun main() r: Int {
+    borrowedFunctionRound()
+    let baseline = borrowedFunctionBytes()
+    var round = 0
+    while round < 50 {
+        borrowedFunctionRound()
+        if borrowedFunctionBytes() != baseline { abort("borrowed function result acquired an owner") }
+        round = round + 1
+    }
+    println("PASS: lexical function results preserve actual surviving argument roots")
+    return 0
+}

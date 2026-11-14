@@ -275,6 +275,25 @@ case "$status" in
 esac
 rg -q -F E_FUNCTION_VALUE_ABI "$TMP_DIR/typed-closure-capture-invalid.log"
 
+# Lexical function signatures retain non-Copy borrowed-result argument roots.
+source="$ROOT_DIR/tests/fixtures/option-consuming-extraction/function-borrow-roots.seen"
+SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_DIR/function-borrow-roots-check.log" 2>&1
+for profile in fast release undefined address; do
+    SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_case "$profile" function-borrow-roots "$source"
+    grep -Fxq 'PASS: lexical function results preserve actual surviving argument roots' "$TMP_DIR/function-borrow-roots-$profile.log"
+done
+for invalid in live temporary rootless; do
+    status=0
+    SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check \
+        "$ROOT_DIR/tests/fixtures/option-consuming-extraction/function-borrow-$invalid-invalid.seen" \
+        >"$TMP_DIR/function-borrow-$invalid-invalid.log" 2>&1 || status=$?
+    case "$status" in
+        0) echo "FAIL: unrooted lexical function result accepted: $invalid" >&2; exit 1 ;;
+        124|125|126|127|137|143) exit "$status" ;;
+    esac
+    rg -q 'E_BORROW_CONFLICT|E_BORROW_ESCAPES|E_BORROW_RETURN_ROOT' "$TMP_DIR/function-borrow-$invalid-invalid.log"
+done
+
 # Consuming nullable extraction must preserve each payload representation and
 # release only the header and optional aggregate box, never moved members.
 for case_name in main nominal link queries nullable-signatures structural-payloads; do

@@ -2609,31 +2609,93 @@ fun bcResolveMethodPlain(bc: BorrowCheck, receiverType: String,
     return callee
 }
 
+// A lexical Fn may be a nominal alias. Expand only real alias declarations,
+// resolving actual arguments at the use and target children at the definition.
+fun bcFunctionValueSignature(bc: BorrowCheck, spelling: String,
+    moduleName: String, depth: Int) r: String {
+    if depth >= 64 or spelling.length() > 4096 { return "" }
+    let reference = parseTypeRef(spelling, 0, 0, "")
+    defer { reference.free() }
+    if not reference.valid or reference.nullable { return "" }
+    if reference.kind == "function" {
+        if reference.arguments.length() == 0 or reference.arguments.length() > 65 { return "" }
+        if not bcResolveDeclaredIdentity(bc, reference, moduleName, 0) { return "" }
+        return reference.canonicalIdentity()
+    }
+    if reference.kind != "named" { return "" }
+    var declaration = bc.registry.findCanonical(reference.base)
+    if declaration < 0 { declaration = bc.registry.lookupIndex(moduleName, reference.base) }
+    if declaration < 0 { return "" }
+    let kind = bc.registry.kinds[declaration]
+    if kind != "Alias" and kind != "TypeAlias" { return "" }
+    let names = Array<String>()
+    defer { names.free() }
+    let owner = bc.registry.canonicalNames[declaration]
+    var generic = 0
+    while generic < bc.registry.genericOwners.length() {
+        if bc.registry.genericOwners[generic] == owner { names.push(bc.registry.genericNames[generic]) }
+        generic = generic + 1
+    }
+    if names.length() != reference.arguments.length() { return "" }
+    var argument = 0
+    while argument < reference.arguments.length() {
+        if not bcResolveDeclaredIdentity(bc, reference.arguments[argument], moduleName, 0) { return "" }
+        argument = argument + 1
+    }
+    let target = parseTypeRef(bc.registry.declarationDetails[declaration], 0, 0, "")
+    defer { target.free() }
+    if not target.valid { return "" }
+    let substituted = typeRefSubstitute(target, names, reference.arguments)
+    defer { substituted.free() }
+    if reference.ownership != "" { substituted.ownership = reference.ownership }
+    return bcFunctionValueSignature(bc, substituted.canonicalIdentity(),
+        bc.registry.modules[declaration], depth + 1)
+}
+
 fun bcResolveFunction(bc: BorrowCheck, name: String, argumentCount: Int)
     r: BorrowCallee {
 
+    let binding = bcLookup(bc, name)
+    if binding >= 0 {
+        let functionValue = BorrowCallee.new(name)
+        functionValue.known = 1
+        let spelling = bcFunctionValueSignature(bc, bc.bTypes[binding], bc.moduleName, 0)
+        let signature = parseTypeRef(spelling, 0, 0, "")
+        defer { signature.free() }
+        if not signature.valid or signature.kind != "function" or signature.nullable or
+            signature.arguments.length() != argumentCount + 1 {
+            functionValue.fallbackParameter = "unresolved"
+            bcReport(bc, "E_BORROW_CALL_SIGNATURE", "lexical call requires its actual resolved function signature",
+                bc.currentLine, bc.currentColumn)
+            return functionValue
+        }
+        var parameter = 0
+        while parameter < argumentCount {
+            let actual = signature.arguments[parameter]
+            var word = actual.ownership
+            if word == "" { word = "borrow" }
+            if word == "move" { word = "own" }
+            functionValue.parameters.push(word)
+            functionValue.declaredParameters.push(actual.ownership)
+            functionValue.parameterTypes.push(actual.canonicalIdentity())
+            if actual.ownership == "ref" { functionValue.declaredRef.push(1) }
+            else { functionValue.declaredRef.push(0) }
+            parameter = parameter + 1
+        }
+        let result = signature.arguments[argumentCount]
+        let resultWord = result.ownership
+        functionValue.declaredResult = resultWord
+        result.ownership = ""
+        functionValue.returnType = result.canonicalIdentity()
+        if resultWord == "borrow" or resultWord == "ref" {
+            functionValue.result = resultWord
+        }
+        return functionValue
+    }
     let local = bcFindFunction(bc, name)
     if local >= 0 {
         return bcCalleeFromFunction(bc, bc.functionNodes[local], false, name,
             bcLocalCanonical(bc, "", bc.functionNodes[local].name))
-    }
-    if bcLookup(bc, name) >= 0 {
-        // A function value. Its type does not carry parameter conventions,
-        // so the function behind it may keep or modify what it is given.
-        // A function value: its type says how each argument is passed
-        // (`(ref Stats, Int) -> Int`); a parameter without a convention
-        // borrows. Named functions only become values of a type they fit
-        // (bcCheckFunctionValue, and the ownership checker for `own`).
-        let functionValue = BorrowCallee.new(name)
-        let functionType = bc.bTypes[bcLookup(bc, name)]
-        functionValue.known = 1
-        var p = 0
-        while p < argumentCount {
-            functionValue.parameters.push(
-                functionTypeParameterConvention(functionType, p))
-            p = p + 1
-        }
-        return functionValue
     }
     // Explicit type arguments do not make a function a constructor.
     // Registry lookup erases those arguments and preserves the declaration's
@@ -6365,6 +6427,18 @@ fun bcCheckConstructionDefaults(bc: BorrowCheck,
 fun bcEvalCall(bc: BorrowCheck, expression: ParserExpressionNode) r: Void {
     if expression.kind == "Call" { bcCheckConstructionDefaults(bc, expression) }
     let callee = bcResolveCall(bc, expression)
+    if expression.kind == "Call" and bcLookup(bc, expression.callee) >= 0 and
+        (callee.result == "borrow" or callee.result == "ref") and
+        not bcCallResultIsCopy(bc, expression, callee) {
+        let roots = Array<String>()
+        let exclusiveRoots = Array<Int>()
+        bcCollectHolds(bc, expression, false, roots, exclusiveRoots)
+        if roots.length() == 0 {
+            bcReport(bc, "E_BORROW_RETURN_ROOT", "borrowed function-value result has no surviving borrowed or ref argument root",
+                bc.currentLine, bc.currentColumn)
+        }
+        roots.free(); exclusiveRoots.free()
+    }
     if ownershipIsNullableConstructor(callee.canonical) and
         bcOwnsNullableViewHeader(bc, expression) {
         callee.parameters = ["borrow"]
