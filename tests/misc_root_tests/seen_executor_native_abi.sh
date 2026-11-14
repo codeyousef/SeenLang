@@ -51,6 +51,9 @@ run_probe() {
 }
 
 for sanitizer in '' undefined address; do
+    run_probe nullable-symbols "$sanitizer" -Wall -Wextra \
+        "$ROOT_DIR/tests/compiler_regressions/nullable_symbol_collision.c" \
+        "$ROOT_DIR/seen_runtime/seen_runtime.c"
     run_probe threads "$sanitizer" -Wall -Wextra -Werror \
         -DSEEN_EXECUTOR_THREAD_SLOTS=4 \
         "$ROOT_DIR/tests/compiler_regressions/executor_abi_contract.c" \

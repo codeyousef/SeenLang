@@ -6499,7 +6499,7 @@ void* Optional_unwrap(void* ptr) {
 // Option<T>.unwrap() specialized implementations
 // Option struct layout: { hasValue: i8, value: T } with potential padding
 // For Bool: { i8, i8 } where value is at offset 1
-bool Option_unwrap_bool(void* option) {
+bool __seen_nullable_unwrap_bool(void* option) {
     if (!option) {
         fprintf(stderr, "Option_unwrap_bool: called on null\n");
         abort();
@@ -6514,7 +6514,7 @@ bool Option_unwrap_bool(void* option) {
     return ptr[1] != 0;
 }
 
-int64_t Option_unwrap_int(void* option) {
+int64_t __seen_nullable_unwrap_int(void* option) {
     if (!option) {
         fprintf(stderr, "Option_unwrap_int: called on null\n");
         abort();
@@ -6529,7 +6529,7 @@ int64_t Option_unwrap_int(void* option) {
     return *(int64_t*)(ptr + 8);
 }
 
-SeenString Option_unwrap_string(void* option) {
+SeenString __seen_nullable_unwrap_string(void* option) {
     if (!option) {
         fprintf(stderr, "Option_unwrap_string: called on null\n");
         abort();
@@ -6545,7 +6545,7 @@ SeenString Option_unwrap_string(void* option) {
 }
 
 // Unwrap float from Option<Float>
-double Option_unwrap_float(void* option) {
+double __seen_nullable_unwrap_float(void* option) {
     if (!option) {
         fprintf(stderr, "Option_unwrap_float: called on null\n");
         abort();
@@ -6563,7 +6563,7 @@ double Option_unwrap_float(void* option) {
 // Unwrap boxed class type from Option<T> where T is a class
 // Used for Vec, Map, HashMap, Result, and custom classes
 // Returns the boxed i64 pointer value
-int64_t Option_unwrap_boxed(void* option) {
+int64_t __seen_nullable_unwrap_boxed(void* option) {
     if (!option) {
         fprintf(stderr, "Option_unwrap_boxed: called on null\n");
         abort();
@@ -6578,7 +6578,7 @@ int64_t Option_unwrap_boxed(void* option) {
     return *(int64_t*)(ptr + 8);
 }
 
-void* Option_unwrap(void* option) {
+void* __seen_nullable_unwrap(void* option) {
     if (!option) {
         fprintf(stderr, "Option_unwrap: called on null\n");
         abort();
@@ -6591,6 +6591,47 @@ void* Option_unwrap(void* option) {
     }
     return *(void**)(ptr + 8);
 }
+
+/* Old bootstrap objects still refer to Option_unwrap*. Generated nullable
+ * calls use the reserved family above, so a nominal Source Option method can
+ * never intercept them. Native MSVC lacks weak definitions: /alternatename
+ * supplies a fallback only when no real Source definition is present. */
+#if defined(_MSC_VER) && !defined(__clang__)
+#if defined(_M_IX86)
+#pragma comment(linker, "/alternatename:_Option_unwrap=___seen_nullable_unwrap")
+#pragma comment(linker, "/alternatename:_Option_unwrap_bool=___seen_nullable_unwrap_bool")
+#pragma comment(linker, "/alternatename:_Option_unwrap_int=___seen_nullable_unwrap_int")
+#pragma comment(linker, "/alternatename:_Option_unwrap_string=___seen_nullable_unwrap_string")
+#pragma comment(linker, "/alternatename:_Option_unwrap_float=___seen_nullable_unwrap_float")
+#pragma comment(linker, "/alternatename:_Option_unwrap_boxed=___seen_nullable_unwrap_boxed")
+#else
+#pragma comment(linker, "/alternatename:Option_unwrap=__seen_nullable_unwrap")
+#pragma comment(linker, "/alternatename:Option_unwrap_bool=__seen_nullable_unwrap_bool")
+#pragma comment(linker, "/alternatename:Option_unwrap_int=__seen_nullable_unwrap_int")
+#pragma comment(linker, "/alternatename:Option_unwrap_string=__seen_nullable_unwrap_string")
+#pragma comment(linker, "/alternatename:Option_unwrap_float=__seen_nullable_unwrap_float")
+#pragma comment(linker, "/alternatename:Option_unwrap_boxed=__seen_nullable_unwrap_boxed")
+#endif
+#else
+SEEN_WEAK void* Option_unwrap(void* option) {
+    return __seen_nullable_unwrap(option);
+}
+SEEN_WEAK bool Option_unwrap_bool(void* option) {
+    return __seen_nullable_unwrap_bool(option);
+}
+SEEN_WEAK int64_t Option_unwrap_int(void* option) {
+    return __seen_nullable_unwrap_int(option);
+}
+SEEN_WEAK SeenString Option_unwrap_string(void* option) {
+    return __seen_nullable_unwrap_string(option);
+}
+SEEN_WEAK double Option_unwrap_float(void* option) {
+    return __seen_nullable_unwrap_float(option);
+}
+SEEN_WEAK int64_t Option_unwrap_boxed(void* option) {
+    return __seen_nullable_unwrap_boxed(option);
+}
+#endif
 
 // Nullable String unwrap: String? (i64 pointer-or-null) -> String
 // Nullable strings are stored as i64 where:
