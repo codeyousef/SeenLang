@@ -19,5 +19,9 @@ source "$ROOT/scripts/compiled_fixture_support.sh"
 for profile in fast release undefined address; do
     compile_case "$profile" malformed "$ROOT/compiler_seen/tests/lexer_literal_errors.seen"
     grep -Fxq 'PASS: malformed lexer literals report Error tokens and terminate' "$TMP_DIR/malformed-$profile.log"
+    compile_case "$profile" compatibility-owners "$ROOT/compiler_seen/tests/compatibility_owner_roundtrip.seen" \
+        "$ROOT/releases/compatibility-manifest.json"
+    grep -Fxq 'PASS: compatibility owner roundtrip and rejection return to allocation baseline' \
+        "$TMP_DIR/compatibility-owners-$profile.log"
 done
 echo 'PASS: lexer malformed literals in fast/release/UBSan/ASan'

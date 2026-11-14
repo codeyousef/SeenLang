@@ -131,12 +131,48 @@ class CompatibilityManifestOutcome {
     var success: Bool
     var values: Array<CompatibilityManifest>
     var errors: Array<SeenError>
+    fun intoValue() r: CompatibilityManifest {
+        if not this.success or this.values.length() != 1 or this.errors.length() != 0 {
+            abort("CompatibilityManifestOutcome.intoValue requires one successful owner")
+        }
+        let selected = this.values.pop()
+        this.values.free(); this.errors.free(); this.free()
+        return selected
+    }
+
+    fun intoError() r: SeenError {
+        if this.success or this.errors.length() != 1 or this.values.length() != 0 {
+            abort("CompatibilityManifestOutcome.intoError requires one error owner")
+        }
+        let selected = this.errors.pop()
+        this.values.free(); this.errors.free(); this.free()
+        return selected
+    }
+
 }
 
 class CompatibilityStringOutcome {
     var success: Bool
     var values: Array<String>
     var errors: Array<SeenError>
+    fun intoValue() r: String {
+        if not this.success or this.values.length() != 1 or this.errors.length() != 0 {
+            abort("CompatibilityStringOutcome.intoValue requires one successful owner")
+        }
+        let selected = this.values.pop()
+        this.values.free(); this.errors.free(); this.free()
+        return selected
+    }
+
+    fun intoError() r: SeenError {
+        if this.success or this.errors.length() != 1 or this.values.length() != 0 {
+            abort("CompatibilityStringOutcome.intoError requires one error owner")
+        }
+        let selected = this.errors.pop()
+        this.values.free(); this.errors.free(); this.free()
+        return selected
+    }
+
 }
 
 fun compatibilityManifestSuccess(value: CompatibilityManifest)
@@ -381,11 +417,15 @@ fun compatibilityDeterminismIsExact(value: CompatibilityDeterminism,
     return true
 }
 
-fun compatibilityValidateChecked(manifest: CompatibilityManifest,
-    context: OperationContext) r: CompatibilityManifestOutcome {
+fun compatibilityValidationFailure(error: SeenError) r: Array<SeenError> {
+    let errors = Array<SeenError>(); errors.push(error); return errors
+}
+
+fun compatibilityValidationErrors(manifest: CompatibilityManifest,
+    context: OperationContext) r: Array<SeenError> {
 
     if context.cancellation or context.monotonicDeadline < 0 {
-        return compatibilityManifestFailure(compatibilityError(
+        return compatibilityValidationFailure(compatibilityError(
             "core.002a.cancelled", "validate", "validation cancelled"))
     }
     if context.limits.maxTargets < 1 or
@@ -399,13 +439,13 @@ fun compatibilityValidateChecked(manifest: CompatibilityManifest,
         context.limits.maxPathBytes < 1 or
         context.limits.maxPathBytes > COMPATIBILITY_MAX_PATH_BYTES {
 
-        return compatibilityManifestFailure(compatibilityError(
+        return compatibilityValidationFailure(compatibilityError(
             "core.002a.limit", "validate", "operation limits are invalid"))
     }
     if manifest.targets.length() < 1 or
         manifest.targets.length() > context.limits.maxTargets {
 
-        return compatibilityManifestFailure(compatibilityError(
+        return compatibilityValidationFailure(compatibilityError(
             "core.002a.limit", "validate", "target limit exceeded"))
     }
     if manifest.schema != COMPATIBILITY_SCHEMA_V1 or
@@ -415,7 +455,7 @@ fun compatibilityValidateChecked(manifest: CompatibilityManifest,
         not compatibilityAsciiIdentity(
             context.traceId.value, context.limits.maxIdentityBytes) {
 
-        return compatibilityManifestFailure(compatibilityError(
+        return compatibilityValidationFailure(compatibilityError(
             "core.002a.invalid", "validate", "manifest identity is invalid"))
     }
     if manifest.components.llvmMinimumMajor < 18 or
@@ -452,13 +492,13 @@ fun compatibilityValidateChecked(manifest: CompatibilityManifest,
         not compatibilityAsciiIdentity(manifest.components.packageClientProtocol,
             context.limits.maxIdentityBytes) {
 
-        return compatibilityManifestFailure(compatibilityError(
+        return compatibilityValidationFailure(compatibilityError(
             "core.002a.invalid", "validate", "component identity is invalid"))
     }
     if not compatibilityDeterminismIsExact(
         manifest.determinism, context.limits.maxIdentityBytes) {
 
-        return compatibilityManifestFailure(compatibilityError(
+        return compatibilityValidationFailure(compatibilityError(
             "core.002a.invalid", "validate",
             "deterministic provenance or certification policy is invalid"))
     }
@@ -467,7 +507,7 @@ fun compatibilityValidateChecked(manifest: CompatibilityManifest,
         manifest.platforms.macos != "declared-toolchain-dependent" or
         manifest.platforms.windows != "declared-toolchain-dependent" {
 
-        return compatibilityManifestFailure(compatibilityError(
+        return compatibilityValidationFailure(compatibilityError(
             "core.002a.platform", "validate",
             "platform applicability is invalid"))
     }
@@ -481,20 +521,20 @@ fun compatibilityValidateChecked(manifest: CompatibilityManifest,
             (target.support != "required" and
                 target.support != "declared-toolchain-dependent") {
 
-            return compatibilityManifestFailure(compatibilityError(
+            return compatibilityValidationFailure(compatibilityError(
                 "core.002a.platform", "validate", "target is unsupported"))
         }
         if index > 0 and compatibilityTargetRank(
             manifest.targets[index - 1].name) >= compatibilityTargetRank(
                 target.name) {
 
-            return compatibilityManifestFailure(compatibilityError(
+            return compatibilityValidationFailure(compatibilityError(
                 "core.002a.invalid", "validate",
                 "targets are duplicated or unordered"))
         }
         if target.support == "required" {
             if target.name != "linux-x86_64" {
-                return compatibilityManifestFailure(compatibilityError(
+                return compatibilityValidationFailure(compatibilityError(
                     "core.002a.platform", "validate",
                     "only linux-x86_64 may be required"))
             }
@@ -503,10 +543,21 @@ fun compatibilityValidateChecked(manifest: CompatibilityManifest,
         index = index + 1
     }
     if requiredTargets != 1 {
-        return compatibilityManifestFailure(compatibilityError(
+        return compatibilityValidationFailure(compatibilityError(
             "core.002a.platform", "validate",
             "linux-x86_64 must be the single required target"))
     }
+    return Array<SeenError>()
+}
+
+fun compatibilityValidateChecked(manifest: CompatibilityManifest,
+    context: OperationContext) r: CompatibilityManifestOutcome {
+    let errors = compatibilityValidationErrors(manifest, context)
+    if errors.length() > 0 {
+        let error = errors.pop(); errors.free()
+        return compatibilityManifestFailure(error)
+    }
+    errors.free()
     return compatibilityManifestSuccess(manifest)
 }
 
@@ -515,9 +566,9 @@ fun validateCompatibilityManifest(manifest: CompatibilityManifest,
 
     let checked = compatibilityValidateChecked(manifest, context)
     if not checked.success {
-        return Err<CompatibilityManifest, SeenError>(checked.errors[0])
+        return Err<CompatibilityManifest, SeenError>(checked.intoError())
     }
-    return Ok<CompatibilityManifest, SeenError>(checked.values[0])
+    return Ok<CompatibilityManifest, SeenError>(checked.intoValue())
 }
 
 fun compatibilityRuntimeError(suffix: String, operation: String,
@@ -553,16 +604,13 @@ fun compatibilityRuntimePathError(suffix: String, operation: String,
 fun compatibilityMappedValidationError(error: SeenError, operation: String)
     r: SeenError {
 
-    if error.code.value == "core.002a.limit" {
-        return compatibilityRuntimeError("limit", operation, error.message)
-    }
-    if error.code.value == "core.002a.cancelled" {
-        return compatibilityRuntimeError("cancelled", operation, error.message)
-    }
-    if error.code.value == "core.002a.platform" {
-        return compatibilityRuntimeError("platform", operation, error.message)
-    }
-    return compatibilityRuntimeError("invalid", operation, error.message)
+    var suffix = "invalid"
+    if error.code.value == "core.002a.limit" { suffix = "limit" }
+    else if error.code.value == "core.002a.cancelled" { suffix = "cancelled" }
+    else if error.code.value == "core.002a.platform" { suffix = "platform" }
+    let mapped = compatibilityRuntimeError(suffix, operation, error.message)
+    error.free()
+    return mapped
 }
 
 fun compatibilityCopyCompiler(value: CompatibilityCompiler)
@@ -713,9 +761,9 @@ fun compatibilityGenerateChecked(inputs: CompatibilityReleaseInputs,
     if not validated.success {
         return compatibilityManifestFailure(
             compatibilityMappedValidationError(
-                validated.errors[0], "generate"))
+                validated.intoError(), "generate"))
     }
-    return compatibilityManifestSuccess(validated.values[0])
+    return compatibilityManifestSuccess(validated.intoValue())
 }
 
 fun generateCompatibilityManifest(inputs: CompatibilityReleaseInputs,
@@ -723,9 +771,9 @@ fun generateCompatibilityManifest(inputs: CompatibilityReleaseInputs,
 
     let checked = compatibilityGenerateChecked(inputs, context)
     if not checked.success {
-        return Err<CompatibilityManifest, SeenError>(checked.errors[0])
+        return Err<CompatibilityManifest, SeenError>(checked.intoError())
     }
-    return Ok<CompatibilityManifest, SeenError>(checked.values[0])
+    return Ok<CompatibilityManifest, SeenError>(checked.intoValue())
 }
 
 fun compatibilityRenderChecked(manifest: CompatibilityManifest,
@@ -735,12 +783,14 @@ fun compatibilityRenderChecked(manifest: CompatibilityManifest,
         return compatibilityStringFailure(compatibilityRuntimeError(
             "cancelled", "render", "manifest rendering cancelled"))
     }
-    let validated = compatibilityValidateChecked(manifest, context)
-    if not validated.success {
-        return compatibilityStringFailure(compatibilityMappedValidationError(
-            validated.errors[0], "render"))
+    let errors = compatibilityValidationErrors(manifest, context)
+    if errors.length() > 0 {
+        let error = errors.pop(); errors.free()
+        let mapped = compatibilityMappedValidationError(error, "render")
+        return compatibilityStringFailure(mapped)
     }
-    let value = validated.values[0]
+    errors.free()
+    let value = manifest
     let output = StringBuilder.new()
     output.append("{\n")
     output.append("  \"components\": {\n")
@@ -861,9 +911,9 @@ fun renderCompatibilityManifest(manifest: CompatibilityManifest,
 
     let checked = compatibilityRenderChecked(manifest, context)
     if not checked.success {
-        return Err<String, SeenError>(checked.errors[0])
+        return Err<String, SeenError>(checked.intoError())
     }
-    return Ok<String, SeenError>(checked.values[0])
+    return Ok<String, SeenError>(checked.intoValue())
 }
 
 fun compatibilityGenerateBytesChecked(inputs: CompatibilityReleaseInputs,
@@ -871,9 +921,12 @@ fun compatibilityGenerateBytesChecked(inputs: CompatibilityReleaseInputs,
 
     let generated = compatibilityGenerateChecked(inputs, context)
     if not generated.success {
-        return compatibilityStringFailure(generated.errors[0])
+        return compatibilityStringFailure(generated.intoError())
     }
-    return compatibilityRenderChecked(generated.values[0], context)
+    let manifest = generated.intoValue()
+    let rendered = compatibilityRenderChecked(manifest, context)
+    manifest.free()
+    return rendered
 }
 
 fun generateCompatibilityManifestBytes(inputs: CompatibilityReleaseInputs,
@@ -881,9 +934,9 @@ fun generateCompatibilityManifestBytes(inputs: CompatibilityReleaseInputs,
 
     let checked = compatibilityGenerateBytesChecked(inputs, context)
     if not checked.success {
-        return Err<String, SeenError>(checked.errors[0])
+        return Err<String, SeenError>(checked.intoError())
     }
-    return Ok<String, SeenError>(checked.values[0])
+    return Ok<String, SeenError>(checked.intoValue())
 }
 
 fun compatibilityExpectedFields(first: String) r: Array<String> {
@@ -941,7 +994,7 @@ fun compatibilityJsonBool(value: JsonValue, key: String) r: Bool {
 }
 
 fun compatibilityDecodeCompiler(value: JsonValue)
-    r: CompatibilityCompiler? {
+    r: Array<CompatibilityCompiler> {
 
     let fields = compatibilityExpectedFields("layout_abi")
     fields.push("object_cache_abi")
@@ -949,7 +1002,7 @@ fun compatibilityDecodeCompiler(value: JsonValue)
     fields.push("package_object_manifest_schema")
     fields.push("prebuilt_package_schema")
     fields.push("version")
-    if not compatibilityJsonExactFields(value, fields) { return null }
+    if not compatibilityJsonExactFields(value, fields) { return Array<CompatibilityCompiler>() }
     let decoded = CompatibilityCompiler{
         version: compatibilityJsonString(value, "version"),
         layoutAbi: compatibilityJsonString(value, "layout_abi"),
@@ -966,20 +1019,20 @@ fun compatibilityDecodeCompiler(value: JsonValue)
         decoded.packageInterfaceSchema == "" or
         decoded.packageObjectManifestSchema == "" {
 
-        return null
+        return Array<CompatibilityCompiler>()
     }
-    return decoded
+    let selected = Array<CompatibilityCompiler>(); selected.push(decoded); return selected
 }
 
 fun compatibilityDecodeComponents(value: JsonValue)
-    r: CompatibilityComponents? {
+    r: Array<CompatibilityComponents> {
 
     let fields = compatibilityExpectedFields("compiler")
     fields.push("llvm")
     fields.push("package_client")
     fields.push("runtime")
     fields.push("standard_library")
-    if not compatibilityJsonExactFields(value, fields) { return null }
+    if not compatibilityJsonExactFields(value, fields) { return Array<CompatibilityComponents>() }
     let compilerJson = value.get("compiler")
     let llvmJson = value.get("llvm")
     let packageJson = value.get("package_client")
@@ -988,10 +1041,8 @@ fun compatibilityDecodeComponents(value: JsonValue)
     if compilerJson == null or llvmJson == null or packageJson == null or
         runtimeJson == null or stdlibJson == null {
 
-        return null
+        return Array<CompatibilityComponents>()
     }
-    let compiler = compatibilityDecodeCompiler(compilerJson.unwrap())
-    if compiler == null { return null }
     let llvmFields = compatibilityExpectedFields("minimum_major")
     let packageFields = compatibilityExpectedFields("protocol")
     packageFields.push("version")
@@ -1003,7 +1054,7 @@ fun compatibilityDecodeComponents(value: JsonValue)
         not compatibilityJsonExactFields(runtimeJson.unwrap(), runtimeFields) or
         not compatibilityJsonExactFields(stdlibJson.unwrap(), stdlibFields) {
 
-        return null
+        return Array<CompatibilityComponents>()
     }
     let packageProtocol = compatibilityJsonString(
         packageJson.unwrap(), "protocol")
@@ -1015,10 +1066,13 @@ fun compatibilityDecodeComponents(value: JsonValue)
     if packageProtocol == "" or packageVersion == "" or runtimeAbi == "" or
         stdlibVersion == "" {
 
-        return null
+        return Array<CompatibilityComponents>()
     }
-    return CompatibilityComponents{
-        compiler: compiler.unwrap(),
+    let compiler = compatibilityDecodeCompiler(compilerJson.unwrap())
+    if compiler.length() == 0 { compiler.free(); return Array<CompatibilityComponents>() }
+    let ownedCompiler = compiler.pop(); compiler.free()
+    let decoded = CompatibilityComponents{
+        compiler: ownedCompiler,
         runtimeAbi: runtimeAbi,
         standardLibraryVersion: stdlibVersion,
         standardLibraryModuleManifestVersion: compatibilityJsonInteger(
@@ -1028,10 +1082,11 @@ fun compatibilityDecodeComponents(value: JsonValue)
         llvmMinimumMajor: compatibilityJsonInteger(
             llvmJson.unwrap(), "minimum_major")
     }
+    let selected = Array<CompatibilityComponents>(); selected.push(decoded); return selected
 }
 
 fun compatibilityDecodeDeterminism(value: JsonValue)
-    r: CompatibilityDeterminism? {
+    r: Array<CompatibilityDeterminism> {
 
     let fields = compatibilityExpectedFields("certification")
     fields.push("context_schema")
@@ -1041,14 +1096,14 @@ fun compatibilityDecodeDeterminism(value: JsonValue)
     fields.push("program_reproducibility_schema")
     fields.push("release_lto_cache_record_schema")
     fields.push("required_provenance")
-    if not compatibilityJsonExactFields(value, fields) { return null }
+    if not compatibilityJsonExactFields(value, fields) { return Array<CompatibilityDeterminism>() }
 
     let certificationJson = value.get("certification")
     let provenanceJson = value.get("required_provenance")
     if certificationJson == null or provenanceJson == null or
         not provenanceJson.unwrap().isArray() {
 
-        return null
+        return Array<CompatibilityDeterminism>()
     }
     let certificationFields = compatibilityExpectedFields("artifact_comparison")
     certificationFields.push("builder_count")
@@ -1060,14 +1115,14 @@ fun compatibilityDecodeDeterminism(value: JsonValue)
     if not compatibilityJsonExactFields(
         certificationJson.unwrap(), certificationFields) {
 
-        return null
+        return Array<CompatibilityDeterminism>()
     }
 
     let requiredProvenance = Array<String>()
     var index = 0
     while index < provenanceJson.unwrap().length() {
         let item = provenanceJson.unwrap().getAt(index)
-        if item == null or not item.unwrap().isString() { return null }
+        if item == null or not item.unwrap().isString() { return Array<CompatibilityDeterminism>() }
         requiredProvenance.push(item.unwrap().getString())
         index = index + 1
     }
@@ -1087,7 +1142,7 @@ fun compatibilityDecodeDeterminism(value: JsonValue)
         signedEvidenceRequired: compatibilityJsonBool(
             certificationJson.unwrap(), "signed_evidence_required")
     }
-    return CompatibilityDeterminism{
+    let decoded = CompatibilityDeterminism{
         certification: certification,
         contextSchema: compatibilityJsonString(value, "context_schema"),
         objectCacheRecordSchema:
@@ -1102,16 +1157,17 @@ fun compatibilityDecodeDeterminism(value: JsonValue)
             compatibilityJsonString(value, "release_lto_cache_record_schema"),
         requiredProvenance: requiredProvenance
     }
+    let selected = Array<CompatibilityDeterminism>(); selected.push(decoded); return selected
 }
 
 fun compatibilityDecodePlatforms(value: JsonValue)
-    r: CompatibilityPlatforms? {
+    r: Array<CompatibilityPlatforms> {
 
     let fields = compatibilityExpectedFields("linux-arm64")
     fields.push("linux-x86_64")
     fields.push("macos")
     fields.push("windows")
-    if not compatibilityJsonExactFields(value, fields) { return null }
+    if not compatibilityJsonExactFields(value, fields) { return Array<CompatibilityPlatforms>() }
     let decoded = CompatibilityPlatforms{
         linuxArm64: compatibilityJsonString(value, "linux-arm64"),
         linuxX8664: compatibilityJsonString(value, "linux-x86_64"),
@@ -1121,25 +1177,25 @@ fun compatibilityDecodePlatforms(value: JsonValue)
     if decoded.linuxArm64 == "" or decoded.linuxX8664 == "" or
         decoded.macos == "" or decoded.windows == "" {
 
-        return null
+        return Array<CompatibilityPlatforms>()
     }
-    return decoded
+    let selected = Array<CompatibilityPlatforms>(); selected.push(decoded); return selected
 }
 
-fun compatibilityDecodeTarget(value: JsonValue) r: CompatibilityTarget? {
+fun compatibilityDecodeTarget(value: JsonValue) r: Array<CompatibilityTarget> {
     let fields = compatibilityExpectedFields("name")
     fields.push("support")
     fields.push("triple")
-    if not compatibilityJsonExactFields(value, fields) { return null }
+    if not compatibilityJsonExactFields(value, fields) { return Array<CompatibilityTarget>() }
     let decoded = CompatibilityTarget{
         name: compatibilityJsonString(value, "name"),
         triple: compatibilityJsonString(value, "triple"),
         support: compatibilityJsonString(value, "support")
     }
     if decoded.name == "" or decoded.triple == "" or decoded.support == "" {
-        return null
+        return Array<CompatibilityTarget>()
     }
-    return decoded
+    let selected = Array<CompatibilityTarget>(); selected.push(decoded); return selected
 }
 
 fun compatibilityParseChecked(content: String, context: OperationContext)
@@ -1199,7 +1255,7 @@ fun compatibilityParseChecked(content: String, context: OperationContext)
     let components = compatibilityDecodeComponents(componentsJson.unwrap())
     let determinism = compatibilityDecodeDeterminism(determinismJson.unwrap())
     let platforms = compatibilityDecodePlatforms(platformsJson.unwrap())
-    if components == null or determinism == null or platforms == null {
+    if components.length() == 0 or determinism.length() == 0 or platforms.length() == 0 {
         return compatibilityManifestFailure(compatibilityRuntimeError(
             "invalid", "parse", "manifest component shape is invalid"))
     }
@@ -1212,29 +1268,30 @@ fun compatibilityParseChecked(content: String, context: OperationContext)
                     "invalid", "parse", "target entry is missing"))
         }
         let target = compatibilityDecodeTarget(targetJson.unwrap())
-        if target == null {
+        if target.length() == 0 {
             return compatibilityManifestFailure(compatibilityRuntimeError(
                     "invalid", "parse", "target entry shape is invalid"))
         }
-        targets.push(target.unwrap())
+        targets.push(target.pop()); target.free()
         index = index + 1
     }
     let manifest = CompatibilityManifest{
         schema: compatibilityJsonString(root, "schema"),
         schemaVersion: compatibilityJsonInteger(root, "schema_version"),
         releaseVersion: compatibilityJsonString(root, "release_version"),
-        components: components.unwrap(),
-        determinism: determinism.unwrap(),
-        platforms: platforms.unwrap(),
+        components: components.pop(),
+        determinism: determinism.pop(),
+        platforms: platforms.pop(),
         targets: targets
     }
+    components.free(); determinism.free(); platforms.free()
     let validated = compatibilityValidateChecked(manifest, context)
     if not validated.success {
         return compatibilityManifestFailure(
             compatibilityMappedValidationError(
-                validated.errors[0], "parse"))
+                validated.intoError(), "parse"))
     }
-    return compatibilityManifestSuccess(validated.values[0])
+    return compatibilityManifestSuccess(validated.intoValue())
 }
 
 fun parseCompatibilityManifest(content: String, context: OperationContext)
@@ -1242,9 +1299,9 @@ fun parseCompatibilityManifest(content: String, context: OperationContext)
 
     let checked = compatibilityParseChecked(content, context)
     if not checked.success {
-        return Err<CompatibilityManifest, SeenError>(checked.errors[0])
+        return Err<CompatibilityManifest, SeenError>(checked.intoError())
     }
-    return Ok<CompatibilityManifest, SeenError>(checked.values[0])
+    return Ok<CompatibilityManifest, SeenError>(checked.intoValue())
 }
 
 fun compatibilityConsumeChecked(content: String,
@@ -1253,27 +1310,30 @@ fun compatibilityConsumeChecked(content: String,
 
     let parsed = compatibilityParseChecked(content, context)
     if not parsed.success {
-        return compatibilityManifestFailure(parsed.errors[0])
+        return compatibilityManifestFailure(parsed.intoError())
     }
+    let manifest = parsed.intoValue()
     let expectedBytes = compatibilityGenerateBytesChecked(expected, context)
     if not expectedBytes.success {
-        return compatibilityManifestFailure(expectedBytes.errors[0])
+        return compatibilityManifestFailure(expectedBytes.intoError())
     }
-    let actualBytes = compatibilityRenderChecked(parsed.values[0], context)
+    let expectedText = expectedBytes.intoValue()
+    let actualBytes = compatibilityRenderChecked(manifest, context)
     if not actualBytes.success {
-        return compatibilityManifestFailure(actualBytes.errors[0])
+        return compatibilityManifestFailure(actualBytes.intoError())
     }
-    if content != actualBytes.values[0] {
+    let actualText = actualBytes.intoValue()
+    if content != actualText {
         return compatibilityManifestFailure(compatibilityRuntimeError(
             "invalid", "consume",
             "manifest bytes are not in canonical form"))
     }
-    if actualBytes.values[0] != expectedBytes.values[0] {
+    if actualText != expectedText {
         return compatibilityManifestFailure(compatibilityRuntimeError(
             "mismatch", "consume",
             "manifest does not match the required runtime compatibility"))
     }
-    return compatibilityManifestSuccess(parsed.values[0])
+    return compatibilityManifestSuccess(manifest)
 }
 
 fun consumeCompatibilityManifest(content: String,
@@ -1282,9 +1342,9 @@ fun consumeCompatibilityManifest(content: String,
 
     let checked = compatibilityConsumeChecked(content, expected, context)
     if not checked.success {
-        return Err<CompatibilityManifest, SeenError>(checked.errors[0])
+        return Err<CompatibilityManifest, SeenError>(checked.intoError())
     }
-    return Ok<CompatibilityManifest, SeenError>(checked.values[0])
+    return Ok<CompatibilityManifest, SeenError>(checked.intoValue())
 }
 
 fun compatibilityPathIsSafe(path: String, maximumBytes: Int) r: Bool {
@@ -1329,9 +1389,9 @@ fun compatibilityWriteChecked(path: String,
     }
     let rendered = compatibilityGenerateBytesChecked(inputs, context)
     if not rendered.success {
-        return compatibilityStringFailure(rendered.errors[0])
+        return compatibilityStringFailure(rendered.intoError())
     }
-    let bytes = rendered.values[0]
+    let bytes = rendered.intoValue()
     if not writeTextAtomically(path, bytes) {
         return compatibilityStringFailure(compatibilityRuntimePathError(
             "io", "write", "manifest output could not be committed"))
@@ -1345,9 +1405,9 @@ fun writeCompatibilityManifest(path: String,
 
     let checked = compatibilityWriteChecked(path, inputs, context)
     if not checked.success {
-        return Err<String, SeenError>(checked.errors[0])
+        return Err<String, SeenError>(checked.intoError())
     }
-    return Ok<String, SeenError>(checked.values[0])
+    return Ok<String, SeenError>(checked.intoValue())
 }
 
 fun compatibilityReadChecked(path: String,
@@ -1392,9 +1452,9 @@ fun readAndConsumeCompatibilityManifest(path: String,
 
     let checked = compatibilityReadChecked(path, expected, context)
     if not checked.success {
-        return Err<CompatibilityManifest, SeenError>(checked.errors[0])
+        return Err<CompatibilityManifest, SeenError>(checked.intoError())
     }
-    return Ok<CompatibilityManifest, SeenError>(checked.values[0])
+    return Ok<CompatibilityManifest, SeenError>(checked.intoValue())
 }
 
 fun readCompatibilityRuntimeSelection(path: String,
@@ -1403,23 +1463,25 @@ fun readCompatibilityRuntimeSelection(path: String,
 
     let consumed = compatibilityReadChecked(path, expected, context)
     if not consumed.success {
-        let error = consumed.errors[0]
-        return CompatibilityRuntimeSelection{
+        let error = consumed.intoError()
+        let selected = CompatibilityRuntimeSelection{
             success: false,
             packageClientVersion: "",
             packageClientProtocol: "",
             errorCode: error.code.value,
             errorMessage: error.message
         }
+        error.free(); return selected
     }
-    let manifest = consumed.values[0]
-    return CompatibilityRuntimeSelection{
+    let manifest = consumed.intoValue()
+    let selected = CompatibilityRuntimeSelection{
         success: true,
         packageClientVersion: manifest.components.packageClientVersion,
         packageClientProtocol: manifest.components.packageClientProtocol,
         errorCode: "",
         errorMessage: ""
     }
+    manifest.free(); return selected
 }
 
 /// Canonical reusable-package tree contract. Callers supply every path and
@@ -1447,6 +1509,24 @@ class ReusablePackageLayoutOutcome {
     var success: Bool
     var values: Array<ReusablePackageLayout>
     var errors: Array<SeenError>
+    fun intoValue() r: ReusablePackageLayout {
+        if not this.success or this.values.length() != 1 or this.errors.length() != 0 {
+            abort("ReusablePackageLayoutOutcome.intoValue requires one successful owner")
+        }
+        let selected = this.values.pop()
+        this.values.free(); this.errors.free(); this.free()
+        return selected
+    }
+
+    fun intoError() r: SeenError {
+        if this.success or this.errors.length() != 1 or this.values.length() != 0 {
+            abort("ReusablePackageLayoutOutcome.intoError requires one error owner")
+        }
+        let selected = this.errors.pop()
+        this.values.free(); this.errors.free(); this.free()
+        return selected
+    }
+
 }
 
 fun reusablePackageLayoutSuccess(value: ReusablePackageLayout)
@@ -1550,9 +1630,9 @@ fun validateReusablePackageLayout(layout: ReusablePackageLayout,
 
     let checked = reusablePackageLayoutValidateChecked(layout, context)
     if not checked.success {
-        return Err<ReusablePackageLayout, SeenError>(checked.errors[0])
+        return Err<ReusablePackageLayout, SeenError>(checked.intoError())
     }
-    return Ok<ReusablePackageLayout, SeenError>(checked.values[0])
+    return Ok<ReusablePackageLayout, SeenError>(checked.intoValue())
 }
 
 fun renderReusablePackageLayout(layout: ReusablePackageLayout,
@@ -1560,9 +1640,9 @@ fun renderReusablePackageLayout(layout: ReusablePackageLayout,
 
     let validated = reusablePackageLayoutValidateChecked(layout, context)
     if not validated.success {
-        return Err<String, SeenError>(validated.errors[0])
+        return Err<String, SeenError>(validated.intoError())
     }
-    let value = validated.values[0]
+    let value = validated.intoValue()
     let output = StringBuilder.new()
     output.append("{\n")
     output.append("  \"examples_root\": \"" + value.examplesRoot + "\",\n")
