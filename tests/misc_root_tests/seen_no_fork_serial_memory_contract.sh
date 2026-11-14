@@ -43,6 +43,55 @@ fail() {
     exit 1
 }
 
+# Check uses a separate convention worker. Parent-only compile traces cannot
+# detect temporary allocation amplification while that worker closes aliases
+# and emits global footprints for one large function. Keep this source strict:
+# each alias is an independent Copy field value, rather than an owner alias.
+CHECK_SOURCE="$WORK_DIR/footprint_check.seen"
+CHECK_LOG="$WORK_DIR/check.log"
+CHECK_RSS="$WORK_DIR/check.max-rss-kib"
+{
+    echo 'class FootprintRoot { var value: Int }'
+    for index in $(seq 0 127); do
+        printf 'let footprintRoot%03d = FootprintRoot{value: %d}\n' "$index" "$index"
+    done
+    echo 'fun observe(value: Int) r: Int { return value }'
+    echo 'fun scan(again: Bool) r: Int {'
+    echo '    unsafe {'
+    echo '        var total = 0'
+    for index in $(seq 0 127); do
+        printf '        var alias%03d = footprintRoot%03d.value\n' "$index" "$index"
+    done
+    echo '        while again {'
+    for index in $(seq 0 127); do
+        # Eight-element cycles require multiple passes: each call precedes
+        # the alias rebinding that exposes another possible global root.
+        next=$((index / 8 * 8 + (index + 1) % 8))
+        printf '            total = total + observe(alias%03d)\n' "$index"
+        printf '            alias%03d = alias%03d\n' "$index" "$next"
+    done
+    echo '        }'
+    echo '        return total'
+    echo '    }'
+    echo '}'
+    echo 'fun main() r: Int { return scan(false) }'
+} >"$CHECK_SOURCE"
+[ -x /usr/bin/time ] || fail "peak RSS recorder is unavailable"
+# Use the inherited aggregate cap. Record actual peak RSS for calibration;
+# do not substitute an unmeasured per-process threshold for containment.
+if ! /usr/bin/time -f '%M' -o "$CHECK_RSS" \
+    env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" \
+    "$COMPILER" check "$CHECK_SOURCE" --no-fork >"$CHECK_LOG" 2>&1; then
+    tail -n 80 "$CHECK_LOG" >&2
+    fail "strict single-function footprint check failed"
+fi
+check_rss=$(cat "$CHECK_RSS")
+case "$check_rss" in
+    ''|*[!0-9]*) fail "check peak RSS is missing or invalid: $check_rss" ;;
+esac
+[ "$check_rss" -gt 0 ] || fail "check peak RSS must be positive"
+echo "Check footprint peak RSS: $check_rss KiB (inherited aggregate cap)"
+
 MODULES=64
 PROJECT="$WORK_DIR/project"
 mkdir -p "$PROJECT/src/parts" "$PROJECT/tests"
