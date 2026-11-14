@@ -5,7 +5,7 @@ import codegen.ir_field_registry.{resolveStructFieldLlvmTypeImpl}
 import codegen.ir_seen_field_type_lookup.{getSeenFieldTypeImpl}
 import codegen.ir_method_finalize.{resolveMethodCallInstanceTypeNameImpl}
 import codegen.ir_expr_type_driver.{inferExpressionTypeState}
-import parser.real_parser.{ParserExpressionNode, FunctionNode, AnnotationNode, ItemNode, ParamNode, ProgramNode}
+import parser.real_parser.{ParserExpressionNode, FunctionNode, AnnotationNode, ItemNode, ParamNode, ProgramNode, parserClosureBlockId, parserClosureBlockAt}
 import bootstrap.frontend.{run_frontend_declarations, run_frontend, FrontendResult}
 import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, newGenericAggregateDemandImpl, genericAggregateDemandAtImpl, genericAggregateDemandsImpl, registerGenericAggregateDeclarationImpl, genericAggregateClassParameterNameImpl, recordGenericFunctionItemDemandImpl, genericAggregateRegistryImpl, setGenericAggregateTrustedStdlibRootImpl, rewriteGenericAggregateSpellingImpl, genericAggregateTypedResultNameImpl, genericAggregateLoweredResultTypeImpl, genericAggregateOwnedOptionPayloadImpl, genericAggregateTypedResultSourceImpl, genericAggregateTypedResultArgumentImpl, discoverTypedResultPropagationImpl, genericAggregateIsTrustedResultImpl, configureGenericAggregateReparseImpl, recordGenericAggregateFunctionBodyImpl, recordGenericAggregateFunctionUseImpl, genericAggregateResolveTypeImpl, substituteGenericAggregateSpellingImpl, genericHierarchyBodyRequiredImpl, genericHierarchyClassBodyRequiredImpl, genericFunctionItemDemandsImpl, collectGenericFunctionItemsImpl}
 import typechecker.local_types.{localGenericForeignHandleAbi, resolveLocalTypes, rewriteLocalFunctionItems, LocalTypeEnv, localFieldType, localThisType, localStripNullable}
@@ -656,6 +656,7 @@ fun sourceOptionConcreteQueryBodies() r: Bool {
         "static fun WithValue(value: T) r: Option<T> { return Option{hasValue: true, value: value} } " +
         "static fun Nested(value: T) r: Option<T> { if true { return Option{hasValue: true, value: value} } else { return Option{hasValue: false, value: null} } } " +
         "static fun Other() r: QueryRecord { return QueryRecord{value: 0} } " +
+        "static fun Callback(value: T) r: Option<T> { let build: (T) -> Option<T> = |input| { let result: Option<T> = Option{hasValue: true, value: input}; result }; return build(value) } " +
         "fun Unwrap() r: T { return this.value.unwrap() } } " +
         "fun wrap<T>(value: T) r: Option<T> { return Option<T>{hasValue: true, value: value} } " +
         "data struct QueryRecord(value: Int)"
@@ -692,6 +693,14 @@ fun sourceOptionConcreteQueryBodies() r: Bool {
             not concrete.methods[3].body.statements[0].returnValue.literalType.contains("QueryRecord") or
             concrete.fields[1].paramType.typeName != actualNames[i] or
             not concrete.fields[1].paramType.isNullable { return false }
+        let callback = concrete.methods[4].body.statements[0].initializer
+        let callbackBlock = parserClosureBlockId(callback)
+        if callback.kind != "Closure" or callbackBlock < 0 { return false }
+        let statement = parserClosureBlockAt(callbackBlock).statements[0]
+        // The literal binder and subsequent type visitor must both reach the
+        // registered preceding statement, not only the synthetic tail operand.
+        if statement.initializer.literalType != concreteNames[i] or
+            statement.variableType.typeName != concreteNames[i] { return false }
         fresh.free()
         i = i + 1
     }

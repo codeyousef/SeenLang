@@ -1,6 +1,6 @@
 /// Walk type-bearing AST slots only. Concrete classes come from a fresh parse,
 /// so substituting one shape never mutates another shape or its erased template.
-import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode, BlockNode, ParserExpressionNode, AnnotationNode, genericParameterCount, genericParameterNameAt, getUiSlotCount, getUiSlotBlock, functionReturnConvention}
+import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode, BlockNode, ParserExpressionNode, AnnotationNode, genericParameterCount, genericParameterNameAt, getUiSlotCount, getUiSlotBlock, parserClosureBlockId, parserClosureBlockAt, functionReturnConvention}
 import typechecker.lexical_semantic.{semanticGlobalEncodedType, registerSemanticFunctionInto, collectSemanticDeclarationsInto}
 import codegen.ir_generic_aggregate.{requireGenericBoundRuntimeTypeImpl, genericBoundConventionsReadyImpl, genericHierarchyClassBodyRequiredImpl, GenericAggregateDemand, genericAggregateDemandAtImpl, takeGenericAggregateItemImpl, restoreGenericAggregateItemImpl, g_genericAggregateDemands, g_genericAggregateOpenParameters, genericAggregateRegistryImpl, rewriteGenericAggregateSpellingImpl, substituteGenericAggregateSpellingImpl, genericAggregateResolveTypeImpl, genericAggregateValueTypeImpl, recordGenericAggregateFunctionBodyImpl, rejectGenericAggregateImpl, GenericFunctionItemDemand, collectGenericFunctionItemsImpl, markGenericHierarchyBodyImpl, solveGenericHierarchyBodyCallsImpl, markGenericHierarchyClassBodyImpl, genericAggregateTrustedOptionDeclarationImpl}
 import typechecker.type_ref.{TypeRef, parseTypeRef}
@@ -28,6 +28,13 @@ fun bindGenericAggregateSelfLiteralExpressionImpl(expression: ParserExpressionNo
             }
         }
         reference.free()
+    }
+    // Registered block statements are not children of the marker operand.
+    // Replay their borrowed parser-owned block before the synthetic tail.
+    let closureBlock = parserClosureBlockId(expression)
+    if closureBlock >= 0 {
+        bindGenericAggregateSelfLiteralBlockImpl(parserClosureBlockAt(closureBlock),
+            moduleName, sourceOwner, concreteName, depth + 1)
     }
     var i = 0
     while i < expression.operands.length() {
@@ -186,6 +193,22 @@ fun visitGenericAggregateExpressionImpl(expression: ParserExpressionNode,
         while parameterIndex < expression.arguments.length() {
             g_genericAggregateValueNames.push(expression.arguments[parameterIndex].literalValue)
             parameterIndex = parameterIndex + 1
+        }
+    }
+    let closureBlock = parserClosureBlockId(expression)
+    if closureBlock >= 0 {
+        let block = parserClosureBlockAt(closureBlock)
+        visitGenericAggregateBlockImpl(block, moduleName,
+            parameters, arguments, discover, substitute, depth + 1)
+        // The block visitor closes its scope; its direct locals remain live
+        // for the synthetic tail, then the closure scope below restores them.
+        var localIndex = 0
+        while localIndex < block.statements.length() {
+            let local = block.statements[localIndex]
+            if local.kind == "Let" or local.kind == "Var" {
+                g_genericAggregateValueNames.push(local.variableName)
+            }
+            localIndex = localIndex + 1
         }
     }
     var i = 0
