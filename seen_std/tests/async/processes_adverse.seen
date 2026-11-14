@@ -5,6 +5,7 @@ import async.pools.{TypedWorkerPool}
 import async.pool_placement.{PoolPlacement}
 import async.processes.{ProcessSpawnJob, AsyncProcessSpawner, AsyncProcess, AsyncProcessExit}
 import core.result.{Result}
+import async.io_lease.{AsyncIoLeaseCounter}
 extern "C" fun seen_memory_used_bytes() r: Int64
 extern "C" fun seen_async_process_live_children() r: UInt64
 extern "C" fun seen_executor_live_threads() r: UInt64
@@ -28,6 +29,24 @@ fun main() r: Int { unsafe {
     let memory = seen_memory_used_bytes(); let children = seen_async_process_live_children()
     let threads = seen_executor_live_threads(); let atomics = seen_sync_live_atomics()
     let mutexes = seen_sync_live_mutexes(); let conditions = seen_sync_live_conditions()
+    // A fully constructed job can be discarded before submission. Its packed
+    // argv/env buffers, nullable owner headers and quota lease all retire once.
+    let jobQuota = must(AsyncIoLeaseCounter.create(1))
+    let noArguments = Array<String>()
+    let beforeJobs = seen_memory_used_bytes()
+    var round = 0
+    while round < 8 {
+        let lease = must(jobQuota.acquire(0 as UInt64))
+        let pending = must(ProcessSpawnJob.create("/bin/true", noArguments,
+            noArguments, 1 as UInt64, lease))
+        if not pending.release() { abort("unsubmitted process job cleanup failed") }
+        if jobQuota.idleStatus() != (0 as Int32) or seen_memory_used_bytes() != beforeJobs {
+            abort("unsubmitted process job leaked an owner or quota lease")
+        }
+        round = round + 1
+    }
+    noArguments.free()
+    if jobQuota.release() != (0 as Int32) { abort("process job quota did not close") }
     let cfg = ExecutorLimits{workers: 1, tasks: 4, queued: 4, helpDepth: 2, stackBytes: 1048576 as UInt64}
     let placement = PoolPlacement.inherited()
     let pool = must(TypedWorkerPool<ProcessSpawnJob>.create("blocking", cfg, placement))
