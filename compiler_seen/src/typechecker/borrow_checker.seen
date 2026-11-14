@@ -3479,6 +3479,11 @@ fun bcBorrowSource(bc: BorrowCheck, expression: ParserExpressionNode)
         }
         return ""
     }
+    // A cast to a Copy type (`bytes.data[0] as Int`) yields a fresh scalar,
+    // whatever its operand is reached through.
+    if kind == "Cast" and bcTypeCopy(bc, expression.literalValue) == 1 {
+        return ""
+    }
     if kind == "NullCoalesce" or kind == "Elvis" or kind == "Cast" or
         kind == "TryPropagate" {
 
@@ -7459,6 +7464,9 @@ fun bcInitializerKind(bc: BorrowCheck, expression: ParserExpressionNode)
         return bcMergeKinds(bcInitializerKind(bc, expression.operands[0]),
             bcInitializerKind(bc, expression.operands[1]))
     }
+    if kind == "Cast" and bcTypeCopy(bc, expression.literalValue) == 1 {
+        return 1
+    }
     if kind == "Cast" or kind == "TryPropagate" {
         var i = 0
         while i < expression.operands.length() {
@@ -7585,6 +7593,51 @@ fun bcBind(bc: BorrowCheck, statement: StatementNode,
     bc.expectedFunctionType = savedExpected
 }
 
+// The ownership checker's partial move for `var x = owner.a.b` (ownInitializer,
+// design O7): a field-only path rooted in an owner binding outside a region,
+// through no class with a user-written destructor (except the receiver's own
+// destructor taking itself apart).
+fun bcVarTakesOwnerField(bc: BorrowCheck, initializer: ParserExpressionNode)
+    r: Bool {
+    if initializer.kind != "MemberAccess" { return false }
+    let place = bcPlace(bc, initializer)
+    if place == "" or place.contains("[") { return false }
+    let binding = bcPlaceBinding(bc, place)
+    if binding < 0 or place == bc.bTokens[binding] { return false }
+    if bc.bKinds[binding] != 1 { return false }
+    if bcPlaceExempt(bc, place) { return false }
+    var node = initializer
+    var depth = 0
+    while depth < 64 {
+        if node.kind != "MemberAccess" { return false }
+        var receiverType = ""
+        var receiverIsThis = false
+        if node.literalValue != "" {
+            receiverType = bcNameType(bc, node.literalValue)
+            receiverIsThis = node.literalValue == "this"
+        } else if node.operands.length() > 0 {
+            receiverType = bcTypeOf(bc, node.operands[0])
+            let inner = node.operands[0]
+            receiverIsThis = (inner.kind == "VarExpr" or inner.kind == "Variable") and
+                inner.variableName == "this"
+        } else {
+            return false
+        }
+        let owner = bcTypeDeclarationCanonical(bc, bcTypeBase(receiverType))
+        if owner != "" and bc.registry.isLifecycleDestructor(owner + ".drop") {
+            let insideOwnDrop = receiverIsThis and bc.functionName == "drop" and
+                bc.ownerCanonical == owner
+            if not insideOwnDrop { return false }
+        }
+        if node.literalValue != "" { return true }
+        let next = node.operands[0]
+        if next.kind == "VarExpr" or next.kind == "Variable" { return true }
+        node = next
+        depth = depth + 1
+    }
+    return false
+}
+
 fun bcBindInner(bc: BorrowCheck, statement: StatementNode,
     initializer: ParserExpressionNode, ordinal: Int, keyword: String)
     r: Void {
@@ -7630,6 +7683,14 @@ fun bcBindInner(bc: BorrowCheck, statement: StatementNode,
         bcReportMixedInit(bc, statement)
         // Continue as a borrow so later uses are still checked.
         shapeKind = 2
+    }
+    var takesOwnerField = false
+    if isVar and not isRef and shapeKind == 2 and name != "" and name != "_" and
+        bcVarTakesOwnerField(bc, initializer) {
+        // `var x = owner.field` moves the field out (design O7), as the
+        // ownership checker decides: x is an owner, not a borrow of it.
+        takesOwnerField = true
+        shapeKind = 1
     }
     if not isRef and shapeKind == 2 and
         bcTemporaryBorrowResult(bc, initializer) == "ref" {
@@ -7732,6 +7793,9 @@ fun bcBindInner(bc: BorrowCheck, statement: StatementNode,
             bcReport(bc, "E_BORROW_ESCAPES", message, statement.line,
                 statement.column)
         }
+    } else if takesOwnerField {
+        // Moving the field needs it free of live borrows.
+        bcEvalPlace(bc, initializer, 3, "move", initText, false, 0)
     } else {
         bcEvalValue(bc, initializer, "move")
         if bcTypeCopy(bc, typeName) == 1 { bindingKind = 4 }
