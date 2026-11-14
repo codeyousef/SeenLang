@@ -3493,9 +3493,11 @@ fun semanticCheckExpression(result: LexicalSemanticResult,
             parameterIndex = parameterIndex + 1
         }
         if closureHasBlock(expression) {
-            // Block body: the value expression is its last statement.
-            semanticCheckBlock(result, getClosureBlock(expression), bindings,
-                moduleName, file, ownerType, genericOwner, genericNames)
+            // The value is owned by operands[0], outside the block's empty
+            // trailing statement. Check it while the block locals are live.
+            semanticCheckClosureBlock(result, getClosureBlock(expression),
+                expression, bindings, moduleName, file, ownerType,
+                genericOwner, genericNames)
             bindings.endScope()
             return
         }
@@ -3817,6 +3819,40 @@ fun semanticCheckBlock(result: LexicalSemanticResult, block: BlockNode,
     bindings.beginScope()
     let narrowAtBlockStart = semNullCopy(g_semNarrowed)
     let inferredAtBlockStart = g_semInferredNames.length()
+    semanticCheckBlockStatements(result, block, bindings, moduleName, file,
+        ownerType, genericOwner, genericNames)
+    g_semNarrowed = narrowAtBlockStart
+    semNullTruncateInferred(inferredAtBlockStart)
+    bindings.endScope()
+}
+
+fun semanticCheckClosureBlock(result: LexicalSemanticResult, block: BlockNode,
+    closure: ParserExpressionNode, bindings: ScopedBindings,
+    moduleName: String, file: String, ownerType: String,
+    genericOwner: String, genericNames: Array<String>) r: Void {
+
+    bindings.beginScope()
+    let narrowAtBlockStart = semNullCopy(g_semNarrowed)
+    let inferredAtBlockStart = g_semInferredNames.length()
+    semanticCheckBlockStatements(result, block, bindings, moduleName, file,
+        ownerType, genericOwner, genericNames)
+    if closure.operator == "block_value" and closure.operands.length() > 0 and
+        block.statements.length() > 0 {
+        let last = block.statements[block.statements.length() - 1]
+        semanticCheckExpression(result, closure.operands[0], bindings,
+            moduleName, file, last.line, last.column, ownerType,
+            genericOwner, genericNames)
+    }
+    g_semNarrowed = narrowAtBlockStart
+    semNullTruncateInferred(inferredAtBlockStart)
+    bindings.endScope()
+}
+
+fun semanticCheckBlockStatements(result: LexicalSemanticResult, block: BlockNode,
+    bindings: ScopedBindings, moduleName: String, file: String,
+    ownerType: String, genericOwner: String,
+    genericNames: Array<String>) r: Void {
+
     var i = 0
     while i < block.statements.length() {
         let statement = block.statements[i]
@@ -4027,9 +4063,6 @@ fun semanticCheckBlock(result: LexicalSemanticResult, block: BlockNode,
             statement, narrowBefore)
         i = i + 1
     }
-    g_semNarrowed = narrowAtBlockStart
-    semNullTruncateInferred(inferredAtBlockStart)
-    bindings.endScope()
 }
 
 fun semanticDefaultParameterType(rawType: String) r: String {

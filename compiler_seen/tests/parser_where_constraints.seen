@@ -1,5 +1,7 @@
+import typechecker.lexical_semantic.{runLexicalSemanticPass}
+import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 import bootstrap.frontend.{run_frontend, run_frontend_declarations}
-import parser.real_parser.{ProgramNode, FunctionNode}
+import parser.real_parser.{ProgramNode, FunctionNode, closureHasBlock, getClosureBlock}
 fun constrained(function: FunctionNode) r: Bool {
     var i = 0
     while i < function.decorators.length() {
@@ -68,6 +70,49 @@ fun builderOwnerOrder(program: ProgramNode) r: Bool {
         push.arguments[0].operands[0].variableName == "after" and
         push.arguments[0].operands[1].literalValue == "3"
 }
+fun closureOwnerShape(program: ProgramNode) r: Bool {
+    if program.items.length() != 1 or program.items[0].itemType != "Function" { return false }
+    let statements = program.items[0].function.body.statements
+    if statements.length() != 2 { return false }
+    let value = statements[0].initializer
+    let quiet = statements[1].initializer
+    if not closureHasBlock(value) or value.operator != "block_value" or
+        value.operands.length() != 2 or value.operands[0].operator != "*" or
+        value.operands[0].operands.length() != 2 or
+        value.operands[0].operands[0].variableName != "before" or
+        value.operands[0].operands[1].literalValue != "2" { return false }
+    let block = getClosureBlock(value)
+    if block.statements.length() != 2 or block.statements[0].kind != "Let" or
+        block.statements[0].variableName != "before" or
+        block.statements[1].kind != "Expression" or
+        block.statements[1].expression.kind != "None" or
+        block.statements[1].line != 4 or block.statements[1].column <= 0 { return false }
+    if not closureHasBlock(quiet) or quiet.operator == "block_value" or
+        quiet.operands[0].literalValue != "0" { return false }
+    let quietBlock = getClosureBlock(quiet)
+    return quietBlock.statements.length() == 1 and
+        quietBlock.statements[0].expression.kind == "Assignment"
+}
+fun closureValueBindings() r: Bool {
+    let valid = run_frontend("fun scopes() {\nlet action = |value| {\nlet before = value + 1\nbefore * 2\n}\n}\n", "closure-valid.seen", "en")
+    if not valid.success { return false }
+    let validRegistry = SemanticDeclarationRegistry.new()
+    let checked = runLexicalSemanticPass(valid.program, "closure_valid",
+        "closure-valid.seen", validRegistry)
+    if not checked.success { return false }
+    let invalid = run_frontend("fun scopes() {\nlet action = |value| {\nlet before = value + 1\nmissingName * 2\n}\n}\n", "closure-invalid.seen", "en")
+    if not invalid.success { return false }
+    let invalidRegistry = SemanticDeclarationRegistry.new()
+    let rejected = runLexicalSemanticPass(invalid.program, "closure_invalid",
+        "closure-invalid.seen", invalidRegistry)
+    var index = 0
+    while index < rejected.diagnostics.length() {
+        if rejected.diagnostics[index].code == "E_BINDING_UNKNOWN" and
+            rejected.diagnostics[index].line == 4 { return true }
+        index = index + 1
+    }
+    return false
+}
 fun main() r: Int {
     let source = "class Box<T> {\nfun read() r: T where T: Copy { return this.item }\nstatic fun identity(value: T) r: T where T: Copy { return value }\nfun count() r: Int { return 1 }\n}\nfun copied<T>(value: T) r: T where T: Copy = value\n"
     let full = run_frontend(source, "where-full.seen", "en")
@@ -81,6 +126,9 @@ fun main() r: Int {
     if not extensionDeclarations.success or not receiverDecoratorOrder(extensionDeclarations.program) { return 4 }
     let builder = run_frontend("fun values() r: Array<Int> {\nreturn Array<Int>(2) { i ->\nlet before = i + 1\nvar after = before * 2\nafter + 3\n}\n}\n", "builder-owners.seen", "en")
     if not builder.success or not builderOwnerOrder(builder.program) { return 5 }
+    let closure = run_frontend("fun closures() {\nlet action = |value| {\nlet before = value + 1\nbefore * 2\n}\nlet quiet = |value| { value = value + 1 }\n}\n", "closure-owners.seen", "en")
+    if not closure.success or not closureOwnerShape(closure.program) { return 6 }
+    if not closureValueBindings() { return 7 }
     println("PASS: where constraints stay on functions and methods in full and declaration parsing")
     return 0
 }
