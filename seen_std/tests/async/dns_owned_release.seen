@@ -1,0 +1,36 @@
+import async.dns_wire.{DnsQuestion, DnsResponse, DnsAddress, DnsResourceRecord, releaseDnsRecords}
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+fun main() r: Int { unsafe {
+    let baseline = seen_memory_used_bytes()
+    var round = 0
+    while round < 50 {
+        let question = DnsQuestion.create("independent-cleanup.example.test", 1, round)
+        if question.isErr() { abort("DNS ownership fixture could not create question") }
+        let owned = question.intoOk()
+        if owned.wire.length <= 12 or owned.name != "independent-cleanup.example.test" {
+            abort("DNS question storage changed before release")
+        }
+        owned.release()
+        let addresses = Array<DnsAddress>()
+        var i = 0
+        while i < 3 {
+            addresses.push(DnsAddress{bytes: [127, 0, 0, i + 1], ttl: 60 as UInt64})
+            i = i + 1
+        }
+        let response = DnsResponse{addresses: addresses,
+            canonicalName: "independent-cleanup.example.test"}
+        response.release()
+        let records = Array<DnsResourceRecord>()
+        records.push(DnsResourceRecord{owner: "first-owner.example.test", kind: 1,
+            data: 0, length: 4, ttl: 60 as UInt64, canonical: None<String>()})
+        records.push(DnsResourceRecord{owner: "second-owner.example.test", kind: 5,
+            data: 0, length: 0, ttl: 60 as UInt64,
+            canonical: Some<String>("canonical-owner.example.test")})
+        releaseDnsRecords(records)
+        round = round + 1
+    }
+    if seen_memory_used_bytes() != baseline { abort("DNS owned release leaked memory") }
+    println("PASS: DNS owned question, address and record cleanup")
+    return 0
+} }
