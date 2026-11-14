@@ -1,5 +1,7 @@
 /// A move-only typed range in an allocator-owned native block. Closing returns
 /// its range to the pool; only explicit trim or allocator shutdown frees blocks.
+/// A buffer reaches its allocator through a link: a use after the allocator
+/// was released stops with `link.stale`.
 import compute.resource_arena_core.{GpuArenaCore}
 import compute.allocator.{GpuAllocator}
 import compute.buffer_region.{GpuBufferRegion}
@@ -10,7 +12,7 @@ import core.result.{Result, Ok, Err}
 
 @move
 class GpuBuffer<T> {
-    var core: GpuArenaCore
+    var core: Link<GpuArenaCore>
     var slot: Int
     var generation: UInt64
     var elementCount: UInt64
@@ -20,7 +22,7 @@ class GpuBuffer<T> {
 
     /// Element stride is explicit, as with OwnedBuffer<T>. Binding validation
     /// must compare it with reflected kernel layout before a native launch.
-    static fun allocate(borrow allocator: GpuAllocator, count: UInt64, elementBytes: UInt64, alignment: UInt64,
+    static fun allocate(allocator: GpuAllocator, count: UInt64, elementBytes: UInt64, alignment: UInt64,
         operation: OperationContext) r: Result<GpuBuffer<T>, GpuError> {
         if allocator.core.closed {
             return Err<GpuBuffer<T>, GpuError>(gpuFailure("gpu.invalid", "gpu.buffer.allocate", "GPU allocator is closed"))
@@ -38,7 +40,7 @@ class GpuBuffer<T> {
         geometry.release()
         if allocated.isErr() { let error = allocated.intoErr(); return Err<GpuBuffer<T>, GpuError>(error) }
         let slot = allocated.intoOk()
-        let buffer = GpuBuffer<T>{core: allocator.core, slot: slot.index, generation: slot.generation,
+        let buffer = GpuBuffer<T>{core: link(allocator.core), slot: slot.index, generation: slot.generation,
             elementCount: count, elementBytes: elementBytes, byteLength: count * elementBytes, active: true}
         slot.free(); return Ok<GpuBuffer<T>, GpuError>(buffer)
     }
@@ -50,7 +52,7 @@ class GpuBuffer<T> {
         if not this.isOpen() {
             return Err<UInt64, GpuError>(gpuFailure("gpu.invalid", "gpu.buffer.offset", "GPU buffer owner or generation is inactive"))
         }
-        return Ok<UInt64, GpuError>(this.core.slots[this.slot].range.offset)
+        return Ok<UInt64, GpuError>(this.core.slotOffset(this.slot))
     }
     fun region(offset: UInt64, bytes: UInt64, write: Bool, operation: OperationContext) r: Result<GpuBufferRegion, GpuError> {
         if not this.active {

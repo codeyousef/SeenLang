@@ -20,12 +20,22 @@ fun gpuReleaseResourceLease(lease: GpuContextLease) r: Void {
     if closed.isErr() { abort("resource context lease changed during confined cleanup") }
     closed.releaseContainer()
 }
+/// Ends a lease's borrow of its context while its owner keeps the object.
+fun gpuCloseResourceLease(lease: GpuContextLease) r: Void {
+    let closed = lease.close()
+    if closed.isErr() { abort("resource context lease changed during confined cleanup") }
+    closed.releaseContainer()
+}
 fun gpuReleaseRangeSet(ranges: GpuRangeSet) r: Void {
     let closed = ranges.release()
     if closed.isErr() { abort("resource free ranges changed during confined cleanup") }
     closed.releaseContainer()
 }
 
+/// A block record outlives its native block so its index stays stable. A
+/// destroyed block's lease is closed and its range set emptied; both stay
+/// valid objects until the record is reused or the arena closes, so a retired
+/// record never holds freed storage.
 class GpuArenaBlock {
     var native: GpuNativeBlock
     var lease: GpuContextLease
@@ -38,7 +48,21 @@ class GpuArenaBlock {
     var mappedAddress: UInt64
     var mappedBorrowers: Int
     var regionBorrowers: Int
+
+    /// Ends a destroyed block's borrows; the record stays valid.
+    fun retire() r: Void {
+        let closed = this.ranges.close()
+        if closed.isErr() { abort("resource free ranges changed during confined cleanup") }
+        closed.releaseContainer(); gpuCloseResourceLease(this.lease)
+        this.active = false
+    }
+    fun release() r: Void {
+        if this.active { this.retire() }
+        this.native.free(); gpuReleaseResourceLease(this.lease); gpuReleaseRangeSet(this.ranges); this.free()
+    }
 }
+/// A slot record keeps its generation after its buffer closes. A closed
+/// slot's lease is closed; lease and range stay valid until reuse.
 class GpuBufferSlot {
     var block: Int
     var range: GpuRangeReservation
@@ -48,10 +72,20 @@ class GpuBufferSlot {
     var readers: Int
     var writers: Int
     var active: Bool
+
+    fun retire() r: Void { gpuCloseResourceLease(this.lease); this.active = false }
+    fun release() r: Void {
+        if this.active { this.retire() }
+        this.range.free(); gpuReleaseResourceLease(this.lease); this.free()
+    }
 }
 @move
 class GpuBufferSlotRef { var index: Int; var generation: UInt64 }
 
+/// Owned by GpuAllocator. Buffers and regions reach it through
+/// Link<GpuArenaCore>, so a use after the allocator was released stops with
+/// `link.stale`. The borrower counts are the close protocol.
+@linkable
 class GpuArenaCore {
     var lease: GpuContextLease
     var provider: GpuResourceProviderHandle
@@ -72,14 +106,17 @@ class GpuArenaCore {
 
     fun validSlot(index: Int, generation: UInt64) r: Bool {
         if this.closed or index < 0 or index >= this.slots.length() { return false }
-        let slot = this.slots[index]
-        return slot.active and slot.generation == generation and slot.lease.valid()
+        return this.slots[index].active and this.slots[index].generation == generation and
+            this.slots[index].lease.valid()
     }
+    /// Byte offset of an active slot's range in its block.
+    fun slotOffset(index: Int) r: UInt64 { return this.slots[index].range.offset }
+    /// Reserved bytes of an active slot's range.
+    fun slotRangeBytes(index: Int) r: UInt64 { return this.slots[index].range.bytes }
     fun availableSlot() r: Int {
         var index = 0
         while index < this.slots.length() {
-            let slot = this.slots[index]
-            if not slot.active and slot.generation < GPU_RESOURCE_MAX_GENERATION { return index }
+            if not this.slots[index].active and this.slots[index].generation < GPU_RESOURCE_MAX_GENERATION { return index }
             index = index + 1
         }
         if index >= this.lease.core.limits.maxResources { return -1 }
@@ -97,8 +134,8 @@ class GpuArenaCore {
     fun findBlock(bytes: UInt64, alignment: UInt64) r: Int {
         var index = 0
         while index < this.blocks.length() {
-            let block = this.blocks[index]
-            if block.active and not block.quarantined and block.ranges.fits(bytes, alignment) { return index }
+            if this.blocks[index].active and not this.blocks[index].quarantined and
+                this.blocks[index].ranges.fits(bytes, alignment) { return index }
             index = index + 1
         }
         return -1
@@ -107,24 +144,25 @@ class GpuArenaCore {
         if this.closed or index < 0 or index >= this.blocks.length() {
             return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.allocator.block.close", "GPU native block index is invalid"))
         }
-        let block = this.blocks[index]
-        if not block.active { return Ok<Bool, GpuError>(false) }
-        if block.liveBuffers != 0 or block.regionBorrowers != 0 or block.mappedBorrowers != 0 or block.mappedAddress != (0 as UInt64) or block.ranges.freeBytes != block.ranges.capacity {
+        if not this.blocks[index].active { return Ok<Bool, GpuError>(false) }
+        if this.blocks[index].liveBuffers != 0 or this.blocks[index].regionBorrowers != 0 or
+            this.blocks[index].mappedBorrowers != 0 or this.blocks[index].mappedAddress != (0 as UInt64) or
+            this.blocks[index].ranges.freeBytes != this.blocks[index].ranges.capacity {
             return Err<Bool, GpuError>(gpuFailure("gpu.busy", "gpu.allocator.block.close", "GPU block still owns live buffer ranges"))
         }
-        if not block.lease.valid() or block.chargedBytes > this.lease.core.resourceCommittedBytes {
+        if not this.blocks[index].lease.valid() or this.blocks[index].chargedBytes > this.lease.core.resourceCommittedBytes {
             return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.allocator.block.close", "GPU block context or accounting identity is stale"))
         }
-        let destroyed = this.provider.value.destroyBlock(block.native)
-        if destroyed.isErr() { this.lease.observeFailure(destroyed.unwrapErr()); return destroyed }
+        let destroyed = this.provider.value.destroyBlock(this.blocks[index].native)
+        if destroyed.isErr() { let error = destroyed.intoErr(); this.lease.observeFailure(error); return Err<Bool, GpuError>(error) }
         let consumed = destroyed.intoOk()
         if not consumed { return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.allocator.block.close", "provider retained its native GPU block")) }
-        this.lease.core.resourceCommittedBytes = this.lease.core.resourceCommittedBytes - block.chargedBytes
-        this.committedBytes = this.committedBytes - block.chargedBytes
-        this.usableBytes = this.usableBytes - block.usableBytes; this.liveBlocks = this.liveBlocks - 1
-        if block.quarantined { this.quarantined = this.quarantined - 1 }
-        block.native.free(); gpuReleaseRangeSet(block.ranges); gpuReleaseResourceLease(block.lease)
-        block.active = false
+        let charged = this.blocks[index].chargedBytes
+        this.lease.core.resourceCommittedBytes = this.lease.core.resourceCommittedBytes - charged
+        this.committedBytes = this.committedBytes - charged
+        this.usableBytes = this.usableBytes - this.blocks[index].usableBytes; this.liveBlocks = this.liveBlocks - 1
+        if this.blocks[index].quarantined { this.quarantined = this.quarantined - 1 }
+        this.blocks[index].retire()
         return Ok<Bool, GpuError>(true)
     }
 
@@ -171,7 +209,9 @@ class GpuArenaCore {
         let record = GpuArenaBlock{native: native, lease: lease, ranges: ranges,
             chargedBytes: charged, usableBytes: usable, liveBuffers: 0, active: true, quarantined: not valid,
             mappedAddress: 0 as UInt64, mappedBorrowers: 0, regionBorrowers: 0}
-        if index == this.blocks.length() { this.blocks.push(record) } else { this.blocks[index].free(); this.blocks[index] = record }
+        // A reused index retires its old record: the new one takes its place.
+        this.blocks.push(record)
+        if index < this.blocks.length() - 1 { this.blocks.swap(index, this.blocks.length() - 1); this.blocks.pop().release() }
         this.lease.core.resourceCommittedBytes = this.lease.core.resourceCommittedBytes + charged
         this.committedBytes = this.committedBytes + charged; this.usableBytes = this.usableBytes + usable
         this.liveBlocks = this.liveBlocks + 1
@@ -180,14 +220,14 @@ class GpuArenaCore {
             this.quarantined = this.quarantined + 1
             let error = gpuFailure("gpu.invalid", "gpu.allocator.block", "provider returned inconsistent native GPU block metadata")
             let cleanup = this.destroyBlock(index)
-            if cleanup.isErr() { error.causes.push(cleanup.unwrapErr()) }
-            cleanup.releaseContainer(); return Err<Int, GpuError>(error)
+            if cleanup.isErr() { error.causes.push(cleanup.intoErr()) } else { cleanup.releaseContainer() }
+            return Err<Int, GpuError>(error)
         }
         let observed = gpuCheckOperation(operation, "gpu.allocator.block")
         if observed.isErr() {
             let error = observed.intoErr(); let cleanup = this.destroyBlock(index)
-            if cleanup.isErr() { error.causes.push(cleanup.unwrapErr()) }
-            cleanup.releaseContainer(); return Err<Int, GpuError>(error)
+            if cleanup.isErr() { error.causes.push(cleanup.intoErr()) } else { cleanup.releaseContainer() }
+            return Err<Int, GpuError>(error)
         }
         observed.releaseContainer(); return Ok<Int, GpuError>(index)
     }
@@ -211,23 +251,23 @@ class GpuArenaCore {
         if blockIndex < 0 {
             let created = this.createBlock(geometry.allocatedBytes, operation)
             if created.isErr() { let error = created.intoErr(); gpuReleaseResourceLease(lease); return Err<GpuBufferSlotRef, GpuError>(error) }
-            blockIndex = created.unwrap(); created.releaseContainer()
+            blockIndex = created.intoOk()
         }
-        let block = this.blocks[blockIndex]
-        let preparedRanges = block.ranges.prepare(block.liveBuffers + 2)
+        let preparedRanges = this.blocks[blockIndex].ranges.prepare(this.blocks[blockIndex].liveBuffers + 2)
         if preparedRanges.isErr() {
             let error = preparedRanges.intoErr()
             gpuReleaseResourceLease(lease); return Err<GpuBufferSlotRef, GpuError>(error)
         }
         preparedRanges.releaseContainer()
-        let reserved = block.ranges.reserve(geometry.allocatedBytes, geometry.alignment)
+        let reserved = this.blocks[blockIndex].ranges.reserve(geometry.allocatedBytes, geometry.alignment)
         if reserved.isErr() { let error = reserved.intoErr(); gpuReleaseResourceLease(lease); return Err<GpuBufferSlotRef, GpuError>(error) }
         let range = reserved.intoOk(); var generation = 1 as UInt64
         if slotIndex < this.slots.length() { generation = this.slots[slotIndex].generation }
         let slot = GpuBufferSlot{block: blockIndex, range: range, lease: lease,
             requestedBytes: geometry.byteLength, generation: generation, readers: 0, writers: 0, active: true}
-        if slotIndex == this.slots.length() { this.slots.push(slot) } else { this.slots[slotIndex].free(); this.slots[slotIndex] = slot }
-        block.liveBuffers = block.liveBuffers + 1; this.liveBuffers = this.liveBuffers + 1
+        this.slots.push(slot)
+        if slotIndex < this.slots.length() - 1 { this.slots.swap(slotIndex, this.slots.length() - 1); this.slots.pop().release() }
+        this.blocks[blockIndex].liveBuffers = this.blocks[blockIndex].liveBuffers + 1; this.liveBuffers = this.liveBuffers + 1
         this.requestedBytes = this.requestedBytes + geometry.byteLength
         this.allocatedBytes = this.allocatedBytes + geometry.allocatedBytes
         return Ok<GpuBufferSlotRef, GpuError>(GpuBufferSlotRef{index: slotIndex, generation: generation})
@@ -236,19 +276,21 @@ class GpuArenaCore {
         if not this.validSlot(index, generation) {
             return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.buffer.close", "GPU buffer generation or allocator owner is stale"))
         }
-        let slot = this.slots[index]
-        if slot.readers != 0 or slot.writers != 0 {
+        if this.slots[index].readers != 0 or this.slots[index].writers != 0 {
             return Err<Bool, GpuError>(gpuFailure("gpu.busy", "gpu.buffer.close", "GPU buffer still owns transfer or mapping borrows"))
         }
-        let block = this.blocks[slot.block]
-        let recycled = block.ranges.recycle(slot.range.offset, slot.range.bytes)
+        let block = this.slots[index].block
+        let offset = this.slotOffset(index); let bytes = this.slotRangeBytes(index)
+        let recycled = this.blocks[block].ranges.recycle(offset, bytes)
         if recycled.isErr() { return recycled }
         recycled.releaseContainer()
-        this.requestedBytes = this.requestedBytes - slot.requestedBytes
-        this.allocatedBytes = this.allocatedBytes - slot.range.bytes
-        slot.range.free(); gpuReleaseResourceLease(slot.lease); slot.active = false
-        if slot.generation < GPU_RESOURCE_MAX_GENERATION { slot.generation = slot.generation + (1 as UInt64) }
-        block.liveBuffers = block.liveBuffers - 1; this.liveBuffers = this.liveBuffers - 1
+        this.requestedBytes = this.requestedBytes - this.slots[index].requestedBytes
+        this.allocatedBytes = this.allocatedBytes - bytes
+        this.slots[index].retire()
+        if this.slots[index].generation < GPU_RESOURCE_MAX_GENERATION {
+            this.slots[index].generation = this.slots[index].generation + (1 as UInt64)
+        }
+        this.blocks[block].liveBuffers = this.blocks[block].liveBuffers - 1; this.liveBuffers = this.liveBuffers - 1
         return Ok<Bool, GpuError>(true)
     }
     fun stats() r: Result<GpuStats, GpuError> {
@@ -264,9 +306,8 @@ class GpuArenaCore {
         if this.closed { return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.allocator.trim", "GPU allocator is closed")) }
         var index = 0; var progress = 0 as UInt64
         while index < this.blocks.length() {
-            let block = this.blocks[index]
-            if block.active and block.liveBuffers == 0 {
-                let bytes = block.chargedBytes; let destroyed = this.destroyBlock(index)
+            if this.blocks[index].active and this.blocks[index].liveBuffers == 0 {
+                let bytes = this.blocks[index].chargedBytes; let destroyed = this.destroyBlock(index)
                 if destroyed.isErr() { let error = destroyed.intoErr(); error.progress = progress; return Err<Bool, GpuError>(error) }
                 destroyed.releaseContainer(); progress = progress + bytes
             }
@@ -274,18 +315,23 @@ class GpuArenaCore {
         }
         return Ok<Bool, GpuError>(progress > (0 as UInt64))
     }
+    /// Destroys native blocks and ends this owner's context borrow. The
+    /// records and the provider stay valid until the owner releases the core.
     fun close() r: Result<Bool, GpuError> {
         if this.closed { return Ok<Bool, GpuError>(false) }
         if this.liveBuffers != 0 { return Err<Bool, GpuError>(gpuFailure("gpu.busy", "gpu.allocator.close", "GPU allocator still has buffer owners")) }
         let trimmed = this.trim()
         if trimmed.isErr() { return trimmed }
         trimmed.releaseContainer()
-        this.provider.release(); gpuReleaseResourceLease(this.lease)
-        var index = 0
-        while index < this.slots.length() { this.slots[index].free(); index = index + 1 }
-        this.slots.free(); index = 0
-        while index < this.blocks.length() { this.blocks[index].free(); index = index + 1 }
-        this.blocks.free(); this.closed = true
+        gpuCloseResourceLease(this.lease)
+        while this.slots.length() > 0 { this.slots.pop().release() }
+        while this.blocks.length() > 0 { this.blocks.pop().release() }
+        this.closed = true
         return Ok<Bool, GpuError>(true)
+    }
+    /// Consumes a closed core and everything it owns.
+    fun release() r: Void {
+        this.provider.release(); gpuReleaseResourceLease(this.lease)
+        this.slots.free(); this.blocks.free(); this.free()
     }
 }

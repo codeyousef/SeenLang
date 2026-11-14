@@ -22,6 +22,9 @@ class GpuStagingSlot {
     var generation: UInt64
     var state: Int
 }
+/// Owned by GpuStagingRing. Slices reach it through Link<GpuStagingCore>, so
+/// a slice used after its ring was released stops with `link.stale`.
+@linkable
 class GpuStagingCore {
     var ranges: GpuRangeSet
     var slots: Array<GpuStagingSlot>
@@ -34,14 +37,12 @@ class GpuStagingCore {
 
     fun validSlot(index: Int, generation: UInt64) r: Bool {
         if this.closed or index < 0 or index >= this.slots.length() { return false }
-        let slot = this.slots[index]
-        return slot.state != GPU_STAGING_FREE and slot.generation == generation
+        return this.slots[index].state != GPU_STAGING_FREE and this.slots[index].generation == generation
     }
     fun availableSlot() r: Int {
         var index = 0
         while index < this.slots.length() {
-            let slot = this.slots[index]
-            if slot.state == GPU_STAGING_FREE and slot.generation < GPU_STAGING_MAX_SEQUENCE { return index }
+            if this.slots[index].state == GPU_STAGING_FREE and this.slots[index].generation < GPU_STAGING_MAX_SEQUENCE { return index }
             index = index + 1
         }
         return -1
@@ -50,22 +51,25 @@ class GpuStagingCore {
         if not this.validSlot(index, generation) {
             return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.staging.close", "staging ticket identity is stale"))
         }
-        let slot = this.slots[index]
-        if slot.state == GPU_STAGING_SUBMITTED {
+        let state = this.slots[index].state
+        if state == GPU_STAGING_SUBMITTED {
             return Err<Bool, GpuError>(gpuFailure("gpu.busy", "gpu.staging.close", "submitted staging storage must remain owned until native completion"))
         }
         // Native completion permits host consumption; it does not acknowledge
         // that consumption. Both reserved and completed ranges stay occupied
         // until their ticket closes, so unread download bytes cannot alias a
         // later reservation even when spare metadata slots are available.
-        if slot.state == GPU_STAGING_RESERVED or slot.state == GPU_STAGING_COMPLETED {
-            let recycled = this.ranges.recycle(slot.offset, slot.bytes)
+        if state == GPU_STAGING_RESERVED or state == GPU_STAGING_COMPLETED {
+            let bytes = this.slots[index].bytes
+            let recycled = this.ranges.recycle(this.slots[index].offset, bytes)
             if recycled.isErr() { return recycled }
-            recycled.releaseContainer(); this.occupiedBytes = this.occupiedBytes - slot.bytes
+            recycled.releaseContainer(); this.occupiedBytes = this.occupiedBytes - bytes
         }
-        slot.state = GPU_STAGING_FREE; slot.sequence = 0 as UInt64
-        slot.offset = 0 as UInt64; slot.bytes = 0 as UInt64
-        if slot.generation < GPU_STAGING_MAX_SEQUENCE { slot.generation = slot.generation + (1 as UInt64) }
+        this.slots[index].state = GPU_STAGING_FREE; this.slots[index].sequence = 0 as UInt64
+        this.slots[index].offset = 0 as UInt64; this.slots[index].bytes = 0 as UInt64
+        if this.slots[index].generation < GPU_STAGING_MAX_SEQUENCE {
+            this.slots[index].generation = this.slots[index].generation + (1 as UInt64)
+        }
         this.borrowers = this.borrowers - 1
         return Ok<Bool, GpuError>(true)
     }
@@ -78,9 +82,8 @@ class GpuStagingCore {
         if observed == this.lastCompleted { return Ok<Bool, GpuError>(false) }
         var index = 0; var progress = 0 as UInt64
         while index < this.slots.length() {
-            let slot = this.slots[index]
-            if slot.state == GPU_STAGING_SUBMITTED and slot.sequence <= observed {
-                progress = progress + slot.bytes; slot.state = GPU_STAGING_COMPLETED
+            if this.slots[index].state == GPU_STAGING_SUBMITTED and this.slots[index].sequence <= observed {
+                progress = progress + this.slots[index].bytes; this.slots[index].state = GPU_STAGING_COMPLETED
                 this.inFlight = this.inFlight - 1
             }
             index = index + 1
@@ -93,18 +96,26 @@ class GpuStagingCore {
         if this.borrowers != 0 or this.inFlight != 0 {
             return Err<Bool, GpuError>(gpuFailure("gpu.busy", "gpu.staging.close", "staging tickets still borrow their owner"))
         }
-        let closed = this.ranges.release()
+        // The range set and slot array stay valid (empty) until the owner
+        // releases this core, so a closed core never holds freed storage.
+        let closed = this.ranges.close()
         if closed.isErr() { return closed }
-        closed.releaseContainer(); var index = 0
-        while index < this.slots.length() { this.slots[index].free(); index = index + 1 }
-        this.slots.free(); this.closed = true
+        closed.releaseContainer()
+        while this.slots.length() > 0 { this.slots.pop().free() }
+        this.closed = true
         return Ok<Bool, GpuError>(true)
+    }
+    /// Consumes a closed core and everything it owns.
+    fun release() r: Void {
+        let closed = this.ranges.release()
+        if closed.isErr() { abort("staging free ranges changed during confined cleanup") }
+        closed.releaseContainer(); this.slots.free(); this.free()
     }
 }
 
 @move
 class GpuStagingSlice {
-    var core: GpuStagingCore
+    var core: Link<GpuStagingCore>
     var slot: Int
     var generation: UInt64
     var offset: UInt64
@@ -136,7 +147,7 @@ class GpuStagingSlice {
         if sequence != value {
             return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.staging.submit", "staging signal must advance its private timeline exactly once"))
         }
-        let slot = this.core.slots[this.slot]; slot.sequence = sequence; slot.state = GPU_STAGING_SUBMITTED
+        this.core.slots[this.slot].sequence = sequence; this.core.slots[this.slot].state = GPU_STAGING_SUBMITTED
         this.core.lastSubmitted = sequence; this.core.inFlight = this.core.inFlight + 1
         return Ok<Bool, GpuError>(true)
     }
@@ -188,18 +199,20 @@ class GpuStagingRing {
         }
         let reserved = this.core.ranges.reserve(bytes, alignment)
         if reserved.isErr() { let error = reserved.intoErr(); return Err<GpuStagingSlice, GpuError>(error) }
-        let range = reserved.intoOk(); let slot = this.core.slots[index]
-        slot.offset = range.offset; slot.bytes = range.bytes; slot.state = GPU_STAGING_RESERVED
+        let range = reserved.intoOk()
+        this.core.slots[index].offset = range.offset; this.core.slots[index].bytes = range.bytes
+        this.core.slots[index].state = GPU_STAGING_RESERVED
+        let offset = range.offset; let reservedBytes = range.bytes
         range.free(); this.core.occupiedBytes = this.core.occupiedBytes + bytes
         this.core.borrowers = this.core.borrowers + 1
-        return Ok<GpuStagingSlice, GpuError>(GpuStagingSlice{core: this.core, slot: index, generation: slot.generation,
-            offset: slot.offset, bytes: slot.bytes, active: true})
+        return Ok<GpuStagingSlice, GpuError>(GpuStagingSlice{core: link(this.core), slot: index,
+            generation: this.core.slots[index].generation, offset: offset, bytes: reservedBytes, active: true})
     }
     fun complete(observed: UInt64) r: Result<Bool, GpuError> { return this.core.complete(observed) }
     fun close() r: Result<Bool, GpuError> { return this.core.close() }
     fun release() r: Result<Bool, GpuError> {
         let closed = this.close()
         if closed.isErr() { return closed }
-        closed.releaseContainer(); this.core.free(); this.free(); return Ok<Bool, GpuError>(true)
+        closed.releaseContainer(); this.core.release(); this.free(); return Ok<Bool, GpuError>(true)
     }
 }

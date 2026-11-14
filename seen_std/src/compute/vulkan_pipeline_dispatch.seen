@@ -13,12 +13,14 @@ import compute.vulkan_pipeline_abi.{VulkanPoolSize, VulkanDescriptorPoolInfo, Vu
 import memory.allocation.{allocationBudgetAvailable}
 import compute.vulkan_pipeline_artifact.{gpuVkPipelineOom}
 import compute.operation.{gpuCheckOperation}
-import compute.vulkan_mapping.{GpuVulkanMappedRegion, gpuVkMapRegion}
+import compute.vulkan_mapping.{gpuVkMapInPlace, gpuVkUnmapInPlace}
 import core.option.{Some}
 
 @move
 class GpuVulkanDispatch {
-    var pipeline: GpuVulkanPipeline
+    // The pipeline, reached through a link: a dispatch used after its
+    // pipeline was released stops with `link.stale`.
+    var pipeline: Link<GpuVulkanPipeline>
     var regions: Array<GpuBufferRegion>
     var sets: Array<UInt64>
     var descriptorPool: UInt64
@@ -28,7 +30,9 @@ class GpuVulkanDispatch {
     var pending: Bool
     var closed: Bool
     var retained: Bool
-    var faultMappings: Array<GpuVulkanMappedRegion>
+    // Host address of the checked-fault word while the fault region (owned in
+    // `regions`) is mapped in place, else 0.
+    var faultAddress: UInt64
     var faultIndex: Int
     var faultBits: UInt32
     /// Valid regions are consumed even on construction failure. An already
@@ -39,7 +43,7 @@ class GpuVulkanDispatch {
             if not regions[i].valid() { return Err<GpuVulkanDispatch, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.dispatch.prepare", "stale region ownership is not transferred")) }
             i = i + 1
         }
-        let owner = GpuVulkanDispatch{pipeline: pipeline, regions: regions, sets: Array<UInt64>(), descriptorPool: 0 as UInt64, commandPool: 0 as UInt64, command: 0 as UInt64, sequence: 0 as UInt64, pending: false, closed: false, retained: false, faultMappings: Array<GpuVulkanMappedRegion>(), faultIndex: -1, faultBits: 0 as UInt32}
+        let owner = GpuVulkanDispatch{pipeline: link(pipeline), regions: regions, sets: Array<UInt64>(), descriptorPool: 0 as UInt64, commandPool: 0 as UInt64, command: 0 as UInt64, sequence: 0 as UInt64, pending: false, closed: false, retained: false, faultAddress: 0 as UInt64, faultIndex: -1, faultBits: 0 as UInt32}
         let built = owner.construct(operation)
         if built.isErr() { let error = built.intoErr(); let released = owner.release(); released.releaseContainer(); return Err<GpuVulkanDispatch, GpuError>(error) }
         built.releaseContainer(); return Ok<GpuVulkanDispatch, GpuError>(owner)
@@ -62,15 +66,15 @@ class GpuVulkanDispatch {
         var storageCount = 0; var uniformCount = 0; var i = 0
         var faultIndex = -1
         while i < this.regions.length() {
-            let region = this.regions[i]; let binding = pipeline.artifact.bindings[i]
+            let region = this.regions[i]; let bindingIndex = i
             var alignment = pipeline.storageAlignment; var maximum = pipeline.storageRange
-            if binding.descriptorType == 6 { alignment = pipeline.uniformAlignment; maximum = pipeline.uniformRange; uniformCount = uniformCount + 1 } else { storageCount = storageCount + 1 }
-            if not region.valid() or region.lease.core != core.lease.core or region.lease.slot != core.lease.slot or region.lease.generation != core.lease.generation or region.write != binding.write or region.bytes < binding.minimumBytes as UInt64 or region.bytes > maximum or region.offset % alignment != (0 as UInt64) or (binding.descriptorType == 7 and region.bytes % (binding.stride as UInt64) != (0 as UInt64)) or (binding.fault and (region.bytes != (4 as UInt64) or region.offset % (4 as UInt64) != (0 as UInt64))) {
+            if pipeline.artifact.bindings[bindingIndex].descriptorType == 6 { alignment = pipeline.uniformAlignment; maximum = pipeline.uniformRange; uniformCount = uniformCount + 1 } else { storageCount = storageCount + 1 }
+            if not region.valid() or region.lease.core != core.lease.core or region.lease.slot != core.lease.slot or region.lease.generation != core.lease.generation or region.write != pipeline.artifact.bindings[bindingIndex].write or region.bytes < pipeline.artifact.bindings[bindingIndex].minimumBytes as UInt64 or region.bytes > maximum or region.offset % alignment != (0 as UInt64) or (pipeline.artifact.bindings[bindingIndex].descriptorType == 7 and region.bytes % (pipeline.artifact.bindings[bindingIndex].stride as UInt64) != (0 as UInt64)) or (pipeline.artifact.bindings[bindingIndex].fault and (region.bytes != (4 as UInt64) or region.offset % (4 as UInt64) != (0 as UInt64))) {
                 return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.dispatch.prepare", "region device, generation, access, alignment or reflected byte range is invalid"))
             }
-            if binding.fault {
-                let block = region.core.blocks[region.core.slots[region.slot].block]
-                if not block.native.hostVisible or not block.native.hostCoherent {
+            if pipeline.artifact.bindings[bindingIndex].fault {
+                let arena = region.core; let block = arena.slots[region.slot].block
+                if not arena.blocks[block].native.hostVisible or not arena.blocks[block].native.hostCoherent {
                     return Err<Bool, GpuError>(gpuFailure("gpu.unsupported_capability", "gpu.vulkan.dispatch.prepare", "checked shader faults require a four-byte host-coherent fault region"))
                 }
                 faultIndex = i
@@ -82,12 +86,12 @@ class GpuVulkanDispatch {
         pipeline.borrowers = pipeline.borrowers + 1; this.retained = true
         if faultIndex >= 0 {
             this.faultIndex = faultIndex
-            let mapped = gpuVkMapRegion(this.regions[faultIndex], operation)
+            let mapped = gpuVkMapInPlace(this.regions[faultIndex], operation)
             if mapped.isErr() { let error = mapped.intoErr(); return Err<Bool, GpuError>(error) }
-            this.faultMappings.push(mapped.unwrap()); mapped.releaseContainer()
+            this.faultAddress = mapped.intoOk()
         }
         let allocated = gpuVkAllocate(4096 as UInt64)
-        if allocated.isErr() { allocated.unwrapErr().release(); allocated.releaseContainer(); return Err<Bool, GpuError>(gpuVkPipelineOom("gpu.vulkan.dispatch.prepare")) }
+        if allocated.isErr() { allocated.intoErr().release(); return Err<Bool, GpuError>(gpuVkPipelineOom("gpu.vulkan.dispatch.prepare")) }
         let scratch = allocated.intoOk()
         let sizes = scratch.data as *VulkanPoolSize; var sizeCount = 0
         if storageCount > 0 { sizes[sizeCount] = VulkanPoolSize{descriptorType: 7 as UInt32, count: storageCount as UInt32}; sizeCount = sizeCount + 1 }
@@ -109,9 +113,9 @@ class GpuVulkanDispatch {
             }
             i = 0
             while i < this.regions.length() {
-                let region = this.regions[i]; let binding = pipeline.artifact.bindings[i]; let slot = region.core.slots[region.slot]; let block = region.core.blocks[slot.block]
-                let bufferInfo = VulkanDescriptorBufferInfo{buffer: block.native.buffer, offset: region.offset, range: region.bytes}
-                let write = VulkanDescriptorWrite{sType: 35 as UInt32, pNext: null as *Void, set: this.sets[binding.group], binding: binding.binding as UInt32, arrayElement: 0 as UInt32, count: 1 as UInt32, descriptorType: binding.descriptorType as UInt32, imageInfo: null as *Void, bufferInfo: (&bufferInfo) as *const VulkanDescriptorBufferInfo, texelView: null as *Void}
+                let region = this.regions[i]; let bindingIndex = i; let arena = region.core; let block = arena.slots[region.slot].block
+                let bufferInfo = VulkanDescriptorBufferInfo{buffer: arena.blocks[block].native.buffer, offset: region.offset, range: region.bytes}
+                let write = VulkanDescriptorWrite{sType: 35 as UInt32, pNext: null as *Void, set: this.sets[pipeline.artifact.bindings[bindingIndex].group], binding: pipeline.artifact.bindings[bindingIndex].binding as UInt32, arrayElement: 0 as UInt32, count: 1 as UInt32, descriptorType: pipeline.artifact.bindings[bindingIndex].descriptorType as UInt32, imageInfo: null as *Void, bufferInfo: (&bufferInfo) as *const VulkanDescriptorBufferInfo, texelView: null as *Void}
                 vkUpdateDescriptorSets(core.device, 1 as UInt32, (&write) as *const VulkanDescriptorWrite, 0 as UInt32, null as *Void); i = i + 1
             }
         }
@@ -146,16 +150,16 @@ class GpuVulkanDispatch {
         if begun != (0 as Int32) { return Err<Bool, GpuError>(gpuVkContextFailure(pipeline.stream.lease, begun, "gpu.vulkan.dispatch.begin")) }
         var i = 0
         while i < this.regions.length() {
-            let region = this.regions[i]; let slot = region.core.slots[region.slot]; let block = region.core.blocks[slot.block]; let binding = pipeline.artifact.bindings[i]
-            if binding.fault {
-                gpuVkPipelineBarrier(this.command, block.native.buffer, region.offset, region.bytes, 81920 as UInt32, 4096 as UInt32, 98304 as UInt32, 4096 as UInt32)
-                vkCmdFillBuffer(this.command, block.native.buffer, region.offset, 4 as UInt64, 0 as UInt32)
-                gpuVkPipelineBarrier(this.command, block.native.buffer, region.offset, region.bytes, 4096 as UInt32, 2048 as UInt32, 4096 as UInt32, 96 as UInt32)
+            let region = this.regions[i]; let arena = region.core; let block = arena.slots[region.slot].block; let bindingIndex = i
+            if pipeline.artifact.bindings[bindingIndex].fault {
+                gpuVkPipelineBarrier(this.command, arena.blocks[block].native.buffer, region.offset, region.bytes, 81920 as UInt32, 4096 as UInt32, 98304 as UInt32, 4096 as UInt32)
+                vkCmdFillBuffer(this.command, arena.blocks[block].native.buffer, region.offset, 4 as UInt64, 0 as UInt32)
+                gpuVkPipelineBarrier(this.command, arena.blocks[block].native.buffer, region.offset, region.bytes, 4096 as UInt32, 2048 as UInt32, 4096 as UInt32, 96 as UInt32)
             } else {
                 var destinationAccess = 32 as UInt32
-                if binding.write { destinationAccess = 96 as UInt32 }
-                if binding.descriptorType == 6 { destinationAccess = 8 as UInt32 }
-                gpuVkPipelineBarrier(this.command, block.native.buffer, region.offset, region.bytes, 81920 as UInt32, 2048 as UInt32, 98304 as UInt32, destinationAccess)
+                if pipeline.artifact.bindings[bindingIndex].write { destinationAccess = 96 as UInt32 }
+                if pipeline.artifact.bindings[bindingIndex].descriptorType == 6 { destinationAccess = 8 as UInt32 }
+                gpuVkPipelineBarrier(this.command, arena.blocks[block].native.buffer, region.offset, region.bytes, 81920 as UInt32, 2048 as UInt32, 98304 as UInt32, destinationAccess)
             }
             i = i + 1
         }
@@ -164,7 +168,7 @@ class GpuVulkanDispatch {
         vkCmdDispatch(this.command, x as UInt32, y as UInt32, z as UInt32)
         i = 0; while i < this.regions.length() {
             let region = this.regions[i]
-            if region.write { let slot = region.core.slots[region.slot]; let block = region.core.blocks[slot.block]; gpuVkPipelineBarrier(this.command, block.native.buffer, region.offset, region.bytes, 2048 as UInt32, 81920 as UInt32, 64 as UInt32, 98304 as UInt32) }; i = i + 1
+            if region.write { let arena = region.core; let block = arena.slots[region.slot].block; gpuVkPipelineBarrier(this.command, arena.blocks[block].native.buffer, region.offset, region.bytes, 2048 as UInt32, 81920 as UInt32, 64 as UInt32, 98304 as UInt32) }; i = i + 1
         }
         let ended = vkEndCommandBuffer(this.command)
         if ended != (0 as Int32) { return Err<Bool, GpuError>(gpuVkContextFailure(pipeline.stream.lease, ended, "gpu.vulkan.dispatch.end")) }
@@ -193,10 +197,11 @@ class GpuVulkanDispatch {
         }
         if not observed.unwrap() { return observed }
         observed.releaseContainer(); this.pending = false
-        if this.faultMappings.length() != 0 and this.faultBits == (0 as UInt32) {
-            let mapping = this.faultMappings[0]
-            let data = mapping.address as *const UInt32
-            unsafe { this.faultBits = data[0] }
+        if this.faultAddress != (0 as UInt64) and this.faultBits == (0 as UInt32) {
+            unsafe {
+                let data = this.faultAddress as *const UInt32
+                this.faultBits = data[0]
+            }
         }
         if this.faultBits != (0 as UInt32) { return Err<Bool, GpuError>(this.shaderFault()) }
         return Ok<Bool, GpuError>(true)
@@ -215,18 +220,23 @@ class GpuVulkanDispatch {
             if this.commandPool != (0 as UInt64) { vkDestroyCommandPool(device, this.commandPool, null as *Void); this.commandPool = 0 as UInt64 }
             if this.descriptorPool != (0 as UInt64) { vkDestroyDescriptorPool(device, this.descriptorPool, null as *Void); this.descriptorPool = 0 as UInt64 }
         }
-        var mappingIndex = 0
-        while mappingIndex < this.faultMappings.length() {
-            let released = this.faultMappings[mappingIndex].release()
-            if released.isErr() { abort("prepared dispatch lost its coherent fault mapping") }
-            released.releaseContainer(); mappingIndex = mappingIndex + 1
+        if this.faultAddress != (0 as UInt64) {
+            let unmapped = gpuVkUnmapInPlace(this.regions[this.faultIndex])
+            if unmapped.isErr() { abort("prepared dispatch lost its coherent fault mapping") }
+            unmapped.releaseContainer(); this.faultAddress = 0 as UInt64
         }
-        this.faultMappings.free()
-        var i = 0; while i < this.regions.length() {
-            var duplicate = false; var j = 0; while j < i { if this.regions[j] == this.regions[i] { duplicate = true }; j = j + 1 }
-            if not duplicate and i != this.faultIndex { let released = this.regions[i].release(); if released.isErr() { abort("prepared dispatch lost its retained region generation") }; released.releaseContainer() }; i = i + 1
+        // Release each distinct region once, in reflection order.
+        var i = 0; while i < this.regions.length() / 2 { this.regions.swap(i, this.regions.length() - 1 - i); i = i + 1 }
+        while this.regions.length() > 0 {
+            let region = this.regions.pop()
+            var duplicate = false; var j = 0; while j < this.regions.length() { if this.regions[j] == region { duplicate = true }; j = j + 1 }
+            if not duplicate { let released = region.release(); if released.isErr() { abort("prepared dispatch lost its retained region generation") }; released.releaseContainer() }
         }
-        this.regions.free(); this.sets.free(); if this.retained { this.pipeline.borrowers = this.pipeline.borrowers - 1; this.retained = false }; this.closed = true; return Ok<Bool, GpuError>(true)
+        while this.sets.length() > 0 { this.sets.pop() }
+        if this.retained { this.pipeline.borrowers = this.pipeline.borrowers - 1; this.retained = false }; this.closed = true; return Ok<Bool, GpuError>(true)
     } }
-    fun release() r: Result<Bool, GpuError> { let closed = this.close(); if closed.isErr() { return closed }; closed.releaseContainer(); this.free(); return Ok<Bool, GpuError>(true) }
+    fun release() r: Result<Bool, GpuError> {
+        let closed = this.close(); if closed.isErr() { return closed }; closed.releaseContainer()
+        this.regions.free(); this.sets.free(); this.free(); return Ok<Bool, GpuError>(true)
+    }
 }
