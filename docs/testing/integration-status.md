@@ -128,9 +128,12 @@ receipts do not authorize issue closures or release certification.
   concrete generic AST ownership was consumed before ABI preregistration.
   The diagnostic compiler SHA256 is
   `7d7224806570c81bb47a8ecf13fef98229b0e7eff9b864905ea290ad0af6c5f5`.
-  A keep-going inventory is running all groups on that exact fresh compiler,
-  fixed source and independent 16 GiB scope as `run.xImO6m`. This supplies no
-  complete acceptance pass. The standalone Win64 test-helper ABI setup, canonical static
+  A keep-going inventory executed 46 failure events through Gate A on that
+  exact compiler/source under an independent 16 GiB scope (`run.xImO6m`), then
+  stopped on the known missing-strace prerequisite. A separately receipted
+  diagnostic continuation (`run.JKLpiO`) runs the remaining gates without
+  repeating that executed prefix. Both retain fail-closed containment. These
+  disjoint diagnostic runs supply no complete acceptance pass. The standalone Win64 test-helper ABI setup, canonical static
   constant declaration filtering and concrete SIMD provider ownership corrections
   are outside this snapshot and require later verification. The class accounting
   fixture now separately asserts the documented 96-byte physical pool slot and
@@ -150,6 +153,22 @@ receipts do not authorize issue closures or release certification.
   file. All original assertions and sanitizer gates remain required. This is a
   source correction awaiting execution, with no strict geometry-API migration
   or complete leak-freedom claim.
+- Verify48 is running detached `d5f355c1` as `run.ebI5vJ`, with read-back
+  16 GiB aggregate memory, zero swap, OOM group control, 24 tasks and serial
+  workers. Its offline inputs have a SHA receipt. It includes the concrete AST
+  rematerialization and exact own-class factory replay corrections, native Array
+  descriptor identity independent of payload closure, and generic dynamic-trait
+  and callback-convention token boundaries. Retained nested-array, native LTO
+  and region-baseline failures map to that shared descriptor regression;
+  execution with the corrected compiler remains pending.
+- Verify49 is running detached `9409e308` as `run.PlfZBG`, under separately
+  admitted matching controls and receipted offline inputs. It additionally
+  preserves nullable defaults through validation, both metadata-registration
+  paths and zero-word emission; preserves parsed alias target root nullability;
+  and resolves declared generic method results for chained receivers. Imported,
+  nominal-shadow, inherited/alias and live-borrow controls are wired. Independent
+  static review, production ABI preflight and both static safety contracts pass;
+  executable verification remains pending. The temporary list stays at 349.
 - Native56 at `b4ccc49b` passed the complete native executor suite in plain,
   UBSan and ASan configurations under an actual 8 GiB cap, zero swap and 24 tasks.
   A separate translation unit defines strong nominal Option query symbols beside
