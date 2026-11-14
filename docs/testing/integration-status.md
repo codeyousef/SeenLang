@@ -5,12 +5,35 @@ every memory-safety work branch into one tree so integration problems
 surface early. It is updated each integration round. Nothing here is
 user-facing.
 
-## Current verification boundary (2026-11-13)
+## Current verification boundary (2026-11-14)
 
 The migration list has 349 entries: 264 compiler modules and 85 stdlib
 modules. Complete acceptance, full bootstrap, the approved seed refresh,
 benchmarks/corpus and three-platform certification remain pending. These
 receipts do not authorize issue closures or release certification.
+
+- Verify39 (`78173d5a`) compiled and linked all 528 modules in 1193 seconds
+  and passed hello. Its diagnostic compiler SHA256 is
+  `ed43369f9b9dfd48ddfbdfea5f15b5d28e62421b9d06c82ca781523655428132`.
+  Acceptance progressed beyond the Lexer failure and stopped in
+  `core/error.seen`: `seenFailure` did not infer ownership of its stored
+  `Option<Int64>` parameter. The focused run passed allocator OOM, imported
+  function/method collision and transitive-memory controls. It also found
+  layout fixture ownership errors and native nullable-return failures; the
+  fixture transfers and native word extraction are corrected in source and
+  require a newer compiler. Broader diagnostic acceptance is running.
+- The strict Verify37 compiler audit completed 230 probes, all failing, then
+  the main-module convention worker hit the 16 GiB cap. Parts 6 and 7 are
+  incomplete. Bounded debugger evidence locates growth in global footprint
+  scanning: one scan grew from 2,111,564 to 5,934,580 KiB while retaining only
+  96,260 bytes of alias roots and about 121 KiB of effect text. Allocation-free
+  membership tests and a generation counter now replace repeated padded-list
+  copies and whole-root fixed-point serialization. A real check-mode memory
+  regression is wired; fresh executable measurement remains necessary.
+- Native53 at `7cfaf92e` passed plain and UBSan controls in a verified 8 GiB
+  cgroup (zero swap, 24 tasks), including transfer at full Join binding-table
+  capacity, identity reuse and callback teardown. These C-level results do
+  not certify the pending Source Join/Spawn ownership implementation.
 
 - Verify24 (`b693229c`) compiled in 1070 seconds and passed hello, then failed
   acceptance because native `Vec_drain` also received a source definition.
