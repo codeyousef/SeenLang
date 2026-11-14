@@ -1,18 +1,50 @@
 import lexer.lexer.{newSeenLexerCompat}
 import parser.real_parser.{newRealParserCompat}
 import codegen.ir_generic_call_type.{registerGenericCallTypeImpl, resetGenericCallTypesImpl,
-    findGenericCallTypeImpl, genericCallDeclarationImpl, genericCallWordTypeNameImpl, specializeGenericCallReturnImpl}
+    findGenericCallTypeImpl, genericCallDeclarationImpl, genericCallWordTypeNameImpl, specializeGenericCallReturnImpl, bindGenericCallTypeImpl}
+import typechecker.type_ref.{TypeRef, parseTypeRef}
 fun requireGenericCall(value: Bool) r: Void { if not value { abort("generic call type binding failed") } }
 fun main() r: Int {
     let source = "fun extract<T,E>(value: Result<T,E>) r: T { return value.unwrap() } " +
         "fun pair<T>(left: T, right: T) r: T { return left } " +
-        "fun wrap<Payload>(value: Array<Payload>) r: Result<Payload, Error> { abort(\"unused\") }"
+        "fun wrap<Payload>(value: Array<Payload>) r: Result<Payload, Error> { abort(\"unused\") } " +
+        "fun nullable<Payload>(value: Payload?) r: Payload? { return value }"
     let lexer = newSeenLexerCompat(source, 1, "en")
     let parser = newRealParserCompat(lexer.tokenize()); let program = parser.parse()
-    requireGenericCall(program.items.length() == 3)
+    requireGenericCall(program.items.length() == 4)
     resetGenericCallTypesImpl(); var i = 0
     while i < program.items.length() { registerGenericCallTypeImpl(program.items[i].function, program.items[i].function.name); i = i + 1 }
     requireGenericCall(findGenericCallTypeImpl("extract") == 0)
+    let nullableSignature = genericCallDeclarationImpl(findGenericCallTypeImpl("nullable"))
+    requireGenericCall(nullableSignature.parameters[0] == "Payload?" and nullableSignature.returned == "Payload?")
+    let nullableActual = ["UInt8?"]; let noNullableExplicit = Array<String>()
+    requireGenericCall(specializeGenericCallReturnImpl(nullableSignature,
+        nullableActual, noNullableExplicit, "Payload?") == "UInt8?")
+    requireGenericCall(specializeGenericCallReturnImpl(nullableSignature,
+        nullableActual, noNullableExplicit, "Payload") == "UInt8")
+    let nullableExplicit = ["UInt8"]
+    requireGenericCall(specializeGenericCallReturnImpl(nullableSignature,
+        nullableActual, nullableExplicit, "Payload") == "UInt8")
+    let alreadyNullableExplicit = ["UInt8?"]
+    requireGenericCall(specializeGenericCallReturnImpl(nullableSignature,
+        nullableActual, alreadyNullableExplicit, "Payload") == "UInt8?")
+    // Nullable lifting belongs to a call argument, never inside an invariant
+    // Array whose existing elements have a different representation.
+    let nestedPattern = parseTypeRef("Array<Payload?>")
+    let nestedActual = parseTypeRef("Array<UInt8>")
+    let nestedNames = ["Payload"]; let nestedValues = [TypeRef.new()]; let visited = [0]
+    requireGenericCall(not bindGenericCallTypeImpl(nestedPattern, nestedActual,
+        nestedNames, nestedValues, 0, visited))
+    let nestedNullable = parseTypeRef("Array<UInt8?>")
+    visited[0] = 0
+    requireGenericCall(bindGenericCallTypeImpl(nestedPattern, nestedNullable,
+        nestedNames, nestedValues, 0, visited))
+    let plainNestedPattern = parseTypeRef("Array<Payload>")
+    let explicitNestedValues = [parseTypeRef("UInt8?")]
+    visited[0] = 0
+    requireGenericCall(not bindGenericCallTypeImpl(plainNestedPattern, nestedActual,
+        nestedNames, explicitNestedValues, 0, visited))
+    noNullableExplicit.free()
     requireGenericCall(genericCallWordTypeNameImpl("extract", -1) == "T")
     requireGenericCall(genericCallWordTypeNameImpl("extract", 0) == "")
     requireGenericCall(genericCallWordTypeNameImpl("wrap", -1) == "")

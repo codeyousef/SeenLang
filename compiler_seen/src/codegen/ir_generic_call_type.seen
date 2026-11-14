@@ -2,6 +2,7 @@
 /// Owned signature snapshots outlive the streamed declaration ASTs.
 import parser.real_parser.{FunctionNode, genericParameterCount, genericParameterNameAt}
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute}
+import codegen.ir_type_mapping.{normalizeDeclaredTypeNodeImpl}
 import json.builder.{seen_string_clone_owned, seen_string_release_owned}
 
 class GenericCallSignature {
@@ -23,10 +24,10 @@ class GenericCallSignature {
             }
             i = 0
             while i < function.params.length() {
-                let text = seen_string_clone_owned(function.params[i].paramType.typeName)
+                let text = seen_string_clone_owned(normalizeDeclaredTypeNodeImpl(function.params[i].paramType))
                 parameters.push(text); bytes = bytes + text.length(); i = i + 1
             }
-            returned = seen_string_clone_owned(function.returnType.typeName)
+            returned = seen_string_clone_owned(normalizeDeclaredTypeNodeImpl(function.returnType))
             bytes = bytes + returned.length()
         }
         return GenericCallSignature{name: name, genericNames: names, parameters: parameters,
@@ -66,7 +67,8 @@ fun registerGenericCallTypeImpl(borrow function: FunctionNode,
     if count == 0 and index < 0 { return }
     if nativeName.length() > 4096 { return }
     var available = count > 0 and count <= 64 and function.params.length() <= 64 and
-        genericCallTypeWithinLimitImpl(function.returnType.typeName)
+        genericCallTypeWithinLimitImpl(function.returnType.typeName) and
+        genericCallTypeWithinLimitImpl(normalizeDeclaredTypeNodeImpl(function.returnType))
     var i = 0
     while i < count and available {
         let name = genericParameterNameAt(function.decorators, i)
@@ -74,7 +76,8 @@ fun registerGenericCallTypeImpl(borrow function: FunctionNode,
     }
     i = 0
     while i < function.params.length() and available {
-        available = genericCallTypeWithinLimitImpl(function.params[i].paramType.typeName); i = i + 1
+        available = genericCallTypeWithinLimitImpl(function.params[i].paramType.typeName) and
+            genericCallTypeWithinLimitImpl(normalizeDeclaredTypeNodeImpl(function.params[i].paramType)); i = i + 1
     }
     let signature = GenericCallSignature.create(function, nativeName, available)
     var oldBytes = 0
@@ -144,10 +147,32 @@ fun bindGenericCallTypeImpl(borrow pattern: TypeRef, borrow actual: TypeRef,
     if depth > 32 or visited[0] > 1024 or not pattern.valid or not actual.valid { return false }
     let generic = genericCallParameterIndexImpl(pattern.base, names)
     if generic >= 0 and pattern.arguments.length() == 0 {
-        if values[generic].base != "Unknown" { return values[generic].canonical() == actual.canonical() }
-        values[generic] = actual; return true
+        // T? binds T to the payload; plain T retains a nullable actual.
+        // An explicit or earlier binding is checked after nullable OR, so
+        // an already-nullable T does not demand a second physical layer.
+        if values[generic].base != "Unknown" {
+            let expected = parseGenericCallTypeImpl(values[generic].canonical())
+            expected.nullable = expected.nullable or pattern.nullable
+            var matches = expected.canonical() == actual.canonical()
+            if not matches and depth == 0 and expected.nullable and not actual.nullable {
+                expected.nullable = false
+                matches = expected.canonical() == actual.canonical()
+            }
+            expected.free()
+            return matches
+        }
+        if depth > 0 and pattern.nullable and not actual.nullable { return false }
+        let binding = parseGenericCallTypeImpl(actual.canonical())
+        if pattern.nullable { binding.nullable = false }
+        values[generic] = binding
+        return true
     }
-    if pattern.base != actual.base or pattern.arguments.length() != actual.arguments.length() { return false }
+    // A nonnullable concrete pattern cannot consume a nullable actual.
+    // Nullable parameters may receive a nonnullable value through lifting.
+    if actual.nullable and not pattern.nullable { return false }
+    if depth > 0 and pattern.nullable and not actual.nullable { return false }
+    if pattern.kind != actual.kind or pattern.base != actual.base or
+        pattern.arguments.length() != actual.arguments.length() { return false }
     var i = 0
     while i < pattern.arguments.length() {
         if not bindGenericCallTypeImpl(pattern.arguments[i], actual.arguments[i], names, values, depth + 1, visited) { return false }
