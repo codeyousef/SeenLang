@@ -1,5 +1,5 @@
 import codegen.ir_generic_aggregate.{genericAggregateOwnedOptionPayloadImpl}
-import codegen.ir_module_function_identity.{g_moduleFunctionOwner}
+import codegen.ir_module_function_identity.{g_moduleFunctionOwner, moduleMethodReceiverAliasImpl}
 import codegen.ir_option_aggregate.{emitOptionIntoSomeImpl}
 import codegen.ir_link_gen.{isLinkTypeName}
 import codegen.ir_drop_glue.{dropGlueActive, dropClaimOwnedHandleTemp}
@@ -186,7 +186,7 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
     }
 
     if receiverPhasePlan.shouldUseExplicitReceiver {
-        receiverType = inferLoweredExpressionType(ctx, expr.operands[0])
+        receiverType = moduleMethodReceiverAliasImpl(inferLoweredExpressionType(ctx, expr.operands[0]))
         receiverReg = lowerExpression(ctx, expr.operands[0])
         let simdRedResult = emitSimdReductionImpl(output, getFeatureRegBoxImpl(),
             methodName, receiverReg, receiverType)
@@ -267,7 +267,7 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
                     getFeatureRegBoxImpl(), mapTypeState(varType), varReg,
                     varType)
                 receiverReg = localReceiver.receiverReg
-                receiverType = localReceiver.receiverType
+                receiverType = moduleMethodReceiverAliasImpl(localReceiver.receiverType)
 
                 var svDynArgRegs = Array<String>()
                 var svDynArgTypes = Array<String>()
@@ -280,7 +280,7 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
                 let localVarFastPath =
                     tryGeneratePreparedLocalVariableReceiverFastPathImpl(
                     output, getFeatureRegBoxImpl(), methodName, receiverReg,
-                    varType, getGlobalStructNamesImpl(),
+                    receiverType, getGlobalStructNamesImpl(),
                     getGlobalStructMethodNamesImpl(),
                     getGlobalStructMethodRetTypesImpl(), svDynArgRegs,
                     svDynArgTypes)
@@ -331,6 +331,8 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
             }
         }
     }
+
+    receiverType = moduleMethodReceiverAliasImpl(receiverType)
 
     // A user method with an owning Value receiver consumes an independent
     // count, not the caller's copy. Acquire it before later arguments run,

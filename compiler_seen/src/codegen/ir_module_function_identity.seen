@@ -4,7 +4,7 @@ extern "C" fun seen_sb_free_owned(own builder: StringBuilder) r: Void
 // Native identities are codegen state, never source annotations or AST names.
 // Only the compiler's verified hosted-source graph may select a namespace.
 import parser.real_parser.{FunctionNode}
-import typechecker.type_ref.{parseTypeRef}
+import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticCanonicalDeclaration, semanticClosedTypeIdentity, semanticClassHasInheritance, semanticClassInheritanceParent}
 import str.string.{StringBuilder}
 import json.builder.{seen_string_clone_owned, seen_string_release_owned, seen_string_builder_flatten_owned}
@@ -476,6 +476,70 @@ fun moduleClosedTypeIdentityImpl(spelling: String, moduleName: String)
     if g_moduleFunctionBindingsActive == 0 { return "" }
     return semanticClosedTypeIdentity(g_moduleFunctionBindingRegistry,
         moduleName, spelling)
+}
+
+// Method dispatch follows lexical aliases, not their storage's LLVM name.
+// Resolve each target in its declaration module and actual arguments in the
+// caller module; an identically named nominal class remains nominal.
+fun moduleMethodReceiverAliasAtImpl(spelling: String, moduleName: String,
+    depth: Int, aliasTarget: Bool) r: String {
+    if depth > 32 or g_moduleFunctionBindingsActive == 0 { return spelling }
+    let reference = parseTypeRef(spelling, 0, 0, "")
+    if not reference.valid or reference.kind != "named" { return spelling }
+    var index = g_moduleFunctionBindingRegistry.findCanonical(reference.base)
+    if index < 0 { index = g_moduleFunctionBindingRegistry.lookupIndex(moduleName, reference.base) }
+    if index < 0 { return spelling }
+    let kind = g_moduleFunctionBindingRegistry.kinds[index]
+    if kind == "Alias" or kind == "TypeAlias" {
+        let canonical = g_moduleFunctionBindingRegistry.canonicalNames[index]
+        let names = Array<String>()
+        var i = 0
+        while i < g_moduleFunctionBindingRegistry.genericOwners.length() {
+            if g_moduleFunctionBindingRegistry.genericOwners[i] == canonical {
+                names.push(g_moduleFunctionBindingRegistry.genericNames[i])
+            }
+            i = i + 1
+        }
+        if names.length() != reference.arguments.length() { return spelling }
+        let actuals = Array<TypeRef>()
+        i = 0
+        while i < reference.arguments.length() {
+            let actual = reference.arguments[i].canonicalIdentity()
+            actuals.push(parseTypeRef(moduleMethodReceiverAliasAtImpl(actual,
+                moduleName, depth + 1, true), 0, 0, ""))
+            i = i + 1
+        }
+        let target = parseTypeRef(g_moduleFunctionBindingRegistry.declarationDetails[index], 0, 0, "")
+        if not target.valid { return spelling }
+        let substituted = typeRefSubstitute(target, names, actuals)
+        substituted.nullable = substituted.nullable or reference.nullable
+        if reference.ownership != "" { substituted.ownership = reference.ownership }
+        return moduleMethodReceiverAliasAtImpl(substituted.canonicalIdentity(),
+            g_moduleFunctionBindingRegistry.modules[index], depth + 1, true)
+    }
+    if aliasTarget and (kind == "Class" or kind == "Struct" or kind == "Enum" or
+        kind == "Union") {
+        reference.identityBase = g_moduleFunctionBindingRegistry.canonicalNames[index]
+        return reference.canonicalIdentity()
+    }
+    return spelling
+}
+fun moduleMethodReceiverAliasImpl(spelling: String) r: String {
+    if g_moduleFunctionBindingsActive == 0 { return spelling }
+    // The common non-alias receiver path must not allocate a TypeRef tree.
+    var base = spelling
+    if base.startsWith("borrow:") { base = base.substring(7, base.length()) }
+    else if base.startsWith("ref:") or base.startsWith("own:") { base = base.substring(4, base.length()) }
+    else if base.startsWith("move:") { base = base.substring(5, base.length()) }
+    let arguments = base.indexOf("<")
+    if arguments >= 0 { base = base.substring(0, arguments) }
+    else if base.endsWith("?") { base = base.substring(0, base.length() - 1) }
+    var index = g_moduleFunctionBindingRegistry.findCanonical(base)
+    if index < 0 { index = g_moduleFunctionBindingRegistry.lookupIndex(g_moduleFunctionOwner, base) }
+    if index < 0 { return spelling }
+    let kind = g_moduleFunctionBindingRegistry.kinds[index]
+    if kind != "Alias" and kind != "TypeAlias" { return spelling }
+    return moduleMethodReceiverAliasAtImpl(spelling, g_moduleFunctionOwner, 0, false)
 }
 
 // Native Array operations require the semantic builtin, before any physical

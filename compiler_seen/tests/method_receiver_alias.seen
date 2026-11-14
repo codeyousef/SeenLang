@@ -1,0 +1,41 @@
+import typechecker.semantic_registry.{SemanticDeclarationRegistry}
+import codegen.ir_module_function_identity.{resetModuleFunctionIdentitiesImpl, prepareModuleFunctionIdentityImpl, installModuleFreeFunctionBindingsImpl, moduleMethodReceiverAliasImpl}
+fun requireReceiverAlias(ok: Bool) r: Void {
+    if not ok { abort("method receiver alias lost lexical identity") }
+}
+fun main() r: Int {
+    resetModuleFunctionIdentitiesImpl()
+    let registry = SemanticDeclarationRegistry.new()
+    requireReceiverAlias(registry.registerDeclaration("texts", "Message", "Alias", "texts::Message", "texts.seen", 1, 1))
+    registry.setDeclarationDetail("texts::Message", "String")
+    requireReceiverAlias(registry.registerDeclaration("texts", "Chain", "Alias", "texts::Chain", "texts.seen", 2, 1))
+    registry.setDeclarationDetail("texts::Chain", "Message")
+    requireReceiverAlias(registry.registerDeclaration("texts", "Vector", "Alias", "texts::Vector", "texts.seen", 3, 1))
+    registry.registerGenericParameter("texts::Vector", "T", "")
+    registry.setDeclarationDetail("texts::Vector", "Array<T>")
+    requireReceiverAlias(registry.registerDeclaration("caller", "String", "Class", "caller::String", "caller.seen", 1, 1))
+    registry.registerImport("caller", "Text", "texts", "Message")
+    registry.registerImport("caller", "Chain", "texts", "Chain")
+    registry.registerImport("caller", "Vector", "texts", "Vector")
+    requireReceiverAlias(registry.registerDeclaration("nominal", "String", "Class", "nominal::String", "nominal.seen", 1, 1))
+    requireReceiverAlias(registry.registerDeclaration("nominal", "Message", "Alias", "nominal::Message", "nominal.seen", 2, 1))
+    registry.setDeclarationDetail("nominal::Message", "String")
+    registry.registerImport("caller", "NominalText", "nominal", "Message")
+    prepareModuleFunctionIdentityImpl("caller", "caller.seen")
+    installModuleFreeFunctionBindingsImpl(registry)
+    // Caller String shadow must not rewrite an alias definition's String.
+    requireReceiverAlias(moduleMethodReceiverAliasImpl("Text") == "String")
+    requireReceiverAlias(moduleMethodReceiverAliasImpl("texts::Message") == "String")
+    requireReceiverAlias(moduleMethodReceiverAliasImpl("Chain") == "String")
+    requireReceiverAlias(moduleMethodReceiverAliasImpl("Vector<Text>") == "Array<String>")
+    // A definition-scope String class must not acquire builtin String ABI.
+    requireReceiverAlias(moduleMethodReceiverAliasImpl("NominalText") == "nominal::String")
+    requireReceiverAlias(moduleMethodReceiverAliasImpl("caller::String") == "caller::String")
+    requireReceiverAlias(moduleMethodReceiverAliasImpl("Vector<caller::String>") == "Array<caller::String>")
+    requireReceiverAlias(moduleMethodReceiverAliasImpl("Text?") == "String?")
+    requireReceiverAlias(moduleMethodReceiverAliasImpl("ref:Text") == "ref:String")
+    requireReceiverAlias(moduleMethodReceiverAliasImpl("Unknown") == "Unknown")
+    println("PASS: method receiver aliases resolve in their actual lexical modules")
+    return 0
+}
+main()

@@ -18,6 +18,8 @@ run_compiler() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
 export SEEN_COMPILER_SOURCE_ROOT="$ROOT" SEEN_DATA_PATH="$ROOT/languages"
 export SEEN_PACKAGE_CLIENT="$ROOT/.seen/agent-tools/seen-pkg" GOPROXY=off GOSUMDB=off
 source "$ROOT/scripts/compiled_fixture_support.sh"
+compile_case fast receiver-alias "$ROOT/compiler_seen/tests/method_receiver_alias.seen"
+grep -Fxq 'PASS: method receiver aliases resolve in their actual lexical modules' "$TMP_DIR/receiver-alias-fast.log"
 compile_case fast open-receiver "$ROOT/compiler_seen/tests/open_receiver_cleanup.seen"
 grep -Fxq 'PASS: open generic receiver ownership requires complete terminal consumption' "$TMP_DIR/open-receiver-fast.log"
 compile_case fast boxing "$ROOT/compiler_seen/tests/value_call_boxing_codegen.seen"
