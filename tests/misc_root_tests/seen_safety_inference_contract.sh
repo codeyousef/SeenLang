@@ -102,6 +102,57 @@ run_tool_compiler() {
 }
 
 cd "$ROOT_DIR"
+# Exercise the actual compiler-source graph policy, not an equivalent
+# normal application graph: transitive Option declarations carry the owner
+# contract of core.error.seenFailure's boxed nativeCode field.
+OPTION_GRAPH="$WORK_DIR/option-graph"
+if ! run_compiler compile "$ROOT_DIR/compiler_seen/tests/option_graph_authority.seen" \
+    "$OPTION_GRAPH" --fast --no-cache >"$OPTION_GRAPH.log" 2>&1; then
+    tail -n 60 "$OPTION_GRAPH.log" >&2
+    fail "compiler-source Option declaration graph did not compile"
+fi
+if ! timeout 30 "$OPTION_GRAPH"; then
+    fail "compiler-source error factory did not preserve its nullable field"
+fi
+
+# Execute the production queue predicates without importing main_compiler's
+# second entry point. Extract only these two complete, adjacent helpers.
+python3 - "$ROOT_DIR/compiler_seen/src/main_compiler.seen" \
+    "$WORK_DIR/option-queue-policy.seen" <<'PYQUEUE'
+import pathlib
+import sys
+source = pathlib.Path(sys.argv[1]).read_text()
+begin = source.index("fun isCompilerRuntimeBackedStdlibPath(")
+end = source.index("fun appendCompilerInternalSupportModules(", begin)
+pathlib.Path(sys.argv[2]).write_text(
+    'import io.file.{exists}\n' + source[begin:end] + '''
+fun main() r: Int {
+    let entry = "/fixture/compiler_seen/tests/main.seen"
+    let dependency = "/fixture/seen_std/src/core/error.seen"
+    if not shouldQueueDiscoveredImport(entry, dependency, false,
+        "seen_std/src/core/option.seen") { return 1 }
+    if not shouldQueueDiscoveredImport(entry, dependency, false,
+        "/fixture/seen_std/src/core/option.seen") { return 2 }
+    if not shouldQueueDiscoveredImport(entry, dependency, false,
+        "/fixture/seen_std/src/core/result.seen") { return 3 }
+    if shouldQueueDiscoveredImport(entry, dependency, false,
+        "/fixture/seen_std/src/str/string.seen") { return 4 }
+    if not shouldQueueDiscoveredImport(entry, entry, false,
+        "/fixture/seen_std/src/str/string.seen") { return 5 }
+    return 0
+}
+''')
+PYQUEUE
+if ! run_compiler compile "$WORK_DIR/option-queue-policy.seen" \
+    "$WORK_DIR/option-queue-policy" --fast --no-cache \
+    >"$WORK_DIR/option-queue-policy.log" 2>&1; then
+    tail -n 60 "$WORK_DIR/option-queue-policy.log" >&2
+    fail "compiler-source import queue predicate regression did not compile"
+fi
+if ! timeout 30 "$WORK_DIR/option-queue-policy"; then
+    fail "compiler-source Option queue predicate regressed"
+fi
+
 BORROW_DRIVER="$WORK_DIR/borrow_checker_driver"
 OWN_DRIVER="$WORK_DIR/safety_ownership_driver"
 for pair in "$BORROW_DRIVER_SOURCE:$BORROW_DRIVER" \
