@@ -194,16 +194,21 @@ fun tryEmitSpecialFieldAccessChainImpl(output: StringBuilder, regBox: Array<Int>
 
 // Field storage retains its declared width. Only terminal expression reads use
 // Seen's scalar expression ABI; receiver traversal and address loads stay raw.
+fun fieldScalarExpressionLlvmTypeImpl(storageType: String) r: String {
+    if storageType == "float" { return "double" }
+    if storageType == "i8" or storageType == "i16" or storageType == "i32" { return "i64" }
+    return storageType
+}
+
 fun normalizeFieldExpressionScalarImpl(output: StringBuilder, regBox: Array<Int>,
     valueReg: String, fieldSeenType: String, storageType: String,
     typeAliasNames: String, typeAliasTargets: String, typeAliasCount: Int) r: String {
-    if storageType == "float" {
-        return coerceValueForLlvmTargetImpl(output, regBox, "double",
+    let expressionType = fieldScalarExpressionLlvmTypeImpl(storageType)
+    if expressionType == "double" and storageType == "float" {
+        return coerceValueForLlvmTargetImpl(output, regBox, expressionType,
             fieldSeenType, storageType, valueReg)
     }
-    if storageType != "i8" and storageType != "i16" and storageType != "i32" {
-        return valueReg
-    }
+    if expressionType == storageType { return valueReg }
     if typeAliasCount == 0 {
         return coerceValueForLlvmTargetImpl(output, regBox, "i64",
             fieldSeenType, storageType, valueReg)

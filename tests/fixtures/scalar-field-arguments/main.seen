@@ -1,0 +1,61 @@
+@nondeterministic
+extern fun seen_memory_used_bytes() r: Int
+var observations: Int = 0
+fun bytesUsed() r: Int { unsafe { return seen_memory_used_bytes() } }
+class Samples {
+    var s8: Int8
+    var u8: UInt8
+    var s16: Int16
+    var u16: UInt16
+    var s32: Int32
+    var u32: UInt32
+    var f32: Float32
+    var flag: Bool
+}
+class SampleOwner { var samples: Samples }
+class FieldChecks {
+    static fun accept(s8: Int8, u8: UInt8, s16: Int16, u16: UInt16,
+        s32: Int32, u32: UInt32, f32: Float32, flag: Bool) r: Bool {
+        return s8 == (-128 as Int8) and u8 == (255 as UInt8) and
+            s16 == (-32768 as Int16) and u16 == (65535 as UInt16) and
+            s32 == (-2147483648 as Int32) and u32 == (4294967295 as UInt32) and
+            f32 == (1.5 as Float32) and flag
+    }
+}
+fun acceptStatus(status: Int32) r: Bool { return status == (-2147483648 as Int32) }
+fun observe(samples: Samples) r: Samples { observations += 1; return samples }
+fun scalarFieldRound() r: Void {
+    let owner = SampleOwner{samples: Samples{s8: -128 as Int8, u8: 255 as UInt8,
+        s16: -32768 as Int16, u16: 65535 as UInt16,
+        s32: -2147483648 as Int32, u32: 4294967295 as UInt32,
+        f32: 1.5 as Float32, flag: true}}
+    if not FieldChecks.accept(owner.samples.s8, owner.samples.u8,
+        owner.samples.s16, owner.samples.u16, owner.samples.s32,
+        owner.samples.u32, owner.samples.f32, owner.samples.flag) {
+        abort("physical scalar fields lost their declared call ABI")
+    }
+    let before = observations
+    if not acceptStatus(observe(owner.samples).s32) or observations != before + 1 {
+        abort("field argument receiver evaluated more than once")
+    }
+    // Casts already return their declared LLVM width; locals and casts must
+    // not be treated as widened physical field reads.
+    let local: Int32 = -2147483648 as Int32
+    if not acceptStatus(local) or not acceptStatus(-2147483648 as Int32) {
+        abort("non-field narrow argument changed")
+    }
+    owner.samples.free()
+    owner.free()
+}
+fun main() r: Int {
+    scalarFieldRound()
+    let baseline = bytesUsed()
+    var i = 0
+    while i < 50 { scalarFieldRound(); i += 1 }
+    if observations != 51 or bytesUsed() != baseline {
+        abort("scalar field argument lifetime or receiver count changed")
+    }
+    println("PASS: physical scalar field arguments match declared ABI")
+    return 0
+}
+main()
