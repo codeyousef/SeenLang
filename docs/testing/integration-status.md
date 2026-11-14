@@ -99,14 +99,22 @@ receipts do not authorize issue closures or release certification.
   emitted an invalid empty LLVM type inside `Result_releaseContainer`. Exact
   physical-name membership and an erased descriptor cleanup guard are corrected
   in source. This failed run supplies no later acceptance result.
-- Verify45 is building detached `0cc01123` under a read-back 16 GiB aggregate
-  cap, zero swap and 24 tasks with serial workers. All 528 lexical checks pass;
-  IR generation is in progress. The snapshot includes declared Source Option
-  storage, concrete queries/factories, nullable ABI normalization, Array widths
-  and owning Data transfers. No candidate or acceptance result exists yet.
-  Later fixes to structural nullable cleanup, raw nullable method-return lookup,
-  order-independent generic constraints and stale test contracts are outside
-  this snapshot and require a subsequent fresh compiler.
+- Verify45 at detached `0cc01123` compiled and linked all 528 modules in
+  1179 seconds and passed hello under a read-back 16 GiB aggregate cap, zero
+  swap, 24 tasks and serial workers. Its diagnostic compiler SHA256 is
+  `a7e39c0ac24b0c6f8e93dca4db023d138e3ee8c0745da0043c98073697318c13`.
+  Acceptance stopped in the first allocator OOM compilation: concrete generic
+  revalidation treated canonical `AllocError` and `Result` identities as local
+  import names and reported unknown types. Source `441be17f` checks canonical
+  identity before lexical lookup and preserves declaration kind and arity
+  checks. That correction awaits fresh executable verification.
+  The snapshot includes declared Source Option storage, concrete queries and
+  factories, nullable ABI normalization, Array widths and owning Data transfers.
+  Later structural nullable cleanup, raw nullable method-return lookup,
+  order-independent generic constraints and stale test repairs are outside
+  this snapshot. Typed function-value calls, closure production and String
+  count transfers are being aligned before the next detached build. No later
+  acceptance result or migration removal is established by this failed run.
 - Native56 at `b4ccc49b` passed the complete native executor suite in plain,
   UBSan and ASan configurations under an actual 8 GiB cap, zero swap and 24 tasks.
   A separate translation unit defines strong nominal Option query symbols beside
