@@ -11,6 +11,7 @@ import codegen.ir_member_access.{extractLastMemberFieldSegmentImpl}
 import codegen.ir_member_access_driver.{tryGenerateChainedReceiverMemberAccessState, tryGenerateImplicitThisFieldVariableState, tryGenerateImplicitThisReceiverMemberAccessState, tryGenerateModuleConstReceiverMemberAccessState, tryGenerateVariableReceiverMemberAccessState}
 import codegen.ir_method_call_plan.{isDottedArrayMutatorLiteralImpl, planArrayMutatorFreeTypeImpl, planArrayMutatorFreeEmitImpl, planArrayMutatorPushPointerImpl, planArrayMutatorFallbackPointerImpl, resolveArrayMutatorVariableNameImpl, resolveArrayReceiverElementTypeImpl, resolveArrayPushElementTypeImpl, shouldLoadLocalArrayMutatorPointerImpl, shouldResolveChainedArrayMutatorReceiverImpl, shouldUseImplicitThisArrayMutatorPointerImpl}
 import codegen.ir_method_receiver_predicates.{isArrayReceiverTypeImpl}
+import codegen.ir_module_function_identity.{moduleNativeArrayElementImpl}
 import codegen.ir_string_collect.{getBaseTypeNameImpl}
 import codegen.ir_codegen_type_state.{isClassHandleLikeTypeState,
     isClassTypeState, isDataTypeState, getDataTypeSizeState, mapTypeState}
@@ -351,12 +352,18 @@ fun emitArrayPopMutationImpl(output: StringBuilder, regBox: Array<Int>,
 
 // Element storage type for swap: elements are swapped at their own stride.
 fun arraySwapElementLlvmTypeImpl(receiverType: String) r: String {
-    if not receiverType.startsWith("Array<") or not receiverType.endsWith(">") { return "i64" }
-    let element = receiverType.substring(6, receiverType.length() - 1)
-    if element == "String" { return "%SeenString" }
-    if element == "Float" { return "double" }
-    if isFixedWidthScalarTypeImpl(element) { return getFixedWidthScalarLlvmTypeImpl(element) }
-    return "i64"
+    let element = moduleNativeArrayElementImpl(receiverType)
+    if element == "" {
+        abort("E_ARRAY_ELEMENT_LAYOUT: swap requires a closed native Array element")
+    }
+    // Bool arrays retain their established word storage; every other value
+    // uses the concrete LLVM representation selected for Array elements.
+    if element == "Bool" { return "i64" }
+    let llvm = mapTypeState(element)
+    if llvm == "void" {
+        abort("E_ARRAY_ELEMENT_LAYOUT: swap element has no storage representation")
+    }
+    return llvm
 }
 
 fun emitArraySwapMutationImpl(output: StringBuilder, regBox: Array<Int>,

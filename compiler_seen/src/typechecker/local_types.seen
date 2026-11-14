@@ -2899,6 +2899,18 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
     }
     let caller = localGenericBodyOwner(env)
     localNoteBoundClassDependency(resolver, receiver, caller, 0)
+    // Array.swap indexes storage at the element's LLVM stride. A descriptor
+    // alone proves no width for T, even when the result is always Void.
+    if expression.kind == "MethodCall" and expression.callee == "swap" {
+        let arrayType = parseTypeRef(receiver, line, column, env.file)
+        defer { arrayType.free() }
+        if arrayType.valid and arrayType.kind == "named" and
+            arrayType.base == "Array" and not arrayType.nullable and
+            arrayType.arguments.length() == 1 {
+            localNoteConcreteBodyDependency(resolver, arrayType.arguments[0],
+                line, column, 0)
+        }
+    }
     if receiver.startsWith("generic:") {
         let boundMethod = semanticBoundMethodIndex(registry, receiver,
             env.functionOwner, expression.callee)
@@ -3079,14 +3091,14 @@ fun localGenericNameNotInClass(name: String, classNames: Array<String>) r: Bool 
     return true
 }
 
-// Taking a generic function item requires a concrete callback body even
-// when every ABI slot is a word. Preserve its declaring generic dependency:
-// a class factory must clone before its open T can become a closed callback.
-fun localNoteFunctionItemBodyDependency(resolver: LocalTypeResolver,
+// Preserve the declaring generic dependency of an operation that requires
+// actual body types, including typed callback items and element-stride access.
+// A fixed outer handle/descriptor does not establish its payload ABI.
+fun localNoteConcreteBodyDependency(resolver: LocalTypeResolver,
     reference: TypeRef, line: Int, column: Int, depth: Int) r: Void {
     if depth > 128 {
         resolver.table.diagnostics.push(SemanticDiagnostic.new("E_GENERIC_AGGREGATE",
-            "generic callback dependency nesting limit exceeded",
+            "generic body dependency nesting limit exceeded",
             resolver.env.file, line, column))
         return
     }
@@ -3100,13 +3112,13 @@ fun localNoteFunctionItemBodyDependency(resolver: LocalTypeResolver,
             resolver.table.constraintSummary.push("B\t" + owner)
         } else {
             resolver.table.diagnostics.push(SemanticDiagnostic.new("E_GENERIC_METHOD_SPECIALIZATION",
-                "this generic callback item requires unsupported method/trait specialization",
+                "this generic body dependency requires unsupported method/trait specialization",
                 env.file, line, column))
         }
     }
     var i = 0
     while i < reference.arguments.length() {
-        localNoteFunctionItemBodyDependency(resolver, reference.arguments[i],
+        localNoteConcreteBodyDependency(resolver, reference.arguments[i],
             line, column, depth + 1)
         i = i + 1
     }
@@ -3189,7 +3201,7 @@ fun localCheckFunctionItem(resolver: LocalTypeResolver, declaration: Int,
     }
     i = 0
     while i < arguments.length() {
-        localNoteFunctionItemBodyDependency(resolver, arguments[i], line, column, 0)
+        localNoteConcreteBodyDependency(resolver, arguments[i], line, column, 0)
         i = i + 1
     }
     if localGenericForeignHandleAbi(registry, declaration) { return }
