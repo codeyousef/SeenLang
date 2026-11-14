@@ -45,6 +45,8 @@ grep -Fxq 'PASS: nullable header ownership metadata preserves payload convention
 source="$ROOT_DIR/tests/fixtures/generic-field-values/main.seen"
 run_compiler check "$source" > "$TMP_DIR/values-check.log" 2>&1
 for profile in fast release undefined address; do
+    compile_case "$profile" prepared-replay "$ROOT_DIR/tests/fixtures/generic-field-values/prepared-replay.seen"
+    grep -Fxq 'PASS: prepared generic validation rematerializes sole class owners for ABI registration' "$TMP_DIR/prepared-replay-$profile.log"
     compile_case "$profile" array-swap "$ROOT_DIR/tests/fixtures/generic-field-values/array-swap.seen"
     compile_case "$profile" owner-cleanup "$ROOT_DIR/tests/fixtures/generic-owner-cleanup/main.seen"
     compile_case "$profile" values "$source"

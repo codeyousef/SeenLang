@@ -1,0 +1,30 @@
+import core.result.{Ok}
+import memory.allocation.{AllocError, memoryStats}
+
+// Element-width dependence forces a concrete body and the prepared graph
+// inference/validation pass before ABI registration consumes its next AST.
+class PreparedReplay<T> {
+    var values: Array<T>
+    fun takeLast() r: T { return this.values.pop() }
+    fun release() r: Void { this.values.free(); this.free() }
+}
+fun main() r: Int {
+    let narrowValues = Array<UInt8>()
+    narrowValues.push(247 as UInt8)
+    let narrow = PreparedReplay<UInt8>{values: narrowValues}
+    if narrow.takeLast() != (247 as UInt8) { abort("prepared narrow class body lost its concrete element layout") }
+    narrow.release()
+    let floatValues = Array<Float32>()
+    floatValues.push(1.25 as Float32)
+    let floating = PreparedReplay<Float32>{values: floatValues}
+    if floating.takeLast() != (1.25 as Float32) { abort("prepared Float32 class body lost its concrete element layout") }
+    floating.release()
+    // This is the allocator acceptance graph's real canonical Result/AllocError
+    // family, whose class AST was already consumed by prepared validation.
+    let status = Ok<Bool, AllocError>(true)
+    if not status.intoOk() { abort("prepared Result class was not replayed") }
+    let stats = memoryStats()
+    if stats.usedBytes < 0 { abort("allocator graph metadata changed during replay") }
+    println("PASS: prepared generic validation rematerializes sole class owners for ABI registration")
+    return 0
+}

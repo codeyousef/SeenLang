@@ -8312,9 +8312,14 @@ fun prepareGenericAggregateClasses(inputFile: String,
     // now exist. Register ABI markers before any enclosing concrete layout.
     var i = 0
     while i < genericAggregateDemandsImpl().length() {
+        // Prepared inference/validation consumed each module's concrete AST.
+        // Reacquire its sole fresh owner before the ABI preregistration pass,
+        // just as declaration scanning and final callback replay do below.
+        let owner = genericAggregateDemandAtImpl(i).owner
+        if not materializeGenericAggregateClassesForModule(owner, language) { return false }
         let concrete = mainCompilerEmptyProgramNode()
         concrete.items.push(takeGenericAggregateItemImpl(i))
-        visitGenericAggregateProgramImpl(concrete, genericAggregateDemandAtImpl(i).owner, false)
+        visitGenericAggregateProgramImpl(concrete, owner, false)
         preRegisterProgramAbiDecoratorsState(concrete)
         restoreGenericAggregateItemImpl(i, concrete.items.pop())
         i = i + 1
