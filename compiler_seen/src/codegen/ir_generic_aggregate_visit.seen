@@ -76,6 +76,21 @@ fun bindGenericAggregateSelfLiteralBlockImpl(block: BlockNode, moduleName: Strin
     }
 }
 
+// True when `callee` (with or without explicit type arguments) names an
+// extern "C" function visible from moduleName.
+fun genericAggregateExternCalleeImpl(callee: String, moduleName: String) r: Bool {
+    var name = callee
+    let angle = callee.indexOf("<", 0)
+    if angle >= 0 { name = callee.substring(0, angle) }
+    if name == "" or name.contains("::") { return false }
+    let registry = genericAggregateRegistryImpl()
+    let index = registry.lookupIndex(moduleName, name)
+    if index < 0 or index >= registry.kinds.length() or
+        registry.kinds[index] != "Function" { return false }
+    let detail = registry.declarationDetails[index]
+    return detail == "#extern" or detail == "#safe_extern"
+}
+
 fun genericAggregateValueCalleeImpl(callee: String) r: Bool {
     var end = callee.length()
     let angle = callee.indexOf("<", 0)
@@ -143,7 +158,10 @@ fun visitGenericAggregateExpressionImpl(expression: ParserExpressionNode,
     // names, operators and lexical variable bindings are never substitutions.
     if expression.kind == "Call" {
         var spelling = expression.callee
-        if genericAggregateValueCalleeImpl(spelling) {
+        if genericAggregateValueCalleeImpl(spelling) or
+            genericAggregateExternCalleeImpl(spelling, moduleName) {
+            // An extern's symbol is always its plain C name: only its type
+            // arguments are specialized, never its declaration identity.
             spelling = visitGenericAggregateValueCalleeImpl(spelling, moduleName,
                 parameters, arguments, discover, substitute)
         } else {
