@@ -1,6 +1,7 @@
 // Automatic drop (FEL-3118, design O7): moving one owned field out of an
-// owner local leaves the other fields behind; they are dropped with the
-// object at its scope exit, and the moved field is not dropped twice.
+// owner local consumes that whole local. Remaining fields are dropped at
+// the transfer; the selected field is transferred and never dropped twice.
+// In-place replace preserves the container by installing a real new owner.
 
 extern "C" fun seen_memory_used_bytes() r: Int64
 
@@ -13,8 +14,10 @@ fun usedBytes() r: Int64 {
     return used
 }
 
+var partDrops: Int = 0
 class Part {
     var value: Int
+    fun drop() r: Void { partDrops = partDrops + 1 }
 }
 
 class Whole {
@@ -68,11 +71,15 @@ fun moveIntoLocal(seed: Int) r: Int {
     return kept.value
 }
 
-// Two fields moved out of one local: only the spares remain to be dropped.
+// Replace transfers the first payload while keeping a valid whole owner.
+// The later projected move consumes the root, including its replacement.
 fun moveTwoFields(seed: Int) r: Int {
     let whole = makeWhole(seed)
-    let first = consume(whole.left)
+    let before = partDrops
+    let first = consume(replace(whole.left, Part{value: -1}))
+    if partDrops != before + 1 { abort("replace destroyed retained siblings") }
     let second = consume(whole.right)
+    if partDrops != before + 4 { abort("projected move did not destroy remaining owners immediately") }
     return first + second
 }
 
@@ -86,10 +93,16 @@ fun round(seed: Int) r: Int {
 
 fun main() r: Int {
     var checksum = round(1)
+    // Five Whole values plus takeRight own eighteen original Parts. The
+    // overwritten local and in-place replacement add one valid Part each.
+    if partDrops != 20 { abort("partial move warmup destructor count") }
     let baseline = usedBytes()
     var iteration = 0
     while iteration < 1000 {
         checksum = checksum + round(iteration)
+        if partDrops != (iteration + 2) * 20 {
+            abort("partial moves did not release each original and replacement once")
+        }
         if usedBytes() != baseline {
             println("FAIL: fields left behind by a partial move were not dropped")
             return 1
