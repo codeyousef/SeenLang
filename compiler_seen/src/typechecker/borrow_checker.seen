@@ -4708,7 +4708,18 @@ fun bcGlobalIsTracked(bc: BorrowCheck, name: String) r: Bool {
 
 fun bcListHas(list: String, item: String) r: Bool {
     if list == "*" { return true }
-    return ("," + list + ",").contains("," + item + ",")
+    // Match the old comma-padded literal pattern without allocating two
+    // complete copies of a growing effect/root list for every lookup.
+    var start = 0
+    while start <= list.length() {
+        let found = list.indexOf(item, start)
+        if found < 0 { return false }
+        let end = found + item.length()
+        if (found == 0 or list.byteAt(found - 1) == 44) and
+            (end == list.length() or list.byteAt(end) == 44) { return true }
+        start = found + 1
+    }
+    return false
 }
 
 fun bcListAdd(list: String, item: String) r: String {

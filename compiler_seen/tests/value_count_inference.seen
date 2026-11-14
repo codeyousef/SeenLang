@@ -1,3 +1,4 @@
+import typechecker.borrow_checker.{bcListHas}
 import parser.real_parser.{ParserExpressionNode}
 import typechecker.ownership_rules.{ownershipCastProducesRawAddress}
 import typechecker.ownership_rules.{conventionResultOnlyReceiver, conventionTableText, conventionTableLoad}
@@ -11,7 +12,49 @@ import typechecker.ownership_rules.{ownershipValueNeedsCount}
 fun requireCountInference(condition: Bool, message: String) r: Void {
     if not condition { abort(message) }
 }
+// Independent oracle preserves the exact previous literal-pattern contract,
+// including empty entries and an item that itself contains commas.
+fun checkFootprintMembership() r: Void {
+    let samples = Array<String>()
+    samples.push("")
+    let alphabet = ["a", ",", "*"]
+    var a = 0
+    while a < alphabet.length() {
+        samples.push(alphabet[a])
+        var b = 0
+        while b < alphabet.length() {
+            let two = alphabet[a] + alphabet[b]
+            samples.push(two)
+            var c = 0
+            while c < alphabet.length() {
+                samples.push(two + alphabet[c])
+                c += 1
+            }
+            b += 1
+        }
+        a += 1
+    }
+    samples.push("é"); samples.push("界"); samples.push("a,é")
+    samples.push("é,界"); samples.push(",a,,b,")
+    samples.push("a,b,c"); samples.push("a,b")
+    samples.push("aa"); samples.push("a,aa"); samples.push("aa,a")
+    var listIndex = 0
+    while listIndex < samples.length() {
+        var itemIndex = 0
+        while itemIndex < samples.length() {
+            let list = samples[listIndex]
+            let item = samples[itemIndex]
+            let expected = list == "*" or
+                ("," + list + ",").contains("," + item + ",")
+            requireCountInference(bcListHas(list, item) == expected,
+                "effect membership changed comma-padded literal pattern semantics")
+            itemIndex += 1
+        }
+        listIndex += 1
+    }
+}
 fun main() r: Int {
+    checkFootprintMembership()
     let addressCast = ParserExpressionNode.new()
     addressCast.kind = "Cast"
     addressCast.literalValue = "*Int"
