@@ -14,7 +14,7 @@ import codegen.ir_type_mapping.{mapTypeImpl, isClassHandleLikeTypeImpl}
 import codegen.ir_struct_field_resolution.{resolveKnownStructFieldImpl}
 import codegen.ir_path_expr.{splitFirstPathDotImpl, splitChainedPathImpl}
 import codegen.type_registry_core.{getFieldInfoReg, isClassTypeReg}
-import codegen.ir_string_collect.{extractStructFieldTypesImpl, getBaseTypeNameImpl}
+import codegen.ir_string_collect.{typeNameListContainsImpl, extractStructFieldTypesImpl, getBaseTypeNameImpl}
 import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl}
 import codegen.ir_codegen_target_state.{foreignScalarAliasImpl}
@@ -228,7 +228,7 @@ fun emitSimpleFieldAccessLoadImpl(output: StringBuilder, regBox: Array<Int>,
     var llvmFieldType = mapTypeImpl(fieldSeenType, structNames,
         typeAliasNames, typeAliasTargets, typeAliasCount, enumTypeNames)
     if fieldSeenType.startsWith("*") { llvmFieldType = "i64" }
-    if reprCClassNames != "" and reprCClassNames.contains(structType + "|") {
+    if reprCClassNames != "" and typeNameListContainsImpl(reprCClassNames, structType) {
         let fieldIdx = getFieldInfoReg(structType, fieldName, structNames,
             structFieldNames)
         if fieldIdx >= 0 {
@@ -266,7 +266,7 @@ fun emitDirectFieldAccessLoadImpl(output: StringBuilder, regBox: Array<Int>,
     unionTypes: String, bitfieldCount: Int, bitfieldKeys: String,
     bitfieldWidths: String, pointerValue: Bool) r: String {
 
-    if reprCClassNames != "" and reprCClassNames.contains(structType + "|") {
+    if reprCClassNames != "" and typeNameListContainsImpl(reprCClassNames, structType) {
         let fieldIdx = getFieldInfoReg(structType, fieldName, structNames,
             structFieldNames)
         if fieldIdx >= 0 {
@@ -299,7 +299,7 @@ fun emitSimpleFieldAccessPtrImpl(output: StringBuilder, regBox: Array<Int>,
     if unionTypes != "" and unionTypes.contains(structType + "|") {
         return ptrReg
     }
-    if reprCClassNames != "" and reprCClassNames.contains(structType + "|") {
+    if reprCClassNames != "" and typeNameListContainsImpl(reprCClassNames, structType) {
         let tempPtrReg = getNextRegFn(regBox)
         output.append("  " + tempPtrReg + " = alloca %" + structType + "\n")
         output.append("  store %" + structType + " " + ptrReg + ", ptr " +
@@ -457,7 +457,7 @@ fun generateFieldAccessImpl(output: StringBuilder, regBox: Array<Int>,
     var actualType = structType
     let baseType = getBaseTypeNameImpl(structType)
     if not structType.endsWith("?") and not structType.startsWith("*") and
-        reprCClassNames != "" and reprCClassNames.contains(baseType + "|") {
+        reprCClassNames != "" and typeNameListContainsImpl(reprCClassNames, baseType) {
         actualType = baseType
     }
     let chainedResult = tryEmitChainedFieldAccessImpl(output, regBox, ptrReg,
@@ -474,7 +474,7 @@ fun generateFieldAccessImpl(output: StringBuilder, regBox: Array<Int>,
     // Typed *T addresses have an i64 expression ABI, but extractvalue must use
     // their pointer storage before conversion. Opaque Ptr and Array/List
     // expressions instead retain the native-pointer ABI selected below.
-    if reprCClassNames != "" and reprCClassNames.contains(actualType + "|") {
+    if reprCClassNames != "" and typeNameListContainsImpl(reprCClassNames, actualType) {
         if declaredFieldType.startsWith("*") { actualFieldType = "ptr" }
     }
     let loaded = emitDirectFieldAccessLoadImpl(output, regBox, ptrReg, actualType,
@@ -521,7 +521,7 @@ fun resolveMemberAccessFieldReceiverPtrImpl(output: StringBuilder,
     let fieldBaseType = getBaseTypeNameImpl(fieldType)
     var fieldIsReprCValue = false
     if reprCClassNames != "" and
-        reprCClassNames.contains(fieldBaseType + "|") {
+        typeNameListContainsImpl(reprCClassNames, fieldBaseType) {
 
         fieldIsReprCValue = true
     }

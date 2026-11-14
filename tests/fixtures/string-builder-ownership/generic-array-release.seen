@@ -1,5 +1,8 @@
 import core.result.{Result}
 extern "C" fun seen_memory_used_bytes() r: Int64
+// A nonempty physical aggregate registry must not make an erased element
+// look like an empty-named Data type during Result's descriptor-only release.
+data struct ReleaseMarker(value: Int)
 
 // These bodies deliberately retain an open element type. Descriptor release
 // has a known ABI even when element-layout-sensitive operations need closure.
@@ -14,6 +17,8 @@ class GenericArrayOwner<T> {
     }
 }
 fun releaseArrayRound() r: Void {
+    let marker = ReleaseMarker{value: 19}
+    if marker.value != 19 { abort("release marker lost its physical layout") }
     let values = Array<Int>()
     values.push(7)
     if values[0] != 7 { abort("generic Array storage changed its element") }

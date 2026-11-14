@@ -1,3 +1,8 @@
+import codegen.ir_class_type_layout.{resolveClassTypeFieldLlvmTypeImpl}
+import codegen.ir_class_type_special.{mapSpecialClassTypeFieldImpl}
+import codegen.ir_constructor_call_plan.{isReprCConstructorTypeImpl}
+import codegen.ir_codegen_feature_state.{preRegisterClassAbiDecoratorsWithFeatureStateImpl}
+import codegen.ir_codegen_type_state.{isReprCDataTypeState, isDataTypeState, mapTypeState}
 import bootstrap.frontend.{run_frontend_declarations}
 import codegen.ir_codegen_bootstrap_state.{initBootstrapFragileGlobalArrays}
 import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalStructLayoutsImpl, getGlobalStructFieldNamesImpl, getGlobalStructSizesImpl}
@@ -95,7 +100,39 @@ fun refreshedDeclarationIdentity() r: Void {
     requireLayoutIdentity(field.contains("%SeenString") and field.endsWith("|1"))
 }
 
+fun reprCPhysicalNameMembership() r: Void {
+    initBootstrapFragileGlobalArrays()
+    resetModuleFunctionIdentitiesImpl()
+    resetGenericAggregateSpecializationImpl()
+    let parsed = run_frontend_declarations("data struct LongReleaseRecord(value: Int)",
+        "graph/release-record.seen", "en")
+    requireLayoutIdentity(parsed.success and parsed.program.items.length() == 1)
+    preRegisterClassAbiDecoratorsWithFeatureStateImpl(parsed.program.items[0].classNode)
+    requireLayoutIdentity(isReprCDataTypeState("LongReleaseRecord"))
+    requireLayoutIdentity(mapTypeState("LongReleaseRecord") == "%LongReleaseRecord")
+    // Empty and suffix names are not declarations just because their spelling
+    // matches the delimiter or tail of a registered physical aggregate.
+    requireLayoutIdentity(not isReprCDataTypeState(""))
+    requireLayoutIdentity(not isDataTypeState(""))
+    requireLayoutIdentity(mapTypeState("") != "%")
+    requireLayoutIdentity(not isReprCDataTypeState("ReleaseRecord"))
+    requireLayoutIdentity(mapTypeState("ReleaseRecord") != "%ReleaseRecord")
+    let holder = run_frontend_declarations("class SuffixHolder { var payload: ReleaseRecord }",
+        "graph/suffix-holder.seen", "en")
+    requireLayoutIdentity(holder.success and holder.program.items.length() == 1)
+    let names = Array<String>()
+    names.push("ReleaseRecord")
+    requireLayoutIdentity(resolveClassTypeFieldLlvmTypeImpl(
+        holder.program.items[0].classNode.fields[0], false,
+        "LongReleaseRecord|", names, "", "", 0, "") == "i64")
+    requireLayoutIdentity(mapSpecialClassTypeFieldImpl("ReleaseRecord",
+        "LongReleaseRecord|", names, "", "", 0, "") == "i64")
+    requireLayoutIdentity(not isReprCConstructorTypeImpl("ReleaseRecord", "LongReleaseRecord|"))
+    requireLayoutIdentity(isReprCConstructorTypeImpl("LongReleaseRecord", "LongReleaseRecord|"))
+}
+
 fun main() r: Int {
+    reprCPhysicalNameMembership()
     refreshedDeclarationIdentity()
     importedParentLayoutOrder()
     println("PASS: graph layout refresh preserves exact declaration owner")
