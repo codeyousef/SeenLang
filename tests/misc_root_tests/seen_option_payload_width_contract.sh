@@ -63,6 +63,10 @@ for profile in fast release; do
         echo "FAIL: $profile omitted unsigned Option payload widening" >&2
         exit 1
     }
+    rg --no-ignore -q 'bitcast float .* to i32' "$ir_dir" || {
+        echo "FAIL: $profile omitted Float32 Option representation conversion" >&2
+        exit 1
+    }
 done
 
 vulkan_ir="$WORK_DIR/vulkan-ir"

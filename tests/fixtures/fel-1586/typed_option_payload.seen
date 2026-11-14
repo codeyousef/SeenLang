@@ -11,7 +11,57 @@ fun nativeFailureCode(result: Int32) r: Result<Int, SeenError> {
     return Ok(0)
 }
 
+extern "C" fun seen_memory_used_bytes() r: Int64
+fun payloadBytes() r: Int64 { unsafe { return seen_memory_used_bytes() } }
+
+// Read the representation through independently typed contiguous storage.
+// This distinguishes bit preservation from a numeric float-to-integer cast.
+fun payloadFloat32Bits(value: Float32) r: UInt32 {
+    let storage = Array<Float32>()
+    storage.push(value)
+    var bits: UInt32 = 0 as UInt32
+    unsafe {
+        let address = storage.data() as *UInt32
+        bits = address[0]
+    }
+    storage.free()
+    return bits
+}
+fun float32OptionRound(value: Float32, expected: UInt32) r: Void {
+    let boxed = Some<Float32>(value)
+    let observed = boxed.unwrap()
+    if observed != value or payloadFloat32Bits(observed) != expected {
+        abort("Some<Float32>.unwrap changed representation bits")
+    }
+    let consumed = boxed.intoSome()
+    if consumed != value or payloadFloat32Bits(consumed) != expected {
+        abort("Some<Float32>.intoSome changed representation bits")
+    }
+    let raw: Float32? = value
+    let rawObserved = raw.unwrap()
+    if rawObserved != value or payloadFloat32Bits(rawObserved) != expected {
+        abort("raw Float32? unwrap changed representation bits")
+    }
+    let rawConsumed = raw.intoSome()
+    if rawConsumed != value or payloadFloat32Bits(rawConsumed) != expected {
+        abort("raw Float32? intoSome changed representation bits")
+    }
+}
+fun float32OptionWidths() r: Void {
+    float32OptionRound(1.25 as Float32, 0x3FA00000 as UInt32)
+    float32OptionRound(-9.5 as Float32, 0xC1180000 as UInt32)
+    let baseline = payloadBytes()
+    var round = 0
+    while round < 50 {
+        float32OptionRound(1.25 as Float32, 0x3FA00000 as UInt32)
+        float32OptionRound(-9.5 as Float32, 0xC1180000 as UInt32)
+        if payloadBytes() != baseline { abort("Float32 Option header or payload storage leaked") }
+        round += 1
+    }
+}
+
 fun main() r: Int {
+    float32OptionWidths()
     let outcome = nativeFailureCode(-7 as Int32)
     if outcome.isErr() { return 2 }
     let code = outcome.unwrap()
