@@ -1,3 +1,5 @@
+import typechecker.ownership_rules.{conventionForParameter, conventionForResult}
+import typechecker.semantic_registry.{semanticResolveClosedTypeArgument, semanticFutureType}
 import typechecker.ownership_rules.{ownershipTypeIsCopy}
 // Consumes the complete mutable builder through the native class-handle ABI.
 extern "C" fun seen_sb_free_owned(own builder: StringBuilder) r: Void
@@ -807,13 +809,89 @@ fun moduleNativeStringBuilderFieldTypeImpl(spelling: String,
     return ""
 }
 
+// A function item has one declaration even when its emitted symbol is hosted
+// or concretely specialized. Keep this metadata query independent of lowering.
+fun moduleFunctionValueDeclarationImpl(name: String) r: Int {
+    let visible = g_moduleFunctionBindingRegistry.lookupIndex(g_moduleFunctionOwner, name)
+    if visible >= 0 {
+        if g_moduleFunctionBindingRegistry.kinds[visible] == "Function" { return visible }
+        return -1
+    }
+    if visible == -2 { return -1 }
+    var found = -1
+    var index = 0
+    while index < g_moduleFunctionNativeNames.length() {
+        if g_moduleFunctionNativeNames[index] == name {
+            let declaration = g_moduleFunctionBindingRegistry.findCanonical(
+                g_moduleFunctionCanonicalNames[index])
+            if declaration >= 0 and g_moduleFunctionBindingRegistry.kinds[declaration] == "Function" {
+                if found >= 0 and found != declaration { return -1 }
+                found = declaration
+            }
+        }
+        index = index + 1
+    }
+    return found
+}
+
+fun moduleFunctionValueSignatureImpl(name: String) r: String {
+    let declaration = moduleFunctionValueDeclarationImpl(name)
+    if declaration < 0 { return "" }
+    let registry = g_moduleFunctionBindingRegistry
+    let canonical = registry.canonicalNames[declaration]
+    let owner = registry.modules[declaration]
+    let parameters = registry.callableParameterTypeList(declaration)
+    let resultSpelling = registry.callableReturnTypeName(declaration)
+    if parameters.length() > 4096 or resultSpelling.length() > 4096 { return "" }
+    let entries = parameters.split(";")
+    if entries.length() > 64 { entries.free(); return "" }
+    var signature = "("
+    var index = 0
+    while index < entries.length() and parameters != "" {
+        let parameter = parseTypeRef(entries[index], 0, 0, "")
+        if not semanticResolveClosedTypeArgument(registry, owner, parameter, 0) {
+            parameter.free(); entries.free(); return ""
+        }
+        var written = parameter.ownership
+        var wordIndex = 0
+        while wordIndex < registry.parameterOwners.length() {
+            if registry.parameterOwners[wordIndex] == canonical and
+                registry.parameterIndices[wordIndex] == index {
+                written = registry.parameterOwnerships[wordIndex]
+            }
+            wordIndex = wordIndex + 1
+        }
+        parameter.ownership = conventionForParameter(canonical, index, written)
+        if index > 0 { signature = signature + "," }
+        signature = signature + parameter.canonicalIdentity()
+        parameter.free()
+        index = index + 1
+    }
+    entries.free()
+    var actualResult = resultSpelling
+    if actualResult == "" { actualResult = "Void" }
+    if registry.hasDecorator(canonical, "async") {
+        actualResult = semanticFutureType(actualResult)
+    }
+    let result = parseTypeRef(actualResult, 0, 0, "")
+    if not semanticResolveClosedTypeArgument(registry, owner, result, 0) {
+        result.free(); return ""
+    }
+    if not registry.hasDecorator(canonical, "async") {
+        result.ownership = conventionForResult(canonical, result.ownership)
+    }
+    let complete = signature + ") -> " + result.canonicalIdentity()
+    result.free()
+    return complete
+}
+
 // Expected function types are scalar context on the final lowering AST.
 // Semantic passes may have run in a different process/on a different parse.
 // Only result-producing branches inherit this context, never their guards.
 fun prepareModuleFunctionValueExpressionAtImpl(expression: ParserExpressionNode,
     signature: String, depth: Int) r: Void {
     if depth > 256 { abort("error[E_FUNCTION_VALUE_ABI]: function expression nesting limit") }
-    if expression.kind == "Closure" {
+    if expression.kind == "Closure" or expression.kind == "VarExpr" or expression.kind == "Variable" {
         expression.literalType = signature
         return
     }
@@ -834,13 +912,17 @@ fun prepareModuleFunctionValueExpressionAtImpl(expression: ParserExpressionNode,
 }
 fun prepareModuleFunctionValueExpressionImpl(expression: ParserExpressionNode,
     expected: String) r: Void {
-    if expression.kind != "Closure" and expression.kind != "IfExpression" and
+    if expression.kind != "Closure" and expression.kind != "VarExpr" and
+        expression.kind != "Variable" and expression.kind != "IfExpression" and
         expression.kind != "WhenExpression" { return }
     let resolved = moduleMethodReceiverAliasImpl(expected)
     let signature = parseTypeRef(resolved, 0, 0, "")
     defer { signature.free() }
     if not signature.valid or signature.kind != "function" or
-        signature.nullable or signature.arguments.length() == 0 { return }
+        signature.arguments.length() == 0 { return }
+    // A nullable function target boxes the nonnullable produced function;
+    // its callback return/pointer child flags remain part of the signature.
+    signature.nullable = false
     prepareModuleFunctionValueExpressionAtImpl(expression, signature.canonicalIdentity(), 0)
 }
 

@@ -1,3 +1,5 @@
+import typechecker.ownership_rules.{conventionTableSet, conventionTableClear}
+import codegen.ir_module_function_identity.{moduleFunctionValueSignatureImpl, moduleFunctionValueDeclarationImpl, prepareModuleFunctionValueExpressionImpl}
 import typechecker.ownership_rules.{ownershipSourceNullableHeaderTypeFor}
 import codegen.ir_link_gen.{registerLinkableClass}
 import typechecker.safety_mode.{setDropModeEnabled}
@@ -9,7 +11,7 @@ import codegen.type_registry_core.{findStructReg}
 import codegen.ir_seen_field_type_lookup.{getSeenFieldTypeImpl}
 import codegen.ir_field_layout.{resolveFieldAccessLayoutImpl}
 import lexer.lexer.{newSeenLexerCompat}
-import parser.real_parser.{newRealParserCompat, ProgramNode}
+import parser.real_parser.{newRealParserCompat, ProgramNode, ParserExpressionNode}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticNormalizeModuleIdentity}
 import codegen.ir_module_function_identity.{resetModuleFunctionIdentitiesImpl,
     prepareModuleFunctionIdentityImpl, registerModuleFreeFunctionDeclarationImpl,
@@ -380,7 +382,36 @@ fun canonicalPhysicalClassRows() r: Void {
         not linkCleanup.contains("call void @seen_inline_storage_free(ptr %p"))
 }
 
+fun checkedFunctionValueSignatures() r: Void {
+    let parsed = run_frontend_declarations("class Payload {} fun item(text: String, callback: (Int, String) -> Payload?) r: String { return text } fun explicit(ref text: String) r: Int { return 1 }", "function-value-signatures.seen", "en")
+    requireModuleIdentity(parsed.success)
+    let registry = SemanticDeclarationRegistry.new()
+    let declarations = collectLexicalSemanticModule(parsed.program,
+        "signatures", "function-value-signatures.seen", registry)
+    requireModuleIdentity(declarations.diagnostics.length() == 0)
+    prepareModuleFunctionIdentityImpl("signatures", "function-value-signatures.seen")
+    installModuleFreeFunctionBindingsImpl(registry)
+    conventionTableClear()
+    conventionTableSet("signatures::item", 0, "own", "actual inferred count consumer")
+    conventionTableSet("signatures::item", -2, "borrow", "actual returned parameter")
+    requireModuleIdentity(moduleFunctionValueSignatureImpl("item") ==
+        "(own:String,(Int,String) -> signatures::Payload?) -> borrow:String" and
+        moduleFunctionValueSignatureImpl("explicit") == "(ref:String) -> Int" and
+        moduleFunctionValueSignatureImpl("missing") == "" and
+        moduleFunctionValueDeclarationImpl("Payload") < 0)
+    // Declaration-only collection deliberately has no body AST. A fresh
+    // expression proves context transport independently of semantic caches.
+    let producer = ParserExpressionNode.new()
+    producer.kind = "VarExpr"
+    producer.variableName = "item"
+    prepareModuleFunctionValueExpressionImpl(producer, "((String) -> String?)?")
+    requireModuleIdentity(producer.literalType == "(String) -> String?")
+    producer.free()
+    conventionTableClear()
+}
+
 fun main() r: Int {
+    checkedFunctionValueSignatures()
     let source = "fun answer() r: Int { return hidden() } " +
         "fun hidden() r: Int { return 42 } " +
         "@export fun exported() r: Int { return 7 } " +
