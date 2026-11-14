@@ -326,9 +326,19 @@ fun main() r: Int {
     expectValueFields(computeStructFieldOffsetFromLayoutImpl(
         "{ <64 x i1>, %SeenString }", 1, names, layouts, sizes) == 8,
         "owned fields following packed masks must retain their actual LLVM address")
+    names.push("Result")
+    layouts.push("{ i1, ptr, ptr }")
+    fieldTypes.push("Bool|Array<T>|Array<E>")
+    sizes.push(24)
+    names.push("RegionChain")
+    layouts.push("{ i64 }")
+    fieldTypes.push("Option<RegionChain>")
+    sizes.push(8)
+    // Build all metadata before transferring its ownership to the registry.
     let noMethods = Array<String>()
+    let noMethodReturns = Array<String>()
     dropBindRegistry(names, layouts, fieldTypes, sizes, noMethods,
-        noMethods, "Leaf|Nested")
+        noMethodReturns, "Leaf|Nested")
     dropBindValueLayouts("Leaf|Nested", "Child|Envelope")
     let constructorCleanup = dropConstructionCleanupDefinitionsFor("Child")
     expectValueFields(constructorCleanup.contains("Child.__construction.__region_drop") and
@@ -579,10 +589,6 @@ fun main() r: Int {
         "module reset must clear active and prepared names before rebinding")
     // A concretely specialized Result is a normal owning generic class:
     // both payload storage fields retain their actual Array<T> descriptors.
-    names.push("Result")
-    layouts.push("{ i1, ptr, ptr }")
-    fieldTypes.push("Bool|Array<T>|Array<E>")
-    sizes.push(24)
     let genericNames = Array<String>()
     let genericParams = Array<String>()
     genericNames.push("Result")
@@ -609,10 +615,6 @@ fun main() r: Int {
         "typed Result class storage must use its real registered 24-byte layout")
     expectValueFields(not typedResultGlue.contains("@seen_result_drop_erased"),
         "typed Result ownership must never enter the obsolete boxed payload ABI")
-    names.push("RegionChain")
-    layouts.push("{ i64 }")
-    fieldTypes.push("Option<RegionChain>")
-    sizes.push(8)
     let chainOutput = StringBuilder.new()
     emitDropGlueDefinition(chainOutput, "RegionChain")
     let chainGlue = chainOutput.toString()

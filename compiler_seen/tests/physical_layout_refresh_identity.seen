@@ -11,6 +11,18 @@ fun requireLayoutIdentity(ok: Bool) r: Void {
     if not ok { abort("graph layout refresh changed declaration identity") }
 }
 
+// Snapshot Copy strings so layout lookups do not hold a view of mutable
+// codegen globals across calls that may refresh those same tables.
+fun copyLayoutIdentityStrings(values: Array<String>) r: Array<String> {
+    let result = Array<String>()
+    var i = 0
+    while i < values.length() {
+        result.push(values[i])
+        i += 1
+    }
+    return result
+}
+
 fun importedParentLayoutOrder() r: Void {
     initBootstrapFragileGlobalArrays()
     resetModuleFunctionIdentitiesImpl()
@@ -37,7 +49,7 @@ fun importedParentLayoutOrder() r: Void {
     prepareModuleFunctionIdentityImpl("graph.tail", "graph/tail.seen")
     installModuleFreeFunctionBindingsImpl(registry)
     registerGenericAggregateLayoutsImpl(layouts)
-    let names = getGlobalStructNamesImpl()
+    let names = copyLayoutIdentityStrings(getGlobalStructNamesImpl())
     let parentRow = modulePhysicalClassRowImpl("graph.base::Parent", names)
     let childRow = modulePhysicalClassRowImpl("graph.child::Child", names)
     requireLayoutIdentity(parentRow >= 0 and childRow >= 0)
@@ -71,13 +83,15 @@ fun refreshedDeclarationIdentity() r: Void {
     prepareModuleFunctionIdentityImpl("graph.tail", "graph/tail.seen")
     installModuleFreeFunctionBindingsImpl(genericAggregateRegistryImpl())
     registerGenericAggregateLayoutsImpl(layouts)
-    let names = getGlobalStructNamesImpl()
+    let names = copyLayoutIdentityStrings(getGlobalStructNamesImpl())
     requireLayoutIdentity(modulePhysicalClassRowImpl(
         "graph.allocation::BudgetError", names) >= 0)
     requireLayoutIdentity(modulePhysicalClassRowImpl(
         "graph.tail::BudgetError", names) < 0)
+    let physicalLayouts = copyLayoutIdentityStrings(getGlobalStructLayoutsImpl())
+    let physicalFields = copyLayoutIdentityStrings(getGlobalStructFieldNamesImpl())
     let field = resolveFieldAccessLayoutImpl("graph.allocation::BudgetError",
-        "message", names, getGlobalStructLayoutsImpl(), getGlobalStructFieldNamesImpl())
+        "message", names, physicalLayouts, physicalFields)
     requireLayoutIdentity(field.contains("%SeenString") and field.endsWith("|1"))
 }
 
