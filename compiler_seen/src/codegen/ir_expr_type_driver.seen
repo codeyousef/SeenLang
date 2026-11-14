@@ -25,7 +25,7 @@ import codegen.ir_path_expr.{buildChainedPathExprImpl, splitFirstPathDotImpl, re
 import codegen.ir_simd_type_helpers.{isSimdVectorTypeImpl}
 import codegen.ir_special_expr_infer.{inferIndexAccessExprTypeImpl, inferKnownArrayLiteralTypeImpl, inferArrayLiteralExprTypeImpl, inferUnaryExprTypeImpl, inferAwaitExprTypeImpl, inferTryPropagateExprTypeImpl, inferNullishSpecialExprTypeImpl, inferBranchingSpecialExprTypeImpl, inferFixedSpecialExprTypeImpl, inferSpecialExprTypeImpl}
 import codegen.ir_type_tables.{inferFieldTypeFallback, inferIndexElementType, resolveTryPropagateTypeImpl}
-import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl}
+import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl, moduleSourceNameVisibleImpl, g_moduleFunctionBindingsActive}
 import codegen.ir_field_lookup_state.{getMethodReturnTypeState}
 import typechecker.ownership_rules.{ownershipOperationCallKind}
 import codegen.ir_decl_registry.{ownershipOperationOfSymbolImpl}
@@ -641,12 +641,19 @@ fun codegenOwnershipIntrinsicKind(expr: ParserExpressionNode,
         return ownershipOperationCallKind(expr, declaredOperation, false)
     }
     var visible = false
-    if getFunctionReturnTypeWithGlobalStateImpl(symbol) != "" or
-        getFunctionReturnTypeWithGlobalStateImpl(expr.callee) != "" {
-        visible = true
+    if g_moduleFunctionBindingsActive != 0 {
+        // The flat ABI table also contains unimported functions, such as
+        // str.string.replace. Only actual lexical visibility shadows an
+        // ownership operation in a source module.
+        visible = moduleSourceNameVisibleImpl(expr.callee)
+    } else {
+        if getFunctionReturnTypeWithGlobalStateImpl(symbol) != "" or
+            getFunctionReturnTypeWithGlobalStateImpl(expr.callee) != "" {
+            visible = true
+        }
+        if findGenericCallTypeImpl(symbol) >= 0 or
+            findGenericCallTypeImpl(expr.callee) >= 0 { visible = true }
     }
-    if findGenericCallTypeImpl(symbol) >= 0 or
-        findGenericCallTypeImpl(expr.callee) >= 0 { visible = true }
     let currentClass = getGlobalCurrentClassNameImpl()
     if currentClass != "" and
         getMethodReturnTypeState(currentClass, expr.callee) != "" {

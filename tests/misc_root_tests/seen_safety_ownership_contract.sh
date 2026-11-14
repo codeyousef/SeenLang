@@ -265,6 +265,17 @@ done
 # take/replace/swap declared in core.option (@ownership_operation) need
 # the standard library, so they are checked end to end only.
 STDLIB_OPS="$ROOT_DIR/tests/fixtures/safety-own/stdlib"
+run_strict compile "$STDLIB_OPS/unimported_replace.seen" \
+    "$WORK_DIR/unimported-replace" --fast --no-cache --jobs 1 --opt-jobs 1 \
+    >"$WORK_DIR/unimported-replace.compile.log" 2>&1 ||
+    { show "$WORK_DIR/unimported-replace.compile.log";
+        fail "an unimported replace shadowed the ownership intrinsic"; }
+timeout --foreground --kill-after=5s 60s "$WORK_DIR/unimported-replace" \
+    >"$WORK_DIR/unimported-replace.out" 2>&1 ||
+    { show "$WORK_DIR/unimported-replace.out"; fail "ownership replace did not execute"; }
+grep -Fxq 'PASS: unimported replace leaves ownership intrinsic visible' \
+    "$WORK_DIR/unimported-replace.out" ||
+    { show "$WORK_DIR/unimported-replace.out"; fail "ownership replace output"; }
 log="$WORK_DIR/stdlib-declared-invalid.log"
 if run_strict check "$STDLIB_OPS/declared_take_not_nullable.seen" >"$log" 2>&1
 then
