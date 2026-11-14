@@ -27,7 +27,7 @@ import typechecker.ownership_rules.{ownershipConsumingNullablePayload}
 
 import parser.real_parser.{ProgramNode, FunctionNode, ClassNode, BlockNode,
     StatementNode, genericParameterCount, genericParameterNameAt, getUiSlotCount, getUiSlotBlock}
-import parser.real_parser.{ParserExpressionNode, TypeNode, ParamNode}
+import parser.real_parser.{ParserExpressionNode, TypeNode, ParamNode, closureHasBlock, getClosureBlock}
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute}
 import typechecker.semantic_registry.{SemanticDiagnostic}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
@@ -2619,13 +2619,37 @@ fun localWalkClosure(resolver: LocalTypeResolver,
     argumentIndex: Int, line: Int, column: Int) r: Void {
 
     let env = resolver.env
+    var expected = resolver.expectedType
+    if call.kind == "Call" or call.kind == "MethodCall" {
+        expected = localExpectedArgumentType(env, call, argumentIndex)
+    }
+    let signature = parseTypeRef(expected, 0, 0, "")
+    var returnType = "Unknown"
+    if signature.valid and signature.kind == "function" and signature.arguments.length() > 0 {
+        returnType = signature.arguments[signature.arguments.length() - 1].canonicalIdentity()
+        if returnType.contains("generic:") and
+            not returnType.contains("generic:" + env.functionOwner + "::") and
+            (env.classOwner == "" or not returnType.contains("generic:" + env.classOwner + "::")) {
+            returnType = "Unknown"
+        }
+    }
     let parameterTypes = Array<String>()
     var parameterIndex = 0
     while parameterIndex < closure.arguments.length() {
         var parameterType = ""
         if not resolver.replaying {
-            parameterType = localClosureParameterType(env, call,
-                argumentIndex, parameterIndex)
+            if signature.valid and signature.kind == "function" and
+                parameterIndex + 1 < signature.arguments.length() {
+                parameterType = signature.arguments[parameterIndex].canonicalIdentity()
+                if parameterType.contains("generic:") and
+                    not parameterType.contains("generic:" + env.functionOwner + "::") and
+                    (env.classOwner == "" or not parameterType.contains("generic:" + env.classOwner + "::")) {
+                    parameterType = ""
+                }
+            } else {
+                parameterType = localClosureParameterType(env, call,
+                    argumentIndex, parameterIndex)
+            }
         }
         parameterTypes.push(parameterType)
         parameterIndex = parameterIndex + 1
@@ -2639,12 +2663,16 @@ fun localWalkClosure(resolver: LocalTypeResolver,
             line, column)
         parameterIndex = parameterIndex + 1
     }
-    var bodyIndex = 0
-    while bodyIndex < closure.operands.length() {
-        localWalkExpression(resolver, closure.operands[bodyIndex], line,
-            column)
-        bodyIndex = bodyIndex + 1
+    env.beginScope()
+    if closureHasBlock(closure) {
+        localWalkBlockStatements(resolver, getClosureBlock(closure), returnType)
     }
+    if closure.operands.length() > 0 {
+        var expectedReturn = returnType
+        if expectedReturn == "Unknown" { expectedReturn = "" }
+        localWalkExpected(resolver, closure.operands[0], expectedReturn, line, column)
+    }
+    env.endScope()
     env.endScope()
 }
 
@@ -3296,8 +3324,22 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver,
 }
 
 fun localWalkBlock(resolver: LocalTypeResolver, block: BlockNode) r: Void {
+    localWalkBlockResult(resolver, block, "")
+}
+
+fun localWalkBlockResult(resolver: LocalTypeResolver, block: BlockNode,
+    returnType: String) r: Void {
+    resolver.env.beginScope()
+    localWalkBlockStatements(resolver, block, returnType)
+    resolver.env.endScope()
+}
+
+// The caller owns the lexical scope, so a closure can check its tail value
+// before its block locals disappear. A nonempty returnType belongs to that
+// closure, never to the enclosing named function.
+fun localWalkBlockStatements(resolver: LocalTypeResolver, block: BlockNode,
+    returnType: String) r: Void {
     let env = resolver.env
-    env.beginScope()
     var i = 0
     while i < block.statements.length() {
         let statement = block.statements[i]
@@ -3324,20 +3366,21 @@ fun localWalkBlock(resolver: LocalTypeResolver, block: BlockNode) r: Void {
                 "add a type annotation", line, column)
         } else if kind == "Return" {
             let declaration = env.registry.findCanonical(env.functionOwner)
-            var expected = ""
-            if declaration >= 0 {
+            var expected = returnType
+            if expected == "Unknown" { expected = "" }
+            if returnType == "" and declaration >= 0 {
                 expected = localResolveLocalSpelling(env,
                     env.registry.callableReturnTypeName(declaration), false)
             }
             localWalkExpected(resolver, statement.returnValue, expected, line, column)
         } else if kind == "If" {
             localWalkExpression(resolver, statement.condition, line, column)
-            localWalkBlock(resolver, statement.thenBranch)
-            localWalkBlock(resolver, statement.elseBranch)
+            localWalkBlockResult(resolver, statement.thenBranch, returnType)
+            localWalkBlockResult(resolver, statement.elseBranch, returnType)
         } else if kind == "While" {
             localWalkExpression(resolver, statement.loopCondition, line,
                 column)
-            localWalkBlock(resolver, statement.loopBody)
+            localWalkBlockResult(resolver, statement.loopBody, returnType)
         } else if kind == "ForIn" or kind == "ParallelFor" {
             localWalkExpression(resolver, statement.expression, line, column)
             var elementIdentity = ""
@@ -3349,7 +3392,7 @@ fun localWalkBlock(resolver: LocalTypeResolver, block: BlockNode) r: Void {
             localBind(resolver, statement.variableName, elementIdentity,
                 false, "bind the collection to an annotated local first",
                 line, column)
-            localWalkBlock(resolver, statement.loopBody)
+            localWalkBlockResult(resolver, statement.loopBody, returnType)
             env.endScope()
         } else if kind == "IfLet" {
             localWalkExpression(resolver, statement.condition, line, column)
@@ -3366,11 +3409,11 @@ fun localWalkBlock(resolver: LocalTypeResolver, block: BlockNode) r: Void {
             localBind(resolver, statement.variableName, boundIdentity, false,
                 "bind the tested value to an annotated local first", line,
                 column)
-            localWalkBlock(resolver, statement.thenBranch)
+            localWalkBlockResult(resolver, statement.thenBranch, returnType)
             env.endScope()
-            localWalkBlock(resolver, statement.elseBranch)
+            localWalkBlockResult(resolver, statement.elseBranch, returnType)
         } else if kind == "TryCatch" {
-            localWalkBlock(resolver, statement.thenBranch)
+            localWalkBlockResult(resolver, statement.thenBranch, returnType)
             env.beginScope()
             if statement.variableName != "" {
                 // A caught error has no static type; it is the dynamic top
@@ -3378,18 +3421,17 @@ fun localWalkBlock(resolver: LocalTypeResolver, block: BlockNode) r: Void {
                 localBind(resolver, statement.variableName, "Any", true, "",
                     line, column)
             }
-            localWalkBlock(resolver, statement.elseBranch)
+            localWalkBlockResult(resolver, statement.elseBranch, returnType)
             env.endScope()
         } else {
             localWalkExpression(resolver, statement.expression, line, column)
             localWalkExpression(resolver, statement.condition, line, column)
-            localWalkBlock(resolver, statement.thenBranch)
-            localWalkBlock(resolver, statement.elseBranch)
-            localWalkBlock(resolver, statement.loopBody)
+            localWalkBlockResult(resolver, statement.thenBranch, returnType)
+            localWalkBlockResult(resolver, statement.elseBranch, returnType)
+            localWalkBlockResult(resolver, statement.loopBody, returnType)
         }
         i = i + 1
     }
-    env.endScope()
 }
 
 // Identity of `this` inside a class: the class applied to its own generic

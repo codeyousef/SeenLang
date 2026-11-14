@@ -1,3 +1,5 @@
+import typechecker.local_types.{resolveLocalTypes}
+import typechecker.lexical_semantic.{collectLexicalSemanticModule}
 import typechecker.lexical_semantic.{runLexicalSemanticPass}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 import bootstrap.frontend.{run_frontend, run_frontend_declarations}
@@ -137,6 +139,19 @@ fun closureCaptureScopes() r: Bool {
         captureCount(names, "parameter") == 0 and captureCount(names, "nested") == 0 and
         assigned.length() == 1 and assigned[0] == "outer"
 }
+fun closureLocalTypes() r: Bool {
+    let parsed = run_frontend("fun execute(action: (Int) -> Int, input: Int) r: Int { return action(input) }\nfun main() r: Int {\nreturn execute(|value| {\nlet doubled = value * 2\ndoubled + 1\n}, 20)\n}\n", "closure-local-types.seen", "en")
+    if not parsed.success { return false }
+    let registry = SemanticDeclarationRegistry.new()
+    let collected = collectLexicalSemanticModule(parsed.program,
+        "closure_types", "closure-local-types.seen", registry)
+    if not collected.success { return false }
+    let types = resolveLocalTypes(parsed.program, "closure_types",
+        "closure-local-types.seen", registry)
+    return types.diagnostics.length() == 0 and
+        types.lookup("closure_types::main", "value", 3, 1) == "Int" and
+        types.lookup("closure_types::main", "doubled", 4, 1) == "Int"
+}
 fun main() r: Int {
     let source = "class Box<T> {\nfun read() r: T where T: Copy { return this.item }\nstatic fun identity(value: T) r: T where T: Copy { return value }\nfun count() r: Int { return 1 }\n}\nfun copied<T>(value: T) r: T where T: Copy = value\n"
     let full = run_frontend(source, "where-full.seen", "en")
@@ -154,6 +169,7 @@ fun main() r: Int {
     if not closure.success or not closureOwnerShape(closure.program) { return 6 }
     if not closureValueBindings() { return 7 }
     if not closureCaptureScopes() { return 8 }
+    if not closureLocalTypes() { return 9 }
     println("PASS: where constraints stay on functions and methods in full and declaration parsing")
     return 0
 }
