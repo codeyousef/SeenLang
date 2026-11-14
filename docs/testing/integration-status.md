@@ -36,20 +36,39 @@ receipts do not authorize issue closures or release certification.
   `StringBuilder_appendSlice`, excluded from the compiler import graph. No
   fresh candidate or memory improvement was established. The caller now uses
   the checked runtime slice bridge already used by the JSON parser.
-  Verify42 is queued at fixed `8894d010` with the same 16 GiB aggregate cap,
-  zero swap, 24 tasks and serial workers. No migration entries were removed.
+  Verify42 (`8894d010`) compiled and linked all 528 modules in 1172 seconds
+  and passed hello. Its diagnostic compiler SHA256 is
+  `9a975bba6aaa98b7b2c6d5b707ac8aef19934134e52ccc2d5c225e773853b129`.
+  Acceptance failed with exit 134 in the compatibility owner roundtrip:
+  canonical manifest bytes failed to parse. Its subsequent complete strict
+  lexer graph check passes; the unchanged synthetic peak measurement and
+  four-profile checks are running. The actual aggregate scope is 16 GiB,
+  zero swap, 24 tasks with serial workers. No migration entries were removed.
 - A bounded debugger probe using Verify40 reproduced construction failure
   in `core/error.seen`: temporary registration was active at depth 16/floor 0
   when staging `Vec<SeenError>`. Claimed records still occupied several slots.
-  The fixed cleanup-ledger ceiling needs an entry-storage solution; increasing
-  an arbitrary limit would not establish correct partial-construction cleanup.
+  The source now gathers exact slot high-water and typed spill requests while
+  assembling each function body, then emits the requested storage in its entry
+  block. Nested state and chronological cleanup are preserved. Review caught
+  and repaired an independent flattened-body String leak while compiler drop
+  remains off. Verify43 at fixed `7b1db862` includes the ledger, source visibility,
+  coroutine register-order and retry-safe release fixes; it excludes that later
+  String cleanup and the new counted synchronization state. It is running with
+  a verified 16 GiB aggregate cap, zero swap, 24 tasks and serial workers.
 - The subsequent source cohort replaces duplicate executor owners with actual
   nullable owner slots and checked Link observers. Coordinator arrays live
   in stable storage, and submission/wait callbacks execute outside storage
   pins. Spawner destruction now retires its executor attachment through the
   same idempotent cleanup used by explicit release. Repeated lifecycle tests
   retain exact warmed allocation, live-Link and native-resource baselines.
-  These changes have static checks only; executable verification is pending.
+  Result-returning release methods now retire resources without conditionally
+  consuming their wrapper; callers free the valid retired wrapper after success.
+  Canonical cleanup preserves active Join abandonment and recursive pool shutdown.
+  Independently counted Barrier, WaitGroup, reduction and shared atomic state is
+  integrated in source with exact native wrapper/generation/kind authority and
+  matching mutex-held views. Native sanitizer and Source execution remain pending.
+  Generic Queue cleanup authority is still being implemented. These changes have
+  static checks only; executable verification is pending.
 - Verify39 (`78173d5a`) compiled and linked all 528 modules in 1193 seconds
   and passed hello. Its diagnostic compiler SHA256 is
   `ed43369f9b9dfd48ddfbdfea5f15b5d28e62421b9d06c82ca781523655428132`.
