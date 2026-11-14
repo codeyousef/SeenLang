@@ -24,12 +24,40 @@ fun shape(program: ProgramNode) r: Bool {
         second.name == "identity" and constrained(second) and second.isStatic and
         third.name == "count" and not constrained(third)
 }
+fun receiverDecoratorOrder(program: ProgramNode) r: Bool {
+    if program.items.length() != 2 or program.items[1].itemType != "Function" { return false }
+    let function = program.items[1].function
+    let names = Array<String>()
+    var audit = false
+    var bound = false
+    var index = 0
+    while index < function.decorators.length() {
+        let decorator = function.decorators[index]
+        if decorator.name == "generic_parameter" and decorator.arguments.length() > 0 {
+            names.push(decorator.arguments[0])
+        }
+        if decorator.name == "audit" {
+            audit = decorator.arguments.length() == 2 and
+                decorator.arguments[0] == "first" and decorator.arguments[1] == "second"
+        }
+        if decorator.name == "where_constraint" {
+            bound = decorator.arguments.length() == 1 and decorator.arguments[0] == "T:Copy"
+        }
+        index = index + 1
+    }
+    return names.length() == 2 and names[0] == "T" and names[1] == "U" and audit and bound
+}
 fun main() r: Int {
     let source = "class Box<T> {\nfun read() r: T where T: Copy { return this.item }\nstatic fun identity(value: T) r: T where T: Copy { return value }\nfun count() r: Int { return 1 }\n}\nfun copied<T>(value: T) r: T where T: Copy = value\n"
     let full = run_frontend(source, "where-full.seen", "en")
     if not full.success or not shape(full.program) { return 1 }
     let declarations = run_frontend_declarations(source, "where-declarations.seen", "en")
     if not declarations.success or not shape(declarations.program) { return 2 }
+    let extension = "class Box<T> { var value: T }\n@audit(\"first\", \"second\")\nfun Box<T>.map<U>(value: U) r: T where T: Copy { return this.value }\n"
+    let extensionFull = run_frontend(extension, "receiver-full.seen", "en")
+    if not extensionFull.success or not receiverDecoratorOrder(extensionFull.program) { return 3 }
+    let extensionDeclarations = run_frontend_declarations(extension, "receiver-declarations.seen", "en")
+    if not extensionDeclarations.success or not receiverDecoratorOrder(extensionDeclarations.program) { return 4 }
     println("PASS: where constraints stay on functions and methods in full and declaration parsing")
     return 0
 }
