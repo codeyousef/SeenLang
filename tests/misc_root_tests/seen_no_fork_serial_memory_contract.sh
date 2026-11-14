@@ -78,10 +78,50 @@ CHECK_RSS="$WORK_DIR/check.max-rss-kib"
     echo '}'
     echo 'fun main() r: Int { return scan(false) }'
 } >"$CHECK_SOURCE"
-[ -x /usr/bin/time ] || fail "peak RSS recorder is unavailable"
+# A fresh Python recorder starts exactly one child tree. Linux wait4 accounts
+# for the maximum RSS of that child and its waited-for descendants, including
+# the isolated convention worker; it is not the aggregate simultaneous RSS.
+# Keep every process in the inherited hard memory/time scope. The recorder
+# preserves a failed command's status, including termination by signal.
+CHECK_RECORDER="$WORK_DIR/record-child-peak-rss.py"
+cat >"$CHECK_RECORDER" <<'PYTHON'
+import os
+import signal
+import sys
+
+if sys.platform not in ("linux", "darwin"):
+    raise SystemExit("unsupported host units for child peak RSS: " + sys.platform)
+if len(sys.argv) < 3:
+    raise SystemExit("usage: record-child-peak-rss.py OUTPUT COMMAND [ARG ...]")
+pid = os.fork()
+if pid == 0:
+    try:
+        os.execvp(sys.argv[2], sys.argv[2:])
+    except OSError as error:
+        print("peak RSS child exec failed: " + str(error), file=sys.stderr, flush=True)
+        os._exit(127)
+while True:
+    try:
+        _, status, usage = os.wait4(pid, 0)
+        break
+    except InterruptedError:
+        continue
+peak = usage.ru_maxrss
+if sys.platform == "darwin":
+    peak = (peak + 1023) // 1024
+with open(sys.argv[1], "w", encoding="ascii") as output:
+    output.write(str(int(peak)) + "\n")
+if os.WIFSIGNALED(status):
+    terminated_by = os.WTERMSIG(status)
+    if terminated_by not in (signal.SIGKILL, signal.SIGSTOP):
+        signal.signal(terminated_by, signal.SIG_DFL)
+    os.kill(os.getpid(), terminated_by)
+    os._exit(128 + terminated_by)
+os._exit(os.WEXITSTATUS(status))
+PYTHON
 # Use the inherited aggregate cap. Record actual peak RSS for calibration;
 # do not substitute an unmeasured per-process threshold for containment.
-if ! /usr/bin/time -f '%M' -o "$CHECK_RSS" \
+if ! python3 "$CHECK_RECORDER" "$CHECK_RSS" \
     env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" \
     "$COMPILER" check "$CHECK_SOURCE" >"$CHECK_LOG" 2>&1; then
     tail -n 80 "$CHECK_LOG" >&2
