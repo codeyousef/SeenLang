@@ -163,6 +163,33 @@ fun ownershipCastProducesRawAddress(expression: ParserExpressionNode) r: Bool {
         (target.kind == "pointer" or target.kind == "const_pointer")
 }
 
+// An integer address word: the only source a handle view is cast from.
+fun ownershipIntegerWordType(typeName: String) r: Bool {
+    return typeName == "Int" or typeName == "Int64" or typeName == "UInt64" or
+        typeName == "UInt" or typeName == "Int32" or typeName == "UInt32"
+}
+
+// `address as State` and `view(...) as State` turn an address word into a
+// class handle. The handle is a view of storage owned elsewhere (the cast
+// is unsafe), never a new owner, whatever produced the word. A cast between
+// handle types (an upcast of an owner) keeps its source's provenance.
+fun ownershipCastIsHandleView(expression: ParserExpressionNode,
+    sourceType: String) r: Bool {
+    if expression.kind != "Cast" or expression.operands.length() == 0 { return false }
+    if ownershipCastProducesRawAddress(expression) { return false }
+    if not ownershipIntegerWordType(sourceType) { return false }
+    let target = parseTypeRef(expression.literalValue, 0, 0, "")
+    let handle = target.valid and target.kind == "named" and not target.nullable and
+        not ownershipIntegerWordType(target.base) and target.base != "Float" and
+        target.base != "Bool" and target.base != "Char" and
+        target.base != "String" and target.base != "Float32" and
+        target.base != "Float64" and target.base != "Int8" and
+        target.base != "Int16" and target.base != "UInt8" and
+        target.base != "UInt16"
+    target.free()
+    return handle
+}
+
 // Syntactic shape of a let/var initialiser.
 fun initializerShape(expression: ParserExpressionNode) r: Int {
     let kind = expression.kind
