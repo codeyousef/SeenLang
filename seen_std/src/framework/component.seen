@@ -80,7 +80,7 @@ class ComponentRegistry {
             }
         }
 
-        components.put(id, info)
+        components.insert(id, info)
         return id
     }
 
@@ -93,7 +93,7 @@ class ComponentRegistry {
     fun getChildren(parentId: Int) r: Array<Int> {
         let infoOpt = components.get(parentId)
         if infoOpt.isSome() {
-            return infoOpt.unwrap().childIds
+            return infoOpt.unwrap().childIds.clone()
         }
         return Array<Int>()
     }
@@ -114,18 +114,20 @@ class ComponentRegistry {
             return
         }
 
-        let info = infoOpt.unwrap()
+        // Copy what is needed before the recursive calls change the registry.
+        let childIds = infoOpt.unwrap().childIds.clone()
+        let parentId = infoOpt.unwrap().parentId
 
         // Recursively unregister children first (reverse order for proper cleanup)
-        var i = info.childIds.length() - 1
+        var i = childIds.length() - 1
         while i >= 0 {
-            unregister(info.childIds[i])
+            unregister(childIds[i])
             i = i - 1
         }
 
         // Remove from parent's child list
-        if info.parentId > 0 {
-            let parentOpt = components.get(info.parentId)
+        if parentId > 0 {
+            let parentOpt = components.get(parentId)
             if parentOpt.isSome() {
                 parentOpt.unwrap().removeChild(id)
             }

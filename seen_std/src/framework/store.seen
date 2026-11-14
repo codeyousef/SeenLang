@@ -25,6 +25,18 @@ class MutationEntry {
             newValueHash: 0
         }
     }
+
+    // An independent copy of this entry.
+    fun clone() r: MutationEntry {
+        return MutationEntry{
+            frameId: frameId,
+            timestamp: timestamp,
+            methodName: methodName,
+            fieldName: fieldName,
+            oldValueHash: oldValueHash,
+            newValueHash: newValueHash
+        }
+    }
 }
 
 // Snapshot of store state at a point in time
@@ -39,6 +51,16 @@ class StoreSnapshot {
             frameId: frameId,
             timestamp: timestamp,
             stateHash: 0,
+            mutationIndex: mutationIndex
+        }
+    }
+
+    // An independent copy of this snapshot.
+    fun clone() r: StoreSnapshot {
+        return StoreSnapshot{
+            frameId: frameId,
+            timestamp: timestamp,
+            stateHash: stateHash,
             mutationIndex: mutationIndex
         }
     }
@@ -84,23 +106,25 @@ class StoreRegistry {
     // Take a snapshot
     fun takeSnapshot() r: StoreSnapshot {
         let snapshot = StoreSnapshot.new(currentFrame, nextTimestamp, mutations.length())
-        snapshots.push(snapshot)
+        snapshots.push(snapshot.clone())
         return snapshot
     }
 
     // Find snapshot for a given frame
     fun findSnapshotForFrame(targetFrame: Int) r: Option<StoreSnapshot> {
         // Find the latest snapshot at or before the target frame
-        var bestSnapshot: Option<StoreSnapshot> = None()
+        var best = 0 - 1
         var i = 0
         while i < snapshots.length() {
-            let snapshot = snapshots[i]
-            if snapshot.frameId <= targetFrame {
-                bestSnapshot = Some(snapshot)
+            if snapshots[i].frameId <= targetFrame {
+                best = i
             }
             i = i + 1
         }
-        return bestSnapshot
+        if best < 0 {
+            return None()
+        }
+        return Some(snapshots[best].clone())
     }
 
     // Get mutations since a timestamp
@@ -109,7 +133,7 @@ class StoreRegistry {
         var i = 0
         while i < mutations.length() {
             if mutations[i].timestamp >= startTimestamp {
-                result.push(mutations[i])
+                result.push(mutations[i].clone())
             }
             i = i + 1
         }
@@ -122,7 +146,7 @@ class StoreRegistry {
         var i = 0
         while i < mutations.length() {
             if mutations[i].frameId == frameId {
-                result.push(mutations[i])
+                result.push(mutations[i].clone())
             }
             i = i + 1
         }
@@ -131,29 +155,27 @@ class StoreRegistry {
 
     // Clear mutations after a timestamp (for rollback)
     fun clearMutationsAfter(timestamp: Int) r: Void {
-        var newMutations = Array<MutationEntry>()
-        var i = 0
-        while i < mutations.length() {
-            if mutations[i].timestamp < timestamp {
-                newMutations.push(mutations[i])
+        var i = mutations.length() - 1
+        while i >= 0 {
+            if mutations[i].timestamp >= timestamp {
+                let removed = mutations.remove(i)
+                removed.free()
             }
-            i = i + 1
+            i = i - 1
         }
-        mutations = newMutations
         nextTimestamp = timestamp
     }
 
     // Clear snapshots after a frame (for rollback)
     fun clearSnapshotsAfter(frameId: Int) r: Void {
-        var newSnapshots = Array<StoreSnapshot>()
-        var i = 0
-        while i < snapshots.length() {
-            if snapshots[i].frameId <= frameId {
-                newSnapshots.push(snapshots[i])
+        var i = snapshots.length() - 1
+        while i >= 0 {
+            if snapshots[i].frameId > frameId {
+                let removed = snapshots.remove(i)
+                removed.free()
             }
-            i = i + 1
+            i = i - 1
         }
-        snapshots = newSnapshots
     }
 
     // Get total mutation count
@@ -212,6 +234,11 @@ fun clearStoreMutationsAfter(timestamp: Int) r: Void {
     unsafe { g_storeRegistry.clearMutationsAfter(timestamp) }
 }
 
+// Clear snapshots for rollback
+fun clearStoreSnapshotsAfter(frameId: Int) r: Void {
+    unsafe { g_storeRegistry.clearSnapshotsAfter(frameId) }
+}
+
 // Get mutation count
 fun getStoreMutationCount() r: Int {
     unsafe { return g_storeRegistry.getMutationCount() }
@@ -222,43 +249,43 @@ fun getStoreSnapshotCount() r: Int {
     unsafe { return g_storeRegistry.getSnapshotCount() }
 }
 
-// Time-travel helper class for working with stores
+// Time-travel helper for working with stores. It works on the global store
+// registry instead of holding a second reference to it.
 class TimeTravel {
-    var registry: StoreRegistry
+    var reserved: Int
 
-    static fun new() r: TimeTravel { unsafe {
+    static fun new() r: TimeTravel {
         return TimeTravel{
-            registry: g_storeRegistry
+            reserved: 0
         }
-    } }
+    }
 
     ///
     Rollback to a specific frame
     Returns the mutations that need to be undone (in reverse order)
     ///
     fun rollbackToFrame(targetFrame: Int) r: Array<MutationEntry> {
-        let snapshotOpt = registry.findSnapshotForFrame(targetFrame)
+        let snapshotOpt = findStoreSnapshotForFrame(targetFrame)
         if snapshotOpt.isNone() {
             // No snapshot found, return empty
             return Array<MutationEntry>()
         }
 
-        let snapshot = snapshotOpt.unwrap()
+        let timestamp = snapshotOpt.unwrap().timestamp
 
         // Get all mutations after the snapshot
-        let mutationsToUndo = registry.getMutationsSince(snapshot.timestamp)
+        let mutationsToUndo = getStoreMutationsSince(timestamp)
 
         // Clear the mutations from the log
-        registry.clearMutationsAfter(snapshot.timestamp)
-        registry.clearSnapshotsAfter(targetFrame)
+        clearStoreMutationsAfter(timestamp)
+        clearStoreSnapshotsAfter(targetFrame)
 
         // Return mutations in reverse order for undoing
         var reversed = Array<MutationEntry>()
-        var i = mutationsToUndo.length() - 1
-        while i >= 0 {
-            reversed.push(mutationsToUndo[i])
-            i = i - 1
+        while mutationsToUndo.length() > 0 {
+            reversed.push(mutationsToUndo.pop())
         }
+        mutationsToUndo.free()
 
         return reversed
     }
@@ -267,10 +294,10 @@ class TimeTravel {
     fun getReplayMutations(fromFrame: Int, toFrame: Int) r: Array<MutationEntry> {
         var result = Array<MutationEntry>()
         var i = 0
-        while i < registry.mutations.length() {
-            let mutation = registry.mutations[i]
+        while i < g_storeRegistry.mutations.length() {
+            let mutation = g_storeRegistry.mutations[i]
             if mutation.frameId >= fromFrame and mutation.frameId <= toFrame {
-                result.push(mutation)
+                result.push(mutation.clone())
             }
             i = i + 1
         }

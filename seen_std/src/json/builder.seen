@@ -319,10 +319,10 @@ fun JsonBuilder_new() r: JsonBuilder {
 
 fun destroyJsonBuilder(builder: JsonBuilder) r: Void {
     jsonReleaseOwnedParts(builder.buffer, builder.partOwnership)
+    // Each field is dropped through its owner; an explicit field drop
+    // empties the field, so the builder's own drop does not release it again.
     builder.partOwnership.free()
-    // Detach the buffer owner before the consuming native bridge. The
-    // builder remains a valid empty parent until its own explicit drop.
-    unsafe { seen_sb_free_owned(take(builder.buffer)) }
+    builder.buffer.free()
     builder.free()
 }
 
@@ -374,6 +374,9 @@ fun jsonAppendValue(builder: StringBuilder, partOwnership: Array<Bool>,
     if value.isObject() {
         jsonAppendBorrowedPart(builder, partOwnership, "{")
         let keys = value.keys()
+        // Object values are stored in key order and keys are unique, so the
+        // member at an index is borrowed directly instead of looked up.
+        let members = value.objectValues
         var index = 0
         while index < keys.length() {
             if index > 0 {
@@ -381,14 +384,11 @@ fun jsonAppendValue(builder: StringBuilder, partOwnership: Array<Bool>,
             }
             jsonAppendEscapedString(builder, partOwnership, keys[index])
             jsonAppendBorrowedPart(builder, partOwnership, ":")
-            let memberOption = value.get(keys[index])
-            if memberOption != null {
-                jsonAppendValue(builder, partOwnership,
-                    memberOption.unwrap())
+            if index < members.length() {
+                jsonAppendValue(builder, partOwnership, members[index])
             } else {
                 jsonAppendBorrowedPart(builder, partOwnership, "null")
             }
-            memberOption.free()
             index = index + 1
         }
         jsonAppendBorrowedPart(builder, partOwnership, "}")
@@ -469,6 +469,9 @@ fun jsonAppendPrettyValue(builder: StringBuilder,
     }
     if value.isObject() {
         let keys = value.keys()
+        // Object values are stored in key order and keys are unique, so the
+        // member at an index is borrowed directly instead of looked up.
+        let members = value.objectValues
         if keys.length() == 0 {
             jsonAppendBorrowedPart(builder, partOwnership, "{}")
             return
@@ -482,14 +485,12 @@ fun jsonAppendPrettyValue(builder: StringBuilder,
             jsonAppendIndent(builder, partOwnership, indentSize, depth + 1)
             jsonAppendEscapedString(builder, partOwnership, keys[index])
             jsonAppendBorrowedPart(builder, partOwnership, ": ")
-            let memberOption = value.get(keys[index])
-            if memberOption != null {
+            if index < members.length() {
                 jsonAppendPrettyValue(builder, partOwnership,
-                    memberOption.unwrap(), indentSize, depth + 1)
+                    members[index], indentSize, depth + 1)
             } else {
                 jsonAppendBorrowedPart(builder, partOwnership, "null")
             }
-            memberOption.free()
             index = index + 1
         }
         jsonAppendBorrowedPart(builder, partOwnership, "\n")

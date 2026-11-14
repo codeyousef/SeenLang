@@ -186,18 +186,27 @@ fun deterministicPolicyHasString(values: Array<String>, identity: String)
 fun validateDeterministicCapturedInputs(inputs: DeterministicContextInputs,
     operation: String) r: Result<Bool, SeenError> {
 
-    if inputs.arguments.length() != inputs.policy.argumentIndexes.length() or
-        inputs.environment.length() != inputs.policy.environmentNames.length() {
+    return validateDeterministicCaptured(inputs.arguments, inputs.environment,
+        inputs.policy, operation)
+}
+
+fun validateDeterministicCaptured(arguments: Array<DeterministicArgumentValue>,
+    environment: Array<DeterministicEnvironmentValue>,
+    policy: DeterministicCapabilityPolicy, operation: String)
+    r: Result<Bool, SeenError> {
+
+    if arguments.length() != policy.argumentIndexes.length() or
+        environment.length() != policy.environmentNames.length() {
 
         return core004eFailure<Bool>("core.004e.policy_conflict", operation,
             "captured inputs do not match the declared allowlists", true)
     }
     var totalBytes = 0
     var index = 0
-    while index < inputs.arguments.length() {
-        let entry = inputs.arguments[index]
+    while index < arguments.length() {
+        let entry = arguments[index]
         if entry.index < 0 or
-            not deterministicPolicyHasArgument(inputs.policy, entry.index) or
+            not deterministicPolicyHasArgument(policy, entry.index) or
             entry.value.length() > CORE_004E_MAX_ARGUMENT_BYTES {
 
             return core004eFailure<Bool>("core.004e.invalid", operation,
@@ -205,7 +214,7 @@ fun validateDeterministicCapturedInputs(inputs: DeterministicContextInputs,
         }
         var prior = 0
         while prior < index {
-            if inputs.arguments[prior].index == entry.index {
+            if arguments[prior].index == entry.index {
                 return core004eFailure<Bool>("core.004e.invalid", operation,
                     "captured argument index is duplicated", true)
             }
@@ -219,10 +228,10 @@ fun validateDeterministicCapturedInputs(inputs: DeterministicContextInputs,
         index = index + 1
     }
     index = 0
-    while index < inputs.environment.length() {
-        let entry = inputs.environment[index]
+    while index < environment.length() {
+        let entry = environment[index]
         if not deterministicEnvironmentName(entry.name) or
-            not deterministicPolicyHasString(inputs.policy.environmentNames,
+            not deterministicPolicyHasString(policy.environmentNames,
                 entry.name) or
             entry.value.length() > CORE_004E_MAX_ENVIRONMENT_VALUE_BYTES or
             (not entry.present and entry.value != "") {
@@ -233,7 +242,7 @@ fun validateDeterministicCapturedInputs(inputs: DeterministicContextInputs,
         }
         var prior = 0
         while prior < index {
-            if inputs.environment[prior].name == entry.name {
+            if environment[prior].name == entry.name {
                 return core004eFailure<Bool>("core.004e.invalid", operation,
                     "captured environment name is duplicated", true)
             }
@@ -280,66 +289,81 @@ fun createDeterministicExecutionContext(inputs: DeterministicContextInputs,
     operationContext: OperationContext)
     r: Result<DeterministicExecutionContext, SeenError> {
 
+    return deterministicContextFromParts(inputs.deterministic,
+        inputs.sourceDateEpoch, inputs.seed, inputs.locale, inputs.platform,
+        inputs.policy, inputs.arguments, inputs.environment, operationContext)
+}
+
+// Shared by the explicit-inputs and process constructors. Every part is
+// borrowed; the new context owns copies of what it keeps.
+fun deterministicContextFromParts(deterministic: Bool, sourceDateEpoch: String,
+    seed: String, locale: DeterministicLocaleIdentity,
+    platform: DeterministicPlatformPolicy, policy: DeterministicCapabilityPolicy,
+    arguments: Array<DeterministicArgumentValue>,
+    environment: Array<DeterministicEnvironmentValue>,
+    operationContext: OperationContext)
+    r: Result<DeterministicExecutionContext, SeenError> {
+
     let operation = "create-context"
     let checkedOperation = validateDeterministicOperation(operationContext,
         operation)
     if checkedOperation.isErr() {
         return Err<DeterministicExecutionContext, SeenError>(
-            checkedOperation.unwrapErr())
+            checkedOperation.intoErr())
     }
-    if not inputs.deterministic {
+    if not deterministic {
         return core004eFailure<DeterministicExecutionContext>(
             "core.004e.invalid", operation,
             "deterministic execution was not explicitly enabled", false)
     }
-    let checkedLocale = validateDeterministicLocale(inputs.locale, operation)
+    let checkedLocale = validateDeterministicLocale(locale, operation)
     if checkedLocale.isErr() {
         return Err<DeterministicExecutionContext, SeenError>(
-            checkedLocale.unwrapErr())
+            checkedLocale.intoErr())
     }
-    let checkedPlatform = validateDeterministicPlatform(inputs.platform,
+    let checkedPlatform = validateDeterministicPlatform(platform,
         operation)
     if checkedPlatform.isErr() {
         return Err<DeterministicExecutionContext, SeenError>(
-            checkedPlatform.unwrapErr())
+            checkedPlatform.intoErr())
     }
-    let checkedPolicy = validateDeterministicCapabilityPolicy(inputs.policy,
+    let checkedPolicy = validateDeterministicCapabilityPolicy(policy,
         operationContext, operation)
     if checkedPolicy.isErr() {
         return Err<DeterministicExecutionContext, SeenError>(
-            checkedPolicy.unwrapErr())
+            checkedPolicy.intoErr())
     }
-    let epoch = parseDeterministicEpoch(inputs.sourceDateEpoch, operation)
+    let epoch = parseDeterministicEpoch(sourceDateEpoch, operation)
     if epoch.isErr() {
         return Err<DeterministicExecutionContext, SeenError>(epoch.intoErr())
     }
-    let seed = parseDeterministicSeed(inputs.seed, operation)
-    if seed.isErr() {
-        return Err<DeterministicExecutionContext, SeenError>(seed.intoErr())
+    let parsedSeed = parseDeterministicSeed(seed, operation)
+    if parsedSeed.isErr() {
+        return Err<DeterministicExecutionContext, SeenError>(parsedSeed.intoErr())
     }
-    let captured = validateDeterministicCapturedInputs(inputs, operation)
+    let captured = validateDeterministicCaptured(arguments, environment,
+        policy, operation)
     if captured.isErr() {
         return Err<DeterministicExecutionContext, SeenError>(
-            captured.unwrapErr())
+            captured.intoErr())
     }
     return Ok<DeterministicExecutionContext, SeenError>(
         DeterministicExecutionContext{schema: DETERMINISTIC_CONTEXT_SCHEMA,
             epoch: DeterministicEpoch{sourceDateSeconds: epoch.unwrap()},
             prng: DeterministicPrngIdentity{
-                algorithm: DETERMINISTIC_PRNG_ALGORITHM, seed: seed.unwrap()},
-            locale: checkedLocale.unwrap(), platform: checkedPlatform.unwrap(),
-            policy: checkedPolicy.unwrap(),
-            arguments: deterministicArgumentsCopy(inputs.arguments),
-            environment: deterministicEnvironmentCopy(inputs.environment)})
+                algorithm: DETERMINISTIC_PRNG_ALGORITHM, seed: parsedSeed.unwrap()},
+            locale: checkedLocale.intoOk(), platform: checkedPlatform.intoOk(),
+            policy: checkedPolicy.intoOk(),
+            arguments: deterministicArgumentsCopy(arguments),
+            environment: deterministicEnvironmentCopy(environment)})
 }
 
 fun releaseDeterministicArgumentRecords(values: Array<DeterministicArgumentValue>)
     r: Void {
 
-    var index = 0
-    while index < values.length() {
-        values[index].free()
-        index = index + 1
+    while values.length() > 0 {
+        let record = values.pop()
+        record.free()
     }
     values.free()
 }
@@ -347,10 +371,9 @@ fun releaseDeterministicArgumentRecords(values: Array<DeterministicArgumentValue
 fun releaseDeterministicEnvironmentRecords(
     values: Array<DeterministicEnvironmentValue>) r: Void {
 
-    var index = 0
-    while index < values.length() {
-        values[index].free()
-        index = index + 1
+    while values.length() > 0 {
+        let record = values.pop()
+        record.free()
     }
     values.free()
 }
@@ -366,20 +389,17 @@ fun deterministicContextFromProcess(request: DeterministicContextRequest,
     let checkedOperation = validateDeterministicOperation(operationContext,
         operation)
     if checkedOperation.isErr() {
-        let error = checkedOperation.unwrapErr()
-        checkedOperation.releaseContainer()
-        return Err<DeterministicExecutionContext, SeenError>(error)
+        return Err<DeterministicExecutionContext, SeenError>(
+            checkedOperation.intoErr())
     }
     checkedOperation.releaseContainer()
     let checkedPolicy = validateDeterministicCapabilityPolicy(request.policy,
         operationContext, operation)
     if checkedPolicy.isErr() {
-        let error = checkedPolicy.unwrapErr()
-        checkedPolicy.releaseContainer()
-        return Err<DeterministicExecutionContext, SeenError>(error)
+        return Err<DeterministicExecutionContext, SeenError>(
+            checkedPolicy.intoErr())
     }
-    let policyCopy = checkedPolicy.unwrap()
-    checkedPolicy.releaseContainer()
+    let policyCopy = checkedPolicy.intoOk()
     policyCopy.argumentIndexes.free()
     policyCopy.environmentNames.free()
     policyCopy.filesystemRoots.free()
@@ -445,12 +465,9 @@ fun deterministicContextFromProcess(request: DeterministicContextRequest,
             present: status == (0 as Int32), value: value})
         index = index + 1
     }
-    let inputs = DeterministicContextInputs{deterministic: true,
-        sourceDateEpoch: epoch, seed: seed, locale: request.locale,
-        platform: request.platform, policy: request.policy,
-        arguments: capturedArguments, environment: capturedEnvironment}
-    let result = createDeterministicExecutionContext(inputs, operationContext)
-    inputs.free()
+    let result = deterministicContextFromParts(true, epoch, seed,
+        request.locale, request.platform, request.policy, capturedArguments,
+        capturedEnvironment, operationContext)
     releaseDeterministicArgumentRecords(capturedArguments)
     releaseDeterministicEnvironmentRecords(capturedEnvironment)
     return result
@@ -516,7 +533,7 @@ fun deterministicEnvironment(context: DeterministicExecutionContext,
         "read-environment")
     if checked.isErr() {
         return Err<DeterministicEnvironmentRead, SeenError>(
-            checked.unwrapErr())
+            checked.intoErr())
     }
     var index = 0
     while index < context.environment.length() {
