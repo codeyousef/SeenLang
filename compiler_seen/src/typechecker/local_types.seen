@@ -717,11 +717,6 @@ fun localResolveTypeRef(env: LocalTypeEnv, typeRef: TypeRef,
     typeRef.ownership = ""
     if typeRef.base == "" or typeRef.base == "Unknown" { return false }
     if typeRef.kind == "constant" { return true }
-    // The parser spells `T?` as Option<T> and also keeps the nullable flag;
-    // one wrapper is the identity.
-    let nullableWrapper = typeRef.nullable and
-        (typeRef.base == "Option" or typeRef.base == "Optional")
-    if nullableWrapper { typeRef.nullable = false }
     var valid = true
     var i = 0
     if typeRef.kind != "named" {
@@ -761,7 +756,7 @@ fun localResolveTypeRef(env: LocalTypeEnv, typeRef: TypeRef,
         }
     }
     var declared = -1
-    let declaredWrapper = not nullableWrapper and
+    let declaredWrapper =
         (typeRef.base == "Option" or typeRef.base == "Optional" or
             typeRef.base == "Result" or typeRef.base == "Map" or
             typeRef.base == "HashMap" or typeRef.base == "BTreeMap")
@@ -796,20 +791,6 @@ fun localResolveTypeRef(env: LocalTypeEnv, typeRef: TypeRef,
         if not localResolveTypeRef(env, typeRef.arguments[i], declModule,
             genericOwner, classOwner) { valid = false }
         i = i + 1
-    }
-    if nullableWrapper and typeRef.arguments.length() == 1 and
-        typeRef.arguments[0].kind == "named" and
-        typeRef.arguments[0].base == "Link" and
-        not typeRef.arguments[0].nullable and
-        typeRef.arguments[0].arguments.length() == 1 {
-        // Preserve the physical distinction: Link<T>? is a direct Copy
-        // word; an explicitly named Option<Link<T>> owns a box. Transfer
-        // the freshly resolved child instead of aliasing its argument array.
-        let link = typeRef.arguments.pop()
-        typeRef.base = "Link"
-        typeRef.identityBase = "Link"
-        typeRef.nullable = true
-        typeRef.arguments.push(link.arguments.pop())
     }
     return valid
 }

@@ -1,5 +1,5 @@
 import typechecker.local_types.{localImplicitNullableConstruction, localTypeIsNullable,
-    localMethodReceiverIdentity, localLinkDeref, LocalTypeEnv, resolveLocalTypes}
+    localMethodReceiverIdentity, localLinkDeref, LocalTypeEnv, resolveLocalTypes, localResolveSpelling}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 import typechecker.lexical_semantic.{collectLexicalSemanticModule}
 import bootstrap.frontend.{run_frontend}
@@ -8,7 +8,36 @@ import str.string.{StringBuilder}
 fun requireNullableConstruction(condition: Bool, message: String) r: Void {
     if not condition { abort(message) }
 }
+fun nullableSyntaxIdentityForms() r: Void {
+    let parsed = run_frontend("class Payload { var code: Int } class Option<T> { var value: T? } fun forms(raw: Payload?, boxed: Option<Payload>, nested: Option<Payload>?, rawLink: Link<Payload>?, boxedLink: Option<Link<Payload>>) {}", "nullable-forms.seen", "en")
+    requireNullableConstruction(parsed.success, "nullable identity forms must parse")
+    let function = parsed.program.items[2].function
+    requireNullableConstruction(function.params[0].paramType.typeName == "Payload" and
+        function.params[0].paramType.isNullable and
+        function.params[1].paramType.typeName == "Option<Payload>" and
+        not function.params[1].paramType.isNullable and
+        function.params[2].paramType.typeName == "Option<Payload>" and
+        function.params[2].paramType.isNullable and
+        function.params[3].paramType.typeName == "Link<Payload>" and
+        function.params[3].paramType.isNullable and
+        function.params[4].paramType.typeName == "Option<Link<Payload>>" and
+        not function.params[4].paramType.isNullable,
+        "the shared parser must preserve declared nullable syntax rather than invent a Source Option")
+    let registry = SemanticDeclarationRegistry.new()
+    let declarations = collectLexicalSemanticModule(parsed.program, "forms", "nullable-forms.seen", registry)
+    requireNullableConstruction(declarations.diagnostics.length() == 0,
+        "nullable identity declarations must collect")
+    let env = LocalTypeEnv.new(registry, "forms", "nullable-forms.seen")
+    requireNullableConstruction(localResolveSpelling(env, "Payload", true, "forms", "", "") == "forms::Payload?" and
+        localResolveSpelling(env, "Option<Payload>", false, "forms", "", "") == "forms::Option<forms::Payload>" and
+        localResolveSpelling(env, "Option<Payload>", true, "forms", "", "") == "forms::Option<forms::Payload>?" and
+        localResolveSpelling(env, "Link<Payload>", true, "forms", "", "") == "Link<forms::Payload>?" and
+        localResolveSpelling(env, "Option<Link<Payload>>", false, "forms", "", "") == "forms::Option<Link<forms::Payload>>",
+        "canonical resolution must preserve raw, Source, nested nullable and Link identities")
+}
+
 fun main() r: Int {
+    nullableSyntaxIdentityForms()
     requireNullableConstruction(optionStoreInnerTypeCoreImpl("Link<m::Node>?") == "" and
         optionStoreInnerTypeCoreImpl("Link<m::Node>") == "",
         "nullable Links retain their raw generational word representation")
