@@ -1,3 +1,4 @@
+import typechecker.ownership_rules.{functionTypeParameterAt, functionTypeParameterConvention}
 import typechecker.ownership_rules.{nativeMapMethodContract, nativeMapParameterContract, nativeMapReceiverContract}
 // Exercises the public surface of the memory-safety modules (FEL-3125).
 // The temporary migration state is read from the process environment, so the
@@ -84,6 +85,24 @@ fun checkMigrationState() r: Int {
 }
 
 fun main() r: Int {
+    let nestedFunction = "((Int,String) -> Int?,own:Payload,ref:String) -> Void"
+    if functionTypeParameterAt(nestedFunction, 0) != "(Int,String) -> Int?" or
+        functionTypeParameterConvention(nestedFunction, 1) != "own" or
+        functionTypeParameterConvention(nestedFunction, 2) != "ref" or
+        functionTypeParameterAt(nestedFunction, 3) != "" {
+        abort("nested callback arrow/commas changed later parameter conventions")
+    }
+    let nestedArray = "(Array<(Int,String) -> Int?>,ref:String,own:Array<*Payload?>) -> Void"
+    if functionTypeParameterConvention(nestedArray, 0) != "borrow" or
+        functionTypeParameterConvention(nestedArray, 1) != "ref" or
+        functionTypeParameterConvention(nestedArray, 2) != "own" or
+        functionTypeParameterConvention("borrow:" + nestedFunction, 2) != "ref" or
+        functionTypeParameterAt("() -> Int", 0) != "" or
+        functionTypeParameterAt("(Int", 0) != "" or
+        functionTypeParameterAt(nestedFunction, -1) != "" {
+        abort("function parameter conventions must follow structural argument slots")
+    }
+
     if nativeMapMethodContract("seen_std.src.collections.btree_map::BTreeMap.insertEntryAt") != "insertEntryAt" or
         nativeMapMethodContract("user::BTreeMap.insertEntryAt") != "" or
         nativeMapMethodContract("seen_std.src.collections.btree_map::BTreeMap.unknown") != "" or

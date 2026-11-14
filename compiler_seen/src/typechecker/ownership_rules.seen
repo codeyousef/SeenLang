@@ -438,32 +438,17 @@ fun functionTypeIsFunction(spelling: String) r: Bool {
 
 // Parameter spelling `index` of a function type, or "" when absent.
 fun functionTypeParameterAt(spelling: String, index: Int) r: String {
+    if index < 0 or spelling.length() > 4096 { return "" }
     let core = functionTypeCore(spelling)
     if core == "" { return "" }
-    var depth = 0
-    var current = 0
-    var start = 1
-    var i = 1
-    while i < core.length() {
-        let ch = core.byteAt(i)
-        if ch == 40 or ch == 60 or ch == 91 { depth = depth + 1 }
-        if ch == 41 or ch == 62 or ch == 93 {
-            if depth == 0 {
-                if current == index and i > start {
-                    return core.substring(start, i)
-                }
-                return ""
-            }
-            depth = depth - 1
-        }
-        if ch == 44 and depth == 0 {
-            if current == index { return core.substring(start, i) }
-            current = current + 1
-            start = i + 1
-        }
-        i = i + 1
+    let signature = parseTypeRef(core, 0, 0, "")
+    var parameter = ""
+    if signature.valid and signature.kind == "function" and not signature.nullable and
+        index < signature.arguments.length() - 1 {
+        parameter = signature.arguments[index].canonicalIdentity()
     }
-    return ""
+    signature.free()
+    return parameter
 }
 
 // Effective convention of parameter `index` of a function type: "borrow",
