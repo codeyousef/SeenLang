@@ -2251,6 +2251,40 @@ fun bcLastSegment(qualified: String) r: String {
 // Callee declared in another module, known only through the registry.
 // Registry lookups scan every declaration of the program, so the answer is
 // remembered per module.
+// Resolver callers may override conventions/types for one expression. Keep
+// their mutable descriptor independent from the cached immutable snapshot;
+// only scalar/String elements are copied, never the owning Array headers.
+fun bcCopyCallee(source: BorrowCallee, display: String) r: BorrowCallee {
+    let copy = BorrowCallee.new(display)
+    copy.known = source.known
+    copy.receiver = source.receiver
+    copy.fallbackParameter = source.fallbackParameter
+    copy.result = source.result
+    copy.returnType = source.returnType
+    copy.canonical = source.canonical
+    copy.declaredReceiver = source.declaredReceiver
+    copy.declaredResult = source.declaredResult
+    copy.slotOffset = source.slotOffset
+    copy.viewResult = source.viewResult
+    var i = 0
+    while i < source.parameters.length() {
+        copy.parameters.push(source.parameters[i]); i += 1
+    }
+    i = 0
+    while i < source.parameterTypes.length() {
+        copy.parameterTypes.push(source.parameterTypes[i]); i += 1
+    }
+    i = 0
+    while i < source.declaredParameters.length() {
+        copy.declaredParameters.push(source.declaredParameters[i]); i += 1
+    }
+    i = 0
+    while i < source.declaredRef.length() {
+        copy.declaredRef.push(source.declaredRef[i]); i += 1
+    }
+    return copy
+}
+
 fun bcCalleeFromRegistry(bc: BorrowCheck, qualified: String,
     argumentCount: Int, isMethod: Bool, display: String) r: BorrowCallee {
 
@@ -2259,30 +2293,15 @@ fun bcCalleeFromRegistry(bc: BorrowCheck, qualified: String,
     var cached = 0
     while cached < bc.calleeKeys.length() {
         if bc.calleeKeys[cached] == key {
-            let hit = bc.calleeCache[cached]
-            let copy = BorrowCallee.new(display)
-            copy.known = hit.known
-            copy.receiver = hit.receiver
-            copy.parameters = hit.parameters
-            copy.fallbackParameter = hit.fallbackParameter
-            copy.result = hit.result
-            copy.returnType = hit.returnType
-            copy.parameterTypes = hit.parameterTypes
-            copy.canonical = hit.canonical
-            copy.declaredReceiver = hit.declaredReceiver
-            copy.declaredParameters = hit.declaredParameters
-            copy.declaredResult = hit.declaredResult
-            copy.slotOffset = hit.slotOffset
-            copy.declaredRef = hit.declaredRef
-            copy.viewResult = hit.viewResult
-            return copy
+            return bcCopyCallee(bc.calleeCache[cached], display)
         }
         cached = cached + 1
     }
     let resolved = bcCalleeFromRegistryUncached(bc, qualified,
         argumentCount, isMethod, display)
+    let snapshot = bcCopyCallee(resolved, display)
     bc.calleeKeys.push(key)
-    bc.calleeCache.push(resolved)
+    bc.calleeCache.push(snapshot)
     return resolved
 }
 

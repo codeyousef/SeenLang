@@ -1,5 +1,5 @@
 import typechecker.convention_inference.{conventionSummaryOfModule}
-import typechecker.borrow_checker.{bcListHas, bcListUnion}
+import typechecker.borrow_checker.{bcListHas, bcListUnion, BorrowCallee, bcCopyCallee, BorrowCheck, bcCalleeFromRegistry}
 import parser.real_parser.{ParserExpressionNode}
 import typechecker.ownership_rules.{ownershipCastProducesRawAddress}
 import typechecker.ownership_rules.{conventionResultOnlyReceiver, conventionTableText, conventionTableLoad}
@@ -7,7 +7,7 @@ import typechecker.convention_inference.{inferredSnapshotText}
 import bootstrap.frontend.{run_frontend, run_frontend_declarations}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 import typechecker.lexical_semantic.{collectLexicalSemanticModule}
-import typechecker.local_types.{resolveLocalTypes, LocalTypeEnv, localArgumentIsReadOnly}
+import typechecker.local_types.{resolveLocalTypes, LocalTypeEnv, localArgumentIsReadOnly, LocalTypeTable}
 import typechecker.convention_inference.{inferConventionsForModule, inferredConvention, solveConventions}
 import typechecker.ownership_rules.{ownershipValueNeedsCount}
 fun requireCountInference(condition: Bool, message: String) r: Void {
@@ -109,6 +109,78 @@ fun checkFootprintUnion() r: Void {
     }
     samples.free()
 }
+fun freeCalleeMetadataForTest(callee: BorrowCallee) r: Void {
+    callee.parameters.free()
+    callee.parameterTypes.free()
+    callee.declaredParameters.free()
+    callee.declaredRef.free()
+    callee.free()
+}
+fun checkCalleeSnapshotOwnership() r: Void {
+    let original = BorrowCallee.new("first call")
+    original.known = 1; original.receiver = "ref"
+    original.fallbackParameter = "own"; original.result = "borrow"
+    original.returnType = "Item"; original.canonical = "test::Owner.method"
+    original.declaredReceiver = "ref"; original.declaredResult = "borrow"
+    original.slotOffset = 1; original.viewResult = true
+    original.parameters.push("borrow"); original.parameterTypes.push("Item")
+    original.declaredParameters.push("borrow"); original.declaredRef.push(0)
+    let cached = bcCopyCallee(original, "cache row")
+    original.parameters[0] = "own"
+    original.parameterTypes[0] = "Different"
+    original.declaredParameters[0] = "own"
+    original.declaredRef[0] = 1
+    let hit = bcCopyCallee(cached, "second call")
+    hit.parameters.push("ref"); hit.parameterTypes.push("Extra")
+    hit.declaredParameters.push("ref"); hit.declaredRef.push(1)
+    requireCountInference(cached.parameters.length() == 1 and
+        cached.parameters[0] == "borrow" and cached.parameterTypes[0] == "Item" and
+        cached.declaredParameters[0] == "borrow" and cached.declaredRef[0] == 0,
+        "resolver caller overrides must not modify cached metadata arrays")
+    requireCountInference(original.parameters.length() == 1 and
+        original.parameters[0] == "own" and hit.display == "second call" and
+        hit.known == 1 and hit.receiver == "ref" and hit.fallbackParameter == "own" and
+        hit.result == "borrow" and hit.returnType == "Item" and
+        hit.canonical == "test::Owner.method" and hit.declaredReceiver == "ref" and
+        hit.declaredResult == "borrow" and hit.slotOffset == 1 and hit.viewResult,
+        "resolver snapshot must preserve scalar fields and independent call display")
+    freeCalleeMetadataForTest(hit)
+    freeCalleeMetadataForTest(cached)
+    freeCalleeMetadataForTest(original)
+}
+fun checkCalleeCacheLookupOwnership() r: Void {
+    let frontend = run_frontend("class CachedItem { var number: Int }\nextern \"C\" fun readCachedItem(borrow value: CachedItem) r: Int\n",
+        "callee-cache.seen", "en")
+    requireCountInference(frontend.success, "callee cache source must parse")
+    let registry = SemanticDeclarationRegistry.new()
+    let collected = collectLexicalSemanticModule(frontend.program,
+        "cachetest", "callee-cache.seen", registry)
+    requireCountInference(collected.diagnostics.length() == 0,
+        "callee cache declaration must collect")
+    let checker = BorrowCheck.new(registry, LocalTypeTable.new(),
+        "cachetest", "callee-cache.seen")
+    let first = bcCalleeFromRegistry(checker, "readCachedItem", 1, false, "first")
+    requireCountInference(first.known == 1 and first.parameters[0] == "borrow",
+        "foreign borrowed parameter contract must resolve")
+    let declaredType = first.parameterTypes[0]
+    first.parameters[0] = "own"; first.parameterTypes[0] = "Wrong"
+    first.declaredParameters[0] = "own"; first.declaredRef[0] = 1
+    first.returnType = "Wrong"
+    freeCalleeMetadataForTest(first)
+    let second = bcCalleeFromRegistry(checker, "readCachedItem", 1, false, "second")
+    requireCountInference(second.parameters[0] == "borrow" and
+        second.parameterTypes[0] == declaredType and second.declaredParameters[0] == "borrow" and
+        second.declaredRef[0] == 0 and second.returnType == "Int" and second.display == "second",
+        "mutating and releasing the miss result must not change a later cache hit")
+    second.parameters[0] = "ref"; second.parameterTypes.push("Extra")
+    freeCalleeMetadataForTest(second)
+    let third = bcCalleeFromRegistry(checker, "readCachedItem", 1, false, "third")
+    requireCountInference(third.parameters[0] == "borrow" and
+        third.parameterTypes.length() == 1 and third.parameterTypes[0] == declaredType,
+        "mutating and releasing a hit result must not change the next hit")
+    freeCalleeMetadataForTest(third)
+    freeCalleeMetadataForTest(checker.calleeCache.pop())
+}
 fun footprintRow(summary: String, canonical: String) r: String {
     let marker = "W\t" + canonical + "\t"
     let begin = summary.indexOf(marker, 0)
@@ -182,6 +254,8 @@ fun main() r: Int {
     checkFootprintGeneration()
     checkFootprintMembership()
     checkFootprintUnion()
+    checkCalleeSnapshotOwnership()
+    checkCalleeCacheLookupOwnership()
     let addressCast = ParserExpressionNode.new()
     addressCast.kind = "Cast"
     addressCast.literalValue = "*Int"
