@@ -24,23 +24,30 @@ class GpuVulkanBinding {
     var lanes: Int
     var fault: Bool
 }
+/// Index of `key` in an object (strict parsing admits each key once), else -1.
+/// Members are read by index: no lookup box is allocated.
+fun gpuVkJsonMember(value: JsonValue, key: String) r: Int {
+    if not value.isObject() { return -1 }
+    var index = 0
+    while index < value.objectKeys.length() {
+        if value.objectKeys[index] == key { return index }
+        index = index + 1
+    }
+    return -1
+}
 fun gpuVkJsonInt(value: JsonValue, key: String) r: Int {
-    let field = value.get(key)
-    if field == null { field.free(); return -1 }
-    let number = field.unwrap(); field.free(); if not number.isNumber() { return -1 }
+    let index = gpuVkJsonMember(value, key)
+    if index < 0 { return -1 }
+    let number = value.objectValues[index]; if not number.isNumber() { return -1 }
     if not (number.getNumber() >= 0.0 and number.getNumber() <= 4294967295.0) { return -1 }
     let integer = number.getInt()
     if integer < 0 or integer > 4294967295 or (integer as Float) != number.getNumber() { return -1 }
     return integer
 }
 fun gpuVkJsonText(value: JsonValue, key: String) r: String {
-    let field = value.get(key); if field == null { field.free(); return "" }
-    let text = field.unwrap(); field.free()
+    let index = gpuVkJsonMember(value, key); if index < 0 { return "" }
+    let text = value.objectValues[index]
     if not text.isString() { return "" }; return text.getString()
-}
-private fun gpuVkJsonAt(value: JsonValue, index: Int) r: JsonValue {
-    // Callers prove array bounds; release the owned nullable box, not its borrowed node.
-    let field = value.getAt(index); let child = field.unwrap(); field.free(); return child
 }
 fun gpuVkPipelineOom(operation: String) r: GpuError {
     let error = gpuFailure("gpu.out_of_memory", operation, "bounded pipeline host allocation is unavailable; no native work was admitted"); error.retryable = true; return error
@@ -69,7 +76,7 @@ class GpuVulkanArtifact {
     var requiredCapabilities: Int
     var groups: Int
     fun release() r: Void { unsafe {
-        var i = 0; while i < this.bindings.length() { this.bindings[i].free(); i = i + 1 }
+        while this.bindings.length() > 0 { this.bindings.pop().free() }
         this.bindings.free(); seen_string_release_owned(this.binary); seen_string_release_owned(this.reflection)
         seen_string_release_owned(this.entry); seen_string_release_owned(this.identity); this.free()
     } }
@@ -83,39 +90,38 @@ class GpuVulkanArtifact {
         if parsed.isErr() { parsed.intoErr().free(); return Err<GpuVulkanArtifact, GpuError>(gpuVkArtifactError()) }
         let tree = parsed.intoOk()
         if tree.value == null { destroyJsonParseResult(tree, true); return Err<GpuVulkanArtifact, GpuError>(gpuVkArtifactError()) }
-        let root = tree.value.unwrap(); let entries = root.get("entries")
-        if gpuVkJsonText(root, "schema") != "seen-gpu-reflection-v1" or gpuVkJsonText(root, "backend") != "spirv" or entries == null or not entries.unwrap().isArray() {
-            entries.free(); destroyJsonParseResult(tree, true); return Err<GpuVulkanArtifact, GpuError>(gpuVkArtifactError())
+        let root = tree.value.unwrap(); let entries = gpuVkJsonMember(root, "entries")
+        if gpuVkJsonText(root, "schema") != "seen-gpu-reflection-v1" or gpuVkJsonText(root, "backend") != "spirv" or entries < 0 or not root.objectValues[entries].isArray() {
+            destroyJsonParseResult(tree, true); return Err<GpuVulkanArtifact, GpuError>(gpuVkArtifactError())
         }
-        let entryArray = entries.unwrap(); entries.free()
+        let entryArray = root.objectValues[entries]
         let owner = GpuVulkanArtifact{binary: seen_string_clone_owned(binary), reflection: seen_string_clone_owned(reflection), entry: seen_string_clone_owned(entry), identity: seen_string_clone_owned(""), bindings: Array<GpuVulkanBinding>(), x: 0, y: 0, z: 0, sharedBytes: 0, requiredCapabilities: 0, groups: 0}
         var found = false; var valid = true; var i = 0
         while i < entryArray.length() {
-            let item = gpuVkJsonAt(entryArray, i)
+            let item = entryArray.arrayValue[i]
             if gpuVkJsonText(item, "name") == entry {
                 if found { valid = false }; found = true
-                let workgroup = item.get("workgroup"); let bindings = item.get("bindings"); let fault = item.get("requires_fault_buffer")
-                if workgroup == null or bindings == null or fault == null { valid = false }
-                else if not workgroup.unwrap().isArray() or workgroup.unwrap().length() != 3 or not bindings.unwrap().isArray() or bindings.unwrap().length() > 64 or not fault.unwrap().isBool() { valid = false }
+                let workgroup = gpuVkJsonMember(item, "workgroup"); let bindings = gpuVkJsonMember(item, "bindings"); let fault = gpuVkJsonMember(item, "requires_fault_buffer")
+                if workgroup < 0 or bindings < 0 or fault < 0 { valid = false }
+                else if not item.objectValues[workgroup].isArray() or item.objectValues[workgroup].length() != 3 or not item.objectValues[bindings].isArray() or item.objectValues[bindings].length() > 64 or not item.objectValues[fault].isBool() { valid = false }
                 else {
                     var axis = 0
                     while axis < 3 {
-                        let value = gpuVkJsonAt(workgroup.unwrap(), axis); var n = 0
+                        let value = item.objectValues[workgroup].arrayValue[axis]; var n = 0
                         if value.isNumber() { if value.getNumber() >= 1.0 and value.getNumber() <= 1024.0 { n = value.getInt() } }
                         if not value.isNumber() or n < 1 or n > 1024 or value.getNumber() != (n as Float) { valid = false }
                         if axis == 0 { owner.x = n }; if axis == 1 { owner.y = n }; if axis == 2 { owner.z = n }; axis = axis + 1
                     }
                     owner.sharedBytes = gpuVkJsonInt(item, "shared_bytes"); owner.requiredCapabilities = gpuVkJsonInt(item, "required_capabilities")
                     var j = 0
-                    while j < bindings.unwrap().length() {
-                        let b = gpuVkJsonAt(bindings.unwrap(), j); let kind = gpuVkJsonText(b, "kind"); let access = gpuVkJsonText(b, "access")
+                    while j < item.objectValues[bindings].length() {
+                        let b = item.objectValues[bindings].arrayValue[j]; let kind = gpuVkJsonText(b, "kind"); let access = gpuVkJsonText(b, "access")
                         let group = gpuVkJsonInt(b, "group"); let binding = gpuVkJsonInt(b, "binding")
                         let stride = gpuVkJsonInt(b, "element_stride"); let minimum = gpuVkJsonInt(b, "minimum_binding_bytes")
                         var descriptorType = 7; if kind == "uniform" { descriptorType = 6 }
                         if group < 0 or group >= 4 or binding < 0 or binding > 65535 or stride < 1 or stride > 64 or minimum < 0 or (kind != "storage" and kind != "uniform") or (access != "read" and access != "write" and access != "read_write") or (kind == "uniform" and access != "read") { valid = false }
-                        let count = b.get("count")
-                        if count != null { let value = count.unwrap(); if not value.isNumber() or value.getNumber() != 1.0 { valid = false } }
-                        count.free()
+                        let count = gpuVkJsonMember(b, "count")
+                        if count >= 0 { let value = b.objectValues[count]; if not value.isNumber() or value.getNumber() != 1.0 { valid = false } }
                         let typeCode = gpuVkJsonInt(b, "type"); let valueType = gpuVkJsonInt(b, "value_type"); let scalarType = gpuVkJsonInt(b, "scalar_type"); let lanes = gpuVkJsonInt(b, "lanes")
                         var resource = 1; if access == "write" { resource = 2 }; if access == "read_write" { resource = 3 }; if kind == "uniform" { resource = 4 }
                         var expectedStride = lanes * 4; if lanes == 3 { expectedStride = 16 }
@@ -124,18 +130,17 @@ class GpuVulkanArtifact {
                         owner.bindings.push(GpuVulkanBinding{group: group, binding: binding, descriptorType: descriptorType, count: 1, write: access != "read", stride: stride, minimumBytes: minimum, typeCode: typeCode, valueType: valueType, scalarType: scalarType, lanes: lanes, fault: false})
                         if group + 1 > owner.groups { owner.groups = group + 1 }; j = j + 1
                     }
-                    if fault.unwrap().getBool() {
+                    if item.objectValues[fault].getBool() {
                         let binding = gpuVkJsonInt(item, "fault_binding")
                         if binding < 0 or binding > 65535 { valid = false }
                         var k = 0; while k < owner.bindings.length() { if owner.bindings[k].group == 0 and owner.bindings[k].binding == binding { valid = false }; k = k + 1 }
                         owner.bindings.push(GpuVulkanBinding{group: 0, binding: binding, descriptorType: 7, count: 1, write: true, stride: 4, minimumBytes: 4, typeCode: 0, valueType: 3, scalarType: 3, lanes: 1, fault: true})
                         if owner.groups == 0 { owner.groups = 1 }
                     } else {
-                        let fb = item.get("fault_binding"); if fb == null or not fb.unwrap().isNumber() or fb.unwrap().getNumber() != -1.0 { valid = false }
-                        fb.free()
+                        let fb = gpuVkJsonMember(item, "fault_binding")
+                        if fb < 0 or not item.objectValues[fb].isNumber() or item.objectValues[fb].getNumber() != -1.0 { valid = false }
                     }
                 }
-                workgroup.free(); bindings.free(); fault.free()
             }
             i = i + 1
         }
@@ -154,11 +159,11 @@ class GpuVulkanArtifact {
         conformance.releaseContainer()
         let binaryHash = gpuVkDigest(binary); let layoutHash = gpuVkDigest(reflection)
         if binaryHash.isErr() or layoutHash.isErr() {
-            if binaryHash.isOkay() { seen_string_release_owned(binaryHash.unwrap()) } else { binaryHash.unwrapErr().release() }
-            if layoutHash.isOkay() { seen_string_release_owned(layoutHash.unwrap()) } else { layoutHash.unwrapErr().release() }
-            binaryHash.releaseContainer(); layoutHash.releaseContainer(); owner.release(); return Err<GpuVulkanArtifact, GpuError>(gpuVkPipelineOom("gpu.vulkan.artifact"))
+            if binaryHash.isOkay() { seen_string_release_owned(binaryHash.intoOk()) } else { binaryHash.intoErr().release() }
+            if layoutHash.isOkay() { seen_string_release_owned(layoutHash.intoOk()) } else { layoutHash.intoErr().release() }
+            owner.release(); return Err<GpuVulkanArtifact, GpuError>(gpuVkPipelineOom("gpu.vulkan.artifact"))
         }
-        let first = binaryHash.unwrap(); let second = layoutHash.unwrap(); binaryHash.releaseContainer(); layoutHash.releaseContainer()
+        let first = binaryHash.intoOk(); let second = layoutHash.intoOk()
         seen_string_release_owned(owner.identity); owner.identity = gpuVkPipelineIdentity(first, second, entry)
         seen_string_release_owned(first); seen_string_release_owned(second)
         return Ok<GpuVulkanArtifact, GpuError>(owner)
