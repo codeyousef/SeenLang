@@ -383,6 +383,13 @@ fun dropCanonicalType(typeName: String) r: String {
     }
     let sourceOption = moduleSourceOptionIdentityImpl(trimmed)
     if sourceOption != "" { return sourceOption }
+    // A selected hosted Option keeps its physical namespace spelling at use
+    // sites, but its glue is published under the Source Option identity.
+    let hostedKey = dropHostedAggregateKey(trimmed)
+    if hostedKey != "" {
+        let hostedOption = moduleSourceOptionIdentityImpl(hostedKey)
+        if hostedOption != "" { return hostedOption }
+    }
     if trimmed.startsWith("Optional<") {
         return "Option<" + trimmed.substring(9, trimmed.length())
     }
@@ -403,6 +410,35 @@ fun dropCanonicalType(typeName: String) r: String {
         }
     }
     return trimmed
+}
+
+fun dropHexDigitValue(byte: Int) r: Int {
+    if byte >= 48 and byte <= 57 { return byte - 48 }
+    if byte >= 97 and byte <= 102 { return byte - 87 }
+    return -1
+}
+
+// The demand key behind a hosted aggregate namespace
+// ("__seen_module_<hex>_" encoding "hosted/aggregate/<key>"), or "".
+fun dropHostedAggregateKey(name: String) r: String {
+    let prefix = "__seen_module_"
+    if not name.startsWith(prefix) or not name.endsWith("_") { return "" }
+    let hexStart = prefix.length()
+    let hexEnd = name.length() - 1
+    if hexEnd <= hexStart or (hexEnd - hexStart) % 2 != 0 { return "" }
+    let decoded = StringBuilder.new()
+    var i = hexStart
+    while i < hexEnd {
+        let high = dropHexDigitValue(name.byteAt(i))
+        let low = dropHexDigitValue(name.byteAt(i + 1))
+        if high < 0 or low < 0 { return "" }
+        decoded.appendByte(high * 16 + low)
+        i = i + 2
+    }
+    let identity = decoded.toString()
+    let marker = "hosted/aggregate/"
+    if not identity.startsWith(marker) { return "" }
+    return identity.substring(marker.length(), identity.length())
 }
 
 // Base name of a generic spelling ("Box" for "Box<Leaf>"), or the name.
