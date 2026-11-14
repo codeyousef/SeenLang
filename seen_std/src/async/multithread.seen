@@ -25,7 +25,7 @@ class ExecutorJoinSelection {
     var id: Int
     var target: Int
     fun release() r: Void {
-        let core = take(this.core); core.release()
+        this.core.cleanup(); this.core.free()
         this.free()
     }
 }
@@ -232,9 +232,9 @@ class ExecutorJoinHandle<T: Send + ExecutorJob> {
         return Ok<ExecutorJoinReport<T>, AsyncError>(report)
     } }
 
-    fun release() r: Void { this.drop(); this.free() }
+    fun release() r: Void { this.cleanup(); this.free() }
 
-    fun drop() r: Void { unsafe {
+    fun cleanup() r: Void { unsafe {
         // Take moves the EXISTING native count/record into an empty lease.
         // Destruction therefore works even when all count/binding budgets
         // are full and revokes this address before its header is reusable.
@@ -250,6 +250,8 @@ class ExecutorJoinHandle<T: Send + ExecutorJob> {
         if owner.target != 0 { owner.core.abandon(owner.slot, owner.id) }
         owner.release()
     } }
+    fun drop() r: Void { this.cleanup() }
+
 }
 
 // Submission consumes the owner on every path. Rejection returns that same
@@ -355,7 +357,7 @@ fun executorSubmitWitness<T: Send + ExecutorJob>(core: ExecutorCoreLease, task: 
 
 @move
 class MultithreadExecutor<T: Send + ExecutorJob> {
-    var core: ExecutorCoreLease
+    var core: Option<ExecutorCoreLease>
     var disposed: Bool
 
     static fun create(limits: ExecutorLimits)
@@ -397,10 +399,9 @@ class MultithreadExecutor<T: Send + ExecutorJob> {
             core.changed = changed
         }
         if status != (0 as Int32) {
-            if core.dispose() != (0 as Int32) {
+            if core.dispose(false) != (0 as Int32) {
                 abort("executor partial construction cannot be released")
             }
-            core.free()
             return Err<MultithreadExecutor<T>, AsyncError>(executorFailure(
                 status, "executor.create", 0 as UInt64))
         }
@@ -426,21 +427,21 @@ class MultithreadExecutor<T: Send + ExecutorJob> {
             return Err<MultithreadExecutor<T>, AsyncError>(executorFailure(
                 status, "executor.create", 0 as UInt64))
         }
-        return Ok<MultithreadExecutor<T>, AsyncError>(MultithreadExecutor<T>{core: lease, disposed: false})
+        return Ok<MultithreadExecutor<T>, AsyncError>(MultithreadExecutor<T>{core: Some<ExecutorCoreLease>(lease), disposed: false})
     } }
 
     fun spawn(task: T, witness: dyn ExecutorJob, context: AsyncOperationContext)
         r: Result<ExecutorJoinHandle<T>, SpawnFailure<T>> {
-        return executorSubmitWitness<T>(this.core, task, witness, context, 0)
+        return executorSubmitWitness<T>(this.core.unwrap(), task, witness, context, 0)
     }
 
     fun spawnOwned(task: ExecutorOwnedJob<T>, context: AsyncOperationContext)
         r: Result<ExecutorJoinHandle<T>, SpawnFailure<ExecutorOwnedJob<T>>> {
-        return executorSubmit<T>(this.core, task, context, 0)
+        return executorSubmit<T>(this.core.unwrap(), task, context, 0)
     }
 
     fun shutdown(cancelPending: Bool) r: Result<Bool, AsyncError> {
-        let status = this.core.shutdown(cancelPending)
+        let status = this.core.unwrap().shutdown(cancelPending)
         if status != (0 as Int32) {
             return Err<Bool, AsyncError>(executorFailure(status,
                 "executor.shutdown", 0 as UInt64))
@@ -449,7 +450,7 @@ class MultithreadExecutor<T: Send + ExecutorJob> {
     }
 
     fun close() r: Result<Bool, AsyncError> {
-        let status = this.core.close()
+        let status = this.core.unwrap().close()
         if status != (0 as Int32) {
             return Err<Bool, AsyncError>(executorFailure(status,
                 "executor.close", 0 as UInt64))
@@ -460,7 +461,7 @@ class MultithreadExecutor<T: Send + ExecutorJob> {
     /// Final owner destruction after all external users have stopped. close
     /// remains idempotent until this method consumes the executor object.
     fun release() r: Result<Bool, AsyncError> {
-        let status = this.core.close()
+        let status = this.core.unwrap().close()
         if status != (0 as Int32) {
             return Err<Bool, AsyncError>(executorFailure(status,
                 "executor.release", 0 as UInt64))
@@ -472,11 +473,12 @@ class MultithreadExecutor<T: Send + ExecutorJob> {
         if this.disposed { return }
         // The coordinator joins before releasing its lease, so the final
         // native worker count can never initiate a self-join destructor.
-        if this.core.shutdown(true) != (0 as Int32) {
+        this.disposed = true
+        let core = take(this.core).intoSome()
+        if core.shutdown(true) != (0 as Int32) {
             abort("executor coordinator could not join its workers")
         }
-        this.disposed = true
-        let core = take(this.core); core.release()
+        core.release()
     }
     fun drop() r: Void { this.cleanup() }
 

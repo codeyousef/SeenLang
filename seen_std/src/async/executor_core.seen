@@ -165,7 +165,7 @@ class ExecutorCoreLease {
             let ticket = state.tickets[slot].unwrap()
             if ticket.state != EXECUTOR_RUNNING { abort("executor selected a non-running task") }
             id = ticket.id
-            operationAddress = ticket.operation as Int
+            operationAddress = ticket.operation.unwrap() as Int
             ticketAddress = ticket as Int
         }
         this.endState()
@@ -193,7 +193,7 @@ class ExecutorCoreLease {
                     let token = this.token
                     let address = this.payloadAddress
                     let running = seen_executor_context_ticket(this, token, address)
-                    succeeded = running.job.run(context)
+                    succeeded = running.job.unwrap().run(context)
                 } else {
                     let error = checked.intoErr()
                     failure = executorErrorStatus(error)
@@ -684,14 +684,15 @@ class ExecutorCoreLease {
         return seen_executor_core_view_bound(this, this.token, this.payloadAddress)
     }
 
-    fun drop() r: Void { unsafe {
+    fun cleanup() r: Void { unsafe {
         if seen_executor_core_release_bound(&this.token, this as Int,
             this.payloadAddress) != (0 as Int32) {
             abort("executor core lease ownership was violated")
         }
     } }
     // Explicit cleanup also runs while a dependency is still migrating.
-    fun release() r: Void { this.drop(); this.free() }
+    fun drop() r: Void { this.cleanup() }
+    fun release() r: Void { this.cleanup(); this.free() }
 }
 
 // Wrappers have independent heap lifetimes even if a callback is currently
@@ -748,14 +749,15 @@ class ExecutorCoreGuard {
         return seen_executor_core_guard_wait(this, token, address, deadline)
     } }
 
-    fun drop() r: Void { unsafe {
+    fun cleanup() r: Void { unsafe {
         if seen_executor_core_guard_release(&this.token, this as Int,
             this.payloadAddress) != (0 as Int32) {
             abort("executor core lock ownership was violated")
         }
     } }
     // Explicit cleanup also runs while a dependency is still migrating.
-    fun release() r: Void { this.drop(); this.free() }
+    fun drop() r: Void { this.cleanup() }
+    fun release() r: Void { this.cleanup(); this.free() }
 }
 
 // Called only after the final strong count is gone. Coordinator destruction
@@ -763,15 +765,9 @@ class ExecutorCoreGuard {
 @unsafe
 fun executorDisposeCore(address: Int) r: Void {
     let core = address as ExecutorCore
-    if core.dispose() != (0 as Int32) {
+    if core.dispose(true) != (0 as Int32) {
         abort("executor final core cleanup failed")
     }
-    // No legitimate allocation can reuse this address before core.free().
-    // Clear only its duplicate-adoption publication, not the finalizing slot.
-    if seen_executor_core_finish_cleanup(address) != (0 as Int32) {
-        abort("executor core cleanup lost its native callback authority")
-    }
-    core.free()
 }
 
 let EXECUTOR_PENDING: Int = 0
@@ -905,8 +901,8 @@ fun executorContextFailure(status: Int32, operation: String, progress: UInt64,
 class ExecutorTicket {
     var id: Int
     var abandoned: Bool
-    var job: dyn ExecutorJob
-    var operation: AsyncOperationContext
+    var job: Option<dyn ExecutorJob>
+    var operation: Option<AsyncOperationContext>
     var state: Int
     var cancelled: Bool
     var failure: Int32
@@ -980,10 +976,10 @@ fun executorErrorStatus(error: AsyncError) r: Int32 {
 fun executorReleaseTicket(ticket: ExecutorTicket, releaseJob: Bool) r: Void {
     // Explicit takes preserve the container while transferring its owners.
     // Preserve declared cleanup order, with no borrowed payload destruction.
-    let job = take(ticket.job)
-    let operation = take(ticket.operation)
-    let diagnostic = replace(ticket.diagnostic, None<TaskDiagnostic>())
-    let fallback = replace(ticket.fallback, None<TaskDiagnostic>())
+    let job = take(ticket.job).intoSome()
+    let operation = take(ticket.operation).intoSome()
+    let diagnostic = take(ticket.diagnostic)
+    let fallback = take(ticket.fallback)
     let jobBox = job as *Void
     if releaseJob and not job.release() {
         abort("executor job destructor violated its ownership contract")
@@ -1156,7 +1152,7 @@ class ExecutorCore {
         let ticket = this.tickets[slot].unwrap()
         if ticket.state != EXECUTOR_RUNNING { return 1 as Int32 }
         if fallback {
-            if ticket.operation.fallbackPolicy != 1 { return 4 as Int32 }
+            if ticket.operation.unwrap().fallbackPolicy != 1 { return 4 as Int32 }
             if ticket.fallback.isSome() { return 2 as Int32 }
         } else { if ticket.failure != (0 as Int32) { return 6 as Int32 } }
         return 0 as Int32
@@ -1325,7 +1321,7 @@ class ExecutorCore {
         // task scan is needed to locate space in the bounded ticket table.
         this.freeCount = this.freeCount - 1
         this.nextId = this.nextId + 1
-        let ticket = ExecutorTicket{id: id, abandoned: false, job: job, operation: operation,
+        let ticket = ExecutorTicket{id: id, abandoned: false, job: Some<dyn ExecutorJob>(job), operation: Some<AsyncOperationContext>(operation),
             state: EXECUTOR_PENDING, cancelled: false, failure: 0 as Int32,
             progress: 0 as UInt64, diagnostic: None<TaskDiagnostic>(), fallback: None<TaskDiagnostic>()}
         let empty = replace(this.tickets[slot], Some<ExecutorTicket>(ticket))
@@ -1415,8 +1411,10 @@ class ExecutorCore {
         return 0 as Int32
     } }
 
-    fun dispose() r: Int32 { unsafe {
-        if this.mutex != (0 as UInt64) {
+    fun dispose(finalNativeOwner: Bool) r: Int32 { unsafe {
+        // Logical close has already sealed native admission; do not reacquire
+        // its lock, but still release every owned field at final disposal.
+        if not this.closed and this.mutex != (0 as UInt64) {
             let locked = this.lock(EXECUTOR_FOREVER)
             if locked != (0 as Int32) { return locked }
             let borrowed = this.syncOwners > 0
@@ -1431,22 +1429,27 @@ class ExecutorCore {
         if conditionStatus != (0 as Int32) { return conditionStatus }
         let mutexStatus = seen_sync_mutex_destroy(&this.mutex)
         if mutexStatus != (0 as Int32) { return mutexStatus }
-        var i = 0
-        while i < this.tickets.length() {
-            if this.tickets[i].isSome() {
-                let pending = replace(this.tickets[i], None<ExecutorTicket>())
-                let ticket = pending.intoSome()
-                executorReleaseTicket(ticket, true)
-            }
-            this.tickets[i].free()
-            i = i + 1
+        var left = 0
+        var right = this.tickets.length() - 1
+        while left < right { this.tickets.swap(left, right); left = left + 1; right = right - 1 }
+        while this.tickets.length() > 0 {
+            let pending = this.tickets.pop()
+            if pending.isSome() { executorReleaseTicket(pending.intoSome(), true) }
+            else { pending.free() }
         }
         this.threads.free()
         this.queue.free()
         this.tickets.free()
         this.freeSlots.free()
+        this.limits.free()
         this.closed = true
         this.outstanding = 0
+        // End duplicate-adoption publication while the allocation is still
+        // live. The finalizing native slot remains authoritative until return.
+        if finalNativeOwner and seen_executor_core_finish_cleanup(this as Int) != (0 as Int32) {
+            abort("executor core cleanup lost its native callback authority")
+        }
+        this.free()
         return 0 as Int32
     } }
 }
@@ -1465,7 +1468,7 @@ class ExecutorTaskContext {
     var depth: Int
 
     fun release() r: Void {
-        let core = take(this.core); core.release()
+        this.core.cleanup(); this.core.free()
         this.free()
     }
 

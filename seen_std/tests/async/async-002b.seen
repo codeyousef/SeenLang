@@ -124,10 +124,10 @@ class Fixture {
         let limits = ExecutorLimits{workers: 1, tasks: 16, queued: 16,
             helpDepth: 8, stackBytes: 1048576 as UInt64}
         let pool = must(MultithreadExecutor<SyncProbe>.create(limits)); limits.free()
-        return Fixture{pool: pool, queue: must(AsyncQueue<Int>.create(pool.core, 1)),
-            group: must(AsyncWaitGroup.create(pool.core, 2, 2)),
-            phase: must(AsyncBarrier.create(pool.core, 2)),
-            reduction: must(AsyncIntReduction.create(pool.core, 2)),
+        return Fixture{pool: pool, queue: must(AsyncQueue<Int>.create(pool.core.unwrap(), 1)),
+            group: must(AsyncWaitGroup.create(pool.core.unwrap(), 2, 2)),
+            phase: must(AsyncBarrier.create(pool.core.unwrap(), 2)),
+            reduction: must(AsyncIntReduction.create(pool.core.unwrap(), 2)),
             started: must(AtomicInt.create(0 as Int64)),
             releases: must(AtomicInt.create(0 as Int64))}
     }
@@ -168,7 +168,7 @@ fun main() r: Int { unsafe {
     let happy = Fixture.create()
     var round = 0
     while round < 20 {
-        let tasks = must(TaskGroup<SyncProbe>.create(happy.pool.core, 2, ctx))
+        let tasks = must(TaskGroup<SyncProbe>.create(happy.pool.core.unwrap(), 2, ctx))
         must(spawnSyncProbe(tasks,happy.job(2, 0), ctx))
         must(spawnSyncProbe(tasks,happy.job(1, 42), ctx))
         let values = mustJobs(tasks.barrier(ctx))
@@ -176,7 +176,7 @@ fun main() r: Int { unsafe {
         releaseJobs(values); must(tasks.release())
         round = round + 1
     }
-    let phaseTasks = must(TaskGroup<SyncProbe>.create(happy.pool.core, 2, ctx))
+    let phaseTasks = must(TaskGroup<SyncProbe>.create(happy.pool.core.unwrap(), 2, ctx))
     must(spawnSyncProbe(phaseTasks,happy.job(3, 0), ctx))
     must(spawnSyncProbe(phaseTasks,happy.job(3, 1), ctx))
     releaseJobs(mustJobs(phaseTasks.barrier(ctx))); must(phaseTasks.release())
@@ -188,7 +188,7 @@ fun main() r: Int { unsafe {
     println("PASS: ASYNC-002B_happy")
 
     let partial = Fixture.create()
-    let failed = must(TaskGroup<SyncProbe>.create(partial.pool.core, 2, ctx))
+    let failed = must(TaskGroup<SyncProbe>.create(partial.pool.core.unwrap(), 2, ctx))
     must(spawnSyncProbe(failed,partial.job(0, 7), ctx))
     must(spawnSyncProbe(failed,partial.job(5, 0), ctx))
     let result = failed.barrier(ctx)
@@ -200,8 +200,8 @@ fun main() r: Int { unsafe {
     println("PASS: ASYNC-002B_partial")
 
     let invalid = Fixture.create()
-    if not errorIs(AsyncWaitGroup.create(invalid.pool.core, 2, 1), "async.limit") { return 7 }
-    if not errorIs(AsyncQueue<Int>.create(invalid.pool.core, 17), "async.limit") { return 8 }
+    if not errorIs(AsyncWaitGroup.create(invalid.pool.core.unwrap(), 2, 1), "async.limit") { return 7 }
+    if not errorIs(AsyncQueue<Int>.create(invalid.pool.core.unwrap(), 17), "async.limit") { return 8 }
     if not errorIs(invalid.pool.close(), "async.invalid") { return 9 }
     must(invalid.reduction.submit(0, 9223372036854775807, ctx))
     must(invalid.reduction.submit(1, 1, ctx))
@@ -211,7 +211,7 @@ fun main() r: Int { unsafe {
     println("PASS: ASYNC-002B_limit")
 
     let cancel = Fixture.create()
-    let cancelled = must(TaskGroup<SyncProbe>.create(cancel.pool.core, 1, ctx))
+    let cancelled = must(TaskGroup<SyncProbe>.create(cancel.pool.core.unwrap(), 1, ctx))
     must(spawnSyncProbe(cancelled,cancel.job(4, 0), ctx))
     var spins = 0
     while must(cancel.started.load(MemoryOrder.SeqCst)) == (0 as Int64) and spins < 1000000 {

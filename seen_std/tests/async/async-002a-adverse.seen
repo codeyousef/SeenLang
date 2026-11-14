@@ -82,14 +82,14 @@ fun waitingErrors(ctx: AsyncOperationContext, cancelled: AsyncOperationContext,
     var spins = 0
     while atomicValue(started) == (0 as Int64) and spins < 1000000 { __ThreadYield(); spins = spins + 1 }
     if atomicValue(started) != (1 as Int64) { abort("paused executor job did not start") }
-    expectError(pool.core.observe(handle.slot, handle.id, true), "async.unavailable", 3 as UInt64)
-    if pool.core.reap(handle.slot, handle.id, false) { abort("running task was reaped") }
-    if pool.core.wait(handle.slot, handle.id, cancelled, 0) != (9 as Int32) or
-        pool.core.wait(handle.slot, handle.id, expired, 0) != (7 as Int32) { abort("wait ignored cancellation/deadline") }
+    expectError(pool.core.unwrap().observe(handle.slot, handle.id, true), "async.unavailable", 3 as UInt64)
+    if pool.core.unwrap().reap(handle.slot, handle.id, false) { abort("running task was reaped") }
+    if pool.core.unwrap().wait(handle.slot, handle.id, cancelled, 0) != (9 as Int32) or
+        pool.core.unwrap().wait(handle.slot, handle.id, expired, 0) != (7 as Int32) { abort("wait ignored cancellation/deadline") }
     let invalid = context(); invalid.fallbackPolicy = 2
-    if pool.core.wait(handle.slot, handle.id, invalid, 0) != (1 as Int32) { abort("wait accepted invalid context") }
+    if pool.core.unwrap().wait(handle.slot, handle.id, invalid, 0) != (1 as Int32) { abort("wait accepted invalid context") }
     invalid.fallbackPolicy = 0; invalid.limits.maxTasks = 0
-    if pool.core.wait(handle.slot, handle.id, invalid, 0) != (2 as Int32) { abort("wait accepted invalid limits") }
+    if pool.core.unwrap().wait(handle.slot, handle.id, invalid, 0) != (2 as Int32) { abort("wait accepted invalid limits") }
     executorReleaseContext(invalid)
     expectError(handle.waitForTerminal(cancelled), "async.cancelled", 3 as UInt64)
     expectError(handle.join(expired), "async.timeout", 3 as UInt64)
@@ -170,7 +170,7 @@ fun retainedClosedCore() r: Void {
         let cfg = limits()
         let pool = must(MultithreadExecutor<AdverseExecutorJob>.create(cfg))
         cfg.free()
-        let retained = must(pool.core.cloneShared())
+        let retained = must(pool.core.unwrap().cloneShared())
         must(pool.close())
         if not retained.isClosed() or not retained.isStopped() or
             seen_executor_live_cores() != before + (1 as UInt64) {
@@ -243,7 +243,7 @@ fun joinAllocationAuthority(ctx: AsyncOperationContext) r: Void { unsafe {
         must(finished.waitForTerminal(ctx))
         let address = finished as Int
         let slot = finished.slot; let id = finished.id
-        let retained = must(pool.core.cloneShared())
+        let retained = must(pool.core.unwrap().cloneShared())
         finished.free()
         waitCounter(releases, (round * 2 + 1) as Int64)
         // Both instantiated handles have identical physical header size.
@@ -329,14 +329,14 @@ fun main() r: Int { unsafe {
     joinAllocationAuthority(ctx)
     rejectedOwnerRoundTrip(ctx)
     let cfg = limits(); let pool = must(MultithreadExecutor<AdverseExecutorJob>.create(cfg)); cfg.free()
-    if pool.core.progress() != (0 as UInt64) { abort("new executor had progress") }
+    if pool.core.unwrap().progress() != (0 as UInt64) { abort("new executor had progress") }
     let first = AdverseExecutorJob{number: 1}
     let recoveredfirst = rejectedSpawn(pool.spawn(first, first, cancelled), "async.cancelled", 0 as UInt64)
     recoveredfirst.release()
     let second = AdverseExecutorJob{number: 2}
     let recoveredsecond = rejectedSpawn(pool.spawn(second, second, expired), "async.timeout", 0 as UInt64)
     recoveredsecond.release()
-    staleTickets(pool.core, ctx)
+    staleTickets(pool.core.unwrap(), ctx)
     let task = AdverseExecutorJob{number: 7}
     let handle = must(pool.spawn(task, task, ctx))
     if must(handle.waitForTerminal(ctx)) != (0 as Int32) or not must(handle.isTerminal()) { abort("completed task not terminal") }
@@ -351,19 +351,19 @@ fun main() r: Int { unsafe {
     expectError(report.takeTask(), "async.invalid", 3 as UInt64)
     expectError(report.takeError(), "async.invalid", 3 as UInt64)
     report.release(); inactive(reportHandle, ctx); reportHandle.free()
-    let queue = must(AsyncQueue<AdverseExecutorJob>.create(pool.core, 1))
+    let queue = must(AsyncQueue<AdverseExecutorJob>.create(pool.core.unwrap(), 1))
     expectError(pool.release(), "async.invalid", 0 as UInt64)
     must(queue.close()); must(queue.release())
-    must(pool.close()); if pool.core.progress() != (2 as UInt64) { abort("closed executor lost completion progress") }
+    must(pool.close()); if pool.core.unwrap().progress() != (2 as UInt64) { abort("closed executor lost completion progress") }
     must(pool.close())
-    if not must(pool.shutdown(false)) or not pool.core.isClosed() or
-        not pool.core.isStopped() or pool.core.progress() != (2 as UInt64) {
+    if not must(pool.shutdown(false)) or not pool.core.unwrap().isClosed() or
+        not pool.core.unwrap().isStopped() or pool.core.unwrap().progress() != (2 as UInt64) {
         abort("shutdown after close changed the completed executor state")
     }
     let retained = AdverseExecutorJob{number: 10}
     let recoveredretained = rejectedSpawn(pool.spawn(retained, retained, ctx), "async.invalid", 0 as UInt64)
     recoveredretained.release()
-    expectError(pool.core.observe(0, 0, true), "async.invalid", 0 as UInt64)
+    expectError(pool.core.unwrap().observe(0, 0, true), "async.invalid", 0 as UInt64)
     must(pool.release())
     executorReleaseContext(ctx); executorReleaseContext(cancelled); executorReleaseContext(expired)
     if seen_memory_used_bytes() != memory or seen_executor_live_threads() != threads or
