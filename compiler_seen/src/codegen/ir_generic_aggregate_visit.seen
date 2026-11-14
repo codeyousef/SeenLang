@@ -2,7 +2,7 @@
 /// so substituting one shape never mutates another shape or its erased template.
 import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode, BlockNode, ParserExpressionNode, AnnotationNode, genericParameterCount, genericParameterNameAt, getUiSlotCount, getUiSlotBlock, functionReturnConvention}
 import typechecker.lexical_semantic.{semanticGlobalEncodedType, registerSemanticFunctionInto, collectSemanticDeclarationsInto}
-import codegen.ir_generic_aggregate.{requireGenericBoundRuntimeTypeImpl, genericBoundConventionsReadyImpl, genericHierarchyClassBodyRequiredImpl, GenericAggregateDemand, genericAggregateDemandAtImpl, takeGenericAggregateItemImpl, restoreGenericAggregateItemImpl, g_genericAggregateDemands, g_genericAggregateOpenParameters, genericAggregateRegistryImpl, rewriteGenericAggregateSpellingImpl, substituteGenericAggregateSpellingImpl, genericAggregateResolveTypeImpl, genericAggregateValueTypeImpl, recordGenericAggregateFunctionBodyImpl, rejectGenericAggregateImpl, GenericFunctionItemDemand, collectGenericFunctionItemsImpl, markGenericHierarchyBodyImpl, solveGenericHierarchyBodyCallsImpl, markGenericHierarchyClassBodyImpl}
+import codegen.ir_generic_aggregate.{requireGenericBoundRuntimeTypeImpl, genericBoundConventionsReadyImpl, genericHierarchyClassBodyRequiredImpl, GenericAggregateDemand, genericAggregateDemandAtImpl, takeGenericAggregateItemImpl, restoreGenericAggregateItemImpl, g_genericAggregateDemands, g_genericAggregateOpenParameters, genericAggregateRegistryImpl, rewriteGenericAggregateSpellingImpl, substituteGenericAggregateSpellingImpl, genericAggregateResolveTypeImpl, genericAggregateValueTypeImpl, recordGenericAggregateFunctionBodyImpl, rejectGenericAggregateImpl, GenericFunctionItemDemand, collectGenericFunctionItemsImpl, markGenericHierarchyBodyImpl, solveGenericHierarchyBodyCallsImpl, markGenericHierarchyClassBodyImpl, genericAggregateTrustedOptionDeclarationImpl}
 import typechecker.type_ref.{TypeRef, parseTypeRef}
 import typechecker.semantic_registry.{SemanticDiagnostic, semanticCanonicalDeclaration, semanticClassHasInheritance}
 import typechecker.ownership_rules.{conventionTableWord, conventionTableReason, conventionTableSet, ownershipTypeIsCopy, functionResultHasBorrowedNullablePayload}
@@ -605,6 +605,41 @@ fun stripInstantiatedWhereBoundsImpl(function: FunctionNode,
     function.decorators = decorators
 }
 
+// Nullable substitution is idempotent: for T=Payload?, the declared T?
+// field is already the T value. The outer Source Option tag distinguishes
+// Some(null) from None; its getter must not unwrap that payload a second time.
+fun normalizeNullableSourceOptionQueryExpressionImpl(expression: ParserExpressionNode) r: Void {
+    if expression.kind != "MethodCall" or expression.callee != "unwrap" or
+        expression.arguments.length() != 0 or expression.operands.length() != 1 { return }
+    let receiver = expression.operands[0]
+    if receiver.kind != "MemberAccess" or receiver.variableName != "value" or
+        receiver.literalValue != "this" or receiver.operands.length() != 0 { return }
+    let ownedReceiver = expression.operands.pop()
+    expression.kind = "MemberAccess"
+    expression.variableName = "value"
+    expression.literalValue = "this"
+    expression.callee = ""
+    // The removed receiver owns no descendant nodes. The existing call node
+    // becomes the field read without aliasing any child owner or AST array.
+    ownedReceiver.free()
+}
+fun normalizeNullableSourceOptionQueryBlockImpl(block: BlockNode, depth: Int) r: Void {
+    if depth > 256 {
+        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] Source Option query nesting limit exceeded")
+    }
+    var i = 0
+    while i < block.statements.length() {
+        let statement = block.statements[i]
+        if statement.kind == "Return" {
+            normalizeNullableSourceOptionQueryExpressionImpl(statement.returnValue)
+        }
+        normalizeNullableSourceOptionQueryBlockImpl(statement.thenBranch, depth + 1)
+        normalizeNullableSourceOptionQueryBlockImpl(statement.elseBranch, depth + 1)
+        normalizeNullableSourceOptionQueryBlockImpl(statement.loopBody, depth + 1)
+        i = i + 1
+    }
+}
+
 fun instantiateGenericAggregateClassImpl(item: ItemNode,
     demandIndex: Int) r: Void {
     let owner = genericAggregateDemandAtImpl(demandIndex).owner
@@ -643,6 +678,19 @@ fun instantiateGenericAggregateClassImpl(item: ItemNode,
     }
     if parameters.length() != arguments.length() {
         rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] concrete class parameter mismatch")
+    }
+    let sourceDeclaration = genericAggregateRegistryImpl().findCanonical(
+        semanticCanonicalDeclaration(owner, declaration))
+    if genericAggregateTrustedOptionDeclarationImpl(sourceDeclaration) and
+        arguments.length() == 1 and arguments[0].nullable {
+        methodIndex = 0
+        while methodIndex < classNode.methods.length() {
+            let method = classNode.methods[methodIndex]
+            if method.name == "Unwrap" or method.name == "Expect" or method.name == "UnwrapOr" {
+                normalizeNullableSourceOptionQueryBlockImpl(method.body, 0)
+            }
+            methodIndex = methodIndex + 1
+        }
     }
     visitGenericAggregateClassImpl(classNode, owner, parameters,
         arguments, firstInstantiation, true)

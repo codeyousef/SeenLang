@@ -1,0 +1,62 @@
+import core.option.{Option, Some, None}
+extern "C" fun seen_memory_used_bytes() r: Int64
+var queryPayloadDrops: Int = 0
+class QueryPayload {
+    var number: Int
+    fun drop() r: Void { queryPayloadDrops = queryPayloadDrops + 1 }
+}
+data struct QueryRecord(label: String, payload: QueryPayload, number: Int)
+fun requireQuery(condition: Bool) r: Void {
+    if not condition { abort("Source Option query changed its declared payload") }
+}
+fun queryBytes() r: Int64 { unsafe { return seen_memory_used_bytes() } }
+fun queryRound() r: Void {
+    let flags = Option<Bool>.WithValue(true)
+    requireQuery(flags.isSome() and flags.unwrap() and flags.Expect("flag"))
+    flags.Store(false)
+    requireQuery(not flags.Unwrap())
+    let previous = flags.Replace(true)
+    requireQuery(not previous.unwrap() and flags.unwrap())
+    previous.free()
+    flags.Clear()
+    requireQuery(flags.isNone() and flags.unwrapOr(true))
+    flags.free()
+    let small = Some<UInt8>(241 as UInt8)
+    requireQuery(small.unwrap() == (241 as UInt8) and small.expect("small") == (241 as UInt8))
+    small.free()
+    let text = Option<String>.WithValue("query-" + "payload")
+    requireQuery(text.unwrap() == "query-payload" and text.expect("text") == "query-payload")
+    text.Store("replacement-" + "payload")
+    requireQuery(text.UnwrapOr("default") == "replacement-payload")
+    text.Clear()
+    requireQuery(text.isNone() and text.unwrapOr("fallback") == "fallback")
+    text.free()
+    let record = Some<QueryRecord>(QueryRecord{label: "wide-" + "record",
+        payload: QueryPayload{number: 19}, number: 41})
+    requireQuery(record.unwrap().label == "wide-record" and
+        record.Expect("record").payload.number == 19 and record.unwrap().number == 41)
+    record.free()
+    // Nullable actual T already occupies the declared nullable field. The
+    // Source outer tag distinguishes this valid Some(null) from outer None.
+    let absent: QueryPayload? = null
+    let nullable = Some<QueryPayload?>(absent)
+    requireQuery(nullable.isSome())
+    requireQuery(nullable.unwrap().isNone() and nullable.Expect("nullable").isNone())
+    nullable.free()
+    let empty = None<QueryPayload?>()
+    requireQuery(empty.isNone())
+    empty.free()
+}
+fun main() r: Int {
+    queryRound()
+    requireQuery(queryPayloadDrops == 1)
+    let baseline = queryBytes()
+    var round = 0
+    while round < 50 {
+        queryRound()
+        requireQuery(queryPayloadDrops == round + 2 and queryBytes() == baseline)
+        round = round + 1
+    }
+    println("PASS: Source Option queries and mutators preserve typed and nullable payloads")
+    return 0
+}

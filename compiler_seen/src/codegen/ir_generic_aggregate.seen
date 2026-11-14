@@ -606,12 +606,14 @@ fun genericAggregateResolveTypeImpl(typeRef: TypeRef, moduleName: String,
         p = p + 1
     }
     if openParameter { typeRef.identityBase = "generic:" + typeRef.base }
-    // Result is a builtin spelling, but a visible declaration still owns its
-    // identity. This distinguishes trusted core Result from a nominal shadow.
-    if not openParameter and typeRef.kind == "named" and typeRef.base == "Result" and
-        typeRef.identityBase == "" {
+    // Builtin wrapper spellings still honor actual declarations and aliases.
+    // Source classes and nominal shadows are distinct from raw nullable types.
+    if not openParameter and typeRef.kind == "named" and
+        (typeRef.base == "Result" or typeRef.base == "Option" or
+            typeRef.base == "Optional") and typeRef.identityBase == "" {
         let declared = g_genericAggregateRegistry.lookupIndex(moduleName, typeRef.base)
-        if declared >= 0 and g_genericAggregateRegistry.kinds[declared] == "Class" {
+        if declared >= 0 {
+            index = declared
             typeRef.identityBase = g_genericAggregateRegistry.canonicalNames[declared]
         }
     }
@@ -638,7 +640,8 @@ fun genericAggregateResolveTypeImpl(typeRef: TypeRef, moduleName: String,
             depth + 1)
         i = i + 1
     }
-    if index >= 0 and g_genericAggregateRegistry.kinds[index] == "Alias" {
+    if index >= 0 and (g_genericAggregateRegistry.kinds[index] == "Alias" or
+        g_genericAggregateRegistry.kinds[index] == "TypeAlias") {
         let target = parseTypeRef(g_genericAggregateRegistry.declarationDetails[index], 0, 0, "")
         let names = Array<String>()
         i = 0
@@ -762,6 +765,18 @@ fun genericAggregateTrustedResultDeclarationImpl(index: Int) r: Bool {
         registry.genericParameterCountForOwner(registry.canonicalNames[index]) == 2
 }
 
+// Source Option methods read their declared nullable field and return the
+// actual T ABI. They are ordinary concrete class bodies, not runtime shims.
+fun genericAggregateTrustedOptionDeclarationImpl(index: Int) r: Bool {
+    if index < 0 or g_genericAggregateTrustedStdlibRoot == "" { return false }
+    let registry = genericAggregateRegistryImpl()
+    return registry.canonicalNames[index] == "seen_std.src.core.option::Option" and
+        registry.modules[index] == "seen_std.src.core.option" and
+        registry.files[index] == g_genericAggregateTrustedStdlibRoot + "/core/option.seen" and
+        registry.kinds[index] == "Class" and
+        registry.genericParameterCountForOwner(registry.canonicalNames[index]) == 1
+}
+
 // Existing demands are the mapping authority; a synthetic spelling alone is
 // never evidence of a Result. Source aliases are resolved in the caller's module.
 fun genericAggregateTypedResultDemandIndexImpl(spelling: String,
@@ -819,7 +834,13 @@ fun genericAggregateIsTrustedResultImpl(spelling: String,
 // registered standard wrapper; a same-named user class keeps its methods.
 fun genericAggregateOwnedOptionPayloadImpl(spelling: String,
     moduleName: String) r: String {
+    return genericAggregateOwnedOptionPayloadAtImpl(spelling, moduleName, 0)
+}
+fun genericAggregateOwnedOptionPayloadAtImpl(spelling: String,
+    moduleName: String, depth: Int) r: String {
+    if depth >= 32 { return "" }
     let reference = parseTypeRef(spelling, 0, 0, "")
+    defer { reference.free() }
     if not reference.valid { return "" }
     genericAggregateResolveTypeImpl(reference, moduleName, 0)
     if reference.nullable {
@@ -828,11 +849,16 @@ fun genericAggregateOwnedOptionPayloadImpl(spelling: String,
     }
     let registry = genericAggregateRegistryImpl()
     var index = registry.findCanonical(reference.identityBase)
+    if index >= 0 {
+        let original = registry.concreteTypeSourceIdentity(registry.canonicalNames[index])
+        if original != "" {
+            return genericAggregateOwnedOptionPayloadAtImpl(original, moduleName, depth + 1)
+        }
+    }
     if reference.arguments.length() == 1 and reference.base == "Option" and
         (reference.identityBase == "" or reference.identityBase == "Option") {
-        // T? normalizes to builtin Option<T> even in modules which need no
-        // core.option import. Only an unresolved builtin gets that ABI:
-        // a visible declaration must pass the same nominal provenance proof.
+        // Retain the unresolved legacy builtin descriptor only when no
+        // declaration exists. A real Source wrapper must pass provenance.
         index = registry.lookupIndex(moduleName, "Option")
         if index < 0 { return reference.arguments[0].canonicalIdentity() }
     }
@@ -1136,6 +1162,10 @@ fun rewriteGenericAggregateRefImpl(typeRef: TypeRef, moduleName: String,
         not trustedDefault and
         not localGenericForeignHandleAbi(g_genericAggregateRegistry, declarationIndex)
     var runtimeFamily = genericAggregateRuntimeTypeImpl(typeRef.base)
+    if declarationIndex >= 0 and
+        (typeRef.base == "Option" or typeRef.base == "Optional") {
+        runtimeFamily = false
+    }
     if declarationIndex >= 0 and typeRef.base == "Result" {
         if not genericAggregateTrustedResultDeclarationImpl(declarationIndex) or
             existingTypedResult or
@@ -1752,6 +1782,11 @@ fun collectGenericFunctionItemsImpl(program: ProgramNode, moduleName: String,
             table.diagnostics[0].message)
     }
     if discover {
+        let option = registry.findCanonical("seen_std.src.core.option::Option")
+        if genericAggregateTrustedOptionDeclarationImpl(option) {
+            g_genericBoundMethodBodies = true
+            markGenericHierarchyClassBodyImpl(registry.canonicalNames[option])
+        }
         var obligation = 0
         while obligation < table.constraintSummary.length() {
             let row = table.constraintSummary[obligation]

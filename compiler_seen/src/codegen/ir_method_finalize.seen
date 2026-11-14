@@ -12,7 +12,8 @@ import parser.real_parser.{ParserExpressionNode}
 import codegen.ir_optimization.{getNextRegFn, emitNullHandleCheckImpl}
 import codegen.ir_value_coercion.{reifyErasedWordImpl}
 import codegen.ir_field_lookup_state.{getMethodReturnTypeState}
-import codegen.ir_option_aggregate.{emitOptionAggregateUnwrapImpl, emitOptionExpectCheckImpl}
+import codegen.ir_option_aggregate.{emitOptionAggregateUnwrapImpl, emitOptionExpectCheckImpl, emitOptionIntoSomeImpl}
+import codegen.ir_link_gen.{isLinkTypeName}
 import codegen.ir_call_dispatch.{emitOptionUnwrapSpecializedImpl, emitUserMethodCallImpl}
 import codegen.ir_string_collect.{getBaseTypeNameImpl}
 import codegen.ir_codegen_type_state.{mapTypeState, isClassTypeState, isDataTypeState, isClassHandleLikeTypeState, getDataTypeSizeState}
@@ -53,9 +54,10 @@ normalizeInstanceMethodTypeNameImpl — clean receiver type for user-method disp
 tracedUnwrapType is only used for ptr.toJson() on unwrap() results.
 ///
 fun normalizeInstanceMethodTypeNameImpl(receiverType: String, methodName: String, tracedUnwrapType: String) r: String {
-    if methodName == "unwrap" and receiverType.endsWith("?") {
-        let inner = receiverType.substring(0, receiverType.length() - 1)
-        if isDataTypeState(inner) { return "Option" }
+    if receiverType.endsWith("?") and
+        (methodName == "unwrap" or methodName == "Unwrap" or
+            methodName == "expect" or methodName == "Expect") {
+        return "Option"
     }
     var instanceTypeName = receiverType
     if instanceTypeName == "ptr" and methodName == "toJson" and tracedUnwrapType != "" {
@@ -231,6 +233,9 @@ fun prepareMethodCallReceiverAbiImpl(output: StringBuilder, regBox: Array<Int>,
 
 // extractOptionInnerTypeImpl — parse Option<T> payload type for unwrap lowering.
 fun extractOptionInnerTypeImpl(receiverType: String, fallbackType: String) r: String {
+    if receiverType.endsWith("?") {
+        return receiverType.substring(0, receiverType.length() - 1)
+    }
     var ltPos = -1
     var gtPos = -1
     var scanPos = 0
@@ -590,16 +595,28 @@ fun tryGenerateSpecializedInstanceMethodWithTypesImpl(output: StringBuilder,
         return reifyErasedWordImpl(output, regBox, payloadLlvmType, payloadWord)
     }
 
-    let optionExpect = methodName == "expect" and argRegs.length() > 0
-    if (methodName == "unwrap" or optionExpect) and
-        instanceTypeName == "Option" {
+    let optionExpect = (methodName == "expect" or methodName == "Expect") and argRegs.length() > 0
+    if (methodName == "unwrap" or methodName == "Unwrap" or optionExpect) and
+        receiverType.endsWith("?") and instanceTypeName == "Option" {
+        let innerType = extractOptionInnerTypeImpl(receiverType, returnTypeStr)
+        if isLinkTypeName(innerType) {
+            var word = receiverReg
+            if receiverLlvmType != "i64" {
+                word = getNextRegFn(regBox)
+                output.append("  " + word + " = ptrtoint " + receiverLlvmType + " " + receiverReg + " to i64\n")
+            }
+            if optionExpect {
+                emitOptionExpectCheckImpl(output, regBox, "i64", word, argRegs[0], true)
+                return word
+            }
+            return emitOptionIntoSomeImpl(output, regBox, word, "i64", 0, false, true)
+        }
         if optionExpect {
             // expect(message): unwrap after a None check that panics with
             // the caller's message (there is no Option_expect symbol).
             emitOptionExpectCheckImpl(output, regBox, receiverLlvmType,
                 receiverReg, argRegs[0])
         }
-        let innerType = extractOptionInnerTypeImpl(receiverType, returnTypeStr)
         if isDataTypeState(innerType) {
             return emitOptionAggregateUnwrapImpl(output, regBox, receiverReg,
                 mapTypeState(innerType))
@@ -613,11 +630,11 @@ fun tryGenerateSpecializedInstanceMethodWithTypesImpl(output: StringBuilder,
         }
         let unwrapped = emitOptionUnwrapSpecializedImpl(output, regBox,
             innerType, receiverLlvmType, receiverReg, isClassInner)
-        if unwrapped == "" and optionExpect {
-            // The generic path would call the missing Option_expect: the
-            // check above already ran, so take the erased payload word.
+        if unwrapped == "" {
+            // Remaining scalar/descriptor payloads occupy the erased word.
+            // Always target the reserved runtime ABI, never a nominal method.
             let word = getNextRegFn(regBox)
-            output.append("  " + word + " = call i64 @Option_unwrap(" +
+            output.append("  " + word + " = call i64 @__seen_nullable_unwrap(" +
                 receiverLlvmType + " " + receiverReg + ")\n")
             return reifyErasedWordImpl(output, regBox, mapTypeState(innerType),
                 word)
@@ -727,7 +744,10 @@ fun emitPreparedFinalMethodDispatchState(output: StringBuilder,
             normalizedReceiverReg, arg0, arg1, hasStringValueFromArgs)
     }
 
-    if shouldEmitUserMethod and receiverLlvmType == "ptr" {
+    let rawNullableQuery = receiverType.endsWith("?") and
+        (methodName == "unwrap" or methodName == "Unwrap" or
+            methodName == "expect" or methodName == "Expect")
+    if shouldEmitUserMethod and receiverLlvmType == "ptr" and not rawNullableQuery {
         recordLateUserDeclareIntoStateImpl(funcName, llvmReturnType,
             argTypeStrs, 1, lateState)
     }
