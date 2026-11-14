@@ -12,6 +12,12 @@ modules. Complete acceptance, full bootstrap, the approved seed refresh,
 benchmarks/corpus and three-platform certification remain pending. These
 receipts do not authorize issue closures or release certification.
 
+Work stopped at the owner's request on 2026-11-14 after the reviewed repair
+cohort was committed. No rebuild or diagnostic run remains active. The next
+step is a fresh detached verification build including that cohort; Verify50
+has not been created or launched. The latest source changes have static
+preflight and independent review, but no rebuilt-compiler execution evidence.
+
 - Verify40 (`1007f8ba`) compiled and linked all 528 modules in 1237 seconds
   and passed hello. Its diagnostic compiler SHA256 is
   `e3e24df6cb4ad4170c67f6915e062922e752ebe9210b0ba4dcb12f6b024795e5`.
@@ -131,9 +137,13 @@ receipts do not authorize issue closures or release certification.
   A keep-going inventory executed 46 failure events through Gate A on that
   exact compiler/source under an independent 16 GiB scope (`run.xImO6m`), then
   stopped on the known missing-strace prerequisite. A separately receipted
-  diagnostic continuation (`run.JKLpiO`) runs the remaining gates without
+  diagnostic continuation (`run.JKLpiO`) ran later gates without
   repeating that executed prefix. Both retain fail-closed containment. These
-  disjoint diagnostic runs supply no complete acceptance pass. The standalone Win64 test-helper ABI setup, canonical static
+  disjoint diagnostic runs supply no complete acceptance pass. The continuation
+  was intentionally stopped at the owner's request with 136 recorded failure
+  events; this is neither an OOM result nor a completed inventory. Events include
+  repeated wrapper failures and are not distinct defect counts.
+  The standalone Win64 test-helper ABI setup, canonical static
   constant declaration filtering and concrete SIMD provider ownership corrections
   are outside this snapshot and require later verification. The class accounting
   fixture now separately asserts the documented 96-byte physical pool slot and
@@ -166,23 +176,44 @@ receipts do not authorize issue closures or release certification.
   Acceptance progressed past allocator OOM, then failed in the parser fixture:
   release compatibility revalidation reports unknown hosted concrete Result
   identities. This new boundary is under investigation. A separate keep-going
-  inventory (`run.ChlxVX`) uses this exact compiler/source with matching
-  read-back controls; it has passed allocator OOM and is still running.
-  Nested-array, native LTO and region execution remain pending.
-- Verify49 is running detached `9409e308` as `run.PlfZBG`, under separately
+  inventory (`run.ChlxVX`) used this exact compiler/source with matching
+  read-back controls. Allocator OOM, nested Array optimized/UBSan/ASan lifetime
+  coverage and native ThinLTO host features passed. The inventory was intentionally
+  stopped at the owner's request after 19 failure events. Its retained boundaries
+  include hosted type visibility, raw nullable storage cleanup, narrow scalar
+  field call ABI and stale syntax expectations. No complete inventory or
+  region-baseline result is established.
+- Verify49 at detached `9409e308`, admitted as `run.PlfZBG` under separately
   admitted matching controls and receipted offline inputs. It additionally
   preserves nullable defaults through validation, both metadata-registration
   paths and zero-word emission; preserves parsed alias target root nullability;
   and resolves declared generic method results for chained receivers. Imported,
   nominal-shadow, inherited/alias and live-borrow controls are wired. Independent
   static review, production ABI preflight and both static safety contracts pass;
-  executable verification remains pending. The temporary list stays at 349.
+  all 528 modules compiled and linked in 1189 seconds and hello passed.
+  Its diagnostic compiler SHA256 is
+  `3546d4ad4877d87f3c9878f67beab9d254525064798e62a4c34b84fded0f0062`.
+  Acceptance failed at the same hosted Result visibility boundary as Verify48.
+  A separate focused defaults run (`run.60ODJS`) progressed through same-module,
+  cross-module and stdlib byte defaults under fast/release profiles, then failed
+  semantic checking of the nullable alias default. That alias case remains open;
+  the cohort is not certified. Both builds recorded zero OOM events. The
+  temporary list stays at 349.
 - Later test-only repairs escape literal opening braces inside generated Source
   strings, preserving the intended program bytes. Physical layout tests now
   give each owning registry installation an independently collected registry
   from the same parsed program, preserving canonical identity and layout
   assertions. Independent review and static checks pass; these test changes
   are outside both Verify48 and Verify49 and await a later fixed build.
+- The final reviewed source cohort binds selected hosted generic uses to their
+  exact declaration owner without changing physical symbols, gives declared
+  method results precedence over bootstrap fallback tables, releases mixed-graph
+  raw nullable storage without dispatching payload cleanup, and coerces proven
+  physical scalar field reads to the declared call ABI. Added regressions retain
+  nominal/shadow, collision, null/header and argument evaluation controls.
+  The parser trace contract now asserts the actual raw nullable identity.
+  ABI preflight, static inference/ownership contracts and diff checks pass;
+  runtime and fresh compiler verification remain pending.
 - Native56 at `b4ccc49b` passed the complete native executor suite in plain,
   UBSan and ASan configurations under an actual 8 GiB cap, zero swap and 24 tasks.
   A separate translation unit defines strong nominal Option query symbols beside
