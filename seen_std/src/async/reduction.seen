@@ -1,7 +1,7 @@
 import core.result.{Result, Ok, Err}
 import async.structured.{AsyncError, AsyncOperationContext, validateAsyncContext,
     asyncSumWouldOverflow}
-import async.executor_core.{ExecutorCore, executorFailure, executorContextFailure,
+import async.executor_core.{ExecutorCoreLease, executorFailure, executorContextFailure,
     EXECUTOR_FOREVER, executorParkOrHelpLocked, executorStopStatusLocked}
 import async.sync_domain.{asyncSyncAttach, asyncSyncDetach}
 
@@ -9,7 +9,7 @@ import async.sync_domain.{asyncSyncAttach, asyncSyncDetach}
 // fold order. The storage contains scalar copies and owns no task payloads.
 @move
 class AsyncIntReduction {
-    var core: ExecutorCore
+    var core: ExecutorCoreLease
     var values: Array<Int>
     var present: Array<Bool>
     var count: Int
@@ -17,21 +17,25 @@ class AsyncIntReduction {
     var waiters: Int
     var closed: Bool
 
-    static fun create(core: ExecutorCore, capacity: Int)
+    static fun create(core: ExecutorCoreLease, capacity: Int)
         r: Result<AsyncIntReduction, AsyncError> {
-        if capacity <= 0 or capacity > core.limits.tasks {
+        if capacity <= 0 or capacity > core.taskLimit() {
             return Err<AsyncIntReduction, AsyncError>(executorFailure(2 as Int32,
                 "reduction.create", 0 as UInt64))
         }
-        let status = asyncSyncAttach(core)
+        let retained = core.cloneShared()
+        if retained.isErr() { return Err<AsyncIntReduction, AsyncError>(retained.intoErr()) }
+        let lease = retained.intoOk()
+        let status = asyncSyncAttach(lease)
         if status != (0 as Int32) {
+            lease.free()
             return Err<AsyncIntReduction, AsyncError>(executorFailure(status,
                 "reduction.create", 0 as UInt64))
         }
         let values = Array<Int>(); let present = Array<Bool>()
         var i = 0
         while i < capacity { values.push(0); present.push(false); i = i + 1 }
-        return Ok<AsyncIntReduction, AsyncError>(AsyncIntReduction{core: core,
+        return Ok<AsyncIntReduction, AsyncError>(AsyncIntReduction{core: lease,
             values: values, present: present, count: 0, capacity: capacity,
             waiters: 0, closed: false})
     }
@@ -126,8 +130,11 @@ class AsyncIntReduction {
         }
         this.core.unlock()
         this.values.free(); this.present.free()
-        asyncSyncDetach(this.core)
         this.free()
         return Ok<Bool, AsyncError>(true)
     }
+    fun drop() r: Void {
+        asyncSyncDetach(this.core)
+    }
+
 }

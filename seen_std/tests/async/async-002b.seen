@@ -77,11 +77,11 @@ class SyncProbe {
 impl ExecutorJob for SyncProbe {
     fun run(this: SyncProbe, task: ExecutorTaskContext) r: Bool {
         if this.mode == 1 {
-            return asyncBool(this.queue.put(this.index, task.operation))
+            return asyncBool(this.queue.put(this.index, task.operation()))
         }
         if this.mode == 2 or this.mode == 4 {
             if this.mode == 4 { must(this.started.store(1 as Int64, MemoryOrder.SeqCst)) }
-            let value = this.queue.take(task.operation)
+            let value = this.queue.take(task.operation())
             if value.isErr() {
                 value.unwrapErr().free(); value.releaseContainer(); return false
             }
@@ -89,12 +89,12 @@ impl ExecutorJob for SyncProbe {
             return true
         }
         if this.mode == 3 {
-            let phase = this.phase.arrive(task.operation)
+            let phase = this.phase.arrive(task.operation())
             if phase.isErr() {
                 phase.unwrapErr().free(); phase.releaseContainer(); return false
             }
             phase.releaseContainer()
-            if not asyncBool(this.reduction.submit(this.index, this.index + 5, task.operation)) {
+            if not asyncBool(this.reduction.submit(this.index, this.index + 5, task.operation())) {
                 return false
             }
             return asyncBool(this.group.done())

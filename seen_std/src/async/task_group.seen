@@ -2,7 +2,7 @@ import core.option.{Option, Some, None}
 import core.result.{Result, Ok, Err}
 import sync.contracts.{Send}
 import async.structured.{AsyncError, AsyncOperationContext, validateAsyncContext}
-import async.executor_core.{ExecutorCore, ExecutorJob, ExecutorOwnedJob, executorFailure, executorDropWitness,
+import async.executor_core.{ExecutorCoreLease, ExecutorJob, ExecutorOwnedJob, executorFailure, executorDropWitness,
     executorCopyContext, executorReleaseSnapshot, EXECUTOR_FOREVER}
 import async.multithread.{ExecutorJoinHandle, executorSubmitWitness}
 import async.sync_domain.{asyncSyncAttach, asyncSyncDetach}
@@ -11,7 +11,7 @@ import async.sync_domain.{asyncSyncAttach, asyncSyncDetach}
 // exclusive to the owner. Results are returned in submission order.
 @move
 class TaskGroup<T: Send + ExecutorJob> {
-    var core: ExecutorCore
+    var core: ExecutorCoreLease
     var handles: Array<Option<ExecutorJoinHandle<T>>>
     var count: Int
     var limit: Int
@@ -20,7 +20,7 @@ class TaskGroup<T: Send + ExecutorJob> {
     var sealed: Bool
     var closed: Bool
 
-    static fun create(core: ExecutorCore, limit: Int, context: AsyncOperationContext)
+    static fun create(core: ExecutorCoreLease, limit: Int, context: AsyncOperationContext)
         r: Result<TaskGroup<T>, AsyncError> {
         let valid = validateAsyncContext(context, "task_group.create", 0 as UInt64)
         if valid.isErr() {
@@ -28,7 +28,7 @@ class TaskGroup<T: Send + ExecutorJob> {
             return Err<TaskGroup<T>, AsyncError>(error)
         }
         valid.releaseContainer()
-        if limit <= 0 or limit > core.limits.tasks or limit > context.limits.maxFanOut {
+        if limit <= 0 or limit > core.taskLimit() or limit > context.limits.maxFanOut {
             return Err<TaskGroup<T>, AsyncError>(executorFailure(2 as Int32,
                 "task_group.create", 0 as UInt64))
         }
@@ -36,8 +36,12 @@ class TaskGroup<T: Send + ExecutorJob> {
             return Err<TaskGroup<T>, AsyncError>(executorFailure(1 as Int32,
                 "task_group.create", 0 as UInt64))
         }
-        let status = asyncSyncAttach(core)
+        let retained = core.cloneShared()
+        if retained.isErr() { return Err<TaskGroup<T>, AsyncError>(retained.intoErr()) }
+        let lease = retained.intoOk()
+        let status = asyncSyncAttach(lease)
         if status != (0 as Int32) {
+            lease.free()
             return Err<TaskGroup<T>, AsyncError>(executorFailure(status, "task_group.create", 0 as UInt64))
         }
         let handles = Array<Option<ExecutorJoinHandle<T>>>()
@@ -46,7 +50,7 @@ class TaskGroup<T: Send + ExecutorJob> {
         let cleanup = executorCopyContext(context)
         cleanup.operation.cancellation = false
         cleanup.operation.monotonicDeadline = EXECUTOR_FOREVER
-        return Ok<TaskGroup<T>, AsyncError>(TaskGroup<T>{core: core,
+        return Ok<TaskGroup<T>, AsyncError>(TaskGroup<T>{core: lease,
             handles: handles, count: 0, limit: limit, cleanup: cleanup,
             cancelled: false, sealed: false, closed: false})
     }
@@ -185,8 +189,11 @@ class TaskGroup<T: Send + ExecutorJob> {
         while i < this.handles.length() { this.handles[i].free(); i = i + 1 }
         this.handles.free()
         executorReleaseSnapshot(this.cleanup)
-        asyncSyncDetach(this.core)
         this.free()
         return Ok<Bool, AsyncError>(true)
     }
+    fun drop() r: Void {
+        asyncSyncDetach(this.core)
+    }
+
 }

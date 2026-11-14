@@ -2,29 +2,32 @@
 // core.mutex and every state transition notifies core.changed under that lock.
 // This prevents missed wakes without per-primitive native handles or polling.
 
-import async.executor_core.{ExecutorCore, EXECUTOR_FOREVER}
+import async.executor_core.{ExecutorCoreLease, EXECUTOR_FOREVER}
 
-fun asyncSyncAttach(core: ExecutorCore) r: Int32 {
-    if core.closed { return 1 as Int32 }
-    let status = core.lock(EXECUTOR_FOREVER)
+fun asyncSyncAttach(core: ExecutorCoreLease) r: Int32 { unsafe {
+    let status = core.beginState(EXECUTOR_FOREVER)
     if status != (0 as Int32) { return status }
     var result = 0 as Int32
-    if core.stopping { result = 1 as Int32 }
-    else {
-        if core.syncOwners >= core.limits.tasks { result = 2 as Int32 }
-        else { core.syncOwners = core.syncOwners + 1 }
+    if true {
+        let state = core.lockedView()
+        if state.closed or state.stopping { result = 1 as Int32 }
+        else {
+            if state.syncOwners >= state.limits.tasks { result = 2 as Int32 }
+            else { state.syncOwners = state.syncOwners + 1 }
+        }
     }
-    core.unlock()
+    core.endState()
     return result
-}
+} }
 
-fun asyncSyncDetach(core: ExecutorCore) r: Void {
-    if core.closed or core.lock(EXECUTOR_FOREVER) != (0 as Int32) {
-        abort("async synchronization owner outlived its executor")
+fun asyncSyncDetach(core: ExecutorCoreLease) r: Void { unsafe {
+    if core.beginState(EXECUTOR_FOREVER) != (0 as Int32) {
+        abort("async synchronization owner lost its retained core")
     }
-    if core.syncOwners <= 0 { abort("async synchronization owner released twice") }
-    core.syncOwners = core.syncOwners - 1
-    core.notify()
-    core.unlock()
-}
-
+    if true {
+        let state = core.lockedView()
+        if state.syncOwners <= 0 { abort("async synchronization owner released twice") }
+        state.syncOwners = state.syncOwners - 1
+    }
+    core.endState()
+} }

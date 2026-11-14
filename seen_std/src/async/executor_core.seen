@@ -19,6 +19,9 @@ import async.executor_native.{seen_sync_mutex_create, seen_sync_mutex_lock_until
     seen_executor_swap_task, seen_executor_live_threads, seen_pool_free,
     seen_string_clone_owned, seen_string_release_owned}
 
+extern "C" fun seen_region_route_target() r: Int64
+extern "C" fun seen_region_outside_end(token: Int64) r: Void
+
 // Truthful foreign ownership boundaries: adoption always consumes the
 // unique payload, while a validated view borrows only its actual lease root.
 extern "C" fun seen_executor_core_adopt(own core: ExecutorCore,
@@ -59,6 +62,21 @@ extern "C" fun seen_executor_core_lease_wait(ref root: ExecutorCoreLease,
 extern "C" fun seen_executor_core_lease_notify(root: ExecutorCoreLease,
     token: UInt64, payload: Int) r: Int32
 
+extern "C" fun seen_executor_thread_create_bound(entry: Int, root: ExecutorCoreLease,
+    token: UInt64, payload: Int, stackBytes: UInt64, handle: *UInt64) r: Int32
+extern "C" fun seen_executor_core_bind_worker(wrapper: Int, payload: Int,
+    bound: *UInt64) r: Int32
+extern "C" fun seen_executor_context_enter(root: ExecutorCoreLease,
+    token: UInt64, payload: Int, context: Int, operation: Int, ticket: Int,
+    slot: Int, id: Int, depth: Int) r: Int32
+extern "C" fun seen_executor_context_leave(context: Int) r: Int32
+extern "C" fun seen_executor_context_current(root: ExecutorTaskContext,
+    payload: Int, slot: Int, id: Int, depth: Int) r: Int32
+extern "C" fun seen_executor_context_operation(root: ExecutorTaskContext)
+    r: borrow AsyncOperationContext
+extern "C" fun seen_executor_context_ticket(ref root: ExecutorCoreLease,
+    token: UInt64, payload: Int) r: ref ExecutorTicket
+
 // Fields are not trusted as authority: another literal can copy them, but
 // native validation also requires this exact wrapper address and generation.
 // No safe operation exposes mutable scheduling state outside core.mutex.
@@ -74,7 +92,7 @@ class ExecutorCoreLease {
             return Err<ExecutorCoreLease, AsyncError>(executorFailure(status,
                 "executor.core.adopt", 0 as UInt64))
         }
-        let lease = ExecutorCoreLease{token: 0 as UInt64, payloadAddress: address}
+        let lease = executorEmptyCoreLease(address)
         let bound = seen_executor_core_bind(&control, lease as Int, address,
             &lease.token)
         if bound != (0 as Int32) {
@@ -89,8 +107,7 @@ class ExecutorCoreLease {
     } }
 
     fun cloneShared() r: Result<ExecutorCoreLease, AsyncError> { unsafe {
-        let lease = ExecutorCoreLease{token: 0 as UInt64,
-            payloadAddress: this.payloadAddress}
+        let lease = executorEmptyCoreLease(this.payloadAddress)
         let status = seen_executor_core_clone_bound(this.token, this as Int,
             this.payloadAddress, lease as Int, &lease.token)
         if status != (0 as Int32) {
@@ -99,6 +116,116 @@ class ExecutorCoreLease {
                 "executor.core.retain", 0 as UInt64))
         }
         return Ok<ExecutorCoreLease, AsyncError>(lease)
+    } }
+
+    // Called only by the actual native leased worker entry. Native TLS
+    // proves the retained control; the callback never casts a raw Core owner.
+    @unsafe
+    static fun worker(address: Int) r: ExecutorCoreLease {
+        let lease = executorEmptyCoreLease(address)
+        let status = seen_executor_core_bind_worker(lease as Int, address, &lease.token)
+        if status != (0 as Int32) {
+            lease.free()
+            abort("executor worker could not bind its retained core")
+        }
+        return lease
+    }
+
+    fun execute(slot: Int, depth: Int) r: Void { unsafe {
+        if this.beginState(EXECUTOR_FOREVER) != (0 as Int32) {
+            abort("executor could not inspect a selected task")
+        }
+        var id = 0
+        var operationAddress = 0
+        var ticketAddress = 0
+        if true {
+            let state = this.lockedView()
+            if slot < 0 or slot >= state.tickets.length() or state.tickets[slot].isNone() {
+                abort("executor selected an invalid task")
+            }
+            let ticket = state.tickets[slot].unwrap()
+            if ticket.state != EXECUTOR_RUNNING { abort("executor selected a non-running task") }
+            id = ticket.id
+            operationAddress = ticket.operation as Int
+            ticketAddress = ticket as Int
+        }
+        this.endState()
+        var succeeded = false
+        var failure = 3 as Int32
+        var deadlineStatus = 0 as Int32
+        let retained = this.cloneShared()
+        if retained.isErr() {
+            let error = retained.intoErr()
+            failure = executorErrorStatus(error)
+            error.free()
+        } else {
+            let context = executorNewTaskContext(retained.intoOk(), slot, id, depth)
+            if seen_executor_context_enter(this, this.token, this.payloadAddress,
+                context as Int, operationAddress, ticketAddress, slot, id, depth) != (0 as Int32) {
+                abort("executor could not enter a selected task")
+            }
+            // Neither a Core nor a ticket projection survives this scope.
+            // The job view is rooted in this exact execution lease; callbacks
+            // receive a distinct owned lease through their temporary Context.
+            if not context.isCancelled() {
+                let checked = validateAsyncContext(context.operation(), "executor.run", 0 as UInt64)
+                if checked.isOkay() {
+                    checked.releaseContainer()
+                    let token = this.token
+                    let address = this.payloadAddress
+                    let running = seen_executor_context_ticket(this, token, address)
+                    succeeded = running.job.run(context)
+                } else {
+                    let error = checked.intoErr()
+                    failure = executorErrorStatus(error)
+                    error.free()
+                }
+            }
+            deadlineStatus = asyncDeadlineStatus(context.operation())
+            if deadlineStatus != (0 as Int32) {
+                succeeded = false
+                failure = deadlineStatus
+            }
+            if seen_executor_context_leave(context as Int) != (0 as Int32) {
+                abort("executor task context exit was not balanced")
+            }
+            context.free()
+        }
+        if this.beginState(EXECUTOR_FOREVER) != (0 as Int32) {
+            abort("executor could not publish task completion")
+        }
+        if true {
+            let state = this.lockedView()
+            state.completeLocked(slot, id, succeeded, failure, deadlineStatus)
+        }
+        this.endState()
+    } }
+
+    fun workerLoop() r: Int { unsafe {
+        while true {
+            if this.beginState(EXECUTOR_FOREVER) != (0 as Int32) { return 1 }
+            var waiting = true
+            var stopped = false
+            var slot = -1
+            while waiting {
+                if true {
+                    let state = this.lockedView()
+                    stopped = state.queued == 0 and state.stopping
+                    waiting = state.queued == 0 and not state.stopping
+                    if not waiting and not stopped { slot = state.takeLocked() }
+                }
+                if waiting {
+                    if this.waitState(EXECUTOR_FOREVER) != (0 as Int32) {
+                        this.endState()
+                        abort("executor worker wait failed")
+                    }
+                }
+            }
+            this.endState()
+            if stopped { return 0 }
+            this.execute(slot, 0)
+        }
+        return 0
     } }
 
     // Immutable limits and worker identity do not borrow scheduling state.
@@ -196,17 +323,261 @@ class ExecutorCoreLease {
         return recorded
     } }
 
+    fun recordDiagnostic(slot: Int, id: Int, diagnostic: TaskDiagnostic) r: Int32 { unsafe {
+        if not this.ownsWorker() or executorCurrentSlot() != slot { return 1 as Int32 }
+        let copied = diagnostic.snapshot()
+        if copied.isErr() {
+            let error = copied.intoErr()
+            let status = executorErrorStatus(error)
+            error.free()
+            return status
+        }
+        let snapshot = copied.intoOk()
+        let locked = this.beginState(EXECUTOR_FOREVER)
+        if locked != (0 as Int32) { snapshot.release(); return locked }
+        var status = 1 as Int32
+        if true {
+            let state = this.lockedView()
+            status = state.diagnosticStatusLocked(slot, id,
+                snapshot.kind == TaskDiagnosticKind.Fallback)
+            if status == (4 as Int32) { state.failLocked(slot, id, status) }
+        }
+        if status != (0 as Int32) {
+            this.endState()
+            snapshot.release()
+            return status
+        }
+        var displaced = None<TaskDiagnostic>()
+        if true {
+            let state = this.lockedView()
+            displaced = state.installDiagnosticLocked(slot, id, snapshot)
+        }
+        this.endState()
+        displaced.free()
+        return 0 as Int32
+    } }
+
+    fun wait(slot: Int, id: Int, context: AsyncOperationContext, depth: Int) r: Int32 { unsafe {
+        if this.ownsWorker() and executorCurrentSlot() == slot { return 1 as Int32 }
+        var status = this.beginState(context.operation.monotonicDeadline)
+        if status != (0 as Int32) { return status }
+        while true {
+            var valid = false
+            var terminal = false
+            var result = 0 as Int32
+            var progress = 0 as UInt64
+            if true {
+                let state = this.lockedView()
+                valid = not state.closed and state.matches(slot, id)
+                progress = state.completed
+                if valid {
+                    let ticket = state.tickets[slot].unwrap()
+                    terminal = ticket.state >= EXECUTOR_READY
+                    if ticket.state == EXECUTOR_FAILED { result = ticket.failure + (100 as Int32) }
+                    if ticket.state == EXECUTOR_CANCELLED { result = 109 as Int32 }
+                }
+            }
+            if not valid { this.endState(); return 1 as Int32 }
+            if terminal { this.endState(); return result }
+            let checked = validateAsyncContext(context, "executor.await", progress)
+            if checked.isErr() {
+                let error = checked.intoErr()
+                let failed = executorErrorStatus(error)
+                this.endState()
+                error.free()
+                return failed
+            }
+            checked.releaseContainer()
+            status = executorJoinParkOrHelpLocked(this, context)
+            if status != (0 as Int32) { this.endState(); return status }
+        }
+        return 1 as Int32
+    } }
+
+    fun observe(slot: Int, id: Int, details: Bool) r: Result<ExecutorObservation, AsyncError> { unsafe {
+        let status = this.beginState(EXECUTOR_FOREVER)
+        if status != (0 as Int32) {
+            return Err<ExecutorObservation, AsyncError>(executorFailure(status, "executor.observe", 0 as UInt64))
+        }
+        let state = this.lockedView()
+        let observed = state.observeLocked(slot, id, details)
+        this.endState()
+        return observed
+    } }
+
+    fun reap(slot: Int, id: Int, releaseJob: Bool) r: Bool { unsafe {
+        if this.beginState(EXECUTOR_FOREVER) != (0 as Int32) { return false }
+        let state = this.lockedView()
+        let selected = state.detachTerminalLocked(slot, id)
+        this.endState()
+        if selected.isNone() { selected.free(); return false }
+        let ticket = selected.intoSome()
+        executorReleaseTicket(ticket, releaseJob)
+        return true
+    } }
+
+    fun progress() r: UInt64 { unsafe {
+        if this.beginState(EXECUTOR_FOREVER) != (0 as Int32) { return 0 as UInt64 }
+        let state = this.lockedView()
+        let progress = state.completed
+        this.endState()
+        return progress
+    } }
+    fun isClosed() r: Bool { unsafe {
+        if this.beginState(EXECUTOR_FOREVER) != (0 as Int32) { return true }
+        let state = this.lockedView()
+        let closed = state.closed
+        this.endState()
+        return closed
+    } }
+    fun isStopping() r: Bool { unsafe {
+        if this.beginState(EXECUTOR_FOREVER) != (0 as Int32) { return true }
+        let state = this.lockedView()
+        let stopping = state.stopping
+        this.endState()
+        return stopping
+    } }
+    fun isStopped() r: Bool { unsafe {
+        if this.beginState(EXECUTOR_FOREVER) != (0 as Int32) { return true }
+        let state = this.lockedView()
+        let stopped = state.stopped
+        this.endState()
+        return stopped
+    } }
+
+    fun admit(job: dyn ExecutorJob, operation: AsyncOperationContext)
+        r: Result<ExecutorAdmission, AsyncError> { unsafe {
+        let status = this.beginState(operation.operation.monotonicDeadline)
+        if status != (0 as Int32) {
+            let error = executorContextFailure(status, "executor.spawn", 0 as UInt64, operation)
+            executorReleaseSnapshot(operation)
+            executorDropWitness(job)
+            return Err<ExecutorAdmission, AsyncError>(error)
+        }
+        let state = this.lockedView()
+        let admitted = state.admitLocked(job, operation)
+        this.endState()
+        return admitted
+    } }
+
+    @unsafe
+    fun startWorkers(workers: Int, stackBytes: UInt64) r: Int32 {
+        var i = 0
+        while i < workers {
+            var handle = 0 as UInt64
+            let status = seen_executor_thread_create_bound(executorWorkerEntry, this,
+                this.token, this.payloadAddress, stackBytes, &handle)
+            if status != (0 as Int32) { return status }
+            if this.beginState(EXECUTOR_FOREVER) != (0 as Int32) {
+                abort("executor could not record its native worker")
+            }
+            if true {
+                let state = this.lockedView()
+                state.threads.push(handle)
+            }
+            this.endState()
+            i = i + 1
+        }
+        return 0 as Int32
+    }
+
+    fun shutdown(cancelPending: Bool) r: Int32 { unsafe {
+        if this.ownsWorker() { return 1 as Int32 }
+        let locked = this.beginState(EXECUTOR_FOREVER)
+        if locked != (0 as Int32) { return locked }
+        var stopped = false
+        var count = 0
+        if true {
+            let state = this.lockedView()
+            stopped = state.stopped
+            count = state.threads.length()
+            if not stopped {
+                state.stopping = true
+                if cancelPending {
+                    var i = 0
+                    while i < state.tickets.length() {
+                        if state.tickets[i].isSome() {
+                            let id = state.tickets[i].unwrap().id
+                            state.cancelLocked(i, id)
+                        }
+                        i = i + 1
+                    }
+                }
+                state.notify()
+            }
+        }
+        this.endState()
+        if stopped { return 0 as Int32 }
+        var i = 0
+        while i < count {
+            if this.beginState(EXECUTOR_FOREVER) != (0 as Int32) {
+                abort("executor could not read its join owner")
+            }
+            var handle = 0 as UInt64
+            if true { let state = this.lockedView(); handle = state.threads[i] }
+            this.endState()
+            let status = seen_executor_thread_join(&handle)
+            if this.beginState(EXECUTOR_FOREVER) != (0 as Int32) {
+                abort("executor could not preserve its join owner")
+            }
+            if status == (0 as Int32) {
+                let state = this.lockedView(); state.threads[i] = handle
+            }
+            this.endState()
+            if status != (0 as Int32) { return status }
+            i = i + 1
+        }
+        if this.beginState(EXECUTOR_FOREVER) != (0 as Int32) {
+            abort("executor could not finish shutdown")
+        }
+        if true { let state = this.lockedView(); state.stopped = true }
+        this.endState()
+        return 0 as Int32
+    } }
+
+    fun close() r: Int32 { unsafe {
+        let locked = this.beginState(EXECUTOR_FOREVER)
+        if locked != (0 as Int32) { return locked }
+        var closed = false
+        var busy = false
+        if true {
+            let state = this.lockedView()
+            closed = state.closed
+            busy = state.syncOwners > 0
+            // Seal admission/attachment under the same lock as the busy check.
+            if not closed and not busy { state.stopping = true }
+        }
+        this.endState()
+        if closed { return 0 as Int32 }
+        if busy { return 6 as Int32 }
+        let status = this.shutdown(true)
+        if status != (0 as Int32) { return status }
+        if this.beginState(EXECUTOR_FOREVER) != (0 as Int32) {
+            abort("executor could not publish close")
+        }
+        if true { let state = this.lockedView(); state.closed = true }
+        this.endState()
+        // Physical state belongs to the shared control until its final lease.
+        return 0 as Int32
+    } }
+
+    fun lock(deadline: Int64) r: Int32 { unsafe { return this.beginState(deadline) } }
+    fun unlock() r: Void { unsafe { this.endState() } }
+    fun notify() r: Void { unsafe { this.notifyState() } }
+
     // Internal scoped protocol: lockedView loans must end before endState,
     // waitState, helping, or user callbacks. No wrapper/count is allocated.
     @unsafe
     fun beginState(deadline: Int64) r: Int32 {
-        return seen_executor_core_lease_lock(this, this.token,
-            this.payloadAddress, deadline)
+        let token = this.token
+        let address = this.payloadAddress
+        return seen_executor_core_lease_lock(this, token, address, deadline)
     }
     @unsafe
     fun endState() r: Void {
-        if seen_executor_core_lease_unlock(this, this.token,
-            this.payloadAddress) != (0 as Int32) {
+        let token = this.token
+        let address = this.payloadAddress
+        if seen_executor_core_lease_unlock(this, token, address) != (0 as Int32) {
             abort("executor lease unlock failed")
         }
     }
@@ -216,8 +587,9 @@ class ExecutorCoreLease {
     }
     @unsafe
     fun waitState(deadline: Int64) r: Int32 {
-        return seen_executor_core_lease_wait(this, this.token,
-            this.payloadAddress, deadline)
+        let token = this.token
+        let address = this.payloadAddress
+        return seen_executor_core_lease_wait(this, token, address, deadline)
     }
     @unsafe
     fun notifyState() r: Void {
@@ -240,8 +612,7 @@ class ExecutorCoreLease {
     }
 
     fun lockState(deadline: Int64) r: Result<ExecutorCoreGuard, AsyncError> { unsafe {
-        let guard = ExecutorCoreGuard{token: 0 as UInt64,
-            payloadAddress: this.payloadAddress}
+        let guard = executorEmptyCoreGuard(this.payloadAddress)
         let status = seen_executor_core_guard_acquire(this.token, this as Int,
             this.payloadAddress, guard as Int, deadline, &guard.token)
         if status != (0 as Int32) {
@@ -267,6 +638,35 @@ class ExecutorCoreLease {
     } }
 }
 
+// Wrappers have independent heap lifetimes even if a callback is currently
+// allocating regional values. Only these literals run under the override;
+// all owner discovery and the caller's live-region stack stay unchanged.
+@unsafe
+fun executorEmptyCoreLease(address: Int) r: ExecutorCoreLease {
+    let route = seen_region_route_target()
+    seen_region_outside_end(0 as Int64)
+    let lease = ExecutorCoreLease{token: 0 as UInt64, payloadAddress: address}
+    seen_region_outside_end(route)
+    return lease
+}
+@unsafe
+fun executorEmptyCoreGuard(address: Int) r: ExecutorCoreGuard {
+    let route = seen_region_route_target()
+    seen_region_outside_end(0 as Int64)
+    let guard = ExecutorCoreGuard{token: 0 as UInt64, payloadAddress: address}
+    seen_region_outside_end(route)
+    return guard
+}
+@unsafe
+fun executorNewTaskContext(core: ExecutorCoreLease, slot: Int, id: Int, depth: Int)
+    r: ExecutorTaskContext {
+    let route = seen_region_route_target()
+    seen_region_outside_end(0 as Int64)
+    let context = ExecutorTaskContext{core: core, slot: slot, id: id, depth: depth}
+    seen_region_outside_end(route)
+    return context
+}
+
 // A guard owns a separate count and the actual native mutex. It is bound
 // to its address and acquiring OS thread. The exclusive view cannot survive
 // guard destruction; scheduler code must drop it before helping/user calls.
@@ -287,8 +687,9 @@ class ExecutorCoreGuard {
     } }
 
     fun wait(deadline: Int64) r: Int32 { unsafe {
-        return seen_executor_core_guard_wait(this, this.token,
-            this.payloadAddress, deadline)
+        let token = this.token
+        let address = this.payloadAddress
+        return seen_executor_core_guard_wait(this, token, address, deadline)
     } }
 
     fun drop() r: Void { unsafe {
@@ -304,7 +705,7 @@ class ExecutorCoreGuard {
 @unsafe
 fun executorDisposeCore(address: Int) r: Void {
     let core = address as ExecutorCore
-    if core.close() != (0 as Int32) {
+    if core.dispose() != (0 as Int32) {
         abort("executor final core cleanup failed")
     }
     core.free()
@@ -478,21 +879,28 @@ fun executorErrorStatus(error: AsyncError) r: Int32 {
 }
 
 fun executorReleaseTicket(ticket: ExecutorTicket, releaseJob: Bool) r: Void {
-    // Job destructors consume their resources and must not fail. Bool is
-    // retained as the concrete vtable return ABI, rather than a void result.
-    if releaseJob and not ticket.job.release() {
+    // Explicit takes preserve the container while transferring its owners.
+    // Preserve declared cleanup order, with no borrowed payload destruction.
+    let job = take(ticket.job)
+    let operation = take(ticket.operation)
+    let diagnostic = replace(ticket.diagnostic, None<TaskDiagnostic>())
+    let fallback = replace(ticket.fallback, None<TaskDiagnostic>())
+    let jobBox = job as *Void
+    if releaseJob and not job.release() {
         abort("executor job destructor violated its ownership contract")
     }
-    unsafe { seen_pool_free(ticket.job as *Void, 16 as Int64) }
-    executorReleaseSnapshot(ticket.operation)
-    if ticket.diagnostic.isSome() { ticket.diagnostic.unwrap().release() }
-    if ticket.fallback.isSome() { ticket.fallback.unwrap().release() }
-    ticket.diagnostic.free(); ticket.fallback.free()
+    unsafe { seen_pool_free(jobBox, 16 as Int64) }
+    executorReleaseSnapshot(operation)
+    if diagnostic.isSome() { let owned = diagnostic.intoSome(); owned.release() }
+    else { diagnostic.free() }
+    if fallback.isSome() { let owned = fallback.intoSome(); owned.release() }
+    else { fallback.free() }
     ticket.free()
 }
 
 // Scalar result stays inline while the scheduling mutex is held.
 data struct ExecutorProgressUpdate(status: Int32, progress: UInt64)
+data struct ExecutorAdmission(slot: Int, id: Int)
 
 /// Internal core. Callers use MultithreadExecutor<T: Send + ExecutorJob> or
 /// spawnExecutorTask; erased admission is not a public submission boundary.
@@ -628,55 +1036,37 @@ class ExecutorCore {
         return recorded
     }
 
-    fun recordDiagnostic(slot: Int, id: Int, diagnostic: TaskDiagnostic) r: Int32 {
-        if not this.ownsWorker() or executorCurrentSlot() != slot { return 1 as Int32 }
-        let copied = diagnostic.snapshot()
-        if copied.isErr() {
-            let error = copied.intoErr()
-            let status = executorErrorStatus(error); error.free(); return status
-        }
-        let snapshot = copied.intoOk()
-        let locked = this.lock(EXECUTOR_FOREVER)
-        if locked != (0 as Int32) { snapshot.release(); return locked }
-        var status = 0 as Int32
-        if not this.matches(slot, id) { status = 1 as Int32 }
-        else {
-            // This shared projection ends before the owning extraction.
-            let ticket = this.tickets[slot].unwrap()
-            if ticket.state != EXECUTOR_RUNNING { status = 1 as Int32 }
-            else {
-                if snapshot.kind == TaskDiagnosticKind.Fallback {
-                    if ticket.operation.fallbackPolicy != 1 { status = 4 as Int32 }
-                    else { if ticket.fallback.isSome() { status = 2 as Int32 } }
-                } else {
-                    if ticket.failure != (0 as Int32) { status = 6 as Int32 }
-                }
-            }
-        }
-        if status != (0 as Int32) {
-            if status == (4 as Int32) { unsafe { this.failLocked(slot, id, status) } }
-            this.unlock()
-            snapshot.release()
-            return status
-        }
+    @unsafe
+    fun diagnosticStatusLocked(slot: Int, id: Int, fallback: Bool) r: Int32 {
+        if not this.matches(slot, id) { return 1 as Int32 }
+        let ticket = this.tickets[slot].unwrap()
+        if ticket.state != EXECUTOR_RUNNING { return 1 as Int32 }
+        if fallback {
+            if ticket.operation.fallbackPolicy != 1 { return 4 as Int32 }
+            if ticket.fallback.isSome() { return 2 as Int32 }
+        } else { if ticket.failure != (0 as Int32) { return 6 as Int32 } }
+        return 0 as Int32
+    }
+
+    @unsafe
+    fun installDiagnosticLocked(slot: Int, id: Int, snapshot: TaskDiagnostic)
+        r: Option<TaskDiagnostic> {
+        if not this.matches(slot, id) { abort("executor lost diagnostic target") }
         let progress = snapshot.progress
         let diagnosticStatus = snapshot.status
         let fallback = snapshot.kind == TaskDiagnosticKind.Fallback
         let pending = replace(this.tickets[slot], None<ExecutorTicket>())
         let ticket = pending.intoSome()
         var displaced = None<TaskDiagnostic>()
-        if fallback {
-            displaced = replace(ticket.fallback, Some<TaskDiagnostic>(snapshot))
-        } else {
+        if fallback { displaced = replace(ticket.fallback, Some<TaskDiagnostic>(snapshot)) }
+        else {
             ticket.failure = diagnosticStatus
             displaced = replace(ticket.diagnostic, Some<TaskDiagnostic>(snapshot))
         }
         if progress > ticket.progress { ticket.progress = progress }
         let empty = replace(this.tickets[slot], Some<ExecutorTicket>(ticket))
         empty.free()
-        this.unlock()
-        displaced.free()
-        return 0 as Int32
+        return displaced
     }
 
     /// A readiness snapshot never waits for user work to finish. The short
@@ -692,21 +1082,14 @@ class ExecutorCore {
         this.unlock(); return Ok<Bool, AsyncError>(ready)
     }
 
-    fun observe(slot: Int, id: Int, details: Bool) r: Result<ExecutorObservation, AsyncError> {
-        if this.closed {
-            return Err<ExecutorObservation, AsyncError>(executorFailure(1 as Int32, "executor.observe", 0 as UInt64))
-        }
-        let locked = this.lock(EXECUTOR_FOREVER)
-        if locked != (0 as Int32) {
-            return Err<ExecutorObservation, AsyncError>(executorFailure(locked, "executor.observe", 0 as UInt64))
-        }
+    @unsafe
+    fun observeLocked(slot: Int, id: Int, details: Bool) r: Result<ExecutorObservation, AsyncError> {
         if not this.matches(slot, id) {
-            this.unlock()
             return Err<ExecutorObservation, AsyncError>(executorFailure(1 as Int32, "executor.observe", 0 as UInt64))
         }
         let ticket = this.tickets[slot].unwrap()
         if ticket.state < EXECUTOR_READY {
-            let progress = ticket.progress; this.unlock()
+            let progress = ticket.progress
             return Err<ExecutorObservation, AsyncError>(executorFailure(3 as Int32, "executor.observe", progress))
         }
         let observation = ExecutorObservation{progress: ticket.progress,
@@ -719,7 +1102,7 @@ class ExecutorCore {
                 let copied = diagnostic.snapshot()
                 if copied.isErr() {
                     let error = copied.intoErr()
-                    this.unlock(); observation.release(); return Err<ExecutorObservation, AsyncError>(error)
+                    observation.release(); return Err<ExecutorObservation, AsyncError>(error)
                 }
                 let empty = replace(observation.diagnostic, Some<TaskDiagnostic>(copied.intoOk()))
                 empty.free()
@@ -729,12 +1112,12 @@ class ExecutorCore {
             let copied = ticket.fallback.unwrap().snapshot()
             if copied.isErr() {
                 let error = copied.intoErr()
-                this.unlock(); observation.release(); return Err<ExecutorObservation, AsyncError>(error)
+                observation.release(); return Err<ExecutorObservation, AsyncError>(error)
             }
             let empty = replace(observation.fallback, Some<TaskDiagnostic>(copied.intoOk()))
             empty.free()
         }
-        this.unlock(); return Ok<ExecutorObservation, AsyncError>(observation)
+        return Ok<ExecutorObservation, AsyncError>(observation)
     }
 
     fun isCancelled(slot: Int, id: Int) r: Bool {
@@ -748,107 +1131,44 @@ class ExecutorCore {
         return cancelled
     }
 
-    /// No pool mutex is held across virtual user code. The ticket stays
-    /// owned by the core until a terminal state is published under the lock.
-    fun execute(slot: Int, depth: Int) r: Void {
-        let ticket = this.tickets[slot].unwrap()
-        let context = ExecutorTaskContext{core: this, slot: slot,
-            id: ticket.id, depth: depth, operation: ticket.operation}
-        let previousTask = seen_executor_swap_task((slot + 1) * 128 + depth)
-        var succeeded = false
-        var failure = 3 as Int32
-        if not context.isCancelled() {
-            let checked = validateAsyncContext(ticket.operation,
-                "executor.run", 0 as UInt64)
-            if checked.isOkay() { succeeded = ticket.job.run(context) }
-            else {
-                let error = checked.unwrapErr()
-                failure = executorErrorStatus(error)
-                error.free()
-            }
-            checked.releaseContainer()
-        }
-        // A late return retains executor ownership and is reaped as timeout,
-        // even when user code returned success after its deadline.
-        let deadlineStatus = asyncDeadlineStatus(ticket.operation)
-        if deadlineStatus != (0 as Int32) {
-            succeeded = false
-            failure = deadlineStatus
-        }
-        seen_executor_swap_task(previousTask)
-        context.free()
-        if this.lock(EXECUTOR_FOREVER) != (0 as Int32) {
-            abort("executor could not publish task completion")
-        }
+    @unsafe
+    fun completeLocked(slot: Int, id: Int, succeeded: Bool, failure: Int32,
+        deadlineStatus: Int32) r: Void {
+        if not this.matches(slot, id) { abort("executor lost a running task") }
+        let pending = replace(this.tickets[slot], None<ExecutorTicket>())
+        let ticket = pending.intoSome()
+        var success = succeeded
+        var failed = failure
         if ticket.failure != (0 as Int32) {
-            succeeded = false
-            if deadlineStatus == (0 as Int32) { failure = ticket.failure }
+            success = false
+            if deadlineStatus == (0 as Int32) { failed = ticket.failure }
         }
         if ticket.cancelled {
             ticket.state = EXECUTOR_CANCELLED
             ticket.failure = 9 as Int32
         } else {
-            if succeeded { ticket.state = EXECUTOR_READY }
-            else {
-                ticket.state = EXECUTOR_FAILED
-                ticket.failure = failure
-            }
+            if success { ticket.state = EXECUTOR_READY }
+            else { ticket.state = EXECUTOR_FAILED; ticket.failure = failed }
         }
+        let empty = replace(this.tickets[slot], Some<ExecutorTicket>(ticket))
+        empty.free()
         this.running = this.running - 1
         this.completed = this.completed + (1 as UInt64)
         this.notify()
-        this.unlock()
     }
 
-    fun workerLoop() r: Int {
-        while true {
-            if this.lock(EXECUTOR_FOREVER) != (0 as Int32) { return 1 }
-            while this.queued == 0 and not this.stopping {
-                let status = seen_sync_condition_wait_until(this.changed,
-                    this.mutex, EXECUTOR_FOREVER)
-                if status != (0 as Int32) {
-                    this.unlock()
-                    abort("executor worker wait failed")
-                }
-            }
-            if this.queued == 0 and this.stopping {
-                this.unlock()
-                return 0
-            }
-            let slot = this.takeLocked()
-            this.unlock()
-            this.execute(slot, 0)
-        }
-        return 0
-    }
-
-    /// Ownership of the compiler-created dyn box transfers on entry, even
-    /// on rejection. Ownership of the concrete task transfers only on success.
-    fun admit(job: dyn ExecutorJob, operation: AsyncOperationContext)
-        r: Result<Int, AsyncError> {
-        if this.closed {
-            unsafe { seen_pool_free(job as *Void, 16 as Int64) }
-            return Err<Int, AsyncError>(executorFailure(1 as Int32,
-                "executor.spawn", 0 as UInt64))
-        }
-        let status = this.lock(operation.operation.monotonicDeadline)
-        if status != (0 as Int32) {
-            unsafe { seen_pool_free(job as *Void, 16 as Int64) }
-            return Err<Int, AsyncError>(executorFailure(status,
-                "executor.spawn", 0 as UInt64))
-        }
-        if this.stopping or this.outstanding >= this.limits.tasks or
-            this.queued >= this.limits.queued or
-            this.outstanding >= operation.limits.maxTasks or
-            this.queued >= operation.limits.maxReady or
-            this.nextId >= 9223372036854775807 {
+    @unsafe
+    fun admitLocked(job: dyn ExecutorJob, operation: AsyncOperationContext)
+        r: Result<ExecutorAdmission, AsyncError> {
+        if this.closed or this.stopping or this.outstanding >= this.limits.tasks or
+            this.queued >= this.limits.queued or this.outstanding >= operation.limits.maxTasks or
+            this.queued >= operation.limits.maxReady or this.nextId >= 9223372036854775807 {
             var failed = 2 as Int32
-            if this.stopping { failed = 1 as Int32 }
-            let progress = this.completed
-            this.unlock()
-            unsafe { seen_pool_free(job as *Void, 16 as Int64) }
-            return Err<Int, AsyncError>(executorContextFailure(failed,
-                "executor.spawn", progress, operation))
+            if this.closed or this.stopping { failed = 1 as Int32 }
+            let error = executorContextFailure(failed, "executor.spawn", this.completed, operation)
+            executorReleaseSnapshot(operation)
+            executorDropWitness(job)
+            return Err<ExecutorAdmission, AsyncError>(error)
         }
         // A preallocated free-slot stack keeps admission O(1); no dormant
         // task scan is needed to locate space in the bounded ticket table.
@@ -859,15 +1179,14 @@ class ExecutorCore {
         let ticket = ExecutorTicket{id: id, job: job, operation: operation,
             state: EXECUTOR_PENDING, cancelled: false, failure: 0 as Int32,
             progress: 0 as UInt64, diagnostic: None<TaskDiagnostic>(), fallback: None<TaskDiagnostic>()}
-        this.tickets[slot].free()
-        this.tickets[slot] = Some<ExecutorTicket>(ticket)
+        let empty = replace(this.tickets[slot], Some<ExecutorTicket>(ticket))
+        empty.free()
         this.queue[this.tail] = slot
         this.tail = (this.tail + 1) % this.limits.queued
         this.queued = this.queued + 1
         this.outstanding = this.outstanding + 1
         this.notify()
-        this.unlock()
-        return Ok<Int, AsyncError>(slot)
+        return Ok<ExecutorAdmission, AsyncError>(ExecutorAdmission(slot, id))
     }
 
     fun cancel(slot: Int, id: Int) r: Int32 {
@@ -896,74 +1215,15 @@ class ExecutorCore {
         return 0 as Int32
     }
 
-    /// A worker waiting on its own pool helps ready work instead of blocking
-    /// an OS worker. The explicit depth bound prevents recursive stack growth.
-    /// Queue admission never waits, so a saturated nested spawn returns limit.
-    fun wait(slot: Int, id: Int, context: AsyncOperationContext, depth: Int)
-        r: Int32 {
-        if this.closed { return 1 as Int32 }
-        if this.ownsWorker() and executorCurrentSlot() == slot {
-            return 1 as Int32
-        }
-        var status = this.lock(context.operation.monotonicDeadline)
-        if status != (0 as Int32) { return status }
-        while true {
-            if not this.matches(slot, id) {
-                this.unlock()
-                return 1 as Int32
-            }
-            let ticket = this.tickets[slot].unwrap()
-            if ticket.state >= EXECUTOR_READY {
-                var result = 0 as Int32
-                if ticket.state == EXECUTOR_FAILED {
-                    result = ticket.failure + (100 as Int32)
-                }
-                if ticket.state == EXECUTOR_CANCELLED { result = 109 as Int32 }
-                this.unlock()
-                return result
-            }
-            let valid = validateAsyncContext(context, "executor.await",
-                this.completed)
-            if valid.isErr() {
-                let error = valid.unwrapErr()
-                let failure = executorErrorStatus(error)
-                error.free()
-                valid.releaseContainer()
-                this.unlock()
-                return failure
-            }
-            valid.releaseContainer()
-            status = executorJoinParkOrHelpLocked(this, context)
-            if status != (0 as Int32) {
-                this.unlock()
-                return status
-            }
-        }
-        return 1 as Int32
-    }
-
-    /// Caller owns the join handle exclusively. A terminal task can be
-    /// reaped exactly once; a cancelled wait never reaps a running task.
-    fun reap(slot: Int, id: Int, releaseJob: Bool) r: Bool {
-        if this.closed { return false }
-        if this.lock(EXECUTOR_FOREVER) != (0 as Int32) { return false }
-        if not this.matches(slot, id) {
-            this.unlock()
-            return false
-        }
-        if this.tickets[slot].unwrap().state < EXECUTOR_READY {
-            this.unlock()
-            return false
-        }
-        let pending = replace(this.tickets[slot], None<ExecutorTicket>())
-        let ticket = pending.intoSome()
+    @unsafe
+    fun detachTerminalLocked(slot: Int, id: Int) r: Option<ExecutorTicket> {
+        if this.closed or not this.matches(slot, id) { return None<ExecutorTicket>() }
+        if this.tickets[slot].unwrap().state < EXECUTOR_READY { return None<ExecutorTicket>() }
+        let selected = replace(this.tickets[slot], None<ExecutorTicket>())
         this.outstanding = this.outstanding - 1
         this.freeSlots[this.freeCount] = slot
         this.freeCount = this.freeCount + 1
-        this.unlock()
-        // Destructors may allocate; never run them under the scheduler lock.
-        executorReleaseTicket(ticket, releaseJob)
-        return true
+        return selected
     }
 
     /// Exclusive owner operation: no external submit/join/close may race it.
@@ -986,7 +1246,8 @@ class ExecutorCore {
             var i = 0
             while i < this.tickets.length() {
                 if this.tickets[i].isSome() {
-                    this.tickets[i].unwrap().cancelled = true
+                    let id = this.tickets[i].unwrap().id
+                    this.cancelLocked(i, id)
                 }
                 i = i + 1
             }
@@ -1005,8 +1266,7 @@ class ExecutorCore {
         return 0 as Int32
     } }
 
-    fun close() r: Int32 { unsafe {
-        if this.closed { return 0 as Int32 }
+    fun dispose() r: Int32 { unsafe {
         if this.mutex != (0 as UInt64) {
             let locked = this.lock(EXECUTOR_FOREVER)
             if locked != (0 as Int32) { return locked }
@@ -1025,7 +1285,8 @@ class ExecutorCore {
         var i = 0
         while i < this.tickets.length() {
             if this.tickets[i].isSome() {
-                let ticket = this.tickets[i].unwrap()
+                let pending = replace(this.tickets[i], None<ExecutorTicket>())
+                let ticket = pending.intoSome()
                 executorReleaseTicket(ticket, true)
             }
             this.tickets[i].free()
@@ -1041,22 +1302,28 @@ class ExecutorCore {
     } }
 }
 
-fun executorWorkerEntry(argument: Int) r: Int {
-    let core = argument as ExecutorCore
-    return core.workerLoop()
-}
+fun executorWorkerEntry(argument: Int) r: Int { unsafe {
+    let lease = ExecutorCoreLease.worker(argument)
+    let status = lease.workerLoop()
+    lease.free()
+    return status
+} }
 
 class ExecutorTaskContext {
-    var core: ExecutorCore
+    var core: ExecutorCoreLease
     var slot: Int
     var id: Int
     var depth: Int
-    var operation: AsyncOperationContext
 
     fun isCurrent() r: Bool {
-        return this.core.ownsWorker() and executorCurrentSlot() == this.slot and
-            executorCurrentDepth() == this.depth
+        unsafe {
+            return seen_executor_context_current(this, this.core.payloadAddress,
+                this.slot, this.id, this.depth) != (0 as Int32)
+        }
     }
+    fun operation() r: AsyncOperationContext { unsafe {
+        return seen_executor_context_operation(this)
+    } }
     fun panicPolicy() r: TaskPanicPolicy { return TaskPanicPolicy.CooperativeFailure }
 
     fun capture() r: Result<TaskCapture, AsyncError> {
@@ -1069,17 +1336,17 @@ class ExecutorTaskContext {
         }
         checked.releaseContainer()
         return Ok<TaskCapture, AsyncError>(TaskCapture{
-            resourceId: seen_string_clone_owned(this.operation.resourceId),
-            traceId: seen_string_clone_owned(this.operation.operation.traceId.value),
-            deadline: this.operation.operation.monotonicDeadline,
-            fallbackPolicy: this.operation.fallbackPolicy, depth: this.depth})
+            resourceId: seen_string_clone_owned(this.operation().resourceId),
+            traceId: seen_string_clone_owned(this.operation().operation.traceId.value),
+            deadline: this.operation().operation.monotonicDeadline,
+            fallbackPolicy: this.operation().fallbackPolicy, depth: this.depth})
     }
     fun checkpoint() r: Result<Bool, AsyncError> {
         let progress = this.core.taskProgress(this.slot, this.id)
         if not this.isCurrent() {
             return Err<Bool, AsyncError>(executorFailure(1 as Int32, "task.checkpoint", progress))
         }
-        let valid = validateAsyncContext(this.operation, "task.checkpoint", progress)
+        let valid = validateAsyncContext(this.operation(), "task.checkpoint", progress)
         if valid.isErr() {
             let error = valid.intoErr()
             error.traceId = "task"; return Err<Bool, AsyncError>(error)
@@ -1144,8 +1411,8 @@ class ExecutorTaskContext {
     fun isCancelled() r: Bool {
         if not this.isCurrent() { return true }
         return this.core.isCancelled(this.slot, this.id) or
-            this.operation.operation.cancellation or
-            asyncDeadlineStatus(this.operation) != (0 as Int32)
+            this.operation().operation.cancellation or
+            asyncDeadlineStatus(this.operation()) != (0 as Int32)
     }
 }
 
@@ -1155,7 +1422,7 @@ class ExecutorTaskContext {
 fun executorCurrentSlot() r: Int { return seen_executor_current_task() / 128 - 1 }
 fun executorCurrentDepth() r: Int { return seen_executor_current_task() % 128 }
 
-fun executorStopStatusLocked(core: ExecutorCore, context: AsyncOperationContext)
+fun executorStopStatusStateLocked(core: ExecutorCore, context: AsyncOperationContext)
     r: Int32 {
     if context.operation.cancellation or
         (core.stopping and not core.ownsWorker()) { return 9 as Int32 }
@@ -1168,46 +1435,55 @@ fun executorStopStatusLocked(core: ExecutorCore, context: AsyncOperationContext)
     return asyncDeadlineStatus(context)
 }
 
-// Called with core.mutex held; always returns with that mutex held. User jobs
-// execute outside it. A failed helping relock is an unrecoverable invariant
-// failure, rather than returning to a caller that assumes ownership of a lock.
-fun executorParkOrHelpLocked(core: ExecutorCore, context: AsyncOperationContext)
-    r: Int32 {
+// These helpers enter and leave with the lease's mutex held. Every Core
+// projection ends before a wait, unlock, or callback; helping reacquires it.
+fun executorStopStatusLocked(core: ExecutorCoreLease, context: AsyncOperationContext) r: Int32 { unsafe {
+    let state = core.lockedView()
+    return executorStopStatusStateLocked(state, context)
+} }
+
+fun executorParkOrHelpLocked(core: ExecutorCoreLease, context: AsyncOperationContext) r: Int32 {
     return executorParkOrHelpPolicyLocked(core, context, false)
 }
-
-// A join has one validated ticket dependency. A child running on a different
-// worker can finish while this nested frame parks. Generic synchronization
-// waits cannot make that guarantee about an outer producer or participant.
-fun executorJoinParkOrHelpLocked(core: ExecutorCore, context: AsyncOperationContext)
-    r: Int32 {
+fun executorJoinParkOrHelpLocked(core: ExecutorCoreLease, context: AsyncOperationContext) r: Int32 {
     return executorParkOrHelpPolicyLocked(core, context, true)
 }
-
-fun executorParkOrHelpPolicyLocked(core: ExecutorCore, context: AsyncOperationContext,
-    allowNestedPark: Bool) r: Int32 {
-    let stop = executorStopStatusLocked(core, context)
-    if stop != (0 as Int32) { return stop }
-    if core.ownsWorker() and core.queued > 0 {
-        let depth = executorCurrentDepth()
-        if depth >= core.limits.helpDepth or depth >= context.limits.maxTreeDepth {
-            return 2 as Int32
+fun executorParkOrHelpPolicyLocked(core: ExecutorCoreLease, context: AsyncOperationContext,
+    allowNestedPark: Bool) r: Int32 { unsafe {
+    var next = -1
+    var status = 0 as Int32
+    let worker = core.ownsWorker()
+    let depth = executorCurrentDepth()
+    if true {
+        let state = core.lockedView()
+        status = executorStopStatusStateLocked(state, context)
+        if status == (0 as Int32) {
+            if worker and state.queued > 0 {
+                if depth >= state.limits.helpDepth or depth >= context.limits.maxTreeDepth {
+                    status = 2 as Int32
+                } else { next = state.takeLocked() }
+            } else {
+                if not allowNestedPark and worker and depth > 0 { status = 2 as Int32 }
+                else {
+                    if state.syncWaiters >= state.limits.tasks { status = 2 as Int32 }
+                    else { state.syncWaiters = state.syncWaiters + 1 }
+                }
+            }
         }
-        let next = core.takeLocked()
-        core.unlock()
+    }
+    if status != (0 as Int32) { return status }
+    if next >= 0 {
+        core.endState()
         core.execute(next, depth + 1)
-        if core.lock(EXECUTOR_FOREVER) != (0 as Int32) {
+        if core.beginState(EXECUTOR_FOREVER) != (0 as Int32) {
             abort("async synchronization helping could not reacquire executor")
         }
         return 0 as Int32
     }
-    // A nested helping frame cannot suspend its outer producer/participant.
-    // With no ready work, reject instead of deadlocking that dependency.
-    if not allowNestedPark and core.ownsWorker() and executorCurrentDepth() > 0 { return 2 as Int32 }
-    if core.syncWaiters >= core.limits.tasks { return 2 as Int32 }
-    core.syncWaiters = core.syncWaiters + 1
-    let status = seen_sync_condition_wait_until(core.changed, core.mutex,
-        context.operation.monotonicDeadline)
-    core.syncWaiters = core.syncWaiters - 1
+    status = core.waitState(context.operation.monotonicDeadline)
+    if true {
+        let state = core.lockedView()
+        state.syncWaiters = state.syncWaiters - 1
+    }
     return status
-}
+} }

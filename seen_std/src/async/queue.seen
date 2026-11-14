@@ -2,7 +2,7 @@ import core.option.{Option, Some, None}
 import core.result.{Result, Ok, Err}
 import sync.contracts.{Send}
 import async.structured.{AsyncError, AsyncOperationContext, validateAsyncContext}
-import async.executor_core.{ExecutorCore, executorFailure, executorContextFailure,
+import async.executor_core.{ExecutorCoreLease, executorFailure, executorContextFailure,
     EXECUTOR_FOREVER, executorParkOrHelpLocked, executorStopStatusLocked}
 import async.sync_domain.{asyncSyncAttach, asyncSyncDetach}
 
@@ -10,7 +10,7 @@ import async.sync_domain.{asyncSyncAttach, asyncSyncDetach}
 // The owner must drain values before release; no generic payload is discarded.
 @move
 class AsyncQueue<T: Send> {
-    var core: ExecutorCore
+    var core: ExecutorCoreLease
     var values: Array<Option<T>>
     var capacity: Int
     var head: Int
@@ -19,21 +19,25 @@ class AsyncQueue<T: Send> {
     var waiters: Int
     var closed: Bool
 
-    static fun create(core: ExecutorCore, capacity: Int)
+    static fun create(core: ExecutorCoreLease, capacity: Int)
         r: Result<AsyncQueue<T>, AsyncError> {
-        if capacity <= 0 or capacity > core.limits.tasks {
+        if capacity <= 0 or capacity > core.taskLimit() {
             return Err<AsyncQueue<T>, AsyncError>(executorFailure(2 as Int32,
                 "queue.create", 0 as UInt64))
         }
-        let status = asyncSyncAttach(core)
+        let retained = core.cloneShared()
+        if retained.isErr() { return Err<AsyncQueue<T>, AsyncError>(retained.intoErr()) }
+        let lease = retained.intoOk()
+        let status = asyncSyncAttach(lease)
         if status != (0 as Int32) {
+            lease.free()
             return Err<AsyncQueue<T>, AsyncError>(executorFailure(status,
                 "queue.create", 0 as UInt64))
         }
         let values = Array<Option<T>>()
         var i = 0
         while i < capacity { values.push(None<T>()); i = i + 1 }
-        return Ok<AsyncQueue<T>, AsyncError>(AsyncQueue<T>{core: core,
+        return Ok<AsyncQueue<T>, AsyncError>(AsyncQueue<T>{core: lease,
             values: values, capacity: capacity, head: 0, tail: 0,
             count: 0, waiters: 0, closed: false})
     }
@@ -126,8 +130,11 @@ class AsyncQueue<T: Send> {
         var i = 0
         while i < this.capacity { this.values[i].free(); i = i + 1 }
         this.values.free()
-        asyncSyncDetach(this.core)
         this.free()
         return Ok<Bool, AsyncError>(true)
     }
+    fun drop() r: Void {
+        asyncSyncDetach(this.core)
+    }
+
 }

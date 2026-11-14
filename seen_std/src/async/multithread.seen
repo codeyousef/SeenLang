@@ -7,9 +7,9 @@ import async.structured.{AsyncError, AsyncOperationContext, validateAsyncContext
 import sync.contracts.{Send}
 import async.join_report.{ExecutorJoinReport}
 import async.executor_core.{ExecutorLimits, ExecutorJob, ExecutorOwnedJob, ExecutorTaskContext,
-    ExecutorCore, ExecutorTicket, executorFailure, executorCopyContext, executorDropWitness,
+    ExecutorCore, ExecutorCoreLease, ExecutorTicket, executorFailure, executorCopyContext, executorDropWitness,
     executorContextFailure, executorReleaseContext, executorReleaseSnapshot, executorWorkerEntry,
-    EXECUTOR_FOREVER}
+    seen_region_route_target, seen_region_outside_end, EXECUTOR_FOREVER}
 import async.executor_native.{seen_sync_mutex_create, seen_sync_mutex_lock_until, seen_sync_mutex_unlock,
     seen_sync_mutex_destroy, seen_sync_condition_create, seen_sync_condition_wait_until,
     seen_sync_condition_notify_all, seen_sync_condition_destroy, seen_executor_thread_create,
@@ -18,7 +18,7 @@ import async.executor_native.{seen_sync_mutex_create, seen_sync_mutex_lock_until
 
 @move
 class ExecutorJoinHandle<T: Send + ExecutorJob> {
-    var core: ExecutorCore
+    var core: ExecutorCoreLease
     var task: ExecutorOwnedJob<T>
     var slot: Int
     var id: Int
@@ -123,7 +123,7 @@ class ExecutorJoinHandle<T: Send + ExecutorJob> {
 
 }
 
-fun executorSubmit<T: Send + ExecutorJob>(core: ExecutorCore, task: ExecutorOwnedJob<T>,
+fun executorSubmit<T: Send + ExecutorJob>(core: ExecutorCoreLease, task: ExecutorOwnedJob<T>,
     context: AsyncOperationContext, depth: Int)
     r: Result<ExecutorJoinHandle<T>, AsyncError> {
     let valid = validateAsyncContext(context, "executor.spawn", 0 as UInt64)
@@ -133,20 +133,20 @@ fun executorSubmit<T: Send + ExecutorJob>(core: ExecutorCore, task: ExecutorOwne
         return Err<ExecutorJoinHandle<T>, AsyncError>(error)
     }
     valid.releaseContainer()
+    let retained = core.cloneShared()
+    if retained.isErr() { return Err<ExecutorJoinHandle<T>, AsyncError>(retained.intoErr()) }
+    let lease = retained.intoOk()
     let snapshot = executorCopyContext(context)
     let admitted = core.admit(task, snapshot)
     if admitted.isErr() {
-        let error = admitted.unwrapErr()
-        admitted.releaseContainer()
-        executorReleaseSnapshot(snapshot)
+        let error = admitted.intoErr()
+        lease.free()
         return Err<ExecutorJoinHandle<T>, AsyncError>(error)
     }
-    let slot = admitted.unwrap()
-    admitted.releaseContainer()
-    // The terminal task cannot be reaped before this handle is published.
-    let id = core.tickets[slot].unwrap().id
+    let admission = admitted.intoOk()
     return Ok<ExecutorJoinHandle<T>, AsyncError>(ExecutorJoinHandle<T>{
-        core: core, task: task, slot: slot, id: id, depth: depth, active: true})
+        core: lease, task: task, slot: admission.slot, id: admission.id,
+        depth: depth, active: true})
 }
 
 fun spawnExecutorTask<T: Send + ExecutorJob>(context: ExecutorTaskContext,
@@ -155,8 +155,12 @@ fun spawnExecutorTask<T: Send + ExecutorJob>(context: ExecutorTaskContext,
         return Err<ExecutorJoinHandle<T>, AsyncError>(executorFailure(
             9 as Int32, "executor.spawn", 0 as UInt64))
     }
-    return executorSubmit<T>(context.core, task, context.operation,
-        context.depth)
+    let retained = context.core.cloneShared()
+    if retained.isErr() { return Err<ExecutorJoinHandle<T>, AsyncError>(retained.intoErr()) }
+    let core = retained.intoOk()
+    let submitted = executorSubmit<T>(core, task, context.operation(), context.depth)
+    core.free()
+    return submitted
 }
 
 
@@ -167,11 +171,19 @@ fun spawnExecutorTaskWitness<T: Send + ExecutorJob>(context: ExecutorTaskContext
         executorDropWitness(witness)
         return Err<ExecutorJoinHandle<T>, AsyncError>(executorFailure(9 as Int32, "executor.spawn", 0 as UInt64))
     }
-    return executorSubmitWitness<T>(context.core, task, witness, context.operation, context.depth)
+    let retained = context.core.cloneShared()
+    if retained.isErr() {
+        executorDropWitness(witness)
+        return Err<ExecutorJoinHandle<T>, AsyncError>(retained.intoErr())
+    }
+    let core = retained.intoOk()
+    let submitted = executorSubmitWitness<T>(core, task, witness, context.operation(), context.depth)
+    core.free()
+    return submitted
 }
 
 /// Explicit witness capture keeps failed admission ownership with the caller.
-fun executorSubmitWitness<T: Send + ExecutorJob>(core: ExecutorCore, task: T,
+fun executorSubmitWitness<T: Send + ExecutorJob>(core: ExecutorCoreLease, task: T,
     witness: dyn ExecutorJob, context: AsyncOperationContext, depth: Int)
     r: Result<ExecutorJoinHandle<T>, AsyncError> {
     let bound = ExecutorOwnedJob<T>.bind(task, witness)
@@ -184,10 +196,13 @@ fun executorSubmitWitness<T: Send + ExecutorJob>(core: ExecutorCore, task: T,
 
 @move
 class MultithreadExecutor<T: Send + ExecutorJob> {
-    var core: ExecutorCore
+    var core: ExecutorCoreLease
 
     static fun create(limits: ExecutorLimits)
         r: Result<MultithreadExecutor<T>, AsyncError> { unsafe {
+        let route = seen_region_route_target()
+        seen_region_outside_end(0 as Int64)
+        defer { seen_region_outside_end(route) }
         if not limits.valid() {
             return Err<MultithreadExecutor<T>, AsyncError>(executorFailure(
                 2 as Int32, "executor.create", 0 as UInt64))
@@ -221,28 +236,37 @@ class MultithreadExecutor<T: Send + ExecutorJob> {
             status = seen_sync_condition_create(&changed)
             core.changed = changed
         }
-        if status == (0 as Int32) {
-            i = 0
-            while i < limits.workers and status == (0 as Int32) {
-                var handle = 0 as UInt64
-                status = seen_executor_thread_create(executorWorkerEntry,
-                    core as Int, limits.stackBytes, &handle)
-                if status == (0 as Int32) { core.threads.push(handle) }
-                i = i + 1
-            }
-        }
         if status != (0 as Int32) {
-            // The shared close path unwinds every successfully acquired
-            // prefix, joining workers before releasing their borrowed core.
-            if core.close() != (0 as Int32) {
+            if core.dispose() != (0 as Int32) {
                 abort("executor partial construction cannot be released")
             }
-            ownedLimits.free()
             core.free()
             return Err<MultithreadExecutor<T>, AsyncError>(executorFailure(
                 status, "executor.create", 0 as UInt64))
         }
-        return Ok<MultithreadExecutor<T>, AsyncError>(MultithreadExecutor<T>{core: core})
+        // Adoption is the single Core ownership transfer. Native workers
+        // retain that shared control; no Seen class stores a second Core.
+        let adopted = ExecutorCoreLease.adopt(core)
+        if adopted.isErr() {
+            return Err<MultithreadExecutor<T>, AsyncError>(adopted.intoErr())
+        }
+        let lease = adopted.intoOk()
+        status = lease.prepareMutex()
+        if status != (0 as Int32) {
+            lease.free()
+            return Err<MultithreadExecutor<T>, AsyncError>(executorFailure(
+                status, "executor.create", 0 as UInt64))
+        }
+        status = lease.startWorkers(limits.workers, limits.stackBytes)
+        if status != (0 as Int32) {
+            if lease.shutdown(true) != (0 as Int32) {
+                abort("executor partial workers could not be joined")
+            }
+            lease.free()
+            return Err<MultithreadExecutor<T>, AsyncError>(executorFailure(
+                status, "executor.create", 0 as UInt64))
+        }
+        return Ok<MultithreadExecutor<T>, AsyncError>(MultithreadExecutor<T>{core: lease})
     } }
 
     fun spawn(task: T, witness: dyn ExecutorJob, context: AsyncOperationContext)
@@ -281,9 +305,15 @@ class MultithreadExecutor<T: Send + ExecutorJob> {
             return Err<Bool, AsyncError>(executorFailure(status,
                 "executor.release", 0 as UInt64))
         }
-        this.core.limits.free()
-        this.core.free()
         this.free()
         return Ok<Bool, AsyncError>(true)
     }
+    fun drop() r: Void {
+        // The coordinator joins before releasing its lease, so the final
+        // native worker count can never initiate a self-join destructor.
+        if this.core.shutdown(true) != (0 as Int32) {
+            abort("executor coordinator could not join its workers")
+        }
+    }
+
 }

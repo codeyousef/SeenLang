@@ -1,7 +1,7 @@
 import stress_fixture_support.{must, context, errorHasProgress}
 import core.result.{Result}
 import async.structured.{AsyncError, AsyncOperationContext}
-import async.executor_core.{ExecutorCore, ExecutorLimits, ExecutorJob, ExecutorTaskContext, executorReleaseContext}
+import async.executor_core.{ExecutorCoreLease, ExecutorLimits, ExecutorJob, ExecutorTaskContext, executorReleaseContext}
 import async.multithread.{MultithreadExecutor}
 import async.task_group.{TaskGroup}
 import async.wait_group.{AsyncWaitGroup}
@@ -43,7 +43,7 @@ fun submit(group: TaskGroup<AdverseSyncJob>, job: AdverseSyncJob,
     ctx: AsyncOperationContext) r: Result<Bool, AsyncError> {
     return group.spawn(job, job, ctx)
 }
-fun admissionLimits(core: ExecutorCore, ctx: AsyncOperationContext) r: Void {
+fun admissionLimits(core: ExecutorCoreLease, ctx: AsyncOperationContext) r: Void {
     expectError(AsyncWaitGroup.create(core, -1, 1), "async.limit", 0 as UInt64)
     expectError(AsyncWaitGroup.create(core, 0, 0), "async.limit", 0 as UInt64)
     expectError(AsyncWaitGroup.create(core, 2, 1), "async.limit", 0 as UInt64)
@@ -60,7 +60,7 @@ fun admissionLimits(core: ExecutorCore, ctx: AsyncOperationContext) r: Void {
     expectError(TaskGroup<AdverseSyncJob>.create(core, 2, ctx), "async.limit", 0 as UInt64)
     ctx.limits.maxFanOut = 16
 }
-fun queueFailures(core: ExecutorCore, ctx: AsyncOperationContext,
+fun queueFailures(core: ExecutorCoreLease, ctx: AsyncOperationContext,
     cancelled: AsyncOperationContext, expired: AsyncOperationContext) r: Void {
     let queue = must(AsyncQueue<Int>.create(core, 1))
     expectError(queue.release(), "async.invalid", 0 as UInt64)
@@ -75,7 +75,7 @@ fun queueFailures(core: ExecutorCore, ctx: AsyncOperationContext,
     expectError(queue.take(ctx), "async.invalid", 0 as UInt64)
     must(queue.close()); must(queue.release())
 }
-fun waitFailures(core: ExecutorCore, ctx: AsyncOperationContext,
+fun waitFailures(core: ExecutorCoreLease, ctx: AsyncOperationContext,
     cancelled: AsyncOperationContext) r: Void {
     let group = must(AsyncWaitGroup.create(core, 1, 2))
     expectError(group.release(), "async.invalid", 0 as UInt64)
@@ -90,7 +90,7 @@ fun waitFailures(core: ExecutorCore, ctx: AsyncOperationContext,
     expectError(group.done(), "async.invalid", 0 as UInt64)
     must(group.close()); must(group.release())
 }
-fun barrierFailures(core: ExecutorCore, ctx: AsyncOperationContext,
+fun barrierFailures(core: ExecutorCoreLease, ctx: AsyncOperationContext,
     cancelled: AsyncOperationContext) r: Void {
     let barrier = must(AsyncBarrier.create(core, 1))
     expectError(barrier.release(), "async.invalid", 0 as UInt64)
@@ -106,7 +106,7 @@ fun barrierFailures(core: ExecutorCore, ctx: AsyncOperationContext,
     expectError(partial.arrive(ctx), "async.timeout", 0 as UInt64)
     must(partial.close()); must(partial.release()); executorReleaseContext(deadline)
 }
-fun reductionFailures(core: ExecutorCore, ctx: AsyncOperationContext,
+fun reductionFailures(core: ExecutorCoreLease, ctx: AsyncOperationContext,
     cancelled: AsyncOperationContext) r: Void {
     let reduction = must(AsyncIntReduction.create(core, 2))
     expectError(reduction.release(), "async.invalid", 0 as UInt64)
@@ -123,7 +123,7 @@ fun reductionFailures(core: ExecutorCore, ctx: AsyncOperationContext,
     expectError(reduction.finish(ctx), "async.cancelled", 0 as UInt64)
     must(reduction.close()); must(reduction.release())
 }
-fun taskGroupFailures(core: ExecutorCore, ctx: AsyncOperationContext,
+fun taskGroupFailures(core: ExecutorCoreLease, ctx: AsyncOperationContext,
     cancelled: AsyncOperationContext) r: Void {
     expectError(TaskGroup<AdverseSyncJob>.create(core, 1, cancelled), "async.cancelled", 0 as UInt64)
     let failed = must(TaskGroup<AdverseSyncJob>.create(core, 1, ctx))
@@ -146,7 +146,7 @@ fun taskGroupFailures(core: ExecutorCore, ctx: AsyncOperationContext,
     expectError(full.barrier(ctx), "async.invalid", 0 as UInt64)
     must(full.close()); must(full.release())
 }
-fun ownerBudget(core: ExecutorCore, ctx: AsyncOperationContext) r: Void {
+fun ownerBudget(core: ExecutorCoreLease, ctx: AsyncOperationContext) r: Void {
     let owners = Array<AsyncQueue<Int>>()
     var index = 0
     while index < 8 { owners.push(must(AsyncQueue<Int>.create(core, 1))); index = index + 1 }
@@ -161,7 +161,7 @@ fun ownerBudget(core: ExecutorCore, ctx: AsyncOperationContext) r: Void {
     let empty = must(TaskGroup<AdverseSyncJob>.create(core, 1, ctx))
     must(empty.close()); must(empty.close()); must(empty.release())
 }
-fun stoppedAdmission(core: ExecutorCore, ctx: AsyncOperationContext) r: Void {
+fun stoppedAdmission(core: ExecutorCoreLease, ctx: AsyncOperationContext) r: Void {
     expectError(AsyncQueue<Int>.create(core, 1), "async.invalid", 0 as UInt64)
     expectError(AsyncWaitGroup.create(core, 0, 1), "async.invalid", 0 as UInt64)
     expectError(AsyncBarrier.create(core, 1), "async.invalid", 0 as UInt64)

@@ -1,7 +1,7 @@
 import stress_fixture_support.{must, context, errorHasProgress, counter, closeCounter, atomicValue, addOne}
 import core.result.{Result}
 import async.structured.{AsyncError, AsyncOperationContext}
-import async.executor_core.{ExecutorCore, ExecutorLimits, ExecutorTaskContext, executorReleaseContext, executorErrorStatus, executorFailure}
+import async.executor_core.{ExecutorCoreLease, ExecutorLimits, ExecutorTaskContext, executorReleaseContext, executorErrorStatus, executorFailure}
 import async.multithread.{MultithreadExecutor, ExecutorJoinHandle, spawnExecutorTaskWitness}
 import async.task_diagnostics.{TaskBackend, TaskDiagnostic, TaskDiagnosticKind}
 import core.error.{RetryClass, RedactionClass}
@@ -9,6 +9,7 @@ import async.queue.{AsyncQueue}
 extern "C" fun __ThreadYield() r: Void
 extern "C" fun seen_memory_used_bytes() r: Int64
 extern "C" fun seen_executor_live_threads() r: UInt64
+extern "C" fun seen_executor_live_cores() r: UInt64
 extern "C" fun seen_sync_live_mutexes() r: UInt64
 extern "C" fun seen_sync_live_conditions() r: UInt64
 
@@ -26,10 +27,13 @@ class AdverseExecutorJob {
     var number: Int
     fun run(task: ExecutorTaskContext) r: Bool {
         if not task.isCurrent() { return false }
-        if task.core.wait(task.slot, task.id, task.operation, task.depth) != (1 as Int32) {
+        let selfRoot = must(task.core.cloneShared())
+        let selfStatus = selfRoot.wait(task.slot, task.id, task.operation(), task.depth)
+        selfRoot.free()
+        if selfStatus != (1 as Int32) {
             abort("executor admitted a self join")
         }
-        if task.core.shutdown(false) != (1 as Int32) or task.core.stopping {
+        if task.core.shutdown(false) != (1 as Int32) or task.core.isStopping() {
             abort("worker shutdown must reject without stopping the scheduler")
         }
         must(task.checkpoint())
@@ -136,16 +140,16 @@ fun inactive(handle: ExecutorJoinHandle<AdverseExecutorJob>, ctx: AsyncOperation
     expectError(handle.joinOwned(ctx), "async.invalid", 0 as UInt64)
     expectError(handle.joinDetailed(ctx), "async.invalid", 0 as UInt64)
 }
-fun staleTickets(core: ExecutorCore, ctx: AsyncOperationContext) r: Void {
+fun staleTickets(core: ExecutorCoreLease, ctx: AsyncOperationContext) r: Void {
     if core.cancel(-1, 0) != (1 as Int32) or core.wait(-1, 0, ctx, 0) != (1 as Int32) { abort("stale ticket admitted") }
     expectError(core.isTerminal(-1, 0), "async.invalid", 0 as UInt64)
     expectError(core.observe(-1, 0, true), "async.invalid", 0 as UInt64)
     if not core.isCancelled(-1, 0) or core.taskProgress(-1, 0) != (0 as UInt64) or core.reap(-1, 0, false) {
         abort("stale ticket had progress or ownership")
     }
-    expectError(core.isTerminal(core.limits.tasks, 0), "async.invalid", 0 as UInt64)
+    expectError(core.isTerminal(core.taskLimit(), 0), "async.invalid", 0 as UInt64)
     expectError(core.isTerminal(0, 0), "async.invalid", 0 as UInt64)
-    let foreign = ExecutorTaskContext{core: core, slot: -1, id: 0, depth: 0, operation: ctx}
+    let foreign = ExecutorTaskContext{core: must(core.cloneShared()), slot: -1, id: 0, depth: 0}
     if foreign.isCurrent() or not foreign.isCancelled() or foreign.fail(1 as Int32) { abort("foreign task context accepted") }
     expectError(foreign.capture(), "async.invalid", 0 as UInt64)
     expectError(foreign.checkpoint(), "async.invalid", 0 as UInt64)
@@ -156,10 +160,37 @@ fun staleTickets(core: ExecutorCore, ctx: AsyncOperationContext) r: Void {
     expectError(spawnExecutorTaskWitness<AdverseExecutorJob>(foreign, retained, retained), "async.cancelled", 0 as UInt64)
     retained.release(); foreign.free()
 }
+// Logical close joins workers; a real outstanding lease keeps the physical
+// scheduling state valid until the final owner releases it.
+fun retainedClosedCore() r: Void {
+    let before = seen_executor_live_cores()
+    var round = 0
+    while round < 25 {
+        let cfg = limits()
+        let pool = must(MultithreadExecutor<AdverseExecutorJob>.create(cfg))
+        cfg.free()
+        let retained = must(pool.core.cloneShared())
+        must(pool.close())
+        if not retained.isClosed() or not retained.isStopped() or
+            seen_executor_live_cores() != before + (1 as UInt64) {
+            abort("close discarded a retained core or left a worker running")
+        }
+        must(pool.release())
+        if not retained.isClosed() or retained.progress() != (0 as UInt64) or
+            seen_executor_live_cores() != before + (1 as UInt64) {
+            abort("coordinator release invalidated an outstanding lease")
+        }
+        retained.free()
+        if seen_executor_live_cores() != before {
+            abort("final retained lease did not release its core exactly once")
+        }
+        round = round + 1
+    }
+}
 fun main() r: Int { unsafe {
     let memory = seen_memory_used_bytes(); let threads = seen_executor_live_threads()
     let mutexes = seen_sync_live_mutexes(); let conditions = seen_sync_live_conditions()
-    invalidLimits(); errorStatuses()
+    invalidLimits(); errorStatuses(); retainedClosedCore()
     let ctx = context(); let cancelled = context(); let expired = context()
     cancelled.operation.cancellation = true; expired.operation.monotonicDeadline = 1 as Int64
     waitingErrors(ctx, cancelled, expired)
@@ -189,8 +220,8 @@ fun main() r: Int { unsafe {
     must(queue.close()); must(queue.release())
     must(pool.close()); if pool.core.progress() != (2 as UInt64) { abort("closed executor lost completion progress") }
     must(pool.close())
-    if not must(pool.shutdown(false)) or not pool.core.closed or
-        not pool.core.stopped or pool.core.progress() != (2 as UInt64) {
+    if not must(pool.shutdown(false)) or not pool.core.isClosed() or
+        not pool.core.isStopped() or pool.core.progress() != (2 as UInt64) {
         abort("shutdown after close changed the completed executor state")
     }
     let retained = AdverseExecutorJob{number: 10}
