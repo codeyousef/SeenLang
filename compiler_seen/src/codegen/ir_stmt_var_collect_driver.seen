@@ -3,7 +3,7 @@
 import parser.real_parser.{BlockNode, StatementNode, ParserExpressionNode}
 import trace.{traceGen}
 import codegen.ir_codegen_global_state.{findStructWithGlobalStateImpl, getGlobalStructFieldNamesImpl, getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, appendCollectedDeclarationWithGlobalStateImpl, getPreAllocatedVarsWithGlobalStateImpl, getPreAllocatedTypesWithGlobalStateImpl, narrowPayloadTypeImpl}
-import codegen.ir_codegen_type_state.{isClassTypeState, isInlineDataStructState}
+import codegen.ir_codegen_type_state.{isClassTypeState, isInlineDataStructState, mapTypeState}
 import codegen.ir_optimization.{narrowNamesWhenTrueImpl, narrowNamesWhenFalseImpl, narrowNamesAfterIfImpl, narrowSlotNameImpl, narrowReceiverNameImpl, narrowRewriteStatementsImpl, safetyMigratedModuleImpl}
 import codegen.ir_type_mapping.{normalizeDeclaredTypeNodeImpl}
 import codegen.ir_expr_type_driver.{inferExpressionTypeState, resolveLiteralMethodReceiverTypeState}
@@ -163,8 +163,8 @@ fun narrowScanPathTypeState(path: String, varNames: Array<String>,
     return current
 }
 
-// Reserve the slot for each narrowed `T?` local whose payload is a class
-// handle, and rename its receivers in the region that the check guards.
+// The narrowing slot contains one native i64 word: a class handle or an
+// actual i64 payload. Other physical payloads require their own typed slots.
 fun reserveNarrowedSitesState(names: Array<String>, line: Int, column: Int,
     tag: String, region: BlockNode, start: Int, varNames: Array<String>,
     varTypes: Array<String>) r: Void {
@@ -177,7 +177,7 @@ fun reserveNarrowedSitesState(names: Array<String>, line: Int, column: Int,
         let name = names[i]
         let payload = narrowPayloadTypeImpl(narrowScanPathTypeState(name,
             varNames, varTypes))
-        if payload != "" and isClassTypeState(payload) {
+        if payload != "" and (isClassTypeState(payload) or mapTypeState(payload) == "i64") {
             appendCollectedDeclarationWithGlobalStateImpl(
                 narrowSlotNameImpl(name, line, column, tag), "Int")
             appendCollectedDeclarationWithGlobalStateImpl(
