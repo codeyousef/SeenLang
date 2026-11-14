@@ -8,6 +8,25 @@ import str.string.{StringBuilder}
 fun requireNullableConstruction(condition: Bool, message: String) r: Void {
     if not condition { abort(message) }
 }
+fun nullableCompositeSyntaxForms() r: Void {
+    let parsed = run_frontend("fun forms(callback: (Payload?) -> Payload?, pointer: *Payload?, array: Array<Payload?>, buffer: Buffer[Payload?], outcome: Payload? ! Failure?, errors: Payload? | Failure?) {}", "nullable-composites.seen", "en")
+    requireNullableConstruction(parsed.success, "nested nullable type forms must parse")
+    let params = parsed.program.items[0].function.params
+    requireNullableConstruction(params[0].paramType.typeName == "(Payload?) -> Payload?" and
+        not params[0].paramType.isNullable and
+        params[1].paramType.typeName == "*Payload?" and
+        not params[1].paramType.isNullable and
+        params[2].paramType.typeName == "Array<Payload?>" and
+        not params[2].paramType.isNullable and
+        params[3].paramType.typeName == "Buffer<Payload?>" and
+        not params[3].paramType.isNullable and
+        params[4].paramType.typeName == "Result<Payload?,Failure?>" and
+        not params[4].paramType.isNullable and
+        params[5].paramType.typeName == "ErrorUnion<Payload?|Failure?>" and
+        not params[5].paramType.isNullable,
+        "composite types must keep nullable child layers inside their structural spelling")
+}
+
 fun nullableSyntaxIdentityForms() r: Void {
     let parsed = run_frontend("class Payload { var code: Int } class Option<T> { var value: T? } fun forms(raw: Payload?, boxed: Option<Payload>, nested: Option<Payload>?, rawLink: Link<Payload>?, boxedLink: Option<Link<Payload>>) {}", "nullable-forms.seen", "en")
     requireNullableConstruction(parsed.success, "nullable identity forms must parse")
@@ -38,6 +57,7 @@ fun nullableSyntaxIdentityForms() r: Void {
 
 fun main() r: Int {
     nullableSyntaxIdentityForms()
+    nullableCompositeSyntaxForms()
     requireNullableConstruction(optionStoreInnerTypeCoreImpl("Link<m::Node>?") == "" and
         optionStoreInnerTypeCoreImpl("Link<m::Node>") == "",
         "nullable Links retain their raw generational word representation")
