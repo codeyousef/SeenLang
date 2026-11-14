@@ -2096,7 +2096,13 @@ fun semanticResolveClosedTypeArgument(registry: SemanticDeclarationRegistry,
         var index = registry.findCanonical(targetBase)
         if index < 0 { index = registry.lookupIndex(moduleName, targetBase) }
         if index < 0 or registry.kinds[index] != "Trait" { return false }
-        reference.arguments[0].identityBase = registry.canonicalNames[index]
+        let owner = registry.canonicalNames[index]
+        let parameterCount = registry.genericParameterCountForOwner(owner)
+        let argumentCount = reference.arguments[0].arguments.length()
+        if registry.hasFinalVariadicGenericParameter(owner) {
+            if argumentCount < parameterCount - 1 { return false }
+        } else if argumentCount != parameterCount { return false }
+        reference.arguments[0].identityBase = owner
         var i = 0
         while i < reference.arguments[0].arguments.length() {
             if not semanticResolveClosedTypeArgument(registry, moduleName,
