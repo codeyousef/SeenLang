@@ -1,5 +1,6 @@
 import typechecker.ownership_rules.{ownershipCastProducesRawAddress}
 import typechecker.type_ref.{parseTypeRef}
+import parser.real_parser.{closureHasBlock, getClosureBlock}
 import typechecker.semantic_registry.{semanticClassHasInheritance}
 import typechecker.local_types.{localArgumentIsReadOnly}
 import typechecker.ownership_rules.{initializerArmCount, initializerArmAt, initializerArmDiverges}
@@ -144,6 +145,9 @@ class OwnChecker {
     var tryDepth: Int
     var tryMoved: Array<Int>
     var returnsBorrow: Int
+    // Return edges end one invocation, not the enclosing function.
+    var closureDepth: Int
+    var closureReturns: Array<OwnSnapshot>
     var placeFieldOnly: Int
     var reportedKeys: Array<String>
     var copyKeys: Array<String>
@@ -192,6 +196,8 @@ class OwnChecker {
             tryDepth: 0,
             tryMoved: Array<Int>(),
             returnsBorrow: 0,
+            closureDepth: 0,
+            closureReturns: Array<OwnSnapshot>(),
             placeFieldOnly: 0,
             reportedKeys: Array<String>(),
             copyKeys: Array<String>(),
@@ -1806,41 +1812,108 @@ fun ownMethodCall(c: OwnChecker, call: ParserExpressionNode) r: Void {
 // body: a move of an outer owner inside it is a use after move on the
 // second call.
 fun ownClosure(c: OwnChecker, closure: ParserExpressionNode) r: Void {
+    // Move control-flow containers into a bounded nested frame. A return or
+    // defer inside the callback must never leave or run the caller's frame.
+    let savedDefers = replace(c.deferStatements, Array<StatementNode>())
+    let savedDeferDepths = replace(c.deferDepths, Array<Int>())
+    let savedBreaks = replace(c.breakSnapshots, Array<OwnSnapshot>())
+    let savedBreakDepths = replace(c.breakDepths, Array<Int>())
+    let savedContinues = replace(c.continueSnapshots, Array<OwnSnapshot>())
+    let savedContinueDepths = replace(c.continueDepths, Array<Int>())
+    let savedLoopScopes = replace(c.loopScopeDepths, Array<Int>())
+    let savedTryMoved = replace(c.tryMoved, Array<Int>())
+    let savedReturns = replace(c.closureReturns, Array<OwnSnapshot>())
+    let loopDepth = c.loopDepth
+    let tryDepth = c.tryDepth
+    let returnsBorrow = c.returnsBorrow
+    let line = c.line
+    let column = c.column
+    let expected = c.expectedFunctionType
+    c.loopDepth = 0
+    c.tryDepth = 0
+    c.closureDepth = c.closureDepth + 1
+    c.returnsBorrow = 0
+    let signature = parseTypeRef(expected, 0, 0, "")
+    if signature.valid and signature.kind == "function" and
+        signature.arguments.length() > 0 {
+        let result = signature.arguments[signature.arguments.length() - 1]
+        if result.ownership == "borrow" or result.ownership == "ref" {
+            c.returnsBorrow = 1
+        }
+    }
     let entry = ownSnapshot(c)
     var head = entry
-    var pass = 0
-    while pass < 4 {
+    var changed = true
+    while changed {
         ownRestore(c, head)
+        while c.closureReturns.length() > 0 { c.closureReturns.pop() }
         ownBeginScope(c)
         var parameterIndex = 0
         while parameterIndex < closure.arguments.length() {
             let name = closure.arguments[parameterIndex].literalValue
             if name != "" and name != "_" {
-                let identity = c.table.lookup(c.functionOwner, name, c.line,
-                    c.column)
+                let identity = c.table.lookup(c.functionOwner, name, line,
+                    column)
                 var kind = 0
-                if ownCopyState(c, identity) == 0 { kind = 2 }
+                if ownCopyState(c, identity) == 0 {
+                    kind = 2
+                    if functionTypeParameterConvention(expected,
+                        parameterIndex) == "own" { kind = 1 }
+                }
                 ownDefine(c, name, identity, kind, 4)
             }
             parameterIndex = parameterIndex + 1
         }
-        var bodyIndex = 0
-        while bodyIndex < closure.operands.length() {
-            ownRead(c, closure.operands[bodyIndex])
-            bodyIndex = bodyIndex + 1
+        ownBeginScope(c)
+        if closureHasBlock(closure) {
+            let block = getClosureBlock(closure)
+            var statement = 0
+            while statement < block.statements.length() {
+                ownStatement(c, block.statements[statement])
+                statement = statement + 1
+            }
+        }
+        if closure.operands.length() > 0 {
+            if c.returnsBorrow != 0 { ownRead(c, closure.operands[0]) }
+            else { ownConsume(c, closure.operands[0], "returned by a closure") }
+        }
+        ownRunDefers(c, 0)
+        // Dead Return paths still feed a later callback invocation. Join
+        // them before dropping local bindings, then project to outer slots.
+        var returned = 0
+        while returned < c.closureReturns.length() {
+            ownJoin(c, c.closureReturns[returned])
+            returned = returned + 1
         }
         ownEndScope(c)
+        ownEndScope(c)
+        while c.deferStatements.length() > 0 {
+            c.deferStatements.pop()
+            c.deferDepths.pop()
+        }
         let back = ownSnapshot(c)
         let next = ownLoopHead(entry, back)
-        if ownSnapshotsEqual(next, head) {
-            pass = 4
-        } else {
-            head = next
-            pass = pass + 1
-        }
+        changed = not ownSnapshotsEqual(next, head)
+        head = next
     }
     ownRestore(c, head)
     ownSettleLoopStates(c)
+    c.deferStatements = savedDefers
+    c.deferDepths = savedDeferDepths
+    c.breakSnapshots = savedBreaks
+    c.breakDepths = savedBreakDepths
+    c.continueSnapshots = savedContinues
+    c.continueDepths = savedContinueDepths
+    c.loopScopeDepths = savedLoopScopes
+    c.tryMoved = savedTryMoved
+    c.closureReturns = savedReturns
+    c.loopDepth = loopDepth
+    c.tryDepth = tryDepth
+    c.returnsBorrow = returnsBorrow
+    c.closureDepth = c.closureDepth - 1
+    c.line = line
+    c.column = column
+    c.expectedFunctionType = expected
 }
 
 // Kinds of two arms of an initialiser: equal kinds stay, an untracked arm
@@ -2136,6 +2209,9 @@ fun ownRead(c: OwnChecker, expression: ParserExpressionNode) r: Void {
             }
         }
         ownRunDefers(c, 0)
+        if c.closureDepth > 0 and c.dead == 0 {
+            c.closureReturns.push(ownSnapshot(c))
+        }
         c.dead = 1
         return
     }
@@ -2575,6 +2651,9 @@ fun ownStatement(c: OwnChecker, statement: StatementNode) r: Void {
             ownConsume(c, statement.returnValue, "returned")
         }
         ownRunDefers(c, 0)
+        if c.closureDepth > 0 and c.dead == 0 {
+            c.closureReturns.push(ownSnapshot(c))
+        }
         c.dead = 1
         return
     }

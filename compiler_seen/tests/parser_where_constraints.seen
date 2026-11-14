@@ -1,3 +1,4 @@
+import typechecker.ownership_checker.{checkOwnershipModule}
 import typechecker.local_types.{resolveLocalTypes}
 import typechecker.lexical_semantic.{collectLexicalSemanticModule}
 import typechecker.lexical_semantic.{runLexicalSemanticPass}
@@ -140,7 +141,41 @@ fun closureCaptureScopes() r: Bool {
         assigned.length() == 1 and assigned[0] == "outer"
 }
 fun closureLocalTypes() r: Bool {
-    let parsed = run_frontend("fun execute(action: (Int) -> Int, input: Int) r: Int { return action(input) }\nfun main() r: Int {\nreturn execute(|value| {\nlet doubled = value * 2\ndoubled + 1\n}, 20)\n}\n", "closure-local-types.seen", "en")
+    let parsed = run_frontend("fun execute(action: (Int) -> Int, input: Int) r: Int { return action(input) }\n// Early return ends one invocation, so a captured owner's move must still
+// be visible at the next invocation. Parameters owned by the callback are
+// fresh for each call, and block-local reads must remain ordinary reads.
+fun closureOwnershipFrames() r: Bool {
+    let prefix = "class Box { var value: Int }\nfun consume(own box: Box) r: Int { return box.value }\n"
+    let bad = run_frontend(prefix + "fun sample() {\nlet box = Box{value: 7}\nlet action: () -> Int = || {\nlet answer = consume(box)\nreturn answer\n}\n}\n", "closure-owned-return.seen", "en")
+    if not bad.success { return false }
+    let registry = SemanticDeclarationRegistry.new()
+    let collected = collectLexicalSemanticModule(bad.program,
+        "closure_bad", "closure-owned-return.seen", registry)
+    if collected.diagnostics.length() != 0 { return false }
+    let types = resolveLocalTypes(bad.program, "closure_bad",
+        "closure-owned-return.seen", registry)
+    let diagnostics = checkOwnershipModule(bad.program, "closure_bad",
+        "closure-owned-return.seen", registry, types)
+    var moved = false
+    var index = 0
+    while index < diagnostics.length() {
+        if diagnostics[index].code == "E_OWNERSHIP_USE_AFTER_MOVE" or
+            diagnostics[index].code == "E_OWNERSHIP_POSSIBLY_MOVED" { moved = true }
+        index = index + 1
+    }
+    let good = run_frontend(prefix + "fun sample() {\nlet action: (own Box) -> Int = |box| {\nlet answer = consume(box)\nreturn answer\n}\nlet second: (Int) -> Int = |input| {\nlet answer = input + 1\nanswer\n}\n}\n", "closure-owned-parameter.seen", "en")
+    if not good.success { return false }
+    let goodRegistry = SemanticDeclarationRegistry.new()
+    let goodCollected = collectLexicalSemanticModule(good.program,
+        "closure_good", "closure-owned-parameter.seen", goodRegistry)
+    if goodCollected.diagnostics.length() != 0 { return false }
+    let goodTypes = resolveLocalTypes(good.program, "closure_good",
+        "closure-owned-parameter.seen", goodRegistry)
+    let accepted = checkOwnershipModule(good.program, "closure_good",
+        "closure-owned-parameter.seen", goodRegistry, goodTypes)
+    return moved and accepted.length() == 0
+}
+fun main() r: Int {\nreturn execute(|value| {\nlet doubled = value * 2\ndoubled + 1\n}, 20)\n}\n", "closure-local-types.seen", "en")
     if not parsed.success { return false }
     let registry = SemanticDeclarationRegistry.new()
     let collected = collectLexicalSemanticModule(parsed.program,
@@ -170,6 +205,7 @@ fun main() r: Int {
     if not closureValueBindings() { return 7 }
     if not closureCaptureScopes() { return 8 }
     if not closureLocalTypes() { return 9 }
+    if not closureOwnershipFrames() { return 10 }
     println("PASS: where constraints stay on functions and methods in full and declaration parsing")
     return 0
 }
