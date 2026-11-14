@@ -264,7 +264,8 @@ fun typeRefAppendUnionAlternative(target: TypeRef, alternative: TypeRef,
         return
     }
     if alternative.kind != "error_union" or alternative.nullable or
-        alternative.ownership != "" {
+        alternative.ownership != "" or alternative.hasBitWidth or
+        alternative.defaultValue != "" {
         target.arguments.push(alternative)
         return
     }
@@ -283,7 +284,7 @@ fun typeRefAppendUnionAlternative(target: TypeRef, alternative: TypeRef,
 }
 
 fun parseTypeRefAt(text: String, cursor: Array<Int>, line: Int, column: Int,
-    file: String)
+    file: String, allowUnion: Bool = true)
     r: TypeRef {
 
     typeRefSkipSpace(text, cursor)
@@ -582,14 +583,16 @@ fun parseTypeRefAt(text: String, cursor: Array<Int>, line: Int, column: Int,
         fallible.column = column
         return fallible
     }
-    if cursor[0] < text.length() and text.byteAt(cursor[0]) == '|' {
+    if allowUnion and cursor[0] < text.length() and text.byteAt(cursor[0]) == '|' {
         let errorUnion = TypeRef.new()
         errorUnion.kind = "error_union"
         errorUnion.base = "ErrorUnion"
         typeRefAppendUnionAlternative(errorUnion, result)
         while cursor[0] < text.length() and text.byteAt(cursor[0]) == '|' {
             cursor[0] = cursor[0] + 1
-            let alternative = parseTypeRefAt(text, cursor, line, column, file)
+            // Parse one alternative at this precedence; a flat union is
+            // accumulated once rather than repeatedly moving every suffix.
+            let alternative = parseTypeRefAt(text, cursor, line, column, file, false)
             if not alternative.valid { return alternative }
             typeRefAppendUnionAlternative(errorUnion, alternative)
             if not errorUnion.valid { return errorUnion }

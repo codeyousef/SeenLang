@@ -1,4 +1,5 @@
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute}
+import str.string.{StringBuilder}
 
 fun expectTypeRef(actual: String, expected: String, label: String) r: Bool {
     if actual != expected {
@@ -40,6 +41,22 @@ fun errorUnionNormalizationBoundaries() r: Bool {
     if not nullable.valid or nullable.arguments.length() != 2 or
         nullable.canonical() != "ErrorUnion<ErrorUnion<First|Second>?|Third>" { return false }
     nullable.free()
+    let bitfield = parseTypeRef("ErrorUnion<First|Second>:bitfield(3)|Third")
+    if not bitfield.valid or bitfield.arguments.length() != 2 or
+        bitfield.canonical() != "ErrorUnion<ErrorUnion<First|Second>:bitfield(3)|Third>" { return false }
+    bitfield.free()
+    let longUnion = StringBuilder.new()
+    var i = 0
+    while i < 200 {
+        if i > 0 { longUnion.append("|") }
+        longUnion.append("Case" + i.toString())
+        i = i + 1
+    }
+    let many = parseTypeRef(longUnion.toString())
+    if not many.valid or many.arguments.length() != 200 or
+        many.arguments[0].base != "Case0" or many.arguments[199].base != "Case199" { return false }
+    many.free()
+    longUnion.free()
     return true
 }
 
