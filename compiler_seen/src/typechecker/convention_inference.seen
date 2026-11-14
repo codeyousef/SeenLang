@@ -84,6 +84,7 @@ import typechecker.ownership_rules.{resultMayBorrowParametersWithReceiver}
 import typechecker.ownership_rules.{builtinMethodReturnsBorrow}
 import typechecker.ownership_rules.{auditedPayloadQueryContract, nativeMapMethodContract, nativeMapParameterContract, nativeMapReceiverContract}
 import typechecker.ownership_rules.{ownershipDeclarationOperation, ownershipIntrinsicCandidate}
+import typechecker.ownership_rules.{ownershipCastReadsAddress}
 import typechecker.borrow_checker.{bcGlobalEffectRecords, bcListAdd, bcListUnion, bcDeclaredMethodReceiverIdentity, bcFlagOwnedNullableHeader, bcFlagSet}
 import typechecker.ownership_rules.{ownershipIsNullableConstructor, ownershipNativeNullableLookupIn}
 import typechecker.borrow_checker.{bcPushLoan}
@@ -503,6 +504,11 @@ fun cwMoveValue(w: ConventionWalk, value: ParserExpressionNode,
     reason: String) r: Void {
 
     let kind = value.kind
+    if ownershipCastReadsAddress(value) {
+        // Reading an address only reads the operand (ownership_rules).
+        cwEval(w, value.operands[0])
+        return
+    }
     if (kind == "Cast" or kind == "TryPropagate" or kind == "Await") and
         value.operands.length() > 0 {
         // The ownership checker moves the operand of these.
@@ -716,6 +722,10 @@ fun cwPassValue(w: ConventionWalk, value: ParserExpressionNode,
     convention: String, edgeCallee: String, edgeSlot: Int, reason: String,
     expected: String) r: Void {
 
+    if ownershipCastReadsAddress(value) {
+        cwEval(w, value.operands[0])
+        return
+    }
     if (value.kind == "Cast" or value.kind == "TryPropagate" or
         value.kind == "Await") and value.operands.length() > 0 {
         cwPassValue(w, value.operands[0], convention, edgeCallee, edgeSlot,

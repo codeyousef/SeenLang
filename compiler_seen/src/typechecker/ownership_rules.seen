@@ -154,13 +154,38 @@ fun placesOverlap(left: String, right: String) r: Bool {
 
 // A raw pointer is an untracked address, not a checked reference or owner.
 // Construction and dereference remain gated by the unsafe checker (model
-// 3.10). Only the actual pointer grammar qualifies: class/upcast, integer
-// erasure and unresolved nominal targets retain their source provenance.
+// 3.10). Only the actual pointer grammar qualifies: class/upcast and
+// unresolved nominal targets retain their source provenance.
 fun ownershipCastProducesRawAddress(expression: ParserExpressionNode) r: Bool {
     if expression.kind != "Cast" { return false }
     let target = parseTypeRef(expression.literalValue, 0, 0, "")
     return target.valid and target.arguments.length() == 1 and
         (target.kind == "pointer" or target.kind == "const_pointer")
+}
+
+// True for a cast to a built-in integer type. On a class handle it reads
+// the handle's address (unsafe, model 3.10); on a number it converts.
+fun ownershipCastToInteger(expression: ParserExpressionNode) r: Bool {
+    if expression.kind != "Cast" { return false }
+    let target = expression.literalValue
+    return target == "Int" or target == "Int8" or target == "Int16" or
+        target == "Int32" or target == "Int64" or target == "UInt" or
+        target == "UInt8" or target == "UInt16" or target == "UInt32" or
+        target == "UInt64"
+}
+
+// One semantics for every checker and codegen: a cast to a raw pointer or
+// to an integer reads the address of its operand. It never moves or
+// consumes the operand, holds no loan on it, and its result owns nothing:
+// the operand stays live and is dropped, moved or passed on exactly as if
+// the cast were not there. Handing an owner to native code is an explicit
+// `own` parameter (seen_executor_sync_adopt(own state: ...)), never a cast.
+fun ownershipCastReadsAddress(expression: ParserExpressionNode) r: Bool {
+    if expression.kind != "Cast" or expression.operands.length() == 0 {
+        return false
+    }
+    return ownershipCastProducesRawAddress(expression) or
+        ownershipCastToInteger(expression)
 }
 
 // Syntactic shape of a let/var initialiser.
@@ -328,6 +353,20 @@ fun ownershipIntrinsicCandidate(callee: String, argumentCount: Int) r: Int {
     if callee == "replace" and argumentCount == 2 { return 2 }
     if callee == "swap" and argumentCount == 2 { return 3 }
     return 0
+}
+
+// Whether a same-named method of the enclosing class captures a call that
+// has no receiver. A method captures such a call only when it declares as
+// many parameters (receiver excluded) as the call passes arguments: the
+// operation shape take(place), replace(place, value) or swap(a, b) is never
+// a call of a method that cannot take those arguments, such as a
+// zero-parameter `fun take() r: T` (ExecutorOwnedJob). Calls with other
+// names keep ordinary implicit-receiver resolution. The checkers and
+// codegen pass the parameter count of the method each of them resolved.
+fun ownershipImplicitMethodCaptures(callee: String, argumentCount: Int,
+    methodParameterCount: Int) r: Bool {
+    if ownershipIntrinsicCandidate(callee, argumentCount) == 0 { return true }
+    return methodParameterCount == argumentCount
 }
 
 // Syntactic place an operation reads and writes: a name, or a field or

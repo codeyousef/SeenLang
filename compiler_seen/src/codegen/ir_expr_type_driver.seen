@@ -6,7 +6,7 @@ import codegen.ir_module_function_identity.{g_moduleFunctionOwner, moduleClosedT
 import typechecker.semantic_registry.{semanticFuturePayload}
 import simd.ir_types.{simdComparisonMaskName, simdIsComparisonOperator}
 import codegen.ir_field_lookup_state.{lookupConstructionFieldRefTypeState}
-import parser.real_parser.{ParserExpressionNode}
+import parser.real_parser.{ParserExpressionNode, FunctionNode}
 import codegen.ir_generic_call_type.{findGenericCallTypeImpl, genericCallDeclarationImpl, specializeGenericCallReturnImpl}
 import codegen.ir_generic_type_specialize.{genericTypeArgumentsImpl}
 import codegen.ir_call_regular_plan.{stripGenericCalleeNameImpl}
@@ -30,11 +30,52 @@ import codegen.ir_special_expr_infer.{inferIndexAccessExprTypeImpl, inferKnownAr
 import codegen.ir_type_tables.{inferFieldTypeFallback, inferIndexElementType, resolveTryPropagateTypeImpl}
 import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl, moduleSourceNameVisibleImpl, g_moduleFunctionBindingsActive}
 import codegen.ir_field_lookup_state.{getMethodReturnTypeState}
-import typechecker.ownership_rules.{ownershipOperationCallKind}
+import typechecker.ownership_rules.{ownershipOperationCallKind, ownershipImplicitMethodCaptures}
 import codegen.ir_decl_registry.{ownershipOperationOfSymbolImpl}
 import codegen.ir_link_gen.{linkLoweringActive, isLinkTypeName, linkTargetTypeName, isLinkDerefNode, makeLinkDerefNode, makeLinkVariableNode, linkIsSimpleReceiverName}
 
 var g_genericCallInferenceDepth = 0
+// Methods of the class whose method body is being lowered, with the
+// number of arguments each takes (receiver excluded). Set by
+// ir_class_method_driver for every method body; a list for another class
+// name is never consulted.
+var g_codegenMethodArityClass: String = ""
+var g_codegenMethodArityNames: Array<String> = Array<String>()
+var g_codegenMethodArityCounts: Array<Int> = Array<Int>()
+
+fun setCodegenCurrentClassMethodAritiesState(className: String,
+    methods: Array<FunctionNode>) r: Void {
+    g_codegenMethodArityClass = className
+    g_codegenMethodArityNames = Array<String>()
+    g_codegenMethodArityCounts = Array<Int>()
+    var index = 0
+    while index < methods.length() {
+        let method = methods[index]
+        var count = method.params.length()
+        if count > 0 and (method.params[0].name == "this" or
+            method.params[0].name == "self") {
+            count = count - 1
+        }
+        g_codegenMethodArityNames.push(method.name)
+        g_codegenMethodArityCounts.push(count)
+        index = index + 1
+    }
+}
+
+// Argument count of the enclosing class's own method of that name, or -1
+// when the method is not declared on that class itself.
+fun codegenCurrentClassMethodArityState(className: String,
+    methodName: String) r: Int {
+    if className == "" or className != g_codegenMethodArityClass { return -1 }
+    var index = 0
+    while index < g_codegenMethodArityNames.length() {
+        if g_codegenMethodArityNames[index] == methodName {
+            return g_codegenMethodArityCounts[index]
+        }
+        index = index + 1
+    }
+    return -1
+}
 
 // Type of the receiver of a MemberAccess or MethodCall node, or "" when the
 // node has no value receiver this pass understands.
@@ -660,7 +701,14 @@ fun codegenOwnershipIntrinsicKind(expr: ParserExpressionNode,
     let currentClass = getGlobalCurrentClassNameImpl()
     if currentClass != "" and
         getMethodReturnTypeState(currentClass, expr.callee) != "" {
-        visible = true
+        // take(place) and the other operations are never captured by a
+        // same-named method that cannot take the call's arguments.
+        let arity = codegenCurrentClassMethodArityState(currentClass,
+            expr.callee)
+        if arity < 0 or ownershipImplicitMethodCaptures(expr.callee,
+            expr.arguments.length(), arity) {
+            visible = true
+        }
     }
     return ownershipOperationCallKind(expr, expr.callee, visible)
 }

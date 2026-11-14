@@ -74,6 +74,8 @@ POSITIVE=(
     "evaluated-once|$ROOT_DIR/tests/codegen/test_argument_evaluated_once.seen|PASS: every call argument is evaluated exactly once"
     "option-literals|$ROOT_DIR/tests/codegen/test_option_literal_fields.seen|PASS: struct literals box T? fields"
     "take-replace-swap|$ROOT_DIR/tests/memory/test_drop_take_replace_swap.seen|PASS: take, replace and swap hand values on and drop each exactly once"
+    "take-beside-method|$ROOT_DIR/tests/memory/test_take_beside_method.seen|PASS: take, replace and swap are not captured by same-named methods"
+    "cast-address-read|$ROOT_DIR/tests/memory/test_cast_address_read.seen|PASS: casting a class handle to an integer reads its address without moving it"
     "linkable|$ROOT_DIR/tests/memory/test_drop_linkable.seen|PASS: @linkable objects drop their fields and release through the link allocator"
     "partial-move-paths|$ROOT_DIR/tests/memory/test_partial_move_paths.seen|PASS: partially moved values drop only the fields still there"
     "self-assignment|$ROOT_DIR/tests/memory/test_self_assignment.seen|PASS: writing a place back into itself keeps the object"

@@ -1,0 +1,121 @@
+// take(place), replace(place, value) and swap(a, b) inside a class that
+// declares a method of the same name. A call with no receiver names the
+// method only when the method takes that many arguments; otherwise it is
+// the ownership operation (design O6). ExecutorOwnedJob in async has this
+// shape: a zero-parameter take() beside take(this.value).
+// Automatic drop is on; every round returns to the allocator baseline.
+import core.option.{Option, Some, None}
+
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+fun usedBytes() r: Int64 {
+    var used: Int64 = 0
+    unsafe {
+        used = seen_memory_used_bytes()
+    }
+    return used
+}
+
+class Payload {
+    var values: Array<Int>
+}
+
+fun payload(seed: Int) r: Payload {
+    let values = Array<Int>()
+    values.push(seed)
+    return Payload{values: values}
+}
+
+// Generic owner: take() consumes the holder and returns its value.
+class Holder<T> {
+    var value: Option<T>
+
+    fun isFull() r: Bool {
+        let pending = take(this.value)
+        if pending.isNone() { pending.free(); return false }
+        let value = pending.intoSome()
+        let empty = replace(this.value, Some<T>(value))
+        empty.free()
+        return true
+    }
+
+    fun take() r: T {
+        let pending = take(this.value)
+        if pending.isNone() { abort("holder was already taken") }
+        let value = pending.intoSome()
+        this.free()
+        return value
+    }
+}
+
+// Non-generic owner with methods named after all three operations.
+class Pair {
+    var left: Payload
+    var right: Payload
+
+    fun exchange() r: Void {
+        swap(this.left, this.right)
+    }
+
+    fun renew(seed: Int) r: Int {
+        let old = replace(this.left, payload(seed))
+        return old.values[0]
+    }
+
+    fun replace() r: Int { return this.left.values[0] }
+    fun swap() r: Int { return this.right.values[0] }
+}
+
+// A same-named method that does take the call's arguments still wins.
+class Counter {
+    var count: Int
+
+    fun take(amount: Int) r: Int {
+        this.count = this.count - amount
+        return this.count
+    }
+
+    fun drain() r: Int {
+        let amount = this.count
+        return take(amount)
+    }
+}
+
+fun round(seed: Int) r: Int {
+    let holder = Holder<Payload>{value: Some<Payload>(payload(seed))}
+    if not holder.isFull() { return -1 }
+    let owned = holder.take()
+    if owned.values[0] != seed { return -2 }
+
+    let pair = Pair{left: payload(seed), right: payload(seed + 1)}
+    pair.exchange()
+    if pair.replace() != seed + 1 or pair.swap() != seed { return -3 }
+    if pair.renew(seed + 2) != seed + 1 { return -4 }
+    if pair.replace() != seed + 2 { return -5 }
+
+    let counter = Counter{count: seed + 5}
+    if counter.drain() != 0 { return -6 }
+    return owned.values[0]
+}
+
+fun main() r: Int {
+    var checksum = round(1)
+    let baseline = usedBytes()
+    var iteration = 0
+    while iteration < 1000 {
+        let result = round(iteration + 1)
+        if result < 0 {
+            println("FAIL: take, replace or swap resolved to a same-named method " + result.toString())
+            return 1
+        }
+        if usedBytes() != baseline {
+            println("FAIL: an operation beside a same-named method leaked or freed a value twice")
+            return 2
+        }
+        checksum = checksum + result
+        iteration = iteration + 1
+    }
+    if checksum == 0 { return 3 }
+    println("PASS: take, replace and swap are not captured by same-named methods")
+    return 0
+}

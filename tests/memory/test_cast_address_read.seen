@@ -1,0 +1,113 @@
+// Casting a class handle to an integer reads its address: it never moves
+// or consumes the handle, and the handle is dropped or passed on as if the
+// cast were not there. The cast is unsafe (design 3.10). Handing an owner
+// to a callee is an explicit `own` parameter, as SharedAtomicInt does with
+// seen_executor_sync_adopt. Automatic drop is on; every round returns to
+// the allocator baseline and AddressSanitizer reports any double free.
+
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+fun usedBytes() r: Int64 {
+    var used: Int64 = 0
+    unsafe {
+        used = seen_memory_used_bytes()
+    }
+    return used
+}
+
+class Payload {
+    var values: Array<Int>
+
+    fun address() r: Int {
+        var address = 0
+        unsafe { address = this as Int }
+        return address
+    }
+}
+
+class Registration {
+    var token: UInt64
+    var payloadAddress: Int
+}
+
+fun payload(seed: Int) r: Payload {
+    let values = Array<Int>()
+    values.push(seed)
+    return Payload{values: values}
+}
+
+fun nonZero(address: Int) r: Bool {
+    return address != 0
+}
+
+// The registry shape: the callee owns the state it is handed and checks
+// that the address recorded before the hand-off is the one it received.
+fun adopt(own state: Payload, expected: Int) r: Int {
+    var actual = 0
+    unsafe { actual = state as Int }
+    if actual != expected or actual == 0 { return -100 }
+    return state.values[0]
+}
+
+// A dispose that takes its owner: reading the address must leave it usable.
+fun dispose(own state: Payload) r: Int {
+    var address = 0
+    unsafe { address = state as Int }
+    if address == 0 { return -200 }
+    return state.values.length()
+}
+
+fun round(seed: Int) r: Int {
+    let state = payload(seed)
+    var registration = Registration{token: 0 as UInt64, payloadAddress: 0}
+    var standalone = 0
+    unsafe {
+        // Struct literal field, call argument, statement and let binding.
+        registration = Registration{token: 0 as UInt64, payloadAddress: state as Int}
+        if not nonZero(state as Int) { return -1 }
+        state as Int
+        standalone = state as UInt64 as Int
+    }
+    if registration.payloadAddress == 0 { return -2 }
+    if standalone != registration.payloadAddress { return -3 }
+    if state.address() != registration.payloadAddress { return -4 }
+    if state.values[0] != seed { return -5 }
+    let adopted = adopt(state, registration.payloadAddress)
+    if adopted != seed { return adopted }
+
+    let second = payload(seed + 1)
+    var secondAddress = 0
+    unsafe { secondAddress = second as Int }
+    if secondAddress == 0 { return -6 }
+    let disposed = dispose(second)
+    if disposed != 1 { return disposed }
+
+    // A local that is only read through the cast is dropped at scope exit.
+    let kept = payload(seed + 2)
+    var keptAddress = 0
+    unsafe { keptAddress = kept as Int }
+    if keptAddress == 0 or kept.values[0] != seed + 2 { return -7 }
+    return seed
+}
+
+fun main() r: Int {
+    var checksum = round(1)
+    let baseline = usedBytes()
+    var iteration = 0
+    while iteration < 1000 {
+        let result = round(iteration + 1)
+        if result <= 0 {
+            println("FAIL: an address cast moved or consumed its handle " + result.toString())
+            return 1
+        }
+        if usedBytes() != baseline {
+            println("FAIL: an address cast leaked its handle or freed it twice")
+            return 2
+        }
+        checksum = checksum + result
+        iteration = iteration + 1
+    }
+    if checksum == 0 { return 3 }
+    println("PASS: casting a class handle to an integer reads its address without moving it")
+    return 0
+}
