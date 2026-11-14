@@ -662,19 +662,40 @@ fun moduleReceiverMethodIdentityImpl(receiverType: String, method: String)
     return reference.base + "." + method
 }
 
+// Installed by the driver from its resolved standard-library source root.
+// A package/module spelling cannot grant a foreign native storage ABI.
+var g_moduleNativeStdlibRoot: String = ""
+fun setModuleNativeStdlibRootImpl(root: String) r: Void {
+    g_moduleNativeStdlibRoot = root
+}
+fun moduleNativeStdlibRootImpl() r: String { return g_moduleNativeStdlibRoot }
+fun moduleTrustedStringBuilderDeclarationImpl(index: Int) r: Bool {
+    if index < 0 or index >= g_moduleFunctionBindingRegistry.files.length() or
+        g_moduleNativeStdlibRoot == "" { return false }
+    return g_moduleFunctionBindingRegistry.kinds[index] == "Class" and
+        g_moduleFunctionBindingRegistry.canonicalNames[index] ==
+            "seen_std.src.str.string::StringBuilder" and
+        g_moduleFunctionBindingRegistry.files[index] ==
+            g_moduleNativeStdlibRoot + "/str/string.seen"
+}
+
 // The native builder remains a builtin even when a graph already supplied
 // unrelated class rows before known-type registration. Resolve source aliases
 // and shadows before granting its fixed C storage contract.
 fun moduleNativeStringBuilderTypeImpl(spelling: String) r: Bool {
     let resolved = moduleMethodReceiverAliasImpl(spelling)
-    if resolved == "seen_std.src.str.string::StringBuilder" { return true }
+    if resolved == "seen_std.src.str.string::StringBuilder" {
+        let declared = g_moduleFunctionBindingRegistry.findCanonical(resolved)
+        if declared >= 0 { return moduleTrustedStringBuilderDeclarationImpl(declared) }
+        // No Source declaration: this is the compiler's intrinsic builtin.
+        return true
+    }
     if resolved != "StringBuilder" { return false }
     let index = g_moduleFunctionBindingRegistry.lookupIndex(g_moduleFunctionOwner,
         resolved)
     if index == -2 { return false }
     if index >= 0 {
-        return g_moduleFunctionBindingRegistry.canonicalNames[index] ==
-            "seen_std.src.str.string::StringBuilder"
+        return moduleTrustedStringBuilderDeclarationImpl(index)
     }
     // StringBuilder is a language builtin; an absent Source declaration is
     // expected for compiler-hosted graphs that use its native implementation.

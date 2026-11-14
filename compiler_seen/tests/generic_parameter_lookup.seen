@@ -1,5 +1,5 @@
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
-import codegen.ir_module_function_identity.{installModuleFreeFunctionBindingsImpl, resetModuleFunctionIdentitiesImpl, moduleNativeStringBuilderTypeImpl}
+import codegen.ir_module_function_identity.{installModuleFreeFunctionBindingsImpl, resetModuleFunctionIdentitiesImpl, moduleNativeStringBuilderTypeImpl, setModuleNativeStdlibRootImpl, moduleNativeStdlibRootImpl}
 import codegen.ir_field_layout.{resolveFieldAccessLayoutImpl}
 import codegen.ir_field_registry.{resolveStructFieldLlvmTypeImpl}
 import codegen.ir_seen_field_type_lookup.{getSeenFieldTypeImpl}
@@ -727,6 +727,7 @@ fun typedOwnerCleanupDemand() r: Bool {
 // Imported graph rows can suppress known-type registration. Native fields
 // must still retain their exact C ABI, while a nominal shadow uses its row.
 fun nativeBuilderFieldIdentity() r: Bool {
+    let previousRoot = moduleNativeStdlibRootImpl()
     let registry = SemanticDeclarationRegistry.new()
     prepareModuleFunctionIdentityImpl("builder_fields", "builder-fields.seen")
     installModuleFreeFunctionBindingsImpl(registry)
@@ -747,6 +748,14 @@ fun nativeBuilderFieldIdentity() r: Bool {
     registry.declarationDetails[registry.findCanonical("builder_fields::NativeBuilder")] =
         "seen_std.src.str.string::StringBuilder"
     if not moduleNativeStringBuilderTypeImpl("NativeBuilder") { return false }
+    if not registry.registerDeclaration("seen_std.src.str.string", "StringBuilder", "Class",
+        "seen_std.src.str.string::StringBuilder", "/untrusted/str/string.seen", 1, 1) { return false }
+    setModuleNativeStdlibRootImpl("/trusted/seen_std/src")
+    if moduleNativeStringBuilderTypeImpl("NativeBuilder") or
+        moduleNativeStringBuilderTypeImpl("seen_std.src.str.string::StringBuilder") { return false }
+    registry.files[registry.findCanonical("seen_std.src.str.string::StringBuilder")] =
+        "/trusted/seen_std/src/str/string.seen"
+    if not moduleNativeStringBuilderTypeImpl("NativeBuilder") { return false }
     if not registry.registerDeclaration("builder_fields", "StringBuilder", "Class",
         "builder_fields::StringBuilder", "builder-fields.seen", 1, 1) { return false }
     names[0] = "StringBuilder"; layouts[0] = "{ i64, i1, i64 }"
@@ -762,6 +771,7 @@ fun nativeBuilderFieldIdentity() r: Bool {
     installModuleFreeFunctionBindingsImpl(registry)
     if moduleNativeStringBuilderTypeImpl("ImportedBuilder") { return false }
     resetModuleFunctionIdentitiesImpl()
+    setModuleNativeStdlibRootImpl(previousRoot)
     return true
 }
 
