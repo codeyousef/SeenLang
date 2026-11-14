@@ -1284,10 +1284,16 @@ fun ownConsumeName(c: OwnChecker, name: String, identity: String,
     }
 }
 
-// Only a real destructor may dismantle its own receiver while keeping
-// sibling fields live for the remainder of that destructor body.
+// A method that owns its receiver dismantles it: the lifecycle destructor,
+// or a hand-written one such as `release()` that hands a field to a
+// consuming call and then frees the rest. Its sibling fields stay live for
+// the remainder of the body; the moved field's slot is emptied (codegen
+// detaches it), so freeing or dropping the receiver afterwards releases only
+// what is left, and a whole use of the receiver is still an error. Any
+// other owner local is consumed whole (O7). The caller has checked that
+// `this` is an owner here, so a borrowed receiver never reaches this.
 fun ownKeepsDestructorFields(c: OwnChecker, root: String) r: Bool {
-    return root == "this" and c.env.registry.isLifecycleDestructor(c.functionOwner)
+    return root == "this"
 }
 
 // Ownership of a field, element or safe-navigation path is required.

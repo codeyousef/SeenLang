@@ -1157,9 +1157,9 @@ fun dropDetachFieldOfReceiverState(ctx: CodegenLoweringContext,
     dropMoveOwnerSlotState(output, dropKindOfTypeState(fieldType), address, fieldType)
 }
 
-// O7 transfers a projected field and consumes its whole owner local. The
-// validated destructor receiver is the only transfer path that keeps sibling
-// fields available for its own teardown protocol.
+// O7 transfers a projected field and consumes its whole owner local. An
+// owned receiver (a destructor, or a method that consumes `this`) is the only
+// transfer path that keeps sibling fields available for its own teardown.
 // Release the remainder directly at the original addresses, skipping the
 // extracted subtree. Runtime callbacks remain typed: zero bytes in any other
 // Data field are initialized values and must still run their destructors.
@@ -1259,7 +1259,10 @@ fun dropProjectedReleaseStorageState(output: StringBuilder,
 fun dropConsumeProjectedRootState(output: StringBuilder,
     expression: ParserExpressionNode, varNames: Array<String>) r: Void {
     let root = dropFieldPathRoot(expression)
-    if root == "this" and dropInDestructor() { return }
+    // An owned receiver keeps its sibling fields (ownKeepsDestructorFields
+    // in the ownership checker): the detached field slot is already empty,
+    // and the receiver's own drop or free releases the rest.
+    if root == "this" { return }
     let active = findActiveVariableIndexWithGlobalStateImpl(varNames, root)
     let owner = dropFindOwner(root, active)
     if owner < 0 { return }
