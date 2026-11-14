@@ -1,4 +1,3 @@
-import core.option.{Option, Some, None}
 import typechecker.ownership_rules.{ownershipCastProducesRawAddress}
 import typechecker.ownership_rules.{conventionResultOnlyReceiver}
 import typechecker.semantic_registry.{semanticBoundMethodIndex}
@@ -4095,7 +4094,7 @@ fun bcTruncateHolds(bc: BorrowCheck, count: Int) r: Void {
 // Sole-owner save area for the current analysis frame. Registry, AST lookup
 // tables and diagnostics remain in the original BorrowCheck; none is copied.
 class BorrowClosureFrame {
-    var liveness: Option<FunctionLiveness>
+    var liveness: Array<FunctionLiveness>
     var rootClass: Int
     var rootFunction: Int
     var activeLoans: Array<Int>
@@ -4233,8 +4232,10 @@ fun bcCheckClosureBody(bc: BorrowCheck, closure: ParserExpressionNode,
         let method = bcFindMethod(bc, bc.ownerClass, bc.functionName)
         if method >= 0 { rootClass = method / 100000; rootFunction = method % 100000 }
     }
+    let savedLivenessSlot = Array<FunctionLiveness>()
+    savedLivenessSlot.push(replace(bc.liveness, nested))
     let frame = BorrowClosureFrame{
-        liveness: Some<FunctionLiveness>(replace(bc.liveness, nested)), rootClass: rootClass, rootFunction: rootFunction,
+        liveness: savedLivenessSlot, rootClass: rootClass, rootFunction: rootFunction,
         activeLoans: activeLoans, outerLive: outerLive,
         remaining: replace(bc.remaining, Array<Int>()),
         pendingUses: replace(bc.pendingUses, Array<Int>()),
@@ -4391,8 +4392,10 @@ fun bcCheckClosureBody(bc: BorrowCheck, closure: ParserExpressionNode,
     bcEndScope(bc)
     // Dispose nested metadata and move the original frame back. The actual
     // module AST/registry and diagnostic collections have stayed in place.
-    let savedLiveness = replace(frame.liveness, None<FunctionLiveness>())
-    releaseFunctionLiveness(replace(bc.liveness, savedLiveness.intoSome()))
+    if frame.liveness.length() != 1 {
+        abort("closure liveness frame must hold exactly one saved plan")
+    }
+    releaseFunctionLiveness(replace(bc.liveness, frame.liveness.pop()))
     if frame.deferClosureBlock >= 0 {
         bcRestoreClosureBlock(bc, frame, parserClosureBlockAt(frame.deferClosureBlock), 0)
     } else if frame.rootFunction >= 0 {
