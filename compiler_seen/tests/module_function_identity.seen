@@ -1,3 +1,5 @@
+import codegen.ir_variable_driver.{functionItemAdapterSymbolState}
+import codegen.ir_codegen_feature_state.{getFeatureGeneratedDefinitionsImpl}
 import typechecker.ownership_rules.{conventionTableSet, conventionTableClear}
 import codegen.ir_module_function_identity.{moduleFunctionValueSignatureImpl, moduleFunctionValueDeclarationImpl, prepareModuleFunctionValueExpressionImpl}
 import typechecker.ownership_rules.{ownershipSourceNullableHeaderTypeFor}
@@ -414,7 +416,61 @@ fun checkedFunctionValueSignatures() r: Void {
         moduleFunctionValueSignatureImpl("signatures::item") == "")
 }
 
+fun functionItemOwnershipAdapters() r: Void {
+    let parsed = run_frontend_declarations("class Payload {} data struct Packet(text: String, tag: Int) fun consume(text: String) r: Int { return 1 } fun read(text: String) r: Int { return 1 } fun echo(text: String) r: String { return text } fun readPayload(value: Payload) r: Int { return 1 } fun readPacket(value: Packet) r: Int { return 1 }", "function-counts.seen", "en")
+    requireModuleIdentity(parsed.success)
+    let registry = SemanticDeclarationRegistry.new()
+    let declarations = collectLexicalSemanticModule(parsed.program,
+        "provider", "function-counts.seen", registry)
+    requireModuleIdentity(declarations.diagnostics.length() == 0)
+    registry.registerImport("consumer", "Payload", "provider", "Payload")
+    registry.registerImport("consumer", "readPayload", "provider", "readPayload")
+    registry.registerImport("consumer", "Packet", "provider", "Packet")
+    registry.registerImport("consumer", "readPacket", "provider", "readPacket")
+    prepareModuleFunctionIdentityImpl("consumer", "function-counts.seen")
+    installModuleFreeFunctionBindingsImpl(registry)
+    conventionTableClear()
+    conventionTableSet("provider::consume", 0, "own", "count consumer")
+    conventionTableSet("provider::read", 0, "borrow", "reader")
+    conventionTableSet("provider::echo", 0, "borrow", "reader")
+    conventionTableSet("provider::echo", -2, "borrow", "returned input")
+    conventionTableSet("provider::readPayload", 0, "borrow", "reader")
+    conventionTableSet("provider::readPacket", 0, "borrow", "reader")
+    // Canonicalize contextual names in the consumer's actual import scope.
+    setDropModeEnabled(false)
+    requireModuleIdentity(functionItemAdapterSymbolState("readPayload",
+        "provider_readPayload", "(Payload) -> Int") == "provider_readPayload")
+    // Semantic Value metadata alone must not demand an active RC layout when
+    // the interface and actual declaration need no count normalization.
+    requireModuleIdentity(functionItemAdapterSymbolState("readPacket",
+        "provider_readPacket", "(Packet) -> Int") == "provider_readPacket")
+    setDropModeEnabled(true)
+    let first = functionItemAdapterSymbolState("provider::consume", "actual_consume",
+        "(String) -> Int")
+    let second = functionItemAdapterSymbolState("provider::read", "actual_read",
+        "(own:String) -> Int")
+    let third = functionItemAdapterSymbolState("provider::read", "actual_read",
+        "(ref:String) -> Int")
+    let fourth = functionItemAdapterSymbolState("provider::echo", "actual_echo",
+        "(own:String) -> String")
+    requireModuleIdentity(first != "actual_consume" and second != "actual_read" and
+        third != "actual_read" and fourth != "actual_echo")
+    let definitions = getFeatureGeneratedDefinitionsImpl()
+    requireModuleIdentity(definitions.contains("%adapter.arg0.copy = call %SeenString @__seen_str_take") and
+        definitions.contains("%adapter.arg0.value = load %SeenString, ptr %adapter.arg0") and
+        definitions.contains("call void @__seen_str_release(%SeenString %adapter.arg0)"))
+    let echoStart = definitions.indexOf("@" + fourth + "(", 0)
+    let echoBody = definitions.substring(echoStart, definitions.length())
+    let acquire = echoBody.indexOf("%adapter.result.copy = call %SeenString @__seen_str_take", 0)
+    let release = echoBody.indexOf("call void @__seen_str_release(%SeenString %adapter.arg0)", 0)
+    requireModuleIdentity(acquire >= 0 and release > acquire)
+    conventionTableClear()
+    resetModuleFunctionIdentitiesImpl()
+    setDropModeEnabled(false)
+}
+
 fun main() r: Int {
+    functionItemOwnershipAdapters()
     checkedFunctionValueSignatures()
     let source = "fun answer() r: Int { return hidden() } " +
         "fun hidden() r: Int { return 42 } " +

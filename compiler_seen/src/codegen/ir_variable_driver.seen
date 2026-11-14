@@ -1,3 +1,17 @@
+import typechecker.semantic_registry.{semanticResolveClosedTypeArgument}
+import typechecker.type_ref.{parseTypeRef}
+import typechecker.ownership_rules.{functionValueConventionFits, ownershipTypeIsCopy, ownershipValueNeedsCount}
+import codegen.ir_module_function_identity.{moduleFunctionValueSignatureImpl, moduleMethodReceiverAliasImpl, moduleOwnedGeneratedFunctionSymbolImpl, moduleCopyParameterUsesInoutSlotImpl, g_moduleFunctionBindingRegistry, g_moduleFunctionOwner}
+import codegen.ir_codegen_feature_state.{reserveFeatureClosureIdImpl, appendFeatureGeneratedDefinitionImpl, getFeatureTypeAliasNamesImpl, getFeatureTypeAliasTargetsImpl, getFeatureTypeAliasCountImpl, getFeatureEnumTypeNamesImpl, getFeatureReprCClassNamesImpl}
+import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl}
+import codegen.ir_function_param_meta.{mapFunctionParameterStorageTypeImpl}
+import codegen.ir_autofree_state.{dropEnsureValueLifetimeState, dropUsesMemberwiseCopyState, dropStringEnsureHelpersState}
+import codegen.ir_codegen_type_state.{isInlineDataStructState}
+import codegen.ir_drop_glue.{dropGlueActive, dropActiveImmutableValueClass, dropValueFieldsSymbol, dropCanonicalType}
+import codegen.ir_decl_registry.{recordLateUserDeclareIntoStateImpl}
+import codegen.ir_decl_state_driver.{captureLateUserDeclareState, applyLateUserDeclareState}
+extern "C" fun seen_sb_free_owned(own builder: StringBuilder) r: Void
+extern "C" fun seen_string_release_owned(own value: String) r: Void
 // ir_variable_driver.seen - acyclic variable-reference lowering driver.
 
 import parser.real_parser.{ParserExpressionNode}
@@ -40,7 +54,7 @@ fun tryGenerateComptimeVariableState(output: StringBuilder, varName: String)
 
 fun tryGenerateFallbackVariableState(output: StringBuilder,
     varNames: Array<String>, varRegs: Array<String>, varTypes: Array<String>,
-    varName: String) r: String {
+    varName: String, expectedFunction: String) r: String {
 
     let constIdx = findModuleConstantWithModuleStateImpl(varName)
     if constIdx >= 0 {
@@ -64,8 +78,10 @@ fun tryGenerateFallbackVariableState(output: StringBuilder,
     let functionSymbol = resolveModuleFreeFunctionSymbolImpl(varName)
     let fpRetType = getFunctionReturnTypeWithGlobalStateImpl(functionSymbol)
     if fpRetType != "" {
+        let adapted = functionItemAdapterSymbolState(varName, functionSymbol,
+            expectedFunction)
         return emitFunctionPointerInteropLoadImpl(output, getFeatureRegBoxImpl(),
-            "@" + quoteIdentIfNeededImpl(functionSymbol))
+            "@" + quoteIdentIfNeededImpl(adapted))
     }
     return ""
 }
@@ -118,9 +134,276 @@ fun generateVariableState(output: StringBuilder, varNames: Array<String>,
     }
 
     let fallbackReg = tryGenerateFallbackVariableState(output, varNames,
-        varRegs, varTypes, varName)
+        varRegs, varTypes, varName, expr.literalType)
     if fallbackReg != "" {
         return fallbackReg
     }
     return "0"
+}
+
+// A function pointer carries the interface ABI. Copy ownership equivalence in
+// the checker therefore needs an executable boundary when the declaration uses
+// a different count. These helpers emit in a private named-SSA namespace and
+// never claim temporaries belonging to the surrounding function.
+fun functionItemModeImpl(word: String, result: Bool) r: String {
+    if word == "move" { return "own" }
+    if word != "" { return word }
+    if result { return "own" }
+    return "borrow"
+}
+
+fun functionItemParameterLlvmImpl(type: String, mode: String) r: String {
+    if moduleCopyParameterUsesInoutSlotImpl(mode, type) { return "ptr" }
+    return mapFunctionParameterStorageTypeImpl(type, getGlobalStructNamesImpl(),
+        getFeatureTypeAliasNamesImpl(), getFeatureTypeAliasTargetsImpl(),
+        getFeatureTypeAliasCountImpl(), getFeatureEnumTypeNamesImpl(),
+        getFeatureReprCClassNamesImpl())
+}
+
+fun functionItemCountKindState(type: String) r: Int {
+    if type == "String" { return 1 }
+    if not ownershipValueNeedsCount(g_moduleFunctionBindingRegistry,
+        g_moduleFunctionOwner, type, 0) { return 0 }
+    dropEnsureValueLifetimeState(type)
+    if dropUsesMemberwiseCopyState(type) {
+        if dropActiveImmutableValueClass(type) { return 3 }
+        if isInlineDataStructState(type) { return 2 }
+    }
+    abort("error[E_FUNCTION_VALUE_ABI]: resource Copy callback requires its active physical lifetime layout")
+    return 0
+}
+
+fun functionItemStringDeclarationsState() r: Void {
+    if dropGlueActive() { dropStringEnsureHelpersState(); return }
+    let state = captureLateUserDeclareState()
+    let arguments = ["%SeenString"]
+    recordLateUserDeclareIntoStateImpl("seen_string_release_owned", "void",
+        arguments, 0, state)
+    applyLateUserDeclareState(state)
+    arguments.free()
+}
+
+// Return the acquired SSA value; memberwise copies retain through the actual
+// physical address while preserving their value/pointer calling convention.
+fun functionItemAcquireState(body: StringBuilder, type: String, llvm: String,
+    value: String, label: String, kind: Int) r: String {
+    if kind == 1 {
+        functionItemStringDeclarationsState()
+        var callee = "__seen_str_take"
+        if not dropGlueActive() { callee = "seen_string_clone_owned" }
+        body.append("  %" + label + " = call %SeenString @" + callee +
+            "(%SeenString " + value + ")\n")
+        return "%" + label
+    }
+    if kind == 3 {
+        body.append("  %" + label + " = inttoptr i64 " + value + " to ptr\n")
+        body.append("  call void @seen_value_retain(ptr %" + label + ")\n")
+    }
+    if kind == 2 {
+        let physical = mapTypeState(type)
+        let address = "%" + label + ".slot"
+        body.append("  " + address + " = alloca " + physical + "\n")
+        var stored = value
+        if llvm == "ptr" {
+            stored = "%" + label + ".value"
+            body.append("  " + stored + " = load " + physical + ", ptr " + value + "\n")
+        }
+        body.append("  store " + physical + " " + stored + ", ptr " + address + "\n")
+        body.append("  %" + label + ".handle = ptrtoint ptr " + address + " to i64\n")
+        body.append("  call void " + dropValueFieldsSymbol(type, true) +
+            "(i64 %" + label + ".handle)\n")
+        // An owning callee may clear its parameter storage. Never pass it
+        // the interface's borrowed/ref slot after merely retaining fields.
+        if llvm == "ptr" { return address }
+    }
+    return value
+}
+
+fun functionItemReleaseState(body: StringBuilder, type: String, llvm: String,
+    value: String, label: String, kind: Int) r: Void {
+    if kind == 1 {
+        functionItemStringDeclarationsState()
+        var callee = "__seen_str_release"
+        if not dropGlueActive() { callee = "seen_string_release_owned" }
+        body.append("  call void @" + callee + "(%SeenString " + value + ")\n")
+    }
+    if kind == 3 {
+        body.append("  call void @\"" + dropCanonicalType(type) +
+            ".__value_release\"(i64 " + value + ")\n")
+    }
+    if kind == 2 {
+        var address = value
+        if llvm != "ptr" {
+            address = "%" + label + ".slot"
+            body.append("  " + address + " = alloca " + llvm + "\n")
+            body.append("  store " + llvm + " " + value + ", ptr " + address + "\n")
+        }
+        body.append("  %" + label + ".handle = ptrtoint ptr " + address + " to i64\n")
+        body.append("  call void " + dropValueFieldsSymbol(type, false) +
+            "(i64 %" + label + ".handle)\n")
+    }
+}
+
+fun functionItemAdapterSymbolState(name: String, symbol: String,
+    expected: String) r: String {
+    if expected == "" { return symbol }
+    let actualSpelling = moduleFunctionValueSignatureImpl(name)
+    if actualSpelling == "" {
+        abort("error[E_FUNCTION_VALUE_ABI]: function item has no checked declaration signature")
+    }
+    if actualSpelling.length() > 4096 or expected.length() > 4096 {
+        abort("error[E_FUNCTION_VALUE_ABI]: function item signature exceeds the analysis limit")
+    }
+    let wantedSpelling = moduleMethodReceiverAliasImpl(expected)
+    if wantedSpelling.length() > 4096 {
+        abort("error[E_FUNCTION_VALUE_ABI]: resolved callback interface exceeds the analysis limit")
+    }
+    let actual = parseTypeRef(actualSpelling, 0, 0, "")
+    let wanted = parseTypeRef(wantedSpelling, 0, 0, "")
+    defer actual.free()
+    defer wanted.free()
+    if not actual.valid or not wanted.valid or actual.kind != "function" or
+        wanted.kind != "function" or actual.nullable or wanted.nullable or
+        actual.arguments.length() != wanted.arguments.length() or
+        actual.arguments.length() == 0 or actual.arguments.length() > 65 {
+        abort("error[E_FUNCTION_VALUE_ABI]: function item requires matching closed callback signatures")
+    }
+    var checked = 0
+    while checked < wanted.arguments.length() {
+        if not semanticResolveClosedTypeArgument(g_moduleFunctionBindingRegistry,
+            g_moduleFunctionOwner, wanted.arguments[checked], 0) {
+            abort("error[E_FUNCTION_VALUE_ABI]: callback interface contains an unresolved type")
+        }
+        checked = checked + 1
+    }
+    let body = StringBuilder.new()
+    let cleanup = StringBuilder.new()
+    var parameters = ""
+    var arguments = ""
+    var changed = false
+    var retiresInput = false
+    let count = actual.arguments.length() - 1
+    var i = 0
+    while i < count {
+        let have = functionItemModeImpl(actual.arguments[i].ownership, false)
+        let want = functionItemModeImpl(wanted.arguments[i].ownership, false)
+        actual.arguments[i].ownership = ""
+        wanted.arguments[i].ownership = ""
+        let type = actual.arguments[i].canonicalIdentity()
+        if type != wanted.arguments[i].canonicalIdentity() {
+            abort("error[E_FUNCTION_VALUE_ABI]: function item parameter identity mismatch")
+        }
+        let copy = ownershipTypeIsCopy(g_moduleFunctionBindingRegistry,
+            g_moduleFunctionOwner, type) == 1
+        if not functionValueConventionFits(have, want, copy) {
+            abort("error[E_FUNCTION_VALUE_ABI]: incompatible function item parameter convention")
+        }
+        let incoming = functionItemParameterLlvmImpl(type, want)
+        let outgoing = functionItemParameterLlvmImpl(type, have)
+        var kind = 0
+        if (have == "own" and want != "own") or
+            (want == "own" and have != "own" and dropGlueActive()) or
+            (type == "String" and have == "own" and not dropGlueActive()) {
+            kind = functionItemCountKindState(type)
+        }
+        let label = "adapter.arg" + i.toString()
+        var value = "%" + label
+        if incoming != outgoing {
+            if want != "ref" or not copy or incoming != "ptr" {
+                abort("error[E_FUNCTION_VALUE_ABI]: incompatible function item parameter storage")
+            }
+            value = "%" + label + ".value"
+            body.append("  " + value + " = load " + outgoing + ", ptr %" + label + "\n")
+            changed = true
+        }
+        if kind != 0 and have == "own" and
+            (want != "own" or (kind == 1 and not dropGlueActive())) {
+            value = functionItemAcquireState(body, type, outgoing, value,
+                label + ".copy", kind)
+            changed = true
+        }
+        if kind != 0 and want == "own" and have != "own" and dropGlueActive() {
+            retiresInput = true
+            functionItemReleaseState(cleanup, type, incoming, "%" + label,
+                label + ".release", kind)
+            changed = true
+        }
+        if i > 0 { parameters = parameters + ", "; arguments = arguments + ", " }
+        parameters = parameters + incoming + " %" + label
+        arguments = arguments + outgoing + " " + value
+        i = i + 1
+    }
+    let haveResult = functionItemModeImpl(actual.arguments[count].ownership, true)
+    let wantResult = functionItemModeImpl(wanted.arguments[count].ownership, true)
+    actual.arguments[count].ownership = ""
+    wanted.arguments[count].ownership = ""
+    let resultType = actual.arguments[count].canonicalIdentity()
+    if resultType != wanted.arguments[count].canonicalIdentity() {
+        abort("error[E_FUNCTION_VALUE_ABI]: function item result identity mismatch")
+    }
+    // A borrowed result may root in a donated input. There is no place to
+    // keep that private count alive after this code-pointer-only adapter
+    // returns. An owned Copy result is acquired below; a borrowed interface
+    // requires a truthful rooted contract instead of silently retiring it.
+    if retiresInput and wantResult != "own" and resultType != "Void" and
+        ownershipValueNeedsCount(g_moduleFunctionBindingRegistry,
+            g_moduleFunctionOwner, resultType, 0) {
+        abort("error[E_FUNCTION_VALUE_ABI]: borrowed callback result cannot outlive a retired interface input")
+    }
+    let resultLlvm = mapTypeState(resultType)
+    var resultKind = 0
+    if haveResult != wantResult { resultKind = functionItemCountKindState(resultType) }
+    var result = "%adapter.result"
+    if haveResult != wantResult {
+        if (haveResult == "borrow" or haveResult == "ref") and wantResult == "own" {
+            if ownershipTypeIsCopy(g_moduleFunctionBindingRegistry,
+                g_moduleFunctionOwner, resultType) != 1 {
+                abort("error[E_FUNCTION_VALUE_ABI]: borrowed non-Copy result cannot become an owner")
+            }
+            changed = changed or resultKind != 0
+        } else if resultKind != 0 or
+            ownershipTypeIsCopy(g_moduleFunctionBindingRegistry,
+                g_moduleFunctionOwner, resultType) != 1 {
+            abort("error[E_FUNCTION_VALUE_ABI]: owned result cannot become an unrooted borrowed result")
+        }
+    }
+    if not changed {
+        unsafe { seen_sb_free_owned(body); seen_sb_free_owned(cleanup) }
+        return symbol
+    }
+    let adapter = moduleOwnedGeneratedFunctionSymbolImpl("__function_counts_" +
+        reserveFeatureClosureIdImpl().toString())
+    let definition = StringBuilder.new()
+    definition.append("define " + resultLlvm + " @" + quoteIdentIfNeededImpl(adapter) +
+        "(" + parameters + ") {\nentry:\n")
+    let prefix = body.toString()
+    definition.append(prefix)
+    unsafe { seen_string_release_owned(prefix) }
+    if resultLlvm == "void" {
+        definition.append("  call void @" + quoteIdentIfNeededImpl(symbol) + "(" + arguments + ")\n")
+    } else {
+        definition.append("  " + result + " = call " + resultLlvm + " @" +
+            quoteIdentIfNeededImpl(symbol) + "(" + arguments + ")\n")
+        if haveResult != "own" and wantResult == "own" and resultKind != 0 {
+            result = functionItemAcquireState(definition, resultType, resultLlvm,
+                result, "adapter.result.copy", resultKind)
+        }
+    }
+    // Acquire an aliased/view result before retiring any donated input count.
+    let suffix = cleanup.toString()
+    definition.append(suffix)
+    unsafe { seen_string_release_owned(suffix) }
+    if resultLlvm == "void" { definition.append("  ret void\n}\n") }
+    else { definition.append("  ret " + resultLlvm + " " + result + "\n}\n") }
+    let text = definition.toString()
+    // Feature parts retain this independent String owner until module reset.
+    // In mixed non-RC bootstrap mode an Array<String> push transfers its
+    // backing bytes; releasing text here would leave a dangling definition.
+    appendFeatureGeneratedDefinitionImpl(text)
+    unsafe {
+        seen_sb_free_owned(definition)
+        seen_sb_free_owned(body)
+        seen_sb_free_owned(cleanup)
+    }
+    return adapter
 }

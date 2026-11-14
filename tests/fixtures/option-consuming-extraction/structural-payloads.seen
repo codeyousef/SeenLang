@@ -32,7 +32,73 @@ fun makeTypedNullableValues(number: Int, text: String) r: Array<Int>? {
     let wrapped: Array<Int>? = values
     return wrapped
 }
+data struct FunctionItemPacket(text: String, tag: Int)
+fun consumeFunctionItemPacket(packet: FunctionItemPacket) r: Int {
+    let tag = packet.tag
+    packet.free()
+    return tag
+}
+fun inspectFunctionItemPacket(packet: FunctionItemPacket) r: Int { return packet.tag }
+// Declaration modes are inferred from these bodies. The callback interfaces
+// intentionally grant different Copy counts; the producer must bridge them.
+fun consumeFunctionItemText(text: String) r: Int {
+    let size = text.length()
+    text.free()
+    return size
+}
+fun inspectFunctionItemText(text: String) r: Int { return text.length() }
+fun borrowFunctionItemText(text: String) r: borrow String { return text }
+fun functionItemCounts() r: Void {
+    let number = 314159
+    let text = number.toString()
+    var packet = FunctionItemPacket{text: text, tag: 73}
+    let consumePacket: (FunctionItemPacket) -> Int = consumeFunctionItemPacket
+    if consumePacket(packet) != 73 or packet.text != text {
+        abort("function item failed to acquire inline Value fields")
+    }
+    let consumePacketSlot: (ref FunctionItemPacket) -> Int = consumeFunctionItemPacket
+    if consumePacketSlot(packet) != 73 or packet.text != text {
+        abort("owning function item cleared its Copy ref interface slot")
+    }
+    let inspectPacket: (own FunctionItemPacket) -> Int = inspectFunctionItemPacket
+    if inspectPacket(packet) != 73 or packet.text != text {
+        abort("function item failed to retire inline Value fields")
+    }
+    packet.free()
+    let consume: (String) -> Int = consumeFunctionItemText
+    if consume(text) != 6 { abort("function item owning parameter lost its Copy count") }
+    if text != "314159" { abort("function item consumed caller String count") }
+    let inspect: (own String) -> Int = inspectFunctionItemText
+    if inspect(text) != 6 { abort("function item borrowed parameter changed") }
+    // Explicit ref grants a slot, while this declaration only reads its value.
+    var mutableText = number.toString()
+    let inspectSlot: (ref String) -> Int = inspectFunctionItemText
+    if inspectSlot(mutableText) != 6 or mutableText != text {
+        abort("function item failed to load Copy ref interface slot")
+    }
+    mutableText.free()
+    let echo: (String) -> String = borrowFunctionItemText
+    let copy = echo(text)
+    if copy != text { abort("borrowed function item result was not acquired") }
+    copy.free()
+    let donatedEcho: (own String) -> String = borrowFunctionItemText
+    let donatedCopy = donatedEcho(text)
+    if donatedCopy != text { abort("function item released donated input before result acquisition") }
+    donatedCopy.free()
+    let view = text.substring(1, 5)
+    let viewCopy = echo(view)
+    if viewCopy != "1415" { abort("function item view result changed") }
+    viewCopy.free()
+    // Inference must preserve the actual registered typed signature without a
+    // contextual annotation, including its parameter ownership convention.
+    let inferred = consumeFunctionItemText
+    if inferred(text) != 6 or text != "314159" {
+        abort("inferred named function item signature lost ownership")
+    }
+    text.free()
+}
 fun structuralTypedCalls() r: Void {
+    functionItemCounts()
     let markerNumber = 271828
     let marker = markerNumber.toString()
     let floating: (Float32, String) -> Float32 = makeTypedFloat
