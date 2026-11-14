@@ -1,0 +1,52 @@
+// EXPECT-OUTPUT: some-stores total=10 count=4
+// Wrapping an owned (inferred) parameter in Some and storing the result moves
+// the value into the new header. `push` makes the generic bodies concrete per
+// instantiation; the stores must be accepted there too.
+import core.option.{Option, Some, None}
+
+class Packet {
+    var values: Array<Int>
+}
+
+class Slots<T> {
+    var data: Array<Option<T>>
+    fun grow() r: Void { data.push(None<T>()) }
+    fun put(index: Int, value: T) r: Void {
+        grow()
+        data[index] = Some<T>(value)
+    }
+    fun append(value: T) r: Void {
+        this.data.push(Some<T>(value))
+    }
+    fun count() r: Int { return data.length() }
+}
+
+class PacketSlots {
+    var data: Array<Option<Packet>>
+    fun put(value: Packet) r: Void { this.data[0] = Some<Packet>(value) }
+}
+
+fun packetOf(n: Int) r: Packet {
+    let values = Array<Int>()
+    values.push(n)
+    return Packet{values: values}
+}
+
+fun main() r: Int {
+    let slots = Slots<Packet>{data: Array<Option<Packet>>()}
+    slots.put(0, packetOf(1))
+    slots.append(packetOf(2))
+    slots.append(packetOf(3))
+    let single = PacketSlots{data: Array<Option<Packet>>()}
+    single.data.push(None<Packet>())
+    single.put(packetOf(4))
+    var total = single.data[0].unwrap().values[0]
+    var i = 0
+    while i < slots.count() {
+        total = total + slots.data[i].unwrap().values[0]
+        i = i + 1
+    }
+    let count = slots.count() + single.data.length()
+    println("some-stores total={total} count={count}")
+    return 0
+}

@@ -8628,6 +8628,35 @@ fun bcCheckFunction(bc: BorrowCheck, function: FunctionNode,
         className = functionName.substring(0, dot)
     }
     var receiverType = className
+    if className == "" {
+        // The parser spells `fun Type<A>.method()` as `Type_method`; recover
+        // its receiver as inference and the ownership checker do, so `this`
+        // roots a returned borrow exactly like a method receiver.
+        let separator = functionName.indexOf("_", 0)
+        if separator > 0 {
+            let receiverName = functionName.substring(0, separator)
+            if bc.registry.resolveTypeBase(bc.moduleName, receiverName) != "" {
+                className = receiverName
+                receiverType = receiverName
+                var receiverArguments = ""
+                var d = 0
+                while d < function.decorators.length() {
+                    let decorator = function.decorators[d]
+                    if decorator.name == "receiver_type_argument" and
+                        decorator.arguments.length() > 0 {
+                        if receiverArguments != "" {
+                            receiverArguments = receiverArguments + ","
+                        }
+                        receiverArguments = receiverArguments + decorator.arguments[0]
+                    }
+                    d = d + 1
+                }
+                if receiverArguments != "" {
+                    receiverType = receiverName + "<" + receiverArguments + ">"
+                }
+            }
+        }
+    }
     var typedReceiver = false
     if function.params.length() > 0 and function.params[0].name == "this" {
         let first = function.params[0]

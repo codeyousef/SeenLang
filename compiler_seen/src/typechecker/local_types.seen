@@ -1168,6 +1168,32 @@ fun localExtensionIndex(env: LocalTypeEnv, typeBase: String,
     return -1
 }
 
+// Receiver spelling `Type<A, B>` of an extension declared `fun Type<A, B>.m`
+// (parsed as the free function `Type_m` with receiver_type_argument
+// decorators), or "" when the declaration recorded no receiver arguments.
+fun localExtensionReceiverSpelling(registry: SemanticDeclarationRegistry,
+    declarationIndex: Int) r: String {
+
+    let name = registry.names[declarationIndex]
+    let separator = name.indexOf("_", 0)
+    if separator <= 0 { return "" }
+    let canonical = registry.canonicalNames[declarationIndex]
+    var arguments = ""
+    var i = 0
+    while i < registry.decoratorOwners.length() {
+        if registry.decoratorOwners[i] == canonical and
+            registry.decoratorNames[i] == "receiver_type_argument" and
+            registry.decoratorArgumentCounts[i] > 0 {
+            let start = registry.decoratorArgumentStarts[i]
+            if arguments != "" { arguments = arguments + "," }
+            arguments = arguments + registry.decoratorArguments[start]
+        }
+        i = i + 1
+    }
+    if arguments == "" { return "" }
+    return name.substring(0, separator) + "<" + arguments + ">"
+}
+
 // Type identity of a global declaration, or "".
 fun localGlobalType(env: LocalTypeEnv, declarationIndex: Int) r: String {
     if declarationIndex < 0 or
@@ -1521,10 +1547,17 @@ fun localCallablePayloadType(env: LocalTypeEnv, declarationIndex: Int,
         var argumentOffset = registry.callableReceiverOffset(declarationIndex)
         if registry.kinds[declarationIndex] == "Function" and
             receiverIdentity != "" and expression.kind == "MethodCall" {
-            // Extension declarations carry a typed first `this` parameter;
-            // it supplies type arguments before the ordinary call arguments.
-            let receiverParameter = parseTypeRef(
-                localParameterSpelling(list, 0), 0, 0, "")
+            // `fun Type<A>.method()` keeps its receiver out of the parameter
+            // list (the parser records A as receiver_type_argument); other
+            // extension declarations carry a typed first `this` parameter.
+            // Either supplies type arguments before the ordinary arguments.
+            var receiverSpelling = localExtensionReceiverSpelling(registry,
+                declarationIndex)
+            if receiverSpelling == "" {
+                receiverSpelling = localParameterSpelling(list, 0)
+                argumentOffset = 1
+            }
+            let receiverParameter = parseTypeRef(receiverSpelling, 0, 0, "")
             let actualReceiver = parseTypeRef(receiverIdentity, 0, 0, "")
             if not localResolveTypeRef(env, receiverParameter,
                 registry.modules[declarationIndex], canonical, classOwner) {
@@ -1532,7 +1565,6 @@ fun localCallablePayloadType(env: LocalTypeEnv, declarationIndex: Int,
             }
             if not localUnifyCallArgument(env, receiverParameter, actualReceiver,
                 functionNames, foundNames, foundValues, 0) { return "" }
-            argumentOffset = 1
         }
         if expression.callee.contains("<") {
             let explicit = parseTypeRef(expression.callee, 0, 0, "")

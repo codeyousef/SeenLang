@@ -48,6 +48,19 @@ fun unsafeIsRawPointerType(identity: String) r: Bool {
     return identity.startsWith("*")
 }
 
+// True when the cast's operand is the `null` literal (parsed as the variable
+// `null` in every keyword language).
+fun unsafeIsNullOperand(cast: ParserExpressionNode) r: Bool {
+    if cast.operands.length() != 1 { return false }
+    let operand = cast.operands[0]
+    if operand.kind == "Literal" { return operand.literalValue == "null" }
+    if operand.kind == "VarExpr" or operand.kind == "Variable" {
+        return operand.variableName == "null" or
+            (operand.variableName == "" and operand.literalValue == "null")
+    }
+    return false
+}
+
 fun unsafeReport(c: UnsafeChecker, operation: String, line: Int,
     column: Int) r: Void {
 
@@ -73,7 +86,11 @@ fun unsafeCheckOperation(c: UnsafeChecker, expression: ParserExpressionNode,
     if c.depth > 0 { return }
     let kind = expression.kind
     if ownershipCastProducesRawAddress(expression) {
-        unsafeReport(c, "a cast to a raw pointer", line, column)
+        // `null as *T` names no address: it is the safe null pointer, as
+        // Rust's ptr::null(). Every other cast to a raw pointer stays unsafe.
+        if not unsafeIsNullOperand(expression) {
+            unsafeReport(c, "a cast to a raw pointer", line, column)
+        }
         return
     }
     if kind == "Cast" and expression.operands.length() > 0 and
