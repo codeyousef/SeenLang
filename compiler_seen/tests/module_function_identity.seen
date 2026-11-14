@@ -1,3 +1,4 @@
+import codegen.ir_index_access_gen.{emitFallbackIndexElementAccessImpl}
 import codegen.ir_decl_feature_runtime.{emitFeatureDecls}
 import codegen.ir_codegen_module_state.{emitLateUserDeclaresWithModuleStateImpl}
 import str.string.{StringBuilder}
@@ -187,6 +188,18 @@ fun nativeArrayIdentity() r: Void {
     installModuleFreeFunctionBindingsImpl(registry)
     requireModuleIdentity(moduleNativeArrayElementImpl("Array<Int>") == "Int")
     requireModuleIdentity(moduleNativeArrayElementImpl("Array<Unknown>") == "")
+    requireModuleIdentity(moduleNativeArrayDescriptorImpl("Array<Int>") and
+        moduleNativeArrayDescriptorImpl("Array<Array<Int>>") and
+        not moduleNativeArrayDescriptorImpl("Array<Int,String>"))
+    let nestedLoad = StringBuilder.new()
+    let nestedRegs = [0]
+    let row = emitFallbackIndexElementAccessImpl(nestedLoad, nestedRegs,
+        "%batch", "%index", "Array<Int>", 0, 0)
+    let nestedText = nestedLoad.toString()
+    requireModuleIdentity(row != "" and
+        nestedText.contains("call ptr @seen_arr_get_ptr_ptr(ptr %batch, i64 %index)") and
+        not nestedText.contains("load i64"))
+    nestedText.free(); nestedLoad.free(); nestedRegs.free()
     requireModuleIdentity(moduleNativeArrayDescriptorImpl("Array<T>") and
         moduleNativeArrayDescriptorImpl("Array<generic:fn::T>") and
         not moduleNativeArrayDescriptorImpl("Array<Int>?") and
