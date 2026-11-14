@@ -1,3 +1,6 @@
+import parser.real_parser.{ProgramNode}
+import typechecker.semantic_registry.{SemanticDeclarationRegistry, SemanticDiagnostic}
+import typechecker.lexical_semantic.{collectSemanticDeclarationsInto}
 import codegen.ir_class_type_layout.{resolveClassTypeFieldLlvmTypeImpl}
 import codegen.ir_class_type_special.{mapSpecialClassTypeFieldImpl}
 import codegen.ir_constructor_call_plan.{isReprCConstructorTypeImpl}
@@ -6,7 +9,7 @@ import codegen.ir_codegen_type_state.{isReprCDataTypeState, isDataTypeState, map
 import bootstrap.frontend.{run_frontend_declarations}
 import codegen.ir_codegen_bootstrap_state.{initBootstrapFragileGlobalArrays}
 import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalStructLayoutsImpl, getGlobalStructFieldNamesImpl, getGlobalStructSizesImpl}
-import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, registerGenericAggregateDeclarationImpl, genericAggregateRegistryImpl}
+import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, registerGenericAggregateDeclarationImpl, g_genericAggregateRegistry}
 import codegen.ir_generic_aggregate_layout.{GenericAggregateLayoutDefinition, snapshotGenericAggregateLayoutImpl, registerGenericAggregateLayoutsImpl}
 import codegen.ir_struct_layout_state.{registerStructLayoutState}
 import codegen.ir_module_function_identity.{resetModuleFunctionIdentitiesImpl, prepareModuleFunctionIdentityImpl, installModuleFreeFunctionBindingsImpl, modulePhysicalClassRowImpl}
@@ -28,18 +31,41 @@ fun copyLayoutIdentityStrings(values: Array<String>) r: Array<String> {
     return result
 }
 
+// Binding installation transfers a registry into its own module-global
+// slot. Seed independent metadata from the actual parsed source each time;
+// never transfer the borrowed generic-registry view into another owner.
+fun freshLayoutBindingRegistry(program: ProgramNode, moduleName: String,
+    file: String) r: SemanticDeclarationRegistry {
+    let registry = SemanticDeclarationRegistry.new()
+    let diagnostics = Array<SemanticDiagnostic>()
+    collectSemanticDeclarationsInto(registry, diagnostics, program, moduleName, file)
+    requireLayoutIdentity(diagnostics.length() == 0)
+    diagnostics.free()
+    return registry
+}
+
 fun importedParentLayoutOrder() r: Void {
     initBootstrapFragileGlobalArrays()
     resetModuleFunctionIdentitiesImpl()
     resetGenericAggregateSpecializationImpl()
     let child = run_frontend_declarations(
-        "import base.{Parent}; class Child extends Parent { var extra: Int }",
+        "import base.{{Parent}; class Child extends Parent { var extra: Int }",
         "graph/child.seen", "en")
     let base = run_frontend_declarations("class Parent { var inherited: Int }",
         "graph/base.seen", "en")
     requireLayoutIdentity(child.success and base.success)
-    let registry = genericAggregateRegistryImpl()
+    // Mutate the actual generic owner, not a shared getter result. The
+    // independently owned module bindings use the same resolved import map.
+    g_genericAggregateRegistry.registerResolvedImportModule("graph.child", "base", "graph.base")
+    let registry = SemanticDeclarationRegistry.new()
     registry.registerResolvedImportModule("graph.child", "base", "graph.base")
+    let diagnostics = Array<SemanticDiagnostic>()
+    collectSemanticDeclarationsInto(registry, diagnostics, child.program,
+        "graph.child", "graph/child.seen")
+    collectSemanticDeclarationsInto(registry, diagnostics, base.program,
+        "graph.base", "graph/base.seen")
+    requireLayoutIdentity(diagnostics.length() == 0)
+    diagnostics.free()
     registerGenericAggregateDeclarationImpl(child.program,
         "graph.child", "graph/child.seen")
     registerGenericAggregateDeclarationImpl(base.program,
@@ -77,7 +103,8 @@ fun refreshedDeclarationIdentity() r: Void {
     registerGenericAggregateDeclarationImpl(source.program,
         "graph.allocation", "graph/allocation.seen")
     prepareModuleFunctionIdentityImpl("graph.allocation", "graph/allocation.seen")
-    installModuleFreeFunctionBindingsImpl(genericAggregateRegistryImpl())
+    installModuleFreeFunctionBindingsImpl(freshLayoutBindingRegistry(source.program,
+        "graph.allocation", "graph/allocation.seen"))
     registerStructLayoutState(source.program.items[0].classNode)
     let layouts = Array<GenericAggregateLayoutDefinition>()
     layouts.push(snapshotGenericAggregateLayoutImpl("graph.allocation::BudgetError",
@@ -86,7 +113,8 @@ fun refreshedDeclarationIdentity() r: Void {
     // Refreshing an earlier layout must not create tail::BudgetError, which
     // would make its actual canonical-to-physical binding ambiguous.
     prepareModuleFunctionIdentityImpl("graph.tail", "graph/tail.seen")
-    installModuleFreeFunctionBindingsImpl(genericAggregateRegistryImpl())
+    installModuleFreeFunctionBindingsImpl(freshLayoutBindingRegistry(source.program,
+        "graph.allocation", "graph/allocation.seen"))
     registerGenericAggregateLayoutsImpl(layouts)
     let names = copyLayoutIdentityStrings(getGlobalStructNamesImpl())
     requireLayoutIdentity(modulePhysicalClassRowImpl(
