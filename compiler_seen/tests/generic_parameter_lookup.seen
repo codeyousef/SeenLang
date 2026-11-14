@@ -3,7 +3,7 @@ import codegen.ir_expr_type_driver.{inferExpressionTypeState}
 import parser.real_parser.{ParserExpressionNode, FunctionNode, AnnotationNode, ItemNode, ParamNode, ProgramNode}
 import bootstrap.frontend.{run_frontend_declarations, run_frontend, FrontendResult}
 import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, newGenericAggregateDemandImpl, genericAggregateDemandAtImpl, genericAggregateDemandsImpl, registerGenericAggregateDeclarationImpl, genericAggregateClassParameterNameImpl, recordGenericFunctionItemDemandImpl, genericAggregateRegistryImpl, setGenericAggregateTrustedStdlibRootImpl, rewriteGenericAggregateSpellingImpl, genericAggregateTypedResultNameImpl, genericAggregateLoweredResultTypeImpl, genericAggregateOwnedOptionPayloadImpl, genericAggregateTypedResultSourceImpl, genericAggregateTypedResultArgumentImpl, discoverTypedResultPropagationImpl, genericAggregateIsTrustedResultImpl, configureGenericAggregateReparseImpl, recordGenericAggregateFunctionBodyImpl, recordGenericAggregateFunctionUseImpl, genericAggregateResolveTypeImpl, substituteGenericAggregateSpellingImpl, genericHierarchyBodyRequiredImpl, genericHierarchyClassBodyRequiredImpl, genericFunctionItemDemandsImpl, collectGenericFunctionItemsImpl}
-import typechecker.local_types.{resolveLocalTypes, rewriteLocalFunctionItems, LocalTypeEnv, localFieldType, localThisType, localStripNullable}
+import typechecker.local_types.{localGenericForeignHandleAbi, resolveLocalTypes, rewriteLocalFunctionItems, LocalTypeEnv, localFieldType, localThisType, localStripNullable}
 import codegen.ir_generic_aggregate_layout.{snapshotGenericAggregateLayoutImpl, materializeGenericAggregateLayoutImpl}
 import codegen.ir_generic_aggregate_function_body.{validateGenericAggregateFunctionUsesImpl}
 import typechecker.type_ref.{TypeRef, parseTypeRef}
@@ -598,6 +598,44 @@ fun hierarchyClassBodyDemand() r: Bool {
     return false
 }
 
+fun fixedGenericForeignHandleSchema() r: Bool {
+    resetGenericAggregateSpecializationImpl()
+    let source = "class State<T> { var values: Array<T> } " +
+        "data struct InlineState<T>(value: T) " +
+        "class Payload { var bytes: Array<Int> } " +
+        "data struct Packet(first: Int, second: Int) " +
+        "extern \"C\" fun adopt<T>(own state: State<T>, callback: Int) r: Int32 " +
+        "extern \"C\" fun view<T>(root: State<T>) r: ref State<T> " +
+        "extern \"C\" fun badWord<T>(value: T) r: Int32 " +
+        "extern \"C\" fun badInline<T>(value: InlineState<T>) r: Int32 " +
+        "fun uses(state: State<Payload>) r: Int32 { unsafe { return adopt(state, 0) } }"
+    let parsed = run_frontend(source, "generic-foreign.seen", "en")
+    if not parsed.success { return false }
+    registerGenericAggregateDeclarationImpl(parsed.program, "foreign_handle", "generic-foreign.seen")
+    let registry = genericAggregateRegistryImpl()
+    if not localGenericForeignHandleAbi(registry, registry.findCanonical("foreign_handle::adopt")) or
+        not localGenericForeignHandleAbi(registry, registry.findCanonical("foreign_handle::view")) or
+        localGenericForeignHandleAbi(registry, registry.findCanonical("foreign_handle::badWord")) or
+        localGenericForeignHandleAbi(registry, registry.findCanonical("foreign_handle::badInline")) {
+        return false
+    }
+    let table = resolveLocalTypes(parsed.program, "foreign_handle", "generic-foreign.seen", registry)
+    if table.diagnostics.length() != 0 { return false }
+    var i = 0
+    while i < table.functionItems.length() {
+        if table.functionItems[i].canonical == "foreign_handle::adopt" { return false }
+        i = i + 1
+    }
+    if recordGenericAggregateFunctionUseImpl(parseTypeRef("adopt<Packet>"),
+        "foreign_handle") < 0 or not validateGenericAggregateFunctionUsesImpl() { return false }
+    // A same-spelled inline declaration in another module cannot replace
+    // the actual foreign declaration's class handle authority.
+    let shadow = run_frontend("data struct State<T>(value: T)", "foreign-shadow.seen", "en")
+    if not shadow.success { return false }
+    registerGenericAggregateDeclarationImpl(shadow.program, "foreign_shadow", "foreign-shadow.seen")
+    return localGenericForeignHandleAbi(registry, registry.findCanonical("foreign_handle::adopt"))
+}
+
 fun genericCallbackFactoryBodyDemand() r: Bool {
     resetGenericAggregateSpecializationImpl()
     let source = "class State<T> { var values: Array<T> } " +
@@ -680,6 +718,7 @@ fun main() r: Int {
         localStripNullable("other::Option<Int64>") != "other::Option<Int64>" {
         abort("qualified standard Option payloads must retain exact nominal authority")
     }
+    if not fixedGenericForeignHandleSchema() { return 32 }
     if not genericCallbackFactoryBodyDemand() { return 31 }
     if not typedOwnerCleanupDemand() { return 30 }
     if not foreignResultStorageActualIdentity() { return 28 }

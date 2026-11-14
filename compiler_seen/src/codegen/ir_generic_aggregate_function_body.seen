@@ -1,6 +1,7 @@
 /// Prove word-erased generic bodies against their actual uses. All type refs
 /// below are analysis-owned; the retained parser AST is borrowed and never edited.
 import parser.real_parser.{BlockNode, ParserExpressionNode, ItemNode}
+import typechecker.local_types.{localGenericForeignHandleAbi}
 import typechecker.type_ref.{TypeRef, parseTypeRef}
 import codegen.ir_generic_aggregate.{GenericAggregateFunctionDefinition, GenericAggregateFunctionUse, g_genericAggregateFunctions, g_genericAggregateFunctionUses, g_genericAggregateClassOwners, genericAggregateRegistryImpl, recordGenericAggregateFunctionUseImpl, genericAggregateValueTypeImpl, genericAggregateRuntimeTypeImpl, genericAggregateTrustedDefaultImpl, genericAggregateTrustedBoxedResultImpl, genericAggregateResolveTypeImpl, genericAggregateFunctionGenericCountImpl, genericAggregateParameterNameImpl, genericAggregateFunctionParameterTypeImpl, genericAggregateFunctionReturnTypeImpl, genericAggregateFunctionDefinitionAtImpl, genericAggregateFunctionUseAtImpl, loadGenericAggregateFunctionBodyImpl}
 import codegen.ir_generic_aggregate_function_abi.{genericAggregateFunctionBeforeTypeImpl, genericAggregateFunctionAfterTypeImpl, genericAggregateFunctionValueAbiImpl, genericAggregateFunctionValueCompatibleImpl, validateGenericAggregateFunctionAbiImpl}
@@ -847,7 +848,10 @@ fun validateGenericAggregateFunctionUsesImpl() r: Bool {
         if definitionIndex < 0 or definitionIndex >= g_genericAggregateFunctions.length() {
             abort("Error: [E_GENERIC_AGGREGATE] invalid generic function use metadata")
         }
-        if not validateGenericAggregateFunctionAbiImpl(
+        let fixedForeignHandle = localGenericForeignHandleAbi(genericAggregateRegistryImpl(),
+            genericAggregateRegistryImpl().findCanonical(
+                genericAggregateFunctionDefinitionAtImpl(definitionIndex).owner))
+        if not fixedForeignHandle and not validateGenericAggregateFunctionAbiImpl(
             genericAggregateFunctionDefinitionAtImpl(definitionIndex),
             genericAggregateFunctionUseAtImpl(index)) { return false }
         let bodyItems = Array<ItemNode>()
@@ -873,7 +877,9 @@ fun validateGenericAggregateFunctionUsesImpl() r: Bool {
         }
         proof.requiresBody = needsBody
         if not definition.hasBody {
-            if needsBody { genericAggregateBodyFailImpl(proof, "source body is unavailable") }
+            if needsBody and not fixedForeignHandle {
+                genericAggregateBodyFailImpl(proof, "source body is unavailable")
+            }
         } else {
             let bodyItem = bodyItems[0]
             p = 0

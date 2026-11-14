@@ -2840,6 +2840,43 @@ fun localNoteBoundClassDependency(resolver: LocalTypeResolver,
     }
 }
 
+// A generic C declaration may keep one native symbol only when every
+// occurrence of a type parameter is behind an ordinary class handle. The
+// closed class still carries semantic ownership; its fields never cross the
+// foreign ABI. Inline/data classes and bare T need actual typed lowering.
+fun localForeignHandleTypeStable(env: LocalTypeEnv, reference: TypeRef) r: Bool {
+    if not reference.valid { return false }
+    if not reference.canonicalIdentity().contains("generic:") { return true }
+    if reference.kind != "named" { return false }
+    var owner = reference.identityBase
+    if owner == "" { owner = reference.base }
+    let index = env.registry.findCanonical(owner)
+    return index >= 0 and env.registry.kinds[index] == "Class" and
+        not env.registry.hasDecorator(owner, "data") and
+        not env.registry.hasDecorator(owner, "struct") and
+        not env.registry.hasDecorator(owner, "repr")
+}
+fun localGenericForeignHandleAbi(registry: SemanticDeclarationRegistry,
+    index: Int) r: Bool {
+    if index < 0 or registry.kinds[index] != "Function" or
+        not registry.declarationDetails[index].contains("#extern") { return false }
+    let canonical = registry.canonicalNames[index]
+    let env = LocalTypeEnv.new(registry, registry.modules[index], registry.files[index])
+    let parameters = registry.callableParameterTypeList(index)
+    var slot = 0
+    var spelling = localParameterSpelling(parameters, slot)
+    while spelling != "" {
+        let reference = parseTypeRef(spelling, 0, 0, "")
+        if not localResolveTypeRef(env, reference, registry.modules[index], canonical, "") or
+            not localForeignHandleTypeStable(env, reference) { return false }
+        slot = slot + 1
+        spelling = localParameterSpelling(parameters, slot)
+    }
+    let result = parseTypeRef(registry.callableReturnTypeName(index), 0, 0, "")
+    return localResolveTypeRef(env, result, registry.modules[index], canonical, "") and
+        localForeignHandleTypeStable(env, result)
+}
+
 fun localCheckCallConstraints(resolver: LocalTypeResolver,
     expression: ParserExpressionNode, line: Int, column: Int) r: Void {
     let env = resolver.env
@@ -3020,6 +3057,7 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
             arguments.push(typeRefSubstitute(boundValues[binding], emptyNames, emptyTypes))
             i = i + 1
         }
+        if localGenericForeignHandleAbi(registry, index) { return }
         resolver.table.functionItems.push(LocalFunctionItem{
             expressionOrdinal: resolver.expressionOrdinal, sourceSpelling: localFunctionItemSourceSpelling(expression), isCall: true, forceSpecialization: forced, canonical: canonical, arguments: arguments})
     }
@@ -3147,6 +3185,7 @@ fun localCheckFunctionItem(resolver: LocalTypeResolver, declaration: Int,
         localNoteFunctionItemBodyDependency(resolver, arguments[i], line, column, 0)
         i = i + 1
     }
+    if localGenericForeignHandleAbi(registry, declaration) { return }
     resolver.table.functionItems.push(LocalFunctionItem{
         expressionOrdinal: resolver.expressionOrdinal, sourceSpelling: localFunctionItemSourceSpelling(expression), isCall: false, forceSpecialization: true, canonical: canonical, arguments: arguments})
 }
