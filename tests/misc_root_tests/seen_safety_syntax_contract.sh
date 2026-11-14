@@ -164,7 +164,8 @@ expect_shape safety_syntax_en finish 'receiver=own'
 expect_shape safety_syntax_en first 'receiver=borrow' 'returns=borrow' \
     'return=Cell'
 expect_shape safety_syntax_en slot 'receiver=ref' 'returns=ref' 'return=Cell'
-expect_shape safety_syntax_en find 'returns=borrow' 'return=Option<Cell>?'
+expect_shape safety_syntax_en find 'returns=borrow' 'return=Cell?'
+reject_shape safety_syntax_en find 'return=Option<'
 expect_shape safety_syntax_en put 'receiver=ref' 'own:Cell'
 reject_shape safety_syntax_en put 'this'
 expect_shape safety_syntax_en refBindings 'ref:Shelf' \
