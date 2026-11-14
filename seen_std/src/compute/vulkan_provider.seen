@@ -37,8 +37,7 @@ class VulkanDeviceRecord {
     // Partial construction is owned here: enabled features, then priority.
     var buffers: Array<OwnedBuffer<UInt8>>
     fun release() r: Void {
-        var index = 0
-        while index < this.buffers.length() { gpuVkDrop(this.buffers[index]); index = index + 1 }
+        while this.buffers.length() > 0 { gpuVkDrop(this.buffers.pop()) }
         this.buffers.free(); this.metadata.release(); this.free()
     }
 }
@@ -154,8 +153,9 @@ class GpuVulkanProvider {
             let error = capturedTimeline.intoErr(); report.release(); record.release()
             return Err<Bool, GpuError>(error)
         }
-        let timeline = capturedTimeline.intoOk(); record.buffers.push(timeline)
-        if gpuVkU32(timeline, 16 as UInt64) == (1 as UInt32) {
+        let timeline = capturedTimeline.intoOk(); let timelineEnabled = gpuVkU32(timeline, 16 as UInt64) == (1 as UInt32)
+        record.buffers.push(timeline)
+        if timelineEnabled {
             report.capabilities.features = report.capabilities.features | GPU_FEATURE_TIMELINE_EVENTS
         }
         let admitted = this.catalog.admit(report)
@@ -199,8 +199,7 @@ class GpuVulkanProvider {
     }
     /// The typed device core drains every context before consuming this owner.
     fun release() r: Void {
-        var index = 0
-        while index < this.records.length() { this.records[index].release(); index = index + 1 }
+        while this.records.length() > 0 { this.records.pop().release() }
         this.records.free(); this.catalog.release(); this.limits.release()
         this.instance.release(); gpuVkReleaseIdentity(this.domain); this.free()
     }
