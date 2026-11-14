@@ -47,7 +47,10 @@ receipts do not authorize issue closures or release certification.
   was 884,629,504 bytes with no OOM events. The subsequent profile phase
   stopped before compilation because the private diagnostic runner nested
   different named scopes. It supplies no profile result. The full compiler
-  strict check is now queued; four-profile validation remains pending. The
+  strict check finished at 4,129,000 KiB peak RSS, aggregate peak
+  4,260,679,680 bytes and no OOM events. It reported 87 errors in the main
+  module, then stopped that semantic worker; this is not a complete audit of
+  dependency modules. Four-profile validation remains pending. The
   actual aggregate scope is 16 GiB,
   zero swap, 24 tasks with serial workers. No migration entries were removed.
 - A bounded debugger probe using Verify40 reproduced construction failure
@@ -59,8 +62,17 @@ receipts do not authorize issue closures or release certification.
   and repaired an independent flattened-body String leak while compiler drop
   remains off. Verify43 at fixed `7b1db862` includes the ledger, source visibility,
   coroutine register-order and retry-safe release fixes; it excludes that later
-  String cleanup and the new counted synchronization state. It is running with
-  a verified 16 GiB aggregate cap, zero swap, 24 tasks and serial workers.
+  String cleanup and the new counted synchronization state. It compiled/linked
+  all 528 modules in 1148 seconds and passed hello. Its diagnostic compiler
+  SHA256 is `547e575ab94688c7b653a70838e19c87f3106f23c4d3e14ed72853f2f581efad`.
+  Acceptance failed at the same canonical compatibility parse. A runtime-only
+  debugger probe of the exact Verify42 fixture confirms its first JSON key is
+  falsely rejected as exceeding 67,108,864 bytes. Retained IR reads both native
+  StringBuilder fields through a one-word unknown layout; a provenance-checked
+  native layout correction is in progress. The exact-entry construction
+  regression compiles with Verify43 but fails at runtime with a null method
+  receiver; its 2450-drop and exact-byte assertions remain unverified.
+  The actual aggregate cap is 16 GiB, zero swap, 24 tasks and serial workers.
 - The subsequent source cohort replaces duplicate executor owners with actual
   nullable owner slots and checked Link observers. Coordinator arrays live
   in stable storage, and submission/wait callbacks execute outside storage
