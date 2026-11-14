@@ -1,21 +1,45 @@
 import core.result.{Result, Ok, Err}
+import core.option.{Option, Some, None}
 import async.structured.{AsyncError, AsyncOperationContext, validateAsyncContext}
 import async.executor_core.{ExecutorCoreLease, executorFailure, executorContextFailure,
-    EXECUTOR_FOREVER, executorParkOrHelpLocked, executorStopStatusLocked}
-import async.sync_domain.{asyncSyncAttach, asyncSyncDetach}
+    EXECUTOR_FOREVER, executorParkOrHelpLocked, executorStopStatusLocked,
+    seen_region_route_target, seen_region_outside_end}
+import async.sync_domain.{asyncSyncAttach, asyncSyncDetach, asyncSyncRetainCore,
+    asyncSyncRevoke, asyncSyncFinishCleanup, seen_executor_sync_clone,
+    seen_executor_sync_is_live}
 
-@move
-class AsyncWaitGroup {
-    var core: ExecutorCoreLease
+class AsyncWaitGroupState {
+    var core: Option<ExecutorCoreLease>
     var total: Int
     var remaining: Int
     var limit: Int
     var failure: Int32
     var waiters: Int
     var closed: Bool
+    fun closeLocked() r: Void {
+        this.closed = true
+        this.failure = 9 as Int32
+    }
+    fun retirementReady() r: Bool { return this.closed and this.waiters == 0 }
+
+}
+extern "C" fun seen_executor_sync_adopt(own state: AsyncWaitGroupState,
+    cleanup: Int, kind: Int32, coreToken: UInt64, coreWrapper: Int,
+    coreAddress: Int, wrapper: Int, token: *UInt64) r: Int32
+extern "C" fun seen_executor_sync_view(token: UInt64, root: AsyncWaitGroup,
+    address: Int, kind: Int32, guardToken: UInt64, guard: ExecutorCoreLease,
+    guardAddress: Int) r: ref AsyncWaitGroupState
+
+// Each wrapper owns one bound count, not a copy of the predicate fields.
+// release validates closed/no-waiters and retires that count on success;
+// the empty wrapper remains valid until explicit free or automatic drop.
+@move
+class AsyncWaitGroup {
+    var token: UInt64
+    var payloadAddress: Int
 
     static fun create(core: ExecutorCoreLease, count: Int, limit: Int)
-        r: Result<AsyncWaitGroup, AsyncError> {
+        r: Result<AsyncWaitGroup, AsyncError> { unsafe {
         if count < 0 or limit <= 0 or count > limit or limit > core.taskLimit() {
             return Err<AsyncWaitGroup, AsyncError>(executorFailure(2 as Int32,
                 "wait_group.create", 0 as UInt64))
@@ -25,102 +49,155 @@ class AsyncWaitGroup {
         let lease = retained.intoOk()
         let status = asyncSyncAttach(lease)
         if status != (0 as Int32) {
-            lease.free()
+            lease.release()
             return Err<AsyncWaitGroup, AsyncError>(executorFailure(status,
                 "wait_group.create", 0 as UInt64))
         }
-        return Ok<AsyncWaitGroup, AsyncError>(AsyncWaitGroup{core: lease,
+        let coreToken = lease.token
+        let coreWrapper = lease as Int
+        let coreAddress = lease.payloadAddress
+        let route = seen_region_route_target()
+        seen_region_outside_end(0 as Int64)
+        let state = AsyncWaitGroupState{core: Some<ExecutorCoreLease>(lease),
             total: count, remaining: count, limit: limit, failure: 0 as Int32,
-            waiters: 0, closed: false})
+            waiters: 0, closed: false}
+        let wrapper = AsyncWaitGroup{token: 0 as UInt64, payloadAddress: state as Int}
+        let adopted = seen_executor_sync_adopt(state, asyncWaitGroupDispose,
+            3 as Int32, coreToken, coreWrapper, coreAddress, wrapper as Int, &wrapper.token)
+        seen_region_outside_end(route)
+        if adopted != (0 as Int32) {
+            wrapper.free()
+            return Err<AsyncWaitGroup, AsyncError>(executorFailure(adopted,
+                "wait_group.create", 0 as UInt64))
+        }
+        return Ok<AsyncWaitGroup, AsyncError>(wrapper)
+    } }
+
+    fun cloneShared() r: Result<AsyncWaitGroup, AsyncError> { unsafe {
+        let route = seen_region_route_target(); seen_region_outside_end(0 as Int64)
+        let wrapper = AsyncWaitGroup{token: 0 as UInt64, payloadAddress: this.payloadAddress}
+        seen_region_outside_end(route)
+        let status = seen_executor_sync_clone(this.token, this as Int,
+            this.payloadAddress, 3 as Int32, wrapper as Int, &wrapper.token)
+        if status != (0 as Int32) {
+            wrapper.free()
+            return Err<AsyncWaitGroup, AsyncError>(executorFailure(status,
+                "wait_group.clone", 0 as UInt64))
+        }
+        return Ok<AsyncWaitGroup, AsyncError>(wrapper)
+    } }
+
+    @unsafe
+    fun lockedState(core: ExecutorCoreLease) r: AsyncWaitGroupState {
+        return seen_executor_sync_view(this.token, this, this.payloadAddress,
+            3 as Int32, core.token, core, core.payloadAddress)
     }
 
-    fun done() r: Result<Bool, AsyncError> {
-        let status = this.core.lock(EXECUTOR_FOREVER)
-        if status != (0 as Int32) {
-            return Err<Bool, AsyncError>(executorFailure(status, "wait_group.done", 0 as UInt64))
+    fun done() r: Result<Bool, AsyncError> { unsafe {
+        let retained = asyncSyncRetainCore(this.token, this as Int, this.payloadAddress, 3 as Int32)
+        if retained.isErr() { return Err<Bool, AsyncError>(retained.intoErr()) }
+        let core = retained.intoOk()
+        let status = core.beginState(EXECUTOR_FOREVER)
+        if status != (0 as Int32) { core.release(); return Err<Bool, AsyncError>(executorFailure(status, "wait_group.done", 0 as UInt64)) }
+        var valid = false
+        var complete = false
+        if true {
+            let state = this.lockedState(core)
+            valid = not state.closed and state.failure == (0 as Int32) and state.remaining > 0
+            if valid { state.remaining -= 1; complete = state.remaining == 0 }
         }
-        if this.closed or this.failure != (0 as Int32) or this.remaining <= 0 {
-            this.core.unlock()
-            return Err<Bool, AsyncError>(executorFailure(1 as Int32, "wait_group.done", 0 as UInt64))
-        }
-        this.remaining = this.remaining - 1
-        let complete = this.remaining == 0
-        this.core.notify()
-        this.core.unlock()
+        if valid { core.notifyState() }
+        core.endState(); core.release()
+        if not valid { return Err<Bool, AsyncError>(executorFailure(1 as Int32, "wait_group.done", 0 as UInt64)) }
         return Ok<Bool, AsyncError>(complete)
-    }
+    } }
 
-    fun cancel() r: Result<Bool, AsyncError> {
-        let status = this.core.lock(EXECUTOR_FOREVER)
-        if status != (0 as Int32) {
-            return Err<Bool, AsyncError>(executorFailure(status, "wait_group.cancel", 0 as UInt64))
-        }
-        this.failure = 9 as Int32
-        this.core.notify()
-        this.core.unlock()
+    fun cancel() r: Result<Bool, AsyncError> { unsafe {
+        let retained = asyncSyncRetainCore(this.token, this as Int, this.payloadAddress, 3 as Int32)
+        if retained.isErr() { return Err<Bool, AsyncError>(retained.intoErr()) }
+        let core = retained.intoOk()
+        let status = core.beginState(EXECUTOR_FOREVER)
+        if status != (0 as Int32) { core.release(); return Err<Bool, AsyncError>(executorFailure(status, "wait_group.cancel", 0 as UInt64)) }
+        if true { let state = this.lockedState(core); state.failure = 9 as Int32 }
+        core.notifyState(); core.endState(); core.release()
         return Ok<Bool, AsyncError>(true)
-    }
+    } }
 
-    fun wait(context: AsyncOperationContext) r: Result<Bool, AsyncError> {
+    fun wait(context: AsyncOperationContext) r: Result<Bool, AsyncError> { unsafe {
         let valid = validateAsyncContext(context, "wait_group.wait", 0 as UInt64)
-        if valid.isErr() {
-            let error = valid.intoErr()
-            return Err<Bool, AsyncError>(error)
-        }
+        if valid.isErr() { return Err<Bool, AsyncError>(valid.intoErr()) }
         valid.releaseContainer()
-        var status = this.core.lock(context.operation.monotonicDeadline)
-        if status != (0 as Int32) {
-            return Err<Bool, AsyncError>(executorContextFailure(status,
-                "wait_group.wait", 0 as UInt64, context))
-        }
-        if this.closed {
-            this.core.unlock()
+        let retained = asyncSyncRetainCore(this.token, this as Int, this.payloadAddress, 3 as Int32)
+        if retained.isErr() { return Err<Bool, AsyncError>(retained.intoErr()) }
+        let core = retained.intoOk()
+        var status = core.beginState(context.operation.monotonicDeadline)
+        if status != (0 as Int32) { core.release(); return Err<Bool, AsyncError>(executorContextFailure(status, "wait_group.wait", 0 as UInt64, context)) }
+        var closed = false
+        if true { let state = this.lockedState(core); closed = state.closed; if not closed { state.waiters += 1 } }
+        if closed {
+            core.endState(); core.release()
             return Err<Bool, AsyncError>(executorFailure(1 as Int32, "wait_group.wait", 0 as UInt64))
         }
-        this.waiters = this.waiters + 1
-        while this.remaining > 0 and this.failure == (0 as Int32) and status == (0 as Int32) {
-            status = executorParkOrHelpLocked(this.core, context)
+        var waiting = true
+        while waiting and status == (0 as Int32) {
+            if true { let state = this.lockedState(core); waiting = state.remaining > 0 and state.failure == (0 as Int32) }
+            if waiting { status = executorParkOrHelpLocked(core, context) }
         }
-        this.waiters = this.waiters - 1
-        if this.failure != (0 as Int32) { status = this.failure }
-        let progress = (this.total - this.remaining) as UInt64
-        this.core.unlock()
-        if status != (0 as Int32) {
-            return Err<Bool, AsyncError>(executorContextFailure(status,
-                "wait_group.wait", progress, context))
+        var progress = 0 as UInt64
+        if true {
+            let state = this.lockedState(core)
+            if state.waiters <= 0 { abort("wait group waiter count underflow") }
+            state.waiters -= 1
+            if state.failure != (0 as Int32) { status = state.failure }
+            progress = (state.total - state.remaining) as UInt64
         }
+        core.endState(); core.release()
+        if status != (0 as Int32) { return Err<Bool, AsyncError>(executorContextFailure(status, "wait_group.wait", progress, context)) }
         return Ok<Bool, AsyncError>(true)
-    }
+    } }
 
-    // Owner excludes other calls during final release. Closing only cancels
-    // observers; a waiter retains the group until it has returned.
-    fun close() r: Result<Bool, AsyncError> {
-        let status = this.core.lock(EXECUTOR_FOREVER)
-        if status != (0 as Int32) {
-            return Err<Bool, AsyncError>(executorFailure(status, "wait_group.close", 0 as UInt64))
-        }
-        this.closed = true
-        this.failure = 9 as Int32
-        this.core.notify()
-        this.core.unlock()
+    fun close() r: Result<Bool, AsyncError> { unsafe {
+        let retained = asyncSyncRetainCore(this.token, this as Int, this.payloadAddress, 3 as Int32)
+        if retained.isErr() { return Err<Bool, AsyncError>(retained.intoErr()) }
+        let core = retained.intoOk()
+        let status = core.beginState(EXECUTOR_FOREVER)
+        if status != (0 as Int32) { core.release(); return Err<Bool, AsyncError>(executorFailure(status, "wait_group.close", 0 as UInt64)) }
+        if true { let state = this.lockedState(core); state.closeLocked() }
+        core.notifyState(); core.endState(); core.release()
         return Ok<Bool, AsyncError>(true)
-    }
+    } }
 
-    fun release() r: Result<Bool, AsyncError> {
-        let status = this.core.lock(EXECUTOR_FOREVER)
-        if status != (0 as Int32) {
-            return Err<Bool, AsyncError>(executorFailure(status, "wait_group.release", 0 as UInt64))
-        }
-        if not this.closed or this.waiters != 0 {
-            this.core.unlock()
-            return Err<Bool, AsyncError>(executorFailure(1 as Int32, "wait_group.release", 0 as UInt64))
-        }
-        this.core.unlock()
-        this.free()
+    fun release() r: Result<Bool, AsyncError> { unsafe {
+        if seen_executor_sync_is_live(this as Int, 3 as Int32) == (0 as Int32) { return Ok<Bool, AsyncError>(false) }
+        let retained = asyncSyncRetainCore(this.token, this as Int, this.payloadAddress, 3 as Int32)
+        if retained.isErr() { return Err<Bool, AsyncError>(retained.intoErr()) }
+        let core = retained.intoOk()
+        let status = core.beginState(EXECUTOR_FOREVER)
+        if status != (0 as Int32) { core.release(); return Err<Bool, AsyncError>(executorFailure(status, "wait_group.release", 0 as UInt64)) }
+        var ready = false
+        if true { let state = this.lockedState(core); ready = state.retirementReady() }
+        core.endState(); core.release()
+        if not ready { return Err<Bool, AsyncError>(executorFailure(1 as Int32, "wait_group.release", 0 as UInt64)) }
+        this.cleanup()
         return Ok<Bool, AsyncError>(true)
-    }
-    fun drop() r: Void {
-        asyncSyncDetach(this.core)
-    }
+    } }
+    fun cleanup() r: Void { unsafe {
+        asyncSyncRevoke(this as Int, 3 as Int32)
+        this.token = 0 as UInt64; this.payloadAddress = 0
+    } }
+    fun drop() r: Void { this.cleanup() }
+}
 
+@unsafe
+fun asyncWaitGroupDispose(address: Int) r: Void {
+    let state = address as AsyncWaitGroupState
+    let core = replace(state.core, None<ExecutorCoreLease>()).intoSome()
+    if core.beginState(EXECUTOR_FOREVER) != (0 as Int32) { abort("wait_group final cleanup lost its core") }
+    state.closeLocked()
+    if not state.retirementReady() { abort("last synchronization owner still has waiters") }
+    core.notifyState(); core.endState()
+    asyncSyncDetach(core); core.release()
+    state.core.free()
+    asyncSyncFinishCleanup(address)
+    state.free()
 }

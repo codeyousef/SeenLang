@@ -90,7 +90,7 @@ fun waitFailures(core: ExecutorCoreLease, ctx: AsyncOperationContext,
     must(group.close())
     expectError(group.wait(ctx), "async.invalid", 0 as UInt64)
     expectError(group.done(), "async.invalid", 0 as UInt64)
-    must(group.close()); must(group.release())
+    must(group.close()); must(group.release()); group.free()
 }
 fun barrierFailures(core: ExecutorCoreLease, ctx: AsyncOperationContext,
     cancelled: AsyncOperationContext) r: Void {
@@ -100,13 +100,13 @@ fun barrierFailures(core: ExecutorCoreLease, ctx: AsyncOperationContext,
     if must(barrier.arrive(ctx)) != 0 { abort("single-party barrier generation changed") }
     expectError(barrier.arrive(ctx), "async.invalid", 0 as UInt64)
     must(barrier.close()); expectError(barrier.arrive(ctx), "async.invalid", 0 as UInt64)
-    must(barrier.close()); must(barrier.release())
+    must(barrier.close()); must(barrier.release()); barrier.free()
     let partial = must(AsyncBarrier.create(core, 2))
     let deadline = context()
     unsafe { deadline.operation.monotonicDeadline = seen_time_monotonic_nanos() + (100000000 as Int64) }
     expectError(partial.arrive(deadline), "async.timeout", 1 as UInt64)
     expectError(partial.arrive(ctx), "async.timeout", 0 as UInt64)
-    must(partial.close()); must(partial.release()); executorReleaseContext(deadline)
+    must(partial.close()); must(partial.release()); partial.free(); executorReleaseContext(deadline)
 }
 fun reductionFailures(core: ExecutorCoreLease, ctx: AsyncOperationContext,
     cancelled: AsyncOperationContext) r: Void {
@@ -123,7 +123,7 @@ fun reductionFailures(core: ExecutorCoreLease, ctx: AsyncOperationContext,
     must(reduction.close())
     expectError(reduction.submit(0, 1, ctx), "async.invalid", 2 as UInt64)
     expectError(reduction.finish(ctx), "async.cancelled", 0 as UInt64)
-    must(reduction.close()); must(reduction.release())
+    must(reduction.close()); must(reduction.release()); reduction.free()
 }
 fun taskGroupFailures(core: ExecutorCoreLease, ctx: AsyncOperationContext,
     cancelled: AsyncOperationContext) r: Void {

@@ -1,24 +1,44 @@
 import core.result.{Result, Ok, Err}
-import async.structured.{AsyncError, AsyncOperationContext, validateAsyncContext,
-    asyncSumWouldOverflow}
+import core.option.{Option, Some, None}
+import async.structured.{AsyncError, AsyncOperationContext, validateAsyncContext, asyncSumWouldOverflow}
 import async.executor_core.{ExecutorCoreLease, executorFailure, executorContextFailure,
-    EXECUTOR_FOREVER, executorParkOrHelpLocked, executorStopStatusLocked}
-import async.sync_domain.{asyncSyncAttach, asyncSyncDetach}
+    EXECUTOR_FOREVER, executorParkOrHelpLocked, executorStopStatusLocked,
+    seen_region_route_target, seen_region_outside_end}
+import async.sync_domain.{asyncSyncAttach, asyncSyncDetach, asyncSyncRetainCore,
+    asyncSyncRevoke, asyncSyncFinishCleanup, seen_executor_sync_clone,
+    seen_executor_sync_is_live}
 
-// Each producer owns one explicit index. Completion order cannot change the
-// fold order. The storage contains scalar copies and owns no task payloads.
-@move
-class AsyncIntReduction {
-    var core: ExecutorCoreLease
+class AsyncIntReductionState {
+    var core: Option<ExecutorCoreLease>
     var values: Array<Int>
     var present: Array<Bool>
     var count: Int
     var capacity: Int
     var waiters: Int
     var closed: Bool
+    fun closeLocked() r: Void {
+        this.closed = true
+    }
+    fun retirementReady() r: Bool { return this.closed and this.waiters == 0 }
+
+}
+extern "C" fun seen_executor_sync_adopt(own state: AsyncIntReductionState,
+    cleanup: Int, kind: Int32, coreToken: UInt64, coreWrapper: Int,
+    coreAddress: Int, wrapper: Int, token: *UInt64) r: Int32
+extern "C" fun seen_executor_sync_view(token: UInt64, root: AsyncIntReduction,
+    address: Int, kind: Int32, guardToken: UInt64, guard: ExecutorCoreLease,
+    guardAddress: Int) r: ref AsyncIntReductionState
+
+// Each wrapper owns one bound count, not a copy of the predicate fields.
+// release validates closed/no-waiters and retires that count on success;
+// the empty wrapper remains valid until explicit free or automatic drop.
+@move
+class AsyncIntReduction {
+    var token: UInt64
+    var payloadAddress: Int
 
     static fun create(core: ExecutorCoreLease, capacity: Int)
-        r: Result<AsyncIntReduction, AsyncError> {
+        r: Result<AsyncIntReduction, AsyncError> { unsafe {
         if capacity <= 0 or capacity > core.taskLimit() {
             return Err<AsyncIntReduction, AsyncError>(executorFailure(2 as Int32,
                 "reduction.create", 0 as UInt64))
@@ -28,113 +48,166 @@ class AsyncIntReduction {
         let lease = retained.intoOk()
         let status = asyncSyncAttach(lease)
         if status != (0 as Int32) {
-            lease.free()
+            lease.release()
             return Err<AsyncIntReduction, AsyncError>(executorFailure(status,
                 "reduction.create", 0 as UInt64))
         }
+        let coreToken = lease.token
+        let coreWrapper = lease as Int
+        let coreAddress = lease.payloadAddress
+        let route = seen_region_route_target()
+        seen_region_outside_end(0 as Int64)
         let values = Array<Int>(); let present = Array<Bool>()
-        var i = 0
-        while i < capacity { values.push(0); present.push(false); i = i + 1 }
-        return Ok<AsyncIntReduction, AsyncError>(AsyncIntReduction{core: lease,
+        var index = 0
+        while index < capacity { values.push(0); present.push(false); index += 1 }
+        let state = AsyncIntReductionState{core: Some<ExecutorCoreLease>(lease),
             values: values, present: present, count: 0, capacity: capacity,
-            waiters: 0, closed: false})
+            waiters: 0, closed: false}
+        let wrapper = AsyncIntReduction{token: 0 as UInt64, payloadAddress: state as Int}
+        let adopted = seen_executor_sync_adopt(state, asyncIntReductionDispose,
+            4 as Int32, coreToken, coreWrapper, coreAddress, wrapper as Int, &wrapper.token)
+        seen_region_outside_end(route)
+        if adopted != (0 as Int32) {
+            wrapper.free()
+            return Err<AsyncIntReduction, AsyncError>(executorFailure(adopted,
+                "reduction.create", 0 as UInt64))
+        }
+        return Ok<AsyncIntReduction, AsyncError>(wrapper)
+    } }
+
+    fun cloneShared() r: Result<AsyncIntReduction, AsyncError> { unsafe {
+        let route = seen_region_route_target(); seen_region_outside_end(0 as Int64)
+        let wrapper = AsyncIntReduction{token: 0 as UInt64, payloadAddress: this.payloadAddress}
+        seen_region_outside_end(route)
+        let status = seen_executor_sync_clone(this.token, this as Int,
+            this.payloadAddress, 4 as Int32, wrapper as Int, &wrapper.token)
+        if status != (0 as Int32) {
+            wrapper.free()
+            return Err<AsyncIntReduction, AsyncError>(executorFailure(status,
+                "reduction.clone", 0 as UInt64))
+        }
+        return Ok<AsyncIntReduction, AsyncError>(wrapper)
+    } }
+
+    @unsafe
+    fun lockedState(core: ExecutorCoreLease) r: AsyncIntReductionState {
+        return seen_executor_sync_view(this.token, this, this.payloadAddress,
+            4 as Int32, core.token, core, core.payloadAddress)
     }
 
     fun submit(index: Int, value: Int, context: AsyncOperationContext)
-        r: Result<Bool, AsyncError> {
+        r: Result<Bool, AsyncError> { unsafe {
         let valid = validateAsyncContext(context, "reduction.submit", 0 as UInt64)
-        if valid.isErr() {
-            let error = valid.intoErr()
-            return Err<Bool, AsyncError>(error)
-        }
+        if valid.isErr() { return Err<Bool, AsyncError>(valid.intoErr()) }
         valid.releaseContainer()
-        var status = this.core.lock(context.operation.monotonicDeadline)
-        if status != (0 as Int32) {
-            return Err<Bool, AsyncError>(executorContextFailure(status,
-                "reduction.submit", 0 as UInt64, context))
-        }
-        status = executorStopStatusLocked(this.core, context)
-        if this.closed or index < 0 or index >= this.capacity {
-            status = 1 as Int32
-        } else {
-            if this.present[index] { status = 1 as Int32 }
-        }
-        if status != (0 as Int32) {
-            let progress = this.count as UInt64
-            this.core.unlock()
-            return Err<Bool, AsyncError>(executorContextFailure(status,
-                "reduction.submit", progress, context))
-        }
-        this.values[index] = value
-        this.present[index] = true
-        this.count = this.count + 1
-        this.core.notify()
-        this.core.unlock()
-        return Ok<Bool, AsyncError>(true)
-    }
-
-    fun finish(context: AsyncOperationContext) r: Result<Int, AsyncError> {
-        let valid = validateAsyncContext(context, "reduction.finish", 0 as UInt64)
-        if valid.isErr() {
-            let error = valid.intoErr()
-            return Err<Int, AsyncError>(error)
-        }
-        valid.releaseContainer()
-        var status = this.core.lock(context.operation.monotonicDeadline)
-        if status != (0 as Int32) {
-            return Err<Int, AsyncError>(executorContextFailure(status,
-                "reduction.finish", 0 as UInt64, context))
-        }
-        this.waiters = this.waiters + 1
-        while this.count < this.capacity and not this.closed and status == (0 as Int32) {
-            status = executorParkOrHelpLocked(this.core, context)
-        }
-        this.waiters = this.waiters - 1
-        if this.closed { status = 9 as Int32 }
-        var sum = 0
-        var i = 0
-        while i < this.capacity and status == (0 as Int32) {
-            if i % 256 == 0 { status = executorStopStatusLocked(this.core, context) }
+        let retained = asyncSyncRetainCore(this.token, this as Int, this.payloadAddress, 4 as Int32)
+        if retained.isErr() { return Err<Bool, AsyncError>(retained.intoErr()) }
+        let core = retained.intoOk()
+        var status = core.beginState(context.operation.monotonicDeadline)
+        if status != (0 as Int32) { core.release(); return Err<Bool, AsyncError>(executorContextFailure(status, "reduction.submit", 0 as UInt64, context)) }
+        status = executorStopStatusLocked(core, context)
+        var progress = 0 as UInt64
+        if true {
+            let state = this.lockedState(core)
+            if state.closed or index < 0 or index >= state.capacity { status = 1 as Int32 }
+            else if state.present[index] { status = 1 as Int32 }
+            progress = state.count as UInt64
             if status == (0 as Int32) {
-                if asyncSumWouldOverflow(sum, this.values[i]) { status = 2 as Int32 }
-                else { sum = sum + this.values[i]; i = i + 1 }
+                state.values[index] = value; state.present[index] = true; state.count += 1
             }
         }
-        this.core.unlock()
-        if status != (0 as Int32) {
-            return Err<Int, AsyncError>(executorContextFailure(status,
-                "reduction.finish", i as UInt64, context))
+        if status == (0 as Int32) { core.notifyState() }
+        core.endState(); core.release()
+        if status != (0 as Int32) { return Err<Bool, AsyncError>(executorContextFailure(status, "reduction.submit", progress, context)) }
+        return Ok<Bool, AsyncError>(true)
+    } }
+
+    fun finish(context: AsyncOperationContext) r: Result<Int, AsyncError> { unsafe {
+        let valid = validateAsyncContext(context, "reduction.finish", 0 as UInt64)
+        if valid.isErr() { return Err<Int, AsyncError>(valid.intoErr()) }
+        valid.releaseContainer()
+        let retained = asyncSyncRetainCore(this.token, this as Int, this.payloadAddress, 4 as Int32)
+        if retained.isErr() { return Err<Int, AsyncError>(retained.intoErr()) }
+        let core = retained.intoOk()
+        var status = core.beginState(context.operation.monotonicDeadline)
+        if status != (0 as Int32) { core.release(); return Err<Int, AsyncError>(executorContextFailure(status, "reduction.finish", 0 as UInt64, context)) }
+        if true { let state = this.lockedState(core); state.waiters += 1 }
+        var waiting = true
+        while waiting and status == (0 as Int32) {
+            if true { let state = this.lockedState(core); waiting = state.count < state.capacity and not state.closed }
+            if waiting { status = executorParkOrHelpLocked(core, context) }
         }
+        var capacity = 0
+        if true {
+            let state = this.lockedState(core)
+            if state.waiters <= 0 { abort("reduction waiter count underflow") }
+            state.waiters -= 1
+            if state.closed { status = 9 as Int32 }
+            capacity = state.capacity
+        }
+        var sum = 0
+        var index = 0
+        while index < capacity and status == (0 as Int32) {
+            status = executorStopStatusLocked(core, context)
+            var until = index + 256
+            if until > capacity { until = capacity }
+            if true {
+                let state = this.lockedState(core)
+                while index < until and status == (0 as Int32) {
+                    let value = state.values[index]
+                    if asyncSumWouldOverflow(sum, value) { status = 2 as Int32 }
+                    else { sum += value; index += 1 }
+                }
+            }
+        }
+        core.endState(); core.release()
+        if status != (0 as Int32) { return Err<Int, AsyncError>(executorContextFailure(status, "reduction.finish", index as UInt64, context)) }
         return Ok<Int, AsyncError>(sum)
-    }
+    } }
 
-    fun close() r: Result<Bool, AsyncError> {
-        let status = this.core.lock(EXECUTOR_FOREVER)
-        if status != (0 as Int32) {
-            return Err<Bool, AsyncError>(executorFailure(status, "reduction.close", 0 as UInt64))
-        }
-        this.closed = true
-        this.core.notify()
-        this.core.unlock()
+    fun close() r: Result<Bool, AsyncError> { unsafe {
+        let retained = asyncSyncRetainCore(this.token, this as Int, this.payloadAddress, 4 as Int32)
+        if retained.isErr() { return Err<Bool, AsyncError>(retained.intoErr()) }
+        let core = retained.intoOk()
+        let status = core.beginState(EXECUTOR_FOREVER)
+        if status != (0 as Int32) { core.release(); return Err<Bool, AsyncError>(executorFailure(status, "reduction.close", 0 as UInt64)) }
+        if true { let state = this.lockedState(core); state.closeLocked() }
+        core.notifyState(); core.endState(); core.release()
         return Ok<Bool, AsyncError>(true)
-    }
+    } }
 
-    fun release() r: Result<Bool, AsyncError> {
-        let status = this.core.lock(EXECUTOR_FOREVER)
-        if status != (0 as Int32) {
-            return Err<Bool, AsyncError>(executorFailure(status, "reduction.release", 0 as UInt64))
-        }
-        if not this.closed or this.waiters != 0 {
-            this.core.unlock()
-            return Err<Bool, AsyncError>(executorFailure(1 as Int32, "reduction.release", 0 as UInt64))
-        }
-        this.core.unlock()
-        this.values.free(); this.present.free()
-        this.free()
+    fun release() r: Result<Bool, AsyncError> { unsafe {
+        if seen_executor_sync_is_live(this as Int, 4 as Int32) == (0 as Int32) { return Ok<Bool, AsyncError>(false) }
+        let retained = asyncSyncRetainCore(this.token, this as Int, this.payloadAddress, 4 as Int32)
+        if retained.isErr() { return Err<Bool, AsyncError>(retained.intoErr()) }
+        let core = retained.intoOk()
+        let status = core.beginState(EXECUTOR_FOREVER)
+        if status != (0 as Int32) { core.release(); return Err<Bool, AsyncError>(executorFailure(status, "reduction.release", 0 as UInt64)) }
+        var ready = false
+        if true { let state = this.lockedState(core); ready = state.retirementReady() }
+        core.endState(); core.release()
+        if not ready { return Err<Bool, AsyncError>(executorFailure(1 as Int32, "reduction.release", 0 as UInt64)) }
+        this.cleanup()
         return Ok<Bool, AsyncError>(true)
-    }
-    fun drop() r: Void {
-        asyncSyncDetach(this.core)
-    }
+    } }
+    fun cleanup() r: Void { unsafe {
+        asyncSyncRevoke(this as Int, 4 as Int32)
+        this.token = 0 as UInt64; this.payloadAddress = 0
+    } }
+    fun drop() r: Void { this.cleanup() }
+}
 
+@unsafe
+fun asyncIntReductionDispose(address: Int) r: Void {
+    let state = address as AsyncIntReductionState
+    let core = replace(state.core, None<ExecutorCoreLease>()).intoSome()
+    if core.beginState(EXECUTOR_FOREVER) != (0 as Int32) { abort("reduction final cleanup lost its core") }
+    state.closeLocked()
+    if not state.retirementReady() { abort("last synchronization owner still has waiters") }
+    core.notifyState(); core.endState()
+    asyncSyncDetach(core); core.release()
+    state.core.free()
+    state.values.free(); state.present.free()
+    asyncSyncFinishCleanup(address)
+    state.free()
 }

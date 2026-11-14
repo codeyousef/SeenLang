@@ -1,6 +1,7 @@
 /// Typed atomic values and memory-order validation.
 
 import core.result.{Result, Ok, Err}
+import core.option.{Option, Some, None}
 import core.operation_context.{OperationContext}
 import sync.contracts.{Share, SyncError, SYNC_NATIVE_OK, syncFailure,
     syncNativeFailure, syncValidateContext}
@@ -234,6 +235,138 @@ class AtomicInt {
         this.active = false
         return Ok<Bool, SyncError>(true)
     } }
+}
+
+// AtomicInt remains a unique owner. SharedAtomicInt explicitly retains one
+// bound native state count; every clone reaches the same actual AtomicInt.
+class SharedAtomicIntState { var value: Option<AtomicInt> }
+extern "C" fun seen_executor_sync_adopt(own state: SharedAtomicIntState,
+    cleanup: Int, kind: Int32, coreToken: UInt64, coreWrapper: Int,
+    coreAddress: Int, wrapper: Int, token: *UInt64) r: Int32
+extern "C" fun seen_executor_sync_clone(bound: UInt64, wrapper: Int,
+    payload: Int, kind: Int32, newWrapper: Int, output: *UInt64) r: Int32
+extern "C" fun seen_executor_sync_release(wrapper: Int, kind: Int32) r: Int32
+extern "C" fun seen_executor_sync_is_live(wrapper: Int, kind: Int32) r: Int32
+extern "C" fun seen_executor_sync_finish_cleanup(payload: Int) r: Int32
+extern "C" fun seen_executor_sync_atomic_view(token: UInt64,
+    root: SharedAtomicInt, address: Int) r: borrow SharedAtomicIntState
+extern "C" fun seen_region_route_target() r: Int64
+extern "C" fun seen_region_outside_end(token: Int64) r: Void
+
+@move
+class SharedAtomicInt {
+    var token: UInt64
+    var payloadAddress: Int
+
+    static fun create(initial: Int64) r: Result<SharedAtomicInt, SyncError> { unsafe {
+        let route = seen_region_route_target(); seen_region_outside_end(0 as Int64)
+        let created = AtomicInt.create(initial)
+        if created.isErr() {
+            seen_region_outside_end(route)
+            return Err<SharedAtomicInt, SyncError>(created.intoErr())
+        }
+        let state = SharedAtomicIntState{value: Some<AtomicInt>(created.intoOk())}
+        let wrapper = SharedAtomicInt{token: 0 as UInt64, payloadAddress: state as Int}
+        let status = seen_executor_sync_adopt(state, sharedAtomicIntDispose,
+            5 as Int32, 0 as UInt64, 0, 0, wrapper as Int, &wrapper.token)
+        seen_region_outside_end(route)
+        if status != SYNC_NATIVE_OK {
+            wrapper.free()
+            return Err<SharedAtomicInt, SyncError>(syncNativeFailure(status, "atomic.shared.create", 0 as UInt64))
+        }
+        return Ok<SharedAtomicInt, SyncError>(wrapper)
+    } }
+
+    fun cloneShared() r: Result<SharedAtomicInt, SyncError> { unsafe {
+        let route = seen_region_route_target(); seen_region_outside_end(0 as Int64)
+        let wrapper = SharedAtomicInt{token: 0 as UInt64, payloadAddress: this.payloadAddress}
+        seen_region_outside_end(route)
+        let status = seen_executor_sync_clone(this.token, this as Int,
+            this.payloadAddress, 5 as Int32, wrapper as Int, &wrapper.token)
+        if status != SYNC_NATIVE_OK {
+            wrapper.free()
+            return Err<SharedAtomicInt, SyncError>(syncNativeFailure(status, "atomic.shared.clone", 0 as UInt64))
+        }
+        return Ok<SharedAtomicInt, SyncError>(wrapper)
+    } }
+
+    @unsafe
+    fun state() r: SharedAtomicIntState {
+        return seen_executor_sync_atomic_view(this.token, this, this.payloadAddress)
+    }
+
+    fun load(order: MemoryOrder) r: Result<Int64, SyncError> { unsafe {
+        if seen_executor_sync_is_live(this as Int, 5 as Int32) != (1 as Int32) {
+            return Err<Int64, SyncError>(syncFailure("sync.invalid", "atomic.load", "shared owner is closed", false, 0 as UInt64))
+        }
+        let state = this.state()
+        return state.value.unwrap().load(order)
+    } }
+    fun store(value: Int64, order: MemoryOrder) r: Result<Bool, SyncError> { unsafe {
+        if seen_executor_sync_is_live(this as Int, 5 as Int32) != (1 as Int32) {
+            return Err<Bool, SyncError>(syncFailure("sync.invalid", "atomic.store", "shared owner is closed", false, 0 as UInt64))
+        }
+        let state = this.state()
+        return state.value.unwrap().store(value, order)
+    } }
+    fun exchange(value: Int64, order: MemoryOrder) r: Result<Int64, SyncError> { unsafe {
+        if seen_executor_sync_is_live(this as Int, 5 as Int32) != (1 as Int32) {
+            return Err<Int64, SyncError>(syncFailure("sync.invalid", "atomic.exchange", "shared owner is closed", false, 0 as UInt64))
+        }
+        let state = this.state()
+        return state.value.unwrap().exchange(value, order)
+    } }
+    fun fetchAdd(value: Int64, order: MemoryOrder) r: Result<Int64, SyncError> { unsafe {
+        if seen_executor_sync_is_live(this as Int, 5 as Int32) != (1 as Int32) {
+            return Err<Int64, SyncError>(syncFailure("sync.invalid", "atomic.fetch_add", "shared owner is closed", false, 0 as UInt64))
+        }
+        let state = this.state()
+        return state.value.unwrap().fetchAdd(value, order)
+    } }
+    fun fetchSub(value: Int64, order: MemoryOrder) r: Result<Int64, SyncError> { unsafe {
+        if seen_executor_sync_is_live(this as Int, 5 as Int32) != (1 as Int32) {
+            return Err<Int64, SyncError>(syncFailure("sync.invalid", "atomic.fetch_sub", "shared owner is closed", false, 0 as UInt64))
+        }
+        let state = this.state()
+        return state.value.unwrap().fetchSub(value, order)
+    } }
+    fun compareExchange(expected: Int64, desired: Int64,
+        successOrder: MemoryOrder, failureOrder: MemoryOrder)
+        r: Result<AtomicCompareExchange, SyncError> { unsafe {
+        if seen_executor_sync_is_live(this as Int, 5 as Int32) != (1 as Int32) {
+            return Err<AtomicCompareExchange, SyncError>(syncFailure("sync.invalid", "atomic.compare_exchange", "shared owner is closed", false, 0 as UInt64))
+        }
+        let state = this.state()
+        return state.value.unwrap().compareExchange(expected, desired, successOrder, failureOrder)
+    } }
+
+    // Retire this capability only. Other clones still own the native atomic.
+    // The empty wrapper is freed separately, just like retired sync wrappers.
+    fun close() r: Result<Bool, SyncError> { unsafe {
+        let live = seen_executor_sync_is_live(this as Int, 5 as Int32)
+        if live < (0 as Int32) {
+            return Err<Bool, SyncError>(syncFailure("sync.invalid", "atomic.shared.close", "invalid shared owner", false, 0 as UInt64))
+        }
+        let status = seen_executor_sync_release(this as Int, 5 as Int32)
+        if status != SYNC_NATIVE_OK { return Err<Bool, SyncError>(syncNativeFailure(status, "atomic.shared.close", 0 as UInt64)) }
+        this.token = 0 as UInt64; this.payloadAddress = 0
+        return Ok<Bool, SyncError>(live == (1 as Int32))
+    } }
+    fun drop() r: Void { unsafe {
+        if seen_executor_sync_release(this as Int, 5 as Int32) != SYNC_NATIVE_OK { abort("shared atomic ownership was violated") }
+    } }
+}
+
+@unsafe
+fun sharedAtomicIntDispose(address: Int) r: Void {
+    let state = address as SharedAtomicIntState
+    let value = replace(state.value, None<AtomicInt>()).intoSome()
+    let closed = value.close()
+    if closed.isErr() { closed.intoErr().free(); abort("shared atomic final close failed") }
+    closed.releaseContainer(); value.free()
+    state.value.free()
+    if seen_executor_sync_finish_cleanup(address) != SYNC_NATIVE_OK { abort("shared atomic cleanup lost its native authority") }
+    state.free()
 }
 
 /// Generic atomicity uses the same narrow platform mutex ABI. Specialized

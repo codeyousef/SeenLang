@@ -1,21 +1,45 @@
 import core.result.{Result, Ok, Err}
+import core.option.{Option, Some, None}
 import async.structured.{AsyncError, AsyncOperationContext, validateAsyncContext}
 import async.executor_core.{ExecutorCoreLease, executorFailure, executorContextFailure,
-    EXECUTOR_FOREVER, executorParkOrHelpLocked, executorStopStatusLocked}
-import async.sync_domain.{asyncSyncAttach, asyncSyncDetach}
+    EXECUTOR_FOREVER, executorParkOrHelpLocked, executorStopStatusLocked,
+    seen_region_route_target, seen_region_outside_end}
+import async.sync_domain.{asyncSyncAttach, asyncSyncDetach, asyncSyncRetainCore,
+    asyncSyncRevoke, asyncSyncFinishCleanup, seen_executor_sync_clone,
+    seen_executor_sync_is_live}
 
-@move
-class AsyncBarrier {
-    var core: ExecutorCoreLease
+class AsyncBarrierState {
+    var core: Option<ExecutorCoreLease>
     var parties: Int
     var arrived: Int
     var generation: Int
     var waiters: Int
     var broken: Int32
     var closed: Bool
+    fun closeLocked() r: Void {
+        this.closed = true
+        this.broken = 9 as Int32
+    }
+    fun retirementReady() r: Bool { return this.closed and this.waiters == 0 }
+
+}
+extern "C" fun seen_executor_sync_adopt(own state: AsyncBarrierState,
+    cleanup: Int, kind: Int32, coreToken: UInt64, coreWrapper: Int,
+    coreAddress: Int, wrapper: Int, token: *UInt64) r: Int32
+extern "C" fun seen_executor_sync_view(token: UInt64, root: AsyncBarrier,
+    address: Int, kind: Int32, guardToken: UInt64, guard: ExecutorCoreLease,
+    guardAddress: Int) r: ref AsyncBarrierState
+
+// Each wrapper owns one bound count, not a copy of the predicate fields.
+// release validates closed/no-waiters and retires that count on success;
+// the empty wrapper remains valid until explicit free or automatic drop.
+@move
+class AsyncBarrier {
+    var token: UInt64
+    var payloadAddress: Int
 
     static fun create(core: ExecutorCoreLease, parties: Int)
-        r: Result<AsyncBarrier, AsyncError> {
+        r: Result<AsyncBarrier, AsyncError> { unsafe {
         if parties <= 0 or parties > core.taskLimit() {
             return Err<AsyncBarrier, AsyncError>(executorFailure(2 as Int32,
                 "barrier.create", 0 as UInt64))
@@ -25,105 +49,156 @@ class AsyncBarrier {
         let lease = retained.intoOk()
         let status = asyncSyncAttach(lease)
         if status != (0 as Int32) {
-            lease.free()
+            lease.release()
             return Err<AsyncBarrier, AsyncError>(executorFailure(status,
                 "barrier.create", 0 as UInt64))
         }
-        return Ok<AsyncBarrier, AsyncError>(AsyncBarrier{core: lease,
+        let coreToken = lease.token
+        let coreWrapper = lease as Int
+        let coreAddress = lease.payloadAddress
+        let route = seen_region_route_target()
+        seen_region_outside_end(0 as Int64)
+        let state = AsyncBarrierState{core: Some<ExecutorCoreLease>(lease),
             parties: parties, arrived: 0, generation: 0, waiters: 0,
-            broken: 0 as Int32, closed: false})
+            broken: 0 as Int32, closed: false}
+        let wrapper = AsyncBarrier{token: 0 as UInt64, payloadAddress: state as Int}
+        let adopted = seen_executor_sync_adopt(state, asyncBarrierDispose,
+            2 as Int32, coreToken, coreWrapper, coreAddress, wrapper as Int, &wrapper.token)
+        seen_region_outside_end(route)
+        if adopted != (0 as Int32) {
+            wrapper.free()
+            return Err<AsyncBarrier, AsyncError>(executorFailure(adopted,
+                "barrier.create", 0 as UInt64))
+        }
+        return Ok<AsyncBarrier, AsyncError>(wrapper)
+    } }
+
+    fun cloneShared() r: Result<AsyncBarrier, AsyncError> { unsafe {
+        let route = seen_region_route_target(); seen_region_outside_end(0 as Int64)
+        let wrapper = AsyncBarrier{token: 0 as UInt64, payloadAddress: this.payloadAddress}
+        seen_region_outside_end(route)
+        let status = seen_executor_sync_clone(this.token, this as Int,
+            this.payloadAddress, 2 as Int32, wrapper as Int, &wrapper.token)
+        if status != (0 as Int32) {
+            wrapper.free()
+            return Err<AsyncBarrier, AsyncError>(executorFailure(status,
+                "barrier.clone", 0 as UInt64))
+        }
+        return Ok<AsyncBarrier, AsyncError>(wrapper)
+    } }
+
+    @unsafe
+    fun lockedState(core: ExecutorCoreLease) r: AsyncBarrierState {
+        return seen_executor_sync_view(this.token, this, this.payloadAddress,
+            2 as Int32, core.token, core, core.payloadAddress)
     }
 
-    fun arrive(context: AsyncOperationContext) r: Result<Int, AsyncError> {
+    fun arrive(context: AsyncOperationContext) r: Result<Int, AsyncError> { unsafe {
         let valid = validateAsyncContext(context, "barrier.arrive", 0 as UInt64)
-        if valid.isErr() {
-            let error = valid.intoErr()
-            return Err<Int, AsyncError>(error)
-        }
+        if valid.isErr() { return Err<Int, AsyncError>(valid.intoErr()) }
         valid.releaseContainer()
-        var status = this.core.lock(context.operation.monotonicDeadline)
+        let retained = asyncSyncRetainCore(this.token, this as Int, this.payloadAddress, 2 as Int32)
+        if retained.isErr() { return Err<Int, AsyncError>(retained.intoErr()) }
+        let core = retained.intoOk()
+        var status = core.beginState(context.operation.monotonicDeadline)
         if status != (0 as Int32) {
-            return Err<Int, AsyncError>(executorContextFailure(status,
-                "barrier.arrive", 0 as UInt64, context))
+            core.release()
+            return Err<Int, AsyncError>(executorContextFailure(status, "barrier.arrive", 0 as UInt64, context))
         }
-        if this.closed or this.broken != (0 as Int32) {
-            var failure = this.broken
-            if this.closed { failure = 1 as Int32 }
-            this.core.unlock()
-            return Err<Int, AsyncError>(executorContextFailure(failure,
-                "barrier.arrive", 0 as UInt64, context))
+        let stop = executorStopStatusLocked(core, context)
+        var generation = 0
+        var complete = false
+        var waiting = false
+        var registered = false
+        var progress = 0 as UInt64
+        if true {
+            let state = this.lockedState(core)
+            generation = state.generation
+            if state.closed or state.broken != (0 as Int32) {
+                status = state.broken
+                if state.closed { status = 1 as Int32 }
+            } else if state.generation != 0 { status = 1 as Int32 }
+            else if stop != (0 as Int32) { status = stop; progress = state.arrived as UInt64 }
+            else {
+                state.arrived += 1
+                if state.arrived == state.parties {
+                    state.arrived = 0; state.generation += 1; complete = true
+                } else { state.waiters += 1; waiting = true; registered = true }
+                progress = state.arrived as UInt64
+            }
         }
-        if this.generation != 0 {
-            this.core.unlock()
-            return Err<Int, AsyncError>(executorFailure(1 as Int32,
-                "barrier.arrive", 0 as UInt64))
+        if complete { core.notifyState() }
+        while waiting and status == (0 as Int32) {
+            if true {
+                let state = this.lockedState(core)
+                waiting = state.generation == generation and state.broken == (0 as Int32) and not state.closed
+            }
+            if waiting { status = executorParkOrHelpLocked(core, context) }
         }
-        status = executorStopStatusLocked(this.core, context)
+        var notify = false
+        if registered {
+            if true {
+                let state = this.lockedState(core)
+                if state.waiters <= 0 { abort("barrier waiter count underflow") }
+                state.waiters -= 1
+                if status != (0 as Int32) and state.generation == generation and state.broken == (0 as Int32) {
+                    state.broken = status; notify = true
+                }
+                if state.broken != (0 as Int32) { status = state.broken }
+                if state.closed { status = 9 as Int32 }
+                progress = state.arrived as UInt64
+            }
+        }
+        if notify { core.notifyState() }
+        core.endState(); core.release()
         if status != (0 as Int32) {
-            this.core.unlock()
-            return Err<Int, AsyncError>(executorContextFailure(status,
-                "barrier.arrive", this.arrived as UInt64, context))
-        }
-        let generation = this.generation
-        this.arrived = this.arrived + 1
-        if this.arrived == this.parties {
-            this.arrived = 0
-            this.generation = this.generation + 1
-            this.core.notify()
-            this.core.unlock()
-            return Ok<Int, AsyncError>(generation)
-        }
-        this.waiters = this.waiters + 1
-        while this.generation == generation and this.broken == (0 as Int32) and
-            not this.closed and status == (0 as Int32) {
-            status = executorParkOrHelpLocked(this.core, context)
-        }
-        this.waiters = this.waiters - 1
-        // A failed participant breaks the generation for every observer;
-        // no participant proceeds with an incomplete synchronization phase.
-        if status != (0 as Int32) and this.generation == generation and
-            this.broken == (0 as Int32) {
-            this.broken = status
-            this.core.notify()
-        }
-        if this.broken != (0 as Int32) { status = this.broken }
-        if this.closed { status = 9 as Int32 }
-        let progress = this.arrived as UInt64
-        this.core.unlock()
-        if status != (0 as Int32) {
-            return Err<Int, AsyncError>(executorContextFailure(status,
-                "barrier.arrive", progress, context))
+            return Err<Int, AsyncError>(executorContextFailure(status, "barrier.arrive", progress, context))
         }
         return Ok<Int, AsyncError>(generation)
-    }
+    } }
 
-    fun close() r: Result<Bool, AsyncError> {
-        let status = this.core.lock(EXECUTOR_FOREVER)
-        if status != (0 as Int32) {
-            return Err<Bool, AsyncError>(executorFailure(status, "barrier.close", 0 as UInt64))
-        }
-        this.closed = true
-        this.broken = 9 as Int32
-        this.core.notify()
-        this.core.unlock()
+    fun close() r: Result<Bool, AsyncError> { unsafe {
+        let retained = asyncSyncRetainCore(this.token, this as Int, this.payloadAddress, 2 as Int32)
+        if retained.isErr() { return Err<Bool, AsyncError>(retained.intoErr()) }
+        let core = retained.intoOk()
+        let status = core.beginState(EXECUTOR_FOREVER)
+        if status != (0 as Int32) { core.release(); return Err<Bool, AsyncError>(executorFailure(status, "barrier.close", 0 as UInt64)) }
+        if true { let state = this.lockedState(core); state.closeLocked() }
+        core.notifyState(); core.endState(); core.release()
         return Ok<Bool, AsyncError>(true)
-    }
+    } }
 
-    fun release() r: Result<Bool, AsyncError> {
-        let status = this.core.lock(EXECUTOR_FOREVER)
-        if status != (0 as Int32) {
-            return Err<Bool, AsyncError>(executorFailure(status, "barrier.release", 0 as UInt64))
-        }
-        if not this.closed or this.waiters != 0 {
-            this.core.unlock()
-            return Err<Bool, AsyncError>(executorFailure(1 as Int32, "barrier.release", 0 as UInt64))
-        }
-        this.core.unlock()
-        this.free()
+    fun release() r: Result<Bool, AsyncError> { unsafe {
+        if seen_executor_sync_is_live(this as Int, 2 as Int32) == (0 as Int32) { return Ok<Bool, AsyncError>(false) }
+        let retained = asyncSyncRetainCore(this.token, this as Int, this.payloadAddress, 2 as Int32)
+        if retained.isErr() { return Err<Bool, AsyncError>(retained.intoErr()) }
+        let core = retained.intoOk()
+        let status = core.beginState(EXECUTOR_FOREVER)
+        if status != (0 as Int32) { core.release(); return Err<Bool, AsyncError>(executorFailure(status, "barrier.release", 0 as UInt64)) }
+        var ready = false
+        if true { let state = this.lockedState(core); ready = state.retirementReady() }
+        core.endState(); core.release()
+        if not ready { return Err<Bool, AsyncError>(executorFailure(1 as Int32, "barrier.release", 0 as UInt64)) }
+        this.cleanup()
         return Ok<Bool, AsyncError>(true)
-    }
-    fun drop() r: Void {
-        asyncSyncDetach(this.core)
-    }
+    } }
+    fun cleanup() r: Void { unsafe {
+        asyncSyncRevoke(this as Int, 2 as Int32)
+        this.token = 0 as UInt64; this.payloadAddress = 0
+    } }
+    fun drop() r: Void { this.cleanup() }
+}
 
+@unsafe
+fun asyncBarrierDispose(address: Int) r: Void {
+    let state = address as AsyncBarrierState
+    let core = replace(state.core, None<ExecutorCoreLease>()).intoSome()
+    if core.beginState(EXECUTOR_FOREVER) != (0 as Int32) { abort("barrier final cleanup lost its core") }
+    state.closeLocked()
+    if not state.retirementReady() { abort("last synchronization owner still has waiters") }
+    core.notifyState(); core.endState()
+    asyncSyncDetach(core); core.release()
+    state.core.free()
+    asyncSyncFinishCleanup(address)
+    state.free()
 }

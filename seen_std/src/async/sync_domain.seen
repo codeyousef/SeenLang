@@ -2,7 +2,9 @@
 // core.mutex and every state transition notifies core.changed under that lock.
 // This prevents missed wakes without per-primitive native handles or polling.
 
-import async.executor_core.{ExecutorCoreLease, EXECUTOR_FOREVER}
+import async.executor_core.{ExecutorCoreLease, EXECUTOR_FOREVER, executorEmptyCoreLease, executorFailure}
+import core.result.{Result, Ok, Err}
+import async.structured.{AsyncError}
 
 fun asyncSyncAttach(core: ExecutorCoreLease) r: Int32 { unsafe {
     let status = core.beginState(EXECUTOR_FOREVER)
@@ -31,3 +33,42 @@ fun asyncSyncDetach(core: ExecutorCoreLease) r: Void { unsafe {
     }
     core.endState()
 } }
+
+extern "C" fun seen_executor_sync_clone(bound: UInt64, wrapper: Int,
+    payload: Int, kind: Int32, newWrapper: Int, output: *UInt64) r: Int32
+extern "C" fun seen_executor_sync_release(wrapper: Int, kind: Int32) r: Int32
+extern "C" fun seen_executor_sync_is_live(wrapper: Int, kind: Int32) r: Int32
+extern "C" fun seen_executor_sync_core_clone(bound: UInt64, wrapper: Int,
+    payload: Int, kind: Int32, newWrapper: Int, output: *UInt64,
+    outputPayload: *Int) r: Int32
+extern "C" fun seen_executor_sync_finish_cleanup(payload: Int) r: Int32
+
+// Return a genuinely independent Core lease for one operation. No stored
+// Source borrow or duplicate Core owner is created by the scalar adapter.
+@unsafe
+fun asyncSyncRetainCore(token: UInt64, wrapper: Int, address: Int, kind: Int32)
+    r: Result<ExecutorCoreLease, AsyncError> {
+    let core = executorEmptyCoreLease(0)
+    let status = seen_executor_sync_core_clone(token, wrapper, address, kind,
+        core as Int, &core.token, &core.payloadAddress)
+    if status != (0 as Int32) {
+        core.release()
+        return Err<ExecutorCoreLease, AsyncError>(executorFailure(status,
+            "sync.core.retain", 0 as UInt64))
+    }
+    return Ok<ExecutorCoreLease, AsyncError>(core)
+}
+
+@unsafe
+fun asyncSyncRevoke(wrapper: Int, kind: Int32) r: Void {
+    if seen_executor_sync_release(wrapper, kind) != (0 as Int32) {
+        abort("synchronization state capability ownership was violated")
+    }
+}
+
+@unsafe
+fun asyncSyncFinishCleanup(address: Int) r: Void {
+    if seen_executor_sync_finish_cleanup(address) != (0 as Int32) {
+        abort("synchronization state cleanup lost its native authority")
+    }
+}

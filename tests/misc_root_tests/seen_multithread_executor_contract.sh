@@ -66,6 +66,7 @@ for profile in fast release; do
     compile_case "$profile" generic-call-ownership "$ROOT_DIR/tests/fixtures/async/generic_call_ownership.seen"
     compile_case "$profile" move-witness "$ROOT_DIR/tests/fixtures/async/move_job_witness.seen"
     compile_case "$profile" pool-release "$ROOT_DIR/tests/fixtures/async/pool_release_pointer_abi.seen"
+    compile_case "$profile" shared-sync "$ROOT_DIR/tests/fixtures/async/shared_sync_state.seen"
     compile_case "$profile" lifecycle "$ROOT_DIR/seen_std/tests/async/async-002a.seen"
     compile_case "$profile" adverse "$ROOT_DIR/seen_std/tests/async/async-002a-adverse.seen"
     compile_case "$profile" imported "$ROOT_DIR/tests/fixtures/async/cross_module.seen"
