@@ -46,6 +46,19 @@ int64_t seen_executor_core_view_bound(int64_t wrapper, uint64_t bound,
     int64_t payload);
 int32_t seen_executor_core_release_bound(uint64_t *bound, int64_t wrapper,
     int64_t payload);
+/* Internal unsafe constructor: the same closed Join<T> and target<T> must
+ * come from the actual admitted task. Canonical drop must release by actual
+ * wrapper address before its allocation can be reused. No permanent extra
+ * task count is introduced: this is one existing bound Core lease. */
+int32_t seen_executor_join_bind(uint64_t bound, int64_t wrapper,
+    int64_t payload, int64_t join, int64_t slot, int64_t id, int64_t target);
+int32_t seen_executor_join_clone(int64_t join, int64_t new_wrapper,
+    uint64_t *out_bound, int64_t *out_payload, int64_t *out_slot,
+    int64_t *out_id, int64_t *out_target);
+int32_t seen_executor_join_finish(int64_t join, int64_t slot, int64_t id,
+    int64_t target);
+int32_t seen_executor_join_release(int64_t join);
+
 /* Bind the immutable synchronization handle before guarded use. This is an
  * unsafe construction primitive; it must be the actual payload's mutex. */
 int32_t seen_executor_core_set_mutex(uint64_t bound, int64_t wrapper,

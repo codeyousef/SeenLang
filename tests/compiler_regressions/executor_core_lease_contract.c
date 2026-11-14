@@ -148,6 +148,67 @@ static uint64_t register_core(CoreProbe *probe) {
     assert(lease);
     return lease;
 }
+static void join_identity_protocol(void) {
+    uint64_t root = 0, bound = 0, temporary = 0;
+    int root_wrapper = 0, temporary_wrapper = 0, job = 0, other_job = 0;
+    CoreProbe *core = new_core();
+    int64_t payload = (int64_t)(uintptr_t)core;
+    assert(seen_executor_core_register(payload,
+        (int64_t)(uintptr_t)finished_cleanup, &root) == SEEN_SYNC_OK);
+    assert(seen_executor_core_bind(&root, (int64_t)(uintptr_t)&root_wrapper,
+        payload, &bound) == SEEN_SYNC_OK);
+    CoreProbe *join = new_core();
+    int64_t address = (int64_t)(uintptr_t)join;
+    int64_t target = (int64_t)(uintptr_t)&job;
+    assert(seen_executor_join_bind(bound, (int64_t)(uintptr_t)&root_wrapper,
+        payload, address, 3, 41, target) == SEEN_SYNC_OK);
+    assert(seen_executor_join_bind(bound, (int64_t)(uintptr_t)&root_wrapper,
+        payload, address, 3, 41, target) == SEEN_SYNC_INVALID);
+    assert(seen_executor_live_core_leases() == 2);
+    int64_t selected_payload = 0, slot = 0, id = 0, selected_target = 0;
+    assert(seen_executor_join_clone(address + 1,
+        (int64_t)(uintptr_t)&temporary_wrapper, &temporary, &selected_payload,
+        &slot, &id, &selected_target) == SEEN_SYNC_INVALID);
+    assert(!temporary && !selected_payload && !slot && !id && !selected_target);
+    assert(seen_executor_join_clone(address,
+        (int64_t)(uintptr_t)&temporary_wrapper, &temporary, &selected_payload,
+        &slot, &id, &selected_target) == SEEN_SYNC_OK);
+    assert(selected_payload == payload && slot == 3 && id == 41 &&
+        selected_target == target);
+    assert(seen_executor_join_finish(address, 3, 42, target) == SEEN_SYNC_INVALID);
+    assert(seen_executor_join_finish(address, 3, 41,
+        (int64_t)(uintptr_t)&other_job) == SEEN_SYNC_INVALID);
+    assert(seen_executor_join_finish(address, 3, 41, target) == SEEN_SYNC_OK);
+    assert(seen_executor_join_finish(address, 3, 41, target) == SEEN_SYNC_INVALID);
+    assert(seen_executor_core_release_bound(&bound,
+        (int64_t)(uintptr_t)&root_wrapper, payload) == SEEN_SYNC_OK);
+    /* Moving a separately acquired Core lease out of the original scope
+       cannot keep a freed Join's transfer authority alive. Canonical drop
+       releases by actual allocation identity, without trusting source fields. */
+    assert(seen_executor_join_release(address) == SEEN_SYNC_OK);
+    seen_pool_free(join, sizeof(*join));
+    CoreProbe *wrong_type_join = new_core();
+    assert((int64_t)(uintptr_t)wrong_type_join == address);
+    uint64_t wrong = 0;
+    selected_payload = slot = id = selected_target = 0;
+    assert(seen_executor_join_clone(address,
+        (int64_t)(uintptr_t)&root_wrapper, &wrong, &selected_payload,
+        &slot, &id, &selected_target) == SEEN_SYNC_INVALID);
+    assert(!wrong && !selected_payload && !slot && !id && !selected_target);
+    assert(seen_executor_join_release(address) == SEEN_SYNC_INVALID);
+    /* A genuine new factory may bind that same reused allocation afresh. */
+    assert(seen_executor_join_bind(temporary,
+        (int64_t)(uintptr_t)&temporary_wrapper, payload, address, 2, 42,
+        (int64_t)(uintptr_t)&other_job) == SEEN_SYNC_OK);
+    assert(seen_executor_join_finish(address, 3, 41, target) == SEEN_SYNC_INVALID);
+    assert(seen_executor_join_release(address) == SEEN_SYNC_OK);
+    seen_pool_free(wrong_type_join, sizeof(*wrong_type_join));
+    assert(seen_executor_live_cores() == 1);
+    assert(seen_executor_core_release_bound(&temporary,
+        (int64_t)(uintptr_t)&temporary_wrapper, payload) == SEEN_SYNC_OK);
+    assert(seen_executor_live_core_leases() == 0);
+    assert(seen_executor_live_cores() == 0);
+}
 static void *race_retain(void *raw) {
     uint64_t root = *(uint64_t *)raw;
     for (int i = 0; i < 1000; ++i) {
@@ -533,6 +594,7 @@ int main(int argc, char **argv) {
     assert(seen_executor_live_core_leases() == 0);
     assert(atomic_load(&cleanups) == 9);
     finalizer_publication_protocol();
+    join_identity_protocol();
     assert(seen_executor_live_cores() == 0);
     assert(seen_memory_used_bytes() == baseline);
     puts("PASS: bounded core ownership, concurrency, rollback, join ordering, region rejection");
