@@ -84,9 +84,13 @@ receipts do not authorize issue closures or release certification.
   Canonical cleanup preserves active Join abandonment and recursive pool shutdown.
   Independently counted Barrier, WaitGroup, reduction and shared atomic state is
   integrated in source with exact native wrapper/generation/kind authority and
-  matching mutex-held views. Native sanitizer and Source execution remain pending.
-  Generic Queue cleanup authority is still being implemented. These changes have
-  static checks only; executable verification is pending.
+  matching mutex-held views. Native55 at `b1bfa49f` passed the full native
+  executor suite in plain, UBSan and ASan configurations, including counted
+  Sync state and cross-thread retirement, under an actual 8 GiB cap, zero swap,
+  24 tasks. Native54 first exposed an oracle initialized at 1 while expecting
+  600 increments; only that new counter's initial value changed to 0, preserving
+  exact 600 and the original Core controls. Generic Queue cleanup authority is
+  still being implemented. Source execution remains pending.
 - Verify39 (`78173d5a`) compiled and linked all 528 modules in 1193 seconds
   and passed hello. Its diagnostic compiler SHA256 is
   `ed43369f9b9dfd48ddfbdfea5f15b5d28e62421b9d06c82ca781523655428132`.
