@@ -180,17 +180,68 @@ fun bindGenericCallTypeImpl(borrow pattern: TypeRef, borrow actual: TypeRef,
     }
     return true
 }
+// Collect bounds before choosing nullability. A nullable pattern T? does
+// not decide whether T itself is nullable; a later plain T occurrence can.
+// Nested containers are invariant, so nonnullable nested T is a hard bound.
+fun collectGenericCallConstraintsImpl(pattern: TypeRef, actual: TypeRef,
+    names: Array<String>, values: Array<TypeRef>, requireNullable: Array<Int>,
+    forbidNullable: Array<Int>, depth: Int, visited: Array<Int>) r: Bool {
+    visited[0] = visited[0] + 1
+    if depth > 32 or visited[0] > 1024 or not pattern.valid or not actual.valid { return false }
+    let generic = genericCallParameterIndexImpl(pattern.base, names)
+    if generic >= 0 and pattern.arguments.length() == 0 {
+        if depth > 0 and pattern.nullable and not actual.nullable { return false }
+        let core = parseGenericCallTypeImpl(actual.canonical())
+        core.nullable = false
+        if values[generic].base == "Unknown" {
+            let previous = values.remove(generic)
+            values.insert(generic, core)
+            previous.free()
+        } else {
+            let equal = values[generic].canonical() == core.canonical()
+            core.free()
+            if not equal { return false }
+        }
+        if not pattern.nullable {
+            if actual.nullable { requireNullable[generic] = 1 }
+            else if depth > 0 { forbidNullable[generic] = 1 }
+        }
+        return requireNullable[generic] == 0 or forbidNullable[generic] == 0
+    }
+    if actual.nullable and not pattern.nullable { return false }
+    if depth > 0 and pattern.nullable and not actual.nullable { return false }
+    if pattern.kind != actual.kind or pattern.base != actual.base or
+        pattern.arguments.length() != actual.arguments.length() { return false }
+    var i = 0
+    while i < pattern.arguments.length() {
+        if not collectGenericCallConstraintsImpl(pattern.arguments[i], actual.arguments[i],
+            names, values, requireNullable, forbidNullable, depth + 1, visited) { return false }
+        i = i + 1
+    }
+    return true
+}
+
 fun specializeGenericCallReturnImpl(borrow signature: GenericCallSignature,
     arguments: Array<String>, explicitArguments: Array<String>, declared: String) r: String {
     let count = signature.genericNames.length()
     if count <= 0 or count > 64 or arguments.length() != signature.parameters.length() { return declared }
     if explicitArguments.length() != 0 and explicitArguments.length() != count { return declared }
-    let names = Array<String>(); let values = Array<TypeRef>(); var i = 0
+    let names = Array<String>(); let values = Array<TypeRef>()
+    let requireNullable = Array<Int>(); let forbidNullable = Array<Int>(); var i = 0
     while i < count {
         names.push(signature.genericNames[i])
+        requireNullable.push(0); forbidNullable.push(0)
         if explicitArguments.length() != 0 {
-            if not genericCallTypeWithinLimitImpl(explicitArguments[i]) { names.free(); values.free(); return declared }
-            values.push(parseGenericCallTypeImpl(explicitArguments[i]))
+            if not genericCallTypeWithinLimitImpl(explicitArguments[i]) {
+                names.free(); values.free(); requireNullable.free(); forbidNullable.free(); return declared
+            }
+            let explicit = parseGenericCallTypeImpl(explicitArguments[i])
+            if not explicit.valid {
+                explicit.free(); names.free(); values.free(); requireNullable.free(); forbidNullable.free(); return declared
+            }
+            if explicit.nullable { requireNullable[i] = 1 } else { forbidNullable[i] = 1 }
+            explicit.nullable = false
+            values.push(explicit)
         }
         else { values.push(TypeRef.new()) }
         i = i + 1
@@ -201,8 +252,15 @@ fun specializeGenericCallReturnImpl(borrow signature: GenericCallSignature,
         else {
             let pattern = parseGenericCallTypeImpl(signature.parameters[i])
             let actual = parseGenericCallTypeImpl(arguments[i])
-            matched = bindGenericCallTypeImpl(pattern, actual, names, values, 0, visited)
+            matched = collectGenericCallConstraintsImpl(pattern, actual, names, values,
+                requireNullable, forbidNullable, 0, visited)
         }
+        i = i + 1
+    }
+    i = 0
+    while i < values.length() and matched {
+        if requireNullable[i] != 0 and forbidNullable[i] != 0 { matched = false }
+        else { values[i].nullable = requireNullable[i] != 0 }
         i = i + 1
     }
     var result = declared
@@ -213,7 +271,9 @@ fun specializeGenericCallReturnImpl(borrow signature: GenericCallSignature,
             if specialized.base != "Unknown" and not specialized.isOpen(names) { result = specialized.canonical() }
         }
     }
-    // Parsed TypeRefs share argument subtrees during substitution and retain
-    // the existing compiler parsed-type lifetime, independently of this index.
-    names.free(); values.free(); visited.free(); return result
+    // Parsed scratch retains the compiler's existing parsed-type lifetime.
+    // Binding cores and substitution results are independent owned descriptors,
+    // never aliases into a declaration AST or borrowed actual type.
+    names.free(); values.free(); visited.free()
+    requireNullable.free(); forbidNullable.free(); return result
 }

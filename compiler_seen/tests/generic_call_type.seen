@@ -4,17 +4,65 @@ import codegen.ir_generic_call_type.{registerGenericCallTypeImpl, resetGenericCa
     findGenericCallTypeImpl, genericCallDeclarationImpl, genericCallWordTypeNameImpl, specializeGenericCallReturnImpl, bindGenericCallTypeImpl}
 import typechecker.type_ref.{TypeRef, parseTypeRef}
 fun requireGenericCall(value: Bool) r: Void { if not value { abort("generic call type binding failed") } }
+fun nullableConstraintPermutations() r: Void {
+    let empty = Array<String>()
+    let explicitInt = ["Int"]
+    let explicitNullable = ["Int?"]
+    let optionalFirst = genericCallDeclarationImpl(findGenericCallTypeImpl("optionalFirst"))
+    let plainFirst = genericCallDeclarationImpl(findGenericCallTypeImpl("plainFirst"))
+    requireGenericCall(specializeGenericCallReturnImpl(optionalFirst, ["Int?", "Int?"], empty, "T") == "Int?")
+    requireGenericCall(specializeGenericCallReturnImpl(plainFirst, ["Int?", "Int?"], empty, "T") == "Int?")
+    requireGenericCall(specializeGenericCallReturnImpl(optionalFirst, ["Int?", "Int"], empty, "T") == "Int")
+    requireGenericCall(specializeGenericCallReturnImpl(plainFirst, ["Int", "Int?"], empty, "T") == "Int")
+    requireGenericCall(specializeGenericCallReturnImpl(optionalFirst, ["Int", "Int?"], empty, "T") == "Int?")
+    requireGenericCall(specializeGenericCallReturnImpl(plainFirst, ["Int?", "Int"], empty, "T") == "Int?")
+    requireGenericCall(specializeGenericCallReturnImpl(optionalFirst, ["Int?", "Int?"], explicitInt, "T") == "T")
+    requireGenericCall(specializeGenericCallReturnImpl(plainFirst, ["Int?", "Int?"], explicitInt, "T") == "T")
+    requireGenericCall(specializeGenericCallReturnImpl(optionalFirst, ["Int?", "Int?"], explicitNullable, "T") == "Int?")
+    requireGenericCall(specializeGenericCallReturnImpl(optionalFirst, ["Int?", "Float?"], empty, "T") == "T")
+    let nestedFirst = genericCallDeclarationImpl(findGenericCallTypeImpl("nestedFirst"))
+    let nestedLast = genericCallDeclarationImpl(findGenericCallTypeImpl("nestedLast"))
+    requireGenericCall(specializeGenericCallReturnImpl(nestedFirst, ["Array<Int>", "Int?"], empty, "T") == "Int")
+    requireGenericCall(specializeGenericCallReturnImpl(nestedLast, ["Int?", "Array<Int>"], empty, "T") == "Int")
+    requireGenericCall(specializeGenericCallReturnImpl(nestedFirst, ["Array<Int?>", "Int?"], empty, "T") == "Int?")
+    requireGenericCall(specializeGenericCallReturnImpl(nestedLast, ["Int?", "Array<Int?>"], empty, "T") == "Int?")
+    requireGenericCall(specializeGenericCallReturnImpl(nestedFirst, ["Array<Int>", "Int?"], explicitNullable, "T") == "T")
+    let nestedOptional = genericCallDeclarationImpl(findGenericCallTypeImpl("nestedOptional"))
+    requireGenericCall(specializeGenericCallReturnImpl(nestedOptional, ["Array<Int?>", "Int?"], empty, "T") == "Int?")
+    requireGenericCall(specializeGenericCallReturnImpl(nestedOptional, ["Array<Int?>", "Int"], empty, "T") == "Int")
+    requireGenericCall(specializeGenericCallReturnImpl(nestedOptional, ["Array<Int>", "Int"], empty, "T") == "T")
+    requireGenericCall(specializeGenericCallReturnImpl(nestedOptional, ["Array<Int?>", "Int"], explicitNullable, "T") == "Int?")
+    requireGenericCall(specializeGenericCallReturnImpl(nestedOptional, ["Array<Int?>", "Int?"], explicitInt, "T") == "T")
+    requireGenericCall(specializeGenericCallReturnImpl(optionalFirst,
+        ["one::Option<Int>?", "other::Option<Int>?"], empty, "T") == "T")
+    let hardFirst = genericCallDeclarationImpl(findGenericCallTypeImpl("hardFirst"))
+    let hardLast = genericCallDeclarationImpl(findGenericCallTypeImpl("hardLast"))
+    requireGenericCall(specializeGenericCallReturnImpl(hardFirst, ["Array<Int>", "Int?"], empty, "T") == "T")
+    requireGenericCall(specializeGenericCallReturnImpl(hardLast, ["Int?", "Array<Int>"], empty, "T") == "T")
+    requireGenericCall(specializeGenericCallReturnImpl(optionalFirst,
+        ["((Int) -> Int)?", "((Int) -> Int)?"], empty, "T") == "((Int) -> Int)?")
+    empty.free(); explicitInt.free(); explicitNullable.free()
+}
+
 fun main() r: Int {
     let source = "fun extract<T,E>(value: Result<T,E>) r: T { return value.unwrap() } " +
         "fun pair<T>(left: T, right: T) r: T { return left } " +
         "fun wrap<Payload>(value: Array<Payload>) r: Result<Payload, Error> { abort(\"unused\") } " +
-        "fun nullable<Payload>(value: Payload?) r: Payload? { return value }"
+        "fun nullable<Payload>(value: Payload?) r: Payload? { return value } " +
+        "fun optionalFirst<T>(left: T?, right: T) r: T { return right } " +
+        "fun plainFirst<T>(left: T, right: T?) r: T { return left } " +
+        "fun nestedFirst<T>(items: Array<T>, value: T?) r: T { abort(\"unused\") } " +
+        "fun nestedLast<T>(value: T?, items: Array<T>) r: T { abort(\"unused\") } " +
+        "fun nestedOptional<T>(items: Array<T?>, value: T) r: T { return value } " +
+        "fun hardFirst<T>(items: Array<T>, value: T) r: T { return value } " +
+        "fun hardLast<T>(value: T, items: Array<T>) r: T { return value }"
     let lexer = newSeenLexerCompat(source, 1, "en")
     let parser = newRealParserCompat(lexer.tokenize()); let program = parser.parse()
-    requireGenericCall(program.items.length() == 4)
+    requireGenericCall(program.items.length() == 11)
     resetGenericCallTypesImpl(); var i = 0
     while i < program.items.length() { registerGenericCallTypeImpl(program.items[i].function, program.items[i].function.name); i = i + 1 }
     requireGenericCall(findGenericCallTypeImpl("extract") == 0)
+    nullableConstraintPermutations()
     let nullableSignature = genericCallDeclarationImpl(findGenericCallTypeImpl("nullable"))
     requireGenericCall(nullableSignature.parameters[0] == "Payload?" and nullableSignature.returned == "Payload?")
     let nullableActual = ["UInt8?"]; let noNullableExplicit = Array<String>()
