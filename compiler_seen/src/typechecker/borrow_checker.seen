@@ -1,5 +1,10 @@
 import str.string.{StringBuilder}
 extern "C" fun seen_sb_free_owned(own builder: StringBuilder) r: Void
+// The compiler graph excludes source StringBuilder methods. Use the same
+// checked runtime slice bridge as the JSON parser without making substrings.
+@safe
+extern "C" fun seen_sb_append_slice(bytes: Array<UInt8>, text: String,
+    start: Int, end: Int) r: Int
 import typechecker.ownership_rules.{ownershipCastProducesRawAddress}
 import typechecker.ownership_rules.{conventionResultOnlyReceiver}
 import typechecker.semantic_registry.{semanticBoundMethodIndex}
@@ -5236,7 +5241,7 @@ fun bcListUnion(left: String, right: String) r: String {
                     return "*"
                 }
                 if hasOutput { builder.append(",") }
-                builder.appendSlice(right, start, i)
+                builder.totalLength = seen_sb_append_slice(builder.parts, right, start, i)
                 hasOutput = true
             }
             start = i + 1
