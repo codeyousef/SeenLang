@@ -1,4 +1,5 @@
 import core.result.{Result}
+import stress_fixture_support.{rejectedSpawn}
 import core.error.{AsciiString}
 import core.operation_context.{OperationContext, OperationLimits}
 import async.structured.{AsyncError, AsyncLimits, AsyncOperationContext,
@@ -19,11 +20,9 @@ extern "C" fun seen_sync_atomic_fetch_add(handle: UInt64, amount: Int64,
 extern "C" fun seen_sync_atomic_destroy(handle: *UInt64) r: Int32
 extern "C" fun __ThreadYield() r: Void
 
-fun must<T>(result: Result<T, AsyncError>) r: T {
-    if result.isErr() { abort(result.unwrapErr().code) }
-    let value = result.unwrap()
-    result.releaseContainer()
-    return value
+fun must<T, E>(result: Result<T, E>) r: T {
+    if result.isErr() { abort("unexpected executor fixture failure") }
+    return result.intoOk()
 }
 
 fun hasError<T>(result: Result<T, AsyncError>, expected: String) r: Bool {
@@ -101,8 +100,9 @@ fun ownerBinding() r: Bool { unsafe {
     while i < 100 {
         let first = ExecutorProbe{mode: 0, number: 1, result: 0, releases: 0 as UInt64}
         let second = ExecutorProbe{mode: 0, number: 2, result: 0, releases: 0 as UInt64}
-        if not hasError(ExecutorOwnedJob<ExecutorProbe>.bind(first, second), "async.invalid") { return false }
-        first.release(); second.release()
+        let recovered = rejectedSpawn(ExecutorOwnedJob<ExecutorProbe>.bind(first, second), "async.invalid", 0 as UInt64)
+        if recovered.number != 1 { return false }
+        recovered.release(); second.release()
         let owner = ownProbe(ExecutorProbe{mode: 0, number: 3, result: 0, releases: 0 as UInt64})
         let value = owner.take(); if value.number != 3 { return false }; value.release()
         let destroyed = ownProbe(ExecutorProbe{mode: 0, number: 4, result: 0, releases: 0 as UInt64})
@@ -161,15 +161,15 @@ fun limitsAndInvalid(context: AsyncOperationContext) r: Bool {
         result: 0, releases: 0 as UInt64}), context))
     let rejected = ownProbe(ExecutorProbe{mode: 0, number: 2, result: 0,
         releases: 0 as UInt64})
-    if not hasError(pool.spawnOwned(rejected, context), "async.limit") { return false }
-    rejected.release()
+    let recovered = rejectedSpawn(pool.spawnOwned(rejected, context), "async.limit", 0 as UInt64)
+    recovered.release()
     let value = must(first.join(context))
     value.release(); first.free()
     must(pool.shutdown(false))
     let late = ownProbe(ExecutorProbe{mode: 0, number: 3, result: 0,
         releases: 0 as UInt64})
-    if not hasError(pool.spawnOwned(late, context), "async.invalid") { return false }
-    late.release()
+    let recoveredLate = rejectedSpawn(pool.spawnOwned(late, context), "async.invalid", 0 as UInt64)
+    recoveredLate.release()
     must(pool.release())
     return true
 }

@@ -1,5 +1,5 @@
 import cpu_stress_fixture_support.{StressTask, stressTask, runBatch, spawnStressTask}
-import stress_fixture_support.{must, errorIs, atomicValue, context, counter, closeCounter, addOne}
+import stress_fixture_support.{rejectedSpawn, must, errorIs, atomicValue, context, counter, closeCounter, addOne}
 import async.executor_native.{seen_string_release_owned}
 import async.structured.{AsyncOperationContext}
 import async.executor_core.{ExecutorLimits, ExecutorTaskContext, executorReleaseContext}
@@ -112,8 +112,8 @@ fun main() r: Int { unsafe {
     let occupied = must(spawnStressTask(tiny,stressTask(0, 0, 1, occupiedUnique, executions, releases, started), ctx))
     let rejectedUnique = counter()
     let rejected = stressTask(0, 0, 0, rejectedUnique, executions, releases, started)
-    if not errorIs(spawnStressTask(tiny,rejected, ctx), "async.limit") { return 10 }
-    rejected.release(); closeCounter(rejectedUnique)
+    let recovered = rejectedSpawn(spawnStressTask(tiny,rejected, ctx), "async.limit", 0 as UInt64)
+    recovered.release(); closeCounter(rejectedUnique)
     must(occupied.cancel())
     if not errorIs(occupied.join(ctx), "async.cancelled") { return 11 }
     occupied.free(); closeCounter(occupiedUnique); must(tiny.release())

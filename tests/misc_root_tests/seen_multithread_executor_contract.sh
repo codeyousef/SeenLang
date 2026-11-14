@@ -93,7 +93,7 @@ seen_verify_source_coverage "$TMP_DIR/executor" "${coverage_arguments[@]}" \
 check_rejection() {
     local name=$1 source=$2 expected=$3
     local log="$TMP_DIR/$name.log"
-    if bash "$ATTESTED_SEEN" "$COMPILER" check "$source" >"$log" 2>&1; then
+    if env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$COMPILER" check "$source" >"$log" 2>&1; then
         echo "FAIL: executor accepted negative fixture $name" >&2
         exit 1
     fi
@@ -108,6 +108,7 @@ check_rejection unsafe "$ROOT_DIR/tests/fixtures/async/unsafe_job.seen" E_TYPE_B
 check_rejection generic-move "$ROOT_DIR/tests/fixtures/async/generic_move_rejected.seen" E_OWNERSHIP_USE_AFTER_MOVE
 check_rejection move-witness "$ROOT_DIR/tests/fixtures/async/move_job_after_move.seen" E_OWNERSHIP_USE_AFTER_MOVE
 check_rejection unsafe-owned "$ROOT_DIR/tests/fixtures/async/unsafe_owned_job.seen" E_TYPE_BOUND
+check_rejection unsafe-execution "$ROOT_DIR/tests/fixtures/async/unsafe_executor_execution.seen" E_UNSAFE_REQUIRED
 
 # A condition wait releases the mutex. Both shared and exclusive views must
 # end before that call; the foreign wait contract grants exclusive guard use.

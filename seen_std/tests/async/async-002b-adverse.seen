@@ -1,4 +1,5 @@
-import stress_fixture_support.{must, context, errorHasProgress}
+import async.executor_core.{SpawnFailure}
+import stress_fixture_support.{rejectedSpawn, must, context, errorHasProgress}
 import core.result.{Result}
 import async.structured.{AsyncError, AsyncOperationContext}
 import async.executor_core.{ExecutorCoreLease, ExecutorLimits, ExecutorJob, ExecutorTaskContext, executorReleaseContext}
@@ -40,7 +41,7 @@ fun mustJobs(result: Result<Array<AdverseSyncJob>, AsyncError>) r: Array<Adverse
     return values
 }
 fun submit(group: TaskGroup<AdverseSyncJob>, job: AdverseSyncJob,
-    ctx: AsyncOperationContext) r: Result<Bool, AsyncError> {
+    ctx: AsyncOperationContext) r: Result<Bool, SpawnFailure<AdverseSyncJob>> {
     return group.spawn(job, job, ctx)
 }
 fun admissionLimits(core: ExecutorCoreLease, ctx: AsyncOperationContext) r: Void {
@@ -128,18 +129,18 @@ fun taskGroupFailures(core: ExecutorCoreLease, ctx: AsyncOperationContext,
     expectError(TaskGroup<AdverseSyncJob>.create(core, 1, cancelled), "async.cancelled", 0 as UInt64)
     let failed = must(TaskGroup<AdverseSyncJob>.create(core, 1, ctx))
     let retained = AdverseSyncJob{number: 1}
-    expectError(submit(failed, retained, cancelled), "async.cancelled", 0 as UInt64)
-    retained.release()
+    let recoveredretained = rejectedSpawn(submit(failed, retained, cancelled), "async.cancelled", 0 as UInt64)
+    recoveredretained.release()
     expectError(failed.barrier(cancelled), "async.cancelled", 0 as UInt64)
     expectError(failed.barrier(ctx), "async.invalid", 0 as UInt64)
     let closed = AdverseSyncJob{number: 2}
-    expectError(submit(failed, closed, ctx), "async.invalid", 0 as UInt64)
-    closed.release(); must(failed.close()); must(failed.release())
+    let recoveredclosed = rejectedSpawn(submit(failed, closed, ctx), "async.invalid", 0 as UInt64)
+    recoveredclosed.release(); must(failed.close()); must(failed.release())
     let full = must(TaskGroup<AdverseSyncJob>.create(core, 1, ctx))
     must(submit(full, AdverseSyncJob{number: 3}, ctx))
     let excess = AdverseSyncJob{number: 4}
-    expectError(submit(full, excess, ctx), "async.limit", 1 as UInt64)
-    excess.release()
+    let recoveredexcess = rejectedSpawn(submit(full, excess, ctx), "async.limit", 1 as UInt64)
+    recoveredexcess.release()
     let values = mustJobs(full.barrier(ctx))
     if values.length() != 1 or values[0].number != 3 { abort("task group ownership changed") }
     values[0].release(); values.free()

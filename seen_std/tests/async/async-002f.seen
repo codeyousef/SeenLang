@@ -1,3 +1,4 @@
+import async.executor_core.{SpawnFailure}
 import async.executor_native.{seen_string_release_owned}
 import core.result.{Result}
 import core.option.{Option, Some, None}
@@ -21,7 +22,7 @@ extern "C" fun seen_time_sleep_nanos(nanoseconds: Int64) r: Int32
 extern "C" fun __ThreadYield() r: Void
 fun must<T, E>(result: Result<T, E>) r: T {
     if result.isErr() { abort("task policy fixture failed") }
-    let value = result.unwrap(); result.releaseContainer(); return value
+    return result.intoOk()
 }
 fun errorIs<T>(result: Result<T, AsyncError>, code: String) r: Bool {
     if result.isOkay() { result.releaseContainer(); return false }
@@ -193,6 +194,6 @@ fun main() r: Int { unsafe {
 
 
 import async.multithread.{ExecutorJoinHandle}
-fun spawnPolicyProbe(pool: MultithreadExecutor<PolicyProbe>, task: PolicyProbe, context: AsyncOperationContext) r: Result<ExecutorJoinHandle<PolicyProbe>, AsyncError> {
+fun spawnPolicyProbe(pool: MultithreadExecutor<PolicyProbe>, task: PolicyProbe, context: AsyncOperationContext) r: Result<ExecutorJoinHandle<PolicyProbe>, SpawnFailure<PolicyProbe>> {
     return pool.spawn(task, task, context)
 }

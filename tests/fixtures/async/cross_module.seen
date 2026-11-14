@@ -11,8 +11,7 @@ fun main() r: Int {
     let created = MultithreadExecutor<ImportedExecutorJob>.create(limits)
     limits.free()
     if created.isErr() { return 1 }
-    let pool = created.unwrap()
-    created.releaseContainer()
+    let pool = created.intoOk()
     let context = AsyncOperationContext{operation: OperationContext{
         cancellation: false, monotonicDeadline: 9223372036854775807 as Int64,
         limits: OperationLimits{maxTargets: 8, maxIdentityBytes: 128,
@@ -23,15 +22,13 @@ fun main() r: Int {
     let concrete = ImportedExecutorJob{value: 41, result: 0}
     let bound = ExecutorOwnedJob<ImportedExecutorJob>.bind(concrete, concrete)
     if bound.isErr() { return 6 }
-    let owner = bound.unwrap(); bound.releaseContainer()
+    let owner = bound.intoOk()
     let spawned = pool.spawnOwned(owner, context)
     if spawned.isErr() { return 2 }
-    let handle = spawned.unwrap()
-    spawned.releaseContainer()
+    let handle = spawned.intoOk()
     let joined = handle.join(context)
     if joined.isErr() { return 3 }
-    let job = joined.unwrap()
-    joined.releaseContainer()
+    let job = joined.intoOk()
     if job.result != 42 { return 4 }
     job.release()
     handle.free()

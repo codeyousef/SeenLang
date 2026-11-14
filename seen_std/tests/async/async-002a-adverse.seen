@@ -1,8 +1,8 @@
-import stress_fixture_support.{must, context, errorHasProgress, counter, closeCounter, atomicValue, addOne}
+import stress_fixture_support.{rejectedSpawn, must, context, errorHasProgress, counter, closeCounter, atomicValue, addOne}
 import core.result.{Result}
 import async.structured.{AsyncError, AsyncOperationContext}
 import async.executor_core.{ExecutorCoreLease, ExecutorLimits, ExecutorTaskContext, executorReleaseContext, executorErrorStatus, executorFailure}
-import async.multithread.{MultithreadExecutor, ExecutorJoinHandle, spawnExecutorTaskWitness}
+import async.multithread.{MultithreadExecutor, ExecutorJoinHandle, spawnExecutorTaskWitness, executorSelectJoin}
 import async.task_diagnostics.{TaskBackend, TaskDiagnostic, TaskDiagnosticKind}
 import core.error.{RetryClass, RedactionClass}
 import async.queue.{AsyncQueue}
@@ -157,8 +157,9 @@ fun staleTickets(core: ExecutorCoreLease, ctx: AsyncOperationContext) r: Void {
     expectError(foreign.panic("private"), "async.invalid", 0 as UInt64)
     expectError(foreign.recordFallback(TaskBackend.Scalar, "private"), "async.invalid", 0 as UInt64)
     let retained = AdverseExecutorJob{number: 1}
-    expectError(spawnExecutorTaskWitness<AdverseExecutorJob>(foreign, retained, retained), "async.cancelled", 0 as UInt64)
-    retained.release(); foreign.free()
+    let recovered = rejectedSpawn(spawnExecutorTaskWitness<AdverseExecutorJob>(foreign, retained, retained),
+        "async.cancelled", 0 as UInt64)
+    recovered.release(); foreign.free()
 }
 // Logical close joins workers; a real outstanding lease keeps the physical
 // scheduling state valid until the final owner releases it.
@@ -187,6 +188,137 @@ fun retainedClosedCore() r: Void {
         round = round + 1
     }
 }
+@send
+class JoinDropProbe {
+    var executions: UInt64
+    var releases: UInt64
+    var started: UInt64
+    var gate: UInt64
+    var expected: Int64
+    var blocking: Bool
+    var values: Array<Int>
+    fun run(context: ExecutorTaskContext) r: Bool {
+        let executed = addOne(this.executions)
+        if this.values[0] != 61 { abort("join task lost its resource before execution") }
+        if this.blocking {
+            let ignored = addOne(this.started)
+            while atomicValue(this.gate) < this.expected { unsafe { __ThreadYield() } }
+        }
+        if this.values[0] != 61 { abort("dropped running join destroyed its live task") }
+        return true
+    }
+    fun release() r: Bool {
+        let ignored = addOne(this.releases)
+        this.values.free()
+        this.free()
+        return true
+    }
+}
+@send
+class WrongJoinProbe {
+    var number: Int
+    var values: Array<Int>
+    fun run(context: ExecutorTaskContext) r: Bool { return this.values[0] == this.number }
+    fun release() r: Bool { this.values.free(); this.free(); return true }
+}
+fun waitCounter(handle: UInt64, expected: Int64) r: Void { unsafe {
+    var spins = 0
+    while atomicValue(handle) != expected and spins < 1000000 {
+        __ThreadYield(); spins = spins + 1
+    }
+    if atomicValue(handle) != expected { abort("join lifecycle count did not settle exactly once") }
+} }
+fun joinAllocationAuthority(ctx: AsyncOperationContext) r: Void { unsafe {
+    let before = seen_memory_used_bytes()
+    let executions = counter(); let releases = counter(); let started = counter(); let gate = counter()
+    let cfg = ExecutorLimits{workers: 1, tasks: 1, queued: 1, helpDepth: 1,
+        stackBytes: 1048576 as UInt64}
+    let pool = must(MultithreadExecutor<JoinDropProbe>.create(cfg))
+    var round = 0
+    while round < 25 {
+        let values = Array<Int>(); values.push(61)
+        let terminal = JoinDropProbe{executions: executions, releases: releases, started: started, gate: gate,
+            expected: 0 as Int64, blocking: false, values: values}
+        let finished = must(pool.spawn(terminal, terminal, ctx))
+        must(finished.waitForTerminal(ctx))
+        let address = finished as Int
+        let slot = finished.slot; let id = finished.id
+        let retained = must(pool.core.cloneShared())
+        finished.free()
+        waitCounter(releases, (round * 2 + 1) as Int64)
+        // Both instantiated handles have identical physical header size.
+        // Revocation must precede this real allocation-address reuse even
+        // while an independent Core lease keeps the original control alive.
+        let forged = ExecutorJoinHandle<WrongJoinProbe>{slot: slot, id: id, depth: 0, active: true}
+        if forged as Int != address { abort("join ABA control did not reuse the actual pool slot") }
+        let authority = executorSelectJoin(forged as Int, false)
+        if authority.isOkay() { abort("a reused wrong-T Join inherited old transfer authority") }
+        let invalid = authority.intoErr(); invalid.free()
+        expectError(forged.join(ctx), "async.invalid", 0 as UInt64)
+        forged.free(); retained.free()
+        let liveValues = Array<Int>(); liveValues.push(61)
+        let running = JoinDropProbe{executions: executions, releases: releases, started: started, gate: gate,
+            expected: (round + 1) as Int64, blocking: true, values: liveValues}
+        let active = must(pool.spawn(running, running, ctx))
+        waitCounter(started, (round + 1) as Int64)
+        active.free()
+        if atomicValue(releases) != ((round * 2 + 1) as Int64) {
+            abort("dropping a running Join released its still-running payload")
+        }
+        let ignored = addOne(gate)
+        waitCounter(releases, (round * 2 + 2) as Int64)
+        round = round + 1
+    }
+    must(pool.close()); must(pool.release())
+    // A genuine closed instantiation of the second task type has its own
+    // admitted owner and returns that actual typed resource intact.
+    let otherPool = must(MultithreadExecutor<WrongJoinProbe>.create(cfg))
+    let otherValues = Array<Int>(); otherValues.push(73)
+    let other = WrongJoinProbe{number: 73, values: otherValues}
+    let otherHandle = must(otherPool.spawn(other, other, ctx))
+    let completed = must(otherHandle.join(ctx))
+    if completed.number != 73 or completed.values[0] != 73 {
+        abort("fresh second-type Join returned a different task layout")
+    }
+    completed.release(); otherHandle.free(); must(otherPool.release())
+    if atomicValue(executions) != (50 as Int64) { abort("abandoned joins changed execution count") }
+    cfg.free(); closeCounter(executions); closeCounter(releases); closeCounter(started); closeCounter(gate)
+    if seen_memory_used_bytes() != before { abort("join allocation authority leaked resources") }
+} }
+fun rejectedOwnerRoundTrip(ctx: AsyncOperationContext) r: Void { unsafe {
+    let before = seen_memory_used_bytes()
+    let executions = counter(); let releases = counter(); let started = counter(); let gate = counter()
+    let cfg = ExecutorLimits{workers: 1, tasks: 1, queued: 1, helpDepth: 1,
+        stackBytes: 1048576 as UInt64}
+    let pool = must(MultithreadExecutor<JoinDropProbe>.create(cfg)); cfg.free()
+    let activeValues = Array<Int>(); activeValues.push(61)
+    let active = JoinDropProbe{executions: executions, releases: releases, started: started,
+        gate: gate, expected: 1 as Int64, blocking: true, values: activeValues}
+    let handle = must(pool.spawn(active, active, ctx))
+    waitCounter(started, 1 as Int64)
+    let values = Array<Int>(); values.push(61)
+    let rejected = JoinDropProbe{executions: executions, releases: releases, started: started,
+        gate: gate, expected: 0 as Int64, blocking: false, values: values}
+    let identity = rejected as Int
+    let recovered = rejectedSpawn(pool.spawn(rejected, rejected, ctx), "async.limit", 0 as UInt64)
+    if recovered as Int != identity or recovered.values[0] != 61 or
+        atomicValue(executions) != (1 as Int64) or atomicValue(releases) != (0 as Int64) {
+        abort("rejected spawn did not return the same unexecuted task owner")
+    }
+    let ignored = addOne(gate)
+    let completed = must(handle.join(ctx)); completed.release(); handle.free()
+    let retry = must(pool.spawn(recovered, recovered, ctx))
+    let returned = must(retry.join(ctx))
+    if returned as Int != identity or returned.values[0] != 61 {
+        abort("retry replaced the rejected task owner")
+    }
+    returned.release(); retry.free(); must(pool.release())
+    if atomicValue(executions) != (2 as Int64) or atomicValue(releases) != (2 as Int64) {
+        abort("rejected task retry changed exact execution/destructor counts")
+    }
+    closeCounter(executions); closeCounter(releases); closeCounter(started); closeCounter(gate)
+    if seen_memory_used_bytes() != before { abort("rejected owner round trip leaked resources") }
+} }
 fun main() r: Int { unsafe {
     let memory = seen_memory_used_bytes(); let threads = seen_executor_live_threads()
     let mutexes = seen_sync_live_mutexes(); let conditions = seen_sync_live_conditions()
@@ -194,12 +326,16 @@ fun main() r: Int { unsafe {
     let ctx = context(); let cancelled = context(); let expired = context()
     cancelled.operation.cancellation = true; expired.operation.monotonicDeadline = 1 as Int64
     waitingErrors(ctx, cancelled, expired)
+    joinAllocationAuthority(ctx)
+    rejectedOwnerRoundTrip(ctx)
     let cfg = limits(); let pool = must(MultithreadExecutor<AdverseExecutorJob>.create(cfg)); cfg.free()
     if pool.core.progress() != (0 as UInt64) { abort("new executor had progress") }
     let first = AdverseExecutorJob{number: 1}
-    expectError(pool.spawn(first, first, cancelled), "async.cancelled", 0 as UInt64); first.release()
+    let recoveredfirst = rejectedSpawn(pool.spawn(first, first, cancelled), "async.cancelled", 0 as UInt64)
+    recoveredfirst.release()
     let second = AdverseExecutorJob{number: 2}
-    expectError(pool.spawn(second, second, expired), "async.timeout", 0 as UInt64); second.release()
+    let recoveredsecond = rejectedSpawn(pool.spawn(second, second, expired), "async.timeout", 0 as UInt64)
+    recoveredsecond.release()
     staleTickets(pool.core, ctx)
     let task = AdverseExecutorJob{number: 7}
     let handle = must(pool.spawn(task, task, ctx))
@@ -225,7 +361,8 @@ fun main() r: Int { unsafe {
         abort("shutdown after close changed the completed executor state")
     }
     let retained = AdverseExecutorJob{number: 10}
-    expectError(pool.spawn(retained, retained, ctx), "async.invalid", 0 as UInt64); retained.release()
+    let recoveredretained = rejectedSpawn(pool.spawn(retained, retained, ctx), "async.invalid", 0 as UInt64)
+    recoveredretained.release()
     expectError(pool.core.observe(0, 0, true), "async.invalid", 0 as UInt64)
     must(pool.release())
     executorReleaseContext(ctx); executorReleaseContext(cancelled); executorReleaseContext(expired)

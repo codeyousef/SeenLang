@@ -3,7 +3,7 @@ import core.option.{Option, Some, None}
 import async.join_report.{ExecutorJoinReport}
 import sync.contracts.{Send}
 import async.structured.{AsyncError, AsyncOperationContext}
-import async.executor_core.{ExecutorLimits, ExecutorJob, ExecutorOwnedJob, ExecutorTaskContext,
+import async.executor_core.{ExecutorLimits, ExecutorJob, ExecutorOwnedJob, ExecutorTaskContext, SpawnFailure,
     executorFailure}
 import async.multithread.{MultithreadExecutor, ExecutorJoinHandle}
 import async.executor_native.{seen_executor_apply_placement}
@@ -25,7 +25,8 @@ class PlacedJob<T: Send + ExecutorJob> {
         return this.task.run(context)
     }
     fun release() r: Bool {
-        let released = this.task.release()
+        let task = take(this.task)
+        let released = task.release()
         this.free()
         return released
     }
@@ -45,7 +46,8 @@ class PoolJoinHandle<T: Send + ExecutorJob> {
             return Err<T, AsyncError>(error)
         }
         let wrapped = joined.intoOk()
-        let task = wrapped.task.take()
+        let owner = take(wrapped.task)
+        let task = owner.take()
         wrapped.free()
         return Ok<T, AsyncError>(task)
     }
@@ -59,20 +61,27 @@ class PoolJoinHandle<T: Send + ExecutorJob> {
         let wrapped = joined.intoOk()
         var task = None<ExecutorOwnedJob<T>>()
         if wrapped.task.isSome() {
-            let placed = wrapped.task.unwrap().take()
-            task.free(); task = Some<ExecutorOwnedJob<T>>(placed.task); placed.free()
+            let pending = replace(wrapped.task, None<ExecutorOwnedJob<PlacedJob<T>>>())
+            let placedOwner = pending.intoSome()
+            let placed = placedOwner.take()
+            let empty = replace(task, Some<ExecutorOwnedJob<T>>(take(placed.task)))
+            empty.free(); placed.free()
         }
         wrapped.task.free()
-        let report = ExecutorJoinReport<T>{task: task, error: wrapped.error, diagnostic: wrapped.diagnostic,
-            fallback: wrapped.fallback, progress: wrapped.progress}
+        let report = ExecutorJoinReport<T>{task: task, error: take(wrapped.error), diagnostic: take(wrapped.diagnostic),
+            fallback: take(wrapped.fallback), progress: wrapped.progress}
         wrapped.free()
         return Ok<ExecutorJoinReport<T>, AsyncError>(report)
     }
 
     fun release() r: Result<Bool, AsyncError> {
-        if this.inner.active and not this.inner.core.isClosed() {
-            return Err<Bool, AsyncError>(executorFailure(1 as Int32,
-                "pool.join.release", 0 as UInt64))
+        if this.inner.isActive() {
+            let closed = this.inner.isClosed()
+            if closed.isErr() { return Err<Bool, AsyncError>(closed.intoErr()) }
+            if not closed.intoOk() {
+                return Err<Bool, AsyncError>(executorFailure(1 as Int32,
+                    "pool.join.release", 0 as UInt64))
+            }
         }
         this.inner.free(); this.free()
         return Ok<Bool, AsyncError>(true)
@@ -119,33 +128,42 @@ class TypedWorkerPool<T: Send + ExecutorJob> {
     }
 
     fun submit(task: T, witness: dyn ExecutorJob, context: AsyncOperationContext)
-        r: Result<PoolJoinHandle<T>, AsyncError> {
+        r: Result<PoolJoinHandle<T>, SpawnFailure<T>> {
         let bound = ExecutorOwnedJob<T>.bind(task, witness)
-        if bound.isErr() { let error = bound.intoErr(); return Err<PoolJoinHandle<T>, AsyncError>(error) }
-        let owner = bound.intoOk()
-        let submitted = this.submitOwned(owner, context)
-        if submitted.isErr() { owner.take() }; return submitted
+        if bound.isErr() { return Err<PoolJoinHandle<T>, SpawnFailure<T>>(bound.intoErr()) }
+        let submitted = this.submitOwned(bound.intoOk(), context)
+        if submitted.isErr() {
+            let failure = submitted.intoErr()
+            let original = take(failure.task)
+            let error = take(failure.error)
+            failure.free()
+            return Err<PoolJoinHandle<T>, SpawnFailure<T>>(SpawnFailure<T>{
+                error: error, task: original.take()})
+        }
+        return Ok<PoolJoinHandle<T>, SpawnFailure<T>>(submitted.intoOk())
     }
 
     fun submitOwned(task: ExecutorOwnedJob<T>, context: AsyncOperationContext)
-        r: Result<PoolJoinHandle<T>, AsyncError> {
+        r: Result<PoolJoinHandle<T>, SpawnFailure<ExecutorOwnedJob<T>>> {
         var cpu = -1
         if this.placement.cpus.length() > 0 { cpu = this.placement.cpus[this.nextPlacement] }
         let wrapped = PlacedJob<T>{task: task, cpu: cpu,
             numaNode: this.placement.numaNode}
         let admitted = this.executor.spawn(wrapped, wrapped, context)
         if admitted.isErr() {
-            // Failed admission retains the caller's task owner. Only the
-            // newly allocated wrapper is consumed here.
-            let error = admitted.intoErr()
-            wrapped.free()
-            return Err<PoolJoinHandle<T>, AsyncError>(error)
+            let failure = admitted.intoErr()
+            let original = take(failure.task)
+            let task = take(original.task)
+            let error = take(failure.error)
+            original.free(); failure.free()
+            return Err<PoolJoinHandle<T>, SpawnFailure<ExecutorOwnedJob<T>>>(
+                SpawnFailure<ExecutorOwnedJob<T>>{error: error, task: task})
         }
         let handle = admitted.intoOk()
         if this.placement.cpus.length() > 0 {
             this.nextPlacement = (this.nextPlacement + 1) % this.placement.cpus.length()
         }
-        return Ok<PoolJoinHandle<T>, AsyncError>(PoolJoinHandle<T>{inner: handle})
+        return Ok<PoolJoinHandle<T>, SpawnFailure<ExecutorOwnedJob<T>>>(PoolJoinHandle<T>{inner: handle})
     }
 
     fun shutdown(cancelPending: Bool) r: Result<Bool, AsyncError> {

@@ -1,4 +1,4 @@
-import stress_fixture_support.{must, context, errorHasProgress}
+import stress_fixture_support.{rejectedSpawn, must, context, errorHasProgress}
 import async.structured.{AsyncError}
 import async.executor_core.{ExecutorLimits, ExecutorTaskContext, executorReleaseContext}
 import async.pools.{ExecutionPools, TypedWorkerPool}
@@ -66,8 +66,8 @@ fun main() r: Int { unsafe {
     let ctx = context(); let cancelled = context(); cancelled.operation.cancellation = true
     let pool = must(TypedWorkerPool<AdversePoolJob>.create("cpu", cfg, placement))
     let retained = AdversePoolJob{fail: false}
-    expectError(pool.submit(retained, retained, cancelled), "async.cancelled", 0 as UInt64)
-    retained.release()
+    let recovered = rejectedSpawn(pool.submit(retained, retained, cancelled), "async.cancelled", 0 as UInt64)
+    recovered.release()
     let job = AdversePoolJob{fail: false}; let handle = must(pool.submit(job, job, ctx))
     must(handle.inner.waitForTerminal(ctx))
     expectError(handle.joinDetailed(cancelled), "async.cancelled", 4 as UInt64)
@@ -90,7 +90,8 @@ fun main() r: Int { unsafe {
     must(queue.close()); must(queue.release())
     must(pool.shutdown(false)); must(pool.close())
     let stopped = AdversePoolJob{fail: false}
-    expectError(pool.submit(stopped, stopped, ctx), "async.invalid", 0 as UInt64); stopped.release()
+    let recoveredStopped = rejectedSpawn(pool.submit(stopped, stopped, ctx), "async.invalid", 0 as UInt64)
+    recoveredStopped.release()
     must(pool.release()); cfg.free(); placement.release()
     executorReleaseContext(ctx); executorReleaseContext(cancelled)
     if seen_memory_used_bytes() != memory or seen_executor_live_threads() != threads or

@@ -7,7 +7,8 @@ import async.structured.{AsyncError, AsyncOperationContext, validateAsyncContext
 import sync.contracts.{Send}
 import async.join_report.{ExecutorJoinReport}
 import async.executor_core.{ExecutorLimits, ExecutorJob, ExecutorOwnedJob, ExecutorTaskContext,
-    ExecutorCore, ExecutorCoreLease, ExecutorTicket, executorFailure, executorCopyContext, executorDropWitness,
+    ExecutorCore, ExecutorCoreLease, ExecutorTicket, SpawnFailure, executorEmptyCoreLease, executorFailure, executorCopyContext, executorDropWitness,
+    executorWitnessMatches, executorReleaseTicket, seen_executor_join_clone, seen_executor_join_take, seen_executor_join_finish, seen_executor_join_release,
     executorContextFailure, executorReleaseContext, executorReleaseSnapshot, executorWorkerEntry,
     seen_region_route_target, seen_region_outside_end, EXECUTOR_FOREVER}
 import async.executor_native.{seen_sync_mutex_create, seen_sync_mutex_lock_until, seen_sync_mutex_unlock,
@@ -16,165 +17,312 @@ import async.executor_native.{seen_sync_mutex_create, seen_sync_mutex_lock_until
     seen_executor_thread_join, seen_executor_current_owner, seen_executor_current_task,
     seen_executor_swap_task, seen_executor_live_threads, seen_pool_free}
 
+// Actual transfer metadata is returned only after native validation of the
+// Join allocation. It is never reconstructed from mutable source scalar fields.
+class ExecutorJoinSelection {
+    var core: ExecutorCoreLease
+    var slot: Int
+    var id: Int
+    var target: Int
+}
+
+@unsafe
+fun executorSelectJoin(address: Int, consume: Bool)
+    r: Result<ExecutorJoinSelection, AsyncError> {
+    let core = executorEmptyCoreLease(0)
+    var slot = 0; var id = 0; var target = 0
+    var status = 0 as Int32
+    if consume {
+        status = seen_executor_join_take(address, core as Int, &core.token,
+            &core.payloadAddress, &slot, &id, &target)
+    } else {
+        status = seen_executor_join_clone(address, core as Int, &core.token,
+            &core.payloadAddress, &slot, &id, &target)
+    }
+    if status != (0 as Int32) {
+        core.free()
+        return Err<ExecutorJoinSelection, AsyncError>(executorFailure(status,
+            "executor.join.owner", 0 as UInt64))
+    }
+    return Ok<ExecutorJoinSelection, AsyncError>(ExecutorJoinSelection{
+        core: core, slot: slot, id: id, target: target})
+}
+
 @move
 class ExecutorJoinHandle<T: Send + ExecutorJob> {
-    var core: ExecutorCoreLease
-    var task: ExecutorOwnedJob<T>
+    // This actual allocation owns one native bound Core count. The ticket
+    // owns the sole task; public scalar fields carry no transfer authority.
     var slot: Int
     var id: Int
     var depth: Int
     var active: Bool
 
-    fun cancel() r: Result<Bool, AsyncError> {
-        if not this.active {
-            return Err<Bool, AsyncError>(executorFailure(1 as Int32,
-                "executor.cancel", 0 as UInt64))
-        }
-        let status = this.core.cancel(this.slot, this.id)
+    fun cancel() r: Result<Bool, AsyncError> { unsafe {
+        let selected = executorSelectJoin(this as Int, false)
+        if selected.isErr() { return Err<Bool, AsyncError>(selected.intoErr()) }
+        let owner = selected.intoOk()
+        var status = 1 as Int32
+        if owner.target != 0 { status = owner.core.cancel(owner.slot, owner.id) }
+        owner.free()
         if status != (0 as Int32) {
-            return Err<Bool, AsyncError>(executorFailure(status,
-                "executor.cancel", 0 as UInt64))
+            return Err<Bool, AsyncError>(executorFailure(status, "executor.cancel", 0 as UInt64))
         }
         return Ok<Bool, AsyncError>(true)
-    }
+    } }
 
-    fun isTerminal() r: Result<Bool, AsyncError> {
-        if not this.active { return Err<Bool, AsyncError>(executorFailure(1 as Int32, "executor.ready", 0 as UInt64)) }
-        return this.core.isTerminal(this.slot, this.id)
-    }
+    fun isTerminal() r: Result<Bool, AsyncError> { unsafe {
+        let selected = executorSelectJoin(this as Int, false)
+        if selected.isErr() { return Err<Bool, AsyncError>(selected.intoErr()) }
+        let owner = selected.intoOk()
+        if owner.target == 0 {
+            owner.free()
+            return Err<Bool, AsyncError>(executorFailure(1 as Int32, "executor.ready", 0 as UInt64))
+        }
+        let ready = owner.core.isTerminal(owner.slot, owner.id)
+        owner.free()
+        return ready
+    } }
 
-    fun waitForTerminal(context: AsyncOperationContext) r: Result<Int32, AsyncError> {
-        if not this.active {
+    fun isActive() r: Bool { unsafe {
+        let selected = executorSelectJoin(this as Int, false)
+        if selected.isErr() {
+            let error = selected.intoErr()
+            // Only a proven missing binding is inactive. Budget or platform
+            // failures cannot authorize discarding a potentially live task.
+            let mayOwnTask = error.code != "async.invalid"
+            error.free()
+            return mayOwnTask
+        }
+        let owner = selected.intoOk()
+        let active = owner.target != 0
+        owner.free()
+        return active
+    } }
+
+    fun isClosed() r: Result<Bool, AsyncError> { unsafe {
+        let selected = executorSelectJoin(this as Int, false)
+        if selected.isErr() { return Err<Bool, AsyncError>(selected.intoErr()) }
+        let owner = selected.intoOk()
+        let closed = owner.core.isClosed()
+        owner.free()
+        return Ok<Bool, AsyncError>(closed)
+    } }
+
+    fun waitForTerminal(context: AsyncOperationContext) r: Result<Int32, AsyncError> { unsafe {
+        let selected = executorSelectJoin(this as Int, false)
+        if selected.isErr() { return Err<Int32, AsyncError>(selected.intoErr()) }
+        let owner = selected.intoOk()
+        if owner.target == 0 {
+            owner.free()
             return Err<Int32, AsyncError>(executorFailure(1 as Int32, "executor.await", 0 as UInt64))
         }
-        let valid = validateAsyncContext(context, "executor.await", this.core.taskProgress(this.slot, this.id))
+        let valid = validateAsyncContext(context, "executor.await",
+            owner.core.taskProgress(owner.slot, owner.id))
         if valid.isErr() {
-            let error = valid.intoErr(); return Err<Int32, AsyncError>(error)
+            let error = valid.intoErr(); owner.free(); return Err<Int32, AsyncError>(error)
         }
         valid.releaseContainer()
-        let status = this.core.wait(this.slot, this.id, context, this.depth)
+        let status = owner.core.wait(owner.slot, owner.id, context, this.depth)
+        let progress = owner.core.taskProgress(owner.slot, owner.id)
+        owner.free()
         if status != (0 as Int32) and status < (100 as Int32) {
-            return Err<Int32, AsyncError>(executorContextFailure(status, "executor.await",
-                this.core.taskProgress(this.slot, this.id), context))
+            return Err<Int32, AsyncError>(executorContextFailure(status,
+                "executor.await", progress, context))
         }
         return Ok<Int32, AsyncError>(status)
-    }
+    } }
 
     fun join(context: AsyncOperationContext) r: Result<T, AsyncError> {
         let joined = this.joinOwned(context)
-        if joined.isErr() { let error = joined.intoErr(); return Err<T, AsyncError>(error) }
-        let owner = joined.intoOk(); return Ok<T, AsyncError>(owner.take())
+        if joined.isErr() { return Err<T, AsyncError>(joined.intoErr()) }
+        let owner = joined.intoOk()
+        return Ok<T, AsyncError>(owner.take())
     }
 
-    fun joinOwned(context: AsyncOperationContext) r: Result<ExecutorOwnedJob<T>, AsyncError> {
+    fun joinOwned(context: AsyncOperationContext) r: Result<ExecutorOwnedJob<T>, AsyncError> { unsafe {
         let waited = this.waitForTerminal(context)
-        if waited.isErr() {
-            let error = waited.intoErr(); return Err<ExecutorOwnedJob<T>, AsyncError>(error)
-        }
+        if waited.isErr() { return Err<ExecutorOwnedJob<T>, AsyncError>(waited.intoErr()) }
         let status = waited.intoOk()
-        if status == (0 as Int32) {
-            if not this.core.reap(this.slot, this.id, false) {
-                return Err<ExecutorOwnedJob<T>, AsyncError>(executorFailure(1 as Int32, "executor.await", 0 as UInt64))
+        let selected = executorSelectJoin(this as Int, false)
+        if selected.isErr() { return Err<ExecutorOwnedJob<T>, AsyncError>(selected.intoErr()) }
+        let owner = selected.intoOk()
+        if status != (0 as Int32) {
+            let observed = owner.core.observe(owner.slot, owner.id, false)
+            if observed.isErr() {
+                let error = observed.intoErr(); owner.free()
+                return Err<ExecutorOwnedJob<T>, AsyncError>(error)
             }
-            this.active = false; return Ok<ExecutorOwnedJob<T>, AsyncError>(this.task)
-        }
-        let observed = this.core.observe(this.slot, this.id, false)
-        if observed.isErr() {
-            let error = observed.intoErr(); return Err<ExecutorOwnedJob<T>, AsyncError>(error)
-        }
-        let observation = observed.intoOk()
-        let error = executorContextFailure(status - (100 as Int32), "executor.await", observation.progress, context)
-        error.retryable = error.code == "async.unavailable" and observation.retryable
-        observation.release()
-        if this.core.reap(this.slot, this.id, true) { this.active = false }
-        return Err<ExecutorOwnedJob<T>, AsyncError>(error)
-    }
-
-    fun joinDetailed(context: AsyncOperationContext) r: Result<ExecutorJoinReport<T>, AsyncError> {
-        let waited = this.waitForTerminal(context)
-        if waited.isErr() {
-            let error = waited.intoErr()
-            return Err<ExecutorJoinReport<T>, AsyncError>(error)
-        }
-        let status = waited.intoOk()
-        let observed = this.core.observe(this.slot, this.id, true)
-        if observed.isErr() {
-            let error = observed.intoErr()
-            return Err<ExecutorJoinReport<T>, AsyncError>(error)
-        }
-        let observation = observed.intoOk()
-        if not this.core.reap(this.slot, this.id, status != (0 as Int32)) {
+            let observation = observed.intoOk()
+            let error = executorContextFailure(status - (100 as Int32), "executor.await", observation.progress, context)
+            error.retryable = error.code == "async.unavailable" and observation.retryable
             observation.release()
+            owner.core.abandon(owner.slot, owner.id)
+            if seen_executor_join_finish(this as Int, owner.slot, owner.id, owner.target) != (0 as Int32) {
+                abort("executor failed to finish a rejected join")
+            }
+            this.active = false
+            owner.free()
+            return Err<ExecutorOwnedJob<T>, AsyncError>(error)
+        }
+        let pending = owner.core.detach(owner.slot, owner.id)
+        if pending.isNone() {
+            pending.free(); owner.free()
+            return Err<ExecutorOwnedJob<T>, AsyncError>(executorFailure(1 as Int32, "executor.await", 0 as UInt64))
+        }
+        let ticket = pending.intoSome()
+        if not executorWitnessMatches(owner.target as UInt64, ticket.job as UInt64) {
+            abort("executor join target differs from its admitted ticket")
+        }
+        if seen_executor_join_finish(this as Int, owner.slot, owner.id, owner.target) != (0 as Int32) {
+            abort("executor failed to detach a joined owner")
+        }
+        var task = owner.target as ExecutorOwnedJob<T>
+        executorReleaseTicket(ticket, false)
+        this.active = false
+        owner.free()
+        return Ok<ExecutorOwnedJob<T>, AsyncError>(task)
+    } }
+
+    fun joinDetailed(context: AsyncOperationContext) r: Result<ExecutorJoinReport<T>, AsyncError> { unsafe {
+        let waited = this.waitForTerminal(context)
+        if waited.isErr() { return Err<ExecutorJoinReport<T>, AsyncError>(waited.intoErr()) }
+        let status = waited.intoOk()
+        let selected = executorSelectJoin(this as Int, false)
+        if selected.isErr() { return Err<ExecutorJoinReport<T>, AsyncError>(selected.intoErr()) }
+        let owner = selected.intoOk()
+        let observed = owner.core.observe(owner.slot, owner.id, true)
+        if observed.isErr() {
+            let error = observed.intoErr(); owner.free()
+            return Err<ExecutorJoinReport<T>, AsyncError>(error)
+        }
+        let observation = observed.intoOk()
+        let pending = owner.core.detach(owner.slot, owner.id)
+        if pending.isNone() {
+            pending.free(); observation.release(); owner.free()
             return Err<ExecutorJoinReport<T>, AsyncError>(executorFailure(1 as Int32, "executor.await", 0 as UInt64))
+        }
+        let ticket = pending.intoSome()
+        if not executorWitnessMatches(owner.target as UInt64, ticket.job as UInt64) {
+            abort("executor detailed join target differs from its ticket")
+        }
+        if seen_executor_join_finish(this as Int, owner.slot, owner.id, owner.target) != (0 as Int32) {
+            abort("executor failed to finish a detailed join")
         }
         this.active = false
         var task = None<ExecutorOwnedJob<T>>(); var error = None<AsyncError>()
-        if status == (0 as Int32) { task.free(); task = Some<ExecutorOwnedJob<T>>(this.task) }
-        else {
+        if status == (0 as Int32) {
+            var original = owner.target as ExecutorOwnedJob<T>
+            let empty = replace(task, Some<ExecutorOwnedJob<T>>(original))
+            empty.free()
+        } else {
             let failure = executorContextFailure(status - (100 as Int32), "executor.await", observation.progress, context)
             failure.retryable = failure.code == "async.unavailable" and observation.retryable
-            error.free(); error = Some<AsyncError>(failure)
+            let empty = replace(error, Some<AsyncError>(failure)); empty.free()
         }
-        let report = ExecutorJoinReport<T>{task: task, error: error, diagnostic: observation.diagnostic,
-            fallback: observation.fallback, progress: observation.progress}
+        executorReleaseTicket(ticket, status != (0 as Int32))
+        owner.free()
+        let report = ExecutorJoinReport<T>{task: task, error: error,
+            diagnostic: take(observation.diagnostic), fallback: take(observation.fallback),
+            progress: observation.progress}
         observation.free()
         return Ok<ExecutorJoinReport<T>, AsyncError>(report)
-    }
+    } }
 
+    fun drop() r: Void { unsafe {
+        // Take moves the EXISTING native count/record into an empty lease.
+        // Destruction therefore works even when all count/binding budgets
+        // are full and revokes this address before its header is reusable.
+        let selected = executorSelectJoin(this as Int, true)
+        if selected.isErr() {
+            let error = selected.intoErr()
+            // A safe forged literal was never bound; it owns no native state.
+            if error.code != "async.invalid" { abort("executor join destruction failed") }
+            error.free()
+            return
+        }
+        let owner = selected.intoOk()
+        if owner.target != 0 { owner.core.abandon(owner.slot, owner.id) }
+        owner.free()
+    } }
 }
 
+// Submission consumes the owner on every path. Rejection returns that same
+// owner in SpawnFailure; no callback has been published before Join binding.
 fun executorSubmit<T: Send + ExecutorJob>(core: ExecutorCoreLease, task: ExecutorOwnedJob<T>,
     context: AsyncOperationContext, depth: Int)
-    r: Result<ExecutorJoinHandle<T>, AsyncError> {
+    r: Result<ExecutorJoinHandle<T>, SpawnFailure<ExecutorOwnedJob<T>>> { unsafe {
+    let target = task as Int
     let valid = validateAsyncContext(context, "executor.spawn", 0 as UInt64)
     if valid.isErr() {
-        let error = valid.unwrapErr()
-        valid.releaseContainer()
-        return Err<ExecutorJoinHandle<T>, AsyncError>(error)
+        return Err<ExecutorJoinHandle<T>, SpawnFailure<ExecutorOwnedJob<T>>>(
+            SpawnFailure<ExecutorOwnedJob<T>>{error: valid.intoErr(), task: task})
     }
     valid.releaseContainer()
     let retained = core.cloneShared()
-    if retained.isErr() { return Err<ExecutorJoinHandle<T>, AsyncError>(retained.intoErr()) }
+    if retained.isErr() {
+        return Err<ExecutorJoinHandle<T>, SpawnFailure<ExecutorOwnedJob<T>>>(
+            SpawnFailure<ExecutorOwnedJob<T>>{error: retained.intoErr(), task: task})
+    }
     let lease = retained.intoOk()
+    let route = seen_region_route_target()
+    seen_region_outside_end(0 as Int64)
+    let joined = ExecutorJoinHandle<T>{slot: 0, id: 0, depth: depth, active: true}
+    seen_region_outside_end(route)
     let snapshot = executorCopyContext(context)
-    let admitted = core.admit(task, snapshot)
+    let admitted = core.admit(task, snapshot, joined as Int, target, lease)
     if admitted.isErr() {
-        let error = admitted.intoErr()
-        lease.free()
-        return Err<ExecutorJoinHandle<T>, AsyncError>(error)
+        let rejected = admitted.intoErr()
+        let dispatch = take(rejected.job)
+        if not executorWitnessMatches(target as UInt64, dispatch as UInt64) {
+            abort("executor rejected a different task owner")
+        }
+        // Only the erased outer dispatch box is released. The concrete
+        // ExecutorOwnedJob<T> remains the one original, unexecuted owner.
+        executorDropWitness(dispatch)
+        var original = target as ExecutorOwnedJob<T>
+        executorReleaseSnapshot(take(rejected.operation))
+        let error = take(rejected.error)
+        rejected.free(); joined.free(); lease.free()
+        return Err<ExecutorJoinHandle<T>, SpawnFailure<ExecutorOwnedJob<T>>>(
+            SpawnFailure<ExecutorOwnedJob<T>>{error: error, task: original})
     }
     let admission = admitted.intoOk()
-    return Ok<ExecutorJoinHandle<T>, AsyncError>(ExecutorJoinHandle<T>{
-        core: lease, task: task, slot: admission.slot, id: admission.id,
-        depth: depth, active: true})
-}
+    joined.slot = admission.slot
+    joined.id = admission.id
+    lease.free()
+    return Ok<ExecutorJoinHandle<T>, SpawnFailure<ExecutorOwnedJob<T>>>(joined)
+} }
 
 fun spawnExecutorTask<T: Send + ExecutorJob>(context: ExecutorTaskContext,
-    task: ExecutorOwnedJob<T>) r: Result<ExecutorJoinHandle<T>, AsyncError> {
+    task: ExecutorOwnedJob<T>) r: Result<ExecutorJoinHandle<T>, SpawnFailure<ExecutorOwnedJob<T>>> {
     if context.isCancelled() {
-        return Err<ExecutorJoinHandle<T>, AsyncError>(executorFailure(
-            9 as Int32, "executor.spawn", 0 as UInt64))
+        return Err<ExecutorJoinHandle<T>, SpawnFailure<ExecutorOwnedJob<T>>>(
+            SpawnFailure<ExecutorOwnedJob<T>>{error: executorFailure(
+                9 as Int32, "executor.spawn", 0 as UInt64), task: task})
     }
     let retained = context.core.cloneShared()
-    if retained.isErr() { return Err<ExecutorJoinHandle<T>, AsyncError>(retained.intoErr()) }
+    if retained.isErr() {
+        return Err<ExecutorJoinHandle<T>, SpawnFailure<ExecutorOwnedJob<T>>>(
+            SpawnFailure<ExecutorOwnedJob<T>>{error: retained.intoErr(), task: task})
+    }
     let core = retained.intoOk()
     let submitted = executorSubmit<T>(core, task, context.operation(), context.depth)
     core.free()
     return submitted
 }
 
-
-
 fun spawnExecutorTaskWitness<T: Send + ExecutorJob>(context: ExecutorTaskContext,
-    task: T, witness: dyn ExecutorJob) r: Result<ExecutorJoinHandle<T>, AsyncError> {
+    task: T, witness: dyn ExecutorJob) r: Result<ExecutorJoinHandle<T>, SpawnFailure<T>> {
     if context.isCancelled() {
         executorDropWitness(witness)
-        return Err<ExecutorJoinHandle<T>, AsyncError>(executorFailure(9 as Int32, "executor.spawn", 0 as UInt64))
+        return Err<ExecutorJoinHandle<T>, SpawnFailure<T>>(SpawnFailure<T>{
+            error: executorFailure(9 as Int32, "executor.spawn", 0 as UInt64), task: task})
     }
     let retained = context.core.cloneShared()
     if retained.isErr() {
         executorDropWitness(witness)
-        return Err<ExecutorJoinHandle<T>, AsyncError>(retained.intoErr())
+        return Err<ExecutorJoinHandle<T>, SpawnFailure<T>>(SpawnFailure<T>{
+            error: retained.intoErr(), task: task})
     }
     let core = retained.intoOk()
     let submitted = executorSubmitWitness<T>(core, task, witness, context.operation(), context.depth)
@@ -182,16 +330,21 @@ fun spawnExecutorTaskWitness<T: Send + ExecutorJob>(context: ExecutorTaskContext
     return submitted
 }
 
-/// Explicit witness capture keeps failed admission ownership with the caller.
 fun executorSubmitWitness<T: Send + ExecutorJob>(core: ExecutorCoreLease, task: T,
     witness: dyn ExecutorJob, context: AsyncOperationContext, depth: Int)
-    r: Result<ExecutorJoinHandle<T>, AsyncError> {
+    r: Result<ExecutorJoinHandle<T>, SpawnFailure<T>> {
     let bound = ExecutorOwnedJob<T>.bind(task, witness)
-    if bound.isErr() { let error = bound.intoErr(); return Err<ExecutorJoinHandle<T>, AsyncError>(error) }
-    let owner = bound.intoOk()
-    let submitted = executorSubmit<T>(core, owner, context, depth)
-    if submitted.isErr() { owner.take() }
-    return submitted
+    if bound.isErr() { return Err<ExecutorJoinHandle<T>, SpawnFailure<T>>(bound.intoErr()) }
+    let submitted = executorSubmit<T>(core, bound.intoOk(), context, depth)
+    if submitted.isErr() {
+        let rejected = submitted.intoErr()
+        let original = take(rejected.task)
+        let error = take(rejected.error)
+        rejected.free()
+        return Err<ExecutorJoinHandle<T>, SpawnFailure<T>>(SpawnFailure<T>{
+            error: error, task: original.take()})
+    }
+    return Ok<ExecutorJoinHandle<T>, SpawnFailure<T>>(submitted.intoOk())
 }
 
 @move
@@ -270,12 +423,12 @@ class MultithreadExecutor<T: Send + ExecutorJob> {
     } }
 
     fun spawn(task: T, witness: dyn ExecutorJob, context: AsyncOperationContext)
-        r: Result<ExecutorJoinHandle<T>, AsyncError> {
+        r: Result<ExecutorJoinHandle<T>, SpawnFailure<T>> {
         return executorSubmitWitness<T>(this.core, task, witness, context, 0)
     }
 
     fun spawnOwned(task: ExecutorOwnedJob<T>, context: AsyncOperationContext)
-        r: Result<ExecutorJoinHandle<T>, AsyncError> {
+        r: Result<ExecutorJoinHandle<T>, SpawnFailure<ExecutorOwnedJob<T>>> {
         return executorSubmit<T>(this.core, task, context, 0)
     }
 

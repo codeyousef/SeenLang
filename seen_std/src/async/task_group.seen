@@ -2,7 +2,7 @@ import core.option.{Option, Some, None}
 import core.result.{Result, Ok, Err}
 import sync.contracts.{Send}
 import async.structured.{AsyncError, AsyncOperationContext, validateAsyncContext}
-import async.executor_core.{ExecutorCoreLease, ExecutorJob, ExecutorOwnedJob, executorFailure, executorDropWitness,
+import async.executor_core.{SpawnFailure, ExecutorCoreLease, ExecutorJob, ExecutorOwnedJob, executorFailure, executorDropWitness,
     executorCopyContext, executorReleaseSnapshot, EXECUTOR_FOREVER}
 import async.multithread.{ExecutorJoinHandle, executorSubmitWitness}
 import async.sync_domain.{asyncSyncAttach, asyncSyncDetach}
@@ -55,23 +55,24 @@ class TaskGroup<T: Send + ExecutorJob> {
             cancelled: false, sealed: false, closed: false})
     }
 
-    fun spawn(task: T, witness: dyn ExecutorJob, context: AsyncOperationContext) r: Result<Bool, AsyncError> {
+    fun spawn(task: T, witness: dyn ExecutorJob, context: AsyncOperationContext) r: Result<Bool, SpawnFailure<T>> {
         if this.sealed or this.closed or this.count >= this.limit {
             var status = 2 as Int32
             if this.sealed or this.closed { status = 1 as Int32 }
             executorDropWitness(witness)
-            return Err<Bool, AsyncError>(executorFailure(status, "task_group.spawn", this.count as UInt64))
+            return Err<Bool, SpawnFailure<T>>(SpawnFailure<T>{error: executorFailure(
+                status, "task_group.spawn", this.count as UInt64), task: task})
         }
         let submitted = executorSubmitWitness<T>(this.core, task, witness, context, 0)
         if submitted.isErr() {
             let error = submitted.intoErr()
-            return Err<Bool, AsyncError>(error)
+            return Err<Bool, SpawnFailure<T>>(error)
         }
         let handle = submitted.intoOk()
         this.handles[this.count].free()
         this.handles[this.count] = Some<ExecutorJoinHandle<T>>(handle)
         this.count = this.count + 1
-        return Ok<Bool, AsyncError>(true)
+        return Ok<Bool, SpawnFailure<T>>(true)
     }
 
     fun cancel() r: Void {
@@ -80,9 +81,13 @@ class TaskGroup<T: Send + ExecutorJob> {
         var i = 0
         while i < this.count {
             if this.handles[i].isSome() {
-                let result = this.handles[i].unwrap().cancel()
-                if result.isErr() { result.unwrapErr().free() }
-                result.releaseContainer()
+                let pending = replace(this.handles[i], None<ExecutorJoinHandle<T>>())
+                let handle = pending.intoSome()
+                let result = handle.cancel()
+                let empty = replace(this.handles[i], Some<ExecutorJoinHandle<T>>(handle))
+                empty.free()
+                if result.isErr() { result.intoErr().free() }
+                else { result.releaseContainer() }
             }
             i = i + 1
         }
@@ -92,7 +97,10 @@ class TaskGroup<T: Send + ExecutorJob> {
         let drained = this.barrierOwned(context)
         if drained.isErr() { let error = drained.intoErr(); return Err<Array<T>, AsyncError>(error) }
         let owners = drained.intoOk(); let values = Array<T>(); var i = 0
-        while i < owners.length() { values.push(owners[i].take()); i = i + 1 }; owners.free()
+        while i < owners.length() {
+            let owner = take(owners[i]); values.push(owner.take()); i = i + 1
+        }
+        owners.free()
         return Ok<Array<T>, AsyncError>(values)
     }
 
@@ -106,37 +114,38 @@ class TaskGroup<T: Send + ExecutorJob> {
         var firstError = None<AsyncError>()
         let valid = validateAsyncContext(context, "task_group.barrier", 0 as UInt64)
         if valid.isErr() {
-            firstError.free(); firstError = Some<AsyncError>(valid.unwrapErr())
+            let empty = replace(firstError, Some<AsyncError>(valid.intoErr())); empty.free()
             this.cancel()
-        }
-        valid.releaseContainer()
+        } else { valid.releaseContainer() }
         if this.cancelled and firstError.isNone() {
             firstError.free(); firstError = Some<AsyncError>(executorFailure(
                 9 as Int32, "task_group.barrier", 0 as UInt64))
         }
         var i = 0
         while i < this.count {
-            let handle = this.handles[i].unwrap()
-            var joinContext = context
-            if firstError.isSome() { joinContext = this.cleanup }
-            let joined = handle.joinOwned(joinContext)
+            let pending = replace(this.handles[i], None<ExecutorJoinHandle<T>>())
+            let handle = pending.intoSome()
+            let joined = if firstError.isSome() {
+                handle.joinOwned(this.cleanup)
+            } else { handle.joinOwned(context) }
             if joined.isErr() {
-                let error = joined.unwrapErr()
+                let error = joined.intoErr()
                 if firstError.isNone() {
                     error.progress = values.length() as UInt64
                     firstError.free(); firstError = Some<AsyncError>(error)
                     this.cancel()
                 } else { error.free() }
-                joined.releaseContainer()
                 // A cancelled wait keeps its join owner. Drain cooperatively
                 // with an uncancelled cleanup context before returning error.
-                if handle.active {
+                if handle.isActive() {
+                    let cancelled = handle.cancel()
+                    if cancelled.isErr() { cancelled.intoErr().free() }
+                    else { cancelled.releaseContainer() }
                     let drained = handle.joinOwned(this.cleanup)
                     if drained.isOkay() {
-                        if not drained.unwrap().release() { abort("task group job cleanup failed") }
-                    } else { drained.unwrapErr().free() }
-                    drained.releaseContainer()
-                    if handle.active { abort("task group could not drain an owned job") }
+                        if not drained.intoOk().release() { abort("task group job cleanup failed") }
+                    } else { drained.intoErr().free() }
+                    if handle.isActive() { abort("task group could not drain an owned job") }
                 }
             } else {
                 let value = joined.intoOk()
@@ -145,8 +154,6 @@ class TaskGroup<T: Send + ExecutorJob> {
                 } else { values.push(value) }
             }
             handle.free()
-            this.handles[i].free()
-            this.handles[i] = None<ExecutorJoinHandle<T>>()
             i = i + 1
         }
         this.count = 0
@@ -154,11 +161,12 @@ class TaskGroup<T: Send + ExecutorJob> {
         if firstError.isSome() {
             i = 0
             while i < values.length() {
-                if not values[i].release() { abort("task group job cleanup failed") }
+                let value = take(values[i])
+                if not value.release() { abort("task group job cleanup failed") }
                 i = i + 1
             }
             values.free()
-            let error = firstError.unwrap(); firstError.free()
+            let error = firstError.intoSome()
             return Err<Array<ExecutorOwnedJob<T>>, AsyncError>(error)
         }
         firstError.free()
@@ -168,31 +176,35 @@ class TaskGroup<T: Send + ExecutorJob> {
     fun close() r: Result<Bool, AsyncError> {
         if not this.closed {
             this.cancel()
-            let drained = this.barrierOwned(this.cleanup)
+            let cleanup = executorCopyContext(this.cleanup)
+            let drained = this.barrierOwned(cleanup)
+            executorReleaseSnapshot(cleanup)
             if drained.isOkay() {
-                let values = drained.unwrap()
+                let values = drained.intoOk()
                 var i = 0
                 while i < values.length() {
-                    if not values[i].release() { abort("task group job cleanup failed") }
+                    let value = take(values[i])
+                    if not value.release() { abort("task group job cleanup failed") }
                     i = i + 1
                 }
                 values.free()
-            } else { drained.unwrapErr().free() }
-            drained.releaseContainer()
+            } else { drained.intoErr().free() }
         }
         return Ok<Bool, AsyncError>(true)
     }
 
     fun release() r: Result<Bool, AsyncError> {
         let closed = this.close(); closed.releaseContainer()
-        var i = 0
-        while i < this.handles.length() { this.handles[i].free(); i = i + 1 }
+        while this.handles.length() > 0 { this.handles.pop().free() }
         this.handles.free()
         executorReleaseSnapshot(this.cleanup)
         this.free()
         return Ok<Bool, AsyncError>(true)
     }
     fun drop() r: Void {
+        let closed = this.close()
+        if closed.isErr() { abort("task group destructor could not drain its jobs") }
+        closed.releaseContainer()
         asyncSyncDetach(this.core)
     }
 
