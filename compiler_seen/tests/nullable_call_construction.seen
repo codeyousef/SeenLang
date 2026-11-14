@@ -3,10 +3,32 @@ import typechecker.local_types.{localImplicitNullableConstruction, localTypeIsNu
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 import typechecker.lexical_semantic.{collectLexicalSemanticModule}
 import bootstrap.frontend.{run_frontend}
+import codegen.ir_assignment_coerce.{optionStoreInnerTypeCoreImpl, coerceOptionStoreValueCoreImpl}
+import str.string.{StringBuilder}
 fun requireNullableConstruction(condition: Bool, message: String) r: Void {
     if not condition { abort(message) }
 }
 fun main() r: Int {
+    requireNullableConstruction(optionStoreInnerTypeCoreImpl("Link<m::Node>?") == "" and
+        optionStoreInnerTypeCoreImpl("Link<m::Node>") == "",
+        "nullable Links retain their raw generational word representation")
+    requireNullableConstruction(optionStoreInnerTypeCoreImpl("Option<Link<m::Node>>") == "Link<m::Node>" and
+        optionStoreInnerTypeCoreImpl("Optional<Link<m::Node>>") == "Link<m::Node>" and
+        optionStoreInnerTypeCoreImpl("m::Link<m::Node>?") == "m::Link<m::Node>",
+        "explicit wrappers and nominal Link shadows retain ordinary box storage")
+    let linkStores = StringBuilder.new()
+    let linkRegisters = Array<Int>()
+    linkRegisters.push(0)
+    let linkStructNames = Array<String>()
+    requireNullableConstruction(coerceOptionStoreValueCoreImpl(linkStores, linkRegisters,
+        "Link<m::Node>?", "Link<m::Node>", "%link", "VarExpr", linkStructNames) == "%link" and
+        coerceOptionStoreValueCoreImpl(linkStores, linkRegisters,
+        "Link<m::Node>?", "Unknown", "0", "VarExpr", linkStructNames) == "0" and
+        coerceOptionStoreValueCoreImpl(linkStores, linkRegisters,
+        "Link<m::Node>?", "Unknown", "null", "Literal", linkStructNames) == "null",
+        "Link stores pass through live and absent words without Some or None boxes")
+    requireNullableConstruction(linkStores.length() == 0 and linkRegisters[0] == 0,
+        "nullable Link stores must not allocate a wrapper or emit instructions")
     requireNullableConstruction(localImplicitNullableConstruction("m::Payload?", "m::Payload"),
         "nullable parameter constructs an owning Some from its payload")
     requireNullableConstruction(localImplicitNullableConstruction("borrow:m::Payload?", "m::Payload"),
