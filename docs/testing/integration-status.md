@@ -28,7 +28,8 @@ receipts do not authorize issue closures or release certification.
   footprint scan stopped after 20,000 allocation calls: 70,266,178 of
   87,779,364 requested bytes came from tracked footprint unions. Requested
   bytes are not retained memory. Lazy union construction now avoids repeated
-  prefix copies and substring allocations; fresh peak measurement is required.
+  prefix copies and substring allocations; Verify42 establishes the lower
+  peak above. This synthetic result does not certify main-graph memory.
   The first measurement launch failed before compiler execution because this
   host lacks `/usr/bin/time`; subsequent valid measurements use Python `wait4`.
 - Verify41 (`5aa9459a`) passed semantic checking and generated/optimized all
@@ -41,8 +42,13 @@ receipts do not authorize issue closures or release certification.
   `9a975bba6aaa98b7b2c6d5b707ac8aef19934134e52ccc2d5c225e773853b129`.
   Acceptance failed with exit 134 in the compatibility owner roundtrip:
   canonical manifest bytes failed to parse. Its subsequent complete strict
-  lexer graph check passes; the unchanged synthetic peak measurement and
-  four-profile checks are running. The actual aggregate scope is 16 GiB,
+  lexer graph check passes. The unchanged synthetic peak fell to 854,900 KiB
+  from Verify40's 13,177,796 KiB (about 93.5% lower); aggregate cgroup peak
+  was 884,629,504 bytes with no OOM events. The subsequent profile phase
+  stopped before compilation because the private diagnostic runner nested
+  different named scopes. It supplies no profile result. The full compiler
+  strict check is now queued; four-profile validation remains pending. The
+  actual aggregate scope is 16 GiB,
   zero swap, 24 tasks with serial workers. No migration entries were removed.
 - A bounded debugger probe using Verify40 reproduced construction failure
   in `core/error.seen`: temporary registration was active at depth 16/floor 0
