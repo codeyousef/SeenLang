@@ -52,13 +52,21 @@ class PlacedJob<T: Send + ExecutorJob> {
 
 @move
 class PoolJoinHandle<T: Send + ExecutorJob> {
-    var inner: ExecutorJoinHandle<PlacedJob<T>>
+    var inner: Option<ExecutorJoinHandle<PlacedJob<T>>>
+    var disposed: Bool
 
-    fun cancel() r: Result<Bool, AsyncError> { return this.inner.cancel() }
-    fun isTerminal() r: Result<Bool, AsyncError> { return this.inner.isTerminal() }
+    fun cancel() r: Result<Bool, AsyncError> {
+        if this.disposed { return Err<Bool, AsyncError>(executorFailure(1 as Int32, "pool.join.cancel", 0 as UInt64)) }
+        return this.inner.unwrap().cancel()
+    }
+    fun isTerminal() r: Result<Bool, AsyncError> {
+        if this.disposed { return Ok<Bool, AsyncError>(true) }
+        return this.inner.unwrap().isTerminal()
+    }
 
     fun join(context: AsyncOperationContext) r: Result<T, AsyncError> {
-        let joined = this.inner.join(context)
+        if this.disposed { return Err<T, AsyncError>(executorFailure(1 as Int32, "pool.join", 0 as UInt64)) }
+        let joined = this.inner.unwrap().join(context)
         if joined.isErr() {
             let error = joined.intoErr()
             return Err<T, AsyncError>(error)
@@ -70,7 +78,8 @@ class PoolJoinHandle<T: Send + ExecutorJob> {
     }
 
     fun joinDetailed(context: AsyncOperationContext) r: Result<ExecutorJoinReport<T>, AsyncError> {
-        let joined = this.inner.joinDetailed(context)
+        if this.disposed { return Err<ExecutorJoinReport<T>, AsyncError>(executorFailure(1 as Int32, "pool.join", 0 as UInt64)) }
+        let joined = this.inner.unwrap().joinDetailed(context)
         if joined.isErr() {
             let error = joined.intoErr()
             return Err<ExecutorJoinReport<T>, AsyncError>(error)
@@ -92,17 +101,24 @@ class PoolJoinHandle<T: Send + ExecutorJob> {
     }
 
     fun release() r: Result<Bool, AsyncError> {
-        if this.inner.isActive() {
-            let closed = this.inner.isClosed()
+        if this.disposed { return Ok<Bool, AsyncError>(true) }
+        if this.inner.unwrap().isActive() {
+            let closed = this.inner.unwrap().isClosed()
             if closed.isErr() { return Err<Bool, AsyncError>(closed.intoErr()) }
             if not closed.intoOk() {
                 return Err<Bool, AsyncError>(executorFailure(1 as Int32,
                     "pool.join.release", 0 as UInt64))
             }
         }
-        this.inner.cleanup()
-        this.inner.free(); this.free()
+        let inner = take(this.inner).intoSome()
+        inner.cleanup(); inner.free()
+        this.disposed = true
         return Ok<Bool, AsyncError>(true)
+    }
+    fun drop() r: Void {
+        let released = this.release()
+        if released.isErr() { abort("pool join destroyed before its executor closed") }
+        released.releaseContainer()
     }
 }
 
@@ -112,9 +128,10 @@ class PoolJoinHandle<T: Send + ExecutorJob> {
 @move
 class TypedWorkerPool<T: Send + ExecutorJob> {
     var kind: String
-    var executor: MultithreadExecutor<PlacedJob<T>>
+    var executor: Option<MultithreadExecutor<PlacedJob<T>>>
     var placement: Option<PoolPlacement>
     var nextPlacement: Int
+    var disposed: Bool
 
     static fun create(kind: String, limits: ExecutorLimits, borrow placement: PoolPlacement)
         r: Result<TypedWorkerPool<T>, AsyncError> {
@@ -142,7 +159,8 @@ class TypedWorkerPool<T: Send + ExecutorJob> {
         var ownedKind = "cpu"
         if kind == "blocking" { ownedKind = "blocking" }
         return Ok<TypedWorkerPool<T>, AsyncError>(TypedWorkerPool<T>{kind: ownedKind,
-            executor: executor, placement: Some<PoolPlacement>(snapshot), nextPlacement: 0})
+            executor: Some<MultithreadExecutor<PlacedJob<T>>>(executor),
+            placement: Some<PoolPlacement>(snapshot), nextPlacement: 0, disposed: false})
     }
 
     fun submit(task: T, witness: dyn ExecutorJob, context: AsyncOperationContext)
@@ -163,11 +181,16 @@ class TypedWorkerPool<T: Send + ExecutorJob> {
 
     fun submitOwned(task: ExecutorOwnedJob<T>, context: AsyncOperationContext)
         r: Result<PoolJoinHandle<T>, SpawnFailure<ExecutorOwnedJob<T>>> {
+        if this.disposed {
+            return Err<PoolJoinHandle<T>, SpawnFailure<ExecutorOwnedJob<T>>>(
+                SpawnFailure<ExecutorOwnedJob<T>>{error: Some<AsyncError>(executorFailure(
+                    1 as Int32, "pool.submit", 0 as UInt64)), task: Some<ExecutorOwnedJob<T>>(task)})
+        }
         var cpu = -1
         if this.placement.unwrap().cpus.length() > 0 { cpu = this.placement.unwrap().cpus[this.nextPlacement] }
         let wrapped = PlacedJob<T>{task: Some<ExecutorOwnedJob<T>>(task), cpu: cpu,
             numaNode: this.placement.unwrap().numaNode}
-        let admitted = this.executor.spawn(wrapped, wrapped, context)
+        let admitted = this.executor.unwrap().spawn(wrapped, wrapped, context)
         if admitted.isErr() {
             let failure = admitted.intoErr()
             let original = failure.takeTask()
@@ -181,24 +204,36 @@ class TypedWorkerPool<T: Send + ExecutorJob> {
         if this.placement.unwrap().cpus.length() > 0 {
             this.nextPlacement = (this.nextPlacement + 1) % this.placement.unwrap().cpus.length()
         }
-        return Ok<PoolJoinHandle<T>, SpawnFailure<ExecutorOwnedJob<T>>>(PoolJoinHandle<T>{inner: handle})
+        return Ok<PoolJoinHandle<T>, SpawnFailure<ExecutorOwnedJob<T>>>(PoolJoinHandle<T>{
+            inner: Some<ExecutorJoinHandle<PlacedJob<T>>>(handle), disposed: false})
     }
 
     fun shutdown(cancelPending: Bool) r: Result<Bool, AsyncError> {
-        return this.executor.shutdown(cancelPending)
+        if this.disposed { return Ok<Bool, AsyncError>(true) }
+        return this.executor.unwrap().shutdown(cancelPending)
     }
 
-    fun close() r: Result<Bool, AsyncError> { return this.executor.close() }
+    fun close() r: Result<Bool, AsyncError> {
+        if this.disposed { return Ok<Bool, AsyncError>(true) }
+        return this.executor.unwrap().close()
+    }
 
     fun release() r: Result<Bool, AsyncError> {
-        let closed = this.executor.close()
+        if this.disposed { return Ok<Bool, AsyncError>(true) }
+        let closed = this.executor.unwrap().close()
         if closed.isErr() { return closed }
         closed.releaseContainer()
-        this.executor.cleanup()
+        let executor = take(this.executor).intoSome()
+        executor.cleanup(); executor.free()
         let placement = take(this.placement).intoSome()
         placement.release()
-        this.executor.free(); this.free()
+        this.disposed = true
         return Ok<Bool, AsyncError>(true)
+    }
+    fun drop() r: Void {
+        let released = this.release()
+        if released.isErr() { abort("pool destroyed with attached synchronization owners") }
+        released.releaseContainer()
     }
 }
 
@@ -210,6 +245,7 @@ class ExecutionPools<T: Send + ExecutorJob> {
     var blocking: Link<TypedWorkerPool<T>>
     var cpuOwner: Option<TypedWorkerPool<T>>
     var blockingOwner: Option<TypedWorkerPool<T>>
+    var disposed: Bool
 
     static fun create(cpuLimits: ExecutorLimits, blockingLimits: ExecutorLimits,
         borrow cpuPlacement: PoolPlacement, borrow blockingPlacement: PoolPlacement, totalWorkers: Int)
@@ -231,7 +267,7 @@ class ExecutionPools<T: Send + ExecutorJob> {
             let error = blockingResult.intoErr()
             let rollback = cpu.release()
             if rollback.isErr() { abort("pool construction could not release CPU workers") }
-            rollback.releaseContainer()
+            rollback.releaseContainer(); cpu.free()
             return Err<ExecutionPools<T>, AsyncError>(error)
         }
         let blocking = blockingResult.intoOk()
@@ -240,10 +276,11 @@ class ExecutionPools<T: Send + ExecutorJob> {
         return Ok<ExecutionPools<T>, AsyncError>(ExecutionPools<T>{
             cpu: cpuView, blocking: blockingView,
             cpuOwner: Some<TypedWorkerPool<T>>(cpu),
-            blockingOwner: Some<TypedWorkerPool<T>>(blocking)})
+            blockingOwner: Some<TypedWorkerPool<T>>(blocking), disposed: false})
     }
 
     fun release() r: Result<Bool, AsyncError> {
+        if this.disposed { return Ok<Bool, AsyncError>(true) }
         // Both owners remain available for retry until their native release
         // succeeds. Close each pool without consuming its wrapper first.
         let cpuClosed = this.cpu.close()
@@ -255,12 +292,17 @@ class ExecutionPools<T: Send + ExecutorJob> {
         let cpuOwner = take(this.cpuOwner).intoSome()
         let cpuReleased = cpuOwner.release()
         if cpuReleased.isErr() { abort("closed CPU pool changed during final release") }
-        cpuReleased.releaseContainer()
+        cpuReleased.releaseContainer(); cpuOwner.free()
         let blockingOwner = take(this.blockingOwner).intoSome()
         let blockingReleased = blockingOwner.release()
         if blockingReleased.isErr() { abort("closed blocking pool changed during final release") }
-        blockingReleased.releaseContainer()
-        this.free()
+        blockingReleased.releaseContainer(); blockingOwner.free()
+        this.disposed = true
         return Ok<Bool, AsyncError>(true)
+    }
+    fun drop() r: Void {
+        let released = this.release()
+        if released.isErr() { abort("execution pools destroyed with attached synchronization owners") }
+        released.releaseContainer()
     }
 }

@@ -59,7 +59,6 @@ class ExecutorJoinHandle<T: Send + ExecutorJob> {
     var slot: Int
     var id: Int
     var depth: Int
-    var active: Bool
 
     fun cancel() r: Result<Bool, AsyncError> { unsafe {
         let selected = executorSelectJoin(this as Int, false)
@@ -164,7 +163,6 @@ class ExecutorJoinHandle<T: Send + ExecutorJob> {
             if seen_executor_join_finish(this as Int, owner.slot, owner.id, owner.target) != (0 as Int32) {
                 abort("executor failed to finish a rejected join")
             }
-            this.active = false
             owner.release()
             return Err<ExecutorOwnedJob<T>, AsyncError>(error)
         }
@@ -182,7 +180,6 @@ class ExecutorJoinHandle<T: Send + ExecutorJob> {
         }
         var task = owner.target as ExecutorOwnedJob<T>
         executorReleaseTicket(ticket, false)
-        this.active = false
         owner.release()
         return Ok<ExecutorOwnedJob<T>, AsyncError>(task)
     } }
@@ -212,7 +209,6 @@ class ExecutorJoinHandle<T: Send + ExecutorJob> {
         if seen_executor_join_finish(this as Int, owner.slot, owner.id, owner.target) != (0 as Int32) {
             abort("executor failed to finish a detailed join")
         }
-        this.active = false
         var task = None<ExecutorOwnedJob<T>>(); var error = None<AsyncError>()
         if status == (0 as Int32) {
             var original = owner.target as ExecutorOwnedJob<T>
@@ -274,7 +270,7 @@ fun executorSubmit<T: Send + ExecutorJob>(core: ExecutorCoreLease, task: Executo
     let lease = retained.intoOk()
     let route = seen_region_route_target()
     seen_region_outside_end(0 as Int64)
-    let joined = ExecutorJoinHandle<T>{slot: 0, id: 0, depth: depth, active: true}
+    let joined = ExecutorJoinHandle<T>{slot: 0, id: 0, depth: depth}
     seen_region_outside_end(route)
     let snapshot = executorCopyContext(context)
     let admitted = core.admit(task, snapshot, joined as Int, target, lease)
@@ -432,15 +428,27 @@ class MultithreadExecutor<T: Send + ExecutorJob> {
 
     fun spawn(task: T, witness: dyn ExecutorJob, context: AsyncOperationContext)
         r: Result<ExecutorJoinHandle<T>, SpawnFailure<T>> {
+        if this.disposed {
+            executorDropWitness(witness)
+            return Err<ExecutorJoinHandle<T>, SpawnFailure<T>>(SpawnFailure<T>{
+                error: Some<AsyncError>(executorFailure(1 as Int32, "executor.submit", 0 as UInt64)),
+                task: Some<T>(task)})
+        }
         return executorSubmitWitness<T>(this.core.unwrap(), task, witness, context, 0)
     }
 
     fun spawnOwned(task: ExecutorOwnedJob<T>, context: AsyncOperationContext)
         r: Result<ExecutorJoinHandle<T>, SpawnFailure<ExecutorOwnedJob<T>>> {
+        if this.disposed {
+            return Err<ExecutorJoinHandle<T>, SpawnFailure<ExecutorOwnedJob<T>>>(SpawnFailure<ExecutorOwnedJob<T>>{
+                error: Some<AsyncError>(executorFailure(1 as Int32, "executor.submit", 0 as UInt64)),
+                task: Some<ExecutorOwnedJob<T>>(task)})
+        }
         return executorSubmit<T>(this.core.unwrap(), task, context, 0)
     }
 
     fun shutdown(cancelPending: Bool) r: Result<Bool, AsyncError> {
+        if this.disposed { return Ok<Bool, AsyncError>(true) }
         let status = this.core.unwrap().shutdown(cancelPending)
         if status != (0 as Int32) {
             return Err<Bool, AsyncError>(executorFailure(status,
@@ -450,6 +458,7 @@ class MultithreadExecutor<T: Send + ExecutorJob> {
     }
 
     fun close() r: Result<Bool, AsyncError> {
+        if this.disposed { return Ok<Bool, AsyncError>(true) }
         let status = this.core.unwrap().close()
         if status != (0 as Int32) {
             return Err<Bool, AsyncError>(executorFailure(status,
@@ -461,12 +470,13 @@ class MultithreadExecutor<T: Send + ExecutorJob> {
     /// Final owner destruction after all external users have stopped. close
     /// remains idempotent until this method consumes the executor object.
     fun release() r: Result<Bool, AsyncError> {
+        if this.disposed { return Ok<Bool, AsyncError>(true) }
         let status = this.core.unwrap().close()
         if status != (0 as Int32) {
             return Err<Bool, AsyncError>(executorFailure(status,
                 "executor.release", 0 as UInt64))
         }
-        this.cleanup(); this.free()
+        this.cleanup()
         return Ok<Bool, AsyncError>(true)
     }
     fun cleanup() r: Void {
