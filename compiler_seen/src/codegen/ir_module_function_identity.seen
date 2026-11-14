@@ -3,7 +3,7 @@ import typechecker.ownership_rules.{ownershipTypeIsCopy}
 extern "C" fun seen_sb_free_owned(own builder: StringBuilder) r: Void
 // Native identities are codegen state, never source annotations or AST names.
 // Only the compiler's verified hosted-source graph may select a namespace.
-import parser.real_parser.{FunctionNode}
+import parser.real_parser.{FunctionNode, ParserExpressionNode}
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticCanonicalDeclaration, semanticClosedTypeIdentity, semanticClassHasInheritance, semanticClassInheritanceParent}
 import str.string.{StringBuilder}
@@ -776,4 +776,57 @@ fun moduleNativeStringBuilderFieldTypeImpl(spelling: String,
     if fieldName == "parts" { return "Array<UInt8>" }
     if fieldName == "totalLength" { return "Int" }
     return ""
+}
+
+// Expected function types are scalar context on the final lowering AST.
+// Semantic passes may have run in a different process/on a different parse.
+// Only result-producing branches inherit this context, never their guards.
+fun prepareModuleFunctionValueExpressionAtImpl(expression: ParserExpressionNode,
+    signature: String, depth: Int) r: Void {
+    if depth > 256 { abort("error[E_FUNCTION_VALUE_ABI]: function expression nesting limit") }
+    if expression.kind == "Closure" {
+        expression.literalType = signature
+        return
+    }
+    if expression.kind == "IfExpression" and expression.operands.length() == 3 {
+        prepareModuleFunctionValueExpressionAtImpl(expression.operands[1], signature, depth + 1)
+        prepareModuleFunctionValueExpressionAtImpl(expression.operands[2], signature, depth + 1)
+    }
+    if expression.kind == "WhenExpression" {
+        var i = 0
+        while i < expression.arguments.length() {
+            let arm = expression.arguments[i]
+            if arm.kind == "PatternArm" and arm.operands.length() >= 2 {
+                prepareModuleFunctionValueExpressionAtImpl(arm.operands[1], signature, depth + 1)
+            }
+            i = i + 1
+        }
+    }
+}
+fun prepareModuleFunctionValueExpressionImpl(expression: ParserExpressionNode,
+    expected: String) r: Void {
+    if expression.kind != "Closure" and expression.kind != "IfExpression" and
+        expression.kind != "WhenExpression" { return }
+    let resolved = moduleMethodReceiverAliasImpl(expected)
+    let signature = parseTypeRef(resolved, 0, 0, "")
+    defer { signature.free() }
+    if not signature.valid or signature.kind != "function" or
+        signature.nullable or signature.arguments.length() == 0 { return }
+    prepareModuleFunctionValueExpressionAtImpl(expression, signature.canonicalIdentity(), 0)
+}
+
+// An unannotated lambda already has the compiler's integer parameter/result
+// semantics. Record that producer's signature rather than treating arbitrary
+// integer values as checked callable targets.
+fun moduleFunctionValueExpressionSignatureImpl(expression: ParserExpressionNode) r: String {
+    if expression.kind != "Closure" { return "" }
+    if expression.literalType != "" { return moduleMethodReceiverAliasImpl(expression.literalType) }
+    var signature = "("
+    var i = 0
+    while i < expression.arguments.length() {
+        if i > 0 { signature = signature + "," }
+        signature = signature + "Int"
+        i = i + 1
+    }
+    return signature + ") -> Int"
 }
