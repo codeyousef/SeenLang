@@ -147,7 +147,9 @@ class WorkerCompletionQueue<T: Send + ExecutorJob> {
                     acknowledged.releaseContainer(); report.release()
                     let released = handle.release()
                     if released.isErr() { let error = released.intoErr(); return Err<UInt64, AsyncError>(ioQueueStableError(error)) }; released.releaseContainer()
-                    this.joins[index].free(); this.joins[index] = None<PoolJoinHandle<T>>(); completedCount = completedCount + (1 as UInt64)
+                    let retired = replace(this.joins[index], None<PoolJoinHandle<T>>())
+                    retired.intoSome().free()
+                    completedCount = completedCount + (1 as UInt64)
                     if invalid { return Err<UInt64, AsyncError>(ioQueueFailure(3 as Int32, "io.worker.outcome.invalid", 0 as UInt64)) }
                 }
             }
@@ -173,6 +175,7 @@ class WorkerCompletionQueue<T: Send + ExecutorJob> {
     fun release() r: Result<Bool, AsyncError> {
         let closed = this.close(); if closed.isErr() { return closed }; closed.releaseContainer()
         let poolReleased = this.pool.release(); if poolReleased.isErr() { return poolReleased }; poolReleased.releaseContainer()
+        this.pool.free()
         let coreReleased = this.core.release(); coreReleased.releaseContainer(); var index = 0
         while index < this.joins.length() { this.joins[index].free(); this.outcomes[index].free(); index = index + 1 }
         this.joins.free(); this.outcomes.free(); executorReleaseSnapshot(this.drainContext)
