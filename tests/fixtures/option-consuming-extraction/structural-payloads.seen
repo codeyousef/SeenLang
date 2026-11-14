@@ -1,0 +1,46 @@
+import core.option.{Some, None}
+extern "C" fun seen_memory_used_bytes() r: Int64
+fun makeStructuralNullable(number: Int, text: String) r: Int? {
+    if text != "callback" { abort("callback argument changed") }
+    let value: Int? = number + 1
+    return value
+}
+fun structuralPayloadBytes() r: Int64 { unsafe { return seen_memory_used_bytes() } }
+fun structuralPayloadRound() r: Void { unsafe {
+    // Nullable return belongs to the callback child; the function address is
+    // Copy and must never be interpreted as an owning 24-byte header.
+    let callback: (Int, String) -> Int? = makeStructuralNullable
+    let selected = Some<(Int, String) -> Int?>(callback)
+    let borrowed = selected.unwrap()
+    if borrowed(40, "callback").intoSome() != 41 { abort("Source callback payload changed") }
+    selected.free()
+    let callbacks = Array<(Int, String) -> Int?>()
+    callbacks.push(callback)
+    let arrayCallback: (Int, String) -> Int? = callbacks[0]
+    if arrayCallback(41, "callback").intoSome() != 42 { abort("Array callback payload changed") }
+    callbacks.free()
+    if callback(42, "callback").intoSome() != 43 { abort("callback lifetime ended with its container") }
+    var scalar = 47
+    let pointer: *Int = &scalar
+    let address = pointer as Int
+    let boxedPointer = Some<*Int>(pointer)
+    if (boxedPointer.unwrap() as Int) != address { abort("Source pointer payload changed") }
+    boxedPointer.free()
+    let pointers = Array<*Int>()
+    pointers.push(pointer)
+    if (pointers[0] as Int) != address { abort("Array pointer payload changed") }
+    pointers.free()
+    if scalar != 47 { abort("pointer container destroyed its pointee") }
+} }
+fun main() r: Int {
+    structuralPayloadRound()
+    let baseline = structuralPayloadBytes()
+    var round = 0
+    while round < 50 {
+        structuralPayloadRound()
+        if structuralPayloadBytes() != baseline { abort("structural payload container storage leaked") }
+        round = round + 1
+    }
+    println("PASS: callback and pointer payloads preserve container-only ownership")
+    return 0
+}

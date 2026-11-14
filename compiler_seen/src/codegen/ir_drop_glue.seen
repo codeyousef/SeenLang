@@ -368,9 +368,18 @@ fun dropPhysicalType(typeName: String) r: String {
 fun dropCanonicalType(typeName: String) r: String {
     let trimmed = dropTrim(typeName)
     if dropRawNullableLinkType(trimmed) { return trimmed }
-    if trimmed.length() > 1 and trimmed.endsWith("?") {
-        return dropCanonicalType(trimmed.substring(0,
-            trimmed.length() - 1)) + "?"
+    if trimmed.endsWith("?") {
+        let reference = parseTypeRef(trimmed, 0, 0, "")
+        defer { reference.free() }
+        if reference.valid and reference.nullable {
+            reference.nullable = false
+            let payload = reference.canonical()
+            if reference.kind == "named" {
+                return dropCanonicalType(payload) + "?"
+            }
+            reference.nullable = true
+            return reference.canonical()
+        }
     }
     let sourceOption = moduleSourceOptionIdentityImpl(trimmed)
     if sourceOption != "" { return sourceOption }
@@ -406,61 +415,66 @@ fun dropGenericBase(typeName: String) r: String {
 // Top-level type arguments of a generic spelling, trimmed.
 fun dropGenericArguments(typeName: String) r: Array<String> {
     let args = Array<String>()
-    let open = typeName.indexOf("<")
-    if open < 0 or not typeName.endsWith(">") { return args }
-    var depth = 0
-    var start = open + 1
-    var i = open + 1
-    let stop = typeName.length() - 1
-    while i < stop {
-        let code = typeName.byteAt(i)
-        if code == 60 { depth = depth + 1 }
-        if code == 62 { depth = depth - 1 }
-        if code == 44 and depth == 0 {
-            args.push(dropTrim(typeName.substring(start, i)))
-            start = i + 1
-        }
+    if not typeName.contains("<") { return args }
+    let reference = parseTypeRef(typeName, 0, 0, "")
+    defer { reference.free() }
+    if not reference.valid or reference.kind != "named" or reference.nullable { return args }
+    var i = 0
+    while i < reference.arguments.length() {
+        args.push(reference.arguments[i].canonical())
         i = i + 1
     }
-    if stop > start { args.push(dropTrim(typeName.substring(start, stop))) }
     return args
 }
 
 // Qualified closed identities are normal type spellings. Validate their
 // structure instead of discarding their owning fields because of `::`.
-fun dropQualifiedSpellingValid(reference: TypeRef, depth: Int) r: Bool {
-    if depth > 64 or not reference.valid or reference.kind != "named" or
-        reference.ownership != "" or reference.hasBitWidth or
+fun dropStructuredSpellingValid(reference: TypeRef, depth: Int,
+    parameter: Bool) r: Bool {
+    if depth > 64 or not reference.valid or reference.hasBitWidth or
         reference.defaultValue != "" { return false }
-    let name = reference.base
+    if reference.ownership != "" and
+        (not parameter or (reference.ownership != "own" and
+            reference.ownership != "move" and reference.ownership != "borrow" and
+            reference.ownership != "ref")) { return false }
+    if reference.kind == "named" {
+        let name = reference.base
+        var i = 0
+        while i < name.length() {
+            if name.byteAt(i) == ':' {
+                if i == 0 or i + 2 >= name.length() or name.byteAt(i + 1) != ':' { return false }
+                i = i + 2
+            } else { i = i + 1 }
+        }
+    } else if reference.kind == "function" {
+        if reference.arguments.length() == 0 { return false }
+    } else if reference.kind == "pointer" or reference.kind == "const_pointer" or
+        reference.kind == "dynamic" {
+        if reference.arguments.length() != 1 { return false }
+    } else if reference.kind == "constant" {
+        if reference.nullable or reference.arguments.length() != 0 { return false }
+    } else { return false }
     var i = 0
-    while i < name.length() {
-        if name.byteAt(i) == ':' {
-            if i == 0 or i + 2 >= name.length() or name.byteAt(i + 1) != ':' { return false }
-            i = i + 2
-        } else { i = i + 1 }
-    }
-    i = 0
     while i < reference.arguments.length() {
-        if not dropQualifiedSpellingValid(reference.arguments[i], depth + 1) { return false }
+        let functionParameter = reference.kind == "function" and
+            i + 1 < reference.arguments.length()
+        if not dropStructuredSpellingValid(reference.arguments[i], depth + 1,
+            functionParameter) { return false }
         i = i + 1
     }
     return true
 }
 
+fun dropQualifiedSpellingValid(reference: TypeRef, depth: Int) r: Bool {
+    return dropStructuredSpellingValid(reference, depth, false)
+}
+
 fun dropSpellingIsSafe(typeName: String) r: Bool {
     if typeName == "" or typeName == "Unknown" { return false }
     if typeName.contains("\"") or typeName.contains("\\") { return false }
-    if typeName.contains("*") or typeName.contains("[") { return false }
-    if typeName.contains("|") { return false }
-    if typeName.contains(":") or typeName.contains("?") {
-        let reference = parseTypeRef(typeName, 0, 0, "")
-        let valid = dropQualifiedSpellingValid(reference, 0)
-        reference.free()
-        if not valid { return false }
-    }
-    if typeName.contains("(") { return false }
-    return true
+    let reference = parseTypeRef(typeName, 0, 0, "")
+    defer { reference.free() }
+    return dropQualifiedSpellingValid(reference, 0)
 }
 
 fun dropArrayElementType(typeName: String) r: String {
@@ -475,7 +489,12 @@ fun dropArrayElementType(typeName: String) r: String {
 fun dropOptionPayloadType(typeName: String) r: String {
     let canonical = dropCanonicalType(typeName)
     if canonical.endsWith("?") {
-        return canonical.substring(0, canonical.length() - 1)
+        let reference = parseTypeRef(canonical, 0, 0, "")
+        defer { reference.free() }
+        if reference.valid and reference.nullable {
+            reference.nullable = false
+            return reference.canonical()
+        }
     }
     if moduleSourceOptionIdentityImpl(canonical) != "" { return "" }
     if not canonical.startsWith("Option<") { return "" }
@@ -2399,7 +2418,8 @@ fun dropAppendObjectGlue(output: StringBuilder, typeName: String,
     output.append("  %isnull = icmp eq i64 %cur, 0\n")
     output.append("  br i1 %isnull, label %done, label %live\nlive:\n")
     output.append("  %p = inttoptr i64 %cur to ptr\n")
-    output.append(dropRegionalBodyGate(emittedName, "%p"))
+    // Residual definitions share the actual allocation's registered callback.
+    output.append(dropRegionalBodyGate(typeName, "%p"))
     // D4: user drop body first, then the owned fields in declaration order,
     // then the storage.
     if usesFrame {
@@ -2670,8 +2690,11 @@ fun dropAppendNullableViewGlue(output: StringBuilder, typeName: String,
     output.append(dropGlueHeader(typeName))
     if ownershipIsSourceNullableHeader(typeName) {
         var physicalPayload = payloadType
-        if physicalPayload.endsWith("?") {
-            physicalPayload = physicalPayload.substring(0, physicalPayload.length() - 1)
+        let reference = parseTypeRef(payloadType, 0, 0, "")
+        defer { reference.free() }
+        if reference.valid and reference.nullable {
+            reference.nullable = false
+            physicalPayload = reference.canonical()
         }
         if not dropRawNullableLinkType(physicalPayload + "?") {
             let innerDescriptor = ownershipNullableHeaderTypeFor(physicalPayload)

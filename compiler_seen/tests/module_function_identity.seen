@@ -69,6 +69,41 @@ fun sourceOptionIdentity() r: Void {
     requireModuleIdentity(ownedOptionGlue.contains("String?.__drop") and
         ownedOptionGlue.contains("@seen_inline_storage_free") and
         ownedOptionGlue.contains("@__seen_str_release"))
+    // A nullable callback return/pointee never turns the callback/pointer
+    // itself into an owning header. Only an actual outer '?' owns storage.
+    requireModuleIdentity(dropTypeKind("(Int, String) -> Int?") == 0 and
+        dropOptionPayloadType("(Int, String) -> Int?") == "" and
+        dropTypeKind("*Int?") == 0 and dropOptionPayloadType("*Int?") == "" and
+        dropTypeKind("((Int, String) -> Int?)?") == 4 and
+        dropOptionPayloadType("((Int, String) -> Int?)?") == "(Int, String) -> Int?" and
+        dropTypeKind("(*Int?)?") == 4 and
+        dropOptionPayloadType("(*Int?)?") == "*Int?")
+    requireModuleIdentity(dropSpellingIsSafe("Array<(ref:Int, String) -> Int?>") and
+        not dropSpellingIsSafe("Array<own:Int>") and
+        not dropSpellingIsSafe("Array<(Int,, String) -> Int>") and
+        not dropSpellingIsSafe("Array<*Int>garbage"))
+    requireModuleIdentity(dropArrayElementType("Array<Int>?") == "" and
+        dropTypeKind("Array<Int>?") == 4 and
+        dropOptionPayloadType("Array<Int>?") == "Array<Int>" and
+        dropTypeKind("Option<Array<Int>>") == 3 and
+        dropSpellingIsSafe("Array<dyn Trait>") and
+        dropSpellingIsSafe("Bounded<Int, 32>"))
+    requireModuleIdentity(dropArrayElementType("Array<(Int, String) -> Int?>") == "(Int, String) -> Int?" and
+        dropTypeKind("Array<(Int, String) -> Int?>") == 2 and
+        dropTypeKind("Array<*Int?>") == 2 and
+        dropTypeKind("Option<(Int, String) -> Int?>") == 3 and
+        dropTypeKind("Option<*Int?>") == 3)
+    let callbackGlue = dropGlueDefinitionsFor("Option<(Int, String) -> Int?>")
+    requireModuleIdentity(callbackGlue.contains("@seen_inline_storage_free") and
+        callbackGlue.contains("@seen_pool_free") and
+        not callbackGlue.contains("call void @\"(Int, String) -> Int?.__drop\""))
+    let pointerGlue = dropGlueDefinitionsFor("Option<*Int?>")
+    requireModuleIdentity(pointerGlue.contains("@seen_inline_storage_free") and
+        pointerGlue.contains("@seen_pool_free") and
+        not pointerGlue.contains("call void @\"*Int?.__drop\""))
+    let callbackViewGlue = dropGlueDefinitionsFor(
+        ownershipSourceNullableHeaderTypeFor("(Int, String) -> Int?"))
+    requireModuleIdentity(callbackViewGlue.contains("__seen_nullable_header<(Int, String) -> Int?>.__drop"))
     let sourceViewGlue = dropGlueDefinitionsFor(ownershipSourceNullableHeaderTypeFor("String"))
     requireModuleIdentity(sourceViewGlue.contains("__seen_nullable_header<String>.__drop") and
         sourceViewGlue.contains("@seen_inline_storage_free(ptr %p, i64 16, i64 8)") and

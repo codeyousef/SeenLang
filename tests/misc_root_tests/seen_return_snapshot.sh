@@ -255,7 +255,7 @@ done
 
 # Consuming nullable extraction must preserve each payload representation and
 # release only the header and optional aggregate box, never moved members.
-for case_name in main nominal link queries nullable-signatures; do
+for case_name in main nominal link queries nullable-signatures structural-payloads; do
     source="$ROOT_DIR/tests/fixtures/option-consuming-extraction/$case_name.seen"
     SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_DIR/option-extraction-$case_name-check.log" 2>&1
     for profile in fast release undefined address; do
