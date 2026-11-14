@@ -33,6 +33,7 @@ extern "C" fun seen_executor_core_bind(lease: *UInt64, wrapper: Int,
 extern "C" fun seen_executor_core_clone_bound(token: UInt64, wrapper: Int,
     payload: Int, newWrapper: Int, bound: *UInt64) r: Int32
 extern "C" fun seen_executor_core_release(lease: *UInt64) r: Int32
+extern "C" fun seen_executor_core_finish_cleanup(payload: Int) r: Int32
 extern "C" fun seen_executor_core_release_bound(bound: *UInt64, wrapper: Int,
     payload: Int) r: Int32
 extern "C" fun seen_executor_core_set_mutex(token: UInt64, wrapper: Int,
@@ -707,6 +708,11 @@ fun executorDisposeCore(address: Int) r: Void {
     let core = address as ExecutorCore
     if core.dispose() != (0 as Int32) {
         abort("executor final core cleanup failed")
+    }
+    // No legitimate allocation can reuse this address before core.free().
+    // Clear only its duplicate-adoption publication, not the finalizing slot.
+    if seen_executor_core_finish_cleanup(address) != (0 as Int32) {
+        abort("executor core cleanup lost its native callback authority")
     }
     core.free()
 }

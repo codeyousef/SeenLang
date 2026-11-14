@@ -159,6 +159,43 @@ static SeenExecutorCoreSlot seen_executor_cores[SEEN_EXECUTOR_CORE_SLOTS];
 static pthread_mutex_t seen_executor_core_registry = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic uint64_t seen_executor_core_count;
 
+/* The callback's payload remains published until its child cleanup is done.
+ * Immediately before freeing the source header, that exact callback may
+ * unpublish the address. The occupied control is still reserved until return.
+ * A stack of TLS frames supports reentrant finalizers without granting other
+ * threads or unrelated callbacks authority over this allocation. */
+typedef struct SeenExecutorFinalizing {
+    SeenExecutorCoreSlot *slot;
+    int64_t payload;
+    int finished;
+    struct SeenExecutorFinalizing *previous;
+} SeenExecutorFinalizing;
+static _Thread_local SeenExecutorFinalizing *seen_executor_finalizing;
+static void seen_executor_invoke_cleanup(SeenExecutorCoreSlot *slot,
+    int64_t payload, SeenExecutorCoreCleanup cleanup) {
+    SeenExecutorFinalizing frame = {slot, payload, 0, seen_executor_finalizing};
+    seen_executor_finalizing = &frame;
+    cleanup(payload);
+    seen_executor_finalizing = frame.previous;
+}
+int32_t seen_executor_core_finish_cleanup(int64_t payload) {
+    SeenExecutorFinalizing *frame = seen_executor_finalizing;
+    if (!frame || frame->payload != payload || frame->finished)
+        return SEEN_SYNC_INVALID;
+    if (pthread_mutex_lock(&seen_executor_core_registry) != 0)
+        return SEEN_SYNC_UNAVAILABLE;
+    SeenExecutorCoreSlot *slot = frame->slot;
+    if (slot && (!slot->occupied || slot->payload != payload ||
+        atomic_load_explicit(&slot->strong, memory_order_relaxed) != 0)) {
+        pthread_mutex_unlock(&seen_executor_core_registry);
+        return SEEN_SYNC_INVALID;
+    }
+    if (slot) slot->payload = 0;
+    frame->finished = 1;
+    pthread_mutex_unlock(&seen_executor_core_registry);
+    return SEEN_SYNC_OK;
+}
+
 /* Caller holds registry lock. A zero count is finalizing, never retainable. */
 static SeenExecutorCoreSlot *seen_executor_core_slot(uint64_t lease) {
     uint32_t low = (uint32_t)lease;
@@ -216,7 +253,8 @@ int32_t seen_executor_core_adopt(int64_t payload, int64_t cleanup,
      * free another live control's payload. This violates consuming adoption's
      * unique-owner precondition: fail closed without touching that owner. */
     if (status == SEEN_SYNC_INVALID) abort();
-    ((SeenExecutorCoreCleanup)(uintptr_t)cleanup)(payload);
+    seen_executor_invoke_cleanup(NULL, payload,
+        (SeenExecutorCoreCleanup)(uintptr_t)cleanup);
     return status;
 }
 
@@ -271,7 +309,7 @@ int32_t seen_executor_core_release(uint64_t *lease) {
     /* Keep occupied while callback runs: no duplicate registration of the
      * same live payload, and no slot reuse while finalization is in flight. */
     pthread_mutex_unlock(&seen_executor_core_registry);
-    cleanup(payload);
+    seen_executor_invoke_cleanup(slot, payload, cleanup);
     if (pthread_mutex_lock(&seen_executor_core_registry) != 0) abort();
     slot->payload = 0;
     slot->cleanup = NULL;
@@ -970,10 +1008,20 @@ int32_t seen_executor_core_register(int64_t payload, int64_t cleanup,
     uint64_t *out_lease) {
     (void)payload; (void)cleanup; (void)out_lease; return SEEN_SYNC_UNSUPPORTED;
 }
+static _Thread_local int64_t seen_executor_unsupported_finalizing;
+int32_t seen_executor_core_finish_cleanup(int64_t payload) {
+    if (!payload || seen_executor_unsupported_finalizing != payload)
+        return SEEN_SYNC_INVALID;
+    seen_executor_unsupported_finalizing = 0;
+    return SEEN_SYNC_OK;
+}
 int32_t seen_executor_core_adopt(int64_t payload, int64_t cleanup,
     uint64_t *out_lease) {
     if (!payload || !cleanup || !out_lease || *out_lease) abort();
+    int64_t previous = seen_executor_unsupported_finalizing;
+    seen_executor_unsupported_finalizing = payload;
     ((SeenExecutorCoreCleanup)(uintptr_t)cleanup)(payload);
+    seen_executor_unsupported_finalizing = previous;
     return SEEN_SYNC_UNSUPPORTED;
 }
 int32_t seen_executor_core_retain(uint64_t lease, uint64_t *out_lease) {

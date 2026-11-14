@@ -25,6 +25,10 @@ int32_t seen_executor_core_adopt(int64_t payload, int64_t cleanup,
 int32_t seen_executor_core_retain(uint64_t lease, uint64_t *out_lease);
 int32_t seen_executor_core_release(uint64_t *lease);
 int32_t seen_executor_core_view(uint64_t lease, int64_t *out_payload);
+/* Called only by the actual last-owner/adoption-rollback cleanup, after
+ * child cleanup and immediately before freeing its source allocation header.
+ * One-shot, exact callback/thread/payload authority; no count/slot release. */
+int32_t seen_executor_core_finish_cleanup(int64_t payload);
 uint64_t seen_executor_live_cores(void);
 /* Bound Seen wrappers prevent safe literals from forging another wrapper's
  * ownership. Every operation verifies actual wrapper address and payload.

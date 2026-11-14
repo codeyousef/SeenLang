@@ -73,6 +73,74 @@ static CoreProbe *new_core(void) {
     probe->expected_join = 0;
     return probe;
 }
+static _Atomic int finished_cleanups;
+static void *finish_wrong_thread(void *raw) {
+    assert(seen_executor_core_finish_cleanup((int64_t)(uintptr_t)raw) ==
+        SEEN_SYNC_INVALID);
+    return NULL;
+}
+static void finished_cleanup(int64_t payload) {
+    assert(seen_executor_core_finish_cleanup(payload) == SEEN_SYNC_OK);
+    assert(seen_executor_core_finish_cleanup(payload) == SEEN_SYNC_INVALID);
+    atomic_fetch_add(&finished_cleanups, 1);
+    seen_pool_free((void *)(uintptr_t)payload, sizeof(CoreProbe));
+}
+static void reuse_during_finalizer(int64_t payload) {
+    uint64_t duplicate = 0;
+    assert(seen_executor_core_register(payload,
+        (int64_t)(uintptr_t)finished_cleanup, &duplicate) == SEEN_SYNC_INVALID);
+    assert(!duplicate); /* still live until the exact pre-header-free point */
+    pthread_t thread;
+    assert(pthread_create(&thread, NULL, finish_wrong_thread,
+        (void *)(uintptr_t)payload) == 0);
+    assert(pthread_join(thread, NULL) == 0);
+    assert(seen_executor_core_finish_cleanup(payload + 1) == SEEN_SYNC_INVALID);
+    assert(seen_executor_core_finish_cleanup(payload) == SEEN_SYNC_OK);
+    seen_pool_free((void *)(uintptr_t)payload, sizeof(CoreProbe));
+    CoreProbe *reused = new_core();
+    /* The actual same-thread pool slot is reusable before the old callback
+       returns. A second control must own it without freeing the old slot. */
+    assert((int64_t)(uintptr_t)reused == payload);
+    uint64_t replacement = 0;
+    assert(seen_executor_core_register(payload,
+        (int64_t)(uintptr_t)finished_cleanup, &replacement) == SEEN_SYNC_OK);
+    assert(seen_executor_live_cores() == 2);
+    assert(seen_executor_core_release(&replacement) == SEEN_SYNC_OK);
+    assert(seen_executor_live_cores() == 1);
+    /* Nested cleanup restored the already-finished outer callback frame. */
+    assert(seen_executor_core_finish_cleanup(payload) == SEEN_SYNC_INVALID);
+    atomic_fetch_add(&finished_cleanups, 1);
+}
+static void finalizer_publication_protocol(void) {
+    assert(seen_executor_live_cores() == 0);
+    CoreProbe *probe = new_core();
+    int64_t payload = (int64_t)(uintptr_t)probe;
+    assert(seen_executor_core_finish_cleanup(payload) == SEEN_SYNC_INVALID);
+    uint64_t root = 0;
+    assert(seen_executor_core_register(payload,
+        (int64_t)(uintptr_t)reuse_during_finalizer, &root) == SEEN_SYNC_OK);
+    assert(seen_executor_core_release(&root) == SEEN_SYNC_OK && !root);
+    assert(atomic_load(&finished_cleanups) == 2);
+    assert(seen_executor_core_finish_cleanup(payload) == SEEN_SYNC_INVALID);
+    assert(seen_executor_live_cores() == 0);
+    /* Consuming adoption's budget-failure callback has the same one-shot
+       authority although this payload was never published in a control. */
+    uint64_t held[4] = {0};
+    for (int i = 0; i < 4; ++i) {
+        CoreProbe *item = new_core();
+        assert(seen_executor_core_register((int64_t)(uintptr_t)item,
+            (int64_t)(uintptr_t)finished_cleanup, &held[i]) == SEEN_SYNC_OK);
+    }
+    uint64_t rejected = 0;
+    probe = new_core();
+    assert(seen_executor_core_adopt((int64_t)(uintptr_t)probe,
+        (int64_t)(uintptr_t)finished_cleanup, &rejected) == SEEN_SYNC_LIMIT);
+    assert(!rejected && atomic_load(&finished_cleanups) == 3);
+    for (int i = 0; i < 4; ++i)
+        assert(seen_executor_core_release(&held[i]) == SEEN_SYNC_OK);
+    assert(atomic_load(&finished_cleanups) == 7);
+    assert(seen_executor_live_cores() == 0);
+}
 static uint64_t register_core(CoreProbe *probe) {
     uint64_t lease = 0;
     assert(seen_executor_core_register((int64_t)(uintptr_t)probe,
@@ -464,6 +532,7 @@ int main(int argc, char **argv) {
         (int64_t)(uintptr_t)&wrappers[0], address) == SEEN_SYNC_INVALID);
     assert(seen_executor_live_core_leases() == 0);
     assert(atomic_load(&cleanups) == 9);
+    finalizer_publication_protocol();
     assert(seen_executor_live_cores() == 0);
     assert(seen_memory_used_bytes() == baseline);
     puts("PASS: bounded core ownership, concurrency, rollback, join ordering, region rejection");
