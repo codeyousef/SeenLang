@@ -1455,6 +1455,13 @@ fun bcTypeOf(bc: BorrowCheck, expression: ParserExpressionNode) r: String {
         return bcElementType(bcTypeOf(bc, expression.operands[0]))
     }
     if kind == "Call" {
+        let resolved = bcResolveCall(bc, expression)
+        defer {
+            resolved.parameters.free(); resolved.parameterTypes.free()
+            resolved.declaredParameters.free(); resolved.declaredRef.free()
+            resolved.free()
+        }
+        if resolved.returnType != "" { return bcTypeCore(resolved.returnType) }
         let callee = expression.callee
         let functionIndex = bcFindFunction(bc, callee)
         if functionIndex >= 0 {
@@ -1465,6 +1472,17 @@ fun bcTypeOf(bc: BorrowCheck, expression: ParserExpressionNode) r: String {
         return ""
     }
     if kind == "MethodCall" {
+        // Resolve the actual declaration before the legacy name fallback.
+        // Resolution descends only into receiver/argument children, never
+        // back into this same call. Imported generic queries therefore keep
+        // their actual payload type for a following receiver call.
+        let resolved = bcResolveCall(bc, expression)
+        defer {
+            resolved.parameters.free(); resolved.parameterTypes.free()
+            resolved.declaredParameters.free(); resolved.declaredRef.free()
+            resolved.free()
+        }
+        if resolved.returnType != "" { return bcTypeCore(resolved.returnType) }
         var receiverType = ""
         if expression.literalValue != "" {
             if bcNameIsType(bc, expression.literalValue) {
@@ -2499,11 +2517,90 @@ fun bcMethodReturnsView(receiverType: String, method: String) r: Bool {
     return bcTypeBase(receiverType) == "StringBuilder" and method == "view"
 }
 
+// Instantiate a real method result in its declaration's scope. The receiver
+// carries actual arguments; aliases and recorded parent edges preserve them.
+// No method leaf or nominal basename establishes result type authority.
+fun bcDeclaredMethodResultIdentity(bc: BorrowCheck, receiverIdentity: String,
+    methodCanonical: String, moduleName: String, depth: Int) r: String {
+    if depth >= 32 or receiverIdentity.length() > 4096 { return "" }
+    let receiver = parseTypeRef(receiverIdentity, 0, 0, "")
+    defer { receiver.free() }
+    if not receiver.valid or receiver.kind != "named" { return "" }
+    var ownerIndex = bc.registry.findCanonical(receiver.base)
+    if ownerIndex < 0 { ownerIndex = bc.registry.lookupIndex(moduleName, receiver.base) }
+    if ownerIndex < 0 { return "" }
+    let owner = bc.registry.canonicalNames[ownerIndex]
+    let kind = bc.registry.kinds[ownerIndex]
+    if kind != "Class" and kind != "Struct" and kind != "Trait" and
+        kind != "Alias" and kind != "TypeAlias" { return "" }
+    let names = Array<String>()
+    defer { names.free() }
+    var generic = 0
+    while generic < bc.registry.genericOwners.length() {
+        if bc.registry.genericOwners[generic] == owner {
+            names.push(bc.registry.genericNames[generic])
+        }
+        generic = generic + 1
+    }
+    if names.length() != receiver.arguments.length() { return "" }
+    var argument = 0
+    while argument < receiver.arguments.length() {
+        if not bcResolveDeclaredIdentity(bc, receiver.arguments[argument], moduleName, 0) { return "" }
+        argument = argument + 1
+    }
+    if kind == "Alias" or kind == "TypeAlias" {
+        let target = parseTypeRef(bc.registry.declarationDetails[ownerIndex], 0, 0, "")
+        defer { target.free() }
+        if not target.valid { return "" }
+        let actual = typeRefSubstitute(target, names, receiver.arguments)
+        defer { actual.free() }
+        return bcDeclaredMethodResultIdentity(bc, actual.canonicalIdentity(),
+            methodCanonical, bc.registry.modules[ownerIndex], depth + 1)
+    }
+    let methodIndex = bc.registry.findCanonical(methodCanonical)
+    if methodIndex < 0 or bc.registry.kinds[methodIndex] != "Method" { return "" }
+    let methodName = bcLastSegment(methodCanonical)
+    if owner + "." + methodName == methodCanonical {
+        let declared = parseTypeRef(bc.registry.callableReturnTypeName(methodIndex), 0, 0, "")
+        defer { declared.free() }
+        if not declared.valid { return "" }
+        let actual = typeRefSubstitute(declared, names, receiver.arguments)
+        defer { actual.free() }
+        if not bcResolveDeclaredIdentity(bc, actual,
+            bc.registry.modules[methodIndex], 0) { return "" }
+        let identity = actual.canonicalIdentity()
+        if bc.registry.hasDecorator(methodCanonical, "async") {
+            return semanticFutureType(identity)
+        }
+        return identity
+    }
+    var row = 0
+    while row < bc.registry.lifecycleFieldOwners.length() {
+        if bc.registry.lifecycleFieldOwners[row] == owner and
+            bc.registry.lifecycleFieldNames[row] == "@parent" {
+            let parent = parseTypeRef(bc.registry.lifecycleFieldTypeNames[row], 0, 0, "")
+            defer { parent.free() }
+            if not parent.valid { return "" }
+            let actual = typeRefSubstitute(parent, names, receiver.arguments)
+            defer { actual.free() }
+            return bcDeclaredMethodResultIdentity(bc, actual.canonicalIdentity(),
+                methodCanonical, bc.registry.lifecycleFieldModules[row], depth + 1)
+        }
+        row = row + 1
+    }
+    return ""
+}
+
 fun bcResolveMethod(bc: BorrowCheck, receiverType: String, method: String,
     argumentCount: Int, display: String) r: BorrowCallee {
 
     let resolved = bcResolveMethodPlain(bc, receiverType, method,
         argumentCount, display)
+    if resolved.known == 1 and resolved.canonical != "" {
+        let actualResult = bcDeclaredMethodResultIdentity(bc, receiverType,
+            resolved.canonical, bc.moduleName, 0)
+        if actualResult != "" { resolved.returnType = actualResult }
+    }
     let base = bcTypeBase(receiverType)
     var auditedQuery = resolved.known != 1
     if resolved.canonical.startsWith("seen_std.src.core.option::Option.") or
@@ -2881,11 +2978,19 @@ fun bcResolveCallPlain(bc: BorrowCheck, expression: ParserExpressionNode)
                 bcLocalCanonical(bc, classNode.name,
                     classNode.methods[local % 100000].name))
             callee.receiver = ""
+            let actualResult = bcDeclaredMethodResultIdentity(bc,
+                expression.literalValue, callee.canonical, bc.moduleName, 0)
+            if actualResult != "" { callee.returnType = actualResult }
             return callee
         }
         let fromRegistry = bcCalleeFromRegistry(bc,
             typeBase + "." + expression.callee, argumentCount, false, display)
-        if fromRegistry.known != 0 { return fromRegistry }
+        if fromRegistry.known != 0 {
+            let actualResult = bcDeclaredMethodResultIdentity(bc,
+                expression.literalValue, fromRegistry.canonical, bc.moduleName, 0)
+            if actualResult != "" { fromRegistry.returnType = actualResult }
+            return fromRegistry
+        }
         let constructor = BorrowCallee.new(display)
         if expression.callee == "new" or expression.callee == "from" or
             expression.callee == "of" {

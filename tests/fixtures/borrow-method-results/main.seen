@@ -1,0 +1,24 @@
+import method_support.{Context, Endpoint as ImportedEndpoint, Envelope as ImportedEnvelope}
+
+// These same-named declarations must not change imported method result types.
+class Endpoint { var unrelated: String }
+class Envelope<T> {
+    var item: T
+    fun unwrap() r: Bool { return true }
+}
+fun read(context: Context, holder: ImportedEnvelope<ImportedEndpoint>) r: Int {
+    return holder.unwrap().sync(context, false)
+}
+fun main() r: Int {
+    let context = Context{value: 7}
+    let holder = ImportedEnvelope<ImportedEndpoint>{item: ImportedEndpoint{value: 5}}
+    if read(context, holder) != 12 { abort("imported generic query lost the actual nested receiver") }
+    let nominal = Envelope<Int>{item: 9}
+    if not nominal.unwrap() { abort("nominal unwrap was treated as payload extraction") }
+    nominal.free()
+    holder.item.free()
+    holder.free()
+    context.free()
+    println("PASS: nested method receivers preserve exact generic result declarations")
+    return 0
+}

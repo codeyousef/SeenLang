@@ -28,7 +28,21 @@ grep -Fq 'E_OWNERSHIP_USE_AFTER_MOVE' "$negative_log" || {
     echo 'FAIL: Path move control did not reach ownership checking' >&2
     exit 1
 }
+method_result_source="$ROOT_DIR/tests/fixtures/borrow-method-results/main.seen"
+run_compiler check "$method_result_source" >"$TMP_DIR/method-results-check.log" 2>&1
+method_result_status=0
+run_compiler check "$ROOT_DIR/tests/fixtures/borrow-method-results/escape-invalid.seen" \
+    >"$TMP_DIR/method-result-escape.log" 2>&1 || method_result_status=$?
+if [ "$method_result_status" -ne 1 ]; then
+    cat "$TMP_DIR/method-result-escape.log" >&2
+    echo "FAIL: nested method borrow rejection returned $method_result_status, expected 1" >&2
+    exit 1
+fi
+grep -Fq 'E_BORROW_CONFLICT' "$TMP_DIR/method-result-escape.log"
 for profile in fast release undefined address; do
+    compile_fixture "$profile" method-results "$method_result_source"
+    run_fixture "$profile" method-results
+    grep -Fxq 'PASS: nested method receivers preserve exact generic result declarations' "$TMP_DIR/method-results-$profile.log"
     compile_fixture "$profile" path-open "$ROOT_DIR/seen_std/tests/fs/fs_path_open_ownership.seen"
     run_fixture "$profile" path-open "$TMP_DIR/path-$profile.data" "$TMP_DIR"
     compile_fixture "$profile" file-owner "$ROOT_DIR/seen_std/tests/fs/fs_file_ownership_contract.seen"

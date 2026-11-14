@@ -1,6 +1,6 @@
 import bootstrap.frontend.{run_frontend}
 import parser.real_parser.{ParserExpressionNode}
-import typechecker.borrow_checker.{BorrowCheck, bcResolveMethod, bcResolveCall, bcDeclare, bcOwnsNullableViewHeader, bcFlagOwnedNullableHeader, bcFlagTypedReceiver, bcFlagParameter, bcDeclaredNullableHasHeader, checkBorrowsModule, bcCollectNullablePayloadHolds, bcPushLoan, bcBorrowSource}
+import typechecker.borrow_checker.{BorrowCheck, bcTypeOf, bcDeclaredMethodResultIdentity, bcResolveMethod, bcResolveCall, bcDeclare, bcOwnsNullableViewHeader, bcFlagOwnedNullableHeader, bcFlagTypedReceiver, bcFlagParameter, bcDeclaredNullableHasHeader, checkBorrowsModule, bcCollectNullablePayloadHolds, bcPushLoan, bcBorrowSource}
 import typechecker.local_types.{LocalTypeTable, resolveLocalTypes}
 import codegen.ir_type_mapping.{normalizeDeclaredTypePartsImpl}
 import typechecker.convention_inference.{conventionSummaryOfModule, solveConventions, inferredSnapshotText}
@@ -9,6 +9,60 @@ import typechecker.lexical_semantic.{collectLexicalSemanticModule}
 import typechecker.ownership_rules.{conventionTableClear, conventionTableSet,
     conventionTableText, conventionTableLoad, conventionTableWord, functionResultHasBorrowedNullablePayload,
     ownershipNullableHeaderType, ownershipIsNullableConstructor, ownershipNativeNullableLookup, ownershipNativeNullableLookupIn, ownershipConsumingNullablePayload}
+
+fun importedGenericMethodResultTypes() r: Bool {
+    conventionTableClear()
+    let registry = SemanticDeclarationRegistry.new()
+    let support = run_frontend("class Context { var value: Int } " +
+        "class Endpoint { fun sync(context: Context, flag: Bool) r: Int { return context.value } } " +
+        "class Wrapper<T> { var item: T; fun unwrap() r: T { return this.item } } " +
+        "class Child<U> extends Wrapper<U> {} " +
+        "class Batch<T> { var values: Array<T>; fun entries() r: Array<T> { return this.values } }",
+        "method-support.seen")
+    let consumer = run_frontend("class Wrapper<T> { fun unwrap() r: Bool { return true } }",
+        "method-consumer.seen")
+    if not support.success or not consumer.success { return false }
+    let supportDeclarations = collectLexicalSemanticModule(support.program,
+        "method_support", "method-support.seen", registry)
+    let consumerDeclarations = collectLexicalSemanticModule(consumer.program,
+        "method_consumer", "method-consumer.seen", registry)
+    if supportDeclarations.diagnostics.length() != 0 or
+        consumerDeclarations.diagnostics.length() != 0 { return false }
+    registry.registerImport("method_consumer", "RenamedEndpoint", "method_support", "Endpoint")
+    registry.registerDeclaration("method_alias", "View", "TypeAlias",
+        "method_alias::View", "method-alias.seen", 1, 1)
+    registry.registerGenericParameter("method_alias::View", "P")
+    registry.setDeclarationDetail("method_alias::View", "method_support::Wrapper<P>")
+    let checker = BorrowCheck.new(registry, LocalTypeTable.new(),
+        "method_consumer", "method-consumer.seen")
+    bcDeclare(checker, "wrapper", 1, true, "method_support::Wrapper<RenamedEndpoint>", -1, 0, "local")
+    let query = ParserExpressionNode.new()
+    query.kind = "MethodCall"; query.literalValue = "wrapper"; query.callee = "unwrap"
+    if bcTypeOf(checker, query) != "method_support::Endpoint" { return false }
+    let sync = ParserExpressionNode.new()
+    sync.kind = "MethodCall"; sync.callee = "sync"; sync.operands.push(query)
+    let resolved = bcResolveCall(checker, sync)
+    if resolved.known != 1 or resolved.canonical != "method_support::Endpoint.sync" or
+        resolved.returnType != "Int" { return false }
+    let batch = bcResolveMethod(checker, "method_support::Batch<RenamedEndpoint>",
+        "entries", 0, "batch.entries")
+    if batch.returnType != "Array<method_support::Endpoint>" { return false }
+    if bcDeclaredMethodResultIdentity(checker, "method_support::Child<RenamedEndpoint>",
+        "method_support::Wrapper.unwrap", "method_consumer", 0) != "method_support::Endpoint" or
+        bcDeclaredMethodResultIdentity(checker, "method_alias::View<RenamedEndpoint>",
+            "method_support::Wrapper.unwrap", "method_consumer", 0) != "method_support::Endpoint" or
+        bcDeclaredMethodResultIdentity(checker, "method_support::Wrapper<Int,String>",
+            "method_support::Wrapper.unwrap", "method_consumer", 0) != "" { return false }
+    let nominal = bcResolveMethod(checker, "method_consumer::Wrapper<RenamedEndpoint>",
+        "unwrap", 0, "nominal.unwrap")
+    if nominal.returnType != "Bool" { return false }
+    // Repeated receiver actuals must not contaminate the cached declaration.
+    let scalar = bcResolveMethod(checker, "method_support::Wrapper<UInt8>",
+        "unwrap", 0, "scalar.unwrap")
+    let object = bcResolveMethod(checker, "method_support::Wrapper<RenamedEndpoint>",
+        "unwrap", 0, "object.unwrap")
+    return scalar.returnType == "UInt8" and object.returnType == "method_support::Endpoint"
+}
 
 fun canonicalWrapperQueryPayloadTypes() r: Bool {
     conventionTableClear()
@@ -405,6 +459,7 @@ fun main() r: Int {
     if not deferredReturnedRootContract() { return 15 }
     if not intrinsicPlaceArgumentContract() { return 14 }
     if not canonicalWrapperQueryPayloadTypes() { return 13 }
+    if not importedGenericMethodResultTypes() { return 19 }
     conventionTableClear()
     if functionResultHasBorrowedNullablePayload("m::get") { return 1 }
     conventionTableSet("m::get", -9, "nullable-header", "physical header ownership")
