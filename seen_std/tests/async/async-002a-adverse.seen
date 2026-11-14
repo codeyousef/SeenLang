@@ -95,7 +95,7 @@ fun waitingErrors(ctx: AsyncOperationContext, cancelled: AsyncOperationContext,
     expectError(handle.join(expired), "async.timeout", 3 as UInt64)
     must(handle.cancel()); let ignored = addOne(gate)
     expectError(handle.join(ctx), "async.cancelled", 3 as UInt64)
-    handle.free(); must(pool.release()); closeCounter(started); closeCounter(gate)
+    handle.free(); must(pool.release()); pool.free(); closeCounter(started); closeCounter(gate)
 }
 fun errorStatuses() r: Void {
     var index = 0
@@ -176,7 +176,7 @@ fun retainedClosedCore() r: Void {
             seen_executor_live_cores() != before + (1 as UInt64) {
             abort("close discarded a retained core or left a worker running")
         }
-        must(pool.release())
+        must(pool.release()); pool.free()
         if not retained.isClosed() or retained.progress() != (0 as UInt64) or
             seen_executor_live_cores() != before + (1 as UInt64) {
             abort("coordinator release invalidated an outstanding lease")
@@ -269,7 +269,7 @@ fun joinAllocationAuthority(ctx: AsyncOperationContext) r: Void { unsafe {
         waitCounter(releases, (round * 2 + 2) as Int64)
         round = round + 1
     }
-    must(pool.close()); must(pool.release())
+    must(pool.close()); must(pool.release()); pool.free()
     // A genuine closed instantiation of the second task type has its own
     // admitted owner and returns that actual typed resource intact.
     let otherPool = must(MultithreadExecutor<WrongJoinProbe>.create(cfg))
@@ -280,7 +280,7 @@ fun joinAllocationAuthority(ctx: AsyncOperationContext) r: Void { unsafe {
     if completed.number != 73 or completed.values[0] != 73 {
         abort("fresh second-type Join returned a different task layout")
     }
-    completed.release(); otherHandle.free(); must(otherPool.release())
+    completed.release(); otherHandle.free(); must(otherPool.release()); otherPool.free()
     if atomicValue(executions) != (50 as Int64) { abort("abandoned joins changed execution count") }
     cfg.free(); closeCounter(executions); closeCounter(releases); closeCounter(started); closeCounter(gate)
     if seen_memory_used_bytes() != before { abort("join allocation authority leaked resources") }
@@ -312,7 +312,7 @@ fun rejectedOwnerRoundTrip(ctx: AsyncOperationContext) r: Void { unsafe {
     if returned as Int != identity or returned.values[0] != 61 {
         abort("retry replaced the rejected task owner")
     }
-    returned.release(); retry.free(); must(pool.release())
+    returned.release(); retry.free(); must(pool.release()); pool.free()
     if atomicValue(executions) != (2 as Int64) or atomicValue(releases) != (2 as Int64) {
         abort("rejected task retry changed exact execution/destructor counts")
     }
@@ -364,7 +364,7 @@ fun main() r: Int { unsafe {
     let recoveredretained = rejectedSpawn(pool.spawn(retained, retained, ctx), "async.invalid", 0 as UInt64)
     recoveredretained.release()
     expectError(pool.core.unwrap().observe(0, 0, true), "async.invalid", 0 as UInt64)
-    must(pool.release())
+    must(pool.release()); must(pool.release()); pool.free()
     executorReleaseContext(ctx); executorReleaseContext(cancelled); executorReleaseContext(expired)
     if seen_memory_used_bytes() != memory or seen_executor_live_threads() != threads or
         seen_sync_live_mutexes() != mutexes or seen_sync_live_conditions() != conditions {

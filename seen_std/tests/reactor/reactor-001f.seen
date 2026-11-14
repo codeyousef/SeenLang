@@ -23,11 +23,11 @@ fun main() r: Int {
     limits.workers = 0
     let invalid = TypedWorkerPool<BlockingProbe>.create("blocking", limits, placement)
     if not invalid.isErr() or invalid.unwrapErr().code != "async.limit" { return 1 }
-    invalid.unwrapErr().free(); invalid.releaseContainer()
+    invalid.intoErr().free()
     limits.workers = 1
     let opened = TypedWorkerPool<BlockingProbe>.create("blocking", limits, placement)
     if opened.isErr() { return 2 }
-    let pool = opened.unwrap(); opened.releaseContainer()
+    let pool = opened.intoOk()
     limits.free(); placement.release()
     let ctx = AsyncOperationContext{operation: OperationContext{
         cancellation: false, monotonicDeadline: 9223372036854775807 as Int64,
@@ -39,15 +39,15 @@ fun main() r: Int {
     let job = BlockingProbe{value: 7}
     let submitted = pool.submit(job, job, ctx)
     if submitted.isErr() { return 3 }
-    let handle = submitted.unwrap(); submitted.releaseContainer()
+    let handle = submitted.intoOk()
     let joined = handle.join(ctx)
     if joined.isErr() { return 4 }
-    let value = joined.unwrap(); joined.releaseContainer()
+    let value = joined.intoOk()
     if value.value != 8 { return 5 }
     value.release()
-    let freed = handle.release(); freed.releaseContainer()
+    let freed = handle.release(); if freed.isErr() { return 8 }; freed.releaseContainer(); handle.free()
     let closed = pool.close(); if closed.isErr() { return 6 }; closed.releaseContainer()
-    let released = pool.release(); if released.isErr() { return 7 }; released.releaseContainer()
+    let released = pool.release(); if released.isErr() { return 7 }; released.releaseContainer(); pool.free()
     executorReleaseContext(ctx)
     println("PASS: REACTOR-001F_happy")
     println("PASS: REACTOR-001F_partial")

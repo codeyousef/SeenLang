@@ -117,22 +117,22 @@ fun main() r: Int { unsafe {
         let handle = must(submitPoolProbe(pools.cpu,probe(0, i, releases, started), ctx))
         let value = must(handle.join(ctx))
         if value.result != i * 2 { return 7 }
-        value.release(); must(handle.release())
+        value.release(); must(handle.release()); handle.free()
         if seen_executor_live_threads() != threadBaseline + (2 as UInt64) { return 8 }
         i = i + 1
     }
     println("PASS: ASYNC-002C_happy")
     let failed = must(submitPoolProbe(pools.cpu,probe(2, 0, releases, started), ctx))
     if not errorIs(failed.join(ctx), "async.unsupported_platform") { return 9 }
-    must(failed.release())
+    must(failed.release()); failed.free()
     must(blocked.cancel())
     if not errorIs(blocked.join(ctx), "async.cancelled") { return 10 }
-    must(blocked.release())
+    must(blocked.release()); blocked.free()
     println("PASS: ASYNC-002C_cancel")
     let abandoned = must(submitPoolProbe(pools.cpu,probe(0, 1, releases, started), ctx))
     if not errorIs(abandoned.release(), "async.invalid") { return 11 }
-    must(pools.cpu.close()); must(abandoned.release())
-    must(pools.release())
+    must(pools.cpu.close()); must(abandoned.release()); abandoned.free()
+    must(pools.release()); must(pools.release()); pools.free()
     if atomicValue(releases) != (103 as Int64) { return 12 }
     if seen_sync_atomic_destroy(&releases) != (0 as Int32) or
         seen_sync_atomic_destroy(&started) != (0 as Int32) { return 13 }

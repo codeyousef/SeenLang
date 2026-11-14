@@ -85,7 +85,7 @@ fun main() r: Int { unsafe {
     println("PASS: ASYNC-002E_invalid")
     let handle = must(spawner.spawn("/bin/cat", arguments, environment, ctx))
     let job = must(handle.join(ctx)); let process = must(job.takeProcess())
-    job.release(); must(handle.release())
+    job.release(); must(handle.release()); handle.free()
     if not errorIs(spawner.spawn("/bin/cat", arguments, environment, ctx), "async.limit") { return 2 }
     if not errorIs(spawner.release(), "async.unavailable") { return 3 }
     println("PASS: ASYNC-002E_limit")
@@ -106,19 +106,19 @@ fun main() r: Int { unsafe {
     eof.free(); must(output.release()); span.release()
     let exited = must(process.pollExit())
     if exited.isNone() or exited.unwrap().code != 0 { return 7 }
-    exited.unwrap().free(); exited.free(); must(process.release())
+    exited.intoSome().free(); must(process.release()); process.free()
     println("PASS: ASYNC-002E_happy")
 
     arguments.push("60")
     let sleeping = must(spawner.spawn("/bin/sleep", arguments, environment, ctx))
     let sleepJob = must(sleeping.join(ctx)); let sleeper = must(sleepJob.takeProcess())
-    sleepJob.release(); must(sleeping.release())
+    sleepJob.release(); must(sleeping.release()); sleeping.free()
     must(sleeper.cancel()); awaitNotice(reactor, must(sleeper.notificationLease()), ctx)
     let killed = must(sleeper.pollExit())
     if killed.isNone() or killed.unwrap().signal != 9 { return 8 }
-    killed.unwrap().free(); killed.free(); must(sleeper.release())
+    killed.intoSome().free(); must(sleeper.release()); sleeper.free()
     println("PASS: ASYNC-002E_cancel")
-    arguments.free(); environment.free(); must(spawner.release()); must(pool.release())
+    arguments.free(); environment.free(); must(spawner.release()); spawner.free(); must(pool.release()); pool.free()
 
     let question = must(DnsQuestion.create("Example.Test.", 1, 1101))
     if question.name != "example.test" { return 9 }
@@ -143,7 +143,7 @@ fun main() r: Int { unsafe {
     if not errorIs(query.release(), "async.unavailable") { return 16 }
     lease.release(); must(query.release()); must(resolver.release())
     println("PASS: ASYNC-002E_partial")
-    must(reactor.release()); must(executor.release()); executorReleaseContext(ctx)
+    must(reactor.release()); must(executor.release()); executor.free(); executorReleaseContext(ctx)
     if seen_async_process_live_children() != children or seen_executor_live_threads() != threads or
         seen_sync_live_mutexes() != mutexes or seen_sync_live_conditions() != conditions or
         seen_sync_live_atomics() != atomics or seen_async_readiness_live_handles() != readiness { return 17 }

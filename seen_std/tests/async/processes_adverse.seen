@@ -52,7 +52,7 @@ fun main() r: Int { unsafe {
     let pool = must(TypedWorkerPool<ProcessSpawnJob>.create("blocking", cfg, placement))
     let cpu = must(TypedWorkerPool<ProcessSpawnJob>.create("cpu", cfg, placement))
     cfg.free(); placement.release()
-    expectError(AsyncProcessSpawner.create(cpu, 1, 1 as UInt64), "async.invalid"); must(cpu.release())
+    expectError(AsyncProcessSpawner.create(cpu, 1, 1 as UInt64), "async.invalid"); must(cpu.release()); cpu.free()
     expectError(AsyncProcessSpawner.create(pool, 0, 1 as UInt64), "async.limit")
     expectError(AsyncProcessSpawner.create(pool, 1025, 1 as UInt64), "async.limit")
     expectError(AsyncProcessSpawner.create(pool, 1, 0 as UInt64), "async.limit")
@@ -70,10 +70,10 @@ fun main() r: Int { unsafe {
     expectError(spawner.spawn("/bin/true", arguments, clean, ctx), "async.limit"); arguments.free()
     let sleep = ["60"]
     let missing = must(spawner.spawn("/seen-fixture-executable-does-not-exist", clean, clean, ctx))
-    expectError(missing.join(ctx), "async.invalid"); must(missing.release())
+    expectError(missing.join(ctx), "async.invalid"); must(missing.release()); missing.free()
     let first = must(spawner.spawn("/bin/sleep", sleep, clean, ctx))
     let job = must(first.join(ctx)); let process = must(job.takeProcess())
-    expectError(job.takeProcess(), "async.invalid"); job.release(); must(first.release())
+    expectError(job.takeProcess(), "async.invalid"); job.release(); must(first.release()); first.free()
     expectError(spawner.spawn("/bin/true", clean, clean, ctx), "async.limit")
     expectError(spawner.release(), "async.unavailable"); expectError(process.release(), "async.unavailable")
     expectError(process.takeStream(-1), "async.invalid"); expectError(process.takeStream(3), "async.invalid")
@@ -93,13 +93,13 @@ fun main() r: Int { unsafe {
     expectError(process.release(), "async.unavailable"); notification.release()
     must(input.release()); must(output.release()); must(error.release())
     must(process.closeNotification()); expectError(process.notificationLease(), "async.invalid")
-    must(process.release())
+    must(process.release()); must(process.release()); process.free()
     // Releasing an unclaimed successful spawn job must kill/reap its own child.
     let unclaimed = must(spawner.spawn("/bin/sleep", sleep, clean, ctx))
-    let owner = must(unclaimed.join(ctx)); owner.release(); must(unclaimed.release())
-    sleep.free(); clean.free(); must(spawner.release()); must(pool.close())
+    let owner = must(unclaimed.join(ctx)); owner.release(); must(unclaimed.release()); unclaimed.free()
+    sleep.free(); clean.free(); must(spawner.release()); must(spawner.release()); spawner.free(); must(pool.close())
     expectError(AsyncProcessSpawner.create(pool, 1, 1 as UInt64), "async.invalid")
-    must(pool.release()); executorReleaseContext(ctx); executorReleaseContext(cancelled)
+    must(pool.release()); must(pool.release()); pool.free(); executorReleaseContext(ctx); executorReleaseContext(cancelled)
     if seen_memory_used_bytes() != memory or seen_async_process_live_children() != children or
         seen_executor_live_threads() != threads or seen_sync_live_atomics() != atomics or
         seen_sync_live_mutexes() != mutexes or seen_sync_live_conditions() != conditions {

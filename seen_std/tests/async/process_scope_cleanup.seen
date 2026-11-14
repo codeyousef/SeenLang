@@ -26,7 +26,7 @@ fun abandonProcess(spawner: AsyncProcessSpawner, arguments: Array<String>, envir
     let handle = must(spawner.spawn("/bin/sleep", arguments, environment, ctx))
     let job = must(handle.join(ctx))
     let process = must(job.takeProcess())
-    job.release(); must(handle.release())
+    job.release(); must(handle.release()); handle.free()
     let rejected = process.release()
     if rejected.isOkay() { abort("explicit release accepted a live child") }
     let error = rejected.intoErr()
@@ -40,7 +40,7 @@ fun abandonJoinedJob(spawner: AsyncProcessSpawner, arguments: Array<String>, env
     ctx: AsyncOperationContext) r: Int64 {
     let handle = must(spawner.spawn("/bin/sleep", arguments, environment, ctx))
     let job = must(handle.join(ctx))
-    must(handle.release())
+    must(handle.release()); handle.free()
     if job.process.isNone() { abort("successful spawn did not own its child") }
     return job.process.unwrap().pid
 }
@@ -72,7 +72,7 @@ fun lifecycle(mode: Int) r: Void { unsafe {
     }
     arguments.free(); environment.free()
     executorReleaseContext(ctx)
-    must(spawner.release()); must(pool.close()); must(pool.release())
+    must(spawner.release()); spawner.free(); must(pool.close()); must(pool.release()); pool.free()
 } }
 fun main() r: Int { unsafe {
     // Warm the complete Link, worker and process routes before exact accounting.

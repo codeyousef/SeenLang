@@ -38,10 +38,10 @@ fun placementSnapshot(cfg: ExecutorLimits) r: Void { unsafe {
     let ctx = context(); var index = 0
     while index < 2 {
         let job = AdversePoolJob{fail: false}; let handle = must(pool.submit(job, job, ctx))
-        let value = must(handle.join(ctx)); value.release(); must(handle.release())
+        let value = must(handle.join(ctx)); value.release(); must(handle.release()); must(handle.release()); handle.free()
         index = index + 1
     }
-    must(pool.release()); executorReleaseContext(ctx)
+    must(pool.release()); pool.free(); executorReleaseContext(ctx)
 } }
 fun main() r: Int { unsafe {
     let memory = seen_memory_used_bytes(); let threads = seen_executor_live_threads()
@@ -78,21 +78,21 @@ fun main() r: Int { unsafe {
     expectError(handle.isTerminal(), "async.invalid", 0 as UInt64)
     expectError(handle.join(ctx), "async.invalid", 0 as UInt64)
     expectError(handle.joinDetailed(ctx), "async.invalid", 0 as UInt64)
-    must(handle.release())
+    must(handle.release()); must(handle.release()); handle.free()
     let failed = AdversePoolJob{fail: true}; let failureHandle = must(pool.submit(failed, failed, ctx))
     let failure = must(failureHandle.joinDetailed(ctx))
     if failure.progress != (4 as UInt64) or failure.task.isSome() { abort("failed pool task retained ownership") }
     let error = must(failure.takeError())
     if error.code != "async.limit" or error.progress != (4 as UInt64) { abort("failed pool report changed error") }
-    error.free(); failure.release(); must(failureHandle.release())
-    let queue = must(AsyncQueue<AdversePoolJob>.create(pool.executor.core.unwrap(), 1))
+    error.free(); failure.release(); must(failureHandle.release()); failureHandle.free()
+    let queue = must(AsyncQueue<AdversePoolJob>.create(pool.executor.unwrap().core.unwrap(), 1))
     expectError(pool.release(), "async.invalid", 0 as UInt64)
     must(queue.close()); must(queue.release())
     must(pool.shutdown(false)); must(pool.close())
     let stopped = AdversePoolJob{fail: false}
     let recoveredStopped = rejectedSpawn(pool.submit(stopped, stopped, ctx), "async.invalid", 0 as UInt64)
     recoveredStopped.release()
-    must(pool.release()); cfg.free(); placement.release()
+    must(pool.release()); pool.free(); cfg.free(); placement.release()
     executorReleaseContext(ctx); executorReleaseContext(cancelled)
     if seen_memory_used_bytes() != memory or seen_executor_live_threads() != threads or
         seen_sync_live_mutexes() != mutexes or seen_sync_live_conditions() != conditions {
