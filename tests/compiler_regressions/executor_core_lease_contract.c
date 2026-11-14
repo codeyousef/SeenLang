@@ -465,6 +465,49 @@ static void *sync_last_owner_thread(void *raw) {
     assert(seen_executor_sync_release(root->wrapper, SEEN_EXECUTOR_SYNC_ATOMIC) == SEEN_SYNC_OK);
     return NULL;
 }
+static int64_t sync_outer_finalizing;
+static void sync_missing_finish(int64_t payload) { (void)payload; }
+static void sync_inner_finish(int64_t payload) {
+    assert(seen_executor_sync_finish_cleanup(sync_outer_finalizing) == SEEN_SYNC_INVALID);
+    cleanup_sync_state(payload);
+}
+static void sync_outer_finish(int64_t payload) {
+    int wrapper = 0; uint64_t bound = 0;
+    sync_outer_finalizing = payload;
+    CoreProbe *inner = new_core();
+    assert(seen_executor_sync_adopt((int64_t)(uintptr_t)inner,
+        (int64_t)(uintptr_t)sync_inner_finish, SEEN_EXECUTOR_SYNC_ATOMIC,
+        0, 0, 0, (int64_t)(uintptr_t)&wrapper, &bound) == SEEN_SYNC_OK);
+    assert(seen_executor_sync_release((int64_t)(uintptr_t)&wrapper, SEEN_EXECUTOR_SYNC_ATOMIC) == SEEN_SYNC_OK);
+    /* Child finishing must neither finish nor discard the outer TLS frame. */
+    cleanup_sync_state(payload);
+    sync_outer_finalizing = 0;
+}
+static void sync_callback_protocol(void) {
+    pid_t child = fork(); assert(child >= 0);
+    if (!child) {
+        close(STDERR_FILENO);
+        int wrapper = 0; uint64_t bound = 0;
+        CoreProbe *state = new_core();
+        assert(seen_executor_sync_adopt((int64_t)(uintptr_t)state,
+            (int64_t)(uintptr_t)sync_missing_finish, SEEN_EXECUTOR_SYNC_ATOMIC,
+            0, 0, 0, (int64_t)(uintptr_t)&wrapper, &bound) == SEEN_SYNC_OK);
+        (void)seen_executor_sync_release((int64_t)(uintptr_t)&wrapper, SEEN_EXECUTOR_SYNC_ATOMIC);
+        _exit(99);
+    }
+    int status = 0; assert(waitpid(child, &status, 0) == child);
+    assert(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
+    int wrapper = 0; uint64_t bound = 0;
+    int before = atomic_load(&sync_cleanups);
+    CoreProbe *state = new_core();
+    assert(seen_executor_sync_adopt((int64_t)(uintptr_t)state,
+        (int64_t)(uintptr_t)sync_outer_finish, SEEN_EXECUTOR_SYNC_ATOMIC,
+        0, 0, 0, (int64_t)(uintptr_t)&wrapper, &bound) == SEEN_SYNC_OK);
+    assert(seen_executor_sync_release((int64_t)(uintptr_t)&wrapper, SEEN_EXECUTOR_SYNC_ATOMIC) == SEEN_SYNC_OK);
+    assert(atomic_load(&sync_cleanups) == before + 2);
+    assert(seen_executor_sync_finish_cleanup((int64_t)(uintptr_t)state) == SEEN_SYNC_INVALID);
+    assert(seen_executor_live_sync_states() == 0);
+}
 static void counted_sync_state_protocol(void) {
     int before = atomic_load(&sync_cleanups);
     void *region = seen_region_scope_enter(0, 0);
@@ -573,6 +616,7 @@ int main(int argc, char **argv) {
     // Link slabs intentionally stay mapped. Warm/prove that allocator before
     // the heap-only core accounting baseline so retained slabs are explicit.
     test_link_provenance();
+    sync_callback_protocol();
     counted_sync_state_protocol();
     int64_t baseline = seen_memory_used_bytes();
     assert(seen_executor_live_cores() == 0);

@@ -1177,6 +1177,9 @@ static void seen_executor_sync_cleanup(SeenExecutorSyncSlot *slot,
     SeenExecutorSyncFinalizing frame = {slot, payload, 0, seen_executor_sync_finalizing};
     seen_executor_sync_finalizing = &frame;
     cleanup(payload);
+    /* The callback must unpublish immediately before its actual header free.
+     * Do not silently accept a callback that skipped that lifetime boundary. */
+    if (!frame.finished) abort();
     seen_executor_sync_finalizing = frame.previous;
 }
 int32_t seen_executor_sync_finish_cleanup(int64_t payload) {
@@ -1549,6 +1552,7 @@ int32_t seen_executor_sync_adopt(int64_t payload, int64_t cleanup, int32_t kind,
     int64_t previous = seen_executor_sync_unsupported_finalizing;
     seen_executor_sync_unsupported_finalizing = payload;
     ((SeenExecutorCoreCleanup)(uintptr_t)cleanup)(payload);
+    if (seen_executor_sync_unsupported_finalizing != 0) abort();
     seen_executor_sync_unsupported_finalizing = previous;
     return SEEN_SYNC_UNSUPPORTED;
 }

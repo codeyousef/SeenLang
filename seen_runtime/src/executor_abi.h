@@ -53,6 +53,9 @@ int32_t seen_executor_sync_core_clone(uint64_t bound, int64_t wrapper,
 int64_t seen_executor_sync_view(uint64_t bound, int64_t wrapper, int64_t payload,
     int32_t kind, uint64_t guard_bound, int64_t guard_wrapper, int64_t guard_payload);
 int64_t seen_executor_sync_atomic_view(uint64_t bound, int64_t wrapper, int64_t payload);
+/* Mandatory exactly once in the actual cleanup callback, after child cleanup
+ * and immediately before freeing the payload header. Missing finish is fatal.
+ * Nested cleanup restores the outer callback's exact one-shot authority. */
 int32_t seen_executor_sync_finish_cleanup(int64_t payload);
 int32_t seen_executor_sync_is_live(int64_t wrapper, int32_t kind);
 uint64_t seen_executor_live_sync_states(void);
