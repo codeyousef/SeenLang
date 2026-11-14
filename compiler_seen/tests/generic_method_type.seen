@@ -1,22 +1,60 @@
+import codegen.ir_expr_type_driver.{inferExpressionTypeState, inferFunctionValueReturnTypeState}
+import codegen.ir_codegen_global_state.{getActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl}
+import parser.real_parser.{ParserExpressionNode}
 import bootstrap.frontend.{run_frontend_declarations}
 import codegen.ir_codegen_bootstrap_state.{initBootstrapFragileGlobalArrays}
-import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, registerGenericAggregateDeclarationImpl}
-import codegen.ir_module_function_identity.{resetModuleFunctionIdentitiesImpl, prepareModuleFunctionIdentityImpl}
+import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, registerGenericAggregateDeclarationImpl, genericAggregateRegistryImpl}
+import codegen.ir_module_function_identity.{resetModuleFunctionIdentitiesImpl, prepareModuleFunctionIdentityImpl, installModuleFreeFunctionBindingsImpl}
 import codegen.ir_generic_type_specialize.{genericTypeArgumentsImpl,
     specializeGenericTypeImpl}
 import codegen.ir_method_return_type_lookup.{getReceiverMethodReturnTypeImpl}
 import codegen.ir_path_expr.{resolveChainedPathSuffixTypeImpl}
 
+fun functionValueReturnInference() r: Bool {
+    let names = ["callback"]
+    let types = ["() -> Float32?"]
+    let constants = Array<String>()
+    let call = ParserExpressionNode.new()
+    call.kind = "Call"
+    call.callee = "callback"
+    let previousActive = getActiveVarCountWithGlobalStateImpl()
+    setActiveVarCountWithGlobalStateImpl(1)
+    let signatures = ["() -> Float32?", "() -> Int?", "() -> String?", "() -> Array<UInt8>?",
+        "() -> Float32", "() -> String", "() -> Array<Int>", "() -> (Int) -> Int?"]
+    let expected = ["Float32?", "Int?", "String?", "Array<UInt8>?",
+        "Float32", "String", "Array<Int>", "(Int) -> Int?"]
+    var valid = true
+    var index = 0
+    while index < signatures.length() {
+        types[0] = signatures[index]
+        if inferExpressionTypeState(call, names, types, constants) != expected[index] { valid = false }
+        index = index + 1
+    }
+    types[0] = "NullableCallback"
+    if inferExpressionTypeState(call, names, types, constants) != "Float32?" { valid = false }
+    types[0] = "Unknown"
+    if inferExpressionTypeState(call, names, types, constants) != "Unknown" { valid = false }
+    types[0] = "Int"
+    if inferExpressionTypeState(call, names, types, constants) != "Unknown" { valid = false }
+    if inferFunctionValueReturnTypeState("(() -> Int)?") != "Unknown" { valid = false }
+    setActiveVarCountWithGlobalStateImpl(previousActive)
+    call.free(); names.free(); types.free(); constants.free()
+    signatures.free(); expected.free()
+    return valid
+}
+
 fun main() r: Int {
     initBootstrapFragileGlobalArrays()
     resetModuleFunctionIdentitiesImpl()
     resetGenericAggregateSpecializationImpl()
-    let declarations = run_frontend_declarations("class Box<T> { var value: T }",
+    let declarations = run_frontend_declarations("class Box<T> { var value: T }; type NullableCallback = () -> Float32?",
         "method-types.seen", "en")
     if not declarations.success { return 24 }
     registerGenericAggregateDeclarationImpl(declarations.program,
         "method_types", "method-types.seen")
     prepareModuleFunctionIdentityImpl("method_types", "method-types.seen")
+    installModuleFreeFunctionBindingsImpl(genericAggregateRegistryImpl())
+    if not functionValueReturnInference() { return 25 }
     let one = genericTypeArgumentsImpl("Arc<Int>")
     if one.length() != 1 or one[0] != "Int" { return 1 }
     let nested = genericTypeArgumentsImpl(

@@ -1,3 +1,6 @@
+import typechecker.type_ref.{parseTypeRef}
+import codegen.ir_type_mapping.{normalizeSeenTypeNameImpl}
+import codegen.ir_module_function_identity.{moduleMethodReceiverAliasImpl}
 import codegen.ir_generic_aggregate.{genericAggregateTypedResultArgumentImpl, genericAggregateLoweredResultTypeImpl}
 import codegen.ir_module_function_identity.{g_moduleFunctionOwner, moduleClosedTypeIdentityImpl}
 import typechecker.semantic_registry.{semanticFuturePayload}
@@ -675,6 +678,20 @@ fun inferExpressionTypeState(expr: ParserExpressionNode,
     return inferred
 }
 
+// A lexical call is typed by its checked function-value binding, not a
+// same-spelled module function or the indirect emitter's machine word.
+fun inferFunctionValueReturnTypeState(spelling: String) r: String {
+    let resolved = moduleMethodReceiverAliasImpl(spelling)
+    let signature = parseTypeRef(resolved, 0, 0, "")
+    defer { signature.free() }
+    if not signature.valid or signature.kind != "function" or
+        signature.nullable or signature.arguments.length() == 0 {
+        return "Unknown"
+    }
+    return normalizeSeenTypeNameImpl(
+        signature.arguments[signature.arguments.length() - 1].canonicalIdentity())
+}
+
 fun inferExpressionTypeCoreState(expr: ParserExpressionNode,
     varNames: Array<String>, varTypes: Array<String>,
     stringConstants: Array<String>) r: String {
@@ -713,9 +730,9 @@ fun inferExpressionTypeCoreState(expr: ParserExpressionNode,
     }
     if (expr.kind == "Call" or (expr.kind == "MethodCall" and expr.literalValue == "" and expr.operands.length() == 0)) and
         findActiveVariableIndexWithGlobalStateImpl(varNames, expr.callee) >= 0 {
-        // Lexical function pointers use the low-level i64 indirect-call ABI,
-        // not metadata belonging to a same-spelled module function.
-        return "Int"
+        let index = findActiveVariableIndexWithGlobalStateImpl(varNames, expr.callee)
+        if index >= varTypes.length() { return "Unknown" }
+        return inferFunctionValueReturnTypeState(varTypes[index])
     }
     if expr.kind == "Call" or (expr.kind == "MethodCall" and
         expr.literalValue == "" and expr.operands.length() == 0) {
