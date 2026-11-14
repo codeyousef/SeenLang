@@ -153,14 +153,22 @@ receipts do not authorize issue closures or release certification.
   file. All original assertions and sanitizer gates remain required. This is a
   source correction awaiting execution, with no strict geometry-API migration
   or complete leak-freedom claim.
-- Verify48 is running detached `d5f355c1` as `run.ebI5vJ`, with read-back
+- Verify48 at detached `d5f355c1`, admitted as `run.ebI5vJ`, used read-back
   16 GiB aggregate memory, zero swap, OOM group control, 24 tasks and serial
   workers. Its offline inputs have a SHA receipt. It includes the concrete AST
   rematerialization and exact own-class factory replay corrections, native Array
   descriptor identity independent of payload closure, and generic dynamic-trait
   and callback-convention token boundaries. Retained nested-array, native LTO
   and region-baseline failures map to that shared descriptor regression;
-  execution with the corrected compiler remains pending.
+  all 528 modules compiled and linked in 1192 seconds and hello passed.
+  Its diagnostic compiler SHA256 is
+  `855dde52d1e871b337213c9a1505a396db8671b2070940f3ad3886b2eb984b06`.
+  Acceptance progressed past allocator OOM, then failed in the parser fixture:
+  release compatibility revalidation reports unknown hosted concrete Result
+  identities. This new boundary is under investigation. A separate keep-going
+  inventory (`run.ChlxVX`) uses this exact compiler/source with matching
+  read-back controls; it has passed allocator OOM and is still running.
+  Nested-array, native LTO and region execution remain pending.
 - Verify49 is running detached `9409e308` as `run.PlfZBG`, under separately
   admitted matching controls and receipted offline inputs. It additionally
   preserves nullable defaults through validation, both metadata-registration
@@ -169,6 +177,12 @@ receipts do not authorize issue closures or release certification.
   nominal-shadow, inherited/alias and live-borrow controls are wired. Independent
   static review, production ABI preflight and both static safety contracts pass;
   executable verification remains pending. The temporary list stays at 349.
+- Later test-only repairs escape literal opening braces inside generated Source
+  strings, preserving the intended program bytes. Physical layout tests now
+  give each owning registry installation an independently collected registry
+  from the same parsed program, preserving canonical identity and layout
+  assertions. Independent review and static checks pass; these test changes
+  are outside both Verify48 and Verify49 and await a later fixed build.
 - Native56 at `b4ccc49b` passed the complete native executor suite in plain,
   UBSan and ASan configurations under an actual 8 GiB cap, zero swap and 24 tasks.
   A separate translation unit defines strong nominal Option query symbols beside
