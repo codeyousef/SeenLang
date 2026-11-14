@@ -444,6 +444,24 @@ fun testUserDefinedGenericTypeArity() r: Void {
         6, 7, "consumer", noGenerics) == "types::Envelope<String>" and
         aliased.success, "import alias uses canonical declaration arity")
 
+    let canonical = LexicalSemanticResult.new(registry)
+    semanticExpect(resolveSemanticType(canonical, "types::Envelope<types::Plain>",
+        "clone.seen", 7, 9, "template_module", noGenerics) ==
+        "types::Envelope<types::Plain>" and canonical.success,
+        "prepared clone types resolve exact canonical owner and foreign actual declarations")
+    let canonicalMissing = LexicalSemanticResult.new(registry)
+    semanticExpect(resolveSemanticType(canonicalMissing,
+        "missing::Envelope<types::Plain>", "clone.seen", 8, 9,
+        "consumer", noGenerics) == "" and
+        canonicalMissing.diagnostics[0].code == "E_TYPE_UNKNOWN",
+        "an unknown canonical owner cannot borrow an imported same-name declaration")
+    let canonicalArity = LexicalSemanticResult.new(registry)
+    semanticExpect(resolveSemanticType(canonicalArity,
+        "types::Envelope<Int,String>", "clone.seen", 9, 9,
+        "template_module", noGenerics) == "" and
+        canonicalArity.diagnostics[0].code == "E_TYPE_ARITY",
+        "canonical clone spellings retain actual declared generic arity validation")
+
     let missing = LexicalSemanticResult.new(registry)
     semanticExpect(resolveSemanticType(missing, "Envelope", "use.seen", 11,
         13, "consumer", noGenerics) == "" and not missing.success,

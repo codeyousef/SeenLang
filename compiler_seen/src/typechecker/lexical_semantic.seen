@@ -377,8 +377,18 @@ fun resolveSemanticTypeRef(result: LexicalSemanticResult, typeRef: TypeRef,
         resolvedBase = typeRef.base
         if typeRef.base == "Future" { resolvedBase = "__seen_async::Future" }
     } else {
-        let declarationIndex = result.registry.lookupIndex(moduleName,
-            typeRef.base)
+        // Prepared concrete bodies carry canonical identities from the
+        // complete declaration graph, including actual types declared in a
+        // different module. They are not source import aliases to prefix
+        // with this template's module a second time.
+        var declarationIndex = -1
+        if typeRef.base.contains("::") {
+            declarationIndex = result.registry.findCanonical(typeRef.base)
+        }
+        if declarationIndex < 0 {
+            declarationIndex = result.registry.lookupIndex(moduleName,
+                typeRef.base)
+        }
         if declarationIndex == -2 {
             result.addError("E_TYPE_AMBIGUOUS", "type '" + typeRef.base +
                 "' is declared by more than one module", typeRef.file,
