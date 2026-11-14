@@ -75,7 +75,7 @@ fun queueFailures(core: ExecutorCoreLease, ctx: AsyncOperationContext,
     expectError(queue.put(1, ctx), "async.invalid", 0 as UInt64)
     if must(queue.take(ctx)) != 19 { abort("closed queue lost its owned item") }
     expectError(queue.take(ctx), "async.invalid", 0 as UInt64)
-    must(queue.close()); must(queue.release())
+    must(queue.close()); must(queue.release()); queue.free()
 }
 fun waitFailures(core: ExecutorCoreLease, ctx: AsyncOperationContext,
     cancelled: AsyncOperationContext) r: Void {
@@ -157,8 +157,11 @@ fun ownerBudget(core: ExecutorCoreLease, ctx: AsyncOperationContext) r: Void {
     expectError(AsyncBarrier.create(core, 1), "async.limit", 0 as UInt64)
     expectError(AsyncIntReduction.create(core, 1), "async.limit", 0 as UInt64)
     expectError(TaskGroup<AdverseSyncJob>.create(core, 1, ctx), "async.limit", 0 as UInt64)
-    index = 0
-    while index < owners.length() { must(owners[index].close()); must(owners[index].release()); index = index + 1 }
+    owners.reverse()
+    while owners.length() > 0 {
+        let owner = owners.pop()
+        must(owner.close()); must(owner.release()); owner.free()
+    }
     owners.free()
     let empty = must(TaskGroup<AdverseSyncJob>.create(core, 1, ctx))
     must(empty.close()); must(empty.close()); must(empty.release()); empty.free()

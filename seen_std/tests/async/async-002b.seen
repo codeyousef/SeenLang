@@ -11,7 +11,7 @@ import async.wait_group.{AsyncWaitGroup}
 import async.barrier.{AsyncBarrier}
 import async.queue.{AsyncQueue}
 import async.reduction.{AsyncIntReduction}
-import sync.atomic.{AtomicInt, MemoryOrder}
+import sync.atomic.{SharedAtomicInt, MemoryOrder}
 
 extern "C" fun __ThreadYield() r: Void
 extern "C" fun seen_executor_live_threads() r: UInt64
@@ -72,8 +72,8 @@ class SyncProbe {
     var group: AsyncWaitGroup
     var phase: AsyncBarrier
     var reduction: AsyncIntReduction
-    var started: AtomicInt
-    var releases: AtomicInt
+    var started: SharedAtomicInt
+    var releases: SharedAtomicInt
 }
 
 impl ExecutorJob for SyncProbe {
@@ -85,15 +85,15 @@ impl ExecutorJob for SyncProbe {
             if this.mode == 4 { must(this.started.store(1 as Int64, MemoryOrder.SeqCst)) }
             let value = this.queue.take(task.operation())
             if value.isErr() {
-                value.unwrapErr().free(); value.releaseContainer(); return false
+                value.intoErr().free(); return false
             }
-            this.result = value.unwrap(); value.releaseContainer()
+            this.result = value.intoOk()
             return true
         }
         if this.mode == 3 {
             let phase = this.phase.arrive(task.operation())
             if phase.isErr() {
-                phase.unwrapErr().free(); phase.releaseContainer(); return false
+                phase.intoErr().free(); return false
             }
             phase.releaseContainer()
             if not asyncBool(this.reduction.submit(this.index, this.index + 5, task.operation())) {
@@ -107,6 +107,12 @@ impl ExecutorJob for SyncProbe {
     }
     fun release(this: SyncProbe) r: Bool {
         must(this.releases.fetchAdd(1 as Int64, MemoryOrder.SeqCst))
+        this.queue.cleanup(); this.queue.free()
+        this.group.cleanup(); this.group.free()
+        this.phase.cleanup(); this.phase.free()
+        this.reduction.cleanup(); this.reduction.free()
+        must(this.started.close()); this.started.free()
+        must(this.releases.close()); this.releases.free()
         this.free()
         return true
     }
@@ -118,8 +124,8 @@ class Fixture {
     var group: AsyncWaitGroup
     var phase: AsyncBarrier
     var reduction: AsyncIntReduction
-    var started: AtomicInt
-    var releases: AtomicInt
+    var started: SharedAtomicInt
+    var releases: SharedAtomicInt
 
     static fun create() r: Fixture {
         let limits = ExecutorLimits{workers: 1, tasks: 16, queued: 16,
@@ -129,18 +135,19 @@ class Fixture {
             group: must(AsyncWaitGroup.create(pool.core.unwrap(), 2, 2)),
             phase: must(AsyncBarrier.create(pool.core.unwrap(), 2)),
             reduction: must(AsyncIntReduction.create(pool.core.unwrap(), 2)),
-            started: must(AtomicInt.create(0 as Int64)),
-            releases: must(AtomicInt.create(0 as Int64))}
+            started: must(SharedAtomicInt.create(0 as Int64)),
+            releases: must(SharedAtomicInt.create(0 as Int64))}
     }
     fun job(mode: Int, index: Int) r: SyncProbe {
-        return SyncProbe{mode: mode, index: index, result: 0, queue: this.queue,
-            group: this.group, phase: this.phase, reduction: this.reduction,
-            started: this.started, releases: this.releases}
+        return SyncProbe{mode: mode, index: index, result: 0, queue: must(this.queue.cloneShared()),
+            group: must(this.group.cloneShared()), phase: must(this.phase.cloneShared()),
+            reduction: must(this.reduction.cloneShared()),
+            started: must(this.started.cloneShared()), releases: must(this.releases.cloneShared())}
     }
     fun release(context: AsyncOperationContext, expected: Int64) r: Void {
         must(this.queue.close())
-        while this.queue.count > 0 { must(this.queue.take(context)) }
-        must(this.queue.release())
+        while must(this.queue.size()) > 0 { must(this.queue.take(context)) }
+        must(this.queue.release()); this.queue.free()
         must(this.group.close()); must(this.group.release()); this.group.free()
         must(this.phase.close()); must(this.phase.release()); this.phase.free()
         must(this.reduction.close()); must(this.reduction.release()); this.reduction.free()

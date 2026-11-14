@@ -128,4 +128,10 @@ for name in shared exclusive; do
 done
 done
 
+# Generic owned queue state must keep the actual payload destructor through
+# the native callback boundary, including physical inline Data and Strings.
+for profile in fast release undefined address; do
+    compile_case "$profile" owned-queue "$ROOT_DIR/tests/fixtures/async/shared_owned_queue.seen"
+done
+
 echo "PASS: fixed-worker typed execution in fast and release/ThinLTO"
