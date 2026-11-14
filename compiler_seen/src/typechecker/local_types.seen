@@ -488,8 +488,24 @@ class LocalTypeEnv {
 
 // ---- Identity helpers ----
 
+// A suffix may belong to a callback result or pointer child. Only the
+// parsed root can authorize a nullable wrapper around the complete value.
+fun localTypeIsRawNullable(identity: String) r: Bool {
+    if not identity.endsWith("?") { return false }
+    let reference = parseTypeRef(identity, 0, 0, "")
+    let nullable = reference.valid and reference.nullable
+    reference.free()
+    return nullable
+}
+fun localRawNullablePayload(identity: String) r: String {
+    let reference = parseTypeRef(identity, 0, 0, "")
+    defer { reference.free() }
+    if not reference.valid or not reference.nullable { return identity }
+    reference.nullable = false
+    return reference.canonicalIdentity()
+}
 fun localTypeIsNullable(identity: String) r: Bool {
-    return identity.endsWith("?") or identity.startsWith("Option<") or
+    return localTypeIsRawNullable(identity) or identity.startsWith("Option<") or
         identity.startsWith("Optional<") or
         identity.startsWith("seen_std.src.core.option::Option<")
 }
@@ -537,8 +553,8 @@ fun localImplicitNullableConstruction(parameterType: String,
 
 // Identity without its nullable wrapper: "T?" and "Option<T>" give "T".
 fun localStripNullable(identity: String) r: String {
-    if identity.endsWith("?") {
-        return identity.substring(0, identity.length() - 1)
+    if localTypeIsRawNullable(identity) {
+        return localRawNullablePayload(identity)
     }
     if identity.startsWith("Option<") or identity.startsWith("Optional<") or
         identity.startsWith("seen_std.src.core.option::Option<") {
@@ -580,8 +596,8 @@ fun localMethodReceiverIdentity(env: LocalTypeEnv, identity: String)
     // Explicit wrapper methods belong to the wrapper declaration. Only
     // suffix nullability is transparent to declaration lookup.
     var receiver = identity
-    if receiver.endsWith("?") {
-        receiver = receiver.substring(0, receiver.length() - 1)
+    if localTypeIsRawNullable(receiver) {
+        receiver = localRawNullablePayload(receiver)
     }
     if not receiver.startsWith("dyn ") { return receiver }
     let typeRef = parseTypeRef(receiver, 0, 0, "")
@@ -958,11 +974,7 @@ fun localFieldType(env: LocalTypeEnv, receiverIdentity: String,
 fun localLinkDeref(identity: String) r: String {
     // An Option<Link<T>> is a wrapper, not a Link<T>. Its payload is
     // reached only by an actual unwrap/query operation.
-    var stripped = identity
-    if stripped.endsWith("?") {
-        stripped = stripped.substring(0, stripped.length() - 1)
-    }
-    let ref = parseTypeRef(stripped, 0, 0, "")
+    let ref = parseTypeRef(identity, 0, 0, "")
     if ref.valid and ref.kind == "named" and ref.base == "Link" and
         ref.arguments.length() == 1 {
         return ref.arguments[0].canonicalIdentity()

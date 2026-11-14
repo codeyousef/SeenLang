@@ -2,7 +2,7 @@ import codegen.ir_type_mapping.{mapTypeImpl, isTopLevelNullableTypeImpl, isDataT
 import codegen.ir_function_param_meta.{mapFunctionParameterTypeImpl}
 import codegen.ir_function_prebody.{mapFunctionPreBodyReturnTypeImpl}
 import codegen.ir_class_type_layout.{resolveClassTypeFieldLlvmTypeImpl}
-import typechecker.local_types.{localImplicitNullableConstruction, localTypeIsNullable,
+import typechecker.local_types.{localImplicitNullableConstruction, localTypeIsNullable, localStripNullable,
     localMethodReceiverIdentity, localLinkDeref, LocalTypeEnv, resolveLocalTypes, localResolveSpelling}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 import typechecker.lexical_semantic.{collectLexicalSemanticModule}
@@ -34,6 +34,21 @@ fun nullablePhysicalAbiForms() r: Void {
             "outer nullable values use the raw header word in parameters and returns")
         index = index + 1
     }
+    requireNullableConstruction(not localTypeIsNullable("(Int) -> String?") and
+        not localTypeIsNullable("*Payload?") and
+        localTypeIsNullable("((Int) -> String?)?") and
+        localTypeIsNullable("(*Payload?)?") and
+        localStripNullable("(Int) -> String?") == "(Int) -> String?" and
+        localStripNullable("*Payload?") == "*Payload?" and
+        localStripNullable("((Int) -> String?)?") == "(Int) -> String?" and
+        localStripNullable("(*Payload?)?") == "*Payload?",
+        "reference rules preserve nullable children independently of an outer wrapper")
+    let structuralEnv = LocalTypeEnv.new(SemanticDeclarationRegistry.new(), "forms", "")
+    requireNullableConstruction(localMethodReceiverIdentity(structuralEnv, "(Int) -> String?") == "(Int) -> String?" and
+        localMethodReceiverIdentity(structuralEnv, "(*Payload?)?") == "*Payload?" and
+        localLinkDeref("*Link<Payload>?") == "*Link<Payload>?" and
+        localLinkDeref("Link<Payload>?") == "Payload",
+        "receiver lookup does not unwrap a callback result or pointer child")
     requireNullableConstruction(not isTopLevelNullableTypeImpl("(Int) -> String?") and
         mapTypeImpl("(Int) -> String?", names, "", "", 0, "") == "ptr" and
         not isTopLevelNullableTypeImpl("*Payload?") and
