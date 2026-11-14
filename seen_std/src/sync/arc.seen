@@ -10,6 +10,9 @@ import sync.contracts.{Share, SyncError, SYNC_NATIVE_OK, syncFailure,
 // released the registry hands the state back to arcStateDispose.
 class ArcState<T: Share> {
     var value: T?
+    // This state's registry payload address, recorded at adoption so the
+    // cleanup callback can name it without casting the state it owns.
+    var address: Int
 }
 
 // The registry ABI takes addresses. adopt takes ownership of the state at
@@ -31,14 +34,11 @@ extern "C" fun seen_region_outside_end(token: Int64) r: Void
 // Registry kind of Arc state (SEEN_EXECUTOR_SYNC_ARC in executor_abi.h).
 let ARC_SYNC_KIND: Int32 = 6 as Int32
 
-// Address of a state its caller keeps owning.
-fun arcStateAddress<T: Share>(state: ArcState<T>) r: Int { unsafe { return state as Int } }
-
 // The registry calls this once, with the state, when the last binding is
 // released; ownership of the state comes back here.
 @unsafe
 fun arcStateDispose<T: Share>(state: ArcState<T>) r: Void {
-    if seen_executor_sync_finish_cleanup(arcStateAddress(state)) != SYNC_NATIVE_OK {
+    if seen_executor_sync_finish_cleanup(state.address) != SYNC_NATIVE_OK {
         abort("shared owner cleanup lost its native authority")
     }
     state.free()
@@ -53,7 +53,9 @@ class Arc<T: Share> {
         let route = seen_region_route_target(); seen_region_outside_end(0 as Int64)
         // The cast hands the state to the registry; from here on only the
         // registry and the cleanup callback own it.
-        let payload = ArcState<T>{value: value} as Int
+        let payload = ArcState<T>{value: value, address: 0} as Int
+        let adopted = payload as ArcState<T>
+        adopted.address = payload
         let wrapper = Arc<T>{token: 0 as UInt64, payloadAddress: payload}
         // Bind T from the owning callback type before erasing it to a word.
         let cleanup: (own ArcState<T>) -> Void = arcStateDispose
@@ -116,8 +118,10 @@ class Arc<T: Share> {
 
     // A copy of the shared value; the state stays with its bindings.
     fun valueCopy() r: T where T: Copy { unsafe {
-        let state = seen_executor_sync_value_view(this.token, this as Int,
-            this.payloadAddress, ARC_SYNC_KIND) as ArcState<T>
+        // A view of registry-owned state: the binding borrows, never owns.
+        let address = seen_executor_sync_value_view(this.token, this as Int,
+            this.payloadAddress, ARC_SYNC_KIND)
+        let state = address as ArcState<T>
         return state.value.unwrap()
     } }
 
