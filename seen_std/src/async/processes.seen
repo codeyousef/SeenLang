@@ -8,7 +8,7 @@ import async.owned_strings.{OwnedCStringVector}
 import async.process_native.{seen_async_process_pipe, seen_async_process_spawn, seen_async_process_pidfd,
     seen_async_process_signal, seen_async_process_kill_unreaped, seen_async_process_wait}
 import async.io_lease.{AsyncIoLeaseCounter, AsyncIoLease}
-import async.streams.{AsyncFdStream}
+import async.streams.{AsyncFdStream, asyncStreamFailure, seen_async_stream_validate}
 import async.sync_domain.{asyncSyncAttach, asyncSyncDetach}
 import reactor.reactor.{OwnedHandle}
 
@@ -43,16 +43,36 @@ class AsyncProcess {
         if which < 0 or which > 2 {
             return Err<AsyncFdStream, AsyncError>(executorFailure(1 as Int32, "process.stream", 0 as UInt64))
         }
-        var handle = this.input
-        if which == 1 { handle = this.output }
-        if which == 2 { handle = this.error }
-        let stream = AsyncFdStream.take(handle, this.maxTransferBytes)
-        if stream.isErr() { return stream }
+        var native = this.input.native
+        var valid = this.input.valid
+        if which == 1 { native = this.output.native; valid = this.output.valid }
+        if which == 2 { native = this.error.native; valid = this.error.valid }
+        if not valid or this.maxTransferBytes == (0 as UInt64) or
+            this.maxTransferBytes > (16777216 as UInt64) {
+            return Err<AsyncFdStream, AsyncError>(executorFailure(1 as Int32,
+                "stream.take", 0 as UInt64))
+        }
+        let status = seen_async_stream_validate(native)
+        if status != (0 as Int32) {
+            return Err<AsyncFdStream, AsyncError>(asyncStreamFailure(status,
+                "stream.take", 0 as UInt64))
+        }
+        // Validation leaves every endpoint available on failure. Replacement
+        // transfers exactly the selected owner and leaves a valid empty slot.
         let empty = OwnedHandle{native: -1 as Int64, valid: false, owned: false}
-        if which == 0 { this.input = empty }
-        if which == 1 { this.output = empty }
-        if which == 2 { this.error = empty }
-        return stream
+        if which == 0 {
+            return Ok<AsyncFdStream, AsyncError>(AsyncFdStream{
+                descriptor: replace(this.input, empty), maxTransferBytes: this.maxTransferBytes,
+                readProgress: 0 as UInt64, writeProgress: 0 as UInt64})
+        }
+        if which == 1 {
+            return Ok<AsyncFdStream, AsyncError>(AsyncFdStream{
+                descriptor: replace(this.output, empty), maxTransferBytes: this.maxTransferBytes,
+                readProgress: 0 as UInt64, writeProgress: 0 as UInt64})
+        }
+        return Ok<AsyncFdStream, AsyncError>(AsyncFdStream{
+            descriptor: replace(this.error, empty), maxTransferBytes: this.maxTransferBytes,
+            readProgress: 0 as UInt64, writeProgress: 0 as UInt64})
     }
     fun pollExit() r: Result<Option<AsyncProcessExit>, AsyncError> { unsafe {
         if not this.reaped {
