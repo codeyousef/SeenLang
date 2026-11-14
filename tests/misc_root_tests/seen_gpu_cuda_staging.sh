@@ -19,7 +19,9 @@ fixture="$ROOT_DIR/tests/production_gpu_runtime/cuda_staging"
 run_compiler check "$fixture/src/main.seen" > "$TMP_DIR/frontend.log" 2>&1
 for purpose in move share; do
     expected=E_OWNERSHIP_USE_AFTER_MOVE
-    if [ "$purpose" = share ]; then expected=E_TYPE_BOUND; fi
+    # A ticket is a Link target (CUDA transfers link to it), and link targets
+    # are never Send: the Send bound fails with the more specific E_LINK_SEND.
+    if [ "$purpose" = share ]; then expected=E_LINK_SEND; fi
     if run_compiler check "$ROOT_DIR/tests/production_gpu_runtime/cuda_staging_${purpose}_rejected.seen" > "$TMP_DIR/$purpose-rejected.log" 2>&1; then
         echo 'FAIL: CUDA staging escaped move or creator confinement' >&2; exit 1
     fi

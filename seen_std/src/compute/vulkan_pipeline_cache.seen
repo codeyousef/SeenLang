@@ -55,9 +55,10 @@ class GpuVulkanCacheData {
     fun rejected() r: Bool { return this.rejection.length() != 0 }
     /// Consumes this owner and returns its bytes; any rejection is released.
     fun take() r: Array<Int> {
-        let bytes = this.bytes; var i = 0
-        while i < this.rejection.length() { this.rejection[i].release(); i = i + 1 }
-        this.rejection.free(); this.free(); return bytes
+        while this.rejection.length() > 0 { this.rejection.pop().release() }
+        this.rejection.free()
+        var bytes = this.bytes
+        this.free(); return bytes
     }
     fun release() r: Void { let bytes = this.take(); bytes.free() }
 }
@@ -162,16 +163,16 @@ private fun gpuVkLoadPipelineCacheBytes(path: Path, identity: String, operation:
     if checked.isErr() { let error = checked.intoErr(); return Err<Array<Int>, GpuError>(error) }
     checked.releaseContainer()
     let options = OpenOptions.readOnly(); let opened = File.openNonBlocking(operation, path, options, DirectIoPolicy.Off); options.free()
-    if opened.isErr() { let error = gpuVkCacheFsFailure(opened.unwrapErr(), "gpu.vulkan.cache.open"); opened.releaseContainer(); return Err<Array<Int>, GpuError>(error) }
+    if opened.isErr() { let error = gpuVkCacheFsFailure(opened.intoErr(), "gpu.vulkan.cache.open"); return Err<Array<Int>, GpuError>(error) }
     let file = opened.intoOk()
     let read = gpuVkReadPipelineCache(file, operation)
     let closed = file.close(); file.directIo.free(); file.free()
     if read.isErr() {
-        if closed.isErr() { read.unwrapErr().causes.push(gpuVkCacheFsFailure(closed.unwrapErr(), "gpu.vulkan.cache.close")) }
-        closed.releaseContainer(); return read
+        if closed.isErr() { read.unwrapErr().causes.push(gpuVkCacheFsFailure(closed.intoErr(), "gpu.vulkan.cache.close")) } else { closed.releaseContainer() }
+        return read
     }
     let bytes = read.intoOk()
-    if closed.isErr() { let error = gpuVkCacheFsFailure(closed.unwrapErr(), "gpu.vulkan.cache.close"); closed.releaseContainer(); bytes.free(); return Err<Array<Int>, GpuError>(error) }
+    if closed.isErr() { let error = gpuVkCacheFsFailure(closed.intoErr(), "gpu.vulkan.cache.close"); bytes.free(); return Err<Array<Int>, GpuError>(error) }
     closed.releaseContainer()
     let observed = gpuCheckOperation(operation, "gpu.vulkan.cache.read")
     if observed.isErr() { let error = observed.intoErr(); bytes.free(); return Err<Array<Int>, GpuError>(error) }

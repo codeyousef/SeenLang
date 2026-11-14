@@ -1,5 +1,7 @@
 /// Resource owners borrow a live context through an explicit, bounded lease.
 /// The context cannot close while leased. These owners are creator-confined.
+/// A lease reaches the device core through a link, so a lease used after its
+/// device was released stops with `link.stale` instead of reading freed memory.
 import compute.device.{GpuContext, GpuDeviceCore}
 import compute.error.{GpuError, gpuFailure}
 import compute.operation.{gpuCheckOperation}
@@ -10,7 +12,7 @@ import core.option.{Some}
 
 @move
 class GpuContextLease {
-    var core: GpuDeviceCore
+    var core: Link<GpuDeviceCore>
     var slot: Int
     var generation: UInt64
     var active: Bool
@@ -23,7 +25,7 @@ class GpuContextLease {
         return GpuContextLease.createChecked(this.core, this.slot, this.generation, this.active, operation)
     }
     /// Shared admission for root resource owners and explicit descendant leases.
-    static fun createChecked(core: GpuDeviceCore, index: Int, generation: UInt64,
+    static fun createChecked(core: Link<GpuDeviceCore>, index: Int, generation: UInt64,
         active: Bool, operation: OperationContext) r: Result<GpuContextLease, GpuError> {
         let checked = gpuCheckOperation(operation, "gpu.context.lease")
         if checked.isErr() { let error = checked.intoErr(); return Err<GpuContextLease, GpuError>(error) }
@@ -31,17 +33,16 @@ class GpuContextLease {
         if not active or not core.validSlot(index, generation) {
             return Err<GpuContextLease, GpuError>(gpuFailure("gpu.invalid", "gpu.context.lease", "resource lease requires a live context"))
         }
-        let slot = core.slots[index]
-        if slot.lost {
+        if core.slots[index].lost {
             let error = gpuFailure("gpu.device_lost", "gpu.context.lease", "GPU context is lost")
-            error.nativeCode.free(); error.nativeCode = Some<Int64>(slot.lostNativeCode as Int64)
+            error.nativeCode.free(); error.nativeCode = Some<Int64>(core.slotLostCode(index))
             return Err<GpuContextLease, GpuError>(error)
         }
         if core.resourceBorrowers >= core.limits.maxResources or not allocationBudgetAvailable(4096) {
             return Err<GpuContextLease, GpuError>(gpuFailure("gpu.limit", "gpu.context.lease", "GPU resource lease ceiling or metadata budget reached"))
         }
         let lease = GpuContextLease{core: core, slot: index, generation: generation, active: true}
-        slot.resourceBorrowers = slot.resourceBorrowers + 1
+        core.slots[index].resourceBorrowers = core.slots[index].resourceBorrowers + 1
         core.resourceBorrowers = core.resourceBorrowers + 1
         return Ok<GpuContextLease, GpuError>(lease)
     }
@@ -54,7 +55,7 @@ class GpuContextLease {
     fun ready() r: Bool { return this.valid() and not this.core.slots[this.slot].lost }
     fun lostFailure(operation: String) r: GpuError {
         let error = gpuFailure("gpu.device_lost", operation, "GPU context is lost")
-        error.nativeCode.free(); error.nativeCode = Some<Int64>(this.core.slots[this.slot].lostNativeCode as Int64)
+        error.nativeCode.free(); error.nativeCode = Some<Int64>(this.core.slotLostCode(this.slot))
         return error
     }
     fun admission(operation: String) r: Result<Bool, GpuError> {
@@ -65,8 +66,7 @@ class GpuContextLease {
     /// Only an actual native loss report changes the slot; OOM never poisons it.
     fun observeFailure(borrow error: GpuError) r: Void {
         if this.valid() and error.code == "gpu.device_lost" and error.nativeCode.isSome() and error.nativeCode.unwrap() == (-4 as Int64) {
-            let slot = this.core.slots[this.slot]
-            if not slot.lost { slot.lost = true; slot.lostNativeCode = -4 as Int32 }
+            this.core.markSlotLost(this.slot, -4 as Int32)
         }
     }
     fun native() r: Result<UInt64, GpuError> {
@@ -80,8 +80,7 @@ class GpuContextLease {
         if not this.valid() {
             return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.context.lease", "GPU resource context lease is stale"))
         }
-        let slot = this.core.slots[this.slot]
-        slot.resourceBorrowers = slot.resourceBorrowers - 1
+        this.core.slots[this.slot].resourceBorrowers = this.core.slots[this.slot].resourceBorrowers - 1
         this.core.resourceBorrowers = this.core.resourceBorrowers - 1; this.active = false
         return Ok<Bool, GpuError>(true)
     }

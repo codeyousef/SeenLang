@@ -5,7 +5,7 @@ import compute.allocator.{GpuAllocator}
 import compute.buffer.{GpuBuffer}
 import compute.buffer_region.{GpuBufferRegion}
 import compute.context_lease.{GpuContextLease}
-import compute.resource_arena_core.{gpuReleaseResourceLease}
+import compute.resource_arena_core.{gpuReleaseResourceLease, gpuCloseResourceLease}
 import compute.capabilities.{GPU_FEATURE_TIMELINE_EVENTS}
 import compute.error.{GpuError, gpuFailure}
 import compute.vulkan_error.{gpuVkContextFailure}
@@ -32,14 +32,18 @@ class GpuVulkanCopySlot {
     var regions: Array<GpuBufferRegion>
     fun dropRegions() r: Void {
         if this.pending { abort("pending native copy still owns its byte leases") }
+        // Release in acquisition order; the emptied array is reused.
         var index = 0
-        while index < this.regions.length() {
-            let dropped = this.regions[index].release()
-            if dropped.isErr() { abort("confined copy lost its buffer byte lease") }
-            dropped.releaseContainer(); index = index + 1
+        while index < this.regions.length() / 2 {
+            this.regions.swap(index, this.regions.length() - 1 - index); index = index + 1
         }
-        this.regions.free(); this.regions = Array<GpuBufferRegion>()
+        while this.regions.length() > 0 {
+            let dropped = this.regions.pop().release()
+            if dropped.isErr() { abort("confined copy lost its buffer byte lease") }
+            dropped.releaseContainer()
+        }
     }
+    fun release() r: Void { this.dropRegions(); this.regions.free(); this.free() }
 }
 
 @move
@@ -153,9 +157,8 @@ class GpuVulkanCopyQueue {
         }
         var index = 0
         while index < this.slots.length() {
-            let slot = this.slots[index]
-            if slot.pending and (nativeLost or slot.sequence <= sequence) {
-                slot.pending = false; slot.dropRegions(); this.inFlight = this.inFlight - 1
+            if this.slots[index].pending and (nativeLost or this.slots[index].sequence <= sequence) {
+                this.slots[index].pending = false; this.slots[index].dropRegions(); this.inFlight = this.inFlight - 1
             }
             index = index + 1
         }
@@ -171,21 +174,20 @@ class GpuVulkanCopyQueue {
         if this.inFlight != 0 { return Err<Bool, GpuError>(gpuFailure("gpu.busy", "gpu.vulkan.copy.close", "native copy leases await completion observation")) }
         if this.pool != (0 as UInt64) { vkDestroyCommandPool(this.device, this.pool, null as *Void); this.pool = 0 as UInt64 }
         if this.semaphore != (0 as UInt64) { vkDestroySemaphore(this.device, this.semaphore, null as *Void); this.semaphore = 0 as UInt64 }
-        var index = 0
-        while index < this.slots.length() {
-            this.slots[index].regions.free(); this.slots[index].free(); index = index + 1
-        }
-        this.slots.free(); gpuReleaseResourceLease(this.lease); this.closed = true
+        // The (empty) slot array and the closed lease stay valid until release.
+        while this.slots.length() > 0 { this.slots.pop().release() }
+        gpuCloseResourceLease(this.lease); this.closed = true
         return Ok<Bool, GpuError>(true)
     } }
     fun release() r: Result<Bool, GpuError> {
         let closed = this.close()
         if closed.isErr() { return closed }
-        closed.releaseContainer(); this.free(); return Ok<Bool, GpuError>(true)
+        closed.releaseContainer(); this.slots.free(); gpuReleaseResourceLease(this.lease); this.free()
+        return Ok<Bool, GpuError>(true)
     }
 }
 
-fun gpuVkCopy<S, D>(borrow owner: GpuVulkanCopyQueue, borrow source: GpuBuffer<S>, sourceOffset: UInt64,
+fun gpuVkCopy<S, D>(owner: GpuVulkanCopyQueue, borrow source: GpuBuffer<S>, sourceOffset: UInt64,
     borrow destination: GpuBuffer<D>, destinationOffset: UInt64, bytes: UInt64, operation: OperationContext)
     r: Result<UInt64, GpuError> { unsafe {
     if owner.closed or not owner.lease.valid() or not source.isOpen() or not destination.isOpen() {
@@ -210,43 +212,46 @@ fun gpuVkCopy<S, D>(borrow owner: GpuVulkanCopyQueue, borrow source: GpuBuffer<S
     var index = 0
     while index < owner.slots.length() and owner.slots[index].pending { index = index + 1 }
     if index == owner.slots.length() { return Err<UInt64, GpuError>(gpuFailure("gpu.limit", "gpu.vulkan.copy.submit", "copy command slots are exhausted")) }
-    let slot = owner.slots[index]
     let read = source.region(sourceOffset, bytes, false, operation)
     if read.isErr() { let error = read.intoErr(); return Err<UInt64, GpuError>(error) }
-    let from = read.intoOk(); let readOffset = from.offset; slot.regions.push(from)
+    let from = read.intoOk(); let readOffset = from.offset; owner.slots[index].regions.push(from)
     let write = destination.region(destinationOffset, bytes, true, operation)
-    if write.isErr() { let error = write.intoErr(); slot.dropRegions(); return Err<UInt64, GpuError>(error) }
-    let to = write.intoOk(); let writeOffset = to.offset; slot.regions.push(to)
-    let fromBlock = source.core.blocks[source.core.slots[source.slot].block]
-    let toBlock = destination.core.blocks[destination.core.slots[destination.slot].block]
-    if fromBlock.native.memory == toBlock.native.memory and readOffset < writeOffset + bytes and writeOffset < readOffset + bytes {
-        slot.dropRegions(); return Err<UInt64, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.copy.submit", "native copy source and destination alias"))
+    if write.isErr() { let error = write.intoErr(); owner.slots[index].dropRegions(); return Err<UInt64, GpuError>(error) }
+    let to = write.intoOk(); let writeOffset = to.offset; owner.slots[index].regions.push(to)
+    let fromBlock = source.core.slots[source.slot].block
+    let toBlock = destination.core.slots[destination.slot].block
+    let fromBuffer = source.core.blocks[fromBlock].native.buffer
+    let toBuffer = destination.core.blocks[toBlock].native.buffer
+    let commandBuffer = owner.slots[index].command
+    if source.core.blocks[fromBlock].native.memory == destination.core.blocks[toBlock].native.memory and readOffset < writeOffset + bytes and writeOffset < readOffset + bytes {
+        owner.slots[index].dropRegions(); return Err<UInt64, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.copy.submit", "native copy source and destination alias"))
     }
-    let reset = vkResetCommandBuffer(slot.command, 0 as UInt32)
-    if reset != (0 as Int32) { slot.dropRegions(); return Err<UInt64, GpuError>(gpuVkContextFailure(owner.lease, reset, "gpu.vulkan.copy.reset")) }
+    let reset = vkResetCommandBuffer(commandBuffer, 0 as UInt32)
+    if reset != (0 as Int32) { owner.slots[index].dropRegions(); return Err<UInt64, GpuError>(gpuVkContextFailure(owner.lease, reset, "gpu.vulkan.copy.reset")) }
     let begin = VulkanCopyBeginInfo{sType: 42 as UInt32, pNext: null as *Void, flags: 1 as UInt32, inheritance: null as *Void}
-    let begun = vkBeginCommandBuffer(slot.command, (&begin) as *const VulkanCopyBeginInfo)
-    if begun != (0 as Int32) { slot.dropRegions(); return Err<UInt64, GpuError>(gpuVkContextFailure(owner.lease, begun, "gpu.vulkan.copy.begin")) }
-    gpuVkCopyBarrier(slot.command, fromBlock.native.buffer, readOffset, bytes, 81920 as UInt32, 2048 as UInt32, true)
-    gpuVkCopyBarrier(slot.command, toBlock.native.buffer, writeOffset, bytes, 98304 as UInt32, 4096 as UInt32, true)
+    let begun = vkBeginCommandBuffer(commandBuffer, (&begin) as *const VulkanCopyBeginInfo)
+    if begun != (0 as Int32) { owner.slots[index].dropRegions(); return Err<UInt64, GpuError>(gpuVkContextFailure(owner.lease, begun, "gpu.vulkan.copy.begin")) }
+    gpuVkCopyBarrier(commandBuffer, fromBuffer, readOffset, bytes, 81920 as UInt32, 2048 as UInt32, true)
+    gpuVkCopyBarrier(commandBuffer, toBuffer, writeOffset, bytes, 98304 as UInt32, 4096 as UInt32, true)
     let region = VulkanCopyRegion{srcOffset: readOffset, dstOffset: writeOffset, size: bytes}
-    vkCmdCopyBuffer(slot.command, fromBlock.native.buffer, toBlock.native.buffer, 1 as UInt32, (&region) as *const VulkanCopyRegion)
-    gpuVkCopyBarrier(slot.command, toBlock.native.buffer, writeOffset, bytes, 4096 as UInt32, 43008 as UInt32, false)
-    let ended = vkEndCommandBuffer(slot.command)
-    if ended != (0 as Int32) { slot.dropRegions(); return Err<UInt64, GpuError>(gpuVkContextFailure(owner.lease, ended, "gpu.vulkan.copy.end")) }
+    vkCmdCopyBuffer(commandBuffer, fromBuffer, toBuffer, 1 as UInt32, (&region) as *const VulkanCopyRegion)
+    gpuVkCopyBarrier(commandBuffer, toBuffer, writeOffset, bytes, 4096 as UInt32, 43008 as UInt32, false)
+    let ended = vkEndCommandBuffer(commandBuffer)
+    if ended != (0 as Int32) { owner.slots[index].dropRegions(); return Err<UInt64, GpuError>(gpuVkContextFailure(owner.lease, ended, "gpu.vulkan.copy.end")) }
     let checked = gpuCheckOperation(operation, "gpu.vulkan.copy.submit")
-    if checked.isErr() { let error = checked.intoErr(); slot.dropRegions(); return Err<UInt64, GpuError>(error) }
+    if checked.isErr() { let error = checked.intoErr(); owner.slots[index].dropRegions(); return Err<UInt64, GpuError>(error) }
     checked.releaseContainer()
-    var sequence = owner.lastSubmitted + (1 as UInt64); var semaphore = owner.semaphore; var command = slot.command
+    var sequence = owner.lastSubmitted + (1 as UInt64); var semaphore = owner.semaphore; var command = commandBuffer
     let timeline = VulkanCopyTimelineInfo{sType: 1000207003 as UInt32, pNext: null as *Void,
         waitCount: 0 as UInt32, waitValues: null as *const UInt64, signalCount: 1 as UInt32, signalValues: &sequence}
     let submit = VulkanCopySubmitInfo{sType: 4 as UInt32, pNext: (&timeline) as *Void,
         waitCount: 0 as UInt32, waitSemaphores: null as *const UInt64, waitStages: null as *const UInt32,
         commandCount: 1 as UInt32, commands: &command, signalCount: 1 as UInt32, signalSemaphores: &semaphore}
-    slot.sequence = sequence; slot.pending = true; owner.inFlight = owner.inFlight + 1
+    owner.slots[index].sequence = sequence; owner.slots[index].pending = true; owner.inFlight = owner.inFlight + 1
     let accepted = vkQueueSubmit(owner.queue, 1 as UInt32, (&submit) as *const VulkanCopySubmitInfo, 0 as UInt64)
     if accepted == (-1 as Int32) or accepted == (-2 as Int32) {
-        slot.pending = false; slot.sequence = 0 as UInt64; owner.inFlight = owner.inFlight - 1; slot.dropRegions()
+        owner.slots[index].pending = false; owner.slots[index].sequence = 0 as UInt64
+        owner.inFlight = owner.inFlight - 1; owner.slots[index].dropRegions()
         return Err<UInt64, GpuError>(gpuVkContextFailure(owner.lease, accepted, "gpu.vulkan.copy.submit"))
     }
     owner.lastSubmitted = sequence
