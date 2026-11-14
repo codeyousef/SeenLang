@@ -81,7 +81,7 @@ CHECK_RSS="$WORK_DIR/check.max-rss-kib"
 # do not substitute an unmeasured per-process threshold for containment.
 if ! /usr/bin/time -f '%M' -o "$CHECK_RSS" \
     env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" \
-    "$COMPILER" check "$CHECK_SOURCE" --no-fork >"$CHECK_LOG" 2>&1; then
+    "$COMPILER" check "$CHECK_SOURCE" >"$CHECK_LOG" 2>&1; then
     tail -n 80 "$CHECK_LOG" >&2
     fail "strict single-function footprint check failed"
 fi
