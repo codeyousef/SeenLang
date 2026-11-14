@@ -14,6 +14,14 @@ fun structuralPayloadRound() r: Void { unsafe {
     let borrowed = selected.unwrap()
     if borrowed(40, "callback").intoSome() != 41 { abort("Source callback payload changed") }
     selected.free()
+    // Source extraction consumes its real outer storage, not the callback's
+    // nullable return. The returned function still produces a raw Int? owner.
+    let extracting = Some<(Int, String) -> Int?>(callback)
+    let extracted = extracting.intoSome()
+    if extracted(43, "callback").intoSome() != 44 { abort("Source callback extraction changed") }
+    let absent = None<(Int, String) -> Int?>()
+    if absent.isSome() { abort("absent callback became present") }
+    absent.free()
     let callbacks = Array<(Int, String) -> Int?>()
     callbacks.push(callback)
     let arrayCallback: (Int, String) -> Int? = callbacks[0]
@@ -26,6 +34,9 @@ fun structuralPayloadRound() r: Void { unsafe {
     let boxedPointer = Some<*Int>(pointer)
     if (boxedPointer.unwrap() as Int) != address { abort("Source pointer payload changed") }
     boxedPointer.free()
+    let extractingPointer = Some<*Int>(pointer)
+    let extractedPointer = extractingPointer.intoSome()
+    if (extractedPointer as Int) != address { abort("Source pointer extraction changed") }
     let pointers = Array<*Int>()
     pointers.push(pointer)
     if (pointers[0] as Int) != address { abort("Array pointer payload changed") }
