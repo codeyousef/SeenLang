@@ -750,3 +750,31 @@ plus platform and concurrent allocator tests, under plain execution, UBSan and
 ASan. These are C runtime results. Source Context/Join and synchronization
 ownership migration remains incomplete. No entries have been removed from the
 349-module temporary list since the previous recorded removal cohort.
+
+
+## Verification continuation (2026-11-14)
+
+Verify39 is running detached `78173d5a`. Its admitted run is `run.6qzblN`,
+with a read-back 16 GiB aggregate limit, zero swap, 24 tasks and serial workers.
+It includes terminal cleanup proof for open generic owning receivers, independent
+filesystem Path wrappers, exclusive capability retention for named ref results,
+nested error-union owner normalization, and Source executor Core/Context leases.
+The latter still has separate Join/task transfer and submission-error contract
+work outstanding; its presence is not a completed async migration claim.
+
+Native51 at `04fe2953` passed plain execution, UBSan and ASan for exact cleanup
+callback authority, same-address reuse during an in-flight finalizer, and the
+existing worker/platform/allocator controls. Native52 at `bcb377e8` passed the
+new Join binding identity and address-reuse controls under the same profiles.
+A later allocation-free canonical Join-destruction transfer is not included in
+Native52 and still needs its own verification with the Source Join cohort.
+
+The strict compiler37 audit completed six parts and 25 probes of part six:
+230 completed failures, followed by an OOM kill at the complete main-module
+check. Its 16 GiB scope was killed with status 137; the system journal records
+that result and peak. Part six is incomplete and part seven did not run.
+Kernel evidence attributes approximately 15.95 GiB to the isolated convention
+worker and 1.14 GiB to its parent. Declaration collection completed, but the
+main-module convention summary was not written. The check-path worker's growth
+is under investigation; no unchanged retry or higher cap is authorized by this
+receipt. The passing 50-module compile-memory test is a different code path.
