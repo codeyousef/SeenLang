@@ -709,7 +709,13 @@ fun computeClosureLiveness(closure: ParserExpressionNode,
     }
     let bodyLast = live.statementLines.length() - 1
     let tail = live.statementLines.length()
-    live.statementLines.push(line); live.statementColumns.push(column)
+    var tailLine = line; var tailColumn = column
+    if closureHasBlock(closure) and getClosureBlock(closure).statements.length() > 0 {
+        let last = getClosureBlock(closure).statements.length() - 1
+        tailLine = getClosureBlock(closure).statements[last].line
+        tailColumn = getClosureBlock(closure).statements[last].column
+    }
+    live.statementLines.push(tailLine); live.statementColumns.push(tailColumn)
     live.declaredBinding.push(-1); live.thenEnds.push(tail)
     live.elseEnds.push(tail); live.subtreeEnds.push(tail)
     live.headUseStarts.push(live.headUses.length()); live.headUseCounts.push(0)
@@ -735,4 +741,35 @@ fun computeClosureLiveness(closure: ParserExpressionNode,
         let before = livenessBlock(live, getClosureBlock(closure), 1, bodyLast, exitSet)
     }
     return live
+}
+
+// Temporary nested plans have a bounded lifetime even while this compiler
+// module remains on the internal migration list.
+fun releaseFunctionLiveness(live: FunctionLiveness) r: Void {
+    live.names.free()
+    live.declarationLines.free()
+    live.declarationColumns.free()
+    live.lastUseLines.free()
+    live.lastUseColumns.free()
+    live.declarationOrdinals.free()
+    live.lastUseOrdinals.free()
+    live.ordinaryLastUseOrdinals.free()
+    live.pinned.free()
+    live.statementLines.free()
+    live.statementColumns.free()
+    live.declaredBinding.free()
+    live.thenEnds.free()
+    live.elseEnds.free()
+    live.subtreeEnds.free()
+    live.headUseStarts.free()
+    live.headUseCounts.free()
+    live.headUses.free()
+    live.liveMatrix.free()
+    live.scopeNames.free()
+    live.scopeIds.free()
+    live.scopeStarts.free()
+    live.ambient.free()
+    live.breakTargets.free()
+    live.continueTargets.free()
+    live.free()
 }

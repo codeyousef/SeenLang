@@ -1,0 +1,27 @@
+// EXPECT-OUTPUT: PASS: block closure locals, nested scopes and outer liveness stay independent
+class ClosureCell { var number: Int }
+fun invokeClosure(action: (Int) -> Int) r: Int { return action(0) }
+fun main() r: Int {
+    let cell = ClosureCell{number: 11}
+    let result = invokeClosure(|ignored| {
+        let read = cell
+        let before = read.number
+        let nested = invokeClosure(|cell| {
+            let local = cell + 2
+            local
+        })
+        cell.number = before + nested
+        cell.number
+    })
+    if result != 13 { return 1 }
+    let view = cell
+    let copied = invokeClosure(|ignored| {
+        let value = view.number
+        value
+    })
+    cell.number = copied + 1
+    if cell.number != 14 { return 2 }
+    cell.free()
+    println("PASS: block closure locals, nested scopes and outer liveness stay independent")
+    return 0
+}

@@ -1,3 +1,4 @@
+import core.option.{Option, Some, None}
 import typechecker.ownership_rules.{ownershipCastProducesRawAddress}
 import typechecker.ownership_rules.{conventionResultOnlyReceiver}
 import typechecker.semantic_registry.{semanticBoundMethodIndex}
@@ -36,7 +37,7 @@ import parser.real_parser.{ProgramNode, FunctionNode, ClassNode, BlockNode}
 import parser.real_parser.{StatementNode, ParserExpressionNode, ParamNode}
 import parser.real_parser.{parameterConvention, functionReceiverConvention}
 import parser.real_parser.{functionReturnConvention, seenGlobalIsThreadLocal}
-import parser.real_parser.{getUiSlotCount, getUiSlotBlock}
+import parser.real_parser.{getUiSlotCount, getUiSlotBlock, parserClosureCaptureNames, parserClosureAssignedNames, parserClosureBlockId, parserClosureBlockAt, closureHasBlock}
 import parser.real_parser.{getUiCallArgName}
 import typechecker.semantic_registry.{SemanticDiagnostic}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticClosedTypeIdentity, semanticFutureType, semanticFuturePayload}
@@ -46,7 +47,7 @@ import typechecker.semantic_registry.{semanticBuiltinLifecycleProperty}
 import typechecker.semantic_registry.{semanticCanonicalDeclaration}
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute}
 import typechecker.local_types.{LocalTypeTable, localUnifyGenericArgument}
-import typechecker.liveness.{FunctionLiveness, computeFunctionLiveness, computeFunctionParameterLiveness, livenessParameterId}
+import typechecker.liveness.{FunctionLiveness, computeFunctionLiveness, computeFunctionParameterLiveness, livenessParameterId, computeClosureLiveness, releaseFunctionLiveness}
 import typechecker.ownership_rules.{ownershipStatementSuspends, ownershipValueNeedsCount}
 import typechecker.ownership_rules.{conventionGlobalResultRoots, conventionGlobalEffects, conventionResultOnlyGlobals}
 import typechecker.ownership_rules.{conventionForParameter}
@@ -297,6 +298,9 @@ class BorrowCheck {
     var deferErrorOnly: Array<Int>
     // 0 scheduled, 1 completed on this path, 2 currently running.
     var deferStates: Array<Int>
+    var deferClosureBlock: Int
+    var closureDepth: Int
+    var closureLoanFloor: Int
     var deferRootClass: Int
     var deferRootFunction: Int
     var deferLookupLimit: Int
@@ -395,6 +399,9 @@ class BorrowCheck {
             deferBindingLimits: Array<Int>(),
             deferErrorOnly: Array<Int>(),
             deferStates: Array<Int>(),
+            deferClosureBlock: -1,
+            closureDepth: 0,
+            closureLoanFloor: 0,
             deferRootClass: -1,
             deferRootFunction: -1,
             deferLookupLimit: -1,
@@ -819,8 +826,10 @@ fun bcTruncateLoans(bc: BorrowCheck, count: Int) r: Void {
 fun bcRemoveLoans(bc: BorrowCheck, first: Int, kind: Int, owner: Int)
     r: Void {
 
-    var write = first
-    var read = first
+    var start = first
+    if start < bc.closureLoanFloor { start = bc.closureLoanFloor }
+    var write = start
+    var read = start
     let count = bc.lPaths.length()
     while read < count {
         var drop = bc.lKind[read] == kind
@@ -974,6 +983,18 @@ fun bcConsumeAllUses(bc: BorrowCheck, expression: ParserExpressionNode)
     r: Void {
 
     let kind = expression.kind
+    if kind == "Closure" {
+        let captures = Array<String>()
+        parserClosureCaptureNames(expression, captures)
+        var capture = 0
+        while capture < captures.length() {
+            bcUseName(bc, captures[capture], false)
+            capture = capture + 1
+        }
+        captures.free()
+        return
+    }
+
     if kind == "None" or kind == "Literal" or kind == "Sentinel" or
         kind == "Pattern" or kind == "PatternField" {
 
@@ -3331,11 +3352,8 @@ fun bcCheckEscapingClosure(bc: BorrowCheck, closure: ParserExpressionNode,
     home: String) r: Void {
 
     let names = Array<String>()
-    var body = 0
-    while body < closure.operands.length() {
-        bcCollectNames(closure.operands[body], names)
-        body = body + 1
-    }
+    bcClosureCaptures(bc, closure, names)
+    bcCheckClosureBody(bc, closure, names, bc.expectedFunctionType, false)
     var i = 0
     while i < names.length() {
         var isParameter = false
@@ -3548,6 +3566,18 @@ fun bcCollectNames(expression: ParserExpressionNode, names: Array<String>)
     r: Void {
 
     let kind = expression.kind
+    if kind == "Closure" {
+        let captures = Array<String>()
+        parserClosureCaptureNames(expression, captures)
+        var capture = 0
+        while capture < captures.length() {
+            names.push(captures[capture])
+            capture = capture + 1
+        }
+        captures.free()
+        return
+    }
+
     if kind == "None" or kind == "Literal" or kind == "Pattern" { return }
     if expression.literalType.startsWith("__ui_slots:") {
         var slot = 0
@@ -4062,68 +4092,438 @@ fun bcTruncateHolds(bc: BorrowCheck, count: Int) r: Void {
     }
 }
 
+// Sole-owner save area for the current analysis frame. Registry, AST lookup
+// tables and diagnostics remain in the original BorrowCheck; none is copied.
+class BorrowClosureFrame {
+    var liveness: Option<FunctionLiveness>
+    var rootClass: Int
+    var rootFunction: Int
+    var activeLoans: Array<Int>
+    var outerLive: Array<Int>
+    var remaining: Array<Int>
+    var pendingUses: Array<Int>
+    var bLive: Array<Int>
+    var bKinds: Array<Int>
+    var bMutable: Array<Int>
+    var bTypes: Array<String>
+    var bDeclaredTypes: Array<String>
+    var bFlags: Array<Int>
+    var scopeStarts: Array<Int>
+    var lPaths: Array<String>
+    var lExclusive: Array<Int>
+    var lHolder: Array<Int>
+    var lKind: Array<Int>
+    var lCall: Array<Int>
+    var lLines: Array<Int>
+    var lColumns: Array<Int>
+    var lWhat: Array<String>
+    var hPaths: Array<String>
+    var hExclusive: Array<Int>
+    var hTexts: Array<String>
+    var statementPath: Array<Int>
+    var deferPathValues: Array<Int>
+    var deferPathStarts: Array<Int>
+    var deferPathCounts: Array<Int>
+    var deferOrdinals: Array<Int>
+    var deferBindingLimits: Array<Int>
+    var deferErrorOnly: Array<Int>
+    var deferStates: Array<Int>
+    var deferLiveCache: Array<Int>
+    var loopOrdinals: Array<Int>
+    var loopDeferMarks: Array<Int>
+    var catchDeferMarks: Array<Int>
+    var catchBindingLimits: Array<Int>
+    var caughtFlows: Array<BorrowFlowState>
+    var writtenBorrows: Array<String>
+    var bindingChecks: Array<DisjointBindingCheck>
+    var ordinal: Int
+    var currentOrdinal: Int
+    var currentLine: Int
+    var currentColumn: Int
+    var desync: Bool
+    var regionDepth: Int
+    var creatingExclusive: Bool
+    var expectedFunctionType: String
+    var returnConvention: String
+    var returnType: String
+    var receiverConvention: String
+    var curIndex: Int
+    var deferClosureBlock: Int
+    var closureDepth: Int
+    var closureLoanFloor: Int
+    var deferRootClass: Int
+    var deferRootFunction: Int
+    var deferLookupLimit: Int
+    var deferLookupLocals: Int
+    var deferReplayIndex: Int
+    var deferReplayDepth: Int
+    var flowDead: Bool
+    var deferExitOrdinal: Int
+    var deferFunctionExit: Bool
+    var deferReplayErrors: Bool
+    var callSerial: Int
+}
+
+// Restore a borrowed current-block view from the sole live AST owner. The
+// frame stores only scalar root indices and a resource-free statement path.
+fun bcRestoreClosureBlock(bc: BorrowCheck, frame: BorrowClosureFrame,
+    block: BlockNode, offset: Int) r: Void {
+    if offset + 1 >= frame.statementPath.length() {
+        bc.curBlock = block
+        return
+    }
+    let index = frame.statementPath[offset]
+    if index < 0 or index >= block.statements.length() {
+        bcReport(bc, "E_BORROW_ANALYSIS_LIMIT", "enclosing closure statement path is invalid", frame.currentLine, frame.currentColumn)
+        return
+    }
+    let branch = frame.statementPath[offset + 1]
+    if branch == 0 {
+        bcRestoreClosureBlock(bc, frame, block.statements[index].thenBranch, offset + 2)
+    } else if branch == 1 {
+        bcRestoreClosureBlock(bc, frame, block.statements[index].elseBranch, offset + 2)
+    } else if branch == 2 {
+        bcRestoreClosureBlock(bc, frame, block.statements[index].loopBody, offset + 2)
+    } else {
+        bcReport(bc, "E_BORROW_ANALYSIS_LIMIT", "enclosing closure branch path is invalid", frame.currentLine, frame.currentColumn)
+    }
+}
+
+fun bcClosureCaptures(bc: BorrowCheck, closure: ParserExpressionNode,
+    names: Array<String>) r: Void {
+    parserClosureCaptureNames(closure, names)
+    if not bc.hasReceiver { return }
+    var i = 0
+    var implicitReceiver = false
+    while i < names.length() {
+        if bcLookup(bc, names[i]) < 0 and
+            bc.registry.hasVisibleInstanceField(bc.ownerCanonical, names[i]) {
+            implicitReceiver = true
+        }
+        i = i + 1
+    }
+    if implicitReceiver { names.push("this") }
+}
+
+fun bcCheckClosureBody(bc: BorrowCheck, closure: ParserExpressionNode,
+    captures: Array<String>, expectedType: String, inlineCall: Bool) r: Void {
+    let outerCount = bc.bNames.length()
+    let activeLoans = Array<Int>()
+    var i = 0
+    while i < bc.lPaths.length() {
+        var active = 0
+        if bcLoanLive(bc, i) { active = 1 }
+        activeLoans.push(active); i = i + 1
+    }
+    let outerLive = Array<Int>()
+    i = 0
+    while i < outerCount {
+        var liveAfter = 1
+        let id = bc.bLive[i]
+        if id >= 0 and not bc.desync {
+            liveAfter = 0
+            if bc.liveness.isLiveAfterHead(bc.currentOrdinal, id) { liveAfter = 1 }
+        }
+        outerLive.push(liveAfter); i = i + 1
+    }
+    let nested = computeClosureLiveness(closure, captures, bc.currentLine, bc.currentColumn)
+    var rootClass = -1
+    var rootFunction = bcFindFunction(bc, bc.functionName)
+    if bc.ownerClass != "" {
+        let method = bcFindMethod(bc, bc.ownerClass, bc.functionName)
+        if method >= 0 { rootClass = method / 100000; rootFunction = method % 100000 }
+    }
+    let frame = BorrowClosureFrame{
+        liveness: Some<FunctionLiveness>(replace(bc.liveness, nested)), rootClass: rootClass, rootFunction: rootFunction,
+        activeLoans: activeLoans, outerLive: outerLive,
+        remaining: replace(bc.remaining, Array<Int>()),
+        pendingUses: replace(bc.pendingUses, Array<Int>()),
+        bLive: replace(bc.bLive, Array<Int>()),
+        bKinds: replace(bc.bKinds, Array<Int>()),
+        bMutable: replace(bc.bMutable, Array<Int>()),
+        bTypes: replace(bc.bTypes, Array<String>()),
+        bDeclaredTypes: replace(bc.bDeclaredTypes, Array<String>()),
+        bFlags: replace(bc.bFlags, Array<Int>()),
+        scopeStarts: replace(bc.scopeStarts, Array<Int>()),
+        lPaths: replace(bc.lPaths, Array<String>()),
+        lExclusive: replace(bc.lExclusive, Array<Int>()),
+        lHolder: replace(bc.lHolder, Array<Int>()),
+        lKind: replace(bc.lKind, Array<Int>()),
+        lCall: replace(bc.lCall, Array<Int>()),
+        lLines: replace(bc.lLines, Array<Int>()),
+        lColumns: replace(bc.lColumns, Array<Int>()),
+        lWhat: replace(bc.lWhat, Array<String>()),
+        hPaths: replace(bc.hPaths, Array<String>()),
+        hExclusive: replace(bc.hExclusive, Array<Int>()),
+        hTexts: replace(bc.hTexts, Array<String>()),
+        statementPath: replace(bc.statementPath, Array<Int>()),
+        deferPathValues: replace(bc.deferPathValues, Array<Int>()),
+        deferPathStarts: replace(bc.deferPathStarts, Array<Int>()),
+        deferPathCounts: replace(bc.deferPathCounts, Array<Int>()),
+        deferOrdinals: replace(bc.deferOrdinals, Array<Int>()),
+        deferBindingLimits: replace(bc.deferBindingLimits, Array<Int>()),
+        deferErrorOnly: replace(bc.deferErrorOnly, Array<Int>()),
+        deferStates: replace(bc.deferStates, Array<Int>()),
+        deferLiveCache: replace(bc.deferLiveCache, Array<Int>()),
+        loopOrdinals: replace(bc.loopOrdinals, Array<Int>()),
+        loopDeferMarks: replace(bc.loopDeferMarks, Array<Int>()),
+        catchDeferMarks: replace(bc.catchDeferMarks, Array<Int>()),
+        catchBindingLimits: replace(bc.catchBindingLimits, Array<Int>()),
+        caughtFlows: replace(bc.caughtFlows, Array<BorrowFlowState>()),
+        writtenBorrows: replace(bc.writtenBorrows, Array<String>()),
+        bindingChecks: replace(bc.bindingChecks, Array<DisjointBindingCheck>()),
+        ordinal: bc.ordinal,
+        currentOrdinal: bc.currentOrdinal,
+        currentLine: bc.currentLine,
+        currentColumn: bc.currentColumn,
+        desync: bc.desync,
+        regionDepth: bc.regionDepth,
+        creatingExclusive: bc.creatingExclusive,
+        expectedFunctionType: bc.expectedFunctionType,
+        returnConvention: bc.returnConvention,
+        returnType: bc.returnType,
+        receiverConvention: bc.receiverConvention,
+        curIndex: bc.curIndex,
+        deferClosureBlock: bc.deferClosureBlock,
+        closureDepth: bc.closureDepth,
+        closureLoanFloor: bc.closureLoanFloor,
+        deferRootClass: bc.deferRootClass,
+        deferRootFunction: bc.deferRootFunction,
+        deferLookupLimit: bc.deferLookupLimit,
+        deferLookupLocals: bc.deferLookupLocals,
+        deferReplayIndex: bc.deferReplayIndex,
+        deferReplayDepth: bc.deferReplayDepth,
+        flowDead: bc.flowDead,
+        deferExitOrdinal: bc.deferExitOrdinal,
+        deferFunctionExit: bc.deferFunctionExit,
+        deferReplayErrors: bc.deferReplayErrors,
+        callSerial: bc.callSerial
+    }
+    // Keep existing binding indices/root tokens. Rebuild only resource-free
+    // binding metadata, with nested IDs; outer continuation loans remain live.
+    i = 0
+    while i < outerCount {
+        var id = livenessParameterId(bc.liveness, bc.bNames[i])
+        if frame.outerLive[i] != 0 { id = -1 }
+        bc.bLive.push(id); bc.bKinds.push(frame.bKinds[i])
+        bc.bMutable.push(frame.bMutable[i]); bc.bTypes.push(frame.bTypes[i])
+        bc.bDeclaredTypes.push(frame.bDeclaredTypes[i]); bc.bFlags.push(frame.bFlags[i])
+        i = i + 1
+    }
+    i = 0
+    while i < frame.lPaths.length() {
+        if frame.activeLoans[i] != 0 {
+            bc.lPaths.push(frame.lPaths[i]); bc.lExclusive.push(frame.lExclusive[i])
+            bc.lHolder.push(frame.lHolder[i]); bc.lKind.push(frame.lKind[i])
+            bc.lCall.push(frame.lCall[i]); bc.lLines.push(frame.lLines[i])
+            bc.lColumns.push(frame.lColumns[i]); bc.lWhat.push(frame.lWhat[i])
+        }
+        i = i + 1
+    }
+    bc.closureLoanFloor = bc.lPaths.length()
+    bc.ordinal = 0; bc.currentOrdinal = 0; bc.desync = false
+    bc.creatingExclusive = false; bc.expectedFunctionType = ""
+    bc.deferClosureBlock = parserClosureBlockId(closure)
+    bc.closureDepth = frame.closureDepth + 1
+    bc.deferRootClass = -1; bc.deferRootFunction = -1
+    bc.deferLookupLimit = -1; bc.deferLookupLocals = -1
+    bc.deferReplayIndex = -1; bc.deferReplayDepth = 0
+    bc.flowDead = false; bc.deferExitOrdinal = 0
+    bc.deferFunctionExit = false; bc.deferReplayErrors = false
+    bc.returnConvention = "own"; bc.returnType = "Unknown"
+    if not inlineCall { bc.regionDepth = 0 }
+    let signature = parseTypeRef(expectedType)
+    if signature.valid and signature.kind == "function" and signature.arguments.length() > 0 {
+        let result = signature.arguments[signature.arguments.length() - 1]
+        bc.returnType = result.canonical()
+        if result.ownership == "borrow" or result.ownership == "ref" {
+            bc.returnConvention = result.ownership
+        }
+    }
+    i = 0
+    while i < bc.liveness.width {
+        bc.remaining.push(0); bc.deferLiveCache.push(-1); i = i + 1
+    }
+    bcBeginScope(bc)
+    var parameter = 0
+    while parameter < closure.arguments.length() {
+        let name = closure.arguments[parameter].literalValue
+        if name != "" {
+            let typeName = bc.localTypes.lookup(bc.functionCanonical, name,
+                frame.currentLine, frame.currentColumn)
+            let convention = functionTypeParameterConvention(expectedType, parameter)
+            bcDeclare(bc, name, bcParameterKind(bc, convention, typeName),
+                convention == "own", typeName, livenessParameterId(bc.liveness, name),
+                bcFlagParameter() + bcFlagInitialised(), "closure parameter")
+        }
+        parameter = parameter + 1
+    }
+    if closureHasBlock(closure) {
+        bc.curBlock = parserClosureBlockAt(bc.deferClosureBlock)
+        var statement = 0
+        while statement < bc.curBlock.statements.length() and not bc.flowDead {
+            bc.curIndex = statement; bc.statementPath.push(statement)
+            bcStatement(bc, bc.curBlock.statements[statement])
+            bc.statementPath.pop(); statement = statement + 1
+        }
+    }
+    if not bc.flowDead {
+        let tail = bc.liveness.statementLines.length() - 1
+        bc.ordinal = tail
+        bcEnterHead(bc, bc.liveness.statementLines[tail], bc.liveness.statementColumns[tail], tail)
+        if closure.operands.length() > 0 {
+            bcCheckReturn(bc, closure.operands[0])
+            if bc.liveness.hasDeferredBodies { bcFreezeReturnLoans(bc, closure.operands[0]) }
+        }
+        bcReplayDefers(bc, 0, bc.deferOrdinals.length(), false, true)
+    }
+    bcDiscardDefers(bc, 0)
+    bcEndScope(bc)
+    // Dispose nested metadata and move the original frame back. The actual
+    // module AST/registry and diagnostic collections have stayed in place.
+    let savedLiveness = replace(frame.liveness, None<FunctionLiveness>())
+    releaseFunctionLiveness(replace(bc.liveness, savedLiveness.intoSome()))
+    if frame.deferClosureBlock >= 0 {
+        bcRestoreClosureBlock(bc, frame, parserClosureBlockAt(frame.deferClosureBlock), 0)
+    } else if frame.rootFunction >= 0 {
+        if frame.rootClass < 0 {
+            bcRestoreClosureBlock(bc, frame, bc.functionNodes[frame.rootFunction].body, 0)
+        } else {
+            bcRestoreClosureBlock(bc, frame,
+                bc.classNodes[frame.rootClass].methods[frame.rootFunction].body, 0)
+        }
+    } else {
+        bcReport(bc, "E_BORROW_ANALYSIS_LIMIT", "cannot restore the enclosing closure analysis block", frame.currentLine, frame.currentColumn)
+    }
+    replace(bc.remaining, replace(frame.remaining, Array<Int>())).free()
+    replace(bc.pendingUses, replace(frame.pendingUses, Array<Int>())).free()
+    replace(bc.bLive, replace(frame.bLive, Array<Int>())).free()
+    replace(bc.bKinds, replace(frame.bKinds, Array<Int>())).free()
+    replace(bc.bMutable, replace(frame.bMutable, Array<Int>())).free()
+    replace(bc.bTypes, replace(frame.bTypes, Array<String>())).free()
+    replace(bc.bDeclaredTypes, replace(frame.bDeclaredTypes, Array<String>())).free()
+    replace(bc.bFlags, replace(frame.bFlags, Array<Int>())).free()
+    replace(bc.scopeStarts, replace(frame.scopeStarts, Array<Int>())).free()
+    replace(bc.lPaths, replace(frame.lPaths, Array<String>())).free()
+    replace(bc.lExclusive, replace(frame.lExclusive, Array<Int>())).free()
+    replace(bc.lHolder, replace(frame.lHolder, Array<Int>())).free()
+    replace(bc.lKind, replace(frame.lKind, Array<Int>())).free()
+    replace(bc.lCall, replace(frame.lCall, Array<Int>())).free()
+    replace(bc.lLines, replace(frame.lLines, Array<Int>())).free()
+    replace(bc.lColumns, replace(frame.lColumns, Array<Int>())).free()
+    replace(bc.lWhat, replace(frame.lWhat, Array<String>())).free()
+    replace(bc.hPaths, replace(frame.hPaths, Array<String>())).free()
+    replace(bc.hExclusive, replace(frame.hExclusive, Array<Int>())).free()
+    replace(bc.hTexts, replace(frame.hTexts, Array<String>())).free()
+    replace(bc.statementPath, replace(frame.statementPath, Array<Int>())).free()
+    replace(bc.deferPathValues, replace(frame.deferPathValues, Array<Int>())).free()
+    replace(bc.deferPathStarts, replace(frame.deferPathStarts, Array<Int>())).free()
+    replace(bc.deferPathCounts, replace(frame.deferPathCounts, Array<Int>())).free()
+    replace(bc.deferOrdinals, replace(frame.deferOrdinals, Array<Int>())).free()
+    replace(bc.deferBindingLimits, replace(frame.deferBindingLimits, Array<Int>())).free()
+    replace(bc.deferErrorOnly, replace(frame.deferErrorOnly, Array<Int>())).free()
+    replace(bc.deferStates, replace(frame.deferStates, Array<Int>())).free()
+    replace(bc.deferLiveCache, replace(frame.deferLiveCache, Array<Int>())).free()
+    replace(bc.loopOrdinals, replace(frame.loopOrdinals, Array<Int>())).free()
+    replace(bc.loopDeferMarks, replace(frame.loopDeferMarks, Array<Int>())).free()
+    replace(bc.catchDeferMarks, replace(frame.catchDeferMarks, Array<Int>())).free()
+    replace(bc.catchBindingLimits, replace(frame.catchBindingLimits, Array<Int>())).free()
+    replace(bc.caughtFlows, replace(frame.caughtFlows, Array<BorrowFlowState>())).free()
+    replace(bc.writtenBorrows, replace(frame.writtenBorrows, Array<String>())).free()
+    replace(bc.bindingChecks, replace(frame.bindingChecks, Array<DisjointBindingCheck>())).free()
+    bc.ordinal = frame.ordinal
+    bc.currentOrdinal = frame.currentOrdinal
+    bc.currentLine = frame.currentLine
+    bc.currentColumn = frame.currentColumn
+    bc.desync = frame.desync
+    bc.regionDepth = frame.regionDepth
+    bc.creatingExclusive = frame.creatingExclusive
+    bc.expectedFunctionType = frame.expectedFunctionType
+    bc.returnConvention = frame.returnConvention
+    bc.returnType = frame.returnType
+    bc.receiverConvention = frame.receiverConvention
+    bc.curIndex = frame.curIndex
+    bc.deferClosureBlock = frame.deferClosureBlock
+    bc.closureDepth = frame.closureDepth
+    bc.closureLoanFloor = frame.closureLoanFloor
+    bc.deferRootClass = frame.deferRootClass
+    bc.deferRootFunction = frame.deferRootFunction
+    bc.deferLookupLimit = frame.deferLookupLimit
+    bc.deferLookupLocals = frame.deferLookupLocals
+    bc.deferReplayIndex = frame.deferReplayIndex
+    bc.deferReplayDepth = frame.deferReplayDepth
+    bc.flowDead = frame.flowDead
+    bc.deferExitOrdinal = frame.deferExitOrdinal
+    bc.deferFunctionExit = frame.deferFunctionExit
+    bc.deferReplayErrors = frame.deferReplayErrors
+    bc.callSerial = frame.callSerial
+    frame.liveness.free()
+    frame.activeLoans.free()
+    frame.outerLive.free()
+    frame.remaining.free()
+    frame.pendingUses.free()
+    frame.bLive.free()
+    frame.bKinds.free()
+    frame.bMutable.free()
+    frame.bTypes.free()
+    frame.bDeclaredTypes.free()
+    frame.bFlags.free()
+    frame.scopeStarts.free()
+    frame.lPaths.free()
+    frame.lExclusive.free()
+    frame.lHolder.free()
+    frame.lKind.free()
+    frame.lCall.free()
+    frame.lLines.free()
+    frame.lColumns.free()
+    frame.lWhat.free()
+    frame.hPaths.free()
+    frame.hExclusive.free()
+    frame.hTexts.free()
+    frame.statementPath.free()
+    frame.deferPathValues.free()
+    frame.deferPathStarts.free()
+    frame.deferPathCounts.free()
+    frame.deferOrdinals.free()
+    frame.deferBindingLimits.free()
+    frame.deferErrorOnly.free()
+    frame.deferStates.free()
+    frame.deferLiveCache.free()
+    frame.loopOrdinals.free()
+    frame.loopDeferMarks.free()
+    frame.catchDeferMarks.free()
+    frame.catchBindingLimits.free()
+    frame.caughtFlows.free()
+    frame.writtenBorrows.free()
+    frame.bindingChecks.free()
+    frame.free()
+}
+
 // A non-escaping closure argument: its body runs during the call, reading
 // and writing the captured places directly (rule C1). The captures are held
 // by the call like any other argument.
 fun bcEvalInlineClosure(bc: BorrowCheck, closure: ParserExpressionNode,
-    serial: Int, calleeDisplay: String) r: Void {
+    serial: Int, calleeDisplay: String, expectedType: String) r: Void {
 
     let outerCount = bc.bNames.length()
-    bcBeginScope(bc)
-    var parameter = 0
-    while parameter < closure.arguments.length() {
-        let parameterName = closure.arguments[parameter].literalValue
-        if parameterName != "" {
-            // The parameter's type is unresolved here, so it is treated
-            // as a shared borrow of whatever the callee passes.
-            bcDeclare(bc, parameterName, 2, false, "", -1,
-                bcFlagParameter() + bcFlagInitialised(),
-                "closure parameter")
-        }
-        parameter = parameter + 1
-    }
+    let names = Array<String>()
+    bcClosureCaptures(bc, closure, names)
+    let assigned = Array<String>()
+    parserClosureAssignedNames(closure, assigned)
     let writeMark = bc.writeLog.length()
     bc.writeLogDepth = bc.writeLogDepth + 1
-    var body = 0
-    while body < closure.operands.length() {
-        bcEval(bc, closure.operands[body], 0)
-        body = body + 1
-    }
+    bcCheckClosureBody(bc, closure, names, expectedType, true)
     bc.writeLogDepth = bc.writeLogDepth - 1
-    // Captured outer bindings: exclusive when the body writes through them.
-    let names = Array<String>()
-    let assigned = Array<String>()
-    body = 0
-    while body < closure.operands.length() {
-        bcCollectNames(closure.operands[body], names)
-        bcCollectAssignedInExpression(closure.operands[body], assigned)
-        body = body + 1
-    }
-    if bc.hasReceiver {
-        // Implicit field accesses capture the receiver.
-        var n = 0
-        var usesField = false
-        while n < names.length() {
-            if bcLookup(bc, names[n]) < 0 and
-                bc.registry.hasVisibleInstanceField(bc.ownerCanonical,
-                    names[n]) {
-
-                usesField = true
-            }
-            n = n + 1
-        }
-        if usesField { names.push("this") }
-    }
     let writes = Array<String>()
     while bc.writeLog.length() > writeMark {
         writes.push(bc.writeLog[bc.writeLog.length() - 1])
         bc.writeLog.pop()
     }
-    bcEndScope(bc)
     var i = 0
     while i < names.length() {
         let binding = bcLookup(bc, names[i])
         if binding >= 0 and binding < outerCount {
+            bcConsumeUse(bc, binding)
             var written = false
             var a = 0
             while a < assigned.length() {
@@ -4276,7 +4676,7 @@ fun bcEvalArgumentWithExpectation(bc: BorrowCheck,
 
     if argument.kind == "Closure" {
         if convention == "borrow" {
-            bcEvalInlineClosure(bc, argument, serial, calleeDisplay)
+            bcEvalInlineClosure(bc, argument, serial, calleeDisplay, bc.expectedFunctionType)
         } else {
             bcCheckEscapingClosure(bc, argument, "passed to a parameter " +
                 "that keeps it (" + calleeDisplay + ")")
@@ -6056,7 +6456,7 @@ fun bcEvalCall(bc: BorrowCheck, expression: ParserExpressionNode) r: Void {
                 callee.conventionAt(i) == "borrow" {
 
                 bcEvalInlineClosure(bc, expression.arguments[i], serial,
-                    callee.display)
+                    callee.display, callee.parameterTypeAt(i))
             }
             i = i + 1
         }
@@ -6593,7 +6993,7 @@ fun bcCheckReturn(bc: BorrowCheck, value: ParserExpressionNode) r: Void {
         bcEval(bc, value, 0)
         let paths = Array<String>()
         let flags = Array<Int>()
-        if functionResultHasBorrowedNullablePayload(bc.functionCanonical) {
+        if bc.closureDepth == 0 and functionResultHasBorrowedNullablePayload(bc.functionCanonical) {
             bcCollectNullablePayloadHolds(bc, value, paths, flags, 0)
         } else { bcCollectHolds(bc, value, bc.returnConvention == "ref", paths, flags) }
         var allowedRoot = "one of its `borrow`/`ref` parameters"
@@ -7088,10 +7488,14 @@ fun bcBindInner(bc: BorrowCheck, statement: StatementNode,
 fun bcEnterStatement(bc: BorrowCheck, statement: StatementNode,
     ordinal: Int) r: Void {
 
+    bcEnterHead(bc, statement.line, statement.column, ordinal)
+}
+
+fun bcEnterHead(bc: BorrowCheck, line: Int, column: Int, ordinal: Int) r: Void {
     bc.currentOrdinal = ordinal
-    bc.currentLine = statement.line
-    bc.currentColumn = statement.column
-    if bc.liveness.lineAt(ordinal) != statement.line {
+    bc.currentLine = line
+    bc.currentColumn = column
+    if bc.liveness.lineAt(ordinal) != line {
         // The two walks disagree: fail closed, every loan in scope is live.
         bc.desync = true
     }
@@ -7223,7 +7627,7 @@ fun bcCheckPropagatedErrorDefers(bc: BorrowCheck) r: Void {
 // shadows are invisible, while locals declared inside the deferred body
 // remain visible. Paths and recursion are bounded by the source nesting.
 fun bcRegisterDefer(bc: BorrowCheck, errorOnly: Bool) r: Void {
-    if bc.statementPath.length() > 255 or bc.deferRootFunction < 0 {
+    if bc.statementPath.length() > 255 or (bc.deferRootFunction < 0 and bc.deferClosureBlock < 0) {
         bcReport(bc, "E_BORROW_ANALYSIS_LIMIT", "cannot address deferred body within its live function", bc.currentLine, bc.currentColumn)
         return
     }
@@ -7347,7 +7751,9 @@ fun bcReplayDefers(bc: BorrowCheck, first: Int, last: Int,
             let start = bc.deferPathStarts[deferred]
             let count = bc.deferPathCounts[deferred]
             while i < count { bc.statementPath.push(bc.deferPathValues[start + i]); i = i + 1 }
-            if bc.deferRootClass < 0 {
+            if bc.deferClosureBlock >= 0 {
+                bcReplayDeferredPath(bc, parserClosureBlockAt(bc.deferClosureBlock), start, count, 0)
+            } else if bc.deferRootClass < 0 {
                 bcReplayDeferredPath(bc, bc.functionNodes[bc.deferRootFunction].body,
                     start, count, 0)
             } else {
@@ -7433,7 +7839,7 @@ fun bcFreezeReturnLoans(bc: BorrowCheck, value: ParserExpressionNode) r: Void {
     if bc.returnConvention != "borrow" and bc.returnConvention != "ref" { return }
     let paths = Array<String>()
     let flags = Array<Int>()
-    if functionResultHasBorrowedNullablePayload(bc.functionCanonical) {
+    if bc.closureDepth == 0 and functionResultHasBorrowedNullablePayload(bc.functionCanonical) {
         bcCollectNullablePayloadHolds(bc, value, paths, flags, 0)
     } else { bcCollectHolds(bc, value, bc.returnConvention == "ref", paths, flags) }
     var i = 0
