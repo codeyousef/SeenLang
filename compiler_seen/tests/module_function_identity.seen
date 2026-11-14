@@ -14,7 +14,7 @@ import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticNorma
 import codegen.ir_module_function_identity.{resetModuleFunctionIdentitiesImpl,
     prepareModuleFunctionIdentityImpl, registerModuleFreeFunctionDeclarationImpl,
     installModuleFreeFunctionBindingsImpl, resolveModuleFreeFunctionSymbolImpl,
-    moduleOwnedGeneratedFunctionSymbolImpl, registerModulePhysicalClassIdentityImpl, modulePhysicalClassRowImpl, modulePhysicalInstanceMethodSymbolImpl, moduleNativeArrayElementImpl, moduleNativeArrayDescriptorImpl, moduleSourceOptionIdentityImpl, moduleSourceOptionPayloadImpl, setModuleNativeStdlibRootImpl, moduleNativeStdlibRootImpl}
+    moduleOwnedGeneratedFunctionSymbolImpl, registerModulePhysicalClassIdentityImpl, modulePhysicalClassRowImpl, modulePhysicalInstanceMethodSymbolImpl, moduleNativeArrayElementImpl, moduleNativeArrayDescriptorImpl, moduleSourceOptionIdentityImpl, moduleSourceOptionPayloadImpl, setModuleNativeStdlibRootImpl, moduleNativeStdlibRootImpl, moduleMethodReceiverAliasImpl}
 import codegen.ir_method_receiver.{getDeclaredFunctionNameImpl}
 
 fun requireModuleIdentity(value: Bool) r: Void {
@@ -33,6 +33,33 @@ fun registerIdentityFixture(program: ProgramNode, owner: String,
             "Function", owner + "::" + fn.name + "#fn", "fixture.seen", 1, 1))
         i = i + 1
     }
+}
+
+fun structuralAliasDefinitionScope() r: Void {
+    let registry = SemanticDeclarationRegistry.new()
+    requireModuleIdentity(registry.registerDeclaration("provider", "Payload", "Class", "provider::Payload", "provider.seen", 1, 1))
+    requireModuleIdentity(registry.registerDeclaration("caller", "Payload", "Class", "caller::Payload", "caller.seen", 1, 1))
+    requireModuleIdentity(registry.registerDeclaration("provider", "Callback", "TypeAlias", "() -> Payload?", "provider.seen", 1, 1))
+    requireModuleIdentity(registry.registerDeclaration("provider", "PointerCallback", "TypeAlias", "(*Payload?) -> Array<Payload?>", "provider.seen", 1, 1))
+    requireModuleIdentity(registry.registerDeclaration("provider", "ContainerCallback", "TypeAlias", "() -> Array<Payload?>", "provider.seen", 1, 1))
+    var deepTarget: String = "Payload"
+    var depth = 0
+    while depth < 66 {
+        deepTarget = "() -> " + deepTarget
+        depth = depth + 1
+    }
+    requireModuleIdentity(registry.registerDeclaration("provider", "DeepCallback", "TypeAlias", deepTarget, "provider.seen", 1, 1))
+    registry.registerImport("caller", "DeepCallback", "provider", "DeepCallback")
+    registry.registerImport("caller", "Callback", "provider", "Callback")
+    registry.registerImport("caller", "PointerCallback", "provider", "PointerCallback")
+    registry.registerImport("caller", "ContainerCallback", "provider", "ContainerCallback")
+    prepareModuleFunctionIdentityImpl("caller", "caller.seen")
+    installModuleFreeFunctionBindingsImpl(registry)
+    requireModuleIdentity(moduleMethodReceiverAliasImpl("DeepCallback") == "")
+    requireModuleIdentity(moduleMethodReceiverAliasImpl("Callback") == "() -> provider::Payload?" and
+        moduleMethodReceiverAliasImpl("PointerCallback") == "(*provider::Payload?) -> Array<provider::Payload?>" and
+        moduleMethodReceiverAliasImpl("ContainerCallback") == "() -> Array<provider::Payload?>" and
+        moduleMethodReceiverAliasImpl("Callback?") == "(() -> provider::Payload?)?")
 }
 
 fun sourceOptionIdentity() r: Void {
@@ -372,6 +399,7 @@ fun main() r: Int {
     requireModuleIdentity(getDeclaredFunctionNameImpl(program.items[0].function, structs) == "answer")
     requireModuleIdentity(moduleOwnedGeneratedFunctionSymbolImpl("__seen_closure_0") == "__seen_closure_0")
     requireModuleIdentity(program.items[0].function.name == "answer")
+    structuralAliasDefinitionScope()
     sourceOptionIdentity()
     nativeArrayIdentity()
     nominalBuiltinCleanupIdentities()

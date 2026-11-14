@@ -518,19 +518,39 @@ fun moduleClosedTypeIdentityImpl(spelling: String, moduleName: String)
 // caller module; an identically named nominal class remains nominal.
 fun moduleMethodReceiverAliasAtImpl(spelling: String, moduleName: String,
     depth: Int, aliasTarget: Bool) r: String {
-    if depth > 32 or g_moduleFunctionBindingsActive == 0 { return spelling }
+    if depth > 64 { return "" }
+    if g_moduleFunctionBindingsActive == 0 { return spelling }
     let reference = parseTypeRef(spelling, 0, 0, "")
     if not reference.valid { return spelling }
-    if reference.kind == "dynamic" and reference.arguments.length() == 1 {
-        let target = moduleMethodReceiverAliasAtImpl(
-            reference.arguments[0].canonicalIdentity(), moduleName, depth + 1, true)
-        reference.arguments[0] = parseTypeRef(target, 0, 0, "")
+    // Alias targets retain the declaration module while visiting structural
+    // children; a caller's same-named payload cannot replace a callback result.
+    if reference.kind != "named" {
+        var child = 0
+        while child < reference.arguments.length() {
+            let resolved = moduleMethodReceiverAliasAtImpl(
+                reference.arguments[child].canonicalIdentity(), moduleName,
+                depth + 1, true)
+            if resolved == "" { return "" }
+            reference.arguments[child] = parseTypeRef(resolved, 0, 0, "")
+            child = child + 1
+        }
         return reference.canonicalIdentity()
     }
-    if reference.kind != "named" { return spelling }
     var index = g_moduleFunctionBindingRegistry.findCanonical(reference.base)
     if index < 0 { index = g_moduleFunctionBindingRegistry.lookupIndex(moduleName, reference.base) }
-    if index < 0 { return spelling }
+    if index < 0 {
+        if not aliasTarget { return spelling }
+        var child = 0
+        while child < reference.arguments.length() {
+            let resolved = moduleMethodReceiverAliasAtImpl(
+                reference.arguments[child].canonicalIdentity(), moduleName,
+                depth + 1, true)
+            if resolved == "" { return "" }
+            reference.arguments[child] = parseTypeRef(resolved, 0, 0, "")
+            child = child + 1
+        }
+        return reference.canonicalIdentity()
+    }
     let kind = g_moduleFunctionBindingRegistry.kinds[index]
     if kind == "Alias" or kind == "TypeAlias" {
         let canonical = g_moduleFunctionBindingRegistry.canonicalNames[index]
@@ -547,8 +567,10 @@ fun moduleMethodReceiverAliasAtImpl(spelling: String, moduleName: String,
         i = 0
         while i < reference.arguments.length() {
             let actual = reference.arguments[i].canonicalIdentity()
-            actuals.push(parseTypeRef(moduleMethodReceiverAliasAtImpl(actual,
-                moduleName, depth + 1, true), 0, 0, ""))
+            let resolved = moduleMethodReceiverAliasAtImpl(actual,
+                moduleName, depth + 1, true)
+            if resolved == "" { return "" }
+            actuals.push(parseTypeRef(resolved, 0, 0, ""))
             i = i + 1
         }
         let target = parseTypeRef(g_moduleFunctionBindingRegistry.declarationDetails[index], 0, 0, "")
@@ -562,6 +584,15 @@ fun moduleMethodReceiverAliasAtImpl(spelling: String, moduleName: String,
     if aliasTarget and (kind == "Class" or kind == "Struct" or kind == "Enum" or
         kind == "Union" or kind == "Trait") {
         reference.identityBase = g_moduleFunctionBindingRegistry.canonicalNames[index]
+        var child = 0
+        while child < reference.arguments.length() {
+            let resolved = moduleMethodReceiverAliasAtImpl(
+                reference.arguments[child].canonicalIdentity(), moduleName,
+                depth + 1, true)
+            if resolved == "" { return "" }
+            reference.arguments[child] = parseTypeRef(resolved, 0, 0, "")
+            child = child + 1
+        }
         return reference.canonicalIdentity()
     }
     return spelling
