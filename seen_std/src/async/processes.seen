@@ -1,7 +1,7 @@
 import core.result.{Result, Ok, Err}
 import core.option.{Option, Some, None}
 import async.structured.{AsyncError, AsyncOperationContext, validateAsyncContext}
-import async.executor_core.{ExecutorTaskContext, SpawnFailure, executorFailure, executorCaptureWitness}
+import async.executor_core.{ExecutorCoreLease, ExecutorTaskContext, SpawnFailure, executorFailure, executorCaptureWitness}
 import async.pools.{TypedWorkerPool, PoolJoinHandle}
 import async.process_arguments.{validProcessProgram, validProcessEnvironment}
 import async.owned_strings.{OwnedCStringVector}
@@ -325,7 +325,8 @@ fun spawnAsyncProcess(pool: TypedWorkerPool<ProcessSpawnJob>, job: ProcessSpawnJ
 
 @move
 class AsyncProcessSpawner {
-    var pool: TypedWorkerPool<ProcessSpawnJob>
+    var pool: Link<TypedWorkerPool<ProcessSpawnJob>>
+    var core: Option<ExecutorCoreLease>
     var quota: AsyncIoLeaseCounter
     var maxTransferBytes: UInt64
 
@@ -338,18 +339,23 @@ class AsyncProcessSpawner {
             maxTransferBytes > (16777216 as UInt64) {
             return Err<AsyncProcessSpawner, AsyncError>(executorFailure(2 as Int32, "process.spawner", 0 as UInt64))
         }
-        let attached = asyncSyncAttach(pool.executor.core.unwrap())
+        let retained = pool.executor.core.unwrap().cloneShared()
+        if retained.isErr() { return Err<AsyncProcessSpawner, AsyncError>(retained.intoErr()) }
+        let core = retained.intoOk()
+        let attached = asyncSyncAttach(core)
         if attached != (0 as Int32) {
+            core.release()
             return Err<AsyncProcessSpawner, AsyncError>(executorFailure(attached, "process.spawner", 0 as UInt64))
         }
         let created = AsyncIoLeaseCounter.create(maxChildren)
         if created.isErr() {
-            let error = created.intoErr(); asyncSyncDetach(pool.executor.core.unwrap())
+            let error = created.intoErr(); asyncSyncDetach(core); core.release()
             return Err<AsyncProcessSpawner, AsyncError>(error)
         }
         let quota = created.intoOk()
-        return Ok<AsyncProcessSpawner, AsyncError>(AsyncProcessSpawner{pool: pool, quota: quota,
-            maxTransferBytes: maxTransferBytes})
+        let observed = link(pool)
+        return Ok<AsyncProcessSpawner, AsyncError>(AsyncProcessSpawner{pool: observed,
+            core: Some<ExecutorCoreLease>(core), quota: quota, maxTransferBytes: maxTransferBytes})
     }
     fun spawn(program: String, arguments: Array<String>, environment: Array<String>,
         context: AsyncOperationContext) r: Result<PoolJoinHandle<ProcessSpawnJob>, AsyncError> {
@@ -371,7 +377,7 @@ class AsyncProcessSpawner {
             return Err<PoolJoinHandle<ProcessSpawnJob>, AsyncError>(error)
         }
         let job = created.intoOk()
-        let submitted = spawnAsyncProcess(this.pool, job, context)
+        let submitted = this.submitObserved(job, context)
         if submitted.isErr() {
             let failure = submitted.intoErr()
             failure.takeTask().release()
@@ -381,13 +387,26 @@ class AsyncProcessSpawner {
         }
         return Ok<PoolJoinHandle<ProcessSpawnJob>, AsyncError>(submitted.intoOk())
     }
+    // Direct checked method dispatch pins the observed pool during submission.
+    // The independently retained core is used only to retire our attachment.
+    fun submitObserved(job: ProcessSpawnJob, context: AsyncOperationContext)
+        r: Result<PoolJoinHandle<ProcessSpawnJob>, SpawnFailure<ProcessSpawnJob>> {
+        if this.pool.kind != "blocking" {
+            return Err<PoolJoinHandle<ProcessSpawnJob>, SpawnFailure<ProcessSpawnJob>>(SpawnFailure<ProcessSpawnJob>{
+                error: Some<AsyncError>(executorFailure(1 as Int32, "process.spawn", 0 as UInt64)),
+                task: Some<ProcessSpawnJob>(job)})
+        }
+        let witness = executorCaptureWitness(job)
+        return this.pool.submit(job, witness, context)
+    }
     fun release() r: Result<Bool, AsyncError> {
         let status = this.quota.close()
         if status != (0 as Int32) {
             return Err<Bool, AsyncError>(executorFailure(status, "process.spawner.release", 0 as UInt64))
         }
         this.quota.free()
-        asyncSyncDetach(this.pool.executor.core.unwrap()); this.free()
+        let core = take(this.core).intoSome()
+        asyncSyncDetach(core); core.release(); this.free()
         return Ok<Bool, AsyncError>(true)
     }
 }
