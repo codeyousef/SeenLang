@@ -37,8 +37,10 @@ uint64_t seen_executor_live_cores(void);
 enum {
     SEEN_EXECUTOR_SYNC_QUEUE = 1, SEEN_EXECUTOR_SYNC_BARRIER = 2,
     SEEN_EXECUTOR_SYNC_WAIT_GROUP = 3, SEEN_EXECUTOR_SYNC_REDUCTION = 4,
-    SEEN_EXECUTOR_SYNC_ATOMIC = 5
+    SEEN_EXECUTOR_SYNC_ATOMIC = 5, SEEN_EXECUTOR_SYNC_ARC = 6
 };
+/* ATOMIC and ARC state owns no CoreLease and is reached through
+ * seen_executor_sync_value_view by any live binding of its kind. */
 int32_t seen_executor_sync_adopt(int64_t payload, int64_t cleanup, int32_t kind,
     uint64_t core_bound, int64_t core_wrapper, int64_t core_payload,
     int64_t wrapper, uint64_t *out_bound);
@@ -53,6 +55,11 @@ int32_t seen_executor_sync_core_clone(uint64_t bound, int64_t wrapper,
 int64_t seen_executor_sync_view(uint64_t bound, int64_t wrapper, int64_t payload,
     int32_t kind, uint64_t guard_bound, int64_t guard_wrapper, int64_t guard_payload);
 int64_t seen_executor_sync_atomic_view(uint64_t bound, int64_t wrapper, int64_t payload);
+int64_t seen_executor_sync_value_view(uint64_t bound, int64_t wrapper, int64_t payload,
+    int32_t kind);
+/* Live bindings of the state behind wrapper, or -1 for a wrapper that holds no
+ * binding of this kind. */
+int64_t seen_executor_sync_strong_count(int64_t wrapper, int32_t kind);
 /* Mandatory exactly once in the actual cleanup callback, after child cleanup
  * and immediately before freeing the payload header. Missing finish is fatal.
  * Nested cleanup restores the outer callback's exact one-shot authority. */
