@@ -1113,6 +1113,46 @@ fun genericAggregateRecordClassDemandImpl(typeRef: TypeRef,
     return found
 }
 
+// A selected concrete type keeps its physical generated spelling, but its
+// declaration still belongs to the template module. Publish that exact edge
+// for semantic consumers in other visibility domains. Canonicalizing the AST
+// spelling instead would change the names compared by demand descriptors and
+// physical-symbol consumers; an ordinary exact import preserves both owners.
+fun bindGenericAggregateClassUseImpl(demandIndex: Int, moduleName: String) r: Bool {
+    if demandIndex < 0 or demandIndex >= g_genericAggregateDemands.length() or
+        moduleName == "" { return false }
+    let demand = g_genericAggregateDemands[demandIndex]
+    let registry = genericAggregateRegistryImpl()
+    let source = registry.findCanonical(semanticCanonicalDeclaration(
+        demand.owner, demand.declaration))
+    if source < 0 or (registry.kinds[source] != "Class" and
+        registry.kinds[source] != "Struct") or
+        registry.genericParameterCountForOwner(registry.canonicalNames[source]) !=
+            demand.arguments.length() { return false }
+    let target = semanticCanonicalDeclaration(demand.owner, demand.name)
+    let concrete = registry.findCanonical(target)
+    if concrete >= 0 and registry.concreteTypeSourceIdentity(target) != demand.key {
+        return false
+    }
+    let visible = registry.lookupIndex(moduleName, demand.name)
+    if visible == -2 or (visible >= 0 and registry.canonicalNames[visible] != target) {
+        return false
+    }
+    if moduleName == demand.owner { return true }
+    var present = false
+    var i = 0
+    while i < registry.importOwners.length() {
+        if registry.importOwners[i] == moduleName and registry.importAliases[i] == demand.name {
+            if registry.importTargetModules[i] != demand.owner or
+                registry.importTargetNames[i] != demand.name { return false }
+            present = true
+        }
+        i = i + 1
+    }
+    if not present { registry.registerImport(moduleName, demand.name, demand.owner, demand.name) }
+    return true
+}
+
 fun rewriteGenericAggregateRefImpl(typeRef: TypeRef, moduleName: String,
     discover: Bool, depth: Int) r: Void {
     if depth > 128 {
@@ -1230,6 +1270,9 @@ fun rewriteGenericAggregateRefImpl(typeRef: TypeRef, moduleName: String,
         rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] generic argument arity disagrees with declaration: " + owner)
     }
     let found = genericAggregateRecordClassDemandImpl(typeRef, index, key, discover)
+    if not bindGenericAggregateClassUseImpl(found, moduleName) {
+        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] concrete type use conflicts with its selected declaration owner: " + key)
+    }
     rewriteGenericAggregateArgumentsImpl(typeRef, moduleName, discover, depth)
     typeRef.base = g_genericAggregateDemands[found].name
     typeRef.identityBase = ""
