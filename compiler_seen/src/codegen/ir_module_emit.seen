@@ -1,3 +1,4 @@
+import codegen.ir_generic_aggregate.{genericAggregateStaticConstantDeclarationSymbolImpl}
 ///
 Shared LLVM IR module-emission helpers.
 Extracted from llvm_ir_gen.seen to deduplicate single- and multi-module paths.
@@ -412,7 +413,14 @@ fun collectProgramDefinedSymbolsImpl(program: ProgramNode, structNames: Array<St
             var methodIdx = 0
             while methodIdx < collectItem.classNode.methods.length() {
                 let method = collectItem.classNode.methods[methodIdx]
-                definedSymbols.push(className + "_" + method.name)
+                // Declaration filtering must use the exact symbol emitted by
+                // the method signature, including canonical static owners.
+                if method.isStatic and method.hasDecorator("static_constant") {
+                    definedSymbols.push(genericAggregateStaticConstantDeclarationSymbolImpl(
+                        className, method.name))
+                } else {
+                    definedSymbols.push(className + "_" + method.name)
+                }
                 methodIdx = methodIdx + 1
             }
         }

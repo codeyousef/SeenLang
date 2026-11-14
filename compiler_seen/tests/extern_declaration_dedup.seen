@@ -1,3 +1,6 @@
+import bootstrap.frontend.{run_frontend_declarations}
+import codegen.ir_module_function_identity.{prepareModuleFunctionIdentityImpl, resetModuleFunctionIdentitiesImpl}
+import codegen.ir_module_emit.{collectProgramDefinedSymbolsImpl, arrayContainsString, emitCrossModuleFunctionDeclaresImpl, emitCrossModuleFunctionDeclaresIndexedImpl}
 import str.string.{StringBuilder}
 import codegen.ir_declarations.{emitExternDeclImpl}
 
@@ -5,7 +8,45 @@ fun externDedupExpect(condition: Bool, message: String) r: Void {
     if not condition { abort(message) }
 }
 
+fun ownStaticConstantDeclarationFiltering() r: Void {
+    let parsed = run_frontend_declarations("class Constants {\nstatic let NONE: Int = 0\nstatic fun __seen_static_constant_FAKE() r: Int { return 9 }\n}\nclass Other {\nstatic let NONE: Int = 7\n}\n", "static-constant-owner.seen", "en")
+    externDedupExpect(parsed.success, "static constant owner fixture did not parse")
+    prepareModuleFunctionIdentityImpl("constants.owner", "static-constant-owner.seen")
+    let symbols = collectProgramDefinedSymbolsImpl(parsed.program, Array<String>())
+    let ownSymbol = "constants.owner::Constants.__seen_static_constant_NONE"
+    let sibling = "constants.owner::Other.__seen_static_constant_NONE"
+    let imported = "constants.other::Constants.__seen_static_constant_NONE"
+    externDedupExpect(arrayContainsString(symbols, ownSymbol) and
+        arrayContainsString(symbols, sibling) and
+        not arrayContainsString(symbols, imported),
+        "defined symbols lost canonical static constant ownership")
+    externDedupExpect(arrayContainsString(symbols, "Constants___seen_static_constant_FAKE") and
+        not arrayContainsString(symbols, "constants.owner::Constants.__seen_static_constant_FAKE"),
+        "ordinary static method spelling was mistaken for a constant marker")
+    let ownDecl = "declare i64 @\"" + ownSymbol + "\"() nounwind\n"
+    let importedDecl = "declare i64 @\"" + imported + "\"() nounwind\n"
+    let pipe = StringBuilder.new()
+    emitCrossModuleFunctionDeclaresImpl(pipe, symbols,
+        ownSymbol + "|" + imported + "|", ownDecl + "|" + importedDecl + "|", 2)
+    externDedupExpect(pipe.toString() == importedDecl,
+        "pipe declarations duplicated a local static constant or suppressed its import")
+    let indexed = StringBuilder.new()
+    emitCrossModuleFunctionDeclaresIndexedImpl(indexed, symbols,
+        [ownSymbol, imported], [ownDecl, importedDecl], 2)
+    externDedupExpect(indexed.toString() == importedDecl,
+        "indexed declarations duplicated a local static constant or suppressed its import")
+    // A second owner with the same class/member spelling defines a different
+    // symbol, matching separately emitted source modules.
+    prepareModuleFunctionIdentityImpl("constants.other", "other-owner.seen")
+    let otherSymbols = collectProgramDefinedSymbolsImpl(parsed.program, Array<String>())
+    externDedupExpect(arrayContainsString(otherSymbols, imported) and
+        not arrayContainsString(otherSymbols, ownSymbol),
+        "separately emitted constants reused another module's symbol owner")
+    resetModuleFunctionIdentitiesImpl()
+}
+
 fun main() r: Int {
+    ownStaticConstantDeclarationFiltering()
     let oneIntParam = Array<String>()
     oneIntParam.push("i64")
 
