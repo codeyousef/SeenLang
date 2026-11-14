@@ -8564,7 +8564,12 @@ fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
         }
         i = i + 1
     }
-    if strictModules == 0 { return 0 }
+    // Linkability (E7) is a program-wide layout fact, not a convention: a
+    // class used as Link<T> needs its generation header whether or not the
+    // modules get all rules. Old-style test graphs, where every module is on
+    // the temporary list, still run the walk but keep only its linkable rows.
+    let linkOnly = strictModules == 0
+    if linkOnly and not safetyUnmigratedTestSwitchOn() { return 0 }
     let startTime = getTraceTimeSeconds()
     // Large graphs: one forked worker per module, as the semantic gate does,
     // so this process keeps only the compact summary texts. Without fork
@@ -8639,15 +8644,18 @@ fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
                 println("    Error: could not read convention summary for: " + modulePath)
                 return 1
             }
-            summaries.push(summary.content)
+            if linkOnly { summaries.push(conventionLinkableRowsOnly(summary.content)) }
+            else { summaries.push(summary.content) }
         } else {
             let frontend = parseModule(modulePath, language)
             if frontend.success {
                 if prepared { prepareGenericAggregateModuleForLowering(frontend.program, modulePath, language) }
                 let localTypes = resolveLocalTypes(frontend.program, identity,
                     modulePath, registry)
-                summaries.push(conventionSummaryOfModule(frontend.program,
-                    identity, registry, localTypes))
+                let moduleSummary = conventionSummaryOfModule(frontend.program,
+                    identity, registry, localTypes)
+                if linkOnly { summaries.push(conventionLinkableRowsOnly(moduleSummary)) }
+                else { summaries.push(moduleSummary) }
             }
         }
         i = i + 1
@@ -8669,6 +8677,25 @@ fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
             "bytes=" + exported.length().toString())
     }
     return 0
+}
+
+// The linkable-class rows ("L" records) of one convention summary.
+fun conventionLinkableRowsOnly(summary: String) r: String {
+    let rows = StringBuilder.new()
+    var start = 0
+    var i = 0
+    while i <= summary.length() {
+        if i == summary.length() or summary.byteAt(i) == 10 {
+            if i > start + 2 and summary.byteAt(start) == 76 and
+                summary.byteAt(start + 1) == 9 {
+                rows.append(summary.substring(start, i))
+                rows.append("\n")
+            }
+            start = i + 1
+        }
+        i = i + 1
+    }
+    return rows.toString()
 }
 
 // seen check --explain-conventions and --write-conventions: every inferred
