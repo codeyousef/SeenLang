@@ -2864,6 +2864,7 @@ fun localGenericForeignHandleAbi(registry: SemanticDeclarationRegistry,
     // Reject the common bodyless `__default<T>() -> T` shape before creating
     // a resolver environment; it has no fixed foreign handle result.
     let rawResult = parseTypeRef(registry.callableReturnTypeName(index), 0, 0, "")
+    defer { rawResult.free() }
     if rawResult.arguments.length() == 0 and registry.isGenericParameter(canonical, rawResult.base) {
         return false
     }
@@ -2873,14 +2874,14 @@ fun localGenericForeignHandleAbi(registry: SemanticDeclarationRegistry,
     var spelling = localParameterSpelling(parameters, slot)
     while spelling != "" {
         let reference = parseTypeRef(spelling, 0, 0, "")
+        defer { reference.free() }
         if not localResolveTypeRef(env, reference, registry.modules[index], canonical, "") or
             not localForeignHandleTypeStable(env, reference) { return false }
         slot = slot + 1
         spelling = localParameterSpelling(parameters, slot)
     }
-    let result = parseTypeRef(registry.callableReturnTypeName(index), 0, 0, "")
-    return localResolveTypeRef(env, result, registry.modules[index], canonical, "") and
-        localForeignHandleTypeStable(env, result)
+    return localResolveTypeRef(env, rawResult, registry.modules[index], canonical, "") and
+        localForeignHandleTypeStable(env, rawResult)
 }
 
 fun localCheckCallConstraints(resolver: LocalTypeResolver,
