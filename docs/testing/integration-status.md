@@ -132,6 +132,17 @@ receipts do not authorize issue closures or release certification.
   exact 88-byte/alignment-8 LLVM allocation and free requests; its baseline,
   allocation-failure and sanitizer checks remain required. These later changes
   have static checks and review, with executable evidence pending.
+- Verify47 is running detached `43920e40`, admitted as `run.b8MTXI` with a
+  read-back 16 GiB aggregate cap, zero swap, OOM group control, 24 tasks and
+  serial workers. Its offline inputs have a SHA receipt. This snapshot includes
+  the post-46 Win64 helper, static-constant collector, concrete SIMD providers
+  and class accounting checks. It also retires the Safetensors fixture's final
+  Result owners: the 411 leaked wrappers in the old ASan witness account exactly
+  for 78,912 bytes in 1,644 native Array allocations. Borrowed tensor geometry
+  remains metadata-owned; only its Result storage is retired before closing the
+  file. All original assertions and sanitizer gates remain required. This is a
+  source correction awaiting execution, with no strict geometry-API migration
+  or complete leak-freedom claim.
 - Native56 at `b4ccc49b` passed the complete native executor suite in plain,
   UBSan and ASan configurations under an actual 8 GiB cap, zero swap and 24 tasks.
   A separate translation unit defines strong nominal Option query symbols beside
