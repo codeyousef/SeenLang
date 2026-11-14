@@ -47,6 +47,27 @@ fun receiverDecoratorOrder(program: ProgramNode) r: Bool {
     }
     return names.length() == 2 and names[0] == "T" and names[1] == "U" and audit and bound
 }
+fun builderOwnerOrder(program: ProgramNode) r: Bool {
+    if program.items.length() != 1 or program.items[0].itemType != "Function" { return false }
+    let statements = program.items[0].function.body.statements
+    if statements.length() != 3 or statements[0].kind != "Let" or
+        statements[1].kind != "ForIn" or statements[2].kind != "Return" { return false }
+    let loop = statements[1]
+    if loop.variableName != "i" or loop.expression.kind != "Range" or
+        loop.expression.operands.length() != 2 or
+        loop.expression.operands[1].literalValue != "2" { return false }
+    let body = loop.loopBody.statements
+    if body.length() != 3 or body[0].kind != "Let" or body[0].variableName != "before" or
+        body[1].kind != "Var" or body[1].variableName != "after" { return false }
+    if body[0].line != 3 or body[1].line != 4 or body[0].column <= 0 or
+        body[1].column <= 0 or body[2].line != 5 { return false }
+    let push = body[2].expression
+    return push.kind == "MethodCall" and push.callee == "push" and
+        push.arguments.length() == 1 and push.arguments[0].operator == "+" and
+        push.arguments[0].operands.length() == 2 and
+        push.arguments[0].operands[0].variableName == "after" and
+        push.arguments[0].operands[1].literalValue == "3"
+}
 fun main() r: Int {
     let source = "class Box<T> {\nfun read() r: T where T: Copy { return this.item }\nstatic fun identity(value: T) r: T where T: Copy { return value }\nfun count() r: Int { return 1 }\n}\nfun copied<T>(value: T) r: T where T: Copy = value\n"
     let full = run_frontend(source, "where-full.seen", "en")
@@ -58,6 +79,8 @@ fun main() r: Int {
     if not extensionFull.success or not receiverDecoratorOrder(extensionFull.program) { return 3 }
     let extensionDeclarations = run_frontend_declarations(extension, "receiver-declarations.seen", "en")
     if not extensionDeclarations.success or not receiverDecoratorOrder(extensionDeclarations.program) { return 4 }
+    let builder = run_frontend("fun values() r: Array<Int> {\nreturn Array<Int>(2) { i ->\nlet before = i + 1\nvar after = before * 2\nafter + 3\n}\n}\n", "builder-owners.seen", "en")
+    if not builder.success or not builderOwnerOrder(builder.program) { return 5 }
     println("PASS: where constraints stay on functions and methods in full and declaration parsing")
     return 0
 }

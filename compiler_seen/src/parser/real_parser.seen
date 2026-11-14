@@ -697,6 +697,24 @@ fun getUiSlotBlock(expr: ParserExpressionNode, index: Int) r: BlockNode {
     return BlockNode.new()
 }
 
+// Array-builder lowering consumes its registered body exactly once. Other
+// slot readers retain their query API; an empty owned block preserves the ID.
+fun takeUiSlotBlock(expr: ParserExpressionNode, index: Int) r: BlockNode {
+    if not expr.literalType.startsWith("__ui_slots:") { return BlockNode.new() }
+    var found = 0
+    var i = 0
+    while i < g_uiSlotListIds.length() {
+        if g_uiSlotListIds[i] == expr.literalType {
+            if found == index {
+                return replace(g_uiSlotBlocks[i], BlockNode.new())
+            }
+            found = found + 1
+        }
+        i = i + 1
+    }
+    return BlockNode.new()
+}
+
 // Block bodies of lambdas (|x| { ... }). A Closure node with a block keeps
 // a marker literal in operands[1] (operands[0] is the value) naming the
 // entry here; no string field is reused, so type inference is unaffected.
@@ -8145,10 +8163,12 @@ class RealParser {
         let builder = ParserExpressionNode.new()
         builder.kind = "ArrayBuilder"
         builder.callee = callExpr.callee
-        var sizeIndex = 0
-        while sizeIndex < callExpr.arguments.length() {
-            builder.operands.push(callExpr.arguments[sizeIndex])
-            sizeIndex = sizeIndex + 1
+        let reversedSizes = Array<ParserExpressionNode>()
+        while callExpr.arguments.length() > 0 {
+            reversedSizes.push(callExpr.arguments.pop())
+        }
+        while reversedSizes.length() > 0 {
+            builder.operands.push(reversedSizes.pop())
         }
         advance()
         if checkToken(SeenTokenType.Identifier) {
@@ -8215,7 +8235,7 @@ class RealParser {
                 line, column))
             return false
         }
-        let body = getUiSlotBlock(builder, 0)
+        let body = takeUiSlotBlock(builder, 0)
         let bodyCount = body.statements.length()
         var valueOk = false
         if bodyCount > 0 {
@@ -8232,7 +8252,7 @@ class RealParser {
 
         g_arrayBuilderTempId = g_arrayBuilderTempId + 1
         let tempId = g_arrayBuilderTempId.toString()
-        let sizeExpr = builder.operands[0]
+        let sizeExpr = builder.operands.pop()
         var countName = ""
         var countLiteral = ""
         if sizeExpr.kind == "Literal" and sizeExpr.literalType == "Int" {
@@ -8274,13 +8294,15 @@ class RealParser {
             rangeExpr.operands.push(makeVariable(countName))
         }
         let loopBody = BlockNode.new()
-        var bodyIndex = 0
-        while bodyIndex < bodyCount - 1 {
-            loopBody.statements.push(body.statements[bodyIndex])
-            bodyIndex = bodyIndex + 1
+        let lastStmt = body.statements.pop()
+        let reversedStatements = Array<StatementNode>()
+        while body.statements.length() > 0 {
+            reversedStatements.push(body.statements.pop())
         }
-        let lastStmt = body.statements[bodyCount - 1]
-        var elementExpr = lastStmt.expression
+        while reversedStatements.length() > 0 {
+            loopBody.statements.push(reversedStatements.pop())
+        }
+        var elementExpr = replace(lastStmt.expression, ParserExpressionNode.new())
         if elementExpr.kind == "ArrayBuilder" {
             let innerName = "__seen_array_item_" + tempId
             let innerType = TypeNode.new()
