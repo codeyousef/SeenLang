@@ -18,9 +18,12 @@ fun rejectedSpawn<R, T>(result: Result<R, SpawnFailure<T>>, code: String,
     progress: UInt64) r: T {
     if result.isOkay() { abort("expected rejected executor admission") }
     let failure = result.intoErr()
-    let error = take(failure.error)
-    let task = take(failure.task)
-    failure.free()
+    if failure.error.isNone() or failure.task.isNone() {
+        abort("executor rejection lost a returned owner")
+    }
+    let error = failure.takeError()
+    let task = failure.takeTask()
+    failure.releaseEmpty()
     if error.code != code or error.progress != progress {
         abort("executor rejection changed its error code or progress")
     }

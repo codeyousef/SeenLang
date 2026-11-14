@@ -261,13 +261,13 @@ fun executorSubmit<T: Send + ExecutorJob>(core: ExecutorCoreLease, task: Executo
     let valid = validateAsyncContext(context, "executor.spawn", 0 as UInt64)
     if valid.isErr() {
         return Err<ExecutorJoinHandle<T>, SpawnFailure<ExecutorOwnedJob<T>>>(
-            SpawnFailure<ExecutorOwnedJob<T>>{error: valid.intoErr(), task: task})
+            SpawnFailure<ExecutorOwnedJob<T>>{error: Some<AsyncError>(valid.intoErr()), task: Some<ExecutorOwnedJob<T>>(task)})
     }
     valid.releaseContainer()
     let retained = core.cloneShared()
     if retained.isErr() {
         return Err<ExecutorJoinHandle<T>, SpawnFailure<ExecutorOwnedJob<T>>>(
-            SpawnFailure<ExecutorOwnedJob<T>>{error: retained.intoErr(), task: task})
+            SpawnFailure<ExecutorOwnedJob<T>>{error: Some<AsyncError>(retained.intoErr()), task: Some<ExecutorOwnedJob<T>>(task)})
     }
     let lease = retained.intoOk()
     let route = seen_region_route_target()
@@ -278,7 +278,7 @@ fun executorSubmit<T: Send + ExecutorJob>(core: ExecutorCoreLease, task: Executo
     let admitted = core.admit(task, snapshot, joined as Int, target, lease)
     if admitted.isErr() {
         let rejected = admitted.intoErr()
-        let dispatch = take(rejected.job)
+        let dispatch = rejected.takeJob()
         if not executorWitnessMatches(target as UInt64, dispatch as UInt64) {
             abort("executor rejected a different task owner")
         }
@@ -286,11 +286,11 @@ fun executorSubmit<T: Send + ExecutorJob>(core: ExecutorCoreLease, task: Executo
         // ExecutorOwnedJob<T> remains the one original, unexecuted owner.
         executorDropWitness(dispatch)
         var original = target as ExecutorOwnedJob<T>
-        executorReleaseSnapshot(take(rejected.operation))
-        let error = take(rejected.error)
-        rejected.free(); joined.free(); lease.release()
+        executorReleaseSnapshot(rejected.takeOperation())
+        let error = rejected.takeError()
+        rejected.releaseEmpty(); joined.free(); lease.release()
         return Err<ExecutorJoinHandle<T>, SpawnFailure<ExecutorOwnedJob<T>>>(
-            SpawnFailure<ExecutorOwnedJob<T>>{error: error, task: original})
+            SpawnFailure<ExecutorOwnedJob<T>>{error: Some<AsyncError>(error), task: Some<ExecutorOwnedJob<T>>(original)})
     }
     let admission = admitted.intoOk()
     joined.slot = admission.slot
@@ -303,13 +303,13 @@ fun spawnExecutorTask<T: Send + ExecutorJob>(context: ExecutorTaskContext,
     task: ExecutorOwnedJob<T>) r: Result<ExecutorJoinHandle<T>, SpawnFailure<ExecutorOwnedJob<T>>> {
     if context.isCancelled() {
         return Err<ExecutorJoinHandle<T>, SpawnFailure<ExecutorOwnedJob<T>>>(
-            SpawnFailure<ExecutorOwnedJob<T>>{error: executorFailure(
-                9 as Int32, "executor.spawn", 0 as UInt64), task: task})
+            SpawnFailure<ExecutorOwnedJob<T>>{error: Some<AsyncError>(executorFailure(
+                9 as Int32, "executor.spawn", 0 as UInt64)), task: Some<ExecutorOwnedJob<T>>(task)})
     }
     let retained = context.core.cloneShared()
     if retained.isErr() {
         return Err<ExecutorJoinHandle<T>, SpawnFailure<ExecutorOwnedJob<T>>>(
-            SpawnFailure<ExecutorOwnedJob<T>>{error: retained.intoErr(), task: task})
+            SpawnFailure<ExecutorOwnedJob<T>>{error: Some<AsyncError>(retained.intoErr()), task: Some<ExecutorOwnedJob<T>>(task)})
     }
     let core = retained.intoOk()
     let submitted = executorSubmit<T>(core, task, context.operation(), context.depth)
@@ -322,13 +322,13 @@ fun spawnExecutorTaskWitness<T: Send + ExecutorJob>(context: ExecutorTaskContext
     if context.isCancelled() {
         executorDropWitness(witness)
         return Err<ExecutorJoinHandle<T>, SpawnFailure<T>>(SpawnFailure<T>{
-            error: executorFailure(9 as Int32, "executor.spawn", 0 as UInt64), task: task})
+            error: Some<AsyncError>(executorFailure(9 as Int32, "executor.spawn", 0 as UInt64)), task: Some<T>(task)})
     }
     let retained = context.core.cloneShared()
     if retained.isErr() {
         executorDropWitness(witness)
         return Err<ExecutorJoinHandle<T>, SpawnFailure<T>>(SpawnFailure<T>{
-            error: retained.intoErr(), task: task})
+            error: Some<AsyncError>(retained.intoErr()), task: Some<T>(task)})
     }
     let core = retained.intoOk()
     let submitted = executorSubmitWitness<T>(core, task, witness, context.operation(), context.depth)
@@ -344,11 +344,11 @@ fun executorSubmitWitness<T: Send + ExecutorJob>(core: ExecutorCoreLease, task: 
     let submitted = executorSubmit<T>(core, bound.intoOk(), context, depth)
     if submitted.isErr() {
         let rejected = submitted.intoErr()
-        let original = take(rejected.task)
-        let error = take(rejected.error)
-        rejected.free()
+        let original = rejected.takeTask()
+        let error = rejected.takeError()
+        rejected.releaseEmpty()
         return Err<ExecutorJoinHandle<T>, SpawnFailure<T>>(SpawnFailure<T>{
-            error: error, task: original.take()})
+            error: Some<AsyncError>(error), task: Some<T>(original.take())})
     }
     return Ok<ExecutorJoinHandle<T>, SpawnFailure<T>>(submitted.intoOk())
 }

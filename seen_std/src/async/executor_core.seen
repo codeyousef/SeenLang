@@ -506,7 +506,7 @@ class ExecutorCoreLease {
         if status != (0 as Int32) {
             let error = executorContextFailure(status, "executor.spawn", 0 as UInt64, operation)
             return Err<ExecutorAdmission, ExecutorRejectedAdmission>(ExecutorRejectedAdmission{
-                error: error, job: job, operation: operation})
+                error: Some<AsyncError>(error), job: Some<dyn ExecutorJob>(job), operation: Some<AsyncOperationContext>(operation)})
         }
         let state = this.lockedView()
         let admitted = state.admitLocked(job, operation, join, target, binding)
@@ -823,9 +823,17 @@ fun executorDropWitness(witness: dyn ExecutorJob) r: Void {
     unsafe { releaseTraitDispatchBox(witness as UInt64) }
 }
 
+// Each rejected owner has an explicit occupancy state. Extraction preserves
+// the wrapper until every caller-owned resource has been recovered.
 class SpawnFailure<T> {
-    var error: AsyncError
-    var task: T
+    var error: Option<AsyncError>
+    var task: Option<T>
+    fun takeError() r: AsyncError { return replace(this.error, None<AsyncError>()).intoSome() }
+    fun takeTask() r: T { return replace(this.task, None<T>()).intoSome() }
+    fun releaseEmpty() r: Void {
+        if this.error.isSome() or this.task.isSome() { abort("spawn failure still owns a returned resource") }
+        this.error.free(); this.task.free(); this.free()
+    }
 }
 
 /// The task wrapper owns one nullable slot, never a raw dispatch pointer.
@@ -841,7 +849,7 @@ class ExecutorOwnedJob<T: Send + ExecutorJob> {
         unsafe { releaseTraitDispatchBox(dispatch as UInt64) }
         if not matched {
             return Err<ExecutorOwnedJob<T>, SpawnFailure<T>>(SpawnFailure<T>{
-                error: executorFailure(1 as Int32, "executor.job.alias", 0 as UInt64), task: value})
+                error: Some<AsyncError>(executorFailure(1 as Int32, "executor.job.alias", 0 as UInt64)), task: Some<T>(value)})
         }
         return Ok<ExecutorOwnedJob<T>, SpawnFailure<T>>(ExecutorOwnedJob<T>{value: Some<T>(value)})
     }
@@ -992,9 +1000,18 @@ fun executorReleaseTicket(ticket: ExecutorTicket, releaseJob: Bool) r: Void {
 // Scalar result stays inline while the scheduling mutex is held.
 data struct ExecutorProgressUpdate(status: Int32, progress: UInt64)
 class ExecutorRejectedAdmission {
-    var error: AsyncError
-    var job: dyn ExecutorJob
-    var operation: AsyncOperationContext
+    var error: Option<AsyncError>
+    var job: Option<dyn ExecutorJob>
+    var operation: Option<AsyncOperationContext>
+    fun takeError() r: AsyncError { return replace(this.error, None<AsyncError>()).intoSome() }
+    fun takeJob() r: dyn ExecutorJob { return replace(this.job, None<dyn ExecutorJob>()).intoSome() }
+    fun takeOperation() r: AsyncOperationContext { return replace(this.operation, None<AsyncOperationContext>()).intoSome() }
+    fun releaseEmpty() r: Void {
+        if this.error.isSome() or this.job.isSome() or this.operation.isSome() {
+            abort("executor rejection still owns a returned resource")
+        }
+        this.error.free(); this.job.free(); this.operation.free(); this.free()
+    }
 }
 
 data struct ExecutorAdmission(slot: Int, id: Int)
@@ -1292,7 +1309,7 @@ class ExecutorCore {
             if this.closed or this.stopping { failed = 1 as Int32 }
             let error = executorContextFailure(failed, "executor.spawn", this.completed, operation)
             return Err<ExecutorAdmission, ExecutorRejectedAdmission>(ExecutorRejectedAdmission{
-                error: error, job: job, operation: operation})
+                error: Some<AsyncError>(error), job: Some<dyn ExecutorJob>(job), operation: Some<AsyncOperationContext>(operation)})
         }
         // Reserve the Join's actual lease record before publishing a task.
         // Failure returns its original owners without running a callback.
@@ -1302,7 +1319,7 @@ class ExecutorCore {
         if bound != (0 as Int32) {
             let error = executorContextFailure(bound, "executor.join.bind", this.completed, operation)
             return Err<ExecutorAdmission, ExecutorRejectedAdmission>(ExecutorRejectedAdmission{
-                error: error, job: job, operation: operation})
+                error: Some<AsyncError>(error), job: Some<dyn ExecutorJob>(job), operation: Some<AsyncOperationContext>(operation)})
         }
         // A preallocated free-slot stack keeps admission O(1); no dormant
         // task scan is needed to locate space in the bounded ticket table.

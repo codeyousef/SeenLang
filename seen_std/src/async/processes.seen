@@ -292,7 +292,7 @@ fun spawnAsyncProcess(pool: TypedWorkerPool<ProcessSpawnJob>, job: ProcessSpawnJ
     context: AsyncOperationContext) r: Result<PoolJoinHandle<ProcessSpawnJob>, SpawnFailure<ProcessSpawnJob>> {
     if pool.kind != "blocking" {
         return Err<PoolJoinHandle<ProcessSpawnJob>, SpawnFailure<ProcessSpawnJob>>(SpawnFailure<ProcessSpawnJob>{
-            error: executorFailure(1 as Int32, "process.spawn", 0 as UInt64), task: job})
+            error: Some<AsyncError>(executorFailure(1 as Int32, "process.spawn", 0 as UInt64)), task: Some<ProcessSpawnJob>(job)})
     }
     let witness = executorCaptureWitness(job)
     return pool.submit(job, witness, context)
@@ -350,9 +350,9 @@ class AsyncProcessSpawner {
         let submitted = spawnAsyncProcess(this.pool, job, context)
         if submitted.isErr() {
             let failure = submitted.intoErr()
-            take(failure.task).release()
-            let error = take(failure.error)
-            failure.free()
+            failure.takeTask().release()
+            let error = failure.takeError()
+            failure.releaseEmpty()
             return Err<PoolJoinHandle<ProcessSpawnJob>, AsyncError>(error)
         }
         return Ok<PoolJoinHandle<ProcessSpawnJob>, AsyncError>(submitted.intoOk())

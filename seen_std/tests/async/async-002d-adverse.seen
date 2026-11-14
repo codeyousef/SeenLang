@@ -100,8 +100,8 @@ fun main() r: Int { unsafe {
     expectError(loop.pollOnce(1, ctx), "async.limit"); expectError(loop.dispatchNext(), "async.unavailable")
     let retained = TimerJob{}; let retainedHandle = emptyHandle()
     let rejected = rejectedTimer(loop.register(retained, retained, retainedHandle, Interest.Readable, 0 as Int64, ctx), "async.invalid")
-    take(rejected.task).release(); take(rejected.descriptor).free()
-    take(rejected.error).free(); rejected.free(); must(loop.release()); must(executor.close())
+    rejected.takeTask().release(); rejected.takeDescriptor().free()
+    rejected.takeError().free(); rejected.releaseEmpty(); must(loop.release()); must(executor.close())
     expectError(AsyncEventLoop<TimerJob>.create(executor, 1), "async.invalid")
     must(executor.release()); dispatchOwnerRetry(wait)
     executorReleaseContext(ctx); executorReleaseContext(cancelled)
@@ -119,7 +119,7 @@ fun rejectedTimer(result: Result<AsyncIoRegistration, IoRegistrationFailure<Time
     r: IoRegistrationFailure<TimerJob> {
     if result.isOkay() { abort("reactor accepted a rejected registration") }
     let failure = result.intoErr()
-    if failure.error.code != code or failure.error.progress != (0 as UInt64) {
+    if failure.error.unwrap().code != code or failure.error.unwrap().progress != (0 as UInt64) {
         abort("reactor registration rejection changed its error")
     }
     return failure

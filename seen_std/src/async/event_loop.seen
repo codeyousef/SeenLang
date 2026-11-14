@@ -35,7 +35,7 @@ class OwnedAsyncIoJob<T: Send + AsyncIoJob> {
         unsafe { releaseTraitDispatchBox(dispatch as UInt64) }
         if not matched {
             return Err<OwnedAsyncIoJob<T>, SpawnFailure<T>>(SpawnFailure<T>{
-                error: executorFailure(1 as Int32, "io.job.alias", 0 as UInt64), task: value})
+                error: Some<AsyncError>(executorFailure(1 as Int32, "io.job.alias", 0 as UInt64)), task: Some<T>(value)})
         }
         return Ok<OwnedAsyncIoJob<T>, SpawnFailure<T>>(OwnedAsyncIoJob<T>{value: Some<T>(value)})
     }
@@ -72,9 +72,18 @@ class OwnedAsyncIoJob<T: Send + AsyncIoJob> {
 // Rejected registration returns both owners on every path, including an
 // invalid witness. Callers can repair the request and submit them again.
 class IoRegistrationFailure<T> {
-    var error: AsyncError
-    var task: T
-    var descriptor: OwnedHandle
+    var error: Option<AsyncError>
+    var task: Option<T>
+    var descriptor: Option<OwnedHandle>
+    fun takeError() r: AsyncError { return replace(this.error, None<AsyncError>()).intoSome() }
+    fun takeTask() r: T { return replace(this.task, None<T>()).intoSome() }
+    fun takeDescriptor() r: OwnedHandle { return replace(this.descriptor, None<OwnedHandle>()).intoSome() }
+    fun releaseEmpty() r: Void {
+        if this.error.isSome() or this.task.isSome() or this.descriptor.isSome() {
+            abort("I/O rejection still owns a returned resource")
+        }
+        this.error.free(); this.task.free(); this.descriptor.free(); this.free()
+    }
 }
 
 @send
@@ -215,19 +224,19 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
         let bound = OwnedAsyncIoJob<T>.bind(task, witness)
         if bound.isErr() {
             let rejected = bound.intoErr()
-            let error = take(rejected.error); let original = take(rejected.task)
-            rejected.free()
+            let error = rejected.takeError(); let original = rejected.takeTask()
+            rejected.releaseEmpty()
             return Err<AsyncIoRegistration, IoRegistrationFailure<T>>(IoRegistrationFailure<T>{
-                error: error, task: original, descriptor: descriptor})
+                error: Some<AsyncError>(error), task: Some<T>(original), descriptor: Some<OwnedHandle>(descriptor)})
         }
         let registered = this.registerOwned(bound.intoOk(), descriptor, interest, timerDeadline, context)
         if registered.isErr() {
             let rejected = registered.intoErr()
-            let error = take(rejected.error); let owner = take(rejected.task)
-            let returnedDescriptor = take(rejected.descriptor)
-            rejected.free()
+            let error = rejected.takeError(); let owner = rejected.takeTask()
+            let returnedDescriptor = rejected.takeDescriptor()
+            rejected.releaseEmpty()
             return Err<AsyncIoRegistration, IoRegistrationFailure<T>>(IoRegistrationFailure<T>{
-                error: error, task: owner.take(), descriptor: returnedDescriptor})
+                error: Some<AsyncError>(error), task: Some<T>(owner.take()), descriptor: Some<OwnedHandle>(returnedDescriptor)})
         }
         return Ok<AsyncIoRegistration, IoRegistrationFailure<T>>(registered.intoOk())
     }
@@ -239,18 +248,18 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
         if valid.isErr() {
             let error = valid.intoErr()
             return Err<AsyncIoRegistration, IoRegistrationFailure<OwnedAsyncIoJob<T>>>(
-                IoRegistrationFailure<OwnedAsyncIoJob<T>>{error: error, task: task, descriptor: descriptor})
+                IoRegistrationFailure<OwnedAsyncIoJob<T>>{error: Some<AsyncError>(error), task: Some<OwnedAsyncIoJob<T>>(task), descriptor: Some<OwnedHandle>(descriptor)})
         }
         valid.releaseContainer()
         let timer = timerDeadline >= (0 as Int64)
         if this.closed or timerDeadline < (-1 as Int64) or (not timer and not descriptor.valid) or
             (timer and descriptor.valid) or interest == Interest.Completion {
             return Err<AsyncIoRegistration, IoRegistrationFailure<OwnedAsyncIoJob<T>>>(
-                IoRegistrationFailure<OwnedAsyncIoJob<T>>{error: executorFailure(1 as Int32, "io.register", 0 as UInt64), task: task, descriptor: descriptor})
+                IoRegistrationFailure<OwnedAsyncIoJob<T>>{error: Some<AsyncError>(executorFailure(1 as Int32, "io.register", 0 as UInt64)), task: Some<OwnedAsyncIoJob<T>>(task), descriptor: Some<OwnedHandle>(descriptor)})
         }
         if this.freeCount == 0 {
             return Err<AsyncIoRegistration, IoRegistrationFailure<OwnedAsyncIoJob<T>>>(
-                IoRegistrationFailure<OwnedAsyncIoJob<T>>{error: executorFailure(2 as Int32, "io.register", 0 as UInt64), task: task, descriptor: descriptor})
+                IoRegistrationFailure<OwnedAsyncIoJob<T>>{error: Some<AsyncError>(executorFailure(2 as Int32, "io.register", 0 as UInt64)), task: Some<OwnedAsyncIoJob<T>>(task), descriptor: Some<OwnedHandle>(descriptor)})
         }
         let slot = this.freeSlots[this.freeCount - 1]
         let generation = this.generations[slot] + (1 as UInt64)
@@ -259,7 +268,7 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
                 generation * (4294967296 as UInt64) + ((slot + 1) as UInt64))
             if status != (0 as Int32) {
                 return Err<AsyncIoRegistration, IoRegistrationFailure<OwnedAsyncIoJob<T>>>(
-                    IoRegistrationFailure<OwnedAsyncIoJob<T>>{error: executorFailure(status, "io.register", 0 as UInt64), task: task, descriptor: descriptor})
+                    IoRegistrationFailure<OwnedAsyncIoJob<T>>{error: Some<AsyncError>(executorFailure(status, "io.register", 0 as UInt64)), task: Some<OwnedAsyncIoJob<T>>(task), descriptor: Some<OwnedHandle>(descriptor)})
             }
         }
         let snapshot = executorCopyContext(context)
@@ -492,9 +501,9 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
         let admitted = executorSubmitWitness<ReadyIoJob<T>>(this.core, job, job, entry.context, 0)
         if admitted.isErr() {
             let rejected = admitted.intoErr()
-            entry.job = take(rejected.task)
-            let error = take(rejected.error)
-            rejected.free()
+            entry.job = rejected.takeTask()
+            let error = rejected.takeError()
+            rejected.releaseEmpty()
             this.putEntry(slot, entry)
             return Err<ExecutorJoinHandle<ReadyIoJob<T>>, AsyncError>(error)
         }
