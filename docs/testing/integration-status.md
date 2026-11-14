@@ -692,7 +692,14 @@ A serial debugger run confirmed that graph layout replay created duplicate
 canonical owners under the last scanned module. Layout replay now retains
 its snapshot's exact canonical identity; graph layouts are prepared before
 root-first module declarations so imported parent descriptors exist first.
-Verify38 is running fixed `0eb0fc1e` with the same 16 GiB/24-task containment.
+Verify38 at `0eb0fc1e` completed all 528 compiler modules, optimization and
+linking in 1242 seconds, then passed hello. Its diagnostic compiler SHA256 is
+`1c57244860f806005e14ac99a94136ee346b417957f403608d5970df7ddd3f78`.
+Acceptance stopped in `parser_try_catch_fields`: `Lexer.tokenize()` returned a
+borrow of its token field to a consuming parser. The source now transfers that
+array and leaves an empty field; a repeat-tokenization regression preserves the
+first result independently. This source fix awaits the next fresh compiler.
+The run used the same verified 16 GiB/24-task containment.
 
 The complete strict stdlib audit with Verify37 ran 98 probes from that fixed
 snapshot: 85 individual modules, twelve families and the combined closure.
@@ -715,3 +722,31 @@ Array defect was confirmed in Verify37 IR: an eight-byte user class was passed
 to the native array deallocator. These later changes have static preflight
 coverage and existing executable regressions, but await a compiler rebuilt
 from their source. No full acceptance or bootstrap fixed point is certified.
+
+
+## Latest focused verification (2026-11-14)
+
+The focused Verify38 run passed allocator OOM behavior, the imported-function
+and method collision regression, and the complete transitive compiler-memory
+regression. The latter compiled the actual 50-module graph in serial mode and
+completed its release thin-LTO run within the fixture's 7 GiB bound. This
+confirms the earlier canonical layout and serial frontend isolation repairs
+for those cases; complete strict compiler closure remains a separate audit.
+
+Four focused gates failed. A layout unit retained a global registry view across
+its next reset; its two cases now run in separate function scopes. Copy-parameter
+analysis used the reserved keyword `effect` as a local; the binding is renamed.
+The queue field-path fixture duplicated a unique node owner; its tail now holds
+a generational Link. These three source repairs await fresh verification.
+The return-snapshot gate exposed a remaining open-generic receiver ownership
+registration gap: inference correctly marks `Result.releaseContainer` as owning,
+but code generation omits the receiver owner because its erased class has no
+concrete drop kind. A debugger confirmed that exact mismatch. Its fix remains
+under review; unknown generic cleanup must continue to fail closed.
+
+Native50 at `8f0f3637` passed bounded executor worker/context capabilities,
+actual OS-thread identity, nesting, rollback and forged/wrong-thread controls,
+plus platform and concurrent allocator tests, under plain execution, UBSan and
+ASan. These are C runtime results. Source Context/Join and synchronization
+ownership migration remains incomplete. No entries have been removed from the
+349-module temporary list since the previous recorded removal cohort.
