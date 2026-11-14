@@ -37,6 +37,22 @@ fun functionValueReturnInference() r: Bool {
     types[0] = "Int"
     if inferExpressionTypeState(call, names, types, constants) != "Unknown" { valid = false }
     if inferFunctionValueReturnTypeState("(() -> Int)?") != "Unknown" { valid = false }
+    let item = ParserExpressionNode.new()
+    item.kind = "VarExpr"
+    let itemNames = ["namedFloat", "namedText", "namedArray"]
+    let itemTypes = ["(borrow:Int) -> Float32", "(borrow:Int) -> String", "(borrow:Int) -> Array<Int>"]
+    index = 0
+    while index < itemNames.length() {
+        item.variableName = itemNames[index]
+        if inferExpressionTypeState(item, names, types, constants) != itemTypes[index] { valid = false }
+        index = index + 1
+    }
+    names[0] = "namedText"
+    types[0] = "Bool"
+    item.variableName = "namedText"
+    if inferExpressionTypeState(item, names, types, constants) != "Bool" { valid = false }
+    names[0] = "callback"
+    item.free(); itemNames.free(); itemTypes.free()
     let closure = ParserExpressionNode.new()
     closure.kind = "Closure"
     let parameter = ParserExpressionNode.new()
@@ -68,7 +84,7 @@ fun main() r: Int {
     initBootstrapFragileGlobalArrays()
     resetModuleFunctionIdentitiesImpl()
     resetGenericAggregateSpecializationImpl()
-    let declarations = run_frontend_declarations("class Box<T> { var value: T }; type NullableCallback = () -> Float32?",
+    let declarations = run_frontend_declarations("class Box<T> { var value: T }; type NullableCallback = () -> Float32?; fun namedFloat(value: Int) r: Float32 { return 1.5 }; fun namedText(value: Int) r: String { return \"text\" }; fun namedArray(value: Int) r: Array<Int> { return [value] }",
         "method-types.seen", "en")
     if not declarations.success { return 24 }
     registerGenericAggregateDeclarationImpl(declarations.program,
