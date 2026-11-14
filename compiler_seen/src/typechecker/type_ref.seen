@@ -253,6 +253,35 @@ fun typeRefInvalid(message: String, line: Int, column: Int,
     return result
 }
 
+// Move flattened alternatives through owning pops. Both explicit generic
+// unions and infix unions can contain further right-recursive union nodes.
+fun typeRefAppendUnionAlternative(target: TypeRef, alternative: TypeRef,
+    depth: Int = 0) r: Void {
+    if depth > 128 {
+        target.valid = false
+        target.error = "error union nesting exceeds the normalization limit"
+        alternative.free()
+        return
+    }
+    if alternative.kind != "error_union" or alternative.nullable or
+        alternative.ownership != "" {
+        target.arguments.push(alternative)
+        return
+    }
+    var left = 0
+    var right = alternative.arguments.length() - 1
+    while left < right {
+        alternative.arguments.swap(left, right)
+        left = left + 1
+        right = right - 1
+    }
+    while alternative.arguments.length() > 0 {
+        let child = alternative.arguments.pop()
+        typeRefAppendUnionAlternative(target, child, depth + 1)
+    }
+    alternative.free()
+}
+
 fun parseTypeRefAt(text: String, cursor: Array<Int>, line: Int, column: Int,
     file: String)
     r: TypeRef {
@@ -435,22 +464,9 @@ fun parseTypeRefAt(text: String, cursor: Array<Int>, line: Int, column: Int,
         while not done and cursor[0] < text.length() {
             let argument = parseTypeRefAt(text, cursor, line, column, file)
             if not argument.valid { return argument }
-            if result.base == "ErrorUnion" and
-                argument.kind == "error_union" {
-                // The nested parse owns these descriptors. Transfer each
-                // child instead of storing a second owner for an indexed
-                // reference. Reverse once so pop keeps source union order.
-                var left = 0
-                var right = argument.arguments.length() - 1
-                while left < right {
-                    argument.arguments.swap(left, right)
-                    left = left + 1
-                    right = right - 1
-                }
-                while argument.arguments.length() > 0 {
-                    let child = argument.arguments.pop()
-                    result.arguments.push(child)
-                }
+            if result.base == "ErrorUnion" {
+                typeRefAppendUnionAlternative(result, argument)
+                if not result.valid { return result }
             } else {
                 result.arguments.push(argument)
             }
@@ -570,12 +586,13 @@ fun parseTypeRefAt(text: String, cursor: Array<Int>, line: Int, column: Int,
         let errorUnion = TypeRef.new()
         errorUnion.kind = "error_union"
         errorUnion.base = "ErrorUnion"
-        errorUnion.arguments.push(result)
+        typeRefAppendUnionAlternative(errorUnion, result)
         while cursor[0] < text.length() and text.byteAt(cursor[0]) == '|' {
             cursor[0] = cursor[0] + 1
             let alternative = parseTypeRefAt(text, cursor, line, column, file)
             if not alternative.valid { return alternative }
-            errorUnion.arguments.push(alternative)
+            typeRefAppendUnionAlternative(errorUnion, alternative)
+            if not errorUnion.valid { return errorUnion }
         }
         errorUnion.file = file
         errorUnion.line = line
