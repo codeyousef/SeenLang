@@ -1,3 +1,4 @@
+import typechecker.convention_inference.{conventionSummaryOfModule}
 import typechecker.borrow_checker.{bcListHas}
 import parser.real_parser.{ParserExpressionNode}
 import typechecker.ownership_rules.{ownershipCastProducesRawAddress}
@@ -53,7 +54,47 @@ fun checkFootprintMembership() r: Void {
         listIndex += 1
     }
 }
+fun footprintRow(summary: String, canonical: String) r: String {
+    let marker = "W\t" + canonical + "\t"
+    let begin = summary.indexOf(marker, 0)
+    if begin < 0 { return "" }
+    var end = summary.indexOf("\n", begin)
+    if end < 0 { end = summary.length() }
+    return summary.substring(begin, end)
+}
+
+// Test raw effect summaries independently of the later ownership verdict:
+// aliases used before a loop rebind need the complete loop-backedge roots.
+fun checkFootprintGeneration() r: Void {
+    let source = "let first: Array<Int> = Array<Int>()\n" +
+        "let second: Array<Int> = Array<Int>()\n" +
+        "fun write(values: Array<Int>) r: Void { values.push(1) }\n" +
+        "fun backedge(again: Bool) r: Void { unsafe { var alias = first; var later = first; while again { write(alias); alias = later; later = second } } }\n" +
+        "fun rebind(flag: Bool) r: Void { unsafe { var alias = first; if flag { alias = second }; write(alias) } }\n" +
+        "fun empty() r: Int { let one = 1; let two = one; return two }\n"
+    let frontend = run_frontend(source, "footprint-generation.seen", "en")
+    requireCountInference(frontend.success, "footprint generation source must parse")
+    let registry = SemanticDeclarationRegistry.new()
+    let collected = collectLexicalSemanticModule(frontend.program,
+        "effects", "footprint-generation.seen", registry)
+    requireCountInference(collected.diagnostics.length() == 0,
+        "footprint generation declarations must collect")
+    let types = resolveLocalTypes(frontend.program,
+        "effects", "footprint-generation.seen", registry)
+    let summary = conventionSummaryOfModule(frontend.program, "effects", registry, types)
+    let backedge = footprintRow(summary, "effects::backedge")
+    let rebind = footprintRow(summary, "effects::rebind")
+    requireCountInference(backedge.contains("a:effects::write#0=effects::first") and
+        backedge.contains("a:effects::write#0=effects::second"),
+        "loop alias closure must preserve a root assigned after the owning/ref call")
+    requireCountInference(rebind.contains("a:effects::write#0=effects::first") and
+        rebind.contains("a:effects::write#0=effects::second"),
+        "branch rebinding must preserve every possible global root")
+    requireCountInference(footprintRow(summary, "effects::empty") == "W\teffects::empty\t\t",
+        "empty-root declaration discovery must terminate without inventing effects")
+}
 fun main() r: Int {
+    checkFootprintGeneration()
     checkFootprintMembership()
     let addressCast = ParserExpressionNode.new()
     addressCast.kind = "Cast"

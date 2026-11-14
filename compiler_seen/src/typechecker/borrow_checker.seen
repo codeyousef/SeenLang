@@ -5049,7 +5049,7 @@ fun bcFootprintArgumentWrites(bc: BorrowCheck, call: ParserExpressionNode,
 fun bcScanFootprintExpression(bc: BorrowCheck,
     expression: ParserExpressionNode, insideClass: String,
     acc: Array<String>, names: Array<String>, roots: Array<String>,
-    write: Bool) r: Void {
+    write: Bool, generation: Array<Int>) r: Void {
 
     let kind = expression.kind
     if kind == "None" or kind == "Literal" { return }
@@ -5081,7 +5081,11 @@ fun bcScanFootprintExpression(bc: BorrowCheck,
         var alias = 0
         while alias < names.length() {
             if names[alias] == expression.variableName {
-                roots[alias] = bcListUnion(roots[alias], incoming)
+                let merged = bcListUnion(roots[alias], incoming)
+                if merged != roots[alias] {
+                    roots[alias] = merged
+                    generation[0] += 1
+                }
             }
             alias = alias + 1
         }
@@ -5145,7 +5149,7 @@ fun bcScanFootprintExpression(bc: BorrowCheck,
     while i < expression.operands.length() {
         bcScanFootprintExpression(bc, expression.operands[i], insideClass, acc,
             names, roots, (assigned and i == 0) or
-                (kind == "MethodCall" and i == 0 and receiverWrites))
+                (kind == "MethodCall" and i == 0 and receiverWrites), generation)
         i = i + 1
     }
     i = 0
@@ -5163,21 +5167,21 @@ fun bcScanFootprintExpression(bc: BorrowCheck,
             }
         }
         bcScanFootprintExpression(bc, expression.arguments[i], insideClass,
-            acc, names, roots, bcFootprintArgumentWrites(bc, expression, i))
+            acc, names, roots, bcFootprintArgumentWrites(bc, expression, i), generation)
         i = i + 1
     }
 }
 
 fun bcScanFootprintBlock(bc: BorrowCheck, block: BlockNode,
     insideClass: String, acc: Array<String>, declared: Array<String>,
-    roots: Array<String>) r: Void {
+    roots: Array<String>, generation: Array<Int>) r: Void {
 
     bcBeginScope(bc)
     var i = 0
     while i < block.statements.length() {
         let statement = block.statements[i]
         bcScanFootprintExpression(bc, statement.initializer, insideClass, acc,
-            declared, roots, false)
+            declared, roots, false, generation)
         var aliasRoots = bcFootprintRoots(bc, statement.initializer, declared, roots)
         if statement.kind == "ForIn" {
             aliasRoots = bcFootprintRoots(bc, statement.expression, declared, roots)
@@ -5192,7 +5196,11 @@ fun bcScanFootprintBlock(bc: BorrowCheck, block: BlockNode,
             var n = 0
             while n < declared.length() {
                 if declared[n] == statement.variableName {
-                    roots[n] = bcListUnion(roots[n], aliasRoots)
+                    let merged = bcListUnion(roots[n], aliasRoots)
+                    if merged != roots[n] {
+                        roots[n] = merged
+                        generation[0] += 1
+                    }
                     found = true
                 }
                 n = n + 1
@@ -5207,6 +5215,9 @@ fun bcScanFootprintBlock(bc: BorrowCheck, block: BlockNode,
                         bcGlobalCanonical(bc, statement.variableName))
                 }
                 roots.push(possible)
+                // The old fingerprint changed when even an empty alias
+                // slot was first discovered; preserve that fixed-point step.
+                generation[0] += 1
             }
         }
         if statement.variableName != "" and
@@ -5220,19 +5231,19 @@ fun bcScanFootprintBlock(bc: BorrowCheck, block: BlockNode,
                 identity, -1, 0, "effect binding")
         }
         bcScanFootprintExpression(bc, statement.returnValue, insideClass, acc,
-            declared, roots, false)
+            declared, roots, false, generation)
         bcScanFootprintExpression(bc, statement.expression, insideClass, acc,
-            declared, roots, false)
+            declared, roots, false, generation)
         bcScanFootprintExpression(bc, statement.condition, insideClass, acc,
-            declared, roots, false)
+            declared, roots, false, generation)
         bcScanFootprintExpression(bc, statement.loopCondition, insideClass,
-            acc, declared, roots, false)
+            acc, declared, roots, false, generation)
         bcScanFootprintBlock(bc, statement.thenBranch, insideClass, acc,
-            declared, roots)
+            declared, roots, generation)
         bcScanFootprintBlock(bc, statement.elseBranch, insideClass, acc,
-            declared, roots)
+            declared, roots, generation)
         bcScanFootprintBlock(bc, statement.loopBody, insideClass, acc,
-            declared, roots)
+            declared, roots, generation)
         i = i + 1
     }
     bcEndScope(bc)
@@ -5306,22 +5317,12 @@ fun bcAddFunctionFootprint(bc: BorrowCheck, key: String,
     // Discover aliases to a fixed point before publishing effects. This
     // also covers loop backedges and aliases assigned after a use in the
     // source order. Every step only adds roots from the finite global set.
+    let generation = [0]
     var aliasesChanged = true
     while aliasesChanged {
-        var before = ""
-        var alias = 0
-        while alias < roots.length() {
-            before = before + "|" + roots[alias]
-            alias = alias + 1
-        }
-        bcScanFootprintBlock(bc, function.body, insideClass, acc, declared, roots)
-        var after = ""
-        alias = 0
-        while alias < roots.length() {
-            after = after + "|" + roots[alias]
-            alias = alias + 1
-        }
-        aliasesChanged = before != after
+        let before = generation[0]
+        bcScanFootprintBlock(bc, function.body, insideClass, acc, declared, roots, generation)
+        aliasesChanged = before != generation[0]
     }
     // A call through a local binding (a function value) may run anything;
     // a name that is no local is a runtime builtin.
