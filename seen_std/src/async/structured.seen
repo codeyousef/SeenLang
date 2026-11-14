@@ -141,18 +141,20 @@ fun validateAsyncContext(context: AsyncOperationContext, operation: String,
 
 /// A CancellationSource transitions from active to cancelled once. Repeated
 /// cancellation is successful but cannot redeliver cancellation to children.
+/// The caller owns each child; the parent only links to it, so a child that
+/// has been dropped is skipped instead of being kept alive.
 class CancellationSource {
     var id: Int
     var generation: Int
     var cancelled: Bool
     var deliveries: UInt64
     var depth: Int
-    var children: Array<CancellationSource>
+    var children: Array<Link<CancellationSource>>
 
     static fun root(id: Int) r: CancellationSource {
         return CancellationSource{id: id, generation: 1, cancelled: false,
             deliveries: 0 as UInt64, depth: 0,
-            children: Array<CancellationSource>()}
+            children: Array<Link<CancellationSource>>()}
     }
 
     fun child(id: Int, maxDepth: Int)
@@ -169,8 +171,8 @@ class CancellationSource {
         let childSource = CancellationSource{id: id,
             generation: this.generation + 1, cancelled: this.cancelled,
             deliveries: 0 as UInt64, depth: this.depth + 1,
-            children: Array<CancellationSource>()}
-        this.children.push(childSource)
+            children: Array<Link<CancellationSource>>()}
+        this.children.push(link(childSource))
         return Ok<CancellationSource, AsyncError>(childSource)
     }
 
@@ -181,7 +183,8 @@ class CancellationSource {
         var delivered = 1 as UInt64
         var i = 0
         while i < this.children.length() {
-            delivered = delivered + this.children[i].cancel()
+            let child: Link<CancellationSource> = this.children[i]
+            if child.isAlive() { delivered = delivered + child.cancel() }
             i = i + 1
         }
         return delivered
@@ -269,11 +272,13 @@ class JoinHandle<T> {
 @move
 class DeterministicExecutor<T> {
     // Parallel arrays avoid nested-generic aggregate layouts while preserving
-    // a typed result slot. Task id N maps to index N-1 in every array.
-    var values: Array<T>
+    // a typed result slot. Task id N maps to index N-1 in every array. A
+    // value slot is empty once join has moved its value out. Tasks link to
+    // their cancellation source; the spawner keeps owning it.
+    var values: Array<Option<T>>
     var remainingPolls: Array<Int>
     var states: Array<Int>
-    var cancellations: Array<CancellationSource>
+    var cancellations: Array<Link<CancellationSource>>
     var joinCounts: Array<UInt64>
     var ready: ReadyQueue
     var limits: AsyncLimits
@@ -296,9 +301,9 @@ class DeterministicExecutor<T> {
                 "executor"))
         }
         return Ok<DeterministicExecutor<T>, AsyncError>(
-            DeterministicExecutor<T>{values: Array<T>(),
+            DeterministicExecutor<T>{values: Array<Option<T>>(),
                 remainingPolls: Array<Int>(), states: Array<Int>(),
-                cancellations: Array<CancellationSource>(),
+                cancellations: Array<Link<CancellationSource>>(),
                 joinCounts: Array<UInt64>(),
                 ready: queue.intoOk(), limits: limits, nextTaskId: 1,
                 polls: 0 as UInt64, closed: false})
@@ -326,10 +331,10 @@ class DeterministicExecutor<T> {
         if queued.isErr() {
             return Err<JoinHandle<T>, AsyncError>(queued.intoErr())
         }
-        this.values.push(value)
+        this.values.push(Some<T>(value))
         this.remainingPolls.push(pollsUntilReady)
         this.states.push(ASYNC_TASK_PENDING)
-        this.cancellations.push(cancellation)
+        this.cancellations.push(link(cancellation))
         this.joinCounts.push(0 as UInt64)
         return Ok<JoinHandle<T>, AsyncError>(handle)
     }
@@ -360,8 +365,9 @@ class DeterministicExecutor<T> {
         if this.states[taskIndex] != ASYNC_TASK_PENDING {
             return Ok<Bool, AsyncError>(true)
         }
-        let cancellation = this.cancellations[taskIndex]
-        if cancellation.isCancelled() {
+        // A dropped source can no longer cancel its tasks.
+        let cancellation: Link<CancellationSource> = this.cancellations[taskIndex]
+        if cancellation.isAlive() and cancellation.isCancelled() {
             this.states[taskIndex] = ASYNC_TASK_CANCELLED
             return Ok<Bool, AsyncError>(true)
         }
@@ -427,7 +433,7 @@ class DeterministicExecutor<T> {
                 "join.await", "task is not ready", true, progress,
                 context.operation.traceId.value))
         }
-        let value = this.values[taskIndex]
+        let value = replace(this.values[taskIndex], None<T>()).intoSome()
         this.states[taskIndex] = ASYNC_TASK_JOINED
         this.joinCounts[taskIndex] = progress + (1 as UInt64)
         return Ok<T, AsyncError>(value)
@@ -446,7 +452,7 @@ class DeterministicExecutor<T> {
 
     fun boundedFanOut(values: Array<T>, pollsUntilReady: Int,
         cancellation: CancellationSource, maxFanOut: Int)
-        r: Result<Int, AsyncError> {
+        r: Result<Int, AsyncError> where T: Copy {
 
         if maxFanOut <= 0 or maxFanOut > this.limits.maxFanOut or
             values.length() > maxFanOut {
@@ -455,6 +461,8 @@ class DeterministicExecutor<T> {
                 "bounded_fan_out", "fan-out exceeds its configured bound",
                 false, values.length() as UInt64, "fan-out"))
         }
+        // Every task gets a copy of its value and links to the one shared
+        // source; the caller keeps the values and the source.
         var i = 0
         while i < values.length() {
             let handle = this.spawn(values[i], pollsUntilReady, cancellation)
@@ -462,6 +470,8 @@ class DeterministicExecutor<T> {
                 cancellation.cancel()
                 return Err<Int, AsyncError>(handle.intoErr())
             }
+            let spawned = handle.intoOk()
+            spawned.free()
             i = i + 1
         }
         return Ok<Int, AsyncError>(values.length())
@@ -494,8 +504,8 @@ class DeterministicExecutor<T> {
             var i = 0
             while i < this.states.length() {
                 if this.states[i] == ASYNC_TASK_PENDING {
-                    let cancellation = this.cancellations[i]
-                    cancellation.cancel()
+                    let cancellation: Link<CancellationSource> = this.cancellations[i]
+                    if cancellation.isAlive() { cancellation.cancel() }
                     this.states[i] = ASYNC_TASK_CANCELLED
                     cancelled = cancelled + (1 as UInt64)
                 }
@@ -581,7 +591,7 @@ fun timeoutJoin<T>(executor: DeterministicExecutor<T>, handle: JoinHandle<T>,
 
 fun boundedFanOut<T>(executor: DeterministicExecutor<T>, values: Array<T>,
     pollsUntilReady: Int, cancellation: CancellationSource,
-    maxFanOut: Int) r: Result<Int, AsyncError> {
+    maxFanOut: Int) r: Result<Int, AsyncError> where T: Copy {
 
     return executor.boundedFanOut(values, pollsUntilReady, cancellation,
         maxFanOut)
