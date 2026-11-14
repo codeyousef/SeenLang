@@ -53,9 +53,32 @@ fun structuralAliasDefinitionScope() r: Void {
     registry.registerImport("caller", "Callback", "provider", "Callback")
     registry.registerImport("caller", "PointerCallback", "provider", "PointerCallback")
     registry.registerImport("caller", "ContainerCallback", "provider", "ContainerCallback")
+    requireModuleIdentity(registry.registerDeclaration("provider_a", "Payload", "Class", "provider_a::Payload", "a.seen", 1, 1))
+    requireModuleIdentity(registry.registerDeclaration("provider_b", "Payload", "Class", "provider_b::Payload", "b.seen", 1, 1))
+    registry.registerImport("ambiguous_provider", "Payload", "provider_a", "Payload")
+    registry.registerImport("ambiguous_provider", "Payload", "provider_b", "Payload")
+    requireModuleIdentity(registry.registerDeclaration("ambiguous_provider", "AmbiguousCallback", "TypeAlias", "() -> Payload", "ambiguous.seen", 1, 1))
+    requireModuleIdentity(registry.registerDeclaration("missing_provider", "UnknownCallback", "TypeAlias", "() -> Payload", "missing.seen", 1, 1))
+    registry.registerImport("caller", "AmbiguousCallback", "ambiguous_provider", "AmbiguousCallback")
+    registry.registerImport("caller", "UnknownCallback", "missing_provider", "UnknownCallback")
+    requireModuleIdentity(registry.registerDeclaration("function_provider", "Payload", "Function", "Int", "function.seen", 1, 1))
+    requireModuleIdentity(registry.registerDeclaration("function_provider", "NonTypeCallback", "TypeAlias", "() -> Payload", "function.seen", 2, 1))
+    registry.registerImport("caller", "NonTypeCallback", "function_provider", "NonTypeCallback")
+    requireModuleIdentity(registry.registerDeclaration("provider", "GenericOwner", "Class", "provider::GenericOwner", "provider.seen", 1, 1))
+    registry.registerGenericParameter("provider::GenericOwner", "T", "bound:Copy")
+    requireModuleIdentity(registry.registerDeclaration("provider", "OpenCallback", "TypeAlias", "() -> generic:bound:Copy:provider::GenericOwner::T", "provider.seen", 1, 1))
+    registry.registerImport("caller", "OpenCallback", "provider", "OpenCallback")
+    requireModuleIdentity(registry.registerDeclaration("provider", "ForgedOpenCallback", "TypeAlias", "() -> generic:provider::UnknownOwner::T", "provider.seen", 1, 1))
+    registry.registerImport("caller", "ForgedOpenCallback", "provider", "ForgedOpenCallback")
     prepareModuleFunctionIdentityImpl("caller", "caller.seen")
     installModuleFreeFunctionBindingsImpl(registry)
     requireModuleIdentity(moduleMethodReceiverAliasImpl("DeepCallback") == "")
+    requireModuleIdentity(moduleMethodReceiverAliasImpl("AmbiguousCallback") == "" and
+        moduleMethodReceiverAliasImpl("UnknownCallback") == "" and
+        moduleMethodReceiverAliasImpl("NonTypeCallback") == "" and
+        moduleMethodReceiverAliasImpl("ForgedOpenCallback") == "")
+    requireModuleIdentity(moduleMethodReceiverAliasImpl("OpenCallback") ==
+        "() -> generic:bound:Copy:provider::GenericOwner::T")
     requireModuleIdentity(moduleMethodReceiverAliasImpl("Callback") == "() -> provider::Payload?" and
         moduleMethodReceiverAliasImpl("PointerCallback") == "(*provider::Payload?) -> Array<provider::Payload?>" and
         moduleMethodReceiverAliasImpl("ContainerCallback") == "() -> Array<provider::Payload?>" and

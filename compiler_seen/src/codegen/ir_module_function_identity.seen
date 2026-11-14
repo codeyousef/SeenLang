@@ -5,7 +5,7 @@ extern "C" fun seen_sb_free_owned(own builder: StringBuilder) r: Void
 // Only the compiler's verified hosted-source graph may select a namespace.
 import parser.real_parser.{FunctionNode, ParserExpressionNode}
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute}
-import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticCanonicalDeclaration, semanticClosedTypeIdentity, semanticClassHasInheritance, semanticClassInheritanceParent}
+import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticCanonicalDeclaration, semanticClosedTypeIdentity, semanticClassHasInheritance, semanticClassInheritanceParent, semanticIsBuiltinType, semanticBuiltinGenericArity}
 import str.string.{StringBuilder}
 import json.builder.{seen_string_clone_owned, seen_string_release_owned, seen_string_builder_flatten_owned}
 
@@ -516,12 +516,35 @@ fun moduleClosedTypeIdentityImpl(spelling: String, moduleName: String)
 // Method dispatch follows lexical aliases, not their storage's LLVM name.
 // Resolve each target in its declaration module and actual arguments in the
 // caller module; an identically named nominal class remains nominal.
+// Open parameter identity is usable only when the registry actually owns
+// that exact canonical parameter row, never because a name looks generic.
+fun moduleRegisteredGenericIdentityImpl(identity: String) r: Bool {
+    var i = 0
+    while i < g_moduleFunctionBindingRegistry.genericOwners.length() {
+        let owner = g_moduleFunctionBindingRegistry.genericOwners[i]
+        let name = g_moduleFunctionBindingRegistry.genericNames[i]
+        if g_moduleFunctionBindingRegistry.findCanonical(owner) < 0 {
+            i = i + 1
+            continue
+        }
+        let prefix = "generic:"
+        if identity == prefix + owner + "::" + name { return true }
+        let modifier = g_moduleFunctionBindingRegistry.genericModifiers[i]
+        if modifier != "" and identity == prefix + modifier + ":" + owner + "::" + name { return true }
+        i = i + 1
+    }
+    return false
+}
+
 fun moduleMethodReceiverAliasAtImpl(spelling: String, moduleName: String,
     depth: Int, aliasTarget: Bool) r: String {
     if depth > 64 { return "" }
     if g_moduleFunctionBindingsActive == 0 { return spelling }
     let reference = parseTypeRef(spelling, 0, 0, "")
-    if not reference.valid { return spelling }
+    if not reference.valid {
+        if aliasTarget { return "" }
+        return spelling
+    }
     // Alias targets retain the declaration module while visiting structural
     // children; a caller's same-named payload cannot replace a callback result.
     if reference.kind != "named" {
@@ -538,8 +561,13 @@ fun moduleMethodReceiverAliasAtImpl(spelling: String, moduleName: String,
     }
     var index = g_moduleFunctionBindingRegistry.findCanonical(reference.base)
     if index < 0 { index = g_moduleFunctionBindingRegistry.lookupIndex(moduleName, reference.base) }
+    if index == -2 { return "" }
     if index < 0 {
         if not aliasTarget { return spelling }
+        if not semanticIsBuiltinType(reference.base) and
+            semanticBuiltinGenericArity(reference.base) < 0 and
+            not (reference.arguments.length() == 0 and
+                moduleRegisteredGenericIdentityImpl(reference.base)) { return "" }
         var child = 0
         while child < reference.arguments.length() {
             let resolved = moduleMethodReceiverAliasAtImpl(
@@ -562,7 +590,7 @@ fun moduleMethodReceiverAliasAtImpl(spelling: String, moduleName: String,
             }
             i = i + 1
         }
-        if names.length() != reference.arguments.length() { return spelling }
+        if names.length() != reference.arguments.length() { return "" }
         let actuals = Array<TypeRef>()
         i = 0
         while i < reference.arguments.length() {
@@ -574,7 +602,7 @@ fun moduleMethodReceiverAliasAtImpl(spelling: String, moduleName: String,
             i = i + 1
         }
         let target = parseTypeRef(g_moduleFunctionBindingRegistry.declarationDetails[index], 0, 0, "")
-        if not target.valid { return spelling }
+        if not target.valid { return "" }
         let substituted = typeRefSubstitute(target, names, actuals)
         substituted.nullable = substituted.nullable or reference.nullable
         if reference.ownership != "" { substituted.ownership = reference.ownership }
@@ -595,6 +623,7 @@ fun moduleMethodReceiverAliasAtImpl(spelling: String, moduleName: String,
         }
         return reference.canonicalIdentity()
     }
+    if aliasTarget { return "" }
     return spelling
 }
 fun moduleMethodReceiverAliasImpl(spelling: String) r: String {
