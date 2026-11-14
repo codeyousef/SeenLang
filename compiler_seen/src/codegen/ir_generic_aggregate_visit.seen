@@ -10,6 +10,63 @@ import typechecker.ownership_rules.{conventionTableWord, conventionTableReason, 
 // Value bindings shadow type parameters in call roots, but not in type slots.
 // Each function owns its list; nested/callback blocks restore lexical scope.
 var g_genericAggregateValueNames: Array<String> = Array<String>()
+// Bind bare own-class literals before the existing type-bearing visitor.
+// Context is passed explicitly; no AST owner or specialization state escapes.
+fun bindGenericAggregateSelfLiteralExpressionImpl(expression: ParserExpressionNode,
+    moduleName: String, sourceOwner: String, concreteName: String, depth: Int) r: Void {
+    if depth > 256 {
+        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] own-class literal nesting limit exceeded")
+    }
+    if expression.kind == "StructLiteral" {
+        let reference = parseTypeRef(expression.literalType, 0, 0, "")
+        if reference.valid and reference.kind == "named" and not reference.nullable and
+            reference.arguments.length() == 0 {
+            let registry = genericAggregateRegistryImpl()
+            let index = registry.lookupIndex(moduleName, reference.base)
+            if index >= 0 and registry.canonicalNames[index] == sourceOwner {
+                expression.literalType = concreteName
+            }
+        }
+    }
+    var i = 0
+    while i < expression.operands.length() {
+        bindGenericAggregateSelfLiteralExpressionImpl(expression.operands[i], moduleName,
+            sourceOwner, concreteName, depth + 1)
+        i = i + 1
+    }
+    i = 0
+    while i < expression.arguments.length() {
+        bindGenericAggregateSelfLiteralExpressionImpl(expression.arguments[i], moduleName,
+            sourceOwner, concreteName, depth + 1)
+        i = i + 1
+    }
+    i = 0
+    while i < getUiSlotCount(expression) {
+        bindGenericAggregateSelfLiteralBlockImpl(getUiSlotBlock(expression, i), moduleName,
+            sourceOwner, concreteName, depth + 1)
+        i = i + 1
+    }
+}
+
+fun bindGenericAggregateSelfLiteralBlockImpl(block: BlockNode, moduleName: String,
+    sourceOwner: String, concreteName: String, depth: Int) r: Void {
+    if depth > 256 {
+        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] own-class literal block nesting limit exceeded")
+    }
+    var i = 0
+    while i < block.statements.length() {
+        let statement = block.statements[i]
+        bindGenericAggregateSelfLiteralExpressionImpl(statement.initializer, moduleName, sourceOwner, concreteName, depth + 1)
+        bindGenericAggregateSelfLiteralExpressionImpl(statement.returnValue, moduleName, sourceOwner, concreteName, depth + 1)
+        bindGenericAggregateSelfLiteralExpressionImpl(statement.expression, moduleName, sourceOwner, concreteName, depth + 1)
+        bindGenericAggregateSelfLiteralExpressionImpl(statement.condition, moduleName, sourceOwner, concreteName, depth + 1)
+        bindGenericAggregateSelfLiteralExpressionImpl(statement.loopCondition, moduleName, sourceOwner, concreteName, depth + 1)
+        bindGenericAggregateSelfLiteralBlockImpl(statement.thenBranch, moduleName, sourceOwner, concreteName, depth + 1)
+        bindGenericAggregateSelfLiteralBlockImpl(statement.elseBranch, moduleName, sourceOwner, concreteName, depth + 1)
+        bindGenericAggregateSelfLiteralBlockImpl(statement.loopBody, moduleName, sourceOwner, concreteName, depth + 1)
+        i = i + 1
+    }
+}
 
 fun genericAggregateValueCalleeImpl(callee: String) r: Bool {
     var end = callee.length()
@@ -689,6 +746,14 @@ fun instantiateGenericAggregateClassImpl(item: ItemNode,
             if method.name == "Unwrap" or method.name == "Expect" or method.name == "UnwrapOr" {
                 normalizeNullableSourceOptionQueryBlockImpl(method.body, 0)
             }
+            methodIndex = methodIndex + 1
+        }
+    }
+    if genericAggregateTrustedOptionDeclarationImpl(sourceDeclaration) {
+        methodIndex = 0
+        while methodIndex < classNode.methods.length() {
+            bindGenericAggregateSelfLiteralBlockImpl(classNode.methods[methodIndex].body,
+                owner, semanticCanonicalDeclaration(owner, declaration), name, 0)
             methodIndex = methodIndex + 1
         }
     }

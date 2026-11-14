@@ -651,8 +651,15 @@ fun fixedGenericForeignHandleSchema() r: Bool {
 fun sourceOptionConcreteQueryBodies() r: Bool {
     resetGenericAggregateSpecializationImpl()
     setGenericAggregateTrustedStdlibRootImpl("/query-std")
-    let parsed = run_frontend("class Option<T> { var value: T?; fun unwrap() r: T { return this.value.unwrap() } } fun wrap<T>(value: T) r: Option<T> { return Option<T>{value: value} }",
-        "/query-std/core/option.seen", "en")
+    let source = "class Option<T> { var hasValue: Bool; var value: T?; " +
+        "static fun New() r: Option<T> { return Option{hasValue: false, value: null} } " +
+        "static fun WithValue(value: T) r: Option<T> { return Option{hasValue: true, value: value} } " +
+        "static fun Nested(value: T) r: Option<T> { if true { return Option{hasValue: true, value: value} } else { return Option{hasValue: false, value: null} } } " +
+        "static fun Other() r: QueryRecord { return QueryRecord{value: 0} } " +
+        "fun Unwrap() r: T { return this.value.unwrap() } } " +
+        "fun wrap<T>(value: T) r: Option<T> { return Option<T>{hasValue: true, value: value} } " +
+        "data struct QueryRecord(value: Int)"
+    let parsed = run_frontend(source, "/query-std/core/option.seen", "en")
     if not parsed.success { return false }
     registerGenericAggregateDeclarationImpl(parsed.program,
         "seen_std.src.core.option", "/query-std/core/option.seen")
@@ -665,7 +672,29 @@ fun sourceOptionConcreteQueryBodies() r: Bool {
     let absent = rewriteGenericAggregateSpellingImpl("Option<Int?>", "seen_std.src.core.option", true)
     if flags == "Option<Bool>" or small == "Option<UInt8>" or text == "Option<String>" or
         absent == "Option<Int?>" or flags == small or flags == text or text == absent { return false }
-    if genericAggregateDemandsImpl().length() != 4 { return false }
+    let record = rewriteGenericAggregateSpellingImpl("Option<QueryRecord>", "seen_std.src.core.option", true)
+    let concreteNames = [flags, small, text, absent, record]
+    let actualNames = ["Bool", "UInt8", "String", "Int?", "seen_std.src.core.option::QueryRecord"]
+    if genericAggregateDemandsImpl().length() != 5 { return false }
+    var i = 0
+    while i < concreteNames.length() {
+        let fresh = run_frontend(source, "/query-std/core/option.seen", "en")
+        if not fresh.success { return false }
+        let selected = fresh.program.items.remove(0)
+        instantiateGenericAggregateClassImpl(selected, i)
+        let concrete = genericAggregateDemandAtImpl(i).ownedItems[0].classNode
+        if concrete.name != concreteNames[i] or
+            concrete.methods[0].body.statements[0].returnValue.literalType != concreteNames[i] or
+            concrete.methods[1].body.statements[0].returnValue.literalType != concreteNames[i] or
+            concrete.methods[2].body.statements[0].thenBranch.statements[0].returnValue.literalType != concreteNames[i] or
+            concrete.methods[2].body.statements[0].elseBranch.statements[0].returnValue.literalType != concreteNames[i] or
+            concrete.methods[3].body.statements[0].returnValue.literalType == concreteNames[i] or
+            not concrete.methods[3].body.statements[0].returnValue.literalType.contains("QueryRecord") or
+            concrete.fields[1].paramType.typeName != actualNames[i] or
+            not concrete.fields[1].paramType.isNullable { return false }
+        fresh.free()
+        i = i + 1
+    }
     resetGenericAggregateSpecializationImpl()
     return true
 }
