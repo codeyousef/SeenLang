@@ -222,7 +222,7 @@ import typechecker.safety_mode.{moduleOnUnmigratedList as _seedModuleOnUnmigrate
     classifyModuleUnmigrated, setModuleUnmigrated, setDropModeEnabled,
     dropModeEnabled, safetyUnmigratedTestSwitchOn}
 import typechecker.ownership_rules.{effectiveParameterConvention as _seedEffectiveParameterConvention}
-import typechecker.ownership_rules.{ownershipIntrinsicCandidate, ownershipOperationCallKind, ownershipOperationDecorator}
+import typechecker.ownership_rules.{ownershipIntrinsicCandidate, ownershipOperationCallKind, ownershipOperationDecorator, ownershipImplicitMethodCaptures}
 import typechecker.local_types.{resolveLocalTypes as _seedResolveLocalTypes}
 import typechecker.ownership_checker.{checkOwnershipModule as _seedCheckOwnershipModule}
 import typechecker.liveness.{computeFunctionLiveness as _seedComputeFunctionLiveness}
@@ -12075,7 +12075,7 @@ fun moduleSetHasEnumVariant(variantName: String) r: Bool {
 }
 
 fun isResolvableFreeFunctionCall(modulePath: String,
-    moduleProgram: ProgramNode, callName: String,
+    moduleProgram: ProgramNode, callName: String, argumentCount: Int,
     boundNames: Array<String>, boundTypes: Array<String>,
     ownerClassName: String) r: Bool {
 
@@ -12115,10 +12115,40 @@ fun isResolvableFreeFunctionCall(modulePath: String,
             moduleProgram, g_validationModulePaths, g_validationFrontends,
             ownerClassName, resolvedCallName)
         if methodRet != "" {
-            return true
+            // take(place) and the other operations are never captured by
+            // a same-named method that cannot take the call's arguments.
+            let ownerClass = findReferencedClassInModules(modulePath,
+                moduleProgram, g_validationModulePaths, g_validationFrontends,
+                ownerClassName)
+            let arity = findClassMethodArgumentCount(ownerClass,
+                resolvedCallName)
+            if arity < 0 or ownershipImplicitMethodCaptures(resolvedCallName,
+                argumentCount, arity) {
+                return true
+            }
         }
     }
     return false
+}
+
+// Number of arguments the class's own method of that name takes (receiver
+// excluded), or -1 when the class does not declare it.
+fun findClassMethodArgumentCount(classNode: ClassNode, methodName: String)
+    r: Int {
+    var i = 0
+    while i < classNode.methods.length() {
+        let method = classNode.methods[i]
+        if method.name == methodName {
+            var count = method.params.length()
+            if count > 0 and (method.params[0].name == "this" or
+                method.params[0].name == "self") {
+                count = count - 1
+            }
+            return count
+        }
+        i = i + 1
+    }
+    return -1
 }
 
 // The operation a declaration is the fallback body of
@@ -12706,7 +12736,8 @@ fun checkUnresolvedFreeCallExpression(result: FrontendResult,
             moduleProgram, expr, boundNames, boundTypes, ownerClassName,
             funcLine)
         var callResolvable = isResolvableFreeFunctionCall(modulePath,
-            moduleProgram, expr.callee, boundNames, boundTypes,
+            moduleProgram, expr.callee, expr.arguments.length(),
+            boundNames, boundTypes,
             ownerClassName)
         let declaredResolvable = callResolvable
         var operation = expr.callee

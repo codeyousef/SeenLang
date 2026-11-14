@@ -57,7 +57,7 @@ import typechecker.liveness.{FunctionLiveness, computeFunctionLiveness, computeF
 import typechecker.ownership_rules.{ownershipStatementSuspends, ownershipValueNeedsCount}
 import typechecker.ownership_rules.{conventionGlobalResultRoots, conventionGlobalEffects, conventionResultOnlyGlobals}
 import typechecker.ownership_rules.{conventionForParameter}
-import typechecker.ownership_rules.{ownershipDeclarationOperation, ownershipIntrinsicCandidate}
+import typechecker.ownership_rules.{ownershipDeclarationOperation, ownershipIntrinsicCandidate, ownershipImplicitMethodCaptures}
 import typechecker.ownership_rules.{conventionForReceiver}
 import typechecker.ownership_rules.{conventionForResult}
 import typechecker.ownership_rules.{conventionTableWord}
@@ -2835,7 +2835,17 @@ fun bcCallHasImplicitReceiver(bc: BorrowCheck,
     let method = bcFindMethod(bc, bc.ownerClass, name)
     if method < 0 { return false }
     let classNode = bc.classNodes[method / 100000]
-    return not classNode.methods[method % 100000].isStatic
+    let declared = classNode.methods[method % 100000]
+    if declared.isStatic { return false }
+    // take(place) and the other operations are never captured by a
+    // same-named method that cannot take the call's arguments.
+    var parameterCount = declared.params.length()
+    if parameterCount > 0 and (declared.params[0].name == "this" or
+        declared.params[0].name == "self") {
+        parameterCount = parameterCount - 1
+    }
+    return ownershipImplicitMethodCaptures(name,
+        expression.arguments.length(), parameterCount)
 }
 
 // Callee of a Call or MethodCall expression.

@@ -38,7 +38,7 @@ import typechecker.gpu_annotations.{gpuFunctionStage}
 import simd.ir_types.{simdBuiltinLanes, simdMaskLanes}
 import typechecker.ownership_rules.{conventionTransfersOwnership}
 import typechecker.ownership_rules.{ownershipIntrinsicCandidate, ownershipOperationDecorator}
-import typechecker.ownership_rules.{ownershipDeclarationOperation, ownershipOperationCallKind}
+import typechecker.ownership_rules.{ownershipDeclarationOperation, ownershipOperationCallKind, ownershipImplicitMethodCaptures}
 import typechecker.ownership_rules.{conventionForParameter}
 import typechecker.ownership_rules.{conventionForReceiver}
 import typechecker.ownership_rules.{conventionForResult, ownershipTypeIsCopy, builtinMethodCopyTypeArgument, functionNativeSnapshotParameters}
@@ -1899,6 +1899,13 @@ fun localCalleeIndex(env: LocalTypeEnv, expression: ParserExpressionNode)
 
             index = localFindMethodIndex(env, env.classOwner,
                 expression.callee)
+            // take(place) and the other operations are never captured by
+            // a same-named method that cannot take the call's arguments.
+            if index >= 0 and not ownershipImplicitMethodCaptures(
+                expression.callee, expression.arguments.length(),
+                registry.callableArgumentParameterCount(index)) {
+                index = -1
+            }
         }
         if index < 0 { return -1 }
         return index
