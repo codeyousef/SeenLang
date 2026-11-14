@@ -1404,6 +1404,13 @@ fun cwNoteReturn(w: ConventionWalk, value: ParserExpressionNode) r: Void {
     }
     if returned.kind == "Call" or returned.kind == "MethodCall" {
         let resolved = bcResolveCall(w.bc, returned)
+        if cwForwardedCallIsFresh(returned, resolved) {
+            // A copy or a declared owned result is a new value, as a struct
+            // literal is: it cannot make the result a borrow, so a whole
+            // parameter returned on another path stays an owned move.
+            w.returnsProjection = 0
+            return
+        }
         if resolved.canonical != "" {
             w.resultCandidate = true
             w.returnRoots = bcListAdd(w.returnRoots, cwForwardedReturnInputs(w, returned, resolved))
@@ -1422,6 +1429,18 @@ fun cwNoteReturn(w: ConventionWalk, value: ParserExpressionNode) r: Void {
         w.returnsProjection > 0 { w.returnsProjection = 3 }
     cwNoteReturnedPlace(w, returnedPlace, false,
         cwAt(w, "returns " + bcDisplay(bcPlace(w.bc, value))))
+}
+
+// A returned call whose value is new: a declared `own` result, or
+// `x.clone()` without a written result word. Inference only picks
+// conventions; the checkers still verify the callee's real result.
+fun cwForwardedCallIsFresh(call: ParserExpressionNode, callee: BorrowCallee)
+    r: Bool {
+    if callee.declaredResult == "own" or callee.declaredResult == "move" {
+        return true
+    }
+    return call.kind == "MethodCall" and call.callee == "clone" and
+        call.arguments.length() == 0 and callee.declaredResult == ""
 }
 
 fun cwNoteReturnedPlace(w: ConventionWalk, place: String,
