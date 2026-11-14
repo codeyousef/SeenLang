@@ -1,0 +1,48 @@
+import nullable_signature_support.{makeNullableFloat, consumeNullableFloat,
+    makeNullableBool, consumeNullableBool, makeNullableByte, consumeNullableByte,
+    makeNullableText, consumeNullableText, makeNullableBytes, consumeNullableBytes,
+    invokeNullableFloat}
+extern "C" fun seen_memory_used_bytes() r: Int64
+class NullableScalarFields {
+    var number: Float32?
+    var flag: Bool?
+    var byte: UInt8?
+}
+class NullableTextField { var text: String? }
+class NullableArrayField { var values: Array<UInt8>? }
+fun requireNullableAbi(condition: Bool) r: Void {
+    if not condition { abort("nullable signature ABI assertion failed") }
+}
+fun nullableAbiBytes() r: Int64 { unsafe { return seen_memory_used_bytes() } }
+fun nullableAbiRound() r: Void {
+    requireNullableAbi(consumeNullableFloat(makeNullableFloat()) == (1.25 as Float32))
+    requireNullableAbi(consumeNullableBool(makeNullableBool()))
+    requireNullableAbi(consumeNullableByte(makeNullableByte()) == (247 as UInt8))
+    requireNullableAbi(consumeNullableText(makeNullableText()) == "nullable-247")
+    let values = consumeNullableBytes(makeNullableBytes())
+    requireNullableAbi(values.length() == 1 and values[0] == (249 as UInt8))
+    values.free()
+    requireNullableAbi(invokeNullableFloat(makeNullableFloat) == (1.25 as Float32))
+    let scalars = NullableScalarFields{number: makeNullableFloat(), flag: makeNullableBool(), byte: makeNullableByte()}
+    requireNullableAbi(scalars.number.unwrap() == (1.25 as Float32) and
+        scalars.flag.unwrap() and scalars.byte.unwrap() == (247 as UInt8))
+    scalars.free()
+    let text = NullableTextField{text: makeNullableText()}
+    requireNullableAbi(text.text.unwrap() == "nullable-247")
+    text.free()
+    let bytes = NullableArrayField{values: makeNullableBytes()}
+    requireNullableAbi(bytes.values.unwrap().length() == 1 and bytes.values.unwrap()[0] == (249 as UInt8))
+    bytes.free()
+}
+fun main() r: Int {
+    nullableAbiRound()
+    let baseline = nullableAbiBytes()
+    var round = 0
+    while round < 50 {
+        nullableAbiRound()
+        requireNullableAbi(nullableAbiBytes() == baseline)
+        round = round + 1
+    }
+    println("PASS: raw nullable parameters, returns, callbacks and physical fields")
+    return 0
+}

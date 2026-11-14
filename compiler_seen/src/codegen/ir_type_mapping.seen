@@ -1,4 +1,5 @@
 import typechecker.semantic_registry.{semanticFuturePayload}
+import typechecker.type_ref.{parseTypeRef}
 import simd.ir_types.{simdBuiltinLlvmType}
 ///
 Type mapping and class/data type classification helpers
@@ -8,6 +9,17 @@ Extracted from ir_type_info.seen
 import parser.real_parser.{TypeNode}
 import codegen.ir_type_info.{findStructIdx}
 import codegen.ir_string_collect.{trimSpacesImpl, getBaseTypeNameImpl, parseSeenStaticArrayLengthImpl, parseSeenStaticArrayElementTypeImpl, isSeenStaticArrayTypeImpl}
+
+// Only the outer structural type controls nullable storage. A callback's
+// nullable return and a pointer's nullable pointee are child types instead.
+fun isTopLevelNullableTypeImpl(seenType: String) r: Bool {
+    let spelling = trimSpacesImpl(seenType)
+    // Cheap rejection avoids parsing ordinary hot-path physical type names.
+    if not spelling.endsWith("?") { return false }
+    let reference = parseTypeRef(spelling, 0, 0, "")
+    defer { reference.free() }
+    return reference.valid and reference.nullable
+}
 
 fun normalizeSeenTypeNameImpl(seenType: String) r: String {
     var normalized = seenType
@@ -76,7 +88,17 @@ fun normalizeDeclaredTypePartsImpl(typeName: String, isNullable: Bool)
     let normalized = normalizeSeenTypeNameImpl(typeName)
     // The parser preserves the declared type and its nullable bit. Never
     // collapse raw nullable storage into the Source Option class identity.
-    if isNullable and not normalized.endsWith("?") {
+    if isNullable {
+        let reference = parseTypeRef(normalized, 0, 0, "")
+        defer { reference.free() }
+        if reference.valid {
+            if reference.nullable { return normalized }
+            if reference.kind == "function" or reference.kind == "pointer" or
+                reference.kind == "const_pointer" or reference.kind == "dynamic" {
+                reference.nullable = true
+                return reference.canonical()
+            }
+        }
         return normalized + "?"
     }
     return normalized
@@ -94,6 +116,7 @@ isDataType — check if a Seen type is a data type (inline struct)
 ///
 
 fun isDataTypeImpl(seenType: String) r: Int {
+    if isTopLevelNullableTypeImpl(seenType) { return 0 }
     let baseType = getBaseTypeNameImpl(seenType)
     if baseType == "TypeNode" { return 1 }
     if baseType == "ImportPathInfo" { return 1 }
@@ -299,6 +322,7 @@ fun mapTypeImpl(seenType: String, structNames: Array<String>,
     typeAliasNames: String, typeAliasTargets: String, typeAliasCount: Int,
     enumTypeNames: String) r: String {
     let trimmed = trimSpacesImpl(seenType)
+    if isTopLevelNullableTypeImpl(trimmed) { return "i64" }
     let baseType = getBaseTypeNameImpl(trimmed)
     // Only the intrinsic canonical owner denotes an LLVM coroutine handle.
     // A source class named Future retains its normal nominal class ABI.

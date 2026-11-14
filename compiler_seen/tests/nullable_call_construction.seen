@@ -1,3 +1,7 @@
+import codegen.ir_type_mapping.{mapTypeImpl, isTopLevelNullableTypeImpl, isDataTypeImpl, normalizeDeclaredTypePartsImpl}
+import codegen.ir_function_param_meta.{mapFunctionParameterTypeImpl}
+import codegen.ir_function_prebody.{mapFunctionPreBodyReturnTypeImpl}
+import codegen.ir_class_type_layout.{resolveClassTypeFieldLlvmTypeImpl}
 import typechecker.local_types.{localImplicitNullableConstruction, localTypeIsNullable,
     localMethodReceiverIdentity, localLinkDeref, LocalTypeEnv, resolveLocalTypes, localResolveSpelling}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
@@ -8,6 +12,52 @@ import str.string.{StringBuilder}
 fun requireNullableConstruction(condition: Bool, message: String) r: Void {
     if not condition { abort(message) }
 }
+fun nullablePhysicalAbiForms() r: Void {
+    let names = Array<String>()
+    let nullableTypes = Array<String>()
+    nullableTypes.push("Float32?")
+    nullableTypes.push("Bool?")
+    nullableTypes.push("String?")
+    nullableTypes.push("Array<Int>?")
+    nullableTypes.push("Int[4]?")
+    nullableTypes.push("Payload?")
+    nullableTypes.push("((Int) -> Int)?")
+    nullableTypes.push("(*Payload)?")
+    var index = 0
+    while index < nullableTypes.length() {
+        let spelling = nullableTypes[index]
+        requireNullableConstruction(isTopLevelNullableTypeImpl(spelling) and
+            mapTypeImpl(spelling, names, "", "", 0, "") == "i64" and
+            mapFunctionParameterTypeImpl(spelling, names, "", "", 0, "", "Payload|") == "i64" and
+            mapFunctionPreBodyReturnTypeImpl(spelling, names, "", "", 0, "", "Payload|") == "i64" and
+            isDataTypeImpl(spelling) == 0,
+            "outer nullable values use the raw header word in parameters and returns")
+        index = index + 1
+    }
+    requireNullableConstruction(not isTopLevelNullableTypeImpl("(Int) -> String?") and
+        mapTypeImpl("(Int) -> String?", names, "", "", 0, "") == "ptr" and
+        not isTopLevelNullableTypeImpl("*Payload?") and
+        mapTypeImpl("*Payload?", names, "", "", 0, "") == "ptr",
+        "nullable callback results and pointer pointees do not box the enclosing type")
+    requireNullableConstruction(normalizeDeclaredTypePartsImpl("(Int) -> Int?", true) == "((Int) -> Int?)?" and
+        normalizeDeclaredTypePartsImpl("*Payload?", true) == "(*Payload?)?" and
+        isTopLevelNullableTypeImpl(normalizeDeclaredTypePartsImpl("(Int) -> Int", true)) and
+        isTopLevelNullableTypeImpl(normalizeDeclaredTypePartsImpl("*Payload", true)),
+        "TypeNode nullable flags add an outer layer independently of nullable children")
+    let parsed = run_frontend("class NullableFields { var number: Float32?; var flag: Bool?; var text: String?; var values: Array<Int>?; var payload: Payload? }", "nullable-layout.seen", "en")
+    requireNullableConstruction(parsed.success, "nullable field layout fixture parses")
+    let fields = parsed.program.items[0].classNode.fields
+    index = 0
+    while index < fields.length() {
+        requireNullableConstruction(resolveClassTypeFieldLlvmTypeImpl(fields[index], false,
+            "Payload|", names, "", "", 0, "") == "i64",
+            "physical fields preserve the TypeNode outer nullable flag")
+        index = index + 1
+    }
+    names.free()
+    nullableTypes.free()
+}
+
 fun nullableCompositeSyntaxForms() r: Void {
     let parsed = run_frontend("fun forms(callback: (Payload?) -> Payload?, pointer: *Payload?, array: Array<Payload?>, buffer: Buffer[Payload?], outcome: Payload? ! Failure?, errors: Payload? | Failure?) {}", "nullable-composites.seen", "en")
     requireNullableConstruction(parsed.success, "nested nullable type forms must parse")
@@ -56,6 +106,7 @@ fun nullableSyntaxIdentityForms() r: Void {
 }
 
 fun main() r: Int {
+    nullablePhysicalAbiForms()
     nullableSyntaxIdentityForms()
     nullableCompositeSyntaxForms()
     requireNullableConstruction(localImplicitNullableConstruction(

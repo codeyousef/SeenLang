@@ -9,7 +9,7 @@ import str.string.{StringBuilder}
 import codegen.ir_decl_scan.{stripBitfieldLayoutAnnotationImpl}
 import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
 import codegen.ir_string_collect.{typeNameListContainsImpl, getBaseTypeNameImpl}
-import codegen.ir_type_mapping.{mapTypeImpl}
+import codegen.ir_type_mapping.{mapTypeImpl, isTopLevelNullableTypeImpl, normalizeDeclaredTypeNodeImpl}
 
 class ClassTypeAliasStateSnapshot {
     var realFieldCount: Int
@@ -43,7 +43,7 @@ fun registerAssociatedTypeAliasFieldImpl(className: String, field: ParamNode,
     let aliasName = field.name.substring(12, field.name.length())
     appendAssociatedTypeAliasMappingImpl(typeAliasNamesBox, typeAliasTargetsBox,
         typeAliasCountBox, className + "." + aliasName,
-        field.paramType.typeName)
+        normalizeDeclaredTypeNodeImpl(field.paramType))
 }
 
 fun countRealClassTypeFieldsImpl(classNode: ClassNode,
@@ -90,7 +90,8 @@ fun resolveClassTypeFieldLlvmTypeImpl(field: ParamNode, ownerIsReprC: Bool,
     r: String {
 
     let fieldTypeName = stripBitfieldLayoutAnnotationImpl(
-        field.paramType.typeName)
+        normalizeDeclaredTypeNodeImpl(field.paramType))
+    if isTopLevelNullableTypeImpl(fieldTypeName) { return "i64" }
     if fieldTypeName.startsWith("dyn ") {
         return "i64"
     }
