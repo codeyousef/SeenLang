@@ -604,10 +604,14 @@ fun fixedGenericForeignHandleSchema() r: Bool {
         "data struct InlineState<T>(value: T) " +
         "class Payload { var bytes: Array<Int> } " +
         "data struct Packet(first: Int, second: Int) " +
+        "@repr(C) class ReprState<T> { var value: T } " +
         "extern \"C\" fun adopt<T>(own state: State<T>, callback: Int) r: Int32 " +
         "extern \"C\" fun view<T>(root: State<T>) r: ref State<T> " +
         "extern \"C\" fun badWord<T>(value: T) r: Int32 " +
         "extern \"C\" fun badInline<T>(value: InlineState<T>) r: Int32 " +
+        "extern \"C\" fun badArray<T>(value: Array<T>) r: Int32 " +
+        "extern \"C\" fun badCallback<T>(value: (T) -> Void) r: Int32 " +
+        "extern \"C\" fun badRepr<T>(value: ReprState<T>) r: Int32 " +
         "fun uses(state: State<Payload>) r: Int32 { unsafe { return adopt(state, 0) } }"
     let parsed = run_frontend(source, "generic-foreign.seen", "en")
     if not parsed.success { return false }
@@ -616,7 +620,10 @@ fun fixedGenericForeignHandleSchema() r: Bool {
     if not localGenericForeignHandleAbi(registry, registry.findCanonical("foreign_handle::adopt")) or
         not localGenericForeignHandleAbi(registry, registry.findCanonical("foreign_handle::view")) or
         localGenericForeignHandleAbi(registry, registry.findCanonical("foreign_handle::badWord")) or
-        localGenericForeignHandleAbi(registry, registry.findCanonical("foreign_handle::badInline")) {
+        localGenericForeignHandleAbi(registry, registry.findCanonical("foreign_handle::badInline")) or
+        localGenericForeignHandleAbi(registry, registry.findCanonical("foreign_handle::badArray")) or
+        localGenericForeignHandleAbi(registry, registry.findCanonical("foreign_handle::badCallback")) or
+        localGenericForeignHandleAbi(registry, registry.findCanonical("foreign_handle::badRepr")) {
         return false
     }
     let table = resolveLocalTypes(parsed.program, "foreign_handle", "generic-foreign.seen", registry)
