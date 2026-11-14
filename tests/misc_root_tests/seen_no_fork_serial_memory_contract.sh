@@ -55,7 +55,9 @@ CHECK_RSS="$WORK_DIR/check.max-rss-kib"
     for index in $(seq 0 127); do
         printf 'let footprintRoot%03d = FootprintRoot{value: %d}\n' "$index" "$index"
     done
-    echo 'fun observe(value: Int) r: Int { return value }'
+    for index in $(seq 0 127); do
+        printf 'fun observe%03d(value: Int) r: Int { return value }\n' "$index"
+    done
     echo 'fun scan(again: Bool) r: Int {'
     echo '    unsafe {'
     echo '        var total = 0'
@@ -67,7 +69,7 @@ CHECK_RSS="$WORK_DIR/check.max-rss-kib"
         # Eight-element cycles require multiple passes: each call precedes
         # the alias rebinding that exposes another possible global root.
         next=$((index / 8 * 8 + (index + 1) % 8))
-        printf '            total = total + observe(alias%03d)\n' "$index"
+        printf '            total = total + observe%03d(alias%03d)\n' "$index" "$index"
         printf '            alias%03d = alias%03d\n' "$index" "$next"
     done
     echo '        }'
