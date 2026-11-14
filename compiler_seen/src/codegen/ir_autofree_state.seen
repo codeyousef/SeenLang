@@ -7,6 +7,7 @@ import typechecker.ownership_rules.{conventionForReceiver, functionNeverReturns,
 import typechecker.type_ref.{TypeRef, parseTypeRef}
 import codegen.ir_module_function_identity.{moduleWrittenParameterConventionImpl, moduleSourceOptionIdentityImpl, moduleSourceOptionPayloadImpl}
 import typechecker.ownership_rules.{functionTypeParameterConvention}
+import typechecker.ownership_rules.{ownershipCastReadsAddress}
 import codegen.ir_drop_glue.{dropBorrowedCountSlot, dropRegisterBorrowedCountSlot}
 import codegen.ir_module_function_identity.{moduleCopyParameterUsesInoutSlotImpl}
 import codegen.ir_expr_type_driver.{codegenOwnershipIntrinsicKind, inferExpressionTypeState}
@@ -783,6 +784,7 @@ fun dropTransparentVariableNameState(expr: ParserExpressionNode) r: String {
 }
 fun dropTransparentVariableNameDepthState(expr: ParserExpressionNode, depth: Int) r: String {
     if depth > 256 { abort("error[E_DROP_ANALYSIS_LIMIT]: cast source nesting limit") }
+    if ownershipCastReadsAddress(expr) { return "" }
     if expr.kind == "Cast" and expr.operands.length() > 0 {
         return dropTransparentVariableNameDepthState(expr.operands[0], depth + 1)
     }
@@ -1352,6 +1354,7 @@ fun dropSameInlinePlaceState(place: ParserExpressionNode,
 fun dropSameInlinePlaceDepthState(place: ParserExpressionNode,
     value: ParserExpressionNode, depth: Int) r: Bool {
     if depth > 256 { abort("error[E_DROP_ANALYSIS_LIMIT]: cast place nesting limit") }
+    if ownershipCastReadsAddress(value) { return false }
     if value.kind == "Cast" and value.operands.length() > 0 {
         return dropSameInlinePlaceDepthState(place, value.operands[0], depth + 1)
     }
@@ -1369,6 +1372,8 @@ fun dropMoveOutOfExprCtxDepthState(ctx: CodegenLoweringContext,
     varNames: Array<String>, depth: Int) r: Void {
     if not dropGlueActive() { return }
     if depth > 256 { abort("error[E_DROP_ANALYSIS_LIMIT]: cast move nesting limit") }
+    // Reading an address never moves the operand (ownership_rules).
+    if ownershipCastReadsAddress(expr) { return }
     if expr.kind == "Cast" and expr.operands.length() > 0 {
         dropMoveOutOfExprCtxDepthState(ctx, output, expr.operands[0], varNames, depth + 1)
         return
@@ -1545,6 +1550,7 @@ fun dropNullableMethodViewForReceiverState(ctx: CodegenLoweringContext,
 fun dropOwnsNullableViewHeaderStateImpl(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode, varNames: Array<String>, varTypes: Array<String>, depth: Int) r: Bool {
     if depth >= 256 { abort("error[E_DROP_ANALYSIS_LIMIT]: nullable view nesting limit"); return true }
+    if ownershipCastReadsAddress(expr) { return false }
     let viewKind = expr.kind
     if viewKind == "Cast" or viewKind == "Await" or viewKind == "TryPropagate" or
         viewKind == "Elvis" or viewKind == "NullCoalesce" {
@@ -1796,6 +1802,7 @@ fun dropOwningInitializerShapeState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode, varNames: Array<String>,
     varTypes: Array<String>, depth: Int) r: Int {
     if depth > 256 { abort("error[E_DROP_ANALYSIS_LIMIT]: cast result nesting limit") }
+    if ownershipCastReadsAddress(expr) { return 0 }
     if expr.kind == "Cast" and expr.operands.length() > 0 {
         return dropOwningInitializerShapeState(ctx, expr.operands[0],
             varNames, varTypes, depth + 1)
