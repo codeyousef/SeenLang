@@ -259,8 +259,8 @@ SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_
 for profile in fast release undefined address; do
     SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_case "$profile" typed-closures "$source"
     grep -Fxq 'PASS: typed closure signatures and owned String results' "$TMP_DIR/typed-closures-$profile.log"
-    rg -q 'define %SeenString @[^ (]*__seen_closure_[^ (]*\(%SeenString ' "$TMP_DIR/typed-closures-$profile-ir"
-    rg -q 'define float @[^ (]*__seen_closure_[^ (]*\(float ' "$TMP_DIR/typed-closures-$profile-ir"
+    rg -q 'define (internal )?%SeenString @[^ (]*__seen_closure_[^ (]*\(%SeenString ' "$TMP_DIR/typed-closures-$profile-ir"
+    rg -q 'define (internal )?float @[^ (]*__seen_closure_[^ (]*\(float ' "$TMP_DIR/typed-closures-$profile-ir"
 done
 
 # A direct Fn pointer has no hidden captured-environment ownership.
