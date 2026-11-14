@@ -1,5 +1,5 @@
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
-import codegen.ir_module_function_identity.{resetModuleFunctionIdentitiesImpl, prepareModuleFunctionIdentityImpl, installModuleFreeFunctionBindingsImpl, moduleMethodReceiverAliasImpl}
+import codegen.ir_module_function_identity.{resetModuleFunctionIdentitiesImpl, prepareModuleFunctionIdentityImpl, installModuleFreeFunctionBindingsImpl, moduleMethodReceiverAliasImpl, recordModulePhysicalClassIdentityImpl, moduleTraitMetadataRowImpl, modulePhysicalClassRowImpl}
 fun requireReceiverAlias(ok: Bool) r: Void {
     if not ok { abort("method receiver alias lost lexical identity") }
 }
@@ -21,6 +21,13 @@ fun main() r: Int {
     requireReceiverAlias(registry.registerDeclaration("nominal", "Message", "Alias", "nominal::Message", "nominal.seen", 2, 1))
     registry.setDeclarationDetail("nominal::Message", "String")
     registry.registerImport("caller", "NominalText", "nominal", "Message")
+    requireReceiverAlias(registry.registerDeclaration("protocol", "Reader", "Trait", "protocol::Reader", "protocol.seen", 1, 1))
+    requireReceiverAlias(registry.registerDeclaration("protocol", "View", "Alias", "protocol::View", "protocol.seen", 2, 1))
+    registry.setDeclarationDetail("protocol::View", "dyn Reader")
+    requireReceiverAlias(registry.registerDeclaration("caller", "Reader", "Class", "caller::Reader", "caller.seen", 3, 1))
+    registry.registerImport("caller", "ImportedView", "protocol", "View")
+    recordModulePhysicalClassIdentityImpl("protocol::Reader", "ProtocolReaderRow")
+    recordModulePhysicalClassIdentityImpl("caller::Reader", "CallerReaderRow")
     prepareModuleFunctionIdentityImpl("caller", "caller.seen")
     installModuleFreeFunctionBindingsImpl(registry)
     // Caller String shadow must not rewrite an alias definition's String.
@@ -35,6 +42,17 @@ fun main() r: Int {
     requireReceiverAlias(moduleMethodReceiverAliasImpl("Text?") == "String?")
     requireReceiverAlias(moduleMethodReceiverAliasImpl("ref:Text") == "ref:String")
     requireReceiverAlias(moduleMethodReceiverAliasImpl("Unknown") == "Unknown")
+    requireReceiverAlias(moduleMethodReceiverAliasImpl("ImportedView") == "dyn protocol::Reader")
+    let rows = Array<String>()
+    rows.push("CallerReaderRow")
+    rows.push("ProtocolReaderRow")
+    requireReceiverAlias(moduleTraitMetadataRowImpl("protocol::Reader", rows) == 1)
+    requireReceiverAlias(moduleTraitMetadataRowImpl("Reader", rows) < 0)
+    requireReceiverAlias(modulePhysicalClassRowImpl("protocol::Reader", rows) < 0)
+    requireReceiverAlias(modulePhysicalClassRowImpl("caller::Reader", rows) == 0)
+    // An actual duplicate physical row cannot select one declaration by leaf.
+    recordModulePhysicalClassIdentityImpl("other::Reader", "ProtocolReaderRow")
+    requireReceiverAlias(moduleTraitMetadataRowImpl("protocol::Reader", rows) < 0)
     println("PASS: method receiver aliases resolve in their actual lexical modules")
     return 0
 }

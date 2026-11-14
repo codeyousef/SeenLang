@@ -336,6 +336,35 @@ fun registerModulePhysicalClassImpl(className: String) r: Void {
 fun modulePhysicalClassRowImpl(canonical: String,
     structNames: Array<String>) r: Int {
     if g_moduleFunctionBindingsActive == 0 { return -1 }
+    let declaration = g_moduleFunctionBindingRegistry.findCanonical(canonical)
+    if declaration >= 0 and g_moduleFunctionBindingRegistry.kinds[declaration] == "Trait" {
+        return -1
+    }
+    return moduleRecordedPhysicalRowImpl(canonical, structNames)
+}
+
+// Vtable metadata shares actual declaration ingress, but a Trait row never
+// grants ordinary class storage, constructor or destructor authority.
+fun moduleTraitMetadataRowImpl(spelling: String, structNames: Array<String>) r: Int {
+    if g_moduleFunctionBindingsActive == 0 {
+        var row = structNames.length() - 1
+        while row >= 0 {
+            if structNames[row] == spelling { return row }
+            row = row - 1
+        }
+        return -1
+    }
+    var declaration = g_moduleFunctionBindingRegistry.findCanonical(spelling)
+    if declaration < 0 {
+        declaration = g_moduleFunctionBindingRegistry.lookupIndex(g_moduleFunctionOwner, spelling)
+    }
+    if declaration < 0 or g_moduleFunctionBindingRegistry.kinds[declaration] != "Trait" { return -1 }
+    return moduleRecordedPhysicalRowImpl(
+        g_moduleFunctionBindingRegistry.canonicalNames[declaration], structNames)
+}
+
+fun moduleRecordedPhysicalRowImpl(canonical: String,
+    structNames: Array<String>) r: Int {
     var found = -1
     var i = 0
     while i < g_modulePhysicalClassOwners.length() {
@@ -485,7 +514,14 @@ fun moduleMethodReceiverAliasAtImpl(spelling: String, moduleName: String,
     depth: Int, aliasTarget: Bool) r: String {
     if depth > 32 or g_moduleFunctionBindingsActive == 0 { return spelling }
     let reference = parseTypeRef(spelling, 0, 0, "")
-    if not reference.valid or reference.kind != "named" { return spelling }
+    if not reference.valid { return spelling }
+    if reference.kind == "dynamic" and reference.arguments.length() == 1 {
+        let target = moduleMethodReceiverAliasAtImpl(
+            reference.arguments[0].canonicalIdentity(), moduleName, depth + 1, true)
+        reference.arguments[0] = parseTypeRef(target, 0, 0, "")
+        return reference.canonicalIdentity()
+    }
+    if reference.kind != "named" { return spelling }
     var index = g_moduleFunctionBindingRegistry.findCanonical(reference.base)
     if index < 0 { index = g_moduleFunctionBindingRegistry.lookupIndex(moduleName, reference.base) }
     if index < 0 { return spelling }
@@ -518,7 +554,7 @@ fun moduleMethodReceiverAliasAtImpl(spelling: String, moduleName: String,
             g_moduleFunctionBindingRegistry.modules[index], depth + 1, true)
     }
     if aliasTarget and (kind == "Class" or kind == "Struct" or kind == "Enum" or
-        kind == "Union") {
+        kind == "Union" or kind == "Trait") {
         reference.identityBase = g_moduleFunctionBindingRegistry.canonicalNames[index]
         return reference.canonicalIdentity()
     }
