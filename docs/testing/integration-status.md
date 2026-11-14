@@ -12,6 +12,23 @@ modules. Complete acceptance, full bootstrap, the approved seed refresh,
 benchmarks/corpus and three-platform certification remain pending. These
 receipts do not authorize issue closures or release certification.
 
+- Verify40 (`1007f8ba`) compiled and linked all 528 modules in 1237 seconds
+  and passed hello. Its diagnostic compiler SHA256 is
+  `e3e24df6cb4ad4170c67f6915e062922e752ebe9210b0ba4dcb12f6b024795e5`.
+  Unsupported-throw acceptance passes English and Spanish after the Option
+  graph correction. Acceptance then stopped at malformed lexer literals:
+  AddressSanitizer reports 239,921 bytes leaked in 542 allocations. This is
+  a failed verification run; the owning cleanup is under investigation.
+  The footprint check's first launch stopped before compiler execution because
+  this host lacks `/usr/bin/time`. A Python `wait4` recorder now preserves
+  actual child-tree peak RSS and exit status; fresh calibration is pending.
+- The next source cohort includes concrete generic method specialization,
+  raw nullable Link stores, Source Join/Spawn rejection ownership, EventLoop
+  task ownership, and block-closure validation across compiler consumers.
+  Static review found forbidden non-nullable `take` operations and cleanup
+  that depended on automatic drop during migration. These require coherent
+  repairs before a fresh snapshot can validate the cohort. No migration-list
+  entries have been removed on the strength of static integration alone.
 - Verify39 (`78173d5a`) compiled and linked all 528 modules in 1193 seconds
   and passed hello. Its diagnostic compiler SHA256 is
   `ed43369f9b9dfd48ddfbdfea5f15b5d28e62421b9d06c82ca781523655428132`.
