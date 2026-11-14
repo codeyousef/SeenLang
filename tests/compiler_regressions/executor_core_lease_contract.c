@@ -393,12 +393,187 @@ static void test_link_provenance(void) {
         (int64_t)(uintptr_t)cleanup_core, &rejected) == SEEN_SYNC_INVALID);
     assert(!rejected && !atomic_load(&cleanups));
 }
+/* Counted predicate state is independent from every Source wrapper and
+ * cannot be forged by copying its public scalar token/payload fields. */
+static _Atomic int sync_cleanups;
+static void cleanup_sync_test_core(int64_t payload) {
+    seen_pool_free((void *)(uintptr_t)payload, sizeof(CoreProbe));
+}
+static void cleanup_sync_state(int64_t payload) {
+    assert(seen_executor_sync_finish_cleanup(payload + 1) == SEEN_SYNC_INVALID);
+    assert(seen_executor_sync_finish_cleanup(payload) == SEEN_SYNC_OK);
+    assert(seen_executor_sync_finish_cleanup(payload) == SEEN_SYNC_INVALID);
+    seen_pool_free((void *)(uintptr_t)payload, sizeof(CoreProbe));
+    atomic_fetch_add(&sync_cleanups, 1);
+}
+static uint64_t sync_test_adopt(int kind, uint64_t core, int64_t root,
+    int64_t core_payload, int64_t wrapper) {
+    CoreProbe *state = new_core(); uint64_t result = 0;
+    assert(seen_executor_sync_adopt((int64_t)(uintptr_t)state,
+        (int64_t)(uintptr_t)cleanup_sync_state, kind, core, root, core_payload,
+        wrapper, &result) == SEEN_SYNC_OK);
+    return result;
+}
+static void sync_invalid_view(uint64_t state, int64_t wrapper, int64_t payload,
+    int kind, uint64_t guard, int64_t guard_wrapper, int64_t core_payload) {
+    pid_t child = fork(); assert(child >= 0);
+    if (!child) {
+        close(STDERR_FILENO);
+        (void)seen_executor_sync_view(state, wrapper, payload, kind,
+            guard, guard_wrapper, core_payload);
+        _exit(99);
+    }
+    int status = 0; assert(waitpid(child, &status, 0) == child);
+    assert(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
+}
+static void sync_reject_adoption(int64_t payload) {
+    int channel[2]; assert(pipe(channel) == 0);
+    pid_t child = fork(); assert(child >= 0);
+    if (!child) {
+        close(channel[0]); alias_cleanup_fd = channel[1];
+        int wrapper = 0; uint64_t rejected = 0;
+        (void)seen_executor_sync_adopt(payload,
+            (int64_t)(uintptr_t)forbidden_alias_cleanup,
+            SEEN_EXECUTOR_SYNC_ATOMIC, 0, 0, 0,
+            (int64_t)(uintptr_t)&wrapper, &rejected);
+        _exit(99);
+    }
+    close(channel[1]); int status = 0;
+    assert(waitpid(child, &status, 0) == child);
+    assert(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
+    char marker; assert(read(channel[0], &marker, 1) == 0);
+    close(channel[0]);
+}
+typedef struct SyncRace { uint64_t token; int64_t wrapper, payload; } SyncRace;
+static void *sync_clone_race(void *raw) {
+    SyncRace *root = raw;
+    int wrapper = 0;
+    for (int i = 0; i < 300; ++i) {
+        uint64_t held = 0;
+        assert(seen_executor_sync_clone(root->token, root->wrapper, root->payload,
+            SEEN_EXECUTOR_SYNC_ATOMIC, (int64_t)(uintptr_t)&wrapper, &held) == SEEN_SYNC_OK);
+        int64_t shared = seen_executor_sync_atomic_view(held, (int64_t)(uintptr_t)&wrapper, root->payload);
+        assert(shared == root->payload);
+        atomic_fetch_add(&((CoreProbe *)(uintptr_t)shared)->completed, 1);
+        assert(seen_executor_sync_release((int64_t)(uintptr_t)&wrapper,
+            SEEN_EXECUTOR_SYNC_ATOMIC) == SEEN_SYNC_OK);
+    }
+    return NULL;
+}
+static void *sync_last_owner_thread(void *raw) {
+    SyncRace *root = raw;
+    assert(seen_executor_sync_release(root->wrapper, SEEN_EXECUTOR_SYNC_ATOMIC) == SEEN_SYNC_OK);
+    return NULL;
+}
+static void counted_sync_state_protocol(void) {
+    int before = atomic_load(&sync_cleanups);
+    void *region = seen_region_scope_enter(0, 0);
+    void *regional = seen_pool_alloc(sizeof(CoreProbe));
+    assert(seen_region_owns(regional));
+    sync_reject_adoption((int64_t)(uintptr_t)regional);
+    seen_region_scope_exit(region);
+    void *linked = seen_link_alloc(sizeof(CoreProbe));
+    sync_reject_adoption((int64_t)(uintptr_t)linked);
+    seen_link_free(linked);
+    int wrappers[5] = {0};
+    CoreProbe *state = new_core(); int64_t address = (int64_t)(uintptr_t)state;
+    uint64_t root = 0, clone = 0, third = 0, rejected = 0;
+    assert(seen_executor_sync_adopt(address, (int64_t)(uintptr_t)cleanup_sync_state,
+        SEEN_EXECUTOR_SYNC_ATOMIC, 0, 0, 0,
+        (int64_t)(uintptr_t)&wrappers[0], &root) == SEEN_SYNC_OK);
+    sync_reject_adoption(address); /* duplicate never releases the existing owner */
+    assert(seen_executor_sync_clone(root, (int64_t)(uintptr_t)&wrappers[4], address,
+        SEEN_EXECUTOR_SYNC_ATOMIC, (int64_t)(uintptr_t)&wrappers[1], &clone) == SEEN_SYNC_INVALID && !clone);
+    assert(seen_executor_sync_clone(root, (int64_t)(uintptr_t)&wrappers[0], address,
+        SEEN_EXECUTOR_SYNC_BARRIER, (int64_t)(uintptr_t)&wrappers[1], &clone) == SEEN_SYNC_INVALID && !clone);
+    assert(seen_executor_sync_clone(root, (int64_t)(uintptr_t)&wrappers[0], address,
+        SEEN_EXECUTOR_SYNC_ATOMIC, (int64_t)(uintptr_t)&wrappers[1], &clone) == SEEN_SYNC_OK);
+    assert(seen_executor_sync_clone(root, (int64_t)(uintptr_t)&wrappers[0], address,
+        SEEN_EXECUTOR_SYNC_ATOMIC, (int64_t)(uintptr_t)&wrappers[2], &third) == SEEN_SYNC_OK);
+    assert(seen_executor_sync_clone(root, (int64_t)(uintptr_t)&wrappers[0], address,
+        SEEN_EXECUTOR_SYNC_ATOMIC, (int64_t)(uintptr_t)&wrappers[3], &rejected) == SEEN_SYNC_LIMIT && !rejected);
+    assert(seen_executor_sync_release((int64_t)(uintptr_t)&wrappers[0], SEEN_EXECUTOR_SYNC_ATOMIC) == SEEN_SYNC_OK);
+    assert(seen_executor_sync_clone(root, (int64_t)(uintptr_t)&wrappers[0], address,
+        SEEN_EXECUTOR_SYNC_ATOMIC, (int64_t)(uintptr_t)&wrappers[3], &rejected) == SEEN_SYNC_INVALID);
+    assert(seen_executor_sync_atomic_view(clone, (int64_t)(uintptr_t)&wrappers[1], address) == address);
+    assert(atomic_load(&sync_cleanups) == before);
+    assert(seen_executor_sync_release((int64_t)(uintptr_t)&wrappers[2], SEEN_EXECUTOR_SYNC_ATOMIC) == SEEN_SYNC_OK);
+    SyncRace race = {clone, (int64_t)(uintptr_t)&wrappers[1], address};
+    pthread_t workers[2];
+    for (int i = 0; i < 2; ++i) assert(pthread_create(&workers[i], NULL, sync_clone_race, &race) == 0);
+    for (int i = 0; i < 2; ++i) assert(pthread_join(workers[i], NULL) == 0);
+    assert(atomic_load(&state->completed) == 600);
+    assert(pthread_create(&workers[0], NULL, sync_last_owner_thread, &race) == 0);
+    assert(pthread_join(workers[0], NULL) == 0);
+    assert(atomic_load(&sync_cleanups) == before + 1);
+    assert(seen_executor_sync_release((int64_t)(uintptr_t)&wrappers[1], SEEN_EXECUTOR_SYNC_ATOMIC) == SEEN_SYNC_OK);
+    /* Same wrapper address is reissued with a new generation. Old tokens
+       cannot view/clone/retire the replacement; canonical revoke uses address. */
+    uint64_t replacement = sync_test_adopt(SEEN_EXECUTOR_SYNC_ATOMIC, 0, 0, 0,
+        (int64_t)(uintptr_t)&wrappers[1]);
+    assert(replacement != clone);
+    assert(seen_executor_sync_clone(clone, (int64_t)(uintptr_t)&wrappers[1], address,
+        SEEN_EXECUTOR_SYNC_ATOMIC, (int64_t)(uintptr_t)&wrappers[0], &rejected) == SEEN_SYNC_INVALID);
+    uint64_t second = sync_test_adopt(SEEN_EXECUTOR_SYNC_ATOMIC, 0, 0, 0,
+        (int64_t)(uintptr_t)&wrappers[2]);
+    (void)replacement; (void)second;
+    CoreProbe *overflow = new_core(); rejected = 0;
+    assert(seen_executor_sync_adopt((int64_t)(uintptr_t)overflow,
+        (int64_t)(uintptr_t)cleanup_sync_state, SEEN_EXECUTOR_SYNC_ATOMIC, 0, 0, 0,
+        (int64_t)(uintptr_t)&wrappers[3], &rejected) == SEEN_SYNC_LIMIT && !rejected);
+    assert(atomic_load(&sync_cleanups) == before + 2); /* budget failure owns cleanup */
+    for (int i = 1; i < 3; ++i) assert(seen_executor_sync_release((int64_t)(uintptr_t)&wrappers[i], SEEN_EXECUTOR_SYNC_ATOMIC) == SEEN_SYNC_OK);
+    assert(atomic_load(&sync_cleanups) == before + 4);
+    /* A state view requires the same held Core, not just any valid token. */
+    CoreProbe *core = new_core(); int64_t core_address = (int64_t)(uintptr_t)core;
+    uint64_t raw = 0, bound = 0, held = 0;
+    assert(seen_executor_core_register(core_address, (int64_t)(uintptr_t)cleanup_sync_test_core, &raw) == SEEN_SYNC_OK);
+    assert(seen_executor_core_bind(&raw, (int64_t)(uintptr_t)&wrappers[0], core_address, &bound) == SEEN_SYNC_OK);
+    uint64_t mutex = 0;
+    assert(seen_sync_mutex_create(&mutex) == SEEN_SYNC_OK);
+    assert(seen_executor_core_set_mutex(bound, (int64_t)(uintptr_t)&wrappers[0], core_address, mutex) == SEEN_SYNC_OK);
+    state = new_core(); address = (int64_t)(uintptr_t)state; root = 0;
+    assert(seen_executor_sync_adopt(address, (int64_t)(uintptr_t)cleanup_sync_state,
+        SEEN_EXECUTOR_SYNC_BARRIER, bound, (int64_t)(uintptr_t)&wrappers[0], core_address,
+        (int64_t)(uintptr_t)&wrappers[1], &root) == SEEN_SYNC_OK);
+    int64_t selected = 0;
+    assert(seen_executor_sync_core_clone(root, (int64_t)(uintptr_t)&wrappers[1], address,
+        SEEN_EXECUTOR_SYNC_BARRIER, (int64_t)(uintptr_t)&wrappers[2], &held, &selected) == SEEN_SYNC_OK && selected == core_address);
+    sync_invalid_view(root, (int64_t)(uintptr_t)&wrappers[1], address, SEEN_EXECUTOR_SYNC_BARRIER,
+        held, (int64_t)(uintptr_t)&wrappers[2], core_address);
+    CoreProbe *other_core = new_core();
+    int64_t other_address = (int64_t)(uintptr_t)other_core;
+    uint64_t other_raw = 0, other_bound = 0, other_mutex = 0;
+    assert(seen_executor_core_register(other_address, (int64_t)(uintptr_t)cleanup_sync_test_core, &other_raw) == SEEN_SYNC_OK);
+    assert(seen_executor_core_bind(&other_raw, (int64_t)(uintptr_t)&wrappers[3], other_address, &other_bound) == SEEN_SYNC_OK);
+    assert(seen_sync_mutex_create(&other_mutex) == SEEN_SYNC_OK);
+    assert(seen_executor_core_set_mutex(other_bound, (int64_t)(uintptr_t)&wrappers[3], other_address, other_mutex) == SEEN_SYNC_OK);
+    assert(seen_executor_core_lease_lock((int64_t)(uintptr_t)&wrappers[3], other_bound, other_address, INT64_MAX) == SEEN_SYNC_OK);
+    sync_invalid_view(root, (int64_t)(uintptr_t)&wrappers[1], address, SEEN_EXECUTOR_SYNC_BARRIER,
+        other_bound, (int64_t)(uintptr_t)&wrappers[3], other_address);
+    assert(seen_executor_core_lease_unlock((int64_t)(uintptr_t)&wrappers[3], other_bound, other_address) == SEEN_SYNC_OK);
+    assert(seen_executor_core_release_bound(&other_bound, (int64_t)(uintptr_t)&wrappers[3], other_address) == SEEN_SYNC_OK);
+    assert(seen_sync_mutex_destroy(&other_mutex) == SEEN_SYNC_OK);
+    assert(seen_executor_core_lease_lock((int64_t)(uintptr_t)&wrappers[2], held, core_address, INT64_MAX) == SEEN_SYNC_OK);
+    assert(seen_executor_sync_view(root, (int64_t)(uintptr_t)&wrappers[1], address,
+        SEEN_EXECUTOR_SYNC_BARRIER, held, (int64_t)(uintptr_t)&wrappers[2], core_address) == address);
+    sync_invalid_view(root, (int64_t)(uintptr_t)&wrappers[1], address, SEEN_EXECUTOR_SYNC_WAIT_GROUP,
+        held, (int64_t)(uintptr_t)&wrappers[2], core_address);
+    assert(seen_executor_core_lease_unlock((int64_t)(uintptr_t)&wrappers[2], held, core_address) == SEEN_SYNC_OK);
+    assert(seen_executor_core_release_bound(&held, (int64_t)(uintptr_t)&wrappers[2], core_address) == SEEN_SYNC_OK);
+    assert(seen_executor_sync_release((int64_t)(uintptr_t)&wrappers[1], SEEN_EXECUTOR_SYNC_BARRIER) == SEEN_SYNC_OK);
+    assert(seen_executor_core_release_bound(&bound, (int64_t)(uintptr_t)&wrappers[0], core_address) == SEEN_SYNC_OK);
+    assert(seen_sync_mutex_destroy(&mutex) == SEEN_SYNC_OK);
+    assert(seen_executor_live_sync_states() == 0 && seen_executor_live_core_leases() == 0);
+}
+
 int main(int argc, char **argv) {
     seen_runtime_init(argc, argv);
     seen_memory_set_limit_bytes(INT64_C(67108864));
     // Link slabs intentionally stay mapped. Warm/prove that allocator before
     // the heap-only core accounting baseline so retained slabs are explicit.
     test_link_provenance();
+    counted_sync_state_protocol();
     int64_t baseline = seen_memory_used_bytes();
     assert(seen_executor_live_cores() == 0);
     /* Actual routed region storage is rejected, not a mock provenance bit. */

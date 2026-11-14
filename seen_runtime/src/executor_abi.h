@@ -30,6 +30,33 @@ int32_t seen_executor_core_view(uint64_t lease, int64_t *out_payload);
  * One-shot, exact callback/thread/payload authority; no count/slot release. */
 int32_t seen_executor_core_finish_cleanup(int64_t payload);
 uint64_t seen_executor_live_cores(void);
+/* Independently counted synchronization state; kinds are native authority,
+ * not Source conventions. Adoption always consumes its payload. Non-atomic
+ * state owns one CoreLease in that payload. View requires the matching
+ * actual mutex-held Core lease/guard on the calling thread. */
+enum {
+    SEEN_EXECUTOR_SYNC_QUEUE = 1, SEEN_EXECUTOR_SYNC_BARRIER = 2,
+    SEEN_EXECUTOR_SYNC_WAIT_GROUP = 3, SEEN_EXECUTOR_SYNC_REDUCTION = 4,
+    SEEN_EXECUTOR_SYNC_ATOMIC = 5
+};
+int32_t seen_executor_sync_adopt(int64_t payload, int64_t cleanup, int32_t kind,
+    uint64_t core_bound, int64_t core_wrapper, int64_t core_payload,
+    int64_t wrapper, uint64_t *out_bound);
+int32_t seen_executor_sync_clone(uint64_t bound, int64_t wrapper,
+    int64_t payload, int32_t kind, int64_t new_wrapper, uint64_t *out_bound);
+/* Idempotent revoke by actual wrapper address; mutable Source token fields
+ * cannot suppress canonical destruction or release another wrapper's count. */
+int32_t seen_executor_sync_release(int64_t wrapper, int32_t kind);
+int32_t seen_executor_sync_core_clone(uint64_t bound, int64_t wrapper,
+    int64_t payload, int32_t kind, int64_t new_wrapper, uint64_t *out_bound,
+    int64_t *out_payload);
+int64_t seen_executor_sync_view(uint64_t bound, int64_t wrapper, int64_t payload,
+    int32_t kind, uint64_t guard_bound, int64_t guard_wrapper, int64_t guard_payload);
+int64_t seen_executor_sync_atomic_view(uint64_t bound, int64_t wrapper, int64_t payload);
+int32_t seen_executor_sync_finish_cleanup(int64_t payload);
+int32_t seen_executor_sync_is_live(int64_t wrapper, int32_t kind);
+uint64_t seen_executor_live_sync_states(void);
+
 /* Bound Seen wrappers prevent safe literals from forging another wrapper's
  * ownership. Every operation verifies actual wrapper address and payload.
  * bind transfers one existing raw count only on success; clone acquires one.

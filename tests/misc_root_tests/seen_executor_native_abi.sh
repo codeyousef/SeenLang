@@ -58,6 +58,7 @@ for sanitizer in '' undefined address; do
     run_probe core-leases "$sanitizer" -Wall -Wextra \
         -DSEEN_EXECUTOR_CORE_SLOTS=4 -DSEEN_EXECUTOR_MAX_CORE_REFS=8 \
         -DSEEN_EXECUTOR_CORE_LEASE_SLOTS=4 -DSEEN_EXECUTOR_LEASE_TEST_METRICS=1 \
+        -DSEEN_EXECUTOR_SYNC_SLOTS=2 -DSEEN_EXECUTOR_MAX_SYNC_REFS=3 \
         "$ROOT_DIR/tests/compiler_regressions/executor_core_lease_contract.c" \
         "$ROOT_DIR/seen_runtime/seen_runtime.c" -Wl,--wrap=pthread_create
     run_probe placement "$sanitizer" -Wall -Wextra -Werror \
