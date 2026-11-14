@@ -4,8 +4,8 @@ import str.string.{StringBuilder}
 import codegen.source_coverage_state.{boundsSiteChecksEnabled, emitBoundsSiteArrayGuard, emitBoundsSiteFailBranch}
 import codegen.ir_optimization.{getNextRegFn, getNextBlockFn}
 import codegen.ir_array_scalar_emit.{emitArrayBooleanPushImpl, emitArrayTypedPopImpl, emitArrayTypedRemoveImpl, emitArrayTypedInsertImpl}
-import codegen.ir_autofree_state.{dropUsesMemberwiseCopyState, dropTakeValueReferenceState, dropEmitValueReferenceState, dropEnsureGlueState}
-import codegen.ir_drop_glue.{dropClassStorageIndexOfBase, dropTypeKind, dropNativeStringBuilderType}
+import codegen.ir_autofree_state.{dropUsesMemberwiseCopyState, dropTakeValueReferenceState, dropEmitValueReferenceState, dropEnsureGlueState, dropOwnsInlineDataState}
+import codegen.ir_drop_glue.{dropClassStorageIndexOfBase, dropTypeKind, dropNativeStringBuilderType, dropCanonicalType}
 import codegen.ir_codegen_global_state.{getGlobalStructLayoutsImpl, getBoundedActiveVarCountWithGlobalStateImpl}
 import codegen.ir_member_access.{extractLastMemberFieldSegmentImpl}
 import codegen.ir_member_access_driver.{tryGenerateChainedReceiverMemberAccessState, tryGenerateImplicitThisFieldVariableState, tryGenerateImplicitThisReceiverMemberAccessState, tryGenerateModuleConstReceiverMemberAccessState, tryGenerateVariableReceiverMemberAccessState}
@@ -15,7 +15,7 @@ import codegen.ir_module_function_identity.{moduleNativeArrayElementImpl}
 import codegen.ir_string_collect.{getBaseTypeNameImpl}
 import codegen.ir_codegen_type_state.{isClassHandleLikeTypeState,
     isClassTypeState, isDataTypeState, getDataTypeSizeState, mapTypeState}
-import codegen.ir_assignment_coerce.{optionStoreInnerTypeCoreImpl}
+import codegen.ir_assignment_coerce.{optionStoreInnerTypeCoreImpl, prepareOwnedValueStoreCoreImpl}
 import codegen.ir_value_coercion.{emitPoolFreeValueSlotCoreImpl, reifyErasedWordImpl, coerceValueForLlvmTargetImpl, loadOwnedLiteralValueImpl, releaseTypedLiteralStorageImpl, emitLlvmTypeAlignmentImpl, emitTypedInlineStorageFreeImpl}
 import codegen.ir_option_aggregate.{emitOptionAggregateDropImpl}
 import codegen.ir_type_mapping.{isClassTypeImpl, isFixedWidthScalarTypeImpl,
@@ -653,9 +653,18 @@ fun emitPreparedArrayPushMutatorMethodStateImpl(output: StringBuilder,
         resolvedArrayPtrReg = receiverReg
     }
     if pushPointerPlan.shouldEmitWithPointer {
+        var stored = argReg
+        var literalAddress = argIsStructLiteral
+        if dropOwnsInlineDataState(pushElemType) {
+            // Claim the fresh physical owner before releasing literal backing.
+            // Named sources are emptied by the ordinary builtin post-call move.
+            stored = prepareOwnedValueStoreCoreImpl(output, pushElemType,
+                stored, literalAddress)
+            literalAddress = false
+        }
         return emitPreparedArrayPushMutatorImpl(output, regBox,
-            blockLabelBox, resolvedArrayPtrReg, argReg, pushElemType,
-            receiverType, argIsStructLiteral, structNames)
+            blockLabelBox, resolvedArrayPtrReg, stored, pushElemType,
+            receiverType, literalAddress, structNames)
     }
     return ""
 }
@@ -715,9 +724,18 @@ fun emitPreparedArrayRelocationMutatorMethodStateImpl(output: StringBuilder,
         }
         return removed
     }
+    var incoming = value
+    var incomingIsLiteral = valueIsLiteral
+    if dropOwnsInlineDataState(elementType) {
+        // Both set and insert consume one physical Data value. Materialize and
+        // claim its producer group once; never retain this non-Copy payload.
+        incoming = prepareOwnedValueStoreCoreImpl(output, valueType, incoming,
+            incomingIsLiteral and isDataTypeState(valueType))
+        incomingIsLiteral = false
+    }
     if dropUsesMemberwiseCopyState(elementType) and
-        not dropTakeValueReferenceState(output, elementType, value,
-            valueIsLiteral and isDataTypeState(elementType)) {
+        not dropTakeValueReferenceState(output, elementType, incoming,
+            incomingIsLiteral and isDataTypeState(elementType)) {
         abort("error[E_VALUE_REFERENCE_TRACKING]: cannot acquire relocated Array element copy")
     }
     if methodName == "set" {
@@ -728,13 +746,13 @@ fun emitPreparedArrayRelocationMutatorMethodStateImpl(output: StringBuilder,
         }
         if elementType == "String" {
             output.append("  call void @seen_arr_set_str(ptr " + array +
-                ", i64 " + index + ", %SeenString " + value + ")\n")
+                ", i64 " + index + ", %SeenString " + incoming + ")\n")
             return "0"
         }
-        var stored = value
-        if valueIsLiteral and isDataTypeState(valueType) {
+        var stored = incoming
+        if incomingIsLiteral and isDataTypeState(valueType) {
             stored = loadOwnedLiteralValueImpl(output, regBox,
-                mapTypeState(valueType), value, getDataTypeSizeState(valueType))
+                mapTypeState(valueType), incoming, getDataTypeSizeState(valueType))
         }
         stored = coerceValueForLlvmTargetImpl(output, regBox,
             storageType, valueType, mapTypeState(valueType), stored)
@@ -757,8 +775,16 @@ fun emitPreparedArrayRelocationMutatorMethodStateImpl(output: StringBuilder,
             if dropTypeKind(elementType) != 0 {
                 dropEnsureGlueState(elementType)
                 let oldWord = getNextRegFn(regBox)
-                output.append("  " + oldWord + " = load i64, ptr " + destination + "\n")
-                output.append("  call void @\"" + elementType + ".__drop\"(i64 " + oldWord + ")\n")
+                if dropTypeKind(elementType) == 9 {
+                    // Inline cleanup receives the aggregate's address, including
+                    // all-zero Data whose user destructor still has effects.
+                    output.append("  " + oldWord + " = ptrtoint ptr " + destination + " to i64\n")
+                } else {
+                    output.append("  " + oldWord + " = load i64, ptr " + destination + "\n")
+                    // Empty a handle slot before invoking arbitrary user code.
+                    output.append("  store i64 0, ptr " + destination + "\n")
+                }
+                output.append("  call void @\"" + dropCanonicalType(elementType) + ".__drop\"(i64 " + oldWord + ")\n")
             }
         }
         output.append("  store " + storageType + " " + stored + ", ptr " + destination + "\n")
@@ -766,12 +792,12 @@ fun emitPreparedArrayRelocationMutatorMethodStateImpl(output: StringBuilder,
     }
     if elementType == "String" {
         output.append("  call void @seen_arr_insert_str(ptr " + array +
-            ", i64 " + index + ", %SeenString " + value + ")\n")
+            ", i64 " + index + ", %SeenString " + incoming + ")\n")
     } else {
-        var storedValue = value
-        if valueIsLiteral and isDataTypeState(valueType) {
+        var storedValue = incoming
+        if incomingIsLiteral and isDataTypeState(valueType) {
             storedValue = loadOwnedLiteralValueImpl(output, regBox,
-                mapTypeState(valueType), value, getDataTypeSizeState(valueType))
+                mapTypeState(valueType), incoming, getDataTypeSizeState(valueType))
         }
         let coerced = coerceValueForLlvmTargetImpl(output, regBox,
             storageType, valueType, mapTypeState(valueType), storedValue)

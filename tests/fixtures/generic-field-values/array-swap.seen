@@ -16,7 +16,63 @@ class Swapper<T> {
 }
 data struct SwapRecord(label: String, number: Int)
 
+var arrayPhysicalBodies = 0
+var arrayPhysicalPayloads = 0
+var arrayPhysicalWeight = 0
+class ArrayOwnedPayload {
+    var number: Int
+    var values: Array<Int>
+    fun drop() {
+        arrayPhysicalPayloads += 1
+        arrayPhysicalWeight += this.number
+    }
+}
+data struct ArrayOwnedElement(payload: ArrayOwnedPayload, label: String) {
+    fun drop() { arrayPhysicalBodies += 1 }
+}
+fun arrayPayload(number: Int) r: ArrayOwnedPayload {
+    let values = Array<Int>()
+    values.push(number)
+    return ArrayOwnedPayload{number: number, values: values}
+}
+fun arrayElement(number: Int) r: ArrayOwnedElement {
+    return ArrayOwnedElement{payload: arrayPayload(number), label: "owned-" + number.toString()}
+}
+fun owningElementRound() r: Void {
+    let bodies = arrayPhysicalBodies
+    let payloads = arrayPhysicalPayloads
+    let weight = arrayPhysicalWeight
+    let elements = Array<ArrayOwnedElement>()
+    // Cover both an SSA producer and literal-pointer backing at the push sink.
+    elements.push(arrayElement(1))
+    elements.push(ArrayOwnedElement{payload: arrayPayload(2), label: "second-" + 2.toString()})
+    elements.set(0, ArrayOwnedElement{payload: arrayPayload(3), label: "third-" + 3.toString()})
+    if arrayPhysicalBodies != bodies + 1 or arrayPhysicalPayloads != payloads + 1 or
+        arrayPhysicalWeight != weight + 1 { abort("Data.set did not destroy the old aggregate exactly once") }
+    let inserted = arrayElement(4)
+    elements.insert(1, inserted)
+    if arrayPhysicalBodies != bodies + 1 or arrayPhysicalPayloads != payloads + 1 {
+        abort("Data.insert destroyed a transferred value")
+    }
+    let removed = elements.remove(1)
+    if removed.payload.number != 4 or removed.label != "owned-4" { abort("Data.remove lost its owner") }
+    removed.free()
+    let popped = elements.pop()
+    if popped.payload.number != 2 or popped.label != "second-2" { abort("Data.pop lost its owner") }
+    popped.free()
+    if arrayPhysicalBodies != bodies + 3 or arrayPhysicalPayloads != payloads + 3 or
+        arrayPhysicalWeight != weight + 7 { abort("Data removal duplicated or lost destruction") }
+    // A fresh SSA result must also transfer its pending group at set.
+    elements.set(0, arrayElement(5))
+    if arrayPhysicalBodies != bodies + 4 or arrayPhysicalPayloads != payloads + 4 or
+        arrayPhysicalWeight != weight + 10 { abort("Data.set failed to retain incoming ownership") }
+    elements.free()
+    if arrayPhysicalBodies != bodies + 5 or arrayPhysicalPayloads != payloads + 5 or
+        arrayPhysicalWeight != weight + 15 { abort("Array<Data> final cleanup was not exactly once") }
+}
+
 fun swapRound() r: Void {
+    owningElementRound()
     let bytes = Array<UInt8>()
     bytes.push(17 as UInt8); bytes.push(93 as UInt8); bytes.push(241 as UInt8)
     exchange<UInt8>(bytes)
