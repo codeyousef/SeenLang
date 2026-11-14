@@ -8,7 +8,7 @@ import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
 import codegen.ir_drop_glue.{dropGlueActive, dropTempMark}
 import codegen.ir_lowering_context_bridge.{beginMethodArgumentScope, endMethodArgumentScope}
-import codegen.ir_autofree_state.{dropMoveStructLiteralFieldsState, dropMoveExprListCtxState, dropTryManualFreeState, dropAfterUserFreeState, dropAfterMethodCallState, tryLowerCloneState, dropStringNoteProducedState, dropValueNoteProducedState, dropStringInterpolationState, dropMoveExprListState, dropPushCallPreparationState, dropPopCallPreparationState}
+import codegen.ir_autofree_state.{dropMoveStructLiteralFieldsState, dropMoveExprListCtxState, dropMoveOutOfExprCtxState, dropTryManualFreeState, dropAfterUserFreeState, dropAfterMethodCallState, tryLowerCloneState, dropStringNoteProducedState, dropValueNoteProducedState, dropStringInterpolationState, dropMoveExprListState, dropPushCallPreparationState, dropPopCallPreparationState}
 import codegen.ir_array_literal_driver.{generateArrayLiteralState}
 import codegen.ir_await_driver.{generateAwaitExpressionState}
 import codegen.ir_binary_driver.{generateBinaryState}
@@ -382,7 +382,11 @@ fun generateLinkBuiltinCallState(ctx: CodegenLoweringContext,
         return emitLinkMakeChecked(output, getFeatureRegBoxImpl(), argReg)
     }
     if callee == "__seen_link_free" {
+        // The free consumes its argument: an owner local passed here moves
+        // into the free, so its scope-exit drop must not free it again.
         emitLinkableFree(output, getFeatureRegBoxImpl(), argReg)
+        dropMoveOutOfExprCtxState(ctx, output, argExpr,
+            getSharedCodegenState().varNames)
         return "0"
     }
     if callee == "__seen_link_slot" {
