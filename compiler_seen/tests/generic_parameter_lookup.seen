@@ -7,7 +7,7 @@ import codegen.ir_method_finalize.{resolveMethodCallInstanceTypeNameImpl}
 import codegen.ir_expr_type_driver.{inferExpressionTypeState}
 import parser.real_parser.{ParserExpressionNode, FunctionNode, AnnotationNode, ItemNode, ParamNode, ProgramNode, parserClosureBlockId, parserClosureBlockAt}
 import bootstrap.frontend.{run_frontend_declarations, run_frontend, FrontendResult}
-import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, newGenericAggregateDemandImpl, genericAggregateDemandAtImpl, genericAggregateDemandsImpl, registerGenericAggregateDeclarationImpl, genericAggregateClassParameterNameImpl, recordGenericFunctionItemDemandImpl, genericAggregateRegistryImpl, setGenericAggregateTrustedStdlibRootImpl, rewriteGenericAggregateSpellingImpl, genericAggregateTypedResultNameImpl, genericAggregateLoweredResultTypeImpl, genericAggregateOwnedOptionPayloadImpl, genericAggregateTypedResultSourceImpl, genericAggregateTypedResultArgumentImpl, discoverTypedResultPropagationImpl, genericAggregateIsTrustedResultImpl, configureGenericAggregateReparseImpl, recordGenericAggregateFunctionBodyImpl, recordGenericAggregateFunctionUseImpl, genericAggregateResolveTypeImpl, substituteGenericAggregateSpellingImpl, genericHierarchyBodyRequiredImpl, genericHierarchyClassBodyRequiredImpl, genericFunctionItemDemandsImpl, collectGenericFunctionItemsImpl}
+import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, newGenericAggregateDemandImpl, genericAggregateDemandAtImpl, genericAggregateDemandsImpl, registerGenericAggregateDeclarationImpl, genericAggregateClassParameterNameImpl, recordGenericFunctionItemDemandImpl, genericAggregateRegistryImpl, setGenericAggregateTrustedStdlibRootImpl, rewriteGenericAggregateSpellingImpl, genericAggregateTypedResultNameImpl, genericAggregateLoweredResultTypeImpl, genericAggregateOwnedOptionPayloadImpl, genericAggregateTypedResultSourceImpl, genericAggregateTypedResultArgumentImpl, discoverTypedResultPropagationImpl, genericAggregateIsTrustedResultImpl, configureGenericAggregateReparseImpl, recordGenericAggregateFunctionBodyImpl, recordGenericAggregateFunctionUseImpl, genericAggregateResolveTypeImpl, substituteGenericAggregateSpellingImpl, genericHierarchyBodyRequiredImpl, genericHierarchyClassBodyRequiredImpl, markGenericHierarchyClassBodyImpl, genericFunctionItemDemandsImpl, collectGenericFunctionItemsImpl}
 import typechecker.local_types.{localGenericForeignHandleAbi, resolveLocalTypes, rewriteLocalFunctionItems, LocalTypeEnv, localFieldType, localThisType, localStripNullable}
 import codegen.ir_generic_aggregate_layout.{snapshotGenericAggregateLayoutImpl, materializeGenericAggregateLayoutImpl}
 import codegen.ir_generic_aggregate_function_body.{validateGenericAggregateFunctionUsesImpl}
@@ -648,6 +648,43 @@ fun fixedGenericForeignHandleSchema() r: Bool {
     return localGenericForeignHandleAbi(registry, registry.findCanonical("foreign_handle::adopt"))
 }
 
+// Reparse and consume the actual class twice, as prepared validation then ABI
+// registration do. A foreign same-leaf literal must retain its exact owner.
+fun concreteOwnClassFactoryReplay() r: Bool {
+    resetGenericAggregateSpecializationImpl()
+    let source = "import foreign.{Replay as OtherReplay}\nclass Replay<T> { var values: Array<T>; " +
+        "static fun create(values: Array<T>) r: Replay<T> { return Replay{values: values} } " +
+        "static fun foreign() r: OtherReplay { return OtherReplay{value: 9} } " +
+        "fun pop() r: T { return this.values.pop() } }"
+    let parsed = run_frontend(source, "factory-replay.seen", "en")
+    let foreign = run_frontend("class Replay { var value: Int }", "foreign-replay.seen", "en")
+    if not parsed.success or not foreign.success { return false }
+    registerGenericAggregateDeclarationImpl(parsed.program, "factory", "factory-replay.seen")
+    registerGenericAggregateDeclarationImpl(foreign.program, "foreign", "foreign-replay.seen")
+    markGenericHierarchyClassBodyImpl("factory::Replay")
+    let name = rewriteGenericAggregateSpellingImpl("Replay<UInt8>", "factory", true)
+    if name == "Replay<UInt8>" or genericAggregateDemandsImpl().length() != 1 { return false }
+    var pass = 0
+    while pass < 2 {
+        let fresh = run_frontend(source, "factory-replay.seen", "en")
+        if not fresh.success { return false }
+        instantiateGenericAggregateClassImpl(fresh.program.items.pop(), 0)
+        let output = ProgramNode.new()
+        appendGenericAggregateClassesImpl(output, "factory")
+        let concrete = output.items[0].classNode
+        if concrete.methods[0].body.statements[0].returnValue.literalType != name or
+            concrete.methods[1].body.statements[0].returnValue.literalType != "OtherReplay" or
+            genericAggregateDemandAtImpl(0).itemReady or
+            genericAggregateDemandAtImpl(0).ownedItems.length() != 0 { return false }
+        output.free()
+        fresh.free()
+        pass = pass + 1
+    }
+    parsed.free(); foreign.free()
+    resetGenericAggregateSpecializationImpl()
+    return true
+}
+
 fun sourceOptionConcreteQueryBodies() r: Bool {
     resetGenericAggregateSpecializationImpl()
     setGenericAggregateTrustedStdlibRootImpl("/query-std")
@@ -900,6 +937,7 @@ fun main() r: Int {
     }
     if not fixedGenericForeignHandleSchema() { return 32 }
     if not sourceOptionConcreteQueryBodies() { return 34 }
+    if not concreteOwnClassFactoryReplay() { return 43 }
     if not genericArraySwapBodyDemand() { return 33 }
     if not genericCallbackFactoryBodyDemand() { return 31 }
     if not typedOwnerCleanupDemand() { return 30 }
