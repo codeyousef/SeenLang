@@ -669,6 +669,44 @@ fun setModuleNativeStdlibRootImpl(root: String) r: Void {
     g_moduleNativeStdlibRoot = root
 }
 fun moduleNativeStdlibRootImpl() r: String { return g_moduleNativeStdlibRoot }
+// Source Option is an ordinary declared class containing a nullable slot.
+// This authority is intentionally distinct from the raw T? runtime header.
+fun moduleSourceOptionIdentityAtImpl(spelling: String, depth: Int) r: String {
+    if depth >= 32 or g_moduleFunctionBindingsActive == 0 or g_moduleNativeStdlibRoot == "" { return "" }
+    let resolved = moduleMethodReceiverAliasImpl(spelling)
+    let reference = parseTypeRef(resolved, 0, 0, "")
+    defer { reference.free() }
+    if not reference.valid or reference.kind != "named" or reference.nullable { return "" }
+    var index = g_moduleFunctionBindingRegistry.findCanonical(reference.base)
+    if index < 0 { index = g_moduleFunctionBindingRegistry.lookupIndex(g_moduleFunctionOwner, reference.base) }
+    if index < 0 { return "" }
+    let original = g_moduleFunctionBindingRegistry.concreteTypeSourceIdentity(
+        g_moduleFunctionBindingRegistry.canonicalNames[index])
+    if original != "" { return moduleSourceOptionIdentityAtImpl(original, depth + 1) }
+    if g_moduleFunctionBindingRegistry.kinds[index] != "Class" or
+        g_moduleFunctionBindingRegistry.canonicalNames[index] != "seen_std.src.core.option::Option" or
+        g_moduleFunctionBindingRegistry.modules[index] != "seen_std.src.core.option" or
+        g_moduleFunctionBindingRegistry.files[index] != g_moduleNativeStdlibRoot + "/core/option.seen" or
+        g_moduleFunctionBindingRegistry.genericParameterCountForOwner(
+            g_moduleFunctionBindingRegistry.canonicalNames[index]) != 1 { return "" }
+    reference.identityBase = g_moduleFunctionBindingRegistry.canonicalNames[index]
+    let closed = semanticClosedTypeIdentity(g_moduleFunctionBindingRegistry,
+        g_moduleFunctionOwner, reference.canonicalIdentity())
+    if closed != "" { return closed }
+    return reference.canonicalIdentity()
+}
+fun moduleSourceOptionIdentityImpl(spelling: String) r: String {
+    return moduleSourceOptionIdentityAtImpl(spelling, 0)
+}
+fun moduleSourceOptionPayloadImpl(spelling: String) r: String {
+    let identity = moduleSourceOptionIdentityImpl(spelling)
+    if identity == "" { return "" }
+    let reference = parseTypeRef(identity, 0, 0, "")
+    defer { reference.free() }
+    if reference.arguments.length() != 1 { return "" }
+    return reference.arguments[0].canonicalIdentity()
+}
+
 fun moduleTrustedStringBuilderDeclarationImpl(index: Int) r: Bool {
     if index < 0 or index >= g_moduleFunctionBindingRegistry.files.length() or
         g_moduleNativeStdlibRoot == "" { return false }

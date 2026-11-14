@@ -13,7 +13,7 @@ import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticNorma
 import codegen.ir_module_function_identity.{resetModuleFunctionIdentitiesImpl,
     prepareModuleFunctionIdentityImpl, registerModuleFreeFunctionDeclarationImpl,
     installModuleFreeFunctionBindingsImpl, resolveModuleFreeFunctionSymbolImpl,
-    moduleOwnedGeneratedFunctionSymbolImpl, registerModulePhysicalClassIdentityImpl, modulePhysicalClassRowImpl, modulePhysicalInstanceMethodSymbolImpl, moduleNativeArrayElementImpl, moduleNativeArrayDescriptorImpl}
+    moduleOwnedGeneratedFunctionSymbolImpl, registerModulePhysicalClassIdentityImpl, modulePhysicalClassRowImpl, modulePhysicalInstanceMethodSymbolImpl, moduleNativeArrayElementImpl, moduleNativeArrayDescriptorImpl, moduleSourceOptionIdentityImpl, moduleSourceOptionPayloadImpl, setModuleNativeStdlibRootImpl, moduleNativeStdlibRootImpl}
 import codegen.ir_method_receiver.{getDeclaredFunctionNameImpl}
 
 fun requireModuleIdentity(value: Bool) r: Void {
@@ -32,6 +32,36 @@ fun registerIdentityFixture(program: ProgramNode, owner: String,
             "Function", owner + "::" + fn.name + "#fn", "fixture.seen", 1, 1))
         i = i + 1
     }
+}
+
+fun sourceOptionIdentity() r: Void {
+    let registry = SemanticDeclarationRegistry.new()
+    let root = moduleNativeStdlibRootImpl()
+    setModuleNativeStdlibRootImpl("/fixture-std")
+    requireModuleIdentity(registry.registerDeclaration("seen_std.src.core.option", "Option",
+        "Class", "seen_std.src.core.option::Option", "/fixture-std/core/option.seen", 1, 1))
+    registry.registerGenericParameter("seen_std.src.core.option::Option", "T", "")
+    registry.registerImport("consumer", "Option", "seen_std.src.core.option", "Option")
+    prepareModuleFunctionIdentityImpl("consumer", "source-option.seen")
+    installModuleFreeFunctionBindingsImpl(registry)
+    requireModuleIdentity(moduleSourceOptionIdentityImpl("Option<Int>") == "seen_std.src.core.option::Option<Int>" and
+        moduleSourceOptionPayloadImpl("Option<Int>") == "Int" and
+        moduleSourceOptionIdentityImpl("Int?") == "" and
+        moduleSourceOptionIdentityImpl("Option<Int>?") == "" and
+        moduleSourceOptionPayloadImpl("Option<Link<Int>>") == "Link<Int>")
+    requireModuleIdentity(registry.registerDeclaration("consumer", "ClosedOption", "Class",
+        "consumer::ClosedOption", "/fixture-std/core/option.seen", 1, 1))
+    registry.setConcreteTypeSourceIdentity("consumer::ClosedOption", "seen_std.src.core.option::Option<Int>")
+    requireModuleIdentity(moduleSourceOptionPayloadImpl("ClosedOption") == "Int")
+    requireModuleIdentity(registry.registerDeclaration("shadow", "Option", "Class",
+        "shadow::Option", "shadow.seen", 1, 1))
+    requireModuleIdentity(moduleSourceOptionIdentityImpl("shadow::Option<Int>") == "")
+    let index = registry.findCanonical("seen_std.src.core.option::Option")
+    registry.files[index] = "/other/core/option.seen"
+    requireModuleIdentity(moduleSourceOptionIdentityImpl("Option<Int>") == "" and
+        moduleSourceOptionIdentityImpl("ClosedOption") == "")
+    setModuleNativeStdlibRootImpl(root)
+    resetModuleFunctionIdentitiesImpl()
 }
 
 fun nativeArrayIdentity() r: Void {
@@ -282,6 +312,7 @@ fun main() r: Int {
     requireModuleIdentity(getDeclaredFunctionNameImpl(program.items[0].function, structs) == "answer")
     requireModuleIdentity(moduleOwnedGeneratedFunctionSymbolImpl("__seen_closure_0") == "__seen_closure_0")
     requireModuleIdentity(program.items[0].function.name == "answer")
+    sourceOptionIdentity()
     nativeArrayIdentity()
     nominalBuiltinCleanupIdentities()
     canonicalPhysicalClassRows()
