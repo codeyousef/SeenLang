@@ -1,0 +1,41 @@
+import core.result.{Result}
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+// These bodies deliberately retain an open element type. Descriptor release
+// has a known ABI even when element-layout-sensitive operations need closure.
+fun releaseNativeArray<T>(values: Array<T>) r: Void {
+    values.free()
+}
+class GenericArrayOwner<T> {
+    var values: Array<T>
+    fun release() r: Void {
+        this.values.free()
+        this.free()
+    }
+}
+fun releaseArrayRound() r: Void {
+    let values = Array<Int>()
+    values.push(7)
+    if values[0] != 7 { abort("generic Array storage changed its element") }
+    releaseNativeArray<Int>(values)
+    let owner = GenericArrayOwner<Int>{values: Array<Int>()}
+    owner.values.push(11)
+    owner.release()
+    let result = Result<Int, Int>.new()
+    result.storeOk(13)
+    result.releaseContainer()
+}
+fun main() r: Int { unsafe {
+    releaseArrayRound()
+    let baseline = seen_memory_used_bytes()
+    var round = 0
+    while round < 8 {
+        releaseArrayRound()
+        if seen_memory_used_bytes() != baseline {
+            abort("generic native Array descriptor release leaked storage")
+        }
+        round = round + 1
+    }
+    println("PASS: generic native Array and Result container release preserve ownership")
+    return 0
+} }

@@ -145,6 +145,24 @@ fi
         timeout --foreground --kill-after=5s 30s ./target/string-io
 )
 
+# Open generic payloads still have a native Array descriptor. Compile the
+# actual Result.releaseContainer body as well as a direct generic owner.
+cp "$ROOT_DIR/tests/fixtures/string-builder-ownership/generic-array-release.seen" "$TMP_DIR/src/main.seen"
+(
+    cd "$TMP_DIR"
+    run_logged "generic native Array release compile" "$TMP_DIR/generic-array-compile.log" \
+        timeout --foreground --kill-after=10s 600s \
+        env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$COMPILER" compile src/main.seen \
+        target/generic-array --fast --no-cache --emit-module-ir-dir "$TMP_DIR/generic-array-ir"
+    run_logged "generic native Array release executable" "$TMP_DIR/generic-array-run.log" \
+        timeout --foreground --kill-after=5s 30s ./target/generic-array
+)
+grep -Fxq 'PASS: generic native Array and Result container release preserve ownership' "$TMP_DIR/generic-array-run.log"
+if rg -q 'call void @"?Array_free"?\(' "$TMP_DIR/generic-array-ir"; then
+    echo 'FAIL: native generic Array descriptor fell through to a nominal free method' >&2
+    exit 1
+fi
+
 # Keep this consumer on the same imported development closure as the actual
 # StringBuilder witness. Its same-name Array is user code, not native storage.
 cp "$ROOT_DIR/tests/fixtures/string-builder-ownership/nominal-array-field.seen" "$TMP_DIR/src/main.seen"

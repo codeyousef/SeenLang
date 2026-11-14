@@ -13,7 +13,7 @@ import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticNorma
 import codegen.ir_module_function_identity.{resetModuleFunctionIdentitiesImpl,
     prepareModuleFunctionIdentityImpl, registerModuleFreeFunctionDeclarationImpl,
     installModuleFreeFunctionBindingsImpl, resolveModuleFreeFunctionSymbolImpl,
-    moduleOwnedGeneratedFunctionSymbolImpl, registerModulePhysicalClassIdentityImpl, modulePhysicalClassRowImpl, modulePhysicalInstanceMethodSymbolImpl, moduleNativeArrayElementImpl}
+    moduleOwnedGeneratedFunctionSymbolImpl, registerModulePhysicalClassIdentityImpl, modulePhysicalClassRowImpl, modulePhysicalInstanceMethodSymbolImpl, moduleNativeArrayElementImpl, moduleNativeArrayDescriptorImpl}
 import codegen.ir_method_receiver.{getDeclaredFunctionNameImpl}
 
 fun requireModuleIdentity(value: Bool) r: Void {
@@ -40,6 +40,18 @@ fun nativeArrayIdentity() r: Void {
     installModuleFreeFunctionBindingsImpl(registry)
     requireModuleIdentity(moduleNativeArrayElementImpl("Array<Int>") == "Int")
     requireModuleIdentity(moduleNativeArrayElementImpl("Array<Unknown>") == "")
+    requireModuleIdentity(moduleNativeArrayDescriptorImpl("Array<T>") and
+        moduleNativeArrayDescriptorImpl("Array<generic:fn::T>") and
+        not moduleNativeArrayDescriptorImpl("Array<Int>?") and
+        not moduleNativeArrayDescriptorImpl("Array"))
+    requireModuleIdentity(registry.registerDeclaration("native_arrays", "Storage",
+        "Alias", "native_arrays::Storage", "native-arrays.seen", 1, 1))
+    registry.registerGenericParameter("native_arrays::Storage", "T", "")
+    registry.declarationDetails[registry.findCanonical("native_arrays::Storage")] = "Array<T>"
+    requireModuleIdentity(moduleNativeArrayDescriptorImpl("Storage<T>") and
+        not moduleNativeArrayDescriptorImpl("Storage<T>?") and
+        not moduleNativeArrayDescriptorImpl("Storage<Int, Int>") and
+        moduleNativeArrayElementImpl("Storage<T>") == "")
     requireModuleIdentity(moduleNativeArrayElementImpl("Array<Int>?") == "")
     requireModuleIdentity(registry.registerDeclaration("shadow_arrays", "Array",
         "Class", "shadow_arrays::Array", "shadow-array.seen", 1, 1))
@@ -48,10 +60,15 @@ fun nativeArrayIdentity() r: Void {
     registerModulePhysicalClassIdentityImpl("shadow_arrays::Array", "Array")
     requireModuleIdentity(moduleNativeArrayElementImpl("Array<Int>") == "" and
         moduleNativeArrayElementImpl("shadow_arrays::Array<Int>") == "")
+    requireModuleIdentity(not moduleNativeArrayDescriptorImpl("Array<T>") and
+        not moduleNativeArrayDescriptorImpl("shadow_arrays::Array<Int>"))
+    registry.registerImport("shadow_arrays", "Storage", "native_arrays", "Storage")
+    requireModuleIdentity(moduleNativeArrayDescriptorImpl("Storage<T>"))
     registry.registerImport("import_arrays", "ImportedArray", "shadow_arrays", "Array")
     prepareModuleFunctionIdentityImpl("import_arrays", "import-array.seen")
     installModuleFreeFunctionBindingsImpl(registry)
-    requireModuleIdentity(moduleNativeArrayElementImpl("ImportedArray<Int>") == "")
+    requireModuleIdentity(moduleNativeArrayElementImpl("ImportedArray<Int>") == "" and
+        not moduleNativeArrayDescriptorImpl("ImportedArray<T>"))
     resetModuleFunctionIdentitiesImpl()
 }
 

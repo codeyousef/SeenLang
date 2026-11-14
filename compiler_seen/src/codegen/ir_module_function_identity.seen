@@ -597,6 +597,53 @@ fun moduleNativeArrayElementImpl(spelling: String) r: String {
     return reference.arguments[0].canonicalIdentity()
 }
 
+// Descriptor operations do not require a closed element layout. In particular,
+// an erased generic Array<T> still has the native Array descriptor. Resolve
+// aliases in their declaring module, so a caller's nominal Array cannot
+// reinterpret a builtin target (or vice versa).
+fun moduleNativeArrayDescriptorAtImpl(spelling: String, moduleName: String,
+    depth: Int) r: Bool {
+    if depth >= 32 or g_moduleFunctionBindingsActive == 0 { return false }
+    let reference = parseTypeRef(spelling, 0, 0, "")
+    defer { reference.free() }
+    if not reference.valid or reference.kind != "named" or reference.nullable {
+        return false
+    }
+    var index = g_moduleFunctionBindingRegistry.findCanonical(reference.base)
+    if index < 0 { index = g_moduleFunctionBindingRegistry.lookupIndex(moduleName, reference.base) }
+    if index == -2 { return false }
+    if index >= 0 {
+        let kind = g_moduleFunctionBindingRegistry.kinds[index]
+        if kind != "Alias" and kind != "TypeAlias" { return false }
+        let canonical = g_moduleFunctionBindingRegistry.canonicalNames[index]
+        let names = Array<String>()
+        defer { names.free() }
+        var i = 0
+        while i < g_moduleFunctionBindingRegistry.genericOwners.length() {
+            if g_moduleFunctionBindingRegistry.genericOwners[i] == canonical {
+                names.push(g_moduleFunctionBindingRegistry.genericNames[i])
+            }
+            i = i + 1
+        }
+        if names.length() != reference.arguments.length() { return false }
+        let target = parseTypeRef(g_moduleFunctionBindingRegistry.declarationDetails[index], 0, 0, "")
+        defer { target.free() }
+        if not target.valid { return false }
+        let substituted = typeRefSubstitute(target, names, reference.arguments)
+        defer { substituted.free() }
+        return moduleNativeArrayDescriptorAtImpl(substituted.canonicalIdentity(),
+            g_moduleFunctionBindingRegistry.modules[index], depth + 1)
+    }
+    // The semantic resolver establishes builtin identity after lexical lookup;
+    // payload closure is deliberately left to moduleNativeArrayElementImpl.
+    return reference.arguments.length() == 1 and
+        semanticClosedTypeIdentity(g_moduleFunctionBindingRegistry,
+            moduleName, reference.base) == "Array"
+}
+fun moduleNativeArrayDescriptorImpl(spelling: String) r: Bool {
+    return moduleNativeArrayDescriptorAtImpl(spelling, g_moduleFunctionOwner, 0)
+}
+
 // A nominal user method must reach ordinary method dispatch before any
 // generic storage-free fallback. Native operations use their own provenance.
 fun moduleReceiverHasDeclaredMethodImpl(receiverType: String, method: String) r: Bool {
