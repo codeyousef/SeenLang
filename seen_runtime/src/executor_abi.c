@@ -579,9 +579,9 @@ int32_t seen_executor_join_bind(uint64_t bound, int64_t wrapper,
     pthread_mutex_unlock(&seen_executor_core_registry);
     return SEEN_SYNC_OK;
 }
-int32_t seen_executor_join_clone(int64_t join, int64_t new_wrapper,
+static int32_t seen_executor_join_acquire(int64_t join, int64_t new_wrapper,
     uint64_t *out_bound, int64_t *out_payload, int64_t *out_slot,
-    int64_t *out_id, int64_t *out_target) {
+    int64_t *out_id, int64_t *out_target, int consume) {
     if (!out_bound || *out_bound || !out_payload || *out_payload ||
         !out_slot || *out_slot || !out_id || *out_id ||
         !out_target || *out_target || !new_wrapper) return SEEN_SYNC_INVALID;
@@ -594,21 +594,52 @@ int32_t seen_executor_join_clone(int64_t join, int64_t new_wrapper,
     int32_t status = SEEN_SYNC_INVALID;
     if (lease) {
         SeenExecutorCoreSlot *core = seen_executor_core_slot(lease->core);
+        int64_t slot = lease->join_slot, id = lease->join_id;
+        int64_t target = lease->join_target;
         status = SEEN_SYNC_LIMIT;
-        if (atomic_load_explicit(&core->strong, memory_order_relaxed) <
+        if (consume) {
+            uint32_t destination = seen_executor_binding_index(new_wrapper);
+            if (destination < SEEN_EXECUTOR_LEASE_BINDINGS &&
+                !seen_executor_lease_bindings[destination].wrapper) {
+                uint32_t old = seen_executor_binding_index(join);
+                seen_executor_binding_remove(old);
+                destination = seen_executor_binding_index(new_wrapper);
+                uint32_t index = (uint32_t)(lease - seen_executor_core_leases);
+                seen_executor_lease_bindings[destination] =
+                    (SeenExecutorLeaseBinding){new_wrapper, index};
+                lease->wrapper = new_wrapper;
+                lease->join_state = 0;
+                lease->join_slot = lease->join_id = lease->join_target = 0;
+                *out_bound = seen_executor_thread_handle(index, lease->generation);
+                status = SEEN_SYNC_OK;
+            } else { status = SEEN_SYNC_INVALID; }
+        } else if (atomic_load_explicit(&core->strong, memory_order_relaxed) <
             SEEN_EXECUTOR_MAX_CORE_REFS) {
             status = seen_executor_core_bind_locked(lease->core, new_wrapper, out_bound);
-            if (status == SEEN_SYNC_OK) {
+            if (status == SEEN_SYNC_OK)
                 atomic_fetch_add_explicit(&core->strong, 1, memory_order_relaxed);
-                *out_payload = core->payload;
-                *out_slot = lease->join_slot;
-                *out_id = lease->join_id;
-                *out_target = lease->join_target;
-            }
+        }
+        if (status == SEEN_SYNC_OK) {
+            *out_payload = core->payload;
+            *out_slot = slot;
+            *out_id = id;
+            *out_target = target;
         }
     }
     pthread_mutex_unlock(&seen_executor_core_registry);
     return status;
+}
+int32_t seen_executor_join_clone(int64_t join, int64_t new_wrapper,
+    uint64_t *out_bound, int64_t *out_payload, int64_t *out_slot,
+    int64_t *out_id, int64_t *out_target) {
+    return seen_executor_join_acquire(join, new_wrapper, out_bound, out_payload,
+        out_slot, out_id, out_target, 0);
+}
+int32_t seen_executor_join_take(int64_t join, int64_t new_wrapper,
+    uint64_t *out_bound, int64_t *out_payload, int64_t *out_slot,
+    int64_t *out_id, int64_t *out_target) {
+    return seen_executor_join_acquire(join, new_wrapper, out_bound, out_payload,
+        out_slot, out_id, out_target, 1);
 }
 int32_t seen_executor_join_finish(int64_t join, int64_t slot, int64_t id,
     int64_t target) {
@@ -1171,6 +1202,12 @@ int32_t seen_executor_join_bind(uint64_t bound, int64_t wrapper,
     (void)id; (void)target; return SEEN_SYNC_UNSUPPORTED;
 }
 int32_t seen_executor_join_clone(int64_t join, int64_t new_wrapper,
+    uint64_t *out_bound, int64_t *out_payload, int64_t *out_slot,
+    int64_t *out_id, int64_t *out_target) {
+    (void)join; (void)new_wrapper; (void)out_bound; (void)out_payload;
+    (void)out_slot; (void)out_id; (void)out_target; return SEEN_SYNC_UNSUPPORTED;
+}
+int32_t seen_executor_join_take(int64_t join, int64_t new_wrapper,
     uint64_t *out_bound, int64_t *out_payload, int64_t *out_slot,
     int64_t *out_id, int64_t *out_target) {
     (void)join; (void)new_wrapper; (void)out_bound; (void)out_payload;

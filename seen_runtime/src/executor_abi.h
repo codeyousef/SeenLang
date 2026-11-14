@@ -55,6 +55,11 @@ int32_t seen_executor_join_bind(uint64_t bound, int64_t wrapper,
 int32_t seen_executor_join_clone(int64_t join, int64_t new_wrapper,
     uint64_t *out_bound, int64_t *out_payload, int64_t *out_slot,
     int64_t *out_id, int64_t *out_target);
+/* Canonical destruction moves its existing count/record to a real empty
+ * temporary CoreLease; no new count or binding capacity is required. */
+int32_t seen_executor_join_take(int64_t join, int64_t new_wrapper,
+    uint64_t *out_bound, int64_t *out_payload, int64_t *out_slot,
+    int64_t *out_id, int64_t *out_target);
 int32_t seen_executor_join_finish(int64_t join, int64_t slot, int64_t id,
     int64_t target);
 int32_t seen_executor_join_release(int64_t join);

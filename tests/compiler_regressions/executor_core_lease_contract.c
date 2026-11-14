@@ -201,8 +201,32 @@ static void join_identity_protocol(void) {
         (int64_t)(uintptr_t)&temporary_wrapper, payload, address, 2, 42,
         (int64_t)(uintptr_t)&other_job) == SEEN_SYNC_OK);
     assert(seen_executor_join_finish(address, 3, 41, target) == SEEN_SYNC_INVALID);
-    assert(seen_executor_join_release(address) == SEEN_SYNC_OK);
+    int extra_wrappers[2] = {0};
+    uint64_t extras[2] = {0};
+    for (int i = 0; i < 2; ++i)
+        assert(seen_executor_core_clone_bound(temporary,
+            (int64_t)(uintptr_t)&temporary_wrapper, payload,
+            (int64_t)(uintptr_t)&extra_wrappers[i], &extras[i]) == SEEN_SYNC_OK);
+    selected_payload = slot = id = selected_target = 0;
+    assert(seen_executor_join_clone(address,
+        (int64_t)(uintptr_t)&root_wrapper, &wrong, &selected_payload,
+        &slot, &id, &selected_target) == SEEN_SYNC_LIMIT);
+    assert(!wrong && !selected_payload && !slot && !id && !selected_target);
+    uint64_t count = seen_executor_live_core_leases();
+    /* Destruction must revoke and preserve its sole count even with every
+       binding slot occupied; it transfers the record rather than retaining. */
+    assert(seen_executor_join_take(address,
+        (int64_t)(uintptr_t)&root_wrapper, &wrong, &selected_payload,
+        &slot, &id, &selected_target) == SEEN_SYNC_OK);
+    assert(seen_executor_live_core_leases() == count && selected_payload == payload &&
+        slot == 2 && id == 42 && selected_target == (int64_t)(uintptr_t)&other_job);
+    assert(seen_executor_join_release(address) == SEEN_SYNC_INVALID);
     seen_pool_free(wrong_type_join, sizeof(*wrong_type_join));
+    for (int i = 0; i < 2; ++i)
+        assert(seen_executor_core_release_bound(&extras[i],
+            (int64_t)(uintptr_t)&extra_wrappers[i], payload) == SEEN_SYNC_OK);
+    assert(seen_executor_core_release_bound(&wrong,
+        (int64_t)(uintptr_t)&root_wrapper, payload) == SEEN_SYNC_OK);
     assert(seen_executor_live_cores() == 1);
     assert(seen_executor_core_release_bound(&temporary,
         (int64_t)(uintptr_t)&temporary_wrapper, payload) == SEEN_SYNC_OK);
