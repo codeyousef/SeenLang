@@ -170,7 +170,11 @@ fields are all `Copy`. Everything else, including class instances, `String`,
   into consuming calls, and keep using the others. A moved field cannot be
   used again, the whole receiver can then only be freed, and freeing or
   dropping it releases just the fields that are left (the moved field's slot
-  is already empty, so nothing is freed twice).
+  is already empty, so nothing is freed twice). Field state covers nested
+  paths: after `this.a.b.free()` the other fields of `this.a` stay usable,
+  `this.a.free()` releases the rest of `a` once, and handing `this.a` on
+  whole is an error. A class with its own `drop` still cannot have fields
+  moved out of it anywhere but in that `drop`.
 - **O8. Control flow.** Loop bodies are checked to a fixed point (two passes
   suffice for a three-state lattice), `break`/`continue`/`return`/`?` edges
   carry state to their targets, and `when` arms merge like `if` branches.

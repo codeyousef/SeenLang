@@ -870,6 +870,79 @@ fun ownFirstField(expression: ParserExpressionNode) r: String {
     return ""
 }
 
+// Field path of a plain member chain below its root name ("inner.buf" for
+// `this.inner.buf`), or "" when the chain passes through a call or index.
+fun ownFieldPath(expression: ParserExpressionNode) r: String {
+    if expression.kind != "MemberAccess" { return "" }
+    if expression.literalValue != "" { return expression.variableName }
+    if expression.operands.length() == 0 { return "" }
+    let inner = expression.operands[0]
+    if inner.kind == "VarExpr" or inner.kind == "Variable" {
+        return expression.variableName
+    }
+    let base = ownFieldPath(inner)
+    if base == "" { return "" }
+    return base + "." + expression.variableName
+}
+
+// Root name of a plain member chain, or "".
+fun ownFieldPathRoot(expression: ParserExpressionNode) r: String {
+    if expression.kind != "MemberAccess" { return "" }
+    if expression.literalValue != "" { return expression.literalValue }
+    if expression.operands.length() == 0 { return "" }
+    let inner = expression.operands[0]
+    if inner.kind == "VarExpr" or inner.kind == "Variable" {
+        return ownExpressionName(inner)
+    }
+    return ownFieldPathRoot(inner)
+}
+
+// A field path of a partially moved owner is used. Using anything inside a
+// moved path is a use after move; using a path whole after a part of it
+// moved is too, except to free it (`freeing`), which releases what is left.
+fun ownUseFieldPath(c: OwnChecker, index: Int, name: String, path: String,
+    freeing: Bool) r: Void {
+
+    if c.kinds[index] != 1 { return }
+    if c.states[index] != 4 or path == "" {
+        ownUse(c, index, name, false)
+        return
+    }
+    let used = ownPosition(c.line, c.column)
+    var entryIndex = 0
+    var entry = ownFieldsEntryAt(c.movedFields[index], entryIndex)
+    while entry != "" {
+        let movedPath = ownEntryName(entry)
+        let moved = ownEntryPosition(entry)
+        let maybe = entry.startsWith("?")
+        if path == movedPath or path.startsWith(movedPath + ".") {
+            let text = name + "." + movedPath
+            if maybe {
+                ownReport(c, "E_OWNERSHIP_POSSIBLY_MOVED", "use@" + moved, text,
+                    "'" + text + "' may have been moved at " + moved +
+                    " on another control-flow path; used at " + used)
+            } else {
+                ownReport(c, "E_OWNERSHIP_USE_AFTER_MOVE", "use@" + moved, text,
+                    "'" + text + "' is used after it was moved at " + moved +
+                    "; used at " + used)
+            }
+            return
+        }
+        if not freeing and movedPath.startsWith(path + ".") {
+            let text = name + "." + path
+            var code = "E_OWNERSHIP_USE_AFTER_MOVE"
+            if maybe { code = "E_OWNERSHIP_POSSIBLY_MOVED" }
+            ownReport(c, code, "use@" + moved, text,
+                "'" + text + "' is used as a whole after its field '" +
+                name + "." + movedPath + "' was moved at " + moved +
+                "; used at " + used + "; free it, or use its other fields")
+            return
+        }
+        entryIndex = entryIndex + 1
+        entry = ownFieldsEntryAt(c.movedFields[index], entryIndex)
+    }
+}
+
 // What a root name denotes: 1 a local binding, 2 a field of the receiver
 // written without `this`, 3 a global, 0 not a place (type or module name).
 fun ownRootClass(c: OwnChecker, name: String) r: Int {
@@ -1330,7 +1403,8 @@ fun ownConsumePlace(c: OwnChecker, expression: ParserExpressionNode,
 
             // O7 consumes the whole local. Only the destructor receiver
             // keeps field state so its body may release the remaining fields.
-            let field = ownFirstField(expression)
+            var field = ownFieldPath(expression)
+            if field == "" { field = ownFirstField(expression) }
             if field != "" and ownKeepsDestructorFields(c, root) {
                 ownMoveField(c, index, field)
             } else {
@@ -1652,14 +1726,28 @@ fun ownFreeBinding(c: OwnChecker, name: String, index: Int) r: Void {
 
 // `.free()` (or drop) on anything that is not a bound name.
 fun ownFreePlace(c: OwnChecker, receiver: ParserExpressionNode) r: Void {
-    ownRead(c, receiver)
+    // Freeing a field path whose parts were already freed releases the rest
+    // of it once (`this.a.b.free(); this.a.free()`).
+    let freedPath = ownFieldPath(receiver)
+    let freedRoot = ownFieldPathRoot(receiver)
+    var freedIndex = -1
+    if freedPath != "" and freedRoot != "" {
+        freedIndex = c.env.lookupIndex(freedRoot)
+    }
+    if freedIndex >= 0 and c.kinds[freedIndex] != 1 { freedIndex = -1 }
+    if freedIndex >= 0 {
+        ownUseFieldPath(c, freedIndex, freedRoot, freedPath, true)
+    } else {
+        ownRead(c, receiver)
+    }
     let root = ownPlaceRootName(c, receiver)
     let fieldOnly = c.placeFieldOnly
     if root != "" and fieldOnly == 1 {
         let rootIndex = c.env.lookupIndex(root)
         if rootIndex >= 0 and c.kinds[rootIndex] == 1 and
             not ownPathHasUserDrop(c, receiver) {
-            let field = ownFirstField(receiver)
+            var field = ownFieldPath(receiver)
+            if field == "" { field = ownFirstField(receiver) }
             if field != "" {
                 ownMoveField(c, rootIndex, field)
                 return
@@ -2069,7 +2157,16 @@ fun ownRead(c: OwnChecker, expression: ParserExpressionNode) r: Void {
         return
     }
     if kind == "MemberAccess" {
-        if expression.literalValue != "" {
+        let fieldPath = ownFieldPath(expression)
+        let pathRoot = ownFieldPathRoot(expression)
+        var pathIndex = -1
+        if fieldPath != "" and pathRoot != "" {
+            pathIndex = c.env.lookupIndex(pathRoot)
+        }
+        if pathIndex >= 0 and c.kinds[pathIndex] != 1 { pathIndex = -1 }
+        if pathIndex >= 0 {
+            ownUseFieldPath(c, pathIndex, pathRoot, fieldPath, false)
+        } else if expression.literalValue != "" {
             let index = c.env.lookupIndex(expression.literalValue)
             if index >= 0 {
                 ownUseField(c, index, expression.literalValue,

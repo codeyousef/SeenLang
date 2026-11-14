@@ -1,0 +1,30 @@
+// EXPECT: E_OWNERSHIP_USE_AFTER_MOVE
+// EXPECT-TEXT: 'this.inner' is used as a whole after its field 'this.inner.buf' was moved
+// After a part of a field is freed, the field can only be freed itself or
+// have its other fields used; handing it on whole is an error.
+class Inner {
+    var buf: Array<Int>
+    var tag: Array<Int>
+}
+
+fun keep(own value: Inner) r: Int {
+    let size = value.tag.length()
+    value.tag.free()
+    value.free()
+    return size
+}
+
+class Holder {
+    var inner: Inner
+    fun release() r: Int {
+        this.inner.buf.free()
+        let size = keep(this.inner)
+        this.free()
+        return size
+    }
+}
+
+fun main() r: Int {
+    let holder = Holder{inner: Inner{buf: Array<Int>(), tag: Array<Int>()}}
+    return holder.release()
+}

@@ -1,0 +1,66 @@
+// OUTPUT: sizes=300 leaked=0
+// Freeing a nested field path and then its parent releases the rest of the
+// parent once: `this.inner.buf.free(); this.inner.free()` inside a method
+// that owns its receiver, and the same through a consuming release().
+extern "C" fun seen_memory_used_bytes() r: Int
+var sizes = 0
+
+class Inner {
+    var buf: Array<Int>
+    var tag: Array<Int>
+    fun release() r: Void {
+        this.buf.free()
+        this.free()
+    }
+}
+
+class Holder {
+    var inner: Inner
+    var name: Array<Int>
+    fun releaseNested() r: Void {
+        this.inner.buf.free()
+        let size = this.inner.tag.length()
+        this.inner.free()
+        sizes = sizes + size + 1
+        this.name.push(size)
+        this.name.free()
+        this.free()
+    }
+    fun releaseThrough() r: Void {
+        this.name.free()
+        this.inner.release()
+        this.free()
+    }
+}
+
+fun usedBytes() r: Int {
+    var count = 0
+    unsafe { count = seen_memory_used_bytes() }
+    return count
+}
+
+fun round() r: Void {
+    let first = Holder{inner: Inner{buf: Array<Int>(), tag: Array<Int>()},
+        name: Array<Int>()}
+    first.inner.buf.push(1)
+    first.releaseNested()
+    let second = Holder{inner: Inner{buf: Array<Int>(), tag: Array<Int>()},
+        name: Array<Int>()}
+    second.inner.tag.push(3)
+    second.releaseThrough()
+    sizes = sizes + 2
+}
+
+fun main() r: Int {
+    round()
+    let before = usedBytes()
+    let sizesBefore = sizes
+    var index = 0
+    while index < 100 {
+        round()
+        index = index + 1
+    }
+    let leaked = usedBytes() - before
+    println("sizes={sizes - sizesBefore} leaked={leaked}")
+    return 0
+}
