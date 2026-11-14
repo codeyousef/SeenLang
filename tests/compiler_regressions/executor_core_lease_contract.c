@@ -520,6 +520,9 @@ static void counted_sync_state_protocol(void) {
     seen_link_free(linked);
     int wrappers[5] = {0};
     CoreProbe *state = new_core(); int64_t address = (int64_t)(uintptr_t)state;
+    /* new_core seeds completed=1 for the separate Core teardown oracle.
+     * This state instead counts exactly the updates made by its two workers. */
+    atomic_store(&state->completed, 0);
     uint64_t root = 0, clone = 0, third = 0, rejected = 0;
     assert(seen_executor_sync_adopt(address, (int64_t)(uintptr_t)cleanup_sync_state,
         SEEN_EXECUTOR_SYNC_ATOMIC, 0, 0, 0,
@@ -541,6 +544,7 @@ static void counted_sync_state_protocol(void) {
     assert(seen_executor_sync_atomic_view(clone, (int64_t)(uintptr_t)&wrappers[1], address) == address);
     assert(atomic_load(&sync_cleanups) == before);
     assert(seen_executor_sync_release((int64_t)(uintptr_t)&wrappers[2], SEEN_EXECUTOR_SYNC_ATOMIC) == SEEN_SYNC_OK);
+    assert(atomic_load(&state->completed) == 0); /* clones/retirement do not mutate state */
     SyncRace race = {clone, (int64_t)(uintptr_t)&wrappers[1], address};
     pthread_t workers[2];
     for (int i = 0; i < 2; ++i) assert(pthread_create(&workers[i], NULL, sync_clone_race, &race) == 0);
