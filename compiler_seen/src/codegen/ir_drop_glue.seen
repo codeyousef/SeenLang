@@ -426,16 +426,26 @@ fun dropHostedAggregateKey(name: String) r: String {
     let hexStart = prefix.length()
     let hexEnd = name.length() - 1
     if hexEnd <= hexStart or (hexEnd - hexStart) % 2 != 0 { return "" }
-    let decoded = StringBuilder.new()
+    // Built from a fixed alphabet of identity characters: the bootstrap
+    // runtime has no byte-append entry, and identities need nothing else.
+    let alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:/._<>,? -[]*&()"
+    var identity = ""
     var i = hexStart
     while i < hexEnd {
         let high = dropHexDigitValue(name.byteAt(i))
         let low = dropHexDigitValue(name.byteAt(i + 1))
         if high < 0 or low < 0 { return "" }
-        decoded.appendByte(high * 16 + low)
+        let code = high * 16 + low
+        var at = 0
+        var found = -1
+        while at < alphabet.length() and found < 0 {
+            if alphabet.byteAt(at) == code { found = at }
+            at = at + 1
+        }
+        if found < 0 { return "" }
+        identity = identity + alphabet.substring(found, found + 1)
         i = i + 2
     }
-    let identity = decoded.toString()
     let marker = "hosted/aggregate/"
     if not identity.startsWith(marker) { return "" }
     return identity.substring(marker.length(), identity.length())
