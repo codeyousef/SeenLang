@@ -7,7 +7,7 @@ from constructor/static dispatch and final call emission.
 import codegen.ir_decl_registry.{anyFunctionParamDefaultsImpl, functionParamCountImpl, functionParamDefaultImpl}
 import codegen.ir_optimization.{getNextRegFn, parseIntManual}
 import codegen.ir_type_mapping.{isDataTypeImpl,
-    getFixedWidthScalarLlvmTypeImpl}
+    getFixedWidthScalarLlvmTypeImpl, isTopLevelNullableTypeImpl}
 import codegen.ir_value_coercion.{loadOwnedLiteralValueImpl}
 import codegen.ir_declarations.{addStringConstantImpl}
 import codegen.ir_char_codes.{charToCodeStrImpl}
@@ -70,6 +70,12 @@ fun fillDefaultParamsImpl(output: StringBuilder, regBox: Array<Int>, funcName: S
             if dfColon >= 0 {
                 var dfValue = dfEntry.substring(0, dfColon)
                 var dfType = dfEntry.substring(dfColon + 1, dfEntry.length())
+                if dfValue == "null" and isTopLevelNullableTypeImpl(dfType) {
+                    argRegs.push("0")
+                    argTypeStrs.push("i64")
+                    dfFillIdx = dfFillIdx + 1
+                    continue
+                }
                 if dfType != "String" and
                     defaultValueStartsLikeIdentifierImpl(dfValue) and
                     dfValue != "true" and dfValue != "false" {

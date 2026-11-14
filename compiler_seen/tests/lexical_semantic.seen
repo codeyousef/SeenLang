@@ -1,7 +1,8 @@
+import bootstrap.frontend.{run_frontend_declarations}
 import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode}
 import parser.real_parser.{ParamNode, TypeNode, AnnotationNode, ImportSymbolNode}
 import parser.real_parser.{StatementNode, ParserExpressionNode}
-import typechecker.lexical_semantic.{runLexicalSemanticPass}
+import typechecker.lexical_semantic.{runLexicalSemanticPass, semanticDefaultTargetIsNullable}
 import typechecker.lexical_semantic.{collectLexicalSemanticModule}
 import typechecker.lexical_semantic.{checkLexicalSemanticModule}
 import typechecker.lexical_semantic.{resolveSemanticType, LexicalSemanticResult}
@@ -1807,7 +1808,52 @@ fun testDestructorSignatureValidation() r: Void {
         "ordinary free function named drop is not a lifecycle declaration")
 }
 
+fun testNullableDefaultRootIdentity() r: Void {
+    let source = "class Environment { var parent: Environment?; " +
+        "static fun new(parent: Environment? = null) r: Environment { return Environment{parent: parent} } }\n" +
+        "type Parent = Environment?\n" +
+        "fun aliasDefault(parent: Parent = null) {}\n" +
+        "fun scalarDefault(value: Int? = null) {}\n"
+    let parsed = run_frontend_declarations(source, "nullable-defaults.seen", "en")
+    semanticExpect(parsed.success, "nullable default source must parse")
+    let registry = SemanticDeclarationRegistry.new()
+    registry.registerDeclaration("nullable_defaults", "MetaParent", "TypeAlias",
+        "Environment?", "nullable-defaults.seen", 1, 1)
+    registry.registerDeclaration("nullable_defaults", "Nested", "TypeAlias",
+        "Array<Environment?>", "nullable-defaults.seen", 1, 1)
+    semanticExpect(semanticDefaultTargetIsNullable(registry, "nullable_defaults",
+        "MetaParent", 0), "actual nullable alias target admits null")
+    semanticExpect(not semanticDefaultTargetIsNullable(registry, "nullable_defaults",
+        "Nested", 0), "nullable alias child does not admit null for the root")
+    semanticExpect(semanticDefaultTargetIsNullable(registry, "nullable_defaults",
+        "((Int)->Environment?)?", 0), "outer nullable callback type admits null")
+    semanticExpect(not semanticDefaultTargetIsNullable(registry, "nullable_defaults",
+        "(Int)->Environment?", 0), "nullable callback result is not a nullable callback")
+    let checked = runLexicalSemanticPass(parsed.program, "nullable_defaults",
+        "nullable-defaults.seen", registry)
+    semanticExpect(checked.success,
+        "actual nullable TypeNode roots and nullable aliases must accept null defaults")
+    let invalid = run_frontend_declarations("class Environment {}\nclass Option<T> {}\n" +
+        "fun ownerDefault(value: Environment = null) {}\n" +
+        "fun childDefault(value: Array<Environment?> = null) {}\n" +
+        "fun callbackChildDefault(value: (Int) -> Environment? = null) {}\n" +
+        "fun nominalDefault(value: Option<Environment> = null) {}\n",
+        "invalid-null-defaults.seen", "en")
+    semanticExpect(invalid.success, "nonnullable default control source must parse")
+    let rejected = runLexicalSemanticPass(invalid.program, "invalid_nullable_defaults",
+        "invalid-null-defaults.seen", SemanticDeclarationRegistry.new())
+    var defaults = 0
+    var i = 0
+    while i < rejected.diagnostics.length() {
+        if rejected.diagnostics[i].code == "E_DEFAULT_NOT_CONSTANT" { defaults = defaults + 1 }
+        i = i + 1
+    }
+    semanticExpect(not rejected.success and defaults == 4,
+        "null defaults must reject owning roots, nullable children, and nominal Option shadows")
+}
+
 fun main() r: Int {
+    testNullableDefaultRootIdentity()
     testDestructorSignatureValidation()
     testImmutableValueMetadata()
     testDeclaredOptionLiteralNullIdentity()

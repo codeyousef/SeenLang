@@ -1,4 +1,4 @@
-import codegen.ir_module_function_identity.{moduleCopyParameterUsesInoutSlotImpl}
+import codegen.ir_module_function_identity.{moduleCopyParameterUsesInoutSlotImpl, moduleMethodReceiverAliasImpl}
 import codegen.ir_link_gen.{isLinkTypeName, isLinkableClassName}
 import codegen.ir_decl_registry.{registerFunctionParamDefaultImpl}
 import codegen.ir_dyn_parameter_metadata.{recordPreRegisteredDynParameterImpl}
@@ -11,7 +11,7 @@ import parser.real_parser.{FunctionNode, parameterConvention}
 import str.string.{StringBuilder}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_type_mapping.{isDataTypeImpl, mapTypeImpl,
-    normalizeSeenTypeNameImpl, normalizeDeclaredTypeNodeImpl, isTopLevelNullableTypeImpl}
+    normalizeSeenTypeNameImpl, normalizeDeclaredTypeNodeImpl, normalizeDeclaredTypePartsImpl, isTopLevelNullableTypeImpl}
 import codegen.ir_string_collect.{typeNameListContainsImpl, getBaseTypeNameImpl}
 import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
 import codegen.ir_variable_gen.{storeActiveVariableBindingImpl}
@@ -227,7 +227,7 @@ fun recordPreRegisteredComptimeParameterImpl(fnName: String,
 }
 
 fun recordPreRegisteredDefaultParameterImpl(implFuncName: String,
-    paramIdx: Int, rawPreTypeName: String,
+    paramIdx: Int, rawPreTypeName: String, isNullable: Bool,
     funcDefaultsArrBox: Array<String>) r: Void {
 
     ensureFunctionParamMetaStringBoxValue(funcDefaultsArrBox)
@@ -256,7 +256,10 @@ fun recordPreRegisteredDefaultParameterImpl(implFuncName: String,
         let defValue = defaultTypeName.substring(defSepPos + 9,
             defaultTypeName.length())
         let rawDefTypeName = defaultTypeName.substring(0, defSepPos)
-        var defTypeName = rawDefTypeName
+        var defTypeName = normalizeDeclaredTypePartsImpl(rawDefTypeName, isNullable)
+        if defValue == "null" {
+            defTypeName = moduleMethodReceiverAliasImpl(defTypeName)
+        }
         if defTypeName == "i1" {
             defTypeName = "Bool"
         }
@@ -303,7 +306,7 @@ fun preRegisterFunctionParametersImpl(fn: FunctionNode, implFuncName: String,
                 preParamIdx, preTypeName, comptimeNamesBox,
                 comptimeCountBox)
         recordPreRegisteredDefaultParameterImpl(implFuncName, preParamIdx,
-            rawPreTypeName, funcDefaultsBox)
+            rawPreTypeName, param.paramType.isNullable, funcDefaultsBox)
         recordPreRegisteredDynParameterImpl(implFuncName, preParamIdx,
             effectivePreTypeName, dynParamFuncsBox)
         storeFunctionBindingImpl(varNames, varRegs, varTypes,

@@ -1,4 +1,4 @@
-import codegen.ir_module_function_identity.{moduleCopyParameterUsesInoutSlotImpl}
+import codegen.ir_module_function_identity.{moduleCopyParameterUsesInoutSlotImpl, moduleMethodReceiverAliasImpl}
 import typechecker.ownership_rules.{functionResultHasBorrowedNullablePayload}
 import typechecker.semantic_registry.{semanticFuturePayload}
 import process.process.{processExit}
@@ -14,7 +14,7 @@ import codegen.ir_generic_call_type.{registerGenericCallTypeImpl}
 import codegen.ir_codegen_target_state.{registerForeignScalarAbiImpl, foreignScalarReturnPrefixImpl, foreignScalarParameterSuffixImpl}
 import codegen.ir_string_collect.{typeNameListContainsImpl, getBaseTypeNameImpl}
 import codegen.ir_type_mapping.{mapTypeImpl, isClassTypeImpl,
-    normalizeSeenTypeNameImpl, normalizeDeclaredTypeNodeImpl, isTopLevelNullableTypeImpl}
+    normalizeSeenTypeNameImpl, normalizeDeclaredTypeNodeImpl, normalizeDeclaredTypePartsImpl, isTopLevelNullableTypeImpl}
 import codegen.ir_call_args.{hasFloatParamFuncImpl}
 import codegen.ir_optimization.{registerParamSeenTypeImpl, registerParamClosedTypeImpl}
 import codegen.ir_decl_scan.{buildDeclareParamsImpl, buildDeclareStringImpl, shouldRegisterCrossModuleFunctionImpl, shouldSkipStringBuilderMethodDeclImpl, shouldSkipVecMethodDeclImpl, shouldSkipStringHashMapMetadataDeclImpl}
@@ -180,7 +180,7 @@ fun registerFloatParamMetadataImpl(funcName: String, params: Array<ParamNode>,
 }
 
 fun registerDefaultParamMetadataIntoStateImpl(implFuncName: String,
-    paramIdx: Int, rawTypeName: String, ctx: DeclarationItemContext)
+    paramIdx: Int, rawTypeName: String, isNullable: Bool, ctx: DeclarationItemContext)
     r: Void {
 
     if not rawTypeName.contains("~default~") {
@@ -190,8 +190,11 @@ fun registerDefaultParamMetadataIntoStateImpl(implFuncName: String,
     let defSepPos = rawTypeName.indexOf("~default~", 0)
     let rawDefaultValue = rawTypeName.substring(defSepPos + 9,
         rawTypeName.length())
-    let defTypeName = normalizeSeenTypeNameImpl(rawTypeName.substring(0,
-        defSepPos))
+    var defTypeName = normalizeDeclaredTypePartsImpl(rawTypeName.substring(0,
+        defSepPos), isNullable)
+    if rawDefaultValue == "null" {
+        defTypeName = moduleMethodReceiverAliasImpl(defTypeName)
+    }
     var defValue = rawDefaultValue
     if defTypeName != "String" and defTypeName != "Char" {
         defValue = resolveRegisteredDefaultConstantImpl(rawDefaultValue, ctx)
@@ -206,7 +209,8 @@ fun registerFunctionParamDefaultMetadataIntoStateImpl(fn: FunctionNode,
     var paramIdx = 0
     while paramIdx < fn.params.length() {
         registerDefaultParamMetadataIntoStateImpl(implFuncName, paramIdx,
-            fn.params[paramIdx].paramType.typeName, ctx)
+            fn.params[paramIdx].paramType.typeName,
+            fn.params[paramIdx].paramType.isNullable, ctx)
         paramIdx = paramIdx + 1
     }
 

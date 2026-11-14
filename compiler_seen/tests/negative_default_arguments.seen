@@ -1,6 +1,7 @@
 import bootstrap.frontend.{run_frontend}
 import codegen.ir_call_args.{fillDefaultParamsImpl}
-import codegen.ir_decl_registry.{registerFunctionParamCountImpl, registerFunctionParamDefaultImpl}
+import codegen.ir_function_param_meta.{recordPreRegisteredDefaultParameterImpl}
+import codegen.ir_decl_registry.{registerFunctionParamCountImpl, registerFunctionParamDefaultImpl, functionParamDefaultImpl}
 import str.string.{StringBuilder}
 
 fun requireDefault(condition: Bool, message: String) r: Void {
@@ -76,6 +77,27 @@ fun main() r: Int {
         stringArgs[2] == "1", "String and Bool default positions")
     requireDefault(strings.length() == 2 and strings[0] == "" and
         strings[1] == "host:port", "defaults register exact missing literals")
+    let defaultsBox = Array<String>()
+    recordPreRegisteredDefaultParameterImpl("nullableDefaults", 0,
+        "Environment~default~null", true, defaultsBox)
+    requireDefault(functionParamDefaultImpl("nullableDefaults", 0) == "null:Environment?",
+        "preregistered defaults preserve TypeNode outer nullable flag")
+    registerFunctionParamCountImpl("nullableDefaults", 3)
+    registerFunctionParamDefaultImpl("nullableDefaults", 1, "null", "Int?")
+    registerFunctionParamDefaultImpl("nullableDefaults", 2, "null", "((Int)->Int?)?")
+    let nullableArgs = Array<String>()
+    let nullableTypes = Array<String>()
+    fillDefaultParamsImpl(output, regBox, "nullableDefaults", nullableArgs,
+        nullableTypes, "", "", "negative-defaults-", strings,
+        moduleConstantNames, moduleConstantValues, moduleConstantTypes)
+    requireDefault(nullableArgs.length() == 3 and nullableTypes.length() == 3,
+        "all omitted nullable roots lower without identifier lookup")
+    var nullableIndex = 0
+    while nullableIndex < 3 {
+        requireDefault(nullableArgs[nullableIndex] == "0" and
+            nullableTypes[nullableIndex] == "i64", "null default is an absent nullable word")
+        nullableIndex = nullableIndex + 1
+    }
     return 0
 }
 

@@ -36,7 +36,7 @@ run_compiler() {
     bash "$ATTESTED_SEEN" "$COMPILER" "$@"
 }
 
-for fixture in same_module cross_module stdlib_bytes; do
+for fixture in same_module cross_module stdlib_bytes nullable; do
     run_compiler check "$FIXTURES/$fixture.seen"
     for profile in fast release; do
         output="$WORK_DIR/$fixture-$profile"
@@ -54,6 +54,7 @@ for fixture in same_module cross_module stdlib_bytes; do
             same_module) test "$actual" = 2 ;;
             cross_module) test "$actual" = 13 ;;
             stdlib_bytes) test "$actual" = 32 ;;
+            nullable) test "$actual" = 'PASS: nullable defaults preserve actual outer type identity' ;;
         esac
         if [ "$fixture" != stdlib_bytes ]; then
             find "$ir_dir" -maxdepth 1 -type f -name '*.ll' -print0 |
