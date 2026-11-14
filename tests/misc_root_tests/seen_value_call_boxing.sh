@@ -29,6 +29,8 @@ grep -Fxq 'PASS: explicit Value free infers one owned count without moving calle
 compile_case fast link-argument "$ROOT/compiler_seen/tests/link_argument_borrowing.seen"
 grep -Fxq 'PASS: intrinsic link borrows without overriding declared shadows' "$TMP_DIR/link-argument-fast.log"
 compile_case fast nullable-identity "$ROOT/compiler_seen/tests/nullable_call_construction.seen"
+compile_case fast closure-regions "$ROOT/compiler_seen/tests/closure_region_consumers.seen"
+grep -Fxq 'PASS: closure blocks preserve region origins and parallel capture constraints' "$TMP_DIR/closure-regions-fast.log"
 grep -Fxq 'PASS: nullable argument construction uses resolved wrapper identity' "$TMP_DIR/nullable-identity-fast.log"
 compile_case fast async-captures "$ROOT/compiler_seen/tests/async_capture_inference.seen"
 grep -Fxq 'PASS: async suspension capture inference follows live parameter roots' "$TMP_DIR/async-captures-fast.log"

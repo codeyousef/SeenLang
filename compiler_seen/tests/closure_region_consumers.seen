@@ -1,0 +1,106 @@
+import bootstrap.frontend.{run_frontend}
+import typechecker.lexical_semantic.{collectLexicalSemanticModule, semanticCollectParallelCapturesFromExpression, runLexicalSemanticPass}
+import typechecker.semantic_registry.{SemanticDeclarationRegistry}
+import typechecker.region_checker.{checkRegionsModule, resolveRegionBindings}
+
+fun requireClosureRegion(condition: Bool, message: String) r: Void {
+    if not condition { abort(message) }
+}
+fun hasCapture(names: Array<String>, name: String) r: Bool {
+    var index = 0
+    while index < names.length() {
+        if names[index] == name { return true }
+        index = index + 1
+    }
+    return false
+}
+fun main() r: Int {
+    let local = run_frontend("class Payload { var value: Int }\nfun inspect() {\nlet action = |unused| {\nregion {\nlet payload = Payload{value: 7}\nreturn payload\n}\n}\n}\n", "closure-local-region.seen", "en")
+    requireClosureRegion(local.success, "closure-local region source must parse")
+    let localRegistry = SemanticDeclarationRegistry.new()
+    let localDeclarations = collectLexicalSemanticModule(local.program,
+        "closure_local", "closure-local-region.seen", localRegistry)
+    requireClosureRegion(localDeclarations.diagnostics.length() == 0,
+        "closure-local declarations must collect")
+    let diagnostics = checkRegionsModule(local.program, "closure_local",
+        "closure-local-region.seen", localRegistry)
+    var escaped = false
+    var index = 0
+    while index < diagnostics.length() {
+        if diagnostics[index].code == "E_REGION_ESCAPE" and
+            diagnostics[index].location.line == 6 { escaped = true }
+        index = index + 1
+    }
+    requireClosureRegion(escaped,
+        "return inside a registered closure block cannot escape its own region")
+    let localRows = resolveRegionBindings(local.program, "closure_local",
+        "closure-local-region.seen", localRegistry)
+    requireClosureRegion(localRows.regionLevel("closure_local::inspect", "payload", -1, -1) == 0,
+        "a fabricated declaration coordinate must not acquire a region origin")
+    var foundPayload = false
+    index = 0
+    while index < localRows.names.length() {
+        if localRows.names[index] == "payload" and localRows.lines[index] == 5 and
+            localRows.owners[index] == "closure_local::inspect" and
+            localRows.levels[index] == 1 { foundPayload = true }
+        index = index + 1
+    }
+    requireClosureRegion(foundPayload,
+        "closure block locals keep actual declaration coordinates and region origin")
+
+    let captured = run_frontend("class Payload { var value: Int }\nfun inspect() {\nregion {\nlet payload = Payload{value: 7}\nlet action = |unused| { let read = payload.value; read }\nlet shadow = |payload| { let read = payload; read }\nlet independent = |unused| { let fresh = Payload{value: 9}; fresh }\n}\n}\n", "closure-capture-region.seen", "en")
+    requireClosureRegion(captured.success, "closure capture source must parse")
+    let captureRegistry = SemanticDeclarationRegistry.new()
+    let captureDeclarations = collectLexicalSemanticModule(captured.program,
+        "closure_capture", "closure-capture-region.seen", captureRegistry)
+    requireClosureRegion(captureDeclarations.diagnostics.length() == 0,
+        "closure capture declarations must collect")
+    let captureDiagnostics = checkRegionsModule(captured.program, "closure_capture",
+        "closure-capture-region.seen", captureRegistry)
+    requireClosureRegion(captureDiagnostics.length() == 0,
+        "captured origins, parameter shadows and independent closure allocations are valid")
+    let rows = resolveRegionBindings(captured.program, "closure_capture",
+        "closure-capture-region.seen", captureRegistry)
+    var action = false
+    var wrongOrigin = false
+    index = 0
+    while index < rows.names.length() {
+        if rows.names[index] == "action" and rows.levels[index] == 1 { action = true }
+        if rows.names[index] == "shadow" or rows.names[index] == "fresh" or
+            rows.names[index] == "independent" { wrongOrigin = true }
+        index = index + 1
+    }
+    requireClosureRegion(action and not wrongOrigin,
+        "block-only capture roots propagate without inventing roots for shadows or future allocations")
+
+    let parallel = run_frontend("fun inspect() {\nlet action = |parameter| {\nlet local = outside.length()\nlet outside = parameter\nlet nested = |local| other.length() + local\nlocal + outside\n}\n}\n", "closure-share-captures.seen", "en")
+    requireClosureRegion(parallel.success, "parallel closure capture source must parse")
+    let names = Array<String>()
+    semanticCollectParallelCapturesFromExpression(
+        parallel.program.items[0].function.body.statements[0].initializer,
+        Array<String>(), names)
+    requireClosureRegion(names.length() == 2 and hasCapture(names, "outside") and
+        hasCapture(names, "other") and not hasCapture(names, "local") and
+        not hasCapture(names, "parameter"),
+        "Share checks see block-only captures and nested captures under lexical shadows")
+    let unshareable = run_frontend("fun inspect(values: Array<Int>) {\nparallel_for index in 0..2 {\nlet action = |parameter| { let size = values.length(); parameter + size }\n}\n}\n", "closure-share-invalid.seen", "en")
+    requireClosureRegion(unshareable.success, "non-Share closure source must parse")
+    let unshareableChecked = runLexicalSemanticPass(unshareable.program,
+        "closure_share_invalid", "closure-share-invalid.seen", SemanticDeclarationRegistry.new())
+    var rejectedShare = false
+    index = 0
+    while index < unshareableChecked.diagnostics.length() {
+        if unshareableChecked.diagnostics[index].code == "E_CAPTURE_SHARE" { rejectedShare = true }
+        index = index + 1
+    }
+    requireClosureRegion(rejectedShare,
+        "a non-Share value used only by block closure statements cannot cross threads")
+    let shareable = run_frontend("fun inspect(offset: Int) {\nparallel_for index in 0..2 {\nlet action = |parameter| { let amount = offset; parameter + amount }\n}\n}\n", "closure-share-valid.seen", "en")
+    requireClosureRegion(shareable.success, "Share closure source must parse")
+    requireClosureRegion(runLexicalSemanticPass(shareable.program,
+        "closure_share_valid", "closure-share-valid.seen", SemanticDeclarationRegistry.new()).success,
+        "immutable Share values remain valid block-only captures")
+    println("PASS: closure blocks preserve region origins and parallel capture constraints")
+    return 0
+}
+main()

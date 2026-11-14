@@ -1,3 +1,4 @@
+import parser.real_parser.{parserClosureCaptureNames, parserCaptureBlock}
 import typechecker.semantic_registry.{semanticBoundMethodIndex}
 import json.builder.{releaseJsonText}
 import simd.operation_types.{simdOperationArity, simdOperationArgumentValid, simdOperationPrefix}
@@ -3653,6 +3654,16 @@ fun semanticCollectParallelCapturesFromExpression(
     expression: ParserExpressionNode, localNames: Array<String>,
     captureNames: Array<String>) r: Void {
 
+    if expression.kind == "Closure" {
+        let names = Array<String>()
+        parserClosureCaptureNames(expression, names)
+        var index = 0
+        while index < names.length() {
+            semanticRecordParallelCapture(names[index], localNames, captureNames)
+            index = index + 1
+        }
+        return
+    }
     let simpleName = semanticSimpleVariableName(expression)
     if simpleName != "" {
         semanticRecordParallelCapture(simpleName, localNames, captureNames)
@@ -3688,49 +3699,13 @@ fun semanticCollectParallelCapturesFromExpression(
 fun semanticCollectParallelCapturesFromBlock(block: BlockNode,
     localNames: Array<String>, captureNames: Array<String>) r: Void {
 
-    let scopeStart = localNames.length()
-    var i = 0
-    while i < block.statements.length() {
-        let statement = block.statements[i]
-        semanticCollectParallelCapturesFromExpression(statement.initializer,
-            localNames, captureNames)
-        semanticCollectParallelCapturesFromExpression(statement.returnValue,
-            localNames, captureNames)
-        semanticCollectParallelCapturesFromExpression(statement.expression,
-            localNames, captureNames)
-        semanticCollectParallelCapturesFromExpression(statement.condition,
-            localNames, captureNames)
-        semanticCollectParallelCapturesFromExpression(statement.loopCondition,
-            localNames, captureNames)
-
-        if statement.kind == "Let" or statement.kind == "Var" or
-            statement.kind == "UiState" or
-            statement.kind == "UiComputed" {
-
-            if statement.variableName != "" and
-                statement.variableName != "_" {
-                localNames.push(statement.variableName)
-            }
-        }
-        if statement.kind == "ForIn" or statement.kind == "ParallelFor" {
-            let loopScopeStart = localNames.length()
-            if statement.variableName != "" {
-                localNames.push(statement.variableName)
-            }
-            semanticCollectParallelCapturesFromBlock(statement.loopBody,
-                localNames, captureNames)
-            while localNames.length() > loopScopeStart { localNames.pop() }
-        } else {
-            semanticCollectParallelCapturesFromBlock(statement.thenBranch,
-                localNames, captureNames)
-            semanticCollectParallelCapturesFromBlock(statement.elseBranch,
-                localNames, captureNames)
-            semanticCollectParallelCapturesFromBlock(statement.loopBody,
-                localNames, captureNames)
-        }
-        i = i + 1
+    let names = Array<String>()
+    parserCaptureBlock(block, localNames, names, false)
+    var index = 0
+    while index < names.length() {
+        semanticRecordParallelCapture(names[index], localNames, captureNames)
+        index = index + 1
     }
-    while localNames.length() > scopeStart { localNames.pop() }
 }
 
 fun semanticValidateParallelForCaptures(result: LexicalSemanticResult,

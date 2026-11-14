@@ -1,3 +1,4 @@
+import parser.real_parser.{closureHasBlock, getClosureBlock, parserClosureCaptureNames, parserCaptureBlock}
 import typechecker.semantic_registry.{semanticFutureType, semanticFuturePayload}
 import typechecker.ownership_rules.{conventionForParameter, conventionForReceiver}
 // region_checker.seen - region escape analysis (FEL-3120, work item G).
@@ -128,6 +129,7 @@ class RegionCheckContext {
     var column: Int
     var regionsSeen: Int
     var returnsCopy: Int
+    var returnRegionFloor: Int
     var patternLevel: Int
 
     static fun new(program: ProgramNode, moduleName: String, file: String,
@@ -155,6 +157,7 @@ class RegionCheckContext {
             column: 0,
             regionsSeen: 0,
             returnsCopy: 0,
+            returnRegionFloor: 0,
             patternLevel: 0
         }
     }
@@ -844,6 +847,19 @@ fun regionCapturedLevel(ctx: RegionCheckContext,
 
     if depth > 64 { return ctx.allocLevel }
     var level = 0
+    if expression.kind == "Closure" {
+        let captures = Array<String>()
+        parserClosureCaptureNames(expression, captures)
+        var captureIndex = 0
+        while captureIndex < captures.length() {
+            let index = ctx.lookup(captures[captureIndex])
+            if index >= 0 and ctx.valueLevels[index] > level {
+                level = ctx.valueLevels[index]
+            }
+            captureIndex = captureIndex + 1
+        }
+        return level
+    }
     if regionIsNameExpression(expression) {
         let index = ctx.lookup(regionExpressionName(expression))
         if index >= 0 { level = ctx.valueLevels[index] }
@@ -1518,33 +1534,62 @@ fun regionCheckCall(ctx: RegionCheckContext,
     }
 }
 
+fun regionCheckClosure(ctx: RegionCheckContext, expression: ParserExpressionNode,
+    depth: Int, inlineCall: Bool) r: Void {
+    // Escaping closures execute in their own function; borrow callbacks
+    // execute inline under the current allocator. Captures retain their
+    // real origins in both modes. Explicit nested regions get identities
+    // deeper than the captured region levels.
+    let saved = ctx.count
+    let savedAlloc = ctx.allocLevel
+    let savedCopy = ctx.returnsCopy
+    let savedFloor = ctx.returnRegionFloor
+    let savedLine = ctx.line
+    let savedColumn = ctx.column
+    let levels = Array<Int>()
+    var index = 0
+    while index < saved { levels.push(ctx.valueLevels[index]); index = index + 1 }
+    if not inlineCall { ctx.allocLevel = 0 }
+    ctx.returnsCopy = 0
+    ctx.returnRegionFloor = ctx.lexDepth
+    index = 0
+    while index < expression.arguments.length() {
+        let name = expression.arguments[index].literalValue
+        if name != "" { ctx.define(name, "", 0) }
+        index = index + 1
+    }
+    if closureHasBlock(expression) {
+        let block = getClosureBlock(expression)
+        index = 0
+        while index < block.statements.length() {
+            regionCheckStatement(ctx, block.statements[index])
+            index = index + 1
+        }
+    }
+    if expression.operands.length() > 0 {
+        regionCheckExpression(ctx, expression.operands[0], depth + 1)
+        if regionLevelOf(ctx, expression.operands[0]) > ctx.returnRegionFloor {
+            regionReportEscape(ctx, expression.operands[0], "is returned from the closure")
+        }
+    }
+    index = 0
+    while index < saved { ctx.valueLevels[index] = levels[index]; index = index + 1 }
+    ctx.count = saved
+    ctx.allocLevel = savedAlloc
+    ctx.returnsCopy = savedCopy
+    ctx.returnRegionFloor = savedFloor
+    ctx.line = savedLine
+    ctx.column = savedColumn
+}
+
 fun regionCheckExpression(ctx: RegionCheckContext,
     expression: ParserExpressionNode, depth: Int) r: Void {
 
     let kind = expression.kind
     if kind == "None" or kind == "" or kind == "Literal" { return }
     if depth > 200 { return }
-    if ctx.lexDepth == 0 {
-        // Nothing is region-bound outside every region; only nested closure
-        // bodies could open one, and closures cannot contain statements.
-        return
-    }
     if kind == "Closure" {
-        // Parameters shadow outer names inside the body.
-        let saved = ctx.count
-        var parameterIndex = 0
-        while parameterIndex < expression.arguments.length() {
-            let parameterName = expression.arguments[parameterIndex].literalValue
-            if parameterName != "" { ctx.define(parameterName, "", 0) }
-            parameterIndex = parameterIndex + 1
-        }
-        var bodyIndex = 0
-        while bodyIndex < expression.operands.length() {
-            regionCheckExpression(ctx, expression.operands[bodyIndex],
-                depth + 1)
-            bodyIndex = bodyIndex + 1
-        }
-        ctx.count = saved
+        regionCheckClosure(ctx, expression, depth, false)
         return
     }
     if kind == "Assignment" or kind == "MemberAssignment" or
@@ -1557,7 +1602,7 @@ fun regionCheckExpression(ctx: RegionCheckContext,
         if expression.operands.length() > 0 {
             regionCheckExpression(ctx, expression.operands[0], depth + 1)
             if ctx.returnsCopy == 0 and
-                regionLevelOf(ctx, expression.operands[0]) > 0 {
+                regionLevelOf(ctx, expression.operands[0]) > ctx.returnRegionFloor {
                 regionReportEscape(ctx, expression.operands[0],
                     "is returned from the function")
             }
@@ -1593,7 +1638,11 @@ fun regionCheckExpression(ctx: RegionCheckContext,
     }
     i = 0
     while i < expression.arguments.length() {
-        regionCheckExpression(ctx, expression.arguments[i], depth + 1)
+        let argument = expression.arguments[i]
+        if argument.kind == "Closure" and (kind == "Call" or kind == "MethodCall") and
+            regionCalleeParameterConvention(ctx, expression, i) == "borrow" {
+            regionCheckClosure(ctx, argument, depth + 1, true)
+        } else { regionCheckExpression(ctx, argument, depth + 1) }
         i = i + 1
     }
     if kind == "Call" or kind == "MethodCall" {
@@ -1715,37 +1764,19 @@ fun regionElementType(typeName: String) r: String {
 // A parallel_for body runs on other threads: a region-bound value read
 // there is handed to another thread.
 fun regionCheckParallelCaptures(ctx: RegionCheckContext, block: BlockNode,
-    depth: Int) r: Void {
-
-    if depth > 64 { return }
-    var i = 0
-    while i < block.statements.length() {
-        let statement = block.statements[i]
-        var level = regionCapturedLevel(ctx, statement.initializer, 0)
-        var nested = regionCapturedLevel(ctx, statement.expression, 0)
-        if nested > level { level = nested }
-        nested = regionCapturedLevel(ctx, statement.returnValue, 0)
-        if nested > level { level = nested }
-        nested = regionCapturedLevel(ctx, statement.condition, 0)
-        if nested > level { level = nested }
-        nested = regionCapturedLevel(ctx, statement.loopCondition, 0)
-        if nested > level { level = nested }
-        if level > 0 {
-            let savedLine = ctx.line
-            let savedColumn = ctx.column
-            if statement.line > 0 {
-                ctx.line = statement.line
-                ctx.column = statement.column
-            }
+    iteratorName: String) r: Void {
+    let locals = Array<String>()
+    locals.push(iteratorName)
+    let captures = Array<String>()
+    parserCaptureBlock(block, locals, captures, false)
+    var index = 0
+    while index < captures.length() {
+        let binding = ctx.lookup(captures[index])
+        if binding >= 0 and ctx.valueLevels[binding] > 0 {
             ctx.report("E_REGION_ESCAPE",
                 "region-bound value escapes its region: it is used inside a parallel_for body, which runs on other threads; copy it out with promote(...) in an outside { } block first")
-            ctx.line = savedLine
-            ctx.column = savedColumn
         }
-        regionCheckParallelCaptures(ctx, statement.thenBranch, depth + 1)
-        regionCheckParallelCaptures(ctx, statement.elseBranch, depth + 1)
-        regionCheckParallelCaptures(ctx, statement.loopBody, depth + 1)
-        i = i + 1
+        index = index + 1
     }
 }
 
@@ -1801,8 +1832,8 @@ fun regionCheckStatement(ctx: RegionCheckContext, statement: StatementNode)
     }
     if kind == "Return" {
         regionCheckExpression(ctx, statement.returnValue, 0)
-        if ctx.lexDepth > 0 and ctx.returnsCopy == 0 and
-            regionLevelOf(ctx, statement.returnValue) > 0 {
+        if ctx.lexDepth > ctx.returnRegionFloor and ctx.returnsCopy == 0 and
+            regionLevelOf(ctx, statement.returnValue) > ctx.returnRegionFloor {
 
             regionReportEscape(ctx, statement.returnValue,
                 "is returned from the function")
@@ -1862,18 +1893,20 @@ fun regionCheckStatement(ctx: RegionCheckContext, statement: StatementNode)
             level = regionLevelOf(ctx, statement.expression)
         }
         if kind == "ParallelFor" and ctx.lexDepth > 0 {
-            regionCheckParallelCaptures(ctx, statement.loopBody, 0)
+            regionCheckParallelCaptures(ctx, statement.loopBody, statement.variableName)
         }
         var loopType = elementType
         if kind == "ParallelFor" { loopType = "Int" }
         ctx.define(statement.variableName, loopType, level)
         let savedLexDepth = ctx.lexDepth
         let savedAlloc = ctx.allocLevel
+        let savedFloor = ctx.returnRegionFloor
         if kind == "ParallelFor" {
             // The body is a separate function on another thread: it starts
             // outside every region.
             ctx.lexDepth = 0
             ctx.allocLevel = 0
+            ctx.returnRegionFloor = 0
         }
         regionCheckBlock(ctx, statement.loopBody)
         if kind == "ForIn" and ctx.lexDepth > 0 {
@@ -1881,6 +1914,7 @@ fun regionCheckStatement(ctx: RegionCheckContext, statement: StatementNode)
         }
         ctx.lexDepth = savedLexDepth
         ctx.allocLevel = savedAlloc
+        ctx.returnRegionFloor = savedFloor
         ctx.count = saved
         return
     }
@@ -1906,12 +1940,34 @@ fun regionCheckStatement(ctx: RegionCheckContext, statement: StatementNode)
     regionCheckBlock(ctx, statement.loopBody)
 }
 
+fun regionExpressionHasRegion(expression: ParserExpressionNode, depth: Int) r: Bool {
+    if depth > 200 { return true }
+    if expression.kind == "Closure" and closureHasBlock(expression) and
+        regionBlockHasRegion(getClosureBlock(expression), depth + 1) { return true }
+    var index = 0
+    while index < expression.operands.length() {
+        if regionExpressionHasRegion(expression.operands[index], depth + 1) { return true }
+        index = index + 1
+    }
+    index = 0
+    while index < expression.arguments.length() {
+        if regionExpressionHasRegion(expression.arguments[index], depth + 1) { return true }
+        index = index + 1
+    }
+    return false
+}
+
 fun regionBlockHasRegion(block: BlockNode, depth: Int) r: Bool {
     if depth > 200 { return true }
     var i = 0
     while i < block.statements.length() {
         let statement = block.statements[i]
         if statement.kind == "Region" { return true }
+        if regionExpressionHasRegion(statement.initializer, depth + 1) or
+            regionExpressionHasRegion(statement.expression, depth + 1) or
+            regionExpressionHasRegion(statement.returnValue, depth + 1) or
+            regionExpressionHasRegion(statement.condition, depth + 1) or
+            regionExpressionHasRegion(statement.loopCondition, depth + 1) { return true }
         if regionBlockHasRegion(statement.thenBranch, depth + 1) {
             return true
         }
@@ -1942,6 +1998,7 @@ fun regionCheckFunction(ctx: RegionCheckContext, function: FunctionNode,
     ctx.column = function.column
     ctx.patternLevel = 0
     ctx.returnsCopy = 0
+    ctx.returnRegionFloor = 0
     if regionTypeIsCopy(ctx, function.returnType.typeName) == 1 {
         ctx.returnsCopy = 1
     }
