@@ -1,3 +1,5 @@
+import typechecker.type_ref.{parseTypeRef}
+import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl}
 // ir_method_array_mutator_emit.seen - array mutator emission helpers.
 
 import str.string.{StringBuilder}
@@ -547,8 +549,11 @@ fun emitManualSourceOptionStorageFreeBodyImpl(output: StringBuilder,
     output.append("  " + inner + " = load i64, ptr " + slot + "\n")
     output.append("  store i64 0, ptr " + slot + "\n  store i1 false, ptr " + outer + "\n")
     var physicalPayload = payloadType
-    if physicalPayload.endsWith("?") {
-        physicalPayload = physicalPayload.substring(0, physicalPayload.length() - 1)
+    if isTopLevelNullableTypeImpl(physicalPayload) {
+        let reference = parseTypeRef(physicalPayload, 0, 0, "")
+        reference.nullable = false
+        physicalPayload = reference.canonical()
+        reference.free()
     }
     if not isLinkTypeName(physicalPayload) {
         if isDataTypeState(physicalPayload) {

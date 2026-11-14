@@ -1,3 +1,4 @@
+import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl}
 import codegen.ir_link_gen.{isLinkTypeName}
 import codegen.ir_value_coercion.{emitSourceOptionBorrowedSnapshotImpl}
 import codegen.ir_drop_glue.{dropOpenGenericReceiverStorage}
@@ -1636,8 +1637,11 @@ fun dropSnapshotNullableHeaderState(output: StringBuilder,
     if payload == "" { abort("error[E_NULLABLE_HEADER_LAYOUT]: missing payload layout") }
     if ownershipIsSourceNullableHeader(descriptor) {
         var physicalPayload = payload
-        if physicalPayload.endsWith("?") {
-            physicalPayload = physicalPayload.substring(0, physicalPayload.length() - 1)
+        if isTopLevelNullableTypeImpl(physicalPayload) {
+            let reference = parseTypeRef(physicalPayload, 0, 0, "")
+            reference.nullable = false
+            physicalPayload = reference.canonical()
+            reference.free()
         }
         return emitSourceOptionBorrowedSnapshotImpl(output, getFeatureRegBoxImpl(),
             sourceReg, mapTypeState(physicalPayload), getDataTypeSizeState(physicalPayload),

@@ -1,10 +1,11 @@
+import typechecker.type_ref.{parseTypeRef}
 import codegen.ir_module_function_identity.{moduleSourceOptionIdentityImpl, moduleSourceOptionPayloadImpl}
 import typechecker.ownership_rules.{ownershipNullableHeaderPayload}
 // ir_assignment_coerce.seen - Assignment value type mapping and store coercion.
 
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_link_gen.{isLinkTypeName}
-import codegen.ir_type_mapping.{isClassTypeImpl, isDataTypeImpl, isClassHandleLikeTypeImpl, getFixedWidthScalarLlvmTypeImpl}
+import codegen.ir_type_mapping.{isClassTypeImpl, isDataTypeImpl, isClassHandleLikeTypeImpl, getFixedWidthScalarLlvmTypeImpl, normalizeDeclaredTypePartsImpl, isTopLevelNullableTypeImpl}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl, releaseTypedLiteralStorageImpl, emitBorrowedNullableHeaderSnapshotCoreImpl, emitSourceOptionHeaderImpl}
 import codegen.ir_declarations.{emitNoneConstructorImpl}
 import codegen.ir_option_constructor_state.{emitTypedSomeConstructorState}
@@ -181,9 +182,11 @@ fun optionStoreInnerTypeCoreImpl(targetSeenType: String) r: String {
     if targetSeenType.startsWith("Optional<") and targetSeenType.endsWith(">") {
         return targetSeenType.substring(9, targetSeenType.length() - 1)
     }
-    if targetSeenType.endsWith("?") {
-        let innerType = targetSeenType.substring(0,
-            targetSeenType.length() - 1)
+    if isTopLevelNullableTypeImpl(targetSeenType) {
+        let reference = parseTypeRef(targetSeenType, 0, 0, "")
+        reference.nullable = false
+        let innerType = reference.canonical()
+        reference.free()
         return innerType
     }
     return ""
@@ -240,8 +243,7 @@ fun coerceOptionStoreValueCoreImpl(output: StringBuilder, regBox: Array<Int>,
     }
     if sourceSeenType == targetSeenType { return valueReg }
     if moduleSourceOptionIdentityImpl(targetSeenType) != "" {
-        var innerNullable = innerType
-        if not innerNullable.endsWith("?") { innerNullable = innerNullable + "?" }
+        let innerNullable = normalizeDeclaredTypePartsImpl(innerType, true)
         let inner = coerceOptionStoreValueCoreImpl(output, regBox,
             innerNullable, sourceSeenType, valueReg, valueKind, structNames)
         var present = "true"
@@ -301,8 +303,11 @@ fun coerceBorrowedNullableTargetCoreImpl(output: StringBuilder,
     targetType: String, payloadType: String, valueReg: String) r: String {
     var inner = valueReg
     let sourceOption = moduleSourceOptionIdentityImpl(targetType) != ""
-    if sourceOption and payloadType.endsWith("?") {
-        let physicalPayload = payloadType.substring(0, payloadType.length() - 1)
+    if sourceOption and isTopLevelNullableTypeImpl(payloadType) {
+        let reference = parseTypeRef(payloadType, 0, 0, "")
+        reference.nullable = false
+        let physicalPayload = reference.canonical()
+        reference.free()
         if not isLinkTypeName(physicalPayload) {
             inner = emitBorrowedNullableHeaderSnapshotCoreImpl(output, getFeatureRegBoxImpl(),
                 valueReg, mapTypeState(physicalPayload), getDataTypeSizeState(physicalPayload),

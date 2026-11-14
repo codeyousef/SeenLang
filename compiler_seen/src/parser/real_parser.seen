@@ -2541,6 +2541,7 @@ class RealParser {
         if not checkToken(SeenTokenType.LessThan) { return -1 }
         var depth = 0
         var offset = 0
+        var parentheses = 0
         while offset < 256 {
             let kind = peekAt(offset).getType().toString()
             if kind == SeenTokenType.LessThan.toString() {
@@ -2557,10 +2558,24 @@ class RealParser {
                 if kind == SeenTokenType.Dot.toString() { valid = true }
                 if kind == SeenTokenType.Multiply.toString() { valid = true }
                 if kind == SeenTokenType.KeywordConst.toString() { valid = true }
+                if kind == SeenTokenType.Question.toString() { valid = true }
+                if kind == SeenTokenType.Arrow.toString() { valid = true }
+                if kind == SeenTokenType.LeftParen.toString() {
+                    parentheses = parentheses + 1
+                    valid = true
+                }
+                if kind == SeenTokenType.RightParen.toString() {
+                    parentheses = parentheses - 1
+                    if parentheses < 0 { return -1 }
+                    valid = true
+                }
                 if not valid { return -1 }
             }
             if depth < 0 { return -1 }
-            if depth == 0 { return offset }
+            if depth == 0 {
+                if parentheses != 0 { return -1 }
+                return offset
+            }
             offset = offset + 1
         }
         return -1
@@ -6096,6 +6111,23 @@ class RealParser {
                         if not genericTokenHandled and checkToken(SeenTokenType.Identifier) {
                             // : const generic — recognize integer literals inside generic params
                             name = name + advance().getValue()
+                            genericTokenHandled = true
+                        }
+                        // Function types inside generic arguments keep their
+                        // own parameter grouping and return arrow.
+                        if not genericTokenHandled and checkToken(SeenTokenType.LeftParen) {
+                            name = name + "("
+                            advance()
+                            genericTokenHandled = true
+                        }
+                        if not genericTokenHandled and checkToken(SeenTokenType.RightParen) {
+                            name = name + ")"
+                            advance()
+                            genericTokenHandled = true
+                        }
+                        if not genericTokenHandled and checkToken(SeenTokenType.Arrow) {
+                            name = name + " -> "
+                            advance()
                             genericTokenHandled = true
                         }
                         if not genericTokenHandled and checkToken(SeenTokenType.Question) {

@@ -1,38 +1,19 @@
 /// Structural generic substitution shared by field and method lookup.
-import codegen.ir_string_collect.{trimSpacesImpl}
 import codegen.ir_generic_aggregate.{genericAggregateClassParameterNameImpl}
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute}
 
 fun genericTypeArgumentsImpl(receiverType: String) r: Array<String> {
     let arguments = Array<String>()
-    var opening = -1
-    var i = 0
-    while i < receiverType.length() and opening < 0 {
-        if receiverType.byteAt(i) == 60 { opening = i }
-        i = i + 1
-    }
-    if opening < 0 { return arguments }
-
-    var depth = 1
-    var start = opening + 1
-    i = start
-    while i < receiverType.length() and depth > 0 {
-        let value = receiverType.byteAt(i)
-        if value == 60 {
-            depth = depth + 1
-        } else if value == 62 {
-            depth = depth - 1
-            if depth == 0 {
-                arguments.push(trimSpacesImpl(receiverType.substring(start,
-                    i)))
-            }
-        } else if value == 44 and depth == 1 {
-            arguments.push(trimSpacesImpl(receiverType.substring(start, i)))
-            start = i + 1
+    if receiverType.length() > 4096 { return arguments }
+    let reference = parseTypeRef(receiverType, 0, 0, "")
+    if reference.valid and reference.kind == "named" {
+        var index = 0
+        while index < reference.arguments.length() {
+            arguments.push(reference.arguments[index].canonical())
+            index = index + 1
         }
-        i = i + 1
     }
-    if depth != 0 { return Array<String>() }
+    reference.free()
     return arguments
 }
 

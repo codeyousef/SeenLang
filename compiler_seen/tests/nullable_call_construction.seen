@@ -1,3 +1,4 @@
+import codegen.ir_generic_type_specialize.{genericTypeArgumentsImpl}
 import codegen.ir_type_mapping.{mapTypeImpl, isTopLevelNullableTypeImpl, isDataTypeImpl, normalizeDeclaredTypePartsImpl}
 import codegen.ir_function_param_meta.{mapFunctionParameterTypeImpl}
 import codegen.ir_function_prebody.{mapFunctionPreBodyReturnTypeImpl}
@@ -92,6 +93,39 @@ fun nullableCompositeSyntaxForms() r: Void {
         "composite types must keep nullable child layers inside their structural spelling")
 }
 
+fun nullableGenericCallbackSyntaxForms() r: Void {
+    let parsed = run_frontend("fun forms(callback: (Int, String) -> Int?, callbacks: Array<(Int, String) -> Int?>, boxed: Option<(Int) -> String?>) { let selected = Some<(Int, String) -> Int?>(callback); let values = Array<(Int, String) -> Int?>() }", "nullable-generic-callback.seen", "en")
+    requireNullableConstruction(parsed.success, "generic callback declarations and calls must parse")
+    let function = parsed.program.items[0].function
+    requireNullableConstruction(function.params[1].paramType.typeName == "Array<(Int,String) -> Int?>" and
+        not function.params[1].paramType.isNullable and
+        function.params[2].paramType.typeName == "Option<(Int) -> String?>" and
+        not function.params[2].paramType.isNullable and
+        function.body.statements[0].initializer.callee == "Some<(Int,String) -> Int?>" and
+        function.body.statements[1].initializer.callee == "Array<(Int,String) -> Int?>",
+        "generic argument scanning must preserve callback grouping, arrow and nullable return")
+    let explicit = genericTypeArgumentsImpl("Some<(Int, String) -> Int?>")
+    let arrayExplicit = genericTypeArgumentsImpl("Array<(Int, String) -> Int?>")
+    let nestedExplicit = genericTypeArgumentsImpl("Pair<Array<(Int, String) -> Int?>,(*Payload?)?>")
+    requireNullableConstruction(explicit.length() == 1 and explicit[0] == "(Int,String) -> Int?" and
+        arrayExplicit.length() == 1 and arrayExplicit[0] == "(Int,String) -> Int?" and
+        nestedExplicit.length() == 2 and nestedExplicit[0] == "Array<(Int,String) -> Int?>" and
+        nestedExplicit[1] == "(*Payload?)?",
+        "actual call type arguments use structural children rather than arrow or parameter commas")
+    explicit.free()
+    arrayExplicit.free()
+    nestedExplicit.free()
+    let spanish = run_frontend("función formas(callback: Array<(Int, String) -> Int?>) {}", "nullable-generic-callback-es.seen", "es")
+    requireNullableConstruction(spanish.success and
+        spanish.program.items[0].function.params[0].paramType.typeName == "Array<(Int,String) -> Int?>",
+        "generic callback punctuation is shared by keyword languages")
+    requireNullableConstruction(optionStoreInnerTypeCoreImpl("(Int, String) -> Int?") == "" and
+        optionStoreInnerTypeCoreImpl("((Int, String) -> Int?)?") == "(Int,String) -> Int?" and
+        optionStoreInnerTypeCoreImpl("*Payload?") == "" and
+        optionStoreInnerTypeCoreImpl("(*Payload?)?") == "*Payload?",
+        "coercion adds and removes only a structural outer nullable layer")
+}
+
 fun nullableSyntaxIdentityForms() r: Void {
     let parsed = run_frontend("class Payload { var code: Int } class Option<T> { var value: T? } fun forms(raw: Payload?, boxed: Option<Payload>, nested: Option<Payload>?, rawLink: Link<Payload>?, boxedLink: Option<Link<Payload>>) {}", "nullable-forms.seen", "en")
     requireNullableConstruction(parsed.success, "nullable identity forms must parse")
@@ -124,6 +158,7 @@ fun main() r: Int {
     nullablePhysicalAbiForms()
     nullableSyntaxIdentityForms()
     nullableCompositeSyntaxForms()
+    nullableGenericCallbackSyntaxForms()
     requireNullableConstruction(localImplicitNullableConstruction(
         "seen_std.src.core.option::Option<Int?>", "Int?") and
         localImplicitNullableConstruction("seen_std.src.core.option::Option<Int>?",
