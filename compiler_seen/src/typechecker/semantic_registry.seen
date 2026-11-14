@@ -2025,6 +2025,15 @@ fun semanticClosedTypeIdentity(registry: SemanticDeclarationRegistry,
     return reference.canonicalIdentity()
 }
 
+fun semanticClosedDeclarationArityMatches(registry: SemanticDeclarationRegistry,
+    owner: String, argumentCount: Int) r: Bool {
+    let parameterCount = registry.genericParameterCountForOwner(owner)
+    if registry.hasFinalVariadicGenericParameter(owner) {
+        return parameterCount > 0 and argumentCount >= parameterCount - 1
+    }
+    return argumentCount == parameterCount
+}
+
 fun semanticResolveClosedType(registry: SemanticDeclarationRegistry,
     moduleName: String, reference: TypeRef, depth: Int) r: Bool {
     if depth >= 64 or not reference.valid or reference.kind != "named" {
@@ -2037,9 +2046,16 @@ fun semanticResolveClosedType(registry: SemanticDeclarationRegistry,
         let kind = registry.kinds[index]
         if kind != "Class" and kind != "Struct" and kind != "Enum" and
             kind != "Union" { return false }
-        reference.identityBase = registry.canonicalNames[index]
+        let owner = registry.canonicalNames[index]
+        if not semanticClosedDeclarationArityMatches(registry, owner,
+            reference.arguments.length()) { return false }
+        reference.identityBase = owner
     } else if semanticIsBuiltinType(reference.base) or
         semanticBuiltinGenericArity(reference.base) >= 0 {
+        let arity = semanticBuiltinGenericArity(reference.base)
+        if arity >= 0 {
+            if reference.arguments.length() != arity { return false }
+        } else if reference.arguments.length() != 0 { return false }
         reference.identityBase = reference.base
         if reference.base == "Future" { reference.identityBase = "__seen_async::Future" }
     } else {
@@ -2097,11 +2113,8 @@ fun semanticResolveClosedTypeArgument(registry: SemanticDeclarationRegistry,
         if index < 0 { index = registry.lookupIndex(moduleName, targetBase) }
         if index < 0 or registry.kinds[index] != "Trait" { return false }
         let owner = registry.canonicalNames[index]
-        let parameterCount = registry.genericParameterCountForOwner(owner)
-        let argumentCount = reference.arguments[0].arguments.length()
-        if registry.hasFinalVariadicGenericParameter(owner) {
-            if argumentCount < parameterCount - 1 { return false }
-        } else if argumentCount != parameterCount { return false }
+        if not semanticClosedDeclarationArityMatches(registry, owner,
+            reference.arguments[0].arguments.length()) { return false }
         reference.arguments[0].identityBase = owner
         var i = 0
         while i < reference.arguments[0].arguments.length() {
