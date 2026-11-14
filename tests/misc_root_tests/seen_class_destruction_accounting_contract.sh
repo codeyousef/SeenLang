@@ -37,6 +37,49 @@ run_compiler() {
     bash "$ATTESTED_SEEN" "$COMPILER" "$@"
 }
 
+# Layout and physical allocator accounting are independent oracles. Fold the
+# target's actual LLVM data layout so a request anywhere in the 81..96-byte
+# pool class cannot accidentally satisfy the native 96-byte slot assertion.
+OPT_BIN="$(command -v opt)" || {
+    echo "LLVM opt is required for the independent class layout check" >&2
+    exit 1
+}
+assert_ordinary_layout() {
+    local profile=$1
+    local ir_dir=$2
+    local module
+    local modules=()
+    for module in "$ir_dir"/*.ll; do
+        [ -f "$module" ] || continue
+        if grep -Eq '^define .*@exerciseOrdinaryClass\(' "$module"; then
+            modules+=("$module")
+        fi
+    done
+    if [ "${#modules[@]}" -ne 1 ]; then
+        echo "FAIL: expected one ordinary class owner module ($profile)" >&2
+        exit 1
+    fi
+    local folded="$WORK_DIR/ordinary-folded-$profile.ll"
+    local body="$WORK_DIR/ordinary-layout-$profile.ll"
+    timeout --foreground --kill-after=5s 60s "$OPT_BIN" -S \
+        -passes=instcombine -o "$folded" "${modules[0]}" \
+        >"$WORK_DIR/layout-$profile.log" 2>&1
+    sed -n '/^define .*@exerciseOrdinaryClass(/,/^}/p' "$folded" >"$body"
+    grep -Eq 'call ptr @seen_inline_storage_alloc\(i64 88, i64 8\)' "$body"
+    grep -Eq 'call void @seen_inline_storage_free\(ptr %[^,]+, i64 88, i64 8\)' "$body"
+    # Check every warmup/loop allocation and free, not merely one matching call.
+    if grep -F '@seen_inline_storage_alloc(' "$body" |
+        grep -Ev 'call ptr @seen_inline_storage_alloc\(i64 88, i64 8\)'; then
+        echo "FAIL: ordinary class allocation changed requested size/alignment ($profile)" >&2
+        exit 1
+    fi
+    if grep -F '@seen_inline_storage_free(' "$body" |
+        grep -Ev 'call void @seen_inline_storage_free\(ptr %[^,]+, i64 88, i64 8\)'; then
+        echo "FAIL: ordinary class free changed requested size/alignment ($profile)" >&2
+        exit 1
+    fi
+}
+
 compile_and_run() {
     local profile=$1
     local output="$WORK_DIR/lifecycle-$profile"
@@ -51,6 +94,7 @@ compile_and_run() {
     fi
     run_compiler check "$SOURCE" >"$log" 2>&1
     run_compiler compile "$SOURCE" "$output" "${flags[@]}" >>"$log" 2>&1
+    assert_ordinary_layout "$profile" "$ir_dir"
     timeout --foreground --kill-after=5s 60s "$output" >>"$log" 2>&1
     grep -Fq 'PASS: compiler-generated class destruction restores accounting' \
         "$log"
@@ -62,9 +106,9 @@ compile_and_run release
 RELEASE_IR="$WORK_DIR/release.ll"
 find "$WORK_DIR/ir-release" -maxdepth 1 -type f -name '*.ll' -print0 |
     sort -z | xargs -0 cat >"$RELEASE_IR"
-# Class allocation now carries LLVM-derived size AND alignment. The native
-# fixture checks the independent eleven-Int (=88 byte) accounting contract;
-# require both directions to retain the aligned storage ABI in this function.
+# Preserve the raw aligned-storage ABI checks as well as the folded exact
+# request checks above. Runtime accounting independently requires the physical
+# 96-byte pool slot for this 88-byte/alignment-8 class.
 ORDINARY_IR="$WORK_DIR/ordinary-class.ll"
 sed -n '/^define .*@exerciseOrdinaryClass(/,/^}/p' "$RELEASE_IR" >"$ORDINARY_IR"
 grep -Eq 'call ptr @seen_inline_storage_alloc\(i64 %[^,]+, i64 %[^)]+\)' "$ORDINARY_IR"
