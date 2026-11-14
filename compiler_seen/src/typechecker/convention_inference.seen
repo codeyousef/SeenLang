@@ -2936,6 +2936,39 @@ fun solveGlobalEffects(records: Array<String>) r: Void {
     }
 }
 
+// Raise slots along the edges in `work` until nothing rises (the least
+// fixed point on borrow < ref < own); `work` is emptied.
+fun conventionPropagateDemands(solve: ConventionSolve, work: Array<Int>)
+    r: Void {
+
+    while work.length() > 0 {
+        let edge = work[work.length() - 1]
+        work.pop()
+        let from = solve.eFrom[edge]
+        var demand = conventionEdgeDemand(solve, edge)
+        // A value type is copied where the callee keeps it (E6).
+        if demand >= 2 and solve.values[from] >= 1 { demand = 0 }
+        if demand == 1 and solve.values[from] == 2 { demand = 0 }
+        if demand > solve.demands[from] {
+            solve.demands[from] = demand
+            var reason = solve.eReason[edge]
+            if solve.eTo[edge] >= 0 and solve.reasons[solve.eTo[edge]] != "" {
+                reason = reason + "; " + conventionCalleeName(
+                    solve.eToKey[edge]) + " " +
+                    conventionDemandVerb(demand,
+                        solve.eToKey[edge].endsWith("#-1")) + ": " +
+                    solve.reasons[solve.eTo[edge]]
+            }
+            solve.reasons[from] = reason
+            var incoming = solve.firstIn[from]
+            while incoming >= 0 {
+                work.push(incoming)
+                incoming = solve.nextIn[incoming]
+            }
+        }
+    }
+}
+
 // Solve every summary and fill the table (I2). The least fixed point of
 // slot = join(local demand, edges) on the chain borrow < ref < own; each
 // slot rises at most twice, so the worklist runs in O(slots + edges) and
@@ -3104,32 +3137,7 @@ fun solveConventionsOnce(summaries: Array<String>, captures: Array<String>) r: V
         work.push(e)
         e = e - 1
     }
-    while work.length() > 0 {
-        let edge = work[work.length() - 1]
-        work.pop()
-        let from = solve.eFrom[edge]
-        var demand = conventionEdgeDemand(solve, edge)
-        // A value type is copied where the callee keeps it (E6).
-        if demand >= 2 and solve.values[from] >= 1 { demand = 0 }
-        if demand == 1 and solve.values[from] == 2 { demand = 0 }
-        if demand > solve.demands[from] {
-            solve.demands[from] = demand
-            var reason = solve.eReason[edge]
-            if solve.eTo[edge] >= 0 and solve.reasons[solve.eTo[edge]] != "" {
-                reason = reason + "; " + conventionCalleeName(
-                    solve.eToKey[edge]) + " " +
-                    conventionDemandVerb(demand,
-                        solve.eToKey[edge].endsWith("#-1")) + ": " +
-                    solve.reasons[solve.eTo[edge]]
-            }
-            solve.reasons[from] = reason
-            var incoming = solve.firstIn[from]
-            while incoming >= 0 {
-                work.push(incoming)
-                incoming = solve.nextIn[incoming]
-            }
-        }
-    }
+    conventionPropagateDemands(solve, work)
     var k = 0
     while k < summarisedCount {
         let key = solve.keys[k]
@@ -3161,8 +3169,26 @@ fun solveConventionsOnce(summaries: Array<String>, captures: Array<String>) r: V
     // proved borrowed result plus mapped caller roots (or a global-only
     // callee). Cycles without a concrete root never gain a borrow promise.
     var resultsChanged = true
+    let raisedWork = Array<Int>()
+    var demandsRaised = false
     while resultsChanged {
         resultsChanged = false
+        if raisedWork.length() > 0 {
+            // Inputs raised by forwarded `ref` results: their callers' edges
+            // rise with them before the results are recomputed.
+            let edgeWork = Array<Int>()
+            while raisedWork.length() > 0 {
+                let raised = raisedWork[raisedWork.length() - 1]
+                raisedWork.pop()
+                var incoming = solve.firstIn[raised]
+                while incoming >= 0 {
+                    edgeWork.push(incoming)
+                    incoming = solve.nextIn[incoming]
+                }
+            }
+            conventionPropagateDemands(solve, edgeWork)
+            demandsRaised = true
+        }
         var r = 0
         while r < resultFunctions.length() {
             let roots = conventionRecordRoots(resultRoots[r])
@@ -3218,6 +3244,18 @@ fun solveConventionsOnce(summaries: Array<String>, captures: Array<String>) r: V
                                         let index = solve.find(resultFunctions[r] + "#" + input)
                                         if index < 0 or solve.demands[index] >= 2 { allBorrow = false }
                                         else if solve.demands[index] == 1 { anyRef = true }
+                                        else if word == "ref" and resultReadOnly[r] == 0 and
+                                            index < summarisedCount and solve.values[index] != 2 {
+                                            // Returning the callee's `ref` result lends
+                                            // this input exclusively: it must be `ref`.
+                                            solve.demands[index] = 1
+                                            solve.reasons[index] = "returns the `ref` result of " +
+                                                conventionCalleeName(callee + "#-2") +
+                                                ", which borrows it exclusively"
+                                            raisedWork.push(index)
+                                            resultsChanged = true
+                                            anyRef = true
+                                        }
                                     }
                                     start = end + 1
                                 }
@@ -3283,6 +3321,18 @@ fun solveConventionsOnce(summaries: Array<String>, captures: Array<String>) r: V
                 }
             }
             r = r + 1
+        }
+    }
+    if demandsRaised {
+        var raisedKey = 0
+        while raisedKey < summarisedCount {
+            let key = solve.keys[raisedKey]
+            let hash = conventionKeySplit(key)
+            conventionTableSet(key.substring(0, hash),
+                conventionParseInt(key.substring(hash + 1, key.length())),
+                conventionDemandWord(solve.demands[raisedKey]),
+                solve.reasons[raisedKey])
+            raisedKey = raisedKey + 1
         }
     }
     solveGlobalEffects(globalEffectRecords)
