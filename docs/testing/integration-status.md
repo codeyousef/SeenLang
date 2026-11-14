@@ -115,7 +115,7 @@ receipts do not authorize issue closures or release certification.
   this snapshot. Typed function-value calls, closure production and String
   count transfers are being aligned before the next detached build. No later
   acceptance result or migration removal is established by this failed run.
-- Verify46 is running detached `044b00c6`, admitted as `run.tKSTIr` with a
+- Verify46 at detached `044b00c6`, admitted as `run.tKSTIr`, used a
   read-back 16 GiB aggregate limit, zero swap, OOM group control, 24 tasks and
   serial workers. Offline Go inputs have a SHA receipt. Production ABI
   preflight and both static safety contracts pass. The snapshot adds canonical
@@ -123,18 +123,25 @@ receipts do not authorize issue closures or release certification.
   typed closure producers, declaration-backed function-item inference, Copy
   count adapters, lexical function-result loans and owning filesystem extraction.
   Independent review covers the call, closure, adapter and loan-tracking changes;
-  no runtime success is established while this build is active. The next
-  diagnostic acceptance copy will continue through all groups on this fixed
-  fresh compiler. The standalone Win64 test-helper ABI setup, canonical static
+  all 528 modules compiled and linked in 1201 seconds and hello passed.
+  Acceptance stopped after lexical validation of the first allocator fixture:
+  concrete generic AST ownership was consumed before ABI preregistration.
+  The diagnostic compiler SHA256 is
+  `7d7224806570c81bb47a8ecf13fef98229b0e7eff9b864905ea290ad0af6c5f5`.
+  A keep-going inventory is running all groups on that exact fresh compiler,
+  fixed source and independent 16 GiB scope as `run.xImO6m`. This supplies no
+  complete acceptance pass. The standalone Win64 test-helper ABI setup, canonical static
   constant declaration filtering and concrete SIMD provider ownership corrections
   are outside this snapshot and require later verification. The class accounting
   fixture now separately asserts the documented 96-byte physical pool slot and
   exact 88-byte/alignment-8 LLVM allocation and free requests; its baseline,
   allocation-failure and sanitizer checks remain required. These later changes
   have static checks and review, with executable evidence pending.
-- Verify47 is running detached `43920e40`, admitted as `run.b8MTXI` with a
+- Verify47 at detached `43920e40`, admitted as `run.b8MTXI` with a
   read-back 16 GiB aggregate cap, zero swap, OOM group control, 24 tasks and
-  serial workers. Its offline inputs have a SHA receipt. This snapshot includes
+  serial workers, was intentionally stopped before producing a candidate:
+  Verify46 exposed a generic AST replay defect whose correction is absent from this snapshot.
+  The next build must include its correction. Its offline inputs have a SHA receipt. This snapshot includes
   the post-46 Win64 helper, static-constant collector, concrete SIMD providers
   and class accounting checks. It also retires the Safetensors fixture's final
   Result owners: the 411 leaked wrappers in the old ASan witness account exactly
